@@ -242,6 +242,17 @@ IR とバックエンドは、言語を見分けて意味を変えることを�
 スカラー値だけを文字とする言語のフロントエンドは、数が `0` より小さいか、`0x10FFFF` より大きいか、`0xD800` から `0xDFFF` のとき、この組み込みに分岐する。
 mimoid は範囲を調べない。
 範囲の外の数を例外にする言語は、`Throw` を使う。
+
+mimoid に実装が無いことを知らせる組み込み `__unsupported` も、引数を取らず、値を返さずに実行を止める（[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
+
+| 組み込み | 値 | 文面 |
+| --- | --- | --- |
+| `__unsupported` | `14` | `mimoid: runtime error 14: unsupported operation\n` |
+
+ほかの失敗の組み込みと違い、`__unsupported` は `Throw` と同じ副作用（`MutOrHostEffect`）とみなす。
+値を使わなくても消えず、ほかの副作用との順も変わらない。
+
+数と文字の失敗の組み込みと `__unsupported` の終わり方は、次のとおりである。
 実行形式は、`TrapMode` と計量によらず終了コード `70` で終わり、macOS と Linux と wasm32-wasip1 では文面を標準エラー出力に一度書く。
 ほかの出力での終わり方は、下の表の「四つの組み込み」の列と同じである。
 
@@ -262,6 +273,7 @@ mimoid は範囲を調べない。
 | `11` | 整数が 64 ビットの範囲の外 |
 | `12` | 固定幅の整数のあふれ |
 | `13` | Unicode のスカラー値でない文字（`InvalidChar`、`__invalid_char`） |
+| `14` | mimoid に実装の無い操作（`Unsupported`、`__unsupported`） |
 
 正確な計算の超過は、`__numeric_overflow` と同じ失敗 `6` である。
 正確な計算の領域を確保できないときは失敗 `4` で、文面は `mimoid: runtime error 4: out of memory\n` である（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
@@ -746,7 +758,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 `FrontendCoreModule.cafs`（`CafDecl { func, origin }`）に挙げたトップレベルの 0 引数関数は CAF として、実行（ライブラリでは `__mimoid_reset_heap` の間）ごとに高々一度だけ評価する。検証は、引数を持つもの、本体の純粋さが `MutOrHostEffect` のもの（宣言が `ReadOnlyEffect` の外部の効果の呼び出しと `Throw` は許す）、存在しないもの、重複、範囲の外の出自を拒み、バイナリ形式はフラグ `MCORE_BIN_FLAG_CAFS_V2`（`0x0200`）の後ろに表を書く。mSSA は CAF ごとに `__mimoid_caf_<func>` の入口関数（サンク関数の ABI、`InlineHint::Never`）を作り、CAF 自身の入口のほかからの参照を `SsaInst::CafRef` と `Force` に下ろす。CAF への参照は非末尾再帰の CPS 変換の呼び出しグラフに数えない。セルは参照カウントが `i32::MAX` の不滅のサンクセル（32 バイト）で、`+12` の `result_traced` は `func` の型によらず `1` とする。単一スレッドの Wasm はセルを初期値つきの静的データに置く。ネイティブは `.data` のゼロのセルを、マルチスレッドの Wasm は能動的なデータセグメントの外（マルチスレッドの管理の領域の後ろでヒープの前）のゼロのセルを、最初の参照で初期化する（マルチスレッドでは `+0` の比較交換で初期化する者を一人に決め、タグを最後に原子的に公開し、ほかのスレッドはタグが立つまで待つ）。そのため、一つの共有メモリに後からインスタンスを作っても評価済みのセルは書き直されない。`__mimoid_reset_heap` は全てのセルを初期状態（単一スレッドの Wasm は初期値、そのほかはゼロ）に戻し、評価が例外で終わったセルは `UNFORCED` に戻って次の参照で評価し直す。評価中の CAF を同じスレッドが再び強制すると、`CafDecl.origin` を出自として報告する（[ADR 0162](adr/0162-caf-global-thunk-cells.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
-mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
+mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0、`__unsupported`/0）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`__unsupported` は、終端は同じだが、純粋さは `Throw` と同じ `MutOrHostEffect` とする。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
 ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown の実行形式と `Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
@@ -997,7 +1009,9 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
-表に無い `extern` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported extern `<名前>` `` のエラーになり、使わなければ下ろせる。
+表に無い `extern` もコンパイルでき、呼ばなければ何も起きない。
+呼ぶと、`` unsupported extern `<名前>` `` の行を標準出力に書き、`__unsupported` で止まる（[ADR 0107](adr/0107-ocaml-koka-external-decl-lowering.md)、[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
+`try` と `finally` のハンドラーは実行しない。
 入力のファイルの `extern`（`ExternDecl`）は、引き続き `unsupported declaration` として扱う（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 `std/core/types` の `cctx` 関連 `extern`（`cctx/empty`、`cctx/(++.)`、`cctx/(++)`、`@cctx-create`、`@cctx-extend`、`@cctx-compose-extend` 等）は、破壊的再利用を行わない純粋な構成適用関数として組み込み表から下ろす（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 `std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろす。
@@ -1049,7 +1063,9 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 
 埋め込んだソースの `external` は、宣言の最初の文字列（`"%identity"`、`"caml_create_bytes"` など）で `languages/ocaml/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 表は、表現の演算と整数、文字列とバイト列、配列、固定幅の整数と浮動小数点数、例外、入出力の順に並べる。
-表に無い `external` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported external `<文字列>` `` のエラーになり、使わなければ下ろせる。
+表に無い `external` もコンパイルでき、呼ばなければ何も起きない。
+呼ぶと、`` unsupported external `<文字列>` `` の行を標準出力に書き、`__unsupported` で止まる（[ADR 0107](adr/0107-ocaml-koka-external-decl-lowering.md)、[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
+`try` はこれを捕まえない。
 入力のファイルの `external` は、最上位に加えて入れ子モジュール、`let module`、展開したファンクタ本体の中でも、`%` で始まるものだけを同じ表で下ろし、ほかは下ろせない宣言である（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
 `int`、`int64`、`nativeint` は mimoid の 64 ビットの整数であり、`int32` の演算は 32 ビットで折り返す。
 文字列とバイト列は同じ表現であり、チャンネルはファイル記述子の番号である。

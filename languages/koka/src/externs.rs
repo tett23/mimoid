@@ -11,7 +11,8 @@ use crate::fshow;
 use mimoid::frontend_ir::{FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ir::{
     Fresh, bool_lit, call_closure, closure, float_lit, if_else, int, let_in, make_con, prim,
-    rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
+    rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
+    while_loop,
 };
 pub(crate) use mimoid_lang_common::ir::{and, bind, p1, p2};
 
@@ -1370,13 +1371,14 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         // Group 5: `std/core/hnd`. mimoid lowers the handlers to its own handler operations
         // (ADR 0012), so no computation is ever yielding (`kk_yielding`).
         "std/core/hnd/yielding" | "std/core/hnd/yielding-non-final" => |_, _| bool_lit(false),
-        // The operations that only run while yielding: unreachable, an exception if reached.
+        // The operations that only run while yielding: unreachable; the program stops if one is
+        // reached (ADR 0259).
         "std/core/hnd/yield-extend"
         | "std/core/hnd/yield-cont"
         | "std/core/hnd/yield-capture-prim"
         | "std/core/hnd/unsafe-reyield-prim"
         | "std/core/hnd/keep-yielding-final" => {
-            |_, _| throw_expr(str_lit("std/core/hnd: yielding is not supported"))
+            |f, _| unsupported(f, "std/core/hnd: yielding is not supported")
         }
         // Group 6: `std/core/console` through the host effect `rt_putstr` (ADR 0018).
         "std/core/console/xprintsln" => |f, x| rt_println(a(x, 0), f),

@@ -107,6 +107,34 @@ pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_ms
     );
 }
 
+/// Assert that `mods` stop with a failure that no handler catches after writing exactly
+/// `expected_stdout`, on Wasm32 and natively, without and with optimisation (ADR 0259).
+pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    for optimize in [false, true] {
+        let options = RunOptions {
+            optimize,
+            wasm_limit: Some(Duration::from_secs(60)),
+        };
+        let (wasm, native) = run_wasm_and_native_outputs(mods, false, options);
+        for (target, out) in [("Wasm32", wasm), ("Native", native)] {
+            let what = format!("{target} optimize={optimize}: {out:?}");
+            assert!(!out.status.success(), "{what}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                expected_stdout,
+                "{what}"
+            );
+            // The program stops by itself; it does not read a wrong address.
+            #[cfg(unix)]
+            assert_ne!(
+                std::os::unix::process::ExitStatusExt::signal(&out.status),
+                Some(11),
+                "{what}"
+            );
+        }
+    }
+}
+
 /// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
 /// writes string bytes as they are instead of decoding them as UTF-8.
 pub fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {

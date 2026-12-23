@@ -1,0 +1,256 @@
+//! ADR 0259: `__unsupported` stops native output with runtime error 14.
+
+#[path = "../../mimoid-ir/tests/support/adr0170_cases.rs"]
+mod cases;
+#[path = "../../mimoid-ir/tests/support/adr0259_cases.rs"]
+mod unsupported;
+
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
+use cases::{FailCase, ValueCase, library, lower, module, structured_aggregated};
+use mimoid_ir::frontend_ir::FrontendCoreModule;
+use mimoid_ir::mssa::ConcurrencyMode;
+use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, ResourceLimits, TargetTriple, TrapMode};
+use mimoid_native::emit_native_with_options;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use unsupported::*;
+
+static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn host_target() -> Option<TargetTriple> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(TargetTriple::Aarch64AppleDarwin)
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some(TargetTriple::Aarch64UnknownLinuxGnu)
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some(TargetTriple::X86_64UnknownLinuxGnu)
+    } else {
+        None
+    }
+}
+
+fn compile(module: &FrontendCoreModule, opts: &CompileOptions) -> Vec<u8> {
+    let ssa = lower(module, opts);
+    let abi = AbiManifest::from_ssa(&ssa);
+    emit_native_with_options(&ssa, opts, &abi).expect("emit native")
+}
+
+fn exe_opts(target: TargetTriple, limits: ResourceLimits, optimize: bool) -> CompileOptions {
+    CompileOptions {
+        target,
+        emit: EmitKind::Exe,
+        limits,
+        optimize,
+        ..CompileOptions::default()
+    }
+}
+
+fn make_temp_dir(tag: &str) -> PathBuf {
+    let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_native_adr0259_{tag}_{}_{}",
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .expect("create file");
+    file.write_all(bytes).expect("write file");
+    file.sync_all().expect("sync file");
+}
+
+/// Runs `cmd` with a 10-second limit and returns its output.
+fn run_with_timeout(mut cmd: Command, what: &str) -> Output {
+    let mut child = busy_exe::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()));
+    let start = Instant::now();
+    loop {
+        if child.try_wait().expect("poll child").is_some() {
+            return child.wait_with_output().expect("collect output");
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            let out = child.wait_with_output().expect("collect output");
+            panic!(
+                "{what} did not finish within 10 seconds\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn run_exe(bytes: &[u8], tag: &str) -> Output {
+    let dir = make_temp_dir(tag);
+    let exe = dir.join("prog");
+    write_synced(&exe, bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let out = run_with_timeout(Command::new(&exe), tag);
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+fn find_tool(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|c| c.is_file())
+}
+
+fn compile_and_run_c(lib: &[u8], c_src: &str, tag: &str) -> Output {
+    let dir = make_temp_dir(tag);
+    let lib_path = dir.join("libprog.a");
+    let c_path = dir.join("harness.c");
+    let exe_path = dir.join("harness");
+    write_synced(&lib_path, lib);
+    write_synced(&c_path, c_src.as_bytes());
+    let cc = find_tool("cc")
+        .or_else(|| find_tool("clang"))
+        .or_else(|| find_tool("gcc"))
+        .expect("no C compiler (cc/clang/gcc) found");
+    let cc_out = Command::new(cc)
+        .arg("-O2")
+        .arg("-pthread")
+        .arg(&c_path)
+        .arg(&lib_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("invoke C compiler");
+    assert!(
+        cc_out.status.success(),
+        "C compile/link failed ({tag}): {}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+    let out = run_with_timeout(Command::new(&exe_path), tag);
+    let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+/// Runs `funcs` with and without optimization and checks the printed value.
+fn check_values(cases: Vec<ValueCase>) {
+    let Some(target) = host_target() else {
+        return;
+    };
+    for case in cases {
+        for optimize in [true, false] {
+            let opts = exe_opts(target, ResourceLimits::default(), optimize);
+            let out = run_exe(
+                &compile(&declare(module(case.funcs.clone())), &opts),
+                &case.name,
+            );
+            let what = format!("{} opt={optimize}: {out:?}", case.name);
+            assert_eq!(out.status.code(), Some(0), "{what}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                case.value.to_string(),
+                "{what}"
+            );
+            assert!(out.stderr.is_empty(), "{what}");
+        }
+    }
+}
+
+fn check_failures(cases: Vec<FailCase>) {
+    let Some(target) = host_target() else {
+        return;
+    };
+    let structured = ResourceLimits {
+        trap_mode: TrapMode::StructuredError,
+        ..ResourceLimits::default()
+    };
+    for case in cases {
+        for limits in [
+            ResourceLimits::default(),
+            structured,
+            structured_aggregated(),
+        ] {
+            for optimize in [true, false] {
+                let opts = exe_opts(target, limits, optimize);
+                let out = run_exe(
+                    &compile(&declare(module(case.funcs.clone())), &opts),
+                    &case.name,
+                );
+                let what = format!("{} {limits:?} opt={optimize}: {out:?}", case.name);
+                assert_eq!(out.status.code(), Some(70), "{what}");
+                assert_eq!(String::from_utf8_lossy(&out.stderr), case.message, "{what}");
+                assert!(out.stdout.is_empty(), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0259_i1_unsupported_reports_and_exits_70() {
+    check_failures(stop_cases());
+}
+
+#[test]
+fn adr0259_i4_untaken_unsupported_does_not_stop() {
+    check_values(untaken_cases());
+}
+
+#[test]
+fn adr0259_i1_try_catch_does_not_catch_unsupported() {
+    check_failures(caught_cases());
+}
+
+#[test]
+fn adr0259_i3_unused_unsupported_still_stops() {
+    check_failures(unused_cases());
+}
+
+const HARNESS: &str = r#"
+#include <stdint.h>
+#include <stdio.h>
+extern int64_t lib_entry(void);
+extern int64_t __mimoid_last_error(void);
+extern void __mimoid_set_limits(int64_t fuel, int64_t depth, int64_t heap_limit);
+int main(void) {
+    __mimoid_set_limits(1000000, 0, 0);
+    int64_t r = lib_entry();
+    printf("%lld %lld\n", (long long)r, (long long)__mimoid_last_error());
+    return 0;
+}
+"#;
+
+#[test]
+fn adr0259_i1_library_sets_last_error() {
+    let Some(target) = host_target() else {
+        return;
+    };
+    let opts = CompileOptions {
+        target,
+        emit: EmitKind::StaticLib,
+        concurrency: ConcurrencyMode::SingleThread,
+        limits: structured_aggregated(),
+        ..CompileOptions::default()
+    };
+    let out = compile_and_run_c(
+        &compile(&declare(library(stop_program())), &opts),
+        HARNESS,
+        "lib",
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "0 14\n", "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+}

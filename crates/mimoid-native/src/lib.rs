@@ -1237,8 +1237,9 @@ pub(crate) const NATIVE_ERR_DIVISION_BY_ZERO: u64 = 10;
 pub(crate) const NATIVE_ERR_INTEGER_OUT_OF_RANGE: u64 = 11;
 pub(crate) const NATIVE_ERR_FIXED_WIDTH_OVERFLOW: u64 = 12;
 pub(crate) const NATIVE_ERR_INVALID_CHAR: u64 = 13;
+pub(crate) const NATIVE_ERR_UNSUPPORTED: u64 = 14;
 
-/// Native error value stored for a runtime failure (root ADR 0163, 0170, 0191).
+/// Native error value stored for a runtime failure (root ADR 0163, 0170, 0191, 0259).
 pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
     match kind {
         RuntimeFailure::MatchFail => NATIVE_ERR_MATCH_FAIL,
@@ -1249,6 +1250,7 @@ pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
         RuntimeFailure::IntegerOutOfRange => NATIVE_ERR_INTEGER_OUT_OF_RANGE,
         RuntimeFailure::FixedWidthOverflow => NATIVE_ERR_FIXED_WIDTH_OVERFLOW,
         RuntimeFailure::InvalidChar => NATIVE_ERR_INVALID_CHAR,
+        RuntimeFailure::Unsupported => NATIVE_ERR_UNSUPPORTED,
     }
 }
 

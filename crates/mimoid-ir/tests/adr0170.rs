@@ -125,7 +125,7 @@ fn adr0170_i3_exact_thunks_are_not_strictified() {
 #[test]
 fn adr0170_i7_failure_codes_are_distinct() {
     let codes: Vec<u32> = RuntimeFailure::ALL.iter().map(|k| k.error_code()).collect();
-    assert_eq!(codes, [4, 6, 7, 8, 10, 11, 12, 13]);
+    assert_eq!(codes, [4, 6, 7, 8, 10, 11, 12, 13, 14]);
     // 1 to 3, 5, and 9 belong to failures that `RuntimeFailure` does not describe.
     let all: BTreeSet<u32> = codes.iter().copied().chain([1, 2, 3, 5, 9]).collect();
     assert_eq!(all.len(), codes.len() + 5);

@@ -119,6 +119,7 @@ fn adr0163_i1_backend_builtins_table_lists_codegen_pairs() {
             ("__integer_out_of_range", 0),
             ("__fixed_width_overflow", 0),
             ("__invalid_char", 0),
+            ("__unsupported", 0),
         ]
     );
     assert!(is_backend_builtin("List.length", 1));

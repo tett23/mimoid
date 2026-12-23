@@ -2255,7 +2255,8 @@ impl LowerCtx {
     }
 
     /// Lower an `external` declaration (ADR 0107): map `%` and `caml_*` primitives through
-    /// `externs::lookup`, or emit a lazy-error stub that throws at call time when unimplemented.
+    /// `externs::lookup`, or emit a function that stops the program when it is called
+    /// (ADR 0259).
     fn lower_extern(&mut self, pd: &CstNode) -> Result<(), String> {
         let Some((name, info)) = primitive_decl(pd) else {
             return Err(unsupported_declaration(pd));

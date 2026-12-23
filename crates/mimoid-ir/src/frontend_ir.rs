@@ -1,4 +1,6 @@
-use crate::builtins::{BuiltinFnInfo, CtorInfo, ValType, default_builtins, default_ctors};
+use crate::builtins::{
+    BuiltinFnInfo, CtorInfo, UNSUPPORTED_BUILTIN, ValType, default_builtins, default_ctors,
+};
 use crate::mcore::{
     CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, LowerError, collect_free_vars,
     infer_expr_purity_with_syms,
@@ -854,6 +856,10 @@ pub fn core_force_boundary(expr: CoreExpr) -> CoreExpr {
 
 use crate::sym::{SymIdMap, SymTable};
 
+fn is_unsupported_call(expr: &CoreExpr, syms: &SymTable) -> bool {
+    matches!(expr, CoreExpr::BuiltinCall { name, .. } if syms.resolve(*name) == UNSUPPORTED_BUILTIN)
+}
+
 pub fn core_expr_to_frontend(expr: &CoreExpr, syms: &SymTable) -> FrontendExpr {
     match expr {
         CoreExpr::Var(v) => FrontendExpr::Var(syms.resolve(*v).to_owned()),
@@ -1063,6 +1069,8 @@ pub fn core_expr_to_frontend(expr: &CoreExpr, syms: &SymTable) -> FrontendExpr {
             cond: Box::new(core_expr_to_frontend(cond, syms)),
             body: Box::new(core_expr_to_frontend(body, syms)),
         },
+        // `lower_frontend_expr` gives `__unsupported` this form (root ADR 0259).
+        CoreExpr::Throw(e) if is_unsupported_call(e, syms) => core_expr_to_frontend(e, syms),
         CoreExpr::Throw(e) => FrontendExpr::Throw(Box::new(core_expr_to_frontend(e, syms))),
         CoreExpr::TryCatch {
             body,
@@ -1538,9 +1546,17 @@ pub(crate) fn lower_frontend_expr(
                     });
                 }
             }
-            Ok(CoreExpr::BuiltinCall {
+            let call = CoreExpr::BuiltinCall {
                 name: syms.intern(name),
                 args: lowered_args,
+            };
+            // Purity is inferred without the names of builtins, so `Throw` marks this call as an
+            // effect: it stops the program even if its value is unused (root ADR 0259). The
+            // argument stops first, so nothing is thrown.
+            Ok(if name == UNSUPPORTED_BUILTIN {
+                CoreExpr::Throw(Box::new(call))
+            } else {
+                call
             })
         }
         FrontendExpr::Closure { func, captures } => Ok(CoreExpr::Closure {

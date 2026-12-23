@@ -441,6 +441,8 @@ pub enum RuntimeFailure {
     FixedWidthOverflow,
     /// `__invalid_char`: runtime error value 13 (root ADR 0191).
     InvalidChar,
+    /// `__unsupported`: runtime error value 14 (root ADR 0259).
+    Unsupported,
 }
 
 impl RuntimeFailure {
@@ -456,6 +458,7 @@ impl RuntimeFailure {
             Self::IntegerOutOfRange => 11,
             Self::FixedWidthOverflow => 12,
             Self::InvalidChar => 13,
+            Self::Unsupported => 14,
         }
     }
 
@@ -473,11 +476,12 @@ impl RuntimeFailure {
             Self::InvalidChar => {
                 "mimoid: runtime error 13: character is not a Unicode scalar value\n"
             }
+            Self::Unsupported => "mimoid: runtime error 14: unsupported operation\n",
         }
     }
 
     /// Every failure kind, in error-value order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::HeapLimit,
         Self::NumericOverflow,
         Self::MatchFail,
@@ -486,6 +490,7 @@ impl RuntimeFailure {
         Self::IntegerOutOfRange,
         Self::FixedWidthOverflow,
         Self::InvalidChar,
+        Self::Unsupported,
     ];
 }
 
