@@ -241,6 +241,10 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
 }
 
 fn derive_bounded(s: &DataShape) -> Result<String, String> {
+    if let [(c, n @ 1.., _)] = &s.ctors[..] {
+        let bound = |m: &str| format!("  {m} = {c}{}\n", format!(" {P}{m}").repeat(*n));
+        return Ok(head(s, "Bounded") + &bound("minBound") + &bound("maxBound"));
+    }
     if s.ctors.is_empty() || s.ctors.iter().any(|(_, n, _)| *n != 0) {
         return Err(format!(
             "deriving Bounded for '{}' is not supported (ADR 0049)",

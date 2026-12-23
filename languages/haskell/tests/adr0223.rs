@@ -139,8 +139,7 @@ fn assert_infix(half: usize) {
     assert_fixture(
         include_str!("fixtures/patterns/infix.txt"),
         include_str!("fixtures/patterns/infix.out"),
-        // ADR 0069 rejects deriving Bounded for a type with fields.
-        |i, name| i % 2 == half && name != "infix con enum bounded",
+        |i, _| i % 2 == half,
     );
 }
 

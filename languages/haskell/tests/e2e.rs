@@ -1527,7 +1527,7 @@ main = do
         "Enum",
     );
     assert_type_error(
-        "module Main where\ndata Bad = Bad Int deriving Bounded\nmain = return ()\n",
+        "module Main where\ndata Bad = Bad Int | Other deriving Bounded\nmain = return ()\n",
         "Bounded",
     );
 }
