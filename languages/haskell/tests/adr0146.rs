@@ -524,15 +524,19 @@ extern int64_t runLeakCheck(int64_t n);
 
 int main(void) {
     int64_t n = 50;
-    int64_t raw = runLeakCheck((n << 1) | 1);
-    int64_t r = raw >> 1;
-    if (r != 7900) {
-        fprintf(stderr, "unexpected r=%lld (raw=%lld)\n", (long long)r, (long long)raw);
-        return 1;
+    int64_t in_use[2];
+    for (int i = 0; i < 2; i++) {
+        int64_t raw = runLeakCheck((n << 1) | 1);
+        int64_t r = raw >> 1;
+        if (r != 7900) {
+            fprintf(stderr, "unexpected r=%lld (raw=%lld)\n", (long long)r, (long long)raw);
+            return 1;
+        }
+        in_use[i] = __mimoid_heap_in_use();
     }
-    int64_t in_use = __mimoid_heap_in_use();
-    if (in_use != 0) {
-        fprintf(stderr, "leaked bytes: %lld\n", (long long)in_use);
+    // The first call leaves the values at the top level that it evaluated (ADR 0220).
+    if (in_use[1] != in_use[0]) {
+        fprintf(stderr, "leaked bytes: %lld\n", (long long)(in_use[1] - in_use[0]));
         return 2;
     }
     puts("ok");

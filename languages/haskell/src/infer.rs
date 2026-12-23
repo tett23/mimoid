@@ -239,6 +239,26 @@ pub fn dict_ctor_name(class: &str) -> String {
     format!("_Dict_{class}")
 }
 
+impl Program {
+    /// Whether instance `i` takes method `m` from the default of its class, and `m` is one
+    /// value for the whole instance: neither has a context and the default has no arguments.
+    /// The instance has a function of its own for it, which is evaluated once (ADR 0220).
+    pub(crate) fn shares_default(&self, i: usize, m: &str) -> bool {
+        let inst = &self.instances[i];
+        let class = &self.classes[&inst.class];
+        inst.context.is_empty()
+            && !inst.methods.iter().any(|(n, ..)| n == m)
+            && class
+                .defaults
+                .iter()
+                .any(|(n, arity)| n == m && *arity == 0)
+            && class
+                .methods
+                .iter()
+                .any(|(n, s)| n == m && s.preds.is_empty() && !crate::lower::is_unlifted_ty(&s.ty))
+    }
+}
+
 /// Something of a class or an instance that has a symbol.
 enum ClassItem {
     /// The default of a method, by qualified class name.
@@ -289,6 +309,9 @@ fn class_items(prog: &Program, module: &str, root: &CstNode, info: &TypeInfo) ->
             out.push(ClassItem::Instance(i));
             let methods = prog.instances[i].methods.iter();
             out.extend(methods.map(|(m, ..)| ClassItem::InstanceMethod(i, m.clone())));
+            let defaults = prog.classes[&prog.instances[i].class].defaults.iter();
+            let shared = defaults.filter(|(m, _)| prog.shares_default(i, m));
+            out.extend(shared.map(|(m, _)| ClassItem::InstanceMethod(i, m.clone())));
         }
     }
     out

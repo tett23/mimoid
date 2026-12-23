@@ -1076,9 +1076,10 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept
-/// those of the commit before it; the present ones are of ADR 0175, on top of ADR 0173, ADR
-/// 0187, which lifts the local functions, and ADR 0178, which drops the base library functions
-/// that the program does not reach.
+/// those of the commit before it; the present ones are of ADR 0220, which evaluates the
+/// top-level values once, on top of ADR 0175, ADR 0173, ADR 0187, which lifts the local
+/// functions, and ADR 0178, which drops the base library functions that the program does not
+/// reach.
 #[test]
 fn adr0180_i7_output_is_unchanged_up_to_renaming() {
     let classes = r#"module Main where
@@ -1149,11 +1150,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (284, 2_543_177_221_900_761_345, 7_974_477_425_027_689_422),
+            (284, 18_264_991_887_076_693_049, 7_974_477_425_027_689_422),
         ),
         (
             monads,
-            (216, 13_387_667_439_647_837_632, 8_768_262_088_229_204_573),
+            (217, 2_457_523_390_300_189_725, 8_768_262_088_229_204_573),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);
