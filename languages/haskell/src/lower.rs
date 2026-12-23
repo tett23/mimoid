@@ -2345,7 +2345,10 @@ impl Lw<'_> {
         if !self.is_lib {
             self.out.user_funcs.insert(name.clone());
         }
-        let mut f = simple_fn(name, true, params, body);
+        // Only the base library can name its `prim'` functions. As private functions they get
+        // types for their parameters from their calls.
+        let is_pub = !(self.is_lib && hs_name.starts_with("prim'"));
+        let mut f = simple_fn(name, is_pub, params, body);
         if let Some(&hint) = self.inline_hints.get(hs_name) {
             f.inline_hint = hint;
         }
