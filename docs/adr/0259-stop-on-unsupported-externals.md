@@ -1,6 +1,6 @@
 # ADR 0259: 実装の無い `external` と `extern` の呼び出しを、プログラムが捕まえられない失敗にする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

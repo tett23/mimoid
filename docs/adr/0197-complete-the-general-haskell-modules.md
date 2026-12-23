@@ -1,6 +1,6 @@
 # ADR 0197: Haskell の `Prelude`、`Data.List`、`Data.Char` などの一般のモジュールを GHC に合わせる
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"「基本ライブラリの構文木を、前もって作る」（10 節）のうち、木の元にする文、`MIMOID_FFI` で文が変わるモジュールの二つ目の木、ソースのハッシュ、節の書きかた","by":["docs/adr/0257-build-haskell-library-trees-after-cpp.md"],"kind":"replace"}]
 
 ## 文脈
 

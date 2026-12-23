@@ -1,6 +1,6 @@
 # ADR 0262: Haskell の `case` は、パターンが要るときにだけ値を求める
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

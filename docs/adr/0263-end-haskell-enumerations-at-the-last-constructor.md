@@ -1,6 +1,6 @@
 # ADR 0263: Haskell の列挙型の `[X ..]` を、最後の構築子で終える
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"]}
 
 ## 文脈
 

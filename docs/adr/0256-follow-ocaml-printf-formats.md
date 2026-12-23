@@ -1,6 +1,6 @@
 # ADR 0256: OCaml の `Printf` の書式を、OCaml と同じ規則で読んで変換する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0259-stop-on-unsupported-externals.md","docs/adr/0181-match-ghc-floating-point-functions.md"]}
 
 ## 文脈
 

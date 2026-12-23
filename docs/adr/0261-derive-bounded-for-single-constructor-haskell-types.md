@@ -1,6 +1,6 @@
 # ADR 0261: 構築子が一つの Haskell の型で、引数があっても `Bounded` を導出する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

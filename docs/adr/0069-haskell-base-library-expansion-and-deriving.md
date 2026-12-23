@@ -1,6 +1,6 @@
 # ADR 0069: Haskell ベースライブラリの拡充と Enum と Bounded の導出
 
-Status: superseded [{"part":"既存ベースライブラリモジュールの拡充のうち、`Double` の `Floating` の関数（`sqrt` を除く）を倍精度演算だけで計算する部分","by":["docs/adr/0181-match-ghc-floating-point-functions.md"],"kind":"replace"}]
+Status: superseded [{"part":"既存ベースライブラリモジュールの拡充のうち、`Double` の `Floating` の関数（`sqrt` を除く）を倍精度演算だけで計算する部分","by":["docs/adr/0181-match-ghc-floating-point-functions.md"],"kind":"replace"},{"part":"「Enum と Bounded の自動導出」と不変条件 I3 のうち、引数を持つ構築子が一つだけの型の `deriving Bounded` を誤りにする部分","by":["docs/adr/0261-derive-bounded-for-single-constructor-haskell-types.md"],"kind":"replace"}]
 
 ## 文脈
 
