@@ -55,6 +55,10 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
   非末尾クロージャ適用を含まない対象関数については、残余深さ上限（`DIRECT_DEPTH_LIMIT = 64`、`ValType::Scalar`）を引数に取る直接再帰版 `f__direct` を併せて生成し、公開入口 `f` から初期深さ `64` で呼び出して対象関数間の直接呼出しを `g__direct(..., depth_rem - 1)` として維持し、残余深さが `0` 以下になった時点で共有の `__tramp_id_closure` を渡して `f__cps` へ引き継ぐ（[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)、[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)）。
   元の関数の返り値の型が `Scalar` か `Float64` のとき、`f__cps` は継続と同じ統一した表現（`ValType::Unknown`）を返し、`f__cps` と継続の間の末尾呼出しを末尾のまま保つ。`f` と `f__direct` の返り値の型は変えず、`f__cps` の呼出しを末尾に置かずに、例外の検査の後で生の値へ変換する。`f__direct` は `f__cps` の結果と直接の再帰の結果を枝ごとに返すので、浅い再帰は生の値のまま計算する（[ADR 0235](adr/0235-return-uniform-values-from-cps-functions.md)）。
   自己末尾再帰および相互末尾再帰の SCC は対象外とし、深さカウンタや CPS 変換を挿入しない（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
+  CPS 変換と、効果ハンドラを `__EffDone` と `__EffYield` へ降ろす変換は、対象の本体にある `CoreExpr::Join` を関数 `__tr_join_<番号>` へ持ち上げる（`lift_joins_for_cps`、[ADR 0229](adr/0229-lift-nested-join-points-in-cps-recursion.md)）。
+  一つの `Join` を持ち上げるときは、`cont` の中のその `Join` への `Jump` をすべて関数の呼び出しに変えてから、`cont` の中の `Join` を持ち上げる。そのため、内側の `Join` の `body` から外側へ飛ぶ `Jump` も呼び出しに変わる。`Jump` は最も内側の同じ名前の `Join` へ飛ぶものとし、同じ名前の内側の `Join` の中は書き換えない。
+  持ち上げた関数は、`body` が使う外側の変数を引数で受け取る。`cont` の中で同じ名前が束縛されている変数には `cont` の前で別名 `<名前>__jc<番号>` を付けて渡すので、`body` は常に `Join` の位置で見える値を読む。
+  自分の `body` から自分へ飛ぶ `Join`、同じ名前の内側の `Join` の `body` からの `Jump`、および `LetThunk` と `LetRec` の中の `Join` は扱わない。
 
 `crates/mimoid-ir/src/mssa/` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
 CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis` および `compute_liveness_bitsets` へ集約され、`mimoid-native` のレジスタ割り付けも同じカーネルを共有し、循環クロージャ `LetRec` 分解（`break_cyclic_closure_letrecs`）は `mcore/thunk.rs` へ移設されて `CoreProgram` 上でインプレース実行され、`analyze_local_allocs` は `lower_trampolines` の後段に統一されている（[ADR 0150](adr/0150-ir-module-decomposition-shared-analysis-and-frontend-ast.md)）。
