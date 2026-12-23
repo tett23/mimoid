@@ -140,7 +140,10 @@ main = do
     ] {
         let f = find_func(&core, name);
         assert!(
-            !expr_calls_any(&f.body, &["encodeChar", "Data_Text__pack", "fromBytes"]),
+            !expr_calls_any(
+                &f.body,
+                &["encodeChar", "Data__Text__Internal__pack", "fromBytes"]
+            ),
             "unexpected dynamic Text construction in {}: {:?}",
             f.name,
             f.body
@@ -163,7 +166,10 @@ main = do
         .filter(|f| f.name.starts_with("Main__text_lit_"))
     {
         assert!(
-            !expr_calls_any(&f.body, &["encodeChar", "Data_Text__pack", "fromBytes"]),
+            !expr_calls_any(
+                &f.body,
+                &["encodeChar", "Data__Text__Internal__pack", "fromBytes"]
+            ),
             "unexpected dynamic Text construction in {}: {:?}",
             f.name,
             f.body

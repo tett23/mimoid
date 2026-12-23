@@ -312,19 +312,16 @@ main = print (1 `noSuchOp` 2)
 }
 
 #[test]
-fn adr0049_i2_map_size_from_list_is_error() {
-    // ADR 0049 A1: `size` and `fromList` of Data.Map are not in the name table.
+fn adr0049_i2_map_size_from_list_runs() {
+    // ADR 0049 left `size` of Data.Map.Strict out; ADR 0236 exports it.
     let src = r#"module Main where
 import qualified Data.Map.Strict as M
 
 main :: IO ()
 main = print (M.size (M.fromList [(1, 2)]))
 "#;
-    let err = compile_err("MapSize.hs", src);
-    assert!(
-        err.contains("unknown function 'M."),
-        "unexpected error: {err}"
-    );
+    let m = compile_source(Path::new("MapSize.hs"), src, true).expect("compile MapSize");
+    assert_e2e_wasm_and_native(&[m], "1\n");
 }
 
 // ADR 0049 boundary table. Expected values are the output of GHC 9.10.3 on the same

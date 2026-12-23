@@ -27,12 +27,21 @@ newtype N = MkN { unN :: Int }
 /// A type and a constructor with the same name.
 const M4: &str = "module M4 where\ndata K = K | L\n";
 
+/// A constructor operator.
+const M5: &str = "module M5 where\ninfixr 5 :+\ndata E = Int :+ Int | O\n";
+
 const REEXPORT: &str = "module R (module M) where\nimport M (f, T(..))\n";
 
 const SUB2: &str = "module A where\nimport Data.List (sort, nub2)\na :: Int\na = 1\n";
 
 /// The modules that a program can import. `R` imports `M`.
-const MODULES: &[(&str, &str)] = &[("M", M), ("M4", M4), ("R", REEXPORT), ("A", SUB2)];
+const MODULES: &[(&str, &str)] = &[
+    ("M", M),
+    ("M4", M4),
+    ("M5", M5),
+    ("R", REEXPORT),
+    ("A", SUB2),
+];
 
 fn compile(main: &str) -> Result<(), String> {
     let imports = |name: &str| {
@@ -104,6 +113,12 @@ fn adr0236_i1_unknown_import_names_are_errors() {
     ] {
         assert_error(
             &unused(import),
+            &format!("module 'M' does not export '{name}' (imported by 'Main')"),
+        );
+    }
+    for name in ["Nope", "T1"] {
+        assert_error(
+            &unused(&format!("import M (type {name})")),
             &format!("module 'M' does not export '{name}' (imported by 'Main')"),
         );
     }
@@ -189,6 +204,10 @@ fn adr0236_i5_valid_import_lists_are_unchanged() {
             "import qualified M as A8 (m1)",
             "import M ((<+>))",
             "import qualified M as A9 (N(MkN, unN))",
+            "import qualified M as B1 (type Syn, type T)",
+            "import qualified M4 as B2 hiding (type K)",
+            "import qualified M5 as B3 (E ((:+)))",
+            "import qualified M5 as B4 (E (..))",
         ],
         &[
             "A1.K",
@@ -200,6 +219,10 @@ fn adr0236_i5_valid_import_lists_are_unchanged() {
             "A8.m1 (1 :: Int)",
             "1 <+> 2",
             "A9.unN (A9.MkN 1)",
+            "(1 :: B1.Syn)",
+            "B2.K",
+            "1 B3.:+ 2",
+            "1 B4.:+ 2",
         ],
     ));
     assert_ok(&format!(

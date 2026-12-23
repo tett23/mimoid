@@ -487,7 +487,12 @@ pub(crate) fn is_conname(raw: &str) -> bool {
 type ImportSpec = (bool, Vec<ImportItemSpec>);
 
 enum ImportItemSpec {
-    Entity(String, ImportSubs),
+    Entity {
+        name: String,
+        /// `type T`
+        is_type: bool,
+        subs: ImportSubs,
+    },
     /// `pattern P`
     Pattern(String),
 }
@@ -4323,17 +4328,16 @@ impl<'p> Infer<'p> {
             // Match GHC base's Prelude export list: Foldable's `fold` and `toList` are
             // re-exported from Data.Foldable, not brought into scope implicitly by Prelude,
             // so `GHC.Exts.toList` / `Data.Map.toList` / `Data.Set.toList` do not collide.
+            let hidden = |name: &str| ImportItemSpec::Entity {
+                name: name.to_owned(),
+                is_type: false,
+                subs: ImportSubs::Absent,
+            };
             self.import_one(
                 "Prelude",
                 false,
                 None,
-                Some((
-                    true,
-                    vec![
-                        ImportItemSpec::Entity("fold".to_owned(), ImportSubs::Absent),
-                        ImportItemSpec::Entity("toList".to_owned(), ImportSubs::Absent),
-                    ],
-                )),
+                Some((true, vec![hidden("fold"), hidden("toList")])),
             )?;
         }
         if self.module != "Prelude" && self.module != "GHC.Prim" {
@@ -4376,7 +4380,7 @@ impl<'p> Infer<'p> {
                         if let Some(c) = it.child_rule("ConId") {
                             return Some(ImportItemSpec::Pattern(text(c)));
                         }
-                        let n = name_of(it.child_rule("Name")?);
+                        let name = name_of(it.child_rule("Name")?);
                         let subs = if it
                             .children
                             .iter()
@@ -4395,7 +4399,11 @@ impl<'p> Infer<'p> {
                                 ImportSubs::Absent
                             }
                         };
-                        Some(ImportItemSpec::Entity(n, subs))
+                        Some(ImportItemSpec::Entity {
+                            name,
+                            is_type: it.has_token("type"),
+                            subs,
+                        })
                     })
                     .collect();
                 (hiding, items)
@@ -4437,8 +4445,12 @@ impl<'p> Infer<'p> {
                 format!(" ({by})")
             };
             for item in items {
-                let (n, subs) = match item {
-                    ImportItemSpec::Entity(n, subs) => (n, subs),
+                let (n, is_type, subs) = match item {
+                    ImportItemSpec::Entity {
+                        name: n,
+                        is_type,
+                        subs,
+                    } => (n, *is_type, subs),
                     ImportItemSpec::Pattern(n) => {
                         if !hiding
                             && !iface.ctors.contains_key(n)
@@ -4452,11 +4464,17 @@ impl<'p> Infer<'p> {
                         continue;
                     }
                 };
+                if is_type && !iface.types.contains_key(n) {
+                    if hiding {
+                        continue;
+                    }
+                    return Err(format!("module '{module}' does not export '{n}'{note}"));
+                }
                 if !is_conname(n) && !n.starts_with(':') && iface.values.contains_key(n) {
                     vals.insert(n.clone());
                 } else if iface.types.contains_key(n) {
                     tys.insert(n.clone());
-                    if hiding && matches!(subs, ImportSubs::Absent) {
+                    if hiding && !is_type && matches!(subs, ImportSubs::Absent) {
                         cons.insert(n.clone());
                     }
                 } else if hiding || iface.pat_syns.contains_key(n) {
