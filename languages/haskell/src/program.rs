@@ -8,6 +8,7 @@
 use crate::extensions::{
     HaskellExtensionScope, check_scopes, prepare_library, prepare_source, syntax_error_hint,
 };
+use crate::ffi::HaskellFfi;
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
@@ -209,6 +210,8 @@ fn type_size(ty: &Ty) -> usize {
 pub struct HaskellCompileOutput {
     pub interface: HaskellInterface,
     pub core: FrontendCoreModule,
+    /// The C side of the `foreign` declarations (ADR 0184). `None` without any.
+    pub ffi: Option<HaskellFfi>,
 }
 
 /// Pre-injected external symbol signature for two-pass mutual recursion (ADR 0118).
@@ -388,6 +391,33 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Foreign.Marshal.Utils",
         include_str!("../lib/Foreign/Marshal/Utils.hs"),
     ),
+    (
+        "Data.ByteString.CString",
+        include_str!("../lib/Data/ByteString/CString.hs"),
+    ),
+    ("Foreign", include_str!("../lib/Foreign.hs")),
+    (
+        "Foreign.C.ConstPtr",
+        include_str!("../lib/Foreign/C/ConstPtr.hs"),
+    ),
+    ("Foreign.C.Error", include_str!("../lib/Foreign/C/Error.hs")),
+    (
+        "Foreign.C.String",
+        include_str!("../lib/Foreign/C/String.hs"),
+    ),
+    ("Foreign.C.Types", include_str!("../lib/Foreign/C/Types.hs")),
+    (
+        "Foreign.ForeignPtr",
+        include_str!("../lib/Foreign/ForeignPtr.hs"),
+    ),
+    (
+        "Foreign.Marshal.Array",
+        include_str!("../lib/Foreign/Marshal/Array.hs"),
+    ),
+    (
+        "Foreign.StablePtr",
+        include_str!("../lib/Foreign/StablePtr.hs"),
+    ),
     ("Foreign.Ptr", include_str!("../lib/Foreign/Ptr.hs")),
     (
         "Foreign.Storable",
@@ -397,8 +427,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
+    ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
+    ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
@@ -772,6 +804,20 @@ struct LoadedProgram {
 /// Parses text that CPP has already gone through.
 type ParseModuleFn<'a> = dyn FnMut(&str) -> Result<CstNode, String> + 'a;
 
+/// The library modules that only work with `MIMOID_FFI`. A program that imports one has the
+/// library of a program with `foreign` declarations (ADR 0184).
+const FFI_LIBRARY: &[&str] = &[
+    "Foreign",
+    "Foreign.C.ConstPtr",
+    "Foreign.C.Error",
+    "Foreign.C.String",
+    "Foreign.C.Types",
+    "Foreign.ForeignPtr",
+    "Foreign.Marshal.Array",
+    "Foreign.StablePtr",
+    "GHC.Foreign",
+];
+
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, bool>,
@@ -779,16 +825,23 @@ fn load_transitive_library_imports(
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<(), String> {
     let mut queue: Vec<String> = loaded.iter().flat_map(|l| imports_of(&l.root)).collect();
+    let ffi = loaded
+        .iter()
+        .any(|l| crate::ffi::has_foreign_decls(&l.root))
+        || queue.iter().any(|m| FFI_LIBRARY.contains(&m.as_str()));
     if ext.values().any(|b| *b) {
         queue.push("Data.String".to_owned());
+    }
+    if ffi {
+        queue.push("GHC.Exts".to_owned());
     }
     while let Some(m) = queue.pop() {
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
         if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
-            let prepared =
-                prepare_library(src).map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let prepared = prepare_library(src, ffi)
+                .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = parse_fn(&prepared.text)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = crate::derive::derived_instances_with(&root, parse_fn)
@@ -820,7 +873,7 @@ fn load_base_library_module(
     let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == module_name) else {
         return Err(format!("unknown base library module '{module_name}'"));
     };
-    let prepared = prepare_library(src)
+    let prepared = prepare_library(src, false)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = parse_fn(&prepared.text)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
@@ -1117,6 +1170,17 @@ pub fn compile_program_with_exports_and_options<I: ToSourceText>(
     with_compile_stack(|| compile_sources_with_exports(&sources, exports, options))
 }
 
+/// [`compile_program_with_exports_and_options`], with the interface and the C side of the
+/// `foreign` declarations (ADR 0184).
+pub fn compile_program_to_output<I: ToSourceText>(
+    files: &[I],
+    exports: &[String],
+    options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    with_compile_stack(|| compile_whole_program(&sources, exports, options))
+}
+
 /// Type-checks and lowers Haskell sources with the given subset policy and external
 /// symbol injections, returning both the polymorphic `HaskellInterface` and `FrontendCoreModule`.
 pub fn compile_program_with_options<I: ToSourceText>(
@@ -1241,9 +1305,16 @@ fn compile_sources_with_exports(
     exports: &[String],
     options: &HaskellCompileOptions,
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    Ok(vec![compile_whole_program(files, exports, options)?.core])
+}
+
+fn compile_whole_program(
+    files: &[SourceText],
+    exports: &[String],
+    options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
     let lp = load_sources(files, options, &mut parse_preprocessed)?;
-    let out = compile_loaded_with_options_and_exports(lp, options, exports)?;
-    Ok(vec![out.core])
+    compile_loaded_with_options_and_exports(lp, options, exports)
 }
 
 fn compile_sources_with_options(
@@ -1285,8 +1356,8 @@ fn compile_loaded_with_options_and_exports(
             inline_hints: &m.inline_hints,
         })
         .collect();
-    let core =
-        crate::lower::lower_program_with_exports(&prog, &lms, exports, options.keep_all_instances)?;
+    let (core, ffi) =
+        crate::lower::lower_program_with_ffi(&prog, &lms, exports, options.keep_all_instances)?;
     // ADR 0240: list only the instances whose dictionary the drop of ADR 0178 left.
     let defined: BTreeSet<&str> = core.funcs.iter().map(|f| f.name.as_str()).collect();
     interface.instances = interface
@@ -1295,7 +1366,11 @@ fn compile_loaded_with_options_and_exports(
         .filter(|i| defined.contains(i.core_symbol.as_str()))
         .cloned()
         .collect();
-    Ok(HaskellCompileOutput { interface, core })
+    Ok(HaskellCompileOutput {
+        interface,
+        core,
+        ffi,
+    })
 }
 
 #[cfg(test)]

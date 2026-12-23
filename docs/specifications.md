@@ -369,8 +369,8 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | 扱い | 拡張 |
 | --- | --- |
 | 有効か無効かで、同じソースの意味を変える | `CPP`、`OverloadedStrings` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`CUSKs`、`ConstrainedClassMethods`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MonoLocalBinds`、`MonomorphismRestriction`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `AllowAmbiguousTypes`、`Arrows`、`BinaryLiterals`、`BlockArguments`、`CApiFFI`、`ConstraintKinds`、`DataKinds`、`DatatypeContexts`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExplicitNamespaces`、`ExtendedLiterals`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`HexFloatLiterals`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`InterruptibleFFI`、`LiberalTypeSynonyms`、`LinearTypes`、`MultiParamTypeClasses`、`NPlusKPatterns`、`NamedWildCards`、`NullaryTypeClasses`、`NumericUnderscores`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`PostfixOperators`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`CApiFFI`、`CUSKs`、`ConstrainedClassMethods`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MonoLocalBinds`、`MonomorphismRestriction`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `AllowAmbiguousTypes`、`Arrows`、`BinaryLiterals`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DatatypeContexts`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExplicitNamespaces`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`HexFloatLiterals`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`MultiParamTypeClasses`、`NPlusKPatterns`、`NamedWildCards`、`NullaryTypeClasses`、`NumericUnderscores`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`PostfixOperators`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict`、`StrictData` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -378,6 +378,60 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 使うとエラーにする拡張のうち、`TemplateHaskell` の接合と引用、`QuasiQuotes` の引用、`StaticPointers` の `static` は `<拡張> syntax is not supported (ADR 0189)` のエラーにする。
 ほかは、構文、型、名前のエラーになる。構文のエラーには、そのソースで有効な、この扱いの拡張の名前を添える。
 拡張を無効にしても、GHC と違い、その構文を読む。たとえば `LambdaCase` を有効にしていないソースの `\case` も受け付ける。
+
+`foreign import` と `foreign export` で、C の関数を呼び、Haskell の関数を C に公開できる（[ADR 0184](adr/0184-call-c-functions-from-haskell.md)）。
+呼びかたは `ccall` と `capi` で、`safe`、`unsafe`、`interruptible` は同じに扱う。
+
+| 宣言 | 意味 |
+| --- | --- |
+| `foreign import ccall "F"` | Haskell の型から作った原型で `F` を呼ぶ。名前を省くと Haskell の名前を使う |
+| `foreign import capi "H.h F"` | `H.h` を `#include` した C で `F` を呼ぶ。`F` はマクロでもよい |
+| `foreign import capi "H.h value F"` | `F` の値を読む |
+| `foreign import ccall "&F"`、`capi "H.h &F"` | `F` の番地を返す |
+| `foreign export ccall "F" f :: T` | `f` を C の関数 `F` として公開する |
+
+`"wrapper"`、`"dynamic"`、`prim`、`javascript` は `foreign import "wrapper" is not supported (ADR 0184)` の形のエラーにする。
+同じ名前の公開が二つあると `foreign export <名前> is defined twice` のエラーにする。
+
+引数と結果に書ける型は次のとおりで、それを包む `newtype` と、それを指す型の別名でもよい。
+結果は `IO` に包んだものと `()` でもよい。
+ほかの型は `foreign import <名前>: type <型> cannot be passed to C (ADR 0184)` のエラーにする。
+
+| Haskell の型 | C の型 |
+| --- | --- |
+| `Int8` から `Int64`、`Word8` から `Word64` | `int8_t` から `int64_t`、`uint8_t` から `uint64_t` |
+| `Int`、`Word` | `int64_t`、`uint64_t` |
+| `Double`、`Float` | `double`、`float` |
+| `Bool` | `uint8_t`（`0` か `1`） |
+| `Foreign.C.Types` の型 | 対応する C の型（`CInt` は `int`） |
+| `Ptr a`、`FunPtr a`、`ConstPtr a`、`StablePtr a` | ポインター |
+
+`Foreign.C.Types` の幅は、64 ビットの macOS と Linux のものである。
+
+標準のライブラリは、C を使わない形と、C と `Ptr` を共有する形の二つを持つ。
+利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
+`alloca`、`malloc`、`FunPtr` など、`Foreign.Ptr`、`Foreign.Storable`、`Foreign.Marshal.Alloc`、`Foreign.Marshal.Utils` の一部の名前は、このときだけ使える。
+生成する C は、使われる関数の分だけである。
+後の形の `Ptr` は、バイト列の長さが 0 なら C の番地を、それ以外なら管理されたバイト列の中の位置を表す。
+
+- `malloc` の仲間、`newArray`、`newCString` は C の `malloc` の番地を返す。`free` は C の番地には C の `free` を呼び、管理された番地には何もしない。
+- `alloca` の仲間、`with`、`withArray`、`withCString`、`mallocForeignPtr` の仲間、`ByteString` の中身は、管理されたバイト列である。C に渡した番地は、C の関数か、`alloca` などに渡した動作が終わるまで有効である。
+- 空の `ByteString` と大きさ 0 の割り当ても、`NULL` でない番地を渡す。GHC は、空の `ByteString` に `NULL` を渡す。
+- `unsafePackCStringLen` は中身を写す。`unsafePackMallocCStringLen` は写した後すぐに元の領域を解放する。
+- `newForeignPtr` の後始末の関数は、`finalizeForeignPtr` を呼んだときか、プログラムの終わりに一度だけ呼ぶ。値が使われなくなった時点では呼ばない。
+- `StablePtr` は、`freeStablePtr` を呼ぶまで値を保つ。
+- `CString` と `GHC.Foreign` の文字の符号化は、いつも UTF-8 である。
+- `getErrno` は、最後に戻った C の関数の直後の `errno` を返す。
+
+C の関数の中から、公開した関数を呼び返せる。
+公開した関数の捕まえない例外と実行時のエラーは、診断を標準エラー出力に書き、終了コード 70 でプログラムを止める。
+Haskell を動かしているスレッドのほかからの呼び返しも、同じく止める。
+
+`mimoid-hs` は、`--c-source <ファイル>`（一緒にコンパイルする C）、`--c-include <ディレクトリ>`（ヘッダーを探す場所）、`--link-arg <引数>`（リンクの引数）を受け取る。
+`--emit exe` と `--emit sharedlib` では、生成した C とこれらを `CC`（既定は `cc`）でコンパイルしてリンクする。
+ほかの `--emit` では、生成した C を `<出力>.ffi/` に書く。
+API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `ffi` に、C の本文と宣言の一覧が入る。
+`wasm32-*` では `foreign import <名前>: C functions are not supported for <対象> (ADR 0184)` のエラーにする。
 
 `prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
 

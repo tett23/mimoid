@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE CPP #-}
 -- Data.ByteString.Unsafe (ADR 0132): CStringLen / Ptr ByteString interop.
 module Data.ByteString.Unsafe
   ( unsafeIndex
@@ -7,6 +8,10 @@ module Data.ByteString.Unsafe
   , unsafeTail
   , unsafeTake
   , unsafeDrop
+#ifdef MIMOID_FFI
+  , unsafeUseAsCString
+  , unsafePackCString
+#endif
   , unsafeUseAsCStringLen
   , unsafePackCStringLen
   , unsafePackMallocCStringLen
@@ -27,11 +32,18 @@ import GHC.Exts
   )
 import GHC.ForeignPtr (ForeignPtr (..), ForeignPtrContents (..))
 import GHC.IO (IO (..))
+#ifdef MIMOID_FFI
+import Data.ByteString.CString (packCString, packCStringLen, unsafeUseAsCStringLen)
+import Foreign.C.String (CString, CStringLen)
+import Foreign.Marshal.Alloc (free)
+#endif
 
 prim'bytesLen :: MutableByteArray# RealWorld -> Int#
 prim'narrowWord8 :: Int -> Word8
 
+#ifndef MIMOID_FFI
 type CStringLen = (Ptr Char, Int)
+#endif
 
 unsafeIndex :: BSI.ByteString -> Int -> Word8
 unsafeIndex bs i = prim'narrowWord8 (BSI.unsafeIndex bs i)
@@ -48,6 +60,23 @@ unsafeTake n bs = BS.take n bs
 unsafeDrop :: Int -> BSI.ByteString -> BSI.ByteString
 unsafeDrop n bs = BS.drop n bs
 
+#ifdef MIMOID_FFI
+-- C memory is copied: a ByteString is always a byte array of Haskell (ADR 0184).
+unsafePackCStringLen :: CStringLen -> IO BSI.ByteString
+unsafePackCStringLen = packCStringLen
+
+unsafePackCString :: CString -> IO BSI.ByteString
+unsafePackCString = packCString
+
+unsafePackMallocCStringLen :: CStringLen -> IO BSI.ByteString
+unsafePackMallocCStringLen (p, n) = do
+  b <- packCStringLen (p, n)
+  free p
+  pure b
+
+unsafeUseAsCString :: BSI.ByteString -> (CString -> IO a) -> IO a
+unsafeUseAsCString b f = unsafeUseAsCStringLen b (\(p, _) -> f p)
+#else
 unsafeUseAsCStringLen :: BSI.ByteString -> (CStringLen -> IO a) -> IO a
 unsafeUseAsCStringLen (BSI.BS (ForeignPtr addr# _) len) f =
   f (castPtr (Ptr addr#), len)
@@ -68,3 +97,4 @@ unsafePackMallocCStringLen (Ptr (Addr# buf _ off), len) =
        in if I# off == 0 && len == fullLen
             then pure (unsafeCoerce# buf)
             else unsafePackCStringLen (Ptr (Addr# buf (unsafeCoerce# ()) off), len)
+#endif

@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- Strict byte strings (ADR 0049, ADR 0140); see Data.ByteString.Internal. `take` and
 -- `stripPrefix` copy the bytes they return.
 module Data.ByteString
@@ -16,10 +17,19 @@ module Data.ByteString
   , readFile
   , hGetSome
   , hPut
+#ifdef MIMOID_FFI
+  , packCString
+  , packCStringLen
+  , useAsCString
+  , useAsCStringLen
+#endif
   ) where
 
 import Prelude hiding (drop, length, null, readFile, splitAt, take)
 import Control.Exception (IOErrorType (..), IOException (..), throwIO)
+#ifdef MIMOID_FFI
+import Data.ByteString.CString (packCString, packCStringLen, useAsCString, useAsCStringLen)
+#endif
 import Data.ByteString.Internal
 import Data.String (IsString (..))
 import Data.Word (Word8)

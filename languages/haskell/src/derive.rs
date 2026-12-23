@@ -226,8 +226,8 @@ pub fn derived_instances_with_parser(
     derived_instances_with(root, &mut |src| parse_module_with_parser(src, None, parser))
 }
 
-/// The module with an instance declaration appended for each derived class,
-/// parsing generated instance declarations through `parse_fn`.
+/// The module with an instance declaration appended for each derived class, and a binding for
+/// each `foreign export` (ADR 0184), parsing the generated declarations through `parse_fn`.
 pub fn derived_instances_with(
     root: &CstNode,
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
@@ -281,6 +281,7 @@ pub fn derived_instances_with(
             }
         }
     }
+    src.push_str(&crate::ffi::export_bindings(root)?);
     let mut out = root.clone();
     if src.is_empty() {
         return Ok(out);

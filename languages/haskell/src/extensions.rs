@@ -78,7 +78,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("BangPatterns", Syntax),
     ext("BinaryLiterals", RejectUse),
     ext("BlockArguments", RejectUse),
-    ext("CApiFFI", RejectUse),
+    ext("CApiFFI", Syntax),
     ext("CPP", Semantic),
     ext("CUSKs", Syntax),
     ext("ConstrainedClassMethods", Syntax),
@@ -126,7 +126,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
         Syntax,
         &[("TypeSynonymInstances", true)],
     ),
-    ext("ForeignFunctionInterface", RejectUse),
+    ext("ForeignFunctionInterface", Syntax),
     implying(
         "FunctionalDependencies",
         RejectUse,
@@ -147,7 +147,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     implying("ImpredicativeTypes", RejectUse, &[("RankNTypes", true)]),
     ext("IncoherentInstances", RejectUse),
     ext("InstanceSigs", Syntax),
-    ext("InterruptibleFFI", RejectUse),
+    ext("InterruptibleFFI", Syntax),
     implying(
         "JavaScriptFFI",
         RejectDeclaration,
@@ -669,9 +669,12 @@ pub fn prepare_source(
     prepare(&src.text, Some(&src.path), given, cpp_defines)
 }
 
-/// [`prepare_source`] for a library module, which follows only its own pragmas.
-pub fn prepare_library(source: &str) -> Result<PreparedSource, String> {
-    prepare(source, None, Vec::new, &[])
+/// [`prepare_source`] for a library module, which follows only its own pragmas. With `ffi`,
+/// CPP defines `MIMOID_FFI` in it (ADR 0184).
+pub fn prepare_library(source: &str, ffi: bool) -> Result<PreparedSource, String> {
+    let name = crate::ffi::FFI_CPP_NAME.to_owned();
+    let defines = [(name, "1".to_owned())];
+    prepare(source, None, Vec::new, if ffi { &defines } else { &[] })
 }
 
 fn prepare(

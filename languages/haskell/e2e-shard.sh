@@ -16,7 +16,8 @@
 # 51172940614 of 2026-12-22 (adr0173: the last one only; adr0182_i1: the slowest run, since it
 # varies most; adr0174: estimated from its CPU time against adr0152_i1 and adr0169_i1 on one
 # machine). The rows of adr0175 are estimates: CPU times on macOS, divided by the ratio of three
-# adr0135 and adr0173 tests to this table. Other tests count as 7 seconds, their mean. A missing
+# adr0135 and adr0173 tests to this table. The rows of adr0193 and adr0213 are from the macos-15
+# job of CI run 51273890015. Other tests count as 7 seconds, their mean. A missing
 # or old entry only makes the shards less even.
 set -eu
 
@@ -37,6 +38,7 @@ adr0187::adr0187_i1_local_tail_recursion_uses_constant_stack 36
 adr0187::adr0187_i2_local_functions_match_closures 35
 adr0173::adr0173_i1_word8_and_int8_checksums_match_ghc_for_all_pairs 33
 adr0180::adr0180_i1_same_named_classes_are_distinct 30
+adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 30
 adr0180::adr0180_i5_instance_symbols_are_unique 29
 e2e::adr0048_i5_existing_haskell_e2e_unchanged 29
 adr0182_lib::adr0182_i14_general_deep_code_in_library 28
@@ -68,6 +70,7 @@ adr0174::adr0174_i1_haskell_lazy_fields_match_literal_patterns 16
 e2e::adr0049_i3_overloaded_strings_and_coerce 15
 adr0152::adr0152_i1_i2_i3_a2_labels_5tuple_set 15
 e2e::adr0049_i3_lazy_text_builder_and_uarray 15
+adr0213::adr0213_i4_primitive_strings_reject_wide_characters 16
 adr0175::adr0175_i9_natural_never_goes_negative 15
 '
 

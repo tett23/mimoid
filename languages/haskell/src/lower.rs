@@ -52,6 +52,8 @@ use std::path::Path;
 #[cfg(feature = "peghs")]
 use std::sync::OnceLock;
 
+mod foreign;
+
 type E = FrontendExpr;
 type R<T> = Result<T, String>;
 
@@ -216,6 +218,16 @@ pub fn lower_program_with_exports(
     exports: &[String],
     keep_all_instances: bool,
 ) -> R<FrontendCoreModule> {
+    Ok(lower_program_with_ffi(prog, mods, exports, keep_all_instances)?.0)
+}
+
+/// [`lower_program_with_exports`] with the C side of the `foreign` declarations (ADR 0184).
+pub fn lower_program_with_ffi(
+    prog: &Program,
+    mods: &[LowerModule],
+    exports: &[String],
+    keep_all_instances: bool,
+) -> R<(FrontendCoreModule, Option<crate::ffi::HaskellFfi>)> {
     let mut out = Out {
         exact_names: Fresh::with_prefix("_int"),
         ..Out::default()
@@ -333,7 +345,8 @@ pub fn lower_program_with_exports(
             ),
         ));
     }
-    let mut core = make_module("haskell", out.ctors, out.funcs);
+    let ctors = std::mem::take(&mut out.ctors);
+    let mut core = make_module("haskell", ctors, std::mem::take(&mut out.funcs));
     let entry_name = mods.iter().find(|m| m.is_entry).map(|m| m.name);
     // The modules whose exports a caller can use: those that it passed, and the entry, which is
     // a library module when that is what the caller compiles.
@@ -342,15 +355,19 @@ pub fn lower_program_with_exports(
         .filter(|m| m.is_entry || !m.is_lib)
         .map(|m| m.name)
         .collect();
+    foreign::hide_export_bindings(&mut core, &out);
     let renames = apply_exports(&mut core, prog, entry_name, &caller_modules, exports)?;
+    foreign::add_exports(&mut core, &mut out);
+    let mut ffi = None;
     let any_optional_io = out.uses_does_file_exist
         || out.uses_path_is_symlink
         || out.uses_file_size
         || out.uses_read_file_into
         || out.uses_hget_some_into
         || out.uses_hput_bytes;
-    if any_optional_io {
+    if any_optional_io || !out.foreign.is_empty() {
         let reachable = reachable_funcs(&core, &out.user_funcs, !exports.is_empty());
+        ffi = std::mem::take(&mut out.foreign).finish(&mut core, &reachable);
         type OptionalEffect = (
             bool,
             &'static str,
@@ -439,7 +456,7 @@ pub fn lower_program_with_exports(
     }
     roots.extend(kept_dictionaries.iter().map(|&name| name.to_owned()));
     declare_cafs(&mut core, candidates, roots)?;
-    Ok(core)
+    Ok((core, ffi))
 }
 
 /// Drops the base library functions that no root reaches (ADR 0178). The roots are
@@ -999,6 +1016,8 @@ struct Out {
     uses_hget_some_into: bool,
     /// Whether `Data.ByteString.hPut` (`prim'hPutBytes`) was referenced (ADR 0140).
     uses_hput_bytes: bool,
+    /// The `foreign` declarations (ADR 0184).
+    foreign: foreign::Foreign,
     /// Top-level function names emitted from non-library (user) modules.
     user_funcs: BTreeSet<String>,
     /// Names of every function pushed to `funcs` while lowering a base library module (ADR 0178).
@@ -4347,7 +4366,8 @@ impl Lw<'_> {
                     let addr_ctor = self.ctor("GHC.Exts", "Addr#")?;
                     let fp_ctor = self.ctor("GHC.ForeignPtr", "ForeignPtr")?;
                     let fpc_ctor = self.ctor("GHC.ForeignPtr", "PlainForeignPtr")?;
-                    let addr_expr = self.build_con(&addr_ctor, vec![var(&bs_tmp), unit(), int(0)]);
+                    let slots = self.no_slots();
+                    let addr_expr = self.build_con(&addr_ctor, vec![var(&bs_tmp), slots, int(0)]);
                     let fpc_expr = self.build_con(&fpc_ctor, Vec::new());
                     let fp_expr = self.build_con(&fp_ctor, vec![addr_expr, fpc_expr]);
                     let len_expr = prim(PrimOp::BytesLen, vec![var(&bs_tmp)]);
@@ -4765,6 +4785,7 @@ impl Lw<'_> {
                 self.push_fn_with_hint(&n, sym, Vec::new(), body);
             }
         }
+        self.foreign_decls()?;
         self.field_selectors(&decls)?;
         self.lower_pat_syns()?;
         let mut inst_i = 0;

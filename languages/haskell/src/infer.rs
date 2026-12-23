@@ -103,6 +103,7 @@ pub struct CtorInfo {
     pub scheme: Scheme,
     pub fields: Vec<String>,
     pub strict_fields: Vec<bool>,
+    pub is_newtype: bool,
     pub arity: usize,
     /// All constructors of the type, in declaration order.
     pub siblings: Vec<String>,
@@ -223,6 +224,9 @@ pub struct TypeInfo {
     pub wild_records: HashMap<Key, Vec<(String, Occ)>>,
     /// Pattern synonyms declared in this module (ADR 0136).
     pub pat_syns: Vec<PatSynInfo>,
+    /// The types of the `foreign import`s of this module, and of the bindings of its
+    /// `foreign export`s (ADR 0184), by name.
+    pub foreign: BTreeMap<String, Ty>,
 }
 
 fn dm_sym(module_sym: &str, class: &str, method: &str) -> String {
@@ -574,6 +578,8 @@ pub struct Infer<'p> {
     imported_quals: BTreeSet<String>,
     pat_syn_decls: Vec<PatSynDecl>,
     own_pat_syns: Vec<PatSynInfo>,
+    /// See [`TypeInfo::foreign`].
+    foreign_types: BTreeMap<String, Ty>,
 }
 
 struct PatSynDecl {
@@ -865,7 +871,7 @@ impl<'p> Infer<'p> {
     }
 }
 
-fn display_ty(t: &Ty) -> String {
+pub(crate) fn display_ty(t: &Ty) -> String {
     fn strip(t: &Ty) -> Ty {
         match t {
             Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
@@ -3285,6 +3291,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         imported_quals: BTreeSet::new(),
         pat_syn_decls: Vec::new(),
         own_pat_syns: Vec::new(),
+        foreign_types: BTreeMap::new(),
     };
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
@@ -3300,6 +3307,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 scheme: scheme.clone(),
                 fields: Vec::new(),
                 strict_fields: vec![true],
+                is_newtype: false,
                 arity: 1,
                 siblings: vec![cname.to_owned()],
             };
@@ -3346,6 +3354,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             scheme: scheme.clone(),
             fields: Vec::new(),
             strict_fields: vec![true, true],
+            is_newtype: false,
             arity: 2,
             siblings: vec!["BS".to_owned()],
         };
@@ -3453,6 +3462,7 @@ impl<'p> Infer<'p> {
                 },
                 fields: Vec::new(),
                 strict_fields: vec![false, false],
+                is_newtype: false,
                 arity: 2,
                 siblings: vec!["[]".to_owned(), ":".to_owned()],
             },
@@ -3695,8 +3705,31 @@ impl<'p> Infer<'p> {
                 );
             }
         }
+        for d in crate::ffi::import_decls(m.root)? {
+            if self.own_top.contains_key(&d.name) {
+                return Err(format!("'{}' is defined twice", d.name));
+            }
+            let scheme = self.sig_scheme(d.ty)?;
+            self.foreign_types.insert(d.name.clone(), scheme.ty.clone());
+            let kind = ValKind::Fn {
+                sym: fn_symbol(m, &d.name, is_exported(m.root, &d.name)),
+                arity: crate::ffi::arity(&scheme.ty),
+            };
+            self.own_top.insert(
+                d.name.clone(),
+                ValInfo {
+                    name: d.name,
+                    module: self.module.clone(),
+                    scheme,
+                    kind,
+                },
+            );
+        }
         for (n, te) in &g.sigs {
             let scheme = self.sig_scheme(te)?;
+            if n.starts_with(crate::ffi::EXPORT_PREFIX) {
+                self.foreign_types.insert(n.clone(), scheme.ty.clone());
+            }
             let has_def = self.own_top.contains_key(n);
             if has_def {
                 if let Some(v) = self.own_top.get_mut(n) {
@@ -3823,6 +3856,7 @@ impl<'p> Infer<'p> {
                     scheme,
                     fields,
                     strict_fields,
+                    is_newtype: dd.kind == "NewtypeDecl",
                     arity,
                     siblings: siblings.clone(),
                 },
@@ -4533,7 +4567,10 @@ impl<'p> Infer<'p> {
     }
 
     fn finish(&mut self, _n_old: usize) -> R<TypeInfo> {
-        let mut info = TypeInfo::default();
+        let mut info = TypeInfo {
+            foreign: self.foreign_types.clone(),
+            ..TypeInfo::default()
+        };
         for (k, name, module, res, ids, ty) in std::mem::take(&mut self.occ_raw) {
             let dicts = ids
                 .iter()

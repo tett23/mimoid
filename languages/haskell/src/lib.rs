@@ -1,6 +1,7 @@
 pub mod cpp;
 pub mod derive;
 pub mod extensions;
+pub mod ffi;
 pub mod fixed;
 pub mod infer;
 pub mod lower;
