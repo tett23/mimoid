@@ -1,6 +1,6 @@
 # ADR 0175: Haskell の `Integer` と `Natural` を `Int` から独立させ、正確な整数で計算する
 
-Status: superseded-pending [{"part":"除算と `show` の手順、`2^4096` での停止、`2^4096` 以上の定数を誤りにすること、`shiftR` が `4096` 以上の量で `0` か `-1` を返すこと","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"},{"part":"`round` を `Double -> b` の関数とする型と、`toRational` を `Double` にする決まり（値の決まりは変えない）","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"},{"part":"除数が `0`、負の量のシフトと負の位置、`Natural` が負になる失敗を `ErrorCall` で投げる部分（文面と条件は変えない）","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}]
+Status: superseded [{"part":"除算と `show` の手順、`2^4096` での停止、`2^4096` 以上の定数を誤りにすること、`shiftR` が `4096` 以上の量で `0` か `-1` を返すこと","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"},{"part":"`round` を `Double -> b` の関数とする型と、`toRational` を `Double` にする決まり（値の決まりは変えない）","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"},{"part":"除数が `0`、負の量のシフトと負の位置、`Natural` が負になる失敗を `ErrorCall` で投げる部分（文面と条件は変えない）","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}]
 
 ## 文脈
 

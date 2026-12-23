@@ -804,28 +804,29 @@ True
     }
 }
 
-/// Checks the lines of a part of the table that `fixtures/adr0175/Generate.hs` wrote with GHC.
-fn assert_generated(part: usize, lines: usize) {
+/// The program that checks a part of the table that `fixtures/adr0175/Generate.hs` wrote with
+/// GHC. It prints the number of lines, and the lines with a wrong result.
+fn check_generated(part: usize) -> String {
     let results = include_str!("fixtures/adr0175/results.txt");
     let table = results
         .split("\n\n")
         .nth(part)
         .expect("a part of the table");
-    let src = include_str!("fixtures/adr0175/Check.hs");
-    assert_output(
-        &src.replace("@ROWS@", &table.replace('\n', "\\n")),
-        &format!("{lines}\n"),
-    );
+    include_str!("fixtures/adr0175/Check.hs").replace("@ROWS@", &table.replace('\n', "\\n"))
 }
 
 #[test]
 fn adr0175_i1_generated_values_match_ghc() {
-    assert_generated(0, 400);
+    assert_output(&check_generated(0), "400\n");
 }
 
+/// Up to 4095 bits. One pair takes seconds, so there are only four of them, and `wasm32-wasip1`,
+/// whose code is that of the other wasm target, is left out.
 #[test]
 fn adr0175_i1_long_generated_values_match_ghc() {
-    assert_generated(1, 10);
+    let src = check_generated(1);
+    let mods = compile_program(&[SourceText::utf8("Main.hs", &src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "6\n");
 }
 
 #[test]

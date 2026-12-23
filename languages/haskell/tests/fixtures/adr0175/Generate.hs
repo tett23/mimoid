@@ -64,7 +64,7 @@ main :: IO ()
 main = do
   mapM_ (putStrLn . line) (pairs 400 0 256 (randoms 175))
   putStrLn ""
-  mapM_ (putStrLn . line) (pairs 8 257 4095 (randoms 4095))
+  mapM_ (putStrLn . line) (pairs 4 257 4095 (randoms 4095))
   let longest = fst (number 4095 (randoms 1))
   mapM_ (putStrLn . shown) [abs longest, negate (abs longest)]
   where
