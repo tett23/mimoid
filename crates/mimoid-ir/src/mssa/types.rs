@@ -385,7 +385,9 @@ pub(super) fn analyze_closed_ctor_fields_with_seeds(
                             }
                         }
                     }
-                    SsaInst::MakeImmortal { obj } | SsaInst::ExcThrow { val: obj } => {
+                    SsaInst::MakeImmortal { obj }
+                    | SsaInst::MakeCyclic { obj }
+                    | SsaInst::ExcThrow { val: obj } => {
                         if *obj < tags_of[fi].len() {
                             escaping_tags.extend(tags_of[fi][*obj].iter().copied());
                         }
@@ -1642,6 +1644,7 @@ pub(super) fn infer_func_vreg_types(
                     | SsaInst::Drop { .. }
                     | SsaInst::StoreField { .. }
                     | SsaInst::MakeImmortal { .. }
+                    | SsaInst::MakeCyclic { .. }
                     | SsaInst::ExcThrow { .. } => {}
                     SsaInst::ThunkYield { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));

@@ -106,7 +106,7 @@ pub(super) fn compute_escaped_vregs_into(
                 SsaInst::ExcThrow { val } => {
                     escaped_out.insert(*val);
                 }
-                SsaInst::MakeImmortal { obj } => {
+                SsaInst::MakeImmortal { obj } | SsaInst::MakeCyclic { obj } => {
                     escaped_out.insert(*obj);
                 }
                 SsaInst::DropReuse { src, .. } => {

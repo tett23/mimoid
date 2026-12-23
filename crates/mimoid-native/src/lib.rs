@@ -5,8 +5,9 @@ pub mod linker;
 pub mod macho;
 pub mod x86_64;
 
-pub use mimoid_ir::NativeCodeMetrics;
+use mimoid_ir::NativeCodeMetrics;
 use mimoid_ir::builtins::ValType;
+pub use mimoid_ir::cycle_rt::{CYCLE_STATE_BYTES, CycleWord};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
@@ -165,6 +166,7 @@ pub(crate) fn inst_defs_uses(
         } => (Some(*dst), vec![*thunk_self, *child], Vec::new(), true),
         SsaInst::StoreField { obj, val, .. } => (None, vec![*obj, *val], Vec::new(), false),
         SsaInst::MakeImmortal { obj } => (None, vec![*obj], Vec::new(), false),
+        SsaInst::MakeCyclic { obj } => (None, vec![*obj], Vec::new(), true),
         SsaInst::DropReuse { dst_token, src, .. } => {
             (Some(*dst_token), vec![*src], Vec::new(), true)
         }
@@ -744,6 +746,22 @@ pub(crate) fn plan_parallel_copies(pairs: &[(RegLoc, RegLoc)], scratch_reg: u8) 
 
 pub(crate) const TAG_STRING: u32 = 0x5354_5200; // "STR\0"
 pub(crate) const TAG_CLOSURE: u32 = 0x434C_4F53; // "CLOS"
+const _: () = assert!(
+    TAG_STRING == mimoid_ir::cycle_rt::TAG_STRING
+        && TAG_CLOSURE == mimoid_ir::cycle_rt::TAG_CLOSURE
+);
+/// State that `__mimoid_reset_heap` clears (ADR 0209).
+pub(crate) const CYCLE_RESET_WORDS: [CycleWord; 4] = [
+    CycleWord::ListLen,
+    CycleWord::Made,
+    CycleWord::MadeLimitExtra,
+    CycleWord::UsedLimitExtra,
+];
+/// Internal names of the cycle collection (ADR 0209).
+pub(crate) const CYCLE_NEW_SYM: &str = "__mimoid_cyc_new";
+pub(crate) const CYCLE_COLLECT_SYM: &str = "__mimoid_collect_cycles";
+/// Returns the address of the state, in outputs that check themselves.
+pub(crate) const CYCLE_STATE_SYM: &str = "__mimoid_test_cycle_state";
 
 /// Counts total, load/store, and branch instructions in an AArch64 4-byte fixed-width `.text` section.
 #[must_use]
@@ -1044,6 +1062,9 @@ pub struct RodataPool {
     /// `(kind, rodata offset, byte length)` of each runtime-failure message, present only when
     /// the program can report one (root ADR 0163, 0170).
     pub runtime_fail_msgs: Vec<(RuntimeFailure, usize, usize)>,
+    /// Data offset of the state of the cycle collection, when the program makes candidates
+    /// (ADR 0209).
+    pub cycle_state: Option<usize>,
 }
 
 /// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
@@ -1074,6 +1095,7 @@ impl RodataPool {
         NATIVE_DATA_SIZE
             + self.closure_data_offsets.len() * 32
             + self.cyclic.caf_cells.len() * CAF_CELL_BYTES
+            + self.cycle_state.map_or(0, |_| CYCLE_STATE_BYTES)
     }
 }
 
@@ -1230,6 +1252,16 @@ pub(crate) fn collect_host_indices(
     map
 }
 
+/// Whether some cell takes part in the cycle collection (ADR 0209).
+pub(crate) fn program_has_candidates(program: &SsaProgram) -> bool {
+    program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, SsaInst::MakeCyclic { .. }))
+}
+
 /// Whether a library goes on with 0 after an exact overflow. Every other output stops, so that
 /// the caller cannot use a wrong value unnoticed (root ADR 0170).
 pub(crate) fn exact_overflow_continues(limits: &ResourceLimits) -> bool {
@@ -1334,7 +1366,7 @@ impl RodataPool {
             let mut immortal_vregs = BitSet::with_bits(func.num_vregs);
             for bb in &func.blocks {
                 for inst in &bb.insts {
-                    if let SsaInst::MakeImmortal { obj } = inst {
+                    if let SsaInst::MakeImmortal { obj } | SsaInst::MakeCyclic { obj } = inst {
                         immortal_vregs.insert(*obj);
                     }
                 }
@@ -1407,14 +1439,20 @@ impl RodataPool {
                 (k, off, len)
             })
             .collect();
-        Self {
+        let mut pool = Self {
             bytes,
             offsets,
             bigint_offsets,
             closure_data_offsets,
             cyclic,
             runtime_fail_msgs,
+            cycle_state: None,
+        };
+        // After everything else, so that programs without a candidate keep their layout.
+        if program_has_candidates(program) {
+            pool.cycle_state = Some(pool.data_size());
         }
+        pool
     }
 }
 

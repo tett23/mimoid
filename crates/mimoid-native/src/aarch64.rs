@@ -1,20 +1,21 @@
 use super::{CONCURRENT_CALL_MESSAGE, DATA_OFF_CALL_OWNER};
 use super::{
-    CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR,
-    DATA_OFF_ERR_ORIGIN, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD,
-    DATA_OFF_FORCE_CONT_LEN, DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT,
-    DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
-    DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX,
-    DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
-    ListHelpers, MIMOID_EXIT_RUNTIME_ERROR, NATIVE_ALLOC_COOKIE, NATIVE_ALLOC_COOKIE_MMAP,
-    NATIVE_ARENA_BYTES, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
-    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT,
-    NATIVE_FREELIST_BIN_SIZES, NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc,
-    NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool,
-    TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding, collect_host_indices,
-    exact_overflow_continues, host_opaque_type_id, native_runtime_fail_code,
-    pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
-    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    CYCLE_COLLECT_SYM, CYCLE_NEW_SYM, CYCLE_RESET_WORDS, CYCLE_STATE_SYM, CopyOp,
+    CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_ERR_ORIGIN,
+    DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD, DATA_OFF_FORCE_CONT_LEN,
+    DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT, DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL,
+    DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT,
+    DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX, DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED,
+    DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED, ListHelpers, MIMOID_EXIT_RUNTIME_ERROR,
+    NATIVE_ALLOC_COOKIE, NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES, NATIVE_ERR_CYCLIC_THUNK,
+    NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
+    NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
+    NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
+    RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
+    allocate_linear_scan_excluding, collect_host_indices, exact_overflow_continues,
+    host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies,
+    program_has_exact_ops, program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims,
+    small_int_imm_native,
 };
 use super::{
     DATA_OFF_BIG_HEAD, DATA_OFF_FORCE_CONT_SPARE, DATA_OFF_SPAN_ALL, DATA_OFF_SPAN_CACHE,
@@ -29,6 +30,7 @@ use super::{
 };
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
+use mimoid_ir::cycle_rt::{CycleSettings, collect_routine, new_candidate_routine};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
@@ -41,6 +43,8 @@ use mimoid_ir::mssa::{
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
 use std::collections::BTreeMap;
+
+mod cycles;
 
 const REG_FRAME: u8 = 29;
 const REG_SP: u8 = 31;
@@ -804,6 +808,11 @@ pub fn emit_aarch64_program_with_options(
         }
     };
 
+    if rodata.cycle_state.is_some() && !opts.reclaims_cycles() {
+        return Err(LowerError::new("this output has no cycle collection"));
+    }
+    let cycle = rodata.cycle_state.map(|at| (at, opts.cycle_settings));
+
     // Emit runtime helpers.
     emit_rt_helpers(
         &mut asm,
@@ -822,6 +831,7 @@ pub fn emit_aarch64_program_with_options(
         has_thunks,
         has_thunk_yield,
         !host_indices.is_empty(),
+        cycle,
         &fn_lookup.adapter_funcs,
         !fn_lookup.bounce_adapter_funcs.is_empty(),
         &user_sym,
@@ -1081,6 +1091,7 @@ fn emit_rt_helpers<F>(
     has_thunks: bool,
     has_thunk_yield: bool,
     has_host_calls: bool,
+    cycle: Option<(usize, CycleSettings)>,
     _adapter_funcs: &[&SsaFunc],
     _has_bounces: bool,
     user_sym: &F,
@@ -1706,6 +1717,26 @@ where
     asm.mov_imm64(0, 0);
     asm.ret();
 
+    if let Some((state, settings)) = cycle {
+        symbols.push(NativeSymbol {
+            name: CYCLE_NEW_SYM.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        cycles::emit_routine(asm, &new_candidate_routine(&settings), state, os);
+        push_rt(symbols, CYCLE_COLLECT_SYM, asm.pos());
+        cycles::emit_routine(asm, &collect_routine(&settings), state, os);
+        if settings.check {
+            push_rt(symbols, CYCLE_STATE_SYM, asm.pos());
+            asm.adrp_add(0, RelocTarget::Data(state));
+            asm.ret();
+        }
+    } else if is_library && opts.reclaims_cycles() {
+        // No candidate, no cycle: the public function has nothing to do.
+        push_rt(symbols, CYCLE_COLLECT_SYM, asm.pos());
+        asm.ret();
+    }
+
     // 3. __mimoid_drop_reuse(src: x0) -> x0
     symbols.push(NativeSymbol {
         name: "__mimoid_drop_reuse".to_owned(),
@@ -1777,8 +1808,13 @@ where
         asm.ret();
     } else {
         asm.ldrsw_base(T0, 0, 0);
-        asm.cmp_imm12(T0, 0);
-        asm.b_cond_label(Cond::Le, dup_done);
+        if cycle.is_some() {
+            // The count of a candidate is negative (ADR 0209).
+            asm.cbz_label(T0, dup_done);
+        } else {
+            asm.cmp_imm12(T0, 0);
+            asm.b_cond_label(Cond::Le, dup_done);
+        }
         asm.mov_imm64(T1, i32::MAX as u64);
         asm.cmp_reg(T0, T1);
         asm.b_cond_label(Cond::Eq, dup_done);
@@ -1791,6 +1827,7 @@ where
     // 3c. __mimoid_drop(src: x0)
     push_rt(symbols, "__mimoid_drop", asm.pos());
     let drop_done = asm.new_label();
+    let candidate = cycle.map(|(_, settings)| (asm.new_label(), settings));
     asm.cmp_imm12(0, 0xFFF);
     asm.b_cond_label(Cond::Le, drop_done);
     asm.mov_imm64(T0, 7);
@@ -1814,7 +1851,7 @@ where
     } else {
         asm.ldrsw_base(T0, 0, 0);
         asm.cmp_imm12(T0, 0);
-        asm.b_cond_label(Cond::Le, drop_done);
+        asm.b_cond_label(Cond::Le, candidate.map_or(drop_done, |(l, _)| l));
         asm.mov_imm64(T1, i32::MAX as u64);
         asm.cmp_reg(T0, T1);
         asm.b_cond_label(Cond::Eq, drop_done);
@@ -1825,7 +1862,7 @@ where
     }
 
     if !as_exe {
-        emit_drop_reclaim_arm(asm, is_mt, has_mut_ops);
+        emit_drop_reclaim_arm(asm, is_mt, has_mut_ops, cycle.map(|(_, settings)| settings));
         symbols.push(NativeSymbol {
             name: "__mimoid_free_cell".to_owned(),
             offset: asm.pos(),
@@ -1958,6 +1995,12 @@ where
     }
     asm.bind(drop_done);
     asm.ret();
+    if let Some((candidate, settings)) = candidate {
+        // Apart from the path of ordinary cells (ADR 0209 I5).
+        asm.bind(candidate);
+        emit_candidate_dec_arm(asm, settings, drop_done);
+        asm.b_label(drop_done);
+    }
 
     // 4. __mimoid_str_eq(lhs: x0, rhs: x1) -> x0
     symbols.push(NativeSymbol {
@@ -3196,6 +3239,14 @@ where
                 asm.str_base(T1, T0, DATA_OFF_FORCE_CONT_HEAD);
                 asm.str_base(T1, T0, DATA_OFF_FORCE_CONT_LEN);
             }
+            if let Some((state, _)) = cycle {
+                // The candidates went with the heap; the pages of the list stay (ADR 0209).
+                asm.mov_imm64(T1, 0);
+                for w in CYCLE_RESET_WORDS {
+                    asm.adrp_add(T0, RelocTarget::Data(state + w as usize * 8));
+                    asm.str_base(T1, T0, 0);
+                }
+            }
             emit_reset_cyclic_state_arm(asm, &rodata.cyclic);
             asm.ldp_fp_lr_post();
             asm.ret();
@@ -4086,11 +4137,29 @@ fn emit_update_heap_bounds_arm(asm: &mut ArmAsm) {
     asm.bind(skip);
 }
 
+/// Takes one from the count of the candidate in `x0`, whose count word is in `T0`, or jumps to
+/// `freed` when the word is 0. The candidate stays until the next collection, even at count 0
+/// (ADR 0209). Clobbers `T0`..`T2`.
+fn emit_candidate_dec_arm(asm: &mut ArmAsm, settings: CycleSettings, freed: usize) {
+    asm.cbz_label(T0, freed);
+    if settings.check {
+        let counted = asm.new_label();
+        asm.mov_imm64(T1, i64::from(i32::MIN) as u64);
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Ne, counted);
+        asm.brk();
+        asm.bind(counted);
+    }
+    asm.sub_imm12(T0, T0, 1);
+    asm.strw_base(T0, 0, 0);
+}
+
 /// Root ADR 0165 `dec_to_zero(x0)`: decrements the reference count of the heap cell in `x0`
 /// and leaves the cell in `x0` when the count reached zero, and `0` otherwise (not a heap
 /// pointer, `rc <= 0`, or immortal). Clobbers `T0`..`T2` and calls no function.
-fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool) {
+fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool, cycle: Option<CycleSettings>) {
     let zero = asm.new_label();
+    let candidate = cycle.map(|settings| (asm.new_label(), settings));
     let done = asm.new_label();
     asm.cmp_imm12(0, 0xFFF);
     asm.b_cond_label(Cond::Le, zero);
@@ -4115,7 +4184,7 @@ fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool) {
     } else {
         asm.ldrsw_base(T0, 0, 0);
         asm.cmp_imm12(T0, 0);
-        asm.b_cond_label(Cond::Le, zero);
+        asm.b_cond_label(Cond::Le, candidate.map_or(zero, |(l, _)| l));
         asm.mov_imm64(T1, i32::MAX as u64);
         asm.cmp_reg(T0, T1);
         asm.b_cond_label(Cond::Eq, zero);
@@ -4125,6 +4194,10 @@ fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool) {
         asm.cbnz_label(T0, zero);
     }
     asm.b_label(done);
+    if let Some((candidate, settings)) = candidate {
+        asm.bind(candidate);
+        emit_candidate_dec_arm(asm, settings, zero);
+    }
     asm.bind(zero);
     asm.mov_imm64(0, 0);
     asm.bind(done);
@@ -4238,7 +4311,12 @@ fn emit_drop_slot_addr_arm(asm: &mut ArmAsm, cell: u8, base: u8, idx: u8) {
 /// the pointer-reversal walk of the ADR's "アルゴリズム" section. Before descending into a
 /// child that is not in the last slot, it writes `0x8000_0000 | i` into the cell's `rc` word
 /// and the parent pointer into slot `i`; the call stack depth stays constant.
-fn emit_drop_reclaim_arm(asm: &mut ArmAsm, is_mt: bool, has_mut_ops: bool) {
+fn emit_drop_reclaim_arm(
+    asm: &mut ArmAsm,
+    is_mt: bool,
+    has_mut_ops: bool,
+    cycle: Option<CycleSettings>,
+) {
     const B: u8 = 19;
     const PARENT: u8 = 20;
     const I: u8 = 21;
@@ -4294,7 +4372,7 @@ fn emit_drop_reclaim_arm(asm: &mut ArmAsm, is_mt: bool, has_mut_ops: bool) {
     asm.bind(is_ptr);
     emit_drop_slot_addr_arm(asm, B, BASE, I);
     asm.ldr_base(0, T0, 0);
-    emit_dec_to_zero_arm(asm, is_mt);
+    emit_dec_to_zero_arm(asm, is_mt, cycle);
     asm.cbz_label(0, next);
     asm.mov_reg(C, 0);
     emit_drop_shape_arm(asm, C, CBASE, CN, CMASK, has_mut_ops);
@@ -7347,8 +7425,12 @@ where
                         asm.cbnz_label(T2, done);
                     }
                     asm.ldrsw_base(T1, rs, 0);
-                    asm.cmp_imm12(T1, 0);
-                    asm.b_cond_label(Cond::Le, done);
+                    if env.rodata.cycle_state.is_some() {
+                        asm.cbz_label(T1, done);
+                    } else {
+                        asm.cmp_imm12(T1, 0);
+                        asm.b_cond_label(Cond::Le, done);
+                    }
                     asm.cmn_w_imm1_overflow(T1);
                     asm.b_cond_label(Cond::Vs, done);
                     asm.add_imm12(T1, T1, 1);
@@ -7387,12 +7469,24 @@ where
                     asm.ldrsw_base(T1, rs, 0);
                     asm.cmp_imm12(T1, 1);
                     asm.b_cond_label(Cond::Eq, do_free);
-                    asm.b_cond_label(Cond::Lt, done);
+                    let candidate = env.rodata.cycle_state.map(|_| asm.new_label());
+                    asm.b_cond_label(Cond::Lt, candidate.unwrap_or(done));
                     asm.cmn_w_imm1_overflow(T1);
                     asm.b_cond_label(Cond::Vs, done);
                     asm.sub_imm12(T1, T1, 1);
                     asm.strw_base(T1, rs, 0);
                     asm.b_label(done);
+                    if let Some(candidate) = candidate {
+                        asm.bind(candidate);
+                        if env.opts.cycle_settings.check {
+                            // The helper stops at a count of 0.
+                            asm.b_label(do_free);
+                        }
+                        asm.cbz_label(T1, done);
+                        asm.sub_imm12(T1, T1, 1);
+                        asm.strw_base(T1, rs, 0);
+                        asm.b_label(done);
+                    }
                     asm.bind(do_free);
                     if rs != 0 {
                         asm.mov_reg(0, rs);
@@ -7430,6 +7524,13 @@ where
                 asm.add_reg(T2, ro, T2);
                 asm.str_base(rv, T2, 0);
             }
+        }
+        SsaInst::MakeCyclic { obj } => {
+            let ro = load_loc(asm, loc_of(*obj), 0, slot_off);
+            if ro != 0 {
+                asm.mov_reg(0, ro);
+            }
+            asm.bl_sym(CYCLE_NEW_SYM);
         }
         SsaInst::MakeImmortal { obj } => {
             let ro = load_loc(asm, loc_of(*obj), T0, slot_off);

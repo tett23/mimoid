@@ -251,6 +251,7 @@ pub const fn is_hlir_inst(inst: &SsaInst) -> bool {
             | SsaInst::ApplyClosureStep { .. }
             | SsaInst::ApplyBounce { .. }
             | SsaInst::MakeImmortal { .. }
+            | SsaInst::MakeCyclic { .. }
     )
 }
 

@@ -252,6 +252,9 @@ pub struct CompileOptions {
     /// Stack bytes native entries and exported functions run on (ADR 0182). `0` keeps the
     /// caller's stack. Nonzero values must be at least 2 MiB and a multiple of 64 KiB.
     pub run_stack_bytes: u64,
+    /// When the cycle collection starts (ADR 0209). For tests; programs keep the default.
+    #[doc(hidden)]
+    pub cycle_settings: crate::cycle_rt::CycleSettings,
 }
 
 impl Default for CompileOptions {
@@ -271,6 +274,7 @@ impl Default for CompileOptions {
             enable_simd: false, // Temporary: issue #123.
             concurrency: ConcurrencyMode::SingleThread,
             run_stack_bytes: DEFAULT_RUN_STACK_BYTES,
+            cycle_settings: crate::cycle_rt::CycleSettings::default(),
         }
     }
 }
@@ -282,6 +286,32 @@ impl CompileOptions {
         Self {
             emit_ir_dumps: false,
             ..Self::default()
+        }
+    }
+
+    /// Whether the runtime of this output reclaims the cycles of recursive bindings (ADR 0209):
+    /// single-threaded native libraries that release values. Every other output keeps the
+    /// cells of recursive bindings immortal.
+    #[must_use]
+    pub const fn reclaims_cycles(&self) -> bool {
+        if self.cycle_settings.off || matches!(self.concurrency, ConcurrencyMode::MultiThread) {
+            return false;
+        }
+        match self.target {
+            TargetTriple::Aarch64AppleDarwin => matches!(
+                self.emit,
+                EmitKind::Obj | EmitKind::StaticLib | EmitKind::SharedLib
+            ),
+            TargetTriple::Aarch64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxMusl
+            | TargetTriple::X86_64PcWindowsGnu
+            | TargetTriple::X86_64PcWindowsMsvc => {
+                matches!(self.emit, EmitKind::Obj | EmitKind::StaticLib)
+            }
+            TargetTriple::Wasm32UnknownUnknown
+            | TargetTriple::Wasm32Wasip1
+            | TargetTriple::Wasm32Wasip2 => false,
         }
     }
 

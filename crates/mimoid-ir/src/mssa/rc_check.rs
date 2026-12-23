@@ -37,6 +37,72 @@ pub fn check_rc_balance(program: &SsaProgram) -> RcBalance {
     out
 }
 
+/// The places where a cycle collection could start between a `DropReuse` and the `Dup`s of the
+/// fields that it left without a counted reference, one line each (ADR 0209 I9).
+#[must_use]
+pub fn check_reuse_windows(program: &SsaProgram) -> Vec<String> {
+    // A collection starts in `__mimoid_cyc_new` only, which runs for `MakeCyclic` or in a callee.
+    let may_collect = |inst: &SsaInst| {
+        matches!(
+            inst,
+            SsaInst::MakeCyclic { .. }
+                | SsaInst::Call { .. }
+                | SsaInst::ApplyClosure { .. }
+                | SsaInst::ApplyClosureStep { .. }
+                | SsaInst::ApplyBounce { .. }
+                | SsaInst::Force { .. }
+                | SsaInst::HostCall { .. }
+        )
+    };
+    let mut errors = Vec::new();
+    for func in &program.funcs {
+        for bb in &func.blocks {
+            for (at, inst) in bb.insts.iter().enumerate() {
+                let SsaInst::DropReuse { src, .. } = inst else {
+                    continue;
+                };
+                let fields: BTreeSet<VReg> = all_insts(func)
+                    .filter_map(|i| match i {
+                        SsaInst::LoadField { dst, src: s, .. } if s == src => Some(*dst),
+                        _ => None,
+                    })
+                    .collect();
+                let is_field_dup =
+                    |i: &SsaInst| matches!(i, SsaInst::Dup { src } if fields.contains(src));
+                let SsaTerm::CondBr {
+                    then_target,
+                    else_target,
+                    ..
+                } = &bb.term
+                else {
+                    continue;
+                };
+                for (dups, other) in [(then_target, else_target), (else_target, then_target)] {
+                    let block = &func.blocks[*dups];
+                    let Some(last) = block.insts.iter().rposition(is_field_dup) else {
+                        continue;
+                    };
+                    // The block of the shared case joins the other one.
+                    if !matches!(&block.term, SsaTerm::Br { target, .. } if target == other) {
+                        continue;
+                    }
+                    if bb.insts[at + 1..]
+                        .iter()
+                        .chain(&block.insts[..last])
+                        .any(may_collect)
+                    {
+                        errors.push(format!(
+                            "{}: a collection may start after the DropReuse of v{src} in bb{}",
+                            func.name, bb.id
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
+
 fn all_insts(func: &SsaFunc) -> impl Iterator<Item = &SsaInst> {
     func.blocks.iter().flat_map(|b| b.insts.iter())
 }

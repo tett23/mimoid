@@ -283,6 +283,10 @@ jobs:
           ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
           path: .dotfiles
           persist-credentials: false
+      - name: Install valgrind to count instructions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind
       - name: Measure nightly and Scala 3 budgets
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179

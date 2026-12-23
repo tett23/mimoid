@@ -18,6 +18,8 @@ pub(super) struct SsaFuncEnv {
     has_unique_params: bool,
     /// Functions whose results never point to the heap.
     raw_ret: BitSet,
+    /// Whether the cells of recursive bindings are counted and reclaimed (ADR 0209).
+    count_cycles: bool,
 }
 
 impl SsaFuncEnv {
@@ -32,7 +34,13 @@ impl SsaFuncEnv {
             cafs: BTreeSet::new(),
             has_unique_params: false,
             raw_ret: BitSet::with_bits(cap),
+            count_cycles: false,
         }
+    }
+
+    /// Lowers recursive bindings to `MakeCyclic` instead of `MakeImmortal` (ADR 0209).
+    pub(super) fn set_count_cycles(&mut self, on: bool) {
+        self.count_cycles = on;
     }
 
     /// Marks `name` as a CAF whose references lower to `CafRef` + `Force` (ADR 0162).
@@ -338,6 +346,17 @@ impl<'a> FuncBuilder<'a> {
 
     fn emit(&mut self, inst: SsaInst) {
         self.blocks[self.cur_bb].insts.push(inst);
+    }
+
+    /// Marks the cell of a recursive binding, whose fields are stored later: a counted
+    /// candidate of the cycle collection where the output has one, or an immortal cell
+    /// (ADR 0209).
+    fn emit_recursive_cell(&mut self, obj: VReg) {
+        self.emit(if self.fn_env.count_cycles {
+            SsaInst::MakeCyclic { obj }
+        } else {
+            SsaInst::MakeImmortal { obj }
+        });
     }
 
     fn set_term(&mut self, term: SsaTerm) {
@@ -2718,7 +2737,7 @@ pub(super) fn try_lower_cyclic_thunk(
             captures: placeholders,
         });
     }
-    b.emit(SsaInst::MakeImmortal { obj: cell });
+    b.emit_recursive_cell(cell);
 
     let mut next_env = env.clone();
     next_env.insert(name.to_owned(), cell);
@@ -2977,7 +2996,7 @@ pub(super) fn lower_let_thunk_binding(
             captures: placeholders,
             result_traced: thunk_result_traced(value),
         });
-        b.emit(SsaInst::MakeImmortal { obj: thunk_cell });
+        b.emit_recursive_cell(thunk_cell);
         for (idx, reg) in cap_regs.into_iter().enumerate() {
             b.emit(SsaInst::StoreField {
                 obj: thunk_cell,
@@ -3098,7 +3117,7 @@ pub(super) fn lower_letrec_bindings(
                         fields: vec![zero; fields.len()],
                         is_local: false,
                     });
-                    b.emit(SsaInst::MakeImmortal { obj: cell });
+                    b.emit_recursive_cell(cell);
                     cur_env.insert(bname, cell);
                     slots.push(PatchSlot::Con { cell, fields });
                 }
@@ -3112,7 +3131,7 @@ pub(super) fn lower_letrec_bindings(
                         func: fname,
                         captures: vec![zero; captures.len()],
                     });
-                    b.emit(SsaInst::MakeImmortal { obj: cell });
+                    b.emit_recursive_cell(cell);
                     cur_env.insert(bname, cell);
                     slots.push(PatchSlot::Closure { cell, captures });
                 }
@@ -3138,7 +3157,7 @@ pub(super) fn lower_letrec_bindings(
                         captures: vec![zero; cap_names.len()],
                         result_traced: thunk_result_traced(other),
                     });
-                    b.emit(SsaInst::MakeImmortal { obj: cell });
+                    b.emit_recursive_cell(cell);
                     cur_env.insert(bname, cell);
                     slots.push(PatchSlot::Thunk { cell, cap_names });
                 }

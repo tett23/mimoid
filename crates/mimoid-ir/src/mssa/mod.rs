@@ -36,7 +36,7 @@ pub use llir::{
 pub use locals::{share_locals, undefined_reads};
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
-pub use rc_check::{RcBalance, check_rc_balance};
+pub use rc_check::{RcBalance, check_rc_balance, check_reuse_windows};
 pub use simd::vectorize_loops_ssa;
 pub use trampoline::lower_trampolines;
 pub use types::{
@@ -159,10 +159,40 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     core: &CoreProgram,
     optimize: bool,
     stats: &mut OptimizationStats,
-    mut timings: Option<&mut PassTimingUs>,
+    timings: Option<&mut PassTimingUs>,
     worklist_dce: bool,
     simd_width: Option<SimdWidth>,
 ) -> Result<SsaProgram, LowerError> {
+    let options = LowerToSsaOptions {
+        worklist_dce,
+        simd_width,
+        count_cycles: false,
+    };
+    lower_to_ssa_with_options(core, optimize, stats, timings, options)
+}
+
+/// Settings of [`lower_to_ssa_with_options`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LowerToSsaOptions {
+    pub worklist_dce: bool,
+    pub simd_width: Option<SimdWidth>,
+    /// Counts the cells of recursive bindings, for outputs whose runtime reclaims cycles
+    /// (ADR 0209, `CompileOptions::reclaims_cycles`). They are immortal otherwise.
+    pub count_cycles: bool,
+}
+
+pub fn lower_to_ssa_with_options(
+    core: &CoreProgram,
+    optimize: bool,
+    stats: &mut OptimizationStats,
+    mut timings: Option<&mut PassTimingUs>,
+    options: LowerToSsaOptions,
+) -> Result<SsaProgram, LowerError> {
+    let LowerToSsaOptions {
+        worklist_dce,
+        simd_width,
+        count_cycles,
+    } = options;
     let owned_core;
     let core = if crate::mcore::has_cyclic_closure_letrec(core) {
         let mut cloned = core.clone();
@@ -174,6 +204,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     };
     let ctor_map = core.ctor_map_named();
     let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
+    env.set_count_cycles(count_cycles);
     let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
     for f in &core.funcs {
         env.register(f, true);
@@ -364,6 +395,11 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         verify_uniform_representation(&program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after boxing: {:?}",
         verify_uniform_representation(&program)
+    );
+    debug_assert!(
+        check_reuse_windows(&program).is_empty(),
+        "ADR 0209 I9: {:?}",
+        check_reuse_windows(&program)
     );
     Ok(program)
 }

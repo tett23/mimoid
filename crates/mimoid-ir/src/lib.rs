@@ -1,6 +1,7 @@
 //! `mimoid-ir`: IR, optimization passes, profiler, and shared compilation options.
 
 pub mod builtins;
+pub mod cycle_rt;
 pub mod expr;
 pub mod frontend_ir;
 pub mod mcore;
