@@ -4477,9 +4477,12 @@ impl<'p> Infer<'p> {
                     if hiding && !is_type && matches!(subs, ImportSubs::Absent) {
                         cons.insert(n.clone());
                     }
-                } else if hiding || iface.pat_syns.contains_key(n) {
-                    // GHC requires `pattern P`; `P` alone still imports the synonym.
+                } else if hiding {
                     cons.insert(n.clone());
+                } else if iface.pat_syns.contains_key(n) {
+                    return Err(format!(
+                        "'{n}' is a pattern synonym in module '{module}'; import it as 'pattern {n}' ({by})"
+                    ));
                 } else if let Some(c) = iface.ctors.get(n) {
                     let t = c.type_name.rsplit('.').next().unwrap_or_default();
                     return Err(format!(
