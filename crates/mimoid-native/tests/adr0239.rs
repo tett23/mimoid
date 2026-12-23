@@ -821,9 +821,9 @@ fn adr0239_i7_a_program_without_memory_reports_it() {
     assert!(out.stdout.is_empty());
 }
 
+/// The second call also passes the check of the calling thread (ADR 0194).
 #[test]
-#[cfg(target_os = "linux")]
-fn adr0239_i8_linux_shared_library_reclaims() {
+fn adr0239_i8_shared_library_reclaims() {
     let mut program = module(list_funcs(), int(0), INT);
     let mut run = func(
         "run",
@@ -852,8 +852,10 @@ int main(int argc, char **argv) {
   long (*run)(long) = (long (*)(long))dlsym(lib, "run");
   long (*used)(void) = (long (*)(void))dlsym(lib, "__mimoid_heap_in_use");
   if (!run || !used) { puts("no symbol"); return 1; }
-  long sum = run(100);
-  printf("%ld %ld\n", sum, used());
+  for (int i = 0; i < 2; i++) {
+    long sum = run(100);
+    printf("%ld %ld\n", sum, used());
+  }
   return 0;
 }
 "#,
@@ -872,5 +874,36 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&cc.stderr)
     );
     let out = busy_exe::output(Command::new(&exe).arg(&lib));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "5050 0\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "5050 0\n5050 0\n");
+}
+
+/// Without the header, x86-64 Linux takes the stack as executable and may refuse to load a library.
+#[test]
+fn adr0239_i8_linux_files_ask_for_a_stack_without_execution() {
+    let mut program = module(list_funcs(), int(0), INT);
+    let mut run = func("run", &[("n", INT)], INT, var("n"));
+    run.is_pub = true;
+    program.funcs.push(run);
+    for target in [
+        TargetTriple::X86_64UnknownLinuxGnu,
+        TargetTriple::Aarch64UnknownLinuxGnu,
+    ] {
+        for emit in [EmitKind::SharedLib, EmitKind::Exe] {
+            let opts = CompileOptions {
+                target,
+                emit,
+                ..exe_opts()
+            };
+            let elf = compile(&program, &opts);
+            let half = |at: usize| usize::from(u16::from_le_bytes([elf[at], elf[at + 1]]));
+            let word = |at: usize| u32::from_le_bytes(elf[at..at + 4].try_into().unwrap());
+            let flags: Vec<u32> = (0..half(56))
+                .map(|i| 64 + i * half(54))
+                .filter(|&at| word(at) == 0x6474_E551)
+                .map(|at| word(at + 4))
+                .collect();
+            // Readable and writable.
+            assert_eq!(flags, [6], "{target:?} {emit:?}");
+        }
+    }
 }

@@ -14,6 +14,7 @@ const ET_DYN: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_NOTE: u32 = 4;
+const PT_GNU_STACK: u32 = 0x6474_E551;
 
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
@@ -44,7 +45,7 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
     let mut text = obj.text.clone();
     let note = build_target_note(os);
 
-    let phnum: u16 = 3; // PT_LOAD(RX), PT_LOAD(RW), PT_NOTE
+    let phnum: u16 = 4; // PT_LOAD(RX), PT_LOAD(RW), PT_NOTE, PT_GNU_STACK
     let hdr_end = 64 + usize::from(phnum) * 56;
     let text_off = align_up(hdr_end, 16);
     let rodata_off = align_up(text_off + text.len(), 16);
@@ -136,6 +137,7 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
         note.len() as u64,
         4,
     );
+    write_gnu_stack(&mut out, 64 + 168);
 
     out[text_off..text_off + text.len()].copy_from_slice(&text);
     if !obj.rodata.is_empty() {
@@ -222,9 +224,16 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
 /// Emits a self-contained ELF64 shared object (`.so` / `ET_DYN`).
 pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -> Vec<u8> {
     let mut text = obj.text.clone();
+    // A call to a function outside the library goes through a stub, which jumps to the address
+    // that the dynamic linker writes to the slot of the function.
+    let imports = &obj.extern_imports;
+    let stubs_off = align_up(text.len(), 16);
+    if !imports.is_empty() {
+        text.resize(stubs_off + imports.len() * IMPORT_STUB_BYTES, 0);
+    }
     let note = build_target_note(os);
 
-    let phnum: u16 = 4; // PT_LOAD(RX), PT_LOAD(RW), PT_DYNAMIC, PT_NOTE
+    let phnum: u16 = 5; // PT_LOAD(RX), PT_LOAD(RW), PT_DYNAMIC, PT_NOTE, PT_GNU_STACK
     let hdr_end = 64 + usize::from(phnum) * 56;
     let text_off = align_up(hdr_end, 16);
     let rodata_off = align_up(text_off + text.len(), 16);
@@ -237,12 +246,17 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
         .filter(|s| s.is_global)
         .map(|s| (s.name.as_str(), s.offset))
         .collect();
-    let mut name_offs = Vec::with_capacity(exported.len());
+    let mut name_offs = Vec::with_capacity(imports.len() + exported.len());
+    for name in imports {
+        name_offs.push(push_cstr(&mut dynstr, name));
+    }
     for (name, _) in &exported {
         name_offs.push(push_cstr(&mut dynstr, name));
     }
 
-    let dynsym_count = 1 + exported.len();
+    // The null symbol, the imports and the exports.
+    let first_export = 1 + imports.len();
+    let dynsym_count = first_export + exported.len();
     let dynsym_off = align_up(note_off + note.len(), 8);
     let dynsym_len = dynsym_count * 24;
     let dynstr_off = dynsym_off + dynsym_len;
@@ -250,13 +264,31 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
     let nchain = dynsym_count;
     let hash_off = align_up(dynstr_off + dynstr.len(), 4);
     let hash_len = (2 + nbucket + nchain) * 4;
-    let rx_end = hash_off + hash_len;
+    let rela_off = align_up(hash_off + hash_len, 8);
+    let rela_len = imports.len() * 24;
+    let rx_end = rela_off + rela_len;
 
     let data_off = align_up(rx_end, EXEC_PAGE_ALIGN);
     let data_len = align_up(obj.data_size.max(8), 8);
     let dynamic_off = data_off + data_len;
-    let dynamic_len = 6 * 16; // DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT, DT_NULL
-    let rw_end = dynamic_off + dynamic_len;
+    let mut dyn_entries = vec![
+        (4u64, hash_off as u64),      // DT_HASH
+        (5u64, dynstr_off as u64),    // DT_STRTAB
+        (6u64, dynsym_off as u64),    // DT_SYMTAB
+        (10u64, dynstr.len() as u64), // DT_STRSZ
+        (11u64, 24u64),               // DT_SYMENT
+    ];
+    if !imports.is_empty() {
+        dyn_entries.extend([
+            (7u64, rela_off as u64), // DT_RELA
+            (8u64, rela_len as u64), // DT_RELASZ
+            (9u64, 24u64),           // DT_RELAENT
+        ]);
+    }
+    dyn_entries.push((0, 0)); // DT_NULL
+    let dynamic_len = dyn_entries.len() * 16;
+    let slots_off = dynamic_off + dynamic_len;
+    let rw_end = slots_off + imports.len() * 8;
 
     let vm_base = 0u64;
     let text_vm = vm_base + text_off as u64;
@@ -271,12 +303,22 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
     for s in &obj.symbols {
         sym_vm.insert(&s.name, text_vm + s.offset as u64);
     }
+    for (i, name) in imports.iter().enumerate() {
+        let off = stubs_off + i * IMPORT_STUB_BYTES;
+        let stub_vm = text_vm + off as u64;
+        let slot_vm = vm_base + (slots_off + i * 8) as u64;
+        text[off..off + IMPORT_STUB_BYTES].copy_from_slice(&import_stub(machine, stub_vm, slot_vm));
+        sym_vm.insert(name, stub_vm);
+    }
     for r in &obj.relocs {
         let insn_vm = text_vm + r.offset as u64;
         let target_vm = match &r.target {
             RelocTarget::Rodata(off) => rodata_vm + *off as u64,
             RelocTarget::Data(off) => data_vm + *off as u64,
-            RelocTarget::Func(name) => sym_vm.get(name).copied().unwrap_or(text_vm),
+            RelocTarget::Func(name) => sym_vm
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| panic!("the library calls the undefined function '{name}'")),
         };
         patch_exec_reloc(machine, &mut text, r.offset, r.kind, insn_vm, target_vm);
     }
@@ -288,7 +330,7 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
     let buckets_start = 2usize;
     let chains_start = 2 + nbucket;
     for (idx, (name, _)) in exported.iter().enumerate() {
-        let sym_idx = (1 + idx) as u32;
+        let sym_idx = (first_export + idx) as u32;
         let bucket = (elf_hash(name.as_bytes()) as usize) % nbucket;
         let old = hash_words[buckets_start + bucket];
         hash_words[buckets_start + bucket] = sym_idx;
@@ -368,6 +410,7 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
         note.len() as u64,
         4,
     );
+    write_gnu_stack(&mut out, 64 + 224);
 
     out[text_off..text_off + text.len()].copy_from_slice(&text);
     if !obj.rodata.is_empty() {
@@ -375,8 +418,24 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
     }
     out[note_off..note_off + note.len()].copy_from_slice(&note);
 
-    for (idx, ((_, sym_off), &name_off)) in exported.iter().zip(name_offs.iter()).enumerate() {
-        let base = dynsym_off + (1 + idx) * 24;
+    let glob_dat: u64 = match machine {
+        ElfMachine::Aarch64 => 1025, // R_AARCH64_GLOB_DAT
+        ElfMachine::X86_64 => 6,     // R_X86_64_GLOB_DAT
+    };
+    for (i, name_off) in name_offs[..imports.len()].iter().enumerate() {
+        let sym = 1 + i;
+        let base = dynsym_off + sym * 24;
+        out[base..base + 4].copy_from_slice(&name_off.to_le_bytes());
+        out[base + 4] = 0x12; // STB_GLOBAL | STT_FUNC, and SHN_UNDEF
+        let rela = rela_off + i * 24;
+        let slot_vm = vm_base + (slots_off + i * 8) as u64;
+        out[rela..rela + 8].copy_from_slice(&slot_vm.to_le_bytes());
+        out[rela + 8..rela + 16].copy_from_slice(&(((sym as u64) << 32) | glob_dat).to_le_bytes());
+    }
+    for (idx, ((_, sym_off), &name_off)) in
+        exported.iter().zip(&name_offs[imports.len()..]).enumerate()
+    {
+        let base = dynsym_off + (first_export + idx) * 24;
         out[base..base + 4].copy_from_slice(&name_off.to_le_bytes());
         out[base + 4] = 0x12; // STB_GLOBAL | STT_FUNC
         out[base + 5] = 0;
@@ -390,14 +449,6 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
         out[off..off + 4].copy_from_slice(&w.to_le_bytes());
     }
 
-    let dyn_entries = [
-        (4u64, hash_vm),              // DT_HASH
-        (5u64, dynstr_vm),            // DT_STRTAB
-        (6u64, dynsym_vm),            // DT_SYMTAB
-        (10u64, dynstr.len() as u64), // DT_STRSZ
-        (11u64, 24u64),               // DT_SYMENT
-        (0u64, 0u64),                 // DT_NULL
-    ];
     for (i, (tag, val)) in dyn_entries.iter().enumerate() {
         let b = dynamic_off + i * 16;
         out[b..b + 8].copy_from_slice(&tag.to_le_bytes());
@@ -532,6 +583,35 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
         0,
     );
     out
+}
+
+/// Bytes of the code that `import_stub` returns.
+const IMPORT_STUB_BYTES: usize = 16;
+
+/// The code at `stub_vm` that jumps to the address in the slot at `slot_vm`.
+fn import_stub(machine: ElfMachine, stub_vm: u64, slot_vm: u64) -> [u8; IMPORT_STUB_BYTES] {
+    let mut stub = [0u8; IMPORT_STUB_BYTES];
+    match machine {
+        ElfMachine::Aarch64 => {
+            let pages = ((slot_vm >> 12) as u32).wrapping_sub((stub_vm >> 12) as u32);
+            let words = [
+                0x9000_0010 | ((pages & 3) << 29) | (((pages >> 2) & 0x7_FFFF) << 5), // adrp x16
+                0xF940_0211 | (((slot_vm & 0xFFF) as u32 >> 3) << 10), // ldr x17, [x16, #lo12]
+                0xD61F_0220,                                           // br x17
+                0xD420_0000,                                           // brk #0
+            ];
+            for (bytes, word) in stub.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                *bytes = u32::to_le_bytes(word);
+            }
+        }
+        ElfMachine::X86_64 => {
+            stub.fill(0xCC); // int3
+            stub[..2].copy_from_slice(&[0xFF, 0x25]); // jmp *slot(%rip)
+            let next = stub_vm + 6;
+            stub[2..6].copy_from_slice(&(slot_vm.wrapping_sub(next) as u32).to_le_bytes());
+        }
+    }
+    stub
 }
 
 fn elf_hash(name: &[u8]) -> u32 {
@@ -997,6 +1077,12 @@ fn write_ehdr(
     out[58..60].copy_from_slice(&64u16.to_le_bytes()); // shentsize
     out[60..62].copy_from_slice(&shnum.to_le_bytes());
     out[62..64].copy_from_slice(&shstrndx.to_le_bytes());
+}
+
+/// Asks for a stack without execute permission. Without this header an x86_64 library asks for an
+/// executable stack, and `dlopen` fails where the system refuses one.
+fn write_gnu_stack(out: &mut [u8], off: usize) {
+    write_phdr(out, off, PT_GNU_STACK, 6, 0, 0, 0, 0, 16);
 }
 
 #[allow(clippy::too_many_arguments)]

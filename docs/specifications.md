@@ -356,6 +356,7 @@ macOS と Linux の実行形式（`EmitKind::Exe` と `Auto`）は、プログ�
 ネイティブのシングルスレッドのライブラリは、公開関数の包みの入口で、ほかのどの処理よりも先に、呼んだスレッドの識別子（macOS と Linux では `pthread_self`、Windows では `GetCurrentThreadId`）をデータ領域の `DATA_OFF_CALL_OWNER` に 0 から比較交換（aarch64 では `ldaxr` と `stlxr`、x86_64 では `lock cmpxchg`、どちらもランタイムの補助関数 `__mimoid_call_owner_enter` の中だけ）で書き、交換できた呼び出しのいちばん外側の出口で、ほかの出口の処理の後に 0 を Release で書く。
 語がすでに自分の識別子なら入れ子として進み、別の識別子なら、そのスレッドはデータ領域に何も書かずに `mimoid: concurrent call into a single-threaded library` を標準エラー出力へ書いて `abort` を呼ぶ。Windows では文面を書かずに `abort` だけを呼ぶ。
 このため、ネイティブのシングルスレッドのライブラリは、例外を使わないプログラムでも公開関数の包みを持ち、`pthread_self`（Windows では `GetCurrentThreadId`）と `abort` を取り込む。Darwin では文面を書く `write` も取り込む。
+Linux の `ET_DYN`（`.so`）が取り込む関数は、動的シンボル表に未定義のシンボルとして並び、`R_X86_64_GLOB_DAT` か `R_AARCH64_GLOB_DAT` の再配置で読み込みのときに番地が決まる。呼び出しは、その番地へ飛ぶ短いコードを通る。`DT_NEEDED` は書かないので、読み込むプログラムが libc を読み込んでいることを前提にする。
 Wasm の出力は線形メモリを共有せず同時に呼ばれないので、この守りを持たない。
 
 `SingleThread` 既定設定、ならびに `MultiThread` モードにおいて [ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md) の解析で `is_local == true` または `guaranteed_unique == true` と確定した経路では原子 RMW 命令を発行しない。
