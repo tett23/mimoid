@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build and cache libpeghs pinned to tett23/peg-hs b4d5179 (ADR 0023, ADR 0086, ADR 0094, ADR 0123, ADR 0141, ADR 0154).
+# Build and cache libpeghs pinned to tett23/peg-hs b4d5179 (ADR 0023, ADR 0086, ADR 0094, ADR 0123, ADR 0141, ADR 0154, ADR 0254).
 set -eu
 
 PEG_HS_REV="b4d51798e4fbe344ccf54e8e5231fa6a3d793d49"

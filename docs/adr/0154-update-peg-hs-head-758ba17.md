@@ -1,6 +1,6 @@
 # ADR 0154: tett23/peg-hs HEAD (758ba17) への更新
 
-Status: accepted-pending
+Status: superseded [{"part":null,"by":["docs/adr/0254-update-peg-hs-head-b4d5179.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0254: libpeghs の固定を b4d5179 に上げ、CI の GHCRTS を外す
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
