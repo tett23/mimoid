@@ -390,6 +390,55 @@ pub(super) fn build_closure_wrapper(
     }
 }
 
+/// Ends a block of a `Float64` function by returning the uniform result `src` of a call that was
+/// in tail position. With exceptions, a thrown exception leaves a tagged zero in `src`, which must
+/// not be read as a boxed `Float64`, so the check comes before the conversion (ADR 0238).
+pub(super) fn return_unboxed_float(
+    src: VReg,
+    has_exc: bool,
+    num_blocks: usize,
+    new_blocks: &mut Vec<SsaBlock>,
+    vreg_types: &mut Vec<ValType>,
+    num_vregs: &mut usize,
+    insts: &mut Vec<SsaInst>,
+) -> SsaTerm {
+    let mut fresh = |ty: ValType| {
+        *num_vregs += 1;
+        vreg_types.push(ty);
+        *num_vregs - 1
+    };
+    let result = fresh(ValType::Float64);
+    let unbox = SsaInst::UnboxF64 { dst: result, src };
+    let ret = SsaTerm::Return { val: result };
+    if !has_exc {
+        insts.push(unbox);
+        return ret;
+    }
+    let thrown = fresh(ValType::Scalar);
+    let zero = fresh(ValType::Float64);
+    insts.push(SsaInst::ExcCheck { dst: thrown });
+    let exc_bb = num_blocks + new_blocks.len();
+    new_blocks.push(SsaBlock {
+        id: exc_bb,
+        params: Vec::new(),
+        insts: vec![SsaInst::ConstFloat { dst: zero, bits: 0 }],
+        term: SsaTerm::Return { val: zero },
+    });
+    new_blocks.push(SsaBlock {
+        id: exc_bb + 1,
+        params: Vec::new(),
+        insts: vec![unbox],
+        term: ret,
+    });
+    SsaTerm::CondBr {
+        cond: thrown,
+        then_target: exc_bb,
+        then_args: Vec::new(),
+        else_target: exc_bb + 1,
+        else_args: Vec::new(),
+    }
+}
+
 /// Inserts `BoxInt`, `BoxF64`, `UnboxInt`, `UnboxF64`, `DecodeBits`, `ConstTaggedInt`,
 /// `TagImm63`, and `UntagImm63` per ADR 0053, ADR 0067, and root ADR 0149.
 pub fn insert_uniform_boxing(
@@ -422,6 +471,7 @@ pub fn insert_uniform_boxing_with_layouts(
         program.funcs.iter().map(|f| f.name.clone()).collect();
     let mut wrapper_names: BTreeMap<String, String> = BTreeMap::new();
     let mut new_wrappers: Vec<SsaFunc> = Vec::new();
+    let has_exc = program_has_exceptions(program);
 
     for (fi, f) in program.funcs.iter_mut().enumerate() {
         let ctor_layout = &ctor_layouts[fi];
@@ -443,6 +493,8 @@ pub fn insert_uniform_boxing_with_layouts(
             })
             .collect();
 
+        let num_blocks = f.blocks.len();
+        let mut unwind_blocks: Vec<SsaBlock> = Vec::new();
         for bb in &mut f.blocks {
             let old_insts = std::mem::take(&mut bb.insts);
             let mut new_insts = Vec::with_capacity(old_insts.len());
@@ -1115,6 +1167,19 @@ pub fn insert_uniform_boxing_with_layouts(
                             func: call_func,
                             args: call_args,
                         });
+                        if fn_ret_type == ValType::Float64 {
+                            bb.term = return_unboxed_float(
+                                call_dst,
+                                has_exc,
+                                num_blocks,
+                                &mut unwind_blocks,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            bb.insts = new_insts;
+                            continue;
+                        }
                         let ret_val = if is_raw_val_type(fn_ret_type) {
                             ensure_raw_vreg(
                                 call_dst,
@@ -1168,6 +1233,7 @@ pub fn insert_uniform_boxing_with_layouts(
             bb.insts = new_insts;
         }
 
+        f.blocks.extend(unwind_blocks);
         f.num_vregs = num_vregs;
         f.vreg_types = vreg_types;
         promote_i63_box_ints(f);

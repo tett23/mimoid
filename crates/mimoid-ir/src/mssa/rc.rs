@@ -175,13 +175,17 @@ pub(super) fn is_empty_capture_tail_closure_loop(
 
 pub(super) fn expand_non_transferring_tail_calls(
     func: &mut SsaFunc,
-    func_borrowed: &BTreeMap<String, BTreeSet<usize>>,
-    pub_fns: &BTreeSet<String>,
-    trampoline_candidates: &BTreeSet<String>,
-    tail_call_graph: &BTreeMap<String, BTreeSet<String>>,
-    tail_apply_fns: &BTreeSet<String>,
+    ctx: &RcPassContext<'_>,
     immortal: &BTreeSet<VReg>,
 ) {
+    let &RcPassContext {
+        func_borrowed,
+        pub_fns,
+        trampoline_candidates,
+        tail_call_graph,
+        tail_apply_fns,
+        has_exc,
+    } = ctx;
     if trampoline_candidates.contains(func.name.as_str()) {
         return;
     }
@@ -226,6 +230,8 @@ pub(super) fn expand_non_transferring_tail_calls(
         .collect();
     let mut next_vreg = func.num_vregs;
     let mut new_vreg_types = std::mem::take(&mut func.vreg_types);
+    let num_blocks = func.blocks.len();
+    let mut new_blocks: Vec<SsaBlock> = Vec::new();
     for (bi, bb) in func.blocks.iter_mut().enumerate() {
         let should_expand = match &bb.term {
             SsaTerm::TailCall { func: callee, args } => {
@@ -296,6 +302,19 @@ pub(super) fn expand_non_transferring_tail_calls(
                         src: dst,
                     });
                     bb.term = SsaTerm::Return { val: unboxed };
+                } else if func.ret_type == ValType::Float64 {
+                    // The closure returns a boxed value (ADR 0238).
+                    new_vreg_types.push(ValType::Unknown);
+                    bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
+                    bb.term = return_unboxed_float(
+                        dst,
+                        has_exc,
+                        num_blocks,
+                        &mut new_blocks,
+                        &mut new_vreg_types,
+                        &mut next_vreg,
+                        &mut bb.insts,
+                    );
                 } else {
                     new_vreg_types.push(func.ret_type);
                     bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
@@ -306,6 +325,7 @@ pub(super) fn expand_non_transferring_tail_calls(
             }
         }
     }
+    func.blocks.extend(new_blocks);
     func.num_vregs = next_vreg;
     func.vreg_types = new_vreg_types;
 }
@@ -362,6 +382,7 @@ pub(super) fn cancel_adjacent_dup_drop(insts: &mut Vec<SsaInst>) {
 }
 
 pub(super) struct RcPassContext<'a> {
+    has_exc: bool,
     func_borrowed: &'a BTreeMap<String, BTreeSet<usize>>,
     pub_fns: &'a BTreeSet<String>,
     trampoline_candidates: &'a BTreeSet<String>,
@@ -376,20 +397,8 @@ pub(super) fn insert_perceus_rc_in_func(
     stats: &mut OptimizationStats,
 ) {
     let func_borrowed = ctx.func_borrowed;
-    let pub_fns = ctx.pub_fns;
-    let trampoline_candidates = ctx.trampoline_candidates;
-    let tail_call_graph = ctx.tail_call_graph;
-    let tail_apply_fns = ctx.tail_apply_fns;
     let immortal = collect_immortal_vregs(func);
-    expand_non_transferring_tail_calls(
-        func,
-        func_borrowed,
-        pub_fns,
-        trampoline_candidates,
-        tail_call_graph,
-        tail_apply_fns,
-        &immortal,
-    );
+    expand_non_transferring_tail_calls(func, ctx, &immortal);
 
     let borrowed_vregs: BitSet = {
         let mut bs = BitSet::with_bits(func.num_vregs);
@@ -1072,12 +1081,14 @@ pub(super) fn insert_perceus_rc(
         .map(|f| f.name.clone())
         .collect();
 
+    let has_exc = program_has_exceptions(program);
     let ctx = RcPassContext {
         func_borrowed: &func_borrowed,
         pub_fns: &pub_fns,
         trampoline_candidates: &trampoline_candidates,
         tail_call_graph: &tail_call_graph,
         tail_apply_fns: &tail_apply_fns,
+        has_exc,
     };
     for func in &mut program.funcs {
         let sites = reuse_plans.remove(&func.name).unwrap_or_default();

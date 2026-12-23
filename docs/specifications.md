@@ -67,7 +67,9 @@ CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis
 到達可能な `Throw`、外部ホスト呼び出し（`Perform`）、組み込み呼び出し（`BuiltinCall`）、および未登録関数呼び出しのいずれも存在しない場合、`ExcCheck` と `ExcTake` を一切発行しない。
 到達可能な例外源が存在する場合でも、直接呼び出し（0 引数 `Var` 呼び出しを含む）は `func_may_throw == true` のときのみ、サンク強制（`Force`）と間接呼び出し（`CallClosure`）は対象が既知の非例外値・非例外サンク・非例外クロージャと証明できないときのみ、`ExcCheck` を発行する。
 また、本体が `may_throw == false` と証明された `TryCatch` は `catch_bb` と `ExcTake` を生成せずに本体だけを降格し、到達不能な関数内の `Throw` は `SsaTerm::Trap` へ降格し、降格後の後処理で不要になった `ExcCheck`、`ExcTake`、および到達不能な例外ブロックを `cleanup_dead_exc_checks` で除去する（[ADR 0147](adr/0147-interprocedural-may-throw-exception-analysis.md)）。
-例外を投げた関数は、値の代わりに、統一した表現ではタグの付いた 0 を返す。例外の枝か、呼び出しと `ExcCheck` の間で、呼び出しの結果を解放するときは、宣言した型が `HeapPtr` でも値のタグを調べる（[ADR 0218](adr/0218-check-the-tag-of-unwound-results.md)）。
+例外を投げた関数は、値の代わりに 0 を返す。`Float64` と宣言した関数では `0.0`、ほかの型の関数では整数の 0 であり、統一した表現ではタグの付いた 0 になる（[ADR 0238](adr/0238-return-correctly-from-expanded-tail-calls.md)）。
+例外の枝か、呼び出しと `ExcCheck` の間で、呼び出しの結果を解放するときは、宣言した型が `HeapPtr` でも値のタグを調べる（[ADR 0218](adr/0218-check-the-tag-of-unwound-results.md)）。
+`Float64` を返す関数で、統一した表現を返す末尾の呼び出し（直接の呼び出しとクロージャの呼び出し）を開くときは、呼び出しの直後に結果を変換する。例外の命令を持つプログラムでは、変換の前に `ExcCheck` を入れ、例外のときは `0.0` を返す（[ADR 0238](adr/0238-return-correctly-from-expanded-tail-calls.md)）。
 なお、`CoreHostEffect` への `may_throw` 属性追加は `mcore.rs` の競合回避のため未実装であり、すべての `Perform` および `BuiltinCall` は保守的に `may_throw = true` として扱う。
 あわせて最適化パスとして、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM（正確な整数の `Add`、`Sub`、`Mul` と、生の整数だと分からないものは動かさない、[ADR 0170](adr/0170-report-numeric-failures.md)）、支配関係に基づく CSE と 64 ビット定数畳み込み、64 ビットラップ整数加減算（`Add` および `Sub`）のループ不変式を含む再結合、未参照純粋命令と不変ループブロック引数を除去する `dce_ssa` および `prune_loop_block_args`、`Case`、`App`、および `CallClosure` の末尾文脈へ伝播する FBIP の `AllocReuse` 最適化、前方データフロー一意性解析（`unique_params` および関数内単一所有定義から `DropReuse` を省いて `AllocReuse` の `guaranteed_unique: true` による分岐無しインプレース更新へ変換）、ならびに保守的関数内脱出解析（非脱出の `AllocCon` へ `is_local: true` を設定してフレーム上の固定領域または Wasm 線形メモリ上の局所スタック領域へ確保し、構築子そのものの `Dup` と `Drop` を省略）を行う（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)、[ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md)、[ADR 0174](adr/0174-keep-local-constructor-fields-alive.md)）。
 
@@ -115,6 +117,7 @@ Perceus が数える型は、ヒープの構築子が解放するフィールド
 
 `lower_trampolines` は、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を統合トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
 この降格では、単一ヒープ確保のバウンスクロージャ生成命令 `SsaInst::MakeBounceClosure`（ヘッダタグ `TAG_TRAMP_MORE`）、末尾呼び出し側ステップ関数 `{callee}__tramp_step`、末尾クロージャ適用側ステップ関数 `__tramp_apply_step_{arity}`、バウンス専用呼出 `SsaInst::ApplyBounce`、完了セル `TAG_TRAMP_DONE`、およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags` と `ApplyClosureStep`）を用いる（[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
+トランポリンは、値を返す出口では、箱を生の値に変えた後に箱を解放する。例外の出口では、完了セルから値を取り出し、セルと値を別に解放する。値はタグの付いた 0 のことがあるので、タグを調べてから解放する（[ADR 0238](adr/0238-return-correctly-from-expanded-tail-calls.md)）。
 
 最適化を有効にし、燃料計量を無効にしたコンパイルでは、トランポリン降下後に mSSA の制御フローを圧縮する。
 入口から到達不能なブロックを削除し、引数をそのまま転送する空ブロックを除く。
