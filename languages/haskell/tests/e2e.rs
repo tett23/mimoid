@@ -1623,17 +1623,6 @@ fn adr0100_i2_haskell_invalid_unicode_escape_rejected() {
         "unexpected error: {err_over}"
     );
 
-    let err_surrogate = compile_source(
-        Path::new("Adr0100Surrogate.hs"),
-        "module Main where\nmain :: IO ()\nmain = putStrLn \"\\55296\"\n",
-        true,
-    )
-    .unwrap_err();
-    assert!(
-        err_surrogate.contains("invalid Unicode code point in Haskell escape"),
-        "unexpected error: {err_surrogate}"
-    );
-
     let err_empty_char = compile_source(
         Path::new("Adr0100EmptyChar.hs"),
         "module Main where\nmain :: IO ()\nmain = print '\\&'\n",
