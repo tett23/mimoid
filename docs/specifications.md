@@ -29,7 +29,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 ## 中間表現と最適化パイプライン（`crates/mimoid-ir/src/expr.rs`、`frontend_ir.rs`、`mcore/`、`mssa/`）
 
 [src/frontend_ir.rs](../src/frontend_ir.rs) は、言語非依存の入力契約 `mcore-ir`（`FrontendCoreModule`）を決定論的バイナリ形式（マジック `b"MCOR"`、`version = 1` または `2`、`v1` は `flags = 0`、`v2` は `MCORE_BIN_FLAG_HOST_EFFECTS`、`MCORE_BIN_FLAG_BIGINT_LITS`、`MCORE_BIN_FLAG_LETREC`、`MCORE_BIN_FLAG_EXT_V2`、`MCORE_BIN_FLAG_MUT_EXC_V2`、および `MCORE_BIN_FLAG_UNIQUE_V2` の論理和、LEB128、ZigZag `i64`、重複排除 UTF-8 文字列テーブル、式ネスト深度上限 `4096`）または Rust クレート直接構築（`FrontendHostEffect`、`FrontendValType`、`FrontendRecBinding`、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を再エクスポート）として受理し、`validate` による前段検証および `erased_params` 非参照検証のうえ内部表現 `CoreProgram` へ変換する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
-`v2` では `FrontendValType::HostOpaque`（タグ `4`）、`FrontendValType::Float64`（タグ `5`）、および `FrontendValType::Bytes`（タグ `6`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、64 ワード上限（`MAX_EXACT_INT_WORDS = 64`、絶対値 `2^4096` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、行多相レコード式 `FrontendExpr::RecordMake`（タグ `30`）、`RecordGet`（タグ `31`）、`RecordSet`（タグ `32`）、ホスト呼び出し式 `FrontendExpr::HostCall`（タグ `33`、`MCORE_BIN_FLAG_HOST_CALL_V2 = 0x0080`）、`FrontendFunc::unique_params`（`MCORE_BIN_FLAG_UNIQUE_V2 = 0x0020`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）、ならびに `SmallInt` 表現プリミティブ（`ExactIsSmall`、`ExactSmallVal`、`ExactFromSmall`、タグ `59..=61`、`MCORE_BIN_FLAG_BIGINT_LITS` を設定）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` と `unique_params` と `HostCall` を使わないモジュールを自動で `v1` として書き出す（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
+`v2` では `FrontendValType::HostOpaque`（タグ `4`）、`FrontendValType::Float64`（タグ `5`）、および `FrontendValType::Bytes`（タグ `6`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、65536 ワード上限（`MAX_EXACT_INT_WORDS = 65_536`、絶対値 `2^4194304` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、行多相レコード式 `FrontendExpr::RecordMake`（タグ `30`）、`RecordGet`（タグ `31`）、`RecordSet`（タグ `32`）、ホスト呼び出し式 `FrontendExpr::HostCall`（タグ `33`、`MCORE_BIN_FLAG_HOST_CALL_V2 = 0x0080`）、`FrontendFunc::unique_params`（`MCORE_BIN_FLAG_UNIQUE_V2 = 0x0020`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）、ならびに `SmallInt` 表現プリミティブ（`ExactIsSmall`、`ExactSmallVal`、`ExactFromSmall`、タグ `59..=61`、`MCORE_BIN_FLAG_BIGINT_LITS` を設定）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` と `unique_params` と `HostCall` を使わないモジュールを自動で `v1` として書き出す（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
 範囲外の添字の扱いは、全てのバックエンドで同じである。負の添字と長さ以上の添字に対し、読みは `ArrayGet` と `BytesGetU32` が `0`、`BytesGet` と `StrByteAt` が `-1` を返し、書きの `ArraySet`、`BytesSet`、`BytesSetU32` は何もしない。`BytesCopy` と `BytesFill` は、範囲の一部でも配列の外に出れば何も書かない。`BytesGetU32` と `BytesSetU32` の添字は 4 バイトの語の番号で、語の全体が配列に収まらなければ範囲外とする。`StrSlice` は、範囲を文字列の長さに丸める（[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）。
 旧形式 `.mcor` の後方互換として、`lower_frontend_core` は `FrontendExpr::Perform` の `(eff, op)` が `host_effects` に一致し、かつ同モジュール内に `Handle` がないか当該 `op` を捕捉する `Handle` がない場合に `CoreExpr::HostCall` へ自動正規化する（[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
 `erased_params` に指定されたパラメータが関数本体で値として参照されている場合は `LowerError` を返し、参照されない場合は `run_phase1_passes` の `strip_erased_call_args` が `App` と `Closure`（未捕捉パラメータがある場合はラッパー関数を生成）の双方から消去位置を除去する（[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
@@ -115,7 +115,7 @@ Perceus が数える型は、ヒープの構築子が解放するフィールド
 
 組み込み境界向けの特殊値表現として、`HostOpaque` は 24 バイトの不変オブジェクト `TAG_HOST_OPAQUE = 0x484F_5051`（`ptr_mask = 0`、オフセット 16 に生 `u64` ハンドル）として表し、ホスト境界で自動アンボックス化とボックス化を行う（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 また、外部公開関数および `AbiManifest`（`"mimoid.abi.v1"` の型タグ `6`）のバイト列引数・返却値・コンストラクタフィールド型 `ValType::Bytes` は、Wasm とネイティブ 4 ターゲットで共通の 16 バイトヘッダ `[rc: i32, tag: u32 = 0x4241_5252 ("BARR"), byte_len: u32, ptr_mask: u32 = 0]` に続けてオフセット 16 から `byte_len` バイトを配置（合計サイズは 8 バイト境界へ切り上げ）したヒープオブジェクトとして受け渡し、公開境界の `ValType::Bytes` 引数には外部所有権消費に合わせて借用時 `Drop` とエスケープ時 `Dup` を挿入する（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
-一方、`ExactInt` 演算と `BigIntLit` は `SmallInt`（最下位ビット `1` の 63 ビット即値 `(n << 1) | 1` と最下位ビット `0` の `TAG_BIGINT = 0x4249_4E54` ヒープ表現）へ降下して 絶対値が `2^4096` 以上になると失敗 `6`（`NumericOverflow`）で止まり（「数の計算と失敗」の節）、有理数（`ExactRat`）は未実装のためホスト側境界として拒否する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
+一方、`ExactInt` 演算と `BigIntLit` は `SmallInt`（最下位ビット `1` の 63 ビット即値 `(n << 1) | 1` と最下位ビット `0` の `TAG_BIGINT = 0x4249_4E54` ヒープ表現）へ降下して、`crates/mimoid-ir/src/exact/` に mCore の関数として一度だけ書いた多倍長の計算で求め（「正確な整数の計算」の節）、有理数（`ExactRat`）は未実装のためホスト側境界として拒否する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
 
 `lower_trampolines` は、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を統合トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
 この降格では、単一ヒープ確保のバウンスクロージャ生成命令 `SsaInst::MakeBounceClosure`（ヘッダタグ `TAG_TRAMP_MORE`）、末尾呼び出し側ステップ関数 `{callee}__tramp_step`、末尾クロージャ適用側ステップ関数 `__tramp_apply_step_{arity}`、バウンス専用呼出 `SsaInst::ApplyBounce`、完了セル `TAG_TRAMP_DONE`、およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags` と `ApplyClosureStep`）を用いる（[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
@@ -201,7 +201,7 @@ IR とバックエンドは、言語を見分けて意味を変えることを�
 | `Shl`、`AShr`、`LShr` | 量を 64 で割った余りを使う | 量の扱いが違う言語は、先に量を調べる |
 | `Throw`、`TryCatch` | 例外を投げ、捕まえる。正格に実行する計算の中では、値を使わなくても消えない | 失敗が、捕まえられる例外になる言語 |
 | 数の失敗の四つの組み込み | 文面を書いて止まる。捕まえられない。値を使わない計算の中では消えてよい | 失敗が、プログラムの停止になる言語 |
-| 正確な `Add`、`Sub`、`Mul` | 絶対値が `2^4096` 未満なら正確に計算し、`2^4096` 以上なら失敗 `6` で止まる | 上限の無い整数を持つ言語 |
+| 正確な `Add`、`Sub`、`Mul` | 結果の絶対値が `2^32` ビット以下なら正確に計算し、超えるなら失敗 `6`、メモリーが足りなければ失敗 `4` で止まる（「正確な整数の計算」の節） | 上限の無い整数を持つ言語 |
 
 生の `Div`、`Mod`、`FloatToInt` の値は次のとおりである。
 定数の畳み込みも同じ値にする。
@@ -247,7 +247,7 @@ mimoid は範囲を調べない。
 | `3` | 循環したサンク |
 | `4` | ヒープの上限 |
 | `5` | ホスト効果の失敗 |
-| `6` | 正確な整数の上限の超過 |
+| `6` | 正確な整数の、`2^32` ビットの限りの超過 |
 | `7` | パターン照合の失敗（`__match_fail`） |
 | `8` | 仮定の失敗（`__assume_fail`） |
 | `9` | 捕まえない例外 |
@@ -257,11 +257,12 @@ mimoid は範囲を調べない。
 | `13` | Unicode のスカラー値でない文字（`InvalidChar`、`__invalid_char`） |
 
 正確な計算の超過は、`__numeric_overflow` と同じ失敗 `6` である。
+正確な計算の領域を確保できないときは失敗 `4` で、文面は `mimoid: runtime error 4: out of memory\n` である（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
 macOS と Linux の実行形式と wasm32-wasip1 の実行形式は、`TrapMode` と計量によらず、文面を標準エラー出力に一度書いて終了コード `70` で終わる。
 Windows の実行形式も終了コード `70` で終わるが、失敗 `6` では文面を書かない。
 ほかの出力は、文面を書かず、プロセスを終えない。
 
-| 出力 | 計量 | `TrapMode` | 計算の超過 | 四つの組み込み |
+| 出力 | 計量 | `TrapMode` | 計算の失敗 `4` と `6` | 四つの組み込み |
 | --- | --- | --- | --- | --- |
 | ネイティブ | 有効 | `StructuredError` | エラーの値を書き、`0` を結果として続ける | エラーの値を書き、その関数から `0` を返す |
 | ネイティブ | 無効 | `StructuredError` | エラーの値を書き、停止命令で止まる | 同じ |
@@ -275,8 +276,43 @@ Windows の実行形式も終了コード `70` で終わるが、失敗 `6` で�
 両辺が生の整数だと分からない `Add`、`Sub`、`Mul` は、正確な計算とみなす。
 使わない値の計算は消してよいので、その計算が超過してもプログラムは止まらないことがある。
 
-上限の無い整数を持つ言語では、`2^4096` 以上の値を返すのが正しい挙動である。
-mimoid はその値を表せないので、どの言語でも失敗 `6` で止まり、言語と違う結果になる。
+### 正確な整数の計算
+
+正確な整数の絶対値は `2^32` ビット以下である（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
+結果がこの限りを超えると引数のビット数から分かる計算は、結果の領域を確保する前に失敗 `6` で止まる。
+返せる大きさは、使えるメモリーと、ヒープの上限の設定でも決まる。
+上限の無い整数を持つ言語では、これより大きい値を返すのが正しい挙動だが、mimoid は止まる。
+自分の上限を持つ言語は、フロントエンドが結果のビット数を `__exact_bit_length` で調べ、`__numeric_overflow` を呼ぶ。
+
+mSSA を作った後に、正確な `Add`、`Sub`、`Mul`、`Neg`、比較は、両辺が即値で結果も 63 ビットに入る速い経路と、計算の関数の呼び出しに置き換わる。
+使う関数と、それが呼ぶ関数だけがプログラムに入る。
+計算の関数は公開されず、どのターゲットでも同じ手順で計算する。
+
+| 計算 | 手順 | `n` 語での手間（`M(n)` は積の手間） |
+| --- | --- | --- |
+| 加減算、比較、シフト | 語ごと | `O(n)` |
+| 積 | 短いほうが 32 語未満なら筆算、ほかは Karatsuba 法 | `O(n^1.59)` |
+| 商と剰余 | 除数が 64 語未満か、除数より 64 語以上長くない被除数なら Knuth の方法 D、ほかは Burnikel と Ziegler の方法 | `O(M(n))` |
+| 10 進の表示と読み取り | 32 語未満なら `10^19` ずつ、ほかは `10` の冪で半分に分ける | `O(M(n) log^2 n)` |
+| 冪 | 繰り返しの 2 乗 | 最後の 2 乗と同じ程度 |
+
+フロントエンドは、次の組み込みも使える。
+どれも `PartialPure` である。
+シフトの量と指数が負でないことと、文字列が `0` から `9` だけの空でないものであることは、フロントエンドが守る。
+
+| 組み込み | 引数 | 値 |
+| --- | --- | --- |
+| `__exact_quot`、`__exact_rem` | 正確な整数二つ | `0` の方向に丸めた商と、その剰余。`0` で割ると `0` と被除数 |
+| `__exact_shl`、`__exact_shr` | 正確な整数と生の整数 | `2` の冪の積と、負の無限大の方向に丸めた商 |
+| `__exact_pow` | 正確な整数二つ | 冪 |
+| `__exact_bit_length` | 正確な整数 | 絶対値のビット数（生の整数）。`0` では `0` |
+| `__exact_to_decimal` | 正確な整数 | 10 進の文字列 |
+| `__exact_from_decimal` | 文字列 | 正確な整数 |
+
+計算の途中の領域は、値と同じ割り当てから取り、計算の終わりに戻す。
+Wasm は戻した領域を使い直し、ネイティブのライブラリは使い直すか、64 KiB を超える塊を OS に返す（[ADR 0222](adr/0222-allocate-large-blocks-from-spans.md)）。
+ネイティブの実行形式は、ほかの値と同じ規則で使い直す（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
+Windows の実行形式は領域を使い直さないので、途中の領域も実行の終わりまで残る。
 
 ## 第 1 級ターゲット 9 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
@@ -284,7 +320,7 @@ mimoid はその値を表せないので、どの言語でも失敗 `6` で止�
 
 | `--target` | 既定（`--emit auto` / `exe`）の出力形式 | `--emit obj` / `staticlib` / `sharedlib` の出力形式 | 実行時 ABI とランタイム境界 |
 | --- | --- | --- | --- |
-| `wasm32-unknown-unknown` | コア Wasm モジュール（`.wasm`） | `_start` 無しライブラリ `.wasm` と `"mimoid.abi.v1"` | 線形メモリ RC（8 サイズクラスフリーリスト＋8B 前置ヘッダ）、`return_call`、ホスト import、燃料計量 ABI（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)） |
+| `wasm32-unknown-unknown` | コア Wasm モジュール（`.wasm`） | `_start` 無しライブラリ `.wasm` と `"mimoid.abi.v1"` | 線形メモリ RC（`2^30` バイトまでの 30 サイズクラスフリーリスト＋8B 前置ヘッダ）、`return_call`、ホスト import、燃料計量 ABI（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)） |
 | `wasm32-wasip1` | WASI Preview 1 コア Wasm（`.wasm`） | `StaticLib` と `SharedLib` で WASI と `_start` 除外 `.wasm` | `wasi_snapshot_preview1`（`fd_write`, `proc_exit`。`RtHostEffects::Wasi` で標準入力を読むときは `fd_read` も）と `_start`（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)） |
 | `wasm32-wasip2` | WebAssembly Component Model（`.wasm`） | （`StaticLib` / `SharedLib` / `Obj` は未対応） | `\0asm\x0d\x00\x01\x00`、`wasi:cli/stdout@0.2.0` と `wasi:cli/run@0.2.0`（[ADR 0003](adr/0003-tier1-build-targets.md)） |
 | `aarch64-apple-darwin` | アドホック署名付き Mach-O 64bit `MH_EXECUTE` | `MH_OBJECT`（`.o`）、`ar`（`.a`）、`MH_DYLIB`（`.dylib`） | ARM64（`csel`, `b`）、`LC_DYLD_CHAINED_FIXUPS`（動的 `__DATA_CONST`/`__DATA` セグメントサイズと複数ページ対応）、SHA-256 `LC_CODE_SIGNATURE`、ホストディスパッチ（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0155](adr/0155-macho-data-segment-align-and-large-module-stack.md)） |
@@ -602,8 +638,10 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `Integer` は、`Int` と別の型 `Prelude.Integer` で、値は正確な整数である（[ADR 0175](adr/0175-make-haskell-integer-exact.md)）。
 中間表現の正確な整数で表し、63 ビットに入る値は即値、ほかの値はヒープの値になる。
 両方が即値の加減乗、除算、比較は 64 ビットの命令で計算し、ほかは正確に計算する。
-絶対値が `2^4096` 以上になる計算の値を使うと、GHC と違い、`numeric overflow` の失敗 `6` で止まる。
-この失敗は例外ではないので、`catch` では捕まえられない。
+即値でない値の除算、シフト、`show`、`integerLog2` は、`__exact_quot` などの組み込みで計算する（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
+絶対値が `2^32` ビットを超える計算の値を使うと、GHC と違い、`numeric overflow` の失敗 `6` で止まる。
+値を置くメモリーが足りないときは、失敗 `4` で止まる。
+この二つの失敗は例外ではないので、`catch` では捕まえられない。
 `mimoid-hs` が作るネイティブの実行形式は、ライブラリと C の `main` をリンクしたものなので、文面を書かず、停止命令で止まる。
 `Int` と固定幅の型の `fromInteger` は、型の幅で折り返す。
 `Integer` の `Enum` のメソッドは `Integer` で計算し、`[a ..]` は終わらない。
@@ -622,7 +660,7 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 
 | 決まった型 | 値 |
 | --- | --- |
-| `Integer` | 書かれた値。絶対値が `2^4096` 以上ならコンパイルのエラー |
+| `Integer` | 書かれた値。絶対値が `2^4194304` 以上ならコンパイルのエラー（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)） |
 | `Int` と 9 個の固定幅の型 | 型の幅で折り返した値。桁数に上限は無い |
 | `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
 | 決まらない型、`Natural`、利用者が定義した型 | `Integer` のリテラルを `fromInteger` に渡した値 |
@@ -959,9 +997,9 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
-`int` は常に mimoid の正確な整数（`ExactInt`）であり、上限は `2^4096` である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^4096` 以上になる計算は失敗 `6` で止まる（[ADR 0170](adr/0170-report-numeric-failures.md)）。
-`int` の演算は、二つの値がともに即値なら 64 ビットの演算で、そうでなければ正確な整数の演算で計算する。
-加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果の絶対値が `2^4096` 未満なら、途中の計算で上限を超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
+`int` は常に mimoid の正確な整数（`ExactInt`）である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^32` ビットを超える計算は失敗 `6` で止まる（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
+`int` の演算は、正確な整数の演算と `__exact_*` の組み込みに下ろす。
+加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果が限りの内なら、途中の計算で限りを超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
 `int` を `int64`、`int32`、`ssize_t`、`char` などに変える `extern` は、値を 64 ビットの範囲に丸めてから渡し、それらから `int` を返す `extern` の結果は正確な整数にする。
 `int` の `/` と `%` は、`std/core/int` の `(/)` と `(%)` と同じユークリッドの除算であり、0 での除算は商が 0、余りが割られる数になる。
 `pow(i, e)` は、`e` が 0 なら 1、`i` が 0 か 1 なら `i`、`i` が -1 なら `e` の偶奇で 1 か -1 を返し、ほかの `i` では、負の `e` に 0 を返す（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。

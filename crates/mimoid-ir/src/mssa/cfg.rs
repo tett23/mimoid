@@ -1133,6 +1133,16 @@ pub(super) const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::BytesGetU32 => 64,
         PrimOp::BytesSetU32 => 65,
         PrimOp::BytesFill => 66,
+        PrimOp::UMulHi => 67,
+        PrimOp::ExactLen => 68,
+        PrimOp::ExactNeg => 69,
+        PrimOp::ExactWord => 70,
+        PrimOp::ExactNew => 71,
+        PrimOp::ExactSetWord => 72,
+        PrimOp::ExactFinish => 73,
+        PrimOp::ExactToStr => 74,
+        PrimOp::ExactIsNull => 75,
+        PrimOp::ExactFailed => 76,
     }
 }
 

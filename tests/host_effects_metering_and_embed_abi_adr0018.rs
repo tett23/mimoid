@@ -241,7 +241,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
     bad_flags[7] |= 0x01;
     assert!(parse_frontend_core_binary(&bad_flags).is_err());
 
-    // Reject BigIntLit >= 2^4096 (MAX_EXACT_INT_WORDS + 1)
+    // Reject a BigIntLit of more than MAX_EXACT_INT_WORDS words
     let too_big = FrontendCoreModule {
         origins: Vec::new(),
         cafs: Vec::new(),

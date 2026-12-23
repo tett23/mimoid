@@ -15,9 +15,7 @@ use mimoid_ir::mssa::{
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
-use mimoid_ir::{
-    AbiManifest, CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple, TrapMode,
-};
+use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,30 +39,6 @@ pub struct RegAllocPlan {
     pub intervals: Vec<(usize, usize)>,
 }
 
-pub(crate) fn is_exact_binop(
-    vreg_types: &[ValType],
-    op: PrimOp,
-    lhs: VReg,
-    rhs: VReg,
-    dst: VReg,
-) -> bool {
-    (vreg_types.get(lhs).copied() == Some(ValType::SmallInt)
-        || vreg_types.get(rhs).copied() == Some(ValType::SmallInt)
-        || vreg_types.get(dst).copied() == Some(ValType::SmallInt))
-        && matches!(
-            op,
-            PrimOp::Add
-                | PrimOp::Sub
-                | PrimOp::Mul
-                | PrimOp::Eq
-                | PrimOp::Ne
-                | PrimOp::Lt
-                | PrimOp::Le
-                | PrimOp::Gt
-                | PrimOp::Ge
-        )
-}
-
 pub(crate) fn inst_defs_uses(
     inst: &SsaInst,
     vreg_types: &[ValType],
@@ -80,27 +54,29 @@ pub(crate) fn inst_defs_uses(
         SsaInst::HostOpaqueLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), true),
         SsaInst::HostCall { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
         SsaInst::UnOp { dst, op, arg } => {
-            let is_exact_call = matches!(op, PrimOp::Neg)
-                && (vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
-                    || vreg_types.get(*dst).copied() == Some(ValType::SmallInt));
-            let is_call = is_exact_call
-                || matches!(
-                    op,
-                    PrimOp::CharToStr
-                        | PrimOp::IntToStr
-                        | PrimOp::RefNew
-                        | PrimOp::RefGet
-                        | PrimOp::BytesNew
-                );
+            let is_call = matches!(
+                op,
+                PrimOp::CharToStr
+                    | PrimOp::IntToStr
+                    | PrimOp::RefNew
+                    | PrimOp::RefGet
+                    | PrimOp::BytesNew
+                    | PrimOp::ExactNew
+            );
             (Some(*dst), vec![*arg], Vec::new(), is_call)
         }
         SsaInst::TriOp {
             dst,
+            op,
             arg0,
             arg1,
             arg2,
-            ..
-        } => (Some(*dst), vec![*arg0, *arg1, *arg2], Vec::new(), true),
+        } => (
+            Some(*dst),
+            vec![*arg0, *arg1, *arg2],
+            Vec::new(),
+            *op != PrimOp::ExactSetWord,
+        ),
         SsaInst::BytesCopy {
             dst,
             dst_bytes,
@@ -171,15 +147,15 @@ pub(crate) fn inst_defs_uses(
             (Some(*dst_token), vec![*src], Vec::new(), true)
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
-            let is_call = is_exact_binop(vreg_types, *op, *lhs, *rhs, *dst)
-                || matches!(
-                    op,
-                    PrimOp::Append
-                        | PrimOp::StrEq
-                        | PrimOp::RefSet
-                        | PrimOp::ArrayNew
-                        | PrimOp::ArrayGet
-                );
+            let is_call = matches!(
+                op,
+                PrimOp::Append
+                    | PrimOp::StrEq
+                    | PrimOp::RefSet
+                    | PrimOp::ArrayNew
+                    | PrimOp::ArrayGet
+                    | PrimOp::ExactToStr
+            );
             (Some(*dst), vec![*lhs, *rhs], Vec::new(), is_call)
         }
         SsaInst::Select {
@@ -1267,6 +1243,7 @@ pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
     match kind {
         RuntimeFailure::MatchFail => NATIVE_ERR_MATCH_FAIL,
         RuntimeFailure::AssumeFail => NATIVE_ERR_ASSUME_FAIL,
+        RuntimeFailure::HeapLimit => NATIVE_ERR_HEAP_LIMIT,
         RuntimeFailure::NumericOverflow => NATIVE_ERR_NUMERIC_OVERFLOW,
         RuntimeFailure::DivisionByZero => NATIVE_ERR_DIVISION_BY_ZERO,
         RuntimeFailure::IntegerOutOfRange => NATIVE_ERR_INTEGER_OUT_OF_RANGE,
@@ -1329,10 +1306,18 @@ pub(crate) fn program_has_candidates(program: &SsaProgram) -> bool {
         .any(|i| matches!(i, SsaInst::MakeCyclic { .. }))
 }
 
-/// Whether a library goes on with 0 after an exact overflow. Every other output stops, so that
-/// the caller cannot use a wrong value unnoticed (root ADR 0170).
-pub(crate) fn exact_overflow_continues(limits: &ResourceLimits) -> bool {
-    limits.metering != MeteringMode::Disabled && limits.trap_mode == TrapMode::StructuredError
+/// Whether `func` looks at the error value itself, so that it can free its scratch boxes before
+/// it returns (root ADR 0185).
+pub(crate) fn checks_failures_itself(func: &SsaFunc) -> bool {
+    func.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+        matches!(
+            i,
+            SsaInst::UnOp {
+                op: PrimOp::ExactFailed,
+                ..
+            }
+        )
+    })
 }
 
 pub(crate) fn program_has_exact_ops(program: &SsaProgram) -> bool {
@@ -1523,8 +1508,7 @@ impl RodataPool {
     }
 }
 
-/// Failures the program can report: those of its `SsaTerm::RuntimeFail` blocks, and the numeric
-/// overflow of exact arithmetic (root ADR 0163, 0170).
+/// Failures the program can report: those of its `SsaTerm::RuntimeFail` blocks (root ADR 0163).
 pub(crate) fn reachable_runtime_failures(program: &SsaProgram) -> Vec<RuntimeFailure> {
     let in_blocks = |kind: RuntimeFailure| {
         program.funcs.iter().any(|f| {
@@ -1533,10 +1517,9 @@ pub(crate) fn reachable_runtime_failures(program: &SsaProgram) -> Vec<RuntimeFai
                 .any(|b| matches!(b.term, SsaTerm::RuntimeFail { code } if code == kind))
         })
     };
-    let has_exact = program_has_exact_ops(program);
     RuntimeFailure::ALL
         .into_iter()
-        .filter(|&k| in_blocks(k) || (k == RuntimeFailure::NumericOverflow && has_exact))
+        .filter(|&k| in_blocks(k))
         .collect()
 }
 

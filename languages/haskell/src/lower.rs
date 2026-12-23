@@ -1808,18 +1808,20 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen" | "seq"
         | "writeIORef" | "catch" | "hPutStr" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
         | "shiftRInt" | "lshrWord" | "ultWord" | "addInteger" | "subInteger" | "mulInteger"
-        | "eqInteger" | "ltInteger" | "leInteger" | "bytesGet" | "bytesGetU32" | "arrayGet"
-        | "arrayNew" => 2,
+        | "eqInteger" | "ltInteger" | "leInteger" | "quotInteger" | "remInteger"
+        | "shiftLInteger" | "shiftRInteger" | "decimalByte" | "bytesGet" | "bytesGetU32"
+        | "arrayGet" | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
         "bytesFill" => 4,
         "bytesCopy" => 5,
-        "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "negInt"
-        | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
-        | "doubleToFloat" | "floatToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "putStr"
-        | "error" | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO"
-        | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
+        "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
+        | "integerToDecimal" | "decimalLen" | "negInt" | "negDouble" | "absDouble"
+        | "sqrtDouble" | "intToDouble" | "truncDouble" | "doubleToFloat" | "floatToDouble"
+        | "intToInt" | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef"
+        | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew"
+        | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
         _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
 }
@@ -1869,7 +1871,7 @@ fn unop(name: &str) -> Option<PrimOp> {
     })
 }
 
-/// The builtin `name` of `Integer` on the arguments that `next` gives (ADR 0175).
+/// The builtin `name` of `Integer` on the arguments that `next` gives (ADR 0175, root ADR 0185).
 fn exact_prim(names: &mut Fresh, name: &str, next: &mut impl FnMut() -> E) -> Option<E> {
     let binary: fn(&mut Fresh, E, E) -> E = match name {
         "addInteger" => exact::add,
@@ -1878,10 +1880,18 @@ fn exact_prim(names: &mut Fresh, name: &str, next: &mut impl FnMut() -> E) -> Op
         "eqInteger" => |f, x, y| exact::cmp(f, PrimOp::Eq, x, y),
         "ltInteger" => |f, x, y| exact::cmp(f, PrimOp::Lt, x, y),
         "leInteger" => |f, x, y| exact::cmp(f, PrimOp::Le, x, y),
+        "quotInteger" => |_, x, y| exact::quot(x, y),
+        "remInteger" => |_, x, y| exact::rem(x, y),
+        "shiftLInteger" => |_, x, n| exact::shl(x, n),
+        "shiftRInteger" => |_, x, n| exact::shr(x, n),
+        "decimalByte" => |_, s, i| prim(PrimOp::StrByteAt, vec![s, i]),
         "negInteger" => return Some(exact::neg(names, force(next()))),
         "intToInteger" => return Some(exact::tag(names, force(next()))),
         "integerIsSmall" => return Some(prim(PrimOp::ExactIsSmall, vec![force(next())])),
         "integerSmallVal" => return Some(exact::raw(force(next()))),
+        "integerBits" => return Some(exact::bit_length(force(next()))),
+        "integerToDecimal" => return Some(exact::builtin("to_decimal", vec![force(next())])),
+        "decimalLen" => return Some(prim(PrimOp::StrLen, vec![force(next())])),
         _ => return None,
     };
     let x = force(next());

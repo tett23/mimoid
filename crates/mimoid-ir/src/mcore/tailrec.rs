@@ -1532,7 +1532,8 @@ pub(super) fn split_first_cps_expr(
     match expr {
         CoreExpr::Prim { op, mut args } => {
             if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
-                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var));
+                let hole = variable_for_operand(&args[i], hole_var);
+                let sub = std::mem::replace(&mut args[i], hole);
                 return Ok((sub, CoreExpr::Prim { op, args }));
             }
             Err(CoreExpr::Prim { op, args })

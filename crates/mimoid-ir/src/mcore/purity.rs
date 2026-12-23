@@ -72,6 +72,11 @@ pub fn infer_expr_purity(expr: &CoreExpr) -> Purity {
     infer_expr_purity_with_raw(expr, &RawInts::default())
 }
 
+/// Like [`infer_expr_purity`], knowing the names of the builtins (root ADR 0185).
+pub(crate) fn infer_expr_purity_with_syms(expr: &CoreExpr, syms: &SymTable) -> Purity {
+    infer_expr_purity_with_raw(expr, &RawInts::of_builtins(expr, syms))
+}
+
 /// Like [`infer_expr_purity`], knowing which variables hold raw integers (root ADR 0170).
 pub(super) fn infer_expr_purity_with_raw(expr: &CoreExpr, raw: &RawInts) -> Purity {
     infer_expr_purity_with_funcs(expr, PurityEnv { funcs: None, raw })
@@ -120,6 +125,11 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
                     | PrimOp::BytesGetU32
                     | PrimOp::BytesSetU32
                     | PrimOp::BytesFill
+                    | PrimOp::ExactNew
+                    | PrimOp::ExactSetWord
+                    | PrimOp::ExactFinish
+                    | PrimOp::ExactToStr
+                    | PrimOp::ExactFailed
             ) {
                 Purity::MutOrHostEffect
             } else if matches!(op, PrimOp::Div | PrimOp::Mod | PrimOp::UDiv | PrimOp::UMod)
@@ -163,11 +173,18 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
         // Every zero-argument builtin in `BACKEND_BUILTINS` stops the program (root ADR 0163,
         // 0170).
         CoreExpr::BuiltinCall { args, .. } if args.is_empty() => Purity::PartialPure,
-        CoreExpr::MakeCon { fields, .. } | CoreExpr::BuiltinCall { args: fields, .. } => {
-            fields.iter().fold(Purity::TotalPure, |acc, f| {
-                acc.max(infer_expr_purity_with_funcs(f, ctx))
-            })
+        CoreExpr::BuiltinCall { name, args } => {
+            let own = if ctx.raw.may_stop(*name) {
+                Purity::PartialPure
+            } else {
+                Purity::TotalPure
+            };
+            args.iter()
+                .fold(own, |acc, a| acc.max(infer_expr_purity_with_funcs(a, ctx)))
         }
+        CoreExpr::MakeCon { fields, .. } => fields.iter().fold(Purity::TotalPure, |acc, f| {
+            acc.max(infer_expr_purity_with_funcs(f, ctx))
+        }),
         CoreExpr::RecordMake { fields } => fields.iter().fold(Purity::TotalPure, |acc, (_, f)| {
             acc.max(infer_expr_purity_with_funcs(f, ctx))
         }),

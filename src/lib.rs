@@ -523,6 +523,7 @@ fn compile_core_program_with_profile(
             worklist_dce: opts.limits.metering == MeteringMode::Disabled,
             simd_width,
             count_cycles: opts.reclaims_cycles(),
+            continues_after_failure: opts.continues_after_failure(),
         },
     )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;

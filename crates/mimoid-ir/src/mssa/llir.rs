@@ -429,6 +429,8 @@ pub enum RuntimeFailure {
     MatchFail,
     /// `__assume_fail`: runtime error value 8.
     AssumeFail,
+    /// Exact arithmetic without the memory for its result: runtime error value 4.
+    HeapLimit,
     /// `__numeric_overflow` and exact arithmetic beyond the limit: runtime error value 6.
     NumericOverflow,
     /// `__division_by_zero`: runtime error value 10.
@@ -448,6 +450,7 @@ impl RuntimeFailure {
         match self {
             Self::MatchFail => 7,
             Self::AssumeFail => 8,
+            Self::HeapLimit => 4,
             Self::NumericOverflow => 6,
             Self::DivisionByZero => 10,
             Self::IntegerOutOfRange => 11,
@@ -462,6 +465,7 @@ impl RuntimeFailure {
         match self {
             Self::MatchFail => "mimoid: runtime error 7: match failure\n",
             Self::AssumeFail => "mimoid: runtime error 8: assumption failed\n",
+            Self::HeapLimit => "mimoid: runtime error 4: out of memory\n",
             Self::NumericOverflow => "mimoid: runtime error 6: numeric overflow\n",
             Self::DivisionByZero => "mimoid: runtime error 10: division by zero\n",
             Self::IntegerOutOfRange => "mimoid: runtime error 11: integer out of 64-bit range\n",
@@ -473,7 +477,8 @@ impl RuntimeFailure {
     }
 
     /// Every failure kind, in error-value order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::HeapLimit,
         Self::NumericOverflow,
         Self::MatchFail,
         Self::AssumeFail,

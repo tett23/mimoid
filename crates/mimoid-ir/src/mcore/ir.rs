@@ -131,6 +131,27 @@ pub enum PrimOp {
     ExactIsSmall,
     ExactSmallVal,
     ExactFromSmall,
+    /// The operations below are only for the exact-integer library (root ADR 0185). They have no
+    /// binary tag, and a frontend may not use them. The high word of the unsigned 128-bit product.
+    UMulHi,
+    /// The number of words of a box; 0 for null.
+    ExactLen,
+    /// `1` for a negative box.
+    ExactNeg,
+    /// A word of a box. The index is not checked.
+    ExactWord,
+    /// A new box of the given number of words, which are not set; null without the memory.
+    ExactNew,
+    /// Sets a word of a box that nothing else refers to. The index is not checked.
+    ExactSetWord,
+    /// Makes an exact integer of the first words of a box and a sign.
+    ExactFinish,
+    /// Makes a string of the first bytes of a box.
+    ExactToStr,
+    /// Whether a box is null.
+    ExactIsNull,
+    /// Whether the error value is set. The operand only gives the place in the order.
+    ExactFailed,
 }
 
 impl PrimOp {
@@ -178,6 +199,30 @@ impl PrimOp {
                 | Self::BytesGetU32
                 | Self::ExactIsSmall
                 | Self::ExactSmallVal
+                | Self::UMulHi
+                | Self::ExactLen
+                | Self::ExactNeg
+                | Self::ExactWord
+                | Self::ExactIsNull
+                | Self::ExactFailed
+        )
+    }
+
+    /// Whether only the exact-integer library may use the operation (root ADR 0185).
+    #[must_use]
+    pub const fn is_exact_library_only(self) -> bool {
+        matches!(
+            self,
+            Self::UMulHi
+                | Self::ExactLen
+                | Self::ExactNeg
+                | Self::ExactWord
+                | Self::ExactNew
+                | Self::ExactSetWord
+                | Self::ExactFinish
+                | Self::ExactToStr
+                | Self::ExactIsNull
+                | Self::ExactFailed
         )
     }
 }
@@ -820,7 +865,18 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
         CoreExpr::StrLit(_) | CoreExpr::MakeCon { .. } | CoreExpr::Closure { .. } => {
             ValType::HeapPtr
         }
-        CoreExpr::Prim { op, .. } => match op {
+        CoreExpr::Prim { op, args } => match op {
+            // These work on exact integers when an operand is one. The dataflow finds out about
+            // an operand whose type does not show here.
+            PrimOp::Add | PrimOp::Sub | PrimOp::Mul | PrimOp::Neg => args
+                .iter()
+                .map(expr_result_val_type)
+                .fold(ValType::Scalar, |acc, ty| match (acc, ty) {
+                    (ValType::SmallInt, _) | (_, ValType::SmallInt) => ValType::SmallInt,
+                    (ValType::Scalar, ValType::Scalar) => ValType::Scalar,
+                    _ => ValType::Unknown,
+                }),
+            PrimOp::ExactFromSmall => ValType::SmallInt,
             PrimOp::Append
             | PrimOp::CharToStr
             | PrimOp::IntToStr
@@ -845,5 +901,24 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
         | CoreExpr::LetThunk { body, .. }
         | CoreExpr::LetRec { body, .. } => expr_result_val_type(body),
         _ => ValType::Unknown,
+    }
+}
+
+/// The variable `name` that takes the place of `operand` when a pass moves the operand out of an
+/// expression. A frontend marks an exact operand with `x + 0`. That mark moves with the operand,
+/// possibly into another function, so the variable gets a mark of its own (root ADR 0185).
+#[must_use]
+pub(crate) fn variable_for_operand(operand: &CoreExpr, name: SymId) -> CoreExpr {
+    let var = CoreExpr::Var(name);
+    if expr_result_val_type(operand) != ValType::SmallInt {
+        return var;
+    }
+    let zero = CoreExpr::BigIntLit {
+        neg: false,
+        words: vec![0],
+    };
+    CoreExpr::Prim {
+        op: PrimOp::Add,
+        args: vec![var, zero],
     }
 }

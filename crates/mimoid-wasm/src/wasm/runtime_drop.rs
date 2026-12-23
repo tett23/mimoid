@@ -278,6 +278,15 @@ fn emit_block_size(b: &mut Vec<u8>, cell: u32, gl_heap_in_use: Option<u32>) {
     set(b, L_BSZ);
     b.push(END);
     b.push(ELSE);
+    get(b, L_T);
+    i32c(b, FREELIST_BINS);
+    b.push(0x49); // i32.lt_u
+    open(b, IF);
+    i32c(b, 2);
+    get(b, L_T);
+    b.push(0x74); // i32.shl
+    set(b, L_BSZ);
+    b.push(ELSE);
     if gl_heap_in_use.is_some() {
         get(b, L_T);
         i32c(b, -1);
@@ -304,10 +313,11 @@ fn emit_block_size(b: &mut Vec<u8>, cell: u32, gl_heap_in_use: Option<u32>) {
         set(b, L_BSZ);
     }
     b.push(END);
+    b.push(END);
 }
 
 /// Returns `cell` to the allocator: subtracts its block size from `heap_in_use` and pushes it
-/// onto `freelist[bin_tag]` when the bin tag is below 8.
+/// onto `freelist[bin_tag]` unless the block is too large for a bin.
 fn emit_free(
     b: &mut Vec<u8>,
     cell: u32,
@@ -352,7 +362,7 @@ fn emit_free(
     }
 
     get(b, L_T);
-    i32c(b, 8);
+    i32c(b, FREELIST_BINS);
     b.push(0x49); // i32.lt_u
     open(b, IF);
     if let Some(mt_base) = mt_meta_base {

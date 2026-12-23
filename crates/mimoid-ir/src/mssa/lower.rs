@@ -4,6 +4,8 @@ use crate::builtins::{
     INTEGER_OUT_OF_RANGE_BUILTIN, INVALID_CHAR_BUILTIN, MATCH_FAIL_BUILTIN,
     NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
 };
+use crate::exact::{EXACT_PREFIX, HEAP_LIMIT_BUILTIN, exact_builtin};
+use crate::frontend_ir::MAX_EXACT_INT_WORDS;
 use crate::sym::SymId;
 
 pub(super) struct SsaFuncEnv {
@@ -3341,9 +3343,9 @@ pub(super) fn lower_val_expr(
             Ok(dst)
         }
         CoreExpr::BigIntLit { neg, words } => {
-            if words.len() > 64 {
+            if words.len() > MAX_EXACT_INT_WORDS {
                 return Err(LowerError::new(format!(
-                    "BigIntLit words length {} exceeds limit 64 (< 2^4096)",
+                    "BigIntLit words length {} exceeds MAX_EXACT_INT_WORDS ({MAX_EXACT_INT_WORDS})",
                     words.len()
                 )));
             }
@@ -3445,6 +3447,11 @@ pub(super) fn lower_val_expr(
                     | PrimOp::ExactIsSmall
                     | PrimOp::ExactSmallVal
                     | PrimOp::ExactFromSmall
+                    | PrimOp::ExactLen
+                    | PrimOp::ExactNeg
+                    | PrimOp::ExactNew
+                    | PrimOp::ExactIsNull
+                    | PrimOp::ExactFailed
             ) {
                 if args.len() != 1 {
                     return Err(LowerError::new("unary prim expects 1 arg"));
@@ -3501,7 +3508,12 @@ pub(super) fn lower_val_expr(
             }
             if matches!(
                 op,
-                PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet | PrimOp::BytesSetU32
+                PrimOp::StrSlice
+                    | PrimOp::ArraySet
+                    | PrimOp::BytesSet
+                    | PrimOp::BytesSetU32
+                    | PrimOp::ExactSetWord
+                    | PrimOp::ExactFinish
             ) {
                 if args.len() != 3 {
                     return Err(LowerError::new("ternary prim expects 3 args"));
@@ -3597,7 +3609,12 @@ pub(super) fn lower_val_expr(
         }
         CoreExpr::BuiltinCall { name, args } => {
             let name = b.syms.resolve(*name).to_owned();
-            if !is_backend_builtin(&name, args.len()) {
+            let is_library_failure =
+                name == HEAP_LIMIT_BUILTIN && b.func_name.starts_with(EXACT_PREFIX);
+            if !is_backend_builtin(&name, args.len())
+                && exact_builtin(&name, args.len()).is_none()
+                && !is_library_failure
+            {
                 return Err(LowerError::new(format!(
                     "unknown builtin '{name}' with {} argument(s)",
                     args.len()
@@ -3611,6 +3628,7 @@ pub(super) fn lower_val_expr(
                 INTEGER_OUT_OF_RANGE_BUILTIN => Some(RuntimeFailure::IntegerOutOfRange),
                 FIXED_WIDTH_OVERFLOW_BUILTIN => Some(RuntimeFailure::FixedWidthOverflow),
                 INVALID_CHAR_BUILTIN => Some(RuntimeFailure::InvalidChar),
+                HEAP_LIMIT_BUILTIN => Some(RuntimeFailure::HeapLimit),
                 _ => None,
             };
             if let Some(code) = failure {

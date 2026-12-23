@@ -1,10 +1,6 @@
 use super::*;
 use crate::wasm_embed::GL_HEAP_PTR;
 
-pub(super) fn build_rt_alloc(freelist_base: i32, gl_heap_in_use: Option<u32>) -> Vec<u8> {
-    build_rt_alloc_impl(false, freelist_base, gl_heap_in_use)
-}
-
 /// `DropReuse`: returns the cell as a reuse token when `rc == 1`, and otherwise decrements a
 /// positive, non-immortal `rc`. The count stays positive, so this never reclaims (root ADR 0165).
 pub(super) fn build_rt_drop_reuse(mt_meta_base: Option<i32>) -> Vec<u8> {

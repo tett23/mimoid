@@ -13,13 +13,14 @@ mod thunk;
 pub use analysis::{collect_free_vars, collect_free_vars_and_calls};
 pub use effects::{TAG_EVIDENCE_VEC, program_has_effects};
 pub use inline::{InlineBudget, inline_small_funcs, inline_small_funcs_with_budget};
-pub(crate) use ir::expr_result_val_type;
 pub use ir::{
     CafDecl, ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,
     CoreRecBinding, CycleMode, HandlerKind, InlineHint, LowerError, OptimizationStats, OriginId,
     PrimOp, Purity, RuntimeOrigin, fmt_core_expr,
 };
+pub(crate) use ir::{expr_result_val_type, variable_for_operand};
 pub use prune::{collect_reachable_ctors, is_internal_ctor_name};
+pub(crate) use purity::infer_expr_purity_with_syms;
 pub use purity::{classify_handler_body, infer_expr_purity};
 pub(crate) use simplify::map_expr_children;
 pub use simplify::rewrite_bottom_up;

@@ -55,6 +55,7 @@ class Bits a => FiniteBits a where
 prim'integerIsSmall :: Integer -> Bool
 prim'integerSmallVal :: Integer -> Int
 prim'intToInteger :: Int -> Integer
+prim'shiftLInteger, prim'shiftRInteger :: Integer -> Int -> Integer
 
 -- The operations of `Int`, on 64 bits.
 prim'andInt, prim'orInt, prim'xorInt, prim'shiftLInt, prim'shiftRInt, prim'lshrWord :: Int -> Int -> Int
@@ -179,12 +180,10 @@ instance Bits Integer where
   shift x n = if n >= 0 then shiftL x n else shiftR x (negate n)
   shiftL x n
     | n < 0 = prim'overflowError
-    | x == 0 = 0
-    | otherwise = x * powerOfTwo n
+    | otherwise = prim'shiftLInteger x n
   shiftR x n
     | n < 0 = prim'overflowError
-    | n >= 4096 = if x < 0 then -1 else 0
-    | otherwise = x `div` powerOfTwo n
+    | otherwise = prim'shiftRInteger x n
   rotate = shift
   rotateL = shiftL
   rotateR = shiftR
@@ -196,14 +195,6 @@ instance Bits Integer where
   bitSizeMaybe _ = Nothing
   bitSize _ = error "Data.Bits.bitSize(Integer)"
   isSigned _ = True
-
--- 2^n for n >= 0, without a power above the result.
-powerOfTwo :: Int -> Integer
-powerOfTwo n
-  | n < 62 = toInteger (prim'shiftLInt 1 n)
-  | otherwise =
-      let !h = powerOfTwo (prim'shiftRInt n 1)
-      in if prim'andInt n 1 == 0 then h * h else h * h * 2
 
 -- The operation on each bit, 60 bits at a time from the lowest until both numbers are
 -- immediates. The operation of two immediates is an immediate.

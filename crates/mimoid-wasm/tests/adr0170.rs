@@ -7,7 +7,7 @@ mod cases;
 use cases::*;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendHostEffect};
-use mimoid_ir::mcore::{PrimOp, Purity};
+use mimoid_ir::mcore::Purity;
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, ResourceLimits, TargetTriple, TrapMode};
 use mimoid_wasm::wasm::emit_wasm_with_options;
 use std::fs;
@@ -179,7 +179,7 @@ fn adr0170_i5_stdout_before_failure_is_kept() {
     let Some(wasmtime) = find_tool("wasmtime") else {
         return;
     };
-    let mut funcs = exact(PrimOp::Add, max_exact(false), pow2(false, 100));
+    let mut funcs = too_large();
     let main = funcs.last_mut().expect("entry");
     main.body = let_(
         "printed",
@@ -238,7 +238,7 @@ fn adr0170_i7_library_failures_set_last_error() {
     let Some(node) = find_tool("node") else {
         return;
     };
-    let mut cases = vec![(exact(PrimOp::Add, pow2(false, 4095), pow2(false, 4095)), 6)];
+    let mut cases = vec![(too_large(), 6)];
     cases.extend(FAILURES.map(|(name, code, _)| (guarded_failure(name, 1), code)));
     let path =
         std::env::temp_dir().join(format!("mimoid_wasm_adr0170_{}.wasm", std::process::id()));

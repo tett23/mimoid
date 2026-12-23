@@ -1,4 +1,5 @@
 use super::*;
+use crate::exact::{ExactFn, exact_builtin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClosedCtorFieldKind {
@@ -66,7 +67,10 @@ pub(super) fn infer_local_vreg_scalar_map(
                 SsaInst::UnOp { dst, op, arg } => {
                     let aty = types.get(*arg).copied().unwrap_or(ValType::Unknown);
                     let ty = match op {
-                        PrimOp::CharToStr | PrimOp::IntToStr | PrimOp::RefNew => ValType::HeapPtr,
+                        PrimOp::CharToStr
+                        | PrimOp::IntToStr
+                        | PrimOp::RefNew
+                        | PrimOp::ExactNew => ValType::HeapPtr,
                         PrimOp::BytesNew => ValType::Bytes,
                         PrimOp::RefGet => ValType::Unknown,
                         PrimOp::FNeg
@@ -81,7 +85,11 @@ pub(super) fn infer_local_vreg_scalar_map(
                         | PrimOp::ArrayLen
                         | PrimOp::BytesLen
                         | PrimOp::ExactIsSmall
-                        | PrimOp::ExactSmallVal => ValType::Scalar,
+                        | PrimOp::ExactSmallVal
+                        | PrimOp::ExactLen
+                        | PrimOp::ExactNeg
+                        | PrimOp::ExactIsNull
+                        | PrimOp::ExactFailed => ValType::Scalar,
                         _ if aty == ValType::SmallInt || func.ret_type == ValType::SmallInt => {
                             ValType::SmallInt
                         }
@@ -92,7 +100,8 @@ pub(super) fn infer_local_vreg_scalar_map(
                 SsaInst::BinOp { dst, op, lhs, rhs } => {
                     let lty = types.get(*lhs).copied().unwrap_or(ValType::Unknown);
                     let rty = types.get(*rhs).copied().unwrap_or(ValType::Unknown);
-                    let ty = if matches!(op, PrimOp::Append | PrimOp::ArrayNew) {
+                    let ty = if matches!(op, PrimOp::Append | PrimOp::ArrayNew | PrimOp::ExactToStr)
+                    {
                         ValType::HeapPtr
                     } else if *op == PrimOp::ArrayGet {
                         ValType::Unknown
@@ -127,6 +136,8 @@ pub(super) fn infer_local_vreg_scalar_map(
                                 | PrimOp::RefSet
                                 | PrimOp::BytesGet
                                 | PrimOp::BytesGetU32
+                                | PrimOp::UMulHi
+                                | PrimOp::ExactWord
                         ) {
                             ValType::Scalar
                         } else {
@@ -1298,9 +1309,10 @@ pub(super) fn infer_func_vreg_types(
                     SsaInst::UnOp { dst, op, arg } => {
                         let a_ty = types.get(*arg).copied().flatten();
                         let ty = match op {
-                            PrimOp::CharToStr | PrimOp::IntToStr | PrimOp::RefNew => {
-                                ValType::HeapPtr
-                            }
+                            PrimOp::CharToStr
+                            | PrimOp::IntToStr
+                            | PrimOp::RefNew
+                            | PrimOp::ExactNew => ValType::HeapPtr,
                             PrimOp::BytesNew => ValType::Bytes,
                             PrimOp::RefGet => ValType::Unknown,
                             PrimOp::FNeg
@@ -1314,7 +1326,11 @@ pub(super) fn infer_func_vreg_types(
                             | PrimOp::ArrayLen
                             | PrimOp::BytesLen
                             | PrimOp::ExactIsSmall
-                            | PrimOp::ExactSmallVal => ValType::Scalar,
+                            | PrimOp::ExactSmallVal
+                            | PrimOp::ExactLen
+                            | PrimOp::ExactNeg
+                            | PrimOp::ExactIsNull
+                            | PrimOp::ExactFailed => ValType::Scalar,
                             PrimOp::ExactFromSmall => ValType::SmallInt,
                             _ => {
                                 if a_ty == Some(ValType::SmallInt)
@@ -1353,37 +1369,41 @@ pub(super) fn infer_func_vreg_types(
                         );
                         let is_small =
                             l_ty == Some(ValType::SmallInt) || r_ty == Some(ValType::SmallInt);
-                        let ty = if matches!(op, PrimOp::Append | PrimOp::ArrayNew) {
-                            ValType::HeapPtr
-                        } else if *op == PrimOp::ArrayGet {
-                            ValType::Unknown
-                        } else if matches!(
-                            op,
-                            PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv
-                        ) {
-                            ValType::Float64
-                        } else if !is_cmp
-                            && !matches!(
+                        let ty =
+                            if matches!(op, PrimOp::Append | PrimOp::ArrayNew | PrimOp::ExactToStr)
+                            {
+                                ValType::HeapPtr
+                            } else if *op == PrimOp::ArrayGet {
+                                ValType::Unknown
+                            } else if matches!(
                                 op,
-                                PrimOp::BitAnd
-                                    | PrimOp::BitOr
-                                    | PrimOp::BitXor
-                                    | PrimOp::Shl
-                                    | PrimOp::AShr
-                                    | PrimOp::LShr
-                                    | PrimOp::UDiv
-                                    | PrimOp::UMod
-                                    | PrimOp::StrByteAt
-                                    | PrimOp::RefSet
-                                    | PrimOp::BytesGet
-                                    | PrimOp::BytesGetU32
-                            )
-                            && is_small
-                        {
-                            ValType::SmallInt
-                        } else {
-                            ValType::Scalar
-                        };
+                                PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv
+                            ) {
+                                ValType::Float64
+                            } else if !is_cmp
+                                && !matches!(
+                                    op,
+                                    PrimOp::BitAnd
+                                        | PrimOp::BitOr
+                                        | PrimOp::BitXor
+                                        | PrimOp::Shl
+                                        | PrimOp::AShr
+                                        | PrimOp::LShr
+                                        | PrimOp::UDiv
+                                        | PrimOp::UMod
+                                        | PrimOp::StrByteAt
+                                        | PrimOp::RefSet
+                                        | PrimOp::BytesGet
+                                        | PrimOp::BytesGetU32
+                                        | PrimOp::UMulHi
+                                        | PrimOp::ExactWord
+                                )
+                                && is_small
+                            {
+                                ValType::SmallInt
+                            } else {
+                                ValType::Scalar
+                            };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::ConstFloat { dst, .. } => {
@@ -1392,6 +1412,7 @@ pub(super) fn infer_func_vreg_types(
                     SsaInst::TriOp { dst, op, .. } => {
                         let ty = match op {
                             PrimOp::StrSlice => ValType::HeapPtr,
+                            PrimOp::ExactFinish => ValType::SmallInt,
                             _ => ValType::Scalar,
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
@@ -1495,11 +1516,12 @@ pub(super) fn infer_func_vreg_types(
                         };
                         changed |= update_vreg_type(&mut types, *dst, incoming);
                     }
-                    SsaInst::Builtin { dst, name, .. } => {
+                    SsaInst::Builtin { dst, name, args } => {
                         let ty = match name.as_str() {
                             "List.range" | "List.reverse" => ValType::HeapPtr,
                             "List.length" | "List.isEmpty" | "String.length" => ValType::Scalar,
-                            _ => ValType::Unknown,
+                            name => exact_builtin(name, args.len())
+                                .map_or(ValType::Unknown, ExactFn::result),
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }

@@ -10,13 +10,13 @@ use super::{
     DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED, EXE_FIRST_ARENA_LOG2, EXE_SMALL_MAX,
     HeapPlan, ListHelpers, MIMOID_EXIT_RUNTIME_ERROR, NATIVE_ALLOC_COOKIE,
     NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT,
-    NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW,
-    NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES, NativeFuncLookup, NativeObject, NativeOsKind,
-    NativeReloc, NativeSymbol, OUT_OF_MEMORY_MESSAGE, RegAllocConfig, RegAllocPlan, RegLoc,
-    RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
-    collect_host_indices, exact_overflow_continues, host_opaque_type_id, native_runtime_fail_code,
-    pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
-    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_STEP_LIMIT,
+    NATIVE_FREELIST_BIN_SIZES, NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc,
+    NativeSymbol, OUT_OF_MEMORY_MESSAGE, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind,
+    RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
+    collect_host_indices, host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots,
+    plan_parallel_copies, program_has_exact_ops, program_has_exceptions, program_has_mut_ops,
+    program_has_str_ext_prims, small_int_imm_native,
 };
 use super::{
     DATA_OFF_BIG_HEAD, DATA_OFF_FORCE_CONT_SPARE, DATA_OFF_SPAN_ALL, DATA_OFF_SPAN_CACHE,
@@ -3215,7 +3215,7 @@ where
     }
 
     if has_exact_ops {
-        emit_exact_int_arm_helpers(asm, symbols, opts, as_exe && !is_library);
+        emit_exact_int_arm_helpers(asm, symbols);
     }
     if has_str_ext_prims {
         emit_str_ext_arm_helpers(asm, symbols);
@@ -4756,521 +4756,87 @@ fn emit_ensure_limits_arm(asm: &mut ArmAsm, opts: &CompileOptions) {
     asm.bind(already);
 }
 
-fn emit_exact_int_arm_helpers(
-    asm: &mut ArmAsm,
-    symbols: &mut Vec<NativeSymbol>,
-    opts: &CompileOptions,
-    emit_exe: bool,
-) {
-    // 1. __mimoid_exact_unpack(x: x0, dst: x1) -> hdr: x0
-    symbols.push(NativeSymbol {
-        name: "__mimoid_exact_unpack".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
-    asm.mov_imm64(T0, 1);
-    asm.and_reg(T0, 0, T0);
-    let unp_heap = asm.new_label();
-    let unp_zero = asm.new_label();
-    let unp_neg = asm.new_label();
-    asm.cbz_label(T0, unp_heap);
-    asm.asr_imm(T0, 0, 1);
-    asm.cbz_label(T0, unp_zero);
-    asm.cmp_imm12(T0, 0);
-    asm.b_cond_label(Cond::Lt, unp_neg);
-    asm.str_base(T0, 1, 0);
-    asm.mov_imm64(0, 1);
-    asm.ret();
-    asm.bind(unp_neg);
-    asm.mov_imm64(T1, 0);
-    asm.sub_reg(T0, T1, T0);
-    asm.str_base(T0, 1, 0);
-    asm.mov_imm64(0, 0x8000_0001);
-    asm.ret();
-    asm.bind(unp_zero);
-    asm.mov_imm64(0, 0);
-    asm.ret();
-    asm.bind(unp_heap);
-    asm.cbz_label(0, unp_zero);
-    asm.ldrw_base(T0, 0, 8);
-    asm.mov_imm64(T1, 0x7FFF_FFFF);
-    asm.and_reg(T1, T0, T1);
-    asm.mov_imm64(T2, 0);
-    let unp_loop = asm.new_label();
-    let unp_done = asm.new_label();
-    asm.bind(unp_loop);
-    asm.cmp_reg(T2, T1);
-    asm.b_cond_label(Cond::Ge, unp_done);
-    asm.lsl_imm(T3, T2, 3);
-    asm.add_reg(T4, 0, T3);
-    asm.ldr_base(T4, T4, 16);
-    asm.add_reg(T5, 1, T3);
-    asm.str_base(T4, T5, 0);
-    asm.add_imm12(T2, T2, 1);
-    asm.b_label(unp_loop);
-    asm.bind(unp_done);
-    asm.mov_reg(0, T0);
-    asm.ret();
+/// Emits the operations of the exact-integer library that are longer than a few instructions
+/// (root ADR 0185).
+fn emit_exact_int_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
+    let mut start = |asm: &ArmAsm, name: &str| {
+        symbols.push(NativeSymbol {
+            name: name.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+    };
 
-    // 2. __mimoid_exact_cmp_mag(a: x0, alen: x1, b: x2, blen: x3) -> -1|0|1 in x0
-    symbols.push(NativeSymbol {
-        name: "__mimoid_exact_cmp_mag".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
-    let cm_pos = asm.new_label();
-    let cm_neg = asm.new_label();
-    let cm_eq = asm.new_label();
-    let cm_loop = asm.new_label();
-    asm.cmp_reg(1, 3);
-    asm.b_cond_label(Cond::Hi, cm_pos);
-    asm.b_cond_label(Cond::Cc, cm_neg);
-    asm.cbz_label(1, cm_eq);
-    asm.mov_imm64(T0, 1);
-    asm.sub_reg(T1, 1, T0);
-    asm.bind(cm_loop);
-    asm.lsl_imm(T2, T1, 3);
-    asm.add_reg(T3, 0, T2);
-    asm.ldr_base(T3, T3, 0);
-    asm.add_reg(T4, 2, T2);
-    asm.ldr_base(T4, T4, 0);
-    asm.cmp_reg(T3, T4);
-    asm.b_cond_label(Cond::Hi, cm_pos);
-    asm.b_cond_label(Cond::Cc, cm_neg);
-    asm.cbz_label(T1, cm_eq);
-    asm.sub_reg(T1, T1, T0);
-    asm.b_label(cm_loop);
-    asm.bind(cm_pos);
-    asm.mov_imm64(0, 1);
-    asm.ret();
-    asm.bind(cm_neg);
-    asm.mov_imm64(0, u64::MAX);
-    asm.ret();
-    asm.bind(cm_eq);
-    asm.mov_imm64(0, 0);
-    asm.ret();
-
-    // 3. __mimoid_exact_pack(src: x0, len: x1, neg: x2) -> val: x0
-    symbols.push(NativeSymbol {
-        name: "__mimoid_exact_pack".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
+    // __mimoid_box_new(words: x0) -> box: x0, or 0 without the memory
+    start(asm, "__mimoid_box_new");
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(48);
-    asm.str_sp_off(19, 0);
-    asm.str_sp_off(20, 8);
-    asm.str_sp_off(21, 16);
-    asm.mov_reg(19, 0);
-    asm.mov_reg(20, 1);
-    asm.mov_reg(21, 2);
-    let pk_trim = asm.new_label();
-    let pk_trim_done = asm.new_label();
-    let pk_zero = asm.new_label();
-    let pk_neg = asm.new_label();
-    let pk_heap = asm.new_label();
-    let pk_done = asm.new_label();
-    asm.bind(pk_trim);
-    asm.cbz_label(20, pk_zero);
-    asm.mov_imm64(T0, 1);
-    asm.sub_reg(T0, 20, T0);
-    asm.lsl_imm(T1, T0, 3);
-    asm.add_reg(T2, 19, T1);
-    asm.ldr_base(T3, T2, 0);
-    asm.cbnz_label(T3, pk_trim_done);
-    asm.mov_reg(20, T0);
-    asm.b_label(pk_trim);
-    asm.bind(pk_trim_done);
-    asm.cmp_imm12(20, 1);
-    asm.b_cond_label(Cond::Ne, pk_heap);
-    asm.ldr_base(T0, 19, 0);
-    asm.cbnz_label(21, pk_neg);
-    asm.mov_imm64(T1, 0x3FFF_FFFF_FFFF_FFFF);
-    asm.cmp_reg(T0, T1);
-    asm.b_cond_label(Cond::Hi, pk_heap);
-    asm.lsl_imm(0, T0, 1);
-    asm.mov_imm64(T2, 1);
-    asm.orr_reg(0, 0, T2);
-    asm.b_label(pk_done);
-    asm.bind(pk_neg);
-    asm.mov_imm64(T1, 0x4000_0000_0000_0000);
-    asm.cmp_reg(T0, T1);
-    asm.b_cond_label(Cond::Hi, pk_heap);
-    asm.mov_imm64(T2, 0);
-    asm.sub_reg(0, T2, T0);
-    asm.lsl_imm(0, 0, 1);
-    asm.mov_imm64(T2, 1);
-    asm.orr_reg(0, 0, T2);
-    asm.b_label(pk_done);
-    asm.bind(pk_zero);
-    asm.mov_imm64(0, 1);
-    asm.b_label(pk_done);
-    asm.bind(pk_heap);
-    asm.cmp_imm12(20, 64);
-    let pk_alloc_ok = asm.new_label();
-    asm.b_cond_label(Cond::Ls, pk_alloc_ok);
-    // Stops like `SsaTerm::RuntimeFail`, except that a metered `StructuredError` library goes on
-    // with 0 (root ADR 0170).
-    if emit_exe {
-        asm.mov_imm64(0, NATIVE_ERR_NUMERIC_OVERFLOW);
-        asm.bl_sym("__mimoid_runtime_fail");
-        asm.brk();
-    } else {
-        asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.mov_imm64(T1, NATIVE_ERR_NUMERIC_OVERFLOW);
-        asm.str_base(T1, T0, DATA_OFF_ERR);
-        if exact_overflow_continues(&opts.limits) {
-            asm.b_label(pk_zero);
-        } else {
-            asm.brk();
-        }
-    }
-    asm.bind(pk_alloc_ok);
-    asm.lsl_imm(0, 20, 3);
+    asm.sub_sp_imm(16);
+    asm.str_sp_off(0, 0);
+    asm.lsl_imm(0, 0, 3);
     asm.add_imm12(0, 0, 16);
-    asm.bl_sym("__mimoid_alloc");
-    asm.cbz_label(0, pk_zero);
-    asm.mov_imm64(T0, 1);
-    asm.strw_base(T0, 0, 0);
-    asm.mov_imm64(T0, u64::from(TAG_BIGINT));
-    asm.strw_base(T0, 0, 4);
-    asm.lsl_imm(T0, 21, 31);
-    asm.orr_reg(T0, T0, 20);
-    asm.strw_base(T0, 0, 8);
-    asm.mov_imm64(T0, 0);
-    asm.strw_base(T0, 0, 12);
-    let pk_cp = asm.new_label();
-    let pk_cp_done = asm.new_label();
-    asm.bind(pk_cp);
-    asm.cmp_reg(T0, 20);
-    asm.b_cond_label(Cond::Ge, pk_cp_done);
-    asm.lsl_imm(T1, T0, 3);
-    asm.add_reg(T2, 19, T1);
-    asm.ldr_base(T3, T2, 0);
-    asm.add_reg(T4, 0, T1);
-    asm.str_base(T3, T4, 16);
-    asm.add_imm12(T0, T0, 1);
-    asm.b_label(pk_cp);
-    asm.bind(pk_cp_done);
-    asm.bind(pk_done);
-    asm.ldr_sp_off(19, 0);
-    asm.ldr_sp_off(20, 8);
-    asm.ldr_sp_off(21, 16);
+    asm.bl_sym("__mimoid_alloc_uninit");
+    let bx_ret = asm.new_label();
+    asm.cbz_label(0, bx_ret);
+    asm.ldr_sp_off(T1, 0);
+    asm.mov_imm64(T0, (u64::from(TAG_BIGINT) << 32) | 1);
+    asm.str_base(T0, 0, 0);
+    asm.str_base(T1, 0, 8);
+    asm.bind(bx_ret);
     asm.ldp_fp_lr_post();
     asm.ret();
 
-    // 4. __mimoid_exact_neg(x: x0) -> val: x0
-    symbols.push(NativeSymbol {
-        name: "__mimoid_exact_neg".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
-    asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(528);
-    asm.mov_reg(1, REG_SP);
-    asm.bl_sym("__mimoid_exact_unpack");
-    asm.mov_imm64(T0, 0x7FFF_FFFF);
-    asm.and_reg(1, 0, T0);
-    asm.lsr_imm(2, 0, 31);
-    let ng_skip = asm.new_label();
-    asm.cbz_label(1, ng_skip);
-    asm.mov_imm64(T0, 1);
-    asm.eor_reg(2, 2, T0);
-    asm.bind(ng_skip);
-    asm.mov_reg(0, REG_SP);
-    asm.bl_sym("__mimoid_exact_pack");
-    asm.ldp_fp_lr_post();
-    asm.ret();
-
-    // 5. __mimoid_exact_cmp(a: x0, b: x1) -> -1|0|1 in x0
-    symbols.push(NativeSymbol {
-        name: "__mimoid_exact_cmp".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
-    asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(1056);
-    asm.str_sp_off(19, 1024);
-    asm.str_sp_off(20, 1032);
-    asm.str_sp_off(21, 1040);
-    asm.mov_reg(19, 1);
-    asm.mov_reg(1, REG_SP);
-    asm.bl_sym("__mimoid_exact_unpack");
-    asm.mov_reg(20, 0);
-    asm.mov_reg(0, 19);
-    asm.add_imm12(1, REG_SP, 512);
-    asm.bl_sym("__mimoid_exact_unpack");
-    asm.mov_reg(21, 0);
-    asm.mov_imm64(T0, 0x7FFF_FFFF);
-    asm.and_reg(1, 20, T0); // la
-    asm.and_reg(3, 21, T0); // lb
-    asm.lsr_imm(T1, 20, 31); // na
-    asm.lsr_imm(T2, 21, 31); // nb
-    let ec_diff_sign = asm.new_label();
-    let ec_neg_a = asm.new_label();
-    let ec_done = asm.new_label();
-    asm.cmp_reg(T1, T2);
-    asm.b_cond_label(Cond::Ne, ec_diff_sign);
-    asm.mov_reg(0, REG_SP);
-    asm.add_imm12(2, REG_SP, 512);
-    asm.bl_sym("__mimoid_exact_cmp_mag");
-    asm.lsr_imm(T1, 20, 31);
-    asm.cbz_label(T1, ec_done);
-    asm.mov_imm64(T2, 0);
-    asm.sub_reg(0, T2, 0);
-    asm.b_label(ec_done);
-    asm.bind(ec_diff_sign);
-    asm.cbnz_label(T1, ec_neg_a);
+    // __mimoid_box_finish(box: x0, words: x1, neg: x2) -> exact integer: x0
+    // The box counts one more reference: the caller still owns its own.
+    start(asm, "__mimoid_box_finish");
+    let bf_trim = asm.new_label();
+    let bf_trimmed = asm.new_label();
+    let bf_zero = asm.new_label();
+    let bf_box = asm.new_label();
+    let bf_neg = asm.new_label();
+    asm.bind(bf_trim);
+    asm.cbz_label(1, bf_zero);
+    asm.add_reg_lsl(T0, 0, 1, 3);
+    asm.ldr_base(T1, T0, 8);
+    asm.cbnz_label(T1, bf_trimmed);
+    asm.sub_imm12(1, 1, 1);
+    asm.b_label(bf_trim);
+    asm.bind(bf_zero);
     asm.mov_imm64(0, 1);
-    asm.b_label(ec_done);
-    asm.bind(ec_neg_a);
-    asm.mov_imm64(0, u64::MAX);
-    asm.bind(ec_done);
-    asm.ldr_sp_off(19, 1024);
-    asm.ldr_sp_off(20, 1032);
-    asm.ldr_sp_off(21, 1040);
-    asm.ldp_fp_lr_post();
+    asm.ret();
+    asm.bind(bf_trimmed);
+    asm.cmp_imm12(1, 1);
+    asm.b_cond_label(Cond::Ne, bf_box);
+    // The magnitude of an immediate is below 2^62, or 2^62 itself when it is negative.
+    asm.mov_imm64(T2, 1 << 62);
+    asm.add_reg(T2, T2, 2);
+    asm.cmp_reg(T1, T2);
+    asm.b_cond_label(Cond::Cs, bf_box);
+    asm.cbnz_label(2, bf_neg);
+    asm.lsl_imm(0, T1, 1);
+    asm.add_imm12(0, 0, 1);
+    asm.ret();
+    asm.bind(bf_neg);
+    asm.mov_imm64(T2, 1);
+    asm.lsl_imm(T1, T1, 1);
+    asm.sub_reg(0, T2, T1);
+    asm.ret();
+    asm.bind(bf_box);
+    asm.lsl_imm(T1, 2, 31);
+    asm.orr_reg(T1, T1, 1);
+    asm.str_base(T1, 0, 8);
+    asm.ldrw_base(T1, 0, 0);
+    asm.add_imm12(T1, T1, 1);
+    asm.strw_base(T1, 0, 0);
     asm.ret();
 
-    // 6. __mimoid_exact_arith(a: x0, b: x1, op: x2) -> val: x0
-    // Frame: [0..512]=buf_a, [512..1024]=buf_b, [1024..2048]=buf_out, [2048..2104]=x19..x25
-    symbols.push(NativeSymbol {
-        name: "__mimoid_exact_arith".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
-    asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(2112);
-    for (idx, reg) in [19u8, 20, 21, 22, 23, 24, 25].iter().enumerate() {
-        asm.str_sp_off(*reg, 2048 + idx * 8);
-    }
-    asm.mov_reg(19, 1); // b
-    asm.mov_reg(20, 2); // op
-    asm.mov_reg(1, REG_SP);
-    asm.bl_sym("__mimoid_exact_unpack");
-    asm.mov_reg(21, 0); // hdr_a
-    asm.mov_reg(0, 19);
-    asm.add_imm12(1, REG_SP, 512);
-    asm.bl_sym("__mimoid_exact_unpack");
-    asm.mov_reg(22, 0); // hdr_b
-    asm.mov_imm64(T0, 0x7FFF_FFFF);
-    asm.and_reg(T1, 21, T0); // la
-    asm.and_reg(T2, 22, T0); // lb
-    asm.lsr_imm(22, 22, 31); // nb
-    asm.lsr_imm(21, 21, 31); // na
-    asm.mov_reg(23, T1); // x23 = la
-    asm.mov_reg(24, T2); // x24 = lb
-    // Flip nb when op == Sub (1) && lb != 0
-    asm.cmp_imm12(20, 1);
-    let ea_no_flip = asm.new_label();
-    asm.b_cond_label(Cond::Ne, ea_no_flip);
-    asm.cbz_label(24, ea_no_flip);
-    asm.mov_imm64(T0, 1);
-    asm.eor_reg(22, 22, T0);
-    asm.bind(ea_no_flip);
-
-    // Register state here: x20=op, x21=na, x22=nb, x23=la, x24=lb
-    let ea_mul = asm.new_label();
-    let ea_diff = asm.new_label();
-    let ea_pack = asm.new_label();
-    asm.cmp_imm12(20, 2);
-    asm.b_cond_label(Cond::Eq, ea_mul);
-
-    asm.cmp_reg(21, 22);
-    asm.b_cond_label(Cond::Ne, ea_diff);
-
-    // Same-sign add magnitudes: out_len = max(la, lb) (+ carry), out_neg = na
-    asm.cmp_reg(23, 24);
-    asm.csel(19, 23, 24, Cond::Ge); // x19 = max_len
-    asm.mov_imm64(20, 0); // i
-    asm.mov_imm64(25, 0); // carry
-    let add_loop = asm.new_label();
-    let add_done = asm.new_label();
-    asm.bind(add_loop);
-    asm.cmp_reg(20, 19);
-    asm.b_cond_label(Cond::Ge, add_done);
-    asm.mov_imm64(T0, 0);
-    asm.cmp_reg(20, 23);
-    let add_skip_a = asm.new_label();
-    asm.b_cond_label(Cond::Ge, add_skip_a);
-    asm.lsl_imm(T1, 20, 3);
-    asm.add_reg(T2, REG_SP, T1);
-    asm.ldr_base(T0, T2, 0);
-    asm.bind(add_skip_a);
-    asm.mov_imm64(T1, 0);
-    asm.cmp_reg(20, 24);
-    let add_skip_b = asm.new_label();
-    asm.b_cond_label(Cond::Ge, add_skip_b);
-    asm.lsl_imm(T2, 20, 3);
-    asm.add_reg(T3, REG_SP, T2);
-    asm.ldr_base(T1, T3, 512);
-    asm.bind(add_skip_b);
-    asm.add_reg(T2, T0, 25);
-    asm.cmp_reg(T2, T0);
-    asm.cset(T3, Cond::Cc);
-    asm.add_reg(T4, T2, T1);
-    asm.cmp_reg(T4, T1);
-    asm.cset(T5, Cond::Cc);
-    asm.orr_reg(25, T3, T5);
-    asm.lsl_imm(T2, 20, 3);
-    asm.add_reg(T3, REG_SP, T2);
-    asm.str_base(T4, T3, 1024);
-    asm.add_imm12(20, 20, 1);
-    asm.b_label(add_loop);
-    asm.bind(add_done);
-    asm.mov_reg(1, 19); // out_len
-    let add_no_carry = asm.new_label();
-    asm.cbz_label(25, add_no_carry);
-    asm.lsl_imm(T0, 19, 3);
-    asm.add_reg(T1, REG_SP, T0);
-    asm.str_base(25, T1, 1024);
-    asm.add_imm12(1, 1, 1);
-    asm.bind(add_no_carry);
-    asm.mov_reg(2, 21); // out_neg = na
-    asm.b_label(ea_pack);
-
-    // Different signs: compare magnitudes
-    asm.bind(ea_diff);
-    asm.mov_reg(0, REG_SP);
-    asm.mov_reg(1, 23);
-    asm.add_imm12(2, REG_SP, 512);
-    asm.mov_reg(3, 24);
-    asm.bl_sym("__mimoid_exact_cmp_mag");
-    let diff_zero = asm.new_label();
-    let diff_b_gt = asm.new_label();
-    let diff_sub = asm.new_label();
-    asm.cbz_label(0, diff_zero);
-    asm.cmp_imm12(0, 0);
-    asm.b_cond_label(Cond::Lt, diff_b_gt);
-    // |a| > |b|: big = buf_a (sp), blen = la, small = buf_b (sp+512), slen = lb, out_neg = na
-    asm.mov_reg(19, REG_SP);
-    asm.mov_reg(20, 23);
-    asm.add_imm12(T6, REG_SP, 512);
-    asm.mov_reg(23, 24); // slen in x23
-    asm.mov_reg(24, 21); // out_neg in x24
-    asm.b_label(diff_sub);
-    asm.bind(diff_b_gt);
-    asm.add_imm12(19, REG_SP, 512);
-    asm.mov_reg(20, 24);
-    asm.mov_reg(T6, REG_SP);
-    // slen already in x23 (la)
-    asm.mov_reg(24, 22); // out_neg = nb
-    asm.bind(diff_sub);
-    asm.mov_imm64(21, 0); // i
-    asm.mov_imm64(25, 0); // borrow
-    // Save small pointer in x22 (safe from loop)
-    asm.mov_reg(22, T6);
-    let sub_loop = asm.new_label();
-    let sub_done = asm.new_label();
-    asm.bind(sub_loop);
-    asm.cmp_reg(21, 20);
-    asm.b_cond_label(Cond::Ge, sub_done);
-    asm.lsl_imm(T0, 21, 3);
-    asm.add_reg(T1, 19, T0);
-    asm.ldr_base(T1, T1, 0); // va = big[i]
-    asm.mov_imm64(T2, 0);
-    asm.cmp_reg(21, 23);
-    let sub_skip_s = asm.new_label();
-    asm.b_cond_label(Cond::Ge, sub_skip_s);
-    asm.add_reg(T3, 22, T0);
-    asm.ldr_base(T2, T3, 0); // vb = small[i]
-    asm.bind(sub_skip_s);
-    asm.sub_reg(T3, T1, 25);
-    asm.cmp_reg(T1, 25);
-    asm.cset(T4, Cond::Cc);
-    asm.sub_reg(T5, T3, T2);
-    asm.cmp_reg(T3, T2);
-    asm.cset(T6, Cond::Cc);
-    asm.orr_reg(25, T4, T6);
-    asm.add_reg(T1, REG_SP, T0);
-    asm.str_base(T5, T1, 1024);
-    asm.add_imm12(21, 21, 1);
-    asm.b_label(sub_loop);
-    asm.bind(sub_done);
-    asm.mov_reg(1, 20);
-    asm.mov_reg(2, 24);
-    asm.b_label(ea_pack);
-
-    asm.bind(diff_zero);
-    asm.mov_imm64(1, 0);
-    asm.mov_imm64(2, 0);
-    asm.b_label(ea_pack);
-
-    // Mul: x21=na, x22=nb, x23=la, x24=lb
-    asm.bind(ea_mul);
-    asm.cbz_label(23, diff_zero);
-    asm.cbz_label(24, diff_zero);
-    asm.add_reg(19, 23, 24); // out_len = la + lb
-    // Zero buf_out[0..out_len]
-    asm.mov_imm64(T0, 0);
-    asm.mov_imm64(T1, 0);
-    let mul_zloop = asm.new_label();
-    let mul_zdone = asm.new_label();
-    asm.bind(mul_zloop);
-    asm.cmp_reg(T0, 19);
-    asm.b_cond_label(Cond::Ge, mul_zdone);
-    asm.lsl_imm(T2, T0, 3);
-    asm.add_reg(T3, REG_SP, T2);
-    asm.str_base(T1, T3, 1024);
-    asm.add_imm12(T0, T0, 1);
-    asm.b_label(mul_zloop);
-    asm.bind(mul_zdone);
-
-    asm.eor_reg(21, 21, 22); // out_neg = na ^ nb (kept in x21)
-    asm.mov_imm64(22, 0); // i = x22
-    let mul_i_loop = asm.new_label();
-    let mul_i_done = asm.new_label();
-    let mul_j_loop = asm.new_label();
-    let mul_j_done = asm.new_label();
-    asm.bind(mul_i_loop);
-    asm.cmp_reg(22, 23);
-    asm.b_cond_label(Cond::Ge, mul_i_done);
-    asm.lsl_imm(T0, 22, 3);
-    asm.add_reg(T1, REG_SP, T0);
-    asm.ldr_base(25, T1, 0); // x25 = a[i]
-    asm.mov_imm64(20, 0); // j = x20
-    asm.mov_imm64(T6, 0); // carry = T6
-    asm.bind(mul_j_loop);
-    asm.cmp_reg(20, 24);
-    asm.b_cond_label(Cond::Ge, mul_j_done);
-    asm.lsl_imm(T0, 20, 3);
-    asm.add_reg(T1, REG_SP, T0);
-    asm.ldr_base(T0, T1, 512); // T0 = b[j]
-    asm.mul_reg(T1, 25, T0); // lo
-    asm.umulh_reg(T2, 25, T0); // hi
-    asm.add_reg(T3, T1, T6); // s1 = lo + carry
-    asm.cmp_reg(T3, T1);
-    asm.cset(T4, Cond::Cc); // c1
-    asm.add_reg(T5, 22, 20); // i + j
-    asm.lsl_imm(T5, T5, 3);
-    asm.add_reg(T5, REG_SP, T5);
-    asm.ldr_base(T0, T5, 1024); // old = out[i+j]
-    asm.add_reg(T1, T3, T0); // s2 = s1 + old
-    asm.str_base(T1, T5, 1024);
-    asm.cmp_reg(T1, T3);
-    asm.cset(T5, Cond::Cc); // c2
-    asm.add_reg(T6, T2, T4);
-    asm.add_reg(T6, T6, T5); // carry = hi + c1 + c2
-    asm.add_imm12(20, 20, 1);
-    asm.b_label(mul_j_loop);
-    asm.bind(mul_j_done);
-    asm.add_reg(T0, 22, 24);
-    asm.lsl_imm(T0, T0, 3);
-    asm.add_reg(T0, REG_SP, T0);
-    asm.str_base(T6, T0, 1024); // out[i + lb] = carry
-    asm.add_imm12(22, 22, 1);
-    asm.b_label(mul_i_loop);
-    asm.bind(mul_i_done);
-    asm.mov_reg(1, 19);
-    asm.mov_reg(2, 21);
-
-    asm.bind(ea_pack);
-    asm.add_imm12(0, REG_SP, 1024);
-    asm.bl_sym("__mimoid_exact_pack");
-    for (idx, reg) in [19u8, 20, 21, 22, 23, 24, 25].iter().enumerate() {
-        asm.ldr_sp_off(*reg, 2048 + idx * 8);
-    }
-    asm.ldp_fp_lr_post();
+    // __mimoid_box_to_str(box: x0, bytes: x1) -> string: x0, with one more reference
+    start(asm, "__mimoid_box_to_str");
+    asm.str_base(1, 0, 8);
+    asm.mov_imm64(T1, u64::from(TAG_STRING));
+    asm.strw_base(T1, 0, 4);
+    asm.ldrw_base(T1, 0, 0);
+    asm.add_imm12(T1, T1, 1);
+    asm.strw_base(T1, 0, 0);
     asm.ret();
 }
 
@@ -6294,16 +5860,11 @@ fn emit_call_args<L>(
     emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
 }
 
-fn detect_fused_cmp(
-    func: &SsaFunc,
-    bb: &SsaBlock,
-    use_counts: &[usize],
-) -> Option<(PrimOp, VReg, VReg)> {
+fn detect_fused_cmp(bb: &SsaBlock, use_counts: &[usize]) -> Option<(PrimOp, VReg, VReg)> {
     match (&bb.term, bb.insts.last()) {
         (SsaTerm::CondBr { cond, .. }, Some(SsaInst::BinOp { dst, op, lhs, rhs }))
             if *dst == *cond
                 && use_counts.get(*dst).copied() == Some(1)
-                && !super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst)
                 && int_cmp_cond(*op).is_some() =>
         {
             Some((*op, *lhs, *rhs))
@@ -6372,7 +5933,7 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (Vec<Option<i64>>, Vec<usize>,
         }
     };
     for bb in &func.blocks {
-        let fused_cmp = detect_fused_cmp(func, bb, &uses);
+        let fused_cmp = detect_fused_cmp(bb, &uses);
         let emit_len = if fused_cmp.is_some() {
             bb.insts.len() - 1
         } else {
@@ -6381,15 +5942,14 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (Vec<Option<i64>>, Vec<usize>,
         for inst in &bb.insts[..emit_len] {
             match inst {
                 SsaInst::BinOp { dst, op, lhs, rhs }
-                    if !super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst)
-                        && !matches!(
-                            op,
-                            PrimOp::Append
-                                | PrimOp::StrEq
-                                | PrimOp::RefSet
-                                | PrimOp::ArrayNew
-                                | PrimOp::ArrayGet
-                        ) =>
+                    if !matches!(
+                        op,
+                        PrimOp::Append
+                            | PrimOp::StrEq
+                            | PrimOp::RefSet
+                            | PrimOp::ArrayNew
+                            | PrimOp::ArrayGet
+                    ) =>
                 {
                     if *op == PrimOp::Add {
                         if small_imm12(&const_ints, *rhs).is_some() {
@@ -6598,7 +6158,7 @@ where
     let unwound = results_of_unwound_calls(func);
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
-        let fused_cmp = detect_fused_cmp(func, bb, &use_counts);
+        let fused_cmp = detect_fused_cmp(bb, &use_counts);
         let emit_len = if fused_cmp.is_some() {
             bb.insts.len() - 1
         } else {
@@ -6826,19 +6386,6 @@ where
             store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::UnOp { dst, op, arg } => {
-            if matches!(op, PrimOp::Neg)
-                && (func.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
-                    || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
-            {
-                let ra = load_loc(asm, loc_of(*arg), 0, slot_off);
-                if ra != 0 {
-                    asm.mov_reg(0, ra);
-                }
-                asm.bl_sym("__mimoid_exact_neg");
-                emit_err_check(asm);
-                store_loc(asm, loc_of(*dst), 0, slot_off);
-                return Ok(());
-            }
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
             let ra = load_loc(asm, loc_of(*arg), T0, slot_off);
@@ -6891,7 +6438,8 @@ where
                 | PrimOp::IntToStr
                 | PrimOp::RefNew
                 | PrimOp::RefGet
-                | PrimOp::BytesNew => {
+                | PrimOp::BytesNew
+                | PrimOp::ExactNew => {
                     if ra != 0 {
                         asm.mov_reg(0, ra);
                     }
@@ -6901,10 +6449,14 @@ where
                         PrimOp::RefNew => "__mimoid_ref_new",
                         PrimOp::RefGet => "__mimoid_ref_get",
                         PrimOp::BytesNew => "__mimoid_bytes_new",
+                        PrimOp::ExactNew => "__mimoid_box_new",
                         _ => unreachable!(),
                     };
                     asm.bl_sym(helper);
-                    emit_err_check(asm);
+                    // The library looks for the failure itself.
+                    if *op != PrimOp::ExactNew {
+                        emit_err_check(asm);
+                    }
                     store_loc(asm, dl, 0, slot_off);
                     return Ok(());
                 }
@@ -6919,6 +6471,30 @@ where
                     asm.lsl_imm(rd, ra, 1);
                     asm.mov_imm64(T1, 1);
                     asm.orr_reg(rd, rd, T1);
+                }
+                PrimOp::ExactLen | PrimOp::ExactNeg => {
+                    // The sign is the top bit of the length. Null has no words.
+                    let null = asm.new_label();
+                    asm.mov_imm64(T1, 0);
+                    asm.cbz_label(ra, null);
+                    asm.ldrw_base(T1, ra, 8);
+                    asm.bind(null);
+                    if *op == PrimOp::ExactLen {
+                        asm.lsl_imm(T1, T1, 33);
+                        asm.lsr_imm(rd, T1, 33);
+                    } else {
+                        asm.lsr_imm(rd, T1, 31);
+                    }
+                }
+                PrimOp::ExactIsNull => {
+                    asm.cmp_imm12(ra, 0);
+                    asm.cset(rd, Cond::Eq);
+                }
+                PrimOp::ExactFailed => {
+                    asm.adrp_add(T0, RelocTarget::Data(0));
+                    asm.ldr_base(T1, T0, DATA_OFF_ERR);
+                    asm.cmp_imm12(T1, 0);
+                    asm.cset(rd, Cond::Ne);
                 }
                 _ => return Err(LowerError::new("invalid unary op")),
             }
@@ -6996,6 +6572,19 @@ where
                 asm.mov_imm64(rd, 0);
                 store_loc(asm, dl, rd, slot_off);
             }
+            PrimOp::ExactSetWord => {
+                let r0 = load_loc(asm, loc_of(*arg0), T0, slot_off);
+                let r1 = load_loc(asm, loc_of(*arg1), T1, slot_off);
+                let r2 = load_loc(asm, loc_of(*arg2), T2, slot_off);
+                asm.add_reg_lsl(T3, r0, r1, 3);
+                asm.str_base(r2, T3, 16);
+                // The library never uses the result.
+            }
+            PrimOp::ExactFinish => {
+                emit_call_args(asm, &[*arg0, *arg1, *arg2], loc_of, slot_off, tmp_slot);
+                asm.bl_sym("__mimoid_box_finish");
+                store_loc(asm, loc_of(*dst), 0, slot_off);
+            }
             _ => return Err(LowerError::new("invalid ternary op")),
         },
         SsaInst::BytesCopy {
@@ -7035,49 +6624,6 @@ where
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             let dl = loc_of(*dst);
-            let is_exact = super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst);
-            if is_exact {
-                let r0 = load_loc(asm, loc_of(*lhs), 0, slot_off);
-                if r0 != 0 {
-                    asm.mov_reg(0, r0);
-                }
-                let r1 = load_loc(asm, loc_of(*rhs), 1, slot_off);
-                if r1 != 1 {
-                    asm.mov_reg(1, r1);
-                }
-                match op {
-                    PrimOp::Add | PrimOp::Sub | PrimOp::Mul => {
-                        let op_code = match op {
-                            PrimOp::Add => 0,
-                            PrimOp::Sub => 1,
-                            PrimOp::Mul => 2,
-                            _ => unreachable!(),
-                        };
-                        asm.mov_imm64(2, op_code);
-                        asm.bl_sym("__mimoid_exact_arith");
-                        emit_err_check(asm);
-                        store_loc(asm, dl, 0, slot_off);
-                    }
-                    PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge => {
-                        asm.bl_sym("__mimoid_exact_cmp");
-                        let rd = dst_loc_reg(dl, T0);
-                        asm.cmp_imm12(0, 0);
-                        let cond = match op {
-                            PrimOp::Eq => Cond::Eq,
-                            PrimOp::Ne => Cond::Ne,
-                            PrimOp::Lt => Cond::Lt,
-                            PrimOp::Le => Cond::Le,
-                            PrimOp::Gt => Cond::Gt,
-                            PrimOp::Ge => Cond::Ge,
-                            _ => unreachable!(),
-                        };
-                        asm.cset(rd, cond);
-                        store_loc(asm, dl, rd, slot_off);
-                    }
-                    _ => unreachable!(),
-                }
-                return Ok(());
-            }
             match op {
                 PrimOp::Append | PrimOp::StrEq => {
                     let r0 = load_loc(asm, loc_of(*lhs), 0, slot_off);
@@ -7097,6 +6643,12 @@ where
                     if matches!(op, PrimOp::Append) {
                         emit_err_check(asm);
                     }
+                    store_loc(asm, dl, 0, slot_off);
+                    return Ok(());
+                }
+                PrimOp::ExactToStr => {
+                    emit_call_args(asm, &[*lhs, *rhs], loc_of, slot_off, tmp_slot);
+                    asm.bl_sym("__mimoid_box_to_str");
                     store_loc(asm, dl, 0, slot_off);
                     return Ok(());
                 }
@@ -7154,6 +6706,11 @@ where
                 PrimOp::Add => asm.add_reg(rd, rl, rr),
                 PrimOp::Sub => asm.sub_reg(rd, rl, rr),
                 PrimOp::Mul => asm.mul_reg(rd, rl, rr),
+                PrimOp::UMulHi => asm.umulh_reg(rd, rl, rr),
+                PrimOp::ExactWord => {
+                    asm.add_reg_lsl(T3, rl, rr, 3);
+                    asm.ldr_base(rd, T3, 16);
+                }
                 PrimOp::Div => asm.sdiv_reg(rd, rl, rr),
                 PrimOp::Mod => {
                     asm.sdiv_reg(T2, rl, rr);
@@ -7518,9 +7075,13 @@ where
                 asm.strw_base(T1, ro, 0);
             }
         }
-        SsaInst::Call { dst, func, args } => {
-            if !env.fn_lookup.contains(func) {
-                return Err(LowerError::new(format!("unknown function '{func}'")));
+        SsaInst::Call {
+            dst,
+            func: callee,
+            args,
+        } => {
+            if !env.fn_lookup.contains(callee) {
+                return Err(LowerError::new(format!("unknown function '{callee}'")));
             }
             if env.metering_active {
                 asm.bl_sym("__mimoid_enter_depth");
@@ -7529,11 +7090,13 @@ where
                 }
             }
             emit_call_args(asm, args, loc_of, slot_off, tmp_slot);
-            asm.bl_sym(&(env.user_sym)(func));
+            asm.bl_sym(&(env.user_sym)(callee));
             store_loc(asm, loc_of(*dst), 0, slot_off);
             if env.metering_active {
                 asm.bl_sym("__mimoid_leave_depth");
-                emit_err_check(asm);
+                if !super::checks_failures_itself(func) {
+                    emit_err_check(asm);
+                }
             }
         }
         SsaInst::MakeClosure {

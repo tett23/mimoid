@@ -5,12 +5,15 @@
 //! two an `Add`, `Sub`, or `Mul` is; anything not listed here counts as exact.
 
 use super::*;
+use crate::exact::exact_builtin;
 
 /// Variables and functions whose value is surely a raw 64-bit integer, a boolean, or a tag.
 #[derive(Debug, Clone, Default)]
 pub(super) struct RawInts {
     vars: BTreeSet<SymId>,
     funcs: Rc<BTreeSet<SymId>>,
+    /// The builtins of the function that surely do not stop the program, when known.
+    total_builtins: BTreeSet<SymId>,
     everything: bool,
 }
 
@@ -33,6 +36,19 @@ pub(super) fn raw_int_funcs(program: &mut CoreProgram) -> Rc<BTreeSet<SymId>> {
             .map(|f| syms.intern(&f.name))
             .collect(),
     )
+}
+
+/// The builtins called in `expr` that surely do not stop the program: all but the exact ones.
+fn total_builtins(expr: &CoreExpr, syms: &SymTable) -> BTreeSet<SymId> {
+    let mut found = BTreeSet::new();
+    walk_exprs(expr, &mut |e| {
+        if let CoreExpr::BuiltinCall { name, args } = e
+            && exact_builtin(syms.resolve(*name), args.len()).is_none()
+        {
+            found.insert(*name);
+        }
+    });
+    found
 }
 
 impl RawInts {
@@ -70,6 +86,7 @@ impl RawInts {
         let mut raw = Self {
             vars: sources.iter().map(|&(id, _)| id).collect(),
             funcs: Rc::clone(funcs),
+            total_builtins: total_builtins(&func.body, syms),
             everything: false,
         };
         // Bindings come outermost first, so one round settles a chain of `Let`s.
@@ -91,6 +108,14 @@ impl RawInts {
         }
     }
 
+    /// Knows only the builtins of `expr`, and no raw variable.
+    pub(super) fn of_builtins(expr: &CoreExpr, syms: &SymTable) -> Self {
+        Self {
+            total_builtins: total_builtins(expr, syms),
+            ..Self::default()
+        }
+    }
+
     /// Treats every operand as raw. Only for dropping an unused value, which may skip an
     /// overflow (root ADR 0170).
     pub(super) fn everything() -> Self {
@@ -98,6 +123,12 @@ impl RawInts {
             everything: true,
             ..Self::default()
         }
+    }
+
+    /// Whether the builtin `name`, called with arguments, may stop the program: the exact ones
+    /// do on a result above the limit (root ADR 0185).
+    pub(super) fn may_stop(&self, name: SymId) -> bool {
+        !self.everything && !self.total_builtins.contains(&name)
     }
 
     /// Returns `true` when `expr` surely evaluates to a raw integer.

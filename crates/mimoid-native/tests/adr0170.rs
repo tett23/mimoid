@@ -8,7 +8,6 @@ mod busy_exe;
 
 use cases::*;
 use mimoid_ir::frontend_ir::{FrontendCoreModule, FrontendFunc};
-use mimoid_ir::mcore::PrimOp;
 use mimoid_ir::mssa::ConcurrencyMode;
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, ResourceLimits, TargetTriple, TrapMode};
 use mimoid_native::emit_native_with_options;
@@ -260,13 +259,12 @@ fn adr0170_i6_library_overflow_sets_last_error() {
     let Some(target) = host_target() else {
         return;
     };
-    let overflow = || exact(PrimOp::Add, pow2(false, 4095), pow2(false, 4095));
     let metered = "__mimoid_set_limits(1000000, 0, 0);";
 
-    let out = run_library(target, structured_aggregated(), overflow(), metered);
+    let out = run_library(target, structured_aggregated(), too_large(), metered);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(stdout.ends_with(" 6\n"), "{out:?}");
+    assert_eq!(stdout, "0 6\n", "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
 
     for (name, code, _) in FAILURES {
@@ -284,7 +282,7 @@ fn adr0170_i6_library_overflow_sets_last_error() {
             trap_mode,
             ..ResourceLimits::default()
         };
-        for funcs in [overflow(), guarded_failure("__fixed_width_overflow", 1)] {
+        for funcs in [too_large(), guarded_failure("__fixed_width_overflow", 1)] {
             let out = run_library(target, limits, funcs, "");
             assert_eq!(out.status.code(), None, "stops by a signal: {out:?}");
             assert!(out.stdout.is_empty(), "{out:?}");

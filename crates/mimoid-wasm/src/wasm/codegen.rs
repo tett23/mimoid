@@ -541,6 +541,26 @@ fn emit_apply_closure_seq(
     write_u32_leb(b, ctx.local_of(dst));
 }
 
+fn exact_rt(ctx: &EmitCtx<'_>) -> Result<ExactRt, LowerError> {
+    ctx.extra_rt
+        .exact
+        .ok_or_else(|| LowerError::new("missing exact-integer helpers"))
+}
+
+/// The address of the word `index` of `cell`, without the 16 bytes of the header.
+fn push_word_addr(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, cell: VReg, index: VReg) {
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(cell));
+    b.push(0xA7); // i32.wrap_i64
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(index));
+    b.push(0xA7);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74); // i32.shl
+    b.push(0x6A); // i32.add
+}
+
 fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), LowerError> {
     match inst {
         SsaInst::ConstInt { dst, val } => {
@@ -619,24 +639,11 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
         SsaInst::UnOp { dst, op, arg } => {
             match op {
                 PrimOp::Neg => {
-                    if ctx.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
-                        || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
-                    {
-                        let neg_fn = ctx
-                            .extra_rt
-                            .exact_neg
-                            .ok_or_else(|| LowerError::new("missing exact_neg helper"))?;
-                        b.push(0x20);
-                        write_u32_leb(b, ctx.local_of(*arg));
-                        b.push(0x10);
-                        write_u32_leb(b, neg_fn);
-                    } else {
-                        b.push(0x42);
-                        write_i64_leb(b, 0);
-                        b.push(0x20);
-                        write_u32_leb(b, ctx.local_of(*arg));
-                        b.push(0x7D);
-                    }
+                    b.push(0x42);
+                    write_i64_leb(b, 0);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x7D);
                 }
                 PrimOp::BitNot => {
                     b.push(0x20);
@@ -767,6 +774,37 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                     write_i64_leb(b, 1);
                     b.push(0x84); // i64.or
                 }
+                PrimOp::ExactLen | PrimOp::ExactNeg => {
+                    // The sign is the top bit of the length. The operand is never null here:
+                    // a program does not go on after a failure.
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x28); // i32.load
+                    write_u32_leb(b, 2);
+                    write_u32_leb(b, 8);
+                    b.push(0x41);
+                    if *op == PrimOp::ExactLen {
+                        write_i32_leb(b, i32::MAX);
+                        b.push(0x71); // i32.and
+                    } else {
+                        write_i32_leb(b, 31);
+                        b.push(0x76); // i32.shr_u
+                    }
+                    b.push(0xAD); // i64.extend_i32_u
+                }
+                PrimOp::ExactIsNull => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x50); // i64.eqz
+                    b.push(0xAD);
+                }
+                PrimOp::ExactNew => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, exact_rt(ctx)?.new);
+                }
                 _ => return Err(LowerError::new("unsupported unary op")),
             }
             b.push(0x21);
@@ -807,6 +845,25 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, ctx.local_of(*arg2));
                 b.push(0x10);
                 write_u32_leb(b, f);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            PrimOp::ExactSetWord => {
+                push_word_addr(ctx, b, *arg0, *arg1);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg2));
+                b.push(0x37); // i64.store
+                write_u32_leb(b, 3);
+                write_u32_leb(b, 16);
+                // The library never uses the result.
+            }
+            PrimOp::ExactFinish => {
+                for arg in [arg0, arg1, arg2] {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                }
+                b.push(0x10);
+                write_u32_leb(b, exact_rt(ctx)?.finish);
                 b.push(0x21);
                 write_u32_leb(b, ctx.local_of(*dst));
             }
@@ -1058,71 +1115,11 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, ctx.local_of(*dst));
                 return Ok(());
             }
-            let is_exact = (ctx.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
-                || ctx.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
-                || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
-                && matches!(
-                    op,
-                    PrimOp::Add
-                        | PrimOp::Sub
-                        | PrimOp::Mul
-                        | PrimOp::Eq
-                        | PrimOp::Ne
-                        | PrimOp::Lt
-                        | PrimOp::Le
-                        | PrimOp::Gt
-                        | PrimOp::Ge
-                );
-            if is_exact {
-                let arith_fn = ctx
-                    .extra_rt
-                    .exact_arith
-                    .ok_or_else(|| LowerError::new("missing exact_arith helper"))?;
-                let cmp_fn = ctx
-                    .extra_rt
-                    .exact_cmp
-                    .ok_or_else(|| LowerError::new("missing exact_cmp helper"))?;
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*lhs));
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*rhs));
-                match op {
-                    PrimOp::Add => {
-                        b.push(0x41);
-                        write_i32_leb(b, 0);
-                        b.push(0x10);
-                        write_u32_leb(b, arith_fn);
-                    }
-                    PrimOp::Sub => {
-                        b.push(0x41);
-                        write_i32_leb(b, 1);
-                        b.push(0x10);
-                        write_u32_leb(b, arith_fn);
-                    }
-                    PrimOp::Mul => {
-                        b.push(0x41);
-                        write_i32_leb(b, 2);
-                        b.push(0x10);
-                        write_u32_leb(b, arith_fn);
-                    }
-                    PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Gt | PrimOp::Le | PrimOp::Ge => {
-                        b.push(0x10);
-                        write_u32_leb(b, cmp_fn);
-                        b.push(0x42);
-                        write_i64_leb(b, 0);
-                        b.push(match op {
-                            PrimOp::Eq => 0x51,
-                            PrimOp::Ne => 0x52,
-                            PrimOp::Lt => 0x53,
-                            PrimOp::Gt => 0x55,
-                            PrimOp::Le => 0x57,
-                            PrimOp::Ge => 0x59,
-                            _ => unreachable!(),
-                        });
-                        b.push(0xAC); // i64.extend_i32_s
-                    }
-                    _ => unreachable!(),
-                }
+            if *op == PrimOp::ExactWord {
+                push_word_addr(ctx, b, *lhs, *rhs);
+                b.push(0x29); // i64.load
+                write_u32_leb(b, 3);
+                write_u32_leb(b, 16);
                 b.push(0x21);
                 write_u32_leb(b, ctx.local_of(*dst));
                 return Ok(());
@@ -1135,6 +1132,18 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 PrimOp::Add => b.push(0x7C),
                 PrimOp::Sub => b.push(0x7D),
                 PrimOp::Mul => b.push(0x7E),
+                PrimOp::UMulHi | PrimOp::ExactToStr => {
+                    let exact = exact_rt(ctx)?;
+                    b.push(0x10);
+                    write_u32_leb(
+                        b,
+                        if *op == PrimOp::UMulHi {
+                            exact.umulh
+                        } else {
+                            exact.to_str
+                        },
+                    );
+                }
                 PrimOp::Div => b.push(0x7F),
                 PrimOp::Mod => b.push(0x81),
                 PrimOp::Eq => {

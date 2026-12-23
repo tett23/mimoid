@@ -418,6 +418,11 @@ pub(super) fn expr_may_effect_or_force(expr: &CoreExpr) -> bool {
                     | PrimOp::BytesGetU32
                     | PrimOp::BytesSetU32
                     | PrimOp::BytesFill
+                    | PrimOp::ExactNew
+                    | PrimOp::ExactSetWord
+                    | PrimOp::ExactFinish
+                    | PrimOp::ExactToStr
+                    | PrimOp::ExactFailed
             ) || args.iter().any(expr_may_effect_or_force)
         }
         CoreExpr::MakeCon { fields, .. } => fields.iter().any(expr_may_effect_or_force),
