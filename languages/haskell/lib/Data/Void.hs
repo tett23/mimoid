@@ -14,7 +14,7 @@ instance Ord Void where
   compare _ _ = EQ
 
 instance Show Void where
-  showsPrec _ _ = showString "Void"
+  showsPrec _ v = v `seq` showString "Void"
 
 absurd :: Void -> a
 absurd _ = error "Data.Void.absurd"
