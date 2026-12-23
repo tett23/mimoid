@@ -6,7 +6,8 @@
 // "-wasip1" in their names. Needs Node.js 23.9 or later. judge.sh reads the table.
 //
 // Takes turns between the builds after every sample, so that a busy machine slows all of them alike,
-// and prints a Markdown table of the least and the median CPU time in ns per call. Writes each
+// and prints a Markdown table of the least and the median time in ns per call. This is CPU time,
+// or elapsed time where the kernel counts CPU time in steps too long for a sample. Writes each
 // sample in ns to stderr. Fails when a vectorized loop returns another value than its scalar form.
 // ROUNDS (default 60) is the number of samples of a build, SIZES the lengths, LOOPS the loops.
 import { readFileSync } from "node:fs";
@@ -28,10 +29,21 @@ const cpuNs = () => {
   const { user, system } = process.threadCpuUsage();
   return (user + system) * 1000;
 };
-const timed = (run, n, reps) => {
+const wallNs = () => Number(process.hrtime.bigint());
+// Linux may count CPU time in timer ticks of 1 ms or more. A sample would then take 0 or 1 of them.
+const stepNs = () => {
   const start = cpuNs();
+  let now = start;
+  while (now === start) now = cpuNs();
+  return now - start;
+};
+const coarse = Math.min(...Array.from({ length: 10 }, stepNs)) > sampleNs / 20;
+const now = coarse ? wallNs : cpuNs;
+console.error("clock", coarse ? "elapsed" : "cpu");
+const timed = (run, n, reps) => {
+  const start = now();
   run(n, reps);
-  return cpuNs() - start;
+  return now() - start;
 };
 const median = (values) => values.toSorted((a, b) => a - b)[values.length >> 1];
 
@@ -54,8 +66,11 @@ for (const size of sizes) {
       values[build] = runs[build](n, 3n);
       let count = 1n;
       // With no repetition a call only fills its arrays.
-      const setup = Math.min(...Array.from({ length: 5 }, () => timed(runs[build], n, 0n)));
-      while (timed(runs[build], n, count) - setup < sampleNs) count *= 2n;
+      const least = (reps) =>
+        Math.min(...Array.from({ length: 5 }, () => timed(runs[build], n, reps)));
+      const setup = least(0n);
+      // One slow sample must not end this early, or a sample would hardly hold any repetition.
+      while (least(count) - setup < sampleNs) count *= 2n;
       reps[build] = count;
     }
     for (let round = 0; round < rounds; round++) {

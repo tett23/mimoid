@@ -358,6 +358,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # As in ci.yml. Older versions take over 500 MiB for a module of ADR 0228.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
       - name: Turn the conversion on by default
@@ -371,8 +375,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v5
         with:
-          path: languages/.libpeghs/758ba17
-          key: ${{ runner.os }}-libpeghs-758ba17
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
       - name: Set up Haskell for libpeghs source build
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
@@ -399,7 +403,7 @@ jobs:
           LANGUAGE: ${{ matrix.lang }}
         run: |
           if [ "$LANGUAGE" = haskell ]; then export RUST_TEST_THREADS=1; fi
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" \
             cargo +stable test --manifest-path "languages/$LANGUAGE/Cargo.toml" --all-targets --no-fail-fast
       - name: Run official smoke tests
         if: matrix.lang != 'common' && matrix.lang != 'emet'
@@ -408,6 +412,6 @@ jobs:
           LANGUAGE: ${{ matrix.lang }}
         run: |
           sh scripts/fetch-lang-tests.sh "$LANGUAGE"
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" \
             cargo +stable build --manifest-path "languages/$LANGUAGE/Cargo.toml"
           sh scripts/run-official-tests.sh --mode smoke --lang "$LANGUAGE" --timeout 60

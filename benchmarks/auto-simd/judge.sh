@@ -22,6 +22,12 @@ awk -F ' *[|] *' '
   {
     judged++
     base = $4; head = $5; scalar = $6
+    # Such a time comes from a clock that is too coarse, so there is no ratio to judge.
+    if (base <= 0 || head <= 0 || scalar <= 0) {
+      printf "%s, n = %s: a time is not above zero\n", $2, $3
+      bad = 1
+      next
+    }
     if ($3 < 4) over("d1692b9", head / base, 1.10, head - base, 1)
     else over("d1692b9", head / base, 1.02, head - base, "")
     if ($3 < 8) over("scalar", head / scalar, 1.30, head - scalar, 4)
