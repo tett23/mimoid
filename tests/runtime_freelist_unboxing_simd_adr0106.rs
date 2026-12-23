@@ -256,16 +256,16 @@ fn adr0106_i3_darwin_lib_large_mmap_and_limit_error() {
 extern void* __mimoid_alloc(uint64_t size);
 extern void __mimoid_drop(void* ptr);
 extern void __mimoid_reset_heap(void);
-extern void __mimoid_set_limits(uint64_t fuel, uint64_t heap_limit);
+extern void __mimoid_set_limits(uint64_t fuel, uint64_t depth, uint64_t heap_limit);
 extern uint64_t __mimoid_last_error(void);
 extern uint64_t __mimoid_heap_in_use(void);
 
 int main(void) {
-    // 257 bytes -> +16 header -> page aligned 4096 via _mmap
+    // 257 bytes take a block of 320 bytes from a span (ADR 0222)
     void* p = __mimoid_alloc(257);
     if (!p) return 1;
-    if (__mimoid_heap_in_use() != 4096) {
-        fprintf(stderr, "expected 4096 in_use=%llu\n", (unsigned long long)__mimoid_heap_in_use());
+    if (__mimoid_heap_in_use() != 320) {
+        fprintf(stderr, "expected 320 in_use=%llu\n", (unsigned long long)__mimoid_heap_in_use());
         return 2;
     }
     *(uint32_t*)p = 1;
@@ -273,8 +273,8 @@ int main(void) {
     if (__mimoid_heap_in_use() != 0) return 3;
 
     // Limit exceeded sets DATA_OFF_ERR = NATIVE_ERR_HEAP_LIMIT (4) and does not increase heap_in_use
-    __mimoid_set_limits(0, 4096);
-    void* fail = __mimoid_alloc(4097); // rounds to 8192 > 4096
+    __mimoid_set_limits(0, 0, 4096);
+    void* fail = __mimoid_alloc(4097); // takes 5120 > 4096
     if (fail != NULL) return 4;
     if (__mimoid_last_error() != 4) {
         fprintf(stderr, "expected err=4, got=%llu\n", (unsigned long long)__mimoid_last_error());

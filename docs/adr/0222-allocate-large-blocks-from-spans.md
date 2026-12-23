@@ -1,6 +1,6 @@
 # ADR 0222: ネイティブの 256 バイトを超える値を、大きさごとの区画から割り当てる
 
-Status: superseded-pending [{"part":"「実装しないこと」のうち、実行形式の割り当ての変更と、「実行形式の文字列の判定」の、ほかの実行形式の判定を変えないこと","by":["docs/adr/0239-reclaim-values-in-native-executables.md"],"kind":"replace"}]
+Status: superseded [{"part":"「実装しないこと」のうち、実行形式の割り当ての変更と、「実行形式の文字列の判定」の、ほかの実行形式の判定を変えないこと","by":["docs/adr/0239-reclaim-values-in-native-executables.md"],"kind":"replace"}]
 
 ## 文脈
 

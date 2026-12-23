@@ -238,6 +238,36 @@ pub(crate) fn emit_wasm_spin_unlock(b: &mut Vec<u8>, lock_addr: i32) {
     push_atomic_store_i32(b, 0);
 }
 
+/// Pages that `memory.grow` adds at least, because V8 is slow when it grows one page at a time.
+const GROW_PAGES: i32 = 16;
+
+/// Grows memory by the pages in the local `missing` or by `GROW_PAGES`, whichever is more, and then
+/// by `missing` alone if that fails (ADR 0222). Opens an `if` that runs when both have failed.
+pub(crate) fn push_grow_memory(b: &mut Vec<u8>, missing: u32) {
+    push_local_get(b, missing);
+    push_i32_const(b, GROW_PAGES);
+    push_local_get(b, missing);
+    push_i32_const(b, GROW_PAGES);
+    b.push(0x4B); // i32.gt_u
+    b.push(0x1B); // select
+    b.push(0x40);
+    b.push(0x00); // memory.grow
+    push_i32_const(b, -1);
+    b.push(0x46); // == -1
+    b.push(0x04);
+    b.push(VALTYPE_I32);
+    push_local_get(b, missing);
+    b.push(0x40);
+    b.push(0x00); // memory.grow
+    push_i32_const(b, -1);
+    b.push(0x46); // == -1
+    b.push(0x05);
+    push_i32_const(b, 0);
+    b.push(0x0B);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+}
+
 /// Allocator checking fuel and heap upper bound before bumping `$heap_ptr` or calling `memory.grow`.
 pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Vec<u8> {
     // param 0: a (i64), param 1: b (i64) -> i64
@@ -575,12 +605,8 @@ pub(crate) fn build_rt_alloc_impl(
     b.push(0x3F);
     b.push(0x00);
     b.push(0x6B);
-    b.push(0x40);
-    b.push(0x00); // memory.grow
-    push_i32_const(&mut b, -1);
-    b.push(0x46); // == -1
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
+    push_local_set(&mut b, 3);
+    push_grow_memory(&mut b, 3);
     if metering_active {
         push_i32_const(&mut b, ERR_HEAP_LIMIT);
         push_global_set(&mut b, GL_ERROR);
@@ -1018,12 +1044,8 @@ pub(crate) fn build_rt_alloc_mt(
     b.push(0x3F);
     b.push(0x00);
     b.push(0x6B);
-    b.push(0x40);
-    b.push(0x00);
-    push_i32_const(&mut b, -1);
-    b.push(0x46);
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
+    push_local_set(&mut b, 3);
+    push_grow_memory(&mut b, 3);
     emit_wasm_spin_unlock(&mut b, lock_addr);
     if metering_active {
         push_i32_const(&mut b, ERR_HEAP_LIMIT);

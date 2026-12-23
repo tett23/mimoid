@@ -681,8 +681,18 @@ fn minimal_ssa_program() -> SsaProgram {
 
 #[test]
 fn adr0195_a1_x86_64_append_frame() {
-    let obj = emit_x86_64_program(&minimal_ssa_program(), NativeOsKind::LinuxGnu, false)
-        .expect("emit x86_64");
+    // Only a program that appends gets `__mimoid_append`.
+    let mut program = minimal_ssa_program();
+    let main = &mut program.funcs[0];
+    main.blocks[0].insts.push(SsaInst::BinOp {
+        dst: 1,
+        op: PrimOp::Append,
+        lhs: 0,
+        rhs: 0,
+    });
+    main.num_vregs = 2;
+    main.vreg_types.push(ValType::HeapPtr);
+    let obj = emit_x86_64_program(&program, NativeOsKind::LinuxGnu, false).expect("emit x86_64");
     let start = obj
         .symbols
         .iter()

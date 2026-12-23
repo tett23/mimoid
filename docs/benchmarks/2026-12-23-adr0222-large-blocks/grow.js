@@ -1,0 +1,1 @@
+const fs=require('fs');WebAssembly.instantiate(fs.readFileSync(process.argv[2])).then(({instance:{exports:e}})=>{const c=process.cpuUsage();while(e.memory.buffer.byteLength<5000*65536)e.__mimoid_alloc(4000);const d=process.cpuUsage(c);console.log('system ms',d.system/1000,'user ms',d.user/1000)});
