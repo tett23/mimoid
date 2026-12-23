@@ -38,7 +38,9 @@ fn parse_target(s: &str) -> Result<TargetTriple, String> {
     }
 }
 
-fn host_target() -> TargetTriple {
+/// The target this compiler runs on, which the CLI uses without `--target`.
+#[must_use]
+pub fn host_target() -> TargetTriple {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         TargetTriple::Aarch64AppleDarwin
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
@@ -611,6 +613,7 @@ where
     let flags = LanguageFlags {
         help: "",
         parse: |(), _| Ok(0),
+        set_target: |(), _| (),
     };
     run_program_compiler_cli_with_flags(
         lang,
@@ -656,6 +659,8 @@ pub struct LanguageFlags<O> {
     /// Reads a flag at the start of the arguments into the options, and returns how many
     /// arguments it took: `0` for a flag it does not know.
     pub parse: fn(&mut O, &[String]) -> Result<usize, String>,
+    /// Tells the options the target of the output.
+    pub set_target: fn(&mut O, TargetTriple),
 }
 
 /// Like [`run_program_compiler_cli_with_exports`], with flags of the language's own.
@@ -891,6 +896,7 @@ where
     let flags = LanguageFlags {
         help: "",
         parse: |(), _| Ok(0),
+        set_target: |(), _| (),
     };
     run_inner_with_flags(
         lang,
@@ -984,6 +990,7 @@ where
     if inputs.is_empty() {
         return Err("missing input source file(s)".to_owned());
     }
+    (flags.set_target)(&mut options, target);
 
     // Each file is read once, so a Latin-1 file is warned about once (ADR 0059).
     let mut warned: Vec<&Path> = Vec::new();

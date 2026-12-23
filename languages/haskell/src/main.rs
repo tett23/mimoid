@@ -1,4 +1,4 @@
-use mimoid_hs::extensions::{HaskellExtensionScope, prepare_source};
+use mimoid_hs::extensions::{HaskellExtensionScope, prepare_source_for};
 use mimoid_hs::lower::{dump_cst_preprocessed, dump_cst_with_path};
 use mimoid_hs::program::{HaskellCompileOptions, compile_program_to_output};
 use mimoid_lang_common::cli::{
@@ -129,6 +129,7 @@ fn main() {
         &LanguageFlags {
             help: FLAGS_HELP,
             parse: parse_flag,
+            set_target: |options: &mut Options, target| options.haskell.target = Some(target),
         },
         |sources, exports, options| {
             let out = compile_program_to_output(sources, exports, &options.haskell)?;
@@ -141,10 +142,11 @@ fn main() {
         },
         |text, options| {
             let source = SourceText::utf8("", text);
-            let prepared = prepare_source(
+            let prepared = prepare_source_for(
                 &source,
                 &options.haskell.extensions,
                 &options.haskell.cpp_defines,
+                options.haskell.target,
             )?;
             dump_cst_preprocessed(&prepared.text)
         },

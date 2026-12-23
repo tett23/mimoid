@@ -5,6 +5,7 @@
 //! records, for the lowering, how every name is resolved and which dictionaries its
 //! class predicates need.
 
+use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::types::*;
 use mimoid_lang_common::peghs::CstNode;
@@ -230,6 +231,12 @@ pub struct TypeInfo {
     /// The types of the `foreign import`s of this module, and of the bindings of its
     /// `foreign export`s (ADR 0184), by name.
     pub foreign: BTreeMap<String, Ty>,
+    /// `\cases` that is a lambda with a parameter `cases`, because `LambdaCase` is off
+    /// (ADR 0183).
+    pub cases_lambdas: BTreeSet<Key>,
+    /// Record updates, by `RecordBraces` node, whose fields belong to a pattern synonym
+    /// (ADR 0183).
+    pub synonym_updates: HashMap<Key, PatSynInfo>,
 }
 
 fn dm_sym(module_sym: &str, class: &str, method: &str) -> String {
@@ -576,11 +583,13 @@ pub struct Infer<'p> {
     litpat_raw: Vec<(Key, usize, usize)>,
     strlitpat_raw: Vec<(Key, usize, usize)>,
     enum_raw: Vec<(Key, usize)>,
+    cases_lambdas: BTreeSet<Key>,
+    synonym_updates: HashMap<Key, PatSynInfo>,
     do_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
     binding_dicts: BTreeMap<String, Vec<String>>,
     fresh_dict: usize,
-    overloaded_strings: bool,
+    extensions: ExtensionSet,
     /// Instances added by this module: (index in the extended list, info).
     new_instances: Vec<InstInfo>,
     new_classes: BTreeMap<String, ClassInfo>,
@@ -1782,7 +1791,7 @@ impl Infer<'_> {
             && text(sl).trim_end().ends_with('#')
         {
             tcon("GHC.Exts.Addr#")
-        } else if self.overloaded_strings {
+        } else if self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
             let id = self.want(Pred {
                 class: "Data.String.IsString".to_owned(),
@@ -1954,6 +1963,9 @@ impl Infer<'_> {
             }
             return Ok(fun(arg, res));
         }
+        if let Some(alts) = cases_alts(l)? {
+            return self.cases_expr(l, &alts);
+        }
         let mut binds = Vec::new();
         let mut args = Vec::new();
         for lp in l.child_rules("LamPat") {
@@ -1964,6 +1976,31 @@ impl Infer<'_> {
         let body = l.child_rule("Expr").ok_or("bad lambda")?;
         let r = self.with_scope(mono_binds(binds), |s| s.expr(body))?;
         Ok(funs(args, r))
+    }
+
+    fn cases_expr(&mut self, l: &CstNode, alts: &[CasesAlt<'_>]) -> R<Ty> {
+        // Without `LambdaCase`, `\cases x -> e` is a lambda whose first parameter is `cases`.
+        let plain = !self.extensions.is_on("LambdaCase")
+            && matches!(alts, [a] if a.wc.is_none() && a.rhs.child_rule("Expr").is_some());
+        if plain {
+            self.cases_lambdas.insert(key(l));
+        }
+        let args: Vec<Ty> = alts[0].pats.iter().map(|_| self.fresh()).collect();
+        let first = plain.then(|| self.fresh());
+        let res = self.fresh();
+        for a in alts {
+            let mut binds: Vec<(String, Ty)> = first
+                .iter()
+                .map(|t| ("cases".to_owned(), t.clone()))
+                .collect();
+            for (p, at) in a.pats.iter().zip(&args) {
+                let (t, b) = self.pat_simple(p)?;
+                self.unify_at(at, &t, "a \\cases pattern")?;
+                binds.extend(b);
+            }
+            self.alt_rhs(a.rhs, a.wc, binds, &res)?;
+        }
+        Ok(funs(first.into_iter().chain(args).collect(), res))
     }
 
     fn case_expr(&mut self, c: &CstNode) -> R<Ty> {
@@ -1983,7 +2020,17 @@ impl Infer<'_> {
         let (pt, binds) = self.pat_op(pat)?;
         self.unify_at(scrut, &pt, "a case pattern")?;
         let rhs = at.child_rule("CaseRhs").ok_or("bad alternative")?;
-        let wc = at.child_rule("WhereClause");
+        self.alt_rhs(rhs, at.child_rule("WhereClause"), binds, res)
+    }
+
+    /// The right-hand side of an alternative of `case`, `\case` or `\cases`.
+    fn alt_rhs(
+        &mut self,
+        rhs: &CstNode,
+        wc: Option<&CstNode>,
+        binds: Vec<(String, Ty)>,
+        res: &Ty,
+    ) -> R<()> {
         let res = res.clone();
         self.with_scope(mono_binds(binds), |s| {
             s.with_where(wc, |s| {
@@ -1991,7 +2038,7 @@ impl Infer<'_> {
                     let t = s.expr(e)?;
                     return s.unify_at(&res, &t, "a case alternative");
                 }
-                for g in rhs.child_rules("GuardedCaseRhs") {
+                for g in guarded_alts(rhs) {
                     let gs = g
                         .child_rule("GuardList")
                         .map(|gl| gl.child_rules("Guard"))
@@ -2065,6 +2112,66 @@ impl Infer<'_> {
             return Ok(t);
         }
         self.do_stmts(rest, m)
+    }
+
+    /// The record pattern synonym in scope that has all the fields `names`. A constructor
+    /// with the fields comes first.
+    fn synonym_with_fields(&self, names: &[String]) -> Option<PatSynInfo> {
+        let has_all = |fields: &[String]| names.iter().all(|n| fields.contains(n));
+        if self
+            .scope
+            .ctors
+            .values()
+            .flatten()
+            .any(|c| has_all(&c.fields))
+        {
+            return None;
+        }
+        self.scope
+            .pat_syns
+            .values()
+            .flatten()
+            .find(|p| p.is_record && has_all(&p.params))
+            .cloned()
+    }
+
+    /// `e {f = v}` with a field of a pattern synonym: takes `e` apart with the synonym and
+    /// builds it again, so the type may change (ADR 0183).
+    fn synonym_update(
+        &mut self,
+        rb: &CstNode,
+        ps: &PatSynInfo,
+        fbs: &[&CstNode],
+        names: &[String],
+        base: &Ty,
+    ) -> R<Ty> {
+        if !ps.bidirectional {
+            return Err(format!(
+                "unidirectional pattern synonym '{}' cannot be used in a record update",
+                ps.name
+            ));
+        }
+        let arity = ps.params.len();
+        let (old, _) = self.instantiate(&ps.scheme);
+        let (old_args, old_res) = split_fun(&old, arity);
+        self.unify_at(&old_res, base, "a record update")?;
+        let (new, _) = self.instantiate(&ps.scheme);
+        let (new_args, new_res) = split_fun(&new, arity);
+        for ((f, old), new) in ps.params.iter().zip(&old_args).zip(&new_args) {
+            let what = format!("the field '{f}'");
+            let Some(i) = names.iter().position(|n| n == f) else {
+                self.unify_at(new, old, &what)?;
+                continue;
+            };
+            let et = if let Some(e) = fbs[i].child_rule("Expr") {
+                self.expr(e)?
+            } else {
+                self.var_occ(fbs[i], f)?
+            };
+            self.unify_at(new, &et, &what)?;
+        }
+        self.synonym_updates.insert(key(rb), ps.clone());
+        Ok(new_res)
     }
 
     fn record_expr(&mut self, se: &CstNode, recs: &[&CstNode]) -> R<Ty> {
@@ -2160,6 +2267,10 @@ impl Infer<'_> {
             }
             let names: Vec<String> = fbs.iter().map(|fb| field_name(fb)).collect();
             let first = names.first().ok_or("empty record update")?;
+            if let Some(ps) = self.synonym_with_fields(&names) {
+                t = self.synonym_update(rb, &ps, &fbs, &names, &t)?;
+                continue;
+            }
             let ci = self
                 .scope
                 .ctors
@@ -2573,7 +2684,7 @@ impl Infer<'_> {
             v
         } else if lit.child_rule("CharLit").is_some() {
             tcon("Prelude.Char")
-        } else if lit.child_rule("StrLit").is_some() && self.overloaded_strings {
+        } else if lit.child_rule("StrLit").is_some() && self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
             let is_string = self.want(Pred {
                 class: "Data.String.IsString".to_owned(),
@@ -3227,7 +3338,8 @@ pub struct ModSrc<'a> {
     pub sym: String,
     pub root: &'a CstNode,
     pub is_lib: bool,
-    pub overloaded_strings: bool,
+    /// The extensions that are on in the module.
+    pub extensions: ExtensionSet,
 }
 
 /// Modules a module imports, with the implicit `Prelude`.
@@ -3382,13 +3494,15 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         types_raw: Vec::new(),
         binding_dicts: BTreeMap::new(),
         fresh_dict: 0,
-        overloaded_strings: m.overloaded_strings,
+        extensions: m.extensions.clone(),
         new_instances: Vec::new(),
         new_classes: BTreeMap::new(),
         imported_quals: BTreeSet::new(),
         pat_syn_decls: Vec::new(),
         own_pat_syns: Vec::new(),
         foreign_types: BTreeMap::new(),
+        cases_lambdas: BTreeSet::new(),
+        synonym_updates: HashMap::new(),
     };
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
@@ -3877,6 +3991,20 @@ impl<'p> Infer<'p> {
             .iter()
             .filter_map(|cd| cd.child_rule("ConId").map(text))
             .collect();
+        let strict_data = self.extensions.is_on("StrictData");
+        let strict_by_default = strict_data && dd.kind == "DataDecl";
+        let is_strict = |n: &CstNode| {
+            if n.child_rule("LazyMark").is_none() {
+                return Ok(strict_by_default || n.child_rule("StrictMark").is_some());
+            }
+            if strict_data {
+                Ok(false)
+            } else {
+                Err(format!(
+                    "a lazy field annotation (~) in the type '{name}' needs StrictData"
+                ))
+            }
+        };
         for cd in dd.child_rules("ConDef") {
             let cname = cd.child_rule("ConId").map(text).ok_or("bad constructor")?;
             let vars: BTreeMap<String, Ty> = params
@@ -3898,7 +4026,7 @@ impl<'p> Infer<'p> {
                 let fds = cd.child_rules("FieldDecl");
                 if !fds.is_empty() {
                     for fd in fds {
-                        let strict = fd.child_rule("StrictMark").is_some();
+                        let strict = is_strict(fd)?;
                         let te = fd.child_rule("TypeExpr").ok_or("bad field")?;
                         let (_, t) = conv.type_expr(te)?;
                         for v in fd.child_rules("VarId") {
@@ -3909,7 +4037,7 @@ impl<'p> Infer<'p> {
                     }
                 } else {
                     for at in cd.child_rules("ArgType") {
-                        let strict = at.child_rule("StrictMark").is_some();
+                        let strict = is_strict(at)?;
                         let atom = at
                             .child_rule("TypeAtom")
                             .ok_or("bad constructor argument")?;
@@ -4739,6 +4867,8 @@ impl<'p> Infer<'p> {
                 _ => None,
             })
             .collect();
+        info.cases_lambdas = std::mem::take(&mut self.cases_lambdas);
+        info.synonym_updates = std::mem::take(&mut self.synonym_updates);
         info.pat_syns = self
             .own_pat_syns
             .iter()
@@ -5068,6 +5198,47 @@ impl<'p> Infer<'p> {
         let _ = &self.module_sym;
         Ok(iface)
     }
+}
+
+/// An alternative of `\cases`.
+pub(crate) struct CasesAlt<'a> {
+    pub pats: Vec<&'a CstNode>,
+    pub rhs: &'a CstNode,
+    pub wc: Option<&'a CstNode>,
+}
+
+/// The alternatives of a `\cases` expression, or `None` for another `LamExpr`.
+pub(crate) fn cases_alts(l: &CstNode) -> R<Option<Vec<CasesAlt<'_>>>> {
+    let Some(blk) = l.child_rule("CasesBlock") else {
+        return Ok(None);
+    };
+    let alts = blk
+        .child_rules("CasesAlt")
+        .into_iter()
+        .map(|a| {
+            let at = a.child_rule("CasesAltAt").ok_or("bad alternative")?;
+            Ok(CasesAlt {
+                pats: at.child_rules("SimpleExpr"),
+                rhs: at
+                    .child_rule("CaseRhs")
+                    .or_else(|| at.child_rule("CasesRhs"))
+                    .ok_or("bad alternative")?,
+                wc: at.child_rule("WhereClause"),
+            })
+        })
+        .collect::<R<Vec<_>>>()?;
+    let first = alts.first().ok_or("\\cases needs an alternative")?;
+    if alts.iter().any(|a| a.pats.len() != first.pats.len()) {
+        return Err("\\cases alternatives have different numbers of arguments".to_owned());
+    }
+    Ok(Some(alts))
+}
+
+/// The guarded right-hand sides of an alternative.
+pub(crate) fn guarded_alts(rhs: &CstNode) -> Vec<&CstNode> {
+    let mut gs = rhs.child_rules("FirstGuardedRhs");
+    gs.extend(rhs.child_rules("GuardedCaseRhs"));
+    gs
 }
 
 fn contains_view_pat(n: &CstNode) -> bool {

@@ -24,9 +24,9 @@
 use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
-    Group, LitTy, Occ, Resolved, TypeInfo, UnboxedKind, ValKind, dict_ctor_name, field_name,
-    funbind_head, group_decls, is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr,
-    pattern_binders, text, top_decls,
+    Group, LitTy, Occ, PatSynInfo, Resolved, TypeInfo, UnboxedKind, ValKind, cases_alts,
+    dict_ctor_name, field_name, funbind_head, group_decls, guarded_alts, is_conname, key, name_of,
+    op_nodes, op_text, parse_unboxed_expr, pattern_binders, text, top_decls,
 };
 use crate::types::{Dict, InstInfo, Ty, base_of, fold_by_fixity};
 use mimoid::frontend_ir::{
@@ -3614,6 +3614,31 @@ impl Lw<'_> {
     }
 
     fn lam_expr(&mut self, l: &CstNode) -> R<E> {
+        if let Some(alts) = cases_alts(l)? {
+            let plain = self.info.cases_lambdas.contains(&key(l));
+            let clauses = alts
+                .iter()
+                .map(|a| {
+                    let named = plain.then(|| Ok(Pat::Var("cases".to_owned())));
+                    Ok(Clause {
+                        pats: named
+                            .into_iter()
+                            .chain(a.pats.iter().map(|p| self.pat_simple(p)))
+                            .collect::<R<Vec<_>>>()?,
+                        rhs: a.rhs,
+                        wc: a.wc,
+                    })
+                })
+                .collect::<R<Vec<_>>>()?;
+            let xs: Vec<String> = clauses[0].pats.iter().map(|_| self.fresh("_lx")).collect();
+            let fail = hs_error("Non-exhaustive patterns in \\cases");
+            let body = self.match_clauses(&xs, &clauses, &fail)?;
+            return Ok(if xs.is_empty() {
+                body
+            } else {
+                self.make_lambda(xs, body)
+            });
+        }
         if let Some(blk) = l.child_rule("Block") {
             let x = self.fresh("_lc");
             let alts = blk.child_rules("CaseAlt");
@@ -3784,6 +3809,40 @@ impl Lw<'_> {
         Ok(cur)
     }
 
+    /// The value `s` taken apart with a pattern synonym and built again with `vals` for the
+    /// fields `names`.
+    fn synonym_update(&mut self, ps: &PatSynInfo, s: &str, names: &[String], vals: &[E]) -> R<E> {
+        let builder = ps
+            .builder_sym
+            .clone()
+            .ok_or("internal: update with a unidirectional pattern synonym")?;
+        let olds: Vec<String> = ps.params.iter().map(|_| self.fresh("_rf")).collect();
+        let pat = Pat::Syn(
+            ps.match_sym.clone(),
+            ps.params.len(),
+            olds.iter().cloned().map(Pat::Var).collect(),
+        );
+        let fail = hs_error("No match in record update");
+        self.with_scope(|l| {
+            l.pat(&pat, s, &fail, &mut |l| {
+                let mut binds = Vec::new();
+                let args = ps
+                    .params
+                    .iter()
+                    .zip(&olds)
+                    .map(|(f, old)| {
+                        let e = match names.iter().position(|n| n == f) {
+                            Some(i) => vals[i].clone(),
+                            None => var(l.lookup_local(old)?),
+                        };
+                        Ok(var(l.delay_var(e, &mut binds)))
+                    })
+                    .collect::<R<Vec<_>>>()?;
+                Ok(wrap(binds, app(builder.clone(), args)))
+            })
+        })
+    }
+
     fn record_update(&mut self, base: E, rb: &CstNode) -> R<E> {
         let fbs = rb.child_rules("FieldBind");
         let names: Vec<String> = fbs.iter().map(|fb| field_name(fb)).collect();
@@ -3803,6 +3862,9 @@ impl Lw<'_> {
             .map(|v| self.delay(v, &mut binds))
             .collect();
         let s = self.delay_var(base, &mut binds);
+        if let Some(ps) = self.info.synonym_updates.get(&key(rb)).cloned() {
+            return Ok(wrap(binds, self.synonym_update(&ps, &s, &names, &vals)?));
+        }
         let has_all = |c: &crate::infer::CtorInfo| names.iter().all(|n| c.fields.contains(n));
         let first = self
             .prog
@@ -3839,7 +3901,8 @@ impl Lw<'_> {
                         .map_or_else(|| var(v.clone()), |i| vals[i].clone())
                 })
                 .collect();
-            alts.push(alt(tag, &ir, fs, con(tag, ir.clone(), new_fields)));
+            let built = self.build_con(&c, new_fields);
+            alts.push(alt(tag, &ir, fs, built));
         }
         Ok(wrap(
             binds,
@@ -4472,7 +4535,7 @@ impl Lw<'_> {
             let gs: Vec<&CstNode> = rhs
                 .child_rules("GuardedRhs")
                 .into_iter()
-                .chain(rhs.child_rules("GuardedCaseRhs"))
+                .chain(guarded_alts(rhs))
                 .collect();
             s.guards(&gs, fail)
         };
@@ -4520,10 +4583,82 @@ impl Lw<'_> {
         Ok((pat, e))
     }
 
+    /// [`Self::pat_binding_parts`], and whether the right-hand side is unlifted.
+    fn pat_binding_with_kind(&mut self, pb: &CstNode) -> R<(Pat, E, bool)> {
+        let is_unlifted_rhs = pb
+            .child_rule("FunBindAt")
+            .and_then(|fba| fba.child_rule("FunRhs"))
+            .and_then(|rhs| rhs.child_rule("Expr"))
+            .and_then(|expr| self.info.types.get(&key(expr)))
+            .is_some_and(is_unlifted_ty);
+        let (pat, e) = self.pat_binding_parts(pb)?;
+        Ok((pat, e, is_unlifted_rhs))
+    }
+
     fn select_binder(&mut self, pat: &Pat, src: &str, b: &str) -> R<E> {
         let fail = hs_error("Irrefutable pattern failed");
         let b = b.to_owned();
         self.with_scope(|s| s.pat(pat, src, &fail, &mut |s| Ok(var(s.lookup_local(&b)?))))
+    }
+
+    /// Whether pattern bindings are all strict, and no right-hand side uses a variable of its
+    /// own pattern or of a later one.
+    fn binds_in_order(&self, parts: &[(Pat, E, bool)], names: &[Vec<String>]) -> R<bool> {
+        let mut later = BTreeSet::new();
+        for ((pat, e, unlifted), names) in parts.iter().zip(names).rev() {
+            for n in names {
+                later.insert(self.lookup_local(n)?);
+            }
+            let mut fvs = BTreeSet::new();
+            collect_free_vars(e, &BTreeSet::new(), &mut fvs);
+            if !(*unlifted || matches!(pat, Pat::Bang(_))) || !later.is_disjoint(&fvs) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// `let !p = e; ... in body` as `case e of !p -> ... body`, for [`Self::binds_in_order`].
+    /// The match does not force the variables of `p`.
+    fn strict_binds<F: FnOnce(&mut Self) -> R<E>>(
+        &mut self,
+        parts: &[(Pat, E, bool)],
+        names: &[Vec<String>],
+        body: &mut Option<F>,
+    ) -> R<E> {
+        let Some(((pat, e, _), rest)) = parts.split_first() else {
+            let body = body.take().ok_or("internal: a pattern matched twice")?;
+            return body(self);
+        };
+        let inner = match pat {
+            Pat::Bang(inner) => inner,
+            _ => pat,
+        };
+        // The later right-hand sides already use these names.
+        let mut aliases = Vec::new();
+        if !rest.is_empty() {
+            for n in &names[0] {
+                aliases.push((n.clone(), self.lookup_local(n)?));
+            }
+        }
+        let tmp = self.fresh("_pb");
+        let fail = hs_error("Irrefutable pattern failed");
+        self.whnf_vars.insert(tmp.clone());
+        let matched = self.pat(inner, &tmp, &fail, &mut |s| {
+            let bound = aliases
+                .iter()
+                .map(|(n, ir)| Ok((ir.clone(), s.lookup_local(n)?)))
+                .collect::<R<Vec<_>>>()?;
+            let b = s.strict_binds(rest, &names[1..], body)?;
+            Ok(bound.into_iter().rev().fold(b, |b, (ir, v)| E::Let {
+                name: ir,
+                value: Box::new(var(v)),
+                body: Box::new(b),
+                purity: Some(Purity::TotalPure),
+            }))
+        });
+        self.whnf_vars.remove(&tmp);
+        Ok(let_strict(tmp, force(e.clone()), matched?))
     }
 
     /// Local declarations (`let`, `where`), then `body` in their scope.
@@ -4562,8 +4697,15 @@ impl Lw<'_> {
                 let v = force(s.fun_body(n, cls, &[])?);
                 binds.push((ir, CycleMode::Blackhole, v));
             }
-            if g.funs.is_empty() && g.pats.len() == 1 {
-                let (pat, e) = s.pat_binding_parts(g.pats[0])?;
+            // Only a group without functions can become nested matches.
+            let mut parts = Vec::new();
+            if g.funs.is_empty() {
+                for pb in &g.pats {
+                    parts.push(s.pat_binding_with_kind(pb)?);
+                }
+            }
+            if parts.len() == 1 {
+                let (pat, e, _) = parts[0].clone();
                 if let Pat::Bang(inner) = &pat
                     && let Pat::Var(n) = &**inner
                 {
@@ -4607,26 +4749,41 @@ impl Lw<'_> {
                     }
                 }
             }
+            if !parts.is_empty() && s.binds_in_order(&parts, &pat_names)? {
+                return s.strict_binds(&parts, &pat_names, &mut Some(body));
+            }
             let mut strict_vars = Vec::new();
+            let mut parts = parts.into_iter();
             for (pb, names) in g.pats.iter().zip(&pat_names) {
-                let is_unlifted_rhs = pb
-                    .child_rule("FunBindAt")
-                    .and_then(|fba| fba.child_rule("FunRhs"))
-                    .and_then(|rhs| rhs.child_rule("Expr"))
-                    .and_then(|expr| s.info.types.get(&key(expr)))
-                    .is_some_and(is_unlifted_ty);
-                let (pat, e) = s.pat_binding_parts(pb)?;
-                let has_bang = pat_has_bang(&pat) || is_unlifted_rhs;
+                let (pat, e, is_unlifted_rhs) = match parts.next() {
+                    Some(part) => part,
+                    None => s.pat_binding_with_kind(pb)?,
+                };
                 let tmp = s.fresh("_pb");
                 binds.push((tmp.clone(), CycleMode::Blackhole, force(e)));
-                if has_bang {
+                if is_unlifted_rhs {
                     strict_vars.push(tmp.clone());
+                } else if let Pat::Bang(inner) = &pat {
+                    // The match, not the variables: `let !(a, b) = e` leaves `b` lazy.
+                    let fail = hs_error("Irrefutable pattern failed");
+                    let matched = s.fresh("_pm");
+                    let check = s.with_scope(|s| {
+                        let v = s.pat(inner, &tmp, &fail, &mut |_| Ok(unit()))?;
+                        Ok(E::Let {
+                            name: s.fresh("_bang"),
+                            value: Box::new(force(var(&tmp))),
+                            body: Box::new(v),
+                            purity: Some(Purity::PartialPure),
+                        })
+                    })?;
+                    binds.push((matched.clone(), CycleMode::Blackhole, check));
+                    strict_vars.push(matched);
                 }
                 for n in names {
                     let ir = s.lookup_local(n)?;
                     let v = s.select_binder(&pat, &tmp, n)?;
                     binds.push((ir.clone(), CycleMode::Blackhole, force(v)));
-                    if has_bang {
+                    if is_unlifted_rhs {
                         strict_vars.push(ir);
                     }
                 }
@@ -4662,15 +4819,6 @@ fn let_strict(name: String, value: E, body: E) -> E {
         value: Box::new(value),
         body: Box::new(body),
         purity: Some(Purity::PartialPure),
-    }
-}
-
-fn pat_has_bang(p: &Pat) -> bool {
-    match p {
-        Pat::Bang(_) => true,
-        Pat::As(_, inner) | Pat::ErasedStateVars(_, inner) => pat_has_bang(inner),
-        Pat::Con(_, args) => args.iter().any(pat_has_bang),
-        _ => false,
     }
 }
 

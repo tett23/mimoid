@@ -26,6 +26,8 @@
 %inline BraceEntries
 %inline BItem
 %inline BRest
+%inline CasesEntries
+%inline CasesRest
 
 # Program ---------------------------------------------------------------------
 Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
@@ -38,12 +40,13 @@ ExportItem <- Kw<'module'> ModId
 ExportSub <- QVarId / QConId / LParen Operator RParen
 
 # Blocks & Layout -------------------------------------------------------------
-# k: 0 = TopDecl, 1 = (reserved), 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl
+# k: 0 = TopDecl, 1 = (reserved), 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl, 5 = CasesAlt
 Item(k :: Int, c :: Int) :: ()
 Item <- &{ k == 0 } TopDecl(c)
       / &{ k == 2 } CaseAlt(c)
       / &{ k == 3 } DoStmt(c)
       / &{ k == 4 } LetDecl(c)
+      / CasesAlt(c)
 
 Block(k :: Int) :: ()
 Block <- LBrace BraceEntries(k) RBrace
@@ -136,7 +139,7 @@ NewtypeDecl <- Kw<'newtype'> ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Derivin
 ConDef(i :: Int) :: ()
 ConDef <- ConId (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
 
-FieldDecl <- VarId (Comma VarId)* Sym<'::'> StrictMark? TypeExpr(0)
+FieldDecl <- VarId (Comma VarId)* Sym<'::'> (StrictMark / LazyMark)? TypeExpr(0)
 
 TypeDecl(i :: Int) :: ()
 TypeDecl <- Kw<'type'> ConId (Cont(i) TyParam)* Sym<'='> TypeExpr(i) AtEnd(i)
@@ -227,9 +230,11 @@ TypeApp <- TypeAtom (Cont(i) TypeAtom)*
 
 TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0) RParen
 
-ArgType <- StrictMark? TypeAtom
+ArgType <- (StrictMark / LazyMark)? TypeAtom
 
 StrictMark <- Sym<'!'>
+
+LazyMark <- Sym<'~'>
 
 Forall <- Kw<'forall'> TyParam+ Sym<'.'>
 
@@ -296,7 +301,36 @@ IfExpr <- Kw<'if'> (GuardedCaseRhs(i)+ / Expr(i, 0) Kw<'then'> Expr(i, 0) Kw<'el
 
 LamExpr(i :: Int) :: ()
 LamExpr <- Sym<'\\'> Kw<'case'> Block(2)
+         / Sym<'\\'> Kw<'cases'> CasesBlock
          / Sym<'\\'> LamPat+ Sym<'->'> Cont(i) Expr(i, 0)
+
+# An alternative without patterns starts with `|` or `->`, which end other blocks.
+CasesBlock <- LBrace CasesAlt(_col) BRest(5, _col) RBrace
+            / CasesEntries(_col)
+
+CasesEntries(c :: Int) :: ()
+CasesEntries <- CasesAlt(c) CasesRest(c)
+
+CasesRest(c :: Int) :: ()
+CasesRest <- Semi (&{ _col >= c } CasesAlt(_col))? CasesRest(c)
+           / !EOI &{ _col == c } CasesAlt(c) CasesRest(c)
+           / ''
+
+CasesAlt(i :: Int) :: ()
+CasesAlt <- CasesAltAt(_col, i)
+
+CasesAltAt(col :: Int, i :: Int) :: ()
+CasesAltAt <- ( SimpleExpr(1) (Cont(i) SimpleExpr(1))* CaseRhs(i)
+              / CasesRhs(i)
+              ) (&{ _col > col } WhereClause(col))? AtEnd(i)
+
+# The right-hand side of an alternative without patterns, which starts the alternative.
+CasesRhs(i :: Int) :: ()
+CasesRhs <- Sym<'->'> Cont(i) Expr(i, 0)
+          / FirstGuardedRhs(i) GuardedCaseRhs(i)*
+
+FirstGuardedRhs(i :: Int) :: ()
+FirstGuardedRhs <- Sym<'|'> GuardList(i) Sym<'->'> Cont(i) Expr(i, 0)
 
 LamPat <- BangPat
         / AsPat(1)
@@ -450,11 +484,17 @@ CharLit <- CharTok Sp
 
 StrLit <- StrTok Sp
 
-IntTok <- '0' [xX] HexDigit+ ('#' '#'?)?
-        / '0' [oO] OctDigit+ ('#' '#'?)?
-        / [0-9]+ !('.' [0-9]) ('#' '#'?)?
+# `_` may stand between digits, after `0x` and `0o`, and before an exponent (ADR 0183).
+IntTok <- '0' [xX] ('_'* HexDigit)+ ('#' '#'?)?
+        / '0' [oO] ('_'* OctDigit)+ ('#' '#'?)?
+        / Digits !('.' [0-9]) ('#' '#'?)?
 
-FloatTok <- [0-9]+ '.' [0-9]+ ([eE] [\-+]? [0-9]+)?
+FloatTok <- Digits '.' Digits Exponent?
+          / Digits Exponent
+
+Digits <- [0-9] ('_'* [0-9])*
+
+Exponent <- '_'* [eE] [\-+]? Digits
 
 HexDigit <- [0-9a-fA-F]
 

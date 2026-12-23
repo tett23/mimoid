@@ -5,7 +5,8 @@
 //! pragmas.
 
 use crate::cpp;
-use mimoid_lang_common::cli::SourceText;
+use mimoid::TargetTriple;
+use mimoid_lang_common::cli::{SourceText, host_target};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -180,7 +181,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("NondecreasingIndentation", Syntax),
     ext("NullaryTypeClasses", RejectUse),
     ext("NumDecimals", RejectDeclaration),
-    ext("NumericUnderscores", RejectUse),
+    ext("NumericUnderscores", Syntax),
     ext("OverlappingInstances", RejectUse),
     ext("OverloadedLabels", RejectDeclaration),
     ext("OverloadedLists", RejectDeclaration),
@@ -224,7 +225,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("StarIsType", RejectUse),
     ext("StaticPointers", RejectUse),
     implying("Strict", RejectDeclaration, &[("StrictData", true)]),
-    ext("StrictData", RejectDeclaration),
+    ext("StrictData", Semantic),
     implying(
         "TemplateHaskell",
         RejectUse,
@@ -658,15 +659,26 @@ pub struct PreparedSource {
     pub extensions: ExtensionSet,
 }
 
-/// Decides the extensions of a source the caller gives, and runs CPP when it is on.
-/// Errors have no path; those of a pragma or of the text start with their line.
+/// [`prepare_source_for`] with the names CPP defines on this computer.
 pub fn prepare_source(
     src: &SourceText,
     scopes: &[HaskellExtensionScope],
     cpp_defines: &[(String, String)],
 ) -> Result<PreparedSource, String> {
+    prepare_source_for(src, scopes, cpp_defines, None)
+}
+
+/// Decides the extensions of a source the caller gives, and runs CPP when it is on.
+/// Errors have no path; those of a pragma or of the text start with their line.
+/// `target` decides the names of the system that CPP defines. `None` is this computer.
+pub fn prepare_source_for(
+    src: &SourceText,
+    scopes: &[HaskellExtensionScope],
+    cpp_defines: &[(String, String)],
+    target: Option<TargetTriple>,
+) -> Result<PreparedSource, String> {
     let given = || scope_for(scopes, &src.path).map_or_else(Vec::new, given_settings);
-    prepare(&src.text, Some(&src.path), given, cpp_defines)
+    prepare(&src.text, Some(&src.path), given, cpp_defines, target)
 }
 
 /// [`prepare_source`] for a library module, which follows only its own pragmas. With `ffi`,
@@ -674,7 +686,7 @@ pub fn prepare_source(
 pub fn prepare_library(source: &str, ffi: bool) -> Result<PreparedSource, String> {
     let name = crate::ffi::FFI_CPP_NAME.to_owned();
     let defines = [(name, "1".to_owned())];
-    prepare(source, None, Vec::new, if ffi { &defines } else { &[] })
+    prepare(source, None, Vec::new, if ffi { &defines } else { &[] }, None)
 }
 
 fn prepare(
@@ -682,6 +694,7 @@ fn prepare(
     path: Option<&Path>,
     given: impl Fn() -> Vec<Setting>,
     cpp_defines: &[(String, String)],
+    target: Option<TargetTriple>,
 ) -> Result<PreparedSource, String> {
     let settings = |text: &str| {
         let mut all = given();
@@ -690,7 +703,8 @@ fn prepare(
     };
     // The pragmas inside `#if` count only after CPP, so names are not checked before it.
     let text = if apply(&settings(source), true)?.is_on("CPP") {
-        cpp::preprocess_with_defines(source, path, cpp_defines)?
+        let target = target.unwrap_or_else(host_target);
+        cpp::preprocess_with_defines(source, path, cpp_defines, target)?
     } else {
         source.to_owned()
     };

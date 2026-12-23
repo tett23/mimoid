@@ -73,6 +73,12 @@ main = print (1 :: Int)
 #endif
 ";
 
+const LAZY_FIELD_MAIN: &str = "module Main where
+data P = P ~Int Int
+main :: IO ()
+main = case P 1 2 of P a b -> print (a + b)
+";
+
 fn semantic() -> Vec<&'static str> {
     EXTENSIONS
         .iter()
@@ -83,7 +89,11 @@ fn semantic() -> Vec<&'static str> {
 
 #[test]
 fn adr0189_i1_flag_api_and_pragma_agree() {
-    let cases = [("OverloadedStrings", TEXT_MAIN), ("CPP", CPP_MAIN)];
+    let cases = [
+        ("OverloadedStrings", TEXT_MAIN),
+        ("CPP", CPP_MAIN),
+        ("StrictData", LAZY_FIELD_MAIN),
+    ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),
         cases.iter().map(|(n, _)| *n).collect(),
