@@ -25,10 +25,12 @@ use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
     Group, LitTy, Occ, PatSynInfo, Resolved, TypeInfo, UnboxedKind, ValKind, cases_alts,
-    dict_ctor_name, field_name, funbind_head, group_decls, guarded_alts, is_conname, key, name_of,
-    op_nodes, op_text, parse_unboxed_expr, pattern_binders, text, top_decls,
+    check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls, guarded_alts,
+    is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr, pattern_binders, text,
+    top_decls, tuple_con,
 };
-use crate::types::{Dict, InstInfo, Ty, base_of, fold_by_fixity};
+use crate::normalize::normalize_tree;
+use crate::types::{Dict, Fixity, InstInfo, Ty, base_of, fold_by_fixity};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
     InlineHint, PrimOp,
@@ -103,7 +105,7 @@ pub fn dump_cst_with_path(source: &str, path: Option<&Path>) -> Result<String, S
 
 /// [`dump_cst`] for text that CPP has already gone through (ADR 0189).
 pub fn dump_cst_preprocessed(text: &str) -> Result<String, String> {
-    Ok(parse_preprocessed(text)?.debug_tree(8))
+    Ok(parse_tree(text)?.debug_tree(8))
 }
 
 pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNode, String> {
@@ -121,6 +123,13 @@ pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNo
 
 /// Parses text that CPP has already gone through (ADR 0189).
 pub(crate) fn parse_preprocessed(text: &str) -> Result<CstNode, String> {
+    let mut root = parse_tree(text)?;
+    normalize_tree(&mut root)?;
+    Ok(root)
+}
+
+/// The tree as the grammar gives it.
+fn parse_tree(text: &str) -> Result<CstNode, String> {
     #[cfg(feature = "peghs")]
     {
         Ok(grammar()?.parse_cst(text, HASKELL_TRIVIA)?.cst)
@@ -154,7 +163,9 @@ pub(crate) fn parse_preprocessed_with_parser(
     parser: &CborParserFn,
 ) -> Result<CstNode, String> {
     let cbor = parser(HASKELL_GRAMMAR, text)?;
-    mimoid_lang_common::peghs::decode_cbor_cst(&cbor, HASKELL_TRIVIA)
+    let mut root = mimoid_lang_common::peghs::decode_cbor_cst(&cbor, HASKELL_TRIVIA)?;
+    normalize_tree(&mut root)?;
+    Ok(root)
 }
 
 pub fn parse_module(source: &str) -> Result<CstNode, String> {
@@ -965,8 +976,8 @@ fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
         if m == "Prelude" && (c == "True" || c == "False") {
             continue;
         }
-        let n = format!("{m}.{c}");
-        reg.register_fixed(n.clone(), ctor_hash(&n), ci.arity);
+        let (tag, n) = ctor_ir(m, c);
+        reg.register_fixed(n, tag, ci.arity);
     }
     for (name, ci) in &prog.classes {
         let n = dict_ctor_name(name);
@@ -1595,9 +1606,29 @@ enum Ctor {
         name: String,
         tag: u32,
         arity: usize,
+        /// Which fields are evaluated first; empty when none is.
+        strict_fields: Vec<bool>,
         /// The type has other constructors.
         many: bool,
     },
+}
+
+/// The tag and the name of a constructor in the IR. An operator is spelled as in the names
+/// of functions, and the characters without a spelling there by their codes (ADR 0223).
+fn ctor_ir(module: &str, name: &str) -> (u32, String) {
+    let raw = format!("{module}.{name}");
+    let tag = ctor_hash(&raw);
+    if name == ":" || !name.starts_with(':') {
+        return (tag, raw);
+    }
+    let spelled: String = name
+        .chars()
+        .map(|c| match clean_hs_sym(&c.to_string()).as_str() {
+            "_" => format!("_x{:x}", u32::from(c)),
+            s => s.to_owned(),
+        })
+        .collect();
+    (tag, format!("{module}.{spelled}"))
 }
 
 fn utuple_ctor(n: usize) -> Ctor {
@@ -1606,6 +1637,7 @@ fn utuple_ctor(n: usize) -> Ctor {
         tag: ctor_hash(&name),
         name,
         arity: n,
+        strict_fields: Vec::new(),
         many: false,
     }
 }
@@ -1616,6 +1648,7 @@ fn usum_ctor(k: usize, i: usize) -> Ctor {
         tag: ctor_hash(&name),
         name,
         arity: 1,
+        strict_fields: Vec::new(),
         many: true,
     }
 }
@@ -1653,6 +1686,8 @@ enum Pat {
     Var(String),
     As(String, Box<Pat>),
     Bang(Box<Pat>),
+    /// `~p`: the match is delayed until a variable of `p` is used (ADR 0223).
+    Lazy(Box<Pat>),
     Con(Ctor, Vec<Pat>),
     Char(i64),
     UnboxedInt(i64),
@@ -1675,7 +1710,7 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
             out.push(v.clone());
             collect_pat_vars(inner, out);
         }
-        Pat::Bang(inner) => collect_pat_vars(inner, out),
+        Pat::Bang(inner) | Pat::Lazy(inner) => collect_pat_vars(inner, out),
         Pat::View(_, inner) => collect_pat_vars(inner, out),
         Pat::Con(_, args) | Pat::Syn(_, _, args) => {
             for a in args {
@@ -2559,11 +2594,12 @@ impl Lw<'_> {
             .ctors
             .get(&(module.to_owned(), name.to_owned()))
             .ok_or_else(|| format!("internal: unknown constructor '{module}.{name}'"))?;
-        let ir = format!("{module}.{name}");
+        let (tag, ir) = ctor_ir(module, name);
         Ok(Ctor::Data {
-            tag: ctor_hash(&ir),
+            tag,
             name: ir,
             arity: ci.arity,
+            strict_fields: ci.strict_fields.clone(),
             many: ci.siblings.len() > 1,
         })
     }
@@ -2580,11 +2616,10 @@ impl Lw<'_> {
                 {
                     self.out.ctors.register_fixed(name.clone(), tag, *n);
                 }
-                let strict_fields: Vec<bool> = name
-                    .rsplit_once('.')
-                    .and_then(|(m, cn)| self.prog.ctors.get(&(m.to_owned(), cn.to_owned())))
-                    .map(|ci| ci.strict_fields.clone())
-                    .unwrap_or_default();
+                let strict_fields: &[bool] = match c {
+                    Ctor::Data { strict_fields, .. } => strict_fields,
+                    _ => &[],
+                };
                 let mut binds = Vec::new();
                 let fs: Vec<E> = fields
                     .into_iter()
@@ -3216,17 +3251,17 @@ impl Lw<'_> {
         let pairs = ops
             .iter()
             .enumerate()
-            .map(|(i, o)| {
-                let fixity = self.info.fixities.get(&key(o)).copied();
-                let fixity =
-                    fixity.ok_or_else(|| format!("internal: '{}' has no fixity", op_text(o)))?;
-                Ok((fixity, OpTree::Leaf(i + 1)))
-            })
+            .map(|(i, o)| Ok((self.op_fixity(o)?, OpTree::Leaf(i + 1))))
             .collect::<R<Vec<_>>>()?;
         let tree = fold_by_fixity(OpTree::Leaf(0), &pairs, &mut |l, i, r| {
             OpTree::Node(Box::new(l), i, Box::new(r))
         });
         self.op_tree(&tree, &nts, &ops)
+    }
+
+    fn op_fixity(&self, op: &CstNode) -> R<Fixity> {
+        let fixity = self.info.fixities.get(&key(op)).copied();
+        fixity.ok_or_else(|| format!("internal: '{}' has no fixity", op_text(op)))
     }
 
     fn op_tree(&mut self, t: &OpTree, nts: &[&CstNode], ops: &[&CstNode]) -> R<E> {
@@ -3336,6 +3371,12 @@ impl Lw<'_> {
     }
 
     fn simple_atom(&mut self, se: &CstNode) -> R<E> {
+        if se.child_rule("LazyPat").is_some() {
+            return Err(format!(
+                "unexpected lazy pattern in expression: '{}'",
+                text(se)
+            ));
+        }
         if se.child_rule("BangPat").is_some() {
             return Err(format!(
                 "unexpected bang pattern in expression: '{}'",
@@ -3722,6 +3763,12 @@ impl Lw<'_> {
         if let E::Var(v) = &se {
             return self.case_alts(v, &alts);
         }
+        if alts.first().is_some_and(|a| is_lazy_alt(a)) {
+            let mut binds = Vec::new();
+            let v = self.delay_var(se, &mut binds);
+            let body = self.case_alts(&v, &alts)?;
+            return Ok(wrap(binds, body));
+        }
         let s = self.fresh("_sc");
         let inserted = self.whnf_vars.insert(s.clone());
         let body = self.case_alts(&s, &alts);
@@ -4096,31 +4143,59 @@ impl Lw<'_> {
     }
 
     fn pat_op(&mut self, oe: &CstNode) -> R<Pat> {
-        let nts = oe.child_rules("NegTerm");
-        let ops: Vec<String> = op_nodes(oe).into_iter().map(op_text).collect();
-        if ops.is_empty() {
-            let nt = nts.first().ok_or("bad pattern")?;
-            let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-            let neg = nt
-                .children
-                .iter()
-                .any(|c| c.is_token && c.text.trim() == "-");
-            let p = self.pat_app(ae)?;
-            return match (neg, p) {
-                (false, p) => Ok(p),
-                (true, Pat::Num(n, k)) => Ok(Pat::Num(n.negate(), k)),
-                (true, Pat::UnboxedInt(i)) => Ok(Pat::UnboxedInt(i.wrapping_neg())),
-                (true, _) => Err(format!("unsupported pattern '{}'", text(oe))),
-            };
-        }
-        if ops.iter().any(|o| o != ":") {
-            return Err(format!("unsupported operator pattern '{}'", text(oe)));
-        }
-        let parts = nts
-            .iter()
-            .map(|nt| self.pat_app(nt.child_rule("AppExpr").ok_or("bad pattern")?))
+        let terms = oe
+            .child_rules("NegTerm")
+            .into_iter()
+            .map(|nt| self.pat_term(nt))
             .collect::<R<Vec<_>>>()?;
-        Ok(cons_pats(parts))
+        self.pat_ops(terms, &op_nodes(oe), oe)
+    }
+
+    fn pat_term(&mut self, nt: &CstNode) -> R<Pat> {
+        let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
+        let neg = nt
+            .children
+            .iter()
+            .any(|c| c.is_token && c.text.trim() == "-");
+        match (neg, self.pat_app(ae)?) {
+            (false, p) => Ok(p),
+            (true, Pat::Num(n, k)) => Ok(Pat::Num(n.negate(), k)),
+            (true, Pat::UnboxedInt(i)) => Ok(Pat::UnboxedInt(i.wrapping_neg())),
+            (true, _) => Err(format!("unsupported pattern '{}'", text(nt))),
+        }
+    }
+
+    /// Patterns joined by constructor operators, grouped by their fixities (ADR 0223).
+    fn pat_ops(&mut self, terms: Vec<Pat>, ops: &[&CstNode], whole: &CstNode) -> R<Pat> {
+        let mut terms = terms.into_iter();
+        let first = terms.next().ok_or("bad pattern")?;
+        if ops.is_empty() {
+            return Ok(first);
+        }
+        if ops.iter().any(|o| !is_conname(&op_text(o))) {
+            return Err(format!("unsupported operator pattern '{}'", text(whole)));
+        }
+        let fixities = ops
+            .iter()
+            .map(|o| self.op_fixity(o))
+            .collect::<R<Vec<_>>>()?;
+        let pairs: Vec<(Fixity, Pat)> = fixities.into_iter().zip(terms).collect();
+        let mut err: Option<String> = None;
+        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
+            if op_text(ops[i]) == ":" {
+                return Pat::Con(Ctor::Cons, vec![l, r]);
+            }
+            self.con_or_syn_pat(ops[i], vec![l, r]).unwrap_or_else(|e| {
+                err.get_or_insert(e);
+                Pat::Wild
+            })
+        });
+        err.map_or(Ok(res), Err)
+    }
+
+    fn lazy_pat(&mut self, lp: &CstNode) -> R<Pat> {
+        let inner = lp.child_rule("SimpleExpr").ok_or("bad lazy pattern")?;
+        Ok(Pat::Lazy(Box::new(self.pat_simple(inner)?)))
     }
 
     fn pat_app(&mut self, ae: &CstNode) -> R<Pat> {
@@ -4129,6 +4204,14 @@ impl Lw<'_> {
             return self.pat_simple(ses[0]);
         }
         let head = ses.first().ok_or("bad pattern")?;
+        if let Some(n) = tuple_con(head) {
+            check_tuple_args(n, ses.len() - 1)?;
+            let args = ses[1..]
+                .iter()
+                .map(|s| self.pat_simple(s))
+                .collect::<R<Vec<_>>>()?;
+            return Ok(Pat::Con(Ctor::Tuple(n), args));
+        }
         let qn = head
             .child_rule("QName")
             .ok_or_else(|| format!("bad constructor pattern '{}'", text(ae)))?;
@@ -4150,6 +4233,9 @@ impl Lw<'_> {
     }
 
     fn pat_simple(&mut self, se: &CstNode) -> R<Pat> {
+        if let Some(p) = se.child_rule("LazyPat") {
+            return self.lazy_pat(p);
+        }
         if let Some(bp) = se.child_rule("BangPat") {
             let inner = bp.child_rule("SimpleExpr").ok_or("bad bang pattern")?;
             return Ok(Pat::Bang(Box::new(self.pat_simple(inner)?)));
@@ -4226,6 +4312,9 @@ impl Lw<'_> {
     }
 
     fn lam_pat(&mut self, lp: &CstNode) -> R<Pat> {
+        if let Some(p) = lp.child_rule("LazyPat") {
+            return self.lazy_pat(p);
+        }
         if let Some(bp) = lp.child_rule("BangPat") {
             let inner = bp.child_rule("SimpleExpr").ok_or("bad bang pattern")?;
             return Ok(Pat::Bang(Box::new(self.pat_simple(inner)?)));
@@ -4376,19 +4465,12 @@ impl Lw<'_> {
 
     /// The pattern of a pattern binding's left-hand side.
     fn lhs_pattern(&mut self, lhs: &CstNode) -> R<Pat> {
-        let aes = lhs.child_rules("AppExpr");
-        let ops = lhs.child_rules("InfixOp");
-        if !ops.is_empty() {
-            if ops.iter().any(|o| op_text(o) != ":") {
-                return Err(format!("unsupported pattern binding '{}'", text(lhs)));
-            }
-            let parts = aes
-                .iter()
-                .map(|ae| self.pat_app(ae))
-                .collect::<R<Vec<_>>>()?;
-            return Ok(cons_pats(parts));
-        }
-        self.pat_app(aes.first().ok_or("bad binding")?)
+        let terms = lhs
+            .child_rules("AppExpr")
+            .into_iter()
+            .map(|ae| self.pat_app(ae))
+            .collect::<R<Vec<_>>>()?;
+        self.pat_ops(terms, &lhs.child_rules("InfixOp"), lhs)
     }
 
     // -- matching ----------------------------------------------------------------
@@ -4414,6 +4496,28 @@ impl Lw<'_> {
                 }
                 let t = self.fresh("_bang");
                 Ok(let_strict(t, force(var(v)), b?))
+            }
+            Pat::Lazy(inner) => {
+                if matches!(**inner, Pat::Var(_) | Pat::Wild) {
+                    return self.pat(inner, v, fail, k);
+                }
+                let mut names = Vec::new();
+                collect_pat_vars(inner, &mut names);
+                let mut binds = Vec::new();
+                for x in &names {
+                    let value = force(self.select_binder(inner, v, x)?);
+                    binds.push(Bind {
+                        name: self.fresh(x),
+                        value,
+                        strict: false,
+                        pure: false,
+                    });
+                }
+                for (x, b) in names.iter().zip(&binds) {
+                    self.bind_local(x, &b.name);
+                }
+                let body = k(self)?;
+                Ok(wrap(binds, body))
             }
             Pat::View(view_node, inner) => {
                 let f = self.expr(view_node)?;
@@ -4647,7 +4751,8 @@ impl Lw<'_> {
             .and_then(|fba| fba.child_rule("FunRhs"))
             .and_then(|rhs| rhs.child_rule("Expr"))
             .and_then(|expr| self.info.types.get(&key(expr)))
-            .is_some_and(is_unlifted_ty);
+            .is_some_and(is_unlifted_ty)
+            || self.info.unlifted_binds.contains(&key(pb));
         let (pat, e) = self.pat_binding_parts(pb)?;
         Ok((pat, e, is_unlifted_rhs))
     }
@@ -4879,12 +4984,33 @@ fn let_strict(name: String, value: E, body: E) -> E {
     }
 }
 
-fn cons_pats(mut parts: Vec<Pat>) -> Pat {
-    let last = parts.pop().unwrap_or(Pat::Wild);
-    parts
-        .into_iter()
-        .rev()
-        .fold(last, |acc, p| Pat::Con(Ctor::Cons, vec![p, acc]))
+/// The alternative `~p` or `v@(~p)`, which does not evaluate the scrutinee.
+fn is_lazy_alt(alt: &CstNode) -> bool {
+    fn lazy_simple(se: &CstNode) -> bool {
+        se.child_rule("LazyPat").is_some()
+            || se
+                .child_rule("AsPat")
+                .and_then(|ap| ap.child_rule("SimpleExpr"))
+                .is_some_and(lazy_simple)
+            || se
+                .child_rule("BracketedExpr")
+                .filter(|be| be.child_rules("Expr").len() == 1 && op_nodes(be).is_empty())
+                .and_then(|be| be.child_rule("Expr")?.child_rule("OpExpr"))
+                .is_some_and(lazy_op)
+    }
+    fn lazy_op(oe: &CstNode) -> bool {
+        let [nt] = oe.child_rules("NegTerm")[..] else {
+            return false;
+        };
+        let ses = nt
+            .child_rule("AppExpr")
+            .map(|ae| ae.child_rules("SimpleExpr"))
+            .unwrap_or_default();
+        matches!(ses[..], [se] if lazy_simple(se))
+    }
+    alt.child_rule("CaseAltAt")
+        .and_then(|at| at.child_rule("OpExpr"))
+        .is_some_and(lazy_op)
 }
 
 impl Lw<'_> {
@@ -5119,7 +5245,11 @@ impl Lw<'_> {
                     .ok_or("internal: no type for a string literal pattern")?;
                 self.str_lit_expr(s, &is_string)
             }
-            Pat::Wild | Pat::As(_, _) | Pat::View(_, _) | Pat::ErasedStateVars(_, _) => {
+            Pat::Wild
+            | Pat::As(_, _)
+            | Pat::Lazy(_)
+            | Pat::View(_, _)
+            | Pat::ErasedStateVars(_, _) => {
                 Err("pattern cannot be used in an implicit bidirectional builder".to_owned())
             }
         }

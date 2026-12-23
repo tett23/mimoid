@@ -1,6 +1,6 @@
 # ADR 0230: Haskell の型シノニムを、書いた順によらず解く
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

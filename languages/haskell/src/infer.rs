@@ -5,11 +5,14 @@
 //! records, for the lowering, how every name is resolved and which dictionaries its
 //! class predicates need.
 
+mod exports;
+
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
+use crate::normalize::INFIX_CON;
 use crate::types::*;
 use mimoid_lang_common::peghs::CstNode;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) enum UnboxedKind<'a> {
     Tuple(Vec<&'a CstNode>),
@@ -106,6 +109,8 @@ pub struct CtorInfo {
     pub strict_fields: Vec<bool>,
     pub is_newtype: bool,
     pub arity: usize,
+    /// The declaration is infix, as in `Int :+ Int` (ADR 0223).
+    pub is_infix: bool,
     /// All constructors of the type, in declaration order.
     pub siblings: Vec<String>,
 }
@@ -119,6 +124,8 @@ pub enum TypeEntity {
         ctors: Vec<String>,
     },
     Synonym {
+        /// The name qualified by the declaring module.
+        qual: String,
         params: usize,
         rhs: Ty,
     },
@@ -136,6 +143,9 @@ pub struct ModIface {
     pub types: BTreeMap<String, TypeEntity>,
     /// Constructors and fields exported with each type: `T(..)`.
     pub type_subs: BTreeMap<String, Vec<String>>,
+    /// The names of `type_subs` that belong to pattern synonyms that the export list puts
+    /// with the type: `T(.., P)`.
+    pub bundled: BTreeMap<String, Vec<String>>,
     pub ctors: BTreeMap<String, CtorInfo>,
     pub pat_syns: BTreeMap<String, PatSynInfo>,
 }
@@ -213,6 +223,9 @@ pub struct TypeInfo {
     pub lit_pats: HashMap<Key, (LitTy, Dict)>,
     /// OverloadedStrings literal patterns: `(IsString dict, Eq dict)`.
     pub str_lit_pats: HashMap<Key, (Dict, Dict)>,
+    /// The pattern bindings (`FunBind`) of a variable with an unlifted type, which are
+    /// matched when they are bound (ADR 0223).
+    pub unlifted_binds: HashSet<Key>,
     /// The `Enum` dictionary of each arithmetic sequence (`ListExpr` with `..`).
     pub enums: HashMap<Key, Dict>,
     /// The type of every expression node (`Expr`, `SimpleExpr`, ...) that was inferred.
@@ -428,21 +441,10 @@ fn is_class(t: &TypeEntity) -> bool {
     matches!(t, TypeEntity::Class { .. })
 }
 
-/// Whether `v`, found by the name of a method or field of `t`, belongs to `t`. Another class
-/// can have a method of the same name.
-fn is_sub_of(v: &ValInfo, t: &TypeEntity) -> bool {
-    match t {
-        TypeEntity::Class { qual } => {
-            matches!(&v.kind, ValKind::Method { class } if class == qual)
-        }
-        _ => true,
-    }
-}
-
 fn type_entity_id(t: &TypeEntity) -> String {
     match t {
         TypeEntity::Data { qual, .. } => qual.clone(),
-        TypeEntity::Synonym { rhs, params } => format!("syn {params} {rhs}"),
+        TypeEntity::Synonym { qual, .. } => format!("syn {qual}"),
         TypeEntity::Class { qual } => format!("class {qual}"),
     }
 }
@@ -559,7 +561,6 @@ pub struct Infer<'p> {
     prog: &'p Program,
     module: String,
     module_sym: String,
-    is_lib: bool,
     scope: Scope,
     own_top: BTreeMap<String, ValInfo>,
     subst: Vec<Option<Ty>>,
@@ -582,6 +583,10 @@ pub struct Infer<'p> {
     lit_raw: Vec<(Key, usize, bool)>,
     litpat_raw: Vec<(Key, usize, usize)>,
     strlitpat_raw: Vec<(Key, usize, usize)>,
+    /// The types of the lazy patterns and of their variables.
+    lazy_raw: Vec<Ty>,
+    /// The types of the variables of each pattern binding.
+    pat_bind_raw: Vec<(Key, Vec<Ty>)>,
     enum_raw: Vec<(Key, usize)>,
     cases_lambdas: BTreeSet<Key>,
     synonym_updates: HashMap<Key, PatSynInfo>,
@@ -598,6 +603,8 @@ pub struct Infer<'p> {
     own_pat_syns: Vec<PatSynInfo>,
     /// See [`TypeInfo::foreign`].
     foreign_types: BTreeMap<String, Ty>,
+    /// Per type, the names and modules of what an import's export list put with it.
+    bundled: BTreeMap<String, BTreeSet<(String, String)>>,
 }
 
 struct PatSynDecl {
@@ -777,10 +784,10 @@ impl<'p> Infer<'p> {
         {
             return Ok(v.clone());
         }
-        match self.scope.values.get(raw).map(Vec::as_slice) {
-            Some([v]) => Ok(v.clone()),
-            Some([]) | None => Err(format!("unknown function '{raw}'")),
-            Some(vs) => Err(format!(
+        match self.values_named(raw).as_slice() {
+            [v] => Ok((*v).clone()),
+            [] => Err(format!("unknown function '{raw}'")),
+            vs => Err(format!(
                 "ambiguous name '{raw}': defined in {}",
                 vs.iter()
                     .map(|v| v.module.clone())
@@ -791,11 +798,17 @@ impl<'p> Infer<'p> {
     }
 
     fn lookup_ctor(&self, raw: &str) -> R<CtorInfo> {
+        let qualified = split_qual(raw).is_some();
+        let pat_syns = self.scope.pat_syns.get(raw).map_or(0, Vec::len);
         match self.scope.ctors.get(raw).map(Vec::as_slice) {
+            Some([_]) if qualified && pat_syns > 0 => Err(format!("ambiguous constructor '{raw}'")),
             Some([c]) => Ok(c.clone()),
+            Some([]) | None if qualified && pat_syns > 1 => {
+                Err(format!("ambiguous constructor '{raw}'"))
+            }
             Some([]) | None => Err(format!("unknown constructor '{raw}'")),
             Some(cs) => {
-                if let Some(c) = cs.iter().find(|c| c.module == self.module) {
+                if !qualified && let Some(c) = cs.iter().find(|c| c.module == self.module) {
                     return Ok(c.clone());
                 }
                 Err(format!("ambiguous constructor '{raw}'"))
@@ -805,7 +818,9 @@ impl<'p> Infer<'p> {
 
     fn lookup_pat_syn(&self, raw: &str) -> Option<PatSynInfo> {
         match self.scope.pat_syns.get(raw).map(Vec::as_slice) {
+            _ if split_qual(raw).is_some() && self.scope.ctors.contains_key(raw) => None,
             Some([p]) => Some(p.clone()),
+            Some(_) if split_qual(raw).is_some() => None,
             Some(ps) => ps.iter().find(|p| p.module == self.module).cloned(),
             None => None,
         }
@@ -822,7 +837,8 @@ impl<'p> Infer<'p> {
                     }
                     _ => false,
                 });
-                own.cloned()
+                own.filter(|_| split_qual(raw).is_none())
+                    .cloned()
                     .ok_or_else(|| format!("ambiguous type '{raw}'"))
             }
         }
@@ -839,8 +855,9 @@ impl<'p> Infer<'p> {
                 let names: Vec<&str> = ts
                     .iter()
                     .map(|t| match t {
-                        TypeEntity::Data { qual, .. } | TypeEntity::Class { qual } => qual.as_str(),
-                        TypeEntity::Synonym { .. } => raw,
+                        TypeEntity::Data { qual, .. }
+                        | TypeEntity::Synonym { qual, .. }
+                        | TypeEntity::Class { qual } => qual.as_str(),
                     })
                     .collect();
                 Err(format!("ambiguous class '{raw}': {}", names.join(", ")))
@@ -1069,7 +1086,7 @@ impl TyConv<'_, '_> {
     fn con_app(&mut self, raw: &str, args: Vec<Ty>) -> R<Ty> {
         match self.inf.lookup_type(raw)? {
             TypeEntity::Data { qual, .. } => Ok(tapps(Ty::Con(qual), args)),
-            TypeEntity::Synonym { params, rhs } => {
+            TypeEntity::Synonym { params, rhs, .. } => {
                 if args.len() < params {
                     return Err(format!("type synonym '{raw}' needs {params} arguments"));
                 }
@@ -1652,7 +1669,7 @@ impl Infer<'_> {
                 ));
                 return Ok(t);
             }
-            return Err(format!("unknown constructor '{raw}'"));
+            return Err(self.lookup_ctor(raw).unwrap_err());
         }
         let v = self.lookup_value(raw)?;
         let (t, preds) = match &v.kind {
@@ -1688,6 +1705,12 @@ impl Infer<'_> {
     }
 
     fn simple_atom(&mut self, se: &CstNode) -> R<Ty> {
+        if se.child_rule("LazyPat").is_some() {
+            return Err(format!(
+                "unexpected lazy pattern in expression: '{}'",
+                text(se)
+            ));
+        }
         if se.child_rule("BangPat").is_some() {
             return Err(format!(
                 "unexpected bang pattern in expression: '{}'",
@@ -2212,7 +2235,7 @@ impl Infer<'_> {
                         format!("pattern synonym '{c}'"),
                     )
                 } else {
-                    return Err(format!("unknown constructor '{c}'"));
+                    return Err(self.lookup_ctor(&c).unwrap_err());
                 };
                 self.occ_raw.push((
                     key(qn),
@@ -2366,6 +2389,37 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
 // Patterns
 // ---------------------------------------------------------------------------
 
+/// `(,)` and `(,,)` as the head of a pattern: how many components the tuple has.
+pub(crate) fn tuple_con(se: &CstNode) -> Option<usize> {
+    let ts = se.child_rule("BracketedExpr")?.child_rule("TupleSection")?;
+    ts.find_first("Expr")
+        .is_none()
+        .then(|| ts.child_rules("Comma").len() + 1)
+}
+
+pub(crate) fn check_tuple_args(n: usize, given: usize) -> R<()> {
+    if n == given {
+        return Ok(());
+    }
+    Err(format!(
+        "constructor '({})' takes {n} arguments, but the pattern gives {given}",
+        ",".repeat(n - 1)
+    ))
+}
+
+/// The name of an unlifted type.
+fn unlifted_name(t: &Ty) -> Option<String> {
+    if !crate::lower::is_unlifted_ty(t) {
+        return None;
+    }
+    let Ty::Con(c) = t.spine().0 else { return None };
+    Some(if c.starts_with("_U") {
+        "(# #)".to_owned()
+    } else {
+        base_of(c).to_owned()
+    })
+}
+
 type PatRes = (Ty, Vec<(String, Ty)>);
 
 impl Infer<'_> {
@@ -2380,40 +2434,93 @@ impl Infer<'_> {
     }
 
     fn pat_op(&mut self, oe: &CstNode) -> R<PatRes> {
-        let nts = oe.child_rules("NegTerm");
-        let ops: Vec<String> = op_nodes(oe).into_iter().map(op_text).collect();
+        let terms = oe
+            .child_rules("NegTerm")
+            .into_iter()
+            .map(|nt| self.pat_term(nt))
+            .collect::<R<Vec<_>>>()?;
+        self.pat_ops(terms, &op_nodes(oe), oe)
+    }
+
+    fn pat_term(&mut self, nt: &CstNode) -> R<PatRes> {
+        let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
+        let neg = nt
+            .children
+            .iter()
+            .any(|c| c.is_token && c.text.trim() == "-");
+        let r = self.pat_app(ae)?;
+        if neg {
+            self.want(Pred {
+                class: "Prelude.Num".to_owned(),
+                ty: r.0.clone(),
+            });
+        }
+        Ok(r)
+    }
+
+    /// Patterns joined by constructor operators, grouped by their fixities (ADR 0223).
+    fn pat_ops(&mut self, terms: Vec<PatRes>, ops: &[&CstNode], whole: &CstNode) -> R<PatRes> {
+        let mut terms = terms.into_iter();
+        let first = terms.next().ok_or("bad pattern")?;
         if ops.is_empty() {
-            let nt = nts.first().ok_or("bad pattern")?;
-            let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-            let neg = nt
-                .children
-                .iter()
-                .any(|c| c.is_token && c.text.trim() == "-");
-            let r = self.pat_app(ae)?;
-            if neg {
-                self.want(Pred {
-                    class: "Prelude.Num".to_owned(),
-                    ty: r.0.clone(),
-                });
+            return Ok(first);
+        }
+        if ops.iter().any(|o| !is_conname(&op_text(o))) {
+            return Err(format!("unsupported operator pattern '{}'", text(whole)));
+        }
+        let fixities = ops
+            .iter()
+            .map(|o| self.pat_op_fixity(o))
+            .collect::<R<Vec<_>>>()?;
+        let pairs: Vec<(Fixity, PatRes)> = fixities.into_iter().zip(terms).collect();
+        let mut err: Option<String> = None;
+        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
+            let op = op_text(ops[i]);
+            let joined = if op == ":" {
+                self.cons_pat(l, r)
+            } else {
+                self.ctor_pat(ops[i], &op, vec![l, r])
+            };
+            joined.unwrap_or_else(|e| {
+                err.get_or_insert(e);
+                (tcon("()"), Vec::new())
+            })
+        });
+        err.map_or(Ok(res), Err)
+    }
+
+    /// The fixity of the constructor or the pattern synonym that `op` resolves to.
+    fn pat_op_fixity(&mut self, op: &CstNode) -> R<Fixity> {
+        let raw = op_text(op);
+        let (module, name) = if raw == ":" {
+            ("Prelude".to_owned(), raw)
+        } else {
+            match self.lookup_ctor(&raw) {
+                Ok(c) => (c.module, c.name),
+                Err(e) => {
+                    let ps = self.lookup_pat_syn(&raw).ok_or(e)?;
+                    (ps.module, ps.name)
+                }
             }
-            return Ok(r);
-        }
-        if ops.iter().any(|o| o != ":") {
-            return Err(format!("unsupported operator pattern '{}'", text(oe)));
-        }
-        let mut parts = Vec::new();
-        for nt in &nts {
-            let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-            parts.push(self.pat_app(ae)?);
-        }
-        let (last_t, mut binds) = parts.pop().unwrap();
-        let elem = self.fresh();
-        self.unify_at(&list(elem.clone()), &last_t, "a cons pattern")?;
-        for (t, b) in parts {
-            self.unify_at(&elem, &t, "a cons pattern")?;
-            binds.extend(b);
-        }
-        Ok((last_t, binds))
+        };
+        let fixity = fixity_of(&self.prog.fixities, &FixityKey::Global(module, name));
+        self.op_fixities.insert(key(op), fixity);
+        Ok(fixity)
+    }
+
+    fn cons_pat(&mut self, head: PatRes, tail: PatRes) -> R<PatRes> {
+        self.unify_at(&list(head.0), &tail.0, "a cons pattern")?;
+        let mut binds = tail.1;
+        binds.extend(head.1);
+        Ok((tail.0, binds))
+    }
+
+    fn lazy_pat(&mut self, lp: &CstNode) -> R<PatRes> {
+        let inner = lp.child_rule("SimpleExpr").ok_or("bad lazy pattern")?;
+        let (t, binds) = self.pat_simple(inner)?;
+        self.lazy_raw.push(t.clone());
+        self.lazy_raw.extend(binds.iter().map(|(_, t)| t.clone()));
+        Ok((t, binds))
     }
 
     fn pat_app(&mut self, ae: &CstNode) -> R<PatRes> {
@@ -2422,6 +2529,17 @@ impl Infer<'_> {
             return self.pat_simple(ses[0]);
         }
         let head = ses.first().ok_or("bad pattern")?;
+        if let Some(n) = tuple_con(head) {
+            check_tuple_args(n, ses.len() - 1)?;
+            let mut ts = Vec::new();
+            let mut binds = Vec::new();
+            for se in &ses[1..] {
+                let (t, b) = self.pat_simple(se)?;
+                ts.push(t);
+                binds.extend(b);
+            }
+            return Ok((tuple(ts), binds));
+        }
         let c = head
             .child_rule("QName")
             .map(name_of)
@@ -2458,7 +2576,7 @@ impl Infer<'_> {
                 "pattern synonym",
             )
         } else {
-            return Err(format!("unknown constructor '{c}'"));
+            return Err(self.lookup_ctor(c).unwrap_err());
         };
         if arity != args.len() {
             return Err(format!(
@@ -2533,6 +2651,9 @@ impl Infer<'_> {
     }
 
     fn pat_simple(&mut self, se: &CstNode) -> R<PatRes> {
+        if let Some(p) = se.child_rule("LazyPat") {
+            return self.lazy_pat(p);
+        }
         if let Some(bp) = se.child_rule("BangPat") {
             let inner = bp.child_rule("SimpleExpr").ok_or("bad bang pattern")?;
             return self.pat_simple(inner);
@@ -2576,7 +2697,7 @@ impl Infer<'_> {
                         "pattern synonym",
                     )
                 } else {
-                    return Err(format!("unknown constructor '{c}'"));
+                    return Err(self.lookup_ctor(&c).unwrap_err());
                 };
             let (ct, _) = self.instantiate(&scheme);
             let (fts, res) = split_fun(&ct, arity);
@@ -2703,6 +2824,9 @@ impl Infer<'_> {
     }
 
     fn lam_pat(&mut self, lp: &CstNode) -> R<PatRes> {
+        if let Some(p) = lp.child_rule("LazyPat") {
+            return self.lazy_pat(p);
+        }
         if let Some(bp) = lp.child_rule("BangPat") {
             let inner = bp.child_rule("SimpleExpr").ok_or("bad bang pattern")?;
             return self.pat_simple(inner);
@@ -2760,26 +2884,12 @@ impl Infer<'_> {
 
     /// The pattern of a pattern binding's left-hand side.
     fn lhs_pattern(&mut self, lhs: &CstNode) -> R<PatRes> {
-        let aes = lhs.child_rules("AppExpr");
-        let ops = lhs.child_rules("InfixOp");
-        if !ops.is_empty() {
-            if ops.iter().any(|o| op_text(o) != ":") {
-                return Err(format!("unsupported pattern binding '{}'", text(lhs)));
-            }
-            let mut parts = Vec::new();
-            for ae in &aes {
-                parts.push(self.pat_app(ae)?);
-            }
-            let (last_t, mut binds) = parts.pop().unwrap();
-            let elem = self.fresh();
-            self.unify_at(&list(elem.clone()), &last_t, "a cons pattern")?;
-            for (t, b) in parts {
-                self.unify_at(&elem, &t, "a cons pattern")?;
-                binds.extend(b);
-            }
-            return Ok((last_t, binds));
-        }
-        self.pat_app(aes[0])
+        let terms = lhs
+            .child_rules("AppExpr")
+            .into_iter()
+            .map(|ae| self.pat_app(ae))
+            .collect::<R<Vec<_>>>()?;
+        self.pat_ops(terms, &lhs.child_rules("InfixOp"), lhs)
     }
 }
 
@@ -2835,6 +2945,54 @@ fn refs_in(n: &CstNode, out: &mut BTreeSet<String>) {
     for c in &n.children {
         refs_in(c, out);
     }
+}
+
+/// The type synonyms of a module, each after the ones that it uses. A synonym is replaced by
+/// its right side where it is used, so a cycle has no meaning.
+fn synonyms_in_order<'a>(module: &str, decls: &[&'a CstNode]) -> R<Vec<(String, &'a CstNode)>> {
+    fn uses(n: &CstNode, out: &mut BTreeSet<String>) {
+        if n.kind == "QConId" {
+            out.insert(text(n));
+        }
+        for c in &n.children {
+            uses(c, out);
+        }
+    }
+    let mut names = Vec::new();
+    let mut decl_of = BTreeMap::new();
+    let mut deps = BTreeMap::new();
+    for tsd in decls.iter().filter_map(|td| td.child_rule("TypeDecl")) {
+        let name = tsd.child_rule("ConId").map(text).ok_or("bad type")?;
+        let mut used = BTreeSet::new();
+        uses(tsd.child_rule("TypeExpr").ok_or("bad type")?, &mut used);
+        // `Main.B` in `Main` is `B`.
+        let own: Vec<String> = used
+            .iter()
+            .filter_map(|u| Some(u.strip_prefix(module)?.strip_prefix('.')?.to_owned()))
+            .collect();
+        used.extend(own);
+        if decl_of.insert(name.clone(), tsd).is_some() {
+            return Err(format!("type '{name}' is defined twice"));
+        }
+        names.push(name.clone());
+        deps.insert(name, used);
+    }
+    let mut out = Vec::new();
+    for group in sccs(&names, &deps) {
+        if group.len() > 1 || deps[&group[0]].contains(&group[0]) {
+            let cycle: Vec<&str> = names
+                .iter()
+                .filter(|n| group.contains(n))
+                .map(String::as_str)
+                .collect();
+            return Err(format!("cycle in type synonyms: {}", cycle.join(", ")));
+        }
+        out.extend(group.into_iter().map(|n| {
+            let tsd = decl_of[&n];
+            (n, tsd)
+        }));
+    }
+    Ok(out)
 }
 
 /// Strongly connected components in dependency order (Tarjan).
@@ -2959,6 +3117,8 @@ impl Infer<'_> {
         let rhs = fba.child_rule("FunRhs").ok_or("bad binding")?;
         let wc = fba.child_rule("WhereClause");
         let (pt, binds) = self.lhs_pattern(lhs)?;
+        self.pat_bind_raw
+            .push((key(fb), binds.iter().map(|(_, t)| t.clone()).collect()));
         self.with_where(wc, |s| s.fun_rhs(rhs, &pt, "a pattern binding"))?;
         Ok(binds)
     }
@@ -3123,6 +3283,16 @@ impl Infer<'_> {
             let mut r = BTreeSet::new();
             for c in cl {
                 refs_in(c, &mut r);
+            }
+            if top {
+                // `R.f` in `R` is `f`.
+                let own: Vec<String> = r
+                    .iter()
+                    .filter_map(|x| split_qual(x))
+                    .filter(|(q, _)| *q == self.module)
+                    .map(|(_, base)| base.to_owned())
+                    .collect();
+                r.extend(own);
             }
             deps.insert(
                 n.clone(),
@@ -3363,7 +3533,7 @@ pub fn top_decls(root: &CstNode) -> Vec<&CstNode> {
 }
 
 /// The fixity declarations among `decls`: each operator with its fixity.
-fn declared_fixities(decls: &[&CstNode]) -> Vec<(String, Fixity)> {
+pub(crate) fn declared_fixities(decls: &[&CstNode]) -> Vec<(String, Fixity)> {
     let mut out = Vec::new();
     for fd in decls.iter().filter_map(|d| d.child_rule("FixDecl")) {
         let assoc = if fd.has_token("infixl") {
@@ -3408,8 +3578,15 @@ pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
 }
 
 enum ExportItemSpec {
-    Entity(String, Option<Vec<String>>),
+    Entity(String, Option<SubSpec>),
     Module(String),
+}
+
+/// The names in the parentheses of `T(.., a, b)`.
+struct SubSpec {
+    /// Whether `..` is there.
+    all: bool,
+    names: Vec<String>,
 }
 
 fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
@@ -3423,21 +3600,19 @@ fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
                 }
                 let qn = ei.child_rule("QName")?;
                 let n = name_of(qn);
-                let subs = if ei
-                    .children
-                    .iter()
-                    .any(|c| c.is_token && c.text.trim() == "..")
-                {
-                    Some(Vec::new())
-                } else {
-                    let s: Vec<String> = ei
+                let subs = SubSpec {
+                    all: ei
+                        .children
+                        .iter()
+                        .any(|c| c.is_token && c.text.trim() == ".."),
+                    names: ei
                         .child_rules("ExportSub")
                         .iter()
                         .map(|s| name_of(s))
-                        .collect();
-                    if s.is_empty() { None } else { Some(s) }
+                        .collect(),
                 };
-                Some(ExportItemSpec::Entity(n, subs))
+                let listed = subs.all || !subs.names.is_empty();
+                Some(ExportItemSpec::Entity(n, listed.then_some(subs)))
             })
             .collect(),
     )
@@ -3468,7 +3643,6 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         prog,
         module: m.name.clone(),
         module_sym: m.sym.clone(),
-        is_lib: m.is_lib,
         scope: Scope::default(),
         own_top: BTreeMap::new(),
         subst: Vec::new(),
@@ -3489,6 +3663,8 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         lit_raw: Vec::new(),
         litpat_raw: Vec::new(),
         strlitpat_raw: Vec::new(),
+        lazy_raw: Vec::new(),
+        pat_bind_raw: Vec::new(),
         enum_raw: Vec::new(),
         do_raw: Vec::new(),
         types_raw: Vec::new(),
@@ -3503,6 +3679,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         foreign_types: BTreeMap::new(),
         cases_lambdas: BTreeSet::new(),
         synonym_updates: HashMap::new(),
+        bundled: BTreeMap::new(),
     };
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
@@ -3520,6 +3697,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 strict_fields: vec![true],
                 is_newtype: false,
                 arity: 1,
+                is_infix: false,
                 siblings: vec![cname.to_owned()],
             };
             inf.scope
@@ -3567,6 +3745,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             strict_fields: vec![true, true],
             is_newtype: false,
             arity: 2,
+            is_infix: false,
             siblings: vec!["BS".to_owned()],
         };
         inf.scope
@@ -3675,6 +3854,7 @@ impl<'p> Infer<'p> {
                 strict_fields: vec![false, false],
                 is_newtype: false,
                 arity: 2,
+                is_infix: true,
                 siblings: vec!["[]".to_owned(), ":".to_owned()],
             },
         );
@@ -3779,6 +3959,20 @@ impl<'p> Infer<'p> {
                 self.scope.add_pat_syn(format!("{q}.{n}"), ps.clone());
             }
         }
+        for (n, names) in &iface.bundled {
+            let entry = self
+                .bundled
+                .entry(type_entity_id(&iface.types[n]))
+                .or_default();
+            for s in names {
+                let module = if is_conname(s) {
+                    iface.pat_syns.get(s).map(|p| p.module.clone())
+                } else {
+                    iface.values.get(s).map(|v| v.module.clone())
+                };
+                entry.extend(module.map(|m| (s.clone(), m)));
+            }
+        }
         for (n, t) in &iface.types {
             let ok = selected(n);
             if !qualified && ok {
@@ -3809,8 +4003,13 @@ impl<'p> Infer<'p> {
                     .filter_map(|cd| cd.child_rule("ConId").map(text))
                     .collect();
                 let qual = format!("{}.{name}", self.module);
-                self.scope
-                    .add_type(name.clone(), TypeEntity::Data { qual, arity, ctors });
+                let data = TypeEntity::Data {
+                    qual: qual.clone(),
+                    arity,
+                    ctors,
+                };
+                self.scope.add_type(qual, data.clone());
+                self.scope.add_type(name.clone(), data);
                 datas.push(dd);
             } else if let Some(cd) = td.child_rule("ClassDecl") {
                 let cb = cd.child_rule("ClassBody").ok_or("bad class")?;
@@ -3823,37 +4022,35 @@ impl<'p> Infer<'p> {
             }
         }
         self.check_deriving(decls)?;
-        // Type synonyms, in order (a synonym may use earlier ones).
-        for td in decls {
-            if let Some(tsd) = td.child_rule("TypeDecl") {
-                let name = tsd.child_rule("ConId").map(text).ok_or("bad type")?;
-                let params: Vec<String> = tsd
-                    .child_rules("TyParam")
-                    .iter()
-                    .map(|p| p.child_rule("VarId").map(text).unwrap_or_default())
-                    .collect();
-                let te = tsd.child_rule("TypeExpr").ok_or("bad type")?;
-                let vars: BTreeMap<String, Ty> = params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
-                    .collect();
-                let (_, rhs) = TyConv {
-                    inf: self,
-                    depth: 0,
-                    vars,
-                    allow_new: false,
-                    next: Box::new(|| tcon("?")),
-                }
-                .type_expr(te)?;
-                self.scope.add_type(
-                    name,
-                    TypeEntity::Synonym {
-                        params: params.len(),
-                        rhs,
-                    },
-                );
+        // Type synonyms, after the ones that they use (ADR 0230).
+        for (name, tsd) in synonyms_in_order(&self.module, decls)? {
+            let params: Vec<String> = tsd
+                .child_rules("TyParam")
+                .iter()
+                .map(|p| p.child_rule("VarId").map(text).unwrap_or_default())
+                .collect();
+            let te = tsd.child_rule("TypeExpr").ok_or("bad type")?;
+            let vars: BTreeMap<String, Ty> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
+                .collect();
+            let (_, rhs) = TyConv {
+                inf: self,
+                depth: 0,
+                vars,
+                allow_new: false,
+                next: Box::new(|| tcon("?")),
             }
+            .type_expr(te)?;
+            let qual = format!("{}.{name}", self.module);
+            let synonym = TypeEntity::Synonym {
+                qual: qual.clone(),
+                params: params.len(),
+                rhs,
+            };
+            self.scope.add_type(qual, synonym.clone());
+            self.scope.add_type(name, synonym);
         }
         // Constructors and fields.
         for dd in datas {
@@ -4071,20 +4268,21 @@ impl<'p> Infer<'p> {
                     },
                 );
             }
-            self.scope.add_ctor(
-                cname.clone(),
-                CtorInfo {
-                    name: cname,
-                    module: self.module.clone(),
-                    type_name: qual.clone(),
-                    scheme,
-                    fields,
-                    strict_fields,
-                    is_newtype: dd.kind == "NewtypeDecl",
-                    arity,
-                    siblings: siblings.clone(),
-                },
-            );
+            let ctor = CtorInfo {
+                name: cname.clone(),
+                module: self.module.clone(),
+                type_name: qual.clone(),
+                scheme,
+                fields,
+                strict_fields,
+                is_newtype: dd.kind == "NewtypeDecl",
+                arity,
+                is_infix: cd.child_rule(INFIX_CON).is_some(),
+                siblings: siblings.clone(),
+            };
+            self.scope
+                .add_ctor(format!("{}.{cname}", self.module), ctor.clone());
+            self.scope.add_ctor(cname, ctor);
         }
         Ok(())
     }
@@ -4849,6 +5047,18 @@ impl<'p> Infer<'p> {
             info.str_lit_pats
                 .insert(k, (self.finalize(is_string)?, self.finalize(eq)?));
         }
+        for t in std::mem::take(&mut self.lazy_raw) {
+            if let Some(name) = unlifted_name(&self.zonk(&t)) {
+                return Err(format!(
+                    "a lazy pattern cannot bind a variable of the unlifted type {name}"
+                ));
+            }
+        }
+        for (k, ts) in std::mem::take(&mut self.pat_bind_raw) {
+            if ts.iter().any(|t| unlifted_name(&self.zonk(t)).is_some()) {
+                info.unlifted_binds.insert(k);
+            }
+        }
         for (k, id) in std::mem::take(&mut self.enum_raw) {
             info.enums.insert(k, self.finalize(id)?);
         }
@@ -4920,283 +5130,6 @@ impl<'p> Infer<'p> {
                 .unwrap_or_default(),
             TypeEntity::Synonym { .. } => Vec::new(),
         }
-    }
-
-    fn reexport_module(
-        &self,
-        target: &str,
-        own_types: &[(String, TypeEntity)],
-        own_ctors: &[CtorInfo],
-        subs_of: &dyn Fn(&str) -> Vec<String>,
-        iface: &mut ModIface,
-    ) -> R<()> {
-        if target != self.module && !self.imported_quals.contains(target) {
-            return Err(format!("unknown exported module '{target}'"));
-        }
-        if target == self.module {
-            for (n, v) in &self.own_top {
-                if n != "main" {
-                    iface.values.insert(n.clone(), v.clone());
-                }
-            }
-            for (n, t) in own_types {
-                iface.type_subs.insert(n.clone(), subs_of(n));
-                iface.types.insert(n.clone(), t.clone());
-            }
-            for c in own_ctors {
-                iface.ctors.insert(c.name.clone(), c.clone());
-            }
-            for ps in &self.own_pat_syns {
-                iface.pat_syns.insert(ps.name.clone(), ps.clone());
-            }
-        }
-        let prefix = format!("{target}.");
-        for (k, qvs) in &self.scope.values {
-            let Some(unq) = k.strip_prefix(&prefix) else {
-                continue;
-            };
-            if split_qual(unq).is_some() {
-                continue;
-            }
-            let Some(uvs) = self.scope.values.get(unq) else {
-                continue;
-            };
-            if let Some(v) = qvs.iter().find(|qv| uvs.iter().any(|uv| same_val(qv, uv))) {
-                iface.values.insert(unq.to_owned(), v.clone());
-            }
-        }
-        for (k, qcs) in &self.scope.ctors {
-            let Some(unq) = k.strip_prefix(&prefix) else {
-                continue;
-            };
-            if split_qual(unq).is_some() {
-                continue;
-            }
-            let Some(ucs) = self.scope.ctors.get(unq) else {
-                continue;
-            };
-            if let Some(c) = qcs.iter().find(|qc| {
-                ucs.iter()
-                    .any(|uc| qc.name == uc.name && qc.module == uc.module)
-            }) {
-                iface.ctors.insert(unq.to_owned(), c.clone());
-            }
-        }
-        for (k, qts) in &self.scope.types {
-            let Some(unq) = k.strip_prefix(&prefix) else {
-                continue;
-            };
-            if split_qual(unq).is_some() {
-                continue;
-            }
-            let Some(uts) = self.scope.types.get(unq) else {
-                continue;
-            };
-            let Some(t) = qts.iter().find(|qt| {
-                uts.iter()
-                    .any(|ut| type_entity_id(qt) == type_entity_id(ut))
-            }) else {
-                continue;
-            };
-            let all_subs = self.type_all_subs(t);
-            let mut chosen = Vec::new();
-            for s in all_subs {
-                let qsub = format!("{target}.{s}");
-                if is_conname(&s) {
-                    let in_scope = self.scope.ctors.get(&qsub).is_some_and(|qcs| {
-                        self.scope.ctors.get(&s).is_some_and(|ucs| {
-                            qcs.iter().any(|qc| {
-                                ucs.iter()
-                                    .any(|uc| qc.name == uc.name && qc.module == uc.module)
-                            })
-                        })
-                    });
-                    if in_scope {
-                        chosen.push(s);
-                    }
-                } else {
-                    let in_scope = self.scope.values.get(&qsub).is_some_and(|qvs| {
-                        self.scope.values.get(&s).is_some_and(|uvs| {
-                            qvs.iter().any(|qv| uvs.iter().any(|uv| same_val(qv, uv)))
-                        })
-                    });
-                    if in_scope {
-                        chosen.push(s);
-                    }
-                }
-            }
-            let entry = iface.type_subs.entry(unq.to_owned()).or_default();
-            for s in chosen {
-                if !entry.contains(&s) {
-                    entry.push(s);
-                }
-            }
-            iface.types.insert(unq.to_owned(), t.clone());
-        }
-        Ok(())
-    }
-
-    fn interface(&self, m: &ModSrc) -> R<ModIface> {
-        let mut iface = ModIface {
-            name: self.module.clone(),
-            ..ModIface::default()
-        };
-        let own_types: Vec<(String, TypeEntity)> = self
-            .scope
-            .types
-            .iter()
-            .filter_map(|(n, ts)| {
-                ts.iter()
-                    .find(|t| match t {
-                        TypeEntity::Data { qual, .. } => *qual == format!("{}.{n}", self.module),
-                        TypeEntity::Class { qual } => self.new_classes.contains_key(qual),
-                        TypeEntity::Synonym { .. } => split_qual(n).is_none(),
-                    })
-                    .map(|t| (n.clone(), t.clone()))
-            })
-            .filter(|(n, _)| split_qual(n).is_none())
-            .collect();
-        let own_ctors: Vec<CtorInfo> = self
-            .scope
-            .ctors
-            .values()
-            .flatten()
-            .filter(|c| c.module == self.module)
-            .cloned()
-            .collect();
-        let own_pat_syns: Vec<PatSynInfo> = self.own_pat_syns.clone();
-        let subs_of = |tname: &str| -> Vec<String> {
-            let mut out = Vec::new();
-            for c in &own_ctors {
-                if base_of(&c.type_name) == tname {
-                    out.push(c.name.clone());
-                    out.extend(c.fields.clone());
-                }
-            }
-            for ps in &own_pat_syns {
-                let (_, res) = split_fun(&ps.scheme.ty, ps.params.len());
-                if res.head_con().map(base_of) == Some(tname) {
-                    out.push(ps.name.clone());
-                    if ps.is_record {
-                        out.extend(ps.params.clone());
-                    }
-                }
-            }
-            if let Some(ci) = self.new_classes.get(&format!("{}.{tname}", self.module)) {
-                out.extend(ci.methods.iter().map(|(n, _)| n.clone()));
-            }
-            out
-        };
-        match export_set(m.root) {
-            None => {
-                for (n, v) in &self.own_top {
-                    if n != "main" {
-                        iface.values.insert(n.clone(), v.clone());
-                    }
-                }
-                for (n, t) in own_types {
-                    iface.type_subs.insert(n.clone(), subs_of(&n));
-                    iface.types.insert(n, t);
-                }
-                for c in own_ctors {
-                    iface.ctors.insert(c.name.clone(), c);
-                }
-                for ps in own_pat_syns {
-                    iface.pat_syns.insert(ps.name.clone(), ps);
-                }
-            }
-            Some(items) => {
-                for item in items {
-                    let (n, subs) = match item {
-                        ExportItemSpec::Module(target) => {
-                            self.reexport_module(
-                                &target, &own_types, &own_ctors, &subs_of, &mut iface,
-                            )?;
-                            continue;
-                        }
-                        ExportItemSpec::Entity(n, subs) => (n, subs),
-                    };
-                    if let Some(v) =
-                        self.own_top.get(&n).cloned().or_else(|| {
-                            self.scope.values.get(&n).and_then(|vs| vs.first().cloned())
-                        })
-                        && !is_conname(&n)
-                    {
-                        iface.values.insert(n.clone(), v);
-                        continue;
-                    }
-                    if subs.is_none()
-                        && let Some(ps) = self.lookup_pat_syn(&n)
-                    {
-                        if let Some(v) = self.own_top.get(&n).cloned() {
-                            iface.values.insert(n.clone(), v);
-                        }
-                        iface.pat_syns.insert(n.clone(), ps);
-                        continue;
-                    }
-                    let t = match self.scope.types.get(&n).map(Vec::as_slice) {
-                        None | Some([]) => {
-                            return Err(format!("exported name '{n}' is not in scope"));
-                        }
-                        Some(ts) if ts.len() > 1 && ts.iter().any(is_class) => {
-                            return Err(self.lookup_class(&n).unwrap_err());
-                        }
-                        Some([t, ..]) => t.clone(),
-                    };
-                    let all_subs = if self.module == "GHC.Exts" && n == "Int" {
-                        vec!["I#".to_owned()]
-                    } else if self.module == "GHC.Exts" && n == "Word" {
-                        vec!["W#".to_owned()]
-                    } else if self.module == "Data.ByteString.Internal" && n == "ByteString" {
-                        vec!["BS".to_owned()]
-                    } else {
-                        self.type_all_subs(&t)
-                    };
-                    let chosen = match subs {
-                        Some(s) if s.is_empty() => all_subs,
-                        Some(s) => s,
-                        None => Vec::new(),
-                    };
-                    for s in &chosen {
-                        if is_conname(s) {
-                            if let TypeEntity::Data { qual, .. } = &t
-                                && let Some(ci) = self.scope.ctors.get(s).and_then(|cs| {
-                                    cs.iter().find(|ci| ci.type_name == *qual).cloned()
-                                })
-                            {
-                                iface.ctors.insert(s.clone(), ci);
-                            } else if self.module == "GHC.Exts"
-                                && (s == "I#" || s == "W#")
-                                && let Some(ci) = self.scope.ctors.get(s).and_then(|cs| {
-                                    cs.iter().find(|ci| ci.module == "GHC.Exts").cloned()
-                                })
-                            {
-                                iface.ctors.insert(s.clone(), ci);
-                            } else if let Some(ps) = self.lookup_pat_syn(s) {
-                                if let Some(v) = self.own_top.get(s).cloned() {
-                                    iface.values.insert(s.clone(), v);
-                                }
-                                iface.pat_syns.insert(s.clone(), ps);
-                            }
-                        } else if let Some(v) = self
-                            .own_top
-                            .get(s)
-                            .into_iter()
-                            .chain(self.scope.values.get(s).into_iter().flatten())
-                            .find(|v| is_sub_of(v, &t))
-                            .cloned()
-                        {
-                            iface.values.insert(s.clone(), v);
-                        }
-                    }
-                    iface.type_subs.insert(n.clone(), chosen);
-                    iface.types.insert(n, t);
-                }
-            }
-        }
-        let _ = self.is_lib;
-        let _ = &self.module_sym;
-        Ok(iface)
     }
 }
 
@@ -5279,6 +5212,7 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
                     }
                 }
             }
+            "InfixOp" => {}
             _ => {
                 for c in &n.children {
                     go(c, out);

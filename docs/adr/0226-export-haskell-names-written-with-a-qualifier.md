@@ -1,6 +1,6 @@
 # ADR 0226: Haskell の公開の一覧に修飾した名前で書いたものを、修飾しない名前で公開する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

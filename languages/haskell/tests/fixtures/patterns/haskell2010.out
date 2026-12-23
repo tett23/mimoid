@@ -1,0 +1,157 @@
+== lazy var in function argument
+3
+== lazy tuple in function argument
+3
+== lazy argument second
+1
+== lazy argument used
+3
+== lazy in lambda
+1
+== lazy in case
+1
+== lazy inside tuple
+1
+== lazy inside constructor
+1
+== lazy inside list
+1
+== lazy in let
+1
+== lazy in do bind
+1
+== lazy in comprehension
+[1,1]
+== lazy inside as
+1
+CE as of lazy
+== lazy in where function
+5
+== lazy in instance method
+1
+!! lazy fails late
+== lazy in record field
+4
+== lazy with infix definition
+3
+== lazy operator definition
+3
+CE lazy no space before
+== tilde operator defined
+3
+== lazy parenthesised
+3
+== lazy knot
+[-4,0,-2]
+== irrefutable twice
+1
+== negative literal
+(1,2)
+== negative float literal
+1
+== negative literal bare in case
+1
+== negative inside constructor
+1
+== float literal
+1
+== char and string literal
+1
+== literal at user Num type
+(1,2)
+== infix constructor pattern
+3
+== infix constructor two levels
+3
+== infix constructor unparenthesised in case
+3
+== backquoted constructor pattern
+3
+== infix fixity in pattern
+3
+== qualified constructor pattern
+1
+== as pattern
+3
+== nested as
+(Just (1,2),(1,2),1)
+== unit and nested tuple
+6
+== parenthesised pattern
+3
+== record pattern empty braces
+(1,2)
+== record pattern as argument without parens
+5
+== record pattern qualified field
+3
+== operator defined with patterns
+3
+== infix definition with extra argument
+3
+== backquote definition extra argument
+6
+== pattern binding with constructor
+((3,1),(2,'a'))
+== pattern binding top level
+((1,2),(3,4))
+== pattern binding infix top level
+7
+== pattern binding with guards
+(1,2)
+== guard pattern bind
+(2,0)
+== wildcard in lambda and multiple args
+4
+== negative in list and tuple
+(5,6)
+== list of tuples in do
+9
+== hex and octal literal pattern
+(1,2)
+== special constructors
+(1,2)
+== char escapes pattern
+[1,2,3]
+== bang and lazy together
+1
+== bang operator use
+2
+== type equality still reads
+1
+CE tilde with space after
+CE lambda tilde without space
+CE as tight lazy
+== as lazy tight
+1
+!! lazy bang nesting
+CE lazy existential
+!! lazy failure message
+== lazy binds share
+3
+== lazy polymorphic use
+(2,4)
+== lazy newtype
+1
+== lazy string and number literal
+(1,2)
+== tuple section constructor pattern three
+6
+== unit constructor and list constructor prefix
+2
+== infix definition three arguments
+6
+== operator definition in parens extra argument
+6
+== operator definition in class instance extra argument
+11
+== backquoted constructor three levels
+6
+== bang operator definition without spaces
+7
+!! unlifted binding in let
+== lazy after comment
+1
+!! strict lazy tuple
+== strict lazy twice
+(1,1)
