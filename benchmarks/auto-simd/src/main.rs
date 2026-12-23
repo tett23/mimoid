@@ -407,6 +407,20 @@ fn main() {
         };
         let result = compile_frontend_core(&m, &options).expect("compile");
         std::fs::write(format!("{out}/{tag}.o"), &result.artifact).expect("write the object");
+        // For wasm.mjs.
+        let options = CompileOptions {
+            target: TargetTriple::Wasm32UnknownUnknown,
+            symbol_prefix: None,
+            host_dispatch: HostDispatchMode::default(),
+            limits: ResourceLimits {
+                metering: MeteringMode::Disabled,
+                trap_mode: TrapMode::WasmTrap,
+                ..Default::default()
+            },
+            ..options
+        };
+        let module = compile_frontend_core(&m, &options).expect("compile to WebAssembly");
+        std::fs::write(format!("{out}/{tag}.wasm"), &module.wasm).expect("write the module");
         if enable_simd {
             vectorized = result.mssa_ir.clone();
             let scalar: String = names(&m)

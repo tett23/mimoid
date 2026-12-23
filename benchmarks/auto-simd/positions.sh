@@ -8,6 +8,8 @@
 # another. Writes each time to positions.txt with the offset of the scalar loop in its cache line,
 # and prints a Markdown table of the least CPU time in ns per call. "aligned" is the time when the
 # scalar loop of the build starts a cache line.
+# The compiler puts the scalar loop behind a vector loop there. This script drops that alignment, so
+# that "aligned head" is what users get and the other columns compare equal positions.
 # ROUNDS (default 3) is the number of times each position is measured.
 set -eu
 
