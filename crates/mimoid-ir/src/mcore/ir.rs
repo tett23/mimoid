@@ -865,7 +865,18 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
         CoreExpr::StrLit(_) | CoreExpr::MakeCon { .. } | CoreExpr::Closure { .. } => {
             ValType::HeapPtr
         }
-        CoreExpr::Prim { op, .. } => match op {
+        CoreExpr::Prim { op, args } => match op {
+            // These work on exact integers when an operand is one. The dataflow finds out about
+            // an operand whose type does not show here.
+            PrimOp::Add | PrimOp::Sub | PrimOp::Mul | PrimOp::Neg => args
+                .iter()
+                .map(expr_result_val_type)
+                .fold(ValType::Scalar, |acc, ty| match (acc, ty) {
+                    (ValType::SmallInt, _) | (_, ValType::SmallInt) => ValType::SmallInt,
+                    (ValType::Scalar, ValType::Scalar) => ValType::Scalar,
+                    _ => ValType::Unknown,
+                }),
+            PrimOp::ExactFromSmall => ValType::SmallInt,
             PrimOp::Append
             | PrimOp::CharToStr
             | PrimOp::IntToStr
@@ -890,5 +901,24 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
         | CoreExpr::LetThunk { body, .. }
         | CoreExpr::LetRec { body, .. } => expr_result_val_type(body),
         _ => ValType::Unknown,
+    }
+}
+
+/// The variable `name` that takes the place of `operand` when a pass moves the operand out of an
+/// expression. A frontend marks an exact operand with `x + 0`. That mark moves with the operand,
+/// possibly into another function, so the variable gets a mark of its own (root ADR 0185).
+#[must_use]
+pub(crate) fn variable_for_operand(operand: &CoreExpr, name: SymId) -> CoreExpr {
+    let var = CoreExpr::Var(name);
+    if expr_result_val_type(operand) != ValType::SmallInt {
+        return var;
+    }
+    let zero = CoreExpr::BigIntLit {
+        neg: false,
+        words: vec![0],
+    };
+    CoreExpr::Prim {
+        op: PrimOp::Add,
+        args: vec![var, zero],
     }
 }

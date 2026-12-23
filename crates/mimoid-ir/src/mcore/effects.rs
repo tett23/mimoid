@@ -4675,7 +4675,8 @@ pub(super) fn lift_first_nested_effect_subexpr(
         let id = *fresh;
         *fresh += 1;
         let v = syms.intern_owned(format!("_hsub_{id}"));
-        let sub = std::mem::replace(&mut items[pos], CoreExpr::Var(v));
+        let place = variable_for_operand(&items[pos], v);
+        let sub = std::mem::replace(&mut items[pos], place);
         Ok(CoreExpr::Let {
             name: v,
             value: Box::new(sub),
@@ -5948,7 +5949,8 @@ pub(super) fn split_first_bounce_subexpr(
         *fresh += 1;
         let hole = syms.intern_owned(format!("__eff_h_{id}"));
         let mut new_items = items;
-        let sub = std::mem::replace(&mut new_items[pos], CoreExpr::Var(hole));
+        let place = variable_for_operand(&new_items[pos], hole);
+        let sub = std::mem::replace(&mut new_items[pos], place);
         Ok((sub, (hole, rebuild(new_items))))
     };
 

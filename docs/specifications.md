@@ -637,8 +637,10 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `Integer` は、`Int` と別の型 `Prelude.Integer` で、値は正確な整数である（[ADR 0175](adr/0175-make-haskell-integer-exact.md)）。
 中間表現の正確な整数で表し、63 ビットに入る値は即値、ほかの値はヒープの値になる。
 両方が即値の加減乗、除算、比較は 64 ビットの命令で計算し、ほかは正確に計算する。
-絶対値が `2^4096` 以上になる計算の値を使うと、GHC と違い、`numeric overflow` の失敗 `6` で止まる。
-この失敗は例外ではないので、`catch` では捕まえられない。
+即値でない値の除算、シフト、`show`、`integerLog2` は、`__exact_quot` などの組み込みで計算する（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
+絶対値が `2^32` ビットを超える計算の値を使うと、GHC と違い、`numeric overflow` の失敗 `6` で止まる。
+値を置くメモリーが足りないときは、失敗 `4` で止まる。
+この二つの失敗は例外ではないので、`catch` では捕まえられない。
 `mimoid-hs` が作るネイティブの実行形式は、ライブラリと C の `main` をリンクしたものなので、文面を書かず、停止命令で止まる。
 `Int` と固定幅の型の `fromInteger` は、型の幅で折り返す。
 `Integer` の `Enum` のメソッドは `Integer` で計算し、`[a ..]` は終わらない。
@@ -657,7 +659,7 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 
 | 決まった型 | 値 |
 | --- | --- |
-| `Integer` | 書かれた値。絶対値が `2^4096` 以上ならコンパイルのエラー |
+| `Integer` | 書かれた値。絶対値が `2^4194304` 以上ならコンパイルのエラー（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)） |
 | `Int` と 9 個の固定幅の型 | 型の幅で折り返した値。桁数に上限は無い |
 | `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
 | 決まらない型、`Natural`、利用者が定義した型 | `Integer` のリテラルを `fromInteger` に渡した値 |

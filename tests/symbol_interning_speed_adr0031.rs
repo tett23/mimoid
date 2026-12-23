@@ -594,6 +594,8 @@ fn adr0044_i2_i3_modes_and_abi() {
     // hashes below were updated.
     // Root ADR 0195 added `Dup` and the result `ptr_mask` to the Wasm `rt_append`, so they were
     // updated again.
+    // Root ADR 0185 made the Wasm allocator use freed blocks above 256 bytes again, so they were
+    // updated again.
     for (label, optimize, metering, size, hash) in [
         (
             "opt",

@@ -144,12 +144,22 @@ impl IntConst {
     /// The sign and the magnitude, the lowest word first, of the exact integer. An error when
     /// the magnitude is beyond the range of the exact integers.
     pub fn to_exact(&self) -> Result<(bool, Vec<u64>), String> {
-        let radix = u128::from(self.radix);
+        let radix = u64::from(self.radix);
         let mut words: Vec<u64> = Vec::new();
-        for d in self.digit_values() {
-            let mut carry = u128::from(d);
+        let mut digits = self.digit_values().peekable();
+        while digits.peek().is_some() {
+            // As many digits as fit in one word join at a time.
+            let mut unit = 1u64;
+            let mut part = 0u64;
+            while let Some(next_unit) = unit.checked_mul(radix)
+                && let Some(d) = digits.next()
+            {
+                unit = next_unit;
+                part = part * radix + d;
+            }
+            let mut carry = u128::from(part);
             for w in &mut words {
-                let v = u128::from(*w) * radix + carry;
+                let v = u128::from(*w) * u128::from(unit) + carry;
                 *w = v as u64;
                 carry = v >> 64;
             }
@@ -368,9 +378,13 @@ mod tests {
             Ok((true, vec![3]))
         );
         let hex = |digits: usize| format!("0x{}", "f".repeat(digits));
-        assert_eq!(exact(&hex(1024)), Ok((false, vec![u64::MAX; 64])));
-        let e = exact(&hex(1025)).unwrap_err();
-        assert!(e.contains("2^4096"), "{e}");
+        let most = 16 * MAX_EXACT_INT_WORDS;
+        assert_eq!(
+            exact(&hex(most)),
+            Ok((false, vec![u64::MAX; MAX_EXACT_INT_WORDS]))
+        );
+        let e = exact(&hex(most + 1)).unwrap_err();
+        assert!(e.contains("2^4194304"), "{e}");
     }
 
     #[test]

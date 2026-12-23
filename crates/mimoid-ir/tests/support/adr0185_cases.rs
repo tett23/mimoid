@@ -6,7 +6,7 @@ mod adr0170;
 
 pub use adr0170::*;
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::frontend_ir::{FrontendExpr as E, FrontendFunc};
+use mimoid_ir::frontend_ir::{CycleMode, FrontendExpr as E, FrontendFunc};
 use mimoid_ir::mcore::PrimOp;
 
 pub const NUMERIC_OVERFLOW: &str = "mimoid: runtime error 6: numeric overflow\n";
@@ -611,7 +611,56 @@ pub fn value_cases() -> Vec<(&'static str, Vec<FrontendFunc>)> {
     cases
         .into_iter()
         .map(|(name, body)| (name, vec![entry(body)]))
+        .chain([("lazy", lazy_program()), ("deep", deep_program())])
         .collect()
+}
+
+/// Forces thunks of exact operations in a function that knows nothing of them. As in a frontend,
+/// `x + 0` marks an operand whose type does not show.
+fn lazy_program() -> Vec<FrontendFunc> {
+    let a = || add(var("a"), small(int(0)));
+    let lazy = [
+        ("less", sub(a(), exact_lit(1)), sub(a(), small(int(1)))),
+        ("sum", add(a(), var("a")), mul(a(), small(int(2)))),
+        ("product", mul(a(), var("a")), two_to(128)),
+        (
+            "minus",
+            prim(PrimOp::Neg, vec![a()]),
+            sub(small(int(0)), a()),
+        ),
+        ("immediate", small(int(1)), small(int(1))),
+    ];
+    let all_equal = lazy
+        .iter()
+        .map(|(name, _, expected)| eq(app("forced", vec![var(name)]), expected.clone()))
+        .reduce(and)
+        .expect("a thunk");
+    let body = lazy
+        .into_iter()
+        .fold(all_equal, |body, (name, value, _)| E::LetThunk {
+            name: name.to_owned(),
+            cycle_mode: CycleMode::Blackhole,
+            value: Box::new(value),
+            body: Box::new(body),
+        });
+    vec![
+        entry(let_("a", two_to(64), body)),
+        func("forced", &[("t", H)], X, E::Force(Box::new(var("t")))),
+    ]
+}
+
+/// `power(n, b)` is `b^(n + 1)`, by a recursion so deep that it goes on with continuations. Only
+/// the mark on the result of the first call shows that the product is exact, and the first result
+/// waits for the second call.
+fn deep_program() -> Vec<FrontendFunc> {
+    let unknown = ValType::Unknown;
+    let power = |n: E, b: E| app("power", vec![n, b]);
+    let first = add(power(sub(var("n"), int(1)), var("b")), small(int(0)));
+    let body = if_(var("n"), mul(first, power(int(0), var("b"))), var("b"));
+    vec![
+        entry(eq(power(int(199), two_to(60)), two_to(12_000))),
+        func("power", &[("n", S), ("b", unknown)], unknown, body),
+    ]
 }
 
 /// Programs whose result has too many bits.
@@ -630,6 +679,12 @@ pub fn too_large_cases() -> Vec<(&'static str, Vec<FrontendFunc>)> {
 
 pub fn bit_length_of_shift(bits: i64) -> Vec<FrontendFunc> {
     vec![entry(builtin("bit_length", vec![two_to(bits)]))]
+}
+
+/// Returns the string of `10^digits`, which has `digits + 1` bytes.
+pub fn string_of_power(digits: i64) -> Vec<FrontendFunc> {
+    let text = builtin("to_decimal", vec![pow(10, small(int(digits)))]);
+    vec![func("main", &[], H, text)]
 }
 
 /// `lib_operand(bits)` is `2^bits - 1`, and `lib_product(x, y)` is `x y`.

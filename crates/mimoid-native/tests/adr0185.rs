@@ -10,7 +10,7 @@ use mimoid_ir::{
 };
 use mimoid_native::emit_native_with_options;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -80,21 +80,39 @@ fn run_with_timeout(mut cmd: Command, what: &str) -> Output {
             Err(err) => panic!("spawn {what}: {err:?}"),
         }
     };
+    // Read while the program runs: an output larger than the pipe would stop it.
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        stdout.read_to_end(&mut text).map(|_| text)
+    });
     let start = Instant::now();
     loop {
         if child.try_wait().expect("poll child").is_some() {
-            return child.wait_with_output().expect("collect output");
+            let out = child.wait_with_output().expect("collect output");
+            let stdout = reader.join().expect("join reader").expect("read stdout");
+            return Output { stdout, ..out };
         }
         if start.elapsed() > Duration::from_secs(60) {
             let _ = child.kill();
             let out = child.wait_with_output().expect("collect output");
             panic!(
-                "{what} did not finish within 60 seconds\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&out.stdout),
+                "{what} did not finish within 60 seconds\nstderr: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The program with at most 4 GiB, so that a fault in a test of huge integers stops only itself.
+fn capped(exe: &Path) -> Command {
+    if cfg!(target_os = "macos") {
+        let mut cmd = Command::new("taskpolicy");
+        cmd.args(["-m", "4096"]).arg(exe);
+        cmd
+    } else {
+        Command::new(exe)
     }
 }
 
@@ -107,7 +125,7 @@ fn run_exe(bytes: &[u8], tag: &str) -> Output {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    let out = run_with_timeout(Command::new(&exe), tag);
+    let out = run_with_timeout(capped(&exe), tag);
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -144,7 +162,7 @@ fn compile_and_run_c(lib: &[u8], c_src: &str, tag: &str) -> Output {
         "C compile/link failed ({tag}): {}",
         String::from_utf8_lossy(&cc_out.stderr)
     );
-    let out = run_with_timeout(Command::new(&exe_path), tag);
+    let out = run_with_timeout(capped(&exe_path), tag);
     let _ = fs::remove_dir_all(&dir);
     out
 }
@@ -323,4 +341,25 @@ int main(void) {
     let lib = build_library(dropped_products(), target);
     let out = compile_and_run_c(&lib, harness, "dropped");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "0 0 0\n", "{out:?}");
+}
+
+/// An executable with exact arithmetic prints the string that `main` returns, whatever memory
+/// holds it (ADR 0222).
+#[test]
+fn adr0222_i9_exact_programs_print_strings_of_any_size() {
+    for bytes in [100, 1024, 100_000] {
+        let tag = format!("string_{bytes}");
+        let funcs = string_of_power(bytes - 1);
+        let Some(out) = run_program(funcs, ResourceLimits::default(), &tag) else {
+            return;
+        };
+        assert_eq!(out.status.code(), Some(0), "{tag}: {out:?}");
+        let expected = format!("1{}", "0".repeat(bytes as usize - 1));
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            printed.trim_end() == expected,
+            "{tag}: {} bytes",
+            printed.len()
+        );
+    }
 }

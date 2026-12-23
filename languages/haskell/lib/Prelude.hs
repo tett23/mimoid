@@ -32,6 +32,8 @@ data Int
 -- An exact integer: an immediate when it fits in 63 bits, and a heap value otherwise
 -- (ADR 0175).
 data Integer
+-- The decimal digits of an integer as bytes, after a '-' for a negative one (ADR 0185).
+data Decimal
 data Word
 data Double
 data Float
@@ -58,6 +60,15 @@ prim'eqInteger, prim'ltInteger, prim'leInteger :: Integer -> Integer -> Bool
 prim'integerIsSmall :: Integer -> Bool
 prim'integerSmallVal :: Integer -> Int
 prim'intToInteger :: Int -> Integer
+-- The division truncated toward zero, by a divisor other than 0, and x * 2^n and the floor of
+-- x / 2^n for n >= 0 (ADR 0185).
+prim'quotInteger, prim'remInteger :: Integer -> Integer -> Integer
+prim'shiftLInteger, prim'shiftRInteger :: Integer -> Int -> Integer
+-- The number of bits of the magnitude.
+prim'integerBits :: Integer -> Int
+prim'integerToDecimal :: Integer -> Decimal
+prim'decimalLen :: Decimal -> Int
+prim'decimalByte :: Decimal -> Int -> Int
 prim'narrowWord :: Int -> Word
 prim'wordToInt :: Word -> Int
 prim'addWord, prim'subWord, prim'mulWord :: Word -> Word -> Word
@@ -657,11 +668,13 @@ instance Integral Integer where
   quot a b
     | prim'integerIsSmall a && prim'integerIsSmall b =
         prim'intToInteger (prim'quotInt (prim'integerSmallVal a) (prim'integerSmallVal b))
-    | otherwise = fst (bigQuotRem a b)
+    | b == 0 = prim'divZeroError
+    | otherwise = prim'quotInteger a b
   rem a b
     | prim'integerIsSmall a && prim'integerIsSmall b =
         prim'intToInteger (prim'remInt (prim'integerSmallVal a) (prim'integerSmallVal b))
-    | otherwise = snd (bigQuotRem a b)
+    | b == 0 = prim'divZeroError
+    | otherwise = prim'remInteger a b
   div a b
     | prim'integerIsSmall a && prim'integerIsSmall b =
         prim'intToInteger (prim'divInt (prim'integerSmallVal a) (prim'integerSmallVal b))
@@ -669,7 +682,9 @@ instance Integral Integer where
   mod a b
     | prim'integerIsSmall a && prim'integerIsSmall b =
         prim'intToInteger (prim'modInt (prim'integerSmallVal a) (prim'integerSmallVal b))
-    | otherwise = snd (bigDivMod a b)
+    | otherwise =
+        let !r = rem a b
+        in if r == 0 || (r < 0) == (b < 0) then r else r + b
   quotRem a b
     | prim'integerIsSmall a && prim'integerIsSmall b =
         if b == 0 then prim'divZeroError else (quot a b, rem a b)
@@ -707,33 +722,13 @@ instance Show Integer where
   showsPrec d n = showParen (d > 6 && n < 0) (showString (prim'showInteger n))
   show = prim'showInteger
 
--- The operations below work on numbers beyond the immediates with the additions, the
--- multiplications and the comparisons of the backend. `quotRemMagnitude`, `bigShow` and
--- `leadingBits` are the ones that division, `show` and the conversions build on, so a
--- builtin of the backend can replace each alone (ADR 0185).
-
--- The quotient and the remainder of a >= 0 by b > 0: a long division in base 2, in which no
--- number exceeds a.
-quotRemMagnitude :: Integer -> Integer -> (Integer, Integer)
-quotRemMagnitude !a !b = if a < b then (0, a) else subtractMultiples (doublings a b []) 0 a
-
--- b * 2^k, ..., 2 * b, b: the ones that are at most a, for b <= a.
-doublings :: Integer -> Integer -> [Integer] -> [Integer]
-doublings !a !d ds = if d <= a - d then doublings a (d + d) (d : ds) else d : ds
-
-subtractMultiples :: [Integer] -> Integer -> Integer -> (Integer, Integer)
-subtractMultiples [] !q !r = (q, r)
-subtractMultiples (d:ds) !q !r =
-  if d <= r then subtractMultiples ds (q + q + 1) (r - d) else subtractMultiples ds (q + q) r
-
 bigQuotRem :: Integer -> Integer -> (Integer, Integer)
 bigQuotRem !a !b
   | b == 0 = prim'divZeroError
-  | otherwise = case quotRemMagnitude (abs a) (abs b) of
-      (q, r) ->
-        let !q' = if (a < 0) == (b < 0) then q else negate q
-            !r' = if a < 0 then negate r else r
-        in (q', r')
+  | otherwise =
+      let !q = prim'quotInteger a b
+          !r = a - q * b
+      in (q, r)
 
 bigDivMod :: Integer -> Integer -> (Integer, Integer)
 bigDivMod !a !b = case bigQuotRem a b of
@@ -745,21 +740,14 @@ bigDivMod !a !b = case bigQuotRem a b of
 prim'showInteger :: Integer -> String
 prim'showInteger n
   | prim'integerIsSmall n = prim'showInt (prim'integerSmallVal n)
-  | n < 0 = '-' : bigShow (negate n) ""
-  | otherwise = bigShow n ""
+  | otherwise = case prim'integerToDecimal n of
+      !s -> decimalChars s (prim'decimalLen s - 1) ""
 
--- The digits of n >= 0 before the string, in chunks of 18.
-bigShow :: Integer -> String -> String
-bigShow !n acc
-  | prim'integerIsSmall n = showNegDigits (negate (prim'integerSmallVal n)) acc
-  | otherwise = case quotRemMagnitude n 1000000000000000000 of
-      (q, r) -> bigShow q (lastDigits 18 (prim'integerSmallVal r) acc)
-
--- The last k digits of n >= 0 before the string.
-lastDigits :: Int -> Int -> String -> String
-lastDigits !k !n acc
-  | k == 0 = acc
-  | otherwise = lastDigits (k - 1) (prim'quotInt n 10) (prim'chr (48 + prim'remInt n 10) : acc)
+-- The characters at 0 .. i before the string.
+decimalChars :: Decimal -> Int -> String -> String
+decimalChars !s !i acc
+  | i < 0 = acc
+  | otherwise = let !c = prim'chr (prim'decimalByte s i) in decimalChars s (i - 1) (c : acc)
 
 -- The low 64 bits.
 prim'integerToIntWrap :: Integer -> Int
@@ -783,14 +771,14 @@ prim'integerToDouble :: Integer -> Double
 prim'integerToDouble n
   | prim'integerIsSmall n = prim'intToDouble (prim'integerSmallVal n)
   | n < 0 = negate (prim'integerToDouble (negate n))
-  | otherwise = case leadingBits n of (m, e) -> scalePow2 e (prim'intToDouble m)
+  | otherwise = case leadingBits n of (m, e) -> scaleLeading e (prim'intToDouble m)
 
 prim'integerToFloat :: Integer -> Float
 prim'integerToFloat n
   | prim'integerIsSmall n = prim'intToFloat (prim'integerSmallVal n)
   | n < 0 = negate (prim'integerToFloat (negate n))
   | otherwise = case leadingBits n of
-      (m, e) -> prim'doubleToFloat (scalePow2 e (prim'floatToDouble (prim'intToFloat m)))
+      (m, e) -> prim'doubleToFloat (scaleLeading e (prim'floatToDouble (prim'intToFloat m)))
 
 prim'intToFloat :: Int -> Float
 prim'intToFloat n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
@@ -800,14 +788,14 @@ prim'intToFloat n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
 -- then rounds as n does.
 leadingBits :: Integer -> (Int, Int)
 leadingBits !n =
-  let (d, e) = powerAbove (fst (quotRemMagnitude n 4611686018427387904)) 1 0
-      (q, r) = quotRemMagnitude n d
-      m = prim'integerSmallVal q
-  in (if r == 0 then m else prim'orInt m 1, e)
+  let !e = prim'integerBits n - 62
+      !q = prim'shiftRInteger n e
+      !m = prim'integerSmallVal q
+  in (if prim'shiftLInteger q e == n then m else prim'orInt m 1, e)
 
--- The least power of two above n that is at least 2^e, with its exponent.
-powerAbove :: Integer -> Integer -> Int -> (Integer, Int)
-powerAbove !n !p !e = if p > n then (p, e) else powerAbove n (p + p) (e + 1)
+-- m * 2^e, which is infinite from 2^1024 on.
+scaleLeading :: Int -> Double -> Double
+scaleLeading e m = scalePow2 (if e > 1000 then 1000 else e) m
 
 instance Eq Word where
   (==) = prim'eqWord

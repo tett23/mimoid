@@ -759,25 +759,30 @@ True
 fn adr0175_i8_overflow_stops_only_when_used() {
     // Not optimized as well, because an optimization may drop an unused computation.
     let unused = r#"module Main where
+import Data.Bits
 
 big :: Integer
 big = read "2" ^ (4000 :: Int)
 
+-- Above the 2^32 bits of an exact integer (root ADR 0185).
+over :: Integer -> Integer
+over x = shiftL x 4294967296
+
 pick :: Bool -> Integer -> Integer
-pick b x = if b then x * x else x
+pick b x = if b then over x else x
 
 loop :: Int -> Integer -> Integer
-loop n acc = if n <= 0 then acc else loop (n - 1) (big * big)
+loop n acc = if n <= 0 then acc else loop (n - 1) (over big)
 
 main :: IO ()
 main = do
-  print (fst (1 :: Int, (2 :: Integer) ^ (5000 :: Int)))
+  print (fst (1 :: Int, over 2))
   print (pick False big == big)
   print (loop 0 7)
-  let unused = big * big + 1
-      f x = let y = x * x in if x > 0 then x - 1 else y
+  let unused = over big + 1
+      f x = let y = over x in if x > 0 then x - 1 else y
   print (f big == big - 1)
-  print (length [unused, big + big * big, negate (big * big)])
+  print (length [unused, big + over big, negate (over big)])
 "#;
     let expected = r#"1
 True
@@ -789,12 +794,7 @@ True
     assert_e2e_without_and_with_optimization(&mods, expected);
     assert_wasip1(&mods, expected);
 
-    for used in [
-        "2 ^ (4096 :: Int)",
-        "shiftL 1 4096",
-        "(2 ^ (4096 :: Int) - 1) + 1",
-    ] {
-        let used = used.replace("2 ^ (4096 :: Int) - 1", "(2 ^ (4095 :: Int) - 1) * 2 + 1");
+    for used in ["shiftL 1 4294967296", "shiftL 1 (2 ^ (40 :: Int)) - 1"] {
         let src = format!(
             "module Main where\nimport Data.Bits\nmain :: IO ()\nmain = print ({used} > (0 :: Integer))\n"
         );
@@ -820,8 +820,7 @@ fn adr0175_i1_generated_values_match_ghc() {
     assert_output(&check_generated(0), "400\n");
 }
 
-/// Up to 4095 bits. One pair takes seconds, so there are only four of them, and `wasm32-wasip1`,
-/// whose code is that of the other wasm target, is left out.
+/// Up to 4095 bits. `wasm32-wasip1`, whose code is that of the other wasm target, is left out.
 #[test]
 fn adr0175_i1_long_generated_values_match_ghc() {
     let src = check_generated(1);
@@ -831,19 +830,15 @@ fn adr0175_i1_long_generated_values_match_ghc() {
 
 #[test]
 fn adr0175_i4_literals_beyond_the_range_are_rejected() {
-    let beyond = format!("0x1{}", "0".repeat(1024));
-    for decls in [
-        format!("x :: Integer\nx = {beyond}"),
-        format!("x :: Num a => a\nx = {beyond}"),
-        format!("x :: Integer -> Int\nx {beyond} = 1\nx _ = 0"),
-    ] {
-        let e = compile_error(&decls);
-        assert!(e.contains("3:5: ") || e.contains("3:3: "), "{e}");
-        assert!(e.contains("less than 2^4096"), "{e}");
-    }
+    // One program only: the parser takes 14 seconds for a literal of 1 MB.
+    let beyond = format!("0x1{}", "0".repeat(16 * 65_536));
+    let e = compile_error(&format!("x :: Integer\nx = {beyond}"));
+    assert!(e.contains("3:5: "), "{}", &e[..200]);
+    assert!(e.contains("less than 2^4194304"), "{}", &e[..200]);
+    let wide = format!("0x1{}", "0".repeat(1024));
     // The types that wrap take a literal of any size.
     assert_output(
-        &format!("module Main where\nmain :: IO ()\nmain = print ({beyond} :: Int)\n"),
+        &format!("module Main where\nmain :: IO ()\nmain = print ({wide} :: Int)\n"),
         "0\n",
     );
 }
