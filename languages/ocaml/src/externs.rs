@@ -1905,6 +1905,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         }
         "%intoffloat" | "caml_int64_of_float" => |_, x| p1(P::FloatToInt, a(x, 0)),
         "caml_int32_of_float" => |_, x| wrap(p1(P::FloatToInt, a(x, 0)), 32),
+        "caml_int64_float_of_bits" => |_, x| p1(P::BitsToFloat, a(x, 0)),
+        "caml_int64_bits_of_float" => |_, x| p1(P::FloatToBits, a(x, 0)),
         "%negfloat" => |_, x| p1(P::FNeg, a(x, 0)),
         "%absfloat" => |_, x| p1(P::FAbs, a(x, 0)),
         "%addfloat" => |_, x| p2(P::FAdd, a(x, 0), a(x, 1)),

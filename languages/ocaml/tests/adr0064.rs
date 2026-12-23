@@ -229,3 +229,25 @@ let () =
         "4660 4660 13330 16909060 67305985 72623859790382856 578437695752307201 578437695752307201 1800 84281096 72623859790382856 11 22 7 oob16\n",
     );
 }
+
+/// The high and the low 32 bits of the floats that the library makes from their bits, as OCaml
+/// 5.5.2 prints them.
+#[test]
+fn adr0064_i2_floats_made_from_bits_match_ocaml() {
+    let main = "let p v =\n\
+  let bits = Int64.bits_of_float v in\n\
+  print_int (Int64.to_int (Int64.shift_right_logical bits 32)); print_char ',';\n\
+  print_int (Int64.to_int (Int64.logand bits 0xFFFFFFFFL)); print_char ' '\n\
+let () =\n\
+  p infinity; p neg_infinity; p nan; p max_float; p min_float; p epsilon_float;\n\
+  p Float.infinity; p Float.neg_infinity; p Float.nan; p Float.quiet_nan; p Float.signaling_nan;\n\
+  p Float.max_float; p Float.min_float; p Float.epsilon;\n\
+  p (-0.0); p 1.5; p (Int64.float_of_bits 1L)\n";
+    assert_main_prints(
+        main,
+        "2146435072,0 4293918720,0 2146959360,1 2146435071,4294967295 1048576,0 1018167296,0 \
+         2146435072,0 4293918720,0 2146959360,1 2146959360,1 2146435072,1 \
+         2146435071,4294967295 1048576,0 1018167296,0 \
+         2147483648,0 1073217536,0 0,1 ",
+    );
+}
