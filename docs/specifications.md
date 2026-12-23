@@ -317,7 +317,7 @@ Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）�
 `libpeghs` は GHC のランタイムシステムを既定でコピー GC で起動するので、使う側と CI は環境変数 `GHCRTS` を設定しない（[peg-hs ADR 0158](https://github.com/tett23/peg-hs/blob/b4d51798e4fbe344ccf54e8e5231fa6a3d793d49/docs/adr/0158-default-libpeghs-to-the-copying-gc.md)）。
 前の固定の `758ba17` は非移動型 GC を既定とし、GHC 9.10.3 のランタイムの不具合で解析の途中に永久に止まることがあった。
 peg-hs の[停止の確認の記録](https://github.com/tett23/peg-hs/blob/b4d51798e4fbe344ccf54e8e5231fa6a3d793d49/docs/benchmarks/2026-12-23-libpeghs-copying-gc-default.md)では、停止しやすくする遅延を入れても、`GHCRTS` なしの 281 回で停止がなかった。
-同じ記録で `GHCRTS=--nonmoving-gc` を設定すると 13 回のうち 4 回が停止したので、この値を設定してはならない。
+同じ記録で `GHCRTS=--nonmoving-gc` を設定すると 13 回のうち 4 回が停止したので、`GHCRTS` に `--nonmoving-gc` と、同じ意味の `-xn` を設定してはならない。
 `languages/common/src/peghs.rs` の `parse_cst` は `PEGHS_JSON_CST` を用いて AST 解析を省略しつつ CST と構文エラーを取得する（[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
 `mimoid-lang-common` と `mimoid-hs` は `libpeghs` の静的・動的リンクと C FFI 呼び出しを既定有効の `peghs` feature として分離しており、`--no-default-features`（`default-features = false`）時は `libpeghs` なしで純粋 Rust の CBOR CST デコーダ（`read_cst_cbor`、`decode_cbor_cst`）、文法文字列 `HASKELL_GRAMMAR`、および外部パーサフック `compile_program_with_parser_and_options` を用いて `HaskellCompileOutput` を生成する（[ADR 0119](adr/0119-optional-peghs-link-and-cbor-parser-hook.md)）。
 また Koka（`languages/koka/lib/std/`）および OCaml（`languages/ocaml/lib/stdlib/`）の外部標準ライブラリソースはリポジトリへ追跡せず `.gitignore` で除外し、`sh scripts/fetch-lang-libs.sh`（CI では `actions/cache@v4` でキャッシュ）によりピン留めされた上流コミットから取得して配置する（[ADR 0087](adr/0087-fetch-language-stdlibs-and-cache-in-ci.md)）。
