@@ -1,7 +1,15 @@
 -- Immutable arrays indexed by Int (ADR 0049), made with the arrays of the intermediate
 -- representation. The elements are forced when the array is made.
-module Data.Array.Unboxed (Ix (range, index, inRange, rangeSize), UArray, listArray, bounds, (!)) where
+module Data.Array.Unboxed
+  ( Ix (range, index, inRange, rangeSize)
+  , UArray
+  , listArray
+  , bounds
+  , (!)
+  , Array
+  ) where
 
+import Data.Array (Array)
 import Data.Ix (Ix (..))
 
 data Arr e

@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- Strict ByteStrings with Char8 (ISO-8859-1) operations (ADR 0135).
 module Data.ByteString.Char8
   ( ByteString
@@ -26,22 +27,37 @@ module Data.ByteString.Char8
   , elem
   , notElem
   , stripPrefix
+  , breakSubstring
+  , fromStrict
+  , hGetSome
+  , hPut
+  , isPrefixOf
+  , readFile
+  , splitAt
+  , toStrict
+#ifdef MIMOID_FFI
+  , packCString
+  , packCStringLen
+  , useAsCString
+  , useAsCStringLen
+#endif
   ) where
 
-import Prelude hiding (null, length, head, tail, take, drop, lines, unlines, words, filter, break, span, all, any, map, elem, notElem)
+import Data.ByteString.Lazy (fromStrict, toStrict)
+import Prelude hiding (splitAt, null, length, head, tail, take, drop, lines, unlines, words, filter, break, span, all, any, map, elem, notElem)
 import qualified Prelude as P
 import Data.Bits ((.&.))
-import Data.ByteString (ByteString)
+import Data.ByteString (ByteString, breakSubstring, hGetSome, hPut, isPrefixOf, readFile, splitAt, tail)
 import qualified Data.ByteString as BS
-import Data.ByteString.Internal (copyBytes, fromBytes, toBytes, unsafeCreate, unsafeIndex)
+#ifdef MIMOID_FFI
+import Data.ByteString.CString (packCString, packCStringLen, useAsCString, useAsCStringLen)
+#endif
+import Data.ByteString.Internal (empty, copyBytes, fromBytes, toBytes, unsafeCreate, unsafeIndex)
 import qualified Data.ByteString.Internal as BSI
 import Data.Char (isSpace, ord)
 
 infixr 5 `cons`
 infixl 5 `snoc`
-
-empty :: ByteString
-empty = fromBytes []
 
 null :: ByteString -> Bool
 null b = BSI.length b <= 0
@@ -75,13 +91,6 @@ head b =
   if null b
     then error "Data.ByteString.Char8.head: empty ByteString"
     else prim'chr (unsafeIndex b 0)
-
-tail :: ByteString -> ByteString
-tail b =
-  let n = BSI.length b
-  in if n <= 0
-       then error "Data.ByteString.Char8.tail: empty ByteString"
-       else slice 1 (n - 1) b
 
 take :: Int -> ByteString -> ByteString
 take = BS.take

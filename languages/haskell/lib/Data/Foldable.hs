@@ -12,10 +12,16 @@ module Data.Foldable
   , any
   , all
   , notElem
+  , find
+  , forM_
+  , mapM_
+  , sequence_
   ) where
 
+import Control.Monad (forM_)
+import Data.List (find)
 import Prelude hiding (concat, concatMap, and, or, any, all, notElem)
-import Control.Applicative (Alternative (..))
+import Control.Applicative (Alternative (..), asum)
 import Data.Monoid (All (..), Any (..))
 
 infix 4 `notElem`
@@ -28,9 +34,6 @@ for_ = flip traverse_
 
 sequenceA_ :: (Foldable t, Applicative f) => t (f a) -> f ()
 sequenceA_ = foldr (*>) (pure ())
-
-asum :: (Foldable t, Alternative f) => t (f a) -> f a
-asum = foldr (<|>) empty
 
 concat :: Foldable t => t [a] -> [a]
 concat = fold

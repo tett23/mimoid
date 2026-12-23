@@ -219,3 +219,52 @@ fn adr0236_i5_valid_import_lists_are_unchanged() {
         )
     ));
 }
+
+/// GHC 9.10.3 exports these names from these modules too, and the library defines them in
+/// another module.
+#[test]
+fn adr0236_i5_library_modules_reexport_what_the_library_has() {
+    assert_ok(&using(
+        &[
+            "import Control.Applicative (Applicative (liftA2, pure), asum)",
+            "import qualified Control.Applicative as Ap (Applicative (..))",
+            "import Control.Exception (ioError)",
+            "import Control.Monad ((=<<), (<$), sequence, sequence_)",
+            "import Control.Monad.ST (RealWorld, ST)",
+            "import qualified Data.ByteString as BS (empty, fromStrict, tail, toStrict)",
+            "import qualified Data.ByteString.Char8 as BC (breakSubstring, isPrefixOf, pack, splitAt)",
+            "import qualified Data.ByteString.Internal as BI (empty)",
+            "import Data.Char (Char, ord)",
+            "import qualified Data.Foldable as F (asum, find, forM_, mapM_, sequence_)",
+            "import qualified Data.List as L ((!!), (++), all, and, any, concat, concatMap, drop, elem, filter, foldl, foldr, head, init, iterate, last, length, lines, map, maximum, minimum, notElem, null, or, product, repeat, replicate, reverse, scanl, scanl1, scanr, scanr1, sum, tail, take, unlines, unwords, words, zip, zip3, zipWith)",
+            "import qualified Data.Map as M (filter, foldlWithKey, fromList, fromListWith, fromSet, keysSet, mapWithKey)",
+            "import qualified Data.Map.Strict as MS (foldlWithKey, notMember, size)",
+            "import Data.Maybe (Maybe (..), fromMaybe)",
+            "import Data.Semigroup (Semigroup (stimes, (<>)))",
+            "import qualified Data.Semigroup as S (Semigroup (..))",
+            "import qualified Data.String as Str (String, lines, unlines, unwords, words)",
+            "import qualified Data.Text.Internal as T (append, pack)",
+            "import qualified Data.Traversable as T (mapAccumL)",
+            "import GHC.Exts (Bool (..), Constraint, Double, Down (..), Float, Ordering (..), coerce, seq)",
+            "import GHC.IO (FilePath, catch, evaluate, throwIO, unsafePerformIO)",
+            "import qualified GHC.Int as I (Int)",
+            "import qualified GHC.Word as W (Word)",
+            "import System.IO (FilePath, TextEncoding, utf8)",
+        ],
+        &[
+            "fromMaybe 1 (Just (2 :: Int))",
+            "asum [Nothing, Just 'a']",
+            "liftA2 (+) (Just 1) (Just (2 :: Int))",
+            "Ap.liftA2 (+) (Just 1) (Just (2 :: Int))",
+            "stimes (2 :: Int) \"a\"",
+            "S.stimes (2 :: Int) \"a\"",
+            "BS.tail (BC.pack \"ab\")",
+            "BS.toStrict (BS.fromStrict BI.empty)",
+            "L.filter even (L.map (+ 1) [1, 2 :: Int])",
+            "M.foldlWithKey (\\n k v -> n + k + v) 0 (M.fromList [(1, 2 :: Int)])",
+            "F.find even [1, 2 :: Int]",
+            "T.append (T.pack \"a\") (T.pack \"b\")",
+            "(1 :: I.Int, 1 :: W.Word)",
+        ],
+    ));
+}

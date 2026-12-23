@@ -9,6 +9,7 @@ module Control.Exception
   , catch
   , try
   , throwIO
+  , ioError
   , throw
   , evaluate
   , onException
@@ -93,3 +94,6 @@ onException :: IO a -> IO b -> IO a
 onException io what = io `catch` \e -> do
   _ <- what
   throwIO (e :: SomeException)
+
+ioError :: IOException -> IO a
+ioError = throwIO

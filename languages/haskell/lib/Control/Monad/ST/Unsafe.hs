@@ -10,7 +10,7 @@ module Control.Monad.ST.Unsafe
   , unsafeInterleaveST
   ) where
 
-import GHC.ST (ST (..), runST)
+import GHC.ST (ST (..), runST, unsafeInterleaveST)
 
 prim'runIO :: IO a -> a
 prim'seq :: a -> b -> b
@@ -21,5 +21,3 @@ unsafeIOToST m = ST (\s -> let a = prim'runIO m in prim'seq a (# s, a #))
 unsafeSTToIO :: ST s a -> IO a
 unsafeSTToIO st = return () >>= \_ -> return (runST st)
 
-unsafeInterleaveST :: ST s a -> ST s a
-unsafeInterleaveST st = return (runST st)

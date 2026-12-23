@@ -8,7 +8,7 @@ module System.IO.Error
   , ioError
   ) where
 
-import Control.Exception (IOErrorType (..), IOException (..), throwIO)
+import Control.Exception (IOErrorType (..), IOException (..), ioError)
 
 type IOError = IOException
 
@@ -21,5 +21,3 @@ isDoesNotExistError (IOException t _ _ _) = t == DoesNotExistError
 mkIOError :: IOErrorType -> String -> Maybe String -> IOError
 mkIOError t desc mfn = IOException t "" desc mfn
 
-ioError :: IOError -> IO a
-ioError = throwIO

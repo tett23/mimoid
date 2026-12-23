@@ -494,6 +494,9 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 `M` が mimoid の持つ標準のモジュールなら、上の二つの括弧の中は `(imported by 'A'; mimoid may not have it yet)` になる。
 `import M (P)` の `P` がパターンシノニムなら受けいれる。
 
+ライブラリのどこかに定義がある名前は、GHC 9.10.3 がその名前を公開する全ての標準のモジュールから公開する。
+例外は、`Prelude` の `IOError`、`ioError`、`Applicative(liftA2)`、`GHC.Word` の `byteSwap16`、`byteSwap32`、`byteSwap64`、`W#`、`GHC.Int` の `I#`、`Data.Text.Array` の構築子 `ByteArray`、`Unsafe.Coerce` の `unsafeCoerce#`、`Data.ByteString.Internal` の `plusForeignPtr` と、`GHC.ForeignPtr` が公開する `Foreign.ForeignPtr` の関数である。
+
 `hiding` の一覧の無い名前は、警告も出さずに無視する。
 `hiding (K)` は型 `K` と構築子 `K` を、`hiding (K())` は型だけを、`hiding (K(L))` は型 `K` と構築子 `L` を、`hiding (K(..))` は型と、`K` に添えて公開された全ての名前を隠す。
 `T` に添えて公開されていない名前は、`hiding (T(A))` に書いても隠さない。

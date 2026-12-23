@@ -1077,11 +1077,12 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept
-/// those of the commit before it; the present ones are of root ADR 0185, which computes
-/// `Integer` with the shared builtins, on top of ADR 0183, which matches consecutive
-/// `let !p = e` in order, ADR 0220, which evaluates the top-level values once,
-/// ADR 0175, ADR 0173, ADR 0187, which lifts the local functions, and ADR 0178, which drops the
-/// base library functions that the program does not reach.
+/// those of the commit before it; the present ones are of ADR 0236, whose library modules import
+/// more of each other, on top of root ADR 0185, which computes `Integer` with the shared
+/// builtins, ADR 0183, which matches consecutive `let !p = e` in order, ADR 0220, which
+/// evaluates the top-level values once, ADR 0175, ADR 0173, ADR 0187, which lifts the local
+/// functions, and ADR 0178, which drops the base library functions that the program does not
+/// reach.
 #[test]
 fn adr0180_i7_output_is_unchanged_up_to_renaming() {
     let classes = r#"module Main where

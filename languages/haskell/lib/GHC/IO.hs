@@ -4,9 +4,20 @@
 module GHC.IO
   ( IO (..)
   , unIO
+  , FilePath
+  , catch
+  , evaluate
+  , throwIO
+  , unsafeDupablePerformIO
+  , unsafeIOToST
+  , unsafePerformIO
+  , unsafeSTToIO
   ) where
 
-import Prelude (IO (..))
+import Control.Monad.ST.Unsafe (unsafeIOToST, unsafeSTToIO)
+import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
+import Control.Exception (catch, evaluate, throwIO)
+import Prelude (IO (..), FilePath)
 import GHC.Exts (RealWorld, State#)
 
 {-# INLINE unIO #-}

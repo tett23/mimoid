@@ -80,8 +80,20 @@ module GHC.Exts
   , build
   , augment
   , inline
+  , Bool (..)
+  , Char
+  , Constraint
+  , Double
+  , Down (..)
+  , Float
+  , Ordering (..)
+  , coerce
+  , seq
   ) where
 
+import Data.Coerce (coerce)
+import Data.Ord (Down (..))
+import Data.Kind (Constraint)
 import GHC.Prim (RealWorld, State#)
 import Data.String (IsString (..))
 

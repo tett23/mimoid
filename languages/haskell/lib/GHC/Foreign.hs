@@ -6,8 +6,11 @@ module GHC.Foreign
   , peekCStringLen
   , withCString
   , withCStringLen
+  , CString
+  , CStringLen
   ) where
 
+import Foreign.C.String (CString, CStringLen)
 import Foreign.C.String (CString, CStringLen)
 import qualified Foreign.C.String as C
 import GHC.IO.Encoding (TextEncoding)

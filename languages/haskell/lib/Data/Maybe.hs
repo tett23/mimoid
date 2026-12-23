@@ -9,6 +9,7 @@ module Data.Maybe
   , isNothing
   , fromJust
   , maybe
+  , Maybe (..)
   ) where
 
 import Prelude
