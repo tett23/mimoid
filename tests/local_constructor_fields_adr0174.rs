@@ -1408,3 +1408,195 @@ fn adr0174_a2_large_wasm_function_compiles_in_little_memory() {
     println!("node used {mib} MiB");
     assert!(mib < 200, "node used {mib} MiB");
 }
+
+/// A binary tree with a number in each leaf.
+#[derive(Debug, Clone)]
+enum Tree {
+    Leaf,
+    Node(Box<Tree>, Box<Tree>),
+}
+
+/// Every shape with `leaves` leaves.
+fn trees(leaves: usize) -> Vec<Tree> {
+    if leaves == 1 {
+        return vec![Tree::Leaf];
+    }
+    let mut out = Vec::new();
+    for left in 1..leaves {
+        for l in trees(left) {
+            for r in trees(leaves - left) {
+                out.push(Tree::Node(Box::new(l.clone()), Box::new(r)));
+            }
+        }
+    }
+    out
+}
+
+impl Tree {
+    /// The tree whose leaves are `s + 1`, `s + 2`, and so on from the left.
+    fn build(&self, next: &mut i64) -> E {
+        match self {
+            Tree::Leaf => {
+                *next += 1;
+                con(1, vec![add(var("s"), int(*next))])
+            }
+            Tree::Node(l, r) => {
+                let l = l.build(next);
+                con(2, vec![l, r.build(next)])
+            }
+        }
+    }
+
+    /// Takes `scrutinee` apart to its leaves, whose names are added to `leaves`, then `body`.
+    fn take(&self, scrutinee: E, leaves: &mut Vec<String>, body: Next<'_>) -> E {
+        let n = leaves.len();
+        match self {
+            Tree::Leaf => {
+                let x = format!("x{n}");
+                leaves.push(x.clone());
+                split(force(scrutinee), &[&x], body(leaves))
+            }
+            Tree::Node(l, r) => {
+                let (a, b) = (format!("l{n}_{self:p}"), format!("r{n}_{self:p}"));
+                let rest = l.take(var(&a), leaves, &mut |leaves| r.take(var(&b), leaves, body));
+                split(force(scrutinee), &[&a, &b], rest)
+            }
+        }
+    }
+}
+
+type Next<'a> = &'a mut dyn FnMut(&mut Vec<String>) -> E;
+
+/// The leaves as the digits of a number in base 100, the leftmost first.
+fn digits(leaves: &[String]) -> E {
+    leaves.iter().fold(int(0), |acc, x| {
+        add(prim(PrimOp::Mul, vec![acc, int(100)]), force(var(x)))
+    })
+}
+
+fn assert_values(m: &FrontendCoreModule, calls: &[(String, i64)], expected: &[i64], tag: &str) {
+    for optimize in [false, true] {
+        let values = |found: Vec<Observed>| found.into_iter().map(|o| o.value).collect::<Vec<_>>();
+        let wasm = values(observe_wasm(m, optimize, calls, 2, tag));
+        assert_eq!(
+            wasm, expected,
+            "{tag} on wasm, optimize={optimize}: {calls:?}"
+        );
+        if let Some(native) = observe_native(m, optimize, calls, 2, tag) {
+            let native = values(native);
+            assert_eq!(
+                native, expected,
+                "{tag} on native, optimize={optimize}: {calls:?}"
+            );
+        }
+    }
+}
+
+/// A leaf stays intact while a node outside the stack refers to it. The left tree of three
+/// leaves is the pattern `P (P (M a) (M b)) (M c)`, which gave `c` for `a`.
+#[test]
+fn adr0174_i1_nested_constructors_keep_their_fields() {
+    let mut funcs = Vec::new();
+    let mut calls = Vec::new();
+    let mut expected = Vec::new();
+    for leaves in 2..=5 {
+        for (i, tree) in trees(leaves).iter().enumerate() {
+            let name = format!("t{leaves}_{i}");
+            let read = format!("read_{name}");
+            let body = tree.take(var("x"), &mut Vec::new(), &mut |xs| digits(xs));
+            funcs.push(func(&read, false, &[("x", Unknown)], Scalar, body));
+            let built = tree.build(&mut 0);
+            let body = call(&read, vec![built]);
+            funcs.push(func(&name, true, &[("s", Scalar)], Scalar, body));
+            calls.push((name, 10));
+            expected.push((1..=leaves as i64).fold(0, |acc, k| acc * 100 + 10 + k));
+        }
+    }
+    assert_eq!(calls.len(), 1 + 2 + 5 + 14);
+    assert_values(&module(funcs), &calls, &expected, "nested");
+}
+
+/// The same for a thunk that refers to the constructor, and for one of an earlier turn of a loop.
+#[test]
+fn adr0174_i1_constructors_live_as_long_as_their_users() {
+    // Numbers known at compile time are not counted, so the cells can be on the stack.
+    let leaf = |n: i64| con(1, vec![int(n)]);
+    let read = |x: &str| call("read", vec![var(x)]);
+    let thunk = let_(
+        "a",
+        leaf(1),
+        lazy(
+            "t",
+            add(read("a"), int(1000)),
+            let_(
+                "b",
+                leaf(2),
+                let_(
+                    "c",
+                    leaf(3),
+                    let_(
+                        "bc",
+                        add(prim(PrimOp::Mul, vec![read("b"), int(100)]), read("c")),
+                        add(
+                            prim(PrimOp::Mul, vec![force(var("t")), int(10_000)]),
+                            var("bc"),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    let turn = let_(
+        "b",
+        leaf(7),
+        let_(
+            "v",
+            add(read("b"), read("p")),
+            tail_call(
+                "go",
+                vec![
+                    leaf(9),
+                    sub(var("n"), int(1)),
+                    add(prim(PrimOp::Mul, vec![var("acc"), int(3)]), var("v")),
+                ],
+            ),
+        ),
+    );
+    let go = if_(
+        prim(PrimOp::Eq, vec![var("n"), int(0)]),
+        add(var("acc"), read("p")),
+        turn,
+    );
+    let m = module(vec![
+        func(
+            "read",
+            false,
+            &[("x", Unknown)],
+            Scalar,
+            split(force(var("x")), &["f"], force(var("f"))),
+        ),
+        func("thunk", true, &[("s", Scalar)], Scalar, thunk),
+        func(
+            "go",
+            false,
+            &[("p", Unknown), ("n", Scalar), ("acc", Scalar)],
+            Scalar,
+            go,
+        ),
+        func(
+            "turns",
+            true,
+            &[("s", Scalar)],
+            Scalar,
+            call("go", vec![leaf(50), var("s"), int(0)]),
+        ),
+    ]);
+    let mut acc = 0;
+    let mut p = 50;
+    for _ in 0..6 {
+        acc = acc * 3 + 7 + p;
+        p = 9;
+    }
+    let calls = [("thunk".to_owned(), 10), ("turns".to_owned(), 6)];
+    assert_values(&m, &calls, &[10_010_203, acc + p], "users");
+}

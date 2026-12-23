@@ -524,7 +524,8 @@ pub(crate) fn allocate_linear_scan_excluding(
 }
 
 /// Packs non-overlapping `AllocCon { is_local: true }` stack regions using `plan.intervals`
-/// extended across `Copy`/`Force`/`Select`/block-param aliases and interior field uses.
+/// extended across `Copy`/`Force`/`Select`/block-param aliases, interior field uses, and the
+/// constructors, closures, and thunks that hold the region (ADR 0174 I1).
 /// Returns `(relative_byte_offset_by_vreg, total_local_bytes)`.
 pub(crate) fn pack_local_alloc_slots(
     func: &SsaFunc,
@@ -564,10 +565,23 @@ pub(crate) fn pack_local_alloc_slots(
                         changed |= extend_end(&mut eff, *then_val, dst_end);
                         changed |= extend_end(&mut eff, *else_val, dst_end);
                     }
-                    SsaInst::AllocCon {
+                    // A value on the heap can refer to a local constructor too: the escape
+                    // analysis keeps both in the function, but only one of them on the stack.
+                    SsaInst::AllocCon { dst, fields, .. }
+                    | SsaInst::AllocReuse { dst, fields, .. }
+                    | SsaInst::MakeClosure {
                         dst,
-                        fields,
-                        is_local: true,
+                        captures: fields,
+                        ..
+                    }
+                    | SsaInst::MakeBounceClosure {
+                        dst,
+                        captures: fields,
+                        ..
+                    }
+                    | SsaInst::AllocThunk {
+                        dst,
+                        captures: fields,
                         ..
                     } => {
                         let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
