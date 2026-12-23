@@ -1,6 +1,6 @@
 # ADR 0185: 正確な整数の `2^4096` の上限を無くし、多倍長の計算を IR で一度だけ書く
 
-Status: superseded-pending {"changes":[{"part":"「割り当て」のうち、macOS と Linux のライブラリと実行形式で、64 KB までの塊を 2 の冪に切り上げて free list に入れること","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"},{"part":"正確な計算を持つ実行形式が、ライブラリと同じ割り当てを使うこと","by":["docs/adr/0239-reclaim-values-in-native-executables.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0172-fix-koka-exact-integer-edges.md","docs/adr/0174-keep-local-constructor-fields-alive.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0228-share-wasm-locals-in-large-functions.md"]}
+Status: superseded {"changes":[{"part":"「割り当て」のうち、macOS と Linux のライブラリと実行形式で、64 KB までの塊を 2 の冪に切り上げて free list に入れること","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"},{"part":"正確な計算を持つ実行形式が、ライブラリと同じ割り当てを使うこと","by":["docs/adr/0239-reclaim-values-in-native-executables.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0172-fix-koka-exact-integer-edges.md","docs/adr/0174-keep-local-constructor-fields-alive.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0228-share-wasm-locals-in-large-functions.md"]}
 
 ## 文脈
 
