@@ -13,7 +13,8 @@
 #
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of pull request 181 on 2026-12-23 (adr0182_i1:
-# the slowest run of 2026-12-22, since it varies most). Other tests count as 6 seconds, their
+# the slowest run of 2026-12-22, since it varies most). The rows of adr0223, adr0226 and adr0230
+# are estimates from their times on macOS. Other tests count as 6 seconds, their
 # mean. A missing or old entry only makes the shards less even.
 set -eu
 
@@ -23,6 +24,7 @@ adr0184::adr0184_i8_unsupported_declarations_are_errors 85
 adr0180::adr0180_i3_class_names_resolve_in_scope 69
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 60
 adr0189::adr0189_i7_unsupported_syntax_is_an_error 60
+adr0230::adr0230_i1_order_of_synonyms_has_no_meaning 30
 adr0189::adr0189_i1_flag_api_and_pragma_agree 59
 adr0173::adr0173_i8_types_are_distinct 58
 adr0183::adr0183_i1_nested_bang_patterns 50

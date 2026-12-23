@@ -2837,6 +2837,54 @@ fn refs_in(n: &CstNode, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The type synonyms of a module, each after the ones that it uses. A synonym is replaced by
+/// its right side where it is used, so a cycle has no meaning.
+fn synonyms_in_order<'a>(module: &str, decls: &[&'a CstNode]) -> R<Vec<(String, &'a CstNode)>> {
+    fn uses(n: &CstNode, out: &mut BTreeSet<String>) {
+        if n.kind == "QConId" {
+            out.insert(text(n));
+        }
+        for c in &n.children {
+            uses(c, out);
+        }
+    }
+    let mut names = Vec::new();
+    let mut decl_of = BTreeMap::new();
+    let mut deps = BTreeMap::new();
+    for tsd in decls.iter().filter_map(|td| td.child_rule("TypeDecl")) {
+        let name = tsd.child_rule("ConId").map(text).ok_or("bad type")?;
+        let mut used = BTreeSet::new();
+        uses(tsd.child_rule("TypeExpr").ok_or("bad type")?, &mut used);
+        // `Main.B` in `Main` is `B`.
+        let own: Vec<String> = used
+            .iter()
+            .filter_map(|u| Some(u.strip_prefix(module)?.strip_prefix('.')?.to_owned()))
+            .collect();
+        used.extend(own);
+        if decl_of.insert(name.clone(), tsd).is_some() {
+            return Err(format!("type '{name}' is defined twice"));
+        }
+        names.push(name.clone());
+        deps.insert(name, used);
+    }
+    let mut out = Vec::new();
+    for group in sccs(&names, &deps) {
+        if group.len() > 1 || deps[&group[0]].contains(&group[0]) {
+            let cycle: Vec<&str> = names
+                .iter()
+                .filter(|n| group.contains(n))
+                .map(String::as_str)
+                .collect();
+            return Err(format!("cycle in type synonyms: {}", cycle.join(", ")));
+        }
+        out.extend(group.into_iter().map(|n| {
+            let tsd = decl_of[&n];
+            (n, tsd)
+        }));
+    }
+    Ok(out)
+}
+
 /// Strongly connected components in dependency order (Tarjan).
 fn sccs(names: &[String], deps: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
     struct St<'a> {
@@ -3823,37 +3871,34 @@ impl<'p> Infer<'p> {
             }
         }
         self.check_deriving(decls)?;
-        // Type synonyms, in order (a synonym may use earlier ones).
-        for td in decls {
-            if let Some(tsd) = td.child_rule("TypeDecl") {
-                let name = tsd.child_rule("ConId").map(text).ok_or("bad type")?;
-                let params: Vec<String> = tsd
-                    .child_rules("TyParam")
-                    .iter()
-                    .map(|p| p.child_rule("VarId").map(text).unwrap_or_default())
-                    .collect();
-                let te = tsd.child_rule("TypeExpr").ok_or("bad type")?;
-                let vars: BTreeMap<String, Ty> = params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
-                    .collect();
-                let (_, rhs) = TyConv {
-                    inf: self,
-                    depth: 0,
-                    vars,
-                    allow_new: false,
-                    next: Box::new(|| tcon("?")),
-                }
-                .type_expr(te)?;
-                self.scope.add_type(
-                    name,
-                    TypeEntity::Synonym {
-                        params: params.len(),
-                        rhs,
-                    },
-                );
+        // Type synonyms, after the ones that they use (ADR 0230).
+        for (name, tsd) in synonyms_in_order(&self.module, decls)? {
+            let params: Vec<String> = tsd
+                .child_rules("TyParam")
+                .iter()
+                .map(|p| p.child_rule("VarId").map(text).unwrap_or_default())
+                .collect();
+            let te = tsd.child_rule("TypeExpr").ok_or("bad type")?;
+            let vars: BTreeMap<String, Ty> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
+                .collect();
+            let (_, rhs) = TyConv {
+                inf: self,
+                depth: 0,
+                vars,
+                allow_new: false,
+                next: Box::new(|| tcon("?")),
             }
+            .type_expr(te)?;
+            self.scope.add_type(
+                name,
+                TypeEntity::Synonym {
+                    params: params.len(),
+                    rhs,
+                },
+            );
         }
         // Constructors and fields.
         for dd in datas {
