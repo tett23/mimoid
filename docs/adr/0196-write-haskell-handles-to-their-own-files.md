@@ -1,6 +1,6 @@
 # ADR 0196: Haskell の `Handle` への入出力を、その `Handle` のファイルで行う
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"失敗の番号に `-12` を、`Handle` の表に「使用中」の印を足し、`hClose` を待たせること","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"}]
 
 ## 文脈
 

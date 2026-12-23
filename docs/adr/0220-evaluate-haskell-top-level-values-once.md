@@ -1,6 +1,6 @@
 # ADR 0220: Haskell の一番上の値を、一度だけ評価する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"「循環」の節の報告の前に、ほかのスレッドの評価を待つこと","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"}]
 
 ## 文脈
 
