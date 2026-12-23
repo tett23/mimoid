@@ -1,6 +1,6 @@
 # ADR 0182: 深い再帰を持つプログラムを、コードを変換せずに大きなスタックの上で動かす
 
-Status: accepted
+Status: superseded [{"part":"実装しないこと","by":["docs/adr/0193-report-exceptions-that-leave-library-functions.md"],"kind":"replace"}]
 
 ## 文脈
 

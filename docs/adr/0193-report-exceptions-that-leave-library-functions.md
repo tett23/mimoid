@@ -1,6 +1,6 @@
 # ADR 0193: ライブラリの関数から抜けた例外をホストに知らせ、次の呼び出しへ持ち越さない
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
