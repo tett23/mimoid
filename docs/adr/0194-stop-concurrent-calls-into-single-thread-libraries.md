@@ -1,6 +1,6 @@
 # ADR 0194: シングルスレッドのライブラリを 2 つのスレッドから同時に呼んだら、決まった形で止める
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
