@@ -1,27 +1,57 @@
--- Sets (ADR 0049, ADR 0069).
+-- Sets (ADR 0049, ADR 0069, ADR 0199).
 module Data.Set
   ( Set
+  , size
+  , null
+  , member
+  , notMember
+  , lookupLT
+  , lookupGT
+  , lookupLE
+  , lookupGE
   , empty
   , singleton
   , insert
-  , member
-  , notMember
   , delete
-  , null
-  , size
   , union
   , unions
-  , intersection
   , difference
+  , (\\)
+  , intersection
   , disjoint
+  , isSubsetOf
+  , isProperSubsetOf
+  , cartesianProduct
+  , powerSet
   , map
-  , filter
+  , mapMonotonic
+  , foldr
+  , foldl
+  , foldr'
+  , foldl'
   , toAscList
+  , toDescList
   , toList
   , elems
   , fromList
-  , foldl'
+  , fromAscList
+  , fromDescList
+  , fromDistinctAscList
+  , filter
+  , partition
+  , split
+  , splitMember
+  , elemAt
+  , lookupMin
+  , lookupMax
+  , findMin
+  , findMax
+  , deleteMin
+  , deleteMax
+  , minView
+  , maxView
+  , valid
   ) where
 
-import Prelude hiding (null, foldl', map, filter, toList)
+import Prelude hiding (filter, foldl, foldl', foldr, map, null, toList)
 import Data.Set.Internal
