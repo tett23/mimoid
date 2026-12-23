@@ -87,6 +87,43 @@ struct EmitCtx<'a> {
 /// the value.
 const MAX_LOCALS_TIMES_SMALL_INT_TESTS: usize = 1 << 20;
 
+/// The most registers times branches in a function that gives each register a local of its own.
+/// Both compilers of V8 keep a state of every local for every branch, so larger functions share
+/// locals (root ADR 0228).
+const MAX_REGS_TIMES_BRANCHES: usize = 1 << 20;
+
+/// Whether registers share locals. Counts the blocks, and the `Dup` and `Drop` that may test
+/// for an immediate, whether or not `inline_small_int_test` removes the test.
+fn shares_locals(func: &SsaFunc) -> bool {
+    let tests = func
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter(|inst| {
+            matches!(inst, SsaInst::Dup { src } | SsaInst::Drop { src }
+                if func.vreg_types.get(*src).is_none_or(|t| t.may_be_heap_ptr()
+                    && !matches!(t, ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)))
+        })
+        .count();
+    func.num_vregs.saturating_mul(func.blocks.len() + tests) > MAX_REGS_TIMES_BRANCHES
+}
+
+/// Stops when a register may be read before it is defined. Sharing would change what it reads;
+/// a release build gives it a local of its own instead (root ADR 0228).
+#[cfg(debug_assertions)]
+fn check_definitions(func: &SsaFunc) {
+    #[cfg(test)]
+    if tests::ALLOW_UNDEFINED_READS.get() {
+        return;
+    }
+    let undefined = mimoid_ir::mssa::undefined_reads(func);
+    assert!(
+        undefined.is_empty(),
+        "{}: registers {undefined:?} are read before they are defined",
+        func.name
+    );
+}
+
 fn small_int_rc_count(func: &SsaFunc) -> usize {
     func.blocks
         .iter()
@@ -118,6 +155,8 @@ pub(super) fn build_ssa_func_body(
     func: &SsaFunc,
     env: &WasmEmitEnv<'_>,
 ) -> Result<Vec<u8>, LowerError> {
+    #[cfg(debug_assertions)]
+    check_definitions(func);
     let mut vreg_to_local = vec![u32::MAX; func.num_vregs];
     let mut next_local = 0u32;
     for &p in &func.params {
@@ -128,16 +167,22 @@ pub(super) fn build_ssa_func_body(
         next_local += 1;
     }
     let non_param_start = next_local;
-    let mut simd_vregs = Vec::new();
-    for (v, slot) in vreg_to_local.iter_mut().enumerate().take(func.num_vregs) {
-        if *slot == u32::MAX {
-            let is_simd = matches!(
+    let is_simd: Vec<bool> = (0..func.num_vregs)
+        .map(|v| {
+            matches!(
                 func.vreg_types.get(v),
                 Some(ValType::Simd128 | ValType::Simd256)
-            );
-            if is_simd {
-                simd_vregs.push(v);
-            } else {
+            )
+        })
+        .collect();
+    let simd_vregs: Vec<VReg> = (0..func.num_vregs)
+        .filter(|&v| is_simd[v] && vreg_to_local[v] == u32::MAX)
+        .collect();
+    if shares_locals(func) {
+        next_local = mimoid_ir::mssa::share_locals(func, &mut vreg_to_local, &is_simd, next_local);
+    } else {
+        for (slot, is_simd) in vreg_to_local.iter_mut().zip(&is_simd) {
+            if *slot == u32::MAX && !is_simd {
                 *slot = next_local;
                 next_local += 1;
             }
@@ -2876,10 +2921,15 @@ fn emit_edge_args(
 }
 
 #[cfg(test)]
+#[path = "../../../../tests/support/capped.rs"]
+mod capped;
+
+#[cfg(test)]
 mod tests {
     use super::super::{TailCallMode, emit_wasm_wasip1};
+    use super::shares_locals;
     use mimoid_ir::builtins::ValType;
-    use mimoid_ir::mcore::Purity;
+    use mimoid_ir::mcore::{PrimOp, Purity};
     use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 
     #[test]
@@ -2921,5 +2971,188 @@ mod tests {
                 .contains("backend has no lowering for builtin 'nope' with 0 argument(s)"),
             "{err:?}"
         );
+    }
+
+    thread_local! {
+        /// Lets a test build functions that `check_definitions` stops.
+        pub(super) static ALLOW_UNDEFINED_READS: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    fn add(dst: usize, lhs: usize, rhs: usize) -> SsaInst {
+        SsaInst::BinOp {
+            dst,
+            op: PrimOp::Add,
+            lhs,
+            rhs,
+        }
+    }
+    fn block(id: usize, insts: Vec<SsaInst>, term: SsaTerm) -> SsaBlock {
+        SsaBlock {
+            id,
+            params: vec![],
+            insts,
+            term,
+        }
+    }
+    fn func(name: &str, num_vregs: usize, vreg_type: ValType, blocks: Vec<SsaBlock>) -> SsaFunc {
+        SsaFunc {
+            name: name.to_owned(),
+            is_pub: true,
+            params: vec![0],
+            borrowed_params: Default::default(),
+            unique_params: Default::default(),
+            returns_bounce: false,
+            step_func: None,
+            blocks,
+            num_vregs,
+            vreg_types: vec![vreg_type; num_vregs],
+            ret_type: vreg_type,
+            purity: Purity::TotalPure,
+        }
+    }
+    fn wasm(funcs: Vec<SsaFunc>) -> Vec<u8> {
+        let p = SsaProgram {
+            origins: Vec::new(),
+            thunk_origins: Default::default(),
+            cafs: Vec::new(),
+            funcs,
+            ctors: Default::default(),
+            host_effects: vec![],
+            reachable_ctors: None,
+        };
+        emit_wasm_wasip1(&p, TailCallMode::PlainCall).expect("emit wasm")
+    }
+
+    fn chain(num_vregs: usize) -> SsaFunc {
+        func(
+            "chain",
+            num_vregs,
+            ValType::Scalar,
+            vec![block(
+                0,
+                (1..100).map(|v| add(v, v - 1, v - 1)).collect(),
+                SsaTerm::Return { val: 99 },
+            )],
+        )
+    }
+
+    #[test]
+    fn adr0228_i4_limit_boundary() {
+        // One block without `Dup` and `Drop`, so the product is the number of registers.
+        assert!(!shares_locals(&chain(1 << 20)));
+        assert!(shares_locals(&chain((1 << 20) + 1)));
+
+        let rc = |ty| {
+            let mut f = func(
+                "rc",
+                1 << 19,
+                ty,
+                vec![block(
+                    0,
+                    vec![SsaInst::Dup { src: 0 }, SsaInst::Drop { src: 0 }],
+                    SsaTerm::Return { val: 0 },
+                )],
+            );
+            let above = shares_locals(&f);
+            f.blocks[0].insts.pop();
+            (above, shares_locals(&f))
+        };
+        for ty in [ValType::Unknown, ValType::SmallInt] {
+            assert_eq!(rc(ty), (true, false), "{ty:?}");
+        }
+        for ty in [
+            ValType::HeapPtr,
+            ValType::Bytes,
+            ValType::HostOpaque,
+            ValType::Scalar,
+            ValType::Float64,
+        ] {
+            assert_eq!(rc(ty), (false, false), "{ty:?}");
+        }
+    }
+
+    #[test]
+    fn adr0228_i5_same_output_twice() {
+        let emit = || wasm(vec![chain((1 << 20) + 1)]);
+        assert_eq!(emit(), emit());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "one: registers [3] are read before they are defined")]
+    fn adr0228_i6_undefined_reads_stop_a_debug_build() {
+        wasm(vec![undefined_in_one_block(6)]);
+    }
+
+    /// Nothing defines 3. 1 and 2 end before 4 starts.
+    fn undefined_in_one_block(num_vregs: usize) -> SsaFunc {
+        let insts = vec![add(1, 0, 0), add(2, 1, 1), add(4, 3, 0)];
+        let blocks = vec![block(0, insts, SsaTerm::Return { val: 4 })];
+        func("one", num_vregs, ValType::Scalar, blocks)
+    }
+    /// Only one side of the branch defines 3.
+    fn undefined_on_one_side(num_vregs: usize) -> SsaFunc {
+        let branch = SsaTerm::CondBr {
+            cond: 0,
+            then_target: 1,
+            then_args: vec![],
+            else_target: 2,
+            else_args: vec![],
+        };
+        let next = SsaTerm::Br {
+            target: 2,
+            args: vec![],
+        };
+        let blocks = vec![
+            block(0, vec![add(1, 0, 0), add(2, 1, 1)], branch),
+            block(1, vec![add(3, 0, 0)], next),
+            block(2, vec![add(4, 3, 0)], SsaTerm::Return { val: 4 }),
+        ];
+        func("two", num_vregs, ValType::Scalar, blocks)
+    }
+
+    #[test]
+    fn adr0228_i6_undefined_reads_stay_zero() {
+        ALLOW_UNDEFINED_READS.set(true);
+        let outputs: Vec<String> = [6, (1 << 20) + 1]
+            .into_iter()
+            .map(|num_vregs| {
+                let funcs = vec![
+                    undefined_in_one_block(num_vregs),
+                    undefined_on_one_side(num_vregs),
+                ];
+                assert!(funcs.iter().all(|f| shares_locals(f) == (num_vregs > 6)));
+                run_in_node(&wasm(funcs), num_vregs)
+            })
+            .collect();
+        ALLOW_UNDEFINED_READS.set(false);
+        // `two(0)` comes from the side that does not define 3.
+        assert_eq!(outputs, ["7 21 0", "7 21 0"]);
+    }
+
+    fn run_in_node(wasm: &[u8], tag: usize) -> String {
+        let dir = std::env::temp_dir().join(format!("mimoid_adr0228_{}_{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("m.wasm");
+        std::fs::write(&path, wasm).expect("write wasm");
+        let script = "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));\
+            const imports = {};\
+            for (const { module, name } of WebAssembly.Module.imports(m))\
+              (imports[module] ??= {})[name] = () => 0;\
+            const { one, two } = new WebAssembly.Instance(m, imports).exports;\
+            console.log(`${one(7n)} ${two(7n)} ${two(0n)}`);";
+        let mut node = std::process::Command::new("node");
+        let (out, _) = super::capped::output_below(node.args(["-e", script]).arg(&path), 1000);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout)
+            .expect("UTF-8")
+            .trim()
+            .to_owned()
     }
 }
