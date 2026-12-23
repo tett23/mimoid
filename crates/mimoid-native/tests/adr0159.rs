@@ -381,6 +381,8 @@ const C_COMMON_PRELUDE: &str = r#"
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS MAP_ANON
 #endif
@@ -523,6 +525,25 @@ int main(void) {{
     if (rd64(arena1 ? (uint8_t *)(uintptr_t)arena1 : NULL, 0) != 0) {{ fprintf(stderr, "arena1 prev != 0\n"); return 15; }}
     if (rd64((uint8_t *)(uintptr_t)arena1, 24) != 0) {{ fprintf(stderr, "arena1 reserved != 0\n"); return 16; }}
 
+#ifndef _WIN32
+    // A block above 256 bytes is outside the arenas, and it ends the use of arena 1 (ADR 0239).
+    uint64_t s3 = test_mimoid_alloc(16u * 1024u * 1024u);
+    write_str_obj(s3);
+    uint64_t s4 = test_mimoid_alloc(401);
+    write_str_obj(s4);
+    uint64_t s2 = test_mimoid_alloc(32);
+    write_str_obj(s2);
+    uint64_t arena2 = rd64(data, OFF_ARENA_HEAD);
+    if (arena2 == arena1 || s2 != arena2 + 32) {{ fprintf(stderr, "arena2 not allocated\n"); return 17; }}
+    if (rd64((uint8_t *)(uintptr_t)arena2, 0) != arena1) {{ fprintf(stderr, "arena2 prev != arena1\n"); return 18; }}
+    if (rd64((uint8_t *)(uintptr_t)arena1, 16) != s1 + 32) {{ fprintf(stderr, "arena1 used_end mismatch\n"); return 19; }}
+    if (test_mimoid_is_string(s1) != 1) {{ fprintf(stderr, "real s1 failed\n"); return 22; }}
+    if (test_mimoid_is_string(s2) != 1) {{ fprintf(stderr, "real s2 failed\n"); return 23; }}
+    if (test_mimoid_is_string(s3) != 1) {{ fprintf(stderr, "real s3 (16 MiB) failed\n"); return 24; }}
+    if (test_mimoid_is_string(s4) != 1) {{ fprintf(stderr, "real s4 (span) failed\n"); return 25; }}
+    write_str_obj(s4 + 32);
+    if (test_mimoid_is_string(s4 + 32) != 0) {{ fprintf(stderr, "inside a span block\n"); return 26; }}
+#else
     // Force arena 2 via 16 MiB alloc.
     (void)test_mimoid_alloc(16u * 1024u * 1024u);
     uint64_t arena2 = rd64(data, OFF_ARENA_HEAD);
@@ -541,6 +562,7 @@ int main(void) {{
 
     if (test_mimoid_is_string(s1) != 1) {{ fprintf(stderr, "real s1 failed\n"); return 22; }}
     if (test_mimoid_is_string(s3) != 1) {{ fprintf(stderr, "real s3 (>16MiB) failed\n"); return 23; }}
+#endif
     return 0;
 }}
 "#
@@ -881,10 +903,6 @@ fn adr0159_i3_unsigned_bounds_and_overflow_safe() {
             ..CompileOptions::default()
         };
         let obj = emit_raw_obj(&dummy_program(), target, &opts, true);
-        assert!(
-            obj.rodata.is_empty(),
-            "dummy_program should have empty rodata for exact __mimoid_is_string scan"
-        );
         let (start, end) = sym_bounds(&obj, "__mimoid_is_string");
         let code = &obj.text[start..end];
         if is_aarch64_target(target) {
@@ -921,8 +939,29 @@ fn adr0159_i3_unsigned_bounds_and_overflow_safe() {
         r#"{C_COMMON_PRELUDE}
 int main(void) {{
     uint8_t *data = test_mimoid_data_ptr();
-    // size + 32 overflow on slow path must return 0 cleanly without allocating an arena.
+    // Sizes near 2^64 wrap around when they are rounded up: runtime error 4 since ADR 0239, not a
+    // small block. Each is asked for before and after the switch to reclaiming values.
+#ifndef _WIN32
+    static const uint64_t below[] = {{1, 2, 7, 8, 9, 16, 17, 32, 4095, 4096, 4119, 4120, 4128, 8192,
+                                     1ULL << 62, 1ULL << 63}};
+    for (int late = 0; late < 2; late++) {{
+        for (size_t k = 0; k < sizeof below / sizeof *below; k++) {{
+            pid_t child = fork();
+            if (child == 0) {{
+                if (late && !test_mimoid_alloc(20u * 1024u * 1024u)) _exit(5);
+                (void)test_mimoid_alloc(0 - below[k]);
+                _exit(6);
+            }}
+            int status = 0;
+            if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 70) {{
+                fprintf(stderr, "2^64 - %llu, late %d: status %d\n", (unsigned long long)below[k], late, status);
+                return 6;
+            }}
+        }}
+    }}
+#else
     if (test_mimoid_alloc(0xFFFFFFFFFFFFFFF0ULL) != 0) {{ fprintf(stderr, "overflow alloc != 0\n"); return 6; }}
+#endif
     if (rd64(data, OFF_ARENA_HEAD) != 0) {{ fprintf(stderr, "overflow alloc mutated ARENA_HEAD\n"); return 7; }}
     uint64_t s = test_mimoid_alloc(16);
     write_str_obj(s);
@@ -950,7 +989,7 @@ fn adr0159_i4_a3_a4_reset_heap_clears_multi_arena_and_darwin_imports() {
     // A3 & A4: inspect extern_imports across targets and modes.
     let prog = dummy_program();
 
-    // Normal Darwin EmitKind::Exe (!is_library && !metering_active): must NOT import _munmap.
+    // Darwin EmitKind::Exe returns large blocks since ADR 0239: MUST import _munmap.
     let darwin_exe_opts = CompileOptions {
         emit: EmitKind::Exe,
         target: TargetTriple::Aarch64AppleDarwin,
@@ -963,17 +1002,9 @@ fn adr0159_i4_a3_a4_reset_heap_clears_multi_arena_and_darwin_imports() {
         true,
     );
     assert!(
-        !darwin_exe_obj.extern_imports.iter().any(|s| s == "_munmap"),
-        "normal Darwin Exe must not import _munmap, got {:?}",
+        darwin_exe_obj.extern_imports.iter().any(|s| s == "_munmap"),
+        "Darwin Exe must import _munmap, got {:?}",
         darwin_exe_obj.extern_imports
-    );
-    let darwin_exe_bin = emit_native_with_options(&prog, &darwin_exe_opts, &AbiManifest::default())
-        .expect("emit Darwin exe");
-    assert!(
-        !darwin_exe_bin
-            .windows(b"_munmap".len())
-            .any(|w| w == b"_munmap"),
-        "normal Darwin Exe binary must not contain _munmap import"
     );
 
     // Darwin as_exe with metering_active: MUST import _munmap.

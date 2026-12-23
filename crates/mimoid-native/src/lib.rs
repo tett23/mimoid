@@ -1170,7 +1170,13 @@ pub(crate) const DATA_OFF_SPAN_ALL: usize = 576;
 pub(crate) const DATA_OFF_BIG_HEAD: usize = 584;
 /// One empty continuation chunk kept for the next push, or 0.
 pub(crate) const DATA_OFF_FORCE_CONT_SPARE: usize = 592;
-pub(crate) const NATIVE_DATA_SIZE: usize = 600;
+/// Executables: nonzero once the first arena is used up (ADR 0239).
+pub(crate) const DATA_OFF_EXE_LATE: usize = 600;
+/// Executables: start of the first arena, or `0` when there is none (ADR 0239).
+pub(crate) const DATA_OFF_EXE_FIRST: usize = 608;
+/// Executables: free lists of blocks up to 256 bytes. The list of `n` bytes is at `n` (ADR 0239).
+pub(crate) const DATA_OFF_EXE_BINS: usize = 616;
+pub(crate) const NATIVE_DATA_SIZE: usize = DATA_OFF_EXE_BINS + 264;
 pub(crate) const NATIVE_ALLOC_COOKIE_SPAN: u64 = 0x4D49_4D4F_5350_414E; // "MIMOSPAN"
 /// Largest block of a span. A larger one gets a mapping of its own.
 pub(crate) const SPAN_MAX_BLOCK: u64 = 65536;
@@ -1196,6 +1202,51 @@ pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
 pub(crate) const NATIVE_ALLOC_COOKIE_MMAP: u64 = 0x4D49_4D4F_4D4D_4150; // "MIMOMMAP"
 pub(crate) const NATIVE_FREELIST_BIN_SIZES: [usize; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
 pub(crate) const NATIVE_ARENA_BYTES: u64 = 16 * 1024 * 1024;
+/// Binary logarithm of the bytes that an executable allocates before it starts to reclaim values.
+/// Tests build with `--cfg mimoid_small_first_arena` to reach the switch early (ADR 0239 A4).
+pub(crate) const EXE_FIRST_ARENA_LOG2: u32 = if cfg!(mimoid_small_first_arena) {
+    14
+} else {
+    24
+};
+/// Largest block of an executable that has the 8-byte header and its own free list (ADR 0239).
+pub(crate) const EXE_SMALL_MAX: u32 = 256;
+
+/// How the output gets and returns the memory of values (ADR 0239).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeapPlan {
+    /// The allocator of libraries, which counts the bytes in use.
+    Library,
+    /// Windows executables never return memory.
+    Never,
+    /// Executables with thunks or mutable cells reclaim from the start.
+    Reclaim,
+    /// Other executables only bump until the first arena is used up, and reclaim after that.
+    Switch,
+}
+
+impl HeapPlan {
+    fn new(as_exe: bool, os: NativeOsKind, opts: &CompileOptions, updates_cells: bool) -> Self {
+        if !as_exe {
+            Self::Library
+        } else if os.is_windows() {
+            Self::Never
+        } else if opts.limits.metering != MeteringMode::Disabled
+            || opts.concurrency == ConcurrencyMode::MultiThread
+        {
+            Self::Library
+        } else if updates_cells {
+            Self::Reclaim
+        } else {
+            Self::Switch
+        }
+    }
+
+    /// Blocks up to `EXE_SMALL_MAX` bytes have the 8-byte header.
+    const fn has_short_headers(self) -> bool {
+        matches!(self, Self::Reclaim | Self::Switch)
+    }
+}
 
 pub(crate) const NATIVE_ERR_STEP_LIMIT: u64 = 1;
 pub(crate) const NATIVE_ERR_DEPTH_LIMIT: u64 = 2;
@@ -1228,6 +1279,8 @@ pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
 pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
 /// Message written to fd 2 when a cyclic thunk has no origin (ADR 0161).
 pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
+/// Message written to fd 2 when an executable gets no memory for a value (ADR 0239).
+pub(crate) const OUT_OF_MEMORY_MESSAGE: &str = "mimoid: runtime error 4: out of memory\n";
 /// Message written to fd 2 when `main` returns with an uncaught exception (ADR 0167).
 pub(crate) const UNCAUGHT_EXCEPTION_MESSAGE: &str = "mimoid: runtime error 9: uncaught exception\n";
 /// Message written to fd 2 when a second thread enters a single-threaded library (ADR 0194).
@@ -1733,7 +1786,7 @@ pub fn emit_native_with_options_profiled(
                 program,
                 NativeOsKind::LinuxGnu,
                 opts,
-                as_exe || emit == EmitKind::SharedLib,
+                as_exe,
             )?;
             let prof = collect_profile.then(|| profile_native_object(&obj, target));
             let bytes = if use_full {
@@ -1767,12 +1820,7 @@ pub fn emit_native_with_options_profiled(
             } else {
                 NativeOsKind::LinuxGnu
             };
-            let obj = x86_64::emit_x86_64_program_with_options(
-                program,
-                os,
-                opts,
-                as_exe || emit == EmitKind::SharedLib,
-            )?;
+            let obj = x86_64::emit_x86_64_program_with_options(program, os, opts, as_exe)?;
             let prof = collect_profile.then(|| profile_native_object(&obj, target));
             let bytes = if use_full {
                 link_object_with_options(obj, linker::LinkTargetFormat::Elf64X86_64, opts)?
