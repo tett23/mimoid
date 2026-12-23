@@ -113,7 +113,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("EmptyDataDeriving", Syntax),
     implying(
         "ExistentialQuantification",
-        RejectUse,
+        Syntax,
         &[("ExplicitForAll", true)],
     ),
     ext("ExplicitForAll", Syntax),
@@ -133,7 +133,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
         RejectUse,
         &[("MultiParamTypeClasses", true)],
     ),
-    ext("GADTSyntax", RejectUse),
+    ext("GADTSyntax", Syntax),
     implying(
         "GADTs",
         RejectUse,

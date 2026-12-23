@@ -119,6 +119,17 @@ impl Ty {
     }
 }
 
+impl Ty {
+    /// The type without the modules of its type constructors.
+    pub(crate) fn unqualified(&self) -> Ty {
+        match self {
+            Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
+            Ty::App(f, a) => tapp(f.unqualified(), a.unqualified()),
+            Ty::Var(_) | Ty::Gen(_) => self.clone(),
+        }
+    }
+}
+
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn go(t: &Ty, prec: u8, f: &mut fmt::Formatter<'_>) -> fmt::Result {

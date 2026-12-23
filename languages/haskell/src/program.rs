@@ -49,6 +49,10 @@ pub struct HaskellCtorSig {
     pub arity: usize,
     pub fields: Vec<String>,
     pub scheme: Scheme,
+    /// Whether the constructor has type variables or a context of its own. Its values hold
+    /// dictionaries before the fields, so only Haskell code can make them or take them apart
+    /// (ADR 0183).
+    pub is_existential: bool,
 }
 
 /// Exported algebraic data type metadata.
@@ -1305,6 +1309,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
                             arity: c.arity,
                             fields: c.fields.clone(),
                             scheme: c.scheme.clone(),
+                            is_existential: c.is_existential(),
                         })
                     })
                     .collect();

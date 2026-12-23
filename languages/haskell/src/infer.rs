@@ -113,7 +113,11 @@ pub struct CtorInfo {
     pub name: String,
     pub module: String,
     pub type_name: String,
+    /// The type as a function. The type variables that the data type does not have come after
+    /// the ones that it has, and a value also holds the dictionaries of the constraints.
     pub scheme: Scheme,
+    /// The number of type variables that the data type does not have (ADR 0183).
+    pub hidden_vars: u32,
     pub fields: Vec<String>,
     pub strict_fields: Vec<bool>,
     pub is_newtype: bool,
@@ -122,6 +126,27 @@ pub struct CtorInfo {
     pub is_infix: bool,
     /// All constructors of the type, in declaration order.
     pub siblings: Vec<String>,
+}
+
+impl CtorInfo {
+    /// Whether a pattern of the constructor brings type variables or dictionaries into scope.
+    pub fn is_existential(&self) -> bool {
+        self.hidden_vars > 0 || !self.scheme.preds.is_empty()
+    }
+
+    /// The number of fields in memory: the dictionaries, then the fields of the source.
+    pub fn slots(&self) -> usize {
+        self.scheme.preds.len() + self.arity
+    }
+
+    /// Whether the type of field `i` has a variable that the data type does not have. Such a
+    /// field has no selector function.
+    pub fn hides_field(&self, i: usize) -> bool {
+        let (args, _) = split_fun(&self.scheme.ty, self.arity);
+        let first = self.scheme.ngen - self.hidden_vars;
+        args.get(i)
+            .is_some_and(|t| (first..self.scheme.ngen).any(|v| has_gen(t, v)))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -243,6 +268,9 @@ pub struct TypeInfo {
     pub binding_dicts: BTreeMap<String, Vec<String>>,
     /// The dictionary parameters of local bindings, by their first clause.
     pub local_dicts: HashMap<Key, Vec<String>>,
+    /// The parameters for the dictionaries that a constructor pattern takes from the value, by
+    /// the node of the constructor.
+    pub pattern_dicts: HashMap<Key, Vec<String>>,
     /// Instances declared in this module (indices into `Program::instances`).
     pub module_instances: Vec<usize>,
     /// The symbols of the top-level functions of this module.
@@ -688,6 +716,11 @@ pub struct Infer<'p> {
     binding_dicts: BTreeMap<String, Vec<String>>,
     /// The dictionary parameters of local bindings, by their first clause.
     local_dicts: HashMap<Key, Vec<String>>,
+    pattern_dicts: HashMap<Key, Vec<String>>,
+    /// The assumptions of the patterns whose variables are not in scope yet.
+    pattern_givens: Vec<Given>,
+    /// The number of patterns of existential constructors so far.
+    opened_patterns: usize,
     local_groups: Vec<LocalGroup>,
     /// The groups around the binding that is inferred, by the types that they generalize.
     enclosing_group: Option<usize>,
@@ -801,13 +834,21 @@ impl<'p> Infer<'p> {
         display_ty(&self.zonk(t))
     }
 
+    /// Makes `t` a type that `v` can stand for: it has no variable of an inner level. The error
+    /// is empty if `t` contains `v`.
     fn occurs_adjust(&mut self, v: u32, t: &Ty) -> R<()> {
         match self.prune(t) {
             Ty::Var(w) => {
                 if w == v {
-                    return Err("infinite type".to_owned());
+                    return Err(String::new());
                 }
                 let lv = self.levels[v as usize];
+                if self.levels[w as usize] > lv && self.rigid[w as usize] {
+                    return Err(format!(
+                        "type mismatch: the type variable '{}' would escape its scope",
+                        self.show(&Ty::Var(w))
+                    ));
+                }
                 if self.levels[w as usize] > lv {
                     self.levels[w as usize] = lv;
                 }
@@ -844,11 +885,15 @@ impl<'p> Infer<'p> {
     }
 
     fn bind(&mut self, v: u32, t: &Ty) -> R<()> {
-        self.occurs_adjust(v, t).map_err(|_| {
-            format!(
-                "infinite type: t{v} occurs in '{}' (type mismatch)",
-                self.show(t)
-            )
+        self.occurs_adjust(v, t).map_err(|e| {
+            if e.is_empty() {
+                format!(
+                    "infinite type: t{v} occurs in '{}' (type mismatch)",
+                    self.show(t)
+                )
+            } else {
+                e
+            }
         })?;
         self.subst[v as usize] = Some(t.clone());
         Ok(())
@@ -1091,6 +1136,96 @@ impl<'p> Infer<'p> {
         self.locals.pop();
         self.local_numbers.pop();
         r
+    }
+
+    /// The scope of the variables `binds` of the patterns that were just inferred, with the
+    /// dictionaries that the patterns give.
+    fn with_pattern_vars<T>(
+        &mut self,
+        binds: Vec<(String, Ty)>,
+        f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        let givens = std::mem::take(&mut self.pattern_givens);
+        self.with_givens(&givens, |s| s.with_scope(mono_binds(binds), f))
+    }
+
+    /// Infers `pats` and their scope with `f`. The type variables that the patterns bring into
+    /// scope must not be in a type from outside (ADR 0183).
+    fn with_patterns<T>(&mut self, pats: &[&CstNode], f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let outer_givens = std::mem::take(&mut self.pattern_givens);
+        let outer = self.level;
+        self.level += u32::from(self.may_open(pats));
+        let r = f(self);
+        self.level = outer;
+        self.pattern_givens = outer_givens;
+        r
+    }
+
+    /// [`Self::with_patterns`] for an expression of the type that `f` returns.
+    fn with_patterns_in(&mut self, pats: &[&CstNode], f: impl FnOnce(&mut Self) -> R<Ty>) -> R<Ty> {
+        if !self.may_open(pats) {
+            return self.with_patterns(pats, f);
+        }
+        let result = self.fresh();
+        let t = self.with_patterns(pats, f)?;
+        self.unify_at(&result, &t, "the scope of a pattern")?;
+        Ok(result)
+    }
+
+    /// Whether `pats` name an existential constructor.
+    fn may_open(&self, pats: &[&CstNode]) -> bool {
+        let mut names = BTreeSet::new();
+        for p in pats {
+            refs_in(p, &mut names);
+        }
+        names
+            .iter()
+            .any(|n| is_conname(n) && self.lookup_ctor(n).is_ok_and(|c| c.is_existential()))
+    }
+
+    /// Fails if patterns after `before` of `opened_patterns` are existential: the pattern
+    /// `what` has no scope for their type variables.
+    fn check_not_opened(&mut self, before: usize, what: &str) -> R<()> {
+        if self.opened_patterns == before {
+            return Ok(());
+        }
+        Err(format!(
+            "{what} cannot match a constructor with type variables or a context of its own; use 'case'"
+        ))
+    }
+
+    /// The type of the constructor `c` in a pattern of `node`. Its own type variables are new,
+    /// and its constraints become assumptions.
+    fn open_ctor(&mut self, node: &CstNode, c: &CtorInfo) -> Ty {
+        let known = c.scheme.ngen - c.hidden_vars;
+        let vars: Vec<Ty> = (0..c.scheme.ngen)
+            .map(|i| {
+                if i < known {
+                    self.fresh()
+                } else {
+                    self.fresh_rigid()
+                }
+            })
+            .collect();
+        let (ty, preds) = Self::instantiate_at(&c.scheme, &vars);
+        if c.is_existential() {
+            self.opened_patterns += 1;
+        }
+        let mut names = Vec::new();
+        for pred in preds {
+            self.fresh_dict += 1;
+            let name = format!("_pdict{}", self.fresh_dict);
+            self.pattern_givens.push(Given {
+                pred,
+                dict: Dict::Param(name.clone()),
+                last: false,
+            });
+            names.push(name);
+        }
+        if !names.is_empty() {
+            self.pattern_dicts.insert(key(node), names);
+        }
+        ty
     }
 
     /// Opens a scope that binds `names`, each with a number of its own.
@@ -2153,13 +2288,14 @@ impl Infer<'_> {
         }
         if is_conname(raw) {
             if let Ok(c) = self.lookup_ctor(raw) {
-                let (t, _) = self.instantiate(&c.scheme);
+                let (t, preds) = self.instantiate(&c.scheme);
+                let ids = preds.into_iter().map(|p| self.want(p)).collect();
                 self.occ_raw.push((
                     key(node),
                     base_of(raw).to_owned(),
                     c.module.clone(),
                     Resolved::Global(ValKind::Ctor),
-                    Vec::new(),
+                    ids,
                     t.clone(),
                 ));
                 return Ok(t);
@@ -2428,9 +2564,11 @@ impl Infer<'_> {
         let es = q.child_rules("Expr");
         if es.len() == 2 {
             let src = self.expr(es[1])?;
-            let (pt, binds) = self.pat_expr(es[0])?;
-            self.unify_at(&list(pt), &src, "a list comprehension generator")?;
-            return self.with_scope(mono_binds(binds), |s| s.list_comp(head, rest));
+            return self.with_patterns_in(&es[..1], |s| {
+                let (pt, binds) = s.pat_expr(es[0])?;
+                s.unify_at(&list(pt), &src, "a list comprehension generator")?;
+                s.with_pattern_vars(binds, |s| s.list_comp(head, rest))
+            });
         }
         let g = self.expr(es[0])?;
         self.unify_at(&tcon("Prelude.Bool"), &g, "a list comprehension guard")?;
@@ -2448,9 +2586,11 @@ impl Infer<'_> {
         let es = g.child_rules("Expr");
         if es.len() == 2 {
             let src = self.expr(es[1])?;
-            let (pt, binds) = self.pat_expr(es[0])?;
-            self.unify_at(&pt, &src, "a pattern guard")?;
-            return self.with_scope(mono_binds(binds), |s| s.check_guards(rest, k));
+            return self.with_patterns(&es[..1], |s| {
+                let (pt, binds) = s.pat_expr(es[0])?;
+                s.unify_at(&pt, &src, "a pattern guard")?;
+                s.with_pattern_vars(binds, |s| s.check_guards(rest, k))
+            });
         }
         let c = self.expr(es[0])?;
         self.unify_at(&tcon("Prelude.Bool"), &c, "a guard")?;
@@ -2496,16 +2636,19 @@ impl Infer<'_> {
         if let Some(alts) = cases_alts(l)? {
             return self.cases_expr(l, &alts);
         }
-        let mut binds = Vec::new();
-        let mut args = Vec::new();
-        for lp in l.child_rules("LamPat") {
-            let (t, b) = self.lam_pat(lp)?;
-            args.push(t);
-            binds.extend(b);
-        }
+        let pats = l.child_rules("LamPat");
         let body = l.child_rule("Expr").ok_or("bad lambda")?;
-        let r = self.with_scope(mono_binds(binds), |s| s.expr(body))?;
-        Ok(funs(args, r))
+        self.with_patterns_in(&pats, |s| {
+            let mut binds = Vec::new();
+            let mut args = Vec::new();
+            for lp in &pats {
+                let (t, b) = s.lam_pat(lp)?;
+                args.push(t);
+                binds.extend(b);
+            }
+            let r = s.with_pattern_vars(binds, |s| s.expr(body))?;
+            Ok(funs(args, r))
+        })
     }
 
     fn cases_expr(&mut self, l: &CstNode, alts: &[CasesAlt<'_>]) -> R<Ty> {
@@ -2519,16 +2662,18 @@ impl Infer<'_> {
         let first = plain.then(|| self.fresh());
         let res = self.fresh();
         for a in alts {
-            let mut binds: Vec<(String, Ty)> = first
-                .iter()
-                .map(|t| ("cases".to_owned(), t.clone()))
-                .collect();
-            for (p, at) in a.pats.iter().zip(&args) {
-                let (t, b) = self.pat_simple(p)?;
-                self.unify_at(at, &t, "a \\cases pattern")?;
-                binds.extend(b);
-            }
-            self.alt_rhs(a.rhs, a.wc, binds, &res)?;
+            self.with_patterns(&a.pats, |s| {
+                let mut binds: Vec<(String, Ty)> = first
+                    .iter()
+                    .map(|t| ("cases".to_owned(), t.clone()))
+                    .collect();
+                for (p, at) in a.pats.iter().zip(&args) {
+                    let (t, b) = s.pat_simple(p)?;
+                    s.unify_at(at, &t, "a \\cases pattern")?;
+                    binds.extend(b);
+                }
+                s.alt_rhs(a.rhs, a.wc, binds, &res)
+            })?;
         }
         Ok(funs(first.into_iter().chain(args).collect(), res))
     }
@@ -2547,10 +2692,12 @@ impl Infer<'_> {
     fn case_alt(&mut self, alt: &CstNode, scrut: &Ty, res: &Ty) -> R<()> {
         let at = alt.child_rule("CaseAltAt").ok_or("bad alternative")?;
         let pat = at.child_rule("OpExpr").ok_or("bad alternative")?;
-        let (pt, binds) = self.pat_op(pat)?;
-        self.unify_at(scrut, &pt, "a case pattern")?;
         let rhs = at.child_rule("CaseRhs").ok_or("bad alternative")?;
-        self.alt_rhs(rhs, at.child_rule("WhereClause"), binds, res)
+        self.with_patterns(&[pat], |s| {
+            let (pt, binds) = s.pat_op(pat)?;
+            s.unify_at(scrut, &pt, "a case pattern")?;
+            s.alt_rhs(rhs, at.child_rule("WhereClause"), binds, res)
+        })
     }
 
     /// The right-hand side of an alternative of `case`, `\case` or `\cases`.
@@ -2562,7 +2709,7 @@ impl Infer<'_> {
         res: &Ty,
     ) -> R<()> {
         let res = res.clone();
-        self.with_scope(mono_binds(binds), |s| {
+        self.with_pattern_vars(binds, |s| {
             s.with_where(wc, |s| {
                 if let Some(e) = rhs.child_rule("Expr") {
                     let t = s.expr(e)?;
@@ -2649,13 +2796,14 @@ impl Infer<'_> {
             let rhs = self.expr(es[1])?;
             let a = self.fresh();
             self.unify_at(&tapp(m.clone(), a.clone()), &rhs, "a do binding")?;
-            let (pt, binds) = self.pat_expr(es[0])?;
-            self.unify_at(&a, &pt, "a do pattern")?;
-            if rest.is_empty() {
-                return Err("the last statement of a do block must be an expression".to_owned());
-            }
-            let m = m.clone();
-            return self.with_scope(mono_binds(binds), |st| st.do_stmts(rest, &m));
+            return self.with_patterns_in(&es[..1], |st| {
+                let (pt, binds) = st.pat_expr(es[0])?;
+                st.unify_at(&a, &pt, "a do pattern")?;
+                if rest.is_empty() {
+                    return Err("the last statement of a do block must be an expression".to_owned());
+                }
+                st.with_pattern_vars(binds, |st| st.do_stmts(rest, m))
+            });
         }
         let e = s.child_rule("Expr").ok_or("bad statement")?;
         let t = self.expr(e)?;
@@ -2767,15 +2915,21 @@ impl Infer<'_> {
                 } else {
                     return Err(self.lookup_ctor(&c).unwrap_err());
                 };
+                let is_ctor = matches!(resolved, Resolved::Global(ValKind::Ctor));
+                let (ct, preds) = self.instantiate(&ct);
+                let ids = preds
+                    .into_iter()
+                    .filter(|_| is_ctor)
+                    .map(|p| self.want(p))
+                    .collect();
                 self.occ_raw.push((
                     key(qn),
                     base_of(&c).to_owned(),
                     res_module,
                     resolved,
-                    Vec::new(),
+                    ids,
                     tcon("()"),
                 ));
-                let (ct, _) = self.instantiate(&ct);
                 let (args, res) = split_fun(&ct, arity);
                 let mut seen = BTreeSet::new();
                 let mut has_dots = false;
@@ -2837,6 +2991,12 @@ impl Infer<'_> {
             self.unify_at(&res, &t, "a record update")?;
             for (fb, n) in fbs.iter().zip(&names) {
                 let idx = ci.fields.iter().position(|x| x == n).unwrap();
+                if ci.hides_field(idx) {
+                    return Err(format!(
+                        "the field '{n}' cannot be updated: its type has a type variable that '{}' hides",
+                        ci.name
+                    ));
+                }
                 let et = if let Some(e) = fb.child_rule("Expr") {
                     self.expr(e)?
                 } else {
@@ -3047,7 +3207,9 @@ impl Infer<'_> {
 
     fn lazy_pat(&mut self, lp: &CstNode) -> R<PatRes> {
         let inner = lp.child_rule("SimpleExpr").ok_or("bad lazy pattern")?;
+        let opened = self.opened_patterns;
         let (t, binds) = self.pat_simple(inner)?;
+        self.check_not_opened(opened, "a lazy pattern")?;
         self.lazy_raw.push(t.clone());
         self.lazy_raw.extend(binds.iter().map(|(_, t)| t.clone()));
         Ok((t, binds))
@@ -3085,7 +3247,9 @@ impl Infer<'_> {
         if !is_conname(c) {
             return Err(format!("'{c}' is not a constructor in a pattern"));
         }
+        let mut ctor = None;
         let (scheme, arity, res_module, resolved, label) = if let Ok(ci) = self.lookup_ctor(c) {
+            ctor = Some(ci.clone());
             (
                 ci.scheme,
                 ci.arity,
@@ -3122,7 +3286,10 @@ impl Infer<'_> {
             Vec::new(),
             tcon("()"),
         ));
-        let (ct, _) = self.instantiate(&scheme);
+        let ct = match &ctor {
+            Some(ci) => self.open_ctor(node, ci),
+            None => self.instantiate(&scheme).0,
+        };
         let (fts, res) = split_fun(&ct, arity);
         let mut binds = Vec::new();
         for (ft, (at, b)) in fts.iter().zip(args) {
@@ -3198,8 +3365,10 @@ impl Infer<'_> {
         if let Some(rb) = se.child_rule("RecordBraces") {
             let qn = se.child_rule("QName").ok_or("bad record pattern")?;
             let c = name_of(qn);
+            let mut ctor = None;
             let (scheme, fields, arity, res_module, resolved, label) =
                 if let Ok(ci) = self.lookup_ctor(&c) {
+                    ctor = Some(ci.clone());
                     (
                         ci.scheme,
                         ci.fields,
@@ -3229,7 +3398,10 @@ impl Infer<'_> {
                 } else {
                     return Err(self.lookup_ctor(&c).unwrap_err());
                 };
-            let (ct, _) = self.instantiate(&scheme);
+            let ct = match &ctor {
+                Some(ci) => self.open_ctor(qn, ci),
+                None => self.instantiate(&scheme).0,
+            };
             let (fts, res) = split_fun(&ct, arity);
             let mut binds = Vec::new();
             let mut seen = BTreeSet::new();
@@ -3490,6 +3662,44 @@ fn has_gen(t: &Ty, i: u32) -> bool {
     }
 }
 
+/// Adds the type variables of the type `n` to `vars` as constants of the same names, which
+/// an error shows.
+fn type_var_names(n: &CstNode, vars: &mut BTreeMap<String, Ty>) {
+    if n.kind == "VarId" {
+        vars.insert(text(n), Ty::Con(text(n)));
+    }
+    for c in &n.children {
+        type_var_names(c, vars);
+    }
+}
+
+/// The type variables in the result type `r` of the constructor `ctor`, which stand for the
+/// parameters of the data type `name`. The result of a constructor of a data type without
+/// GADTs is the type at different variables. `shown` is the result type in an error.
+fn gadt_params(name: &str, ctor: &str, arity: usize, r: &CstNode, shown: &Ty) -> R<Vec<String>> {
+    let atoms = r
+        .child_rule("TypeApp")
+        .map(|ta| ta.child_rules("TypeAtom"))
+        .unwrap_or_default();
+    let (head, args) = atoms.split_first().ok_or("bad constructor")?;
+    let head = head.child_rule("QConId").map(text).unwrap_or_default();
+    if base_of(&head) != name || args.len() != arity {
+        return Err(format!(
+            "constructor '{ctor}' returns '{shown}', which is not the type '{name}' with its {arity} parameters"
+        ));
+    }
+    let vars: BTreeSet<String> = args
+        .iter()
+        .filter_map(|a| a.child_rule("VarId").map(text))
+        .collect();
+    if vars.len() < arity {
+        return Err(format!(
+            "constructor {ctor} refines the result type to {shown}, which needs GADTs; GADTs is not supported (ADR 0183)"
+        ));
+    }
+    Ok(args.iter().map(|a| text(a)).collect())
+}
+
 /// Whether the pattern of a binding is `!p`.
 fn is_strict_binding(pb: &CstNode) -> bool {
     pb.child_rule("FunBindAt")
@@ -3721,25 +3931,21 @@ impl Infer<'_> {
             let lhs = fba.child_rule("LhsExpr").ok_or("bad binding")?;
             let rhs = fba.child_rule("FunRhs").ok_or("bad binding")?;
             let wc = fba.child_rule("WhereClause");
-            let pats = self.lhs_pats(lhs)?;
-            let mut binds = Vec::new();
-            let mut args = Vec::new();
-            for (pt, b) in pats {
-                args.push(pt);
-                binds.extend(b);
-            }
-            let res = self.fresh();
-            let name = match funbind_head(fb) {
-                Some(h) => h.0,
-                None => builder_head(lhs)?.0,
-            };
-            self.unify_at(
-                t,
-                &funs(args, res.clone()),
-                &format!("the definition of '{name}'"),
-            )?;
-            self.with_scope(mono_binds(binds), |s| {
-                s.with_where(wc, |s| s.fun_rhs(rhs, &res, &name))
+            self.with_patterns(&[lhs], |s| {
+                let mut binds = Vec::new();
+                let mut args = Vec::new();
+                for (pt, b) in s.lhs_pats(lhs)? {
+                    args.push(pt);
+                    binds.extend(b);
+                }
+                let res = s.fresh();
+                let name = funbind_head(fb).map(|h| h.0).unwrap_or_default();
+                s.unify_at(
+                    t,
+                    &funs(args, res.clone()),
+                    &format!("the definition of '{name}'"),
+                )?;
+                s.with_pattern_vars(binds, |s| s.with_where(wc, |s| s.fun_rhs(rhs, &res, &name)))
             })?;
         }
         Ok(())
@@ -3770,7 +3976,9 @@ impl Infer<'_> {
         let lhs = fba.child_rule("LhsExpr").ok_or("bad binding")?;
         let rhs = fba.child_rule("FunRhs").ok_or("bad binding")?;
         let wc = fba.child_rule("WhereClause");
+        let opened = self.opened_patterns;
         let (pt, binds) = self.lhs_pattern(lhs)?;
+        self.check_not_opened(opened, "a pattern binding")?;
         self.pat_bind_raw
             .push((key(fb), binds.iter().map(|(_, t)| t.clone()).collect()));
         self.with_where(wc, |s| s.fun_rhs(rhs, &pt, "a pattern binding"))?;
@@ -4592,6 +4800,9 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         types_raw: Vec::new(),
         binding_dicts: BTreeMap::new(),
         local_dicts: HashMap::new(),
+        pattern_dicts: HashMap::new(),
+        pattern_givens: Vec::new(),
+        opened_patterns: 0,
         local_groups: Vec::new(),
         enclosing_group: None,
         fixed_params: BTreeMap::new(),
@@ -4628,6 +4839,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 scheme: scheme.clone(),
                 fields: Vec::new(),
                 strict_fields: vec![true],
+                hidden_vars: 0,
                 is_newtype: false,
                 arity: 1,
                 is_infix: false,
@@ -4676,6 +4888,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             scheme: scheme.clone(),
             fields: Vec::new(),
             strict_fields: vec![true, true],
+            hidden_vars: 0,
             is_newtype: false,
             arity: 2,
             is_infix: false,
@@ -4790,6 +5003,7 @@ impl<'p> Infer<'p> {
                 },
                 fields: Vec::new(),
                 strict_fields: vec![false, false],
+                hidden_vars: 0,
                 is_newtype: false,
                 arity: 2,
                 is_infix: true,
@@ -5222,21 +5436,60 @@ impl<'p> Infer<'p> {
         };
         for cd in dd.child_rules("ConDef") {
             let cname = cd.child_rule("ConId").map(text).ok_or("bad constructor")?;
-            let vars: BTreeMap<String, Ty> = params
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
-                .collect();
+            let known = params.len() as u32;
+            let result = cd.child_rule("GadtResult");
+            let names = match result {
+                Some(r) => {
+                    let ta = r.child_rule("TypeApp").ok_or("bad constructor")?;
+                    let mut vars = BTreeMap::new();
+                    type_var_names(ta, &mut vars);
+                    let shown = TyConv {
+                        inf: self,
+                        depth: 1,
+                        vars,
+                        allow_new: false,
+                        next: Box::new(|| tcon("_")),
+                    }
+                    .type_app(ta)?;
+                    gadt_params(&name, &cname, params.len(), r, &shown.unqualified())?
+                }
+                None => params.clone(),
+            };
+            let mut vars: BTreeMap<String, Ty> =
+                names.into_iter().zip((0..).map(Ty::Gen)).collect();
+            let next = std::cell::Cell::new(known);
+            let next_var = || {
+                let v = next.get();
+                next.set(v + 1);
+                Ty::Gen(v)
+            };
+            for v in cd
+                .child_rule("Forall")
+                .map(|fa| fa.child_rules("TyParam"))
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| p.child_rule("VarId").map(text))
+            {
+                // In the `where` form, the result type may use the variable.
+                if result.is_none() || !vars.contains_key(&v) {
+                    vars.insert(v, next_var());
+                }
+            }
             let mut fields = Vec::new();
             let mut strict_fields = Vec::new();
             let mut args = Vec::new();
+            let preds;
             {
                 let mut conv = TyConv {
                     inf: self,
-                    depth: 0,
+                    depth: 1,
                     vars,
-                    allow_new: false,
-                    next: Box::new(|| tcon("?")),
+                    allow_new: result.is_some() && cd.child_rule("Forall").is_none(),
+                    next: Box::new(next_var),
+                };
+                preds = match cd.child_rule("Context") {
+                    Some(c) => conv.context(c)?,
+                    None => Vec::new(),
                 };
                 let fds = cd.child_rules("FieldDecl");
                 if !fds.is_empty() {
@@ -5263,11 +5516,33 @@ impl<'p> Infer<'p> {
             }
             let arity = args.len();
             let scheme = Scheme {
-                ngen: params.len() as u32,
-                preds: Vec::new(),
+                ngen: next.get(),
+                preds,
                 ty: funs(args.clone(), res.clone()),
             };
-            for (f, ft) in fields.iter().zip(&args) {
+            self.check_unambiguous(&cname, &scheme)?;
+            let ctor = CtorInfo {
+                name: cname.clone(),
+                module: self.module.clone(),
+                type_name: qual.clone(),
+                hidden_vars: next.get() - known,
+                scheme,
+                fields: fields.clone(),
+                strict_fields,
+                is_newtype: dd.kind == "NewtypeDecl",
+                arity,
+                is_infix: cd.child_rule(INFIX_CON).is_some(),
+                siblings: siblings.clone(),
+            };
+            if ctor.is_newtype && ctor.is_existential() {
+                return Err(format!(
+                    "the constructor '{cname}' of a newtype cannot have type variables or a context of its own"
+                ));
+            }
+            for (i, (f, ft)) in fields.iter().zip(&args).enumerate() {
+                if ctor.hides_field(i) {
+                    continue;
+                }
                 let sel = Scheme {
                     ngen: params.len() as u32,
                     preds: Vec::new(),
@@ -5286,18 +5561,6 @@ impl<'p> Infer<'p> {
                     },
                 );
             }
-            let ctor = CtorInfo {
-                name: cname.clone(),
-                module: self.module.clone(),
-                type_name: qual.clone(),
-                scheme,
-                fields,
-                strict_fields,
-                is_newtype: dd.kind == "NewtypeDecl",
-                arity,
-                is_infix: cd.child_rule(INFIX_CON).is_some(),
-                siblings: siblings.clone(),
-            };
             self.scope
                 .add_ctor(format!("{}.{cname}", self.module), ctor.clone());
             self.scope.add_ctor(cname, ctor);
@@ -5492,7 +5755,13 @@ impl<'p> Infer<'p> {
             };
             let (inst_ty, _) = self.instantiate(&sig_scheme);
             let (arg_tys, res_ty) = split_fun(&inst_ty, params.len());
+            let opened = self.opened_patterns;
             let (rhs_ty, rhs_binds) = self.pat_expr(&pat_rhs)?;
+            if self.opened_patterns > opened {
+                return Err(format!(
+                    "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"
+                ));
+            }
             self.unify_at(&res_ty, &rhs_ty, &format!("pattern synonym '{name}'"))?;
             for (p, at) in params.iter().zip(&arg_tys) {
                 let (_, bt) = rhs_binds.iter().find(|(bn, _)| bn == p).ok_or_else(|| {
@@ -6119,6 +6388,7 @@ impl<'p> Infer<'p> {
         }
         info.binding_dicts = std::mem::take(&mut self.binding_dicts);
         info.local_dicts = std::mem::take(&mut self.local_dicts);
+        info.pattern_dicts = std::mem::take(&mut self.pattern_dicts);
         let n = self.prog.instances.len();
         info.module_instances = (n..n + self.new_instances.len()).collect();
         info.fn_syms = self

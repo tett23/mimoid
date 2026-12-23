@@ -41,9 +41,10 @@ ExportItem <- Kw<'module'> ModId
 ExportSub <- QVarId / QConId / LParen Operator RParen
 
 # Blocks & Layout -------------------------------------------------------------
-# k: 0 = TopDecl, 1 = (reserved), 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl, 5 = CasesAlt
+# k: 0 = TopDecl, 1 = GadtCon, 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl, 5 = CasesAlt
 Item(k :: Int, c :: Int) :: ()
 Item <- &{ k == 0 } TopDecl(c)
+      / &{ k == 1 } GadtCon(c)
       / &{ k == 2 } CaseAlt(c)
       / &{ k == 3 } DoStmt(c)
       / &{ k == 4 } LetDecl(c)
@@ -136,14 +137,31 @@ ImportItem <- Kw<'pattern'> ConId
 ImportSub <- VarId / ConId / LParen Operator RParen
 
 DataDecl(i :: Int) :: ()
-DataDecl <- Kw<'data'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving* AtEnd(i)
+DataDecl <- Kw<'data'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))* / Kw<'where'> BlockAfter(i, 1))? Deriving* AtEnd(i)
 
 NewtypeDecl(i :: Int) :: ()
-NewtypeDecl <- Kw<'newtype'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Deriving* AtEnd(i)
+NewtypeDecl <- Kw<'newtype'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) / Kw<'where'> BlockAfter(i, 1)) Deriving* AtEnd(i)
+
+# A constructor in the `where` form of `data`, with its type (ADR 0183).
+GadtCon(i :: Int) :: ()
+GadtCon <- GadtName (Comma GadtName)* Sym<'::'> Forall? (Context(i) Sym<'=>'>)?
+           ( LBrace (FieldDecl (Comma FieldDecl)*)? RBrace Sym<'->'>
+           / (GadtArg(i) Cont(i) Sym<'->'> Cont(i))*
+           ) GadtResult(i) AtEnd(i)
+
+GadtName <- ConId / LParen ConSym RParen
+
+GadtArg(i :: Int) :: ()
+GadtArg <- (StrictMark / LazyMark)? TypeApp(i)
+
+GadtResult(i :: Int) :: ()
+GadtResult <- TypeApp(i)
 
 ConDef(i :: Int) :: ()
-ConDef <- InfixConDef(i)
-        / (ConId / LParen ConSym RParen) (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
+ConDef <- Forall? (Context(i) Sym<'=>'>)?
+          ( InfixConDef(i)
+          / (ConId / LParen ConSym RParen) (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
+          )
 
 InfixConDef(i :: Int) :: ()
 InfixConDef <- ConArg(i) Cont(i) ConOp Cont(i) ConArg(i)

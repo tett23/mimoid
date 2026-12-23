@@ -10,7 +10,7 @@ use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use crate::normalize::INFIX_CON;
 use crate::types::Fixity;
 use mimoid_lang_common::peghs::CstNode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const P: &str = "MimoidDerive.";
 
@@ -108,6 +108,27 @@ fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape>
         infix,
         hash_shows,
     })
+}
+
+/// Whether the constructor has a context or type variables that the data type does not have.
+fn is_existential(cd: &CstNode) -> bool {
+    fn vars(n: &CstNode, out: &mut BTreeSet<String>) {
+        if n.kind == "TypeAtom"
+            && let Some(v) = n.child_rule("VarId")
+        {
+            out.insert(text(v));
+        }
+        for c in n.children.iter().filter(|c| !c.is_token) {
+            vars(c, out);
+        }
+    }
+    let Some(result) = cd.child_rule("GadtResult") else {
+        return cd.child_rule("Context").is_some() || cd.child_rule("Forall").is_some();
+    };
+    let (mut all, mut known) = (BTreeSet::new(), BTreeSet::new());
+    vars(cd, &mut all);
+    vars(result, &mut known);
+    cd.child_rule("Context").is_some() || all != known
 }
 
 fn head(s: &DataShape, class: &str) -> String {
@@ -407,6 +428,17 @@ pub fn derived_instances_with(
             continue;
         }
         let s = shape(dd, &fixities).ok_or("bad data declaration")?;
+        if let Some(cd) = dd
+            .child_rules("ConDef")
+            .into_iter()
+            .find(|cd| is_existential(cd))
+        {
+            return Err(format!(
+                "cannot derive an instance for '{}': the constructor '{}' has type variables or a context of its own",
+                s.name,
+                cd.child_rule("ConId").map(text).unwrap_or_default()
+            ));
+        }
         for dv in dvs {
             let strat = dv.child_rule("DerivingStrategy").map(text);
             if strat.as_deref() == Some("anyclass") {
