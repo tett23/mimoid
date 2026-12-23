@@ -87,7 +87,7 @@ notMember k m = not (member k m)
 
 (!) :: Ord k => Map k a -> k -> a
 (!) m k = case lookup k m of
-  Nothing -> error "Data.Map.!: given key is not an element in the map"
+  Nothing -> error "Map.!: given key is not an element in the map"
   Just x -> x
 
 adjust :: Ord k => (a -> a) -> k -> Map k a -> Map k a

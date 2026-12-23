@@ -42,7 +42,7 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
     )
 }
 
-/// The expected values are of the commit before stage 1 (`eed9f81`). They change with the base
+/// The expected values are of the solver before stage 1 (`eed9f81`). They change with the base
 /// library: take them again, then, at the commit before and after the change of the solver.
 #[test]
 fn adr0221_i11_single_parameter_output_is_unchanged() {
@@ -113,7 +113,7 @@ main = do
     );
     assert_eq!(
         shape(&out.core),
-        (367, 18_152_077_900_830_833_352, 1_577_042_003_425_500_373)
+        (375, 10_976_272_942_451_912_028, 1_388_505_616_601_778_399)
     );
 }
 

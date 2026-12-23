@@ -221,9 +221,22 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
     for (i, (c, _, _)) in s.ctors.iter().enumerate() {
         out.push_str(&format!("  toEnum {i} = {c}\n"));
     }
+    // The messages of GHC (ADR 0190).
+    let name = &s.name;
+    let last = s.ctors.len() - 1;
     out.push_str(&format!(
-        "  toEnum _ = {P}error \"toEnum: argument out of range\"\n"
+        "  toEnum n = {P}error (({P}++) \"Enum.toEnum{{{name}}}: tag (\" \
+         (({P}++) ({P}show n) \") is outside of enumeration's range (0,{last})\"))\n"
     ));
+    let moves = [("succ", last, "last", "+ 1"), ("pred", 0, "first", "- 1")];
+    for (method, end, which, step) in moves {
+        let (end, _, _) = &s.ctors[end];
+        let step = step.replacen(['+', '-'], &format!("{P}{}", &step[..1]), 1);
+        out.push_str(&format!(
+            "  {method} {end} = {P}error \"Enum.{method}{{{name}}}: tried to take `{method}' \
+             of {which} tag in enumeration\"\n  {method} x = {P}toEnum ({P}fromEnum x {step})\n"
+        ));
+    }
     Ok(out)
 }
 

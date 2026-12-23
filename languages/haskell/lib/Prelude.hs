@@ -150,8 +150,11 @@ putStrLn s = prim'putStr (s ++ "\n")
 (++) (x:xs) ys = x : (xs ++ ys)
 
 (!!) :: [a] -> Int -> a
-(!!) (x:xs) n = if n == 0 then x else xs !! (n - 1)
-(!!) [] _ = error "Prelude.!!: index too large"
+(!!) xs n = if n < 0 then error "Prelude.!!: negative index" else listIndex xs n
+
+listIndex :: [a] -> Int -> a
+listIndex (x:xs) n = if n == 0 then x else listIndex xs (n - 1)
+listIndex [] _ = error "Prelude.!!: index too large"
 
 (&&), (||) :: Bool -> Bool -> Bool
 (&&) True x = x
@@ -266,6 +269,10 @@ zipWith _ _ _ = []
 
 repeat :: a -> [a]
 repeat x = x : repeat x
+
+cycle :: [a] -> [a]
+cycle [] = error "Prelude.cycle: empty list"
+cycle xs = let ys = xs ++ ys in ys
 
 iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
@@ -456,6 +463,8 @@ class Foldable t where
   foldr :: (a -> b -> b) -> b -> t a -> b
   foldl :: (b -> a -> b) -> b -> t a -> b
   foldl' :: (b -> a -> b) -> b -> t a -> b
+  foldr1 :: (a -> a -> a) -> t a -> a
+  foldl1 :: (a -> a -> a) -> t a -> a
   toList :: t a -> [a]
   null :: t a -> Bool
   length :: t a -> Int
@@ -470,6 +479,8 @@ class Foldable t where
   foldr f z t = listFoldr f z (foldMap (\x -> [x]) t)
   foldl f z t = listFoldl f z (foldMap (\x -> [x]) t)
   foldl' f z0 xs = foldr (\x k z -> let z' = f z x in prim'seq z' (k z')) id xs z0
+  foldr1 f t = listFoldr1 "foldr1: empty structure" f (toList t)
+  foldl1 f t = listFoldl1 "foldl1: empty structure" f (toList t)
   toList = foldr (:) []
   null = foldr (\_ _ -> False) True
   length = foldl' (\c _ -> c + 1) 0
@@ -1134,10 +1145,25 @@ instance Ord Char where
   compare x y = compare (prim'ord x) (prim'ord y)
 
 instance Enum Char where
-  succ c = prim'chr (prim'ord c + 1)
-  pred c = prim'chr (prim'ord c - 1)
-  toEnum = prim'chr
+  succ c = if c == maxBound then error "Prelude.Enum.Char.succ: bad argument" else prim'chr (prim'ord c + 1)
+  pred c = if c == minBound then error "Prelude.Enum.Char.pred: bad argument" else prim'chr (prim'ord c - 1)
+  toEnum = charFromInt
   fromEnum = prim'ord
+  -- The numbers between two characters are in range.
+  enumFrom x = enumFromTo x maxBound
+  enumFromTo x y = map prim'chr (enumFromToInt (prim'ord x) (prim'ord y))
+  enumFromThen x y = enumFromThenTo x y (if y >= x then maxBound else minBound)
+  enumFromThenTo x y z = map prim'chr (enumFromThenToInt (prim'ord x) (prim'ord y) (prim'ord z))
+
+-- `chr` of `Data.Char`. Surrogates are characters; `prim'chr` does not check (ADR 0190).
+charFromInt :: Int -> Char
+charFromInt n
+  | prim'ltInt n 0 = charError n
+  | prim'gtInt n 1114111 = charError n
+  | otherwise = prim'chr n
+
+charError :: Int -> Char
+charError n = error ("Prelude.chr: bad argument: " ++ showsPrec 9 n "")
 
 instance Bounded Char where
   minBound = prim'chr 0
@@ -1165,7 +1191,11 @@ instance Ord Bool where
 instance Enum Bool where
   toEnum 0 = False
   toEnum 1 = True
-  toEnum _ = error "Enum.Bool.toEnum: bad argument"
+  toEnum _ = error "Prelude.Enum.Bool.toEnum: bad argument"
+  succ False = True
+  succ True = error "Prelude.Enum.Bool.succ: bad argument"
+  pred True = False
+  pred False = error "Prelude.Enum.Bool.pred: bad argument"
   fromEnum False = 0
   fromEnum True = 1
 
@@ -1193,7 +1223,13 @@ instance Enum Ordering where
   toEnum 0 = LT
   toEnum 1 = EQ
   toEnum 2 = GT
-  toEnum _ = error "Enum.Ordering.toEnum: bad argument"
+  toEnum _ = error "Prelude.Enum.Ordering.toEnum: bad argument"
+  succ LT = EQ
+  succ EQ = GT
+  succ GT = error "Prelude.Enum.Ordering.succ: bad argument"
+  pred GT = EQ
+  pred EQ = LT
+  pred LT = error "Prelude.Enum.Ordering.pred: bad argument"
   fromEnum = orderingIndex
 
 instance Bounded Ordering where
@@ -1221,7 +1257,9 @@ instance Ord () where
 
 instance Enum () where
   toEnum 0 = ()
-  toEnum _ = error "Enum.().toEnum: bad argument"
+  toEnum _ = error "Prelude.Enum.().toEnum: bad argument"
+  succ _ = error "Prelude.Enum.().succ: bad argument"
+  pred _ = error "Prelude.Enum.().pred: bad argument"
   fromEnum () = 0
 
 instance Bounded () where
@@ -1273,6 +1311,8 @@ instance Foldable [] where
   foldr = listFoldr
   foldl = listFoldl
   foldl' = listFoldl'
+  foldr1 = listFoldr1 "Prelude.foldr1: empty list"
+  foldl1 = listFoldl1 "Prelude.foldl1: empty list"
   toList x = x
   null = listNull
   length = listLength
@@ -1571,6 +1611,14 @@ fromIntegral x = fromInteger (toInteger x)
 even, odd :: Integral a => a -> Bool
 even n = n `rem` 2 == 0
 odd n = not (even n)
+
+-- The first argument is the message for an empty list.
+listFoldr1, listFoldl1 :: String -> (a -> a -> a) -> [a] -> a
+listFoldr1 _ _ [x] = x
+listFoldr1 e f (x:xs) = f x (listFoldr1 e f xs)
+listFoldr1 e _ [] = error e
+listFoldl1 _ f (x:xs) = listFoldl f x xs
+listFoldl1 e _ [] = error e
 
 listMaximum :: Ord a => [a] -> a
 listMaximum (x:xs) = listFoldl' max x xs

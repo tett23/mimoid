@@ -19,6 +19,7 @@ module Data.Char
   , toUpper
   , toLower
   , digitToInt
+  , intToDigit
   , GeneralCategory (..)
   , generalCategory
   ) where
@@ -60,7 +61,7 @@ ord :: Char -> Int
 ord c = prim'ord c
 
 chr :: Int -> Char
-chr n = prim'chr n
+chr = toEnum
 
 isDigit :: Char -> Bool
 isDigit c = c >= '0' && c <= '9'
@@ -132,12 +133,18 @@ generalCategory c
   | otherwise = OtherSymbol
 
 toUpper, toLower :: Char -> Char
-toUpper c = if isLower c then chr (ord c - 32) else c
-toLower c = if isUpper c then chr (ord c + 32) else c
+toUpper c = if isLower c then prim'chr (ord c - 32) else c
+toLower c = if isUpper c then prim'chr (ord c + 32) else c
 
 digitToInt :: Char -> Int
 digitToInt c
   | isDigit c = ord c - ord '0'
   | c >= 'a' && c <= 'f' = ord c - ord 'a' + 10
   | c >= 'A' && c <= 'F' = ord c - ord 'A' + 10
-  | otherwise = error "Data.Char.digitToInt: not a digit"
+  | otherwise = error ("Char.digitToInt: not a digit " ++ show c)
+
+intToDigit :: Int -> Char
+intToDigit n
+  | n >= 0 && n <= 9 = prim'chr (ord '0' + n)
+  | n >= 10 && n <= 15 = prim'chr (ord 'a' + n - 10)
+  | otherwise = error ("Char.intToDigit: not a digit " ++ show n)

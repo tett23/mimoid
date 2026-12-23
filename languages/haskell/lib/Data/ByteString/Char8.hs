@@ -35,7 +35,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import Data.ByteString.Internal (copyBytes, fromBytes, toBytes, unsafeCreate, unsafeIndex)
 import qualified Data.ByteString.Internal as BSI
-import Data.Char (chr, isSpace, ord)
+import Data.Char (isSpace, ord)
 
 infixr 5 `cons`
 infixl 5 `snoc`
@@ -53,7 +53,7 @@ pack :: String -> ByteString
 pack s = fromBytes (P.map ord s)
 
 unpack :: ByteString -> String
-unpack b = P.map chr (toBytes b)
+unpack b = P.map prim'chr (toBytes b)
 
 singleton :: Char -> ByteString
 singleton c = pack [c]
@@ -74,7 +74,7 @@ head :: ByteString -> Char
 head b =
   if null b
     then error "Data.ByteString.Char8.head: empty ByteString"
-    else chr (unsafeIndex b 0)
+    else prim'chr (unsafeIndex b 0)
 
 tail :: ByteString -> ByteString
 tail b =
@@ -120,19 +120,19 @@ dropWhileBytes p b =
   let n = BSI.length b
       go i
         | i >= n = empty
-        | p (chr (unsafeIndex b i)) = go (i + 1)
+        | p (prim'chr (unsafeIndex b i)) = go (i + 1)
         | otherwise = slice i (n - i) b
   in go 0
 
 filter :: (Char -> Bool) -> ByteString -> ByteString
-filter p b = fromBytes (P.filter (\w -> p (chr w)) (toBytes b))
+filter p b = fromBytes (P.filter (\w -> p (prim'chr w)) (toBytes b))
 
 break :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
 break p b =
   let n = BSI.length b
       go i
         | i >= n = (b, empty)
-        | p (chr (unsafeIndex b i)) = (slice 0 i b, slice i (n - i) b)
+        | p (prim'chr (unsafeIndex b i)) = (slice 0 i b, slice i (n - i) b)
         | otherwise = go (i + 1)
   in go 0
 
@@ -153,13 +153,13 @@ split c b
 all :: (Char -> Bool) -> ByteString -> Bool
 all p b =
   let n = BSI.length b
-      go i = i >= n || (p (chr (unsafeIndex b i)) && go (i + 1))
+      go i = i >= n || (p (prim'chr (unsafeIndex b i)) && go (i + 1))
   in go 0
 
 any :: (Char -> Bool) -> ByteString -> Bool
 any p b =
   let n = BSI.length b
-      go i = i < n && (p (chr (unsafeIndex b i)) || go (i + 1))
+      go i = i < n && (p (prim'chr (unsafeIndex b i)) || go (i + 1))
   in go 0
 
 map :: (Char -> Char) -> ByteString -> ByteString
