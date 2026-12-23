@@ -213,7 +213,7 @@ fn run_ok(tag: &str, opts: &CompileOptions, host: &str) -> String {
 
 #[cfg(unix)]
 #[test]
-fn adr0194_concurrent_calls_abort_with_message() {
+fn adr0194_i1_concurrent_calls_abort_with_message() {
     use std::os::unix::process::ExitStatusExt;
     let Some(target) = host_target() else { return };
     for stack in [DEFAULT_RUN_STACK_BYTES, 0] {
@@ -233,7 +233,7 @@ fn adr0194_concurrent_calls_abort_with_message() {
 }
 
 #[test]
-fn adr0194_concurrent_calls_run_in_multithread_mode() {
+fn adr0194_i1_multithread_mode_allows_concurrent_calls() {
     let Some(target) = host_target() else { return };
     let opts = lib_opts(
         target,
@@ -245,7 +245,7 @@ fn adr0194_concurrent_calls_run_in_multithread_mode() {
 }
 
 #[test]
-fn adr0194_sequential_calls_from_many_threads() {
+fn adr0194_i2_i4_sequential_calls_from_many_threads() {
     let Some(target) = host_target() else { return };
     for stack in [DEFAULT_RUN_STACK_BYTES, 0] {
         let tag = format!("sequential_{stack}");
@@ -263,7 +263,7 @@ fn adr0194_sequential_calls_from_many_threads() {
 }
 
 #[test]
-fn adr0194_nested_call_from_host_callback() {
+fn adr0194_i3_nested_call_from_host_callback() {
     let Some(target) = host_target() else { return };
     for stack in [DEFAULT_RUN_STACK_BYTES, 0] {
         let tag = format!("nested_{stack}");
@@ -282,7 +282,7 @@ fn adr0194_nested_call_from_host_callback() {
 /// The single-threaded libraries of every native target import the thread identifier and
 /// `abort`; multithreaded ones do not.
 #[test]
-fn adr0194_single_thread_libraries_import_thread_id_and_abort() {
+fn adr0194_i1_single_thread_libraries_import_thread_id_and_abort() {
     let cases = [
         (TargetTriple::Aarch64AppleDarwin, "_pthread_self", "_abort"),
         (
