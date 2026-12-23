@@ -416,6 +416,8 @@ pub struct ClassInfo {
     pub equalities: Vec<(Ty, Ty)>,
     pub methods: Vec<(String, Scheme)>,
     pub defaults: Vec<ClassDefault>,
+    /// Methods without a default that every instance must define (`MIMOID_REQUIRED`).
+    pub required: Vec<String>,
 }
 
 /// The default of a method.

@@ -237,6 +237,55 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Applicative.hs"),
     ),
     ("Control.Arrow", include_str!("../lib/Control/Arrow.hs")),
+    ("Control.DeepSeq", include_str!("../lib/Control/DeepSeq.hs")),
+    (
+        "Control.DeepSeq.Internal",
+        include_str!("../lib/Control/DeepSeq/Internal.hs"),
+    ),
+    (
+        "Control.DeepSeq.ByteString",
+        include_str!("../lib/Control/DeepSeq/ByteString.hs"),
+    ),
+    (
+        "Control.DeepSeq.CTypes",
+        include_str!("../lib/Control/DeepSeq/CTypes.hs"),
+    ),
+    (
+        "Control.DeepSeq.Graph",
+        include_str!("../lib/Control/DeepSeq/Graph.hs"),
+    ),
+    (
+        "Control.DeepSeq.IntMap",
+        include_str!("../lib/Control/DeepSeq/IntMap.hs"),
+    ),
+    (
+        "Control.DeepSeq.IntSet",
+        include_str!("../lib/Control/DeepSeq/IntSet.hs"),
+    ),
+    (
+        "Control.DeepSeq.LazyByteString",
+        include_str!("../lib/Control/DeepSeq/LazyByteString.hs"),
+    ),
+    (
+        "Control.DeepSeq.LazyText",
+        include_str!("../lib/Control/DeepSeq/LazyText.hs"),
+    ),
+    (
+        "Control.DeepSeq.Map",
+        include_str!("../lib/Control/DeepSeq/Map.hs"),
+    ),
+    (
+        "Control.DeepSeq.Sequence",
+        include_str!("../lib/Control/DeepSeq/Sequence.hs"),
+    ),
+    (
+        "Control.DeepSeq.Set",
+        include_str!("../lib/Control/DeepSeq/Set.hs"),
+    ),
+    (
+        "Control.DeepSeq.Text",
+        include_str!("../lib/Control/DeepSeq/Text.hs"),
+    ),
     (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
@@ -491,6 +540,21 @@ struct Loaded {
     /// The path as the caller gave it. `None` for a module of the base library.
     path: Option<PathBuf>,
     inline_hints: BTreeMap<String, InlineHint>,
+    /// The methods the `MIMOID_REQUIRED` pragmas of a base library module name.
+    required: BTreeSet<String>,
+}
+
+/// The methods named by `{-# MIMOID_REQUIRED put, get #-}` in the classes of a base library
+/// module: an instance without a definition of them is an error (ADR 0207, ADR 0211).
+/// The pragma is not read in the sources of the caller.
+fn collect_required_methods(source: &str) -> BTreeSet<String> {
+    source
+        .split("{-# MIMOID_REQUIRED ")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("#-}"))
+        .flat_map(|(names, _)| names.split(','))
+        .map(|n| n.trim().to_owned())
+        .collect()
 }
 
 impl Loaded {
@@ -875,6 +939,33 @@ const FFI_LIBRARY: &[&str] = &[
     "GHC.Foreign",
 ];
 
+/// The modules that hold only the `NFData` instances for the types of a module, each after that
+/// module. A program loads one when it loads both that module and `Control.DeepSeq.Internal`, so
+/// the programs that do not name `NFData` pay nothing for them (ADR 0211).
+const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
+    ("Data.ByteString.Internal", "Control.DeepSeq.ByteString"),
+    ("Data.ByteString.Lazy", "Control.DeepSeq.LazyByteString"),
+    ("Data.Graph", "Control.DeepSeq.Graph"),
+    ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
+    ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
+    ("Data.Map.Internal", "Control.DeepSeq.Map"),
+    ("Data.Sequence", "Control.DeepSeq.Sequence"),
+    ("Data.Set.Internal", "Control.DeepSeq.Set"),
+    ("Data.Text.Internal", "Control.DeepSeq.Text"),
+    ("Data.Text.Lazy", "Control.DeepSeq.LazyText"),
+    ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
+];
+
+/// The modules of `DEEPSEQ_INSTANCES` that go with the loaded modules.
+fn deepseq_instances(loaded: &[Loaded]) -> impl Iterator<Item = &'static str> {
+    let has = |m: &str| loaded.iter().any(|l| l.name == m);
+    let deepseq = has("Control.DeepSeq.Internal");
+    DEEPSEQ_INSTANCES
+        .iter()
+        .filter(move |(ty, _)| deepseq && has(ty))
+        .map(|(_, m)| *m)
+}
+
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, ExtensionSet>,
@@ -904,7 +995,18 @@ fn load_transitive_library_imports(
     if ffi {
         queue.push(("GHC.Exts".to_owned(), 0));
     }
-    while let Some((m, importer)) = queue.pop() {
+    loop {
+        let Some((m, importer)) = queue.pop() else {
+            queue.extend(
+                deepseq_instances(loaded)
+                    .filter(|m| loaded.iter().all(|l| l.name != *m))
+                    .map(|m| (m.to_owned(), 0)),
+            );
+            if queue.is_empty() {
+                break;
+            }
+            continue;
+        };
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
@@ -924,6 +1026,7 @@ fn load_transitive_library_imports(
                 root,
                 path: None,
                 inline_hints,
+                required: collect_required_methods(src),
             });
         } else if external_modules.contains(&m) {
             continue;
@@ -957,6 +1060,7 @@ fn load_base_library_module(
         root,
         path: None,
         inline_hints,
+        required: collect_required_methods(src),
     }];
     let external_modules: BTreeSet<String> = options
         .external_symbols
@@ -1027,6 +1131,7 @@ fn load_sources(
             root,
             path: Some(src.path.clone()),
             inline_hints,
+            required: BTreeSet::new(),
         });
     }
     let external_modules: BTreeSet<String> = options
@@ -1086,6 +1191,7 @@ fn analyze_loaded(
             root: &l.root,
             is_lib: l.is_lib(),
             extensions: ext.get(&l.name).cloned().unwrap_or_default(),
+            required: &l.required,
         };
         let (ti, env) = infer_module(&mut prog, &m, only_used && l.is_lib() && i != 0)
             .map_err(|e| l.name_error(&e))?;
@@ -1138,11 +1244,19 @@ const BEFORE_EXCEPTIONS: &[&str] = &[
 ];
 
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
-/// instances of `IsString`, which are visible whatever the module imports.
-fn dependencies(l: &Loaded, ext: &BTreeMap<String, ExtensionSet>) -> Vec<String> {
+/// instances of `IsString`, which are visible whatever the module imports. So are the loaded
+/// `instances`.
+fn dependencies(
+    l: &Loaded,
+    ext: &BTreeMap<String, ExtensionSet>,
+    instances: &[&str],
+) -> Vec<String> {
     let mut out = imports_of(&l.root);
     if !BEFORE_EXCEPTIONS.contains(&l.name.as_str()) {
         out.push(EXCEPTION_MODULE.to_owned());
+    }
+    if !l.is_lib() {
+        out.extend(instances.iter().map(|m| (*m).to_owned()));
     }
     if !l.is_lib()
         && ext
@@ -1167,9 +1281,10 @@ fn topo_order(
         .enumerate()
         .map(|(i, l)| (l.name.as_str(), i))
         .collect();
+    let instances: Vec<&str> = deepseq_instances(loaded).collect();
     let modules: Vec<(&str, Vec<String>)> = loaded
         .iter()
-        .map(|l| (l.name.as_str(), dependencies(l, ext)))
+        .map(|l| (l.name.as_str(), dependencies(l, ext, &instances)))
         .collect();
     let mut done = BTreeSet::new();
     let mut visiting = BTreeSet::new();
