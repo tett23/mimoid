@@ -1409,7 +1409,7 @@ instance Bounded () where
   maxBound = ()
 
 instance Show () where
-  showsPrec _ _ = showString "()"
+  showsPrec _ u = u `seq` showString "()"
 
 -- Lists, Maybe, Either, tuples ---------------------------------------------------------
 

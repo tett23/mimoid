@@ -33,10 +33,10 @@ data SomeException
 newtype SomeAsyncException = SomeAsyncException SomeException
 
 instance Show SomeException where
-  showsPrec _ _ = showString "<<SomeException>>"
+  showsPrec _ e = e `seq` showString "<<SomeException>>"
 
 instance Show SomeAsyncException where
-  showsPrec _ _ = showString "<<SomeAsyncException>>"
+  showsPrec _ e = e `seq` showString "<<SomeAsyncException>>"
 
 class Show e => Exception e where
   toException :: e -> SomeException

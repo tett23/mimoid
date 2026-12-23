@@ -3,7 +3,9 @@
 use mimoid::{TargetTriple, link_frontend_modules};
 use mimoid_hs::program::{check_program, compile_program};
 use mimoid_lang_common::cli::{SourceText, compile_to_host_native_exe};
-use mimoid_lang_common::harness::{assert_e2e_wasm_and_native, assert_wasip1, fnv1a64};
+use mimoid_lang_common::harness::{
+    assert_e2e_wasm_and_native, assert_e2e_wasm_and_native_traps, assert_wasip1, fnv1a64,
+};
 
 /// `rnf`, its liftings and the functions evaluate the same parts in the same order as GHC
 /// 9.10.3 with deepseq 1.5.0.0 does. `order.txt` is the output of GHC.
@@ -55,6 +57,37 @@ main = do
 "#;
     let out = run_native(src);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "()\none\n", "{out:?}");
+}
+
+/// `show` evaluates its argument, also for the types whose text does not depend on the value.
+/// The output is that of GHC 9.10.3.
+#[test]
+fn adr0211_i3_show_evaluates_its_argument() {
+    let src = r#"module Main where
+import Control.DeepSeq
+import Control.Exception
+import Data.Void (Void)
+
+attempt :: String -> IO ()
+attempt s = do
+  r <- try (evaluate (length s))
+  case r of
+    Left (ErrorCall m) -> putStrLn m
+    Right n -> print n
+
+main :: IO ()
+main = do
+  attempt (show (rnf (error "one" :: Int, error "two" :: Int)))
+  attempt (show (error "unit" :: ()))
+  attempt (show [(), error "element"])
+  attempt (show (error "void" :: Void))
+  attempt (show (error "exception" :: SomeException))
+  attempt (show (error "async" :: SomeAsyncException))
+  attempt (show ((), [()]))
+  print (rnf (error "last" :: Int))
+"#;
+    let mods = compile_program(&[SourceText::utf8("Main.hs", src)]).expect("compile");
+    assert_e2e_wasm_and_native_traps(&mods, "one\nunit\nelement\nvoid\nexception\nasync\n9\n");
 }
 
 /// The instances of the C types come with `Foreign.C.Types`, those of `FunPtr` with the library
