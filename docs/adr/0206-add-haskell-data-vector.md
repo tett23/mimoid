@@ -107,7 +107,7 @@ vector 0.13.2.0 の公開の名前のうち、次のものを除く全てを持�
 インスタンスは、vector が持つもののうち、`NFData`、`NFData1`、`Data` と、`Data.Vector.Generic` のクラスのものを除く全てを持つ。
 `Eq`、`Ord`、`Show`、`Read`、`Functor`、`Foldable`、`Traversable`、`Applicative`、`Monad`、`Alternative`、`MonadPlus`、`MonadFail`、`MonadFix`、`MonadZip`、`Semigroup`、`Monoid`、`IsList`、`Eq1`、`Ord1`、`Read1`、`Show1` である。
 
-持たない名前を `import Data.Vector (convert)` のように書いたときは、mimoid ADR 0236 の決まりに従い、誤りにする。
+持たない名前を `import Data.Vector (convert)` のように書いたときは、mimoid [ADR 0236](0236-reject-unknown-names-in-haskell-import-lists.md) の決まりに従い、誤りにする。
 `V.convert` のように修飾して使ったときは、今と同じく、名前が無い誤りになる。
 
 結果は、次の点も vector に合わせる。
