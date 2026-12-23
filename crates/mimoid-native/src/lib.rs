@@ -874,6 +874,9 @@ pub(crate) struct RunStackPlan {
     pub(crate) exc_exit: bool,
     /// The call depth of `exc_exit` is updated atomically (multithreaded output).
     pub(crate) atomic_depth: bool,
+    /// The exported functions of a single-threaded `StaticLib` or `SharedLib` record the
+    /// thread inside and stop a second thread that enters at the same time (ADR 0194).
+    pub(crate) owner_guard: bool,
     wrapped: BTreeSet<String>,
 }
 
@@ -890,7 +893,10 @@ impl RunStackPlan {
         let lib = switching_target && !emit_entry;
         let mt = lib && opts.concurrency == ConcurrencyMode::MultiThread;
         let exc_exit = !emit_entry && opts.emit.is_library() && program_has_exceptions(program);
-        let wrapped = if (bytes != 0 && lib) || exc_exit {
+        let owner_guard = !emit_entry
+            && opts.emit.is_library()
+            && opts.concurrency == ConcurrencyMode::SingleThread;
+        let wrapped = if (bytes != 0 && lib) || exc_exit || owner_guard {
             program
                 .funcs
                 .iter()
@@ -906,12 +912,13 @@ impl RunStackPlan {
             mt,
             exc_exit,
             atomic_depth: opts.concurrency == ConcurrencyMode::MultiThread,
+            owner_guard,
             wrapped,
         }
     }
 
-    /// Whether the exported function `name` gets a wrapper: a switching function (ADR 0182)
-    /// or the exit check of ADR 0193.
+    /// Whether the exported function `name` gets a wrapper: a switching function (ADR 0182),
+    /// the exit check of ADR 0193, or the call owner guard of ADR 0194.
     pub(crate) fn wraps(&self, name: &str) -> bool {
         self.wrapped.contains(name)
     }
@@ -1112,7 +1119,10 @@ pub(crate) const DATA_OFF_RUN_STACK_KEY: usize = 256;
 pub(crate) const DATA_OFF_RUN_STACK_KEY_STATE: usize = 264;
 /// Nesting depth of calls to the exported functions of a library (ADR 0193).
 pub(crate) const DATA_OFF_LIB_CALL_DEPTH: usize = 272;
-pub(crate) const NATIVE_DATA_SIZE: usize = 280;
+/// Thread that is inside the library; `0` when no thread is (single-threaded libraries only,
+/// ADR 0194).
+pub(crate) const DATA_OFF_CALL_OWNER: usize = 280;
+pub(crate) const NATIVE_DATA_SIZE: usize = 288;
 // The switching code reads `nest` at `base + 8`, as in the per-thread state.
 const _: () = assert!(DATA_OFF_RUN_STACK_NEST == DATA_OFF_RUN_STACK_BASE + 8);
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
@@ -1153,6 +1163,9 @@ pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
 pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
 /// Message written to fd 2 when `main` returns with an uncaught exception (ADR 0167).
 pub(crate) const UNCAUGHT_EXCEPTION_MESSAGE: &str = "mimoid: runtime error 9: uncaught exception\n";
+/// Message written to fd 2 when a second thread enters a single-threaded library (ADR 0194).
+pub(crate) const CONCURRENT_CALL_MESSAGE: &str =
+    "mimoid: concurrent call into a single-threaded library\n";
 
 pub(crate) fn host_opaque_type_id(tag: &str) -> u32 {
     let mut h: u32 = 0x811C_9DC5;
