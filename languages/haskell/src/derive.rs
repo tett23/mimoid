@@ -9,7 +9,7 @@ use crate::infer::declared_fixities;
 use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use crate::normalize::INFIX_CON;
 use crate::types::Fixity;
-use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::peghs::{CstNode, Pos};
 use std::collections::{BTreeMap, BTreeSet};
 
 const P: &str = "MimoidDerive.";
@@ -383,6 +383,17 @@ fn derive_ix(s: &DataShape) -> Result<String, String> {
     Ok(out)
 }
 
+/// Errors in the generated `n` are reported at `at`. The offsets, which tell the nodes apart,
+/// stay.
+fn place_at(n: &mut CstNode, at: Pos) {
+    for p in [&mut n.span.start, &mut n.span.end] {
+        (p.line, p.column) = (at.line, at.column);
+    }
+    for c in &mut n.children {
+        place_at(c, at);
+    }
+}
+
 fn shift(n: &mut CstNode, by: usize) {
     n.span.start.offset += by;
     n.span.end.offset += by;
@@ -415,6 +426,8 @@ pub fn derived_instances_with(
     let decls = crate::infer::top_decls(root);
     let fixities = declared_fixities(&decls).into_iter().collect();
     let mut src = String::new();
+    // The first line of the code of each class, with the place of the class in the source.
+    let mut places: Vec<(usize, Pos)> = Vec::new();
     for td in decls {
         let Some(dd) = td
             .child_rule("DataDecl")
@@ -470,9 +483,15 @@ pub fn derived_instances_with(
                         ));
                     }
                 };
+                places.push((src.lines().count() + 1, c.span.start));
                 src.push_str(&code);
             }
         }
+    }
+    // Each exported function has a line for its type and one for its value.
+    let exports = src.lines().count() + 1;
+    for (i, d) in crate::ffi::export_decls(root)?.iter().enumerate() {
+        places.push((exports + 2 * i, d.ty.span.start));
     }
     src.push_str(&crate::ffi::export_bindings(root)?);
     let mut out = root.clone();
@@ -488,6 +507,14 @@ pub fn derived_instances_with(
                 .iter()
                 .filter(|c| !c.is_token && c.kind == "TopDecl")
                 .cloned()
+                .map(|mut d| {
+                    let line = d.span.start.line;
+                    let class = places.iter().rev().find(|(first, _)| *first <= line);
+                    if let Some((_, at)) = class {
+                        place_at(&mut d, *at);
+                    }
+                    d
+                })
                 .collect()
         })
         .unwrap_or_default();

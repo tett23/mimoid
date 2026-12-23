@@ -620,6 +620,19 @@ struct Wanted {
     /// The constraint of the source that led to this one, and the instances between them.
     root: usize,
     depth: usize,
+    /// Where the source gives rise to `root`.
+    place: Place,
+}
+
+/// A line and a column of the source.
+type Place = (usize, usize);
+
+fn place(n: &CstNode) -> Place {
+    (n.span.start.line, n.span.start.column)
+}
+
+fn at_place((line, column): Place, e: &str) -> String {
+    format!("{line}:{column}: {e}")
 }
 
 #[derive(Clone, Debug)]
@@ -689,6 +702,9 @@ pub struct Infer<'p> {
     solved: BTreeMap<(usize, Pred), usize>,
     /// How many constraints each constraint of the source led to.
     led_to: BTreeMap<usize, usize>,
+    /// The constraints of the source that cannot be solved, with the errors. The first one in
+    /// the source is reported at the end of the top-level group.
+    failed: BTreeMap<usize, (Place, String)>,
     /// The instances of each class, in the order of declaration.
     class_instances: BTreeMap<String, Vec<usize>>,
     locals: Vec<BTreeMap<String, LocalVar>>,
@@ -922,19 +938,20 @@ impl<'p> Infer<'p> {
     }
 
     /// The type of a use of the local variable, and the constraints whose dictionaries it takes.
-    fn use_local(&mut self, name: &str, lv: &LocalVar) -> (Ty, Vec<usize>) {
+    fn use_local(&mut self, node: &CstNode, name: &str, lv: &LocalVar) -> (Ty, Vec<usize>) {
         let scope = self.locals.iter().rposition(|sc| sc.contains_key(name));
         self.var_uses.push((scope, name.to_owned()));
         let vars: Vec<Ty> = (0..lv.scheme.ngen).map(|_| self.fresh()).collect();
         let (t, preds) = Self::instantiate_at(&lv.scheme, &vars);
-        let ids: Vec<usize> = preds.into_iter().map(|p| self.want(p)).collect();
+        let ids: Vec<usize> = preds.into_iter().map(|p| self.want(node, p)).collect();
         if let Some(g) = lv.group {
             self.local_groups[g].uses.push((vars, ids.clone()));
         }
         (t, ids)
     }
 
-    fn want(&mut self, pred: Pred) -> usize {
+    /// A constraint that `node` gives rise to.
+    fn want(&mut self, node: &CstNode, pred: Pred) -> usize {
         let id = self.new_evidence(pred, None);
         self.wanted.push(Wanted {
             id,
@@ -942,6 +959,7 @@ impl<'p> Infer<'p> {
             scope: self.given_scope,
             root: id,
             depth: 0,
+            place: place(node),
         });
         id
     }
@@ -1075,7 +1093,7 @@ impl<'p> Infer<'p> {
     }
 
     /// A constraint or an instance head, written as `what`, gives the class all its arguments.
-    fn check_class_args(&self, class: &str, found: usize, what: &str) -> R<()> {
+    fn check_class_args(&self, node: &CstNode, class: &str, found: usize, what: &str) -> R<()> {
         let params = match self.own_class_params.get(class) {
             Some(n) => *n,
             None => self.class_info(class)?.params as usize,
@@ -1083,11 +1101,12 @@ impl<'p> Infer<'p> {
         if found == params {
             return Ok(());
         }
-        Err(format!(
+        let e = format!(
             "class '{}' takes {params} type argument{}, but '{what}' gives {found}",
             class_display(class),
             if params == 1 { "" } else { "s" },
-        ))
+        );
+        Err(at_place(place(node), &e))
     }
 
     /// A class must not be its own superclass, whatever the types are.
@@ -1367,7 +1386,7 @@ impl TyConv<'_, '_> {
         let class = self.inf.lookup_class(&raw_class)?;
         let written: Vec<String> = atoms.iter().map(|a| text(a)).collect();
         self.inf
-            .check_class_args(&class, args.len(), &written.join(" "))?;
+            .check_class_args(first, &class, args.len(), &written.join(" "))?;
         Ok(vec![Pred { class, args }])
     }
 
@@ -1806,11 +1825,20 @@ impl Infer<'_> {
             let mut progressed = false;
             let mut ambiguous = Vec::new();
             for w in now {
+                if self.failed.contains_key(&w.root) {
+                    continue;
+                }
                 let p = self.zonk_pred(&self.evidence[w.id].pred);
                 let flex = self.flexible_vars(&p);
-                if self.solve_one(&w, &p, &flex)? {
-                    progressed = true;
-                    continue;
+                match self.solve_one(&w, &p, &flex) {
+                    Ok(false) => {}
+                    solved => {
+                        if let Err(e) = solved {
+                            self.fail(&w, e);
+                        }
+                        progressed = true;
+                        continue;
+                    }
                 }
                 let generalized = flex.iter().any(|v| quantify.contains(v));
                 if generalized && allow_params && !self.has_inner_rigid(&p, level) {
@@ -1845,7 +1873,7 @@ impl Infer<'_> {
             }
             if !ambiguous.is_empty() {
                 if !progressed {
-                    self.default_ambiguous(&ambiguous)?;
+                    self.default_ambiguous(&ambiguous);
                 }
                 self.wanted.extend(ambiguous);
             }
@@ -2001,50 +2029,71 @@ impl Infer<'_> {
     /// Haskell defaulting: a variable constrained by a numeric class and only by standard
     /// classes becomes the first type of the `default` declaration that has the instances. A
     /// variable of a constraint other than `C a` has no default.
-    fn default_ambiguous(&mut self, ws: &[Wanted]) -> R<()> {
-        let mut by_var: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-        let mut other: Vec<(Pred, Vec<u32>)> = Vec::new();
+    fn default_ambiguous(&mut self, ws: &[Wanted]) {
+        let mut by_var: BTreeMap<u32, Vec<(Wanted, String)>> = BTreeMap::new();
+        let mut other: Vec<(Wanted, Pred, Vec<u32>)> = Vec::new();
         for w in ws {
             let p = self.zonk_pred(&self.evidence[w.id].pred);
             match p.args.as_slice() {
-                [Ty::Var(v)] => by_var.entry(*v).or_default().push(p.class.clone()),
+                [Ty::Var(v)] => by_var.entry(*v).or_default().push((*w, p.class.clone())),
                 _ => {
                     let vs = self.flexible_vars(&p);
-                    other.push((p, vs));
+                    other.push((*w, p, vs));
                 }
             }
         }
         let mut chosen = false;
-        for (v, classes) in by_var {
-            let defaults = self.has_defaulted_classes(&classes);
-            let blocked = other.iter().find(|(_, vs)| vs.contains(&v));
-            if !defaults || blocked.is_some() {
+        for (v, constraints) in by_var {
+            let classes: Vec<String> = constraints.iter().map(|(_, c)| c.clone()).collect();
+            let blocked = other.iter().find(|(_, _, vs)| vs.contains(&v));
+            let error = if !self.has_defaulted_classes(&classes) || blocked.is_some() {
                 let mut names = class_list(&classes);
-                if let Some((p, _)) = blocked {
+                if let Some((_, p, _)) = blocked {
                     names = format!("{names}, {}", display_pred(p));
                 }
-                return Err(format!(
-                    "ambiguous type variable: cannot choose an instance for '{names}'"
-                ));
+                format!("ambiguous type variable: cannot choose an instance for '{names}'")
+            } else if let Some(t) = self.default_type(&classes) {
+                self.subst[v as usize] = Some(t);
+                chosen = true;
+                continue;
+            } else {
+                format!(
+                    "ambiguous type variable: no default for '{}'",
+                    class_list(&classes)
+                )
+            };
+            for (w, _) in &constraints {
+                self.fail(w, error.clone());
             }
-            let default = self.default_type(&classes);
-            match default {
-                Some(t) => self.subst[v as usize] = Some(t),
-                None => {
-                    return Err(format!(
-                        "ambiguous type variable: no default for '{}'",
-                        class_list(&classes)
-                    ));
-                }
-            }
-            chosen = true;
         }
-        match other.first() {
-            Some((p, _)) if !chosen => Err(format!(
-                "ambiguous type variable: cannot choose an instance for '{}'",
-                display_pred(p)
-            )),
-            _ => Ok(()),
+        if !chosen {
+            for (w, p, _) in &other {
+                let p = display_pred(p);
+                self.fail(
+                    w,
+                    format!("ambiguous type variable: cannot choose an instance for '{p}'"),
+                );
+            }
+        }
+    }
+
+    /// `w` cannot be solved.
+    fn fail(&mut self, w: &Wanted, e: String) {
+        self.failed.entry(w.root).or_insert((w.place, e));
+    }
+
+    /// Adds `note` to the errors of the constraints from number `start` on.
+    fn note_failures(&mut self, start: usize, note: &str) {
+        for (_, e) in self.failed.range_mut(start..).map(|(_, f)| f) {
+            e.push_str(note);
+        }
+    }
+
+    /// The result `r` of a top-level group, or the first error in the source of a constraint.
+    fn first_failure(&self, r: R<()>) -> R<()> {
+        match self.failed.values().min() {
+            Some((place, e)) => Err(at_place(*place, e)),
+            None => r,
         }
     }
 
@@ -2230,7 +2279,7 @@ impl Infer<'_> {
         {
             let resolved = self.zonk(&t);
             if !matches!(resolved, Ty::Con(ref c) if c == "GHC.Exts.Int#") {
-                let id = self.want(Pred::new("Prelude.Num", t.clone()));
+                let id = self.want(nt, Pred::new("Prelude.Num", t.clone()));
                 self.lit_raw.push((key(nt), id, false));
             }
         }
@@ -2272,10 +2321,15 @@ impl Infer<'_> {
     }
 
     fn var_occ(&mut self, node: &CstNode, raw: &str) -> R<Ty> {
+        self.var_occ_at(node, raw, node)
+    }
+
+    /// The use `node` of a name. Errors of its constraints are reported at `at`.
+    fn var_occ_at(&mut self, node: &CstNode, raw: &str, at: &CstNode) -> R<Ty> {
         if split_qual(raw).is_none()
             && let Some(lv) = self.lookup_local(raw).cloned()
         {
-            let (t, ids) = self.use_local(raw, &lv);
+            let (t, ids) = self.use_local(at, raw, &lv);
             self.occ_raw.push((
                 key(node),
                 raw.to_owned(),
@@ -2289,7 +2343,7 @@ impl Infer<'_> {
         if is_conname(raw) {
             if let Ok(c) = self.lookup_ctor(raw) {
                 let (t, preds) = self.instantiate(&c.scheme);
-                let ids = preds.into_iter().map(|p| self.want(p)).collect();
+                let ids = preds.into_iter().map(|p| self.want(at, p)).collect();
                 self.occ_raw.push((
                     key(node),
                     base_of(raw).to_owned(),
@@ -2334,7 +2388,7 @@ impl Infer<'_> {
             _ => self.instantiate(&v.scheme),
         };
         self.use_global(&v);
-        let ids = preds.into_iter().map(|p| self.want(p)).collect();
+        let ids = preds.into_iter().map(|p| self.want(at, p)).collect();
         self.occ_raw.push((
             key(node),
             v.name.clone(),
@@ -2380,7 +2434,7 @@ impl Infer<'_> {
             return self.bracketed(be);
         }
         if let Some(le) = se.child_rule("ListExpr") {
-            return self.list_expr(le);
+            return self.list_expr(se, le);
         }
         if let Some(qn) = se.child_rule("QName") {
             let raw = name_of(qn);
@@ -2446,7 +2500,7 @@ impl Infer<'_> {
                 tcon("GHC.Exts.Int#")
             } else {
                 let v = self.fresh();
-                let id = self.want(Pred::new("Prelude.Num", v.clone()));
+                let id = self.want(lit, Pred::new("Prelude.Num", v.clone()));
                 self.lit_raw.push((key(lit), id, false));
                 v
             }
@@ -2454,7 +2508,7 @@ impl Infer<'_> {
             t
         } else if lit.child_rule("FloatLit").is_some() {
             let v = self.fresh();
-            let id = self.want(Pred::new("Prelude.Fractional", v.clone()));
+            let id = self.want(lit, Pred::new("Prelude.Fractional", v.clone()));
             self.lit_raw.push((key(lit), id, true));
             v
         } else if lit.child_rule("CharLit").is_some() {
@@ -2465,7 +2519,7 @@ impl Infer<'_> {
             tcon("GHC.Exts.Addr#")
         } else if self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
-            let id = self.want(Pred::new("Data.String.IsString", v.clone()));
+            let id = self.want(lit, Pred::new("Data.String.IsString", v.clone()));
             self.lit_raw.push((key(lit), id, false));
             v
         } else {
@@ -2498,14 +2552,15 @@ impl Infer<'_> {
             .find(|c| (c.is_token && c.text.trim() == "$") || (!c.is_token && c.kind == "InfixOp"));
         if let Some(op) = op {
             let name = op_text(op);
-            let ot = self.var_occ(op, &name)?;
             let e = es.first().ok_or("bad section")?;
-            let et = self.expr(e)?;
             // `(op e)` is a right section when the operator comes first.
             let op_first = be.children.iter().position(|c| std::ptr::eq(c, op))
                 < be.children
                     .iter()
                     .position(|c| !c.is_token && c.kind == "Expr");
+            // GHC reports a left section at its start.
+            let ot = self.var_occ_at(op, &name, if op_first { op } else { e })?;
+            let et = self.expr(e)?;
             let (a, r) = (self.fresh(), self.fresh());
             return if op_first {
                 self.unify_at(
@@ -2530,7 +2585,8 @@ impl Infer<'_> {
         }
     }
 
-    fn list_expr(&mut self, le: &CstNode) -> R<Ty> {
+    /// The list `le` after the `[` of `se`.
+    fn list_expr(&mut self, se: &CstNode, le: &CstNode) -> R<Ty> {
         let es = le.child_rules("Expr");
         let quals = le.child_rules("ListQual");
         let is_range = le
@@ -2546,7 +2602,7 @@ impl Infer<'_> {
             self.unify_at(&elem, &t, "a list element")?;
         }
         if is_range {
-            let id = self.want(Pred::new("Prelude.Enum", elem.clone()));
+            let id = self.want(se, Pred::new("Prelude.Enum", elem.clone()));
             self.enum_raw.push((key(le), id));
         }
         Ok(list(elem))
@@ -2758,7 +2814,11 @@ impl Infer<'_> {
             return Ok(t);
         }
         let m = self.fresh();
-        let id = self.want(Pred::new("Prelude.Monad", m.clone()));
+        let first = stmts
+            .iter()
+            .find(|s| s.child_rule("Block").is_none())
+            .ok_or("bad do")?;
+        let id = self.want(first, Pred::new("Prelude.Monad", m.clone()));
         self.do_raw.push((key(d), id));
         let t = self.do_stmts(&stmts, &m)?;
         self.record_type(d, &t);
@@ -2920,7 +2980,7 @@ impl Infer<'_> {
                 let ids = preds
                     .into_iter()
                     .filter(|_| is_ctor)
-                    .map(|p| self.want(p))
+                    .map(|p| self.want(qn, p))
                     .collect();
                 self.occ_raw.push((
                     key(qn),
@@ -2957,7 +3017,7 @@ impl Infer<'_> {
                         if seen.contains(f) {
                             continue;
                         }
-                        let (et, raw_occ) = self.resolve_implicit_var(f)?;
+                        let (et, raw_occ) = self.resolve_implicit_var(recs[0], f)?;
                         self.unify_at(&args[idx], &et, &format!("the field '{f}'"))?;
                         wild_occs.push(raw_occ);
                     }
@@ -3009,9 +3069,9 @@ impl Infer<'_> {
         Ok(t)
     }
 
-    fn resolve_implicit_var(&mut self, name: &str) -> R<(Ty, FieldOccRaw)> {
+    fn resolve_implicit_var(&mut self, node: &CstNode, name: &str) -> R<(Ty, FieldOccRaw)> {
         if let Some(lv) = self.lookup_local(name).cloned() {
-            let (t, ids) = self.use_local(name, &lv);
+            let (t, ids) = self.use_local(node, name, &lv);
             return Ok((
                 t.clone(),
                 (
@@ -3027,7 +3087,7 @@ impl Infer<'_> {
         let v = self.lookup_value(name)?;
         self.use_global(&v);
         let (t, preds) = self.instantiate(&v.scheme);
-        let ids: Vec<usize> = preds.into_iter().map(|p| self.want(p)).collect();
+        let ids: Vec<usize> = preds.into_iter().map(|p| self.want(node, p)).collect();
         Ok((
             t.clone(),
             (
@@ -3143,7 +3203,7 @@ impl Infer<'_> {
             .any(|c| c.is_token && c.text.trim() == "-");
         let r = self.pat_app(ae)?;
         if neg {
-            self.want(Pred::new("Prelude.Num", r.0.clone()));
+            self.want(nt, Pred::new("Prelude.Num", r.0.clone()));
         }
         Ok(r)
     }
@@ -3504,16 +3564,16 @@ impl Infer<'_> {
         };
         let t = if let Some(class) = numeric {
             let v = self.fresh();
-            let num = self.want(Pred::new(class, v.clone()));
-            let eq = self.want(Pred::new("Prelude.Eq", v.clone()));
+            let num = self.want(lit, Pred::new(class, v.clone()));
+            let eq = self.want(lit, Pred::new("Prelude.Eq", v.clone()));
             self.litpat_raw.push((key(lit), num, eq));
             v
         } else if lit.child_rule("CharLit").is_some() {
             tcon("Prelude.Char")
         } else if lit.child_rule("StrLit").is_some() && self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
-            let is_string = self.want(Pred::new("Data.String.IsString", v.clone()));
-            let eq = self.want(Pred::new("Prelude.Eq", v.clone()));
+            let is_string = self.want(lit, Pred::new("Data.String.IsString", v.clone()));
+            let eq = self.want(lit, Pred::new("Prelude.Eq", v.clone()));
             self.strlitpat_raw.push((key(lit), is_string, eq));
             v
         } else {
@@ -4081,6 +4141,7 @@ impl Infer<'_> {
                 last: false,
             }))
             .collect();
+        let start = self.evidence.len();
         let r = self.with_givens(&givens, |s| body(s, &ty));
         self.level = outer;
         for (v, old) in saved_scoped {
@@ -4093,7 +4154,10 @@ impl Infer<'_> {
             let mut ps = Vec::new();
             self.solve(outer, &[], &mut ps, false)
         });
-        r.map_err(|e| format!("{e} (in '{name}')"))
+        let note = format!(" (in '{name}')");
+        self.note_failures(start, &note);
+        let r = r.map_err(|e| e + &note);
+        if outer == 0 { self.first_failure(r) } else { r }
     }
 
     /// Infers a group of bindings and makes their types visible: top-level ones in `own_top`,
@@ -4109,15 +4173,17 @@ impl Infer<'_> {
                 sig_scoped.insert(n.clone(), scoped);
             }
         }
-        for (n, s) in &schemes {
-            self.check_unambiguous(n, s)?;
+        let mut sigs: Vec<_> = g.sigs.iter().collect();
+        sigs.sort_by_key(|(_, te)| place(te));
+        for (n, te) in sigs {
+            self.check_unambiguous(te, n, &schemes[n])?;
         }
         self.binding_group_inner(&g, &mut schemes, &sig_scoped, top)
     }
 
     /// Every type variable of the constraints of a signature must be decided by its type
     /// (ADR 0221).
-    fn check_unambiguous(&self, name: &str, s: &Scheme) -> R<()> {
+    fn check_unambiguous(&self, node: &CstNode, name: &str, s: &Scheme) -> R<()> {
         if self.extensions.is_on("AllowAmbiguousTypes") {
             return Ok(());
         }
@@ -4125,10 +4191,13 @@ impl Infer<'_> {
             (0..s.ngen).any(|i| !has_gen(&s.ty, i) && p.args.iter().any(|t| has_gen(t, i)))
         });
         match undecided {
-            Some(p) => Err(format!(
-                "ambiguous type variable: the type of '{name}' does not decide the types in '{}'",
-                display_pred(p)
-            )),
+            Some(p) => {
+                let p = display_pred(p);
+                let e = format!(
+                    "ambiguous type variable: the type of '{name}' does not decide the types in '{p}'"
+                );
+                Err(at_place(place(node), &e))
+            }
             None => Ok(()),
         }
     }
@@ -4383,6 +4452,9 @@ impl Infer<'_> {
         });
         self.level = outer;
         self.enclosing_group = enclosing;
+        if r.is_err() && top {
+            return self.first_failure(r);
+        }
         r?;
         let closed = self.is_closed_since(uses, &names);
         let generalize = top || closed || !self.extensions.is_on("MonoLocalBinds");
@@ -4398,6 +4470,9 @@ impl Infer<'_> {
             .collect();
         let mut params = Vec::new();
         self.solve(outer, &quant, &mut params, allow_params)?;
+        if top {
+            self.first_failure(Ok(()))?;
+        }
         // Constrained variables that were not turned into parameters stay monomorphic.
         let constrained: Vec<u32> = self
             .wanted
@@ -4467,12 +4542,19 @@ impl Infer<'_> {
                 self.binding_dicts.insert(n.clone(), dicts.clone());
             }
         }
-        for (n, s) in &inferred {
+        let mut in_order: Vec<_> = comp
+            .iter()
+            .filter_map(|b| b.clauses().first().copied().map(|c| (c, b.names())))
+            .flat_map(|(c, names)| names.into_iter().map(move |n| (c, n)))
+            .filter_map(|(c, n)| inferred.get_key_value(&n).map(|(n, s)| (c, n, s)))
+            .collect();
+        in_order.sort_by_key(|(c, ..)| place(c));
+        for (clause, n, s) in in_order {
             // All bindings of the group take the dictionaries of all. A use of this one takes
             // the default types for the variables that only the others have.
             let mut own = s.clone();
             own.preds.retain(|p| !self.is_defaulted_constraint(s, p));
-            self.check_unambiguous(n, &own)?;
+            self.check_unambiguous(clause, n, &own)?;
         }
         let group = group.filter(|_| !params.is_empty());
         if let Some(i) = group {
@@ -4779,6 +4861,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         given_scope: 0,
         solved: BTreeMap::new(),
         led_to: BTreeMap::new(),
+        failed: BTreeMap::new(),
         class_instances: prog.instances.iter().enumerate().fold(
             BTreeMap::new(),
             |mut acc: BTreeMap<String, Vec<usize>>, (id, i)| {
@@ -5524,7 +5607,7 @@ impl<'p> Infer<'p> {
                 preds,
                 ty: funs(args.clone(), res.clone()),
             };
-            self.check_unambiguous(&cname, &scheme)?;
+            self.check_unambiguous(cd, &cname, &scheme)?;
             let ctor = CtorInfo {
                 name: cname.clone(),
                 module: self.module.clone(),
@@ -5895,6 +5978,7 @@ impl<'p> Infer<'p> {
             None => Vec::new(),
         };
         let mut methods = Vec::new();
+        let mut method_sigs = Vec::new();
         let mut defaults = Vec::new();
         if let Some(ba) = cb.child_rule("BlockAfter") {
             for td in ba.child_rules("TopDecl") {
@@ -5915,6 +5999,7 @@ impl<'p> Infer<'p> {
                     let (preds, ty) = conv.type_expr(te)?;
                     let ngen = counter.get();
                     for vn in ts.child_rules("VarName") {
+                        method_sigs.push(ts);
                         methods.push((
                             name_of(vn),
                             Scheme {
@@ -5933,7 +6018,7 @@ impl<'p> Infer<'p> {
             }
         }
         let qual = format!("{}.{name}", self.module);
-        for (mn, s) in &methods {
+        for ((mn, s), sig) in methods.iter().zip(method_sigs) {
             let mut preds = vec![Pred {
                 class: qual.clone(),
                 args: (0..nparams).map(Ty::Gen).collect(),
@@ -5944,7 +6029,7 @@ impl<'p> Infer<'p> {
                 preds,
                 ty: s.ty.clone(),
             };
-            self.check_unambiguous(mn, &scheme)?;
+            self.check_unambiguous(sig, mn, &scheme)?;
             self.own_top.insert(
                 mn.clone(),
                 ValInfo {
@@ -5973,8 +6058,8 @@ impl<'p> Infer<'p> {
     }
 
     fn declare_instance(&mut self, m: &ModSrc, ib: &CstNode) -> R<usize> {
-        let class_raw = ib.child_rule("QConId").map(text).ok_or("bad instance")?;
-        let class = self.lookup_class(&class_raw)?;
+        let class_node = ib.child_rule("QConId").ok_or("bad instance")?;
+        let class = self.lookup_class(&text(class_node))?;
         let atoms = ib.child_rules("TypeAtom");
         let counter = std::cell::Cell::new(0u32);
         let mut conv = TyConv {
@@ -5999,6 +6084,7 @@ impl<'p> Infer<'p> {
         drop(conv);
         let ngen = counter.get();
         self.check_class_args(
+            class_node,
             &class,
             heads.len(),
             &format!("instance {}", display_constraint(&class, &heads)),
@@ -6176,7 +6262,8 @@ impl<'p> Infer<'p> {
                 self.levels[*v as usize] = 1;
             }
         }
-        self.solve(0, &[], ps, false)
+        self.solve(0, &[], ps, false)?;
+        self.first_failure(Ok(()))
     }
 
     fn check_defaults(&mut self, class: &str, cb: &CstNode) -> R<()> {
@@ -6233,21 +6320,28 @@ impl<'p> Infer<'p> {
                 last: false,
             })
             .collect();
+        let head = ib
+            .child_rule("Context")
+            .or_else(|| ib.child_rule("QConId"))
+            .ok_or("bad instance")?;
         let super_ids: Vec<usize> = self.with_givens(&givens, |s| {
             Ok(ci
                 .supers
                 .iter()
-                .map(|p| s.want(p.map(|t| t.map_gen(&|i| heads[i as usize].clone()))))
+                .map(|p| s.want(head, p.map(|t| t.map_gen(&|i| heads[i as usize].clone()))))
                 .collect())
         })?;
         self.level = outer;
         let mut ps = Vec::new();
-        self.solve(outer, &[], &mut ps, false).map_err(|e| {
-            format!(
-                "{e} (superclass of instance '{}')",
+        self.solve(outer, &[], &mut ps, false)?;
+        self.note_failures(
+            0,
+            &format!(
+                " (superclass of instance '{}')",
                 display_constraint(&inst.class, &inst.heads)
-            )
-        })?;
+            ),
+        );
+        self.first_failure(Ok(()))?;
         let supers = super_ids
             .iter()
             .map(|i| self.finalize(*i))
