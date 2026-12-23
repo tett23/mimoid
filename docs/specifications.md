@@ -384,8 +384,54 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 値は、binary32 で表せる binary64 の値とし、中間表現では `Double` と同じ `Float64` で表す。
 四則、`sqrt`、`fromInteger` と、型が `Float` に決まる数のリテラルとリテラルのパターンは、正確な値を binary32 に一度だけ丸めた値になる。
 ほかの `Floating` の関数と `Read` は、`Double` の結果を丸める。
-`round` は `Real a => a -> Int` の関数で、`isNaN`、`isInfinite`、`isNegativeZero` は型クラス `RealFloat` のメソッドである。どれも `Float` と `Double` に使える。
+`round` は `(Real a, Integral b) => a -> b` の関数で、`isNaN`、`isInfinite`、`isNegativeZero` は型クラス `RealFloat` のメソッドである。どれも `Float` と `Double` に使える。
 `Rational` は `Double` の別名なので、`Fractional a =>` の関数の中の型が決まらない小数のリテラルを `Float` で使うと、binary64 と binary32 で二度丸める。
+
+`Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
+`HaskellInterface` では、`GHC.Word.Word8`、`GHC.Int.Int8`、`Prelude.Word` のような修飾した名前で示す。
+`GHC.Exts` の `W#` は `Word` の構築子、`I#` は `Int` の構築子である。
+
+値は `Int` と同じ生の 64 ビットで、いつも型ごとに決まった形にしておく。
+幅が 64 より小さい型では、幅より上の桁を、符号なしの型は `0` で、符号つきの型は符号で埋める。
+`Word` と `Word64` は 64 ビットの並びをそのまま使い、除算、剰余、大小の比較、右シフトを符号なしの演算で行う。
+桁があふれる演算は、64 ビットで計算してから、この形に直す。
+
+`quot`、`rem`、`div`、`mod`、`quotRem`、`divMod` は、`Int` と 9 個の型で、除数が `0` のときに `divide by zero` の例外を投げる。
+符号つきの型の `minBound` を `-1` で割る `quot` と `div` は、`arithmetic overflow` の例外を投げ、`rem` と `mod` は `0` を返す。
+シフトとビットの操作は、量が負のときに `arithmetic overflow` の例外を投げる。
+`succ`、`pred`、`toEnum`、`fromEnum` は、結果が型に入らないときに GHC と同じ文面の例外を投げる。
+これらの例外は、`error` と同じ `ErrorCall` である。
+
+`enumFrom`、`enumFromThen`、`enumFromTo`、`enumFromThenTo` は `Enum` のメソッドで、`[a ..]` などの式はこれを呼ぶ。
+`Int` と 9 個の型の列は、`maxBound` か `minBound` で終わる。
+
+`Int` と 9 個の型の `read` は同じ形を読み、読んだ値を型の幅で折り返す。
+10 進と、`0x`、`0o`、`0b` で始まる数、数字の前の `-`、全体を囲む括弧を読み、`12.5` や `1e3` は整数として読まない。
+
+整数のリテラルとリテラルのパターンは、型が 9 個の型のどれかに決まれば、型の幅で折り返した値になる。
+`2^63` 以上の 10 進のリテラルは、決まった型によって次のように扱う。
+
+| 決まった型 | `2^63` 以上 `2^64` 未満 | `2^64` 以上 |
+| --- | --- | --- |
+| 9 個の型 | 型の幅で折り返す | コンパイルのエラー |
+| `Double`、`Float` | 書かれた値を一度だけ丸める | 同じ |
+| `Int`（別名の `Integer` を含む） | コンパイルのエラー。`-9223372036854775808` だけは受けいれる | コンパイルのエラー |
+| 決まらない型、利用者が定義した型 | コンパイルのエラー | コンパイルのエラー |
+
+16 進と 8 進のリテラルは、`Double` と `Float` では書かれた値、ほかの型では 64 ビットの並びとして読み、`2^64` 以上なら `Double` と `Float` のほかではコンパイルのエラーにする。
+
+`fromIntegral` は、`Word` と `Word64` の `2^63` 以上の値も、`Double` と `Float` の最も近い値に一度だけ丸める。
+`round` は、丸めた整数の下位の 64 ビットを結果の型の幅で折り返し、無限大と NaN を `0` にする。
+
+`Integer` は `Int` の別名のままなので、次の結果は GHC と違う。
+
+- `Word` と `Word64` の `2^63` 以上の値の `toInteger` は、負になる。
+- `Integer` の計算、`2^63` 以上の 16 進と 8 進の `Integer` のリテラル、`Double` から `Integer` への `round` は、64 ビットで折り返す。
+- `Integer` の `minBound` に当たる値を `-1` で割ると、例外になる。
+- `[n ..] :: [Integer]` は、`9223372036854775807` で終わる。
+
+`0` での除算の例外は GHC では `ArithException` だが、ここでは `ErrorCall` なので、`ErrorCall` だけを捕まえる `try` も捕まえる。
+型の幅に入らないリテラルには警告を出さない。
 
 標準のライブラリは、`Prelude` のほかに次のモジュールを持ち、peg-runtime と既存のプログラムが使う名前を公開する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 `Prelude` の `foldMap` と `mconcat` はリストだけに定義し、`Foldable` のクラスは持たない。
@@ -400,9 +446,9 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
 | `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
 | `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
-| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。`Data.Array` と同じく、`Ix` を再公開する。 |
-| `Data.Word` | `Word8`、`Word16`、`Word32`、`Word64` は `Int` の別名で、型の幅で桁があふれない。`Data.ByteString.Builder` の `word8` などは、幅の分の下位のビットだけを書く。 |
-| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
+| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけで、`Word8` などを添字に使うと型のエラーになる。`Data.Array` と同じく、`Ix` を再公開する。 |
+| `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
+| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、インスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。

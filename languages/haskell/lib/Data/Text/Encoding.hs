@@ -34,7 +34,7 @@ decodeUtf8' b =
   let n = B.length b
   in case validPrefix b 0 of
        (k, _) | k == n -> Right (Text (fromByteString b) 0 n)
-       (k, _) -> Left (DecodeError "Data.Text.Encoding: Invalid UTF-8 stream" (Just (B.unsafeIndex b k)))
+       (k, _) -> Left (DecodeError "Data.Text.Encoding: Invalid UTF-8 stream" (Just (fromIntegral (B.unsafeIndex b k))))
 
 -- Each maximal subpart of an ill-formed sequence becomes U+FFFD.
 decodeUtf8Lenient :: B.ByteString -> Text

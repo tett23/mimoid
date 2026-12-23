@@ -15,7 +15,7 @@ module Data.Text.Internal
 
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString.Internal as B
-import Data.Text.Array (Array, fromByteString, toByteString, unsafeIndex)
+import Data.Text.Array (Array, byteAt, fromByteString, toByteString)
 
 prim'runIO :: IO a -> a
 prim'seq :: a -> b -> b
@@ -33,7 +33,7 @@ utf8Bytes :: Text -> [Int]
 utf8Bytes (Text a off len) = go off
   where
     end = off + len
-    go i = if i >= end then [] else unsafeIndex a i : go (i + 1)
+    go i = if i >= end then [] else byteAt a i : go (i + 1)
 
 -- The UTF-8 bytes of a character, onto `rest`. A surrogate code point becomes
 -- U+FFFD, as in `pack` of the text package.
@@ -57,8 +57,8 @@ decodeAt a i
   | b0 < 240 = (prim'chr (shiftL (b0 .&. 15) 12 .|. shiftL (cont 1) 6 .|. cont 2), 3)
   | otherwise = (prim'chr (shiftL (b0 .&. 7) 18 .|. shiftL (cont 1) 12 .|. shiftL (cont 2) 6 .|. cont 3), 4)
   where
-    b0 = unsafeIndex a i
-    cont k = unsafeIndex a (i + k) .&. 63
+    b0 = byteAt a i
+    cont k = byteAt a (i + k) .&. 63
 
 -- `n` bytes of a text from byte `from` of the text, sharing its array.
 slice :: Int -> Int -> Text -> Text

@@ -1,4 +1,4 @@
--- Data.Int (ADR 0069).
+-- Signed integer types (ADR 0069, ADR 0173).
 module Data.Int
   ( Int
   , Int8
@@ -7,7 +7,4 @@ module Data.Int
   , Int64
   ) where
 
-type Int8 = Int
-type Int16 = Int
-type Int32 = Int
-type Int64 = Int
+import GHC.Int (Int16, Int32, Int64, Int8)

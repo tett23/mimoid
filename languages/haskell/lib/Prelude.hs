@@ -14,13 +14,13 @@ data Maybe a = Nothing | Just a
 data Either a b = Left a | Right b
 data Ordering = LT | EQ | GT
 data Int
+data Word
 data Double
 data Float
 data Char
 newtype IO a = IO (GHC.Prim.State# GHC.Prim.RealWorld -> (# GHC.Prim.State# GHC.Prim.RealWorld, a #))
 
 type Integer = Int
-type Word = Int
 type Rational = Double
 type String = [Char]
 type ShowS = String -> String
@@ -28,9 +28,18 @@ type FilePath = String
 
 -- Reserved builtins ----------------------------------------------------------
 
-prim'addInt, prim'subInt, prim'mulInt, prim'quotInt, prim'remInt :: Int -> Int -> Int
+prim'addInt, prim'subInt, prim'mulInt :: Int -> Int -> Int
+-- A division throws when the divisor is 0 and when the quotient does not fit.
+prim'quotInt, prim'remInt, prim'divInt, prim'modInt :: Int -> Int -> Int
+prim'andInt, prim'orInt, prim'xorInt, prim'shiftLInt, prim'lshrWord :: Int -> Int -> Int
 prim'negInt :: Int -> Int
 prim'eqInt, prim'neInt, prim'ltInt, prim'leInt, prim'gtInt, prim'geInt :: Int -> Int -> Bool
+prim'narrowWord :: Int -> Word
+prim'wordToInt :: Word -> Int
+prim'addWord, prim'subWord, prim'mulWord :: Word -> Word -> Word
+prim'quotWord, prim'remWord, prim'divWord, prim'modWord :: Word -> Word -> Word
+prim'negWord :: Word -> Word
+prim'eqWord, prim'neWord, prim'ltWord, prim'leWord, prim'gtWord, prim'geWord :: Word -> Word -> Bool
 prim'addDouble, prim'subDouble, prim'mulDouble, prim'divDouble :: Double -> Double -> Double
 prim'negDouble, prim'absDouble, prim'sqrtDouble :: Double -> Double
 prim'eqDouble, prim'neDouble, prim'ltDouble, prim'leDouble, prim'gtDouble, prim'geDouble :: Double -> Double -> Bool
@@ -60,6 +69,45 @@ showNegDigits n acc =
   let q = prim'quotInt n 10
       c = prim'chr (48 - prim'remInt n 10)
   in if q == 0 then c : acc else showNegDigits q (c : acc)
+
+-- `show` of the 64 bits as an unsigned number.
+prim'showWordBits :: Int -> String
+prim'showWordBits n =
+  if n >= 0
+    then prim'showInt n
+    else
+      let w = prim'narrowWord n
+          q = prim'wordToInt (prim'quotWord w 10)
+          r = prim'wordToInt (prim'remWord w 10)
+      in showNegDigits (negate q) [prim'chr (48 + r)]
+
+-- The order of the unsigned numbers is that of the Ints with the top bit changed.
+prim'flipTopBit :: Int -> Int
+prim'flipTopBit n = prim'xorInt n minBound
+
+prim'divZeroError, prim'overflowError :: a
+prim'divZeroError = prim'error "divide by zero"
+prim'overflowError = prim'error "arithmetic overflow"
+
+prim'succError, prim'predError :: String -> a
+prim'succError ty =
+  prim'error ("Enum.succ{" ++ ty ++ "}: tried to take `succ' of last tag in enumeration")
+prim'predError ty =
+  prim'error ("Enum.pred{" ++ ty ++ "}: tried to take `pred' of first tag in enumeration")
+
+prim'toEnumError :: String -> Int -> String -> a
+prim'toEnumError ty n range =
+  prim'error
+    ( "Enum.toEnum{" ++ ty ++ "}: tag (" ++ prim'showInt n
+        ++ ") is outside of enumeration's range " ++ range
+    )
+
+prim'fromEnumError :: String -> String -> a
+prim'fromEnumError ty value =
+  prim'error
+    ( "Enum.fromEnum{" ++ ty ++ "}: value (" ++ value
+        ++ ") is outside of Int's bounds (-9223372036854775808,9223372036854775807)"
+    )
 
 putStr :: String -> IO ()
 putStr s = prim'putStr s
@@ -199,8 +247,22 @@ iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
 
 -- Rounds to the nearest integer, and to the even one at a half, as GHC's round.
-round :: Real a => a -> Int
-round x = prim'roundDouble (toRational x)
+-- The integer is taken modulo 2^64; an infinity and a NaN give 0.
+round :: (Real a, Integral b) => a -> b
+round x = fromInteger (prim'roundBits (toRational x))
+
+prim'roundBits :: Double -> Int
+prim'roundBits x
+  | x > (-9.223372036854775808e18) && x < 9.223372036854775808e18 = prim'roundDouble x
+  | x - x /= 0.0 = 0
+  | otherwise = wholeBits x 0
+
+-- The low 64 bits of x * 2^e, where x is a whole number of at least 2^53 or e > 0.
+wholeBits :: Double -> Int -> Int
+wholeBits x e
+  | e >= 64 = 0
+  | x >= 9007199254740992.0 || x <= (-9007199254740992.0) = wholeBits (x / 2.0) (e + 1)
+  | otherwise = prim'shiftLInt (prim'truncDouble x) e
 
 prim'roundDouble :: Double -> Int
 prim'roundDouble x =
@@ -243,6 +305,9 @@ class Num a where
   (+), (-), (*) :: a -> a -> a
   negate, abs, signum :: a -> a
   fromInteger :: Integer -> a
+  -- The unsigned number that the 64 bits write (ADR 0173).
+  fromWordBits :: Int -> a
+  fromWordBits n = fromInteger n
   x - y = x + negate y
   negate x = fromInteger 0 - x
 
@@ -254,6 +319,9 @@ class (Num a, Ord a) => Integral a where
   quot, rem, div, mod :: a -> a -> a
   quotRem, divMod :: a -> a -> (a, a)
   toInteger :: a -> Integer
+  -- `fromIntegral`, which must not lose the sign of a Word (ADR 0173).
+  integralToNum :: Num b => a -> b
+  integralToNum x = fromInteger (toInteger x)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
 
@@ -286,8 +354,15 @@ class Enum a where
   succ, pred :: a -> a
   toEnum :: Int -> a
   fromEnum :: a -> Int
+  enumFrom :: a -> [a]
+  enumFromThen, enumFromTo :: a -> a -> [a]
+  enumFromThenTo :: a -> a -> a -> [a]
   succ x = toEnum (fromEnum x + 1)
   pred x = toEnum (fromEnum x - 1)
+  enumFrom x = map toEnum (enumFromInt (fromEnum x))
+  enumFromTo x y = map toEnum (enumFromToInt (fromEnum x) (fromEnum y))
+  enumFromThen x y = map toEnum (enumFromThenInt (fromEnum x) (fromEnum y))
+  enumFromThenTo x y z = map toEnum (enumFromThenToInt (fromEnum x) (fromEnum y) (fromEnum z))
 
 class Bounded a where
   minBound, maxBound :: a
@@ -419,14 +494,12 @@ instance Num Int where
 instance Integral Int where
   quot = prim'quotInt
   rem = prim'remInt
-  div a b = let q = prim'quotInt a b
-                r = prim'remInt a b
-            in if r /= 0 && (r < 0) /= (b < 0) then q - 1 else q
-  mod a b = let r = prim'remInt a b
-            in if r /= 0 && (r < 0) /= (b < 0) then r + b else r
-  quotRem a b = (prim'quotInt a b, prim'remInt a b)
-  divMod a b = (div a b, mod a b)
+  div = prim'divInt
+  mod = prim'modInt
+  quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt a b, prim'remInt a b)
+  divMod a b = if b == 0 then prim'divZeroError else (prim'divInt a b, prim'modInt a b)
   toInteger x = x
+  integralToNum x = fromInteger x
 
 instance Real Int where
   toRational = prim'intToDouble
@@ -436,26 +509,136 @@ instance Bounded Int where
   maxBound = 9223372036854775807
 
 instance Read Int where
-  readsPrec _ s = readSignedInt (dropWhile isSpaceChar s)
+  readsPrec _ s = prim'readInt s
 
-readSignedInt :: String -> [(Int, String)]
-readSignedInt ('-':cs) = [ (negate n, rest) | (n, rest) <- readNat cs ]
-readSignedInt cs = readNat cs
+-- The integer at the start of the string, modulo 2^64, and the rest: as GHC reads every
+-- integer type. A number with a fraction or an exponent is not an integer.
+prim'readInt :: String -> [(Int, String)]
+prim'readInt s = case dropWhile isSpaceChar s of
+  '(':cs -> [(n, rest) | (n, more) <- prim'readInt cs, ')':rest <- [dropWhile isSpaceChar more]]
+  '-':cs -> [(negate n, rest) | (n, rest) <- readNat (dropWhile isSpaceChar cs)]
+  cs -> readNat cs
 
 readNat :: String -> [(Int, String)]
-readNat s = case span (\c -> c >= '0' && c <= '9') s of
-  ("", _) -> []
-  (ds, rest) -> [(listFoldl (\acc d -> acc * 10 + (prim'ord d - 48)) 0 ds, rest)]
+readNat ('0':c:cs)
+  | c == 'x' || c == 'X' = readRadix 16 c cs
+  | c == 'o' || c == 'O' = readRadix 8 c cs
+  | c == 'b' || c == 'B' = readRadix 2 c cs
+readNat s = case span isDecDigit s of
+  ([], _) -> []
+  (_, '.':d:_) | isDecDigit d -> []
+  (_, e:rest) | (e == 'e' || e == 'E') && startsExponent rest -> []
+  (ds, rest) -> [(digitsToInt 10 ds, rest)]
+
+startsExponent :: String -> Bool
+startsExponent (c:d:_) | c == '-' || c == '+' = isDecDigit d
+startsExponent (d:_) = isDecDigit d
+startsExponent [] = False
+
+-- `0x` without a digit after it is the number 0 and the rest `x`.
+readRadix :: Int -> Char -> String -> [(Int, String)]
+readRadix radix c cs = case span (\d -> digitOf d < radix) cs of
+  ([], _) -> [(0, c : cs)]
+  (ds, rest) -> [(digitsToInt radix ds, rest)]
+
+digitsToInt :: Int -> String -> Int
+digitsToInt radix ds = listFoldl' (\acc d -> acc * radix + digitOf d) 0 ds
+
+-- The value of a hexadecimal digit, and 16 for another character.
+digitOf :: Char -> Int
+digitOf c
+  | c >= '0' && c <= '9' = prim'ord c - 48
+  | c >= 'a' && c <= 'f' = prim'ord c - 87
+  | c >= 'A' && c <= 'F' = prim'ord c - 55
+  | otherwise = 16
+
+isDecDigit :: Char -> Bool
+isDecDigit c = c >= '0' && c <= '9'
 
 instance Enum Int where
-  succ x = x + 1
-  pred x = x - 1
+  succ x = if x == maxBound then prim'succError "Int" else x + 1
+  pred x = if x == minBound then prim'predError "Int" else x - 1
   toEnum x = x
   fromEnum x = x
+  enumFrom x = enumFromInt x
+  enumFromThen x y = enumFromThenInt x y
+  enumFromTo x y = enumFromToInt x y
+  enumFromThenTo x y z = enumFromThenToInt x y z
 
 instance Show Int where
   showsPrec d n = showParen (d > 6 && n < 0) (showString (prim'showInt n))
   show = prim'showInt
+
+instance Eq Word where
+  (==) = prim'eqWord
+  (/=) = prim'neWord
+
+instance Ord Word where
+  (<) = prim'ltWord
+  (<=) = prim'leWord
+  (>) = prim'gtWord
+  (>=) = prim'geWord
+  compare x y = if prim'ltWord x y then LT else if prim'eqWord x y then EQ else GT
+
+instance Num Word where
+  (+) = prim'addWord
+  (-) = prim'subWord
+  (*) = prim'mulWord
+  negate = prim'negWord
+  abs x = x
+  signum x = if x == 0 then 0 else 1
+  fromInteger = prim'narrowWord
+  fromWordBits = prim'narrowWord
+
+instance Integral Word where
+  quot = prim'quotWord
+  rem = prim'remWord
+  div = prim'divWord
+  mod = prim'modWord
+  quotRem a b = if b == 0 then prim'divZeroError else (prim'quotWord a b, prim'remWord a b)
+  divMod a b = if b == 0 then prim'divZeroError else (prim'divWord a b, prim'modWord a b)
+  toInteger = prim'wordToInt
+  integralToNum x = fromWordBits (prim'wordToInt x)
+
+instance Real Word where
+  toRational x = prim'wordBitsToDouble (prim'wordToInt x)
+
+instance Bounded Word where
+  minBound = 0
+  maxBound = 18446744073709551615
+
+instance Enum Word where
+  succ x = if x == maxBound then prim'succError "Word" else x + 1
+  pred x = if x == minBound then prim'predError "Word" else x - 1
+  toEnum n = if n < 0 then prim'toEnumError "Word" n "(0,18446744073709551615)" else prim'narrowWord n
+  fromEnum x =
+    let n = prim'wordToInt x
+    in if n < 0 then prim'fromEnumError "Word" (prim'showWordBits n) else n
+  enumFrom x = enumFromTo x maxBound
+  enumFromThen x y = enumFromThenTo x y (if y >= x then maxBound else minBound)
+  enumFromTo x y = map unflip (enumFromToInt (flipTop x) (flipTop y))
+    where
+      flipTop w = prim'flipTopBit (prim'wordToInt w)
+      unflip n = prim'narrowWord (prim'flipTopBit n)
+  enumFromThenTo x y z = map unflip (enumFromThenToInt (flipTop x) (flipTop y) (flipTop z))
+    where
+      flipTop w = prim'flipTopBit (prim'wordToInt w)
+      unflip n = prim'narrowWord (prim'flipTopBit n)
+
+instance Show Word where
+  showsPrec _ x = showString (prim'showWordBits (prim'wordToInt x))
+
+instance Read Word where
+  readsPrec _ s = [(prim'narrowWord n, rest) | (n, rest) <- prim'readInt s]
+
+-- The unsigned number that the 64 bits write, rounded once. Beyond 2^63, the lowest bit is
+-- kept in the half, so that the rounding still sees whether anything is below it.
+prim'wordBitsToDouble :: Int -> Double
+prim'wordBitsToDouble n =
+  if n >= 0 then prim'intToDouble n else 2.0 * prim'intToDouble (prim'halfWordBits n)
+
+prim'halfWordBits :: Int -> Int
+prim'halfWordBits n = prim'orInt (prim'lshrWord n 1) (prim'andInt n 1)
 
 instance Eq Double where
   (==) = prim'eqDouble
@@ -476,6 +659,7 @@ instance Num Double where
   abs = prim'absDouble
   signum x = if x > 0.0 then 1.0 else if x < 0.0 then -1.0 else 0.0
   fromInteger = prim'intToDouble
+  fromWordBits = prim'wordBitsToDouble
 
 instance Fractional Double where
   (/) = prim'divDouble
@@ -656,6 +840,10 @@ instance Num Float where
   abs x = prim'doubleToFloat (prim'absDouble (prim'floatToDouble x))
   signum = prim'viaDouble signum
   fromInteger n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
+  fromWordBits n =
+    if n >= 0
+      then fromInteger n
+      else 2.0 * fromInteger (prim'halfWordBits n)
 
 -- An Int that converts to binary64 exactly and rounds to the same binary32 value as n.
 -- Beyond 2^53, the low 10 bits are replaced by making the bit above them odd, which keeps
@@ -1151,7 +1339,7 @@ sequence_ :: Monad m => [m a] -> m ()
 sequence_ ms = mapM_ id ms
 
 fromIntegral :: (Integral a, Num b) => a -> b
-fromIntegral x = fromInteger (toInteger x)
+fromIntegral x = integralToNum x
 
 even, odd :: Integral a => a -> Bool
 even n = n `rem` 2 == 0
@@ -1280,31 +1468,30 @@ subtract x y = y - x
 
 -- Arithmetic sequences ([a ..], [a .. b], [a, b ..], [a, b .. c]) -------------------
 
-enumFrom :: Enum a => a -> [a]
-enumFrom x = map toEnum (enumFromInt (fromEnum x))
-
-enumFromTo :: Enum a => a -> a -> [a]
-enumFromTo x y = map toEnum (enumFromToInt (fromEnum x) (fromEnum y))
-
-enumFromThen :: Enum a => a -> a -> [a]
-enumFromThen x y = map toEnum (enumFromThenInt (fromEnum x) (fromEnum y))
-
-enumFromThenTo :: Enum a => a -> a -> a -> [a]
-enumFromThenTo x y z = map toEnum (enumFromThenToInt (fromEnum x) (fromEnum y) (fromEnum z))
-
+-- Each sequence ends at the last value that an Int can hold.
 enumFromInt :: Int -> [Int]
-enumFromInt n = n : enumFromInt (n + 1)
+enumFromInt n = enumFromToInt n maxBound
 
 enumFromToInt :: Int -> Int -> [Int]
-enumFromToInt n m = if n > m then [] else n : enumFromToInt (n + 1) m
+enumFromToInt n m = if n > m then [] else enumUpTo n m
+
+-- For n <= m. The end is tested before the addition, which would overflow at maxBound.
+enumUpTo :: Int -> Int -> [Int]
+enumUpTo !n !m = n : (if n == m then [] else let !n' = n + 1 in enumUpTo n' m)
 
 enumFromThenInt :: Int -> Int -> [Int]
-enumFromThenInt n n' = n : enumFromThenInt n' (n' + n' - n)
+enumFromThenInt n n' = enumFromThenToInt n n' (if n' >= n then maxBound else minBound)
 
 enumFromThenToInt :: Int -> Int -> Int -> [Int]
 enumFromThenToInt n n' m
-  | n' >= n = if n > m then [] else n : enumFromThenToInt n' (n' + n' - n) m
-  | otherwise = if n < m then [] else n : enumFromThenToInt n' (n' + n' - n) m
+  | n' >= n = if n' > m then (if n > m then [] else [n]) else n : enumUpBy (n' - n) (m - (n' - n)) n'
+  | n' < m = if n < m then [] else [n]
+  | otherwise = n : enumDownBy (n' - n) (m - (n' - n)) n'
+
+-- `end` is the last value from which a step stays in the sequence, so no addition overflows.
+enumUpBy, enumDownBy :: Int -> Int -> Int -> [Int]
+enumUpBy !step !end !n = n : (if n > end then [] else let !n' = n + step in enumUpBy step end n')
+enumDownBy !step !end !n = n : (if n < end then [] else let !n' = n + step in enumDownBy step end n')
 
 -- Double ----------------------------------------------------------------------------
 

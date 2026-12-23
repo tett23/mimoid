@@ -1,6 +1,7 @@
--- Unsigned integer types (ADR 0049, ADR 0069).
+-- Unsigned integer types (ADR 0049, ADR 0069, ADR 0173).
 module Data.Word
-  ( Word8
+  ( Word
+  , Word8
   , Word16
   , Word32
   , Word64
@@ -10,11 +11,7 @@ module Data.Word
   ) where
 
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
-
-type Word8 = Int
-type Word16 = Int
-type Word32 = Int
-type Word64 = Int
+import GHC.Word (Word16, Word32, Word64, Word8)
 
 byteSwap16 :: Word16 -> Word16
 byteSwap16 w = ((w .&. 255) `shiftL` 8) .|. ((w `shiftR` 8) .&. 255)

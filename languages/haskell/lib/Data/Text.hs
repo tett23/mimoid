@@ -62,7 +62,7 @@ import qualified Prelude as P
 import Data.Bits ((.&.))
 import qualified Data.Char as C
 import Data.String (IsString (..))
-import Data.Text.Array (Array, unsafeIndex)
+import Data.Text.Array (Array, byteAt)
 import Data.Text.Internal
 
 null :: Text -> Bool
@@ -92,7 +92,7 @@ length (Text a off len) = textLenFrom a (off + len) off 0
 textLenFrom :: Array -> Int -> Int -> Int -> Int
 textLenFrom a end i n
   | i >= end = n
-  | unsafeIndex a i .&. 192 == 128 =
+  | byteAt a i .&. 192 == 128 =
       let i' = i + 1 in prim'seq i' (textLenFrom a end i' n)
   | otherwise =
       let i' = i + 1
@@ -141,7 +141,7 @@ isPrefixOf (Text a offA lenA) (Text b offB lenB)
   where
     go i
       | i >= lenA = True
-      | unsafeIndex a (offA + i) == unsafeIndex b (offB + i) = go (i + 1)
+      | byteAt a (offA + i) == byteAt b (offB + i) = go (i + 1)
       | otherwise = False
 
 isSuffixOf :: Text -> Text -> Bool
@@ -152,7 +152,7 @@ isSuffixOf (Text a offA lenA) (Text b offB lenB)
     startB = offB + (lenB - lenA)
     go i
       | i >= lenA = True
-      | unsafeIndex a (offA + i) == unsafeIndex b (startB + i) = go (i + 1)
+      | byteAt a (offA + i) == byteAt b (startB + i) = go (i + 1)
       | otherwise = False
 
 isInfixOf :: Text -> Text -> Bool
@@ -370,7 +370,7 @@ prevCharOffset a off i = go (i - 1)
   where
     go j
       | j <= 0 = 0
-      | unsafeIndex a (off + j) .&. 192 == 128 = go (j - 1)
+      | byteAt a (off + j) .&. 192 == 128 = go (j - 1)
       | otherwise = j
 
 retreatChars :: Array -> Int -> Int -> Int -> Int

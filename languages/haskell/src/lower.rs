@@ -21,6 +21,7 @@
 //! - A class dictionary is a constructor with the superclass dictionaries and then the
 //!   methods.
 
+use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
     Group, LitTy, Occ, Resolved, TypeInfo, UnboxedKind, ValKind, dict_ctor_name, field_name,
@@ -1282,19 +1283,22 @@ fn hs_error(msg: &str) -> E {
     throw_expr(con(ctor_hash(ERROR_CALL), ERROR_CALL, vec![str_list(msg)]))
 }
 
-fn parse_int_lit(s: &str) -> R<i64> {
-    let s = s.replace('_', "");
-    let s = s.trim_end_matches('#');
-    let r = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).map(|u| u as i64)
-    } else if let Some(o) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
-        u64::from_str_radix(o, 8).map(|u| u as i64)
-    } else if let Some(b) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
-        u64::from_str_radix(b, 2).map(|u| u as i64)
-    } else {
-        s.parse::<i64>()
-    };
-    r.map_err(|e| format!("bad integer literal '{s}': {e}"))
+/// The value of an unboxed integer literal, which has the suffix `#` or `##`.
+fn parse_unboxed_int_lit(s: &str) -> R<i64> {
+    IntConst::parse(s.trim_end_matches('#')).int()
+}
+
+/// The boxed integer literal that is the whole of the term `ae`.
+fn direct_int_lit(ae: &CstNode) -> Option<IntConst> {
+    let mut terms = ae.children.iter().filter(|c| !c.is_token);
+    let se = terms.next().filter(|se| se.kind == "SimpleExpr")?;
+    let mut parts = se.children.iter().filter(|c| !c.is_token);
+    let lit = parts.next().filter(|lit| lit.kind == "Literal")?;
+    if terms.next().is_some() || parts.next().is_some() {
+        return None;
+    }
+    let raw = text(lit.child_rule("IntLit")?);
+    (!raw.ends_with('#')).then(|| IntConst::parse(&raw))
 }
 
 fn parse_float_lit(s: &str) -> R<NumLit> {
@@ -1467,9 +1471,9 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum NumLit {
-    Int(i64),
+    Int(IntConst),
     /// The written number, rounded once to each of the two formats.
     Frac {
         double: f64,
@@ -1480,7 +1484,7 @@ enum NumLit {
 impl NumLit {
     fn negate(self) -> Self {
         match self {
-            NumLit::Int(i) => NumLit::Int(i.wrapping_neg()),
+            NumLit::Int(i) => NumLit::Int(i.negate()),
             NumLit::Frac { double, float } => NumLit::Frac {
                 double: -double,
                 float: -float,
@@ -1490,15 +1494,16 @@ impl NumLit {
 
     /// The value of the literal in a type whose literals are values. `None` for a type that
     /// goes through `fromInteger` or `fromRational`.
-    fn value(self, ty: &LitTy) -> Option<E> {
-        Some(match (ty, self) {
-            (LitTy::Dict(_), _) => return None,
-            (LitTy::Int, NumLit::Int(i)) => int(i),
-            (LitTy::Double, NumLit::Int(i)) => float_lit(i as f64),
-            (LitTy::Float, NumLit::Int(i)) => float_lit(f64::from(i as f32)),
-            (LitTy::Float, NumLit::Frac { float, .. }) => float_lit(f64::from(float)),
-            (LitTy::Int | LitTy::Double, NumLit::Frac { double, .. }) => float_lit(double),
-        })
+    fn value(&self, ty: &LitTy) -> R<Option<E>> {
+        Ok(Some(match (ty, self) {
+            (LitTy::Dict(_), _) => return Ok(None),
+            (LitTy::Int, NumLit::Int(i)) => int(i.int()?),
+            (LitTy::Fixed(t), NumLit::Int(i)) => int(i.fixed(*t)?),
+            (LitTy::Double, NumLit::Int(i)) => float_lit(i.double()?),
+            (LitTy::Float, NumLit::Int(i)) => float_lit(f64::from(i.float()?)),
+            (LitTy::Float, NumLit::Frac { float, .. }) => float_lit(f64::from(*float)),
+            (_, NumLit::Frac { double, .. }) => float_lit(*double),
+        }))
     }
 }
 
@@ -1524,13 +1529,12 @@ struct Clause<'c> {
 /// The number of arguments of a reserved builtin (`prim'` dropped).
 fn prim_arity(name: &str) -> Option<usize> {
     Some(match name {
-        "addInt" | "subInt" | "mulInt" | "quotInt" | "remInt" | "eqInt" | "neInt" | "ltInt"
-        | "leInt" | "gtInt" | "geInt" | "addDouble" | "subDouble" | "mulDouble" | "divDouble"
-        | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
-        | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
-        | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "lshrWord" | "ultWord" | "bytesGet" | "bytesGetU32" | "arrayGet"
-        | "arrayNew" => 2,
+        "addInt" | "subInt" | "mulInt" | "eqInt" | "neInt" | "ltInt" | "leInt" | "gtInt"
+        | "geInt" | "addDouble" | "subDouble" | "mulDouble" | "divDouble" | "eqDouble"
+        | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble" | "eqChar" | "neChar"
+        | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen" | "seq"
+        | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt" | "shiftRInt"
+        | "lshrWord" | "ultWord" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
@@ -1540,7 +1544,7 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "doubleToFloat" | "floatToDouble" | "ord" | "chr" | "ioPure" | "putStr" | "error"
         | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO"
         | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
-        _ => return None,
+        _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
 }
 
@@ -1549,8 +1553,6 @@ fn binop(name: &str) -> Option<PrimOp> {
         "addInt" => PrimOp::Add,
         "subInt" => PrimOp::Sub,
         "mulInt" => PrimOp::Mul,
-        "quotInt" => PrimOp::Div,
-        "remInt" => PrimOp::Mod,
         "eqInt" | "eqChar" => PrimOp::Eq,
         "neInt" | "neChar" => PrimOp::Ne,
         "ltInt" | "ltChar" => PrimOp::Lt,
@@ -1589,6 +1591,29 @@ fn unop(name: &str) -> Option<PrimOp> {
         "doubleToFloat" => PrimOp::FRound32,
         _ => return None,
     })
+}
+
+/// The canonical form of the low bits of `e`, an evaluated 64-bit integer.
+fn normalize(ty: FixedInt, e: E) -> E {
+    let unused = 64 - i64::from(ty.bits);
+    if unused == 0 {
+        e
+    } else if ty.signed {
+        let shifted = prim(PrimOp::Shl, vec![e, int(unused)]);
+        prim(PrimOp::AShr, vec![shifted, int(unused)])
+    } else {
+        prim(PrimOp::BitAnd, vec![e, int((1 << ty.bits) - 1)])
+    }
+}
+
+/// A unary operation of a fixed-width type on an evaluated value.
+fn fixed_unop(op: FixedOp, ty: FixedInt, a: E) -> E {
+    match op {
+        FixedOp::Neg => normalize(ty, prim(PrimOp::Neg, vec![a])),
+        FixedOp::Not => normalize(ty, prim(PrimOp::BitXor, vec![a, int(-1)])),
+        FixedOp::Narrow => normalize(ty, a),
+        _ => a,
+    }
 }
 
 /// IO builtins: the helper that runs the action, given the arguments and the world.
@@ -2454,6 +2479,13 @@ impl Lw<'_> {
         if let Some(op) = unop(name) {
             return Ok(prim(op, vec![force(next())]));
         }
+        if let Some((op, ty)) = fixed_prim(name) {
+            let a = next();
+            return Ok(match op.arity() {
+                1 => fixed_unop(op, ty, force(a)),
+                _ => self.fixed_binop(op, ty, a, next()),
+            });
+        }
         if let Some(h) = io_helper(name) {
             match h {
                 "_hs_io_does_file_exist" => self.out.uses_does_file_exist = true,
@@ -2511,6 +2543,125 @@ impl Lw<'_> {
             "unsafeCoerce" => next(),
             _ => return Err(format!("unknown builtin 'prim'{name}'")),
         })
+    }
+
+    /// A binary operation of a fixed-width type. The operands are in the canonical form of
+    /// the type, and so is the result.
+    fn fixed_binop(&mut self, op: FixedOp, ty: FixedInt, a: E, b: E) -> E {
+        let unsigned = ty.is_unsigned_64();
+        let pick = |signed_op, unsigned_op| if unsigned { unsigned_op } else { signed_op };
+        let (prim_op, wraps) = match op {
+            FixedOp::Add => (PrimOp::Add, true),
+            FixedOp::Sub => (PrimOp::Sub, true),
+            FixedOp::Mul => (PrimOp::Mul, true),
+            FixedOp::Shl => (PrimOp::Shl, true),
+            FixedOp::Shr => (pick(PrimOp::AShr, PrimOp::LShr), false),
+            FixedOp::And => (PrimOp::BitAnd, false),
+            FixedOp::Or => (PrimOp::BitOr, false),
+            FixedOp::Xor => (PrimOp::BitXor, false),
+            FixedOp::Eq => (PrimOp::Eq, false),
+            FixedOp::Ne => (PrimOp::Ne, false),
+            FixedOp::Lt => (pick(PrimOp::Lt, PrimOp::ULt), false),
+            FixedOp::Le => (pick(PrimOp::Le, PrimOp::ULe), false),
+            FixedOp::Gt => (pick(PrimOp::Gt, PrimOp::UGt), false),
+            FixedOp::Ge => (pick(PrimOp::Ge, PrimOp::UGe), false),
+            _ => return self.division(op, ty, a, b),
+        };
+        let r = prim(prim_op, vec![force(a), force(b)]);
+        if wraps { normalize(ty, r) } else { r }
+    }
+
+    /// `quot`, `rem`, `div`, or `mod`. A divisor of zero, and a quotient that the type cannot
+    /// represent, throw. A literal divisor other than 0 and -1 needs no check.
+    fn division(&mut self, op: FixedOp, ty: FixedInt, a: E, b: E) -> E {
+        let safe = matches!(b, E::IntLit(i) if i != 0 && (i != -1 || !ty.signed));
+        if safe {
+            let a_name = self.fresh("_n");
+            return match op {
+                FixedOp::Div | FixedOp::Mod if ty.signed => let_strict(
+                    a_name.clone(),
+                    force(a),
+                    self.quotient(op, ty, var(a_name), b),
+                ),
+                _ => self.quotient(op, ty, force(a), b),
+            };
+        }
+        let n = self.fresh("_n");
+        let d = self.fresh("_d");
+        let is = |v: &String, i: i64| prim(PrimOp::Eq, vec![var(v), int(i)]);
+        let by_zero = |rest| if_else(is(&d, 0), hs_error("divide by zero"), rest);
+        let quotient = self.quotient(op, ty, var(&n), var(&d));
+        // GHC evaluates the dividend after the check for zero.
+        let body = if ty.signed {
+            let by_minus_one = match op {
+                FixedOp::Rem | FixedOp::Mod => int(0),
+                _ => if_else(
+                    is(&n, ty.min_value()),
+                    hs_error("arithmetic overflow"),
+                    prim(PrimOp::Neg, vec![var(&n)]),
+                ),
+            };
+            if is_atomic(&a) {
+                // One unsigned comparison finds both 0 and -1.
+                let above = prim(PrimOp::Add, vec![var(&d), int(1)]);
+                if_else(
+                    prim(PrimOp::ULt, vec![above, int(2)]),
+                    by_zero(let_strict(n.clone(), force(a.clone()), by_minus_one)),
+                    let_strict(n.clone(), force(a), quotient),
+                )
+            } else {
+                let checked = if_else(is(&d, -1), by_minus_one, quotient);
+                by_zero(let_strict(n.clone(), force(a), checked))
+            }
+        } else {
+            by_zero(let_strict(n.clone(), force(a), quotient))
+        };
+        let_strict(d.clone(), force(b), body)
+    }
+
+    /// The division of two values that are evaluated, by a divisor that needs no check.
+    fn quotient(&mut self, op: FixedOp, ty: FixedInt, a: E, b: E) -> E {
+        let (div, rem) = if ty.is_unsigned_64() {
+            (PrimOp::UDiv, PrimOp::UMod)
+        } else {
+            (PrimOp::Div, PrimOp::Mod)
+        };
+        let floors = ty.signed && matches!(op, FixedOp::Div | FixedOp::Mod);
+        if !floors {
+            let is_quotient = matches!(op, FixedOp::Quot | FixedOp::Div);
+            return prim(if is_quotient { div } else { rem }, vec![a, b]);
+        }
+        // The remainder of the truncating division is moved to the sign of the divisor.
+        let r = self.fresh("_r");
+        let moves = |r: E, b: &E| match b {
+            E::IntLit(i) if *i > 0 => prim(PrimOp::Lt, vec![r, int(0)]),
+            E::IntLit(_) => prim(PrimOp::Gt, vec![r, int(0)]),
+            _ => if_else(
+                prim(PrimOp::Eq, vec![r.clone(), int(0)]),
+                E::BoolLit(false),
+                prim(
+                    PrimOp::Lt,
+                    vec![prim(PrimOp::BitXor, vec![r, b.clone()]), int(0)],
+                ),
+            ),
+        };
+        let test = moves(var(&r), &b);
+        if op == FixedOp::Mod {
+            let moved = prim(PrimOp::Add, vec![var(&r), b.clone()]);
+            return let_strict(
+                r.clone(),
+                prim(rem, vec![a, b]),
+                if_else(test, moved, var(&r)),
+            );
+        }
+        let q = self.fresh("_q");
+        let moved = prim(PrimOp::Sub, vec![var(&q), int(1)]);
+        let rest = prim(
+            PrimOp::Sub,
+            vec![a.clone(), prim(PrimOp::Mul, vec![var(&q), b.clone()])],
+        );
+        let body = let_strict(r, rest, if_else(test, moved, var(&q)));
+        let_strict(q, prim(div, vec![a, b]), body)
     }
 
     // -- dictionaries ----------------------------------------------------------
@@ -2760,11 +2911,18 @@ impl Lw<'_> {
 
     fn neg_term(&mut self, nt: &CstNode) -> R<E> {
         let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
-        let e = self.app_expr(ae)?;
         let neg = nt
             .children
             .iter()
             .any(|c| c.is_token && c.text.trim() == "-");
+        if neg
+            && let Some(lt) = self.info.lits.get(&key(nt)).cloned()
+            && !matches!(lt, LitTy::Dict(_))
+            && let Some(c) = direct_int_lit(ae)
+        {
+            return self.num_lit(NumLit::Int(c.negate()), &lt);
+        }
+        let e = self.app_expr(ae)?;
         if !neg {
             return Ok(e);
         }
@@ -2779,6 +2937,7 @@ impl Lw<'_> {
                 E::IntLit(i) => int(i.wrapping_neg()),
                 _ => prim(PrimOp::Neg, vec![force(e)]),
             },
+            LitTy::Fixed(t) => normalize(t, prim(PrimOp::Neg, vec![force(e)])),
             LitTy::Double | LitTy::Float => match e {
                 E::FloatLit(f) => float_lit(-f),
                 _ => prim(PrimOp::FNeg, vec![force(e)]),
@@ -2939,14 +3098,19 @@ impl Lw<'_> {
     }
 
     fn num_lit(&mut self, n: NumLit, ty: &LitTy) -> R<E> {
-        if let Some(e) = n.value(ty) {
+        if let Some(e) = n.value(ty)? {
             return Ok(e);
         }
         let LitTy::Dict(d) = ty else {
             return Err("internal: a numeric literal without a value".to_owned());
         };
         match n {
-            NumLit::Int(i) => self.method("Prelude.Num", "fromInteger", d, vec![int(i)]),
+            NumLit::Int(i) => self.method(
+                "Prelude.Num",
+                "fromInteger",
+                d,
+                vec![int(i.from_integer_arg()?)],
+            ),
             NumLit::Frac { double, .. } => self.method(
                 "Prelude.Fractional",
                 "fromRational",
@@ -2959,13 +3123,12 @@ impl Lw<'_> {
     fn literal(&mut self, lit: &CstNode) -> R<E> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
-            let v = parse_int_lit(&raw)?;
             if raw.ends_with('#') {
-                return Ok(int(v));
+                return Ok(int(parse_unboxed_int_lit(&raw)?));
             }
             let ty = self.info.lits.get(&key(lit)).cloned();
             return self.num_lit(
-                NumLit::Int(v),
+                NumLit::Int(IntConst::parse(&raw)),
                 &ty.ok_or("internal: no type for an integer literal")?,
             );
         }
@@ -3058,20 +3221,18 @@ impl Lw<'_> {
         if !quals.is_empty() {
             return self.list_comp(es[0], &quals);
         }
-        let is_range = le
+        let dots = le
             .children
             .iter()
-            .any(|c| c.is_token && c.text.trim() == "..");
+            .position(|c| c.is_token && c.text.trim() == "..");
         let vals = es.iter().map(|e| self.expr(e)).collect::<R<Vec<_>>>()?;
-        if is_range {
-            let has_then = le
-                .children
-                .iter()
-                .any(|c| c.is_token && c.text.trim() == ",");
-            let name = match (vals.len(), has_then) {
-                (1, _) => "enumFrom",
-                (2, false) => "enumFromTo",
-                (2, true) => "enumFromThen",
+        if let Some(dots) = dots {
+            let is_expr = |c: &&CstNode| !c.is_token && c.kind == "Expr";
+            let before = le.children[..dots].iter().filter(is_expr).count();
+            let name = match (before, vals.len() - before) {
+                (1, 0) => "enumFrom",
+                (1, _) => "enumFromTo",
+                (_, 0) => "enumFromThen",
                 _ => "enumFromThenTo",
             };
             let d = self
@@ -3080,14 +3241,7 @@ impl Lw<'_> {
                 .get(&key(le))
                 .cloned()
                 .ok_or("internal: no Enum dictionary for a sequence")?;
-            let is_int = matches!(&d, Dict::Inst { inst, .. }
-                if self.instance(*inst).head.head_con() == Some("Prelude.Int"));
-            return if is_int {
-                self.prelude_call(&format!("{name}Int"), Vec::new(), vals)
-            } else {
-                let de = self.dict_expr(&d)?;
-                self.prelude_call(name, vec![de], vals)
-            };
+            return self.method("Prelude.Enum", name, &d, vals);
         }
         let mut binds = Vec::new();
         let items: Vec<E> = vals
@@ -3787,11 +3941,10 @@ impl Lw<'_> {
     fn lit_pat(&mut self, lit: &CstNode) -> R<Pat> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
-            let v = parse_int_lit(&raw)?;
             if raw.ends_with('#') {
-                return Ok(Pat::UnboxedInt(v));
+                return Ok(Pat::UnboxedInt(parse_unboxed_int_lit(&raw)?));
             }
-            return Ok(Pat::Num(NumLit::Int(v), key(lit)));
+            return Ok(Pat::Num(NumLit::Int(IntConst::parse(&raw)), key(lit)));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
             return Ok(Pat::Num(parse_float_lit(&text(f))?, key(lit)));
@@ -3965,9 +4118,9 @@ impl Lw<'_> {
                     .get(lk)
                     .cloned()
                     .ok_or("internal: no type for a literal pattern")?;
-                let lit = self.num_lit(*n, &lt)?;
+                let lit = self.num_lit(n.clone(), &lt)?;
                 let test = match lt {
-                    LitTy::Int => prim(PrimOp::Eq, vec![force(var(v)), lit]),
+                    LitTy::Int | LitTy::Fixed(_) => prim(PrimOp::Eq, vec![force(var(v)), lit]),
                     LitTy::Double | LitTy::Float => prim(PrimOp::FEq, vec![force(var(v)), lit]),
                     LitTy::Dict(_) => {
                         force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit])?)
@@ -4445,7 +4598,7 @@ impl Lw<'_> {
                     .get(lk)
                     .cloned()
                     .ok_or("internal: no type for a literal pattern")?;
-                self.num_lit(*n, &lt)
+                self.num_lit(n.clone(), &lt)
             }
             Pat::Str(s, lk) => {
                 let (is_string, _) = self

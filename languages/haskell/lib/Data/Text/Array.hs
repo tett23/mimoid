@@ -2,6 +2,7 @@
 module Data.Text.Array
   ( Array
   , unsafeIndex
+  , byteAt
   , fromByteString
   , toByteString
   ) where
@@ -13,8 +14,14 @@ import Unsafe.Coerce (unsafeCoerce)
 
 type Array = ByteArray
 
+prim'narrowWord8 :: Int -> Word8
+
 unsafeIndex :: Array -> Int -> Word8
-unsafeIndex a i = B.unsafeIndex (toByteString a) i
+unsafeIndex a i = prim'narrowWord8 (byteAt a i)
+
+-- The byte as an Int from 0 to 255.
+byteAt :: Array -> Int -> Int
+byteAt a i = B.unsafeIndex (toByteString a) i
 
 fromByteString :: B.ByteString -> Array
 fromByteString = unsafeCoerce

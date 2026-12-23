@@ -1,5 +1,18 @@
--- Data.Ix (ADR 0069).
+-- Data.Ix (ADR 0069, ADR 0173).
 module Data.Ix (Ix (..)) where
+
+import GHC.Int (Int16, Int32, Int64, Int8)
+import GHC.Word (Word16, Word32, Word64, Word8)
+
+prim'wordToInt :: Word -> Int
+prim'word8ToInt :: Word8 -> Int
+prim'word16ToInt :: Word16 -> Int
+prim'word32ToInt :: Word32 -> Int
+prim'word64ToInt :: Word64 -> Int
+prim'int8ToInt :: Int8 -> Int
+prim'int16ToInt :: Int16 -> Int
+prim'int32ToInt :: Int32 -> Int
+prim'int64ToInt :: Int64 -> Int
 
 class Ord a => Ix a where
   range :: (a, a) -> [a]
@@ -18,6 +31,70 @@ instance Ix Int where
   index b@(m, _) i
     | inRange b i = i - m
     | otherwise = error "Data.Ix.index: Int out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+-- The difference of two values may not fit in their type, so it is taken as an Int.
+instance Ix Word where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'wordToInt i - prim'wordToInt m
+    | otherwise = error "Data.Ix.index: Word out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Word8 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'word8ToInt i - prim'word8ToInt m
+    | otherwise = error "Data.Ix.index: Word8 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Word16 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'word16ToInt i - prim'word16ToInt m
+    | otherwise = error "Data.Ix.index: Word16 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Word32 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'word32ToInt i - prim'word32ToInt m
+    | otherwise = error "Data.Ix.index: Word32 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Word64 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'word64ToInt i - prim'word64ToInt m
+    | otherwise = error "Data.Ix.index: Word64 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Int8 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'int8ToInt i - prim'int8ToInt m
+    | otherwise = error "Data.Ix.index: Int8 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Int16 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'int16ToInt i - prim'int16ToInt m
+    | otherwise = error "Data.Ix.index: Int16 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Int32 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'int32ToInt i - prim'int32ToInt m
+    | otherwise = error "Data.Ix.index: Int32 out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Int64 where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = prim'int64ToInt i - prim'int64ToInt m
+    | otherwise = error "Data.Ix.index: Int64 out of range"
   inRange (m, n) i = m <= i && i <= n
 
 instance Ix Char where

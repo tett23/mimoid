@@ -20,6 +20,8 @@ import GHC.Exts
   )
 import qualified Data.ByteString as BS
 
+prim'narrowWord8 :: Int -> Word8
+
 newtype ByteArray = ByteArray ByteArray#
 
 sizeofByteArray :: ByteArray -> Int
@@ -30,7 +32,7 @@ indexByteArray (ByteArray ba#) (I# i#) =
   let n = I# (sizeofByteArray# ba#)
    in if I# i# < 0 || I# i# >= n
         then error "Data.Array.Byte.indexByteArray: index out of bounds"
-        else I# (word2Int# (word8ToWord# (indexWord8Array# ba# i#)))
+        else prim'narrowWord8 (I# (word2Int# (word8ToWord# (indexWord8Array# ba# i#))))
 
 byteArrayFromList :: [Word8] -> ByteArray
 byteArrayFromList xs = ByteArray (unsafeCoerce# (BS.pack xs))

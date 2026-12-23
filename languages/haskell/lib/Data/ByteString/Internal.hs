@@ -1,6 +1,7 @@
 -- Byte strings (ADR 0049): a ByteString is the byte string of the intermediate
 -- representation itself, without an offset, and is not changed after it is made.
--- The bytes are Ints from 0 to 255 (Data.Word's Word8).
+-- The functions here take and give the bytes as Ints from 0 to 255; Data.ByteString gives
+-- them the type Word8 (ADR 0173).
 module Data.ByteString.Internal
   ( ByteString (..)
   , unsafeCreate
@@ -36,7 +37,7 @@ unsafeIndex b i = prim'bytesGet b i
 
 -- Write a byte (the low 8 bits of the Int) into a byte string being created.
 pokeByte :: ByteString -> Int -> Int -> IO ()
-pokeByte b i x = prim'bytesSet b i (x .&. 255)
+pokeByte b i x = let v = x .&. 255 in prim'seq v (prim'bytesSet b i v)
 
 length :: ByteString -> Int
 length b = prim'bytesLen b
