@@ -1,6 +1,6 @@
 # ADR 0208: Haskell の `getCurrentTime`、`getPOSIXTime`、`getTimeZone` を足す
 
-Status: proposed {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0202-add-haskell-data-time-and-data-fixed.md","docs/adr/0220-evaluate-haskell-top-level-values-once.md"]}
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0202-add-haskell-data-time-and-data-fixed.md","docs/adr/0220-evaluate-haskell-top-level-values-once.md"]}
 
 ## 文脈
 

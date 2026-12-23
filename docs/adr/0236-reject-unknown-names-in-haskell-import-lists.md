@@ -1,6 +1,6 @@
 # ADR 0236: Haskell の import の一覧にある、取り込み元に無い名前を誤りにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0228: 大きな関数で wasm のローカルを使い回す
 
-Status: proposed {"depends":["docs/adr/0174-keep-local-constructor-fields-alive.md"]}
+Status: accepted-pending {"depends":["docs/adr/0174-keep-local-constructor-fields-alive.md"]}
 
 ## 文脈
 
