@@ -860,7 +860,7 @@ fn adr0101_i1_local_alloc_slot_reuse_and_direct_depth_limit() {
         let obj = match target {
             TargetTriple::Aarch64AppleDarwin => mimoid::native::macho::emit_macho_obj(&arm_16),
             TargetTriple::Aarch64UnknownLinuxGnu => mimoid::native::elf::emit_elf_obj(
-                &arm_16,
+                &emit_aarch64_program(&prog_16, NativeOsKind::LinuxGnu, false).expect("arm elf"),
                 mimoid::native::elf::ElfMachine::Aarch64,
                 NativeOsKind::LinuxGnu,
             ),

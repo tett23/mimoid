@@ -1,3 +1,7 @@
+#[cfg(target_arch = "aarch64")]
+#[path = "support/aarch64_host.rs"]
+mod aarch64_host;
+
 use mimoid::builtins::{CtorInfo, ValType};
 use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
 use mimoid::mssa::{SsaInst, SsaProgram, lower_to_ssa};
@@ -525,8 +529,8 @@ console.log('I1_WASM_OK');
 
     #[cfg(target_arch = "aarch64")]
     {
-        let arm_obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64");
-        let macho = mimoid::native::macho::emit_macho_obj(&arm_obj);
+        let arm_obj = emit_aarch64_program(&ssa, aarch64_host::OS, false).expect("aarch64");
+        let host_obj = aarch64_host::emit_obj(&arm_obj);
         let c_main = format!(
             r#"
 {}
@@ -546,7 +550,7 @@ int main(void) {{
 "#,
             native_runtime_preamble()
         );
-        let native_out = run_native_c_harness(&macho, &c_main, "i1_native");
+        let native_out = run_native_c_harness(&host_obj, &c_main, "i1_native");
         assert!(native_out.contains("I1_NATIVE_OK"));
     }
 }
@@ -755,8 +759,8 @@ console.log('I2_WASM_OK');
 
     #[cfg(target_arch = "aarch64")]
     {
-        let arm_obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64");
-        let macho = mimoid::native::macho::emit_macho_obj(&arm_obj);
+        let arm_obj = emit_aarch64_program(&ssa, aarch64_host::OS, false).expect("aarch64");
+        let host_obj = aarch64_host::emit_obj(&arm_obj);
         let c_main = format!(
             r#"
 {}
@@ -775,7 +779,7 @@ int main(void) {{
 "#,
             native_runtime_preamble()
         );
-        let native_out = run_native_c_harness(&macho, &c_main, "i2_native");
+        let native_out = run_native_c_harness(&host_obj, &c_main, "i2_native");
         assert!(native_out.contains("I2_NATIVE_OK"));
     }
 }
@@ -928,7 +932,7 @@ console.log(rList.toString() + ',' + rTree.toString());
         let native_out = compile_ast_json(
             &json,
             &CompileOptions {
-                target: TargetTriple::Aarch64AppleDarwin,
+                target: aarch64_host::TARGET,
                 emit: EmitKind::Obj,
                 optimize: true,
                 ..CompileOptions::default()

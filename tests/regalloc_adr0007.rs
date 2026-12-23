@@ -913,10 +913,13 @@ fn adr0007_i3_x86_64_rex_sib_callee_save_and_tailcall_encoding() {
         mimoid::native::emit_native(&program, TargetTriple::X86_64UnknownLinuxGnu, EmitKind::Obj)
             .expect("emit ELF64 obj");
     assert!(elf_bytes.starts_with(b"\x7fELF\x02\x01\x01"));
-    if Command::new("objdump")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
+    // The GNU objdump of other machines reads only their own code.
+    let reads_x86_64 = cfg!(any(target_arch = "x86_64", target_os = "macos"));
+    if reads_x86_64
+        && Command::new("objdump")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
     {
         let obj_path =
             std::env::temp_dir().join(format!("mimoid_adr0007_x64_{}.o", std::process::id()));

@@ -1,3 +1,7 @@
+#[cfg(target_arch = "aarch64")]
+#[path = "support/aarch64_host.rs"]
+mod aarch64_host;
+
 use mimoid::builtins::{CtorInfo, ValType};
 use mimoid::mcore::{OptimizationStats, Purity};
 use mimoid::mssa::{
@@ -6,8 +10,6 @@ use mimoid::mssa::{
 };
 use mimoid::native::NativeOsKind;
 use mimoid::native::aarch64::emit_aarch64_program_with_options;
-#[cfg(target_arch = "aarch64")]
-use mimoid::native::macho::emit_macho_obj;
 use mimoid::native::x86_64::emit_x86_64_program_with_options;
 use mimoid::runtime::{WorkStealingDeque, WorkStealingPool};
 use mimoid::wasm::{emit_wasm_with_options, emit_wasm_with_shared_memory_import};
@@ -519,12 +521,12 @@ if (isMainThread) {
 "#;
     assert!(run_node_script(&wasm_shared, js_workers, "i1_wasm_workers").contains("WASM_I1_OK"));
 
-    // 3. Host native multi-threaded test (AArch64 macOS)
+    // 3. Host native multi-threaded test (AArch64)
     #[cfg(target_arch = "aarch64")]
     {
-        let obj = emit_aarch64_program_with_options(&prog, NativeOsKind::Darwin, &opts, false)
+        let obj = emit_aarch64_program_with_options(&prog, aarch64_host::OS, &opts, false)
             .expect("emit aarch64 mt");
-        let obj_bytes = emit_macho_obj(&obj);
+        let obj_bytes = aarch64_host::emit_obj(&obj);
         let c_main = r#"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -653,14 +655,14 @@ if (isMainThread) {
 "#;
     assert!(run_node_script(&wasm_shared, js_thunk, "i2_wasm").contains("WASM_I2_OK"));
 
-    // 2. Host native concurrent force + self-cycle test (AArch64 macOS)
+    // 2. Host native concurrent force + self-cycle test (AArch64)
     #[cfg(target_arch = "aarch64")]
     {
         opts.emit = EmitKind::StaticLib;
         opts.host_dispatch = HostDispatchMode::DirectExtern;
-        let obj = emit_aarch64_program_with_options(&prog, NativeOsKind::Darwin, &opts, false)
+        let obj = emit_aarch64_program_with_options(&prog, aarch64_host::OS, &opts, false)
             .expect("emit aarch64 thunk mt");
-        let obj_bytes = emit_macho_obj(&obj);
+        let obj_bytes = aarch64_host::emit_obj(&obj);
         let c_main = r#"
 #include <pthread.h>
 #include <stdatomic.h>
