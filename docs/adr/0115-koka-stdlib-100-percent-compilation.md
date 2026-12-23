@@ -1,6 +1,6 @@
 # ADR 0115: Koka 標準ライブラリ全 64 ファイルのコンパイル通過および `adr0053_a2` 修正
 
-Status: accepted
+Status: superseded [{"part":"数値リテラル解析と I4 のうち、16 進の浮動小数点数リテラルの値の決まりと、`p` を必ず要る形","by":["docs/adr/0227-round-hexadecimal-float-literals-once.md"],"kind":"replace"}]
 
 ## 文脈
 

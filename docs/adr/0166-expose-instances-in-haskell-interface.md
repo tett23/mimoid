@@ -1,6 +1,6 @@
 # ADR 0166: `HaskellInterface` で Haskell のインスタンスを解き、辞書を作る方法を返す
 
-Status: superseded [{"part":"インスタンスの表のうち、クラスを修飾しない名前で渡す部分と、実装しないことのうち、別々のモジュールの同じ名前のクラスの区別","by":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md"],"kind":"replace"}]
+Status: superseded [{"part":"インスタンスの表のうち、クラスを修飾しない名前で渡す部分と、実装しないことのうち、別々のモジュールの同じ名前のクラスの区別","by":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md"],"kind":"replace"},{"part":"`HaskellInstanceSig` の `head`、`resolve_instance` の引数、「インスタンスを解く関数」の照合と選択の規則、`HaskellDictError` と `HaskellInterface` の定義、不変条件の表の、先に宣言したインスタンスを選ぶ行","by":["docs/adr/0221-support-the-rest-of-ghc2021.md"],"kind":"replace"}]
 
 ## 文脈
 

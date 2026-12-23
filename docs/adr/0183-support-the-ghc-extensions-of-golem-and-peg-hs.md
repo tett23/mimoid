@@ -1,6 +1,6 @@
 # ADR 0183: golem と peg-hs が使う GHC 拡張の構文と意味に対応する
 
-Status: accepted-pending {"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
+Status: superseded-pending {"changes":[{"part":"「型とデータ構造」の `Pred` の段落と、`Scheme` の `equalities` の段落","by":["docs/adr/0221-support-the-rest-of-ghc2021.md"],"kind":"replace"},{"part":"2 節の、型変数が現れてよい位置、誤りにするクラス、`newtype` を包む表現を変えないという段落、2 節と 5 節の導出したインスタンスの文脈、不変条件の表の `deriving newtype (Monad)` の行","by":["docs/adr/0221-support-the-rest-of-ghc2021.md"],"kind":"replace"},{"part":"7 節、8 節、10 節の制約の解きかた、9 節の型の演算子のうち種の `*`、10 節の、クラスの宣言とインスタンスの宣言の `~` を誤りにすること","by":["docs/adr/0221-support-the-rest-of-ghc2021.md"],"kind":"replace"},{"part":"「GHC と違う点」の `MonoLocalBinds`、`GeneralizedNewtypeDeriving`、`TypeFamilies` の `~` の行と、「実装しないこと」の、GHC2021 に含まれる拡張の項目","by":["docs/adr/0221-support-the-rest-of-ghc2021.md"],"kind":"replace"},{"part":"3 節の、`~` を付けたパターンを遅延のままにする文と、遅延パターンの構文を足す文","by":["docs/adr/0223-read-the-rest-of-haskell-2010-patterns.md"],"kind":"replace"},{"part":"「実装しないこと」のうち、`GHC.Exts` の演算を増やすこと（後の ADR の 4 節の表の分を足す）","by":["docs/adr/0204-compile-alex-and-happy-output.md"],"kind":"supplement"}],"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0186-erase-haskell-newtype-constructors.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md","docs/adr/0221-support-the-rest-of-ghc2021.md"]}
 
 ## 文脈
 

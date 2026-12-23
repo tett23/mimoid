@@ -1,6 +1,6 @@
 # ADR 0160: 非末尾 `Force` を含む深いサンク連鎖の反復継続スタック
 
-Status: accepted
+Status: superseded [{"part":"空になったネイティブのチャンクをすぐに返すこと","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"}]
 
 ## 文脈
 

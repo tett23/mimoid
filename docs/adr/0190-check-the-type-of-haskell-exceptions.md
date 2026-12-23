@@ -1,6 +1,6 @@
 # ADR 0190: Haskell の例外の型を調べ、組み込みの失敗を GHC と同じ型の例外にする
 
-Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"]}
+Status: superseded-pending {"changes":[{"part":"「捕まえない例外」の表に、標準出力への `SIGPIPE` の行を足し、`IOErrorType` に構築子を足すこと","by":["docs/adr/0196-write-haskell-handles-to-their-own-files.md"],"kind":"supplement"}],"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md"]}
 
 ## 文脈
 
@@ -389,7 +389,7 @@ emet は `_hs_main` を使わないので、Haskell の捕まえない例外は�
 - `assert` と `AssertionFailed`、`ArrayException`、`TypeError`、`BlockedIndefinitelyOnMVar`。
 - `Data.Dynamic`、`Type.Reflection`、`Data.Data`。
 - `ExitFailure` の負の値を、GHC と同じ終了コードにすること。
-- ファイルの操作の失敗を増やすことと、`hPutStr stderr` が標準出力へ書く今の誤りを直すこと。ADR 0196（提案中）で扱う。この ADR は例外の型と `show` だけを決め、`die` は標準エラー出力へ直接書く。
+- ファイルの操作の失敗を増やすことと、`hPutStr stderr` が標準出力へ書く今の誤りを直すこと。[ADR 0196](0196-write-haskell-handles-to-their-own-files.md)（提案中）で扱う。この ADR は例外の型と `show` だけを決め、`die` は標準エラー出力へ直接書く。
 - Haskell の例外を Emet から捕まえること。
 - 別々にコンパイルした成果物の間で、モジュールと名前が同じで中身の違う型を見分けること。
 
@@ -612,6 +612,6 @@ emet が `ErrorCall` のセルの形に頼る箇所は、emet `4d3ab5a` の `.rs
 - [ADR 0183](0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)
 - [ADR 0186](0186-erase-haskell-newtype-constructors.md)
 - [ADR 0188](0188-make-haskell-rational-exact.md)
-- ADR 0196（提案中）
+- [ADR 0196](0196-write-haskell-handles-to-their-own-files.md)（提案中）
 - Simon Marlow, "An Extensible Dynamically-Typed Hierarchy of Exceptions", Haskell Workshop 2006（本文は未取得）
 - [Control.Exception](https://hackage.haskell.org/package/base/docs/Control-Exception.html)（未取得。値は手元の GHC で確かめた）
