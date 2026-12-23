@@ -14,7 +14,8 @@
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 means over CI runs 51151482518, 51158821174, 51172182619 and
 # 51172940614 of 2026-12-22 (adr0173: the last one only; adr0182_i1: the slowest run, since it
-# varies most). Other tests count as 7 seconds, their mean. A missing or old entry only makes the
+# varies most; adr0174: estimated from its CPU time against adr0152_i1 and adr0169_i1 on one
+# machine). Other tests count as 7 seconds, their mean. A missing or old entry only makes the
 # shards less even.
 set -eu
 
@@ -59,6 +60,7 @@ adr0146::adr0146_i1_i2_i3_i4_i7_shared_unique_reuse_and_thunk_soundness 16
 adr0153::adr0153_i7_text_map_empty_and_multibyte 16
 adr0173::adr0173_i2_double_conversions_round_once_and_wrap 16
 adr0169::adr0169_i1_float_operations_round_once 16
+adr0174::adr0174_i1_haskell_lazy_fields_match_literal_patterns 16
 e2e::adr0049_i3_overloaded_strings_and_coerce 15
 adr0152::adr0152_i1_i2_i3_a2_labels_5tuple_set 15
 e2e::adr0049_i3_lazy_text_builder_and_uarray 15

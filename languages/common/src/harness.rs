@@ -7,30 +7,51 @@ use mimoid::{
     CompileOptions, EmitKind, TargetTriple, compile_frontend_core, link_frontend_modules,
 };
 use std::fs;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 static E2E_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// How to build a program and how long its wasm may run.
+#[derive(Clone, Copy)]
+struct RunOptions {
+    optimize: bool,
+    wasm_limit: Option<Duration>,
+}
+
+const OPTIMIZED: RunOptions = RunOptions {
+    optimize: true,
+    wasm_limit: None,
+};
 
 /// Compile `mods` (linked in order with `mods[0]` holding `mimoid_entry`) to both
 /// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
 /// and assert both produce `expected_stdout`.
 pub fn assert_e2e_wasm_and_native(mods: &[FrontendCoreModule], expected_stdout: &str) {
-    assert_stdout(mods, expected_stdout, true);
+    assert_stdout(mods, expected_stdout, OPTIMIZED);
 }
 
 /// Like [`assert_e2e_wasm_and_native`], run both without and with optimisation (root ADR 0174).
+/// A value read after its release can make the wasm loop forever, so Node.js is stopped after
+/// 60 seconds and the test fails.
 pub fn assert_e2e_without_and_with_optimization(
     mods: &[FrontendCoreModule],
     expected_stdout: &str,
 ) {
     for optimize in [false, true] {
-        assert_stdout(mods, expected_stdout, optimize);
+        let options = RunOptions {
+            optimize,
+            wasm_limit: Some(Duration::from_secs(60)),
+        };
+        assert_stdout(mods, expected_stdout, options);
     }
 }
 
-fn assert_stdout(mods: &[FrontendCoreModule], expected_stdout: &str, optimize: bool) {
-    let (wasm_stdout, native_stdout) = stdouts(mods, false, optimize);
+fn assert_stdout(mods: &[FrontendCoreModule], expected_stdout: &str, options: RunOptions) {
+    let optimize = options.optimize;
+    let (wasm_stdout, native_stdout) = stdouts(mods, false, options);
     let wasm_stdout = String::from_utf8(wasm_stdout).expect("utf8 wasm stdout");
     let native_stdout = String::from_utf8(native_stdout).expect("utf8 native stdout");
     assert_eq!(
@@ -46,7 +67,7 @@ fn assert_stdout(mods: &[FrontendCoreModule], expected_stdout: &str, optimize: b
 /// Like [`assert_e2e_wasm_and_native`], comparing the raw stdout bytes, which need not be
 /// UTF-8 (ADR 0059).
 pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_stdout: &[u8]) {
-    let (wasm_stdout, native_stdout) = stdouts(mods, true, true);
+    let (wasm_stdout, native_stdout) = stdouts(mods, true, OPTIMIZED);
     assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
     assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
 }
@@ -55,7 +76,7 @@ pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_st
 /// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
 /// and assert both exit non-zero and include `expected_msg_substr` in stderr/stdout.
 pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_msg_substr: &str) {
-    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, false, true);
+    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, false, OPTIMIZED);
     assert!(
         !wasm_res.status.success(),
         "expected Wasm32 to trap, but it succeeded with stdout={}",
@@ -89,11 +110,15 @@ pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_ms
 /// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
 /// writes string bytes as they are instead of decoding them as UTF-8.
 pub fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
-    stdouts(mods, raw_bytes, true)
+    stdouts(mods, raw_bytes, OPTIMIZED)
 }
 
-fn stdouts(mods: &[FrontendCoreModule], raw_bytes: bool, optimize: bool) -> (Vec<u8>, Vec<u8>) {
-    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, raw_bytes, optimize);
+fn stdouts(
+    mods: &[FrontendCoreModule],
+    raw_bytes: bool,
+    options: RunOptions,
+) -> (Vec<u8>, Vec<u8>) {
+    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, raw_bytes, options);
     assert!(
         wasm_res.status.success(),
         "node wasm execution failed: stderr={}",
@@ -112,13 +137,13 @@ fn stdouts(mods: &[FrontendCoreModule], raw_bytes: bool, optimize: bool) -> (Vec
 fn run_wasm_and_native_outputs(
     mods: &[FrontendCoreModule],
     raw_bytes: bool,
-    optimize: bool,
+    options: RunOptions,
 ) -> (std::process::Output, std::process::Output) {
     // The compiler recurses on deep expressions; give it the stack the CLI gives it.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 * 1024 * 1024)
-            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes, optimize))
+            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes, options))
             .expect("spawn e2e thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -128,7 +153,7 @@ fn run_wasm_and_native_outputs(
 fn compile_and_run(
     mods: &[FrontendCoreModule],
     raw_bytes: bool,
-    optimize: bool,
+    options: RunOptions,
 ) -> (std::process::Output, std::process::Output) {
     let linked = if mods.len() == 1 {
         mods[0].clone()
@@ -144,7 +169,7 @@ fn compile_and_run(
     let wasm_out = compile_frontend_core(
         &linked,
         &CompileOptions {
-            optimize,
+            optimize: options.optimize,
             target: TargetTriple::Wasm32UnknownUnknown,
             emit: EmitKind::StaticLib,
             ..CompileOptions::default()
@@ -219,10 +244,12 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
 "#
     );
     fs::write(&js_path, js_src).expect("write run.mjs");
-    let wasm_res = Command::new("node")
-        .arg(&js_path)
-        .output()
-        .expect("spawn node for wasm verification");
+    let mut node = Command::new("node");
+    node.arg(&js_path);
+    let wasm_res = match options.wasm_limit {
+        Some(limit) => output_within(&mut node, limit),
+        None => node.output().expect("spawn node for wasm verification"),
+    };
 
     let native_target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         TargetTriple::Aarch64AppleDarwin
@@ -232,11 +259,60 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
         TargetTriple::X86_64UnknownLinuxGnu
     };
     let native_exe = tmp.join("native_bin");
-    compile_to_host_native_exe(&linked, native_target, optimize, &native_exe)
+    compile_to_host_native_exe(&linked, native_target, options.optimize, &native_exe)
         .expect("compile host native exe");
     let native_res = crate::busy_exe::output(&mut Command::new(&native_exe));
     let _ = fs::remove_dir_all(&tmp);
     (wasm_res, native_res)
+}
+
+/// `cmd.output()`, which stops the process and panics when it runs longer than `limit`.
+fn output_within(cmd: &mut Command, limit: Duration) -> Output {
+    fn read_all(pipe: Option<impl Read>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        pipe.expect("piped output")
+            .read_to_end(&mut bytes)
+            .expect("read output");
+        bytes
+    }
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|err| panic!("spawn {cmd:?}: {err:?}"));
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    std::thread::scope(|scope| {
+        let stdout = scope.spawn(|| read_all(stdout));
+        let stderr = scope.spawn(|| read_all(stderr));
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("poll child") {
+                break Some(status);
+            }
+            if start.elapsed() > limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let stdout = stdout.join().expect("read stdout");
+        let stderr = stderr.join().expect("read stderr");
+        let Some(status) = status else {
+            panic!(
+                "{cmd:?} did not finish within {limit:?}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr)
+            );
+        };
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    })
 }
 
 /// The raw string literals (`r#"..."#`, any number of `#`) of a Rust test file, in order.
