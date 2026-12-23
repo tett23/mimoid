@@ -3137,7 +3137,12 @@ impl Infer<'_> {
         } else if let Some(sl) = lit.child_rule("StrLit")
             && text(sl).trim_end().ends_with('#')
         {
-            tcon("GHC.Exts.Addr#")
+            // The tables of the Prelude are bytes without an address (ADR 0181).
+            if self.module == "Prelude" {
+                tcon("Prelude.Packed")
+            } else {
+                tcon("GHC.Exts.Addr#")
+            }
         } else if self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
             let id = self.want(lit, Pred::new("Data.String.IsString", v.clone()));
@@ -5913,12 +5918,20 @@ impl<'p> Infer<'p> {
         alias: Option<&str>,
         spec: Option<ImportSpec>,
     ) -> R<()> {
-        let iface = self
+        let mut iface = self
             .prog
             .ifaces
             .get(module)
             .cloned()
             .ok_or_else(|| format!("unknown module '{module}'"))?;
+        if module == "Prelude" && alias != Some("MimoidDerive") && !is_library(&self.module) {
+            // Methods of `Floating` that GHC's Prelude does not export (ADR 0181).
+            let hidden = ["log1p", "expm1", "log1pexp", "log1mexp"];
+            iface.values.retain(|n, _| !hidden.contains(&n.as_str()));
+            if let Some(subs) = iface.type_subs.get_mut("Floating") {
+                subs.retain(|n| !hidden.contains(&n.as_str()));
+            }
+        }
         let q = alias.unwrap_or(module).to_owned();
         if alias != Some("MimoidDerive") {
             self.imported_quals.insert(q.clone());

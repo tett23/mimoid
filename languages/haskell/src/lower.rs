@@ -1849,18 +1849,19 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
         | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
         | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "decimalByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
         "bytesFill" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
-        | "integerToDecimal" | "decimalLen" | "negInt" | "negDouble" | "absDouble"
+        | "integerToDecimal" | "packedLen" | "negInt" | "negDouble" | "absDouble"
         | "sqrtDouble" | "intToDouble" | "truncDouble" | "doubleToFloat" | "floatToDouble"
-        | "intToInt" | "ord" | "chr" | "ioPure" | "putStr" | "error" | "raise" | "newIORef"
-        | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce"
-        | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
+        | "doubleToBits" | "bitsToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "putStr"
+        | "error" | "raise" | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen"
+        | "runIO" | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink"
+        | "fileSize" => 1,
         _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
 }
@@ -1911,6 +1912,8 @@ fn unop(name: &str) -> Option<PrimOp> {
         "intToDouble" => PrimOp::IntToFloat,
         "truncDouble" => PrimOp::FloatToInt,
         "doubleToFloat" => PrimOp::FRound32,
+        "doubleToBits" => PrimOp::FloatToBits,
+        "bitsToDouble" => PrimOp::BitsToFloat,
         _ => return None,
     })
 }
@@ -1928,14 +1931,14 @@ fn exact_prim(names: &mut Fresh, name: &str, next: &mut impl FnMut() -> E) -> Op
         "remInteger" => |_, x, y| exact::rem(x, y),
         "shiftLInteger" => |_, x, n| exact::shl(x, n),
         "shiftRInteger" => |_, x, n| exact::shr(x, n),
-        "decimalByte" => |_, s, i| prim(PrimOp::StrByteAt, vec![s, i]),
+        "packedByte" => |_, s, i| prim(PrimOp::StrByteAt, vec![s, i]),
         "negInteger" => return Some(exact::neg(names, force(next()))),
         "intToInteger" => return Some(exact::tag(names, force(next()))),
         "integerIsSmall" => return Some(prim(PrimOp::ExactIsSmall, vec![force(next())])),
         "integerSmallVal" => return Some(exact::raw(force(next()))),
         "integerBits" => return Some(exact::bit_length(force(next()))),
         "integerToDecimal" => return Some(exact::builtin("to_decimal", vec![force(next())])),
-        "decimalLen" => return Some(prim(PrimOp::StrLen, vec![force(next())])),
+        "packedLen" => return Some(prim(PrimOp::StrLen, vec![force(next())])),
         _ => return None,
     };
     let x = force(next());
@@ -3816,6 +3819,9 @@ impl Lw<'_> {
         if let Some(s) = lit.child_rule("StrLit") {
             let is_addr = text(s).trim_end().ends_with('#');
             let text_val = str_lit_text(s)?;
+            if is_addr && self.module == "Prelude" {
+                return Ok(str_lit(scalar_text(&text_val)));
+            }
             if is_addr {
                 return self.addr_lit(&text_val);
             }
@@ -5973,6 +5979,7 @@ pub(crate) fn clean_hs_sym(s: &str) -> String {
             '|' => out.push_str("_br"),
             '!' => out.push_str("_ex"),
             '&' => out.push_str("_am"),
+            '^' => out.push_str("_ct"),
             _ => out.push('_'),
         }
     }

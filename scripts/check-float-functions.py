@@ -2,6 +2,7 @@
 """Checks the floating-point functions of the Haskell frontend (ADR 0181).
 
     scripts/check-float-functions.py vectors > languages/haskell/tests/data/adr0181-math.txt
+    scripts/check-float-functions.py tables
     scripts/check-float-functions.py check [--jobs N] [FUNCTION ...]
 
 `vectors` writes the arguments of the tests and the nearest `Double` of each result. The results
@@ -9,15 +10,19 @@ come from `decimal` alone, with 130 digits, and are computed again with 260 digi
 rounded value stays the same. A result of `**` that seems to be halfway between two `Double`
 values is confirmed with exact integers.
 
+`tables` writes the tables and the constants for `Prelude.hs`.
+
 `check` holds a copy of the short and the long computation that the ADR describes, and compares
 the long one with `decimal`, the short one with the long one, and the error of the short one with
-its bound. It also compares the file of `vectors` with the long computation. It exits with 1 when
+its bound. It also compares the file of `vectors` with the long computation, and the tables of
+`Prelude.hs` with the ones here. It exits with 1 when
 something does not hold. The random arguments depend only on `SEED`.
 """
 
 import argparse
 import math
 import random
+import re
 import struct
 import sys
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
@@ -436,8 +441,9 @@ with precision(100):
     SIN_INVERSE = float(128 / _PI)
     ATAN_TABLE = [pair(ref_atan(Decimal(i) / 64, 60)) if i else (0.0, 0.0) for i in range(65)]
     HALF_PI = pair(_PI / 2)
-TWO_OVER_PI = (1 << 2700) // long_pi(1399)  # 1300 bits below the point, or more
-TWO_OVER_PI >>= TWO_OVER_PI.bit_length() - 1300
+_BITS = (1 << 2700) // long_pi(1387)  # 2^1312 * 2 / pi, and one bit more or less
+_BITS >>= _BITS.bit_length() - 1312
+TWO_OVER_PI = [_BITS >> 32 * (40 - _i) & 0xFFFFFFFF for _i in range(41)]
 
 
 # --- The short computation: `Double` alone -------------------------------------------------------
@@ -567,23 +573,36 @@ def log1p_part(u):
 
 
 def reduce_large(x):
-    """The quadrant of `x`, and the rest, from 256 bits of `2 / pi`."""
+    """The quadrant of `x`, and the rest, from 320 bits of `2 / pi` in words of 32 bits."""
     m, e = math.frexp(x)
     m, e = int(m * 2**53), e - 53
-    skip = max(0, e - 2)  # these bits give multiples of 4
-    window = (TWO_OVER_PI >> (1300 - skip - 256)) & ((1 << 256) - 1)
-    below = skip + 256 - e
-    product = m * window
-    q, f = (product >> below) & 3, product & ((1 << below) - 1)
-    if f >> (below - 1):
-        q, f = q + 1, f - (1 << below)
-    size = max(0, abs(f).bit_length() - 53)
-    high = abs(f) >> size
-    size2 = max(0, size - 53)
-    low = (abs(f) - (high << size)) >> size2
-    sign = 1.0 if f >= 0 else -1.0
-    rest = sign * math.ldexp(high, size - below), sign * math.ldexp(low, size2 - below)
-    return q, multiply(rest, HALF_PI)
+    skip = max(0, e - 2) >> 5  # these words give multiples of 4
+    high, low = m >> 27, m & 0x7FFFFFF
+    words, carry = [], 0  # the product, the least word first
+    for i in range(skip + 9, skip - 1, -1):
+        w = TWO_OVER_PI[i]
+        t = high * w
+        acc = carry + low * w + ((t & 31) << 27)
+        assert acc < 1 << 63
+        words.append(acc & 0xFFFFFFFF)
+        carry = (acc >> 32) + (t >> 5)
+    words += [carry & 0xFFFFFFFF, carry >> 32]
+    below = 32 * (skip + 10) - e
+    j, r = below >> 5, below & 31
+    aligned = [(b << 32 | a) >> r & 0xFFFFFFFF for a, b in zip(words, [*words[1:], 0])]
+    q, f = aligned[j] & 3, aligned[j - 1 :: -1]
+    sign = 1.0
+    if f[0] >> 31:
+        q, f, sign = q + 1, [0xFFFFFFFF - w for w in f], -1.0
+    unit = 2.0**-32
+    while f[0] == 0:
+        f, unit = f[1:], unit * 2.0**-32
+    d = [w * unit * 2.0 ** (-32 * i) for i, w in enumerate(f[:5])]
+    a, b = quick_sum(d[0], d[1])
+    c, g = quick_sum(d[2], d[3])
+    s, t = quick_sum(a, c)
+    h, l = quick_sum(s, ((t + b) + g) + d[4])
+    return q, multiply((sign * h, sign * l), HALF_PI)
 
 
 def sincos_part(x):
@@ -634,6 +653,29 @@ def atan_part(y, x):
     return add(HALF_PI, negate(r)) if swap else r
 
 
+# The bounds of the error of each function, as in 2^-n, and the arguments from which the second one
+# counts. `check` compares them with those in `Prelude.hs`.
+ERRORS = {
+    "exp": (65,),
+    "expm1": (63, 65, 0.0054),
+    "log": (64,),
+    "log1p": (63,),
+    "sin": (62,),
+    "cos": (62,),
+    "tan": (61,),
+    "asin": (64,),
+    "acos": (63,),
+    "atan": (64, 59),
+    "sinh": (63, 64, 0.0054),
+    "cosh": (65,),
+    "tanh": (63, 65, 0.0027),
+    "asinh": (63,),
+    "acosh": (63,),
+    "atanh": (63,),
+    "**": (65,),
+}
+
+
 def bound(value, relative, absolute=0.0, k=0):
     return *value, k, abs(value[0]) * relative + absolute
 
@@ -641,6 +683,7 @@ def bound(value, relative, absolute=0.0, k=0):
 def short_terms(name, args):
     """The result for arguments that `prepare` returns, or None where the ADR uses the long one."""
     x = args[0]
+    first, *more = ERRORS[name]
     if name == "**":
         y = args[1]
         if x < sys.float_info.min or not 2.0**-60 <= abs(y) <= 2.0**64:
@@ -651,62 +694,62 @@ def short_terms(name, args):
         ph, pl = two_product(h, y)
         h, l = quick_sum(ph, pl + l * y)
         e, k = exp_part(h, l)
-        return bound(e, 2.0**-65 * (1 + abs(h)), 0.0, k)
+        return bound(e, 2.0**-first * (1 + abs(h)), 0.0, k)
     if name in ("exp", "sinh", "cosh", "expm1") and abs(x) > 700:
         return None
     if name == "exp":
         e, k = exp_part(x, 0.0)
-        return bound(e, 2.0**-65, 0.0, k)
+        return bound(e, 2.0**-first, 0.0, k)
     if name == "log":
-        return bound(log_part(x), 2.0**-64)
+        return bound(log_part(x), 2.0**-first)
     if name in ("sin", "cos", "tan"):
         s, c, error = sincos_part(x)
         if name == "tan":
-            return bound(divide(s, c), 2.0**-63, error * (1 + (s[0] / c[0]) ** 2) * 2)
-        return bound(s if name == "sin" else c, 2.0**-63, error)
+            return bound(divide(s, c), 2.0**-first, error * (1 + (s[0] / c[0]) ** 2) * 2)
+        return bound(s if name == "sin" else c, 2.0**-first, error)
     if name == "atan":
         if x >= 2.0**60:
-            return bound(HALF_PI, 0.0, 2.0**-59)
-        return bound(atan_part((x, 0.0), ONE), 2.0**-64)
+            return bound(HALF_PI, 0.0, 2.0**-more[0])
+        return bound(atan_part((x, 0.0), ONE), 2.0**-first)
     if name in ("asin", "acos"):
         other = root(multiply(two_sum(1.0, -x), two_sum(1.0, x)))
         if name == "asin":
-            return bound(atan_part((x, 0.0), other), 2.0**-64)
+            return bound(atan_part((x, 0.0), other), 2.0**-first)
         r = atan_part(other, (abs(x), 0.0))
         pi = (2 * HALF_PI[0], 2 * HALF_PI[1])
-        return bound(r if x > 0 else add(pi, negate(r)), 2.0**-63)
+        return bound(r if x > 0 else add(pi, negate(r)), 2.0**-first)
     if name == "sinh" and x < 1:
         e = expm1_part(x)
         r = add(e, divide(e, add(ONE, e)))
-        return bound(r, 2.0**-63, 2.0**-63 if x >= 0.0054 else 0.0, -1)
+        return bound(r, 2.0**-first, 2.0**-first if x >= more[1] else 0.0, -1)
     if name in ("sinh", "cosh"):
         e, k = exp_part(x, 0.0)
         p = math.ldexp(1.0, -k)
         h, l = divide(ONE, e)
         inverse = (h * p * p, l * p * p)
         if name == "sinh":
-            return bound(add(e, negate(inverse)), 2.0**-64, 0.0, k - 1)
-        return bound(add(e, inverse), 2.0**-65, 0.0, k - 1)
+            return bound(add(e, negate(inverse)), 2.0**-more[0], 0.0, k - 1)
+        return bound(add(e, inverse), 2.0**-first, 0.0, k - 1)
     if name == "tanh":
         e = expm1_part(2 * x)
         r = divide(e, add(e, (2.0, 0.0)))
-        return bound(r, 2.0**-63, 2.0**-65 if x >= 0.0027 else 0.0)
+        return bound(r, 2.0**-first, 2.0**-more[0] if x >= more[1] else 0.0)
     if name in ("asinh", "acosh") and x > 2.0**60:
-        return bound(log_part(x, 0.0, 1), 2.0**-63)
+        return bound(log_part(x, 0.0, 1), 2.0**-first)
     if name == "asinh":
         square = two_product(x, x)
         u = add((x, 0.0), divide(square, add(ONE, root(add(ONE, square)))))
-        return bound(log1p_part(u), 2.0**-63)
+        return bound(log1p_part(u), 2.0**-first)
     if name == "acosh":
         t = two_sum(x, -1.0)
-        return bound(log1p_part(add(t, root(multiply(t, add(t, (2.0, 0.0)))))), 2.0**-63)
+        return bound(log1p_part(add(t, root(multiply(t, add(t, (2.0, 0.0)))))), 2.0**-first)
     if name == "atanh":
         u = divide((2 * x, 0.0), two_sum(1.0, -x))
-        return bound(log1p_part(u), 2.0**-63, 0.0, -1)
+        return bound(log1p_part(u), 2.0**-first, 0.0, -1)
     if name == "log1p":
-        return bound(log1p_part((x, 0.0)), 2.0**-63)
+        return bound(log1p_part((x, 0.0)), 2.0**-first)
     if name == "expm1":
-        return bound(expm1_part(x), 2.0**-63, 2.0**-65 if abs(x) >= 0.0054 else 0.0)
+        return bound(expm1_part(x), 2.0**-first, 2.0**-more[0] if abs(x) >= more[1] else 0.0)
     raise ValueError(name)
 
 
@@ -919,6 +962,78 @@ def power_edges():
     return [(float(x), float(y)) for x, y in pairs + negative]
 
 
+# --- The tables of `Prelude.hs` ------------------------------------------------------------------
+
+PRELUDE = Path(__file__).parent.parent / "languages/haskell/lib/Prelude.hs"
+FIRST = "-- Written by scripts/check-float-functions.py tables (ADR 0181).\n"
+LAST = "-- The end of the tables.\n"
+
+
+def haskell(x):
+    """A literal of `x` that Haskell reads as the same `Double`."""
+    digits, _, power = repr(abs(x)).partition("e")
+    text = digits if "." in digits else digits + ".0"
+    text += f"e{int(power)}" if power else ""
+    assert float(text) == abs(x)
+    return f"({'-' if x < 0 else ''}{text})" if x < 0 else text
+
+
+def packed(numbers, width):
+    """The numbers in digits of 6 bits, the greatest first, as a primitive literal of Haskell."""
+    digits = (n >> 6 * k & 63 for n in numbers for k in reversed(range(width)))
+    text = "".join("?" if d == 63 else chr(64 + d) for d in digits)
+    lines = [text[i : i + 88].replace("\\", "\\\\") for i in range(0, len(text), 88)]
+    return '"' + "\\\n  \\".join(lines) + '"#'
+
+
+def tables():
+    texts = {
+        "exp": ("2^(i / 64)", EXP_TABLE),
+        "sin": ("sin (i * pi / 128)", SIN_TABLE),
+        "atan": ("atan (i / 64)", ATAN_TABLE),
+        "log": ("A number r near 128 / (i + 90.5), and - log r", list(LOG_TABLE.values())),
+    }
+    text = FIRST
+    for name, (what, rows) in texts.items():
+        numbers = [bits(x) for row in rows for x in row]
+        text += f"\n-- {what}, as {len(rows[0])} Doubles for each i.\n"
+        text += f"prim'{name}Table :: Packed\nprim'{name}Table =\n  {packed(numbers, 11)}\n"
+    text += "\n-- The words of 32 bits of 2 / pi, below the point.\n"
+    text += f"prim'twoOverPi :: Packed\nprim'twoOverPi =\n  {packed(TWO_OVER_PI, 6)}\n"
+    polynomials = {
+        "exp": EXP_POLY,
+        "expm1": EXPM1_POLY,
+        "log": LOG_POLY,
+        "sin": SIN_POLY,
+        "cos": COS_POLY,
+        "atan": ATAN_POLY,
+    }
+    for name, numbers in polynomials.items():
+        body = haskell(numbers[-1])
+        for c in numbers[-2::-1]:
+            body = f"{haskell(c)} + z * ({body})"
+        text += f"\nprim'{name}Poly :: Double -> Double\nprim'{name}Poly !z = {body}\n"
+    constants = {
+        "expStep1": EXP_STEP_1,
+        "expStep2": EXP_STEP_2,
+        "expInverse": EXP_INVERSE,
+        "ln2High": LN2_1,
+        "ln2Low": LN2_2,
+        "sinStep1": SIN_STEP_1,
+        "sinStep2": SIN_STEP_2,
+        "sinStep3": SIN_STEP_3,
+        "sinInverse": SIN_INVERSE,
+        "halfPiHigh": HALF_PI[0],
+        "halfPiLow": HALF_PI[1],
+        **{f"error{n}": 2.0**-n for n in (59, 61, 62, 63, 64, 65, 100, 122)},
+    }
+    for name, value in constants.items():
+        text += f"\nprim'{name} :: Double\nprim'{name} = {haskell(value)}\n"
+    text += "\n-- pi * 2^1344 and ln 2 * 2^320, within a few units.\nprim'piBits, prim'ln2Bits :: Integer\n"
+    text += f"prim'piBits = {long_pi(1344)}\nprim'ln2Bits = {long_ln2(320)}\n"
+    return text + "\n" + LAST
+
+
 # --- The commands --------------------------------------------------------------------------------
 
 
@@ -1033,6 +1148,15 @@ def check_file(name):
     return good, f"{name:6} file: {len(rows)} lines, {len(bad)} differ {bad[:2]}, {slow} long"
 
 
+def check_errors(name):
+    """Compares the bounds of the error with those in the definition in `Prelude.hs`."""
+    head = "prim'powerFromLog" if name == "**" else f"prim'{name}"
+    body = re.search(rf"^{head} !.*\n(?:(?:{head} |[ \n]).*\n?)*", PRELUDE.read_text(), re.M)[0]
+    found = {int(n) for n in re.findall(r"prim'error(\d+)", body)}
+    found |= {float(x) for x in re.findall(r">= (0\.00\d+)", body)}
+    return found == set(ERRORS[name]), f"{name:6} bounds in Prelude.hs: {sorted(found)}"
+
+
 def run(job):
     return job[0](job[1])
 
@@ -1045,10 +1169,11 @@ def check(names, jobs):
         if name != "**":
             sizes["wide"] = (8000, 60000)
         sizes["tie"] = (2000, 0)
-        todo += [(check_file, name), (check_long, (name, "edges", 0))]
+        todo += [(check_errors, name), (check_file, name), (check_long, (name, "edges", 0))]
         todo += [(check_long, (name, kind, sizes[kind][0])) for kind in kinds]
         todo += [(check_short, (name, kind, sizes[kind][1])) for kind in kinds if sizes[kind][1]]
-    results = []
+    results = [tables() in PRELUDE.read_text()]
+    print("ok  " if results[0] else "FAIL", "the tables of Prelude.hs")
     with Pool(jobs) as pool:
         for good, text in pool.imap(run, todo):
             print("ok  " if good else "FAIL", text, flush=True)
@@ -1059,7 +1184,7 @@ def check(names, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description="Checks the functions of ADR 0181.")
-    parser.add_argument("command", choices=["vectors", "check"])
+    parser.add_argument("command", choices=["vectors", "tables", "check"])
     parser.add_argument("functions", nargs="*", metavar="FUNCTION")
     parser.add_argument("--jobs", type=int, default=2)
     options = parser.parse_args()
@@ -1067,6 +1192,9 @@ def main():
         parser.error(f"unknown functions: {' '.join(sorted(unknown))}")
     if options.command == "vectors":
         return vectors(options.jobs)
+    if options.command == "tables":
+        print(tables(), end="")
+        return True
     return check(options.functions or FUNCTIONS, options.jobs)
 
 

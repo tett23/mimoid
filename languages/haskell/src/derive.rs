@@ -181,8 +181,32 @@ fn derive_eq(s: &DataShape) -> String {
     out
 }
 
-fn derive_ord(s: &DataShape) -> String {
+/// The comparisons decide values with a NaN inside as GHC's do (ADR 0181): those of a newtype
+/// are the ones of its field, and `<` of a type with at most three constructors is `compare`.
+/// The other types, and those without fields, keep the defaults of the class.
+fn derive_ord(s: &DataShape, is_newtype: bool) -> String {
     let mut out = head(s, "Ord");
+    if let ([(c, 1, _)], true) = (&s.ctors[..], is_newtype) {
+        for op in ["<", "<=", ">", ">="] {
+            out.push_str(&format!("  ({op}) ({c} a) ({c} b) = a {P}{op} b\n"));
+        }
+    } else if s.ctors.len() <= 3 && s.ctors.iter().any(|(_, n, _)| *n > 0) {
+        for (op, compared) in [
+            ("<", "x y)"),
+            (">", "y x)"),
+            ("<=", "y x))"),
+            (">=", "x y))"),
+        ] {
+            let not = if op.len() == 2 {
+                format!("{P}not (")
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "  ({op}) x y = {not}{P}prim'isLess ({P}compare {compared}\n"
+            ));
+        }
+    }
     for (c, n, _) in &s.ctors {
         let body = if *n == 0 {
             format!("{P}EQ")
@@ -494,7 +518,7 @@ pub fn derived_instances_with(
                 let class = crate::types::base_of(&class).to_owned();
                 let code = match class.as_str() {
                     "Eq" => derive_eq(&s),
-                    "Ord" => derive_ord(&s),
+                    "Ord" => derive_ord(&s, is_newtype),
                     "Show" => derive_show(&s),
                     "Enum" => derive_enum(&s)?,
                     "Bounded" => derive_bounded(&s)?,

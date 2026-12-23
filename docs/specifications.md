@@ -756,9 +756,36 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `Float` は、`Double` と別の型 `Prelude.Float` である（[ADR 0169](adr/0169-make-haskell-float-binary32.md)）。
 値は、binary32 で表せる binary64 の値とし、中間表現では `Double` と同じ `Float64` で表す。
 四則、`sqrt`、`fromInteger` と、型が `Float` に決まる数のリテラルとリテラルのパターンは、正確な値を binary32 に一度だけ丸めた値になる。
-ほかの `Floating` の関数と `Read` は、`Double` の結果を丸める。
-`round` は `(Real a, Integral b) => a -> b` の関数で、`isNaN`、`isInfinite`、`isNegativeZero` は型クラス `RealFloat` のメソッドである。どれも `Float` と `Double` に使える。
+ほかの `Floating` の関数は、`Double` の結果を丸める。
+`read` は、書かれた数を binary32 に一度だけ丸める。
+`round` は `(Real a, Integral b) => a -> b` の関数で、`Float` と `Double` に使える。
 `Rational` は `Double` の別名なので、`Fractional a =>` の関数の中の型が決まらない小数のリテラルを `Float` で使うと、binary64 と binary32 で二度丸める。
+
+`Double` の `Floating` の関数は、`logBase` を除いて、真の値に最も近い `Double` を返す（[ADR 0181](adr/0181-match-ghc-floating-point-functions.md)）。
+真の値が二つの `Double` の真ん中なら、最近接偶数の値を返す。
+値は、ネイティブと wasm で同じである。
+関数は `Prelude.hs` に Haskell で書き、C のライブラリは呼ばない。
+初めに二つの `Double` の和で計算し、誤差の上限から値が一つに決まらないときだけ、`Integer` の固定小数点で、桁を 2 倍にしながら計算し直す。
+無限大、NaN、定義域の外の引数では、C の規格の附属書 F と同じ値を返す。
+GHC は C のライブラリの値を返すので、有限の値では最後の桁が GHC と違うことがある。
+違うことがある関数は、`exp`、`log`、`sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`sinh`、`cosh`、`tanh`、`asinh`、`acosh`、`atanh`、`**`、`log1p`、`expm1` と、これらから求める `logBase`、`atan2`、`log1pexp`、`log1mexp` である。
+`log1p`、`expm1`、`log1pexp`、`log1mexp` は `Floating` のメソッドで、`Numeric` と `GHC.Float` が公開し、`Prelude` は公開しない。
+関数の表、係数、誤差の上限は `scripts/check-float-functions.py` が作り、`check` で `Prelude.hs` の値、計算の誤差、返す値を確かめる。
+
+`RealFloat` は Haskell 2010 のメソッドの全てと `isDenormalized`、`isIEEE` を持ち、GHC と同じ値を返す。
+上位のクラスは `Real` と `Floating` である。
+`encodeFloat` は、`Int` に入らない整数では 53 ビットより下の桁を捨て、ほかでは最も近い値に丸める。
+`Double` と `Float` は `Enum` のインスタンスで、列挙は、上限に刻みの半分を足した値まで続ける。
+`Double` と `Float` の `read` は、前の空白、括弧、`-` とその後の空白、小数、指数、16 進、8 進、2 進の数、`NaN`、`Infinity` を読む。
+値は、書かれた数に最も近い値に一度だけ丸める。
+
+`Ord` の既定の実装は、`x <= y` を `compare x y` が `GT` でないこと、`x >= y` を `y <= x`、`x > y` を `not (x <= y)`、`x < y` を `not (y <= x)` とする。
+組、`Maybe`、`Either` と、構築子が 3 個以下で `deriving` した型は、`x < y` を `compare x y` が `LT` であることとし、ほかの比較を `<` から求める。
+`deriving` した `newtype` は、中の型の比較を使う。
+この違いは、NaN を含む値の比較だけに現れる。
+
+`Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
+`GHC.Float` は、`Double`、`Float`、`Int` の間の変換と、`castDoubleToWord64` などのビット列との変換を公開する。
 
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
 `HaskellInterface` では、`GHC.Word.Word8`、`GHC.Int.Int8`、`Prelude.Word` のような修飾した名前で示す。
