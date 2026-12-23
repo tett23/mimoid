@@ -1,0 +1,292 @@
+# Programs of ADR 0202 and what GHC 9.10.3 prints. The form is that of adr0183/programs.txt.
+# A line `--- file B.hs` starts another file of the program.
+=== exponent without point
+main = print (1e3 :: Double, 2e-3 :: Double, 5E+2 :: Double)
+--- output
+(1000.0,2.0e-3,500.0)
+=== exponent equals the form with a point
+main = print ([1e3, 1E3, 2e-3, 5E+2, 0e0, 1e22, 9e-7] == [1.0e3, 1.0E3, 2.0e-3, 5.0E+2, 0.0e0, 1.0e22, 9.0e-7 :: Double], 3e1 :: Float)
+--- output
+(True,30.0)
+=== exponent in patterns
+f :: Double -> String
+f 1e3 = "thousand"
+f 2e-1 = "fifth"
+f _ = "other"
+main = print (map f [1000, 0.2, 1])
+--- output
+["thousand","fifth","other"]
+=== exponent with underscores
+{-# LANGUAGE NumericUnderscores #-}
+main = print (1_e3 :: Double, 1_0e2 :: Double, 1_000e-3 :: Double)
+--- output
+(1000.0,1000.0,1.0)
+=== exponent is not an integer
+main = print (1e3 :: Int)
+--- error
+no instance
+=== exponent and names that start with e
+f e3 = e3 + 1
+g a b = a - b
+main = do
+  let e = 5 :: Int
+      e3 = 7 :: Int
+      ex = 2 :: Int
+  print (f 2, 2 - e)
+  print (g 2 e, g 2 e3)
+  print (g 9e, g 9ex, g 9 e3)
+--- output
+(3,-3)
+(-3,-5)
+(4,7,2)
+=== exponent and hexadecimal
+main = print (0x1e3 :: Int, 0xE :: Int, f 2 e)
+  where
+    f a b = a * b
+    e = 4
+--- output
+(483,14,8)
+=== pattern as a variable
+f pattern = pattern + 1
+g = \pattern -> [pattern, pattern]
+main = print (f 1, g 'x', let pattern = 3 in pattern * 2)
+--- output
+(2,"xx",6)
+=== pattern as an exported variable
+import B (pattern, other)
+main = print (pattern + other)
+--- file B.hs
+module B (pattern, other) where
+pattern, other :: Int
+pattern = 1
+other = 2
+--- output
+3
+=== pattern in lists
+{-# LANGUAGE PatternSynonyms #-}
+import B (T, pattern Pair, pattern A, pattern Only)
+main = do
+  let Pair x y = Pair 1 'c'
+  print (x, y)
+  print (case Only 3 of Only n -> n + 1)
+  print (f A)
+f :: T -> Int
+f A = 1
+f _ = 2
+--- file B.hs
+{-# LANGUAGE PatternSynonyms #-}
+module B (T, pattern Pair, pattern A, pattern Only) where
+data T = A | B
+pattern Pair :: a -> b -> (a, b)
+pattern Pair x y = (x, y)
+pattern Only :: a -> [a]
+pattern Only x = [x]
+--- output
+(1,'c')
+4
+1
+=== pattern in a list with qualified names
+{-# LANGUAGE PatternSynonyms #-}
+import qualified B as Q (pattern Zero, pattern Con)
+main = print (case 0 of { Q.Zero -> "zero"; _ -> "no" }, case Q.Con 2 of Q.Con n -> n + Q.Zero)
+--- file B.hs
+{-# LANGUAGE PatternSynonyms #-}
+module B (pattern Zero, pattern C.Con) where
+import qualified C
+pattern Zero :: Int
+pattern Zero = 0
+--- file C.hs
+module C where
+newtype Con = Con Int
+--- output
+("zero",2)
+=== pattern hidden
+{-# LANGUAGE PatternSynonyms #-}
+import B hiding (pattern P)
+data Mine = P deriving Show
+main = print (P, Q)
+--- file B.hs
+{-# LANGUAGE PatternSynonyms #-}
+module B where
+pattern P :: Int
+pattern P = 1
+pattern Q :: Int
+pattern Q = 2
+--- output
+(P,2)
+=== pattern of a constructor does not import the type
+{-# LANGUAGE PatternSynonyms #-}
+import B (pattern T)
+type T = Int
+main = print ((3 :: T), case T 4 of T n -> n)
+--- file B.hs
+module B where
+data T = T Int
+--- output
+(3,4)
+=== pattern that is not exported
+{-# LANGUAGE PatternSynonyms #-}
+import B (pattern Missing)
+main = print 1
+--- file B.hs
+module B where
+data Missing = Other
+--- error
+does not export pattern 'Missing'
+=== pattern of a type in an export list
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main, pattern T) where
+data T = A
+main = print 1
+--- error
+'T' is not in scope
+=== builder without arguments
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+add2 :: Int -> Int -> (Int, Int)
+add2 a b = (a, b)
+pattern P :: Int -> Int -> (Int, Int)
+pattern P x y <- (x, y)
+  where P = add2
+main = print (P 1 2) >> (case (3, 4) of P a b -> print (a + b))
+--- output
+(1,2)
+7
+=== builder with fewer arguments
+{-# LANGUAGE PatternSynonyms #-}
+pattern P :: Int -> Int -> Int -> (Int, Int, Int)
+pattern P x y z <- (x, y, z)
+  where P a = \b c -> (a * 10, b, c)
+main = do
+  print (P 1 2 3)
+  print (map (P 1 2) [3, 4])
+  print (let f = P 7 in f 8 9)
+--- output
+(10,2,3)
+[(10,2,3),(10,2,4)]
+(70,8,9)
+=== builder with more arguments
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Fun :: Int -> (Int -> Int)
+pattern Fun n <- (($ 0) -> n)
+  where Fun n m = n + m
+main = print (Fun 3 4, map (Fun 1) [1, 2], case Fun 5 of Fun k -> k)
+--- output
+(7,[2,3],5)
+=== builder with several equations
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Name :: Maybe Int -> String -> (Int, String)
+pattern Name n s <- ((\(a, b) -> (Just a, b)) -> (n, s))
+  where
+    Name Nothing s = (0, s)
+    Name (Just n) s
+      | n > limit = (limit, s ++ "!")
+      | otherwise = (n, s)
+      where limit = 9
+main = print [Name Nothing "a", Name (Just 3) "b", Name (Just 30) "c"]
+--- output
+[(0,"a"),(3,"b"),(9,"c!")]
+=== builder that ignores an argument
+{-# LANGUAGE PatternSynonyms #-}
+pattern K :: Int -> Int -> (Int, Int)
+pattern K x y <- (x, y)
+  where K x _ = (x, x)
+main = print (K 1 undefined)
+--- output
+(1,1)
+=== builder without a signature
+{-# LANGUAGE PatternSynonyms #-}
+pattern P x y <- (x, y)
+  where P = (,)
+main = print (P 'a' True)
+--- output
+('a',True)
+=== builder of a record pattern synonym
+{-# LANGUAGE PatternSynonyms #-}
+pattern R :: Int -> Int -> (Int, Int)
+pattern R {left, right} <- (left, right)
+  where R = \a b -> (a, b + 1)
+main = print (R {left = 1, right = 2}, left (5, 6), (1, 2) {right = 7})
+--- output
+((1,3),5,(1,8))
+=== builder with different numbers of arguments
+{-# LANGUAGE PatternSynonyms #-}
+pattern P :: Int -> Int -> (Int, Int)
+pattern P x y <- (x, y)
+  where
+    P 0 = \b -> (0, b)
+    P a b = (a, b)
+main = print (P 1 2)
+--- error
+different numbers of arguments
+=== builder of another type
+{-# LANGUAGE PatternSynonyms #-}
+pattern P :: Int -> Int -> (Int, Int)
+pattern P x y <- (x, y)
+  where P = not
+main = print (P 1 2)
+--- error
+P
+=== builder for another name
+{-# LANGUAGE PatternSynonyms #-}
+pattern P :: Int -> Int -> (Int, Int)
+pattern P x y <- (x, y)
+  where Q x y = (x, y)
+main = print 1
+--- error
+defines 'Q'
+=== ix of an enumeration and of a product
+import Data.Ix
+data C = R | G | B deriving (Eq, Ord, Show, Ix)
+data Q = Q Int C deriving (Eq, Ord, Show, Ix)
+main = print (range (R, B), index (G, B) B, inRange (R, G) B) >> print (range (Q 0 G, Q 1 B), index (Q 0 G, Q 1 B) (Q 1 G))
+--- output
+([R,G,B],1,False)
+([Q 0 G,Q 0 B,Q 1 G,Q 1 B],2)
+=== ix position
+import Data.Ix
+data C = R | G | B deriving (Eq, Ord, Show, Ix)
+data P = P { px :: C, py :: Int, pz :: Bool } deriving (Eq, Ord, Show, Ix)
+newtype N = N Int deriving (Eq, Ord, Show, Ix)
+data U = U deriving (Eq, Ord, Show, Ix)
+check b = [index b i | i <- range b] == [0 .. rangeSize b - 1]
+main = do
+  print [check (R, B), check (G, R), check (P R 3 False, P B 5 True), check (N 2, N 9), check (U, U)]
+  print (range (B, R), rangeSize (B, R), rangeSize (P R 3 False, P B 5 True))
+  print (range (P G 1 False, P B 2 True))
+  print (inRange (P R 3 False, P B 5 True) (P G 6 False), inRange (P R 3 False, P B 5 True) (P G 4 True))
+--- output
+[True,True,True,True,True]
+([],0,18)
+[P {px = G, py = 1, pz = False},P {px = G, py = 1, pz = True},P {px = G, py = 2, pz = False},P {px = G, py = 2, pz = True},P {px = B, py = 1, pz = False},P {px = B, py = 1, pz = True},P {px = B, py = 2, pz = False},P {px = B, py = 2, pz = True}]
+(False,True)
+=== ix with a type parameter
+import Data.Ix (Ix)
+import qualified Data.Ix as I
+data T a b = T a b deriving (Eq, Ord, Show, Ix)
+main = print (I.range (T 'a' 1, T 'b' 2), I.index (T 'a' (1 :: Int), T 'b' 2) (T 'b' 1))
+--- output
+([T 'a' 1,T 'a' 2,T 'b' 1,T 'b' 2],2)
+=== ix by a qualified name
+import qualified Data.Ix as I
+index = "mine"
+data C = R | G deriving (Eq, Ord, Show, I.Ix)
+main = print (I.range (R, G), index, I.index (R, G) G)
+--- output
+([R,G],"mine",1)
+=== ix out of range
+import Data.Ix
+import Control.Exception
+data C = R | G | B deriving (Eq, Ord, Show, Ix)
+data Q = Q Int C deriving (Eq, Ord, Show, Ix)
+try' :: Int -> IO ()
+try' x = (evaluate x >>= print) `catch` \e -> putStrLn (case e of ErrorCall m -> takeWhile (/= '\n') m)
+main = try' (index (R, G) B) >> try' (index (Q 0 R, Q 1 G) (Q 0 B))
+--- output
+Error in array index
+Error in array index
+=== ix of another type
+import Data.Ix
+data T = A Int | B deriving (Eq, Ord, Show, Ix)
+main = print 1
+--- error
+deriving Ix for 'T'

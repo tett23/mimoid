@@ -398,7 +398,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
-`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。ほかの型ではエラーになる。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
+`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
 入れ子の `forall` で量化した型変数は、どの型とも一致するものとして扱う。
 
 名前は型の検査で解決し、解決できない名前はコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
@@ -472,6 +472,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
   `Int` などの大きさの定義は、wasm でも 64 ビットの値である。
   `__LINE__` は行の番号に、`__FILE__` は渡されたパスの文字列リテラルに置き換える。
 - `NumericUnderscores`: 数字の間、`0x`、`0o`、`0b` の直後、指数の `e` と `p` の直前に `_` を続けて書ける。
+- 小数点の無い指数の定数（`1e3`）は、小数点を足した定数と同じ `Fractional` の定数である（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。
 - `BinaryLiterals`、`HexFloatLiterals`（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）: `0b1011` と `0x1.8p1` を読む。16 進の小数は、`Double` と `Float` のそれぞれに一度だけ丸める。
 - `PostfixOperators`: `(e op)` を `(op) e` と読むので、`op` の引数は一つでもよい。
 - `ExplicitNamespaces`: `import` と公開の一覧の名前の前の `type` を読む。
@@ -479,6 +480,12 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 - `LambdaCase`: `\cases` は、引数の数が同じ枝を、関数の定義を並べたときと同じ順に照合する。引数の数が違うとエラーにする。
   `LambdaCase` が無効なソースの、枝が一つでガードの無い `\cases x -> e` は、`cases` を引数とするラムダと読む。
 - `PatternSynonyms`: 同義語のフィールドで更新する式は、同義語で分けてから作り直すので、型が変わってよい。
+  公開と取り込みの一覧に `pattern P` と書くと、パターンシノニムか構築子の `P` だけを指し、型は含まない。
+  無い名前はエラーになる。
+  `pattern` は変数の名前にも使える。
+  `where` の中の組み立ての定義は、複数の等式、パターン、ガードを使え、引数の数がパターンシノニムと違ってもよい。
+  余りの引数は結果の関数に渡す。
+  引数の数は、全ての等式で同じでなければならない（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。
   単方向の同義語のフィールドでの更新はエラーにする。
 
 `foreign import` と `foreign export` で、C の関数を呼び、Haskell の関数を C に公開できる（[ADR 0184](adr/0184-call-c-functions-from-haskell.md)）。

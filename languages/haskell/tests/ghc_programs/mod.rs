@@ -47,14 +47,24 @@ fn programs(text: &str, prefix: &str) -> Vec<Program> {
     all
 }
 
+/// The files of a program: `A.hs`, and one for each `--- file NAME` line in it. The module with
+/// `main` has to come first.
+fn files(source: &str) -> Vec<SourceText> {
+    let mut parts = source.split("--- file ");
+    let main = SourceText::utf8("A.hs", parts.next().unwrap_or_default());
+    let others = parts.map(|part| {
+        let (name, code) = part.split_once('\n').expect("a file has a name");
+        SourceText::utf8(name.trim(), code)
+    });
+    std::iter::once(main).chain(others).collect()
+}
+
 /// Compares the programs whose names start with `prefix` with GHC, on wasm and natively.
 pub fn check(text: &str, prefix: &str) {
     let mut wrong = String::new();
     for p in programs(text, prefix) {
-        let compiled = compile_program_with_options(
-            &[SourceText::utf8("A.hs", &p.source)],
-            &HaskellCompileOptions::default(),
-        );
+        let compiled =
+            compile_program_with_options(&files(&p.source), &HaskellCompileOptions::default());
         match (&p.expected, compiled) {
             (Expected::Output(want), Ok(out)) => {
                 let (wasm, native) = run_wasm_and_native(&[out.core], false);

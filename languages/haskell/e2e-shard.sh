@@ -14,7 +14,8 @@
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
 # run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards
+# The rows of adr0202 are
+# estimates from macOS. Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards
 # less even.
 set -eu
 
@@ -79,6 +80,10 @@ adr0226::adr0226_i5_own_module_name_qualifies_own_definitions 16
 adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 15
 adr0184::adr0184_i11_pointer_cells_are_shared_with_c 15
 adr0184::adr0184_i7_output_without_ffi_is_unchanged 15
+adr0202::adr0202_i4_pattern_builder_with_fewer_arguments 45
+adr0202::adr0202_i1_exponent_without_point 25
+adr0202::adr0202_i3_derived_ix 23
+adr0202::adr0202_i2_pattern_keyword_in_lists 20
 '
 
 # Prefixes of `<target>::<test>`.
