@@ -168,7 +168,7 @@ fn lib_opts(target: TargetTriple, conc: ConcurrencyMode, run_stack_bytes: u64) -
 }
 
 #[test]
-fn adr0193_exception_does_not_leak_into_next_call() {
+fn adr0193_i1_i2_i3_exception_does_not_leak_into_next_call() {
     let Some(target) = host_target() else { return };
     for conc in [ConcurrencyMode::SingleThread, ConcurrencyMode::MultiThread] {
         for stack in [DEFAULT_RUN_STACK_BYTES, 0] {
@@ -193,7 +193,7 @@ fn adr0193_exception_does_not_leak_into_next_call() {
 }
 
 #[test]
-fn adr0193_earlier_limit_error_is_kept() {
+fn adr0193_i1_earlier_limit_error_is_kept() {
     let Some(target) = host_target() else { return };
     let mut opts = lib_opts(
         target,
@@ -222,7 +222,7 @@ fn adr0193_earlier_limit_error_is_kept() {
 }
 
 #[test]
-fn adr0193_nested_exception_reaches_outer_call() {
+fn adr0193_i4_nested_exception_reaches_outer_call() {
     let Some(target) = host_target() else { return };
     for stack in [DEFAULT_RUN_STACK_BYTES, 0] {
         let tag = format!("nested_{stack}");

@@ -108,7 +108,7 @@ console.log(`after same_add=${add1 === add0} same_boom=${boom1 === boom0} last_e
 ";
 
 #[test]
-fn adr0193_wasm_library_clears_exception() {
+fn adr0193_i1_i2_i3_wasm_library_clears_exception() {
     if Command::new("node").arg("--version").output().is_err() {
         return;
     }
