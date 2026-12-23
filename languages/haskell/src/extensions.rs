@@ -77,7 +77,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
         &[("DeriveDataTypeable", true)],
     ),
     ext("BangPatterns", Syntax),
-    ext("BinaryLiterals", RejectUse),
+    ext("BinaryLiterals", Syntax),
     ext("BlockArguments", RejectUse),
     ext("CApiFFI", Syntax),
     ext("CPP", Semantic),
@@ -85,7 +85,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("ConstrainedClassMethods", Syntax),
     ext("ConstraintKinds", RejectUse),
     ext("DataKinds", RejectUse),
-    ext("DatatypeContexts", RejectUse),
+    ext("DatatypeContexts", Syntax),
     ext("DeepSubsumption", Syntax),
     ext("DefaultSignatures", RejectUse),
     ext("DeriveAnyClass", RejectUse),
@@ -117,7 +117,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
         &[("ExplicitForAll", true)],
     ),
     ext("ExplicitForAll", Syntax),
-    ext("ExplicitNamespaces", RejectUse),
+    ext("ExplicitNamespaces", Syntax),
     ext("ExtendedDefaultRules", RejectDeclaration),
     ext("ExtendedLiterals", RejectUse),
     ext("FieldSelectors", Syntax),
@@ -141,7 +141,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ),
     ext("GHCForeignImportPrim", RejectUse),
     ext("GeneralizedNewtypeDeriving", RejectUse),
-    ext("HexFloatLiterals", RejectUse),
+    ext("HexFloatLiterals", Syntax),
     ext("ImplicitParams", RejectUse),
     ext("ImplicitPrelude", Syntax),
     ext("ImportQualifiedPost", Syntax),
@@ -195,7 +195,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("PatternGuards", Syntax),
     ext("PatternSynonyms", Syntax),
     implying("PolyKinds", Syntax, &[("KindSignatures", true)]),
-    ext("PostfixOperators", RejectUse),
+    ext("PostfixOperators", Syntax),
     ext("QualifiedDo", RejectUse),
     implying(
         "QuantifiedConstraints",
@@ -686,7 +686,13 @@ pub fn prepare_source_for(
 pub fn prepare_library(source: &str, ffi: bool) -> Result<PreparedSource, String> {
     let name = crate::ffi::FFI_CPP_NAME.to_owned();
     let defines = [(name, "1".to_owned())];
-    prepare(source, None, Vec::new, if ffi { &defines } else { &[] }, None)
+    prepare(
+        source,
+        None,
+        Vec::new,
+        if ffi { &defines } else { &[] },
+        None,
+    )
 }
 
 fn prepare(

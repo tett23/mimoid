@@ -1,86 +1,15 @@
 //! ADR 0183: the syntax and the meaning of the GHC extensions that golem and peg-hs use.
 
+mod ghc_programs;
+
 use mimoid::TargetTriple;
 use mimoid_hs::extensions::{HaskellExtensionScope, prepare_source_for};
 use mimoid_hs::program::{HaskellCompileOptions, compile_program_with_options};
 use mimoid_lang_common::cli::SourceText;
-use mimoid_lang_common::harness::run_wasm_and_native;
-use std::fmt::Write as _;
 
-/// What GHC 9.10.3 does with a program.
-enum Expected {
-    Output(String),
-    /// GHC rejects it. The text is a part of the message of mimoid.
-    Error(String),
-}
-
-struct Program {
-    name: String,
-    source: String,
-    expected: Expected,
-}
-
-fn programs(prefix: &str) -> Vec<Program> {
-    let all: Vec<Program> = include_str!("adr0183/programs.txt")
-        .split("\n=== ")
-        .skip(1)
-        .map(|block| {
-            let (name, rest) = block.split_once('\n').expect("a program has a name");
-            let (source, expected) = if let Some((s, o)) = rest.split_once("--- output\n") {
-                (
-                    s,
-                    Expected::Output(format!("{}\n", o.trim_end_matches('\n'))),
-                )
-            } else {
-                let (s, e) = rest
-                    .split_once("--- error\n")
-                    .expect("a program has a result");
-                (s, Expected::Error(e.trim().to_owned()))
-            };
-            Program {
-                name: name.to_owned(),
-                source: source.to_owned(),
-                expected,
-            }
-        })
-        .filter(|p| p.name.starts_with(prefix))
-        .collect();
-    assert!(!all.is_empty(), "no program starts with '{prefix}'");
-    all
-}
-
-/// Compares the programs whose names start with `prefix` with GHC, on wasm and natively.
+/// Compares the programs whose names start with `prefix` with GHC.
 fn check(prefix: &str) {
-    let mut wrong = String::new();
-    for p in programs(prefix) {
-        let compiled = compile_program_with_options(
-            &[SourceText::utf8("A.hs", &p.source)],
-            &HaskellCompileOptions::default(),
-        );
-        match (&p.expected, compiled) {
-            (Expected::Output(want), Ok(out)) => {
-                let (wasm, native) = run_wasm_and_native(&[out.core], false);
-                for (target, got) in [("wasm", wasm), ("native", native)] {
-                    let got = String::from_utf8_lossy(&got).into_owned();
-                    if got != *want {
-                        let _ = writeln!(wrong, "{} ({target}): {got:?}, not {want:?}", p.name);
-                    }
-                }
-            }
-            (Expected::Output(_), Err(e)) => {
-                let _ = writeln!(wrong, "{}: {e}", p.name);
-            }
-            (Expected::Error(_), Ok(_)) => {
-                let _ = writeln!(wrong, "{}: GHC rejects it", p.name);
-            }
-            (Expected::Error(part), Err(e)) => {
-                if !e.contains(part.as_str()) {
-                    let _ = writeln!(wrong, "{}: '{e}' does not say '{part}'", p.name);
-                }
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong}");
+    ghc_programs::check(include_str!("adr0183/programs.txt"), prefix);
 }
 
 #[test]

@@ -17,7 +17,8 @@
 # varies most; adr0174: estimated from its CPU time against adr0152_i1 and adr0169_i1 on one
 # machine). The rows of adr0175 are estimates: CPU times on macOS, divided by the ratio of three
 # adr0135 and adr0173 tests to this table. The rows of adr0193 and adr0213 are from the macos-15
-# job of CI run 51273890015. Other tests count as 7 seconds, their mean. A missing
+# job of CI run 51273890015. The rows of adr0183 and adr0221 are estimates from the numbers of
+# their programs. Other tests count as 7 seconds, their mean. A missing
 # or old entry only makes the shards less even.
 set -eu
 
@@ -28,9 +29,11 @@ adr0139::adr0139_i2_text_utf8_boundaries_and_operations 62
 adr0139::adr0139_i3_map_strict_reexports_and_new_functions 56
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 49
 adr0189::adr0189_i7_unsupported_syntax_is_an_error 45
+adr0183::adr0183_i1_nested_bang_patterns 45
 adr0173::adr0173_i8_types_are_distinct 45
 adr0175::adr0175_i8_overflow_stops_only_when_used 45
 adr0175::adr0175_i1_long_generated_values_match_ghc 45
+adr0183::adr0183_a2_cases 40
 adr0146::adr0146_i6_let_strict_preserves_purity_and_bang_semantics 39
 adr0189::adr0189_i9_cpp_defines 38
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 38
@@ -46,13 +49,16 @@ adr0180::adr0180_i2_unimported_module_changes_nothing 28
 adr0135::adr0135_i1_natural_arithmetic_and_underflow_guard 28
 adr0143::adr0143_i1_i2_record_strict_field_forces_on_construction 27
 adr0175::adr0175_i1_generated_values_match_ghc 27
+adr0221::adr0221_i1_programs_match_ghc 26
 adr0173::adr0173_i11_int_programs_are_unchanged 25
+adr0183::adr0183_i10_numeric_literals 25
 adr0189::adr0189_i1_flag_api_and_pragma_agree 24
 adr0173::adr0173_i1_operations_match_ghc 23
 adr0153::adr0153_i1_i2_prelude_traverse_no_cycle_or_clash 22
 e2e::adr0060_i1_i2_haskell_module_reexport_runs 22
 adr0143::adr0143_i1_i2_dotted_module_record_strict_field_forces 21
 adr0157::adr0157_i4_seq_preserves_eval_order_and_bottom 21
+adr0183::adr0183_i3_strict_data 20
 adr0166::adr0166_i2_every_given_module_follows_the_dictionary_convention 20
 adr0152::adr0152_i1_i2_i3_tuple_eq_ord_4_to_15 19
 adr0153::adr0153_i5_map_maybe_empty_drop_all_partial 19

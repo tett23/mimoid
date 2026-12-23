@@ -1832,23 +1832,23 @@ impl Infer<'_> {
             let ot = self.var_occ(op, &name)?;
             let e = es.first().ok_or("bad section")?;
             let et = self.expr(e)?;
-            let (a, b, r) = (self.fresh(), self.fresh(), self.fresh());
-            self.unify_at(
-                &ot,
-                &funs(vec![a.clone(), b.clone()], r.clone()),
-                "a section",
-            )?;
             // `(op e)` is a right section when the operator comes first.
             let op_first = be.children.iter().position(|c| std::ptr::eq(c, op))
                 < be.children
                     .iter()
                     .position(|c| !c.is_token && c.kind == "Expr");
+            let (a, r) = (self.fresh(), self.fresh());
             return if op_first {
-                self.unify_at(&b, &et, "a right section")?;
+                self.unify_at(
+                    &ot,
+                    &funs(vec![a.clone(), et], r.clone()),
+                    "a right section",
+                )?;
                 Ok(fun(a, r))
             } else {
-                self.unify_at(&a, &et, "a left section")?;
-                Ok(fun(b, r))
+                // `(e op)` is `(op) e`, so `op` may take one argument (PostfixOperators).
+                self.unify_at(&ot, &fun(et, r.clone()), "a left section")?;
+                Ok(r)
             };
         }
         match es.len() {

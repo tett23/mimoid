@@ -391,8 +391,8 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | 扱い | 拡張 |
 | --- | --- |
 | 有効か無効かで、同じソースの意味を変える | `CPP`、`OverloadedStrings`、`StrictData` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MonoLocalBinds`、`MonomorphismRestriction`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `AllowAmbiguousTypes`、`Arrows`、`BinaryLiterals`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DatatypeContexts`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExplicitNamespaces`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`HexFloatLiterals`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`MultiParamTypeClasses`、`NPlusKPatterns`、`NamedWildCards`、`NullaryTypeClasses`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`PostfixOperators`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MonoLocalBinds`、`MonomorphismRestriction`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `AllowAmbiguousTypes`、`Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`MultiParamTypeClasses`、`NPlusKPatterns`、`NamedWildCards`、`NullaryTypeClasses`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -400,6 +400,27 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 使うとエラーにする拡張のうち、`TemplateHaskell` の接合と引用、`QuasiQuotes` の引用、`StaticPointers` の `static` は `<拡張> syntax is not supported (ADR 0189)` のエラーにする。
 ほかは、構文、型、名前のエラーになる。構文のエラーには、そのソースで有効な、この扱いの拡張の名前を添える。
 拡張を無効にしても、GHC と違い、その構文を読む。たとえば `LambdaCase` を有効にしていないソースの `\case` も受け付ける。
+
+拡張ごとの範囲は、次のとおりである（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
+
+- `BangPatterns`: パターンの中の `!p` は、外側の照合が成功した後、左から順に値を求める。
+  `let !p = e` は、本体の前に `e` を `p` と照合する。`p` の中の、`!` の無い変数の値は求めない。
+  `let (a, !b) = e` のように最も外側に `!` が無い束縛は、変数を使うまで何も求めない。
+- `StrictData`: `data` の全てのフィールドに `!` があるものとして扱う。`~T` のフィールドは遅延のままにし、`newtype` には効かない。
+  `StrictData` が無効なソースの `~T` はエラーにする。
+- `CPP`: `darwin_HOST_OS`、`linux_HOST_OS`、`mingw32_HOST_OS`、`wasi_HOST_OS` と、`aarch64_HOST_ARCH`、`x86_64_HOST_ARCH`、`wasm32_HOST_ARCH` を、出力の対象から決めて定義する。
+  対象は `--target`、API では `HaskellCompileOptions` の `target` で渡し、省くとコンパイラを動かす環境とする。
+  `Int` などの大きさの定義は、wasm でも 64 ビットの値である。
+  `__LINE__` は行の番号に、`__FILE__` は渡されたパスの文字列リテラルに置き換える。
+- `NumericUnderscores`: 数字の間、`0x`、`0o`、`0b` の直後、指数の `e` と `p` の直前に `_` を続けて書ける。
+- `BinaryLiterals`、`HexFloatLiterals`（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）: `0b1011` と `0x1.8p1` を読む。16 進の小数は、`Double` と `Float` のそれぞれに一度だけ丸める。
+- `PostfixOperators`: `(e op)` を `(op) e` と読むので、`op` の引数は一つでもよい。
+- `ExplicitNamespaces`: `import` と公開の一覧の名前の前の `type` を読む。
+- `DatatypeContexts`: `data` と `newtype` の文脈を読み捨てる。GHC と違い、構築子に制約は付かない。
+- `LambdaCase`: `\cases` は、引数の数が同じ枝を、関数の定義を並べたときと同じ順に照合する。引数の数が違うとエラーにする。
+  `LambdaCase` が無効なソースの、枝が一つでガードの無い `\cases x -> e` は、`cases` を引数とするラムダと読む。
+- `PatternSynonyms`: 同義語のフィールドで更新する式は、同義語で分けてから作り直すので、型が変わってよい。
+  単方向の同義語のフィールドでの更新はエラーにする。
 
 `foreign import` と `foreign export` で、C の関数を呼び、Haskell の関数を C に公開できる（[ADR 0184](adr/0184-call-c-functions-from-haskell.md)）。
 呼びかたは `ccall` と `capi` で、`safe`、`unsafe`、`interruptible` は同じに扱う。

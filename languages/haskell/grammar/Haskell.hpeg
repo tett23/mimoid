@@ -35,7 +35,7 @@ Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
 ExportList <- LParen (ExportItem (Comma ExportItem)* Comma?)? RParen
 
 ExportItem <- Kw<'module'> ModId
-            / QName (LParen (Sym<'..'> / ExportSub (Comma ExportSub)*)? RParen)?
+            / Kw<'type'>? QName (LParen (Sym<'..'> / ExportSub (Comma ExportSub)*)? RParen)?
 
 ExportSub <- QVarId / QConId / LParen Operator RParen
 
@@ -126,15 +126,15 @@ Safety <- Kw<'safe'> / Kw<'unsafe'> / Kw<'interruptible'>
 
 ImportSpec <- Kw<'hiding'>? LParen (ImportItem (Comma ImportItem)* Comma?)? RParen
 
-ImportItem <- Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*)? RParen)?
+ImportItem <- Kw<'type'>? Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*)? RParen)?
 
 ImportSub <- VarId / ConId / LParen Operator RParen
 
 DataDecl(i :: Int) :: ()
-DataDecl <- Kw<'data'> ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving* AtEnd(i)
+DataDecl <- Kw<'data'> (Context Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving* AtEnd(i)
 
 NewtypeDecl(i :: Int) :: ()
-NewtypeDecl <- Kw<'newtype'> ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Deriving* AtEnd(i)
+NewtypeDecl <- Kw<'newtype'> (Context Sym<'=>'>)? ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Deriving* AtEnd(i)
 
 ConDef(i :: Int) :: ()
 ConDef <- ConId (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
@@ -484,17 +484,21 @@ CharLit <- CharTok Sp
 
 StrLit <- StrTok Sp
 
-# `_` may stand between digits, after `0x` and `0o`, and before an exponent (ADR 0183).
+# `_` may stand between digits, after `0x`, `0o` and `0b`, and before an exponent (ADR 0183).
 IntTok <- '0' [xX] ('_'* HexDigit)+ ('#' '#'?)?
         / '0' [oO] ('_'* OctDigit)+ ('#' '#'?)?
+        / '0' [bB] ('_'* [01])+ ('#' '#'?)?
         / Digits !('.' [0-9]) ('#' '#'?)?
 
-FloatTok <- Digits '.' Digits Exponent?
+FloatTok <- '0' [xX] ('_'* HexDigit)+ ('.' HexDigit ('_'* HexDigit)* BinExponent? / BinExponent)
+          / Digits '.' Digits Exponent?
           / Digits Exponent
 
 Digits <- [0-9] ('_'* [0-9])*
 
 Exponent <- '_'* [eE] [\-+]? Digits
+
+BinExponent <- '_'* [pP] [\-+]? Digits
 
 HexDigit <- [0-9a-fA-F]
 

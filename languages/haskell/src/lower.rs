@@ -1448,8 +1448,65 @@ fn direct_int_lit(ae: &CstNode) -> Option<IntConst> {
     (!raw.ends_with('#')).then(|| IntConst::parse(&raw))
 }
 
+/// The value of `0x1.8p1`, rounded once to the nearest number with `precision` bits.
+/// `None` is a literal without digits, or an exponent out of the range of `i64`.
+fn hex_float(digits: &str, precision: u32, min_exponent: i64) -> Option<f64> {
+    let digits = digits.to_ascii_lowercase();
+    let (mantissa, exponent) = digits.split_once('p').unwrap_or((&digits, "0"));
+    let mut exponent: i64 = exponent.parse().ok()?;
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    exponent = exponent.checked_sub(4 * i64::try_from(fraction.len()).ok()?)?;
+    let mut bits: u128 = 0;
+    for c in whole.chars().chain(fraction.chars()) {
+        let d = u128::from(c.to_digit(16)?);
+        if bits >> 120 == 0 {
+            bits = bits << 4 | d;
+        } else {
+            // The lowest bit only says that the rest is not zero.
+            bits |= u128::from(d != 0);
+            exponent = exponent.checked_add(4)?;
+        }
+    }
+    if bits == 0 {
+        return Some(0.0);
+    }
+    let width = 128 - bits.leading_zeros();
+    // The exponent of the last bit that the result keeps.
+    let last = exponent
+        .checked_add(i64::from(width) - i64::from(precision))?
+        .max(min_exponent);
+    let drop = last - exponent;
+    if drop > 0 {
+        let drop = u32::try_from(drop).unwrap_or(u32::MAX);
+        let (kept, rest, half) = if drop > 127 {
+            (0, 1, 2)
+        } else {
+            (bits >> drop, bits & ((1 << drop) - 1), 1 << (drop - 1))
+        };
+        bits = kept + u128::from(rest > half || (rest == half && kept & 1 == 1));
+        exponent = last;
+    }
+    // Every step is exact, until the value is infinite.
+    let mut value = bits as f64;
+    for _ in 0..exponent.unsigned_abs().min(2200) {
+        value *= if exponent < 0 { 0.5 } else { 2.0 };
+    }
+    Some(value)
+}
+
 fn parse_float_lit(s: &str) -> R<NumLit> {
     let digits = s.replace('_', "");
+    let digits = digits.trim();
+    if let Some(h) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        let bad = || format!("bad floating literal '{digits}'");
+        return Ok(NumLit::Frac {
+            double: hex_float(h, 53, -1074).ok_or_else(bad)?,
+            float: hex_float(h, 24, -149).ok_or_else(bad)? as f32,
+        });
+    }
     let bad = |e| format!("bad floating literal '{s}': {e}");
     Ok(NumLit::Frac {
         double: digits.parse().map_err(bad)?,
