@@ -11,6 +11,7 @@ mod lower;
 mod ownership;
 mod rc;
 mod rc_check;
+mod rc_immediate;
 mod simd;
 mod thunk_split;
 mod trampoline;
@@ -37,7 +38,10 @@ pub use llir::{
 pub use locals::{share_locals, undefined_reads};
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
-pub use rc_check::{RcBalance, check_rc_balance, check_reuse_windows};
+pub use rc_check::{
+    RcBalance, check_rc_balance, check_rc_balance_without_immediates, check_reuse_windows,
+};
+pub use rc_immediate::elide_immediate_rc;
 pub use simd::vectorize_loops_ssa;
 pub use trampoline::lower_trampolines;
 pub use types::{

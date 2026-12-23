@@ -1,6 +1,7 @@
 //! Test-only check that `Dup`, `Drop`, and ownership transfers balance on every path
 //! (root ADR 0174).
 
+use super::rc_immediate::{ImmediateFacts, immediate_facts};
 use super::*;
 
 /// Result of [`check_rc_balance`].
@@ -22,6 +23,20 @@ type Owned = BTreeMap<VReg, i64>;
 /// [`lower_trampolines`], and once more after [`analyze_local_allocs`].
 #[must_use]
 pub fn check_rc_balance(program: &SsaProgram) -> RcBalance {
+    check(program, false)
+}
+
+/// The same comparison as [`check_rc_balance`], without the values that are known to be
+/// immediates on the path. Apply it after [`elide_immediate_rc`] (root ADR 0224).
+///
+/// It follows the paths instead of the dominators that the pass uses, so it finds a value that
+/// the pass takes for an immediate in the wrong place.
+#[must_use]
+pub fn check_rc_balance_without_immediates(program: &SsaProgram) -> RcBalance {
+    check(program, true)
+}
+
+fn check(program: &SsaProgram, skip_immediates: bool) -> RcBalance {
     let borrowed: BTreeMap<String, BTreeSet<usize>> = program
         .funcs
         .iter()
@@ -29,7 +44,7 @@ pub fn check_rc_balance(program: &SsaProgram) -> RcBalance {
         .collect();
     let mut out = RcBalance::default();
     for func in &program.funcs {
-        let (errors, leaks) = FuncCheck::new(func, &borrowed).run();
+        let (errors, leaks) = FuncCheck::new(func, &borrowed, skip_immediates).run();
         out.errors
             .extend(errors.into_iter().map(|e| format!("{}: {e}", func.name)));
         out.known_leaks += leaks;
@@ -218,12 +233,66 @@ struct FuncCheck<'a> {
     uncounted: BTreeSet<VReg>,
     local_fields: BTreeMap<VReg, &'a [VReg]>,
     local_roots: BTreeMap<VReg, BTreeSet<VReg>>,
+    facts: Option<ImmediateFacts>,
+    /// Values that are immediates here on the path, which are not counted.
+    immediate: BTreeSet<VReg>,
     errors: BTreeSet<String>,
     known_leaks: usize,
 }
 
+/// What a path knows at the start of a block.
+#[derive(Clone)]
+struct PathState {
+    owned: Owned,
+    immediate: BTreeSet<VReg>,
+}
+
+impl PathState {
+    /// Joins the state of another path into this one, and returns whether this one changed.
+    /// A value that is an immediate on one path only takes its count from the other.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        let lost: Vec<VReg> = self
+            .immediate
+            .difference(&other.immediate)
+            .copied()
+            .collect();
+        for v in lost {
+            self.immediate.remove(&v);
+            match other.owned.get(&v) {
+                Some(&count) => self.owned.insert(v, count),
+                None => self.owned.remove(&v),
+            };
+            changed = true;
+        }
+        changed
+    }
+
+    /// The counts that differ between two paths, for values that are immediates on neither.
+    fn differs(&self, other: &Self) -> bool {
+        let count = |state: &Self, v: &VReg| state.owned.get(v).copied().unwrap_or(0);
+        self.owned
+            .keys()
+            .chain(other.owned.keys())
+            .filter(|v| !self.immediate.contains(v) && !other.immediate.contains(v))
+            .any(|v| count(self, v) != count(other, v))
+    }
+
+    fn held(&self) -> Owned {
+        self.owned
+            .iter()
+            .filter(|(_, c)| **c != 0)
+            .map(|(v, c)| (*v, *c))
+            .collect()
+    }
+}
+
 impl<'a> FuncCheck<'a> {
-    fn new(func: &'a SsaFunc, borrowed: &'a BTreeMap<String, BTreeSet<usize>>) -> Self {
+    fn new(
+        func: &'a SsaFunc,
+        borrowed: &'a BTreeMap<String, BTreeSet<usize>>,
+        skip_immediates: bool,
+    ) -> Self {
         let local_fields: BTreeMap<VReg, &[VReg]> = all_insts(func)
             .filter_map(|i| match i {
                 SsaInst::AllocCon {
@@ -261,6 +330,8 @@ impl<'a> FuncCheck<'a> {
             uncounted,
             local_fields,
             local_roots: local_con_roots(func),
+            facts: skip_immediates.then(|| immediate_facts(func)),
+            immediate: BTreeSet::new(),
             errors: BTreeSet::new(),
             known_leaks: 0,
         }
@@ -273,6 +344,7 @@ impl<'a> FuncCheck<'a> {
             .copied()
             .is_some_and(ValType::trace_in_ptr_mask)
             && !self.uncounted.contains(&v)
+            && !self.immediate.contains(&v)
     }
 
     fn acquire(&self, owned: &mut Owned, v: VReg) {
@@ -305,44 +377,105 @@ impl<'a> FuncCheck<'a> {
             }
         }
         let blocks: BTreeMap<BlockId, &SsaBlock> = func.blocks.iter().map(|b| (b.id, b)).collect();
-        let mut seen: BTreeMap<BlockId, Owned> = BTreeMap::new();
-        let mut work = vec![(entry.id, owned)];
-        while let Some((id, mut owned)) = work.pop() {
-            // Entries that reached 0 stay in `owned`, so later uses are reported.
-            let held: Owned = owned
-                .iter()
-                .filter(|(_, c)| **c != 0)
-                .map(|(v, c)| (*v, *c))
-                .collect();
-            if let Some(first) = seen.get(&id) {
-                if *first != held {
-                    self.errors.insert(format!(
-                        "bb{id} is reached owning {first:?} and also {held:?}"
-                    ));
+        let mut seen: BTreeMap<BlockId, PathState> = BTreeMap::new();
+        // Entries that reached 0 stay in `owned`, so later uses are reported.
+        let start = PathState {
+            owned,
+            immediate: BTreeSet::new(),
+        };
+        let mut work = vec![(entry.id, start)];
+        while let Some((id, state)) = work.pop() {
+            let state = match seen.entry(id) {
+                std::collections::btree_map::Entry::Vacant(e) => e.insert(state).clone(),
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    let first = e.get_mut();
+                    if first.differs(&state) {
+                        self.errors.insert(format!(
+                            "bb{id} is reached owning {:?} and also {:?}",
+                            first.held(),
+                            state.held()
+                        ));
+                    }
+                    if !first.join(&state) {
+                        continue;
+                    }
+                    first.clone()
                 }
-                continue;
-            }
-            seen.insert(id, held);
+            };
+            let PathState {
+                mut owned,
+                immediate,
+            } = state;
+            self.immediate = immediate;
             let Some(&bb) = blocks.get(&id) else {
                 continue;
             };
             for (n, inst) in bb.insts.iter().enumerate() {
+                self.note_result(inst);
                 self.step(&mut owned, bb, n, inst);
             }
             let at = format!("bb{id} terminator");
-            for (target, args) in block_edges(&bb.term) {
+            let here = self.immediate.clone();
+            for (edge, (target, args)) in block_edges(&bb.term).into_iter().enumerate() {
                 let mut next = owned.clone();
+                if edge == 0 {
+                    self.note_true_branch(&mut next, &bb.term);
+                }
                 for &a in args {
                     self.release(&mut next, a, &at);
                 }
-                for &p in blocks.get(&target).map_or(&[][..], |b| &b.params) {
+                let params = blocks.get(&target).map_or(&[][..], |b| &b.params);
+                let known: Vec<bool> = args.iter().map(|a| self.immediate.contains(a)).collect();
+                for (&p, known) in params.iter().zip(known) {
+                    if known {
+                        self.immediate.insert(p);
+                    } else {
+                        self.immediate.remove(&p);
+                    }
+                }
+                for &p in params {
                     self.acquire(&mut next, p);
                 }
+                let immediate = std::mem::replace(&mut self.immediate, here.clone());
+                let next = PathState {
+                    owned: next,
+                    immediate,
+                };
                 work.push((target, next));
             }
             self.leave(owned, &bb.term, &at);
         }
         (self.errors, self.known_leaks)
+    }
+
+    /// Records whether the result of `inst` is an immediate.
+    fn note_result(&mut self, inst: &SsaInst) {
+        let (Some(facts), Some(dst)) = (&self.facts, inst_dst(inst)) else {
+            return;
+        };
+        let known = match inst {
+            SsaInst::Copy { src, .. } => self.immediate.contains(src),
+            SsaInst::Select {
+                then_val, else_val, ..
+            } => self.immediate.contains(then_val) && self.immediate.contains(else_val),
+            _ => facts.small.contains(&dst),
+        };
+        if known {
+            self.immediate.insert(dst);
+        } else {
+            self.immediate.remove(&dst);
+        }
+    }
+
+    /// Records the values that `term` tested, for its true branch.
+    fn note_true_branch(&mut self, owned: &mut Owned, term: &SsaTerm) {
+        if let (Some(facts), SsaTerm::CondBr { cond, .. }) = (&self.facts, term) {
+            for v in facts.tests.get(cond).into_iter().flatten() {
+                // An immediate has no reference to release.
+                owned.remove(v);
+                self.immediate.insert(*v);
+            }
+        }
     }
 
     fn step(&mut self, owned: &mut Owned, bb: &SsaBlock, n: usize, inst: &SsaInst) {

@@ -6,7 +6,10 @@ mod rc_support;
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendFunc, parse_frontend_core_binary,
 };
-use mimoid::mssa::{RcBalance, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, check_rc_balance};
+use mimoid::mssa::{
+    RcBalance, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, check_rc_balance,
+    check_rc_balance_without_immediates, elide_immediate_rc,
+};
 use mimoid::{PrimOp, Purity, ValType};
 use rc_support::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -491,10 +494,14 @@ fn check_differential(part: usize) {
         let ssa = counted_ssa(&module, optimize);
         assert_balanced(&ssa, &format!("optimize={optimize}"));
         if optimize {
-            let ssa = with_local_allocs(ssa);
+            let mut ssa = with_local_allocs(ssa);
             let locals = ssa.funcs.iter().flat_map(is_local).filter(|l| *l).count();
             assert!(locals > cases.len() / 4, "only {locals} local constructors");
             assert_balanced(&ssa, "after analyze_local_allocs");
+            // ADR 0224 I3.
+            elide_immediate_rc(&mut ssa);
+            let balance = check_rc_balance_without_immediates(&ssa);
+            assert_eq!(balance.errors, Vec::<String>::new());
         }
     }
     let calls: Vec<(String, i64)> = cases
