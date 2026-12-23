@@ -33,7 +33,7 @@ fn ssa(module: &FrontendCoreModule, optimize: bool, count_cycles: bool) -> SsaPr
         optimize_core_program_profiled(core, optimize, None);
     let options = LowerToSsaOptions {
         worklist_dce: true,
-        simd_width: None,
+        simd: None,
         count_cycles,
         continues_after_failure: false,
     };

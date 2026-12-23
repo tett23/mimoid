@@ -56,7 +56,7 @@ fn lower_library(
             &mut names,
             stats,
         )?;
-        optimize_ssa_func(&mut ssa, &env, &mut ctor_fields, stats, None, true, None);
+        optimize_ssa_func(&mut ssa, &env, &mut ctor_fields, stats, None, true);
         funcs.push(ssa);
     }
     let mut library = SsaProgram {

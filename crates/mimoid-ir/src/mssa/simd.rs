@@ -67,8 +67,8 @@ pub enum Split {
     Never,
     /// Loops of functions that only take untagged integers, which a tail call can pass on.
     Integers,
-    /// Also loops that only read arrays. WebAssembly engines inline a small function
-    /// into its callers, and a vector loop would make it too large for that.
+    /// Also loops over arrays and byte strings. WebAssembly engines inline a small function into
+    /// its callers, and a vector loop would make it too large for that.
     Arrays,
 }
 
@@ -167,8 +167,7 @@ fn vectorize_or_split(
 ) -> Option<SsaFunc> {
     let lp = match_counted_loop(func)?;
     let can_split = is_untagged(func, &lp)
-        && (takes_integers(func)
-            || options.split == Split::Arrays && !writes_memory(&func.blocks[lp.body_bb]))
+        && (options.split == Split::Arrays || takes_integers(func))
         && !func.returns_bounce
         && func.step_func.is_none();
     if !can_split {
@@ -444,18 +443,6 @@ fn call_when_long(func: &mut SsaFunc, vector: &SsaFunc) {
 
 fn type_of(func: &SsaFunc, v: VReg) -> ValType {
     func.vreg_types.get(v).copied().unwrap_or(ValType::Unknown)
-}
-
-fn writes_memory(bb: &SsaBlock) -> bool {
-    bb.insts.iter().any(|inst| {
-        matches!(
-            inst,
-            SsaInst::TriOp {
-                op: PrimOp::ArraySet | PrimOp::BytesSet,
-                ..
-            }
-        )
-    })
 }
 
 fn takes_integers(func: &SsaFunc) -> bool {

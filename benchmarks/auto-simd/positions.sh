@@ -59,8 +59,13 @@ results=$out/positions.txt
 for pair in "$@"; do
   name=${pair%:*}
   n=${pair#*:}
+  case $name in
+    # This one calls two loops of other names. The offset is that of the first.
+    b_a_rec) loop=mimoid_map_add ;;
+    *) loop=mimoid_f_${name#b_} ;;
+  esac
   for flat in base-simd head-simd head-scalar; do
-    loop_offset "$out/positions/$flat-0" "mimoid_f_${name#b_}" > "$out/positions/$flat.offset"
+    loop_offset "$out/positions/$flat-0" "$loop" > "$out/positions/$flat.offset"
   done
   round=0
   while [ "$round" -lt "${ROUNDS:-3}" ]; do

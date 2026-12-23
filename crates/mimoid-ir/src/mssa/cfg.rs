@@ -1543,7 +1543,8 @@ pub(super) const fn eval_const_int_arith(op: PrimOp, cl: i64, cr: i64) -> Option
     }
 }
 
-pub(super) fn term_inputs(term: &SsaTerm) -> Vec<VReg> {
+#[must_use]
+pub fn term_inputs(term: &SsaTerm) -> Vec<VReg> {
     match term {
         SsaTerm::Return { val } => vec![*val],
         SsaTerm::TailCall { args, .. } | SsaTerm::Br { args, .. } => args.clone(),

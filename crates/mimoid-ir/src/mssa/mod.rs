@@ -25,7 +25,7 @@ pub use boxing::{
 };
 pub use cfg::{
     compact_cfg, cse_ssa, dce_ssa, for_each_inst_input, inst_dst, licm_ssa, reassociate_int_ops,
-    results_of_unwound_calls,
+    results_of_unwound_calls, term_inputs,
 };
 pub use escape::analyze_local_allocs;
 pub use hlir::{

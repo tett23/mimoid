@@ -258,7 +258,7 @@ fn compile(module: &FrontendCoreModule, opts: &CompileOptions) -> Vec<u8> {
         None,
         LowerToSsaOptions {
             worklist_dce: unmetered,
-            simd_width: None,
+            simd: None,
             count_cycles: opts.reclaims_cycles(),
             continues_after_failure: false,
         },

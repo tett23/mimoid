@@ -628,7 +628,7 @@ pub fn lower(module: &FrontendCoreModule, opts: &CompileOptions) -> SsaProgram {
         None,
         LowerToSsaOptions {
             worklist_dce: opts.limits.metering == MeteringMode::Disabled,
-            simd_width: None,
+            simd: None,
             count_cycles: opts.reclaims_cycles(),
             continues_after_failure: opts.continues_after_failure(),
         },

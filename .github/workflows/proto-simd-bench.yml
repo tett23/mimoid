@@ -78,7 +78,7 @@ jobs:
           sh head/benchmarks/auto-simd/run.sh base "$RUNNER_TEMP/simd" > "$RUNNER_TEMP/table.md" || status=$?
           cat "$RUNNER_TEMP/table.md"
           {
-            echo "## Vectorized loops against d1692b9 (least CPU time, ns per call)"
+            echo "## Vectorized loops against d1692b9 (least time, ns per call)"
             echo
             grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
             echo
@@ -154,7 +154,7 @@ jobs:
           sh head/benchmarks/auto-simd/wasm.sh "$RUNNER_TEMP/simd" "$SUFFIX" > "$RUNNER_TEMP/wasm.md" || status=$?
           lscpu > "$RUNNER_TEMP/cpu.txt"
           {
-            echo "## $TARGET with Node.js $(node --version) (least CPU time, ns per call)"
+            echo "## $TARGET with Node.js $(node --version) (least time, ns per call)"
             grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
             echo
             cat "$RUNNER_TEMP/wasm.md"

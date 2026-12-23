@@ -1763,6 +1763,40 @@ fn adr0171_i5_loop_without_splats_checks_avx2() {
 
 /// What keeps a short loop as fast as without the vector loop: a small function for WebAssembly
 /// engines to inline, with a hint, and a scalar loop that starts a cache line on x86_64.
+/// The size of every function body in the code section.
+fn wasm_code_sizes(wasm: &[u8]) -> Vec<usize> {
+    fn number(wasm: &[u8], at: &mut usize) -> usize {
+        let (mut value, mut shift) = (0, 0);
+        loop {
+            let byte = wasm[*at];
+            *at += 1;
+            value |= usize::from(byte & 0x7F) << shift;
+            shift += 7;
+            if byte < 0x80 {
+                return value;
+            }
+        }
+    }
+    let mut at = 8;
+    while at < wasm.len() {
+        let id = wasm[at];
+        at += 1;
+        let len = number(wasm, &mut at);
+        if id != 10 {
+            at += len;
+            continue;
+        }
+        return (0..number(wasm, &mut at))
+            .map(|_| {
+                let size = number(wasm, &mut at);
+                at += size;
+                size
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
 #[test]
 fn adr0171_short_loops_keep_their_speed() {
     let mut fs = support();
@@ -1811,13 +1845,25 @@ fn adr0171_short_loops_keep_their_speed() {
         assert_eq!(wasm.stats.vectorized_loops, 3, "{target:?}");
         let ir = wasm_ir.get_or_insert_with(|| wasm.mssa_ir.clone());
         assert!(*ir == wasm.mssa_ir, "{target:?} has other loops");
-        // `copy` writes, so it stays one function.
-        assert_eq!(hints(&wasm.wasm), Some(2), "{target:?}");
-        for name in ["sum", "bytes_sum"] {
+        assert_eq!(hints(&wasm.wasm), Some(3), "{target:?}");
+        for name in ["sum", "bytes_sum", "copy"] {
             assert!(wasm.mssa_ir.contains(&format!("__mimoid_simd_{name}(")));
         }
-        assert!(!wasm.mssa_ir.contains("__mimoid_simd_copy("));
-        assert_eq!(hints(&compile(Mode::Scalar).wasm), None, "{target:?}");
+        let scalar = compile(Mode::Scalar);
+        assert_eq!(hints(&scalar.wasm), None, "{target:?}");
+        // V8 weighs the bytes of a function against those of its caller before it inlines it.
+        // The vector loops follow the other functions, except for the start function of WASI.
+        if target != TargetTriple::Wasm32UnknownUnknown {
+            continue;
+        }
+        let (sizes, limits) = (wasm_code_sizes(&wasm.wasm), wasm_code_sizes(&scalar.wasm));
+        assert_eq!(sizes.len(), limits.len() + 3, "{target:?}");
+        for (i, (size, limit)) in sizes.iter().zip(&limits).enumerate() {
+            assert!(
+                *size <= limit + 12,
+                "{target:?}: function {i} takes {size} bytes instead of {limit}"
+            );
+        }
     }
 
     let text_align = |object: &[u8]| {
