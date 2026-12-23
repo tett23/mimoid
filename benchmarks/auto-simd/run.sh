@@ -35,6 +35,8 @@ build() {
 
 # A loop whose code is the same in two builds can take a third longer in one of them, depending on
 # where it lies in a cache line. Rounds therefore take turns at four positions of the code.
+# Code with an aligned scalar loop on x86_64 stays at one position, while the scalar build gets the
+# best of four. Judge a loop that seems slower with positions.sh.
 shifts="0 16 32 48"
 for shift in $shifts; do
   printf '.text\n.p2align 6\n.space %d\n' "$((64 + shift))" > "$out/shift.s"
