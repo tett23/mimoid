@@ -1,5 +1,6 @@
 //! Shared `FrontendCoreModule` builder utilities across the 6 language frontends.
 
+use mimoid::builtins::UNSUPPORTED_BUILTIN;
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     FrontendHandler, FrontendHostEffect, FrontendRecBinding, FrontendValType,
@@ -496,13 +497,30 @@ pub fn resume_expr(val: FrontendExpr) -> FrontendExpr {
     FrontendExpr::Resume(Box::new(val))
 }
 
-/// Build a lazy-error stub function for an unimplemented external declaration (ADR 0107).
+/// Write `msg` and stop the program, because mimoid does not implement what the program needs.
+/// No handler of the program catches this (ADR 0259).
+#[must_use]
+pub fn unsupported(fresh: &mut Fresh, msg: &str) -> FrontendExpr {
+    let stop = FrontendExpr::BuiltinCall {
+        name: UNSUPPORTED_BUILTIN.to_owned(),
+        args: Vec::new(),
+    };
+    let_in(
+        fresh.fresh("_unsupported"),
+        rt_putstr(str_lit(format!("{msg}\n"))),
+        stop,
+    )
+}
+
+/// Build the function of an unimplemented external declaration (ADR 0107): it stops the program
+/// with `tag` when it is called.
 #[must_use]
 pub fn stub_extern_func(fresh: &mut Fresh, sym: &str, arity: usize, tag: &str) -> FrontendFunc {
     let params = (0..arity)
         .map(|i| fresh.fresh(&format!("_stub{i}")))
         .collect();
-    simple_fn(sym, true, params, throw_expr(str_lit(tag)))
+    let body = unsupported(fresh, tag);
+    simple_fn(sym, true, params, body)
 }
 
 #[must_use]

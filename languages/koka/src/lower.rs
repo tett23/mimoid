@@ -10,8 +10,8 @@ use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit, var,
-    while_loop,
+    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit,
+    unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -1222,8 +1222,8 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// Lower an `extern` declaration (ADR 0107): map via `externs::lookup`, or emit a lazy-error
-    /// stub that throws at call time when unimplemented.
+    /// Lower an `extern` declaration (ADR 0107): map via `externs::lookup`, or emit a function
+    /// that stops the program when it is called (ADR 0259).
     fn lower_extern_def(&mut self, key: &str, sym: &str, ed: &CstNode) -> Result<(), String> {
         let full = format!("{}/{}", self.scope.module.0.join("/"), key);
         let Some(build) = externs::lookup(&full) else {
@@ -2484,9 +2484,10 @@ impl LowerCtx {
                 if self.scope.module.0.first().is_some_and(|s| s == "std")
                     && self.scope.imports.iter().any(|i| i.skipped)
                 {
-                    return Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
-                        "unresolved `{raw}`"
-                    )))));
+                    return Ok(TypedExpr::scalar(unsupported(
+                        &mut self.fresh,
+                        &format!("unresolved `{raw}`"),
+                    )));
                 }
                 return Err(e);
             }
@@ -2740,9 +2741,10 @@ impl LowerCtx {
                     if self.scope.module.0.first().is_some_and(|s| s == "std")
                         && self.scope.imports.iter().any(|i| i.skipped)
                     {
-                        return Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
-                            "unresolved `{raw}`"
-                        )))));
+                        return Ok(TypedExpr::scalar(unsupported(
+                            &mut self.fresh,
+                            &format!("unresolved `{raw}`"),
+                        )));
                     }
                     return Err(e);
                 }

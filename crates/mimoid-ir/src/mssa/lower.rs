@@ -2,7 +2,7 @@ use super::*;
 use crate::builtins::{
     ASSUME_FAIL_BUILTIN, DIVISION_BY_ZERO_BUILTIN, FIXED_WIDTH_OVERFLOW_BUILTIN,
     INTEGER_OUT_OF_RANGE_BUILTIN, INVALID_CHAR_BUILTIN, MATCH_FAIL_BUILTIN,
-    NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
+    NUMERIC_OVERFLOW_BUILTIN, UNSUPPORTED_BUILTIN, is_backend_builtin,
 };
 use crate::exact::{EXACT_PREFIX, HEAP_LIMIT_BUILTIN, exact_builtin};
 use crate::frontend_ir::MAX_EXACT_INT_WORDS;
@@ -3631,6 +3631,7 @@ pub(super) fn lower_val_expr(
                 FIXED_WIDTH_OVERFLOW_BUILTIN => Some(RuntimeFailure::FixedWidthOverflow),
                 INVALID_CHAR_BUILTIN => Some(RuntimeFailure::InvalidChar),
                 HEAP_LIMIT_BUILTIN => Some(RuntimeFailure::HeapLimit),
+                UNSUPPORTED_BUILTIN => Some(RuntimeFailure::Unsupported),
                 _ => None,
             };
             if let Some(code) = failure {
