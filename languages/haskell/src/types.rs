@@ -361,6 +361,20 @@ pub enum Dict {
 }
 
 impl Dict {
+    /// The parameters that this uses. The dictionary of an enclosing `Rec` is not one.
+    pub(crate) fn params(&self) -> Vec<&str> {
+        match self {
+            Dict::Inst { args, .. } => args.iter().flat_map(Dict::params).collect(),
+            Dict::Param(n) => vec![n],
+            Dict::Rec { name, dict } => {
+                let mut inner = dict.params();
+                inner.retain(|n| n != name);
+                inner
+            }
+            Dict::Super { dict, .. } => dict.params(),
+        }
+    }
+
     /// Whether no part of this is a parameter other than the names in `bound`.
     pub(crate) fn is_closed<'a>(&'a self, bound: &mut Vec<&'a str>) -> bool {
         match self {

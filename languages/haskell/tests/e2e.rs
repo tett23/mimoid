@@ -217,7 +217,7 @@ fibs = 0 : 1 : zipWith (+) fibs (tail fibs)
 main :: IO ()
 main = do
   let a = classify 12
-      b = ((13 `shiftL` 3) .&. 255) `xor` (3 .|. 5)
+      b = ((13 `shiftL` 3) .&. 255) `xor` (3 .|. 5) :: Int
       (c, st) = runState (bump >> bump) 10
       q = (19 `quot` 4) + (19 `rem` 4) + (12 `mod` 5)
       f = fibs !! 8

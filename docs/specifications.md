@@ -538,6 +538,17 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 `No` で始まる名前は拡張を無効にする。伴う拡張と別名は GHC 9.10.3 に従う。
 プラグマは、`module` か最初の宣言より前の `LANGUAGE` と、`OPTIONS_GHC` の `-X` を読む。
 `CPP` を有効にしたソースでは、前処理の後の本文のプラグマを使う。
+
+関数の形のマクロは、名前の直後に `(` があるときに、対応する `)` までを呼び出しとして読む（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
+
+- 名前と `(` の間に空白があると、展開しない。マクロの本体と `#if` の条件の中では、空白があっても展開する。
+- 文字列と文字のリテラルは、一つのまとまりとして読む。
+- 丸括弧の中の `,` は引数を区切らない。角括弧、波括弧、注釈の中の `,` は区切る。
+- 引数は行をまたげる。またいだ行の数だけ展開の後に空の行を置くので、行の番号は変わらない。
+- 引数の数が定義と違うときと、ファイルの終わりまで `)` が無いときは、誤りにする。
+
+GHC は、`x'` の `'` を文字のリテラルの始まりと見て、`FST(x', 2)` を展開しない。
+mimoid は展開するので、GHC が誤りにするプログラムを通す。
 `Safe`、`Trustworthy`、`Unsafe` は受け付けて無視する。
 表に無い名前は `Unsupported extension: <名前>` のエラーにする。
 `StrictHaskell2010` では、`extensions` が空でないとエラーにする。
@@ -546,13 +557,13 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 
 | 扱い | 拡張 |
 | --- | --- |
-| 有効か無効かで、同じソースの意味を変える | `CPP`、`OverloadedStrings`、`StrictData` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MonoLocalBinds`、`MonomorphismRestriction`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `AllowAmbiguousTypes`、`Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StrictData` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
-初めから有効な `FieldSelectors` と `MonomorphismRestriction` は、無効にすると同じ文面のエラーにする。
+初めから有効な `FieldSelectors` は、無効にすると同じ文面のエラーにする。
 使うとエラーにする拡張のうち、`TemplateHaskell` の接合と引用、`QuasiQuotes` の引用、`StaticPointers` の `static` は `<拡張> syntax is not supported (ADR 0189)` のエラーにする。
 ほかは、構文、型、名前のエラーになる。構文のエラーには、そのソースで有効な、この扱いの拡張の名前を添える。
 拡張を無効にしても、GHC と違い、その構文を読む。たとえば `LambdaCase` を有効にしていないソースの `\case` も受け付ける。
@@ -665,7 +676,7 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
 `HaskellInterface` では、`GHC.Word.Word8`、`GHC.Int.Int8`、`Prelude.Word` のような修飾した名前で示す。
-`GHC.Exts` の `W#` は `Word` の構築子、`I#` は `Int` の構築子である。
+`GHC.Exts` の `W#` は `Word` の、`I#` は `Int` の、`C#` は `Char` の、`D#` は `Double` の、`F#` は `Float` の構築子である。
 
 値は `Int` と同じ生の 64 ビットで、いつも型ごとに決まった形にしておく。
 幅が 64 より小さい型では、幅より上の桁を、符号なしの型は `0` で、符号つきの型は符号で埋める。
@@ -677,6 +688,10 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 シフトとビットの操作は、量が負のときに `arithmetic overflow` の例外を投げる。
 `succ`、`pred`、`toEnum`、`fromEnum` は、結果が型に入らないときに GHC と同じ文面の例外を投げる。
 これらの例外は、`error` と同じ `ErrorCall` である。
+
+`throw` は、`throwIO` と同じく、渡した値の `toException` の結果をそのまま投げ、同じ型の `catch` と `try` は投げた値を受け取る（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
+`throw` は値が求められたときに、`throwIO` は動作を実行したときに投げる。
+`fromException` はまだ例外の型を調べないので、違う型で捕まえると、値を誤って読むか、プログラムが止まる。
 
 `Char`、`Bool`、`Ordering`、`()`、`deriving` した `Enum` の `succ`、`pred`、`toEnum`、`Data.Char` の `chr`、`digitToInt`、`intToDigit`、`!!`、`foldr1`、`foldl1`、`cycle`、`fromJust`、`Data.Map` の `!` は、範囲の外の引数で、GHC 9.14.1 と同じ文面の `ErrorCall` を投げる（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
 `chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
@@ -751,7 +766,25 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
-| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
+| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
+
+`GHC.Exts` には、配列とバイト列の演算に加えて、次の演算がある（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
+
+| 種類 | 名前 |
+| --- | --- |
+| 列挙 | `tagToEnum#`、`dataToTag#` |
+| `Int#` | `negateInt#`、`quotInt#`、`remInt#`、`quotRemInt#`、`>#`、`/=#`、`uncheckedIShiftL#`、`uncheckedIShiftRA#`、`uncheckedIShiftRL#` |
+| `Word#` | `plusWord#`、`minusWord#`、`timesWord#`、`quotWord#`、`remWord#`、`xor#`、`neWord#`、`gtWord#`、`geWord#`、`leWord#` |
+| 文字 | `ord#`、`chr#`、`eqChar#`、`neChar#` |
+| 幅の変換 | `narrow8Int#`、`narrow16Int#`、`narrow32Int#`、`narrow8Word#`、`narrow16Word#`、`narrow32Word#` |
+| 幅を持つ型との変換 | `int8ToInt#`、`int16ToInt#`、`int32ToInt#`、`int64ToInt#`、`word16ToWord#`、`word64ToWord#` と、それぞれの逆、`word16ToInt16#`、`int16ToWord16#`、`word32ToInt32#`、`int32ToWord32#` |
+| バイト列を引く | `indexCharOffAddr#`、`indexWideCharOffAddr#` と、`Int`、`Int8`、`Int16`、`Int32`、`Int64`、`Word`、`Word8`、`Word16`、`Word32`、`Word64` の `index…OffAddr#` |
+| 並べ替え | `byteSwap16#`、`byteSwap32#`、`byteSwap64#`、`byteSwap#` |
+
+- `Int8#`、`Int16#`、`Int32#`、`Int64#` は `Int#` の、`Word8#`、`Word16#`、`Word32#`、`Word64#` は `Word#` の別名である。GHC が型の誤りにする `Int16#` と `Int#` の混同は、mimoid では通る。
+- バイト列は、低いほうのバイトから読む。管理されたバイト列では範囲を調べ、外のバイトは `0xFF` として読む。C の番地では調べない。GHC の文字列のリテラルの後ろにある `0` のバイトは、mimoid には無い。
+- `tagToEnum#` は、引数の無い構築子だけの型に結果の型が決まる所で、引数を付けて使う。ほかの所では、コンパイルの誤りになる。`dataToTag#` は、引数の型の構築子が決まる所で使う。
+- `0` での除算、最小値の `-1` での除算、64 以上のシフトは、GHC では結果が決まっていない。mimoid は止まらず、どのターゲットでも同じ値を返す（[ADR 0170](adr/0170-report-numeric-failures.md)）。
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
@@ -833,6 +866,25 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 - インスタンスの文脈をたどる深さ: 200
 - 一つの制約の型に現れる型構築子と型変数の数: 20,000
 - ソースの一つの制約から生まれる制約の数: 20,000
+
+局所の束縛も、最上位の束縛と同じ規則で一般化する（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
+制約の付いた型になる局所の束縛は、辞書を引数に取る。互いに再帰する束縛は、型注釈が無くても、組の全員が同じ辞書を取る。
+型注釈の無い局所の束縛の使用が全て同じ型と同じ辞書なら、その辞書を固定した一つの定義にし、辞書を渡さない。
+
+次の拡張が、一般化する範囲を変える。
+
+- `MonomorphismRestriction`（宣言が無くても有効）: 引数を書かない束縛かパターンの束縛が組にあれば、制約の付いた型変数を一般化しない。`NoMonomorphismRestriction` で外せる。外して一般化した `!p = e` は、GHC と同じく、束縛した所では評価しない。
+- `MonoLocalBinds`（`GADTs` と `TypeFamilies` も有効にする）: 型注釈の無い局所の束縛のうち、決まっていない型を外の変数から受け取るものを一般化しない。
+
+型注釈のあるパターンの変数に、制約の付いた型は書けない（`unsupported: 'x' is bound by a pattern and its signature has a class context`）。
+
+どこからも決まらない型変数は、`default` の宣言の型の列から選ぶ。宣言が無ければ `Integer`、`Double` の順に試し、全ての制約を満たす最初の型にする。
+選ぶのは、数のクラスの制約が一つ以上あり、全ての制約が標準のクラスのものであるときだけである。`OverloadedStrings` が有効なら、`IsString` の制約も数のクラスと同じに扱う。
+標準のクラスは、GHC 9.10.3 の `GHC.Builtin.Names` の `standardClassKeys` のうち `random` パッケージのものを除いたものである。
+それ以外は `ambiguous type variable: cannot choose an instance for 'Main.C, Num'` のようなエラーになる。
+
+`default` の宣言は一つのモジュールに一つだけ書け、`default ()` は既定の型を無くす。数のクラスのインスタンスが無い型は `the default type 'Bool' is not an instance of 'Num'` のエラーになる。
+型注釈とクラスのメソッドの制約に、型から決まらない型変数があれば、`ambiguous type variable: the type of 'f' does not decide the types in 'Show a'` の形のエラーになる。`AllowAmbiguousTypes` で外せる。
 
 制約、上位のクラス、インスタンスの頭、`deriving` に書いた名前は、型と同じスコープから引く。修飾した名前（`instance M.Pretty Char`）も書ける。
 スコープに無い名前は `unknown class 'Pretty'`、型とクラスを合わせて二つ以上に当たる名前は `ambiguous class 'Pretty': M.Pretty, N.Pretty`、型に当たる名前は `'T' is not a class` のエラーになる。
@@ -980,6 +1032,11 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `(x op y) z … = e` は、`op x y z … = e` と同じに、トップレベル、`let`、`where`、クラスの既定のメソッド、インスタンスのメソッドで読む。
 - `case` の選択肢より浅く字下げした `where` は、`case` を含む関数の `where` として読む。
 - 関数の定義と `case` の選択肢の `where` は、その定義か選択肢の行の字下げより深い位置だけで読む。このため、`where` を持つ選択肢の後の、選択肢より浅い `where` は、`case` を含む関数の `where` として読む。
+- `MagicHash` が有効なファイルでは、`-1#`、`-1.5##`、`-1.5#` を一つのリテラルとして読む。`-` の直前に、名前、数、文字か文字列のリテラル、`)`、`]`、`}` が空白なしで続くときは、二項の `-` である。このため、`n -1#` は `n` を `-1#` に適用する式で、`n-1#` は引き算である（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
+- `MagicHash` が有効なファイルでは、`'a'#`、`1.5##`、`1.5#` を `Char#`、`Double#`、`Float#` のリテラルとして読む。`1.5##` と `1.5#` は、GHC と同じく、パターンには使えない。
+- `"…"#` は、文字を 1 バイトずつ並べる。`'\xFF'` より大きい文字は、誤りにする。
+- `deriving Show` は、`Int#`、`Word#`、`Char#`、`Double#`、`Float#` と書いた引数を、`3#`、`3##`、`'a'#`、`1.0##`、`1.0#` の形で表示する。型の別名を通した引数は、表示できない。
+- `{` で始めたブロックでは、続きの行の字下げを調べない。項目は `;` か `}` で終わり、`;` を書き忘れると構文の誤りになる。中に書いた波括弧の無いブロックは、字下げで区切る（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
 
 これらの構文は次のように下ろす。
 

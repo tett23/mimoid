@@ -241,6 +241,8 @@ pub struct TypeInfo {
     pub types: HashMap<Key, Ty>,
     /// Dictionary parameters of top-level bindings, by name.
     pub binding_dicts: BTreeMap<String, Vec<String>>,
+    /// The dictionary parameters of local bindings, by their first clause.
+    pub local_dicts: HashMap<Key, Vec<String>>,
     /// Instances declared in this module (indices into `Program::instances`).
     pub module_instances: Vec<usize>,
     /// The symbols of the top-level functions of this module.
@@ -613,6 +615,29 @@ struct GivenScope {
 #[derive(Clone, Debug)]
 struct LocalVar {
     scheme: Scheme,
+    /// The index in `Infer::local_groups` of the group whose dictionary parameters it takes.
+    group: Option<usize>,
+    /// Whether the binding takes no undecided types from outside: only then `MonoLocalBinds`
+    /// lets the bindings that use it be generalized (ADR 0221).
+    closed: bool,
+}
+
+/// A group of local bindings that take dictionaries, without signatures (ADR 0221).
+#[derive(Clone, Debug)]
+struct LocalGroup {
+    /// The group whose bindings contain this one.
+    parent: Option<usize>,
+    scope: usize,
+    /// The generalized type variables.
+    quant: Vec<u32>,
+    /// The constraints on them, and the names of the parameters for their dictionaries.
+    params: Vec<(Pred, String)>,
+    members: Vec<Key>,
+    /// Whether it has a binding `!p = e`. GHC evaluates that one only at its uses if it takes
+    /// dictionaries, so it keeps them.
+    strict: bool,
+    /// The types in place of `quant` and the constraints of each use.
+    uses: Vec<(Vec<Ty>, Vec<usize>)>,
 }
 
 type FieldOccRaw = (String, String, String, Resolved, Vec<usize>, Ty);
@@ -661,6 +686,20 @@ pub struct Infer<'p> {
     do_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
     binding_dicts: BTreeMap<String, Vec<String>>,
+    /// The dictionary parameters of local bindings, by their first clause.
+    local_dicts: HashMap<Key, Vec<String>>,
+    local_groups: Vec<LocalGroup>,
+    /// The groups around the binding that is inferred, by the types that they generalize.
+    enclosing_group: Option<usize>,
+    /// The evidence in place of the dictionary parameters of the groups with one use.
+    fixed_params: BTreeMap<String, usize>,
+    /// The constraints of uses that do not pass a dictionary.
+    unpassed: BTreeSet<usize>,
+    /// The types of the `default` declaration.
+    defaults: Vec<Ty>,
+    /// The uses of variables so far: the index in `locals` of the scope that binds the
+    /// variable, and its name. A top-level variable of the module has no scope.
+    var_uses: Vec<(Option<usize>, String)>,
     fresh_dict: usize,
     extensions: ExtensionSet,
     /// Instances added by this module: (index in the extended list, info).
@@ -821,10 +860,33 @@ impl<'p> Infer<'p> {
 
     fn instantiate(&mut self, s: &Scheme) -> (Ty, Vec<Pred>) {
         let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh()).collect();
+        Self::instantiate_at(s, &vars)
+    }
+
+    fn instantiate_at(s: &Scheme, vars: &[Ty]) -> (Ty, Vec<Pred>) {
         let sub = |i: u32| vars[i as usize].clone();
         let ty = s.ty.map_gen(&sub);
         let preds = s.preds.iter().map(|p| p.map(|t| t.map_gen(&sub))).collect();
         (ty, preds)
+    }
+
+    fn use_global(&mut self, v: &ValInfo) {
+        if v.module == self.module {
+            self.var_uses.push((None, v.name.clone()));
+        }
+    }
+
+    /// The type of a use of the local variable, and the constraints whose dictionaries it takes.
+    fn use_local(&mut self, name: &str, lv: &LocalVar) -> (Ty, Vec<usize>) {
+        let scope = self.locals.iter().rposition(|sc| sc.contains_key(name));
+        self.var_uses.push((scope, name.to_owned()));
+        let vars: Vec<Ty> = (0..lv.scheme.ngen).map(|_| self.fresh()).collect();
+        let (t, preds) = Self::instantiate_at(&lv.scheme, &vars);
+        let ids: Vec<usize> = preds.into_iter().map(|p| self.want(p)).collect();
+        if let Some(g) = lv.group {
+            self.local_groups[g].uses.push((vars, ids.clone()));
+        }
+        (t, ids)
     }
 
     fn want(&mut self, pred: Pred) -> usize {
@@ -1454,6 +1516,29 @@ fn pred_size(p: &Pred) -> usize {
     p.args.iter().map(size).sum()
 }
 
+/// The classes other than the numeric ones that defaulting allows: `standardClassKeys` of
+/// `GHC.Builtin.Names` in GHC 9.10.3, without the classes of the package `random`.
+const STANDARD_CLASSES: &[&str] = &[
+    "Prelude.Eq",
+    "Prelude.Ord",
+    "Prelude.Enum",
+    "Data.Ix.Ix",
+    "Prelude.Bounded",
+    "Prelude.Show",
+    "Prelude.Read",
+    "Prelude.Functor",
+    "Prelude.Monad",
+    "Control.Monad.MonadPlus",
+    "Prelude.MonadFail",
+    "Prelude.Semigroup",
+    "Prelude.Monoid",
+    "Data.String.IsString",
+    "Prelude.Applicative",
+    "Prelude.Foldable",
+    "Prelude.Traversable",
+    "Control.Applicative.Alternative",
+];
+
 const NUMERIC_CLASSES: &[&str] = &[
     "Prelude.Num",
     "Prelude.Integral",
@@ -1565,8 +1650,9 @@ impl Infer<'_> {
     }
 
     /// Solves the wanted constraints above `level`. Constraints on generalizable
-    /// variables (level above `level`, in `quantify`) become dictionary parameters,
-    /// others with variables at or below `level` are deferred.
+    /// variables (level above `level`, in `quantify`) become dictionary parameters, and their
+    /// other variables become generalizable; others with variables at or below `level` are
+    /// deferred.
     fn solve(
         &mut self,
         level: u32,
@@ -1574,6 +1660,7 @@ impl Infer<'_> {
         params: &mut Vec<(Pred, String)>,
         allow_params: bool,
     ) -> R<()> {
+        let mut quantify = quantify.to_vec();
         loop {
             let (now, keep): (Vec<Wanted>, Vec<Wanted>) =
                 self.wanted.drain(..).partition(|w| w.level > level);
@@ -1592,6 +1679,11 @@ impl Infer<'_> {
                 }
                 let generalized = flex.iter().any(|v| quantify.contains(v));
                 if generalized && allow_params && !self.has_inner_rigid(&p, level) {
+                    for v in flex {
+                        if self.levels[v as usize] > level && !quantify.contains(&v) {
+                            quantify.push(v);
+                        }
+                    }
                     let name = match params.iter().find(|(q, _)| *q == p) {
                         Some((_, n)) => n.clone(),
                         None => {
@@ -1745,8 +1837,35 @@ impl Infer<'_> {
         p.map(|t| self.zonk(t))
     }
 
-    /// Haskell defaulting: a variable constrained by a numeric class becomes `Integer`
-    /// or `Double`. A variable of a constraint other than `C a` has no default.
+    /// Whether defaulting may choose a type for a variable with the constraints `classes`.
+    fn has_defaulted_classes(&self, classes: &[String]) -> bool {
+        let is_string =
+            |c: &str| c == "Data.String.IsString" && self.extensions.is_on("OverloadedStrings");
+        classes
+            .iter()
+            .any(|c| NUMERIC_CLASSES.contains(&c.as_str()) || is_string(c))
+            && classes.iter().all(|c| {
+                NUMERIC_CLASSES.contains(&c.as_str()) || STANDARD_CLASSES.contains(&c.as_str())
+            })
+    }
+
+    /// The first default type that is an instance of all of `classes`.
+    fn default_type(&self, classes: &[String]) -> Option<Ty> {
+        let has = |t: &Ty, c: &str| {
+            matches!(
+                self.choose(&Pred::new(c, t.clone()), false),
+                Choice::One(..)
+            )
+        };
+        self.defaults
+            .iter()
+            .find(|t| classes.iter().all(|c| has(t, c)))
+            .cloned()
+    }
+
+    /// Haskell defaulting: a variable constrained by a numeric class and only by standard
+    /// classes becomes the first type of the `default` declaration that has the instances. A
+    /// variable of a constraint other than `C a` has no default.
     fn default_ambiguous(&mut self, ws: &[Wanted]) -> R<()> {
         let mut by_var: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         let mut other: Vec<(Pred, Vec<u32>)> = Vec::new();
@@ -1762,11 +1881,9 @@ impl Infer<'_> {
         }
         let mut chosen = false;
         for (v, classes) in by_var {
-            let numeric = classes
-                .iter()
-                .any(|c| NUMERIC_CLASSES.contains(&c.as_str()));
+            let defaults = self.has_defaulted_classes(&classes);
             let blocked = other.iter().find(|(_, vs)| vs.contains(&v));
-            if !numeric || blocked.is_some() {
+            if !defaults || blocked.is_some() {
                 let mut names = class_list(&classes);
                 if let Some((p, _)) = blocked {
                     names = format!("{names}, {}", display_pred(p));
@@ -1775,17 +1892,9 @@ impl Infer<'_> {
                     "ambiguous type variable: cannot choose an instance for '{names}'"
                 ));
             }
-            let cands = [tcon("Prelude.Integer"), tcon("Prelude.Double")];
-            let default = cands.iter().find(|t| {
-                classes.iter().all(|c| {
-                    matches!(
-                        self.choose(&Pred::new(c, (*t).clone()), false),
-                        Choice::One(..)
-                    )
-                })
-            });
+            let default = self.default_type(&classes);
             match default {
-                Some(t) => self.subst[v as usize] = Some(t.clone()),
+                Some(t) => self.subst[v as usize] = Some(t),
                 None => {
                     return Err(format!(
                         "ambiguous type variable: no default for '{}'",
@@ -1814,7 +1923,12 @@ impl Infer<'_> {
     fn dict_of(&self, id: usize, path: &mut Vec<(usize, bool)>, size: &mut usize) -> R<Dict> {
         let rec_name = |depth: usize| format!("_rec{depth}");
         match &self.evidence[id].ev {
-            Some(Ev::Dict(d)) => Ok(d.clone()),
+            Some(Ev::Dict(d)) => match d {
+                Dict::Param(n) if self.fixed_params.contains_key(n) => {
+                    self.dict_of(self.fixed_params[n], path, size)
+                }
+                _ => Ok(d.clone()),
+            },
             Some(Ev::Same(other)) => self.dict_of(*other, path, size),
             Some(Ev::Inst(inst, subs)) => {
                 if let Some(depth) = path.iter().position(|(i, _)| *i == id) {
@@ -2026,13 +2140,13 @@ impl Infer<'_> {
         if split_qual(raw).is_none()
             && let Some(lv) = self.lookup_local(raw).cloned()
         {
-            let (t, _) = self.instantiate(&lv.scheme);
+            let (t, ids) = self.use_local(raw, &lv);
             self.occ_raw.push((
                 key(node),
                 raw.to_owned(),
                 String::new(),
                 Resolved::Local,
-                Vec::new(),
+                ids,
                 t.clone(),
             ));
             return Ok(t);
@@ -2083,6 +2197,7 @@ impl Infer<'_> {
             }
             _ => self.instantiate(&v.scheme),
         };
+        self.use_global(&v);
         let ids = preds.into_iter().map(|p| self.want(p)).collect();
         self.occ_raw.push((
             key(node),
@@ -2199,6 +2314,8 @@ impl Infer<'_> {
                 self.lit_raw.push((key(lit), id, false));
                 v
             }
+        } else if let Some(t) = unboxed_lit_type(lit) {
+            t
         } else if lit.child_rule("FloatLit").is_some() {
             let v = self.fresh();
             let id = self.want(Pred::new("Prelude.Fractional", v.clone()));
@@ -2734,7 +2851,7 @@ impl Infer<'_> {
 
     fn resolve_implicit_var(&mut self, name: &str) -> R<(Ty, FieldOccRaw)> {
         if let Some(lv) = self.lookup_local(name).cloned() {
-            let (t, _) = self.instantiate(&lv.scheme);
+            let (t, ids) = self.use_local(name, &lv);
             return Ok((
                 t.clone(),
                 (
@@ -2742,12 +2859,13 @@ impl Infer<'_> {
                     name.to_owned(),
                     String::new(),
                     Resolved::Local,
-                    Vec::new(),
+                    ids,
                     t,
                 ),
             ));
         }
         let v = self.lookup_value(name)?;
+        self.use_global(&v);
         let (t, preds) = self.instantiate(&v.scheme);
         let ids: Vec<usize> = preds.into_iter().map(|p| self.want(p)).collect();
         Ok((
@@ -2792,6 +2910,8 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
                 n,
                 LocalVar {
                     scheme: Scheme::mono(t),
+                    group: None,
+                    closed: false,
                 },
             )
         })
@@ -3194,6 +3314,15 @@ impl Infer<'_> {
                 return Ok((tcon("GHC.Exts.Int#"), Vec::new()));
             }
         }
+        if let Some(t) = unboxed_lit_type(lit) {
+            if lit.child_rule("FloatLit").is_some() {
+                return Err(format!(
+                    "the unboxed literal '{}' cannot be a pattern",
+                    text(lit)
+                ));
+            }
+            return Ok((t, Vec::new()));
+        }
         let numeric = if lit.child_rule("IntLit").is_some() {
             Some("Prelude.Num")
         } else if lit.child_rule("FloatLit").is_some() {
@@ -3328,6 +3457,47 @@ pub(crate) fn group_decls<'a>(decls: &[&'a CstNode]) -> Group<'a> {
         }
     }
     g
+}
+
+/// A binding without a signature of its own.
+enum Binding<'a> {
+    Fun(&'a str, &'a [&'a CstNode]),
+    /// A pattern binding and its variables.
+    Pat(&'a CstNode, BTreeSet<String>),
+}
+
+impl Binding<'_> {
+    fn names(&self) -> Vec<String> {
+        match self {
+            Binding::Fun(n, _) => vec![(*n).to_owned()],
+            Binding::Pat(_, ns) => ns.iter().cloned().collect(),
+        }
+    }
+
+    fn clauses(&self) -> Vec<&CstNode> {
+        match self {
+            Binding::Fun(_, cls) => cls.to_vec(),
+            Binding::Pat(pb, _) => vec![pb],
+        }
+    }
+}
+
+fn has_gen(t: &Ty, i: u32) -> bool {
+    match t {
+        Ty::Gen(j) => *j == i,
+        Ty::App(a, b) => has_gen(a, i) || has_gen(b, i),
+        _ => false,
+    }
+}
+
+/// Whether the pattern of a binding is `!p`.
+fn is_strict_binding(pb: &CstNode) -> bool {
+    pb.child_rule("FunBindAt")
+        .and_then(|fba| fba.child_rule("LhsExpr")?.child_rule("AppExpr"))
+        .is_some_and(|ae| match ae.child_rules("SimpleExpr")[..] {
+            [se] => se.child_rule("BangPat").is_some(),
+            _ => false,
+        })
 }
 
 /// Names a declaration refers to (approximation by name text), for dependency order.
@@ -3714,9 +3884,9 @@ impl Infer<'_> {
         r.map_err(|e| format!("{e} (in '{name}')"))
     }
 
-    /// Infers a group of bindings. Top-level groups record dictionary parameters;
-    /// local groups generalize only variables without class constraints.
-    fn binding_group(&mut self, decls: &[&CstNode], top: bool) -> R<BTreeMap<String, Scheme>> {
+    /// Infers a group of bindings and makes their types visible: top-level ones in `own_top`,
+    /// local ones in the innermost scope.
+    fn binding_group(&mut self, decls: &[&CstNode], top: bool) -> R<()> {
         let g = group_decls(decls);
         let mut schemes: BTreeMap<String, Scheme> = BTreeMap::new();
         let mut sig_scoped: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
@@ -3728,26 +3898,48 @@ impl Infer<'_> {
             }
         }
         for (n, s) in &schemes {
-            if !top && !s.preds.is_empty() {
-                return Err(format!(
-                    "unsupported: local signature with a class context for '{n}'"
-                ));
-            }
+            self.check_unambiguous(n, s)?;
         }
-        // Signatures are visible to all bindings of the group.
-        let sig_scope: BTreeMap<String, LocalVar> = schemes
+        self.binding_group_inner(&g, &mut schemes, &sig_scoped, top)
+    }
+
+    /// Every type variable of the constraints of a signature must be decided by its type
+    /// (ADR 0221).
+    fn check_unambiguous(&self, name: &str, s: &Scheme) -> R<()> {
+        if self.extensions.is_on("AllowAmbiguousTypes") {
+            return Ok(());
+        }
+        let undecided = s.preds.iter().find(|p| {
+            (0..s.ngen).any(|i| !has_gen(&s.ty, i) && p.args.iter().any(|t| has_gen(t, i)))
+        });
+        match undecided {
+            Some(p) => Err(format!(
+                "ambiguous type variable: the type of '{name}' does not decide the types in '{}'",
+                display_pred(p)
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `p` of the inferred `s` is `C a` with a variable that the type of `s` does not
+    /// have and that has a default type.
+    fn is_defaulted_constraint(&self, s: &Scheme, p: &Pred) -> bool {
+        let [Ty::Gen(i)] = p.args[..] else {
+            return false;
+        };
+        let has_var = |t: &Ty| has_gen(t, i);
+        let classes: Vec<String> = s
+            .preds
             .iter()
-            .map(|(n, s)| (n.clone(), LocalVar { scheme: s.clone() }))
+            .filter(|q| q.args == p.args)
+            .map(|q| q.class.clone())
             .collect();
-        if !top {
-            self.locals.push(sig_scope);
-        }
-        let r = self.binding_group_inner(&g, &mut schemes, &sig_scoped, top);
-        if !top {
-            self.locals.pop();
-        }
-        r?;
-        Ok(schemes)
+        !has_var(&s.ty)
+            && s.preds
+                .iter()
+                .all(|q| q.args == p.args || !q.args.iter().any(has_var))
+            && self.has_defaulted_classes(&classes)
+            && self.default_type(&classes).is_some()
     }
 
     fn binding_group_inner(
@@ -3757,19 +3949,42 @@ impl Infer<'_> {
         sig_scoped: &BTreeMap<String, Vec<(String, u32)>>,
         top: bool,
     ) -> R<()> {
-        let unsig: Vec<String> = g
-            .funs
+        // The bindings to infer, each under the name of its first variable.
+        let mut bindings: BTreeMap<String, Binding> = BTreeMap::new();
+        let mut order = Vec::new();
+        for (n, cl) in &g.funs {
+            if !schemes.contains_key(n) {
+                order.push(n.clone());
+                bindings.insert(n.clone(), Binding::Fun(n, cl));
+            }
+        }
+        for (i, pb) in g.pats.iter().enumerate() {
+            let mut names = BTreeSet::new();
+            pattern_binders(pb, &mut names);
+            for n in &names {
+                if schemes.get(n).is_some_and(|s| !s.preds.is_empty()) {
+                    return Err(format!(
+                        "unsupported: '{n}' is bound by a pattern and its signature has a class context"
+                    ));
+                }
+            }
+            let id = names
+                .iter()
+                .find(|n| !schemes.contains_key(*n))
+                .cloned()
+                .unwrap_or_else(|| format!(" pattern {i}"));
+            order.push(id.clone());
+            bindings.insert(id, Binding::Pat(pb, names));
+        }
+        let binding_of: BTreeMap<String, String> = bindings
             .iter()
-            .map(|(n, _)| n.clone())
-            .filter(|n| !schemes.contains_key(n))
+            .flat_map(|(id, b)| b.names().into_iter().map(move |n| (n, id.clone())))
+            .filter(|(n, _)| !schemes.contains_key(n))
             .collect();
         let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (n, cl) in &g.funs {
-            if schemes.contains_key(n) {
-                continue;
-            }
+        for (id, b) in &bindings {
             let mut r = BTreeSet::new();
-            for c in cl {
+            for c in b.clauses() {
                 refs_in(c, &mut r);
             }
             if top {
@@ -3783,33 +3998,17 @@ impl Infer<'_> {
                 r.extend(own);
             }
             deps.insert(
-                n.clone(),
-                r.into_iter().filter(|x| unsig.contains(x)).collect(),
+                id.clone(),
+                r.iter()
+                    .filter_map(|x| binding_of.get(x))
+                    .cloned()
+                    .collect(),
             );
         }
-        // Pattern bindings are monomorphic: their variables get types first, so that the
-        // functions of the group can use them.
-        for pb in &g.pats {
-            let mut names = BTreeSet::new();
-            pattern_binders(pb, &mut names);
-            for n in names {
-                if let std::collections::btree_map::Entry::Vacant(e) = schemes.entry(n) {
-                    e.insert(Scheme::mono(self.fresh()));
-                }
-            }
-        }
-        self.publish(schemes, top);
-        for comp in sccs(&unsig, &deps) {
-            self.infer_scc(g, &comp, schemes, top)?;
-        }
-        for pb in &g.pats {
-            let binds = self.pat_binding(pb)?;
-            for (n, t) in binds {
-                if let Some(s) = schemes.get(&n).cloned() {
-                    let (st, _) = self.instantiate(&s);
-                    self.unify_at(&st, &t, &format!("the binding of '{n}'"))?;
-                }
-            }
+        self.publish(schemes, top, None, true);
+        for comp in sccs(&order, &deps) {
+            let comp: Vec<&Binding> = comp.iter().map(|id| &bindings[id]).collect();
+            self.infer_scc(&comp, schemes, top)?;
         }
         // Bindings with signatures.
         for (n, cl) in &g.funs {
@@ -3819,11 +4018,25 @@ impl Infer<'_> {
             let Some(s) = schemes.get(n).cloned() else {
                 continue;
             };
-            let params: Vec<String> = (0..s.preds.len())
-                .map(|i| format!("_dict_{}_{i}", crate::lower::clean_hs_sym(n)))
-                .collect();
+            let stem = crate::lower::clean_hs_sym(n);
+            let params: Vec<String> = if top {
+                (0..s.preds.len())
+                    .map(|i| format!("_dict_{stem}_{i}"))
+                    .collect()
+            } else {
+                // A nested binding may have the same name.
+                s.preds
+                    .iter()
+                    .map(|_| {
+                        self.fresh_dict += 1;
+                        format!("_dict_{stem}_{}", self.fresh_dict)
+                    })
+                    .collect()
+            };
             if top {
                 self.binding_dicts.insert(n.clone(), params.clone());
+            } else if let Some(c) = cl.first() {
+                self.local_dicts.insert(key(c), params.clone());
             }
             let cls: Vec<&CstNode> = cl.clone();
             let scoped = sig_scoped.get(n).map(Vec::as_slice).unwrap_or(&[]);
@@ -3832,47 +4045,136 @@ impl Infer<'_> {
         Ok(())
     }
 
-    /// Makes the schemes inferred so far visible: top-level ones in `own_top`, local
-    /// ones in the innermost scope.
-    fn publish(&mut self, schemes: &BTreeMap<String, Scheme>, top: bool) {
-        if top {
-            for (n, s) in schemes {
+    /// Makes `schemes` visible: top-level ones in `own_top`, local ones in the innermost
+    /// scope. `group` and `closed` are for `LocalVar`; a type with undecided variables is not
+    /// closed.
+    fn publish(
+        &mut self,
+        schemes: &BTreeMap<String, Scheme>,
+        top: bool,
+        group: Option<usize>,
+        closed: bool,
+    ) {
+        for (n, s) in schemes {
+            if top {
                 if let Some(v) = self.own_top.get_mut(n) {
                     v.scheme = s.clone();
                 }
+                continue;
             }
-        } else if let Some(sc) = self.locals.last_mut() {
-            for (n, s) in schemes {
-                sc.insert(n.clone(), LocalVar { scheme: s.clone() });
+            let v = LocalVar {
+                scheme: s.clone(),
+                group,
+                closed: closed && self.is_decided(s),
+            };
+            if let Some(sc) = self.locals.last_mut() {
+                sc.insert(n.clone(), v);
             }
         }
     }
 
+    /// Whether the type of `s` has no variables from outside.
+    fn is_decided(&self, s: &Scheme) -> bool {
+        let mut vs = Vec::new();
+        self.zonk(&s.ty).vars(&mut vs);
+        for t in s.preds.iter().flat_map(|p| &p.args) {
+            self.zonk(t).vars(&mut vs);
+        }
+        vs.is_empty()
+    }
+
+    /// Whether the uses of variables since `start` take no undecided types from outside the
+    /// group that binds `names` in the innermost scope.
+    fn is_closed_since(&self, start: usize, names: &BTreeSet<String>) -> bool {
+        let scopes = self.locals.len();
+        self.var_uses[start..].iter().all(|(scope, n)| match scope {
+            Some(i) if *i >= scopes || (*i + 1 == scopes && names.contains(n)) => true,
+            Some(i) => self.locals[*i].get(n).is_some_and(|v| v.closed),
+            None => {
+                names.contains(n)
+                    || self
+                        .own_top
+                        .get(n)
+                        .is_none_or(|v| self.is_decided(&v.scheme))
+            }
+        })
+    }
+
+    /// Infers the bindings `comp`, which use each other, and generalizes their types.
     fn infer_scc(
         &mut self,
-        g: &Group,
-        comp: &[String],
+        comp: &[&Binding],
         schemes: &mut BTreeMap<String, Scheme>,
         top: bool,
     ) -> R<()> {
+        // The monomorphism restriction: a group with a binding without arguments, or with a
+        // pattern, is not overloaded.
+        let restricts = self.extensions.is_on("MonomorphismRestriction");
+        let restricted = restricts
+            && comp.iter().any(|b| match b {
+                Binding::Fun(_, cls) => !cls
+                    .first()
+                    .and_then(|fb| funbind_head(fb))
+                    .is_some_and(|(_, args)| args > 0),
+                Binding::Pat(..) => true,
+            });
+        let names: BTreeSet<String> = comp.iter().flat_map(|b| b.names()).collect();
+        let uses = self.var_uses.len();
+
+        let group = (!top).then(|| {
+            self.local_groups.push(LocalGroup {
+                parent: self.enclosing_group,
+                scope: self.given_scope,
+                quant: Vec::new(),
+                params: Vec::new(),
+                members: comp
+                    .iter()
+                    .filter_map(|b| b.clauses().first().map(|c| key(c)))
+                    .collect(),
+                strict: comp
+                    .iter()
+                    .any(|b| matches!(b, Binding::Pat(pb, _) if is_strict_binding(pb))),
+                uses: Vec::new(),
+            });
+            self.local_groups.len() - 1
+        });
+        let enclosing = self.enclosing_group;
+        self.enclosing_group = group.or(enclosing);
         let outer = self.level;
         self.level += 1;
-        let tys: BTreeMap<String, Ty> = comp.iter().map(|n| (n.clone(), self.fresh())).collect();
-        let mono: BTreeMap<String, Scheme> = tys
-            .iter()
-            .map(|(n, t)| (n.clone(), Scheme::mono(t.clone())))
-            .collect();
-        self.publish(&mono, top);
-        let mut r = Ok(());
-        for n in comp {
-            let cl = &g.funs.iter().find(|(m, _)| m == n).unwrap().1;
-            r = self.clauses(cl, &tys[n]);
-            if r.is_err() {
-                break;
-            }
+        let mut tys: BTreeMap<String, Ty> = BTreeMap::new();
+        let mut mono: BTreeMap<String, Scheme> = BTreeMap::new();
+        // The variables of patterns that have signatures, with the types for their variables.
+        let mut signed: Vec<(String, Vec<Ty>)> = Vec::new();
+        for n in &names {
+            let t = if let Some(s) = schemes.get(n) {
+                let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh()).collect();
+                let (t, _) = Self::instantiate_at(s, &vars);
+                signed.push((n.clone(), vars));
+                t
+            } else {
+                let t = self.fresh();
+                mono.insert(n.clone(), Scheme::mono(t.clone()));
+                t
+            };
+            tys.insert(n.clone(), t);
         }
+        self.publish(&mono, top, None, false);
+        let r = comp.iter().try_for_each(|b| match b {
+            Binding::Fun(n, cls) => self.clauses(cls, &tys[*n]),
+            Binding::Pat(pb, _) => {
+                for (n, t) in self.pat_binding(pb)? {
+                    self.unify_at(&tys[&n], &t, &format!("the binding of '{n}'"))?;
+                }
+                Ok(())
+            }
+        });
         self.level = outer;
+        self.enclosing_group = enclosing;
         r?;
+        let closed = self.is_closed_since(uses, &names);
+        let generalize = top || closed || !self.extensions.is_on("MonoLocalBinds");
+        let allow_params = generalize && !restricted;
         // Variables to generalize.
         let mut vs = Vec::new();
         for t in tys.values() {
@@ -3880,18 +4182,8 @@ impl Infer<'_> {
         }
         let quant: Vec<u32> = vs
             .into_iter()
-            .filter(|v| self.levels[*v as usize] > outer && !self.rigid[*v as usize])
+            .filter(|v| generalize && self.levels[*v as usize] > outer && !self.rigid[*v as usize])
             .collect();
-        // Monomorphism restriction: a binding without arguments is not overloaded.
-        let has_args = comp.iter().all(|n| {
-            g.funs
-                .iter()
-                .find(|(m, _)| m == n)
-                .and_then(|(_, cl)| cl.first())
-                .and_then(|fb| funbind_head(fb))
-                .is_some_and(|(_, a)| a > 0)
-        });
-        let allow_params = top && has_args;
         let mut params = Vec::new();
         self.solve(outer, &quant, &mut params, allow_params)?;
         // Constrained variables that were not turned into parameters stay monomorphic.
@@ -3906,13 +4198,20 @@ impl Infer<'_> {
                 v
             })
             .collect();
-        let quant: Vec<u32> = quant
-            .into_iter()
-            .filter(|v| self.prune(&Ty::Var(*v)) == Ty::Var(*v) && !constrained.contains(v))
-            .collect();
-        for v in &quant {
-            let _ = v;
+        // A parameter can have variables that the types do not have.
+        let mut all_quant = quant;
+        for t in params.iter().flat_map(|(p, _)| &p.args) {
+            self.zonk(t).vars(&mut all_quant);
         }
+        let quant: Vec<u32> = all_quant
+            .into_iter()
+            .filter(|v| {
+                self.prune(&Ty::Var(*v)) == Ty::Var(*v)
+                    && self.levels[*v as usize] > outer
+                    && !self.rigid[*v as usize]
+                    && !constrained.contains(v)
+            })
+            .collect();
         // Keep the remaining variables at the outer level.
         let mut all = Vec::new();
         for t in tys.values() {
@@ -3923,30 +4222,159 @@ impl Infer<'_> {
                 self.levels[v as usize] = outer;
             }
         }
+        for (n, vars) in &signed {
+            let found: BTreeSet<u32> = vars
+                .iter()
+                .filter_map(|t| match self.prune(t) {
+                    Ty::Var(v) if !self.rigid[v as usize] && self.levels[v as usize] > outer => {
+                        Some(v)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if found.len() < vars.len() {
+                return Err(format!(
+                    "the type of '{n}' is less general than its signature"
+                ));
+            }
+        }
         let preds: Vec<Pred> = params
             .iter()
             .map(|(p, _)| p.map(|t| gen_over(&self.zonk(t), &quant)))
             .collect();
-        for n in comp {
+        let dicts: Vec<String> = params.iter().map(|(_, d)| d.clone()).collect();
+        let mut inferred = BTreeMap::new();
+        for n in mono.keys() {
             let s = Scheme {
                 ngen: quant.len() as u32,
                 preds: preds.clone(),
                 ty: gen_over(&self.zonk(&tys[n]), &quant),
             };
-            schemes.insert(n.clone(), s);
+            inferred.insert(n.clone(), s);
             if top {
-                self.binding_dicts
-                    .insert(n.clone(), params.iter().map(|(_, d)| d.clone()).collect());
+                self.binding_dicts.insert(n.clone(), dicts.clone());
             }
         }
-        if !params.is_empty() && comp.len() > 1 {
-            return Err(format!(
-                "unsupported: mutually recursive overloaded bindings without signatures ({})",
-                comp.join(", ")
-            ));
+        for (n, s) in &inferred {
+            // All bindings of the group take the dictionaries of all. A use of this one takes
+            // the default types for the variables that only the others have.
+            let mut own = s.clone();
+            own.preds.retain(|p| !self.is_defaulted_constraint(s, p));
+            self.check_unambiguous(n, &own)?;
         }
-        self.publish(schemes, top);
+        let group = group.filter(|_| !params.is_empty());
+        if let Some(i) = group {
+            for m in self.local_groups[i].members.clone() {
+                self.local_dicts.insert(m, dicts.clone());
+            }
+            self.local_groups[i].quant = quant;
+            self.local_groups[i].params = params;
+        }
+        self.publish(&inferred, top, group, closed);
+        schemes.extend(inferred);
         Ok(())
+    }
+
+    /// A group of local bindings whose uses all have the same types and dictionaries takes no
+    /// dictionaries: its body has those types (ADR 0221). So a function that is used at one
+    /// type is as fast as before it was generalized.
+    fn fix_local_groups(&mut self) {
+        let given_names: BTreeSet<String> = self
+            .given_scopes
+            .iter()
+            .flat_map(|s| s.givens.iter().flat_map(|g| g.dict.params()))
+            .map(str::to_owned)
+            .collect();
+        // A group that gets its types can decide the types of the uses in it.
+        let mut open: Vec<usize> = (0..self.local_groups.len())
+            .rev()
+            .filter(|i| !self.local_groups[*i].params.is_empty())
+            .collect();
+        loop {
+            let before = open.len();
+            open.retain(|i| !self.fix_local_group(*i, &given_names));
+            if open.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// Fixes the types and the dictionaries of the local group `i`, if all its uses have the
+    /// same ones.
+    fn fix_local_group(&mut self, i: usize, given_names: &BTreeSet<String>) -> bool {
+        let Some(types) = self.common_types(i, given_names) else {
+            return false;
+        };
+        let group = &self.local_groups[i];
+        for (v, t) in types {
+            self.subst[v as usize] = Some(t);
+        }
+        for ((_, name), id) in group.params.iter().zip(&group.uses[0].1) {
+            self.fixed_params.insert(name.clone(), *id);
+        }
+        self.unpassed
+            .extend(group.uses.iter().flat_map(|(_, ids)| ids));
+        for m in &group.members {
+            self.local_dicts.remove(m);
+        }
+        true
+    }
+
+    /// The types of the constrained variables of the local group `i`, if all its uses have the
+    /// same ones and the definition can use their dictionaries.
+    fn common_types(&self, i: usize, given_names: &BTreeSet<String>) -> Option<Vec<(u32, Ty)>> {
+        let group = &self.local_groups[i];
+        if group.strict {
+            return None;
+        }
+        let mut constrained = Vec::new();
+        for t in group.params.iter().flat_map(|(p, _)| &p.args) {
+            t.vars(&mut constrained);
+        }
+        let of_use = |(types, ids): &(Vec<Ty>, Vec<usize>)| {
+            let types: Vec<(u32, Ty)> = group
+                .quant
+                .iter()
+                .zip(types)
+                .filter(|(v, _)| constrained.contains(v))
+                .map(|(v, t)| (*v, self.zonk(t)))
+                .collect();
+            let dicts = ids
+                .iter()
+                .map(|id| self.finalize(*id).ok())
+                .collect::<Option<Vec<Dict>>>()?;
+            Some((types, dicts))
+        };
+        let (types, dicts) = of_use(group.uses.first()?)?;
+        if !group
+            .uses
+            .iter()
+            .all(|u| of_use(u).is_some_and(|(t, d)| t == types && d == dicts))
+        {
+            return None;
+        }
+        let around: Vec<usize> =
+            std::iter::successors(group.parent, |g| self.local_groups[*g].parent).collect();
+        let is_inside = |has: &dyn Fn(&LocalGroup) -> bool| {
+            self.local_groups
+                .iter()
+                .enumerate()
+                .any(|(j, g)| !around.contains(&j) && has(g))
+        };
+        let mut vars = Vec::new();
+        for (_, t) in &types {
+            t.vars(&mut vars);
+        }
+        let known_types = vars.iter().all(|v| !is_inside(&|g| g.quant.contains(v)));
+        let known_dicts = dicts.iter().flat_map(Dict::params).all(|n| {
+            if given_names.contains(n) {
+                self.givens_of(group.scope)
+                    .any(|g| g.dict.params().contains(&n))
+            } else {
+                !is_inside(&|g| g.params.iter().any(|(_, m)| m == n))
+            }
+        });
+        (known_types && known_dicts).then_some(types)
     }
 
     /// Infers local declarations (`let`, `where`), then `body` in their scope.
@@ -3969,15 +4397,7 @@ impl Infer<'_> {
             }
         }
         self.locals.push(BTreeMap::new());
-        let r = self.binding_group(decls, false);
-        let r = r.and_then(|schemes| {
-            if let Some(sc) = self.locals.last_mut() {
-                for (n, s) in schemes {
-                    sc.insert(n, LocalVar { scheme: s });
-                }
-            }
-            body(self)
-        });
+        let r = self.binding_group(decls, false).and_then(|()| body(self));
         self.locals.pop();
         self.local_numbers.pop();
         r
@@ -4171,6 +4591,13 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         do_raw: Vec::new(),
         types_raw: Vec::new(),
         binding_dicts: BTreeMap::new(),
+        local_dicts: HashMap::new(),
+        local_groups: Vec::new(),
+        enclosing_group: None,
+        fixed_params: BTreeMap::new(),
+        unpassed: BTreeSet::new(),
+        defaults: vec![tcon("Prelude.Integer"), tcon("Prelude.Double")],
+        var_uses: Vec::new(),
         fresh_dict: 0,
         extensions: m.extensions.clone(),
         new_instances: Vec::new(),
@@ -4189,6 +4616,9 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         for (cname, arg_ty, ty) in [
             ("I#", "GHC.Exts.Int#", "Prelude.Int"),
             ("W#", "GHC.Exts.Word#", "Prelude.Word"),
+            ("C#", "GHC.Exts.Char#", "Prelude.Char"),
+            ("D#", "GHC.Exts.Double#", "Prelude.Double"),
+            ("F#", "GHC.Exts.Float#", "Prelude.Float"),
         ] {
             let scheme = Scheme::mono(fun(tcon(arg_ty), tcon(ty)));
             let ci = CtorInfo {
@@ -5236,16 +5666,18 @@ impl<'p> Infer<'p> {
                 args: (0..nparams).map(Ty::Gen).collect(),
             }];
             preds.extend(s.preds.clone());
+            let scheme = Scheme {
+                ngen: s.ngen,
+                preds,
+                ty: s.ty.clone(),
+            };
+            self.check_unambiguous(mn, &scheme)?;
             self.own_top.insert(
                 mn.clone(),
                 ValInfo {
                     name: mn.clone(),
                     module: self.module.clone(),
-                    scheme: Scheme {
-                        ngen: s.ngen,
-                        preds,
-                        ty: s.ty.clone(),
-                    },
+                    scheme,
                     kind: ValKind::Method {
                         class: qual.clone(),
                     },
@@ -5403,6 +5835,7 @@ impl<'p> Infer<'p> {
             })
             .collect();
         self.check_pat_syns(true)?;
+        self.default_decl(decls)?;
         self.binding_group(&binds, true)?;
         self.check_pat_syns(false)?;
         // Class default methods.
@@ -5416,6 +5849,46 @@ impl<'p> Infer<'p> {
         // Remaining constraints at the top level are defaulted.
         let mut ps = Vec::new();
         self.solve_top(&mut ps)?;
+        self.fix_local_groups();
+        Ok(())
+    }
+
+    /// The `default` declaration of the module.
+    fn default_decl(&mut self, decls: &[&CstNode]) -> R<()> {
+        let found: Vec<&CstNode> = decls
+            .iter()
+            .filter_map(|td| td.child_rule("DefaultDecl"))
+            .collect();
+        let [d] = found[..] else {
+            return match found.len() {
+                0 => Ok(()),
+                _ => Err("multiple 'default' declarations".to_owned()),
+            };
+        };
+        let mut classes = NUMERIC_CLASSES.to_vec();
+        if self.extensions.is_on("OverloadedStrings") {
+            classes.push("Data.String.IsString");
+        }
+        let mut types = Vec::new();
+        for te in d.child_rules("TypeExpr") {
+            let s = self.sig_scheme(te)?;
+            let allowed = s.ngen == 0
+                && s.preds.is_empty()
+                && classes.iter().any(|c| {
+                    matches!(
+                        self.choose(&Pred::new(c, s.ty.clone()), false),
+                        Choice::One(..)
+                    )
+                });
+            if !allowed {
+                return Err(format!(
+                    "the default type '{}' is not an instance of 'Num'",
+                    text(te).trim()
+                ));
+            }
+            types.push(s.ty);
+        }
+        self.defaults = types;
         Ok(())
     }
 
@@ -5572,6 +6045,7 @@ impl<'p> Infer<'p> {
         for (k, name, module, res, ids, ty) in std::mem::take(&mut self.occ_raw) {
             let dicts = ids
                 .iter()
+                .filter(|i| !self.unpassed.contains(i))
                 .map(|i| self.finalize(*i))
                 .collect::<R<Vec<_>>>()
                 .map_err(|e| format!("{e} for '{name}'"))?;
@@ -5591,6 +6065,7 @@ impl<'p> Infer<'p> {
             for (field, name, module, res, ids, ty) in entries {
                 let dicts = ids
                     .iter()
+                    .filter(|i| !self.unpassed.contains(i))
                     .map(|i| self.finalize(*i))
                     .collect::<R<Vec<_>>>()
                     .map_err(|e| format!("{e} for '{name}'"))?;
@@ -5643,6 +6118,7 @@ impl<'p> Infer<'p> {
             info.types.insert(k, z);
         }
         info.binding_dicts = std::mem::take(&mut self.binding_dicts);
+        info.local_dicts = std::mem::take(&mut self.local_dicts);
         let n = self.prog.instances.len();
         info.module_instances = (n..n + self.new_instances.len()).collect();
         info.fn_syms = self
@@ -5806,6 +6282,19 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// The type of a character literal or a literal with a fraction that ends in `#`.
+fn unboxed_lit_type(lit: &CstNode) -> Option<Ty> {
+    if let Some(f) = lit.child_rule("FloatLit") {
+        let raw = text(f);
+        if raw.ends_with("##") {
+            return Some(tcon("GHC.Exts.Double#"));
+        }
+        return raw.ends_with('#').then(|| tcon("GHC.Exts.Float#"));
+    }
+    let c = lit.child_rule("CharLit")?;
+    text(c).ends_with('#').then(|| tcon("GHC.Exts.Char#"))
 }
 
 /// `m = prim'f`: the reserved builtin a method is defined as.

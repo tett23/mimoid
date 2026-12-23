@@ -14,8 +14,9 @@
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
 # run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0197, adr0199, adr0202 and adr0221_solver are estimates from macOS. Other tests
-# count as 6 seconds, their mean. A missing or old entry only makes the shards less even.
+# The rows of adr0197, adr0199, adr0202, adr0204 and adr0221_solver are estimates from macOS.
+# Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
+# even.
 set -eu
 
 weights='
@@ -32,6 +33,7 @@ adr0189::adr0189_i7_unsupported_syntax_is_an_error 61
 adr0226::adr0226_i3_invalid_export_lists_are_errors 60
 adr0180::adr0180_i3_class_names_resolve_in_scope 59
 adr0223::adr0223_a1_lazy_programs_match_ghc_2 56
+adr0204::adr0204_i7_exts_operations 52
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
 adr0183::adr0183_i1_nested_bang_patterns 48
 adr0221_solver::adr0221_i2_instance_order_does_not_matter 47
@@ -47,7 +49,9 @@ adr0183::adr0183_i10_numeric_literals 30
 adr0189::adr0189_i9_cpp_defines 29
 adr0183::adr0183_i4_cpp_follows_the_target 28
 adr0197::adr0197_i10_trees_match_the_sources 28
+adr0204::adr0204_i3_macro_arguments_match_ghc 28
 adr0175::adr0175_i8_overflow_stops_only_when_used 27
+adr0204::adr0204_i1_newlines_inside_braces 27
 adr0178::adr0178_i1_i2_drop_unreachable_base_library_functions 24
 adr0196::adr0196_i4_output_before_a_failure_is_kept 24
 adr0166::adr0166_i2_every_given_module_follows_the_dictionary_convention 23
@@ -75,11 +79,13 @@ adr0223::adr0223_i6_infix_constructors 17
 adr0226::adr0226_i2_subordinate_names_belong_to_the_type 17
 e2e::adr0048_i5_existing_haskell_e2e_unchanged 17
 adr0221_solver::adr0221_i3_constraints_wait_for_their_types 17
+adr0204::adr0204_i7_tag_to_enum_needs_an_enumeration 17
 adr0137::adr0137_i2_host_effects_emitted_only_when_used 16
 adr0184::adr0184_a1_api_and_ffi_directory 16
 adr0213::adr0213_i4_primitive_strings_reject_wide_characters 16
 adr0223::adr0223_i4_tilde_tokens 16
 adr0226::adr0226_i5_own_module_name_qualifies_own_definitions 16
+adr0204::adr0204_i5_negative_unboxed_literals 16
 adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 15
 adr0184::adr0184_i11_pointer_cells_are_shared_with_c 15
 adr0184::adr0184_i7_output_without_ffi_is_unchanged 15

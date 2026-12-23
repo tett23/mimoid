@@ -1,0 +1,72 @@
+@@brace-alternative-on-next-line
+f x = case x of { v ->
+  v + 1 }
+main = print (f 2)
+@@brace-do-continuation
+main = do { a <-
+  return 3 ; print a }
+@@brace-let-and-where
+f x = y where { y =
+ x * 2 ; z = 1 }
+main = let { a =
+ 1 } in print (a + f 2)
+@@cpp-macro-with-string-argument
+{-# LANGUAGE CPP #-}
+#define TRACE(s) {- nothing -}
+#define TAG(s) (s ++ "!")
+main = TRACE("a") putStrLn TAG("b")
+@@cpp-macro-call-over-lines
+{-# LANGUAGE CPP #-}
+#define ADD(a,b) ((a) + (b))
+main = print ADD(1,
+    2)
+@@negative-unboxed-literal
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+f :: Int# -> Int
+f -1# = 10
+f n = I# (n +# -2#)
+main = print (f -1#) >> print (f 5#)
+@@addr-literal-high-bytes
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import GHC.Exts
+at :: Addr# -> Int -> Int
+at a (I# i) = I# (word2Int# (word8ToWord# (indexWord8OffAddr# a i)))
+main = print (map (at "\x00\xff\x80\x41"#) [0 .. 3])
+@@index-signed-from-addr
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+main = print (I# (int16ToInt# (indexInt16OffAddr# "\xff\xff\x01\x80"# 1#)), I# (int32ToInt# (indexInt32OffAddr# "\xfe\xff\xff\xff"# 0#)), C# (indexCharOffAddr# "abc"# 1#))
+@@tag-to-enum
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+data C = R | G | B deriving Show
+main = print (tagToEnum# (3# ># 2#) :: Bool) >> print (tagToEnum# 2# :: C, I# (dataToTag# G))
+@@narrow-and-negate
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+main = print (I# (narrow16Int# 40000#), I# (narrow32Int# 4294967295#), I# (negateInt# 3#), I# (ord# 'a'#))
+@@show-unboxed-field
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+data A = F | S Int# deriving Show
+main = print [F, S 3#, S -4#]
+@@ghc-err-and-num
+import qualified GHC.Err as P
+import qualified GHC.Num as P
+import qualified Data.Bool as P
+import qualified Text.Show as P
+main = print (3 P.+ 4) >> print (P.otherwise P.&& P.True)
+@@negative-unboxed-in-alternatives
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+f :: Int# -> Int#
+f x = case x of { -1# -> 5# ; _ -> -1# }
+g :: Int# -> Int
+g (-1#) = 1
+g _ = 2
+main = print (I# (f 1#), I# (f -1#), g -1#)
+@@cpp-macro-literals-with-commas
+{-# LANGUAGE CPP #-}
+#define FST(x,y) x
+main = putStrLn FST("a,b","c") >> putStrLn FST("a)b","c") >> print FST(','  , 1) >> print FST(FST("a", 1), 2)

@@ -45,6 +45,9 @@ fn builtin_ctor(module: &str, ty: &str) -> Option<&'static str> {
     match (module, ty) {
         ("GHC.Exts", "Int") => Some("I#"),
         ("GHC.Exts", "Word") => Some("W#"),
+        ("GHC.Exts", "Char") => Some("C#"),
+        ("GHC.Exts", "Double") => Some("D#"),
+        ("GHC.Exts", "Float") => Some("F#"),
         ("Data.ByteString.Internal", "ByteString") => Some("BS"),
         _ => None,
     }
