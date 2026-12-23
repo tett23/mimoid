@@ -1,6 +1,6 @@
 # ADR 0149: `mSSA` の HLIR と LLIR への分割、型推論統合、タグ付き即値最適化、および高速 RC パス
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"「5. インライン RC 高速パス」のうち、`HeapPtr` の `Drop` で即値の検査を省く部分。例外で戻った呼び出しの結果には、省かない","by":["docs/adr/0218-check-the-tag-of-unwound-results.md"],"kind":"supplement"}]
 
 ## 文脈
 
