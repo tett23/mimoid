@@ -123,6 +123,9 @@ jobs:
         id: project
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Check Rust formatting
@@ -217,6 +220,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
       - name: Compare values and heap use with and without optimisation
@@ -260,8 +266,8 @@ jobs:
         id: project
         with:
           persist-credentials: false
-      # The memory limit of root ADR 0228 (A3) holds for V8 of the latest LTS, not for the older
-      # Node.js of the runner images.
+      # The runner images have an older Node.js, whose V8 breaks the memory limit of root
+      # ADR 0228 (A3).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 'lts/*'
@@ -457,6 +463,9 @@ jobs:
         id: project
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
       - name: Cache libpeghs
@@ -547,6 +556,9 @@ jobs:
         id: project
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
       - name: Cache libpeghs
