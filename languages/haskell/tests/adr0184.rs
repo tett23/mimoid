@@ -262,7 +262,7 @@ fn adr0184_i8_wasm_is_an_error() {
 /// The API gives the C and the declarations, and `--emit staticlib` writes the C next to the
 /// library.
 #[test]
-fn adr0184_api_and_ffi_directory() {
+fn adr0184_a1_api_and_ffi_directory() {
     let source = "module Main where\nimport Foreign.C.Types\nimport Foreign.C.String\n\
         foreign import capi unsafe \"sys/file.h flock\" c_flock :: CInt -> CInt -> IO CInt\n\
         foreign import ccall \"&hs_len\" lenPtr :: FunPtr (CString -> IO CSize)\n\
@@ -324,7 +324,7 @@ fn adr0184_api_and_ffi_directory() {
 
 /// A shared library with an exported function, called from a C program.
 #[test]
-fn adr0184_shared_library() {
+fn adr0184_a1_shared_library() {
     let dir = temp_dir("shared");
     let hs = dir.join("Lib.hs");
     std::fs::write(
