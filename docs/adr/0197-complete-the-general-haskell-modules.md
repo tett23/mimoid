@@ -217,7 +217,7 @@ GHC は、`getContents` の後の `getLine` に `<stdin>: hGetLine: illegal oper
 | ---: | --- | --- |
 | 1 | 1 節。今ある演算子の、足りない優先順位の宣言も入れる | 無い |
 | 2 | 10 節。基本ライブラリの構文木を、前もって作る | 無い |
-| 3 | 2 節から 6 節、8 節、9 節、11 節。4 節の `readPrec` と `readListPrec`、5 節の `Read` のインスタンスを除く | 段 2、mimoid ADR 0178、[ADR 0223](0223-read-the-rest-of-haskell-2010-patterns.md) |
+| 3 | 2 節から 6 節、8 節、9 節、11 節。4 節の `readPrec` と `readListPrec`、5 節の `Read` のインスタンスを除く | 段 2、mimoid [ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md)、[ADR 0223](0223-read-the-rest-of-haskell-2010-patterns.md) |
 | 4 | 7 節と、段 3 で除いたもの | 段 3、[ADR 0183](0183-support-the-ghc-extensions-of-golem-and-peg-hs.md) の 7 節 |
 
 段 1 は、値が黙って変わる不具合を直すので、ほかの全てより先に入れる。
@@ -471,7 +471,7 @@ emet は、自分の構文解析器を渡して、次の二つの入口を呼ぶ
   `Control.Arrow` の不具合は 0223 が直し、この ADR は名前を足す。
 - [ADR 0190](0190-check-the-type-of-haskell-exceptions.md) が先に入っていれば、11 節の失敗は、その型と文面に従う。
   後なら、今の `IOException` を使い、0190 の実装で直す。
-- mimoid ADR 0178（採択済み、main に未マージ）は、使わない基本ライブラリの関数を、下ろした後に落とす。
+- mimoid [ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md)（採択済み、main に未マージ）は、使わない基本ライブラリの関数を、下ろした後に落とす。
   この ADR が足す名前が出力に残らないようにするのは、0178 である。
   段 3 より先に、0178 が main に入っていることを要る。
 - [ADR 0180](0180-identify-haskell-classes-by-qualified-name.md) は、クラスを定義したモジュールで区別する。

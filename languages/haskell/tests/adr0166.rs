@@ -632,11 +632,8 @@ fn adr0166_i3_i4_errors_name_the_failing_predicate() {
 fn adr0166_i5_dictionary_symbols_are_defined() {
     let src = "module M (Color(..)) where\n\nimport Data.Map.Strict (Map)\n\n\
                data Color = Red | Green deriving (Eq, Ord, Show)\n";
-    let main = "module Main where\n\nimport M\n\nmain :: IO ()\nmain = print (Red == Green)\n";
-    for out in [
-        compile(&[("M.hs", src)]),
-        compile(&[("Main.hs", main), ("M.hs", src)]),
-    ] {
+    // The build with `Main` drops dictionaries; ADR 0240 tests it (adr0240.rs).
+    for out in [compile(&[("M.hs", src)])] {
         let defined: BTreeMap<&str, usize> = out
             .core
             .funcs

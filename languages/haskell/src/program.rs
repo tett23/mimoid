@@ -86,6 +86,9 @@ pub enum HaskellDictError {
     OpenType(Pred),
     /// Solving this constraint, which the caller passed, goes too deep.
     TooDeep(Pred),
+    /// The instance chosen for this constraint lost its dictionary to the drop of ADR 0178;
+    /// `HaskellCompileOptions::keep_all_instances` keeps it (ADR 0240).
+    Dropped(Pred),
 }
 
 /// Polymorphic module interface extracted from `TypeInfo` / `ModIface` (ADR 0118).
@@ -94,8 +97,11 @@ pub struct HaskellInterface {
     pub module_name: String,
     pub exports: Vec<HaskellExportSig>,
     pub data_types: Vec<HaskellDataSig>,
-    /// Every instance of the program, in the order in which type inference tries them.
+    /// The instances whose dictionary is defined in `core`, in the order of `instance_table`
+    /// (ADR 0240).
     pub instances: Vec<HaskellInstanceSig>,
+    /// Every instance of the program, in the order in which type inference tries them.
+    instance_table: Vec<HaskellInstanceSig>,
 }
 
 /// How many contexts below the constraint `resolve_instance` follows.
@@ -119,18 +125,39 @@ impl HaskellInterface {
             return Err(HaskellDictError::OpenType(wanted(ty)));
         }
         let mut work = MAX_INSTANCE_WORK;
-        self.resolve_pred(&wanted(&normalize_external_ty(ty)), 0, &mut work)
+        let mut chosen = Vec::new();
+        let dict = self
+            .resolve_pred(
+                &wanted(&normalize_external_ty(ty)),
+                0,
+                &mut work,
+                &mut chosen,
+            )
             .map_err(|e| match e {
                 Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
                 Unresolved::Limit => HaskellDictError::TooDeep(wanted(ty)),
-            })
+            })?;
+        // ADR 0240: `chosen` lists the tree with parents first, in the order of the contexts.
+        let kept: BTreeSet<&str> = self
+            .instances
+            .iter()
+            .map(|i| i.core_symbol.as_str())
+            .collect();
+        match chosen
+            .into_iter()
+            .find(|(_, inst)| !kept.contains(inst.core_symbol.as_str()))
+        {
+            Some((p, _)) => Err(HaskellDictError::Dropped(p)),
+            None => Ok(dict),
+        }
     }
 
-    fn resolve_pred(
-        &self,
+    fn resolve_pred<'a>(
+        &'a self,
         p: &Pred,
         depth: usize,
         work: &mut usize,
+        chosen: &mut Vec<(Pred, &'a HaskellInstanceSig)>,
     ) -> Result<HaskellDict, Unresolved> {
         if depth > MAX_INSTANCE_DEPTH {
             return Err(Unresolved::Limit);
@@ -139,15 +166,16 @@ impl HaskellInterface {
             .checked_sub(type_size(&p.ty))
             .ok_or(Unresolved::Limit)?;
         let (inst, context) = self
-            .instances
+            .instance_table
             .iter()
             .find_map(|i| {
                 match_instance(&i.class, &i.head, &i.context, &p.class, &p.ty).map(|c| (i, c))
             })
             .ok_or_else(|| Unresolved::NoInstance(p.clone()))?;
+        chosen.push((p.clone(), inst));
         let args = context
             .iter()
-            .map(|c| self.resolve_pred(c, depth + 1, work))
+            .map(|c| self.resolve_pred(c, depth + 1, work, chosen))
             .collect::<Result<_, _>>()?;
         Ok(HaskellDict {
             core_symbol: inst.core_symbol.clone(),
@@ -206,6 +234,9 @@ pub struct HaskellCompileOptions {
     pub extensions: Vec<HaskellExtensionScope>,
     /// Names CPP defines in every source the caller gives, with their values (ADR 0189).
     pub cpp_defines: Vec<(String, String)>,
+    /// Keep the dictionary of every instance, even in a build whose entry defines `main`
+    /// (ADR 0240).
+    pub keep_all_instances: bool,
 }
 
 /// The base library: module name and source.
@@ -1144,7 +1175,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             module_name: module_name.to_owned(),
             exports: Vec::new(),
             data_types: Vec::new(),
-            instances,
+            instance_table: instances,
+            instances: Vec::new(),
         };
     };
     let exports = iface
@@ -1190,7 +1222,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         module_name: module_name.to_owned(),
         exports,
         data_types,
-        instances,
+        instance_table: instances,
+        instances: Vec::new(),
     }
 }
 
@@ -1236,7 +1269,7 @@ fn compile_loaded_with_options_and_exports(
         .find(|m| m.is_entry)
         .map(|m| m.name.clone())
         .ok_or_else(|| "no entry Haskell module provided".to_owned())?;
-    let interface = build_haskell_interface(&prog, &entry_name);
+    let mut interface = build_haskell_interface(&prog, &entry_name);
     let lms: Vec<crate::lower::LowerModule> = mods
         .iter()
         .map(|m| crate::lower::LowerModule {
@@ -1249,6 +1282,105 @@ fn compile_loaded_with_options_and_exports(
             inline_hints: &m.inline_hints,
         })
         .collect();
-    let core = crate::lower::lower_program_with_exports(&prog, &lms, exports)?;
+    let core =
+        crate::lower::lower_program_with_exports(&prog, &lms, exports, options.keep_all_instances)?;
+    // ADR 0240: list only the instances whose dictionary the drop of ADR 0178 left.
+    let defined: BTreeSet<&str> = core.funcs.iter().map(|f| f.name.as_str()).collect();
+    interface.instances = interface
+        .instance_table
+        .iter()
+        .filter(|i| defined.contains(i.core_symbol.as_str()))
+        .cloned()
+        .collect();
     Ok(HaskellCompileOutput { interface, core })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Pred, Ty, list, tcon};
+
+    fn sig(class: &str, ngen: u32, head: Ty, context: Vec<Pred>, sym: &str) -> HaskellInstanceSig {
+        HaskellInstanceSig {
+            class: class.to_owned(),
+            module: "T".to_owned(),
+            ngen,
+            head,
+            context,
+            core_symbol: sym.to_owned(),
+        }
+    }
+
+    fn pred(class: &str, ty: Ty) -> Pred {
+        Pred {
+            class: class.to_owned(),
+            ty,
+        }
+    }
+
+    /// An interface whose `instances` are the instances of `table` that `kept` names.
+    fn interface(table: Vec<HaskellInstanceSig>, kept: &[&str]) -> HaskellInterface {
+        HaskellInterface {
+            module_name: "T".to_owned(),
+            exports: Vec::new(),
+            data_types: Vec::new(),
+            instances: table
+                .iter()
+                .filter(|i| kept.contains(&i.core_symbol.as_str()))
+                .cloned()
+                .collect(),
+            instance_table: table,
+        }
+    }
+
+    fn int() -> Ty {
+        tcon("Prelude.Int")
+    }
+
+    #[test]
+    fn adr0240_i5_dropped_specific_instance_is_not_replaced_by_general() {
+        let table = vec![
+            sig("T.C", 0, list(int()), Vec::new(), "c_list_int"),
+            sig("T.C", 1, list(Ty::Gen(0)), Vec::new(), "c_list_a"),
+        ];
+        let i = interface(table, &["c_list_a"]);
+        assert_eq!(
+            i.resolve_instance("T.C", &list(int())),
+            Err(HaskellDictError::Dropped(pred("T.C", list(int()))))
+        );
+    }
+
+    #[test]
+    fn adr0240_i5_dropped_reports_the_parent_first() {
+        let table = || {
+            vec![
+                sig(
+                    "T.D",
+                    1,
+                    list(Ty::Gen(0)),
+                    vec![pred("T.D", Ty::Gen(0))],
+                    "d_list",
+                ),
+                sig("T.D", 0, int(), Vec::new(), "d_int"),
+            ]
+        };
+        assert_eq!(
+            interface(table(), &[]).resolve_instance("T.D", &list(int())),
+            Err(HaskellDictError::Dropped(pred("T.D", list(int()))))
+        );
+        assert_eq!(
+            interface(table(), &["d_list"]).resolve_instance("T.D", &list(int())),
+            Err(HaskellDictError::Dropped(pred("T.D", int())))
+        );
+        assert_eq!(
+            interface(table(), &["d_list", "d_int"]).resolve_instance("T.D", &list(int())),
+            Ok(HaskellDict {
+                core_symbol: "d_list".to_owned(),
+                args: vec![HaskellDict {
+                    core_symbol: "d_int".to_owned(),
+                    args: Vec::new(),
+                }],
+            })
+        );
+    }
 }

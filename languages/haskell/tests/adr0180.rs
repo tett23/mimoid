@@ -153,16 +153,34 @@ instance C_p Int
 ];
 
 fn try_compile(main: &str, modules: &[&str]) -> Result<HaskellCompileOutput, String> {
+    try_compile_with(main, modules, &HaskellCompileOptions::default())
+}
+
+fn try_compile_with(
+    main: &str,
+    modules: &[&str],
+    options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
     let module = |name: &str| MODULES.iter().find(|m| m.0 == name).expect("a module").1;
     let sources: Vec<SourceText> = std::iter::once(("Main", main))
         .chain(modules.iter().map(|m| (*m, module(m))))
         .map(|(name, code)| SourceText::utf8(format!("{name}.hs"), code))
         .collect();
-    compile_program_with_options(&sources, &HaskellCompileOptions::default())
+    compile_program_with_options(&sources, options)
 }
 
 fn compile(main: &str, modules: &[&str]) -> HaskellCompileOutput {
     try_compile(main, modules).unwrap_or_else(|e| panic!("should compile: {e}\n{main}"))
+}
+
+/// `compile` with `keep_all_instances` (ADR 0240).
+fn compile_keeping_instances(main: &str, modules: &[&str]) -> HaskellCompileOutput {
+    let options = HaskellCompileOptions {
+        keep_all_instances: true,
+        ..HaskellCompileOptions::default()
+    };
+    try_compile_with(main, modules, &options)
+        .unwrap_or_else(|e| panic!("should compile: {e}\n{main}"))
 }
 
 /// A program: its main module, the other modules, and its output.
@@ -951,7 +969,8 @@ instance C_p Int
 main :: IO ()
 main = putStrLn (f (1 :: Int) ++ f_2 (1 :: Int) ++ showM (1 :: Int) ++ showN True)
 "#;
-    let core = || compile(main, &["M", "N", "Q"]).core;
+    // ADR 0240: keep every dictionary, so that `Prelude__dm_Show_show` is not dropped by ADR 0178.
+    let core = || compile_keeping_instances(main, &["M", "N", "Q"]).core;
     let first = core();
     assert_unique_symbols(&first);
     assert_eq!(first, core());
@@ -1057,7 +1076,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// ADR 0180 kept the values of the commit before it (`07d8d60`). The number of functions and
-/// the text are now those of ADR 0187, which lifts the local functions; the fields are the same.
+/// the text are now those of ADR 0187, which lifts the local functions, and of ADR 0178, which
+/// drops the base library functions that the program does not reach; the fields are the same.
 #[test]
 fn adr0180_i7_output_is_unchanged_up_to_renaming() {
     let classes = r#"module Main where
@@ -1128,11 +1148,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (1102, 5_871_592_291_235_585_856, 7_741_785_997_692_157_423),
+            (271, 2_627_509_256_629_495_483, 7_741_785_997_692_157_423),
         ),
         (
             monads,
-            (1237, 5_159_017_813_180_452_103, 11_815_443_086_263_092_918),
+            (214, 7_284_623_808_989_737_119, 11_815_443_086_263_092_918),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);
