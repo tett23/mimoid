@@ -454,6 +454,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
+    ("Debug.Trace", include_str!("../lib/Debug/Trace.hs")),
     (
         "Foreign.Marshal.Alloc",
         include_str!("../lib/Foreign/Marshal/Alloc.hs"),
