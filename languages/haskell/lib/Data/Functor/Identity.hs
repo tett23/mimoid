@@ -13,3 +13,18 @@ instance Applicative Identity where
 
 instance Monad Identity where
   Identity x >>= f = f x
+
+instance Foldable Identity where
+  foldMap f (Identity x) = f x
+  foldr f z (Identity x) = f x z
+  foldl f z (Identity x) = f z x
+  foldr1 _ = runIdentity
+  foldl1 _ = runIdentity
+  toList (Identity x) = [x]
+  null _ = False
+  length _ = 1
+  elem x (Identity y) = x == y
+  maximum = runIdentity
+  minimum = runIdentity
+  sum = runIdentity
+  product = runIdentity
