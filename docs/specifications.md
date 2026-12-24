@@ -873,9 +873,15 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 構築子が 4 個以上で、フィールドを持つ構築子がある型は、既定の実装を使う。
 `deriving` した `newtype` は、中の型の比較を使う。
 `Data.Ord` の `Down` は、`min` と `max` を含む全ての比較で、中の値の左右を入れ替える。
+`show (Down 1)` は `Down 1` で、`Read` も同じ形を読む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 この違いは、NaN を含む値の比較だけに現れる。
 
-`Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
+`Data.Char` の述語、`generalCategory`、`toUpper`、`toLower`、`toTitle` は、全ての文字で GHC 9.10.3 と同じ答えを返す（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
+Unicode 15.1.0 の表は、`scripts/gen-haskell-unicode.py` が書いた `GHC.Unicode.Tables` にあり、これらの関数に届くプログラムだけが含む。
+ASCII の文字は、表を読まずに答える。
+`isSpace`、`words`、`read` は 22 個の空白を比べて決めるので、表を使わない。
+`Char` と `String` の `show` は、制御文字を `\DEL` や `\SO\&H` のように、GHC と同じ名前で書く。
+`Numeric` は、整数の `showIntAtBase`、`showInt`、`showBin`、`showOct`、`showHex`、`showSigned`、`readInt`、`readBin`、`readOct`、`readDec`、`readHex` と `lexDigits` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
 `readFloat` は、符号の無い数を `Double` の `read` と同じ字句で読む。`Rational` では正確な値、`Double` と `Float` では一度だけ丸めた値を返す。`NaN` と `Infinity` は読まない。
 `readSigned` は、`-` と括弧の付いた数を、渡した関数で読む。
 `GHC.Float` は、`Double`、`Float`、`Int` の間の変換と、`castDoubleToWord64` などのビット列との変換を公開する。
@@ -1522,6 +1528,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `let` と `where` のパターンの束縛が、持ち上げられていない型の変数を束縛するときは、値を先に求める。
 - 記号の構築子の中間表現の名前は、記号を演算子の関数と同じ綴りに置き換えたもの（`M.:+` は `M._cl_pl`）で、綴りの無い文字は `_x<文字コードの 16 進>` にする。`HaskellInterface::data_types` には `:+` のまま書く。`Show` の導出は、中置で宣言した構築子を `1 :+ 2`、前に置いて宣言したものを `(:+) 1 2` の形で示す。
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
+- 2 要素から 15 要素までのタプルは `Show`、`Read`、`Bounded` の、5 要素までは `Semigroup` と `Monoid` のインスタンスも持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 - `Prelude` は 2 要素から 15 要素までのタプルに対する `Eq` と短絡辞書順比較の `Ord` インスタンスを定義し、下ろしの `register_ctors` は `_Tuple2` から `_Tuple15` までを事前登録する（`_Tuple2` から `_Tuple4` の固定タグ `105`、`106`、`107` は不変、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 - Haskell の文字リテラルと文字列リテラルは、Haskell 2010 第 2.6 節の全 34 種の ASCII 制御名エスケープ（大文字のみ、最長一致）を復号し、未定義または小文字の制御名はエラーとして拒否する（`CharTok` は `( 'DC' [1-4] / [A-Z]+ )` を受理する、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 - Haskell のリテラルの数のエスケープは、`0` から `0x10FFFF` までの番号を受け付け、それを超える番号をビルドの誤りにする。

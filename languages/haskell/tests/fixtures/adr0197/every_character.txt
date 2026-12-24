@@ -1,0 +1,6 @@
+generalCategory 960609064
+toUpper, toLower, toTitle 55019867
+predicates 88115467
+62011
+("STRA\223E \201 \452","\453 \201","\224\963")
+["a","b","c","d\8203e","f"]

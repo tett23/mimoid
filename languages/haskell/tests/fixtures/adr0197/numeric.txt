@@ -1,0 +1,12 @@
+21i3v9!
+ff 100 101 0
+400000000000000000 0
+(-5)-55
+([(255,"g")],[(15,"8")],[(5,"2")])
+([(12,"a")],[],[])
+[(21,"3")]
+([("12","ab")],[])
+GHC.Internal.Numeric.showIntAtBase: applied to negative number -1
+GHC.Internal.Numeric.showIntAtBase: applied to unsupported base 1
+GHC.Internal.Numeric.showInt: can't show negative numbers
+plain

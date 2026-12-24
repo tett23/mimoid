@@ -1665,6 +1665,7 @@ instance Read Char where
   readsPrec _ _ = []
 
 instance Show Char where
+  showsPrec _ '\'' s = showString "'\\''" s
   showsPrec _ c s = '\'' : showLitChar c ('\'' : s)
   showList cs s = '"' : showLitString cs ('"' : s)
 
@@ -2113,6 +2114,200 @@ instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9
   x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> case compare a13 b13 of { EQ -> case compare a14 b14 of { EQ -> compare a15 b15; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
+-- The rest of the instances of the tuples, in the way of GHC (ADR 0197).
+prim'showTuple :: [ShowS] -> ShowS
+prim'showTuple ss = showChar '(' . listFoldr1 "prim'showTuple" (\s r -> s . showChar ',' . r) ss . showChar ')'
+
+prim'readChar :: Char -> String -> [String]
+prim'readChar c s = case dropWhile isSpaceChar s of
+  x : rest | x == c -> [rest]
+  _ -> []
+
+-- A value after the character c.
+prim'readAfter :: Read a => Char -> String -> [(a, String)]
+prim'readAfter c s = [r | rest <- prim'readChar c s, r <- reads (dropWhile isSpaceChar rest)]
+
+-- A tuple may be in more parentheses.
+prim'readTuple :: (String -> [(a, String)]) -> String -> [(a, String)]
+prim'readTuple p s =
+  p s ++ [(x, u) | t <- prim'readChar '(' s, (x, t') <- prim'readTuple p t, u <- prim'readChar ')' t']
+
+instance (Show a1, Show a2, Show a3, Show a4) => Show (a1, a2, a3, a4) where
+  showsPrec _ (a1, a2, a3, a4) = prim'showTuple [shows a1, shows a2, shows a3, shows a4]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5) => Show (a1, a2, a3, a4, a5) where
+  showsPrec _ (a1, a2, a3, a4, a5) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6) => Show (a1, a2, a3, a4, a5, a6) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7) => Show (a1, a2, a3, a4, a5, a6, a7) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8) => Show (a1, a2, a3, a4, a5, a6, a7, a8) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10, Show a11) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10, shows a11]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10, Show a11, Show a12) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10, shows a11, shows a12]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10, Show a11, Show a12, Show a13) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10, shows a11, shows a12, shows a13]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10, Show a11, Show a12, Show a13, Show a14) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10, shows a11, shows a12, shows a13, shows a14]
+
+instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10, Show a11, Show a12, Show a13, Show a14, Show a15) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
+  showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10, shows a11, shows a12, shows a13, shows a14, shows a15]
+
+instance (Read a1, Read a2) => Read (a1, a2) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, s <- prim'readChar ')' s2])
+
+instance (Read a1, Read a2, Read a3) => Read (a1, a2, a3) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, s <- prim'readChar ')' s3])
+
+instance (Read a1, Read a2, Read a3, Read a4) => Read (a1, a2, a3, a4) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, s <- prim'readChar ')' s4])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5) => Read (a1, a2, a3, a4, a5) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, s <- prim'readChar ')' s5])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6) => Read (a1, a2, a3, a4, a5, a6) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, s <- prim'readChar ')' s6])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7) => Read (a1, a2, a3, a4, a5, a6, a7) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, s <- prim'readChar ')' s7])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8) => Read (a1, a2, a3, a4, a5, a6, a7, a8) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, s <- prim'readChar ')' s8])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, s <- prim'readChar ')' s9])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, s <- prim'readChar ')' s10])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, s <- prim'readChar ')' s11])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, s <- prim'readChar ')' s12])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12, Read a13) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, (a13, s13) <- prim'readAfter ',' s12, s <- prim'readChar ')' s13])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12, Read a13, Read a14) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, (a13, s13) <- prim'readAfter ',' s12, (a14, s14) <- prim'readAfter ',' s13, s <- prim'readChar ')' s14])
+
+instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12, Read a13, Read a14, Read a15) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
+  readsPrec _ = prim'readTuple (\s0 ->
+    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, (a13, s13) <- prim'readAfter ',' s12, (a14, s14) <- prim'readAfter ',' s13, (a15, s15) <- prim'readAfter ',' s14, s <- prim'readChar ')' s15])
+
+instance (Bounded a1, Bounded a2) => Bounded (a1, a2) where
+  minBound = (minBound, minBound)
+  maxBound = (maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3) => Bounded (a1, a2, a3) where
+  minBound = (minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4) => Bounded (a1, a2, a3, a4) where
+  minBound = (minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5) => Bounded (a1, a2, a3, a4, a5) where
+  minBound = (minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6) => Bounded (a1, a2, a3, a4, a5, a6) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7) => Bounded (a1, a2, a3, a4, a5, a6, a7) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9, Bounded a10) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9, Bounded a10, Bounded a11) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9, Bounded a10, Bounded a11, Bounded a12) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9, Bounded a10, Bounded a11, Bounded a12, Bounded a13) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9, Bounded a10, Bounded a11, Bounded a12, Bounded a13, Bounded a14) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a1, Bounded a2, Bounded a3, Bounded a4, Bounded a5, Bounded a6, Bounded a7, Bounded a8, Bounded a9, Bounded a10, Bounded a11, Bounded a12, Bounded a13, Bounded a14, Bounded a15) => Bounded (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Semigroup a1, Semigroup a2) => Semigroup (a1, a2) where
+  (a1, a2) <> (b1, b2) = (a1 <> b1, a2 <> b2)
+  stimes n (a1, a2) = (stimes n a1, stimes n a2)
+
+instance (Monoid a1, Monoid a2) => Monoid (a1, a2) where
+  mempty = (mempty, mempty)
+
+instance (Semigroup a1, Semigroup a2, Semigroup a3) => Semigroup (a1, a2, a3) where
+  (a1, a2, a3) <> (b1, b2, b3) = (a1 <> b1, a2 <> b2, a3 <> b3)
+  stimes n (a1, a2, a3) = (stimes n a1, stimes n a2, stimes n a3)
+
+instance (Monoid a1, Monoid a2, Monoid a3) => Monoid (a1, a2, a3) where
+  mempty = (mempty, mempty, mempty)
+
+instance (Semigroup a1, Semigroup a2, Semigroup a3, Semigroup a4) => Semigroup (a1, a2, a3, a4) where
+  (a1, a2, a3, a4) <> (b1, b2, b3, b4) = (a1 <> b1, a2 <> b2, a3 <> b3, a4 <> b4)
+  stimes n (a1, a2, a3, a4) = (stimes n a1, stimes n a2, stimes n a3, stimes n a4)
+
+instance (Monoid a1, Monoid a2, Monoid a3, Monoid a4) => Monoid (a1, a2, a3, a4) where
+  mempty = (mempty, mempty, mempty, mempty)
+
+instance (Semigroup a1, Semigroup a2, Semigroup a3, Semigroup a4, Semigroup a5) => Semigroup (a1, a2, a3, a4, a5) where
+  (a1, a2, a3, a4, a5) <> (b1, b2, b3, b4, b5) = (a1 <> b1, a2 <> b2, a3 <> b3, a4 <> b4, a5 <> b5)
+  stimes n (a1, a2, a3, a4, a5) = (stimes n a1, stimes n a2, stimes n a3, stimes n a4, stimes n a5)
+
+instance (Monoid a1, Monoid a2, Monoid a3, Monoid a4, Monoid a5) => Monoid (a1, a2, a3, a4, a5) where
+  mempty = (mempty, mempty, mempty, mempty, mempty)
+
 -- IO -----------------------------------------------------------------------------------
 
 instance Functor IO where
@@ -2142,6 +2337,10 @@ instance MonadFail IO where
 
 error :: String -> a
 error s = prim'error s
+
+-- The messages have no stack trace anyway.
+errorWithoutStackTrace :: String -> a
+errorWithoutStackTrace = error
 
 undefined :: a
 undefined = prim'error "Prelude.undefined"
@@ -2174,29 +2373,32 @@ showListWith showx (x:xs) s = '[' : showx x (showl xs)
     showl [] = ']' : s
     showl (y:ys) = ',' : showx y (showl ys)
 
+-- `Data.Char` exports it. A quote stays as it is.
 showLitChar :: Char -> ShowS
 showLitChar c s
-  | c == '\'' = '\\' : '\'' : s
-  | otherwise = showLitStringChar c s
+  | prim'ord c > 127 = '\\' : shows (prim'ord c) (protectEsc (\d -> d >= '0' && d <= '9') s)
+  | c == '\DEL' = showString "\\DEL" s
+  | c == '\\' = showString "\\\\" s
+  | c >= ' ' = c : s
+  | c == '\SO' = showString "\\SO" (protectEsc (== 'H') s)
+  | c >= '\a' && c <= '\r' = '\\' : ("abtnvfr" !! (prim'ord c - 7)) : s
+  | otherwise = '\\' : showString (prim'asciiNames !! prim'ord c) s
+
+prim'asciiNames :: [String]
+prim'asciiNames =
+  [ "NUL", "SOH", "STX", "ETX", "EOT", "ENQ", "ACK", "BEL", "BS", "HT", "LF", "VT", "FF", "CR", "SO", "SI"
+  , "DLE", "DC1", "DC2", "DC3", "DC4", "NAK", "SYN", "ETB", "CAN", "EM", "SUB", "ESC", "FS", "GS", "RS", "US" ]
 
 showLitString :: String -> ShowS
 showLitString [] s = s
 showLitString (c:cs) s
   | c == '"' = '\\' : '"' : showLitString cs s
-  | otherwise = showLitStringChar c (showLitString cs s)
+  | otherwise = showLitChar c (showLitString cs s)
 
-showLitStringChar :: Char -> ShowS
-showLitStringChar c s
-  | c == '\\' = '\\' : '\\' : s
-  | c == '\n' = '\\' : 'n' : s
-  | c == '\t' = '\\' : 't' : s
-  | prim'ord c < 32 || prim'ord c == 127 = '\\' : showString (prim'showInt (prim'ord c)) s
-  | prim'ord c > 127 = '\\' : showString (prim'showInt (prim'ord c)) (protectEsc s)
-  | otherwise = c : s
-
-protectEsc :: String -> String
-protectEsc s = case s of
-  (c:_) | prim'ord c >= 48 && prim'ord c <= 57 -> '\\' : '&' : s
+-- `\&` between a numeric escape and a digit, and between `\SO` and `H`.
+protectEsc :: (Char -> Bool) -> String -> String
+protectEsc p s = case s of
+  (c:_) | p c -> '\\' : '&' : s
   _ -> s
 
 boolIndex :: Bool -> Int
@@ -2396,8 +2598,13 @@ unwords [] = ""
 unwords [w] = w
 unwords (w:ws) = w ++ ' ' : unwords ws
 
+-- The 22 spaces of Unicode (ADR 0197).
 isSpaceChar :: Char -> Bool
-isSpaceChar c = c == ' ' || c == '\t' || c == '\n' || c == '\r'
+isSpaceChar c =
+  let n = prim'ord c
+  in if n < 128
+       then n == 32 || (n >= 9 && n <= 13)
+       else n == 160 || n == 5760 || (n >= 8192 && n <= 8202) || n == 8239 || n == 8287 || n == 12288
 
 until :: (a -> Bool) -> (a -> a) -> a -> a
 until p f x = if p x then x else until p f (f x)

@@ -513,6 +513,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("GHC.TypeLits", include_str!("../lib/GHC/TypeLits.hs")),
     ("GHC.IsList", include_str!("../lib/GHC/IsList.hs")),
+    (
+        "GHC.Unicode.Tables",
+        include_str!("../lib/GHC/Unicode/Tables.hs"),
+    ),
     ("GHC.StaticPtr", include_str!("../lib/GHC/StaticPtr.hs")),
     (
         "GHC.StaticPtr.Internal",
