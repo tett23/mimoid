@@ -1077,7 +1077,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept
-/// those of the commit before it; the present ones are of ADR 0204, whose functions at the end of
+/// those of the commit before it; the present ones are of the loops of the list functions, on top
+/// of ADR 0204, whose functions at the end of
 /// the Prelude move the numbers in the names of later modules, on top of ADR 0199, which changed
 /// `Data.Map`, ADR 0236, whose library modules import more of each other, root ADR 0185, which
 /// computes `Integer` with the shared builtins, ADR 0183, which matches consecutive `let !p = e`
@@ -1154,11 +1155,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (288, 16_594_430_100_952_317_908, 7_677_357_257_583_599_092),
+            (288, 14_193_088_103_671_016_098, 7_677_357_257_583_599_092),
         ),
         (
             monads,
-            (218, 8_400_389_979_911_259_847, 13_104_950_970_615_782_563),
+            (215, 4_768_282_931_245_124_602, 13_104_950_970_615_782_563),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);

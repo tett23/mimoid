@@ -866,7 +866,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 | wasmtime の埋め込み | `Config::max_wasm_stack` を `1 << 30` にし、Wasm を呼ぶスレッドのスタックを `max_wasm_stack` に 8 MiB を足した大きさ以上にする（非同期の実行では `async_stack_size` を同じだけにする） |
 | ブラウザ | スタックを大きくする API が無く、ホストの既定のスタックの上限が残る |
 
-大きなスタックを取れないホストでは、生成したコードのスタックの使い方で上限が決まる。Chrome の Web Worker では `foldr` が深さ `520`、`foldl` が `678` まで通る。スタックが溢れると、V8 では公開の関数の呼び出しから `RangeError: Maximum call stack size exceeded` が投げられ、wasmtime では `call stack exhausted` のトラップになる。溢れたインスタンスは続けて使えると定めず、ホストは捨てて作り直す。mimoid の診断として報告したいホストは、計量を有効にし、`default_depth_limit` をホストのスタックに収まる深さより小さく決めると、スタックが溢れる前に `ERR_DEPTH_LIMIT` で止まり、`__mimoid_last_error()` が `2` を返す。Haskell の E2E テストの実行器は、既定のスタックの確かめのために Wasm を Node.js のメインスレッドで動かし続け、`run_wasm_in_worker` で `stackSizeMb` が `1024` の `Worker` の中でも動かせる。`Worker` の中の例外は、メッセージを標準エラーに書き、終了コード `1` で終える。
+大きなスタックを取れないホストでは、生成したコードのスタックの使い方で上限が決まる。基本ライブラリの `elem`、`notElem`、`any`、`all`、`and`、`or`、リストの `==`、`concat`、`concatMap`、リスト内包表記は、飛ばす要素の数によらず決まった大きさのスタックで動く。Chrome の Web Worker では `foldr` が深さ `520`、`foldl` が `678` まで通る。スタックが溢れると、V8 では公開の関数の呼び出しから `RangeError: Maximum call stack size exceeded` が投げられ、wasmtime では `call stack exhausted` のトラップになる。溢れたインスタンスは続けて使えると定めず、ホストは捨てて作り直す。mimoid の診断として報告したいホストは、計量を有効にし、`default_depth_limit` をホストのスタックに収まる深さより小さく決めると、スタックが溢れる前に `ERR_DEPTH_LIMIT` で止まり、`__mimoid_last_error()` が `2` を返す。Haskell の E2E テストの実行器は、既定のスタックの確かめのために Wasm を Node.js のメインスレッドで動かし続け、`run_wasm_in_worker` で `stackSizeMb` が `1024` の `Worker` の中でも動かせる。`Worker` の中の例外は、メッセージを標準エラーに書き、終了コード `1` で終える。
 
 次の場では、一般のコードの深い再帰が動かない。
 

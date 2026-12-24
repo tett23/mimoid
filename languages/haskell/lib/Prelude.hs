@@ -496,7 +496,7 @@ class Foldable t where
   toList = foldr (:) []
   null = foldr (\_ _ -> False) True
   length = foldl' (\c _ -> c + 1) 0
-  elem x = foldr (\y acc -> x == y || acc) False
+  elem x t = listElem x (toList t)
   maximum xs = listMaximum (toList xs)
   minimum xs = listMinimum (toList xs)
   sum = foldl' (+) 0
@@ -1268,7 +1268,8 @@ instance Show () where
 
 instance Eq a => Eq [a] where
   [] == [] = True
-  (x:xs) == (y:ys) = x == y && xs == ys
+  -- `&&` would not make the recursion a tail call, and wasm would run out of stack.
+  (x:xs) == (y:ys) = if x == y then xs == ys else False
   _ == _ = False
 
 instance Ord a => Ord [a] where
@@ -1641,14 +1642,20 @@ either f _ (Left x) = f x
 either _ g (Right y) = g y
 
 concat :: [[a]] -> [a]
-concat xss = listFoldr (++) [] xss
+concat xss = concatMap id xss
 
 concatMap :: (a -> [b]) -> [a] -> [b]
-concatMap f xs = listFoldr (\x acc -> f x ++ acc) [] xs
+concatMap _ [] = []
+concatMap f (x:xs) = case f x of
+  -- A loop over the empty lists: a list comprehension may skip many elements.
+  [] -> concatMap f xs
+  ys -> ys ++ concatMap f xs
 
+-- The recursion is in a branch of `if`: as an operand of `||` or `&&` it would not be a tail
+-- call, and wasm would run out of stack at some thousands of elements.
 listElem :: Eq a => a -> [a] -> Bool
 listElem _ [] = False
-listElem x (y:ys) = x == y || listElem x ys
+listElem x (y:ys) = if x == y then True else listElem x ys
 
 notElem :: Eq a => a -> [a] -> Bool
 notElem x ys = not (listElem x ys)
@@ -1661,12 +1668,18 @@ replicate :: Int -> a -> [a]
 replicate n x = if n <= 0 then [] else x : replicate (n - 1) x
 
 and, or :: [Bool] -> Bool
-and xs = listFoldr (&&) True xs
-or xs = listFoldr (||) False xs
+and = listAll id
+or = listAny id
 
 any, all :: (a -> Bool) -> [a] -> Bool
-any p xs = or (map p xs)
-all p xs = and (map p xs)
+any = listAny
+all = listAll
+
+listAny, listAll :: (a -> Bool) -> [a] -> Bool
+listAny _ [] = False
+listAny p (x:xs) = if p x then True else listAny p xs
+listAll _ [] = True
+listAll p (x:xs) = if p x then listAll p xs else False
 
 last :: [a] -> a
 last [x] = x
