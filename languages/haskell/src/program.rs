@@ -315,6 +315,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Monad/State/Strict.hs"),
     ),
     ("Data.Array", include_str!("../lib/Data/Array.hs")),
+    ("Data.Array.Base", include_str!("../lib/Data/Array/Base.hs")),
     ("Data.Array.Byte", include_str!("../lib/Data/Array/Byte.hs")),
     (
         "Data.Array.Unboxed",
@@ -487,6 +488,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Foreign.Storable",
         include_str!("../lib/Foreign/Storable.hs"),
     ),
+    ("GHC.Arr", include_str!("../lib/GHC/Arr.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
@@ -508,6 +510,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
+    ("GHC.Ix", include_str!("../lib/GHC/Ix.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),

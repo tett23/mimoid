@@ -1,6 +1,6 @@
 The Haskell base library in this directory is written for mimoid (ADR 0049) and is under
-the license of mimoid, except the files made from deepseq, which the last part of this
-file lists. mimoid-hs embeds it in its executable.
+the license of mimoid, except the files made from the sources of GHC, array and
+deepseq, which this file lists. mimoid-hs embeds it in its executable.
 
 The following functions have the same form as those of base 4.20.2.0 and ghc-internal
 9.1003.0 (https://hackage.haskell.org/package/base-4.20.2.0) or of containers 0.7
@@ -13,7 +13,6 @@ kept here:
   Control/Monad.hs       forever
   Data/List.hs           groupBy, iterate', permutations, scanl', subsequences
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
-  Data/Ix.hs             the instances for tuples, Proxy and Void
   Data/Bifunctor.hs      the instances for tuples
   Data/Proxy.hs          the instances of Proxy
   Data/Void.hs           the instance of Semigroup
@@ -27,6 +26,18 @@ where values are evaluated are those of containers:
   Data/Map/Internal.hs
   Data/Map/Strict/Internal.hs
   Data/Set/Internal.hs
+
+The following modules are made from the sources of ghc-internal 9.1003.0
+(https://hackage.haskell.org/package/ghc-internal-9.1003.0) and array 0.5.8.0
+(https://hackage.haskell.org/package/array-0.5.8.0) by scripts/import-array.sh (ADR 0205).
+The script leaves out the documentation, the notes and the rewrite rules, and applies
+scripts/array.patch, which changes the imports, leaves out the instance for Solo and adds
+the instances for Array, for the integers of fixed width, GeneralCategory and Proxy that are in
+other modules of ghc-internal:
+
+  GHC/Ix.hs              from GHC/Internal/Ix.hs
+  GHC/Arr.hs             from GHC/Internal/Arr.hs
+  Data/Array.hs          from Data/Array.hs of array
 
 The license is:
 
@@ -56,6 +67,26 @@ FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
 UNIVERSITY COURT OF THE UNIVERSITY OF GLASGOW OR THE CONTRIBUTORS BE LIABLE
 FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
 DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+
+Parts of array and ghc-internal are derived from the Haskell 98 Report:
+
+Code derived from the document "Report on the Programming Language
+Haskell 98", is distributed under the following license:
+
+  Copyright (c) 2002 Simon Peyton Jones
+
+  The authors intend this Report to belong to the entire Haskell
+  community, and so we grant permission to copy and distribute it for
+  any purpose, provided that it is reproduced in its entirety,
+  including this Notice.  Modified versions of this Report may also be
+  copied and distributed for any purpose, provided that the modified
+  version is clearly presented as such, and that it does not claim to
+  be a definition of the Haskell 98 Language.
 
 -----------------------------------------------------------------------------
 
