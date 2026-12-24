@@ -491,18 +491,9 @@ fn write_exe_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Prefix a `compile_source` error with its file (ADR 0051): `<file>:<line>:<col>: ...`
-/// when the error starts with a position, `<file>: ...` otherwise. An error of several lines
-/// has one position on each (ADR 0277).
+/// when the error starts with a position, `<file>: ...` otherwise.
 #[must_use]
 pub fn with_source_path(path: &Path, err: &str) -> String {
-    let lines: Vec<String> = err
-        .lines()
-        .map(|l| line_with_source_path(path, l))
-        .collect();
-    lines.join("\n")
-}
-
-fn line_with_source_path(path: &Path, err: &str) -> String {
     let digits = err.bytes().take_while(u8::is_ascii_digit).count();
     if digits > 0 && err.as_bytes().get(digits) == Some(&b':') {
         format!("{}:{err}", path.display())

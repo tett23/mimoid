@@ -65,7 +65,8 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
 
 /// `unsupported <form> `<source>``, at the start of `n`.
 pub(crate) fn form_error(form: &str, n: &CstNode) -> (usize, usize, String) {
-    let text = n.collect_text();
+    let mut text = String::new();
+    push_source(n, &mut None, &mut text);
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let quote: String = text.chars().take(QUOTE_MAX).collect();
     (
@@ -73,6 +74,22 @@ pub(crate) fn form_error(form: &str, n: &CstNode) -> (usize, usize, String) {
         n.span.start.column,
         format!("unsupported {form} `{quote}`"),
     )
+}
+
+/// The tokens of `n`, with a space where the source has something between two of them. `end`
+/// is where the last token ended.
+fn push_source(n: &CstNode, end: &mut Option<usize>, out: &mut String) {
+    if n.is_token {
+        if !n.text.is_empty() {
+            if end.is_some_and(|end| end < n.span.start.offset) {
+                out.push(' ');
+            }
+            out.push_str(&n.text);
+            *end = Some(n.span.end.offset);
+        }
+    } else {
+        n.children.iter().for_each(|c| push_source(c, end, out));
+    }
 }
 
 /// Call `f` with the form of every node under `root` that the lowering does not know.
@@ -119,9 +136,10 @@ fn visit(
     root.children.iter().for_each(|c| visit(c, below, f));
 }
 
-/// One line for each error. When the tree has a form of `unsupported_form`, `catch_all` is
+/// One line for each error. The caller names the file of the first (ADR 0290); the others name
+/// `file`. When the tree has a form of `unsupported_form`, `catch_all` is
 /// false: the places where the lowering fell through say nothing more.
-pub(crate) fn report(errors: &FormErrors, catch_all: bool) -> String {
+pub(crate) fn report(errors: &FormErrors, catch_all: bool, file: &str) -> String {
     let lines: Vec<String> = errors
         .iter()
         .filter(|(_, _, text)| {
@@ -131,5 +149,5 @@ pub(crate) fn report(errors: &FormErrors, catch_all: bool) -> String {
         })
         .map(|(line, column, text)| format!("{line}:{column}: {text}"))
         .collect();
-    lines.join("\n")
+    lines.join(&format!("\n{file}:"))
 }

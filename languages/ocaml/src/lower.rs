@@ -1066,7 +1066,7 @@ pub fn compile_source_text(
     let lowered = ctx.lower_implementation(cst);
     let forms = ctx.forms.take();
     if !forms.is_empty() {
-        return Err(gate::report(&forms, known));
+        return Err(gate::report(&forms, known, &ctx.file));
     }
     lowered?;
     ctx.push_file_init(uses);
