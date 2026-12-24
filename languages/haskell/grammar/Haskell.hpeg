@@ -167,7 +167,7 @@ GadtResult <- TypeApp(i) TypeOps(i)?
 ConDef(i :: Int) :: ()
 ConDef <- Forall? (Context(i) Sym<'=>'>)?
           ( InfixConDef(i)
-          / (ConId / LParen ConSym RParen) (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
+          / (ConId / LParen ConSym RParen) (LBrace (FieldDecl (Comma FieldDecl)*)? RBrace / (Cont(i) ArgType)*)
           )
 
 InfixConDef(i :: Int) :: ()
@@ -478,7 +478,7 @@ LamPat <- BangPat
         / LazyPat
         / AsPat(1)
         / Underscore
-        / QName
+        / QName RecordBraces(1)?
         / Literal
         / UnboxedExpr(1)
         / LParen BracketedExpr(1)

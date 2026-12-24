@@ -5421,6 +5421,9 @@ impl Lw<'_> {
             let inner = ap.child_rule("SimpleExpr").ok_or("bad as pattern")?;
             return Ok(Pat::As(v, Box::new(self.pat_simple(inner)?)));
         }
+        if lp.child_rule("RecordBraces").is_some() {
+            return self.pat_simple(lp);
+        }
         self.pat_common(lp)
     }
 

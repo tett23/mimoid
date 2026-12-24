@@ -1511,7 +1511,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
 - 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は、正格フィールドには `delay_strict`（構築時の WHNF 評価、既知 WHNF 変数集合 `whnf_vars` に含まれる変数は冗長な `Force` を省略）、非正格フィールドには `delay`（遅延評価）を適用する。また非空構築子式は `_hcon` の `LetRec` ラッパーを置かずに直接 `MakeCon` として出力し、`let_strict` は `Purity::MutOrHostEffect` ではなく `Purity::PartialPure`（既知の純粋スカラまたは WHNF 変数の正格 `let` は `purity: None`）を付与し、`simplify_core` では `Force` を束縛する明示的 `PartialPure` だけを保護して純粋 DCE と展開を妨げない（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 - 型は `forall s.` で量化してよい。`->` の右にも `forall` を書ける。
-- レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
+- レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。ラムダの引数のパターンにも、`\C {f = p} y -> e` のように括弧を付けずに書ける。フィールドの無い宣言 `data E = E {}` も読み、`E` は引数の無い構築子になる。
 - as パターン `v@p` を読む。`@` の前には空白を置かない。空白があると型の適用として読むので、`v @p` と `v @ p` はエラーになる。
 - 遅延パターン `~p` と正格のパターン `!p` は、すぐ後が空白でも演算子の文字でもなく、すぐ前が識別子、リテラル、閉じる括弧でないときに読む。`a!i = e` は演算子 `!` の定義になる。すぐ前がそれらの `~` は誤りにし、`~!`、`!~`、`@~` は一つの演算子と読む。重ねるときは `~(!x)`、`p@(~x)` と書く（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）。
 - 構築子は、`型 :+ 型`、``型 `C` 型``、`(:+) 型 …`、`(:%) { … }` の形でも宣言できる。両側の型には `!` を付けてよく、`Maybe a :+ [a]` のように型の適用も書ける。フィールドの名前には `(<+>)` のような演算子も書ける。
