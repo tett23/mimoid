@@ -1,6 +1,6 @@
 # ADR 0297: Haskell の C の型とポインターに残りのインスタンスを足し、`Ix` と `Enum` の誤りの文面を GHC と合わせる
 
-Status: proposed {"depends":["docs/adr/0184-call-c-functions-from-haskell.md","docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0214-add-the-remaining-base-instances-and-ghc-clock.md"]}
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0214-add-the-remaining-base-instances-and-ghc-clock.md"]}
 
 ## 文脈
 

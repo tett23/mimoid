@@ -1,6 +1,6 @@
 # ADR 0300: Haskell のパターンの型注釈で、型変数を束ねる
 
-Status: proposed {"depends":["docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
+Status: accepted-pending
 
 ## 文脈
 
