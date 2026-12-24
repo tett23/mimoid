@@ -1,6 +1,6 @@
 # ADR 0278: OCaml の `match … with exception …` を動かし、合わない例外を投げ直す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

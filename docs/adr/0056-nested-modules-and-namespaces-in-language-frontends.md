@@ -1,6 +1,6 @@
 # ADR 0056: OCaml、F#、Idris 2、Scala 3 のフロントエンドで、入れ子のモジュールと名前空間を下ろす
 
-Status: accepted
+Status: superseded [{"part":"入れ子のモジュールの名前の決まりを、型のフィールドにも当てはめること","by":["docs/adr/0287-use-ocaml-records-from-other-files.md"],"kind":"supplement"}]
 
 ## 文脈
 

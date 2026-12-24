@@ -1,6 +1,6 @@
 # ADR 0287: ほかのファイルと入れ子のモジュールの OCaml のレコードを使えるようにする
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"]}
 
 ## 文脈
 
