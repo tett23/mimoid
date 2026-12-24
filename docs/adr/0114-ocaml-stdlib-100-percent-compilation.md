@@ -1,6 +1,6 @@
 # ADR 0114: OCaml 標準ライブラリ全 60 ファイルの 100% コンパイル通過とテスト高速化
 
-Status: accepted
+Status: superseded [{"part":"標準ライブラリの全 60 ファイルを入力として通すことのうち、下ろせない構文を含むファイル","by":["docs/adr/0277-assign-ocaml-mutable-fields.md"],"kind":"replace"},{"part":"入れ子のモジュールの `let () = …` を捨てる部分","by":["docs/adr/0285-run-ocaml-top-level-bindings-once.md"],"kind":"replace"}]
 
 ## 文脈
 
