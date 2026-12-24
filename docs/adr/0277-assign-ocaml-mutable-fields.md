@@ -1,6 +1,6 @@
 # ADR 0277: OCaml の可変フィールドへの代入を実行し、下ろせない構文を誤りにする
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"ほかのファイルのフィールドへの代入を誤りにする部分","by":["docs/adr/0287-use-ocaml-records-from-other-files.md"],"kind":"replace"}]
 
 ## 文脈
 
