@@ -115,6 +115,7 @@ TopDecl <- ImportDecl(i)
          / InstanceDecl(i)
          / DefaultSig(i)
          / DefaultDecl(i)
+         / SpecPragma
          / FixDecl(i)
          / TypeSig(i)
          / FunBind(i)
@@ -253,6 +254,21 @@ InstPragma <- '{-#' Ws? PragmaWord Ws? '#-}' Sp
 
 PragmaWord <- [a-zA-Z_]+
 
+# `{-# SPECIALIZE f :: T #-}`, which is a declaration and not a comment (ADR 0201). Only the
+# base library has `MIMOID_SPECIALIZE`.
+SpecPragma <- SpecOpen (Kw<'INLINE'> / Kw<'NOINLINE'>)? (LBrack Sym<'~'>? IntLit RBrack)?
+              ( Kw<'instance'> SpecInstance
+              / VarName Sym<'::'> TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* (Sym<'='> SpecBy)? ) '#-}' Sp
+
+SpecOpen <- '{-#' Ws? (SpecOwn / [sS][pP][eE][cC][iI][aA][lL][iI][sSzZ][eE]) !IdChar Sp
+
+SpecOwn <- 'MIMOID_SPECIALIZE'
+
+SpecInstance <- (Context(0 - 1) Sym<'=>'>)? QConId (Cont(0 - 1) TypeAtom)*
+
+# The function that is used as the version.
+SpecBy <- VarName
+
 RoleAnnotation(i :: Int) :: ()
 RoleAnnotation <- Kw<'type'> Kw<'role'> ConId Role+ AtEnd(i)
 
@@ -311,7 +327,8 @@ WhereClause(col :: Int) :: ()
 WhereClause <- Kw<'where'> BlockAfter(col, 0)
 
 LetDecl(i :: Int) :: ()
-LetDecl <- FixDecl(i)
+LetDecl <- SpecPragma
+         / FixDecl(i)
          / TypeSig(i)
          / FunBind(i)
 
@@ -560,7 +577,7 @@ Sp <- (Ws / Comment)*
 
 Ws <- [ \t\r\n\u{0B}\u{0C}\u{A0}\u{2000}-\u{200B}\u{3000}]+
 
-Comment <- LineComment / BlockComment
+Comment <- LineComment / !SpecOpen BlockComment
 
 LineComment <- '--' '-'* (!OpChar / !.) (!'\n' .)*
 

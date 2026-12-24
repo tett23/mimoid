@@ -678,7 +678,19 @@ pub fn prepare_source_for(
     target: Option<TargetTriple>,
 ) -> Result<PreparedSource, String> {
     let given = || scope_for(scopes, &src.path).map_or_else(Vec::new, given_settings);
-    prepare(&src.text, Some(&src.path), given, cpp_defines, target)
+    let mut prepared = prepare(&src.text, Some(&src.path), given, cpp_defines, target)?;
+    // GHC skips a pragma that it does not know, so this becomes an ordinary comment (ADR 0201).
+    for range in crate::program::pragmas(&prepared.text) {
+        if prepared.text[range.clone()]
+            .trim_start()
+            .starts_with("MIMOID_")
+        {
+            prepared
+                .text
+                .replace_range(range.start - 1..range.start, "-");
+        }
+    }
+    Ok(prepared)
 }
 
 /// [`prepare_source`] for a library module, which follows only its own pragmas. With `ffi`,

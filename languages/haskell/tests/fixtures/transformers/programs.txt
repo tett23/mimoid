@@ -1,0 +1,299 @@
+# Programs of ADR 0201 and what GHC 9.10.3 does with them. The form is that of adr0183/programs.txt.
+=== i1 a failed pattern calls fail once
+newtype L a = L ([String], Maybe a)
+instance Functor L where { fmap f (L (w, a)) = L (w, fmap f a) }
+instance Applicative L where { pure a = L ([], Just a); L (w, f) <*> L (v, a) = L (w ++ v, f <*> a) }
+instance Monad L where { L (w, a) >>= f = case a of { Nothing -> L (w, Nothing); Just x -> let { L (v, b) = f x } in L (w ++ v, b) } }
+instance MonadFail L where { fail _ = L (["fail"], Nothing) }
+say :: String -> L ()
+say s = L ([s], Just ())
+main :: IO ()
+main = do
+  let L (w, r) = do { say "a"; Just z <- pure (Nothing :: Maybe Int); say "b"; return z }
+  print (w, r)
+  let L (v, q) = do { say "a"; Just z <- pure (Just 1); say "b"; return (z + 1 :: Int) }
+  print (v, q)
+--- output
+(["a","fail"],Nothing)
+(["a","b"],Just 2)
+=== i1 a monad that is a type variable
+h :: MonadFail m => m (Maybe Int) -> m Int
+h a = do { Just z <- a; return z }
+main :: IO ()
+main = do
+  print (h (Just Nothing))
+  print (h [Nothing, Just 1, Nothing, Just 2])
+  print (h (Just (Just 3)))
+--- output
+Nothing
+[1,2]
+Just 3
+=== i1 an inferred constraint
+h a = do { Just z <- a; return z }
+main :: IO ()
+main = do
+  print (h (Just (Nothing :: Maybe Int)))
+  print (h [Nothing, Just 'x'])
+--- output
+Nothing
+"x"
+=== i1 an instance with a context
+newtype T m a = T { runT :: m (Maybe a) }
+instance Monad m => Functor (T m) where fmap f (T m) = T (m >>= \x -> return (fmap f x))
+instance Monad m => Applicative (T m) where { pure = T . return . Just; T f <*> T x = T (f >>= \g -> case g of { Nothing -> return Nothing; Just h -> x >>= \y -> return (fmap h y) }) }
+instance Monad m => Monad (T m) where T m >>= f = T (m >>= \x -> case x of { Nothing -> return Nothing; Just y -> runT (f y) })
+instance Monad m => MonadFail (T m) where fail _ = T (return Nothing)
+main :: IO ()
+main = runT (do { Just z <- pure Nothing; return z }) >>= \r -> print (r :: Maybe Int)
+--- output
+Nothing
+=== i1 every pattern that can fail
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern P :: Int -> Int
+pattern P x <- (subtract 1 -> x)
+{-# COMPLETE P #-}
+data D = D Int
+main :: IO ()
+main = do
+  print (do { 1 <- [1, 2, 1 :: Int]; "a" })
+  print (do { -1 <- [1, -1 :: Int]; "b" })
+  print (do { 'c' <- "cdc"; "c" })
+  print (do { "x" <- ["x", "y" :: String]; "d" })
+  print (do { [a] <- [[1], [], [2, 3 :: Int]]; [a] })
+  print (do { (a : _) <- [[1], [], [2, 3 :: Int]]; [a] })
+  print (do { [] <- [[1], [], [2, 3 :: Int]]; "e" })
+  print (do { (a, Just b) <- [(1, Nothing), (2, Just 3)]; [a + b :: Int] })
+  print (do { D 3 <- [D 1, D 3]; "f" })
+  print (do { (even -> True) <- [1, 2 :: Int]; "g" })
+  print (do { !(Just a) <- [Nothing, Just 'h']; [a] })
+  print (do { x@(Right _) <- [Left 'i', Right 'j']; [x] })
+  print (do { (Just a :: Maybe Char) <- [Nothing, Just 'k']; [a] })
+  print (do { P x <- [5, 6]; [x] })
+--- output
+"aa"
+"b"
+"cc"
+"d"
+[1]
+[1,2]
+"e"
+[5]
+"f"
+"g"
+"h"
+[Right 'j']
+"k"
+[4,5]
+=== i2 patterns that cannot fail need no instance
+{-# LANGUAGE ViewPatterns, ScopedTypeVariables #-}
+newtype N = N Int
+data D = D Int (Int, N)
+data R = R { ra :: Int, rb :: () }
+f :: Either String Int
+f = do
+  (a, b) <- Right (1, 2)
+  N c <- Right (N 3)
+  D d (e, N g) <- Right (D 4 (5, N 6))
+  !h <- Right 7
+  i@(j, _) <- Right (8, 9)
+  (k :: Int) <- Right 10
+  _ <- Right 'x'
+  () <- Right ()
+  R { ra = l } <- Right (R 11 ())
+  R {} <- Right (R 12 ())
+  ((+ 1) -> m) <- Right 13
+  ((\x -> case x of { Just y -> y; Nothing -> 0 }) -> n) <- Right (Just 14)
+  return (a + b + c + d + e + g + h + fst i + j + k + l + m + n)
+main :: IO ()
+main = print f
+--- output
+Right 93
+=== i2 a lazy pattern cannot fail
+f :: Either String Int
+f = do { ~(Just d) <- Right (Nothing :: Maybe Int); ~[a] <- Right [2]; return a }
+main :: IO ()
+main = print f
+--- output
+Right 2
+=== i2 no instance for the monad
+f :: Either String Int
+f = do { Just z <- Right (Nothing :: Maybe Int); return z }
+main :: IO ()
+main = print f
+--- error
+MonadFail
+=== i2 a literal in a constructor that is alone
+data D = D Int
+f :: Either String Int
+f = do { D 1 <- Right (D 1); return 2 }
+main :: IO ()
+main = print f
+--- error
+MonadFail
+=== i2 a complete pattern synonym
+{-# LANGUAGE PatternSynonyms #-}
+pattern P :: Int -> Int
+pattern P x = x
+{-# COMPLETE P #-}
+f :: Either String Int
+f = do { P x <- Right 1; return x }
+main :: IO ()
+main = print f
+--- error
+MonadFail
+=== i2 a monad without the constraint
+h :: Monad m => m (Maybe Int) -> m Int
+h a = do { Just z <- a; return z }
+main :: IO ()
+main = print (h (Just Nothing))
+--- error
+MonadFail
+=== i7 versions give the same results
+class Shape a where { area :: a -> Int; name :: a -> String; name _ = "shape"; both :: Show b => a -> b -> String; both a b = name a ++ show b }
+newtype Sq = Sq Int
+newtype Ci = Ci Int deriving (Eq, Show)
+instance Shape Sq where { area (Sq n) = n * n; name _ = "sq" }
+instance Shape Ci where area (Ci n) = 3 * n
+instance Shape a => Shape [a] where
+  {-# SPECIALIZE instance Shape [Sq] #-}
+  area = sum . map area
+  both a b = "list" ++ show (area a) ++ show b
+instance (Shape a, Shape b) => Shape (a, b) where
+  {-# SPECIALISE instance Shape b => Shape (Sq, b) #-}
+  area (a, b) = area a + area b
+  name (a, b) = name a ++ name b
+f :: (Shape a, Show b) => a -> b -> String
+f a b = go 2 where { go 0 = name a ++ show (area a); go n = show b ++ both a n ++ go (n - 1 :: Int) }
+{-# SPECIALIZE f :: Sq -> Int -> String, Show b => [Sq] -> b -> String #-}
+{-# SPECIALIZE f :: Shape a => (Sq, a) -> Bool -> String #-}
+{-# SPECIALIZE INLINE [~1] h :: Int -> Int -> Int #-}
+h :: (Integral a, Show a) => a -> a -> a
+h x 0 = x
+h x y = h y (x `mod` y)
+main :: IO ()
+main = do
+  putStrLn (f (Sq 3) (1 :: Int))
+  putStrLn (f (Sq 3) 'c')
+  putStrLn (f [Sq 3, Sq 4] "x")
+  putStrLn (f (Sq 3, Ci 4) True)
+  putStrLn (f (Sq 3, [Ci 4]) True)
+  putStrLn (f (Ci 3, Ci 4) True)
+  putStrLn (f [(Sq 1, Ci 2)] ())
+  print (h (12 :: Int) 18, h (12 :: Integer) 18)
+--- output
+1sq21sq1sq9
+'c'sq2'c'sq1sq9
+"x"list252"x"list251shape25
+Truesqshape2Truesqshape1sqshape21
+Truesqshape2Truesqshape1sqshape21
+Trueshapeshape2Trueshapeshape1shapeshape21
+()list72()list71shape7
+(6,6)
+=== i7 a recursive function without a signature
+{-# SPECIALIZE count :: Int -> [Int] -> Int #-}
+count x ys = case ys of { [] -> 0; (y : r) -> (if x == y then 1 else 0) + count x r }
+{-# SPECIALIZE total :: [Int] -> Int #-}
+total [] = 0
+total (x : xs) = x + total xs
+main :: IO ()
+main = do
+  print (count (1 :: Int) [1, 2, 1] + 0 :: Int)
+  print (count 'a' "banana" + 0 :: Int)
+  print (total [1, 2, 3 :: Int], total [0.5, 1.5 :: Double])
+--- output
+2
+3
+(6,2.0)
+=== i7 constraints that a version does not decide
+newtype W w m a = W { runW :: m (a, w) }
+newtype I a = I { runI :: a }
+instance Functor I where fmap f (I a) = I (f a)
+instance Applicative I where { pure = I; I f <*> I a = I (f a) }
+instance Monad I where I a >>= f = f a
+instance Functor m => Functor (W w m) where
+  {-# SPECIALIZE instance Functor (W w I) #-}
+  fmap f (W m) = W (fmap (\(a, w) -> (f a, w)) m)
+instance (Monoid w, Monad m) => Applicative (W w m) where
+  {-# SPECIALIZE instance Monoid w => Applicative (W w I) #-}
+  pure a = W (pure (a, mempty))
+  W f <*> W a = W (f >>= \(g, v) -> a >>= \(x, w) -> pure (g x, v <> w))
+instance (Monoid w, Monad m) => Monad (W w m) where
+  {-# SPECIALIZE instance Monoid w => Monad (W w I) #-}
+  W a >>= f = W (a >>= \(x, v) -> runW (f x) >>= \(y, w) -> pure (y, v <> w))
+tell :: Monad m => w -> W w m ()
+tell w = W (pure ((), w))
+{-# SPECIALIZE tell :: w -> W w I () #-}
+twice :: Monoid w => w -> W w I Int
+twice w = do { tell w; tell w; return 2 }
+main :: IO ()
+main = do
+  print (runI (runW (twice "ab" >>= \n -> tell "c" >> return (n + 1))))
+  print (runI (runW (mapM (\x -> tell [x] >> return (x * 2)) [1 .. 5 :: Int])))
+  r <- runW (do { tell "io"; W (putStrLn "run" >> return ((), "x")); return 'z' })
+  print r
+--- output
+(3,"ababc")
+([2,4,6,8,10],[1,2,3,4,5])
+run
+('z',"iox")
+=== i7 pragmas without a version
+{-# OPTIONS_GHC -w #-}
+import Data.List (sortBy)
+{-# SPECIALIZE f :: (Show a, Eq a) => a -> a #-}
+f :: (Show a, Eq a) => a -> a
+f x = if x == x then x else x
+{-# SPECIALIZE g :: Int -> Int #-}
+g :: a -> a
+g x = x
+{-# SPECIALIZE f :: Int -> Int #-}
+{-# SPECIALIZE f :: Int -> Int #-}
+{-# MIMOID_SPECIALIZE f :: Int -> Int = nothing #-}
+main :: IO ()
+main = print (f 1, g 2) where { k :: Num a => a -> a; k x = x + 1; {-# SPECIALIZE k :: Int -> Int #-} }
+--- output
+(1,2)
+=== i9 a name that does not exist
+{-# SPECIALIZE nope :: Int -> Int #-}
+main :: IO ()
+main = print 1
+--- error
+nope
+=== i9 a type that does not match
+{-# SPECIALIZE f :: Int -> Char #-}
+f :: (Show a, Eq a) => a -> a
+f x = x
+main :: IO ()
+main = print (f 1)
+--- error
+SPECIALIZE
+=== i9 a constraint that is missing
+{-# SPECIALIZE f :: a -> a #-}
+f :: (Show a, Eq a) => a -> a
+f x = x
+main :: IO ()
+main = print (f 1)
+--- error
+SPECIALIZE
+=== i9 a type without an instance
+{-# SPECIALIZE f :: (Int -> Int) -> Int #-}
+f :: Show a => a -> Int
+f = length . show
+main :: IO ()
+main = print (f 1)
+--- error
+SPECIALIZE
+=== i9 an instance of another type
+data T a = T a
+instance Show a => Show (T a) where
+  {-# SPECIALIZE instance Show (Maybe Int) #-}
+  show (T a) = show a
+main :: IO ()
+main = print (T 1)
+--- error
+SPECIALIZE
+=== i9 an instance pragma outside of an instance
+{-# SPECIALIZE instance Show (Maybe Int) #-}
+main :: IO ()
+main = print 1
+--- error
+SPECIALIZE
