@@ -2,14 +2,19 @@
 //!
 //! - `OverloadedLists`: `[a, b]` becomes `fromListN 2 [a, b]`, `[a ..]` becomes
 //!   `fromList [a ..]`, and the pattern `[p, q]` becomes `(toList -> [p, q])`.
+//! - `StaticPointers`: `static e` becomes a use of `fromStaticPtr` with the place of `static`.
 //!
 //! The rewritten trees use the scope [`SCOPE`], which no source can name.
 
 use crate::extensions::ExtensionSet;
+use crate::infer::text;
 use mimoid_lang_common::peghs::{CstNode, Pos, Span};
 
 /// The qualifier of the names that the rewritten trees use.
 pub(crate) const SCOPE: &str = "MimoidDerive.Syntax";
+
+/// The node in an argument of `static`, whose expression must not use local variables.
+pub(crate) const STATIC_BODY: &str = "StaticBody";
 
 const PAREN: &str = "BracketedExpr";
 
@@ -17,7 +22,10 @@ const PAREN: &str = "BracketedExpr";
 const NEW_OFFSETS: usize = 1 << 40;
 
 /// The extensions that rewrite a tree, and the module that the rewritten tree uses.
-const MODULES: [(&str, &str); 1] = [("OverloadedLists", "GHC.IsList")];
+const MODULES: [(&str, &str); 2] = [
+    ("OverloadedLists", "GHC.IsList"),
+    ("StaticPointers", "GHC.StaticPtr.Internal"),
+];
 
 /// The modules that a source with these extensions uses without an import.
 pub(crate) fn implied_modules(ext: &ExtensionSet) -> impl Iterator<Item = &'static str> + '_ {
@@ -30,10 +38,15 @@ pub(crate) fn implied_modules(ext: &ExtensionSet) -> impl Iterator<Item = &'stat
 pub(crate) fn rewrite(root: &mut CstNode, ext: &ExtensionSet) -> Result<(), String> {
     let mut sugar = Sugar {
         lists: ext.is_on("OverloadedLists"),
+        statics: ext.is_on("StaticPointers"),
+        module: root
+            .child_rule("ModId")
+            .map_or_else(|| "Main".to_owned(), text),
         count: 0,
+        static_count: 0,
         at: Pos::default(),
     };
-    if sugar.lists {
+    if sugar.lists || sugar.statics {
         sugar.node(root, false)?;
     }
     Ok(())
@@ -41,8 +54,11 @@ pub(crate) fn rewrite(root: &mut CstNode, ext: &ExtensionSet) -> Result<(), Stri
 
 struct Sugar {
     lists: bool,
+    statics: bool,
+    module: String,
     /// The number of new nodes.
     count: usize,
+    static_count: usize,
     /// The place of the syntax that is rewritten.
     at: Pos,
 }
@@ -50,6 +66,18 @@ struct Sugar {
 impl Sugar {
     /// Rewrites `n`, which is in a pattern if `is_pat`.
     fn node(&mut self, n: &mut CstNode, is_pat: bool) -> Result<(), String> {
+        if self.statics
+            && matches!(n.kind.as_str(), "VarId" | "QVarId" | "TyParam")
+            && text(n) == "static"
+        {
+            let Pos { line, column, .. } = n.span.start;
+            return Err(format!(
+                "{line}:{column}: 'static' needs an expression after it: it is a keyword with StaticPointers"
+            ));
+        }
+        if self.statics && !is_pat && n.kind == "AppExpr" {
+            self.static_form(n)?;
+        }
         let binds = n.has_token("<-");
         // `pattern P = [a]` is a pattern and an expression, which are no longer the same.
         if self.lists
@@ -116,6 +144,47 @@ impl Sugar {
         }];
     }
 
+    /// `static e x` is `(static e) x`.
+    fn static_form(&mut self, app: &mut CstNode) -> Result<(), String> {
+        let is_static = |c: &CstNode| c.kind == "SimpleExpr" && text(c) == "static";
+        if !app.children.first().is_some_and(is_static)
+            || app.children.get(1).is_none_or(|c| c.kind != "SimpleExpr")
+        {
+            return Ok(());
+        }
+        let word = app.children.remove(0);
+        self.at = word.span.start;
+        let body = app.children.remove(0);
+        let Span { start, end } = body.span;
+        let body = self.apply(vec![body]);
+        let mark = self.rule(STATIC_BODY, Vec::new());
+        let body = self.rule(PAREN, vec![body]);
+        let body = self.rule("SimpleExpr", vec![mark, body]);
+        self.static_count += 1;
+        let info = vec![
+            self.name("staticPtrAt"),
+            self.literal("StrLit", format!("\"{}\"", self.module)),
+            self.literal("IntLit", module_key(&self.module).to_string()),
+            self.literal("IntLit", self.static_count.to_string()),
+            self.literal("IntLit", start.line.to_string()),
+            self.literal("IntLit", start.column.to_string()),
+            body,
+        ];
+        let pointer = self.apply(info);
+        let pointer = self.rule(PAREN, vec![pointer]);
+        let pointer = self.rule("SimpleExpr", vec![pointer]);
+        let call = vec![self.name("fromStaticPtr"), pointer];
+        let call = self.apply(call);
+        let call = self.rule(PAREN, vec![call]);
+        let mut form = self.rule("SimpleExpr", vec![call]);
+        form.span = Span {
+            start: word.span.start,
+            end,
+        };
+        app.children.insert(0, form);
+        Ok(())
+    }
+
     fn new_node(&mut self, is_token: bool, kind: &str, text: String) -> CstNode {
         self.count += 1;
         let at = Pos {
@@ -176,4 +245,11 @@ impl Sugar {
 
 fn has_list(n: &CstNode) -> bool {
     n.kind == "ListExpr" || n.children.iter().any(has_list)
+}
+
+/// A number for the module `name` (FNV-1a), which is the first half of its static keys.
+fn module_key(name: &str) -> u64 {
+    name.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }

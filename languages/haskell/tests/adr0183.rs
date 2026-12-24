@@ -78,6 +78,16 @@ fn adr0183_a2_overloaded_lists() {
     check("a2 lists");
 }
 
+#[test]
+fn adr0183_i12_static_is_a_name_without_the_extension() {
+    check("i12 ");
+}
+
+#[test]
+fn adr0183_a2_static_pointers() {
+    check("a2 static");
+}
+
 const HOSTS: &str = "{-# LANGUAGE CPP #-}
 module Main where
 os, arch :: String

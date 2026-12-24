@@ -122,6 +122,12 @@ main :: IO ()
 main = print ([2, 1] :: Set Int)
 ";
 
+const STATIC_MAIN: &str = "module Main where
+import GHC.StaticPtr
+main :: IO ()
+main = print (deRefStaticPtr (static 1) :: Int)
+";
+
 fn semantic() -> Vec<&'static str> {
     EXTENSIONS
         .iter()
@@ -143,6 +149,7 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
         ("NoStarIsType", STAR_MAIN),
         ("UndecidableInstances", LIBERAL_MAIN),
         ("OverloadedLists", SET_MAIN),
+        ("StaticPointers", STATIC_MAIN),
     ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),
