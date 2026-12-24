@@ -1,6 +1,6 @@
 # ADR 0275: Haskell のレコードの更新で、型の引数を変えられるようにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
