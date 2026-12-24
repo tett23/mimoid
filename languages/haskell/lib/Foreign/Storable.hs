@@ -10,7 +10,6 @@ module Foreign.Storable
 import Data.Bits (shiftR)
 import Data.Int (Int16, Int32, Int64, Int8)
 import Data.Word (Word16, Word32, Word64, Word8)
-import Foreign.Ptr (FunPtr, Ptr (..), castFunPtrToPtr, castPtr, castPtrToFunPtr, plusPtr)
 import GHC.Exts
   ( Int (..)
   , readAddrOffAddr#
@@ -26,6 +25,7 @@ import GHC.Exts
   , writeWord8OffAddr#
   )
 import GHC.IO (IO (..))
+import GHC.Internal.Ptr (FunPtr, Ptr (..), castFunPtrToPtr, castPtr, castPtrToFunPtr, plusPtr)
 
 class Storable a where
   sizeOf :: a -> Int

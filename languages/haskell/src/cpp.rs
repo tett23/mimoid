@@ -3,7 +3,7 @@
 use mimoid::TargetTriple;
 use mimoid_lang_common::cli::host_target;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 enum MacroDef {
@@ -437,12 +437,11 @@ fn handle_directive(
         }
         "include" if active => {
             if let Some(target) = parse_include_target(rest)
-                && let Some(inc_path) = resolve_include(&target, source_path)
+                && let Some((text, inc_path)) = included_text(&target, source_path)
                 && env.include_depth < 32
-                && let Ok(text) = std::fs::read_to_string(&inc_path)
             {
                 env.include_depth += 1;
-                let res = preprocess_with_env(&text, Some(&inc_path), env, true);
+                let res = preprocess_with_env(&text, inc_path.as_deref(), env, true);
                 env.include_depth -= 1;
                 let rendered = res?;
                 if !rendered.trim().is_empty() {
@@ -469,7 +468,17 @@ fn parse_include_target(rest: &str) -> Option<String> {
     None
 }
 
-fn resolve_include(target: &str, source_path: Option<&Path>) -> Option<std::path::PathBuf> {
+/// The text of an included file, with its path. The headers of the library are in the binary
+/// (ADR 0297).
+fn included_text(target: &str, source_path: Option<&Path>) -> Option<(String, Option<PathBuf>)> {
+    if let Some(path) = resolve_include(target, source_path) {
+        let text = std::fs::read_to_string(&path).ok()?;
+        return Some((text, Some(path)));
+    }
+    (target == "CTypes.h").then(|| (include_str!("../lib/include/CTypes.h").to_owned(), None))
+}
+
+fn resolve_include(target: &str, source_path: Option<&Path>) -> Option<PathBuf> {
     let path = source_path?;
     let mut cur = path.parent();
     for _ in 0..5 {
