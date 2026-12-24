@@ -1,0 +1,173 @@
+--- a/GHC/Arr.hs
++++ b/GHC/Arr.hs
+@@ -1,9 +1,9 @@
+ {-# LANGUAGE Unsafe #-}
+-{-# LANGUAGE NoImplicitPrelude, MagicHash, UnboxedTuples, RoleAnnotations #-}
++{-# LANGUAGE MagicHash, UnboxedTuples, RoleAnnotations #-}
+ {-# LANGUAGE BangPatterns #-}
+ 
+ -- Copyright   :  (c) The University of Glasgow, 1994-2000
+ 
+-module GHC.Internal.Arr (
++module GHC.Arr (
+         Ix(..), Array(..), STArray(..),
+ 
+@@ -28,10 +28,8 @@
+     ) where
+ 
+-import GHC.Internal.Num
+-import GHC.Internal.ST
+-import GHC.Internal.Base
+-import GHC.Internal.List
+-import GHC.Internal.Ix
+-import GHC.Internal.Show
++import Data.Foldable (Foldable (..))
++import GHC.Exts
++import GHC.Ix
++import GHC.ST (ST (..), runST)
+ 
+ infixl 9  !, //
+@@ -39,4 +37,10 @@
+ default ()
+ 
++type STRep s a = State# s -> (# State# s, a #)
++
++-- mimoid keeps no call stack, so `error` is the same.
++errorWithoutStackTrace :: String -> a
++errorWithoutStackTrace = error
++
+ data Array i e
+    = Array            !i         -- the lower bound, l
+@@ -357,9 +361,24 @@
+ instance (Ix a, Show a, Show b) => Show (Array a b) where
+     showsPrec p a =
+-        showParen (p > appPrec) $
++        showParen (p > 10) $
+         showString "array " .
+-        showsPrec appPrec1 (bounds a) .
++        showsPrec 11 (bounds a) .
+         showChar ' ' .
+-        showsPrec appPrec1 (assocs a)
++        showsPrec 11 (assocs a)
++
++-- From GHC.Internal.Data.Foldable and GHC.Internal.Data.Traversable.
++instance Foldable (Array i) where
++    foldr = foldrElems
++    foldl = foldlElems
++    foldl' = foldlElems'
++    foldr' = foldrElems'
++    foldl1 = foldl1Elems
++    foldr1 = foldr1Elems
++    toList = elems
++    length = numElements
++    null a = numElements a == 0
++
++instance Ix i => Traversable (Array i) where
++    traverse f arr = listArray (bounds arr) `fmap` traverse f (elems arr)
+ 
+ {-# INLINE newSTArray #-}
+--- a/GHC/Ix.hs
++++ b/GHC/Ix.hs
+@@ -1,18 +1,22 @@
+ {-# LANGUAGE MagicHash #-}
+-{-# LANGUAGE NoImplicitPrelude #-}
+ 
+ -- Copyright   :  (c) The University of Glasgow, 1994-2000
+ 
+-module GHC.Internal.Ix (
++module GHC.Ix (
+         Ix(..), indexError
+     ) where
+ 
+-import GHC.Internal.Enum
+-import GHC.Internal.Num
+-import GHC.Internal.Base
+-import GHC.Internal.Real( fromIntegral )
+-import GHC.Internal.Show
+-import GHC.Tuple (Solo (..))
++import Data.Char (GeneralCategory)
++import Data.Proxy (Proxy (..))
++import Data.Void (Void, absurd)
++import GHC.Exts (Int (..), isTrue#, (<=#))
++import GHC.Int (Int16, Int32, Int64, Int8)
++import GHC.Word (Word16, Word32, Word64, Word8)
++import Numeric.Natural (Natural)
+ 
++-- mimoid keeps no call stack, so `error` is the same.
++errorWithoutStackTrace :: String -> a
++errorWithoutStackTrace = error
++
+ class (Ord a) => Ix a where
+     {-# MINIMAL range, (index | unsafeIndex), inRange #-}
+@@ -143,17 +147,61 @@
+     index b i = unsafeIndex b i
+ 
+-instance Ix a => Ix (Solo a) where -- as derived
++-- These four are in GHC.Internal.Int, and the next four in GHC.Internal.Word.
++instance Ix Int8 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral i - fromIntegral m
++    inRange (m,n) i     = m <= i && i <= n
+ 
+-    {-# INLINE range #-}
+-    range (MkSolo l, MkSolo u) =
+-      [ MkSolo i | i <- range (l,u) ]
++instance Ix Int16 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral i - fromIntegral m
++    inRange (m,n) i     = m <= i && i <= n
+ 
+-    {-# INLINE unsafeIndex #-}
+-    unsafeIndex (MkSolo l, MkSolo u) (MkSolo i) =
+-      unsafeIndex (l,u) i
++instance Ix Int32 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral i - fromIntegral m
++    inRange (m,n) i     = m <= i && i <= n
+ 
+-    {-# INLINE inRange #-}
+-    inRange (MkSolo l, MkSolo u) (MkSolo i) =
+-      inRange (l, u) i
++instance Ix Int64 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral i - fromIntegral m
++    inRange (m,n) i     = m <= i && i <= n
++
++instance Ix Word8 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral (i - m)
++    inRange (m,n) i     = m <= i && i <= n
++
++instance Ix Word16 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral (i - m)
++    inRange (m,n) i     = m <= i && i <= n
++
++instance Ix Word32 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral (i - m)
++    inRange (m,n) i     = m <= i && i <= n
++
++instance Ix Word64 where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromIntegral (i - m)
++    inRange (m,n) i     = m <= i && i <= n
++
++-- In GHC.Internal.Unicode and GHC.Internal.Data.Proxy. Here the modules of the types do not
++-- import this one.
++instance Ix GeneralCategory where
++    range (m,n)         = [m..n]
++    unsafeIndex (m,_) i = fromEnum i - fromEnum m
++    index b i | inRange b i = unsafeIndex b i
++              | otherwise   = hopelessIndexError
++    inRange (m,n) i     = m <= i && i <= n
++
++instance Ix (Proxy s) where
++    range _           = [Proxy]
++    index _ _         = 0
++    inRange _ _       = True
++    rangeSize _       = 1
++    unsafeIndex _ _   = 0
++    unsafeRangeSize _ = 1
+ 
+ instance (Ix a, Ix b) => Ix (a, b) where -- as derived
