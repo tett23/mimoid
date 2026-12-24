@@ -14,12 +14,12 @@ use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{
-    ModSrc, ModuleEnv, Program, funbind_head, fundeps::dependent_classes, imports_of, infer_module,
-    top_decls,
+    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module, main_binder,
+    name_of, top_decls,
 };
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
 use crate::resolve::{Resolver, Unresolved, is_closed};
-use crate::types::{FunDep, HaskellFamilyInstance, Overlap, Pred, Scheme, Ty};
+use crate::types::{FunDep, HaskellFamilyInstance, Overlap, Pred, Scheme, Ty, base_of};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
@@ -1393,10 +1393,18 @@ fn compile_loaded_with_options_and_exports(
 }
 
 fn has_main(root: &CstNode) -> bool {
-    top_decls(root)
-        .iter()
-        .filter_map(|td| td.child_rule("FunBind"))
-        .any(|fb| funbind_head(fb).is_some_and(|(n, _)| n == "main"))
+    let exports_main = || {
+        let items = root
+            .child_rule("ExportList")
+            .map(|l| l.child_rules("ExportItem"));
+        let names = items
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i.child_rule("QName"));
+        names.map(name_of).any(|n| base_of(&n) == "main")
+    };
+    top_decls(root).iter().any(|td| main_binder(td).is_some())
+        || module_name(root) == "Main" && exports_main()
 }
 
 /// For the tests of ADR 0283: compiles with every body of the base library if `all`, and also

@@ -1078,6 +1078,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 
 モジュール `Main`（`module` の宣言の無いソースを含む）が定義する `main` は、Haskell 2010 の 7 節のとおり `IO t` の型を持つ。モジュールの束縛を全て推論した後で、入口が `main` を `IO t` の型で使うものとして扱う。型注釈の無い `main = pure ()` の `Applicative` は `IO` に決まり、`main = Just ()` は型の誤りになる。
 `Main` でないモジュールの `main` は、ほかの名前と同じに扱う。
+`Main` が公開する `main` は、`import` したもの（`module Main (main) where import M (main)`、`module Main (M.main)`、`module Main (module M)`）でも、`(main, x) = …` のようにパターンで束縛したものでもよい。
 
 どこからも決まらない型変数は、`default` の宣言の型の列から選ぶ。宣言が無ければ `Integer`、`Double` の順に試し、全ての制約を満たす最初の型にする。
 選ぶのは、数のクラスの制約が一つ以上あり、全ての制約が標準のクラスのものであるときだけである。`OverloadedStrings` が有効なら、`IsString` の制約も数のクラスと同じに扱う。

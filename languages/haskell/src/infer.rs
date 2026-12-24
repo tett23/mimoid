@@ -288,6 +288,8 @@ pub struct TypeInfo {
     /// Whether `Strict` is on in the module.
     pub is_strict: bool,
     pub occs: HashMap<Key, Occ>,
+    /// The use of `main` that starts the program, in the module `Main`.
+    pub main: Option<Occ>,
     pub lits: HashMap<Key, LitTy>,
     /// The fixity of each operator between two operands.
     pub fixities: HashMap<Key, Fixity>,
@@ -815,6 +817,8 @@ pub struct Infer<'p> {
     type_args: Vec<TypeArg>,
     own_ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
     own_unsigned: BTreeSet<(String, String)>,
+    /// The node of the use of `main` that starts the program.
+    main: Option<Key>,
     occ_raw: Vec<(Key, String, String, Resolved, Vec<usize>, Ty)>,
     wild_records_raw: Vec<(Key, Vec<FieldOccRaw>)>,
     lit_raw: Vec<(Key, usize, bool)>,
@@ -5653,7 +5657,7 @@ fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
 
 pub fn is_exported(root: &CstNode, raw: &str) -> bool {
     match export_set(root) {
-        None => raw != "main",
+        None => true,
         Some(ex) => {
             let self_mod = root
                 .child_rule("ModId")
@@ -5662,7 +5666,7 @@ pub fn is_exported(root: &CstNode, raw: &str) -> bool {
             ex.iter().any(|item| match item {
                 ExportItemSpec::Entity(n, _, is_type) => n == raw && !is_type,
                 ExportItemSpec::Pattern(n) => n == raw,
-                ExportItemSpec::Module(m) => m == &self_mod && raw != "main",
+                ExportItemSpec::Module(m) => m == &self_mod,
             })
         }
     }
@@ -5802,6 +5806,7 @@ impl<'p> Infer<'p> {
             unpassed: BTreeSet::new(),
             defaults: env.defaults,
             var_uses: Vec::new(),
+            main: None,
             fresh_dict: 0,
             extensions: env.extensions,
             new_instances: Vec::new(),
@@ -7491,7 +7496,7 @@ impl<'p> Infer<'p> {
         self.check_pat_syns(true)?;
         self.default_decl(decls)?;
         self.binding_group(&binds, true)?;
-        self.use_main(decls)?;
+        self.use_main(m, decls)?;
         self.check_pat_syns(false)?;
         // Class default methods.
         for (class, cb) in &di.classes {
@@ -7517,21 +7522,31 @@ impl<'p> Infer<'p> {
         self.finish_constraints()
     }
 
-    /// `main` of the module `Main` has a type `IO t` (Haskell 2010, chapter 7). As in GHC, the
-    /// program is a use of `main` at that type, and its place is the first clause.
-    fn use_main(&mut self, decls: &[&CstNode]) -> R<()> {
+    /// The `main` that the module `Main` defines or exports has a type `IO t` (Haskell 2010,
+    /// chapter 7). As in GHC, the program is a use of `main` at that type.
+    fn use_main(&mut self, m: &ModSrc, decls: &[&CstNode]) -> R<()> {
         if self.module != "Main" {
             return Ok(());
         }
-        let is_main = |b: &&CstNode| funbind_head(b).is_some_and(|(n, _)| n == "main");
-        let mut clauses = decls.iter().filter_map(|td| td.child_rule("FunBind"));
-        let Some(clause) = clauses.find(is_main) else {
-            return Ok(());
+        let exported = self.exported_main(m.root);
+        let own = || {
+            decls
+                .iter()
+                .find_map(|td| main_binder(td))
+                .map(|n| ("main".to_owned(), n))
         };
-        let t = self.var_occ_at(clause, "main", clause)?;
+        let (name, node) = match exported {
+            Some((name, node)) if !matches!(name.as_str(), "main" | "Main.main") => (name, node),
+            other => match own().or(other) {
+                Some(main) => main,
+                None => return Ok(()),
+            },
+        };
+        let t = self.var_occ_at(node, &name, node)?;
+        self.main = Some(key(node));
         let io = tapp(tcon("Prelude.IO"), self.fresh());
         self.unify_at(&t, &io, "the type of 'main', which has to be 'IO t'")
-            .map_err(|e| at_place(place(clause), &e))
+            .map_err(|e| at_place(place(node), &e))
     }
 
     /// Decides what the inferred bodies left open.
@@ -7944,6 +7959,7 @@ impl<'p> Infer<'p> {
                 },
             );
         }
+        info.main = self.main.take().and_then(|k| info.occs.get(&k).cloned());
         for (k, entries) in std::mem::take(&mut self.wild_records_raw) {
             let mut resolved = Vec::with_capacity(entries.len());
             for (field, name, module, res, ids, ty) in entries {
@@ -8015,6 +8031,13 @@ impl<'p> Infer<'p> {
             ..TypeInfo::default()
         };
         self.finish_bodies(&mut info)?;
+        // The defaults have decided variables of the types of restricted bindings. Another
+        // module cannot look them up.
+        let mut own = std::mem::take(&mut self.own_top);
+        for v in own.values_mut() {
+            Arc::make_mut(v).scheme = self.zonk_scheme(&v.scheme);
+        }
+        self.own_top = own;
         let n = self.prog.instances.len();
         info.module_instances = (n..n + self.new_instances.len()).collect();
         info.fn_syms = self
@@ -8125,6 +8148,29 @@ fn contains_view_pat(n: &CstNode) -> bool {
         return true;
     }
     n.children.iter().any(contains_view_pat)
+}
+
+/// The node that stands for the `main` that `td` binds: the clause, or the variable in a pattern.
+pub(crate) fn main_binder(td: &CstNode) -> Option<&CstNode> {
+    fn variable(n: &CstNode) -> Option<&CstNode> {
+        let named = match n.kind.as_str() {
+            "QName" => name_of(n) == "main",
+            "VarId" => text(n) == "main",
+            _ => false,
+        };
+        if named && !n.is_token {
+            return Some(n);
+        }
+        n.children.iter().find_map(variable)
+    }
+    let fb = td.child_rule("FunBind")?;
+    if let Some((name, _)) = funbind_head(fb) {
+        return (name == "main").then_some(fb);
+    }
+    let mut names = BTreeSet::new();
+    pattern_binders(fb, &mut names);
+    let lhs = fb.child_rule("FunBindAt")?.child_rule("LhsExpr")?;
+    names.contains("main").then(|| variable(lhs)).flatten()
 }
 
 /// Variables bound by a pattern binding's left-hand side.

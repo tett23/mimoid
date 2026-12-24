@@ -24,6 +24,7 @@ fn main_without_a_signature_can_do_nothing() {
         "main = go where go = pure ()\n",
         "main = let go = return () in go\n",
         "main = go\ngo = pure ()\n",
+        "(main, x) = (pure (), 1)\n",
         "{-# LANGUAGE NoMonomorphismRestriction #-}\nmain = pure ()\nother :: Maybe ()\nother = main\n",
     ] {
         let out = compile_program_with_options(

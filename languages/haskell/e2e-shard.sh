@@ -14,7 +14,7 @@
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
 # run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0197, adr0199, adr0202, adr0204, adr0210, adr0221_solver and adr0283 are estimates from macOS.
+# The rows of adr0197, adr0199, adr0202, adr0204, adr0210, adr0221_solver, adr0283 and main_type are estimates from macOS.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -40,6 +40,7 @@ adr0221_solver::adr0221_i2_instance_order_does_not_matter 47
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
 adr0283::adr0283_i1_used_bodies_give_the_same_core 32
 adr0283::adr0283_i2_every_library_body_compiles 27
+main_type::programs_with_main_match_ghc 32
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0221::adr0221_i1_programs_match_ghc 39
 adr0223::adr0223_a4_infix_programs_match_ghc_2 39
