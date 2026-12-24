@@ -97,7 +97,11 @@ jobs:
           # shellcheck disable=SC2086 # One argument for each loop.
           ROUNDS=4 sh head/benchmarks/auto-simd/positions.sh "$RUNNER_TEMP/simd" $loops > "$RUNNER_TEMP/positions.md"
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/positions.md"
-          sh "$judge" "$RUNNER_TEMP/positions.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          # A pipe into tee would hide the exit status of the judge.
+          status=0
+          sh "$judge" "$RUNNER_TEMP/positions.md" > "$RUNNER_TEMP/over.txt" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/over.txt"
+          exit "$status"
       - name: Keep the measurements
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
