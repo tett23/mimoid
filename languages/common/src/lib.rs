@@ -8,6 +8,7 @@ pub mod ast_kit;
 pub mod busy_exe;
 pub mod cli;
 pub mod exact;
+pub mod float_text;
 pub mod harness;
 pub mod hex_float;
 pub mod ir;
