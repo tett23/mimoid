@@ -1598,6 +1598,7 @@ enum Failure {
     DivideByZero,
     Overflow,
     Underflow,
+    RatioZeroDenominator,
 }
 
 impl Failure {
@@ -1613,6 +1614,7 @@ impl Failure {
             Failure::DivideByZero => "divideByZeroFailure",
             Failure::Overflow => "overflowFailure",
             Failure::Underflow => "underflowFailure",
+            Failure::RatioZeroDenominator => "ratioZeroDenominatorFailure",
         }
     }
 
@@ -2292,7 +2294,7 @@ fn prim_arity(name: &str) -> Option<usize> {
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
-        "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" => 0,
+        "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
         "bytesFill" | "arrayCopyOne" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
@@ -3448,6 +3450,7 @@ impl Lw<'_> {
             "raiseDivideByZero" => Failure::DivideByZero.throw(Vec::new()),
             "raiseOverflow" => Failure::Overflow.throw(Vec::new()),
             "raiseUnderflow" => Failure::Underflow.throw(Vec::new()),
+            "raiseRatioZeroDenominator" => Failure::RatioZeroDenominator.throw(Vec::new()),
             // Throws the value itself, with no closure of an action.
             "throw" => throw_expr(force(next())),
             "strPack" => {

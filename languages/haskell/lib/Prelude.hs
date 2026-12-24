@@ -99,7 +99,7 @@ prim'ioBind :: IO a -> (a -> IO b) -> IO b
 prim'ioThen :: IO a -> IO b -> IO b
 prim'putStr :: String -> IO ()
 prim'error :: String -> a
-prim'raiseDivideByZero, prim'raiseOverflow, prim'raiseUnderflow :: a
+prim'raiseDivideByZero, prim'raiseOverflow, prim'raiseUnderflow, prim'raiseRatioZeroDenominator :: a
 prim'raiseUserError :: String -> a
 prim'seq :: a -> b -> b
 prim'unsafeCoerce :: a -> b
@@ -1400,7 +1400,7 @@ instance Show Float where
 -- Ratio (ADR 0188) ----------------------------------------------------------------
 
 prim'ratioZeroError :: a
-prim'ratioZeroError = prim'error "Ratio has zero denominator"
+prim'ratioZeroError = prim'raiseRatioZeroDenominator
 
 -- The fraction of a numerator and a denominator that is not negative.
 prim'reduce :: Integral a => a -> a -> Ratio a

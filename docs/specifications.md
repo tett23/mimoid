@@ -810,7 +810,7 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 四則、比較、`show`、`read`、列挙の値は GHC と同じである。
 `Ratio Int` のように幅のある型の `Ratio` は、GHC と同じ順で計算し、途中であふれた値も GHC と同じになる。ただし、`minBound` を `gcd` に渡す計算の値は、GHC と違うことがある。
 `Ratio Integer` は、掛ける前に共通の因数で割り、小さい数どうしを計算する。
-分母が `0` になる計算は、`Ratio has zero denominator` の例外を投げる。
+分母が `0` になる計算は、`ArithException` の `RatioZeroDenominator` を投げる。
 `Data.Ratio` は `Ratio`、`Rational`、`%`、`numerator`、`denominator`、`approxRational` を公開する。構築子 `:%` は公開しない。`Prelude` は、このうち `Rational` だけを公開する。
 
 `RealFrac` は Haskell 2010 のメソッドの全てを持ち、`Double`、`Float`、`Ratio`、`CDouble`、`CFloat` をインスタンスに持つ。

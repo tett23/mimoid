@@ -167,7 +167,7 @@ fn adr0188_i7_show_read_enum_and_read_float() {
     );
 }
 
-/// GHC throws an `ArithException`. ADR 0190 changes the type of the exception.
+/// The exception is an `ArithException`, as in GHC.
 #[test]
 fn adr0188_i8_zero_denominator_throws_when_used() {
     let cases = [
@@ -184,14 +184,14 @@ fn adr0188_i8_zero_denominator_throws_when_used() {
         "module Main where\nimport Control.Exception\nimport Data.Ratio\n\
          attempt :: Show a => a -> IO ()\n\
          attempt x = do\n  r <- try (evaluate x)\n  case r of\n\
-         \x20   Left (ErrorCall m) -> putStrLn m\n    Right v -> print v\n\
+         \x20   Left RatioZeroDenominator -> putStrLn \"zero\"\n    Left e -> throwIO e\n    Right v -> print v\n\
          main :: IO ()\nmain = do\n",
     );
     for c in cases {
         source.push_str(&format!("  attempt ({c})\n"));
     }
     source.push_str("  print (fst (1 :: Int, 1 % 0 :: Rational))\n");
-    let mut expected = "Ratio has zero denominator\n".repeat(cases.len());
+    let mut expected = "zero\n".repeat(cases.len());
     expected.push_str("1\n");
     check(&source, &expected);
 }
