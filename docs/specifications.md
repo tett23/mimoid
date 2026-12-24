@@ -576,8 +576,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | 扱い | 拡張 |
 | --- | --- |
 | 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StrictData`、`UndecidableInstances` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExtendedLiterals`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DefaultSignatures`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExtendedLiterals`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -890,6 +890,11 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 - 左の引数を同じ型にでき、そのとき右の引数を同じ型にできないインスタンスが見えていれば、`functional dependency 'a -> b' of class 'Main.C' conflicts between instances` のエラーになる。見えるのは、同じモジュールと、直接か間接に import したモジュールのインスタンスである。import したものどうしは比べない。
 - 右の引数の型変数が左の引数から決まらなければ、`instance 'Main.C [a] b' does not determine 'b'` のエラーになる。`UndecidableInstances` があれば、インスタンスの文脈の従属をたどって決まるものも認める。
 
+クラスの宣言には、メソッドの既定の本体の型を `default p :: Show a => a -> String` のように書ける（[ADR 0210](adr/0210-add-functional-dependencies-and-default-signatures.md)）。
+注釈の型は、文脈を除けば、型変数の名前のほかはメソッドの型と同じでなければならない。注釈には既定の本体が要る。
+既定の本体は、クラスの宣言で一度だけ、注釈の型で検査する。インスタンスが無くても、本体の誤りを報告する。
+既定の本体を使うインスタンスは、注釈の文脈の制約を、インスタンスの文脈、そのインスタンス自身、メソッドの文脈から解く。解けなければ、インスタンスの宣言の位置で `no instance for 'Show T' (needed by the default definition of 'p')` のエラーになる。メソッドを自分で定義したインスタンスでは解かない。
+
 インスタンスは、GHC と同じ規則で選ぶ。当てはまるものが二つ以上あるときは、より特殊なものを選ぶ。選べるのは、広いほうに `{-# OVERLAPPABLE #-}` か `{-# OVERLAPS #-}`、特殊なほうに `{-# OVERLAPPING #-}` か `{-# OVERLAPS #-}` があるときである。`{-# INCOHERENT #-}` は `OVERLAPS` の働きも持つ。
 一つに決まらなければ `overlapping instances for 'Main.C String': Main.C [a], Main.C String` のエラーになる。今は当てはまらないが、型変数を決めれば当てはまるインスタンスがあるときも、選ばない。`INCOHERENT` のインスタンスは、この邪魔をしない。
 `INCOHERENT` のほかでは、インスタンスを宣言する順は結果に影響しない。型変数の名前のほかが同じ頭のインスタンスを二つ宣言すると `duplicate instance` のエラーになる。
@@ -913,6 +918,8 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 | インスタンスの上位のクラスと、従属の検査 | `instance` の後の、文脈か頭 |
 | クラスの引数でない型変数を持つ従属 | その従属 |
 | 導出したインスタンス | `deriving` の中のクラスの名前 |
+| 既定の型注釈が要る制約 | `instance` の後の、文脈か頭 |
+| 既定の型注釈 | メソッドの名前。本体が無いときは `class` |
 | 型から決まらない型変数 | 型注釈、メソッドの宣言、型注釈の無い束縛 |
 | 引数の数が違うクラス | そのクラスの名前 |
 

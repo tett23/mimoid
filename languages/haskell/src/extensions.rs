@@ -87,7 +87,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("DataKinds", RejectUse),
     ext("DatatypeContexts", Syntax),
     ext("DeepSubsumption", Syntax),
-    ext("DefaultSignatures", RejectUse),
+    ext("DefaultSignatures", Syntax),
     ext("DeriveAnyClass", RejectUse),
     ext("DeriveDataTypeable", RejectUse),
     ext("DeriveFoldable", RejectUse),

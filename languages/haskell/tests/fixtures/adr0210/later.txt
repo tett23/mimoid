@@ -99,6 +99,15 @@ main = print (map enc [A 5, B 6 7, C])
 --- output
 [[0,5],[1,0,6,7],[1,1]]
 
+# stage 6: `~`
+=== ds fundep default
+{-# LANGUAGE DefaultSignatures, FunctionalDependencies #-}
+class W i f | f -> i where { im :: (i -> a -> b) -> f a -> f b; default im :: (i ~ Int, f ~ []) => (i -> a -> b) -> f a -> f b; im k = zipWith k [0 ..] }
+instance W Int []
+main = print (im (,) "ab")
+--- output
+[(0,'a'),(1,'b')]
+
 # stage 5: deriving
 === fd deriving newtype through transformer
 {-# LANGUAGE FunctionalDependencies, GeneralizedNewtypeDeriving #-}
