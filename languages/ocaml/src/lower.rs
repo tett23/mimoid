@@ -1746,6 +1746,9 @@ struct LowerCtx {
     records: Vec<RecordDef>,
     /// The record types of the inner modules that are done.
     seen_records: Vec<RecordDef>,
+    /// The nested modules of this file that are not defined yet: a name before them means
+    /// another module.
+    later_modules: BTreeSet<ModulePath>,
     /// The type of the record literal or pattern that is the argument of `A of { .. }`.
     inline: Option<RecordDef>,
     fn_ret_float: BTreeMap<String, bool>,
@@ -1906,6 +1909,7 @@ impl LowerCtx {
             known_ctors: BTreeMap::new(),
             records: Vec::new(),
             seen_records: Vec::new(),
+            later_modules: BTreeSet::new(),
             inline: None,
             fn_ret_float: BTreeMap::new(),
             module_path,
@@ -2171,6 +2175,9 @@ impl LowerCtx {
         let Some(st) = st else {
             return Ok(());
         };
+        for (name, _) in nested_structs(&try_flat_items(Some(st))?) {
+            self.later_modules.insert(self.module_path.child(&name));
+        }
         for ch in st.children.iter().filter(|c| !c.is_token) {
             match ch.kind.as_str() {
                 "StrExp" => self.lower_str_exp(ch)?,
@@ -2620,6 +2627,7 @@ impl LowerCtx {
                             .child_rule("ModuleName")
                             .map(|m| m.collect_text().trim().to_owned())
                             .unwrap_or_else(|| "_".to_owned());
+                        self.later_modules.remove(&self.module_path.child(&name));
                         if let Some(mb_body) = mb_body
                             && let Some(def) = extract_functor_def(
                                 &self.module_path,
@@ -3148,6 +3156,19 @@ impl LowerCtx {
         Ok(())
     }
 
+    /// `ProgramEnv::find_nested_module` among the modules that are already defined.
+    fn find_nested_module(&self, qual: &[String]) -> Option<ModulePath> {
+        let from = &self.module_path;
+        from.ancestors()
+            .map(|m| ModulePath(m.0.iter().chain(qual).cloned().collect()))
+            .find(|p| {
+                !qual.is_empty()
+                    && !from.0.starts_with(&p.0)
+                    && !self.later_modules.iter().any(|l| p.0.starts_with(&l.0))
+                    && self.env.has_module(p)
+            })
+    }
+
     /// Resolve the qualifier `M` of `M.x`: nested modules, multi-hop module aliases across
     /// scopes and modules, input modules, and opened modules (ADR 0052, ADR 0056, ADR 0083).
     fn resolve_module_ref(&self, qual: &[String]) -> Option<ModRef> {
@@ -3180,7 +3201,7 @@ impl LowerCtx {
                     continue;
                 }
             }
-            if let Some(p) = self.env.find_nested_module(&self.module_path, &cur) {
+            if let Some(p) = self.find_nested_module(&cur) {
                 return classify(p);
             }
             if let Some(r) = classify(ModulePath(cur.clone())) {
@@ -3192,8 +3213,7 @@ impl LowerCtx {
                 let alias_name = &cur[split_idx];
                 let more = &cur[split_idx + 1..];
                 let prefix_mod = self
-                    .env
-                    .find_nested_module(&self.module_path, prefix)
+                    .find_nested_module(prefix)
                     .unwrap_or_else(|| ModulePath(prefix.to_vec()));
                 if let Some(alias) = self
                     .env
@@ -3742,6 +3762,12 @@ impl LowerCtx {
                     )));
                 }
                 let idx = self.lower_seq_expr(idx_seq, env, scope)?.expr;
+                // `a.(i) <- v` is `Array.set a i v`.
+                if self.is_redefined("Array", "set", env) {
+                    let path = ["Array".to_owned(), "set".to_owned()];
+                    let args = [arr, idx, rhs].map(TypedExpr::scalar).to_vec();
+                    return self.lower_ocaml_call(node, &path, &[], args, env, scope);
+                }
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::ArraySet,
                     vec![arr, idx, rhs],
@@ -3770,9 +3796,17 @@ impl LowerCtx {
         // TupleExpr := Expr (ref assignment)
         if let Some(te) = node.child_rule("TupleExpr") {
             if let Some(rhs_e) = node.child_rule("Expr") {
-                let lhs = self.lower_tuple_expr(te, env, scope)?.expr;
-                let rhs = self.lower_expr(rhs_e, env, scope)?.expr;
-                return Ok(TypedExpr::scalar(prim(PrimOp::RefSet, vec![lhs, rhs])));
+                let lhs = self.lower_tuple_expr(te, env, scope)?;
+                let rhs = self.lower_expr(rhs_e, env, scope)?;
+                if let Some(call) =
+                    self.lower_redefined_operator(":=", node, &[&lhs, &rhs], env, scope)?
+                {
+                    return Ok(call);
+                }
+                return Ok(TypedExpr::scalar(prim(
+                    PrimOp::RefSet,
+                    vec![lhs.expr, rhs.expr],
+                )));
             }
             return self.lower_tuple_expr(te, env, scope);
         }
@@ -3813,6 +3847,14 @@ impl LowerCtx {
         let lhs = self.lower_and_expr(node.child_rule("AndExpr").unwrap(), env, scope)?;
         if let Some(rhs) = node.child_rule("OrExpr") {
             let r = self.lower_or_expr(rhs, env, scope)?;
+            let op = if node.child_rule("BarBar").is_some() {
+                "||"
+            } else {
+                "or"
+            };
+            if let Some(call) = self.lower_redefined_operator(op, node, &[&lhs, &r], env, scope)? {
+                return Ok(call);
+            }
             return Ok(TypedExpr::scalar(if_else(lhs.expr, bool_lit(true), r.expr)));
         }
         Ok(lhs)
@@ -3827,6 +3869,14 @@ impl LowerCtx {
         let lhs = self.lower_cmp_expr(node.child_rule("CmpExpr").unwrap(), env, scope)?;
         if let Some(rhs) = node.child_rule("AndExpr") {
             let r = self.lower_and_expr(rhs, env, scope)?;
+            let op = if node.child_rule("AmpAmp").is_some() {
+                "&&"
+            } else {
+                "&"
+            };
+            if let Some(call) = self.lower_redefined_operator(op, node, &[&lhs, &r], env, scope)? {
+                return Ok(call);
+            }
             return Ok(TypedExpr::scalar(if_else(
                 lhs.expr,
                 r.expr,
@@ -3850,6 +3900,11 @@ impl LowerCtx {
                 .map(|t| t.collect_text())
                 .unwrap_or_else(|| "=".to_owned());
             let op_txt = op_txt.trim();
+            if let Some(call) =
+                self.lower_redefined_operator(op_txt, node, &[&lhs, &rhs], env, scope)?
+            {
+                return Ok(call);
+            }
             if !matches!(op_txt, "=" | "==" | "<>" | "!=" | "<" | "<=" | ">" | ">=")
                 && let Some(op) = node.child_rule("Op0")
             {
@@ -3889,6 +3944,11 @@ impl LowerCtx {
                 .child_rule("Op1")
                 .map(|t| t.collect_text())
                 .unwrap_or_else(|| "^".to_owned());
+            if let Some(call) =
+                self.lower_redefined_operator(op.trim(), node, &[&lhs, &r], env, scope)?
+            {
+                return Ok(call);
+            }
             if op.trim() == "^" {
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::Append,
@@ -3934,6 +3994,11 @@ impl LowerCtx {
                 .child_rule("Op2")
                 .map(|t| t.collect_text())
                 .unwrap_or_else(|| "+".to_owned());
+            if let Some(call) =
+                self.lower_redefined_operator(op.trim(), node, &[&lhs, &rhs], env, scope)?
+            {
+                return Ok(call);
+            }
             return Ok(match op.trim() {
                 "+." => TypedExpr::float(prim(PrimOp::FAdd, vec![lhs.expr, rhs.expr])),
                 "-." => TypedExpr::float(prim(PrimOp::FSub, vec![lhs.expr, rhs.expr])),
@@ -3961,6 +4026,11 @@ impl LowerCtx {
                 .child_rule("Op3")
                 .map(|t| t.collect_text())
                 .unwrap_or_else(|| "*".to_owned());
+            if let Some(call) =
+                self.lower_redefined_operator(op.trim(), node, &[&lhs, &rhs], env, scope)?
+            {
+                return Ok(call);
+            }
             return Ok(match op.trim() {
                 "*." => TypedExpr::float(prim(PrimOp::FMul, vec![lhs.expr, rhs.expr])),
                 "/." => TypedExpr::float(prim(PrimOp::FDiv, vec![lhs.expr, rhs.expr])),
@@ -3993,6 +4063,11 @@ impl LowerCtx {
                 .map(|t| t.collect_text())
                 .unwrap_or_default();
             let op = op.trim();
+            if let Some(call) =
+                self.lower_redefined_operator(op, node, &[&lhs, &rhs], env, scope)?
+            {
+                return Ok(call);
+            }
             if op == "lsl" {
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::Shl,
@@ -4032,6 +4107,45 @@ impl LowerCtx {
         self.lower_ocaml_call(op, &[name], &[], vec![lhs, rhs], env, scope)
     }
 
+    /// Whether the name `name` means something else than the value of the module `library` of
+    /// the standard library: `let ( + ) a b = ..`, a parameter, an `open`.
+    fn is_redefined(&self, library: &str, name: &str, env: &BTreeMap<String, Binding>) -> bool {
+        let is_value = |k: &NameKind| matches!(k, NameKind::Function { .. } | NameKind::Value);
+        let path = if library == stdlib::STDLIB {
+            if env.contains_key(name) {
+                return true;
+            }
+            vec![name.to_owned()]
+        } else {
+            vec![library.to_owned(), name.to_owned()]
+        };
+        let library = ModulePath(vec![library.to_owned()]);
+        self.resolve_value(&path).is_some_and(|(sym, _)| {
+            self.env
+                .lookup_public_kind(&library, name, is_value)
+                .is_none_or(|n| n.symbol != sym)
+        })
+    }
+
+    /// The call of the operator `op` when the program defines it again; a primitive computes
+    /// the operator of the standard library.
+    fn lower_redefined_operator(
+        &mut self,
+        op: &str,
+        node: &CstNode,
+        args: &[&TypedExpr],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<Option<TypedExpr>, String> {
+        let name = format!("({op})");
+        if !self.is_redefined(stdlib::STDLIB, &name, env) {
+            return Ok(None);
+        }
+        let args = args.iter().map(|a| (*a).clone()).collect();
+        self.lower_ocaml_call(node, &[name], &[], args, env, scope)
+            .map(Some)
+    }
+
     fn lower_unary_expr(
         &mut self,
         node: &CstNode,
@@ -4040,6 +4154,23 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         if let Some(inner) = node.child_rule("UnaryExpr") {
             let v = self.lower_unary_expr(inner, env, scope)?;
+            // `-1` is a constant, and `-x` is `( ~- ) x`.
+            let op = [
+                ("MinusDot", "~-."),
+                ("Minus", "~-"),
+                ("PlusDot", "~+."),
+                ("Plus", "~+"),
+            ]
+            .into_iter()
+            .find(|(token, _)| node.child_rule(token).is_some());
+            let is_constant = inner
+                .find_first("Constant")
+                .is_some_and(|c| c.collect_text().trim() == inner.collect_text().trim());
+            if let Some((_, op)) = op.filter(|_| !is_constant)
+                && let Some(call) = self.lower_redefined_operator(op, node, &[&v], env, scope)?
+            {
+                return Ok(call);
+            }
             if node.child_rule("MinusDot").is_some() {
                 return Ok(TypedExpr::float(prim(PrimOp::FNeg, vec![v.expr])));
             }
@@ -4222,7 +4353,11 @@ impl LowerCtx {
         }
 
         let joined = self.builtin_path(path);
-        if joined == "Format.pp_print_float" && args.len() == 2 {
+        let name = path.last().map_or("", String::as_str);
+        let is_format = self
+            .resolve_value(path)
+            .is_none_or(|(sym, _)| sym == format!("Format__{name}"));
+        if joined == "Format.pp_print_float" && is_format && args.len() == 2 {
             let s = prim(
                 PrimOp::IntToStr,
                 vec![prim(PrimOp::FloatToInt, vec![args[1].expr.clone()])],
@@ -4234,6 +4369,7 @@ impl LowerCtx {
             }
         }
         if joined == "Format.pp_print_list"
+            && is_format
             && args.len() == 4
             && let Some((sym, 4)) =
                 self.resolve_value(&["Format".to_owned(), "_pp_print_list_sep".to_owned()])
@@ -5390,8 +5526,16 @@ impl LowerCtx {
                         self.lower_bigarray_access(base.expr, idxs, None),
                     ));
                 }
-                let idx = self.lower_seq_expr(idx_seq, env, scope)?.expr;
-                if sd.child_rule("LB").is_some() {
+                let idx = self.lower_seq_expr(idx_seq, env, scope)?;
+                // `s.[i]` is `String.get s i`, and `a.(i)` is `Array.get a i`.
+                let string = sd.child_rule("LB").is_some();
+                let module = if string { "String" } else { "Array" };
+                if self.is_redefined(module, "get", env) {
+                    let path = [module.to_owned(), "get".to_owned()];
+                    return self.lower_ocaml_call(sd, &path, &[], vec![base, idx], env, scope);
+                }
+                let idx = idx.expr;
+                if string {
                     let get = externs::lookup("%string_safe_get").unwrap();
                     let (sv, iv) = (self.fresh.fresh("_ss"), self.fresh.fresh("_si"));
                     let e = get(&mut self.fresh, &[var(&sv), var(&iv)]);
@@ -5551,6 +5695,9 @@ impl LowerCtx {
             && let Some(inner) = sa.child_rule("SimpleAtom")
         {
             let r = self.lower_simple_atom(inner, env, scope)?;
+            if let Some(call) = self.lower_redefined_operator("!", sa, &[&r], env, scope)? {
+                return Ok(call);
+            }
             return Ok(TypedExpr::scalar(prim(PrimOp::RefGet, vec![r.expr])));
         }
         // [| e1; e2; ... |]
