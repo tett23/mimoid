@@ -2256,6 +2256,10 @@ enum Pat {
     ErasedStateVars(Vec<String>, Box<Pat>),
     /// View pattern `(expr -> pat)` (ADR 0136).
     View(CstNode, Box<Pat>),
+    /// A pattern whose variables, which no source name equals, are matched against the other
+    /// patterns in this order: the fields of a record pattern in the order in which they are
+    /// written (ADR 0183), which a view pattern can depend on (ADR 0136).
+    InOrder(Box<Pat>, Vec<(String, Pat)>),
     /// Pattern synonym match `P p1 ... pk` lowered via matcher symbol (ADR 0136).
     Syn(String, usize, Vec<Pat>),
 }
@@ -2277,6 +2281,11 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
         }
         Pat::Bang(inner) | Pat::Lazy(inner, _) => collect_pat_vars(inner, out),
         Pat::View(_, inner) => collect_pat_vars(inner, out),
+        Pat::InOrder(_, rest) => {
+            for (_, p) in rest {
+                collect_pat_vars(p, out);
+            }
+        }
         Pat::Con(_, args) | Pat::Syn(_, _, args) => {
             for a in args {
                 collect_pat_vars(a, out);
@@ -4827,6 +4836,7 @@ impl Lw<'_> {
     /// Whether matching `p` always evaluates the value (ADR 0262).
     fn forces(&self, p: &Pat) -> bool {
         match under_as(p) {
+            Pat::InOrder(record, _) => self.forces(record),
             Pat::Wild
             | Pat::Var(_)
             | Pat::Dict(_)
@@ -5323,6 +5333,7 @@ impl Lw<'_> {
             };
             let mut args = vec![Pat::Wild; arity];
             let mut seen = BTreeSet::new();
+            let mut written = Vec::new();
             let mut has_dots = false;
             for fb in rb.child_rules("FieldBind") {
                 if fb.has_token("..") {
@@ -5335,6 +5346,7 @@ impl Lw<'_> {
                     .iter()
                     .position(|x| *x == f)
                     .ok_or_else(|| format!("{label} has no field '{f}'"))?;
+                written.push(idx);
                 args[idx] = if let Some(e) = fb.child_rule("Expr") {
                     self.pat_expr(e)?
                 } else {
@@ -5348,13 +5360,27 @@ impl Lw<'_> {
                     }
                 }
             }
-            if let Some(match_sym) = syn_info {
-                return Ok(Pat::Syn(match_sym, arity, args));
+            let mut rest = Vec::new();
+            let binds_only = |p: &Pat| matches!(p, Pat::Var(_) | Pat::Wild | Pat::Lazy(..));
+            if !written.is_sorted() && !args.iter().all(binds_only) {
+                for i in written {
+                    let field = format!("field {i}");
+                    let p = std::mem::replace(&mut args[i], Pat::Var(field.clone()));
+                    rest.push((field, p));
+                }
             }
-            return Ok(Pat::Con(
-                self.ctor(&o.module, &o.name)?,
-                self.with_pattern_dicts(qn, args),
-            ));
+            let record = match syn_info {
+                Some(match_sym) => Pat::Syn(match_sym, arity, args),
+                None => Pat::Con(
+                    self.ctor(&o.module, &o.name)?,
+                    self.with_pattern_dicts(qn, args),
+                ),
+            };
+            return Ok(if rest.is_empty() {
+                record
+            } else {
+                Pat::InOrder(Box::new(record), rest)
+            });
         }
         self.pat_common(se)
     }
@@ -5593,6 +5619,16 @@ impl Lw<'_> {
                 }
                 let body = k(self)?;
                 Ok(wrap(binds, body))
+            }
+            Pat::InOrder(record, rest) => {
+                let (fields, ps): (Vec<_>, Vec<_>) = rest.iter().cloned().unzip();
+                self.pat(record, v, fail, &mut |s| {
+                    let vs = fields
+                        .iter()
+                        .map(|f| s.lookup_local(f))
+                        .collect::<R<Vec<_>>>()?;
+                    s.pats(&ps, &vs, fail, k)
+                })
             }
             Pat::View(view_node, inner) => {
                 let f = self.expr(view_node)?;
@@ -6633,6 +6669,7 @@ impl Lw<'_> {
             | Pat::As(_, _)
             | Pat::Lazy(..)
             | Pat::View(_, _)
+            | Pat::InOrder(_, _)
             | Pat::ErasedStateVars(_, _) => {
                 Err("pattern cannot be used in an implicit bidirectional builder".to_owned())
             }

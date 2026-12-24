@@ -80,6 +80,46 @@ main = do
 exception
 2
 exception
+=== i1 record fields in the order of the pattern
+{-# LANGUAGE PatternSynonyms #-}
+import Control.Exception
+data P = P {i :: Int, l :: String, k :: Int}
+pattern S :: Int -> String -> P
+pattern S {si, sl} <- P si sl _
+f :: P -> String
+f P {l = [], i = 0} = "empty and zero"
+f P {i = 1, l = "x"} = "one and x"
+f P {k = !_, l = 'y' : _} = "k and y"
+f _ = "other"
+g :: P -> String
+g S {sl = [], si = 0} = "empty and zero"
+g _ = "other"
+h :: P -> Int
+h P {l = m, i = n} = length m + n
+main = do
+  let shown p r = do
+        x <- try (evaluate (length r)) :: IO (Either ErrorCall Int)
+        putStrLn (p ++ either (const "exception") (const r) x)
+      u = undefined
+  shown "f1 " (f (P 0 "" 0))
+  shown "f2 " (f (P 1 "x" u))
+  shown "f3 " (f (P u "x" 0))
+  shown "f4 " (f (P 2 "y" 0))
+  shown "f5 " (f (P 2 "z" u))
+  shown "f6 " (f (P 0 u 0))
+  shown "g1 " (g (P 0 "" u))
+  shown "g2 " (g (P u "x" u))
+  print (h (P 3 "ab" u))
+--- output
+f1 empty and zero
+f2 one and x
+f3 exception
+f4 k and y
+f5 exception
+f6 exception
+g1 empty and zero
+g2 other
+5
 === i1 view pattern
 {-# LANGUAGE ViewPatterns #-}
 import Control.Exception
