@@ -2004,7 +2004,7 @@ fn prim_arity(name: &str) -> Option<usize> {
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
-        "bytesFill" => 4,
+        "bytesFill" | "arrayCopyOne" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
         | "integerToDecimal" | "packedLen" | "negInt" | "negDouble" | "absDouble"
@@ -3094,6 +3094,18 @@ impl Lw<'_> {
                 let a = force(next());
                 let i = force(next());
                 prim(PrimOp::ArrayGet, vec![a, i])
+            }
+            // Copies one element at once, without evaluating it (ADR 0205).
+            "arrayCopyOne" => {
+                let [dst, i, src, j] = [(); 4].map(|()| force(next()));
+                let x = self.fresh("_x");
+                let done = self.fresh("_u");
+                let set = prim(PrimOp::ArraySet, vec![dst, i, var(x.clone())]);
+                let_in(
+                    x,
+                    prim(PrimOp::ArrayGet, vec![src, j]),
+                    let_in(done, set, unit()),
+                )
             }
             "runIO" => call_closure(force(next()), vec![unit()]),
             "unsafeCoerce" => next(),
