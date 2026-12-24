@@ -5,6 +5,10 @@
 //! inference brings into scope in every module, so that it works whatever the module
 //! imports.
 
+mod functor;
+
+pub(crate) use functor::DERIVED_CONTEXT;
+
 use crate::infer::declared_fixities;
 use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use crate::normalize::INFIX_CON;
@@ -383,6 +387,24 @@ fn derive_ix(s: &DataShape) -> Result<String, String> {
     Ok(out)
 }
 
+/// Names the context of an instance from [`functor::derive`], which is not simple yet.
+fn mark_context(d: &mut CstNode) {
+    for body in d.children.iter_mut().flat_map(|c| &mut c.children) {
+        let class = body.child_rule("QConId").map(text).unwrap_or_default();
+        if !matches!(
+            class.strip_prefix(P),
+            Some("Functor" | "Foldable" | "Traversable")
+        ) {
+            continue;
+        }
+        for c in body.children.iter_mut().filter(|c| !c.is_token) {
+            if c.kind == "Context" {
+                DERIVED_CONTEXT.clone_into(&mut c.kind);
+            }
+        }
+    }
+}
+
 /// Errors in the generated `n` are reported at `at`. The offsets, which tell the nodes apart,
 /// stay.
 fn place_at(n: &mut CstNode, at: Pos) {
@@ -425,6 +447,7 @@ pub fn derived_instances_with(
 ) -> Result<CstNode, String> {
     let decls = crate::infer::top_decls(root);
     let fixities = declared_fixities(&decls).into_iter().collect();
+    let synonyms = functor::synonyms(&decls);
     let mut src = String::new();
     // The first line of the code of each class, with the place of the class in the source.
     let mut places: Vec<(usize, Pos)> = Vec::new();
@@ -476,6 +499,17 @@ pub fn derived_instances_with(
                     "Enum" => derive_enum(&s)?,
                     "Bounded" => derive_bounded(&s)?,
                     "Ix" => derive_ix(&s)?,
+                    "Functor" | "Foldable" | "Traversable"
+                        if strat.as_deref() == Some("newtype") =>
+                    {
+                        return Err(format!(
+                            "deriving newtype {class} for '{}' is not supported (ADR 0183)",
+                            s.name
+                        ));
+                    }
+                    "Functor" | "Foldable" | "Traversable" => {
+                        functor::derive(&class, dd, &s, &synonyms)?
+                    }
                     other => {
                         return Err(format!(
                             "deriving {other} for '{}' is not supported (ADR 0049)",
@@ -513,6 +547,7 @@ pub fn derived_instances_with(
                     if let Some((_, at)) = class {
                         place_at(&mut d, *at);
                     }
+                    mark_context(&mut d);
                     d
                 })
                 .collect()

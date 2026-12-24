@@ -7,6 +7,7 @@
 
 mod exports;
 
+use crate::derive::DERIVED_CONTEXT;
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
@@ -5852,6 +5853,7 @@ impl<'p> Infer<'p> {
                 instances.push((idx, ib));
             }
         }
+        self.infer_contexts(&instances)?;
         Ok(DeclInfo { instances, classes })
     }
 
@@ -6457,7 +6459,10 @@ impl<'p> Infer<'p> {
             .iter()
             .map(|a| conv.type_atom(a))
             .collect::<R<Vec<_>>>()?;
-        let context = match ib.child_rule("Context") {
+        let context = ib
+            .child_rule("Context")
+            .or_else(|| ib.child_rule(DERIVED_CONTEXT));
+        let context = match context {
             Some(c) => conv.context(c)?,
             None => Vec::new(),
         };
@@ -6529,6 +6534,87 @@ impl<'p> Infer<'p> {
         let class = self.instance(id).class.clone();
         self.class_instances.entry(class).or_default().push(id);
         Ok(id)
+    }
+
+    /// Simplifies the contexts of the derived instances, which have a constraint for each field,
+    /// to constraints on type variables. Instances that need each other start without a
+    /// context, and grow until nothing changes (ADR 0221).
+    fn infer_contexts(&mut self, instances: &[(usize, &CstNode)]) -> R<()> {
+        let old = self.prog.instances.len();
+        let mut derived = Vec::new();
+        for (id, ib) in instances {
+            if let Some(c) = ib.child_rule(DERIVED_CONTEXT) {
+                let context = std::mem::take(&mut self.new_instances[*id - old].context);
+                let vars: Vec<Ty> = (0..self.instance(*id).ngen)
+                    .map(|_| self.fresh_rigid())
+                    .collect();
+                let fields: Vec<Pred> = context
+                    .iter()
+                    .map(|p| p.map(|t| t.map_gen(&|i| vars[i as usize].clone())))
+                    .collect();
+                let mut order = Vec::new();
+                vars.iter().for_each(|v| v.vars(&mut order));
+                derived.push((*id, c, fields, order));
+            }
+        }
+        for _ in 0..100 {
+            let mut changed = false;
+            for (id, node, fields, order) in &derived {
+                let mut context = Vec::new();
+                for p in fields {
+                    self.simplify(p, 0, &mut context).map_err(|e| {
+                        at_place(place(node), &format!("{e} in a derived instance"))
+                    })?;
+                }
+                let context: Vec<Pred> = context
+                    .iter()
+                    .map(|p| p.map(|t| gen_over(t, order)))
+                    .collect();
+                let known = &mut self.new_instances[*id - old].context;
+                if *known != context {
+                    *known = context;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(());
+            }
+        }
+        Err("the contexts of the derived instances never stop growing".to_owned())
+    }
+
+    /// Adds to `out` the constraints on type variables that `p` needs.
+    fn simplify(&self, p: &Pred, depth: usize, out: &mut Vec<Pred>) -> R<()> {
+        fn is_simple(t: &Ty) -> bool {
+            match t {
+                Ty::Var(_) => true,
+                Ty::App(f, a) => is_simple(f) && is_simple(a),
+                _ => false,
+            }
+        }
+        if p.args.iter().all(is_simple) {
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
+            return Ok(());
+        }
+        // Each step can only add constraints, so a context that grows forever gets here.
+        if depth > 100 || out.len() > 1000 {
+            return Err(format!(
+                "the constraint '{}' never gets simpler",
+                display_pred(p)
+            ));
+        }
+        match self.choose(p, false) {
+            Choice::One(id, types) => {
+                let inst = self.instance(id);
+                let at = |i: u32| types.get(&i).cloned().unwrap_or(Ty::Gen(i));
+                inst.context
+                    .iter()
+                    .try_for_each(|c| self.simplify(&c.map(|t| t.map_gen(&at)), depth + 1, out))
+            }
+            _ => Err(format!("no instance for '{}'", display_pred(p))),
+        }
     }
 
     fn check_bindings(&mut self, m: &ModSrc, decls: &[&CstNode], di: &DeclInfo) -> R<()> {

@@ -28,6 +28,11 @@ fn adr0183_i4_line_and_file() {
 }
 
 #[test]
+fn adr0183_i5_derived_functor_foldable_traversable() {
+    check("i5 ");
+}
+
+#[test]
 fn adr0183_i7_quantified_arguments_and_fields() {
     check("i7 ");
 }

@@ -960,8 +960,8 @@ fn adr0049_i1_derived_show_needs_field_instance() {
 #[test]
 fn adr0049_i1_unsupported_deriving_is_error() {
     assert_type_error(
-        "module Main where\ndata Box a = Box a deriving Functor\nmain :: IO ()\nmain = return ()\n",
-        "deriving Functor",
+        "module Main where\ndata Box a = Box a deriving Num\nmain :: IO ()\nmain = return ()\n",
+        "deriving Num",
     );
 }
 
