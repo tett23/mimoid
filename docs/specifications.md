@@ -607,8 +607,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | 扱い | 拡張 |
 | --- | --- |
 | 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`Strict`、`StrictData` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DeriveFoldable`、`DeriveFunctor`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveGeneric`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DeriveFoldable`、`DeriveFunctor`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeApplications`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveGeneric`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -647,6 +647,19 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
   余りの引数は結果の関数に渡す。
   引数の数は、全ての等式で同じでなければならない（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。
   単方向の同義語のフィールドでの更新はエラーにする。
+- `TypeApplications`: 前に空白があり、後に空白が無い `@型` を、型の適用として読む。関数の名前、メソッド、構築子のすぐ後に書き、値の引数より前に置く。
+  型変数を決める順は、`forall` があればその順、無ければ制約を含む型注釈に左から現れた順である。
+  メソッドはクラスの型変数が先で、`data` のふつうの構築子は型の引数の順、`where` の形の構築子は書かれた型注釈の順である。
+  `@_` は型変数を一つ飛ばし、`@(Maybe _)` の `_` は推論で決まる。
+  型注釈の無い関数とパターンシノニムへの型の適用、型変数より多い型の適用、`@(forall a. …)` はエラーにする。
+  パターンの中の `Just @t x` は、GHC と違いエラーにする。
+- `ScopedTypeVariables`: 型注釈の先頭の `forall` の型変数を、本体の式とパターンの型注釈、局所の型注釈、`@` の型で使える。その制約は、関数が受け取った辞書で満たす。
+  クラスの既定のメソッドの本体では、クラスの型変数と、メソッドの型の先頭の `forall` の型変数を使える。
+  インスタンスのメソッドの本体では、インスタンスの頭の型変数と、インスタンスの中に書いたそのメソッドの型注釈（`InstanceSigs`）の `forall` の型変数を使える。
+  クラスに書いたメソッドの型の `forall` の型変数は、GHC と同じく、インスタンスの本体では使えない。
+  インスタンスの中の型注釈が、クラスのメソッドの型より狭いときはエラーにする。
+  式の型注釈にある、どの範囲にも無い型変数は、推論で決まる型として扱う。GHC はそれを新しい型変数で量化する。
+  クラスとインスタンスの頭の型変数は、この拡張が無効なとき（`Haskell2010` など）には使えない。
 
 `foreign import` と `foreign export` で、C の関数を呼び、Haskell の関数を C に公開できる（[ADR 0184](adr/0184-call-c-functions-from-haskell.md)）。
 呼びかたは `ccall` と `capi` で、`safe`、`unsafe`、`interruptible` は同じに扱う。
@@ -1116,7 +1129,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は、正格フィールドには `delay_strict`（構築時の WHNF 評価、既知 WHNF 変数集合 `whnf_vars` に含まれる変数は冗長な `Force` を省略）、非正格フィールドには `delay`（遅延評価）を適用する。また非空構築子式は `_hcon` の `LetRec` ラッパーを置かずに直接 `MakeCon` として出力し、`let_strict` は `Purity::MutOrHostEffect` ではなく `Purity::PartialPure`（既知の純粋スカラまたは WHNF 変数の正格 `let` は `purity: None`）を付与し、`simplify_core` では `Force` を束縛する明示的 `PartialPure` だけを保護して純粋 DCE と展開を妨げない（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 - 型は `forall s.` で量化してよい。`->` の右にも `forall` を書ける。
 - レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
-- as パターン `v@p` を読む。
+- as パターン `v@p` を読む。`@` の前には空白を置かない。空白があると型の適用として読むので、`v @p` と `v @ p` はエラーになる。
 - 遅延パターン `~p` と正格のパターン `!p` は、すぐ後が空白でも演算子の文字でもなく、すぐ前が識別子、リテラル、閉じる括弧でないときに読む。`a!i = e` は演算子 `!` の定義になる。すぐ前がそれらの `~` は誤りにし、`~!`、`!~`、`@~` は一つの演算子と読む。重ねるときは `~(!x)`、`p@(~x)` と書く（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）。
 - 構築子は、`型 :+ 型`、``型 `C` 型``、`(:+) 型 …`、`(:%) { … }` の形でも宣言できる。両側の型には `!` を付けてよく、`Maybe a :+ [a]` のように型の適用も書ける。フィールドの名前には `(<+>)` のような演算子も書ける。
 - パターンの `a :+ b`、`` a `C` b ``、`x : xs` は、式と同じく、名前を解決した先の構築子の優先順位で組み直す。`(,) a b` は `(a, b)` と同じである。

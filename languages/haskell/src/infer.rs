@@ -216,6 +216,11 @@ pub struct Program {
     pub ctors: BTreeMap<(String, String), CtorInfo>,
     /// Every pattern synonym of every module, exported or not, by module and name.
     pub pat_syns: BTreeMap<(String, String), PatSynInfo>,
+    /// The order in which type arguments decide the variables of a constructor, where it is not
+    /// the order of its type, by module and name.
+    pub ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
+    /// The values without a type signature, which take no type arguments, by module and name.
+    pub unsigned: BTreeSet<(String, String)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -697,12 +702,17 @@ struct GivenScope {
 #[derive(Clone, Debug)]
 struct LocalVar {
     scheme: Scheme,
+    /// Whether it takes type arguments: it has a type signature.
+    signed: bool,
     /// The index in `Infer::local_groups` of the group whose dictionary parameters it takes.
     group: Option<usize>,
     /// Whether the binding takes no undecided types from outside: only then `MonoLocalBinds`
     /// lets the bindings that use it be generalized (ADR 0221).
     closed: bool,
 }
+
+/// The type of a type argument, or nothing for `@_`.
+type TypeArg = Option<Ty>;
 
 /// A group of local bindings that take dictionaries, without signatures (ADR 0221).
 #[derive(Clone, Debug)]
@@ -764,6 +774,10 @@ pub struct Infer<'p> {
     local_fixities: Fixities,
     op_fixities: HashMap<Key, Fixity>,
     scoped_tvars: BTreeMap<String, Ty>,
+    /// The type arguments that the next name takes, and `None` for `@_`.
+    type_args: Vec<TypeArg>,
+    own_ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
+    own_unsigned: BTreeSet<(String, String)>,
     occ_raw: Vec<(Key, String, String, Resolved, Vec<usize>, Ty)>,
     wild_records_raw: Vec<(Key, Vec<FieldOccRaw>)>,
     lit_raw: Vec<(Key, usize, bool)>,
@@ -1011,9 +1025,28 @@ impl<'p> Infer<'p> {
     }
 
     fn instantiate(&mut self, s: &Scheme) -> (Ty, Vec<Pred>) {
+        self.instantiate_in(s, None)
+    }
+
+    /// `instantiate`, where the type arguments decide the variables in the order `order`.
+    fn instantiate_in(&mut self, s: &Scheme, order: Option<&[u32]>) -> (Ty, Vec<Pred>) {
         self.uses_forall |= s.ty.has_forall();
-        let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh_instance()).collect();
+        let vars = self.instance_vars(s.ngen, order);
         Self::instantiate_at(s, &vars)
+    }
+
+    /// Types for the `n` variables of a type: those of `type_args`, in the order `order`, and new
+    /// ones for the others.
+    fn instance_vars(&mut self, n: u32, order: Option<&[u32]>) -> Vec<Ty> {
+        let mut vars: Vec<Ty> = (0..n).map(|_| self.fresh_instance()).collect();
+        let taken = self.type_args.len().min(vars.len());
+        for (i, t) in self.type_args.drain(..taken).enumerate() {
+            let at = order.map_or(i, |o| o[i] as usize);
+            if let Some(t) = t {
+                vars[at] = t;
+            }
+        }
+        vars
     }
 
     fn instantiate_at(s: &Scheme, vars: &[Ty]) -> (Ty, Vec<Pred>) {
@@ -1033,7 +1066,7 @@ impl<'p> Infer<'p> {
     fn use_local(&mut self, node: &CstNode, name: &str, lv: &LocalVar) -> (Ty, Vec<usize>) {
         let scope = self.locals.iter().rposition(|sc| sc.contains_key(name));
         self.var_uses.push((scope, name.to_owned()));
-        let vars: Vec<Ty> = (0..lv.scheme.ngen).map(|_| self.fresh_instance()).collect();
+        let vars = self.instance_vars(lv.scheme.ngen, None);
         let (t, preds) = Self::instantiate_at(&lv.scheme, &vars);
         let ids: Vec<usize> = preds.into_iter().map(|p| self.want(node, p)).collect();
         if let Some(g) = lv.group {
@@ -1041,7 +1074,7 @@ impl<'p> Infer<'p> {
         }
         // A variable of a pattern can have a quantified type (ADR 0183).
         if let Ty::Forall(q) = self.prune(&t) {
-            let vars: Vec<Ty> = (0..q.nvars).map(|_| self.fresh_instance()).collect();
+            let vars = self.instance_vars(q.nvars, None);
             let (t, preds) = q.at(&vars);
             let ids = preds.into_iter().map(|p| self.want(node, p)).collect();
             return (t, ids);
@@ -1381,6 +1414,8 @@ struct TyConv<'a, 'p> {
     depth: usize,
     /// The number of names from `mark`.
     marks: usize,
+    /// Whether `_` is a new variable.
+    wild: bool,
     vars: BTreeMap<String, Ty>,
     /// Make a new variable for an unknown name (with `next`), or fail.
     allow_new: bool,
@@ -1626,6 +1661,12 @@ impl TyConv<'_, '_> {
             let (_, t) = self.type_expr(te)?;
             self.no_quantified(std::slice::from_ref(&t))?;
             return Ok(list(t));
+        }
+        if at.child_rule("Underscore").is_some() {
+            if !self.wild {
+                return Err("'_' can only stand for a type in a type argument".to_owned());
+            }
+            return Ok((self.next)());
         }
         if at.has_token("->") {
             return Ok(tcon("->"));
@@ -2359,7 +2400,8 @@ impl Infer<'_> {
                 inf: self,
                 depth: 0,
                 marks: 0,
-                vars: BTreeMap::new(),
+                wild: false,
+                vars: self.scoped_tvars.clone(),
                 allow_new: true,
                 next: Box::new(|| {
                     let v = counter.get();
@@ -2631,7 +2673,12 @@ impl Infer<'_> {
         if ses.len() == 1 {
             self.hint = hint;
         }
-        let mut f = self.simple_expr(head)?;
+        let type_args = ae.child_rules("TypeArg");
+        let mut f = if type_args.is_empty() {
+            self.simple_expr(head)?
+        } else {
+            self.type_application(ae, head, &type_args)?
+        };
         for a in it {
             let what = format!("the argument '{}'", text(a));
             f = self.apply(
@@ -2650,6 +2697,76 @@ impl Infer<'_> {
         Ok(f)
     }
 
+    /// `head @t1 @t2`, whose type arguments come before the other arguments.
+    fn type_application(&mut self, ae: &CstNode, head: &CstNode, type_args: &[&CstNode]) -> R<Ty> {
+        let shown = |a: &CstNode| format!("the type argument '{}'", text(a));
+        let mut names = ae.children.iter().filter(|c| !c.is_token).skip(1);
+        names.find(|c| c.kind == "SimpleExpr");
+        if let Some(a) = names.find(|c| c.kind == "TypeArg") {
+            return Err(format!("{} must come before the arguments", shown(a)));
+        }
+        if !takes_type_args(head) {
+            return Err(format!(
+                "{} needs a name with a type signature before it, but '{}' is none",
+                shown(type_args[0]),
+                text(head)
+            ));
+        }
+        let mut args = type_args
+            .iter()
+            .map(|a| self.type_arg(a.child_rule("TypeAtom").ok_or("bad type argument")?))
+            .collect::<R<Vec<_>>>()?;
+        // Those of `(f @t1) @t2` around this application come later.
+        args.append(&mut self.type_args);
+        self.type_args = args;
+        let t = self.simple_expr(head)?;
+        if !self.type_args.is_empty() {
+            self.type_args.clear();
+            return Err(format!(
+                "'{}' has too many type arguments for its type",
+                text(ae)
+            ));
+        }
+        Ok(t)
+    }
+
+    /// The type that a type argument stands for. Its `_` are new variables.
+    fn type_arg(&mut self, at: &CstNode) -> R<TypeArg> {
+        if at.child_rule("Underscore").is_some() {
+            return Ok(None);
+        }
+        let counter = std::cell::Cell::new(0u32);
+        let mut conv = TyConv {
+            inf: self,
+            depth: 1,
+            marks: 0,
+            wild: true,
+            vars: self.scoped_tvars.clone(),
+            allow_new: false,
+            next: Box::new(|| {
+                let v = counter.get();
+                counter.set(v + 1);
+                Ty::Gen(v)
+            }),
+        };
+        let t = conv.type_atom(at)?;
+        conv.no_quantified(std::slice::from_ref(&t))?;
+        drop(conv);
+        let vars: Vec<Ty> = (0..counter.get()).map(|_| self.fresh()).collect();
+        Ok(Some(t.map_gen(&|i| vars[i as usize].clone())))
+    }
+
+    /// Fails if a type argument follows the name `raw`, whose type has no order of variables.
+    fn check_signed(&mut self, raw: &str, signed: impl FnOnce(&Self) -> bool) -> R<()> {
+        if self.type_args.is_empty() || signed(self) {
+            return Ok(());
+        }
+        self.type_args.clear();
+        Err(format!(
+            "'{raw}' takes no type argument, because it has no type signature"
+        ))
+    }
+
     fn var_occ(&mut self, node: &CstNode, raw: &str) -> R<Ty> {
         self.var_occ_at(node, raw, node)
     }
@@ -2659,6 +2776,7 @@ impl Infer<'_> {
         if split_qual(raw).is_none()
             && let Some(lv) = self.lookup_local(raw).cloned()
         {
+            self.check_signed(raw, |_| lv.signed)?;
             let (t, ids) = self.use_local(at, raw, &lv);
             self.occ_raw.push((
                 key(node),
@@ -2672,7 +2790,14 @@ impl Infer<'_> {
         }
         if is_conname(raw) {
             if let Ok(c) = self.lookup_ctor(raw) {
-                let (t, preds) = self.instantiate(&c.scheme);
+                let order = if self.type_args.is_empty() {
+                    None
+                } else {
+                    let name = (c.module.clone(), c.name.clone());
+                    let orders = [&self.own_ctor_type_args, &self.prog.ctor_type_args];
+                    orders.iter().find_map(|o| o.get(&name)).cloned()
+                };
+                let (t, preds) = self.instantiate_in(&c.scheme, order.as_deref());
                 let ids = preds.into_iter().map(|p| self.want(at, p)).collect();
                 self.occ_raw.push((
                     key(node),
@@ -2690,6 +2815,7 @@ impl Infer<'_> {
                         "unidirectional pattern synonym '{raw}' cannot be used in an expression"
                     ));
                 }
+                self.check_signed(raw, |_| false)?;
                 let sym = ps.builder_sym.clone().unwrap_or_default();
                 let (t, _) = self.instantiate(&ps.scheme);
                 self.occ_raw.push((
@@ -2708,6 +2834,10 @@ impl Infer<'_> {
             return Err(self.lookup_ctor(raw).unwrap_err());
         }
         let v = self.lookup_value(raw)?;
+        self.check_signed(raw, |s| {
+            let name = (v.module.clone(), v.name.clone());
+            !s.own_unsigned.contains(&name) && !s.prog.unsigned.contains(&name)
+        })?;
         let (t, preds) = match &v.kind {
             ValKind::Method { class } => {
                 let (t, preds) = self.instantiate(&v.scheme);
@@ -3485,6 +3615,7 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
                 n,
                 LocalVar {
                     scheme: Scheme::mono(t),
+                    signed: true,
                     group: None,
                     closed: false,
                 },
@@ -3612,6 +3743,7 @@ impl Infer<'_> {
     }
 
     fn pat_app(&mut self, ae: &CstNode) -> R<PatRes> {
+        no_type_args(ae)?;
         let ses = ae.child_rules("SimpleExpr");
         if ses.len() == 1 {
             return self.pat_simple(ses[0]);
@@ -4059,6 +4191,72 @@ fn has_gen(t: &Ty, i: u32) -> bool {
     }
 }
 
+/// The type variables of the signature `sig` in the order of type arguments: that of its
+/// `forall`, or else of the first uses.
+fn written_type_vars(sig: &CstNode) -> Vec<String> {
+    fn go(n: &CstNode, out: &mut Vec<String>) {
+        if n.kind == "TypeAtom"
+            && let Some(v) = n.child_rule("VarId").map(text)
+            && !out.contains(&v)
+        {
+            out.push(v);
+        }
+        n.children.iter().for_each(|c| go(c, out));
+    }
+    if let Some(fa) = sig.child_rule("Forall") {
+        return forall_vars(fa);
+    }
+    let mut out = Vec::new();
+    go(sig, &mut out);
+    out
+}
+
+fn forall_vars(fa: &CstNode) -> Vec<String> {
+    let params = fa.child_rules("TyParam");
+    let names = params.iter().filter_map(|p| p.child_rule("VarId"));
+    names.map(text).collect()
+}
+
+/// Fails if the pattern or the left-hand side `ae` has a type argument.
+fn no_type_args(ae: &CstNode) -> R<()> {
+    match ae.child_rule("TypeArg") {
+        Some(a) => Err(format!(
+            "the type argument '{}' in a pattern is not supported (an as-pattern has no white space before '@')",
+            text(a)
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether `se` is a name that can take type arguments, maybe in parentheses and with other
+/// type arguments.
+fn takes_type_args(se: &CstNode) -> bool {
+    if se.child_rule("RecordBraces").is_some() {
+        return false;
+    }
+    let inner = se.child_rule("BracketedExpr").and_then(|be| {
+        let [e] = be.child_rules("Expr")[..] else {
+            return None;
+        };
+        let parts: Vec<&CstNode> = be.children.iter().filter(|c| !c.is_token).collect();
+        let oe = e.child_rule("OpExpr")?;
+        let [nt] = oe.child_rules("NegTerm")[..] else {
+            return None;
+        };
+        let plain = e.child_rule("TypeExpr").is_none()
+            && parts
+                .iter()
+                .all(|c| matches!(c.kind.as_str(), "Expr" | "RParen"))
+            && op_nodes(oe).is_empty()
+            && !is_negated(nt);
+        nt.child_rule("AppExpr").filter(|_| plain)
+    });
+    match inner {
+        Some(ae) => matches!(ae.child_rules("SimpleExpr")[..], [se] if takes_type_args(se)),
+        None => se.child_rule("QName").is_some(),
+    }
+}
+
 /// Adds the type variables of the type `n` to `vars` as constants of the same names, which
 /// an error shows.
 fn type_var_names(n: &CstNode, vars: &mut BTreeMap<String, Ty>) {
@@ -4415,7 +4613,7 @@ impl Infer<'_> {
 
     /// Converts a signature into a scheme, returning any top-level `forall` bindings
     /// `(var_name, gen_index)` for `ScopedTypeVariables`.
-    fn sig_scheme_with_scoped(&self, te: &CstNode) -> R<(Scheme, Vec<(String, u32)>)> {
+    fn sig_scheme_with_scoped(&self, te: &CstNode) -> R<(Scheme, Vec<(String, Ty)>)> {
         let counter = std::cell::Cell::new(0u32);
         let mut vars = self.scoped_tvars.clone();
         let mut scoped = Vec::new();
@@ -4425,7 +4623,7 @@ impl Infer<'_> {
                     let idx = counter.get();
                     counter.set(idx + 1);
                     vars.insert(v.clone(), Ty::Gen(idx));
-                    scoped.push((v, idx));
+                    scoped.push((v, Ty::Gen(idx)));
                 }
             }
         }
@@ -4433,6 +4631,7 @@ impl Infer<'_> {
             inf: self,
             depth: 0,
             marks: 0,
+            wild: false,
             vars,
             allow_new: true,
             next: Box::new(|| {
@@ -4453,23 +4652,13 @@ impl Infer<'_> {
     }
 
     /// Checks a binding against its signature with dictionary parameters `params` for
-    /// the signature's context.
-    fn check_sig(
-        &mut self,
-        name: &str,
-        scheme: &Scheme,
-        params: &[String],
-        body: &dyn Fn(&mut Self, &Ty) -> R<()>,
-    ) -> R<()> {
-        self.check_sig_scoped(name, scheme, params, &[], None, body)
-    }
-
+    /// the signature's context. `scoped` are the type variables that the body can use.
     fn check_sig_scoped(
         &mut self,
         name: &str,
         scheme: &Scheme,
         params: &[String],
-        scoped: &[(String, u32)],
+        scoped: &[(String, Ty)],
         own: Option<(&Pred, &Dict)>,
         body: &dyn Fn(&mut Self, &Ty) -> R<()>,
     ) -> R<()> {
@@ -4480,12 +4669,9 @@ impl Infer<'_> {
         let ty = scheme.ty.map_gen(&|i| skolems[i as usize].clone());
         let saved_scoped: Vec<(String, Option<Ty>)> = scoped
             .iter()
-            .map(|(v, idx)| {
-                (
-                    v.clone(),
-                    self.scoped_tvars
-                        .insert(v.clone(), skolems[*idx as usize].clone()),
-                )
+            .map(|(v, t)| {
+                let t = t.map_gen(&|i| skolems[i as usize].clone());
+                (v.clone(), self.scoped_tvars.insert(v.clone(), t))
             })
             .collect();
         let at_skolems = |p: &Pred| p.map(|t| t.map_gen(&|i| skolems[i as usize].clone()));
@@ -4526,7 +4712,7 @@ impl Infer<'_> {
     fn binding_group(&mut self, decls: &[&CstNode], top: bool) -> R<()> {
         let g = group_decls(decls);
         let mut schemes: BTreeMap<String, Scheme> = BTreeMap::new();
-        let mut sig_scoped: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+        let mut sig_scoped: BTreeMap<String, Vec<(String, Ty)>> = BTreeMap::new();
         for (n, te) in &g.sigs {
             let (sc, scoped) = self.sig_scheme_with_scoped(te)?;
             schemes.insert(n.clone(), sc);
@@ -4588,7 +4774,7 @@ impl Infer<'_> {
         &mut self,
         g: &Group,
         schemes: &mut BTreeMap<String, Scheme>,
-        sig_scoped: &BTreeMap<String, Vec<(String, u32)>>,
+        sig_scoped: &BTreeMap<String, Vec<(String, Ty)>>,
         top: bool,
     ) -> R<()> {
         // The bindings to infer, each under the name of its first variable.
@@ -4647,7 +4833,7 @@ impl Infer<'_> {
                     .collect(),
             );
         }
-        self.publish(schemes, top, None, true);
+        self.publish(schemes, top, None, true, true);
         for comp in sccs(&order, &deps) {
             let comp: Vec<&Binding> = comp.iter().map(|id| &bindings[id]).collect();
             self.infer_scc(&comp, schemes, top)?;
@@ -4696,9 +4882,13 @@ impl Infer<'_> {
         top: bool,
         group: Option<usize>,
         closed: bool,
+        signed: bool,
     ) {
         for (n, s) in schemes {
             if top {
+                if !signed {
+                    self.own_unsigned.insert((self.module.clone(), n.clone()));
+                }
                 if let Some(v) = self.own_top.get_mut(n) {
                     v.scheme = s.clone();
                 }
@@ -4706,6 +4896,7 @@ impl Infer<'_> {
             }
             let v = LocalVar {
                 scheme: s.clone(),
+                signed,
                 group,
                 closed: closed && self.is_decided(s),
             };
@@ -4801,7 +4992,7 @@ impl Infer<'_> {
             };
             tys.insert(n.clone(), t);
         }
-        self.publish(&mono, top, None, false);
+        self.publish(&mono, top, None, false, false);
         let r = comp.iter().try_for_each(|b| match b {
             Binding::Fun(n, cls) => self.clauses(cls, &tys[*n]),
             Binding::Pat(pb, _) => {
@@ -4925,7 +5116,7 @@ impl Infer<'_> {
             self.local_groups[i].quant = quant;
             self.local_groups[i].params = params;
         }
-        self.publish(&inferred, top, group, closed);
+        self.publish(&inferred, top, group, closed, false);
         schemes.extend(inferred);
         Ok(())
     }
@@ -5240,6 +5431,9 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         local_fixities: Fixities::new(),
         op_fixities: HashMap::new(),
         scoped_tvars: BTreeMap::new(),
+        type_args: Vec::new(),
+        own_ctor_type_args: BTreeMap::new(),
+        own_unsigned: BTreeSet::new(),
         occ_raw: Vec::new(),
         wild_records_raw: Vec::new(),
         lit_raw: Vec::new(),
@@ -5389,7 +5583,11 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     let own_pat_syns: Vec<PatSynInfo> = inf.own_pat_syns.clone();
     let new_classes = std::mem::take(&mut inf.new_classes);
     let new_instances = std::mem::take(&mut inf.new_instances);
+    let ctor_type_args = std::mem::take(&mut inf.own_ctor_type_args);
+    let unsigned = std::mem::take(&mut inf.own_unsigned);
     drop(inf);
+    prog.ctor_type_args.extend(ctor_type_args);
+    prog.unsigned.extend(unsigned);
     prog.classes.extend(new_classes);
     prog.instances.extend(new_instances);
     prog.ifaces.insert(m.name.clone(), iface);
@@ -5722,6 +5920,7 @@ impl<'p> Infer<'p> {
                 inf: self,
                 depth: 0,
                 marks: 0,
+                wild: false,
                 vars,
                 allow_new: false,
                 next: Box::new(|| tcon("?")),
@@ -5901,6 +6100,7 @@ impl<'p> Infer<'p> {
                         inf: self,
                         depth: 1,
                         marks: 0,
+                        wild: false,
                         vars,
                         allow_new: false,
                         next: Box::new(|| tcon("_")),
@@ -5933,12 +6133,14 @@ impl<'p> Infer<'p> {
             let mut fields = Vec::new();
             let mut strict_fields = Vec::new();
             let mut args = Vec::new();
+            let mut order: Vec<u32> = Vec::new();
             let preds;
             {
                 let mut conv = TyConv {
                     inf: self,
                     depth: 1,
                     marks: 0,
+                    wild: false,
                     vars,
                     allow_new: result.is_some() && cd.child_rule("Forall").is_none(),
                     next: Box::new(next_var),
@@ -5969,6 +6171,20 @@ impl<'p> Infer<'p> {
                         args.push(conv.type_atom(atom)?);
                     }
                 }
+                if result.is_some() {
+                    let gens =
+                        written_type_vars(cd)
+                            .into_iter()
+                            .filter_map(|v| match conv.vars.get(&v) {
+                                Some(Ty::Gen(i)) => Some(*i),
+                                _ => None,
+                            });
+                    order = gens.collect();
+                }
+            }
+            if !order.is_sorted() {
+                let name = (self.module.clone(), cname.clone());
+                self.own_ctor_type_args.insert(name, order);
             }
             let arity = args.len();
             let scheme = Scheme {
@@ -6349,6 +6565,7 @@ impl<'p> Infer<'p> {
                     inf: self,
                     depth: 0,
                     marks: 0,
+                    wild: false,
                     vars: class_vars.clone(),
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
@@ -6369,6 +6586,7 @@ impl<'p> Infer<'p> {
                         inf: self,
                         depth: 0,
                         marks: 0,
+                        wild: false,
                         vars: class_vars.clone(),
                         allow_new: true,
                         next: Box::new(|| {
@@ -6377,6 +6595,11 @@ impl<'p> Infer<'p> {
                             Ty::Gen(v)
                         }),
                     };
+                    // The variables of a `forall` come first, in its order.
+                    for v in te.child_rule("Forall").map(forall_vars).unwrap_or_default() {
+                        let t = (conv.next)();
+                        conv.vars.insert(v, t);
+                    }
                     let (preds, ty) = conv.type_expr(te)?;
                     let ngen = counter.get();
                     for vn in ts.child_rules("VarName") {
@@ -6447,6 +6670,7 @@ impl<'p> Infer<'p> {
             inf: self,
             depth: 0,
             marks: 0,
+            wild: false,
             vars: BTreeMap::new(),
             allow_new: true,
             next: Box::new(|| {
@@ -6739,10 +6963,21 @@ impl<'p> Infer<'p> {
         };
         let tds = ba.child_rules("TopDecl");
         let g = group_decls(&tds);
+        // The variables of the class, and of the `forall` of the method, are in scope.
+        let scoped = self.extensions.is_on("ScopedTypeVariables");
+        let params = cb.child_rules("TyParam");
+        let params = params.iter().filter_map(|p| p.child_rule("VarId"));
+        let params: Vec<String> = params.map(text).filter(|_| scoped).collect();
         for (mn, cl) in &g.funs {
             let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
                 format!("'{mn}' is not a method of class '{}'", class_display(class))
             })?;
+            let of_method = g.sigs.get(mn).and_then(|te| te.child_rule("Forall"));
+            let of_method = of_method.map(forall_vars).unwrap_or_default();
+            let vars = params.iter().cloned().zip((0..).map(Ty::Gen));
+            let vars: Vec<(String, Ty)> = vars
+                .chain(of_method.into_iter().zip((ci.params..).map(Ty::Gen)))
+                .collect();
             let mut preds = vec![Pred {
                 class: class.to_owned(),
                 args: (0..ci.params).map(Ty::Gen).collect(),
@@ -6756,7 +6991,9 @@ impl<'p> Infer<'p> {
             let mut dparams = vec!["_cls_dict".to_owned()];
             dparams.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
             let cls = cl.clone();
-            self.check_sig(mn, &scheme, &dparams, &|st, t| st.clauses(&cls, t))?;
+            self.check_sig_scoped(mn, &scheme, &dparams, &vars, None, &|st, t| {
+                st.clauses(&cls, t)
+            })?;
         }
         Ok(())
     }
@@ -6822,6 +7059,11 @@ impl<'p> Infer<'p> {
         };
         let tds = ba.child_rules("TopDecl");
         let g = group_decls(&tds);
+        let head_vars = if self.extensions.is_on("ScopedTypeVariables") {
+            self.instance_vars_in_scope(ib)?
+        } else {
+            BTreeMap::new()
+        };
         for (mn, cl) in &g.funs {
             let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
                 format!(
@@ -6858,14 +7100,89 @@ impl<'p> Infer<'p> {
                 inst: idx,
                 args: params.iter().cloned().map(Dict::Param).collect(),
             };
+            let mut vars = head_vars.clone();
+            if let Some(te) = g.sigs.get(mn) {
+                self.instance_signature(mn, te, &scheme, inst.ngen, &mut vars)?;
+            }
+            let vars: Vec<(String, Ty)> = vars.into_iter().collect();
             self.check_sig_scoped(
                 &what,
                 &scheme,
                 &all_params,
-                &[],
+                &vars,
                 Some((&own, &own_dict)),
                 &|st, t| st.clauses(&cls, t),
             )?;
+        }
+        Ok(())
+    }
+
+    /// The type variables of the head of the instance `ib`, as in `declare_instance`.
+    fn instance_vars_in_scope(&self, ib: &CstNode) -> R<BTreeMap<String, Ty>> {
+        let counter = std::cell::Cell::new(0u32);
+        let mut conv = TyConv {
+            inf: self,
+            depth: 0,
+            marks: 0,
+            wild: false,
+            vars: BTreeMap::new(),
+            allow_new: true,
+            next: Box::new(|| {
+                let v = counter.get();
+                counter.set(v + 1);
+                Ty::Gen(v)
+            }),
+        };
+        for a in ib.child_rules("TypeAtom") {
+            conv.type_atom(a)?;
+        }
+        Ok(conv.vars)
+    }
+
+    /// Checks that the signature `te` of the method `name` in an instance is as general as
+    /// `scheme`, the type of the method at the head of the instance, whose first `ngen`
+    /// variables are those of the head. Puts the variables of the `forall` in `vars`.
+    fn instance_signature(
+        &self,
+        name: &str,
+        te: &CstNode,
+        scheme: &Scheme,
+        ngen: u32,
+        vars: &mut BTreeMap<String, Ty>,
+    ) -> R<()> {
+        // The variables of the signature, apart from those of the head.
+        let counter = std::cell::Cell::new(ngen);
+        let forall = te.child_rule("Forall").map(forall_vars).unwrap_or_default();
+        let mut conv = TyConv {
+            inf: self,
+            depth: 0,
+            marks: 0,
+            wild: false,
+            vars: vars.clone(),
+            allow_new: true,
+            next: Box::new(|| {
+                let v = counter.get();
+                counter.set(v + 1);
+                Ty::Gen(v)
+            }),
+        };
+        for v in &forall {
+            let t = (conv.next)();
+            conv.vars.insert(v.clone(), t);
+        }
+        let (_, ty) = conv.type_expr(te)?;
+        let mut at: BTreeMap<u32, Ty> = (0..ngen).map(|i| (i, Ty::Gen(i))).collect();
+        if !match_head(&ty, &scheme.ty, &mut at) {
+            return Err(format!(
+                "{}the signature of '{name}' in the instance is not as general as the type '{}' of the method",
+                at_place(place(te), ""),
+                display_ty(&scheme.ty)
+            ));
+        }
+        for (i, v) in (ngen..).zip(forall) {
+            if let Some(t) = at.remove(&i) {
+                vars.insert(v, t);
+            }
         }
         Ok(())
     }

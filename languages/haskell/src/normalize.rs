@@ -23,10 +23,20 @@ pub(crate) fn normalize_tree(n: &mut CstNode) -> Result<(), String> {
         "OpExpr" | "LhsExpr" => {
             split_tight_bangs(n);
             if n.kind == "LhsExpr" {
+                let apps = n.child_rules("AppExpr");
+                if let Some(a) = apps.iter().find_map(|a| a.child_rule("TypeArg")) {
+                    return Err(format!(
+                        "the type argument '{}' in a definition is not supported",
+                        text(a)
+                    ));
+                }
                 prefix_definition(n);
             }
         }
-        "AppExpr" => check_tight(n, "LazyPat")?,
+        "AppExpr" => {
+            check_tight(n, "LazyPat")?;
+            check_type_args(n)?;
+        }
         "LamExpr" => {
             check_tight(n, "LazyPat")?;
             check_tight(n, "BangPat")?;
@@ -110,6 +120,21 @@ fn check_tight(n: &CstNode, pattern: &str) -> Result<(), String> {
         text(&n.children[i - 1]),
         text(c)
     ))
+}
+
+/// A type argument needs white space before its `@`.
+fn check_type_args(app: &CstNode) -> Result<(), String> {
+    match app
+        .children
+        .windows(2)
+        .find(|w| w[1].kind == "TypeArg" && is_tight(&w[0], &w[1]))
+    {
+        Some(w) => Err(format!(
+            "the type argument '{}' needs white space before '@'",
+            text(&w[1])
+        )),
+        None => Ok(()),
+    }
 }
 
 /// `f x!y z` is `(f x) ! (y z)`.

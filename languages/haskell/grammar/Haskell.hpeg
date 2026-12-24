@@ -289,6 +289,7 @@ TypeAtom <- QConId
           / UnboxedType
           / LParen ( RParen / Sym<'->'> RParen / Comma+ RParen / TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen )
           / LBrack ( RBrack / TypeExpr(0 - 1) RBrack )
+          / Underscore
 
 UnboxedType <- LUnboxed ( RUnboxed
                         / TypeExpr(0 - 1) (Sym<'|'> TypeExpr(0 - 1))+ RUnboxed
@@ -310,7 +311,10 @@ AppExpr <- CaseExpr(i)
          / LetExpr(i)
          / IfExpr(i)
          / LamExpr(i)
-         / SimpleExpr(p) (Cont(i) SimpleExpr(p))*
+         / SimpleExpr(p) (Cont(i) (TypeArg / SimpleExpr(p)))*
+
+# White space before the `@` makes a type argument of it, not an as-pattern.
+TypeArg <- '@' !Ws !OpChar Sp TypeAtom
 
 CaseExpr(i :: Int) :: ()
 CaseExpr <- Kw<'case'> Expr(i, 0) Kw<'of'> Block(2)
@@ -409,7 +413,7 @@ BangPat <- '!' !Ws !OpChar Sp SimpleExpr(1)
 LazyPat <- '~' !Ws !OpChar Sp SimpleExpr(1)
 
 AsPat(p :: Int) :: ()
-AsPat <- VarId Sym<'@'> SimpleExpr(p)
+AsPat <- &(IdentTok '@') VarId Sym<'@'> SimpleExpr(p)
 
 RecordBraces(p :: Int) :: ()
 RecordBraces <- LBrace (FieldBind(p) (Comma FieldBind(p))*)? RBrace

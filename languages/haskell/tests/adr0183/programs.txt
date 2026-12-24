@@ -1152,3 +1152,255 @@ newtype N a = N a
 main = print (length [fmap id (T (N 1))])
 --- error
 no instance for 'Functor N'
+=== i6 type arguments and scoped variables
+{-# LANGUAGE GADTSyntax, AllowAmbiguousTypes #-}
+module Main where
+import Control.Exception
+
+data P a b where P :: b -> a -> P a b
+data Q a b = Q b a
+data R a b where R :: forall b a. Show a => a -> b -> R a b
+data Rec f a = Rec { run :: f a, tag :: a }
+newtype N a = N a deriving Show
+data Two a b = forall c. Show c => Two a b c
+
+class Conv a where
+  conv :: forall r. Show r => r -> a -> String
+  size :: b -> a -> Int
+  size _ _ = 1
+instance Conv Int where conv r n = show r ++ show n
+instance Conv Bool where { conv r n = show n ++ show r; size _ _ = 2 }
+
+pair :: forall b a. (Show a, Show b) => a -> b -> String
+pair a b = show a ++ show b
+
+implicit :: (Read c, Show d) => d -> String -> (c, String)
+implicit d s = (read s, show d)
+
+asEnum :: forall a. (Bounded a, Enum a) => Int -> Maybe a
+asEnum i = if i >= fromEnum (minBound :: a) && i <= fromEnum (maxBound @a) then Just (toEnum i) else Nothing
+
+twice :: forall a. (a -> a) -> a -> a
+twice f = go where
+  go :: a -> a
+  go = f . f
+
+class Shape f where
+  area :: forall s a. (Show s, Show a) => f s -> a -> String
+  area _ x = go x ++ name @f
+    where { go :: a -> String; go y = show (y, [] :: [a]) }
+  name :: String
+instance Shape Maybe where
+  name = "Maybe"
+instance Shape [] where
+  area :: forall t b. (Show t, Show b) => [t] -> b -> String
+  area ts x = concatMap one ts ++ show (y : [x])
+    where { one :: t -> String; one = show; y :: b; y = x }
+  name = "List"
+
+class Def b where
+  def :: b -> [b]
+  def x = both x where { both :: b -> [b]; both y = [x, y] }
+instance Def Int
+instance Def c => Def (Maybe c) where
+  def = maybe [] (map Just . one) where { one :: c -> [c]; one = def @c }
+
+poly :: (forall x. Show x => x -> String) -> String
+poly f = f @Int 1 ++ f @Bool True
+
+main :: IO ()
+main = do
+  print (maxBound @Int, minBound @Bool)
+  print (read @Int "12", show @Double 3)
+  putStrLn (pair @Int @Bool True 7)
+  putStrLn (pair @_ @Bool True 'x')
+  print (fst (implicit @Int @Bool True "5"))
+  print (map (fromIntegral @Int @Double) [1, 2])
+  case P @Int 1 'c' of P b a -> print (b, a)
+  case Q @Char @Int 1 'c' of Q b a -> print (b, a)
+  case R @Int @Char 'x' 2 of R a b -> print (a, b)
+  print (either @String @Int length id (Left "abc"))
+  print (Just @(Maybe _) Nothing == (Nothing :: Maybe (Maybe Bool)), N @[_] "s")
+  print (asEnum 1 :: Maybe Bool, asEnum @Bool 7)
+  print (twice @Int (+ 3) 1)
+  putStrLn (conv @Int @Bool True 5 ++ conv @Bool False True)
+  print (size @Bool @Int 1 True, size @Int 'c' 2)
+  putStrLn (area (Just 'c') 'x')
+  putStrLn (area "ab" 2)
+  print (def (3 :: Int), def (Just (4 :: Int)))
+  putStrLn (poly show)
+  print ((pair @Int) @Char 'c' 5, (show) @Int 6, (+) @Int 1 2)
+  r <- try @ErrorCall (evaluate (error "boom" :: Int))
+  print (either (const "caught") show r)
+  s <- try @ErrorCall $ evaluate (length @[] @Int [1, 2])
+  print (either (const "") show s)
+  print (foldr @[] @Int (+) 0 [1, 2], fmap @Maybe (+ 1) (Just 2), traverse @[] @Maybe Just "ab")
+  print (tag @Maybe @Int (Rec Nothing 9))
+  let h :: forall q. Show q => q -> String
+      h = show
+  putStrLn (h @Int 4)
+  print [x | xs@(x : _) <- [[1, 2], [3 :: Int]], length xs > 0]
+--- output
+(9223372036854775807,False)
+(12,"3.0")
+True7
+True'x'
+5
+[1.0,2.0]
+(1,'c')
+(1,'c')
+('x',2)
+3
+(False,N "s")
+(Just True,Nothing)
+7
+True5TrueFalse
+(2,1)
+('x',"")Maybe
+'a''b'[2,2]
+([3,3],[Just 4,Just 4])
+1True
+("'c'5","6",3)
+"caught"
+"2"
+(3,Just 3,Just "ab")
+9
+4
+[1,3]
+=== i6s instance signature more general
+module Main where
+class C a where { m :: a -> Int -> Int }
+instance C Int where { m :: Int -> b -> b; m _ y = y }
+main = print (m (1 :: Int) (2 :: Int))
+--- output
+2
+=== i6 argument of a library function
+module Main where
+import Data.List (sortBy)
+main = print (sortBy @Int (\x y -> compare y x) [1,2])
+--- output
+[2,1]
+=== i6s Haskell 2010 has no scoped variables
+{-# LANGUAGE Haskell2010 #-}
+module Main where
+class C a where { m :: a -> a; m x = h x where { h :: a -> a; h z = z } }
+instance C Int
+main = print (m (1 :: Int))
+--- output
+1
+=== i6s scoped variable without a use in the signature of a local function
+module Main where
+f :: forall a. Show a => a -> String
+f x = show (g x) where { g y = [y :: a] }
+main = putStrLn (f True)
+--- output
+[True]
+=== i6 function without a signature
+module Main where
+f x = x
+main = print (f @Int 1)
+--- error
+'f' takes no type argument, because it has no type signature
+=== i6 too many type arguments
+module Main where
+main = print (maxBound @Int @Bool)
+--- error
+has too many type arguments
+=== i6 wrong type argument
+module Main where
+main = print (show @Int True)
+--- error
+expected 'Int', found 'Bool'
+=== i6 unknown type variable
+module Main where
+main = print (maxBound @a)
+--- error
+type variable 'a' is not in scope
+=== i6 type argument in a definition
+module Main where
+f x @Int = x
+main = print (f 1)
+--- error
+in a definition is not supported
+=== i6 local function without a signature
+module Main where
+main = let g y = y in print (g @Int 1)
+--- error
+'g' takes no type argument
+=== i6s other variable than the scoped one
+module Main where
+f :: forall a. a -> a
+f x = y where { y :: b; y = x }
+main = print (f 1)
+--- error
+type mismatch
+=== i6 type argument of a lambda
+module Main where
+main = print ((\x -> x) @Int 1)
+--- error
+needs a name with a type signature
+=== i6s instance signature less general
+module Main where
+class C a where { m :: a -> b -> b }
+instance C Int where { m :: Int -> Int -> Int; m _ y = y }
+main = print (m (1 :: Int) (2 :: Int))
+--- error
+is not as general as
+=== i6s variables of a class signature in an instance
+module Main where
+class C a where { m :: forall s. Show s => a -> s -> String }
+instance C Int where { m _ y = go y where { go :: s -> String; go z = show z } }
+main = putStrLn (m (1 :: Int) (2 :: Int))
+--- error
+could not deduce 'Show
+=== i6 type argument after an argument
+module Main where
+main = print (either @String (length) id (Left "abc" :: Either String Int) @Int)
+--- error
+must come before the arguments
+=== i6 wildcard in a signature
+module Main where
+f :: _ -> Int
+f x = x + 1
+main = print (f 1)
+--- error
+'_' can only stand for a type
+=== i6 quantified type argument
+module Main where
+ident :: a -> a
+ident x = x
+main = print (ident @(forall b. b -> b) id 1)
+--- error
+ImpredicativeTypes
+=== i6s class method variable without forall
+module Main where
+class C a where { m :: a -> [b] -> Int; m _ ys = length (h ys) where { h :: [b] -> [b]; h z = z ++ ys } }
+instance C Int
+main = print (m (1 :: Int) "ab")
+--- error
+type mismatch
+=== i6s golem asEnum
+module Main where
+
+data Term = TInt Int | TName String
+data D a = Failed String | Done a deriving Show
+data Color = Red | Green | Blue deriving (Show, Enum, Bounded)
+
+asEnum :: forall a. (Bounded a, Enum a) => Term -> D a
+asEnum (TInt n)
+  | n >= low && n <= high = Done (toEnum n)
+  | otherwise = Failed (show n ++ " is not in " ++ show (low, high))
+  where
+    low = fromEnum (minBound :: a)
+    high = fromEnum (maxBound :: a)
+asEnum (TName s) = Failed s
+
+main :: IO ()
+main = do
+  print (asEnum (TInt 2) :: D Color)
+  print (asEnum @Color (TInt 3))
+  print (asEnum (TInt 1) :: D Bool)
+--- output
+Done Blue
+Failed "3 is not in (0,2)"
+Done True

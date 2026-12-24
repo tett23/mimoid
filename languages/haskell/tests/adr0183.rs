@@ -33,6 +33,16 @@ fn adr0183_i5_derived_functor_foldable_traversable() {
 }
 
 #[test]
+fn adr0183_i6_type_application_order() {
+    check("i6 ");
+}
+
+#[test]
+fn adr0183_i6_scoped_variables_in_annotations() {
+    check("i6s ");
+}
+
+#[test]
 fn adr0183_i7_quantified_arguments_and_fields() {
     check("i7 ");
 }

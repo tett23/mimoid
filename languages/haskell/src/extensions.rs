@@ -236,7 +236,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("TransformListComp", RejectUse),
     ext("TupleSections", Syntax),
     ext("TypeAbstractions", RejectUse),
-    ext("TypeApplications", RejectUse),
+    ext("TypeApplications", Syntax),
     ext("TypeData", RejectUse),
     implying(
         "TypeFamilies",
