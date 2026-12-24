@@ -3538,6 +3538,21 @@ impl Lw<'_> {
                     let v = self.prim_body("seq", args)?;
                     return Ok(self.call_value(v, rest));
                 }
+                if o.module == "Prelude"
+                    && matches!(o.name.as_str(), "&&" | "||")
+                    && args.len() == 2
+                {
+                    // The second operand stays in the tail position of the branch (ADR 0295).
+                    let mut args = args.into_iter();
+                    let (Some(first), Some(second)) = (args.next(), args.next()) else {
+                        unreachable!()
+                    };
+                    return Ok(if o.name == "&&" {
+                        if_else(force(first), second, E::BoolLit(false))
+                    } else {
+                        if_else(force(first), E::BoolLit(true), second)
+                    });
+                }
                 if o.module == "Unsafe.Coerce"
                     && o.name == "unsafeCoerce"
                     && matches!(args.first(), Some(E::BigIntLit { .. }))

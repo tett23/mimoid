@@ -768,6 +768,10 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 下ろしは、利用者のモジュールと、それらが取り込む標準のライブラリのモジュールを、一つのモジュールにまとめて下ろす。
 定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、配列、バイト列、例外、`rt_putstr`）で実装する。
 `prim'` で始まらない名前に定義が無いと、標準のライブラリの中でもエラーになる。
+`Prelude` の `&&` と `||` は、引数が二つそろった所では、関数の呼び出しでなく分岐に下ろす（[ADR 0295](adr/0295-lower-haskell-boolean-operators-to-branches.md)）。
+`a && b` は `if a then b else False`、`a || b` は `if a then True else b` と同じである。
+`b` は分岐の末尾にあるので、`b` の末尾にある直接の再帰は、回数によらず決まった大きさのスタックで動く。
+引数が足りない所では、ふつうの関数を使う。
 `Double` と `Float` の `show` は GHC と同じ形にする。元の数に読み戻せる最短の桁を、`0.1` 以上 `10^7` 未満では小数で、ほかでは指数で書く。
 
 `Float` は、`Double` と別の型 `Prelude.Float` である（[ADR 0169](adr/0169-make-haskell-float-binary32.md)）。
