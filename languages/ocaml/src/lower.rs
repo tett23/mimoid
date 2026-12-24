@@ -3798,12 +3798,28 @@ impl LowerCtx {
                 arg_nodes.push(se);
             }
         }
+        let path = simple_expr_path(fn_se);
+        // `lower_builtin_call` reads the record of the handlers of an effect from its source,
+        // and reports its forms.
+        let handlers = path.as_ref().is_some_and(|path| {
+            arg_nodes.len() == 3
+                && matches!(
+                    path.last().map(String::as_str),
+                    Some("try_with" | "match_with")
+                )
+                && !env.contains_key(&path[0])
+                && self.resolve_value(path).is_none()
+        });
         let mut args = Vec::with_capacity(arg_nodes.len());
-        for an in &arg_nodes {
+        for (i, an) in arg_nodes.iter().enumerate() {
+            let forms = (handlers && i == 2).then(|| self.forms.borrow().clone());
             args.push(self.lower_simple_expr(an, env, scope)?);
+            if let Some(forms) = forms {
+                self.forms.replace(forms);
+            }
         }
 
-        if let Some(path) = simple_expr_path(fn_se) {
+        if let Some(path) = path {
             return self.lower_ocaml_call(fn_se, &path, &arg_nodes, args, env, scope);
         }
 
@@ -5919,7 +5935,7 @@ impl LowerCtx {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
-                _ => self.unknown_pat("constant pattern", sp),
+                _ => self.unknown_pat("pattern", sp),
             });
         }
         if let Some(sc) = sp.child_rule("SignedConstant")

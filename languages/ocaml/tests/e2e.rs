@@ -411,7 +411,9 @@ fn adr0051_i1_include_is_reported() {
 
 #[test]
 fn adr0051_i1_let_ext_is_reported() {
-    adr0051_assert_unsupported("let%ext f x = x\n", 1, 1, "LetBindings");
+    let err = adr0051_compile("let%ext f x = x\n", true).expect_err("must report `let%ext`");
+    // The text is the one of ADR 0277.
+    assert_eq!(err, "1:1: unsupported extension `let%ext f x = x`");
 }
 
 #[test]

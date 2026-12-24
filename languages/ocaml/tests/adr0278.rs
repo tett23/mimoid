@@ -93,7 +93,11 @@ fn adr0278_i6_or_patterns_join_values_and_exceptions() {
 
 #[test]
 fn adr0278_i7_matches_without_exception_cases_do_not_change() {
-    let text = |source: &str| format!("{:?}", try_compile(source).expect("compile")[0]);
+    let text = |source: &str| {
+        let mods = try_compile(source).expect("compile");
+        let f = mods[0].funcs.iter().find(|f| f.name == "Main__f");
+        format!("{:?}", f.expect("Main__f"))
+    };
     let plain = text("let f x = match x with 0 -> 1 | n -> n\nlet () = print_int (f 0)\n");
     assert!(
         !plain.contains("_Returned") && !plain.contains("TryCatch"),

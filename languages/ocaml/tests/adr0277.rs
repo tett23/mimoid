@@ -277,7 +277,10 @@ const FORMS: &[(&str, &str, &str)] = &[
 /// The message of an entry of [`FORMS`]. The table writes a quote with a backquote inside
 /// as Markdown does; the message does not.
 fn message(at: &str, form: &str) -> String {
-    let form = form.replace("`` ", "`").replace(" ``", "`");
+    let form = match form.strip_suffix(" ``") {
+        Some(form) => format!("{}`", form.replacen("`` ", "`", 1)),
+        None => form.to_owned(),
+    };
     format!("main.ml:{at}: unsupported {form}")
 }
 
