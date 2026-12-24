@@ -5,8 +5,8 @@
 #
 #   CACHE_DIR  where the source archives are kept (default: a temporary directory)
 #
-# It writes GHC/Ix.hs, GHC/Arr.hs and Data/Array.hs under languages/haskell/lib, and runs
-# without a compiler. The licenses are in languages/haskell/lib/NOTICE. After a change, make
+# It writes GHC/Ix.hs, GHC/Arr.hs, GHC/IOArray.hs, Data/Array.hs and the modules in Data/Array
+# under languages/haskell/lib, and runs without a compiler. The licenses are in languages/haskell/lib/NOTICE. After a change, make
 # the syntax trees again with `cargo run --example gen_base_trees` in languages/haskell.
 set -eu
 
@@ -50,7 +50,9 @@ fetch "$INTERNAL" "$INTERNAL_SHA"
 take "$INTERNAL/src/GHC/Internal/Ix.hs" GHC/Ix.hs
 take "$INTERNAL/src/GHC/Internal/Arr.hs" GHC/Arr.hs
 take "$ARRAY/Data/Array.hs" Data/Array.hs
-(cd "$work/out" && patch -p1 --no-backup-if-mismatch <"$root/scripts/array.patch")
-for file in GHC/Ix.hs GHC/Arr.hs Data/Array.hs; do
-  cp "$work/out/$file" "$root/languages/haskell/lib/$file"
+take "$INTERNAL/src/GHC/Internal/IOArray.hs" GHC/IOArray.hs
+for m in Base IArray IO IO/Internals IO/Safe MArray MArray/Safe ST ST/Safe Unboxed Unsafe; do
+  take "$ARRAY/Data/Array/$m.hs" "Data/Array/$m.hs"
 done
+(cd "$work/out" && patch -p1 --no-backup-if-mismatch <"$root/scripts/array.patch")
+cp -R "$work/out/." "$root/languages/haskell/lib/"

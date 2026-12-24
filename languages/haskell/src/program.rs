@@ -318,8 +318,38 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Array.Base", include_str!("../lib/Data/Array/Base.hs")),
     ("Data.Array.Byte", include_str!("../lib/Data/Array/Byte.hs")),
     (
+        "Data.Array.IArray",
+        include_str!("../lib/Data/Array/IArray.hs"),
+    ),
+    ("Data.Array.IO", include_str!("../lib/Data/Array/IO.hs")),
+    (
+        "Data.Array.IO.Internals",
+        include_str!("../lib/Data/Array/IO/Internals.hs"),
+    ),
+    (
+        "Data.Array.IO.Safe",
+        include_str!("../lib/Data/Array/IO/Safe.hs"),
+    ),
+    (
+        "Data.Array.MArray",
+        include_str!("../lib/Data/Array/MArray.hs"),
+    ),
+    (
+        "Data.Array.MArray.Safe",
+        include_str!("../lib/Data/Array/MArray/Safe.hs"),
+    ),
+    ("Data.Array.ST", include_str!("../lib/Data/Array/ST.hs")),
+    (
+        "Data.Array.ST.Safe",
+        include_str!("../lib/Data/Array/ST/Safe.hs"),
+    ),
+    (
         "Data.Array.Unboxed",
         include_str!("../lib/Data/Array/Unboxed.hs"),
+    ),
+    (
+        "Data.Array.Unsafe",
+        include_str!("../lib/Data/Array/Unsafe.hs"),
     ),
     ("Data.Bifunctor", include_str!("../lib/Data/Bifunctor.hs")),
     ("Data.Bits", include_str!("../lib/Data/Bits.hs")),
@@ -489,6 +519,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Foreign/Storable.hs"),
     ),
     ("GHC.Arr", include_str!("../lib/GHC/Arr.hs")),
+    ("GHC.IOArray", include_str!("../lib/GHC/IOArray.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
@@ -499,6 +530,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Exception",
         include_str!("../lib/GHC/Internal/Exception.hs"),
+    ),
+    (
+        "GHC.Internal.FixedWidth",
+        include_str!("../lib/GHC/Internal/FixedWidth.hs"),
     ),
     (
         "GHC.Internal.Handle",
