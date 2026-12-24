@@ -224,7 +224,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     implying("StandaloneKindSignatures", RejectUse, &[("CUSKs", false)]),
     ext("StarIsType", RejectUse),
     ext("StaticPointers", RejectUse),
-    implying("Strict", RejectDeclaration, &[("StrictData", true)]),
+    implying("Strict", Semantic, &[("StrictData", true)]),
     ext("StrictData", Semantic),
     implying(
         "TemplateHaskell",

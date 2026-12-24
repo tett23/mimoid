@@ -591,10 +591,10 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 
 | 扱い | 拡張 |
 | --- | --- |
-| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StrictData` |
+| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`Strict`、`StrictData` |
 | 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
 | 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
-| 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict` |
+| 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
 初めから有効な `FieldSelectors` は、無効にすると同じ文面のエラーにする。
@@ -607,6 +607,9 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 - `BangPatterns`: パターンの中の `!p` は、外側の照合が成功した後、左から順に値を求める。
   `let !p = e` は、本体の前に `e` を `p` と照合する。`p` の中の、`!` の無い変数の値は求めない。
   `let (a, !b) = e` のように最も外側に `!` が無い束縛は、変数を使うまで何も求めない。
+- `Strict`: `StrictData` も有効にする。関数の引数、ラムダ、`case` の枝、`do` と内包表記とガードの `<-`、`let` と `where` の束縛の、パターンの最も外側に `!` があるものとして扱う。
+  パターンの中、トップレベルの束縛、型クラスの辞書を取る局所の値には効かない。
+  `let` と `where` の `~p` は遅延のままにする。ほかの所の `~p` は、`Strict` の無いソースの `p` と同じに読む。`~x` は値を求めず、`~(a, b)` は組まで求め、`~(~(a, b))` は遅延になる。
 - `StrictData`: `data` の全てのフィールドに `!` があるものとして扱う。`~T` のフィールドは遅延のままにし、`newtype` には効かない。
   `StrictData` が無効なソースの `~T` はエラーにする。
 - `CPP`: `darwin_HOST_OS`、`linux_HOST_OS`、`mingw32_HOST_OS`、`wasi_HOST_OS` と、`aarch64_HOST_ARCH`、`x86_64_HOST_ARCH`、`wasm32_HOST_ARCH` を、出力の対象から決めて定義する。

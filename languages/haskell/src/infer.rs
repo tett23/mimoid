@@ -246,6 +246,8 @@ pub enum LitTy {
 
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
+    /// Whether `Strict` is on in the module.
+    pub is_strict: bool,
     pub occs: HashMap<Key, Occ>,
     pub lits: HashMap<Key, LitTy>,
     /// The fixity of each operator between two operands.
@@ -6436,6 +6438,7 @@ impl<'p> Infer<'p> {
 
     fn finish(&mut self, _n_old: usize) -> R<TypeInfo> {
         let mut info = TypeInfo {
+            is_strict: self.extensions.is_on("Strict"),
             foreign: self.foreign_types.clone(),
             ..TypeInfo::default()
         };

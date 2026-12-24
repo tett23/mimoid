@@ -97,12 +97,10 @@ const HASKELL2010: (&str, &str) = (
     include_str!("fixtures/patterns/haskell2010.out"),
 );
 
-/// What waits for other ADRs: `~` in types (0183, 0221), `Strict` (0183) and a module `Debug.Trace`.
+/// What waits for other ADRs: `~` in types (0183, 0221) and a module `Debug.Trace`.
 /// The white space of `p@ (Just _)` is not checked.
 const NOT_YET: &[&str] = &[
     "type equality still reads",
-    "strict lazy tuple",
-    "strict lazy twice",
     "as tight lazy",
     "lazy binds share",
 ];

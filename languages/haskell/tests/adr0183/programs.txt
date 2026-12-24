@@ -337,6 +337,220 @@ pattern T { ra, rb } = (ra, rb)
 main = print ((1 :: Int, 'c') { rb = "s" })
 --- output
 (1,"s")
+=== i3 strict bindings
+{-# LANGUAGE BangPatterns, LambdaCase, ViewPatterns, Strict #-}
+module Main where
+import Control.Exception
+import System.IO.Unsafe
+u :: a
+u = error "u"
+run :: String -> (() -> Int) -> IO ()
+run ~n ~f = do
+  ~r <- try (evaluate (f ()))
+  putStrLn (n ++ ": " ++ (case r of { Left (ErrorCall _) -> "exception"; Right ~v -> show v }))
+f1 x = 1
+f2 ~x = 1
+f3 (a, b) = a
+f4 ~(a, b) = 1
+f5 ~(~(a, b)) = 1
+f6 _ = 1
+f7 v@(a, b) = 1
+f8 1 x = 1
+f8 _ ~x = 2
+f9 1 x = 1
+f9 _ x = 2
+x <+> y = 1
+f10 = let x = u in 1
+f11 = let ~x = u in 1
+f12 = let (a, b) = u in 1
+f13 = let (a, b) = (1, u) in a
+f14 = let ~(a, b) = u in 1
+f15 = let g x = 1 in g u
+f16 = let { x = 1; y = u + x } in x
+f17 = let xs = 1 : xs in head xs
+f18 = let { a = 1 : b; b = 2 : a } in sum (take 4 a)
+f19 = let { a = (1, b); b = if fst a == 1 then u else 2 } in 1
+f20 = let g = (u :: Int -> Int) in 1
+f21 = let { n :: Num a => a; n = u } in 1
+f22 = let { n :: a; n = u } in 1
+f23 = let _ = u in 1
+f24 = 1 where x = u
+f25 n | n > 0 = 1 | True = x where x = u
+f26 = 1 where ~x = u
+f27 = case u of x -> 1
+f28 = case u of _ -> 1
+f29 = case u of ~x -> 1
+f30 = case (1, u) of (a, b) -> a
+f31 = (\x -> 1) u
+f32 = (\ ~x -> 1) u
+f33 = (\case x -> 1) u
+f34 = (\cases x y -> 1) 1 u
+f35 = maybe 0 id (do { x <- Just u; Just 1 })
+f36 = maybe 0 id (do { ~x <- Just u; Just 1 })
+f36w = maybe 0 id (do { _ <- Just u; Just 1 })
+f37 = maybe 0 id (do { let { x = u }; Just 1 })
+f38 = length [1 | x <- [u, u]]
+f38l = length [1 | ~x <- [u, u]]
+f39 = length [1 | y <- [1, 2], let x = u]
+f40 y | x <- u = 1
+f41 y | ~x <- u = 1
+f42 y | let { x = u } = 1
+t43 = u
+f43 = 1
+(t44, t44b) = u
+f44 = 1
+class M a where { m45 :: a -> Int -> Int }
+instance M Int where { m45 a b = 1 }
+class D a where { m46 :: a -> Int -> Int; m46 a b = 1 }
+instance D Int
+f47 (const 1 -> n) = n
+data R = R { p :: Int, q :: Int }
+f48 R { p = a } = a
+data S = S Int
+data L = L ~Int
+newtype N = N Int
+f52 ~(N x) = 1
+f52v ~x = 1 where _k = x :: N
+f53 !x = 1
+f54 0 x = 1
+f54 _ _ = 2
+f55 = let ~x = u in let y = 1 in y
+f56 (x) = 1
+f57 (~x) = 1
+f58 "a" x = 1
+f58 _ ~x = 2
+f59 = let { x :: Int; x = u } in 1
+main :: IO ()
+main = do
+  run "unused argument" (\_ -> f1 u)
+  run "lazy argument" (\_ -> f2 u)
+  run "tuple inside" (\_ -> f3 (1, u))
+  run "lazy tuple" (\_ -> f4 u)
+  run "lazy lazy tuple" (\_ -> f5 u)
+  run "wildcard" (\_ -> f6 u)
+  run "as" (\_ -> f7 u)
+  run "second clause" (\_ -> f8 2 u)
+  run "second clause first forces" (\_ -> f9 1 u)
+  run "infix definition" (\_ -> 1 <+> u)
+  run "let" (\_ -> f10)
+  run "let lazy" (\_ -> f11)
+  run "let tuple" (\_ -> f12)
+  run "let tuple inside" (\_ -> f13)
+  run "let lazy tuple" (\_ -> f14)
+  run "let function" (\_ -> f15)
+  run "let two" (\_ -> f16)
+  run "let recursive" (\_ -> f17)
+  run "let mutual" (\_ -> f18)
+  run "let mutual forced" (\_ -> f19)
+  run "let point free" (\_ -> f20)
+  run "let overloaded" (\_ -> f21)
+  run "let polymorphic" (\_ -> f22)
+  run "let wildcard" (\_ -> f23)
+  run "where" (\_ -> f24)
+  run "where guard" (\_ -> f25 1)
+  run "where lazy" (\_ -> f26)
+  run "case var" (\_ -> f27)
+  run "case wild" (\_ -> f28)
+  run "case lazy" (\_ -> f29)
+  run "case inner" (\_ -> f30)
+  run "lambda" (\_ -> f31)
+  run "lambda lazy" (\_ -> f32)
+  run "lambda case" (\_ -> f33)
+  run "lambda cases" (\_ -> f34)
+  run "do bind" (\_ -> f35)
+  run "do bind lazy" (\_ -> f36)
+  run "do bind wild" (\_ -> f36w)
+  run "do let" (\_ -> f37)
+  run "list bind" (\_ -> f38)
+  run "list bind lazy" (\_ -> f38l)
+  run "list let" (\_ -> f39)
+  run "guard pattern" (\_ -> f40 1)
+  run "guard pattern lazy" (\_ -> f41 1)
+  run "guard let" (\_ -> f42 1)
+  run "top level" (\_ -> f43)
+  run "top level tuple" (\_ -> f44)
+  run "method" (\_ -> m45 (1 :: Int) u)
+  run "default method" (\_ -> m46 (1 :: Int) u)
+  run "view" (\_ -> f47 u)
+  run "field" (\_ -> f48 (R 1 2))
+  run "strict data" (\_ -> case S u of { ~s -> 1 })
+  run "lazy field" (\_ -> case L u of { L _ -> 1 })
+  run "newtype lazy" (\_ -> f52 (N u))
+  run "newtype lazy var" (\_ -> f52v (N 1))
+  run "bang" (\_ -> f53 u)
+  run "io bind" (\_ -> unsafePerformIO (do { x <- return u; return 1 }))
+  run "io bind lazy" (\_ -> unsafePerformIO (do { ~x <- return u; return 1 }))
+  run "numeric" (\_ -> f54 0 u)
+  run "nested let lazy value used" (\_ -> f55)
+  run "paren var" (\_ -> f56 u)
+  run "paren lazy" (\_ -> f57 u)
+  run "string" (\_ -> f58 "b" u)
+  run "signature pattern in let" (\_ -> f59)
+--- output
+unused argument: exception
+lazy argument: 1
+tuple inside: 1
+lazy tuple: exception
+lazy lazy tuple: 1
+wildcard: exception
+as: exception
+second clause: 2
+second clause first forces: exception
+infix definition: exception
+let: exception
+let lazy: 1
+let tuple: exception
+let tuple inside: 1
+let lazy tuple: 1
+let function: exception
+let two: exception
+let recursive: 1
+let mutual: 6
+let mutual forced: exception
+let point free: exception
+let overloaded: 1
+let polymorphic: exception
+let wildcard: exception
+where: exception
+where guard: exception
+where lazy: 1
+case var: exception
+case wild: exception
+case lazy: 1
+case inner: 1
+lambda: exception
+lambda lazy: 1
+lambda case: exception
+lambda cases: exception
+do bind: exception
+do bind lazy: 1
+do bind wild: exception
+do let: exception
+list bind: exception
+list bind lazy: 2
+list let: exception
+guard pattern: exception
+guard pattern lazy: 1
+guard let: exception
+top level: 1
+top level tuple: 1
+method: exception
+default method: exception
+view: exception
+field: 1
+strict data: 1
+lazy field: 1
+newtype lazy: 1
+newtype lazy var: 1
+bang: exception
+io bind: exception
+io bind lazy: 1
+numeric: exception
+nested let lazy value used: 1
+paren var: exception
+paren lazy: 1
+string: 2
+signature pattern in let: exception
 === i3 strictdata fields
 {-# LANGUAGE StrictData #-}
 import Control.Exception

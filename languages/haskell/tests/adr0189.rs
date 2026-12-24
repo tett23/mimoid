@@ -112,6 +112,7 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
     let cases = [
         ("OverloadedStrings", TEXT_MAIN),
         ("CPP", CPP_MAIN),
+        ("Strict", LAZY_FIELD_MAIN),
         ("StrictData", LAZY_FIELD_MAIN),
         ("AllowAmbiguousTypes", AMBIGUOUS_MAIN),
         ("NoMonomorphismRestriction", OVERLOADED_VALUE_MAIN),

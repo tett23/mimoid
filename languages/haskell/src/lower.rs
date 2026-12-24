@@ -3904,6 +3904,7 @@ impl Lw<'_> {
         if es.len() == 2 {
             let src = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let x = self.fresh("_gx");
             let inner =
                 self.with_scope(|s| s.pat(&pat, &x, &nil(), &mut |s| s.list_comp(head, rest)))?;
@@ -3959,6 +3960,7 @@ impl Lw<'_> {
         if es.len() == 2 {
             let src = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let mut binds = Vec::new();
             let v = self.delay_var(src, &mut binds);
             let matched = self.with_scope(|s| {
@@ -3986,7 +3988,10 @@ impl Lw<'_> {
                     Ok(Clause {
                         pats: named
                             .into_iter()
-                            .chain(a.pats.iter().map(|p| self.pat_simple(p)))
+                            .chain(a.pats.iter().map(|p| {
+                                let p = self.pat_simple(p)?;
+                                Ok(self.outermost(p))
+                            }))
                             .collect::<R<Vec<_>>>()?,
                         rhs: a.rhs,
                         wc: a.wc,
@@ -4011,7 +4016,10 @@ impl Lw<'_> {
         let pats = l
             .child_rules("LamPat")
             .iter()
-            .map(|lp| self.lam_pat(lp))
+            .map(|lp| {
+                let p = self.lam_pat(lp)?;
+                Ok(self.outermost(p))
+            })
             .collect::<R<Vec<_>>>()?;
         let body = l.child_rule("Expr").ok_or("bad lambda")?;
         let xs: Vec<String> = pats.iter().map(|_| self.fresh("_lx")).collect();
@@ -4081,8 +4089,9 @@ impl Lw<'_> {
             .map(|a| {
                 let at = a.child_rule("CaseAltAt").ok_or("bad alternative")?;
                 let pat = at.child_rule("OpExpr").ok_or("bad alternative")?;
+                let pat = self.pat_op(pat)?;
                 Ok(Clause {
-                    pats: vec![self.pat_op(pat)?],
+                    pats: vec![self.outermost(pat)],
                     rhs: at.child_rule("CaseRhs").ok_or("bad alternative")?,
                     wc: at.child_rule("WhereClause"),
                 })
@@ -4361,6 +4370,7 @@ impl Lw<'_> {
             let es = pb.child_rules("Expr");
             let m = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let a = self.fresh("_a");
             let fail = hs_error("user error (Pattern match failure in do expression)");
             let body =
@@ -4392,6 +4402,7 @@ impl Lw<'_> {
             let es = pb.child_rules("Expr");
             let m = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let x = self.fresh("_x");
             let fail = self.do_fail(d)?;
             let body =
@@ -4755,11 +4766,27 @@ impl Lw<'_> {
     fn lhs_pats(&mut self, lhs: &CstNode) -> R<Vec<Pat>> {
         let aes = lhs.child_rules("AppExpr");
         let ops = lhs.child_rules("InfixOp");
-        if !ops.is_empty() && aes.len() >= 2 {
-            return Ok(vec![self.pat_app(aes[0])?, self.pat_app(aes[1])?]);
+        let pats = if !ops.is_empty() && aes.len() >= 2 {
+            vec![self.pat_app(aes[0])?, self.pat_app(aes[1])?]
+        } else {
+            let ses = aes.first().ok_or("bad binding")?.child_rules("SimpleExpr");
+            ses[1..]
+                .iter()
+                .map(|s| self.pat_simple(s))
+                .collect::<R<Vec<_>>>()?
+        };
+        Ok(pats.into_iter().map(|p| self.outermost(p)).collect())
+    }
+
+    /// The outermost pattern `p` of an argument, an alternative or a statement. `Strict` puts
+    /// `!` before it, and reads `~p` as `p` without `Strict` (ADR 0183).
+    fn outermost(&self, p: Pat) -> Pat {
+        match p {
+            p if !self.info.is_strict => p,
+            Pat::Lazy(inner) => *inner,
+            Pat::Bang(_) => p,
+            p => Pat::Bang(Box::new(p)),
         }
-        let ses = aes.first().ok_or("bad binding")?.child_rules("SimpleExpr");
-        ses[1..].iter().map(|s| self.pat_simple(s)).collect()
     }
 
     /// The pattern of a pattern binding's left-hand side.
@@ -5049,7 +5076,8 @@ impl Lw<'_> {
         Ok((pat, e))
     }
 
-    /// [`Self::pat_binding_parts`], and whether the right-hand side is unlifted.
+    /// [`Self::pat_binding_parts`] of a local binding, and whether the right-hand side is
+    /// unlifted. `Strict` does not change the bindings of the top level.
     fn pat_binding_with_kind(&mut self, pb: &CstNode) -> R<(Pat, E, bool)> {
         let is_unlifted_rhs = pb
             .child_rule("FunBindAt")
@@ -5059,6 +5087,11 @@ impl Lw<'_> {
             .is_some_and(is_unlifted_ty)
             || self.info.unlifted_binds.contains(&key(pb));
         let (pat, e) = self.pat_binding_parts(pb)?;
+        let pat = match pat {
+            Pat::Bang(_) | Pat::Lazy(_) => pat,
+            pat if self.info.is_strict => Pat::Bang(Box::new(pat)),
+            pat => pat,
+        };
         Ok((pat, e, is_unlifted_rhs))
     }
 
@@ -5209,9 +5242,25 @@ impl Lw<'_> {
             }
             s.lift_local_fns(&lifted)?;
             let mut binds: Vec<(String, CycleMode, E)> = Vec::new();
+            let mut strict_vars = Vec::new();
             for (ir, n, cls) in values {
-                let v = force(s.fun_body(n, cls, &[])?);
-                binds.push((ir, CycleMode::Blackhole, v));
+                let e = s.fun_body(n, cls, &[])?;
+                if s.info.is_strict {
+                    if pats.is_empty() && lifted.is_empty() && g.funs.len() == 1 {
+                        let mut fvs = BTreeSet::new();
+                        collect_free_vars(&e, &BTreeSet::new(), &mut fvs);
+                        if !fvs.contains(&ir) {
+                            let inserted = s.whnf_vars.insert(ir.clone());
+                            let b = body(s);
+                            if inserted {
+                                s.whnf_vars.remove(&ir);
+                            }
+                            return Ok(let_strict(ir, force(e), b?));
+                        }
+                    }
+                    strict_vars.push(ir.clone());
+                }
+                binds.push((ir, CycleMode::Blackhole, force(e)));
             }
             // Only a group without functions can become nested matches.
             let mut parts = Vec::new();
@@ -5268,7 +5317,6 @@ impl Lw<'_> {
             if !parts.is_empty() && s.binds_in_order(&parts, &pat_names)? {
                 return s.strict_binds(&parts, &pat_names, &mut Some(body));
             }
-            let mut strict_vars = Vec::new();
             let mut parts = parts.into_iter();
             for (pb, names) in pats.iter().zip(&pat_names) {
                 let (pat, e, is_unlifted_rhs) = match parts.next() {
