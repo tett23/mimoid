@@ -1892,6 +1892,11 @@ Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、
 `extension` と `implicit class` はレシーバに固有メソッドが無い場合にレシーバ型との単一化で展開し、`_` を直接含む式は出現順に引数へ束縛した無名関数または単一抽象メソッドトレイトの `_Inst` 実装へ変換する。
 
 Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ純粋 Scala 標準ライブラリ核（基底型、`scala.annotation`、`Predef`、`Option`、`Either`、`Try`、`List`、`scala.math`、および `Ordering`）と組み込み演算（`__mimoid_scala_*` および `java.lang.{Math, Integer, Long}` の純粋演算）により、標準定義を入力の再定義無しで解決する（[ADR 0072](adr/0072-scala3-standard-library-and-jdk-boundary.md)）。
+Scala 3 の `+`、`+=`、`==`、`!=`、`println`、`toString`、`s"…"` は、書いてある型か式の形から文字列、`Boolean`、`Char` と分かる値を、その型の値として扱う。
+型の分からない値（組、リスト、パターン、型を書いていない関数の結果を通ったもの）は、整数として扱う。
+Scala 3 の代入の左には、`var` の変数、`c.n`（クラスの `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
+`l op= r` は、`l` が `op=` を持てばその呼び出しに、持たなければ `l = l op r` にし、受け手と引数を一度だけ、`r` より先に計算する。
+ほかの左の形、`val`、`case class` の `var`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
 `scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
 補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
 

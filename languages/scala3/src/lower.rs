@@ -2,10 +2,10 @@
 
 use crate::classes::{
     ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta, ScalaValKind,
-    TAG_INST, VAL_GET_OP_SUFFIX, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX,
-    collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name, linearized_ancestors,
-    parent_constr_apps, resolve_parent_symbol, vt_call, vt_key_field_get, vt_key_field_set,
-    vt_key_method, vt_key_setter, vt_key_super,
+    TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, collect_pattern_vars,
+    env_class_metas, env_val_metas, field_cell_name, linearized_ancestors, parent_constr_apps,
+    resolve_parent_symbol, vt_call, vt_key_field_get, vt_key_field_set, vt_key_method,
+    vt_key_setter, vt_key_super,
 };
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
@@ -729,6 +729,98 @@ fn unsupported_expression(node: &CstNode) -> String {
     )
 }
 
+/// Error message for the left side of an assignment that the lowering does not know.
+fn unsupported_assign_target(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported assignment target `{}`",
+        node.span.start.line,
+        node.span.start.column,
+        node.collect_text().trim()
+    )
+}
+
+/// `op=` of the Scala specification: it ends with `=`, does not start with it, and is not a
+/// comparison.
+fn is_assign_op(op: &str) -> bool {
+    op.ends_with('=') && !op.starts_with('=') && !matches!(op, "<=" | ">=" | "!=")
+}
+
+fn field_of<'a>(m: &'a ScalaClassMeta, name: &str) -> Option<&'a ClassFieldMeta> {
+    m.ctor_params
+        .iter()
+        .chain(&m.body_fields)
+        .find(|f| f.name == name)
+}
+
+fn bind_all(lets: Vec<(String, FrontendExpr)>, body: FrontendExpr) -> FrontendExpr {
+    lets.into_iter()
+        .rev()
+        .fold(body, |acc, (name, value)| let_in(name, value, acc))
+}
+
+fn is_primitive_type(ty: &Ty) -> bool {
+    matches!(
+        ty.head_con(),
+        Some(
+            "Int" | "Long" | "Short" | "Byte" | "Char" | "Boolean" | "Double" | "Float" | "String"
+        )
+    )
+}
+
+/// The type of a field: the type that is written, or the type of the literal it starts with.
+fn field_type_text(ty_txt: &str, body: Option<&CstNode>) -> String {
+    if !ty_txt.trim().is_empty() {
+        return ty_txt.trim().to_owned();
+    }
+    let Some(body) = body else {
+        return String::new();
+    };
+    let text = body.collect_text();
+    if let Some(rest) = text.trim().strip_prefix("new")
+        && let Some(nb) = body.find_all("NewBody").first()
+        && nb.collect_text().trim() == rest.trim()
+        && nb.child_rule("TemplateBody").is_none()
+    {
+        return nb
+            .child_rule("ConstrApp")
+            .and_then(|ca| ca.child_rule("SimpleType1"))
+            .map(|t| t.collect_text().trim().to_owned())
+            .unwrap_or_default();
+    }
+    body.find_all("Literal")
+        .into_iter()
+        .find(|lit| lit.collect_text().trim() == text.trim())
+        .and_then(|lit| {
+            if lit.child_rule("InterpolatedString").is_some() {
+                return Some("String".to_owned());
+            }
+            let ty = lower_literal(lit).ok()?.ty;
+            ty.head_con().map(ToOwned::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+/// The place that an assignment writes to.
+enum AssignTo {
+    /// A `Ref`.
+    Cell(FrontendExpr),
+    /// The `var` field, or the `name_=` method, of an instance.
+    Field(FrontendExpr, String),
+    /// The `var` of a file or of an `object`.
+    TopLevel(String),
+    Element(FrontendExpr, FrontendExpr),
+    /// `update` of an instance, with the arguments before the value.
+    Update(TypedExpr, Vec<TypedExpr>),
+}
+
+struct AssignPlace {
+    /// The receiver and the arguments, which run once and before the right side.
+    lets: Vec<(String, FrontendExpr)>,
+    to: AssignTo,
+    /// The value before the assignment.
+    current: TypedExpr,
+}
+
 fn ctor_export(name: String, symbol: String, arity: usize, public: bool) -> ExportedName {
     ExportedName {
         name,
@@ -1097,6 +1189,7 @@ fn extract_cls_params_meta(cd: &CstNode) -> Vec<ClassFieldMeta> {
                 is_array: ty_txt.contains("Array["),
                 is_str: ty_txt.trim() == "String",
                 has_init: true,
+                ty: field_type_text(&ty_txt, None),
             });
         }
     }
@@ -1137,6 +1230,7 @@ fn collect_template_members(
                     is_array: ty_txt.contains("Array["),
                     is_str: ty_txt.trim() == "String",
                     has_init,
+                    ty: field_type_text(&ty_txt, pd.child_rule("Body")),
                 });
             }
         } else if let Some(dd) = def.child_rule("DefDef") {
@@ -1166,6 +1260,7 @@ fn collect_template_members(
                     ret_float,
                     ret_class: None,
                     param_lists,
+                    ret_ty: ty_txt.trim().to_owned(),
                 });
             }
         }
@@ -1441,6 +1536,10 @@ impl TypedExpr {
         }
     }
 
+    fn boolean(expr: FrontendExpr) -> Self {
+        Self::scalar(expr).with_ty(Ty::Con("Boolean".to_owned()))
+    }
+
     fn text(expr: FrontendExpr) -> Self {
         Self {
             expr,
@@ -1482,6 +1581,12 @@ impl TypedExpr {
     fn with_ty(mut self, ty: Ty) -> Self {
         self.ty = ty;
         self
+    }
+
+    /// Whether the value is known to be a string: by the form of the expression, or by the
+    /// type of the variable or of the function that gives it.
+    fn is_text(&self) -> bool {
+        self.is_str || self.ty == Ty::Con("String".to_owned())
     }
 }
 
@@ -2800,6 +2905,7 @@ impl LowerCtx {
                 is_array: *is_arr,
                 is_str: false,
                 has_init: true,
+                ty: String::new(),
             })
             .collect();
 
@@ -3158,39 +3264,6 @@ impl LowerCtx {
         }
     }
 
-    fn combine_compound_op(
-        op: &str,
-        cur: FrontendExpr,
-        cur_flt: bool,
-        rhs: TypedExpr,
-    ) -> FrontendExpr {
-        let bin_op = match op {
-            "+=" => PrimOp::Add,
-            "-=" => PrimOp::Sub,
-            "*=" => PrimOp::Mul,
-            "/=" => PrimOp::Div,
-            _ => PrimOp::Add,
-        };
-        if cur_flt || rhs.is_float {
-            let fop = match op {
-                "+=" => PrimOp::FAdd,
-                "-=" => PrimOp::FSub,
-                "*=" => PrimOp::FMul,
-                "/=" => PrimOp::FDiv,
-                _ => PrimOp::FAdd,
-            };
-            prim(
-                fop,
-                vec![
-                    promote_if_needed(cur, cur_flt, true),
-                    promote_if_needed(rhs.expr, rhs.is_float, true),
-                ],
-            )
-        } else {
-            prim(bin_op, vec![cur, rhs.expr])
-        }
-    }
-
     /// `new Array[T](len)`: a negative length throws `NegativeArraySizeException` (ADR 0258).
     fn lower_array_new(&mut self, len: FrontendExpr) -> FrontendExpr {
         if matches!(len, FrontendExpr::IntLit(n) if n >= 0) {
@@ -3438,6 +3511,7 @@ impl LowerCtx {
                     },
                 );
                 let tail = self.lower_block_stats(rest, &env2, &scope2)?;
+                let is_str = tail.is_text();
                 let body = let_in(
                     clo_var,
                     init_clo,
@@ -3448,10 +3522,10 @@ impl LowerCtx {
                     ),
                 );
                 return Ok(TypedExpr {
+                    is_str,
                     expr: body,
                     is_float: tail.is_float,
                     is_array: tail.is_array,
-                    is_str: tail.is_str,
                     is_fn: tail.is_fn,
                     class_sym: tail.class_sym,
                     ty: tail.ty,
@@ -3521,10 +3595,10 @@ impl LowerCtx {
                 };
                 let tail = self.lower_block_stats(rest, &env2, &scope2)?;
                 return Ok(TypedExpr {
+                    is_str: tail.is_text(),
                     expr: let_in(vn, bind_val, tail.expr),
                     is_float: tail.is_float,
                     is_array: tail.is_array,
-                    is_str: tail.is_str,
                     is_fn: tail.is_fn,
                     class_sym: tail.class_sym,
                     ty: tail.ty,
@@ -3566,15 +3640,16 @@ impl LowerCtx {
                     lets.push((vn, bval));
                 }
                 let tail = self.lower_block_stats(rest, &env2, &scope2)?;
+                let is_str = tail.is_text();
                 let expr = lets
                     .into_iter()
                     .rev()
                     .fold(tail.expr, |acc, (k, v)| let_in(k, v, acc));
                 return Ok(TypedExpr {
+                    is_str,
                     expr,
                     is_float: tail.is_float,
                     is_array: tail.is_array,
-                    is_str: tail.is_str,
                     is_fn: tail.is_fn,
                     class_sym: tail.class_sym,
                     ty: tail.ty,
@@ -4033,6 +4108,7 @@ impl LowerCtx {
                 is_array: *is_arr,
                 is_str: false,
                 has_init: true,
+                ty: String::new(),
             })
             .collect();
 
@@ -4962,10 +5038,10 @@ impl LowerCtx {
             let tmp = self.fresh.fresh("_seq");
             let tail = self.lower_block_stats(rest, env, scope)?;
             return Ok(TypedExpr {
+                is_str: tail.is_text(),
                 expr: let_in(tmp, head.expr, tail.expr),
                 is_float: tail.is_float,
                 is_array: tail.is_array,
-                is_str: tail.is_str,
                 is_fn: tail.is_fn,
                 class_sym: tail.class_sym,
                 ty: tail.ty,
@@ -4986,21 +5062,7 @@ impl LowerCtx {
         {
             let mut env2 = env.clone();
             let mut scope2 = scope.clone();
-            let pnames = extract_fun_param_names(fp);
-            let mut pvars = Vec::with_capacity(pnames.len());
-            for p in pnames {
-                let pv = self.fresh.fresh(&format!("_{}", clean_sym(&p)));
-                env2.insert(
-                    p,
-                    Binding::Val {
-                        var: pv.clone(),
-                        is_float: false,
-                        is_array: false,
-                    },
-                );
-                scope2.insert(pv.clone());
-                pvars.push(pv);
-            }
+            let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
             let body_e = self.lower_body(body, &env2, &scope2)?.expr;
             return Ok(TypedExpr::func(
                 self.lift_closure(pvars, body_e, scope),
@@ -5042,10 +5104,10 @@ impl LowerCtx {
                 s2.insert(ex_v.clone());
                 let handler_e = self.lower_catch_body(cb, &ex_v, env, &s2)?;
                 TypedExpr {
+                    is_str: try_body.is_text(),
                     expr: try_catch(try_body.expr, ex_v, handler_e),
                     is_float: try_body.is_float,
                     is_array: try_body.is_array,
-                    is_str: try_body.is_str,
                     is_fn: try_body.is_fn,
                     class_sym: try_body.class_sym,
                     ty: try_body.ty,
@@ -5073,7 +5135,20 @@ impl LowerCtx {
             // Assignment: PostfixExpr '=' Body
             if let Some(rhs_body) = e1.child_rule("Body") {
                 let rhs = self.lower_body(rhs_body, env, scope)?;
-                return self.lower_assign_target(pf, rhs, env, scope);
+                let target = pf
+                    .child_rule("InfixExpr")
+                    .filter(|inf| {
+                        pf.child_rule("Id").is_none() && inf.child_rule("InfixTail").is_none()
+                    })
+                    .and_then(|inf| inf.child_rule("PrefixExpr"))
+                    .ok_or_else(|| unsupported_assign_target(pf))?;
+                let place = self.lower_assign_place(target, env, scope)?;
+                // An integer literal assigned to a `Double`.
+                let widen = place.current.is_float
+                    && !rhs.is_float
+                    && matches!(rhs.ty.head_con(), Some("Int" | "Long"));
+                let value = promote_if_needed(rhs.expr, false, widen);
+                return self.store(place, value, target);
             }
             if let Some(inf) = pf.child_rule("InfixExpr") {
                 return self.lower_infix_expr(inf, env, scope);
@@ -5082,112 +5157,501 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(unit()))
     }
 
-    fn lower_assign_target(
+    /// The place named by the left side of an assignment (Scala 3 specification, 6.15 and
+    /// 6.12.4). A form that is not known is an error, never a silent no-op.
+    fn lower_assign_place(
         &mut self,
-        pf: &CstNode,
+        target: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<AssignPlace, String> {
+        let unsupported = || unsupported_assign_target(target);
+        let se = target
+            .child_rule("SimpleExpr")
+            .filter(|_| target.child_rule("PrefixOperator").is_none())
+            .ok_or_else(unsupported)?;
+        let se0 = se.child_rule("SimpleExpr0").ok_or_else(unsupported)?;
+        let tails = se.child_rules("SimpleExprTail");
+
+        let Some((last, init)) = tails.split_last() else {
+            let id = se0
+                .child_rule("SimpleRef")
+                .filter(|sr| !has_kw(sr, "this") && !has_kw(sr, "super"))
+                .and_then(|sr| sr.child_rule("Id"))
+                .map(node_id_text)
+                .ok_or_else(unsupported)?;
+            return self.variable_place(&id, env, se0)?.ok_or_else(unsupported);
+        };
+
+        if last.has_token(".")
+            && let Some(id_n) = last.child_rule("Id")
+        {
+            let field = node_id_text(id_n);
+            if let Some(sr) = se0.child_rule("SimpleRef") {
+                if has_kw(sr, "super") {
+                    return Err(unsupported());
+                }
+                let text = sr.collect_text();
+                if let Some(owner) = text
+                    .trim()
+                    .strip_suffix("this")
+                    .and_then(|t| t.trim_end().strip_suffix('.'))
+                {
+                    // `C.this` is the instance of the class being lowered, or of an outer one.
+                    let (Some(this_v), Some(cls)) =
+                        (self.current_this.clone(), self.current_class.clone())
+                    else {
+                        return Err(unsupported());
+                    };
+                    if !init.is_empty() || cls.rsplit("__").next() != Some(owner.trim()) {
+                        return Err(unsupported());
+                    }
+                    let mut recv = TypedExpr::scalar(var(&this_v));
+                    recv.class_sym = Some(cls);
+                    return self.field_place(recv, field).ok_or_else(unsupported);
+                } else if let Some(base) = sr.child_rule("Id").map(node_id_text)
+                    && !env.contains_key(&base)
+                    && init
+                        .iter()
+                        .all(|t| t.has_token(".") && t.child_rule("Id").is_some())
+                {
+                    let mut path = vec![base];
+                    path.extend(
+                        tails
+                            .iter()
+                            .filter_map(|t| t.child_rule("Id"))
+                            .map(node_id_text),
+                    );
+                    if let Some((n, used)) = self.resolve_qualified(&path, is_value_kind)
+                        && used == path.len()
+                    {
+                        if !self.is_top_level_var(&n.symbol) {
+                            return Err(unsupported());
+                        }
+                        return Ok(AssignPlace {
+                            lets: Vec::new(),
+                            current: self.value_of_resolved_checked(&n, se0)?,
+                            to: AssignTo::TopLevel(n.symbol),
+                        });
+                    }
+                }
+            }
+            let recv = self.lower_simple_expr_tails(se0, init, env, scope)?;
+            return self.field_place(recv, field).ok_or_else(unsupported);
+        }
+
+        if let Some(args_n) = last.child_rule("ArgumentExprs") {
+            let recv = self.lower_simple_expr_tails(se0, init, env, scope)?;
+            let args = self.extract_arg_exprs(args_n, env, scope)?;
+            return self.element_place(recv, args).ok_or_else(unsupported);
+        }
+        Err(unsupported())
+    }
+
+    fn is_top_level_var(&self, symbol: &str) -> bool {
+        self.val_metas
+            .get(symbol)
+            .is_some_and(|v| v.0 == ScalaValKind::Var)
+    }
+
+    /// The place of a name alone; `None` for a name that is not a `var`.
+    fn variable_place(
+        &mut self,
+        id: &str,
+        env: &BTreeMap<String, Binding>,
+        node: &CstNode,
+    ) -> Result<Option<AssignPlace>, String> {
+        let place = |to, current| AssignPlace {
+            lets: Vec::new(),
+            to,
+            current,
+        };
+        let Some(b) = env.get(id) else {
+            let Some(n) = self.resolve_name(id, is_value_kind, node)? else {
+                return Ok(None);
+            };
+            if !self.is_top_level_var(&n.symbol) {
+                return Ok(None);
+            }
+            let current = self.value_of_resolved_checked(&n, node)?;
+            return Ok(Some(place(AssignTo::TopLevel(n.symbol), current)));
+        };
+        match b {
+            Binding::MutCell { cell, .. } => {
+                let current = self.eval_binding(b);
+                Ok(Some(place(AssignTo::Cell(var(cell)), current)))
+            }
+            // A `var` that the methods of an anonymous class write: the field holds its `Ref`.
+            Binding::InstanceField { owner_sym, .. } if owner_sym.starts_with("_cap_mut_") => {
+                let current = self.eval_binding(b);
+                let FrontendExpr::Prim {
+                    op: PrimOp::RefGet,
+                    args,
+                } = &current.expr
+                else {
+                    return Ok(None);
+                };
+                let cell = args[0].clone();
+                Ok(Some(place(AssignTo::Cell(cell), current)))
+            }
+            Binding::InstanceField {
+                owner_sym,
+                name,
+                is_var: true,
+                ..
+            } => {
+                let Some(this_v) = self.current_this.clone() else {
+                    return Ok(None);
+                };
+                let mut current = self.eval_binding(b);
+                let ty = self
+                    .class_metas
+                    .get(owner_sym)
+                    .and_then(|m| field_of(m, name))
+                    .map(|f| crate::typeck::parse_type_text(&f.ty, &self.current_type_params));
+                if let Some(ty) = ty {
+                    current = self.with_field_ty(current.expr, ty);
+                }
+                Ok(Some(place(
+                    AssignTo::Field(var(&this_v), name.clone()),
+                    current,
+                )))
+            }
+            // `def x_=(v)` next to `def x`.
+            Binding::InstanceMethod { name, .. } => {
+                let (Some(this_v), Some(cls)) =
+                    (self.current_this.clone(), self.current_class.clone())
+                else {
+                    return Ok(None);
+                };
+                let mut recv = TypedExpr::scalar(var(&this_v));
+                recv.class_sym = Some(cls);
+                Ok(self.field_place(recv, name.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn with_field_ty(&self, expr: FrontendExpr, ty: Ty) -> TypedExpr {
+        let head = ty.head_con().unwrap_or_default().to_owned();
+        TypedExpr {
+            expr,
+            is_float: is_float_type_text(&head),
+            is_array: head == "Array",
+            is_str: head == "String",
+            is_fn: false,
+            class_sym: if head.is_empty() || is_primitive_type(&ty) {
+                None
+            } else {
+                self.resolve_class_by_parts(&[head])
+            },
+            ty,
+        }
+    }
+
+    /// The type of the member `name` that can be assigned in the class `sym` or in one of its
+    /// ancestors.
+    fn assignable_member(&self, sym: &str, name: &str) -> Option<Ty> {
+        let setter = format!("{name}_=");
+        linearized_ancestors(sym, &self.class_metas)
+            .iter()
+            .filter_map(|s| self.class_metas.get(s))
+            .find_map(|m| {
+                if let Some(f) = field_of(m, name).filter(|f| f.is_var) {
+                    return Some(crate::typeck::parse_type_text(&f.ty, &BTreeSet::new()));
+                }
+                m.methods
+                    .iter()
+                    .any(|d| d.name == setter)
+                    .then(|| self.method_result(sym, name))
+            })
+    }
+
+    fn field_type(&self, sym: &str, name: &str) -> Option<Ty> {
+        linearized_ancestors(sym, &self.class_metas)
+            .iter()
+            .filter_map(|s| self.class_metas.get(s))
+            .find_map(|m| field_of(m, name))
+            .map(|f| crate::typeck::parse_type_text(&f.ty, &BTreeSet::new()))
+    }
+
+    /// The type of a field, or the result type of a method, of the class `sym`.
+    fn member_type(&self, sym: &str, name: &str) -> Ty {
+        self.field_type(sym, name)
+            .unwrap_or_else(|| self.method_result(sym, name))
+    }
+
+    /// `expr` with the type `ty` if it is one that no type parameter can stand for.
+    fn with_known_ty(&self, expr: FrontendExpr, ty: Ty) -> TypedExpr {
+        let known = match &ty {
+            Ty::App(head, elem) => head.head_con() == Some("Array") && is_primitive_type(elem),
+            ty => is_primitive_type(ty),
+        };
+        if known {
+            self.with_field_ty(expr, ty)
+        } else {
+            TypedExpr::scalar(expr)
+        }
+    }
+
+    /// The written result type of a method of the class `sym` or of its ancestors.
+    fn method_result(&self, sym: &str, name: &str) -> Ty {
+        linearized_ancestors(sym, &self.class_metas)
+            .iter()
+            .filter_map(|s| self.class_metas.get(s))
+            .flat_map(|m| &m.methods)
+            .find(|d| d.name == name)
+            .map(|d| crate::typeck::parse_type_text(&d.ret_ty, &BTreeSet::new()))
+            .unwrap_or(Ty::Undetermined)
+    }
+
+    /// `recv.field`. A `case class` value has no cell for a `var`, so it is not a place yet.
+    fn field_place(&mut self, recv: TypedExpr, field: String) -> Option<AssignPlace> {
+        let has_cells = |m: &ScalaClassMeta| matches!(m.kind, ClassKind::Class | ClassKind::Trait);
+        let ty = match recv
+            .class_sym
+            .as_ref()
+            .and_then(|s| self.class_metas.get(s))
+        {
+            Some(m) => {
+                let object_setter = m.kind == ClassKind::Object
+                    && m.emits_class_runtime()
+                    && field_of(m, &field).is_none();
+                if !has_cells(m) && !object_setter {
+                    return None;
+                }
+                self.assignable_member(&m.symbol, &field)?
+            }
+            None => {
+                let mut found: Option<Ty> = None;
+                for m in self.class_metas.values() {
+                    if field_of(m, &field).is_none_or(|f| !f.is_var)
+                        && !m.methods.iter().any(|d| d.name == format!("{field}_="))
+                    {
+                        continue;
+                    }
+                    if !has_cells(m) {
+                        return None;
+                    }
+                    let ty = self.assignable_member(&m.symbol, &field)?;
+                    found = Some(match found {
+                        Some(t) if t != ty => Ty::Undetermined,
+                        _ => ty,
+                    });
+                }
+                found?
+            }
+        };
+        let rv = self.fresh.fresh("_recv");
+        let read = vt_call(
+            var(&rv),
+            vt_key_method(&field),
+            Vec::new(),
+            Vec::new(),
+            &mut self.fresh,
+        );
+        Some(AssignPlace {
+            current: self.with_field_ty(read, ty),
+            to: AssignTo::Field(var(&rv), field),
+            lets: vec![(rv, recv.expr)],
+        })
+    }
+
+    /// `recv(args)`: an element of an array, or `update` of a class.
+    fn element_place(&mut self, recv: TypedExpr, args: Vec<TypedExpr>) -> Option<AssignPlace> {
+        let is_class = recv.class_sym.is_some();
+        // Only an array is written without `update`.
+        let is_array = recv.is_array
+            || recv.ty.head_con() == Some("Array")
+            || (!is_class
+                && !recv.is_text()
+                && !recv.is_float
+                && !self.all_class_members.contains("update"));
+        let updated = recv.class_sym.as_ref().and_then(|c| {
+            linearized_ancestors(c, &self.class_metas)
+                .into_iter()
+                .find(|s| {
+                    self.class_metas.get(s).is_some_and(|m| {
+                        matches!(m.kind, ClassKind::Class | ClassKind::Trait)
+                            && m.methods.iter().any(|d| d.name == "update")
+                    })
+                })
+        });
+        if !(is_array && args.len() == 1 || updated.is_some()) {
+            return None;
+        }
+        let rv = self.fresh.fresh("_recv");
+        let mut lets = vec![(rv.clone(), recv.expr.clone())];
+        let args: Vec<TypedExpr> = args
+            .into_iter()
+            .map(|a| {
+                let v = self.fresh.fresh("_idx");
+                let bound = TypedExpr {
+                    expr: var(&v),
+                    ..a.clone()
+                };
+                lets.push((v, a.expr));
+                bound
+            })
+            .collect();
+        let bound = TypedExpr {
+            expr: var(&rv),
+            ..recv
+        };
+        if is_array && !is_class {
+            let elem = match &bound.ty {
+                Ty::App(_, t) => (**t).clone(),
+                _ => Ty::Undetermined,
+            };
+            let idx = args[0].expr.clone();
+            let read = prim(PrimOp::ArrayGet, vec![var(&rv), idx.clone()]);
+            return Some(AssignPlace {
+                lets,
+                current: self.with_field_ty(read, elem),
+                to: AssignTo::Element(var(&rv), idx),
+            });
+        }
+        let ty = self.method_result(bound.class_sym.as_deref()?, "apply");
+        let read = self.lower_method_call(bound.clone(), "apply", args.clone());
+        Some(AssignPlace {
+            lets,
+            current: self.with_field_ty(read.expr, ty),
+            to: AssignTo::Update(bound, args),
+        })
+    }
+
+    fn store(
+        &mut self,
+        place: AssignPlace,
+        value: FrontendExpr,
+        target: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        let expr = match place.to {
+            AssignTo::Cell(cell) => prim(PrimOp::RefSet, vec![cell, value]),
+            AssignTo::Field(recv, name) => vt_call(
+                recv,
+                vt_key_setter(&name),
+                vec![value],
+                Vec::new(),
+                &mut self.fresh,
+            ),
+            AssignTo::TopLevel(symbol) => {
+                perform(None, format!("{symbol}{VAL_SET_OP_SUFFIX}"), vec![value])
+            }
+            AssignTo::Element(arr, idx) => prim(PrimOp::ArraySet, vec![arr, idx, value]),
+            AssignTo::Update(recv, mut args) => {
+                if recv.class_sym.is_none() {
+                    return Err(unsupported_assign_target(target));
+                }
+                args.push(TypedExpr::scalar(value));
+                self.lower_method_call(recv, "update", args).expr
+            }
+        };
+        Ok(TypedExpr::scalar(bind_all(place.lets, expr)))
+    }
+
+    /// `l op= r` is `l.op=(r)` if `l` has that member, and `l = l op r` if not. The parts of
+    /// `l` run once.
+    fn lower_compound_assign(
+        &mut self,
+        target: &CstNode,
+        op: &str,
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let Some(inf) = pf.child_rule("InfixExpr") else {
-            return Ok(TypedExpr::scalar(unit()));
-        };
-        let Some(pre) = inf.child_rule("PrefixExpr") else {
-            return Ok(TypedExpr::scalar(unit()));
-        };
-        let Some(se) = pre.child_rule("SimpleExpr") else {
-            return Ok(TypedExpr::scalar(unit()));
-        };
-        let Some(se0) = se.child_rule("SimpleExpr0") else {
-            return Ok(TypedExpr::scalar(unit()));
-        };
-        let tails = se.child_rules("SimpleExprTail");
-        if tails.is_empty()
-            && let Some(sr) = se0.child_rule("SimpleRef")
-            && let Some(id) = sr.child_rule("Id").map(node_id_text)
-        {
-            match env.get(&id) {
-                Some(Binding::MutCell { cell, .. }) => {
-                    return Ok(TypedExpr::scalar(prim(
-                        PrimOp::RefSet,
-                        vec![var(cell), rhs.expr],
-                    )));
+        let place = match self.lower_assign_place(target, env, scope) {
+            Ok(place) => place,
+            Err(err) => {
+                let recv = self.lower_prefix_expr(target, env, scope)?;
+                if self.has_member(&recv, op) {
+                    return Ok(self.lower_method_call(recv, op, vec![rhs]));
                 }
-                Some(Binding::InstanceField {
-                    name, is_var: true, ..
-                }) => {
-                    if let Some(this_v) = self.current_this.as_deref() {
-                        return Ok(TypedExpr::scalar(vt_call(
-                            var(this_v),
-                            vt_key_setter(name),
-                            vec![rhs.expr],
-                            Vec::new(),
-                            &mut self.fresh,
-                        )));
-                    }
+                return Err(err);
+            }
+        };
+        let AssignPlace {
+            lets,
+            to,
+            mut current,
+        } = place;
+        if self.has_member(&current, op) {
+            let call = self.lower_method_call(current, op, vec![rhs]);
+            return Ok(TypedExpr {
+                expr: bind_all(lets, call.expr),
+                ..call
+            });
+        }
+        let infix = &op[..op.len() - 1];
+        let value = if self.has_member(&current, infix) {
+            self.lower_method_call(current, infix, vec![rhs]).expr
+        } else if infix == "::" {
+            combine_infix(rhs, infix, current).expr
+        } else {
+            let variable = !matches!(
+                to,
+                AssignTo::Field(..) | AssignTo::Element(..) | AssignTo::Update(..)
+            );
+            // `l op r` must have the type of `l`, so a known right side gives the type of `l`.
+            if !is_primitive_type(&current.ty) && !current.is_str && !current.is_float {
+                if current.class_sym.is_some() || matches!(current.ty, Ty::App(..)) {
+                    return Err(unsupported_assign_target(target));
                 }
-                _ => {
-                    if let Some(n) = self.resolve_name(&id, is_value_kind, se0)?
-                        && self
-                            .val_metas
-                            .get(&n.symbol)
-                            .is_some_and(|v| v.0 == ScalaValKind::Var)
-                    {
-                        return Ok(TypedExpr::scalar(perform(
-                            None,
-                            format!("{}{VAL_SET_OP_SUFFIX}", n.symbol),
-                            vec![rhs.expr],
-                        )));
-                    }
+                if infix == "+" && rhs.is_text() {
+                    current.is_str = true;
+                } else if rhs.is_float {
+                    current.is_float = true;
+                } else if !variable {
+                    return Err(unsupported_assign_target(target));
                 }
             }
-        }
-        // `obj.field = rhs` or `Module.varField = rhs`
-        if tails.len() == 1
-            && tails[0].has_token(".")
-            && let Some(id_n) = tails[0].child_rule("Id")
-        {
-            let field = node_id_text(id_n);
-            if let Some(sr) = se0.child_rule("SimpleRef")
-                && let Some(base_id) = sr.child_rule("Id").map(node_id_text)
-                && !env.contains_key(&base_id)
-                && let Some((n, used)) =
-                    self.resolve_qualified(&[base_id, field.clone()], is_value_kind)
-                && used == 2
-                && self
-                    .val_metas
-                    .get(&n.symbol)
-                    .is_some_and(|v| v.0 == ScalaValKind::Var)
-            {
-                return Ok(TypedExpr::scalar(perform(
-                    None,
-                    format!("{}{VAL_SET_OP_SUFFIX}", n.symbol),
-                    vec![rhs.expr],
-                )));
+            let known = if current.is_text() {
+                infix == "+"
+            } else if rhs.is_text() {
+                false
+            } else if current.is_float || rhs.is_float {
+                matches!(infix, "+" | "-" | "*" | "/")
+            } else {
+                matches!(
+                    infix,
+                    "+" | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                        | "&"
+                        | "|"
+                        | "^"
+                        | "<<"
+                        | ">>"
+                        | ">>>"
+                        | "&&"
+                        | "||"
+                )
+            };
+            if !known {
+                return Err(unsupported_assign_target(target));
             }
-            let recv = self.lower_simple_expr0(se0, env, scope)?;
-            return Ok(TypedExpr::scalar(vt_call(
-                recv.expr,
-                vt_key_setter(&field),
-                vec![rhs.expr],
-                Vec::new(),
-                &mut self.fresh,
-            )));
-        }
-        // arr(i) = val
-        if tails.len() == 1
-            && let Some(args_n) = tails[0].child_rule("ArgumentExprs")
+            combine_infix(current, infix, rhs).expr
+        };
+        let place = AssignPlace {
+            lets,
+            to,
+            current: TypedExpr::scalar(unit()),
+        };
+        self.store(place, value, target)
+    }
+
+    /// Whether a value of a known type has the method `name` with one argument.
+    fn has_member(&self, recv: &TypedExpr, name: &str) -> bool {
+        if let Some(c) = &recv.class_sym
+            && linearized_ancestors(c, &self.class_metas)
+                .iter()
+                .filter_map(|s| self.class_metas.get(s))
+                .any(|m| m.methods.iter().any(|d| d.name == name))
         {
-            let target = self.lower_simple_expr0(se0, env, scope)?;
-            let idx_args = self.extract_arg_exprs(args_n, env, scope)?;
-            if idx_args.len() == 1 {
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArraySet,
-                    vec![target.expr, idx_args[0].expr.clone(), rhs.expr],
-                )));
-            }
+            return true;
         }
-        Ok(TypedExpr::scalar(unit()))
+        recv.ty != Ty::Undetermined && self.has_matching_extension(&recv.ty, name, 1)
     }
 
     fn lower_if_rest(
@@ -5221,10 +5685,10 @@ impl LowerCtx {
             TypedExpr::scalar(unit())
         };
         Ok(TypedExpr {
+            is_str: then_t.is_text() || else_t.is_text(),
             expr: if_else(cond, then_t.expr, else_t.expr),
             is_float: then_t.is_float || else_t.is_float,
             is_array: then_t.is_array || else_t.is_array,
-            is_str: then_t.is_str || else_t.is_str,
             is_fn: then_t.is_fn || else_t.is_fn,
             class_sym: then_t.class_sym.or(else_t.class_sym),
             ty: if !matches!(then_t.ty, Ty::Undetermined) {
@@ -5300,8 +5764,6 @@ impl LowerCtx {
         let Some(first_pre) = inf.child_rule("PrefixExpr") else {
             return Ok(TypedExpr::scalar(unit()));
         };
-        let first = self.lower_prefix_expr(first_pre, env, scope)?;
-
         let mut rest: Vec<(String, TypedExpr)> = Vec::new();
         for tail in inf.child_rules("InfixTail") {
             let op = tail
@@ -5318,19 +5780,26 @@ impl LowerCtx {
             rest.push((op, rhs));
         }
 
+        // An assignment operator binds weaker than all others: `x += a + b` is `x += (a + b)`.
+        if let Some(at) = rest.iter().position(|(op, _)| is_assign_op(op)) {
+            if at > 0
+                || rest[1..].iter().any(|(op, _)| is_assign_op(op))
+                || inf.child_rule("MatchClause").is_some()
+            {
+                return Err(unsupported_assign_target(first_pre));
+            }
+            let (op, rhs) = rest.remove(0);
+            let mut pos = 0;
+            let rhs = fold_infix(rhs, &rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
+                combine_infix(l, op, r)
+            });
+            return self.lower_compound_assign(first_pre, &op, rhs, env, scope);
+        }
+
+        let first = self.lower_prefix_expr(first_pre, env, scope)?;
         let mut base = if rest.is_empty() {
             first
         } else {
-            // Compound assignments like `total += rhs`
-            if rest.len() == 1 && matches!(rest[0].0.as_str(), "+=" | "-=" | "*=" | "/=") {
-                return self.lower_compound_assign(
-                    first_pre,
-                    &rest[0].0,
-                    rest[0].1.clone(),
-                    env,
-                    scope,
-                );
-            }
             let mut pos = 0;
             fold_infix(
                 first,
@@ -5363,86 +5832,6 @@ impl LowerCtx {
         Ok(base)
     }
 
-    fn lower_compound_assign(
-        &mut self,
-        lhs_pre: &CstNode,
-        op: &str,
-        rhs: TypedExpr,
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<TypedExpr, String> {
-        let Some(se) = lhs_pre.child_rule("SimpleExpr") else {
-            return Ok(TypedExpr::scalar(unit()));
-        };
-        let Some(se0) = se.child_rule("SimpleExpr0") else {
-            return Ok(TypedExpr::scalar(unit()));
-        };
-        let bin_op = match op {
-            "+=" => PrimOp::Add,
-            "-=" => PrimOp::Sub,
-            "*=" => PrimOp::Mul,
-            "/=" => PrimOp::Div,
-            _ => unreachable!(),
-        };
-        if se.child_rules("SimpleExprTail").is_empty()
-            && let Some(sr) = se0.child_rule("SimpleRef")
-            && let Some(id) = sr.child_rule("Id").map(node_id_text)
-        {
-            if let Some(Binding::MutCell { cell, is_float, .. }) = env.get(&id) {
-                let cur = prim(PrimOp::RefGet, vec![var(cell)]);
-                let combined = Self::combine_compound_op(op, cur, *is_float, rhs);
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::RefSet,
-                    vec![var(cell), combined],
-                )));
-            }
-            if let Some(Binding::InstanceField {
-                name,
-                is_var: true,
-                is_float,
-                ..
-            }) = env.get(&id)
-                && let Some(this_v) = self.current_this.clone()
-            {
-                let cur_v = self.fresh.fresh("_fcur");
-                let cur_get = vt_call(
-                    var(&this_v),
-                    vt_key_method(name),
-                    Vec::new(),
-                    Vec::new(),
-                    &mut self.fresh,
-                );
-                let combined = Self::combine_compound_op(op, var(&cur_v), *is_float, rhs);
-                let set_expr = vt_call(
-                    var(&this_v),
-                    vt_key_setter(name),
-                    vec![combined],
-                    Vec::new(),
-                    &mut self.fresh,
-                );
-                return Ok(TypedExpr::scalar(let_in(cur_v, cur_get, set_expr)));
-            }
-            if !env.contains_key(&id)
-                && let Some(n) = self.resolve_name(&id, is_value_kind, se0)?
-                && let Some((vk, is_flt, _, _)) = self.val_metas.get(&n.symbol).copied()
-                && vk == ScalaValKind::Var
-            {
-                let cur_v = self.fresh.fresh("_vcur");
-                let get_expr =
-                    perform(None, format!("{}{VAL_GET_OP_SUFFIX}", n.symbol), Vec::new());
-                let combined = Self::combine_compound_op(op, var(&cur_v), is_flt, rhs);
-                let set_expr = perform(
-                    None,
-                    format!("{}{VAL_SET_OP_SUFFIX}", n.symbol),
-                    vec![combined],
-                );
-                return Ok(TypedExpr::scalar(let_in(cur_v, get_expr, set_expr)));
-            }
-        }
-        let _ = (bin_op, scope);
-        Ok(TypedExpr::scalar(unit()))
-    }
-
     fn lower_prefix_expr(
         &mut self,
         pre: &CstNode,
@@ -5463,7 +5852,7 @@ impl LowerCtx {
                         TypedExpr::scalar(prim(PrimOp::Neg, vec![inner.expr]))
                     }
                 }
-                "!" => TypedExpr::scalar(if_else(inner.expr, bool_lit(false), bool_lit(true))),
+                "!" => TypedExpr::boolean(if_else(inner.expr, bool_lit(false), bool_lit(true))),
                 "~" => TypedExpr::scalar(prim(PrimOp::BitNot, vec![inner.expr])),
                 _ => inner,
             });
@@ -5480,8 +5869,17 @@ impl LowerCtx {
         let Some(se0) = se.child_rule("SimpleExpr0") else {
             return Ok(TypedExpr::scalar(unit()));
         };
-        let tails = se.child_rules("SimpleExprTail");
+        self.lower_simple_expr_tails(se0, &se.child_rules("SimpleExprTail"), env, scope)
+    }
 
+    /// `se0` followed by the first `tails` of a `SimpleExpr`.
+    fn lower_simple_expr_tails(
+        &mut self,
+        se0: &CstNode,
+        tails: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         // Resolve dotted paths cleanly before dispatching calls / field access.
         let mut base_name_parts: Option<Vec<String>> = None;
         if tails.is_empty() {
@@ -5794,7 +6192,11 @@ impl LowerCtx {
                         .next()
                         .map(|a| a.expr)
                         .unwrap_or_else(|| int(0));
-                    return Ok(TypedExpr::array(self.lower_array_new(len)));
+                    let mut arr = TypedExpr::array(self.lower_array_new(len));
+                    if ty_txt.trim().starts_with("Array[") {
+                        arr.ty = crate::typeck::parse_type_text(&ty_txt, &self.current_type_params);
+                    }
+                    return Ok(arr);
                 }
                 let ty_parts: Vec<String> = ty_txt
                     .split('[')
@@ -5954,18 +6356,6 @@ impl LowerCtx {
         let last_tok_idx = content_nodes.iter().rposition(|n| n.is_token);
         let mut stripped_open = false;
         let mut parts: Vec<FrontendExpr> = Vec::new();
-        let to_str = |te: TypedExpr| -> FrontendExpr {
-            if te.is_str || te.ty == Ty::Con("String".to_owned()) {
-                te.expr
-            } else if te.is_float || te.ty == Ty::Con("Double".to_owned()) {
-                prim(
-                    PrimOp::IntToStr,
-                    vec![prim(PrimOp::FloatToInt, vec![te.expr])],
-                )
-            } else {
-                prim(PrimOp::IntToStr, vec![te.expr])
-            }
-        };
 
         for (idx, ch) in content_nodes.iter().enumerate() {
             if ch.kind == "IpEscape" {
@@ -5978,7 +6368,7 @@ impl LowerCtx {
                     } else {
                         TypedExpr::text(str_lit(""))
                     };
-                    parts.push(to_str(te));
+                    parts.push(to_text(te));
                 } else {
                     let t = ch.collect_text();
                     if t == "$$" {
@@ -5987,7 +6377,7 @@ impl LowerCtx {
                         parts.push(str_lit("\""));
                     } else if let Some(ident) = t.trim().strip_prefix('$') {
                         let te = self.lower_name_value(&[ident.to_owned()], env, ch)?;
-                        parts.push(to_str(te));
+                        parts.push(to_text(te));
                     }
                 }
             } else if ch.is_token {
@@ -6417,15 +6807,7 @@ impl LowerCtx {
             | "Predef.println"
             | "scala.Console.println"
             | "scala.Predef.println" => {
-                let arg_e = match args.into_iter().next() {
-                    Some(a) if a.is_str => a.expr,
-                    Some(a) if a.is_float => prim(
-                        PrimOp::IntToStr,
-                        vec![prim(PrimOp::FloatToInt, vec![a.expr])],
-                    ),
-                    Some(a) => prim(PrimOp::IntToStr, vec![a.expr]),
-                    None => str_lit(""),
-                };
+                let arg_e = args.into_iter().next().map_or_else(|| str_lit(""), to_text);
                 Some(TypedExpr::scalar(rt_println(arg_e, &mut self.fresh)))
             }
             "List" | "scala.List" | "scala.collection.immutable.List" => {
@@ -6603,7 +6985,20 @@ impl LowerCtx {
             return TypedExpr::scalar(prim(
                 PrimOp::StrByteAt,
                 vec![recv.expr, args[0].expr.clone()],
-            ));
+            ))
+            .with_ty(Ty::Con("Char".to_owned()));
+        }
+        // `c.xs(i)` reads an element of the array in the field `xs`.
+        if args.len() == 1
+            && let Some(Ty::App(head, elem)) = recv
+                .class_sym
+                .as_deref()
+                .and_then(|c| self.field_type(c, method))
+            && head.head_con() == Some("Array")
+        {
+            let array = self.lower_property(recv, method);
+            let read = prim(PrimOp::ArrayGet, vec![array.expr, args[0].expr.clone()]);
+            return self.with_known_ty(read, (*elem).clone());
         }
         if method == "apply" && recv.is_array && args.len() == 1 {
             return TypedExpr::scalar(prim(
@@ -6649,13 +7044,18 @@ impl LowerCtx {
                     });
                 }
             }
-            return TypedExpr::scalar(vt_call(
+            let ty = recv
+                .class_sym
+                .as_deref()
+                .map_or(Ty::Undetermined, |c| self.method_result(c, method));
+            let call = vt_call(
                 recv.expr,
                 vt_key_method(method),
                 arg_exprs,
                 extra_alts,
                 &mut self.fresh,
-            ));
+            );
+            return self.with_known_ty(call, ty);
         }
         if let Some(ext_te) = self.try_lower_extension_call(&recv, method, &arg_exprs) {
             return ext_te;
@@ -6810,7 +7210,7 @@ impl LowerCtx {
     }
 
     fn lower_property(&mut self, recv: TypedExpr, prop: &str) -> TypedExpr {
-        if prop == "length" && (recv.is_array || recv.is_str || recv.class_sym.is_none()) {
+        if prop == "length" && (recv.is_array || recv.is_text() || recv.class_sym.is_none()) {
             return TypedExpr::scalar(if recv.is_array {
                 prim(PrimOp::ArrayLen, vec![recv.expr])
             } else {
@@ -6832,16 +7232,7 @@ impl LowerCtx {
             });
         }
         if prop == "toString" && recv.class_sym.is_none() {
-            return TypedExpr::text(if recv.is_str {
-                recv.expr
-            } else if recv.is_float {
-                prim(
-                    PrimOp::IntToStr,
-                    vec![prim(PrimOp::FloatToInt, vec![recv.expr])],
-                )
-            } else {
-                prim(PrimOp::IntToStr, vec![recv.expr])
-            });
+            return TypedExpr::text(to_text(recv));
         }
         // Tuple field access `._1` .. `._4`
         if let Some(rest) = prop.strip_prefix('_')
@@ -6921,6 +7312,21 @@ impl LowerCtx {
             && (self.all_class_members.contains(prop)
                 || !self.has_matching_extension(&recv.ty, prop, 0))
         {
+            let ty = recv
+                .class_sym
+                .as_deref()
+                .map_or(Ty::Undetermined, |c| self.member_type(c, prop));
+            let read = vt_call(
+                recv.expr,
+                vt_key_method(prop),
+                Vec::new(),
+                extra_alts,
+                &mut self.fresh,
+            );
+            return self.with_known_ty(read, ty);
+        }
+        if !extra_alts.is_empty() {
+            // The receiver of an unknown type may also be an instance of a class.
             return TypedExpr::scalar(vt_call(
                 recv.expr,
                 vt_key_method(prop),
@@ -6928,9 +7334,6 @@ impl LowerCtx {
                 extra_alts,
                 &mut self.fresh,
             ));
-        }
-        if !extra_alts.is_empty() {
-            return TypedExpr::scalar(case_expr(recv.expr, extra_alts, None));
         }
         if let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[]) {
             return ext_te;
@@ -7147,20 +7550,7 @@ impl LowerCtx {
         };
         let mut env2 = env.clone();
         let mut scope2 = scope.clone();
-        let mut pvars = Vec::new();
-        for p in extract_fun_param_names(fp) {
-            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&p)));
-            env2.insert(
-                p,
-                Binding::Val {
-                    var: pv.clone(),
-                    is_float: false,
-                    is_array: false,
-                },
-            );
-            scope2.insert(pv.clone());
-            pvars.push(pv);
-        }
+        let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
         let body = match blk {
             Some(blk) => self.lower_block(blk, &env2, &scope2)?.expr,
             None => unit(),
@@ -7169,6 +7559,39 @@ impl LowerCtx {
             self.lift_closure(pvars, body, scope),
             Ty::Undetermined,
         ))
+    }
+
+    /// Bind the parameters of a function literal to fresh variables of the types they are given.
+    fn bind_fun_params(
+        &mut self,
+        fp: &CstNode,
+        env: &mut BTreeMap<String, Binding>,
+        scope: &mut BTreeSet<String>,
+    ) -> Vec<String> {
+        let mut pvars = Vec::new();
+        for (name, ty) in fun_params(fp) {
+            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&name)));
+            if let Some(t) = ty {
+                if let Some(class) = self.resolve_type_class_sym(t) {
+                    self.var_classes.insert(pv.clone(), class);
+                }
+                let ty = parse_scala_type(t, &self.current_type_params);
+                if ty != Ty::Undetermined {
+                    self.var_tys.insert(pv.clone(), ty);
+                }
+            }
+            env.insert(
+                name,
+                Binding::Val {
+                    var: pv.clone(),
+                    is_float: ty.is_some_and(|t| is_float_type_text(&t.collect_text())),
+                    is_array: false,
+                },
+            );
+            scope.insert(pv.clone());
+            pvars.push(pv);
+        }
+        pvars
     }
 
     fn extract_parens_exprs(
@@ -7566,34 +7989,33 @@ fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendE
     }
 }
 
+/// The string that `toString` gives for a value. A value of an unknown type is still written as
+/// an integer.
+fn to_text(te: TypedExpr) -> FrontendExpr {
+    if te.is_text() {
+        return te.expr;
+    }
+    if te.is_float || te.ty == Ty::Con("Double".to_owned()) {
+        return prim(
+            PrimOp::IntToStr,
+            vec![prim(PrimOp::FloatToInt, vec![te.expr])],
+        );
+    }
+    match te.ty.head_con() {
+        Some("Boolean") => if_else(te.expr, str_lit("true"), str_lit("false")),
+        Some("Char") => prim(PrimOp::CharToStr, vec![te.expr]),
+        _ => prim(PrimOp::IntToStr, vec![te.expr]),
+    }
+}
+
 fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
     match op {
-        "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
-        "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
+        "&&" => TypedExpr::boolean(if_else(l.expr, r.expr, bool_lit(false))),
+        "||" => TypedExpr::boolean(if_else(l.expr, bool_lit(true), r.expr)),
         "::" => TypedExpr::scalar(make_con(TAG_CONS, "_Cons", vec![l.expr, r.expr]))
             .with_ty(Ty::app(Ty::Con("List".to_owned()), l.ty)),
-        "+" if l.is_str || r.is_str => {
-            let ls = if l.is_str {
-                l.expr
-            } else if l.is_float {
-                prim(
-                    PrimOp::IntToStr,
-                    vec![prim(PrimOp::FloatToInt, vec![l.expr])],
-                )
-            } else {
-                prim(PrimOp::IntToStr, vec![l.expr])
-            };
-            let rs = if r.is_str {
-                r.expr
-            } else if r.is_float {
-                prim(
-                    PrimOp::IntToStr,
-                    vec![prim(PrimOp::FloatToInt, vec![r.expr])],
-                )
-            } else {
-                prim(PrimOp::IntToStr, vec![r.expr])
-            };
-            TypedExpr::text(prim(PrimOp::Append, vec![ls, rs]))
+        "+" if l.is_text() || r.is_text() => {
+            TypedExpr::text(prim(PrimOp::Append, vec![to_text(l), to_text(r)]))
         }
         "+" | "-" | "*" | "/" => {
             let is_f = l.is_float || r.is_float;
@@ -7621,6 +8043,14 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
             }
         }
         "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
+        "==" if l.is_text() && r.is_text() => {
+            TypedExpr::boolean(prim(PrimOp::StrEq, vec![l.expr, r.expr]))
+        }
+        "!=" if l.is_text() && r.is_text() => TypedExpr::boolean(if_else(
+            prim(PrimOp::StrEq, vec![l.expr, r.expr]),
+            bool_lit(false),
+            bool_lit(true),
+        )),
         "==" | "!=" | "<" | "<=" | ">" | ">=" => {
             let is_f = l.is_float || r.is_float;
             let le = promote_if_needed(l.expr, l.is_float, is_f);
@@ -7640,7 +8070,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 (">=", false) => PrimOp::Ge,
                 _ => unreachable!(),
             };
-            TypedExpr::scalar(prim(prim_op, vec![le, re]))
+            TypedExpr::boolean(prim(prim_op, vec![le, re]))
         }
         "&" => TypedExpr::scalar(prim(PrimOp::BitAnd, vec![l.expr, r.expr])),
         "|" => TypedExpr::scalar(prim(PrimOp::BitOr, vec![l.expr, r.expr])),
@@ -7905,23 +8335,27 @@ fn extract_def_params(dpc: &CstNode) -> Vec<(String, bool, bool)> {
     out
 }
 
-fn extract_fun_param_names(fp: &CstNode) -> Vec<String> {
+/// The names of the parameters of a function literal, with the types they are given.
+fn fun_params(fp: &CstNode) -> Vec<(String, Option<&CstNode>)> {
     if let Some(bs) = fp.child_rule("Bindings") {
-        let mut out = Vec::new();
-        for b in bs.find_all("Binding") {
-            if let Some(id) = b.child_rule("Id") {
-                out.push(node_id_text(id));
-            } else if b.has_token("_") {
-                out.push("_".to_owned());
-            }
-        }
-        return out;
+        return bs
+            .find_all("Binding")
+            .into_iter()
+            .filter_map(|b| {
+                let name = match b.child_rule("Id") {
+                    Some(id) => node_id_text(id),
+                    None if b.has_token("_") => "_".to_owned(),
+                    None => return None,
+                };
+                Some((name, b.child_rule("Type")))
+            })
+            .collect();
     }
     if let Some(id) = fp.child_rule("Id") {
-        return vec![node_id_text(id)];
+        return vec![(node_id_text(id), None)];
     }
     if fp.has_token("_") {
-        return vec!["_".to_owned()];
+        return vec![("_".to_owned(), None)];
     }
     Vec::new()
 }
