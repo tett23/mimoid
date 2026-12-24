@@ -6183,6 +6183,7 @@ pub fn infer_module(
     let mut info = inf.finish()?;
     let first = typeable_from - n_old;
     info.typeable_instances = info.module_instances.split_off(first);
+    inf.close_top_types();
     inf.close_pat_syns();
     let iface = inf.interface(m)?;
     let own_ctors: Vec<Arc<CtorInfo>> = inf
@@ -7314,6 +7315,22 @@ impl<'p> Infer<'p> {
                         ..ps.scheme.clone()
                     };
                 }
+            }
+        }
+    }
+
+    /// Gives every top-level value its final type, which no longer refers to the type variables of
+    /// this module (ADR 0267). A variable that is still open has no constraint, and no use fixes
+    /// it, so the value has every type.
+    fn close_top_types(&mut self) {
+        let schemes: Vec<(String, Scheme)> = self
+            .own_top
+            .iter()
+            .map(|(n, v)| (n.clone(), self.close_scheme(&v.scheme)))
+            .collect();
+        for (n, s) in schemes {
+            if let Some(v) = self.own_top.get_mut(&n) {
+                Arc::make_mut(v).scheme = s;
             }
         }
     }
@@ -8681,4 +8698,59 @@ fn prim_alias(fb: &CstNode) -> Option<String> {
 
 fn is_library(m: &str) -> bool {
     crate::program::BASE_LIBRARY.iter().any(|(n, _)| *n == m)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::program::{BASE_LIBRARY, analyze_program};
+    use mimoid_lang_common::cli::SourceText;
+
+    /// The values that `files` export and whose types have open variables.
+    fn open_values(files: &[SourceText]) -> Vec<String> {
+        let (prog, _) = analyze_program(files).unwrap_or_else(|e| panic!("{e}"));
+        let mut open = Vec::new();
+        for iface in prog.ifaces.values() {
+            for (n, v) in &iface.values {
+                let s = &v.scheme;
+                let mut vars = Vec::new();
+                s.ty.vars(&mut vars);
+                s.preds
+                    .iter()
+                    .flat_map(|p| &p.args)
+                    .for_each(|t| t.vars(&mut vars));
+                if !vars.is_empty() {
+                    open.push(format!("{}.{n}", iface.name));
+                }
+            }
+        }
+        open
+    }
+
+    #[test]
+    fn adr0267_i1_interfaces_have_no_open_variables() {
+        let imports: String = BASE_LIBRARY
+            .iter()
+            .map(|(name, _)| format!("import qualified {name}\n"))
+            .collect();
+        let library = SourceText::utf8("All.hs", format!("module All where\n{imports}"));
+        assert_eq!(open_values(&[library]), Vec::<String>::new());
+
+        let main = SourceText::utf8("Main.hs", "import B\nmain = print (length none)\n");
+        for definitions in [
+            "x = 1",
+            "x = 1\nother = 2\nf n = n + x",
+            "x = 10\nkeep a n = (a, n + x)",
+            "(a, b) = (1, 2.5)",
+            "(same, xs) = (\\v -> v, [])",
+            "as = 1 : bs\nbs = 2 : as",
+            "f = g\ng n = if n > 10 then n else f (n + 1)",
+            "[p, q] = [1, 2]\nw@(h : _) = [4, 5]",
+        ] {
+            let b = SourceText::utf8(
+                "B.hs",
+                format!("module B where\nnone = []\n{definitions}\n"),
+            );
+            assert_eq!(open_values(&[main.clone(), b]), Vec::<String>::new());
+        }
+    }
 }

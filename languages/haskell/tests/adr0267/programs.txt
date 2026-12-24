@@ -1,0 +1,563 @@
+# Programs of ADR 0267 and what GHC 9.10.3 prints. The form is that of adr0202/programs.txt.
+=== value: one number, used as itself
+import B (x)
+main = print x
+--- file B.hs
+module B (x) where
+x = 1
+--- output
+1
+=== value: two numbers added
+import B (x, other)
+main = print (x + other)
+--- file B.hs
+module B (x, other) where
+x = 1
+other = 2
+--- output
+3
+=== value: no export list
+import B
+main = print (x + other)
+--- file B.hs
+module B where
+x = 1
+other = 2
+--- output
+3
+=== value: signature in the exporter
+import B (x, other)
+main = print (x + other)
+--- file B.hs
+module B (x, other) where
+x, other :: Int
+x = 1
+other = 2
+--- output
+3
+=== import: importer wants Int
+import B
+main = print (length [x], (x :: Int))
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: importer wants Double
+import B
+main = print (x :: Double)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== value: fractional literal
+import B
+main = print (y, y * 2)
+--- file B.hs
+module B where
+y = 1.5
+--- output
+(1.5,3.0)
+=== value: fixed by a use in the exporter
+import B
+main = print (x, use)
+--- file B.hs
+module B where
+x = 1
+use = x + (0.5 :: Double)
+--- output
+(1.0,1.5)
+=== value: fixed as Int in the exporter
+import B
+main = print (take x "abc", x)
+--- file B.hs
+module B where
+x = 2
+use = take x [1 :: Int, 2, 3]
+--- output
+("ab",2)
+=== value: list of numbers
+import B
+main = print (sum xs)
+--- file B.hs
+module B where
+xs = [1, 2, 3]
+--- output
+6
+=== value: function without arguments
+import B
+main = print (inc 2)
+--- file B.hs
+module B where
+inc = (+ 1)
+--- output
+3
+=== value: show without arguments, used at Int in the exporter
+import B
+main = putStrLn (sh 3)
+--- file B.hs
+module B where
+sh = show
+use = sh (2 :: Int)
+--- output
+3
+=== value: show without arguments, never used in the exporter
+import B
+main = putStrLn (sh (3 :: Int))
+--- file B.hs
+module B where
+sh = show
+--- error
+ambiguous type variable
+=== value: overloaded function
+import B
+main = print (inc (2 :: Int), inc 2.5)
+--- file B.hs
+module B where
+inc n = n + 1
+--- output
+(3,3.5)
+=== value: function over a restricted number
+import B
+main = print (f 2, x)
+--- file B.hs
+module B where
+x = 1
+f n = n + x
+--- output
+(3,1)
+=== general: polymorphic function and empty list
+import B
+main = print (same 'a', same True, length none + sum none)
+--- file B.hs
+module B where
+same a = a
+none = []
+--- output
+('a',True,0)
+=== value: pair of numbers
+import B
+main = print (a, b)
+--- file B.hs
+module B where
+(a, b) = (1, 2.5)
+--- output
+(1,2.5)
+=== value: pair, both used together
+import B
+main = print (a + b)
+--- file B.hs
+module B where
+(a, b) = (1, 2)
+--- output
+3
+=== general: pair of an empty list and a function
+import B
+main = print (none :: [Int], same 'a')
+--- file B.hs
+module B where
+(none, same) = ([], \v -> v)
+--- output
+([],'a')
+=== general: the same, used at two types
+import B
+main = print (same 'a', same True)
+--- file B.hs
+module B where
+(none, same) = ([], \v -> v)
+--- output
+('a',True)
+=== value: list pattern
+import B
+main = print (p, q)
+--- file B.hs
+module B where
+[p, q] = [1, 2]
+--- output
+(1,2)
+=== value: mutual recursion with arguments
+import B
+main = print (ev 10, od (7 :: Int))
+--- file B.hs
+module B where
+ev n = if n == 0 then True else od (n - 1)
+od n = if n == 0 then False else ev (n - 1)
+--- output
+(True,True)
+=== value: mutual recursion with a restricted member
+import B
+main = print (g 3)
+--- file B.hs
+module B where
+f = g
+g n = if n > 10 then n else f (n + 1)
+--- output
+11
+=== value: mutual recursion of values
+import B
+main = print (take 4 as)
+--- file B.hs
+module B where
+as = 1 : bs
+bs = 2 : as
+--- output
+[1,2,1,2]
+=== value: local use at Double after the export of Integer
+import B
+main = print (x, half 3)
+half n = n / 2
+--- file B.hs
+module B where
+x = 7
+--- output
+(7,1.5)
+=== value: string and character stay as they are
+import B
+main = putStrLn (c : s)
+--- file B.hs
+module B where
+s = "bc"
+c = 'a'
+--- output
+abc
+=== value: record value
+import B
+main = print (size box, box)
+--- file B.hs
+module B where
+data Box a = Box { size :: a } deriving Show
+box = Box 3
+--- output
+(3,Box {size = 3})
+=== value: re-exported through a third module
+import C
+main = print (x + 1)
+--- file C.hs
+module C (module B) where
+import B
+--- file B.hs
+module B where
+x = 1
+--- output
+2
+=== value: the importer has its own variables before the use
+import B
+pick a b c = if a then b else c
+main = do
+  let u = \v -> v
+  print (pick True (u 'k') 'z')
+  print x
+--- file B.hs
+module B where
+x = 1
+--- output
+'k'
+1
+=== import: wrong type is accepted?
+import B
+main = putStrLn (x ++ "!")
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: wrong type of a pair member
+import B
+main = putStrLn a
+--- file B.hs
+module B where
+(a, b) = (1, 'c')
+--- error
+found 'Integer'
+=== value: NoMonomorphismRestriction
+import B
+main = print (x :: Int, x :: Double)
+--- file B.hs
+{-# LANGUAGE NoMonomorphismRestriction #-}
+module B where
+x = 1
+--- output
+(1,1.0)
+=== value: NoMonomorphismRestriction and a function
+import B
+main = putStrLn (sh 'a' ++ sh True)
+--- file B.hs
+{-# LANGUAGE NoMonomorphismRestriction #-}
+module B where
+sh = show
+--- output
+'a'True
+=== value: where bound number
+import B
+main = print (f 2)
+--- file B.hs
+module B where
+f n = n * k where k = 3
+--- output
+6
+=== value: user class on a restricted value
+import B
+main = print v
+--- file B.hs
+module B where
+class C a where { c :: a -> a }
+instance C Integer where { c = (+ 1) }
+v = c 1
+--- error
+ambiguous type variable
+=== value: type class method result
+import B
+main = print (m == 0, m)
+--- file B.hs
+module B where
+m = minBound
+use = m + (0 :: Int)
+--- output
+(False,-9223372036854775808)
+=== value: one module, for comparison
+main = print (x + other)
+x = 1
+other = 2
+--- output
+3
+=== value: default used in both modules
+import B
+main = print (x `div` 2, x)
+--- file B.hs
+module B where
+x = 9
+y = fromIntegral x * 1.5
+--- output
+(4,9)
+=== value: bang pattern and as pattern
+import B
+main = print (w, h)
+--- file B.hs
+module B where
+w@(h : _) = [4, 5]
+--- output
+([4,5],4)
+=== value: IORef without a type
+import B
+import Data.IORef
+main = do { writeIORef r 5; readIORef r >>= print }
+--- file B.hs
+module B where
+import Data.IORef
+import System.IO.Unsafe
+r = unsafePerformIO (newIORef 1)
+{-# NOINLINE r #-}
+--- output
+5
+=== import: importer wants only Int
+import B
+main = print (x :: Int)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: importer wants String
+import B
+main = putStrLn x
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: importer wants String from a function
+import B
+main = putStrLn (f 2)
+--- file B.hs
+module B where
+x = 1
+f n = n + x
+--- error
+found 'Integer'
+=== general: polymorphic in one argument, fixed in the other
+import B
+main = print (keep 'a' 2, keep True 3)
+--- file B.hs
+module B where
+x = 10
+keep a n = (a, n + x)
+--- output
+(('a',12),(True,13))
+=== value: pair of functions with a constraint, used in the exporter
+import B
+main = print (up 1, dn 3)
+--- file B.hs
+module B where
+(up, dn) = ((+ 1), subtract 1)
+use = up (0 :: Int) + dn (0 :: Int)
+--- output
+(2,2)
+=== value: instance method over a restricted number
+import B
+main = print (size 'a')
+--- file B.hs
+module B where
+class Sized a where { size :: a -> Integer }
+one = 1
+instance Sized Char where { size _ = one }
+--- output
+1
+=== value: pattern synonym over a number
+{-# LANGUAGE PatternSynonyms #-}
+import B
+main = print (case 1 :: Int of { One -> "one"; _ -> "other" })
+--- file B.hs
+{-# LANGUAGE PatternSynonyms #-}
+module B where
+pattern One = 1
+--- output
+"one"
+=== import: Int with 0 functions of its own
+import B
+main = print (x :: Int)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: Int with 1 functions of its own
+import B
+same v = v
+main = print (x :: Int)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: Int with 9 functions of its own
+import B
+g0 a b = if b then a else a
+g1 a b = if b then a else a
+g2 a b = if b then a else a
+g3 a b = if b then a else a
+g4 a b = if b then a else a
+g5 a b = if b then a else a
+g6 a b = if b then a else a
+g7 a b = if b then a else a
+g8 a b = if b then a else a
+main = print (x :: Int)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: Double with 0 functions of its own
+import B
+main = print (x :: Double)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: Double with 1 functions of its own
+import B
+same v = v
+main = print (x :: Double)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: Double with 9 functions of its own
+import B
+g0 a b = if b then a else a
+g1 a b = if b then a else a
+g2 a b = if b then a else a
+g3 a b = if b then a else a
+g4 a b = if b then a else a
+g5 a b = if b then a else a
+g6 a b = if b then a else a
+g7 a b = if b then a else a
+g8 a b = if b then a else a
+main = print (x :: Double)
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: String with 0 functions of its own
+import B
+main = putStrLn x
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: String with 1 functions of its own
+import B
+same v = v
+main = putStrLn x
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== import: String with 9 functions of its own
+import B
+g0 a b = if b then a else a
+g1 a b = if b then a else a
+g2 a b = if b then a else a
+g3 a b = if b then a else a
+g4 a b = if b then a else a
+g5 a b = if b then a else a
+g6 a b = if b then a else a
+g7 a b = if b then a else a
+g8 a b = if b then a else a
+main = putStrLn x
+--- file B.hs
+module B where
+x = 1
+--- error
+found 'Integer'
+=== value: the number with 0 functions of its own
+import B
+main = print (x + 1)
+--- file B.hs
+module B where
+x = 1
+--- output
+2
+=== value: the number with 1 functions of its own
+import B
+same v = v
+main = print (x + 1)
+--- file B.hs
+module B where
+x = 1
+--- output
+2
+=== value: the number with 9 functions of its own
+import B
+g0 a b = if b then a else a
+g1 a b = if b then a else a
+g2 a b = if b then a else a
+g3 a b = if b then a else a
+g4 a b = if b then a else a
+g5 a b = if b then a else a
+g6 a b = if b then a else a
+g7 a b = if b then a else a
+g8 a b = if b then a else a
+main = print (x + 1)
+--- file B.hs
+module B where
+x = 1
+--- output
+2
+=== general: the function through a third module
+import C
+main = print (keep 'a' 2, keep True 3)
+--- file C.hs
+module C (module B) where
+import B
+--- file B.hs
+module B where
+x = 10
+keep a n = (a, n + x)
+--- output
+(('a',12),(True,13))
