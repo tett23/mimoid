@@ -11,7 +11,7 @@ module Data.Semigroup
   , Dual (..)
   ) where
 
-import Prelude (Semigroup (..), Monoid (..), Eq, Ord (..), Ordering (..), Show, Bool (..), Num (..), Integral, (&&), (||), (.), (^), id, error, fromIntegral, otherwise, (==))
+import Prelude (Semigroup (..), NonEmpty (..), Monoid (..), Eq, Ord (..), Ordering (..), Show, Bool (..), Num (..), Integral, (&&), (||), (.), (^), id, error, fromIntegral, otherwise, (==))
 
 stimesIdempotent :: Integral b => b -> a -> a
 stimesIdempotent n x
@@ -56,6 +56,7 @@ newtype First a = First { getFirst :: a } deriving (Eq, Ord, Show)
 instance Semigroup (First a) where
   a <> _ = a
   stimes = stimesIdempotent
+  sconcat (x :| _) = x
 
 newtype Last a = Last { getLast :: a } deriving (Eq, Ord, Show)
 instance Semigroup (Last a) where

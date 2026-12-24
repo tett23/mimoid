@@ -738,7 +738,7 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 - `OverloadedLists`: 式の `[a, b]` を `fromListN 2 [a, b]`、`[a ..]` などの列を `fromList [a ..]`、パターンの `[p, q]` を `(toList -> [p, q])` と読む。
   名前は、取り込みに関わらず `GHC.IsList` のものである。リストの内包表記と `:` は、いつもリストである。
   型が決まらないときは、リストとは決めずにエラーにする。
-  `IsList` のインスタンスは、リスト、`Data.Map`、`Data.Set` にある。`GHC.Exts` も `IsList` を公開する。
+  `IsList` のインスタンスは、リスト、`NonEmpty`、`Data.Map`、`Data.Set` にある。`GHC.Exts` も `IsList` を公開する。
 - `StaticPointers`: `static` を予約語にし、`static e` を型 `IsStatic p => p t` の式と読む。無効なソースでは、`static` は変数の名前である。
   `e` は、トップレベルの名前と、`e` の中で束縛した変数だけを使える。GHC は、局所の変数に依存しない `let` の変数も使える。
   GHC と違い、`t` に `Typeable` を求めない。
@@ -961,7 +961,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 これらは要素を `toList` で取り出してから、リストの関数で処理する。
 `replicateM`、`replicateM_`、`filterM`、`forever`、`zipWithM`、`zipWithM_` は `Applicative` だけを求める。
 `Prelude`、`Control.Monad`、`Data.List`、`Data.Foldable` が公開する同じ名前は同じ関数なので、組み合わせて import しても曖昧にならない。
-`liftA2` は `Applicative`、`foldMap'` と `foldr'` は `Foldable`、`stimes` は `Semigroup` のメソッドで、`<*>` と `liftA2` はどちらか一方を定義すればよい。
+`liftA2` は `Applicative`、`foldMap'` と `foldr'` は `Foldable`、`sconcat` と `stimes` は `Semigroup` のメソッドで、`<*>` と `liftA2`、`<>` と `sconcat` は、どちらか一方を定義すればよい。
 `span`、`break`、`partition`、`lines` は、先頭の結果を、残りを求めずに返す。
 `foldl'` は、最初の値も求める。
 `Prelude` は `foldr`・`foldl`・`foldl'` とともに遅延定義の `scanl`・`scanl1`・`scanr`・`scanr1` を提供する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。
@@ -984,6 +984,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけで、`Word8` などを添字に使うと型のエラーになる。`Data.Array` と同じく、`Ix` を再公開する。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
+| `Data.List.NonEmpty`、`Data.Foldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Read`、`MonadFix`、`MonadZip`、`Eq1` などのインスタンスはまだ無い。`Foldable1` のインスタンスは `NonEmpty` と 2 個の組にあり、ほかの型のものと `Data.Bifoldable1` はまだ無い。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
 
@@ -1535,7 +1536,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
   | ほかの `IsString` の型 | `String` を `fromString` に渡す |
   | `"…"#` | ビルドの誤り。`0xFF` を超えるほかの文字も同じである |
 
-- `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor`、`Foldable`、`Traversable` の `(,) a` のインスタンス（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold`、`foldMap'`、`foldr'`、`toList` と `Semigroup` の `stimes` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
+- `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor`、`Foldable`、`Traversable` の `(,) a` のインスタンス（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold`、`foldMap'`、`foldr'`、`toList` と `Semigroup` の `sconcat`、`stimes` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
 同じ版の peg-runtime の `src` の全てのモジュール（ファイルと標準出力に書く `hPutCbor` を除く）と、Emet の文法から作るモジュールを入力にした `mimoid-hs --emit mcor` が 0 で終わるか（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md) の A2）は、`sh scripts/check-peg-runtime-mcor.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。

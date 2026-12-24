@@ -91,8 +91,9 @@ fn adr0197_i2_library_fixities_match_ghc() {
             };
             let ours = format!("{keyword} {prec}");
             let theirs = match name.as_str() {
-                // Built-in syntax, which no module of GHC exports.
-                ":" => "infixr 5",
+                // `:` is built-in syntax, which no module of GHC exports, and `:|` is in the Prelude
+                // for `sconcat` (ADR 0200).
+                ":" | ":|" => "infixr 5",
                 n => names.get(n).map_or("infixl 9", String::as_str),
             };
             checked += 1;

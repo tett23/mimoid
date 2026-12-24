@@ -14,8 +14,8 @@ use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
 use crate::infer::{ModIface, TYPEABLE, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{
-    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module, main_binder,
-    name_of, top_decls,
+    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module,
+    is_hidden_in_prelude, main_binder, name_of, top_decls,
 };
 use crate::lower::{
     EXCEPTION_MODULE, clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser,
@@ -355,6 +355,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Either", include_str!("../lib/Data/Either.hs")),
     ("Data.Foldable", include_str!("../lib/Data/Foldable.hs")),
+    ("Data.Foldable1", include_str!("../lib/Data/Foldable1.hs")),
     ("Data.Function", include_str!("../lib/Data/Function.hs")),
     ("Data.Functor", include_str!("../lib/Data/Functor.hs")),
     (
@@ -385,6 +386,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Ix", include_str!("../lib/Data/Ix.hs")),
     ("Data.Kind", include_str!("../lib/Data/Kind.hs")),
     ("Data.List", include_str!("../lib/Data/List.hs")),
+    (
+        "Data.List.NonEmpty",
+        include_str!("../lib/Data/List/NonEmpty.hs"),
+    ),
     ("Data.Map", include_str!("../lib/Data/Map.hs")),
     (
         "Data.Map.Internal",
@@ -1491,6 +1496,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
     let data_types = iface
         .types
         .iter()
+        .filter(|(name, _)| module_name != "Prelude" || !is_hidden_in_prelude(name))
         .filter_map(|(name, entity)| match entity {
             TypeEntity::Data { qual, arity, ctors } => {
                 let is_newtype = ctors

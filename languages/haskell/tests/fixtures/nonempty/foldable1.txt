@@ -1,0 +1,82 @@
+NonEmpty foldMap1: ("5281","5281")
+NonEmpty toNonEmpty: 5 :| [2,8,1]
+NonEmpty maximum: (8,1)
+NonEmpty head: (5,1)
+NonEmpty foldrMap1: ("(5(2(81)))","(5(2(81)))")
+NonEmpty foldlMap1: ("(((52)8)1)","(((52)8)1)")
+NonEmpty foldr1: (10,10)
+NonEmpty foldl1: (-6,-6)
+NonEmpty foldrM1: Just 10
+NonEmpty foldlM1: Just (-6)
+NonEmpty foldrMapM1: [10,11]
+NonEmpty foldlMapM1: [-6,-11]
+NonEmpty maximumBy: 8
+NonEmpty minimumBy: 1
+one foldMap1: ("5","5")
+one toNonEmpty: 5 :| []
+one maximum: (5,5)
+one head: (5,5)
+one foldrMap1: ("5","5")
+one foldlMap1: ("5","5")
+one foldr1: (5,5)
+one foldl1: (5,5)
+one foldrM1: Just 5
+one foldlM1: Just 5
+one foldrMapM1: [5,0]
+one foldlMapM1: [5,0]
+one maximumBy: 5
+one minimumBy: 5
+pair foldMap1: ("5","5")
+pair toNonEmpty: 5 :| []
+pair maximum: (5,5)
+pair head: (5,5)
+pair foldrMap1: ("5","5")
+pair foldlMap1: ("5","5")
+pair foldr1: (5,5)
+pair foldl1: (5,5)
+pair foldrM1: Just 5
+pair foldlM1: Just 5
+pair foldrMapM1: [5,0]
+pair foldlMapM1: [5,0]
+pair maximumBy: 5
+pair minimumBy: 5
+foldMap1 only foldMap1: ("5281","5281")
+foldMap1 only toNonEmpty: 5 :| [2,8,1]
+foldMap1 only maximum: (8,1)
+foldMap1 only head: (5,1)
+foldMap1 only foldrMap1: ("(5(2(81)))","(5(2(81)))")
+foldMap1 only foldlMap1: ("(((52)8)1)","(((52)8)1)")
+foldMap1 only foldr1: (10,10)
+foldMap1 only foldl1: (-6,-6)
+foldMap1 only foldrM1: Just 10
+foldMap1 only foldlM1: Just (-6)
+foldMap1 only foldrMapM1: [10,11]
+foldMap1 only foldlMapM1: [-6,-11]
+foldMap1 only maximumBy: 8
+foldMap1 only minimumBy: 1
+foldrMap1 only foldMap1: ("5281","5281")
+foldrMap1 only toNonEmpty: 5 :| [2,8,1]
+foldrMap1 only maximum: (8,1)
+foldrMap1 only head: (5,1)
+foldrMap1 only foldrMap1: ("(5(2(81)))","(5(2(81)))")
+foldrMap1 only foldlMap1: ("(((52)8)1)","(((52)8)1)")
+foldrMap1 only foldr1: (10,10)
+foldrMap1 only foldl1: (-6,-6)
+foldrMap1 only foldrM1: Just 10
+foldrMap1 only foldlM1: Just (-6)
+foldrMap1 only foldrMapM1: [10,11]
+foldrMap1 only foldlMapM1: [-6,-11]
+foldrMap1 only maximumBy: 8
+foldrMap1 only minimumBy: 1
+intercalate1: ("a, b, c","a")
+intercalate1 tree: "a, b"
+lazy foldMap1: [1,2,3]
+lazy foldrMap1: [1,2,3]
+lazy head: (1,1)
+lazy foldlMap1: 3
+strict foldlMap1': Prelude.undefined
+strict foldlMap1' first: Prelude.undefined
+strict foldrMap1': Prelude.undefined
+strict foldrMap1' last: Prelude.undefined
+fold1: ("ab","ab","ab")
+semigroup: (First {getFirst = 1},Last {getLast = 2})

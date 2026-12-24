@@ -6307,18 +6307,23 @@ impl<'p> Infer<'p> {
             .cloned()
             .ok_or_else(|| format!("unknown module '{module}'"))?;
         if module == "Prelude" && alias != Some("MimoidDerive") && !is_library(&self.module) {
-            // Names that GHC's Prelude does not export: methods of `Floating` (ADR 0181) and the
+            // Names that GHC's Prelude does not export: those of `is_hidden_in_prelude` and the
             // names of `Data.Ratio` (ADR 0188).
-            let hidden = ["log1p", "expm1", "log1pexp", "log1mexp"];
             let of_ratio = ["%", "numerator", "denominator", "approxRational"];
             iface
                 .values
-                .retain(|n, _| !hidden.contains(&n.as_str()) && !of_ratio.contains(&n.as_str()));
-            iface.types.remove("Ratio");
+                .retain(|n, _| !is_hidden_in_prelude(n) && !of_ratio.contains(&n.as_str()));
+            iface
+                .ctors
+                .retain(|n, _| !is_hidden_in_prelude(n) && n != ":%");
+            iface
+                .types
+                .retain(|n, _| !is_hidden_in_prelude(n) && n != "Ratio");
             iface.type_subs.remove("Ratio");
-            iface.ctors.remove(":%");
-            if let Some(subs) = iface.type_subs.get_mut("Floating") {
-                subs.retain(|n| !hidden.contains(&n.as_str()));
+            for class in ["Floating", "Semigroup"] {
+                if let Some(subs) = iface.type_subs.get_mut(class) {
+                    subs.retain(|n| !is_hidden_in_prelude(n));
+                }
             }
         }
         if !self.is_lib {
@@ -8498,6 +8503,15 @@ fn prim_alias(fb: &CstNode) -> Option<String> {
     }
     let n = name_of(ses[0].child_rule("QName")?);
     n.starts_with("prim'").then_some(n)
+}
+
+/// Whether the Prelude of the base library defines `name`, but that of GHC does not export it:
+/// methods of `Floating` (ADR 0181), and `NonEmpty` for the method `sconcat` (ADR 0200).
+pub(crate) fn is_hidden_in_prelude(name: &str) -> bool {
+    matches!(
+        name,
+        "log1p" | "expm1" | "log1pexp" | "log1mexp" | "sconcat" | "NonEmpty" | ":|"
+    )
 }
 
 fn is_library(m: &str) -> bool {
