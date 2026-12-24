@@ -1235,6 +1235,9 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 - `MonomorphismRestriction`（宣言が無くても有効）: 引数を書かない束縛かパターンの束縛が組にあれば、制約の付いた型変数を一般化しない。`NoMonomorphismRestriction` で外せる。外して一般化した `!p = e` は、GHC と同じく、束縛した所では評価しない。
 - `MonoLocalBinds`（`GADTs` と `TypeFamilies` も有効にする）: 型注釈の無い局所の束縛のうち、決まっていない型を外の変数から受け取るものを一般化しない。
 
+型を書かないトップレベルの値の型は、定義したモジュールの中で決まる（[ADR 0267](adr/0267-close-the-types-of-exported-haskell-values.md)）。
+使う側のモジュールの使いかたでは変わらない。
+
 型注釈のあるパターンの変数に、制約の付いた型は書けない（`unsupported: 'x' is bound by a pattern and its signature has a class context`）。
 
 モジュール `Main`（`module` の宣言の無いソースを含む）が定義する `main` は、Haskell 2010 の 7 節のとおり `IO t` の型を持つ。モジュールの束縛を全て推論した後で、入口が `main` を `IO t` の型で使うものとして扱う。型注釈の無い `main = pure ()` の `Applicative` は `IO` に決まり、`main = Just ()` は型の誤りになる。
