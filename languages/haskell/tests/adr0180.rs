@@ -1077,7 +1077,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept those
-/// of the commit before it; the present ones are of the `IsList` instances of `Data.Map` and
+/// of the commit before it; the present ones are of ADR 0197, whose
+/// `Foldable` has more methods and is what `mapM_` uses, on top of the `IsList` instances of `Data.Map` and
 /// `Data.Set` (ADR 0183), on top of the loops of the list functions, ADR 0204, whose functions at
 /// the end of the Prelude move the numbers in the names of later modules, on top of ADR 0199, which
 /// changed `Data.Map`, ADR 0236, whose library modules import more of each other, root ADR 0185,
@@ -1152,16 +1153,11 @@ main = do
   print (M.toList (M.fromList [(c, 1 :: Int) | c <- "abca"]))
   mapM_ print [1 .. 3 :: Int]
 "#;
-    for (main, expected) in [
-        (
-            classes,
-            (410, 1_590_393_418_837_027_954, 11_946_237_433_656_814_762),
-        ),
-        (
-            monads,
-            (251, 9_349_237_317_502_879_614, 16_306_508_552_761_032_876),
-        ),
-    ] {
-        assert_eq!(shape(&compile(main, &[]).core), expected);
-    }
+    assert_eq!(
+        [classes, monads].map(|main| shape(&compile(main, &[]).core)),
+        [
+            (423, 1_831_236_498_279_151_756, 557_656_936_073_908_768),
+            (334, 12_832_887_888_332_112_747, 13_597_413_870_295_266_328),
+        ]
+    );
 }

@@ -11,14 +11,11 @@ use mimoid_lang_common::harness::{
     assert_e2e_wasm_and_native, assert_e2e_wasm_and_native_traps, assert_wasip1,
 };
 
-/// `Data.Map.Merge.Strict`, `mapM_` of a `Foldable` (ADR 0197), `Read`, and the modules of the
-/// steps 2 and 4.
-const PENDING: [&str; 9] = [
+/// `Data.Map.Merge.Strict`, `Read`, and the modules of the steps 2 and 4.
+const PENDING: [&str; 7] = [
     "map alterF and merge",
-    "intmap foldable",
     "seq functions",
     "seq patterns",
-    "seq lazy elements",
     "seq monad and zip",
     "tree",
     "graph",

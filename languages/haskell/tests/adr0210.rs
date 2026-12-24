@@ -244,7 +244,8 @@ main = pure ()
     assert!(resolve("Main.Z", &[maybe(&bool)]).is_err());
 }
 
-/// The expected values are those of `3bb5e29c`, before functional dependencies.
+/// The expected values were those of `3bb5e29c`, before functional dependencies. ADR 0197 changed
+/// them: a list comprehension calls `listConcatMap` instead of `concatMap`.
 #[test]
 fn adr0210_i4_other_programs_are_unchanged() {
     let out = compile(
@@ -277,7 +278,7 @@ main = do
         .collect();
     assert_eq!(
         (own.len(), fnv1a64(&format!("{own:?}"))),
-        (16, 13_513_974_795_755_329_252)
+        (16, 10_071_531_498_600_238_920)
     );
 }
 

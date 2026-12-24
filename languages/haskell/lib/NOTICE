@@ -10,6 +10,8 @@ kept here:
   Prelude.hs             power, powerTimes, showListWith, zip3, prim'floatToDigits, prim'atan2,
                          prim'log1pexp, prim'log1mexp
   Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat
+  Control/Monad.hs       forever
+  Data/List.hs           groupBy, iterate', permutations, scanl', subsequences
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
   Data/Ix.hs             the instances for tuples, Proxy and Void
   Data/Bifunctor.hs      the instances for tuples

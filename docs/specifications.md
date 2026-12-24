@@ -931,13 +931,19 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 型の幅に入らないリテラルには警告を出さない。
 
 標準のライブラリは、`Prelude` のほかに次のモジュールを持ち、peg-runtime と既存のプログラムが使う名前を公開する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
-`Prelude` の `foldMap` と `mconcat` はリストだけに定義し、`Foldable` のクラスは持たない。
+`mapM_`、`forM_`、`sequence_`、`foldM`、`foldM_`、`msum`、`concat`、`concatMap`、`and`、`or`、`any`、`all`、`notElem` は、どの `Foldable` にも使える（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
+これらは要素を `toList` で取り出してから、リストの関数で処理する。
+`replicateM`、`replicateM_`、`filterM`、`forever`、`zipWithM`、`zipWithM_` は `Applicative` だけを求める。
+`Prelude`、`Control.Monad`、`Data.List`、`Data.Foldable` が公開する同じ名前は同じ関数なので、組み合わせて import しても曖昧にならない。
+`liftA2` は `Applicative`、`foldMap'` と `foldr'` は `Foldable`、`stimes` は `Semigroup` のメソッドで、`<*>` と `liftA2` はどちらか一方を定義すればよい。
+`span`、`break`、`partition`、`lines` は、先頭の結果を、残りを求めずに返す。
+`foldl'` は、最初の値も求める。
 `Prelude` は `foldr`・`foldl`・`foldl'` とともに遅延定義の `scanl`・`scanl1`・`scanr`・`scanr1` を提供する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。
 
 | モジュール | 作り |
 | --- | --- |
 | `Control.Exception`、`System.Exit`、`System.IO.Error`、`Data.Typeable` | 例外の型と、投げる、捕まえる、後始末をする関数を置く（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。中身は `GHC.Internal.Exception` にある。 |
-| `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
+| `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `MonadPlus` を持ち、`Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
 | `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
 | `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
@@ -952,7 +958,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけで、`Word8` などを添字に使うと型のエラーになる。`Data.Array` と同じく、`Ix` を再公開する。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
-| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
+| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
 
 `GHC.Exts` には、配列とバイト列の演算に加えて、次の演算がある（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
@@ -1454,7 +1460,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
   | ほかの `IsString` の型 | `String` を `fromString` に渡す |
   | `"…"#` | ビルドの誤り。`0xFF` を超えるほかの文字も同じである |
 
-- `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor ((,) a)`（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold` と `toList` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
+- `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor`、`Foldable`、`Traversable` の `(,) a` のインスタンス（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold`、`foldMap'`、`foldr'`、`toList` と `Semigroup` の `stimes` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
 同じ版の peg-runtime の `src` の全てのモジュール（ファイルと標準出力に書く `hPutCbor` を除く）と、Emet の文法から作るモジュールを入力にした `mimoid-hs --emit mcor` が 0 で終わるか（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md) の A2）は、`sh scripts/check-peg-runtime-mcor.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。

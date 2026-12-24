@@ -1,0 +1,66 @@
+span inf: [1,2]
+span part: [1,2]
+span first: []
+span rest: exception
+span elem: 2
+span pred: []
+span bottom: exception
+break inf: [1,2]
+break part: [1]
+break rest: [2]
+partition inf: [2,4]
+partition inf 2: [1,3]
+partition part: [1]
+partition bottom: exception
+partition cons: exception
+foldl' first: exception
+foldl' empty: exception
+foldl' step: exception
+foldl step: 1
+foldl' Maybe: exception
+foldr' step: exception
+foldr' first: 1
+foldr step: 1
+foldMap' last: 2
+transpose inf: [1,2,3]
+transpose rows: [1,2,3]
+transpose part: [[1]]
+transpose uneven: ["ade","bf","c"]
+inits inf: [[],[1],[1,2]]
+inits bottom: [[]]
+inits part: [[],[1],[1,2]]
+tails inf: [[1,2],[2,3],[3,4]]
+tails part: 3
+tails: ["abc","bc","c",""]
+groupBy inf: [[1],[2,3],[4,5]]
+groupBy one: [1,2,3]
+groupBy order: [[1,2,3,2,5],[1],[0]]
+group part: [[1]]
+group elem: 1
+mapAccumL inf: [0,1,3]
+mapAccumL lazy: 0
+zipWith3 inf: [3,6,9]
+zipWith3 end: []
+zipWith3 end 2: []
+cycle: [1,2,1,2,1]
+cycle part: [1,2]
+permutations inf: [[1,2,3],[2,1,3],[3,2,1]]
+permutations: [[1,2,3],[2,1,3],[3,2,1],[2,3,1],[3,1,2],[1,3,2]]
+permutations 4: ["abcd","bacd","cbad","bcad","cabd","acbd","dcba","cdba","cbda","dbca","bdca","bcda","dabc","adbc","abdc","dbac","bdac","badc","dacb","adcb","acdb","dcab","cdab","cadb"]
+subsequences inf: [[],[1],[2],[1,2],[3]]
+subsequences: ["","a","b","ab","c","ac","bc","abc"]
+scanl inf: [0,1,3,6]
+scanl bottom: [0]
+lines inf: "aba"
+lines part: ["a"]
+lines rest: 1
+lines: ["a","","b","","x"]
+words part: ["a"]
+any inf: True
+all part: False
+or part: True
+and part: False
+concat inf: [1,2,1]
+concatMap part: [1,1]
+notElem inf: False
+toList: [1,2]

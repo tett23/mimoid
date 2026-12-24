@@ -12,13 +12,38 @@ module Control.Monad
   , mapM
   , mapM_
   , foldM
+  , foldM_
   , void
+  , replicateM
   , replicateM_
+  , filterM
+  , forever
+  , zipWithM
+  , zipWithM_
+  , MonadPlus (..)
+  , msum
   , (<$)
   , (=<<)
   , sequence
   , sequence_
   ) where
+
+import Control.Applicative (Alternative (..), asum)
+import Data.Traversable (forM)
+import Prelude
+
+class (Alternative m, Monad m) => MonadPlus m where
+  mzero :: m a
+  mzero = empty
+  mplus :: m a -> m a -> m a
+  mplus = (<|>)
+
+instance MonadPlus Maybe
+
+instance MonadPlus []
+
+msum :: (Foldable t, MonadPlus m) => t (m a) -> m a
+msum = asum
 
 when :: Applicative f => Bool -> f () -> f ()
 when b m = if b then m else pure ()
@@ -32,18 +57,35 @@ ap mf mx = mf >>= \f -> mx >>= \x -> return (f x)
 liftM :: Monad m => (a -> b) -> m a -> m b
 liftM f m = m >>= \x -> return (f x)
 
-forM :: Monad m => [a] -> (a -> m b) -> m [b]
-forM xs f = mapM f xs
+forM_ :: (Foldable t, Monad m) => t a -> (a -> m b) -> m ()
+forM_ t f = mapM_ f t
 
-forM_ :: Monad m => [a] -> (a -> m b) -> m ()
-forM_ xs f = mapM_ f xs
+foldM :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m b
+foldM f z0 t = go z0 (toList t)
+  where
+    go z [] = return z
+    go z (x:xs) = f z x >>= \z' -> go z' xs
 
-foldM :: Monad m => (b -> a -> m b) -> b -> [a] -> m b
-foldM _ z [] = return z
-foldM f z (x:xs) = f z x >>= \z' -> foldM f z' xs
+foldM_ :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m ()
+foldM_ f z t = foldM f z t >> return ()
 
 void :: Functor f => f a -> f ()
 void m = fmap (const ()) m
 
-replicateM_ :: Monad m => Int -> m a -> m ()
-replicateM_ n m = if n <= 0 then return () else m >> replicateM_ (n - 1) m
+replicateM :: Applicative m => Int -> m a -> m [a]
+replicateM n m = if n <= 0 then pure [] else liftA2 (:) m (replicateM (n - 1) m)
+
+replicateM_ :: Applicative m => Int -> m a -> m ()
+replicateM_ n m = if n <= 0 then pure () else m *> replicateM_ (n - 1) m
+
+filterM :: Applicative m => (a -> m Bool) -> [a] -> m [a]
+filterM p = foldr (\x -> liftA2 (\keep -> if keep then (x :) else id) (p x)) (pure [])
+
+zipWithM :: Applicative m => (a -> b -> m c) -> [a] -> [b] -> m [c]
+zipWithM f xs ys = sequenceA (zipWith f xs ys)
+
+zipWithM_ :: Applicative m => (a -> b -> m c) -> [a] -> [b] -> m ()
+zipWithM_ f xs ys = foldr (*>) (pure ()) (zipWith f xs ys)
+
+forever :: Applicative f => f a -> f b
+forever a = let a' = a *> a' in a'
