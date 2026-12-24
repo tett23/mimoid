@@ -513,6 +513,9 @@ impl<'a> FuncCheck<'a> {
         for v in perceus_inst_consuming_args(inst, self.borrowed) {
             self.release(owned, v, &at);
         }
+        if let SsaInst::Call { func, args, .. } = inst {
+            self.check_lent(owned, func, args, &at);
+        }
         // `LoadField` and `Select` borrow; the pass puts a `Dup` after them when needed.
         if !matches!(inst, SsaInst::LoadField { .. } | SsaInst::Select { .. })
             && let Some(dst) = inst_dst(inst)
@@ -551,6 +554,18 @@ impl<'a> FuncCheck<'a> {
         }
     }
 
+    /// Reports arguments that a call lends while it gives their last reference away. The callee
+    /// can release the value and read it afterwards.
+    fn check_lent(&mut self, owned: &Owned, callee: &str, args: &[VReg], at: &str) {
+        for v in lent_args(callee, args, self.borrowed) {
+            if self.counted(v) && !self.borrowed_params.contains(&v) && owned.get(&v) == Some(&0) {
+                self.errors.insert(format!(
+                    "{at} lends v{v} to {callee} and gives its last reference away"
+                ));
+            }
+        }
+    }
+
     fn leave(&mut self, mut owned: Owned, term: &SsaTerm, at: &str) {
         let consumed: Vec<VReg> = match term {
             SsaTerm::Return { val } => vec![*val],
@@ -579,6 +594,9 @@ impl<'a> FuncCheck<'a> {
         };
         for &v in &consumed {
             self.release(&mut owned, v, at);
+        }
+        if let SsaTerm::TailCall { func, args } = term {
+            self.check_lent(&owned, func, args, at);
         }
         if matches!(
             term,

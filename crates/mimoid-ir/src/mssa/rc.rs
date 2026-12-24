@@ -381,6 +381,22 @@ pub(super) fn perceus_inst_consuming_args(
     }
 }
 
+/// The arguments that a call lends. The callee reads them until it returns, so the caller has to
+/// keep a reference, even if the same call also gives one away in another position.
+pub(super) fn lent_args(
+    callee: &str,
+    args: &[VReg],
+    func_borrowed: &BTreeMap<String, BTreeSet<usize>>,
+) -> BTreeSet<VReg> {
+    let Some(borrowed) = func_borrowed.get(callee) else {
+        return BTreeSet::new();
+    };
+    borrowed
+        .iter()
+        .filter_map(|&idx| args.get(idx).copied())
+        .collect()
+}
+
 /// Cancels adjacent `Dup { src: r }` followed by `Drop { src: r }` pairs in a block.
 pub(super) fn cancel_adjacent_dup_drop(insts: &mut Vec<SsaInst>) {
     let mut out = Vec::with_capacity(insts.len());
@@ -522,8 +538,13 @@ pub(super) fn insert_perceus_rc_in_func(
                         *consume_counts.entry(r).or_insert(0) += 1;
                     }
                 }
+                let lent = match inst {
+                    SsaInst::Call { func, args, .. } => lent_args(func, args, func_borrowed),
+                    _ => BTreeSet::new(),
+                };
                 for (r, count) in consume_counts {
-                    let can_move_one = !borrowed_vregs.contains(r) && !la.contains(r);
+                    let can_move_one =
+                        !borrowed_vregs.contains(r) && !la.contains(r) && !lent.contains(&r);
                     let dups_needed = if can_move_one {
                         moved_inputs.insert(r);
                         count - 1
