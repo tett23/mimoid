@@ -2,6 +2,7 @@
 //! constructors, `record`s, `interface`s and implementations, read from the declarations of
 //! this file and, through the name tables (ADR 0052), of the imported modules.
 
+use super::dependent::TypeFnClause;
 use super::{
     LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module,
     split_qualified,
@@ -287,6 +288,13 @@ pub(super) struct Tables {
     pub imported_types: BTreeMap<(ModulePath, String), String>,
     /// Imported interfaces: (module, name) -> qualified interface name.
     pub imported_ifaces: BTreeMap<(ModulePath, String), String>,
+    /// The functions of this file that return a type by several clauses, by qualified name.
+    pub type_fns: BTreeMap<String, Vec<TypeFnClause>>,
+    /// The declared types that apply a function of `type_fns`, with the applications kept, by the
+    /// symbol of the function they belong to.
+    pub dependent_types: BTreeMap<String, Ty>,
+    /// Whether reading a type keeps the applications of `type_fns`.
+    pub keep_type_fns: bool,
 }
 
 impl Tables {
@@ -1061,6 +1069,7 @@ impl LowerCtx {
                 }
             }
         }
+        self.read_type_fns(top_decls, &mut t);
         self.cur_ns = self.module_path.clone();
         // A declared type with binders gives the arity: its explicit arguments, not
         // its implicit ones (ADR 0057).
@@ -2261,6 +2270,16 @@ impl LowerCtx {
         self.read_node(node, t, 0)
     }
 
+    /// A type written in any expression node, where the names of `bound` are variables.
+    pub(super) fn read_type_with(
+        &mut self,
+        node: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> Ty {
+        self.read_node_bound(node, t, 0, bound)
+    }
+
     fn read_node(&mut self, node: &CstNode, t: &Tables, depth: usize) -> Ty {
         self.read_node_bound(node, t, depth, &BTreeSet::new())
     }
@@ -2524,6 +2543,16 @@ impl LowerCtx {
                     .collect();
                 if let Some(nm) = simple_name(se) {
                     let raw = clean_idr_name(nm);
+                    if t.keep_type_fns
+                        && !bound.contains(&raw)
+                        && let Some(head) = self.type_fn_head(&raw, t)
+                    {
+                        let args = args
+                            .iter()
+                            .map(|a| self.read_node_bound(a, t, depth + 1, bound))
+                            .collect();
+                        return Ty::apps(head, args);
+                    }
                     if !bound.contains(&raw)
                         && let Some(def) = self.lookup_type_def(&raw, t)
                     {
