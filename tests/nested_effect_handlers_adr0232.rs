@@ -1280,6 +1280,73 @@ fn adr0232_i2_closure_calls_mix_pure_and_effectful_functions() {
     ]);
 }
 
+/// A closure reaches its call through a closure, a list, an operation, an answer or an exception.
+/// `pa` makes the closures around it return the bounce form.
+#[test]
+fn closures_that_no_named_call_passes_on_return_their_values() {
+    let funcs = || {
+        vec![
+            func("pa", &["y"], perf("A.a", var("y"))),
+            func("eight", &["u"], int(8)),
+            func("run", &["f"], call(var("f"), vec![E::UnitLit])),
+            func("pass", &["g"], call(var("g"), vec![clo("eight", vec![])])),
+            func("one", &["h"], call(var("h"), vec![int(1)])),
+            func("send", &["u"], perf("C.c", clo("eight", vec![]))),
+            func(
+                "ask",
+                &["u"],
+                call(perf("D.d", E::UnitLit), vec![E::UnitLit]),
+            ),
+            func("fail", &["u"], throw(clo("eight", vec![]))),
+            map_fn(),
+            sum_fn(),
+        ]
+    };
+    let run_n = || call(var("n"), vec![E::UnitLit]);
+    let cases = [
+        ("a closure", app("pass", vec![clo("run", vec![])])),
+        (
+            "a list",
+            app(
+                "sum",
+                vec![app(
+                    "map",
+                    vec![clo("run", vec![]), cons(clo("eight", vec![]), nil())],
+                )],
+            ),
+        ),
+        (
+            "an operation",
+            with(app("send", vec![E::UnitLit]), "C.c", resume(run_n())),
+        ),
+        (
+            "an answer",
+            with(
+                app("ask", vec![E::UnitLit]),
+                "D.d",
+                resume(clo("eight", vec![])),
+            ),
+        ),
+        (
+            "an exception",
+            try_(app("fail", vec![E::UnitLit]), "n", run_n()),
+        ),
+    ];
+    assert_known(
+        cases
+            .into_iter()
+            .map(|(label, body)| {
+                let mixed = with(
+                    add(body, app("one", vec![clo("pa", vec![])])),
+                    "A.a",
+                    add(resume(var("n")), int(0)),
+                );
+                (prog(label, funcs(), mixed), 9)
+            })
+            .collect(),
+    );
+}
+
 #[test]
 fn adr0232_i3_clause_variables_keep_their_binding() {
     // Every binder is `n`: a parameter, two clauses, two `let`s, and a join parameter.

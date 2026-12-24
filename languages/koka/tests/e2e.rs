@@ -1457,3 +1457,55 @@ fn a_mask_of_a_handled_effect_is_an_error() {
         assert!(error.contains(&expected), "{src}\n{error}");
     }
 }
+
+/// A function that reaches its call through another function, a list, a field or a reference
+/// gives its value. The expected output is that of Koka 3.2.9.
+#[test]
+fn a_function_value_gives_its_result_wherever_it_is_called() {
+    assert_program_prints(
+        &[(
+            "calls.kk",
+            r#"struct box
+  run : () -> int
+
+effect ask
+  ctl ask-fn() : (() -> int)
+
+fun pass(g : (() -> int) -> int) : int
+  g(fn() 8)
+
+fun twice(f : () -> int, h : (() -> int) -> int) : int
+  h(f) + h(fn() f() + 1)
+
+fun use-ask() : ask int
+  val f = ask-fn()
+  f() + 1
+
+fun handled() : int
+  with ctl ask-fn() resume(fn() 8)
+  use-ask()
+
+fun stored() : int
+  val r = ref(fn() 1)
+  r := fn() 8
+  val f = !r
+  f() + 1
+
+val funs : list<() -> int> = [fn() 1, fn() 2]
+
+fun main()
+  println(pass(fn(f) f()))
+  println(pass(fn(f) f() + 1))
+  println(pass(fn(f) if f() > 7 then 1 else 0))
+  println(twice(fn() 3, fn(f) f() * 2))
+  println([fn() 1, fn() 2].map(fn(f) f() * 10).sum)
+  println(funs.map(fn(f) f()).sum)
+  val b = Box(fn() 8)
+  println((b.run)() + 1)
+  println(stored())
+  println(handled())
+"#,
+        )],
+        "8\n9\n1\n14\n30\n3\n9\n9\n9\n",
+    );
+}

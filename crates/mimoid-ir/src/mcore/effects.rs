@@ -616,6 +616,121 @@ pub(super) fn collect_call_edges_for_closures(
     }
 }
 
+/// The closures among some values: those that are written there, and whether other values may be
+/// closures too.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ClosureArgs {
+    direct: BTreeSet<usize>,
+    opaque: bool,
+}
+
+impl ClosureArgs {
+    fn add(&mut self, value: &CoreExpr, syms: &SymTable, fn_syms: &SymTable) {
+        if let CoreExpr::Closure { func, .. } = value {
+            self.direct
+                .extend(fn_syms.get(syms.resolve(*func)).map(SymId::as_usize));
+        } else if !is_scalar_non_closure_expr(value) {
+            self.opaque = true;
+        }
+    }
+
+    /// The closures, when the function that holds the values has the closures `flow`.
+    pub(super) fn closures(&self, flow: &BitSet) -> BitSet {
+        let mut out = if self.opaque {
+            flow.clone()
+        } else {
+            BitSet::new()
+        };
+        for &t in &self.direct {
+            out.insert(t);
+        }
+        out
+    }
+}
+
+/// A way for a value to get from one function to another without a call of a named function.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ClosureChannel {
+    /// From a `Perform` to the clauses of the operation.
+    Argument(SymId),
+    /// From a `Resume` to the `Perform`s of the operation.
+    Answer(SymId),
+    /// From a `Throw` to every `TryCatch`.
+    Exception,
+}
+
+/// The values that leave and enter one function other than by a call of a named function.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ClosureTransfers {
+    /// The arguments of the calls of closures.
+    pub(super) call_args: ClosureArgs,
+    pub(super) sends: BTreeMap<ClosureChannel, ClosureArgs>,
+    pub(super) receives: BTreeSet<ClosureChannel>,
+}
+
+impl ClosureTransfers {
+    pub(super) fn of(body: &CoreExpr, syms: &SymTable, fn_syms: &SymTable) -> Self {
+        let mut out = Self::default();
+        out.walk(body.clone(), None, syms, fn_syms);
+        out
+    }
+
+    /// `clause` is the operation of the enclosing clause, which a `Resume` answers.
+    fn walk(&mut self, expr: CoreExpr, clause: Option<SymId>, syms: &SymTable, fn_syms: &SymTable) {
+        match expr {
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                self.walk(*body, clause, syms, fn_syms);
+                for h in handlers {
+                    self.receives.insert(ClosureChannel::Argument(h.op));
+                    self.walk(h.body, Some(h.op), syms, fn_syms);
+                }
+                if let Some((_, r)) = ret {
+                    self.walk(*r, clause, syms, fn_syms);
+                }
+                return;
+            }
+            CoreExpr::CallClosure { ref args, .. } => {
+                for a in args {
+                    self.call_args.add(a, syms, fn_syms);
+                }
+            }
+            CoreExpr::Perform { op, ref args, .. } => {
+                self.receives.insert(ClosureChannel::Answer(op));
+                let sent = self.sends.entry(ClosureChannel::Argument(op)).or_default();
+                for a in args {
+                    sent.add(a, syms, fn_syms);
+                }
+            }
+            CoreExpr::Resume(ref value) => {
+                if let Some(op) = clause {
+                    self.sends
+                        .entry(ClosureChannel::Answer(op))
+                        .or_default()
+                        .add(value, syms, fn_syms);
+                }
+            }
+            CoreExpr::Throw(ref value) => {
+                self.sends
+                    .entry(ClosureChannel::Exception)
+                    .or_default()
+                    .add(value, syms, fn_syms);
+            }
+            CoreExpr::TryCatch { .. } => {
+                self.receives.insert(ClosureChannel::Exception);
+            }
+            _ => {}
+        }
+        let _ = map_expr_children(expr, &mut |c| {
+            self.walk(c, clause, syms, fn_syms);
+            CoreExpr::UnitLit
+        });
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ClosureCallEdge {
     pub(super) cid: usize,
@@ -637,6 +752,7 @@ pub(super) fn compute_fn_closure_targets_with_metrics(
     let mut ret_closures = vec![BitSet::with_bits(n); n];
     let mut fn_calls: Vec<Vec<ClosureCallEdge>> = vec![Vec::new(); n];
     let mut body_can_return_closure = vec![false; n];
+    let mut transfers = vec![ClosureTransfers::default(); n];
 
     for f in &program.funcs {
         let fid = fn_syms.get(&f.name).expect("interned").as_usize();
@@ -674,6 +790,15 @@ pub(super) fn compute_fn_closure_targets_with_metrics(
         let mut edges = Vec::new();
         collect_call_edges_for_closures(&f.body, &program.syms, fn_syms, &mut edges);
         fn_calls[fid] = edges;
+        transfers[fid] = ClosureTransfers::of(&f.body, &program.syms, fn_syms);
+    }
+
+    let mut channels: BTreeMap<ClosureChannel, BitSet> = BTreeMap::new();
+    let mut receivers: BTreeMap<ClosureChannel, Vec<usize>> = BTreeMap::new();
+    for (fid, t) in transfers.iter().enumerate() {
+        for c in &t.receives {
+            receivers.entry(c.clone()).or_default().push(fid);
+        }
     }
 
     let mut callers_of: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -758,6 +883,41 @@ pub(super) fn compute_fn_closure_targets_with_metrics(
                 t_ret_union_merges += 1;
                 fid_env_or_flow_changed |= env_closures[fid].union_with(&t_ret_union);
                 fid_env_or_flow_changed |= flow_closures[fid].union_with(&t_ret_union);
+            }
+        }
+
+        for c in &transfers[fid].receives {
+            if let Some(sent) = channels.get(c) {
+                fid_env_or_flow_changed |= env_closures[fid].union_with(sent);
+                fid_env_or_flow_changed |= flow_closures[fid].union_with(sent);
+                if body_can_return_closure[fid] {
+                    fid_ret_changed |= ret_closures[fid].union_with(sent);
+                }
+            }
+        }
+        for (c, args) in &transfers[fid].sends {
+            let sent = args.closures(&flow_closures[fid]);
+            if !sent.is_empty()
+                && channels
+                    .entry(c.clone())
+                    .or_insert_with(|| BitSet::with_bits(n))
+                    .union_with(&sent)
+            {
+                for &to in receivers.get(c).into_iter().flatten() {
+                    enqueue(to, &mut queue, &mut in_queue);
+                }
+            }
+        }
+        // A closure that this function calls gets the closures among the arguments.
+        let passed = transfers[fid].call_args.closures(&flow_closures[fid]);
+        if !passed.is_empty() {
+            tmp_set.copy_from(&env_closures[fid]);
+            for tid in tmp_set.iter() {
+                let mut changed = env_closures[tid].union_with(&passed);
+                changed |= flow_closures[tid].union_with(&passed);
+                if changed {
+                    enqueue(tid, &mut queue, &mut in_queue);
+                }
             }
         }
 
