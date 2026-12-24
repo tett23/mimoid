@@ -7,6 +7,7 @@ module Data.ByteString.Char8
   , length
   , pack
   , unpack
+  , copy
   , singleton
   , cons
   , snoc
@@ -47,14 +48,16 @@ import Data.ByteString.Lazy (fromStrict, toStrict)
 import Prelude hiding (splitAt, null, length, head, tail, take, drop, lines, unlines, words, filter, break, span, all, any, map, elem, notElem)
 import qualified Prelude as P
 import Data.Bits ((.&.))
-import Data.ByteString (ByteString, breakSubstring, hGetSome, hPut, isPrefixOf, readFile, splitAt, tail)
+import Data.ByteString (ByteString, breakSubstring, copy, hGetSome, hPut, isPrefixOf, readFile, splitAt, tail)
 import qualified Data.ByteString as BS
 #ifdef MIMOID_FFI
 import Data.ByteString.CString (packCString, packCStringLen, useAsCString, useAsCStringLen)
 #endif
-import Data.ByteString.Internal (empty, copyBytes, fromBytes, toBytes, unsafeCreate, unsafeIndex)
+import Data.ByteString.Internal (ByteString (..), Bytes, copySlice, createSlice, empty, fromBytes, pokeBytes, slice, toBytes, unsafeIndex)
 import qualified Data.ByteString.Internal as BSI
 import Data.Char (isSpace, ord)
+
+prim'bytesGet :: Bytes -> Int -> Int
 
 infixr 5 `cons`
 infixl 5 `snoc`
@@ -78,13 +81,13 @@ cons :: Char -> ByteString -> ByteString
 cons c b =
   let n = BSI.length b
       w = ord c .&. 255
-  in unsafeCreate (n + 1) (\d -> BSI.pokeByte d 0 w >> copyBytes d 1 b 0 n)
+  in createSlice (n + 1) (\d -> pokeBytes d 0 w >> copySlice d 1 b)
 
 snoc :: ByteString -> Char -> ByteString
 snoc b c =
   let n = BSI.length b
       w = ord c .&. 255
-  in unsafeCreate (n + 1) (\d -> copyBytes d 0 b 0 n >> BSI.pokeByte d n w)
+  in createSlice (n + 1) (\d -> copySlice d 0 b >> pokeBytes d n w)
 
 head :: ByteString -> Char
 head b =
@@ -96,13 +99,7 @@ take :: Int -> ByteString -> ByteString
 take = BS.take
 
 drop :: Int -> ByteString -> ByteString
-drop n b =
-  let len = BSI.length b
-      k = max 0 (min n len)
-  in slice k (len - k) b
-
-slice :: Int -> Int -> ByteString -> ByteString
-slice from n b = unsafeCreate n (\d -> copyBytes d 0 b from n)
+drop = BS.drop
 
 lines :: ByteString -> [ByteString]
 lines b
@@ -125,25 +122,23 @@ words b = case dropWhileBytes isSpace b of
            in w : words rest'
 
 dropWhileBytes :: (Char -> Bool) -> ByteString -> ByteString
-dropWhileBytes p b =
-  let n = BSI.length b
-      go i
-        | i >= n = empty
-        | p (prim'chr (unsafeIndex b i)) = go (i + 1)
-        | otherwise = slice i (n - i) b
-  in go 0
+dropWhileBytes p b@(BytesSlice bytes o n) = go 0
+  where
+    go i
+      | i >= n = empty
+      | p (prim'chr (prim'bytesGet bytes (o + i))) = go (i + 1)
+      | otherwise = slice i (n - i) b
 
 filter :: (Char -> Bool) -> ByteString -> ByteString
 filter p b = fromBytes (P.filter (\w -> p (prim'chr w)) (toBytes b))
 
 break :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
-break p b =
-  let n = BSI.length b
-      go i
-        | i >= n = (b, empty)
-        | p (prim'chr (unsafeIndex b i)) = (slice 0 i b, slice i (n - i) b)
-        | otherwise = go (i + 1)
-  in go 0
+break p b@(BytesSlice bytes o n) = go 0
+  where
+    go i
+      | i >= n = (b, empty)
+      | p (prim'chr (prim'bytesGet bytes (o + i))) = (slice 0 i b, slice i (n - i) b)
+      | otherwise = go (i + 1)
 
 span :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
 span p = break (not . p)
@@ -160,16 +155,16 @@ split c b
            else h : splitLoop (drop 1 t)
 
 all :: (Char -> Bool) -> ByteString -> Bool
-all p b =
-  let n = BSI.length b
-      go i = i >= n || (p (prim'chr (unsafeIndex b i)) && go (i + 1))
-  in go 0
+all p (BytesSlice bytes o n) = go o
+  where
+    end = o + n
+    go i = i >= end || (p (prim'chr (prim'bytesGet bytes i)) && go (i + 1))
 
 any :: (Char -> Bool) -> ByteString -> Bool
-any p b =
-  let n = BSI.length b
-      go i = i < n && (p (prim'chr (unsafeIndex b i)) || go (i + 1))
-  in go 0
+any p (BytesSlice bytes o n) = go o
+  where
+    end = o + n
+    go i = i < end && (p (prim'chr (prim'bytesGet bytes i)) || go (i + 1))
 
 map :: (Char -> Char) -> ByteString -> ByteString
 map f b = pack (P.map f (unpack b))

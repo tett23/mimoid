@@ -10,7 +10,7 @@ module Data.ByteString.CString
   , unsafeUseAsCStringLen
   ) where
 
-import Data.ByteString.Internal (ByteString (..), unsafeCreate)
+import Data.ByteString.Internal (ByteString (..), createSlice)
 import qualified Data.ByteString.Internal as Internal
 import Data.Word (Word8)
 import Foreign.C.String (CString, CStringLen)
@@ -24,7 +24,7 @@ import GHC.ForeignPtr (ForeignPtr (..), touchAddr#)
 
 packCStringLen :: CStringLen -> IO ByteString
 packCStringLen (p, n) =
-  let b = unsafeCreate n (\dst -> copyBytes (Ptr (Addr# (unsafeCoerce# dst) emptySlots# 0#)) (castPtr p) n)
+  let b = createSlice n (\dst -> copyBytes (Ptr (Addr# (unsafeCoerce# dst) emptySlots# 0#)) (castPtr p) n)
    in if n < 0 then error "packCStringLen: negative length" else b `seq` pure b
 
 packCString :: CString -> IO ByteString

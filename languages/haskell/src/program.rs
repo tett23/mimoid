@@ -1459,7 +1459,11 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         .filter(|c| c.supers.iter().any(|s| dependent.contains(&s.class)))
         .map(|c| (c.name.clone(), c.supers.clone()))
         .collect();
-    let Some(iface) = prog.ifaces.get(module_name) else {
+    let shown = prog.ifaces.get(module_name).cloned().map(|mut i| {
+        i.hide_library_only();
+        i
+    });
+    let Some(iface) = shown else {
         return HaskellInterface {
             module_name: module_name.to_owned(),
             exports: Vec::new(),
@@ -1720,7 +1724,9 @@ mod tests {
         .expect("the base library");
         let mut hidden = Vec::new();
         for (module, _) in BASE_LIBRARY {
-            let exported = &prog.ifaces.get(*module).expect(module).ctors;
+            let mut iface = prog.ifaces.get(*module).expect(module).clone();
+            iface.hide_library_only();
+            let exported = &iface.ctors;
             for data in build_haskell_interface(&prog, module).data_types {
                 let place = format!("{module}: {}", data.qualified_name);
                 let names: Vec<&String> = data.constructors.iter().map(|c| &c.name).collect();

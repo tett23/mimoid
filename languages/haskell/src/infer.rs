@@ -212,6 +212,23 @@ pub struct ModIface {
     pub bundled: BTreeMap<String, Vec<String>>,
     pub ctors: BTreeMap<String, Arc<CtorInfo>>,
     pub pat_syns: BTreeMap<String, PatSynInfo>,
+    /// The exports that only the base library sees.
+    pub library_only: BTreeSet<String>,
+}
+
+impl ModIface {
+    /// The interface as a module outside the base library sees it.
+    pub(crate) fn hide_library_only(&mut self) {
+        for n in std::mem::take(&mut self.library_only) {
+            self.values.remove(&n);
+            self.types.remove(&n);
+            self.type_subs.remove(&n);
+            self.ctors.remove(&n);
+            for subs in self.type_subs.values_mut() {
+                subs.retain(|s| *s != n);
+            }
+        }
+    }
 }
 
 /// Declarations shared by all modules of a program.
@@ -775,6 +792,8 @@ type FieldOccRaw = (String, String, String, Resolved, Vec<usize>, Ty);
 pub struct Infer<'p> {
     prog: &'p Program,
     module: String,
+    /// Whether the module belongs to the base library.
+    is_lib: bool,
     module_sym: String,
     scope: Scope,
     own_top: BTreeMap<String, Arc<ValInfo>>,
@@ -5894,6 +5913,7 @@ impl<'p> Infer<'p> {
             synonym_updates: HashMap::new(),
             bundled: BTreeMap::new(),
             defers: false,
+            is_lib: false,
             pending: env.pending,
         }
     }
@@ -5947,6 +5967,7 @@ pub fn infer_module(
     let mut inf = Infer::new(prog, env);
     inf.defers = defers;
     inf.imports = imports_of(m.root);
+    inf.is_lib = m.is_lib;
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
         for (cname, arg_ty, ty) in [
@@ -6299,6 +6320,9 @@ impl<'p> Infer<'p> {
             if let Some(subs) = iface.type_subs.get_mut("Floating") {
                 subs.retain(|n| !hidden.contains(&n.as_str()));
             }
+        }
+        if !self.is_lib {
+            iface.hide_library_only();
         }
         let q = alias.unwrap_or(module).to_owned();
         if !matches!(alias, Some("MimoidDerive" | crate::sugar::SCOPE)) {

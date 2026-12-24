@@ -75,6 +75,10 @@ const NIL: &str = "Nil";
 const CONS: &str = "Cons";
 /// The module of the exceptions of the compiler (ADR 0190).
 pub(crate) const EXCEPTION_MODULE: &str = "GHC.Internal.Exception";
+/// The constructor that `Data.ByteString.Internal` shows in place of the one it has.
+const BYTE_STRING_BS: &str = "Data.ByteString.Internal.BS";
+/// The constructor that it has (ADR 0198).
+const BYTES_SLICE: &str = "Data.ByteString.Internal.BytesSlice";
 
 #[cfg(feature = "peghs")]
 fn grammar() -> Result<&'static PeghsGrammar, String> {
@@ -3301,6 +3305,11 @@ impl Lw<'_> {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
             Ctor::Identity | Ctor::Boxed => fields.into_iter().next().unwrap_or_else(unit),
+            Ctor::Data { name, .. } if name == BYTE_STRING_BS => {
+                let module = clean_hs_sym("Data.ByteString.Internal");
+                let from_foreign = crate::infer::qualify_fn_symbol(&module, "fromForeign");
+                self.call_known(&from_foreign, Vec::new(), fields, 2)
+            }
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 if let Ctor::Tuple(n) = c
@@ -5630,25 +5639,38 @@ impl Lw<'_> {
             }
             Pat::Con(c, args) => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
-                if name == "Data.ByteString.Internal.BS" && args.len() == 2 {
+                if name == BYTE_STRING_BS && args.len() == 2 {
                     let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
                     let body = self.pats(args, &fs, fail, k)?;
-                    let scrut = force(var(v));
-                    let bs_tmp = self.fresh("_bs");
+                    let bytes = self.fresh("_bs");
+                    let offset = self.fresh("_off");
+                    let slice = self.ctor("Data.ByteString.Internal", "BytesSlice")?;
                     let addr_ctor = self.ctor("GHC.Exts", "Addr#")?;
                     let fp_ctor = self.ctor("GHC.ForeignPtr", "ForeignPtr")?;
                     let fpc_ctor = self.ctor("GHC.ForeignPtr", "PlainForeignPtr")?;
                     let slots = self.no_slots();
-                    let addr_expr = self.build_con(&addr_ctor, vec![var(&bs_tmp), slots, int(0)]);
+                    let addr_expr =
+                        self.build_con(&addr_ctor, vec![var(&bytes), slots, var(&offset)]);
                     let fpc_expr = self.build_con(&fpc_ctor, Vec::new());
                     let fp_expr = self.build_con(&fp_ctor, vec![addr_expr, fpc_expr]);
-                    let len_expr = prim(PrimOp::BytesLen, vec![var(&bs_tmp)]);
-                    let with_len = let_strict(fs[1].clone(), len_expr, body);
-                    let with_fp = let_strict(fs[0].clone(), fp_expr, with_len);
-                    return Ok(let_strict(bs_tmp, scrut, with_fp));
+                    let with_fp = let_strict(fs[0].clone(), fp_expr, body);
+                    let (tag, name) = slice.heap().unwrap_or((0, String::new()));
+                    let fields = vec![bytes, offset, fs[1].clone()];
+                    let one = vec![alt(tag, &name, fields, with_fp)];
+                    return Ok(case_expr(force(var(v)), one, None));
                 }
                 let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
-                let body = self.pats(args, &fs, fail, k)?;
+                let mut body = self.pats(args, &fs, fail, k)?;
+                if name == BYTES_SLICE {
+                    // Every value has evaluated fields, also one that a frontend makes.
+                    visit_mut(&mut body, &mut |e| {
+                        if let E::Force(x) = e
+                            && matches!(&**x, E::Var(v) if fs.contains(v))
+                        {
+                            *e = std::mem::replace(x, E::UnitLit);
+                        }
+                    });
+                }
                 let single = matches!(c, Ctor::Tuple(_) | Ctor::Data { many: false, .. });
                 let default = (!single).then(|| fail.clone());
                 let scrut = force(var(v));

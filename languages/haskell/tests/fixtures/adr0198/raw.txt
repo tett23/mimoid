@@ -1,0 +1,6 @@
+("ABCDEF","AB")
+("CDE","")
+(3,"DE")
+("ABCDE","AB","")
+("BCDE","CDE",0)
+0

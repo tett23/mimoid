@@ -19,6 +19,7 @@ import GHC.Exts
   , word8ToWord#
   )
 import qualified Data.ByteString as BS
+import Data.ByteString.Internal (fromHostBytes, toHostBytes)
 
 prim'narrowWord8 :: Int -> Word8
 
@@ -35,7 +36,7 @@ indexByteArray (ByteArray ba#) (I# i#) =
         else prim'narrowWord8 (I# (word2Int# (word8ToWord# (indexWord8Array# ba# i#))))
 
 byteArrayFromList :: [Word8] -> ByteArray
-byteArrayFromList xs = ByteArray (unsafeCoerce# (BS.pack xs))
+byteArrayFromList xs = ByteArray (unsafeCoerce# (toHostBytes (BS.pack xs)))
 
 instance Eq ByteArray where
   a == b =
@@ -66,12 +67,12 @@ instance Ord ByteArray where
             EQ -> go (i + 1)
             r -> r
 
--- A ByteArray# and a ByteString are the same value.
+-- A ByteArray# is the bytes of the intermediate representation.
 bytesOf :: ByteArray -> BS.ByteString
-bytesOf (ByteArray ba#) = unsafeCoerce# ba#
+bytesOf (ByteArray ba#) = fromHostBytes (unsafeCoerce# ba#)
 
 instance Semigroup ByteArray where
-  a <> b = ByteArray (unsafeCoerce# (bytesOf a <> bytesOf b))
+  a <> b = ByteArray (unsafeCoerce# (toHostBytes (bytesOf a <> bytesOf b)))
 
 instance Monoid ByteArray where
   mempty = byteArrayFromList []

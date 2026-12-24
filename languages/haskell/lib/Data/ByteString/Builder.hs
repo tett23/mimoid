@@ -26,7 +26,7 @@ import System.IO (Handle)
 
 prim'seq :: a -> b -> b
 prim'runIO :: IO a -> a
-prim'bytesNew :: Int -> IO S.ByteString
+prim'bytesNew :: Int -> IO S.Bytes
 prim'word8ToInt :: Word8 -> Int
 prim'word16ToInt :: Word16 -> Int
 prim'word32ToInt :: Word32 -> Int
@@ -86,54 +86,55 @@ growCap cap needed =
     then cap
     else growCap (cap * 2) needed
 
-ensure :: S.ByteString -> Int -> Int -> Int -> IO (S.ByteString, Int)
+ensure :: S.Bytes -> Int -> Int -> Int -> IO (S.Bytes, Int)
 ensure buf cap pos needed =
   if pos + needed <= cap
     then return (buf, cap)
     else
       let newCap = growCap (if cap <= 0 then 64 else cap * 2) (pos + needed)
       in prim'bytesNew newCap >>= \newBuf ->
-           S.copyBytes newBuf 0 buf 0 pos >> return (newBuf, newCap)
+           S.copyRaw newBuf 0 buf 0 pos >> return (newBuf, newCap)
 
-writeW16BE :: S.ByteString -> Int -> Int -> IO ()
+writeW16BE :: S.Bytes -> Int -> Int -> IO ()
 writeW16BE buf off w =
-  S.pokeByte buf off (shiftR w 8) >> S.pokeByte buf (off + 1) w
+  S.pokeBytes buf off (shiftR w 8) >> S.pokeBytes buf (off + 1) w
 
-writeW32BE :: S.ByteString -> Int -> Int -> IO ()
+writeW32BE :: S.Bytes -> Int -> Int -> IO ()
 writeW32BE buf off w =
-  S.pokeByte buf off (shiftR w 24)
-    >> S.pokeByte buf (off + 1) (shiftR w 16)
-    >> S.pokeByte buf (off + 2) (shiftR w 8)
-    >> S.pokeByte buf (off + 3) w
+  S.pokeBytes buf off (shiftR w 24)
+    >> S.pokeBytes buf (off + 1) (shiftR w 16)
+    >> S.pokeBytes buf (off + 2) (shiftR w 8)
+    >> S.pokeBytes buf (off + 3) w
 
-writeW64BE :: S.ByteString -> Int -> Int -> IO ()
+writeW64BE :: S.Bytes -> Int -> Int -> IO ()
 writeW64BE buf off w =
-  S.pokeByte buf off (shiftR w 56)
-    >> S.pokeByte buf (off + 1) (shiftR w 48)
-    >> S.pokeByte buf (off + 2) (shiftR w 40)
-    >> S.pokeByte buf (off + 3) (shiftR w 32)
-    >> S.pokeByte buf (off + 4) (shiftR w 24)
-    >> S.pokeByte buf (off + 5) (shiftR w 16)
-    >> S.pokeByte buf (off + 6) (shiftR w 8)
-    >> S.pokeByte buf (off + 7) w
+  S.pokeBytes buf off (shiftR w 56)
+    >> S.pokeBytes buf (off + 1) (shiftR w 48)
+    >> S.pokeBytes buf (off + 2) (shiftR w 40)
+    >> S.pokeBytes buf (off + 3) (shiftR w 32)
+    >> S.pokeBytes buf (off + 4) (shiftR w 24)
+    >> S.pokeBytes buf (off + 5) (shiftR w 16)
+    >> S.pokeBytes buf (off + 6) (shiftR w 8)
+    >> S.pokeBytes buf (off + 7) w
 
-nextChunk :: S.ByteString -> Int -> Int -> [Builder] -> IO S.ByteString
+-- The bytes of the builders in new bytes of that length.
+nextChunk :: S.Bytes -> Int -> Int -> [Builder] -> IO S.Bytes
 nextChunk buf cap pos [] =
   if pos == cap
     then return buf
     else
       prim'bytesNew pos >>= \out ->
-        S.copyBytes out 0 buf 0 pos >> return out
+        S.copyRaw out 0 buf 0 pos >> return out
 nextChunk buf cap pos (x : xs) = go buf cap pos x xs
 
-go :: S.ByteString -> Int -> Int -> Builder -> [Builder] -> IO S.ByteString
+go :: S.Bytes -> Int -> Int -> Builder -> [Builder] -> IO S.Bytes
 go buf cap pos cur stack = case cur of
   BEmpty -> nextChunk buf cap pos stack
   BByte x ->
     case prim'runIO (ensure buf cap pos 1) of
       (b, c) ->
         let pos' = pos + 1
-        in prim'seq pos' (prim'seq (prim'runIO (S.pokeByte b pos x)) (nextChunk b c pos' stack))
+        in prim'seq pos' (prim'seq (prim'runIO (S.pokeBytes b pos x)) (nextChunk b c pos' stack))
   BWord16BE w ->
     case prim'runIO (ensure buf cap pos 2) of
       (b, c) ->
@@ -156,14 +157,14 @@ go buf cap pos cur stack = case cur of
          else case prim'runIO (ensure buf cap pos n) of
                 (b, c) ->
                   let pos' = pos + n
-                  in prim'seq pos' (prim'seq (prim'runIO (S.copyBytes b pos bs 0 n)) (nextChunk b c pos' stack))
+                  in prim'seq pos' (prim'seq (prim'runIO (S.copySlice b pos bs)) (nextChunk b c pos' stack))
   BAppend x y -> case x of
     BEmpty -> go buf cap pos y stack
     BByte w ->
       case prim'runIO (ensure buf cap pos 1) of
         (b, c) ->
           let pos' = pos + 1
-          in prim'seq pos' (prim'seq (prim'runIO (S.pokeByte b pos w)) (go b c pos' y stack))
+          in prim'seq pos' (prim'seq (prim'runIO (S.pokeBytes b pos w)) (go b c pos' y stack))
     BWord16BE w ->
       case prim'runIO (ensure buf cap pos 2) of
         (b, c) ->
@@ -186,7 +187,7 @@ go buf cap pos cur stack = case cur of
            else case prim'runIO (ensure buf cap pos n) of
                   (b, c) ->
                     let pos' = pos + n
-                    in prim'seq pos' (prim'seq (prim'runIO (S.copyBytes b pos bs 0 n)) (go b c pos' y stack))
+                    in prim'seq pos' (prim'seq (prim'runIO (S.copySlice b pos bs)) (go b c pos' y stack))
     BAppend _ _ -> go buf cap pos x (y : stack)
   BStep mkStep ->
     let bs = runStep mkStep
@@ -196,7 +197,7 @@ go buf cap pos cur stack = case cur of
           else case prim'runIO (ensure buf cap pos n) of
                  (b, c) ->
                    let pos' = pos + n
-                    in prim'seq pos' (prim'seq (prim'runIO (S.copyBytes b pos bs 0 n)) (nextChunk b c pos' stack))
+                    in prim'seq pos' (prim'seq (prim'runIO (S.copySlice b pos bs)) (nextChunk b c pos' stack))
 
 runStep :: ((BufferRange -> IO BuildSignal) -> BufferRange -> IO BuildSignal) -> S.ByteString
 runStep mkStep = prim'runIO (tryStep 256)
@@ -208,7 +209,7 @@ runStep mkStep = prim'runIO (tryStep 256)
         case sig of
           Done op -> do
             let n = op `minusPtr` p
-            return (S.unsafeCreate n (\dst -> do
+            return (S.createSlice n (\_ -> do
               let copyLoop i =
                     if i >= n
                       then return ()
@@ -220,6 +221,6 @@ runStep mkStep = prim'runIO (tryStep 256)
 
 toLazyByteString :: Builder -> L.ByteString
 toLazyByteString b = case b of
-  BEmpty -> L.fromStrict (S.unsafeCreate 0 (\_ -> return ()))
+  BEmpty -> L.fromStrict S.empty
   BBytes bs -> L.fromStrict bs
-  _ -> L.fromStrict (prim'runIO (prim'bytesNew 256 >>= \buf -> go buf 256 0 b []))
+  _ -> L.fromStrict (S.fromHostBytes (prim'runIO (prim'bytesNew 256 >>= \buf -> go buf 256 0 b [])))

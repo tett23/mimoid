@@ -3,28 +3,31 @@ module Data.Text.Array
   ( Array
   , unsafeIndex
   , byteAt
-  , fromByteString
-  , toByteString
+  , arrayOfBytes
+  , bytesOfArray
   ) where
 
-import Data.Array.Byte (ByteArray (..), indexByteArray)
-import qualified Data.ByteString.Internal as B
+import Data.Array.Byte (ByteArray (..))
+import Data.ByteString.Internal (Bytes)
 import Data.Word (Word8)
 import Unsafe.Coerce (unsafeCoerce)
 
 type Array = ByteArray
 
 prim'narrowWord8 :: Int -> Word8
+prim'bytesGet :: Array -> Int -> Int
 
 unsafeIndex :: Array -> Int -> Word8
 unsafeIndex a i = prim'narrowWord8 (byteAt a i)
 
 -- The byte as an Int from 0 to 255.
 byteAt :: Array -> Int -> Int
-byteAt a i = B.unsafeIndex (toByteString a) i
+byteAt a i = prim'bytesGet a i
 
-fromByteString :: B.ByteString -> Array
-fromByteString = unsafeCoerce
+-- The array is the bytes themselves, with no offset (ADR 0198). Only the base library sees
+-- these two (`library_only` in `infer/exports.rs`).
+arrayOfBytes :: Bytes -> Array
+arrayOfBytes = unsafeCoerce
 
-toByteString :: Array -> B.ByteString
-toByteString = unsafeCoerce
+bytesOfArray :: Array -> Bytes
+bytesOfArray = unsafeCoerce
