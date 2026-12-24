@@ -1,6 +1,8 @@
 use mimoid_hs::program::compile_program;
 use mimoid_lang_common::cli::SourceText;
-use mimoid_lang_common::harness::assert_e2e_without_and_with_optimization;
+use mimoid_lang_common::harness::{
+    assert_e2e_wasm_and_native, assert_e2e_without_and_with_optimization,
+};
 
 fn assert_output(program: &str, expected: &str) {
     let mods = compile_program(&[SourceText::utf8("Main.hs", program)]).expect("compile_program");
@@ -48,4 +50,65 @@ main = do
     let copy = "GHC.Exts: a copy outside the array";
     let expected = ["7", index, index, "2", "0", copy, copy, copy, copy].join("\n") + "\n";
     assert_output(program, &expected);
+}
+
+/// The parts of a file whose headers are the lines that start with `@@`.
+fn sections(file: &str) -> impl Iterator<Item = (&str, &str)> {
+    file.split("@@")
+        .skip(1)
+        .map(|s| s.split_once('\n').expect("a header and a body"))
+}
+
+/// Run a program of `boxed.txt` and compare its output with that of GHC 9.10.3.
+///
+/// Only the optimized program is compared. Without optimization, the native program crashes in
+/// `fmap`, which passes on a local function that has captured an `Int` and lacks an argument.
+fn assert_boxed(names: &[&str]) {
+    let programs = sections(include_str!("fixtures/array/boxed.txt"));
+    let outputs = sections(include_str!("fixtures/array/boxed.expected"));
+    let mut ran = 0;
+    for ((name, program), (output_name, output)) in programs.zip(outputs) {
+        assert_eq!(name, output_name);
+        if names.contains(&name) {
+            let sources = [SourceText::utf8("Main.hs", program)];
+            let mods = compile_program(&sources).expect("compile_program");
+            assert_e2e_wasm_and_native(&mods, output);
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, names.len());
+}
+
+#[test]
+fn adr0205_i1_matches_base() {
+    assert_boxed(&[
+        "boxed-T1",
+        "array-instances",
+        "ix-instances",
+        "unsafe-at",
+        "negative-and-wide",
+    ]);
+}
+
+#[test]
+fn adr0205_i2_boxed_elements_are_lazy() {
+    assert_boxed(&["boxed-T2", "laziness"]);
+}
+
+#[test]
+fn adr0205_i3_errors_match_ghc() {
+    assert_boxed(&["boxed-out-of-range"]);
+}
+
+#[test]
+fn adr0205_i4_frozen_arrays_are_copies() {
+    assert_boxed(&["st-array"]);
+}
+
+#[test]
+fn adr0205_a2_public_names_have_the_types_of_ghc() {
+    assert_output(
+        include_str!("fixtures/array/names.hs"),
+        include_str!("fixtures/array/names.txt"),
+    );
 }
