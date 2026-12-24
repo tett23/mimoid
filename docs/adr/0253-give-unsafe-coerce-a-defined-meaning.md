@@ -1,6 +1,6 @@
 # ADR 0253: `unsafeCoerce` を、GHC が認める使いかたで正しく動かし、守れない組を誤りにする
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0186-erase-haskell-newtype-constructors.md"]}
 
 ## 文脈
 

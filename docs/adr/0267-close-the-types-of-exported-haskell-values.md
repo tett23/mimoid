@@ -1,6 +1,6 @@
 # ADR 0267: 公開する Haskell の値の型を、モジュールの中で決めてから渡す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

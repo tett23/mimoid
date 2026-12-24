@@ -1,6 +1,6 @@
 # ADR 0234: 言語のコマンドが作る実行形式で、実行時の失敗を文面と終了コード 70 で知らせる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0240: `main` を持つ Haskell のビルドで到達しない辞書を落とし、呼び出し元が求めたときは全てのインスタンスの辞書を残す
 
-Status: accepted {"depends":["docs/adr/0178-drop-unreachable-haskell-base-library-functions.md"]}
+Status: superseded {"depends":["docs/adr/0178-drop-unreachable-haskell-base-library-functions.md"],"changes":[{"part":"A3 の「`2,000,000` バイト未満」と、テスト設計の `adr0240_a3_sample_with_option_has_an_upper_bound`","by":["docs/adr/0289-check-reachability-instead-of-size-with-all-haskell-instances.md"],"kind":"replace"}]}
 
 ## 文脈
 

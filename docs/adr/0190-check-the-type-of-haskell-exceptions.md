@@ -1,6 +1,6 @@
 # ADR 0190: Haskell の例外の型を調べ、組み込みの失敗を GHC と同じ型の例外にする
 
-Status: superseded-pending {"changes":[{"part":"「捕まえない例外」の表に、標準出力への `SIGPIPE` の行を足し、`IOErrorType` に構築子を足すこと","by":["docs/adr/0196-write-haskell-handles-to-their-own-files.md"],"kind":"supplement"},{"part":"「捕まえない例外」の表に、子スレッドの扱いを足すこと","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"},{"part":"「捕まえない例外」の節の、捕まえない `UserInterrupt` が `1` で終わる決まりと、「関数」の節の `mask` の類の決まりを、安全点を置かないプログラムに限ること","by":["docs/adr/0250-stop-haskell-computation-at-safepoints.md"],"kind":"supplement"}],"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md"]}
+Status: superseded-pending {"changes":[{"part":"「捕まえない例外」の表に、標準出力への `SIGPIPE` の行を足し、`IOErrorType` に構築子を足すこと","by":["docs/adr/0196-write-haskell-handles-to-their-own-files.md"],"kind":"supplement"},{"part":"「捕まえない例外」の表に、子スレッドの扱いを足すこと","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"},{"part":"「捕まえない例外」の節の、捕まえない `UserInterrupt` が `1` で終わる決まりと、「関数」の節の `mask` の類の決まりを、安全点を置かないプログラムに限ること","by":["docs/adr/0250-stop-haskell-computation-at-safepoints.md"],"kind":"supplement"},{"part":"中間表現が止める失敗の終了コードが `133` であるという説明（例外の `1` は変えない）","by":["docs/adr/0234-report-runtime-failures-from-language-executables.md"],"kind":"replace"}],"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md"]}
 
 ## 文脈
 

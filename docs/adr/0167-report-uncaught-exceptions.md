@@ -1,6 +1,6 @@
 # ADR 0167: 捕まえられなかった例外を、実行形式の標準エラー出力と終了コードで知らせる
 
-Status: superseded-pending [{"part":"実装しないことのうち、言語のフロントエンドが作る実行形式の変更について、`mimoid-hs` のネイティブの実行形式が捕まえない例外を知らせる文面と終了コード","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"supplement"}]
+Status: superseded-pending [{"part":"実装しないことのうち、言語のフロントエンドが作る実行形式の変更について、`mimoid-hs` のネイティブの実行形式が捕まえない例外を知らせる文面と終了コード","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"supplement"},{"part":"言語のフロントエンドが作る実行形式を変えないことに、実行時の失敗の文面と終了コードを足すこと","by":["docs/adr/0234-report-runtime-failures-from-language-executables.md"],"kind":"supplement"}]
 
 ## 文脈
 

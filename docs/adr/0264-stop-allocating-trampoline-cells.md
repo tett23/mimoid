@@ -1,6 +1,6 @@
 # ADR 0264: トランポリンのセルを確保せず、輪に入るラムダの本体を一度だけ書く
 
-Status: proposed {"depends":["docs/adr/0237-keep-tail-calls-through-closures.md"]}
+Status: accepted-pending {"depends":["docs/adr/0237-keep-tail-calls-through-closures.md"]}
 
 ## 文脈
 

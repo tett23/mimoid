@@ -1,6 +1,6 @@
 # ADR 0170: 数の計算の意味をターゲットの間でそろえ、失敗の起こしかたをフロントエンドが選ぶ
 
-Status: superseded [{"part":"失敗 `6` になる境を `2^4096` とする部分（文面、終了コード、組み込みは変えない）","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"},{"part":"実装しないことのうち、Haskell の `ArithException` などの例外の型と、Haskell の捕まえない例外の終了コードと文面","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"supplement"},{"part":"型とデータ構造のうち、`RuntimeFailure::ALL` の要素の数を 6 個とする部分に、失敗 `13` を足すこと","by":["docs/adr/0191-stop-on-invalid-characters.md"],"kind":"supplement"},{"part":"失敗の組み込みを、値を使わない計算の中で消してよい決定に、`__unsupported` の例外を足すこと","by":["docs/adr/0259-stop-on-unsupported-externals.md"],"kind":"supplement"}]
+Status: superseded [{"part":"失敗 `6` になる境を `2^4096` とする部分（文面、終了コード、組み込みは変えない）","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"},{"part":"実装しないことのうち、Haskell の `ArithException` などの例外の型と、Haskell の捕まえない例外の終了コードと文面","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"supplement"},{"part":"型とデータ構造のうち、`RuntimeFailure::ALL` の要素の数を 6 個とする部分に、失敗 `13` を足すこと","by":["docs/adr/0191-stop-on-invalid-characters.md"],"kind":"supplement"},{"part":"失敗の組み込みを、値を使わない計算の中で消してよい決定に、`__unsupported` の例外を足すこと","by":["docs/adr/0259-stop-on-unsupported-externals.md"],"kind":"supplement"},{"part":"ライブラリと `Obj` が失敗の文面を書かず、プロセスを終えないことに、文面を書いて終える設定を足すこと（既定は変えない）","by":["docs/adr/0234-report-runtime-failures-from-language-executables.md"],"kind":"supplement"}]
 
 ## 文脈
 
