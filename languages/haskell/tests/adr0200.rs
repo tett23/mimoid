@@ -43,6 +43,24 @@ fn adr0200_a2_names_have_the_types_of_ghc() {
     matches(include_str!("fixtures/nonempty/names.hs"), "'a'\n");
 }
 
+/// `Data.Semigroup` of GHC 9.10.3 does not export the type. Here it does, as the ADR decides.
+#[test]
+fn adr0200_i2_one_type() {
+    matches(
+        r#"module Main where
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Semigroup as S
+
+f :: S.NonEmpty a -> a
+f (a S.:| _) = a
+
+main :: IO ()
+main = print (f (1 :| [2])) >> print (S.sconcat ("a" S.:| ["b"]))
+"#,
+        "1\n\"ab\"\n",
+    );
+}
+
 /// What another compiler sees of the modules.
 #[test]
 fn adr0200_i3_hidden_without_import() {

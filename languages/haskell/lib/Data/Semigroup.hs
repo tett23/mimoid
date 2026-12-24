@@ -1,6 +1,7 @@
 -- Data.Semigroup (ADR 0069).
 module Data.Semigroup
   ( Semigroup (..)
+  , NonEmpty (..)
   , All (..)
   , Any (..)
   , Sum (..)
