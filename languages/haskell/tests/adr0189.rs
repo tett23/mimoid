@@ -92,6 +92,15 @@ main :: IO ()
 main = print (n :: Int, n :: Double)
 ";
 
+/// The instance is only allowed with `UndecidableInstances` (ADR 0210).
+const LIBERAL_MAIN: &str = "module Main where
+class C a b | a -> b where c :: a -> b
+instance C Int Bool where c = (> 0)
+instance C a b => C [a] [b] where c = map c
+main :: IO ()
+main = print (c [1 :: Int])
+";
+
 const LOCAL_MAIN: &str = "module Main where
 f :: Int -> (Int, Int)
 f k = (g 1, g 2) where g x = x + k
@@ -116,6 +125,7 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
         ("AllowAmbiguousTypes", AMBIGUOUS_MAIN),
         ("NoMonomorphismRestriction", OVERLOADED_VALUE_MAIN),
         ("MonoLocalBinds", LOCAL_MAIN),
+        ("UndecidableInstances", LIBERAL_MAIN),
     ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),

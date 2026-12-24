@@ -260,6 +260,13 @@ impl Scheme {
     }
 }
 
+/// `lhs -> rhs`, as indices of the class parameters (ADR 0210).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunDep {
+    pub lhs: Vec<u32>,
+    pub rhs: Vec<u32>,
+}
+
 /// A class: its superclasses and methods. `supers` and the method schemes quantify the class
 /// variables as `Gen(0..params)`; the schemes leave the class predicate out.
 #[derive(Clone, Debug)]
@@ -271,6 +278,9 @@ pub struct ClassInfo {
     pub module_sym: String,
     /// The number of type parameters.
     pub params: u32,
+    /// The names of the type parameters, for messages.
+    pub param_names: Vec<String>,
+    pub fundeps: Vec<FunDep>,
     pub supers: Vec<Pred>,
     pub methods: Vec<(String, Scheme)>,
     /// Default methods: name and number of argument patterns.

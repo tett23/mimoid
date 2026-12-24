@@ -130,7 +130,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("ForeignFunctionInterface", Syntax),
     implying(
         "FunctionalDependencies",
-        RejectUse,
+        Syntax,
         &[("MultiParamTypeClasses", true)],
     ),
     ext("GADTSyntax", Syntax),
@@ -265,7 +265,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("TypeSynonymInstances", Syntax),
     ext("UnboxedSums", Syntax),
     implying("UnboxedTuples", Syntax, &[("UnboxedSums", true)]),
-    ext("UndecidableInstances", Syntax),
+    ext("UndecidableInstances", Semantic),
     ext("UndecidableSuperClasses", Syntax),
     ext("UnicodeSyntax", RejectUse),
     implying(

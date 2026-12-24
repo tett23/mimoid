@@ -9,6 +9,7 @@ pub mod lower;
 mod magic_hash;
 mod normalize;
 pub mod program;
+mod resolve;
 pub mod types;
 
 pub use extensions::HaskellExtensionScope;

@@ -575,9 +575,9 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 
 | 扱い | 拡張 |
 | --- | --- |
-| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StrictData` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StrictData`、`UndecidableInstances` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExtendedLiterals`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -874,6 +874,22 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 2. 決まっていない型変数を決めれば仮定と同じになりうる制約は、型変数が決まるまで持ち越す。
 3. 当てはまるインスタンスを一つ選び、その文脈の制約を解く。
 
+クラスは `class C a b | a -> b` のように関数従属を持てる（[ADR 0210](adr/0210-add-functional-dependencies-and-default-signatures.md)）。従属のどちらの側も空でよい。
+解けずに持ち越すか誤りになる制約の、決まっていない型変数は、次の順に従属で決める。上位のクラスの従属も使う。
+
+1. 仮定と、同じ範囲か外側の範囲で持ち越している制約のうち、左の引数が同じもの全てと、右の引数を同じ型にする。
+2. 左の引数が制約に当てはまるインスタンス全てと、右の引数を同じ型にする。
+
+同じ型にできなければ、`4:15: type mismatch: Bool vs Int (functional dependency 'a -> b' of class 'Main.C')` のエラーになる。
+注釈の固定の型変数は、従属では決めない。従属で型が決まった制約は、1 番目の規則から解き直す。
+一般化しない型変数から従属で決まる型変数も、一般化しない。
+型注釈、メソッドの型、インスタンスの文脈の型変数が決まるかを調べるときも、文脈の従属をたどる。
+
+従属を持つクラスのインスタンスは、宣言の所で次の二つを調べる。
+
+- 左の引数を同じ型にでき、そのとき右の引数を同じ型にできないインスタンスが見えていれば、`functional dependency 'a -> b' of class 'Main.C' conflicts between instances` のエラーになる。見えるのは、同じモジュールと、直接か間接に import したモジュールのインスタンスである。import したものどうしは比べない。
+- 右の引数の型変数が左の引数から決まらなければ、`instance 'Main.C [a] b' does not determine 'b'` のエラーになる。`UndecidableInstances` があれば、インスタンスの文脈の従属をたどって決まるものも認める。
+
 インスタンスは、GHC と同じ規則で選ぶ。当てはまるものが二つ以上あるときは、より特殊なものを選ぶ。選べるのは、広いほうに `{-# OVERLAPPABLE #-}` か `{-# OVERLAPS #-}`、特殊なほうに `{-# OVERLAPPING #-}` か `{-# OVERLAPS #-}` があるときである。`{-# INCOHERENT #-}` は `OVERLAPS` の働きも持つ。
 一つに決まらなければ `overlapping instances for 'Main.C String': Main.C [a], Main.C String` のエラーになる。今は当てはまらないが、型変数を決めれば当てはまるインスタンスがあるときも、選ばない。`INCOHERENT` のインスタンスは、この邪魔をしない。
 `INCOHERENT` のほかでは、インスタンスを宣言する順は結果に影響しない。型変数の名前のほかが同じ頭のインスタンスを二つ宣言すると `duplicate instance` のエラーになる。
@@ -883,7 +899,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 
 - インスタンスの文脈をたどる深さ: 200
 - 一つの制約の型に現れる型構築子と型変数の数: 20,000
-- ソースの一つの制約から生まれる制約の数: 20,000
+- ソースの一つの制約から生まれる制約の数と、従属で型変数を決めた回数の和: 20,000
 
 制約の誤りは、`5:9: no instance for 'Show N' (in 'f')` のように、行と列で始まる（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
 位置は GHC に合わせ、制約を生んだ次の所の先頭を指す。
@@ -894,7 +910,8 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 | 左の演算子のセクション `(x +)` | 括弧の中の先頭 |
 | 前置の `-`、`[a ..]` の形の列 | その式 |
 | `do` の `Monad` | `let` でない最初の文 |
-| インスタンスの上位のクラス | `instance` の後の、文脈か頭 |
+| インスタンスの上位のクラスと、従属の検査 | `instance` の後の、文脈か頭 |
+| クラスの引数でない型変数を持つ従属 | その従属 |
 | 導出したインスタンス | `deriving` の中のクラスの名前 |
 | 型から決まらない型変数 | 型注釈、メソッドの宣言、型注釈の無い束縛 |
 | 引数の数が違うクラス | そのクラスの名前 |
@@ -918,7 +935,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 それ以外は `ambiguous type variable: cannot choose an instance for 'Main.C, Num'` のようなエラーになる。
 
 `default` の宣言は一つのモジュールに一つだけ書け、`default ()` は既定の型を無くす。数のクラスのインスタンスが無い型は `the default type 'Bool' is not an instance of 'Num'` のエラーになる。
-型注釈とクラスのメソッドの制約に、型から決まらない型変数があれば、`ambiguous type variable: the type of 'f' does not decide the types in 'Show a'` の形のエラーになる。`AllowAmbiguousTypes` で外せる。
+型注釈とクラスのメソッドの制約に、型から決まらない型変数があれば、`ambiguous type variable: the type of 'f' does not decide the types in 'Show a'` の形のエラーになる。インスタンスの文脈に、頭から決まらない型変数があるときも同じである。`AllowAmbiguousTypes` で外せる。
 
 制約、上位のクラス、インスタンスの頭、`deriving` に書いた名前は、型と同じスコープから引く。修飾した名前（`instance M.Pretty Char`）も書ける。
 スコープに無い名前は `unknown class 'Pretty'`、型とクラスを合わせて二つ以上に当たる名前は `ambiguous class 'Pretty': M.Pretty, N.Pretty`、型に当たる名前は `'T' is not a class` のエラーになる。
@@ -983,7 +1000,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 `main` も定義するライブラリのモジュールを入口に置き、型クラスの制約を持つ関数を辞書つきで呼ぶ呼び出し元は、`keep_all_instances` を `true` にする。
 `HaskellInterface::resolve_instance` は、クラスの名前と、型変数の無い型の列（クラスの引数ごとに一つ）を受け取り、型推論が選ぶインスタンスの辞書を作る木 `HaskellDict` を返す。
 クラスは修飾した名前、データ型は `HaskellDataSig::qualified_name`、型シノニムは展開した形で渡す。クラスの名前には、公開関数の `scheme.preds` の `class` をそのまま渡せる。
-インスタンスの選びかたは型推論と同じで、一つに決まらなければ `Overlapping` を返す。自分に戻る制約の辞書は木にならないので、`TooDeep` を返す（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
+インスタンスの選びかたは型推論と同じで、一つに決まらなければ `Overlapping` を返す。自分に戻る制約の辞書は木にならないので、`TooDeep` を返す（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。文脈だけに現れる型変数は、`class_fundeps` と `class_supers` が持つ従属で決める（[ADR 0210](adr/0210-add-functional-dependencies-and-default-signatures.md)）。
 修飾しないクラスの名前は、`Prelude` のクラスでも、知らないクラスとして `NoInstance` を返す（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。
 `Int`、`Double`、`Char`、`Bool`、`Ordering`、`IO`、`Maybe`、`Either` は `Prelude.` を省いてもよく、`String` は `[Char]` として扱う。
 型変数を含む型は `OpenType`、インスタンスが無ければ、前提の順の深さ優先で最初に解けなかった制約を持つ `NoInstance`、前提をたどる深さが 64 を超えるか、照合する型の大きさの合計が `2^18` を超えれば `TooDeep` を返す。

@@ -11,12 +11,11 @@ use crate::extensions::{
     syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
-use crate::infer::{
-    Candidate, Choice, ModSrc, Program, choose_instance, imports_of, infer_module, instance_context,
-};
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
+use crate::infer::{ModSrc, Program, fundeps::dependent_classes, imports_of, infer_module};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
-use crate::types::{Overlap, Pred, Scheme, Ty};
+use crate::resolve::{Resolver, Unresolved, is_closed};
+use crate::types::{FunDep, Overlap, Pred, Scheme, Ty};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
@@ -116,15 +115,13 @@ pub struct HaskellInterface {
     /// (ADR 0240).
     pub instances: Vec<HaskellInstanceSig>,
     /// Every instance of the program, in the order in which type inference tries them.
-    instance_table: Vec<HaskellInstanceSig>,
+    pub(crate) instance_table: Vec<HaskellInstanceSig>,
+    /// Only for `resolve_instance`: the classes that have functional dependencies (ADR 0210).
+    pub class_fundeps: BTreeMap<String, Vec<FunDep>>,
+    /// Only for `resolve_instance`: the superclasses of the classes that reach a class in
+    /// `class_fundeps` through superclasses. The class parameters are `Gen(0)`, `Gen(1)`, ….
+    pub class_supers: BTreeMap<String, Vec<Pred>>,
 }
-
-/// How many contexts below the constraint `resolve_instance` follows.
-const MAX_INSTANCE_DEPTH: usize = 64;
-
-/// How many type nodes `resolve_instance` matches. Contexts that repeat or double a type
-/// variable grow exponentially within `MAX_INSTANCE_DEPTH`.
-const MAX_INSTANCE_WORK: usize = 1 << 18;
 
 impl HaskellInterface {
     /// The dictionary that type inference chooses for `class args`. `class` is the qualified
@@ -143,15 +140,9 @@ impl HaskellInterface {
         if !args.iter().all(is_closed) {
             return Err(HaskellDictError::OpenType(wanted));
         }
-        let mut work = MAX_INSTANCE_WORK;
         let mut chosen = Vec::new();
-        let dict = self
-            .resolve_pred(
-                &wanted.map(normalize_external_ty),
-                0,
-                &mut work,
-                &mut chosen,
-            )
+        let dict = Resolver::new(self)
+            .resolve(wanted.map(normalize_external_ty), &mut chosen)
             .map_err(|e| match e {
                 Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
                 Unresolved::Overlapping(p) => HaskellDictError::Overlapping(p),
@@ -170,70 +161,6 @@ impl HaskellInterface {
             Some((p, _)) => Err(HaskellDictError::Dropped(p)),
             None => Ok(dict),
         }
-    }
-
-    fn resolve_pred<'a>(
-        &'a self,
-        p: &Pred,
-        depth: usize,
-        work: &mut usize,
-        chosen: &mut Vec<(Pred, &'a HaskellInstanceSig)>,
-    ) -> Result<HaskellDict, Unresolved> {
-        if depth > MAX_INSTANCE_DEPTH {
-            return Err(Unresolved::Limit);
-        }
-        *work = work
-            .checked_sub(p.args.iter().map(type_size).sum())
-            .ok_or(Unresolved::Limit)?;
-        let candidates = self
-            .instance_table
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.class == p.class)
-            .map(|(id, i)| Candidate {
-                id,
-                heads: &i.heads,
-                overlap: i.overlap,
-            })
-            .collect::<Vec<_>>();
-        let (inst, context) = match choose_instance(&candidates, &p.args, false) {
-            Choice::One(id, sub) => {
-                let inst = &self.instance_table[id];
-                (inst, instance_context(&inst.context, &sub))
-            }
-            Choice::None | Choice::Later => return Err(Unresolved::NoInstance(p.clone())),
-            Choice::Overlapping(_) => return Err(Unresolved::Overlapping(p.clone())),
-        };
-        chosen.push((p.clone(), inst));
-        let args = context
-            .iter()
-            .map(|c| self.resolve_pred(c, depth + 1, work, chosen))
-            .collect::<Result<_, _>>()?;
-        Ok(HaskellDict {
-            core_symbol: inst.core_symbol.clone(),
-            args,
-        })
-    }
-}
-
-enum Unresolved {
-    NoInstance(Pred),
-    Overlapping(Pred),
-    Limit,
-}
-
-fn is_closed(ty: &Ty) -> bool {
-    match ty {
-        Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Con(_) => true,
-        Ty::App(f, a) => is_closed(f) && is_closed(a),
-    }
-}
-
-fn type_size(ty: &Ty) -> usize {
-    match ty {
-        Ty::App(f, a) => 1 + type_size(f) + type_size(a),
-        _ => 1,
     }
 }
 
@@ -1272,6 +1199,19 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             core_symbol: i.sym.clone(),
         })
         .collect();
+    let class_fundeps = prog
+        .classes
+        .values()
+        .filter(|c| !c.fundeps.is_empty())
+        .map(|c| (c.name.clone(), c.fundeps.clone()))
+        .collect();
+    let dependent = dependent_classes(prog.classes.values());
+    let class_supers = prog
+        .classes
+        .values()
+        .filter(|c| c.supers.iter().any(|s| dependent.contains(&s.class)))
+        .map(|c| (c.name.clone(), c.supers.clone()))
+        .collect();
     let Some(iface) = prog.ifaces.get(module_name) else {
         return HaskellInterface {
             module_name: module_name.to_owned(),
@@ -1279,6 +1219,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             data_types: Vec::new(),
             instance_table: instances,
             instances: Vec::new(),
+            class_fundeps,
+            class_supers,
         };
     };
     let exports = iface
@@ -1329,6 +1271,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         data_types,
         instance_table: instances,
         instances: Vec::new(),
+        class_fundeps,
+        class_supers,
     }
 }
 
@@ -1444,6 +1388,8 @@ mod tests {
                 .cloned()
                 .collect(),
             instance_table: table,
+            class_fundeps: BTreeMap::new(),
+            class_supers: BTreeMap::new(),
         }
     }
 

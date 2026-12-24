@@ -1,0 +1,501 @@
+# Programs of ADR 0210 and what GHC 9.10.3 does with them. The form is that of adr0221/programs.txt.
+# An error has the place of the first error of GHC, except in the messages of plain type
+# mismatches, and a part of the message of mimoid.
+
+=== fd improve by instance
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+instance C Char [Char] where op c = [c]
+main = print (op (1 :: Int)) >> print (op 'x')
+--- output
+True
+"x"
+
+=== fd absent is ambiguous
+class C a b where op :: a -> b
+instance C Int Bool where op = (> 0)
+main = print (op (1 :: Int))
+--- error
+3:8: ambiguous type variable
+
+=== fd conflict
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+instance C Int Char where op _ = 'c'
+main = print 1
+--- error
+3:10: functional dependency 'a -> b' of class 'Main.C' conflicts between instances: Main.C Int Bool, Main.C Int Char
+
+=== fd conflict overlapping
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance {-# OVERLAPPABLE #-} C [a] Bool where op _ = True
+instance {-# OVERLAPPING #-} C [Int] Char where op _ = 'c'
+main = print 1
+--- error
+3:31: functional dependency 'a -> b' of class 'Main.C' conflicts between instances: Main.C [a] Bool, Main.C [Int] Char
+
+=== fd overlapping same result
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance {-# OVERLAPPABLE #-} C [a] Bool where op _ = True
+instance {-# OVERLAPPING #-} C [Int] Bool where op _ = False
+main = print (op "a") >> print (op [1 :: Int])
+--- output
+True
+False
+
+=== fd coverage fails
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C [a] b where op = undefined
+main = print 1
+--- error
+3:10: instance 'Main.C [a] b' does not determine 'b' (functional dependency 'a -> b')
+
+=== fd coverage fails undecidable
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+instance C [a] b where op = undefined
+main = print 1
+--- error
+3:10: instance 'Main.C [a] b' does not determine 'b' (functional dependency 'a -> b')
+
+=== fd liberal coverage without undecidable
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+instance C a b => C [a] [b] where op = map op
+main = print (op [1 :: Int])
+--- error
+4:10: instance 'Main.C [a] [b]' does not determine 'b' (functional dependency 'a -> b'); the context does, with 'UndecidableInstances'
+
+=== fd liberal coverage
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+instance C a b => C [a] [b] where op = map op
+main = print (op [[1 :: Int], [0]])
+--- output
+[[True],[False]]
+
+=== fd two wanteds
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+f x = [op x, op x]
+main = print (f (1 :: Int))
+--- output
+[True,True]
+
+=== fd given and wanted
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where { op :: a -> b; un :: b -> a -> Int }
+instance C Int Bool where { op = (> 0); un b _ = if b then 1 else 0 }
+f :: C a b => a -> Int
+f x = un (op x) x
+main = print (f (3 :: Int))
+--- output
+1
+
+=== fd superclass given
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where { op :: a -> b; un :: b -> Int -> a -> Int }
+class C a b => D a b where d :: a -> b -> Int
+instance C Int Bool where { op = (> 0); un b n _ = if b then n else 0 }
+instance D Int Bool where d _ b = if b then 10 else 20
+f :: D a b => a -> Int
+f x = d x (op x) + un (op x) 1 x
+main = print (f (3 :: Int))
+--- output
+11
+
+=== fd superclass wanted improves
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+class C a b => D a b where { mk :: a -> b; eat :: a -> b -> Int }
+instance C Int Bool where op = (> 0)
+instance D Int Bool where { mk = op; eat _ b = if b then 1 else 0 }
+main = print (eat (1 :: Int) (mk (1 :: Int)))
+--- output
+1
+
+=== fd signature not ambiguous
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+f :: (C a b, Show b) => a -> String
+f = show . op
+instance C Int Bool where op = (> 0)
+main = putStrLn (f (1 :: Int))
+--- output
+True
+
+=== fd signature ambiguous other way
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+f :: (C a b, Show b) => b -> String
+f = show
+main = print 1
+--- error
+3:6: ambiguous type variable
+
+=== fd method not ambiguous
+{-# LANGUAGE FunctionalDependencies #-}
+class M s m | m -> s where { get' :: m s; bump :: m () }
+newtype S a = S (Int -> (a, Int))
+instance M Int S where { get' = S (\s -> (s, s)); bump = S (\s -> ((), s + 1)) }
+run (S f) = f
+main = print (run get' 3) >> print (run bump 3)
+--- output
+(3,3)
+((),4)
+
+=== fd given instance no evidence
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+f :: C Int b => b -> Bool
+f x = x
+main = print (f True)
+--- error
+type mismatch: expected
+
+=== fd given two results
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+f :: (C a b, C a c) => a -> b -> c
+f _ x = x
+main = print 1
+--- error
+type mismatch: expected
+
+=== fd partial improvement
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+class D a b | a -> b where dd :: a -> b
+instance D Int Char where dd _ = 'd'
+instance D a b => C (Maybe a) [b] where op = maybe [] (\x -> [dd x])
+main = print (op (Just (1 :: Int)))
+--- output
+"d"
+
+=== fd both ways
+{-# LANGUAGE FunctionalDependencies #-}
+class I a b | a -> b, b -> a where { to :: a -> b; fro :: b -> a }
+instance I Int Integer where { to = toInteger; fro = fromInteger }
+main = print (to (3 :: Int)) >> print (fro (4 :: Integer))
+--- output
+3
+4
+
+=== fd two to one
+{-# LANGUAGE FunctionalDependencies #-}
+class A a b c | a b -> c where add :: a -> b -> c
+instance A Int Int Int where add = (+)
+instance A Int Double Double where add a b = fromIntegral a + b
+main = print (add (1 :: Int) (2 :: Int)) >> print (add (1 :: Int) (2.5 :: Double))
+--- output
+3
+3.5
+
+=== fd empty left
+{-# LANGUAGE FunctionalDependencies #-}
+class E a | -> a where e :: a
+instance E Int where e = 5
+main = print e
+--- output
+5
+
+=== fd empty left conflict
+{-# LANGUAGE FunctionalDependencies #-}
+class E a | -> a where e :: a
+instance E Int where e = 5
+instance E Bool where e = True
+main = print 1
+--- error
+3:10: functional dependency '-> a' of class 'Main.E' conflicts between instances: Main.E Int, Main.E Bool
+
+=== fd empty right
+{-# LANGUAGE FunctionalDependencies #-}
+class E a b | a -> where e :: a -> b -> Int
+instance E Int Int where e = (+)
+main = print (e (1 :: Int) (2 :: Int))
+--- output
+3
+
+=== fd unknown variable
+{-# LANGUAGE FunctionalDependencies #-}
+class E a b | a -> c where e :: a -> b -> Int
+main = print 1
+--- error
+2:15: type variable 'c' is not a parameter of class 'Main.E'
+
+=== fd peano
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances, ScopedTypeVariables #-}
+data Z = Z
+data S n = S n
+class Add a b c | a b -> c where add :: a -> b -> c
+instance Add Z b b where add _ b = b
+instance Add a b c => Add (S a) b (S c) where add (S a) b = S (add a b)
+class N a where n :: a -> Int
+instance N Z where n _ = 0
+instance N a => N (S a) where n (S a) = 1 + n a
+main = print (n (add (S (S Z)) (S Z)))
+--- output
+3
+
+=== fd inferred type used twice
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+instance C Char Int where op = fromEnum
+f x = op x
+main = print (f (1 :: Int)) >> print (f 'a')
+--- output
+True
+97
+
+=== fd local not generalized over determined
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+g x = let h () = op x in (h (), h ())
+main = print (g (1 :: Int))
+--- output
+(True,True)
+
+=== fd local determined two types
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+g x = let h () = op x in (h () :: Int, h () :: Bool)
+main = print 1
+--- error
+type mismatch: expected
+
+=== fd defaulting
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Integer Bool where op = (> 0)
+main = print (op 3)
+--- error
+4:8: ambiguous type variable
+
+=== fd determines numeric literal
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b -> Int
+instance C Bool Double where op _ d = round (d * 2)
+main = print (op True 1.25) >> print (op True 3)
+--- output
+2
+6
+
+=== fd type error message
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+main = print (op (1 :: Int) + (1 :: Int))
+--- error
+4:15: type mismatch: Bool vs Int (functional dependency 'a -> b' of class 'Main.C')
+
+=== fd same instance twice modulo names
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+class D a b | a -> b where { }
+instance D a b => C (Maybe a) b where op = undefined
+instance C (Maybe Int) Bool where op _ = True
+main = print 1
+--- output
+1
+
+=== fd improvement decides overlap
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+class S a where s :: a -> String
+instance {-# OVERLAPPABLE #-} S a where s _ = "any"
+instance S Bool where s _ = "bool"
+instance C Int Bool where op = (> 0)
+main = putStrLn (s (op (1 :: Int)))
+--- output
+bool
+
+=== fd context variable
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+class S a where s :: a -> String
+instance (C a c, Show c) => S [a] where s = concatMap (show . op)
+main = putStrLn (s [1 :: Int, 0])
+--- output
+TrueFalse
+
+=== fd context variable undetermined
+{-# LANGUAGE MultiParamTypeClasses, UndecidableInstances #-}
+class C a b where op :: a -> b
+class S a where s :: a -> String
+instance (C a c, Show c) => S [a] where s _ = ""
+main = print 1
+--- error
+4:10: ambiguous type variable
+
+=== fd liberal coverage through superclass
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+class C a b => D a b where { }
+class E a b | a -> b where e :: a -> b
+instance D a b => E [a] b where e = op . head
+instance C Int Bool where op = (> 0)
+instance D Int Bool
+main = print (e [1 :: Int])
+--- output
+True
+
+=== fd given wins over instance
+{-# LANGUAGE FunctionalDependencies #-}
+class C a b | a -> b where op :: a -> b
+instance {-# OVERLAPPABLE #-} C [a] Bool where op _ = True
+f :: C [a] b => [a] -> b
+f x = op x
+main = print (f "a")
+--- output
+True
+
+=== fd two instances improve
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+class D a b | a -> b where dd :: a -> b
+instance D Int Char where dd _ = 'd'
+instance {-# OVERLAPPABLE #-} D a b => C [a] (Maybe b) where op = Just . dd . head
+instance {-# OVERLAPPING #-} C [Bool] (Maybe Int) where op _ = Just 7
+main = print (op [1 :: Int]) >> print (op [True])
+--- output
+Just 'd'
+Just 7
+
+=== fd class variable not fixed by method
+{-# LANGUAGE FunctionalDependencies #-}
+class M s m | m -> s where bump :: m -> m
+class N s m where bumpN :: m -> m
+main = print 1
+--- error
+3:19: ambiguous type variable
+
+=== fd improvement does not end
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+instance C a b => C [a] [b] where op = map op
+f x = [op [x], x]
+main = print 1
+--- error
+4:8: solving 'Main.C [[
+
+=== fd superclass of wanted improves by instance
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+class C a b | a -> b where op :: a -> b
+instance C Int Bool where op = (> 0)
+class C a b => E a b where e :: a -> b -> String
+instance C a Bool => E a Bool where e _ = show
+class Z a where z :: a -> String
+instance E a c => Z (Maybe a) where z (Just x) = e x (op x)
+main = putStrLn (z (Just (1 :: Int)))
+--- output
+True
+
+=== fd nested 190 deep
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+data P a = P
+class C a b | a -> b where op :: P a -> P b
+instance C () Bool where op _ = P
+instance C a b => C [a] [b] where op _ = P
+main = print (case op (P :: P [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[()]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) of P -> 1)
+--- output
+1
+
+=== fd multi both imported
+import I ()
+import J ()
+import K
+main = putStrLn "both imported"
+--- file K.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module K where
+class C a b | a -> b where op :: a -> b
+--- file I.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module I where
+import K
+instance C Int Bool where op = (> 0)
+--- file J.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module J where
+import K
+instance C Int Char where op _ = (head "j")
+--- output
+both imported
+
+=== fd multi with annotation
+import I ()
+import J ()
+import K
+main = print (op (1 :: Int) :: Bool)
+--- file K.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module K where
+class C a b | a -> b where op :: a -> b
+--- file I.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module I where
+import K
+instance C Int Bool where op = (> 0)
+--- file J.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module J where
+import K
+instance C Int Char where op _ = (head "j")
+--- output
+True
+
+=== fd multi without annotation
+import I ()
+import J ()
+import K
+main = print (op (1 :: Int))
+--- file K.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module K where
+class C a b | a -> b where op :: a -> b
+--- file I.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module I where
+import K
+instance C Int Bool where op = (> 0)
+--- file J.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module J where
+import K
+instance C Int Char where op _ = (head "j")
+--- error
+4:15: type mismatch: 
+
+=== fd multi without annotation, imports swapped
+import J ()
+import I ()
+import K
+main = print (op (1 :: Int))
+--- file K.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module K where
+class C a b | a -> b where op :: a -> b
+--- file I.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module I where
+import K
+instance C Int Bool where op = (> 0)
+--- file J.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module J where
+import K
+instance C Int Char where op _ = (head "j")
+--- error
+4:15: type mismatch: 
