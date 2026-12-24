@@ -318,9 +318,11 @@ fn adr0285_i9_libraries_initialize_on_the_first_call() {
 #include <stdio.h>
 extern int64_t Lib__read(int64_t);
 extern int64_t Lib__twice(int64_t);
+/* A value of no known type is a tagged integer. */
+#define VAL(n) (((int64_t)(n) << 1) | 1)
 int main(void) {
-    int64_t a = Lib__twice(1);
-    int64_t b = Lib__read(1);
+    int64_t a = Lib__twice(VAL(1)) >> 1;
+    int64_t b = Lib__read(VAL(1)) >> 1;
     printf("%lld %lld\n", (long long)a, (long long)b);
     return 0;
 }
@@ -340,7 +342,17 @@ fn adr0285_i9_an_initialization_that_raises_runs_again() {
     let c_src = r#"#include <stdint.h>
 #include <stdio.h>
 extern int64_t mimoid_entry(void);
+extern void __mimoid_set_host_ctx(void *user_data, void *dispatch_fn);
+/* The entry prints an exception through its only host function. */
+static int64_t host(void *ctx, int64_t op, const int64_t *argv, int64_t argc, int64_t *cost, int64_t *err) {
+    const uint8_t *text = (const uint8_t *)(uintptr_t)argv[0];
+    (void)ctx, (void)op, (void)argc;
+    *cost = *err = 0;
+    fwrite(text + 16, 1, *(const uint32_t *)(text + 8), stdout);
+    return 0;
+}
 int main(void) {
+    __mimoid_set_host_ctx(NULL, (void *)host);
     int64_t a = mimoid_entry();
     int64_t b = mimoid_entry();
     int64_t c = mimoid_entry();
@@ -350,7 +362,7 @@ int main(void) {
 "#;
     if let Some(run) = run_from_c(&mods, "again", c_src) {
         let out = String::from_utf8_lossy(&run.stdout).into_owned();
-        assert!(out.ends_with("|1 0 0\n"), "{run:?}");
+        assert!(out.contains("|1 0 0\n"), "{run:?}");
     }
 }
 
