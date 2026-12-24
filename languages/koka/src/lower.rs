@@ -576,7 +576,7 @@ fn exported_to_resolved(n: &ExportedName) -> Option<Resolved> {
             arity,
         }),
         NameKind::Value => Some(Resolved::EffectOp(n.symbol.clone())),
-        NameKind::Module => None,
+        NameKind::Module | NameKind::Field { .. } => None,
     }
 }
 

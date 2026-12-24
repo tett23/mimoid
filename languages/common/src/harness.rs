@@ -409,6 +409,8 @@ for (const { module: from, name } of WebAssembly.Module.imports(module)) {
   (imports[from] ??= {})[name] = () => { throw new Error(`${from}.${name}`); };
 }
 let memory;
+// A program that writes nothing imports nothing.
+imports.golem_host ??= {};
 imports.golem_host.rt_putstr = (ptr) => {
   const at = Number(ptr & 0xffffffffn);
   if (at) {

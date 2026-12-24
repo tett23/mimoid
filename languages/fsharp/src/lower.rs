@@ -2078,7 +2078,7 @@ impl LowerCtx {
                 arity: 0,
                 ret_float,
             },
-            NameKind::Module => return None,
+            NameKind::Module | NameKind::Field { .. } => return None,
         })
     }
 

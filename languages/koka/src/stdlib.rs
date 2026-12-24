@@ -229,6 +229,8 @@ impl BinWriter {
                         self.usize(arity);
                     }
                     NameKind::Module => self.u8(3),
+                    // Only OCaml lists fields.
+                    NameKind::Field { .. } => unreachable!("a record field of Koka"),
                 }
                 self.bool(n.public);
             }

@@ -1710,6 +1710,26 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%makemutable" => |_, x| p1(P::RefNew, a(x, 0)),
         "%field0" | "%field0_immut" => |f, x| pair_field(f, a(x, 0), 0),
         "%field1" | "%field1_immut" => |f, x| pair_field(f, a(x, 0), 1),
+        "%atomic_load_loc" => |_, x| p1(P::RefGet, a(x, 0)),
+        "%atomic_exchange_loc" => |f, x| {
+            bind(f, p1(P::RefGet, a(x, 0)), |f, old| {
+                seq(f, vec![p2(P::RefSet, a(x, 0), a(x, 1))], var(old))
+            })
+        },
+        "%atomic_cas_loc" => |f, x| {
+            let set = seq(f, vec![p2(P::RefSet, a(x, 0), a(x, 2))], bool_lit(true));
+            if_else(
+                p2(P::Eq, p1(P::RefGet, a(x, 0)), a(x, 1)),
+                set,
+                bool_lit(false),
+            )
+        },
+        "%atomic_fetch_add_loc" => |f, x| {
+            bind(f, p1(P::RefGet, a(x, 0)), |f, old| {
+                let sum = p2(P::Add, var(old), a(x, 1));
+                seq(f, vec![p2(P::RefSet, a(x, 0), sum)], var(old))
+            })
+        },
         "%setfield0" => |_, x| p2(P::RefSet, a(x, 0), a(x, 1)),
         "%incr" => |_, x| {
             p2(

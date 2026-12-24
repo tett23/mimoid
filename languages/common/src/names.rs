@@ -48,10 +48,24 @@ impl ModulePath {
 /// What a name in a module stands for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameKind {
-    Function { arity: usize },
+    Function {
+        arity: usize,
+    },
     Value,
-    Constructor { tag: u32, arity: usize },
+    Constructor {
+        tag: u32,
+        arity: usize,
+    },
     Module,
+    /// The field `index` of the record type whose constructor is the symbol of the name
+    /// (ADR 0287). `decl` counts the record types of the module in the order written.
+    Field {
+        tag: u32,
+        arity: usize,
+        index: usize,
+        mutable: bool,
+        decl: usize,
+    },
 }
 
 /// One name a module defines: the source name, its symbol, its kind and its visibility.
@@ -157,9 +171,9 @@ impl NameEnv {
                 let (entry, sources) = raw
                     .entry(m.path.clone())
                     .or_insert_with(|| (ModuleEntry::new(m.path.clone(), Vec::new()), 0));
-                let mut last: BTreeMap<(&str, bool), &ExportedName> = BTreeMap::new();
+                let mut last: BTreeMap<NameKey<'_>, &ExportedName> = BTreeMap::new();
                 for n in &m.names {
-                    last.insert((n.name.as_str(), is_constructor(n)), n);
+                    last.insert(name_key(n), n);
                 }
                 entry.names.extend(last.into_values().cloned());
                 entry.includes.extend(m.includes.iter().cloned());
@@ -277,13 +291,13 @@ impl NameEnv {
     /// Every name of `path`, public or not (for references from the same module).
     #[must_use]
     pub fn lookup(&self, path: &ModulePath, name: &str) -> Option<&ExportedName> {
-        self.find(path, name, |_| true)
+        self.find(path, name, |n| !is_field(n))
     }
 
     /// A public name of `path` (for references from other modules, ADR 0052 `I7`).
     #[must_use]
     pub fn lookup_public(&self, path: &ModulePath, name: &str) -> Option<&ExportedName> {
-        self.find(path, name, |n| n.public)
+        self.find(path, name, |n| n.public && !is_field(n))
     }
 
     /// Like [`NameEnv::lookup_public`], restricted to names whose kind satisfies `pred`.
@@ -353,6 +367,23 @@ impl NameEnv {
             .collect()
     }
 
+    /// The public record fields named `name` of all modules, in module-name order (ADR 0287).
+    #[must_use]
+    pub fn fields_named(&self, name: &str) -> Vec<(&ModulePath, &ExportedName)> {
+        self.modules
+            .iter()
+            .flat_map(|(path, entry)| {
+                // `names` is sorted by name.
+                let first = entry.names.partition_point(|n| n.name.as_str() < name);
+                entry.names[first..]
+                    .iter()
+                    .take_while(move |n| n.name == name)
+                    .filter(|n| n.public && is_field(n))
+                    .map(move |n| (path, n))
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn lookup_type_info(
         &self,
@@ -405,18 +436,26 @@ fn expand_includes(
     let mut names = entry.names.clone();
     for inc in entry.includes.iter().rev() {
         for n in expand_includes(raw, inc, visiting) {
-            let key = (n.name.as_str(), is_constructor(&n));
-            if n.public
-                && !names
-                    .iter()
-                    .any(|m| (m.name.as_str(), is_constructor(m)) == key)
-            {
+            if n.public && !names.iter().any(|m| name_key(m) == name_key(&n)) {
                 names.push(n);
             }
         }
     }
     visiting.remove(path);
     names
+}
+
+/// What makes two names of one module the same name: a value and a constructor may share a
+/// name, and so may the fields of several record types.
+type NameKey<'a> = (&'a str, bool, Option<&'a str>);
+
+fn name_key(n: &ExportedName) -> NameKey<'_> {
+    let record = is_field(n).then_some(n.symbol.as_str());
+    (n.name.as_str(), is_constructor(n), record)
+}
+
+fn is_field(n: &ExportedName) -> bool {
+    matches!(n.kind, NameKind::Field { .. })
 }
 
 fn is_constructor(n: &ExportedName) -> bool {
