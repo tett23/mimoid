@@ -10,7 +10,7 @@ import Prelude
 import Data.Array (Array, listArray, (!))
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
-import qualified Data.Map as M
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, mapMaybe)
 
 data SCC vertex

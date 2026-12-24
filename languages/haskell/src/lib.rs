@@ -6,6 +6,7 @@ pub mod ffi;
 pub mod fixed;
 pub mod infer;
 pub mod lower;
+mod magic_hash;
 mod normalize;
 pub mod program;
 pub mod types;

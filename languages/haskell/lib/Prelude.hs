@@ -91,6 +91,7 @@ prim'ioThen :: IO a -> IO b -> IO b
 prim'putStr :: String -> IO ()
 prim'error :: String -> a
 prim'seq :: a -> b -> b
+prim'unsafeCoerce :: a -> b
 
 -- Basic functions --------------------------------------------------------------
 
@@ -1989,3 +1990,12 @@ bnQuotRemGo q xs ys =
 
 liftA2 :: Applicative f => (a -> b -> c) -> f a -> f b -> f c
 liftA2 f a b = fmap f a <*> b
+
+-- The fields of an unboxed type in a derived instance (ADR 0204). The type of the argument is
+-- one of GHC.Exts, which the Prelude cannot name.
+prim'showsIntHash, prim'showsWordHash, prim'showsCharHash, prim'showsDoubleHash, prim'showsFloatHash :: a -> ShowS
+prim'showsIntHash x s = shows (prim'unsafeCoerce x :: Int) ('#' : s)
+prim'showsWordHash x s = shows (prim'unsafeCoerce x :: Word) ('#' : '#' : s)
+prim'showsCharHash x s = shows (prim'unsafeCoerce x :: Char) ('#' : s)
+prim'showsDoubleHash x s = shows (prim'unsafeCoerce x :: Double) ('#' : '#' : s)
+prim'showsFloatHash x s = shows (prim'unsafeCoerce x :: Float) ('#' : s)

@@ -1,0 +1,52 @@
+@@arguments
+{-# LANGUAGE CPP #-}
+#define FST(x,y) x
+#define ADD(a,b) ((a) + (b))
+#define ID(x) x
+#define Z() 5
+main = do
+  let { x = 1 ; y = 2 }
+  print FST(y, 3)
+  print FST((1,2), 3)
+  print FST(FST(1,
+    2), 3)
+  print (ADD(x, ADD(2,3)), Z())
+  putStrLn FST("a\"b,", 1)
+  print [FST('"', 1), FST('(', 1), FST('\'', 1), FST(')', 1)]
+  putStrLn FST("ID(1)", 1) -- FST(1,2)
+  print ID(ID(4)) {- ID(1) -}
+@@name-and-blank
+{-# LANGUAGE CPP #-}
+#define ID(x) x
+#define BODY(x) ID (x)
+data P = ID (Int, Int) deriving Show
+main = print (ID (1,2)) >> print BODY(3)
+@@macro-name-from-an-expansion
+{-# LANGUAGE CPP #-}
+#define ADD(a,b) ((a) + (b))
+#define PLUS ADD
+#define PICK(x) x
+main = print PLUS(1, 2) >> print PICK(ADD)(3, 4)
+@@conditions
+{-# LANGUAGE CPP #-}
+#define BOTH(a,b) ((a) && (b))
+#if BOTH(1, MIN_VERSION_base(4,20,0)) && MIN_VERSION_base (4,9,0) && !defined(NOT_DEFINED)
+main = putStrLn "new"
+#else
+main = putStrLn "old"
+#endif
+@@directive-in-a-call
+{-# LANGUAGE CPP #-}
+#define ID(x) x
+main = print ID(
+#ifdef NOT_DEFINED
+  1
+#else
+  2
+#endif
+  )
+@@literals-with-hashes
+{-# LANGUAGE CPP, MagicHash #-}
+import GHC.Exts
+#define ID(x) x
+main = print (I# ID(3#), W# ID(4##))

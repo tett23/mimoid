@@ -79,6 +79,26 @@ main :: IO ()
 main = case P 1 2 of P a b -> print (a + b)
 ";
 
+const AMBIGUOUS_MAIN: &str = "module Main where
+f :: Show a => Int
+f = 3
+main :: IO ()
+main = print 1
+";
+
+const OVERLOADED_VALUE_MAIN: &str = "module Main where
+n = 3
+main :: IO ()
+main = print (n :: Int, n :: Double)
+";
+
+const LOCAL_MAIN: &str = "module Main where
+f :: Int -> (Int, Int)
+f k = (g 1, g 2) where g x = x + k
+main :: IO ()
+main = print (f 3)
+";
+
 fn semantic() -> Vec<&'static str> {
     EXTENSIONS
         .iter()
@@ -93,14 +113,25 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
         ("OverloadedStrings", TEXT_MAIN),
         ("CPP", CPP_MAIN),
         ("StrictData", LAZY_FIELD_MAIN),
+        ("AllowAmbiguousTypes", AMBIGUOUS_MAIN),
+        ("NoMonomorphismRestriction", OVERLOADED_VALUE_MAIN),
+        ("MonoLocalBinds", LOCAL_MAIN),
     ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),
-        cases.iter().map(|(n, _)| *n).collect(),
+        cases
+            .iter()
+            .map(|(n, _)| n.strip_prefix("No").unwrap_or(n))
+            .collect(),
         "every extension that changes the meaning of a source needs a case"
     );
     for (name, src) in cases {
-        assert!(compile("M.hs", src, &HaskellCompileOptions::default()).is_err());
+        // `MonoLocalBinds` only takes programs away.
+        assert_eq!(
+            compile("M.hs", src, &HaskellCompileOptions::default()).is_err(),
+            name != "MonoLocalBinds",
+            "{name}"
+        );
         // The pragma goes on the first line, so that the lines stay the same.
         let by_pragma = compile(
             "M.hs",
@@ -347,12 +378,12 @@ fn adr0189_i6_unsupported_declarations_are_errors() {
         ));
     }
     let err = error(
-        &format!("{{-# LANGUAGE NoMonomorphismRestriction #-}}\n{main}"),
+        &format!("{{-# LANGUAGE NoFieldSelectors #-}}\n{main}"),
         &HaskellCompileOptions::default(),
     );
     assert_eq!(
         err,
-        "M.hs:1: extension NoMonomorphismRestriction is not supported (ADR 0189)"
+        "M.hs:1: extension NoFieldSelectors is not supported (ADR 0189)"
     );
 }
 

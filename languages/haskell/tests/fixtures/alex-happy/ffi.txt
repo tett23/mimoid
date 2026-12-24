@@ -1,0 +1,17 @@
+@@index-c-memory
+{-# LANGUAGE MagicHash #-}
+module Main where
+import Data.Word (Word8)
+import Foreign
+import GHC.Exts
+foreign import ccall unsafe "stdlib.h abs" cabs :: Int32 -> Int32
+main :: IO ()
+main = do
+  p <- mallocBytes 16 :: IO (Ptr Word8)
+  pokeArray p [0x80, 0xff, 1, 2, 0xfe, 0xff, 0xff, 0xff, 1, 2, 3, 4, 5, 6, 7, 0x88]
+  case p of
+    Ptr a -> do
+      print [I# (int8ToInt# (indexInt8OffAddr# a 1#)), I# (int16ToInt# (indexInt16OffAddr# a 0#)), I# (int32ToInt# (indexInt32OffAddr# a 1#)), I# (indexIntOffAddr# a 1#)]
+      print (C# (indexCharOffAddr# a 0#), W# (word32ToWord# (indexWord32OffAddr# a 2#)))
+  free p
+  print (I# (int16ToInt# (indexInt16OffAddr# "\xff\xff\x01\x80"# 1#)), cabs (-3))

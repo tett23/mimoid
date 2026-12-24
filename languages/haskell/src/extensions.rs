@@ -66,7 +66,7 @@ use ExtensionSupport::{RejectDeclaration, RejectUse, Semantic, Syntax};
 /// Every extension of `ghc-9.10.3 --supported-extensions`, except editions, aliases and the
 /// Safe Haskell modes.
 pub const EXTENSIONS: &[ExtensionInfo] = &[
-    ext("AllowAmbiguousTypes", RejectUse),
+    ext("AllowAmbiguousTypes", Semantic),
     ext("AlternativeLayoutRule", RejectDeclaration),
     ext("AlternativeLayoutRuleTransitional", RejectDeclaration),
     ext("ApplicativeDo", RejectDeclaration),
@@ -166,8 +166,8 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("ListTuplePuns", Syntax),
     ext("MagicHash", Syntax),
     ext("MonadComprehensions", RejectDeclaration),
-    ext("MonoLocalBinds", Syntax),
-    ext("MonomorphismRestriction", Syntax),
+    ext("MonoLocalBinds", Semantic),
+    ext("MonomorphismRestriction", Semantic),
     implying(
         "MultiParamTypeClasses",
         Syntax,
@@ -440,9 +440,8 @@ pub const EDITIONS: &[(&str, &[&str])] = &[
 ];
 
 /// Extensions that are on by default and that mimoid cannot turn off: turning them off is an
-/// error. Without `MonomorphismRestriction`, defaulting picks other types. Without
-/// `FieldSelectors`, a function may have the name of a field.
-const REJECT_OFF: &[&str] = &["FieldSelectors", "MonomorphismRestriction"];
+/// error. Without `FieldSelectors`, a function may have the name of a field.
+const REJECT_OFF: &[&str] = &["FieldSelectors"];
 
 /// The extensions that are on in a source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -655,6 +654,7 @@ fn scope_for<'a>(
 
 /// A source after CPP, with its extensions.
 pub struct PreparedSource {
+    /// The text for the parser, in which [`crate::magic_hash`] has marked some literals.
     pub text: String,
     pub extensions: ExtensionSet,
 }
@@ -716,6 +716,11 @@ fn prepare(
     };
     let extensions = apply(&settings(&text), false)?;
     check_uses(&text, &extensions)?;
+    let text = if extensions.is_on("MagicHash") {
+        crate::magic_hash::mark(&text)
+    } else {
+        text
+    };
     Ok(PreparedSource { text, extensions })
 }
 
@@ -750,7 +755,7 @@ fn line_at(src: &str, offset: usize) -> usize {
 }
 
 /// The end of the block comment that starts at `start`, nested comments included.
-fn block_comment_end(src: &str, start: usize) -> usize {
+pub(crate) fn block_comment_end(src: &str, start: usize) -> usize {
     let bytes = src.as_bytes();
     let mut depth = 0usize;
     let mut i = start;
@@ -771,11 +776,11 @@ fn block_comment_end(src: &str, start: usize) -> usize {
     bytes.len()
 }
 
-fn line_end(src: &str, start: usize) -> usize {
+pub(crate) fn line_end(src: &str, start: usize) -> usize {
     src[start..].find('\n').map_or(src.len(), |n| start + n)
 }
 
-const fn is_op_char(b: u8) -> bool {
+pub(crate) const fn is_op_char(b: u8) -> bool {
     matches!(
         b,
         b'!' | b'#'
@@ -802,7 +807,7 @@ const fn is_op_char(b: u8) -> bool {
 
 /// The length of the line comment start at `i`: two or more dashes that are not part of an
 /// operator.
-fn is_line_comment(bytes: &[u8], i: usize) -> bool {
+pub(crate) fn is_line_comment(bytes: &[u8], i: usize) -> bool {
     let dashes = bytes[i..].iter().take_while(|b| **b == b'-').count();
     dashes >= 2 && !bytes.get(i + dashes).is_some_and(|b| is_op_char(*b))
 }
@@ -977,7 +982,7 @@ const fn is_closing_byte(b: u8) -> bool {
     is_ident_byte(b) || matches!(b, b'\'' | b'"' | b')' | b']' | b'}')
 }
 
-fn string_end(bytes: &[u8], start: usize) -> usize {
+pub(crate) fn string_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start + 1;
     while i < bytes.len() {
         match bytes[i] {
@@ -990,7 +995,7 @@ fn string_end(bytes: &[u8], start: usize) -> usize {
 }
 
 /// The end of a character literal at `start`, or the next byte when the quote is not one.
-fn char_end(src: &str, start: usize) -> usize {
+pub(crate) fn char_end(src: &str, start: usize) -> usize {
     let rest = &src[start + 1..];
     if let Some(escape) = rest.strip_prefix('\\') {
         let first = escape.chars().next().map_or(0, char::len_utf8);

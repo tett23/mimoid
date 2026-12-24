@@ -1,0 +1,49 @@
+distinct1 v
+distinct2 ok
+distinct3 v
+asc2 ok
+insert v
+insertDup v
+insertWith v
+insertWithNew v
+insertWithArg ok
+adjust v
+alter v
+update v
+map v
+fmap ok
+mapWithKey v
+traverse ok
+traverseWithKey ok
+traverseWithKeyV v
+traverseV ok
+unionWith v
+union ok
+unionWithL ok
+unionWithL2 ok
+unionWithR v
+differenceWith v
+differenceWithL ok
+intersectionWith v
+mapMaybe v
+mapEither v
+fromSet v
+fromListWith v
+mapKeysWith v
+updateLookup v
+insertLookup v
+alterF v
+findDefault ok
+lazyKey v
+lazyInsert v
+lazyLookup v
+setKey v
+monotonic v
+imInsert v
+imFmap ok
+imDistinct v
+imMap v
+empty! Map.!: given key is not an element in the map
+im! IntMap.!: key 9 is not an element of the map
+findMin Map.findMin: empty map has no minimal element
+setElemAt Set.elemAt: index out of range

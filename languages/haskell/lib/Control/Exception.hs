@@ -72,6 +72,7 @@ instance Exception SomeAsyncException where
 
 prim'catch :: IO a -> (SomeException -> IO a) -> IO a
 prim'throwIO :: ErrorCall -> IO a
+prim'raise :: SomeException -> a
 
 catch :: Exception e => IO a -> (e -> IO a) -> IO a
 catch m h = prim'catch m (\se -> case fromException se of
@@ -85,7 +86,7 @@ throwIO :: Exception e => e -> IO a
 throwIO e = prim'throwIO (unsafeCoerce (toException e))
 
 throw :: Exception e => e -> a
-throw e = prim'error (displayException e)
+throw e = prim'raise (toException e)
 
 evaluate :: a -> IO a
 evaluate x = return () >>= \_ -> prim'seq x (return x)

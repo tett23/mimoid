@@ -22,6 +22,23 @@ struct DataShape {
     ctors: Vec<(String, usize, Vec<String>)>,
     /// The fixity of each constructor that is declared infix.
     infix: Vec<Option<u8>>,
+    /// For the fields of each constructor, the function that shows a field of an unboxed type.
+    hash_shows: Vec<Vec<Option<&'static str>>>,
+}
+
+/// The function of the Prelude that shows a value of the type `ty`, if that is unboxed
+/// (ADR 0204).
+fn hash_show(ty: &CstNode) -> Option<&'static str> {
+    let ty = text(ty);
+    let name = ty.trim_start_matches('!').trim_start();
+    Some(match crate::types::base_of(name) {
+        "Int#" => "prim'showsIntHash",
+        "Word#" => "prim'showsWordHash",
+        "Char#" => "prim'showsCharHash",
+        "Double#" => "prim'showsDoubleHash",
+        "Float#" => "prim'showsFloatHash",
+        _ => return None,
+    })
 }
 
 fn text(n: &CstNode) -> String {
@@ -72,11 +89,24 @@ fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape>
             Some(fixity.map_or(9, |(prec, _)| *prec))
         })
         .collect();
+    let hash_shows = dd
+        .child_rules("ConDef")
+        .iter()
+        .map(|cd| {
+            let args = cd.child_rules("ArgType").into_iter().map(hash_show);
+            let fields = cd.child_rules("FieldDecl").into_iter().flat_map(|fd| {
+                let show = fd.child_rule("TypeExpr").and_then(hash_show);
+                fd.child_rules("VarId").into_iter().map(move |_| show)
+            });
+            args.chain(fields).collect()
+        })
+        .collect();
     Some(DataShape {
         name,
         params,
         ctors,
         infix,
+        hash_shows,
     })
 }
 
@@ -161,8 +191,13 @@ fn derive_ord(s: &DataShape) -> String {
 
 fn derive_show(s: &DataShape) -> String {
     let mut out = head(s, "Show");
-    for ((c, n, fields), infix) in s.ctors.iter().zip(&s.infix) {
+    let ctors = s.ctors.iter().zip(&s.infix).zip(&s.hash_shows);
+    for (((c, n, fields), infix), hash_shows) in ctors {
         let shown = c.replace('\\', "\\\\");
+        let show = |i: usize, prec: u8| match hash_shows[i] {
+            Some(f) => format!("{P}{f} a{i}"),
+            None => format!("{P}showsPrec {prec} a{i}"),
+        };
         if *n == 0 {
             out.push_str(&format!("  showsPrec _ {c} = {P}showString \"{shown}\"\n"));
         } else if let Some(prec) = infix {
@@ -173,8 +208,10 @@ fn derive_show(s: &DataShape) -> String {
                 .map_or_else(|| format!("`{shown}`"), str::to_owned);
             let inner = prec + 1;
             out.push_str(&format!(
-                "  showsPrec d {} = {P}showParen (d {P}>= {inner}) ({P}showsPrec {inner} a0 {P}. {P}showString \" {op} \" {P}. {P}showsPrec {inner} a1)\n",
+                "  showsPrec d {} = {P}showParen (d {P}>= {inner}) ({} {P}. {P}showString \" {op} \" {P}. {})\n",
                 pat(c, *n, "a"),
+                show(0, inner),
+                show(1, inner),
             ));
         } else if !fields.is_empty() {
             let parts: Vec<String> = fields
@@ -182,7 +219,7 @@ fn derive_show(s: &DataShape) -> String {
                 .enumerate()
                 .map(|(i, f)| {
                     let f = f.replace('\\', "\\\\");
-                    format!("{P}showString \"{f} = \" {P}. {P}showsPrec 0 a{i}")
+                    format!("{P}showString \"{f} = \" {P}. {}", show(i, 0))
                 })
                 .collect();
             out.push_str(&format!(
@@ -191,7 +228,7 @@ fn derive_show(s: &DataShape) -> String {
                 parts.join(&format!(" {P}. {P}showString \", \" {P}. "))
             ));
         } else {
-            let parts: Vec<String> = (0..*n).map(|i| format!("{P}showsPrec 11 a{i}")).collect();
+            let parts: Vec<String> = (0..*n).map(|i| show(i, 11)).collect();
             out.push_str(&format!(
                 "  showsPrec d {} = {P}showParen (d {P}>= 11) ({P}showString \"{shown} \" {P}. {})\n",
                 pat(c, *n, "a"),

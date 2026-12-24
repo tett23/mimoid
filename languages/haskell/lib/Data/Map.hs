@@ -1,34 +1,108 @@
--- Finite maps (ADR 0135): re-exports Data.Map.Internal.
+-- Finite maps with lazy values (ADR 0199): re-exports Data.Map.Internal.
 module Data.Map
   ( Map
-  , null
   , size
-  , empty
-  , singleton
-  , member
-  , notMember
+  , null
   , lookup
   , findWithDefault
+  , member
+  , notMember
   , (!)
+  , (!?)
+  , lookupLT
+  , lookupGT
+  , lookupLE
+  , lookupGE
+  , empty
+  , singleton
   , insert
   , insertWith
-  , adjust
+  , insertWithKey
+  , insertLookupWithKey
   , delete
+  , adjust
+  , adjustWithKey
+  , update
+  , updateWithKey
+  , updateLookupWithKey
+  , alter
+  , alterF
   , union
+  , unions
+  , unionWith
+  , unionWithKey
+  , unionsWith
+  , difference
+  , (\\)
+  , differenceWith
+  , withoutKeys
+  , restrictKeys
+  , intersection
+  , intersectionWith
+  , intersectionWithKey
+  , mergeWithKey
+  , isSubmapOf
+  , isSubmapOfBy
   , map
-  , mapMaybe
+  , mapWithKey
+  , traverseWithKey
+  , mapKeys
+  , mapKeysWith
+  , foldr
+  , foldl
+  , foldr'
+  , foldl'
+  , foldrWithKey
+  , foldlWithKey
+  , foldrWithKey'
+  , foldlWithKey'
+  , foldMapWithKey
+  , toAscList
+  , toDescList
+  , toList
+  , assocs
   , elems
   , keys
-  , toList
-  , toAscList
-  , fromList
-  , filter
-  , fromListWith
-  , fromSet
   , keysSet
-  , mapWithKey
-  , foldlWithKey
+  , fromSet
+  , fromList
+  , fromListWith
+  , fromListWithKey
+  , fromAscList
+  , fromAscListWith
+  , fromAscListWithKey
+  , fromDistinctAscList
+  , filter
+  , filterWithKey
+  , partition
+  , partitionWithKey
+  , mapMaybe
+  , mapMaybeWithKey
+  , mapEither
+  , mapEitherWithKey
+  , takeWhileAntitone
+  , dropWhileAntitone
+  , spanAntitone
+  , split
+  , splitLookup
+  , elemAt
+  , lookupIndex
+  , findIndex
+  , take
+  , drop
+  , splitAt
+  , lookupMin
+  , lookupMax
+  , findMin
+  , findMax
+  , deleteMin
+  , deleteMax
+  , minViewWithKey
+  , maxViewWithKey
+  , minView
+  , maxView
+  , valid
   ) where
 
-import Prelude hiding (lookup, map, null, toList)
+import Prelude hiding (drop, filter, foldl, foldl', foldr, lookup, map, null, splitAt, take, toList)
 import Data.Map.Internal

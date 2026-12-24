@@ -1,0 +1,192 @@
+@@map lazy value
+import qualified Data.Map as M
+main = print (M.size (M.insert 1 (error "v") M.empty))
+@@map strict value
+import qualified Data.Map.Strict as M
+main = print (M.size (M.insert 1 (error "v") M.empty))
+@@map strict insertWith forces
+import qualified Data.Map.Strict as M
+main = print (M.size (M.insertWith (\_ _ -> error "f") 1 2 (M.singleton 1 1)))
+@@map strict fmap lazy
+import qualified Data.Map.Strict as M
+main = print (M.size (fmap (\_ -> error "f") (M.singleton 1 1)))
+@@map strict map forces
+import qualified Data.Map.Strict as M
+main = print (M.size (M.map (\_ -> error "f") (M.singleton 1 1)))
+@@map lazy knot
+import qualified Data.Map as M
+main = let m = M.fromList [(i, if i < 2 then i else m M.! (i - 1) + m M.! (i - 2)) | i <- [0 .. 30]] in print (m M.! 30)
+@@map lazy fromList
+import qualified Data.Map as M
+main = print (M.keys (M.fromList [(2, undefined), (1, undefined :: Int)]))
+@@map show and order
+import qualified Data.Map as M
+main = print (M.fromList [(2, 'b'), (1, 'a')]) >> print (M.fromList [(1, 'a')] < M.fromList [(1, 'b')])
+@@map monoid
+import qualified Data.Map as M
+main = print (M.fromList [(1, 'a')] <> M.fromList [(1, 'b'), (2, 'c')]) >> print (mempty :: M.Map Int Int)
+@@map query
+import qualified Data.Map as M
+main = do
+  let m = M.fromList [(1, 'a'), (3, 'c'), (5, 'e')]
+  print (M.lookupLE 4 m, M.lookupGE 4 m, M.lookupLT 1 m)
+  print (M.lookupMin m, M.lookupMax m, M.notMember 1 m)
+  print (M.elemAt 1 m, M.findIndex 3 m, M.lookupIndex 9 m)
+@@map update
+import qualified Data.Map as M
+main = do
+  let m = M.fromList [(1, 1), (2, 2), (3, 3)]
+  print (M.adjust (+ 1) 2 m)
+  print (M.alter (const (Just 9)) 7 m)
+  print (M.update (const Nothing) 1 m)
+  print (M.insertLookupWithKey (\k a b -> k + a + b) 2 10 m)
+@@map combine
+import qualified Data.Map as M
+main = do
+  let a = M.fromList [(1, 1), (2, 2)]
+      b = M.fromList [(2, 20), (3, 30)]
+  print (M.unionWith (+) a b)
+  print (M.intersectionWith (,) a b)
+  print (M.difference a b, M.unionsWith (+) [a, b, a])
+  print (M.mergeWithKey (\_ x y -> Just (x + y)) id id a b)
+@@map partition and split
+import qualified Data.Map as M
+main = do
+  let m = M.fromList [(1, 1), (2, 2), (3, 3)]
+  print (M.partition even m)
+  print (M.split 2 m)
+  print (M.splitLookup 2 m)
+  print (M.minViewWithKey m)
+@@map traverse
+import qualified Data.Map as M
+main = do
+  r <- M.traverseWithKey (\k v -> print (k, v) >> return (k + v)) (M.fromList [(2, 2), (1, 1)])
+  print r
+  print (sum (M.fromList [(1, 5)]), maximum (M.fromList [(1, 5), (2, 3)]))
+@@map duplicate keys
+import qualified Data.Map as M
+main = print (M.fromList [(1, 'a'), (1, 'b')]) >> print (M.fromListWith (++) [(1, "a"), (1, "b")])
+@@map error
+import qualified Data.Map as M
+main = print (M.fromList [(1, 'a')] M.! 2)
+@@map alterF and merge
+import qualified Data.Map as M
+import Data.Map.Merge.Strict
+main = do
+  print (M.alterF (\v -> [v, Nothing]) 1 (M.fromList [(1, 'a')]))
+  print (merge preserveMissing dropMissing (zipWithMatched (\_ a b -> a + b)) (M.fromList [(1, 1), (2, 2)]) (M.fromList [(2, 5), (3, 3)]))
+@@map foldr with key
+import qualified Data.Map as M
+main = do
+  let m = M.fromList [(1, 'a'), (2, 'b')]
+  print (M.foldrWithKey (\k v r -> (k, v) : r) [] m)
+  print (M.foldlWithKey (\r k v -> (k, v) : r) [] m)
+  print (M.foldr' (:) [] m, M.keysSet m)
+@@map restrict
+import qualified Data.Map as M
+import qualified Data.Set as S
+main = print (M.restrictKeys (M.fromList [(1, 'a'), (2, 'b')]) (S.fromList [1])) >> print (M.withoutKeys (M.fromList [(1, 'a'), (2, 'b')]) (S.fromList [1]))
+@@map mapKeys and take
+import qualified Data.Map as M
+main = do
+  let m = M.fromList [(1, 'a'), (2, 'b'), (3, 'c')]
+  print (M.mapKeys (`div` 2) m)
+  print (M.take 2 m, M.drop 2 m)
+  print (M.takeWhileAntitone (< 2) m)
+@@map lazy equal insert replaces key
+import qualified Data.Map as M
+data K = K Int Int
+instance Eq K where K a _ == K b _ = a == b
+instance Ord K where compare (K a _) (K b _) = compare a b
+f (K _ n, v) = (n, v)
+main = print (map f (M.toList (M.insert (K 1 2) 'b' (M.singleton (K 1 1) 'a')))) >> print (map f (M.toList (M.insertWith const (K 1 2) 'b' (M.singleton (K 1 1) 'a'))))
+@@set functions
+import qualified Data.Set as S
+main = do
+  let s = S.fromList [3, 1, 2]
+  print s
+  print (S.map (`div` 2) s, S.partition even s)
+  print (S.isSubsetOf (S.fromList [1]) s, S.elemAt 0 s, S.findMin s)
+  print (S.unions [s, S.fromList [9]], S.toDescList s)
+  print (S.powerSet (S.fromList [1, 2]))
+@@set monoid and order
+import qualified Data.Set as S
+main = print (S.fromList [1] <> S.fromList [2]) >> print (S.fromList [1] < S.fromList [2], sum (S.fromList [1, 2]))
+@@set cartesian and disjoint
+import qualified Data.Set as S
+main = print (S.cartesianProduct (S.fromList [1, 2]) (S.fromList "ab")) >> print (S.disjoint (S.fromList [1]) (S.fromList [2]))
+@@intmap functions
+import qualified Data.IntMap as M
+main = do
+  let m = M.fromList [(3, 'c'), (-1, 'z'), (2, 'b')]
+  print m
+  print (M.elems m, M.findWithDefault 'x' 9 m, M.lookupLE 1 m)
+  print (M.unionWith max m m, M.size m)
+  print (M.minViewWithKey m)
+@@intmap foldable
+import qualified Data.IntMap as M
+main = print (sum (M.fromList [(1, 2), (2, 3)])) >> print (fmap (+ 1) (M.fromList [(1, 2)])) >> mapM_ print (M.fromList [(1, 'a')])
+@@intmap lazy
+import qualified Data.IntMap as M
+main = print (M.size (M.insert 1 undefined (M.fromList [(2, 'a')])))
+@@intset functions
+import qualified Data.IntSet as S
+main = do
+  let s = S.fromList [5, -3, 2]
+  print s
+  print (S.toAscList s, S.split 2 s, S.isSubsetOf (S.fromList [2]) s)
+  print (S.member 5 s, S.findMin s, S.deleteMin s)
+@@seq functions
+import qualified Data.Sequence as S
+import Data.Foldable (toList)
+main = do
+  let s = S.fromList [1, 2, 3]
+  print s
+  print (S.index s 1, S.lookup 9 s, S.update 1 9 s)
+  print (S.reverse s, S.length (s S.>< s), toList (S.insertAt 1 7 s))
+  print (S.sort (S.fromList [3, 1, 2]), S.splitAt 1 s)
+@@seq patterns
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import Data.Sequence (Seq (..), viewl, ViewL (..))
+import qualified Data.Sequence as S
+f :: Seq Int -> Int
+f Empty = 0
+f (x :<| xs) = x + f xs
+main = print (f (S.fromList [1, 2, 3])) >> case viewl (S.fromList [1, 2]) of { a :< _ -> print a; EmptyL -> print 0 }
+@@seq lazy elements
+import qualified Data.Sequence as S
+main = print (S.length (S.fromList [undefined, 1 :: Int])) >> print (S.length (fmap (+ 1) (S.fromList [undefined, 1 :: Int])))
+@@seq monad and zip
+import qualified Data.Sequence as S
+main = print (S.zip (S.fromList [1, 2]) (S.fromList "ab")) >> print (S.fromList [1, 2] >>= \x -> S.fromList [x, x]) >> print (S.replicate 2 'a', S.mapWithIndex (,) (S.fromList "ab"))
+@@tree
+import Data.Tree
+main = do
+  let t = Node 1 [Node 2 [], Node 3 [Node 4 []]]
+  putStr (drawTree (fmap show t))
+  print (flatten t, levels t, sum t)
+  print (foldTree (\x xs -> x + sum xs) t)
+  print t
+@@graph
+import Data.Graph
+main = do
+  print (stronglyConnComp [("a", 1, [2]), ("b", 2, [1]), ("c", 3, [3 :: Int]), ("d", 4, [])])
+  print (map flattenSCC (stronglyConnComp [("a", 1, [2]), ("b", 2, [3 :: Int]), ("c", 3, [])]))
+  print (topSort (buildG (0, 3) [(0, 1), (1, 2), (0, 3)]))
+  print (reachable (buildG (0, 2) [(0, 1)]) 0, components (buildG (0, 2) [(0, 1)]))
+@@map from distinct unsorted
+import qualified Data.Map as M
+main = print (M.fromAscList [(1, 'a'), (1, 'b'), (2, 'c')]) >> print (M.fromDistinctAscList [(1, 'a'), (2, 'b')], M.valid (M.fromAscList [(2, 'a'), (1, 'b')]))
+@@map deep recursion size
+import qualified Data.Map.Strict as M
+import Data.List (foldl')
+main = print (M.foldl' (+) 0 (foldl' (\m i -> M.insertWith (+) (i * 7919 `mod` 10007) i m) M.empty [1 .. 20000]))
+@@map nested functor traverse
+import qualified Data.Map as M
+main = print (traverse (\x -> if x > 0 then Just x else Nothing) (M.fromList [(1, 1), (2, 0)])) >> print (sequenceA (M.fromList [(1, [1, 2])]))
+@@map read
+import qualified Data.Map as M
+main = print (read "fromList [(1,'a')]" :: M.Map Int Char)
+@@map show precedence
+import qualified Data.Map as M
+main = print (Just (M.fromList [(1, 'a')]))

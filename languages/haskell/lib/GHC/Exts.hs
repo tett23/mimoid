@@ -1,16 +1,28 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE CPP #-}
--- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132).
+-- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132, ADR 0204).
 module GHC.Exts
   ( Any
   , IsString (..)
   , Int (..)
   , Word (..)
+  , Char (..)
+  , Double (..)
+  , Float (..)
   , Int#
   , Word#
+  , Char#
+  , Double#
+  , Float#
+  , Int8#
+  , Int16#
+  , Int32#
+  , Int64#
   , Word8#
+  , Word16#
   , Word32#
+  , Word64#
   , State#
   , RealWorld
   , Addr# (..)
@@ -76,6 +88,70 @@ module GHC.Exts
   , writeWord32Array#
   , keepAlive#
   , unsafeCoerce#
+  , tagToEnum#
+  , dataToTag#
+  , (>#)
+  , (/=#)
+  , negateInt#
+  , quotInt#
+  , remInt#
+  , quotRemInt#
+  , uncheckedIShiftL#
+  , uncheckedIShiftRA#
+  , uncheckedIShiftRL#
+  , plusWord#
+  , minusWord#
+  , timesWord#
+  , quotWord#
+  , remWord#
+  , xor#
+  , neWord#
+  , gtWord#
+  , geWord#
+  , leWord#
+  , ord#
+  , chr#
+  , eqChar#
+  , neChar#
+  , narrow8Int#
+  , narrow16Int#
+  , narrow32Int#
+  , narrow8Word#
+  , narrow16Word#
+  , narrow32Word#
+  , int8ToInt#
+  , intToInt8#
+  , int16ToInt#
+  , intToInt16#
+  , int32ToInt#
+  , intToInt32#
+  , int64ToInt#
+  , intToInt64#
+  , word16ToWord#
+  , wordToWord16#
+  , word64ToWord#
+  , wordToWord64#
+  , word16ToInt16#
+  , int16ToWord16#
+  , word32ToInt32#
+  , int32ToWord32#
+  , indexCharOffAddr#
+  , indexWideCharOffAddr#
+  , indexInt8OffAddr#
+  , indexInt16OffAddr#
+  , indexInt32OffAddr#
+  , indexInt64OffAddr#
+  , indexIntOffAddr#
+  , indexWord8OffAddr#
+  , indexWord16OffAddr#
+  , indexWord32OffAddr#
+  , indexWord64OffAddr#
+  , indexWordOffAddr#
+  , byteSwap16#
+  , byteSwap32#
+  , byteSwap64#
+  , byteSwap#
+  , prim'latin1Bytes
   , IsList (..)
   , build
   , augment
@@ -100,8 +176,18 @@ import Data.String (IsString (..))
 data Any
 data Int#
 data Word#
+data Char#
+data Double#
+data Float#
+-- GHC makes these types of their own.
+type Int8# = Int#
+type Int16# = Int#
+type Int32# = Int#
+type Int64# = Int#
 type Word8# = Word#
+type Word16# = Word#
 type Word32# = Word#
+type Word64# = Word#
 data ByteArray#
 data MutableArray# s a
 type SmallMutableArray# = MutableArray#
@@ -118,6 +204,17 @@ prim'mulInt :: Int# -> Int# -> Int#
 prim'ltInt :: Int# -> Int# -> Bool
 prim'leInt :: Int# -> Int# -> Bool
 prim'geInt :: Int# -> Int# -> Bool
+prim'gtInt, prim'neInt :: Int# -> Int# -> Bool
+prim'negInt :: Int# -> Int#
+-- These do not check the divisor.
+prim'rawQuotInt, prim'rawRemInt :: Int# -> Int# -> Int#
+prim'rawQuotWord, prim'rawRemWord :: Word# -> Word# -> Word#
+prim'addWord, prim'subWord, prim'mulWord :: Word# -> Word# -> Word#
+prim'neWord, prim'gtWord, prim'geWord, prim'leWord :: Word# -> Word# -> Bool
+prim'narrowInt8, prim'narrowInt16, prim'narrowInt32 :: Int# -> Int#
+prim'ord :: Char# -> Int#
+prim'chr :: Int# -> Char#
+prim'eqChar, prim'neChar :: Char# -> Char# -> Bool
 prim'andInt :: Word# -> Word# -> Word#
 prim'orInt :: Word# -> Word# -> Word#
 prim'xorInt :: Word# -> Word# -> Word#
@@ -144,7 +241,7 @@ prim'bytesFill :: MutableByteArray# s -> Int# -> Int# -> Int# -> IO ()
 
 infixl 6 +#, -#
 infixl 7 *#
-infix 4 <#, <=#, ==#, >=#
+infix 4 <#, <=#, ==#, >=#, >#, /=#
 
 {-# INLINE (+#) #-}
 (+#) :: Int# -> Int# -> Int#
@@ -378,6 +475,299 @@ copyByteArrayToAddr# ba soff (Addr# dst _ doff) len s =
   prim'seq (prim'runIO (prim'bytesCopy dst doff (prim'unsafeCoerce ba) soff len)) s
 
 #endif
+
+-- The operations of ADR 0204 -------------------------------------------------
+
+-- The lowering replaces the uses of these two, because they need the type at the use.
+tagToEnum# :: Int# -> a
+tagToEnum# i = prim'unsafeCoerce i
+
+dataToTag# :: a -> Int#
+dataToTag# x = prim'unsafeCoerce x
+
+-- The byte at an offset, and little-endian words that start at an offset. The byte array of
+-- an address checks the offset, and an address of C memory has an empty one.
+load8# :: Addr# -> Int# -> Word#
+#ifdef MIMOID_FFI
+load8# (Addr# bs slots off) i =
+  if prim'eqInt (int2Word# (prim'bytesLen bs)) 0##
+    then int2Word# (prim'runIO (ffiLoad# (Addr# bs slots (off +# i)) 1#))
+    else int2Word# (prim'bytesGet bs (off +# i))
+#else
+load8# (Addr# bs _ off) i = int2Word# (prim'bytesGet bs (off +# i))
+#endif
+
+load16#, load32#, load64# :: Addr# -> Int# -> Word#
+load16# a i = load8# a i `or#` (load8# a (i +# 1#) `uncheckedShiftL#` 8#)
+load32# a i = load16# a i `or#` (load16# a (i +# 2#) `uncheckedShiftL#` 16#)
+load64# a i = load32# a i `or#` (load32# a (i +# 4#) `uncheckedShiftL#` 32#)
+
+-- The bytes of a primitive string literal. The string holds each byte as a character in
+-- UTF-8, and `n` is the number of bytes.
+prim'latin1Bytes :: MutableByteArray# RealWorld -> Int# -> MutableByteArray# RealWorld
+prim'latin1Bytes src n =
+  let !dst = prim'runIO (prim'bytesNew n)
+   in latin1Go src n dst 0# 0#
+
+latin1Go :: MutableByteArray# RealWorld -> Int# -> MutableByteArray# RealWorld -> Int# -> Int# -> MutableByteArray# RealWorld
+latin1Go src n dst i j =
+  if prim'geInt j n
+    then dst
+    else
+      let !b = prim'bytesGet src i
+       in if prim'ltInt b 128#
+            then
+              let !_ = prim'runIO (prim'bytesSet dst j b)
+               in latin1Go src n dst (i +# 1#) (j +# 1#)
+            else
+              let !high = (int2Word# b `and#` 3##) `uncheckedShiftL#` 6#
+                  !low = int2Word# (prim'bytesGet src (i +# 1#)) `and#` 63##
+                  !_ = prim'runIO (prim'bytesSet dst j (word2Int# (high `or#` low)))
+               in latin1Go src n dst (i +# 2#) (j +# 1#)
+
+{-# INLINE (>#) #-}
+(>#) :: Int# -> Int# -> Int#
+a ># b = if prim'gtInt a b then 1# else 0#
+
+{-# INLINE (/=#) #-}
+(/=#) :: Int# -> Int# -> Int#
+a /=# b = if prim'neInt a b then 1# else 0#
+
+{-# INLINE negateInt# #-}
+negateInt# :: Int# -> Int#
+negateInt# a = prim'negInt a
+
+{-# INLINE quotInt# #-}
+quotInt# :: Int# -> Int# -> Int#
+quotInt# a b = prim'rawQuotInt a b
+
+{-# INLINE remInt# #-}
+remInt# :: Int# -> Int# -> Int#
+remInt# a b = prim'rawRemInt a b
+
+{-# INLINE quotRemInt# #-}
+quotRemInt# :: Int# -> Int# -> (# Int#, Int# #)
+quotRemInt# a b = (# prim'rawQuotInt a b, prim'rawRemInt a b #)
+
+{-# INLINE uncheckedIShiftL# #-}
+uncheckedIShiftL# :: Int# -> Int# -> Int#
+uncheckedIShiftL# i n = word2Int# (prim'shiftLInt (int2Word# i) n)
+
+{-# INLINE uncheckedIShiftRA# #-}
+uncheckedIShiftRA# :: Int# -> Int# -> Int#
+uncheckedIShiftRA# i n = word2Int# (prim'shiftRInt (int2Word# i) n)
+
+{-# INLINE uncheckedIShiftRL# #-}
+uncheckedIShiftRL# :: Int# -> Int# -> Int#
+uncheckedIShiftRL# i n = word2Int# (prim'lshrWord (int2Word# i) n)
+
+{-# INLINE plusWord# #-}
+plusWord# :: Word# -> Word# -> Word#
+plusWord# a b = prim'addWord a b
+
+{-# INLINE minusWord# #-}
+minusWord# :: Word# -> Word# -> Word#
+minusWord# a b = prim'subWord a b
+
+{-# INLINE timesWord# #-}
+timesWord# :: Word# -> Word# -> Word#
+timesWord# a b = prim'mulWord a b
+
+{-# INLINE quotWord# #-}
+quotWord# :: Word# -> Word# -> Word#
+quotWord# a b = prim'rawQuotWord a b
+
+{-# INLINE remWord# #-}
+remWord# :: Word# -> Word# -> Word#
+remWord# a b = prim'rawRemWord a b
+
+{-# INLINE xor# #-}
+xor# :: Word# -> Word# -> Word#
+xor# a b = prim'xorInt a b
+
+{-# INLINE neWord# #-}
+neWord# :: Word# -> Word# -> Int#
+neWord# a b = if prim'neWord a b then 1# else 0#
+
+{-# INLINE gtWord# #-}
+gtWord# :: Word# -> Word# -> Int#
+gtWord# a b = if prim'gtWord a b then 1# else 0#
+
+{-# INLINE geWord# #-}
+geWord# :: Word# -> Word# -> Int#
+geWord# a b = if prim'geWord a b then 1# else 0#
+
+{-# INLINE leWord# #-}
+leWord# :: Word# -> Word# -> Int#
+leWord# a b = if prim'leWord a b then 1# else 0#
+
+{-# INLINE ord# #-}
+ord# :: Char# -> Int#
+ord# c = prim'ord c
+
+{-# INLINE chr# #-}
+chr# :: Int# -> Char#
+chr# i = prim'chr i
+
+{-# INLINE eqChar# #-}
+eqChar# :: Char# -> Char# -> Int#
+eqChar# a b = if prim'eqChar a b then 1# else 0#
+
+{-# INLINE neChar# #-}
+neChar# :: Char# -> Char# -> Int#
+neChar# a b = if prim'neChar a b then 1# else 0#
+
+{-# INLINE narrow8Int# #-}
+narrow8Int# :: Int# -> Int#
+narrow8Int# i = prim'narrowInt8 i
+
+{-# INLINE narrow16Int# #-}
+narrow16Int# :: Int# -> Int#
+narrow16Int# i = prim'narrowInt16 i
+
+{-# INLINE narrow32Int# #-}
+narrow32Int# :: Int# -> Int#
+narrow32Int# i = prim'narrowInt32 i
+
+{-# INLINE narrow8Word# #-}
+narrow8Word# :: Word# -> Word#
+narrow8Word# w = prim'andInt w 0xff##
+
+{-# INLINE narrow16Word# #-}
+narrow16Word# :: Word# -> Word#
+narrow16Word# w = prim'andInt w 0xffff##
+
+{-# INLINE narrow32Word# #-}
+narrow32Word# :: Word# -> Word#
+narrow32Word# w = prim'andInt w 0xffffffff##
+
+{-# INLINE int8ToInt# #-}
+int8ToInt# :: Int8# -> Int#
+int8ToInt# i = i
+
+{-# INLINE intToInt8# #-}
+intToInt8# :: Int# -> Int8#
+intToInt8# i = narrow8Int# i
+
+{-# INLINE int16ToInt# #-}
+int16ToInt# :: Int16# -> Int#
+int16ToInt# i = i
+
+{-# INLINE intToInt16# #-}
+intToInt16# :: Int# -> Int16#
+intToInt16# i = narrow16Int# i
+
+{-# INLINE int32ToInt# #-}
+int32ToInt# :: Int32# -> Int#
+int32ToInt# i = i
+
+{-# INLINE intToInt32# #-}
+intToInt32# :: Int# -> Int32#
+intToInt32# i = narrow32Int# i
+
+{-# INLINE int64ToInt# #-}
+int64ToInt# :: Int64# -> Int#
+int64ToInt# i = i
+
+{-# INLINE intToInt64# #-}
+intToInt64# :: Int# -> Int64#
+intToInt64# i = i
+
+{-# INLINE word16ToWord# #-}
+word16ToWord# :: Word16# -> Word#
+word16ToWord# w = w
+
+{-# INLINE wordToWord16# #-}
+wordToWord16# :: Word# -> Word16#
+wordToWord16# w = narrow16Word# w
+
+{-# INLINE word64ToWord# #-}
+word64ToWord# :: Word64# -> Word#
+word64ToWord# w = w
+
+{-# INLINE wordToWord64# #-}
+wordToWord64# :: Word# -> Word64#
+wordToWord64# w = w
+
+{-# INLINE word16ToInt16# #-}
+word16ToInt16# :: Word16# -> Int16#
+word16ToInt16# w = narrow16Int# (word2Int# w)
+
+{-# INLINE int16ToWord16# #-}
+int16ToWord16# :: Int16# -> Word16#
+int16ToWord16# i = narrow16Word# (int2Word# i)
+
+{-# INLINE word32ToInt32# #-}
+word32ToInt32# :: Word32# -> Int32#
+word32ToInt32# w = narrow32Int# (word2Int# w)
+
+{-# INLINE int32ToWord32# #-}
+int32ToWord32# :: Int32# -> Word32#
+int32ToWord32# i = narrow32Word# (int2Word# i)
+
+{-# INLINE indexCharOffAddr# #-}
+indexCharOffAddr# :: Addr# -> Int# -> Char#
+indexCharOffAddr# a i = prim'chr (word2Int# (load8# a i))
+
+{-# INLINE indexWideCharOffAddr# #-}
+indexWideCharOffAddr# :: Addr# -> Int# -> Char#
+indexWideCharOffAddr# a i = prim'chr (word2Int# (load32# a (i *# 4#)))
+
+{-# INLINE indexInt8OffAddr# #-}
+indexInt8OffAddr# :: Addr# -> Int# -> Int8#
+indexInt8OffAddr# a i = narrow8Int# (word2Int# (load8# a i))
+
+{-# INLINE indexInt16OffAddr# #-}
+indexInt16OffAddr# :: Addr# -> Int# -> Int16#
+indexInt16OffAddr# a i = narrow16Int# (word2Int# (load16# a (i *# 2#)))
+
+{-# INLINE indexInt32OffAddr# #-}
+indexInt32OffAddr# :: Addr# -> Int# -> Int32#
+indexInt32OffAddr# a i = narrow32Int# (word2Int# (load32# a (i *# 4#)))
+
+{-# INLINE indexInt64OffAddr# #-}
+indexInt64OffAddr# :: Addr# -> Int# -> Int64#
+indexInt64OffAddr# a i = word2Int# (load64# a (i *# 8#))
+
+{-# INLINE indexIntOffAddr# #-}
+indexIntOffAddr# :: Addr# -> Int# -> Int#
+indexIntOffAddr# a i = indexInt64OffAddr# a i
+
+{-# INLINE indexWord8OffAddr# #-}
+indexWord8OffAddr# :: Addr# -> Int# -> Word8#
+indexWord8OffAddr# a i = load8# a i
+
+{-# INLINE indexWord16OffAddr# #-}
+indexWord16OffAddr# :: Addr# -> Int# -> Word16#
+indexWord16OffAddr# a i = load16# a (i *# 2#)
+
+{-# INLINE indexWord32OffAddr# #-}
+indexWord32OffAddr# :: Addr# -> Int# -> Word32#
+indexWord32OffAddr# a i = load32# a (i *# 4#)
+
+{-# INLINE indexWord64OffAddr# #-}
+indexWord64OffAddr# :: Addr# -> Int# -> Word64#
+indexWord64OffAddr# a i = load64# a (i *# 8#)
+
+{-# INLINE indexWordOffAddr# #-}
+indexWordOffAddr# :: Addr# -> Int# -> Word#
+indexWordOffAddr# a i = indexWord64OffAddr# a i
+
+{-# INLINE byteSwap16# #-}
+byteSwap16# :: Word# -> Word#
+byteSwap16# w = ((w `uncheckedShiftRL#` 8#) `and#` 0xff##) `or#` ((w `and#` 0xff##) `uncheckedShiftL#` 8#)
+
+{-# INLINE byteSwap32# #-}
+byteSwap32# :: Word# -> Word#
+byteSwap32# w = byteSwap16# (w `uncheckedShiftRL#` 16#) `or#` (byteSwap16# w `uncheckedShiftL#` 16#)
+
+{-# INLINE byteSwap64# #-}
+byteSwap64# :: Word64# -> Word64#
+byteSwap64# w = byteSwap32# (w `uncheckedShiftRL#` 32#) `or#` (byteSwap32# w `uncheckedShiftL#` 32#)
+
+{-# INLINE byteSwap# #-}
+byteSwap# :: Word# -> Word#
+byteSwap# w = byteSwap64# w
 
 {-# INLINE indexWord8Array# #-}
 indexWord8Array# :: ByteArray# -> Int# -> Word8#

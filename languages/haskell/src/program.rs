@@ -340,6 +340,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
+    (
+        "Data.Containers.ListUtils",
+        include_str!("../lib/Data/Containers/ListUtils.hs"),
+    ),
     ("Data.Either", include_str!("../lib/Data/Either.hs")),
     ("Data.Foldable", include_str!("../lib/Data/Foldable.hs")),
     ("Data.Function", include_str!("../lib/Data/Function.hs")),
@@ -351,11 +355,24 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Graph", include_str!("../lib/Data/Graph.hs")),
     ("Data.IORef", include_str!("../lib/Data/IORef.hs")),
     ("Data.Int", include_str!("../lib/Data/Int.hs")),
+    ("Data.IntMap", include_str!("../lib/Data/IntMap.hs")),
+    (
+        "Data.IntMap.Internal",
+        include_str!("../lib/Data/IntMap/Internal.hs"),
+    ),
+    (
+        "Data.IntMap.Lazy",
+        include_str!("../lib/Data/IntMap/Lazy.hs"),
+    ),
     (
         "Data.IntMap.Strict",
         include_str!("../lib/Data/IntMap/Strict.hs"),
     ),
     ("Data.IntSet", include_str!("../lib/Data/IntSet.hs")),
+    (
+        "Data.IntSet.Internal",
+        include_str!("../lib/Data/IntSet/Internal.hs"),
+    ),
     ("Data.Ix", include_str!("../lib/Data/Ix.hs")),
     ("Data.Kind", include_str!("../lib/Data/Kind.hs")),
     ("Data.List", include_str!("../lib/Data/List.hs")),
@@ -364,7 +381,12 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Map.Internal",
         include_str!("../lib/Data/Map/Internal.hs"),
     ),
+    ("Data.Map.Lazy", include_str!("../lib/Data/Map/Lazy.hs")),
     ("Data.Map.Strict", include_str!("../lib/Data/Map/Strict.hs")),
+    (
+        "Data.Map.Strict.Internal",
+        include_str!("../lib/Data/Map/Strict/Internal.hs"),
+    ),
     ("Data.Maybe", include_str!("../lib/Data/Maybe.hs")),
     ("Data.Monoid", include_str!("../lib/Data/Monoid.hs")),
     ("Data.Ord", include_str!("../lib/Data/Ord.hs")),
