@@ -5757,9 +5757,16 @@ impl Lw<'_> {
                 self.instance_decl(idx, ib)?;
             }
         }
-        if is_entry && g.funs.iter().any(|(n, _)| n == "main") {
+        if is_entry && let Some((_, clauses)) = g.funs.iter().find(|(n, _)| n == "main") {
+            // An overloaded `main` takes the dictionaries of `IO`.
+            let dicts = self
+                .info
+                .occs
+                .get(&key(clauses[0]))
+                .map(|o| o.dicts.clone());
+            let dicts = self.dict_exprs(&dicts.unwrap_or_default())?;
             let main = self.top_sym("main");
-            let run = call_closure(force(app(main, Vec::new())), vec![unit()]);
+            let run = call_closure(force(app(main, dicts)), vec![unit()]);
             let body = try_catch(run, "_hs_uncaught", abort_program());
             self.out
                 .funcs
