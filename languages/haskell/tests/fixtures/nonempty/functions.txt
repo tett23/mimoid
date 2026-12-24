@@ -1,0 +1,189 @@
+map/1: 8 :| []
+map/n: 4 :| [2,3,4]
+map/inf: [2,3]
+map/lazy: 'k'
+intersperse/1: 7 :| []
+intersperse/n: 3 :| [0,1,0,2,0,3]
+intersperse/inf: [1,0,2,0]
+scanl/1: 0 :| [7]
+scanl/n: 0 :| [3,4,6,9]
+scanl/inf: [0,1,3]
+scanl/empty: 0 :| []
+scanr/1: 7 :| [0]
+scanr/n: 9 :| [6,5,3,0]
+scanr/list: [[1,2],[2]]
+scanl1/1: 7 :| []
+scanl1/n: 3 :| [2,0,-3]
+scanl1/inf: [1,3,6]
+scanr1/1: 7 :| []
+scanr1/n: 1 :| [2,-1,3]
+transpose: (1 :| [4,6]) :| [2 :| [5,7],3 :| [8],9 :| []]
+transpose/1: (7 :| []) :| []
+sortBy/1: 7 :| []
+sortBy/n: 3 :| [3,2,1]
+sortWith/1: 7 :| []
+sortWith/n: 3 :| [3,2,1]
+sortOn/1: 7 :| []
+sortOn/n: 3 :| [3,2,1]
+sort/1: 7 :| []
+sort/n: 1 :| [2,3,3]
+length/1: 1
+length/n: 4
+head/1: 7
+head/n: 3
+head/lazy: 1
+tail/1: []
+tail/n: [1,2,3]
+tail/lazy: [2]
+last/1: 7
+last/n: 3
+init/1: []
+init/n: [3,1,2]
+singleton: 'a' :| ""
+<|/1: 0 :| [7]
+<|/n: 0 :| [3,1,2,3]
+<|/lazy: 1
+cons/1: 0 :| [7]
+cons/n: 0 :| [3,1,2,3]
+uncons/1: (7,Nothing)
+uncons/n: (3,Just (1 :| [2,3]))
+uncons/lazy: 'k'
+unfoldr: 1 :| [2,3]
+unfoldr/inf: [1,2,3]
+unfold: 1 :| [2,3]
+unfold/inf: [1,2,3]
+reverse/1: 7 :| []
+reverse/n: 3 :| [2,1,3]
+inits/1: [] :| [[7]]
+inits/n: [] :| [[3],[3,1],[3,1,2],[3,1,2,3]]
+inits/inf: [[],[1],[1,2]]
+inits/empty: "" :| []
+inits1/1: (7 :| []) :| []
+inits1/n: (3 :| []) :| [3 :| [1],3 :| [1,2],3 :| [1,2,3]]
+inits1/inf: [1 :| [],1 :| [2]]
+tails/1: [7] :| [[]]
+tails/n: [3,1,2,3] :| [[1,2,3],[2,3],[3],[]]
+tails/inf: [[1,2],[2,3]]
+tails1/1: (7 :| []) :| []
+tails1/n: (3 :| [1,2,3]) :| [1 :| [2,3],2 :| [3],3 :| []]
+tails1/inf: [[1,2],[2,3]]
+append/1: 3 :| [1,2,3,7]
+append/n: 3 :| [1,2,3,3,1,2,3]
+appendList/1: 7 :| [9]
+appendList/n: 3 :| [1,2,3,9]
+appendList/lazy: [1,2]
+prependList/1: 8 :| [9,7]
+prependList/n: 8 :| [9,3,1,2,3]
+prependList/0/1: 7 :| []
+prependList/0/n: 3 :| [1,2,3]
+iterate: [1,2,4]
+repeat: "xxx"
+cycle/1: [7,7,7,7,7,7]
+cycle/n: [3,1,2,3,3,1]
+insert: (1 :| [2,2,3],1 :| [5],0 :| [])
+insert/inf: [1,2,2,3]
+some1: (Nothing,[])
+take/1: [7]
+take/n: [3,1]
+take/neg/1: []
+take/neg/n: []
+take/inf: [1,2]
+drop/1: []
+drop/n: [2,3]
+splitAt/1: ([7],[])
+splitAt/n: ([3,1],[2,3])
+splitAt/inf: [1,2]
+takeWhile/1: [7]
+takeWhile/n: [3]
+takeWhile/inf: [1,2]
+dropWhile/1: []
+dropWhile/n: [1,2,3]
+span/1: ([7],[])
+span/n: ([3],[1,2,3])
+span/inf: [3,4]
+break/1: ([7],[])
+break/n: ([3],[1,2,3])
+filter/1: [7]
+filter/n: [3,1,3]
+filter/inf: [2,4]
+partition/1: ([7],[])
+partition/n: ([3,1,3],[2])
+partition/inf: [2,4]
+group/1: [7 :| []]
+group/n: [3 :| [],1 :| [],2 :| [],3 :| []]
+group/0: []
+group/inf: ['a' :| "a",'b' :| ""]
+group/same: 'z'
+groupBy: [2 :| [4],1 :| [3],6 :| []]
+groupBy/first: [1 :| [2],0 :| [3,1]]
+groupWith: [0 :| [1],2 :| [3],0 :| []]
+groupAllWith: [3 :| [6],1 :| [4,7],2 :| [5]]
+group1/1: (7 :| []) :| []
+group1/n: (3 :| []) :| [1 :| [],2 :| [],3 :| []]
+group1/inf: ['a' :| "a",'b' :| ""]
+groupBy1/1: (7 :| []) :| []
+groupBy1/n: (3 :| [1]) :| [2 :| [],3 :| []]
+groupWith1/1: (7 :| []) :| []
+groupWith1/n: (3 :| [1]) :| [2 :| [],3 :| []]
+groupAllWith1/1: (7 :| []) :| []
+groupAllWith1/n: (2 :| []) :| [3 :| [1,3]]
+permutations: ([1,2,3] :| [[2,1,3],[3,2,1],[2,3,1],[3,1,2],[1,3,2]],"" :| [])
+permutations/inf: [[1,2,3],[2,1,3],[3,2,1]]
+permutations1: (1 :| [2,3]) :| [2 :| [1,3],3 :| [2,1],2 :| [3,1],3 :| [1,2],1 :| [3,2]]
+isPrefixOf/1: False
+isPrefixOf/n: True
+isPrefixOf/lazy: (True,True)
+nub/1: 7 :| []
+nub/n: 3 :| [1,2]
+nub/inf: [1,2]
+nubBy: (1 :| [2],3 :| [1])
+!!/1: 7
+!!/n: 3
+!!/n: (3,11)
+!!/over: Prelude.!!: index too large
+!!/neg: NonEmpty.!! negative index
+zip/1: (1,7) :| []
+zip/n: (1,3) :| [(2,1),(3,2),(4,3)]
+zip/lazy: 'k'
+zipWith/1: -6 :| []
+zipWith/n: -2 :| [1,1,1]
+unzip: ((1 :| [2],'a' :| "b"),(Just 1,Just 'a'))
+fromList: 'a' :| "b"
+fromList/0: NonEmpty.fromList: empty list
+toList/1: [7]
+toList/n: [3,1,2,3]
+nonEmpty: (Nothing,Just ('a' :| "b"))
+xor: (True,True,False)
+eq: (True,False,False)
+eq/lazy: False
+ord: (LT,True,LT)
+max: 7 :| []
+show: (Just (3 :| [1,2,3]),[7 :| []],'a' :| "bc")
+show/neg: -1 :| [-2]
+show/prec: ("7 :| []","(7 :| [])",(1 :| [2]) :| [3 :| [4]])
+<>: (3 :| [1,2,3,7],[1,2])
+<$: 'x' :| "xxx"
+<*>: 15 :| [25,12,22,50,100,20,40]
+*>: ('a' :| "bababab",3 :| [3,1,1,2,2,3,3])
+>>=: 3 :| [0,0,1,2,0,3,0,0]
+>>=/inf: [1,1,2,2]
+pure: 1 :| []
+foldr: ([3,1,2,3],1,1)
+foldl: (-9,-9)
+foldr1: (1,-3,7)
+fold: ("ab","3123")
+null: (False,4)
+elem: (True,True)
+maximum: (3,1)
+sum: (9,18)
+null/lazy: False
+toList/inf: [1,2,3]
+traverse: Just (6 :| [2,4,6])
+sequence: ([1 :| [3],2 :| [3]],[7 :| []])
+sconcat: ([1,2,3],"a")
+sconcat/lazy: "abc"
+sconcat/ordering: LT
+sconcat/only: (S "ab",S "abc")
+stimes: (1 :| [2,1,2],S "xxx")
+stimes/0: stimes: positive multiplier expected
+sconcat/nested: 3 :| [1,2,3,7,3,1,2,3]

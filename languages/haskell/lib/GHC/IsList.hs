@@ -16,3 +16,9 @@ instance IsList [a] where
   fromList xs = xs
   fromListN _ xs = xs
   toList xs = xs
+
+instance IsList (NonEmpty a) where
+  type Item (NonEmpty a) = a
+  fromList (a:as) = a :| as
+  fromList [] = error "NonEmpty.fromList: empty list"
+  toList ~(a :| as) = a : as

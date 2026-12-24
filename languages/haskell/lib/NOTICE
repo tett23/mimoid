@@ -22,6 +22,12 @@ kept here:
   Control/Applicative.hs the Alternative instance of ZipList
   Foreign/C/Error.hs     throwErrnoIfRetry
 
+The following modules are those of base 4.20.2.0, with fewer comments and other imports
+(ADR 0200):
+
+  Data/Foldable1.hs
+  Data/List/NonEmpty.hs
+
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places
 where values are evaluated are those of containers:

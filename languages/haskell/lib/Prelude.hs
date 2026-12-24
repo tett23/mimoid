@@ -15,7 +15,7 @@ infixr 8 ^, ^^, **
 infixl 7 *, /, %, :%, `quot`, `rem`, `div`, `mod`
 infixl 6 +, -
 infixr 6 <>
-infixr 5 :, ++
+infixr 5 :, ++, :|
 infix 4 ==, /=, <, <=, >=, >, `elem`, `notElem`
 infixl 4 <$>, <$, <*>, *>, <*
 infixr 3 &&
@@ -28,6 +28,8 @@ data Bool = False | True
 data Maybe a = Nothing | Just a
 data Either a b = Left a | Right b
 data Ordering = LT | EQ | GT
+-- For `sconcat`. A program sees it only through Data.List.NonEmpty and Data.Semigroup (ADR 0200).
+data NonEmpty a = a :| [a]
 data Int
 -- An exact integer: an immediate when it fits in 63 bits, and a heap value otherwise
 -- (ADR 0175).
@@ -530,7 +532,13 @@ class Monad m => MonadFail m where
 
 class Semigroup a where
   (<>) :: a -> a -> a
+  sconcat :: NonEmpty a -> a
   stimes :: Integral b => b -> a -> a
+  a <> b = sconcat (a :| [b])
+  sconcat (a :| as) = go a as
+    where
+      go b (c:cs) = b <> go c cs
+      go b [] = b
   stimes n x
     | n <= 0 = error "stimes: positive multiplier expected"
     | otherwise = stimesPositive n x
@@ -1847,6 +1855,42 @@ instance Foldable [] where
 instance Traversable [] where
   traverse _ [] = pure []
   traverse f (x:xs) = liftA2 (:) (f x) (traverse f xs)
+
+instance Eq a => Eq (NonEmpty a) where
+  (a :| as) == (b :| bs) = a == b && as == bs
+
+instance Ord a => Ord (NonEmpty a) where
+  compare (a :| as) (b :| bs) = case compare a b of { EQ -> compare as bs; r -> r }
+
+instance Show a => Show (NonEmpty a) where
+  showsPrec d (a :| as) =
+    showParen (d > 5) (showsPrec 6 a . showString " :| " . showsPrec 6 as)
+
+instance Semigroup (NonEmpty a) where
+  (a :| as) <> ~(b :| bs) = a :| (as ++ b : bs)
+
+instance Functor NonEmpty where
+  fmap f ~(a :| as) = f a :| map f as
+  b <$ ~(_ :| as) = b :| (b <$ as)
+
+instance Applicative NonEmpty where
+  pure a = a :| []
+  fs <*> xs = fs >>= \f -> xs >>= \x -> pure (f x)
+  liftA2 f xs ys = xs >>= \x -> ys >>= \y -> pure (f x y)
+
+instance Monad NonEmpty where
+  ~(a :| as) >>= f = b :| (bs ++ bs')
+    where
+      b :| bs = f a
+      bs' = as >>= \x -> case f x of c :| cs -> c : cs
+
+instance Foldable NonEmpty where
+  foldr f z ~(a :| as) = f a (listFoldr f z as)
+  foldl f z (a :| as) = listFoldl f (f z a) as
+  foldl1 f (a :| as) = listFoldl f a as
+
+instance Traversable NonEmpty where
+  traverse f ~(a :| as) = liftA2 (:|) (f a) (traverse f as)
 
 instance Eq a => Eq (Maybe a) where
   Nothing == Nothing = True
