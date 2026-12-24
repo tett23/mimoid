@@ -6,7 +6,9 @@ use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler,
     HandlerKind, PrimOp,
 };
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
+use mimoid_lang_common::ast_kit::{
+    Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
+};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
@@ -1561,6 +1563,18 @@ enum Binding {
         arity: usize,
         ret_float: bool,
     },
+}
+
+/// The bound parameters of a local function, and the names its body sees.
+#[derive(Default)]
+struct LocalFnHead {
+    pvars: Vec<String>,
+    pat_params: Vec<(String, Pat)>,
+    /// The argument that the cases of `function` match.
+    match_arg: Option<String>,
+    env: BTreeMap<String, Binding>,
+    scope: BTreeSet<String>,
+    mod_vars: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -4262,99 +4276,98 @@ impl LowerCtx {
         };
 
         if !fn_defs.is_empty() {
-            let mut placeholders = Vec::new();
+            // The functions of the group may call one another, so the captures of one include
+            // those of every function it reaches. The first pass passes a marker variable for the
+            // captures of each function; the second passes the captures. A function that is alone
+            // reaches only itself and needs no marker.
+            let alone = fn_defs.len() == 1;
+            let mut group = Vec::with_capacity(fn_defs.len());
             for (raw, sb) in &fn_defs {
                 let sym = self.fresh.fresh(&clean_sym(raw));
-                let raw_arity = count_strict_arity(sb);
+                let marker = (!alone).then(|| format!("{sym}__caps"));
                 env_after.insert(
                     raw.clone(),
                     Binding::LocalFn {
                         sym: sym.clone(),
-                        caps: Vec::new(),
-                        arity: raw_arity,
+                        caps: marker.iter().cloned().collect(),
+                        arity: count_strict_arity(sb),
                         ret_float: false,
                     },
                 );
-                placeholders.push((raw.clone(), *sb, sym));
+                group.push((raw.clone(), *sb, sym, marker));
             }
-            for (raw, sb, sym) in placeholders {
+            let markers: Vec<String> = group.iter().filter_map(|g| g.3.clone()).collect();
+            let mut first_pass = Vec::with_capacity(group.len());
+            let mut free = Vec::with_capacity(group.len());
+            for (_, sb, _, _) in &group {
                 let saved_mod_vars = self.local_mod_vars.clone();
-                let mut inner_env = env_after.clone();
-                let mut inner_scope = scope_after.clone();
-                let (mut pvars, pat_params) = if let Some(fp) = sb.child_rule("FunParams") {
-                    self.bind_fun_params(fp, &mut inner_env, &mut inner_scope)?
-                } else {
-                    (Vec::new(), Vec::new())
+                let mut head = LocalFnHead {
+                    env: env_after.clone(),
+                    scope: scope_after.clone(),
+                    ..LocalFnHead::default()
                 };
-                let farg_v = if extract_function_match_cases(sb).is_some() {
+                head.scope.extend(markers.iter().cloned());
+                if let Some(fp) = sb.child_rule("FunParams") {
+                    (head.pvars, head.pat_params) =
+                        self.bind_fun_params(fp, &mut head.env, &mut head.scope)?;
+                }
+                if extract_function_match_cases(sb).is_some() {
                     let av = self.fresh.fresh("_farg");
-                    inner_scope.insert(av.clone());
-                    pvars.push(av.clone());
-                    Some(av)
-                } else {
-                    None
-                };
-
-                let lower_fn_body = |s: &mut LowerCtx,
-                                     e_map: &BTreeMap<String, Binding>,
-                                     sc: &BTreeSet<String>|
-                 -> Result<FrontendExpr, String> {
-                    s.wrap_param_patterns(&pat_params, e_map, sc, |s2, e2, s2_sc| {
-                        if let Some(ref av) = farg_v {
-                            let mc = extract_function_match_cases(sb).unwrap();
-                            s2.lower_match_cases(av, mc, e2, s2_sc)
-                                .map(TypedExpr::scalar)
-                        } else if let Some(se) = sb
-                            .child_rule("FunBody")
-                            .and_then(|fb| fb.child_rule("SeqExpr"))
-                            .or_else(|| sb.child_rule("SeqExpr"))
-                        {
-                            s2.lower_seq_expr(se, e2, s2_sc)
-                        } else {
-                            Ok(TypedExpr::scalar(unit()))
-                        }
-                    })
-                    .map(|t| t.expr)
-                };
-
-                let tmp_body = lower_fn_body(self, &inner_env, &inner_scope)?;
-
-                let bound: BTreeSet<String> = pvars.iter().cloned().collect();
-                let mut fvs = BTreeSet::new();
-                collect_free_vars(&tmp_body, &bound, &mut fvs);
-                let caps: Vec<String> = fvs
-                    .into_iter()
-                    .filter(|v| scope_after.contains(v))
-                    .collect();
-
-                let final_body = if caps.is_empty() {
-                    tmp_body
-                } else {
-                    env_after.insert(
-                        raw.clone(),
-                        Binding::LocalFn {
-                            sym: sym.clone(),
-                            caps: caps.clone(),
-                            arity: pvars.len(),
-                            ret_float: false,
-                        },
-                    );
-                    inner_env.insert(
-                        raw,
-                        Binding::LocalFn {
-                            sym: sym.clone(),
-                            caps: caps.clone(),
-                            arity: pvars.len(),
-                            ret_float: false,
-                        },
-                    );
-                    lower_fn_body(self, &inner_env, &inner_scope)?
-                };
+                    head.scope.insert(av.clone());
+                    head.pvars.push(av.clone());
+                    head.match_arg = Some(av);
+                }
+                head.mod_vars = self.local_mod_vars.clone();
+                let first_inner = self.funcs.len();
+                let body = self.lower_local_fn_body(sb, &head)?;
+                let inner_funcs = self.funcs.split_off(first_inner);
                 self.local_mod_vars = saved_mod_vars;
-                let mut full_params = caps.clone();
-                full_params.extend(pvars);
+                let bound: BTreeSet<String> = head.pvars.iter().cloned().collect();
+                let mut fvs = BTreeSet::new();
+                collect_free_vars(&body, &bound, &mut fvs);
+                fvs.retain(|v| scope_after.contains(v) || markers.contains(v));
+                free.push(fvs);
+                first_pass.push((head, body, inner_funcs));
+            }
+            let group_caps = resolve_group_captures(&markers, &free);
+            for (k, (raw, _, sym, _)) in group.iter().enumerate() {
+                let binding = Binding::LocalFn {
+                    sym: sym.clone(),
+                    caps: group_caps[k].clone(),
+                    arity: first_pass[k].0.pvars.len(),
+                    ret_float: false,
+                };
+                for env in first_pass
+                    .iter_mut()
+                    .map(|(head, ..)| &mut head.env)
+                    .chain([&mut env_after])
+                {
+                    // A parameter may hide the name of a function of the group.
+                    if matches!(env.get(raw), Some(Binding::LocalFn { sym: s, .. }) if s == sym) {
+                        env.insert(raw.clone(), binding.clone());
+                    }
+                }
+            }
+            for (k, (head, first_body, inner_funcs)) in first_pass.into_iter().enumerate() {
+                let (_, sb, sym, _) = &group[k];
+                let relower =
+                    !group_caps[k].is_empty() || free[k].iter().any(|v| markers.contains(v));
+                if alone || !relower {
+                    self.funcs.extend(inner_funcs);
+                }
+                let body = if relower {
+                    let saved_mod_vars =
+                        std::mem::replace(&mut self.local_mod_vars, head.mod_vars.clone());
+                    let body = self.lower_local_fn_body(sb, &head);
+                    self.local_mod_vars = saved_mod_vars;
+                    body?
+                } else {
+                    first_body
+                };
+                let mut full_params = group_caps[k].clone();
+                full_params.extend(head.pvars);
                 self.funcs
-                    .push(simple_fn(sym, false, full_params, final_body));
+                    .push(simple_fn(sym.clone(), false, full_params, body));
             }
         }
 
@@ -5412,6 +5425,31 @@ impl LowerCtx {
             }
         }
         Ok((pvars, pat_params))
+    }
+
+    /// The body of a local function whose parameters `head` binds.
+    fn lower_local_fn_body(
+        &mut self,
+        sb: &CstNode,
+        head: &LocalFnHead,
+    ) -> Result<FrontendExpr, String> {
+        self.wrap_param_patterns(&head.pat_params, &head.env, &head.scope, |s, env, scope| {
+            if let Some(av) = &head.match_arg
+                && let Some(cases) = extract_function_match_cases(sb)
+            {
+                s.lower_match_cases(av, cases, env, scope)
+                    .map(TypedExpr::scalar)
+            } else if let Some(se) = sb
+                .child_rule("FunBody")
+                .and_then(|fb| fb.child_rule("SeqExpr"))
+                .or_else(|| sb.child_rule("SeqExpr"))
+            {
+                s.lower_seq_expr(se, env, scope)
+            } else {
+                Ok(TypedExpr::scalar(unit()))
+            }
+        })
+        .map(|t| t.expr)
     }
 
     fn wrap_param_patterns<F>(

@@ -1,7 +1,9 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::ast_kit::{
+    Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix, resolve_group_captures,
+};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
@@ -2404,64 +2406,92 @@ impl LowerCtx {
         }
 
         if !fn_entries.is_empty() {
-            let mut placeholders = Vec::new();
+            // The functions of the group may call one another, so the captures of one include
+            // those of every function it reaches. The first pass passes a marker variable for the
+            // captures of each function; the second passes the captures. A function that is alone
+            // reaches only itself and needs no marker.
+            let alone = fn_entries.len() == 1;
+            let mut group = Vec::with_capacity(fn_entries.len());
             for (b, fname, params, ret_f) in &fn_entries {
                 let sym = self.fresh.fresh(&clean_sym(fname));
+                let marker = (!alone).then(|| format!("{sym}__caps"));
                 env_after.insert(
                     fname.clone(),
                     Binding::LocalFn {
                         sym: sym.clone(),
-                        caps: Vec::new(),
+                        caps: marker.iter().cloned().collect(),
                         ret_float: *ret_f,
                         arity: params.len(),
                     },
                 );
-                placeholders.push((*b, fname.clone(), params.clone(), *ret_f, sym));
+                group.push((*b, fname.clone(), *ret_f, sym, marker));
             }
-            for (b, fname, _params, ret_f, sym) in placeholders {
+            let markers: Vec<String> = group.iter().filter_map(|g| g.4.clone()).collect();
+            let mut first_pass = Vec::with_capacity(group.len());
+            let mut free = Vec::with_capacity(group.len());
+            for (b, ..) in &group {
                 let mut inner_env = env_after.clone();
                 let mut inner_scope = scope_after.clone();
-                let (raw_pvars, complex_pats) =
+                inner_scope.extend(markers.iter().cloned());
+                let (pvars, complex_pats) =
                     self.prepare_fn_params(b, &mut inner_env, &mut inner_scope)?;
-                let tmp_body = self.lower_fn_block(b, &complex_pats, &inner_env, &inner_scope)?;
-                let bound: BTreeSet<String> = raw_pvars.iter().cloned().collect();
+                let first_inner = self.funcs.borrow().len();
+                let body = self.lower_fn_block(b, &complex_pats, &inner_env, &inner_scope)?;
+                let inner_funcs = self.funcs.borrow_mut().split_off(first_inner);
+                let bound: BTreeSet<String> = pvars.iter().cloned().collect();
                 let mut fvs = BTreeSet::new();
-                collect_free_vars(&tmp_body, &bound, &mut fvs);
-                let caps: Vec<String> = fvs
-                    .into_iter()
-                    .filter(|v| scope_after.contains(v))
-                    .collect();
-                let final_body = if caps.is_empty() {
-                    tmp_body
-                } else {
-                    env_after.insert(
-                        fname.clone(),
-                        Binding::LocalFn {
-                            sym: sym.clone(),
-                            caps: caps.clone(),
-                            ret_float: ret_f,
-                            arity: raw_pvars.len(),
-                        },
-                    );
-                    inner_env.insert(
-                        fname,
-                        Binding::LocalFn {
-                            sym: sym.clone(),
-                            caps: caps.clone(),
-                            ret_float: ret_f,
-                            arity: raw_pvars.len(),
-                        },
-                    );
-                    self.lower_fn_block(b, &complex_pats, &inner_env, &inner_scope)?
+                collect_free_vars(&body, &bound, &mut fvs);
+                fvs.retain(|v| scope_after.contains(v) || markers.contains(v));
+                free.push(fvs);
+                first_pass.push((
+                    pvars,
+                    complex_pats,
+                    inner_env,
+                    inner_scope,
+                    body,
+                    inner_funcs,
+                ));
+            }
+            let group_caps = resolve_group_captures(&markers, &free);
+            for (k, (_, fname, ret_f, sym, _)) in group.iter().enumerate() {
+                let binding = Binding::LocalFn {
+                    sym: sym.clone(),
+                    caps: group_caps[k].clone(),
+                    ret_float: *ret_f,
+                    arity: first_pass[k].0.len(),
                 };
-                let arity = raw_pvars.len();
-                let mut full_params = caps.clone();
-                full_params.extend(raw_pvars);
-                self.fn_ret_float.insert(sym.clone(), ret_f);
+                for env in first_pass
+                    .iter_mut()
+                    .map(|first| &mut first.2)
+                    .chain([&mut env_after])
+                {
+                    // A parameter may hide the name of a function of the group.
+                    if matches!(env.get(fname), Some(Binding::LocalFn { sym: s, .. }) if s == sym) {
+                        env.insert(fname.clone(), binding.clone());
+                    }
+                }
+            }
+            for (k, first) in first_pass.into_iter().enumerate() {
+                let (pvars, complex_pats, inner_env, inner_scope, first_body, inner_funcs) = first;
+                let (b, _, ret_f, sym, _) = &group[k];
+                let relower =
+                    !group_caps[k].is_empty() || free[k].iter().any(|v| markers.contains(v));
+                if alone || !relower {
+                    self.funcs.borrow_mut().extend(inner_funcs);
+                }
+                let body = if relower {
+                    self.lower_fn_block(b, &complex_pats, &inner_env, &inner_scope)?
+                } else {
+                    first_body
+                };
+                let arity = pvars.len();
+                let mut full_params = group_caps[k].clone();
+                full_params.extend(pvars);
+                self.fn_ret_float.insert(sym.clone(), *ret_f);
                 self.fn_arities.insert(sym.clone(), arity);
                 self.funcs
                     .borrow_mut()
-                    .push(simple_fn(sym, false, full_params, final_body));
+                    .push(simple_fn(sym.clone(), false, full_params, body));
             }
         }
 
