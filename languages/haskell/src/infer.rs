@@ -844,6 +844,9 @@ pub struct Infer<'p> {
     next_local_number: u32,
     /// The number of the scopes in `locals` that are outside of the innermost `static`.
     static_scope: usize,
+    /// The variables bound so far, from left to right, by the patterns that are being matched
+    /// together. A view pattern uses them (ADR 0136). `None` outside such patterns.
+    pat_left: Option<Vec<(String, Ty)>>,
     /// The declared fixities of local bindings.
     local_fixities: Fixities,
     op_fixities: HashMap<Key, Fixity>,
@@ -3390,7 +3393,7 @@ impl Infer<'_> {
         if es.len() == 2 {
             let src = self.expr(es[1])?;
             return self.with_patterns_in(&es[..1], |s| {
-                let (pt, binds) = s.pat_expr(es[0])?;
+                let (pt, binds) = s.patterns(|s| s.pat_expr(es[0]))?;
                 s.unify_at(&list(pt), &src, "a list comprehension generator")?;
                 s.with_pattern_vars(binds, |s| s.list_comp(head, rest))
             });
@@ -3412,7 +3415,7 @@ impl Infer<'_> {
         if es.len() == 2 {
             let src = self.expr(es[1])?;
             return self.with_patterns(&es[..1], |s| {
-                let (pt, binds) = s.pat_expr(es[0])?;
+                let (pt, binds) = s.patterns(|s| s.pat_expr(es[0]))?;
                 s.unify_at(&pt, &src, "a pattern guard")?;
                 s.with_pattern_vars(binds, |s| s.check_guards(rest, k))
             });
@@ -3468,8 +3471,11 @@ impl Infer<'_> {
         self.with_patterns_in(&pats, |s| {
             let mut binds = Vec::new();
             let mut args = Vec::new();
-            for lp in &pats {
-                let (t, b) = s.lam_pat(lp)?;
+            let typed = s.patterns(|s| {
+                let typed = pats.iter().map(|lp| s.lam_pat(lp));
+                typed.collect::<R<Vec<_>>>()
+            })?;
+            for (t, b) in typed {
                 args.push(t);
                 binds.extend(b);
             }
@@ -3505,15 +3511,18 @@ impl Infer<'_> {
         let res = self.fresh();
         for a in alts {
             self.with_patterns(&a.pats, |s| {
-                let mut binds: Vec<(String, Ty)> = first
-                    .iter()
-                    .map(|t| ("cases".to_owned(), t.clone()))
-                    .collect();
-                for (p, at) in a.pats.iter().zip(&args) {
-                    let (t, b) = s.pat_simple(p)?;
-                    s.unify_at(at, &t, "a \\cases pattern")?;
-                    binds.extend(b);
-                }
+                let binds = s.patterns(|s| {
+                    let mut binds: Vec<(String, Ty)> = first
+                        .iter()
+                        .map(|t| s.pat_var("cases".to_owned(), t.clone()))
+                        .collect();
+                    for (p, at) in a.pats.iter().zip(&args) {
+                        let (t, b) = s.pat_simple(p)?;
+                        s.unify_at(at, &t, "a \\cases pattern")?;
+                        binds.extend(b);
+                    }
+                    Ok(binds)
+                })?;
                 s.alt_rhs(a.rhs, a.wc, binds, &res)
             })?;
         }
@@ -3536,7 +3545,7 @@ impl Infer<'_> {
         let pat = at.child_rule("OpExpr").ok_or("bad alternative")?;
         let rhs = at.child_rule("CaseRhs").ok_or("bad alternative")?;
         self.with_patterns(&[pat], |s| {
-            let (pt, binds) = s.pat_op(pat)?;
+            let (pt, binds) = s.patterns(|s| s.pat_op(pat))?;
             s.unify_at(scrut, &pt, "a case pattern")?;
             s.alt_rhs(rhs, at.child_rule("WhereClause"), binds, res)
         })
@@ -3644,7 +3653,7 @@ impl Infer<'_> {
             self.unify_at(&tapp(m.clone(), a.clone()), &rhs, "a do binding")?;
             return self.with_patterns_in(&es[..1], |st| {
                 let failable = st.failable_patterns;
-                let (pt, binds) = st.pat_expr(es[0])?;
+                let (pt, binds) = st.patterns(|s| s.pat_expr(es[0]))?;
                 st.unify_at(&a, &pt, "a do pattern")?;
                 if st.failable_patterns > failable {
                     let id = st.want(s, Pred::new("Prelude.MonadFail", m.clone()));
@@ -3970,6 +3979,32 @@ fn unlifted_name(t: &Ty) -> Option<String> {
 type PatRes = (Ty, Vec<(String, Ty)>);
 
 impl Infer<'_> {
+    /// Runs `f` on patterns that are matched together from left to right.
+    fn patterns<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let outer = self.pat_left.replace(Vec::new());
+        let r = f(self);
+        self.pat_left = outer;
+        r
+    }
+
+    fn pat_var(&mut self, name: String, t: Ty) -> (String, Ty) {
+        if let Some(left) = &mut self.pat_left {
+            left.push((name.clone(), t.clone()));
+        }
+        (name, t)
+    }
+
+    fn as_pat(&mut self, ap: &CstNode) -> R<PatRes> {
+        let v = ap.child_rule("VarId").map(text).unwrap_or_default();
+        let inner = ap.child_rule("SimpleExpr").ok_or("bad as pattern")?;
+        let t = self.fresh();
+        let bind = self.pat_var(v, t.clone());
+        let (it, mut b) = self.pat_simple(inner)?;
+        self.unify_at(&t, &it, "an as pattern")?;
+        b.push(bind);
+        Ok((t, b))
+    }
+
     fn pat_expr(&mut self, e: &CstNode) -> R<PatRes> {
         let oe = e.child_rule("OpExpr").ok_or("bad pattern")?;
         let (t, b) = self.pat_op(oe)?;
@@ -4153,7 +4188,16 @@ impl Infer<'_> {
             return Err("bad view pattern".to_owned());
         }
         let failable = self.failable_patterns;
-        let f_ty = self.expr(es[0])?;
+        let left = self.pat_left.take();
+        let f_ty = match &left {
+            Some(vars) => {
+                let givens = self.pattern_givens.clone();
+                let binds = mono_binds(vars.clone());
+                self.with_givens(&givens, |s| s.with_scope(binds, |s| s.expr(es[0])))
+            }
+            None => self.expr(es[0]),
+        }?;
+        self.pat_left = left;
         self.failable_patterns = failable;
         let scrut_ty = self.fresh();
         let res_ty = self.fresh();
@@ -4206,11 +4250,7 @@ impl Infer<'_> {
             return self.pat_simple(inner);
         }
         if let Some(ap) = se.child_rule("AsPat") {
-            let v = ap.child_rule("VarId").map(text).unwrap_or_default();
-            let inner = ap.child_rule("SimpleExpr").ok_or("bad as pattern")?;
-            let (t, mut b) = self.pat_simple(inner)?;
-            b.push((v, t.clone()));
-            return Ok((t, b));
+            return self.as_pat(ap);
         }
         if let Some(rb) = se.child_rule("RecordBraces") {
             let qn = se.child_rule("QName").ok_or("bad record pattern")?;
@@ -4272,7 +4312,7 @@ impl Infer<'_> {
                     self.pat_expr(e)?
                 } else {
                     let t = self.fresh();
-                    (t.clone(), vec![(f.clone(), t)])
+                    (t.clone(), vec![self.pat_var(f.clone(), t)])
                 };
                 self.unify_at(&fts[idx], &pt, &format!("the field pattern '{f}'"))?;
                 binds.extend(b);
@@ -4280,7 +4320,7 @@ impl Infer<'_> {
             if has_dots {
                 for (idx, f) in fields.iter().enumerate() {
                     if !seen.contains(f) {
-                        binds.push((f.clone(), fts[idx].clone()));
+                        binds.push(self.pat_var(f.clone(), fts[idx].clone()));
                     }
                 }
             }
@@ -4323,7 +4363,7 @@ impl Infer<'_> {
                 return self.ctor_pat(qn, &n, Vec::new());
             }
             let t = self.fresh();
-            return Ok((t.clone(), vec![(n, t)]));
+            return Ok((t.clone(), vec![self.pat_var(n, t)]));
         }
         Err(format!("unsupported pattern '{}'", text(se)))
     }
@@ -4384,11 +4424,7 @@ impl Infer<'_> {
             return self.pat_simple(inner);
         }
         if let Some(ap) = lp.child_rule("AsPat") {
-            let v = ap.child_rule("VarId").map(text).unwrap_or_default();
-            let inner = ap.child_rule("SimpleExpr").ok_or("bad as pattern")?;
-            let (t, mut b) = self.pat_simple(inner)?;
-            b.push((v, t.clone()));
-            return Ok((t, b));
+            return self.as_pat(ap);
         }
         if lp.child_rule("Underscore").is_some() {
             return Ok((self.fresh(), Vec::new()));
@@ -4418,7 +4454,7 @@ impl Infer<'_> {
                 return self.ctor_pat(qn, &n, Vec::new());
             }
             let t = self.fresh();
-            return Ok((t.clone(), vec![(n, t)]));
+            return Ok((t.clone(), vec![self.pat_var(n, t)]));
         }
         Err(format!("unsupported pattern '{}'", text(lp)))
     }
@@ -4857,7 +4893,7 @@ impl Infer<'_> {
             self.with_patterns(&[lhs], |s| {
                 let mut binds = Vec::new();
                 let mut args = Vec::new();
-                for (pt, b) in s.lhs_pats(lhs)? {
+                for (pt, b) in s.patterns(|s| s.lhs_pats(lhs))? {
                     args.push(pt);
                     binds.extend(b);
                 }
@@ -5886,6 +5922,7 @@ impl<'p> Infer<'p> {
             local_dicts: HashMap::new(),
             pattern_dicts: HashMap::new(),
             pattern_givens: Vec::new(),
+            pat_left: None,
             opened_patterns: 0,
             failable_patterns: 0,
             local_groups: Vec::new(),
@@ -7082,7 +7119,7 @@ impl<'p> Infer<'p> {
             let (inst_ty, _) = self.instantiate(&sig_scheme);
             let (arg_tys, res_ty) = split_fun(&inst_ty, params.len());
             let opened = self.opened_patterns;
-            let (rhs_ty, rhs_binds) = self.pat_expr(&pat_rhs)?;
+            let (rhs_ty, rhs_binds) = self.patterns(|s| s.pat_expr(&pat_rhs))?;
             if self.opened_patterns > opened {
                 return Err(format!(
                     "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"
