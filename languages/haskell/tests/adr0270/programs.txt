@@ -1,0 +1,488 @@
+# Programs of ADR 0270 and what GHC 9.10.3 prints. The form is that of adr0202/programs.txt.
+=== synonym: number, matched at Int
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = putStrLn (case (1 :: Int) of { One -> "yes"; _ -> "no" })
+--- output
+yes
+=== synonym: number, matched at Integer
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = putStrLn (case (1 :: Integer) of { One -> "yes"; _ -> "no" })
+--- output
+yes
+=== synonym: number, matched at Double
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = putStrLn (case (1.5 :: Double) of { One -> "yes"; _ -> "no" })
+--- output
+no
+=== synonym: number, matched at Int and Double
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = print (case (1 :: Int) of { One -> True; _ -> False }, case (1 :: Double) of { One -> True; _ -> False })
+--- output
+(True,True)
+=== invalid: number, matched at String
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = putStrLn (case "a" of { One -> "yes"; _ -> "no" })
+--- error
+no instance for 'Num String'
+=== synonym: number, built at Int
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = print (One + (2 :: Int))
+--- output
+3
+=== synonym: number, built at Double
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = print (One + (2.5 :: Double))
+--- output
+3.5
+=== synonym: number, built at the default type
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+main = print One
+--- output
+1
+=== synonym: signature with both constraints, Int and Double
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One :: (Eq a, Num a) => a
+pattern One = 1
+main = print (case (1 :: Int) of { One -> True; _ -> False }, case (1 :: Double) of { One -> True; _ -> False }, One + (2 :: Int))
+--- output
+(True,True,3)
+=== synonym: signature at Int
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One :: Int
+pattern One = 1
+main = print (case 1 of { One -> True; _ -> False }, One + 2)
+--- output
+(True,3)
+=== synonym: signature at Double
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One :: Double
+pattern One = 1
+main = print (case 1 of { One -> True; _ -> False }, One + 2)
+--- output
+(True,3.0)
+=== invalid: signature without the constraint
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One :: a
+pattern One = 1
+main = print (case (1 :: Int) of { One -> True; _ -> False })
+--- error
+could not deduce 'Eq
+=== invalid: signature without Eq
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One :: Num a => a
+pattern One = 1
+main = print (case (1 :: Int) of { One -> True; _ -> False })
+--- error
+could not deduce 'Eq
+=== synonym: fraction at Double
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Half = 0.5
+main = print (case (0.5 :: Double) of { Half -> True; _ -> False }, Half + 1 :: Double)
+--- output
+(True,1.5)
+=== synonym: negative number
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Neg = -1
+main = print (case (-1 :: Int) of { Neg -> True; _ -> False }, Neg + (3 :: Int))
+--- output
+(True,2)
+=== synonym: number inside a constructor
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern J = Just 1
+main = print (case Just (1 :: Int) of { J -> True; _ -> False }, J :: Maybe Double)
+--- output
+(True,Just 1.0)
+=== synonym: number and a parameter
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern P x = (1, x)
+main = print (case (1 :: Int, 'c') of { P x -> x; _ -> 'n' }, P True :: (Double, Bool))
+--- output
+('c',(1.0,True))
+=== synonym: two numbers of two types
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern P = (1, 2)
+main = print (case (1 :: Int, 2 :: Double) of { P -> True; _ -> False })
+--- output
+True
+=== synonym: no constraint
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern P x = (x, True)
+main = print (case ('a', True) of { P x -> x; _ -> 'n' }, P (3 :: Int))
+--- output
+('a',(3,True))
+=== synonym: string
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern S = "ab"
+main = print (case "ab" of { S -> True; _ -> False }, S)
+--- output
+(True,"ab")
+=== synonym: character
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern S = 'a'
+main = print (case 'a' of { S -> True; _ -> False }, S)
+--- output
+(True,'a')
+=== synonym: view pattern with ==
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Two <- ((== 2) -> True)
+main = print (case (2 :: Int) of { Two -> True; _ -> False }, case (3 :: Double) of { Two -> True; _ -> False })
+--- output
+(True,False)
+=== synonym: view pattern with > and a result
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Big n <- (big -> Just n)
+big :: (Ord a, Num a) => a -> Maybe a
+big n = if n > 9 then Just (n - 9) else Nothing
+main = print (case (12 :: Int) of { Big n -> n; _ -> 0 }, case (12.5 :: Double) of { Big n -> n; _ -> 0 })
+--- output
+(3,3.5)
+=== synonym: view pattern with show
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Shown s <- (show -> s)
+main = print (case (12 :: Int) of { Shown s -> s }, case True of { Shown s -> s })
+--- output
+("12","True")
+=== synonym: explicit builder with a constraint
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Inc n <- (subtract 1 -> n) where { Inc n = n + 1 }
+main = print (case (5 :: Int) of { Inc n -> n }, Inc (2.5 :: Double))
+--- output
+(4,3.5)
+=== invalid: explicit builder, constraint only in the builder
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern W n <- Just n where { W n = Just (n + 1) }
+main = print (case Just (5 :: Int) of { W n -> n; _ -> 0 }, W (2.5 :: Double))
+--- error
+could not deduce 'Num
+=== invalid: the matcher at a type without the constraint of the builder
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern W n <- Just n where { W n = Just (n + 1) }
+main = print (case Just True of { W n -> n; _ -> False })
+--- error
+could not deduce 'Num
+=== synonym: record with a number
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern R {fld} = (1, fld)
+main = print (fld (1 :: Int, 'c'), case (1 :: Double, True) of { R {fld = f} -> f; _ -> False })
+--- output
+('c',True)
+=== synonym: record update with a number
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern R {fld} = (1, fld)
+main = print ((1 :: Int, 'c') { fld = 'd' })
+--- output
+(1,'d')
+=== synonym: synonym that uses a synonym
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+pattern JustOne = Just One
+main = print (case Just (1 :: Int) of { JustOne -> True; _ -> False }, JustOne :: Maybe Double)
+--- output
+(True,Just 1.0)
+=== order: synonym that uses a later synonym
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern JustOne = Just One
+pattern One = 1
+main = print (case Just (1 :: Int) of { JustOne -> True; _ -> False })
+--- output
+True
+=== synonym: synonym in a function without a signature
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+f One = "one"
+f _ = "other"
+main = putStrLn (f (1 :: Int) ++ f (2.5 :: Double))
+--- output
+oneother
+=== synonym: synonym in a function with a signature
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+f :: (Eq a, Num a) => a -> String
+f One = "one"
+f _ = "other"
+main = putStrLn (f (1 :: Int) ++ f (2.5 :: Double))
+--- output
+oneother
+=== invalid: synonym in a function without the constraint
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+f :: a -> String
+f One = "one"
+f _ = "other"
+main = putStrLn (f (1 :: Int))
+--- error
+could not deduce 'Eq
+=== synonym: synonym in a lambda and a let
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern P x = (1, x)
+main = print ((\(P x) -> x) (1 :: Int, 'c'), let { P y = (1 :: Double, True) } in y)
+--- output
+('c',True)
+=== synonym: user type with a Num instance
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One = 1
+newtype V = V Int deriving (Eq, Show)
+instance Num V where { V a + V b = V (a + b); V a * V b = V (a * b); abs = id; signum = id; negate (V a) = V (negate a); fromInteger n = V (fromInteger n * 10) }
+main = print (case V 10 of { One -> True; _ -> False }, One + V 1)
+--- output
+(True,V 11)
+=== synonym: user class in a view pattern
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+class C a where { c :: a -> Int }
+instance C Bool where { c _ = 7 }
+instance C Char where { c _ = 8 }
+pattern Cc n <- (c -> n)
+main = print (case True of { Cc n -> n }, case 'x' of { Cc n -> n })
+--- output
+(7,8)
+=== invalid: ambiguous view pattern
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Q <- ((\v -> show (read v)) -> "1")
+main = putStrLn (case "1" of { Q -> "yes"; _ -> "no" })
+--- error
+ambiguous type variable
+=== exported: exported number
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (case (1 :: Int) of { One -> True; _ -> False }, One + (2.5 :: Double))
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern One = 1
+--- output
+(True,3.5)
+=== exported: exported view pattern
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (case (2 :: Int) of { Two -> True; _ -> False })
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern Two <- ((== 2) -> True)
+--- output
+True
+=== exported: exported record
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (fld (1 :: Int, 'c'))
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern R {fld} = (1, fld)
+--- output
+'c'
+=== invalid: restricted number in a view pattern
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (case 1 of { Q -> True; _ -> False })
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+x = 1
+pattern Q <- ((== x) -> True)
+--- error
+ambiguous type variable
+=== invalid: restricted number in a view pattern, wrong type
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (case (1 :: Int) of { Q -> True; _ -> False })
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+x = 1
+pattern Q <- ((== x) -> True)
+--- error
+ambiguous type variable
+=== synonym: signature with two contexts
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern One :: (Eq a, Num a) => () => a
+pattern One = 1
+main = print (case (1 :: Int) of { One -> True; _ -> False }, One + (2.5 :: Double))
+--- output
+(True,3.5)
+=== order: the view function is defined later, without a signature
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8)
+f (Half n) = n
+f n = n
+pattern Half n <- (half -> Just n)
+half n = if even n then Just (n `div` 2) else Nothing
+--- output
+(0,4)
+=== invalid: recursive synonym
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern P <- (f -> True)
+f P = True
+f _ = False
+main = print (case 'a' of { P -> True; _ -> False })
+--- error
+recursive pattern synonym 'P'
+=== synonym: synonym in an instance method
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+class K a where { k :: a -> Bool }
+instance K Int where { k One = True; k _ = False }
+instance (Eq a, Num a) => K (Maybe a) where { k (Just One) = True; k _ = False }
+pattern One = 1
+main = print (k (1 :: Int), k (Just (1 :: Double)), k (Just (2 :: Integer)))
+--- output
+(True,True,False)
+=== synonym: fixed-width integer
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import Data.Word
+pattern Top = 255
+main = print (case (255 :: Word8) of { Top -> True; _ -> False }, Top :: Word8)
+--- output
+(True,255)
+=== exported: field of an exported record at two types
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (fld (1 :: Int, 'c'), fld (2 :: Double, 'd'))
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern R {fld} <- (snd -> fld)
+--- output
+('c','d')
+=== synonym: restricted number, fixed by another use
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+x = 1
+y = x + (1 :: Int)
+pattern Q <- ((== x) -> True)
+main = print (case (1 :: Int) of { Q -> True; _ -> False }, y)
+--- output
+(True,2)
+=== synonym: pattern-bound value in a view pattern
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+(a, b) = (1, 'c')
+pattern Q <- ((== b) -> True)
+main = print (case 'c' of { Q -> True; _ -> False }, a)
+--- output
+(True,1)
+=== synonym: a restricted number that the type does not mention
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+x = 1
+pattern Q <- (const x -> 1)
+main = print (case 'a' of { Q -> True; _ -> False })
+--- output
+True
+=== order: field and local variable with one name
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern R {x} <- (f -> x)
+f x = [x]
+main = print (x 'a', case 'b' of { R {x = y} -> y })
+--- output
+("a","b")
+=== synonym: update of two fields, one of another type
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern R {aa, bb} = (False, aa, bb)
+main = print ((False, 'c', True) { bb = 'd' })
+--- output
+(False,'c','d')
+=== order: field selector before the synonym
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+a = fld (1 :: Int, 'c')
+g p = p { fld = True }
+pattern R {fld} = (1, fld)
+main = print (a, g (1 :: Double, 'x'))
+--- output
+('c',(1,True))
+=== order: synonym, view, use
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Half n <- (half -> Just n)
+half n = if even n then Just (n `div` 2) else Nothing
+f (Half n) = n
+f n = n
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8, f (10 :: Int))
+--- output
+(0,4,5)
+=== order: synonym, use, view
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+pattern Half n <- (half -> Just n)
+f (Half n) = n
+f n = n
+half n = if even n then Just (n `div` 2) else Nothing
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8, f (10 :: Int))
+--- output
+(0,4,5)
+=== order: view, synonym, use
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+half n = if even n then Just (n `div` 2) else Nothing
+pattern Half n <- (half -> Just n)
+f (Half n) = n
+f n = n
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8, f (10 :: Int))
+--- output
+(0,4,5)
+=== order: view, use, synonym
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+half n = if even n then Just (n `div` 2) else Nothing
+f (Half n) = n
+f n = n
+pattern Half n <- (half -> Just n)
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8, f (10 :: Int))
+--- output
+(0,4,5)
+=== order: use, synonym, view
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+f (Half n) = n
+f n = n
+pattern Half n <- (half -> Just n)
+half n = if even n then Just (n `div` 2) else Nothing
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8, f (10 :: Int))
+--- output
+(0,4,5)
+=== order: use, view, synonym
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+f (Half n) = n
+f n = n
+half n = if even n then Just (n `div` 2) else Nothing
+pattern Half n <- (half -> Just n)
+main = print (case (3 :: Int) of { Half n -> n; _ -> 0 }, f 8, f (10 :: Int))
+--- output
+(0,4,5)
+=== exported: number, matched and built at two types
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+g One = True
+g _ = False
+main = print ((One + (2 :: Int), One + (2.5 :: Double)), (g (1 :: Int), g (1.5 :: Double)))
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern One = 1
+--- output
+((3,3.5),(True,False))
+=== exported: re-exported through a third module
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import C
+g One = True
+g _ = False
+main = print ((One + (2 :: Int), One + (2.5 :: Double)), (g (1 :: Int), g (1.5 :: Double)))
+--- file C.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module C (pattern One) where
+import B
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern One = 1
+--- output
+((3,3.5),(True,False))
+=== exported: view pattern at two types
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+import B
+main = print (case (2 :: Int) of { Two -> True; _ -> False }, case (2.5 :: Double) of { Two -> True; _ -> False })
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B where
+pattern Two <- ((== 2) -> True)
+--- output
+(True,False)

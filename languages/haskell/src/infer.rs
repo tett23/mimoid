@@ -122,6 +122,14 @@ pub struct PatSynInfo {
     pub scheme: Scheme,
 }
 
+/// A record update through a pattern synonym: the dictionaries of its matcher and its builder.
+#[derive(Clone, Debug)]
+pub struct SynonymUpdate {
+    pub synonym: PatSynInfo,
+    pub match_dicts: Vec<Dict>,
+    pub build_dicts: Vec<Dict>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CtorInfo {
     pub name: String,
@@ -357,7 +365,7 @@ pub struct TypeInfo {
     pub cases_lambdas: BTreeSet<Key>,
     /// Record updates, by `RecordBraces` node, whose fields belong to a pattern synonym
     /// (ADR 0183).
-    pub synonym_updates: HashMap<Key, PatSynInfo>,
+    pub synonym_updates: HashMap<Key, SynonymUpdate>,
     /// The parameters for the dictionaries of each argument and field value whose quantified
     /// type has constraints (ADR 0183).
     pub quantified_args: HashMap<Key, Vec<String>>,
@@ -868,7 +876,7 @@ pub struct Infer<'p> {
     pat_bind_raw: Vec<(Key, Vec<Ty>)>,
     enum_raw: Vec<(Key, usize)>,
     cases_lambdas: BTreeSet<Key>,
-    synonym_updates: HashMap<Key, PatSynInfo>,
+    synonym_updates_raw: Vec<(Key, PatSynInfo, Vec<usize>, Vec<usize>)>,
     do_raw: Vec<(Key, usize)>,
     do_fail_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
@@ -924,10 +932,10 @@ pub struct Infer<'p> {
     pending: BTreeMap<String, Vec<(String, Ty)>>,
 }
 
+#[derive(Clone)]
 struct PatSynDecl {
     name: String,
     has_sig: bool,
-    has_view: bool,
     params: Vec<String>,
     is_record: bool,
     match_sym: String,
@@ -936,7 +944,6 @@ struct PatSynDecl {
     builder: Option<PatSynBuilder>,
     bidirectional: bool,
     scheme: Scheme,
-    checked: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -1037,15 +1044,21 @@ impl<'p> Infer<'p> {
         }
     }
 
-    fn quantify_ty(&self, ty: &Ty) -> Scheme {
-        let z = self.zonk(ty);
-        let mut order = Vec::new();
-        z.vars(&mut order);
+    /// Replaces the solved variables of a scheme, and quantifies over the others.
+    fn close_scheme(&self, s: &Scheme) -> Scheme {
+        let z = self.zonk_scheme(s);
+        let mut open = Vec::new();
+        z.ty.vars(&mut open);
+        let gen_at = |t: &Ty| gen_over(t, z.ngen, &open);
         Scheme {
-            ngen: order.len() as u32,
-            preds: Vec::new(),
-            equalities: Vec::new(),
-            ty: gen_over(&z, &order),
+            ngen: z.ngen + open.len() as u32,
+            preds: z.preds.iter().map(|p| p.map(gen_at)).collect(),
+            equalities: z
+                .equalities
+                .iter()
+                .map(|(a, b)| (gen_at(a), gen_at(b)))
+                .collect(),
+            ty: gen_at(&z.ty),
         }
     }
 
@@ -1236,6 +1249,13 @@ impl<'p> Infer<'p> {
             let ids = preds.into_iter().map(|p| self.want(node, p)).collect();
             return (t, ids);
         }
+        (t, ids)
+    }
+
+    /// Instantiates `s` for a use at `node`, with the constraints of the use.
+    fn use_scheme(&mut self, node: &CstNode, s: &Scheme) -> (Ty, Vec<usize>) {
+        let (t, preds) = self.instantiate(s);
+        let ids = preds.into_iter().map(|p| self.want(node, p)).collect();
         (t, ids)
     }
 
@@ -1906,15 +1926,15 @@ impl TyConv<'_, '_> {
     }
 }
 
-/// Generalizes the type variables of `vars` order into `Gen` indices.
-fn gen_over(t: &Ty, order: &[u32]) -> Ty {
+/// Replaces the variables `order` of a type by `Gen(first)` and so on.
+fn gen_over(t: &Ty, first: u32, order: &[u32]) -> Ty {
     match t {
         Ty::Var(v) => match order.iter().position(|w| w == v) {
-            Some(i) => Ty::Gen(i as u32),
+            Some(i) => Ty::Gen(first + i as u32),
             None => t.clone(),
         },
-        Ty::App(a, b) => tapp(gen_over(a, order), gen_over(b, order)),
-        Ty::Forall(q) => q.map(&|t| gen_over(t, order)),
+        Ty::App(a, b) => tapp(gen_over(a, first, order), gen_over(b, first, order)),
+        Ty::Forall(q) => q.map(&|t| gen_over(t, first, order)),
         t => t.clone(),
     }
 }
@@ -3111,7 +3131,7 @@ impl Infer<'_> {
                 }
                 self.check_signed(raw, |_| false)?;
                 let sym = ps.builder_sym.clone().unwrap_or_default();
-                let (t, _) = self.instantiate(&ps.scheme);
+                let (t, ids) = self.use_scheme(node, &ps.scheme);
                 self.occ_raw.push((
                     key(node),
                     base_of(raw).to_owned(),
@@ -3120,7 +3140,7 @@ impl Infer<'_> {
                         sym,
                         arity: ps.params.len(),
                     }),
-                    Vec::new(),
+                    ids,
                     t.clone(),
                 ));
                 return Ok(t);
@@ -3713,10 +3733,10 @@ impl Infer<'_> {
             ));
         }
         let arity = ps.params.len();
-        let (old, _) = self.instantiate(&ps.scheme);
+        let (old, old_ids) = self.use_scheme(rb, &ps.scheme);
         let (old_args, old_res) = split_fun(&old, arity);
         self.unify_at(&old_res, base, "a record update")?;
-        let (new, _) = self.instantiate(&ps.scheme);
+        let (new, new_ids) = self.use_scheme(rb, &ps.scheme);
         let (new_args, new_res) = split_fun(&new, arity);
         for ((f, old), new) in ps.params.iter().zip(&old_args).zip(&new_args) {
             let what = format!("the field '{f}'");
@@ -3731,7 +3751,8 @@ impl Infer<'_> {
             };
             self.unify_at(new, &et, &what)?;
         }
-        self.synonym_updates.insert(key(rb), ps.clone());
+        self.synonym_updates_raw
+            .push((key(rb), ps.clone(), old_ids, new_ids));
         Ok(new_res)
     }
 
@@ -3775,13 +3796,7 @@ impl Infer<'_> {
                 } else {
                     return Err(self.lookup_ctor(&c).unwrap_err());
                 };
-                let is_ctor = matches!(resolved, Resolved::Global(ValKind::Ctor));
-                let (ct, preds) = self.instantiate(&ct);
-                let ids = preds
-                    .into_iter()
-                    .filter(|_| is_ctor)
-                    .map(|p| self.want(qn, p))
-                    .collect();
+                let (ct, ids) = self.use_scheme(qn, &ct);
                 self.occ_raw.push((
                     key(qn),
                     base_of(&c).to_owned(),
@@ -4160,18 +4175,18 @@ impl Infer<'_> {
                 args.len()
             ));
         }
+        let (ct, ids) = match &ctor {
+            Some(ci) => (self.open_ctor(node, ci), Vec::new()),
+            None => self.use_scheme(node, &scheme),
+        };
         self.occ_raw.push((
             key(node),
             base_of(c).to_owned(),
             res_module,
             resolved,
-            Vec::new(),
+            ids,
             tcon("()"),
         ));
-        let ct = match &ctor {
-            Some(ci) => self.open_ctor(node, ci),
-            None => self.instantiate(&scheme).0,
-        };
         self.note_ctor_pattern(ctor.as_ref());
         let (fts, res) = split_fun(&ct, arity);
         let mut binds = Vec::new();
@@ -4288,9 +4303,9 @@ impl Infer<'_> {
                 } else {
                     return Err(self.lookup_ctor(&c).unwrap_err());
                 };
-            let ct = match &ctor {
-                Some(ci) => self.open_ctor(qn, ci),
-                None => self.instantiate(&scheme).0,
+            let (ct, ids) = match &ctor {
+                Some(ci) => (self.open_ctor(qn, ci), Vec::new()),
+                None => self.use_scheme(qn, &scheme),
             };
             self.note_ctor_pattern(ctor.as_ref());
             let (fts, res) = split_fun(&ct, arity);
@@ -4329,7 +4344,7 @@ impl Infer<'_> {
                 base_of(&c).to_owned(),
                 res_module,
                 resolved,
-                Vec::new(),
+                ids,
                 tcon("()"),
             ));
             return Ok((res, binds));
@@ -4667,6 +4682,16 @@ fn is_strict_binding(pb: &CstNode) -> bool {
             [se] => se.child_rule("BangPat").is_some(),
             _ => false,
         })
+}
+
+/// The fields that record patterns, constructions and updates in `n` name.
+fn field_refs_in(n: &CstNode, out: &mut BTreeSet<String>) {
+    if !n.is_token && n.kind == "FieldBind" {
+        out.insert(field_name(n));
+    }
+    for c in &n.children {
+        field_refs_in(c, out);
+    }
 }
 
 /// Names a declaration refers to (approximation by name text), for dependency order.
@@ -5187,10 +5212,32 @@ impl Infer<'_> {
             .flat_map(|(id, b)| b.names().into_iter().map(move |n| (n, id.clone())))
             .filter(|(n, _)| !schemes.contains_key(n))
             .collect();
+        // A pattern synonym takes its place among the bindings: a view pattern uses functions, and
+        // the functions use the synonym. An explicit builder is checked later (ADR 0270).
+        let synonyms: BTreeMap<String, CstNode> = self
+            .pat_syn_decls
+            .iter()
+            .filter(|d| top && !d.has_sig)
+            .map(|d| (d.name.clone(), d.pat_rhs.clone()))
+            .collect();
+        order.extend(synonyms.keys().cloned());
+        // A field of a record synonym stands for the synonym. A local variable may have the name of
+        // a field, so such a reference must not make a cycle.
+        let field_owner: BTreeMap<String, String> = self
+            .pat_syn_decls
+            .iter()
+            .filter(|d| d.is_record && synonyms.contains_key(&d.name))
+            .flat_map(|d| d.params.iter().map(|p| (p.clone(), d.name.clone())))
+            .collect();
+        let nodes = bindings
+            .iter()
+            .map(|(id, b)| (id, b.clauses()))
+            .chain(synonyms.iter().map(|(n, rhs)| (n, vec![rhs])));
         let mut deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (id, b) in &bindings {
+        let mut weak: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (id, clauses) in nodes {
             let mut r = BTreeSet::new();
-            for c in b.clauses() {
+            for c in &clauses {
                 refs_in(c, &mut r);
             }
             if top {
@@ -5203,18 +5250,42 @@ impl Infer<'_> {
                     .collect();
                 r.extend(own);
             }
-            deps.insert(
-                id.clone(),
-                r.iter()
-                    .filter_map(|x| binding_of.get(x))
-                    .cloned()
-                    .collect(),
-            );
+            let mut fields = BTreeSet::new();
+            for c in &clauses {
+                field_refs_in(c, &mut fields);
+            }
+            let owners = |names: &BTreeSet<String>| -> BTreeSet<String> {
+                let owners = names.iter().filter_map(|x| field_owner.get(x));
+                owners.cloned().collect()
+            };
+            let mut strong = owners(&fields);
+            strong.extend(r.iter().filter_map(|x| {
+                let synonym = synonyms.contains_key(x).then_some(x);
+                binding_of.get(x).or(synonym).cloned()
+            }));
+            // The parameters of a record synonym are local to it.
+            let mut all = owners(&r);
+            all.remove(id);
+            all.extend(strong.iter().cloned());
+            weak.insert(id.clone(), all);
+            deps.insert(id.clone(), strong);
+        }
+        let cyclic = |c: &Vec<String>| c.len() > 1 && c.iter().any(|n| synonyms.contains_key(n));
+        if !sccs(&order, &weak).iter().any(cyclic) {
+            deps = weak;
         }
         self.publish(schemes, top, None, true, true);
         for comp in sccs(&order, &deps) {
-            let comp: Vec<&Binding> = comp.iter().map(|id| &bindings[id]).collect();
-            self.infer_scc(&comp, schemes, top)?;
+            match comp.iter().find(|n| synonyms.contains_key(*n)) {
+                Some(n) if comp.len() > 1 || deps[n].contains(n) => {
+                    return Err(format!("recursive pattern synonym '{n}'"));
+                }
+                Some(n) => self.infer_pat_syn(n)?,
+                None => {
+                    let comp: Vec<&Binding> = comp.iter().map(|id| &bindings[id]).collect();
+                    self.infer_scc(&comp, schemes, top)?;
+                }
+            }
         }
         // Bindings with signatures.
         for (n, cl) in &g.funs {
@@ -5473,7 +5544,7 @@ impl Infer<'_> {
         }
         let (equal, params): (Vec<_>, Vec<_>) =
             params.into_iter().partition(|(p, _)| p.class == EQUAL);
-        let of_scheme = |p: &Pred| p.map(|t| gen_over(&self.zonk(t), &quant));
+        let of_scheme = |p: &Pred| p.map(|t| gen_over(&self.zonk(t), 0, &quant));
         let preds: Vec<Pred> = params.iter().map(|(p, _)| of_scheme(p)).collect();
         let (_, equalities) = split_equalities(equal.iter().map(|(p, _)| of_scheme(p)).collect());
         let dicts: Vec<String> = params.iter().map(|(_, d)| d.clone()).collect();
@@ -5483,7 +5554,7 @@ impl Infer<'_> {
                 ngen: quant.len() as u32,
                 preds: preds.clone(),
                 equalities: equalities.clone(),
-                ty: gen_over(&self.zonk(&tys[n]), &quant),
+                ty: gen_over(&self.zonk(&tys[n]), 0, &quant),
             };
             inferred.insert(n.clone(), s);
             if top {
@@ -5947,7 +6018,7 @@ impl<'p> Infer<'p> {
             own_pat_syns: Vec::new(),
             foreign_types: BTreeMap::new(),
             cases_lambdas: BTreeSet::new(),
-            synonym_updates: HashMap::new(),
+            synonym_updates_raw: Vec::new(),
             bundled: BTreeMap::new(),
             defers: false,
             is_lib: false,
@@ -6112,6 +6183,7 @@ pub fn infer_module(
     let mut info = inf.finish()?;
     let first = typeable_from - n_old;
     info.typeable_instances = info.module_instances.split_off(first);
+    inf.close_pat_syns();
     let iface = inf.interface(m)?;
     let own_ctors: Vec<Arc<CtorInfo>> = inf
         .scope
@@ -7037,8 +7109,8 @@ impl<'p> Infer<'p> {
                 for (f, ft) in params.iter().zip(arg_tys) {
                     let sel_scheme = Scheme {
                         ngen: scheme.ngen,
-                        preds: Vec::new(),
-                        equalities: Vec::new(),
+                        preds: scheme.preds.clone(),
+                        equalities: scheme.equalities.clone(),
                         ty: fun(res_ty.clone(), ft),
                     };
                     self.own_top.insert(
@@ -7058,7 +7130,6 @@ impl<'p> Infer<'p> {
             self.pat_syn_decls.push(PatSynDecl {
                 name,
                 has_sig,
-                has_view,
                 params,
                 is_record,
                 match_sym,
@@ -7067,140 +7138,198 @@ impl<'p> Infer<'p> {
                 builder,
                 bidirectional,
                 scheme,
-                checked: false,
             });
         }
         Ok(())
     }
 
-    fn check_pat_syns(&mut self, early: bool) -> R<()> {
-        let indices: Vec<usize> = self
-            .pat_syn_decls
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| {
-                !d.checked
-                    && if early {
-                        !d.has_sig && !d.has_view && d.builder.is_none()
-                    } else {
-                        true
-                    }
-            })
-            .map(|(i, _)| i)
-            .collect();
-        for idx in indices {
-            let (
-                name,
-                has_sig,
-                params,
-                is_record,
-                match_sym,
-                builder_sym,
-                pat_rhs,
-                builder,
-                bidirectional,
-                sig_scheme,
-            ) = {
-                let d = &mut self.pat_syn_decls[idx];
-                d.checked = true;
-                (
-                    d.name.clone(),
-                    d.has_sig,
-                    d.params.clone(),
-                    d.is_record,
-                    d.match_sym.clone(),
-                    d.builder_sym.clone(),
-                    d.pat_rhs.clone(),
-                    d.builder.clone(),
-                    d.bidirectional,
-                    d.scheme.clone(),
-                )
+    /// The type of the right side of a pattern synonym, unified with `ty`.
+    fn pat_syn_rhs(&mut self, d: &PatSynDecl, ty: &Ty) -> R<()> {
+        let name = &d.name;
+        let (arg_tys, res_ty) = split_fun(ty, d.params.len());
+        let opened = self.opened_patterns;
+        let (rhs_ty, rhs_binds) = self.patterns(|s| s.pat_expr(&d.pat_rhs))?;
+        if self.opened_patterns > opened {
+            return Err(format!(
+                "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"
+            ));
+        }
+        self.unify_at(&res_ty, &rhs_ty, &format!("pattern synonym '{name}'"))?;
+        for (p, at) in d.params.iter().zip(&arg_tys) {
+            let (_, bt) = rhs_binds.iter().find(|(bn, _)| bn == p).ok_or_else(|| {
+                format!("pattern synonym '{name}' parameter '{p}' is not bound in RHS")
+            })?;
+            let what = format!("parameter '{p}' of pattern synonym '{name}'");
+            self.unify_at(at, bt, &what)?;
+        }
+        Ok(())
+    }
+
+    /// Infers a pattern synonym without a signature. The constraints of its pattern become
+    /// parameters of the matcher and of the builder (ADR 0270).
+    fn infer_pat_syn(&mut self, name: &str) -> R<()> {
+        let Some(d) = self.pat_syn_decls.iter().find(|d| d.name == name).cloned() else {
+            return Ok(());
+        };
+        let outer = self.level;
+        self.level += 1;
+        let args: Vec<Ty> = d.params.iter().map(|_| self.fresh()).collect();
+        let res = self.fresh();
+        let ty = funs(args, res);
+        let start = self.evidence.len();
+        let r = self.pat_syn_rhs(&d, &ty);
+        self.level = outer;
+        if r.is_err() {
+            return self.first_failure(r);
+        }
+        let mut quant = Vec::new();
+        self.zonk(&ty).vars(&mut quant);
+        quant.retain(|v| self.levels[*v as usize] > outer && !self.rigid[*v as usize]);
+        let mut params = Vec::new();
+        self.solve(outer, &quant, &mut params, true)?;
+        self.note_failures(start, &format!(" (in '{name}')"));
+        self.first_failure(Ok(()))?;
+        // A constraint on a type variable of the synonym that belongs to a restricted value. Only a
+        // later use could solve it, and the matcher cannot take it as a parameter.
+        let mut open = Vec::new();
+        self.zonk(&ty).vars(&mut open);
+        let blocked = self.wanted.iter().filter(|w| w.root >= start).find(|w| {
+            let mut used = Vec::new();
+            for t in &self.evidence[w.id].pred.args {
+                self.zonk(t).vars(&mut used);
+            }
+            used.iter().any(|v| open.contains(v))
+        });
+        if let Some(w) = blocked {
+            let p = display_pred(&self.zonk_pred(&self.evidence[w.id].pred));
+            let e = format!("ambiguous type variable: cannot solve '{p}' (in '{name}')");
+            return Err(at_place(w.place, &e));
+        }
+        // A parameter can have variables that the type does not have.
+        for t in params.iter().flat_map(|(p, _)| &p.args) {
+            self.zonk(t).vars(&mut quant);
+        }
+        quant.retain(|v| {
+            self.prune(&Ty::Var(*v)) == Ty::Var(*v)
+                && self.levels[*v as usize] > outer
+                && !self.rigid[*v as usize]
+        });
+        let (equal, params): (Vec<_>, Vec<_>) =
+            params.into_iter().partition(|(p, _)| p.class == EQUAL);
+        let of_scheme = |p: &Pred| p.map(|t| gen_over(&self.zonk(t), 0, &quant));
+        let (_, equalities) = split_equalities(equal.iter().map(|(p, _)| of_scheme(p)).collect());
+        let scheme = Scheme {
+            ngen: quant.len() as u32,
+            preds: params.iter().map(|(p, _)| of_scheme(p)).collect(),
+            equalities,
+            ty: gen_over(&self.zonk(&ty), 0, &quant),
+        };
+        let mut shown = scheme.clone();
+        shown
+            .preds
+            .retain(|p| !self.is_defaulted_constraint(&scheme, p));
+        self.check_unambiguous(place(&d.pat_rhs), name, &shown)?;
+        let dicts = params.into_iter().map(|(_, n)| n).collect();
+        self.binding_dicts.insert(name.to_owned(), dicts);
+        self.publish_pat_syn(&d, &scheme);
+        Ok(())
+    }
+
+    /// Checks the pattern synonyms with signatures, and then every explicit builder against the
+    /// type of its pattern synonym.
+    fn check_pat_syns(&mut self) -> R<()> {
+        let decls = self.pat_syn_decls.clone();
+        for d in decls.iter().filter(|d| d.has_sig) {
+            let stem = crate::lower::clean_hs_sym(&d.name);
+            let params: Vec<String> = (0..d.scheme.preds.len())
+                .map(|i| format!("_dict_{stem}_{i}"))
+                .collect();
+            self.binding_dicts.insert(d.name.clone(), params.clone());
+            self.check_sig_scoped(&d.name, &d.scheme, &params, &[], None, &|s, t| {
+                s.pat_syn_rhs(d, t)
+            })?;
+            self.publish_pat_syn(d, &d.scheme);
+        }
+        for d in &decls {
+            let Some(builder) = &d.builder else {
+                continue;
             };
-            let (inst_ty, _) = self.instantiate(&sig_scheme);
-            let (arg_tys, res_ty) = split_fun(&inst_ty, params.len());
-            let opened = self.opened_patterns;
-            let (rhs_ty, rhs_binds) = self.patterns(|s| s.pat_expr(&pat_rhs))?;
-            if self.opened_patterns > opened {
-                return Err(format!(
-                    "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"
-                ));
-            }
-            self.unify_at(&res_ty, &rhs_ty, &format!("pattern synonym '{name}'"))?;
-            for (p, at) in params.iter().zip(&arg_tys) {
-                let (_, bt) = rhs_binds.iter().find(|(bn, _)| bn == p).ok_or_else(|| {
-                    format!("pattern synonym '{name}' parameter '{p}' is not bound in RHS")
-                })?;
-                self.unify_at(
-                    at,
-                    bt,
-                    &format!("parameter '{p}' of pattern synonym '{name}'"),
-                )?;
-            }
-            match &builder {
-                Some(PatSynBuilder::Expr(b_params, b_body)) => {
-                    let binds: Vec<(String, Ty)> = b_params
-                        .iter()
-                        .cloned()
-                        .zip(arg_tys.iter().cloned())
-                        .collect();
-                    let bt = self.with_scope(mono_binds(binds), |s| s.expr(b_body))?;
-                    self.unify_at(
-                        &res_ty,
-                        &bt,
-                        &format!("builder of pattern synonym '{name}'"),
-                    )?;
+            let name = &d.name;
+            let scheme = self
+                .own_pat_syns
+                .iter()
+                .find(|p| p.name == *name)
+                .map(|p| p.scheme.clone())
+                .ok_or("internal: a pattern synonym without a type")?;
+            let dicts = self.binding_dicts.get(name).cloned().unwrap_or_default();
+            self.check_sig_scoped(name, &scheme, &dicts, &[], None, &|s, t| match builder {
+                PatSynBuilder::Expr(params, body) => {
+                    let (arg_tys, res_ty) = split_fun(t, params.len());
+                    let binds = params.iter().cloned().zip(arg_tys).collect();
+                    let bt = s.with_scope(mono_binds(binds), |s| s.expr(body))?;
+                    let what = format!("builder of pattern synonym '{name}'");
+                    s.unify_at(&res_ty, &bt, &what)
                 }
-                Some(PatSynBuilder::Clauses { clauses, .. }) => {
-                    let clauses: Vec<&CstNode> = clauses.iter().collect();
-                    self.clauses(&clauses, &funs(arg_tys.clone(), res_ty.clone()))?;
+                PatSynBuilder::Clauses { clauses, .. } => {
+                    s.clauses(&clauses.iter().collect::<Vec<_>>(), t)
                 }
-                None => {}
-            }
-            let final_scheme = if has_sig {
-                sig_scheme
-            } else {
-                self.quantify_ty(&funs(arg_tys.clone(), res_ty.clone()))
-            };
-            let info = PatSynInfo {
-                name: name.clone(),
-                module: self.module.clone(),
-                params: params.clone(),
-                is_record,
-                match_sym,
-                builder_sym: builder_sym.clone(),
-                pat_rhs,
-                builder,
-                bidirectional,
-                scheme: final_scheme.clone(),
-            };
-            self.scope.add_pat_syn(name.clone(), info.clone());
-            self.scope
-                .add_pat_syn(format!("{}.{name}", self.module), info.clone());
-            self.own_pat_syns.push(info);
-            if let Some(sym) = builder_sym
-                && let Some(v) = self.own_top.get_mut(&name)
-            {
-                Arc::make_mut(v).scheme = final_scheme.clone();
-                Arc::make_mut(v).kind = ValKind::Fn {
-                    sym,
-                    arity: params.len(),
-                };
-            }
-            if is_record {
-                let (s_args, s_res) = split_fun(&final_scheme.ty, params.len());
-                for (f, ft) in params.iter().zip(s_args) {
-                    if let Some(v) = self.own_top.get_mut(f) {
-                        Arc::make_mut(v).scheme = Scheme {
-                            ngen: final_scheme.ngen,
-                            preds: Vec::new(),
-                            equalities: Vec::new(),
-                            ty: fun(s_res.clone(), ft),
-                        };
-                    }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn publish_pat_syn(&mut self, d: &PatSynDecl, scheme: &Scheme) {
+        let info = PatSynInfo {
+            name: d.name.clone(),
+            module: self.module.clone(),
+            params: d.params.clone(),
+            is_record: d.is_record,
+            match_sym: d.match_sym.clone(),
+            builder_sym: d.builder_sym.clone(),
+            pat_rhs: d.pat_rhs.clone(),
+            builder: d.builder.clone(),
+            bidirectional: d.bidirectional,
+            scheme: scheme.clone(),
+        };
+        self.scope.add_pat_syn(d.name.clone(), info.clone());
+        self.scope
+            .add_pat_syn(format!("{}.{}", self.module, d.name), info.clone());
+        self.type_pat_syn_values(&info);
+        self.own_pat_syns.push(info);
+    }
+
+    /// Gives the builder and the field selectors of a pattern synonym their types.
+    fn type_pat_syn_values(&mut self, ps: &PatSynInfo) {
+        if ps.builder_sym.is_some()
+            && let Some(v) = self.own_top.get_mut(&ps.name)
+        {
+            Arc::make_mut(v).scheme = ps.scheme.clone();
+        }
+        if ps.is_record {
+            let (args, res) = split_fun(&ps.scheme.ty, ps.params.len());
+            for (f, ft) in ps.params.iter().zip(args) {
+                if let Some(v) = self.own_top.get_mut(f) {
+                    Arc::make_mut(v).scheme = Scheme {
+                        ty: fun(res.clone(), ft),
+                        ..ps.scheme.clone()
+                    };
                 }
             }
         }
-        Ok(())
+    }
+
+    /// Gives every pattern synonym its final type, which no longer refers to the type variables of
+    /// this module (ADR 0270).
+    fn close_pat_syns(&mut self) {
+        let mut synonyms = std::mem::take(&mut self.own_pat_syns);
+        for ps in &mut synonyms {
+            ps.scheme = self.close_scheme(&ps.scheme);
+            self.type_pat_syn_values(ps);
+            for name in [ps.name.clone(), format!("{}.{}", self.module, ps.name)] {
+                self.scope.add_pat_syn(name, ps.clone());
+            }
+        }
+        self.own_pat_syns = synonyms;
     }
 
     /// `crate::derive` makes the instances of the Prelude classes by their unqualified names.
@@ -7643,7 +7772,7 @@ impl<'p> Infer<'p> {
                 }
                 let context: Vec<Pred> = context
                     .iter()
-                    .map(|p| p.map(|t| gen_over(t, order)))
+                    .map(|p| p.map(|t| gen_over(t, 0, order)))
                     .collect();
                 let known = &mut self.new_instances[*id - old].context;
                 if *known != context {
@@ -7745,11 +7874,10 @@ impl<'p> Infer<'p> {
         {
             return Err(at_place(place(fb), "a top-level binding cannot be strict"));
         }
-        self.check_pat_syns(true)?;
         self.default_decl(decls)?;
         self.binding_group(&binds, true)?;
         self.use_main(m, decls)?;
-        self.check_pat_syns(false)?;
+        self.check_pat_syns()?;
         // Class default methods.
         for (class, cb) in &di.classes {
             if self.defers {
@@ -8295,7 +8423,21 @@ impl<'p> Infer<'p> {
         info.local_dicts = std::mem::take(&mut self.local_dicts);
         info.pattern_dicts = std::mem::take(&mut self.pattern_dicts);
         info.cases_lambdas = std::mem::take(&mut self.cases_lambdas);
-        info.synonym_updates = std::mem::take(&mut self.synonym_updates);
+        for (k, synonym, old, new) in std::mem::take(&mut self.synonym_updates_raw) {
+            let finals = |ids: Vec<usize>| -> R<Vec<Dict>> {
+                ids.into_iter().map(|i| self.finalize(i)).collect()
+            };
+            let match_dicts = finals(old).map_err(|e| format!("{e} in a record update"))?;
+            let build_dicts = finals(new).map_err(|e| format!("{e} in a record update"))?;
+            info.synonym_updates.insert(
+                k,
+                SynonymUpdate {
+                    synonym,
+                    match_dicts,
+                    build_dicts,
+                },
+            );
+        }
         Ok(())
     }
 
