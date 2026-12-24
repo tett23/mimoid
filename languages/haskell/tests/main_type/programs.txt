@@ -239,3 +239,74 @@ mp
 (main, x) = (Just (), 1)
 --- error
 1:2:
+=== an exported main that an import defines too
+module Main (main) where
+import M
+main = putStrLn "own"
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- error
+ambiguous name 'main': defined in Main, M
+=== a source without a header has two main
+import M
+main = putStrLn "own"
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- error
+ambiguous name 'main': defined in Main, M
+=== an own main beside a qualified import
+module Main (main) where
+import qualified M
+main = putStrLn "own"
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+own
+=== Main exports itself beside an imported main
+module Main (module Main) where
+import M
+main = putStrLn "own"
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+own
+=== main is not exported
+module Main (go) where
+main = putStrLn "x"
+go = 1
+--- error
+the module 'Main' does not export its 'main'
+=== an imported main is not exported
+module Main (go) where
+import M
+go = 1
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- error
+the module 'Main' does not export its 'main'
+=== a strict main
+!main = putStrLn "bang"
+--- error
+a top-level binding cannot be strict
+=== a strict pattern at the top level
+module Main (main) where
+!(a, b) = (1, 2)
+main = print (a + b)
+--- error
+a top-level binding cannot be strict
+=== an operator with the name of the strict mark
+module Main (main) where
+x ! y = x
+main = print (1 ! 2)
+--- output
+1
