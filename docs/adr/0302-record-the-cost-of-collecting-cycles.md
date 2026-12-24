@@ -1,6 +1,6 @@
 # ADR 0302: 循環の回収の速さを、合否の条件から記録に変える
 
-Status: accepted-pending {"depends":["docs/adr/0209-reclaim-cyclic-lazy-values.md"]}
+Status: accepted {"depends":["docs/adr/0209-reclaim-cyclic-lazy-values.md"]}
 
 ## 文脈
 
