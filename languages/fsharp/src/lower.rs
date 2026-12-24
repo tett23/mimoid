@@ -5,10 +5,11 @@ use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix, resolve_group_captures,
 };
 use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
     make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
-    try_catch, unescape_string, unit, var, while_loop,
+    try_catch, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, LiteralValue, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
@@ -5276,12 +5277,10 @@ fn lower_const(c: &CstNode) -> Result<TypedExpr, String> {
             .strip_prefix('\'')
             .and_then(|x| x.strip_suffix('\''))
             .unwrap_or("");
-        let decoded = unescape_string(inner);
-        return Ok(TypedExpr::scalar(int(decoded
-            .chars()
-            .next()
-            .map(|ch| ch as i64)
-            .unwrap_or(0))));
+        let code = escape::fsharp(inner, true).and_then(|codes| escape::single(&codes));
+        return Ok(TypedExpr::scalar(int(
+            code.map_err(|e| escape::at(tok, &e))?
+        )));
     }
     if let Some(tok) = find_first_token_kind(c, "StringLit") {
         let s = tok.text.strip_suffix('B').unwrap_or(&tok.text);
@@ -5293,7 +5292,9 @@ fn lower_const(c: &CstNode) -> Result<TypedExpr, String> {
         } else if let Some(inner) = s.strip_prefix("@\"").and_then(|x| x.strip_suffix('"')) {
             inner.replace("\"\"", "\"")
         } else if let Some(inner) = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-            unescape_string(inner)
+            escape::fsharp(inner, false)
+                .map(|codes| escape::lossy_text(&codes))
+                .map_err(|e| escape::at(tok, &e))?
         } else {
             s.to_owned()
         };

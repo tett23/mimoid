@@ -3,10 +3,11 @@
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
 use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, if_else,
     int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
-    unescape_string, unit, var,
+    unit, unsupported, var,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -3023,8 +3024,10 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(self.lift_closure(vec![p], body, scope)));
         }
         if let Some(sl) = sre.child_rule("StrLit") {
-            let s = str_lit(extract_str_lit(sl));
-            let text = TypedExpr::text(s);
+            let text = match extract_str_lit(sl) {
+                Ok(s) => TypedExpr::text(str_lit(s)),
+                Err(e) => return Ok(TypedExpr::text(unsupported(&mut self.fresh, &e))),
+            };
             if let Some(r) = self.lower_decided_name(sl, vec![text.clone()]) {
                 return r;
             }
@@ -3431,7 +3434,7 @@ impl LowerCtx {
             return Ok(Pat::As(name, Box::new(self.lower_simple_pat(inner_se)?)));
         }
         if let Some(sl) = sre.child_rule("StrLit") {
-            return Ok(Pat::Str(extract_str_lit(sl)));
+            return Ok(Pat::Str(extract_str_lit(sl)?));
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
             let mut items = Vec::new();
@@ -4495,14 +4498,22 @@ pub(super) fn extract_clause_lhs<'n>(
     extract_clause_lhs_from_ca(def.child_rule("ClauseAt")?, fixities)
 }
 
-pub(super) fn extract_str_lit(sl: &CstNode) -> String {
+/// The text of a string without `\\{..}` on one line.
+pub(super) fn extract_str_lit(sl: &CstNode) -> Result<String, String> {
     let txt = sl.collect_text();
-    let inner = txt
-        .trim()
+    let txt = txt.trim();
+    let hashes = txt.len() - txt.trim_start_matches('#').len();
+    let marks = "#".repeat(hashes);
+    let inner = txt[hashes..]
         .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or("");
-    unescape_string(inner)
+        .and_then(|s| s.strip_suffix(&marks))
+        .and_then(|s| s.strip_suffix('"'));
+    match inner {
+        Some(s) if !(s.starts_with("\"\"") || sl.find_first("Expr").is_some()) => {
+            escape::text(escape::idris(s, hashes)).map_err(|e| escape::at(sl, &e))
+        }
+        _ => Err(escape::at(sl, "unsupported string")),
+    }
 }
 
 fn split_top_level_arrows(s: &str) -> Vec<&str> {
@@ -4604,11 +4615,10 @@ fn lower_idr_constant(c: &CstNode) -> Result<TypedExpr, String> {
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
             .unwrap_or("");
-        return Ok(TypedExpr::scalar(int(unescape_string(inner)
-            .chars()
-            .next()
-            .map(|ch| ch as i64)
-            .unwrap_or(0))));
+        let code = escape::single(&escape::idris(inner, 0));
+        return Ok(TypedExpr::scalar(int(
+            code.map_err(|e| escape::at(tok, &e))?
+        )));
     }
     if let Some(tok) = find_token_kind(c, "NumberTok") {
         let s = tok.text.trim();

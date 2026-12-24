@@ -6,12 +6,13 @@ use mimoid::frontend_ir::{
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
+use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit,
-    unsupported, var, while_loop,
+    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
+    while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -2698,7 +2699,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        if let Some(lit) = atom.child_rule("Literal") {
+        if let Some(lit) = atom_literal(atom) {
             return lower_koka_literal(lit);
         }
         if let Some(te) = atom.child_rule("TupleExpr") {
@@ -3246,6 +3247,12 @@ pub fn parse_hex_float(s: &str) -> Option<f64> {
     Some(if neg { -v } else { v })
 }
 
+/// The literal that an atom is. A raw string is directly under the atom.
+pub(crate) fn atom_literal(atom: &CstNode) -> Option<&CstNode> {
+    atom.child_rule("Literal")
+        .or_else(|| atom.children.iter().find(|c| c.kind == "RawStringLit"))
+}
+
 fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
     if let Some(tok) = find_token_kind(lit, "FloatLit") {
         let clean: String = tok.text.chars().filter(|c| *c != '_').collect();
@@ -3294,11 +3301,16 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
             .unwrap_or("");
-        return Ok(TypedExpr::scalar(int(unescape_string(inner)
-            .chars()
-            .next()
-            .map(|c| c as i64)
-            .unwrap_or(0))));
+        let code = escape::koka(inner).and_then(|codes| escape::single(&codes));
+        return Ok(TypedExpr::scalar(int(
+            code.map_err(|e| escape::at(tok, &e))?
+        )));
+    }
+    if let Some(tok) = find_token_kind(lit, "RawStringLit") {
+        let text = tok.text.trim_start_matches('r').trim_matches('#');
+        let inner = text.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+        let inner = inner.ok_or_else(|| escape::at(tok, "invalid raw string"))?;
+        return Ok(TypedExpr::text(str_lit(inner)));
     }
     if let Some(tok) = find_token_kind(lit, "StringLit") {
         let inner = tok
@@ -3306,7 +3318,10 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
             .unwrap_or(&tok.text);
-        return Ok(TypedExpr::text(str_lit(unescape_string(inner))));
+        let text = escape::koka(inner).map(|codes| escape::lossy_text(&codes));
+        return Ok(TypedExpr::text(str_lit(
+            text.map_err(|e| escape::at(tok, &e))?,
+        )));
     }
     Ok(TypedExpr::scalar(int(0)))
 }

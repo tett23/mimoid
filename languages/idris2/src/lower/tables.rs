@@ -219,7 +219,7 @@ pub(super) fn parse_run_elab_derive(red: &CstNode) -> Option<DeriveSpec> {
     let first = args.first()?;
     let mut targets = Vec::new();
     for sl in first.find_all("StrLit") {
-        let s = extract_str_lit(sl);
+        let s = extract_str_lit(sl).ok()?;
         if !s.is_empty() {
             targets.push(s);
         }

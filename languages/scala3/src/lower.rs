@@ -16,10 +16,11 @@ use crate::typeck::{
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, rt_println,
-    simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
+    simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -6003,7 +6004,9 @@ impl LowerCtx {
                     let txt = if is_raw {
                         seg.to_owned()
                     } else {
-                        unescape_string(seg)
+                        escape::scala(seg)
+                            .and_then(escape::text)
+                            .map_err(|e| escape::at(ch, &e))?
                     };
                     parts.push(str_lit(txt));
                 }
@@ -7689,8 +7692,9 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
             .unwrap_or("");
-        let decoded = unescape_string(inner);
-        let code = decoded.chars().next().map(|c| c as i64).unwrap_or(0);
+        let code = escape::scala(inner)
+            .and_then(|codes| escape::single(&codes))
+            .map_err(|e| escape::at(tok, &e))?;
         return Ok(TypedExpr::scalar(int(code)).with_ty(Ty::Con("Char".to_owned())));
     }
     if let Some(tok) = find_token_kind(lit, "StringLiteral") {
@@ -7701,7 +7705,9 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
         {
             inner.to_owned()
         } else if let Some(inner) = tok.text.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
-            unescape_string(inner)
+            escape::scala(inner)
+                .and_then(escape::text)
+                .map_err(|e| escape::at(tok, &e))?
         } else {
             tok.text.clone()
         };
