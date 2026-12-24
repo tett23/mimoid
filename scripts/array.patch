@@ -1,3 +1,453 @@
+--- a/Data/Array/Base.hs
++++ b/Data/Array/Base.hs
+@@ -16,10 +16,5 @@
+ module Data.Array.Base where
+ 
+-import Control.Monad.ST.Lazy ( strictToLazyST )
+-import qualified Control.Monad.ST.Lazy as Lazy (ST)
+ import Data.Ix ( Ix, range, index, inRange, rangeSize )
+-import Foreign.C.Types
+-import Foreign.StablePtr
+-
+ import Data.Char
+ import GHC.Arr          ( STArray, unsafeIndex )
+@@ -27,19 +22,12 @@
+ import qualified GHC.Arr as ArrST
+ import GHC.ST           ( ST(..), runST )
+-import GHC.Base         ( IO(..), divInt# )
+ import GHC.Exts
+-import GHC.Ptr          ( nullPtr, nullFunPtr )
+-import GHC.Show         ( appPrec )
+-import GHC.Stable       ( StablePtr(..) )
+-import GHC.Read         ( expectP, parens, Read(..) )
+-import GHC.Int          ( Int8(..),  Int16(..),  Int32(..),  Int64(..) )
+-import GHC.Word         ( Word8(..), Word16(..), Word32(..), Word64(..) )
+-import GHC.IO           ( stToIO )
++import GHC.Int          ( Int8,  Int16,  Int32,  Int64 )
++import GHC.Internal.FixedWidth
++import GHC.Word         ( Word8, Word16, Word32, Word64 )
++import Control.Monad.ST ( stToIO )
+ import GHC.IOArray      ( IOArray(..),
+                           newIOArray, unsafeReadIOArray, unsafeWriteIOArray )
+-import Text.Read.Lex    ( Lexeme(Ident) )
+-import Text.ParserCombinators.ReadPrec ( prec, ReadPrec, step )
+ 
+-#include "MachDeps.h"
+ 
+ class IArray a e where
+@@ -340,5 +328,5 @@
+ showsIArray :: (IArray a e, Ix i, Show i, Show e) => Int -> a i e -> ShowS
+ showsIArray p a =
+-    showParen (p > appPrec) $
++    showParen (p > 10) $
+     showString "array " .
+     shows (bounds a) .
+@@ -346,11 +334,4 @@
+     shows (assocs a)
+ 
+-readIArray :: (IArray a e, Ix i, Read i, Read e) => ReadPrec (a i e)
+-readIArray = parens $ prec appPrec $
+-               do expectP (Ident "array")
+-                  theBounds <- step readPrec
+-                  vals   <- step readPrec
+-                  return (array theBounds vals)
+-
+ instance IArray UArray Bool where
+     {-# INLINE bounds #-}
+@@ -420,36 +401,4 @@
+     unsafeAccumArray f initialValue lu ies = runST (unsafeAccumArrayUArray f initialValue lu ies)
+ 
+-instance IArray UArray (Ptr a) where
+-    {-# INLINE bounds #-}
+-    bounds (UArray l u _ _) = (l,u)
+-    {-# INLINE numElements #-}
+-    numElements (UArray _ _ n _) = n
+-    {-# INLINE unsafeArray #-}
+-    unsafeArray lu ies = runST (unsafeArrayUArray lu ies nullPtr)
+-    {-# INLINE unsafeAt #-}
+-    unsafeAt (UArray _ _ _ arr#) (I# i#) = Ptr (indexAddrArray# arr# i#)
+-    {-# INLINE unsafeReplace #-}
+-    unsafeReplace arr ies = runST (unsafeReplaceUArray arr ies)
+-    {-# INLINE unsafeAccum #-}
+-    unsafeAccum f arr ies = runST (unsafeAccumUArray f arr ies)
+-    {-# INLINE unsafeAccumArray #-}
+-    unsafeAccumArray f initialValue lu ies = runST (unsafeAccumArrayUArray f initialValue lu ies)
+-
+-instance IArray UArray (FunPtr a) where
+-    {-# INLINE bounds #-}
+-    bounds (UArray l u _ _) = (l,u)
+-    {-# INLINE numElements #-}
+-    numElements (UArray _ _ n _) = n
+-    {-# INLINE unsafeArray #-}
+-    unsafeArray lu ies = runST (unsafeArrayUArray lu ies nullFunPtr)
+-    {-# INLINE unsafeAt #-}
+-    unsafeAt (UArray _ _ _ arr#) (I# i#) = FunPtr (indexAddrArray# arr# i#)
+-    {-# INLINE unsafeReplace #-}
+-    unsafeReplace arr ies = runST (unsafeReplaceUArray arr ies)
+-    {-# INLINE unsafeAccum #-}
+-    unsafeAccum f arr ies = runST (unsafeAccumUArray f arr ies)
+-    {-# INLINE unsafeAccumArray #-}
+-    unsafeAccumArray f initialValue lu ies = runST (unsafeAccumArrayUArray f initialValue lu ies)
+-
+ instance IArray UArray Float where
+     {-# INLINE bounds #-}
+@@ -484,23 +433,4 @@
+     unsafeAccumArray f initialValue lu ies = runST (unsafeAccumArrayUArray f initialValue lu ies)
+ 
+-instance IArray UArray (StablePtr a) where
+-    {-# INLINE bounds #-}
+-    bounds (UArray l u _ _) = (l,u)
+-    {-# INLINE numElements #-}
+-    numElements (UArray _ _ n _) = n
+-    {-# INLINE unsafeArray #-}
+-    unsafeArray lu ies = runST (unsafeArrayUArray lu ies nullStablePtr)
+-    {-# INLINE unsafeAt #-}
+-    unsafeAt (UArray _ _ _ arr#) (I# i#) = StablePtr (indexStablePtrArray# arr# i#)
+-    {-# INLINE unsafeReplace #-}
+-    unsafeReplace arr ies = runST (unsafeReplaceUArray arr ies)
+-    {-# INLINE unsafeAccum #-}
+-    unsafeAccum f arr ies = runST (unsafeAccumUArray f arr ies)
+-    {-# INLINE unsafeAccumArray #-}
+-    unsafeAccumArray f initialValue lu ies = runST (unsafeAccumArrayUArray f initialValue lu ies)
+-
+-nullStablePtr :: StablePtr a
+-nullStablePtr = StablePtr (unsafeCoerce# nullAddr#)
+-
+ instance IArray UArray Int8 where
+     {-# INLINE bounds #-}
+@@ -640,7 +570,4 @@
+     showsPrec = showsIArray
+ 
+-instance (Ix ix, Read ix, Read e, IArray UArray e) => Read (UArray ix e) where
+-    readPrec = readIArray
+-
+ {-# NOINLINE arrEleBottom #-}
+ arrEleBottom :: a
+@@ -835,16 +762,4 @@
+     unsafeWrite = ArrST.unsafeWriteSTArray
+ 
+-instance MArray (STArray s) e (Lazy.ST s) where
+-    {-# INLINE getBounds #-}
+-    getBounds arr = strictToLazyST (return $! ArrST.boundsSTArray arr)
+-    {-# INLINE getNumElements #-}
+-    getNumElements arr = strictToLazyST (return $! ArrST.numElementsSTArray arr)
+-    {-# INLINE newArray #-}
+-    newArray (l,u) e    = strictToLazyST (ArrST.newSTArray (l,u) e)
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead arr i    = strictToLazyST (ArrST.unsafeReadSTArray arr i)
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite arr i e = strictToLazyST (ArrST.unsafeWriteSTArray arr i e)
+-
+ data STUArray s i e = STUArray !i !i !Int (MutableByteArray# s)
+ type role STUArray nominal nominal nominal
+@@ -950,40 +865,4 @@
+         (# s2#, () #) }
+ 
+-instance MArray (STUArray s) (Ptr a) (ST s) where
+-    {-# INLINE getBounds #-}
+-    getBounds (STUArray l u _ _) = return (l,u)
+-    {-# INLINE getNumElements #-}
+-    getNumElements (STUArray _ _ n _) = return n
+-    {-# INLINE unsafeNewArray_ #-}
+-    unsafeNewArray_ (l,u) = unsafeNewArraySTUArray_ (l,u) wORD_SCALE
+-    {-# INLINE newArray_ #-}
+-    newArray_ arrBounds = newArray arrBounds nullPtr
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead (STUArray _ _ _ marr#) (I# i#) = ST $ \s1# ->
+-        case readAddrArray# marr# i# s1# of { (# s2#, e# #) ->
+-        (# s2#, Ptr e# #) }
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite (STUArray _ _ _ marr#) (I# i#) (Ptr e#) = ST $ \s1# ->
+-        case writeAddrArray# marr# i# e# s1# of { s2# ->
+-        (# s2#, () #) }
+-
+-instance MArray (STUArray s) (FunPtr a) (ST s) where
+-    {-# INLINE getBounds #-}
+-    getBounds (STUArray l u _ _) = return (l,u)
+-    {-# INLINE getNumElements #-}
+-    getNumElements (STUArray _ _ n _) = return n
+-    {-# INLINE unsafeNewArray_ #-}
+-    unsafeNewArray_ (l,u) = unsafeNewArraySTUArray_ (l,u) wORD_SCALE
+-    {-# INLINE newArray_ #-}
+-    newArray_ arrBounds = newArray arrBounds nullFunPtr
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead (STUArray _ _ _ marr#) (I# i#) = ST $ \s1# ->
+-        case readAddrArray# marr# i# s1# of { (# s2#, e# #) ->
+-        (# s2#, FunPtr e# #) }
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite (STUArray _ _ _ marr#) (I# i#) (FunPtr e#) = ST $ \s1# ->
+-        case writeAddrArray# marr# i# e# s1# of { s2# ->
+-        (# s2#, () #) }
+-
+ instance MArray (STUArray s) Float (ST s) where
+     {-# INLINE getBounds #-}
+@@ -1022,22 +901,4 @@
+         (# s2#, () #) }
+ 
+-instance MArray (STUArray s) (StablePtr a) (ST s) where
+-    {-# INLINE getBounds #-}
+-    getBounds (STUArray l u _ _) = return (l,u)
+-    {-# INLINE getNumElements #-}
+-    getNumElements (STUArray _ _ n _) = return n
+-    {-# INLINE unsafeNewArray_ #-}
+-    unsafeNewArray_ (l,u) = unsafeNewArraySTUArray_ (l,u) wORD_SCALE
+-    {-# INLINE newArray_ #-}
+-    newArray_ arrBounds = newArray arrBounds (castPtrToStablePtr nullPtr)
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead (STUArray _ _ _ marr#) (I# i#) = ST $ \s1# ->
+-        case readStablePtrArray# marr# i# s1# of { (# s2#, e# #) ->
+-        (# s2# , StablePtr e# #) }
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite (STUArray _ _ _ marr#) (I# i#) (StablePtr e#) = ST $ \s1# ->
+-        case writeStablePtrArray# marr# i# e# s1# of { s2# ->
+-        (# s2#, () #) }
+-
+ instance MArray (STUArray s) Int8 (ST s) where
+     {-# INLINE getBounds #-}
+@@ -1186,12 +1047,8 @@
+ bOOL_SCALE, wORD_SCALE, dOUBLE_SCALE, fLOAT_SCALE :: Int# -> Int#
+ bOOL_SCALE n# =
+-#if SIZEOF_HSWORD == 4
+-    ((n# +# 31#) `uncheckedIShiftRL#` 5#) `uncheckedIShiftL#` 2#
+-#elif SIZEOF_HSWORD == 8
+     ((n# +# 63#) `uncheckedIShiftRL#` 6#) `uncheckedIShiftL#` 3#
+-#endif
+-wORD_SCALE   n# = safe_scale scale# n# where !(I# scale#) = SIZEOF_HSWORD
+-dOUBLE_SCALE n# = safe_scale scale# n# where !(I# scale#) = SIZEOF_HSDOUBLE
+-fLOAT_SCALE  n# = safe_scale scale# n# where !(I# scale#) = SIZEOF_HSFLOAT
++wORD_SCALE   n# = safe_scale scale# n# where !(I# scale#) = 8
++dOUBLE_SCALE n# = safe_scale scale# n# where !(I# scale#) = 8
++fLOAT_SCALE  n# = safe_scale scale# n# where !(I# scale#) = 4
+ 
+ safe_scale :: Int# -> Int# -> Int#
+@@ -1202,18 +1059,14 @@
+   where
+     !res# = scale# *# n#
+-    !overflow = isTrue# (maxN# `divInt#` scale# <# n#)
++    !overflow = isTrue# (maxN# `quotInt#` scale# <# n#)
+     !(I# maxN#) = maxBound
+ {-# INLINE safe_scale #-}
+ 
+ bOOL_INDEX :: Int# -> Int#
+-#if SIZEOF_HSWORD == 4
+-bOOL_INDEX i# = i# `uncheckedIShiftRA#` 5#
+-#elif SIZEOF_HSWORD == 8
+ bOOL_INDEX i# = i# `uncheckedIShiftRA#` 6#
+-#endif
+ 
+ bOOL_BIT, bOOL_NOT_BIT :: Int# -> Word#
+ bOOL_BIT     n# = int2Word# 1# `uncheckedShiftL#` (word2Int# (int2Word# n# `and#` mask#))
+-    where !(W# mask#) = SIZEOF_HSWORD * 8 - 1
++    where !(W# mask#) = 63
+ bOOL_NOT_BIT n# = bOOL_BIT n# `xor#` mb#
+     where !(W# mb#) = maxBound
+@@ -1231,13 +1084,8 @@
+     case getSizeofMutableByteArray# marr# s1# of { (# s2#, n# #) ->
+     case newByteArray# n# s2#           of { (# s3#, marr'# #) ->
+-    case memcpy_freeze marr'# marr# (fromIntegral (I# n#)) of { IO m ->
+-    case unsafeCoerce# m s3#            of { (# s4#, _ #) ->
++    case copyMutableByteArray# marr# 0# marr'# 0# n# s3# of { s4# ->
+     case unsafeFreezeByteArray# marr'# s4# of { (# s5#, arr# #) ->
+-    (# s5#, UArray l u n arr# #) }}}}}
++    (# s5#, UArray l u n arr# #) }}}}
+ 
+-foreign import ccall unsafe "memcpy"
+-    memcpy_freeze :: MutableByteArray# s -> MutableByteArray# s -> CSize
+-           -> IO (Ptr a)
+-
+ {-# INLINE [1] unsafeFreeze #-}
+ unsafeFreeze :: (Ix i, MArray a e m, IArray b e) => a i e -> m (b i e)
+@@ -1258,11 +1106,6 @@
+     case sizeofByteArray# arr#          of { n# ->
+     case newByteArray# n# s1#           of { (# s2#, marr# #) ->
+-    case memcpy_thaw marr# arr# (fromIntegral (I# n#)) of { IO m ->
+-    case unsafeCoerce# m s2#            of { (# s3#, _ #) ->
+-    (# s3#, STUArray l u n marr# #) }}}}
+-
+-foreign import ccall unsafe "memcpy"
+-    memcpy_thaw :: MutableByteArray# s -> ByteArray# -> CSize
+-           -> IO (Ptr a)
++    case copyByteArray# arr# 0# marr# 0# n# s2# of { s3# ->
++    (# s3#, STUArray l u n marr# #) }}}
+ 
+ {-# INLINE [1] unsafeThaw #-}
+--- a/Data/Array/IO/Internals.hs
++++ b/Data/Array/IO/Internals.hs
+@@ -19,6 +19,4 @@
+ 
+ import Control.Monad.ST         ( RealWorld, stToIO )
+-import Foreign.Ptr              ( Ptr, FunPtr )
+-import Foreign.StablePtr        ( StablePtr )
+ 
+ import Data.Array.Base
+@@ -104,40 +102,4 @@
+     unsafeWrite (IOUArray marr) i e = stToIO (unsafeWrite marr i e)
+ 
+-instance MArray IOUArray (Ptr a) IO where
+-    {-# INLINE getBounds #-}
+-    getBounds (IOUArray arr) = stToIO $ getBounds arr
+-    {-# INLINE getNumElements #-}
+-    getNumElements (IOUArray arr) = stToIO $ getNumElements arr
+-    {-# INLINE newArray #-}
+-    newArray lu initialValue = stToIO $ do
+-        marr <- newArray lu initialValue; return (IOUArray marr)
+-    {-# INLINE unsafeNewArray_ #-}
+-    unsafeNewArray_ lu = stToIO $ do
+-        marr <- unsafeNewArray_ lu; return (IOUArray marr)
+-    {-# INLINE newArray_ #-}
+-    newArray_ = unsafeNewArray_
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead (IOUArray marr) i = stToIO (unsafeRead marr i)
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite (IOUArray marr) i e = stToIO (unsafeWrite marr i e)
+-
+-instance MArray IOUArray (FunPtr a) IO where
+-    {-# INLINE getBounds #-}
+-    getBounds (IOUArray arr) = stToIO $ getBounds arr
+-    {-# INLINE getNumElements #-}
+-    getNumElements (IOUArray arr) = stToIO $ getNumElements arr
+-    {-# INLINE newArray #-}
+-    newArray lu initialValue = stToIO $ do
+-        marr <- newArray lu initialValue; return (IOUArray marr)
+-    {-# INLINE unsafeNewArray_ #-}
+-    unsafeNewArray_ lu = stToIO $ do
+-        marr <- unsafeNewArray_ lu; return (IOUArray marr)
+-    {-# INLINE newArray_ #-}
+-    newArray_ = unsafeNewArray_
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead (IOUArray marr) i = stToIO (unsafeRead marr i)
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite (IOUArray marr) i e = stToIO (unsafeWrite marr i e)
+-
+ instance MArray IOUArray Float IO where
+     {-# INLINE getBounds #-}
+@@ -159,22 +121,4 @@
+ 
+ instance MArray IOUArray Double IO where
+-    {-# INLINE getBounds #-}
+-    getBounds (IOUArray arr) = stToIO $ getBounds arr
+-    {-# INLINE getNumElements #-}
+-    getNumElements (IOUArray arr) = stToIO $ getNumElements arr
+-    {-# INLINE newArray #-}
+-    newArray lu initialValue = stToIO $ do
+-        marr <- newArray lu initialValue; return (IOUArray marr)
+-    {-# INLINE unsafeNewArray_ #-}
+-    unsafeNewArray_ lu = stToIO $ do
+-        marr <- unsafeNewArray_ lu; return (IOUArray marr)
+-    {-# INLINE newArray_ #-}
+-    newArray_ = unsafeNewArray_
+-    {-# INLINE unsafeRead #-}
+-    unsafeRead (IOUArray marr) i = stToIO (unsafeRead marr i)
+-    {-# INLINE unsafeWrite #-}
+-    unsafeWrite (IOUArray marr) i e = stToIO (unsafeWrite marr i e)
+-
+-instance MArray IOUArray (StablePtr a) IO where
+     {-# INLINE getBounds #-}
+     getBounds (IOUArray arr) = stToIO $ getBounds arr
+--- a/Data/Array/IO/Safe.hs
++++ b/Data/Array/IO/Safe.hs
+@@ -10,6 +10,4 @@
+     module Data.Array.MArray.Safe,
+ 
+-    hGetArray,           -- :: Handle -> IOUArray Int Word8 -> Int -> IO Int
+-    hPutArray,           -- :: Handle -> IOUArray Int Word8 -> Int -> IO ()
+   ) where
+ 
+--- a/Data/Array/IO.hs
++++ b/Data/Array/IO.hs
+@@ -1,3 +1,3 @@
+-{-# LANGUAGE MagicHash, Trustworthy, UnliftedFFITypes #-}
++{-# LANGUAGE MagicHash, Trustworthy #-}
+ 
+ -- Copyright   :  (c) The University of Glasgow 2001
+@@ -10,6 +10,4 @@
+     module Data.Array.MArray,
+ 
+-    hGetArray,           -- :: Handle -> IOUArray Int Word8 -> Int -> IO Int
+-    hPutArray,           -- :: Handle -> IOUArray Int Word8 -> Int -> IO ()
+   ) where
+ 
+@@ -17,51 +15,2 @@
+ import Data.Array.IO.Internals
+ import Data.Array.MArray
+-import System.IO.Error
+-
+-import Foreign
+-import Foreign.C
+-
+-import GHC.Exts  (MutableByteArray#, RealWorld)
+-import GHC.IO.Handle
+-import GHC.IO.Exception
+-
+-hGetArray
+-        :: Handle
+-        -> IOUArray Int Word8
+-        -> Int
+-        -> IO Int
+-
+-hGetArray handle (IOUArray (STUArray _l _u n ptr)) count
+-  | count == 0              = return 0
+-  | count < 0 || count > n  = illegalBufferSize handle "hGetArray" count
+-  | otherwise = do
+-      allocaBytes count $ \p -> do
+-        r <- hGetBuf handle p count
+-        _ <- memcpy_ba_ptr ptr p (fromIntegral r)
+-        return r
+-
+-foreign import ccall unsafe "memcpy"
+-   memcpy_ba_ptr :: MutableByteArray# RealWorld -> Ptr a -> CSize -> IO (Ptr ())
+-
+-hPutArray
+-        :: Handle
+-        -> IOUArray Int Word8
+-        -> Int
+-        -> IO ()
+-
+-hPutArray handle (IOUArray (STUArray _l _u n raw)) count
+-  | count == 0              = return ()
+-  | count < 0 || count > n  = illegalBufferSize handle "hPutArray" count
+-  | otherwise = do
+-     allocaBytes count $ \p -> do
+-       _ <- memcpy_ptr_ba p raw (fromIntegral count)
+-       hPutBuf handle p count
+-
+-foreign import ccall unsafe "memcpy"
+-   memcpy_ptr_ba :: Ptr a -> MutableByteArray# RealWorld -> CSize -> IO (Ptr ())
+-
+-illegalBufferSize :: Handle -> String -> Int -> IO a
+-illegalBufferSize handle fn sz =
+-        ioException (ioeSetErrorString
+-                     (mkIOError InvalidArgument fn (Just handle) Nothing)
+-                     ("illegal buffer size " ++ showsPrec 9 (sz::Int) []))
+--- a/Data/Array/MArray/Safe.hs
++++ b/Data/Array/MArray/Safe.hs
+@@ -35,6 +35,3 @@
+ import Data.Ix
+ import Data.Array.Base
+-#ifdef __HADDOCK__
+-import Data.Array.IArray
+-#endif
+ 
+--- a/Data/Array/MArray.hs
++++ b/Data/Array/MArray.hs
+@@ -38,5 +38,2 @@
+ import Data.Ix
+ import Data.Array.Base
+-#ifdef __HADDOCK__
+-import Data.Array.IArray
+-#endif
+--- a/Data/Array/Unsafe.hs
++++ b/Data/Array/Unsafe.hs
+@@ -8,9 +8,7 @@
+     unsafeThaw,    -- :: (Ix i, IArray a e, MArray b e m) => a i e -> m (b i e)
+ 
+-    unsafeForeignPtrToStorableArray -- :: Ix i => ForeignPtr e -> (i,i)
+   ) where
+ 
+ import Data.Array.Base ( castSTUArray, unsafeFreeze, unsafeThaw )
+ import Data.Array.IO.Internals ( castIOUArray )
+-import Data.Array.Storable.Internals ( unsafeForeignPtrToStorableArray )
+ 
 --- a/GHC/Arr.hs
 +++ b/GHC/Arr.hs
 @@ -1,9 +1,9 @@
@@ -66,6 +516,30 @@
 +    traverse f arr = listArray (bounds arr) `fmap` traverse f (elems arr)
  
  {-# INLINE newSTArray #-}
+--- a/GHC/IOArray.hs
++++ b/GHC/IOArray.hs
+@@ -1,9 +1,9 @@
+ {-# LANGUAGE Unsafe #-}
+-{-# LANGUAGE NoImplicitPrelude, RoleAnnotations #-}
++{-# LANGUAGE RoleAnnotations #-}
+ {-# OPTIONS_GHC -funbox-strict-fields #-}
+ 
+ -- Copyright   :  (c) The University of Glasgow 2008
+ 
+-module GHC.Internal.IOArray (
++module GHC.IOArray (
+         IOArray(..),
+         newIOArray, unsafeReadIOArray, unsafeWriteIOArray,
+@@ -12,7 +12,6 @@
+     ) where
+ 
+-import GHC.Internal.Base
+-import GHC.Internal.IO
+-import GHC.Internal.Arr
++import Control.Monad.ST (RealWorld, stToIO)
++import GHC.Arr
+ 
+ newtype IOArray i e = IOArray (STArray RealWorld i e)
 --- a/GHC/Ix.hs
 +++ b/GHC/Ix.hs
 @@ -1,18 +1,22 @@

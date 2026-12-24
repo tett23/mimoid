@@ -40,7 +40,15 @@ other modules of ghc-internal:
 
   GHC/Ix.hs              from GHC/Internal/Ix.hs
   GHC/Arr.hs             from GHC/Internal/Arr.hs
+  GHC/IOArray.hs         from GHC/Internal/IOArray.hs
   Data/Array.hs          from Data/Array.hs of array
+  Data/Array/*.hs        from the files of array with the same names, except Byte.hs, which is
+                         written for mimoid
+
+For Data/Array/*.hs, scripts/array.patch also leaves out the elements of the types Ptr, FunPtr
+and StablePtr, the instance for the lazy ST monad, the instance of Read, hGetArray, hPutArray and
+the arrays of Data.Array.Storable, and copies arrays with the operations of GHC.Exts instead of
+the function memcpy of C.
 
 The license is:
 
