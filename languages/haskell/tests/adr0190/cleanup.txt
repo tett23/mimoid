@@ -1,0 +1,36 @@
+get
+put
+2
+get
+put
+exception N 1
+exception N 2
+exception N 0
+get
+put
+exception divide by zero
+'a'
+put
+exception N 3
+exception N 2
+last
+'b'
+clean
+exception N 1
+'c'
+"de"
+2
+exception N 4
+"N 5"
+"divide by zero"
+exception e
+14
+-7
+exception N 8
+9
+Left 11
+exception N 12
+Right 'd'
+exception exitWith: invalid argument (ExitFailure 0)
+exception ExitFailure 3
+Left (ExitFailure 1)

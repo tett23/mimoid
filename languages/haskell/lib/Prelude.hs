@@ -95,6 +95,8 @@ prim'ioBind :: IO a -> (a -> IO b) -> IO b
 prim'ioThen :: IO a -> IO b -> IO b
 prim'putStr :: String -> IO ()
 prim'error :: String -> a
+prim'raiseDivideByZero, prim'raiseOverflow, prim'raiseUnderflow :: a
+prim'raiseUserError :: String -> a
 prim'seq :: a -> b -> b
 prim'unsafeCoerce :: a -> b
 
@@ -126,9 +128,10 @@ prim'showWordBits n =
 prim'flipTopBit :: Int -> Int
 prim'flipTopBit n = prim'xorInt n minBound
 
-prim'divZeroError, prim'overflowError :: a
-prim'divZeroError = prim'error "divide by zero"
-prim'overflowError = prim'error "arithmetic overflow"
+prim'divZeroError, prim'overflowError, prim'underflowError :: a
+prim'divZeroError = prim'raiseDivideByZero
+prim'overflowError = prim'raiseOverflow
+prim'underflowError = prim'raiseUnderflow
 
 prim'succError, prim'predError :: String -> a
 prim'succError ty =
@@ -163,8 +166,11 @@ putStrLn s = prim'putStr (s ++ "\n")
 ($) f x = f x
 
 (++) :: [a] -> [a] -> [a]
-(++) [] ys = ys
-(++) (x:xs) ys = x : (xs ++ ys)
+-- `putStrLn` uses it, so a last alternative for all values keeps the exception of a failed
+-- match out of small programs (ADR 0190).
+(++) list ys = case list of
+  x : xs -> x : (xs ++ ys)
+  _ -> ys
 
 (!!) :: [a] -> Int -> a
 (!!) xs n = if n < 0 then error "Prelude.!!: negative index" else listIndex xs n
@@ -1723,7 +1729,7 @@ instance Monad IO where
   return = prim'ioPure
 
 instance MonadFail IO where
-  fail s = prim'error s
+  fail s = prim'ioBind (prim'ioPure s) (\m -> prim'raiseUserError m)
 
 -- Functions ----------------------------------------------------------------------------
 

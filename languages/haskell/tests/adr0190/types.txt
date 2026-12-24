@@ -1,0 +1,22 @@
+Left (E 3)
+Left (F 3)
+Left (E 3)
+Left (P 1)
+Left (E 1)
+Left (E 6)
+Nothing
+Left A
+Left A
+Left user interrupt
+Left user interrupt
+Left (F 2)
+E 9
+E 10
+(s,Just (E 1))
+t
+(Nothing,Just 'a',Just (Just 'a'))
+(Maybe [Int],Maybe [Char],[])
+Int -> (Int -> Bool) -> Maybe (Int -> Int)
+((Int,[Char],()),(,),(,) Int)
+(Either (Maybe Int) [P E],IO (),"(Maybe Char)")
+(False,True,False)

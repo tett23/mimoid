@@ -138,6 +138,9 @@ const imports = {{
     }},
     rt_path_is_symlink(_pPtr) {{
       return -3n;
+    }},
+    rt_hput_bytes(_fd, _bPtr, _len) {{
+      return -1n;
     }}
   }}
 }};
@@ -214,7 +217,7 @@ checkErr e = isPermissionError e || isDoesNotExistError e
 
 main :: IO ()
 main = do
-  let e = mkIOError PermissionError "denied" Nothing
+  let e = mkIOError PermissionError "denied" Nothing Nothing
   _ <- try (ioError e) :: IO (Either IOException ())
   _ <- doesFileExist ""
   _ <- try (pathIsSymbolicLink "") :: IO (Either IOException Bool)
@@ -230,7 +233,9 @@ fn adr0137_i2_host_effects_emitted_only_when_used() {
         "module Main where\nmain :: IO ()\nmain = putStrLn \"ok\"\n",
     ));
     let plain_ops: Vec<&str> = plain.host_effects.iter().map(|h| h.op.as_str()).collect();
-    assert_eq!(plain_ops, vec!["rt_putstr"]);
+    // The handler of a program with `main` writes uncaught exceptions with rt_hput_bytes
+    // (ADR 0190).
+    assert_eq!(plain_ops, vec!["rt_putstr", "rt_hput_bytes"]);
 
     let exist_only = link_mods(&compile_hs(
         "module Main where\nimport System.Directory (doesFileExist)\nmain :: IO ()\nmain = doesFileExist \"\" >>= print\n",
@@ -240,7 +245,10 @@ fn adr0137_i2_host_effects_emitted_only_when_used() {
         .iter()
         .map(|h| h.op.as_str())
         .collect();
-    assert_eq!(exist_ops, vec!["rt_putstr", "rt_does_file_exist"]);
+    assert_eq!(
+        exist_ops,
+        vec!["rt_putstr", "rt_does_file_exist", "rt_hput_bytes"]
+    );
 
     let sym_only = link_mods(&compile_hs(
         "module Main where\nimport System.Directory (pathIsSymbolicLink)\nimport Control.Exception (IOException, try)\nmain :: IO ()\nmain = (try (pathIsSymbolicLink \"\") :: IO (Either IOException Bool)) >>= \\r -> case r of { Left _ -> putStrLn \"L\"; Right b -> print b }\n",
@@ -250,7 +258,10 @@ fn adr0137_i2_host_effects_emitted_only_when_used() {
         .iter()
         .map(|h| h.op.as_str())
         .collect();
-    assert_eq!(sym_ops, vec!["rt_putstr", "rt_path_is_symlink"]);
+    assert_eq!(
+        sym_ops,
+        vec!["rt_putstr", "rt_path_is_symlink", "rt_hput_bytes"]
+    );
 }
 
 #[cfg(unix)]
@@ -351,10 +362,10 @@ import System.IO.Error (IOError, IOErrorType (..), ioError, isDoesNotExistError,
 
 main :: IO ()
 main = do
-  let ePerm = mkIOError PermissionError "denied" (Just "a.txt")
-  let eMiss = mkIOError DoesNotExistError "missing" (Just "b.txt")
-  let eUnsup = mkIOError UnsupportedOperation "unsupported" Nothing
-  let eUser = mkIOError UserError "user" Nothing
+  let ePerm = mkIOError PermissionError "denied" Nothing (Just "a.txt")
+  let eMiss = mkIOError DoesNotExistError "missing" Nothing (Just "b.txt")
+  let eUnsup = mkIOError UnsupportedOperation "unsupported" Nothing Nothing
+  let eUser = mkIOError UserError "user" Nothing Nothing
   print (isPermissionError ePerm)
   print (isPermissionError eMiss)
   print (isPermissionError eUnsup)

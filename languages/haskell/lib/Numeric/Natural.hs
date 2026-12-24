@@ -11,7 +11,7 @@ import Prelude
 newtype Natural = Natural Integer
 
 underflow :: a
-underflow = error "arithmetic underflow"
+underflow = prim'underflowError
 
 toNatural :: Integer -> Natural
 toNatural n = if n < 0 then underflow else Natural n

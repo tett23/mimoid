@@ -1,23 +1,43 @@
--- System.IO.Error (ADR 0137).
+-- System.IO.Error (ADR 0137, ADR 0190).
 module System.IO.Error
   ( IOError
   , IOErrorType (..)
-  , isPermissionError
-  , isDoesNotExistError
+  , userError
   , mkIOError
   , ioError
+  , catchIOError
+  , tryIOError
+  , isAlreadyExistsError
+  , isDoesNotExistError
+  , isAlreadyInUseError
+  , isPermissionError
+  , isUserError
+  , alreadyExistsErrorType
+  , doesNotExistErrorType
   ) where
 
-import Control.Exception (IOErrorType (..), IOException (..), ioError)
+import GHC.Internal.Exception
+import GHC.Internal.Handle (Handle)
 
-type IOError = IOException
+hasType :: IOErrorType -> IOError -> Bool
+hasType t (IOException u _ _ _ _) = t == u
 
-isPermissionError :: IOError -> Bool
-isPermissionError (IOException t _ _ _) = t == PermissionError
+isAlreadyExistsError, isDoesNotExistError, isAlreadyInUseError, isPermissionError, isUserError :: IOError -> Bool
+isAlreadyExistsError = hasType AlreadyExistsError
+isDoesNotExistError = hasType DoesNotExistError
+isAlreadyInUseError = hasType AlreadyInUseError
+isPermissionError = hasType PermissionError
+isUserError = hasType UserError
 
-isDoesNotExistError :: IOError -> Bool
-isDoesNotExistError (IOException t _ _ _) = t == DoesNotExistError
+alreadyExistsErrorType, doesNotExistErrorType :: IOErrorType
+alreadyExistsErrorType = AlreadyExistsError
+doesNotExistErrorType = DoesNotExistError
 
-mkIOError :: IOErrorType -> String -> Maybe String -> IOError
-mkIOError t desc mfn = IOException t "" desc mfn
+mkIOError :: IOErrorType -> String -> Maybe Handle -> Maybe FilePath -> IOError
+mkIOError t loc h file = IOException t loc "" h file
 
+catchIOError :: IO a -> (IOError -> IO a) -> IO a
+catchIOError = catch
+
+tryIOError :: IO a -> IO (Either IOError a)
+tryIOError = try

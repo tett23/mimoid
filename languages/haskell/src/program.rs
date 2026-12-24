@@ -12,14 +12,16 @@ use crate::extensions::{
 };
 use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
-use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
+use crate::infer::{ModIface, TYPEABLE, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{
     ModSrc, ModuleEnv, Program, funbind_head, fundeps::dependent_classes, imports_of, infer_module,
     top_decls,
 };
-use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
+use crate::lower::{
+    EXCEPTION_MODULE, clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser,
+};
 use crate::resolve::{Resolver, Unresolved, is_closed};
-use crate::types::{FunDep, HaskellFamilyInstance, Overlap, Pred, Scheme, Ty};
+use crate::types::{FunDep, HaskellFamilyInstance, InstInfo, Overlap, Pred, Scheme, Ty};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
@@ -388,6 +390,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/Traversable.hs"),
     ),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
+    ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
     ("Debug.Trace", include_str!("../lib/Debug/Trace.hs")),
@@ -439,6 +442,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
     (
+        "GHC.Internal.Exception",
+        include_str!("../lib/GHC/Internal/Exception.hs"),
+    ),
+    (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
     ),
@@ -464,6 +471,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "System.Directory",
         include_str!("../lib/System/Directory.hs"),
     ),
+    ("System.Exit", include_str!("../lib/System/Exit.hs")),
     ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
     ("System.IO", include_str!("../lib/System/IO.hs")),
     ("System.IO.Error", include_str!("../lib/System/IO/Error.hs")),
@@ -878,6 +886,8 @@ fn load_transitive_library_imports(
         .enumerate()
         .flat_map(|(i, l)| imports_of(&l.root).into_iter().map(move |m| (m, i)))
         .collect();
+    // The failures of a program throw the exceptions of this module (ADR 0190).
+    queue.push((EXCEPTION_MODULE.to_owned(), 0));
     let ffi = loaded
         .iter()
         .any(|l| crate::ffi::has_foreign_decls(&l.root))
@@ -1081,6 +1091,9 @@ fn analyze_loaded(
         if l.name == "Prelude" {
             inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
         }
+        if l.name == EXCEPTION_MODULE {
+            export_io_errors(&mut prog.ifaces);
+        }
         mods.push(Analyzed {
             is_lib: l.is_lib(),
             name: l.name,
@@ -1101,10 +1114,35 @@ fn analyze_loaded(
     Ok((prog, mods))
 }
 
+/// Makes the names of `GHC.Internal.Exception` that the Prelude of GHC has visible from the
+/// Prelude, which the module itself uses (ADR 0190).
+fn export_io_errors(ifaces: &mut BTreeMap<String, ModIface>) {
+    let values: Vec<Arc<ValInfo>> = ["ioError", "userError"]
+        .iter()
+        .filter_map(|n| ifaces.get(EXCEPTION_MODULE)?.values.get(*n).cloned())
+        .collect();
+    if let Some(prelude) = ifaces.get_mut("Prelude") {
+        prelude
+            .values
+            .extend(values.into_iter().map(|v| (v.name.clone(), v)));
+    }
+}
+
+/// The modules that `GHC.Internal.Exception` needs. Every other module comes after it.
+const BEFORE_EXCEPTIONS: &[&str] = &[
+    "GHC.Prim",
+    "Prelude",
+    "GHC.Internal.Handle",
+    EXCEPTION_MODULE,
+];
+
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
 /// instances of `IsString`, which are visible whatever the module imports.
 fn dependencies(l: &Loaded, ext: &BTreeMap<String, ExtensionSet>) -> Vec<String> {
     let mut out = imports_of(&l.root);
+    if !BEFORE_EXCEPTIONS.contains(&l.name.as_str()) {
+        out.push(EXCEPTION_MODULE.to_owned());
+    }
     if !l.is_lib()
         && ext
             .get(&l.name)
@@ -1265,9 +1303,10 @@ pub fn compile_base_library_module_with_parser_and_options(
 }
 
 fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterface {
-    let instances = prog
-        .instances
-        .iter()
+    let is_typeable = |i: &&InstInfo| i.class == TYPEABLE;
+    let written = prog.instances.iter().filter(|i| !is_typeable(i));
+    let instances = written
+        .chain(prog.instances.iter().filter(is_typeable))
         .map(|i| HaskellInstanceSig {
             class: i.class.clone(),
             module: i.module.clone(),

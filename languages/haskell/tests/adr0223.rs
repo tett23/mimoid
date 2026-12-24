@@ -39,7 +39,7 @@ fn assert_exception(decls: &str, value: &str, message: &str) {
         &format!(
             "{pragmas}{close}import Control.Exception\n{decls}\nmain = do\n  \
              r <- try (evaluate ({value}))\n  \
-             putStrLn (either (\\(ErrorCall m) -> m) (const \"no exception\") r)\n"
+             putStrLn (either (\\e -> displayException (e :: SomeException)) (const \"no exception\") r)\n"
         ),
         &format!("{message}\n"),
     );
@@ -203,7 +203,7 @@ fn adr0223_i1_lazy_patterns_do_not_force() {
     assert_exception(
         "f ~(Just x) = x",
         "f (Nothing :: Maybe Int)",
-        "Irrefutable pattern failed",
+        "Non-exhaustive patterns in Just x\n",
     );
     assert_exception("f !(~x) = 2", "f undefined", "Prelude.undefined");
 }

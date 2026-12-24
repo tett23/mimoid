@@ -262,7 +262,7 @@ import Data.Int
 import Data.Word
 
 err :: a -> IO ()
-err x = catch (evaluate x >> putStrLn "a value") (\(ErrorCall m) -> putStrLn m)
+err x = catch (evaluate x >> putStrLn "a value") (\e -> putStrLn (displayException (e :: SomeException)))
 
 main :: IO ()
 main = do
@@ -910,7 +910,7 @@ import Data.Int
 import Data.Word
 
 err :: a -> IO ()
-err x = catch (evaluate x >> putStrLn "a value") (\(ErrorCall m) -> putStrLn m)
+err x = catch (evaluate x >> putStrLn "a value") (\e -> putStrLn (displayException (e :: SomeException)))
 
 -- The divisor is not a constant for the compiler.
 zero :: Num a => String -> a
