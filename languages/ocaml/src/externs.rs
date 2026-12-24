@@ -10,8 +10,8 @@
 
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
-    Fresh, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in, make_con,
-    prim, rt_putstr, str_lit, throw_expr, unit, var, while_loop,
+    Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
+    make_con, prim, rt_putstr, str_lit, throw_expr, unit, var, while_loop,
 };
 
 /// Builds the body of an `external` from its parameters.
@@ -21,6 +21,15 @@ const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
 const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE4: u32 = 106;
+
+/// The constructor that `exit` throws.
+pub(crate) const EXIT: &str = "_Exit";
+
+/// The function that writes a string to the standard error (ADR 0279).
+pub(crate) const PUT_STDERR: &str = "ocaml_put_stderr";
+
+/// The primitive that makes a channel from a file descriptor.
+pub(crate) const OPEN_OUT: &str = "caml_ml_open_descriptor_out";
 
 /// The exceptions the OCaml compiler defines (ocaml/ocaml `typing/predef.ml`): the name and
 /// the arity. An exception whose argument is a tuple has one field, the tuple.
@@ -37,6 +46,8 @@ pub(crate) const PREDEF_EXCEPTIONS: &[(&str, usize)] = &[
     ("Sys_blocked_io", 0),
     ("Assert_failure", 1),
     ("Undefined_recursive_module", 1),
+    // Not an exception of OCaml: `exit n` throws it, and only the entry catches it (ADR 0279).
+    (EXIT, 1),
 ];
 
 /// The symbol, tag and arity of the predefined exception `name`.
@@ -1284,8 +1295,7 @@ fn byte_string(f: &mut Fresh, c: FrontendExpr) -> FrontendExpr {
     })
 }
 
-/// Write `s` to the standard output (ADR 0018). The standard error has no host effect of its
-/// own and goes to the same place, as the name-matched `Printf.eprintf` does.
+/// Write `s` to the standard output (ADR 0018).
 fn put(f: &mut Fresh, s: FrontendExpr) -> FrontendExpr {
     seq(f, vec![rt_putstr(s)], unit())
 }
@@ -1697,6 +1707,18 @@ fn array_concat(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
     })
 }
 
+/// Write `s` to the channel `ch`, which is a file descriptor (ADR 0279).
+fn put_to(f: &mut Fresh, ch: FrontendExpr, s: FrontendExpr) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        let out = put(f, var(s));
+        if_else(
+            p2(PrimOp::Eq, ch, int(2)),
+            app(PUT_STDERR, vec![var(s)]),
+            out,
+        )
+    })
+}
+
 /// The entry of the primitive `name`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn lookup(name: &str) -> Option<Builder> {
@@ -1707,16 +1729,17 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%identity" | "%opaque" | "%obj_magic" | "%int_as_pointer" => |_, x| a(x, 0),
         "%ignore" => |f, x| seq(f, vec![a(x, 0)], unit()),
         "%raise" | "%raise_notrace" | "%reraise" => |_, x| throw_expr(a(x, 0)),
+        "caml_sys_exit" => |_, x| raise_predef(EXIT, vec![a(x, 0)]),
         "%makemutable" => |_, x| p1(P::RefNew, a(x, 0)),
         "%field0" | "%field0_immut" => |f, x| pair_field(f, a(x, 0), 0),
         "%field1" | "%field1_immut" => |f, x| pair_field(f, a(x, 0), 1),
-        "%atomic_load_loc" => |_, x| p1(P::RefGet, a(x, 0)),
+        "%atomic_load" | "%atomic_load_loc" => |_, x| p1(P::RefGet, a(x, 0)),
         "%atomic_exchange_loc" => |f, x| {
             bind(f, p1(P::RefGet, a(x, 0)), |f, old| {
                 seq(f, vec![p2(P::RefSet, a(x, 0), a(x, 1))], var(old))
             })
         },
-        "%atomic_cas_loc" => |f, x| {
+        "%atomic_cas" | "%atomic_cas_loc" => |f, x| {
             let set = seq(f, vec![p2(P::RefSet, a(x, 0), a(x, 2))], bool_lit(true));
             if_else(
                 p2(P::Eq, p1(P::RefGet, a(x, 0)), a(x, 1)),
@@ -1974,9 +1997,9 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "caml_register_named_value" | "caml_record_backtrace" => |_, _| unit(),
         "caml_backtrace_status" => |_, _| bool_lit(false),
 
-        // Group 6: input and output through the host effect `rt_putstr` (ADR 0018;
-        // `runtime/io.c`). A channel is its file descriptor.
-        "caml_ml_open_descriptor_out" | "caml_ml_open_descriptor_in" => |_, x| a(x, 0),
+        // Group 6: input and output (`runtime/io.c`): the host effect `rt_putstr` for the
+        // standard output (ADR 0018), and `rt_hput_bytes` for the standard error (ADR 0279). A channel is its file descriptor.
+        OPEN_OUT | "caml_ml_open_descriptor_in" => |_, x| a(x, 0),
         "caml_ml_output" | "caml_ml_output_bytes" => |f, x| {
             let (s, ofs, len) = (a(x, 1), a(x, 2), a(x, 3));
             let whole = if_else(
@@ -1984,13 +2007,13 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
                 p2(P::Eq, len.clone(), p1(P::StrLen, s.clone())),
                 bool_lit(false),
             );
-            let all = put(f, s.clone());
-            let part = put(f, prim(P::StrSlice, vec![s, ofs, len]));
+            let all = put_to(f, a(x, 0), s.clone());
+            let part = put_to(f, a(x, 0), prim(P::StrSlice, vec![s, ofs, len]));
             if_else(whole, all, part)
         },
         "caml_ml_output_char" => |f, x| {
             let s = byte_string(f, a(x, 1));
-            put(f, s)
+            put_to(f, a(x, 0), s)
         },
         "caml_ml_flush" | "caml_ml_set_channel_name" | "caml_ml_set_binary_mode" => |_, _| unit(),
         "caml_ml_out_channels_list" => |_, _| make_con(TAG_NIL, "Nil", Vec::new()),

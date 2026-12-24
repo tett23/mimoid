@@ -1,15 +1,20 @@
 //! The order in which the files of a program run their top level (ADR 0285).
 
+use crate::exit;
 use crate::lower::{builtin_ctors, for_each_ref_mut, struct_of};
 use mimoid::frontend_ir::{CafDecl, FrontendCoreModule, FrontendExpr, FrontendFunc};
 use mimoid_lang_common::cli::SourceText;
-use mimoid_lang_common::ir::{app, int, let_in, make_mimoid_entry, make_module, simple_fn, unit};
+use mimoid_lang_common::ir::{app, int, let_in, make_module, simple_fn, unit};
 use mimoid_lang_common::names::{ModulePath, NameEnv, generated_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The function a file lowers its top level to. [`add_init`] takes it out of the module.
 pub(crate) const FILE_INIT: &str = "file_init";
+
+/// The library functions that run the functions given to `at_exit`, and that take them.
+pub(crate) const DO_AT_EXIT: &str = "Stdlib__do_at_exit";
+pub(crate) const AT_EXIT: &str = "Stdlib__at_exit";
 
 /// The longest sequence of calls in one function: each call takes a local variable.
 const CALLS_MAX: usize = 100;
@@ -176,7 +181,7 @@ fn sequence(calls: Vec<FrontendExpr>) -> FrontendExpr {
         })
 }
 
-fn module_of(src: &SourceText) -> ModulePath {
+pub(crate) fn module_of(src: &SourceText) -> ModulePath {
     crate::lower::module_path_from_path(&src.path)
 }
 
@@ -250,8 +255,9 @@ pub(crate) fn add_init(
     });
     mods.push(m);
     if let Some(first) = mods.first_mut() {
-        first.funcs.push(make_mimoid_entry(&init));
+        first.funcs.push(exit::entry(&init));
     }
+    exit::add_functions(sources, mods);
     Ok(())
 }
 
@@ -259,7 +265,7 @@ pub(crate) fn add_init(
 /// each of them first runs the top level, once. The program itself calls the function behind.
 pub fn export_functions(
     sources: &[SourceText],
-    mods: &mut [FrontendCoreModule],
+    mods: &mut Vec<FrontendCoreModule>,
     exports: &[String],
 ) -> Result<(), String> {
     let (Some(entry), false) = (sources.first(), exports.is_empty()) else {
@@ -303,6 +309,9 @@ pub fn export_functions(
         for caf in &mut m.cafs {
             rename(&mut caf.func);
         }
+    }
+    if !exports.iter().any(|sym| sym == "mimoid_entry") {
+        exit::remove_entry(mods);
     }
     if let Some(last) = mods.last_mut() {
         last.funcs.extend(wrappers);

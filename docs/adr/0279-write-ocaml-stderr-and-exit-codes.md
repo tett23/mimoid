@@ -1,6 +1,6 @@
 # ADR 0279: OCaml の標準エラー出力と `exit`、捕まえない例外の終わりかたを決める
 
-Status: accepted-pending {"depends":["docs/adr/0285-run-ocaml-top-level-bindings-once.md"]}
+Status: accepted
 
 ## 文脈
 

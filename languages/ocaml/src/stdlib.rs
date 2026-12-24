@@ -34,7 +34,7 @@ let pp_print_string ppf s =
   match ppf with
   | Str -> _pp_str s
   | Std -> print_string s
-  | Err -> print_string s
+  | Err -> prerr_string s
 
 let pp_print_int ppf n = pp_print_string ppf (string_of_int n)
 let pp_print_float ppf f = pp_print_string ppf (string_of_int (int_of_float f))

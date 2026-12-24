@@ -94,7 +94,8 @@ fn adr0089_i1_format_pp_functions_and_multi_file() {
   Format.eprintf "ep"
 "#,
         )],
-        "std|err|ep",
+        // `err_formatter` and `eprintf` write to the standard error (ADR 0279).
+        "std|",
     );
 
     run_ocaml_sources(
