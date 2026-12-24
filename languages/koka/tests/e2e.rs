@@ -1487,7 +1487,7 @@ fun handled() : int
 
 fun stored() : int
   val r = ref(fn() 1)
-  r := fn() 8
+  r := (fn() 8)
   val f = !r
   f() + 1
 
