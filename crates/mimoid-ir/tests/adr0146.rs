@@ -5,7 +5,8 @@ use mimoid_ir::mcore::{
     optimize_core_program,
 };
 use mimoid_ir::mssa::{
-    OwnershipSummary, ReuseSiteInfo, SsaFunc, SsaInst, SsaProgram, lower_to_ssa,
+    ClosedCtorFieldKind, CtorFieldLayoutMap, OwnershipSummary, ReuseSiteInfo, SsaBlock, SsaFunc,
+    SsaInst, SsaProgram, SsaTerm, lower_to_ssa, plan_reuse_and_uniqueness,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -880,4 +881,154 @@ fn adr0146_i4_drop_reuse_kept_when_consumed_on_all_paths() {
         2,
         "both branches must keep AllocReuse"
     );
+}
+
+/// `f(v0)` checks the tag of `v0`, reads none of its fields, and builds a constructor of the same
+/// size in its cell.
+fn reuse_without_reads(arity: usize) -> SsaProgram {
+    let block = |id, insts, term| SsaBlock {
+        id,
+        params: Vec::new(),
+        insts,
+        term,
+    };
+    let mut ssa = lower_to_ssa(
+        &core_prog(
+            mimoid_ir::sym::SymTable::new(),
+            vec![make_func(
+                "f",
+                false,
+                vec!["p"],
+                vec![ValType::HeapPtr],
+                ValType::HeapPtr,
+                CoreExpr::IntLit(0),
+            )],
+            BTreeMap::new(),
+        ),
+        false,
+        &mut OptimizationStats::default(),
+    )
+    .expect("lower_to_ssa");
+    let func = &mut ssa.funcs[0];
+    func.params = vec![0];
+    func.borrowed_params = BTreeSet::new();
+    func.num_vregs = 7;
+    func.vreg_types = vec![ValType::Scalar; 7];
+    func.vreg_types[0] = ValType::HeapPtr;
+    func.vreg_types[6] = ValType::HeapPtr;
+    func.blocks = vec![
+        block(
+            0,
+            vec![
+                SsaInst::LoadTag { dst: 1, src: 0 },
+                SsaInst::ConstInt { dst: 2, val: 7 },
+                SsaInst::BinOp {
+                    dst: 3,
+                    op: PrimOp::Eq,
+                    lhs: 1,
+                    rhs: 2,
+                },
+            ],
+            SsaTerm::CondBr {
+                cond: 3,
+                then_target: 1,
+                then_args: Vec::new(),
+                else_target: 2,
+                else_args: Vec::new(),
+            },
+        ),
+        block(
+            1,
+            vec![
+                SsaInst::DropReuse {
+                    dst_token: 4,
+                    src: 0,
+                    arity,
+                },
+                SsaInst::ConstInt { dst: 5, val: 1 },
+                SsaInst::AllocReuse {
+                    dst: 6,
+                    token: 4,
+                    tag: 7,
+                    fields: vec![5; arity],
+                    guaranteed_unique: false,
+                },
+            ],
+            SsaTerm::Return { val: 6 },
+        ),
+        block(2, Vec::new(), SsaTerm::Return { val: 2 }),
+    ];
+    ssa
+}
+
+/// The fields that the plan drops: their index and their type.
+fn planned_drops(ssa: &mut SsaProgram, layouts: &[CtorFieldLayoutMap]) -> Vec<(usize, ValType)> {
+    let ownership = BTreeMap::new();
+    let mut stats = OptimizationStats::default();
+    let plans = plan_reuse_and_uniqueness(ssa, layouts, &ownership, true, &mut stats);
+    let func = &ssa.funcs[0];
+    let dropped: Vec<usize> = plans
+        .values()
+        .flat_map(BTreeMap::values)
+        .flat_map(|site| site.unused_rc_fields.iter().copied())
+        .collect();
+    func.blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter_map(|i| match i {
+            SsaInst::LoadField { dst, index, .. } if dropped.contains(dst) => {
+                Some((*index, func.vreg_types[*dst]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn adr0146_i4_unread_fields_are_dropped_by_their_kind() {
+    let mut ssa = reuse_without_reads(4);
+    let layout = CtorFieldLayoutMap::from([(
+        7,
+        vec![
+            ClosedCtorFieldKind::RawScalar,
+            ClosedCtorFieldKind::Exact(ValType::Float64),
+            ClosedCtorFieldKind::Exact(ValType::HeapPtr),
+            ClosedCtorFieldKind::Uniform,
+        ],
+    )]);
+    assert_eq!(
+        planned_drops(&mut ssa, &[layout]),
+        vec![(2, ValType::HeapPtr), (3, ValType::Unknown)]
+    );
+
+    // Boxing keeps the fields of a constructor without a layout uniform.
+    let mut ssa = reuse_without_reads(2);
+    assert_eq!(
+        planned_drops(&mut ssa, &[CtorFieldLayoutMap::new()]),
+        vec![(0, ValType::Unknown), (1, ValType::Unknown)]
+    );
+}
+
+#[test]
+fn adr0146_i4_a_cell_of_an_unknown_constructor_is_not_reused() {
+    let layout = CtorFieldLayoutMap::from([(7, vec![ClosedCtorFieldKind::RawScalar; 2])]);
+    for (layouts, checked) in [(vec![layout], false), (Vec::new(), true)] {
+        let mut ssa = reuse_without_reads(2);
+        if !checked {
+            ssa.funcs[0].blocks[0].insts[1] = SsaInst::ConstInt { dst: 2, val: -1 };
+        }
+        assert_eq!(planned_drops(&mut ssa, &layouts), Vec::new());
+        let func = &ssa.funcs[0];
+        assert_eq!(
+            count_insts(func, |i| matches!(
+                i,
+                SsaInst::DropReuse { .. } | SsaInst::AllocReuse { .. } | SsaInst::LoadField { .. }
+            )),
+            0
+        );
+        assert_eq!(
+            count_insts(func, |i| matches!(i, SsaInst::AllocCon { tag: 7, .. })),
+            1
+        );
+    }
 }

@@ -1354,3 +1354,25 @@ let () =
         "0 1\n",
     );
 }
+
+#[test]
+fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
+    for (body, expected) in [
+        ("(x land 1, x asr 1)", "0 1\n"),
+        ("(x land 1, float_of_int x *. 2.0)", "0 4\n"),
+    ] {
+        let read = if body.contains("float") {
+            "int_of_float d"
+        } else {
+            "d"
+        };
+        let src = format!(
+            r#"let () = let f x = {body} in
+  let (a, _) = f (1 lsl 61) in
+  let (_, d) = f 2 in
+  print_int a; print_char ' '; print_int ({read}); print_newline ()
+"#
+        );
+        assert_program_prints(&[("main.ml", &src)], expected);
+    }
+}

@@ -581,3 +581,24 @@ int main(void) {
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ok");
 }
+
+#[test]
+fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
+    // The second cell takes the memory of the first one, whose `Double` nothing reads. The
+    // `Double` is stored as it is and is not an address.
+    let mods = compile_hs(
+        r#"{-# LANGUAGE BangPatterns #-}
+module Main (main) where
+
+data P = P {-# UNPACK #-} !Int {-# UNPACK #-} !Double [Int]
+
+main :: IO ()
+main = do
+  let f !x ys = P (x `rem` 2) (fromIntegral x) ys
+  case f 4611686018427387904 [1, 2] of
+    P a _ _ -> case f 2 [3] of
+      P _ d ys -> print a >> print d >> print (sum ys)
+"#,
+    );
+    assert_e2e_wasm_and_native(&mods, "0\n2.0\n3\n");
+}

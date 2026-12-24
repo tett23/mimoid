@@ -401,7 +401,15 @@ pub fn lower_to_ssa_with_options(
         } else {
             None
         },
-        || plan_reuse_and_uniqueness(&mut program, &ownership, optimize, stats),
+        || {
+            plan_reuse_and_uniqueness(
+                &mut program,
+                &type_analysis.ctor_layouts,
+                &ownership,
+                optimize,
+                stats,
+            )
+        },
     );
     insert_perceus_rc(&mut program, &ownership, reuse_plans, stats);
     debug_assert!(
