@@ -47,6 +47,7 @@ adr0283::adr0283_i1_used_bodies_give_the_same_core 32
 adr0283::adr0283_i2_every_library_body_compiles 27
 main_type::programs_with_main_match_ghc 32
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
+adr0200::adr0200_a1_programs_match_ghc 39
 adr0221::adr0221_i1_programs_match_ghc 39
 adr0223::adr0223_a4_infix_programs_match_ghc_2 39
 adr0230::adr0230_i1_order_of_synonyms_has_no_meaning 35
