@@ -202,6 +202,21 @@ impl CycleSettings {
     };
 }
 
+/// The addresses that a counted cell can have. Smaller words are integers or static cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellRange {
+    pub first: i64,
+    /// The end of the address space, when a word can lie above it.
+    pub end: Option<i64>,
+}
+
+impl CellRange {
+    pub const NATIVE: Self = Self {
+        first: 0x1000,
+        end: None,
+    };
+}
+
 impl Default for CycleSettings {
     /// [`Self::DEFAULT`]. Builds with debug assertions collect after every candidate and check
     /// the counts when `MIMOID_TEST_COLLECT_ALWAYS` is set, to run any test that way (A4).
@@ -240,10 +255,10 @@ const FIRST_RECORD_BYTES: i64 = 64 * 1024;
 /// Records above this many bytes go back to the system after a collection.
 const KEPT_RECORD_BYTES: i64 = 1 << 20;
 
-#[derive(Default)]
 struct B {
     num_vars: usize,
     blocks: Vec<Vec<RtOp>>,
+    cells: CellRange,
 }
 
 /// Where the fields of a cell lie.
@@ -419,7 +434,13 @@ impl B {
             b.bin(RtBin::Add, t, t, s.base.into());
             b.bin(RtBin::Add, t, t, cell.into());
             b.push(RtOp::Load64(v, t, 0));
-            b.if_(RtCmp::Lt, v, Opnd::I(0x1000), |b| b.push(RtOp::Continue(0)));
+            let cells = b.cells;
+            b.if_(RtCmp::Lt, v, Opnd::I(cells.first), |b| {
+                b.push(RtOp::Continue(0));
+            });
+            if let Some(end) = cells.end {
+                b.if_(RtCmp::Ge, v, Opnd::I(end), |b| b.push(RtOp::Continue(0)));
+            }
             b.bin(RtBin::And, t, v, Opnd::I(7));
             b.if_(RtCmp::Ne, t, Opnd::I(0), |b| b.push(RtOp::Continue(0)));
             b.push(RtOp::Load32(t, v, 0));
@@ -513,10 +534,11 @@ impl B {
         }
     }
 
-    fn new() -> Self {
+    fn new(cells: CellRange) -> Self {
         Self {
             num_vars: 1,
             blocks: vec![Vec::new()],
+            cells,
         }
     }
 }
@@ -529,7 +551,8 @@ fn state(s: u32) -> Opnd {
 /// due. The cell becomes immortal when the list cannot grow.
 #[must_use]
 pub fn new_candidate_routine(settings: &CycleSettings) -> RtFunc {
-    let mut b = B::new();
+    // Reads no field, so any range does.
+    let mut b = B::new(CellRange::NATIVE);
     let cell = 0;
     let (ok, made, t) = (b.var(), b.var(), b.var());
     b.imm(t, CANDIDATE + 1);
@@ -578,8 +601,8 @@ pub fn new_candidate_routine(settings: &CycleSettings) -> RtFunc {
 /// `__mimoid_collect_cycles()`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn collect_routine(settings: &CycleSettings) -> RtFunc {
-    let mut b = B::new();
+pub fn collect_routine(settings: &CycleSettings, cells: CellRange) -> RtFunc {
+    let mut b = B::new(cells);
     let list = b.var();
     let roots = b.var();
     b.push(RtOp::LoadState(roots, CycleWord::ListLen));

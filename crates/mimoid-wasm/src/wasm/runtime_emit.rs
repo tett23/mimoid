@@ -4,7 +4,8 @@ use crate::wasm_embed::{push_i32_const, push_i64_const, push_local_get};
 
 /// `DropReuse`: returns the cell as a reuse token when `rc == 1`, and otherwise decrements a
 /// positive, non-immortal `rc`. The count stays positive, so this never reclaims (root ADR 0165).
-pub(super) fn build_rt_drop_reuse(mt_meta_base: Option<i32>) -> Vec<u8> {
+/// With `counts_cycles`, it also decrements candidates, whose `rc` is negative (ADR 0209).
+pub(super) fn build_rt_drop_reuse(mt_meta_base: Option<i32>, counts_cycles: bool) -> Vec<u8> {
     // param 0: src (i64) -> i64; local 1: ptr (i32), local 2: rc (i32)
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
@@ -116,7 +117,7 @@ pub(super) fn build_rt_drop_reuse(mt_meta_base: Option<i32>) -> Vec<u8> {
     write_u32_leb(&mut b, 2);
     b.push(0x41);
     write_i32_leb(&mut b, 0);
-    b.push(0x4E); // i32.gt_s
+    b.push(if counts_cycles { 0x47 } else { 0x4E }); // i32.ne or i32.ge_s
     b.push(0x71); // i32.and
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);

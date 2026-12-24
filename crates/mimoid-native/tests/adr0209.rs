@@ -241,16 +241,6 @@ fn adr0209_i8_other_configurations_are_unchanged() {
             }
         }
     }
-    for target in [
-        TargetTriple::Wasm32UnknownUnknown,
-        TargetTriple::Wasm32Wasip1,
-        TargetTriple::Wasm32Wasip2,
-    ] {
-        for kind in [EmitKind::Exe, EmitKind::StaticLib] {
-            assert!(!options(target, kind).reclaims_cycles(), "{target:?}");
-        }
-    }
-
     // Without a candidate, a library has the public function and nothing else of the collection.
     for target in TARGETS {
         let plain = object(target, false);

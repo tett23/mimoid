@@ -480,6 +480,17 @@ fn optimize_ssa_func(
     }
 }
 
+/// Whether some cell takes part in the cycle collection (ADR 0209).
+#[must_use]
+pub fn program_has_candidates(program: &SsaProgram) -> bool {
+    program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| matches!(i, SsaInst::MakeCyclic { .. }))
+}
+
 /// Returns `true` if `program` contains any mutable reference, array, or byte-array ops.
 #[must_use]
 pub fn program_has_mut_ops(program: &SsaProgram) -> bool {

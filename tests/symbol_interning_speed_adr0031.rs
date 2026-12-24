@@ -594,6 +594,9 @@ fn adr0044_i2_i3_modes_and_abi() {
     // hashes below were updated.
     // Root ADR 0195 added `Dup` and the result `ptr_mask` to the Wasm `rt_append`, so they were
     // updated again.
+    // Root ADR 0209 exports `__mimoid_collect_cycles` from every single-threaded Wasm library. It
+    // is empty (3 bytes of code) when no value can form a cycle, and the rest of the output keeps
+    // its code, so these grew by 30 bytes.
     // Root ADR 0185 made the Wasm allocator use freed blocks above 256 bytes again, so they were
     // updated again.
     // The Wasm `rt_append` tests for byte arrays too, ten more bytes, so they were updated again.
@@ -602,29 +605,29 @@ fn adr0044_i2_i3_modes_and_abi() {
             "opt",
             true,
             MeteringMode::Disabled,
-            9113,
-            "9c77687c6e6b5752c2870e5f835615416121eb041f3c7dcd2a268ee772fa9ee7",
+            9143,
+            "af3d858eeec595271e21f191021bb19ad8757f2330d4757026e7c7c0ad31baae",
         ),
         (
             "no-opt",
             false,
             MeteringMode::Disabled,
-            9234,
-            "3076ca3835047756985c4a731d56b577fba943e86913bb3fa8e8aae6138195e0",
+            9264,
+            "d5aef4c6b5ad9effe91603eea503c4d4d9162b5ec5bd9b764e38129e31b13f1c",
         ),
         (
             "aggregated",
             true,
             MeteringMode::Aggregated,
-            9754,
-            "531757a2b4140c069eb6a563e27c2477c92bcea50024f245c6c644454ae07df6",
+            9784,
+            "aefdcce3aa507b9c77a2c6f31f3ffc93148fcbc6c81c7c5e037c783f9d366dd2",
         ),
         (
             "exact",
             true,
             MeteringMode::Exact,
-            9818,
-            "81d05ab4e7bbd7b7d8c58e87e2838266331a3db72e2eea8fdb32f445c703528a",
+            9848,
+            "e801b17bfc2647bbb9820922312c7545958b44cdb308426f201b72fe089f4187",
         ),
     ] {
         let options = CompileOptions {
@@ -663,6 +666,9 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     // switches to the reserved run stack, so the `arm` and `x64` goldens were updated again.
     // Root ADR 0174 tests the lowest bit before `Dup` and `Drop` on x86_64, which changed the
     // `x64` goldens of the modules with such instructions.
+    // Root ADR 0209 exports `__mimoid_collect_cycles` from every single-threaded Wasm library. It
+    // is empty (3 bytes of code) when no value can form a cycle, and the rest of the output keeps
+    // its code, so the `wasm` goldens grew by 30 bytes (31 where an index got longer).
     // The Wasm `rt_append` tests for byte arrays too, ten more bytes, so the `wasm` goldens were
     // updated again.
     let fc_cases: [(&str, FrontendCoreModule, GoldenExpected); 3] = [
@@ -671,8 +677,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             empty_module(),
             GoldenExpected {
                 wasm: (
-                    4210,
-                    "939e869390a9c12b4fcf22f7fd7bfa276aec7d1edffb399c28a64b0f43316b8f",
+                    4240,
+                    "e67a64b2b7b6a2f7ae703fb4fb88441b8e429f3318ee78ed2b85bf231f47640e",
                 ),
                 mcore: (
                     0,
@@ -702,8 +708,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             pure_and_unreachable_module(),
             GoldenExpected {
                 wasm: (
-                    4249,
-                    "2c1f249acb9016c40a4b9eb9c24c30dad282207ede0f239b7659a2fb3e310424",
+                    4279,
+                    "b7aba8cd37b48be75d9a501e2be9e57b9b238042d73924ddda44474190e56ce7",
                 ),
                 mcore: (
                     274,
@@ -740,8 +746,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             mixed_effect_module(),
             GoldenExpected {
                 wasm: (
-                    7859,
-                    "51ef8e7369db2d28ca1d83eae724d2410757a3788c21e8ad8faaf474da467757",
+                    7889,
+                    "f2197657e6ecb4e524a5f7641912528e67f21987b90fe818efaa64ea073b0570",
                 ),
                 mcore: (
                     4048,
@@ -818,8 +824,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        13630,
-                        "b6e49d9b946a5a2d6584a42a31e4ad83300db22f764d4724453a25bebb7af0dd",
+                        13660,
+                        "c6b4e2be045500c273c8df9510baf41c7c0d74f3466ee69619c6b56cb80301b1",
                     ),
                     mcore: (
                         13500,
@@ -867,8 +873,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        439360,
-                        "87a4031d88a94f723a26d3e105ce271ca882a55198171f064e7bf3a650bf918f",
+                        439391,
+                        "3d08d44cad9393416f266f401b29a9e25150c587ca1d9e2f6bba3498742b1c6d",
                     ),
                     mcore: (
                         692846,

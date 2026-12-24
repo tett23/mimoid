@@ -1377,7 +1377,8 @@ fn adr0232_i4_i5_unchanged_lowering() {
 
     // This ADR left the lengths and hashes as they were (main at aab83c97). ADR 0264 then changed
     // them: a trampoline keeps its cells in one fixed place.
-    // A change to the code generators changes them; the numbers of joins must stay.
+    // A change to the code generators changes them; the numbers of joins must stay. ADR 0209 adds
+    // the exported `__mimoid_collect_cycles`, 30 bytes, to every Wasm library.
     let golden = [
         (
             TargetTriple::Aarch64AppleDarwin,
@@ -1411,15 +1412,15 @@ fn adr0232_i4_i5_unchanged_lowering() {
             TargetTriple::Wasm32Wasip1,
             true,
             0,
-            6_675,
-            4_839_921_279_041_312_231,
+            6_705,
+            1_418_545_318_653_415_780,
         ),
         (
             TargetTriple::Wasm32Wasip1,
             false,
             0,
-            7_362,
-            16_072_071_059_282_858_688,
+            7_392,
+            1_881_931_273_538_527_495,
         ),
     ];
     let mut got = Vec::new();

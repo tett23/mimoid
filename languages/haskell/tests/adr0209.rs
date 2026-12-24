@@ -1,10 +1,11 @@
 //! ADR 0209: values that refer to themselves are reclaimed once nothing uses them.
 //!
 //! The expected results are those of GHC 9.14.1. Each test links a library with a driver in C,
-//! because only the outputs that release values reclaim cycles.
+//! because only the outputs that release values reclaim cycles, and then runs the same program
+//! as a WebAssembly library in Node.js.
 
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
-use mimoid_hs::program::compile_program_with_exports;
+use mimoid_hs::program::{compile_program, compile_program_with_exports};
 use mimoid_lang_common::cli::SourceText;
 use std::fs;
 use std::path::PathBuf;
@@ -41,27 +42,38 @@ enum Start {
     Always,
 }
 
-/// Links `driver` with a library that exports `exports` of `src`, all `Int -> Int`, and runs it.
-fn run_driver(src: &str, exports: &[&str], starts: &[Start], driver: &str) {
-    let Some(target) = host_target() else {
-        return;
+fn options(target: TargetTriple, start: Start) -> CompileOptions {
+    let mut opts = CompileOptions {
+        target,
+        emit: EmitKind::StaticLib,
+        ..CompileOptions::for_embedding()
     };
+    opts.cycle_settings.check = true;
+    match start {
+        Start::Default => {}
+        Start::After(made) => opts.cycle_settings.min_made = made,
+        Start::Always => opts.cycle_settings.every_time = true,
+    }
+    opts
+}
+
+/// Runs the drivers, in C and in JavaScript, with a library that exports `exports` of `src`,
+/// all `Int -> Int`.
+fn run_drivers(src: &str, exports: &[&str], starts: &[Start], driver: &str, js: &str) {
     let names: Vec<String> = exports.iter().map(|&e| e.to_owned()).collect();
     let mods = compile_program_with_exports(&[SourceText::utf8("Main.hs", src)], &names)
         .expect("compile Haskell");
     for &start in starts {
-        let mut opts = CompileOptions {
-            target,
-            emit: EmitKind::StaticLib,
-            ..CompileOptions::for_embedding()
-        };
-        opts.cycle_settings.check = true;
-        match start {
-            Start::Default => {}
-            Start::After(made) => opts.cycle_settings.min_made = made,
-            Start::Always => opts.cycle_settings.every_time = true,
-        }
-        let lib = compile_frontend_core(&mods[0], &opts).expect("compile library");
+        let opts = options(TargetTriple::Wasm32Wasip1, start);
+        let lib = compile_frontend_core(&mods[0], &opts).expect("compile wasm");
+        run_node(&lib.artifact, js, &format!("{start:?}"));
+    }
+    let Some(target) = host_target() else {
+        return;
+    };
+    for &start in starts {
+        let lib =
+            compile_frontend_core(&mods[0], &options(target, start)).expect("compile library");
         let dir = temp_dir();
         fs::write(dir.join("libprog.a"), &lib.artifact).expect("write library");
         let protos: String = exports
@@ -103,6 +115,43 @@ fn run_driver(src: &str, exports: &[&str], starts: &[Start], driver: &str) {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// Runs `js` with the exports of the module in `e`.
+fn run_node(wasm: &[u8], js: &str, what: &str) {
+    let dir = temp_dir();
+    fs::write(dir.join("prog.wasm"), wasm).expect("write wasm");
+    let js = format!(
+        "import fs from 'node:fs';\n\
+         const wasm = await WebAssembly.compile(fs.readFileSync(process.argv[2]));\n\
+         const imports = {{ wasi_snapshot_preview1: {{\n\
+         proc_exit: (code) => process.exit(code || 1), fd_write: () => 0 }} }};\n\
+         for (const {{ module, name }} of WebAssembly.Module.imports(wasm))\n\
+         (imports[module] ??= {{}})[name] ??= () => 0n;\n\
+         const e = (await WebAssembly.instantiate(wasm, imports)).exports;\n\
+         const INT = (n) => (BigInt(n) << 1n) | 1n;\n\
+         const collections = () => Number(new DataView(e.memory.buffer)\n\
+         .getBigUint64(e.__mimoid_test_cycle_state() + 64, true));\n\
+         const inUse = () => e.__mimoid_heap_in_use();\n\
+         const collect = () => e.__mimoid_collect_cycles();\n\
+         function check(got, want) {{\n\
+         if (got !== want) throw new Error(`${{got}}, not ${{want}}`);\n\
+         }}\n{js}"
+    );
+    fs::write(dir.join("run.mjs"), js).expect("write runner");
+    let out = Command::new("node")
+        .arg(dir.join("run.mjs"))
+        .arg(dir.join("prog.wasm"))
+        .output()
+        .expect("invoke node");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "wasm, {what}: {:?}: {}{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// The forms of the table of stages, one function each, and the results for an argument `k`.
@@ -180,6 +229,11 @@ const SHAPE_TABLE: &str = "typedef int64_t (*shape)(int64_t);\n\
      return w[i];\n\
      }\n";
 
+const SHAPE_TABLE_JS: &str = "const shapes = [e.one, e.both, e.table, e.fixed, e.tied, \
+     e.closures, e.solved, e.thrown, e.plain];\n\
+     const want = (i, k) => INT([5 * k, 5 * k + 2, k + 9, 5 * k + 2, 2 * k + 2, k + 1, \
+     2 * k + 2, k, 20 * k + 210][i]);\n";
+
 #[test]
 fn adr0209_i1_results_do_not_depend_on_the_threshold() {
     let driver = format!(
@@ -198,7 +252,15 @@ fn adr0209_i1_results_do_not_depend_on_the_threshold() {
         Start::After(2),
         Start::Always,
     ];
-    run_driver(SHAPES, &SHAPE_NAMES, &starts, &driver);
+    let js = format!(
+        "{SHAPE_TABLE_JS}for (let k = 0; k < 300; k++)\n\
+         for (let i = 0; i < 9; i++) check(shapes[i](INT(k)), want(i, k));\n\
+         e.__mimoid_reset_heap();\n\
+         check(inUse(), 0n);\n\
+         for (let k = 0; k < 300; k++)\n\
+         for (let i = 0; i < 9; i++) check(shapes[i](INT(k)), want(i, k));\n"
+    );
+    run_drivers(SHAPES, &SHAPE_NAMES, &starts, &driver, &js);
 }
 
 #[test]
@@ -217,7 +279,17 @@ fn adr0209_i3_cycles_are_reclaimed() {
          return 0;\n\
          }}\n"
     );
-    run_driver(SHAPES, &SHAPE_NAMES, &[Start::Default], &driver);
+    let js = format!(
+        "{SHAPE_TABLE_JS}for (let i = 0; i < 9; i++) {{\n\
+         shapes[i](INT(1));\n\
+         collect();\n\
+         const before = inUse();\n\
+         for (let k = 0; k < 3; k++) check(shapes[i](INT(k)), want(i, k));\n\
+         collect();\n\
+         check(inUse(), before);\n\
+         }}\n"
+    );
+    run_drivers(SHAPES, &SHAPE_NAMES, &[Start::Default], &driver, &js);
 }
 
 #[test]
@@ -266,11 +338,24 @@ loop n = sum (map val (keep n []))
          }\n\
          return 0;\n\
          }\n";
-    run_driver(
+    run_drivers(
         src,
         &["rest", "element", "loop"],
         &[Start::Default, Start::Always],
         driver,
+        "check(e.loop(INT(40)), INT(6 * 66 + 8 * 11));\n\
+         collect();\n\
+         const before = inUse();\n\
+         for (const f of [e.rest, e.element]) {\n\
+         const part = f(INT(5));\n\
+         const held = inUse();\n\
+         collect();\n\
+         const kept = inUse();\n\
+         if (kept <= before || kept > held) throw new Error(`${kept} of ${held}`);\n\
+         e.__mimoid_drop(part);\n\
+         collect();\n\
+         check(inUse(), before);\n\
+         }\n",
     );
 }
 
@@ -316,7 +401,18 @@ large n = sum big `seq` go n 0
          if (COLLECTIONS - before < 1 || COLLECTIONS - before > 2) { printf(\"%llu\\n\", (unsigned long long)(COLLECTIONS - before)); return 1; }\n\
          return 0;\n\
          }\n";
-    run_driver(src, &["make", "large"], &[Start::Default], driver);
+    let js = "check(e.make(INT(255)), INT(255 * 128));\n\
+         check(collections(), 0);\n\
+         check(e.make(INT(1)), INT(1));\n\
+         check(collections(), 1);\n\
+         check(e.make(INT(1000)), INT(500 * 1001));\n\
+         check(collections(), 4);\n\
+         e.__mimoid_reset_heap();\n\
+         const before = collections();\n\
+         check(e.large(INT(10000)), INT(5000 * 10001 + 10000 + 50000));\n\
+         const n = collections() - before;\n\
+         if (n < 1 || n > 2) throw new Error(`${n} collections`);\n";
+    run_drivers(src, &["make", "large"], &[Start::Default], driver, js);
 }
 
 #[test]
@@ -356,7 +452,8 @@ len (_ : t) a = let b = a + 1 in b `seq` len t b
          CHECK(used, 0);\n\
          return 0;\n\
          }\n";
-    run_driver(src, &["deep"], &[Start::Default], driver);
+    let js = "check(e.deep(INT(1000000)), INT(1000001));\ncollect();\ncheck(inUse(), 0n);\n";
+    run_drivers(src, &["deep"], &[Start::Default], driver, js);
 }
 
 #[test]
@@ -431,11 +528,19 @@ nest n = go n 0
          CHECK(__mimoid_heap_in_use(), before);\n\
          return 0;\n\
          }\n";
-    run_driver(
+    run_drivers(
         src,
         &["reuse", "nest"],
         &[Start::Default, Start::Always],
         driver,
+        "e.reuse(INT(3));\n\
+         e.nest(INT(3));\n\
+         collect();\n\
+         const before = inUse();\n\
+         check(e.reuse(INT(100)), INT(4001 * 5050 + 3000 * 100));\n\
+         check(e.nest(INT(100)), INT(20 * 5050 + 12 * 100));\n\
+         collect();\n\
+         check(inUse(), before);\n",
     );
 }
 
@@ -481,13 +586,12 @@ outlive n = go n 0
          CHECK(__mimoid_heap_in_use(), 0);\n\
          return 0;\n\
          }\n";
-    run_driver(src, &["outlive"], &[Start::Default, Start::Always], driver);
+    let js = "check(e.outlive(INT(20)), INT(420 + 20 * 45150));\ncollect();\ncheck(inUse(), 0n);\n";
+    let starts = [Start::Default, Start::Always];
+    run_drivers(src, &["outlive"], &starts, driver, js);
 }
 
-/// The arrays of ADR 0205 join this test once they exist.
-#[test]
-fn adr0209_a1_self_referring_tables() {
-    let src = r#"module Main (tables) where
+const TABLES: &str = r#"
 
 data Tree = Leaf Int | Fork Tree Tree
 
@@ -514,6 +618,10 @@ tables n = go n 0
     go 0 s = s
     go k s = let t = s + at (table k) 0 99 3 in t `seq` go (k - 1) t
 "#;
+
+/// The arrays of ADR 0205 join this test once they exist.
+#[test]
+fn adr0209_a1_self_referring_tables() {
     // On Linux, `ru_maxrss` starts at the size of the process that ran the driver.
     let driver = "int main(void) {\n\
          CHECK(tables(INT(20000)), INT(10000LL * 20001 + 60000));\n\
@@ -530,5 +638,31 @@ tables n = go n 0
          if (kib < 0 || kib > 10 * 1000 * 1000 / 1024) { printf(\"%lld KiB\\n\", kib); return 1; }\n\
          return 0;\n\
          }\n";
-    run_driver(src, &["tables"], &[Start::Default], driver);
+    let js = "check(e.tables(INT(20000)), INT(10000 * 20001 + 60000));\n\
+         check(e.memory.buffer.byteLength <= 10 * 1000 * 1000, true);\n";
+    let src = format!("module Main (tables) where\n{TABLES}");
+    run_drivers(&src, &["tables"], &[Start::Default], driver, js);
+}
+
+/// The other tests run libraries; an executable reclaims cycles as well.
+#[test]
+fn adr0209_a6_wasi_executables_reclaim_cycles() {
+    let src = format!(
+        "module Main (main) where\n{TABLES}\n\
+         main :: IO ()\n\
+         main = if tables 5000 == 2500 * 5001 + 15000 then return () else error \"wrong\"\n"
+    );
+    let program = compile_program(&[SourceText::utf8("Main.hs", src)]).expect("compile Haskell");
+    for start in [Start::Default, Start::After(1)] {
+        let opts = CompileOptions {
+            emit: EmitKind::Exe,
+            ..options(TargetTriple::Wasm32Wasip1, start)
+        };
+        let exe = compile_frontend_core(&program[0], &opts).expect("compile wasm");
+        // What `_start` calls, without the exit after it.
+        let js = "e.mimoid_entry();\n\
+             if (collections() < 5) throw new Error(`${collections()} collections`);\n\
+             check(e.memory.buffer.byteLength <= 10 * 1000 * 1000, true);\n";
+        run_node(&exe.artifact, js, &format!("{start:?}"));
+    }
 }

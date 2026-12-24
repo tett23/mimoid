@@ -309,8 +309,8 @@ impl CompileOptions {
     }
 
     /// Whether the runtime of this output reclaims the cycles of recursive bindings (ADR 0209):
-    /// single-threaded native libraries that release values. Every other output keeps the
-    /// cells of recursive bindings immortal.
+    /// single-threaded WebAssembly, and single-threaded native libraries that release values.
+    /// Every other output keeps the cells of recursive bindings immortal.
     #[must_use]
     pub const fn reclaims_cycles(&self) -> bool {
         if self.cycle_settings.off || matches!(self.concurrency, ConcurrencyMode::MultiThread) {
@@ -327,9 +327,10 @@ impl CompileOptions {
             TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => {
                 matches!(self.emit, EmitKind::Obj | EmitKind::StaticLib)
             }
+            // Executables release values too.
             TargetTriple::Wasm32UnknownUnknown
             | TargetTriple::Wasm32Wasip1
-            | TargetTriple::Wasm32Wasip2 => false,
+            | TargetTriple::Wasm32Wasip2 => true,
         }
     }
 
