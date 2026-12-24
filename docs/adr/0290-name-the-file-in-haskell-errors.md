@@ -1,6 +1,6 @@
 # ADR 0290: Haskell の全ての誤りに、ファイルの名前を付ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

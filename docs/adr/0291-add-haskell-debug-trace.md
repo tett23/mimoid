@@ -1,6 +1,6 @@
 # ADR 0291: Haskell に `Debug.Trace` を足す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

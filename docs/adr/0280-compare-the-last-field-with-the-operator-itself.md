@@ -1,6 +1,6 @@
 # ADR 0280: Haskell の導出した `Ord` は、最後のフィールドを演算子そのもので比べる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0181-match-ghc-floating-point-functions.md"]}
 
 ## 文脈
 

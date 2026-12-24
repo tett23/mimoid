@@ -1,6 +1,6 @@
 # ADR 0283: Haskell の基本ライブラリは、使う関数の本体だけを型推論して下ろす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
