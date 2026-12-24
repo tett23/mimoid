@@ -1297,6 +1297,13 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 }
                 b.push(0x21);
                 write_u32_leb(b, ctx.tmp_i32_local);
+            } else if *tag == TAG_TRAMP_DONE
+                && let Some(slot) = ctx.rt.bounce_slot
+            {
+                b.push(0x41);
+                write_i32_leb(b, slot);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
             } else {
                 let byte_size = 16 + (fields.len() as i32) * 8;
                 b.push(0x41);
@@ -1647,10 +1654,15 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             }
             let total_arity = non_ptr_mask;
             let byte_size = 24 + (captures.len() as i32) * 8;
-            b.push(0x41);
-            write_i32_leb(b, byte_size);
-            b.push(0x10);
-            write_u32_leb(b, ctx.rt.alloc);
+            if let Some(slot) = ctx.rt.bounce_slot {
+                b.push(0x41);
+                write_i32_leb(b, slot);
+            } else {
+                b.push(0x41);
+                write_i32_leb(b, byte_size);
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.alloc);
+            }
             b.push(0x22);
             write_u32_leb(b, ctx.tmp_i32_local);
             // rc=1, tag=TAG_TRAMP_MORE, cap_count, total_arity, fn_id=bounce_id, step_fn_id=-1

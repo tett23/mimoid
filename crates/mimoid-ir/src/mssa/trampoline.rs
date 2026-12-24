@@ -1,6 +1,39 @@
 use super::*;
 
 /// Name of the function that runs `name` up to its next tail call.
+/// `name(args)`: calls `step`, then drops the arguments that `step` borrows.
+fn owning_step(step: &SsaFunc, name: &str) -> SsaFunc {
+    let n = step.params.len();
+    let mut vreg_types: Vec<ValType> = step.params.iter().map(|&p| step.vreg_types[p]).collect();
+    vreg_types.push(ValType::HeapPtr);
+    let drops = step
+        .borrowed_params
+        .iter()
+        .filter(|&&i| vreg_types[i].may_be_heap_ptr())
+        .map(|&src| SsaInst::Drop { src });
+    let insts = std::iter::once(SsaInst::Call {
+        dst: n,
+        func: step.name.clone(),
+        args: (0..n).collect(),
+    })
+    .chain(drops)
+    .collect();
+    SsaFunc {
+        name: name.to_owned(),
+        params: (0..n).collect(),
+        borrowed_params: BTreeSet::new(),
+        num_vregs: n + 1,
+        blocks: vec![SsaBlock {
+            id: 0,
+            params: Vec::new(),
+            insts,
+            term: SsaTerm::Return { val: n },
+        }],
+        vreg_types,
+        ..step.clone()
+    }
+}
+
 pub(super) fn step_name(name: &str) -> String {
     format!("{name}__tramp_step")
 }
@@ -80,6 +113,15 @@ pub fn lower_trampolines(
 
     let mut needed_apply_arities: BTreeSet<usize> = BTreeSet::new();
     let mut step_funcs: Vec<SsaFunc> = Vec::new();
+    let slot = program.closure_cycles.bounce_slot;
+    let mut names: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .flat_map(|f| [f.name.clone(), step_name(&f.name)])
+        .collect();
+    // The shared cell gives its references to the function that it calls. A step that borrows is
+    // called through a function that drops what the step borrowed (ADR 0264).
+    let mut owning_steps: BTreeMap<String, String> = BTreeMap::new();
     let has_exc = program_has_exceptions(program);
 
     let all_borrowed: Vec<BTreeSet<usize>> = program
@@ -184,7 +226,7 @@ pub fn lower_trampolines(
                         let mut seen_in_cap = BTreeSet::new();
                         for (idx, &a) in args.iter().enumerate() {
                             let need_dup = if !callee_borrowed.contains(&idx) {
-                                true
+                                !slot
                             } else {
                                 borrowed_vregs.contains(&a)
                                     || any_owned_arg.contains(&a)
@@ -204,7 +246,17 @@ pub fn lower_trampolines(
                         step.num_vregs += 1;
                         bb.insts.push(SsaInst::MakeBounceClosure {
                             dst: more,
-                            func: step_name(&callee),
+                            func: if slot && !callee_borrowed.is_empty() {
+                                let step = step_name(&callee);
+                                owning_steps
+                                    .entry(step)
+                                    .or_insert_with_key(|step| {
+                                        fresh_name(&mut names, &format!("{step}__own"))
+                                    })
+                                    .clone()
+                            } else {
+                                step_name(&callee)
+                            },
                             captures: args,
                         });
                         bb.term = SsaTerm::Return { val: more };
@@ -363,26 +415,26 @@ pub fn lower_trampolines(
         let bb2 = SsaBlock {
             id: 2,
             params: Vec::new(),
-            insts: vec![
-                SsaInst::ApplyBounce {
-                    dst: next_b,
-                    bounce: loop_b,
-                },
-                SsaInst::Drop { src: loop_b },
-            ],
+            insts: vec![SsaInst::ApplyBounce {
+                dst: next_b,
+                bounce: loop_b,
+            }]
+            .into_iter()
+            .chain((!slot).then_some(SsaInst::Drop { src: loop_b }))
+            .collect(),
             term: SsaTerm::Br {
                 target: 1,
                 args: vec![next_b],
             },
         };
-        let mut bb3_insts = vec![
-            SsaInst::LoadField {
-                dst: res_v,
-                src: loop_b,
-                index: 0,
-            },
-            SsaInst::Drop { src: loop_b },
-        ];
+        let mut bb3_insts = vec![SsaInst::LoadField {
+            dst: res_v,
+            src: loop_b,
+            index: 0,
+        }];
+        if !slot {
+            bb3_insts.push(SsaInst::Drop { src: loop_b });
+        }
         let mut unboxed_res_opt: Option<VReg> = None;
         let bb3_ret = if is_raw_val_type(f.ret_type) {
             let u = next_vreg;
@@ -445,6 +497,9 @@ pub fn lower_trampolines(
                 SsaInst::Drop { src: placeholder },
                 zero_inst,
             ];
+            if slot {
+                bb5_insts.remove(1);
+            }
             let bb5_ret = if is_raw_val_type(f.ret_type) {
                 un_zero
             } else {
@@ -522,7 +577,12 @@ pub fn lower_trampolines(
         stats.trampolines_lowered += 1;
     }
 
+    let owning: Vec<SsaFunc> = step_funcs
+        .iter()
+        .filter_map(|f| Some(owning_step(f, owning_steps.get(&f.name)?)))
+        .collect();
     program.funcs.extend(step_funcs);
+    program.funcs.extend(owning);
     use_cycle_entries(program);
 
     for arity in needed_apply_arities {
@@ -631,6 +691,15 @@ pub fn lower_trampolines(
             term: SsaTerm::Return { val: step_res },
         };
 
+        let (mut bb1, mut bb2) = (bb1, bb2);
+        if slot {
+            // The shared cell gave its references to this function.
+            let drops = || (0..=arity).map(|src| SsaInst::Drop { src });
+            bb1.insts.extend(drops());
+            let done = bb2.insts.pop();
+            bb2.insts.extend(drops());
+            bb2.insts.extend(done);
+        }
         let mut vt = vec![ValType::Unknown; next_vreg];
         if !vt.is_empty() {
             vt[0] = ValType::HeapPtr;

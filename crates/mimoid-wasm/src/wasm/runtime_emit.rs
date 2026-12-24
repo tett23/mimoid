@@ -4287,10 +4287,15 @@ pub(super) fn build_rt_apply1_step(
 
 fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u32) {
     // Allocate 24-byte TAG_TRAMP_DONE constructor holding val_local, leave i64 ptr on stack.
-    b.push(0x41);
-    write_i32_leb(b, 24);
-    b.push(0x10);
-    write_u32_leb(b, rt.alloc);
+    if let Some(slot) = rt.bounce_slot {
+        b.push(0x41);
+        write_i32_leb(b, slot);
+    } else {
+        b.push(0x41);
+        write_i32_leb(b, 24);
+        b.push(0x10);
+        write_u32_leb(b, rt.alloc);
+    }
     b.push(0x22);
     write_u32_leb(b, ptr_local);
     b.push(0x41);

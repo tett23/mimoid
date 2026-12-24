@@ -26,7 +26,7 @@ pub use boxing::{
 pub use cfg::{
     compact_cfg, cse_ssa, dce_ssa, licm_ssa, reassociate_int_ops, results_of_unwound_calls,
 };
-pub use closure_flow::ClosureCycles;
+pub use closure_flow::{ClosureCycles, bounce_slot_bytes};
 pub use escape::analyze_local_allocs;
 pub use hlir::{
     HlirBlock, HlirFunc, HlirInst, HlirProgram, HlirTypeAnalysis, is_hlir_inst,

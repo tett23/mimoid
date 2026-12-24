@@ -1,6 +1,6 @@
 #!/bin/sh
 # Measure the cost of the tail calls through closures as a ratio to the compiler before them
-# (ADR 0237 A3).
+# (ADR 0237, limits in ADR 0264 A3).
 #   usage: adr0237-ratio maybe|compose|short-loops|size|compile
 # `maybe`, `compose` and `short-loops` count the instructions of Node.js, `size` takes the bytes
 # of the Wasm, and `compile` counts the instructions of the compiler. Prints the ratio of the
@@ -8,7 +8,7 @@
 set -eu
 
 # The commit right before ADR 0237.
-base=bbffa3c1efe0c874475873125b0df769e15587a2
+base=3bb5e29c67552712294aae88bbe8783c3bfe1a97
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"

@@ -8,6 +8,10 @@ use std::hash::{BuildHasherDefault, Hasher};
 /// A function is one of them only if it is listed here, whatever its name looks like.
 #[derive(Clone, Debug, Default)]
 pub struct ClosureCycles {
+    /// Trampolines keep their cell in one fixed place instead of the heap (ADR 0264). Set before
+    /// `lower_trampolines`. The place is in use only from the return of a step until its caller
+    /// has read it, and nothing else runs in between.
+    pub bounce_slot: bool,
     /// The copies of each function on a cycle. The rest of the program calls the original.
     copies: BTreeMap<String, CycleCopies>,
     /// Names of the `direct` copies.
@@ -16,6 +20,34 @@ pub struct ClosureCycles {
     closures: BTreeMap<String, CycleClosure>,
     /// The function that applies a closure in constant stack, for each number of arguments.
     apply_loops: BTreeMap<usize, ApplyLoop>,
+}
+
+/// The largest body, counted with the ends of its blocks, that a closure on a cycle keeps next to
+/// its step (ADR 0264). A small body, such as that of `(.)`, costs less than the way through the
+/// trampoline.
+const MAX_COPIED_INSTS: usize = 30;
+
+/// The bytes that the fixed place for trampoline cells needs, if the program uses it (ADR 0264).
+#[must_use]
+pub fn bounce_slot_bytes(program: &SsaProgram) -> Option<usize> {
+    if !program.closure_cycles.bounce_slot {
+        return None;
+    }
+    let captures = program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .filter_map(|i| match i {
+            SsaInst::MakeBounceClosure { captures, .. } => Some(captures.len()),
+            SsaInst::AllocCon {
+                tag: TAG_TRAMP_DONE,
+                ..
+            } => Some(0),
+            _ => None,
+        })
+        .max()?;
+    Some(24 + 8 * captures)
 }
 
 #[derive(Clone, Debug)]
@@ -93,7 +125,7 @@ impl ClosureCycles {
 }
 
 /// Makes `base` a name that no function has, and takes it.
-fn fresh_name(names: &mut BTreeSet<String>, base: &str) -> String {
+pub(super) fn fresh_name(names: &mut BTreeSet<String>, base: &str) -> String {
     let free = |n: &str| !names.contains(n) && !names.contains(&step_name(n));
     let name = std::iter::once(base.to_owned())
         .chain((1usize..).map(|i| format!("{base}_{i}")))
@@ -1106,6 +1138,7 @@ pub(super) fn use_cycle_entries(program: &mut SsaProgram) {
         return;
     }
     let cycles = std::mem::take(&mut program.closure_cycles);
+    program.closure_cycles.bounce_slot = cycles.bounce_slot;
     let names: BTreeSet<&str> = cycles
         .closures
         .values()
@@ -1119,18 +1152,71 @@ pub(super) fn use_cycle_entries(program: &mut SsaProgram) {
         }
         !entry && !cycles.is_direct(&f.name)
     });
+    let by_name: HashMap<&str, &SsaFunc> =
+        program.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
+    // The closures whose original is large: its body is not written twice, and the closure runs
+    // its step instead (ADR 0264).
+    let thin: BTreeSet<&String> = cycles
+        .closures
+        .iter()
+        .filter(|(name, c)| {
+            c.entry.is_some()
+                && by_name
+                    .get(name.as_str())
+                    .is_some_and(|f| !is_raw_val_type(f.ret_type))
+                && by_name.get(c.origin.as_str()).is_some_and(|f| {
+                    f.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>() > MAX_COPIED_INSTS
+                })
+        })
+        .map(|(name, _)| name)
+        .collect();
     // An entry that only forwards its arguments becomes the original itself.
     for entry in entries.values_mut() {
         if let [bb] = entry.blocks.as_slice()
             && bb.insts.is_empty()
             && let SsaTerm::TailCall { func, .. } = &bb.term
-            && let Some(origin) = program.funcs.iter().find(|f| f.name == *func)
+            && let Some(origin) = by_name.get(func.as_str())
         {
-            *entry = origin.clone();
+            *entry = (*origin).clone();
         }
     }
+    let mut run: Option<SsaFunc> = None;
+    let mut names_in_use = func_names(program);
+    for f in &mut program.funcs {
+        if !thin.contains(&f.name) {
+            continue;
+        }
+        // The loop is the same for each of them, so one function holds it.
+        let SsaTerm::Br { args, .. } = &f.blocks[0].term else {
+            continue;
+        };
+        let first = args[0];
+        let run = run.get_or_insert_with(|| {
+            let mut run = f.clone();
+            run.name = fresh_name(&mut names_in_use, "__tramp_run");
+            run.is_pub = false;
+            run.step_func = None;
+            run.params = vec![first];
+            run.borrowed_params = BTreeSet::new();
+            run.blocks[0].insts.clear();
+            run
+        });
+        let value = first + 1;
+        f.blocks.truncate(1);
+        f.blocks[0].insts.push(SsaInst::Call {
+            dst: value,
+            func: run.name.clone(),
+            args: vec![first],
+        });
+        f.blocks[0].term = SsaTerm::Return { val: value };
+        f.vreg_types.truncate(value + 1);
+        f.vreg_types[value] = ValType::Unknown;
+        f.num_vregs = value + 1;
+    }
+    program.funcs.extend(run);
     for f in &mut program.funcs {
         if let Some(c) = cycles.closures.get(&f.name)
+            && !thin.contains(&f.name)
             && let Some(mut entry) = c.entry.as_ref().and_then(|e| entries.remove(e))
         {
             entry.name.clone_from(&f.name);

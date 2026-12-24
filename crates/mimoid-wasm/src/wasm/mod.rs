@@ -74,6 +74,8 @@ pub enum WasmFlavor {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RtFns {
+    /// The address of the cell that every trampoline shares (ADR 0264).
+    pub(super) bounce_slot: Option<i32>,
     pub(super) alloc: u32,
     pub(super) drop_reuse: u32,
     pub(super) append: u32,
@@ -90,6 +92,7 @@ pub(super) struct RtFns {
 impl RtFns {
     const fn with_base(base: u32) -> Self {
         Self {
+            bounce_slot: None,
             alloc: base,
             drop_reuse: base + 1,
             append: base + 2,
@@ -356,7 +359,7 @@ fn emit_wasm_with_flavor(
         host_import_indices.insert(k.clone(), wasi_import_count + *rel);
     }
     let import_func_count = wasi_import_count + host_imports.len() as u32;
-    let rt = RtFns::with_base(import_func_count);
+    let mut rt = RtFns::with_base(import_func_count);
 
     let needs_opaque_helper = !opaque_type_ids.is_empty()
         || program.funcs.iter().any(|f| {
@@ -922,7 +925,12 @@ fn emit_wasm_with_flavor(
     if !is_mt {
         static_data.extend_from_slice(&[0u8; FREELIST_TABLE_BYTES as usize]);
     }
-    let mt_meta_base = freelist_base + FREELIST_TABLE_BYTES;
+    let mut mt_meta_base = freelist_base + FREELIST_TABLE_BYTES;
+    if let Some(size) = mimoid_ir::mssa::bounce_slot_bytes(program) {
+        rt.bounce_slot = Some(mt_meta_base);
+        static_data.extend(std::iter::repeat_n(0u8, size));
+        mt_meta_base += size as i32;
+    }
     let mt_caf_base = mt_meta_base + 16;
     if is_mt {
         for (i, (_, cell)) in caf_cells.iter_mut().enumerate() {

@@ -950,7 +950,7 @@ pub fn emit_x86_64_program_with_options(
         has_thunk_yield,
         !host_indices.is_empty(),
         cycle,
-        !fn_lookup.bounce_adapter_funcs.is_empty(),
+        rodata.bounce_slot.map(|(at, _)| at),
     );
     if has_thunks {
         // __mimoid_cyclic_report(cell: rdi): records ERR_CYCLIC_THUNK and its origin (ADR 0161).
@@ -1216,7 +1216,7 @@ fn emit_rt_helpers(
     has_thunk_yield: bool,
     has_host_calls: bool,
     cycle: Option<(usize, CycleSettings)>,
-    _has_bounces: bool,
+    bounce_slot: Option<usize>,
 ) {
     let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
     let is_win = os.is_windows();
@@ -3116,8 +3116,12 @@ fn emit_rt_helpers(
     asm.rt_enter(is_win);
     asm.rt_prologue(16, is_win);
     asm.store_m64(RBP, -8, RDI);
-    asm.mov_ri64(RDI, 24);
-    asm.rt_call_sym("__mimoid_alloc", is_win);
+    if let Some(slot) = bounce_slot {
+        asm.lea_rip(RAX, RelocTarget::Data(slot));
+    } else {
+        asm.mov_ri64(RDI, 24);
+        asm.rt_call_sym("__mimoid_alloc", is_win);
+    }
     asm.mov_ri64(RCX, 1);
     asm.store_m32(RAX, 0, RCX);
     asm.mov_ri64(RCX, i64::from(TAG_TRAMP_DONE));
@@ -7528,6 +7532,10 @@ where
         } => {
             if *is_local && let Some(&disp) = local_alloc_disps.get(dst) {
                 asm.lea_m64(RAX, RBP, disp);
+            } else if *tag == TAG_TRAMP_DONE
+                && let Some((slot, _)) = env.rodata.bounce_slot
+            {
+                asm.lea_rip(RAX, RelocTarget::Data(slot));
             } else {
                 asm.mov_ri64(a0, (16 + fields.len() * 8) as i64);
                 asm.call_sym("__mimoid_alloc_uninit");
@@ -7791,11 +7799,15 @@ where
                     non_ptr_mask |= 1 << i;
                 }
             }
-            asm.mov_ri64(a0, (24 + captures.len() * 8) as i64);
-            asm.call_sym("__mimoid_alloc_uninit");
-            if let Some(bail) = bail_label {
-                asm.test_rr(RAX, RAX);
-                asm.jcc_label(Cc::E, bail);
+            if let Some((slot, _)) = env.rodata.bounce_slot {
+                asm.lea_rip(RAX, RelocTarget::Data(slot));
+            } else {
+                asm.mov_ri64(a0, (24 + captures.len() * 8) as i64);
+                asm.call_sym("__mimoid_alloc_uninit");
+                if let Some(bail) = bail_label {
+                    asm.test_rr(RAX, RAX);
+                    asm.jcc_label(Cc::E, bail);
+                }
             }
             asm.mov_ri64(RCX, 1);
             asm.store_m32(RAX, 0, RCX);

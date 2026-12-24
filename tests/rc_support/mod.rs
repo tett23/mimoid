@@ -417,6 +417,28 @@ pub fn run_with_js_flags(
     body: &str,
     tag: &str,
 ) -> String {
+    run_js(module, optimize, flags, "{}", body, tag)
+}
+
+/// [`run_with_js`] with the import object `imports`, whose functions may use `ex`.
+pub fn run_with_js_imports(
+    module: &FrontendCoreModule,
+    optimize: bool,
+    imports: &str,
+    body: &str,
+    tag: &str,
+) -> String {
+    run_js(module, optimize, &[], imports, body, tag)
+}
+
+fn run_js(
+    module: &FrontendCoreModule,
+    optimize: bool,
+    flags: &[&str],
+    imports: &str,
+    body: &str,
+    tag: &str,
+) -> String {
     let out = compile_frontend_core(
         module,
         &options(
@@ -432,7 +454,7 @@ pub fn run_with_js_flags(
         dir.0.join("run.mjs"),
         format!(
             "import fs from 'fs';\nconst wasm = fs.readFileSync(new URL('./mod.wasm', import.meta.url));\n\
-             const ex = (await WebAssembly.instantiate(wasm, {{}})).instance.exports;\n{body}"
+             const ex = (await WebAssembly.instantiate(wasm, {imports})).instance.exports;\n{body}"
         ),
     )
     .expect("write script");

@@ -52,6 +52,7 @@ fn library() -> SsaProgram {
         arg: 0,
     }];
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
