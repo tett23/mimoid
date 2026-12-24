@@ -805,8 +805,21 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 四則、`sqrt`、`fromInteger` と、型が `Float` に決まる数のリテラルとリテラルのパターンは、正確な値を binary32 に一度だけ丸めた値になる。
 ほかの `Floating` の関数は、`Double` の結果を丸める。
 `read` は、書かれた数を binary32 に一度だけ丸める。
-`round` は `(Real a, Integral b) => a -> b` の関数で、`Float` と `Double` に使える。
-`Rational` は `Double` の別名なので、`Fractional a =>` の関数の中の型が決まらない小数のリテラルを `Float` で使うと、binary64 と binary32 で二度丸める。
+
+`Rational` は `Ratio Integer` の別名で、約分した分子と正の分母を `Integer` で持つ正確な分数である（[ADR 0188](adr/0188-make-haskell-rational-exact.md)）。
+四則、比較、`show`、`read`、列挙の値は GHC と同じである。
+`Ratio Int` のように幅のある型の `Ratio` は、GHC と同じ順で計算し、途中であふれた値も GHC と同じになる。ただし、`minBound` を `gcd` に渡す計算の値は、GHC と違うことがある。
+`Ratio Integer` は、掛ける前に共通の因数で割り、小さい数どうしを計算する。
+分母が `0` になる計算は、`Ratio has zero denominator` の例外を投げる。
+`Data.Ratio` は `Ratio`、`Rational`、`%`、`numerator`、`denominator`、`approxRational` を公開する。構築子 `:%` は公開しない。`Prelude` は、このうち `Rational` だけを公開する。
+
+`RealFrac` は Haskell 2010 のメソッドの全てを持ち、`Double`、`Float`、`Ratio`、`CDouble`、`CFloat` をインスタンスに持つ。
+`Double` と `Float` の `truncate`、`round`、`floor`、`ceiling`、`properFraction` は、結果の整数を `Integer` で求め、`fromInteger` で結果の型にする。絶対値が `2^62` 未満の値では、`Integer` をヒープに置かない。
+無限大は、`Double` では符号に合わせて `2^1024` か `-2^1024`、`Float` では `2^128` か `-2^128` にし、NaN は `3 * 2^1023` と `3 * 2^127` にする。
+これらの値の下位の 64 ビットは `0` なので、`Int` と固定幅の型では `0` になる。
+
+`toRational` は正確な値を返し、`Double` と `Float` の `fromRational` は、最も近い値に一度だけ丸める。
+`realToFrac` は、`fromRational (toRational x)` と同じ値を返す。ただし、`Double`、`Float`、`CDouble`、`CFloat` の間では、NaN、無限大、`-0.0` を保つ。GHC の `-O0` は、NaN を `Infinity` に、`-0.0` を `0.0` に変える。
 
 `Double` の `Floating` の関数は、`logBase` を除いて、真の値に最も近い `Double` を返す（[ADR 0181](adr/0181-match-ghc-floating-point-functions.md)）。
 真の値が二つの `Double` の真ん中なら、最近接偶数の値を返す。
@@ -820,7 +833,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 関数の表、係数、誤差の上限は `scripts/check-float-functions.py` が作り、`check` で `Prelude.hs` の値、計算の誤差、返す値を確かめる。
 
 `RealFloat` は Haskell 2010 のメソッドの全てと `isDenormalized`、`isIEEE` を持ち、GHC と同じ値を返す。
-上位のクラスは `Real` と `Floating` である。
+上位のクラスは `RealFrac` と `Floating` である。
 `encodeFloat` は、`Int` に入らない整数では 53 ビットより下の桁を捨て、ほかでは最も近い値に丸める。
 `Double` と `Float` は `Enum` のインスタンスで、列挙は、上限に刻みの半分を足した値まで続ける。
 `Double` と `Float` の `read` は、前の空白、括弧、`-` とその後の空白、小数、指数、16 進、8 進、2 進の数、`NaN`、`Infinity` を読む。
@@ -837,6 +850,8 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 この違いは、NaN を含む値の比較だけに現れる。
 
 `Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
+`readFloat` は、符号の無い数を `Double` の `read` と同じ字句で読む。`Rational` では正確な値、`Double` と `Float` では一度だけ丸めた値を返す。`NaN` と `Infinity` は読まない。
+`readSigned` は、`-` と括弧の付いた数を、渡した関数で読む。
 `GHC.Float` は、`Double`、`Float`、`Int` の間の変換と、`castDoubleToWord64` などのビット列との変換を公開する。
 
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
@@ -896,13 +911,19 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Integer` | 書かれた値。絶対値が `2^4194304` 以上ならコンパイルのエラー（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)） |
 | `Int` と 9 個の固定幅の型 | 型の幅で折り返した値。桁数に上限は無い |
 | `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
+| `Rational` | 書かれた値を分子、`1` を分母とする定数 |
 | 決まらない型、`Natural`、利用者が定義した型 | `Integer` のリテラルを `fromInteger` に渡した値 |
+
+小数のリテラルとリテラルのパターンは、型が決まるまで、書かれた桁と指数のまま持つ（[ADR 0188](adr/0188-make-haskell-rational-exact.md)）。
+
+| 決まった型 | 値 |
+| --- | --- |
+| `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
+| `Rational` | 約分した分子と分母の定数。どちらかが `2^4194304` 以上ならコンパイルのエラー |
+| 決まらない型、利用者が定義した型 | `Rational` の定数を `fromRational` に渡した値 |
 
 `fromIntegral` の結果は、`fromInteger (toInteger x)` と等しい。
 変換元が `Int` か 9 個の固定幅の型、変換先が `Int`、9 個の固定幅の型、`Double`、`Float` だと分かる式は、`Integer` を作らずに直接変換する。
-`round` は、丸めた整数を `Integer` で作り、`fromInteger` で結果の型にする。
-無限大は符号に合わせて `2^1024` か `-2^1024`、NaN は `3 * 2^1023` に丸める。
-この三つの値の下位の 64 ビットは `0` なので、`Int` と固定幅の型では `0` になる。
 
 `x ^ n` は、GHC と同じ順で 2 乗を繰り返して計算するので、`Double` の丸めも GHC と同じになる。
 `n` が負なら、`Negative exponent` の例外を投げる。

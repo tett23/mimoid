@@ -21,7 +21,7 @@
 //! - A class dictionary is a constructor with the superclass dictionaries and then the
 //!   methods.
 
-use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
+use crate::fixed::{FixedInt, FixedOp, IntConst, div_rem, fixed_prim, mul_add};
 use crate::infer::{
     CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
@@ -35,7 +35,7 @@ use crate::types::{
 };
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
-    InlineHint, PrimOp,
+    InlineHint, MAX_EXACT_INT_WORDS, PrimOp,
 };
 use mimoid::mcore::{CafDecl, OriginId, Purity, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
@@ -1750,13 +1750,11 @@ fn parse_unboxed_int_lit(s: &str) -> i64 {
 /// The value of an unboxed literal with a fraction, which has the suffix `#` or `##`. GHC
 /// keeps the literal as a rational number, so `-0.0##` is not a negative zero.
 fn parse_unboxed_float_lit(s: &str) -> R<f64> {
-    let NumLit::Frac { double, float } = parse_float_lit(s.trim_end_matches('#'))? else {
-        return Err(format!("internal: '{s}' is not a fraction"));
-    };
+    let lit = FracConst::parse(s.trim_end_matches('#'))?;
     let value = if s.ends_with("##") {
-        double
+        lit.double()?
     } else {
-        f64::from(float)
+        f64::from(lit.float()?)
     };
     Ok(if value == 0.0 { 0.0 } else { value })
 }
@@ -1773,8 +1771,9 @@ fn located(node: &CstNode, e: &str) -> String {
     format!("{}:{}: {e}", start.line, start.column)
 }
 
-/// The boxed integer literal that is the whole of the term `ae`.
-fn direct_int_lit(ae: &CstNode) -> Option<IntConst> {
+/// The boxed numeric literal that is the whole of the term `ae`, in the type `ty`. A fraction
+/// counts only where its negation is a constant of its own.
+fn direct_num_lit(ae: &CstNode, ty: &LitTy) -> Option<NumLit> {
     let mut terms = ae.children.iter().filter(|c| !c.is_token);
     let se = terms.next().filter(|se| se.kind == "SimpleExpr")?;
     let mut parts = se.children.iter().filter(|c| !c.is_token);
@@ -1782,8 +1781,13 @@ fn direct_int_lit(ae: &CstNode) -> Option<IntConst> {
     if terms.next().is_some() || parts.next().is_some() {
         return None;
     }
+    if *ty == LitTy::Rational
+        && let Some(f) = lit.child_rule("FloatLit")
+    {
+        return FracConst::parse(&text(f)).ok().map(NumLit::Frac);
+    }
     let raw = text(lit.child_rule("IntLit")?);
-    (!raw.ends_with('#')).then(|| IntConst::parse(&raw))
+    (!raw.ends_with('#')).then(|| NumLit::Int(IntConst::parse(&raw)))
 }
 
 /// The value of `0x1.8p1`, rounded once to the nearest number with `precision` bits.
@@ -1832,24 +1836,171 @@ fn hex_float(digits: &str, precision: u32, min_exponent: i64) -> Option<f64> {
     Some(value)
 }
 
-fn parse_float_lit(s: &str) -> R<NumLit> {
-    let digits = s.replace('_', "");
-    let digits = digits.trim();
-    if let Some(h) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        let bad = || format!("bad floating literal '{digits}'");
-        return Ok(NumLit::Frac {
-            double: hex_float(h, 53, -1074).ok_or_else(bad)?,
-            float: hex_float(h, 24, -149).ok_or_else(bad)? as f32,
-        });
+/// A literal with a fraction or an exponent as it is written, until its type is known (ADR 0188).
+/// The value is `digits * 10^exponent`, or `digits * 2^exponent` for hexadecimal digits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FracConst {
+    digits: String,
+    hexadecimal: bool,
+    exponent: i64,
+    negated: bool,
+}
+
+impl FracConst {
+    fn parse(s: &str) -> R<Self> {
+        let text = s.replace('_', "").trim().to_ascii_lowercase();
+        let bad = || format!("bad floating literal '{s}'");
+        let (hexadecimal, number) = match text.strip_prefix("0x") {
+            Some(h) => (true, h),
+            None => (false, text.as_str()),
+        };
+        let (mantissa, exponent) = number
+            .split_once(if hexadecimal { 'p' } else { 'e' })
+            .unwrap_or((number, "0"));
+        let exponent: i64 = match exponent.parse() {
+            Ok(e) => e,
+            // Beyond every bound, but the places of the fraction still fit.
+            Err(_) if !hexadecimal && exponent.starts_with('-') => i64::MIN / 2,
+            Err(_) if !hexadecimal => i64::MAX / 2,
+            Err(_) => return Err(bad()),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let places = i64::try_from(fraction.len()).map_err(|_| bad())?;
+        Ok(Self {
+            digits: format!("{whole}{fraction}"),
+            hexadecimal,
+            exponent: exponent
+                .checked_sub(if hexadecimal { 4 * places } else { places })
+                .ok_or_else(bad)?,
+            negated: false,
+        })
     }
-    let bad = |e| format!("bad floating literal '{s}': {e}");
-    Ok(NumLit::Frac {
-        double: digits.parse().map_err(bad)?,
-        float: digits.parse().map_err(bad)?,
-    })
+
+    fn negate(self) -> Self {
+        Self {
+            negated: !self.negated,
+            ..self
+        }
+    }
+
+    fn written(&self) -> String {
+        if self.hexadecimal {
+            format!("0x{}p{}", self.digits, self.exponent)
+        } else {
+            format!("{}e{}", self.digits, self.exponent)
+        }
+    }
+
+    /// The number, rounded once to binary64.
+    fn double(&self) -> R<f64> {
+        let v = if self.hexadecimal {
+            self.hex_float(53, -1074)?
+        } else {
+            let bad = |e| format!("bad floating literal '{}': {e}", self.written());
+            self.written().parse().map_err(bad)?
+        };
+        Ok(if self.negated { -v } else { v })
+    }
+
+    /// The number, rounded once to binary32.
+    fn float(&self) -> R<f32> {
+        let v = if self.hexadecimal {
+            self.hex_float(24, -149)? as f32
+        } else {
+            let bad = |e| format!("bad floating literal '{}': {e}", self.written());
+            self.written().parse().map_err(bad)?
+        };
+        Ok(if self.negated { -v } else { v })
+    }
+
+    fn hex_float(&self, precision: u32, min_exponent: i64) -> R<f64> {
+        hex_float(
+            &format!("{}p{}", self.digits, self.exponent),
+            precision,
+            min_exponent,
+        )
+        .ok_or_else(|| format!("bad floating literal '{}'", self.written()))
+    }
+
+    /// The magnitudes of the reduced numerator and denominator, the lowest word first. An error
+    /// when one is beyond the range of the exact integers.
+    fn ratio(&self) -> R<(Vec<u64>, Vec<u64>)> {
+        self.exact_ratio().ok_or_else(|| {
+            format!(
+                "bad fractional literal '{}': the numerator and the denominator of a Rational must \
+                 be less than 2^{}",
+                self.written(),
+                64 * MAX_EXACT_INT_WORDS
+            )
+        })
+    }
+
+    /// The number as a constant of type `Rational`.
+    fn rational(&self) -> R<E> {
+        let (num, den) = self.ratio()?;
+        Ok(rational_lit(self.negated, num, den))
+    }
+
+    fn exact_ratio(&self) -> Option<(Vec<u64>, Vec<u64>)> {
+        let radix = if self.hexadecimal { 16 } else { 10 };
+        let digits = self.digits.trim_end_matches('0');
+        let zeros = i64::try_from(self.digits.len() - digits.len()).ok()?;
+        let mut num = IntConst {
+            digits: digits.to_owned(),
+            radix,
+            negated: false,
+        }
+        .magnitude()?;
+        let mut den = vec![1];
+        if num.is_empty() {
+            return Some((num, den));
+        }
+        let step = if self.hexadecimal { 4 } else { 1 };
+        let exponent = self.exponent.checked_add(step * zeros)?;
+        // The powers of 5 and of 2 that the other side of the fraction gets.
+        let mut fives = if self.hexadecimal {
+            0
+        } else {
+            exponent.unsigned_abs()
+        };
+        let mut twos = exponent.unsigned_abs();
+        if exponent < 0 {
+            // `num` has no factor 10, so it loses factors of only one kind.
+            let mut quotient = num.clone();
+            while fives > 0 && div_rem(&mut quotient, 5) == 0 {
+                num.clone_from(&quotient);
+                fives -= 1;
+            }
+            let low = num.iter().take_while(|w| **w == 0).count();
+            let common = twos.min(64 * low as u64 + u64::from(num[low].trailing_zeros()));
+            num.drain(..(common / 64) as usize);
+            div_rem(&mut num, 1 << (common % 64));
+            twos -= common;
+        }
+        let side = if exponent < 0 { &mut den } else { &mut num };
+        while fives > 0 {
+            let n = fives.min(27);
+            mul_add(side, 5u64.pow(n as u32), 0)?;
+            fives -= n;
+        }
+        mul_add(side, 1 << (twos % 64), 0)?;
+        let words = usize::try_from(twos / 64).ok()?;
+        if side.len().checked_add(words)? > MAX_EXACT_INT_WORDS {
+            return None;
+        }
+        side.splice(0..0, std::iter::repeat_n(0, words));
+        Some((num, den))
+    }
+}
+
+/// The constant `num :% den` of type `Rational` (ADR 0188).
+fn rational_lit(negated: bool, num: Vec<u64>, den: Vec<u64>) -> E {
+    let (tag, name) = ctor_ir("Prelude", ":%");
+    let fields = vec![
+        exact::lit_words(negated && !num.is_empty(), num),
+        exact::lit_words(false, den),
+    ];
+    con(tag, name, fields)
 }
 
 /// The code points of a string literal. A primitive literal (`"…"#`) holds bytes, so its
@@ -2071,21 +2222,14 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
 #[derive(Clone, Debug)]
 enum NumLit {
     Int(IntConst),
-    /// The written number, rounded once to each of the two formats.
-    Frac {
-        double: f64,
-        float: f32,
-    },
+    Frac(FracConst),
 }
 
 impl NumLit {
     fn negate(self) -> Self {
         match self {
             NumLit::Int(i) => NumLit::Int(i.negate()),
-            NumLit::Frac { double, float } => NumLit::Frac {
-                double: -double,
-                float: -float,
-            },
+            NumLit::Frac(f) => NumLit::Frac(f.negate()),
         }
     }
 
@@ -2099,8 +2243,16 @@ impl NumLit {
             (LitTy::Fixed(t), NumLit::Int(i)) => int(i.fixed(*t)),
             (LitTy::Double, NumLit::Int(i)) => float_lit(i.double()?),
             (LitTy::Float, NumLit::Int(i)) => float_lit(f64::from(i.float()?)),
-            (LitTy::Float, NumLit::Frac { float, .. }) => float_lit(f64::from(*float)),
-            (_, NumLit::Frac { double, .. }) => float_lit(*double),
+            (LitTy::Rational, NumLit::Int(i)) => {
+                let (negated, num) = i.to_exact()?;
+                rational_lit(negated, num, vec![1])
+            }
+            (LitTy::Double, NumLit::Frac(f)) => float_lit(f.double()?),
+            (LitTy::Float, NumLit::Frac(f)) => float_lit(f64::from(f.float()?)),
+            (LitTy::Rational, NumLit::Frac(f)) => f.rational()?,
+            (LitTy::Int | LitTy::Integer | LitTy::Fixed(_), NumLit::Frac(_)) => {
+                return Err("internal: a fraction of an integer type".to_owned());
+            }
         }))
     }
 }
@@ -3974,11 +4126,10 @@ impl Lw<'_> {
         if let OpTree::Term(_) = inner
             && let Some(lt) = &lit
             && !matches!(lt, LitTy::Dict(_))
-            && let Some(c) = nt.child_rule("AppExpr").and_then(direct_int_lit)
+            && let Some(ae) = nt.child_rule("AppExpr")
+            && let Some(c) = direct_num_lit(ae, lt)
         {
-            return self
-                .num_lit(NumLit::Int(c.negate()), lt)
-                .map_err(|e| located(nt, &e));
+            return self.num_lit(c.negate(), lt).map_err(|e| located(nt, &e));
         }
         let e = self.op_tree(inner, nts, ops)?;
         let Some(lt) = lit else {
@@ -3998,6 +4149,7 @@ impl Lw<'_> {
                 E::FloatLit(f) => float_lit(-f),
                 _ => prim(PrimOp::FNeg, vec![force(e)]),
             },
+            LitTy::Rational => self.prelude_call("prim'negRational", Vec::new(), vec![e])?,
             LitTy::Dict(d) => self.method("Prelude.Num", "negate", &d, vec![e])?,
         })
     }
@@ -4231,12 +4383,9 @@ impl Lw<'_> {
         };
         match n {
             NumLit::Int(i) => self.method("Prelude.Num", "fromInteger", d, vec![exact_lit(&i)?]),
-            NumLit::Frac { double, .. } => self.method(
-                "Prelude.Fractional",
-                "fromRational",
-                d,
-                vec![float_lit(double)],
-            ),
+            NumLit::Frac(f) => {
+                self.method("Prelude.Fractional", "fromRational", d, vec![f.rational()?])
+            }
         }
     }
 
@@ -4257,9 +4406,11 @@ impl Lw<'_> {
             if raw.ends_with('#') {
                 return Ok(float_lit(parse_unboxed_float_lit(&raw)?));
             }
-            let v = parse_float_lit(&raw)?;
+            let v = NumLit::Frac(FracConst::parse(&raw)?);
             let ty = self.info.lits.get(&key(lit)).cloned();
-            return self.num_lit(v, &ty.unwrap_or(LitTy::Double));
+            return self
+                .num_lit(v, &ty.unwrap_or(LitTy::Double))
+                .map_err(|e| located(lit, &e));
         }
         if let Some(c) = lit.child_rule("CharLit") {
             return Ok(int(parse_hs_char(text(c).trim_end_matches('#'))?));
@@ -5215,13 +5366,19 @@ impl Lw<'_> {
                 return Ok(Pat::UnboxedInt(parse_unboxed_int_lit(&raw)));
             }
             let i = IntConst::parse(&raw);
-            if let Some((LitTy::Integer | LitTy::Dict(_), _)) = self.info.lit_pats.get(&key(lit)) {
+            if let Some((LitTy::Integer | LitTy::Rational | LitTy::Dict(_), _)) =
+                self.info.lit_pats.get(&key(lit))
+            {
                 i.to_exact().map_err(|e| located(lit, &e))?;
             }
             return Ok(Pat::Num(NumLit::Int(i), key(lit)));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
-            return Ok(Pat::Num(parse_float_lit(&text(f))?, key(lit)));
+            let f = FracConst::parse(&text(f))?;
+            if let Some((LitTy::Rational | LitTy::Dict(_), _)) = self.info.lit_pats.get(&key(lit)) {
+                f.ratio().map_err(|e| located(lit, &e))?;
+            }
+            return Ok(Pat::Num(NumLit::Frac(f), key(lit)));
         }
         if let Some(c) = lit.child_rule("CharLit") {
             return Ok(Pat::Char(parse_hs_char(text(c).trim_end_matches('#'))?));
@@ -5437,6 +5594,10 @@ impl Lw<'_> {
                         exact::cmp(names, PrimOp::Eq, force(var(v)), lit)
                     }
                     LitTy::Double | LitTy::Float => prim(PrimOp::FEq, vec![force(var(v)), lit]),
+                    LitTy::Rational => {
+                        let args = vec![var(v), lit];
+                        force(self.prelude_call("prim'eqRational", Vec::new(), args)?)
+                    }
                     LitTy::Dict(_) => {
                         force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit])?)
                     }

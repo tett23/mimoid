@@ -348,6 +348,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Monoid", include_str!("../lib/Data/Monoid.hs")),
     ("Data.Ord", include_str!("../lib/Data/Ord.hs")),
     ("Data.Proxy", include_str!("../lib/Data/Proxy.hs")),
+    ("Data.Ratio", include_str!("../lib/Data/Ratio.hs")),
     ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
     ("Data.Semigroup", include_str!("../lib/Data/Semigroup.hs")),
     ("Data.Sequence", include_str!("../lib/Data/Sequence.hs")),

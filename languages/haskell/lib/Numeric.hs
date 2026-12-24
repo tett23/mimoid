@@ -3,7 +3,9 @@ module Numeric
   ( Floating (..)
   , floatToDigits
   , intToDigit
+  , readFloat
   , readHex
+  , readSigned
   , showEFloat
   , showFFloat
   , showFFloatAlt
@@ -14,7 +16,7 @@ module Numeric
   , showHex
   ) where
 
-import Data.Char (digitToInt, intToDigit, isHexDigit)
+import Data.Char (digitToInt, intToDigit, isAlpha, isAlphaNum, isDigit, isHexDigit, isSpace)
 
 -- The hexadecimal digits of a non-negative number, in lower case, as GHC's showHex.
 showHex :: Integral a => a -> ShowS
@@ -26,6 +28,44 @@ readHex s =
   case span isHexDigit s of
     ([], _) -> []
     (ds, rest) -> [(foldl' (\acc c -> acc * 16 + fromIntegral (digitToInt c)) 0 ds, rest)]
+
+-- A number without a sign: exact in a Rational, and rounded once in a Double and a Float (ADR 0188).
+readFloat :: RealFrac a => ReadS a
+readFloat s = prim'readUnsigned fromInteger prim'fromWritten (dropWhile isSpace s)
+
+-- A token that the reader reads completely, behind a '-' or not, in parentheses or not.
+readSigned :: Real a => ReadS a -> ReadS a
+readSigned readPos s = signed s ++ inside
+  where
+    signed r = token r ++ [(negate x, t) | ("-", more) <- lexToken r, (x, t) <- token more]
+    token r = [(n, t) | (str, t) <- lexToken r, (n, "") <- readPos str]
+    inside =
+      [ (x, u)
+      | ("(", r) <- lexToken s, (x, t) <- readSigned readPos r, (")", u) <- lexToken t
+      ]
+
+-- The first token and the rest, as GHC's lex.
+lexToken :: ReadS String
+lexToken s = case dropWhile isSpace s of
+  [] -> [("", "")]
+  t@(c:cs)
+    | c `elem` ",;()[]{}`" -> [([c], cs)]
+    | isSymbolChar c -> [span isSymbolChar t]
+    | c == '"' || c == '\'' -> quoted c [c] cs
+    | isAlpha c || c == '_' -> [span (\d -> isAlphaNum d || d == '_' || d == '\'') t]
+    | isDigit c ->
+        [ (take (length t - length rest) t, rest)
+        | ((), rest) <- prim'readUnsigned (const ()) (\_ _ _ _ _ -> ()) t
+        ]
+    | otherwise -> []
+  where
+    isSymbolChar d = d `elem` "!@#$%&*+./<=>?\\^|:-~"
+    quoted q acc r = case r of
+      '\\':d:more -> quoted q (d : '\\' : acc) more
+      d:more
+        | d == q -> [(reverse (d : acc), more)]
+        | otherwise -> quoted q (d : acc) more
+      [] -> []
 
 -- The digits are taken in the type of the number, which may hold more than an Int.
 hexDigits :: Integral a => a -> String -> String

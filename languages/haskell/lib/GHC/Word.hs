@@ -72,7 +72,7 @@ instance Integral Word8 where
   toInteger x = prim'intToInteger (prim'word8ToInt x)
 
 instance Real Word8 where
-  toRational x = prim'intToDouble (prim'word8ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Word8 where
   minBound = 0
@@ -126,7 +126,7 @@ instance Integral Word16 where
   toInteger x = prim'intToInteger (prim'word16ToInt x)
 
 instance Real Word16 where
-  toRational x = prim'intToDouble (prim'word16ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Word16 where
   minBound = 0
@@ -180,7 +180,7 @@ instance Integral Word32 where
   toInteger x = prim'intToInteger (prim'word32ToInt x)
 
 instance Real Word32 where
-  toRational x = prim'intToDouble (prim'word32ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Word32 where
   minBound = 0
@@ -234,7 +234,7 @@ instance Integral Word64 where
   toInteger x = prim'wordBitsToInteger (prim'word64ToInt x)
 
 instance Real Word64 where
-  toRational x = prim'wordBitsToDouble (prim'word64ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Word64 where
   minBound = 0

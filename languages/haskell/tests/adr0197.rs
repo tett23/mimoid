@@ -79,7 +79,9 @@ fn adr0197_i2_library_fixities_match_ghc() {
         let iface = &prog.ifaces[*module];
         let values = iface.values.values().map(|v| (&v.module, &v.name));
         let ctors = iface.ctors.values().map(|c| (&c.module, &c.name));
-        for (home, name) in values.chain(ctors) {
+        // The operators of `Data.Ratio`, which `Prelude` declares and a program does not see there.
+        let hidden = |name: &str| *module == "Prelude" && ["%", ":%"].contains(&name);
+        for (home, name) in values.chain(ctors).filter(|(_, n)| !hidden(n)) {
             let key = FixityKey::Global(home.clone(), name.clone());
             let (prec, assoc) = fixity_of(&prog.fixities, &key);
             let keyword = match assoc {

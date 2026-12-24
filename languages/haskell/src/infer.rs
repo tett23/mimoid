@@ -278,6 +278,8 @@ pub enum LitTy {
     Float,
     /// A fixed-width integer type, whose literals wrap at compile time (ADR 0173).
     Fixed(FixedInt),
+    /// `Ratio Integer`: a constant numerator and denominator (ADR 0188).
+    Rational,
     /// Another type: `fromInteger` / `fromRational` through this `Num` / `Fractional`
     /// dictionary.
     Dict(Dict),
@@ -6242,9 +6244,16 @@ impl<'p> Infer<'p> {
             .cloned()
             .ok_or_else(|| format!("unknown module '{module}'"))?;
         if module == "Prelude" && alias != Some("MimoidDerive") && !is_library(&self.module) {
-            // Methods of `Floating` that GHC's Prelude does not export (ADR 0181).
+            // Names that GHC's Prelude does not export: methods of `Floating` (ADR 0181) and the
+            // names of `Data.Ratio` (ADR 0188).
             let hidden = ["log1p", "expm1", "log1pexp", "log1mexp"];
-            iface.values.retain(|n, _| !hidden.contains(&n.as_str()));
+            let of_ratio = ["%", "numerator", "denominator", "approxRational"];
+            iface
+                .values
+                .retain(|n, _| !hidden.contains(&n.as_str()) && !of_ratio.contains(&n.as_str()));
+            iface.types.remove("Ratio");
+            iface.type_subs.remove("Ratio");
+            iface.ctors.remove(":%");
             if let Some(subs) = iface.type_subs.get_mut("Floating") {
                 subs.retain(|n| !hidden.contains(&n.as_str()));
             }
@@ -8188,11 +8197,17 @@ impl<'p> Infer<'p> {
 
     /// What a literal with the `Num` (or `Fractional`) dictionary `d` becomes.
     fn lit_ty(&self, d: Dict) -> LitTy {
-        let head = match &d {
+        let head_of = |d: &Dict| match d {
             Dict::Inst { inst, .. } => self.instance(*inst).head_con().map(str::to_owned),
             _ => None,
         };
-        match head.as_deref() {
+        match head_of(&d).as_deref() {
+            Some("Prelude.Ratio")
+                if matches!(&d, Dict::Inst { args, .. }
+                    if args.first().and_then(head_of).as_deref() == Some("Prelude.Integer")) =>
+            {
+                LitTy::Rational
+            }
             Some("Prelude.Int") => LitTy::Int,
             Some("Prelude.Integer") => LitTy::Integer,
             Some("Prelude.Double") => LitTy::Double,

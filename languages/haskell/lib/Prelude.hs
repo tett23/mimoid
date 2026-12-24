@@ -12,7 +12,7 @@ import qualified GHC.Prim
 infixr 9 .
 infixl 9 !!
 infixr 8 ^, ^^, **
-infixl 7 *, /, `quot`, `rem`, `div`, `mod`
+infixl 7 *, /, %, :%, `quot`, `rem`, `div`, `mod`
 infixl 6 +, -
 infixr 6 <>
 infixr 5 :, ++
@@ -41,9 +41,13 @@ data Float
 data Char
 newtype IO a = IO (GHC.Prim.State# GHC.Prim.RealWorld -> (# GHC.Prim.State# GHC.Prim.RealWorld, a #))
 
-type Rational = Double
+-- A fraction whose numerator and denominator have no common factor, with a denominator above 0
+-- (ADR 0188). In a type of a fixed width, a calculation that overflows may break this, as in GHC.
+data Ratio a = !a :% !a
+type Rational = Ratio Integer
 type String = [Char]
 type ShowS = String -> String
+type ReadS a = String -> [(a, String)]
 type FilePath = String
 
 -- Reserved builtins ----------------------------------------------------------
@@ -300,37 +304,6 @@ cycle xs = let ys = xs ++ ys in ys
 iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
 
--- Rounds to the nearest integer, and to the even one at a half, as GHC's round.
-round :: (Real a, Integral b) => a -> b
-round x = fromInteger (roundToInteger (toRational x))
-
--- An infinity and a NaN give the integers that GHC gives, whose low 64 bits are 0.
-roundToInteger :: Double -> Integer
-roundToInteger !x
-  | x > (-4.611686018427387904e18) && x < 4.611686018427387904e18 =
-      prim'intToInteger (prim'roundDouble x)
-  | x - x == 0.0 = wholeToInteger x 0
-  | x > 0.0 = 2 ^ (1024 :: Int)
-  | x < 0.0 = negate (2 ^ (1024 :: Int))
-  | otherwise = 3 * 2 ^ (1023 :: Int)
-
--- x * 2^e, where x is a whole number of at least 2^61. Halving it down to 2^61 is exact.
-wholeToInteger :: Double -> Int -> Integer
-wholeToInteger !x !e
-  | x > (-4.611686018427387904e18) && x < 4.611686018427387904e18 =
-      prim'intToInteger (prim'truncDouble x) * 2 ^ e
-  | otherwise = wholeToInteger (x / 2.0) (e + 1)
-
-prim'roundDouble :: Double -> Int
-prim'roundDouble x =
-  let n = prim'truncDouble x
-      r = x - prim'intToDouble n
-      half = if x < 0.0 then 0.0 - r else r
-      away = if x < 0.0 then n - 1 else n + 1
-  in if half > 0.5 then away
-     else if half < 0.5 then n
-     else if even n then n else away
-
 -- Classes ----------------------------------------------------------------------
 
 class Eq a where
@@ -372,6 +345,13 @@ class Num a => Fractional a where
   recip x = 1 / x
   x / y = x * recip y
   fromRational :: Rational -> a
+  -- The number that realToFrac converts, and the number that readFloat has scanned as
+  -- prim'readUnsigned gives it (ADR 0188).
+  prim'fromReal :: Prim'Real -> a
+  prim'fromReal (Prim'D x) = fromRational (toRational x)
+  prim'fromReal (Prim'R x) = fromRational x
+  prim'fromWritten :: String -> Int -> Int -> Int -> Int -> a
+  prim'fromWritten s m n e k = fromRational (prim'writtenRational s m n e k)
 
 class (Num a, Ord a) => Integral a where
   quot, rem, div, mod :: a -> a -> a
@@ -379,9 +359,51 @@ class (Num a, Ord a) => Integral a where
   toInteger :: a -> Integer
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
+  -- The calculations of Ratio (ADR 0188). These are the ones of GHC, which give its values when
+  -- they overflow. The first argument of prim'ratioAdd is True for a subtraction.
+  prim'gcd :: a -> a -> a
+  prim'ratioAdd :: Bool -> Ratio a -> Ratio a -> Ratio a
+  prim'ratioMul, prim'ratioDiv :: Ratio a -> Ratio a -> Ratio a
+  prim'ratioLess :: Ratio a -> Ratio a -> Bool
+  prim'ratioRound, prim'ratioFloor, prim'ratioCeiling :: Integral b => Ratio a -> b
+  prim'gcd x y = if y == 0 then abs x else prim'gcd y (x `rem` y)
+  prim'ratioAdd minus (x :% y) (x' :% y') =
+    prim'reduce (if minus then x * y' - x' * y else x * y' + x' * y) (y * y')
+  prim'ratioMul (x :% y) (x' :% y') = prim'reduce (x * x') (y * y')
+  prim'ratioDiv (x :% y) (x' :% y') = (x * y') % (y * x')
+  prim'ratioLess (x :% y) (x' :% y') = x * y' < x' * y
+  prim'ratioRound r = case properFraction r of
+    (n, f) ->
+      let away = if r < 0 then n - 1 else n + 1
+      in case compare (abs f) (1 :% 2) of
+           LT -> n
+           EQ -> if odd n then away else n
+           GT -> away
+  prim'ratioFloor r = case properFraction r of (n, f) -> if f < 0 then n - 1 else n
+  prim'ratioCeiling r = case properFraction r of (n, f) -> if f > 0 then n + 1 else n
 
 class (Num a, Ord a) => Real a where
   toRational :: a -> Rational
+  prim'toReal :: a -> Prim'Real
+  prim'toReal x = Prim'R (toRational x)
+
+-- A number on its way through realToFrac, which keeps a NaN, an infinity, and -0.0 (ADR 0188).
+data Prim'Real = Prim'D !Double | Prim'R Rational
+
+class (Real a, Fractional a) => RealFrac a where
+  properFraction :: Integral b => a -> (b, a)
+  truncate, round, ceiling, floor :: Integral b => a -> b
+  truncate x = fst (properFraction x)
+  round x = case properFraction x of
+    (n, r) ->
+      let away = if r < 0 then n - 1 else n + 1
+          side = signum (abs r - 0.5)
+      in if side == -1 then n
+         else if side == 0 then (if even n then n else away)
+         else if side == 1 then away
+         else error "round default defn: Bad value"
+  ceiling x = case properFraction x of (n, r) -> if r > 0 then n + 1 else n
+  floor x = case properFraction x of (n, r) -> if r < 0 then n - 1 else n
 
 class Fractional a => Floating a where
   pi :: a
@@ -407,7 +429,7 @@ class Fractional a => Floating a where
   log1pexp x = log1p (exp x)
   log1mexp x = log1p (negate (exp x))
 
-class (Real a, Floating a) => RealFloat a where
+class (RealFrac a, Floating a) => RealFloat a where
   floatRadix :: a -> Integer
   floatDigits :: a -> Int
   floatRange :: a -> (Int, Int)
@@ -583,9 +605,15 @@ instance Integral Int where
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt a b, prim'remInt a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divInt a b, prim'modInt a b)
   toInteger = prim'intToInteger
+  prim'gcd = prim'gcdInt
 
 instance Real Int where
-  toRational = prim'intToDouble
+  -- A Double holds these numbers exactly.
+  prim'toReal x
+    | x > 9007199254740992 = Prim'R (toRational x)
+    | x < -9007199254740992 = Prim'R (toRational x)
+    | otherwise = Prim'D (prim'intToDouble x)
+  toRational x = prim'intToInteger x :% 1
 
 instance Bounded Int where
   minBound = (-9223372036854775807) - 1
@@ -735,9 +763,66 @@ instance Integral Integer where
         if b == 0 then prim'divZeroError else (div a b, mod a b)
     | otherwise = bigDivMod a b
   toInteger x = x
+  prim'gcd = prim'gcdInteger
+  prim'ratioAdd = prim'addRational
+  prim'ratioMul = prim'mulRational
+  prim'ratioDiv a (x :% y)
+    | x == 0 = prim'ratioZeroError
+    | x < 0 = prim'mulRational a (negate y :% negate x)
+    | otherwise = prim'mulRational a (y :% x)
+  prim'ratioLess (x :% y) (x' :% y')
+    | y == y' = x < x'
+    | x < 0 = x' >= 0 || x * y' < x' * y
+    | otherwise = x' > 0 && x * y' < x' * y
+  prim'ratioRound (x :% y) = fromInteger (case divMod x y of
+    (q, r) -> case compare (r + r) y of
+      LT -> q
+      EQ -> if even q then q else q + 1
+      GT -> q + 1)
+  prim'ratioFloor (x :% y) = fromInteger (div x y)
+  prim'ratioCeiling (x :% y) = fromInteger (negate (div (negate x) y))
+
+-- Two immediates divide as Ints.
+prim'gcdInteger :: Integer -> Integer -> Integer
+prim'gcdInteger !a !b
+  | prim'integerIsSmall a && prim'integerIsSmall b =
+      prim'intToInteger (prim'gcdInt (prim'integerSmallVal a) (prim'integerSmallVal b))
+  | b == 0 = abs a
+  | otherwise = prim'gcdInteger b (prim'remInteger a b)
+
+prim'gcdInt :: Int -> Int -> Int
+prim'gcdInt !a !b = if b == 0 then abs a else prim'gcdInt b (prim'remInt a b)
+
+-- The sum or the difference by Knuth (4.5.1), whose products and divisions are smaller than those
+-- of GHC (ADR 0188).
+prim'addRational :: Bool -> Rational -> Rational -> Rational
+prim'addRational minus (x :% y) (x' :% y') =
+  prim'sumRational x y (if minus then negate x' else x') y'
+
+prim'sumRational :: Integer -> Integer -> Integer -> Integer -> Rational
+prim'sumRational !x !y !x' !y'
+  | y == 1 = (x * y' + x') :% y'
+  | y' == 1 = (x + x' * y) :% y
+  | otherwise =
+      let !d = prim'gcdInteger y y'
+      in if d == 1 then (x * y' + x' * y) :% (y * y')
+         else
+           let !part = quot y d
+           in let !t = x * quot y' d + x' * part
+           in let !g = prim'gcdInteger t d
+           in if g == 1 then t :% (part * y') else quot t g :% (part * quot y' g)
+
+prim'mulRational :: Rational -> Rational -> Rational
+prim'mulRational (x :% y) (x' :% y') =
+  let !d = if y' == 1 then 1 else prim'gcdInteger x y'
+      !e = if y == 1 then 1 else prim'gcdInteger x' y
+  in (prim'over x d * prim'over x' e) :% (prim'over y e * prim'over y' d)
+
+prim'over :: Integer -> Integer -> Integer
+prim'over !x !d = if d == 1 then x else quot x d
 
 instance Real Integer where
-  toRational = prim'integerToDouble
+  toRational x = x :% 1
 
 instance Read Integer where
   readsPrec _ s = prim'readInteger s
@@ -864,7 +949,7 @@ instance Integral Word where
   toInteger x = prim'wordBitsToInteger (prim'wordToInt x)
 
 instance Real Word where
-  toRational x = prim'wordBitsToDouble (prim'wordToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Word where
   minBound = 0
@@ -929,10 +1014,21 @@ instance Num Double where
 
 instance Fractional Double where
   (/) = prim'divDouble
-  fromRational x = x
+  fromRational = prim'ratioToDouble
+  prim'fromReal (Prim'D x) = x
+  prim'fromReal (Prim'R x) = prim'ratioToDouble x
+  prim'fromWritten = prim'writtenFloating 53 (-1074)
 
 instance Real Double where
-  toRational x = x
+  toRational = prim'doubleToRatio 1024
+  prim'toReal x = Prim'D x
+
+instance RealFrac Double where
+  properFraction = prim'splitWhole 1024
+  truncate x = fromInteger (prim'truncated 1024 x)
+  round x = fromInteger (prim'rounded 1024 x)
+  floor x = fromInteger (prim'floored 1024 x)
+  ceiling x = fromInteger (prim'ceiled 1024 x)
 
 instance Floating Double where
   pi = 3.141592653589793
@@ -978,32 +1074,41 @@ prim'readFloating p minE s = case dropWhile isSpaceChar s of
     [ (x, rest)
     | (x, more) <- prim'readFloating p minE cs, ')':rest <- [dropWhile isSpaceChar more]
     ]
-  '-':cs -> [(negate x, rest) | (x, rest) <- prim'readPositive p minE (dropWhile isSpaceChar cs)]
-  cs -> prim'readPositive p minE cs
-
-prim'readPositive :: Int -> Int -> String -> [(Double, String)]
-prim'readPositive p minE s = case s of
-  'N':'a':'N':rest | endsName rest -> [(prim'nan, rest)]
-  'I':'n':'f':'i':'n':'i':'t':'y':rest | endsName rest -> [(prim'infinity, rest)]
-  '0':c:cs
-    | c == 'x' || c == 'X' -> whole 16 c cs
-    | c == 'o' || c == 'O' -> whole 8 c cs
-    | c == 'b' || c == 'B' -> whole 2 c cs
-  _ -> case prim'scanDigits s 0 0 of
-    (# m, n, rest #)
-      | n == 0 -> []
-      | '.':more@(d:_) <- rest, isDecDigit d -> case prim'scanDigits more m n of
-          (# m', n', end #) -> prim'readExponent p minE s m' n' (n - n') end
-      | otherwise -> prim'readExponent p minE s m n 0 rest
+  '-':cs -> [(negate x, rest) | (x, rest) <- positive (dropWhile isSpaceChar cs)]
+  cs -> positive cs
   where
-    whole radix c cs =
-      [ (prim'nearestScaled p minE (digitsToInteger r ds) 0, rest)
-      | (WrittenInt _ r ds, rest) <- readRadix False radix c cs
-      ]
+    positive t = case t of
+      'N':'a':'N':rest | endsName rest -> [(prim'nan, rest)]
+      'I':'n':'f':'i':'n':'i':'t':'y':rest | endsName rest -> [(prim'infinity, rest)]
+      _ -> prim'readUnsigned
+        (\n -> prim'nearestScaled p minE n 0) (prim'writtenFloating p minE) t
     endsName (c:_) = not
       (isDecDigit c || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '\''
         || prim'ord c > 160)
     endsName [] = True
+
+-- The number at the start of s and the rest: `whole n` for the digits of a radix with the value n,
+-- and otherwise `value s m n e k`, which is the n digits at the start of s, whose value is m if n is
+-- small, times 10^k. A point stands among the digits when e, the exponent without the written one,
+-- is negative.
+prim'readUnsigned
+  :: (Integer -> a) -> (String -> Int -> Int -> Int -> Int -> a) -> String -> [(a, String)]
+prim'readUnsigned whole value s = case s of
+  '0':c:cs
+    | c == 'x' || c == 'X' -> inRadix 16 c cs
+    | c == 'o' || c == 'O' -> inRadix 8 c cs
+    | c == 'b' || c == 'B' -> inRadix 2 c cs
+  _ -> case prim'scanDigits s 0 0 of
+    (# m, n, rest #)
+      | n == 0 -> []
+      | '.':more@(d:_) <- rest, isDecDigit d -> case prim'scanDigits more m n of
+          (# m', n', end #) -> prim'readExponent (value s m' n' (n - n')) (n - n') end
+      | otherwise -> prim'readExponent (value s m n 0) 0 rest
+  where
+    inRadix radix c cs =
+      [ (whole (digitsToInteger r ds), rest)
+      | (WrittenInt _ r ds, rest) <- readRadix False radix c cs
+      ]
 
 -- The digits at the start of the string behind the n digits with the value m, and the rest. The
 -- value is right up to 18 digits.
@@ -1012,10 +1117,9 @@ prim'scanDigits s !m !n = case s of
   c:cs | isDecDigit c -> prim'scanDigits cs (m * 10 + (prim'ord c - 48)) (n + 1)
   _ -> (# m, n, s #)
 
--- The n digits at the start of s, whose value is m if n is small, times 10^e, and the exponent that
--- may follow in the string end. A point stands among the digits when e is negative.
-prim'readExponent :: Int -> Int -> String -> Int -> Int -> Int -> String -> [(Double, String)]
-prim'readExponent p minE s !m !n !e end = case end of
+-- The value at the exponent e and the one that may follow in the string end.
+prim'readExponent :: (Int -> a) -> Int -> String -> [(a, String)]
+prim'readExponent value !e end = case end of
   c:rest | (c == 'e' || c == 'E') && startsExponent rest -> case rest of
     '-':cs -> scaled (negate 1) cs
     '+':cs -> scaled 1 cs
@@ -1026,21 +1130,36 @@ prim'readExponent p minE s !m !n !e end = case end of
       (es, rest) -> [(value (e + sign * listFoldl' bounded 0 es), rest)]
     -- An exponent of 2^50 is as good as a greater one.
     bounded !acc d = if acc > 1125899906842624 then acc else acc * 10 + digitOf d
-    -- One operation on Doubles is enough when it has exact operands. A Double holds digits up to
-    -- 2^53 and 10^22 exactly. For a Float the result is rounded a second time, which changes
-    -- nothing when the operands are exact in 24 bits, since 53 >= 2 * 24 + 2: digits up to 2^24,
-    -- and 10^10. The result is then no subnormal number.
-    value !k
-      | n <= 18 && m <= (if p == 53 then 9007199254740992 else 16777216) && k <= most && k >= negate most =
-          if k >= 0 then prim'intToDouble m * prim'tenTo k 1.0
-          else prim'intToDouble m / prim'tenTo (negate k) 1.0
-      | n <= 18 =
-          if m == 0 || k < -420 then 0.0
-          else if k > 400 then prim'infinity
-          else prim'nearestDecimal p minE (prim'intToInteger m) k
-      | otherwise =
-          prim'decimalValue p minE [c | c <- take (if e < 0 then n + 1 else n) s, isDecDigit c] k
-    most = if p == 53 then 22 else 10
+
+-- The value of prim'readUnsigned in the format with p digits and the least exponent minE. One
+-- operation on Doubles is enough when it has exact operands. A Double holds digits up to 2^53 and
+-- 10^22 exactly. For a Float the result is rounded a second time, which changes nothing when the
+-- operands are exact in 24 bits, since 53 >= 2 * 24 + 2: digits up to 2^24, and 10^10. The result
+-- is then no subnormal number.
+prim'writtenFloating :: Int -> Int -> String -> Int -> Int -> Int -> Int -> Double
+prim'writtenFloating !p !minE s !m !n !e !k
+  | n <= 18 && m <= (if p == 53 then 9007199254740992 else 16777216) && k <= most && k >= negate most =
+      if k >= 0 then prim'intToDouble m * prim'tenTo k 1.0
+      else prim'intToDouble m / prim'tenTo (negate k) 1.0
+  | n <= 18 =
+      if m == 0 || k < -420 then 0.0
+      else if k > 400 then prim'infinity
+      else prim'nearestDecimal p minE (prim'intToInteger m) k
+  | otherwise = prim'decimalValue p minE (prim'writtenDigits s n e) k
+  where most = if p == 53 then 22 else 10
+
+-- The exact value of prim'readUnsigned.
+prim'writtenRational :: String -> Int -> Int -> Int -> Int -> Rational
+prim'writtenRational s !m !n !e !k
+  | digits == 0 = 0 :% 1
+  | k >= 0 = (digits * 10 ^ k) :% 1
+  | otherwise = digits % (10 ^ negate k)
+  where
+    !digits =
+      if n <= 18 then prim'intToInteger m else digitsToInteger 10 (prim'writtenDigits s n e)
+
+prim'writtenDigits :: String -> Int -> Int -> String
+prim'writtenDigits s n e = [c | c <- take (if e < 0 then n + 1 else n) s, isDecDigit c]
 
 -- The number nearest to the digits ds times 10^e, rounded once. A number halfway between two of
 -- the format has at most 767 digits, so of more than 800 digits only whether the rest is 0
@@ -1200,10 +1319,22 @@ prim'stickyInt n
 
 instance Fractional Float where
   x / y = prim'doubleToFloat (prim'divDouble (prim'floatToDouble x) (prim'floatToDouble y))
-  fromRational x = prim'doubleToFloat x
+  fromRational = prim'ratioToFloat
+  prim'fromReal (Prim'D x) = prim'doubleToFloat x
+  prim'fromReal (Prim'R x) = prim'ratioToFloat x
+  prim'fromWritten s m n e k = prim'doubleToFloat (prim'writtenFloating 24 (-149) s m n e k)
 
 instance Real Float where
-  toRational x = prim'floatToDouble x
+  toRational x = prim'doubleToRatio 128 (prim'floatToDouble x)
+  prim'toReal x = Prim'D (prim'floatToDouble x)
+
+instance RealFrac Float where
+  properFraction x = case prim'splitWhole 128 (prim'floatToDouble x) of
+    (n, r) -> (n, prim'doubleToFloat r)
+  truncate x = fromInteger (prim'truncated 128 (prim'floatToDouble x))
+  round x = fromInteger (prim'rounded 128 (prim'floatToDouble x))
+  floor x = fromInteger (prim'floored 128 (prim'floatToDouble x))
+  ceiling x = fromInteger (prim'ceiled 128 (prim'floatToDouble x))
 
 instance Floating Float where
   pi = 3.1415927
@@ -1265,6 +1396,215 @@ instance Show Float where
   showsPrec d x
     | x < 0.0 || isNegativeZero x = showParen (d > 6) (showString (prim'showFloat x))
     | otherwise = showString (prim'showFloat x)
+
+-- Ratio (ADR 0188) ----------------------------------------------------------------
+
+prim'ratioZeroError :: a
+prim'ratioZeroError = prim'error "Ratio has zero denominator"
+
+-- The fraction of a numerator and a denominator that is not negative.
+prim'reduce :: Integral a => a -> a -> Ratio a
+prim'reduce !x !y
+  | y == 0 = prim'ratioZeroError
+  | otherwise = let !d = prim'gcd x y in quot x d :% quot y d
+
+(%) :: Integral a => a -> a -> Ratio a
+x % y = prim'reduce (x * signum y) (abs y)
+
+numerator, denominator :: Ratio a -> a
+numerator (x :% _) = x
+denominator (_ :% y) = y
+
+-- The simplest fraction between x - eps and x + eps, as GHC finds it.
+approxRational :: RealFrac a => a -> a -> Rational
+approxRational x eps =
+  prim'simplest (toRational x - toRational eps) (toRational x + toRational eps)
+
+prim'simplest :: Rational -> Rational -> Rational
+prim'simplest x y
+  | y < x = prim'simplest y x
+  | x == y = x
+  | x > 0 = prim'simplestPositive (numerator x) (denominator x) (numerator y) (denominator y)
+  | y < 0 =
+      negate
+        (prim'simplestPositive
+          (negate (numerator y)) (denominator y) (negate (numerator x)) (denominator x))
+  | otherwise = 0 :% 1
+
+prim'simplestPositive :: Integer -> Integer -> Integer -> Integer -> Rational
+prim'simplestPositive n d n' d' = case (quotRem n d, quotRem n' d') of
+  ((q, r), (q', r'))
+    | r == 0 -> q :% 1
+    | q /= q' -> (q + 1) :% 1
+    | otherwise -> case prim'simplestPositive d' r' d r of
+        n'' :% d'' -> (q * n'' + d'') :% n''
+
+prim'eqRational :: Rational -> Rational -> Bool
+prim'eqRational (x :% y) (x' :% y') = x == x' && y == y'
+
+prim'negRational :: Rational -> Rational
+prim'negRational (x :% y) = negate x :% y
+
+instance Eq a => Eq (Ratio a) where
+  (x :% y) == (x' :% y') = x == x' && y == y'
+
+instance Integral a => Ord (Ratio a) where
+  compare p@(x :% y) q@(x' :% y')
+    | x == x' && y == y' = EQ
+    | prim'ratioLess q p = GT
+    | otherwise = LT
+  (<) = prim'ratioLess
+  x <= y = not (prim'ratioLess y x)
+  x > y = prim'ratioLess y x
+  x >= y = not (prim'ratioLess x y)
+
+instance Integral a => Num (Ratio a) where
+  (+) = prim'ratioAdd False
+  (-) = prim'ratioAdd True
+  (*) = prim'ratioMul
+  negate (x :% y) = negate x :% y
+  abs (x :% y) = abs x :% y
+  signum (x :% _) = signum x :% 1
+  fromInteger n = fromInteger n :% 1
+
+instance Integral a => Fractional (Ratio a) where
+  (/) = prim'ratioDiv
+  recip (x :% y)
+    | x == 0 = prim'ratioZeroError
+    | x < 0 = negate y :% negate x
+    | otherwise = y :% x
+  fromRational (x :% y) = fromInteger x % fromInteger y
+
+instance Integral a => Real (Ratio a) where
+  toRational (x :% y) = toInteger x :% toInteger y
+
+instance Integral a => RealFrac (Ratio a) where
+  properFraction (x :% y) = case quotRem x y of (q, r) -> (fromInteger (toInteger q), r :% y)
+  truncate (x :% y) = fromInteger (toInteger (quot x y))
+  round = prim'ratioRound
+  floor = prim'ratioFloor
+  ceiling = prim'ratioCeiling
+
+instance Integral a => Enum (Ratio a) where
+  succ x = x + 1
+  pred x = x - 1
+  toEnum n = fromInteger (prim'intToInteger n) :% 1
+  fromEnum = truncate
+  enumFrom = prim'enumFrom
+  enumFromThen = prim'enumFromThen
+  enumFromTo = prim'enumFromTo
+  enumFromThenTo = prim'enumFromThenTo
+
+instance Show a => Show (Ratio a) where
+  showsPrec d (x :% y) =
+    showParen (d > 7) (showsPrec 8 x . showString " % " . showsPrec 8 y)
+
+instance (Integral a, Read a) => Read (Ratio a) where
+  readsPrec d s = prim'readRatio (d > 7) (dropWhile isSpaceChar s)
+
+-- A fraction in parentheses, or one without them unless they are needed.
+prim'readRatio :: (Integral a, Read a) => Bool -> String -> [(Ratio a, String)]
+prim'readRatio needed s = (if needed then [] else bare) ++ inside
+  where
+    bare =
+      [ (x % y, rest)
+      | (x, more) <- readsPrec 8 s
+      , '%':after <- [dropWhile isSpaceChar more]
+      , not (startsSymbol after)
+      , (y, rest) <- readsPrec 8 after
+      ]
+    inside = case s of
+      '(':cs ->
+        [ (x, rest)
+        | (x, more) <- prim'readRatio False (dropWhile isSpaceChar cs)
+        , ')':rest <- [dropWhile isSpaceChar more]
+        ]
+      _ -> []
+    startsSymbol (c:_) = c `elem` "!@#$%&*+./<=>?\\^|:-~"
+    startsSymbol [] = False
+
+-- The integer that an x of at least 2^62, an infinity, or a NaN gives in GHC: x itself, and
+-- 2^top and 3 * 2^(top - 1), whose low 64 bits are 0.
+prim'wholeToInteger :: Int -> Double -> Integer
+prim'wholeToInteger !top !x
+  | x - x == 0.0 = case prim'splitDouble (prim'absDouble x) of
+      (# m, e #) -> signed (prim'shiftLInteger (prim'intToInteger m) e)
+  | x == x = signed (prim'shiftLInteger 1 top)
+  | otherwise = prim'shiftLInteger 3 (top - 1)
+  where signed n = if x < 0.0 then negate n else n
+
+-- Whether the integer part of x is an immediate.
+prim'isNear :: Double -> Bool
+prim'isNear !x = x > -4.611686018427387904e18 && x < 4.611686018427387904e18
+
+prim'truncated, prim'rounded, prim'floored, prim'ceiled :: Int -> Double -> Integer
+prim'truncated top !x
+  | prim'isNear x = prim'intToInteger (prim'truncDouble x)
+  | otherwise = prim'wholeToInteger top x
+prim'rounded top !x
+  | prim'isNear x = prim'intToInteger (prim'roundDouble x)
+  | otherwise = prim'wholeToInteger top x
+prim'floored top !x
+  | prim'isNear x = prim'intToInteger (prim'floorInt x)
+  | otherwise = prim'wholeToInteger top x
+prim'ceiled top !x
+  | prim'isNear x =
+      let !n = prim'truncDouble x
+      in prim'intToInteger (if prim'intToDouble n < x then n + 1 else n)
+  | otherwise = prim'wholeToInteger top x
+
+-- Rounds to the nearest integer, and to the even one at a half.
+prim'roundDouble :: Double -> Int
+prim'roundDouble !x =
+  let !n = prim'truncDouble x
+  in let !r = prim'absDouble (x - prim'intToDouble n)
+  in if r < 0.5 || (r == 0.5 && prim'andInt n 1 == 0) then n
+     else if x < 0.0 then n - 1 else n + 1
+
+prim'splitWhole :: Num b => Int -> Double -> (b, Double)
+prim'splitWhole top !x
+  | prim'isNear x =
+      let !n = prim'truncDouble x
+          !whole = prim'intToDouble n
+          !r = if x == whole then 0.0 else x - whole
+      in (fromInteger (prim'intToInteger n), r)
+  | otherwise = (fromInteger (prim'wholeToInteger top x), 0.0)
+
+prim'doubleToRatio :: Int -> Double -> Rational
+prim'doubleToRatio top !x
+  | x == 0.0 = 0 :% 1
+  | x - x == 0.0 = case prim'splitOdd (prim'absDouble x) of
+      (# m, e #) ->
+        let !n = prim'intToInteger (if x < 0.0 then negate m else m)
+        in if e >= 0 then prim'shiftLInteger n e :% 1 else n :% prim'shiftLInteger 1 (negate e)
+  | otherwise = prim'wholeToInteger top x :% 1
+
+-- The nearest number to a fraction. The division of two exact Doubles rounds once. For a Float the
+-- result is rounded a second time, which changes nothing when the operands are exact in 24 bits.
+prim'ratioToDouble :: Rational -> Double
+prim'ratioToDouble (n :% d)
+  | d == 1 = prim'integerToDouble n
+  | prim'isExact 9007199254740992 n && prim'isExact 9007199254740992 d =
+      prim'intToDouble (prim'integerSmallVal n) / prim'intToDouble (prim'integerSmallVal d)
+  | otherwise = prim'nearestFraction 53 (-1074) n d
+
+prim'ratioToFloat :: Rational -> Float
+prim'ratioToFloat (n :% d)
+  | d == 1 = prim'integerToFloat n
+  | prim'isExact 16777216 n && prim'isExact 16777216 d = prim'doubleToFloat
+      (prim'intToDouble (prim'integerSmallVal n) / prim'intToDouble (prim'integerSmallVal d))
+  | otherwise = prim'doubleToFloat (prim'nearestFraction 24 (-149) n d)
+
+prim'isExact :: Int -> Integer -> Bool
+prim'isExact !most !n =
+  prim'integerIsSmall n
+    && (let !k = prim'integerSmallVal n in k <= most && k >= negate most)
+
+-- The sign of a fraction stays on a 0.
+prim'nearestFraction :: Int -> Int -> Integer -> Integer -> Double
+prim'nearestFraction p minE !n !d
+  | n < 0 = negate (prim'nearestRatio p minE (negate n) d)
+  | otherwise = prim'nearestRatio p minE n d
 
 instance Eq Char where
   (==) = prim'eqChar
@@ -1811,7 +2151,7 @@ x <$ m = fmap (const x) m
 f =<< m = m >>= f
 
 realToFrac :: (Real a, Fractional b) => a -> b
-realToFrac x = fromRational (toRational x)
+realToFrac x = prim'fromReal (prim'toReal x)
 
 mapM_ :: Monad m => (a -> m b) -> [a] -> m ()
 mapM_ _ [] = return ()
@@ -1984,7 +2324,7 @@ powerTimes x n acc
   | otherwise = powerTimes (x * x) (n `quot` 2) (x * acc)
 
 gcd :: Integral a => a -> a -> a
-gcd a b = if b == 0 then abs a else gcd b (a `rem` b)
+gcd = prim'gcd
 
 lcm :: Integral a => a -> a -> a
 lcm a b = if a == 0 || b == 0 then 0 else abs ((a `quot` gcd a b) * b)
