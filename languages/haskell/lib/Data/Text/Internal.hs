@@ -17,7 +17,7 @@ module Data.Text.Internal
 
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString.Internal as B
-import Data.Text.Array (Array, byteAt, fromByteString, toByteString)
+import Data.Text.Array (Array, arrayOfBytes, byteAt, bytesOfArray)
 
 prim'runIO :: IO a -> a
 prim'seq :: a -> b -> b
@@ -29,7 +29,7 @@ empty = fromUtf8Bytes []
 
 -- A text of the bytes, which must be UTF-8.
 fromUtf8Bytes :: [Int] -> Text
-fromUtf8Bytes bs = let a = B.fromBytes bs in Text (fromByteString a) 0 (B.length a)
+fromUtf8Bytes bs = case B.fromBytes bs of B.BytesSlice a off n -> Text (arrayOfBytes a) off n
 
 utf8Bytes :: Text -> [Int]
 utf8Bytes (Text a off len) = go off
@@ -70,8 +70,8 @@ slice from n (Text a off _) = Text a (off + from) n
 concatTexts :: [Text] -> Text
 concatTexts ts =
   let total = sumLenTexts 0 ts
-      a = B.unsafeCreate total (\d -> prim'seq (copyAllTexts d 0 ts) (return ()))
-  in Text (fromByteString a) 0 total
+      a = B.createBytes total (\d -> prim'seq (copyAllTexts d 0 ts) (return ()))
+  in Text (arrayOfBytes a) 0 total
 
 sumLenTexts :: Int -> [Text] -> Int
 sumLenTexts acc [] = acc
@@ -79,20 +79,20 @@ sumLenTexts acc (Text _ _ len : rest) =
   let acc' = acc + len
   in prim'seq acc' (sumLenTexts acc' rest)
 
-copyAllTexts :: B.ByteString -> Int -> [Text] -> ()
+copyAllTexts :: B.Bytes -> Int -> [Text] -> ()
 copyAllTexts _ _ [] = ()
 copyAllTexts d at (Text src off len : rest) =
   let at' = at + len
-  in prim'seq at' (prim'seq (prim'runIO (B.copyBytes d at (toByteString src) off len)) (copyAllTexts d at' rest))
+  in prim'seq at' (prim'seq (prim'runIO (B.copyRaw d at (bytesOfArray src) off len)) (copyAllTexts d at' rest))
 
 -- Each text followed by `sep`, concatenated in a single allocation without doubling the list.
 unlinesTexts :: Text -> [Text] -> Text
 unlinesTexts _ [] = empty
 unlinesTexts (Text sepSrc sepOff sepLen) ts =
   let total = sumLenSep sepLen 0 ts
-      sepBytes = toByteString sepSrc
-      a = B.unsafeCreate total (\d -> prim'seq (copyAllSep d sepBytes sepOff sepLen 0 ts) (return ()))
-  in Text (fromByteString a) 0 total
+      sepBytes = bytesOfArray sepSrc
+      a = B.createBytes total (\d -> prim'seq (copyAllSep d sepBytes sepOff sepLen 0 ts) (return ()))
+  in Text (arrayOfBytes a) 0 total
 
 sumLenSep :: Int -> Int -> [Text] -> Int
 sumLenSep _ acc [] = acc
@@ -100,15 +100,15 @@ sumLenSep sepLen acc (Text _ _ len : rest) =
   let acc' = acc + len + sepLen
   in prim'seq acc' (sumLenSep sepLen acc' rest)
 
-copyAllSep :: B.ByteString -> B.ByteString -> Int -> Int -> Int -> [Text] -> ()
+copyAllSep :: B.Bytes -> B.Bytes -> Int -> Int -> Int -> [Text] -> ()
 copyAllSep _ _ _ _ _ [] = ()
 copyAllSep d sepBytes sepOff sepLen at (Text src off len : rest) =
   let at1 = at + len
       at2 = at1 + sepLen
   in prim'seq at1
        (prim'seq at2
-         (prim'seq (prim'runIO (B.copyBytes d at (toByteString src) off len))
-           (prim'seq (prim'runIO (B.copyBytes d at1 sepBytes sepOff sepLen))
+         (prim'seq (prim'runIO (B.copyRaw d at (bytesOfArray src) off len))
+           (prim'seq (prim'runIO (B.copyRaw d at1 sepBytes sepOff sepLen))
              (copyAllSep d sepBytes sepOff sepLen at2 rest))))
 
 -- Texts separated by `sep`, concatenated in a single allocation without doubling the list.
@@ -117,23 +117,23 @@ intercalateTexts _ [] = empty
 intercalateTexts _ [t] = t
 intercalateTexts (Text sepSrc sepOff sepLen) (Text firstSrc firstOff firstLen : more) =
   let total = sumLenSep sepLen firstLen more
-      sepBytes = toByteString sepSrc
-      a = B.unsafeCreate total (\d ->
+      sepBytes = bytesOfArray sepSrc
+      a = B.createBytes total (\d ->
         let at0 = firstLen
         in prim'seq at0
-             (prim'seq (prim'runIO (B.copyBytes d 0 (toByteString firstSrc) firstOff firstLen))
+             (prim'seq (prim'runIO (B.copyRaw d 0 (bytesOfArray firstSrc) firstOff firstLen))
                (prim'seq (copyRestSep d sepBytes sepOff sepLen at0 more) (return ()))))
-  in Text (fromByteString a) 0 total
+  in Text (arrayOfBytes a) 0 total
 
-copyRestSep :: B.ByteString -> B.ByteString -> Int -> Int -> Int -> [Text] -> ()
+copyRestSep :: B.Bytes -> B.Bytes -> Int -> Int -> Int -> [Text] -> ()
 copyRestSep _ _ _ _ _ [] = ()
 copyRestSep d sepBytes sepOff sepLen at (Text src off len : rest) =
   let at1 = at + sepLen
       at2 = at1 + len
   in prim'seq at1
        (prim'seq at2
-         (prim'seq (prim'runIO (B.copyBytes d at sepBytes sepOff sepLen))
-           (prim'seq (prim'runIO (B.copyBytes d at1 (toByteString src) off len))
+         (prim'seq (prim'runIO (B.copyRaw d at sepBytes sepOff sepLen))
+           (prim'seq (prim'runIO (B.copyRaw d at1 (bytesOfArray src) off len))
              (copyRestSep d sepBytes sepOff sepLen at2 rest))))
 
 append :: Text -> Text -> Text

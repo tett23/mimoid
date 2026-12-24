@@ -55,6 +55,28 @@ fn builtin_ctor(module: &str, ty: &str) -> Option<&'static str> {
     }
 }
 
+/// The exports of a base library module that only the base library sees: the bytes under a
+/// `ByteString` and what works on them (ADR 0198).
+fn library_only(module: &str) -> &'static [&'static str] {
+    match module {
+        "Data.ByteString.Internal" => &[
+            "Bytes",
+            "BytesSlice",
+            "createBytes",
+            "createSlice",
+            "pokeBytes",
+            "copyRaw",
+            "copySlice",
+            "slice",
+            "toHostBytes",
+            "fromHostBytes",
+            "fromForeign",
+        ],
+        "Data.Text.Array" => &["arrayOfBytes", "bytesOfArray"],
+        _ => &[],
+    }
+}
+
 fn add_name(names: &mut Vec<String>, name: &str) {
     if !names.iter().any(|n| n == name) {
         names.push(name.to_owned());
@@ -382,6 +404,10 @@ impl Infer<'_> {
                     Self::export_ctor(iface, c, ci)?;
                 }
                 chosen.push(c.to_owned());
+                // `BytesSlice`, which `library_only` hides.
+                if self.module == "Data.ByteString.Internal" {
+                    self.export_all_subs(scope, t, iface, &mut chosen)?;
+                }
             } else {
                 if subs.all {
                     self.export_all_subs(scope, t, iface, &mut chosen)?;
@@ -652,6 +678,10 @@ impl Infer<'_> {
             self.export_own(&mut iface)?;
             return Ok(iface);
         };
+        if m.is_lib {
+            let hidden = library_only(&self.module).iter();
+            iface.library_only = hidden.map(|&n| n.to_owned()).collect();
+        }
         let scope = self.in_scope();
         for item in items {
             match item {

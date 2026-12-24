@@ -966,10 +966,10 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
-| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用い、`Builder` は単一バッファ直書きで構築する（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
+| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、中間表現のバイト列、開始の位置、長さの三つを評価済みで持つ構築子 `BytesSlice` で、作った後に書き換えない。`take`、`drop`、`splitAt`、`stripPrefix`、`break`、`split` などはバイト列を共有し、`copy` は使う部分だけの新しいバイト列を作る。長さが 0 の切り出しは、元のバイト列を残さない。`BytesSlice` と、書き込み先のバイト列の型 `Bytes` は、標準ライブラリだけが使える。`BS` のパターンは、開始の位置を足した番地と長さを見せる。`BS` の式は、管理された番地ではバイト列を共有し、C の番地では中身を写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用い、`Builder` は単一バッファ直書きで構築する（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
 | `System.IO`、`Data.Text.IO`、`Data.ByteString.Builder` の `hPutBuilder` | `Handle` は番号と名前の組で、`0`、`1`、`2` が `stdin`、`stdout`、`stderr` である。番号で等しさを決め、`show` は `{handle: <stdout>}` の形にする。構築子は公開しない。`hPutStr`、`hPutStrLn`、`hPutBuilder` は、その `Handle` のファイルへ `rt_hput_bytes` で書き、失敗を `IOException` にする。`putStr`、`putStrLn`、`print` は `rt_putstr` で標準出力へ書く。書くバイトをためないので、どの関数を混ぜても書いた順に並び、失敗で止まる前に書いたバイトは失われない。GHC と違い、`BlockBuffering` でも、書いた直後にファイルに現れる。1 回に書く文字列を求める途中で例外が起きたら、その文字列は書かない。ファイルを開く関数、閉じる関数、バッファと符号を変える関数は無い（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
 | `Debug.Trace` | GHC 9.10.3 と同じ 17 個の名前を公開する（[ADR 0291](adr/0291-add-haskell-debug-trace.md)）。`trace` とその仲間は、文字列を終わりまで求めてから、標準エラー出力（番号 `2`）へ、文字列と改行を一度の `rt_hput_bytes` で、UTF-8 で書く。サロゲートと `\0` は捨て、`\0` を捨てたときは警告の行を続ける。書くことの失敗は無視して値を返す。書く回数と順は GHC の `-O0` と同じで、最適化と出力の対象で変わらない。`traceStack` は経路を書かず、`traceEvent` や `traceMarker` は文字列を求めるだけで、何も書かない。 |
-| `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
+| `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`。開始の位置を持たない）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。`encodeUtf8` は `Text` のバイト列を共有する。`decodeUtf8'` は、入力がバイト列の全体なら共有し、一部なら使う部分だけを写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
 | `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
 | `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
 | `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけで、`Word8` などを添字に使うと型のエラーになる。`Data.Array` と同じく、`Ix` を再公開する。 |
@@ -1340,6 +1340,23 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 - `N p` の照合は、同じ値と `p` の照合である。`N _` と `N x` は値を求めない。
 - フィールドの選択は値を求めて返す。レコードの更新は、新しいフィールドの値になる。`seq` は、中の値を求める。
 - `coerce` は値を変えないので、`newtype` と元の型の間、およびそれを引数に持つ同じ型の構築子の間で正しい。GHC と違い、型は `a -> b` で、`Coercible` の検査をしない。表現の違う型への `coerce` は、GHC では型の誤りになるが、mimoid では受け付け、誤った値になる。
+
+正格の `ByteString` の受け渡しは、入口で変わる（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。
+`HaskellCompileOutput` を返すライブラリの入口（`compile_program_with_options`、`compile_program_with_parser_and_options`、`compile_base_library_module_with_parser_and_options`）は、値を変換しない。フロントエンドには次を約束する。
+
+- 引数、結果、フィールド、リスト、型変数のどこでも、`ByteString` は構築子 `Data.ByteString.Internal.BytesSlice` の値である。タグは、ほかの構築子と同じく名前から求める。
+- フィールドは順に、バイト列、開始の位置、長さで、どれも評価済みである。
+- 開始の位置と長さは 0 以上で、その和はバイト列の長さを超えない。フロントエンドが作る値も、これを満たす。
+- 引数の型は `FrontendValType::Unknown` である。`HaskellInterface` は、`BytesSlice` を公開の構築子として示さない。
+
+CLI と、`compile_program`、`compile_program_to_output`、`compile_program_with_exports`、`compile_program_with_exports_and_options` は、公開の関数を包み、ホストに `ByteString` をバイト列そのもの（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）として見せる。
+
+- 引数は写さない。結果は、バイト列の全体ならそのまま、一部なら写して渡す。
+- 変換するのは、引数か結果そのもの、組・`Maybe`・`Either` の要素、関数の引数と結果、`IO` の動作の結果である。これらは入れ子にできる。関数は呼んだとき、`IO` の動作は動かしたときに変換する。
+- 型の中の型族は結果の型に、`a ~ ByteString` のような等式の変数は等しい型に置き換えてから、変換する場所を決める。`forall` の付いた引数の中も変換する。フロントエンドの入口の型は、宣言のままである。
+- 変換する結果は、`ByteString` と、そこに届くまでの構築子、関数、動作の値を評価して返す。`Just (error "boom")` は、`Maybe ByteString` なら呼んだときに例外になり、`Maybe Int` なら評価しない。
+- リスト、`Map`、利用者の `data` の中の値は `BytesSlice` の値のまま、型変数で渡る値は受け取ったまま渡す。`newtype N = N ByteString` の値も、型が `N` なので変換せず、`BytesSlice` の値のまま渡す（[ADR 0186](adr/0186-erase-haskell-newtype-constructors.md)）。遅延の `ByteString` と `Text` も変換しない。
+- `AbiManifest` は、`ByteString` の引数だけをバイト列の型とする。
 
 `where`、`let`、`do` の `let` で定義した、引数を一つ以上取る関数は、トップレベルの関数に持ち上げ、外の変数を先頭の引数に加える（[ADR 0187](adr/0187-call-local-haskell-functions-directly.md)）。
 引数のそろった呼び出しは、持ち上げた関数の直接の呼び出しである。閉包は、関数を値として使うときと、引数の足りない呼び出しのときだけ作る。外の変数は、値を求めずに渡す。

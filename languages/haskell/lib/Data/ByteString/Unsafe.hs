@@ -86,15 +86,14 @@ unsafePackCStringLen (Ptr (Addr# src _ soff), I# len) = do
   let n = I# len
   if n <= 0
     then pure BS.empty
-    else pure (BSI.unsafeCreate n (\dst -> IO (\s0 -> (# copyAddrToAddrNonOverlapping# (Addr# src (unsafeCoerce# ()) soff) (Addr# (unsafeCoerce# dst) (unsafeCoerce# ()) 0#) len s0, () #))))
+    else pure (BSI.createSlice n (\dst -> IO (\s0 -> (# copyAddrToAddrNonOverlapping# (Addr# src (unsafeCoerce# ()) soff) (Addr# (unsafeCoerce# dst) (unsafeCoerce# ()) 0#) len s0, () #))))
 
 unsafePackMallocCStringLen :: CStringLen -> IO BSI.ByteString
 unsafePackMallocCStringLen (Ptr (Addr# buf _ off), len) =
   if len <= 0
     then pure BS.empty
     else
-      let fullLen = I# (prim'bytesLen buf)
-       in if I# off == 0 && len == fullLen
-            then pure (unsafeCoerce# buf)
-            else unsafePackCStringLen (Ptr (Addr# buf (unsafeCoerce# ()) off), len)
+      if I# off + len <= I# (prim'bytesLen buf)
+        then pure (BSI.BytesSlice (unsafeCoerce# buf) (I# off) len)
+        else unsafePackCStringLen (Ptr (Addr# buf (unsafeCoerce# ()) off), len)
 #endif

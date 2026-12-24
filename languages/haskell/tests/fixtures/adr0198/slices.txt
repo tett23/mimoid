@@ -1,0 +1,27 @@
+["","abcdefgh","abcdefgh","",""]
+["","","",""]
+("cdef",4,[99,100,101,102])
+(("c","def"),("cdef",""))
+("def","d")
+("def",True)
+(True,LT)
+(False,False)
+(False,True,Just "ef")
+(("cd","ef"),("cdef",""),("","cdef"))
+("cdefcdef","cdef","cdef")
+(("cd","ef"),("cd","ef"))
+(["c","ef"],"xcdef","cdefy")
+(["","bc","","d"],["b","c"])
+(False,True)
+(100,99,"def")
+("cd","ef")
+cdefab
+cdefde
+(4,"cde")
+("","de")
+("ABCDE",5,"DE")
+("ABC",3,"BC")
+([120,121,122,195,169,230,151,165,122],Right "\233\26085z")
+(Right 3,Right "\233\26085z")
+(Left Cannot decode byte '\xa9': Data.Text.Encoding: Invalid UTF-8 stream,Left Cannot decode byte '\xc3': Data.Text.Encoding: Invalid UTF-8 stream)
+([97,98],"")

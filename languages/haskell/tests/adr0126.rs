@@ -194,23 +194,31 @@ fn adr0126_i2_copy_bytes_boundaries() {
     let src = r#"module Main where
 
 import qualified Data.ByteString.Internal as BI
+import Data.Word (Word8)
+import Foreign.Marshal.Utils (copyBytes)
+import Foreign.Ptr (Ptr (..), plusPtr)
+import GHC.ForeignPtr (ForeignPtr (..))
+
+-- Copies `n` bytes of `src` from `from` to `at`.
+copy :: Ptr Word8 -> Int -> BI.ByteString -> Int -> Int -> IO ()
+copy d at (BI.BS (ForeignPtr p _) _) from n = copyBytes (d `plusPtr` at) (Ptr p `plusPtr` from) n
 
 main :: IO ()
 main = do
   let src = BI.fromBytes [10, 20, 30, 40, 50]
       dstZero = BI.unsafeCreate 5 (\d -> do
-        BI.copyBytes d 0 (BI.fromBytes [1, 2, 3, 4, 5]) 0 5
-        BI.copyBytes d 2 src 1 0)
-      dstFull = BI.unsafeCreate (BI.length src) (\d -> BI.copyBytes d 0 src 0 (BI.length src))
+        copy d 0 (BI.fromBytes [1, 2, 3, 4, 5]) 0 5
+        copy d 2 src 1 0)
+      dstFull = BI.unsafeCreate (BI.length src) (\d -> copy d 0 src 0 (BI.length src))
       dstSlice = BI.unsafeCreate 6 (\d -> do
-        BI.copyBytes d 0 (BI.fromBytes [9, 9, 9, 9, 9, 9]) 0 6
-        BI.copyBytes d 1 src 2 3)
+        copy d 0 (BI.fromBytes [9, 9, 9, 9, 9, 9]) 0 6
+        copy d 1 src 2 3)
       dstFwdOverlap = BI.unsafeCreate 6 (\d -> do
-        BI.copyBytes d 0 (BI.fromBytes [1, 2, 3, 4, 5, 6]) 0 6
-        BI.copyBytes d 0 d 2 4)
+        copy d 0 (BI.fromBytes [1, 2, 3, 4, 5, 6]) 0 6
+        copyBytes d (d `plusPtr` 2) 4)
       dstBwdOverlap = BI.unsafeCreate 6 (\d -> do
-        BI.copyBytes d 0 (BI.fromBytes [1, 2, 3, 4, 5, 6]) 0 6
-        BI.copyBytes d 2 d 0 4)
+        copy d 0 (BI.fromBytes [1, 2, 3, 4, 5, 6]) 0 6
+        copyBytes (d `plusPtr` 2) d 4)
   print (BI.toBytes dstZero)
   print (BI.toBytes dstFull)
   print (BI.toBytes dstSlice)

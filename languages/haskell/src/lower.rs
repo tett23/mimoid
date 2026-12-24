@@ -32,7 +32,8 @@ use crate::infer::{
 use crate::infer::{LibBody, ModuleEnv, Program, body_decls};
 use crate::normalize::normalize_tree;
 use crate::types::{
-    ClassDefault, Dict, Fixity, InstInfo, OWN_DICT, OpTree, Ty, base_of, fold_ops, resolve_ops,
+    ClassDefault, Dict, Fixity, InstInfo, OWN_DICT, OpTree, Scheme, Ty, base_of, fold_ops,
+    resolve_ops,
 };
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
@@ -62,6 +63,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 mod foreign;
+mod host;
 
 type E = FrontendExpr;
 type R<T> = Result<T, String>;
@@ -75,6 +77,10 @@ const NIL: &str = "Nil";
 const CONS: &str = "Cons";
 /// The module of the exceptions of the compiler (ADR 0190).
 pub(crate) const EXCEPTION_MODULE: &str = "GHC.Internal.Exception";
+/// The constructor that `Data.ByteString.Internal` shows in place of the one it has.
+const BYTE_STRING_BS: &str = "Data.ByteString.Internal.BS";
+/// The constructor that it has (ADR 0198).
+const BYTES_SLICE: &str = "Data.ByteString.Internal.BytesSlice";
 
 #[cfg(feature = "peghs")]
 fn grammar() -> Result<&'static PeghsGrammar, String> {
@@ -413,17 +419,20 @@ pub fn lower_program_with_exports(
     exports: &[String],
     keep_all_instances: bool,
 ) -> R<FrontendCoreModule> {
-    Ok(lower_program_with_ffi(prog, mods, exports, keep_all_instances)?.0)
+    Ok(lower_program_with_ffi(prog, mods, exports, keep_all_instances, true)?.0)
 }
 
 /// [`lower_program_with_exports`] with the C side of the `foreign` declarations (ADR 0184).
+/// `for_host` makes the public functions take and give a `ByteString` as its bytes, for a
+/// caller that is not a frontend (ADR 0198).
 pub fn lower_program_with_ffi(
     prog: &Program,
     mods: &[LowerModule],
     exports: &[String],
     keep_all_instances: bool,
+    for_host: bool,
 ) -> R<(FrontendCoreModule, Option<crate::ffi::HaskellFfi>)> {
-    let (core, ffi, _) = lower_used_program(prog, mods, exports, keep_all_instances)?;
+    let (core, ffi, _) = lower_used_program(prog, mods, exports, keep_all_instances, for_host)?;
     Ok((core, ffi))
 }
 
@@ -434,6 +443,7 @@ pub(crate) fn lower_used_program(
     mods: &[LowerModule],
     exports: &[String],
     keep_all_instances: bool,
+    for_host: bool,
 ) -> R<(FrontendCoreModule, Option<crate::ffi::HaskellFfi>, usize)> {
     let mut out = Out {
         exact_names: Fresh::with_prefix("_int"),
@@ -472,7 +482,12 @@ pub(crate) fn lower_used_program(
         .iter()
         .filter(|_| keep_all_instances)
         .map(|i| i.sym.clone());
-    let lowered = lower_used(prog, mods, &mut out, exported.chain(dictionaries))?;
+    // The wrappers of the exports call them, and no body does.
+    let conversions = host::conversion_syms()
+        .into_iter()
+        .filter(|_| for_host && !exports.is_empty());
+    let named = exported.chain(dictionaries).chain(conversions);
+    let lowered = lower_used(prog, mods, &mut out, named)?;
     for f in &mut out.funcs {
         if out.forced_inline.contains(&f.name) && f.inline_hint != InlineHint::Never {
             f.inline_hint = InlineHint::Always;
@@ -584,7 +599,14 @@ pub(crate) fn lower_used_program(
         .map(|m| m.name)
         .collect();
     foreign::hide_export_bindings(&mut core, &out);
-    let renames = apply_exports(&mut core, prog, entry_name, &caller_modules, exports)?;
+    let renames = apply_exports(
+        &mut core,
+        prog,
+        entry_name,
+        &caller_modules,
+        exports,
+        for_host,
+    )?;
     foreign::add_exports(&mut core, &mut out);
     let mut ffi = None;
     let any_optional_io = out.uses_does_file_exist
@@ -809,25 +831,23 @@ fn type_arity_and_ret(ty: &Ty) -> (usize, &Ty) {
     (arity, cur)
 }
 
-fn type_param_types(ty: &Ty) -> Vec<FrontendValType> {
+/// The types of the arguments of a function.
+fn arg_types(ty: &Ty) -> Vec<&Ty> {
     let mut cur = ty;
     let mut out = Vec::new();
     while let Ty::App(f, res) = cur
         && let Ty::App(arr, arg) = f.as_ref()
         && matches!(arr.as_ref(), Ty::Con(c) if c == "->" || c == "Prelude.->")
     {
-        let is_bytes = matches!(
-            arg.as_ref(),
-            Ty::Con(c) if c == "ByteString" || c.ends_with(".ByteString")
-        );
-        out.push(if is_bytes {
-            FrontendValType::Bytes
-        } else {
-            FrontendValType::Unknown
-        });
+        out.push(arg.as_ref());
         cur = res;
     }
     out
+}
+
+fn host_return(host: &mut host::HostConversions, res: E, ret_ty: &Ty) -> E {
+    host.result(res.clone(), ret_ty)
+        .unwrap_or_else(|| force_return(res, ret_ty))
 }
 
 fn force_return(res: E, ret_ty: &Ty) -> E {
@@ -986,11 +1006,12 @@ fn apply_exports(
     entry_name: Option<&str>,
     caller_modules: &BTreeSet<&str>,
     exports: &[String],
+    for_host: bool,
 ) -> R<BTreeMap<String, String>> {
-    let find_fn_ty_by_sym = |sym_name: &str| -> Option<&Ty> {
+    let find_scheme_by_sym = |sym_name: &str| -> Option<&Scheme> {
         prog.ifaces.values().find_map(|iface| {
             iface.values.values().find_map(|vi| match &vi.kind {
-                ValKind::Fn { sym, .. } if sym == sym_name => Some(&vi.scheme.ty),
+                ValKind::Fn { sym, .. } if sym == sym_name => Some(&vi.scheme),
                 _ => None,
             })
         })
@@ -1012,7 +1033,7 @@ fn apply_exports(
             .unwrap_or(0)
     };
 
-    let resolved: Vec<(String, String, Option<&Ty>)> = if exports.is_empty() {
+    let resolved: Vec<(String, String, Option<&Scheme>)> = if exports.is_empty() {
         if core.funcs.iter().any(|f| f.name == "mimoid_entry") {
             return Ok(BTreeMap::new());
         }
@@ -1021,41 +1042,41 @@ fn apply_exports(
             .filter(|f| f.is_pub && f.name != "main" && f.name != "mimoid_entry")
             .map(|f| {
                 let sym = f.name.clone();
-                let ty = find_fn_ty_by_sym(&sym);
-                (sym.clone(), sym, ty)
+                let scheme = find_scheme_by_sym(&sym);
+                (sym.clone(), sym, scheme)
             })
             .collect()
     } else {
         let mut out = Vec::with_capacity(exports.len());
         for exp in exports {
             if core.funcs.iter().any(|f| f.name == *exp) {
-                let ty = find_fn_ty_by_sym(exp);
-                out.push((exp.clone(), exp.clone(), ty));
+                let scheme = find_scheme_by_sym(exp);
+                out.push((exp.clone(), exp.clone(), scheme));
                 continue;
             }
             let entry_match = entry_name
                 .and_then(|en| prog.ifaces.get(en))
                 .and_then(|iface| iface.values.get(exp))
                 .and_then(|vi| match &vi.kind {
-                    ValKind::Fn { sym, .. } => Some((sym.clone(), &vi.scheme.ty)),
+                    ValKind::Fn { sym, .. } => Some((sym.clone(), &vi.scheme)),
                     _ => None,
                 });
-            if let Some((sym, ty)) = entry_match {
-                out.push((exp.clone(), sym, Some(ty)));
+            if let Some((sym, scheme)) = entry_match {
+                out.push((exp.clone(), sym, Some(scheme)));
                 continue;
             }
-            let mut matches: BTreeMap<String, &Ty> = BTreeMap::new();
+            let mut matches: BTreeMap<String, &Scheme> = BTreeMap::new();
             for iface in prog.ifaces.values() {
                 if let Some(vi) = iface.values.get(exp)
                     && let ValKind::Fn { sym, .. } = &vi.kind
                 {
-                    matches.entry(sym.clone()).or_insert(&vi.scheme.ty);
+                    matches.entry(sym.clone()).or_insert(&vi.scheme);
                 }
             }
             match matches.len() {
                 1 => {
-                    let (sym, ty) = matches.into_iter().next().unwrap();
-                    out.push((exp.clone(), sym, Some(ty)));
+                    let (sym, scheme) = matches.into_iter().next().unwrap();
+                    out.push((exp.clone(), sym, Some(scheme)));
                 }
                 0 => return Err(format!("exported symbol '{exp}' not found")),
                 _ => {
@@ -1072,8 +1093,9 @@ fn apply_exports(
 
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
     let mut wrappers = Vec::with_capacity(resolved.len());
+    let mut host = host::HostConversions::new(core, for_host);
 
-    for (exp, internal_sym, ty) in resolved {
+    for (exp, internal_sym, scheme) in resolved {
         let idx = core
             .funcs
             .iter()
@@ -1092,54 +1114,62 @@ fn apply_exports(
             internal_sym
         };
 
-        if let Some(ty) = ty {
+        if let Some(scheme) = scheme {
+            // A frontend reads the declared type.
+            let known = for_host.then(|| host::known_type(prog, scheme));
+            let ty = known.as_ref().unwrap_or(&scheme.ty);
             let (type_arity, ret_ty) = type_arity_and_ret(ty);
             let type_arity = n_dicts + type_arity;
             let mut param_types = vec![FrontendValType::Unknown; n_dicts];
-            param_types.extend(type_param_types(ty));
+            let arg_tys = arg_types(ty);
+            param_types.extend(arg_tys.iter().map(|t| host.param_type(t)));
             if n_dicts > 0 && orig_arity < type_arity {
                 // As a call in Haskell: the arguments stay unevaluated, and those that the
                 // definition does not name go to the function value one at a time.
                 let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
-                let callee = app(callee_sym, params[..orig_arity].iter().map(var).collect());
-                let res = params[orig_arity..]
+                let (values, binds) = host.params(&params, &arg_tys);
+                let callee = app(callee_sym, values[..orig_arity].iter().map(var).collect());
+                let res = values[orig_arity..]
                     .iter()
                     .fold(callee, |f, p| call_closure(force(f), vec![var(p)]));
-                let mut wrapper = simple_fn(exp.clone(), true, params, force_return(res, ret_ty));
+                let body = host::bind_all(binds, host_return(&mut host, res, ret_ty));
+                let mut wrapper = simple_fn(exp.clone(), true, params, body);
                 wrapper.param_types = param_types;
                 wrappers.push(wrapper);
             } else if orig_arity < type_arity {
                 let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
+                let (values, binds) = host.params(&params, &arg_tys);
                 let first_args: Vec<E> =
-                    params[..orig_arity].iter().map(|p| force(var(p))).collect();
+                    values[..orig_arity].iter().map(|p| force(var(p))).collect();
                 let rest_args: Vec<E> =
-                    params[orig_arity..].iter().map(|p| force(var(p))).collect();
+                    values[orig_arity..].iter().map(|p| force(var(p))).collect();
                 let callee = force(E::App {
                     func: callee_sym,
                     args: first_args,
                     is_tail: false,
                 });
                 let res = call_closure(callee, rest_args);
-                let body = force_return(res, ret_ty);
+                let body = host::bind_all(binds, host_return(&mut host, res, ret_ty));
                 let mut wrapper = simple_fn(exp.clone(), true, params, body);
                 wrapper.param_types = param_types;
                 wrappers.push(wrapper);
             } else {
-                for (i, pt) in param_types.iter().copied().take(orig_arity).enumerate() {
-                    if i < core.funcs[idx].param_types.len() {
-                        core.funcs[idx].param_types[i] = pt;
-                    }
-                }
                 let params: Vec<String> = (0..orig_arity).map(|i| format!("_arg{i}")).collect();
-                let args: Vec<E> = params.iter().map(var).collect();
+                let (values, binds) = host.params(&params, &arg_tys);
+                let args: Vec<E> = values.iter().map(var).collect();
                 let res = E::App {
                     func: callee_sym,
                     args,
                     is_tail: false,
                 };
-                let body = force_return(res, ret_ty);
+                let body = host::bind_all(binds, host_return(&mut host, res, ret_ty));
                 let mut wrapper = simple_fn(exp.clone(), true, params, body);
                 wrapper.param_types = core.funcs[idx].param_types.clone();
+                for (slot, pt) in wrapper.param_types.iter_mut().zip(param_types) {
+                    if pt != FrontendValType::Unknown {
+                        *slot = pt;
+                    }
+                }
                 wrappers.push(wrapper);
             }
         } else {
@@ -1161,6 +1191,7 @@ fn apply_exports(
             rename_func_refs_map(&mut f.body, &renames);
         }
     }
+    host.finish(&mut wrappers, &renames);
     core.funcs.extend(wrappers);
 
     if !exports.is_empty() {
@@ -3301,6 +3332,11 @@ impl Lw<'_> {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
             Ctor::Identity | Ctor::Boxed => fields.into_iter().next().unwrap_or_else(unit),
+            Ctor::Data { name, .. } if name == BYTE_STRING_BS => {
+                let module = clean_hs_sym("Data.ByteString.Internal");
+                let from_foreign = crate::infer::qualify_fn_symbol(&module, "fromForeign");
+                self.call_known(&from_foreign, Vec::new(), fields, 2)
+            }
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 if let Ctor::Tuple(n) = c
@@ -5630,25 +5666,38 @@ impl Lw<'_> {
             }
             Pat::Con(c, args) => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
-                if name == "Data.ByteString.Internal.BS" && args.len() == 2 {
+                if name == BYTE_STRING_BS && args.len() == 2 {
                     let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
                     let body = self.pats(args, &fs, fail, k)?;
-                    let scrut = force(var(v));
-                    let bs_tmp = self.fresh("_bs");
+                    let bytes = self.fresh("_bs");
+                    let offset = self.fresh("_off");
+                    let slice = self.ctor("Data.ByteString.Internal", "BytesSlice")?;
                     let addr_ctor = self.ctor("GHC.Exts", "Addr#")?;
                     let fp_ctor = self.ctor("GHC.ForeignPtr", "ForeignPtr")?;
                     let fpc_ctor = self.ctor("GHC.ForeignPtr", "PlainForeignPtr")?;
                     let slots = self.no_slots();
-                    let addr_expr = self.build_con(&addr_ctor, vec![var(&bs_tmp), slots, int(0)]);
+                    let addr_expr =
+                        self.build_con(&addr_ctor, vec![var(&bytes), slots, var(&offset)]);
                     let fpc_expr = self.build_con(&fpc_ctor, Vec::new());
                     let fp_expr = self.build_con(&fp_ctor, vec![addr_expr, fpc_expr]);
-                    let len_expr = prim(PrimOp::BytesLen, vec![var(&bs_tmp)]);
-                    let with_len = let_strict(fs[1].clone(), len_expr, body);
-                    let with_fp = let_strict(fs[0].clone(), fp_expr, with_len);
-                    return Ok(let_strict(bs_tmp, scrut, with_fp));
+                    let with_fp = let_strict(fs[0].clone(), fp_expr, body);
+                    let (tag, name) = slice.heap().unwrap_or((0, String::new()));
+                    let fields = vec![bytes, offset, fs[1].clone()];
+                    let one = vec![alt(tag, &name, fields, with_fp)];
+                    return Ok(case_expr(force(var(v)), one, None));
                 }
                 let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
-                let body = self.pats(args, &fs, fail, k)?;
+                let mut body = self.pats(args, &fs, fail, k)?;
+                if name == BYTES_SLICE {
+                    // Every value has evaluated fields, also one that a frontend makes.
+                    visit_mut(&mut body, &mut |e| {
+                        if let E::Force(x) = e
+                            && matches!(&**x, E::Var(v) if fs.contains(v))
+                        {
+                            *e = std::mem::replace(x, E::UnitLit);
+                        }
+                    });
+                }
                 let single = matches!(c, Ctor::Tuple(_) | Ctor::Data { many: false, .. });
                 let default = (!single).then(|| fail.clone());
                 let scrut = force(var(v));

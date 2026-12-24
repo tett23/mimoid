@@ -1,11 +1,12 @@
 {-# LANGUAGE CPP #-}
--- Strict byte strings (ADR 0049, ADR 0140); see Data.ByteString.Internal. `take` and
--- `stripPrefix` copy the bytes they return.
+-- Strict byte strings (ADR 0049, ADR 0140, ADR 0198); see Data.ByteString.Internal. A part of
+-- a byte string shares its bytes, and `copy` makes one that does not.
 module Data.ByteString
   ( ByteString
   , empty
   , pack
   , unpack
+  , copy
   , length
   , null
   , tail
@@ -40,11 +41,12 @@ import Data.Word (Word8)
 import GHC.Internal.Handle (Handle, handleNumber)
 import GHC.Internal.IOError (ioErrFromCode)
 
-prim'bytesNew :: Int -> IO ByteString
+prim'bytesNew :: Int -> IO Bytes
+prim'bytesGet :: Bytes -> Int -> Int
 prim'fileSize :: String -> IO Int
-prim'readFileInto :: String -> ByteString -> Int -> IO Int
-prim'hGetSomeInto :: Int -> ByteString -> Int -> IO Int
-prim'hPutBytes :: Int -> ByteString -> Int -> IO Int
+prim'readFileInto :: String -> Bytes -> Int -> IO Int
+prim'hGetSomeInto :: Int -> Bytes -> Int -> IO Int
+prim'hPutBytes :: Int -> Bytes -> Int -> IO Int
 
 -- A list of Word8 is the same data as the list of its bytes as Ints.
 prim'unsafeCoerce :: a -> b
@@ -54,6 +56,9 @@ pack xs = fromBytes (prim'unsafeCoerce xs)
 
 unpack :: ByteString -> [Word8]
 unpack b = prim'unsafeCoerce (toBytes b)
+
+copy :: ByteString -> ByteString
+copy b = createSlice (length b) (\d -> copySlice d 0 b)
 
 null :: ByteString -> Bool
 null b = length b == 0
@@ -71,12 +76,12 @@ splitAt :: Int -> ByteString -> (ByteString, ByteString)
 splitAt n b = (take n b, drop n b)
 
 isPrefixOf :: ByteString -> ByteString -> Bool
-isPrefixOf p b =
-  let n = length p
-      m = length b
-  in n <= m && samePrefix n 0
-  where
-    samePrefix n i = i >= n || (unsafeIndex p i == unsafeIndex b i && samePrefix n (i + 1))
+isPrefixOf (BytesSlice p po n) (BytesSlice b bo m) = n <= m && sameBytes p po b bo n
+
+-- Whether `n` bytes of `a` from `i` are those of `b` from `j`.
+sameBytes :: Bytes -> Int -> Bytes -> Int -> Int -> Bool
+sameBytes a i b j n =
+  n <= 0 || (prim'bytesGet a i == prim'bytesGet b j && sameBytes a (i + 1) b (j + 1) (n - 1))
 
 stripPrefix :: ByteString -> ByteString -> Maybe ByteString
 stripPrefix p b =
@@ -87,26 +92,19 @@ stripPrefix p b =
        else Nothing
 
 breakSubstring :: ByteString -> ByteString -> (ByteString, ByteString)
-breakSubstring needle haystack =
-  let n = length needle
-      m = length haystack
-  in if n == 0
-       then (empty, haystack)
-       else if n > m
-         then (haystack, empty)
-         else go n m 0
+breakSubstring (BytesSlice needle no n) haystack@(BytesSlice hay ho m) =
+  if n == 0
+    then (empty, haystack)
+    else go 0
   where
-    go n m i
+    go i
       | i + n > m = (haystack, empty)
-      | matchAt n i 0 = (slice 0 i haystack, slice i (m - i) haystack)
-      | otherwise = go n m (i + 1)
-    matchAt n i j
-      | j >= n = True
-      | unsafeIndex needle j == unsafeIndex haystack (i + j) = matchAt n i (j + 1)
-      | otherwise = False
+      | sameBytes needle no hay (ho + i) n = (slice 0 i haystack, slice i (m - i) haystack)
+      | otherwise = go (i + 1)
 
-slice :: Int -> Int -> ByteString -> ByteString
-slice from n b = unsafeCreate n (\d -> copyBytes d 0 b from n)
+-- The first `got` of the `n` bytes that a read could have filled.
+filled :: Bytes -> Int -> Int -> ByteString
+filled buf n got = if got < n then copy (BytesSlice buf 0 got) else BytesSlice buf 0 n
 
 readFile :: FilePath -> IO ByteString
 readFile path = do
@@ -120,9 +118,7 @@ readFile path = do
         got <- prim'readFileInto path buf size
         if got < 0
           then throwIO (ioErrFromCode "readFile" (Just path) got)
-          else if got < size
-            then return (take got buf)
-            else return buf
+          else return $! filled buf size got
 
 hGetSome :: Handle -> Int -> IO ByteString
 hGetSome h n =
@@ -135,23 +131,20 @@ hGetSome h n =
         then throwIO (ioErrFromCode "hGetSome" Nothing got)
         else if got == 0
           then return empty
-          else if got < n
-            then return (take got buf)
-            else return buf
+          else return $! filled buf n got
 
 hPut :: Handle -> ByteString -> IO ()
-hPut h bs =
-  let len = length bs
-   in if len == 0
-        then return ()
-        else do
-          rc <- prim'hPutBytes (handleNumber h) bs len
-          if rc < 0
-            then throwIO (ioErrFromCode "hPut" Nothing rc)
-            else return ()
+hPut h bs@(BytesSlice b o len)
+  | len == 0 = return ()
+  | o /= 0 = hPut h (copy bs)
+  | otherwise = do
+      rc <- prim'hPutBytes (handleNumber h) b len
+      if rc < 0
+        then throwIO (ioErrFromCode "hPut" Nothing rc)
+        else return ()
 
 instance Eq ByteString where
-  a == b = length a == length b && unpack a == unpack b
+  BytesSlice a ao an == BytesSlice b bo bn = an == bn && sameBytes a ao b bo an
 
 instance Ord ByteString where
   compare a b = compare (unpack a) (unpack b)
@@ -167,7 +160,7 @@ instance Semigroup ByteString where
           then b
           else if lb == 0
             then a
-            else unsafeCreate (la + lb) (\d -> copyBytes d 0 a 0 la >> copyBytes d la b 0 lb)
+            else createSlice (la + lb) (\d -> copySlice d 0 a >> copySlice d la b)
 
 instance Monoid ByteString where
   mempty = empty
