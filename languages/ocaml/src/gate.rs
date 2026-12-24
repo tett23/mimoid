@@ -21,6 +21,17 @@ fn has_extension(n: &CstNode) -> bool {
         .any(|c| c.collect_text().trim_start().starts_with('%'))
 }
 
+/// The two ends of `'a'..'z'`. OCaml has ranges of characters only.
+pub(crate) fn char_range(pattern: &CstNode) -> Option<[&CstNode; 2]> {
+    let ends = pattern.child_rules("SignedConstant");
+    let ends: Vec<&CstNode> = ends
+        .into_iter()
+        .filter_map(|c| c.child_rule("Constant"))
+        .filter(|c| find_first_token_kind(c, "CharLit").is_some())
+        .collect();
+    ends.try_into().ok()
+}
+
 /// The name of the form of `n`, when the lowering does not know it.
 fn unsupported_form(n: &CstNode) -> Option<&'static str> {
     if has_extension(n) {
@@ -55,7 +66,7 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "PatGen" if n.has_token("lazy") => Some("lazy pattern"),
         "PatGen" if n.has_token("exception") => Some("exception pattern"),
         "PatGen" if n.has_token("effect") => Some("effect pattern"),
-        "SimplePattern" if has(n, "DotDot") => Some("range pattern"),
+        "SimplePattern" if has(n, "DotDot") && char_range(n).is_none() => Some("range pattern"),
         "SimplePattern" if has(n, "Hash") => Some("polymorphic variant"),
         "SignedConstant" if find_first_token_kind(n, "FloatLit").is_some() => Some("float pattern"),
         "SimpleDelimitedPattern" if has(n, "LBracketBar") => Some("array pattern"),

@@ -191,9 +191,9 @@ const FORMS: &[(&str, &str, &str)] = &[
         "labeled argument `~(a : int)`",
     ),
     (
-        "let f x = match x with 'a'..'z' -> 1",
+        "let f x = match x with 1 .. 5 -> 1",
         "1:24",
-        "range pattern `'a'..'z'`",
+        "range pattern `1 .. 5`",
     ),
     (
         "let f x = match x with 1.5 -> 1",
@@ -549,7 +549,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
         &[
             ("ValIdent", Yes),
             ("Underscore", Yes),
-            ("SignedConstant DotDot SignedConstant", No("range pattern")),
+            ("SignedConstant DotDot SignedConstant", Yes),
             ("SignedConstant", Yes),
             ("ModLongident Dot SimpleDelimitedPattern", Yes),
             ("ModLongident Dot LB RB", Yes),
@@ -643,27 +643,18 @@ fn adr0277_i8_every_alternative_is_classified() {
 
 /// The forms left in the embedded standard library, by file.
 const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] = &[
-    (
-        "buffer.ml",
-        &[("labeled argument", 4), ("range pattern", 3)],
-    ),
-    ("bytes.ml", &[("range pattern", 12)]),
+    ("buffer.ml", &[("labeled argument", 4)]),
     ("camlinternalFormatBasics.ml", &[("polymorphic variant", 2)]),
     (
         "camlinternalLazy.ml",
         &[("labeled argument", 1), ("lazy expression", 1)],
     ),
-    ("char.ml", &[("range pattern", 23)]),
-    ("digest.ml", &[("range pattern", 3)]),
     ("ephemeron.ml", &[("lazy expression", 1)]),
-    ("filename.ml", &[("range pattern", 2)]),
     ("gc.ml", &[("labeled argument", 1)]),
     ("lazy.ml", &[("lazy expression", 2)]),
     ("lexing.ml", &[("labeled argument", 1)]),
     ("random.ml", &[("labeled argument", 29)]),
-    ("stdlib.ml", &[("range pattern", 1)]),
     ("string.ml", &[("labeled argument", 52)]),
-    ("uchar.ml", &[("range pattern", 5)]),
 ];
 
 #[test]

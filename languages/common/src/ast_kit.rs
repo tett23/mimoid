@@ -241,6 +241,8 @@ pub enum Pat {
     },
     As(String, Box<Pat>),
     Or(Box<Pat>, Box<Pat>),
+    /// The integers from the first to the second, both included.
+    IntRange(i64, i64),
     /// The value that a mutable cell holds when the pattern is matched.
     Ref(Box<Pat>),
 }
@@ -348,6 +350,15 @@ fn compile_single_pat<'a>(
         }
         Pat::Int(n) => if_else(
             prim(PrimOp::Eq, vec![var(sv), int(*n)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::IntRange(first, last) => if_else(
+            if_else(
+                prim(PrimOp::Ge, vec![var(sv), int(*first)]),
+                prim(PrimOp::Le, vec![var(sv), int(*last)]),
+                bool_lit(false),
+            ),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
@@ -500,7 +511,12 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
         Pat::Ref(a) => collect_pat_names(a, out),
-        Pat::Wild | Pat::Int(_) | Pat::BigInt { .. } | Pat::Bool(_) | Pat::Str(_) => {}
+        Pat::Wild
+        | Pat::Int(_)
+        | Pat::IntRange(..)
+        | Pat::BigInt { .. }
+        | Pat::Bool(_)
+        | Pat::Str(_) => {}
     }
 }
 

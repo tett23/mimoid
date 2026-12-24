@@ -5927,6 +5927,15 @@ impl LowerCtx {
             }
             return Ok(tail);
         }
+        if let Some([first, last]) = gate::char_range(sp) {
+            if let (FrontendExpr::IntLit(a), FrontendExpr::IntLit(b)) =
+                (&lower_constant(first)?.expr, &lower_constant(last)?.expr)
+            {
+                // Like OCaml, `'z'..'a'` is `'a'..'z'`.
+                return Ok(Pat::IntRange(*a.min(b), *a.max(b)));
+            }
+            return Ok(self.unknown_pat("range pattern", sp));
+        }
         if let Some(sc) = sp.child_rule("SignedConstant")
             && let Some(c) = sc.child_rule("Constant")
         {
