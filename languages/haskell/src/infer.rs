@@ -4441,6 +4441,9 @@ impl Infer<'_> {
         if let Some(ap) = lp.child_rule("AsPat") {
             return self.as_pat(ap);
         }
+        if lp.child_rule("RecordBraces").is_some() {
+            return self.pat_simple(lp);
+        }
         if lp.child_rule("Underscore").is_some() {
             return Ok((self.fresh(), Vec::new()));
         }

@@ -1,0 +1,71 @@
+# Record patterns and what GHC 9.10.3 prints. The form is that of adr0202/programs.txt.
+=== arguments of a lambda
+{-# LANGUAGE RecordWildCards, NamedFieldPuns, BangPatterns #-}
+import qualified Data.List as L
+data Rec = Rec {x :: Int, y :: Char} | Other deriving Show
+infixr 5 :+
+data P = Int :+ Int
+main :: IO ()
+main = do
+  let r = Rec {x = 1, y = 'c'}
+  print ((\Rec {} -> 1) r, (\Rec{x = 2} z -> z) r {x = 2} 'z', (\z Rec {x = a, y = b} -> (z, a, b)) True r)
+  print ((\Rec {x} -> x) r, (\Rec {..} -> (y, x)) r, (\Rec {x = 1, ..} -> y) r)
+  print ((\q@Rec {x = a} -> (q, a)) r, (\ ~Rec {x = a} -> 'l') undefined, (\ !Rec {y = b} -> b) r)
+  print ((\Rec {x = a} Rec {x = b} -> a + b) r r {x = 5})
+  print (map (\Rec {x = n} -> n) [r, r {x = 7}], foldr (\Rec {x = n} s -> n + s) 0 [r, r])
+  print (L.map (\Main.Rec {Main.x = n} -> n) [r])
+--- output
+(1,'z',(True,1,'c'))
+(1,('c',1),'c')
+((Rec {x = 1, y = 'c'},1),'l','c')
+6
+([1,7],2)
+[1]
+=== other places
+data Rec = Rec {x :: Int, y :: Char} | Other deriving Show
+f Rec {} = 1
+f Other {} = 0
+g Rec {x = 1} z = z
+g _ z = pred z
+Rec {x = p} <+> Rec {x = q} = p * q
+_ <+> _ = 0
+Rec {y = top} = Rec 1 't'
+main :: IO ()
+main = do
+  let r = Rec {x = 1, y = 'c'}
+      Rec {x = a} = r
+      h Rec {y = b} = b
+  print (f r, f Other, (g r 'z', g Other 'z'))
+  print (r <+> r {x = 6}, r <+> Other, top)
+  print (case r of {Rec {x = 2} -> 'a'; Rec {y = b} -> b; Other {} -> 'o'}, a, h r)
+  Rec {x = n, y = _} <- return r {x = 9}
+  Other {} <- return Other
+  print (n, [m | Rec {x = m} <- [r, Other, r {x = 3}]])
+  print [() | Rec {} <- [r, Other]]
+--- output
+(1,0,('z','y'))
+(6,0,'t')
+('c',1,'c')
+(9,[1,3])
+[()]
+=== records without fields
+data E = E {} deriving (Show, Eq, Ord)
+data T a = A {} | B {n :: a} | (:%) {} | C a deriving (Show, Eq)
+data X = forall a. X {} | Y {m :: Int}
+data S = S { } deriving (Eq, Show, Enum, Bounded)
+f :: T a -> Int
+f A {} = 0
+f B {} = 1
+f (:%) = 2
+f (C _) = 3
+main :: IO ()
+main = do
+  print ((E {}, E), E == E {}, (\E {} -> 'e') E)
+  print [A, B {n = 'b'}, (:%), C 'c']
+  print (map f [A {}, B 'x', (:%) {}, C 'y'], showsPrec 11 E "", [minBound .. maxBound :: S])
+  print (case X of {X {} -> 'x'; Y {m = _} -> 'y'})
+--- output
+((E,E),True,'e')
+[A,B {n = 'b'},(:%),C 'c']
+([0,1,2,3],"E",[S])
+'x'

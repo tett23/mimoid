@@ -2,6 +2,8 @@
 //! The outputs are those of GHC 9.10.3; `fixtures/patterns/ghc.py` writes the ones of the
 //! fixtures.
 
+mod ghc_programs;
+
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_hs::program::compile_program;
 use mimoid_lang_common::cli::SourceText;
@@ -529,4 +531,10 @@ data T = L Int | T :+ T deriving Show
 ",
         "(3,0)\n(3,0)\n(N 1,N 2)\n3\n(Just (1 :+ 2),L 1 :+ L 2)\n",
     );
+}
+
+/// Every place of a pattern takes a record pattern without parentheses.
+#[test]
+fn adr0223_a1_record_patterns_match_ghc() {
+    ghc_programs::check(include_str!("adr0223/records.txt"), "");
 }
