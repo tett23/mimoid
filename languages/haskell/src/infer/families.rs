@@ -7,7 +7,7 @@ use super::{
     Given, Infer, Place, R, TyConv, TypeEntity, Wanted, at_place, could_match, display_ty,
     forall_vars, has_gen, is_conname, match_heads, place, text,
 };
-use crate::types::{Dict, HaskellFamilyInstance, Pred, Scheme, Ty, tapps, tcon};
+use crate::types::{Dict, HaskellFamilyInstance, Pred, Scheme, Ty, base_of, tapps, tcon};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -462,7 +462,20 @@ impl Infer<'_> {
     /// Registers the type families that `decls` and their classes declare.
     pub(super) fn declare_families(&mut self, decls: &[&CstNode]) -> R<()> {
         for td in decls {
+            if let Some(sig) = td
+                .child_rule("DataDecl")
+                .and_then(|d| d.child_rule("KindSig"))
+            {
+                check_lifted(sig)?;
+            }
             if let Some(fd) = td.child_rule("FamilyDecl") {
+                // `type T :: K` is only the kind of a type.
+                let is_kind =
+                    fd.child_rule("KindSig").is_some() && fd.child_rule("TyParam").is_none();
+                if is_kind && !fd.has_token("family") {
+                    check_kind_signature(fd, decls)?;
+                    continue;
+                }
                 if !fd.has_token("family") {
                     return Err(format!(
                         "{}'type {}' needs '=' and a type",
@@ -745,6 +758,52 @@ fn contains(t: &Ty, part: &Ty) -> bool {
 /// The names of the `TyParam`s of `n`.
 fn param_names(n: &CstNode) -> Vec<String> {
     forall_vars(n)
+}
+
+/// A `data` type of the kind `sig` needs a lazy value to be possible, which `UnliftedDatatypes`
+/// takes away.
+fn check_lifted(sig: &CstNode) -> R<()> {
+    let Some(result) = sig
+        .child_rule("TypeExpr")
+        .and_then(|t| t.child_rules("TypeApp").pop())
+    else {
+        return Ok(());
+    };
+    let head = result.child_rules("TypeAtom").first().map(|a| text(a));
+    match head.as_deref().map(base_of) {
+        Some("UnliftedType" | "TYPE") => Err(at_place(
+            place(sig),
+            "unlifted data types are not supported (ADR 0183)",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `type T :: K` needs a declaration of `T` in the module.
+fn check_kind_signature(sig: &CstNode, decls: &[&CstNode]) -> R<()> {
+    let name = sig.child_rule("ConId").map(text).unwrap_or_default();
+    let declares = |td: &CstNode| {
+        let d = [
+            "DataDecl",
+            "NewtypeDecl",
+            "TypeDecl",
+            "FamilyDecl",
+            "ClassDecl",
+        ]
+        .iter()
+        .find_map(|k| td.child_rule(k))?;
+        let d = d.child_rule("ClassBody").unwrap_or(d);
+        let is_kind = d.kind == "FamilyDecl" && !d.has_token("family");
+        d.child_rule("ConId").filter(|_| !is_kind).map(text)
+    };
+    if let Some(td) = decls.iter().find(|td| declares(td).as_ref() == Some(&name)) {
+        return match (td.child_rule("DataDecl"), sig.child_rule("KindSig")) {
+            (Some(_), Some(kind)) => check_lifted(kind),
+            _ => Ok(()),
+        };
+    }
+    let e = format!("the kind signature for '{name}' lacks an accompanying declaration");
+    Err(at_place(place(sig), &e))
 }
 
 fn no_data_family(td: &CstNode) -> R<()> {

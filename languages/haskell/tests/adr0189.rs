@@ -99,6 +99,14 @@ main :: IO ()
 main = print (f 3)
 ";
 
+const STAR_MAIN: &str = "module Main where
+type a * b = (a, b)
+f :: Int * Bool -> Int
+f (n, _) = n
+main :: IO ()
+main = print (f (1, True))
+";
+
 fn semantic() -> Vec<&'static str> {
     EXTENSIONS
         .iter()
@@ -117,6 +125,7 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
         ("AllowAmbiguousTypes", AMBIGUOUS_MAIN),
         ("NoMonomorphismRestriction", OVERLOADED_VALUE_MAIN),
         ("MonoLocalBinds", LOCAL_MAIN),
+        ("NoStarIsType", STAR_MAIN),
     ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),

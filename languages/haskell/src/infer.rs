@@ -7,6 +7,7 @@
 
 mod exports;
 pub(crate) mod families;
+pub(crate) mod kinds;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
 use crate::derive::DERIVED_CONTEXT;
@@ -1637,6 +1638,9 @@ impl TyConv<'_, '_> {
 
     /// A context written as a type application: `C a` or `(C a, D b)`.
     fn context_app(&mut self, ta: &CstNode) -> R<Vec<Pred>> {
+        if let Some(p) = self.operator_constraint(ta)? {
+            return Ok(vec![p]);
+        }
         let atoms = ta.child_rules("TypeAtom");
         if atoms.len() == 1
             && let Some(_) = atoms[0].child_rule("LParen")
@@ -1695,32 +1699,36 @@ impl TyConv<'_, '_> {
     }
 
     fn type_app(&mut self, ta: &CstNode) -> R<Ty> {
-        let atoms = ta.child_rules("TypeAtom");
-        let Some(first) = atoms.first() else {
+        match self.operator_type(ta)? {
+            Some(t) => Ok(t),
+            None => self.atoms_type(&ta.child_rules("TypeAtom")),
+        }
+    }
+
+    /// The first of `atoms` at the others.
+    fn atoms_type(&mut self, atoms: &[&CstNode]) -> R<Ty> {
+        let Some((first, args)) = atoms.split_first() else {
             return Err("empty type application".to_owned());
         };
-        let args = atoms[1..]
+        let args = args
             .iter()
             .map(|a| self.type_atom(a))
             .collect::<R<Vec<_>>>()?;
         self.no_quantified(&args)?;
         if let Some(q) = first.child_rule("QConId") {
-            return self.con_app(&text(q), args);
-        }
-        if text(first) == EQUAL {
-            return Err(format!(
-                "the equality '{}' can only be a constraint",
-                display_pred(&Pred {
-                    class: EQUAL.to_owned(),
-                    args
-                })
-            ));
+            return self.named_type(&text(q), args);
         }
         let head = self.type_atom(first)?;
         Ok(tapps(head, args))
     }
 
     fn con_app(&mut self, raw: &str, args: Vec<Ty>) -> R<Ty> {
+        // A name that no type has can be that of a constructor.
+        if !self.inf.scope.types.contains_key(raw)
+            && let Ok(t) = self.promoted(raw)
+        {
+            return Ok(tapps(t, args));
+        }
         match self.inf.lookup_type(raw)? {
             TypeEntity::Data { qual, .. } => Ok(tapps(Ty::Con(qual), args)),
             TypeEntity::Synonym { params, rhs, .. } => {
@@ -1742,6 +1750,9 @@ impl TyConv<'_, '_> {
     }
 
     fn type_atom(&mut self, at: &CstNode) -> R<Ty> {
+        if let Some(t) = self.kind_atom(at)? {
+            return Ok(t);
+        }
         if let Some(q) = at.child_rule("QConId") {
             return self.con_app(&text(q), Vec::new());
         }
@@ -2219,6 +2230,10 @@ impl Infer<'_> {
     fn solve_one(&mut self, w: &Wanted, p: &Pred, flex: &[u32]) -> R<bool> {
         if p.class == EQUAL {
             return self.solve_equality(w, p);
+        }
+        if let Some(d) = kinds::known_symbol(p) {
+            self.evidence[w.id].ev = Some(Ev::Dict(d));
+            return Ok(true);
         }
         if let Some(d) = self.given_dict(w.scope, p, false) {
             self.evidence[w.id].ev = Some(Ev::Dict(d));
@@ -4338,6 +4353,9 @@ fn has_gen(t: &Ty, i: u32) -> bool {
 /// `forall`, or else of the first uses.
 fn written_type_vars(sig: &CstNode) -> Vec<String> {
     fn go(n: &CstNode, out: &mut Vec<String>) {
+        if n.kind == "KindSig" {
+            return;
+        }
         if n.kind == "TypeAtom"
             && let Some(v) = n.child_rule("VarId").map(text)
             && !out.contains(&v)
@@ -5492,7 +5510,8 @@ pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
 }
 
 enum ExportItemSpec {
-    Entity(String, Option<SubSpec>),
+    /// Whether the name follows the word `type`, which an operator needs.
+    Entity(String, Option<SubSpec>, bool),
     /// `pattern P` (ADR 0202).
     Pattern(String),
     Module(String),
@@ -5531,7 +5550,8 @@ fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
                         .collect(),
                 };
                 let listed = subs.all || !subs.names.is_empty();
-                Some(ExportItemSpec::Entity(n, listed.then_some(subs)))
+                let is_type = ei.has_token("type");
+                Some(ExportItemSpec::Entity(n, listed.then_some(subs), is_type))
             })
             .collect(),
     )
@@ -5546,7 +5566,8 @@ pub fn is_exported(root: &CstNode, raw: &str) -> bool {
                 .map(text)
                 .unwrap_or_else(|| "Main".to_owned());
             ex.iter().any(|item| match item {
-                ExportItemSpec::Entity(n, _) | ExportItemSpec::Pattern(n) => n == raw,
+                ExportItemSpec::Entity(n, _, is_type) => n == raw && !is_type,
+                ExportItemSpec::Pattern(n) => n == raw,
                 ExportItemSpec::Module(m) => m == &self_mod && raw != "main",
             })
         }
@@ -5942,7 +5963,8 @@ impl<'p> Infer<'p> {
                     }
                     return Err(format!("module '{module}' does not export '{n}'{note}"));
                 }
-                if !is_conname(n) && !n.starts_with(':') && iface.values.contains_key(n) {
+                if !is_type && !is_conname(n) && !n.starts_with(':') && iface.values.contains_key(n)
+                {
                     vals.insert(n.clone());
                 } else if iface.types.contains_key(n) {
                     tys.insert(n.clone());

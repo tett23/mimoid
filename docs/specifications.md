@@ -606,9 +606,9 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 
 | 扱い | 拡張 |
 | --- | --- |
-| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`Strict`、`StrictData` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DeriveFoldable`、`DeriveFunctor`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeApplications`、`TypeFamilies`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveGeneric`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeData`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StarIsType`、`Strict`、`StrictData` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DataKinds`、`DatatypeContexts`、`DeepSubsumption`、`DeriveFoldable`、`DeriveFunctor`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`StandaloneKindSignatures`、`TraditionalRecordSyntax`、`TupleSections`、`TypeApplications`、`TypeFamilies`、`TypeInType`、`TypeOperators`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveGeneric`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeData`、`TypeFamilyDependencies`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -666,6 +666,15 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
   インスタンスの関連型の引数は、インスタンスの頭の型と同じでなければならない。関連型は `C(..)`、`C(F)`、`type F` で取り込み、公開できる。
   置き換えが 200 段を超えるとエラーにする。GHC は、`UndecidableInstances` が無ければ、終わらないかもしれないインスタンスの宣言をエラーにする。
   閉じた型族（`where` の付く `type family`）、データ族、単射の注釈、関連型の既定の定義は、エラーにする。
+- 種: `(a :: K)`、型の中の `(t :: K)`、`data T :: K`、`type T :: K` を読む。種は検査せず、捨てる。`data T :: K1 -> K2 where …` は、矢印ごとに型の引数を一つ持つ。
+  `type T :: K` には、同じモジュールに `T` の宣言が要る。
+  `*` は `Data.Kind.Type` と同じ種である。`NoStarIsType` では、`*` は型の演算子である。
+- `TypeOperators`: 型、型シノニム、クラス、型族の名前に演算子を使え、`a + b` と `(+) a b` のどちらでも書ける。`` a `T` b `` も読む。
+  結びつきは、その演算子を宣言したモジュールの、同じ名前の優先順位の宣言で決まる。`~` は `infix 4` である。
+  公開と取り込みの一覧では、値の演算子と区別するために `type (+)` と書く。
+- `DataKinds`: 型の中の文字列、自然数、`'C`、`a ':> b` と、型の名前に当てはまらない構築子の名前を、引数を取れる型として扱う。同じ値は同じ型である。
+  `GHC.TypeLits` は `Symbol`、`KnownSymbol`、`symbolVal` だけを持つ。型の中の文字列は `KnownSymbol` を満たす。
+  型の中のリストと組（`'[a, b]` など）、自然数の値を取り出す `KnownNat`、型の上の計算は無い。
 - 等しさの制約 `t1 ~ t2` は、型注釈、クラスの宣言の上位の制約、インスタンスの文脈に書ける（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。`TypeOperators` や `TypeFamilies` の指定は要らない。
   呼ぶ側では二つの型が等しいことを求め、関数の本体では、型変数か型族の適用を、もう片方の型に置き換えて使う。
   `instance (a ~ Char) => C [a]` は、`C [t]` に当てはめた後に `t` を `Char` と決める。
@@ -1042,6 +1051,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 利用者のモジュールのインスタンスの辞書は、どのビルドでも残る。
 `main` も定義するライブラリのモジュールを入口に置き、型クラスの制約を持つ関数を辞書つきで呼ぶ呼び出し元は、`keep_all_instances` を `true` にする。
 `HaskellInterface::resolve_instance` は、クラスの名前と、型変数の無い型の列（クラスの引数ごとに一つ）を受け取り、型推論が選ぶインスタンスの辞書を作る木 `HaskellDict` を返す。
+コンパイラが辞書を作る `GHC.TypeLits.KnownSymbol` には、インスタンスの関数が無いので、`NoInstance` を返す。
 クラスは修飾した名前、データ型は `HaskellDataSig::qualified_name`、型シノニムは展開した形で渡す。クラスの名前には、公開関数の `scheme.preds` の `class` をそのまま渡せる。
 インスタンスの選びかたは型推論と同じで、一つに決まらなければ `Overlapping` を返す。自分に戻る制約の辞書は木にならないので、`TooDeep` を返す（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
 修飾しないクラスの名前は、`Prelude` のクラスでも、知らないクラスとして `NoInstance` を返す（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。

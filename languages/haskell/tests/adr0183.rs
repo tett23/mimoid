@@ -67,6 +67,12 @@ fn adr0183_a2_record_synonym_update() {
     check("a2 record synonym");
 }
 
+/// Kinds, type operators, and strings, numbers and constructors in types.
+#[test]
+fn adr0183_a2_type_level_literals() {
+    check("a2 types");
+}
+
 const HOSTS: &str = "{-# LANGUAGE CPP #-}
 module Main where
 os, arch :: String

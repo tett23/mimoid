@@ -1569,7 +1569,7 @@ fn parse_float_lit(s: &str) -> R<NumLit> {
 
 /// The code points of a string literal. A primitive literal (`"…"#`) holds bytes, so its
 /// characters stop at `'\xFF'` (ADR 0213).
-fn str_lit_text(lit: &CstNode) -> R<Vec<u32>> {
+pub(crate) fn str_lit_text(lit: &CstNode) -> R<Vec<u32>> {
     let raw = text(lit);
     let primitive = raw.trim_end().strip_suffix('#');
     let raw = primitive.unwrap_or(&raw);
@@ -3114,6 +3114,12 @@ impl Lw<'_> {
             Dict::Super { dict, class, index } => {
                 let inner = self.dict_expr(dict)?;
                 force(self.select(inner, class, *index)?)
+            }
+            Dict::Symbol(s) => {
+                let mut binds = Vec::new();
+                let text = self.delay(str_list(s), &mut binds);
+                let name = dict_ctor_name(crate::infer::kinds::KNOWN_SYMBOL);
+                wrap(binds, con(ctor_hash(&name), name, vec![text]))
             }
         })
     }

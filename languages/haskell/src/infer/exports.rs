@@ -343,6 +343,7 @@ impl Infer<'_> {
         &self,
         scope: &InScope,
         raw: &str,
+        is_type: bool,
         subs: Option<SubSpec>,
         iface: &mut ModIface,
     ) -> R<()> {
@@ -354,7 +355,7 @@ impl Infer<'_> {
             }
             Ok(())
         };
-        if !is_conname(raw) {
+        if !is_type && !is_conname(raw) {
             let vs = self.values_named(raw);
             one(vs.len())?;
             let Some(v) = vs.first() else {
@@ -607,8 +608,8 @@ impl Infer<'_> {
             match item {
                 ExportItemSpec::Module(target) => self.export_module(&target, &mut iface)?,
                 ExportItemSpec::Pattern(n) => self.export_pattern(&n, &mut iface)?,
-                ExportItemSpec::Entity(n, subs) => {
-                    self.export_entity(&scope, &n, subs, &mut iface)?;
+                ExportItemSpec::Entity(n, subs, is_type) => {
+                    self.export_entity(&scope, &n, is_type, subs, &mut iface)?;
                 }
             }
         }

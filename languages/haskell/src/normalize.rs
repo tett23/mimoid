@@ -7,8 +7,12 @@
 //!   `ArgType`s; an `InfixCon` node stays where the declaration is infix.
 //! - `data T a where C, D :: t -> T a` has a `ConDef` for each of `C` and `D`, with the
 //!   `GadtResult` of its type (ADR 0183).
+//! - `a + b` in a type becomes `(+) a b`, and the head of a declaration of a type operator
+//!   becomes that of any other type (ADR 0183).
+//! - `data T :: Type -> Type` has a `TyParam` for the arrow (ADR 0183).
 //! - A field named `(<+>)` becomes a `VarId` or `QVarId` like any other.
 
+use crate::infer::kinds::type_op_name;
 use crate::infer::{is_conname, op_nodes, op_text, text};
 use mimoid_lang_common::peghs::{CstNode, Span};
 
@@ -52,9 +56,20 @@ pub(crate) fn normalize_tree(n: &mut CstNode) -> Result<(), String> {
                 ));
             }
         }
-        "TypeExpr" | "Context" => type_equality(n),
+        "TypeExpr" | "Context" | "GadtArg" | "GadtResult" => type_operators(n),
+        "FamilyInst" | "FamilyEquation" => {
+            star_family(n);
+            type_operators(n);
+        }
+        "TypeAtom" => operator_atom(n),
+        "InstBody" => operator_head(n, "OpInstHead"),
+        "TypeDecl" | "ClassBody" | "FamilyDecl" | "DataFamily" => operator_head(n, "OpHead"),
         "ConDef" => constructor(n),
-        "DataDecl" | "NewtypeDecl" => gadt_constructors(n),
+        "DataDecl" | "NewtypeDecl" => {
+            operator_head(n, "OpHead");
+            kind_parameters(n);
+            gadt_constructors(n);
+        }
         "FieldDecl" => rename(n, "Operator", "VarId"),
         "FieldBind" => rename(n, "Operator", "QVarId"),
         _ => {}
@@ -347,29 +362,119 @@ fn gadt_constructors(dd: &mut CstNode) {
     }
 }
 
-/// `a ~ b` becomes `(~) a b`, the `TypeApp` of a constraint.
-fn type_equality(n: &mut CstNode) {
-    if !n.children.iter().any(|c| c.kind == "TypeEquality") {
+/// The name of a type operator: the type constructor, or the type variable between backticks.
+fn type_op_node(mut op: CstNode) -> CstNode {
+    let is_var = type_op_name(&op).starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+    let parts = op.children.drain(..).filter(|c| c.kind != "Backtick");
+    rule(if is_var { "VarId" } else { "QConId" }, parts.collect())
+}
+
+/// An operand of a type operator as an argument.
+fn type_operand(app: CstNode) -> CstNode {
+    match &app.children[..] {
+        [atom] if atom.kind == "TypeAtom" => atom.clone(),
+        _ => rule("TypeAtom", vec![rule("TypeExpr", vec![app])]),
+    }
+}
+
+/// `a + b` becomes `(+) a b`. With more operators, whose fixities are not known here, a
+/// `TypeApp` has a `TypeOpApp` with the operands and the operators.
+fn type_operators(n: &mut CstNode) {
+    if !n.children.iter().any(|c| c.kind == "TypeOps") {
         return;
     }
     let mut out: Vec<CstNode> = Vec::new();
     for mut c in std::mem::take(&mut n.children) {
-        if c.kind != "TypeEquality" {
+        if c.kind != "TypeOps" {
             out.push(c);
             continue;
         }
-        let atom = |t: CstNode| rule("TypeAtom", vec![rule("TypeExpr", vec![t])]);
-        let left = out.pop();
-        let (tilde, right): (Vec<_>, Vec<_>) =
-            c.children.drain(..).partition(|c| c.kind != "TypeApp");
-        let sides = left.into_iter().chain(right).map(atom);
-        let parts = std::iter::once(rule("TypeAtom", tilde)).chain(sides);
-        let mut app = rule("TypeApp", parts.collect());
-        // The place of the constraint is where its left side is.
-        app.span.start = app.children[1].span.start;
+        let end = c.span.end;
+        let mut parts: Vec<CstNode> = out.pop().into_iter().chain(c.children.drain(..)).collect();
+        let start = parts[0].span.start;
+        let mut app = if parts.len() == 3 {
+            let op = rule("TypeAtom", vec![type_op_node(parts.remove(1))]);
+            let sides = parts.into_iter().map(type_operand);
+            rule("TypeApp", std::iter::once(op).chain(sides).collect())
+        } else {
+            rule("TypeApp", vec![rule("TypeOpApp", parts)])
+        };
+        app.span = Span { start, end };
         out.push(app);
     }
     n.children = out;
+}
+
+/// `t1 * t2` on the left of an instance of a type family is always the operator `*`.
+fn star_family(n: &mut CstNode) {
+    let Some(app) = n.children.iter_mut().find(|c| c.kind == "TypeApp") else {
+        return;
+    };
+    let star = |a: &CstNode| a.child_rule("TypeStar").is_some();
+    if let Some(at) = app.children.iter().position(star).filter(|i| *i > 0) {
+        let right = app.children.split_off(at + 1);
+        let mut star = app.children.remove(at);
+        let op = rule("QConId", std::mem::take(&mut star.children));
+        let left = rule("TypeApp", std::mem::take(&mut app.children));
+        let args = [left, rule("TypeApp", right)].map(type_operand);
+        app.children = vec![rule("TypeAtom", vec![op])];
+        app.children.extend(args);
+    }
+}
+
+/// `(+)` in a type is a type constructor.
+fn operator_atom(n: &mut CstNode) {
+    if let Some(i) = n.children.iter().position(|c| c.kind == "TypeOp") {
+        let op = n.children.remove(i);
+        n.children = vec![type_op_node(op)];
+    }
+}
+
+/// The head `a + b` or `(+) a b` of a declaration, a node `kind`, becomes the name and the
+/// parameters or the arguments, as for a name with letters.
+fn operator_head(n: &mut CstNode, kind: &str) {
+    let Some(at) = n.children.iter().position(|c| c.kind == kind) else {
+        return;
+    };
+    let mut head = n.children.remove(at);
+    let mut name = None;
+    let mut args = Vec::new();
+    for c in head.children.drain(..) {
+        match c.kind.as_str() {
+            "TypeOp" | "HeadOp" => {
+                let mut op = type_op_node(c);
+                if kind == "OpHead" {
+                    op.kind = "ConId".into();
+                }
+                name = Some(op);
+            }
+            "TyParam" | "TypeAtom" => args.push(c),
+            "TypeApp" => args.push(type_operand(c)),
+            _ => {}
+        }
+    }
+    n.children.splice(at..at, name.into_iter().chain(args));
+}
+
+/// `data T a :: K -> Type` has a parameter for each arrow of its kind.
+fn kind_parameters(n: &mut CstNode) {
+    let Some(at) = n.children.iter().position(|c| c.kind == "KindSig") else {
+        return;
+    };
+    let sig = &n.children[at];
+    let arrows = sig.child_rule("TypeExpr").map_or(0, |te| {
+        let tokens = te.children.iter().filter(|c| c.is_token);
+        tokens.filter(|c| c.text.trim() == "->").count()
+    });
+    let params = (0..arrows).map(|i| {
+        let mut name = rule("TEXT", Vec::new());
+        name.is_token = true;
+        name.text = format!("kind_{i}");
+        name.span = sig.span;
+        rule("TyParam", vec![rule("VarId", vec![name])])
+    });
+    let params: Vec<CstNode> = params.collect();
+    n.children.splice(at..at, params);
 }
 
 fn constructor(cd: &mut CstNode) {

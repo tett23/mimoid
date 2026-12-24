@@ -1800,3 +1800,290 @@ f = undefined
 main = print 1
 --- error
 can only be a constraint
+=== a2 types kinds operators literals
+{-# LANGUAGE DataKinds, TypeFamilies, AllowAmbiguousTypes #-}
+module Main where
+import Data.Kind (Constraint, Type)
+import Data.Proxy
+import GHC.TypeLits (KnownSymbol, Symbol, symbolVal)
+
+-- Kinds.
+type T :: Type -> Type
+data T a = T a deriving Show
+type Pair :: Type -> Type -> Type
+type Pair a b = (a, b)
+type Cls :: Type -> Constraint
+class Cls a where cls :: a -> Int
+instance Cls Int where cls = (+ 1)
+data Opt :: Type -> Type where
+  None :: Opt a
+  Some :: a -> Opt a
+data Two a :: * -> Type where { Two :: a -> b -> Two a b }
+newtype App (f :: Type -> Type) (a :: Type) = App (f a)
+idK :: forall (a :: Type). (a :: Type) -> a
+idK x = x
+data P (f :: * -> *) = P
+fromOpt :: a -> Opt a -> a
+fromOpt d None = d
+fromOpt _ (Some x) = x
+
+-- Type operators.
+type a + b = Either a b
+infixl 6 +
+infixr 5 `Or`
+type Or = Either
+data a :*: b = a :*: b deriving (Show, Eq)
+infixr 7 :*:
+newtype (f :.: g) a = Comp (f (g a))
+type (~>) f g = forall x. f x -> g x
+infixr 0 ~>
+class a <: b where up :: a -> b
+instance Int <: Integer where up = toInteger
+instance (<:) Bool Int where up = fromEnum
+type family (a :: Type) ++ (b :: Type) :: Type
+type instance Int ++ Int = Integer
+type instance [a] ++ b = [b]
+
+sumL :: Int + Bool + Char -> String
+sumL (Left (Left n)) = show n
+sumL (Left (Right b)) = show b
+sumL (Right c) = [c]
+sumR :: Int `Or` Bool `Or` Char -> String
+sumR (Left n) = show n
+sumR (Right (Left b)) = show b
+sumR (Right (Right c)) = [c]
+mixed :: Int :*: Bool + Char -> String
+mixed (Left (n :*: b)) = show (n, b)
+mixed (Right c) = [c]
+toList' :: Maybe ~> []
+toList' = maybe [] (: [])
+plus :: (a ++ b ~ Integer, a <: Integer, b <: Integer) => a -> b -> a ++ b
+plus a b = up a + up b
+
+-- DataKinds.
+data Nat' = Z | S Nat'
+data Vec (n :: Nat') a = Vec [a]
+nil :: Vec 'Z a
+nil = Vec []
+cons :: a -> Vec n a -> Vec ('S n) a
+cons x (Vec xs) = Vec (x : xs)
+len :: Vec n a -> Int
+len (Vec xs) = length xs
+hd :: Vec (S n) a -> a
+hd (Vec xs) = head xs
+class Toggle (b :: Bool) where toggle :: Proxy b -> String
+instance Toggle 'True where toggle _ = "on"
+instance Toggle False where toggle _ = "off"
+class Size (n :: k) where size :: Proxy n -> Int
+instance Size 16 where size _ = 16
+instance Size "a b.c" where size _ = 5
+same :: Proxy 16 -> Proxy 0x1_0 -> Int
+same a b = size (asTypeOf a b)
+data Path = Bool :> Path | End
+infixr 4 :>
+data At (p :: Path) = At
+at :: At ('True ':> False :> 'End) -> At (True :> ('False ':> End)) -> Int
+at a b = case asTypeOf a b of At -> 1
+
+-- Symbols.
+name :: forall (s :: Symbol). KnownSymbol s => String
+name = '<' : symbolVal (Proxy @s) ++ ">"
+newtype Tagged (s :: Symbol) a = Tagged a
+describe :: forall s a. (KnownSymbol s, Show a) => Tagged s a -> String
+describe (Tagged x) = symbolVal (Proxy :: Proxy s) ++ "=" ++ show x
+data Method = forall s. KnownSymbol s => Method (Proxy s)
+type Key = "golem/planFileMove"
+
+main :: IO ()
+main = do
+  print (T 1, cls (2 :: Int), idK 'x')
+  print ((1, 'a') :: Pair Int Char)
+  print (fromOpt 0 (Some 3), fromOpt 0 None)
+  case Two 'a' True of Two a b -> print (a, b)
+  case App (Just 1) of App m -> print m
+  case (P :: P Maybe) of P -> putStrLn "P"
+  putStrLn (sumL (Left (Right True)) ++ sumL (Right 'c') ++ sumR (Left 1) ++ sumR (Right (Right 'd')))
+  putStrLn (mixed (Left (1 :*: False)))
+  print (1 :*: 'x' :*: True, toList' (Just 1))
+  case Comp (Just [1, 2]) of Comp m -> print m
+  print (up (3 :: Int) :: Integer, up True :: Int)
+  print (plus (1 :: Int) (2 :: Int))
+  print (hd (cons 'a' (cons 'b' nil)), len (cons 1 nil), at At At)
+  putStrLn (toggle (Proxy :: Proxy 'True) ++ toggle (Proxy @'False))
+  print (size (Proxy @16), size (Proxy @"a b.c"), same Proxy Proxy)
+  putStrLn (symbolVal (Proxy @"golem/x"))
+  putStrLn (name @Key ++ name @"" ++ name @"\"q\\\233\n1")
+  putStrLn (describe (Tagged 1 :: Tagged "one" Int))
+  putStrLn (concat [symbolVal p | Method p <- [Method (Proxy @"a"), Method (Proxy @"b")]])
+--- output
+(T 1,3,'x')
+(1,'a')
+(3,0)
+('a',True)
+Just 1
+P
+Truec1d
+(1,False)
+(1 :*: ('x' :*: True),[1])
+Just [1,2]
+(3,1)
+3
+('a',1,1)
+onoff
+(16,5,16)
+golem/x
+<golem/planFileMove><><"q\é
+1>
+one=1
+ab
+=== a2 types operators of other modules
+{-# LANGUAGE ExplicitNamespaces #-}
+module Main where
+import Prelude hiding ((+))
+import Ops (type (+), type (++)(..), (:*:)((:*:)), type (<:)(up))
+import qualified Ops as O
+f :: Int + Bool :*: Char -> String
+f (Left n) = show n
+f (Right (b :*: c)) = show (b, c)
+g :: Int O.+ Char -> Int ++ Char
+g (Left n) = (n O.+ 1) :++ 'l'
+g (Right c) = 0 :++ c
+main :: IO ()
+main = do
+  putStrLn (f (Left 1) ++ f (Right (True :*: 'c')))
+  case g (Left 2) of n :++ c -> print (n, c)
+  print (up (3 :: Int) :: Bool)
+--- file Ops.hs
+{-# LANGUAGE ExplicitNamespaces #-}
+module Ops (type (+), type (++)(..), (:*:)(..), (+), type (<:)(..)) where
+import Prelude hiding ((+), (++))
+import qualified Prelude as P
+type a + b = Either a b
+infixl 6 +
+data a ++ b = a :++ b
+data a :*: b = a :*: b
+infixr 7 :*:
+class a <: b where up :: a -> b
+instance Int <: Bool where up = (> 0)
+(+) :: Int -> Int -> Int
+a + b = a P.+ b P.+ 100
+--- output
+1(True,'c')
+(103,'l')
+True
+=== a2 types star operator
+{-# LANGUAGE NoStarIsType, TypeFamilies, DataKinds #-}
+module Main where
+import Data.Kind (Type)
+type a * b = (a, b)
+type a + b = Either a b
+type family a ^ b
+type instance Int ^ b = (Int, b)
+infixl 7 *
+infixl 6 +
+f :: Int * Bool + Char -> String
+f (Left (n, b)) = show n ++ show b
+f (Right c) = [c]
+g :: Int * Int * Char -> Int
+g ((a, b), _) = a + b
+data K :: Type -> Type where { K :: a -> K a }
+main = do { putStrLn (f (Left (1, True)) ++ f (Right (head "c"))); print (g ((1, 2), head "x")) }
+--- output
+1Truec
+3
+=== a2 types star family
+{-# LANGUAGE NoStarIsType, TypeFamilies #-}
+module Main where
+type family a * b
+type instance Int * Int = Integer
+type instance Int * [a] = [a]
+class C a where { type a `M` b; m :: a -> Int }
+instance C Int where { type Int `M` b = b; m = id }
+f :: Int * Int -> Int * [Char] -> Int `M` Bool -> String
+f a b c = show a ++ b ++ show c
+main = putStrLn (f (2 ^ 70) "x" True)
+--- output
+1180591620717411303424xTrue
+=== a2 types different strings
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+f :: Proxy "a" -> Proxy "b" -> Bool
+f a b = a == b
+main = print 1
+--- error
+expected '"a"', found '"b"'
+=== a2 types different numbers
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+f :: Proxy 1 -> Proxy 2 -> Bool
+f a b = a == b
+main = print 1
+--- error
+expected '1', found '2'
+=== a2 types type before constructor
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+data C = C
+f :: Proxy C -> Proxy 'C -> Bool
+f a b = a == b
+main = print 1
+--- error
+expected 'C', found ''C'
+=== a2 types unknown constructor
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+f :: Proxy 'Zork -> Int
+f _ = 1
+main = print 1
+--- error
+unknown constructor 'Zork'
+=== a2 types unknown string
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+f :: Proxy s -> String
+f = symbolVal
+main = putStrLn (f (Proxy :: Proxy "a"))
+--- error
+could not deduce 'GHC.TypeLits.KnownSymbol
+=== a2 types not a string
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+main = putStrLn (symbolVal (Proxy :: Proxy Int))
+--- error
+no instance for 'GHC.TypeLits.KnownSymbol Int'
+=== a2 types arithmetic
+{-# LANGUAGE DataKinds #-}
+module Main where
+import Data.Proxy
+import GHC.TypeLits
+f :: Proxy (n + 1) -> Int
+f _ = 1
+main = print 1
+--- error
+unknown type '+'
+=== a2 types kind signature alone
+module Main where
+type T :: Bool -> Bool
+main = print 1
+--- error
+the kind signature for 'T' lacks an accompanying declaration
+=== a2 types unlifted data type
+{-# LANGUAGE UnliftedDatatypes #-}
+module Main where
+import GHC.Exts
+data U :: UnliftedType where { U :: Int -> U }
+main = print 1
+--- error
+unlifted data types are not supported

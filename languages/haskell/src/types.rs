@@ -513,6 +513,8 @@ pub enum Dict {
         class: String,
         index: usize,
     },
+    /// The dictionary of `GHC.TypeLits.KnownSymbol` for a string in a type (ADR 0183).
+    Symbol(Vec<u32>),
 }
 
 impl Dict {
@@ -527,6 +529,7 @@ impl Dict {
                 inner
             }
             Dict::Super { dict, .. } => dict.params(),
+            Dict::Symbol(_) => Vec::new(),
         }
     }
 
@@ -542,6 +545,7 @@ impl Dict {
                 closed
             }
             Dict::Super { dict, .. } => dict.is_closed(bound),
+            Dict::Symbol(_) => true,
         }
     }
 }

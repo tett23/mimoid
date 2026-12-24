@@ -60,7 +60,7 @@ fn prefix_name(n: &CstNode) -> String {
 }
 
 fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape> {
-    let name = text(dd.child_rule("ConId")?);
+    let name = prefix_name(dd.child_rule("ConId")?);
     let params = dd
         .child_rules("TyParam")
         .iter()

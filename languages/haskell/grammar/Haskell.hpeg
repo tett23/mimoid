@@ -142,10 +142,10 @@ ImportItem <- Kw<'pattern'> ConId
 ImportSub <- VarId / ConId / LParen Operator RParen
 
 DataDecl(i :: Int) :: ()
-DataDecl <- Kw<'data'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))* / Kw<'where'> BlockAfter(i, 1))? Deriving* AtEnd(i)
+DataDecl <- Kw<'data'> (Context(i) Sym<'=>'>)? (ConId (Cont(i) TyParam)* / OpHead(i)) KindSig(i)? (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))* / Kw<'where'> BlockAfter(i, 1))? Deriving* AtEnd(i)
 
 NewtypeDecl(i :: Int) :: ()
-NewtypeDecl <- Kw<'newtype'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) / Kw<'where'> BlockAfter(i, 1)) Deriving* AtEnd(i)
+NewtypeDecl <- Kw<'newtype'> (Context(i) Sym<'=>'>)? (ConId (Cont(i) TyParam)* / OpHead(i)) KindSig(i)? (Sym<'='> ConDef(i) / Kw<'where'> BlockAfter(i, 1)) Deriving* AtEnd(i)
 
 # A constructor in the `where` form of `data`, with its type (ADR 0183).
 GadtCon(i :: Int) :: ()
@@ -157,10 +157,10 @@ GadtCon <- GadtName (Comma GadtName)* Sym<'::'> Forall? (Context(i) Sym<'=>'>)?
 GadtName <- ConId / LParen ConSym RParen
 
 GadtArg(i :: Int) :: ()
-GadtArg <- (StrictMark / LazyMark)? TypeApp(i)
+GadtArg <- (StrictMark / LazyMark)? TypeApp(i) TypeOps(i)?
 
 GadtResult(i :: Int) :: ()
-GadtResult <- TypeApp(i)
+GadtResult <- TypeApp(i) TypeOps(i)?
 
 ConDef(i :: Int) :: ()
 ConDef <- Forall? (Context(i) Sym<'=>'>)?
@@ -181,12 +181,12 @@ ConSym <- &':' OperatorTok Sp
 FieldDecl <- (VarId / LParen Operator RParen) (Comma (VarId / LParen Operator RParen))* Sym<'::'> (StrictMark / LazyMark)? TypeExpr(0 - 1)
 
 TypeDecl(i :: Int) :: ()
-TypeDecl <- Kw<'type'> ConId (Cont(i) TyParam)* Sym<'='> TypeExpr(i) AtEnd(i)
+TypeDecl <- Kw<'type'> (ConId (Cont(i) TyParam)* / OpHead(i)) Sym<'='> TypeExpr(i) AtEnd(i)
 
 # A type family, at the top level or, without `family`, in a class (ADR 0183). The last two
 # parts are there for the error.
 FamilyDecl(i :: Int) :: ()
-FamilyDecl <- Kw<'type'> Kw<'family'>? ConId (Cont(i) TyParam)* KindSig(i)? (Injectivity(i) / ClosedFamily(i))? AtEnd(i)
+FamilyDecl <- Kw<'type'> Kw<'family'>? (ConId (Cont(i) TyParam)* / OpHead(i)) KindSig(i)? (Injectivity(i) / ClosedFamily(i))? AtEnd(i)
 
 KindSig(i :: Int) :: ()
 KindSig <- Sym<'::'> TypeExpr(i)
@@ -199,14 +199,14 @@ ClosedFamily <- Kw<'where'> BlockAfter(i, 6)
 
 # `type instance F t = r`, or `type F t = r` in an instance.
 FamilyInst(i :: Int) :: ()
-FamilyInst <- Kw<'type'> Kw<'instance'>? TypeApp(i) Sym<'='> TypeExpr(i) AtEnd(i)
+FamilyInst <- Kw<'type'> Kw<'instance'>? TypeApp(i) TypeOps(i)? Sym<'='> TypeExpr(i) AtEnd(i)
 
 FamilyEquation(i :: Int) :: ()
-FamilyEquation <- TypeApp(i) Sym<'='> TypeExpr(i) AtEnd(i)
+FamilyEquation <- TypeApp(i) TypeOps(i)? Sym<'='> TypeExpr(i) AtEnd(i)
 
 DataFamily(i :: Int) :: ()
 DataFamily <- (Kw<'data'> / Kw<'newtype'>)
-              ( Kw<'family'> ConId (Cont(i) TyParam)* KindSig(i)?
+              ( Kw<'family'> (ConId (Cont(i) TyParam)* / OpHead(i)) KindSig(i)?
               / Kw<'instance'> TypeApp(i) (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving*
               ) AtEnd(i)
 
@@ -214,13 +214,25 @@ ClassDecl(i :: Int) :: ()
 ClassDecl <- ClassBody(i, i)
 
 ClassBody(col :: Int, i :: Int) :: ()
-ClassBody <- Kw<'class'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+ClassBody <- Kw<'class'> (Context(i) Sym<'=>'>)? (ConId (Cont(i) TyParam)* / OpHead(i)) (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
 
 InstanceDecl(i :: Int) :: ()
 InstanceDecl <- InstBody(i, i)
 
 InstBody(col :: Int, i :: Int) :: ()
-InstBody <- InstKw InstPragma? (Context(i) Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+InstBody <- InstKw InstPragma? (Context(i) Sym<'=>'>)? (QConId (Cont(i) TypeAtom)* !(Cont(i) TypeOp) / OpInstHead(i)) (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+# The name of a declared type or class that is an operator, with its parameters (ADR 0183).
+OpHead(i :: Int) :: ()
+OpHead <- TyParam Cont(i) HeadOp Cont(i) TyParam
+        / LParen TyParam HeadOp TyParam RParen (Cont(i) TyParam)*
+        / LParen HeadOp RParen (Cont(i) TyParam)*
+
+HeadOp <- Operator / Backtick ConId Backtick
+
+OpInstHead(i :: Int) :: ()
+OpInstHead <- LParen TypeOp RParen (Cont(i) TypeAtom)*
+            / TypeApp(i) Cont(i) TypeOp Cont(i) TypeApp(i)
 
 DefaultDecl(i :: Int) :: ()
 DefaultDecl <- Kw<'default'> LParen (TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))*)? RParen AtEnd(i)
@@ -296,22 +308,34 @@ LetDecl <- FixDecl(i)
 
 # Types -----------------------------------------------------------------------
 Context(i :: Int) :: ()
-Context <- LParen TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen !(Cont(i) Sym<'~'>)
-         / TypeApp(i) TypeEquality(i)?
+Context <- LParen TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen !(Cont(i) TypeOp)
+         / TypeApp(i) TypeOps(i)?
 
 TypeExpr(i :: Int) :: ()
-TypeExpr <- Forall? TypeApp(i) TypeEquality(i)?
+TypeExpr <- Forall? TypeApp(i) TypeOps(i)?
             ( Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i)
-              (&Kw<'forall'> TypeExpr(i) / TypeApp(i) TypeEquality(i)?) )*
+              (&Kw<'forall'> TypeExpr(i) / TypeApp(i) TypeOps(i)?) )*
 
-# The rest of the constraint `a ~ b` (ADR 0183).
-TypeEquality(i :: Int) :: ()
-TypeEquality <- Cont(i) Sym<'~'> Cont(i) TypeApp(i)
+# The rest of `a + b * c`, and of the constraint `a ~ b` (ADR 0183).
+TypeOps(i :: Int) :: ()
+TypeOps <- (Cont(i) TypeOp Cont(i) TypeApp(i))+
+
+# A `*` alone is a `TypeStar`.
+TypeOp <- !Sym<'*'> Operator
+        / Sym<'~'>
+        / Backtick (QConId / VarId) Backtick
+        / '\'' Operator
 
 TypeApp(i :: Int) :: ()
 TypeApp <- TypeAtom (Cont(i) TypeAtom)*
 
 TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0 - 1) RParen
+
+# The kind `*`, or the type operator of the same name.
+TypeStar <- Sym<'*'>
+
+# A constructor as a type, of `DataKinds`.
+PromotedCon <- '\'' QConId
 
 ArgType <- (StrictMark / LazyMark)? TypeAtom
 
@@ -324,9 +348,14 @@ Forall <- Kw<'forall'> TyParam+ Sym<'.'>
 TypeAtom <- QConId
           / VarId
           / UnboxedType
-          / LParen ( RParen / Sym<'->'> RParen / Comma+ RParen / TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen )
+          / LParen ( RParen / Sym<'->'> RParen / Comma+ RParen / TypeOp RParen
+                   / TypeExpr(0 - 1) (KindSig(0 - 1) / (Comma TypeExpr(0 - 1))*) RParen )
           / LBrack ( RBrack / TypeExpr(0 - 1) RBrack )
           / Underscore
+          / TypeStar
+          / StrLit
+          / IntLit
+          / PromotedCon
 
 UnboxedType <- LUnboxed ( RUnboxed
                         / TypeExpr(0 - 1) (Sym<'|'> TypeExpr(0 - 1))+ RUnboxed
