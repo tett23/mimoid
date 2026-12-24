@@ -637,7 +637,13 @@ impl Infer<'_> {
                 .collect::<R<_>>()?;
             (fi.child_rule("ConId").map(text).unwrap_or_default(), args)
         };
-        let family = match self.lookup_type(&name)? {
+        // An associated type is one of the class, however it is imported.
+        let associated = match ib.and_then(|ib| ib.child_rule("QConId")) {
+            Some(c) => self.associated_types(&self.lookup_class(&text(c))?),
+            None => Vec::new(),
+        };
+        let associated = associated.into_iter().find(|(n, _)| *n == name);
+        let family = match associated.map_or_else(|| self.lookup_type(&name), |(_, t)| Ok(t))? {
             TypeEntity::Family { qual, .. } => qual,
             _ => return Err(at(format!("'{name}' is not a type family"))),
         };

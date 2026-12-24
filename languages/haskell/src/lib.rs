@@ -10,6 +10,7 @@ mod magic_hash;
 mod normalize;
 pub mod program;
 mod resolve;
+mod sugar;
 pub mod types;
 
 pub use extensions::HaskellExtensionScope;

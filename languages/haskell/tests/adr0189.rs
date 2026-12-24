@@ -116,6 +116,12 @@ main :: IO ()
 main = print (f (1, True))
 ";
 
+const SET_MAIN: &str = "module Main where
+import Data.Set (Set)
+main :: IO ()
+main = print ([2, 1] :: Set Int)
+";
+
 fn semantic() -> Vec<&'static str> {
     EXTENSIONS
         .iter()
@@ -136,6 +142,7 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
         ("MonoLocalBinds", LOCAL_MAIN),
         ("NoStarIsType", STAR_MAIN),
         ("UndecidableInstances", LIBERAL_MAIN),
+        ("OverloadedLists", SET_MAIN),
     ];
     assert_eq!(
         semantic().into_iter().collect::<BTreeSet<_>>(),

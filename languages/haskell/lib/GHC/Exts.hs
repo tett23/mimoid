@@ -177,6 +177,7 @@ module GHC.Exts
   , seq
   ) where
 
+import GHC.IsList (IsList (..))
 import Data.Coerce (coerce)
 import Data.Ord (Down (..))
 import Data.Kind (Constraint)
@@ -915,16 +916,6 @@ readWord32Array# ba i s = (# s, prim'bytesGetU32 ba i #)
 {-# INLINE writeWord32Array# #-}
 writeWord32Array# :: MutableByteArray# s -> Int# -> Word32# -> State# s -> State# s
 writeWord32Array# ba i w32 s = prim'seq (prim'runIO (prim'bytesSetU32 ba i w32)) s
-
-class IsList l where
-  fromList :: [a] -> l
-  fromListN :: Int -> [a] -> l
-  toList :: l -> [a]
-  fromListN _ = fromList
-
-instance IsList [a] where
-  fromList xs = prim'unsafeCoerce xs
-  toList xs = prim'unsafeCoerce xs
 
 build :: (forall b. (a -> b -> b) -> b -> b) -> [a]
 build g = g (:) []

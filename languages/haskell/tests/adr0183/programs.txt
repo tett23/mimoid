@@ -2087,3 +2087,186 @@ data U :: UnliftedType where { U :: Int -> U }
 main = print 1
 --- error
 unlifted data types are not supported
+=== a2 lists golem fixture extensions
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE OverloadedLists #-}
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE Strict #-}
+{-# LANGUAGE StrictData #-}
+{-# LANGUAGE NoImplicitPrelude #-}
+module Main where
+import Prelude (IO, Int, String, Show, Eq, (+), (==), (<>), print, putStrLn, map, reverse, foldr)
+import Data.Map (Map)
+import Data.Set (Set)
+import qualified Data.Text as T
+data Table = Table { rows :: [(Int, T.Text)], index :: Map Int [Int] } deriving (Show, Eq)
+table :: Table
+table = Table { rows = [(1, "a"), (2, "b")], index = [(1, [2, 3]), (0, [])] }
+total :: [Int] -> Int
+total = \case
+  [] -> 0
+  [x] -> x
+  x : rest -> x + total rest
+kind :: Set T.Text -> String
+kind = \case { [] -> "empty"; ["a", x] -> "a and " <> T.unpack x; _ -> "other" }
+main :: IO ()
+main = do
+  print table
+  print (total [1, 2, 3], total [4], total [])
+  print (map kind [["b", "a"], [], ["c"]])
+  print (reverse [total xs | xs <- [[1], [2, 3]]])
+  print (table == Table [(1, "a"), (2, "b")] [])
+--- output
+Table {rows = [(1,"a"),(2,"b")], index = fromList [(0,[]),(1,[2,3])]}
+(6,4,0)
+["a and b","empty","other"]
+[5,1]
+False
+=== a2 lists expressions and patterns
+{-# LANGUAGE OverloadedLists, TypeFamilies, ViewPatterns #-}
+module Main where
+import qualified Data.Map as M
+import qualified Data.Set as S
+import GHC.IsList (IsList (..))
+import qualified GHC.Exts as E
+
+data Color = Red | Green | Blue deriving (Eq, Ord, Show, Enum, Bounded)
+data P = P { px :: Int, py :: [Int] } deriving (Eq, Ord, Show)
+
+newtype Counted a = Counted (Int, [a]) deriving Show
+instance IsList (Counted a) where
+  type Item (Counted a) = a
+  fromList xs = Counted (-1, xs)
+  fromListN n xs = Counted (n, xs)
+  toList (Counted (_, xs)) = xs
+
+pairs :: M.Map Int String
+pairs = [(2, "two"), (1, "one"), (2, "deux")]
+
+primes :: S.Set Int
+primes = [7, 5, 3, 2, 3]
+
+size :: S.Set Int -> String
+size [] = "none"
+size [x] = "one " ++ show x
+size [x, y] = "two " ++ show (x, y)
+size (toList -> (x : _)) = "many from " ++ show x
+size _ = "unreachable"
+
+firstOf :: Counted a -> Maybe a
+firstOf = \s -> case s of { [a, _] -> Just a; _ -> Nothing }
+
+sumAll :: [Int] -> Int
+sumAll [] = 0
+sumAll (x : xs) = x + sumAll xs
+
+nested :: M.Map Int (S.Set Char)
+nested = [(1, ['b', 'a']), (0, [])]
+
+main :: IO ()
+main = do
+  print pairs
+  print primes
+  print (map size [[], [4], [9, 8], [3, 2, 1]])
+  print ([1, 2, 3] :: Counted Int)
+  print ([] :: Counted Int)
+  print (['a' .. 'e'] :: Counted Char)
+  print ([1, 3 .. 9] :: S.Set Int)
+  print (E.toList ([1 ..] :: Counted Int) !! 4)
+  print (firstOf ['x', 'y'], firstOf ['x'])
+  print (sumAll [1, 2, 3])
+  print nested
+  print [x * 2 | x <- [1, 2, 3 :: Int]]
+  print (P { px = 1, py = [1, 2] }, [minBound .. maxBound :: Color] :: [Color])
+  let [a, b] = S.map (+ 1) primes `S.intersection` [3, 4]
+      go [] = 0 :: Int
+      go s = S.size s
+  print (a, b, go primes)
+  [c] <- pure (S.fromList "z")
+  print c
+--- output
+fromList [(1,"one"),(2,"deux")]
+fromList [2,3,5,7]
+["none","one 4","two (8,9)","many from 1"]
+Counted (3,[1,2,3])
+Counted (0,[])
+Counted (-1,"abcde")
+fromList [1,3,5,7,9]
+5
+(Just 'x',Nothing)
+6
+fromList [(0,fromList ""),(1,fromList "ab")]
+[2,4,6]
+(P {px = 1, py = [1,2]},[Red,Green,Blue])
+(3,4,4)
+'z'
+=== a2 lists guards and nested patterns
+{-# LANGUAGE OverloadedLists, MultiWayIf, LambdaCase #-}
+module Main where
+import Data.Set (Set)
+import Data.Map (Map)
+f :: Set Int -> Int
+f = \case { [] -> 0; [x] | [y] <- x', y > 1 -> y | otherwise -> x where { x' = [x] :: Set Int }; _ -> 9 }
+g :: Map Int Int -> Int
+g [(1, a), (_, b)] = a - b
+g m | [_] <- m = 7
+g _ = 8
+main = do { print ([f [], f [1], f [2], f [1, 2]] :: [Int]); print ([g [(2, 5), (1, 9)], g [(1, 1)], g []] :: [Int]); let { xs@[p, q] = [1, 2] :: Set Int }; print (xs, p, q); print [a + b | [a, b] <- [[1, 2], [3], [4, 5]] :: [Set Int]] }
+--- output
+[0,1,2,9]
+[4,7,8]
+(fromList [1,2],1,2)
+[3,9]
+=== a2 lists pattern synonyms
+{-# LANGUAGE OverloadedLists, PatternSynonyms #-}
+module Main where
+import Data.Set (Set)
+import Data.Map (Map)
+pattern Two a b = [a, b]
+pattern Pair k v = (k, [v])
+s :: Set Int
+s = Two 2 1
+f :: Set Int -> Int
+f (Two a b) = a * 10 + b
+f _ = 0
+t :: (Int, Map Int Char)
+t = Pair 3 (4, 'x')
+main = do { print s; print (f s, f [1]); print t; case t of { Pair n (k, c) -> print (n, k, c); _ -> print 'n' } }
+--- output
+fromList [1,2]
+(12,0)
+(3,fromList [(4,'x')])
+(3,4,'x')
+=== a2 lists pattern synonym with a builder
+{-# LANGUAGE OverloadedLists, PatternSynonyms #-}
+module Main where
+import Data.Set (Set)
+pattern Two a b = [a, b]
+pattern One a <- [a] where One a = [a]
+f :: [Int] -> Int
+f (Two a b) = a + b
+f (One a) = a
+f _ = 0
+main = print $ id @[Int] [f [1, 2], f (One 5), f [], f (Two 3 4)]
+--- output
+[3,5,0,7]
+=== a2 lists no default
+{-# LANGUAGE OverloadedLists #-}
+module Main where
+main = print [1, 2, 3]
+--- error
+cannot choose an instance for 'Show, GHC.IsList.IsList
+=== a2 lists no default for length
+{-# LANGUAGE OverloadedLists #-}
+module Main where
+main = print (length [1, 2, 3])
+--- error
+cannot choose an instance for 'Foldable, GHC.IsList.IsList
+=== a2 lists no instance
+{-# LANGUAGE OverloadedLists #-}
+module Main where
+x :: Maybe Int
+x = [1]
+main = print x
+--- error
+no instance for 'GHC.IsList.IsList (Maybe Int)'

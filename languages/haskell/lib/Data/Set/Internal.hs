@@ -4,6 +4,7 @@
 module Data.Set.Internal where
 
 import Prelude hiding (drop, filter, foldl, foldl', foldr, map, null, splitAt, take, toList)
+import qualified GHC.IsList as L
 import qualified Prelude as P
 
 infixl 9 \\
@@ -324,6 +325,11 @@ instance Ord a => Semigroup (Set a) where
 instance Ord a => Monoid (Set a) where
   mempty = Tip
   mconcat = unions
+
+instance Ord a => L.IsList (Set a) where
+  type Item (Set a) = a
+  fromList = fromList
+  toList = toList
 
 instance Foldable Set where
   foldMap _ Tip = mempty

@@ -184,7 +184,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("NumericUnderscores", Syntax),
     ext("OverlappingInstances", RejectUse),
     ext("OverloadedLabels", RejectDeclaration),
-    ext("OverloadedLists", RejectDeclaration),
+    ext("OverloadedLists", Semantic),
     ext("OverloadedRecordDot", RejectDeclaration),
     ext("OverloadedRecordUpdate", RejectDeclaration),
     ext("OverloadedStrings", Semantic),

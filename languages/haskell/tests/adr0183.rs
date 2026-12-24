@@ -73,6 +73,11 @@ fn adr0183_a2_type_level_literals() {
     check("a2 types");
 }
 
+#[test]
+fn adr0183_a2_overloaded_lists() {
+    check("a2 lists");
+}
+
 const HOSTS: &str = "{-# LANGUAGE CPP #-}
 module Main where
 os, arch :: String

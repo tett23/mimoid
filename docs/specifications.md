@@ -614,10 +614,10 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 
 | 扱い | 拡張 |
 | --- | --- |
-| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StarIsType`、`Strict`、`StrictData`、`UndecidableInstances` |
+| 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedLists`、`OverloadedStrings`、`StarIsType`、`Strict`、`StrictData`、`UndecidableInstances` |
 | 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DataKinds`、`DatatypeContexts`、`DeepSubsumption`、`DefaultSignatures`、`DeriveFoldable`、`DeriveFunctor`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`StandaloneKindSignatures`、`TraditionalRecordSyntax`、`TupleSections`、`TypeApplications`、`TypeFamilies`、`TypeInType`、`TypeOperators`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
 | 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveGeneric`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeData`、`TypeFamilyDependencies`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
-| 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout` |
+| 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
 初めから有効な `FieldSelectors` は、無効にすると同じ文面のエラーにする。
@@ -683,6 +683,10 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 - `DataKinds`: 型の中の文字列、自然数、`'C`、`a ':> b` と、型の名前に当てはまらない構築子の名前を、引数を取れる型として扱う。同じ値は同じ型である。
   `GHC.TypeLits` は `Symbol`、`KnownSymbol`、`symbolVal` だけを持つ。型の中の文字列は `KnownSymbol` を満たす。
   型の中のリストと組（`'[a, b]` など）、自然数の値を取り出す `KnownNat`、型の上の計算は無い。
+- `OverloadedLists`: 式の `[a, b]` を `fromListN 2 [a, b]`、`[a ..]` などの列を `fromList [a ..]`、パターンの `[p, q]` を `(toList -> [p, q])` と読む。
+  名前は、取り込みに関わらず `GHC.IsList` のものである。リストの内包表記と `:` は、いつもリストである。
+  型が決まらないときは、リストとは決めずにエラーにする。
+  `IsList` のインスタンスは、リスト、`Data.Map`、`Data.Set` にある。`GHC.Exts` も `IsList` を公開する。
 - 等しさの制約 `t1 ~ t2` は、型注釈、クラスの宣言の上位の制約、インスタンスの文脈に書ける（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。`TypeOperators` や `TypeFamilies` の指定は要らない。
   呼ぶ側では二つの型が等しいことを求め、関数の本体では、型変数か型族の適用を、もう片方の型に置き換えて使う。
   `instance (a ~ Char) => C [a]` は、`C [t]` に当てはめた後に `t` を `Char` と決める。

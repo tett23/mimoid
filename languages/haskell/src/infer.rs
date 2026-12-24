@@ -6105,6 +6105,12 @@ impl<'p> Infer<'p> {
             if derives_ix(decls) && self.prog.ifaces.contains_key("Data.Ix") {
                 self.import_one("Data.Ix", true, Some("MimoidDerive"), None)?;
             }
+            let implied: Vec<&str> = crate::sugar::implied_modules(&self.extensions).collect();
+            for module in implied {
+                if self.prog.ifaces.contains_key(module) {
+                    self.import_one(module, true, Some(crate::sugar::SCOPE), None)?;
+                }
+            }
         }
         self.scope.add_ctor(
             ":".to_owned(),
@@ -6196,7 +6202,7 @@ impl<'p> Infer<'p> {
             }
         }
         let q = alias.unwrap_or(module).to_owned();
-        if alias != Some("MimoidDerive") {
+        if !matches!(alias, Some("MimoidDerive" | crate::sugar::SCOPE)) {
             self.imported_quals.insert(q.clone());
         }
         // Which names are imported: listed ones (with their constructors and fields) or
@@ -6798,14 +6804,15 @@ impl<'p> Infer<'p> {
                     .collect::<R<Vec<_>>>()?,
                 None => Vec::new(),
             };
-            let pat_rhs = psa
-                .child_rule("Expr")
-                .ok_or("bad pattern synonym RHS")?
-                .clone();
+            let rhs = psa.child_rules("Expr");
+            let pat_rhs = (*rhs.first().ok_or("bad pattern synonym RHS")?).clone();
             let wc = psa.child_rule("WhereClause");
             let builder = match wc.and_then(|w| w.child_rule("BlockAfter")) {
                 Some(ba) => Some(pat_syn_builder(&name, params.len(), ba)?),
-                None => None,
+                // `crate::sugar` adds the right side as an expression.
+                None => rhs
+                    .get(1)
+                    .map(|e| PatSynBuilder::Expr(params.clone(), (*e).clone())),
             };
             let bidirectional = psa.has_token("=") || builder.is_some();
             if !bidirectional && builder.is_none() && wc.is_some() {
