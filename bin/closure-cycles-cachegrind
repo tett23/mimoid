@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Print the ratios of ADR 0264 A3 on Linux, counted with cachegrind, as a Markdown table.
+
+usage: closure-cycles-cachegrind BEFORE AFTER
+
+BEFORE and AFTER are source trees with release builds of `mimoid` and `mimoid-hs`. The programs are
+those of AFTER. Exits with 1 when a value is over its limit or a program prints something else.
+"""
+
+import pathlib
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+
+LIMITS = {"maybe": 1.02, "compose": 1.10, "short-loops": 1.10, "size": 1.01, "compile": 1.15}
+
+
+def count(command, tmp):
+    """Returns the instructions of the command and what it prints."""
+    counts = tmp / "counts"
+    valgrind = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--smc-check=all-non-file"]
+    valgrind += [f"--log-file={tmp / 'log'}", f"--cachegrind-out-file={counts}"]
+    done = subprocess.run([*valgrind, *command], stdout=subprocess.PIPE)
+    if done.returncode != 0:
+        sys.exit(f"{command} failed: {done.returncode}\n{(tmp / 'log').read_text()}")
+    return int(re.search(r"^summary:\s*(\d+)", counts.read_text(), re.M)[1]), done.stdout
+
+
+def main():
+    trees = [pathlib.Path(p).resolve() for p in sys.argv[1:3]]
+    programs = trees[1] / "benchmarks" / "closure-cycles"
+    rows = []
+    wrong = []
+    with tempfile.TemporaryDirectory() as name:
+        tmp = pathlib.Path(name)
+        for program in ["maybe", "compose", "short-loops"]:
+            node, native, size, compiling = [], [], [], []
+            for tree in trees:
+                hs = tree / "languages/haskell/target/release/mimoid-hs"
+                mcor, wasm, exe = (tmp / f"p.{x}" for x in ["mcor", "wasm", "exe"])
+                source = programs / f"{program}.hs"
+                subprocess.run([hs, source, "-o", mcor, "--emit", "mcor"], check=True)
+                subprocess.run([hs, source, "-o", exe, "--emit", "exe"], check=True)
+                command = [tree / "target/release/mimoid", "compile", mcor, "-o", wasm]
+                command += ["--target", "wasm32-unknown-unknown", "--emit", "staticlib"]
+                compiling.append(count(command, tmp))
+                size.append((wasm.stat().st_size, b""))
+                native.append(count([exe], tmp))
+                node.append(count(["node", programs / "run.mjs", wasm], tmp))
+                if node[-1][1].strip() != native[-1][1].strip():
+                    wrong.append(f"{program}: node and the executable print different values")
+            rows.append((program, "Node.js", node, LIMITS[program]))
+            rows.append((program, "executable", native, None))
+            maybe = program == "maybe"
+            rows.append((program, "size of the Wasm", size, LIMITS["size"] if maybe else None))
+            limit = LIMITS["compile"] if maybe else None
+            rows.append((program, "compiling to Wasm", compiling, limit))
+    print(f"{platform.machine()} Linux, node {subprocess.check_output(['node', '--version'], text=True)}")
+    print("| program | value | before | after | ratio | limit |")
+    print("| --- | --- | ---: | ---: | ---: | ---: |")
+    for program, value, ((before, old), (after, new)), limit in rows:
+        ratio = after / before
+        print(f"| `{program}` | {value} | {before} | {after} | {ratio:.3f} | {limit or ''} |")
+        if old != new:
+            wrong.append(f"{program}, {value}: printed {new!r} instead of {old!r}")
+        if limit is not None and ratio > limit:
+            wrong.append(f"{program}, {value}: {ratio:.3f} is over {limit}")
+    for line in wrong:
+        print(f"\n- {line}")
+    sys.exit(1 if wrong else 0)
+
+
+main()

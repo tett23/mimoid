@@ -30,6 +30,7 @@ on:
         options:
           - benchmarks
           - exe-heap
+          - closure-cycles
 
 permissions:
   contents: read
@@ -200,6 +201,66 @@ jobs:
           name: exe-heap-${{ matrix.os }}
           path: exe-heap.md
           if-no-files-found: error
+
+  # ADR 0264 A3 on Linux. Runs on the measurement branch only.
+  closure-cycles:
+    if: inputs.suite == 'closure-cycles'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Check out the measurement
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: measure
+          persist-credentials: false
+      - name: Check out base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Check out head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: head
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - name: Set up Haskell for libpeghs source build
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Build both compilers
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/head/languages/.libpeghs/b4d5179
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends valgrind libgmp-dev libffi-dev patchelf
+          (cd head && sh scripts/fetch-libpeghs.sh)
+          for tree in base head; do
+            (cd "$tree" && cargo +stable build --release --locked --bin mimoid)
+            (cd "$tree/languages/haskell" &&
+              CARGO_TARGET_DIR=$PWD/target cargo +stable build --release --locked --bin mimoid-hs)
+          done
+      - name: Count instructions with cachegrind
+        run: |
+          set -o pipefail
+          measure/bin/closure-cycles-cachegrind base head | tee closure-cycles.md
+      - name: Show the table
+        if: ${{ !cancelled() }}
+        run: cat closure-cycles.md >> "$GITHUB_STEP_SUMMARY"
 
   report:
     needs: compare
