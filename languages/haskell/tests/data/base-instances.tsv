@@ -117,7 +117,7 @@ Bitraversable	Bitraversable (K1 i)	pending 0221
 Bitraversable	Bitraversable Arg	pending 0197
 Bitraversable	Bitraversable Const	pending 0197
 Bitraversable	Bitraversable Either	pending 0214
-Bits	Bits Bool	pending 0214
+Bits	Bits Bool	have
 Bits	Bits CBlkCnt	excluded mimoid has no such C type
 Bits	Bits CBlkSize	excluded mimoid has no such C type
 Bits	Bits CBool	have
@@ -684,7 +684,7 @@ Exception	Exception Void	pending 0197
 Exception	Exception a => Exception (ExceptionWithContext a)	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception e => Exception (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
 ExceptionAnnotation	ExceptionAnnotation Backtraces	excluded a type of the runtime, or one that mimoid does not have
-FiniteBits	FiniteBits Bool	pending 0214
+FiniteBits	FiniteBits Bool	have
 FiniteBits	FiniteBits CBlkCnt	excluded mimoid has no such C type
 FiniteBits	FiniteBits CBlkSize	excluded mimoid has no such C type
 FiniteBits	FiniteBits CBool	have
@@ -2118,8 +2118,8 @@ Show2	Show a => Show2 ((,,) a)	pending 0214
 Show2	Show2 (,)	pending 0214
 Show2	Show2 Const	pending 0197
 Show2	Show2 Either	pending 0214
-Storable	(Storable a, Integral a) => Storable (Ratio a)	pending 0214
-Storable	Storable ()	pending 0214
+Storable	(Storable a, Integral a) => Storable (Ratio a)	have
+Storable	Storable ()	have
 Storable	Storable (ConstPtr a)	have
 Storable	Storable (FunPtr a)	have
 Storable	Storable (Ptr a)	have
