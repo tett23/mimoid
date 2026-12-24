@@ -1,6 +1,6 @@
 # ADR 0021: 可変セル・配列・バイト配列・反復ループおよび同期例外
 
-Status: accepted
+Status: superseded [{"part":"`ArrayNew` と `BytesNew` の「`len <= 0` は長さ `0` に丸める」と、境界の表の `len <= 0` の行のうち、負の長さ","by":["docs/adr/0258-refuse-unrepresentable-array-lengths.md"],"kind":"replace"}]
 
 ## 文脈
 
