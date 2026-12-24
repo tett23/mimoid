@@ -1,8 +1,8 @@
 //! What a module exports: its export list, resolved in its scope (ADR 0226).
 
 use super::{
-    CtorInfo, Infer, ModIface, ModSrc, PatSynInfo, R, TypeEntity, ValInfo, ValKind, export_set,
-    is_class, is_library, name_of, same_val, split_fun, text, type_entity_id,
+    CtorInfo, Infer, ModIface, ModSrc, PatSynInfo, R, TypeEntity, ValInfo, ValKind, at_place,
+    export_set, is_class, is_library, name_of, place, same_val, split_fun, text, type_entity_id,
 };
 use super::{ExportItemSpec, SubSpec, is_conname};
 use crate::types::{base_of, split_qual};
@@ -590,24 +590,57 @@ impl Infer<'_> {
 
     /// The name and the place of the `main` that this module, which is `Main`, exports without
     /// a definition of its own.
-    pub(super) fn exported_main<'a>(&self, root: &'a CstNode) -> Option<(String, &'a CstNode)> {
+    ///
+    /// As in GHC, a module with an own `main` does not export it as `main` when an import brings
+    /// another one into scope under that name, and an export list has to have the `main` in scope.
+    pub(super) fn exported_main<'a>(&self, root: &'a CstNode) -> R<Option<(String, &'a CstNode)>> {
+        let ambiguous = |node: &'a CstNode| {
+            let found = self.values_named("main");
+            if found.len() < 2 {
+                return Ok(());
+            }
+            let modules: Vec<&str> = found.iter().map(|v| v.module.as_str()).collect();
+            let modules = modules.join(", ");
+            Err(at_place(
+                place(node),
+                &format!("ambiguous name 'main': defined in {modules}"),
+            ))
+        };
         let Some(list) = root.child_rule("ExportList") else {
             // A source without a header is `module Main (main) where`.
+            if root.child_rule("ModId").is_some() {
+                return Ok(None);
+            }
+            ambiguous(root)?;
             let imported = self.scope.values.contains_key("main");
-            let implicit = root.child_rule("ModId").is_none() && imported;
-            return implicit.then(|| ("main".to_owned(), root));
+            return Ok(imported.then(|| ("main".to_owned(), root)));
         };
-        list.child_rules("ExportItem").into_iter().find_map(|item| {
+        let mut own_module = false;
+        for item in list.child_rules("ExportItem") {
             if let Some(target) = item.child_rule("ModId") {
+                own_module |= text(target) == self.module;
                 let name = format!("{}.main", text(target));
                 let named = |n: &str| self.scope.values.get(n).into_iter().flatten();
-                let in_both = named(&name).any(|v| named("main").any(|u| same_val(u, v)));
-                return in_both.then_some((name, target));
+                if named(&name).any(|v| named("main").any(|u| same_val(u, v))) {
+                    return Ok(Some((name, target)));
+                }
+            } else if let Some(name) = item.child_rule("QName") {
+                let raw = name_of(name);
+                if raw == "main" {
+                    ambiguous(name)?;
+                }
+                if base_of(&raw) == "main" {
+                    return Ok(Some((raw, name)));
+                }
             }
-            let name = item.child_rule("QName")?;
-            let raw = name_of(name);
-            (base_of(&raw) == "main").then_some((raw, name))
-        })
+        }
+        if own_module || self.values_named("main").is_empty() {
+            return Ok(None);
+        }
+        Err(at_place(
+            place(list),
+            "the module 'Main' does not export its 'main'",
+        ))
     }
 
     pub(super) fn interface(&self, m: &ModSrc) -> R<ModIface> {

@@ -7637,6 +7637,13 @@ impl<'p> Infer<'p> {
                 None => true,
             })
             .collect();
+        if let Some(fb) = decls
+            .iter()
+            .filter_map(|td| td.child_rule("FunBind"))
+            .find(|fb| is_strict_binding(fb))
+        {
+            return Err(at_place(place(fb), "a top-level binding cannot be strict"));
+        }
         self.check_pat_syns(true)?;
         self.default_decl(decls)?;
         self.binding_group(&binds, true)?;
@@ -7673,7 +7680,7 @@ impl<'p> Infer<'p> {
         if self.module != "Main" {
             return Ok(());
         }
-        let exported = self.exported_main(m.root);
+        let exported = self.exported_main(m.root)?;
         let own = || {
             decls
                 .iter()
