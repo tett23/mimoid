@@ -5062,44 +5062,25 @@ impl Lw<'_> {
         if let Some(ps) = self.info.synonym_updates.get(&key(rb)).cloned() {
             return Ok(wrap(binds, self.synonym_update(&ps, &s, &names, &vals)?));
         }
-        let has_all = |c: &CtorInfo| names.iter().all(|n| c.fields.contains(n));
-        let first = self
-            .prog
-            .ctors
-            .values()
-            .filter(|c| has_all(c))
-            .min_by_key(|c| c.module != self.module)
-            .cloned()
-            .ok_or_else(|| format!("no constructor has the fields {}", names.join(", ")))?;
+        let updates = self.info.record_updates.get(&key(rb)).cloned();
         let mut alts = Vec::new();
-        for sib in &first.siblings {
-            let Some(ci) = self
-                .prog
-                .ctors
-                .get(&(first.module.clone(), sib.clone()))
-                .cloned()
-            else {
-                continue;
-            };
-            if !has_all(&ci) {
-                continue;
-            }
-            let c = self.ctor(&ci.module, &ci.name)?;
+        for u in updates.ok_or("internal: a record update without constructors")? {
+            let c = self.ctor(&u.ctor.module, &u.ctor.name)?;
             if let Ctor::Identity | Ctor::Boxed = c
                 && let Some(new) = vals.first()
             {
                 return Ok(wrap(binds, new.clone()));
             }
             let (tag, ir) = c.heap().unwrap_or((0, String::new()));
-            let fs: Vec<String> = (0..ci.slots()).map(|i| format!("_rf{i}")).collect();
-            let (dicts, old_fields) = fs.split_at(ci.scheme.preds.len());
-            let mut new_fields: Vec<E> = dicts.iter().map(var).collect();
-            new_fields.extend(ci.fields.iter().zip(old_fields).map(|(f, v)| {
+            let old_fields: Vec<String> = (0..u.ctor.arity).map(|i| format!("_rf{i}")).collect();
+            let mut new_fields = self.dict_exprs(&u.new_dicts)?;
+            new_fields.extend(u.ctor.fields.iter().zip(&old_fields).map(|(f, v)| {
                 names
                     .iter()
                     .position(|n| n == f)
                     .map_or_else(|| var(v.clone()), |i| vals[i].clone())
             }));
+            let fs = [u.old_dicts, old_fields].concat();
             let built = self.build_con(&c, new_fields);
             alts.push(alt(tag, &ir, fs, built));
         }

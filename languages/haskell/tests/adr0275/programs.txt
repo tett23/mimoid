@@ -1,0 +1,258 @@
+# Programs of ADR 0275 and what GHC 9.10.3 does with them. The form is that of adr0221/programs.txt.
+=== change newtype
+newtype N a = N { unN :: a } deriving Show
+main = print ((N (1 :: Int)) {unN = "x"})
+--- output
+N {unN = "x"}
+=== change one of two
+data P a b = P { pa :: a, pb :: b, n :: Int } deriving Show
+main = print ((P (1 :: Int) True 2) {pa = "x"})
+--- output
+P {pa = "x", pb = True, n = 2}
+=== change both
+data P a b = P { pa :: a, pb :: b, n :: Int } deriving Show
+main = print ((P (1 :: Int) True 2) {pb = 'c', pa = "x"})
+--- output
+P {pa = "x", pb = 'c', n = 2}
+=== change together
+data Q a = Q { qa :: a, qb :: [a] } deriving Show
+main = print ((Q (1 :: Int) [2]) {qa = 'x', qb = "yz"})
+--- output
+Q {qa = 'x', qb = "yz"}
+=== change in every constructor
+data R a = R1 { ra :: a } | R2 { ra :: a, rb :: Int } deriving Show
+main = print [r {ra = "x"} | r <- [R1 (1 :: Int), R2 2 3]]
+--- output
+[R1 {ra = "x"},R2 {ra = "x", rb = 3}]
+=== change beside a constructor without the field
+data S a = S1 { sa :: a } | S2 a deriving Show
+main = print ((S1 (1 :: Int)) {sa = "x"})
+--- output
+S1 {sa = "x"}
+=== change a phantom argument
+data F a = F { fx :: Int }
+class C a where c :: F a -> String
+instance C Int where c f = "int " ++ show (fx f)
+instance C Bool where c f = "bool " ++ show (fx f)
+main = do
+  let f = F 1 :: F Int
+  putStrLn (c f)
+  putStrLn (c (f {fx = 2} :: F Bool))
+--- output
+int 1
+bool 2
+=== change twice
+data P a b = P { pa :: a, pb :: b, n :: Int } deriving Show
+main = print ((P (1 :: Int) True 2) {pa = "x"} {pb = 'c'})
+--- output
+P {pa = "x", pb = 'c', n = 2}
+=== change at two types
+data P a b = P { pa :: a, pb :: b, n :: Int } deriving Show
+setA x p = p {pa = x}
+main = do
+  print (setA "x" (P (1 :: Int) True 2))
+  print (setA 'c' (P "y" () 3))
+--- output
+P {pa = "x", pb = True, n = 2}
+P {pa = 'c', pb = (), n = 3}
+=== change many fields
+data T a b c = T { t1 :: a, t2 :: b, t3 :: c, t4 :: Maybe a, t5 :: Int } deriving Show
+t :: T Int Bool Char
+t = T 1 True 'c' (Just 2) 5
+main = do
+  print t {t1 = "x", t4 = Nothing}
+  print t {t2 = [1.5], t3 = ()}
+  print t {t1 = 'a', t2 = 'b', t3 = "c", t4 = Just 'd', t5 = 6}
+--- output
+T {t1 = "x", t2 = True, t3 = 'c', t4 = Nothing, t5 = 5}
+T {t1 = 1, t2 = [1.5], t3 = (), t4 = Just 2, t5 = 5}
+T {t1 = 'a', t2 = 'b', t3 = "c", t4 = Just 'd', t5 = 6}
+=== change some constructors
+data U a = A { x :: a, y :: Int } | B { x :: a } | C { y :: Int } | D
+f :: U a -> U String
+f u = u {x = "new"}
+sh :: U String -> String
+sh (A a i) = "A " ++ a ++ show i
+sh (B a) = "B " ++ a
+sh (C i) = "C " ++ show i
+sh D = "D"
+main = mapM_ (putStrLn . sh . f) [A 'c' 1, B 'd']
+--- output
+A new1
+B new
+=== change a variable of several fields
+data V a b = V { va :: a, vb :: (a, b), vc :: b, vd :: a -> b }
+main = do
+  let v = V (1 :: Int) (2, 'x') 'y' (const 'z')
+      w = v {va = "s", vb = ("t", 'u'), vd = \s -> head s}
+      z = v {vb = (3, True), vc = False, vd = (> 0)}
+  print (va w, vb w)
+  print (vc w, vd w "k")
+  print (va z, vb z)
+  print (vc z, vd z 4)
+--- output
+("s",("t",'u'))
+('y','k')
+(1,(3,True))
+(False,True)
+=== change with a new dictionary
+data E a = Show a => E { ea :: a, en :: Int }
+sh :: E a -> String
+sh (E a n) = show a ++ " " ++ show n
+main = do
+  let e = E (1 :: Int) 2
+  putStrLn (sh e {ea = "x"})
+  putStrLn (sh e {en = 3})
+  putStrLn (sh e {ea = True, en = 4})
+--- output
+"x" 2
+1 3
+True 4
+=== change with dictionaries of a function
+data E a = (Show a, Num a) => E { ea :: a, en :: Int } | E2 { ea :: a }
+sh :: Show a => E a -> String
+sh (E a n) = show (a + 1) ++ " " ++ show n
+sh (E2 a) = show a
+set :: (Show b, Num b) => b -> E a -> E b
+set b e = e {ea = b}
+keep :: Int -> E a -> E a
+keep n e = e {en = n}
+main = do
+  putStrLn (sh (set 2.5 (E (1 :: Int) 2)))
+  putStrLn (sh (set 2.5 (E2 (1 :: Int))))
+  putStrLn (sh (keep 7 (E (1 :: Int) 2)))
+--- output
+3.5 2
+2.5
+2 7
+=== change beside a hidden type
+data H a = forall b. Show b => H { ha :: a, hb :: Int, hc :: b }
+sh :: Show a => H a -> String
+sh (H a b c) = show a ++ show b ++ show c
+main = do
+  let h = H 'a' 1 [True]
+  putStrLn (sh h {ha = "x"})
+  putStrLn (sh h {hb = 2})
+--- output
+"x"1[True]
+'a'2[True]
+=== change without the constructors in scope
+import M (W, wa, wb, w1, w2, sh)
+main = do
+  putStrLn (sh w1 {wa = "x"})
+  putStrLn (sh w2 {wa = "x"})
+  putStrLn (sh w1 {wb = 5, wa = 'c'})
+--- file M.hs
+module M where
+data W a = W1 { wa :: a, wb :: Int } | W2 { wa :: a }
+w1, w2 :: W Int
+w1 = W1 1 2
+w2 = W2 3
+sh :: Show a => W a -> String
+sh (W1 a b) = "W1 " ++ show a ++ show b
+sh (W2 a) = "W2 " ++ show a
+--- output
+W1 "x"2
+W2 "x"
+W1 'c'5
+=== change with one constructor in scope
+import M (W (W1, wa), w2, sh)
+main = do
+  putStrLn (sh (W1 'c' 1) {wa = "x"})
+  putStrLn (sh w2 {wa = "x"})
+--- file M.hs
+module M where
+data W a = W1 { wa :: a, wb :: Int } | W2 { wa :: a }
+w2 :: W Int
+w2 = W2 3
+sh :: Show a => W a -> String
+sh (W1 a b) = "W1 " ++ show a ++ show b
+sh (W2 a) = "W2 " ++ show a
+--- output
+W1 "x"1
+W2 "x"
+=== change with a pun and a strict field
+{-# LANGUAGE NamedFieldPuns #-}
+data P a = P { pa :: !a, pn :: Int } deriving Show
+f :: b -> P a -> P b
+f pa p = p {pa}
+main = print (f "x" (P (1 :: Int) 2))
+--- output
+P {pa = "x", pn = 2}
+=== keep one of two uses
+data Q a = Q { qa :: a, qb :: [a] } deriving Show
+main = print ((Q (1 :: Int) [2]) {qa = 'x'})
+--- error
+type mismatch
+=== keep in another constructor
+data U a = U1 { ua :: a } | U2 { ua :: a, ub :: a } deriving Show
+main = print ((U1 (1 :: Int)) {ua = "x"})
+--- error
+type mismatch
+=== keep in a constructor that is not in scope
+import M (U (U1, ua))
+main = case (U1 (1 :: Int)) {ua = "x"} of U1 s -> putStrLn s
+--- file M.hs
+module M where
+data U a = U1 { ua :: a } | U2 { ua :: a, ub :: a }
+--- error
+type mismatch
+=== keep needs an instance
+data E a = Show a => E { ea :: a, en :: Int }
+main = case (E 'c' 1) {ea = id} of E _ n -> print (n :: Int)
+--- error
+no instance
+=== keep an ambiguous argument
+data F a = F { fx :: Int }
+class C a where c :: F a -> String
+instance C Int where c f = "int " ++ show (fx f)
+main = putStrLn (c ((F 1 :: F Int) {fx = 2}))
+--- error
+ambiguous type variable
+=== change a hidden type
+data H = forall b. Show b => H { hb :: Int, hc :: b }
+  | H2 { hb :: Int }
+main = do
+  case (H 1 'c') {hc = True} of { H n c -> print (n, show c); H2 n -> print n }
+  case (H 1 'c') {hb = 2} of { H n c -> print (n, show c); H2 n -> print n }
+--- output
+(1,"True")
+(2,"'c'")
+=== change a hidden type in two constructors
+data H = forall b. Show b => H1 { hc :: b } | forall b. Show b => H2 { hc :: b, hb :: b }
+sh :: H -> String
+sh (H1 c) = "H1 " ++ show c
+sh (H2 c b) = "H2 " ++ show c ++ show b
+data G = forall b. Show b => G1 { gc :: b } | forall b. Show b => G2 { gb :: Int, gc :: b }
+sg :: G -> String
+sg (G1 c) = "G1 " ++ show c
+sg (G2 b c) = "G2 " ++ show b ++ show c
+main = do
+  putStrLn (sh (H1 'c'))
+  mapM_ (putStrLn . sg . (\g -> g {gc = "x"})) [G1 'c', G2 1 ()]
+--- output
+H1 'c'
+G1 "x"
+G2 1"x"
+=== same type
+data P a b = P { pa :: a, pb :: b, n :: Int } deriving Show
+main = print ((P (1 :: Int) True 2) {pa = 5, n = 6})
+--- output
+P {pa = 5, pb = True, n = 6}
+=== same type in every constructor
+data R = R1 { ra :: Int } | R2 { ra :: Int, rb :: Int } deriving (Show, Eq)
+main = do
+  print [r {ra = 9} | r <- [R1 1, R2 2 3]]
+  print (map (\r -> r {ra = ra r + 1}) [R1 1, R2 2 3])
+--- output
+[R1 {ra = 9},R2 {ra = 9, rb = 3}]
+[R1 {ra = 2},R2 {ra = 3, rb = 3}]
+=== same type stays lazy
+data P a b = P { pa :: a, pb :: b, n :: Int } deriving Show
+main = do
+  let p = P undefined True 2
+  print (n p {pb = undefined, n = 3})
+  print (pa p {pa = 4 :: Int})
+--- output
+3
+4
