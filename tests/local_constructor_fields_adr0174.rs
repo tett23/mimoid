@@ -1420,14 +1420,23 @@ fn many_additions() -> FrontendCoreModule {
     )])
 }
 
+/// Prints `sum(5)` and the largest resident memory of node in MiB. On Linux, `maxRSS` starts at
+/// the size of the process that ran node, which is this test with the compiler in it.
+const SUM_AND_PEAK: &str = "
+const v = ex.sum(5n);
+let kib = process.resourceUsage().maxRSS;
+if (process.platform === 'linux') {
+  kib = Number(/VmHWM:\\s*(\\d+) kB/.exec(fs.readFileSync('/proc/self/status', 'utf8'))[1]);
+}
+console.log(`${v} ${kib >> 10}`);
+";
+
 /// A function with many counted integers must not make V8 take gigabytes: a branch for each
 /// `Drop` costs memory for every local of the function.
 #[test]
 fn adr0174_a2_large_wasm_function_compiles_in_little_memory() {
     let module = many_additions();
-    let body = "const v = ex.sum(5n);\n\
-                console.log(`${v} ${process.resourceUsage().maxRSS >> 10}`);\n";
-    let out = run_with_js(&module, true, body, "adr0174_large");
+    let out = run_with_js(&module, true, SUM_AND_PEAK, "adr0174_large");
     let (value, mib) = out.trim().split_once(' ').expect("two numbers");
     assert_eq!(value, (5 + STEPS * (STEPS + 1) / 2).to_string());
     let mib: u64 = mib.parse().expect("MiB");
@@ -1439,10 +1448,14 @@ fn adr0174_a2_large_wasm_function_compiles_in_little_memory() {
 /// Node 24 stopped after the function had returned (root ADR 0228).
 #[test]
 fn adr0174_a2_large_wasm_function_optimizes_in_little_memory() {
-    let body = "const v = ex.sum(5n);\n\
-                console.log(`${v} ${process.resourceUsage().maxRSS >> 10}`);\n";
     let flags = ["--no-liftoff", "--no-wasm-tier-up"];
-    let out = run_with_js_flags(&many_additions(), true, &flags, body, "adr0174_optimized");
+    let out = run_with_js_flags(
+        &many_additions(),
+        true,
+        &flags,
+        SUM_AND_PEAK,
+        "adr0174_optimized",
+    );
     let (value, mib) = out.trim().split_once(' ').expect("two numbers");
     assert_eq!(value, (5 + STEPS * (STEPS + 1) / 2).to_string());
     let mib: u64 = mib.parse().expect("MiB");
