@@ -1,8 +1,12 @@
+{-# LANGUAGE RankNTypes #-}
 module Main where
 import Control.Exception
-import Data.Foldable1
+import Data.Foldable (toList)
+import Data.Foldable1 hiding (foldl1, foldr1, head, last, maximum, minimum)
 import qualified Data.Foldable1 as F
+import Data.Functor.Identity (Identity (..))
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Ord (Down (..))
 import Data.Semigroup
 
 -- What GHC 9.10.3 shows for Data.Foldable1 (ADR 0200).
@@ -50,6 +54,16 @@ every s x = do
     g a b = "(" ++ show a ++ b ++ ")"
     h b a = "(" ++ b ++ show a ++ ")"
 
+-- The methods of `Foldable` for a wrapper `w`.
+folds :: Foldable t => String -> (forall a. a -> t a) -> IO ()
+folds s w = do
+  t (s ++ " foldr") (foldr (:) [2] (w 1), foldl (-) 9 (w 5), foldMap show (w 5))
+  t (s ++ " foldr1") (foldr1 (-) (w 5), foldl1 (-) (w 5))
+  t (s ++ " toList") (toList (w 'a'), elem 5 (w 5), elem 4 (w 5))
+  t (s ++ " lazy") (null (w undefined), length (w undefined), take 1 (foldr (:) undefined (w 1)))
+  t (s ++ " sum") (sum (w (-0.0)), product (w 2.5))
+  t (s ++ " maximum") (maximum (w 'a'), minimum (w 'b'))
+
 main :: IO ()
 main = do
   every "NonEmpty" (5 :| [2, 8, 1])
@@ -57,6 +71,20 @@ main = do
   every "pair" ('a', 5)
   every "foldMap1 only" (N (N (L 5) (L 2)) (N (L 8) (L 1)))
   every "foldrMap1 only" (U 5 [2, 8, 1])
+  every "Identity" (Identity 5)
+  every "Down" (Down 5)
+  every "Dual" (Dual 5)
+  every "Sum" (Sum 5)
+  every "Product" (Product 5)
+  every "First" (First 5)
+  every "Last" (Last 5)
+  folds "Identity" Identity
+  folds "Down" Down
+  folds "Dual" Dual
+  folds "Sum" Sum
+  folds "Product" Product
+  folds "First" First
+  folds "Last" Last
   t "intercalate1" (intercalate1 ", " ("a" :| ["b", "c"]), intercalate1 ", " ("a" :| []))
   t "intercalate1 tree" (intercalate1 ", " (N (L "a") (L "b")))
   t "lazy foldMap1" (take 3 (foldMap1 (\x -> [x]) (1 :| [2 :: Int ..])))
