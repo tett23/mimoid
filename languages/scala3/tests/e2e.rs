@@ -1439,7 +1439,6 @@ class Grid(w: Int) {
 class Buf { var sum = 0; def +=(x: Int): Unit = { sum = sum + x } }
 class Vec(val x: Int) { def +(o: Vec): Vec = new Vec(x + o.x) }
 class Prop { private var h = 1; def p: Int = h; def p_=(v: Int): Unit = { println("set"); h = v } }
-trait Run { def run(): Unit }
 object G { var c = 1; var s: String = "g"; def f(): Unit = { c += 4; c -= 1 } }
 object Main {
   var top = 10
@@ -1494,8 +1493,6 @@ object Main {
     var n = 7
     n %= 4; println(n)
     n += 2 * n + 1; println(n)
-    val r = new Run { def run(): Unit = { n += 1; n *= 2 } }
-    r.run(); println(n)
     var l = List(2)
     l ::= 1; println(l.head)
   }
@@ -1505,7 +1502,7 @@ object Main {
         &[
             "10 7 35 17 3 48 24 25 9 12 ab1| 5 55 40 off 39",
             "44 get rhs 45 3 id rhs 5 4 ix rhs 21 6 3 2 12 ix",
-            "ix rhs 12 21 9 7 set set 7 3 6 gx 15 3 10 22",
+            "ix rhs 12 21 9 7 set set 7 3 6 gx 15 3 10",
             "1",
             "",
         ]
@@ -1586,5 +1583,28 @@ object Main {
 "#,
         )],
         "7\n20\n5\n2\n",
+    );
+}
+
+/// The expected output is that of Scala 3.5.0.
+#[test]
+fn a_method_of_an_anonymous_class_writes_a_captured_variable() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"trait Run { def run(): Unit }
+object Main {
+  def main(args: Array[String]): Unit = {
+    var n = 10
+    var s = "a"
+    val r = new Run { def run(): Unit = { n += 1; n *= 2; n = n + 1; s += "b" } }
+    r.run(); println(n)
+    r.run(); println(n)
+    println(s + "|")
+  }
+}
+"#,
+        )],
+        "23\n49\nabb|\n",
     );
 }

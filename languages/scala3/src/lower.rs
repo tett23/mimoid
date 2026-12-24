@@ -5283,16 +5283,22 @@ impl LowerCtx {
             }
             // A `var` that the methods of an anonymous class write: the field holds its `Ref`.
             Binding::InstanceField { owner_sym, .. } if owner_sym.starts_with("_cap_mut_") => {
-                let current = self.eval_binding(b);
+                let mut current = self.eval_binding(b);
                 let FrontendExpr::Prim {
                     op: PrimOp::RefGet,
                     args,
-                } = &current.expr
+                } = &mut current.expr
                 else {
                     return Ok(None);
                 };
-                let cell = args[0].clone();
-                Ok(Some(place(AssignTo::Cell(cell), current)))
+                // The `Ref` is read once: the read and the write must not share binders.
+                let cell = self.fresh.fresh("_cell");
+                let field = std::mem::replace(&mut args[0], var(&cell));
+                Ok(Some(AssignPlace {
+                    lets: vec![(cell.clone(), field)],
+                    to: AssignTo::Cell(var(&cell)),
+                    current,
+                }))
             }
             Binding::InstanceField {
                 owner_sym,
