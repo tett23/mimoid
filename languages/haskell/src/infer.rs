@@ -7287,6 +7287,12 @@ impl<'p> Infer<'p> {
             check_no_default_sigs(&ba.child_rules("TopDecl"))?;
         }
         let class = self.lookup_class(&text(class_node))?;
+        if class == kinds::KNOWN_SYMBOL {
+            return Err(at_place(
+                place(class_node),
+                &format!("the class '{class}' does not support user-specified instances"),
+            ));
+        }
         let atoms = ib.child_rules("TypeAtom");
         let counter = std::cell::Cell::new(0u32);
         let mut conv = TyConv {

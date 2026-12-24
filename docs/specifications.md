@@ -681,7 +681,7 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
   結びつきは、その演算子を宣言したモジュールの、同じ名前の優先順位の宣言で決まる。`~` は `infix 4` である。
   公開と取り込みの一覧では、値の演算子と区別するために `type (+)` と書く。
 - `DataKinds`: 型の中の文字列、自然数、`'C`、`a ':> b` と、型の名前に当てはまらない構築子の名前を、引数を取れる型として扱う。同じ値は同じ型である。
-  `GHC.TypeLits` は `Symbol`、`KnownSymbol`、`symbolVal` だけを持つ。型の中の文字列は `KnownSymbol` を満たす。
+  `GHC.TypeLits` は `Symbol`、`KnownSymbol`、`symbolVal` だけを持つ。型の中の文字列は `KnownSymbol` を満たす。`KnownSymbol` のインスタンスは宣言できない。
   型の中のリストと組（`'[a, b]` など）、自然数の値を取り出す `KnownNat`、型の上の計算は無い。
 - `OverloadedLists`: 式の `[a, b]` を `fromListN 2 [a, b]`、`[a ..]` などの列を `fromList [a ..]`、パターンの `[p, q]` を `(toList -> [p, q])` と読む。
   名前は、取り込みに関わらず `GHC.IsList` のものである。リストの内包表記と `:` は、いつもリストである。

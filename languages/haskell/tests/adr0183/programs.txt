@@ -2386,3 +2386,11 @@ module Main where
 main = print (static 1 2)
 --- error
 no instance for 'GHC.StaticPtr.Internal.IsStatic
+=== a2 types instance of KnownSymbol
+{-# LANGUAGE DataKinds #-}
+module Main where
+import GHC.TypeLits
+instance KnownSymbol Int
+main = print 1
+--- error
+4:10: the class 'GHC.TypeLits.KnownSymbol' does not support user-specified instances
