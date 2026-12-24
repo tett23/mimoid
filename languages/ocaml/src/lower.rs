@@ -4367,17 +4367,6 @@ impl LowerCtx {
         let is_format = self
             .resolve_value(path)
             .is_none_or(|(sym, _)| sym == format!("Format__{name}"));
-        if joined == "Format.pp_print_float" && is_format && args.len() == 2 {
-            let s = prim(
-                PrimOp::IntToStr,
-                vec![prim(PrimOp::FloatToInt, vec![args[1].expr.clone()])],
-            );
-            if let Some((sym, 2)) =
-                self.resolve_value(&["Format".to_owned(), "pp_print_string".to_owned()])
-            {
-                return Ok(TypedExpr::scalar(app(sym, vec![args[0].expr.clone(), s])));
-            }
-        }
         if joined == "Format.pp_print_list"
             && is_format
             && args.len() == 4

@@ -37,7 +37,7 @@ let pp_print_string ppf s =
   | Err -> prerr_string s
 
 let pp_print_int ppf n = pp_print_string ppf (string_of_int n)
-let pp_print_float ppf f = pp_print_string ppf (string_of_int (int_of_float f))
+let pp_print_float ppf f = pp_print_string ppf (string_of_float f)
 let pp_print_char ppf c = pp_print_string ppf (String.make 1 c)
 let pp_print_bool ppf b = pp_print_string ppf (if b then "true" else "false")
 let pp_print_newline ppf () = pp_print_string ppf "\n"
