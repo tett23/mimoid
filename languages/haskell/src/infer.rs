@@ -6,7 +6,11 @@
 //! class predicates need.
 
 mod exports;
+pub(crate) mod families;
+pub(crate) mod kinds;
 
+use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
+use crate::derive::DERIVED_CONTEXT;
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
@@ -54,6 +58,12 @@ pub(crate) fn parse_unboxed_expr(ue: &CstNode) -> Result<UnboxedKind<'_>, String
 
 /// Identifies a CST node across clones: start, end and rule.
 pub type Key = (usize, usize, String);
+
+/// The key of the field `f` that the `..` of the record construction `rb` gives.
+pub(crate) fn wild_field_key(rb: &CstNode, f: &str) -> Key {
+    let (start, end, kind) = key(rb);
+    (start, end, format!("{kind}.{f}"))
+}
 
 pub fn key(n: &CstNode) -> Key {
     (n.span.start.offset, n.span.end.offset, n.kind.clone())
@@ -147,6 +157,14 @@ impl CtorInfo {
         args.get(i)
             .is_some_and(|t| (first..self.scheme.ngen).any(|v| has_gen(t, v)))
     }
+
+    /// The number of dictionaries that the value of field `i` takes.
+    pub(crate) fn field_dicts(&self, i: usize) -> usize {
+        match split_fun(&self.scheme.ty, self.arity).0.get(i) {
+            Some(Ty::Forall(q)) => q.preds.len(),
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +184,14 @@ pub enum TypeEntity {
     Class {
         /// The name qualified by the declaring module.
         qual: String,
+    },
+    /// A type family (ADR 0183).
+    Family {
+        /// The name qualified by the declaring module.
+        qual: String,
+        arity: usize,
+        /// The qualified name of the class that it is an associated type of.
+        class: Option<String>,
     },
 }
 
@@ -201,6 +227,14 @@ pub struct Program {
     pub ctors: BTreeMap<(String, String), CtorInfo>,
     /// Every pattern synonym of every module, exported or not, by module and name.
     pub pat_syns: BTreeMap<(String, String), PatSynInfo>,
+    /// The order in which type arguments decide the variables of a constructor, where it is not
+    /// the order of its type, by module and name.
+    pub ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
+    /// The values without a type signature, which take no type arguments, by module and name.
+    pub unsigned: BTreeSet<(String, String)>,
+    /// The type families of every module, by qualified name, and their instances.
+    pub families: BTreeMap<String, FamilyInfo>,
+    pub family_instances: BTreeMap<String, Vec<HaskellFamilyInstance>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -246,6 +280,8 @@ pub enum LitTy {
 
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
+    /// Whether `Strict` is on in the module.
+    pub is_strict: bool,
     pub occs: HashMap<Key, Occ>,
     pub lits: HashMap<Key, LitTy>,
     /// The fixity of each operator between two operands.
@@ -289,6 +325,9 @@ pub struct TypeInfo {
     /// Record updates, by `RecordBraces` node, whose fields belong to a pattern synonym
     /// (ADR 0183).
     pub synonym_updates: HashMap<Key, PatSynInfo>,
+    /// The parameters for the dictionaries of each argument and field value whose quantified
+    /// type has constraints (ADR 0183).
+    pub quantified_args: HashMap<Key, Vec<String>>,
 }
 
 fn dm_sym(module_sym: &str, class: &str, method: &str) -> String {
@@ -485,6 +524,7 @@ fn type_entity_id(t: &TypeEntity) -> String {
         TypeEntity::Data { qual, .. } => qual.clone(),
         TypeEntity::Synonym { qual, .. } => format!("syn {qual}"),
         TypeEntity::Class { qual } => format!("class {qual}"),
+        TypeEntity::Family { qual, .. } => qual.clone(),
     }
 }
 
@@ -672,17 +712,27 @@ struct Given {
 struct GivenScope {
     parent: Option<usize>,
     givens: Vec<Given>,
+    /// The equalities that may be assumed.
+    rules: Vec<Rule>,
+    /// The highest level of the variables that may not be decided here, because `rules` are
+    /// about types from outside.
+    closed: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
 struct LocalVar {
     scheme: Scheme,
+    /// Whether it takes type arguments: it has a type signature.
+    signed: bool,
     /// The index in `Infer::local_groups` of the group whose dictionary parameters it takes.
     group: Option<usize>,
     /// Whether the binding takes no undecided types from outside: only then `MonoLocalBinds`
     /// lets the bindings that use it be generalized (ADR 0221).
     closed: bool,
 }
+
+/// The type of a type argument, or nothing for `@_`.
+type TypeArg = Option<Ty>;
 
 /// A group of local bindings that take dictionaries, without signatures (ADR 0221).
 #[derive(Clone, Debug)]
@@ -713,11 +763,34 @@ pub struct Infer<'p> {
     subst: Vec<Option<Ty>>,
     levels: Vec<u32>,
     rigid: Vec<bool>,
+    /// The variables that cannot be quantified types: those of the uses of a scheme.
+    instantiated: Vec<bool>,
+    /// Whether a type so far contains a quantified type. Most modules have none.
+    uses_forall: bool,
+    /// The type that the expression to infer next should have, if it has quantified types.
+    hint: Option<Ty>,
+    /// See [`TypeInfo::quantified_args`].
+    quantified_args: HashMap<Key, Vec<String>>,
     level: u32,
     wanted: Vec<Wanted>,
     evidence: Vec<Evidence>,
     /// The scopes of assumptions. The first one is the top level, which has none.
     given_scopes: Vec<GivenScope>,
+    /// Whether a scope has a `closed` level, and a rule for a variable.
+    has_closed_scopes: bool,
+    has_assumed_vars: bool,
+    families: BTreeMap<String, FamilyInfo>,
+    own_family_instances: Vec<HaskellFamilyInstance>,
+    /// How many type families are being reduced inside each other.
+    reductions: std::cell::Cell<u32>,
+    /// Whether some class has an equality.
+    has_class_equalities: bool,
+    /// The constraints whose superclasses gave their equalities to the solver.
+    expanded: BTreeSet<usize>,
+    /// The equalities that `unify` could not decide.
+    stuck: Vec<(Ty, Ty)>,
+    /// The place of the expression that is being inferred.
+    here: Place,
     given_scope: usize,
     /// The solved constraints without undecided type variables, by scope.
     solved: BTreeMap<(usize, Pred), usize>,
@@ -736,6 +809,10 @@ pub struct Infer<'p> {
     local_fixities: Fixities,
     op_fixities: HashMap<Key, Fixity>,
     scoped_tvars: BTreeMap<String, Ty>,
+    /// The type arguments that the next name takes, and `None` for `@_`.
+    type_args: Vec<TypeArg>,
+    own_ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
+    own_unsigned: BTreeSet<(String, String)>,
     occ_raw: Vec<(Key, String, String, Resolved, Vec<usize>, Ty)>,
     wild_records_raw: Vec<(Key, Vec<FieldOccRaw>)>,
     lit_raw: Vec<(Key, usize, bool)>,
@@ -810,7 +887,30 @@ impl<'p> Infer<'p> {
         self.subst.push(None);
         self.levels.push(self.level);
         self.rigid.push(false);
+        self.instantiated.push(false);
         Ty::Var(v)
+    }
+
+    /// The type of a type variable of a scheme at a use. It cannot be a quantified type.
+    fn fresh_instance(&mut self) -> Ty {
+        let t = self.fresh();
+        if let Ty::Var(v) = t {
+            self.instantiated[v as usize] = true;
+        }
+        t
+    }
+
+    /// Whether `t` contains a quantified type.
+    fn has_forall(&self, t: &Ty) -> bool {
+        fn go(s: &Infer<'_>, t: &Ty) -> bool {
+            match t {
+                Ty::Var(v) => s.subst[*v as usize].as_ref().is_some_and(|t| go(s, t)),
+                Ty::App(a, b) => go(s, a) || go(s, b),
+                Ty::Forall(_) => true,
+                _ => false,
+            }
+        }
+        self.uses_forall && go(self, t)
     }
 
     fn fresh_rigid(&mut self) -> Ty {
@@ -825,8 +925,15 @@ impl<'p> Infer<'p> {
         match t {
             Ty::Var(v) => match &self.subst[*v as usize] {
                 Some(t2) => self.prune(t2),
+                None if self.has_assumed_vars => match self.assumed_var(*v) {
+                    Some(t2) => self.prune(&t2),
+                    None => t.clone(),
+                },
                 None => t.clone(),
             },
+            Ty::App(..) | Ty::Con(_) if !self.families.is_empty() => {
+                self.reduce(t).unwrap_or_else(|| t.clone())
+            }
             _ => t.clone(),
         }
     }
@@ -834,6 +941,7 @@ impl<'p> Infer<'p> {
     fn zonk(&self, t: &Ty) -> Ty {
         match self.prune(t) {
             Ty::App(a, b) => tapp(self.zonk(&a), self.zonk(&b)),
+            Ty::Forall(q) => q.map(&|t| self.zonk(t)),
             t => t,
         }
     }
@@ -842,28 +950,20 @@ impl<'p> Infer<'p> {
         Scheme {
             ngen: s.ngen,
             preds: s.preds.iter().map(|p| self.zonk_pred(p)).collect(),
+            equalities: map_equalities(&s.equalities, |t| self.zonk(t)),
             ty: self.zonk(&s.ty),
         }
     }
 
     fn quantify_ty(&self, ty: &Ty) -> Scheme {
-        fn go(t: &Ty, map: &mut BTreeMap<u32, u32>) -> Ty {
-            match t {
-                Ty::Var(v) => {
-                    let next = map.len() as u32;
-                    Ty::Gen(*map.entry(*v).or_insert(next))
-                }
-                Ty::App(f, a) => tapp(go(f, map), go(a, map)),
-                other => other.clone(),
-            }
-        }
         let z = self.zonk(ty);
-        let mut map = BTreeMap::new();
-        let qt = go(&z, &mut map);
+        let mut order = Vec::new();
+        z.vars(&mut order);
         Scheme {
-            ngen: map.len() as u32,
+            ngen: order.len() as u32,
             preds: Vec::new(),
-            ty: qt,
+            equalities: Vec::new(),
+            ty: gen_over(&z, &order),
         }
     }
 
@@ -889,29 +989,81 @@ impl<'p> Infer<'p> {
                 if self.levels[w as usize] > lv {
                     self.levels[w as usize] = lv;
                 }
+                self.instantiated[w as usize] |= self.instantiated[v as usize];
                 Ok(())
             }
             Ty::App(a, b) => {
                 self.occurs_adjust(v, &a)?;
                 self.occurs_adjust(v, &b)
             }
+            Ty::Forall(q) => {
+                if self.instantiated[v as usize] {
+                    return Err(format!(
+                        "type mismatch: a type variable cannot stand for the quantified type '{}' (ImpredicativeTypes)",
+                        self.show(t)
+                    ));
+                }
+                q.types().try_for_each(|t| self.occurs_adjust(v, t))
+            }
             _ => Ok(()),
         }
     }
 
+    /// Makes `a` and `b` equal. An equality of type families that nothing decides yet becomes a
+    /// constraint.
     fn unify(&mut self, a: &Ty, b: &Ty) -> R<()> {
+        let r = self.unify_types(a, b);
+        if !self.stuck.is_empty() {
+            self.defer_stuck();
+        }
+        if r.is_err() {
+            self.check_reductions()?;
+        }
+        r
+    }
+
+    fn unify_types(&mut self, a: &Ty, b: &Ty) -> R<()> {
         let a = self.prune(a);
         let b = self.prune(b);
         match (&a, &b) {
             (Ty::Var(x), Ty::Var(y)) if x == y => Ok(()),
             (Ty::Con(x), _) if x == "GHC.Exts.Any" => Ok(()),
             (_, Ty::Con(y)) if y == "GHC.Exts.Any" => Ok(()),
-            (Ty::Var(x), _) if !self.rigid[*x as usize] => self.bind(*x, &b),
-            (_, Ty::Var(y)) if !self.rigid[*y as usize] => self.bind(*y, &a),
+            (Ty::Var(x), _) if !self.rigid[*x as usize] && self.is_touchable(*x) => {
+                self.bind(*x, &b)
+            }
+            (_, Ty::Var(y)) if !self.rigid[*y as usize] && self.is_touchable(*y) => {
+                self.bind(*y, &a)
+            }
+            (Ty::Var(x), _) | (_, Ty::Var(x)) if !self.rigid[*x as usize] => {
+                self.stuck.push((self.zonk(&a), self.zonk(&b)));
+                Ok(())
+            }
+            _ if self.family_app(&a).is_some() || self.family_app(&b).is_some() => {
+                self.unify_family(&a, &b)
+            }
             (Ty::Con(x), Ty::Con(y)) if x == y => Ok(()),
             (Ty::App(f1, a1), Ty::App(f2, a2)) => {
-                self.unify(f1, f2)?;
-                self.unify(a1, a2)
+                self.unify_types(f1, f2)?;
+                self.unify_types(a1, a2)
+            }
+            (Ty::Forall(p), Ty::Forall(q))
+                if p.nvars == q.nvars
+                    && p.preds
+                        .iter()
+                        .map(|p| &p.class)
+                        .eq(q.preds.iter().map(|p| &p.class)) =>
+            {
+                self.level += 1;
+                let vars: Vec<Ty> = (0..p.nvars).map(|_| self.fresh_rigid()).collect();
+                let ((pt, ps), (qt, qs)) = (p.at(&vars), q.at(&vars));
+                let args = |ps: Vec<Pred>| ps.into_iter().flat_map(|p| p.args);
+                let r = std::iter::once(pt)
+                    .chain(args(ps))
+                    .zip(std::iter::once(qt).chain(args(qs)))
+                    .try_for_each(|(a, b)| self.unify_types(&a, &b));
+                self.level -= 1;
+                r
             }
             _ => Err(format!(
                 "type mismatch: expected '{}', found '{}'",
@@ -922,7 +1074,12 @@ impl<'p> Infer<'p> {
     }
 
     fn bind(&mut self, v: u32, t: &Ty) -> R<()> {
-        self.occurs_adjust(v, t).map_err(|e| {
+        let adjusted = self.occurs_adjust(v, t);
+        if matches!(&adjusted, Err(e) if e.is_empty()) && !self.occurs_outside_families(v, t) {
+            self.stuck.push((Ty::Var(v), self.zonk(t)));
+            return Ok(());
+        }
+        adjusted.map_err(|e| {
             if e.is_empty() {
                 format!(
                     "infinite type: t{v} occurs in '{}' (type mismatch)",
@@ -941,8 +1098,29 @@ impl<'p> Infer<'p> {
     }
 
     fn instantiate(&mut self, s: &Scheme) -> (Ty, Vec<Pred>) {
-        let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh()).collect();
+        self.instantiate_in(s, None)
+    }
+
+    /// `instantiate`, where the type arguments decide the variables in the order `order`.
+    fn instantiate_in(&mut self, s: &Scheme, order: Option<&[u32]>) -> (Ty, Vec<Pred>) {
+        self.uses_forall |= s.ty.has_forall();
+        let vars = self.instance_vars(s.ngen, order);
+        self.require_equalities(&s.equalities, &vars);
         Self::instantiate_at(s, &vars)
+    }
+
+    /// Types for the `n` variables of a type: those of `type_args`, in the order `order`, and new
+    /// ones for the others.
+    fn instance_vars(&mut self, n: u32, order: Option<&[u32]>) -> Vec<Ty> {
+        let mut vars: Vec<Ty> = (0..n).map(|_| self.fresh_instance()).collect();
+        let taken = self.type_args.len().min(vars.len());
+        for (i, t) in self.type_args.drain(..taken).enumerate() {
+            let at = order.map_or(i, |o| o[i] as usize);
+            if let Some(t) = t {
+                vars[at] = t;
+            }
+        }
+        vars
     }
 
     fn instantiate_at(s: &Scheme, vars: &[Ty]) -> (Ty, Vec<Pred>) {
@@ -962,27 +1140,26 @@ impl<'p> Infer<'p> {
     fn use_local(&mut self, node: &CstNode, name: &str, lv: &LocalVar) -> (Ty, Vec<usize>) {
         let scope = self.locals.iter().rposition(|sc| sc.contains_key(name));
         self.var_uses.push((scope, name.to_owned()));
-        let vars: Vec<Ty> = (0..lv.scheme.ngen).map(|_| self.fresh()).collect();
+        let vars = self.instance_vars(lv.scheme.ngen, None);
+        self.require_equalities(&lv.scheme.equalities, &vars);
         let (t, preds) = Self::instantiate_at(&lv.scheme, &vars);
         let ids: Vec<usize> = preds.into_iter().map(|p| self.want(node, p)).collect();
         if let Some(g) = lv.group {
             self.local_groups[g].uses.push((vars, ids.clone()));
+        }
+        // A variable of a pattern can have a quantified type (ADR 0183).
+        if let Ty::Forall(q) = self.prune(&t) {
+            let vars = self.instance_vars(q.nvars, None);
+            let (t, preds) = q.at(&vars);
+            let ids = preds.into_iter().map(|p| self.want(node, p)).collect();
+            return (t, ids);
         }
         (t, ids)
     }
 
     /// A constraint that `node` gives rise to.
     fn want(&mut self, node: &CstNode, pred: Pred) -> usize {
-        let id = self.new_evidence(pred, None);
-        self.wanted.push(Wanted {
-            id,
-            level: self.level,
-            scope: self.given_scope,
-            root: id,
-            depth: 0,
-            place: place(node),
-        });
-        id
+        self.want_at(place(node), pred)
     }
 
     fn new_evidence(&mut self, pred: Pred, parent: Option<usize>) -> usize {
@@ -996,7 +1173,18 @@ impl<'p> Infer<'p> {
 
     /// Runs `f` where `givens` may be assumed, too.
     fn with_givens<T>(&mut self, givens: &[Given], f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        if givens.is_empty() {
+        self.with_assumptions(givens, &[], f)
+    }
+
+    /// `with_givens`, where `equalities` may be assumed, too. The types that the scope brings
+    /// have the current level.
+    fn with_assumptions<T>(
+        &mut self,
+        givens: &[Given],
+        equalities: &[(Ty, Ty)],
+        f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        if givens.is_empty() && equalities.is_empty() {
             return f(self);
         }
         let outer = self.given_scope;
@@ -1007,9 +1195,16 @@ impl<'p> Infer<'p> {
                 .rev()
                 .flat_map(|g| self.given_closure(g))
                 .collect(),
+            ..GivenScope::default()
         });
         self.given_scope = self.given_scopes.len() - 1;
-        let r = f(self);
+        let of_classes = self.given_equalities(&self.given_scopes[self.given_scope].givens);
+        let level = self.level.saturating_sub(1);
+        let r = equalities
+            .iter()
+            .chain(&of_classes)
+            .try_for_each(|(a, b)| self.assume_equal(a, b, level))
+            .and_then(|()| f(self));
         self.given_scope = outer;
         r
     }
@@ -1097,7 +1292,8 @@ impl<'p> Infer<'p> {
                     .map(|t| match t {
                         TypeEntity::Data { qual, .. }
                         | TypeEntity::Synonym { qual, .. }
-                        | TypeEntity::Class { qual } => qual.as_str(),
+                        | TypeEntity::Class { qual }
+                        | TypeEntity::Family { qual, .. } => qual.as_str(),
                     })
                     .collect();
                 Err(format!("ambiguous class '{raw}': {}", names.join(", ")))
@@ -1247,6 +1443,7 @@ impl<'p> Infer<'p> {
                 }
             })
             .collect();
+        self.uses_forall |= c.scheme.ty.has_forall();
         let (ty, preds) = Self::instantiate_at(&c.scheme, &vars);
         if c.is_existential() {
             self.opened_patterns += 1;
@@ -1284,6 +1481,7 @@ pub(crate) fn display_ty(t: &Ty) -> String {
         match t {
             Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
             Ty::App(a, b) => tapp(strip(a), strip(b)),
+            Ty::Forall(q) => q.map(&strip),
             t => t.clone(),
         }
     }
@@ -1297,9 +1495,12 @@ pub(crate) fn display_ty(t: &Ty) -> String {
 /// Converts type expressions with a map from type variable names to types.
 struct TyConv<'a, 'p> {
     inf: &'a Infer<'p>,
-    /// Nesting of `type_expr`: a `forall` below the top binds its variables to
-    /// `GHC.Exts.Any`, since quantification is not checked (ADR 0048).
+    /// Nesting of `type_expr`: a `forall` below the top makes a quantified type.
     depth: usize,
+    /// The number of names from `mark`.
+    marks: usize,
+    /// Whether `_` is a new variable.
+    wild: bool,
     vars: BTreeMap<String, Ty>,
     /// Make a new variable for an unknown name (with `next`), or fail.
     allow_new: bool,
@@ -1319,19 +1520,23 @@ impl TyConv<'_, '_> {
         Ok(t)
     }
 
-    /// A `TypeExpr`: `forall vs. ctx => a -> b`. Returns the context and the type.
+    /// A `TypeExpr`: `forall vs. ctx => a -> b`. Returns the context and the type. Below the
+    /// top, and where no variable can be new, they are one quantified type instead.
     fn type_expr(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
+        let quantifies = self.depth > 0 || !self.allow_new;
         let bound: Vec<String> = match te.child_rule("Forall") {
-            Some(fa) if self.depth > 0 || !self.allow_new => fa
+            Some(fa) if quantifies => fa
                 .child_rules("TyParam")
                 .iter()
                 .filter_map(|p| p.child_rule("VarId").map(text))
                 .collect(),
             _ => Vec::new(),
         };
+        let mut marks: Vec<String> = bound.iter().map(|_| self.mark()).collect();
         let saved: Vec<(String, Option<Ty>)> = bound
             .iter()
-            .map(|v| (v.clone(), self.vars.insert(v.clone(), tcon("GHC.Exts.Any"))))
+            .zip(&marks)
+            .map(|(v, m)| (v.clone(), self.vars.insert(v.clone(), tcon(m))))
             .collect();
         self.depth += 1;
         let r = self.type_expr_inner(te);
@@ -1342,7 +1547,60 @@ impl TyConv<'_, '_> {
                 None => self.vars.remove(&v),
             };
         }
-        r
+        let (mut preds, mut ty) = r?;
+        // `a -> forall b. t` is `forall b. a -> t`.
+        if let Ty::Forall(q) = &ty
+            && !(quantifies && marks.is_empty() && preds.is_empty())
+        {
+            let vars: Vec<Ty> = (0..q.nvars)
+                .map(|_| {
+                    if !quantifies {
+                        return (self.next)();
+                    }
+                    let m = self.mark();
+                    marks.push(m.clone());
+                    Ty::Con(m)
+                })
+                .collect();
+            let (t, more) = q.at(&vars);
+            preds.extend(more);
+            ty = t;
+        }
+        if quantifies && preds.iter().any(|p| p.class == EQUAL) {
+            return Err("an equality in a quantified type is not supported (ADR 0183)".to_owned());
+        }
+        if quantifies && !(marks.is_empty() && preds.is_empty()) {
+            return Ok((Vec::new(), Quantified::over(&marks, &preds, &ty)));
+        }
+        Ok((preds, ty))
+    }
+
+    /// A type constructor that stands for a variable of a `forall`.
+    fn mark(&mut self) -> String {
+        self.marks += 1;
+        format!("forall {}", self.marks)
+    }
+
+    /// The function type `a -> r`. A `forall` of the result `r` comes before the arrow.
+    fn arrow(a: Ty, r: Ty) -> Ty {
+        match r {
+            Ty::Forall(mut q) => {
+                q.ty = fun(a, q.ty);
+                Ty::Forall(q)
+            }
+            r => fun(a, r),
+        }
+    }
+
+    /// Fails if a type of `args` is quantified: only functions and fields take one.
+    fn no_quantified(&self, args: &[Ty]) -> R<()> {
+        match args.iter().find(|t| matches!(t, Ty::Forall(_))) {
+            Some(t) => Err(format!(
+                "the quantified type '{}' cannot be an argument of a type (ImpredicativeTypes)",
+                display_ty(t)
+            )),
+            None => Ok(()),
+        }
     }
 
     fn type_expr_inner(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
@@ -1354,7 +1612,7 @@ impl TyConv<'_, '_> {
                 if t == "->" || t == "=>" {
                     seps.push(t.to_owned());
                 }
-            } else if c.kind == "TypeApp" {
+            } else if c.kind == "TypeApp" || c.kind == "TypeExpr" {
                 apps.push(c);
             }
         }
@@ -1365,18 +1623,24 @@ impl TyConv<'_, '_> {
         }
         let tys = apps[ctx_end..]
             .iter()
-            .map(|a| self.type_app(a))
+            .map(|a| match a.kind.as_str() {
+                "TypeExpr" => self.type_expr(a).map(|(_, t)| t),
+                _ => self.type_app(a),
+            })
             .collect::<R<Vec<_>>>()?;
         let ty = tys
             .into_iter()
             .rev()
-            .reduce(|acc, t| fun(t, acc))
+            .reduce(|acc, t| Self::arrow(t, acc))
             .ok_or("empty type")?;
         Ok((preds, ty))
     }
 
     /// A context written as a type application: `C a` or `(C a, D b)`.
     fn context_app(&mut self, ta: &CstNode) -> R<Vec<Pred>> {
+        if let Some(p) = self.operator_constraint(ta)? {
+            return Ok(vec![p]);
+        }
         let atoms = ta.child_rules("TypeAtom");
         if atoms.len() == 1
             && let Some(_) = atoms[0].child_rule("LParen")
@@ -1398,6 +1662,13 @@ impl TyConv<'_, '_> {
             .iter()
             .map(|a| self.type_atom(a))
             .collect::<R<Vec<_>>>()?;
+        self.no_quantified(&args)?;
+        if raw_class == EQUAL {
+            return Ok(vec![Pred {
+                class: raw_class,
+                args,
+            }]);
+        }
         if base_of(&raw_class) == "HasCallStack"
             && args.is_empty()
             && self.inf.scope.types.contains_key(&raw_class)
@@ -1428,22 +1699,36 @@ impl TyConv<'_, '_> {
     }
 
     fn type_app(&mut self, ta: &CstNode) -> R<Ty> {
-        let atoms = ta.child_rules("TypeAtom");
-        let Some(first) = atoms.first() else {
+        match self.operator_type(ta)? {
+            Some(t) => Ok(t),
+            None => self.atoms_type(&ta.child_rules("TypeAtom")),
+        }
+    }
+
+    /// The first of `atoms` at the others.
+    fn atoms_type(&mut self, atoms: &[&CstNode]) -> R<Ty> {
+        let Some((first, args)) = atoms.split_first() else {
             return Err("empty type application".to_owned());
         };
-        let args = atoms[1..]
+        let args = args
             .iter()
             .map(|a| self.type_atom(a))
             .collect::<R<Vec<_>>>()?;
+        self.no_quantified(&args)?;
         if let Some(q) = first.child_rule("QConId") {
-            return self.con_app(&text(q), args);
+            return self.named_type(&text(q), args);
         }
         let head = self.type_atom(first)?;
         Ok(tapps(head, args))
     }
 
     fn con_app(&mut self, raw: &str, args: Vec<Ty>) -> R<Ty> {
+        // A name that no type has can be that of a constructor.
+        if !self.inf.scope.types.contains_key(raw)
+            && let Ok(t) = self.promoted(raw)
+        {
+            return Ok(tapps(t, args));
+        }
         match self.inf.lookup_type(raw)? {
             TypeEntity::Data { qual, .. } => Ok(tapps(Ty::Con(qual), args)),
             TypeEntity::Synonym { params, rhs, .. } => {
@@ -1455,10 +1740,19 @@ impl TyConv<'_, '_> {
                 Ok(tapps(expanded, rest.to_vec()))
             }
             TypeEntity::Class { .. } => Err(format!("class '{raw}' used as a type")),
+            TypeEntity::Family { qual, arity, .. } => {
+                if args.len() < arity {
+                    return Err(format!("type family '{raw}' needs {arity} arguments"));
+                }
+                Ok(tapps(Ty::Con(qual), args))
+            }
         }
     }
 
     fn type_atom(&mut self, at: &CstNode) -> R<Ty> {
+        if let Some(t) = self.kind_atom(at)? {
+            return Ok(t);
+        }
         if let Some(q) = at.child_rule("QConId") {
             return self.con_app(&text(q), Vec::new());
         }
@@ -1476,6 +1770,7 @@ impl TyConv<'_, '_> {
                 .iter()
                 .map(|te| self.type_expr(te).map(|(_, t)| t))
                 .collect::<R<Vec<_>>>()?;
+            self.no_quantified(&ts)?;
             return Ok(if bars > 0 { usum(ts) } else { utuple(ts) });
         }
         if at.child_rule("LBrack").is_some() {
@@ -1483,7 +1778,14 @@ impl TyConv<'_, '_> {
                 return Ok(tcon("[]"));
             };
             let (_, t) = self.type_expr(te)?;
+            self.no_quantified(std::slice::from_ref(&t))?;
             return Ok(list(t));
+        }
+        if at.child_rule("Underscore").is_some() {
+            if !self.wild {
+                return Err("'_' can only stand for a type in a type argument".to_owned());
+            }
+            return Ok((self.next)());
         }
         if at.has_token("->") {
             return Ok(tcon("->"));
@@ -1501,6 +1803,9 @@ impl TyConv<'_, '_> {
             .iter()
             .map(|te| self.type_expr(te).map(|(_, t)| t))
             .collect::<R<Vec<_>>>()?;
+        if ts.len() > 1 {
+            self.no_quantified(&ts)?;
+        }
         Ok(tuple(ts))
     }
 }
@@ -1513,6 +1818,7 @@ fn gen_over(t: &Ty, order: &[u32]) -> Ty {
             None => t.clone(),
         },
         Ty::App(a, b) => tapp(gen_over(a, order), gen_over(b, order)),
+        Ty::Forall(q) => q.map(&|t| gen_over(t, order)),
         t => t.clone(),
     }
 }
@@ -1533,7 +1839,7 @@ fn match_head(pat: &Ty, t: &Ty, sub: &mut BTreeMap<u32, Ty>) -> bool {
     }
 }
 
-fn match_heads(pats: &[Ty], ts: &[Ty], sub: &mut BTreeMap<u32, Ty>) -> bool {
+pub(crate) fn match_heads(pats: &[Ty], ts: &[Ty], sub: &mut BTreeMap<u32, Ty>) -> bool {
     pats.len() == ts.len() && pats.iter().zip(ts).all(|(p, t)| match_head(p, t, sub))
 }
 
@@ -1849,9 +2155,13 @@ impl Infer<'_> {
                 if self.failed.contains_key(&w.root) {
                     continue;
                 }
+                let here = std::mem::replace(&mut self.given_scope, w.scope);
                 let p = self.zonk_pred(&self.evidence[w.id].pred);
                 let flex = self.flexible_vars(&p);
-                match self.solve_one(&w, &p, &flex) {
+                progressed |= !flex.is_empty() && self.want_superclass_equalities(&w, &p);
+                let solved = self.solve_one(&w, &p, &flex);
+                self.given_scope = here;
+                match solved {
                     Ok(false) => {}
                     solved => {
                         if let Err(e) = solved {
@@ -1861,6 +2171,10 @@ impl Infer<'_> {
                         continue;
                     }
                 }
+                // The type of a binding does not have the equalities that only a scope in it
+                // could decide.
+                let allow_params =
+                    allow_params && (p.class != EQUAL || self.closed_level(w.scope).is_none());
                 let generalized = flex.iter().any(|v| quantify.contains(v));
                 if generalized && allow_params && !self.has_inner_rigid(&p, level) {
                     for v in flex {
@@ -1914,6 +2228,13 @@ impl Infer<'_> {
     /// Solves `w`, which is `p` with the undecided variables `flex`, from the assumptions or
     /// with an instance. `false` if that has to wait for the variables.
     fn solve_one(&mut self, w: &Wanted, p: &Pred, flex: &[u32]) -> R<bool> {
+        if p.class == EQUAL {
+            return self.solve_equality(w, p);
+        }
+        if let Some(d) = kinds::known_symbol(p) {
+            self.evidence[w.id].ev = Some(Ev::Dict(d));
+            return Ok(true);
+        }
         if let Some(d) = self.given_dict(w.scope, p, false) {
             self.evidence[w.id].ev = Some(Ev::Dict(d));
             return Ok(true);
@@ -1928,7 +2249,9 @@ impl Infer<'_> {
             return Ok(true);
         }
         self.check_limits(w, p)?;
-        if !flex.is_empty() && self.may_be_given(w.scope, p) {
+        if !flex.is_empty()
+            && (self.may_be_given(w.scope, p) || p.args.iter().any(|t| self.waits_for_family(t)))
+        {
             return Ok(false);
         }
         let choice = self.choose(p, !flex.is_empty());
@@ -1942,6 +2265,15 @@ impl Infer<'_> {
                     }
                     e.insert(t);
                 }
+            }
+            for (a, b) in self.instance(inst).equalities.clone() {
+                let at = |t: &Ty| t.map_gen(&|g| sub[&g].clone());
+                let id = self.new_evidence(equality(at(&a), at(&b)), Some(w.id));
+                self.wanted.push(Wanted {
+                    id,
+                    depth: w.depth + 1,
+                    ..*w
+                });
             }
             let context = instance_context(&self.instance(inst).context, &sub);
             *self.led_to.entry(w.root).or_default() += context.len();
@@ -2089,11 +2421,15 @@ impl Infer<'_> {
         }
         if !chosen {
             for (w, p, _) in &other {
-                let p = display_pred(p);
-                self.fail(
-                    w,
-                    format!("ambiguous type variable: cannot choose an instance for '{p}'"),
-                );
+                let e = if p.class == EQUAL {
+                    format!("could not decide whether '{}' holds", display_pred(p))
+                } else {
+                    format!(
+                        "ambiguous type variable: cannot choose an instance for '{}'",
+                        display_pred(p)
+                    )
+                };
+                self.fail(w, e);
             }
         }
     }
@@ -2112,6 +2448,7 @@ impl Infer<'_> {
 
     /// The result `r` of a top-level group, or the first error in the source of a constraint.
     fn first_failure(&self, r: R<()>) -> R<()> {
+        self.check_reductions()?;
         match self.failed.values().min() {
             Some((place, e)) => Err(at_place(*place, e)),
             None => r,
@@ -2167,6 +2504,9 @@ impl Infer<'_> {
 }
 
 fn display_pred(p: &Pred) -> String {
+    if let (EQUAL, [a, b]) = (p.class.as_str(), &p.args[..]) {
+        return format!("{} ~ {}", display_ty(a), display_ty(b));
+    }
     display_constraint(&p.class, &p.args)
 }
 
@@ -2212,7 +2552,9 @@ impl Infer<'_> {
             let mut conv = TyConv {
                 inf: self,
                 depth: 0,
-                vars: BTreeMap::new(),
+                marks: 0,
+                wild: false,
+                vars: self.scoped_tvars.clone(),
                 allow_new: true,
                 next: Box::new(|| {
                     let v = counter.get();
@@ -2226,35 +2568,159 @@ impl Infer<'_> {
         for _ in &pending {
             self.fresh();
         }
+        self.uses_forall |= t.has_forall();
+        let (preds, equalities) = split_equalities(preds);
+        for (a, b) in equalities {
+            self.unify_at(&a, &b, "a type annotation")?;
+        }
         Ok((preds, t))
     }
 
     fn op_expr(&mut self, oe: &CstNode) -> R<Ty> {
         let nts = oe.child_rules("NegTerm");
         let ops = op_nodes(oe);
-        if let [nt] = nts[..]
-            && ops.is_empty()
-        {
+        self.op_seq(&nts, &ops)
+    }
+
+    /// The operands `nts` with the operators `ops` between them.
+    fn op_seq(&mut self, nts: &[&CstNode], ops: &[&CstNode]) -> R<Ty> {
+        if let [nt] = nts[..] {
             let t = self.app_expr(nt.child_rule("AppExpr").ok_or("empty term")?)?;
             if is_negated(nt) {
                 self.negated(nt, &t);
             }
             return Ok(t);
         }
+        self.hint = None;
         let mut terms = Vec::with_capacity(nts.len());
-        for nt in &nts {
+        for nt in nts {
             let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
             terms.push(self.app_expr(ae)?);
+            // `f $ e` is checked like `f e`. All that follows is `e`, because no operator
+            // binds more loosely.
+            if self.uses_forall && terms.len() == 1 && !is_negated(nt) && self.is_apply(ops[0]) {
+                let f = terms.remove(0);
+                let (op, _) = self.op_occ(ops[0], ops[0])?;
+                let what = "operator '$'";
+                let rest = |s: &mut Self| s.op_seq(&nts[1..], &ops[1..]);
+                return self.apply(
+                    &f,
+                    || key(ops[0]),
+                    what,
+                    rest,
+                    |s, t| {
+                        let res = s.fresh();
+                        s.unify(&op, &funs(vec![f.clone(), t], res.clone()))
+                            .map_err(|e| format!("{e} in {what}"))?;
+                        Ok(res)
+                    },
+                );
+            }
         }
         let mut op_tys = Vec::with_capacity(ops.len());
-        let fixities = op_fixities_of(&ops, |o| {
+        let fixities = op_fixities_of(ops, |o| {
             let (t, fixity) = self.op_occ(o, o)?;
             op_tys.push(t);
             Ok(fixity)
         })?;
         let neg: Vec<bool> = nts.iter().map(|nt| is_negated(nt)).collect();
         let tree = resolve_ops(&neg, &fixities)?;
-        self.op_tree(&tree, &nts, &terms, &fixities, &op_tys)
+        self.op_tree(&tree, nts, &terms, &fixities, &op_tys)
+    }
+
+    /// Whether `op` is the `$` of the Prelude.
+    fn is_apply(&self, op: &CstNode) -> bool {
+        op_text(op) == "$"
+            && self.lookup_local("$").is_none()
+            && self.lookup_value("$").is_ok_and(|v| v.module == "Prelude")
+    }
+
+    /// The result of the function type `f` at the argument `arg` of the node `at`. `plain`
+    /// gives it for an argument whose type is not quantified.
+    fn apply(
+        &mut self,
+        f: &Ty,
+        at: impl FnOnce() -> Key,
+        what: &str,
+        arg: impl FnOnce(&mut Self) -> R<Ty>,
+        plain: impl FnOnce(&mut Self, Ty) -> R<Ty>,
+    ) -> R<Ty> {
+        self.hint = None;
+        let f = self.uses_forall.then(|| self.prune(f));
+        let param = f.as_ref().and_then(Ty::as_fun);
+        let Some((p, r)) = param.filter(|(p, _)| self.has_forall(p)) else {
+            let t = arg(self)?;
+            return plain(self, t);
+        };
+        if let Some(t) = self.checked(at, p, what, arg)? {
+            self.unify_at(p, &t, what)?;
+        }
+        Ok(r.clone())
+    }
+
+    /// Infers the expression of the node `at`, whose type should be `want`. Returns its type,
+    /// or nothing if `want` is quantified and the expression has that type (ADR 0183).
+    fn checked(
+        &mut self,
+        at: impl FnOnce() -> Key,
+        want: &Ty,
+        what: &str,
+        infer: impl FnOnce(&mut Self) -> R<Ty>,
+    ) -> R<Option<Ty>> {
+        self.hint = None;
+        let Ty::Forall(q) = self.prune(want) else {
+            if self.has_forall(want) {
+                self.hint = Some(want.clone());
+            }
+            return infer(self).map(Some);
+        };
+        let outer = self.level;
+        self.level += 1;
+        let vars: Vec<Ty> = (0..q.nvars).map(|_| self.fresh_rigid()).collect();
+        let (ty, preds) = q.at(&vars);
+        let mut names = Vec::new();
+        let givens: Vec<Given> = preds
+            .into_iter()
+            .map(|pred| {
+                self.fresh_dict += 1;
+                let name = format!("_qdict{}", self.fresh_dict);
+                names.push(name.clone());
+                Given {
+                    pred,
+                    dict: Dict::Param(name),
+                    last: false,
+                }
+            })
+            .collect();
+        if self.has_forall(&ty) {
+            self.hint = Some(ty.clone());
+        }
+        let r = self.with_givens(&givens, |s| {
+            let t = infer(s)?;
+            s.unify_at(&ty, &t, what)
+        });
+        self.level = outer;
+        r?;
+        self.solve(outer, &[], &mut Vec::new(), false)?;
+        if !names.is_empty() {
+            self.quantified_args.insert(at(), names);
+        }
+        Ok(None)
+    }
+
+    /// Infers the value `at` of the field `f`, whose type is `want`.
+    fn field_value(
+        &mut self,
+        at: impl FnOnce() -> Key,
+        want: &Ty,
+        f: &str,
+        infer: impl FnOnce(&mut Self) -> R<Ty>,
+    ) -> R<()> {
+        let what = format!("the field '{f}'");
+        match self.checked(at, want, &what, infer)? {
+            Some(t) => self.unify_at(want, &t, &what),
+            None => Ok(()),
+        }
     }
 
     fn op_tree(
@@ -2336,6 +2802,7 @@ impl Infer<'_> {
     }
 
     fn app_expr(&mut self, ae: &CstNode) -> R<Ty> {
+        let hint = self.hint.take();
         if let Some(c) = ae.child_rule("CaseExpr") {
             return self.case_expr(c);
         }
@@ -2346,27 +2813,116 @@ impl Infer<'_> {
             let blk = l.child_rule("Block").ok_or("bad let")?;
             let body = l.child_rule("Expr").ok_or("bad let")?;
             let decls = blk.child_rules("LetDecl");
-            return self.local_bindings(&decls, |s| s.expr(body));
+            return self.local_bindings(&decls, |s| {
+                s.hint = hint;
+                s.expr(body)
+            });
         }
         if let Some(i) = ae.child_rule("IfExpr") {
             return self.if_expr(i);
         }
         if let Some(l) = ae.child_rule("LamExpr") {
-            return self.lam_expr(l);
+            return self.lam_expr(l, hint);
         }
+        self.here = place(ae);
         let ses = ae.child_rules("SimpleExpr");
         let mut it = ses.iter();
         let head = it.next().ok_or("empty application")?;
-        let mut f = self.simple_expr(head)?;
+        if ses.len() == 1 {
+            self.hint = hint;
+        }
+        let type_args = ae.child_rules("TypeArg");
+        let mut f = if type_args.is_empty() {
+            self.simple_expr(head)?
+        } else {
+            self.type_application(ae, head, &type_args)?
+        };
         for a in it {
-            let at = self.simple_expr(a)?;
-            let r = self.fresh();
             let what = format!("the argument '{}'", text(a));
-            self.unify_at(&f, &fun(at, r.clone()), &what)?;
-            f = r;
+            f = self.apply(
+                &f,
+                || key(a),
+                &what,
+                |s| s.simple_expr(a),
+                |s, at| {
+                    let r = s.fresh();
+                    s.unify_at(&f, &fun(at, r.clone()), &what)?;
+                    Ok(r)
+                },
+            )?;
         }
         self.record_type(ae, &f);
         Ok(f)
+    }
+
+    /// `head @t1 @t2`, whose type arguments come before the other arguments.
+    fn type_application(&mut self, ae: &CstNode, head: &CstNode, type_args: &[&CstNode]) -> R<Ty> {
+        let shown = |a: &CstNode| format!("the type argument '{}'", text(a));
+        let mut names = ae.children.iter().filter(|c| !c.is_token).skip(1);
+        names.find(|c| c.kind == "SimpleExpr");
+        if let Some(a) = names.find(|c| c.kind == "TypeArg") {
+            return Err(format!("{} must come before the arguments", shown(a)));
+        }
+        if !takes_type_args(head) {
+            return Err(format!(
+                "{} needs a name with a type signature before it, but '{}' is none",
+                shown(type_args[0]),
+                text(head)
+            ));
+        }
+        let mut args = type_args
+            .iter()
+            .map(|a| self.type_arg(a.child_rule("TypeAtom").ok_or("bad type argument")?))
+            .collect::<R<Vec<_>>>()?;
+        // Those of `(f @t1) @t2` around this application come later.
+        args.append(&mut self.type_args);
+        self.type_args = args;
+        let t = self.simple_expr(head)?;
+        if !self.type_args.is_empty() {
+            self.type_args.clear();
+            return Err(format!(
+                "'{}' has too many type arguments for its type",
+                text(ae)
+            ));
+        }
+        Ok(t)
+    }
+
+    /// The type that a type argument stands for. Its `_` are new variables.
+    fn type_arg(&mut self, at: &CstNode) -> R<TypeArg> {
+        if at.child_rule("Underscore").is_some() {
+            return Ok(None);
+        }
+        let counter = std::cell::Cell::new(0u32);
+        let mut conv = TyConv {
+            inf: self,
+            depth: 1,
+            marks: 0,
+            wild: true,
+            vars: self.scoped_tvars.clone(),
+            allow_new: false,
+            next: Box::new(|| {
+                let v = counter.get();
+                counter.set(v + 1);
+                Ty::Gen(v)
+            }),
+        };
+        let t = conv.type_atom(at)?;
+        conv.no_quantified(std::slice::from_ref(&t))?;
+        drop(conv);
+        let vars: Vec<Ty> = (0..counter.get()).map(|_| self.fresh()).collect();
+        Ok(Some(t.map_gen(&|i| vars[i as usize].clone())))
+    }
+
+    /// Fails if a type argument follows the name `raw`, whose type has no order of variables.
+    fn check_signed(&mut self, raw: &str, signed: impl FnOnce(&Self) -> bool) -> R<()> {
+        if self.type_args.is_empty() || signed(self) {
+            return Ok(());
+        }
+        self.type_args.clear();
+        Err(format!(
+            "'{raw}' takes no type argument, because it has no type signature"
+        ))
     }
 
     fn var_occ(&mut self, node: &CstNode, raw: &str) -> R<Ty> {
@@ -2378,6 +2934,7 @@ impl Infer<'_> {
         if split_qual(raw).is_none()
             && let Some(lv) = self.lookup_local(raw).cloned()
         {
+            self.check_signed(raw, |_| lv.signed)?;
             let (t, ids) = self.use_local(at, raw, &lv);
             self.occ_raw.push((
                 key(node),
@@ -2391,7 +2948,14 @@ impl Infer<'_> {
         }
         if is_conname(raw) {
             if let Ok(c) = self.lookup_ctor(raw) {
-                let (t, preds) = self.instantiate(&c.scheme);
+                let order = if self.type_args.is_empty() {
+                    None
+                } else {
+                    let name = (c.module.clone(), c.name.clone());
+                    let orders = [&self.own_ctor_type_args, &self.prog.ctor_type_args];
+                    orders.iter().find_map(|o| o.get(&name)).cloned()
+                };
+                let (t, preds) = self.instantiate_in(&c.scheme, order.as_deref());
                 let ids = preds.into_iter().map(|p| self.want(at, p)).collect();
                 self.occ_raw.push((
                     key(node),
@@ -2409,6 +2973,7 @@ impl Infer<'_> {
                         "unidirectional pattern synonym '{raw}' cannot be used in an expression"
                     ));
                 }
+                self.check_signed(raw, |_| false)?;
                 let sym = ps.builder_sym.clone().unwrap_or_default();
                 let (t, _) = self.instantiate(&ps.scheme);
                 self.occ_raw.push((
@@ -2427,6 +2992,10 @@ impl Infer<'_> {
             return Err(self.lookup_ctor(raw).unwrap_err());
         }
         let v = self.lookup_value(raw)?;
+        self.check_signed(raw, |s| {
+            let name = (v.module.clone(), v.name.clone());
+            !s.own_unsigned.contains(&name) && !s.prog.unsigned.contains(&name)
+        })?;
         let (t, preds) = match &v.kind {
             ValKind::Method { class } => {
                 let (t, preds) = self.instantiate(&v.scheme);
@@ -2451,6 +3020,9 @@ impl Infer<'_> {
 
     fn simple_expr(&mut self, se: &CstNode) -> R<Ty> {
         let recs = se.child_rules("RecordBraces");
+        if !recs.is_empty() || se.child_rule("BracketedExpr").is_none() {
+            self.hint = None;
+        }
         let t = if !recs.is_empty() {
             self.record_expr(se, &recs)?
         } else {
@@ -2579,6 +3151,7 @@ impl Infer<'_> {
     }
 
     fn bracketed(&mut self, be: &CstNode) -> R<Ty> {
+        let hint = self.hint.take();
         if let Some(ts) = be.child_rule("TupleSection") {
             let slots = ts.child_rules("TupleSlot");
             let mut all_tys = Vec::with_capacity(slots.len());
@@ -2626,7 +3199,10 @@ impl Infer<'_> {
         }
         match es.len() {
             0 => Ok(tcon("()")),
-            1 => self.expr(es[0]),
+            1 => {
+                self.hint = hint;
+                self.expr(es[0])
+            }
             _ => {
                 let ts = es.iter().map(|e| self.expr(e)).collect::<R<Vec<_>>>()?;
                 Ok(tuple(ts))
@@ -2729,7 +3305,9 @@ impl Infer<'_> {
         Ok(a)
     }
 
-    fn lam_expr(&mut self, l: &CstNode) -> R<Ty> {
+    /// A lambda. The parameters that are quantified in the type `hint`, which the lambda should
+    /// have, get those types (ADR 0183).
+    fn lam_expr(&mut self, l: &CstNode, hint: Option<Ty>) -> R<Ty> {
         if let Some(blk) = l.child_rule("Block") {
             let arg = self.fresh();
             let res = self.fresh();
@@ -2751,7 +3329,22 @@ impl Infer<'_> {
                 args.push(t);
                 binds.extend(b);
             }
-            let r = s.with_pattern_vars(binds, |s| s.expr(body))?;
+            let mut hint = hint.map(|t| s.zonk(&t));
+            for t in &args {
+                let known = hint.as_ref().and_then(Ty::as_fun);
+                let Some((p, r)) = known.map(|(p, r)| (p.clone(), r.clone())) else {
+                    hint = None;
+                    break;
+                };
+                if s.has_forall(&p) {
+                    s.unify_at(&p, t, "a parameter of a lambda")?;
+                }
+                hint = Some(r);
+            }
+            let r = s.with_pattern_vars(binds, |s| {
+                s.hint = hint.filter(|t| s.has_forall(t));
+                s.expr(body)
+            })?;
             Ok(funs(args, r))
         })
     }
@@ -3053,12 +3646,12 @@ impl Infer<'_> {
                         .iter()
                         .position(|x| *x == f)
                         .ok_or_else(|| format!("{err_label} has no field '{f}'"))?;
-                    let et = if let Some(e) = fb.child_rule("Expr") {
-                        self.expr(e)?
-                    } else {
-                        self.var_occ(fb, &f)?
-                    };
-                    self.unify_at(&args[idx], &et, &format!("the field '{f}'"))?;
+                    match fb.child_rule("Expr") {
+                        Some(e) => self.field_value(|| key(e), &args[idx], &f, |s| s.expr(e))?,
+                        None => {
+                            self.field_value(|| key(fb), &args[idx], &f, |s| s.var_occ(fb, &f))?;
+                        }
+                    }
                 }
                 if has_dots {
                     let mut wild_occs = Vec::new();
@@ -3066,9 +3659,12 @@ impl Infer<'_> {
                         if seen.contains(f) {
                             continue;
                         }
-                        let (et, raw_occ) = self.resolve_implicit_var(recs[0], f)?;
-                        self.unify_at(&args[idx], &et, &format!("the field '{f}'"))?;
-                        wild_occs.push(raw_occ);
+                        let at = || wild_field_key(recs[0], f);
+                        self.field_value(at, &args[idx], f, |s| {
+                            let (t, raw_occ) = s.resolve_implicit_var(recs[0], f)?;
+                            wild_occs.push(raw_occ);
+                            Ok(t)
+                        })?;
                     }
                     self.wild_records_raw.push((key(recs[0]), wild_occs));
                 }
@@ -3106,12 +3702,10 @@ impl Infer<'_> {
                         ci.name
                     ));
                 }
-                let et = if let Some(e) = fb.child_rule("Expr") {
-                    self.expr(e)?
-                } else {
-                    self.var_occ(fb, n)?
-                };
-                self.unify_at(&args[idx], &et, &format!("the field '{n}'"))?;
+                match fb.child_rule("Expr") {
+                    Some(e) => self.field_value(|| key(e), &args[idx], n, |s| s.expr(e))?,
+                    None => self.field_value(|| key(fb), &args[idx], n, |s| s.var_occ(fb, n))?,
+                }
             }
             t = res;
         }
@@ -3179,6 +3773,7 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
                 n,
                 LocalVar {
                     scheme: Scheme::mono(t),
+                    signed: true,
                     group: None,
                     closed: false,
                 },
@@ -3306,6 +3901,7 @@ impl Infer<'_> {
     }
 
     fn pat_app(&mut self, ae: &CstNode) -> R<PatRes> {
+        no_type_args(ae)?;
         let ses = ae.child_rules("SimpleExpr");
         if ses.len() == 1 {
             return self.pat_simple(ses[0]);
@@ -3748,7 +4344,77 @@ fn has_gen(t: &Ty, i: u32) -> bool {
     match t {
         Ty::Gen(j) => *j == i,
         Ty::App(a, b) => has_gen(a, i) || has_gen(b, i),
+        Ty::Forall(q) => q.types().any(|t| has_gen(t, i)),
         _ => false,
+    }
+}
+
+/// The type variables of the signature `sig` in the order of type arguments: that of its
+/// `forall`, or else of the first uses.
+fn written_type_vars(sig: &CstNode) -> Vec<String> {
+    fn go(n: &CstNode, out: &mut Vec<String>) {
+        if n.kind == "KindSig" {
+            return;
+        }
+        if n.kind == "TypeAtom"
+            && let Some(v) = n.child_rule("VarId").map(text)
+            && !out.contains(&v)
+        {
+            out.push(v);
+        }
+        n.children.iter().for_each(|c| go(c, out));
+    }
+    if let Some(fa) = sig.child_rule("Forall") {
+        return forall_vars(fa);
+    }
+    let mut out = Vec::new();
+    go(sig, &mut out);
+    out
+}
+
+fn forall_vars(fa: &CstNode) -> Vec<String> {
+    let params = fa.child_rules("TyParam");
+    let names = params.iter().filter_map(|p| p.child_rule("VarId"));
+    names.map(text).collect()
+}
+
+/// Fails if the pattern or the left-hand side `ae` has a type argument.
+fn no_type_args(ae: &CstNode) -> R<()> {
+    match ae.child_rule("TypeArg") {
+        Some(a) => Err(format!(
+            "the type argument '{}' in a pattern is not supported (an as-pattern has no white space before '@')",
+            text(a)
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Whether `se` is a name that can take type arguments, maybe in parentheses and with other
+/// type arguments.
+fn takes_type_args(se: &CstNode) -> bool {
+    if se.child_rule("RecordBraces").is_some() {
+        return false;
+    }
+    let inner = se.child_rule("BracketedExpr").and_then(|be| {
+        let [e] = be.child_rules("Expr")[..] else {
+            return None;
+        };
+        let parts: Vec<&CstNode> = be.children.iter().filter(|c| !c.is_token).collect();
+        let oe = e.child_rule("OpExpr")?;
+        let [nt] = oe.child_rules("NegTerm")[..] else {
+            return None;
+        };
+        let plain = e.child_rule("TypeExpr").is_none()
+            && parts
+                .iter()
+                .all(|c| matches!(c.kind.as_str(), "Expr" | "RParen"))
+            && op_nodes(oe).is_empty()
+            && !is_negated(nt);
+        nt.child_rule("AppExpr").filter(|_| plain)
+    });
+    match inner {
+        Some(ae) => matches!(ae.child_rules("SimpleExpr")[..], [se] if takes_type_args(se)),
+        None => se.child_rule("QName").is_some(),
     }
 }
 
@@ -4028,6 +4694,27 @@ impl Infer<'_> {
                     args.push(pt);
                     binds.extend(b);
                 }
+                // A pattern that is not a variable takes a quantified argument at one type.
+                let mut known = s.uses_forall.then(|| s.prune(t));
+                for arg in &mut args {
+                    let Some((p, r)) = known
+                        .as_ref()
+                        .and_then(Ty::as_fun)
+                        .map(|(p, r)| (s.prune(p), s.prune(r)))
+                    else {
+                        break;
+                    };
+                    if let Ty::Forall(q) = &p
+                        && q.preds.is_empty()
+                        && !matches!(s.prune(arg), Ty::Var(_))
+                    {
+                        let vars: Vec<Ty> = (0..q.nvars).map(|_| s.fresh_instance()).collect();
+                        let want = q.at(&vars).0;
+                        s.unify_at(&want, arg, "a pattern of an argument")?;
+                        *arg = p.clone();
+                    }
+                    known = Some(r);
+                }
                 let res = s.fresh();
                 // `funbind_head` has no name for the equations of a builder.
                 let name = match funbind_head(fb) {
@@ -4047,6 +4734,7 @@ impl Infer<'_> {
 
     fn fun_rhs(&mut self, rhs: &CstNode, res: &Ty, name: &str) -> R<()> {
         if let Some(e) = rhs.child_rule("Expr") {
+            self.hint = self.has_forall(res).then(|| res.clone());
             let t = self.expr(e)?;
             return self.unify_at(res, &t, &format!("the body of '{name}'"));
         }
@@ -4086,7 +4774,7 @@ impl Infer<'_> {
 
     /// Converts a signature into a scheme, returning any top-level `forall` bindings
     /// `(var_name, gen_index)` for `ScopedTypeVariables`.
-    fn sig_scheme_with_scoped(&self, te: &CstNode) -> R<(Scheme, Vec<(String, u32)>)> {
+    fn sig_scheme_with_scoped(&self, te: &CstNode) -> R<(Scheme, Vec<(String, Ty)>)> {
         let counter = std::cell::Cell::new(0u32);
         let mut vars = self.scoped_tvars.clone();
         let mut scoped = Vec::new();
@@ -4096,13 +4784,15 @@ impl Infer<'_> {
                     let idx = counter.get();
                     counter.set(idx + 1);
                     vars.insert(v.clone(), Ty::Gen(idx));
-                    scoped.push((v, idx));
+                    scoped.push((v, Ty::Gen(idx)));
                 }
             }
         }
         let mut conv = TyConv {
             inf: self,
             depth: 0,
+            marks: 0,
+            wild: false,
             vars,
             allow_new: true,
             next: Box::new(|| {
@@ -4112,10 +4802,13 @@ impl Infer<'_> {
             }),
         };
         let (preds, ty) = conv.type_expr(te)?;
+        let (preds, equalities) = split_equalities(preds);
+        self.check_equalities(te, &equalities)?;
         Ok((
             Scheme {
                 ngen: counter.get(),
                 preds,
+                equalities,
                 ty,
             },
             scoped,
@@ -4123,38 +4816,26 @@ impl Infer<'_> {
     }
 
     /// Checks a binding against its signature with dictionary parameters `params` for
-    /// the signature's context.
-    fn check_sig(
-        &mut self,
-        name: &str,
-        scheme: &Scheme,
-        params: &[String],
-        body: &dyn Fn(&mut Self, &Ty) -> R<()>,
-    ) -> R<()> {
-        self.check_sig_scoped(name, scheme, params, &[], None, body)
-    }
-
+    /// the signature's context. `scoped` are the type variables that the body can use.
     fn check_sig_scoped(
         &mut self,
         name: &str,
         scheme: &Scheme,
         params: &[String],
-        scoped: &[(String, u32)],
+        scoped: &[(String, Ty)],
         own: Option<(&Pred, &Dict)>,
         body: &dyn Fn(&mut Self, &Ty) -> R<()>,
     ) -> R<()> {
         let outer = self.level;
         self.level += 1;
         let skolems: Vec<Ty> = (0..scheme.ngen).map(|_| self.fresh_rigid()).collect();
+        self.uses_forall |= scheme.ty.has_forall();
         let ty = scheme.ty.map_gen(&|i| skolems[i as usize].clone());
         let saved_scoped: Vec<(String, Option<Ty>)> = scoped
             .iter()
-            .map(|(v, idx)| {
-                (
-                    v.clone(),
-                    self.scoped_tvars
-                        .insert(v.clone(), skolems[*idx as usize].clone()),
-                )
+            .map(|(v, t)| {
+                let t = t.map_gen(&|i| skolems[i as usize].clone());
+                (v.clone(), self.scoped_tvars.insert(v.clone(), t))
             })
             .collect();
         let at_skolems = |p: &Pred| p.map(|t| t.map_gen(&|i| skolems[i as usize].clone()));
@@ -4172,7 +4853,10 @@ impl Infer<'_> {
             }))
             .collect();
         let start = self.evidence.len();
-        let r = self.with_givens(&givens, |s| body(s, &ty));
+        let equalities = map_equalities(&scheme.equalities, |t| {
+            t.map_gen(&|i| skolems[i as usize].clone())
+        });
+        let r = self.with_assumptions(&givens, &equalities, |s| body(s, &ty));
         self.level = outer;
         for (v, old) in saved_scoped {
             match old {
@@ -4195,7 +4879,7 @@ impl Infer<'_> {
     fn binding_group(&mut self, decls: &[&CstNode], top: bool) -> R<()> {
         let g = group_decls(decls);
         let mut schemes: BTreeMap<String, Scheme> = BTreeMap::new();
-        let mut sig_scoped: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+        let mut sig_scoped: BTreeMap<String, Vec<(String, Ty)>> = BTreeMap::new();
         for (n, te) in &g.sigs {
             let (sc, scoped) = self.sig_scheme_with_scoped(te)?;
             schemes.insert(n.clone(), sc);
@@ -4217,9 +4901,19 @@ impl Infer<'_> {
         if self.extensions.is_on("AllowAmbiguousTypes") {
             return Ok(());
         }
+        let decided = self.decided_vars(s);
         let undecided = s.preds.iter().find(|p| {
-            (0..s.ngen).any(|i| !has_gen(&s.ty, i) && p.args.iter().any(|t| has_gen(t, i)))
+            (0..s.ngen).any(|i| !decided.contains(&i) && p.args.iter().any(|t| has_gen(t, i)))
         });
+        if undecided.is_none()
+            && let Some(t) = self.ambiguous_family(s, &decided)
+        {
+            let e = format!(
+                "ambiguous type variable: the type of '{name}' does not decide the types in '{}'",
+                display_ty(&t)
+            );
+            return Err(at_place(place(node), &e));
+        }
         match undecided {
             Some(p) => {
                 let p = display_pred(p);
@@ -4257,7 +4951,7 @@ impl Infer<'_> {
         &mut self,
         g: &Group,
         schemes: &mut BTreeMap<String, Scheme>,
-        sig_scoped: &BTreeMap<String, Vec<(String, u32)>>,
+        sig_scoped: &BTreeMap<String, Vec<(String, Ty)>>,
         top: bool,
     ) -> R<()> {
         // The bindings to infer, each under the name of its first variable.
@@ -4316,7 +5010,7 @@ impl Infer<'_> {
                     .collect(),
             );
         }
-        self.publish(schemes, top, None, true);
+        self.publish(schemes, top, None, true, true);
         for comp in sccs(&order, &deps) {
             let comp: Vec<&Binding> = comp.iter().map(|id| &bindings[id]).collect();
             self.infer_scc(&comp, schemes, top)?;
@@ -4365,9 +5059,13 @@ impl Infer<'_> {
         top: bool,
         group: Option<usize>,
         closed: bool,
+        signed: bool,
     ) {
         for (n, s) in schemes {
             if top {
+                if !signed {
+                    self.own_unsigned.insert((self.module.clone(), n.clone()));
+                }
                 if let Some(v) = self.own_top.get_mut(n) {
                     v.scheme = s.clone();
                 }
@@ -4375,6 +5073,7 @@ impl Infer<'_> {
             }
             let v = LocalVar {
                 scheme: s.clone(),
+                signed,
                 group,
                 closed: closed && self.is_decided(s),
             };
@@ -4470,7 +5169,7 @@ impl Infer<'_> {
             };
             tys.insert(n.clone(), t);
         }
-        self.publish(&mono, top, None, false);
+        self.publish(&mono, top, None, false, false);
         let r = comp.iter().try_for_each(|b| match b {
             Binding::Fun(n, cls) => self.clauses(cls, &tys[*n]),
             Binding::Pat(pb, _) => {
@@ -4555,16 +5254,18 @@ impl Infer<'_> {
                 ));
             }
         }
-        let preds: Vec<Pred> = params
-            .iter()
-            .map(|(p, _)| p.map(|t| gen_over(&self.zonk(t), &quant)))
-            .collect();
+        let (equal, params): (Vec<_>, Vec<_>) =
+            params.into_iter().partition(|(p, _)| p.class == EQUAL);
+        let of_scheme = |p: &Pred| p.map(|t| gen_over(&self.zonk(t), &quant));
+        let preds: Vec<Pred> = params.iter().map(|(p, _)| of_scheme(p)).collect();
+        let (_, equalities) = split_equalities(equal.iter().map(|(p, _)| of_scheme(p)).collect());
         let dicts: Vec<String> = params.iter().map(|(_, d)| d.clone()).collect();
         let mut inferred = BTreeMap::new();
         for n in mono.keys() {
             let s = Scheme {
                 ngen: quant.len() as u32,
                 preds: preds.clone(),
+                equalities: equalities.clone(),
                 ty: gen_over(&self.zonk(&tys[n]), &quant),
             };
             inferred.insert(n.clone(), s);
@@ -4594,7 +5295,7 @@ impl Infer<'_> {
             self.local_groups[i].quant = quant;
             self.local_groups[i].params = params;
         }
-        self.publish(&inferred, top, group, closed);
+        self.publish(&inferred, top, group, closed, false);
         schemes.extend(inferred);
         Ok(())
     }
@@ -4809,7 +5510,8 @@ pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
 }
 
 enum ExportItemSpec {
-    Entity(String, Option<SubSpec>),
+    /// Whether the name follows the word `type`, which an operator needs.
+    Entity(String, Option<SubSpec>, bool),
     /// `pattern P` (ADR 0202).
     Pattern(String),
     Module(String),
@@ -4848,7 +5550,8 @@ fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
                         .collect(),
                 };
                 let listed = subs.all || !subs.names.is_empty();
-                Some(ExportItemSpec::Entity(n, listed.then_some(subs)))
+                let is_type = ei.has_token("type");
+                Some(ExportItemSpec::Entity(n, listed.then_some(subs), is_type))
             })
             .collect(),
     )
@@ -4863,7 +5566,8 @@ pub fn is_exported(root: &CstNode, raw: &str) -> bool {
                 .map(text)
                 .unwrap_or_else(|| "Main".to_owned());
             ex.iter().any(|item| match item {
-                ExportItemSpec::Entity(n, _) | ExportItemSpec::Pattern(n) => n == raw,
+                ExportItemSpec::Entity(n, _, is_type) => n == raw && !is_type,
+                ExportItemSpec::Pattern(n) => n == raw,
                 ExportItemSpec::Module(m) => m == &self_mod && raw != "main",
             })
         }
@@ -4884,10 +5588,23 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         subst: Vec::new(),
         levels: Vec::new(),
         rigid: Vec::new(),
+        instantiated: Vec::new(),
+        uses_forall: false,
+        hint: None,
+        quantified_args: HashMap::new(),
         level: 0,
         wanted: Vec::new(),
         evidence: Vec::new(),
         given_scopes: vec![GivenScope::default()],
+        has_closed_scopes: false,
+        has_assumed_vars: false,
+        families: prog.families.clone(),
+        own_family_instances: Vec::new(),
+        reductions: std::cell::Cell::new(0),
+        has_class_equalities: prog.classes.values().any(|c| !c.equalities.is_empty()),
+        expanded: BTreeSet::new(),
+        stuck: Vec::new(),
+        here: (0, 0),
         given_scope: 0,
         solved: BTreeMap::new(),
         led_to: BTreeMap::new(),
@@ -4905,6 +5622,9 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         local_fixities: Fixities::new(),
         op_fixities: HashMap::new(),
         scoped_tvars: BTreeMap::new(),
+        type_args: Vec::new(),
+        own_ctor_type_args: BTreeMap::new(),
+        own_unsigned: BTreeSet::new(),
         occ_raw: Vec::new(),
         wild_records_raw: Vec::new(),
         lit_raw: Vec::new(),
@@ -5054,7 +5774,18 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     let own_pat_syns: Vec<PatSynInfo> = inf.own_pat_syns.clone();
     let new_classes = std::mem::take(&mut inf.new_classes);
     let new_instances = std::mem::take(&mut inf.new_instances);
+    let ctor_type_args = std::mem::take(&mut inf.own_ctor_type_args);
+    let unsigned = std::mem::take(&mut inf.own_unsigned);
+    let families = std::mem::take(&mut inf.families);
+    let family_instances = std::mem::take(&mut inf.own_family_instances);
     drop(inf);
+    prog.families = families;
+    for i in family_instances {
+        let of_family = prog.family_instances.entry(i.family.clone());
+        of_family.or_default().push(i);
+    }
+    prog.ctor_type_args.extend(ctor_type_args);
+    prog.unsigned.extend(unsigned);
     prog.classes.extend(new_classes);
     prog.instances.extend(new_instances);
     prog.ifaces.insert(m.name.clone(), iface);
@@ -5116,6 +5847,7 @@ impl<'p> Infer<'p> {
                 scheme: Scheme {
                     ngen: 1,
                     preds: Vec::new(),
+                    equalities: Vec::new(),
                     ty: funs(vec![Ty::Gen(0), list(Ty::Gen(0))], list(Ty::Gen(0))),
                 },
                 fields: Vec::new(),
@@ -5231,7 +5963,8 @@ impl<'p> Infer<'p> {
                     }
                     return Err(format!("module '{module}' does not export '{n}'{note}"));
                 }
-                if !is_conname(n) && !n.starts_with(':') && iface.values.contains_key(n) {
+                if !is_type && !is_conname(n) && !n.starts_with(':') && iface.values.contains_key(n)
+                {
                     vals.insert(n.clone());
                 } else if iface.types.contains_key(n) {
                     tys.insert(n.clone());
@@ -5267,7 +6000,15 @@ impl<'p> Infer<'p> {
                             "module '{module}' does not export '{n}({s})'{note}"
                         ));
                     }
-                    if is_conname(&s) || s.starts_with(':') {
+                    let is_associated = |t: &TypeEntity| match (t, &iface.types[n]) {
+                        (TypeEntity::Family { class, .. }, TypeEntity::Class { qual }) => {
+                            class.as_ref() == Some(qual)
+                        }
+                        _ => false,
+                    };
+                    if iface.types.get(&s).is_some_and(is_associated) {
+                        tys.insert(s);
+                    } else if is_conname(&s) || s.starts_with(':') {
                         cons.insert(s);
                     } else {
                         vals.insert(s);
@@ -5369,6 +6110,7 @@ impl<'p> Infer<'p> {
                 self.scope.add_type(name, class);
             }
         }
+        self.declare_families(decls)?;
         self.check_deriving(decls)?;
         // Type synonyms, after the ones that they use (ADR 0230).
         for (name, tsd) in synonyms_in_order(&self.module, decls)? {
@@ -5386,6 +6128,8 @@ impl<'p> Infer<'p> {
             let (_, rhs) = TyConv {
                 inf: self,
                 depth: 0,
+                marks: 0,
+                wild: false,
                 vars,
                 allow_new: false,
                 next: Box::new(|| tcon("?")),
@@ -5400,6 +6144,7 @@ impl<'p> Infer<'p> {
             self.scope.add_type(qual, synonym.clone());
             self.scope.add_type(name, synonym);
         }
+        self.declare_family_instances(decls)?;
         // Constructors and fields.
         for dd in datas {
             self.declare_data(m, dd)?;
@@ -5517,6 +6262,7 @@ impl<'p> Infer<'p> {
                 instances.push((idx, ib));
             }
         }
+        self.infer_contexts(&instances)?;
         Ok(DeclInfo { instances, classes })
     }
 
@@ -5563,6 +6309,8 @@ impl<'p> Infer<'p> {
                     let shown = TyConv {
                         inf: self,
                         depth: 1,
+                        marks: 0,
+                        wild: false,
                         vars,
                         allow_new: false,
                         next: Box::new(|| tcon("_")),
@@ -5595,11 +6343,14 @@ impl<'p> Infer<'p> {
             let mut fields = Vec::new();
             let mut strict_fields = Vec::new();
             let mut args = Vec::new();
+            let mut order: Vec<u32> = Vec::new();
             let preds;
             {
                 let mut conv = TyConv {
                     inf: self,
                     depth: 1,
+                    marks: 0,
+                    wild: false,
                     vars,
                     allow_new: result.is_some() && cd.child_rule("Forall").is_none(),
                     next: Box::new(next_var),
@@ -5608,6 +6359,12 @@ impl<'p> Infer<'p> {
                     Some(c) => conv.context(c)?,
                     None => Vec::new(),
                 };
+                if let Some(p) = preds.iter().find(|p| p.class == EQUAL) {
+                    return Err(format!(
+                        "the equality '{}' of constructor {cname} refines its result type, which needs GADTs; GADTs is not supported (ADR 0183)",
+                        display_pred(p)
+                    ));
+                }
                 let fds = cd.child_rules("FieldDecl");
                 if !fds.is_empty() {
                     for fd in fds {
@@ -5630,11 +6387,26 @@ impl<'p> Infer<'p> {
                         args.push(conv.type_atom(atom)?);
                     }
                 }
+                if result.is_some() {
+                    let gens =
+                        written_type_vars(cd)
+                            .into_iter()
+                            .filter_map(|v| match conv.vars.get(&v) {
+                                Some(Ty::Gen(i)) => Some(*i),
+                                _ => None,
+                            });
+                    order = gens.collect();
+                }
+            }
+            if !order.is_sorted() {
+                let name = (self.module.clone(), cname.clone());
+                self.own_ctor_type_args.insert(name, order);
             }
             let arity = args.len();
             let scheme = Scheme {
                 ngen: next.get(),
                 preds,
+                equalities: Vec::new(),
                 ty: funs(args.clone(), res.clone()),
             };
             self.check_unambiguous(cd, &cname, &scheme)?;
@@ -5660,11 +6432,23 @@ impl<'p> Infer<'p> {
                 if ctor.hides_field(i) {
                     continue;
                 }
-                let sel = Scheme {
+                let mut sel = Scheme {
                     ngen: params.len() as u32,
                     preds: Vec::new(),
+                    equalities: Vec::new(),
                     ty: fun(res.clone(), ft.clone()),
                 };
+                // The variables of a quantified field are those of its selector.
+                if let Ty::Forall(q) = ft {
+                    let vars: Vec<Ty> = (sel.ngen..).take(q.nvars as usize).map(Ty::Gen).collect();
+                    let (t, preds) = q.at(&vars);
+                    sel = Scheme {
+                        ngen: sel.ngen + q.nvars,
+                        preds,
+                        equalities: Vec::new(),
+                        ty: fun(res.clone(), t),
+                    };
+                }
                 self.own_top.insert(
                     f.clone(),
                     ValInfo {
@@ -5752,7 +6536,14 @@ impl<'p> Infer<'p> {
                 bidirectional.then(|| fn_symbol(m, &name, is_exported(m.root, &name)));
             let has_sig = sigs.contains_key(&name);
             let scheme = if let Some(te) = sigs.get(&name) {
-                self.sig_scheme(te)?
+                let scheme = self.sig_scheme(te)?;
+                if !scheme.equalities.is_empty() {
+                    return Err(format!(
+                        "an equality in the type of the pattern synonym '{}' is not supported (ADR 0183)",
+                        name
+                    ));
+                }
+                scheme
             } else {
                 let arg_tys: Vec<Ty> = params.iter().map(|_| self.fresh()).collect();
                 let res_ty = self.fresh();
@@ -5793,6 +6584,7 @@ impl<'p> Infer<'p> {
                     let sel_scheme = Scheme {
                         ngen: scheme.ngen,
                         preds: Vec::new(),
+                        equalities: Vec::new(),
                         ty: fun(res_ty.clone(), ft),
                     };
                     self.own_top.insert(
@@ -5947,6 +6739,7 @@ impl<'p> Infer<'p> {
                         v.scheme = Scheme {
                             ngen: final_scheme.ngen,
                             preds: Vec::new(),
+                            equalities: Vec::new(),
                             ty: fun(s_res.clone(), ft),
                         };
                     }
@@ -5999,6 +6792,8 @@ impl<'p> Infer<'p> {
                 let mut conv = TyConv {
                     inf: self,
                     depth: 0,
+                    marks: 0,
+                    wild: false,
                     vars: class_vars.clone(),
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
@@ -6007,6 +6802,8 @@ impl<'p> Infer<'p> {
             }
             None => Vec::new(),
         };
+        let (supers, equalities) = split_equalities(supers);
+        self.check_equalities(cb, &equalities)?;
         let mut methods = Vec::new();
         let mut method_sigs = Vec::new();
         let mut defaults = Vec::new();
@@ -6018,6 +6815,8 @@ impl<'p> Infer<'p> {
                     let mut conv = TyConv {
                         inf: self,
                         depth: 0,
+                        marks: 0,
+                        wild: false,
                         vars: class_vars.clone(),
                         allow_new: true,
                         next: Box::new(|| {
@@ -6026,7 +6825,14 @@ impl<'p> Infer<'p> {
                             Ty::Gen(v)
                         }),
                     };
+                    // The variables of a `forall` come first, in its order.
+                    for v in te.child_rule("Forall").map(forall_vars).unwrap_or_default() {
+                        let t = (conv.next)();
+                        conv.vars.insert(v, t);
+                    }
                     let (preds, ty) = conv.type_expr(te)?;
+                    let (preds, equalities) = split_equalities(preds);
+                    self.check_equalities(te, &equalities)?;
                     let ngen = counter.get();
                     for vn in ts.child_rules("VarName") {
                         method_sigs.push(ts);
@@ -6035,6 +6841,7 @@ impl<'p> Infer<'p> {
                             Scheme {
                                 ngen,
                                 preds: preds.clone(),
+                                equalities: equalities.clone(),
                                 ty: ty.clone(),
                             },
                         ));
@@ -6057,6 +6864,7 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: s.ngen,
                 preds,
+                equalities: s.equalities.clone(),
                 ty: s.ty.clone(),
             };
             self.check_unambiguous(sig, mn, &scheme)?;
@@ -6072,6 +6880,7 @@ impl<'p> Infer<'p> {
                 },
             );
         }
+        self.has_class_equalities |= !equalities.is_empty();
         self.new_classes.insert(
             qual.clone(),
             ClassInfo {
@@ -6080,6 +6889,7 @@ impl<'p> Infer<'p> {
                 module_sym: m.sym.clone(),
                 params: nparams,
                 supers,
+                equalities,
                 methods,
                 defaults,
             },
@@ -6095,6 +6905,8 @@ impl<'p> Infer<'p> {
         let mut conv = TyConv {
             inf: self,
             depth: 0,
+            marks: 0,
+            wild: false,
             vars: BTreeMap::new(),
             allow_new: true,
             next: Box::new(|| {
@@ -6107,11 +6919,18 @@ impl<'p> Infer<'p> {
             .iter()
             .map(|a| conv.type_atom(a))
             .collect::<R<Vec<_>>>()?;
-        let context = match ib.child_rule("Context") {
+        let context = ib
+            .child_rule("Context")
+            .or_else(|| ib.child_rule(DERIVED_CONTEXT));
+        let context = match context {
             Some(c) => conv.context(c)?,
             None => Vec::new(),
         };
         drop(conv);
+        let (context, equalities) = split_equalities(context);
+        self.check_equalities(class_node, &equalities)?;
+        self.check_no_family(&heads, "an instance")
+            .map_err(|e| at_place(place(class_node), &e))?;
         let ngen = counter.get();
         self.check_class_args(
             class_node,
@@ -6170,6 +6989,7 @@ impl<'p> Infer<'p> {
             ngen,
             heads,
             context,
+            equalities,
             overlap,
             sym,
             methods,
@@ -6179,6 +6999,91 @@ impl<'p> Infer<'p> {
         let class = self.instance(id).class.clone();
         self.class_instances.entry(class).or_default().push(id);
         Ok(id)
+    }
+
+    /// Simplifies the contexts of the derived instances, which have a constraint for each field,
+    /// to constraints on type variables. Instances that need each other start without a
+    /// context, and grow until nothing changes (ADR 0221).
+    fn infer_contexts(&mut self, instances: &[(usize, &CstNode)]) -> R<()> {
+        let old = self.prog.instances.len();
+        let mut derived = Vec::new();
+        for (id, ib) in instances {
+            if let Some(c) = ib.child_rule(DERIVED_CONTEXT) {
+                let context = std::mem::take(&mut self.new_instances[*id - old].context);
+                let vars: Vec<Ty> = (0..self.instance(*id).ngen)
+                    .map(|_| self.fresh_rigid())
+                    .collect();
+                let fields: Vec<Pred> = context
+                    .iter()
+                    .map(|p| p.map(|t| t.map_gen(&|i| vars[i as usize].clone())))
+                    .collect();
+                let mut order = Vec::new();
+                vars.iter().for_each(|v| v.vars(&mut order));
+                derived.push((*id, c, fields, order));
+            }
+        }
+        for _ in 0..100 {
+            let mut changed = false;
+            for (id, node, fields, order) in &derived {
+                let mut context = Vec::new();
+                for p in fields {
+                    self.simplify(p, 0, &mut context).map_err(|e| {
+                        at_place(place(node), &format!("{e} in a derived instance"))
+                    })?;
+                }
+                let context: Vec<Pred> = context
+                    .iter()
+                    .map(|p| p.map(|t| gen_over(t, order)))
+                    .collect();
+                let known = &mut self.new_instances[*id - old].context;
+                if *known != context {
+                    *known = context;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(());
+            }
+        }
+        Err("the contexts of the derived instances never stop growing".to_owned())
+    }
+
+    /// Adds to `out` the constraints on type variables that `p` needs.
+    fn simplify(&self, p: &Pred, depth: usize, out: &mut Vec<Pred>) -> R<()> {
+        fn is_simple(t: &Ty) -> bool {
+            match t {
+                Ty::Var(_) => true,
+                Ty::App(f, a) => is_simple(f) && is_simple(a),
+                _ => false,
+            }
+        }
+        if p.args.iter().all(is_simple) {
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
+            return Ok(());
+        }
+        // Each step can only add constraints, so a context that grows forever gets here.
+        if depth > 100 || out.len() > 1000 {
+            return Err(format!(
+                "the constraint '{}' never gets simpler",
+                display_pred(p)
+            ));
+        }
+        match self.choose(p, false) {
+            Choice::One(id, types) => {
+                let inst = self.instance(id);
+                let at = |i: u32| types.get(&i).cloned().unwrap_or(Ty::Gen(i));
+                let side = |t: &Ty| self.zonk(&t.map_gen(&at));
+                if inst.equalities.iter().any(|(a, b)| side(a) != side(b)) {
+                    return Err(format!("no instance for '{}'", display_pred(p)));
+                }
+                inst.context
+                    .iter()
+                    .try_for_each(|c| self.simplify(&c.map(|t| t.map_gen(&at)), depth + 1, out))
+            }
+            _ => Err(format!("no instance for '{}'", display_pred(p))),
+        }
     }
 
     fn check_bindings(&mut self, m: &ModSrc, decls: &[&CstNode], di: &DeclInfo) -> R<()> {
@@ -6303,10 +7208,21 @@ impl<'p> Infer<'p> {
         };
         let tds = ba.child_rules("TopDecl");
         let g = group_decls(&tds);
+        // The variables of the class, and of the `forall` of the method, are in scope.
+        let scoped = self.extensions.is_on("ScopedTypeVariables");
+        let params = cb.child_rules("TyParam");
+        let params = params.iter().filter_map(|p| p.child_rule("VarId"));
+        let params: Vec<String> = params.map(text).filter(|_| scoped).collect();
         for (mn, cl) in &g.funs {
             let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
                 format!("'{mn}' is not a method of class '{}'", class_display(class))
             })?;
+            let of_method = g.sigs.get(mn).and_then(|te| te.child_rule("Forall"));
+            let of_method = of_method.map(forall_vars).unwrap_or_default();
+            let vars = params.iter().cloned().zip((0..).map(Ty::Gen));
+            let vars: Vec<(String, Ty)> = vars
+                .chain(of_method.into_iter().zip((ci.params..).map(Ty::Gen)))
+                .collect();
             let mut preds = vec![Pred {
                 class: class.to_owned(),
                 args: (0..ci.params).map(Ty::Gen).collect(),
@@ -6315,12 +7231,15 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: ms.ngen,
                 preds,
+                equalities: ms.equalities.clone(),
                 ty: ms.ty.clone(),
             };
             let mut dparams = vec!["_cls_dict".to_owned()];
             dparams.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
             let cls = cl.clone();
-            self.check_sig(mn, &scheme, &dparams, &|st, t| st.clauses(&cls, t))?;
+            self.check_sig_scoped(mn, &scheme, &dparams, &vars, None, &|st, t| {
+                st.clauses(&cls, t)
+            })?;
         }
         Ok(())
     }
@@ -6354,7 +7273,14 @@ impl<'p> Infer<'p> {
             .child_rule("Context")
             .or_else(|| ib.child_rule("QConId"))
             .ok_or("bad instance")?;
-        let super_ids: Vec<usize> = self.with_givens(&givens, |s| {
+        let equalities = map_equalities(&inst.equalities, |t| {
+            t.map_gen(&|i| skolems[i as usize].clone())
+        });
+        let super_ids: Vec<usize> = self.with_assumptions(&givens, &equalities, |s| {
+            let at = |t: &Ty| t.map_gen(&|i| heads[i as usize].clone());
+            for (a, b) in map_equalities(&ci.equalities, at) {
+                s.want(head, equality(a, b));
+            }
             Ok(ci
                 .supers
                 .iter()
@@ -6386,6 +7312,11 @@ impl<'p> Infer<'p> {
         };
         let tds = ba.child_rules("TopDecl");
         let g = group_decls(&tds);
+        let head_vars = if self.extensions.is_on("ScopedTypeVariables") {
+            self.instance_vars_in_scope(ib)?
+        } else {
+            BTreeMap::new()
+        };
         for (mn, cl) in &g.funs {
             let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
                 format!(
@@ -6409,6 +7340,12 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: shift + ms.ngen - ci.params,
                 preds,
+                equalities: inst
+                    .equalities
+                    .iter()
+                    .cloned()
+                    .chain(map_equalities(&ms.equalities, |t| t.map_gen(&subst_gen)))
+                    .collect(),
                 ty: mty,
             };
             let cls = cl.clone();
@@ -6422,11 +7359,16 @@ impl<'p> Infer<'p> {
                 inst: idx,
                 args: params.iter().cloned().map(Dict::Param).collect(),
             };
+            let mut vars = head_vars.clone();
+            if let Some(te) = g.sigs.get(mn) {
+                self.instance_signature(mn, te, &scheme, inst.ngen, &mut vars)?;
+            }
+            let vars: Vec<(String, Ty)> = vars.into_iter().collect();
             self.check_sig_scoped(
                 &what,
                 &scheme,
                 &all_params,
-                &[],
+                &vars,
                 Some((&own, &own_dict)),
                 &|st, t| st.clauses(&cls, t),
             )?;
@@ -6434,8 +7376,81 @@ impl<'p> Infer<'p> {
         Ok(())
     }
 
+    /// The type variables of the head of the instance `ib`, as in `declare_instance`.
+    fn instance_vars_in_scope(&self, ib: &CstNode) -> R<BTreeMap<String, Ty>> {
+        let counter = std::cell::Cell::new(0u32);
+        let mut conv = TyConv {
+            inf: self,
+            depth: 0,
+            marks: 0,
+            wild: false,
+            vars: BTreeMap::new(),
+            allow_new: true,
+            next: Box::new(|| {
+                let v = counter.get();
+                counter.set(v + 1);
+                Ty::Gen(v)
+            }),
+        };
+        for a in ib.child_rules("TypeAtom") {
+            conv.type_atom(a)?;
+        }
+        Ok(conv.vars)
+    }
+
+    /// Checks that the signature `te` of the method `name` in an instance is as general as
+    /// `scheme`, the type of the method at the head of the instance, whose first `ngen`
+    /// variables are those of the head. Puts the variables of the `forall` in `vars`.
+    fn instance_signature(
+        &self,
+        name: &str,
+        te: &CstNode,
+        scheme: &Scheme,
+        ngen: u32,
+        vars: &mut BTreeMap<String, Ty>,
+    ) -> R<()> {
+        // The variables of the signature, apart from those of the head.
+        let counter = std::cell::Cell::new(ngen);
+        let forall = te.child_rule("Forall").map(forall_vars).unwrap_or_default();
+        let mut conv = TyConv {
+            inf: self,
+            depth: 0,
+            marks: 0,
+            wild: false,
+            vars: vars.clone(),
+            allow_new: true,
+            next: Box::new(|| {
+                let v = counter.get();
+                counter.set(v + 1);
+                Ty::Gen(v)
+            }),
+        };
+        for v in &forall {
+            let t = (conv.next)();
+            conv.vars.insert(v.clone(), t);
+        }
+        let (_, ty) = conv.type_expr(te)?;
+        let mut at: BTreeMap<u32, Ty> = (0..ngen).map(|i| (i, Ty::Gen(i))).collect();
+        if !match_head(&self.zonk(&ty), &self.zonk(&scheme.ty), &mut at) {
+            return Err(format!(
+                "{}the signature of '{name}' in the instance is not as general as the type '{}' of the method",
+                at_place(place(te), ""),
+                display_ty(&scheme.ty)
+            ));
+        }
+        for (i, v) in (ngen..).zip(forall) {
+            if let Some(t) = at.remove(&i) {
+                vars.insert(v, t);
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, _n_old: usize) -> R<TypeInfo> {
+        self.check_reductions()?;
         let mut info = TypeInfo {
+            is_strict: self.extensions.is_on("Strict"),
+            quantified_args: std::mem::take(&mut self.quantified_args),
             foreign: self.foreign_types.clone(),
             ..TypeInfo::default()
         };
@@ -6578,7 +7593,7 @@ impl<'p> Infer<'p> {
                 .class_info(qual)
                 .map(|ci| ci.methods.iter().map(|(m, _)| m.clone()).collect())
                 .unwrap_or_default(),
-            TypeEntity::Synonym { .. } => Vec::new(),
+            TypeEntity::Synonym { .. } | TypeEntity::Family { .. } => Vec::new(),
         }
     }
 }

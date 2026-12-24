@@ -200,9 +200,9 @@ impl Infer<'_> {
                 continue;
             }
             let own = ts.iter().find(|t| match t {
-                TypeEntity::Data { qual, .. } | TypeEntity::Synonym { qual, .. } => {
-                    *qual == format!("{}.{n}", self.module)
-                }
+                TypeEntity::Data { qual, .. }
+                | TypeEntity::Synonym { qual, .. }
+                | TypeEntity::Family { qual, .. } => *qual == format!("{}.{n}", self.module),
                 TypeEntity::Class { qual } => self.new_classes.contains_key(qual),
             });
             if let Some(t) = own {
@@ -247,6 +247,7 @@ impl Infer<'_> {
         }
         if let Some(ci) = self.new_classes.get(&format!("{}.{tname}", self.module)) {
             out.extend(ci.methods.iter().map(|(n, _)| n.clone()));
+            out.extend(self.associated_types(&ci.name).into_iter().map(|(n, _)| n));
         }
         out
     }
@@ -307,6 +308,15 @@ impl Infer<'_> {
                         vs.is_some_and(|vs| vs.iter().any(|v| value_in_both(s, v)))
                     }
                 });
+                let types = match t {
+                    TypeEntity::Class { qual } => self.associated_types(qual),
+                    _ => Vec::new(),
+                };
+                let types = types.into_iter().map(|(n, _)| n);
+                let subs = subs.chain(types.filter(|n| {
+                    let named = |k: &str| self.scope.types.contains_key(k);
+                    named(n) && named(&format!("{target}.{n}"))
+                }));
                 Self::export_type(iface, &n, t, subs)?;
             }
         }
@@ -333,6 +343,7 @@ impl Infer<'_> {
         &self,
         scope: &InScope,
         raw: &str,
+        is_type: bool,
         subs: Option<SubSpec>,
         iface: &mut ModIface,
     ) -> R<()> {
@@ -344,7 +355,7 @@ impl Infer<'_> {
             }
             Ok(())
         };
-        if !is_conname(raw) {
+        if !is_type && !is_conname(raw) {
             let vs = self.values_named(raw);
             one(vs.len())?;
             let Some(v) = vs.first() else {
@@ -432,10 +443,15 @@ impl Infer<'_> {
                     add_name(chosen, m);
                 }
             }
+            for (n, family) in self.associated_types(qual) {
+                Self::export_type(iface, &n, &family, [])?;
+                add_name(chosen, &n);
+            }
         }
         let base = match t {
             TypeEntity::Data { qual, .. }
             | TypeEntity::Synonym { qual, .. }
+            | TypeEntity::Family { qual, .. }
             | TypeEntity::Class { qual } => base_of(qual),
         };
         for (n, module) in self.bundled.get(&type_entity_id(t)).into_iter().flatten() {
@@ -482,6 +498,13 @@ impl Infer<'_> {
         let cannot_bundle =
             || format!("pattern synonym '{raw}' cannot be exported with '{parent}'");
         if is_conname(raw) {
+            if let TypeEntity::Class { qual } = t
+                && let Some((_, family)) =
+                    self.associated_types(qual).iter().find(|(n, _)| n == name)
+            {
+                Self::export_type(iface, name, family, [])?;
+                return Ok(true);
+            }
             let ctors: Vec<&CtorInfo> = if qualified {
                 self.scope.ctors.get(raw).into_iter().flatten().collect()
             } else {
@@ -514,7 +537,7 @@ impl Infer<'_> {
         let own = values.iter().find(|v| match t {
             TypeEntity::Data { qual, .. } => self.is_field_of(v, qual),
             TypeEntity::Class { qual } => is_method_of(v, qual),
-            TypeEntity::Synonym { .. } => false,
+            TypeEntity::Synonym { .. } | TypeEntity::Family { .. } => false,
         });
         if let Some(v) = own {
             self.export_value(iface, name, v)?;
@@ -585,8 +608,8 @@ impl Infer<'_> {
             match item {
                 ExportItemSpec::Module(target) => self.export_module(&target, &mut iface)?,
                 ExportItemSpec::Pattern(n) => self.export_pattern(&n, &mut iface)?,
-                ExportItemSpec::Entity(n, subs) => {
-                    self.export_entity(&scope, &n, subs, &mut iface)?;
+                ExportItemSpec::Entity(n, subs, is_type) => {
+                    self.export_entity(&scope, &n, is_type, subs, &mut iface)?;
                 }
             }
         }

@@ -34,4 +34,4 @@ runST :: (forall s. ST s a) -> a
 runST (ST f) = case f realWorld# of (# _, a #) -> a
 
 unsafeInterleaveST :: ST s a -> ST s a
-unsafeInterleaveST st = return (runST st)
+unsafeInterleaveST st = return (runST (prim'unsafeCoerce st))

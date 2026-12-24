@@ -28,6 +28,31 @@ fn adr0183_i4_line_and_file() {
 }
 
 #[test]
+fn adr0183_i5_derived_functor_foldable_traversable() {
+    check("i5 ");
+}
+
+#[test]
+fn adr0183_i6_type_application_order() {
+    check("i6 ");
+}
+
+#[test]
+fn adr0183_i6_scoped_variables_in_annotations() {
+    check("i6s ");
+}
+
+#[test]
+fn adr0183_i11_equality_constraints() {
+    check("i11 ");
+}
+
+#[test]
+fn adr0183_i7_quantified_arguments_and_fields() {
+    check("i7 ");
+}
+
+#[test]
 fn adr0183_i10_numeric_literals() {
     check("i10 ");
 }
@@ -40,6 +65,12 @@ fn adr0183_a2_cases() {
 #[test]
 fn adr0183_a2_record_synonym_update() {
     check("a2 record synonym");
+}
+
+/// Kinds, type operators, and strings, numbers and constructors in types.
+#[test]
+fn adr0183_a2_type_level_literals() {
+    check("a2 types");
 }
 
 const HOSTS: &str = "{-# LANGUAGE CPP #-}

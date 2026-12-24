@@ -547,6 +547,45 @@ fn assert_hs_runs(name: &str, src: &str, expected: &str) {
     assert_e2e_wasm_and_native(&[m], expected);
 }
 
+/// The loops of the library over 20,000 elements, on the stack of the main thread of Node.
+/// The output is the one of GHC 9.10.3.
+#[test]
+fn library_list_loops_do_not_use_the_stack() {
+    let src = r#"module Main where
+import qualified Data.Foldable as F
+import qualified Data.Map as M
+
+main :: IO ()
+main = do
+  let n = 20000 :: Int
+      xs = [1 .. n]
+      cs = replicate n 'a'
+      m = M.fromList (zip xs xs)
+  print [elem 0 xs, elem 'b' cs, elem 0 m, notElem 0 xs, F.notElem 0 xs]
+  print [any (> n) xs, all (<= n) xs, or (map (> n) xs), and (map (<= n) xs)]
+  print [F.any (> n) m, F.all (<= n) m, F.or (map (> n) xs), F.and (map (<= n) xs)]
+  print (cs == cs, cs == cs ++ "b")
+  print [x | x <- xs, x > n]
+  print (length (concat (replicate n "")), concatMap (\x -> [x | x == n]) xs)
+  -- They stay lazy.
+  print [or [True, undefined], any even [1 ..], and [False, undefined], all odd [1 ..]]
+  print (elem 3 [1 ..], F.elem 1 [1, undefined], take 3 (concat [[1, 2], [], 3 : undefined]))
+  print (take 2 (concatMap (\x -> [x, x]) [1 ..]), [1, 2] == [2, undefined])
+"#;
+    let expected = "\
+[False,False,False,True,True]\n\
+[False,True,False,True]\n\
+[False,True,False,True]\n\
+(True,False)\n\
+[]\n\
+(0,[20000])\n\
+[True,True,False,False]\n\
+(True,True,[1,2,3])\n\
+([1,1],False)\n\
+";
+    assert_hs_runs("LibraryListLoops.hs", src, expected);
+}
+
 #[test]
 fn adr0048_i1_i2_data_without_deriving_then_decl() {
     let src = "module Main where\ndata S = S Int\nmain = print 1\n";
@@ -960,8 +999,8 @@ fn adr0049_i1_derived_show_needs_field_instance() {
 #[test]
 fn adr0049_i1_unsupported_deriving_is_error() {
     assert_type_error(
-        "module Main where\ndata Box a = Box a deriving Functor\nmain :: IO ()\nmain = return ()\n",
-        "deriving Functor",
+        "module Main where\ndata Box a = Box a deriving Num\nmain :: IO ()\nmain = return ()\n",
+        "deriving Num",
     );
 }
 

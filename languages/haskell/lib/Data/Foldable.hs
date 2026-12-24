@@ -21,8 +21,8 @@ module Data.Foldable
 import Control.Monad (forM_)
 import Data.List (find)
 import Prelude hiding (concat, concatMap, and, or, any, all, notElem)
+import qualified Prelude as P
 import Control.Applicative (Alternative (..), asum)
-import Data.Monoid (All (..), Any (..))
 
 infix 4 `notElem`
 
@@ -42,16 +42,16 @@ concatMap :: Foldable t => (a -> [b]) -> t a -> [b]
 concatMap = foldMap
 
 and :: Foldable t => t Bool -> Bool
-and = getAll . foldMap All
+and t = P.and (toList t)
 
 or :: Foldable t => t Bool -> Bool
-or = getAny . foldMap Any
+or t = P.or (toList t)
 
 any :: Foldable t => (a -> Bool) -> t a -> Bool
-any p = getAny . foldMap (Any . p)
+any p t = P.any p (toList t)
 
 all :: Foldable t => (a -> Bool) -> t a -> Bool
-all p = getAll . foldMap (All . p)
+all p t = P.all p (toList t)
 
 notElem :: (Foldable t, Eq a) => a -> t a -> Bool
 notElem x = not . elem x

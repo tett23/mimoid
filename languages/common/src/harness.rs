@@ -343,7 +343,7 @@ fn output_within(cmd: &mut Command, limit: Duration) -> Output {
     })
 }
 
-/// Runs a `wasm32-wasip1` module, which prints through `golem_host.rt_putstr`.
+/// Runs a `wasm32-wasip1` module, which writes through `golem_host`.
 const RUN_WASIP1: &str = r#"
 import fs from 'node:fs';
 const module = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
@@ -358,6 +358,11 @@ imports.golem_host.rt_putstr = (ptr) => {
     const len = new DataView(memory.buffer).getUint32(at + 8, true);
     process.stdout.write(new Uint8Array(memory.buffer, at + 16, len).slice());
   }
+  return 0n;
+};
+imports.golem_host.rt_hput_bytes = (fd, ptr, len) => {
+  const at = Number(ptr & 0xffffffffn) + 16;
+  fs.writeSync(Number(fd), new Uint8Array(memory.buffer, at, Number(len)).slice());
   return 0n;
 };
 // A failure of the runtime writes its message and exits (ADR 0170).

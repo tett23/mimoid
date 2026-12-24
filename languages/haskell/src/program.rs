@@ -11,17 +11,20 @@ use crate::extensions::{
     syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
+use crate::infer::families::{family_result, head_and_args, map_equalities};
 use crate::infer::{
-    Candidate, Choice, ModSrc, Program, choose_instance, imports_of, infer_module, instance_context,
+    Candidate, Choice, ModSrc, Program, choose_instance, imports_of, infer_module,
+    instance_context, match_heads,
 };
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
-use crate::types::{Overlap, Pred, Scheme, Ty};
+use crate::types::{HaskellFamilyInstance, Overlap, Pred, Scheme, Ty, tapp};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice::from_ref;
 
 /// Policy controlling which Haskell language subset is accepted for user modules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,7 +64,20 @@ pub struct HaskellDataSig {
     pub name: String,
     pub qualified_name: String,
     pub arity: usize,
+    /// The constructors that the module exports, in declaration order.
     pub constructors: Vec<HaskellCtorSig>,
+    /// Names of all constructors in the declaration, exported or not, in declaration order
+    /// (ADR 0179). A caller must not let its users write a name that `constructors` lacks.
+    pub declared_constructors: Vec<String>,
+}
+
+impl HaskellDataSig {
+    /// Whether the module does not export some constructor of the declaration.
+    pub fn has_hidden_constructors(&self) -> bool {
+        self.declared_constructors
+            .iter()
+            .any(|name| self.constructors.iter().all(|c| c.name != *name))
+    }
 }
 
 /// A class instance `context => class head1 head2 ...` of any module of the program
@@ -76,6 +92,8 @@ pub struct HaskellInstanceSig {
     /// One type for each parameter of the class.
     pub heads: Vec<Ty>,
     pub context: Vec<Pred>,
+    /// The `t1 ~ t2` constraints of the declaration (ADR 0221).
+    pub equalities: Vec<(Ty, Ty)>,
     pub overlap: Overlap,
     /// The function from the dictionaries of `context` to the dictionary.
     pub core_symbol: String,
@@ -117,6 +135,8 @@ pub struct HaskellInterface {
     pub instances: Vec<HaskellInstanceSig>,
     /// Every instance of the program, in the order in which type inference tries them.
     instance_table: Vec<HaskellInstanceSig>,
+    /// The type instances of the program (ADR 0221).
+    pub family_instances: Vec<HaskellFamilyInstance>,
 }
 
 /// How many contexts below the constraint `resolve_instance` follows.
@@ -172,6 +192,30 @@ impl HaskellInterface {
         }
     }
 
+    /// `t` with the results of its type families.
+    fn reduce_families(&self, t: &Ty, work: &mut usize) -> Result<Ty, Unresolved> {
+        if self.family_instances.is_empty() {
+            return Ok(t.clone());
+        }
+        *work = work.checked_sub(1).ok_or(Unresolved::Limit)?;
+        let t = match t {
+            Ty::App(f, a) => tapp(
+                self.reduce_families(f, work)?,
+                self.reduce_families(a, work)?,
+            ),
+            t => t.clone(),
+        };
+        let Some((family, args)) = head_and_args(&t) else {
+            return Ok(t);
+        };
+        let args: Vec<Ty> = args.into_iter().cloned().collect();
+        let instances = self.family_instances.iter().filter(|i| i.family == family);
+        match family_result(instances, &args) {
+            Some(t) => self.reduce_families(&t, work),
+            None => Ok(t),
+        }
+    }
+
     fn resolve_pred<'a>(
         &'a self,
         p: &Pred,
@@ -185,6 +229,14 @@ impl HaskellInterface {
         *work = work
             .checked_sub(p.args.iter().map(type_size).sum())
             .ok_or(Unresolved::Limit)?;
+        let p = &Pred {
+            class: p.class.clone(),
+            args: p
+                .args
+                .iter()
+                .map(|t| self.reduce_families(t, work))
+                .collect::<Result<_, _>>()?,
+        };
         let candidates = self
             .instance_table
             .iter()
@@ -197,8 +249,21 @@ impl HaskellInterface {
             })
             .collect::<Vec<_>>();
         let (inst, context) = match choose_instance(&candidates, &p.args, false) {
-            Choice::One(id, sub) => {
+            Choice::One(id, mut sub) => {
                 let inst = &self.instance_table[id];
+                for (a, b) in &inst.equalities {
+                    // A variable that only the context has gets its type from the equality.
+                    let at = |t: &Ty| t.map_gen(&|i| sub.get(&i).cloned().unwrap_or(Ty::Gen(i)));
+                    let (a, b) = (at(a), at(b));
+                    let a = self.reduce_families(&a, work)?;
+                    let b = self.reduce_families(&b, work)?;
+                    let mut left = sub.clone();
+                    if match_heads(from_ref(&a), from_ref(&b), &mut left) {
+                        sub = left;
+                    } else if !match_heads(from_ref(&b), from_ref(&a), &mut sub) {
+                        return Err(Unresolved::NoInstance(p.clone()));
+                    }
+                }
                 (inst, instance_context(&inst.context, &sub))
             }
             Choice::None | Choice::Later => return Err(Unresolved::NoInstance(p.clone())),
@@ -225,7 +290,8 @@ enum Unresolved {
 fn is_closed(ty: &Ty) -> bool {
     match ty {
         Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Con(_) => true,
+        Ty::Con(_) | Ty::Bound(..) => true,
+        Ty::Forall(q) => q.types().all(is_closed),
         Ty::App(f, a) => is_closed(f) && is_closed(a),
     }
 }
@@ -233,6 +299,7 @@ fn is_closed(ty: &Ty) -> bool {
 fn type_size(ty: &Ty) -> usize {
     match ty {
         Ty::App(f, a) => 1 + type_size(f) + type_size(a),
+        Ty::Forall(q) => 1 + q.types().map(type_size).sum::<usize>(),
         _ => 1,
     }
 }
@@ -439,6 +506,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
+    ("Debug.Trace", include_str!("../lib/Debug/Trace.hs")),
     (
         "Foreign.Marshal.Alloc",
         include_str!("../lib/Foreign/Marshal/Alloc.hs"),
@@ -498,6 +566,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
+    ("GHC.TypeLits", include_str!("../lib/GHC/TypeLits.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
     ("Numeric.Natural", include_str!("../lib/Numeric/Natural.hs")),
     (
@@ -803,6 +872,7 @@ fn normalize_external_ty(ty: &crate::types::Ty) -> crate::types::Ty {
             Box::new(normalize_external_ty(f)),
             Box::new(normalize_external_ty(a)),
         ),
+        Ty::Forall(q) => q.map(&normalize_external_ty),
         _ => ty.clone(),
     }
 }
@@ -815,6 +885,7 @@ fn normalize_external_scheme(scheme: &Scheme) -> Scheme {
             .iter()
             .map(|p| p.map(normalize_external_ty))
             .collect(),
+        equalities: map_equalities(&scheme.equalities, normalize_external_ty),
         ty: normalize_external_ty(&scheme.ty),
     }
 }
@@ -1268,10 +1339,12 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             ngen: i.ngen,
             heads: i.heads.clone(),
             context: i.context.clone(),
+            equalities: i.equalities.clone(),
             overlap: i.overlap,
             core_symbol: i.sym.clone(),
         })
         .collect();
+    let family_instances = prog.family_instances.values().flatten().cloned().collect();
     let Some(iface) = prog.ifaces.get(module_name) else {
         return HaskellInterface {
             module_name: module_name.to_owned(),
@@ -1279,6 +1352,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             data_types: Vec::new(),
             instance_table: instances,
             instances: Vec::new(),
+            family_instances,
         };
     };
     let exports = iface
@@ -1318,6 +1392,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
                     qualified_name: qual.clone(),
                     arity: *arity,
                     constructors,
+                    declared_constructors: ctors.clone(),
                 })
             }
             _ => None,
@@ -1327,6 +1402,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         module_name: module_name.to_owned(),
         exports,
         data_types,
+        family_instances,
         instance_table: instances,
         instances: Vec::new(),
     }
@@ -1423,6 +1499,7 @@ mod tests {
             ngen,
             heads: vec![head],
             context,
+            equalities: Vec::new(),
             overlap: Overlap::None,
             core_symbol: sym.to_owned(),
         }
@@ -1444,11 +1521,66 @@ mod tests {
                 .cloned()
                 .collect(),
             instance_table: table,
+            family_instances: Vec::new(),
         }
     }
 
     fn int() -> Ty {
         tcon("Prelude.Int")
+    }
+
+    /// One program imports every module, so that each is compiled once.
+    #[test]
+    fn adr0179_a2_base_library_constructors_belong_to_their_types() {
+        let imports: String = BASE_LIBRARY
+            .iter()
+            .map(|(name, _)| format!("import qualified {name}\n"))
+            .collect();
+        let source =
+            format!("module Main where\nimport Prelude\n{imports}main :: IO ()\nmain = pure ()\n");
+        let options = HaskellCompileOptions::default();
+        let files = [SourceText::utf8("Main.hs", source)];
+        let prog = with_compile_stack(move || {
+            let loaded = load_sources(&files, &options, &mut parse_preprocessed)?;
+            Ok(analyze_loaded(loaded, &options)?.0)
+        })
+        .expect("the base library");
+        let mut hidden = Vec::new();
+        for (module, _) in BASE_LIBRARY {
+            let exported = &prog.ifaces.get(*module).expect(module).ctors;
+            for data in build_haskell_interface(&prog, module).data_types {
+                let place = format!("{module}: {}", data.qualified_name);
+                let names: Vec<&String> = data.constructors.iter().map(|c| &c.name).collect();
+                let expected: Vec<&String> = data
+                    .declared_constructors
+                    .iter()
+                    .filter(|name| {
+                        exported
+                            .get(*name)
+                            .is_some_and(|c| c.type_name == data.qualified_name)
+                    })
+                    .collect();
+                assert_eq!(names, expected, "{place}");
+                for c in &data.constructors {
+                    let mut result = &c.scheme.ty;
+                    while let Some((_, to)) = result.as_fun() {
+                        result = to;
+                    }
+                    while let Ty::App(f, _) = result {
+                        result = f;
+                    }
+                    assert_eq!(*result, tcon(&data.qualified_name), "{place}: {}", c.name);
+                }
+                if data.has_hidden_constructors() {
+                    hidden.push(place);
+                }
+            }
+        }
+        // An abstract type of the containers library.
+        assert!(
+            hidden.contains(&"Data.Map: Data.Map.Internal.Map".to_owned()),
+            "{hidden:?}"
+        );
     }
 
     #[test]

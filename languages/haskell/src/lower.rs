@@ -24,10 +24,10 @@
 use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
-    CtorInfo, Group, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
+    CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
     guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes, op_text,
-    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con,
+    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
 };
 use crate::normalize::normalize_tree;
 use crate::types::{Dict, Fixity, InstInfo, OpTree, Ty, base_of, fold_ops, resolve_ops};
@@ -1569,7 +1569,7 @@ fn parse_float_lit(s: &str) -> R<NumLit> {
 
 /// The code points of a string literal. A primitive literal (`"…"#`) holds bytes, so its
 /// characters stop at `'\xFF'` (ADR 0213).
-fn str_lit_text(lit: &CstNode) -> R<Vec<u32>> {
+pub(crate) fn str_lit_text(lit: &CstNode) -> R<Vec<u32>> {
     let raw = text(lit);
     let primitive = raw.trim_end().strip_suffix('#');
     let raw = primitive.unwrap_or(&raw);
@@ -3115,6 +3115,12 @@ impl Lw<'_> {
                 let inner = self.dict_expr(dict)?;
                 force(self.select(inner, class, *index)?)
             }
+            Dict::Symbol(s) => {
+                let mut binds = Vec::new();
+                let text = self.delay(str_list(s), &mut binds);
+                let name = dict_ctor_name(crate::infer::kinds::KNOWN_SYMBOL);
+                wrap(binds, con(ctor_hash(&name), name, vec![text]))
+            }
         })
     }
 
@@ -3316,7 +3322,9 @@ impl Lw<'_> {
                     all.extend(args);
                     self.call_local_fn(v, all)
                 } else {
-                    self.call_value(var(v), args)
+                    let mut all = self.dict_exprs(&o.dicts)?;
+                    all.extend(args);
+                    self.call_value(var(v), all)
                 })
             }
             Resolved::Global(ValKind::Ctor) => {
@@ -3497,6 +3505,7 @@ impl Lw<'_> {
             OpTree::Op(l, i, r) => {
                 let a = self.op_tree(l, nts, ops)?;
                 let b = self.op_tree(r, nts, ops)?;
+                let b = self.quantified(|| key(ops[*i]), b);
                 self.occ_apply(ops[*i], vec![a, b])
             }
         }
@@ -3578,7 +3587,10 @@ impl Lw<'_> {
         }
         let args = rest
             .iter()
-            .map(|a| self.simple_expr(a))
+            .map(|a| {
+                let e = self.simple_expr(a)?;
+                Ok(self.quantified(|| key(a), e))
+            })
             .collect::<R<Vec<_>>>()?;
         match head.child_rule("QName") {
             Some(qn) if head.child_rule("RecordBraces").is_none() => self.occ_apply(qn, args),
@@ -3587,6 +3599,27 @@ impl Lw<'_> {
                 Ok(self.call_value(f, args))
             }
         }
+    }
+
+    /// The value `e` of the node `at`. It is a function of its dictionaries if the parameter or
+    /// the field that takes it has a quantified type with constraints (ADR 0183).
+    fn quantified(&mut self, at: impl FnOnce() -> Key, e: E) -> E {
+        if self.info.quantified_args.is_empty() {
+            return e;
+        }
+        match self.info.quantified_args.get(&at()) {
+            Some(dicts) => self.make_lambda(dicts.clone(), e),
+            None => e,
+        }
+    }
+
+    /// The value that `fb` gives to a field.
+    fn field_value(&mut self, fb: &CstNode) -> R<E> {
+        let (at, e) = match fb.child_rule("Expr") {
+            Some(e) => (e, self.expr(e)?),
+            None => (fb, self.occ_apply(fb, Vec::new())?),
+        };
+        Ok(self.quantified(|| key(at), e))
     }
 
     fn simple_expr(&mut self, se: &CstNode) -> R<E> {
@@ -3904,6 +3937,7 @@ impl Lw<'_> {
         if es.len() == 2 {
             let src = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let x = self.fresh("_gx");
             let inner =
                 self.with_scope(|s| s.pat(&pat, &x, &nil(), &mut |s| s.list_comp(head, rest)))?;
@@ -3959,6 +3993,7 @@ impl Lw<'_> {
         if es.len() == 2 {
             let src = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let mut binds = Vec::new();
             let v = self.delay_var(src, &mut binds);
             let matched = self.with_scope(|s| {
@@ -3986,7 +4021,10 @@ impl Lw<'_> {
                     Ok(Clause {
                         pats: named
                             .into_iter()
-                            .chain(a.pats.iter().map(|p| self.pat_simple(p)))
+                            .chain(a.pats.iter().map(|p| {
+                                let p = self.pat_simple(p)?;
+                                Ok(self.outermost(p))
+                            }))
                             .collect::<R<Vec<_>>>()?,
                         rhs: a.rhs,
                         wc: a.wc,
@@ -4011,7 +4049,10 @@ impl Lw<'_> {
         let pats = l
             .child_rules("LamPat")
             .iter()
-            .map(|lp| self.lam_pat(lp))
+            .map(|lp| {
+                let p = self.lam_pat(lp)?;
+                Ok(self.outermost(p))
+            })
             .collect::<R<Vec<_>>>()?;
         let body = l.child_rule("Expr").ok_or("bad lambda")?;
         let xs: Vec<String> = pats.iter().map(|_| self.fresh("_lx")).collect();
@@ -4081,8 +4122,9 @@ impl Lw<'_> {
             .map(|a| {
                 let at = a.child_rule("CaseAltAt").ok_or("bad alternative")?;
                 let pat = at.child_rule("OpExpr").ok_or("bad alternative")?;
+                let pat = self.pat_op(pat)?;
                 Ok(Clause {
-                    pats: vec![self.pat_op(pat)?],
+                    pats: vec![self.outermost(pat)],
                     rhs: at.child_rule("CaseRhs").ok_or("bad alternative")?,
                     wc: at.child_rule("WhereClause"),
                 })
@@ -4120,11 +4162,7 @@ impl Lw<'_> {
                         let idx = ci.fields.iter().position(|x| *x == f).ok_or_else(|| {
                             format!("constructor '{}' has no field '{f}'", ci.name)
                         })?;
-                        let val = if let Some(e) = fb.child_rule("Expr") {
-                            self.expr(e)?
-                        } else {
-                            self.occ_apply(fb, Vec::new())?
-                        };
+                        let val = self.field_value(fb)?;
                         fields[idx] = Some(val);
                     }
                     if has_dots
@@ -4132,7 +4170,9 @@ impl Lw<'_> {
                     {
                         for (f, occ) in wilds {
                             if let Some(idx) = ci.fields.iter().position(|x| *x == f) {
-                                fields[idx] = Some(self.occ_apply_occ(&occ, Vec::new())?);
+                                let e = self.occ_apply_occ(&occ, Vec::new())?;
+                                let at = || wild_field_key(recs[0], &f);
+                                fields[idx] = Some(self.quantified(at, e));
                             }
                         }
                     }
@@ -4164,11 +4204,7 @@ impl Lw<'_> {
                         let idx = ps.params.iter().position(|x| *x == f).ok_or_else(|| {
                             format!("pattern synonym '{}' has no field '{f}'", ps.name)
                         })?;
-                        let val = if let Some(e) = fb.child_rule("Expr") {
-                            self.expr(e)?
-                        } else {
-                            self.occ_apply(fb, Vec::new())?
-                        };
+                        let val = self.field_value(fb)?;
                         fields[idx] = Some(val);
                     }
                     if has_dots
@@ -4249,13 +4285,7 @@ impl Lw<'_> {
         let names: Vec<String> = fbs.iter().map(|fb| field_name(fb)).collect();
         let vals = fbs
             .iter()
-            .map(|fb| {
-                if let Some(e) = fb.child_rule("Expr") {
-                    self.expr(e)
-                } else {
-                    self.occ_apply(fb, Vec::new())
-                }
-            })
+            .map(|fb| self.field_value(fb))
             .collect::<R<Vec<_>>>()?;
         let mut binds = Vec::new();
         let vals: Vec<E> = vals
@@ -4361,6 +4391,7 @@ impl Lw<'_> {
             let es = pb.child_rules("Expr");
             let m = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let a = self.fresh("_a");
             let fail = hs_error("user error (Pattern match failure in do expression)");
             let body =
@@ -4392,6 +4423,7 @@ impl Lw<'_> {
             let es = pb.child_rules("Expr");
             let m = self.expr(es[1])?;
             let pat = self.pat_expr(es[0])?;
+            let pat = self.outermost(pat);
             let x = self.fresh("_x");
             let fail = self.do_fail(d)?;
             let body =
@@ -4755,11 +4787,27 @@ impl Lw<'_> {
     fn lhs_pats(&mut self, lhs: &CstNode) -> R<Vec<Pat>> {
         let aes = lhs.child_rules("AppExpr");
         let ops = lhs.child_rules("InfixOp");
-        if !ops.is_empty() && aes.len() >= 2 {
-            return Ok(vec![self.pat_app(aes[0])?, self.pat_app(aes[1])?]);
+        let pats = if !ops.is_empty() && aes.len() >= 2 {
+            vec![self.pat_app(aes[0])?, self.pat_app(aes[1])?]
+        } else {
+            let ses = aes.first().ok_or("bad binding")?.child_rules("SimpleExpr");
+            ses[1..]
+                .iter()
+                .map(|s| self.pat_simple(s))
+                .collect::<R<Vec<_>>>()?
+        };
+        Ok(pats.into_iter().map(|p| self.outermost(p)).collect())
+    }
+
+    /// The outermost pattern `p` of an argument, an alternative or a statement. `Strict` puts
+    /// `!` before it, and reads `~p` as `p` without `Strict` (ADR 0183).
+    fn outermost(&self, p: Pat) -> Pat {
+        match p {
+            p if !self.info.is_strict => p,
+            Pat::Lazy(inner) => *inner,
+            Pat::Bang(_) => p,
+            p => Pat::Bang(Box::new(p)),
         }
-        let ses = aes.first().ok_or("bad binding")?.child_rules("SimpleExpr");
-        ses[1..].iter().map(|s| self.pat_simple(s)).collect()
     }
 
     /// The pattern of a pattern binding's left-hand side.
@@ -5049,7 +5097,8 @@ impl Lw<'_> {
         Ok((pat, e))
     }
 
-    /// [`Self::pat_binding_parts`], and whether the right-hand side is unlifted.
+    /// [`Self::pat_binding_parts`] of a local binding, and whether the right-hand side is
+    /// unlifted. `Strict` does not change the bindings of the top level.
     fn pat_binding_with_kind(&mut self, pb: &CstNode) -> R<(Pat, E, bool)> {
         let is_unlifted_rhs = pb
             .child_rule("FunBindAt")
@@ -5059,6 +5108,11 @@ impl Lw<'_> {
             .is_some_and(is_unlifted_ty)
             || self.info.unlifted_binds.contains(&key(pb));
         let (pat, e) = self.pat_binding_parts(pb)?;
+        let pat = match pat {
+            Pat::Bang(_) | Pat::Lazy(_) => pat,
+            pat if self.info.is_strict => Pat::Bang(Box::new(pat)),
+            pat => pat,
+        };
         Ok((pat, e, is_unlifted_rhs))
     }
 
@@ -5209,9 +5263,25 @@ impl Lw<'_> {
             }
             s.lift_local_fns(&lifted)?;
             let mut binds: Vec<(String, CycleMode, E)> = Vec::new();
+            let mut strict_vars = Vec::new();
             for (ir, n, cls) in values {
-                let v = force(s.fun_body(n, cls, &[])?);
-                binds.push((ir, CycleMode::Blackhole, v));
+                let e = s.fun_body(n, cls, &[])?;
+                if s.info.is_strict {
+                    if pats.is_empty() && lifted.is_empty() && g.funs.len() == 1 {
+                        let mut fvs = BTreeSet::new();
+                        collect_free_vars(&e, &BTreeSet::new(), &mut fvs);
+                        if !fvs.contains(&ir) {
+                            let inserted = s.whnf_vars.insert(ir.clone());
+                            let b = body(s);
+                            if inserted {
+                                s.whnf_vars.remove(&ir);
+                            }
+                            return Ok(let_strict(ir, force(e), b?));
+                        }
+                    }
+                    strict_vars.push(ir.clone());
+                }
+                binds.push((ir, CycleMode::Blackhole, force(e)));
             }
             // Only a group without functions can become nested matches.
             let mut parts = Vec::new();
@@ -5268,7 +5338,6 @@ impl Lw<'_> {
             if !parts.is_empty() && s.binds_in_order(&parts, &pat_names)? {
                 return s.strict_binds(&parts, &pat_names, &mut Some(body));
             }
-            let mut strict_vars = Vec::new();
             let mut parts = parts.into_iter();
             for (pb, names) in pats.iter().zip(&pat_names) {
                 let (pat, e, is_unlifted_rhs) = match parts.next() {
@@ -5515,6 +5584,7 @@ impl Lw<'_> {
                     continue;
                 }
                 let mut alts = Vec::new();
+                let mut dicts: Vec<String> = Vec::new();
                 for c in &ctors {
                     let Some(i) = c.fields.iter().position(|x| *x == f) else {
                         continue;
@@ -5522,7 +5592,10 @@ impl Lw<'_> {
                     let k = self.ctor(&c.module, &c.name)?;
                     let (tag, ir) = k.heap().unwrap_or((0, String::new()));
                     let fs: Vec<String> = (0..c.slots()).map(|j| format!("_sf{j}")).collect();
-                    let body = force(var(fs[c.scheme.preds.len() + i].clone()));
+                    let field = var(fs[c.scheme.preds.len() + i].clone());
+                    dicts = (0..c.field_dicts(i)).map(|j| format!("_fd{j}")).collect();
+                    let args = dicts.iter().map(var).collect();
+                    let body = force(self.call_value(field, args));
                     alts.push(alt(tag, &ir, fs, body));
                 }
                 let body = case_expr(
@@ -5531,7 +5604,8 @@ impl Lw<'_> {
                     Some(hs_error(&format!("No match in record selector {f}"))),
                 );
                 let sym = self.top_sym(&f);
-                self.push_fn(sym, vec!["_r".to_owned()], body);
+                dicts.push("_r".to_owned());
+                self.push_fn(sym, dicts, body);
             }
         }
         Ok(())

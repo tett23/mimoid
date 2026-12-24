@@ -1,6 +1,6 @@
 # ADR 0179: `HaskellInterface` で、公開していないコンストラクタの有無を伝える
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -2,7 +2,7 @@
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_hs::program::{
-    HaskellCompileOptions, HaskellCompileOutput, compile_program_with_options,
+    HaskellCompileOptions, HaskellCompileOutput, HaskellDictError, compile_program_with_options,
 };
 use mimoid_hs::types::{Pred, Ty, list, tcon};
 use mimoid_lang_common::cli::SourceText;
@@ -43,7 +43,7 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The expected values were of the solver before stage 1 (`eed9f81`), and root ADR 0185 and
-/// ADR 0236 changed them with the base library. They change with it: take them again, then, at the commit before
+/// ADR 0236 and the loops of the list functions changed them with the base library. They change with it: take them again, then, at the commit before
 /// and after the change of the solver.
 #[test]
 fn adr0221_i11_single_parameter_output_is_unchanged() {
@@ -114,7 +114,7 @@ main = do
     );
     assert_eq!(
         shape(&out.core),
-        (365, 10_646_850_417_882_477_602, 9_282_669_383_430_780_305)
+        (363, 7_793_272_480_318_708_993, 9_282_669_383_430_780_305)
     );
 }
 
@@ -186,4 +186,66 @@ fn adr0221_i1_class_arguments_are_counted() {
         let error = try_compile(&src).err().unwrap_or_default();
         assert!(error.contains(message), "{src}\n{error}");
     }
+}
+
+/// The equalities of an instance and of a function are in the interface, and choose the types of
+/// the instance.
+#[test]
+fn adr0221_i1_interface_has_equalities_and_type_instances() {
+    let out = compile(
+        r#"{-# LANGUAGE TypeFamilies #-}
+module Main where
+
+class Container c where
+  type Elem c
+  toL :: c -> [Elem c]
+
+instance Container [a] where
+  type Elem [a] = a
+  toL = id
+
+class Shown a where
+  shown :: a -> String
+
+instance (Container [a], Elem [a] ~ b, Show b) => Shown [a] where
+  shown = concatMap show . toL
+
+instance (a ~ Int) => Shown (Maybe a) where
+  shown = maybe "" show
+
+total :: (Container c, Elem c ~ Int) => c -> Int
+total = sum . toL
+
+main :: IO ()
+main = putStrLn (shown [True] ++ shown (Just 2) ++ show (total [1, 2]))
+"#,
+    );
+    assert_e2e_wasm_and_native(std::slice::from_ref(&out.core), "True23\n");
+    let int = || tcon("Prelude.Int");
+    let elem = |t: Ty| Ty::App(Box::new(tcon("Main.Elem")), Box::new(t));
+    let total = out.interface.exports.iter().find(|e| e.name == "total");
+    assert_eq!(
+        total.expect("an export").scheme.equalities,
+        [(elem(Ty::Gen(0)), int())]
+    );
+    let [family] = &out.interface.family_instances[..] else {
+        panic!("one type instance");
+    };
+    assert_eq!(
+        (family.family.as_str(), &family.args[..], &family.result),
+        ("Main.Elem", &[list(Ty::Gen(0))][..], &Ty::Gen(0))
+    );
+    let resolve = |t: Ty| out.interface.resolve_instance("Main.Shown", &[t]);
+    let dict = resolve(list(tcon("Prelude.Bool"))).expect("an instance");
+    let args: Vec<&str> = dict.args.iter().map(|d| d.core_symbol.as_str()).collect();
+    assert_eq!(args.len(), 2);
+    assert!(args[1].ends_with("Show_Prelude__Bool"), "{args:?}");
+    let maybe = |t: Ty| Ty::App(Box::new(tcon("Prelude.Maybe")), Box::new(t));
+    assert!(resolve(maybe(int())).is_ok());
+    assert!(matches!(
+        resolve(maybe(tcon("Prelude.Bool"))),
+        Err(HaskellDictError::NoInstance(_))
+    ));
+    // The types that the caller passes can be type families.
+    assert_eq!(resolve(maybe(elem(list(int())))), resolve(maybe(int())));
 }

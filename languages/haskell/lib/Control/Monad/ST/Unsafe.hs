@@ -19,5 +19,5 @@ unsafeIOToST :: IO a -> ST s a
 unsafeIOToST m = ST (\s -> let a = prim'runIO m in prim'seq a (# s, a #))
 
 unsafeSTToIO :: ST s a -> IO a
-unsafeSTToIO st = return () >>= \_ -> return (runST st)
+unsafeSTToIO st = return () >>= \_ -> return (runST (prim'unsafeCoerce st))
 
