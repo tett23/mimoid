@@ -111,16 +111,23 @@ for case_spec in hs:Main.hs scala3:Main.scala ocaml:Main.ml fsharp:Main.fs koka:
     const fs = require("node:fs");
     const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
     let mem;
-    const instance = new WebAssembly.Instance(module, {
-      golem_host: {
-        rt_putstr(ptr) {
-          const start = Number(ptr & 0xffffffffn);
-          const len = new DataView(mem.buffer).getUint32(start + 8, true);
-          process.stdout.write(new Uint8Array(mem.buffer, start + 16, len));
-          return 0n;
-        },
-      },
-    });
+    const imports = {};
+    for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+      (imports[from] ??= {})[name] = () => { throw new Error(`${from}.${name}`); };
+    }
+    imports.golem_host ??= {};
+    imports.golem_host.rt_putstr = (ptr) => {
+      const start = Number(ptr & 0xffffffffn);
+      const len = new DataView(mem.buffer).getUint32(start + 8, true);
+      process.stdout.write(new Uint8Array(mem.buffer, start + 16, len));
+      return 0n;
+    };
+    imports.golem_host.rt_hput_bytes = (fd, ptr, len) => {
+      const start = Number(ptr & 0xffffffffn) + 16;
+      fs.writeSync(Number(fd), new Uint8Array(mem.buffer, start, Number(len)));
+      return 0n;
+    };
+    const instance = new WebAssembly.Instance(module, imports);
     mem = instance.exports.memory;
     instance.exports.mimoid_entry();
   ' "$lang.wasm")
