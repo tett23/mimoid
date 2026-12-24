@@ -1,0 +1,108 @@
+//! The expressions and patterns that the grammar reads and the lowering does not know (ADR 0277).
+
+use crate::lower::find_first_token_kind;
+use mimoid_lang_common::peghs::CstNode;
+use std::collections::BTreeSet;
+
+/// The errors of one file by position, in the order written.
+pub(crate) type FormErrors = BTreeSet<(usize, usize, String)>;
+
+/// The most characters of the source that a message quotes.
+const QUOTE_MAX: usize = 60;
+
+fn has(n: &CstNode, kind: &str) -> bool {
+    n.children.iter().any(|c| c.kind == kind)
+}
+
+/// `ExtAttrs` is empty, attributes, or an extension such as `%foo`.
+fn has_extension(n: &CstNode) -> bool {
+    n.child_rules("ExtAttrs")
+        .iter()
+        .any(|c| c.collect_text().trim_start().starts_with('%'))
+}
+
+/// The name of the form of `n`, when the lowering does not know it.
+fn unsupported_form(n: &CstNode) -> Option<&'static str> {
+    if has_extension(n) {
+        return Some("extension");
+    }
+    match n.kind.as_str() {
+        "SeqExpr" if has(n, "AttrId") => Some("extension"),
+        "LetBindings" if !has(n, "LetBindingsNoExt") => Some("extension"),
+        "TupleElem" if !has(n, "OrExpr") => Some("labeled tuple"),
+        "AppCore" if n.has_token("lazy") => Some("lazy expression"),
+        "AppCore" | "SimpleAtom" | "PatGen" | "SimplePattern" if has(n, "Tag") => {
+            Some("polymorphic variant")
+        }
+        "OpenExpr" if has(n, "LetOpTok") => Some("binding operator"),
+        "LabeledArg" if !has(n, "SimpleExpr") => Some("labeled argument"),
+        "SimpleExpr" if has(n, "Hash") => Some("method call"),
+        "SimpleDot" if has(n, "DotOpTok") => Some("index operator"),
+        "SimpleDot" if has(n, "LC") => Some("bigarray index"),
+        "SimpleAtom"
+            if has(n, "ClassLongident") || has(n, "ClassStructure") || has(n, "LBraceLt") =>
+        {
+            Some("object")
+        }
+        "Extension" => {
+            let id = n.child_rule("AttrId").map(CstNode::collect_text);
+            match id.as_deref().map(str::trim) {
+                Some("atomic.loc" | "extension_constructor") => None,
+                _ => Some("extension"),
+            }
+        }
+        "PatTuple" if has(n, "DotDot") => Some("partial tuple pattern"),
+        "PatTupleElem" if !has(n, "PatCons") => Some("labeled tuple pattern"),
+        "PatGen" if n.has_token("lazy") => Some("lazy pattern"),
+        "PatGen" if n.has_token("exception") => Some("exception pattern"),
+        "PatGen" if n.has_token("effect") => Some("effect pattern"),
+        "SimplePattern" if has(n, "DotDot") => Some("range pattern"),
+        "SimplePattern" if has(n, "Hash") => Some("polymorphic variant"),
+        "SignedConstant" if find_first_token_kind(n, "FloatLit").is_some() => Some("float pattern"),
+        "SimpleDelimitedPattern" if has(n, "LBracketBar") => Some("array pattern"),
+        _ => None,
+    }
+}
+
+/// `unsupported <form> `<source>``, at the start of `n`.
+pub(crate) fn form_error(form: &str, n: &CstNode) -> (usize, usize, String) {
+    let text = n.collect_text();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quote: String = text.chars().take(QUOTE_MAX).collect();
+    (
+        n.span.start.line,
+        n.span.start.column,
+        format!("unsupported {form} `{quote}`"),
+    )
+}
+
+/// Call `f` with the form of every node under `root` that the lowering does not know.
+pub fn unsupported_forms(root: &CstNode, f: &mut dyn FnMut(&'static str, &CstNode)) {
+    if root.is_token
+        || matches!(
+            root.kind.as_str(),
+            "Attribute" | "PostItemAttribute" | "FloatingAttribute" | "CoreType"
+        )
+    {
+        return;
+    }
+    if let Some(form) = unsupported_form(root) {
+        f(form, root);
+    }
+    root.children.iter().for_each(|c| unsupported_forms(c, f));
+}
+
+/// One line for each error. When the tree has a form of `unsupported_form`, `catch_all` is
+/// false: the places where the lowering fell through say nothing more.
+pub(crate) fn report(errors: &FormErrors, catch_all: bool) -> String {
+    let lines: Vec<String> = errors
+        .iter()
+        .filter(|(_, _, text)| {
+            catch_all
+                || !(text.starts_with("unsupported expression ")
+                    || text.starts_with("unsupported pattern "))
+        })
+        .map(|(line, column, text)| format!("{line}:{column}: {text}"))
+        .collect();
+    lines.join("\n")
+}

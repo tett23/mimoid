@@ -241,6 +241,8 @@ pub enum Pat {
     },
     As(String, Box<Pat>),
     Or(Box<Pat>, Box<Pat>),
+    /// The value that a mutable cell holds when the pattern is matched.
+    Ref(Box<Pat>),
 }
 
 /// A compiled pattern arm: `(pattern, optional_guard_builder, body_builder)` where
@@ -373,6 +375,13 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Ref(inner) => {
+            let v = fresh.fresh("_rv");
+            let mut s2 = scope.clone();
+            s2.insert(v.clone());
+            let body = compile_single_pat(&v, inner, env, &s2, fresh, on_fail, cont);
+            let_in(v, prim(PrimOp::RefGet, vec![var(sv)]), body)
+        }
         Pat::Con { ctor, tag, args } => {
             let mut binds = Vec::with_capacity(args.len());
             for _ in args {
@@ -490,6 +499,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             }
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
+        Pat::Ref(a) => collect_pat_names(a, out),
         Pat::Wild | Pat::Int(_) | Pat::BigInt { .. } | Pat::Bool(_) | Pat::Str(_) => {}
     }
 }

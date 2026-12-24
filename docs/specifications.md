@@ -1586,6 +1586,32 @@ OCaml の最上位の束縛と式は、書いた順に、一度ずつ実行す�
 前に無ければ、囲むモジュール（内側のモジュールより前に書いたものだけ）、`Stdlib` の順に探す。
 ファンクタの本体の名前は、ファンクタの定義より前に書いたものを指す。
 
+OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f <- e2` は、`e1`、`e2` の順に評価してセルに書く（[ADR 0277](adr/0277-assign-ocaml-mutable-fields.md)）。
+`{ e with ... }` は可変フィールドのセルを作り直し、パターンは読んだ時点の値に合わせる。
+`ref` の値はセルそのものであり、`r.contents` は `!r` と同じである。
+`mutable` でないフィールドへの代入は `` unsupported assignment `...` `` の誤りになる。
+同じファイルで宣言した型のどれにも無いフィールドの読み書き、パターン、レコードの式も、誤りになる。
+`assert e` は、`e` が偽なら `Assert_failure (ファイル, 行, 桁)` を投げる。
+`s.[i]` は `String.get s i` と同じで、範囲の外では `Invalid_argument "index out of bounds"` を投げる。
+
+入力のファイルにある次の形は、呼ばれない関数の中でも、`` ocaml: main.ml:3:12: unsupported binding operator `let* a = 1 in a` `` の形の誤りにする。
+引用は 60 文字までで、一つのファイルに複数あれば、書いた順に全て出す。
+
+| 形 | 例 |
+| --- | --- |
+| `lazy` の式とパターン | `lazy e`、`lazy p` |
+| 束縛の演算子 | `let* a = e in e` |
+| 多相ヴァリアント | `` `A ``、`#t` |
+| オブジェクト | `object ... end`、`new c`、`{< ... >}`、`o#m` |
+| 拡張 | `[%foo ...]`、`let%foo`、`match%foo`、`;%foo`（`[%atomic.loc e.f]` と `[%extension_constructor C]` を除く） |
+| 添字の演算子と Bigarray の添字 | `e.%(i)`、`e.{i}` |
+| ラベル付きの組 | `(~x:1, ~y:2)`、`(~x, ..)` |
+| 名前だけのラベル引数 | `f ~a`、`f ?a`（`f ~a:e` は、書いた順に渡す） |
+| 範囲、小数、配列、`exception`、`effect` のパターン | `'a'..'z'`、`1.5`、`[\|a; b\|]`、`exception p`、`effect E, k` |
+
+埋め込んだ標準ライブラリのソースは、この検査の対象にしない。
+残る形の数は、試験 `adr0277_i8_library_forms_are_listed` に固定する。
+
 埋め込んだソースの `external` は、宣言の最初の文字列（`"%identity"`、`"caml_create_bytes"` など）で `languages/ocaml/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 表は、表現の演算と整数、文字列とバイト列、配列、固定幅の整数と浮動小数点数、例外、入出力の順に並べる。
 表に無い `external` もコンパイルでき、呼ばなければ何も起きない。

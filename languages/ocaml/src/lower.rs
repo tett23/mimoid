@@ -2,6 +2,7 @@
 
 use crate::externs;
 use crate::files;
+use crate::gate::{self, FormErrors};
 use crate::stdlib;
 use mimoid::frontend_ir::{
     CafDecl, CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc,
@@ -539,6 +540,7 @@ fn add_library(
                 full_env.clone(),
             );
             ctx.lib_externs = lib_externs.clone();
+            ctx.file.clone_from(&m.file);
             lib_contexts(
                 &m.file,
                 &m.path,
@@ -1058,7 +1060,15 @@ pub fn compile_source_text(
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env));
     ctx.lib_externs = Rc::new(lib_meta_extern_map(&lib));
     ctx.latin1 = src.encoding == SourceEncoding::Latin1;
-    ctx.lower_implementation(cst)?;
+    ctx.file = src.path.display().to_string();
+    gate::unsupported_forms(cst, &mut |form, node| ctx.unknown_form(form, node));
+    let known = ctx.forms.borrow().is_empty();
+    let lowered = ctx.lower_implementation(cst);
+    let forms = ctx.forms.take();
+    if !forms.is_empty() {
+        return Err(gate::report(&forms, known));
+    }
+    lowered?;
     ctx.push_file_init(uses);
     Ok(ctx.into_module())
 }
@@ -1627,10 +1637,22 @@ impl TypedExpr {
 }
 
 #[derive(Debug, Clone)]
+struct FieldRef {
+    ctor: String,
+    tag: u32,
+    arity: usize,
+    index: usize,
+    mutable: bool,
+}
+
+/// A record type.
+#[derive(Debug, Clone)]
 struct RecordDef {
     ctor: String,
     tag: u32,
     fields: Vec<String>,
+    /// Whether each field is `mutable`: such a field holds a cell.
+    mutable: Vec<bool>,
 }
 
 /// The modules every module opens: `Stdlib` (ADR 0064), unless the module is `Stdlib`.
@@ -1651,7 +1673,7 @@ struct LowerCtx {
     /// Constructors of this module: source name -> (symbol, tag, arity).
     known_ctors: BTreeMap<String, (String, u32, usize)>,
     records: Vec<RecordDef>,
-    field_accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
+    field_accessors: BTreeMap<String, Vec<FieldRef>>,
     fn_ret_float: BTreeMap<String, bool>,
     module_path: ModulePath,
     input_index: usize,
@@ -1689,6 +1711,10 @@ struct LowerCtx {
     local_mod_vars: BTreeMap<String, String>,
     /// Top-level string / `format_of_string` constants: symbol -> literal value (ADR 0114).
     const_strs: BTreeMap<String, String>,
+    /// The name of the file, for `Assert_failure`.
+    file: String,
+    /// The forms of the file that are not known, one set for all copies.
+    forms: Rc<RefCell<FormErrors>>,
 }
 
 /// One step of the top level of a file (ADR 0285).
@@ -1803,7 +1829,27 @@ impl LowerCtx {
             local_open_base: None,
             local_mod_vars: BTreeMap::new(),
             const_strs: BTreeMap::new(),
+            file: String::new(),
+            forms: Rc::default(),
         }
+    }
+
+    /// Report a form that this lowering does not know (ADR 0277). The embedded standard library
+    /// keeps the forms that `adr0277_i8_library_forms_are_listed` counts.
+    fn unknown_form(&self, form: &str, node: &CstNode) {
+        if !stdlib::is_library_index(self.input_index) {
+            self.forms.borrow_mut().insert(gate::form_error(form, node));
+        }
+    }
+
+    fn unknown_expr(&self, form: &str, node: &CstNode) -> TypedExpr {
+        self.unknown_form(form, node);
+        TypedExpr::scalar(unit())
+    }
+
+    fn unknown_pat(&self, form: &str, node: &CstNode) -> Pat {
+        self.unknown_form(form, node);
+        Pat::Wild
     }
 
     /// A copy for lowering a match arm: same tables, no functions of its own yet.
@@ -2618,8 +2664,10 @@ impl LowerCtx {
 
     fn register_record_fields(&mut self, ctor_short: &str, lds: &CstNode) {
         let mut fields = Vec::new();
+        let mut mutable = Vec::new();
         for ld in lds.child_rules("LabelDecl") {
             if let Some(lid) = ld.child_rule("Lid") {
+                mutable.push(ld.has_token("mutable"));
                 fields.push(lid.collect_text().trim().to_owned());
             }
         }
@@ -2627,17 +2675,22 @@ impl LowerCtx {
         let ctor_nm = self.top_sym(ctor_short);
         let tag = self.ctors.get_or_register(&ctor_nm, arity);
         for (idx, fnm) in fields.iter().enumerate() {
-            self.field_accessors.entry(fnm.clone()).or_default().push((
-                ctor_nm.clone(),
-                tag,
-                arity,
-                idx,
-            ));
+            self.field_accessors
+                .entry(fnm.clone())
+                .or_default()
+                .push(FieldRef {
+                    ctor: ctor_nm.clone(),
+                    tag,
+                    arity,
+                    index: idx,
+                    mutable: mutable[idx],
+                });
         }
         self.records.push(RecordDef {
             ctor: ctor_nm,
             tag,
             fields,
+            mutable,
         });
     }
 
@@ -3263,7 +3316,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let Some(first) = node.child_rule("Expr") else {
-            return Ok(TypedExpr::scalar(unit()));
+            return Ok(self.unknown_expr("expression", node));
         };
         // `e1; e2; ..` nests to the right in the CST; walk it without recursion.
         // Each item's temporary is named right after the item is lowered, as before.
@@ -3351,7 +3404,25 @@ impl LowerCtx {
                     vec![arr, idx, rhs],
                 )));
             }
-            return Ok(TypedExpr::scalar(unit()));
+            if let Some(sd) = se.child_rule("SimpleDot")
+                && let Some(base_sd) = sd.child_rule("SimpleDot")
+                && let Some(ll) = sd.child_rule("LabelLongident")
+            {
+                let base = self.lower_simple_dot(base_sd, env, scope)?.expr;
+                let fname = short_ctor_name(&ll.collect_text());
+                let (b, v) = (self.fresh.fresh("_ar"), self.fresh.fresh("_av"));
+                let with_cell = self.with_field_cell(&fname, var(&b), |cell| {
+                    prim(PrimOp::RefSet, vec![cell, var(&v)])
+                });
+                if let Some(set) = with_cell {
+                    return Ok(TypedExpr::scalar(let_in(b, base, let_in(v, rhs, set))));
+                }
+            }
+            let (line, column, text) = gate::form_error("assignment", node);
+            if stdlib::is_library_index(self.input_index) {
+                return Err(format!("{line}:{column}: {text}"));
+            }
+            return Ok(self.unknown_expr("assignment", node));
         }
         // TupleExpr := Expr (ref assignment)
         if let Some(te) = node.child_rule("TupleExpr") {
@@ -3362,7 +3433,7 @@ impl LowerCtx {
             }
             return self.lower_tuple_expr(te, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", node))
     }
 
     fn lower_tuple_expr(
@@ -3387,7 +3458,7 @@ impl LowerCtx {
         if let Some(oe) = node.child_rule("OrExpr") {
             return self.lower_or_expr(oe, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", node))
     }
 
     fn lower_or_expr(
@@ -3641,7 +3712,7 @@ impl LowerCtx {
         if let Some(ae) = node.child_rule("AppExpr") {
             return self.lower_app_expr(ae, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", node))
     }
 
     fn lower_app_expr(
@@ -3656,7 +3727,7 @@ impl LowerCtx {
         if let Some(ac) = node.child_rule("AppCore") {
             return self.lower_app_core(ac, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", node))
     }
 
     fn lower_app_core(
@@ -3692,10 +3763,33 @@ impl LowerCtx {
         }
         let las = node.child_rules("LabeledArg");
         if las.is_empty() {
+            let text = node.collect_text();
+            if node.child_rule("ExtAttrs").is_some()
+                && text.trim_start().starts_with("assert")
+                && let Some(se) = node.child_rule("SimpleExpr")
+            {
+                let cond = self.lower_simple_expr(se, env, scope)?.expr;
+                let at = make_con(
+                    TAG_TUPLE3,
+                    "_Tuple3",
+                    vec![
+                        str_lit(&self.file),
+                        int(node.span.start.line as i64),
+                        int(node.span.start.column as i64 - 1),
+                    ],
+                );
+                let (sym, tag, _) = externs::predef_exception("Assert_failure").unwrap();
+                self.ctors.register_fixed(sym.clone(), tag, 1);
+                return Ok(TypedExpr::scalar(if_else(
+                    cond,
+                    unit(),
+                    throw_expr(make_con(tag, sym, vec![at])),
+                )));
+            }
             if let Some(se) = node.child_rule("SimpleExpr") {
                 return self.lower_simple_expr(se, env, scope);
             }
-            return Ok(TypedExpr::scalar(unit()));
+            return Ok(self.unknown_expr("expression", node));
         }
         let fn_se = node.child_rule("SimpleExpr").unwrap();
         let mut arg_nodes = Vec::with_capacity(las.len());
@@ -4332,7 +4426,7 @@ impl LowerCtx {
             let body = self.lower_seq_expr(seqs[1], env, scope)?.expr;
             return Ok(TypedExpr::scalar(while_loop(cond, body)));
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", oe))
     }
 
     /// `for i = lo to hi do body done` (and `downto`): `lo` and `hi` are evaluated once,
@@ -4826,16 +4920,64 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(let_in(sv, rhs.expr.clone(), compiled)))
     }
 
+    /// `body` applied to the cell of the mutable field `fname` of `base`.
+    fn with_field_cell(
+        &mut self,
+        fname: &str,
+        base: FrontendExpr,
+        body: impl Fn(FrontendExpr) -> FrontendExpr,
+    ) -> Option<FrontendExpr> {
+        let cands: Vec<_> = self
+            .field_accessors
+            .get(fname)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.mutable)
+            .cloned()
+            .collect();
+        if cands.is_empty() && fname != "contents" {
+            return None;
+        }
+        let v = self.fresh.fresh("_ab");
+        let alts = cands
+            .into_iter()
+            .map(|c| {
+                let bindings: Vec<String> = (0..c.arity).map(|_| self.fresh.fresh("_af")).collect();
+                FrontendAlt {
+                    tag: c.tag,
+                    ctor_name: c.ctor,
+                    body: body(var(&bindings[c.index])),
+                    bindings,
+                }
+            })
+            .collect::<Vec<_>>();
+        let default = (fname == "contents").then(|| body(var(&v)));
+        let e = if alts.is_empty() {
+            default?
+        } else {
+            case_expr(var(&v), alts, default)
+        };
+        Some(let_in(v, base, e))
+    }
+
     fn lower_simple_expr(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(op) = node.children.iter().find(|c| c.kind == "HashOpTok")
+            && let Some(l) = node.child_rule("SimpleExpr")
+            && let Some(r) = node.child_rule("SimpleDot")
+        {
+            let l = self.lower_simple_expr(l, env, scope)?;
+            let r = self.lower_simple_dot(r, env, scope)?;
+            return self.lower_operator_call(op, l, r, env, scope);
+        }
         if let Some(sd) = node.child_rule("SimpleDot") {
             return self.lower_simple_dot(sd, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", node))
     }
 
     fn lower_simple_dot(
@@ -4854,6 +4996,16 @@ impl LowerCtx {
                     ));
                 }
                 let idx = self.lower_seq_expr(idx_seq, env, scope)?.expr;
+                if sd.child_rule("LB").is_some() {
+                    let get = externs::lookup("%string_safe_get").unwrap();
+                    let (sv, iv) = (self.fresh.fresh("_ss"), self.fresh.fresh("_si"));
+                    let e = get(&mut self.fresh, &[var(&sv), var(&iv)]);
+                    return Ok(TypedExpr::scalar(let_in(
+                        &iv,
+                        idx,
+                        let_in(&sv, base.expr, e),
+                    )));
+                }
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::ArrayGet,
                     vec![base.expr, idx],
@@ -4863,26 +5015,45 @@ impl LowerCtx {
                 let fname = short_ctor_name(&ll.collect_text());
                 if let Some(cands) = self.field_accessors.get(&fname) {
                     let mut alts = Vec::with_capacity(cands.len());
-                    for (cname, tag, arity, idx) in cands {
+                    for c in cands {
                         let binds: Vec<String> =
-                            (0..*arity).map(|_| self.fresh.fresh("_rf")).collect();
-                        let body = var(&binds[*idx]);
+                            (0..c.arity).map(|_| self.fresh.fresh("_rf")).collect();
+                        let cell = var(&binds[c.index]);
+                        let body = if c.mutable {
+                            prim(PrimOp::RefGet, vec![cell])
+                        } else {
+                            cell
+                        };
                         alts.push(FrontendAlt {
-                            tag: *tag,
-                            ctor_name: cname.clone(),
+                            tag: c.tag,
+                            ctor_name: c.ctor.clone(),
                             bindings: binds,
                             body,
                         });
                     }
-                    return Ok(TypedExpr::scalar(case_expr(base.expr, alts, None)));
+                    // A `ref` is a cell, not a record.
+                    let v = self.fresh.fresh("_rb");
+                    let default =
+                        (fname == "contents").then(|| prim(PrimOp::RefGet, vec![var(&v)]));
+                    return Ok(TypedExpr::scalar(let_in(
+                        v.clone(),
+                        base.expr,
+                        case_expr(var(&v), alts, default),
+                    )));
+                }
+                if fname == "contents" {
+                    return Ok(TypedExpr::scalar(prim(PrimOp::RefGet, vec![base.expr])));
                 }
             }
-            return Ok(base);
+            if stdlib::is_library_index(self.input_index) {
+                return Ok(base);
+            }
+            return Ok(self.unknown_expr("field access", sd));
         }
         if let Some(sa) = sd.child_rule("SimpleAtom") {
             return self.lower_simple_atom(sa, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        Ok(self.unknown_expr("expression", sd))
     }
 
     fn lower_bigarray_indices(
@@ -4993,6 +5164,13 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(op) = sa.children.iter().find(|c| c.kind == "PrefixOpTok")
+            && let Some(inner) = sa.child_rule("SimpleAtom")
+        {
+            let x = self.lower_simple_atom(inner, env, scope)?;
+            let name = format!("({})", op.collect_text().trim());
+            return self.lower_ocaml_call(op, &[name], &[], vec![x], env, scope);
+        }
         // !r
         if sa.child_rule("Bang").is_some()
             && let Some(inner) = sa.child_rule("SimpleAtom")
@@ -5055,7 +5233,7 @@ impl LowerCtx {
                 } else if let Some((sym, _)) = self.resolve_value(std::slice::from_ref(&fnm)) {
                     var(&sym)
                 } else {
-                    unit()
+                    self.unknown_expr("record field", rf).expr
                 };
                 fvals.insert(fnm, val_e);
             }
@@ -5081,6 +5259,11 @@ impl LowerCtx {
                                     .map(|_| self.fresh.fresh("_f"))
                                     .collect();
                                 let pick = var(&binds[idx]);
+                                let pick = if rec.mutable[idx] {
+                                    prim(PrimOp::RefGet, vec![pick])
+                                } else {
+                                    pick
+                                };
                                 case_expr(
                                     var(&base_v),
                                     vec![FrontendAlt {
@@ -5093,6 +5276,8 @@ impl LowerCtx {
                                 )
                             }
                         })
+                        .zip(&rec.mutable)
+                        .map(|(v, m)| if *m { prim(PrimOp::RefNew, vec![v]) } else { v })
                         .collect();
                     return Ok(TypedExpr::scalar(let_in(
                         base_v,
@@ -5109,14 +5294,37 @@ impl LowerCtx {
                         .fields
                         .iter()
                         .map(|f| fvals.get(f).cloned().unwrap_or_else(unit))
+                        .zip(&rec.mutable)
+                        .map(|(v, m)| if *m { prim(PrimOp::RefNew, vec![v]) } else { v })
                         .collect();
                     return Ok(TypedExpr::scalar(make_con(rec.tag, rec.ctor.clone(), args)));
                 }
             }
+            if fvals.len() == 1
+                && let Some(v) = fvals.remove("contents")
+            {
+                return Ok(TypedExpr::scalar(prim(PrimOp::RefNew, vec![v])));
+            }
+            return Ok(self.unknown_expr("record", sa));
         }
         // (module struct ... end) first-class module value (ADR 0114)
         if sa.child_rule("ModuleExpr").is_some() {
             return Ok(TypedExpr::scalar(prim(PrimOp::RefNew, vec![int(0)])));
+        }
+        // [%atomic.loc e.f]: the cell of the field.
+        if let Some(ext) = sa.child_rule("Extension")
+            && ext
+                .child_rule("AttrId")
+                .is_some_and(|a| a.collect_text().trim() == "atomic.loc")
+            && let Some(sd) = ext.find_first("SimpleDot")
+            && let Some(base_sd) = sd.child_rule("SimpleDot")
+            && let Some(ll) = sd.child_rule("LabelLongident")
+        {
+            let base = self.lower_simple_dot(base_sd, env, scope)?.expr;
+            let fname = short_ctor_name(&ll.collect_text());
+            if let Some(cell) = self.with_field_cell(&fname, base, |c| c) {
+                return Ok(TypedExpr::scalar(cell));
+            }
         }
         // [%extension_constructor M.C] (ADR 0114)
         if let Some(ext) = sa.child_rule("Extension")
@@ -5202,7 +5410,11 @@ impl LowerCtx {
             }
             return Err(unresolved_name(vl));
         }
-        Ok(TypedExpr::scalar(unit()))
+        // begin end
+        if sa.has_token("begin") {
+            return Ok(TypedExpr::scalar(unit()));
+        }
+        Ok(self.unknown_expr("expression", sa))
     }
 
     fn eta_closure(&mut self, sym: &str, caps: Vec<String>, arity: usize) -> FrontendExpr {
@@ -5459,7 +5671,7 @@ impl LowerCtx {
         if let Some(pt) = node.child_rule("PatTuple") {
             return self.lower_pat_tuple(pt);
         }
-        Ok(Pat::Wild)
+        Ok(self.unknown_pat("pattern", node))
     }
 
     fn lower_pat_tuple(&mut self, node: &CstNode) -> Result<Pat, String> {
@@ -5496,7 +5708,7 @@ impl LowerCtx {
         if let Some(pc) = node.child_rule("PatCons") {
             return self.lower_pat_cons(pc);
         }
-        Ok(Pat::Wild)
+        Ok(self.unknown_pat("pattern", node))
     }
 
     fn lower_pat_cons(&mut self, node: &CstNode) -> Result<Pat, String> {
@@ -5550,13 +5762,13 @@ impl LowerCtx {
         if let Some(sp) = node.child_rule("SimplePattern") {
             return self.lower_simple_pattern(sp);
         }
-        Ok(Pat::Wild)
+        Ok(self.unknown_pat("pattern", node))
     }
 
     fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
         let raw = sp.collect_text();
         let trimmed = raw.trim();
-        if trimmed == "()" {
+        if trimmed == "()" || trimmed == "_" {
             return Ok(Pat::Wild);
         }
         if trimmed == "[]" {
@@ -5603,7 +5815,11 @@ impl LowerCtx {
                 let args = rec
                     .fields
                     .iter()
-                    .map(|f| fpats.get(f).cloned().unwrap_or(Pat::Wild))
+                    .zip(&rec.mutable)
+                    .map(|(f, m)| match fpats.get(f).cloned() {
+                        Some(p) if *m => Pat::Ref(Box::new(p)),
+                        p => p.unwrap_or(Pat::Wild),
+                    })
                     .collect();
                 return Ok(Pat::Con {
                     ctor: rec.ctor,
@@ -5611,6 +5827,12 @@ impl LowerCtx {
                     args,
                 });
             }
+            if fpats.len() == 1
+                && let Some(p) = fpats.remove("contents")
+            {
+                return Ok(Pat::Ref(Box::new(p)));
+            }
+            return Ok(self.unknown_pat("record pattern", sp));
         }
         // `[p1; p2]` is `p1 :: p2 :: []` (ADR 0064, for the patterns of the standard library).
         if let Some(sdp) = sp.child_rule("SimpleDelimitedPattern")
@@ -5639,8 +5861,21 @@ impl LowerCtx {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
-                _ => Pat::Wild,
+                _ => self.unknown_pat("constant pattern", sp),
             });
+        }
+        if let Some(sc) = sp.child_rule("SignedConstant")
+            && sc.child_rule("Constant").is_none()
+            && let Some(t) = find_first_token_kind(sc, "IntLit")
+        {
+            let n = parse_ocaml_int_lit(&t.text)?;
+            return Ok(Pat::Int(
+                if sc.collect_text().trim_start().starts_with('-') {
+                    n.wrapping_neg()
+                } else {
+                    n
+                },
+            ));
         }
         if let Some(mn) = sp.child_rule("ModuleName") {
             return Ok(Pat::Var(mn.collect_text().trim().to_owned()));
@@ -5670,7 +5905,18 @@ impl LowerCtx {
         if let Some(vi) = sp.child_rule("ValIdent") {
             return Ok(Pat::Var(clean_val_ident(vi)));
         }
-        Ok(Pat::Wild)
+        // `M.[]` and `M.()`
+        if sp.child_rule("LB").is_some() {
+            return Ok(Pat::Con {
+                ctor: "Nil".to_owned(),
+                tag: TAG_NIL,
+                args: Vec::new(),
+            });
+        }
+        if sp.child_rule("LP").is_some() && !sp.has_token("module") {
+            return Ok(Pat::Wild);
+        }
+        Ok(self.unknown_pat("pattern", sp))
     }
 
     fn bind_fun_params(
@@ -6067,6 +6313,12 @@ fn simple_expr_path(se: &CstNode) -> Option<Vec<String>> {
 }
 
 fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
+    if c.children.iter().any(|t| t.kind == "QuotedStringTok") {
+        let t = c.collect_text();
+        let t = t.trim();
+        let bar = t.find('|').unwrap_or(0);
+        return Ok(TypedExpr::scalar(str_lit(&t[bar + 1..t.len() - bar - 1])));
+    }
     if let Some(tok) = find_first_token_kind(c, "CharLit") {
         let inner = tok
             .text
@@ -6237,7 +6489,7 @@ fn lower_ocaml_printf_fmt(fmt: &str, args: &[TypedExpr]) -> FrontendExpr {
     iter.fold(first, |acc, p| prim(PrimOp::Append, vec![acc, p]))
 }
 
-fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
+pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     if n.is_token && n.kind == kind {
         return Some(n);
     }
