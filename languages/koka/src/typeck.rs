@@ -3293,6 +3293,16 @@ impl<'a> Checker<'a> {
             }
             return h;
         }
+        if let Some(mask) = atom.child_rule("InjectExpr") {
+            if let Some(b) = mask.child_rule("Block") {
+                return self.block(b, env, exp);
+            }
+            let Some(e) = mask.child_rule("Expr") else {
+                return Ty::Undetermined;
+            };
+            let action = self.expr(e, env, None);
+            return split_fun(&self.s.apply(&action)).map_or(Ty::Undetermined, |(_, ret)| ret);
+        }
         if let Some(ne) = atom.child_rule("NtlExpr")
             && atom.children.iter().any(|c| c.is_token && c.text == "ctx")
         {

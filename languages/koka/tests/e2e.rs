@@ -1406,3 +1406,54 @@ fun main()
          18446744073709551617:False:False:other\n",
     );
 }
+
+/// The expected output is that of Koka 3.2.9.
+#[test]
+fn a_mask_of_an_unhandled_effect_runs_the_action() {
+    assert_program_prints(
+        &[(
+            "masks.kk",
+            r#"import std/core/delayed
+import std/core/unsafe
+
+fun act(n : int) : int
+  n * 2
+
+fun main()
+  val d = delay(fn() { println("ev"); 5 })
+  println("before")
+  println(d.force)
+  println(d.force)
+  val s = delay(fn() { "te" ++ "xt" })
+  println(s.force ++ "!")
+  val o = once(fn() { 7 })
+  println(o() + o())
+  val m = memo(9)
+  println(m.force)
+  println(unsafe-total(fn() mask<div>(fn() act(4))))
+  val x = unsafe-total
+    val y = mask<div>{ act(5) + 1 }
+    y * 2
+  println(x)
+"#,
+        )],
+        "before\nev\n5\n5\ntext!\n14\n9\n8\n22\n",
+    );
+}
+
+/// Skipping the innermost handler of an effect is not supported.
+#[test]
+fn a_mask_of_a_handled_effect_is_an_error() {
+    for (body, at) in [
+        ("mask<ask>{ ask() }", "7:5"),
+        ("mask<div,ask>(fn() ask())", "7:5"),
+        ("mask behind<exn>{ ask() }", "7:5"),
+    ] {
+        let src = format!(
+            "effect ask\n  fun ask() : int\n\nfun main()\n  with fun ask() 1\n  println(\n    {body})\n"
+        );
+        let error = compile_all(&[("main.kk", &src)]).expect_err("a mask of a handled effect");
+        let expected = format!("{at}: unsupported expression `InjectExpr`");
+        assert!(error.contains(&expected), "{src}\n{error}");
+    }
+}

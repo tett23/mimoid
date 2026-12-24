@@ -1391,6 +1391,7 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 `int`、`float64`、`bool`、`char`、`ssize_t` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
 `int64`、`int32`、`ssize_t` の固定幅整数演算で型検査の `Plan` が欠落した場合は、`ExactInt` 演算へ黙ってフォールバックせず下ろしエラーを報告する（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 前置の演算子 `!` と `~` は、`!` が参照か局所の変数なら読み出し、`bool` なら否定とし、ほかは `(!)` か `(~)` の定義を引数の型で選んで呼ぶ（[ADR 0225](adr/0225-select-koka-operators-by-type.md)）。
+Koka の `mask` は、処理の無い効果（`div`、`ndet`、`console`、`alloc`、`read`、`write`、`st`、`local`、`total`）だけを並べたとき、渡した関数か塊をそのまま動かす。ほかの効果を含む `mask` と `mask behind` は、最も内側の処理を飛ばせないので、コンパイルのエラーにする。
 `int` の `^` と、`float64` の `%` と `^` も、同じく定義を選んで呼ぶ。`float64` の `^` は `extern` の表に無いので、実行すると `unsupported extern` で止まる。
 計算を決められない演算子は、型検査のエラーか、下ろしのエラー `<行>:<列>: no operation for operator <演算子>` にする。
 `float64` の `%` は、NaN の並びを除いて、全ての値で C の `fmod` と同じ値を返す。
