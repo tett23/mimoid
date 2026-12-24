@@ -39,13 +39,28 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 - **型クラスの単相化展開**: 静的型が確定したクラスメソッド呼び出しを対応する `instance` 実装への直接呼び出しへ展開し、実行時の辞書引きを消去する（`$` 分割インスタンス不在時は早期終了し、`func.body.clone()` の二重実行は行わない。`ADR 0002` / `ADR 0011` の Emet 契約維持のため `specialize_typeclasses` を保持し、[ADR 0148](adr/0148-mcore-demand-analysis-inline-budget-and-simplify.md) 第 5 節の削除は見送り）。
 - **依存型消去と制約抽出**: 値添字や証明引数を `Erased` として除去し、`Assume` へ抽出した条件を後段の分岐削除へ引き渡す。
-- **Algebraic Effect の分類低下と静的越境降下**: ハンドラ本体を `TailResumptive`、`Abortive`、`GeneralCont` に分類し、同一関数内で完結する `TailResumptive` ハンドラは継続クロージャおよびバウンス表現を割り当てずに直接展開する（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0017](adr/0017-tail-resumptive-unit-args-and-showcase-alignment.md)）。
+- **Algebraic Effect の分類低下と静的越境降下**: ハンドラ本体を `TailResumptive`（本体が `Resume` だけの節）、`Abortive`（再開しない節）、`GeneralCont`（ほかの節）に分類し、`Handle` ごとに次の順で下げかたを一つ選ぶ（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0017](adr/0017-tail-resumptive-unit-args-and-showcase-alignment.md)、[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
+  1. 全ての節が `TailResumptive` で、本体が関数の中で閉じるなら、`Perform` を節の本体に置き換え、継続クロージャもバウンス表現も作らない。同じ `Handle` の操作を起こす節と、バウンス表現を返す関数を呼ぶ節は置き換えに使わない。内側の `Handle` が受ける操作も置き換えない。
+  2. 本体、節、`ret` 節から、外側の `Handle` か関数の外へ操作が届くなら、バウンス表現に下げる。
+  3. それ以外は、`Perform` の後の計算を関数 `_kcont_<番号>` に移し、節の `Resume` をその呼び出しに変える。`ret` 節を必要に応じて関数へリフティングしたうえで `If` と `Case` の各分岐へ `Handle` を押し下げ、`Let.body`、`Prim`、`MakeCon`、`App`、`BuiltinCall`、`Closure`、`CallClosure`、`Force` を左から右の評価順で走査して連続 `Perform` を反復展開する。引数が範囲の中の束縛を使う `Perform` は、束縛ごと取り出す。
+
+  どの下げかたでも、`Perform` は、実行のときに最も内側にあってその操作を受ける `Handle` の節に届く。節と `ret` 節の中の `Perform` は、その `Handle` より外側に届く。
   `TailResumptive` ハンドラは同一関数内展開と越境証拠渡しの双方で `h.params.len() <= args.len()`（`h.params = []` かつ `args = [UnitLit]` の `perform Op ()` を含む）の `Perform` だけを整合して処理し、余剰実引数は左から右の評価順を保った未使用 `Let`（`Purity::TotalPure`）として保持する。
   一方、`h.params.len() > args.len()`（実引数不足）の `Perform` は展開せず未捕捉エラーとする（[ADR 0017](adr/0017-tail-resumptive-unit-args-and-showcase-alignment.md)）。
-  `Abortive` または `GeneralCont` を含む同一関数内の `Handle` では、`ret` 節を必要に応じて関数へリフティングしたうえで `If` と `Case` の各分岐へ `Handle` を押し下げ、`Let.body`、`Prim`、`MakeCon`、`App`、`BuiltinCall`、`Closure`、`CallClosure`、`Force` を左から右の評価順で走査して連続 `Perform` を反復展開する。
-  関数境界を越える `Perform` に対しては静的コールグラフ解析で到達可能な操作だけを特定し、`TailResumptive` のみで捕捉される関数群は単一の証拠ベクトル引数 `__ev_vec: ValType::HeapPtr`（タグ `TAG_EVIDENCE_VEC = 0x4556_5643` のコンストラクタ `__EvidenceVec` として確保し、各 `Perform` で固定スロットの `LoadField` と `CallClosure` により O(1) で呼び出し、`erased_params` と `unique_params` の位置を `+1` ずらす）へ降下する（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0093](adr/0093-mcore-generalized-evidence-passing.md)）。
-  一方、`GeneralCont` または `Abortive` を含む関数群は `__EffDone` と `__EffYield` の単一ショットバウンス表現へ降下して純粋関数を変更しないほか、入れ子 `Handle` が外側の `Handle`（`outer_ops` と `func_ops`）へ未捕捉操作を伝播する場合は内側ディスパッチャからもバウンス表現を返してバブルアップさせる（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
-  同一ハンドラ内で 2 回以上 `Resume` するマルチショット継続は構造化エラーを返す。
+  関数境界を越える `Perform` に対しては静的コールグラフ解析で到達可能な操作だけを特定し、関数ごとに証拠渡しかバウンス表現を選ぶ。
+  証拠渡しでは、関数は単一の証拠ベクトル引数 `__ev_vec: ValType::HeapPtr`（タグ `TAG_EVIDENCE_VEC = 0x4556_5643` のコンストラクタ `__EvidenceVec`）を受け取り、各 `Perform` で固定スロットの `LoadField` と `__ev_apply_<引数の数>` の呼び出しにより O(1) で節を呼び出す。`erased_params` と `unique_params` の位置は `+1` ずらす（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0093](adr/0093-mcore-generalized-evidence-passing.md)、[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
+  バウンス表現では、関数は値の `__EffDone` か、起こした操作とその後の計算の `__EffYield` を返し、`Handle` がそれを見て節を選ぶ。純粋関数は変更しない（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
+  バウンス表現の `TryCatch` は、本体が起こした操作から再開した残りの本体にも、同じ `TryCatch` を付ける。例外を受けた後の節には付けないので、節が操作の後に投げた例外は、外側の `TryCatch` へ届く。
+  操作を起こす関数は、次のどれかに当たるならバウンス表現を、当たらないなら証拠渡しを使う。この判定は、変わらなくなるまで繰り返す（[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
+  - どこかの `Handle` が `GeneralCont` か `Abortive` の節で受ける操作を起こす。
+  - バウンス表現の関数を呼び、その操作を外へ出す。
+  - バウンス表現の関数の中から呼ばれ、操作がその関数の外へ出る。
+  - 起こした操作が届く節が、`GeneralCont` か `Abortive` の節で受ける操作を起こすか、バウンス表現の関数を呼んで操作を外へ出す。
+  - クロージャにする式がプログラムにある。クロージャの `Perform` は呼んだ場所の `Handle` に届く必要があり、証拠ベクトルは作った場所のものしか渡せない。
+
+  バウンス表現の関数の中で、一つのクロージャの呼び出しに来る関数のうち一つでもバウンス表現なら、来る関数の全てをバウンス表現にそろえる。名前で直接呼ばれる関数と `pub` の関数は元の形も残し、バウンス表現の包み `<名前>__eff_clo` を作る。`Handle` の外でバウンス表現の関数を呼ぶ式は、`__eff_unwrap` で値を取り出す（[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
+  バウンス表現に下げる関数の `Join` は、本体が再開するなら `Jump` の場所に展開し、再開しないなら関数に持ち上げる。
+  一つの経路で 2 回以上 `Resume` するマルチショット継続は構造化エラーを返す。`Join` の本体の `Resume` は、そこへの `Jump` の所で数える。
   外部ホスト呼び出しは `FrontendExpr::HostCall` および `CoreExpr::HostCall` として代数的エフェクト `Perform` から分離し、`Handle` 降下後に `mssa.rs` が `host_effects` 表の宣言（`Purity` は `ReadOnlyEffect` または `MutOrHostEffect` のみ許可）と照合して `SsaInst::HostCall` へ変換する一方、`mssa.rs` へ到達した `CoreExpr::Perform` は未捕捉エフェクトエラー（`CompileErrorKind::UnhandledEffect`）として拒否する（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
 - **値評価、サンク制御、木刈り込み、および記号索引高速化**: `where` ブロック内の相互参照および後方参照の依存順整列、非再帰小関数の α 変換付き予算付きインライン展開（`InlineBudget`: 単一使用と `InlineHint::Always` を優先し、複数使用の通常関数は `multi_use_max_calls = 8` およびノード数 `> 16` 時の `call_count * node_count <= 128`、呼び出し元 `caller_max_nodes = 2048`、プログラム全体増加上限 `max(initial_total_nodes / 2, 4096)` を課し、`InlineHint::Never` を除外）と `SimplifyCtx::changed` による差分判定付き簡約の反復（最大 4 周、変化なし早期終了）、片側分岐や純粋な `Let`、`LetThunk`、`LetRec`、および `Join` の継続 `cont`（`Join` 本体が束縛を参照しない場合）内側への無コピー条件付きサンク沈降（インライン展開後にも再実行）、3 値後ろ向き需要解析（`Demand::{Absent, Lazy, Strict}` および関数間 `strict_params` 最小不動点）に基づく `StrictCycleError` と非自己循環 `CycleMode::Blackhole` の正格化（`Demand::Strict` または副作用と `Force` を含まない 8 ノード以下の `TotalPure` 式に限り、レキシカルシャドーイングを守る `unforce_var` を適用してボトム意味論を保存）、未使用の純粋・`PartialPure` な `LetThunk` と到達不能 `LetRec` 束縛の除去（単一非再帰残余は `Let` または `LetThunk` へ降格）、拡張 `Force` 畳み込み（`Force(Force)`、`RefGet`/`ArrayGet` を除く `Prim`、`BigIntLit`、`HostOpaqueLit`、`Erased`、および `SimplifyScope::whnf_vars` による既知 WHNF 変数）、定数畳み込み、死滅分岐除去、手続き間純粋性伝播、および `optimize == true` 時に公開関数（`is_pub`、`"main"`、`"mimoid_entry"`）から到達できない非公開関数を除去する `prune_unreachable_funcs`（起点がない単体モジュールでは除去しない）を行う（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0015](adr/0015-known-closure-and-constructor-unboxing.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0148](adr/0148-mcore-demand-analysis-inline-budget-and-simplify.md)）。
   コンパイラ内部の文字列比較と動的確保を抑えるため、[src/sym.rs](../src/sym.rs) の依存なしデータ構造群（FNV-1a オープンアドレス表を用いる `SymTable` と `SymMap`、連番識別子 `SymId`、および密な `BitSet`）を最適化パスとコード生成バックエンド（`src/mcore.rs`、`src/mssa.rs`、`src/wasm.rs`、および `src/native/`）へ適用し、`program_has_effects` による `CoreExpr::Handle` のみの早期終了 AST 走査でハンドラ不在モジュールの効果解析を省略し、`analyze_program_effects` および `uncaught_ops_in_expr` では `EffectSetTable`（`SymTable` と `BitSet`）および AST 非クローン型の `ClosureCallEdge` 走査を用いて、`simplify_core` 系パスの変数置換および制約環境には内部構造体 `SimplifyScope` の環境共有を用いる（[ADR 0031](adr/0031-symbol-interning-and-dense-compiler-tables.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
@@ -58,7 +73,8 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
   CPS 変換と、効果ハンドラを `__EffDone` と `__EffYield` へ降ろす変換は、対象の本体にある `CoreExpr::Join` を関数 `__tr_join_<番号>` へ持ち上げる（`lift_joins_for_cps`、[ADR 0229](adr/0229-lift-nested-join-points-in-cps-recursion.md)）。
   一つの `Join` を持ち上げるときは、`cont` の中のその `Join` への `Jump` をすべて関数の呼び出しに変えてから、`cont` の中の `Join` を持ち上げる。そのため、内側の `Join` の `body` から外側へ飛ぶ `Jump` も呼び出しに変わる。`Jump` は最も内側の同じ名前の `Join` へ飛ぶものとし、同じ名前の内側の `Join` の中は書き換えない。
   持ち上げた関数は、`body` が使う外側の変数を引数で受け取る。`cont` の中で同じ名前が束縛されている変数には `cont` の前で別名 `<名前>__jc<番号>` を付けて渡すので、`body` は常に `Join` の位置で見える値を読む。
-  自分の `body` から自分へ飛ぶ `Join`、同じ名前の内側の `Join` の `body` からの `Jump`、および `LetThunk` と `LetRec` の中の `Join` は扱わない。
+  自分の `body` から自分へ飛ぶ `Join` と、同じ名前の内側の `Join` の `body` からの `Jump` は扱わない。
+  `Handle`、`LetThunk`、`LetRec`、`TryCatch`、および呼び出しの引数の中の `Join` は、効果ハンドラを降ろす変換だけが持ち上げ、CPS 変換は持ち上げない（[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
 
 `crates/mimoid-ir/src/mssa/` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
 CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis` および `compute_liveness_bitsets` へ集約され、`mimoid-native` のレジスタ割り付けも同じカーネルを共有し、循環クロージャ `LetRec` 分解（`break_cyclic_closure_letrecs`）は `mcore/thunk.rs` へ移設されて `CoreProgram` 上でインプレース実行され、`analyze_local_allocs` は `lower_trampolines` の後段に統一されている（[ADR 0150](adr/0150-ir-module-decomposition-shared-analysis-and-frontend-ast.md)）。

@@ -175,6 +175,7 @@ pub(super) fn rewrite_non_tail_recursion(
                 &mut scope,
                 fresh,
                 &mut lifted_joins,
+                false,
             );
             func.body = lifted_body;
         }
@@ -804,12 +805,17 @@ pub(super) fn contains_join(expr: &CoreExpr) -> bool {
     }
 }
 
+/// Turns join points into functions.
+///
+/// `nested` also lifts the join points inside handles, thunks, and call arguments, which the
+/// lowering of effects needs and the CPS rewrite leaves alone.
 pub(super) fn lift_joins_for_cps(
     expr: CoreExpr,
     syms: &mut SymTable,
     scope: &mut BTreeSet<SymId>,
     fresh: &mut usize,
     out_funcs: &mut Vec<CoreFunc>,
+    nested: bool,
 ) -> CoreExpr {
     match expr {
         CoreExpr::Join {
@@ -822,7 +828,8 @@ pub(super) fn lift_joins_for_cps(
             for &p in &params {
                 j_scope.insert(p);
             }
-            let lifted_body = lift_joins_for_cps(*body, syms, &mut j_scope, fresh, out_funcs);
+            let lifted_body =
+                lift_joins_for_cps(*body, syms, &mut j_scope, fresh, out_funcs, nested);
 
             let mut free = BTreeSet::new();
             collect_free_vars(&lifted_body, &mut free);
@@ -881,7 +888,7 @@ pub(super) fn lift_joins_for_cps(
                     body: Box::new(body),
                     purity: Purity::TotalPure,
                 });
-            lift_joins_for_cps(cont, syms, scope, fresh, out_funcs)
+            lift_joins_for_cps(cont, syms, scope, fresh, out_funcs, nested)
         }
         CoreExpr::Let {
             name,
@@ -889,9 +896,9 @@ pub(super) fn lift_joins_for_cps(
             body,
             purity,
         } => {
-            let v = lift_joins_for_cps(*value, syms, scope, fresh, out_funcs);
+            let v = lift_joins_for_cps(*value, syms, scope, fresh, out_funcs, nested);
             let inserted = scope.insert(name);
-            let b = lift_joins_for_cps(*body, syms, scope, fresh, out_funcs);
+            let b = lift_joins_for_cps(*body, syms, scope, fresh, out_funcs, nested);
             if inserted {
                 scope.remove(&name);
             }
@@ -907,16 +914,22 @@ pub(super) fn lift_joins_for_cps(
             then_br,
             else_br,
         } => CoreExpr::If {
-            cond: Box::new(lift_joins_for_cps(*cond, syms, scope, fresh, out_funcs)),
-            then_br: Box::new(lift_joins_for_cps(*then_br, syms, scope, fresh, out_funcs)),
-            else_br: Box::new(lift_joins_for_cps(*else_br, syms, scope, fresh, out_funcs)),
+            cond: Box::new(lift_joins_for_cps(
+                *cond, syms, scope, fresh, out_funcs, nested,
+            )),
+            then_br: Box::new(lift_joins_for_cps(
+                *then_br, syms, scope, fresh, out_funcs, nested,
+            )),
+            else_br: Box::new(lift_joins_for_cps(
+                *else_br, syms, scope, fresh, out_funcs, nested,
+            )),
         },
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            let s = lift_joins_for_cps(*scrutinee, syms, scope, fresh, out_funcs);
+            let s = lift_joins_for_cps(*scrutinee, syms, scope, fresh, out_funcs, nested);
             let new_alts = alts
                 .into_iter()
                 .map(|a| {
@@ -928,12 +941,22 @@ pub(super) fn lift_joins_for_cps(
                         tag: a.tag,
                         ctor_name: a.ctor_name,
                         bindings: a.bindings,
-                        body: lift_joins_for_cps(a.body, syms, &mut ascope, fresh, out_funcs),
+                        body: lift_joins_for_cps(
+                            a.body,
+                            syms,
+                            &mut ascope,
+                            fresh,
+                            out_funcs,
+                            nested,
+                        ),
                     }
                 })
                 .collect();
-            let new_def =
-                default.map(|d| Box::new(lift_joins_for_cps(*d, syms, scope, fresh, out_funcs)));
+            let new_def = default.map(|d| {
+                Box::new(lift_joins_for_cps(
+                    *d, syms, scope, fresh, out_funcs, nested,
+                ))
+            });
             CoreExpr::Case {
                 scrutinee: Box::new(s),
                 alts: new_alts,
@@ -942,9 +965,68 @@ pub(super) fn lift_joins_for_cps(
         }
         CoreExpr::Assume { pred, body } => CoreExpr::Assume {
             pred,
-            body: Box::new(lift_joins_for_cps(*body, syms, scope, fresh, out_funcs)),
+            body: Box::new(lift_joins_for_cps(
+                *body, syms, scope, fresh, out_funcs, nested,
+            )),
         },
-        other => other,
+        other if !nested => other,
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            let body = Box::new(lift_joins_for_cps(
+                *body, syms, scope, fresh, out_funcs, nested,
+            ));
+            let handlers = handlers
+                .into_iter()
+                .map(|mut h| {
+                    let mut inner = scope.clone();
+                    inner.extend(h.params.iter().copied());
+                    h.body = lift_joins_for_cps(h.body, syms, &mut inner, fresh, out_funcs, nested);
+                    h
+                })
+                .collect();
+            let ret = ret.map(|(v, r)| {
+                let mut inner = scope.clone();
+                inner.insert(v);
+                (
+                    v,
+                    Box::new(lift_joins_for_cps(
+                        *r, syms, &mut inner, fresh, out_funcs, nested,
+                    )),
+                )
+            });
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            }
+        }
+        CoreExpr::LetThunk { name, .. } => {
+            let mut inner = scope.clone();
+            inner.insert(name);
+            map_expr_children(expr, &mut |c| {
+                lift_joins_for_cps(c, syms, &mut inner, fresh, out_funcs, nested)
+            })
+        }
+        CoreExpr::LetRec { ref bindings, .. } => {
+            let mut inner = scope.clone();
+            inner.extend(bindings.iter().map(|b| b.name));
+            map_expr_children(expr, &mut |c| {
+                lift_joins_for_cps(c, syms, &mut inner, fresh, out_funcs, nested)
+            })
+        }
+        CoreExpr::TryCatch { catch_var, .. } => {
+            let mut inner = scope.clone();
+            inner.insert(catch_var);
+            map_expr_children(expr, &mut |c| {
+                lift_joins_for_cps(c, syms, &mut inner, fresh, out_funcs, nested)
+            })
+        }
+        other => map_expr_children(other, &mut |c| {
+            lift_joins_for_cps(c, syms, scope, fresh, out_funcs, nested)
+        }),
     }
 }
 

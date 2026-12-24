@@ -21,6 +21,9 @@ pub(super) struct EffectProgramInfo {
     bounce_funcs: BitSet,
     op_ids: BTreeMap<String, i64>,
     fn_bounce_closures: BitSet,
+    /// Ops that a function performs without the ops of the closures it may call.
+    definite_ops: Vec<BTreeSet<String>>,
+    fn_closure_targets: Vec<BitSet>,
     evidence_slots: Vec<EvidenceSlot>,
     op_to_slot: BTreeMap<String, usize>,
 }
@@ -159,12 +162,43 @@ pub(super) fn lower_algebraic_effects(
     if !program_has_effects(program) {
         return;
     }
-    let info = analyze_program_effects(program);
+    for f in &mut program.funcs {
+        if !contains_handle(&f.body) {
+            continue;
+        }
+        let mut seen: BTreeSet<SymId> = f.params.iter().map(|p| program.syms.intern(p)).collect();
+        f.body = uniquify_binders(
+            std::mem::replace(&mut f.body, CoreExpr::UnitLit),
+            &mut seen,
+            &mut program.syms,
+            fresh,
+        );
+    }
+    let info = analyze_with_uniform_closures(program, fresh);
+    if !info.bounce_funcs.is_empty() {
+        let syms = &mut program.syms;
+        for func in &mut program.funcs {
+            let in_bounce_fn = info.is_bounce(&func.name);
+            let has_bounce_closures = info.has_bounce_closures(&func.name);
+            let allowed = info.ops(&func.name).cloned().unwrap_or_default();
+            func.body = mark_effect_calls(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                syms,
+                &allowed,
+                !in_bounce_fn,
+                has_bounce_closures,
+                &info,
+            );
+        }
+    }
     let mut lifted = Vec::new();
     let mut top_fns: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
 
     if !info.tail_resumptive_funcs.is_empty() {
         lower_tail_resumptive_cross_fn(program, &info, fresh, &mut lifted, &mut top_fns, stats);
+        if !info.fn_bounce_closures.is_empty() {
+            separate_evidence_calls(program, &info, &mut lifted, &mut top_fns);
+        }
     }
 
     let mut needs_eff_runtime = !info.bounce_funcs.is_empty();
@@ -188,15 +222,6 @@ pub(super) fn lower_algebraic_effects(
     for func in &mut program.funcs {
         let in_bounce_fn = info.is_bounce(&func.name);
         let fn_has_bounce_closures = info.has_bounce_closures(&func.name);
-        if !info.bounce_funcs.is_empty() {
-            let allowed = info.ops(&func.name).cloned().unwrap_or_default();
-            func.body = mark_uncaught_effect_calls(
-                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-                syms,
-                &allowed,
-                &info,
-            );
-        }
         let mut used_bounce = false;
         let outer_ops = BTreeSet::new();
         func.body = lower_handles_in_expr(
@@ -778,13 +803,19 @@ impl EffectSetTable {
 }
 
 pub(super) fn intern_all_effect_ops(program: &CoreProgram, op_syms: &mut SymTable) {
-    let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
     for f in &program.funcs {
-        stack.push(&f.body);
+        intern_effect_ops_in_expr(&f.body, &program.syms, op_syms);
+    }
+}
+
+fn intern_effect_ops_in_expr(expr: &CoreExpr, syms: &SymTable, op_syms: &mut SymTable) {
+    let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
+    {
+        stack.push(expr);
         while let Some(expr) = stack.pop() {
             match expr {
                 CoreExpr::Perform { op, args, .. } => {
-                    op_syms.intern(program.syms.resolve(*op));
+                    op_syms.intern(syms.resolve(*op));
                     stack.extend(args);
                 }
                 CoreExpr::Handle {
@@ -794,7 +825,7 @@ pub(super) fn intern_all_effect_ops(program: &CoreProgram, op_syms: &mut SymTabl
                 } => {
                     stack.push(body);
                     for h in handlers {
-                        op_syms.intern(program.syms.resolve(h.op));
+                        op_syms.intern(syms.resolve(h.op));
                         stack.push(&h.body);
                     }
                     if let Some((_, r)) = ret {
@@ -893,7 +924,10 @@ pub(super) fn fill_closure_ops_for_targets(
     }
 }
 
-pub(super) fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
+pub(super) fn analyze_program_effects(
+    program: &CoreProgram,
+    forced_bounce: &BTreeSet<String>,
+) -> EffectProgramInfo {
     let mut fn_syms = SymTable::with_capacity(program.funcs.len());
     let mut func_ids = Vec::with_capacity(program.funcs.len());
     for f in &program.funcs {
@@ -930,6 +964,32 @@ pub(super) fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInf
             );
             if sets.can_perform[fid] != next_ops {
                 sets.can_perform[fid].copy_from(&next_ops);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut definite = vec![BitSet::with_bits(n_ops); n];
+    let no_closure_ops = BitSet::with_bits(n_ops);
+    loop {
+        let mut changed = false;
+        for (fi, f) in program.funcs.iter().enumerate() {
+            let fid = func_ids[fi];
+            next_ops.clear();
+            uncaught_ops_in_expr(
+                &f.body,
+                &program.syms,
+                &sets.op_syms,
+                FuncOps::Indexed(&fn_syms, &definite),
+                &no_closure_ops,
+                &mut next_ops,
+                &mut scratch,
+            );
+            if definite[fid] != next_ops {
+                definite[fid].copy_from(&next_ops);
                 changed = true;
             }
         }
@@ -1004,20 +1064,36 @@ pub(super) fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInf
         sets.eff_ops[fid].intersect_with(&sets.reachable[fid]);
     }
 
+    let is_general =
+        |op: usize| (op_kind_masks[op] & OP_KIND_NON_TR_BIT) != 0 || op_arities[op].len() > 1;
     let mut bounce_funcs = BitSet::with_bits(n);
-    for (fid, ops) in sets.eff_ops.iter().enumerate() {
-        if ops.is_empty() {
-            continue;
+    for name in forced_bounce {
+        if let Some(id) = fn_syms.get(name) {
+            bounce_funcs.insert(id.as_usize());
         }
-        let needs_bounce = ops.iter().any(|op_id| {
-            let has_non_tr = (op_kind_masks[op_id] & OP_KIND_NON_TR_BIT) != 0;
-            has_non_tr || op_arities[op_id].len() > 1
-        });
-        if needs_bounce {
+    }
+    for (fid, ops) in sets.eff_ops.iter().enumerate() {
+        if ops.iter().any(&is_general) {
             bounce_funcs.insert(fid);
         }
     }
-
+    // A closure outlives the handles around the place that makes it, so it must find its
+    // handler when it runs. An evidence vector captured there would name the wrong one.
+    for f in &program.funcs {
+        let _ = rewrite_bottom_up(f.body.clone(), &mut |e| {
+            if let CoreExpr::Closure { func, .. } = &e
+                && let Some(id) = fn_syms.get(program.syms.resolve(*func))
+                && !sets.eff_ops[id.as_usize()].is_empty()
+            {
+                bounce_funcs.insert(id.as_usize());
+            }
+            e
+        });
+    }
+    // An evidence closure returns a plain value, and a bounce function takes no evidence
+    // vector. So a call needs the bounce form when a clause that it can reach yields, or when a
+    // bounce function leaves its operations to the caller.
+    let calls = collect_effect_calls(program, &func_ids, &fn_syms, &fn_closure_targets, &sets);
     loop {
         let mut changed = false;
         for (fi, f) in program.funcs.iter().enumerate() {
@@ -1040,6 +1116,20 @@ pub(super) fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInf
                 )
             {
                 bounce_funcs.insert(fid);
+                changed = true;
+            }
+        }
+        for site in &calls.sites {
+            let yields = |id: &usize| {
+                let clause = &calls.clauses[*id];
+                clause.ops.iter().any(&is_general)
+                    || clause.calls.iter().any(|&c| bounce_funcs.contains(c))
+            };
+            if !bounce_funcs.contains(site.callee)
+                && ((site.leaves && bounce_funcs.contains(site.caller))
+                    || site.clauses.iter().any(yields))
+            {
+                bounce_funcs.insert(site.callee);
                 changed = true;
             }
         }
@@ -1096,6 +1186,8 @@ pub(super) fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInf
         })
         .collect();
 
+    let definite_ops: Vec<BTreeSet<String>> =
+        definite.iter().map(|bs| sets.bitset_to_names(bs)).collect();
     let eff_ops: Vec<BTreeSet<String>> = sets
         .eff_ops
         .iter()
@@ -1110,9 +1202,177 @@ pub(super) fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInf
         bounce_funcs,
         op_ids,
         fn_bounce_closures,
+        definite_ops,
+        fn_closure_targets,
         evidence_slots,
         op_to_slot,
     }
+}
+
+/// A handler clause: what its body leaves to the outside of its handle.
+struct EffectClause {
+    ops: BitSet,
+    calls: Vec<usize>,
+}
+
+/// A call, or a closure, of a function that performs handled operations.
+struct EffectCall {
+    caller: usize,
+    callee: usize,
+    /// The clauses of the caller that the operations of the callee reach.
+    clauses: Vec<usize>,
+    /// Whether some operation gets out of the caller.
+    leaves: bool,
+}
+
+#[derive(Default)]
+struct EffectCalls {
+    clauses: Vec<EffectClause>,
+    sites: Vec<EffectCall>,
+}
+
+struct EffectCallWalker<'a> {
+    syms: &'a SymTable,
+    fn_syms: &'a SymTable,
+    sets: &'a EffectSetTable,
+    closure_targets: &'a BitSet,
+    closure_ops: &'a BitSet,
+    caller: usize,
+    /// The enclosing handles, outermost first, as pairs of an operation and its clause.
+    handles: Vec<Vec<(usize, usize)>>,
+    /// The enclosing clauses, with the number of handles around each.
+    inside: Vec<(usize, usize)>,
+    out: EffectCalls,
+}
+
+impl EffectCallWalker<'_> {
+    fn site(&mut self, callee: usize) {
+        let mut ops = self.sets.eff_ops[callee].clone();
+        if ops.is_empty() {
+            return;
+        }
+        let mut clauses = Vec::new();
+        for depth in (0..=self.handles.len()).rev() {
+            if !ops.is_empty() {
+                for &(at, clause) in &self.inside {
+                    if at == depth {
+                        self.out.clauses[clause].calls.push(callee);
+                    }
+                }
+            }
+            let Some(handle) = depth.checked_sub(1).map(|d| &self.handles[d]) else {
+                break;
+            };
+            let hit: Vec<usize> = handle
+                .iter()
+                .filter(|(op, _)| ops.contains(*op))
+                .map(|&(_, clause)| clause)
+                .collect();
+            for &(op, _) in handle {
+                ops.remove(op);
+            }
+            for &clause in &hit {
+                ops.union_with(&self.out.clauses[clause].ops);
+            }
+            clauses.extend(hit);
+        }
+        self.out.sites.push(EffectCall {
+            caller: self.caller,
+            callee,
+            clauses,
+            leaves: !ops.is_empty(),
+        });
+    }
+
+    fn walk(&mut self, expr: CoreExpr) {
+        match expr {
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                let mut handle = Vec::new();
+                let mut scratch = Vec::new();
+                for h in handlers {
+                    let clause = self.out.clauses.len();
+                    let mut ops = BitSet::with_bits(self.sets.op_syms.len());
+                    uncaught_ops_in_expr(
+                        &h.body,
+                        self.syms,
+                        &self.sets.op_syms,
+                        FuncOps::Indexed(self.fn_syms, &self.sets.can_perform),
+                        self.closure_ops,
+                        &mut ops,
+                        &mut scratch,
+                    );
+                    self.out.clauses.push(EffectClause {
+                        ops,
+                        calls: Vec::new(),
+                    });
+                    if let Some(op) = self.sets.op_syms.get(self.syms.resolve(h.op)) {
+                        handle.push((op.as_usize(), clause));
+                    }
+                    self.inside.push((self.handles.len(), clause));
+                    self.walk(h.body);
+                    self.inside.pop();
+                }
+                if let Some((_, r)) = ret {
+                    self.walk(*r);
+                }
+                self.handles.push(handle);
+                self.walk(*body);
+                self.handles.pop();
+            }
+            other => {
+                match &other {
+                    CoreExpr::App { func, .. } | CoreExpr::Closure { func, .. } => {
+                        if let Some(id) = self.fn_syms.get(self.syms.resolve(*func)) {
+                            self.site(id.as_usize());
+                        }
+                    }
+                    CoreExpr::CallClosure { .. } => {
+                        for t in self.closure_targets.iter() {
+                            self.site(t);
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = map_expr_children(other, &mut |c| {
+                    self.walk(c);
+                    CoreExpr::UnitLit
+                });
+            }
+        }
+    }
+}
+
+fn collect_effect_calls(
+    program: &CoreProgram,
+    func_ids: &[usize],
+    fn_syms: &SymTable,
+    fn_closure_targets: &[BitSet],
+    sets: &EffectSetTable,
+) -> EffectCalls {
+    let mut out = EffectCalls::default();
+    let mut closure_ops = BitSet::with_bits(sets.op_syms.len());
+    for (fi, f) in program.funcs.iter().enumerate() {
+        let closure_targets = &fn_closure_targets[func_ids[fi]];
+        fill_closure_ops_for_targets(closure_targets, &sets.can_perform, &mut closure_ops);
+        let mut walker = EffectCallWalker {
+            syms: &program.syms,
+            fn_syms,
+            sets,
+            closure_targets,
+            closure_ops: &closure_ops,
+            caller: func_ids[fi],
+            handles: Vec::new(),
+            inside: Vec::new(),
+            out,
+        };
+        walker.walk(f.body.clone());
+        out = walker.out;
+    }
+    out
 }
 
 pub(super) const OP_KIND_NON_TR_BIT: u8 = 1 << 0;
@@ -1140,6 +1400,7 @@ pub(super) fn uncaught_ops_in_expr_names(
     closure_ops: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut op_syms = SymTable::new();
+    intern_effect_ops_in_expr(expr, syms, &mut op_syms);
     let mut fn_ops_bs = BTreeMap::new();
     for (fname, ops) in func_ops {
         let mut bs = BitSet::new();
@@ -2725,11 +2986,23 @@ pub(super) fn rewrite_tr_evidence(
             inner_env.ev_vec = Some(ev_vec_var);
 
             for h in &rewritten_handlers {
-                if is_single_shot_tr_handler(h) {
+                let slot = info
+                    .op_to_slot
+                    .get(syms.resolve(h.op))
+                    .copied()
+                    .filter(|&i| info.evidence_slots[i].is_tail_resumptive)
+                    .filter(|_| {
+                        !contains_any_perform(&h.body)
+                            && !expr_calls_any_in_bitset(
+                                &h.body,
+                                syms,
+                                &info.fn_syms,
+                                &info.bounce_funcs,
+                            )
+                    });
+                if let Some(slot_idx) = slot.filter(|_| is_single_shot_tr_handler(h)) {
                     let ev_clo = lift_tr_evidence_closure(h, syms, fresh, lifted, top_fns);
-                    if let Some(&slot_idx) = info.op_to_slot.get(syms.resolve(h.op)) {
-                        overrides.insert(slot_idx, ev_clo);
-                    }
+                    overrides.insert(slot_idx, ev_clo);
                     inner_env.active_ops.insert(h.op, h.params.len());
                 } else {
                     inner_env.active_ops.remove(&h.op);
@@ -3172,7 +3445,17 @@ pub(super) fn emit_bounce_handle_for_outer(
     if let Some((_, r)) = &ret {
         remaining.extend(uncaught_ops_in_expr_names(r, syms, func_ops, closure_ops));
     }
-    let emit_bounce = in_bounce_fn || !remaining.is_disjoint(outer_ops);
+    // Outside a direct context, `mark_effect_calls` left the bounce calls of the clauses as
+    // they are, so a handle whose clauses make one has to return a bounce too.
+    let clauses_bounce = !outer_ops.is_empty()
+        && clauses_call_bounce(
+            handlers,
+            &ret,
+            syms,
+            bounce_returning_funcs,
+            fn_has_bounce_closures,
+        );
+    let emit_bounce = in_bounce_fn || clauses_bounce || !remaining.is_disjoint(outer_ops);
     let lowered = lower_handle_on_bounce(
         body,
         syms,
@@ -3191,6 +3474,50 @@ pub(super) fn emit_bounce_handle_for_outer(
         func_ops.insert(syms.resolve(func).to_owned(), remaining);
     }
     lowered
+}
+
+/// Returns `true` when a clause or the return clause of a handle makes a bounce call.
+fn clauses_call_bounce(
+    handlers: &[CoreHandler],
+    ret: &Option<(SymId, Box<CoreExpr>)>,
+    syms: &SymTable,
+    bounce_funcs: &BTreeSet<String>,
+    has_bounce_closures: bool,
+) -> bool {
+    handlers
+        .iter()
+        .map(|h| &h.body)
+        .chain(ret.iter().map(|(_, r)| r.as_ref()))
+        .any(|e| expr_calls_bounce_any(e, syms, bounce_funcs, has_bounce_closures))
+}
+
+/// Returns `true` when the body, a clause, or the return clause of a handle performs an
+/// operation that an enclosing handle, or the caller of a bounce function, receives.
+fn effects_leave_handle(
+    body: &CoreExpr,
+    handlers: &[CoreHandler],
+    ret: &Option<(SymId, Box<CoreExpr>)>,
+    syms: &SymTable,
+    handled_ops: &BTreeSet<String>,
+    outer_ops: &BTreeSet<String>,
+    in_bounce_fn: bool,
+) -> bool {
+    let no_funcs = BTreeMap::new();
+    let no_closures = BTreeSet::new();
+    let mut left = uncaught_ops_in_expr_names(body, syms, &no_funcs, &no_closures);
+    left.retain(|op| !handled_ops.contains(op));
+    for h in handlers {
+        left.extend(uncaught_ops_in_expr_names(
+            &h.body,
+            syms,
+            &no_funcs,
+            &no_closures,
+        ));
+    }
+    if let Some((_, r)) = ret {
+        left.extend(uncaught_ops_in_expr_names(r, syms, &no_funcs, &no_closures));
+    }
+    !left.is_disjoint(outer_ops) || (in_bounce_fn && !left.is_empty())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3323,9 +3650,20 @@ pub(super) fn lower_handles_in_expr(
                 wrap_ret(res, ret)
             } else {
                 stats.general_cont_handlers += 1;
+                // A clause runs outside its own handle, so a clause that performs an operation
+                // of the same handle, or makes a bounce call, must not be inlined into the body.
                 let tr_only: Vec<CoreHandler> = handlers
                     .iter()
-                    .filter(|h| is_single_shot_tr_handler(h))
+                    .filter(|h| {
+                        is_single_shot_tr_handler(h)
+                            && !contains_handled_perform(&h.body, syms, &handled_ops)
+                            && !expr_calls_bounce_any(
+                                &h.body,
+                                syms,
+                                bounce_returning_funcs,
+                                fn_has_bounce_closures,
+                            )
+                    })
                     .cloned()
                     .collect();
                 let pre_inlined = if tr_only.is_empty() {
@@ -3333,7 +3671,29 @@ pub(super) fn lower_handles_in_expr(
                 } else {
                     inline_tail_resumptive(*body, syms, &tr_only, fresh)
                 };
-                if has_nonlinear_handled_perform(&pre_inlined, syms, &handled_ops) {
+                // The split below moves the rest of the body, later clauses, and the return
+                // clause into `_kcont_*` functions, out of reach of the enclosing handles.
+                let reaches_outer = effects_leave_handle(
+                    &pre_inlined,
+                    &handlers,
+                    &ret,
+                    syms,
+                    &handled_ops,
+                    outer_ops,
+                    in_bounce_fn,
+                );
+                let clauses_bounce = (in_bounce_fn || !outer_ops.is_empty())
+                    && clauses_call_bounce(
+                        &handlers,
+                        &ret,
+                        syms,
+                        bounce_returning_funcs,
+                        fn_has_bounce_closures,
+                    );
+                if reaches_outer
+                    || clauses_bounce
+                    || has_nonlinear_handled_perform(&pre_inlined, syms, &handled_ops)
+                {
                     *used_bounce = true;
                     return emit_bounce_handle_for_outer(
                         pre_inlined,
@@ -3570,7 +3930,41 @@ pub(super) fn inline_tail_resumptive(
     handlers: &[CoreHandler],
     fresh: &mut usize,
 ) -> CoreExpr {
-    rewrite_bottom_up(expr, &mut |e| match e {
+    // A nested handle receives its own operations first.
+    if let CoreExpr::Handle {
+        body,
+        handlers: nested,
+        ret,
+    } = expr
+    {
+        let left: Vec<CoreHandler> = handlers
+            .iter()
+            .filter(|h| nested.iter().all(|n| n.op != h.op))
+            .cloned()
+            .collect();
+        return CoreExpr::Handle {
+            body: Box::new(inline_tail_resumptive(*body, syms, &left, fresh)),
+            handlers: nested
+                .into_iter()
+                .map(|n| CoreHandler {
+                    op: n.op,
+                    params: n.params,
+                    kind: n.kind,
+                    body: inline_tail_resumptive(n.body, syms, handlers, fresh),
+                })
+                .collect(),
+            ret: ret.map(|(v, r)| {
+                (
+                    v,
+                    Box::new(inline_tail_resumptive(*r, syms, handlers, fresh)),
+                )
+            }),
+        };
+    }
+    let expr = map_expr_children(expr, &mut |c| {
+        inline_tail_resumptive(c, syms, handlers, fresh)
+    });
+    match expr {
         CoreExpr::Perform { eff, op, args } => {
             if let Some(h) = handlers.iter().find(|h| h.op == op)
                 && let CoreExpr::Resume(val) = &h.body
@@ -3616,7 +4010,7 @@ pub(super) fn inline_tail_resumptive(
             CoreExpr::Perform { eff, op, args }
         }
         other => other,
-    })
+    }
 }
 
 pub(super) fn contains_any_perform(expr: &CoreExpr) -> bool {
@@ -4290,11 +4684,11 @@ pub(super) fn lower_general_handle(
         };
     }
 
-    if contains_join(&body) {
+    if contains_nested_join(&body) {
         let mut scope = BTreeSet::new();
         collect_free_vars(&body, &mut scope);
         let mut joins_lifted = Vec::new();
-        body = lift_joins_for_cps(body, syms, &mut scope, fresh, &mut joins_lifted);
+        body = lift_joins_for_cps(body, syms, &mut scope, fresh, &mut joins_lifted, true);
         for jf in &joins_lifted {
             top_fns.insert(jf.name.clone());
         }
@@ -4370,6 +4764,31 @@ pub(super) fn lower_general_handle(
                     };
                     lower_general_handle(reassociated, syms, handlers, ret, fresh, lifted, top_fns)
                 }
+                // `uniquify_binders` keeps the thunk's name out of `inner`.
+                CoreExpr::LetThunk {
+                    name: thunk,
+                    cycle_mode,
+                    value: thunk_value,
+                    body: thunk_body,
+                } => CoreExpr::LetThunk {
+                    name: thunk,
+                    cycle_mode,
+                    value: thunk_value,
+                    body: Box::new(lower_general_handle(
+                        CoreExpr::Let {
+                            name,
+                            value: thunk_body,
+                            body: inner,
+                            purity,
+                        },
+                        syms,
+                        handlers,
+                        ret,
+                        fresh,
+                        lifted,
+                        top_fns,
+                    )),
+                },
                 CoreExpr::Assume {
                     pred,
                     body: v_inner,
@@ -4798,6 +5217,14 @@ pub(super) fn is_trivial_pure_for_let(expr: &CoreExpr) -> bool {
     )
 }
 
+fn mentions_var(args: &[CoreExpr], name: SymId) -> bool {
+    let mut free = BTreeSet::new();
+    for a in args {
+        collect_free_vars(a, &mut free);
+    }
+    free.contains(&name)
+}
+
 pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<SplitPerform> {
     match expr {
         CoreExpr::HostCall { eff, op, args } => {
@@ -5018,6 +5445,10 @@ pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<Sp
             }
             if !contains_any_perform(value) && is_trivial_pure_for_let(value) {
                 let (eff, op, args, new_body) = split_first_perform(body, hole_var)?;
+                // The arguments move out of the binding.
+                if mentions_var(&args, *name) {
+                    return None;
+                }
                 return Some((
                     eff,
                     op,
@@ -5039,6 +5470,9 @@ pub(super) fn split_first_perform(expr: &CoreExpr, hole_var: SymId) -> Option<Sp
             body,
         } => {
             let (eff, op, args, new_body) = split_first_perform(body, hole_var)?;
+            if mentions_var(&args, *name) {
+                return None;
+            }
             Some((
                 eff,
                 op,
@@ -5119,6 +5553,35 @@ pub(super) fn ensure_eff_runtime_helpers(
                 tag: TAG_EFF_DONE,
                 ctor_name: eff_done,
                 fields: vec![CoreExpr::Var(eff_v)],
+            },
+        });
+    }
+
+    // `mark_effect_calls` made the name if a call needs it.
+    if syms.get("__eff_unwrap").is_some() && !lifted.iter().any(|f| f.name == "__eff_unwrap") {
+        let eff_b = syms.intern("__eff_b");
+        let eff_v = syms.intern("__eff_v");
+        lifted.push(CoreFunc {
+            name: "__eff_unwrap".to_owned(),
+            is_pub: false,
+            params: vec!["__eff_b".to_owned()],
+            param_types: vec![ValType::HeapPtr],
+            ret_type: ValType::Unknown,
+            erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            constraints: Vec::new(),
+            assumes: Vec::new(),
+            inline_hint: InlineHint::None,
+            purity: Purity::PartialPure,
+            body: CoreExpr::Case {
+                scrutinee: Box::new(CoreExpr::Var(eff_b)),
+                alts: vec![CoreAlt {
+                    tag: TAG_EFF_DONE,
+                    ctor_name: eff_done,
+                    bindings: vec![eff_v],
+                    body: CoreExpr::Var(eff_v),
+                }],
+                default: None,
             },
         });
     }
@@ -5859,21 +6322,29 @@ pub(super) fn bounce_transform_expr(
                 body: guard_body,
             });
 
-            let mut cont_call_args = cap_exprs.clone();
-            cont_call_args.push(CoreExpr::TryCatch {
-                body: Box::new(CoreExpr::CallClosure {
+            // Only the rest of the body runs under the catch again. The rest of the handler
+            // does not, so the guard is inside the `TryCatch`.
+            let guarded = |body: CoreExpr, handler: CoreExpr| {
+                let mut args = cap_exprs.clone();
+                args.push(body);
+                CoreExpr::TryCatch {
+                    body: Box::new(CoreExpr::App {
+                        func: guard_sym,
+                        args,
+                        is_tail: false,
+                    }),
+                    catch_var,
+                    handler: Box::new(handler),
+                }
+            };
+            let cont_body = guarded(
+                CoreExpr::CallClosure {
                     closure: Box::new(CoreExpr::Var(kinv)),
                     args: vec![CoreExpr::Var(rvv)],
                     is_tail: false,
-                }),
-                catch_var,
-                handler: Box::new(handler_bounce.clone()),
-            });
-            let cont_body = CoreExpr::App {
-                func: guard_sym,
-                args: cont_call_args,
-                is_tail: true,
-            };
+                },
+                handler_bounce.clone(),
+            );
             let mut cont_params = caps;
             cont_params.push(kinv_name);
             cont_params.push(rvv_name);
@@ -5893,17 +6364,7 @@ pub(super) fn bounce_transform_expr(
                 body: cont_body,
             });
 
-            let mut init_args = cap_exprs;
-            init_args.push(CoreExpr::TryCatch {
-                body: Box::new(body_bounce),
-                catch_var,
-                handler: Box::new(handler_bounce),
-            });
-            CoreExpr::App {
-                func: guard_sym,
-                args: init_args,
-                is_tail: false,
-            }
+            guarded(body_bounce, handler_bounce)
         }
         other => {
             match split_first_bounce_subexpr(
@@ -6207,6 +6668,7 @@ pub(super) fn lower_handle_on_bounce(
             &cap_exprs,
             k_var,
             !returns_bounce && matches!(h.body, CoreExpr::Resume(_)),
+            returns_bounce.then_some((&mut *syms, &mut *fresh)),
         );
         if returns_bounce {
             let mut bctx = BounceCtx {
@@ -6322,19 +6784,40 @@ pub(super) fn replace_resume_with_handle(
     captures: &[CoreExpr],
     k_var: SymId,
     allow_tail: bool,
+    mut hoist: Option<(&mut SymTable, &mut usize)>,
 ) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::Resume(arg) => {
+            // `bounce_transform_expr` leaves the arguments of a dispatch call as they are, so
+            // an argument that may perform is evaluated before the call.
+            let (arg, hoisted) = match &mut hoist {
+                Some((syms, fresh)) if !is_trivial_pure_for_let(&arg) => {
+                    let id = **fresh;
+                    **fresh += 1;
+                    let rv = syms.intern_owned(format!("__eff_ra_{id}"));
+                    (CoreExpr::Var(rv), Some((rv, arg)))
+                }
+                _ => (*arg, None),
+            };
             let mut call_args = captures.to_vec();
             call_args.push(CoreExpr::CallClosure {
                 closure: Box::new(CoreExpr::Var(k_var)),
-                args: vec![*arg],
+                args: vec![arg],
                 is_tail: false,
             });
-            CoreExpr::App {
+            let call = CoreExpr::App {
                 func: handle_fn,
                 args: call_args,
                 is_tail: allow_tail,
+            };
+            match hoisted {
+                Some((name, value)) => CoreExpr::Let {
+                    name,
+                    value,
+                    body: Box::new(call),
+                    purity: Purity::MutOrHostEffect,
+                },
+                None => call,
             }
         }
         other => other,
@@ -6440,12 +6923,426 @@ pub(super) fn expr_calls_bounce_any(
     }
 }
 
-pub(super) fn mark_uncaught_effect_calls(
+fn contains_handle(expr: &CoreExpr) -> bool {
+    let mut found = false;
+    let _ = rewrite_bottom_up(expr.clone(), &mut |e| {
+        found |= matches!(e, CoreExpr::Handle { .. });
+        e
+    });
+    found
+}
+
+/// Gives every binder in a function its own name.
+///
+/// The passes below move clause bodies under the binders of the handled body, so a free
+/// variable of a clause must not share its name with one of them.
+fn uniquify_binders(
+    expr: CoreExpr,
+    seen: &mut BTreeSet<SymId>,
+    syms: &mut SymTable,
+    fresh: &mut usize,
+) -> CoreExpr {
+    let mut pick = |name: SymId, syms: &mut SymTable| {
+        if seen.insert(name) {
+            return name;
+        }
+        let id = *fresh;
+        *fresh += 1;
+        let nn = syms.intern_owned(format!("{}__uq_{id}", syms.resolve(name)));
+        seen.insert(nn);
+        nn
+    };
+    let expr = match expr {
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            let nn = pick(name, syms);
+            CoreExpr::Let {
+                name: nn,
+                value,
+                body: Box::new(rename_var_in_expr(*body, syms, name, nn)),
+                purity,
+            }
+        }
+        CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value,
+            body,
+        } => {
+            let nn = pick(name, syms);
+            CoreExpr::LetThunk {
+                name: nn,
+                cycle_mode,
+                value: Box::new(rename_var_in_expr(*value, syms, name, nn)),
+                body: Box::new(rename_var_in_expr(*body, syms, name, nn)),
+            }
+        }
+        CoreExpr::LetRec {
+            mut bindings,
+            mut body,
+        } => {
+            for i in 0..bindings.len() {
+                let old = bindings[i].name;
+                let nn = pick(old, syms);
+                if nn == old {
+                    continue;
+                }
+                bindings[i].name = nn;
+                for b in &mut bindings {
+                    let v = std::mem::replace(&mut b.value, CoreExpr::UnitLit);
+                    b.value = rename_var_in_expr(v, syms, old, nn);
+                }
+                body = Box::new(rename_var_in_expr(*body, syms, old, nn));
+            }
+            CoreExpr::LetRec { bindings, body }
+        }
+        CoreExpr::Join {
+            name,
+            mut params,
+            mut body,
+            cont,
+        } => {
+            for p in &mut params {
+                let nn = pick(*p, syms);
+                body = Box::new(rename_var_in_expr(*body, syms, *p, nn));
+                *p = nn;
+            }
+            CoreExpr::Join {
+                name,
+                params,
+                body,
+                cont,
+            }
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => CoreExpr::Case {
+            scrutinee,
+            alts: alts
+                .into_iter()
+                .map(|mut a| {
+                    for b in &mut a.bindings {
+                        let nn = pick(*b, syms);
+                        a.body = rename_var_in_expr(a.body, syms, *b, nn);
+                        *b = nn;
+                    }
+                    a
+                })
+                .collect(),
+            default,
+        },
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => CoreExpr::Handle {
+            body,
+            handlers: handlers
+                .into_iter()
+                .map(|mut h| {
+                    for p in &mut h.params {
+                        let nn = pick(*p, syms);
+                        h.body = rename_var_in_expr(h.body, syms, *p, nn);
+                        *p = nn;
+                    }
+                    h
+                })
+                .collect(),
+            ret: ret.map(|(v, r)| {
+                let nn = pick(v, syms);
+                (nn, Box::new(rename_var_in_expr(*r, syms, v, nn)))
+            }),
+        },
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let nn = pick(catch_var, syms);
+            CoreExpr::TryCatch {
+                body,
+                catch_var: nn,
+                handler: Box::new(rename_var_in_expr(*handler, syms, catch_var, nn)),
+            }
+        }
+        other => other,
+    };
+    map_expr_children(expr, &mut |c| uniquify_binders(c, seen, syms, fresh))
+}
+
+/// Turns the calls of evidence closures into direct calls of `__ev_apply_<n>`.
+///
+/// An evidence closure returns a plain value, but `bounce_transform_expr` reads the result of
+/// every closure call in a function with bounce closures as an `__EffDone` / `__EffYield` cell.
+fn separate_evidence_calls(
+    program: &mut CoreProgram,
+    info: &EffectProgramInfo,
+    lifted: &mut Vec<CoreFunc>,
+    top_fns: &mut BTreeSet<String>,
+) {
+    let mut arities = BTreeSet::new();
+    let syms = &mut program.syms;
+    for f in &mut program.funcs {
+        if !info.has_bounce_closures(&f.name) {
+            continue;
+        }
+        let body = std::mem::replace(&mut f.body, CoreExpr::UnitLit);
+        f.body = rewrite_bottom_up(body, &mut |e| match e {
+            CoreExpr::CallClosure {
+                closure,
+                args,
+                is_tail,
+            } => {
+                if let CoreExpr::Var(v) = *closure
+                    && syms.resolve(v).starts_with("__ev_clo_")
+                {
+                    arities.insert(args.len());
+                    let func = syms.intern_owned(format!("__ev_apply_{}", args.len()));
+                    let mut call_args = vec![CoreExpr::Var(v)];
+                    call_args.extend(args);
+                    return CoreExpr::App {
+                        func,
+                        args: call_args,
+                        is_tail,
+                    };
+                }
+                CoreExpr::CallClosure {
+                    closure,
+                    args,
+                    is_tail,
+                }
+            }
+            other => other,
+        });
+    }
+    for n in arities {
+        let name = format!("__ev_apply_{n}");
+        let params: Vec<String> = std::iter::once("__ev_f".to_owned())
+            .chain((0..n).map(|i| format!("__ev_a{i}")))
+            .collect();
+        let vars: Vec<SymId> = params.iter().map(|p| syms.intern(p)).collect();
+        top_fns.insert(name.clone());
+        lifted.push(CoreFunc {
+            name,
+            is_pub: false,
+            param_types: vec![ValType::Unknown; params.len()],
+            params,
+            ret_type: ValType::Unknown,
+            erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            constraints: Vec::new(),
+            assumes: Vec::new(),
+            inline_hint: InlineHint::None,
+            purity: Purity::PartialPure,
+            body: CoreExpr::CallClosure {
+                closure: Box::new(CoreExpr::Var(vars[0])),
+                args: vars[1..].iter().map(|v| CoreExpr::Var(*v)).collect(),
+                is_tail: true,
+            },
+        });
+    }
+}
+
+/// Analyzes effects until every closure that a function may call has the same representation.
+///
+/// A call site cannot tell whether a closure returns a plain value or an `__EffDone` /
+/// `__EffYield` cell, so when one candidate is a bounce function, the others become bounce
+/// functions too, through a wrapper when they are also called directly.
+fn analyze_with_uniform_closures(
+    program: &mut CoreProgram,
+    fresh: &mut usize,
+) -> EffectProgramInfo {
+    let mut forced: BTreeSet<String> = BTreeSet::new();
+    let mut called: BTreeSet<String> = BTreeSet::new();
+    for f in &program.funcs {
+        if f.is_pub {
+            called.insert(f.name.clone());
+        }
+        collect_called_funcs(&f.body, &program.syms, &mut called);
+    }
+    loop {
+        let info = analyze_program_effects(program, &forced);
+        let mut plain = BTreeSet::new();
+        for (fid, targets) in info.fn_closure_targets.iter().enumerate() {
+            if info.fn_bounce_closures.contains(fid) {
+                for t in targets.iter().filter(|&t| !info.bounce_funcs.contains(t)) {
+                    plain.insert(info.fn_syms.resolve(SymId(t as u32)).to_owned());
+                }
+            }
+        }
+        if plain.is_empty() {
+            if lift_joins_of_bounce_code(program, &info, fresh) {
+                continue;
+            }
+            return info;
+        }
+        let mut renames = BTreeMap::new();
+        for name in plain {
+            if !called.contains(&name) {
+                forced.insert(name);
+                continue;
+            }
+            let Some(f) = program.funcs.iter().find(|f| f.name == name) else {
+                continue;
+            };
+            let wrapper = format!("{name}__eff_clo");
+            let mut w = f.clone();
+            w.name.clone_from(&wrapper);
+            w.is_pub = false;
+            w.body = CoreExpr::App {
+                func: program.syms.intern(&name),
+                args: w
+                    .params
+                    .iter()
+                    .map(|p| CoreExpr::Var(program.syms.intern(p)))
+                    .collect(),
+                is_tail: false,
+            };
+            forced.insert(wrapper.clone());
+            renames.insert(program.syms.intern(&name), program.syms.intern(&wrapper));
+            program.funcs.push(w);
+        }
+        for f in &mut program.funcs {
+            f.body = rewrite_bottom_up(
+                std::mem::replace(&mut f.body, CoreExpr::UnitLit),
+                &mut |e| match e {
+                    CoreExpr::Closure { func, captures } => CoreExpr::Closure {
+                        func: renames.get(&func).copied().unwrap_or(func),
+                        captures,
+                    },
+                    other => other,
+                },
+            );
+        }
+        program.rebuild_func_index();
+    }
+}
+
+/// Turns the join points of code that may yield into functions.
+///
+/// `bounce_transform_expr` moves the rest of a body into `__eff_k_*` functions, and a `Jump`
+/// cannot leave a function.
+fn lift_joins_of_bounce_code(
+    program: &mut CoreProgram,
+    info: &EffectProgramInfo,
+    fresh: &mut usize,
+) -> bool {
+    let mut lifted = Vec::new();
+    for f in &mut program.funcs {
+        if !contains_nested_join(&f.body)
+            || !(info.is_bounce(&f.name) || contains_general_handle(&f.body))
+        {
+            continue;
+        }
+        f.body = inline_resuming_joins(std::mem::replace(&mut f.body, CoreExpr::UnitLit));
+        let mut scope: BTreeSet<SymId> = f.params.iter().map(|p| program.syms.intern(p)).collect();
+        f.body = lift_joins_for_cps(
+            std::mem::replace(&mut f.body, CoreExpr::UnitLit),
+            &mut program.syms,
+            &mut scope,
+            fresh,
+            &mut lifted,
+            true,
+        );
+    }
+    let any = !lifted.is_empty();
+    program.funcs.extend(lifted);
+    program.rebuild_func_index();
+    any
+}
+
+/// Puts the body of a join point that resumes in place of its jumps, because `resume` has a
+/// meaning only inside its clause.
+fn inline_resuming_joins(mut expr: CoreExpr) -> CoreExpr {
+    loop {
+        let mut changed = false;
+        expr = inline_resuming_joins_once(expr, &mut changed);
+        if !changed {
+            return expr;
+        }
+    }
+}
+
+fn inline_resuming_joins_once(expr: CoreExpr, changed: &mut bool) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } if count_resumes(&body) > 0 => {
+            *changed = true;
+            rewrite_bottom_up(*cont, &mut |c| match c {
+                CoreExpr::Jump { name: n, args } if n == name => params
+                    .iter()
+                    .zip(args)
+                    .rev()
+                    .fold((*body).clone(), |b, (p, a)| CoreExpr::Let {
+                        name: *p,
+                        value: Box::new(a),
+                        body: Box::new(b),
+                        purity: Purity::PartialPure,
+                    }),
+                other => other,
+            })
+        }
+        other => other,
+    })
+}
+
+/// Like `contains_join`, but also looks inside handles, thunks, and call arguments.
+fn contains_nested_join(expr: &CoreExpr) -> bool {
+    let mut found = false;
+    let _ = rewrite_bottom_up(expr.clone(), &mut |e| {
+        found |= matches!(e, CoreExpr::Join { .. });
+        e
+    });
+    found
+}
+
+fn contains_general_handle(expr: &CoreExpr) -> bool {
+    let mut found = false;
+    let _ = rewrite_bottom_up(expr.clone(), &mut |e| {
+        if let CoreExpr::Handle { handlers, .. } = &e {
+            found |= !handlers.iter().all(is_single_shot_tr_handler);
+        }
+        e
+    });
+    found
+}
+
+fn collect_called_funcs(expr: &CoreExpr, syms: &SymTable, out: &mut BTreeSet<String>) {
+    let _ = rewrite_bottom_up(expr.clone(), &mut |e| {
+        if let CoreExpr::App { func, .. } = &e {
+            out.insert(syms.resolve(*func).to_owned());
+        }
+        e
+    });
+}
+
+/// Marks the calls that leave the reach of every handle.
+///
+/// In a direct context (outside every handle body of a function that does not itself bounce)
+/// a bounce result is unwrapped, because no operation can be pending there.
+fn mark_effect_calls(
     expr: CoreExpr,
     syms: &mut SymTable,
     caught: &BTreeSet<String>,
+    direct: bool,
+    has_bounce_closures: bool,
     info: &EffectProgramInfo,
 ) -> CoreExpr {
+    let unwrap = |e: CoreExpr, syms: &mut SymTable| CoreExpr::App {
+        func: syms.intern("__eff_unwrap"),
+        args: vec![e],
+        is_tail: false,
+    };
     match expr {
         CoreExpr::Handle {
             body,
@@ -6461,15 +7358,36 @@ pub(super) fn mark_uncaught_effect_calls(
                         op: h.op,
                         params: h.params,
                         kind: h.kind,
-                        body: mark_uncaught_effect_calls(h.body, syms, caught, info),
+                        body: mark_effect_calls(
+                            h.body,
+                            syms,
+                            caught,
+                            direct,
+                            has_bounce_closures,
+                            info,
+                        ),
                     }
                 })
                 .collect();
-            let new_body = Box::new(mark_uncaught_effect_calls(*body, syms, &inner, info));
+            let new_body = Box::new(mark_effect_calls(
+                *body,
+                syms,
+                &inner,
+                false,
+                has_bounce_closures,
+                info,
+            ));
             let new_ret = ret.map(|(v, b)| {
                 (
                     v,
-                    Box::new(mark_uncaught_effect_calls(*b, syms, caught, info)),
+                    Box::new(mark_effect_calls(
+                        *b,
+                        syms,
+                        caught,
+                        direct,
+                        has_bounce_closures,
+                        info,
+                    )),
                 )
             });
             CoreExpr::Handle {
@@ -6484,10 +7402,13 @@ pub(super) fn mark_uncaught_effect_calls(
             is_tail,
         } => {
             let func_name = syms.resolve(func);
-            if info.is_bounce(func_name)
-                && let Some(missing) = info
-                    .ops(func_name)
-                    .and_then(|ops| ops.iter().find(|op| !caught.contains(*op)))
+            let bounce = info.is_bounce(func_name);
+            if bounce
+                && let Some(missing) = info.fn_syms.get(func_name).and_then(|id| {
+                    info.definite_ops[id.as_usize()]
+                        .iter()
+                        .find(|op| !caught.contains(*op))
+                })
             {
                 let missing_sym = syms.intern(missing);
                 return CoreExpr::Perform {
@@ -6496,17 +7417,44 @@ pub(super) fn mark_uncaught_effect_calls(
                     args: Vec::new(),
                 };
             }
-            CoreExpr::App {
+            let call = CoreExpr::App {
                 func,
                 args: args
                     .into_iter()
-                    .map(|a| mark_uncaught_effect_calls(a, syms, caught, info))
+                    .map(|a| mark_effect_calls(a, syms, caught, direct, has_bounce_closures, info))
                     .collect(),
-                is_tail,
+                is_tail: is_tail && !(bounce && direct),
+            };
+            if bounce && direct {
+                unwrap(call, syms)
+            } else {
+                call
             }
         }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail,
+        } if direct && has_bounce_closures => {
+            let call = CoreExpr::CallClosure {
+                closure: Box::new(mark_effect_calls(
+                    *closure,
+                    syms,
+                    caught,
+                    direct,
+                    has_bounce_closures,
+                    info,
+                )),
+                args: args
+                    .into_iter()
+                    .map(|a| mark_effect_calls(a, syms, caught, direct, has_bounce_closures, info))
+                    .collect(),
+                is_tail: is_tail && !direct,
+            };
+            unwrap(call, syms)
+        }
         other => map_expr_children(other, &mut |child| {
-            mark_uncaught_effect_calls(child, syms, caught, info)
+            mark_effect_calls(child, syms, caught, direct, has_bounce_closures, info)
         }),
     }
 }

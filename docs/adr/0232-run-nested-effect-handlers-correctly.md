@@ -1,6 +1,6 @@
 # ADR 0232: 入れ子のエフェクトハンドラを、書いたとおりに動かす
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
