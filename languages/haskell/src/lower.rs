@@ -6047,16 +6047,23 @@ impl Lw<'_> {
         for idx in self.info.typeable_instances.clone() {
             self.typeable_instance(idx)?;
         }
-        if is_entry && let Some((_, clauses)) = g.funs.iter().find(|(n, _)| n == "main") {
-            // An overloaded `main` takes the dictionaries of `IO`.
-            let dicts = self
-                .info
-                .occs
-                .get(&key(clauses[0]))
-                .map(|o| o.dicts.clone());
-            let dicts = self.dict_exprs(&dicts.unwrap_or_default())?;
-            let main = self.top_sym("main");
-            let run = call_closure(force(app(main, dicts)), vec![unit()]);
+        let main = match self.info.main.clone() {
+            _ if !is_entry => None,
+            Some(o) => Some(match &o.resolved {
+                // An overloaded `main` takes the dictionaries of `IO`.
+                Resolved::Global(ValKind::Fn { sym, .. }) => {
+                    app(sym.clone(), self.dict_exprs(&o.dicts)?)
+                }
+                _ => self.occ_apply_occ(&o, Vec::new())?,
+            }),
+            // The entry can be another module than `Main`.
+            None => {
+                let defined = g.funs.iter().any(|(n, _)| n == "main");
+                defined.then(|| app(self.top_sym("main"), Vec::new()))
+            }
+        };
+        if let Some(main) = main {
+            let run = call_closure(force(main), vec![unit()]);
             let uncaught = app(
                 exception_sym("uncaughtException"),
                 vec![var("_hs_uncaught")],

@@ -2,10 +2,11 @@
 
 use super::{
     CtorInfo, Infer, ModIface, ModSrc, PatSynInfo, R, TypeEntity, ValInfo, ValKind, export_set,
-    is_class, is_library, same_val, split_fun, type_entity_id,
+    is_class, is_library, name_of, same_val, split_fun, text, type_entity_id,
 };
 use super::{ExportItemSpec, SubSpec, is_conname};
 use crate::types::{base_of, split_qual};
+use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -189,12 +190,10 @@ impl Infer<'_> {
         Ok(())
     }
 
-    /// Everything that this module defines, except `main`.
+    /// Everything that this module defines.
     fn export_own(&self, iface: &mut ModIface) -> R<()> {
         for (n, v) in &self.own_top {
-            if n != "main" {
-                self.export_value(iface, n, v)?;
-            }
+            self.export_value(iface, n, v)?;
         }
         for (n, ts) in &self.scope.types {
             if split_qual(n).is_some() {
@@ -587,6 +586,28 @@ impl Infer<'_> {
         } else {
             Err(format!("exported name '{raw}' is not in scope"))
         }
+    }
+
+    /// The name and the place of the `main` that this module, which is `Main`, exports without
+    /// a definition of its own.
+    pub(super) fn exported_main<'a>(&self, root: &'a CstNode) -> Option<(String, &'a CstNode)> {
+        let Some(list) = root.child_rule("ExportList") else {
+            // A source without a header is `module Main (main) where`.
+            let imported = self.scope.values.contains_key("main");
+            let implicit = root.child_rule("ModId").is_none() && imported;
+            return implicit.then(|| ("main".to_owned(), root));
+        };
+        list.child_rules("ExportItem").into_iter().find_map(|item| {
+            if let Some(target) = item.child_rule("ModId") {
+                let name = format!("{}.main", text(target));
+                let named = |n: &str| self.scope.values.get(n).into_iter().flatten();
+                let in_both = named(&name).any(|v| named("main").any(|u| same_val(u, v)));
+                return in_both.then_some((name, target));
+            }
+            let name = item.child_rule("QName")?;
+            let raw = name_of(name);
+            (base_of(&raw) == "main").then_some((raw, name))
+        })
     }
 
     pub(super) fn interface(&self, m: &ModSrc) -> R<ModIface> {
