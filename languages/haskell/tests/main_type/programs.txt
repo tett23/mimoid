@@ -1,0 +1,93 @@
+GHC 9.10.3 gives these results.
+
+=== the overloaded action runs in IO
+import Control.Monad.IO.Class
+main = liftIO (putStrLn "hi")
+--- output
+hi
+=== a local action
+main = do { go; print 1 } where go = return ()
+--- output
+1
+=== main of a group
+main = go
+go = other >> pure ()
+other = main2 >> putStrLn "a"
+main2 = return ()
+--- output
+a
+=== main without the monomorphism restriction
+{-# LANGUAGE NoMonomorphismRestriction #-}
+import Control.Monad.IO.Class
+main = liftIO (putStrLn "hi") >> liftIO (print (other :: Maybe ()))
+other :: Applicative f => f ()
+other = pure ()
+--- output
+hi
+Just ()
+=== an overloaded main is used by another action
+{-# LANGUAGE NoMonomorphismRestriction #-}
+import Control.Monad.IO.Class
+main = liftIO (putStrLn "hi")
+twice :: IO ()
+twice = main >> main
+--- output
+hi
+=== an overloaded signature
+import Control.Monad.IO.Class
+main :: MonadIO m => m ()
+main = liftIO (putStrLn "hi")
+--- output
+hi
+=== a local variable with the name main
+main = f main where { f x = print (g 1); g main = main + 1 }
+--- output
+2
+=== mempty leaves the result ambiguous
+main = mempty
+--- error
+1:8: 
+=== a name that is not main
+main = print 1
+go = pure ()
+--- error
+2:6: ambiguous type variable
+=== main of another module stays ambiguous
+module Main (M.main) where
+import qualified M
+--- file M.hs
+module M where
+main = pure ()
+--- error
+2:8: ambiguous type variable
+=== a use at another type
+main = pure ()
+other :: Maybe ()
+other = main
+--- error
+1:1: 
+=== a number
+main = 3
+--- error
+1:8: 
+=== a string
+main = "a"
+--- error
+1:1: 
+=== Maybe
+main = Just ()
+--- error
+1:1: 
+=== Maybe with a signature
+main :: Maybe ()
+main = Just ()
+--- error
+2:1: 
+=== a function
+main x = pure x
+--- error
+1:1: 
+=== a lambda
+main = \x -> pure x
+--- error
+1:1: 

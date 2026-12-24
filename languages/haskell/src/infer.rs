@@ -7617,6 +7617,7 @@ impl<'p> Infer<'p> {
         self.check_pat_syns(true)?;
         self.default_decl(decls)?;
         self.binding_group(&binds, true)?;
+        self.use_main(decls)?;
         self.check_pat_syns(false)?;
         // Class default methods.
         for (class, cb) in &di.classes {
@@ -7640,6 +7641,23 @@ impl<'p> Infer<'p> {
             }
         }
         self.finish_constraints()
+    }
+
+    /// `main` of the module `Main` has a type `IO t` (Haskell 2010, chapter 7). As in GHC, the
+    /// program is a use of `main` at that type, and its place is the first clause.
+    fn use_main(&mut self, decls: &[&CstNode]) -> R<()> {
+        if self.module != "Main" {
+            return Ok(());
+        }
+        let is_main = |b: &&CstNode| funbind_head(b).is_some_and(|(n, _)| n == "main");
+        let mut clauses = decls.iter().filter_map(|td| td.child_rule("FunBind"));
+        let Some(clause) = clauses.find(is_main) else {
+            return Ok(());
+        };
+        let t = self.var_occ_at(clause, "main", clause)?;
+        let io = tapp(tcon("Prelude.IO"), self.fresh());
+        self.unify_at(&t, &io, "the type of 'main', which has to be 'IO t'")
+            .map_err(|e| at_place(place(clause), &e))
     }
 
     /// Decides what the inferred bodies left open.

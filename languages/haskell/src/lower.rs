@@ -6047,9 +6047,16 @@ impl Lw<'_> {
         for idx in self.info.typeable_instances.clone() {
             self.typeable_instance(idx)?;
         }
-        if is_entry && g.funs.iter().any(|(n, _)| n == "main") {
+        if is_entry && let Some((_, clauses)) = g.funs.iter().find(|(n, _)| n == "main") {
+            // An overloaded `main` takes the dictionaries of `IO`.
+            let dicts = self
+                .info
+                .occs
+                .get(&key(clauses[0]))
+                .map(|o| o.dicts.clone());
+            let dicts = self.dict_exprs(&dicts.unwrap_or_default())?;
             let main = self.top_sym("main");
-            let run = call_closure(force(app(main, Vec::new())), vec![unit()]);
+            let run = call_closure(force(app(main, dicts)), vec![unit()]);
             let uncaught = app(
                 exception_sym("uncaughtException"),
                 vec![var("_hs_uncaught")],
