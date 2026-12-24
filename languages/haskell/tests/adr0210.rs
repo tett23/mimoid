@@ -421,3 +421,119 @@ fn adr0210_i1_default_signatures_belong_in_a_class() {
         );
     }
 }
+
+/// The variables of a quantified type stay as they are: a dependency can use them to decide
+/// other types, but it cannot decide them (ADR 0183).
+#[test]
+fn adr0210_i1_quantified_variables_are_not_improved() {
+    let head = "{-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
+module Main (main) where
+class D a b | a -> b where { d :: a -> b -> String }
+instance D Int Bool where { d _ b = show b }
+instance D [a] a where { d xs _ = show (length xs) }
+";
+    for (decls, place) in [
+        (
+            "f :: (forall b. b -> String) -> String
+f g = g True
+main :: IO ()
+main = putStrLn (f (\\x -> d (1 :: Int) x))
+",
+            "9:27",
+        ),
+        // The type of `r` is outside the quantified type.
+        (
+            "f :: (forall a. a -> b) -> b
+f g = g True
+main :: IO ()
+main = let k r = f (\\x -> if null (d [x] r) then r else r) in print (length (show (k True)))
+",
+            "9:36",
+        ),
+    ] {
+        let error = try_compile(&format!("{head}{decls}"))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            error.starts_with(&format!("Main.hs:{place}: type mismatch"))
+                && error.contains("functional dependency 'a -> b'"),
+            "{error}"
+        );
+    }
+    assert_prints(
+        &format!(
+            "{head}{}",
+            "newtype T = T { unT :: forall b. D Int b => b -> String }
+f :: (forall a b. (D a b, Show b) => a -> [b] -> String) -> String
+f g = g (1 :: Int) [True]
+h :: (D a b, Show b) => a -> [b] -> String
+h a bs = concatMap (d a) bs ++ show bs
+p :: (forall a. a -> a -> String) -> String
+p g = g (1 :: Int) 2 ++ g True False
+main :: IO ()
+main = do
+  putStrLn (f h)
+  putStrLn (unT (T (d (2 :: Int))) True)
+  putStrLn (p (\\x y -> d [x] y))
+"
+        ),
+        "True[True]\nTrue\n11\n",
+    );
+}
+
+#[test]
+fn adr0210_i8_default_signatures_can_take_quantified_arguments() {
+    let class = |t: &str| {
+        format!(
+            "{{-# LANGUAGE DefaultSignatures #-}}
+module Main (main) where
+class C a where
+  m :: (forall x. Show x => x -> a) -> a
+  default m :: Show a => (forall y. Show y => {t}) -> a
+  m k = k (show (k True))
+instance C [Char]
+main :: IO ()
+main = putStrLn (m show)
+"
+        )
+    };
+    assert_prints(&class("y -> a"), "\"\\\"True\\\"\"\n");
+    let error = try_compile(&class("a -> y")).err().unwrap_or_default();
+    assert!(
+        error.starts_with("Main.hs:5:11: default signature of 'm' does not match"),
+        "{error}"
+    );
+}
+
+/// A default body has the variables of the `forall` of its default signature, and not those of
+/// the type of the method (ADR 0183).
+#[test]
+fn adr0210_i1_default_bodies_have_the_variables_of_their_signature() {
+    let source = |method: &str, default: &str| {
+        format!(
+            "{{-# LANGUAGE DefaultSignatures #-}}
+module Main (main) where
+class C f where
+  m :: {method}
+  default m :: {default}
+  m _ xs = map (length . h) xs
+    where
+      h :: a -> [a]
+      h x = x : xs
+newtype W s = W s deriving Show
+instance C W
+main :: IO ()
+main = print (m (W 'x') \"ab\")
+"
+        )
+    };
+    let method = "f s -> [a] -> [Int]";
+    let context = "Show (f Int) =>";
+    let quantified = |t: &str| format!("forall s a. {t}");
+    let own = quantified(&format!("{context} {method}"));
+    assert_prints(&source(method, &own), "[3,3]\n");
+    let error = try_compile(&source(&quantified(method), &format!("{context} {method}")))
+        .err()
+        .unwrap_or_default();
+    assert!(error.starts_with("Main.hs: type mismatch"), "{error}");
+}
