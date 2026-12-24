@@ -20,17 +20,15 @@ use std::sync::OnceLock;
 const FORMAT_ML: &str = r#"
 type formatter = Std | Err | Str
 
-type _fmt_eff =
-  | Fmt_append of string
-  | Fmt_flush
+let _str_buf = ref ""
 
 let std_formatter = Std
 let err_formatter = Err
 let str_formatter = Str
 
-let flush_str_formatter () = perform Fmt_flush
+let flush_str_formatter () = let s = !_str_buf in _str_buf := ""; s
 
-let _pp_str s = perform (Fmt_append s)
+let _pp_str s = _str_buf := !_str_buf ^ s
 
 let pp_print_string ppf s =
   match ppf with
