@@ -6136,9 +6136,10 @@ impl<'p> Infer<'p> {
             .iter()
             .any(|i| i.child_rule("ModId").map(text).as_deref() == Some("Prelude"));
         if self.module != "Prelude" && self.module != "GHC.Prim" && !explicit_prelude {
-            // Match GHC base's Prelude export list: Foldable's `fold` and `toList` are
-            // re-exported from Data.Foldable, not brought into scope implicitly by Prelude,
-            // so `GHC.Exts.toList` / `Data.Map.toList` / `Data.Set.toList` do not collide.
+            // Match GHC base's Prelude export list: Foldable's `fold`, `foldMap'`, `foldr'` and
+            // `toList` are re-exported from Data.Foldable and `stimes` from Data.Semigroup, not
+            // brought into scope implicitly by Prelude, so `GHC.Exts.toList` / `Data.Map.toList`
+            // / `Data.Set.toList` do not collide.
             let hidden = |name: &str| ImportItemSpec::Entity {
                 name: name.to_owned(),
                 is_type: false,
@@ -6148,7 +6149,10 @@ impl<'p> Infer<'p> {
                 "Prelude",
                 false,
                 None,
-                Some((true, vec![hidden("fold"), hidden("toList")])),
+                Some((
+                    true,
+                    Vec::from(["fold", "foldMap'", "foldr'", "toList", "stimes"].map(hidden)),
+                )),
             )?;
         }
         if self.module != "Prelude" && self.module != "GHC.Prim" {

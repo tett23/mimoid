@@ -40,6 +40,7 @@ module Data.List
   , head
   , init
   , iterate
+  , iterate'
   , last
   , length
   , lines
@@ -54,6 +55,7 @@ module Data.List
   , replicate
   , reverse
   , scanl
+  , scanl'
   , scanl1
   , scanr
   , scanr1
@@ -66,14 +68,26 @@ module Data.List
   , zip
   , zip3
   , zipWith
+  , zipWith3
+  , groupBy
+  , tails
+  , subsequences
+  , permutations
   ) where
 
 import Prelude
 
+-- As lazy as that of GHC, but each part skips the elements of the other one with a loop, like
+-- `span`.
 partition :: (a -> Bool) -> [a] -> ([a], [a])
-partition p xs = foldr select ([], []) xs
+partition _ [] = ([], [])
+partition p (x:xs) =
+  let first = p x
+      answers = first : map p xs
+  in first `seq` (part True answers (x : xs), part False answers (x : xs))
   where
-    select x (ts, fs) = if p x then (x : ts, fs) else (ts, x : fs)
+    part want (b:bs) (y:ys) = if b == want then y : part want bs ys else part want bs ys
+    part _ _ _ = []
 
 sortOn :: Ord b => (a -> b) -> [a] -> [a]
 sortOn f xs = map snd (sortByFst (map (\x -> let y = f x in prim'seq y (y, x)) xs))
@@ -124,8 +138,11 @@ nub [] = []
 nub (x:xs) = x : nub (filter (/= x) xs)
 
 group :: Eq a => [a] -> [[a]]
-group [] = []
-group (x:xs) = let (ys, zs) = span (== x) xs in (x : ys) : group zs
+group = groupBy (==)
+
+groupBy :: (a -> a -> Bool) -> [a] -> [[a]]
+groupBy _ [] = []
+groupBy eq (x:xs) = let (ys, zs) = span (eq x) xs in (x : ys) : groupBy eq zs
 
 find :: (a -> Bool) -> [a] -> Maybe a
 find _ [] = Nothing
@@ -149,8 +166,35 @@ unfoldr f b = case f b of
   Nothing -> []
 
 inits :: [a] -> [[a]]
-inits [] = [[]]
-inits (x:xs) = [] : map (x :) (inits xs)
+inits xs = [] : (case xs of
+  [] -> []
+  y:ys -> map (y :) (inits ys))
+
+tails :: [a] -> [[a]]
+tails xs = xs : (case xs of
+  [] -> []
+  _:ys -> tails ys)
+
+subsequences :: [a] -> [[a]]
+subsequences xs = [] : nonEmptySubsequences xs
+
+nonEmptySubsequences :: [a] -> [[a]]
+nonEmptySubsequences [] = []
+nonEmptySubsequences (x:xs) = [x] : foldr f [] (nonEmptySubsequences xs)
+  where
+    f ys r = ys : (x : ys) : r
+
+permutations :: [a] -> [[a]]
+permutations xs0 = xs0 : perms xs0 []
+  where
+    perms [] _ = []
+    perms (t:ts) is = foldr interleave (perms ts (t : is)) (permutations is)
+      where
+        interleave xs r = let (_, zs) = interleave' id xs r in zs
+        interleave' _ [] r = (ts, r)
+        interleave' f (y:ys) r =
+          let (us, zs) = interleave' (f . (y :)) ys r
+          in (y : us, f (t : y : us) : zs)
 
 mapAccumL :: (s -> a -> (s, b)) -> s -> [a] -> (s, [b])
 mapAccumL _ s [] = (s, [])
@@ -158,3 +202,12 @@ mapAccumL f s (x:xs) =
   let (s', y) = f s x
       (s'', ys) = mapAccumL f s' xs
   in (s'', y : ys)
+
+-- Each value is evaluated before the list that holds it.
+iterate' :: (a -> a) -> a -> [a]
+iterate' f x = let x' = f x in x' `seq` (x : iterate' f x')
+
+scanl' :: (b -> a -> b) -> b -> [a] -> [b]
+scanl' f q ls = q `seq` (q : (case ls of
+  [] -> []
+  x:xs -> scanl' f (f q x) xs))

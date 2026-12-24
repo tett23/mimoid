@@ -4550,7 +4550,7 @@ impl Lw<'_> {
             let inner =
                 self.with_scope(|s| s.pat(&pat, &x, &nil(), &mut |s| s.list_comp(head, rest)))?;
             let f = self.make_lambda(vec![x], inner);
-            return self.prelude_call("concatMap", Vec::new(), vec![f, src]);
+            return self.prelude_call("listConcatMap", Vec::new(), vec![f, src]);
         }
         let g = self.expr(es[0])?;
         let r = self.list_comp(head, rest)?;

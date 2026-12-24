@@ -235,3 +235,62 @@ fn adr0197_i10_given_parser_does_not_get_library_sources() {
     assert!(all.get() > 0);
     assert_eq!(of_library.get(), 0);
 }
+
+fn assert_matches_ghc(name: &str, src: &str, expected: &str) {
+    let mods = compile_program(&[SourceText::utf8("Main.hs", src)])
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+/// Each line evaluates a function on an argument with an undefined or an infinite part.
+#[test]
+fn adr0197_i4_laziness() {
+    assert_matches_ghc(
+        "laziness",
+        include_str!("fixtures/adr0197/laziness.hs"),
+        include_str!("fixtures/adr0197/laziness.txt"),
+    );
+}
+
+/// A name that two modules export is not ambiguous.
+#[test]
+fn adr0197_i5_same_entities() {
+    assert_matches_ghc(
+        "same entities",
+        include_str!("fixtures/adr0197/same_entities.hs"),
+        include_str!("fixtures/adr0197/same_entities.txt"),
+    );
+}
+
+/// `Maybe`, pairs, `Map`, `Set` and types of the program itself, one of them an `Applicative`
+/// without a `Monad`.
+#[test]
+fn adr0197_i9_generalised_functions() {
+    assert_matches_ghc(
+        "generalised functions",
+        include_str!("fixtures/adr0197/generalised.hs"),
+        include_str!("fixtures/adr0197/generalised.txt"),
+    );
+}
+
+/// The rest of a long prefix does not need a stack as deep as the prefix is long.
+#[test]
+fn adr0197_i4_long_prefixes_do_not_use_the_stack() {
+    let program = r#"module Main where
+import Data.List
+
+main :: IO ()
+main = do
+  let n = 100000 :: Int
+      xs = [1 .. n]
+      row = replicate n 'a'
+  print (length (lines (row ++ "\n" ++ row ++ "\nb")), length (words (row ++ " " ++ row)))
+  print (snd (span (< n) xs), snd (break (>= n) xs), length (fst (span (< n) xs)))
+  print (take 1 (snd (partition (< n) xs)), length (fst (partition even xs)))
+  print (map length (group (row ++ "b")), length (snd (splitAt (n - 1) xs)))
+"#;
+    assert_e2e_wasm_and_native(
+        &compile_program(&[SourceText::utf8("Main.hs", program)]).expect("compile"),
+        "(3,2)\n([100000],[100000],99999)\n([100000],50000)\n([100000,1],1)\n",
+    );
+}

@@ -16,15 +16,13 @@ module Data.Foldable
   , forM_
   , mapM_
   , sequence_
+  , msum
   ) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, msum)
 import Data.List (find)
-import Prelude hiding (concat, concatMap, and, or, any, all, notElem)
-import qualified Prelude as P
-import Control.Applicative (Alternative (..), asum)
-
-infix 4 `notElem`
+import Prelude
+import Control.Applicative (asum)
 
 traverse_ :: (Foldable t, Applicative f) => (a -> f b) -> t a -> f ()
 traverse_ f = foldr (\x acc -> f x *> acc) (pure ())
@@ -34,24 +32,3 @@ for_ = flip traverse_
 
 sequenceA_ :: (Foldable t, Applicative f) => t (f a) -> f ()
 sequenceA_ = foldr (*>) (pure ())
-
-concat :: Foldable t => t [a] -> [a]
-concat = fold
-
-concatMap :: Foldable t => (a -> [b]) -> t a -> [b]
-concatMap = foldMap
-
-and :: Foldable t => t Bool -> Bool
-and t = P.and (toList t)
-
-or :: Foldable t => t Bool -> Bool
-or t = P.or (toList t)
-
-any :: Foldable t => (a -> Bool) -> t a -> Bool
-any p t = P.any p (toList t)
-
-all :: Foldable t => (a -> Bool) -> t a -> Bool
-all p t = P.all p (toList t)
-
-notElem :: (Foldable t, Eq a) => a -> t a -> Bool
-notElem x = not . elem x

@@ -225,8 +225,12 @@ listFoldl _ z [] = z
 listFoldl f z (x:xs) = listFoldl f (f z x) xs
 
 listFoldl' :: (b -> a -> b) -> b -> [a] -> b
-listFoldl' _ z [] = z
-listFoldl' f z (x:xs) = let z' = f z x in prim'seq z' (listFoldl' f z' xs)
+listFoldl' f z ls = prim'seq z (foldlForced f z ls)
+
+-- listFoldl' for a value z that is evaluated already.
+foldlForced :: (b -> a -> b) -> b -> [a] -> b
+foldlForced _ z [] = z
+foldlForced f z (x:xs) = let z' = f z x in prim'seq z' (foldlForced f z' xs)
 
 scanl :: (b -> a -> b) -> b -> [a] -> [b]
 scanl f q ls = q : (case ls of
@@ -508,8 +512,11 @@ class Functor f => Applicative f where
   (<*>) :: f (a -> b) -> f a -> f b
   (*>) :: f a -> f b -> f b
   (<*) :: f a -> f b -> f a
+  liftA2 :: (a -> b -> c) -> f a -> f b -> f c
+  (<*>) = liftA2 id
   a *> b = fmap (const id) a <*> b
-  a <* b = fmap const a <*> b
+  (<*) = liftA2 const
+  liftA2 f a b = fmap f a <*> b
 
 class Applicative m => Monad m where
   (>>=) :: m a -> (a -> m b) -> m b
@@ -523,6 +530,10 @@ class Monad m => MonadFail m where
 
 class Semigroup a where
   (<>) :: a -> a -> a
+  stimes :: Integral b => b -> a -> a
+  stimes n x
+    | n <= 0 = error "stimes: positive multiplier expected"
+    | otherwise = stimesPositive n x
 
 class Semigroup a => Monoid a where
   mempty :: a
@@ -534,7 +545,9 @@ class Semigroup a => Monoid a where
 class Foldable t where
   fold :: Monoid m => t m -> m
   foldMap :: Monoid m => (a -> m) -> t a -> m
+  foldMap' :: Monoid m => (a -> m) -> t a -> m
   foldr :: (a -> b -> b) -> b -> t a -> b
+  foldr' :: (a -> b -> b) -> b -> t a -> b
   foldl :: (b -> a -> b) -> b -> t a -> b
   foldl' :: (b -> a -> b) -> b -> t a -> b
   foldr1 :: (a -> a -> a) -> t a -> a
@@ -550,9 +563,11 @@ class Foldable t where
 
   fold = foldMap id
   foldMap f = foldr (mappend . f) mempty
+  foldMap' f = foldl' (\acc x -> acc <> f x) mempty
   foldr f z t = listFoldr f z (foldMap (\x -> [x]) t)
+  foldr' f z0 xs = foldl (\k x z -> prim'seq z (k (f x z))) id xs z0
   foldl f z t = listFoldl f z (foldMap (\x -> [x]) t)
-  foldl' f z0 xs = foldr (\x k z -> let z' = f z x in prim'seq z' (k z')) id xs z0
+  foldl' f z0 xs = prim'seq z0 (foldr (\x k z -> let z' = f z x in prim'seq z' (k z')) id xs z0)
   foldr1 f t = listFoldr1 "foldr1: empty structure" f (toList t)
   foldl1 f t = listFoldl1 "foldl1: empty structure" f (toList t)
   toList = foldr (:) []
@@ -1731,6 +1746,10 @@ instance Semigroup Ordering where
   LT <> _ = LT
   EQ <> y = y
   GT <> _ = GT
+  stimes n x = case compare n 0 of
+    LT -> error "stimes: Ordering, negative multiplier"
+    EQ -> EQ
+    GT -> x
 
 instance Monoid Ordering where
   mempty = EQ
@@ -1786,25 +1805,35 @@ instance Read a => Read [a] where
 
 instance Semigroup [a] where
   (<>) = (++)
+  stimes n x
+    | n < 0 = error "stimes: [], negative multiplier"
+    | otherwise = rep n
+    where
+      rep i = if i == 0 then [] else x ++ rep (i - 1)
 
 instance Monoid [a] where
   mempty = []
+  mconcat = listFoldr (++) []
 
 instance Functor [] where
   fmap = map
 
 instance Applicative [] where
   pure x = [x]
-  fs <*> xs = concatMap (\f -> map f xs) fs
+  fs <*> xs = listConcatMap (\f -> map f xs) fs
+  liftA2 f xs ys = listConcatMap (\x -> map (f x) ys) xs
+  xs *> ys = listConcatMap (\_ -> ys) xs
 
 instance Monad [] where
-  xs >>= f = concatMap f xs
+  xs >>= f = listConcatMap f xs
+  (>>) = (*>)
 
 instance MonadFail [] where
   fail _ = []
 
 instance Foldable [] where
   foldr = listFoldr
+  foldr' f z0 xs = listFoldl (\k x z -> let z' = f x z in prim'seq z' (k z')) id xs z0
   foldl = listFoldl
   foldl' = listFoldl'
   foldr1 = listFoldr1 "Prelude.foldr1: empty list"
@@ -1816,7 +1845,7 @@ instance Foldable [] where
 
 instance Traversable [] where
   traverse _ [] = pure []
-  traverse f (x:xs) = (:) <$> f x <*> traverse f xs
+  traverse f (x:xs) = liftA2 (:) (f x) (traverse f xs)
 
 instance Eq a => Eq (Maybe a) where
   Nothing == Nothing = True
@@ -1854,6 +1883,10 @@ instance Applicative Maybe where
   pure = Just
   Just f <*> m = fmap f m
   Nothing <*> _ = Nothing
+  liftA2 f (Just x) (Just y) = Just (f x y)
+  liftA2 _ _ _ = Nothing
+  Just _ *> m = m
+  Nothing *> _ = Nothing
 
 instance Monad Maybe where
   (Just x) >>= k = k x
@@ -1939,6 +1972,13 @@ instance (Show a, Show b) => Show (a, b) where
 
 instance Functor ((,) a) where
   fmap f (x, y) = (x, f y)
+
+instance Foldable ((,) a) where
+  foldMap f (_, y) = f y
+  foldr f z (_, y) = f y z
+
+instance Traversable ((,) a) where
+  traverse f (x, y) = (,) x <$> f y
 
 instance (Eq a, Eq b, Eq c) => Eq (a, b, c) where
   (a, b, c) == (d, e, f) = a == d && b == e && c == f
@@ -2081,6 +2121,8 @@ instance Functor IO where
 instance Applicative IO where
   pure = prim'ioPure
   mf <*> mx = prim'ioBind mf (\f -> prim'ioBind mx (\x -> prim'ioPure (f x)))
+  liftA2 f mx my = prim'ioBind mx (\x -> prim'ioBind my (\y -> prim'ioPure (f x y)))
+  (*>) = prim'ioThen
 
 instance Monad IO where
   (>>=) = prim'ioBind
@@ -2178,12 +2220,31 @@ f =<< m = m >>= f
 realToFrac :: (Real a, Fractional b) => a -> b
 realToFrac x = prim'fromReal (prim'toReal x)
 
-mapM_ :: Monad m => (a -> m b) -> [a] -> m ()
-mapM_ _ [] = return ()
-mapM_ f (x:xs) = f x >> mapM_ f xs
+-- The functions on a Foldable go through `toList`, which costs one call for a list and gives
+-- the elements lazily for the others (ADR 0197).
 
-sequence_ :: Monad m => [m a] -> m ()
-sequence_ ms = mapM_ id ms
+mapM_ :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
+mapM_ f t = listMapM_ f (toList t)
+
+listMapM_ :: Monad m => (a -> m b) -> [a] -> m ()
+listMapM_ _ [] = return ()
+listMapM_ f (x:xs) = f x >> listMapM_ f xs
+
+sequence_ :: (Foldable t, Monad m) => t (m a) -> m ()
+sequence_ t = listMapM_ id (toList t)
+
+-- `stimes` for n > 0 by doubling, in the order of GHC.
+stimesPositive :: (Integral b, Semigroup a) => b -> a -> a
+stimesPositive n x
+  | even n = stimesPositive (n `quot` 2) (x <> x)
+  | n == 1 = x
+  | otherwise = stimesOnto (n `quot` 2) (x <> x) x
+
+stimesOnto :: (Integral b, Semigroup a) => b -> a -> a -> a
+stimesOnto n x z
+  | even n = stimesOnto (n `quot` 2) (x <> x) z
+  | n == 1 = x <> z
+  | otherwise = stimesOnto (n `quot` 2) (x <> x) (x <> z)
 
 -- Where both types are builtin number types, the lowering converts directly (ADR 0175).
 fromIntegral :: (Integral a, Num b) => a -> b
@@ -2226,15 +2287,19 @@ either :: (a -> c) -> (b -> c) -> Either a b -> c
 either f _ (Left x) = f x
 either _ g (Right y) = g y
 
-concat :: [[a]] -> [a]
-concat xss = concatMap id xss
+concat :: Foldable t => t [a] -> [a]
+concat t = listConcatMap id (toList t)
 
-concatMap :: (a -> [b]) -> [a] -> [b]
-concatMap _ [] = []
-concatMap f (x:xs) = case f x of
+concatMap :: Foldable t => (a -> [b]) -> t a -> [b]
+concatMap f t = listConcatMap f (toList t)
+
+-- The lowering of list comprehensions uses this one too.
+listConcatMap :: (a -> [b]) -> [a] -> [b]
+listConcatMap _ [] = []
+listConcatMap f (x:xs) = case f x of
   -- A loop over the empty lists: a list comprehension may skip many elements.
-  [] -> concatMap f xs
-  ys -> ys ++ concatMap f xs
+  [] -> listConcatMap f xs
+  ys -> ys ++ listConcatMap f xs
 
 -- The recursion is in a branch of `if`: as an operand of `||` or `&&` it would not be a tail
 -- call, and wasm would run out of stack at some thousands of elements.
@@ -2242,8 +2307,8 @@ listElem :: Eq a => a -> [a] -> Bool
 listElem _ [] = False
 listElem x (y:ys) = if x == y then True else listElem x ys
 
-notElem :: Eq a => a -> [a] -> Bool
-notElem x ys = not (listElem x ys)
+notElem :: (Foldable t, Eq a) => a -> t a -> Bool
+notElem x t = not (elem x t)
 
 lookup :: Eq a => a -> [(a, b)] -> Maybe b
 lookup _ [] = Nothing
@@ -2252,13 +2317,13 @@ lookup k ((k', v):rest) = if k == k' then Just v else lookup k rest
 replicate :: Int -> a -> [a]
 replicate n x = if n <= 0 then [] else x : replicate (n - 1) x
 
-and, or :: [Bool] -> Bool
-and = listAll id
-or = listAny id
+and, or :: Foldable t => t Bool -> Bool
+and t = listAll id (toList t)
+or t = listAny id (toList t)
 
-any, all :: (a -> Bool) -> [a] -> Bool
-any = listAny
-all = listAll
+any, all :: Foldable t => (a -> Bool) -> t a -> Bool
+any p t = listAny p (toList t)
+all p t = listAll p (toList t)
 
 listAny, listAll :: (a -> Bool) -> [a] -> Bool
 listAny _ [] = False
@@ -2282,10 +2347,21 @@ takeWhile p (x:xs) = if p x then x : takeWhile p xs else []
 dropWhile _ [] = []
 dropWhile p (x:xs) = if p x then dropWhile p xs else x : xs
 
+-- The pair is as lazy as that of GHC, but the rest is found with a loop. In the usual form,
+-- `let (ys, zs) = span p xs' in (x : ys, zs)`, the rest waits in one thunk for each element, and
+-- wasm runs out of stack at some thousands of elements. The two parts share the answers of `p`.
 span, break :: (a -> Bool) -> [a] -> ([a], [a])
 span _ [] = ([], [])
-span p (x:xs) = if p x then (case span p xs of (ys, zs) -> (x : ys, zs)) else ([], x : xs)
-break p xs = span (not . p) xs
+span p xs@(x:xs')
+  | p x = let answers = map p xs' in (x : listTakeTrue answers xs', listDropTrue answers xs')
+  | otherwise = ([], xs)
+break p = span (not . p)
+
+listTakeTrue, listDropTrue :: [Bool] -> [a] -> [a]
+listTakeTrue (b:bs) (x:xs) = if b then x : listTakeTrue bs xs else []
+listTakeTrue _ _ = []
+listDropTrue (b:bs) xs@(_:xs') = if b then listDropTrue bs xs' else xs
+listDropTrue _ _ = []
 
 splitAt :: Int -> [a] -> ([a], [a])
 splitAt n xs = (take n xs, drop n xs)
@@ -2297,14 +2373,18 @@ zip3 :: [a] -> [b] -> [c] -> [(a, b, c)]
 zip3 (a:as) (b:bs) (c:cs) = (a, b, c) : zip3 as bs cs
 zip3 _ _ _ = []
 
+zipWith3 :: (a -> b -> c -> d) -> [a] -> [b] -> [c] -> [d]
+zipWith3 f (a:as) (b:bs) (c:cs) = f a b c : zipWith3 f as bs cs
+zipWith3 _ _ _ _ = []
+
 lines :: String -> [String]
 lines [] = []
-lines s = case break (== '\n') s of
-  (l, []) -> [l]
-  (l, _:rest) -> l : lines rest
+lines s = let (l, s') = break (== '\n') s in l : (case s' of
+  [] -> []
+  _:rest -> lines rest)
 
 unlines :: [String] -> String
-unlines ls = concatMap (\l -> l ++ "\n") ls
+unlines ls = listConcatMap (\l -> l ++ "\n") ls
 
 words :: String -> [String]
 words s = case dropWhile isSpaceChar s of
@@ -3686,9 +3766,6 @@ prim'digitsFrom !base !r !s !up !down =
   in if low then [if high && 2 * r' >= s then digit + 1 else digit]
      else if high then [digit + 1]
      else digit : prim'digitsFrom base r' s up' down'
-
-liftA2 :: Applicative f => (a -> b -> c) -> f a -> f b -> f c
-liftA2 f a b = fmap f a <*> b
 
 -- The fields of an unboxed type in a derived instance (ADR 0204). The type of the argument is
 -- one of GHC.Exts, which the Prelude cannot name.

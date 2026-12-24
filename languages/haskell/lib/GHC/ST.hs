@@ -22,6 +22,8 @@ instance Applicative (ST s) where
   {-# INLINE (<*>) #-}
   ST f <*> ST x =
     ST (\s -> case f s of (# s1, g #) -> case x s1 of (# s2, a #) -> (# s2, g a #))
+  {-# INLINE (*>) #-}
+  (*>) = (>>)
 
 instance Monad (ST s) where
   {-# INLINE (>>=) #-}

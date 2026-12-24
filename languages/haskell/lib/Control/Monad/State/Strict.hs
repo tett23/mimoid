@@ -39,6 +39,7 @@ instance Functor (State s) where
 instance Applicative (State s) where
   pure a = State (\s -> (a, s))
   State f <*> State g = State (\s -> case f s of (h, s1) -> case g s1 of (a, s2) -> (h a, s2))
+  State f *> State g = State (\s -> case f s of (_, s1) -> g s1)
 
 instance Monad (State s) where
   State g >>= k = State (\s -> case g s of (a, s1) -> runState (k a) s1)

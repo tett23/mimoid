@@ -1,6 +1,6 @@
 -- Control.Applicative (ADR 0069).
 module Control.Applicative
-  ( Applicative (pure, (<*>), (*>), (<*), liftA2)
+  ( Applicative (..)
   , Alternative (..)
   , Const (..)
   , ZipList (..)
@@ -8,12 +8,11 @@ module Control.Applicative
   , (<$)
   , asum
   , liftA
-  , liftA2
   , liftA3
   , optional
   ) where
 
-import Prelude (Applicative (..), Foldable (..), liftA2, (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Traversable (..), Eq, Ord, Show, (++), zipWith, repeat)
+import Prelude (Applicative (..), Foldable (..), (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Traversable (..), Eq, Ord, Show, (++), zipWith, repeat)
 import Data.Proxy (Proxy (..))
 
 class Applicative f => Alternative f where
@@ -77,7 +76,7 @@ liftA :: Applicative f => (a -> b) -> f a -> f b
 liftA f a = pure f <*> a
 
 liftA3 :: Applicative f => (a -> b -> c -> d) -> f a -> f b -> f c -> f d
-liftA3 f a b c = fmap f a <*> b <*> c
+liftA3 f a b c = liftA2 f a b <*> c
 
 optional :: Alternative f => f a -> f (Maybe a)
 optional v = Just <$> v <|> pure Nothing

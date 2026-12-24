@@ -43,7 +43,7 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The expected values were of the solver before stage 1 (`eed9f81`). Root ADR 0185, ADR 0236, the
-/// loops of the list functions and the `IsList` instances of ADR 0183 changed them with the base
+/// loops of the list functions, the `IsList` instances of ADR 0183 and ADR 0197 changed them with the base
 /// library. They change with it: take them again, then, at the commit before and after the change
 /// of the solver.
 #[test]
@@ -115,7 +115,7 @@ main = do
     );
     assert_eq!(
         shape(&out.core),
-        (428, 9_354_066_752_097_208_272, 16_421_897_035_212_832_188)
+        (441, 8_321_198_846_600_528_265, 9_706_466_878_040_581_192)
     );
 }
 
