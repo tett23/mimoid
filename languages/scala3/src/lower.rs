@@ -266,6 +266,17 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
     out.push((module.clone(), names));
 }
 
+/// Whether the statement has the annotation `@main` or `@scala.main`.
+fn has_main_annotation(stat: &CstNode) -> bool {
+    stat.child_rule("Annotations").is_some_and(|annotations| {
+        annotations
+            .child_rules("Annotation")
+            .iter()
+            .filter_map(|a| a.child_rule("SimpleType1"))
+            .any(|ty| matches!(ty.collect_text().trim(), "main" | "scala.main"))
+    })
+}
+
 /// The full path and the top statements of a `package a.b { ... }` block inside `module`
 /// (ADR 0056): `module` plus `a.b`, plus the `package` clauses without a body at the top of
 /// the block. `None` for a `package` clause without a body.
@@ -1485,6 +1496,14 @@ struct Scope {
     package: bool,
 }
 
+/// A function that can start the program.
+struct EntryPoint {
+    /// The name in messages, with its packages and objects.
+    name: String,
+    /// The function without parameters that `mimoid_entry` calls.
+    symbol: String,
+}
+
 struct LowerCtx {
     ctors: CtorRegistry,
     funcs: Vec<FrontendFunc>,
@@ -1493,7 +1512,8 @@ struct LowerCtx {
     field_accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
     /// Function return types (`sym -> is_float`) known in this file.
     fn_ret_float: BTreeMap<String, bool>,
-    entry_target: Option<String>,
+    /// The functions of the first source that can start the program, in source order (ADR 0284).
+    entries: Vec<EntryPoint>,
     /// The names of all inputs (ADR 0052).
     env: Rc<NameEnv>,
     input_index: usize,
@@ -1621,7 +1641,7 @@ impl LowerCtx {
             fresh: Fresh::with_prefix(generated_symbol(&ModulePath::default(), input_index, "")),
             field_accessors: BTreeMap::new(),
             fn_ret_float: BTreeMap::new(),
-            entry_target: None,
+            entries: Vec::new(),
             env,
             input_index,
             module_path: ModulePath::default(),
@@ -1663,7 +1683,7 @@ impl LowerCtx {
             fresh: self.fresh.clone(),
             field_accessors: self.field_accessors.clone(),
             fn_ret_float: self.fn_ret_float.clone(),
-            entry_target: None,
+            entries: Vec::new(),
             env: self.env.clone(),
             input_index: self.input_index,
             module_path: self.module_path.clone(),
@@ -1777,11 +1797,18 @@ impl LowerCtx {
         let outer = self.enter_module(package, true);
         self.lower_top_stats(&stats, is_entry)?;
         self.leave_module(outer);
-        if is_entry
-            && let Some(ref target) = self.entry_target
-            && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
-        {
-            self.funcs.push(make_mimoid_entry(target));
+        if is_entry && !self.funcs.iter().any(|f| f.name == "mimoid_entry") {
+            match self.entries.as_slice() {
+                [] => {}
+                [entry] => {
+                    let target = entry.symbol.clone();
+                    self.funcs.push(make_mimoid_entry(&target));
+                }
+                entries => {
+                    let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+                    return Err(format!("several main functions: {}", names.join(", ")));
+                }
+            }
         }
         Ok(())
     }
@@ -1857,7 +1884,11 @@ impl LowerCtx {
         };
         if let Some(dd) = def.child_rule("DefDef") {
             let f = self.lower_top_def(dd, &BTreeMap::new(), &BTreeSet::new())?;
+            let (symbol, params) = (f.name.clone(), f.params.len());
             self.funcs.push(f);
+            if is_entry {
+                self.add_entry_point(stat, dd, &symbol, params, false)?;
+            }
             return Ok(());
         }
         if let Some(pd) = def.child_rule("PatDef") {
@@ -2462,6 +2493,44 @@ impl LowerCtx {
         Err(unresolved_at(node, &parts.join(".")))
     }
 
+    /// Records the function `dd` of the statement `stat` when it can start the program (ADR 0284):
+    /// a function with `@main`, a `main` with parameters, or a `main` without them in an object.
+    fn add_entry_point(
+        &mut self,
+        stat: &CstNode,
+        dd: &CstNode,
+        symbol: &str,
+        params: usize,
+        in_object: bool,
+    ) -> Result<(), String> {
+        let name = dd.child_rule("Id").map(node_id_text).unwrap_or_default();
+        let has_main_annotation = has_main_annotation(stat);
+        if has_main_annotation && params > 0 {
+            return Err(format!(
+                "unsupported: the @main function `{name}` has parameters"
+            ));
+        }
+        if !has_main_annotation && (name != "main" || (params == 0 && !in_object)) {
+            return Ok(());
+        }
+        let symbol = if params == 0 {
+            symbol.to_owned()
+        } else {
+            // main(args: Array[String]): a function without parameters for `mimoid_entry`.
+            let wrap = generated_symbol(&self.module_path, self.input_index, "main_entry0");
+            self.funcs.push(simple_fn(
+                wrap.clone(),
+                true,
+                Vec::new(),
+                app(symbol, vec![int(0); params]),
+            ));
+            wrap
+        };
+        let name = self.module_path.child(&name).dotted();
+        self.entries.push(EntryPoint { name, symbol });
+        Ok(())
+    }
+
     fn lower_object(&mut self, obj: &CstNode, is_entry: bool) -> Result<(), String> {
         let obj_name = obj
             .child_rule("Id")
@@ -2556,6 +2625,9 @@ impl LowerCtx {
                 let mut call_args = vec![app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new())];
                 call_args.extend(pnames.iter().map(var));
                 self.funcs.push(f_impl);
+                if is_entry {
+                    self.add_entry_point(ts, dd, &static_sym, pnames.len(), true)?;
+                }
                 self.funcs.push(simple_fn(
                     static_sym,
                     true,
@@ -2565,25 +2637,11 @@ impl LowerCtx {
                 continue;
             }
             let f = self.lower_top_def(dd, &BTreeMap::new(), &BTreeSet::new())?;
-            if is_main && is_entry {
-                if f.params.is_empty() {
-                    self.entry_target = Some(f.name.clone());
-                } else {
-                    // main(args: Array[String]): generate 0-arg wrapper for mimoid_entry.
-                    let wrap = generated_symbol(&self.module_path, self.input_index, "main_entry0");
-                    let target_call = f.name.clone();
-                    self.entry_target = Some(wrap.clone());
-                    self.funcs.push(f);
-                    self.funcs.push(simple_fn(
-                        wrap,
-                        true,
-                        Vec::new(),
-                        app(target_call, vec![int(0)]),
-                    ));
-                    continue;
-                }
-            }
+            let (symbol, params) = (f.name.clone(), f.params.len());
             self.funcs.push(f);
+            if is_entry {
+                self.add_entry_point(ts, dd, &symbol, params, true)?;
+            }
         }
 
         self.imports.truncate(outer_imports);

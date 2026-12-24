@@ -1,6 +1,6 @@
 # ADR 0284: 実行形式は入口の関数だけから始め、Scala 3 の `@main` を入口にする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

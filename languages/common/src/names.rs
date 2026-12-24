@@ -479,10 +479,13 @@ fn resolve_in_keys(
 }
 
 /// The symbol of a top-level function or constructor: the module path and the name joined
-/// with dots and passed through `clean_sym` (`a.b.C` + `f` -> `a__b__C__f`).
+/// with dots and passed through `clean_sym` (`a.b.C` + `f` -> `a__b__C__f`). A `main` outside a
+/// module is `_0main`, because the native code generators show the symbol `main` to C (ADR 0284).
 #[must_use]
 pub fn qualified_symbol(module: &ModulePath, name: &str) -> String {
-    if module.0.is_empty() {
+    if module.0.is_empty() && name == "main" {
+        "_0main".to_owned()
+    } else if module.0.is_empty() {
         clean_sym(name)
     } else {
         clean_sym(&format!("{}.{name}", module.dotted()))

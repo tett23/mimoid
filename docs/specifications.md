@@ -991,6 +991,28 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 
 実行形式の入口は、引数の無い `mimoid_entry` があればそれを、無ければ引数の無い `main` を一度だけ呼ぶ。`mimoid_entry` の値は書かず、終了コードにする。wasm32-wasip2 の `run` は、この値が `0` でなければ失敗を返す。`main` の値は標準出力に書く。`mimoid_entry` は 6 言語のフロントエンドが作る（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
 
+6 言語のフロントエンドの CLI が作るネイティブの実行形式には、`mimoid_entry` が要る。
+無ければ、`no entry point: the first source file has no main function` の誤りになる。
+ライブラリと Wasm には、入口が無くてもよい（[ADR 0284](adr/0284-start-executables-only-at-an-entry-point.md)）。
+
+Scala 3 では、最初に渡したソースの次の関数が入口の候補になる。
+
+| 候補 | 置き場所 |
+| --- | --- |
+| `@main`（`@scala.main` も同じ）の付いた関数 | パッケージの直下か、`object` の中 |
+| 引数を一つ以上持つ `main` | パッケージの直下か、`object` の中 |
+| 引数の無い `main` | `object` の中 |
+
+候補が一つなら、それを呼ぶ `mimoid_entry` を作る。
+候補が二つ以上なら、`several main functions: a, B.main` のように、候補の名前をソースの順に並べた誤りになる。
+`@main` の関数が引数を持つと、``unsupported: the @main function `run` has parameters`` の誤りになる。
+`@main` の関数の戻り値は捨て、終了コードは `0` にする。`main(args)` には仮の値を渡す。
+
+C のソースも C の引数も使わない実行形式は、`mimoid_entry` のほかの関数を C に公開しない。
+このため、ソースの関数の名前が `malloc` のような C の関数と重なっても、C の関数は置き換わらない。
+パッケージやモジュールに属さない `main` の記号は、C の `main` と重ならないように `_0main` にする。
+C を使う Haskell の実行形式は、C から呼ばれる関数があるので、今までどおり公開する。
+
 `CompileOptions::rt_host_effects` は、`rt_` で始まるホスト効果を wasm32-wasip1 の実行形式で誰が渡すかを決める。ほかの出力では効かない。
 
 | 値 | 動作 |

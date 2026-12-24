@@ -87,6 +87,24 @@ enum CArtifact {
     SharedLib,
 }
 
+/// The function that starts a program.
+const ENTRY: &str = "mimoid_entry";
+
+/// `module` as an executable, which must have an entry point (ADR 0284). Without C of its own, an
+/// executable shows only the entry to C, so that no name of the source replaces a C function.
+fn executable_module(module: &FrontendCoreModule, c: &CLink) -> Result<FrontendCoreModule, String> {
+    if !module.funcs.iter().any(|f| f.name == ENTRY) {
+        return Err("no entry point: the first source file has no main function".to_owned());
+    }
+    let mut module = module.clone();
+    if *c == CLink::default() {
+        for f in &mut module.funcs {
+            f.is_pub = f.name == ENTRY;
+        }
+    }
+    Ok(module)
+}
+
 /// Compiles `module`, the C that carries out its host effects, and the C of `c`, and links
 /// them with the C compiler.
 fn link_with_c(
@@ -96,6 +114,13 @@ fn link_with_c(
     artifact: CArtifact,
     out_path: &Path,
 ) -> Result<(), String> {
+    let executable;
+    let module = if artifact == CArtifact::Exe {
+        executable = executable_module(module, c)?;
+        &executable
+    } else {
+        module
+    };
     let needs_host = !module.host_effects.is_empty() || *c != CLink::default();
     if !needs_host {
         let out = compile_frontend_core(
@@ -110,11 +135,6 @@ fn link_with_c(
         return Ok(());
     }
 
-    let entry_sym = if module.funcs.iter().any(|f| f.name == "mimoid_entry") {
-        "mimoid_entry"
-    } else {
-        "main"
-    };
     let out = compile_frontend_core(
         module,
         &CompileOptions {
@@ -384,9 +404,9 @@ fn link_with_c(
     };
     let start = match artifact {
         CArtifact::Exe => format!(
-            "extern int64_t {entry_sym}(void);\nint main(void) {{\n    \
+            "extern int64_t {ENTRY}(void);\nint main(void) {{\n    \
              __mimoid_set_host_ctx(NULL, (void *)host_dispatch);\n    \
-             return (int){entry_sym}();\n}}\n"
+             return (int){ENTRY}();\n}}\n"
         ),
         CArtifact::SharedLib => "__attribute__((constructor)) static void start(void) {\n    \
              __mimoid_set_host_ctx(NULL, (void *)host_dispatch);\n}\n"
@@ -1079,7 +1099,6 @@ where
                 | TargetTriple::X86_64UnknownLinuxGnu
                 | TargetTriple::X86_64UnknownLinuxMusl
         )
-        && (!linked.host_effects.is_empty() || c != CLink::default())
         && !dump_mcore
         && !dump_mssa
         && !show_stats
