@@ -552,10 +552,12 @@ fn apply(settings: &[Setting], lenient: bool) -> Result<ExtensionSet, String> {
         to.insert(name, origin.clone());
     };
     for (i, enable, origin) in changes {
-        set(i.name, enable, origin);
-        if enable {
-            for (name, implied) in i.implies {
-                set(name, *implied, origin);
+        // As in GHC, an implied extension that is turned on implies others, too.
+        let mut pending = vec![(i, enable)];
+        while let Some((i, enable)) = pending.pop() {
+            set(i.name, enable, origin);
+            if enable {
+                pending.extend(i.implies.iter().filter_map(|(n, on)| Some((info(n)?, *on))));
             }
         }
     }

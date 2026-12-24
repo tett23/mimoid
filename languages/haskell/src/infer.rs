@@ -2266,7 +2266,20 @@ impl Infer<'_> {
         params: &mut Vec<(Pred, String)>,
         allow_params: bool,
     ) -> R<()> {
-        let mut quantify = quantify.to_vec();
+        self.solve_or_defer(level, Some(quantify), params, allow_params)
+    }
+
+    /// `solve`, or without `quantify`, defers every constraint that has undecided variables:
+    /// the binding is not generalized, so the code around it can still decide them.
+    fn solve_or_defer(
+        &mut self,
+        level: u32,
+        quantify: Option<&[u32]>,
+        params: &mut Vec<(Pred, String)>,
+        allow_params: bool,
+    ) -> R<()> {
+        let defers = quantify.is_none();
+        let mut quantify = quantify.unwrap_or_default().to_vec();
         loop {
             let (now, keep): (Vec<Wanted>, Vec<Wanted>) =
                 self.wanted.drain(..).partition(|w| w.level > level);
@@ -2330,7 +2343,7 @@ impl Infer<'_> {
                 // could decide.
                 let allow_params =
                     allow_params && (p.class != EQUAL || self.closed_level(w.scope).is_none());
-                let generalized = flex.iter().any(|v| quantify.contains(v));
+                let generalized = flex.iter().any(|v| defers || quantify.contains(v));
                 if generalized && allow_params && !self.has_inner_rigid(&p, level) {
                     for v in flex {
                         if self.levels[v as usize] > level && !quantify.contains(&v) {
@@ -5489,7 +5502,12 @@ impl Infer<'_> {
             .filter(|v| generalize && self.levels[*v as usize] > outer && !self.rigid[*v as usize])
             .collect();
         let mut params = Vec::new();
-        self.solve(outer, &quant, &mut params, allow_params)?;
+        self.solve_or_defer(
+            outer,
+            generalize.then_some(quant.as_slice()),
+            &mut params,
+            allow_params,
+        )?;
         if top {
             self.first_failure(Ok(()))?;
         }
