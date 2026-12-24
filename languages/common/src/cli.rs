@@ -71,7 +71,7 @@ pub fn compile_to_host_native_exe(
 
 /// [`compile_to_host_native_exe`] with the compile options taken from `base`: the target, the
 /// optimization flag, and the other fields (such as `run_stack_bytes`, ADR 0182). The emit
-/// kind and the host dispatch are chosen here.
+/// kind, the host dispatch, and `exit_on_runtime_failure` are chosen here.
 pub fn compile_to_host_native_exe_with_options(
     module: &FrontendCoreModule,
     base: &CompileOptions,
@@ -127,6 +127,7 @@ fn link_with_c(
             module,
             &CompileOptions {
                 emit: EmitKind::Exe,
+                exit_on_runtime_failure: false,
                 ..base.clone()
             },
         )
@@ -140,6 +141,8 @@ fn link_with_c(
         &CompileOptions {
             emit: EmitKind::StaticLib,
             host_dispatch: HostDispatchMode::ContextTable,
+            // An executable must say why it stopped (ADR 0234).
+            exit_on_runtime_failure: artifact == CArtifact::Exe,
             ..base.clone()
         },
     )

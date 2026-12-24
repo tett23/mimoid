@@ -1972,6 +1972,28 @@ impl LowerCtx {
         )))
     }
 
+    /// `body(arr, pos)` when `pos` is an index of `arr`, else `outside`.
+    fn in_array(
+        &mut self,
+        arr: &TypedExpr,
+        pos: &TypedExpr,
+        outside: FrontendExpr,
+        body: impl FnOnce(FrontendExpr, FrontendExpr) -> FrontendExpr,
+    ) -> FrontendExpr {
+        let (a, p) = (self.fresh.fresh("_arr"), self.fresh.fresh("_pos"));
+        let below_end = prim(
+            PrimOp::Lt,
+            vec![var(&p), prim(PrimOp::ArrayLen, vec![var(&a)])],
+        );
+        let inside = if_else(
+            prim(PrimOp::Lt, vec![var(&p), int(0)]),
+            bool_lit(false),
+            below_end,
+        );
+        let checked = if_else(inside, body(var(&a), var(&p)), outside);
+        let_in(&a, arr.expr.clone(), let_in(&p, pos.expr.clone(), checked))
+    }
+
     /// A call of a builtin the lowering matches by name, or `None` if `raw` is not one or
     /// its arguments do not fit.
     fn lower_builtin_call(&mut self, raw: &str, args: Vec<TypedExpr>) -> Option<TypedExpr> {
@@ -2157,31 +2179,27 @@ impl LowerCtx {
                     ],
                 )));
             }
+            // As in `Data.IOArray`, the elements are `Maybe` values that start as `Nothing`.
             "newArray" if !args.is_empty() => {
                 return Some(TypedExpr::scalar(prim(
                     PrimOp::ArrayNew,
-                    vec![args[0].expr.clone(), int(0)],
+                    vec![args[0].expr.clone(), nothing()],
                 )));
             }
             "writeArray" if args.len() >= 3 => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::ArraySet,
-                    vec![
-                        args[0].expr.clone(),
-                        args[1].expr.clone(),
-                        args[2].expr.clone(),
-                    ],
-                )));
+                let el = self.fresh.fresh("_el");
+                let write = self.in_array(&args[0], &args[1], bool_lit(false), |arr, pos| {
+                    let just = make_con(TAG_JUST, "Just", vec![var(&el)]);
+                    let set = prim(PrimOp::ArraySet, vec![arr, pos, just]);
+                    let_in("_", set, bool_lit(true))
+                });
+                return Some(TypedExpr::scalar(let_in(&el, args[2].expr.clone(), write)));
             }
             "readArray" if args.len() >= 2 => {
-                return Some(TypedExpr::scalar(make_con(
-                    TAG_JUST,
-                    "Just",
-                    vec![prim(
-                        PrimOp::ArrayGet,
-                        vec![args[0].expr.clone(), args[1].expr.clone()],
-                    )],
-                )));
+                let read = self.in_array(&args[0], &args[1], nothing(), |arr, pos| {
+                    prim(PrimOp::ArrayGet, vec![arr, pos])
+                });
+                return Some(TypedExpr::scalar(read));
             }
             "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "runIdentity"
             | "believe_me" | "prim__believe_me" | "modeStr" | "ok" | "decToMaybe" | "reverse"
@@ -4615,4 +4633,8 @@ fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
         }
     }
     None
+}
+
+fn nothing() -> FrontendExpr {
+    make_con(TAG_NOTHING, "Nothing", vec![])
 }
