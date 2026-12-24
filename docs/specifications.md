@@ -780,8 +780,13 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 値は、書かれた数に最も近い値に一度だけ丸める。
 
 `Ord` の既定の実装は、`x <= y` を `compare x y` が `GT` でないこと、`x >= y` を `y <= x`、`x > y` を `not (x <= y)`、`x < y` を `not (y <= x)` とする。
-組、`Maybe`、`Either` と、構築子が 3 個以下で `deriving` した型は、`x < y` を `compare x y` が `LT` であることとし、ほかの比較を `<` から求める。
+組、`Maybe`、`Either` と、構築子が 3 個以下で `deriving` した型は、`x < y` を GHC と同じ式で求める（[ADR 0280](adr/0280-compare-the-last-field-with-the-operator-itself.md)）。
+構築子が同じなら、最後を除くフィールドを順に `compare` で比べ、`LT` なら `True`、`GT` なら `False` とする。最後のフィールドは `<` で比べる。
+構築子が違うなら、`compare x y` が `LT` であることとする。
+`x > y` は `y < x`、`x <= y` は `not (y < x)`、`x >= y` は `not (x < y)` である。
+構築子が 4 個以上で、フィールドを持つ構築子がある型は、既定の実装を使う。
 `deriving` した `newtype` は、中の型の比較を使う。
+`Data.Ord` の `Down` は、`min` と `max` を含む全ての比較で、中の値の左右を入れ替える。
 この違いは、NaN を含む値の比較だけに現れる。
 
 `Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。

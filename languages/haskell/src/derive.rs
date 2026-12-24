@@ -191,21 +191,27 @@ fn derive_ord(s: &DataShape, is_newtype: bool) -> String {
             out.push_str(&format!("  ({op}) ({c} a) ({c} b) = a {P}{op} b\n"));
         }
     } else if s.ctors.len() <= 3 && s.ctors.iter().any(|(_, n, _)| *n > 0) {
-        for (op, compared) in [
-            ("<", "x y)"),
-            (">", "y x)"),
-            ("<=", "y x))"),
-            (">=", "x y))"),
-        ] {
-            let not = if op.len() == 2 {
-                format!("{P}not (")
-            } else {
-                String::new()
+        for (c, n, _) in &s.ctors {
+            let body = match *n {
+                0 => format!("{P}False"),
+                n => (0..n - 1)
+                    .rev()
+                    .fold(format!("a{0} {P}< b{0}", n - 1), |rest, i| {
+                        format!("{P}prim'lessThen ({P}compare a{i} b{i}) ({rest})")
+                    }),
             };
             out.push_str(&format!(
-                "  ({op}) x y = {not}{P}prim'isLess ({P}compare {compared}\n"
+                "  (<) {} {} = {body}\n",
+                pat(c, *n, "a"),
+                pat(c, *n, "b")
             ));
         }
+        if s.ctors.len() > 1 {
+            out.push_str(&format!("  (<) x y = {P}prim'isLess ({P}compare x y)\n"));
+        }
+        out.push_str(&format!(
+            "  (>) x y = y {P}< x\n  (<=) x y = {P}not (y {P}< x)\n  (>=) x y = {P}not (x {P}< y)\n"
+        ));
     }
     for (c, n, _) in &s.ctors {
         let body = if *n == 0 {

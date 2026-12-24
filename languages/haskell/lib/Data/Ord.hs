@@ -16,6 +16,12 @@ newtype Down a = Down { getDown :: a }
 
 instance Ord a => Ord (Down a) where
   compare (Down x) (Down y) = compare y x
+  Down x < Down y = y < x
+  Down x <= Down y = y <= x
+  Down x > Down y = y > x
+  Down x >= Down y = y >= x
+  min (Down x) (Down y) = Down (max y x)
+  max (Down x) (Down y) = Down (min y x)
 
 instance Bounded a => Bounded (Down a) where
   minBound = Down maxBound
