@@ -371,7 +371,7 @@ fn pointer_spelling(prog: &Program, name: &str, args: &[&Ty]) -> Option<String> 
     Some(format!("{left}{sep}{target}{space}*"))
 }
 
-pub(crate) fn split_arrow(ty: &Ty) -> Option<(&Ty, &Ty)> {
+fn split_arrow(ty: &Ty) -> Option<(&Ty, &Ty)> {
     if let Ty::App(f, res) = ty
         && let Ty::App(arr, arg) = f.as_ref()
         && matches!(arr.as_ref(), Ty::Con(c) if c == "->" || c == "Prelude.->")
