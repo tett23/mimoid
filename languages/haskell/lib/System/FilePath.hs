@@ -1,82 +1,39 @@
--- Pure POSIX file path manipulation (ADR 0135).
-module System.FilePath
-  ( (</>)
-  , joinPath
-  , splitDirectories
-  , takeDirectory
-  , takeFileName
-  , takeExtension
-  ) where
+-- Made from System/FilePath.hs of filepath 1.5.4.0 by
+-- scripts/import-filepath.sh (ADR 0212). Do not edit.
+--
+-- Copyright   :  (c) Neil Mitchell 2005-2014
+-- License     :  BSD3 (see NOTICE)
 
-import Prelude
+module System.FilePath(
+    FilePath,
+    pathSeparator, pathSeparators, isPathSeparator,
+    searchPathSeparator, isSearchPathSeparator,
+    extSeparator, isExtSeparator,
 
-infixr 5 </>
+    splitSearchPath,
 
-(</>) :: FilePath -> FilePath -> FilePath
-a </> b
-  | null a = b
-  | null b = a
-  | head b == '/' = b
-  | last a == '/' = a ++ b
-  | otherwise = a ++ ('/' : b)
+    splitExtension,
+    takeExtension, replaceExtension, (-<.>), dropExtension, addExtension, hasExtension, (<.>),
+    splitExtensions, dropExtensions, takeExtensions, replaceExtensions, isExtensionOf,
+    stripExtension,
 
-joinPath :: [FilePath] -> FilePath
-joinPath [] = ""
-joinPath [p] = p
-joinPath ("/":ps) = "/" ++ joinPath ps
-joinPath (p:ps) = p </> joinPath ps
+    splitFileName,
+    takeFileName, replaceFileName, dropFileName,
+    takeBaseName, replaceBaseName,
+    takeDirectory, replaceDirectory,
+    combine, (</>),
+    splitPath, joinPath, splitDirectories,
 
-splitDirectories :: FilePath -> [FilePath]
-splitDirectories "" = []
-splitDirectories ('/':rest) = "/" : splitNonEmpty rest
-splitDirectories p = splitNonEmpty p
+    splitDrive, joinDrive,
+    takeDrive, hasDrive, dropDrive, isDrive,
 
-splitNonEmpty :: FilePath -> [FilePath]
-splitNonEmpty "" = []
-splitNonEmpty s =
-  let (seg, rest) = break (== '/') s
-      rest' = dropWhile (== '/') rest
-  in if null seg
-       then splitNonEmpty rest'
-       else seg : splitNonEmpty rest'
+    hasTrailingPathSeparator,
+    addTrailingPathSeparator,
+    dropTrailingPathSeparator,
 
-takeDirectory :: FilePath -> FilePath
-takeDirectory "" = "."
-takeDirectory p =
-  let stripped = dropTrailingSlashes p
-  in if null stripped
-       then "/"
-       else case splitLastSlash stripped of
-         ("", _) -> "."
-         ("/", _) -> "/"
-         (dir, _) -> dir
-
-takeFileName :: FilePath -> FilePath
-takeFileName p =
-  case splitLastSlash p of
-    (_, file) -> file
-
-takeExtension :: FilePath -> String
-takeExtension p =
-  let file = takeFileName p
-  in case splitLastDot file of
-       Nothing -> ""
-       Just ext -> '.' : ext
-
-dropTrailingSlashes :: String -> String
-dropTrailingSlashes s = reverse (dropWhile (== '/') (reverse s))
-
-splitLastSlash :: String -> (String, String)
-splitLastSlash s =
-  let rs = reverse s
-  in case break (== '/') rs of
-       (_, "") -> ("", s)
-       (rfile, ['/']) -> ("/", reverse rfile)
-       (rfile, _:rdir) -> (reverse rdir, reverse rfile)
-
-splitLastDot :: String -> Maybe String
-splitLastDot s =
-  let rs = reverse s
-  in case break (== '.') rs of
-       (_, "") -> Nothing
-       (rext, _) -> Just (reverse rext)
+    normalise, equalFilePath,
+    makeRelative,
+    isRelative, isAbsolute,
+    isValid, makeValid
+) where
+import System.FilePath.Posix

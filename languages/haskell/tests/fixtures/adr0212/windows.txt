@@ -1,0 +1,1061 @@
+('\\',"\\/",[True,True,False,False])
+(';',[False,False,False,True])
+('.',True)
+("","/a","a\\b.c")
+("/b","a.b","a.c")
+"" ("","") "" "" False ("","") "" "" ("./","") "" "./" "" "." [] [] ("","") "" False "" False False "\\" "" "." True False False "_" []
+"/" ("/","") "" "/" False ("/","") "/" "" ("/","") "" "/" "" "/" ["/"] ["/"] ("","/") "" False "/" False True "/" "/" "\\" True False True "/" ["/"]
+"//" ("//","") "" "//" False ("//","") "//" "" ("//","") "" "//" "" "//" ["//"] ["//"] ("//","") "//" True "" True True "//" "//" "\\\\" False True False "//drive" ["//"]
+"///" ("///","") "" "///" False ("///","") "///" "" ("///","") "" "///" "" "///" ["///"] ["///"] ("///","") "///" True "" True True "///" "///" "\\\\\\" False True False "//drive" ["///"]
+"." ("",".") "." "" True ("",".") "" "." ("./",".") "." "./" "" "." ["."] ["."] ("",".") "" False "." False False ".\\" "." "." True False True "." ["."]
+".." (".",".") "." "." True ("","..") "" ".." ("./","..") ".." "./" "." "." [".."] [".."] ("","..") "" False ".." False False "..\\" ".." ".." True False True ".." [".."]
+"a" ("a","") "" "a" False ("a","") "a" "" ("./","a") "a" "./" "a" "." ["a"] ["a"] ("","a") "" False "a" False False "a\\" "a" "a" True False True "a" ["a"]
+"a/" ("a/","") "" "a/" False ("a/","") "a/" "" ("a/","") "" "a/" "" "a" ["a/"] ["a"] ("","a/") "" False "a/" False True "a/" "a" "a\\" True False True "a/" ["a/"]
+"a//" ("a//","") "" "a//" False ("a//","") "a//" "" ("a//","") "" "a//" "" "a" ["a//"] ["a"] ("","a//") "" False "a//" False True "a//" "a" "a\\" True False True "a//" ["a//"]
+"a/b" ("a/b","") "" "a/b" False ("a/b","") "a/b" "" ("a/","b") "b" "a/" "b" "a" ["a/","b"] ["a","b"] ("","a/b") "" False "a/b" False False "a/b\\" "a/b" "a\\b" True False True "a/b" ["a/b"]
+"a/b/" ("a/b/","") "" "a/b/" False ("a/b/","") "a/b/" "" ("a/b/","") "" "a/b/" "" "a/b" ["a/","b/"] ["a","b"] ("","a/b/") "" False "a/b/" False True "a/b/" "a/b" "a\\b\\" True False True "a/b/" ["a/b/"]
+"a//b" ("a//b","") "" "a//b" False ("a//b","") "a//b" "" ("a//","b") "b" "a//" "b" "a" ["a//","b"] ["a","b"] ("","a//b") "" False "a//b" False False "a//b\\" "a//b" "a\\b" True False True "a//b" ["a//b"]
+"/a" ("/a","") "" "/a" False ("/a","") "/a" "" ("/","a") "a" "/" "a" "/" ["/","a"] ["/","a"] ("","/a") "" False "/a" False False "/a\\" "/a" "\\a" True False True "/a" ["/a"]
+"//a" ("//a","") "" "//a" False ("//a","") "//a" "" ("//a","") "" "//a" "" "//a" ["//a"] ["//a"] ("//a","") "//a" True "" True False "//a\\" "//a" "\\\\a" False True True "//a" ["//a"]
+"/a/b" ("/a/b","") "" "/a/b" False ("/a/b","") "/a/b" "" ("/a/","b") "b" "/a/" "b" "/a" ["/","a/","b"] ["/","a","b"] ("","/a/b") "" False "/a/b" False False "/a/b\\" "/a/b" "\\a\\b" True False True "/a/b" ["/a/b"]
+"/ab" ("/ab","") "" "/ab" False ("/ab","") "/ab" "" ("/","ab") "ab" "/" "ab" "/" ["/","ab"] ["/","ab"] ("","/ab") "" False "/ab" False False "/ab\\" "/ab" "\\ab" True False True "/ab" ["/ab"]
+"./a" ("./a","") "" "./a" False ("./a","") "./a" "" ("./","a") "a" "./" "a" "." ["./","a"] [".","a"] ("","./a") "" False "./a" False False "./a\\" "./a" "a" True False True "./a" ["./a"]
+"a/./b" ("a/./b","") "" "a/./b" False ("a/./b","") "a/./b" "" ("a/./","b") "b" "a/./" "b" "a/." ["a/","./","b"] ["a",".","b"] ("","a/./b") "" False "a/./b" False False "a/./b\\" "a/./b" "a\\b" True False True "a/./b" ["a/./b"]
+"a/../b" ("a/../b","") "" "a/../b" False ("a/../b","") "a/../b" "" ("a/../","b") "b" "a/../" "b" "a/.." ["a/","../","b"] ["a","..","b"] ("","a/../b") "" False "a/../b" False False "a/../b\\" "a/../b" "a\\..\\b" True False True "a/../b" ["a/../b"]
+".b" ("",".b") ".b" "" True ("",".b") "" ".b" ("./",".b") ".b" "./" "" "." [".b"] [".b"] ("",".b") "" False ".b" False False ".b\\" ".b" ".b" True False True ".b" [".b"]
+"a." ("a",".") "." "a" True ("a",".") "a" "." ("./","a.") "a." "./" "a" "." ["a."] ["a."] ("","a.") "" False "a." False False "a.\\" "a." "a." True False True "a." ["a."]
+"a.b" ("a",".b") ".b" "a" True ("a",".b") "a" ".b" ("./","a.b") "a.b" "./" "a" "." ["a.b"] ["a.b"] ("","a.b") "" False "a.b" False False "a.b\\" "a.b" "a.b" True False True "a.b" ["a.b"]
+"a.b/c" ("a.b/c","") "" "a.b/c" False ("a.b/c","") "a.b/c" "" ("a.b/","c") "c" "a.b/" "c" "a.b" ["a.b/","c"] ["a.b","c"] ("","a.b/c") "" False "a.b/c" False False "a.b/c\\" "a.b/c" "a.b\\c" True False True "a.b/c" ["a.b/c"]
+"a.b.c" ("a.b",".c") ".c" "a.b" True ("a",".b.c") "a" ".b.c" ("./","a.b.c") "a.b.c" "./" "a.b" "." ["a.b.c"] ["a.b.c"] ("","a.b.c") "" False "a.b.c" False False "a.b.c\\" "a.b.c" "a.b.c" True False True "a.b.c" ["a.b.c"]
+"a/.b.c/" ("a/.b.c/","") "" "a/.b.c/" False ("a/.b.c/","") "a/.b.c/" "" ("a/.b.c/","") "" "a/.b.c/" "" "a/.b.c" ["a/",".b.c/"] ["a",".b.c"] ("","a/.b.c/") "" False "a/.b.c/" False True "a/.b.c/" "a/.b.c" "a\\.b.c\\" True False True "a/.b.c/" ["a/.b.c/"]
+"C:\\a" ("C:\\a","") "" "C:\\a" False ("C:\\a","") "C:\\a" "" ("C:\\","a") "a" "C:\\" "a" "C:\\" ["C:\\","a"] ["C:\\","a"] ("C:\\","a") "C:\\" True "a" False False "C:\\a\\" "C:\\a" "C:\\a" False True True "C:\\a" ["C:\\a"]
+"c:a" ("c:a","") "" "c:a" False ("c:a","") "c:a" "" ("c:","a") "a" "c:" "a" "c:" ["c:","a"] ["c:","a"] ("c:","a") "c:" True "a" False False "c:a\\" "c:a" "C:a" True False True "c:a" ["c:a"]
+"\\\\s\\d\\e" ("\\\\s\\d\\e","") "" "\\\\s\\d\\e" False ("\\\\s\\d\\e","") "\\\\s\\d\\e" "" ("\\\\s\\d\\","e") "e" "\\\\s\\d\\" "e" "\\\\s\\d" ["\\\\s\\","d\\","e"] ["\\\\s\\","d","e"] ("\\\\s\\","d\\e") "\\\\s\\" True "d\\e" False False "\\\\s\\d\\e\\" "\\\\s\\d\\e" "\\\\s\\d\\e" False True True "\\\\s\\d\\e" ["\\\\s\\d\\e"]
+"\\\\?\\C:\\a.b" ("\\\\?\\C:\\a",".b") ".b" "\\\\?\\C:\\a" True ("\\\\?\\C:\\a",".b") "\\\\?\\C:\\a" ".b" ("\\\\?\\C:\\","a.b") "a.b" "\\\\?\\C:\\" "a" "\\\\?\\C:\\" ["\\\\?\\C:\\","a.b"] ["\\\\?\\C:\\","a.b"] ("\\\\?\\C:\\","a.b") "\\\\?\\C:\\" True "a.b" False False "\\\\?\\C:\\a.b\\" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False True True "\\\\?\\C:\\a.b" ["\\\\?\\C:\\a.b"]
+"nul.txt" ("nul",".txt") ".txt" "nul" True ("nul",".txt") "nul" ".txt" ("./","nul.txt") "nul.txt" "./" "nul" "." ["nul.txt"] ["nul.txt"] ("","nul.txt") "" False "nul.txt" False False "nul.txt\\" "nul.txt" "nul.txt" True False False "nul_.txt" ["nul.txt"]
+"a b:c;d" ("a b:c;d","") "" "a b:c;d" False ("a b:c;d","") "a b:c;d" "" ("./","a b:c;d") "a b:c;d" "./" "a b:c;d" "." ["a b:c;d"] ["a b:c;d"] ("","a b:c;d") "" False "a b:c;d" False False "a b:c;d\\" "a b:c;d" "a b:c;d" True False False "a b_c;d" ["a b:c","d"]
+"\955/\1078.\26085" ("\955/\1078",".\26085") ".\26085" "\955/\1078" True ("\955/\1078",".\26085") "\955/\1078" ".\26085" ("\955/","\1078.\26085") "\1078.\26085" "\955/" "\1078" "\955" ["\955/","\1078.\26085"] ["\955","\1078.\26085"] ("","\955/\1078.\26085") "" False "\955/\1078.\26085" False False "\955/\1078.\26085\\" "\955/\1078.\26085" "\955\\\1078.\26085" True False True "\955/\1078.\26085" ["\955/\1078.\26085"]
+"" "" "" "" "" "." "" "" "" "" False Just "" True
+"/" "./" "./" "/" "/" "/" "./" "/" "/" "/" False Just "/" False
+"//" ".//" ".//" "//" "//" "//" ".//" "//" "//" "//" False Just "//" False
+"///" ".///" ".///" "///" "///" "///" ".///" "///" "///" "///" False Just "///" False
+"." "." "." "." "." "." "." "." "." "." True Just "." True
+".." ".." ".." ".." ".." ".." ".." ".." ".." ".." True Just ".." False
+"a" ".a" ".a" "a" "a" "a" ".a" "a" "a" "a" False Just "a" False
+"a/" ".a/" ".a/" "a/" "a/" "a/" ".a/" "a/" "a/" "a/" False Just "a/" False
+"a//" ".a//" ".a//" "a//" "a//" "a//" ".a//" "a//" "a//" "a//" False Just "a//" False
+"a/b" ".a/b" ".a/b" "a/b" "a/b" "a/b" ".a/b" "a/b" "a/b" "a/b" False Just "a/b" False
+"a/b/" ".a/b/" ".a/b/" "a/b/" "a/b/" "a/b/" ".a/b/" "a/b/" "a/b/" "a/b/" False Just "a/b/" False
+"a//b" ".a//b" ".a//b" "a//b" "a//b" "a//b" ".a//b" "a//b" "a//b" "a//b" False Just "a//b" False
+"/a" "./a" "./a" "/a" "/a" "/a" "./a" "/a" "/a" "/a" False Just "/a" False
+"//a" ".//a" ".//a" "//a" "//a" "//a" ".//a" "//a" "//a" "//a" False Just "//a" False
+"/a/b" "./a/b" "./a/b" "/a/b" "/a/b" "/a/b" "./a/b" "/a/b" "/a/b" "/a/b" False Just "/a/b" False
+"/ab" "./ab" "./ab" "/ab" "/ab" "/ab" "./ab" "/ab" "/ab" "/ab" False Just "/ab" False
+"./a" "./a" "./a" "./a" "./a" "./a" "./a" "./a" "./a" "./a" False Just "./a" False
+"a/./b" ".a/./b" ".a/./b" "a/./b" "a/./b" "a/./b" ".a/./b" "a/./b" "a/./b" "a/./b" False Just "a/./b" False
+"a/../b" ".a/../b" ".a/../b" "a/../b" "a/../b" "a/../b" ".a/../b" "a/../b" "a/../b" "a/../b" False Just "a/../b" False
+".b" ".b" ".b" ".b" ".b" ".b" ".b" ".b" ".b" ".b" False Just ".b" False
+"a." ".a." ".a." "a." "a." "a." ".a." "a." "a." "a." True Just "a." False
+"a.b" ".a.b" ".a.b" "a.b" "a.b" "a.b" ".a.b" "a.b" "a.b" "a.b" False Just "a.b" False
+"a.b/c" ".a.b/c" ".a.b/c" "a.b/c" "a.b/c" "a.b/c" ".a.b/c" "a.b/c" "a.b/c" "a.b/c" False Just "a.b/c" False
+"a.b.c" ".a.b.c" ".a.b.c" "a.b.c" "a.b.c" "a.b.c" ".a.b.c" "a.b.c" "a.b.c" "a.b.c" False Just "a.b.c" False
+"a/.b.c/" ".a/.b.c/" ".a/.b.c/" "a/.b.c/" "a/.b.c/" "a/.b.c/" ".a/.b.c/" "a/.b.c/" "a/.b.c/" "a/.b.c/" False Just "a/.b.c/" False
+"C:\\a" ".C:\\a" ".C:\\a" "C:\\a" "C:\\a" "C:\\a" ".C:\\a" "C:\\a" "C:\\a" "C:\\a" False Just "C:\\a" False
+"c:a" ".c:a" ".c:a" "c:a" "c:a" "c:a" ".c:a" "c:a" "c:a" "c:a" False Just "c:a" False
+"\\\\s\\d\\e" ".\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" False Just "\\\\s\\d\\e" False
+"\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Just "\\\\?\\C:\\a.b" False
+"nul.txt" ".nul.txt" ".nul.txt" "nul.txt" "nul.txt" "nul.txt" ".nul.txt" "nul.txt" "nul.txt" "nul.txt" False Just "nul.txt" False
+"a b:c;d" ".a b:c;d" ".a b:c;d" "a b:c;d" "a b:c;d" "a b:c;d" ".a b:c;d" "a b:c;d" "a b:c;d" "a b:c;d" False Just "a b:c;d" False
+"\955/\1078.\26085" ".\955/\1078.\26085" ".\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085" ".\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085" False Just "\955/\1078.\26085" False
+"/" "/" "/" "/" "/" "" "/" "/" "/" "" False Nothing False
+"/" "/./" "/./" "/" "//" "." "/./" "/" "//" "/" False Nothing True
+"//" "/.//" "/.//" "//" "///" "//" "/.//" "//" "///" "//" False Nothing False
+"///" "/.///" "/.///" "///" "////" "///" "/.///" "///" "////" "///" False Nothing False
+"/." "/." "/." "/." "/." "." "/." "/." "/." "." False Nothing False
+"/.." "/.." "/.." "/.." "/.." ".." "/.." "/.." "/.." ".." False Nothing False
+"/a" "/.a" "/.a" "/a" "/a" "a" "/.a" "/a" "/a" "a" False Nothing False
+"/a/" "/.a/" "/.a/" "/a/" "/a/" "a/" "/.a/" "/a/" "/a/" "a/" False Nothing False
+"/a//" "/.a//" "/.a//" "/a//" "/a//" "a//" "/.a//" "/a//" "/a//" "a//" False Nothing False
+"/a/b" "/.a/b" "/.a/b" "/a/b" "/a/b" "a/b" "/.a/b" "/a/b" "/a/b" "a/b" False Nothing False
+"/a/b/" "/.a/b/" "/.a/b/" "/a/b/" "/a/b/" "a/b/" "/.a/b/" "/a/b/" "/a/b/" "a/b/" False Nothing False
+"/a//b" "/.a//b" "/.a//b" "/a//b" "/a//b" "a//b" "/.a//b" "/a//b" "/a//b" "a//b" False Nothing False
+"/a" "/./a" "/./a" "/a" "//a" "a" "/./a" "/a" "//a" "/a" False Nothing False
+"//a" "/.//a" "/.//a" "//a" "///a" "//a" "/.//a" "//a" "///a" "//a" False Nothing False
+"/a/b" "/./a/b" "/./a/b" "/a/b" "//a/b" "a/b" "/./a/b" "/a/b" "//a/b" "/a/b" False Nothing False
+"/ab" "/./ab" "/./ab" "/ab" "//ab" "ab" "/./ab" "/ab" "//ab" "/ab" False Nothing False
+"/./a" "/./a" "/./a" "/./a" "/./a" "./a" "/./a" "/./a" "/./a" "./a" False Nothing False
+"/a/./b" "/.a/./b" "/.a/./b" "/a/./b" "/a/./b" "a/./b" "/.a/./b" "/a/./b" "/a/./b" "a/./b" False Nothing False
+"/a/../b" "/.a/../b" "/.a/../b" "/a/../b" "/a/../b" "a/../b" "/.a/../b" "/a/../b" "/a/../b" "a/../b" False Nothing False
+"/.b" "/.b" "/.b" "/.b" "/.b" ".b" "/.b" "/.b" "/.b" ".b" False Nothing False
+"/a." "/.a." "/.a." "/a." "/a." "a." "/.a." "/a." "/a." "a." False Nothing False
+"/a.b" "/.a.b" "/.a.b" "/a.b" "/a.b" "a.b" "/.a.b" "/a.b" "/a.b" "a.b" False Nothing False
+"/a.b/c" "/.a.b/c" "/.a.b/c" "/a.b/c" "/a.b/c" "a.b/c" "/.a.b/c" "/a.b/c" "/a.b/c" "a.b/c" False Nothing False
+"/a.b.c" "/.a.b.c" "/.a.b.c" "/a.b.c" "/a.b.c" "a.b.c" "/.a.b.c" "/a.b.c" "/a.b.c" "a.b.c" False Nothing False
+"/a/.b.c/" "/.a/.b.c/" "/.a/.b.c/" "/a/.b.c/" "/a/.b.c/" "a/.b.c/" "/.a/.b.c/" "/a/.b.c/" "/a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "/.C:\\a" "/.C:\\a" "C:\\a" "/C:\\a" "C:\\a" "/.C:\\a" "C:\\a" "/C:\\a" "C:\\a" False Nothing False
+"c:a" "/.c:a" "/.c:a" "c:a" "/c:a" "c:a" "/.c:a" "c:a" "/c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "/.\\\\s\\d\\e" "/.\\\\s\\d\\e" "\\\\s\\d\\e" "/\\\\s\\d\\e" "\\\\s\\d\\e" "/.\\\\s\\d\\e" "\\\\s\\d\\e" "/\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "/.\\\\?\\C:\\a.b" "/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"/nul.txt" "/.nul.txt" "/.nul.txt" "/nul.txt" "/nul.txt" "nul.txt" "/.nul.txt" "/nul.txt" "/nul.txt" "nul.txt" False Nothing False
+"/a b:c;d" "/.a b:c;d" "/.a b:c;d" "/a b:c;d" "/a b:c;d" "a b:c;d" "/.a b:c;d" "/a b:c;d" "/a b:c;d" "a b:c;d" False Nothing False
+"/\955/\1078.\26085" "/.\955/\1078.\26085" "/.\955/\1078.\26085" "/\955/\1078.\26085" "/\955/\1078.\26085" "\955/\1078.\26085" "/.\955/\1078.\26085" "/\955/\1078.\26085" "/\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"//" "//" "//" "//" "//" "" "//" "//" "//" "" False Nothing False
+"/" "//./" "//./" "/" "///" "/" "//./" "/" "///" "/" False Nothing False
+"//" "//.//" "//.//" "//" "////" "." "//.//" "//" "////" "//" False Nothing True
+"///" "//.///" "//.///" "///" "/////" "///" "//.///" "///" "/////" "///" False Nothing False
+"//." "//." "//." "//." "//." "." "//." "//." "//." "." False Nothing False
+"//.." "//.." "//.." "//.." "//.." ".." "//.." "//.." "//.." ".." False Nothing False
+"//a" "//.a" "//.a" "//a" "//a" "a" "//.a" "//a" "//a" "a" False Nothing False
+"//a/" "//.a/" "//.a/" "//a/" "//a/" "a/" "//.a/" "//a/" "//a/" "a/" False Nothing False
+"//a//" "//.a//" "//.a//" "//a//" "//a//" "a//" "//.a//" "//a//" "//a//" "a//" False Nothing False
+"//a/b" "//.a/b" "//.a/b" "//a/b" "//a/b" "a/b" "//.a/b" "//a/b" "//a/b" "a/b" False Nothing False
+"//a/b/" "//.a/b/" "//.a/b/" "//a/b/" "//a/b/" "a/b/" "//.a/b/" "//a/b/" "//a/b/" "a/b/" False Nothing False
+"//a//b" "//.a//b" "//.a//b" "//a//b" "//a//b" "a//b" "//.a//b" "//a//b" "//a//b" "a//b" False Nothing False
+"/a" "//./a" "//./a" "/a" "///a" "/a" "//./a" "/a" "///a" "/a" False Nothing False
+"//a" "//.//a" "//.//a" "//a" "////a" "//a" "//.//a" "//a" "////a" "//a" False Nothing False
+"/a/b" "//./a/b" "//./a/b" "/a/b" "///a/b" "/a/b" "//./a/b" "/a/b" "///a/b" "/a/b" False Nothing False
+"/ab" "//./ab" "//./ab" "/ab" "///ab" "/ab" "//./ab" "/ab" "///ab" "/ab" False Nothing False
+"//./a" "//./a" "//./a" "//./a" "//./a" "./a" "//./a" "//./a" "//./a" "./a" False Nothing False
+"//a/./b" "//.a/./b" "//.a/./b" "//a/./b" "//a/./b" "a/./b" "//.a/./b" "//a/./b" "//a/./b" "a/./b" False Nothing False
+"//a/../b" "//.a/../b" "//.a/../b" "//a/../b" "//a/../b" "a/../b" "//.a/../b" "//a/../b" "//a/../b" "a/../b" False Nothing False
+"//.b" "//.b" "//.b" "//.b" "//.b" ".b" "//.b" "//.b" "//.b" ".b" False Nothing False
+"//a." "//.a." "//.a." "//a." "//a." "a." "//.a." "//a." "//a." "a." False Nothing False
+"//a.b" "//.a.b" "//.a.b" "//a.b" "//a.b" "a.b" "//.a.b" "//a.b" "//a.b" "a.b" False Nothing False
+"//a.b/c" "//.a.b/c" "//.a.b/c" "//a.b/c" "//a.b/c" "a.b/c" "//.a.b/c" "//a.b/c" "//a.b/c" "a.b/c" False Nothing False
+"//a.b.c" "//.a.b.c" "//.a.b.c" "//a.b.c" "//a.b.c" "a.b.c" "//.a.b.c" "//a.b.c" "//a.b.c" "a.b.c" False Nothing False
+"//a/.b.c/" "//.a/.b.c/" "//.a/.b.c/" "//a/.b.c/" "//a/.b.c/" "a/.b.c/" "//.a/.b.c/" "//a/.b.c/" "//a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "//.C:\\a" "//.C:\\a" "C:\\a" "//C:\\a" "C:\\a" "//.C:\\a" "C:\\a" "//C:\\a" "C:\\a" False Nothing False
+"c:a" "//.c:a" "//.c:a" "c:a" "//c:a" "c:a" "//.c:a" "c:a" "//c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "//.\\\\s\\d\\e" "//.\\\\s\\d\\e" "\\\\s\\d\\e" "//\\\\s\\d\\e" "\\\\s\\d\\e" "//.\\\\s\\d\\e" "\\\\s\\d\\e" "//\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "//.\\\\?\\C:\\a.b" "//.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "//\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "//.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "//\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"//nul.txt" "//.nul.txt" "//.nul.txt" "//nul.txt" "//nul.txt" "nul.txt" "//.nul.txt" "//nul.txt" "//nul.txt" "nul.txt" False Nothing False
+"//a b:c;d" "//.a b:c;d" "//.a b:c;d" "//a b:c;d" "//a b:c;d" "a b:c;d" "//.a b:c;d" "//a b:c;d" "//a b:c;d" "a b:c;d" False Nothing False
+"//\955/\1078.\26085" "//.\955/\1078.\26085" "//.\955/\1078.\26085" "//\955/\1078.\26085" "//\955/\1078.\26085" "\955/\1078.\26085" "//.\955/\1078.\26085" "//\955/\1078.\26085" "//\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"///" "///" "///" "///" "///" "" "///" "///" "///" "" False Nothing False
+"/" "///./" "///./" "/" "////" "/" "///./" "/" "////" "/" False Nothing False
+"//" "///.//" "///.//" "//" "/////" "//" "///.//" "//" "/////" "//" False Nothing False
+"///" "///.///" "///.///" "///" "//////" "." "///.///" "///" "//////" "///" False Nothing True
+"///." "///." "///." "///." "///." "." "///." "///." "///." "." False Nothing False
+"///.." "///.." "///.." "///.." "///.." ".." "///.." "///.." "///.." ".." False Nothing False
+"///a" "///.a" "///.a" "///a" "///a" "a" "///.a" "///a" "///a" "a" False Nothing False
+"///a/" "///.a/" "///.a/" "///a/" "///a/" "a/" "///.a/" "///a/" "///a/" "a/" False Nothing False
+"///a//" "///.a//" "///.a//" "///a//" "///a//" "a//" "///.a//" "///a//" "///a//" "a//" False Nothing False
+"///a/b" "///.a/b" "///.a/b" "///a/b" "///a/b" "a/b" "///.a/b" "///a/b" "///a/b" "a/b" False Nothing False
+"///a/b/" "///.a/b/" "///.a/b/" "///a/b/" "///a/b/" "a/b/" "///.a/b/" "///a/b/" "///a/b/" "a/b/" False Nothing False
+"///a//b" "///.a//b" "///.a//b" "///a//b" "///a//b" "a//b" "///.a//b" "///a//b" "///a//b" "a//b" False Nothing False
+"/a" "///./a" "///./a" "/a" "////a" "/a" "///./a" "/a" "////a" "/a" False Nothing False
+"//a" "///.//a" "///.//a" "//a" "/////a" "//a" "///.//a" "//a" "/////a" "//a" False Nothing False
+"/a/b" "///./a/b" "///./a/b" "/a/b" "////a/b" "/a/b" "///./a/b" "/a/b" "////a/b" "/a/b" False Nothing False
+"/ab" "///./ab" "///./ab" "/ab" "////ab" "/ab" "///./ab" "/ab" "////ab" "/ab" False Nothing False
+"///./a" "///./a" "///./a" "///./a" "///./a" "./a" "///./a" "///./a" "///./a" "./a" False Nothing False
+"///a/./b" "///.a/./b" "///.a/./b" "///a/./b" "///a/./b" "a/./b" "///.a/./b" "///a/./b" "///a/./b" "a/./b" False Nothing False
+"///a/../b" "///.a/../b" "///.a/../b" "///a/../b" "///a/../b" "a/../b" "///.a/../b" "///a/../b" "///a/../b" "a/../b" False Nothing False
+"///.b" "///.b" "///.b" "///.b" "///.b" ".b" "///.b" "///.b" "///.b" ".b" False Nothing False
+"///a." "///.a." "///.a." "///a." "///a." "a." "///.a." "///a." "///a." "a." False Nothing False
+"///a.b" "///.a.b" "///.a.b" "///a.b" "///a.b" "a.b" "///.a.b" "///a.b" "///a.b" "a.b" False Nothing False
+"///a.b/c" "///.a.b/c" "///.a.b/c" "///a.b/c" "///a.b/c" "a.b/c" "///.a.b/c" "///a.b/c" "///a.b/c" "a.b/c" False Nothing False
+"///a.b.c" "///.a.b.c" "///.a.b.c" "///a.b.c" "///a.b.c" "a.b.c" "///.a.b.c" "///a.b.c" "///a.b.c" "a.b.c" False Nothing False
+"///a/.b.c/" "///.a/.b.c/" "///.a/.b.c/" "///a/.b.c/" "///a/.b.c/" "a/.b.c/" "///.a/.b.c/" "///a/.b.c/" "///a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "///.C:\\a" "///.C:\\a" "C:\\a" "///C:\\a" "C:\\a" "///.C:\\a" "C:\\a" "///C:\\a" "C:\\a" False Nothing False
+"c:a" "///.c:a" "///.c:a" "c:a" "///c:a" "c:a" "///.c:a" "c:a" "///c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "///.\\\\s\\d\\e" "///.\\\\s\\d\\e" "\\\\s\\d\\e" "///\\\\s\\d\\e" "\\\\s\\d\\e" "///.\\\\s\\d\\e" "\\\\s\\d\\e" "///\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "///.\\\\?\\C:\\a.b" "///.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "///\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "///.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "///\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"///nul.txt" "///.nul.txt" "///.nul.txt" "///nul.txt" "///nul.txt" "nul.txt" "///.nul.txt" "///nul.txt" "///nul.txt" "nul.txt" False Nothing False
+"///a b:c;d" "///.a b:c;d" "///.a b:c;d" "///a b:c;d" "///a b:c;d" "a b:c;d" "///.a b:c;d" "///a b:c;d" "///a b:c;d" "a b:c;d" False Nothing False
+"///\955/\1078.\26085" "///.\955/\1078.\26085" "///.\955/\1078.\26085" "///\955/\1078.\26085" "///\955/\1078.\26085" "\955/\1078.\26085" "///.\955/\1078.\26085" "///\955/\1078.\26085" "///\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"." "." "" "." "." "." "" "" "." "." False Nothing True
+"/" "../" "./" "/" ".\\/" "/" "./" "/" "/." "/." False Nothing False
+"//" "..//" ".//" "//" ".\\//" "//" ".//" "//" "//." "//." False Nothing False
+"///" "..///" ".///" "///" ".\\///" "///" ".///" "///" "///." "///." False Nothing False
+".\\." ".." "." ".\\." ".\\." "." "." "." ".." ".\\." True Just "" True
+".\\.." "..." ".." ".\\.." ".\\.." ".." ".." ".." "..." "..\\." True Just "." False
+".\\a" "..a" ".a" ".\\a" ".\\a" "a" ".a" "a" "a." "a\\." False Nothing False
+".\\a/" "..a/" ".a/" ".\\a/" ".\\a/" "a/" ".a/" "a/" "a/." "a/." False Nothing False
+".\\a//" "..a//" ".a//" ".\\a//" ".\\a//" "a//" ".a//" "a//" "a//." "a//." False Nothing False
+".\\a/b" "..a/b" ".a/b" ".\\a/b" ".\\a/b" "a/b" ".a/b" "a/b" "a/b." "a/b\\." False Nothing False
+".\\a/b/" "..a/b/" ".a/b/" ".\\a/b/" ".\\a/b/" "a/b/" ".a/b/" "a/b/" "a/b/." "a/b/." False Nothing False
+".\\a//b" "..a//b" ".a//b" ".\\a//b" ".\\a//b" "a//b" ".a//b" "a//b" "a//b." "a//b\\." False Nothing False
+"/a" "../a" "./a" "/a" ".\\/a" "/a" "./a" "/a" "/a." "/a\\." False Nothing False
+"//a" "..//a" ".//a" "//a" ".\\//a" "//a" ".//a" "//a" "//a\\." "//a\\." False Nothing False
+"/a/b" "../a/b" "./a/b" "/a/b" ".\\/a/b" "/a/b" "./a/b" "/a/b" "/a/b." "/a/b\\." False Nothing False
+"/ab" "../ab" "./ab" "/ab" ".\\/ab" "/ab" "./ab" "/ab" "/ab." "/ab\\." False Nothing False
+".\\./a" "../a" "./a" ".\\./a" ".\\./a" "a" "./a" "./a" "./a." "./a\\." False Nothing False
+".\\a/./b" "..a/./b" ".a/./b" ".\\a/./b" ".\\a/./b" "a/./b" ".a/./b" "a/./b" "a/./b." "a/./b\\." False Nothing False
+".\\a/../b" "..a/../b" ".a/../b" ".\\a/../b" ".\\a/../b" "a/../b" ".a/../b" "a/../b" "a/../b." "a/../b\\." False Nothing False
+".\\.b" "..b" ".b" ".\\.b" ".\\.b" ".b" ".b" ".b" ".b." ".b\\." False Nothing False
+".\\a." "..a." ".a." ".\\a." ".\\a." "a." ".a." "a." "a.." "a.\\." True Just "a" False
+".\\a.b" "..a.b" ".a.b" ".\\a.b" ".\\a.b" "a.b" ".a.b" "a.b" "a.b." "a.b\\." False Nothing False
+".\\a.b/c" "..a.b/c" ".a.b/c" ".\\a.b/c" ".\\a.b/c" "a.b/c" ".a.b/c" "a.b/c" "a.b/c." "a.b/c\\." False Nothing False
+".\\a.b.c" "..a.b.c" ".a.b.c" ".\\a.b.c" ".\\a.b.c" "a.b.c" ".a.b.c" "a.b.c" "a.b.c." "a.b.c\\." False Nothing False
+".\\a/.b.c/" "..a/.b.c/" ".a/.b.c/" ".\\a/.b.c/" ".\\a/.b.c/" "a/.b.c/" ".a/.b.c/" "a/.b.c/" "a/.b.c/." "a/.b.c/." False Nothing False
+"C:\\a" "..C:\\a" ".C:\\a" "C:\\a" ".\\C:\\a" "C:\\a" ".C:\\a" "C:\\a" "C:\\a." "C:\\a\\." False Nothing False
+"c:a" "..c:a" ".c:a" "c:a" ".\\c:a" "c:a" ".c:a" "c:a" "c:a." "c:a\\." False Nothing False
+"\\\\s\\d\\e" "..\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" ".\\\\\\s\\d\\e" "\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e." "\\\\s\\d\\e\\." False Nothing False
+"\\\\?\\C:\\a.b" "..\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" ".\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b." "\\\\?\\C:\\a.b\\." False Nothing False
+".\\nul.txt" "..nul.txt" ".nul.txt" ".\\nul.txt" ".\\nul.txt" "nul.txt" ".nul.txt" "nul.txt" "nul.txt." "nul.txt\\." False Nothing False
+".\\a b:c;d" "..a b:c;d" ".a b:c;d" ".\\a b:c;d" ".\\a b:c;d" "a b:c;d" ".a b:c;d" "a b:c;d" "a b:c;d." "a b:c;d\\." False Nothing False
+".\\\955/\1078.\26085" "..\955/\1078.\26085" ".\955/\1078.\26085" ".\\\955/\1078.\26085" ".\\\955/\1078.\26085" "\955/\1078.\26085" ".\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085." "\955/\1078.\26085\\." False Nothing False
+".." ".." "." ".." ".." "" "" "" "." ".." False Nothing False
+"/" ".../" "../" "/" "..\\/" "/" "./" "/" "/." "/.." False Nothing False
+"//" "...//" "..//" "//" "..\\//" "//" ".//" "//" "//." "//.." False Nothing False
+"///" "...///" "..///" "///" "..\\///" "///" ".///" "///" "///." "///.." False Nothing False
+"..\\." "..." ".." "..\\." "..\\." "." "." "." ".." ".\\.." False Nothing False
+"..\\.." "...." "..." "..\\.." "..\\.." "." ".." ".." "..." "..\\.." True Just "" True
+"..\\a" "...a" "..a" "..\\a" "..\\a" "a" ".a" "a" "a." "a\\.." False Nothing False
+"..\\a/" "...a/" "..a/" "..\\a/" "..\\a/" "a/" ".a/" "a/" "a/." "a/.." False Nothing False
+"..\\a//" "...a//" "..a//" "..\\a//" "..\\a//" "a//" ".a//" "a//" "a//." "a//.." False Nothing False
+"..\\a/b" "...a/b" "..a/b" "..\\a/b" "..\\a/b" "a/b" ".a/b" "a/b" "a/b." "a/b\\.." False Nothing False
+"..\\a/b/" "...a/b/" "..a/b/" "..\\a/b/" "..\\a/b/" "a/b/" ".a/b/" "a/b/" "a/b/." "a/b/.." False Nothing False
+"..\\a//b" "...a//b" "..a//b" "..\\a//b" "..\\a//b" "a//b" ".a//b" "a//b" "a//b." "a//b\\.." False Nothing False
+"/a" ".../a" "../a" "/a" "..\\/a" "/a" "./a" "/a" "/a." "/a\\.." False Nothing False
+"//a" "...//a" "..//a" "//a" "..\\//a" "//a" ".//a" "//a" "//a\\." "//a\\.." False Nothing False
+"/a/b" ".../a/b" "../a/b" "/a/b" "..\\/a/b" "/a/b" "./a/b" "/a/b" "/a/b." "/a/b\\.." False Nothing False
+"/ab" ".../ab" "../ab" "/ab" "..\\/ab" "/ab" "./ab" "/ab" "/ab." "/ab\\.." False Nothing False
+"..\\./a" ".../a" "../a" "..\\./a" "..\\./a" "./a" "./a" "./a" "./a." "./a\\.." False Nothing False
+"..\\a/./b" "...a/./b" "..a/./b" "..\\a/./b" "..\\a/./b" "a/./b" ".a/./b" "a/./b" "a/./b." "a/./b\\.." False Nothing False
+"..\\a/../b" "...a/../b" "..a/../b" "..\\a/../b" "..\\a/../b" "a/../b" ".a/../b" "a/../b" "a/../b." "a/../b\\.." False Nothing False
+"..\\.b" "...b" "..b" "..\\.b" "..\\.b" ".b" ".b" ".b" ".b." ".b\\.." False Nothing False
+"..\\a." "...a." "..a." "..\\a." "..\\a." "a." ".a." "a." "a.." "a.\\.." False Nothing False
+"..\\a.b" "...a.b" "..a.b" "..\\a.b" "..\\a.b" "a.b" ".a.b" "a.b" "a.b." "a.b\\.." False Nothing False
+"..\\a.b/c" "...a.b/c" "..a.b/c" "..\\a.b/c" "..\\a.b/c" "a.b/c" ".a.b/c" "a.b/c" "a.b/c." "a.b/c\\.." False Nothing False
+"..\\a.b.c" "...a.b.c" "..a.b.c" "..\\a.b.c" "..\\a.b.c" "a.b.c" ".a.b.c" "a.b.c" "a.b.c." "a.b.c\\.." False Nothing False
+"..\\a/.b.c/" "...a/.b.c/" "..a/.b.c/" "..\\a/.b.c/" "..\\a/.b.c/" "a/.b.c/" ".a/.b.c/" "a/.b.c/" "a/.b.c/." "a/.b.c/.." False Nothing False
+"C:\\a" "...C:\\a" "..C:\\a" "C:\\a" "..\\C:\\a" "C:\\a" ".C:\\a" "C:\\a" "C:\\a." "C:\\a\\.." False Nothing False
+"c:a" "...c:a" "..c:a" "c:a" "..\\c:a" "c:a" ".c:a" "c:a" "c:a." "c:a\\.." False Nothing False
+"\\\\s\\d\\e" "...\\\\s\\d\\e" "..\\\\s\\d\\e" "\\\\s\\d\\e" "..\\\\\\s\\d\\e" "\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e." "\\\\s\\d\\e\\.." False Nothing False
+"\\\\?\\C:\\a.b" "...\\\\?\\C:\\a.b" "..\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "..\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b." "\\\\?\\C:\\a.b\\.." False Nothing False
+"..\\nul.txt" "...nul.txt" "..nul.txt" "..\\nul.txt" "..\\nul.txt" "nul.txt" ".nul.txt" "nul.txt" "nul.txt." "nul.txt\\.." False Nothing False
+"..\\a b:c;d" "...a b:c;d" "..a b:c;d" "..\\a b:c;d" "..\\a b:c;d" "a b:c;d" ".a b:c;d" "a b:c;d" "a b:c;d." "a b:c;d\\.." False Nothing False
+"..\\\955/\1078.\26085" "...\955/\1078.\26085" "..\955/\1078.\26085" "..\\\955/\1078.\26085" "..\\\955/\1078.\26085" "\955/\1078.\26085" ".\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085." "\955/\1078.\26085\\.." False Nothing False
+"a" "a" "a" "a" "a" "" "a" "" "" "a" False Nothing False
+"/" "a./" "a./" "/" "a\\/" "/" "a./" "/" "/" "/a" False Nothing False
+"//" "a.//" "a.//" "//" "a\\//" "//" "a.//" "//" "//" "//a" False Nothing False
+"///" "a.///" "a.///" "///" "a\\///" "///" "a.///" "///" "///" "///a" False Nothing False
+"a\\." "a." "a." "a\\." "a\\." "." "a." "." "." ".\\a" False Nothing False
+"a\\.." "a.." "a.." "a\\.." "a\\.." ".." "a.." ".." ".." "..\\a" False Nothing False
+"a\\a" "a.a" "a.a" "a\\a" "a\\a" "." "a.a" "a" "a" "a\\a" False Nothing True
+"a\\a/" "a.a/" "a.a/" "a\\a/" "a\\a/" "." "a.a/" "a/" "a/" "a/a" False Nothing True
+"a\\a//" "a.a//" "a.a//" "a\\a//" "a\\a//" "." "a.a//" "a//" "a//" "a//a" False Nothing True
+"a\\a/b" "a.a/b" "a.a/b" "a\\a/b" "a\\a/b" "b" "a.a/b" "a/b" "a/b" "a/b\\a" False Nothing False
+"a\\a/b/" "a.a/b/" "a.a/b/" "a\\a/b/" "a\\a/b/" "b/" "a.a/b/" "a/b/" "a/b/" "a/b/a" False Nothing False
+"a\\a//b" "a.a//b" "a.a//b" "a\\a//b" "a\\a//b" "b" "a.a//b" "a//b" "a//b" "a//b\\a" False Nothing False
+"/a" "a./a" "a./a" "/a" "a\\/a" "/a" "a./a" "/a" "/a" "/a\\a" False Nothing False
+"//a" "a.//a" "a.//a" "//a" "a\\//a" "//a" "a.//a" "//a" "//a" "//a\\a" False Nothing False
+"/a/b" "a./a/b" "a./a/b" "/a/b" "a\\/a/b" "/a/b" "a./a/b" "/a/b" "/a/b" "/a/b\\a" False Nothing False
+"/ab" "a./ab" "a./ab" "/ab" "a\\/ab" "/ab" "a./ab" "/ab" "/ab" "/ab\\a" False Nothing False
+"a\\./a" "a./a" "a./a" "a\\./a" "a\\./a" "." "a./a" "./a" "./a" "./a\\a" False Nothing True
+"a\\a/./b" "a.a/./b" "a.a/./b" "a\\a/./b" "a\\a/./b" "./b" "a.a/./b" "a/./b" "a/./b" "a/./b\\a" False Nothing False
+"a\\a/../b" "a.a/../b" "a.a/../b" "a\\a/../b" "a\\a/../b" "../b" "a.a/../b" "a/../b" "a/../b" "a/../b\\a" False Nothing False
+"a\\.b" "a.b" "a.b" "a\\.b" "a\\.b" ".b" "a.b" ".b" ".b" ".b\\a" False Nothing False
+"a\\a." "a.a." "a.a." "a\\a." "a\\a." "a." "a.a." "a." "a." "a.\\a" False Nothing False
+"a\\a.b" "a.a.b" "a.a.b" "a\\a.b" "a\\a.b" "a.b" "a.a.b" "a.b" "a.b" "a.b\\a" False Nothing False
+"a\\a.b/c" "a.a.b/c" "a.a.b/c" "a\\a.b/c" "a\\a.b/c" "a.b/c" "a.a.b/c" "a.b/c" "a.b/c" "a.b/c\\a" False Nothing False
+"a\\a.b.c" "a.a.b.c" "a.a.b.c" "a\\a.b.c" "a\\a.b.c" "a.b.c" "a.a.b.c" "a.b.c" "a.b.c" "a.b.c\\a" False Nothing False
+"a\\a/.b.c/" "a.a/.b.c/" "a.a/.b.c/" "a\\a/.b.c/" "a\\a/.b.c/" ".b.c/" "a.a/.b.c/" "a/.b.c/" "a/.b.c/" "a/.b.c/a" False Nothing False
+"C:\\a" "a.C:\\a" "a.C:\\a" "C:\\a" "a\\C:\\a" "C:\\a" "a.C:\\a" "C:\\a" "C:\\a" "C:\\a\\a" False Nothing False
+"c:a" "a.c:a" "a.c:a" "c:a" "a\\c:a" "c:a" "a.c:a" "c:a" "c:a" "c:a\\a" False Nothing False
+"\\\\s\\d\\e" "a.\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "a\\\\\\s\\d\\e" "\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e\\a" False Nothing False
+"\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\a" False Nothing False
+"a\\nul.txt" "a.nul.txt" "a.nul.txt" "a\\nul.txt" "a\\nul.txt" "nul.txt" "a.nul.txt" "nul.txt" "nul.txt" "nul.txt\\a" False Nothing False
+"a\\a b:c;d" "a.a b:c;d" "a.a b:c;d" "a\\a b:c;d" "a\\a b:c;d" "a b:c;d" "a.a b:c;d" "a b:c;d" "a b:c;d" "a b:c;d\\a" False Nothing False
+"a\\\955/\1078.\26085" "a.\955/\1078.\26085" "a.\955/\1078.\26085" "a\\\955/\1078.\26085" "a\\\955/\1078.\26085" "\955/\1078.\26085" "a.\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085\\a" False Nothing False
+"a/" "a/" "a/" "a/" "a/" "" "a/" "a/" "a/" "" False Nothing False
+"/" "a/./" "a/./" "/" "a//" "/" "a/./" "/" "a//" "/" False Nothing False
+"//" "a/.//" "a/.//" "//" "a///" "//" "a/.//" "//" "a///" "//" False Nothing False
+"///" "a/.///" "a/.///" "///" "a////" "///" "a/.///" "///" "a////" "///" False Nothing False
+"a/." "a/." "a/." "a/." "a/." "." "a/." "a/." "a/." "." False Nothing False
+"a/.." "a/.." "a/.." "a/.." "a/.." ".." "a/.." "a/.." "a/.." ".." False Nothing False
+"a/a" "a/.a" "a/.a" "a/a" "a/a" "." "a/.a" "a/a" "a/a" "a" False Nothing True
+"a/a/" "a/.a/" "a/.a/" "a/a/" "a/a/" "." "a/.a/" "a/a/" "a/a/" "a/" False Nothing True
+"a/a//" "a/.a//" "a/.a//" "a/a//" "a/a//" "." "a/.a//" "a/a//" "a/a//" "a//" False Nothing True
+"a/a/b" "a/.a/b" "a/.a/b" "a/a/b" "a/a/b" "b" "a/.a/b" "a/a/b" "a/a/b" "a/b" False Nothing False
+"a/a/b/" "a/.a/b/" "a/.a/b/" "a/a/b/" "a/a/b/" "b/" "a/.a/b/" "a/a/b/" "a/a/b/" "a/b/" False Nothing False
+"a/a//b" "a/.a//b" "a/.a//b" "a/a//b" "a/a//b" "b" "a/.a//b" "a/a//b" "a/a//b" "a//b" False Nothing False
+"/a" "a/./a" "a/./a" "/a" "a//a" "/a" "a/./a" "/a" "a//a" "/a" False Nothing False
+"//a" "a/.//a" "a/.//a" "//a" "a///a" "//a" "a/.//a" "//a" "a///a" "//a" False Nothing False
+"/a/b" "a/./a/b" "a/./a/b" "/a/b" "a//a/b" "/a/b" "a/./a/b" "/a/b" "a//a/b" "/a/b" False Nothing False
+"/ab" "a/./ab" "a/./ab" "/ab" "a//ab" "/ab" "a/./ab" "/ab" "a//ab" "/ab" False Nothing False
+"a/./a" "a/./a" "a/./a" "a/./a" "a/./a" "." "a/./a" "a/./a" "a/./a" "./a" False Nothing True
+"a/a/./b" "a/.a/./b" "a/.a/./b" "a/a/./b" "a/a/./b" "./b" "a/.a/./b" "a/a/./b" "a/a/./b" "a/./b" False Nothing False
+"a/a/../b" "a/.a/../b" "a/.a/../b" "a/a/../b" "a/a/../b" "../b" "a/.a/../b" "a/a/../b" "a/a/../b" "a/../b" False Nothing False
+"a/.b" "a/.b" "a/.b" "a/.b" "a/.b" ".b" "a/.b" "a/.b" "a/.b" ".b" False Nothing False
+"a/a." "a/.a." "a/.a." "a/a." "a/a." "a." "a/.a." "a/a." "a/a." "a." False Nothing False
+"a/a.b" "a/.a.b" "a/.a.b" "a/a.b" "a/a.b" "a.b" "a/.a.b" "a/a.b" "a/a.b" "a.b" False Nothing False
+"a/a.b/c" "a/.a.b/c" "a/.a.b/c" "a/a.b/c" "a/a.b/c" "a.b/c" "a/.a.b/c" "a/a.b/c" "a/a.b/c" "a.b/c" False Nothing False
+"a/a.b.c" "a/.a.b.c" "a/.a.b.c" "a/a.b.c" "a/a.b.c" "a.b.c" "a/.a.b.c" "a/a.b.c" "a/a.b.c" "a.b.c" False Nothing False
+"a/a/.b.c/" "a/.a/.b.c/" "a/.a/.b.c/" "a/a/.b.c/" "a/a/.b.c/" ".b.c/" "a/.a/.b.c/" "a/a/.b.c/" "a/a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "a/.C:\\a" "a/.C:\\a" "C:\\a" "a/C:\\a" "C:\\a" "a/.C:\\a" "C:\\a" "a/C:\\a" "C:\\a" False Nothing False
+"c:a" "a/.c:a" "a/.c:a" "c:a" "a/c:a" "c:a" "a/.c:a" "c:a" "a/c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "a/.\\\\s\\d\\e" "a/.\\\\s\\d\\e" "\\\\s\\d\\e" "a/\\\\s\\d\\e" "\\\\s\\d\\e" "a/.\\\\s\\d\\e" "\\\\s\\d\\e" "a/\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "a/.\\\\?\\C:\\a.b" "a/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"a/nul.txt" "a/.nul.txt" "a/.nul.txt" "a/nul.txt" "a/nul.txt" "nul.txt" "a/.nul.txt" "a/nul.txt" "a/nul.txt" "nul.txt" False Nothing False
+"a/a b:c;d" "a/.a b:c;d" "a/.a b:c;d" "a/a b:c;d" "a/a b:c;d" "a b:c;d" "a/.a b:c;d" "a/a b:c;d" "a/a b:c;d" "a b:c;d" False Nothing False
+"a/\955/\1078.\26085" "a/.\955/\1078.\26085" "a/.\955/\1078.\26085" "a/\955/\1078.\26085" "a/\955/\1078.\26085" "\955/\1078.\26085" "a/.\955/\1078.\26085" "a/\955/\1078.\26085" "a/\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"a//" "a//" "a//" "a//" "a//" "" "a//" "a//" "a//" "" False Nothing False
+"/" "a//./" "a//./" "/" "a///" "/" "a//./" "/" "a///" "/" False Nothing False
+"//" "a//.//" "a//.//" "//" "a////" "//" "a//.//" "//" "a////" "//" False Nothing False
+"///" "a//.///" "a//.///" "///" "a/////" "///" "a//.///" "///" "a/////" "///" False Nothing False
+"a//." "a//." "a//." "a//." "a//." "." "a//." "a//." "a//." "." False Nothing False
+"a//.." "a//.." "a//.." "a//.." "a//.." ".." "a//.." "a//.." "a//.." ".." False Nothing False
+"a//a" "a//.a" "a//.a" "a//a" "a//a" "." "a//.a" "a//a" "a//a" "a" False Nothing True
+"a//a/" "a//.a/" "a//.a/" "a//a/" "a//a/" "." "a//.a/" "a//a/" "a//a/" "a/" False Nothing True
+"a//a//" "a//.a//" "a//.a//" "a//a//" "a//a//" "." "a//.a//" "a//a//" "a//a//" "a//" False Nothing True
+"a//a/b" "a//.a/b" "a//.a/b" "a//a/b" "a//a/b" "b" "a//.a/b" "a//a/b" "a//a/b" "a/b" False Nothing False
+"a//a/b/" "a//.a/b/" "a//.a/b/" "a//a/b/" "a//a/b/" "b/" "a//.a/b/" "a//a/b/" "a//a/b/" "a/b/" False Nothing False
+"a//a//b" "a//.a//b" "a//.a//b" "a//a//b" "a//a//b" "b" "a//.a//b" "a//a//b" "a//a//b" "a//b" False Nothing False
+"/a" "a//./a" "a//./a" "/a" "a///a" "/a" "a//./a" "/a" "a///a" "/a" False Nothing False
+"//a" "a//.//a" "a//.//a" "//a" "a////a" "//a" "a//.//a" "//a" "a////a" "//a" False Nothing False
+"/a/b" "a//./a/b" "a//./a/b" "/a/b" "a///a/b" "/a/b" "a//./a/b" "/a/b" "a///a/b" "/a/b" False Nothing False
+"/ab" "a//./ab" "a//./ab" "/ab" "a///ab" "/ab" "a//./ab" "/ab" "a///ab" "/ab" False Nothing False
+"a//./a" "a//./a" "a//./a" "a//./a" "a//./a" "." "a//./a" "a//./a" "a//./a" "./a" False Nothing True
+"a//a/./b" "a//.a/./b" "a//.a/./b" "a//a/./b" "a//a/./b" "./b" "a//.a/./b" "a//a/./b" "a//a/./b" "a/./b" False Nothing False
+"a//a/../b" "a//.a/../b" "a//.a/../b" "a//a/../b" "a//a/../b" "../b" "a//.a/../b" "a//a/../b" "a//a/../b" "a/../b" False Nothing False
+"a//.b" "a//.b" "a//.b" "a//.b" "a//.b" ".b" "a//.b" "a//.b" "a//.b" ".b" False Nothing False
+"a//a." "a//.a." "a//.a." "a//a." "a//a." "a." "a//.a." "a//a." "a//a." "a." False Nothing False
+"a//a.b" "a//.a.b" "a//.a.b" "a//a.b" "a//a.b" "a.b" "a//.a.b" "a//a.b" "a//a.b" "a.b" False Nothing False
+"a//a.b/c" "a//.a.b/c" "a//.a.b/c" "a//a.b/c" "a//a.b/c" "a.b/c" "a//.a.b/c" "a//a.b/c" "a//a.b/c" "a.b/c" False Nothing False
+"a//a.b.c" "a//.a.b.c" "a//.a.b.c" "a//a.b.c" "a//a.b.c" "a.b.c" "a//.a.b.c" "a//a.b.c" "a//a.b.c" "a.b.c" False Nothing False
+"a//a/.b.c/" "a//.a/.b.c/" "a//.a/.b.c/" "a//a/.b.c/" "a//a/.b.c/" ".b.c/" "a//.a/.b.c/" "a//a/.b.c/" "a//a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "a//.C:\\a" "a//.C:\\a" "C:\\a" "a//C:\\a" "C:\\a" "a//.C:\\a" "C:\\a" "a//C:\\a" "C:\\a" False Nothing False
+"c:a" "a//.c:a" "a//.c:a" "c:a" "a//c:a" "c:a" "a//.c:a" "c:a" "a//c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "a//.\\\\s\\d\\e" "a//.\\\\s\\d\\e" "\\\\s\\d\\e" "a//\\\\s\\d\\e" "\\\\s\\d\\e" "a//.\\\\s\\d\\e" "\\\\s\\d\\e" "a//\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "a//.\\\\?\\C:\\a.b" "a//.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a//\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a//.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a//\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"a//nul.txt" "a//.nul.txt" "a//.nul.txt" "a//nul.txt" "a//nul.txt" "nul.txt" "a//.nul.txt" "a//nul.txt" "a//nul.txt" "nul.txt" False Nothing False
+"a//a b:c;d" "a//.a b:c;d" "a//.a b:c;d" "a//a b:c;d" "a//a b:c;d" "a b:c;d" "a//.a b:c;d" "a//a b:c;d" "a//a b:c;d" "a b:c;d" False Nothing False
+"a//\955/\1078.\26085" "a//.\955/\1078.\26085" "a//.\955/\1078.\26085" "a//\955/\1078.\26085" "a//\955/\1078.\26085" "\955/\1078.\26085" "a//.\955/\1078.\26085" "a//\955/\1078.\26085" "a//\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"a/b" "a/b" "a/b" "a/b" "a/b" "" "a/b" "a/" "a/" "b" False Nothing False
+"/" "a/b./" "a/b./" "/" "a/b\\/" "/" "a/b./" "/" "a//" "/b" False Nothing False
+"//" "a/b.//" "a/b.//" "//" "a/b\\//" "//" "a/b.//" "//" "a///" "//b" False Nothing False
+"///" "a/b.///" "a/b.///" "///" "a/b\\///" "///" "a/b.///" "///" "a////" "///b" False Nothing False
+"a/b\\." "a/b." "a/b." "a/b\\." "a/b\\." "." "a/b." "a/." "a/." ".\\b" False Nothing False
+"a/b\\.." "a/b.." "a/b.." "a/b\\.." "a/b\\.." ".." "a/b.." "a/.." "a/.." "..\\b" False Nothing False
+"a/b\\a" "a/b.a" "a/b.a" "a/b\\a" "a/b\\a" "a" "a/b.a" "a/a" "a/a" "a\\b" False Nothing False
+"a/b\\a/" "a/b.a/" "a/b.a/" "a/b\\a/" "a/b\\a/" "a/" "a/b.a/" "a/a/" "a/a/" "a/b" False Nothing False
+"a/b\\a//" "a/b.a//" "a/b.a//" "a/b\\a//" "a/b\\a//" "a//" "a/b.a//" "a/a//" "a/a//" "a//b" False Nothing False
+"a/b\\a/b" "a/b.a/b" "a/b.a/b" "a/b\\a/b" "a/b\\a/b" "." "a/b.a/b" "a/a/b" "a/a/b" "a/b\\b" False Nothing True
+"a/b\\a/b/" "a/b.a/b/" "a/b.a/b/" "a/b\\a/b/" "a/b\\a/b/" "." "a/b.a/b/" "a/a/b/" "a/a/b/" "a/b/b" False Nothing True
+"a/b\\a//b" "a/b.a//b" "a/b.a//b" "a/b\\a//b" "a/b\\a//b" "." "a/b.a//b" "a/a//b" "a/a//b" "a//b\\b" False Nothing True
+"/a" "a/b./a" "a/b./a" "/a" "a/b\\/a" "/a" "a/b./a" "/a" "a//a" "/a\\b" False Nothing False
+"//a" "a/b.//a" "a/b.//a" "//a" "a/b\\//a" "//a" "a/b.//a" "//a" "a///a" "//a\\b" False Nothing False
+"/a/b" "a/b./a/b" "a/b./a/b" "/a/b" "a/b\\/a/b" "/a/b" "a/b./a/b" "/a/b" "a//a/b" "/a/b\\b" False Nothing False
+"/ab" "a/b./ab" "a/b./ab" "/ab" "a/b\\/ab" "/ab" "a/b./ab" "/ab" "a//ab" "/ab\\b" False Nothing False
+"a/b\\./a" "a/b./a" "a/b./a" "a/b\\./a" "a/b\\./a" "./a" "a/b./a" "a/./a" "a/./a" "./a\\b" False Nothing False
+"a/b\\a/./b" "a/b.a/./b" "a/b.a/./b" "a/b\\a/./b" "a/b\\a/./b" "." "a/b.a/./b" "a/a/./b" "a/a/./b" "a/./b\\b" False Nothing True
+"a/b\\a/../b" "a/b.a/../b" "a/b.a/../b" "a/b\\a/../b" "a/b\\a/../b" "a/../b" "a/b.a/../b" "a/a/../b" "a/a/../b" "a/../b\\b" False Nothing False
+"a/b\\.b" "a/b.b" "a/b.b" "a/b\\.b" "a/b\\.b" ".b" "a/b.b" "a/.b" "a/.b" ".b\\b" False Nothing False
+"a/b\\a." "a/b.a." "a/b.a." "a/b\\a." "a/b\\a." "a." "a/b.a." "a/a." "a/a." "a.\\b" False Nothing False
+"a/b\\a.b" "a/b.a.b" "a/b.a.b" "a/b\\a.b" "a/b\\a.b" "a.b" "a/b.a.b" "a/a.b" "a/a.b" "a.b\\b" False Nothing False
+"a/b\\a.b/c" "a/b.a.b/c" "a/b.a.b/c" "a/b\\a.b/c" "a/b\\a.b/c" "a.b/c" "a/b.a.b/c" "a/a.b/c" "a/a.b/c" "a.b/c\\b" False Nothing False
+"a/b\\a.b.c" "a/b.a.b.c" "a/b.a.b.c" "a/b\\a.b.c" "a/b\\a.b.c" "a.b.c" "a/b.a.b.c" "a/a.b.c" "a/a.b.c" "a.b.c\\b" False Nothing False
+"a/b\\a/.b.c/" "a/b.a/.b.c/" "a/b.a/.b.c/" "a/b\\a/.b.c/" "a/b\\a/.b.c/" "a/.b.c/" "a/b.a/.b.c/" "a/a/.b.c/" "a/a/.b.c/" "a/.b.c/b" False Nothing False
+"C:\\a" "a/b.C:\\a" "a/b.C:\\a" "C:\\a" "a/b\\C:\\a" "C:\\a" "a/b.C:\\a" "C:\\a" "a/C:\\a" "C:\\a\\b" False Nothing False
+"c:a" "a/b.c:a" "a/b.c:a" "c:a" "a/b\\c:a" "c:a" "a/b.c:a" "c:a" "a/c:a" "c:a\\b" False Nothing False
+"\\\\s\\d\\e" "a/b.\\\\s\\d\\e" "a/b.\\\\s\\d\\e" "\\\\s\\d\\e" "a/b\\\\\\s\\d\\e" "\\\\s\\d\\e" "a/b.\\\\s\\d\\e" "\\\\s\\d\\e" "a/\\\\s\\d\\e" "\\\\s\\d\\e\\b" False Nothing False
+"\\\\?\\C:\\a.b" "a/b.\\\\?\\C:\\a.b" "a/b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\b" False Nothing False
+"a/b\\nul.txt" "a/b.nul.txt" "a/b.nul.txt" "a/b\\nul.txt" "a/b\\nul.txt" "nul.txt" "a/b.nul.txt" "a/nul.txt" "a/nul.txt" "nul.txt\\b" False Nothing False
+"a/b\\a b:c;d" "a/b.a b:c;d" "a/b.a b:c;d" "a/b\\a b:c;d" "a/b\\a b:c;d" "a b:c;d" "a/b.a b:c;d" "a/a b:c;d" "a/a b:c;d" "a b:c;d\\b" False Nothing False
+"a/b\\\955/\1078.\26085" "a/b.\955/\1078.\26085" "a/b.\955/\1078.\26085" "a/b\\\955/\1078.\26085" "a/b\\\955/\1078.\26085" "\955/\1078.\26085" "a/b.\955/\1078.\26085" "a/\955/\1078.\26085" "a/\955/\1078.\26085" "\955/\1078.\26085\\b" False Nothing False
+"a/b/" "a/b/" "a/b/" "a/b/" "a/b/" "" "a/b/" "a/b/" "a/b/" "" False Nothing False
+"/" "a/b/./" "a/b/./" "/" "a/b//" "/" "a/b/./" "/" "a/b//" "/" False Nothing False
+"//" "a/b/.//" "a/b/.//" "//" "a/b///" "//" "a/b/.//" "//" "a/b///" "//" False Nothing False
+"///" "a/b/.///" "a/b/.///" "///" "a/b////" "///" "a/b/.///" "///" "a/b////" "///" False Nothing False
+"a/b/." "a/b/." "a/b/." "a/b/." "a/b/." "." "a/b/." "a/b/." "a/b/." "." False Nothing False
+"a/b/.." "a/b/.." "a/b/.." "a/b/.." "a/b/.." ".." "a/b/.." "a/b/.." "a/b/.." ".." False Nothing False
+"a/b/a" "a/b/.a" "a/b/.a" "a/b/a" "a/b/a" "a" "a/b/.a" "a/b/a" "a/b/a" "a" False Nothing False
+"a/b/a/" "a/b/.a/" "a/b/.a/" "a/b/a/" "a/b/a/" "a/" "a/b/.a/" "a/b/a/" "a/b/a/" "a/" False Nothing False
+"a/b/a//" "a/b/.a//" "a/b/.a//" "a/b/a//" "a/b/a//" "a//" "a/b/.a//" "a/b/a//" "a/b/a//" "a//" False Nothing False
+"a/b/a/b" "a/b/.a/b" "a/b/.a/b" "a/b/a/b" "a/b/a/b" "." "a/b/.a/b" "a/b/a/b" "a/b/a/b" "a/b" False Nothing True
+"a/b/a/b/" "a/b/.a/b/" "a/b/.a/b/" "a/b/a/b/" "a/b/a/b/" "." "a/b/.a/b/" "a/b/a/b/" "a/b/a/b/" "a/b/" False Nothing True
+"a/b/a//b" "a/b/.a//b" "a/b/.a//b" "a/b/a//b" "a/b/a//b" "." "a/b/.a//b" "a/b/a//b" "a/b/a//b" "a//b" False Nothing True
+"/a" "a/b/./a" "a/b/./a" "/a" "a/b//a" "/a" "a/b/./a" "/a" "a/b//a" "/a" False Nothing False
+"//a" "a/b/.//a" "a/b/.//a" "//a" "a/b///a" "//a" "a/b/.//a" "//a" "a/b///a" "//a" False Nothing False
+"/a/b" "a/b/./a/b" "a/b/./a/b" "/a/b" "a/b//a/b" "/a/b" "a/b/./a/b" "/a/b" "a/b//a/b" "/a/b" False Nothing False
+"/ab" "a/b/./ab" "a/b/./ab" "/ab" "a/b//ab" "/ab" "a/b/./ab" "/ab" "a/b//ab" "/ab" False Nothing False
+"a/b/./a" "a/b/./a" "a/b/./a" "a/b/./a" "a/b/./a" "./a" "a/b/./a" "a/b/./a" "a/b/./a" "./a" False Nothing False
+"a/b/a/./b" "a/b/.a/./b" "a/b/.a/./b" "a/b/a/./b" "a/b/a/./b" "." "a/b/.a/./b" "a/b/a/./b" "a/b/a/./b" "a/./b" False Nothing True
+"a/b/a/../b" "a/b/.a/../b" "a/b/.a/../b" "a/b/a/../b" "a/b/a/../b" "a/../b" "a/b/.a/../b" "a/b/a/../b" "a/b/a/../b" "a/../b" False Nothing False
+"a/b/.b" "a/b/.b" "a/b/.b" "a/b/.b" "a/b/.b" ".b" "a/b/.b" "a/b/.b" "a/b/.b" ".b" False Nothing False
+"a/b/a." "a/b/.a." "a/b/.a." "a/b/a." "a/b/a." "a." "a/b/.a." "a/b/a." "a/b/a." "a." False Nothing False
+"a/b/a.b" "a/b/.a.b" "a/b/.a.b" "a/b/a.b" "a/b/a.b" "a.b" "a/b/.a.b" "a/b/a.b" "a/b/a.b" "a.b" False Nothing False
+"a/b/a.b/c" "a/b/.a.b/c" "a/b/.a.b/c" "a/b/a.b/c" "a/b/a.b/c" "a.b/c" "a/b/.a.b/c" "a/b/a.b/c" "a/b/a.b/c" "a.b/c" False Nothing False
+"a/b/a.b.c" "a/b/.a.b.c" "a/b/.a.b.c" "a/b/a.b.c" "a/b/a.b.c" "a.b.c" "a/b/.a.b.c" "a/b/a.b.c" "a/b/a.b.c" "a.b.c" False Nothing False
+"a/b/a/.b.c/" "a/b/.a/.b.c/" "a/b/.a/.b.c/" "a/b/a/.b.c/" "a/b/a/.b.c/" "a/.b.c/" "a/b/.a/.b.c/" "a/b/a/.b.c/" "a/b/a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "a/b/.C:\\a" "a/b/.C:\\a" "C:\\a" "a/b/C:\\a" "C:\\a" "a/b/.C:\\a" "C:\\a" "a/b/C:\\a" "C:\\a" False Nothing False
+"c:a" "a/b/.c:a" "a/b/.c:a" "c:a" "a/b/c:a" "c:a" "a/b/.c:a" "c:a" "a/b/c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "a/b/.\\\\s\\d\\e" "a/b/.\\\\s\\d\\e" "\\\\s\\d\\e" "a/b/\\\\s\\d\\e" "\\\\s\\d\\e" "a/b/.\\\\s\\d\\e" "\\\\s\\d\\e" "a/b/\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "a/b/.\\\\?\\C:\\a.b" "a/b/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/b/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/b/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/b/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"a/b/nul.txt" "a/b/.nul.txt" "a/b/.nul.txt" "a/b/nul.txt" "a/b/nul.txt" "nul.txt" "a/b/.nul.txt" "a/b/nul.txt" "a/b/nul.txt" "nul.txt" False Nothing False
+"a/b/a b:c;d" "a/b/.a b:c;d" "a/b/.a b:c;d" "a/b/a b:c;d" "a/b/a b:c;d" "a b:c;d" "a/b/.a b:c;d" "a/b/a b:c;d" "a/b/a b:c;d" "a b:c;d" False Nothing False
+"a/b/\955/\1078.\26085" "a/b/.\955/\1078.\26085" "a/b/.\955/\1078.\26085" "a/b/\955/\1078.\26085" "a/b/\955/\1078.\26085" "\955/\1078.\26085" "a/b/.\955/\1078.\26085" "a/b/\955/\1078.\26085" "a/b/\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"a//b" "a//b" "a//b" "a//b" "a//b" "" "a//b" "a//" "a//" "b" False Nothing False
+"/" "a//b./" "a//b./" "/" "a//b\\/" "/" "a//b./" "/" "a///" "/b" False Nothing False
+"//" "a//b.//" "a//b.//" "//" "a//b\\//" "//" "a//b.//" "//" "a////" "//b" False Nothing False
+"///" "a//b.///" "a//b.///" "///" "a//b\\///" "///" "a//b.///" "///" "a/////" "///b" False Nothing False
+"a//b\\." "a//b." "a//b." "a//b\\." "a//b\\." "." "a//b." "a//." "a//." ".\\b" False Nothing False
+"a//b\\.." "a//b.." "a//b.." "a//b\\.." "a//b\\.." ".." "a//b.." "a//.." "a//.." "..\\b" False Nothing False
+"a//b\\a" "a//b.a" "a//b.a" "a//b\\a" "a//b\\a" "a" "a//b.a" "a//a" "a//a" "a\\b" False Nothing False
+"a//b\\a/" "a//b.a/" "a//b.a/" "a//b\\a/" "a//b\\a/" "a/" "a//b.a/" "a//a/" "a//a/" "a/b" False Nothing False
+"a//b\\a//" "a//b.a//" "a//b.a//" "a//b\\a//" "a//b\\a//" "a//" "a//b.a//" "a//a//" "a//a//" "a//b" False Nothing False
+"a//b\\a/b" "a//b.a/b" "a//b.a/b" "a//b\\a/b" "a//b\\a/b" "." "a//b.a/b" "a//a/b" "a//a/b" "a/b\\b" False Nothing True
+"a//b\\a/b/" "a//b.a/b/" "a//b.a/b/" "a//b\\a/b/" "a//b\\a/b/" "." "a//b.a/b/" "a//a/b/" "a//a/b/" "a/b/b" False Nothing True
+"a//b\\a//b" "a//b.a//b" "a//b.a//b" "a//b\\a//b" "a//b\\a//b" "." "a//b.a//b" "a//a//b" "a//a//b" "a//b\\b" False Nothing True
+"/a" "a//b./a" "a//b./a" "/a" "a//b\\/a" "/a" "a//b./a" "/a" "a///a" "/a\\b" False Nothing False
+"//a" "a//b.//a" "a//b.//a" "//a" "a//b\\//a" "//a" "a//b.//a" "//a" "a////a" "//a\\b" False Nothing False
+"/a/b" "a//b./a/b" "a//b./a/b" "/a/b" "a//b\\/a/b" "/a/b" "a//b./a/b" "/a/b" "a///a/b" "/a/b\\b" False Nothing False
+"/ab" "a//b./ab" "a//b./ab" "/ab" "a//b\\/ab" "/ab" "a//b./ab" "/ab" "a///ab" "/ab\\b" False Nothing False
+"a//b\\./a" "a//b./a" "a//b./a" "a//b\\./a" "a//b\\./a" "./a" "a//b./a" "a//./a" "a//./a" "./a\\b" False Nothing False
+"a//b\\a/./b" "a//b.a/./b" "a//b.a/./b" "a//b\\a/./b" "a//b\\a/./b" "." "a//b.a/./b" "a//a/./b" "a//a/./b" "a/./b\\b" False Nothing True
+"a//b\\a/../b" "a//b.a/../b" "a//b.a/../b" "a//b\\a/../b" "a//b\\a/../b" "a/../b" "a//b.a/../b" "a//a/../b" "a//a/../b" "a/../b\\b" False Nothing False
+"a//b\\.b" "a//b.b" "a//b.b" "a//b\\.b" "a//b\\.b" ".b" "a//b.b" "a//.b" "a//.b" ".b\\b" False Nothing False
+"a//b\\a." "a//b.a." "a//b.a." "a//b\\a." "a//b\\a." "a." "a//b.a." "a//a." "a//a." "a.\\b" False Nothing False
+"a//b\\a.b" "a//b.a.b" "a//b.a.b" "a//b\\a.b" "a//b\\a.b" "a.b" "a//b.a.b" "a//a.b" "a//a.b" "a.b\\b" False Nothing False
+"a//b\\a.b/c" "a//b.a.b/c" "a//b.a.b/c" "a//b\\a.b/c" "a//b\\a.b/c" "a.b/c" "a//b.a.b/c" "a//a.b/c" "a//a.b/c" "a.b/c\\b" False Nothing False
+"a//b\\a.b.c" "a//b.a.b.c" "a//b.a.b.c" "a//b\\a.b.c" "a//b\\a.b.c" "a.b.c" "a//b.a.b.c" "a//a.b.c" "a//a.b.c" "a.b.c\\b" False Nothing False
+"a//b\\a/.b.c/" "a//b.a/.b.c/" "a//b.a/.b.c/" "a//b\\a/.b.c/" "a//b\\a/.b.c/" "a/.b.c/" "a//b.a/.b.c/" "a//a/.b.c/" "a//a/.b.c/" "a/.b.c/b" False Nothing False
+"C:\\a" "a//b.C:\\a" "a//b.C:\\a" "C:\\a" "a//b\\C:\\a" "C:\\a" "a//b.C:\\a" "C:\\a" "a//C:\\a" "C:\\a\\b" False Nothing False
+"c:a" "a//b.c:a" "a//b.c:a" "c:a" "a//b\\c:a" "c:a" "a//b.c:a" "c:a" "a//c:a" "c:a\\b" False Nothing False
+"\\\\s\\d\\e" "a//b.\\\\s\\d\\e" "a//b.\\\\s\\d\\e" "\\\\s\\d\\e" "a//b\\\\\\s\\d\\e" "\\\\s\\d\\e" "a//b.\\\\s\\d\\e" "\\\\s\\d\\e" "a//\\\\s\\d\\e" "\\\\s\\d\\e\\b" False Nothing False
+"\\\\?\\C:\\a.b" "a//b.\\\\?\\C:\\a.b" "a//b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a//b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a//b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a//\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\b" False Nothing False
+"a//b\\nul.txt" "a//b.nul.txt" "a//b.nul.txt" "a//b\\nul.txt" "a//b\\nul.txt" "nul.txt" "a//b.nul.txt" "a//nul.txt" "a//nul.txt" "nul.txt\\b" False Nothing False
+"a//b\\a b:c;d" "a//b.a b:c;d" "a//b.a b:c;d" "a//b\\a b:c;d" "a//b\\a b:c;d" "a b:c;d" "a//b.a b:c;d" "a//a b:c;d" "a//a b:c;d" "a b:c;d\\b" False Nothing False
+"a//b\\\955/\1078.\26085" "a//b.\955/\1078.\26085" "a//b.\955/\1078.\26085" "a//b\\\955/\1078.\26085" "a//b\\\955/\1078.\26085" "\955/\1078.\26085" "a//b.\955/\1078.\26085" "a//\955/\1078.\26085" "a//\955/\1078.\26085" "\955/\1078.\26085\\b" False Nothing False
+"/a" "/a" "/a" "/a" "/a" "" "/a" "/" "/" "a" False Nothing False
+"/" "/a./" "/a./" "/" "/a\\/" "/" "/a./" "/" "//" "/a" False Nothing False
+"//" "/a.//" "/a.//" "//" "/a\\//" "//" "/a.//" "//" "///" "//a" False Nothing False
+"///" "/a.///" "/a.///" "///" "/a\\///" "///" "/a.///" "///" "////" "///a" False Nothing False
+"/a\\." "/a." "/a." "/a\\." "/a\\." "." "/a." "/." "/." ".\\a" False Nothing False
+"/a\\.." "/a.." "/a.." "/a\\.." "/a\\.." ".." "/a.." "/.." "/.." "..\\a" False Nothing False
+"/a\\a" "/a.a" "/a.a" "/a\\a" "/a\\a" "a" "/a.a" "/a" "/a" "a\\a" False Nothing False
+"/a\\a/" "/a.a/" "/a.a/" "/a\\a/" "/a\\a/" "a/" "/a.a/" "/a/" "/a/" "a/a" False Nothing False
+"/a\\a//" "/a.a//" "/a.a//" "/a\\a//" "/a\\a//" "a//" "/a.a//" "/a//" "/a//" "a//a" False Nothing False
+"/a\\a/b" "/a.a/b" "/a.a/b" "/a\\a/b" "/a\\a/b" "a/b" "/a.a/b" "/a/b" "/a/b" "a/b\\a" False Nothing False
+"/a\\a/b/" "/a.a/b/" "/a.a/b/" "/a\\a/b/" "/a\\a/b/" "a/b/" "/a.a/b/" "/a/b/" "/a/b/" "a/b/a" False Nothing False
+"/a\\a//b" "/a.a//b" "/a.a//b" "/a\\a//b" "/a\\a//b" "a//b" "/a.a//b" "/a//b" "/a//b" "a//b\\a" False Nothing False
+"/a" "/a./a" "/a./a" "/a" "/a\\/a" "." "/a./a" "/a" "//a" "/a\\a" False Nothing True
+"//a" "/a.//a" "/a.//a" "//a" "/a\\//a" "//a" "/a.//a" "//a" "///a" "//a\\a" False Nothing False
+"/a/b" "/a./a/b" "/a./a/b" "/a/b" "/a\\/a/b" "b" "/a./a/b" "/a/b" "//a/b" "/a/b\\a" False Nothing False
+"/ab" "/a./ab" "/a./ab" "/ab" "/a\\/ab" "/ab" "/a./ab" "/ab" "//ab" "/ab\\a" False Nothing False
+"/a\\./a" "/a./a" "/a./a" "/a\\./a" "/a\\./a" "./a" "/a./a" "/./a" "/./a" "./a\\a" False Just "" False
+"/a\\a/./b" "/a.a/./b" "/a.a/./b" "/a\\a/./b" "/a\\a/./b" "a/./b" "/a.a/./b" "/a/./b" "/a/./b" "a/./b\\a" False Nothing False
+"/a\\a/../b" "/a.a/../b" "/a.a/../b" "/a\\a/../b" "/a\\a/../b" "a/../b" "/a.a/../b" "/a/../b" "/a/../b" "a/../b\\a" False Nothing False
+"/a\\.b" "/a.b" "/a.b" "/a\\.b" "/a\\.b" ".b" "/a.b" "/.b" "/.b" ".b\\a" False Nothing False
+"/a\\a." "/a.a." "/a.a." "/a\\a." "/a\\a." "a." "/a.a." "/a." "/a." "a.\\a" False Nothing False
+"/a\\a.b" "/a.a.b" "/a.a.b" "/a\\a.b" "/a\\a.b" "a.b" "/a.a.b" "/a.b" "/a.b" "a.b\\a" False Nothing False
+"/a\\a.b/c" "/a.a.b/c" "/a.a.b/c" "/a\\a.b/c" "/a\\a.b/c" "a.b/c" "/a.a.b/c" "/a.b/c" "/a.b/c" "a.b/c\\a" False Nothing False
+"/a\\a.b.c" "/a.a.b.c" "/a.a.b.c" "/a\\a.b.c" "/a\\a.b.c" "a.b.c" "/a.a.b.c" "/a.b.c" "/a.b.c" "a.b.c\\a" False Nothing False
+"/a\\a/.b.c/" "/a.a/.b.c/" "/a.a/.b.c/" "/a\\a/.b.c/" "/a\\a/.b.c/" "a/.b.c/" "/a.a/.b.c/" "/a/.b.c/" "/a/.b.c/" "a/.b.c/a" False Nothing False
+"C:\\a" "/a.C:\\a" "/a.C:\\a" "C:\\a" "/a\\C:\\a" "C:\\a" "/a.C:\\a" "C:\\a" "/C:\\a" "C:\\a\\a" False Nothing False
+"c:a" "/a.c:a" "/a.c:a" "c:a" "/a\\c:a" "c:a" "/a.c:a" "c:a" "/c:a" "c:a\\a" False Nothing False
+"\\\\s\\d\\e" "/a.\\\\s\\d\\e" "/a.\\\\s\\d\\e" "\\\\s\\d\\e" "/a\\\\\\s\\d\\e" "\\\\s\\d\\e" "/a.\\\\s\\d\\e" "\\\\s\\d\\e" "/\\\\s\\d\\e" "\\\\s\\d\\e\\a" False Nothing False
+"\\\\?\\C:\\a.b" "/a.\\\\?\\C:\\a.b" "/a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\a" False Nothing False
+"/a\\nul.txt" "/a.nul.txt" "/a.nul.txt" "/a\\nul.txt" "/a\\nul.txt" "nul.txt" "/a.nul.txt" "/nul.txt" "/nul.txt" "nul.txt\\a" False Nothing False
+"/a\\a b:c;d" "/a.a b:c;d" "/a.a b:c;d" "/a\\a b:c;d" "/a\\a b:c;d" "a b:c;d" "/a.a b:c;d" "/a b:c;d" "/a b:c;d" "a b:c;d\\a" False Nothing False
+"/a\\\955/\1078.\26085" "/a.\955/\1078.\26085" "/a.\955/\1078.\26085" "/a\\\955/\1078.\26085" "/a\\\955/\1078.\26085" "\955/\1078.\26085" "/a.\955/\1078.\26085" "/\955/\1078.\26085" "/\955/\1078.\26085" "\955/\1078.\26085\\a" False Nothing False
+"//a" "//a" "//a" "//a" "//a" "" "//a" "//a" "//a" "" False Nothing False
+"/" "//a\\./" "//a\\./" "/" "//a\\/" "/" "//a\\./" "/" "//a\\/" "/" False Nothing False
+"//" "//a\\.//" "//a\\.//" "//" "//a\\//" "//" "//a\\.//" "//" "//a\\//" "//" False Nothing False
+"///" "//a\\.///" "//a\\.///" "///" "//a\\///" "///" "//a\\.///" "///" "//a\\///" "///" False Nothing False
+"//a\\." "//a\\." "//a\\." "//a\\." "//a\\." "." "//a\\." "//a\\." "//a\\." "." False Nothing False
+"//a\\.." "//a\\.." "//a\\.." "//a\\.." "//a\\.." ".." "//a\\.." "//a\\.." "//a\\.." ".." False Nothing False
+"//a\\a" "//a\\.a" "//a\\.a" "//a\\a" "//a\\a" "a" "//a\\.a" "//a\\a" "//a\\a" "a" False Nothing False
+"//a\\a/" "//a\\.a/" "//a\\.a/" "//a\\a/" "//a\\a/" "a/" "//a\\.a/" "//a\\a/" "//a\\a/" "a/" False Nothing False
+"//a\\a//" "//a\\.a//" "//a\\.a//" "//a\\a//" "//a\\a//" "a//" "//a\\.a//" "//a\\a//" "//a\\a//" "a//" False Nothing False
+"//a\\a/b" "//a\\.a/b" "//a\\.a/b" "//a\\a/b" "//a\\a/b" "a/b" "//a\\.a/b" "//a\\a/b" "//a\\a/b" "a/b" False Nothing False
+"//a\\a/b/" "//a\\.a/b/" "//a\\.a/b/" "//a\\a/b/" "//a\\a/b/" "a/b/" "//a\\.a/b/" "//a\\a/b/" "//a\\a/b/" "a/b/" False Nothing False
+"//a\\a//b" "//a\\.a//b" "//a\\.a//b" "//a\\a//b" "//a\\a//b" "a//b" "//a\\.a//b" "//a\\a//b" "//a\\a//b" "a//b" False Nothing False
+"/a" "//a\\./a" "//a\\./a" "/a" "//a\\/a" "/a" "//a\\./a" "/a" "//a\\/a" "/a" False Nothing False
+"//a" "//a\\.//a" "//a\\.//a" "//a" "//a\\//a" "." "//a\\.//a" "//a" "//a\\//a" "//a" False Nothing True
+"/a/b" "//a\\./a/b" "//a\\./a/b" "/a/b" "//a\\/a/b" "/a/b" "//a\\./a/b" "/a/b" "//a\\/a/b" "/a/b" False Nothing False
+"/ab" "//a\\./ab" "//a\\./ab" "/ab" "//a\\/ab" "/ab" "//a\\./ab" "/ab" "//a\\/ab" "/ab" False Nothing False
+"//a\\./a" "//a\\./a" "//a\\./a" "//a\\./a" "//a\\./a" "./a" "//a\\./a" "//a\\./a" "//a\\./a" "./a" False Nothing False
+"//a\\a/./b" "//a\\.a/./b" "//a\\.a/./b" "//a\\a/./b" "//a\\a/./b" "a/./b" "//a\\.a/./b" "//a\\a/./b" "//a\\a/./b" "a/./b" False Nothing False
+"//a\\a/../b" "//a\\.a/../b" "//a\\.a/../b" "//a\\a/../b" "//a\\a/../b" "a/../b" "//a\\.a/../b" "//a\\a/../b" "//a\\a/../b" "a/../b" False Nothing False
+"//a\\.b" "//a\\.b" "//a\\.b" "//a\\.b" "//a\\.b" ".b" "//a\\.b" "//a\\.b" "//a\\.b" ".b" False Nothing False
+"//a\\a." "//a\\.a." "//a\\.a." "//a\\a." "//a\\a." "a." "//a\\.a." "//a\\a." "//a\\a." "a." False Nothing False
+"//a\\a.b" "//a\\.a.b" "//a\\.a.b" "//a\\a.b" "//a\\a.b" "a.b" "//a\\.a.b" "//a\\a.b" "//a\\a.b" "a.b" False Nothing False
+"//a\\a.b/c" "//a\\.a.b/c" "//a\\.a.b/c" "//a\\a.b/c" "//a\\a.b/c" "a.b/c" "//a\\.a.b/c" "//a\\a.b/c" "//a\\a.b/c" "a.b/c" False Nothing False
+"//a\\a.b.c" "//a\\.a.b.c" "//a\\.a.b.c" "//a\\a.b.c" "//a\\a.b.c" "a.b.c" "//a\\.a.b.c" "//a\\a.b.c" "//a\\a.b.c" "a.b.c" False Nothing False
+"//a\\a/.b.c/" "//a\\.a/.b.c/" "//a\\.a/.b.c/" "//a\\a/.b.c/" "//a\\a/.b.c/" "a/.b.c/" "//a\\.a/.b.c/" "//a\\a/.b.c/" "//a\\a/.b.c/" "a/.b.c/" False Nothing False
+"C:\\a" "//a\\.C:\\a" "//a\\.C:\\a" "C:\\a" "//a\\C:\\a" "C:\\a" "//a\\.C:\\a" "C:\\a" "//a\\C:\\a" "C:\\a" False Nothing False
+"c:a" "//a\\.c:a" "//a\\.c:a" "c:a" "//a\\c:a" "c:a" "//a\\.c:a" "c:a" "//a\\c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "//a\\.\\\\s\\d\\e" "//a\\.\\\\s\\d\\e" "\\\\s\\d\\e" "//a\\\\\\s\\d\\e" "\\\\s\\d\\e" "//a\\.\\\\s\\d\\e" "\\\\s\\d\\e" "//a\\\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "//a\\.\\\\?\\C:\\a.b" "//a\\.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "//a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "//a\\.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "//a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"//a\\nul.txt" "//a\\.nul.txt" "//a\\.nul.txt" "//a\\nul.txt" "//a\\nul.txt" "nul.txt" "//a\\.nul.txt" "//a\\nul.txt" "//a\\nul.txt" "nul.txt" False Nothing False
+"//a\\a b:c;d" "//a\\.a b:c;d" "//a\\.a b:c;d" "//a\\a b:c;d" "//a\\a b:c;d" "a b:c;d" "//a\\.a b:c;d" "//a\\a b:c;d" "//a\\a b:c;d" "a b:c;d" False Nothing False
+"//a\\\955/\1078.\26085" "//a\\.\955/\1078.\26085" "//a\\.\955/\1078.\26085" "//a\\\955/\1078.\26085" "//a\\\955/\1078.\26085" "\955/\1078.\26085" "//a\\.\955/\1078.\26085" "//a\\\955/\1078.\26085" "//a\\\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"/a/b" "/a/b" "/a/b" "/a/b" "/a/b" "" "/a/b" "/a/" "/a/" "b" False Nothing False
+"/" "/a/b./" "/a/b./" "/" "/a/b\\/" "/" "/a/b./" "/" "/a//" "/b" False Nothing False
+"//" "/a/b.//" "/a/b.//" "//" "/a/b\\//" "//" "/a/b.//" "//" "/a///" "//b" False Nothing False
+"///" "/a/b.///" "/a/b.///" "///" "/a/b\\///" "///" "/a/b.///" "///" "/a////" "///b" False Nothing False
+"/a/b\\." "/a/b." "/a/b." "/a/b\\." "/a/b\\." "." "/a/b." "/a/." "/a/." ".\\b" False Nothing False
+"/a/b\\.." "/a/b.." "/a/b.." "/a/b\\.." "/a/b\\.." ".." "/a/b.." "/a/.." "/a/.." "..\\b" False Nothing False
+"/a/b\\a" "/a/b.a" "/a/b.a" "/a/b\\a" "/a/b\\a" "a" "/a/b.a" "/a/a" "/a/a" "a\\b" False Nothing False
+"/a/b\\a/" "/a/b.a/" "/a/b.a/" "/a/b\\a/" "/a/b\\a/" "a/" "/a/b.a/" "/a/a/" "/a/a/" "a/b" False Nothing False
+"/a/b\\a//" "/a/b.a//" "/a/b.a//" "/a/b\\a//" "/a/b\\a//" "a//" "/a/b.a//" "/a/a//" "/a/a//" "a//b" False Nothing False
+"/a/b\\a/b" "/a/b.a/b" "/a/b.a/b" "/a/b\\a/b" "/a/b\\a/b" "a/b" "/a/b.a/b" "/a/a/b" "/a/a/b" "a/b\\b" False Nothing False
+"/a/b\\a/b/" "/a/b.a/b/" "/a/b.a/b/" "/a/b\\a/b/" "/a/b\\a/b/" "a/b/" "/a/b.a/b/" "/a/a/b/" "/a/a/b/" "a/b/b" False Nothing False
+"/a/b\\a//b" "/a/b.a//b" "/a/b.a//b" "/a/b\\a//b" "/a/b\\a//b" "a//b" "/a/b.a//b" "/a/a//b" "/a/a//b" "a//b\\b" False Nothing False
+"/a" "/a/b./a" "/a/b./a" "/a" "/a/b\\/a" "/a" "/a/b./a" "/a" "/a//a" "/a\\b" False Nothing False
+"//a" "/a/b.//a" "/a/b.//a" "//a" "/a/b\\//a" "//a" "/a/b.//a" "//a" "/a///a" "//a\\b" False Nothing False
+"/a/b" "/a/b./a/b" "/a/b./a/b" "/a/b" "/a/b\\/a/b" "." "/a/b./a/b" "/a/b" "/a//a/b" "/a/b\\b" False Nothing True
+"/ab" "/a/b./ab" "/a/b./ab" "/ab" "/a/b\\/ab" "/ab" "/a/b./ab" "/ab" "/a//ab" "/ab\\b" False Nothing False
+"/a/b\\./a" "/a/b./a" "/a/b./a" "/a/b\\./a" "/a/b\\./a" "./a" "/a/b./a" "/a/./a" "/a/./a" "./a\\b" False Nothing False
+"/a/b\\a/./b" "/a/b.a/./b" "/a/b.a/./b" "/a/b\\a/./b" "/a/b\\a/./b" "a/./b" "/a/b.a/./b" "/a/a/./b" "/a/a/./b" "a/./b\\b" False Nothing False
+"/a/b\\a/../b" "/a/b.a/../b" "/a/b.a/../b" "/a/b\\a/../b" "/a/b\\a/../b" "a/../b" "/a/b.a/../b" "/a/a/../b" "/a/a/../b" "a/../b\\b" False Nothing False
+"/a/b\\.b" "/a/b.b" "/a/b.b" "/a/b\\.b" "/a/b\\.b" ".b" "/a/b.b" "/a/.b" "/a/.b" ".b\\b" False Nothing False
+"/a/b\\a." "/a/b.a." "/a/b.a." "/a/b\\a." "/a/b\\a." "a." "/a/b.a." "/a/a." "/a/a." "a.\\b" False Nothing False
+"/a/b\\a.b" "/a/b.a.b" "/a/b.a.b" "/a/b\\a.b" "/a/b\\a.b" "a.b" "/a/b.a.b" "/a/a.b" "/a/a.b" "a.b\\b" False Nothing False
+"/a/b\\a.b/c" "/a/b.a.b/c" "/a/b.a.b/c" "/a/b\\a.b/c" "/a/b\\a.b/c" "a.b/c" "/a/b.a.b/c" "/a/a.b/c" "/a/a.b/c" "a.b/c\\b" False Nothing False
+"/a/b\\a.b.c" "/a/b.a.b.c" "/a/b.a.b.c" "/a/b\\a.b.c" "/a/b\\a.b.c" "a.b.c" "/a/b.a.b.c" "/a/a.b.c" "/a/a.b.c" "a.b.c\\b" False Nothing False
+"/a/b\\a/.b.c/" "/a/b.a/.b.c/" "/a/b.a/.b.c/" "/a/b\\a/.b.c/" "/a/b\\a/.b.c/" "a/.b.c/" "/a/b.a/.b.c/" "/a/a/.b.c/" "/a/a/.b.c/" "a/.b.c/b" False Nothing False
+"C:\\a" "/a/b.C:\\a" "/a/b.C:\\a" "C:\\a" "/a/b\\C:\\a" "C:\\a" "/a/b.C:\\a" "C:\\a" "/a/C:\\a" "C:\\a\\b" False Nothing False
+"c:a" "/a/b.c:a" "/a/b.c:a" "c:a" "/a/b\\c:a" "c:a" "/a/b.c:a" "c:a" "/a/c:a" "c:a\\b" False Nothing False
+"\\\\s\\d\\e" "/a/b.\\\\s\\d\\e" "/a/b.\\\\s\\d\\e" "\\\\s\\d\\e" "/a/b\\\\\\s\\d\\e" "\\\\s\\d\\e" "/a/b.\\\\s\\d\\e" "\\\\s\\d\\e" "/a/\\\\s\\d\\e" "\\\\s\\d\\e\\b" False Nothing False
+"\\\\?\\C:\\a.b" "/a/b.\\\\?\\C:\\a.b" "/a/b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/a/b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/a/b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/a/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\b" False Nothing False
+"/a/b\\nul.txt" "/a/b.nul.txt" "/a/b.nul.txt" "/a/b\\nul.txt" "/a/b\\nul.txt" "nul.txt" "/a/b.nul.txt" "/a/nul.txt" "/a/nul.txt" "nul.txt\\b" False Nothing False
+"/a/b\\a b:c;d" "/a/b.a b:c;d" "/a/b.a b:c;d" "/a/b\\a b:c;d" "/a/b\\a b:c;d" "a b:c;d" "/a/b.a b:c;d" "/a/a b:c;d" "/a/a b:c;d" "a b:c;d\\b" False Nothing False
+"/a/b\\\955/\1078.\26085" "/a/b.\955/\1078.\26085" "/a/b.\955/\1078.\26085" "/a/b\\\955/\1078.\26085" "/a/b\\\955/\1078.\26085" "\955/\1078.\26085" "/a/b.\955/\1078.\26085" "/a/\955/\1078.\26085" "/a/\955/\1078.\26085" "\955/\1078.\26085\\b" False Nothing False
+"/ab" "/ab" "/ab" "/ab" "/ab" "" "/ab" "/" "/" "ab" False Nothing False
+"/" "/ab./" "/ab./" "/" "/ab\\/" "/" "/ab./" "/" "//" "/ab" False Nothing False
+"//" "/ab.//" "/ab.//" "//" "/ab\\//" "//" "/ab.//" "//" "///" "//ab" False Nothing False
+"///" "/ab.///" "/ab.///" "///" "/ab\\///" "///" "/ab.///" "///" "////" "///ab" False Nothing False
+"/ab\\." "/ab." "/ab." "/ab\\." "/ab\\." "." "/ab." "/." "/." ".\\ab" False Nothing False
+"/ab\\.." "/ab.." "/ab.." "/ab\\.." "/ab\\.." ".." "/ab.." "/.." "/.." "..\\ab" False Nothing False
+"/ab\\a" "/ab.a" "/ab.a" "/ab\\a" "/ab\\a" "a" "/ab.a" "/a" "/a" "a\\ab" False Nothing False
+"/ab\\a/" "/ab.a/" "/ab.a/" "/ab\\a/" "/ab\\a/" "a/" "/ab.a/" "/a/" "/a/" "a/ab" False Nothing False
+"/ab\\a//" "/ab.a//" "/ab.a//" "/ab\\a//" "/ab\\a//" "a//" "/ab.a//" "/a//" "/a//" "a//ab" False Nothing False
+"/ab\\a/b" "/ab.a/b" "/ab.a/b" "/ab\\a/b" "/ab\\a/b" "a/b" "/ab.a/b" "/a/b" "/a/b" "a/b\\ab" False Nothing False
+"/ab\\a/b/" "/ab.a/b/" "/ab.a/b/" "/ab\\a/b/" "/ab\\a/b/" "a/b/" "/ab.a/b/" "/a/b/" "/a/b/" "a/b/ab" False Nothing False
+"/ab\\a//b" "/ab.a//b" "/ab.a//b" "/ab\\a//b" "/ab\\a//b" "a//b" "/ab.a//b" "/a//b" "/a//b" "a//b\\ab" False Nothing False
+"/a" "/ab./a" "/ab./a" "/a" "/ab\\/a" "/a" "/ab./a" "/a" "//a" "/a\\ab" False Nothing False
+"//a" "/ab.//a" "/ab.//a" "//a" "/ab\\//a" "//a" "/ab.//a" "//a" "///a" "//a\\ab" False Nothing False
+"/a/b" "/ab./a/b" "/ab./a/b" "/a/b" "/ab\\/a/b" "/a/b" "/ab./a/b" "/a/b" "//a/b" "/a/b\\ab" False Nothing False
+"/ab" "/ab./ab" "/ab./ab" "/ab" "/ab\\/ab" "." "/ab./ab" "/ab" "//ab" "/ab\\ab" False Nothing True
+"/ab\\./a" "/ab./a" "/ab./a" "/ab\\./a" "/ab\\./a" "./a" "/ab./a" "/./a" "/./a" "./a\\ab" False Nothing False
+"/ab\\a/./b" "/ab.a/./b" "/ab.a/./b" "/ab\\a/./b" "/ab\\a/./b" "a/./b" "/ab.a/./b" "/a/./b" "/a/./b" "a/./b\\ab" False Nothing False
+"/ab\\a/../b" "/ab.a/../b" "/ab.a/../b" "/ab\\a/../b" "/ab\\a/../b" "a/../b" "/ab.a/../b" "/a/../b" "/a/../b" "a/../b\\ab" False Nothing False
+"/ab\\.b" "/ab.b" "/ab.b" "/ab\\.b" "/ab\\.b" ".b" "/ab.b" "/.b" "/.b" ".b\\ab" False Nothing False
+"/ab\\a." "/ab.a." "/ab.a." "/ab\\a." "/ab\\a." "a." "/ab.a." "/a." "/a." "a.\\ab" False Nothing False
+"/ab\\a.b" "/ab.a.b" "/ab.a.b" "/ab\\a.b" "/ab\\a.b" "a.b" "/ab.a.b" "/a.b" "/a.b" "a.b\\ab" False Nothing False
+"/ab\\a.b/c" "/ab.a.b/c" "/ab.a.b/c" "/ab\\a.b/c" "/ab\\a.b/c" "a.b/c" "/ab.a.b/c" "/a.b/c" "/a.b/c" "a.b/c\\ab" False Nothing False
+"/ab\\a.b.c" "/ab.a.b.c" "/ab.a.b.c" "/ab\\a.b.c" "/ab\\a.b.c" "a.b.c" "/ab.a.b.c" "/a.b.c" "/a.b.c" "a.b.c\\ab" False Nothing False
+"/ab\\a/.b.c/" "/ab.a/.b.c/" "/ab.a/.b.c/" "/ab\\a/.b.c/" "/ab\\a/.b.c/" "a/.b.c/" "/ab.a/.b.c/" "/a/.b.c/" "/a/.b.c/" "a/.b.c/ab" False Nothing False
+"C:\\a" "/ab.C:\\a" "/ab.C:\\a" "C:\\a" "/ab\\C:\\a" "C:\\a" "/ab.C:\\a" "C:\\a" "/C:\\a" "C:\\a\\ab" False Nothing False
+"c:a" "/ab.c:a" "/ab.c:a" "c:a" "/ab\\c:a" "c:a" "/ab.c:a" "c:a" "/c:a" "c:a\\ab" False Nothing False
+"\\\\s\\d\\e" "/ab.\\\\s\\d\\e" "/ab.\\\\s\\d\\e" "\\\\s\\d\\e" "/ab\\\\\\s\\d\\e" "\\\\s\\d\\e" "/ab.\\\\s\\d\\e" "\\\\s\\d\\e" "/\\\\s\\d\\e" "\\\\s\\d\\e\\ab" False Nothing False
+"\\\\?\\C:\\a.b" "/ab.\\\\?\\C:\\a.b" "/ab.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/ab\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/ab.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\ab" False Nothing False
+"/ab\\nul.txt" "/ab.nul.txt" "/ab.nul.txt" "/ab\\nul.txt" "/ab\\nul.txt" "nul.txt" "/ab.nul.txt" "/nul.txt" "/nul.txt" "nul.txt\\ab" False Nothing False
+"/ab\\a b:c;d" "/ab.a b:c;d" "/ab.a b:c;d" "/ab\\a b:c;d" "/ab\\a b:c;d" "a b:c;d" "/ab.a b:c;d" "/a b:c;d" "/a b:c;d" "a b:c;d\\ab" False Nothing False
+"/ab\\\955/\1078.\26085" "/ab.\955/\1078.\26085" "/ab.\955/\1078.\26085" "/ab\\\955/\1078.\26085" "/ab\\\955/\1078.\26085" "\955/\1078.\26085" "/ab.\955/\1078.\26085" "/\955/\1078.\26085" "/\955/\1078.\26085" "\955/\1078.\26085\\ab" False Nothing False
+"./a" "./a" "./a" "./a" "./a" "" "./a" "./" "./" "a" False Nothing False
+"/" "./a./" "./a./" "/" "./a\\/" "/" "./a./" "/" ".//" "/a" False Nothing False
+"//" "./a.//" "./a.//" "//" "./a\\//" "//" "./a.//" "//" ".///" "//a" False Nothing False
+"///" "./a.///" "./a.///" "///" "./a\\///" "///" "./a.///" "///" ".////" "///a" False Nothing False
+"./a\\." "./a." "./a." "./a\\." "./a\\." "." "./a." "./." "./." ".\\a" False Nothing False
+"./a\\.." "./a.." "./a.." "./a\\.." "./a\\.." ".." "./a.." "./.." "./.." "..\\a" False Nothing False
+"./a\\a" "./a.a" "./a.a" "./a\\a" "./a\\a" "." "./a.a" "./a" "./a" "a\\a" False Nothing True
+"./a\\a/" "./a.a/" "./a.a/" "./a\\a/" "./a\\a/" "." "./a.a/" "./a/" "./a/" "a/a" False Nothing True
+"./a\\a//" "./a.a//" "./a.a//" "./a\\a//" "./a\\a//" "." "./a.a//" "./a//" "./a//" "a//a" False Nothing True
+"./a\\a/b" "./a.a/b" "./a.a/b" "./a\\a/b" "./a\\a/b" "a/b" "./a.a/b" "./a/b" "./a/b" "a/b\\a" False Nothing False
+"./a\\a/b/" "./a.a/b/" "./a.a/b/" "./a\\a/b/" "./a\\a/b/" "a/b/" "./a.a/b/" "./a/b/" "./a/b/" "a/b/a" False Nothing False
+"./a\\a//b" "./a.a//b" "./a.a//b" "./a\\a//b" "./a\\a//b" "a//b" "./a.a//b" "./a//b" "./a//b" "a//b\\a" False Nothing False
+"/a" "./a./a" "./a./a" "/a" "./a\\/a" "/a" "./a./a" "/a" ".//a" "/a\\a" False Nothing False
+"//a" "./a.//a" "./a.//a" "//a" "./a\\//a" "//a" "./a.//a" "//a" ".///a" "//a\\a" False Nothing False
+"/a/b" "./a./a/b" "./a./a/b" "/a/b" "./a\\/a/b" "/a/b" "./a./a/b" "/a/b" ".//a/b" "/a/b\\a" False Nothing False
+"/ab" "./a./ab" "./a./ab" "/ab" "./a\\/ab" "/ab" "./a./ab" "/ab" ".//ab" "/ab\\a" False Nothing False
+"./a\\./a" "./a./a" "./a./a" "./a\\./a" "./a\\./a" "." "./a./a" "././a" "././a" "./a\\a" False Just "" True
+"./a\\a/./b" "./a.a/./b" "./a.a/./b" "./a\\a/./b" "./a\\a/./b" "a/./b" "./a.a/./b" "./a/./b" "./a/./b" "a/./b\\a" False Nothing False
+"./a\\a/../b" "./a.a/../b" "./a.a/../b" "./a\\a/../b" "./a\\a/../b" "a/../b" "./a.a/../b" "./a/../b" "./a/../b" "a/../b\\a" False Nothing False
+"./a\\.b" "./a.b" "./a.b" "./a\\.b" "./a\\.b" ".b" "./a.b" "./.b" "./.b" ".b\\a" False Nothing False
+"./a\\a." "./a.a." "./a.a." "./a\\a." "./a\\a." "a." "./a.a." "./a." "./a." "a.\\a" False Nothing False
+"./a\\a.b" "./a.a.b" "./a.a.b" "./a\\a.b" "./a\\a.b" "a.b" "./a.a.b" "./a.b" "./a.b" "a.b\\a" False Nothing False
+"./a\\a.b/c" "./a.a.b/c" "./a.a.b/c" "./a\\a.b/c" "./a\\a.b/c" "a.b/c" "./a.a.b/c" "./a.b/c" "./a.b/c" "a.b/c\\a" False Nothing False
+"./a\\a.b.c" "./a.a.b.c" "./a.a.b.c" "./a\\a.b.c" "./a\\a.b.c" "a.b.c" "./a.a.b.c" "./a.b.c" "./a.b.c" "a.b.c\\a" False Nothing False
+"./a\\a/.b.c/" "./a.a/.b.c/" "./a.a/.b.c/" "./a\\a/.b.c/" "./a\\a/.b.c/" "a/.b.c/" "./a.a/.b.c/" "./a/.b.c/" "./a/.b.c/" "a/.b.c/a" False Nothing False
+"C:\\a" "./a.C:\\a" "./a.C:\\a" "C:\\a" "./a\\C:\\a" "C:\\a" "./a.C:\\a" "C:\\a" "./C:\\a" "C:\\a\\a" False Nothing False
+"c:a" "./a.c:a" "./a.c:a" "c:a" "./a\\c:a" "c:a" "./a.c:a" "c:a" "./c:a" "c:a\\a" False Nothing False
+"\\\\s\\d\\e" "./a.\\\\s\\d\\e" "./a.\\\\s\\d\\e" "\\\\s\\d\\e" "./a\\\\\\s\\d\\e" "\\\\s\\d\\e" "./a.\\\\s\\d\\e" "\\\\s\\d\\e" "./\\\\s\\d\\e" "\\\\s\\d\\e\\a" False Nothing False
+"\\\\?\\C:\\a.b" "./a.\\\\?\\C:\\a.b" "./a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "./a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "./a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "./\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\a" False Nothing False
+"./a\\nul.txt" "./a.nul.txt" "./a.nul.txt" "./a\\nul.txt" "./a\\nul.txt" "nul.txt" "./a.nul.txt" "./nul.txt" "./nul.txt" "nul.txt\\a" False Nothing False
+"./a\\a b:c;d" "./a.a b:c;d" "./a.a b:c;d" "./a\\a b:c;d" "./a\\a b:c;d" "a b:c;d" "./a.a b:c;d" "./a b:c;d" "./a b:c;d" "a b:c;d\\a" False Nothing False
+"./a\\\955/\1078.\26085" "./a.\955/\1078.\26085" "./a.\955/\1078.\26085" "./a\\\955/\1078.\26085" "./a\\\955/\1078.\26085" "\955/\1078.\26085" "./a.\955/\1078.\26085" "./\955/\1078.\26085" "./\955/\1078.\26085" "\955/\1078.\26085\\a" False Nothing False
+"a/./b" "a/./b" "a/./b" "a/./b" "a/./b" "" "a/./b" "a/./" "a/./" "b" False Nothing False
+"/" "a/./b./" "a/./b./" "/" "a/./b\\/" "/" "a/./b./" "/" "a/.//" "/b" False Nothing False
+"//" "a/./b.//" "a/./b.//" "//" "a/./b\\//" "//" "a/./b.//" "//" "a/.///" "//b" False Nothing False
+"///" "a/./b.///" "a/./b.///" "///" "a/./b\\///" "///" "a/./b.///" "///" "a/.////" "///b" False Nothing False
+"a/./b\\." "a/./b." "a/./b." "a/./b\\." "a/./b\\." "." "a/./b." "a/./." "a/./." ".\\b" False Nothing False
+"a/./b\\.." "a/./b.." "a/./b.." "a/./b\\.." "a/./b\\.." ".." "a/./b.." "a/./.." "a/./.." "..\\b" False Nothing False
+"a/./b\\a" "a/./b.a" "a/./b.a" "a/./b\\a" "a/./b\\a" "a" "a/./b.a" "a/./a" "a/./a" "a\\b" False Nothing False
+"a/./b\\a/" "a/./b.a/" "a/./b.a/" "a/./b\\a/" "a/./b\\a/" "a/" "a/./b.a/" "a/./a/" "a/./a/" "a/b" False Nothing False
+"a/./b\\a//" "a/./b.a//" "a/./b.a//" "a/./b\\a//" "a/./b\\a//" "a//" "a/./b.a//" "a/./a//" "a/./a//" "a//b" False Nothing False
+"a/./b\\a/b" "a/./b.a/b" "a/./b.a/b" "a/./b\\a/b" "a/./b\\a/b" "." "a/./b.a/b" "a/./a/b" "a/./a/b" "a/b\\b" False Nothing True
+"a/./b\\a/b/" "a/./b.a/b/" "a/./b.a/b/" "a/./b\\a/b/" "a/./b\\a/b/" "." "a/./b.a/b/" "a/./a/b/" "a/./a/b/" "a/b/b" False Nothing True
+"a/./b\\a//b" "a/./b.a//b" "a/./b.a//b" "a/./b\\a//b" "a/./b\\a//b" "." "a/./b.a//b" "a/./a//b" "a/./a//b" "a//b\\b" False Nothing True
+"/a" "a/./b./a" "a/./b./a" "/a" "a/./b\\/a" "/a" "a/./b./a" "/a" "a/.//a" "/a\\b" False Nothing False
+"//a" "a/./b.//a" "a/./b.//a" "//a" "a/./b\\//a" "//a" "a/./b.//a" "//a" "a/.///a" "//a\\b" False Nothing False
+"/a/b" "a/./b./a/b" "a/./b./a/b" "/a/b" "a/./b\\/a/b" "/a/b" "a/./b./a/b" "/a/b" "a/.//a/b" "/a/b\\b" False Nothing False
+"/ab" "a/./b./ab" "a/./b./ab" "/ab" "a/./b\\/ab" "/ab" "a/./b./ab" "/ab" "a/.//ab" "/ab\\b" False Nothing False
+"a/./b\\./a" "a/./b./a" "a/./b./a" "a/./b\\./a" "a/./b\\./a" "./a" "a/./b./a" "a/././a" "a/././a" "./a\\b" False Nothing False
+"a/./b\\a/./b" "a/./b.a/./b" "a/./b.a/./b" "a/./b\\a/./b" "a/./b\\a/./b" "." "a/./b.a/./b" "a/./a/./b" "a/./a/./b" "a/./b\\b" False Nothing True
+"a/./b\\a/../b" "a/./b.a/../b" "a/./b.a/../b" "a/./b\\a/../b" "a/./b\\a/../b" "a/../b" "a/./b.a/../b" "a/./a/../b" "a/./a/../b" "a/../b\\b" False Nothing False
+"a/./b\\.b" "a/./b.b" "a/./b.b" "a/./b\\.b" "a/./b\\.b" ".b" "a/./b.b" "a/./.b" "a/./.b" ".b\\b" False Nothing False
+"a/./b\\a." "a/./b.a." "a/./b.a." "a/./b\\a." "a/./b\\a." "a." "a/./b.a." "a/./a." "a/./a." "a.\\b" False Nothing False
+"a/./b\\a.b" "a/./b.a.b" "a/./b.a.b" "a/./b\\a.b" "a/./b\\a.b" "a.b" "a/./b.a.b" "a/./a.b" "a/./a.b" "a.b\\b" False Nothing False
+"a/./b\\a.b/c" "a/./b.a.b/c" "a/./b.a.b/c" "a/./b\\a.b/c" "a/./b\\a.b/c" "a.b/c" "a/./b.a.b/c" "a/./a.b/c" "a/./a.b/c" "a.b/c\\b" False Nothing False
+"a/./b\\a.b.c" "a/./b.a.b.c" "a/./b.a.b.c" "a/./b\\a.b.c" "a/./b\\a.b.c" "a.b.c" "a/./b.a.b.c" "a/./a.b.c" "a/./a.b.c" "a.b.c\\b" False Nothing False
+"a/./b\\a/.b.c/" "a/./b.a/.b.c/" "a/./b.a/.b.c/" "a/./b\\a/.b.c/" "a/./b\\a/.b.c/" "a/.b.c/" "a/./b.a/.b.c/" "a/./a/.b.c/" "a/./a/.b.c/" "a/.b.c/b" False Nothing False
+"C:\\a" "a/./b.C:\\a" "a/./b.C:\\a" "C:\\a" "a/./b\\C:\\a" "C:\\a" "a/./b.C:\\a" "C:\\a" "a/./C:\\a" "C:\\a\\b" False Nothing False
+"c:a" "a/./b.c:a" "a/./b.c:a" "c:a" "a/./b\\c:a" "c:a" "a/./b.c:a" "c:a" "a/./c:a" "c:a\\b" False Nothing False
+"\\\\s\\d\\e" "a/./b.\\\\s\\d\\e" "a/./b.\\\\s\\d\\e" "\\\\s\\d\\e" "a/./b\\\\\\s\\d\\e" "\\\\s\\d\\e" "a/./b.\\\\s\\d\\e" "\\\\s\\d\\e" "a/./\\\\s\\d\\e" "\\\\s\\d\\e\\b" False Nothing False
+"\\\\?\\C:\\a.b" "a/./b.\\\\?\\C:\\a.b" "a/./b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/./b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/./b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/./\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\b" False Nothing False
+"a/./b\\nul.txt" "a/./b.nul.txt" "a/./b.nul.txt" "a/./b\\nul.txt" "a/./b\\nul.txt" "nul.txt" "a/./b.nul.txt" "a/./nul.txt" "a/./nul.txt" "nul.txt\\b" False Nothing False
+"a/./b\\a b:c;d" "a/./b.a b:c;d" "a/./b.a b:c;d" "a/./b\\a b:c;d" "a/./b\\a b:c;d" "a b:c;d" "a/./b.a b:c;d" "a/./a b:c;d" "a/./a b:c;d" "a b:c;d\\b" False Nothing False
+"a/./b\\\955/\1078.\26085" "a/./b.\955/\1078.\26085" "a/./b.\955/\1078.\26085" "a/./b\\\955/\1078.\26085" "a/./b\\\955/\1078.\26085" "\955/\1078.\26085" "a/./b.\955/\1078.\26085" "a/./\955/\1078.\26085" "a/./\955/\1078.\26085" "\955/\1078.\26085\\b" False Nothing False
+"a/../b" "a/../b" "a/../b" "a/../b" "a/../b" "" "a/../b" "a/../" "a/../" "b" False Nothing False
+"/" "a/../b./" "a/../b./" "/" "a/../b\\/" "/" "a/../b./" "/" "a/..//" "/b" False Nothing False
+"//" "a/../b.//" "a/../b.//" "//" "a/../b\\//" "//" "a/../b.//" "//" "a/..///" "//b" False Nothing False
+"///" "a/../b.///" "a/../b.///" "///" "a/../b\\///" "///" "a/../b.///" "///" "a/..////" "///b" False Nothing False
+"a/../b\\." "a/../b." "a/../b." "a/../b\\." "a/../b\\." "." "a/../b." "a/../." "a/../." ".\\b" False Nothing False
+"a/../b\\.." "a/../b.." "a/../b.." "a/../b\\.." "a/../b\\.." ".." "a/../b.." "a/../.." "a/../.." "..\\b" False Nothing False
+"a/../b\\a" "a/../b.a" "a/../b.a" "a/../b\\a" "a/../b\\a" "a" "a/../b.a" "a/../a" "a/../a" "a\\b" False Nothing False
+"a/../b\\a/" "a/../b.a/" "a/../b.a/" "a/../b\\a/" "a/../b\\a/" "a/" "a/../b.a/" "a/../a/" "a/../a/" "a/b" False Nothing False
+"a/../b\\a//" "a/../b.a//" "a/../b.a//" "a/../b\\a//" "a/../b\\a//" "a//" "a/../b.a//" "a/../a//" "a/../a//" "a//b" False Nothing False
+"a/../b\\a/b" "a/../b.a/b" "a/../b.a/b" "a/../b\\a/b" "a/../b\\a/b" "a/b" "a/../b.a/b" "a/../a/b" "a/../a/b" "a/b\\b" False Nothing False
+"a/../b\\a/b/" "a/../b.a/b/" "a/../b.a/b/" "a/../b\\a/b/" "a/../b\\a/b/" "a/b/" "a/../b.a/b/" "a/../a/b/" "a/../a/b/" "a/b/b" False Nothing False
+"a/../b\\a//b" "a/../b.a//b" "a/../b.a//b" "a/../b\\a//b" "a/../b\\a//b" "a//b" "a/../b.a//b" "a/../a//b" "a/../a//b" "a//b\\b" False Nothing False
+"/a" "a/../b./a" "a/../b./a" "/a" "a/../b\\/a" "/a" "a/../b./a" "/a" "a/..//a" "/a\\b" False Nothing False
+"//a" "a/../b.//a" "a/../b.//a" "//a" "a/../b\\//a" "//a" "a/../b.//a" "//a" "a/..///a" "//a\\b" False Nothing False
+"/a/b" "a/../b./a/b" "a/../b./a/b" "/a/b" "a/../b\\/a/b" "/a/b" "a/../b./a/b" "/a/b" "a/..//a/b" "/a/b\\b" False Nothing False
+"/ab" "a/../b./ab" "a/../b./ab" "/ab" "a/../b\\/ab" "/ab" "a/../b./ab" "/ab" "a/..//ab" "/ab\\b" False Nothing False
+"a/../b\\./a" "a/../b./a" "a/../b./a" "a/../b\\./a" "a/../b\\./a" "./a" "a/../b./a" "a/.././a" "a/.././a" "./a\\b" False Nothing False
+"a/../b\\a/./b" "a/../b.a/./b" "a/../b.a/./b" "a/../b\\a/./b" "a/../b\\a/./b" "a/./b" "a/../b.a/./b" "a/../a/./b" "a/../a/./b" "a/./b\\b" False Nothing False
+"a/../b\\a/../b" "a/../b.a/../b" "a/../b.a/../b" "a/../b\\a/../b" "a/../b\\a/../b" "." "a/../b.a/../b" "a/../a/../b" "a/../a/../b" "a/../b\\b" False Nothing True
+"a/../b\\.b" "a/../b.b" "a/../b.b" "a/../b\\.b" "a/../b\\.b" ".b" "a/../b.b" "a/../.b" "a/../.b" ".b\\b" False Nothing False
+"a/../b\\a." "a/../b.a." "a/../b.a." "a/../b\\a." "a/../b\\a." "a." "a/../b.a." "a/../a." "a/../a." "a.\\b" False Nothing False
+"a/../b\\a.b" "a/../b.a.b" "a/../b.a.b" "a/../b\\a.b" "a/../b\\a.b" "a.b" "a/../b.a.b" "a/../a.b" "a/../a.b" "a.b\\b" False Nothing False
+"a/../b\\a.b/c" "a/../b.a.b/c" "a/../b.a.b/c" "a/../b\\a.b/c" "a/../b\\a.b/c" "a.b/c" "a/../b.a.b/c" "a/../a.b/c" "a/../a.b/c" "a.b/c\\b" False Nothing False
+"a/../b\\a.b.c" "a/../b.a.b.c" "a/../b.a.b.c" "a/../b\\a.b.c" "a/../b\\a.b.c" "a.b.c" "a/../b.a.b.c" "a/../a.b.c" "a/../a.b.c" "a.b.c\\b" False Nothing False
+"a/../b\\a/.b.c/" "a/../b.a/.b.c/" "a/../b.a/.b.c/" "a/../b\\a/.b.c/" "a/../b\\a/.b.c/" "a/.b.c/" "a/../b.a/.b.c/" "a/../a/.b.c/" "a/../a/.b.c/" "a/.b.c/b" False Nothing False
+"C:\\a" "a/../b.C:\\a" "a/../b.C:\\a" "C:\\a" "a/../b\\C:\\a" "C:\\a" "a/../b.C:\\a" "C:\\a" "a/../C:\\a" "C:\\a\\b" False Nothing False
+"c:a" "a/../b.c:a" "a/../b.c:a" "c:a" "a/../b\\c:a" "c:a" "a/../b.c:a" "c:a" "a/../c:a" "c:a\\b" False Nothing False
+"\\\\s\\d\\e" "a/../b.\\\\s\\d\\e" "a/../b.\\\\s\\d\\e" "\\\\s\\d\\e" "a/../b\\\\\\s\\d\\e" "\\\\s\\d\\e" "a/../b.\\\\s\\d\\e" "\\\\s\\d\\e" "a/../\\\\s\\d\\e" "\\\\s\\d\\e\\b" False Nothing False
+"\\\\?\\C:\\a.b" "a/../b.\\\\?\\C:\\a.b" "a/../b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/../b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/../b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/../\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\b" False Nothing False
+"a/../b\\nul.txt" "a/../b.nul.txt" "a/../b.nul.txt" "a/../b\\nul.txt" "a/../b\\nul.txt" "nul.txt" "a/../b.nul.txt" "a/../nul.txt" "a/../nul.txt" "nul.txt\\b" False Nothing False
+"a/../b\\a b:c;d" "a/../b.a b:c;d" "a/../b.a b:c;d" "a/../b\\a b:c;d" "a/../b\\a b:c;d" "a b:c;d" "a/../b.a b:c;d" "a/../a b:c;d" "a/../a b:c;d" "a b:c;d\\b" False Nothing False
+"a/../b\\\955/\1078.\26085" "a/../b.\955/\1078.\26085" "a/../b.\955/\1078.\26085" "a/../b\\\955/\1078.\26085" "a/../b\\\955/\1078.\26085" "\955/\1078.\26085" "a/../b.\955/\1078.\26085" "a/../\955/\1078.\26085" "a/../\955/\1078.\26085" "\955/\1078.\26085\\b" False Nothing False
+".b" ".b" "" ".b" ".b" "" "" "" ".b" ".b" False Nothing False
+"/" ".b./" "./" "/" ".b\\/" "/" "./" "/" "/.b" "/.b" False Nothing False
+"//" ".b.//" ".//" "//" ".b\\//" "//" ".//" "//" "//.b" "//.b" False Nothing False
+"///" ".b.///" ".///" "///" ".b\\///" "///" ".///" "///" "///.b" "///.b" False Nothing False
+".b\\." ".b." "." ".b\\." ".b\\." "." "." "." "..b" ".\\.b" False Nothing False
+".b\\.." ".b.." ".." ".b\\.." ".b\\.." ".." ".." ".." "...b" "..\\.b" False Nothing False
+".b\\a" ".b.a" ".a" ".b\\a" ".b\\a" "a" ".a" "a" "a.b" "a\\.b" False Nothing False
+".b\\a/" ".b.a/" ".a/" ".b\\a/" ".b\\a/" "a/" ".a/" "a/" "a/.b" "a/.b" False Nothing False
+".b\\a//" ".b.a//" ".a//" ".b\\a//" ".b\\a//" "a//" ".a//" "a//" "a//.b" "a//.b" False Nothing False
+".b\\a/b" ".b.a/b" ".a/b" ".b\\a/b" ".b\\a/b" "a/b" ".a/b" "a/b" "a/b.b" "a/b\\.b" False Nothing False
+".b\\a/b/" ".b.a/b/" ".a/b/" ".b\\a/b/" ".b\\a/b/" "a/b/" ".a/b/" "a/b/" "a/b/.b" "a/b/.b" False Nothing False
+".b\\a//b" ".b.a//b" ".a//b" ".b\\a//b" ".b\\a//b" "a//b" ".a//b" "a//b" "a//b.b" "a//b\\.b" False Nothing False
+"/a" ".b./a" "./a" "/a" ".b\\/a" "/a" "./a" "/a" "/a.b" "/a\\.b" False Nothing False
+"//a" ".b.//a" ".//a" "//a" ".b\\//a" "//a" ".//a" "//a" "//a\\.b" "//a\\.b" False Nothing False
+"/a/b" ".b./a/b" "./a/b" "/a/b" ".b\\/a/b" "/a/b" "./a/b" "/a/b" "/a/b.b" "/a/b\\.b" False Nothing False
+"/ab" ".b./ab" "./ab" "/ab" ".b\\/ab" "/ab" "./ab" "/ab" "/ab.b" "/ab\\.b" False Nothing False
+".b\\./a" ".b./a" "./a" ".b\\./a" ".b\\./a" "./a" "./a" "./a" "./a.b" "./a\\.b" False Nothing False
+".b\\a/./b" ".b.a/./b" ".a/./b" ".b\\a/./b" ".b\\a/./b" "a/./b" ".a/./b" "a/./b" "a/./b.b" "a/./b\\.b" False Nothing False
+".b\\a/../b" ".b.a/../b" ".a/../b" ".b\\a/../b" ".b\\a/../b" "a/../b" ".a/../b" "a/../b" "a/../b.b" "a/../b\\.b" False Nothing False
+".b\\.b" ".b.b" ".b" ".b\\.b" ".b\\.b" "." ".b" ".b" ".b.b" ".b\\.b" True Just "" True
+".b\\a." ".b.a." ".a." ".b\\a." ".b\\a." "a." ".a." "a." "a..b" "a.\\.b" False Nothing False
+".b\\a.b" ".b.a.b" ".a.b" ".b\\a.b" ".b\\a.b" "a.b" ".a.b" "a.b" "a.b.b" "a.b\\.b" True Just "a" False
+".b\\a.b/c" ".b.a.b/c" ".a.b/c" ".b\\a.b/c" ".b\\a.b/c" "a.b/c" ".a.b/c" "a.b/c" "a.b/c.b" "a.b/c\\.b" False Nothing False
+".b\\a.b.c" ".b.a.b.c" ".a.b.c" ".b\\a.b.c" ".b\\a.b.c" "a.b.c" ".a.b.c" "a.b.c" "a.b.c.b" "a.b.c\\.b" False Nothing False
+".b\\a/.b.c/" ".b.a/.b.c/" ".a/.b.c/" ".b\\a/.b.c/" ".b\\a/.b.c/" "a/.b.c/" ".a/.b.c/" "a/.b.c/" "a/.b.c/.b" "a/.b.c/.b" False Nothing False
+"C:\\a" ".b.C:\\a" ".C:\\a" "C:\\a" ".b\\C:\\a" "C:\\a" ".C:\\a" "C:\\a" "C:\\a.b" "C:\\a\\.b" False Nothing False
+"c:a" ".b.c:a" ".c:a" "c:a" ".b\\c:a" "c:a" ".c:a" "c:a" "c:a.b" "c:a\\.b" False Nothing False
+"\\\\s\\d\\e" ".b.\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" ".b\\\\\\s\\d\\e" "\\\\s\\d\\e" ".\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e.b" "\\\\s\\d\\e\\.b" False Nothing False
+"\\\\?\\C:\\a.b" ".b.\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" ".b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" ".\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b.b" "\\\\?\\C:\\a.b\\.b" True Just "\\\\?\\C:\\a" False
+".b\\nul.txt" ".b.nul.txt" ".nul.txt" ".b\\nul.txt" ".b\\nul.txt" "nul.txt" ".nul.txt" "nul.txt" "nul.txt.b" "nul.txt\\.b" False Nothing False
+".b\\a b:c;d" ".b.a b:c;d" ".a b:c;d" ".b\\a b:c;d" ".b\\a b:c;d" "a b:c;d" ".a b:c;d" "a b:c;d" "a b:c;d.b" "a b:c;d\\.b" False Nothing False
+".b\\\955/\1078.\26085" ".b.\955/\1078.\26085" ".\955/\1078.\26085" ".b\\\955/\1078.\26085" ".b\\\955/\1078.\26085" "\955/\1078.\26085" ".\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085.b" "\955/\1078.\26085\\.b" False Nothing False
+"a." "a." "a" "a." "a." "" "a" "" "." "a." False Nothing False
+"/" "a../" "a./" "/" "a.\\/" "/" "a./" "/" "/." "/a." False Nothing False
+"//" "a..//" "a.//" "//" "a.\\//" "//" "a.//" "//" "//." "//a." False Nothing False
+"///" "a..///" "a.///" "///" "a.\\///" "///" "a.///" "///" "///." "///a." False Nothing False
+"a.\\." "a.." "a." "a.\\." "a.\\." "." "a." "." ".." ".\\a." False Nothing False
+"a.\\.." "a..." "a.." "a.\\.." "a.\\.." ".." "a.." ".." "..." "..\\a." False Nothing False
+"a.\\a" "a..a" "a.a" "a.\\a" "a.\\a" "a" "a.a" "a" "a." "a\\a." False Nothing False
+"a.\\a/" "a..a/" "a.a/" "a.\\a/" "a.\\a/" "a/" "a.a/" "a/" "a/." "a/a." False Nothing False
+"a.\\a//" "a..a//" "a.a//" "a.\\a//" "a.\\a//" "a//" "a.a//" "a//" "a//." "a//a." False Nothing False
+"a.\\a/b" "a..a/b" "a.a/b" "a.\\a/b" "a.\\a/b" "a/b" "a.a/b" "a/b" "a/b." "a/b\\a." False Nothing False
+"a.\\a/b/" "a..a/b/" "a.a/b/" "a.\\a/b/" "a.\\a/b/" "a/b/" "a.a/b/" "a/b/" "a/b/." "a/b/a." False Nothing False
+"a.\\a//b" "a..a//b" "a.a//b" "a.\\a//b" "a.\\a//b" "a//b" "a.a//b" "a//b" "a//b." "a//b\\a." False Nothing False
+"/a" "a../a" "a./a" "/a" "a.\\/a" "/a" "a./a" "/a" "/a." "/a\\a." False Nothing False
+"//a" "a..//a" "a.//a" "//a" "a.\\//a" "//a" "a.//a" "//a" "//a\\." "//a\\a." False Nothing False
+"/a/b" "a../a/b" "a./a/b" "/a/b" "a.\\/a/b" "/a/b" "a./a/b" "/a/b" "/a/b." "/a/b\\a." False Nothing False
+"/ab" "a../ab" "a./ab" "/ab" "a.\\/ab" "/ab" "a./ab" "/ab" "/ab." "/ab\\a." False Nothing False
+"a.\\./a" "a../a" "a./a" "a.\\./a" "a.\\./a" "./a" "a./a" "./a" "./a." "./a\\a." False Nothing False
+"a.\\a/./b" "a..a/./b" "a.a/./b" "a.\\a/./b" "a.\\a/./b" "a/./b" "a.a/./b" "a/./b" "a/./b." "a/./b\\a." False Nothing False
+"a.\\a/../b" "a..a/../b" "a.a/../b" "a.\\a/../b" "a.\\a/../b" "a/../b" "a.a/../b" "a/../b" "a/../b." "a/../b\\a." False Nothing False
+"a.\\.b" "a..b" "a.b" "a.\\.b" "a.\\.b" ".b" "a.b" ".b" ".b." ".b\\a." False Nothing False
+"a.\\a." "a..a." "a.a." "a.\\a." "a.\\a." "." "a.a." "a." "a.." "a.\\a." False Nothing True
+"a.\\a.b" "a..a.b" "a.a.b" "a.\\a.b" "a.\\a.b" "a.b" "a.a.b" "a.b" "a.b." "a.b\\a." False Nothing False
+"a.\\a.b/c" "a..a.b/c" "a.a.b/c" "a.\\a.b/c" "a.\\a.b/c" "a.b/c" "a.a.b/c" "a.b/c" "a.b/c." "a.b/c\\a." False Nothing False
+"a.\\a.b.c" "a..a.b.c" "a.a.b.c" "a.\\a.b.c" "a.\\a.b.c" "a.b.c" "a.a.b.c" "a.b.c" "a.b.c." "a.b.c\\a." False Nothing False
+"a.\\a/.b.c/" "a..a/.b.c/" "a.a/.b.c/" "a.\\a/.b.c/" "a.\\a/.b.c/" "a/.b.c/" "a.a/.b.c/" "a/.b.c/" "a/.b.c/." "a/.b.c/a." False Nothing False
+"C:\\a" "a..C:\\a" "a.C:\\a" "C:\\a" "a.\\C:\\a" "C:\\a" "a.C:\\a" "C:\\a" "C:\\a." "C:\\a\\a." False Nothing False
+"c:a" "a..c:a" "a.c:a" "c:a" "a.\\c:a" "c:a" "a.c:a" "c:a" "c:a." "c:a\\a." False Nothing False
+"\\\\s\\d\\e" "a..\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "a.\\\\\\s\\d\\e" "\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e." "\\\\s\\d\\e\\a." False Nothing False
+"\\\\?\\C:\\a.b" "a..\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b." "\\\\?\\C:\\a.b\\a." False Nothing False
+"a.\\nul.txt" "a..nul.txt" "a.nul.txt" "a.\\nul.txt" "a.\\nul.txt" "nul.txt" "a.nul.txt" "nul.txt" "nul.txt." "nul.txt\\a." False Nothing False
+"a.\\a b:c;d" "a..a b:c;d" "a.a b:c;d" "a.\\a b:c;d" "a.\\a b:c;d" "a b:c;d" "a.a b:c;d" "a b:c;d" "a b:c;d." "a b:c;d\\a." False Nothing False
+"a.\\\955/\1078.\26085" "a..\955/\1078.\26085" "a.\955/\1078.\26085" "a.\\\955/\1078.\26085" "a.\\\955/\1078.\26085" "\955/\1078.\26085" "a.\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085." "\955/\1078.\26085\\a." False Nothing False
+"a.b" "a.b" "a" "a.b" "a.b" "" "a" "" ".b" "a.b" False Nothing False
+"/" "a.b./" "a./" "/" "a.b\\/" "/" "a./" "/" "/.b" "/a.b" False Nothing False
+"//" "a.b.//" "a.//" "//" "a.b\\//" "//" "a.//" "//" "//.b" "//a.b" False Nothing False
+"///" "a.b.///" "a.///" "///" "a.b\\///" "///" "a.///" "///" "///.b" "///a.b" False Nothing False
+"a.b\\." "a.b." "a." "a.b\\." "a.b\\." "." "a." "." "..b" ".\\a.b" False Nothing False
+"a.b\\.." "a.b.." "a.." "a.b\\.." "a.b\\.." ".." "a.." ".." "...b" "..\\a.b" False Nothing False
+"a.b\\a" "a.b.a" "a.a" "a.b\\a" "a.b\\a" "a" "a.a" "a" "a.b" "a\\a.b" False Nothing False
+"a.b\\a/" "a.b.a/" "a.a/" "a.b\\a/" "a.b\\a/" "a/" "a.a/" "a/" "a/.b" "a/a.b" False Nothing False
+"a.b\\a//" "a.b.a//" "a.a//" "a.b\\a//" "a.b\\a//" "a//" "a.a//" "a//" "a//.b" "a//a.b" False Nothing False
+"a.b\\a/b" "a.b.a/b" "a.a/b" "a.b\\a/b" "a.b\\a/b" "a/b" "a.a/b" "a/b" "a/b.b" "a/b\\a.b" False Nothing False
+"a.b\\a/b/" "a.b.a/b/" "a.a/b/" "a.b\\a/b/" "a.b\\a/b/" "a/b/" "a.a/b/" "a/b/" "a/b/.b" "a/b/a.b" False Nothing False
+"a.b\\a//b" "a.b.a//b" "a.a//b" "a.b\\a//b" "a.b\\a//b" "a//b" "a.a//b" "a//b" "a//b.b" "a//b\\a.b" False Nothing False
+"/a" "a.b./a" "a./a" "/a" "a.b\\/a" "/a" "a./a" "/a" "/a.b" "/a\\a.b" False Nothing False
+"//a" "a.b.//a" "a.//a" "//a" "a.b\\//a" "//a" "a.//a" "//a" "//a\\.b" "//a\\a.b" False Nothing False
+"/a/b" "a.b./a/b" "a./a/b" "/a/b" "a.b\\/a/b" "/a/b" "a./a/b" "/a/b" "/a/b.b" "/a/b\\a.b" False Nothing False
+"/ab" "a.b./ab" "a./ab" "/ab" "a.b\\/ab" "/ab" "a./ab" "/ab" "/ab.b" "/ab\\a.b" False Nothing False
+"a.b\\./a" "a.b./a" "a./a" "a.b\\./a" "a.b\\./a" "./a" "a./a" "./a" "./a.b" "./a\\a.b" False Nothing False
+"a.b\\a/./b" "a.b.a/./b" "a.a/./b" "a.b\\a/./b" "a.b\\a/./b" "a/./b" "a.a/./b" "a/./b" "a/./b.b" "a/./b\\a.b" False Nothing False
+"a.b\\a/../b" "a.b.a/../b" "a.a/../b" "a.b\\a/../b" "a.b\\a/../b" "a/../b" "a.a/../b" "a/../b" "a/../b.b" "a/../b\\a.b" False Nothing False
+"a.b\\.b" "a.b.b" "a.b" "a.b\\.b" "a.b\\.b" ".b" "a.b" ".b" ".b.b" ".b\\a.b" False Nothing False
+"a.b\\a." "a.b.a." "a.a." "a.b\\a." "a.b\\a." "a." "a.a." "a." "a..b" "a.\\a.b" False Nothing False
+"a.b\\a.b" "a.b.a.b" "a.a.b" "a.b\\a.b" "a.b\\a.b" "." "a.a.b" "a.b" "a.b.b" "a.b\\a.b" False Nothing True
+"a.b\\a.b/c" "a.b.a.b/c" "a.a.b/c" "a.b\\a.b/c" "a.b\\a.b/c" "c" "a.a.b/c" "a.b/c" "a.b/c.b" "a.b/c\\a.b" False Nothing False
+"a.b\\a.b.c" "a.b.a.b.c" "a.a.b.c" "a.b\\a.b.c" "a.b\\a.b.c" "a.b.c" "a.a.b.c" "a.b.c" "a.b.c.b" "a.b.c\\a.b" False Nothing False
+"a.b\\a/.b.c/" "a.b.a/.b.c/" "a.a/.b.c/" "a.b\\a/.b.c/" "a.b\\a/.b.c/" "a/.b.c/" "a.a/.b.c/" "a/.b.c/" "a/.b.c/.b" "a/.b.c/a.b" False Nothing False
+"C:\\a" "a.b.C:\\a" "a.C:\\a" "C:\\a" "a.b\\C:\\a" "C:\\a" "a.C:\\a" "C:\\a" "C:\\a.b" "C:\\a\\a.b" False Nothing False
+"c:a" "a.b.c:a" "a.c:a" "c:a" "a.b\\c:a" "c:a" "a.c:a" "c:a" "c:a.b" "c:a\\a.b" False Nothing False
+"\\\\s\\d\\e" "a.b.\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "a.b\\\\\\s\\d\\e" "\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e.b" "\\\\s\\d\\e\\a.b" False Nothing False
+"\\\\?\\C:\\a.b" "a.b.\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.b\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b.b" "\\\\?\\C:\\a.b\\a.b" False Nothing False
+"a.b\\nul.txt" "a.b.nul.txt" "a.nul.txt" "a.b\\nul.txt" "a.b\\nul.txt" "nul.txt" "a.nul.txt" "nul.txt" "nul.txt.b" "nul.txt\\a.b" False Nothing False
+"a.b\\a b:c;d" "a.b.a b:c;d" "a.a b:c;d" "a.b\\a b:c;d" "a.b\\a b:c;d" "a b:c;d" "a.a b:c;d" "a b:c;d" "a b:c;d.b" "a b:c;d\\a.b" False Nothing False
+"a.b\\\955/\1078.\26085" "a.b.\955/\1078.\26085" "a.\955/\1078.\26085" "a.b\\\955/\1078.\26085" "a.b\\\955/\1078.\26085" "\955/\1078.\26085" "a.\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085.b" "\955/\1078.\26085\\a.b" False Nothing False
+"a.b/c" "a.b/c" "a.b/c" "a.b/c" "a.b/c" "" "a.b/c" "a.b/" "a.b/" "c" False Nothing False
+"/" "a.b/c./" "a.b/c./" "/" "a.b/c\\/" "/" "a.b/c./" "/" "a.b//" "/c" False Nothing False
+"//" "a.b/c.//" "a.b/c.//" "//" "a.b/c\\//" "//" "a.b/c.//" "//" "a.b///" "//c" False Nothing False
+"///" "a.b/c.///" "a.b/c.///" "///" "a.b/c\\///" "///" "a.b/c.///" "///" "a.b////" "///c" False Nothing False
+"a.b/c\\." "a.b/c." "a.b/c." "a.b/c\\." "a.b/c\\." "." "a.b/c." "a.b/." "a.b/." ".\\c" False Nothing False
+"a.b/c\\.." "a.b/c.." "a.b/c.." "a.b/c\\.." "a.b/c\\.." ".." "a.b/c.." "a.b/.." "a.b/.." "..\\c" False Nothing False
+"a.b/c\\a" "a.b/c.a" "a.b/c.a" "a.b/c\\a" "a.b/c\\a" "a" "a.b/c.a" "a.b/a" "a.b/a" "a\\c" False Nothing False
+"a.b/c\\a/" "a.b/c.a/" "a.b/c.a/" "a.b/c\\a/" "a.b/c\\a/" "a/" "a.b/c.a/" "a.b/a/" "a.b/a/" "a/c" False Nothing False
+"a.b/c\\a//" "a.b/c.a//" "a.b/c.a//" "a.b/c\\a//" "a.b/c\\a//" "a//" "a.b/c.a//" "a.b/a//" "a.b/a//" "a//c" False Nothing False
+"a.b/c\\a/b" "a.b/c.a/b" "a.b/c.a/b" "a.b/c\\a/b" "a.b/c\\a/b" "a/b" "a.b/c.a/b" "a.b/a/b" "a.b/a/b" "a/b\\c" False Nothing False
+"a.b/c\\a/b/" "a.b/c.a/b/" "a.b/c.a/b/" "a.b/c\\a/b/" "a.b/c\\a/b/" "a/b/" "a.b/c.a/b/" "a.b/a/b/" "a.b/a/b/" "a/b/c" False Nothing False
+"a.b/c\\a//b" "a.b/c.a//b" "a.b/c.a//b" "a.b/c\\a//b" "a.b/c\\a//b" "a//b" "a.b/c.a//b" "a.b/a//b" "a.b/a//b" "a//b\\c" False Nothing False
+"/a" "a.b/c./a" "a.b/c./a" "/a" "a.b/c\\/a" "/a" "a.b/c./a" "/a" "a.b//a" "/a\\c" False Nothing False
+"//a" "a.b/c.//a" "a.b/c.//a" "//a" "a.b/c\\//a" "//a" "a.b/c.//a" "//a" "a.b///a" "//a\\c" False Nothing False
+"/a/b" "a.b/c./a/b" "a.b/c./a/b" "/a/b" "a.b/c\\/a/b" "/a/b" "a.b/c./a/b" "/a/b" "a.b//a/b" "/a/b\\c" False Nothing False
+"/ab" "a.b/c./ab" "a.b/c./ab" "/ab" "a.b/c\\/ab" "/ab" "a.b/c./ab" "/ab" "a.b//ab" "/ab\\c" False Nothing False
+"a.b/c\\./a" "a.b/c./a" "a.b/c./a" "a.b/c\\./a" "a.b/c\\./a" "./a" "a.b/c./a" "a.b/./a" "a.b/./a" "./a\\c" False Nothing False
+"a.b/c\\a/./b" "a.b/c.a/./b" "a.b/c.a/./b" "a.b/c\\a/./b" "a.b/c\\a/./b" "a/./b" "a.b/c.a/./b" "a.b/a/./b" "a.b/a/./b" "a/./b\\c" False Nothing False
+"a.b/c\\a/../b" "a.b/c.a/../b" "a.b/c.a/../b" "a.b/c\\a/../b" "a.b/c\\a/../b" "a/../b" "a.b/c.a/../b" "a.b/a/../b" "a.b/a/../b" "a/../b\\c" False Nothing False
+"a.b/c\\.b" "a.b/c.b" "a.b/c.b" "a.b/c\\.b" "a.b/c\\.b" ".b" "a.b/c.b" "a.b/.b" "a.b/.b" ".b\\c" False Nothing False
+"a.b/c\\a." "a.b/c.a." "a.b/c.a." "a.b/c\\a." "a.b/c\\a." "a." "a.b/c.a." "a.b/a." "a.b/a." "a.\\c" False Nothing False
+"a.b/c\\a.b" "a.b/c.a.b" "a.b/c.a.b" "a.b/c\\a.b" "a.b/c\\a.b" "a.b" "a.b/c.a.b" "a.b/a.b" "a.b/a.b" "a.b\\c" False Nothing False
+"a.b/c\\a.b/c" "a.b/c.a.b/c" "a.b/c.a.b/c" "a.b/c\\a.b/c" "a.b/c\\a.b/c" "." "a.b/c.a.b/c" "a.b/a.b/c" "a.b/a.b/c" "a.b/c\\c" False Nothing True
+"a.b/c\\a.b.c" "a.b/c.a.b.c" "a.b/c.a.b.c" "a.b/c\\a.b.c" "a.b/c\\a.b.c" "a.b.c" "a.b/c.a.b.c" "a.b/a.b.c" "a.b/a.b.c" "a.b.c\\c" False Nothing False
+"a.b/c\\a/.b.c/" "a.b/c.a/.b.c/" "a.b/c.a/.b.c/" "a.b/c\\a/.b.c/" "a.b/c\\a/.b.c/" "a/.b.c/" "a.b/c.a/.b.c/" "a.b/a/.b.c/" "a.b/a/.b.c/" "a/.b.c/c" False Nothing False
+"C:\\a" "a.b/c.C:\\a" "a.b/c.C:\\a" "C:\\a" "a.b/c\\C:\\a" "C:\\a" "a.b/c.C:\\a" "C:\\a" "a.b/C:\\a" "C:\\a\\c" False Nothing False
+"c:a" "a.b/c.c:a" "a.b/c.c:a" "c:a" "a.b/c\\c:a" "c:a" "a.b/c.c:a" "c:a" "a.b/c:a" "c:a\\c" False Nothing False
+"\\\\s\\d\\e" "a.b/c.\\\\s\\d\\e" "a.b/c.\\\\s\\d\\e" "\\\\s\\d\\e" "a.b/c\\\\\\s\\d\\e" "\\\\s\\d\\e" "a.b/c.\\\\s\\d\\e" "\\\\s\\d\\e" "a.b/\\\\s\\d\\e" "\\\\s\\d\\e\\c" False Nothing False
+"\\\\?\\C:\\a.b" "a.b/c.\\\\?\\C:\\a.b" "a.b/c.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.b/c\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.b/c.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.b/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\c" False Nothing False
+"a.b/c\\nul.txt" "a.b/c.nul.txt" "a.b/c.nul.txt" "a.b/c\\nul.txt" "a.b/c\\nul.txt" "nul.txt" "a.b/c.nul.txt" "a.b/nul.txt" "a.b/nul.txt" "nul.txt\\c" False Nothing False
+"a.b/c\\a b:c;d" "a.b/c.a b:c;d" "a.b/c.a b:c;d" "a.b/c\\a b:c;d" "a.b/c\\a b:c;d" "a b:c;d" "a.b/c.a b:c;d" "a.b/a b:c;d" "a.b/a b:c;d" "a b:c;d\\c" False Nothing False
+"a.b/c\\\955/\1078.\26085" "a.b/c.\955/\1078.\26085" "a.b/c.\955/\1078.\26085" "a.b/c\\\955/\1078.\26085" "a.b/c\\\955/\1078.\26085" "\955/\1078.\26085" "a.b/c.\955/\1078.\26085" "a.b/\955/\1078.\26085" "a.b/\955/\1078.\26085" "\955/\1078.\26085\\c" False Nothing False
+"a.b.c" "a.b.c" "a.b" "a.b.c" "a.b.c" "" "a" "" ".c" "a.b.c" False Nothing False
+"/" "a.b.c./" "a.b./" "/" "a.b.c\\/" "/" "a./" "/" "/.c" "/a.b.c" False Nothing False
+"//" "a.b.c.//" "a.b.//" "//" "a.b.c\\//" "//" "a.//" "//" "//.c" "//a.b.c" False Nothing False
+"///" "a.b.c.///" "a.b.///" "///" "a.b.c\\///" "///" "a.///" "///" "///.c" "///a.b.c" False Nothing False
+"a.b.c\\." "a.b.c." "a.b." "a.b.c\\." "a.b.c\\." "." "a." "." "..c" ".\\a.b.c" False Nothing False
+"a.b.c\\.." "a.b.c.." "a.b.." "a.b.c\\.." "a.b.c\\.." ".." "a.." ".." "...c" "..\\a.b.c" False Nothing False
+"a.b.c\\a" "a.b.c.a" "a.b.a" "a.b.c\\a" "a.b.c\\a" "a" "a.a" "a" "a.c" "a\\a.b.c" False Nothing False
+"a.b.c\\a/" "a.b.c.a/" "a.b.a/" "a.b.c\\a/" "a.b.c\\a/" "a/" "a.a/" "a/" "a/.c" "a/a.b.c" False Nothing False
+"a.b.c\\a//" "a.b.c.a//" "a.b.a//" "a.b.c\\a//" "a.b.c\\a//" "a//" "a.a//" "a//" "a//.c" "a//a.b.c" False Nothing False
+"a.b.c\\a/b" "a.b.c.a/b" "a.b.a/b" "a.b.c\\a/b" "a.b.c\\a/b" "a/b" "a.a/b" "a/b" "a/b.c" "a/b\\a.b.c" False Nothing False
+"a.b.c\\a/b/" "a.b.c.a/b/" "a.b.a/b/" "a.b.c\\a/b/" "a.b.c\\a/b/" "a/b/" "a.a/b/" "a/b/" "a/b/.c" "a/b/a.b.c" False Nothing False
+"a.b.c\\a//b" "a.b.c.a//b" "a.b.a//b" "a.b.c\\a//b" "a.b.c\\a//b" "a//b" "a.a//b" "a//b" "a//b.c" "a//b\\a.b.c" False Nothing False
+"/a" "a.b.c./a" "a.b./a" "/a" "a.b.c\\/a" "/a" "a./a" "/a" "/a.c" "/a\\a.b.c" False Nothing False
+"//a" "a.b.c.//a" "a.b.//a" "//a" "a.b.c\\//a" "//a" "a.//a" "//a" "//a\\.c" "//a\\a.b.c" False Nothing False
+"/a/b" "a.b.c./a/b" "a.b./a/b" "/a/b" "a.b.c\\/a/b" "/a/b" "a./a/b" "/a/b" "/a/b.c" "/a/b\\a.b.c" False Nothing False
+"/ab" "a.b.c./ab" "a.b./ab" "/ab" "a.b.c\\/ab" "/ab" "a./ab" "/ab" "/ab.c" "/ab\\a.b.c" False Nothing False
+"a.b.c\\./a" "a.b.c./a" "a.b./a" "a.b.c\\./a" "a.b.c\\./a" "./a" "a./a" "./a" "./a.c" "./a\\a.b.c" False Nothing False
+"a.b.c\\a/./b" "a.b.c.a/./b" "a.b.a/./b" "a.b.c\\a/./b" "a.b.c\\a/./b" "a/./b" "a.a/./b" "a/./b" "a/./b.c" "a/./b\\a.b.c" False Nothing False
+"a.b.c\\a/../b" "a.b.c.a/../b" "a.b.a/../b" "a.b.c\\a/../b" "a.b.c\\a/../b" "a/../b" "a.a/../b" "a/../b" "a/../b.c" "a/../b\\a.b.c" False Nothing False
+"a.b.c\\.b" "a.b.c.b" "a.b.b" "a.b.c\\.b" "a.b.c\\.b" ".b" "a.b" ".b" ".b.c" ".b\\a.b.c" False Nothing False
+"a.b.c\\a." "a.b.c.a." "a.b.a." "a.b.c\\a." "a.b.c\\a." "a." "a.a." "a." "a..c" "a.\\a.b.c" False Nothing False
+"a.b.c\\a.b" "a.b.c.a.b" "a.b.a.b" "a.b.c\\a.b" "a.b.c\\a.b" "a.b" "a.a.b" "a.b" "a.b.c" "a.b\\a.b.c" False Nothing False
+"a.b.c\\a.b/c" "a.b.c.a.b/c" "a.b.a.b/c" "a.b.c\\a.b/c" "a.b.c\\a.b/c" "a.b/c" "a.a.b/c" "a.b/c" "a.b/c.c" "a.b/c\\a.b.c" False Nothing False
+"a.b.c\\a.b.c" "a.b.c.a.b.c" "a.b.a.b.c" "a.b.c\\a.b.c" "a.b.c\\a.b.c" "." "a.a.b.c" "a.b.c" "a.b.c.c" "a.b.c\\a.b.c" False Nothing True
+"a.b.c\\a/.b.c/" "a.b.c.a/.b.c/" "a.b.a/.b.c/" "a.b.c\\a/.b.c/" "a.b.c\\a/.b.c/" "a/.b.c/" "a.a/.b.c/" "a/.b.c/" "a/.b.c/.c" "a/.b.c/a.b.c" False Nothing False
+"C:\\a" "a.b.c.C:\\a" "a.b.C:\\a" "C:\\a" "a.b.c\\C:\\a" "C:\\a" "a.C:\\a" "C:\\a" "C:\\a.c" "C:\\a\\a.b.c" False Nothing False
+"c:a" "a.b.c.c:a" "a.b.c:a" "c:a" "a.b.c\\c:a" "c:a" "a.c:a" "c:a" "c:a.c" "c:a\\a.b.c" False Nothing False
+"\\\\s\\d\\e" "a.b.c.\\\\s\\d\\e" "a.b.\\\\s\\d\\e" "\\\\s\\d\\e" "a.b.c\\\\\\s\\d\\e" "\\\\s\\d\\e" "a.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e.c" "\\\\s\\d\\e\\a.b.c" False Nothing False
+"\\\\?\\C:\\a.b" "a.b.c.\\\\?\\C:\\a.b" "a.b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.b.c\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b.c" "\\\\?\\C:\\a.b\\a.b.c" False Nothing False
+"a.b.c\\nul.txt" "a.b.c.nul.txt" "a.b.nul.txt" "a.b.c\\nul.txt" "a.b.c\\nul.txt" "nul.txt" "a.nul.txt" "nul.txt" "nul.txt.c" "nul.txt\\a.b.c" False Nothing False
+"a.b.c\\a b:c;d" "a.b.c.a b:c;d" "a.b.a b:c;d" "a.b.c\\a b:c;d" "a.b.c\\a b:c;d" "a b:c;d" "a.a b:c;d" "a b:c;d" "a b:c;d.c" "a b:c;d\\a.b.c" False Nothing False
+"a.b.c\\\955/\1078.\26085" "a.b.c.\955/\1078.\26085" "a.b.\955/\1078.\26085" "a.b.c\\\955/\1078.\26085" "a.b.c\\\955/\1078.\26085" "\955/\1078.\26085" "a.\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085.c" "\955/\1078.\26085\\a.b.c" False Nothing False
+"a/.b.c/" "a/.b.c/" "a/.b.c/" "a/.b.c/" "a/.b.c/" "" "a/.b.c/" "a/.b.c/" "a/.b.c/" "" False Nothing False
+"/" "a/.b.c/./" "a/.b.c/./" "/" "a/.b.c//" "/" "a/.b.c/./" "/" "a/.b.c//" "/" False Nothing False
+"//" "a/.b.c/.//" "a/.b.c/.//" "//" "a/.b.c///" "//" "a/.b.c/.//" "//" "a/.b.c///" "//" False Nothing False
+"///" "a/.b.c/.///" "a/.b.c/.///" "///" "a/.b.c////" "///" "a/.b.c/.///" "///" "a/.b.c////" "///" False Nothing False
+"a/.b.c/." "a/.b.c/." "a/.b.c/." "a/.b.c/." "a/.b.c/." "." "a/.b.c/." "a/.b.c/." "a/.b.c/." "." False Nothing False
+"a/.b.c/.." "a/.b.c/.." "a/.b.c/.." "a/.b.c/.." "a/.b.c/.." ".." "a/.b.c/.." "a/.b.c/.." "a/.b.c/.." ".." False Nothing False
+"a/.b.c/a" "a/.b.c/.a" "a/.b.c/.a" "a/.b.c/a" "a/.b.c/a" "a" "a/.b.c/.a" "a/.b.c/a" "a/.b.c/a" "a" False Nothing False
+"a/.b.c/a/" "a/.b.c/.a/" "a/.b.c/.a/" "a/.b.c/a/" "a/.b.c/a/" "a/" "a/.b.c/.a/" "a/.b.c/a/" "a/.b.c/a/" "a/" False Nothing False
+"a/.b.c/a//" "a/.b.c/.a//" "a/.b.c/.a//" "a/.b.c/a//" "a/.b.c/a//" "a//" "a/.b.c/.a//" "a/.b.c/a//" "a/.b.c/a//" "a//" False Nothing False
+"a/.b.c/a/b" "a/.b.c/.a/b" "a/.b.c/.a/b" "a/.b.c/a/b" "a/.b.c/a/b" "a/b" "a/.b.c/.a/b" "a/.b.c/a/b" "a/.b.c/a/b" "a/b" False Nothing False
+"a/.b.c/a/b/" "a/.b.c/.a/b/" "a/.b.c/.a/b/" "a/.b.c/a/b/" "a/.b.c/a/b/" "a/b/" "a/.b.c/.a/b/" "a/.b.c/a/b/" "a/.b.c/a/b/" "a/b/" False Nothing False
+"a/.b.c/a//b" "a/.b.c/.a//b" "a/.b.c/.a//b" "a/.b.c/a//b" "a/.b.c/a//b" "a//b" "a/.b.c/.a//b" "a/.b.c/a//b" "a/.b.c/a//b" "a//b" False Nothing False
+"/a" "a/.b.c/./a" "a/.b.c/./a" "/a" "a/.b.c//a" "/a" "a/.b.c/./a" "/a" "a/.b.c//a" "/a" False Nothing False
+"//a" "a/.b.c/.//a" "a/.b.c/.//a" "//a" "a/.b.c///a" "//a" "a/.b.c/.//a" "//a" "a/.b.c///a" "//a" False Nothing False
+"/a/b" "a/.b.c/./a/b" "a/.b.c/./a/b" "/a/b" "a/.b.c//a/b" "/a/b" "a/.b.c/./a/b" "/a/b" "a/.b.c//a/b" "/a/b" False Nothing False
+"/ab" "a/.b.c/./ab" "a/.b.c/./ab" "/ab" "a/.b.c//ab" "/ab" "a/.b.c/./ab" "/ab" "a/.b.c//ab" "/ab" False Nothing False
+"a/.b.c/./a" "a/.b.c/./a" "a/.b.c/./a" "a/.b.c/./a" "a/.b.c/./a" "./a" "a/.b.c/./a" "a/.b.c/./a" "a/.b.c/./a" "./a" False Nothing False
+"a/.b.c/a/./b" "a/.b.c/.a/./b" "a/.b.c/.a/./b" "a/.b.c/a/./b" "a/.b.c/a/./b" "a/./b" "a/.b.c/.a/./b" "a/.b.c/a/./b" "a/.b.c/a/./b" "a/./b" False Nothing False
+"a/.b.c/a/../b" "a/.b.c/.a/../b" "a/.b.c/.a/../b" "a/.b.c/a/../b" "a/.b.c/a/../b" "a/../b" "a/.b.c/.a/../b" "a/.b.c/a/../b" "a/.b.c/a/../b" "a/../b" False Nothing False
+"a/.b.c/.b" "a/.b.c/.b" "a/.b.c/.b" "a/.b.c/.b" "a/.b.c/.b" ".b" "a/.b.c/.b" "a/.b.c/.b" "a/.b.c/.b" ".b" False Nothing False
+"a/.b.c/a." "a/.b.c/.a." "a/.b.c/.a." "a/.b.c/a." "a/.b.c/a." "a." "a/.b.c/.a." "a/.b.c/a." "a/.b.c/a." "a." False Nothing False
+"a/.b.c/a.b" "a/.b.c/.a.b" "a/.b.c/.a.b" "a/.b.c/a.b" "a/.b.c/a.b" "a.b" "a/.b.c/.a.b" "a/.b.c/a.b" "a/.b.c/a.b" "a.b" False Nothing False
+"a/.b.c/a.b/c" "a/.b.c/.a.b/c" "a/.b.c/.a.b/c" "a/.b.c/a.b/c" "a/.b.c/a.b/c" "a.b/c" "a/.b.c/.a.b/c" "a/.b.c/a.b/c" "a/.b.c/a.b/c" "a.b/c" False Nothing False
+"a/.b.c/a.b.c" "a/.b.c/.a.b.c" "a/.b.c/.a.b.c" "a/.b.c/a.b.c" "a/.b.c/a.b.c" "a.b.c" "a/.b.c/.a.b.c" "a/.b.c/a.b.c" "a/.b.c/a.b.c" "a.b.c" False Nothing False
+"a/.b.c/a/.b.c/" "a/.b.c/.a/.b.c/" "a/.b.c/.a/.b.c/" "a/.b.c/a/.b.c/" "a/.b.c/a/.b.c/" "." "a/.b.c/.a/.b.c/" "a/.b.c/a/.b.c/" "a/.b.c/a/.b.c/" "a/.b.c/" False Nothing True
+"C:\\a" "a/.b.c/.C:\\a" "a/.b.c/.C:\\a" "C:\\a" "a/.b.c/C:\\a" "C:\\a" "a/.b.c/.C:\\a" "C:\\a" "a/.b.c/C:\\a" "C:\\a" False Nothing False
+"c:a" "a/.b.c/.c:a" "a/.b.c/.c:a" "c:a" "a/.b.c/c:a" "c:a" "a/.b.c/.c:a" "c:a" "a/.b.c/c:a" "c:a" False Nothing False
+"\\\\s\\d\\e" "a/.b.c/.\\\\s\\d\\e" "a/.b.c/.\\\\s\\d\\e" "\\\\s\\d\\e" "a/.b.c/\\\\s\\d\\e" "\\\\s\\d\\e" "a/.b.c/.\\\\s\\d\\e" "\\\\s\\d\\e" "a/.b.c/\\\\s\\d\\e" "\\\\s\\d\\e" False Nothing False
+"\\\\?\\C:\\a.b" "a/.b.c/.\\\\?\\C:\\a.b" "a/.b.c/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/.b.c/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/.b.c/.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a/.b.c/\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" False Nothing False
+"a/.b.c/nul.txt" "a/.b.c/.nul.txt" "a/.b.c/.nul.txt" "a/.b.c/nul.txt" "a/.b.c/nul.txt" "nul.txt" "a/.b.c/.nul.txt" "a/.b.c/nul.txt" "a/.b.c/nul.txt" "nul.txt" False Nothing False
+"a/.b.c/a b:c;d" "a/.b.c/.a b:c;d" "a/.b.c/.a b:c;d" "a/.b.c/a b:c;d" "a/.b.c/a b:c;d" "a b:c;d" "a/.b.c/.a b:c;d" "a/.b.c/a b:c;d" "a/.b.c/a b:c;d" "a b:c;d" False Nothing False
+"a/.b.c/\955/\1078.\26085" "a/.b.c/.\955/\1078.\26085" "a/.b.c/.\955/\1078.\26085" "a/.b.c/\955/\1078.\26085" "a/.b.c/\955/\1078.\26085" "\955/\1078.\26085" "a/.b.c/.\955/\1078.\26085" "a/.b.c/\955/\1078.\26085" "a/.b.c/\955/\1078.\26085" "\955/\1078.\26085" False Nothing False
+"C:\\a" "C:\\a" "C:\\a" "C:\\a" "C:\\a" "" "C:\\a" "C:\\" "C:\\" "a" False Nothing False
+"/" "C:\\a./" "C:\\a./" "/" "C:\\a\\/" "/" "C:\\a./" "/" "C:\\/" "/a" False Nothing False
+"//" "C:\\a.//" "C:\\a.//" "//" "C:\\a\\//" "//" "C:\\a.//" "//" "C:\\//" "//a" False Nothing False
+"///" "C:\\a.///" "C:\\a.///" "///" "C:\\a\\///" "///" "C:\\a.///" "///" "C:\\///" "///a" False Nothing False
+"C:\\a\\." "C:\\a." "C:\\a." "C:\\a\\." "C:\\a\\." "." "C:\\a." "C:\\." "C:\\." ".\\a" False Nothing False
+"C:\\a\\.." "C:\\a.." "C:\\a.." "C:\\a\\.." "C:\\a\\.." ".." "C:\\a.." "C:\\.." "C:\\.." "..\\a" False Nothing False
+"C:\\a\\a" "C:\\a.a" "C:\\a.a" "C:\\a\\a" "C:\\a\\a" "a" "C:\\a.a" "C:\\a" "C:\\a" "a\\a" False Nothing False
+"C:\\a\\a/" "C:\\a.a/" "C:\\a.a/" "C:\\a\\a/" "C:\\a\\a/" "a/" "C:\\a.a/" "C:\\a/" "C:\\a/" "a/a" False Nothing False
+"C:\\a\\a//" "C:\\a.a//" "C:\\a.a//" "C:\\a\\a//" "C:\\a\\a//" "a//" "C:\\a.a//" "C:\\a//" "C:\\a//" "a//a" False Nothing False
+"C:\\a\\a/b" "C:\\a.a/b" "C:\\a.a/b" "C:\\a\\a/b" "C:\\a\\a/b" "a/b" "C:\\a.a/b" "C:\\a/b" "C:\\a/b" "a/b\\a" False Nothing False
+"C:\\a\\a/b/" "C:\\a.a/b/" "C:\\a.a/b/" "C:\\a\\a/b/" "C:\\a\\a/b/" "a/b/" "C:\\a.a/b/" "C:\\a/b/" "C:\\a/b/" "a/b/a" False Nothing False
+"C:\\a\\a//b" "C:\\a.a//b" "C:\\a.a//b" "C:\\a\\a//b" "C:\\a\\a//b" "a//b" "C:\\a.a//b" "C:\\a//b" "C:\\a//b" "a//b\\a" False Nothing False
+"/a" "C:\\a./a" "C:\\a./a" "/a" "C:\\a\\/a" "/a" "C:\\a./a" "/a" "C:\\/a" "/a\\a" False Nothing False
+"//a" "C:\\a.//a" "C:\\a.//a" "//a" "C:\\a\\//a" "//a" "C:\\a.//a" "//a" "C:\\//a" "//a\\a" False Nothing False
+"/a/b" "C:\\a./a/b" "C:\\a./a/b" "/a/b" "C:\\a\\/a/b" "/a/b" "C:\\a./a/b" "/a/b" "C:\\/a/b" "/a/b\\a" False Nothing False
+"/ab" "C:\\a./ab" "C:\\a./ab" "/ab" "C:\\a\\/ab" "/ab" "C:\\a./ab" "/ab" "C:\\/ab" "/ab\\a" False Nothing False
+"C:\\a\\./a" "C:\\a./a" "C:\\a./a" "C:\\a\\./a" "C:\\a\\./a" "./a" "C:\\a./a" "C:\\./a" "C:\\./a" "./a\\a" False Nothing False
+"C:\\a\\a/./b" "C:\\a.a/./b" "C:\\a.a/./b" "C:\\a\\a/./b" "C:\\a\\a/./b" "a/./b" "C:\\a.a/./b" "C:\\a/./b" "C:\\a/./b" "a/./b\\a" False Nothing False
+"C:\\a\\a/../b" "C:\\a.a/../b" "C:\\a.a/../b" "C:\\a\\a/../b" "C:\\a\\a/../b" "a/../b" "C:\\a.a/../b" "C:\\a/../b" "C:\\a/../b" "a/../b\\a" False Nothing False
+"C:\\a\\.b" "C:\\a.b" "C:\\a.b" "C:\\a\\.b" "C:\\a\\.b" ".b" "C:\\a.b" "C:\\.b" "C:\\.b" ".b\\a" False Nothing False
+"C:\\a\\a." "C:\\a.a." "C:\\a.a." "C:\\a\\a." "C:\\a\\a." "a." "C:\\a.a." "C:\\a." "C:\\a." "a.\\a" False Nothing False
+"C:\\a\\a.b" "C:\\a.a.b" "C:\\a.a.b" "C:\\a\\a.b" "C:\\a\\a.b" "a.b" "C:\\a.a.b" "C:\\a.b" "C:\\a.b" "a.b\\a" False Nothing False
+"C:\\a\\a.b/c" "C:\\a.a.b/c" "C:\\a.a.b/c" "C:\\a\\a.b/c" "C:\\a\\a.b/c" "a.b/c" "C:\\a.a.b/c" "C:\\a.b/c" "C:\\a.b/c" "a.b/c\\a" False Nothing False
+"C:\\a\\a.b.c" "C:\\a.a.b.c" "C:\\a.a.b.c" "C:\\a\\a.b.c" "C:\\a\\a.b.c" "a.b.c" "C:\\a.a.b.c" "C:\\a.b.c" "C:\\a.b.c" "a.b.c\\a" False Nothing False
+"C:\\a\\a/.b.c/" "C:\\a.a/.b.c/" "C:\\a.a/.b.c/" "C:\\a\\a/.b.c/" "C:\\a\\a/.b.c/" "a/.b.c/" "C:\\a.a/.b.c/" "C:\\a/.b.c/" "C:\\a/.b.c/" "a/.b.c/a" False Nothing False
+"C:\\a" "C:\\a.C:\\a" "C:\\a.C:\\a" "C:\\a" "C:\\a\\C:\\a" "." "C:\\a.C:\\a" "C:\\a" "C:\\C:\\a" "C:\\a\\a" False Nothing True
+"c:a" "C:\\a.c:a" "C:\\a.c:a" "c:a" "C:\\a\\c:a" "c:a" "C:\\a.c:a" "c:a" "C:\\c:a" "c:a\\a" False Nothing False
+"\\\\s\\d\\e" "C:\\a.\\\\s\\d\\e" "C:\\a.\\\\s\\d\\e" "\\\\s\\d\\e" "C:\\a\\\\\\s\\d\\e" "\\\\s\\d\\e" "C:\\a.\\\\s\\d\\e" "\\\\s\\d\\e" "C:\\\\\\s\\d\\e" "\\\\s\\d\\e\\a" False Nothing False
+"\\\\?\\C:\\a.b" "C:\\a.\\\\?\\C:\\a.b" "C:\\a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "C:\\a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "C:\\a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "C:\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\a" False Nothing False
+"C:\\a\\nul.txt" "C:\\a.nul.txt" "C:\\a.nul.txt" "C:\\a\\nul.txt" "C:\\a\\nul.txt" "nul.txt" "C:\\a.nul.txt" "C:\\nul.txt" "C:\\nul.txt" "nul.txt\\a" False Nothing False
+"C:\\a\\a b:c;d" "C:\\a.a b:c;d" "C:\\a.a b:c;d" "C:\\a\\a b:c;d" "C:\\a\\a b:c;d" "a b:c;d" "C:\\a.a b:c;d" "C:\\a b:c;d" "C:\\a b:c;d" "a b:c;d\\a" False Nothing False
+"C:\\a\\\955/\1078.\26085" "C:\\a.\955/\1078.\26085" "C:\\a.\955/\1078.\26085" "C:\\a\\\955/\1078.\26085" "C:\\a\\\955/\1078.\26085" "\955/\1078.\26085" "C:\\a.\955/\1078.\26085" "C:\\\955/\1078.\26085" "C:\\\955/\1078.\26085" "\955/\1078.\26085\\a" False Nothing False
+"c:a" "c:a" "c:a" "c:a" "c:a" "" "c:a" "c:" "c:" "a" False Nothing False
+"/" "c:a./" "c:a./" "/" "c:a\\/" "/" "c:a./" "/" "c:/" "/a" False Nothing False
+"//" "c:a.//" "c:a.//" "//" "c:a\\//" "//" "c:a.//" "//" "c://" "//a" False Nothing False
+"///" "c:a.///" "c:a.///" "///" "c:a\\///" "///" "c:a.///" "///" "c:///" "///a" False Nothing False
+"c:a\\." "c:a." "c:a." "c:a\\." "c:a\\." "." "c:a." "c:." "c:." ".\\a" False Nothing False
+"c:a\\.." "c:a.." "c:a.." "c:a\\.." "c:a\\.." ".." "c:a.." "c:.." "c:.." "..\\a" False Nothing False
+"c:a\\a" "c:a.a" "c:a.a" "c:a\\a" "c:a\\a" "a" "c:a.a" "c:a" "c:a" "a\\a" False Nothing False
+"c:a\\a/" "c:a.a/" "c:a.a/" "c:a\\a/" "c:a\\a/" "a/" "c:a.a/" "c:a/" "c:a/" "a/a" False Nothing False
+"c:a\\a//" "c:a.a//" "c:a.a//" "c:a\\a//" "c:a\\a//" "a//" "c:a.a//" "c:a//" "c:a//" "a//a" False Nothing False
+"c:a\\a/b" "c:a.a/b" "c:a.a/b" "c:a\\a/b" "c:a\\a/b" "a/b" "c:a.a/b" "c:a/b" "c:a/b" "a/b\\a" False Nothing False
+"c:a\\a/b/" "c:a.a/b/" "c:a.a/b/" "c:a\\a/b/" "c:a\\a/b/" "a/b/" "c:a.a/b/" "c:a/b/" "c:a/b/" "a/b/a" False Nothing False
+"c:a\\a//b" "c:a.a//b" "c:a.a//b" "c:a\\a//b" "c:a\\a//b" "a//b" "c:a.a//b" "c:a//b" "c:a//b" "a//b\\a" False Nothing False
+"/a" "c:a./a" "c:a./a" "/a" "c:a\\/a" "/a" "c:a./a" "/a" "c:/a" "/a\\a" False Nothing False
+"//a" "c:a.//a" "c:a.//a" "//a" "c:a\\//a" "//a" "c:a.//a" "//a" "c://a" "//a\\a" False Nothing False
+"/a/b" "c:a./a/b" "c:a./a/b" "/a/b" "c:a\\/a/b" "/a/b" "c:a./a/b" "/a/b" "c:/a/b" "/a/b\\a" False Nothing False
+"/ab" "c:a./ab" "c:a./ab" "/ab" "c:a\\/ab" "/ab" "c:a./ab" "/ab" "c:/ab" "/ab\\a" False Nothing False
+"c:a\\./a" "c:a./a" "c:a./a" "c:a\\./a" "c:a\\./a" "./a" "c:a./a" "c:./a" "c:./a" "./a\\a" False Nothing False
+"c:a\\a/./b" "c:a.a/./b" "c:a.a/./b" "c:a\\a/./b" "c:a\\a/./b" "a/./b" "c:a.a/./b" "c:a/./b" "c:a/./b" "a/./b\\a" False Nothing False
+"c:a\\a/../b" "c:a.a/../b" "c:a.a/../b" "c:a\\a/../b" "c:a\\a/../b" "a/../b" "c:a.a/../b" "c:a/../b" "c:a/../b" "a/../b\\a" False Nothing False
+"c:a\\.b" "c:a.b" "c:a.b" "c:a\\.b" "c:a\\.b" ".b" "c:a.b" "c:.b" "c:.b" ".b\\a" False Nothing False
+"c:a\\a." "c:a.a." "c:a.a." "c:a\\a." "c:a\\a." "a." "c:a.a." "c:a." "c:a." "a.\\a" False Nothing False
+"c:a\\a.b" "c:a.a.b" "c:a.a.b" "c:a\\a.b" "c:a\\a.b" "a.b" "c:a.a.b" "c:a.b" "c:a.b" "a.b\\a" False Nothing False
+"c:a\\a.b/c" "c:a.a.b/c" "c:a.a.b/c" "c:a\\a.b/c" "c:a\\a.b/c" "a.b/c" "c:a.a.b/c" "c:a.b/c" "c:a.b/c" "a.b/c\\a" False Nothing False
+"c:a\\a.b.c" "c:a.a.b.c" "c:a.a.b.c" "c:a\\a.b.c" "c:a\\a.b.c" "a.b.c" "c:a.a.b.c" "c:a.b.c" "c:a.b.c" "a.b.c\\a" False Nothing False
+"c:a\\a/.b.c/" "c:a.a/.b.c/" "c:a.a/.b.c/" "c:a\\a/.b.c/" "c:a\\a/.b.c/" "a/.b.c/" "c:a.a/.b.c/" "c:a/.b.c/" "c:a/.b.c/" "a/.b.c/a" False Nothing False
+"C:\\a" "c:a.C:\\a" "c:a.C:\\a" "C:\\a" "c:a\\C:\\a" "C:\\a" "c:a.C:\\a" "C:\\a" "c:C:\\a" "C:\\a\\a" False Nothing False
+"c:a" "c:a.c:a" "c:a.c:a" "c:a" "c:a\\c:a" "." "c:a.c:a" "c:a" "c:c:a" "c:a\\a" False Nothing True
+"\\\\s\\d\\e" "c:a.\\\\s\\d\\e" "c:a.\\\\s\\d\\e" "\\\\s\\d\\e" "c:a\\\\\\s\\d\\e" "\\\\s\\d\\e" "c:a.\\\\s\\d\\e" "\\\\s\\d\\e" "c:\\\\s\\d\\e" "\\\\s\\d\\e\\a" False Nothing False
+"\\\\?\\C:\\a.b" "c:a.\\\\?\\C:\\a.b" "c:a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "c:a\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "c:a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "c:\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\a" False Nothing False
+"c:a\\nul.txt" "c:a.nul.txt" "c:a.nul.txt" "c:a\\nul.txt" "c:a\\nul.txt" "nul.txt" "c:a.nul.txt" "c:nul.txt" "c:nul.txt" "nul.txt\\a" False Nothing False
+"c:a\\a b:c;d" "c:a.a b:c;d" "c:a.a b:c;d" "c:a\\a b:c;d" "c:a\\a b:c;d" "a b:c;d" "c:a.a b:c;d" "c:a b:c;d" "c:a b:c;d" "a b:c;d\\a" False Nothing False
+"c:a\\\955/\1078.\26085" "c:a.\955/\1078.\26085" "c:a.\955/\1078.\26085" "c:a\\\955/\1078.\26085" "c:a\\\955/\1078.\26085" "\955/\1078.\26085" "c:a.\955/\1078.\26085" "c:\955/\1078.\26085" "c:\955/\1078.\26085" "\955/\1078.\26085\\a" False Nothing False
+"\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "" "\\\\s\\d\\e" "\\\\s\\d\\" "\\\\s\\d\\" "e" False Nothing False
+"/" "\\\\s\\d\\e./" "\\\\s\\d\\e./" "/" "\\\\s\\d\\e\\/" "/" "\\\\s\\d\\e./" "/" "\\\\s\\d\\/" "/e" False Nothing False
+"//" "\\\\s\\d\\e.//" "\\\\s\\d\\e.//" "//" "\\\\s\\d\\e\\//" "//" "\\\\s\\d\\e.//" "//" "\\\\s\\d\\//" "//e" False Nothing False
+"///" "\\\\s\\d\\e.///" "\\\\s\\d\\e.///" "///" "\\\\s\\d\\e\\///" "///" "\\\\s\\d\\e.///" "///" "\\\\s\\d\\///" "///e" False Nothing False
+"\\\\s\\d\\e\\." "\\\\s\\d\\e." "\\\\s\\d\\e." "\\\\s\\d\\e\\." "\\\\s\\d\\e\\." "." "\\\\s\\d\\e." "\\\\s\\d\\." "\\\\s\\d\\." ".\\e" False Nothing False
+"\\\\s\\d\\e\\.." "\\\\s\\d\\e.." "\\\\s\\d\\e.." "\\\\s\\d\\e\\.." "\\\\s\\d\\e\\.." ".." "\\\\s\\d\\e.." "\\\\s\\d\\.." "\\\\s\\d\\.." "..\\e" False Nothing False
+"\\\\s\\d\\e\\a" "\\\\s\\d\\e.a" "\\\\s\\d\\e.a" "\\\\s\\d\\e\\a" "\\\\s\\d\\e\\a" "a" "\\\\s\\d\\e.a" "\\\\s\\d\\a" "\\\\s\\d\\a" "a\\e" False Nothing False
+"\\\\s\\d\\e\\a/" "\\\\s\\d\\e.a/" "\\\\s\\d\\e.a/" "\\\\s\\d\\e\\a/" "\\\\s\\d\\e\\a/" "a/" "\\\\s\\d\\e.a/" "\\\\s\\d\\a/" "\\\\s\\d\\a/" "a/e" False Nothing False
+"\\\\s\\d\\e\\a//" "\\\\s\\d\\e.a//" "\\\\s\\d\\e.a//" "\\\\s\\d\\e\\a//" "\\\\s\\d\\e\\a//" "a//" "\\\\s\\d\\e.a//" "\\\\s\\d\\a//" "\\\\s\\d\\a//" "a//e" False Nothing False
+"\\\\s\\d\\e\\a/b" "\\\\s\\d\\e.a/b" "\\\\s\\d\\e.a/b" "\\\\s\\d\\e\\a/b" "\\\\s\\d\\e\\a/b" "a/b" "\\\\s\\d\\e.a/b" "\\\\s\\d\\a/b" "\\\\s\\d\\a/b" "a/b\\e" False Nothing False
+"\\\\s\\d\\e\\a/b/" "\\\\s\\d\\e.a/b/" "\\\\s\\d\\e.a/b/" "\\\\s\\d\\e\\a/b/" "\\\\s\\d\\e\\a/b/" "a/b/" "\\\\s\\d\\e.a/b/" "\\\\s\\d\\a/b/" "\\\\s\\d\\a/b/" "a/b/e" False Nothing False
+"\\\\s\\d\\e\\a//b" "\\\\s\\d\\e.a//b" "\\\\s\\d\\e.a//b" "\\\\s\\d\\e\\a//b" "\\\\s\\d\\e\\a//b" "a//b" "\\\\s\\d\\e.a//b" "\\\\s\\d\\a//b" "\\\\s\\d\\a//b" "a//b\\e" False Nothing False
+"/a" "\\\\s\\d\\e./a" "\\\\s\\d\\e./a" "/a" "\\\\s\\d\\e\\/a" "/a" "\\\\s\\d\\e./a" "/a" "\\\\s\\d\\/a" "/a\\e" False Nothing False
+"//a" "\\\\s\\d\\e.//a" "\\\\s\\d\\e.//a" "//a" "\\\\s\\d\\e\\//a" "//a" "\\\\s\\d\\e.//a" "//a" "\\\\s\\d\\//a" "//a\\e" False Nothing False
+"/a/b" "\\\\s\\d\\e./a/b" "\\\\s\\d\\e./a/b" "/a/b" "\\\\s\\d\\e\\/a/b" "/a/b" "\\\\s\\d\\e./a/b" "/a/b" "\\\\s\\d\\/a/b" "/a/b\\e" False Nothing False
+"/ab" "\\\\s\\d\\e./ab" "\\\\s\\d\\e./ab" "/ab" "\\\\s\\d\\e\\/ab" "/ab" "\\\\s\\d\\e./ab" "/ab" "\\\\s\\d\\/ab" "/ab\\e" False Nothing False
+"\\\\s\\d\\e\\./a" "\\\\s\\d\\e./a" "\\\\s\\d\\e./a" "\\\\s\\d\\e\\./a" "\\\\s\\d\\e\\./a" "./a" "\\\\s\\d\\e./a" "\\\\s\\d\\./a" "\\\\s\\d\\./a" "./a\\e" False Nothing False
+"\\\\s\\d\\e\\a/./b" "\\\\s\\d\\e.a/./b" "\\\\s\\d\\e.a/./b" "\\\\s\\d\\e\\a/./b" "\\\\s\\d\\e\\a/./b" "a/./b" "\\\\s\\d\\e.a/./b" "\\\\s\\d\\a/./b" "\\\\s\\d\\a/./b" "a/./b\\e" False Nothing False
+"\\\\s\\d\\e\\a/../b" "\\\\s\\d\\e.a/../b" "\\\\s\\d\\e.a/../b" "\\\\s\\d\\e\\a/../b" "\\\\s\\d\\e\\a/../b" "a/../b" "\\\\s\\d\\e.a/../b" "\\\\s\\d\\a/../b" "\\\\s\\d\\a/../b" "a/../b\\e" False Nothing False
+"\\\\s\\d\\e\\.b" "\\\\s\\d\\e.b" "\\\\s\\d\\e.b" "\\\\s\\d\\e\\.b" "\\\\s\\d\\e\\.b" ".b" "\\\\s\\d\\e.b" "\\\\s\\d\\.b" "\\\\s\\d\\.b" ".b\\e" False Nothing False
+"\\\\s\\d\\e\\a." "\\\\s\\d\\e.a." "\\\\s\\d\\e.a." "\\\\s\\d\\e\\a." "\\\\s\\d\\e\\a." "a." "\\\\s\\d\\e.a." "\\\\s\\d\\a." "\\\\s\\d\\a." "a.\\e" False Nothing False
+"\\\\s\\d\\e\\a.b" "\\\\s\\d\\e.a.b" "\\\\s\\d\\e.a.b" "\\\\s\\d\\e\\a.b" "\\\\s\\d\\e\\a.b" "a.b" "\\\\s\\d\\e.a.b" "\\\\s\\d\\a.b" "\\\\s\\d\\a.b" "a.b\\e" False Nothing False
+"\\\\s\\d\\e\\a.b/c" "\\\\s\\d\\e.a.b/c" "\\\\s\\d\\e.a.b/c" "\\\\s\\d\\e\\a.b/c" "\\\\s\\d\\e\\a.b/c" "a.b/c" "\\\\s\\d\\e.a.b/c" "\\\\s\\d\\a.b/c" "\\\\s\\d\\a.b/c" "a.b/c\\e" False Nothing False
+"\\\\s\\d\\e\\a.b.c" "\\\\s\\d\\e.a.b.c" "\\\\s\\d\\e.a.b.c" "\\\\s\\d\\e\\a.b.c" "\\\\s\\d\\e\\a.b.c" "a.b.c" "\\\\s\\d\\e.a.b.c" "\\\\s\\d\\a.b.c" "\\\\s\\d\\a.b.c" "a.b.c\\e" False Nothing False
+"\\\\s\\d\\e\\a/.b.c/" "\\\\s\\d\\e.a/.b.c/" "\\\\s\\d\\e.a/.b.c/" "\\\\s\\d\\e\\a/.b.c/" "\\\\s\\d\\e\\a/.b.c/" "a/.b.c/" "\\\\s\\d\\e.a/.b.c/" "\\\\s\\d\\a/.b.c/" "\\\\s\\d\\a/.b.c/" "a/.b.c/e" False Nothing False
+"C:\\a" "\\\\s\\d\\e.C:\\a" "\\\\s\\d\\e.C:\\a" "C:\\a" "\\\\s\\d\\e\\C:\\a" "C:\\a" "\\\\s\\d\\e.C:\\a" "C:\\a" "\\\\s\\d\\C:\\a" "C:\\a\\e" False Nothing False
+"c:a" "\\\\s\\d\\e.c:a" "\\\\s\\d\\e.c:a" "c:a" "\\\\s\\d\\e\\c:a" "c:a" "\\\\s\\d\\e.c:a" "c:a" "\\\\s\\d\\c:a" "c:a\\e" False Nothing False
+"\\\\s\\d\\e" "\\\\s\\d\\e.\\\\s\\d\\e" "\\\\s\\d\\e.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e\\\\\\s\\d\\e" "." "\\\\s\\d\\e.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\\\\\s\\d\\e" "\\\\s\\d\\e\\e" False Nothing True
+"\\\\?\\C:\\a.b" "\\\\s\\d\\e.\\\\?\\C:\\a.b" "\\\\s\\d\\e.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\s\\d\\e\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\s\\d\\e.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\s\\d\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\e" False Nothing False
+"\\\\s\\d\\e\\nul.txt" "\\\\s\\d\\e.nul.txt" "\\\\s\\d\\e.nul.txt" "\\\\s\\d\\e\\nul.txt" "\\\\s\\d\\e\\nul.txt" "nul.txt" "\\\\s\\d\\e.nul.txt" "\\\\s\\d\\nul.txt" "\\\\s\\d\\nul.txt" "nul.txt\\e" False Nothing False
+"\\\\s\\d\\e\\a b:c;d" "\\\\s\\d\\e.a b:c;d" "\\\\s\\d\\e.a b:c;d" "\\\\s\\d\\e\\a b:c;d" "\\\\s\\d\\e\\a b:c;d" "a b:c;d" "\\\\s\\d\\e.a b:c;d" "\\\\s\\d\\a b:c;d" "\\\\s\\d\\a b:c;d" "a b:c;d\\e" False Nothing False
+"\\\\s\\d\\e\\\955/\1078.\26085" "\\\\s\\d\\e.\955/\1078.\26085" "\\\\s\\d\\e.\955/\1078.\26085" "\\\\s\\d\\e\\\955/\1078.\26085" "\\\\s\\d\\e\\\955/\1078.\26085" "\955/\1078.\26085" "\\\\s\\d\\e.\955/\1078.\26085" "\\\\s\\d\\\955/\1078.\26085" "\\\\s\\d\\\955/\1078.\26085" "\955/\1078.\26085\\e" False Nothing False
+"\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "" "\\\\?\\C:\\a" "\\\\?\\C:\\" "\\\\?\\C:\\.b" "a.b" False Nothing False
+"/" "\\\\?\\C:\\a.b./" "\\\\?\\C:\\a./" "/" "\\\\?\\C:\\a.b\\/" "/" "\\\\?\\C:\\a./" "/" "\\\\?\\C:\\/.b" "/a.b" False Nothing False
+"//" "\\\\?\\C:\\a.b.//" "\\\\?\\C:\\a.//" "//" "\\\\?\\C:\\a.b\\//" "//" "\\\\?\\C:\\a.//" "//" "\\\\?\\C:\\//.b" "//a.b" False Nothing False
+"///" "\\\\?\\C:\\a.b.///" "\\\\?\\C:\\a.///" "///" "\\\\?\\C:\\a.b\\///" "///" "\\\\?\\C:\\a.///" "///" "\\\\?\\C:\\///.b" "///a.b" False Nothing False
+"\\\\?\\C:\\a.b\\." "\\\\?\\C:\\a.b." "\\\\?\\C:\\a." "\\\\?\\C:\\a.b\\." "\\\\?\\C:\\a.b\\." "." "\\\\?\\C:\\a." "\\\\?\\C:\\." "\\\\?\\C:\\..b" ".\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\.." "\\\\?\\C:\\a.b.." "\\\\?\\C:\\a.." "\\\\?\\C:\\a.b\\.." "\\\\?\\C:\\a.b\\.." ".." "\\\\?\\C:\\a.." "\\\\?\\C:\\.." "\\\\?\\C:\\...b" "..\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a" "\\\\?\\C:\\a.b.a" "\\\\?\\C:\\a.a" "\\\\?\\C:\\a.b\\a" "\\\\?\\C:\\a.b\\a" "a" "\\\\?\\C:\\a.a" "\\\\?\\C:\\a" "\\\\?\\C:\\a.b" "a\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a/" "\\\\?\\C:\\a.b.a/" "\\\\?\\C:\\a.a/" "\\\\?\\C:\\a.b\\a/" "\\\\?\\C:\\a.b\\a/" "a/" "\\\\?\\C:\\a.a/" "\\\\?\\C:\\a/" "\\\\?\\C:\\a/.b" "a/a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a//" "\\\\?\\C:\\a.b.a//" "\\\\?\\C:\\a.a//" "\\\\?\\C:\\a.b\\a//" "\\\\?\\C:\\a.b\\a//" "a//" "\\\\?\\C:\\a.a//" "\\\\?\\C:\\a//" "\\\\?\\C:\\a//.b" "a//a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a/b" "\\\\?\\C:\\a.b.a/b" "\\\\?\\C:\\a.a/b" "\\\\?\\C:\\a.b\\a/b" "\\\\?\\C:\\a.b\\a/b" "a/b" "\\\\?\\C:\\a.a/b" "\\\\?\\C:\\a/b" "\\\\?\\C:\\a/b.b" "a/b\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a/b/" "\\\\?\\C:\\a.b.a/b/" "\\\\?\\C:\\a.a/b/" "\\\\?\\C:\\a.b\\a/b/" "\\\\?\\C:\\a.b\\a/b/" "a/b/" "\\\\?\\C:\\a.a/b/" "\\\\?\\C:\\a/b/" "\\\\?\\C:\\a/b/.b" "a/b/a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a//b" "\\\\?\\C:\\a.b.a//b" "\\\\?\\C:\\a.a//b" "\\\\?\\C:\\a.b\\a//b" "\\\\?\\C:\\a.b\\a//b" "a//b" "\\\\?\\C:\\a.a//b" "\\\\?\\C:\\a//b" "\\\\?\\C:\\a//b.b" "a//b\\a.b" False Nothing False
+"/a" "\\\\?\\C:\\a.b./a" "\\\\?\\C:\\a./a" "/a" "\\\\?\\C:\\a.b\\/a" "/a" "\\\\?\\C:\\a./a" "/a" "\\\\?\\C:\\/a.b" "/a\\a.b" False Nothing False
+"//a" "\\\\?\\C:\\a.b.//a" "\\\\?\\C:\\a.//a" "//a" "\\\\?\\C:\\a.b\\//a" "//a" "\\\\?\\C:\\a.//a" "//a" "\\\\?\\C:\\//a\\.b" "//a\\a.b" False Nothing False
+"/a/b" "\\\\?\\C:\\a.b./a/b" "\\\\?\\C:\\a./a/b" "/a/b" "\\\\?\\C:\\a.b\\/a/b" "/a/b" "\\\\?\\C:\\a./a/b" "/a/b" "\\\\?\\C:\\/a/b.b" "/a/b\\a.b" False Nothing False
+"/ab" "\\\\?\\C:\\a.b./ab" "\\\\?\\C:\\a./ab" "/ab" "\\\\?\\C:\\a.b\\/ab" "/ab" "\\\\?\\C:\\a./ab" "/ab" "\\\\?\\C:\\/ab.b" "/ab\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\./a" "\\\\?\\C:\\a.b./a" "\\\\?\\C:\\a./a" "\\\\?\\C:\\a.b\\./a" "\\\\?\\C:\\a.b\\./a" "./a" "\\\\?\\C:\\a./a" "\\\\?\\C:\\./a" "\\\\?\\C:\\./a.b" "./a\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a/./b" "\\\\?\\C:\\a.b.a/./b" "\\\\?\\C:\\a.a/./b" "\\\\?\\C:\\a.b\\a/./b" "\\\\?\\C:\\a.b\\a/./b" "a/./b" "\\\\?\\C:\\a.a/./b" "\\\\?\\C:\\a/./b" "\\\\?\\C:\\a/./b.b" "a/./b\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a/../b" "\\\\?\\C:\\a.b.a/../b" "\\\\?\\C:\\a.a/../b" "\\\\?\\C:\\a.b\\a/../b" "\\\\?\\C:\\a.b\\a/../b" "a/../b" "\\\\?\\C:\\a.a/../b" "\\\\?\\C:\\a/../b" "\\\\?\\C:\\a/../b.b" "a/../b\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\.b" "\\\\?\\C:\\a.b.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\.b" "\\\\?\\C:\\a.b\\.b" ".b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\.b" "\\\\?\\C:\\.b.b" ".b\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a." "\\\\?\\C:\\a.b.a." "\\\\?\\C:\\a.a." "\\\\?\\C:\\a.b\\a." "\\\\?\\C:\\a.b\\a." "a." "\\\\?\\C:\\a.a." "\\\\?\\C:\\a." "\\\\?\\C:\\a..b" "a.\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a.b" "\\\\?\\C:\\a.b.a.b" "\\\\?\\C:\\a.a.b" "\\\\?\\C:\\a.b\\a.b" "\\\\?\\C:\\a.b\\a.b" "a.b" "\\\\?\\C:\\a.a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b.b" "a.b\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a.b/c" "\\\\?\\C:\\a.b.a.b/c" "\\\\?\\C:\\a.a.b/c" "\\\\?\\C:\\a.b\\a.b/c" "\\\\?\\C:\\a.b\\a.b/c" "a.b/c" "\\\\?\\C:\\a.a.b/c" "\\\\?\\C:\\a.b/c" "\\\\?\\C:\\a.b/c.b" "a.b/c\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a.b.c" "\\\\?\\C:\\a.b.a.b.c" "\\\\?\\C:\\a.a.b.c" "\\\\?\\C:\\a.b\\a.b.c" "\\\\?\\C:\\a.b\\a.b.c" "a.b.c" "\\\\?\\C:\\a.a.b.c" "\\\\?\\C:\\a.b.c" "\\\\?\\C:\\a.b.c.b" "a.b.c\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a/.b.c/" "\\\\?\\C:\\a.b.a/.b.c/" "\\\\?\\C:\\a.a/.b.c/" "\\\\?\\C:\\a.b\\a/.b.c/" "\\\\?\\C:\\a.b\\a/.b.c/" "a/.b.c/" "\\\\?\\C:\\a.a/.b.c/" "\\\\?\\C:\\a/.b.c/" "\\\\?\\C:\\a/.b.c/.b" "a/.b.c/a.b" False Nothing False
+"C:\\a" "\\\\?\\C:\\a.b.C:\\a" "\\\\?\\C:\\a.C:\\a" "C:\\a" "\\\\?\\C:\\a.b\\C:\\a" "C:\\a" "\\\\?\\C:\\a.C:\\a" "C:\\a" "\\\\?\\C:\\C:\\a.b" "C:\\a\\a.b" False Nothing False
+"c:a" "\\\\?\\C:\\a.b.c:a" "\\\\?\\C:\\a.c:a" "c:a" "\\\\?\\C:\\a.b\\c:a" "c:a" "\\\\?\\C:\\a.c:a" "c:a" "\\\\?\\C:\\c:a.b" "c:a\\a.b" False Nothing False
+"\\\\s\\d\\e" "\\\\?\\C:\\a.b.\\\\s\\d\\e" "\\\\?\\C:\\a.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\?\\C:\\a.b\\\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\?\\C:\\a.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\?\\C:\\\\\\s\\d\\e.b" "\\\\s\\d\\e\\a.b" False Nothing False
+"\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\\\\\?\\C:\\a.b" "." "\\\\?\\C:\\a.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\\\\\?\\C:\\a.b.b" "\\\\?\\C:\\a.b\\a.b" False Nothing True
+"\\\\?\\C:\\a.b\\nul.txt" "\\\\?\\C:\\a.b.nul.txt" "\\\\?\\C:\\a.nul.txt" "\\\\?\\C:\\a.b\\nul.txt" "\\\\?\\C:\\a.b\\nul.txt" "nul.txt" "\\\\?\\C:\\a.nul.txt" "\\\\?\\C:\\nul.txt" "\\\\?\\C:\\nul.txt.b" "nul.txt\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\a b:c;d" "\\\\?\\C:\\a.b.a b:c;d" "\\\\?\\C:\\a.a b:c;d" "\\\\?\\C:\\a.b\\a b:c;d" "\\\\?\\C:\\a.b\\a b:c;d" "a b:c;d" "\\\\?\\C:\\a.a b:c;d" "\\\\?\\C:\\a b:c;d" "\\\\?\\C:\\a b:c;d.b" "a b:c;d\\a.b" False Nothing False
+"\\\\?\\C:\\a.b\\\955/\1078.\26085" "\\\\?\\C:\\a.b.\955/\1078.\26085" "\\\\?\\C:\\a.\955/\1078.\26085" "\\\\?\\C:\\a.b\\\955/\1078.\26085" "\\\\?\\C:\\a.b\\\955/\1078.\26085" "\955/\1078.\26085" "\\\\?\\C:\\a.\955/\1078.\26085" "\\\\?\\C:\\\955/\1078.\26085" "\\\\?\\C:\\\955/\1078.\26085.b" "\955/\1078.\26085\\a.b" False Nothing False
+"nul.txt" "nul.txt" "nul" "nul.txt" "nul.txt" "" "nul" "" ".txt" "nul.txt" False Nothing False
+"/" "nul.txt./" "nul./" "/" "nul.txt\\/" "/" "nul./" "/" "/.txt" "/nul.txt" False Nothing False
+"//" "nul.txt.//" "nul.//" "//" "nul.txt\\//" "//" "nul.//" "//" "//.txt" "//nul.txt" False Nothing False
+"///" "nul.txt.///" "nul.///" "///" "nul.txt\\///" "///" "nul.///" "///" "///.txt" "///nul.txt" False Nothing False
+"nul.txt\\." "nul.txt." "nul." "nul.txt\\." "nul.txt\\." "." "nul." "." "..txt" ".\\nul.txt" False Nothing False
+"nul.txt\\.." "nul.txt.." "nul.." "nul.txt\\.." "nul.txt\\.." ".." "nul.." ".." "...txt" "..\\nul.txt" False Nothing False
+"nul.txt\\a" "nul.txt.a" "nul.a" "nul.txt\\a" "nul.txt\\a" "a" "nul.a" "a" "a.txt" "a\\nul.txt" False Nothing False
+"nul.txt\\a/" "nul.txt.a/" "nul.a/" "nul.txt\\a/" "nul.txt\\a/" "a/" "nul.a/" "a/" "a/.txt" "a/nul.txt" False Nothing False
+"nul.txt\\a//" "nul.txt.a//" "nul.a//" "nul.txt\\a//" "nul.txt\\a//" "a//" "nul.a//" "a//" "a//.txt" "a//nul.txt" False Nothing False
+"nul.txt\\a/b" "nul.txt.a/b" "nul.a/b" "nul.txt\\a/b" "nul.txt\\a/b" "a/b" "nul.a/b" "a/b" "a/b.txt" "a/b\\nul.txt" False Nothing False
+"nul.txt\\a/b/" "nul.txt.a/b/" "nul.a/b/" "nul.txt\\a/b/" "nul.txt\\a/b/" "a/b/" "nul.a/b/" "a/b/" "a/b/.txt" "a/b/nul.txt" False Nothing False
+"nul.txt\\a//b" "nul.txt.a//b" "nul.a//b" "nul.txt\\a//b" "nul.txt\\a//b" "a//b" "nul.a//b" "a//b" "a//b.txt" "a//b\\nul.txt" False Nothing False
+"/a" "nul.txt./a" "nul./a" "/a" "nul.txt\\/a" "/a" "nul./a" "/a" "/a.txt" "/a\\nul.txt" False Nothing False
+"//a" "nul.txt.//a" "nul.//a" "//a" "nul.txt\\//a" "//a" "nul.//a" "//a" "//a\\.txt" "//a\\nul.txt" False Nothing False
+"/a/b" "nul.txt./a/b" "nul./a/b" "/a/b" "nul.txt\\/a/b" "/a/b" "nul./a/b" "/a/b" "/a/b.txt" "/a/b\\nul.txt" False Nothing False
+"/ab" "nul.txt./ab" "nul./ab" "/ab" "nul.txt\\/ab" "/ab" "nul./ab" "/ab" "/ab.txt" "/ab\\nul.txt" False Nothing False
+"nul.txt\\./a" "nul.txt./a" "nul./a" "nul.txt\\./a" "nul.txt\\./a" "./a" "nul./a" "./a" "./a.txt" "./a\\nul.txt" False Nothing False
+"nul.txt\\a/./b" "nul.txt.a/./b" "nul.a/./b" "nul.txt\\a/./b" "nul.txt\\a/./b" "a/./b" "nul.a/./b" "a/./b" "a/./b.txt" "a/./b\\nul.txt" False Nothing False
+"nul.txt\\a/../b" "nul.txt.a/../b" "nul.a/../b" "nul.txt\\a/../b" "nul.txt\\a/../b" "a/../b" "nul.a/../b" "a/../b" "a/../b.txt" "a/../b\\nul.txt" False Nothing False
+"nul.txt\\.b" "nul.txt.b" "nul.b" "nul.txt\\.b" "nul.txt\\.b" ".b" "nul.b" ".b" ".b.txt" ".b\\nul.txt" False Nothing False
+"nul.txt\\a." "nul.txt.a." "nul.a." "nul.txt\\a." "nul.txt\\a." "a." "nul.a." "a." "a..txt" "a.\\nul.txt" False Nothing False
+"nul.txt\\a.b" "nul.txt.a.b" "nul.a.b" "nul.txt\\a.b" "nul.txt\\a.b" "a.b" "nul.a.b" "a.b" "a.b.txt" "a.b\\nul.txt" False Nothing False
+"nul.txt\\a.b/c" "nul.txt.a.b/c" "nul.a.b/c" "nul.txt\\a.b/c" "nul.txt\\a.b/c" "a.b/c" "nul.a.b/c" "a.b/c" "a.b/c.txt" "a.b/c\\nul.txt" False Nothing False
+"nul.txt\\a.b.c" "nul.txt.a.b.c" "nul.a.b.c" "nul.txt\\a.b.c" "nul.txt\\a.b.c" "a.b.c" "nul.a.b.c" "a.b.c" "a.b.c.txt" "a.b.c\\nul.txt" False Nothing False
+"nul.txt\\a/.b.c/" "nul.txt.a/.b.c/" "nul.a/.b.c/" "nul.txt\\a/.b.c/" "nul.txt\\a/.b.c/" "a/.b.c/" "nul.a/.b.c/" "a/.b.c/" "a/.b.c/.txt" "a/.b.c/nul.txt" False Nothing False
+"C:\\a" "nul.txt.C:\\a" "nul.C:\\a" "C:\\a" "nul.txt\\C:\\a" "C:\\a" "nul.C:\\a" "C:\\a" "C:\\a.txt" "C:\\a\\nul.txt" False Nothing False
+"c:a" "nul.txt.c:a" "nul.c:a" "c:a" "nul.txt\\c:a" "c:a" "nul.c:a" "c:a" "c:a.txt" "c:a\\nul.txt" False Nothing False
+"\\\\s\\d\\e" "nul.txt.\\\\s\\d\\e" "nul.\\\\s\\d\\e" "\\\\s\\d\\e" "nul.txt\\\\\\s\\d\\e" "\\\\s\\d\\e" "nul.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e.txt" "\\\\s\\d\\e\\nul.txt" False Nothing False
+"\\\\?\\C:\\a.b" "nul.txt.\\\\?\\C:\\a.b" "nul.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "nul.txt\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "nul.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b.txt" "\\\\?\\C:\\a.b\\nul.txt" False Nothing False
+"nul.txt\\nul.txt" "nul.txt.nul.txt" "nul.nul.txt" "nul.txt\\nul.txt" "nul.txt\\nul.txt" "." "nul.nul.txt" "nul.txt" "nul.txt.txt" "nul.txt\\nul.txt" False Nothing True
+"nul.txt\\a b:c;d" "nul.txt.a b:c;d" "nul.a b:c;d" "nul.txt\\a b:c;d" "nul.txt\\a b:c;d" "a b:c;d" "nul.a b:c;d" "a b:c;d" "a b:c;d.txt" "a b:c;d\\nul.txt" False Nothing False
+"nul.txt\\\955/\1078.\26085" "nul.txt.\955/\1078.\26085" "nul.\955/\1078.\26085" "nul.txt\\\955/\1078.\26085" "nul.txt\\\955/\1078.\26085" "\955/\1078.\26085" "nul.\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085.txt" "\955/\1078.\26085\\nul.txt" False Nothing False
+"a b:c;d" "a b:c;d" "a b:c;d" "a b:c;d" "a b:c;d" "" "a b:c;d" "" "" "a b:c;d" False Nothing False
+"/" "a b:c;d./" "a b:c;d./" "/" "a b:c;d\\/" "/" "a b:c;d./" "/" "/" "/a b:c;d" False Nothing False
+"//" "a b:c;d.//" "a b:c;d.//" "//" "a b:c;d\\//" "//" "a b:c;d.//" "//" "//" "//a b:c;d" False Nothing False
+"///" "a b:c;d.///" "a b:c;d.///" "///" "a b:c;d\\///" "///" "a b:c;d.///" "///" "///" "///a b:c;d" False Nothing False
+"a b:c;d\\." "a b:c;d." "a b:c;d." "a b:c;d\\." "a b:c;d\\." "." "a b:c;d." "." "." ".\\a b:c;d" False Nothing False
+"a b:c;d\\.." "a b:c;d.." "a b:c;d.." "a b:c;d\\.." "a b:c;d\\.." ".." "a b:c;d.." ".." ".." "..\\a b:c;d" False Nothing False
+"a b:c;d\\a" "a b:c;d.a" "a b:c;d.a" "a b:c;d\\a" "a b:c;d\\a" "a" "a b:c;d.a" "a" "a" "a\\a b:c;d" False Nothing False
+"a b:c;d\\a/" "a b:c;d.a/" "a b:c;d.a/" "a b:c;d\\a/" "a b:c;d\\a/" "a/" "a b:c;d.a/" "a/" "a/" "a/a b:c;d" False Nothing False
+"a b:c;d\\a//" "a b:c;d.a//" "a b:c;d.a//" "a b:c;d\\a//" "a b:c;d\\a//" "a//" "a b:c;d.a//" "a//" "a//" "a//a b:c;d" False Nothing False
+"a b:c;d\\a/b" "a b:c;d.a/b" "a b:c;d.a/b" "a b:c;d\\a/b" "a b:c;d\\a/b" "a/b" "a b:c;d.a/b" "a/b" "a/b" "a/b\\a b:c;d" False Nothing False
+"a b:c;d\\a/b/" "a b:c;d.a/b/" "a b:c;d.a/b/" "a b:c;d\\a/b/" "a b:c;d\\a/b/" "a/b/" "a b:c;d.a/b/" "a/b/" "a/b/" "a/b/a b:c;d" False Nothing False
+"a b:c;d\\a//b" "a b:c;d.a//b" "a b:c;d.a//b" "a b:c;d\\a//b" "a b:c;d\\a//b" "a//b" "a b:c;d.a//b" "a//b" "a//b" "a//b\\a b:c;d" False Nothing False
+"/a" "a b:c;d./a" "a b:c;d./a" "/a" "a b:c;d\\/a" "/a" "a b:c;d./a" "/a" "/a" "/a\\a b:c;d" False Nothing False
+"//a" "a b:c;d.//a" "a b:c;d.//a" "//a" "a b:c;d\\//a" "//a" "a b:c;d.//a" "//a" "//a" "//a\\a b:c;d" False Nothing False
+"/a/b" "a b:c;d./a/b" "a b:c;d./a/b" "/a/b" "a b:c;d\\/a/b" "/a/b" "a b:c;d./a/b" "/a/b" "/a/b" "/a/b\\a b:c;d" False Nothing False
+"/ab" "a b:c;d./ab" "a b:c;d./ab" "/ab" "a b:c;d\\/ab" "/ab" "a b:c;d./ab" "/ab" "/ab" "/ab\\a b:c;d" False Nothing False
+"a b:c;d\\./a" "a b:c;d./a" "a b:c;d./a" "a b:c;d\\./a" "a b:c;d\\./a" "./a" "a b:c;d./a" "./a" "./a" "./a\\a b:c;d" False Nothing False
+"a b:c;d\\a/./b" "a b:c;d.a/./b" "a b:c;d.a/./b" "a b:c;d\\a/./b" "a b:c;d\\a/./b" "a/./b" "a b:c;d.a/./b" "a/./b" "a/./b" "a/./b\\a b:c;d" False Nothing False
+"a b:c;d\\a/../b" "a b:c;d.a/../b" "a b:c;d.a/../b" "a b:c;d\\a/../b" "a b:c;d\\a/../b" "a/../b" "a b:c;d.a/../b" "a/../b" "a/../b" "a/../b\\a b:c;d" False Nothing False
+"a b:c;d\\.b" "a b:c;d.b" "a b:c;d.b" "a b:c;d\\.b" "a b:c;d\\.b" ".b" "a b:c;d.b" ".b" ".b" ".b\\a b:c;d" False Nothing False
+"a b:c;d\\a." "a b:c;d.a." "a b:c;d.a." "a b:c;d\\a." "a b:c;d\\a." "a." "a b:c;d.a." "a." "a." "a.\\a b:c;d" False Nothing False
+"a b:c;d\\a.b" "a b:c;d.a.b" "a b:c;d.a.b" "a b:c;d\\a.b" "a b:c;d\\a.b" "a.b" "a b:c;d.a.b" "a.b" "a.b" "a.b\\a b:c;d" False Nothing False
+"a b:c;d\\a.b/c" "a b:c;d.a.b/c" "a b:c;d.a.b/c" "a b:c;d\\a.b/c" "a b:c;d\\a.b/c" "a.b/c" "a b:c;d.a.b/c" "a.b/c" "a.b/c" "a.b/c\\a b:c;d" False Nothing False
+"a b:c;d\\a.b.c" "a b:c;d.a.b.c" "a b:c;d.a.b.c" "a b:c;d\\a.b.c" "a b:c;d\\a.b.c" "a.b.c" "a b:c;d.a.b.c" "a.b.c" "a.b.c" "a.b.c\\a b:c;d" False Nothing False
+"a b:c;d\\a/.b.c/" "a b:c;d.a/.b.c/" "a b:c;d.a/.b.c/" "a b:c;d\\a/.b.c/" "a b:c;d\\a/.b.c/" "a/.b.c/" "a b:c;d.a/.b.c/" "a/.b.c/" "a/.b.c/" "a/.b.c/a b:c;d" False Nothing False
+"C:\\a" "a b:c;d.C:\\a" "a b:c;d.C:\\a" "C:\\a" "a b:c;d\\C:\\a" "C:\\a" "a b:c;d.C:\\a" "C:\\a" "C:\\a" "C:\\a\\a b:c;d" False Nothing False
+"c:a" "a b:c;d.c:a" "a b:c;d.c:a" "c:a" "a b:c;d\\c:a" "c:a" "a b:c;d.c:a" "c:a" "c:a" "c:a\\a b:c;d" False Nothing False
+"\\\\s\\d\\e" "a b:c;d.\\\\s\\d\\e" "a b:c;d.\\\\s\\d\\e" "\\\\s\\d\\e" "a b:c;d\\\\\\s\\d\\e" "\\\\s\\d\\e" "a b:c;d.\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e" "\\\\s\\d\\e\\a b:c;d" False Nothing False
+"\\\\?\\C:\\a.b" "a b:c;d.\\\\?\\C:\\a.b" "a b:c;d.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a b:c;d\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "a b:c;d.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b\\a b:c;d" False Nothing False
+"a b:c;d\\nul.txt" "a b:c;d.nul.txt" "a b:c;d.nul.txt" "a b:c;d\\nul.txt" "a b:c;d\\nul.txt" "nul.txt" "a b:c;d.nul.txt" "nul.txt" "nul.txt" "nul.txt\\a b:c;d" False Nothing False
+"a b:c;d\\a b:c;d" "a b:c;d.a b:c;d" "a b:c;d.a b:c;d" "a b:c;d\\a b:c;d" "a b:c;d\\a b:c;d" "." "a b:c;d.a b:c;d" "a b:c;d" "a b:c;d" "a b:c;d\\a b:c;d" False Nothing True
+"a b:c;d\\\955/\1078.\26085" "a b:c;d.\955/\1078.\26085" "a b:c;d.\955/\1078.\26085" "a b:c;d\\\955/\1078.\26085" "a b:c;d\\\955/\1078.\26085" "\955/\1078.\26085" "a b:c;d.\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078.\26085\\a b:c;d" False Nothing False
+"\955/\1078.\26085" "\955/\1078.\26085" "\955/\1078" "\955/\1078.\26085" "\955/\1078.\26085" "" "\955/\1078" "\955/" "\955/.\26085" "\1078.\26085" False Nothing False
+"/" "\955/\1078.\26085./" "\955/\1078./" "/" "\955/\1078.\26085\\/" "/" "\955/\1078./" "/" "\955//.\26085" "/\1078.\26085" False Nothing False
+"//" "\955/\1078.\26085.//" "\955/\1078.//" "//" "\955/\1078.\26085\\//" "//" "\955/\1078.//" "//" "\955///.\26085" "//\1078.\26085" False Nothing False
+"///" "\955/\1078.\26085.///" "\955/\1078.///" "///" "\955/\1078.\26085\\///" "///" "\955/\1078.///" "///" "\955////.\26085" "///\1078.\26085" False Nothing False
+"\955/\1078.\26085\\." "\955/\1078.\26085." "\955/\1078." "\955/\1078.\26085\\." "\955/\1078.\26085\\." "." "\955/\1078." "\955/." "\955/..\26085" ".\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\.." "\955/\1078.\26085.." "\955/\1078.." "\955/\1078.\26085\\.." "\955/\1078.\26085\\.." ".." "\955/\1078.." "\955/.." "\955/...\26085" "..\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a" "\955/\1078.\26085.a" "\955/\1078.a" "\955/\1078.\26085\\a" "\955/\1078.\26085\\a" "a" "\955/\1078.a" "\955/a" "\955/a.\26085" "a\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a/" "\955/\1078.\26085.a/" "\955/\1078.a/" "\955/\1078.\26085\\a/" "\955/\1078.\26085\\a/" "a/" "\955/\1078.a/" "\955/a/" "\955/a/.\26085" "a/\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a//" "\955/\1078.\26085.a//" "\955/\1078.a//" "\955/\1078.\26085\\a//" "\955/\1078.\26085\\a//" "a//" "\955/\1078.a//" "\955/a//" "\955/a//.\26085" "a//\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a/b" "\955/\1078.\26085.a/b" "\955/\1078.a/b" "\955/\1078.\26085\\a/b" "\955/\1078.\26085\\a/b" "a/b" "\955/\1078.a/b" "\955/a/b" "\955/a/b.\26085" "a/b\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a/b/" "\955/\1078.\26085.a/b/" "\955/\1078.a/b/" "\955/\1078.\26085\\a/b/" "\955/\1078.\26085\\a/b/" "a/b/" "\955/\1078.a/b/" "\955/a/b/" "\955/a/b/.\26085" "a/b/\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a//b" "\955/\1078.\26085.a//b" "\955/\1078.a//b" "\955/\1078.\26085\\a//b" "\955/\1078.\26085\\a//b" "a//b" "\955/\1078.a//b" "\955/a//b" "\955/a//b.\26085" "a//b\\\1078.\26085" False Nothing False
+"/a" "\955/\1078.\26085./a" "\955/\1078./a" "/a" "\955/\1078.\26085\\/a" "/a" "\955/\1078./a" "/a" "\955//a.\26085" "/a\\\1078.\26085" False Nothing False
+"//a" "\955/\1078.\26085.//a" "\955/\1078.//a" "//a" "\955/\1078.\26085\\//a" "//a" "\955/\1078.//a" "//a" "\955///a\\.\26085" "//a\\\1078.\26085" False Nothing False
+"/a/b" "\955/\1078.\26085./a/b" "\955/\1078./a/b" "/a/b" "\955/\1078.\26085\\/a/b" "/a/b" "\955/\1078./a/b" "/a/b" "\955//a/b.\26085" "/a/b\\\1078.\26085" False Nothing False
+"/ab" "\955/\1078.\26085./ab" "\955/\1078./ab" "/ab" "\955/\1078.\26085\\/ab" "/ab" "\955/\1078./ab" "/ab" "\955//ab.\26085" "/ab\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\./a" "\955/\1078.\26085./a" "\955/\1078./a" "\955/\1078.\26085\\./a" "\955/\1078.\26085\\./a" "./a" "\955/\1078./a" "\955/./a" "\955/./a.\26085" "./a\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a/./b" "\955/\1078.\26085.a/./b" "\955/\1078.a/./b" "\955/\1078.\26085\\a/./b" "\955/\1078.\26085\\a/./b" "a/./b" "\955/\1078.a/./b" "\955/a/./b" "\955/a/./b.\26085" "a/./b\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a/../b" "\955/\1078.\26085.a/../b" "\955/\1078.a/../b" "\955/\1078.\26085\\a/../b" "\955/\1078.\26085\\a/../b" "a/../b" "\955/\1078.a/../b" "\955/a/../b" "\955/a/../b.\26085" "a/../b\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\.b" "\955/\1078.\26085.b" "\955/\1078.b" "\955/\1078.\26085\\.b" "\955/\1078.\26085\\.b" ".b" "\955/\1078.b" "\955/.b" "\955/.b.\26085" ".b\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a." "\955/\1078.\26085.a." "\955/\1078.a." "\955/\1078.\26085\\a." "\955/\1078.\26085\\a." "a." "\955/\1078.a." "\955/a." "\955/a..\26085" "a.\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a.b" "\955/\1078.\26085.a.b" "\955/\1078.a.b" "\955/\1078.\26085\\a.b" "\955/\1078.\26085\\a.b" "a.b" "\955/\1078.a.b" "\955/a.b" "\955/a.b.\26085" "a.b\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a.b/c" "\955/\1078.\26085.a.b/c" "\955/\1078.a.b/c" "\955/\1078.\26085\\a.b/c" "\955/\1078.\26085\\a.b/c" "a.b/c" "\955/\1078.a.b/c" "\955/a.b/c" "\955/a.b/c.\26085" "a.b/c\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a.b.c" "\955/\1078.\26085.a.b.c" "\955/\1078.a.b.c" "\955/\1078.\26085\\a.b.c" "\955/\1078.\26085\\a.b.c" "a.b.c" "\955/\1078.a.b.c" "\955/a.b.c" "\955/a.b.c.\26085" "a.b.c\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a/.b.c/" "\955/\1078.\26085.a/.b.c/" "\955/\1078.a/.b.c/" "\955/\1078.\26085\\a/.b.c/" "\955/\1078.\26085\\a/.b.c/" "a/.b.c/" "\955/\1078.a/.b.c/" "\955/a/.b.c/" "\955/a/.b.c/.\26085" "a/.b.c/\1078.\26085" False Nothing False
+"C:\\a" "\955/\1078.\26085.C:\\a" "\955/\1078.C:\\a" "C:\\a" "\955/\1078.\26085\\C:\\a" "C:\\a" "\955/\1078.C:\\a" "C:\\a" "\955/C:\\a.\26085" "C:\\a\\\1078.\26085" False Nothing False
+"c:a" "\955/\1078.\26085.c:a" "\955/\1078.c:a" "c:a" "\955/\1078.\26085\\c:a" "c:a" "\955/\1078.c:a" "c:a" "\955/c:a.\26085" "c:a\\\1078.\26085" False Nothing False
+"\\\\s\\d\\e" "\955/\1078.\26085.\\\\s\\d\\e" "\955/\1078.\\\\s\\d\\e" "\\\\s\\d\\e" "\955/\1078.\26085\\\\\\s\\d\\e" "\\\\s\\d\\e" "\955/\1078.\\\\s\\d\\e" "\\\\s\\d\\e" "\955/\\\\s\\d\\e.\26085" "\\\\s\\d\\e\\\1078.\26085" False Nothing False
+"\\\\?\\C:\\a.b" "\955/\1078.\26085.\\\\?\\C:\\a.b" "\955/\1078.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\955/\1078.\26085\\\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\955/\1078.\\\\?\\C:\\a.b" "\\\\?\\C:\\a.b" "\955/\\\\?\\C:\\a.b.\26085" "\\\\?\\C:\\a.b\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\nul.txt" "\955/\1078.\26085.nul.txt" "\955/\1078.nul.txt" "\955/\1078.\26085\\nul.txt" "\955/\1078.\26085\\nul.txt" "nul.txt" "\955/\1078.nul.txt" "\955/nul.txt" "\955/nul.txt.\26085" "nul.txt\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\a b:c;d" "\955/\1078.\26085.a b:c;d" "\955/\1078.a b:c;d" "\955/\1078.\26085\\a b:c;d" "\955/\1078.\26085\\a b:c;d" "a b:c;d" "\955/\1078.a b:c;d" "\955/a b:c;d" "\955/a b:c;d.\26085" "a b:c;d\\\1078.\26085" False Nothing False
+"\955/\1078.\26085\\\955/\1078.\26085" "\955/\1078.\26085.\955/\1078.\26085" "\955/\1078.\955/\1078.\26085" "\955/\1078.\26085\\\955/\1078.\26085" "\955/\1078.\26085\\\955/\1078.\26085" "." "\955/\1078.\955/\1078.\26085" "\955/\955/\1078.\26085" "\955/\955/\1078.\26085.\26085" "\955/\1078.\26085\\\1078.\26085" False Nothing True

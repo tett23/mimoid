@@ -1001,6 +1001,7 @@ ASCII の文字は、表を読まずに答える。
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
+| `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`System.Environment` が要る `getSearchPath` は、まだ無い（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
 
 `GHC.Exts` のバイト列の読み書き `index…Array#`、`read…Array#`、`write…Array#` は、`Char`、`WideChar`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個の型にある（[ADR 0205](adr/0205-add-haskell-arrays.md)）。
