@@ -7,6 +7,7 @@
 //! function takes. Expressions it cannot type get `Ty::Undetermined` and are lowered as
 //! before; a decision that needs a type it could not determine is an error.
 
+use super::dependent::{clause_variable, refine, settled};
 use super::strings::{StrPart, is_multi_line, str_lit_parts};
 use super::tables::{
     FnType, RecArg, Tables, impl_defs, impl_header, impl_symbol, map_record_ctor_args, simple_name,
@@ -119,12 +120,15 @@ fn extent(n: &CstNode) -> (usize, usize) {
 }
 
 #[derive(Clone, Debug)]
-enum Local {
+pub(super) enum Local {
     Mono(Ty),
     Poly(FnType),
+    /// A parameter of a function whose type applies type functions. Its type can keep such an
+    /// application until an alternative of a `case` decides it.
+    Dependent(Ty),
 }
 
-type Env = BTreeMap<String, Local>;
+pub(super) type Env = BTreeMap<String, Local>;
 
 #[derive(Clone, Debug)]
 enum Pending {
@@ -710,10 +714,11 @@ impl LowerCtx {
                     );
                     // The block parameters are in scope in the clauses (ADR 0062).
                     self.enter_blocks(&sym);
+                    let dependent = t.dependent_types.get(&sym);
                     let (ty, env) = block_scope(fty.map(|f| f.ty), &self.cur_params());
                     let checked: Result<(), String> = group
                         .iter()
-                        .try_for_each(|c| self.tc_clause(&mut tc, c, ty.clone(), &env))
+                        .try_for_each(|c| self.tc_clause(&mut tc, c, ty.clone(), dependent, &env))
                         .and_then(|()| self.tc_finish(&mut tc, &mut decisions));
                     self.cur_blocks.clear();
                     checked?;
@@ -792,7 +797,7 @@ impl LowerCtx {
             );
             let ty = mty.subst_vars(&binds);
             for c in &clauses {
-                self.tc_clause(&mut tc, c, Some(ty.clone()), &Env::new())?;
+                self.tc_clause(&mut tc, c, Some(ty.clone()), None, &Env::new())?;
             }
             self.tc_finish(&mut tc, decisions)?;
         }
@@ -838,7 +843,7 @@ impl LowerCtx {
                 vec![given.clone()],
                 super::is_stdlib_module(&self.module_path),
             );
-            self.tc_clause(&mut tc, def, Some(mty.clone()), &Env::new())?;
+            self.tc_clause(&mut tc, def, Some(mty.clone()), None, &Env::new())?;
             self.tc_finish(&mut tc, decisions)?;
         }
         Ok(())
@@ -1441,12 +1446,14 @@ impl LowerCtx {
     }
 
     /// Check one clause `f p1 ... pn = rhs` against the declared type `ty` (None:
-    /// undeclared).
+    /// undeclared). `dependent` is the declared type with its applications of type functions,
+    /// if it has any.
     fn tc_clause(
         &mut self,
         tc: &mut Tc,
         def: &CstNode,
         ty: Option<Ty>,
+        dependent: Option<&Ty>,
         env: &Env,
     ) -> Result<(), String> {
         let Some(ca) = def.child_rule("ClauseAt") else {
@@ -1540,6 +1547,14 @@ impl LowerCtx {
         {
             cur = *cod;
         }
+        if let Some(sig) = dependent
+            && let Some(lhs) = extract_clause_lhs(def, &self.fixities)
+        {
+            let t = tc.t.clone();
+            if let Some(ty) = self.dependent_params(&t, sig, &lhs.args, &mut env) {
+                cur = ty;
+            }
+        }
         if tc.given_vars.len() > prev_gv {
             self.local_dicts
                 .insert(ca.span.start.offset, tc.given_vars[prev_gv..].to_vec());
@@ -1628,7 +1643,7 @@ impl LowerCtx {
                 .or(inferred.get(head))
                 .cloned();
             for c in group {
-                self.tc_clause(tc, c, ty.clone(), &env)?;
+                self.tc_clause(tc, c, ty.clone(), None, &env)?;
             }
         }
         Ok(env)
@@ -2125,7 +2140,7 @@ impl LowerCtx {
         if let Some(nb) = lam.child_rule("NonEmptyBlock") {
             let arg = tc.fresh();
             let res = tc.fresh();
-            self.tc_case_alts(tc, &nb.find_all("CaseAlt"), &arg, &res, env)?;
+            self.tc_case_alts(tc, &nb.find_all("CaseAlt"), (&arg, None), &res, env)?;
             return Ok(Ty::arrow(arg, res));
         }
         let (Some(bl), Some(te)) = (lam.child_rule("BindList"), lam.child_rule("TypeExpr")) else {
@@ -2148,16 +2163,26 @@ impl LowerCtx {
         &mut self,
         tc: &mut Tc,
         alts: &[&CstNode],
-        scrut: &Ty,
+        scrut: (&Ty, Option<&CstNode>),
         result: &Ty,
         env: &Env,
     ) -> Result<(), String> {
+        let (scrut, scrut_node) = scrut;
+        // An alternative of `case x of` gives a parameter `x` its pattern as the value.
+        let parameter = scrut_node
+            .and_then(clause_variable)
+            .filter(|x| matches!(env.get(x), Some(Local::Dependent(_))));
         for alt in alts {
             let prev_gadt = tc.gadt_refined;
             let prev_g = tc.givens.len();
             let prev_gv = tc.given_vars.len();
             let mut env2 = env.clone();
             if let Some(p) = alt.child_rule("OpExpr") {
+                if let Some(x) = &parameter {
+                    let t = tc.t.clone();
+                    let value = self.pattern_value(p, &t);
+                    refine(&t, &mut env2, x, &value);
+                }
                 self.tc_pat(tc, p, scrut, &mut env2);
             }
             if tc.given_vars.len() > prev_gv {
@@ -2216,7 +2241,7 @@ impl LowerCtx {
             };
             let res = tc.fresh();
             if let Some(b) = c.child_rule("Block") {
-                self.tc_case_alts(tc, &b.find_all("CaseAlt"), &scrut, &res, env)?;
+                self.tc_case_alts(tc, &b.find_all("CaseAlt"), (&scrut, c.child_rule("Expr")), &res, env)?;
             }
             return Ok(res);
         }
@@ -2375,6 +2400,7 @@ impl LowerCtx {
                                 if let Some(l) = env.get(&fname) {
                                     let actual = match l.clone() {
                                         Local::Mono(mt) => mt,
+                                        Local::Dependent(dt) => settled(&tc.t, &dt),
                                         Local::Poly(pf) => tc.instantiate(&pf).0,
                                     };
                                     tc.check_ty_at(sna, &fty, &actual)?;
@@ -2727,6 +2753,7 @@ impl LowerCtx {
         if let Some(l) = env.get(raw) {
             return Ok(match l.clone() {
                 Local::Mono(t) => t,
+                Local::Dependent(t) => settled(&tc.t, &t),
                 Local::Poly(f) => tc.instantiate(&f).0,
             });
         }

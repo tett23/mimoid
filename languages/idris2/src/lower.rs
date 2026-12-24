@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 mod blocks;
 mod check;
 mod classes;
+mod dependent;
 mod show;
 mod strings;
 mod tables;
