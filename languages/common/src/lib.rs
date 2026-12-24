@@ -13,4 +13,5 @@ pub mod hex_float;
 pub mod ir;
 pub mod names;
 pub mod peghs;
+pub mod shortest;
 pub mod types;

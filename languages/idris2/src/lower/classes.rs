@@ -69,7 +69,7 @@ fn field_name(n: &CstNode) -> String {
 
 impl LowerCtx {
     pub(super) fn decision(&self, n: &CstNode) -> Option<Decision> {
-        self.decisions.get(&n.span.start.offset).cloned()
+        self.decisions.name(n).cloned()
     }
 
     pub(super) fn lower_dict_expr(&mut self, d: &Dict) -> FrontendExpr {
@@ -86,7 +86,9 @@ impl LowerCtx {
                 for a in args {
                     self.ensure_builtin_dict(a);
                 }
-                if symbol.starts_with("__bi_") && self.rt_emitted.insert(symbol.clone()) {
+                if symbol.starts_with("__bi_")
+                    && self.rt_emitted.borrow_mut().insert(symbol.clone())
+                {
                     self.emit_builtin_instance(symbol);
                 }
             }
@@ -94,7 +96,7 @@ impl LowerCtx {
     }
 
     fn ensure_builtin_default(&mut self, dsym: &str) {
-        if !dsym.starts_with("__bd_") || !self.rt_emitted.insert(dsym.to_owned()) {
+        if !dsym.starts_with("__bd_") || !self.rt_emitted.borrow_mut().insert(dsym.to_owned()) {
             return;
         }
         let d = self.fresh.fresh("_dict");
@@ -255,7 +257,10 @@ impl LowerCtx {
         let Some(info) = t.ifaces.get(iface).cloned() else {
             return;
         };
+        // A `Nat` literal and the arithmetic on `Nat` give an integer, not `Z` and `S`.
+        let number = ty_name == "Nat" && iface == "Show";
         if ty_name != "Bool"
+            && !number
             && let Some(di) = t.data_defs.get(ty_name).cloned()
         {
             let ctx: Vec<Constraint> = di
@@ -337,7 +342,7 @@ impl LowerCtx {
                 };
                 let cmp_body = if ty_name == "String" {
                     let cmp_loop = "__bi_strcmp_loop";
-                    if self.rt_emitted.insert(cmp_loop.to_owned()) {
+                    if self.rt_emitted.borrow_mut().insert(cmp_loop.to_owned()) {
                         let ls = self.fresh.fresh("_s1");
                         let rs = self.fresh.fresh("_s2");
                         let ix = self.fresh.fresh("_i");
@@ -458,26 +463,22 @@ impl LowerCtx {
                 let sh_fn = format!("{sym}__show");
                 let sp_fn = format!("{sym}__showPrec");
                 let sh_body = match ty_name {
-                    "String" => prim(
-                        PrimOp::Append,
-                        vec![
-                            str_lit("\""),
-                            prim(PrimOp::Append, vec![var(&x), str_lit("\"")]),
-                        ],
-                    ),
+                    "String" => self.show_string(var(&x)),
+                    "Char" => self.show_char(&x),
                     "Bool" => if_else(var(&x), str_lit("True"), str_lit("False")),
-                    "Double" => str_lit("<Double>"),
+                    "Double" => self.show_double(var(&x)),
                     _ => prim(PrimOp::IntToStr, vec![var(&x)]),
                 };
                 self.funcs
                     .push(simple_fn(&sh_fn, false, vec![x.clone()], sh_body));
                 let p = self.fresh.fresh("_p");
-                self.funcs.push(simple_fn(
-                    &sp_fn,
-                    false,
-                    vec![p, x.clone()],
-                    app(&sh_fn, vec![var(&x)]),
-                ));
+                let shown = app(&sh_fn, vec![var(&x)]);
+                let shown = match ty_name {
+                    "String" | "Char" | "Bool" => shown,
+                    _ => self.show_number(&p, shown),
+                };
+                self.funcs
+                    .push(simple_fn(&sp_fn, false, vec![p, x.clone()], shown));
                 self.funcs.push(simple_fn(
                     sym,
                     true,
@@ -565,6 +566,12 @@ impl LowerCtx {
             }
             Decision::Method { iface, index, dict } => {
                 let (v, mty) = self.method_value(&iface, index, &dict)?;
+                let raw = clean_idr_name(nm);
+                if iface.rsplit('.').next() == Some("Show")
+                    && matches!(raw.as_str(), "print" | "printLn")
+                {
+                    return Some(Ok(self.lower_print(v, raw == "printLn", args)));
+                }
                 let res = result_ty(&mty).clone();
                 Some(Ok(if args.is_empty() {
                     typed(v, &mty)
@@ -577,6 +584,27 @@ impl LowerCtx {
             }
             _ => None,
         }
+    }
+
+    /// `print x` or `printLn x` with the `show` of the type of `x`.
+    fn lower_print(&mut self, show: FrontendExpr, line: bool, args: Vec<TypedExpr>) -> TypedExpr {
+        let mut args = args.into_iter();
+        let given = args.next().map(|a| a.expr);
+        let x = self.fresh.fresh("_x");
+        let shown = |x| call_closure(show, vec![x]);
+        let text = shown(given.clone().unwrap_or_else(|| var(&x)));
+        let print = if line {
+            mimoid_lang_common::ir::rt_println(text, &mut self.fresh)
+        } else {
+            mimoid_lang_common::ir::rt_putstr(text)
+        };
+        TypedExpr::scalar(match given {
+            Some(_) => print,
+            None => {
+                let dicts = self.dict_params.iter().cloned().collect();
+                self.lift_closure(vec![x], print, &dicts)
+            }
+        })
     }
 
     fn lower_projection(
@@ -1089,7 +1117,11 @@ impl LowerCtx {
                 }
                 ("Show", "show") => {
                     let x = self.fresh.fresh("_x");
-                    let body = self.derived_show_body(di, &info.iface.name, &x, &dicts);
+                    let open_tag = self.ctors.get_or_register("Open", 0);
+                    let mut c_args = dict_captures.clone();
+                    c_args.push(make_con(open_tag, "Open", Vec::new()));
+                    c_args.push(var(&x));
+                    let body = app(format!("{sym}__showPrec"), c_args);
                     let mut params = dicts.clone();
                     params.extend([x]);
                     self.funcs.push(simple_fn(&msym, false, params, body));
@@ -1098,13 +1130,10 @@ impl LowerCtx {
                 ("Show", "showPrec") => {
                     let p = self.fresh.fresh("_p");
                     let x = self.fresh.fresh("_x");
-                    let show_sym = format!("{sym}__show");
-                    let mut c_args = dict_captures.clone();
-                    c_args.push(var(&x));
+                    let body = self.derived_show_body(di, &info.iface.name, &p, &x, &dicts);
                     let mut params = dicts.clone();
                     params.extend([p, x]);
-                    self.funcs
-                        .push(simple_fn(&msym, false, params, app(show_sym, c_args)));
+                    self.funcs.push(simple_fn(&msym, false, params, body));
                     fields.push(closure(msym, dict_captures.clone()));
                 }
                 _ => {
@@ -1319,12 +1348,30 @@ impl LowerCtx {
         &mut self,
         di: &DataInfo,
         iface_q: &str,
+        prec: &str,
         x: &str,
         dicts: &[String],
     ) -> FrontendExpr {
         if di.ctors.is_empty() {
             return str_lit("");
         }
+        let param_show = |ctx: &mut Self, i: usize| {
+            ctx.method_value(iface_q, 0, &Dict::Param(i))
+                .map_or_else(unit, |(v, _)| v)
+        };
+        match (di.name.as_str(), dicts.len()) {
+            ("List", 1) => {
+                let elem = param_show(self, 0);
+                return self.show_list(x, elem);
+            }
+            ("Pair", 2) => {
+                let (first, second) = (param_show(self, 0), param_show(self, 1));
+                return self.show_pair(x, first, second);
+            }
+            ("Unit", 0) => return str_lit("()"),
+            _ => {}
+        }
+        let app_tag = self.ctors.get_or_register("App", 0);
         let mut alts = Vec::with_capacity(di.ctors.len());
         for c in &di.ctors {
             let binds: Vec<String> = (0..c.arg_tys.len())
@@ -1338,9 +1385,9 @@ impl LowerCtx {
                     parts.push(str_lit(" "));
                     let sh = if let Some(d) =
                         self.derived_field_dict(aty, iface_q, &di.params, dicts)
-                        && let Some((mval, _)) = self.method_value(iface_q, 0, &d)
+                        && let Some((mval, _)) = self.method_value(iface_q, 1, &d)
                     {
-                        call_closure(mval, vec![var(fv)])
+                        call_closure(mval, vec![make_con(app_tag, "App", Vec::new()), var(fv)])
                     } else if *aty == Ty::con("String") {
                         var(fv)
                     } else {
@@ -1348,10 +1395,11 @@ impl LowerCtx {
                     };
                     parts.push(sh);
                 }
-                parts
+                let text = parts
                     .into_iter()
                     .reduce(|a, b| prim(PrimOp::Append, vec![a, b]))
-                    .unwrap_or_else(|| str_lit(&c.name))
+                    .unwrap_or_else(|| str_lit(&c.name));
+                self.show_parens(prec, text)
             };
             alts.push(FrontendAlt {
                 tag: c.tag,
