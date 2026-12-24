@@ -1019,6 +1019,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 
 6 言語のフロントエンドの CLI が作るネイティブの実行形式には、`mimoid_entry` が要る。
 無ければ、`no entry point: the first source file has no main function` の誤りになる。
+OCaml のプログラムは、最上位の束縛を順に実行するので、入口をいつも持つ（[ADR 0285](adr/0285-run-ocaml-top-level-bindings-once.md)）。
 ライブラリと Wasm には、入口が無くてもよい（[ADR 0284](adr/0284-start-executables-only-at-an-entry-point.md)）。
 
 Scala 3 では、最初に渡したソースの次の関数が入口の候補になる。

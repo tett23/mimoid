@@ -34,6 +34,12 @@ fn assert_main_prints(source: &str, expected: &str) {
     assert_prints(&[("main.ml", source)], expected);
 }
 
+/// A file needs no `main`: OCaml runs its bindings and ends (ADR 0285, section 7).
+#[test]
+fn adr0285_i1_a_file_of_definitions_ends_normally() {
+    assert_main_prints("let f x = x + 1\n", "");
+}
+
 #[test]
 fn adr0285_i1_bindings_run_in_order() {
     assert_main_prints(
