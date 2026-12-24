@@ -60,7 +60,10 @@ adr0210::adr0210_i1_fundep_programs_match_ghc 28
 adr0210::adr0210_i1_default_signature_programs_match_ghc 15
 adr0175::adr0175_i8_overflow_stops_only_when_used 27
 adr0204::adr0204_i1_newlines_inside_braces 27
+adr0205::adr0205_i1_unboxed_and_mutable_arrays_match_array 60
 adr0205::adr0205_i1_matches_base 25
+adr0205::adr0205_i5_element_types_round_trip 25
+adr0205::adr0205_i4_freeze_copies 20
 adr0178::adr0178_i1_i2_drop_unreachable_base_library_functions 24
 adr0196::adr0196_i4_output_before_a_failure_is_kept 24
 adr0181::adr0181_i1_functions_return_the_nearest_double 24

@@ -883,6 +883,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
 `HaskellInterface` では、`GHC.Word.Word8`、`GHC.Int.Int8`、`Prelude.Word` のような修飾した名前で示す。
 `GHC.Exts` の `W#` は `Word` の、`I#` は `Int` の、`C#` は `Char` の、`D#` は `Double` の、`F#` は `Float` の構築子である。
+`I8#`、`W64#` のような、固定幅の型の構築子は公開しない。配列のモジュールは、内部のモジュール `GHC.Internal.FixedWidth` にあるパターンシノニムを使う（[ADR 0205](adr/0205-add-haskell-arrays.md)）。
 
 値は `Int` と同じ生の 64 ビットで、いつも型ごとに決まった形にしておく。
 幅が 64 より小さい型では、幅より上の桁を、符号なしの型は `0` で、符号つきの型は符号で埋める。
@@ -970,7 +971,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | --- | --- |
 | `Control.Exception`、`System.Exit`、`System.IO.Error`、`Data.Typeable` | 例外の型と、投げる、捕まえる、後始末をする関数を置く（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。中身は `GHC.Internal.Exception` にある。 |
 | `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `MonadPlus` を持ち、`Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
-| `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
+| `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。`stToIO` は、`Control.Monad.ST` と `GHC.IO` が公開する。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
 | `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
@@ -982,12 +983,15 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
 | `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
 | `Data.Ix`、`GHC.Ix`、`Data.Array`、`GHC.Arr` | ghc-internal 9.1003.0 と array 0.5.8.0 のソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。公開の名前と、範囲の外の添字と与えていない要素の文面は、GHC 9.10.3 と同じである。`Ix` のインスタンスは、`Int`、`Integer`、`Natural`、`Word`、固定幅の整数、`Char`、`Bool`、`Ordering`、`GeneralCategory`、`()`、`Void`、`Proxy`、2 個から 15 個の組にある。`Solo` のインスタンスと、`Array` の `Read` のインスタンスは無い。 |
-| `Data.Array.Base` | `Array` の `unsafeAt` だけを公開する（[ADR 0205](adr/0205-add-haskell-arrays.md)）。 |
-| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけで、`Word8` などを添字に使うと型のエラーになる。`Data.Array` と同じく、`Ix` を再公開する。 |
+| `Data.Array.Base`、`Data.Array.IArray`、`Data.Array.Unboxed`、`Data.Array.MArray`、`Data.Array.ST`、`Data.Array.IO`、`Data.Array.Unsafe`、`Data.Array.MArray.Safe`、`Data.Array.ST.Safe`、`Data.Array.IO.Safe`、`GHC.IOArray` | 上と同じ二つのソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`UArray`、`STUArray`、`IOUArray` の要素の型は、`Bool`、`Char`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個で、ほかの型はインスタンスが無い誤りになる。要素は、配列を作るときに求める。`UArray` の `Read` のインスタンス、`Ptr`、`FunPtr`、`StablePtr` の要素、`hGetArray`、`hPutArray`、遅延の `ST` のインスタンス、`Data.Array.Storable` は無い。`unsafeAt`、`unsafeRead`、`unsafeWrite` に範囲の外の位置を渡すと、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。`unsafeFreeze` と `unsafeThaw` は、GHC と違って、いつも配列を写す。`runSTArray` と `runSTUArray` は写さない。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
+
+`GHC.Exts` のバイト列の読み書き `index…Array#`、`read…Array#`、`write…Array#` は、`Char`、`WideChar`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個の型にある（[ADR 0205](adr/0205-add-haskell-arrays.md)）。
+値は低いほうのバイトから並び、位置は要素の番号である。
+範囲の外の位置では、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。
 
 `GHC.Exts` には、配列とバイト列の演算に加えて、次の演算がある（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
 
