@@ -751,6 +751,8 @@ pub fn emit_aarch64_program_with_options(
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
     let emit_entry = as_exe && !is_library;
+    // Runtime failures write their message and end the process (ADR 0234).
+    let report_failures = emit_entry || opts.exit_on_runtime_failure;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;
     let has_exact_ops = program_has_exact_ops(program);
     let has_str_ext_prims = program_has_str_ext_prims(program);
@@ -778,7 +780,7 @@ pub fn emit_aarch64_program_with_options(
     });
     let host_indices = collect_host_indices(program);
     let heap = HeapPlan::new(as_exe, os, opts, has_thunks || has_mut_ops);
-    let oom_msg = emit_entry.then(|| rodata.push_message(OUT_OF_MEMORY_MESSAGE));
+    let oom_msg = report_failures.then(|| rodata.push_message(OUT_OF_MEMORY_MESSAGE));
 
     let sym_name = |name: &str| -> String {
         match os {
@@ -842,7 +844,7 @@ pub fn emit_aarch64_program_with_options(
         &user_sym,
     )?;
 
-    if emit_entry && !rodata.runtime_fail_msgs.is_empty() {
+    if report_failures && !rodata.runtime_fail_msgs.is_empty() {
         symbols.push(NativeSymbol {
             name: "__mimoid_runtime_fail".to_owned(),
             offset: asm.pos(),
@@ -874,7 +876,7 @@ pub fn emit_aarch64_program_with_options(
     // Emit user SSA functions.
     let emit_env = ArmEmitEnv {
         rodata: &rodata,
-        emit_exe: emit_entry,
+        report_failures,
         fn_lookup: &fn_lookup,
         host_indices: &host_indices,
         os,
@@ -1019,6 +1021,10 @@ pub fn emit_aarch64_program_with_options(
         if os == NativeOsKind::Darwin {
             push_import("_mmap".to_owned());
             push_import("_munmap".to_owned());
+            if report_failures {
+                push_import("_write".to_owned());
+                push_import("_exit".to_owned());
+            }
         }
         None
     };
@@ -2162,7 +2168,8 @@ where
             offset: asm.pos(),
             is_global: false,
         });
-        emit_cyclic_report_arm(asm, &rodata.cyclic, os, as_exe && !is_library, user_sym);
+        let report_failures = (as_exe && !is_library) || opts.exit_on_runtime_failure;
+        emit_cyclic_report_arm(asm, &rodata.cyclic, os, report_failures, user_sym);
 
         // 6b0. __mimoid_thunk_id(thunk_ptr: x0) -> x0 (used when rolling back pending chains on error)
         symbols.push(NativeSymbol {
@@ -5136,7 +5143,7 @@ fn emit_cyclic_report_arm<F>(
     asm: &mut ArmAsm,
     tables: &CyclicReportTables,
     os: NativeOsKind,
-    emit_exe: bool,
+    report_failures: bool,
     user_sym: &F,
 ) where
     F: Fn(&str) -> String,
@@ -5171,7 +5178,7 @@ fn emit_cyclic_report_arm<F>(
     asm.bind(found);
     asm.adrp_add(T0, RelocTarget::Data(0));
     asm.str_base(T1, T0, DATA_OFF_ERR_ORIGIN);
-    if !emit_exe {
+    if !report_failures {
         asm.ldp_fp_lr_post();
         asm.ret();
         return;
@@ -5207,7 +5214,7 @@ fn emit_reset_cyclic_state_arm(asm: &mut ArmAsm, tables: &CyclicReportTables) {
     }
 }
 
-/// Emits `__mimoid_runtime_fail(err: x0)` for executables (root ADR 0163).
+/// Emits `__mimoid_runtime_fail(err: x0)` for outputs that report failures (root ADR 0163, 0234).
 ///
 /// Stores `err` in `DATA_OFF_ERR`, writes the matching message to fd 2 without allocating or
 /// forcing, and exits with `MIMOID_EXIT_RUNTIME_ERROR`. Never returns.
@@ -5256,7 +5263,7 @@ fn emit_os_exit(asm: &mut ArmAsm, os: NativeOsKind) {
         | NativeOsKind::LinuxMusl
         | NativeOsKind::WindowsGnu
         | NativeOsKind::WindowsMsvc => {
-            asm.mov_imm64(8, 93); // __NR_exit
+            asm.mov_imm64(8, 94); // __NR_exit_group
             asm.svc(0);
         }
     }
@@ -5781,7 +5788,7 @@ fn emit_standalone_host_dispatch(
 struct ArmEmitEnv<'a, F> {
     rodata: &'a RodataPool,
     /// Standalone executable: runtime failures report and exit (root ADR 0163).
-    emit_exe: bool,
+    report_failures: bool,
     fn_lookup: &'a NativeFuncLookup<'a>,
     host_indices: &'a BTreeMap<(Option<String>, String), usize>,
     os: NativeOsKind,
@@ -8304,7 +8311,7 @@ where
         }
         SsaTerm::RuntimeFail { code } => {
             let err = native_runtime_fail_code(*code);
-            if env.emit_exe {
+            if env.report_failures {
                 asm.mov_imm64(0, err);
                 asm.bl_sym("__mimoid_runtime_fail");
                 asm.brk();

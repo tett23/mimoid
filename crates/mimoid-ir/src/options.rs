@@ -268,6 +268,10 @@ pub struct CompileOptions {
     pub cycle_settings: crate::cycle_rt::CycleSettings,
     /// Who provides the `rt_` host effects of a `wasm32-wasip1` executable (ADR 0196).
     pub rt_host_effects: RtHostEffects,
+    /// Reports runtime failures from a native `Obj` or `StaticLib` like an executable: writes the
+    /// message to stderr and exits with `MIMOID_EXIT_RUNTIME_ERROR`. Off by default, because it
+    /// ends the host process (ADR 0234).
+    pub exit_on_runtime_failure: bool,
 }
 
 impl Default for CompileOptions {
@@ -289,6 +293,7 @@ impl Default for CompileOptions {
             run_stack_bytes: DEFAULT_RUN_STACK_BYTES,
             cycle_settings: crate::cycle_rt::CycleSettings::default(),
             rt_host_effects: RtHostEffects::Import,
+            exit_on_runtime_failure: false,
         }
     }
 }
@@ -339,6 +344,35 @@ impl CompileOptions {
             Err(format!(
                 "run_stack_bytes {bytes} must be 0, or at least {MIN_RUN_STACK_BYTES} and a \
                  multiple of {RUN_STACK_ALIGN_BYTES}"
+            ))
+        }
+    }
+
+    /// Checks `exit_on_runtime_failure` (ADR 0234): only executables, and `Obj` and `StaticLib` of
+    /// the Darwin and Linux targets, can report runtime failures.
+    pub fn check_exit_on_runtime_failure(&self) -> Result<(), String> {
+        let unix = matches!(
+            self.target,
+            TargetTriple::Aarch64AppleDarwin
+                | TargetTriple::Aarch64UnknownLinuxGnu
+                | TargetTriple::X86_64UnknownLinuxGnu
+                | TargetTriple::X86_64UnknownLinuxMusl
+        );
+        let windows = matches!(
+            self.target,
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc
+        );
+        let supported = match self.emit {
+            EmitKind::Auto | EmitKind::Exe => unix || windows,
+            EmitKind::Obj | EmitKind::StaticLib => unix,
+            EmitKind::SharedLib => false,
+        };
+        if supported || !self.exit_on_runtime_failure {
+            Ok(())
+        } else {
+            Err(format!(
+                "exit_on_runtime_failure does not support {:?} for {:?}",
+                self.emit, self.target
             ))
         }
     }

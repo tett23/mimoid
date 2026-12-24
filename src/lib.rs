@@ -489,6 +489,7 @@ fn compile_core_program_with_profile(
         ));
     }
     opts.check_run_stack_bytes()
+        .and_then(|()| opts.check_exit_on_runtime_failure())
         .map_err(|msg| CompileError::new(CompileErrorKind::Validation, msg))?;
     let effective_opt = opts.optimize && opts.limits.metering != MeteringMode::Exact;
     let (core, mut stats) = mcore::optimize_core_program_profiled(

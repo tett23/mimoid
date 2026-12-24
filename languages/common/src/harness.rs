@@ -135,13 +135,12 @@ pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str
                 expected_stdout,
                 "{what}"
             );
-            // The program stops by itself; it does not read a wrong address.
-            #[cfg(unix)]
-            assert_ne!(
-                std::os::unix::process::ExitStatusExt::signal(&out.status),
-                Some(11),
-                "{what}"
-            );
+            // A native executable reports the failure (ADR 0234).
+            if target == "Native" {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(70), "{what}");
+                assert!(stderr.starts_with("mimoid: runtime error "), "{what}");
+            }
         }
     }
 }
@@ -157,18 +156,12 @@ pub fn assert_e2e_runs_out_of_memory(mods: &[FrontendCoreModule], expected_stdou
     let (wasm, native) = run_wasm_and_native_outputs(mods, false, LIMITED);
     let trapped = String::from_utf8_lossy(&wasm.stderr).contains("RuntimeError: unreachable");
     assert!(!wasm.status.success() && trapped, "Wasm32: {wasm:?}");
-    // A library linked with C writes no message; it stops at a trap instruction, unlike a program
-    // that reads a wrong address or is stopped by the limit.
-    #[cfg(unix)]
-    {
-        const SIGILL: i32 = 4;
-        const SIGTRAP: i32 = 5;
-        let signal = std::os::unix::process::ExitStatusExt::signal(&native.status);
-        assert!(
-            matches!(signal, Some(SIGILL | SIGTRAP)),
-            "Native: {native:?}"
-        );
-    }
+    // A native executable reports the failure (ADR 0234).
+    assert_eq!(native.status.code(), Some(70), "Native: {native:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&native.stderr),
+        "mimoid: runtime error 4: out of memory\n"
+    );
     for (target, out) in [("Wasm32", wasm), ("Native", native)] {
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),

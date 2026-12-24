@@ -328,6 +328,10 @@ mimoid に実装が無いことを知らせる組み込み `__unsupported` も�
 正確な計算の領域を確保できないときは失敗 `4` で、文面は `mimoid: runtime error 4: out of memory\n` である（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
 macOS と Linux の実行形式と wasm32-wasip1 の実行形式は、`TrapMode` と計量によらず、文面を標準エラー出力に一度書いて終了コード `70` で終わる。
 Windows の実行形式も終了コード `70` で終わるが、失敗 `6` では文面を書かない。
+`CompileOptions::exit_on_runtime_failure` を `true` にした macOS と Linux の `Obj` と `StaticLib` も、捕まえない例外と計量の上限のほかの失敗を、同じ文面と `70` で終える（[ADR 0234](adr/0234-report-runtime-failures-from-language-executables.md)）。
+既定は `false` で、`true` は、wasm、`SharedLib`、Windows の `Obj` と `StaticLib` では `Validation` の誤りになる。
+言語のコマンドは、ホスト効果のある実行形式を作るときに `true` にするので、六つの言語の実行形式はどれも失敗を知らせる。`--emit staticlib` と `obj` では `false` のままである。
+Linux では、ほかのスレッドが動いていても、失敗したプロセス全体が終わる。
 ほかの出力は、文面を書かず、プロセスを終えない。
 
 | 出力 | 計量 | `TrapMode` | 計算の失敗 `4` と `6` | 四つの組み込み |
@@ -890,7 +894,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 絶対値が `2^32` ビットを超える計算の値を使うと、GHC と違い、`numeric overflow` の失敗 `6` で止まる。
 値を置くメモリーが足りないときは、失敗 `4` で止まる。
 この二つの失敗は例外ではないので、`catch` では捕まえられない。
-`mimoid-hs` が作るネイティブの実行形式は、ライブラリと C の `main` をリンクしたものなので、文面を書かず、停止命令で止まる。
+`mimoid-hs` が作るネイティブの実行形式は、どちらの失敗でも文面を標準エラー出力に書き、終了コード `70` で終わる（[ADR 0234](adr/0234-report-runtime-failures-from-language-executables.md)）。
 `Int` と固定幅の型の `fromInteger` は、型の幅で折り返す。
 `Integer` の `Enum` のメソッドは `Integer` で計算し、`[a ..]` は終わらない。
 `Integer` の `Bits` のメソッドは、上の桁に符号が限りなく続く 2 の補数の桁ごとに計算する。`FiniteBits` のインスタンスは無い。
@@ -1397,7 +1401,7 @@ GHC と違う所は次のとおりである。
 | --- | --- | --- |
 | `wasm32-wasip1` の実行形式 | 標準エラー出力に書く | 終了コード `70` |
 | 中間表現から直に作るネイティブの実行形式 | 標準エラー出力に書く | 終了コード `70` |
-| `mimoid-hs` が作る、外部の効果を使うネイティブの実行形式 | 書かない | 停止命令 |
+| `mimoid-hs` が作る、外部の効果を使うネイティブの実行形式 | 標準エラー出力に書く | 終了コード `70` |
 | ライブラリ | 書かない | `TrapMode` に従う |
 
 評価した値は、プログラムの終わりまで残り、途中では回収しない。

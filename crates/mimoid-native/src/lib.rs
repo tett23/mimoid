@@ -1737,7 +1737,9 @@ pub fn emit_native_with_options_profiled(
     _abi: &AbiManifest,
     collect_profile: bool,
 ) -> Result<(Vec<u8>, Option<NativeArtifactProfile>), LowerError> {
-    opts.check_run_stack_bytes().map_err(LowerError::new)?;
+    opts.check_run_stack_bytes()
+        .and_then(|()| opts.check_exit_on_runtime_failure())
+        .map_err(LowerError::new)?;
     let target = opts.target;
     let emit = opts.emit;
     let as_exe = matches!(emit, EmitKind::Auto | EmitKind::Exe);

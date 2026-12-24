@@ -871,6 +871,8 @@ pub fn emit_x86_64_program_with_options(
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
     let emit_entry = as_exe && !is_library;
+    // Runtime failures write their message and end the process (ADR 0234).
+    let report_failures = emit_entry || opts.exit_on_runtime_failure;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;
     let has_exact_ops = program_has_exact_ops(program);
     let has_str_ext_prims = program_has_str_ext_prims(program);
@@ -899,7 +901,7 @@ pub fn emit_x86_64_program_with_options(
     let host_indices = collect_host_indices(program);
     let heap = HeapPlan::new(as_exe, os, opts, has_thunks || has_mut_ops);
     let oom_msg =
-        (emit_entry && !os.is_windows()).then(|| rodata.push_message(OUT_OF_MEMORY_MESSAGE));
+        (report_failures && !os.is_windows()).then(|| rodata.push_message(OUT_OF_MEMORY_MESSAGE));
 
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
     let pub_sym = |name: &str| -> String {
@@ -957,10 +959,10 @@ pub fn emit_x86_64_program_with_options(
             offset: asm.pos(),
             is_global: false,
         });
-        emit_cyclic_report_x64(&mut asm, &rodata.cyclic, os, emit_entry, &user_sym);
+        emit_cyclic_report_x64(&mut asm, &rodata.cyclic, os, report_failures, &user_sym);
     }
 
-    if emit_entry && !rodata.runtime_fail_msgs.is_empty() {
+    if report_failures && !rodata.runtime_fail_msgs.is_empty() {
         symbols.push(NativeSymbol {
             name: "__mimoid_runtime_fail".to_owned(),
             offset: asm.pos(),
@@ -991,7 +993,7 @@ pub fn emit_x86_64_program_with_options(
 
     let emit_env = X64EmitEnv {
         os,
-        emit_exe: emit_entry,
+        report_failures,
         rodata: &rodata,
         fn_lookup: &fn_lookup,
         host_indices: &host_indices,
@@ -5507,7 +5509,7 @@ fn emit_runtime_error_exit_x64(asm: &mut X64Asm, os: NativeOsKind) {
         asm.mov_ri64(RAX, 1); // __NR_write
         asm.syscall();
         asm.mov_ri64(RDI, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
-        asm.mov_ri64(RAX, 60); // __NR_exit
+        asm.mov_ri64(RAX, 231); // __NR_exit_group
         asm.syscall();
     }
 }
@@ -5560,7 +5562,7 @@ fn emit_exe_entry(
         }
         if !print_ret {
             asm.mov_rr(RDI, RAX);
-            asm.mov_ri64(RAX, 60); // sys_exit
+            asm.mov_ri64(RAX, 231); // sys_exit_group
             asm.syscall();
             return;
         }
@@ -5631,7 +5633,7 @@ fn emit_exe_entry(
 
         asm.bind(after_print);
     }
-    asm.mov_ri64(RAX, 60); // sys_exit
+    asm.mov_ri64(RAX, 231); // sys_exit_group
     asm.mov_ri64(RDI, 0);
     asm.syscall();
 }
@@ -5679,7 +5681,7 @@ fn emit_cyclic_report_x64<F>(
     asm: &mut X64Asm,
     tables: &CyclicReportTables,
     os: NativeOsKind,
-    emit_exe: bool,
+    report_failures: bool,
     user_sym: &F,
 ) where
     F: Fn(&str) -> String,
@@ -5716,7 +5718,7 @@ fn emit_cyclic_report_x64<F>(
     asm.bind(found);
     asm.lea_rip(R8, RelocTarget::Data(0));
     asm.store_m64(R8, DATA_OFF_ERR_ORIGIN as i32, R10);
-    if !emit_exe {
+    if !report_failures {
         asm.epilogue();
         asm.rt_ret(is_win);
         return;
@@ -5738,7 +5740,7 @@ fn emit_cyclic_report_x64<F>(
     emit_runtime_error_exit_x64(asm, os);
 }
 
-/// Emits `__mimoid_runtime_fail(err: rdi)` for executables (root ADR 0163). See
+/// Emits `__mimoid_runtime_fail(err: rdi)` for outputs that report failures (root ADR 0163, 0234). See
 /// `emit_runtime_fail_report_arm`. Never returns.
 fn emit_runtime_fail_report_x64(
     asm: &mut X64Asm,
@@ -6457,7 +6459,7 @@ fn emit_standalone_host_dispatch_windows(
 struct X64EmitEnv<'a, F> {
     os: NativeOsKind,
     /// Standalone executable: runtime failures report and exit (root ADR 0163).
-    emit_exe: bool,
+    report_failures: bool,
     rodata: &'a RodataPool,
     fn_lookup: &'a NativeFuncLookup<'a>,
     host_indices: &'a BTreeMap<(Option<String>, String), usize>,
@@ -8838,7 +8840,7 @@ where
         }
         SsaTerm::RuntimeFail { code } => {
             let err = native_runtime_fail_code(*code) as i64;
-            if env.emit_exe {
+            if env.report_failures {
                 asm.mov_ri64(RDI, err);
                 asm.rt_call_sym("__mimoid_runtime_fail", env.os.is_windows());
                 asm.ud2();
