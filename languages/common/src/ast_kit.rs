@@ -248,6 +248,8 @@ pub enum Pat {
         tag: u32,
         args: Vec<Pat>,
     },
+    /// A natural number above zero, whose predecessor matches the pattern.
+    Succ(Box<Pat>),
     As(String, Box<Pat>),
     Or(Box<Pat>, Box<Pat>),
     /// A value that both patterns match.
@@ -448,6 +450,15 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Succ(inner) => {
+            let pred = fresh.fresh("_pred");
+            let matched = compile_single_pat(&pred, inner, env, scope, fresh, on_fail, cont);
+            if_else(
+                prim(PrimOp::Gt, vec![var(sv), int(0)]),
+                let_in(&pred, prim(PrimOp::Sub, vec![var(sv), int(1)]), matched),
+                on_fail.clone(),
+            )
+        }
         Pat::Bool(b) => if_else(
             prim(PrimOp::Eq, vec![var(sv), bool_lit(*b)]),
             cont(env.clone(), scope.clone(), fresh),
@@ -645,7 +656,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             collect_pat_names(a, out);
             collect_pat_names(b, out);
         }
-        Pat::Or(a, _) => collect_pat_names(a, out),
+        Pat::Or(a, _) | Pat::Succ(a) => collect_pat_names(a, out),
         Pat::Ref(a) | Pat::Test(_, a) => collect_pat_names(a, out),
         Pat::Fields(fields) => fields.iter().for_each(|f| collect_pat_names(&f.pat, out)),
         Pat::Wild
