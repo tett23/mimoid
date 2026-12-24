@@ -120,3 +120,18 @@ import GHC.Exts
 data T = Int# :+ Int# | Int# `K` Double# | T { (+++) :: Int#, b :: Char# } deriving Show
 infixl 6 :+
 main = print (Just (1# :+ -2#)) >> print (Just (3# `K` 1.0##)) >> print (T 1# 'x'#)
+@@shown-synonym-fields
+{-# LANGUAGE MagicHash #-}
+import qualified GHC.Exts as E
+type I = E.Int#
+type J = I
+type W a = E.Word#
+type K a b = a
+data A = Shift I | Two J !I | Paren (E.Int#) (J) | Param (W Bool) (K E.Double# Char) | Fail deriving Show
+data R = R { x, y :: I, z :: W Int, b :: K Int E.Int# } deriving Show
+data O = I' :+ J deriving Show
+type I' = E.Char#
+infixl 6 :+
+main = do
+  print [Shift 3#, Two 1# -2#, Paren 4# 5#, Param 6## 7.5##, Fail]
+  print (Just (R 1# -2# 3## 4)) >> print (Just ('a'# :+ -1#))

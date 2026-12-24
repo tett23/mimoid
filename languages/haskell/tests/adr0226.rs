@@ -742,3 +742,89 @@ fn adr0226_i6_unqualified_and_module_exports_are_unchanged() {
     assert_accepted(UNCHANGED_ACCEPTED);
     assert_errors(UNCHANGED_ERRORS);
 }
+
+/// `P`, `Q` and `C` name both a pattern synonym and a type or a class.
+const TYPE_AND_PATTERN: &str = r#"
+@B
+{-# LANGUAGE PatternSynonyms #-}
+module B (V (.., Q), P, B.Q, C, pattern R) where
+
+data V = V Int deriving Show
+
+type P = Int
+
+pattern P :: Int -> V
+pattern P x = V x
+
+data Q = MkQ
+
+pattern Q :: V
+pattern Q = V 7
+
+class C a where
+  c :: a -> Int
+  c _ = 5
+
+instance C Int
+
+pattern C :: V
+pattern C = V 8
+
+type R = Bool
+
+pattern R :: Int -> V
+pattern R x = V x
+@Main
+module Main where
+import B
+
+data R = Own deriving Show
+
+p :: V -> P
+p (R n) = n
+
+q :: Maybe Q -> V
+q Nothing = Q
+q (Just _) = V 0
+
+k :: C a => a -> String
+k _ = "C"
+
+main :: IO ()
+main = print ((p (V 3), q Nothing), (k (1 :: Int), Own))
+"#;
+
+#[test]
+fn adr0226_i1_a_plain_name_exports_the_type_and_not_the_pattern_synonym() {
+    assert_output(TYPE_AND_PATTERN, "((3,V 7),(\"C\",Own))\n");
+}
+
+/// GHC 9.10.3 rejects these too: a plain name is a type or a class (GHC-76037), and the pattern
+/// synonym of the same name is not visible to the importer.
+const PATTERNS_AS_PLAIN_NAMES: &str = r#"
+== exported name 'P' is not in scope
+@Main
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main, P) where
+pattern P :: Int
+pattern P = 1
+main :: IO ()
+main = print 'a'
+== unknown constructor 'P'
+@B
+{-# LANGUAGE PatternSynonyms #-}
+module B (P) where
+type P = Int
+pattern P :: Int
+pattern P = 1
+@Main
+module Main where
+import B
+main :: IO ()
+main = print (P :: Int)
+"#;
+
+#[test]
+fn adr0226_i3_a_plain_name_does_not_export_a_pattern_synonym() {
+    assert_errors(PATTERNS_AS_PLAIN_NAMES);
+}

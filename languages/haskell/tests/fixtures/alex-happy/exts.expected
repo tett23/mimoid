@@ -67,3 +67,7 @@
 Just (1# :+ -2#)
 Just (3# `K` 1.0##)
 T {(+++) = 1#, b = 'x'#}
+@@shown-synonym-fields
+[Shift 3#,Two 1# -2#,Paren 4# 5#,Param 6## 7.5##,Fail]
+Just (R {x = 1#, y = -2#, z = 3##, b = 4})
+Just ('a'# :+ -1#)

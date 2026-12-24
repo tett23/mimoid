@@ -30,12 +30,10 @@ struct DataShape {
     hash_shows: Vec<Vec<Option<&'static str>>>,
 }
 
-/// The function of the Prelude that shows a value of the type `ty`, if that is unboxed
-/// (ADR 0204).
-fn hash_show(ty: &CstNode) -> Option<&'static str> {
-    let ty = text(ty);
-    let name = ty.trim_start_matches('!').trim_start();
-    Some(match crate::types::base_of(name) {
+/// The function of the Prelude that shows a value of the type constructor `con`, if that is
+/// unboxed (ADR 0204).
+fn hash_show(con: &str) -> Option<&'static str> {
+    Some(match crate::types::base_of(con) {
         "Int#" => "prim'showsIntHash",
         "Word#" => "prim'showsWordHash",
         "Char#" => "prim'showsCharHash",
@@ -59,7 +57,11 @@ fn prefix_name(n: &CstNode) -> String {
     }
 }
 
-fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape> {
+fn shape(
+    dd: &CstNode,
+    fixities: &BTreeMap<String, Fixity>,
+    synonyms: &functor::Synonyms<'_>,
+) -> Option<DataShape> {
     let name = prefix_name(dd.child_rule("ConId")?);
     let params = dd
         .child_rules("TyParam")
@@ -97,12 +99,10 @@ fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape>
         .child_rules("ConDef")
         .iter()
         .map(|cd| {
-            let args = cd.child_rules("ArgType").into_iter().map(hash_show);
-            let fields = cd.child_rules("FieldDecl").into_iter().flat_map(|fd| {
-                let show = fd.child_rule("TypeExpr").and_then(hash_show);
-                fd.child_rules("VarId").into_iter().map(move |_| show)
-            });
-            args.chain(fields).collect()
+            functor::field_constructors(cd, synonyms)
+                .into_iter()
+                .map(|con| hash_show(&con?))
+                .collect()
         })
         .collect();
     Some(DataShape {
@@ -501,7 +501,7 @@ pub(crate) fn add_derived_instances(
         if dvs.is_empty() {
             continue;
         }
-        let s = shape(dd, &fixities).ok_or("bad data declaration")?;
+        let s = shape(dd, &fixities, &synonyms).ok_or("bad data declaration")?;
         if let Some(cd) = dd
             .child_rules("ConDef")
             .into_iter()

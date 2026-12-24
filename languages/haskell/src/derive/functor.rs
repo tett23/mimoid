@@ -135,6 +135,30 @@ impl Reader<'_> {
     }
 }
 
+/// The type constructor of each field of the constructor `cd`, through the synonyms of the
+/// module. `None` stands for any other type.
+pub(super) fn field_constructors(cd: &CstNode, synonyms: &Synonyms<'_>) -> Vec<Option<String>> {
+    let reader = Reader {
+        synonyms,
+        vars: BTreeMap::new(),
+        depth: 0,
+    };
+    let con = |f: Field| match f {
+        Field::Con(name) => Some(name),
+        _ => None,
+    };
+    let args = cd
+        .child_rules("ArgType")
+        .into_iter()
+        .map(|a| a.child_rule("TypeAtom").and_then(|t| con(reader.atom(t))));
+    let fields = cd.child_rules("FieldDecl").into_iter().flat_map(|fd| {
+        let c = fd.child_rule("TypeExpr").and_then(|t| con(reader.expr(t)));
+        let names = fd.child_rules("VarId").len();
+        std::iter::repeat_n(c, names)
+    });
+    args.chain(fields).collect()
+}
+
 fn apply(f: Field, args: Vec<Field>) -> Field {
     match (&f, args.len()) {
         (Field::Con(c), 2) if c.trim_matches(['(', ')', ' '].as_slice()) == "->" => {
