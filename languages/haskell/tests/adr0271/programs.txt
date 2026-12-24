@@ -1,0 +1,194 @@
+# Programs of ADR 0271 and what GHC 9.10.3 prints. The form is that of adr0202/programs.txt.
+=== matches evaluate the value
+{-# LANGUAGE ScopedTypeVariables, MagicHash, ViewPatterns, PatternSynonyms, LambdaCase, BangPatterns #-}
+module Main where
+import Control.Exception
+import Data.Array.Byte (ByteArray (..))
+import GHC.Exts (Char (C#), Double (D#), Float (F#), Int (I#), Ptr (..), Word (W#))
+
+data D = D () Int
+
+pattern U :: ()
+pattern U = ()
+
+fUnit :: () -> Int
+fUnit () = 1
+fUnitAs :: () -> Int
+fUnitAs x@() = 1
+fInt, fIntVar, fIntUse, fIntLit :: Int -> Int
+fInt (I# _) = 1
+fIntVar (I# n) = 1
+fIntUse (I# n) = I# n
+fIntLit (I# 3#) = 1
+fIntLit _ = 2
+fWord :: Word -> Int
+fWord (W# _) = 1
+fPtr :: Ptr Int -> Int
+fPtr (Ptr _) = 1
+fChar :: Char -> Int
+fChar (C# _) = 1
+fDouble :: Double -> Int
+fDouble (D# _) = 1
+fFloat :: Float -> Int
+fFloat (F# _) = 1
+fBytes :: ByteArray -> Int
+fBytes (ByteArray _) = 1
+fMaybe :: Maybe () -> Int
+fMaybe (Just ()) = 1
+fMaybe _ = 2
+fPair :: ((), Int) -> Int
+fPair ((), y) = y
+fPairInt :: (Int, Int) -> Int
+fPairInt (I# _, y) = y
+fTwo :: () -> () -> Int
+fTwo () () = 1
+fGuard :: () -> Int
+fGuard x | () <- x = 1
+fView :: Int -> Int
+fView (const undefined -> ()) = 1
+fSyn :: () -> Int
+fSyn U = 1
+fFall :: Maybe () -> () -> Int
+fFall Nothing _ = 1
+fFall _ () = 2
+fOp :: () -> () -> Int
+() `fOp` () = 1
+fD :: D -> Int
+fD (D () n) = n
+fLoop :: () -> Int
+fLoop () = fLoop undefined
+class C a where m :: a -> Int
+instance C () where m () = 1
+
+var, letBang :: Int -> Int
+var n = let x = if n > 0 then undefined else () in case x of () -> 1
+letBang n = let !() = undefined in 1
+
+row :: String -> Int -> IO ()
+row name value = do
+  r <- try (evaluate value)
+  putStrLn (name ++ ": " ++ either (\(e :: SomeException) -> "exception") show r)
+
+main :: IO ()
+main = do
+  row "unit" (fUnit undefined)
+  row "unit as" (fUnitAs undefined)
+  row "I# _" (fInt undefined)
+  row "I# n" (fIntVar undefined)
+  row "I# used" (fIntUse undefined)
+  row "I# 3#" (fIntLit undefined)
+  row "W# _" (fWord undefined)
+  row "Ptr _" (fPtr undefined)
+  row "C# _" (fChar undefined)
+  row "D# _" (fDouble undefined)
+  row "F# _" (fFloat undefined)
+  row "ByteArray _" (fBytes undefined)
+  row "Just ()" (fMaybe (Just undefined))
+  row "((), y)" (fPair (undefined, 2))
+  row "(I# _, y)" (fPairInt (undefined, 2))
+  row "two" (fTwo () undefined)
+  row "guard" (fGuard undefined)
+  row "view" (fView 1)
+  row "synonym" (fSyn undefined)
+  row "second clause" (fFall (Just ()) undefined)
+  row "infix" (() `fOp` undefined)
+  row "field" (fD (D undefined 3))
+  row "method" (m (undefined :: ()))
+  row "lambda" ((\() -> 1) undefined)
+  row "lambda I#" ((\(I# _) -> 1) undefined)
+  row "lambda case" ((\case () -> 1) undefined)
+  row "case of variable" (var 1)
+  row "let bang" (letBang 1)
+  row "second branch ()" (case (undefined :: ()) of { (const False -> True) -> 2; () -> 1 })
+  row "second branch I#" (case (undefined :: Int) of { (const False -> True) -> 2; I# _ -> 1 })
+  row "comprehension" (length [1 | () <- [undefined, ()]])
+  r <- try (do { () <- return undefined; return 1 })
+  putStrLn ("do: " ++ either (\(e :: SomeException) -> "exception") show (r :: Either SomeException Int))
+  r <- try (do { I# _ <- return undefined; return 1 })
+  putStrLn ("do I#: " ++ either (\(e :: SomeException) -> "exception") show (r :: Either SomeException Int))
+--- output
+unit: exception
+unit as: exception
+I# _: exception
+I# n: exception
+I# used: exception
+I# 3#: exception
+W# _: exception
+Ptr _: exception
+C# _: exception
+D# _: exception
+F# _: exception
+ByteArray _: exception
+Just (): exception
+((), y): exception
+(I# _, y): exception
+two: exception
+guard: exception
+view: exception
+synonym: exception
+second clause: exception
+infix: exception
+field: exception
+method: exception
+lambda: exception
+lambda I#: exception
+lambda case: exception
+case of variable: exception
+let bang: exception
+second branch (): exception
+second branch I#: exception
+comprehension: exception
+do: exception
+do I#: exception
+=== once
+{-# LANGUAGE MagicHash, BangPatterns #-}
+import Data.IORef
+import GHC.Exts (Double (D#), Int (I#))
+import System.IO.Unsafe (unsafePerformIO)
+f :: () -> Int
+f () = 1
+g :: Int -> Int
+g (I# n) = I# n + I# n
+h :: Double -> Double -> Double
+h (D# x) y = D# x + y
+k :: () -> () -> Int
+k x@() () = seq x 2
+counted :: a -> (a -> b) -> IO (Int, b)
+counted v use = do
+  r <- newIORef 0
+  let x = unsafePerformIO (modifyIORef r (+ 1) >> return v)
+      !y = use x
+  n <- readIORef r
+  return (n, y)
+main = do
+  counted () f >>= print
+  counted 3 g >>= print
+  counted 1.5 (\x -> h x x) >>= print
+  counted () (\x -> k x x) >>= print
+  counted 4 (\x -> case x of { I# _ -> x + 1 }) >>= print
+--- output
+(1,1)
+(1,6)
+(1,3.0)
+(1,2)
+(1,5)
+=== bindings
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts (Char (C#), Int (I#))
+a, b, c, d :: Int -> Int
+a n = 1 where () = undefined
+b n = let () = undefined in 1
+c n = let { I# _ = undefined; C# _ = undefined } in n
+d n = n where (x@(), I# _) = undefined
+e ~() = 1
+main = print ((a 1, b 1), (c 2, d 3), e undefined)
+--- output
+((1,1),(2,3),1)
+=== io
+{-# LANGUAGE MagicHash #-}
+import GHC.IO (IO (IO))
+f :: IO Int -> Int
+f (IO _) = 1
+main = print (f undefined, (\(IO _) -> 2) undefined)
+--- output
+(1,2)

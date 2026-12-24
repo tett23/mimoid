@@ -1,6 +1,6 @@
 # ADR 0271: Haskell の `()` と `I# x` のパターンで、値を求める
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

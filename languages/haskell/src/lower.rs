@@ -2081,10 +2081,11 @@ enum Ctor {
     Nil,
     Cons,
     Tuple(usize),
-    Identity {
-        /// A `newtype` of a lifted type: matching the constructor evaluates nothing.
-        lazy: bool,
-    },
+    /// A `newtype`: its value is the value of its field, and a match evaluates nothing.
+    Identity,
+    /// `I#`, `W#`, `C#`, `D#`, `F#`, `Ptr` and `ByteArray`: `data` constructors without a cell. A
+    /// match evaluates the value (ADR 0271).
+    Boxed,
     Data {
         name: String,
         tag: u32,
@@ -2140,7 +2141,7 @@ impl Ctor {
     fn arity(&self) -> usize {
         match self {
             Ctor::Bool(_) | Ctor::Unit | Ctor::Nil => 0,
-            Ctor::Identity { .. } => 1,
+            Ctor::Identity | Ctor::Boxed => 1,
             Ctor::Cons => 2,
             Ctor::Tuple(n) => *n,
             Ctor::Data { arity, .. } => *arity,
@@ -2154,7 +2155,7 @@ impl Ctor {
             Ctor::Cons => Some((TAG_CONS, CONS.to_owned())),
             Ctor::Tuple(n) => Some(tuple_ctor(*n)),
             Ctor::Data { name, tag, .. } => Some((*tag, name.clone())),
-            Ctor::Bool(_) | Ctor::Unit | Ctor::Identity { .. } => None,
+            Ctor::Bool(_) | Ctor::Unit | Ctor::Identity | Ctor::Boxed => None,
         }
     }
 }
@@ -3224,9 +3225,13 @@ impl Lw<'_> {
                 _ => {}
             }
         }
-        // Inference defines these without a declaration.
-        if module == "GHC.Exts" && matches!(name, "I#" | "W#" | "C#" | "D#" | "F#") {
-            return Ok(Ctor::Identity { lazy: false });
+        // `Ptr` and `ByteArray` are newtypes in the base library, but not in GHC.
+        if matches!(
+            (module, name),
+            ("GHC.Exts", "I#" | "W#" | "C#" | "D#" | "F#" | "Ptr")
+                | ("Data.Array.Byte", "ByteArray")
+        ) {
+            return Ok(Ctor::Boxed);
         }
         let ci = self
             .prog
@@ -3234,11 +3239,7 @@ impl Lw<'_> {
             .get(&(module.to_owned(), name.to_owned()))
             .ok_or_else(|| format!("internal: unknown constructor '{module}.{name}'"))?;
         if ci.is_newtype {
-            // The names of the unlifted types end with `#`.
-            let lazy = crate::ffi::split_arrow(&ci.scheme.ty).is_some_and(
-                |(field, _)| !matches!(field.spine().0, Ty::Con(c) if c.ends_with('#')),
-            );
-            return Ok(Ctor::Identity { lazy });
+            return Ok(Ctor::Identity);
         }
         let (tag, ir) = ctor_ir(module, name);
         Ok(Ctor::Data {
@@ -3257,7 +3258,7 @@ impl Lw<'_> {
         match c {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
-            Ctor::Identity { .. } => fields.into_iter().next().unwrap_or_else(unit),
+            Ctor::Identity | Ctor::Boxed => fields.into_iter().next().unwrap_or_else(unit),
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 if let Ctor::Tuple(n) = c
@@ -3290,7 +3291,7 @@ impl Lw<'_> {
         match c {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
-            Ctor::Identity { .. } => fields.into_iter().next().unwrap_or_else(unit),
+            Ctor::Identity | Ctor::Boxed => fields.into_iter().next().unwrap_or_else(unit),
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 let mut binds = Vec::new();
@@ -4686,21 +4687,13 @@ impl Lw<'_> {
         let se = self.expr(scrut)?;
         let blk = c.child_rule("Block").ok_or("bad case")?;
         let alts = blk.child_rules("CaseAlt");
-        let mut clauses = self.alt_clauses(&alts)?;
+        let clauses = self.alt_clauses(&alts)?;
         if let E::Var(v) = &se {
             return self.match_alts(v, &clauses);
         }
         let ty = self.info.types.get(&key(scrut));
         let lifted = !ty.is_some_and(is_unlifted_ty);
         if lifted && clauses.first().is_some_and(|c| !self.forces(&c.pats[0])) {
-            // These constructors have no cell, so their match does not evaluate the value.
-            for p in clauses[1..].iter_mut().map(|c| &mut c.pats[0]) {
-                if matches!(under_as(p), Pat::Con(Ctor::Unit | Ctor::Identity { .. }, _))
-                    && self.forces(p)
-                {
-                    *p = Pat::Bang(Box::new(p.clone()));
-                }
-            }
             let mut binds = Vec::new();
             let v = self.delay_var(se, &mut binds);
             let body = self.match_alts(&v, &clauses)?;
@@ -4724,9 +4717,7 @@ impl Lw<'_> {
             | Pat::Lazy(..)
             | Pat::View(..)
             | Pat::Syn(..) => false,
-            Pat::Con(Ctor::Identity { lazy: true }, args) => {
-                args.first().is_some_and(|a| self.forces(a))
-            }
+            Pat::Con(Ctor::Identity, args) => args.first().is_some_and(|a| self.forces(a)),
             Pat::Num(_, k) => !matches!(self.info.lit_pats.get(k), Some((LitTy::Dict(_), _))),
             Pat::Str(_, k) => self
                 .info
@@ -4938,7 +4929,7 @@ impl Lw<'_> {
                 continue;
             }
             let c = self.ctor(&ci.module, &ci.name)?;
-            if let Ctor::Identity { .. } = c
+            if let Ctor::Identity | Ctor::Boxed = c
                 && let Some(new) = vals.first()
             {
                 return Ok(wrap(binds, new.clone()));
@@ -5540,8 +5531,15 @@ impl Lw<'_> {
                     if_else(force(var(v)), fail.clone(), yes)
                 })
             }
-            Pat::Con(Ctor::Unit, _) => k(self),
-            Pat::Con(Ctor::Identity { .. }, args) => {
+            // Without a cell to read, `()` is matched like `!_` and `I# p` like `!p` (ADR 0271).
+            Pat::Con(Ctor::Unit | Ctor::Boxed, args) => {
+                let inner = args.first().cloned().unwrap_or(Pat::Wild);
+                if self.whnf_vars.contains(v) {
+                    return self.pat(&inner, v, fail, k);
+                }
+                self.pat(&Pat::Bang(Box::new(inner)), v, fail, k)
+            }
+            Pat::Con(Ctor::Identity, args) => {
                 if let Some(inner) = args.first() {
                     self.pat(inner, v, fail, k)
                 } else {
