@@ -781,6 +781,11 @@ pub(super) fn infer_vreg_types_impl(
         }
     }
     let _ = &thunk_target_fns;
+    let closure_shapes = closure_shapes(program, &fn_syms);
+    let closure_arity: Vec<Option<usize>> = closure_shapes
+        .iter()
+        .map(|shape| shape.map(|s| s.arity))
+        .collect();
 
     // Identify locally-closed closure functions: every MakeClosure referencing `fid`
     // flows strictly to ApplyClosure / TailApplyClosure callees and never escapes.
@@ -788,6 +793,12 @@ pub(super) fn infer_vreg_types_impl(
     let mut all_closure_origins: Vec<Vec<ValOrigin>> = Vec::with_capacity(program.funcs.len());
     for f in &program.funcs {
         let mut origins = vec![ValOrigin::None; f.num_vregs];
+        mark_unknown_origins(f, &mut origins, |inst| {
+            matches!(
+                inst,
+                SsaInst::MakeClosure { .. } | SsaInst::Copy { .. } | SsaInst::Select { .. }
+            )
+        });
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match inst {
@@ -875,19 +886,39 @@ pub(super) fn infer_vreg_types_impl(
                 esc.insert(id);
             }
         };
+        // A closure that meets another value in one register is called where it is not known.
+        let mark_flow = |src: VReg, dst: VReg, origins: &[ValOrigin], esc: &mut BitSet| {
+            if origins.get(src) != origins.get(dst) {
+                mark_escape(src, origins, esc);
+            }
+        };
+        let mark_block_args =
+            |target: usize, args: &[VReg], origins: &[ValOrigin], esc: &mut BitSet| {
+                if let Some(tbb) = f.blocks.get(target) {
+                    for (&p, &a) in tbb.params.iter().zip(args) {
+                        mark_flow(a, p, origins, esc);
+                    }
+                }
+            };
         for bb in &f.blocks {
             for inst in &bb.insts {
                 match inst {
-                    SsaInst::Copy { .. }
-                    | SsaInst::Select { .. }
-                    | SsaInst::MakeClosure { .. }
-                    | SsaInst::Dup { .. }
-                    | SsaInst::Drop { .. }
-                    | SsaInst::ApplyClosure { .. } => {
-                        if let SsaInst::ApplyClosure { args, .. } = inst {
-                            for &a in args {
-                                mark_escape(a, &origins, &mut closure_escapes);
-                            }
+                    SsaInst::Copy { dst, src } => {
+                        mark_flow(*src, *dst, &origins, &mut closure_escapes);
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } => {
+                        mark_flow(*then_val, *dst, &origins, &mut closure_escapes);
+                        mark_flow(*else_val, *dst, &origins, &mut closure_escapes);
+                    }
+                    SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
+                    SsaInst::ApplyClosure { args, .. } => {
+                        for &a in args {
+                            mark_escape(a, &origins, &mut closure_escapes);
                         }
                     }
                     other => {
@@ -909,10 +940,20 @@ pub(super) fn infer_vreg_types_impl(
                         mark_escape(a, &origins, &mut closure_escapes);
                     }
                 }
-                SsaTerm::Br { .. }
-                | SsaTerm::CondBr { .. }
-                | SsaTerm::Trap
-                | SsaTerm::RuntimeFail { .. } => {}
+                SsaTerm::Br { target, args } => {
+                    mark_block_args(*target, args, &origins, &mut closure_escapes);
+                }
+                SsaTerm::CondBr {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => {
+                    mark_block_args(*then_target, then_args, &origins, &mut closure_escapes);
+                    mark_block_args(*else_target, else_args, &origins, &mut closure_escapes);
+                }
+                SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => {}
             }
         }
         all_closure_origins.push(origins);
@@ -929,6 +970,7 @@ pub(super) fn infer_vreg_types_impl(
         &reachable_per_func,
         &all_closure_origins,
         &closure_escapes,
+        &closure_shapes,
     );
 
     // Only what can change is done again: a function whose own types, parameter types, or
@@ -963,6 +1005,7 @@ pub(super) fn infer_vreg_types_impl(
                 &fn_syms,
                 &func_ret_types,
                 &returns_evaluated,
+                &closure_arity,
                 use_ctor_layout.then_some(&ctor_layouts[fi]),
                 alloc_ctor_fields,
             );
@@ -998,12 +1041,14 @@ pub(super) fn infer_vreg_types_impl(
                                 ret_acc = join_val_type(ret_acc, Some(ty));
                             }
                         }
-                        SsaTerm::TailApplyClosure { closure, .. } => {
+                        SsaTerm::TailApplyClosure { closure, args } => {
                             let ty = all_closure_origins
                                 .get(fi)
                                 .and_then(|o| o.get(*closure).copied())
                                 .and_then(|orig| match orig {
-                                    ValOrigin::One(cid) => {
+                                    ValOrigin::One(cid)
+                                        if closure_arity[cid] == Some(args.len()) =>
+                                    {
                                         let rt = func_ret_types[cid];
                                         if is_raw_val_type(rt) {
                                             Some(ValType::Unknown)
@@ -1073,11 +1118,12 @@ pub(super) fn infer_vreg_types_impl(
             if func.is_pub
                 || func.name == "main"
                 || (closure_captured.contains(fid) && !is_locally_closed_closure)
+                || (is_locally_closed_closure && closure_shapes[fid].is_none())
             {
                 continue;
             }
             let pts = &mut func_param_types[fid];
-            for (i, inc) in flow.argument_types(program, fid).into_iter().enumerate() {
+            for (i, inc) in flow.parameter_types(program, fid).into_iter().enumerate() {
                 if let Some(ty) = inc
                     && ty != ValType::Unknown
                     && (!is_locally_closed_closure || !is_raw_val_type(ty))
@@ -1150,12 +1196,86 @@ pub(super) fn infer_vreg_types_impl(
     }
 }
 
+/// How the closures of one function are built and called.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ClosureShape {
+    /// The captured values are the first parameters of the function.
+    captures: usize,
+    /// The number of the parameters after the captured values.
+    arity: usize,
+}
+
+/// The shapes by function id. `None` when no closure of the function is built, or when two
+/// places capture different numbers of values.
+fn closure_shapes(program: &SsaProgram, fn_syms: &SymTable) -> Vec<Option<ClosureShape>> {
+    let mut params = vec![0; fn_syms.len()];
+    for f in &program.funcs {
+        if let Some(id) = fn_syms.get(&f.name) {
+            params[id.as_usize()] = f.params.len();
+        }
+    }
+    let mut captured: Vec<Option<usize>> = vec![None; fn_syms.len()];
+    let mut mixed = BitSet::with_bits(fn_syms.len());
+    for inst in program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|bb| &bb.insts)
+    {
+        if let SsaInst::MakeClosure { func, captures, .. } = inst
+            && let Some(id) = fn_syms.get(func)
+        {
+            let id = id.as_usize();
+            if captured[id].is_some_and(|n| n != captures.len()) {
+                mixed.insert(id);
+            }
+            captured[id] = Some(captures.len());
+        }
+    }
+    (0..fn_syms.len())
+        .map(|id| {
+            let captures = captured[id].filter(|_| !mixed.contains(id))?;
+            let arity = params[id].checked_sub(captures)?;
+            Some(ClosureShape { captures, arity })
+        })
+        .collect()
+}
+
+/// Marks the parameters of the function and the results of the instructions that `known` leaves
+/// out: what they hold is not followed.
+fn mark_unknown_origins(
+    func: &SsaFunc,
+    origins: &mut [ValOrigin],
+    known: impl Fn(&SsaInst) -> bool,
+) {
+    let results = func
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter(|inst| !known(inst))
+        .filter_map(inst_dst);
+    for r in func.params.iter().copied().chain(results) {
+        if let Some(slot) = origins.get_mut(r) {
+            *slot = ValOrigin::Mixed;
+        }
+    }
+}
+
+/// A reachable call of a function.
+struct FlowCall {
+    /// The position in the program of the calling function.
+    caller: usize,
+    /// The parameter that gets the first argument: the captured values come before it.
+    first: usize,
+    args: Vec<VReg>,
+}
+
 /// Which functions read the types of which others. Function ids are those of `fn_syms`.
 struct TypeFlow {
     /// The position in the program of the function with this id.
     function_of: Vec<Option<usize>>,
-    /// The reachable calls of this id: the calling function and the arguments.
-    calls: Vec<Vec<(usize, Vec<VReg>)>>,
+    /// The reachable calls of this id.
+    calls: Vec<Vec<FlowCall>>,
     /// The ids that the function at this position calls.
     callees: Vec<BTreeSet<usize>>,
     /// The positions of the functions whose inference may read the return type of this id.
@@ -1169,10 +1289,11 @@ impl TypeFlow {
         reachable: &[Vec<bool>],
         closure_origins: &[Vec<ValOrigin>],
         closure_escapes: &BitSet,
+        closure_shapes: &[Option<ClosureShape>],
     ) -> Self {
         let mut flow = Self {
             function_of: vec![None; fn_syms.len()],
-            calls: vec![Vec::new(); fn_syms.len()],
+            calls: (0..fn_syms.len()).map(|_| Vec::new()).collect(),
             callees: vec![BTreeSet::new(); program.funcs.len()],
             return_readers: vec![BTreeSet::new(); fn_syms.len()],
         };
@@ -1182,15 +1303,21 @@ impl TypeFlow {
                 flow.function_of[id] = Some(fi);
             }
             let closed_closure = |closure: VReg| match closure_origins[fi].get(closure) {
-                Some(&ValOrigin::One(id)) if !closure_escapes.contains(id) => Some(id),
+                Some(&ValOrigin::One(id)) if !closure_escapes.contains(id) => {
+                    closure_shapes[id].map(|shape| (id, shape.captures))
+                }
                 _ => None,
             };
             for (bi, bb) in func.blocks.iter().enumerate() {
-                let mut call = |id: Option<usize>, args: &[VReg]| {
-                    if let Some(id) = id
+                let mut call = |target: Option<(usize, usize)>, args: &[VReg]| {
+                    if let Some((id, first)) = target
                         && reachable[fi][bi]
                     {
-                        flow.calls[id].push((fi, args.to_vec()));
+                        flow.calls[id].push(FlowCall {
+                            caller: fi,
+                            first,
+                            args: args.to_vec(),
+                        });
                         flow.callees[fi].insert(id);
                     }
                 };
@@ -1198,7 +1325,7 @@ impl TypeFlow {
                 for inst in &bb.insts {
                     match inst {
                         SsaInst::Call { func, args, .. } => {
-                            call(id_of(func), args);
+                            call(id_of(func).map(|id| (id, 0)), args);
                             named.push(id_of(func));
                         }
                         SsaInst::ApplyClosure { closure, args, .. } => {
@@ -1215,7 +1342,7 @@ impl TypeFlow {
                 }
                 match &bb.term {
                     SsaTerm::TailCall { func, args } => {
-                        call(id_of(func), args);
+                        call(id_of(func).map(|id| (id, 0)), args);
                         named.push(id_of(func));
                     }
                     SsaTerm::TailApplyClosure { closure, args } => {
@@ -1231,17 +1358,18 @@ impl TypeFlow {
         flow
     }
 
-    /// The joined types of the arguments in all calls of `id`. Calls with another number of
-    /// arguments than the first are left out.
-    fn argument_types(&self, program: &SsaProgram, id: usize) -> Vec<Option<ValType>> {
-        let calls = &self.calls[id];
-        let mut types = vec![None; calls.first().map_or(0, |(_, args)| args.len())];
-        for (caller, args) in calls {
-            if args.len() != types.len() {
-                continue;
-            }
-            for (ty, &a) in types.iter_mut().zip(args) {
-                let incoming = program.funcs[*caller].vreg_types.get(a).copied();
+    /// The joined types that the parameters of `id` get in all its calls. A parameter that a call
+    /// does not give is unknown: it is a captured value, or a later call gives it.
+    fn parameter_types(&self, program: &SsaProgram, id: usize) -> Vec<Option<ValType>> {
+        let count = self.function_of[id].map_or(0, |fi| program.funcs[fi].params.len());
+        let mut types = vec![None; count];
+        for call in &self.calls[id] {
+            let given = &program.funcs[call.caller].vreg_types;
+            for (i, ty) in types.iter_mut().enumerate() {
+                let incoming = i
+                    .checked_sub(call.first)
+                    .and_then(|k| call.args.get(k))
+                    .and_then(|&a| given.get(a).copied());
                 *ty = join_val_type(*ty, Some(incoming.unwrap_or(ValType::Unknown)));
             }
         }
@@ -1317,6 +1445,7 @@ pub(super) fn infer_func_vreg_types(
     fn_syms: &SymTable,
     func_ret_types: &[ValType],
     returns_evaluated: &BitSet,
+    closure_arity: &[Option<usize>],
     ctor_layout: Option<&CtorFieldLayoutMap>,
     alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
 ) -> Vec<ValOrigin> {
@@ -1325,13 +1454,33 @@ pub(super) fn infer_func_vreg_types(
     let mut thunk_origins: Vec<ValOrigin> = vec![ValOrigin::None; n];
     let mut closure_origins: Vec<ValOrigin> = vec![ValOrigin::None; n];
     let known_tags = compute_known_tags_per_bb(func);
+    mark_unknown_origins(func, &mut thunk_origins, |inst| {
+        matches!(
+            inst,
+            SsaInst::AllocCon { .. }
+                | SsaInst::AllocReuse { .. }
+                | SsaInst::MakeBounceClosure { .. }
+                | SsaInst::ConstStr { .. }
+                | SsaInst::MakeClosure { .. }
+                | SsaInst::AllocThunk { .. }
+                | SsaInst::CafRef { .. }
+                | SsaInst::Force { .. }
+                | SsaInst::Call { .. }
+                | SsaInst::Copy { .. }
+                | SsaInst::Select { .. }
+        )
+    });
+    mark_unknown_origins(func, &mut closure_origins, |inst| {
+        matches!(
+            inst,
+            SsaInst::MakeClosure { .. } | SsaInst::Copy { .. } | SsaInst::Select { .. }
+        )
+    });
 
     for &r in &func.params {
         if r < n {
             let pty = func.vreg_types.get(r).copied().unwrap_or(ValType::Unknown);
             update_vreg_type(&mut types, r, Some(pty));
-            thunk_origins[r] = ValOrigin::Mixed;
-            closure_origins[r] = ValOrigin::Mixed;
         }
     }
 
@@ -1655,9 +1804,10 @@ pub(super) fn infer_func_vreg_types(
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::SimdStore { .. } => {}
-                    SsaInst::ApplyClosure { dst, closure, .. } => {
+                    SsaInst::ApplyClosure { dst, closure, args } => {
+                        // With fewer or more arguments, the result is not that of the function.
                         let ty = match closure_origins.get(*closure).copied() {
-                            Some(ValOrigin::One(cid)) => {
+                            Some(ValOrigin::One(cid)) if closure_arity[cid] == Some(args.len()) => {
                                 let rt = func_ret_types[cid];
                                 if is_raw_val_type(rt) {
                                     ValType::Unknown
@@ -2011,5 +2161,292 @@ mod tests {
             1,
         );
         assert_eq!(forced_type(returns_string, Vec::new()), ValType::HeapPtr);
+    }
+
+    fn typed_func(
+        name: &str,
+        params: Vec<VReg>,
+        num_vregs: usize,
+        blocks: Vec<SsaBlock>,
+    ) -> SsaFunc {
+        SsaFunc {
+            name: name.to_owned(),
+            is_pub: name == "start",
+            params,
+            borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            returns_bounce: false,
+            step_func: None,
+            blocks,
+            num_vregs,
+            vreg_types: vec![ValType::Unknown; num_vregs],
+            ret_type: ValType::Unknown,
+            purity: Purity::TotalPure,
+        }
+    }
+
+    fn block(id: usize, params: Vec<VReg>, insts: Vec<SsaInst>, term: SsaTerm) -> SsaBlock {
+        SsaBlock {
+            id,
+            params,
+            insts,
+            term,
+        }
+    }
+
+    fn one_block(insts: Vec<SsaInst>, val: VReg) -> Vec<SsaBlock> {
+        vec![block(0, Vec::new(), insts, SsaTerm::Return { val })]
+    }
+
+    fn int(dst: VReg) -> SsaInst {
+        SsaInst::ConstTaggedInt { dst, raw_bits: 3 }
+    }
+
+    fn string(dst: VReg) -> SsaInst {
+        SsaInst::ConstStr {
+            dst,
+            text: "s".to_owned(),
+        }
+    }
+
+    fn closure(dst: VReg, func: &str, captures: Vec<VReg>) -> SsaInst {
+        SsaInst::MakeClosure {
+            dst,
+            func: func.to_owned(),
+            captures,
+        }
+    }
+
+    fn apply(dst: VReg, closure: VReg, args: Vec<VReg>) -> SsaInst {
+        SsaInst::ApplyClosure { dst, closure, args }
+    }
+
+    fn inferred(funcs: Vec<SsaFunc>) -> Vec<SsaFunc> {
+        let mut program = SsaProgram {
+            funcs,
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+            reachable_ctors: None,
+            origins: Vec::new(),
+            thunk_origins: BTreeMap::new(),
+            cafs: Vec::new(),
+        };
+        infer_vreg_types(&mut program, &mut OptimizationStats::default());
+        program.funcs
+    }
+
+    /// The captured values come before the arguments in the parameters of the function.
+    #[test]
+    fn arguments_of_a_closure_follow_its_captures() {
+        let funcs = inferred(vec![
+            typed_func(
+                "start",
+                Vec::new(),
+                4,
+                one_block(
+                    vec![
+                        int(0),
+                        string(1),
+                        closure(2, "lam", vec![0]),
+                        apply(3, 2, vec![1]),
+                    ],
+                    3,
+                ),
+            ),
+            typed_func("lam", vec![0, 1], 2, one_block(Vec::new(), 1)),
+        ]);
+        assert_eq!(funcs[1].vreg_types[0], ValType::Unknown);
+        assert_eq!(funcs[1].vreg_types[1], ValType::HeapPtr);
+    }
+
+    /// The rest of the arguments of a partial application come from a call that is not seen.
+    #[test]
+    fn a_partial_application_leaves_the_other_parameters_unknown() {
+        let funcs = inferred(vec![
+            typed_func(
+                "start",
+                Vec::new(),
+                6,
+                one_block(
+                    vec![
+                        int(0),
+                        string(1),
+                        closure(2, "lam", Vec::new()),
+                        apply(3, 2, vec![1, 1]),
+                        apply(4, 2, vec![1]),
+                        apply(5, 4, vec![0]),
+                    ],
+                    5,
+                ),
+            ),
+            typed_func("lam", vec![0, 1], 2, one_block(Vec::new(), 1)),
+        ]);
+        assert_eq!(funcs[1].vreg_types[0], ValType::HeapPtr);
+        assert_eq!(funcs[1].vreg_types[1], ValType::Unknown);
+    }
+
+    /// A closure that another closure captures is called where its origin is not known.
+    #[test]
+    fn a_captured_closure_escapes() {
+        let funcs = inferred(vec![
+            typed_func(
+                "start",
+                Vec::new(),
+                5,
+                one_block(
+                    vec![
+                        string(0),
+                        closure(1, "lam", Vec::new()),
+                        apply(2, 1, vec![0]),
+                        closure(3, "outer", vec![1]),
+                        apply(4, 3, vec![0]),
+                    ],
+                    4,
+                ),
+            ),
+            typed_func(
+                "outer",
+                vec![0, 1],
+                4,
+                one_block(vec![int(2), apply(3, 0, vec![2])], 3),
+            ),
+            typed_func("lam", vec![0], 1, one_block(Vec::new(), 0)),
+        ]);
+        assert_eq!(funcs[2].vreg_types[0], ValType::Unknown);
+    }
+
+    /// Two closures that meet in one register are called where neither is known.
+    #[test]
+    fn closures_that_meet_in_one_register_escape() {
+        let funcs = inferred(vec![
+            typed_func(
+                "start",
+                vec![7],
+                8,
+                vec![
+                    block(
+                        0,
+                        Vec::new(),
+                        vec![
+                            string(0),
+                            int(1),
+                            closure(2, "a", Vec::new()),
+                            closure(3, "b", Vec::new()),
+                            apply(4, 2, vec![0]),
+                        ],
+                        SsaTerm::CondBr {
+                            cond: 7,
+                            then_target: 1,
+                            then_args: vec![2],
+                            else_target: 1,
+                            else_args: vec![3],
+                        },
+                    ),
+                    block(
+                        1,
+                        vec![5],
+                        vec![apply(6, 5, vec![1])],
+                        SsaTerm::Return { val: 6 },
+                    ),
+                ],
+            ),
+            typed_func("a", vec![0], 1, one_block(Vec::new(), 0)),
+            typed_func("b", vec![0], 1, one_block(Vec::new(), 0)),
+        ]);
+        assert_eq!(funcs[1].vreg_types[0], ValType::Unknown);
+    }
+
+    /// `f x y` with a function of one parameter returns what the closure returned by `f x` does.
+    #[test]
+    fn a_call_with_too_many_arguments_has_an_unknown_type() {
+        let funcs = inferred(vec![
+            typed_func(
+                "start",
+                Vec::new(),
+                3,
+                one_block(
+                    vec![
+                        int(0),
+                        closure(1, "outer", Vec::new()),
+                        apply(2, 1, vec![0, 0]),
+                    ],
+                    2,
+                ),
+            ),
+            typed_func(
+                "outer",
+                vec![0],
+                2,
+                one_block(vec![closure(1, "inner", vec![0])], 1),
+            ),
+            typed_func("inner", vec![0, 1], 2, one_block(Vec::new(), 1)),
+        ]);
+        assert_eq!(funcs[0].vreg_types[2], ValType::Unknown);
+    }
+
+    /// A register that is either a known closure or the result of a call has no known origin.
+    #[test]
+    fn an_unknown_closure_hides_the_known_one_it_meets() {
+        let funcs = inferred(vec![
+            typed_func(
+                "start",
+                vec![4, 6],
+                7,
+                vec![
+                    block(
+                        0,
+                        Vec::new(),
+                        vec![int(0), closure(1, "lam", Vec::new()), apply(5, 6, vec![0])],
+                        SsaTerm::CondBr {
+                            cond: 4,
+                            then_target: 1,
+                            then_args: vec![1],
+                            else_target: 1,
+                            else_args: vec![5],
+                        },
+                    ),
+                    block(
+                        1,
+                        vec![2],
+                        vec![apply(3, 2, vec![0])],
+                        SsaTerm::Return { val: 3 },
+                    ),
+                ],
+            ),
+            typed_func("lam", vec![0], 2, one_block(vec![string(1)], 1)),
+        ]);
+        assert_eq!(funcs[1].ret_type, ValType::HeapPtr);
+        assert_eq!(funcs[0].vreg_types[3], ValType::Unknown);
+    }
+
+    /// Forcing a register that is either a constructor or the result of a call can give an integer.
+    #[test]
+    fn forcing_a_value_of_mixed_origin_has_an_unknown_type() {
+        let funcs = inferred(vec![typed_func(
+            "start",
+            vec![4, 5],
+            6,
+            vec![
+                block(
+                    0,
+                    Vec::new(),
+                    vec![string(0), apply(1, 5, vec![0])],
+                    SsaTerm::CondBr {
+                        cond: 4,
+                        then_target: 1,
+                        then_args: vec![0],
+                        else_target: 1,
+                        else_args: vec![1],
+                    },
+                ),
+                block(
+                    1,
+                    vec![2],
+                    vec![SsaInst::Force { dst: 3, src: 2 }],
+                    SsaTerm::Return { val: 3 },
+                ),
+            ],
+        )]);
+        assert_eq!(funcs[0].vreg_types[3], ValType::Unknown);
     }
 }
