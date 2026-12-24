@@ -21,7 +21,7 @@
 //! - A class dictionary is a constructor with the superclass dictionaries and then the
 //!   methods.
 
-use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
+use crate::fixed::{FixedInt, FixedOp, IntConst, div_rem, fixed_prim, mul_add};
 use crate::infer::{
     CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
@@ -35,17 +35,17 @@ use crate::types::{
 };
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
-    InlineHint, PrimOp,
+    InlineHint, MAX_EXACT_INT_WORDS, PrimOp,
 };
 use mimoid::mcore::{CafDecl, OriginId, Purity, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
-    host_call, if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry,
-    make_module, prim, rt_does_file_exist_host_effect, rt_file_size_host_effect,
-    rt_hget_some_into_host_effect, rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect,
-    rt_putstr, rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
+    host_call, if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_module, prim,
+    rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
+    rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect, rt_putstr,
+    rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
     unescape_haskell_string, unit, var,
 };
 use mimoid_lang_common::peghs::CstNode;
@@ -53,6 +53,7 @@ use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::peghs::PeghsGrammar;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(feature = "peghs")]
@@ -70,7 +71,8 @@ const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
 const NIL: &str = "Nil";
 const CONS: &str = "Cons";
-const ERROR_CALL: &str = "Control.Exception.ErrorCall";
+/// The module of the exceptions of the compiler (ADR 0190).
+pub(crate) const EXCEPTION_MODULE: &str = "GHC.Internal.Exception";
 
 #[cfg(feature = "peghs")]
 fn grammar() -> Result<&'static PeghsGrammar, String> {
@@ -258,6 +260,8 @@ enum LibFn<'a> {
     /// A default method that the uses of one instance share.
     Shared(usize, String),
     Dictionary(usize),
+    /// An instance of `Typeable`, which has no declaration (ADR 0190).
+    Typeable(usize),
 }
 
 /// Infers and lowers the functions of the modules with an environment that the others use, or
@@ -343,6 +347,7 @@ fn lower_library_function(prog: &Program, m: &LowerModule, out: &mut Out, f: &Li
         }
         LibFn::Shared(i, method) => m.lower(prog, out, m.info, |lw| lw.shared_default(*i, method)),
         LibFn::Dictionary(i) => m.lower(prog, out, m.info, |lw| lw.dictionary(*i)),
+        LibFn::Typeable(i) => m.lower(prog, out, m.info, |lw| lw.typeable_instance(*i)),
     }
 }
 
@@ -1144,7 +1149,6 @@ fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
             reg.register_fixed(name.clone(), ctor_hash(&name), 1);
         }
     }
-    reg.register_fixed(ERROR_CALL, ctor_hash(ERROR_CALL), 1);
     for ((m, c), ci) in &prog.ctors {
         if m == "Prelude" && (c == "True" || c == "False") {
             continue;
@@ -1582,26 +1586,158 @@ fn str_list(s: &[u32]) -> E {
     }
 }
 
-/// Stops the program with a runtime trap, so it exits with a nonzero status. The native
-/// backend returns normally from an uncaught exception, so `_hs_main` catches it and
-/// forces a thunk that refers to itself, which the runtime reports as a cyclic thunk.
-fn abort_program() -> E {
-    const ABORT: &str = "_hs_abort";
-    E::LetThunk {
-        name: ABORT.to_owned(),
-        cycle_mode: CycleMode::Blackhole,
-        value: Box::new(force(var(ABORT))),
-        body: Box::new(force(var(ABORT))),
+/// The kinds of the failures of a program (ADR 0190).
+#[derive(Clone, Copy, Debug)]
+enum Failure {
+    ErrorCall,
+    PatternMatch,
+    RecSel,
+    RecCon,
+    NoMethod,
+    UserError,
+    DivideByZero,
+    Overflow,
+    Underflow,
+    RatioZeroDenominator,
+}
+
+impl Failure {
+    /// The function or the value of `GHC.Internal.Exception` that makes the thrown value.
+    fn function(self) -> &'static str {
+        match self {
+            Failure::ErrorCall => "errorCallFailure",
+            Failure::PatternMatch => "patternMatchFailure",
+            Failure::RecSel => "recSelFailure",
+            Failure::RecCon => "recConFailure",
+            Failure::NoMethod => "noMethodFailure",
+            Failure::UserError => "userErrorFailure",
+            Failure::DivideByZero => "divideByZeroFailure",
+            Failure::Overflow => "overflowFailure",
+            Failure::Underflow => "underflowFailure",
+            Failure::RatioZeroDenominator => "ratioZeroDenominatorFailure",
+        }
+    }
+
+    /// `E::Throw` of the exception with the message `args`. The failure stays a `Throw`,
+    /// because `is_unlifted_con_expr` looks for it.
+    fn throw(self, args: Vec<E>) -> E {
+        throw_expr(force(app(exception_sym(self.function()), args)))
     }
 }
 
-/// A runtime error, raised as an `ErrorCall` exception.
-fn hs_error(msg: &str) -> E {
-    throw_expr(con(
-        ctor_hash(ERROR_CALL),
-        ERROR_CALL,
-        vec![str_list(&code_points(msg))],
-    ))
+/// The symbol of the top-level `name` of `GHC.Internal.Exception`.
+fn exception_sym(name: &str) -> String {
+    format!("{}__{name}", clean_hs_sym(EXCEPTION_MODULE))
+}
+
+/// The failure `kind` of the program, with the message `msg`.
+fn hs_failure(kind: Failure, msg: &str) -> E {
+    kind.throw(vec![match kind {
+        Failure::ErrorCall | Failure::UserError => str_list(&code_points(msg)),
+        _ => str_lit(msg),
+    }])
+}
+
+/// The failure of a match, with the message of GHC without the place in the source.
+fn match_failure(msg: impl fmt::Display) -> E {
+    hs_failure(Failure::PatternMatch, &format!("{msg}\n"))
+}
+
+/// The failure of the match of `pattern` in a binding or in a lazy pattern.
+fn pattern_failure(pattern: &str) -> E {
+    match_failure(format_args!("Non-exhaustive patterns in {pattern}"))
+}
+
+/// The failure of a record construction that leaves out `field`.
+fn missing_field(field: &str) -> E {
+    hs_failure(
+        Failure::RecCon,
+        &format!("Missing field in record construction {field}\n"),
+    )
+}
+
+/// The failure of a match in an `IO` action.
+const DO_FAILURE: &str = "Pattern match failure in 'do' block";
+
+/// The pattern `n` as GHC shows it in the message of a failure: without the strictness mark,
+/// the laziness mark and the parentheses around the whole.
+fn pattern_text(n: &CstNode) -> String {
+    fn tokens(n: &CstNode, out: &mut Vec<String>) {
+        if n.children.is_empty() {
+            out.extend(n.text.split_whitespace().map(str::to_owned));
+        }
+        for c in &n.children {
+            tokens(c, out);
+        }
+    }
+    let mut all = Vec::new();
+    tokens(n, &mut all);
+    let mut ts = &all[..];
+    loop {
+        ts = match ts {
+            [mark, rest @ ..] if mark == "!" || mark == "~" => rest,
+            [open, inner @ .., close] if open == "(" && close == ")" => {
+                let mut depth = 0;
+                let is_pair = inner.iter().all(|t| {
+                    depth += i32::from(t == "(") - i32::from(t == ")");
+                    depth >= 0
+                });
+                let is_tuple = {
+                    let mut depth = 0;
+                    inner.iter().any(|t| {
+                        depth += i32::from(t == "(" || t == "[") - i32::from(t == ")" || t == "]");
+                        depth == 0 && t == ","
+                    })
+                };
+                if inner.is_empty() || !is_pair || is_tuple {
+                    break;
+                }
+                inner
+            }
+            _ => break,
+        };
+    }
+    let mut out = String::new();
+    for (i, t) in ts.iter().enumerate() {
+        let after = i.checked_sub(1).map(|j| ts[j].as_str());
+        let is_tight = matches!(after, None | Some("(" | "[" | "!" | "~" | "@"))
+            || matches!(t.as_str(), ")" | "]" | "," | "@");
+        if !is_tight {
+            out.push(' ');
+        }
+        out.push_str(t);
+    }
+    out
+}
+
+/// The value of a pattern binding.
+#[derive(Clone)]
+struct PatBinding {
+    pat: Pat,
+    /// The pattern for the message of the failure.
+    text: String,
+    value: E,
+    is_unlifted: bool,
+}
+
+/// The text of the list that `str_list` makes.
+fn literal_text(mut e: &E) -> Option<String> {
+    let mut out = String::new();
+    loop {
+        match e {
+            E::MakeCon { tag, fields, .. } if *tag == TAG_NIL && fields.is_empty() => {
+                return Some(out);
+            }
+            E::MakeCon { tag, fields, .. } if *tag == TAG_CONS => {
+                let [E::IntLit(c), rest] = fields.as_slice() else {
+                    return None;
+                };
+                out.push(char::from_u32(u32::try_from(*c).ok()?)?);
+                e = rest;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// The value of an unboxed integer literal, which has the suffix `#` or `##`.
@@ -1616,13 +1752,11 @@ fn parse_unboxed_int_lit(s: &str) -> i64 {
 /// The value of an unboxed literal with a fraction, which has the suffix `#` or `##`. GHC
 /// keeps the literal as a rational number, so `-0.0##` is not a negative zero.
 fn parse_unboxed_float_lit(s: &str) -> R<f64> {
-    let NumLit::Frac { double, float } = parse_float_lit(s.trim_end_matches('#'))? else {
-        return Err(format!("internal: '{s}' is not a fraction"));
-    };
+    let lit = FracConst::parse(s.trim_end_matches('#'))?;
     let value = if s.ends_with("##") {
-        double
+        lit.double()?
     } else {
-        f64::from(float)
+        f64::from(lit.float()?)
     };
     Ok(if value == 0.0 { 0.0 } else { value })
 }
@@ -1639,8 +1773,9 @@ fn located(node: &CstNode, e: &str) -> String {
     format!("{}:{}: {e}", start.line, start.column)
 }
 
-/// The boxed integer literal that is the whole of the term `ae`.
-fn direct_int_lit(ae: &CstNode) -> Option<IntConst> {
+/// The boxed numeric literal that is the whole of the term `ae`, in the type `ty`. A fraction
+/// counts only where its negation is a constant of its own.
+fn direct_num_lit(ae: &CstNode, ty: &LitTy) -> Option<NumLit> {
     let mut terms = ae.children.iter().filter(|c| !c.is_token);
     let se = terms.next().filter(|se| se.kind == "SimpleExpr")?;
     let mut parts = se.children.iter().filter(|c| !c.is_token);
@@ -1648,8 +1783,13 @@ fn direct_int_lit(ae: &CstNode) -> Option<IntConst> {
     if terms.next().is_some() || parts.next().is_some() {
         return None;
     }
+    if *ty == LitTy::Rational
+        && let Some(f) = lit.child_rule("FloatLit")
+    {
+        return FracConst::parse(&text(f)).ok().map(NumLit::Frac);
+    }
     let raw = text(lit.child_rule("IntLit")?);
-    (!raw.ends_with('#')).then(|| IntConst::parse(&raw))
+    (!raw.ends_with('#')).then(|| NumLit::Int(IntConst::parse(&raw)))
 }
 
 /// The value of `0x1.8p1`, rounded once to the nearest number with `precision` bits.
@@ -1698,24 +1838,171 @@ fn hex_float(digits: &str, precision: u32, min_exponent: i64) -> Option<f64> {
     Some(value)
 }
 
-fn parse_float_lit(s: &str) -> R<NumLit> {
-    let digits = s.replace('_', "");
-    let digits = digits.trim();
-    if let Some(h) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        let bad = || format!("bad floating literal '{digits}'");
-        return Ok(NumLit::Frac {
-            double: hex_float(h, 53, -1074).ok_or_else(bad)?,
-            float: hex_float(h, 24, -149).ok_or_else(bad)? as f32,
-        });
+/// A literal with a fraction or an exponent as it is written, until its type is known (ADR 0188).
+/// The value is `digits * 10^exponent`, or `digits * 2^exponent` for hexadecimal digits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FracConst {
+    digits: String,
+    hexadecimal: bool,
+    exponent: i64,
+    negated: bool,
+}
+
+impl FracConst {
+    fn parse(s: &str) -> R<Self> {
+        let text = s.replace('_', "").trim().to_ascii_lowercase();
+        let bad = || format!("bad floating literal '{s}'");
+        let (hexadecimal, number) = match text.strip_prefix("0x") {
+            Some(h) => (true, h),
+            None => (false, text.as_str()),
+        };
+        let (mantissa, exponent) = number
+            .split_once(if hexadecimal { 'p' } else { 'e' })
+            .unwrap_or((number, "0"));
+        let exponent: i64 = match exponent.parse() {
+            Ok(e) => e,
+            // Beyond every bound, but the places of the fraction still fit.
+            Err(_) if !hexadecimal && exponent.starts_with('-') => i64::MIN / 2,
+            Err(_) if !hexadecimal => i64::MAX / 2,
+            Err(_) => return Err(bad()),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let places = i64::try_from(fraction.len()).map_err(|_| bad())?;
+        Ok(Self {
+            digits: format!("{whole}{fraction}"),
+            hexadecimal,
+            exponent: exponent
+                .checked_sub(if hexadecimal { 4 * places } else { places })
+                .ok_or_else(bad)?,
+            negated: false,
+        })
     }
-    let bad = |e| format!("bad floating literal '{s}': {e}");
-    Ok(NumLit::Frac {
-        double: digits.parse().map_err(bad)?,
-        float: digits.parse().map_err(bad)?,
-    })
+
+    fn negate(self) -> Self {
+        Self {
+            negated: !self.negated,
+            ..self
+        }
+    }
+
+    fn written(&self) -> String {
+        if self.hexadecimal {
+            format!("0x{}p{}", self.digits, self.exponent)
+        } else {
+            format!("{}e{}", self.digits, self.exponent)
+        }
+    }
+
+    /// The number, rounded once to binary64.
+    fn double(&self) -> R<f64> {
+        let v = if self.hexadecimal {
+            self.hex_float(53, -1074)?
+        } else {
+            let bad = |e| format!("bad floating literal '{}': {e}", self.written());
+            self.written().parse().map_err(bad)?
+        };
+        Ok(if self.negated { -v } else { v })
+    }
+
+    /// The number, rounded once to binary32.
+    fn float(&self) -> R<f32> {
+        let v = if self.hexadecimal {
+            self.hex_float(24, -149)? as f32
+        } else {
+            let bad = |e| format!("bad floating literal '{}': {e}", self.written());
+            self.written().parse().map_err(bad)?
+        };
+        Ok(if self.negated { -v } else { v })
+    }
+
+    fn hex_float(&self, precision: u32, min_exponent: i64) -> R<f64> {
+        hex_float(
+            &format!("{}p{}", self.digits, self.exponent),
+            precision,
+            min_exponent,
+        )
+        .ok_or_else(|| format!("bad floating literal '{}'", self.written()))
+    }
+
+    /// The magnitudes of the reduced numerator and denominator, the lowest word first. An error
+    /// when one is beyond the range of the exact integers.
+    fn ratio(&self) -> R<(Vec<u64>, Vec<u64>)> {
+        self.exact_ratio().ok_or_else(|| {
+            format!(
+                "bad fractional literal '{}': the numerator and the denominator of a Rational must \
+                 be less than 2^{}",
+                self.written(),
+                64 * MAX_EXACT_INT_WORDS
+            )
+        })
+    }
+
+    /// The number as a constant of type `Rational`.
+    fn rational(&self) -> R<E> {
+        let (num, den) = self.ratio()?;
+        Ok(rational_lit(self.negated, num, den))
+    }
+
+    fn exact_ratio(&self) -> Option<(Vec<u64>, Vec<u64>)> {
+        let radix = if self.hexadecimal { 16 } else { 10 };
+        let digits = self.digits.trim_end_matches('0');
+        let zeros = i64::try_from(self.digits.len() - digits.len()).ok()?;
+        let mut num = IntConst {
+            digits: digits.to_owned(),
+            radix,
+            negated: false,
+        }
+        .magnitude()?;
+        let mut den = vec![1];
+        if num.is_empty() {
+            return Some((num, den));
+        }
+        let step = if self.hexadecimal { 4 } else { 1 };
+        let exponent = self.exponent.checked_add(step * zeros)?;
+        // The powers of 5 and of 2 that the other side of the fraction gets.
+        let mut fives = if self.hexadecimal {
+            0
+        } else {
+            exponent.unsigned_abs()
+        };
+        let mut twos = exponent.unsigned_abs();
+        if exponent < 0 {
+            // `num` has no factor 10, so it loses factors of only one kind.
+            let mut quotient = num.clone();
+            while fives > 0 && div_rem(&mut quotient, 5) == 0 {
+                num.clone_from(&quotient);
+                fives -= 1;
+            }
+            let low = num.iter().take_while(|w| **w == 0).count();
+            let common = twos.min(64 * low as u64 + u64::from(num[low].trailing_zeros()));
+            num.drain(..(common / 64) as usize);
+            div_rem(&mut num, 1 << (common % 64));
+            twos -= common;
+        }
+        let side = if exponent < 0 { &mut den } else { &mut num };
+        while fives > 0 {
+            let n = fives.min(27);
+            mul_add(side, 5u64.pow(n as u32), 0)?;
+            fives -= n;
+        }
+        mul_add(side, 1 << (twos % 64), 0)?;
+        let words = usize::try_from(twos / 64).ok()?;
+        if side.len().checked_add(words)? > MAX_EXACT_INT_WORDS {
+            return None;
+        }
+        side.splice(0..0, std::iter::repeat_n(0, words));
+        Some((num, den))
+    }
+}
+
+/// The constant `num :% den` of type `Rational` (ADR 0188).
+fn rational_lit(negated: bool, num: Vec<u64>, den: Vec<u64>) -> E {
+    let (tag, name) = ctor_ir("Prelude", ":%");
+    let fields = vec![
+        exact::lit_words(negated && !num.is_empty(), num),
+        exact::lit_words(false, den),
+    ];
+    con(tag, name, fields)
 }
 
 /// The code points of a string literal. A primitive literal (`"…"#`) holds bytes, so its
@@ -1882,7 +2169,8 @@ enum Pat {
     As(String, Box<Pat>),
     Bang(Box<Pat>),
     /// `~p`: the match is delayed until a variable of `p` is used (ADR 0223).
-    Lazy(Box<Pat>),
+    /// The text is the pattern in the message of the failure.
+    Lazy(Box<Pat>, String),
     Con(Ctor, Vec<Pat>),
     Char(i64),
     UnboxedInt(i64),
@@ -1913,7 +2201,7 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
             out.push(v.clone());
             collect_pat_vars(inner, out);
         }
-        Pat::Bang(inner) | Pat::Lazy(inner) => collect_pat_vars(inner, out),
+        Pat::Bang(inner) | Pat::Lazy(inner, _) => collect_pat_vars(inner, out),
         Pat::View(_, inner) => collect_pat_vars(inner, out),
         Pat::Con(_, args) | Pat::Syn(_, _, args) => {
             for a in args {
@@ -1936,21 +2224,14 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
 #[derive(Clone, Debug)]
 enum NumLit {
     Int(IntConst),
-    /// The written number, rounded once to each of the two formats.
-    Frac {
-        double: f64,
-        float: f32,
-    },
+    Frac(FracConst),
 }
 
 impl NumLit {
     fn negate(self) -> Self {
         match self {
             NumLit::Int(i) => NumLit::Int(i.negate()),
-            NumLit::Frac { double, float } => NumLit::Frac {
-                double: -double,
-                float: -float,
-            },
+            NumLit::Frac(f) => NumLit::Frac(f.negate()),
         }
     }
 
@@ -1964,8 +2245,16 @@ impl NumLit {
             (LitTy::Fixed(t), NumLit::Int(i)) => int(i.fixed(*t)),
             (LitTy::Double, NumLit::Int(i)) => float_lit(i.double()?),
             (LitTy::Float, NumLit::Int(i)) => float_lit(f64::from(i.float()?)),
-            (LitTy::Float, NumLit::Frac { float, .. }) => float_lit(f64::from(*float)),
-            (_, NumLit::Frac { double, .. }) => float_lit(*double),
+            (LitTy::Rational, NumLit::Int(i)) => {
+                let (negated, num) = i.to_exact()?;
+                rational_lit(negated, num, vec![1])
+            }
+            (LitTy::Double, NumLit::Frac(f)) => float_lit(f.double()?),
+            (LitTy::Float, NumLit::Frac(f)) => float_lit(f64::from(f.float()?)),
+            (LitTy::Rational, NumLit::Frac(f)) => f.rational()?,
+            (LitTy::Int | LitTy::Integer | LitTy::Fixed(_), NumLit::Frac(_)) => {
+                return Err("internal: a fraction of an integer type".to_owned());
+            }
         }))
     }
 }
@@ -2000,19 +2289,21 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
         | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
         | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq"
+        | "strAppend" | "typeRep" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
+        "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
         "bytesFill" | "arrayCopyOne" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
         | "integerToDecimal" | "packedLen" | "negInt" | "negDouble" | "absDouble"
         | "sqrtDouble" | "intToDouble" | "truncDouble" | "doubleToFloat" | "floatToDouble"
         | "doubleToBits" | "bitsToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "putStr"
-        | "error" | "raise" | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen"
-        | "runIO" | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink"
-        | "fileSize" => 1,
+        | "error" | "raiseUserError" | "strPack" | "typeName" | "throw" | "newIORef"
+        | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce"
+        | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
         _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
 }
@@ -2038,6 +2329,7 @@ fn binop(name: &str) -> Option<PrimOp> {
         "leDouble" => PrimOp::FLe,
         "gtDouble" => PrimOp::FGt,
         "geDouble" => PrimOp::FGe,
+        "strAppend" => PrimOp::Append,
         "andInt" => PrimOp::BitAnd,
         "orInt" => PrimOp::BitOr,
         "xorInt" => PrimOp::BitXor,
@@ -2154,6 +2446,35 @@ fn p(n: &str) -> Vec<String> {
     n.split(',').map(str::to_owned).collect()
 }
 
+/// `case t of { Prim'TyCon c1 c2 -> con; Prim'TyApp a1 a2 -> application }`.
+fn type_rep_case(t: &str, c: [&str; 2], con: E, a: [&str; 2], application: E) -> E {
+    let alternative = |ctor: &str, names: [&str; 2], body| {
+        let name = format!("{EXCEPTION_MODULE}.{ctor}");
+        alt(
+            ctor_hash(&name),
+            &name,
+            names.map(str::to_owned).into(),
+            body,
+        )
+    };
+    case_expr(
+        var(t),
+        vec![
+            alternative("Prim'TyCon", c, con),
+            alternative("Prim'TyApp", a, application),
+        ],
+        None,
+    )
+}
+
+/// The strings `parts` after each other.
+fn append<const N: usize>(parts: [E; N]) -> E {
+    parts
+        .into_iter()
+        .reduce(|a, b| prim(PrimOp::Append, vec![a, b]))
+        .unwrap_or_else(|| str_lit(""))
+}
+
 /// The runtime helpers of the IO builtins.
 fn runtime_funcs() -> Vec<FrontendFunc> {
     let run = |m: E, w: &str| call_closure(force(m), vec![var(w)]);
@@ -2253,6 +2574,61 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 run(var("m"), "w"),
                 "e",
                 run(call_closure(force(var("h")), vec![var("e")]), "w"),
+            ),
+        ),
+        // The two alternatives of a `TypeRep` are written here without a failure, so that a
+        // program that throws nothing keeps no exception of the library.
+        simple_fn(
+            "_hs_type_name",
+            false,
+            p("t"),
+            type_rep_case(
+                "t",
+                ["m", "n"],
+                if_else(
+                    prim(
+                        PrimOp::Eq,
+                        vec![prim(PrimOp::StrLen, vec![var("m")]), int(0)],
+                    ),
+                    var("n"),
+                    append([var("m"), str_lit("."), var("n")]),
+                ),
+                ["f", "a"],
+                append([
+                    app("_hs_type_name", vec![force(var("f"))]),
+                    str_lit(" ("),
+                    app("_hs_type_name", vec![force(var("a"))]),
+                    str_lit(")"),
+                ]),
+            ),
+        ),
+        // Different types have different names.
+        simple_fn(
+            "_hs_type_eq",
+            false,
+            p("t,u"),
+            type_rep_case(
+                "t",
+                ["m", "n"],
+                type_rep_case(
+                    "u",
+                    ["k", "l"],
+                    if_else(
+                        prim(PrimOp::StrEq, vec![var("n"), var("l")]),
+                        prim(PrimOp::StrEq, vec![var("m"), var("k")]),
+                        bool_lit(false),
+                    ),
+                    ["_g", "_b"],
+                    bool_lit(false),
+                ),
+                ["_f", "_a"],
+                prim(
+                    PrimOp::StrEq,
+                    vec![
+                        app("_hs_type_name", vec![var("t")]),
+                        app("_hs_type_name", vec![var("u")]),
+                    ],
+                ),
             ),
         ),
         simple_fn("_hs_io_throw", false, p("e,w"), throw_expr(force(var("e")))),
@@ -3062,16 +3438,37 @@ impl Lw<'_> {
         Ok(match name {
             // The result has the same representation as the argument.
             "ord" | "chr" | "floatToDouble" | "intToInt" => force(next()),
-            "error" => {
+            "error" | "raiseUserError" => {
                 let mut binds = Vec::new();
                 let m = self.delay(next(), &mut binds);
-                wrap(
-                    binds,
-                    throw_expr(con(ctor_hash(ERROR_CALL), ERROR_CALL, vec![m])),
-                )
+                let kind = match name {
+                    "error" => Failure::ErrorCall,
+                    _ => Failure::UserError,
+                };
+                wrap(binds, kind.throw(vec![m]))
             }
+            "raiseDivideByZero" => Failure::DivideByZero.throw(Vec::new()),
+            "raiseOverflow" => Failure::Overflow.throw(Vec::new()),
+            "raiseUnderflow" => Failure::Underflow.throw(Vec::new()),
+            "raiseRatioZeroDenominator" => Failure::RatioZeroDenominator.throw(Vec::new()),
             // Throws the value itself, with no closure of an action.
-            "raise" => throw_expr(force(next())),
+            "throw" => throw_expr(force(next())),
+            "strPack" => {
+                let s = next();
+                if let Some(text) = literal_text(&s) {
+                    return Ok(str_lit(text));
+                }
+                let mut binds = Vec::new();
+                let s = self.delay(s, &mut binds);
+                wrap(binds, app("_hs_list_to_str", vec![str_lit(""), s]))
+            }
+            // The dictionary of `Typeable` is the `TypeRep`.
+            "typeRep" => force(next()),
+            "typeName" => app("_hs_type_name", vec![force(next())]),
+            "typeEq" => {
+                let t = force(next());
+                app("_hs_type_eq", vec![t, force(next())])
+            }
             "seq" => {
                 let a = next();
                 let b = next();
@@ -3157,7 +3554,7 @@ impl Lw<'_> {
         let n = self.fresh("_n");
         let d = self.fresh("_d");
         let is = |v: &String, i: i64| prim(PrimOp::Eq, vec![var(v), int(i)]);
-        let by_zero = |rest| if_else(is(&d, 0), hs_error("divide by zero"), rest);
+        let by_zero = |rest| if_else(is(&d, 0), Failure::DivideByZero.throw(Vec::new()), rest);
         let quotient = self.quotient(op, ty, var(&n), var(&d));
         // GHC evaluates the dividend after the check for zero.
         let body = if ty.signed {
@@ -3165,7 +3562,7 @@ impl Lw<'_> {
                 FixedOp::Rem | FixedOp::Mod => int(0),
                 _ => if_else(
                     is(&n, ty.min_value()),
-                    hs_error("arithmetic overflow"),
+                    Failure::Overflow.throw(Vec::new()),
                     prim(PrimOp::Neg, vec![var(&n)]),
                 ),
             };
@@ -3597,7 +3994,11 @@ impl Lw<'_> {
                     .ok_or_else(|| format!("internal: method '{}' without dictionary", o.name))?;
                 self.method_with_dicts(class, &o.name, d, &o.dicts[1..], args)
             }
-            Resolved::Global(ValKind::Prim) => self.prim_apply(&o.name, args),
+            Resolved::Global(ValKind::Prim) => {
+                let mut all = self.dict_exprs(&o.dicts)?;
+                all.extend(args);
+                self.prim_apply(&o.name, all)
+            }
         }
     }
 
@@ -3728,11 +4129,10 @@ impl Lw<'_> {
         if let OpTree::Term(_) = inner
             && let Some(lt) = &lit
             && !matches!(lt, LitTy::Dict(_))
-            && let Some(c) = nt.child_rule("AppExpr").and_then(direct_int_lit)
+            && let Some(ae) = nt.child_rule("AppExpr")
+            && let Some(c) = direct_num_lit(ae, lt)
         {
-            return self
-                .num_lit(NumLit::Int(c.negate()), lt)
-                .map_err(|e| located(nt, &e));
+            return self.num_lit(c.negate(), lt).map_err(|e| located(nt, &e));
         }
         let e = self.op_tree(inner, nts, ops)?;
         let Some(lt) = lit else {
@@ -3752,6 +4152,7 @@ impl Lw<'_> {
                 E::FloatLit(f) => float_lit(-f),
                 _ => prim(PrimOp::FNeg, vec![force(e)]),
             },
+            LitTy::Rational => self.prelude_call("prim'negRational", Vec::new(), vec![e])?,
             LitTy::Dict(d) => self.method("Prelude.Num", "negate", &d, vec![e])?,
         })
     }
@@ -3985,12 +4386,9 @@ impl Lw<'_> {
         };
         match n {
             NumLit::Int(i) => self.method("Prelude.Num", "fromInteger", d, vec![exact_lit(&i)?]),
-            NumLit::Frac { double, .. } => self.method(
-                "Prelude.Fractional",
-                "fromRational",
-                d,
-                vec![float_lit(double)],
-            ),
+            NumLit::Frac(f) => {
+                self.method("Prelude.Fractional", "fromRational", d, vec![f.rational()?])
+            }
         }
     }
 
@@ -4011,9 +4409,11 @@ impl Lw<'_> {
             if raw.ends_with('#') {
                 return Ok(float_lit(parse_unboxed_float_lit(&raw)?));
             }
-            let v = parse_float_lit(&raw)?;
+            let v = NumLit::Frac(FracConst::parse(&raw)?);
             let ty = self.info.lits.get(&key(lit)).cloned();
-            return self.num_lit(v, &ty.unwrap_or(LitTy::Double));
+            return self
+                .num_lit(v, &ty.unwrap_or(LitTy::Double))
+                .map_err(|e| located(lit, &e));
         }
         if let Some(c) = lit.child_rule("CharLit") {
             return Ok(int(parse_hs_char(text(c).trim_end_matches('#'))?));
@@ -4160,7 +4560,10 @@ impl Lw<'_> {
     fn if_expr(&mut self, ie: &CstNode) -> R<E> {
         let guards = ie.child_rules("GuardedCaseRhs");
         if !guards.is_empty() {
-            return self.guards(&guards, &hs_error("Non-exhaustive guards in multi-way if"));
+            return self.guards(
+                &guards,
+                &match_failure("Non-exhaustive guards in multi-way if"),
+            );
         }
         let es = ie.child_rules("Expr");
         let c = self.expr(es[0])?;
@@ -4240,7 +4643,7 @@ impl Lw<'_> {
                 })
                 .collect::<R<Vec<_>>>()?;
             let xs: Vec<String> = clauses[0].pats.iter().map(|_| self.fresh("_lx")).collect();
-            let fail = hs_error("Non-exhaustive patterns in \\cases");
+            let fail = match_failure("Non-exhaustive patterns in \\cases");
             let body = self.match_clauses(&xs, &clauses, &fail)?;
             return Ok(if xs.is_empty() {
                 body
@@ -4251,7 +4654,8 @@ impl Lw<'_> {
         if let Some(blk) = l.child_rule("Block") {
             let x = self.fresh("_lc");
             let clauses = self.alt_clauses(&blk.child_rules("CaseAlt"))?;
-            let body = self.match_alts(&x, &clauses)?;
+            let fail = match_failure("Non-exhaustive patterns in \\case");
+            let body = self.match_clauses(std::slice::from_ref(&x), &clauses, &fail)?;
             return Ok(self.make_lambda(vec![x], body));
         }
         let pats = l
@@ -4264,7 +4668,7 @@ impl Lw<'_> {
             .collect::<R<Vec<_>>>()?;
         let body = l.child_rule("Expr").ok_or("bad lambda")?;
         let xs: Vec<String> = pats.iter().map(|_| self.fresh("_lx")).collect();
-        let fail = hs_error("Non-exhaustive patterns in lambda");
+        let fail = match_failure("Non-exhaustive patterns in lambda");
         let inner = self.with_scope(|s| s.pats(&pats, &xs, &fail, &mut |s| s.expr(body)))?;
         Ok(self.make_lambda(xs, inner))
     }
@@ -4307,7 +4711,7 @@ impl Lw<'_> {
             Pat::Wild
             | Pat::Var(_)
             | Pat::Dict(_)
-            | Pat::Lazy(_)
+            | Pat::Lazy(..)
             | Pat::View(..)
             | Pat::Syn(..) => false,
             Pat::Num(_, k) => !matches!(self.info.lit_pats.get(k), Some((LitTy::Dict(_), _))),
@@ -4344,7 +4748,7 @@ impl Lw<'_> {
         self.match_clauses(
             &[s.to_owned()],
             clauses,
-            &hs_error("Non-exhaustive patterns in case"),
+            &match_failure("Non-exhaustive patterns in case"),
         )
     }
 
@@ -4387,10 +4791,7 @@ impl Lw<'_> {
                     let mut fs = self.dict_exprs(&o.dicts)?;
                     fs.extend(fields.into_iter().enumerate().map(|(i, f)| {
                         f.unwrap_or_else(|| {
-                            hs_error(&format!(
-                                "Missing field in record construction {}",
-                                ci.fields.get(i).cloned().unwrap_or_default()
-                            ))
+                            missing_field(ci.fields.get(i).map_or("", String::as_str))
                         })
                     }));
                     let c = self.ctor(&o.module, &o.name)?;
@@ -4430,10 +4831,7 @@ impl Lw<'_> {
                         .enumerate()
                         .map(|(i, f)| {
                             let e = f.unwrap_or_else(|| {
-                                hs_error(&format!(
-                                    "Missing field in record construction {}",
-                                    ps.params.get(i).cloned().unwrap_or_default()
-                                ))
+                                missing_field(ps.params.get(i).map_or("", String::as_str))
                             });
                             var(self.delay_var(e, &mut binds))
                         })
@@ -4467,7 +4865,7 @@ impl Lw<'_> {
             ps.params.len(),
             olds.iter().cloned().map(Pat::Var).collect(),
         );
-        let fail = hs_error("No match in record update");
+        let fail = match_failure("Non-exhaustive patterns in record update");
         self.with_scope(|l| {
             l.pat(&pat, s, &fail, &mut |l| {
                 let mut binds = Vec::new();
@@ -4545,7 +4943,7 @@ impl Lw<'_> {
             case_expr(
                 force(var(s)),
                 alts,
-                Some(hs_error("No match in record update")),
+                Some(match_failure("Non-exhaustive patterns in record update")),
             ),
         ))
     }
@@ -4601,7 +4999,7 @@ impl Lw<'_> {
             let pat = self.pat_expr(es[0])?;
             let pat = self.outermost(pat);
             let a = self.fresh("_a");
-            let fail = hs_error("user error (Pattern match failure in do expression)");
+            let fail = hs_failure(Failure::UserError, DO_FAILURE);
             let body =
                 self.with_scope(|st| st.pat(&pat, &a, &fail, &mut |st| st.io_stmts(rest, w)))?;
             return Ok(let_in(a, call_closure(force(m), vec![var(w)]), body));
@@ -4651,7 +5049,6 @@ impl Lw<'_> {
     /// A failed pattern of a `do` binding: `fail` of the monad's `MonadFail` instance,
     /// or a runtime error when there is none.
     fn do_fail(&mut self, d: &Dict) -> R<E> {
-        let msg = "Pattern match failure in do expression";
         let head = match d {
             Dict::Inst { inst, .. } => self.instance(*inst).head_con().map(str::to_owned),
             _ => None,
@@ -4669,9 +5066,9 @@ impl Lw<'_> {
                     inst: j,
                     args: Vec::new(),
                 },
-                vec![str_list(&code_points(msg))],
+                vec![str_list(&code_points(DO_FAILURE))],
             ),
-            None => Ok(hs_error(msg)),
+            None => Ok(hs_failure(Failure::ErrorCall, DO_FAILURE)),
         }
     }
 
@@ -4717,7 +5114,10 @@ impl Lw<'_> {
 
     fn lazy_pat(&mut self, lp: &CstNode) -> R<Pat> {
         let inner = lp.child_rule("SimpleExpr").ok_or("bad lazy pattern")?;
-        Ok(Pat::Lazy(Box::new(self.pat_simple(inner)?)))
+        Ok(Pat::Lazy(
+            Box::new(self.pat_simple(inner)?),
+            pattern_text(inner),
+        ))
     }
 
     fn pat_app(&mut self, ae: &CstNode) -> R<Pat> {
@@ -4969,13 +5369,19 @@ impl Lw<'_> {
                 return Ok(Pat::UnboxedInt(parse_unboxed_int_lit(&raw)));
             }
             let i = IntConst::parse(&raw);
-            if let Some((LitTy::Integer | LitTy::Dict(_), _)) = self.info.lit_pats.get(&key(lit)) {
+            if let Some((LitTy::Integer | LitTy::Rational | LitTy::Dict(_), _)) =
+                self.info.lit_pats.get(&key(lit))
+            {
                 i.to_exact().map_err(|e| located(lit, &e))?;
             }
             return Ok(Pat::Num(NumLit::Int(i), key(lit)));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
-            return Ok(Pat::Num(parse_float_lit(&text(f))?, key(lit)));
+            let f = FracConst::parse(&text(f))?;
+            if let Some((LitTy::Rational | LitTy::Dict(_), _)) = self.info.lit_pats.get(&key(lit)) {
+                f.ratio().map_err(|e| located(lit, &e))?;
+            }
+            return Ok(Pat::Num(NumLit::Frac(f), key(lit)));
         }
         if let Some(c) = lit.child_rule("CharLit") {
             return Ok(Pat::Char(parse_hs_char(text(c).trim_end_matches('#'))?));
@@ -5011,7 +5417,7 @@ impl Lw<'_> {
     fn outermost(&self, p: Pat) -> Pat {
         match p {
             p if !self.info.is_strict => p,
-            Pat::Lazy(inner) => *inner,
+            Pat::Lazy(inner, _) => *inner,
             Pat::Bang(_) => p,
             p => Pat::Bang(Box::new(p)),
         }
@@ -5057,7 +5463,7 @@ impl Lw<'_> {
                 let t = self.fresh("_bang");
                 Ok(let_strict(t, force(var(v)), b?))
             }
-            Pat::Lazy(inner) => {
+            Pat::Lazy(inner, text) => {
                 if matches!(**inner, Pat::Var(_) | Pat::Wild) {
                     return self.pat(inner, v, fail, k);
                 }
@@ -5065,7 +5471,7 @@ impl Lw<'_> {
                 collect_pat_vars(inner, &mut names);
                 let mut binds = Vec::new();
                 for x in &names {
-                    let value = force(self.select_binder(inner, v, x)?);
+                    let value = force(self.select_binder(inner, text, v, x)?);
                     binds.push(Bind {
                         name: self.fresh(x),
                         value,
@@ -5191,6 +5597,10 @@ impl Lw<'_> {
                         exact::cmp(names, PrimOp::Eq, force(var(v)), lit)
                     }
                     LitTy::Double | LitTy::Float => prim(PrimOp::FEq, vec![force(var(v)), lit]),
+                    LitTy::Rational => {
+                        let args = vec![var(v), lit];
+                        force(self.prelude_call("prim'eqRational", Vec::new(), args)?)
+                    }
                     LitTy::Dict(_) => {
                         force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit])?)
                     }
@@ -5288,43 +5698,51 @@ impl Lw<'_> {
     /// The body of a function binding over the parameters `xs`.
     fn fun_body(&mut self, name: &str, cls: &[&CstNode], xs: &[String]) -> R<E> {
         let clauses = self.fun_clauses(cls)?;
-        let fail = hs_error(&format!("Non-exhaustive patterns in function {name}"));
+        let fail = match_failure(format_args!("Non-exhaustive patterns in function {name}"));
         self.match_clauses(xs, &clauses, &fail)
     }
 
-    /// The value of a pattern binding's variable `b`: the right-hand side matched
-    /// against the pattern.
-    fn pat_binding_parts(&mut self, fb: &CstNode) -> R<(Pat, E)> {
-        let fba = fb.child_rule("FunBindAt").ok_or("bad binding")?;
+    /// The pattern and the right-hand side of the pattern binding `pb`.
+    fn pat_binding(&mut self, pb: &CstNode) -> R<PatBinding> {
+        let fba = pb.child_rule("FunBindAt").ok_or("bad binding")?;
         let lhs = fba.child_rule("LhsExpr").ok_or("bad binding")?;
         let rhs = fba.child_rule("FunRhs").ok_or("bad binding")?;
         let pat = self.lhs_pattern(lhs)?;
-        let fail = hs_error("Non-exhaustive guards in a pattern binding");
-        let e = self.rhs(rhs, fba.child_rule("WhereClause"), &fail)?;
-        Ok((pat, e))
-    }
-
-    /// [`Self::pat_binding_parts`] of a local binding, and whether the right-hand side is
-    /// unlifted. `Strict` does not change the bindings of the top level.
-    fn pat_binding_with_kind(&mut self, pb: &CstNode) -> R<(Pat, E, bool)> {
-        let is_unlifted_rhs = pb
-            .child_rule("FunBindAt")
-            .and_then(|fba| fba.child_rule("FunRhs"))
-            .and_then(|rhs| rhs.child_rule("Expr"))
+        let text = pattern_text(lhs);
+        let fail = match &pat {
+            Pat::Var(_) => {
+                match_failure(format_args!("Non-exhaustive patterns in function {text}"))
+            }
+            _ => match_failure("Non-exhaustive guards in pattern binding"),
+        };
+        let value = self.rhs(rhs, fba.child_rule("WhereClause"), &fail)?;
+        let is_unlifted = rhs
+            .child_rule("Expr")
             .and_then(|expr| self.info.types.get(&key(expr)))
             .is_some_and(is_unlifted_ty)
             || self.info.unlifted_binds.contains(&key(pb));
-        let (pat, e) = self.pat_binding_parts(pb)?;
-        let pat = match pat {
-            Pat::Bang(_) | Pat::Lazy(_) => pat,
-            pat if self.info.is_strict => Pat::Bang(Box::new(pat)),
-            pat => pat,
-        };
-        Ok((pat, e, is_unlifted_rhs))
+        Ok(PatBinding {
+            pat,
+            text,
+            value,
+            is_unlifted,
+        })
     }
 
-    fn select_binder(&mut self, pat: &Pat, src: &str, b: &str) -> R<E> {
-        let fail = hs_error("Irrefutable pattern failed");
+    /// [`Self::pat_binding`] of a local binding. `Strict` does not change the bindings of the top
+    /// level.
+    fn local_pat_binding(&mut self, pb: &CstNode) -> R<PatBinding> {
+        let mut bound = self.pat_binding(pb)?;
+        if self.info.is_strict && !matches!(bound.pat, Pat::Bang(_) | Pat::Lazy(..)) {
+            bound.pat = Pat::Bang(Box::new(bound.pat));
+        }
+        Ok(bound)
+    }
+
+    /// The variable `b` of `pat` when it matches `src`. `text` is the pattern in the message
+    /// of the failure.
+    fn select_binder(&mut self, pat: &Pat, text: &str, src: &str, b: &str) -> R<E> {
+        let fail = pattern_failure(text);
         let b = b.to_owned();
         self.with_scope(|s| s.pat(pat, src, &fail, &mut |s| Ok(var(s.lookup_local(&b)?))))
     }
@@ -5333,24 +5751,27 @@ impl Lw<'_> {
     /// value, because each use can have other dictionaries.
     fn pat_binding_variable(&mut self, pb: &CstNode, b: &str) -> R<E> {
         self.with_scope(|s| {
-            let (pat, e) = s.pat_binding_parts(pb)?;
+            let bound = s.pat_binding(pb)?;
             let whole = s.fresh("_pb");
-            let v = s.select_binder(&pat, &whole, b)?;
-            Ok(let_rec(vec![(whole, CycleMode::Blackhole, force(e))], v))
+            let v = s.select_binder(&bound.pat, &bound.text, &whole, b)?;
+            Ok(let_rec(
+                vec![(whole, CycleMode::Blackhole, force(bound.value))],
+                v,
+            ))
         })
     }
 
     /// Whether pattern bindings are all strict, and no right-hand side uses a variable of its
     /// own pattern or of a later one.
-    fn binds_in_order(&self, parts: &[(Pat, E, bool)], names: &[Vec<String>]) -> R<bool> {
+    fn binds_in_order(&self, parts: &[PatBinding], names: &[Vec<String>]) -> R<bool> {
         let mut later = BTreeSet::new();
-        for ((pat, e, unlifted), names) in parts.iter().zip(names).rev() {
+        for (part, names) in parts.iter().zip(names).rev() {
             for n in names {
                 later.insert(self.lookup_local(n)?);
             }
             let mut fvs = BTreeSet::new();
-            collect_free_vars(e, &BTreeSet::new(), &mut fvs);
-            if !(*unlifted || matches!(pat, Pat::Bang(_))) || !later.is_disjoint(&fvs) {
+            collect_free_vars(&part.value, &BTreeSet::new(), &mut fvs);
+            if !(part.is_unlifted || matches!(part.pat, Pat::Bang(_))) || !later.is_disjoint(&fvs) {
                 return Ok(false);
             }
         }
@@ -5361,17 +5782,17 @@ impl Lw<'_> {
     /// The match does not force the variables of `p`.
     fn strict_binds<F: FnOnce(&mut Self) -> R<E>>(
         &mut self,
-        parts: &[(Pat, E, bool)],
+        parts: &[PatBinding],
         names: &[Vec<String>],
         body: &mut Option<F>,
     ) -> R<E> {
-        let Some(((pat, e, _), rest)) = parts.split_first() else {
+        let Some((part, rest)) = parts.split_first() else {
             let body = body.take().ok_or("internal: a pattern matched twice")?;
             return body(self);
         };
-        let inner = match pat {
+        let inner = match &part.pat {
             Pat::Bang(inner) => inner,
-            _ => pat,
+            pat => pat,
         };
         // The later right-hand sides already use these names.
         let mut aliases = Vec::new();
@@ -5381,7 +5802,7 @@ impl Lw<'_> {
             }
         }
         let tmp = self.fresh("_pb");
-        let fail = hs_error("Irrefutable pattern failed");
+        let fail = pattern_failure(&part.text);
         self.whnf_vars.insert(tmp.clone());
         let matched = self.pat(inner, &tmp, &fail, &mut |s| {
             let bound = aliases
@@ -5397,7 +5818,7 @@ impl Lw<'_> {
             }))
         });
         self.whnf_vars.remove(&tmp);
-        Ok(let_strict(tmp, force(e.clone()), matched?))
+        Ok(let_strict(tmp, force(part.value.clone()), matched?))
     }
 
     /// Local declarations (`let`, `where`), then `body` in their scope.
@@ -5494,11 +5915,11 @@ impl Lw<'_> {
             let mut parts = Vec::new();
             if g.funs.is_empty() && lifted.is_empty() {
                 for pb in &pats {
-                    parts.push(s.pat_binding_with_kind(pb)?);
+                    parts.push(s.local_pat_binding(pb)?);
                 }
             }
             if parts.len() == 1 {
-                let (pat, e, _) = parts[0].clone();
+                let PatBinding { pat, value: e, .. } = parts[0].clone();
                 if let Pat::Bang(inner) = &pat
                     && let Pat::Var(n) = &**inner
                 {
@@ -5547,17 +5968,17 @@ impl Lw<'_> {
             }
             let mut parts = parts.into_iter();
             for (pb, names) in pats.iter().zip(&pat_names) {
-                let (pat, e, is_unlifted_rhs) = match parts.next() {
+                let part = match parts.next() {
                     Some(part) => part,
-                    None => s.pat_binding_with_kind(pb)?,
+                    None => s.local_pat_binding(pb)?,
                 };
                 let tmp = s.fresh("_pb");
-                binds.push((tmp.clone(), CycleMode::Blackhole, force(e)));
-                if is_unlifted_rhs {
+                binds.push((tmp.clone(), CycleMode::Blackhole, force(part.value)));
+                if part.is_unlifted {
                     strict_vars.push(tmp.clone());
-                } else if let Pat::Bang(inner) = &pat {
+                } else if let Pat::Bang(inner) = &part.pat {
                     // The match, not the variables: `let !(a, b) = e` leaves `b` lazy.
-                    let fail = hs_error("Irrefutable pattern failed");
+                    let fail = pattern_failure(&part.text);
                     let matched = s.fresh("_pm");
                     let check = s.with_scope(|s| {
                         let v = s.pat(inner, &tmp, &fail, &mut |_| Ok(unit()))?;
@@ -5573,9 +5994,9 @@ impl Lw<'_> {
                 }
                 for n in names {
                     let ir = s.lookup_local(n)?;
-                    let v = s.select_binder(&pat, &tmp, n)?;
+                    let v = s.select_binder(&part.pat, &part.text, &tmp, n)?;
                     binds.push((ir.clone(), CycleMode::Blackhole, force(v)));
-                    if is_unlifted_rhs {
+                    if part.is_unlifted {
                         strict_vars.push(ir);
                     }
                 }
@@ -5754,6 +6175,9 @@ impl Lw<'_> {
                 out.push((self.instance(i).sym.clone(), LibFn::Dictionary(i)));
             }
         }
+        for &i in &self.info.typeable_instances {
+            out.push((self.instance(i).sym.clone(), LibFn::Typeable(i)));
+        }
         Ok(out)
     }
 
@@ -5784,14 +6208,46 @@ impl Lw<'_> {
                 self.instance_decl(idx, ib)?;
             }
         }
-        if is_entry && g.funs.iter().any(|(n, _)| n == "main") {
-            let main = self.top_sym("main");
-            let run = call_closure(force(app(main, Vec::new())), vec![unit()]);
-            let body = try_catch(run, "_hs_uncaught", abort_program());
+        for idx in self.info.typeable_instances.clone() {
+            self.typeable_instance(idx)?;
+        }
+        let main = match self.info.main.clone() {
+            _ if !is_entry => None,
+            Some(o) => Some(match &o.resolved {
+                // An overloaded `main` takes the dictionaries of `IO`.
+                Resolved::Global(ValKind::Fn { sym, .. }) => {
+                    app(sym.clone(), self.dict_exprs(&o.dicts)?)
+                }
+                _ => self.occ_apply_occ(&o, Vec::new())?,
+            }),
+            // The entry can be another module than `Main`.
+            None => {
+                let defined = g.funs.iter().any(|(n, _)| n == "main");
+                defined.then(|| app(self.top_sym("main"), Vec::new()))
+            }
+        };
+        if let Some(main) = main {
+            let run = call_closure(force(main), vec![unit()]);
+            let uncaught = app(
+                exception_sym("uncaughtException"),
+                vec![var("_hs_uncaught")],
+            );
+            let body = try_catch(
+                let_in("_", run, int(0)),
+                "_hs_uncaught",
+                force(call_closure(force(uncaught), vec![unit()])),
+            );
             self.out
                 .funcs
                 .push(simple_fn("_hs_main", false, Vec::new(), body));
-            self.out.funcs.push(make_mimoid_entry("_hs_main"));
+            let mut entry = simple_fn(
+                "mimoid_entry",
+                true,
+                Vec::new(),
+                app("_hs_main", Vec::new()),
+            );
+            entry.ret_type = FrontendValType::Scalar;
+            self.out.funcs.push(entry);
         }
         Ok(())
     }
@@ -5840,7 +6296,9 @@ impl Lw<'_> {
                 continue;
             }
             // The variables share the value that the pattern takes apart.
-            let (pat, value) = self.with_scope(|s| s.pat_binding_parts(pb))?;
+            let PatBinding {
+                pat, text, value, ..
+            } = self.with_scope(|s| s.pat_binding(pb))?;
             let mut in_order = Vec::new();
             collect_pat_vars(&pat, &mut in_order);
             let shared = self.lifted_name();
@@ -5851,7 +6309,7 @@ impl Lw<'_> {
                 let body = self.with_scope(|s| {
                     let mut tb = Vec::new();
                     let src = s.delay_var(app(shared.clone(), Vec::new()), &mut tb);
-                    let v = s.select_binder(&pat, &src, &n)?;
+                    let v = s.select_binder(&pat, &text, &src, &n)?;
                     Ok(wrap(tb, v))
                 })?;
                 self.caf_candidate(&sym, &n);
@@ -5906,7 +6364,10 @@ impl Lw<'_> {
                 let body = case_expr(
                     force(var("_r")),
                     alts,
-                    Some(hs_error(&format!("No match in record selector {f}"))),
+                    Some(hs_failure(
+                        Failure::RecSel,
+                        &format!("No match in record selector {f}"),
+                    )),
                 );
                 let sym = self.top_sym(&f);
                 dicts.push("_r".to_owned());
@@ -5973,7 +6434,7 @@ impl Lw<'_> {
             }
             Pat::Wild
             | Pat::As(_, _)
-            | Pat::Lazy(_)
+            | Pat::Lazy(..)
             | Pat::View(_, _)
             | Pat::ErasedStateVars(_, _) => {
                 Err("pattern cannot be used in an implicit bidirectional builder".to_owned())
@@ -6074,7 +6535,8 @@ impl Lw<'_> {
                     let r_var = "_r".to_owned();
                     let called = app(ps.match_sym.clone(), vec![var(&r_var)]);
                     let inner = self.fresh("_ps_v");
-                    let err_expr = hs_error(&format!("No match in record selector {f}"));
+                    let err_expr =
+                        hs_failure(Failure::RecSel, &format!("No match in record selector {f}"));
                     let body = if ps.params.len() == 1 {
                         case_expr(
                             force(called),
@@ -6150,6 +6612,31 @@ impl Lw<'_> {
                 .collect();
             self.push_fn(sym, params, body);
         }
+        Ok(())
+    }
+
+    /// The dictionary of an instance of `Typeable`: the `TypeRep` of its type (ADR 0190).
+    fn typeable_instance(&mut self, idx: usize) -> R<()> {
+        let ii = self.instance(idx).clone();
+        let ctx: Vec<String> = (0..ii.context.len()).map(|i| format!("_ctx{i}")).collect();
+        let (ctor, args) = match ii.heads.as_slice() {
+            [Ty::Con(c)] => {
+                let name = base_of(c);
+                let module = c.strip_suffix(name).unwrap_or("");
+                (
+                    "Prim'TyCon",
+                    vec![str_lit(module.trim_end_matches('.')), str_lit(name)],
+                )
+            }
+            _ => ("Prim'TyApp", ctx.iter().map(var).collect()),
+        };
+        let ctor = self.ctor(EXCEPTION_MODULE, ctor)?;
+        let body = self.build_con(&ctor, args);
+        if ctx.is_empty() {
+            let head = ii.heads.iter().map(instance_head).collect::<String>();
+            self.caf_candidate(&ii.sym, format_args!("Typeable {head}"));
+        }
+        self.push_fn(ii.sym, ctx, body);
         Ok(())
     }
 
@@ -6293,9 +6780,10 @@ impl Lw<'_> {
                     self.pap(&sym, 1 + n_mctx + ar, vec![var(this.clone())])
                 }
             } else {
-                hs_error(&format!(
-                    "No instance nor default method for class operation {m}"
-                ))
+                hs_failure(
+                    Failure::NoMethod,
+                    &format!("No instance nor default method for class operation {m}\n"),
+                )
             };
             fields.push(self.delay(f, &mut binds));
         }
@@ -6419,6 +6907,7 @@ fn parse_hs_char(raw: &str) -> R<i64> {
 mod tests {
     use super::*;
     use mimoid_lang_common::harness::assert_e2e_without_and_with_optimization;
+    use mimoid_lang_common::ir::make_mimoid_entry;
 
     fn candidate(func: &str) -> CafCandidate {
         CafCandidate {

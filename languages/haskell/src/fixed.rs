@@ -71,6 +71,35 @@ impl FixedInt {
     }
 }
 
+/// Makes `words * factor + addend` of a magnitude, the lowest word first. `None` beyond the range
+/// of the exact integers.
+pub fn mul_add(words: &mut Vec<u64>, factor: u64, addend: u64) -> Option<()> {
+    let mut carry = u128::from(addend);
+    for w in words.iter_mut() {
+        let v = u128::from(*w) * u128::from(factor) + carry;
+        *w = v as u64;
+        carry = v >> 64;
+    }
+    if carry != 0 {
+        words.push(carry as u64);
+    }
+    (words.len() <= MAX_EXACT_INT_WORDS).then_some(())
+}
+
+/// Divides a magnitude by `d` and returns the remainder.
+pub fn div_rem(words: &mut Vec<u64>, d: u64) -> u64 {
+    let mut rem = 0u128;
+    for w in words.iter_mut().rev() {
+        let v = rem << 64 | u128::from(*w);
+        *w = (v / u128::from(d)) as u64;
+        rem = v % u128::from(d);
+    }
+    while words.last() == Some(&0) {
+        words.pop();
+    }
+    rem as u64
+}
+
 /// An integer literal as it is written, until its type is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntConst {
@@ -144,6 +173,17 @@ impl IntConst {
     /// The sign and the magnitude, the lowest word first, of the exact integer. An error when
     /// the magnitude is beyond the range of the exact integers.
     pub fn to_exact(&self) -> Result<(bool, Vec<u64>), String> {
+        let words = self.magnitude().ok_or_else(|| {
+            self.error(format!(
+                "the magnitude of an Integer must be less than 2^{}",
+                64 * MAX_EXACT_INT_WORDS
+            ))
+        })?;
+        Ok((self.negated && !words.is_empty(), words))
+    }
+
+    /// The magnitude, the lowest word first, or `None` beyond the range of the exact integers.
+    pub fn magnitude(&self) -> Option<Vec<u64>> {
         let radix = u64::from(self.radix);
         let mut words: Vec<u64> = Vec::new();
         let mut digits = self.digit_values().peekable();
@@ -157,23 +197,9 @@ impl IntConst {
                 unit = next_unit;
                 part = part * radix + d;
             }
-            let mut carry = u128::from(part);
-            for w in &mut words {
-                let v = u128::from(*w) * u128::from(unit) + carry;
-                *w = v as u64;
-                carry = v >> 64;
-            }
-            if carry != 0 {
-                words.push(carry as u64);
-            }
-            if words.len() > MAX_EXACT_INT_WORDS {
-                return Err(self.error(format!(
-                    "the magnitude of an Integer must be less than 2^{}",
-                    64 * MAX_EXACT_INT_WORDS
-                )));
-            }
+            mul_add(&mut words, unit, part)?;
         }
-        Ok((self.negated && !words.is_empty(), words))
+        Some(words)
     }
 
     /// The written number, rounded once to binary64.

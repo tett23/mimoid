@@ -548,6 +548,8 @@ pub(crate) fn add_derived_instances(
                     "Functor" | "Foldable" | "Traversable" => {
                         functor::derive(&class, dd, &s, &synonyms)?
                     }
+                    // Every type has the instance (ADR 0190).
+                    "Typeable" => continue,
                     other => {
                         return Err(format!(
                             "deriving {other} for '{}' is not supported (ADR 0049)",

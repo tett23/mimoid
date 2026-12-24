@@ -1,0 +1,241 @@
+GHC 9.10.3 gives these results.
+
+=== the overloaded action runs in IO
+import Control.Monad.IO.Class
+main = liftIO (putStrLn "hi")
+--- output
+hi
+=== a local action
+main = do { go; print 1 } where go = return ()
+--- output
+1
+=== main of a group
+main = go
+go = other >> pure ()
+other = main2 >> putStrLn "a"
+main2 = return ()
+--- output
+a
+=== main without the monomorphism restriction
+{-# LANGUAGE NoMonomorphismRestriction #-}
+import Control.Monad.IO.Class
+main = liftIO (putStrLn "hi") >> liftIO (print (other :: Maybe ()))
+other :: Applicative f => f ()
+other = pure ()
+--- output
+hi
+Just ()
+=== an overloaded main is used by another action
+{-# LANGUAGE NoMonomorphismRestriction #-}
+import Control.Monad.IO.Class
+main = liftIO (putStrLn "hi")
+twice :: IO ()
+twice = main >> main
+--- output
+hi
+=== an overloaded signature
+import Control.Monad.IO.Class
+main :: MonadIO m => m ()
+main = liftIO (putStrLn "hi")
+--- output
+hi
+=== a local variable with the name main
+main = f main where { f x = print (g 1); g main = main + 1 }
+--- output
+2
+=== mempty leaves the result ambiguous
+main = mempty
+--- error
+1:8: 
+=== a name that is not main
+main = print 1
+go = pure ()
+--- error
+2:6: ambiguous type variable
+=== main of another module stays ambiguous
+module Main (M.main) where
+import qualified M
+--- file M.hs
+module M where
+main = pure ()
+--- error
+2:8: ambiguous type variable
+=== a use at another type
+main = pure ()
+other :: Maybe ()
+other = main
+--- error
+1:1: 
+=== a number
+main = 3
+--- error
+1:8: 
+=== a string
+main = "a"
+--- error
+1:1: 
+=== Maybe
+main = Just ()
+--- error
+1:1: 
+=== Maybe with a signature
+main :: Maybe ()
+main = Just ()
+--- error
+2:1: 
+=== a function
+main x = pure x
+--- error
+1:1: 
+=== a lambda
+main = \x -> pure x
+--- error
+1:1: 
+=== a module of the program exports main under its qualified name
+module Main (M.main) where
+import qualified M
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+m
+=== Main exports an imported main
+module Main (main) where
+import M (main)
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+m
+=== Main exports the module of main
+module Main (module M) where
+import M
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+m
+=== a source without a header uses an imported main
+import M (main)
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+m
+=== main goes through two modules
+module Main (main) where
+import N
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- file N.hs
+module N (M.main) where
+import M
+--- output
+m
+=== the exported main is not the own one
+module Main (M.main) where
+import qualified M
+main = putStrLn "own"
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+m
+=== an own main beside an imported one
+module Main where
+import M
+main = putStrLn "own"
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- output
+own
+=== an overloaded main of another module
+module Main (main) where
+import M (main)
+--- file M.hs
+module M where
+import Control.Monad.IO.Class
+main :: MonadIO m => m ()
+main = liftIO (putStrLn "ov")
+--- output
+ov
+=== an imported main is not IO
+module Main (main) where
+import M (main)
+--- file M.hs
+module M where
+main = 3 :: Int
+--- error
+type mismatch
+=== two imported main
+module Main (main) where
+import M
+import N
+--- file M.hs
+module M where
+main :: IO ()
+main = putStrLn "m"
+--- file N.hs
+module N where
+main :: IO ()
+main = putStrLn "m"
+--- error
+ambiguous name 'main'
+=== main of another module is not IO and stays usable
+module Main (main) where
+import qualified M
+main = print M.main
+--- file M.hs
+module M where
+main = Just 1
+--- output
+Just 1
+=== a type that a default decides reaches another module
+module Main (main) where
+import qualified M
+main = print (M.go + 1, M.xs)
+--- file M.hs
+module M (go, xs) where
+go = 1 + foo
+foo = 3
+xs = [2.5]
+--- output
+(5,[2.5])
+=== main in a pattern
+(main, x) = (putStrLn "p", 1)
+--- output
+p
+=== main in a list pattern
+[main, other] = [putStrLn "a", putStrLn "b"]
+--- output
+a
+=== main in an as-pattern
+main@other = putStrLn "as"
+--- output
+as
+=== main in a pattern with a signature
+main :: IO ()
+(main, x) = (print x, 1)
+--- output
+1
+=== an imported main in a pattern
+module Main (main) where
+import M
+--- file M.hs
+module M where
+(main, y) = (putStrLn "mp", 1)
+--- output
+mp
+=== main in a pattern is not IO
+(main, x) = (Just (), 1)
+--- error
+1:2:

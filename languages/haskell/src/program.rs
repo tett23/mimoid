@@ -12,14 +12,16 @@ use crate::extensions::{
 };
 use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
-use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
+use crate::infer::{ModIface, TYPEABLE, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{
-    ModSrc, ModuleEnv, Program, funbind_head, fundeps::dependent_classes, imports_of, infer_module,
-    top_decls,
+    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module, main_binder,
+    name_of, top_decls,
 };
-use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
+use crate::lower::{
+    EXCEPTION_MODULE, clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser,
+};
 use crate::resolve::{Resolver, Unresolved, is_closed};
-use crate::types::{FunDep, HaskellFamilyInstance, Overlap, Pred, Scheme, Ty};
+use crate::types::{FunDep, HaskellFamilyInstance, InstInfo, Overlap, Pred, Scheme, Ty, base_of};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
@@ -235,6 +237,55 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Applicative.hs"),
     ),
     ("Control.Arrow", include_str!("../lib/Control/Arrow.hs")),
+    ("Control.DeepSeq", include_str!("../lib/Control/DeepSeq.hs")),
+    (
+        "Control.DeepSeq.Internal",
+        include_str!("../lib/Control/DeepSeq/Internal.hs"),
+    ),
+    (
+        "Control.DeepSeq.ByteString",
+        include_str!("../lib/Control/DeepSeq/ByteString.hs"),
+    ),
+    (
+        "Control.DeepSeq.CTypes",
+        include_str!("../lib/Control/DeepSeq/CTypes.hs"),
+    ),
+    (
+        "Control.DeepSeq.Graph",
+        include_str!("../lib/Control/DeepSeq/Graph.hs"),
+    ),
+    (
+        "Control.DeepSeq.IntMap",
+        include_str!("../lib/Control/DeepSeq/IntMap.hs"),
+    ),
+    (
+        "Control.DeepSeq.IntSet",
+        include_str!("../lib/Control/DeepSeq/IntSet.hs"),
+    ),
+    (
+        "Control.DeepSeq.LazyByteString",
+        include_str!("../lib/Control/DeepSeq/LazyByteString.hs"),
+    ),
+    (
+        "Control.DeepSeq.LazyText",
+        include_str!("../lib/Control/DeepSeq/LazyText.hs"),
+    ),
+    (
+        "Control.DeepSeq.Map",
+        include_str!("../lib/Control/DeepSeq/Map.hs"),
+    ),
+    (
+        "Control.DeepSeq.Sequence",
+        include_str!("../lib/Control/DeepSeq/Sequence.hs"),
+    ),
+    (
+        "Control.DeepSeq.Set",
+        include_str!("../lib/Control/DeepSeq/Set.hs"),
+    ),
+    (
+        "Control.DeepSeq.Text",
+        include_str!("../lib/Control/DeepSeq/Text.hs"),
+    ),
     (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
@@ -346,6 +397,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Monoid", include_str!("../lib/Data/Monoid.hs")),
     ("Data.Ord", include_str!("../lib/Data/Ord.hs")),
     ("Data.Proxy", include_str!("../lib/Data/Proxy.hs")),
+    ("Data.Ratio", include_str!("../lib/Data/Ratio.hs")),
     ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
     ("Data.Semigroup", include_str!("../lib/Data/Semigroup.hs")),
     ("Data.Sequence", include_str!("../lib/Data/Sequence.hs")),
@@ -388,6 +440,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/Traversable.hs"),
     ),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
+    ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
     ("Debug.Trace", include_str!("../lib/Debug/Trace.hs")),
@@ -439,6 +492,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
     (
+        "GHC.Internal.Exception",
+        include_str!("../lib/GHC/Internal/Exception.hs"),
+    ),
+    (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
     ),
@@ -464,6 +521,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "System.Directory",
         include_str!("../lib/System/Directory.hs"),
     ),
+    ("System.Exit", include_str!("../lib/System/Exit.hs")),
     ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
     ("System.IO", include_str!("../lib/System/IO.hs")),
     ("System.IO.Error", include_str!("../lib/System/IO/Error.hs")),
@@ -482,6 +540,21 @@ struct Loaded {
     /// The path as the caller gave it. `None` for a module of the base library.
     path: Option<PathBuf>,
     inline_hints: BTreeMap<String, InlineHint>,
+    /// The methods the `MIMOID_REQUIRED` pragmas of a base library module name.
+    required: BTreeSet<String>,
+}
+
+/// The methods named by `{-# MIMOID_REQUIRED put, get #-}` in the classes of a base library
+/// module: an instance without a definition of them is an error (ADR 0207, ADR 0211).
+/// The pragma is not read in the sources of the caller.
+fn collect_required_methods(source: &str) -> BTreeSet<String> {
+    source
+        .split("{-# MIMOID_REQUIRED ")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("#-}"))
+        .flat_map(|(names, _)| names.split(','))
+        .map(|n| n.trim().to_owned())
+        .collect()
 }
 
 impl Loaded {
@@ -866,6 +939,33 @@ const FFI_LIBRARY: &[&str] = &[
     "GHC.Foreign",
 ];
 
+/// The modules that hold only the `NFData` instances for the types of a module, each after that
+/// module. A program loads one when it loads both that module and `Control.DeepSeq.Internal`, so
+/// the programs that do not name `NFData` pay nothing for them (ADR 0211).
+const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
+    ("Data.ByteString.Internal", "Control.DeepSeq.ByteString"),
+    ("Data.ByteString.Lazy", "Control.DeepSeq.LazyByteString"),
+    ("Data.Graph", "Control.DeepSeq.Graph"),
+    ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
+    ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
+    ("Data.Map.Internal", "Control.DeepSeq.Map"),
+    ("Data.Sequence", "Control.DeepSeq.Sequence"),
+    ("Data.Set.Internal", "Control.DeepSeq.Set"),
+    ("Data.Text.Internal", "Control.DeepSeq.Text"),
+    ("Data.Text.Lazy", "Control.DeepSeq.LazyText"),
+    ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
+];
+
+/// The modules of `DEEPSEQ_INSTANCES` that go with the loaded modules.
+fn deepseq_instances(loaded: &[Loaded]) -> impl Iterator<Item = &'static str> {
+    let has = |m: &str| loaded.iter().any(|l| l.name == m);
+    let deepseq = has("Control.DeepSeq.Internal");
+    DEEPSEQ_INSTANCES
+        .iter()
+        .filter(move |(ty, _)| deepseq && has(ty))
+        .map(|(_, m)| *m)
+}
+
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, ExtensionSet>,
@@ -878,6 +978,8 @@ fn load_transitive_library_imports(
         .enumerate()
         .flat_map(|(i, l)| imports_of(&l.root).into_iter().map(move |m| (m, i)))
         .collect();
+    // The failures of a program throw the exceptions of this module (ADR 0190).
+    queue.push((EXCEPTION_MODULE.to_owned(), 0));
     let ffi = loaded
         .iter()
         .any(|l| crate::ffi::has_foreign_decls(&l.root))
@@ -893,7 +995,18 @@ fn load_transitive_library_imports(
     if ffi {
         queue.push(("GHC.Exts".to_owned(), 0));
     }
-    while let Some((m, importer)) = queue.pop() {
+    loop {
+        let Some((m, importer)) = queue.pop() else {
+            queue.extend(
+                deepseq_instances(loaded)
+                    .filter(|m| loaded.iter().all(|l| l.name != *m))
+                    .map(|m| (m.to_owned(), 0)),
+            );
+            if queue.is_empty() {
+                break;
+            }
+            continue;
+        };
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
@@ -913,6 +1026,7 @@ fn load_transitive_library_imports(
                 root,
                 path: None,
                 inline_hints,
+                required: collect_required_methods(src),
             });
         } else if external_modules.contains(&m) {
             continue;
@@ -946,6 +1060,7 @@ fn load_base_library_module(
         root,
         path: None,
         inline_hints,
+        required: collect_required_methods(src),
     }];
     let external_modules: BTreeSet<String> = options
         .external_symbols
@@ -1016,6 +1131,7 @@ fn load_sources(
             root,
             path: Some(src.path.clone()),
             inline_hints,
+            required: BTreeSet::new(),
         });
     }
     let external_modules: BTreeSet<String> = options
@@ -1075,11 +1191,15 @@ fn analyze_loaded(
             root: &l.root,
             is_lib: l.is_lib(),
             extensions: ext.get(&l.name).cloned().unwrap_or_default(),
+            required: &l.required,
         };
         let (ti, env) = infer_module(&mut prog, &m, only_used && l.is_lib() && i != 0)
             .map_err(|e| l.name_error(&e))?;
         if l.name == "Prelude" {
             inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
+        }
+        if l.name == EXCEPTION_MODULE {
+            export_io_errors(&mut prog.ifaces);
         }
         mods.push(Analyzed {
             is_lib: l.is_lib(),
@@ -1101,10 +1221,43 @@ fn analyze_loaded(
     Ok((prog, mods))
 }
 
+/// Makes the names of `GHC.Internal.Exception` that the Prelude of GHC has visible from the
+/// Prelude, which the module itself uses (ADR 0190).
+fn export_io_errors(ifaces: &mut BTreeMap<String, ModIface>) {
+    let values: Vec<Arc<ValInfo>> = ["ioError", "userError"]
+        .iter()
+        .filter_map(|n| ifaces.get(EXCEPTION_MODULE)?.values.get(*n).cloned())
+        .collect();
+    if let Some(prelude) = ifaces.get_mut("Prelude") {
+        prelude
+            .values
+            .extend(values.into_iter().map(|v| (v.name.clone(), v)));
+    }
+}
+
+/// The modules that `GHC.Internal.Exception` needs. Every other module comes after it.
+const BEFORE_EXCEPTIONS: &[&str] = &[
+    "GHC.Prim",
+    "Prelude",
+    "GHC.Internal.Handle",
+    EXCEPTION_MODULE,
+];
+
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
-/// instances of `IsString`, which are visible whatever the module imports.
-fn dependencies(l: &Loaded, ext: &BTreeMap<String, ExtensionSet>) -> Vec<String> {
+/// instances of `IsString`, which are visible whatever the module imports. So are the loaded
+/// `instances`.
+fn dependencies(
+    l: &Loaded,
+    ext: &BTreeMap<String, ExtensionSet>,
+    instances: &[&str],
+) -> Vec<String> {
     let mut out = imports_of(&l.root);
+    if !BEFORE_EXCEPTIONS.contains(&l.name.as_str()) {
+        out.push(EXCEPTION_MODULE.to_owned());
+    }
+    if !l.is_lib() {
+        out.extend(instances.iter().map(|m| (*m).to_owned()));
+    }
     if !l.is_lib()
         && ext
             .get(&l.name)
@@ -1128,9 +1281,10 @@ fn topo_order(
         .enumerate()
         .map(|(i, l)| (l.name.as_str(), i))
         .collect();
+    let instances: Vec<&str> = deepseq_instances(loaded).collect();
     let modules: Vec<(&str, Vec<String>)> = loaded
         .iter()
-        .map(|l| (l.name.as_str(), dependencies(l, ext)))
+        .map(|l| (l.name.as_str(), dependencies(l, ext, &instances)))
         .collect();
     let mut done = BTreeSet::new();
     let mut visiting = BTreeSet::new();
@@ -1265,9 +1419,10 @@ pub fn compile_base_library_module_with_parser_and_options(
 }
 
 fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterface {
-    let instances = prog
-        .instances
-        .iter()
+    let is_typeable = |i: &&InstInfo| i.class == TYPEABLE;
+    let written = prog.instances.iter().filter(|i| !is_typeable(i));
+    let instances = written
+        .chain(prog.instances.iter().filter(is_typeable))
         .map(|i| HaskellInstanceSig {
             class: i.class.clone(),
             module: i.module.clone(),
@@ -1409,10 +1564,18 @@ fn compile_loaded_with_options_and_exports(
 }
 
 fn has_main(root: &CstNode) -> bool {
-    top_decls(root)
-        .iter()
-        .filter_map(|td| td.child_rule("FunBind"))
-        .any(|fb| funbind_head(fb).is_some_and(|(n, _)| n == "main"))
+    let exports_main = || {
+        let items = root
+            .child_rule("ExportList")
+            .map(|l| l.child_rules("ExportItem"));
+        let names = items
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i.child_rule("QName"));
+        names.map(name_of).any(|n| base_of(&n) == "main")
+    };
+    top_decls(root).iter().any(|td| main_binder(td).is_some())
+        || module_name(root) == "Main" && exports_main()
 }
 
 /// For the tests of ADR 0283: compiles with every body of the base library if `all`, and also

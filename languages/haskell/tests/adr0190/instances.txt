@@ -1,0 +1,12 @@
+[EQ,LT,LT,LT,LT,LT,GT,EQ,LT,LT,LT,LT,GT,GT,EQ,LT,LT,LT,GT,GT,GT,EQ,LT,LT,GT,GT,GT,GT,EQ,LT,GT,GT,GT,GT,GT,EQ]
+[True,False,False,False,False,False,False,True,False,False,False,False,False,False,True,False,False,False,False,False,False,True,False,False,False,False,False,False,True,False,False,False,False,False,False,True]
+[EQ,LT,LT,LT,GT,EQ,LT,LT,GT,GT,EQ,LT,GT,GT,GT,EQ]
+[True,False,False,False,False,True,False,False,False,False,True,False,False,False,False,True]
+[EQ,LT,LT,GT,EQ,LT,GT,GT,EQ]
+[True,False,False,False,True,False,False,False,True]
+[EQ,LT,GT,GT,EQ,GT,LT,LT,EQ]
+[True,False,False,False,True,False,False,False,True]
+[ExitSuccess,ExitFailure (-1),ExitFailure 2]
+(Just (ExitFailure 1),[Just ExitSuccess])
+(True,False)
+False

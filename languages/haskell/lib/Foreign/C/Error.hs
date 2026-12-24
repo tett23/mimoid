@@ -66,7 +66,7 @@ resetErrno = c_setErrno 0
 errorText n = c_strerror n >>= peekCString
 
 errnoToIOError :: String -> Errno -> String -> Maybe String -> IOException
-errnoToIOError loc errno text path = IOException kind loc text path
+errnoToIOError loc errno text path = IOException kind loc text Nothing path
   where
     kind
       | errno == eNOENT = DoesNotExistError

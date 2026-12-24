@@ -592,7 +592,7 @@ GHC は関数の引数の中の関数の引数（`(a -> Int) -> Int`）に現れ
 `import M (type T)` の `T` は型かクラスだけを指し、値や構築子の名前なら、名前が無いエラーになる。`hiding (type K)` は型 `K` だけを隠す。
 
 ライブラリのどこかに定義がある名前は、GHC 9.10.3 がその名前を公開する全ての標準のモジュールから公開する。
-例外は、`Prelude` の `IOError`、`ioError`、`Applicative(liftA2)`、`GHC.Word` の `byteSwap16`、`byteSwap32`、`byteSwap64`、`W#`、`GHC.Int` の `I#`、`Data.Text.Array` の構築子 `ByteArray`、`Unsafe.Coerce` の `unsafeCoerce#`、`Data.ByteString.Internal` の `plusForeignPtr` と、`GHC.ForeignPtr` が公開する `Foreign.ForeignPtr` の関数である。
+例外は、`Prelude` の `IOError`、`Applicative(liftA2)`、`GHC.Word` の `byteSwap16`、`byteSwap32`、`byteSwap64`、`W#`、`GHC.Int` の `I#`、`Data.Text.Array` の構築子 `ByteArray`、`Unsafe.Coerce` の `unsafeCoerce#`、`Data.ByteString.Internal` の `plusForeignPtr` と、`GHC.ForeignPtr` が公開する `Foreign.ForeignPtr` の関数である。
 
 `hiding` の一覧の無い名前は、警告も出さずに無視する。
 `hiding (K)` は型 `K` と構築子 `K` を、`hiding (K())` は型だけを、`hiding (K(L))` は型 `K` と構築子 `L` を、`hiding (K(..))` は型と、`K` に添えて公開された全ての名前を隠す。
@@ -805,8 +805,21 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 四則、`sqrt`、`fromInteger` と、型が `Float` に決まる数のリテラルとリテラルのパターンは、正確な値を binary32 に一度だけ丸めた値になる。
 ほかの `Floating` の関数は、`Double` の結果を丸める。
 `read` は、書かれた数を binary32 に一度だけ丸める。
-`round` は `(Real a, Integral b) => a -> b` の関数で、`Float` と `Double` に使える。
-`Rational` は `Double` の別名なので、`Fractional a =>` の関数の中の型が決まらない小数のリテラルを `Float` で使うと、binary64 と binary32 で二度丸める。
+
+`Rational` は `Ratio Integer` の別名で、約分した分子と正の分母を `Integer` で持つ正確な分数である（[ADR 0188](adr/0188-make-haskell-rational-exact.md)）。
+四則、比較、`show`、`read`、列挙の値は GHC と同じである。
+`Ratio Int` のように幅のある型の `Ratio` は、GHC と同じ順で計算し、途中であふれた値も GHC と同じになる。ただし、`minBound` を `gcd` に渡す計算の値は、GHC と違うことがある。
+`Ratio Integer` は、掛ける前に共通の因数で割り、小さい数どうしを計算する。
+分母が `0` になる計算は、`ArithException` の `RatioZeroDenominator` を投げる。
+`Data.Ratio` は `Ratio`、`Rational`、`%`、`numerator`、`denominator`、`approxRational` を公開する。構築子 `:%` は公開しない。`Prelude` は、このうち `Rational` だけを公開する。
+
+`RealFrac` は Haskell 2010 のメソッドの全てを持ち、`Double`、`Float`、`Ratio`、`CDouble`、`CFloat` をインスタンスに持つ。
+`Double` と `Float` の `truncate`、`round`、`floor`、`ceiling`、`properFraction` は、結果の整数を `Integer` で求め、`fromInteger` で結果の型にする。絶対値が `2^62` 未満の値では、`Integer` をヒープに置かない。
+無限大は、`Double` では符号に合わせて `2^1024` か `-2^1024`、`Float` では `2^128` か `-2^128` にし、NaN は `3 * 2^1023` と `3 * 2^127` にする。
+これらの値の下位の 64 ビットは `0` なので、`Int` と固定幅の型では `0` になる。
+
+`toRational` は正確な値を返し、`Double` と `Float` の `fromRational` は、最も近い値に一度だけ丸める。
+`realToFrac` は、`fromRational (toRational x)` と同じ値を返す。ただし、`Double`、`Float`、`CDouble`、`CFloat` の間では、NaN、無限大、`-0.0` を保つ。GHC の `-O0` は、NaN を `Infinity` に、`-0.0` を `0.0` に変える。
 
 `Double` の `Floating` の関数は、`logBase` を除いて、真の値に最も近い `Double` を返す（[ADR 0181](adr/0181-match-ghc-floating-point-functions.md)）。
 真の値が二つの `Double` の真ん中なら、最近接偶数の値を返す。
@@ -820,7 +833,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 関数の表、係数、誤差の上限は `scripts/check-float-functions.py` が作り、`check` で `Prelude.hs` の値、計算の誤差、返す値を確かめる。
 
 `RealFloat` は Haskell 2010 のメソッドの全てと `isDenormalized`、`isIEEE` を持ち、GHC と同じ値を返す。
-上位のクラスは `Real` と `Floating` である。
+上位のクラスは `RealFrac` と `Floating` である。
 `encodeFloat` は、`Int` に入らない整数では 53 ビットより下の桁を捨て、ほかでは最も近い値に丸める。
 `Double` と `Float` は `Enum` のインスタンスで、列挙は、上限に刻みの半分を足した値まで続ける。
 `Double` と `Float` の `read` は、前の空白、括弧、`-` とその後の空白、小数、指数、16 進、8 進、2 進の数、`NaN`、`Infinity` を読む。
@@ -837,6 +850,8 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 この違いは、NaN を含む値の比較だけに現れる。
 
 `Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
+`readFloat` は、符号の無い数を `Double` の `read` と同じ字句で読む。`Rational` では正確な値、`Double` と `Float` では一度だけ丸めた値を返す。`NaN` と `Infinity` は読まない。
+`readSigned` は、`-` と括弧の付いた数を、渡した関数で読む。
 `GHC.Float` は、`Double`、`Float`、`Int` の間の変換と、`castDoubleToWord64` などのビット列との変換を公開する。
 
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
@@ -852,11 +867,10 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 符号つきの型の `minBound` を `-1` で割る `quot` と `div` は、`arithmetic overflow` の例外を投げ、`rem` と `mod` は `0` を返す。
 シフトとビットの操作は、量が負のときに `arithmetic overflow` の例外を投げる。
 `succ`、`pred`、`toEnum`、`fromEnum` は、結果が型に入らないときに GHC と同じ文面の例外を投げる。
-これらの例外は、`error` と同じ `ErrorCall` である。
+除算とシフトの例外は `ArithException`、`succ` などの例外は `ErrorCall` である（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
 
 `throw` は、`throwIO` と同じく、渡した値の `toException` の結果をそのまま投げ、同じ型の `catch` と `try` は投げた値を受け取る（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
 `throw` は値が求められたときに、`throwIO` は動作を実行したときに投げる。
-`fromException` はまだ例外の型を調べないので、違う型で捕まえると、値を誤って読むか、プログラムが止まる。
 
 `Char`、`Bool`、`Ordering`、`()`、`deriving` した `Enum` の `succ`、`pred`、`toEnum`、`Data.Char` の `chr`、`digitToInt`、`intToDigit`、`!!`、`foldr1`、`foldl1`、`cycle`、`fromJust`、`Data.Map` の `!` は、範囲の外の引数で、GHC 9.14.1 と同じ文面の `ErrorCall` を投げる（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
 `chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
@@ -883,7 +897,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 負の位置の `testBit` は、GHC と同じく、値が負なら `True`、ほかは `False` を返す。[ADR 0175](adr/0175-make-haskell-integer-exact.md) の表は、値によらず `False` と書く。
 
 `Numeric.Natural` の `Natural` は、`Integer` の `newtype` で、`0` 以上の値だけを持つ。
-結果が負になる計算と変換は、`arithmetic underflow` の例外を投げる。
+結果が負になる計算と変換は、`ArithException` の `Underflow` を投げる。
 `toEnum` は負の値で、`fromEnum` は `2^63` 以上の値で、GHC と同じ文面の例外を投げる。
 減る列 `[a, b ..]` は `0` で終わる。
 `Bits` と `Ix` のインスタンスも持つが、`complement` は例外を投げる。
@@ -897,18 +911,23 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Integer` | 書かれた値。絶対値が `2^4194304` 以上ならコンパイルのエラー（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)） |
 | `Int` と 9 個の固定幅の型 | 型の幅で折り返した値。桁数に上限は無い |
 | `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
+| `Rational` | 書かれた値を分子、`1` を分母とする定数 |
 | 決まらない型、`Natural`、利用者が定義した型 | `Integer` のリテラルを `fromInteger` に渡した値 |
+
+小数のリテラルとリテラルのパターンは、型が決まるまで、書かれた桁と指数のまま持つ（[ADR 0188](adr/0188-make-haskell-rational-exact.md)）。
+
+| 決まった型 | 値 |
+| --- | --- |
+| `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
+| `Rational` | 約分した分子と分母の定数。どちらかが `2^4194304` 以上ならコンパイルのエラー |
+| 決まらない型、利用者が定義した型 | `Rational` の定数を `fromRational` に渡した値 |
 
 `fromIntegral` の結果は、`fromInteger (toInteger x)` と等しい。
 変換元が `Int` か 9 個の固定幅の型、変換先が `Int`、9 個の固定幅の型、`Double`、`Float` だと分かる式は、`Integer` を作らずに直接変換する。
-`round` は、丸めた整数を `Integer` で作り、`fromInteger` で結果の型にする。
-無限大は符号に合わせて `2^1024` か `-2^1024`、NaN は `3 * 2^1023` に丸める。
-この三つの値の下位の 64 ビットは `0` なので、`Int` と固定幅の型では `0` になる。
 
 `x ^ n` は、GHC と同じ順で 2 乗を繰り返して計算するので、`Double` の丸めも GHC と同じになる。
 `n` が負なら、`Negative exponent` の例外を投げる。
 
-`0` での除算の例外は GHC では `ArithException` だが、ここでは `ErrorCall` なので、`ErrorCall` だけを捕まえる `try` も捕まえる。
 型の幅に入らないリテラルには警告を出さない。
 
 標準のライブラリは、`Prelude` のほかに次のモジュールを持ち、peg-runtime と既存のプログラムが使う名前を公開する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
@@ -917,11 +936,13 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 
 | モジュール | 作り |
 | --- | --- |
-| `Control.Monad`、`Control.Exception`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
+| `Control.Exception`、`System.Exit`、`System.IO.Error`、`Data.Typeable` | 例外の型と、投げる、捕まえる、後始末をする関数を置く（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。中身は `GHC.Internal.Exception` にある。 |
+| `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
 | `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
 | `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
 | `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用い、`Builder` は単一バッファ直書きで構築する（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
 | `System.IO`、`Data.Text.IO`、`Data.ByteString.Builder` の `hPutBuilder` | `Handle` は番号と名前の組で、`0`、`1`、`2` が `stdin`、`stdout`、`stderr` である。番号で等しさを決め、`show` は `{handle: <stdout>}` の形にする。構築子は公開しない。`hPutStr`、`hPutStrLn`、`hPutBuilder` は、その `Handle` のファイルへ `rt_hput_bytes` で書き、失敗を `IOException` にする。`putStr`、`putStrLn`、`print` は `rt_putstr` で標準出力へ書く。書くバイトをためないので、どの関数を混ぜても書いた順に並び、失敗で止まる前に書いたバイトは失われない。GHC と違い、`BlockBuffering` でも、書いた直後にファイルに現れる。1 回に書く文字列を求める途中で例外が起きたら、その文字列は書かない。ファイルを開く関数、閉じる関数、バッファと符号を変える関数は無い（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
 | `Debug.Trace` | GHC 9.10.3 と同じ 17 個の名前を公開する（[ADR 0291](adr/0291-add-haskell-debug-trace.md)）。`trace` とその仲間は、文字列を終わりまで求めてから、標準エラー出力（番号 `2`）へ、文字列と改行を一度の `rt_hput_bytes` で、UTF-8 で書く。サロゲートと `\0` は捨て、`\0` を捨てたときは警告の行を続ける。書くことの失敗は無視して値を返す。書く回数と順は GHC の `-O0` と同じで、最適化と出力の対象で変わらない。`traceStack` は経路を書かず、`traceEvent` や `traceMarker` は文字列を求めるだけで、何も書かない。 |
@@ -952,6 +973,41 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 - `tagToEnum#` は、引数の無い構築子だけの型に結果の型が決まる所で、引数を付けて使う。ほかの所では、コンパイルの誤りになる。`dataToTag#` は、引数の型の構築子が決まる所で使う。
 - `0` での除算、最小値の `-1` での除算、64 以上のシフトは、GHC では結果が決まっていない。mimoid は止まらず、どのターゲットでも同じ値を返す（[ADR 0170](adr/0170-report-numeric-failures.md)）。
 - 凍らせた配列 `Array#` には、`indexArray#`、`sizeofArray#`、`unsafeFreezeArray#`、`unsafeThawArray#`、`copyArray#`、`cloneArray#`、`freezeArray#`、`thawArray#` があり、`MutableArray#` には `sameMutableArray#` もある（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`Array# a` は `MutableArray# RealWorld a` の別名で、GHC が型の誤りにする二つの混同は、mimoid では通る。`unsafeFreezeArray#` と `unsafeThawArray#` は写さず、同じ配列を返す。`freezeArray#`、`thawArray#`、`cloneArray#`、`copyArray#`、`copyMutableArray#` は、要素を求めずに写す。`indexArray#` と `readArray#` は、GHC と違い、結果の組を調べたときに要素も求める。`copyMutableArray#` は、同じ配列の重なる範囲も正しく写す。配列の外の結果は、GHC では決まっていない。mimoid では、`indexArray#` と写す演算は `ErrorCall` を投げ、`readArray#` は `0` のビット列を返し、`writeArray#` は何もしない。
+
+`Control.DeepSeq` は、deepseq 1.5.0.0 のソースに `scripts/deepseq.patch` を当てて作る（[ADR 0211](adr/0211-add-mtl-classes-and-control-deepseq.md)、`accepted-pending` のうち `Control.DeepSeq` だけを先行実装済み）。
+`scripts/import-deepseq.sh` が二つのファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
+公開する名前は、元のパッケージの `NFData`、`NFData1`、`NFData2`、`deepseq`、`force`、`$!!`、`<$!!>`、`rwhnf`、`rnf1`、`rnf2` である。
+
+`Control.DeepSeq.Internal` は、クラスと、関数と、`Prelude` の型のインスタンスを持ち、`Prelude` だけを読み込む。
+`Control.DeepSeq` は、`Control.DeepSeq.Internal` を再公開し、`Data.Int`、`Data.Word`、`Data.Array`、`Data.IORef` などの型のインスタンスを足す。
+`Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Graph` と、正格と遅延の `Text` と `ByteString` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
+`Foreign.C.Types` の数の型のインスタンスは、`Control.DeepSeq.CTypes` にある。
+これらのモジュールは、型のモジュールと `Control.DeepSeq.Internal` の両方を読み込むプログラムだけが、import が無くても読み込む。
+`NFData` を使わないプログラムは、`Data.Map` などを使っても、これらを読み込まない。
+
+元のパッケージとの違いは次のとおりである。
+
+- `NFData1` と `NFData2` は、上位のクラスを持たない。`NFData1 f` の制約だけから、`NFData (f a)` は導けない。
+- `Generic` を使う既定の定義が無い。`rnf` を定義しない `NFData` のインスタンスは、コンパイルのエラーになる。
+- 標準のライブラリに無い型（`Ratio`、`Complex`、`NonEmpty`、`MVar` など）のインスタンスは無い。`Array` のインスタンスは、添字が `Int` のものだけである。`FunPtr` のインスタンスは、`FunPtr` の型と同じく、C の関数を使うプログラムだけにある。
+- `Data.Sequence` の `rnf` は、要素を左から順に求める。containers の `Seq` は、両端の要素を中央の要素より先に求める。
+
+標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
+名前はコンマで区切って並べられる。
+利用者のソースに書いたこのプラグマは、読み飛ばす。
+
+GHC 9.10.3 の base が公開する型のインスタンスの一覧は、`languages/haskell/tests/data/base-instances.tsv` にある（[ADR 0214](adr/0214-add-the-remaining-base-instances-and-ghc-clock.md)）。
+一行に、クラス、インスタンスの宣言、mimoid での扱いを、タブで区切って書く。
+
+| 扱い | 意味 |
+| --- | --- |
+| `have` | mimoid にあり、GHC と同じ前提の制約で使える |
+| `pending <ADR の番号>` | その ADR が足す |
+| `excluded <理由>` | 足さない |
+
+`have` の行は、どれも試験でコンパイルする。
+一覧は、`scripts/list-base-instances.py` が GHC から作り、既にある行の扱いを残す。
+新しい行の扱いは空で、書くまで試験が失敗する。
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
@@ -1139,6 +1195,10 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 
 型注釈のあるパターンの変数に、制約の付いた型は書けない（`unsupported: 'x' is bound by a pattern and its signature has a class context`）。
 
+モジュール `Main`（`module` の宣言の無いソースを含む）が定義する `main` は、Haskell 2010 の 7 節のとおり `IO t` の型を持つ。モジュールの束縛を全て推論した後で、入口が `main` を `IO t` の型で使うものとして扱う。型注釈の無い `main = pure ()` の `Applicative` は `IO` に決まり、`main = Just ()` は型の誤りになる。
+`Main` でないモジュールの `main` は、ほかの名前と同じに扱う。
+`Main` が公開する `main` は、`import` したもの（`module Main (main) where import M (main)`、`module Main (M.main)`、`module Main (module M)`）でも、`(main, x) = …` のようにパターンで束縛したものでもよい。
+
 どこからも決まらない型変数は、`default` の宣言の型の列から選ぶ。宣言が無ければ `Integer`、`Double` の順に試し、全ての制約を満たす最初の型にする。
 選ぶのは、数のクラスの制約が一つ以上あり、全ての制約が標準のクラスのものであるときだけである。`OverloadedStrings` が有効なら、`IsString` の制約も数のクラスと同じに扱う。
 標準のクラスは、GHC 9.10.3 の `GHC.Builtin.Names` の `standardClassKeys` のうち `random` パッケージのものを除いたものである。
@@ -1255,13 +1315,52 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 `do` の文に `e ;` か `p <- e` があれば、ブロックの型は `m a` で、`m` に `Monad` を求める。
 最後の式と `let` だけの `do` は、`let` の式か最後の式そのものに下ろす。型は最後の式の型で、モナドでなくてよい（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。
 モナドの `do` は、その `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
-`do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ実行時のエラーを起こす。
+`do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ `ErrorCall` を投げる。
 文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `OverloadedStrings` を有効にしたモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
 同じく `OverloadedStrings` を有効にしたモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
 値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
 構築子で作った値は、バックエンドの欄の再利用（`DropReuse`）の対象から外す。バックエンドの参照の数は、サンクと変数で共有した値を数えないため、再利用すると共有した値を書き換える。
-捕まえられなかった例外は、プログラムを実行時のトラップで止め、0 でない状態で終わらせる。ネイティブのバックエンドは捕まえられなかった例外から 0 で戻るため、下ろしは入口の関数で例外を捕まえて、自身を参照するサンクを評価する。
+例外の型、クラス、投げる関数は、モジュール `GHC.Internal.Exception` にある（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
+どのプログラムもこのモジュールを読み、`Control.Exception`、`System.IO.Error`、`System.Exit`、`Data.Typeable` が再公開する。`Prelude` からは `ioError` と `userError` だけが見える。
+投げる値はいつも `SomeException` で、中の値と、その型の `Exception` の辞書を持つ。
+`fromException` は、中の値の型と求める型が等しいときだけ `Just` を返すので、`catch`、`try`、`handle` は、型の違う例外を同じ値のまま外側へ通す。
+型は、クラス `Typeable` の辞書で比べる。辞書は `TypeRep` で、構築子のモジュールと名前と、適用の木である。
+フロントエンドが、型の構築子ごとのインスタンスと、適用のインスタンス `(Typeable f, Typeable a) => Typeable (f a)` を作る。利用者がインスタンスを書くとエラーにし、`deriving (Typeable)` は何もしない。
+別々にコンパイルした成果物の間では、同じ名前のモジュールの同じ名前の型を、中身が違っても同じ型とみなす。
+
+組み込みの失敗は、次の型の例外になる。文面は、GHC 9.14.1 の文面から、ソースの場所と、メソッドの名前を囲む制御文字を除いたものである。
+
+| 失敗 | 型 |
+| --- | --- |
+| `error`、`undefined` | `ErrorCall` |
+| パターン、ガード、`MultiWayIf`、フィールドの更新の失敗 | `PatternMatchFail` |
+| フィールドの選択 | `RecSelError` |
+| 書かなかったフィールド | `RecConError` |
+| 定義の無いメソッド | `NoMethodError` |
+| `IO` の `fail` と、`IO` の `do` のパターンの失敗 | `IOException` |
+| `0` での除算 | `ArithException` の `DivideByZero` |
+| `minBound` を `-1` で割る計算、負の量のシフト | `ArithException` の `Overflow` |
+| `Natural` が負になる計算 | `ArithException` の `Underflow` |
+
+`main` を持つプログラムは、捕まえない例外で次のとおりに終わる。`mimoid_entry` は、wasm とライブラリでもこの終了コードを返す。
+
+| 例外 | 標準エラー出力 | 終了コード |
+| --- | --- | --- |
+| `ExitSuccess` | 書かない | `0` |
+| `ExitFailure n` | 書かない | `n` が `1` から `255` なら `n`、ほかは `255` |
+| ほか | `mimoid: uncaught exception <型>: <文面>` | `1` |
+
+`<型>` は `Main.E` のようにモジュールの名前を付け、型の適用は `Main.P (Prelude.Int)` の形で書く。`<文面>` は `displayException` の結果の初めの 65536 文字である。
+文面を求める途中で別の例外が起きたら、文面の代わりに `(exception while showing the message)` と書く。
+
+GHC と違う所は次のとおりである。
+
+- ほかのスレッドから例外が届かないので、`mask` の類は、渡された動作をそのまま実行する。
+- `UserInterrupt` を捕まえないと、終了コードは `130` ではなく `1` になる。
+- `show` した `TypeRep` に、種の引数が出ない。`Proxy Int` は、GHC では `Proxy * Int` である。引数の足りない `->` も `->` と書く。
+- `Data.Typeable` の `eqT` は無い。型の等しさの値を作るのに `GADTs` が要るからである。
+- `IOErrorType` の構築子を、`Control.Exception` と `System.IO.Error` が公開する。
 
 最上位の値は、初めて使うときに一度だけ評価し、その値を使い続ける（[ADR 0220](adr/0220-evaluate-haskell-top-level-values-once.md)）。
 下ろしは、次の関数を `FrontendCoreModule.cafs` に挙げる。

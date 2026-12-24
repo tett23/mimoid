@@ -245,12 +245,8 @@ fn peghs_cbor_parser(grammar_src: &str, source: &str) -> Result<Vec<u8>, String>
 
 #[test]
 fn adr0140_i2_bs_io_host_effects_on_demand() {
-    let new_ops = [
-        "rt_file_size",
-        "rt_read_file_into",
-        "rt_hget_some_into",
-        "rt_hput_bytes",
-    ];
+    // Every program with `main` has rt_hput_bytes for its uncaught exceptions (ADR 0190).
+    let new_ops = ["rt_file_size", "rt_read_file_into", "rt_hget_some_into"];
 
     let plain = link_mods(&compile_hs(
         "module Main where\nmain :: IO ()\nmain = putStrLn \"ok\"\n",
@@ -280,7 +276,6 @@ main = do
     assert!(read_ops.contains(&"rt_file_size"), "{read_ops:?}");
     assert!(read_ops.contains(&"rt_read_file_into"), "{read_ops:?}");
     assert!(!read_ops.contains(&"rt_hget_some_into"), "{read_ops:?}");
-    assert!(!read_ops.contains(&"rt_hput_bytes"), "{read_ops:?}");
 
     let handle_only = link_mods(&compile_hs(
         r#"module Main where

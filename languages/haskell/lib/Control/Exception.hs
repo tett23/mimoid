@@ -1,100 +1,109 @@
--- Exceptions (ADR 0049, ADR 0069, ADR 0137).
+{-# LANGUAGE ExistentialQuantification #-}
+-- Exceptions (ADR 0049, ADR 0069, ADR 0137, ADR 0190).
 module Control.Exception
-  ( ErrorCall (..)
+  ( Exception (..)
+  , SomeException (..)
+  , ErrorCall (..)
+  , ArithException (..)
+  , PatternMatchFail (..)
+  , RecSelError (..)
+  , RecConError (..)
+  , NoMethodError (..)
   , IOErrorType (..)
   , IOException (..)
-  , SomeException
   , SomeAsyncException (..)
-  , Exception (..)
-  , catch
-  , try
+  , AsyncException (..)
+  , asyncExceptionToException
+  , asyncExceptionFromException
+  , throw
   , throwIO
   , ioError
-  , throw
+  , catch
+  , catches
+  , Handler (..)
+  , catchJust
+  , handle
+  , handleJust
+  , try
+  , tryJust
   , evaluate
+  , mask
+  , mask_
+  , uninterruptibleMask
+  , uninterruptibleMask_
+  , bracket
+  , bracket_
+  , bracketOnError
+  , finally
   , onException
   ) where
 
-import Unsafe.Coerce (unsafeCoerce)
+import GHC.Internal.Exception
 
-data ErrorCall = ErrorCall String deriving (Eq, Show)
+data Handler a = forall e. Exception e => Handler (e -> IO a)
 
-data IOErrorType
-  = DoesNotExistError
-  | PermissionError
-  | UnsupportedOperation
-  | UserError
-  deriving (Eq, Show)
+instance Functor Handler where
+  fmap f (Handler h) = Handler (\e -> fmap f (h e))
 
-data IOException = IOException IOErrorType String String (Maybe String)
-  deriving (Eq, Show)
+catches :: IO a -> [Handler a] -> IO a
+catches io handlers = io `catch` \e -> foldr (try' e) (throwIO e) handlers
+  where
+    try' :: SomeException -> Handler a -> IO a -> IO a
+    try' e (Handler h) next = case fromException e of
+      Just x -> h x
+      Nothing -> next
 
-data SomeException
-newtype SomeAsyncException = SomeAsyncException SomeException
+catchJust :: Exception e => (e -> Maybe b) -> IO a -> (b -> IO a) -> IO a
+catchJust p io handler = io `catch` \e -> case p e of
+  Nothing -> throwIO e
+  Just b -> handler b
 
-instance Show SomeException where
-  showsPrec _ _ = showString "<<SomeException>>"
+handle :: Exception e => (e -> IO a) -> IO a -> IO a
+handle h io = catch io h
 
-instance Show SomeAsyncException where
-  showsPrec _ _ = showString "<<SomeAsyncException>>"
+handleJust :: Exception e => (e -> Maybe b) -> (b -> IO a) -> IO a -> IO a
+handleJust p h io = catchJust p io h
 
-class Show e => Exception e where
-  toException :: e -> SomeException
-  fromException :: SomeException -> Maybe e
-  displayException :: e -> String
-  toException e = unsafeCoerce e
-  fromException se = Just (unsafeCoerce se)
-  displayException e = show e
+tryJust :: Exception e => (e -> Maybe b) -> IO a -> IO (Either b a)
+tryJust p io = do
+  r <- try io
+  case r of
+    Right v -> return (Right v)
+    Left e -> case p e of
+      Nothing -> throwIO e
+      Just b -> return (Left b)
 
-instance Exception SomeException where
-  toException e = e
-  fromException se = Just se
-  displayException _ = "SomeException"
+-- No exception comes from another thread, so the masks run the action as it is.
+mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
+mask io = io id
+uninterruptibleMask io = io id
 
-instance Exception ErrorCall where
-  toException e = unsafeCoerce e
-  fromException se = Just (unsafeCoerce se)
-  displayException (ErrorCall s) = s
-
-instance Exception IOException where
-  toException e = unsafeCoerce e
-  fromException se = Just (unsafeCoerce se)
-  displayException (IOException _ loc desc mfn) =
-    case (loc, mfn) of
-      ("", Nothing) -> desc
-      ("", Just fn) -> fn ++ ": " ++ desc
-      (_, Nothing) -> loc ++ ": " ++ desc
-      (_, Just fn) -> fn ++ ": " ++ loc ++ ": " ++ desc
-
-instance Exception SomeAsyncException where
-  toException (SomeAsyncException e) = e
-  fromException _ = Nothing
-
-prim'catch :: IO a -> (SomeException -> IO a) -> IO a
-prim'throwIO :: ErrorCall -> IO a
-prim'raise :: SomeException -> a
-
-catch :: Exception e => IO a -> (e -> IO a) -> IO a
-catch m h = prim'catch m (\se -> case fromException se of
-  Just e -> h e
-  Nothing -> prim'throwIO (unsafeCoerce se))
-
-try :: Exception e => IO a -> IO (Either e a)
-try m = catch (m >>= \a -> return (Right a)) (\e -> return (Left e))
-
-throwIO :: Exception e => e -> IO a
-throwIO e = prim'throwIO (unsafeCoerce (toException e))
-
-throw :: Exception e => e -> a
-throw e = prim'raise (toException e)
-
-evaluate :: a -> IO a
-evaluate x = return () >>= \_ -> prim'seq x (return x)
+mask_, uninterruptibleMask_ :: IO a -> IO a
+mask_ io = io
+uninterruptibleMask_ io = io
 
 onException :: IO a -> IO b -> IO a
 onException io what = io `catch` \e -> do
   _ <- what
   throwIO (e :: SomeException)
 
-ioError :: IOException -> IO a
-ioError = throwIO
+finally :: IO a -> IO b -> IO a
+finally io sequel = do
+  r <- io `onException` sequel
+  _ <- sequel
+  return r
+
+bracket :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
+bracket before after thing = do
+  a <- before
+  r <- thing a `onException` after a
+  _ <- after a
+  return r
+
+bracket_ :: IO a -> IO b -> IO c -> IO c
+bracket_ before after thing = bracket before (const after) (const thing)
+
+bracketOnError :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
+bracketOnError before after thing = do
+  a <- before
+  thing a `onException` after a

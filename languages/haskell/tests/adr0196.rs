@@ -288,13 +288,14 @@ fn adr0196_i11_unused_host_effects_are_absent() {
     let effects = |module: &FrontendCoreModule| -> Vec<String> {
         module.host_effects.iter().map(|e| e.op.clone()).collect()
     };
-    // System.IO is imported, and only `putStrLn` is used.
+    // System.IO is imported, and only `putStrLn` is used. The program writes its uncaught
+    // exceptions with rt_hput_bytes (ADR 0190).
     let print_only =
         compile("module Main where\nimport System.IO\n\nmain :: IO ()\nmain = putStrLn \"a\"\n");
-    assert_eq!(effects(&print_only), ["rt_putstr"]);
+    assert_eq!(effects(&print_only), ["rt_putstr", "rt_hput_bytes"]);
     let imported = wasip1(&print_only, RtHostEffects::Import);
     assert!(has(&imported, "golem_host") && has(&imported, "rt_putstr"));
-    assert!(!has(&imported, "rt_hput_bytes") && !has(&imported, "fd_read"));
+    assert!(!has(&imported, "rt_hget_some_into") && !has(&imported, "fd_read"));
     let provided = wasip1(&print_only, RtHostEffects::Wasi);
     assert!(!has(&provided, "golem_host") && !has(&provided, "fd_read"));
 

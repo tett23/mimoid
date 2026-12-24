@@ -52,3 +52,26 @@ instance Show ByteArray where
     let n = sizeofByteArray ba
         toList i = if i >= n then [] else indexByteArray ba i : toList (i + 1)
      in showParen (d > 10) (showString "byteArrayFromList " . shows (toList 0))
+
+-- GHC compares the sizes first, and the bytes only when they are equal.
+instance Ord ByteArray where
+  compare a b = case compare n (sizeofByteArray b) of
+    EQ -> go 0
+    r -> r
+    where
+      n = sizeofByteArray a
+      go i
+        | i >= n = EQ
+        | otherwise = case compare (indexByteArray a i) (indexByteArray b i) of
+            EQ -> go (i + 1)
+            r -> r
+
+-- A ByteArray# and a ByteString are the same value.
+bytesOf :: ByteArray -> BS.ByteString
+bytesOf (ByteArray ba#) = unsafeCoerce# ba#
+
+instance Semigroup ByteArray where
+  a <> b = ByteArray (unsafeCoerce# (bytesOf a <> bytesOf b))
+
+instance Monoid ByteArray where
+  mempty = byteArrayFromList []

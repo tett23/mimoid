@@ -72,7 +72,7 @@ instance Integral Int8 where
   toInteger x = prim'intToInteger (prim'int8ToInt x)
 
 instance Real Int8 where
-  toRational x = prim'intToDouble (prim'int8ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Int8 where
   minBound = -128
@@ -126,7 +126,7 @@ instance Integral Int16 where
   toInteger x = prim'intToInteger (prim'int16ToInt x)
 
 instance Real Int16 where
-  toRational x = prim'intToDouble (prim'int16ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Int16 where
   minBound = -32768
@@ -180,7 +180,7 @@ instance Integral Int32 where
   toInteger x = prim'intToInteger (prim'int32ToInt x)
 
 instance Real Int32 where
-  toRational x = prim'intToDouble (prim'int32ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Int32 where
   minBound = -2147483648
@@ -234,7 +234,7 @@ instance Integral Int64 where
   toInteger x = prim'intToInteger (prim'int64ToInt x)
 
 instance Real Int64 where
-  toRational x = prim'intToDouble (prim'int64ToInt x)
+  toRational x = toInteger x :% 1
 
 instance Bounded Int64 where
   minBound = -9223372036854775808

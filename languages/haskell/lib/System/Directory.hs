@@ -4,7 +4,8 @@ module System.Directory
   , pathIsSymbolicLink
   ) where
 
-import Control.Exception (IOErrorType (..), IOException (..), throwIO)
+import Control.Exception (throwIO)
+import GHC.Internal.IOError (ioErrFromCode)
 
 prim'doesFileExist :: String -> IO Int
 prim'pathIsSymbolicLink :: String -> IO Int
@@ -21,8 +22,4 @@ pathIsSymbolicLink path = do
     then return True
     else if rc == 0
       then return False
-      else if rc == (-1)
-        then throwIO (IOException DoesNotExistError "pathIsSymbolicLink" "does not exist" (Just path))
-        else if rc == (-2)
-          then throwIO (IOException PermissionError "pathIsSymbolicLink" "permission denied" (Just path))
-          else throwIO (IOException UnsupportedOperation "pathIsSymbolicLink" "unsupported operation" (Just path))
+      else throwIO (ioErrFromCode "pathIsSymbolicLink" (Just path) rc)
