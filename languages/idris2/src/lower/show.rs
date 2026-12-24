@@ -2,13 +2,13 @@
 //! between the primitive types.
 
 use super::check::Prim;
-use super::{LowerCtx, TAG_CONS, TAG_NIL, TAG_TUPLE2, TAG_TUPLE3, TAG_TUPLE4, TypedExpr};
+use super::{LowerCtx, TAG_CONS, TAG_NIL, TAG_TUPLE2, TypedExpr};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ir::{
-    and, app, bind, bool_lit, call_closure, case_expr, float_lit, if_else, int, let_in, make_con,
-    p1, p2, prim, simple_fn, str_lit, var,
+    and, app, bind, bool_lit, call_closure, case_expr, float_lit, if_else, int, let_in, p1, p2,
+    prim, simple_fn, str_lit, var,
 };
-use mimoid_lang_common::shortest;
+use mimoid_lang_common::{read_number, shortest};
 
 /// The names of the control characters in the notation of Idris 2, without `\DEL`.
 const CONTROLS: [&str; 32] = [
@@ -68,16 +68,85 @@ impl LowerCtx {
         from: Option<Prim>,
         to: Option<Prim>,
     ) -> TypedExpr {
-        let integer = from == Some(Prim::Integer);
+        let integer = matches!(from, Some(Prim::Integer | Prim::Nat | Prim::Char));
         match to {
             Some(Prim::Double) if x.is_float => x,
+            Some(Prim::Double) if x.is_str => TypedExpr::float(self.read_number(x.expr, true)),
             Some(Prim::Double) if integer => TypedExpr::float(p1(P::IntToFloat, x.expr)),
             Some(Prim::String) if x.is_float => TypedExpr::text(self.show_double(x.expr)),
+            Some(Prim::String) if from == Some(Prim::Char) => {
+                TypedExpr::text(p1(P::CharToStr, x.expr))
+            }
             Some(Prim::String) if integer => TypedExpr::text(p1(P::IntToStr, x.expr)),
             Some(Prim::String) => TypedExpr::text(x.expr),
-            _ if x.is_float => TypedExpr::scalar(p1(P::FloatToInt, x.expr)),
+            Some(Prim::Integer | Prim::Nat) if x.is_str => {
+                let n = self.read_number(x.expr, false);
+                self.natural_if(to, n)
+            }
+            _ if x.is_float => self.natural_if(to, p1(P::FloatToInt, x.expr)),
+            Some(Prim::Nat) if from != Some(Prim::Nat) => self.natural_if(to, x.expr),
             _ => x,
         }
+    }
+
+    /// The integer `n`, or zero for a negative one of type `Nat`.
+    fn natural_if(&mut self, to: Option<Prim>, n: FrontendExpr) -> TypedExpr {
+        TypedExpr::scalar(if to == Some(Prim::Nat) {
+            bind(&mut self.fresh, n, |_, n| {
+                if_else(p2(P::Lt, var(n), int(0)), int(0), var(n))
+            })
+        } else {
+            n
+        })
+    }
+
+    /// The number that the string `s` writes, as a `Double` or as an integer without the
+    /// fraction, and zero when `s` is not a number.
+    fn read_number(&mut self, s: FrontendExpr, double: bool) -> FrontendExpr {
+        let read = self.gen_sym("_rt_read_number");
+        let name = self.gen_sym(if double {
+            "_rt_read_double"
+        } else {
+            "_rt_read_integer"
+        });
+        if self.rt_emitted.borrow_mut().insert(read.clone()) {
+            let fns = read_number::functions(&mut self.fresh, &read, (TAG_TUPLE2, "_Tuple2"));
+            self.funcs.extend(fns);
+        }
+        if self.rt_emitted.borrow_mut().insert(name.clone()) {
+            let (exact, float) = if double {
+                let magnitude = |n| app(format!("{read}__ratio"), vec![n, var("d")]);
+                let minus = mimoid_lang_common::exact::sub(
+                    &mut self.fresh,
+                    mimoid_lang_common::exact::lit(0),
+                    var("n"),
+                );
+                let exact = if_else(
+                    p2(P::Lt, var("n"), mimoid_lang_common::exact::lit(0)),
+                    p1(P::FNeg, magnitude(minus)),
+                    magnitude(var("n")),
+                );
+                (exact, var("x"))
+            } else {
+                let whole = mimoid_lang_common::exact::quot(var("n"), var("d"));
+                let exact = read_number::low_word(&mut self.fresh, whole);
+                (exact, p1(P::FloatToInt, var("x")))
+            };
+            let exact = case_expr(
+                var("x"),
+                vec![alt(TAG_TUPLE2, "_Tuple2", &["n", "d"], exact)],
+                None,
+            );
+            let body = if_else(p2(P::Eq, var("kind"), int(0)), exact, float);
+            let body = case_expr(
+                app(&read, vec![var("s")]),
+                vec![alt(TAG_TUPLE2, "_Tuple2", &["kind", "x"], body)],
+                None,
+            );
+            self.funcs
+                .push(simple_fn(&name, false, params(&["s"]), body));
+        }
+        app(name, vec![s])
     }
 
     /// `show` of a `Double`: the notation of `number->string` of Chez Scheme.
@@ -382,8 +451,7 @@ impl LowerCtx {
         app(name, vec![elem, var(x), str_lit("["), str_lit("")])
     }
 
-    /// `show` of the pair `x` with the `show` closures of its parts. A tuple literal of three
-    /// or four parts is one value, although its type is a pair of a pair.
+    /// `show` of the pair `x` with the `show` closures of its parts.
     pub(super) fn show_pair(
         &mut self,
         x: &str,
@@ -401,25 +469,7 @@ impl LowerCtx {
         };
         case_expr(
             var(x),
-            vec![
-                alt(TAG_TUPLE2, "_Tuple2", &["a", "b"], show(var("b"))),
-                alt(
-                    TAG_TUPLE3,
-                    "_Tuple3",
-                    &["a", "b", "c"],
-                    show(make_con(TAG_TUPLE2, "_Tuple2", vec![var("b"), var("c")])),
-                ),
-                alt(
-                    TAG_TUPLE4,
-                    "_Tuple4",
-                    &["a", "b", "c", "d"],
-                    show(make_con(
-                        TAG_TUPLE3,
-                        "_Tuple3",
-                        vec![var("b"), var("c"), var("d")],
-                    )),
-                ),
-            ],
+            vec![alt(TAG_TUPLE2, "_Tuple2", &["a", "b"], show(var("b")))],
             None,
         )
     }
