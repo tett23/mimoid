@@ -1024,20 +1024,20 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         },
         "std/core/types/modify" => |_, x| call(x, 1, vec![a(x, 0)]),
         "std/core/types/run" | "std/core/types/local-scope" => |_, x| call(x, 0, Vec::new()),
-        "std/core/types/cctx/empty" => |_, _| closure("std_core_types__cctx_id", Vec::new()),
+        "std/core/types/cctx/empty" => |_, _| closure("std__core__types__1cctx_id", Vec::new()),
         "std/core/types/cctx/(++.)" => |_, x| call_closure(a(x, 0), vec![a(x, 1)]),
         "std/core/types/cctx/(++)" | "std/core/types/@cctx-compose-extend" => {
-            |_, x| closure("std_core_types__cctx_compose", vec![a(x, 0), a(x, 1)])
+            |_, x| closure("std__core__types__1cctx_compose", vec![a(x, 0), a(x, 1)])
         }
         "std/core/types/@cctx-create" => {
-            |_, x| closure("std_core_types__cctx_const", vec![a(x, 0)])
+            |_, x| closure("std__core__types__1cctx_const", vec![a(x, 0)])
         }
         "std/core/types/@cctx-extend" => |_, x| {
             closure(
-                "std_core_types__cctx_compose",
+                "std__core__types__1cctx_compose",
                 vec![
                     a(x, 0),
-                    closure("std_core_types__cctx_const", vec![a(x, 1)]),
+                    closure("std__core__types__1cctx_const", vec![a(x, 1)]),
                 ],
             )
         },
@@ -1404,19 +1404,19 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
 pub(crate) fn cctx_helpers() -> Vec<FrontendFunc> {
     vec![
         simple_fn(
-            "std_core_types__cctx_id",
+            "std__core__types__1cctx_id",
             false,
             vec!["_x".to_owned()],
             var("_x"),
         ),
         simple_fn(
-            "std_core_types__cctx_const",
+            "std__core__types__1cctx_const",
             false,
             vec!["_v".to_owned(), "_x".to_owned()],
             var("_v"),
         ),
         simple_fn(
-            "std_core_types__cctx_compose",
+            "std__core__types__1cctx_compose",
             false,
             vec!["_c1".to_owned(), "_c2".to_owned(), "_x".to_owned()],
             call_closure(var("_c1"), vec![call_closure(var("_c2"), vec![var("_x")])]),

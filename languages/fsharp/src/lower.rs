@@ -1092,9 +1092,15 @@ impl LowerCtx {
         }
     }
 
-    /// The symbol of a top-level definition of this module (ADR 0052).
+    /// The symbol of a top-level definition of this module, or of the member `m` of a type
+    /// `T`, whose name is `T.m` (ADR 0052).
     pub(crate) fn top_sym(&self, name: &str) -> String {
-        qualified_symbol(&self.module_path, name)
+        match name.split_once('.') {
+            Some((ty, member)) if name.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
+                qualified_symbol(&self.module_path.child(ty), member)
+            }
+            _ => qualified_symbol(&self.module_path, name),
+        }
     }
 
     /// The symbol of a name the lowering generates (ADR 0052).

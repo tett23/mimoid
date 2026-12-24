@@ -90,8 +90,8 @@ fn adr0075_i5_stdlib_override_and_bare_filename_preserve_declared_path() {
         mods[1]
             .funcs
             .iter()
-            .any(|f| f.name == "my__core__list__map_one"),
-        "expected my__core__list__map_one in {:?}",
+            .any(|f| f.name == "my__core__list__0map_mnone"),
+        "expected my__core__list__0map_mnone in {:?}",
         mods[1].funcs.iter().map(|f| &f.name).collect::<Vec<_>>()
     );
     assert_e2e_wasm_and_native(&mods, "44\n");

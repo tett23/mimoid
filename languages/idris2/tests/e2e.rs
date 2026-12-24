@@ -340,7 +340,7 @@ fn adr0051_i2_failing_block_is_ok() {
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies every top-level function
     // with the module path and the names the lowering generates with the module path and the
-    // input index (`LibAlg__f0__`); the functions and their order are unchanged. The entry
+    // input index (`LibAlg__1f0_`); the functions and their order are unchanged. The entry
     // sources are compiled with the files they import.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
     let cases: [Case; 3] = [
@@ -353,17 +353,17 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "LibAlg__vmapSum",
                 "LibAlg__tak",
                 "LibAlg__ack",
-                "LibAlg__f0___lam_43",
-                "LibAlg__f0___rt_foldl",
-                "LibAlg__f0___rt_sm_insert",
-                "LibAlg__f0___lam_46",
-                "LibAlg__f0__go_38",
+                "LibAlg__1f0__lam_43",
+                "LibAlg__1f0__rt_foldl",
+                "LibAlg__1f0__rt_sm_insert",
+                "LibAlg__1f0__lam_46",
+                "LibAlg__1f0_go_38",
                 "LibAlg__treeMapSum",
-                "LibAlg__f0___lam_79",
-                "LibAlg__f0___lam_107",
-                "LibAlg__f0__loop_51",
+                "LibAlg__1f0__lam_79",
+                "LibAlg__1f0__lam_107",
+                "LibAlg__1f0_loop_51",
                 "LibAlg__mutBench",
-                "LibAlg__f0__go_118",
+                "LibAlg__1f0_go_118",
                 "LibAlg__newtonSqrt",
             ],
         ),
@@ -371,7 +371,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             OFFICIAL_MAIN_IDR,
             &[("LibAlg.idr", LIB_ALG_IDR)],
             true,
-            &["Main__f0___lam_5", "Main__main", "mimoid_entry"],
+            &["Main__1f0__lam_5", "Main__main", "mimoid_entry"],
         ),
         (
             PARSER_IDR,
@@ -379,39 +379,39 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "Main__eval",
-                "Main__f0__goNum_25",
+                "Main__1f0_goNum_25",
                 "Main__lexAll",
-                "Main__f0___lam_60",
-                "Main__f0___rt_term_fn",
-                "Main__f0___rt_terminal",
+                "Main__1f0__lam_60",
+                "Main__1f0__rt_term_fn",
+                "Main__1f0__rt_terminal",
                 "Main__pNum",
-                "Main__f0___lam_64",
-                "Main__f0___lam_75",
-                "Main__f0___lam_81",
-                "Main__f0___lam_85",
-                "Main__f0___rt_alt_fn",
-                "Main__f0___rt_alt",
+                "Main__1f0__lam_64",
+                "Main__1f0__lam_75",
+                "Main__1f0__lam_81",
+                "Main__1f0__lam_85",
+                "Main__1f0__rt_alt_fn",
+                "Main__1f0__rt_alt",
                 "Main__pAtom",
-                "Main__f0___lam_94",
-                "Main__f0___lam_100",
-                "Main__f0___rt_rev",
-                "Main__f0___rt_many_go",
-                "Main__f0___rt_many_fn",
-                "Main__f0___rt_many",
-                "Main__f0___lam_107",
-                "Main__f0___rt_foldl",
-                "Main__f0___lam_109",
-                "Main__f0___lam_112",
+                "Main__1f0__lam_94",
+                "Main__1f0__lam_100",
+                "Main__1f0__rt_rev",
+                "Main__1f0__rt_many_go",
+                "Main__1f0__rt_many_fn",
+                "Main__1f0__rt_many",
+                "Main__1f0__lam_107",
+                "Main__1f0__rt_foldl",
+                "Main__1f0__lam_109",
+                "Main__1f0__lam_112",
                 "Main__pMul",
-                "Main__f0___lam_121",
-                "Main__f0___lam_127",
-                "Main__f0___lam_134",
-                "Main__f0___lam_136",
-                "Main__f0___lam_139",
+                "Main__1f0__lam_121",
+                "Main__1f0__lam_127",
+                "Main__1f0__lam_134",
+                "Main__1f0__lam_136",
+                "Main__1f0__lam_139",
                 "Main__pAdd",
-                "Main__f0___rt_unpack",
-                "Main__f0___lam_142",
-                "Main__f0___rt_map",
+                "Main__1f0__rt_unpack",
+                "Main__1f0__lam_142",
+                "Main__1f0__rt_map",
                 "Main__main",
                 "mimoid_entry",
             ],
@@ -556,7 +556,7 @@ fn adr0052_i1_symbols_are_qualified_by_module_and_input_index() {
     assert!(!names.contains(&"f"), "{names:?}");
     assert!(names.contains(&"Main__main"), "{names:?}");
     assert!(
-        names.iter().any(|n| n.starts_with("A__f1___lam_")),
+        names.iter().any(|n| n.starts_with("A__1f1__lam_")),
         "{names:?}"
     );
     assert!(names.iter().all(|n| !n.starts_with("_lam")), "{names:?}");
@@ -597,8 +597,8 @@ fn adr0052_i1_runtime_helpers_of_two_files_do_not_clash() {
         .flat_map(|m| m.funcs.iter())
         .map(|f| f.name.as_str())
         .collect();
-    assert!(names.contains(&"A__f1___rt_unpack"), "{names:?}");
-    assert!(names.contains(&"B__f2___rt_unpack"), "{names:?}");
+    assert!(names.contains(&"A__1f1__rt_unpack"), "{names:?}");
+    assert!(names.contains(&"B__1f2__rt_unpack"), "{names:?}");
     assert_program_prints(
         &[("Main.idr", &main), ("A.idr", &a), ("B.idr", &b)],
         "97\n196\n",

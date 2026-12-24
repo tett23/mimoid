@@ -51,7 +51,7 @@ impl Lw<'_> {
             let params: Vec<String> = (0..sig.params.len()).map(|i| format!("a{i}")).collect();
             let call = self.import_call(&op, &params, &sig.params, sig.result.as_ref())?;
             let func = if sig.io {
-                let run = format!("{sym}__ffi");
+                let run = derived_symbol(&sym, "ffi");
                 let mut ps = params.clone();
                 ps.push("w".to_owned());
                 self.push_fn(run.clone(), ps, call);
@@ -333,8 +333,8 @@ impl Foreign {
         let mut imports = Vec::new();
         for i in self.imports {
             if i.is_lib && !reachable.contains(&i.func) {
-                // An exported function has its body in `__inner`, under a wrapper.
-                let inner = format!("{}__inner", i.func);
+                // An exported function has its body in `__1inner`, under a wrapper.
+                let inner = derived_symbol(&i.func, "inner");
                 let same = |f: &&mut FrontendFunc| f.name == inner || f.name == i.func;
                 for f in core.funcs.iter_mut().filter(same) {
                     f.body = unit();
