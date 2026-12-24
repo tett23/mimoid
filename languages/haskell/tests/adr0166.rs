@@ -61,7 +61,7 @@ fn dict_of(e: &FrontendExpr, env: &Env<'_>) -> HaskellDict {
 
 /// The symbol before the export wrappers rename the function.
 fn public_symbol(func: &str) -> String {
-    func.strip_suffix("__inner").unwrap_or(func).to_owned()
+    func.strip_suffix("__1inner").unwrap_or(func).to_owned()
 }
 
 fn open_lets<'a>(mut e: &'a FrontendExpr, env: &mut Env<'a>) -> &'a FrontendExpr {
@@ -84,7 +84,7 @@ fn open_lets<'a>(mut e: &'a FrontendExpr, env: &mut Env<'a>) -> &'a FrontendExpr
 
 /// The dictionary that `probe` passes to `callee` in the lowered module.
 fn dict_passed(core: &FrontendCoreModule, probe: &str, callee: &str) -> HaskellDict {
-    let name = format!("{probe}__inner");
+    let name = format!("{probe}__1inner");
     let f = core
         .funcs
         .iter()

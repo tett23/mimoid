@@ -448,7 +448,7 @@ fn adr0051_i2_bodiless_case_class_is_ok() {
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies the names the lowering
-    // generates with the module path and the input index (`ScalaOfficial__f0__`); the
+    // generates with the module path and the input index (`ScalaOfficial__1f0_`); the
     // functions and their order are unchanged. The entry sources are compiled with the files
     // they use.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
@@ -459,14 +459,14 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "ScalaOfficial__tak",
-                "ScalaOfficial__f0__isSafe_4",
-                "ScalaOfficial__f0__search_16",
+                "ScalaOfficial__1f0_isSafe_4",
+                "ScalaOfficial__1f0_search_16",
                 "ScalaOfficial__queensCount",
                 "ScalaOfficial__sieveSum",
                 "ScalaOfficial__newtonSqrt",
                 "ScalaOfficial__tryTest",
                 "ScalaOfficial__main",
-                "ScalaOfficial__f0__main_entry0",
+                "ScalaOfficial__1f0_main_entry0",
                 "mimoid_entry",
             ],
         ),
@@ -506,7 +506,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "ScalaMain__main",
-                "ScalaMain__f0__main_entry0",
+                "ScalaMain__1f0_main_entry0",
                 "mimoid_entry",
             ],
         ),
@@ -634,7 +634,7 @@ fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
         .collect();
     for want in [
         "Main__main",
-        "Main__f0__main_entry0",
+        "Main__1f0_main_entry0",
         "a__Util__f",
         "b__Util__f",
         "p__q__twice",
@@ -642,11 +642,11 @@ fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
         assert!(names.contains(&want), "{want} not in {names:?}");
     }
     assert!(
-        names.iter().any(|n| n.starts_with("a__Util__f1___lam_")),
+        names.iter().any(|n| n.starts_with("a__Util__1f1__lam_")),
         "{names:?}"
     );
     assert!(
-        names.iter().any(|n| n.starts_with("b__Util__f2___lam_")),
+        names.iter().any(|n| n.starts_with("b__Util__1f2__lam_")),
         "{names:?}"
     );
 }

@@ -368,7 +368,7 @@ fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
     let m = adr0051_compile(src, is_entry).expect("compile");
     // `compile_library` takes out the function with the exceptions of the file (ADR 0279).
     let names = m.funcs.iter().map(|f| f.name.clone());
-    names.filter(|n| !n.ends_with("__ending_facts")).collect()
+    names.filter(|n| !n.ends_with("_ending_facts")).collect()
 }
 
 fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
@@ -480,7 +480,7 @@ fn adr0051_i2_no_code_only_source_is_unchanged() {
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies the names the lowering
-    // generates with the module path and the input index (`Adr0051__f0__`); the functions and
+    // generates with the module path and the input index (`Adr0051__1f0_`); the functions and
     // their order are unchanged. The entry sources are compiled with the files they use.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
     let cases: [Case; 5] = [
@@ -490,7 +490,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             false,
             &[
                 "Adr0051__sum_tree",
-                "Adr0051__f0___lam_13",
+                "Adr0051__1f0__lam_13",
                 "Adr0051__make_counter",
                 "Adr0051__mut_loop",
             ],
@@ -500,11 +500,11 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[("lib_ml.ml", LIB_ML)],
             true,
             &[
-                "Adr0051__f0___lam_9",
-                "Adr0051__f0___lam_14",
-                "Adr0051__f0___lam_15",
+                "Adr0051__1f0__lam_9",
+                "Adr0051__1f0__lam_14",
+                "Adr0051__1f0__lam_15",
                 "Adr0051__eff_test",
-                "Adr0051__f0__main_entry",
+                "Adr0051__1f0_main_entry",
                 "mimoid_entry",
             ],
         ),
@@ -514,7 +514,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             false,
             &[
                 "Adr0051__balance",
-                "Adr0051__f0__ins_143",
+                "Adr0051__1f0_ins_143",
                 "Adr0051__insert",
                 "Adr0051__find_opt",
                 "Adr0051__fold_sum",
@@ -532,35 +532,35 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "Adr0051__or_else",
                 "Adr0051__satisfy",
                 "Adr0051__skip_spaces",
-                "Adr0051__f0___eta_Adr0051__skip_spaces_86",
-                "Adr0051__f0___lam_91",
-                "Adr0051__f0___lam_92",
+                "Adr0051__1f0__eta_Adr0051__skip_spaces_86",
+                "Adr0051__1f0__lam_91",
+                "Adr0051__1f0__lam_92",
                 "Adr0051__token_char",
-                "Adr0051__f0__digits_96",
-                "Adr0051__f0___lam_117",
+                "Adr0051__1f0_digits_96",
+                "Adr0051__1f0__lam_117",
                 "Adr0051__parse_nat",
-                "Adr0051__f0___eta_Adr0051__parse_term_133",
-                "Adr0051__f0___lam_137",
-                "Adr0051__f0___eta_Adr0051__parse_term_141",
-                "Adr0051__f0___lam_145",
-                "Adr0051__f0__tail_119",
-                "Adr0051__f0___eta_Adr0051__parse_term_146",
-                "Adr0051__f0___eta_Adr0051__f0__tail_119_148",
+                "Adr0051__1f0__eta_Adr0051__parse_term_133",
+                "Adr0051__1f0__lam_137",
+                "Adr0051__1f0__eta_Adr0051__parse_term_141",
+                "Adr0051__1f0__lam_145",
+                "Adr0051__1f0_tail_119",
+                "Adr0051__1f0__eta_Adr0051__parse_term_146",
+                "Adr0051__1f0__eta_Adr0051__1f0_tail_119_148",
                 "Adr0051__parse_expr",
-                "Adr0051__f0___eta_Adr0051__parse_factor_162",
-                "Adr0051__f0___lam_166",
-                "Adr0051__f0__tail_152",
-                "Adr0051__f0___eta_Adr0051__parse_factor_167",
-                "Adr0051__f0___eta_Adr0051__f0__tail_152_169",
+                "Adr0051__1f0__eta_Adr0051__parse_factor_162",
+                "Adr0051__1f0__lam_166",
+                "Adr0051__1f0_tail_152",
+                "Adr0051__1f0__eta_Adr0051__parse_factor_167",
+                "Adr0051__1f0__eta_Adr0051__1f0_tail_152_169",
                 "Adr0051__parse_term",
-                "Adr0051__f0___eta_Adr0051__parse_nat_173",
-                "Adr0051__f0___pap_Adr0051__token_char_176",
-                "Adr0051__f0___eta_Adr0051__parse_expr_181",
-                "Adr0051__f0___pap_Adr0051__token_char_185",
-                "Adr0051__f0___lam_189",
-                "Adr0051__f0___lam_190",
-                "Adr0051__f0___lam_191",
-                "Adr0051__f0___lam_192",
+                "Adr0051__1f0__eta_Adr0051__parse_nat_173",
+                "Adr0051__1f0__pap_Adr0051__token_char_176",
+                "Adr0051__1f0__eta_Adr0051__parse_expr_181",
+                "Adr0051__1f0__pap_Adr0051__token_char_185",
+                "Adr0051__1f0__lam_189",
+                "Adr0051__1f0__lam_190",
+                "Adr0051__1f0__lam_191",
+                "Adr0051__1f0__lam_192",
                 "Adr0051__parse_factor",
             ],
         ),
@@ -570,26 +570,26 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "Adr0051__check_queen",
-                "Adr0051__f0__place_12",
+                "Adr0051__1f0_place_12",
                 "Adr0051__nqueens",
-                "Adr0051__f0__iter_20",
+                "Adr0051__1f0_iter_20",
                 "Adr0051__sqrt_newton",
-                "Adr0051__f0__comp_26",
-                "Adr0051__f0___eta_Adr0051__f0__comp_26_32",
-                "Adr0051__f0___lam_35",
-                "Adr0051__f0___lam_37",
-                "Adr0051__f0___lam_46",
-                "Adr0051__f0___lam_49",
-                "Adr0051__f0___lam_50",
+                "Adr0051__1f0_comp_26",
+                "Adr0051__1f0__eta_Adr0051__1f0_comp_26_32",
+                "Adr0051__1f0__lam_35",
+                "Adr0051__1f0__lam_37",
+                "Adr0051__1f0__lam_46",
+                "Adr0051__1f0__lam_49",
+                "Adr0051__1f0__lam_50",
                 "Adr0051__state_effect_prog",
-                "Adr0051__f0__work_58",
-                "Adr0051__f0___eta_Adr0051__f0__work_58_64",
-                "Adr0051__f0___lam_72",
-                "Adr0051__f0___lam_73",
+                "Adr0051__1f0_work_58",
+                "Adr0051__1f0__eta_Adr0051__1f0_work_58_64",
+                "Adr0051__1f0__lam_72",
+                "Adr0051__1f0__lam_73",
                 "Adr0051__eff_acc",
                 "Adr0051__build_expr_bytes",
-                "Adr0051__f0___lam_106",
-                "Adr0051__f0__main_entry",
+                "Adr0051__1f0__lam_106",
+                "Adr0051__1f0_main_entry",
                 "mimoid_entry",
             ],
         ),
@@ -714,9 +714,9 @@ fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
         .map(|f| f.name.as_str())
         .collect();
     assert!(names.contains(&"A__f"), "{names:?}");
-    assert!(names.contains(&"Main__f0__main_entry"), "{names:?}");
+    assert!(names.contains(&"Main__1f0_main_entry"), "{names:?}");
     assert!(
-        names.iter().any(|n| n.starts_with("A__f1___lam_")),
+        names.iter().any(|n| n.starts_with("A__1f1__lam_")),
         "{names:?}"
     );
 }

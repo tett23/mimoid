@@ -5,7 +5,6 @@
 //! `compile_source` call, so that a reference resolves against the definitions of all inputs.
 
 use crate::infer::Inference;
-use crate::ir::clean_sym;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -524,29 +523,135 @@ fn resolve_in_keys(
     if tied { None } else { best_key.cloned() }
 }
 
-/// The symbol of a top-level function or constructor: the module path and the name joined
-/// with dots and passed through `clean_sym` (`a.b.C` + `f` -> `a__b__C__f`). A `main` outside a
-/// module is `_0main`, because the native code generators show the symbol `main` to C (ADR 0284).
+/// One part of a symbol: a component of a module path or the name of a definition (ADR 0281).
+/// Different names have different parts. A plain name, which has only letters, digits and
+/// underscores, starts with a letter after at most one underscore, has no `__` and does not end
+/// in `_`, is its own part. The part of any other name starts with `0`.
 #[must_use]
-pub fn qualified_symbol(module: &ModulePath, name: &str) -> String {
-    if module.0.is_empty() && name == "main" {
-        "_0main".to_owned()
-    } else if module.0.is_empty() {
-        clean_sym(name)
+pub fn symbol_part(name: &str) -> String {
+    if name.is_empty() || is_plain(name) {
+        return name.to_owned();
+    }
+    let mut out = "0".to_owned();
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if let Some((_, spelled)) = SPELLED.iter().find(|(c, _)| *c == ch) {
+            out.push_str(spelled);
+        } else {
+            out.push_str(&format!("_x{:x}z", u32::from(ch)));
+        }
+    }
+    out
+}
+
+/// The characters that [`symbol_part`] spells with a name. No spelling starts another one, and
+/// none starts with `_x`, which is for the other characters.
+const SPELLED: [(char, &str); 22] = [
+    ('_', "_u"),
+    ('\'', "_q"),
+    ('<', "_lt"),
+    ('>', "_gt"),
+    ('=', "_eq"),
+    ('*', "_st"),
+    ('+', "_pl"),
+    ('-', "_mn"),
+    ('/', "_dv"),
+    ('$', "_dl"),
+    (':', "_cl"),
+    ('|', "_br"),
+    ('!', "_ex"),
+    ('&', "_am"),
+    ('^', "_ct"),
+    ('%', "_pc"),
+    ('?', "_hk"),
+    ('#', "_ha"),
+    ('@', "_at"),
+    ('\\', "_bs"),
+    ('~', "_tl"),
+    ('.', "_dt"),
+];
+
+/// The name of the definition with the symbol `symbol`: what [`symbol_part`] spelled.
+#[must_use]
+pub fn symbol_name(symbol: &str) -> String {
+    // A part may start with `_`, and none ends with it, so of `___` the last `_` is the name's.
+    let part = symbol.rfind("__").map_or(symbol, |i| {
+        &symbol[if symbol[..i].ends_with('_') {
+            i + 1
+        } else {
+            i + 2
+        }..]
+    });
+    let Some(mut rest) = part.strip_prefix("_0").or_else(|| part.strip_prefix('0')) else {
+        return part.to_owned();
+    };
+    let mut out = String::new();
+    while let Some(ch) = rest.chars().next() {
+        if let Some((c, spelled)) = SPELLED.iter().find(|(_, s)| rest.starts_with(s)) {
+            out.push(*c);
+            rest = &rest[spelled.len()..];
+        } else if let Some((code, after)) = rest.strip_prefix("_x").and_then(|r| r.split_once('z'))
+            && let Some(c) = u32::from_str_radix(code, 16).ok().and_then(char::from_u32)
+        {
+            out.push(c);
+            rest = after;
+        } else {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    out
+}
+
+fn is_plain(name: &str) -> bool {
+    let first = name.strip_prefix('_').unwrap_or(name);
+    first.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !name.contains("__")
+        && !name.ends_with('_')
+}
+
+/// The symbol made of `parts`: the components of a module path and then the name (ADR 0281).
+#[must_use]
+pub fn symbol<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let parts: Vec<String> = parts.into_iter().map(symbol_part).collect();
+    as_identifier(parts.join("__"))
+}
+
+/// The symbol of a function that the lowering makes from the module or the function `base`.
+/// `kind` says what it is. No part of the name of a definition starts with `1` (ADR 0281).
+#[must_use]
+pub fn derived_symbol(base: &str, kind: &str) -> String {
+    let separator = if base.is_empty() { "" } else { "__" };
+    as_identifier(format!("{base}{separator}1{kind}"))
+}
+
+/// A symbol cannot start with a digit. No plain part starts with `_` and a digit.
+fn as_identifier(symbol: String) -> String {
+    if symbol.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{symbol}")
     } else {
-        clean_sym(&format!("{}.{name}", module.dotted()))
+        symbol
     }
 }
 
+/// The symbol of a top-level function or constructor: `a.b.C` + `f` -> `a__b__C__f`. A `main`
+/// outside a module is `_0main`, because the native code generators show the symbol `main` to C
+/// (ADR 0284). No other name is spelled so.
+#[must_use]
+pub fn qualified_symbol(module: &ModulePath, name: &str) -> String {
+    if module.0.is_empty() && name == "main" {
+        return "_0main".to_owned();
+    }
+    symbol(module.0.iter().map(String::as_str).chain([name]))
+}
+
 /// The symbol of a name the lowering generates (lambdas, lifted local functions, entry
-/// wrappers): `<module path>__f<input index>__<name>`. With an empty `name` this is the
+/// wrappers): `<module path>__1f<input index>_<name>`. With an empty `name` this is the
 /// prefix to give [`crate::ir::Fresh::with_prefix`].
 #[must_use]
 pub fn generated_symbol(module: &ModulePath, input_index: usize, name: &str) -> String {
-    let base = if module.0.is_empty() {
-        String::new()
-    } else {
-        format!("{}__", clean_sym(&module.dotted()))
-    };
-    format!("{base}f{input_index}__{name}")
+    let base = symbol(module.0.iter().map(String::as_str));
+    derived_symbol(&base, &format!("f{input_index}_{}", symbol_part(name)))
 }
