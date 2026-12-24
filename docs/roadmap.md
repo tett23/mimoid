@@ -20,6 +20,9 @@
 - **マルチスレッド並行ランタイムの実装**：（未実装）[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md) の原子参照カウントおよびワークスティーリング相当のランタイムを、Wasm 共有メモリおよびネイティブターゲット向けに先行実装済みである。Lean 4 と TLA+ による停止性・安全性証明は完了済みであり（[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)）、残る `ADR 0095 A1` の照合後に `accepted` へ遷移する。
 - **多倍長有理数（`ExactRat`）の実装**：[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) で 63 ビット即値と `TAG_BIGINT` による多倍長整数（`ExactInt`）を [仕様書](specifications.md) へ導入済みであり、残課題として任意精度の既約分数および有理数演算ランタイム（現在はホスト効果境界または非対応エラーでフォールバック）を実装する。
 - **`wasm32-wasip2` 複合 WIT 型の自動マーシャリング**：現在の `wasi:cli/run@0.2.0` スカラー境界を拡張し、任意の `record`、`variant`、`list`、および `string` 型を Canonical ABI で自動変換するコード生成を追加する。
+- **循環の回収の速さの改善**：循環を作るプログラムの命令数は、回収なしの最大 2.78 倍である（[計測の記録](benchmarks/2026-12-24-adr0302-cycle-cost.md)）。
+  言語の機能の実装が全て済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0302](adr/0302-record-the-cost-of-collecting-cycles.md)）。
+  試作の枝 `impl/adr-0209-cost` は、ネイティブの比を `Fibs` で 1.14 倍、`Deep` で 1.22 倍、`Big` で 1.57 倍まで減らした。
 
 ### 正式リリース基準
 
