@@ -37,7 +37,9 @@ fn assert_main_prints(source: &str, expected: &str) {
 /// A file needs no `main`: OCaml runs its bindings and ends (ADR 0285, section 7).
 #[test]
 fn adr0285_i1_a_file_of_definitions_ends_normally() {
-    assert_main_prints("let f x = x + 1\n", "");
+    // Not on wasm32-wasip1: the harness needs a program that imports a host function.
+    let mods = compile(&[("main.ml", "let f x = x + 1\n")]);
+    assert_e2e_without_and_with_optimization(&mods, "");
 }
 
 #[test]
