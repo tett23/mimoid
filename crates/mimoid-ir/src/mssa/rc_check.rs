@@ -57,7 +57,8 @@ fn check(program: &SsaProgram, skip_immediates: bool) -> RcBalance {
 /// fields that it left without a counted reference, one line each (ADR 0209 I9).
 #[must_use]
 pub fn check_reuse_windows(program: &SsaProgram) -> Vec<String> {
-    // A collection starts in `__mimoid_cyc_new` only, which runs for `MakeCyclic` or in a callee.
+    // A collection starts in `__mimoid_cyc_new` only, which runs for `MakeCyclic`, for a new
+    // mutable cell, or in a callee.
     let may_collect = |inst: &SsaInst| {
         matches!(
             inst,
@@ -68,6 +69,14 @@ pub fn check_reuse_windows(program: &SsaProgram) -> Vec<String> {
                 | SsaInst::ApplyBounce { .. }
                 | SsaInst::Force { .. }
                 | SsaInst::HostCall { .. }
+                | SsaInst::UnOp {
+                    op: PrimOp::RefNew,
+                    ..
+                }
+                | SsaInst::BinOp {
+                    op: PrimOp::ArrayNew,
+                    ..
+                }
         )
     };
     let mut errors = Vec::new();

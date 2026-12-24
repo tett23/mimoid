@@ -750,6 +750,7 @@ pub(crate) const CYCLE_RESET_WORDS: [CycleWord; 4] = [
 ];
 /// Internal names of the cycle collection (ADR 0209).
 pub(crate) const CYCLE_NEW_SYM: &str = "__mimoid_cyc_new";
+pub(crate) const CYCLE_UNLINK_SYM: &str = "__mimoid_cyc_unlink";
 pub(crate) const CYCLE_COLLECT_SYM: &str = "__mimoid_collect_cycles";
 /// Returns the address of the state, in outputs that check themselves.
 pub(crate) const CYCLE_STATE_SYM: &str = "__mimoid_test_cycle_state";
@@ -1406,7 +1407,11 @@ pub(crate) fn small_int_imm_native(neg: bool, trimmed_words: &[u64]) -> Option<i
 }
 
 impl RodataPool {
-    pub(crate) fn collect(program: &SsaProgram, fn_lookup: &NativeFuncLookup<'_>) -> Self {
+    pub(crate) fn collect(
+        program: &SsaProgram,
+        fn_lookup: &NativeFuncLookup<'_>,
+        count_refs: bool,
+    ) -> Self {
         let mut bytes = Vec::new();
         let mut offsets = SymMap::new();
         let mut bigint_offsets = BTreeMap::new();
@@ -1499,7 +1504,7 @@ impl RodataPool {
             bounce_slot: None,
         };
         // After everything else, so that programs without a candidate keep their layout.
-        if program_has_candidates(program) {
+        if program_has_candidates(program, count_refs) {
             pool.cycle_state = Some(pool.data_size());
         }
         if let Some(size) = mimoid_ir::mssa::bounce_slot_bytes(program) {

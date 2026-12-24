@@ -666,3 +666,157 @@ fn adr0209_a6_wasi_executables_reclaim_cycles() {
         run_node(&exe.artifact, js, &format!("{start:?}"));
     }
 }
+
+/// Cycles through mutable cells and arrays, and mutable cells that are not on a cycle.
+const MUTABLE: &str = r#"{-# LANGUAGE MagicHash, UnboxedTuples #-}
+module Main (knot, pair, ring, order, kept, free) where
+import Control.Monad.ST
+import Data.IORef
+import Data.STRef
+import GHC.Exts
+import System.IO.Unsafe (unsafePerformIO)
+
+data N = N Int (IORef [N])
+data S s = Nil | S Int (STRef s (S s))
+
+-- A cell that holds itself.
+knot :: Int -> Int
+knot k = unsafePerformIO (do
+  r <- newIORef []
+  writeIORef r [N k r]
+  ns <- readIORef r
+  case ns of
+    (N v _ : _) -> return v
+    [] -> return 0)
+{-# NOINLINE knot #-}
+
+-- Two cells that hold each other.
+pair :: Int -> Int
+pair k = runST (do
+  a <- newSTRef Nil
+  b <- newSTRef (S k a)
+  writeSTRef a (S (k + 1) b)
+  x <- readSTRef a
+  case x of
+    Nil -> return 0
+    S v c -> do
+      y <- readSTRef c
+      case y of
+        Nil -> return 0
+        S w _ -> return (v * 10 + w))
+{-# NOINLINE pair #-}
+
+data A = A Int (MutableArray# RealWorld A)
+
+-- An array whose elements hold the array.
+ring :: Int -> Int
+ring (I# k) = case newArray# 5# (error "unset") realWorld# of
+  (# s, a #) -> case fill a 0# s of
+    s1 -> case readArray# a 4# s1 of
+      (# s2, A v b #) -> case readArray# b 1# s2 of
+        (# _, A w _ #) -> v * 100 + w
+  where
+    fill a 5# s = s
+    fill a i s = fill a (i +# 1#) (writeArray# a i (A (I# (k +# i)) a) s)
+{-# NOINLINE ring #-}
+
+cells :: Int -> IO [IORef [N]]
+cells 0 = return []
+cells k = do
+  r <- newIORef []
+  writeIORef r (if even k then [N k r] else [])
+  rs <- cells (k - 1)
+  return (r : rs)
+
+value :: IORef [N] -> IO Int
+value r = do
+  ns <- readIORef r
+  case ns of
+    (N v _ : _) -> return v
+    [] -> return 1
+
+every :: Int -> [a] -> [a]
+every n xs = case drop (n - 1) xs of
+  [] -> []
+  (y : ys) -> y : every n ys
+
+-- Cells die in another order than the one in which they were made, some at once and some with
+-- their cycle.
+order :: Int -> Int
+order k = unsafePerformIO (do
+  rs <- cells 40
+  let ts = every 3 rs
+  us <- cells 7
+  vs <- mapM value (reverse ts ++ us)
+  return (k + sum vs))
+{-# NOINLINE order #-}
+
+-- The cells stay in use while other cycles are made.
+kept :: Int -> Int
+kept k = unsafePerformIO (do
+  rs <- cells 6
+  let go :: Int -> Int -> Int
+      go 0 s = s
+      go i s = let t = s + knot i in t `seq` go (i - 1) t
+  modifyIORef (head rs) (N 100 (head rs) :)
+  let b = go 600 0
+  vs <- b `seq` mapM value rs
+  return (k + b + sum vs))
+{-# NOINLINE kept #-}
+
+-- No cycle: everything is freed at once.
+free :: Int -> Int
+free k = runST (do
+  r <- newSTRef [k]
+  modifySTRef r (k + 1 :)
+  xs <- readSTRef r
+  q <- newSTRef r
+  p <- readSTRef q
+  ys <- readSTRef p
+  return (sum xs + length ys))
+{-# NOINLINE free #-}
+"#;
+
+const MUTABLE_NAMES: [&str; 6] = ["knot", "pair", "ring", "order", "kept", "free"];
+
+/// The results for `k`. `order`: every third of the cells 40 to 1, and 7 to 1, where an odd cell
+/// counts 1. `kept`: 600 knots, and the cells 6 to 1 with 100 in place of 6.
+const MUTABLE_WANT: &str = "k, (k + 1) * 10 + k, (k + 4) * 100 + k + 1, k + 162, k + 180409, \
+                            2 * k + 3";
+
+#[test]
+fn adr0209_i3_cycles_through_mutable_cells_are_reclaimed() {
+    let driver = format!(
+        "typedef int64_t (*shape)(int64_t);\n\
+         static const shape shapes[] = {{{names}}};\n\
+         int main(void) {{\n\
+         for (int i = 0; i < 6; i++) {{\n\
+         shapes[i](INT(1));\n\
+         __mimoid_collect_cycles();\n\
+         int64_t before = __mimoid_heap_in_use();\n\
+         for (int64_t k = 0; k < 3; k++) {{\n\
+         const int64_t want[] = {{{MUTABLE_WANT}}};\n\
+         CHECK(shapes[i](INT(k)), INT(want[i]));\n\
+         }}\n\
+         if (i < 5) __mimoid_collect_cycles();\n\
+         CHECK(__mimoid_heap_in_use(), before);\n\
+         }}\n\
+         return 0;\n\
+         }}\n",
+        names = MUTABLE_NAMES.join(", ")
+    );
+    let js = format!(
+        "const shapes = [{names}];\n\
+         for (let i = 0; i < 6; i++) {{\n\
+         shapes[i](INT(1));\n\
+         collect();\n\
+         const before = inUse();\n\
+         for (let k = 0; k < 3; k++) check(shapes[i](INT(k)), INT([{MUTABLE_WANT}][i]));\n\
+         if (i < 5) collect();\n\
+         check(inUse(), before);\n\
+         }}\n",
+        names = MUTABLE_NAMES.map(|n| format!("e.{n}")).join(", ")
+    );
+    let starts = [Start::Default, Start::After(1), Start::Always];
+    run_drivers(MUTABLE, &MUTABLE_NAMES, &starts, &driver, &js);
+}

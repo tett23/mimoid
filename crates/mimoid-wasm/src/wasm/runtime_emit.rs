@@ -2307,8 +2307,14 @@ fn build_rt_force_iter_cont(
     b.push(0x0B);
     b
 }
-pub(super) fn build_rt_ref_new(rt: RtFns) -> Vec<u8> {
+pub(super) fn build_rt_ref_new(rt: RtFns, new_candidate: Option<u32>) -> Vec<u8> {
     // param 0: init(i64) -> i64; local 1: ptr(i32)
+    // A candidate is an array of one element: that layout has room for its place in the list.
+    let [tag, len, mask] = if new_candidate.is_some() {
+        [TAG_MUTARRAY, 1, 0]
+    } else {
+        [TAG_MUTREF, 0, 1]
+    };
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
     write_u32_leb(&mut b, 1);
@@ -2331,21 +2337,21 @@ pub(super) fn build_rt_ref_new(rt: RtFns) -> Vec<u8> {
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
-    write_i32_leb(&mut b, TAG_MUTREF);
+    write_i32_leb(&mut b, tag);
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 4);
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
-    write_i32_leb(&mut b, 0);
+    write_i32_leb(&mut b, len);
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 8);
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
-    write_i32_leb(&mut b, 1);
+    write_i32_leb(&mut b, mask);
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 12);
@@ -2356,6 +2362,13 @@ pub(super) fn build_rt_ref_new(rt: RtFns) -> Vec<u8> {
     b.push(0x37);
     write_u32_leb(&mut b, 3);
     write_u32_leb(&mut b, 16);
+    if let Some(new_candidate) = new_candidate {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0xAD);
+        b.push(0x10);
+        write_u32_leb(&mut b, new_candidate);
+    }
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0xAD);
@@ -2436,7 +2449,7 @@ pub(super) fn build_rt_ref_set(rt: RtFns) -> Vec<u8> {
     b
 }
 
-pub(super) fn build_rt_array_new(rt: RtFns) -> Vec<u8> {
+pub(super) fn build_rt_array_new(rt: RtFns, new_candidate: Option<u32>) -> Vec<u8> {
     // param 0: len(i64), param 1: init(i64) -> i64
     // local 2: n(i32), 3: ptr(i32), 4: i(i32)
     let mut b = Vec::new();
@@ -2536,6 +2549,13 @@ pub(super) fn build_rt_array_new(rt: RtFns) -> Vec<u8> {
     b.push(0x0B);
     b.push(0x0B);
 
+    if let Some(new_candidate) = new_candidate {
+        b.push(0x20);
+        write_u32_leb(&mut b, 3);
+        b.push(0xAD);
+        b.push(0x10);
+        write_u32_leb(&mut b, new_candidate);
+    }
     b.push(0x20);
     write_u32_leb(&mut b, 3);
     b.push(0xAD);

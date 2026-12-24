@@ -334,6 +334,12 @@ impl CompileOptions {
         }
     }
 
+    /// Whether mutable cells and arrays are candidates of the collection, too (ADR 0209).
+    #[must_use]
+    pub const fn counts_mutable_cells(&self) -> bool {
+        self.cycle_settings.refs && self.reclaims_cycles()
+    }
+
     /// Checks `run_stack_bytes` (ADR 0182): `0`, or at least 2 MiB and a multiple of 64 KiB.
     pub fn check_run_stack_bytes(&self) -> Result<(), String> {
         let bytes = self.run_stack_bytes;

@@ -188,6 +188,8 @@ pub struct CycleSettings {
     pub every_time: bool,
     /// Stops the program when a count is smaller than the edges of its cell (I2).
     pub check: bool,
+    /// Counts mutable cells and arrays as candidates, too (stage 3). Off to compare with.
+    pub refs: bool,
     /// Keeps the cells of recursive bindings immortal, as before ADR 0209, to compare with.
     pub off: bool,
 }
@@ -198,6 +200,7 @@ impl CycleSettings {
         min_used: 1 << 20,
         every_time: false,
         check: false,
+        refs: true,
         off: false,
     };
 }
@@ -235,6 +238,9 @@ impl Default for CycleSettings {
 const CANDIDATE: i64 = 0x8000_0000;
 const COUNT_MASK: i64 = 0x7FFF_FFFF;
 const IMMORTAL: i64 = 0x7FFF_FFFF;
+
+/// Where a mutable cell or array that is a candidate keeps its place in the list.
+const PLACE: i32 = 12;
 
 // A record: the cell, its count word, and the edges that reach it. The last word of a live cell
 // holds `LIVE` instead, with a link while the cell waits on the stack of step 2 (`NO_LINK` at
@@ -478,6 +484,15 @@ impl B {
         });
     }
 
+    /// Notes in a mutable cell or array that it is number `at` of the list. The word is unused
+    /// otherwise. `t` is overwritten.
+    fn keep_place(&mut self, cell: Var, at: Var, t: Var) {
+        self.push(RtOp::Load32(t, cell, 4));
+        self.if_(RtCmp::Eq, t, Opnd::I(i64::from(TAG_MUTARRAY)), |b| {
+            b.push(RtOp::Store32(cell, PLACE, at));
+        });
+    }
+
     /// Appends `cell` to the candidate list. Sets `ok` to 0 when no memory is left.
     fn append_candidate(&mut self, cell: Var, ok: Var) {
         let (list, len, cap, t, i, new, bytes) = (
@@ -522,6 +537,7 @@ impl B {
             b.bin(RtBin::Shl, t, len, Opnd::I(3));
             b.bin(RtBin::Add, t, t, list.into());
             b.push(RtOp::Store64(t, 0, cell));
+            b.keep_place(cell, len, t);
             b.bin(RtBin::Add, len, len, Opnd::I(1));
             b.push(RtOp::StoreState(CycleWord::ListLen, len));
         });
@@ -568,14 +584,17 @@ pub fn new_candidate_routine(settings: &CycleSettings) -> RtFunc {
     b.push(RtOp::Load32(t, cell, 4));
     b.if_(RtCmp::Ne, t, Opnd::I(i64::from(TAG_THUNK)), |b| {
         b.if_(RtCmp::Ne, t, Opnd::I(i64::from(TAG_CLOSURE)), |b| {
-            b.push(RtOp::Load32(made, cell, 8));
-            b.imm(t, 0xFFFF_FFFF);
-            b.if_(RtCmp::Lt, made, Opnd::I(32), |b| {
-                b.imm(t, 1);
-                b.bin(RtBin::Shl, t, t, made.into());
-                b.bin(RtBin::Sub, t, t, Opnd::I(1));
+            // A mutable cell keeps its place in the list there.
+            b.if_(RtCmp::Ne, t, Opnd::I(i64::from(TAG_MUTARRAY)), |b| {
+                b.push(RtOp::Load32(made, cell, 8));
+                b.imm(t, 0xFFFF_FFFF);
+                b.if_(RtCmp::Lt, made, Opnd::I(32), |b| {
+                    b.imm(t, 1);
+                    b.bin(RtBin::Shl, t, t, made.into());
+                    b.bin(RtBin::Sub, t, t, Opnd::I(1));
+                });
+                b.push(RtOp::Store32(cell, 12, t));
             });
-            b.push(RtOp::Store32(cell, 12, t));
         });
     });
     b.push(RtOp::LoadState(made, CycleWord::Made));
@@ -595,6 +614,35 @@ pub fn new_candidate_routine(settings: &CycleSettings) -> RtFunc {
     b.bin(RtBin::Add, t, t, Opnd::I(settings.min_used as i64));
     b.push(RtOp::HeapUsed(made));
     b.if_(RtCmp::Ge, made, t.into(), |b| b.push(RtOp::Collect));
+    b.finish()
+}
+
+/// `__mimoid_cyc_unlink(cell)`: takes a mutable cell or array out of the list when its count has
+/// reached 0, so that the caller frees it at once. Most of these cells are not on a cycle, and
+/// they would wait for the next collection with everything they hold.
+#[must_use]
+pub fn unlink_candidate_routine() -> RtFunc {
+    let mut b = B::new(CellRange::NATIVE);
+    let cell = 0;
+    let (list, len, at, last, t) = (b.var(), b.var(), b.var(), b.var(), b.var());
+    b.push(RtOp::LoadState(list, CycleWord::List));
+    b.push(RtOp::LoadState(len, CycleWord::ListLen));
+    b.bin(RtBin::Sub, len, len, Opnd::I(1));
+    b.push(RtOp::StoreState(CycleWord::ListLen, len));
+    b.bin(RtBin::Shl, len, len, Opnd::I(3));
+    b.bin(RtBin::Add, len, len, list.into());
+    b.push(RtOp::Load64(last, len, 0));
+    b.push(RtOp::Load32(at, cell, PLACE));
+    b.bin(RtBin::Shl, t, at, Opnd::I(3));
+    b.bin(RtBin::Add, t, t, list.into());
+    b.push(RtOp::Store64(t, 0, last));
+    b.keep_place(last, at, t);
+    // Only the candidates that stay count towards the next collection.
+    b.push(RtOp::LoadState(t, CycleWord::Made));
+    b.if_(RtCmp::Ne, t, Opnd::I(0), |b| {
+        b.bin(RtBin::Sub, t, t, Opnd::I(1));
+        b.push(RtOp::StoreState(CycleWord::Made, t));
+    });
     b.finish()
 }
 
@@ -865,6 +913,9 @@ pub fn collect_routine(settings: &CycleSettings, cells: CellRange) -> RtFunc {
                 });
                 b.if_(RtCmp::Ge, t, Opnd::I(LIVE), |b| {
                     b.push(RtOp::Store64(to, 0, cell));
+                    b.bin(RtBin::Sub, t, to, list.into());
+                    b.bin(RtBin::Shr, t, t, Opnd::I(3));
+                    b.keep_place(cell, t, tag);
                     b.bin(RtBin::Add, to, to, Opnd::I(8));
                 });
             });
