@@ -107,17 +107,17 @@ pub(crate) struct HostImportSpec {
     pub purity: Purity,
 }
 
-fn push_i32_const(b: &mut Vec<u8>, v: i32) {
+pub(crate) fn push_i32_const(b: &mut Vec<u8>, v: i32) {
     b.push(0x41);
     write_i32_leb(b, v);
 }
 
-fn push_i64_const(b: &mut Vec<u8>, v: i64) {
+pub(crate) fn push_i64_const(b: &mut Vec<u8>, v: i64) {
     b.push(0x42);
     write_i64_leb(b, v);
 }
 
-fn push_local_get(b: &mut Vec<u8>, idx: u32) {
+pub(crate) fn push_local_get(b: &mut Vec<u8>, idx: u32) {
     b.push(0x20);
     write_u32_leb(b, idx);
 }

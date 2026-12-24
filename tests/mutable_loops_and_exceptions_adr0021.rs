@@ -1,3 +1,6 @@
+#[path = "support/memory_limit.rs"]
+mod memory_limit;
+
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     FrontendRecBinding, FrontendValType, MCORE_BIN_FLAG_MUT_EXC_V2, MCORE_BIN_MAGIC,
@@ -69,9 +72,9 @@ fn arm64_opts() -> CompileOptions {
 }
 
 fn run_node_wasm(wasm: &[u8], js_body: &str) {
-    let Some(node) = find_tool("node") else {
+    if find_tool("node").is_none() {
         return;
-    };
+    }
     let wasm_path = temp_file("mod.wasm");
     let js_path = temp_file("run.mjs");
     fs::write(&wasm_path, wasm).expect("write wasm");
@@ -85,7 +88,7 @@ fn run_node_wasm(wasm: &[u8], js_body: &str) {
         wasm_path.display()
     );
     fs::write(&js_path, full_js).expect("write js");
-    let out = Command::new(&node)
+    let out = memory_limit::node(1024)
         .arg(&js_path)
         .output()
         .expect("run node");
@@ -122,7 +125,9 @@ fn run_arm64_c_driver(obj: &[u8], c_code: &str) {
         "cc failed: {}",
         String::from_utf8_lossy(&compile_out.stderr)
     );
-    let run_out = Command::new(&exe_path).output().expect("run driver");
+    let run_out = memory_limit::command(&exe_path, 1024)
+        .output()
+        .expect("run driver");
     let _ = fs::remove_file(&obj_path);
     let _ = fs::remove_file(&c_path);
     let _ = fs::remove_file(&exe_path);
@@ -523,7 +528,7 @@ fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
                     prim(PrimOp::BytesNew, vec![lit_i(5)]),
                     let_(
                         "bz",
-                        prim(PrimOp::BytesNew, vec![lit_i(-3)]),
+                        prim(PrimOp::BytesNew, vec![lit_i(0)]),
                         let_(
                             "_s0",
                             prim(PrimOp::BytesSet, vec![var("b"), lit_i(0), lit_i(0x1AB)]),
@@ -585,6 +590,16 @@ fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
                     ),
                 ),
             ),
+            fn_def(
+                "bytes_len",
+                true,
+                vec![("n", FrontendValType::Scalar)],
+                FrontendValType::Scalar,
+                prim(
+                    PrimOp::BytesLen,
+                    vec![prim(PrimOp::BytesNew, vec![var("n")])],
+                ),
+            ),
         ],
     };
 
@@ -595,6 +610,7 @@ fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
         &arm_obj.artifact,
         "#include <stdint.h>\n\
          #include <assert.h>\n\
+         extern int64_t mimoid_bytes_len(int64_t);\n\
          extern int64_t mimoid_while_sum(int64_t);\n\
          extern int64_t mimoid_poly_array_reuse_and_bounds(void);\n\
          extern int64_t mimoid_bytes_ops(void);\n\
@@ -602,9 +618,30 @@ fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
            assert(mimoid_while_sum(10000) == 50005000);\n\
            assert(mimoid_poly_array_reuse_and_bounds() == 146);\n\
            assert(mimoid_bytes_ops() == 217);\n\
+           assert(mimoid_bytes_len(0) == 0);\n\
            return 0;\n\
          }\n",
     );
+    // A negative length is a failure (ADR 0258).
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let mut trapping = arm64_opts();
+        trapping.limits.trap_mode = TrapMode::WasmTrap;
+        let obj = compile_mcore_binary(&bytes, &trapping).expect("arm64 with traps");
+        run_arm64_c_driver(
+            &obj.artifact,
+            "#include <signal.h>\n\
+             #include <stdint.h>\n\
+             #include <unistd.h>\n\
+             extern int64_t mimoid_bytes_len(int64_t);\n\
+             static void stopped(int sig) { (void)sig; _exit(0); }\n\
+             int main(void) {\n\
+               signal(SIGTRAP, stopped);\n\
+               mimoid_bytes_len(-3);\n\
+               return 1;\n\
+             }\n",
+        );
+    }
     let _ = arm_obj;
 
     let wasm = compile_mcore_binary(&bytes, &wasm_opts()).expect("wasm");
@@ -612,7 +649,9 @@ fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
         &wasm.artifact,
         "assert.equal(ex.while_sum(10000n), 50005000n);\n\
          assert.equal(ex.poly_array_reuse_and_bounds(), 146n);\n\
-         assert.equal(ex.bytes_ops(), 217n);",
+         assert.equal(ex.bytes_ops(), 217n);\n\
+         assert.equal(ex.bytes_len(0n), 0n);\n\
+         assert.throws(() => ex.bytes_len(-3n), WebAssembly.RuntimeError);",
     );
 
     let mut x64_opts = CompileOptions::for_embedding();

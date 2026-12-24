@@ -3191,6 +3191,26 @@ impl LowerCtx {
         }
     }
 
+    /// `new Array[T](len)`: a negative length throws `NegativeArraySizeException` (ADR 0258).
+    fn lower_array_new(&mut self, len: FrontendExpr) -> FrontendExpr {
+        if matches!(len, FrontendExpr::IntLit(n) if n >= 0) {
+            return prim(PrimOp::ArrayNew, vec![len, int(0)]);
+        }
+        let n = self.fresh.fresh("_len");
+        let msg = prim(PrimOp::IntToStr, vec![var(&n)]);
+        let class = ["scala", "NegativeArraySizeException"].map(str::to_owned);
+        let exception = match self.resolve_class_by_parts(&class) {
+            Some(csym) => app(format!("{csym}__new"), vec![msg]),
+            None => msg,
+        };
+        let body = if_else(
+            prim(PrimOp::Lt, vec![var(&n), int(0)]),
+            throw_expr(exception),
+            prim(PrimOp::ArrayNew, vec![var(&n), int(0)]),
+        );
+        let_in(n, len, body)
+    }
+
     fn resolve_class_by_parts(&self, parts: &[String]) -> Option<String> {
         if parts.is_empty() {
             return None;
@@ -5774,7 +5794,7 @@ impl LowerCtx {
                         .next()
                         .map(|a| a.expr)
                         .unwrap_or_else(|| int(0));
-                    return Ok(TypedExpr::array(prim(PrimOp::ArrayNew, vec![len, int(0)])));
+                    return Ok(TypedExpr::array(self.lower_array_new(len)));
                 }
                 let ty_parts: Vec<String> = ty_txt
                     .split('[')

@@ -3953,6 +3953,25 @@ impl LowerCtx {
     }
 
     /// The builtin functions and constructors that `is_builtin_call` accepts.
+    /// `Array.zeroCreate n`: a negative count raises `ArgumentException`, whose value is the
+    /// message, like that of `invalidArg` (ADR 0258).
+    fn lower_zero_create(&mut self, count: FrontendExpr) -> FrontendExpr {
+        if matches!(count, FrontendExpr::IntLit(n) if n >= 0) {
+            return prim(PrimOp::ArrayNew, vec![count, int(0)]);
+        }
+        let n = self.fresh.fresh("_count");
+        let append = |x, y| prim(PrimOp::Append, vec![x, y]);
+        let shown = prim(PrimOp::IntToStr, vec![var(&n)]);
+        let head = append(str_lit("The input must be non-negative.\ncount = "), shown);
+        let message = append(head, str_lit(" (Parameter 'count')"));
+        let body = if_else(
+            prim(PrimOp::Lt, vec![var(&n), int(0)]),
+            throw_expr(message),
+            prim(PrimOp::ArrayNew, vec![var(&n), int(0)]),
+        );
+        let_in(n, count, body)
+    }
+
     fn lower_builtin_call(&mut self, path: &[String], args: Vec<TypedExpr>) -> TypedExpr {
         let joined = path.join(".");
         if joined == "printfn" {
@@ -3981,7 +4000,7 @@ impl LowerCtx {
                 .next()
                 .map(|a| a.expr)
                 .unwrap_or_else(|| int(0));
-            return TypedExpr::array(prim(PrimOp::ArrayNew, vec![n, int(0)]));
+            return TypedExpr::array(self.lower_zero_create(n));
         }
         if joined == "Array.length" && args.len() == 1 {
             return TypedExpr::scalar(prim(

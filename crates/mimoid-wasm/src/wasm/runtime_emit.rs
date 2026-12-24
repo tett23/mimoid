@@ -1,5 +1,6 @@
 use super::*;
 use crate::wasm_embed::GL_HEAP_PTR;
+use crate::wasm_embed::{push_i32_const, push_i64_const, push_local_get};
 
 /// `DropReuse`: returns the cell as a reuse token when `rc == 1`, and otherwise decrements a
 /// positive, non-immortal `rc`. The count stays positive, so this never reclaims (root ADR 0165).
@@ -2443,18 +2444,7 @@ pub(super) fn build_rt_array_new(rt: RtFns) -> Vec<u8> {
     b.push(VALTYPE_I32);
     b.push(0x20);
     write_u32_leb(&mut b, 0);
-    b.push(0x42);
-    write_i64_leb(&mut b, 0);
-    b.push(0x57); // <= 0
-    b.push(0x04);
-    b.push(VALTYPE_I32);
-    b.push(0x41);
-    write_i32_leb(&mut b, 0);
-    b.push(0x05);
-    b.push(0x20);
-    write_u32_leb(&mut b, 0);
     b.push(0xA7);
-    b.push(0x0B);
     b.push(0x22);
     write_u32_leb(&mut b, 2);
     b.push(0x41);
@@ -2463,6 +2453,12 @@ pub(super) fn build_rt_array_new(rt: RtFns) -> Vec<u8> {
     b.push(0x41);
     write_i32_leb(&mut b, 16);
     b.push(0x6A);
+    // Ask for a size that is refused when the length is negative or too long.
+    push_i32_const(&mut b, -1);
+    push_local_get(&mut b, 0);
+    push_i64_const(&mut b, (1 << 28) - 3);
+    b.push(0x58); // i64.le_u
+    b.push(0x1B); // select
     b.push(0x10);
     write_u32_leb(&mut b, rt.alloc);
     b.push(0x22);
@@ -2693,18 +2689,7 @@ pub(super) fn build_rt_bytes_new(rt: RtFns) -> Vec<u8> {
     b.push(VALTYPE_I32);
     b.push(0x20);
     write_u32_leb(&mut b, 0);
-    b.push(0x42);
-    write_i64_leb(&mut b, 0);
-    b.push(0x57);
-    b.push(0x04);
-    b.push(VALTYPE_I32);
-    b.push(0x41);
-    write_i32_leb(&mut b, 0);
-    b.push(0x05);
-    b.push(0x20);
-    write_u32_leb(&mut b, 0);
     b.push(0xA7);
-    b.push(0x0B);
     b.push(0x22);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
@@ -2718,6 +2703,12 @@ pub(super) fn build_rt_bytes_new(rt: RtFns) -> Vec<u8> {
     b.push(0x6A);
     b.push(0x22);
     write_u32_leb(&mut b, 2);
+    // Ask for a size that is refused when the length is negative or too long.
+    push_i32_const(&mut b, -1);
+    push_local_get(&mut b, 0);
+    push_i64_const(&mut b, (1 << 31) - 24);
+    b.push(0x58); // i64.le_u
+    b.push(0x1B); // select
     b.push(0x10);
     write_u32_leb(&mut b, rt.alloc);
     b.push(0x22);

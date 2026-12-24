@@ -2254,8 +2254,16 @@ fn emit_rt_helpers(
         asm.store_m64(RBP, -32, RCX);
         asm.mov_rr(RDI, RAX);
         asm.add_rr(RDI, RCX);
+        asm.mov_rr(RCX, RDI);
         asm.add_ri32(RDI, 16);
+        emit_check_len_x64(asm, RCX);
         asm.rt_call_sym("__mimoid_alloc", is_win);
+        let sa_ok = asm.new_label();
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::Ne, sa_ok);
+        asm.epilogue();
+        asm.rt_ret(is_win);
+        asm.bind(sa_ok);
         asm.mov_ri64(RCX, 1);
         asm.store_m32(RAX, 0, RCX);
         asm.mov_ri64(RCX, i64::from(TAG_STRING));
@@ -3661,11 +3669,6 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
         is_global: false,
     });
     asm.rt_enter(is_win);
-    let an_pos = asm.new_label();
-    asm.cmp_ri32(RDI, 0);
-    asm.jcc_label(Cc::G, an_pos);
-    asm.mov_ri64(RDI, 0);
-    asm.bind(an_pos);
     asm.rt_prologue(32, is_win);
     asm.store_m64(RBP, -8, RBX);
     asm.store_m64(RBP, -16, R12);
@@ -3675,6 +3678,7 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
     asm.mov_rr(R12, RSI); // init
     asm.shl_ri(RDI, 3);
     asm.add_ri32(RDI, 16);
+    emit_check_len_x64(asm, RBX);
     asm.rt_call_sym("__mimoid_alloc", is_win);
     let an_ret = asm.new_label();
     asm.test_rr(RAX, RAX);
@@ -3787,11 +3791,6 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
         is_global: false,
     });
     asm.rt_enter(is_win);
-    let bn_pos = asm.new_label();
-    asm.cmp_ri32(RDI, 0);
-    asm.jcc_label(Cc::G, bn_pos);
-    asm.mov_ri64(RDI, 0);
-    asm.bind(bn_pos);
     asm.rt_prologue(16, is_win);
     asm.store_m64(RBP, -8, RBX);
     asm.store_m64(RBP, -16, R12);
@@ -3803,6 +3802,7 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
     asm.add_ri32(RCX, 16);
     asm.mov_rr(R12, RCX);
     asm.mov_rr(RDI, RCX);
+    emit_check_len_x64(asm, RBX);
     asm.rt_call_sym("__mimoid_alloc", is_win);
     let bn_ret = asm.new_label();
     asm.test_rr(RAX, RAX);
@@ -4353,6 +4353,18 @@ fn emit_exe_arena_x64(asm: &mut X64Asm, os: NativeOsKind, bytes: i64, skip: i32)
     asm.store_m64(R8, DATA_OFF_HEAP_CUR as i32, RCX);
     asm.load_m64(RDI, RBP, -8);
     asm.epilogue();
+}
+
+/// Replaces the size in RDI with one that cannot be allocated when the length in `len` does not
+/// fit in the 32-bit length field of a value. A negative length does not fit.
+fn emit_check_len_x64(asm: &mut X64Asm, len: u8) {
+    let fits = asm.new_label();
+    asm.mov_rr(RAX, len);
+    asm.shr_ri(RAX, 32);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, fits);
+    asm.mov_ri64(RDI, i64::MIN);
+    asm.bind(fits);
 }
 
 /// Allocates the RDI bytes, a multiple of 8, for an executable and returns from the function.

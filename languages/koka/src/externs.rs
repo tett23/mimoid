@@ -856,6 +856,17 @@ pub(crate) fn for_list(
     })
 }
 
+/// A vector of `len` elements; a negative length gives an empty one (`kk_vector_alloc`, ADR 0258).
+fn vector_new(f: &mut Fresh, len: FrontendExpr, init: FrontendExpr) -> FrontendExpr {
+    if matches!(len, FrontendExpr::IntLit(n) if n >= 0) {
+        return p2(PrimOp::ArrayNew, len, init);
+    }
+    bind(f, len, |_, n| {
+        let len = if_else(p2(PrimOp::Lt, var(n), int(0)), int(0), var(n));
+        p2(PrimOp::ArrayNew, len, init)
+    })
+}
+
 /// The elements of list `l` as a vector (`kk_list_to_vector`).
 fn list_to_vector(f: &mut Fresh, l: FrontendExpr) -> FrontendExpr {
     bind(f, l, |f, l| {
@@ -1217,13 +1228,14 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             |_, x| prim(P::ArraySet, vec![p1(P::RefGet, a(x, 0)), a(x, 1), a(x, 2)])
         }
         "std/core/vector/unsafe-vector" | "std/core/vector/@unsafe-vector" => {
-            |_, x| p2(P::ArrayNew, a(x, 0), unit())
+            |f, x| vector_new(f, a(x, 0), unit())
         }
         "std/core/vector/lengthz" => |_, x| p1(P::ArrayLen, a(x, 0)),
-        "std/core/vector/vector-alloc" => |_, x| p2(P::ArrayNew, a(x, 0), a(x, 1)),
+        "std/core/vector/vector-alloc" => |f, x| vector_new(f, a(x, 0), a(x, 1)),
         "std/core/vector/vector-alloc-total" => |f, x| {
             bind(f, a(x, 0), |f, n| {
-                bind(f, p2(P::ArrayNew, var(n), unit()), |f, v| {
+                let new = vector_new(f, var(n), unit());
+                bind(f, new, |f, v| {
                     cell(f, int(0), |f, i| {
                         let lp = while_loop(
                             p2(P::Lt, get(i), var(n)),

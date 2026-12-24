@@ -608,10 +608,14 @@ module Array =
     let isEmpty arr = __mimoid_array_len arr = 0
     let get arr i = __mimoid_array_get arr i
     let set arr i v = __mimoid_array_set arr i v
-    let zeroCreate n = __mimoid_array_new n 0
-    let create n v = __mimoid_array_new n v
+    let __count n =
+        if n < 0 then
+            __mimoid_throw (__mimoid_str_concat (__mimoid_str_concat "The input must be non-negative.\ncount = " (__mimoid_int_to_str n)) " (Parameter 'count')")
+        else n
+    let zeroCreate n = __mimoid_array_new (__count n) 0
+    let create n v = __mimoid_array_new (__count n) v
     let singleton x = [| x |]
-    let init n f =
+    let __init n f =
         let arr = __mimoid_array_new n 0
         let rec go i =
             if i < n then
@@ -619,10 +623,11 @@ module Array =
                 go (i + 1)
         go 0
         arr
-    let copy arr = init (__mimoid_array_len arr) (fun i -> __mimoid_array_get arr i)
-    let map f arr = init (__mimoid_array_len arr) (fun i -> f (__mimoid_array_get arr i))
-    let mapi f arr = init (__mimoid_array_len arr) (fun i -> f i (__mimoid_array_get arr i))
-    let map2 f a b = init (__mimoid_array_len a) (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
+    let init n f = __init (__count n) f
+    let copy arr = __init (__mimoid_array_len arr) (fun i -> __mimoid_array_get arr i)
+    let map f arr = __init (__mimoid_array_len arr) (fun i -> f (__mimoid_array_get arr i))
+    let mapi f arr = __init (__mimoid_array_len arr) (fun i -> f i (__mimoid_array_get arr i))
+    let map2 f a b = __init (__mimoid_array_len a) (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
     let iter f arr =
         let n = __mimoid_array_len arr
         let rec go i =
@@ -664,7 +669,7 @@ module Array =
     let concat arrs = __CoreList.toArray (__CoreList.collect __CoreList.ofArray arrs)
     let rev arr =
         let n = __mimoid_array_len arr
-        init n (fun i -> __mimoid_array_get arr (n - 1 - i))
+        __init n (fun i -> __mimoid_array_get arr (n - 1 - i))
     let exists pred arr =
         let n = __mimoid_array_len arr
         let rec go i =

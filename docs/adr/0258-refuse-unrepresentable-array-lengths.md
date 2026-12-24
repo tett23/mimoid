@@ -1,6 +1,6 @@
 # ADR 0258: 表せない長さの配列とバイト列を、作らずに失敗にする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

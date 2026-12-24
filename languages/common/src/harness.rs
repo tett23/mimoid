@@ -14,16 +14,25 @@ use std::time::{Duration, Instant};
 
 static E2E_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// How to build a program and how long its wasm may run.
+/// How to build a program, how long its wasm may run, and how much memory it may use.
 #[derive(Clone, Copy)]
 struct RunOptions {
     optimize: bool,
     wasm_limit: Option<Duration>,
+    memory_mib: Option<u64>,
 }
 
 const OPTIMIZED: RunOptions = RunOptions {
     optimize: true,
     wasm_limit: None,
+    memory_mib: None,
+};
+
+/// The memory of a program that asks for lengths that no value can have (ADR 0258).
+const LIMITED: RunOptions = RunOptions {
+    optimize: true,
+    wasm_limit: Some(Duration::from_secs(60)),
+    memory_mib: Some(1024),
 };
 
 /// Compile `mods` (linked in order with `mods[0]` holding `mimoid_entry`) to both
@@ -44,6 +53,7 @@ pub fn assert_e2e_without_and_with_optimization(
         let options = RunOptions {
             optimize,
             wasm_limit: Some(Duration::from_secs(60)),
+            memory_mib: None,
         };
         assert_stdout(mods, expected_stdout, options);
     }
@@ -114,6 +124,7 @@ pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str
         let options = RunOptions {
             optimize,
             wasm_limit: Some(Duration::from_secs(60)),
+            memory_mib: None,
         };
         let (wasm, native) = run_wasm_and_native_outputs(mods, false, options);
         for (target, out) in [("Wasm32", wasm), ("Native", native)] {
@@ -132,6 +143,38 @@ pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str
                 "{what}"
             );
         }
+    }
+}
+
+/// Like [`assert_e2e_wasm_and_native`], with at most 1 GiB of memory (ADR 0258).
+pub fn assert_e2e_in_limited_memory(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    assert_stdout(mods, expected_stdout, LIMITED);
+}
+
+/// Assert that `mods`, with at most 1 GiB of memory, write exactly `expected_stdout` and then stop
+/// with failure 4, "out of memory", by themselves (ADR 0258).
+pub fn assert_e2e_runs_out_of_memory(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    let (wasm, native) = run_wasm_and_native_outputs(mods, false, LIMITED);
+    let trapped = String::from_utf8_lossy(&wasm.stderr).contains("RuntimeError: unreachable");
+    assert!(!wasm.status.success() && trapped, "Wasm32: {wasm:?}");
+    // A library linked with C writes no message; it stops at a trap instruction, unlike a program
+    // that reads a wrong address or is stopped by the limit.
+    #[cfg(unix)]
+    {
+        const SIGILL: i32 = 4;
+        const SIGTRAP: i32 = 5;
+        let signal = std::os::unix::process::ExitStatusExt::signal(&native.status);
+        assert!(
+            matches!(signal, Some(SIGILL | SIGTRAP)),
+            "Native: {native:?}"
+        );
+    }
+    for (target, out) in [("Wasm32", wasm), ("Native", native)] {
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            expected_stdout,
+            "{target}: {out:?}"
+        );
     }
 }
 
@@ -272,7 +315,10 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
 "#
     );
     fs::write(&js_path, js_src).expect("write run.mjs");
-    let mut node = Command::new("node");
+    let mut node = match options.memory_mib {
+        Some(mib) => crate::memory_limit::node(mib),
+        None => Command::new("node"),
+    };
     node.arg(&js_path);
     let wasm_res = match options.wasm_limit {
         Some(limit) => output_within(&mut node, limit),
@@ -289,7 +335,11 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
     let native_exe = tmp.join("native_bin");
     compile_to_host_native_exe(&linked, native_target, options.optimize, &native_exe)
         .expect("compile host native exe");
-    let native_res = crate::busy_exe::output(&mut Command::new(&native_exe));
+    let mut native = match options.memory_mib {
+        Some(mib) => crate::memory_limit::command(&native_exe, mib),
+        None => Command::new(&native_exe),
+    };
+    let native_res = crate::busy_exe::output(&mut native);
     let _ = fs::remove_dir_all(&tmp);
     (wasm_res, native_res)
 }

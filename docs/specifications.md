@@ -31,6 +31,31 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 [src/frontend_ir.rs](../src/frontend_ir.rs) は、言語非依存の入力契約 `mcore-ir`（`FrontendCoreModule`）を決定論的バイナリ形式（マジック `b"MCOR"`、`version = 1` または `2`、`v1` は `flags = 0`、`v2` は `MCORE_BIN_FLAG_HOST_EFFECTS`、`MCORE_BIN_FLAG_BIGINT_LITS`、`MCORE_BIN_FLAG_LETREC`、`MCORE_BIN_FLAG_EXT_V2`、`MCORE_BIN_FLAG_MUT_EXC_V2`、および `MCORE_BIN_FLAG_UNIQUE_V2` の論理和、LEB128、ZigZag `i64`、重複排除 UTF-8 文字列テーブル、式ネスト深度上限 `4096`）または Rust クレート直接構築（`FrontendHostEffect`、`FrontendValType`、`FrontendRecBinding`、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を再エクスポート）として受理し、`validate` による前段検証および `erased_params` 非参照検証のうえ内部表現 `CoreProgram` へ変換する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
 `v2` では `FrontendValType::HostOpaque`（タグ `4`）、`FrontendValType::Float64`（タグ `5`）、および `FrontendValType::Bytes`（タグ `6`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、65536 ワード上限（`MAX_EXACT_INT_WORDS = 65_536`、絶対値 `2^4194304` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、行多相レコード式 `FrontendExpr::RecordMake`（タグ `30`）、`RecordGet`（タグ `31`）、`RecordSet`（タグ `32`）、ホスト呼び出し式 `FrontendExpr::HostCall`（タグ `33`、`MCORE_BIN_FLAG_HOST_CALL_V2 = 0x0080`）、`FrontendFunc::unique_params`（`MCORE_BIN_FLAG_UNIQUE_V2 = 0x0020`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）、ならびに `SmallInt` 表現プリミティブ（`ExactIsSmall`、`ExactSmallVal`、`ExactFromSmall`、タグ `59..=61`、`MCORE_BIN_FLAG_BIGINT_LITS` を設定）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` と `unique_params` と `HostCall` を使わないモジュールを自動で `v1` として書き出す（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
 範囲外の添字の扱いは、全てのバックエンドで同じである。負の添字と長さ以上の添字に対し、読みは `ArrayGet` と `BytesGetU32` が `0`、`BytesGet` と `StrByteAt` が `-1` を返し、書きの `ArraySet`、`BytesSet`、`BytesSetU32` は何もしない。`BytesCopy` と `BytesFill` は、範囲の一部でも配列の外に出れば何も書かない。`BytesGetU32` と `BytesSetU32` の添字は 4 バイトの語の番号で、語の全体が配列に収まらなければ範囲外とする。`StrSlice` は、範囲を文字列の長さに丸める（[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）。
+
+新しい配列とバイト列の長さは、値の長さの欄と割り当ての引数で表せる範囲に限る（[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
+
+| 出力 | `ArrayNew` の長さ | `BytesNew` の長さ |
+| --- | --- | --- |
+| ネイティブ | `0` 以上 `2^32 - 1` 以下 | `0` 以上 `2^32 - 1` 以下 |
+| wasm32 | `0` 以上 `2^28 - 3` 以下 | `0` 以上 `2^31 - 24` 以下 |
+
+負の長さと、範囲を超える長さは、メモリが足りないときと同じ失敗 `4` になる。
+値は作らず、ほかの値と使用量も変えない。
+計量が無効な Wasm は、割り当てのほかの失敗と同じく、`$error` を書かずに `unreachable` で止まる。
+ネイティブの文字列の連結 `Append` も、長さの和が `2^32 - 1` を超えるか、結果を割り当てられなければ、失敗 `4` になる。
+
+負の長さと大きすぎる長さを各言語でどう扱うかは、次の表のとおりである。
+
+| 言語 | 負の長さ | 大きすぎる長さ |
+| --- | --- | --- |
+| Haskell | 失敗 `4`。`listArray (0, -5) []` のように空の範囲から作る配列は、長さ `0` | 失敗 `4` |
+| OCaml の `Array` と `Bytes` | `Invalid_argument`。文面は OCaml と同じ関数の名前 | `Sys.max_array_length` か `Sys.max_string_length` を超えれば `Invalid_argument`、超えなければ失敗 `4` |
+| OCaml の `Bigarray` | `Invalid_argument "Bigarray.create"` | 要素の数の積が途中で一度でも `2^32 - 1` を超えれば失敗 `4` |
+| Scala 3 の `new Array` | `NegativeArraySizeException`。文面は長さの十進数 | 失敗 `4` |
+| F# の `Array.zeroCreate`、`Array.create`、`Array.init` | `ArgumentException`。値は、`invalidArg` と同じく文面の文字列 | 失敗 `4` |
+| Koka の `vector` | 長さ `0` | 失敗 `4` |
+| Idris 2 の `newArray` と `newBuffer` | 失敗 `4` | 失敗 `4` |
+
 旧形式 `.mcor` の後方互換として、`lower_frontend_core` は `FrontendExpr::Perform` の `(eff, op)` が `host_effects` に一致し、かつ同モジュール内に `Handle` がないか当該 `op` を捕捉する `Handle` がない場合に `CoreExpr::HostCall` へ自動正規化する（[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
 `erased_params` に指定されたパラメータが関数本体で値として参照されている場合は `LowerError` を返し、参照されない場合は `run_phase1_passes` の `strip_erased_call_args` が `App` と `Closure`（未捕捉パラメータがある場合はラッパー関数を生成）の双方から消去位置を除去する（[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
 複数モジュール結合には `link_frontend_modules` と `link_mcore_binaries`（およびコンパイルまで一括で行う `compile_mcore_binaries`）を備え、完全一致する共有定義を冪等に重複除去しつつ、タグ、本体、またはシグネチャが衝突する別定義を `CompileErrorKind::Validation` で拒否する（[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
@@ -390,6 +415,7 @@ V8 のコンパイラは分岐ごとに全部のローカルの状態を持つ�
 
 組み込み向け実行資源管理として `CompileOptions::limits: ResourceLimits`（既定 `MeteringMode::Disabled`、無追加命令）を備え、`Aggregated` または `Exact` 指定時には関数入口、ループバックエッジ、非末尾再帰（末尾呼び出しは深さ加算 `+0`）、および割り当て前検証を計量し、超過時は状態コード（`1 = StepLimitExceeded`、`2 = DepthLimitExceeded`、`3 = CyclicThunk`、`4 = HeapLimitExceeded`、`5 = HostEffectError`、`6 = NumericOverflow`、`7 = MatchFailure`、`8 = AssumeFailure`）を記録して `TrapMode::WasmTrap` ではトラップ、ネイティブ向けの `TrapMode::StructuredError` ではシグナルを出さず安全に戻る（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)）。
 あわせて `HostDispatchMode::{ContextTable, DirectExtern}`、`CompileOptions::symbol_prefix`、`__mimoid_alloc`、`__mimoid_dup`、`__mimoid_drop`、`__mimoid_reset_heap`、`__mimoid_heap_in_use`、`__mimoid_collect_cycles`、`__mimoid_set_limits`、`__mimoid_remaining_fuel`、`__mimoid_last_error`、`__mimoid_set_host_ctx`、および単一外部所有権移転規則（呼び出し元が `rc = 1` を渡して返却値を `__mimoid_drop` で解放）を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
+`__mimoid_alloc` を呼ぶホストは、渡す大きさの計算があふれないことを、自分で確かめる。wasm32 の `__mimoid_alloc` の引数は 32 ビットで、JavaScript から `2^32` 以上の数を渡すと下位の 32 ビットだけが届き、mimoid からは区別できない（[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
 
 ネイティブ 4 ターゲットの機械語生成と Wasm コード生成では、最適化された共有ランタイムと静的データ配置を採用している。
 ネイティブ 4 ターゲットでは [src/native/mod.rs](../src/native/mod.rs) の `BitSet` ベース共通 CFG 生存区間解析とリニアスキャン割り付け器（`allocate_linear_scan` および `allocate_linear_scan_excluding`）を用い（[ADR 0007](adr/0007-native-linear-scan-regalloc.md)、[ADR 0031](adr/0031-symbol-interning-and-dense-compiler-tables.md)）、エスケープするクロージャ対象（`MakeClosure` とその推移的 `step_func`）だけに `__mimoid_adapter_K` を生成して `[clo + 16]` の直接関数ポインタ（ステップ時は `[clo + 24]`）へレジスタ間接分岐し（`__mimoid_dispatch` を撤廃）、バウンス専用アダプタ `__mimoid_apply_bounce` を備える（[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)、[ADR 0145](adr/0145-single-cell-thunk-direct-call-and-escape-adapters.md)）。
@@ -1458,7 +1484,7 @@ OCaml のフロントエンドは、局所の `open` `M.( e )`、`M.[ e ]`、`M.
 文法は、`p as x :: z` を `(p as x) :: z` と読み、名前の無いラベルの引数 `~_:e` と `?_:e` を読む。
 下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、ラベル付きの引数を位置の引数として受ける関数、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
 
-OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 64`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)）。
+OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 64`、`max_array_length = 2^54 - 1`、`max_string_length = 2^57 - 9`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)、[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
 `Bigarray`（`Genarray`、`Array0`、`Array1`、`Array2`、`Array3`）は 7 欄の構築子 `_Bigarray` で表し、`Char`、`Int8_signed`、`Int8_unsigned` はバイト列、その他は配列の欄を用いて `sub` と `slice` で同じバッキングストアを共有する。
 `%caml_ba_*`、`caml_ba_*`、`%caml_bigstring_{get,set}{16,32,64}`（`u` 版を含む）は、`languages/ocaml/src/externs.rs` の表で C レイアウトと Fortran レイアウトの添字変換、範囲検査（範囲外では `Invalid_argument`）、リトルエンディアン固定幅アクセスに下ろす。
 

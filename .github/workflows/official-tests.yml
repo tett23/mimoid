@@ -60,7 +60,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: sh scripts/fetch-libpeghs.sh
       - name: Cache Koka stdlib
-        id: cache-koka-lib
         if: matrix.lang == 'koka'
         uses: actions/cache@v4
         with:
@@ -70,7 +69,6 @@ jobs:
             languages/koka/lib/.fetched-rev
           key: ${{ runner.os }}-koka-lib-6ae3355
       - name: Cache OCaml stdlib
-        id: cache-ocaml-lib
         if: matrix.lang == 'ocaml'
         uses: actions/cache@v4
         with:
@@ -80,7 +78,8 @@ jobs:
             languages/ocaml/lib/.fetched-rev
           key: ${{ runner.os }}-ocaml-lib-5.5.2
       - name: Fetch language stdlib
-        if: (matrix.lang == 'koka' && steps.cache-koka-lib.outputs.cache-hit != 'true') || (matrix.lang == 'ocaml' && steps.cache-ocaml-lib.outputs.cache-hit != 'true')
+        # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
+        if: matrix.lang == 'koka' || matrix.lang == 'ocaml'
         run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
       - name: Resolve pinned official test revision
         id: official-tests-rev

@@ -11,6 +11,7 @@ package scala {
   class RuntimeException(msg: String) extends Exception(msg)
   class IllegalArgumentException(msg: String) extends RuntimeException(msg)
   class NoSuchElementException(msg: String) extends RuntimeException(msg)
+  class NegativeArraySizeException(msg: String) extends RuntimeException(msg)
 }
 
 package scala.annotation {
