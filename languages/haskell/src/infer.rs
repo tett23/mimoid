@@ -17,6 +17,7 @@ use crate::normalize::INFIX_CON;
 use crate::types::*;
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 pub(crate) enum UnboxedKind<'a> {
     Tuple(Vec<&'a CstNode>),
@@ -199,14 +200,14 @@ pub enum TypeEntity {
 #[derive(Clone, Debug, Default)]
 pub struct ModIface {
     pub name: String,
-    pub values: BTreeMap<String, ValInfo>,
+    pub values: BTreeMap<String, Arc<ValInfo>>,
     pub types: BTreeMap<String, TypeEntity>,
     /// Constructors and fields exported with each type: `T(..)`.
     pub type_subs: BTreeMap<String, Vec<String>>,
     /// The names of `type_subs` that belong to pattern synonyms that the export list puts
     /// with the type: `T(.., P)`.
     pub bundled: BTreeMap<String, Vec<String>>,
-    pub ctors: BTreeMap<String, CtorInfo>,
+    pub ctors: BTreeMap<String, Arc<CtorInfo>>,
     pub pat_syns: BTreeMap<String, PatSynInfo>,
 }
 
@@ -224,7 +225,7 @@ pub struct Program {
     /// The declared fixities of top-level operators and class methods.
     pub fixities: Fixities,
     /// Every constructor of every module, exported or not, by module and name.
-    pub ctors: BTreeMap<(String, String), CtorInfo>,
+    pub ctors: BTreeMap<(String, String), Arc<CtorInfo>>,
     /// Every pattern synonym of every module, exported or not, by module and name.
     pub pat_syns: BTreeMap<(String, String), PatSynInfo>,
     /// The order in which type arguments decide the variables of a constructor, where it is not
@@ -472,9 +473,9 @@ fn class_list(classes: &[String]) -> String {
 #[derive(Clone, Debug, Default)]
 struct Scope {
     /// Unqualified and qualified (`Q.x`) value names in scope.
-    values: BTreeMap<String, Vec<ValInfo>>,
+    values: BTreeMap<String, Vec<Arc<ValInfo>>>,
     types: BTreeMap<String, Vec<TypeEntity>>,
-    ctors: BTreeMap<String, Vec<CtorInfo>>,
+    ctors: BTreeMap<String, Vec<Arc<CtorInfo>>>,
     pat_syns: BTreeMap<String, Vec<PatSynInfo>>,
 }
 
@@ -483,7 +484,7 @@ fn same_val(a: &ValInfo, b: &ValInfo) -> bool {
 }
 
 impl Scope {
-    fn add_value(&mut self, name: String, v: ValInfo) {
+    fn add_value(&mut self, name: String, v: Arc<ValInfo>) {
         let e = self.values.entry(name).or_default();
         if !e.iter().any(|x| same_val(x, &v)) {
             e.push(v);
@@ -496,7 +497,7 @@ impl Scope {
             e.push(t);
         }
     }
-    fn add_ctor(&mut self, name: String, c: CtorInfo) {
+    fn add_ctor(&mut self, name: String, c: Arc<CtorInfo>) {
         let e = self.ctors.entry(name).or_default();
         if !e.iter().any(|x| x.name == c.name && x.module == c.module) {
             e.push(c);
@@ -759,7 +760,7 @@ pub struct Infer<'p> {
     module: String,
     module_sym: String,
     scope: Scope,
-    own_top: BTreeMap<String, ValInfo>,
+    own_top: BTreeMap<String, Arc<ValInfo>>,
     subst: Vec<Option<Ty>>,
     levels: Vec<u32>,
     rigid: Vec<bool>,
@@ -862,6 +863,10 @@ pub struct Infer<'p> {
     foreign_types: BTreeMap<String, Ty>,
     /// Per type, the names and modules of what an import's export list put with it.
     bundled: BTreeMap<String, BTreeSet<(String, String)>>,
+    /// Whether the bodies with known types are left for later. See [`ModuleEnv`].
+    defers: bool,
+    /// See [`ModuleEnv`].
+    pending: BTreeMap<String, Vec<(String, Ty)>>,
 }
 
 struct PatSynDecl {
@@ -1213,7 +1218,7 @@ impl<'p> Infer<'p> {
         self.locals.iter().rev().find_map(|m| m.get(name))
     }
 
-    fn lookup_value(&self, raw: &str) -> R<ValInfo> {
+    fn lookup_value(&self, raw: &str) -> R<Arc<ValInfo>> {
         if split_qual(raw).is_none()
             && let Some(v) = self.own_top.get(raw)
         {
@@ -1232,7 +1237,7 @@ impl<'p> Infer<'p> {
         }
     }
 
-    fn lookup_ctor(&self, raw: &str) -> R<CtorInfo> {
+    fn lookup_ctor(&self, raw: &str) -> R<Arc<CtorInfo>> {
         let qualified = split_qual(raw).is_some();
         let pat_syns = self.scope.pat_syns.get(raw).map_or(0, Vec::len);
         match self.scope.ctors.get(raw).map(Vec::as_slice) {
@@ -3591,10 +3596,10 @@ impl Infer<'_> {
                     self.lookup_ctor(&c)
                 {
                     (
-                        ci.scheme,
-                        ci.fields,
+                        ci.scheme.clone(),
+                        ci.fields.clone(),
                         ci.arity,
-                        ci.module,
+                        ci.module.clone(),
                         Resolved::Global(ValKind::Ctor),
                         format!("constructor '{c}'"),
                     )
@@ -3876,7 +3881,7 @@ impl Infer<'_> {
             ("Prelude".to_owned(), raw)
         } else {
             match self.lookup_ctor(&raw) {
-                Ok(c) => (c.module, c.name),
+                Ok(c) => (c.module.clone(), c.name.clone()),
                 Err(e) => {
                     let ps = self.lookup_pat_syn(&raw).ok_or(e)?;
                     (ps.module, ps.name)
@@ -3942,9 +3947,9 @@ impl Infer<'_> {
         let (scheme, arity, res_module, resolved, label) = if let Ok(ci) = self.lookup_ctor(c) {
             ctor = Some(ci.clone());
             (
-                ci.scheme,
+                ci.scheme.clone(),
                 ci.arity,
-                ci.module,
+                ci.module.clone(),
                 Resolved::Global(ValKind::Ctor),
                 "constructor",
             )
@@ -4061,10 +4066,10 @@ impl Infer<'_> {
                 if let Ok(ci) = self.lookup_ctor(&c) {
                     ctor = Some(ci.clone());
                     (
-                        ci.scheme,
-                        ci.fields,
+                        ci.scheme.clone(),
+                        ci.fields.clone(),
                         ci.arity,
-                        ci.module,
+                        ci.module.clone(),
                         Resolved::Global(ValKind::Ctor),
                         "constructor",
                     )
@@ -5028,31 +5033,47 @@ impl Infer<'_> {
             let Some(s) = schemes.get(n).cloned() else {
                 continue;
             };
-            let stem = crate::lower::clean_hs_sym(n);
-            let params: Vec<String> = if top {
-                (0..s.preds.len())
-                    .map(|i| format!("_dict_{stem}_{i}"))
-                    .collect()
-            } else {
-                // A nested binding may have the same name.
-                s.preds
-                    .iter()
-                    .map(|_| {
-                        self.fresh_dict += 1;
-                        format!("_dict_{stem}_{}", self.fresh_dict)
-                    })
-                    .collect()
-            };
-            if top {
-                self.binding_dicts.insert(n.clone(), params.clone());
-            } else if let Some(c) = cl.first() {
-                self.local_dicts.insert(key(c), params.clone());
-            }
-            let cls: Vec<&CstNode> = cl.clone();
             let scoped = sig_scoped.get(n).map(Vec::as_slice).unwrap_or(&[]);
-            self.check_sig_scoped(n, &s, &params, scoped, None, &|st, t| st.clauses(&cls, t))?;
+            if top && self.defers {
+                self.pending.insert(n.clone(), scoped.to_vec());
+                continue;
+            }
+            self.check_signature(n, cl, &s, scoped, top)?;
         }
         Ok(())
+    }
+
+    /// Checks the function `n` with the equations `cl` against its signature `s`, which brings
+    /// the type variables `scoped` into scope.
+    fn check_signature(
+        &mut self,
+        n: &str,
+        cl: &[&CstNode],
+        s: &Scheme,
+        scoped: &[(String, Ty)],
+        top: bool,
+    ) -> R<()> {
+        let stem = crate::lower::clean_hs_sym(n);
+        let params: Vec<String> = if top {
+            (0..s.preds.len())
+                .map(|i| format!("_dict_{stem}_{i}"))
+                .collect()
+        } else {
+            // A nested binding may have the same name.
+            s.preds
+                .iter()
+                .map(|_| {
+                    self.fresh_dict += 1;
+                    format!("_dict_{stem}_{}", self.fresh_dict)
+                })
+                .collect()
+        };
+        if top {
+            self.binding_dicts.insert(n.to_owned(), params.clone());
+        } else if let Some(c) = cl.first() {
+            self.local_dicts.insert(key(c), params.clone());
+        }
+        self.check_sig_scoped(n, s, &params, scoped, None, &|st, t| st.clauses(cl, t))
     }
 
     /// Makes `schemes` visible: top-level ones in `own_top`, local ones in the innermost
@@ -5072,7 +5093,7 @@ impl Infer<'_> {
                     self.own_unsigned.insert((self.module.clone(), n.clone()));
                 }
                 if let Some(v) = self.own_top.get_mut(n) {
-                    v.scheme = s.clone();
+                    Arc::make_mut(v).scheme = s.clone();
                 }
                 continue;
             }
@@ -5579,91 +5600,202 @@ pub fn is_exported(root: &CstNode, raw: &str) -> bool {
     }
 }
 
+/// What the inference of a base library module leaves for its bodies that are inferred only if
+/// the program uses them (ADR 0283): the names in scope, and the instances that the module sees.
+#[derive(Default)]
+pub struct ModuleEnv {
+    module: String,
+    module_sym: String,
+    extensions: ExtensionSet,
+    scope: Scope,
+    own_top: BTreeMap<String, Arc<ValInfo>>,
+    /// The instances of each class. Those of later modules are not in it.
+    class_instances: BTreeMap<String, Vec<usize>>,
+    defaults: Vec<Ty>,
+    /// The functions with signatures, whose bodies are not inferred yet, with the type
+    /// variables that the signature brings into scope.
+    pending: BTreeMap<String, Vec<(String, Ty)>>,
+}
+
+/// A body of a base library module that is inferred on its own.
+#[derive(Clone, Copy, Debug)]
+pub enum LibBody<'a> {
+    /// The function of this name.
+    Fun(&'a str),
+    /// The default of a method, by class and with the body of the class.
+    Default(&'a str, &'a CstNode, &'a str),
+    /// A method of the instance with this index and this body.
+    Method(usize, &'a CstNode, &'a str),
+}
+
+impl ModuleEnv {
+    /// Whether the body of the function `name` waits for its first use.
+    pub fn is_pending(&self, name: &str) -> bool {
+        self.pending.contains_key(name)
+    }
+
+    /// Infers one body, which has the equations `clauses`.
+    pub fn infer_body(
+        &mut self,
+        prog: &Program,
+        body: LibBody,
+        clauses: &[&CstNode],
+    ) -> Result<TypeInfo, String> {
+        let mut inf = Infer::new(prog, std::mem::take(self));
+        match body {
+            LibBody::Fun(name) => {
+                let scheme = inf
+                    .own_top
+                    .get(name)
+                    .map(|v| v.scheme.clone())
+                    .ok_or_else(|| format!("internal: no signature of '{name}'"))?;
+                let scoped = inf.pending.get(name).cloned().unwrap_or_default();
+                inf.check_signature(name, clauses, &scheme, &scoped, true)?;
+            }
+            LibBody::Default(class, cb, m) => {
+                let sig = body_decls(cb).sigs.get(m).copied();
+                inf.check_default(class, cb, sig, m, clauses)?;
+            }
+            LibBody::Method(i, ib, m) => {
+                let sig = body_decls(ib).sigs.get(m).copied();
+                inf.check_instance_method(i, ib, sig, m, clauses)?;
+            }
+        }
+        inf.finish_constraints()?;
+        let mut info = TypeInfo::default();
+        inf.finish_bodies(&mut info)?;
+        *self = inf.into_env();
+        Ok(info)
+    }
+}
+
+impl<'p> Infer<'p> {
+    fn new(prog: &'p Program, env: ModuleEnv) -> Self {
+        Infer {
+            prog,
+            module: env.module,
+            module_sym: env.module_sym,
+            scope: env.scope,
+            own_top: env.own_top,
+            subst: Vec::new(),
+            levels: Vec::new(),
+            rigid: Vec::new(),
+            instantiated: Vec::new(),
+            uses_forall: false,
+            hint: None,
+            quantified_args: HashMap::new(),
+            level: 0,
+            wanted: Vec::new(),
+            evidence: Vec::new(),
+            given_scopes: vec![GivenScope::default()],
+            has_closed_scopes: false,
+            has_assumed_vars: false,
+            families: prog.families.clone(),
+            own_family_instances: Vec::new(),
+            reductions: std::cell::Cell::new(0),
+            has_class_equalities: prog.classes.values().any(|c| !c.equalities.is_empty()),
+            expanded: BTreeSet::new(),
+            stuck: Vec::new(),
+            here: (0, 0),
+            given_scope: 0,
+            solved: BTreeMap::new(),
+            led_to: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            class_instances: env.class_instances,
+            locals: Vec::new(),
+            local_numbers: Vec::new(),
+            next_local_number: 0,
+            local_fixities: Fixities::new(),
+            op_fixities: HashMap::new(),
+            scoped_tvars: BTreeMap::new(),
+            type_args: Vec::new(),
+            own_ctor_type_args: BTreeMap::new(),
+            own_unsigned: BTreeSet::new(),
+            occ_raw: Vec::new(),
+            wild_records_raw: Vec::new(),
+            lit_raw: Vec::new(),
+            litpat_raw: Vec::new(),
+            strlitpat_raw: Vec::new(),
+            lazy_raw: Vec::new(),
+            pat_bind_raw: Vec::new(),
+            enum_raw: Vec::new(),
+            do_raw: Vec::new(),
+            types_raw: Vec::new(),
+            binding_dicts: BTreeMap::new(),
+            local_dicts: HashMap::new(),
+            pattern_dicts: HashMap::new(),
+            pattern_givens: Vec::new(),
+            opened_patterns: 0,
+            local_groups: Vec::new(),
+            enclosing_group: None,
+            fixed_params: BTreeMap::new(),
+            unpassed: BTreeSet::new(),
+            defaults: env.defaults,
+            var_uses: Vec::new(),
+            fresh_dict: 0,
+            extensions: env.extensions,
+            new_instances: Vec::new(),
+            new_classes: BTreeMap::new(),
+            own_class_params: BTreeMap::new(),
+            imported_quals: BTreeSet::new(),
+            pat_syn_decls: Vec::new(),
+            own_pat_syns: Vec::new(),
+            foreign_types: BTreeMap::new(),
+            cases_lambdas: BTreeSet::new(),
+            synonym_updates: HashMap::new(),
+            bundled: BTreeMap::new(),
+            defers: false,
+            pending: env.pending,
+        }
+    }
+
+    fn into_env(self) -> ModuleEnv {
+        ModuleEnv {
+            module: self.module,
+            module_sym: self.module_sym,
+            extensions: self.extensions,
+            scope: self.scope,
+            own_top: self.own_top,
+            class_instances: self.class_instances,
+            defaults: self.defaults,
+            pending: self.pending,
+        }
+    }
+}
+
+/// The declarations in the body of a class or an instance.
+pub(crate) fn body_decls(body: &CstNode) -> Group<'_> {
+    let decls = body
+        .child_rule("BlockAfter")
+        .map(|b| b.child_rules("TopDecl"))
+        .unwrap_or_default();
+    group_decls(&decls)
+}
+
 /// Infers one module: adds its classes, instances and interface to `prog`, and returns
-/// what the lowering needs.
-pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> {
+/// what the lowering needs. With `defers`, the bodies of functions with signatures, of default
+/// methods and of instance methods are left for [`ModuleEnv::infer_body`].
+pub fn infer_module(
+    prog: &mut Program,
+    m: &ModSrc,
+    defers: bool,
+) -> Result<(TypeInfo, Option<ModuleEnv>), String> {
     let decls = top_decls(m.root);
     prog.fixities.extend(module_fixities(&m.name, &decls));
-    let mut inf = Infer {
-        prog,
+    let mut class_instances: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (id, i) in prog.instances.iter().enumerate() {
+        class_instances.entry(i.class.clone()).or_default().push(id);
+    }
+    let env = ModuleEnv {
         module: m.name.clone(),
         module_sym: m.sym.clone(),
-        scope: Scope::default(),
-        own_top: BTreeMap::new(),
-        subst: Vec::new(),
-        levels: Vec::new(),
-        rigid: Vec::new(),
-        instantiated: Vec::new(),
-        uses_forall: false,
-        hint: None,
-        quantified_args: HashMap::new(),
-        level: 0,
-        wanted: Vec::new(),
-        evidence: Vec::new(),
-        given_scopes: vec![GivenScope::default()],
-        has_closed_scopes: false,
-        has_assumed_vars: false,
-        families: prog.families.clone(),
-        own_family_instances: Vec::new(),
-        reductions: std::cell::Cell::new(0),
-        has_class_equalities: prog.classes.values().any(|c| !c.equalities.is_empty()),
-        expanded: BTreeSet::new(),
-        stuck: Vec::new(),
-        here: (0, 0),
-        given_scope: 0,
-        solved: BTreeMap::new(),
-        led_to: BTreeMap::new(),
-        failed: BTreeMap::new(),
-        class_instances: prog.instances.iter().enumerate().fold(
-            BTreeMap::new(),
-            |mut acc: BTreeMap<String, Vec<usize>>, (id, i)| {
-                acc.entry(i.class.clone()).or_default().push(id);
-                acc
-            },
-        ),
-        locals: Vec::new(),
-        local_numbers: Vec::new(),
-        next_local_number: 0,
-        local_fixities: Fixities::new(),
-        op_fixities: HashMap::new(),
-        scoped_tvars: BTreeMap::new(),
-        type_args: Vec::new(),
-        own_ctor_type_args: BTreeMap::new(),
-        own_unsigned: BTreeSet::new(),
-        occ_raw: Vec::new(),
-        wild_records_raw: Vec::new(),
-        lit_raw: Vec::new(),
-        litpat_raw: Vec::new(),
-        strlitpat_raw: Vec::new(),
-        lazy_raw: Vec::new(),
-        pat_bind_raw: Vec::new(),
-        enum_raw: Vec::new(),
-        do_raw: Vec::new(),
-        types_raw: Vec::new(),
-        binding_dicts: BTreeMap::new(),
-        local_dicts: HashMap::new(),
-        pattern_dicts: HashMap::new(),
-        pattern_givens: Vec::new(),
-        opened_patterns: 0,
-        local_groups: Vec::new(),
-        enclosing_group: None,
-        fixed_params: BTreeMap::new(),
-        unpassed: BTreeSet::new(),
-        defaults: vec![tcon("Prelude.Integer"), tcon("Prelude.Double")],
-        var_uses: Vec::new(),
-        fresh_dict: 0,
         extensions: m.extensions.clone(),
-        new_instances: Vec::new(),
-        new_classes: BTreeMap::new(),
-        own_class_params: BTreeMap::new(),
-        imported_quals: BTreeSet::new(),
-        pat_syn_decls: Vec::new(),
-        own_pat_syns: Vec::new(),
-        foreign_types: BTreeMap::new(),
-        cases_lambdas: BTreeSet::new(),
-        synonym_updates: HashMap::new(),
-        bundled: BTreeMap::new(),
+        class_instances,
+        defaults: vec![tcon("Prelude.Integer"), tcon("Prelude.Double")],
+        ..ModuleEnv::default()
     };
+    let mut inf = Infer::new(prog, env);
+    inf.defers = defers;
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
         for (cname, arg_ty, ty) in [
@@ -5674,7 +5806,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             ("F#", "GHC.Exts.Float#", "Prelude.Float"),
         ] {
             let scheme = Scheme::mono(fun(tcon(arg_ty), tcon(ty)));
-            let ci = CtorInfo {
+            let ci = Arc::new(CtorInfo {
                 name: cname.to_owned(),
                 module: "GHC.Exts".to_owned(),
                 type_name: ty.to_owned(),
@@ -5686,7 +5818,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 arity: 1,
                 is_infix: false,
                 siblings: vec![cname.to_owned()],
-            };
+            });
             inf.scope
                 .ctors
                 .entry(cname.to_owned())
@@ -5697,12 +5829,12 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 .entry(format!("GHC.Exts.{cname}"))
                 .or_default()
                 .push(ci);
-            let vi = ValInfo {
+            let vi = Arc::new(ValInfo {
                 name: cname.to_owned(),
                 module: "GHC.Exts".to_owned(),
                 scheme,
                 kind: ValKind::Ctor,
-            };
+            });
             inf.scope
                 .values
                 .entry(cname.to_owned())
@@ -5723,7 +5855,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             ],
             tcon("Data.ByteString.Internal.ByteString"),
         ));
-        let ci = CtorInfo {
+        let ci = Arc::new(CtorInfo {
             name: "BS".to_owned(),
             module: "Data.ByteString.Internal".to_owned(),
             type_name: "Data.ByteString.Internal.ByteString".to_owned(),
@@ -5735,7 +5867,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             arity: 2,
             is_infix: false,
             siblings: vec!["BS".to_owned()],
-        };
+        });
         inf.scope
             .ctors
             .entry("BS".to_owned())
@@ -5746,12 +5878,12 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             .entry("Data.ByteString.Internal.BS".to_owned())
             .or_default()
             .push(ci);
-        let vi = ValInfo {
+        let vi = Arc::new(ValInfo {
             name: "BS".to_owned(),
             module: "Data.ByteString.Internal".to_owned(),
             scheme,
             kind: ValKind::Ctor,
-        };
+        });
         inf.scope
             .values
             .entry("BS".to_owned())
@@ -5765,10 +5897,9 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     }
     let decl_info = inf.declare(m, &decls)?;
     inf.check_bindings(m, &decls, &decl_info)?;
-    let n_old = inf.prog.instances.len();
-    let info = inf.finish(n_old)?;
+    let info = inf.finish()?;
     let iface = inf.interface(m)?;
-    let own_ctors: Vec<CtorInfo> = inf
+    let own_ctors: Vec<Arc<CtorInfo>> = inf
         .scope
         .ctors
         .values()
@@ -5783,7 +5914,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     let unsigned = std::mem::take(&mut inf.own_unsigned);
     let families = std::mem::take(&mut inf.families);
     let family_instances = std::mem::take(&mut inf.own_family_instances);
-    drop(inf);
+    let env = inf.into_env();
     prog.families = families;
     for i in family_instances {
         let of_family = prog.family_instances.entry(i.family.clone());
@@ -5801,7 +5932,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         prog.pat_syns
             .insert((ps.module.clone(), ps.name.clone()), ps);
     }
-    Ok(info)
+    Ok((info, defers.then_some(env)))
 }
 
 struct DeclInfo<'a> {
@@ -5845,7 +5976,7 @@ impl<'p> Infer<'p> {
         }
         self.scope.add_ctor(
             ":".to_owned(),
-            CtorInfo {
+            Arc::new(CtorInfo {
                 name: ":".to_owned(),
                 module: "Prelude".to_owned(),
                 type_name: "[]".to_owned(),
@@ -5862,7 +5993,7 @@ impl<'p> Infer<'p> {
                 arity: 2,
                 is_infix: true,
                 siblings: vec!["[]".to_owned(), ":".to_owned()],
-            },
+            }),
         );
         for imp in imports.drain(..) {
             let mods: Vec<String> = imp.child_rules("ModId").iter().map(|x| text(x)).collect();
@@ -6194,12 +6325,12 @@ impl<'p> Infer<'p> {
                 .map_or(0, |h| h.1);
             self.own_top.insert(
                 n.clone(),
-                ValInfo {
+                Arc::new(ValInfo {
                     name: n.clone(),
                     module: self.module.clone(),
                     scheme: Scheme::mono(tcon("()")),
                     kind: ValKind::Fn { sym, arity },
-                },
+                }),
             );
         }
         for pb in &g.pats {
@@ -6210,12 +6341,12 @@ impl<'p> Infer<'p> {
                 let sym = fn_symbol(m, &n, exported);
                 self.own_top.insert(
                     n.clone(),
-                    ValInfo {
+                    Arc::new(ValInfo {
                         name: n.clone(),
                         module: self.module.clone(),
                         scheme: Scheme::mono(tcon("()")),
                         kind: ValKind::Fn { sym, arity: 0 },
-                    },
+                    }),
                 );
             }
         }
@@ -6231,12 +6362,12 @@ impl<'p> Infer<'p> {
             };
             self.own_top.insert(
                 d.name.clone(),
-                ValInfo {
+                Arc::new(ValInfo {
                     name: d.name,
                     module: self.module.clone(),
                     scheme,
                     kind,
-                },
+                }),
             );
         }
         for (n, te) in &g.sigs {
@@ -6247,7 +6378,7 @@ impl<'p> Infer<'p> {
             let has_def = self.own_top.contains_key(n);
             if has_def {
                 if let Some(v) = self.own_top.get_mut(n) {
-                    v.scheme = scheme;
+                    Arc::make_mut(v).scheme = scheme;
                 }
                 continue;
             }
@@ -6258,12 +6389,12 @@ impl<'p> Infer<'p> {
             }
             self.own_top.insert(
                 n.clone(),
-                ValInfo {
+                Arc::new(ValInfo {
                     name: n.clone(),
                     module: self.module.clone(),
                     scheme,
                     kind: ValKind::Prim,
-                },
+                }),
             );
         }
         // Instances.
@@ -6423,7 +6554,7 @@ impl<'p> Infer<'p> {
                 ty: funs(args.clone(), res.clone()),
             };
             self.check_unambiguous(cd, &cname, &scheme)?;
-            let ctor = CtorInfo {
+            let ctor = Arc::new(CtorInfo {
                 name: cname.clone(),
                 module: self.module.clone(),
                 type_name: qual.clone(),
@@ -6435,7 +6566,7 @@ impl<'p> Infer<'p> {
                 arity,
                 is_infix: cd.child_rule(INFIX_CON).is_some(),
                 siblings: siblings.clone(),
-            };
+            });
             if ctor.is_newtype && ctor.is_existential() {
                 return Err(format!(
                     "the constructor '{cname}' of a newtype cannot have type variables or a context of its own"
@@ -6464,7 +6595,7 @@ impl<'p> Infer<'p> {
                 }
                 self.own_top.insert(
                     f.clone(),
-                    ValInfo {
+                    Arc::new(ValInfo {
                         name: f.clone(),
                         module: self.module.clone(),
                         scheme: sel,
@@ -6472,7 +6603,7 @@ impl<'p> Infer<'p> {
                             sym: String::new(),
                             arity: 1,
                         },
-                    },
+                    }),
                 );
             }
             self.scope
@@ -6580,7 +6711,7 @@ impl<'p> Infer<'p> {
             if let Some(sym) = &builder_sym {
                 self.own_top.insert(
                     name.clone(),
-                    ValInfo {
+                    Arc::new(ValInfo {
                         name: name.clone(),
                         module: self.module.clone(),
                         scheme: scheme.clone(),
@@ -6588,7 +6719,7 @@ impl<'p> Infer<'p> {
                             sym: sym.clone(),
                             arity: params.len(),
                         },
-                    },
+                    }),
                 );
             }
             if is_record {
@@ -6602,7 +6733,7 @@ impl<'p> Infer<'p> {
                     };
                     self.own_top.insert(
                         f.clone(),
-                        ValInfo {
+                        Arc::new(ValInfo {
                             name: f.clone(),
                             module: self.module.clone(),
                             scheme: sel_scheme,
@@ -6610,7 +6741,7 @@ impl<'p> Infer<'p> {
                                 sym: String::new(),
                                 arity: 1,
                             },
-                        },
+                        }),
                     );
                 }
             }
@@ -6739,8 +6870,8 @@ impl<'p> Infer<'p> {
             if let Some(sym) = builder_sym
                 && let Some(v) = self.own_top.get_mut(&name)
             {
-                v.scheme = final_scheme.clone();
-                v.kind = ValKind::Fn {
+                Arc::make_mut(v).scheme = final_scheme.clone();
+                Arc::make_mut(v).kind = ValKind::Fn {
                     sym,
                     arity: params.len(),
                 };
@@ -6749,7 +6880,7 @@ impl<'p> Infer<'p> {
                 let (s_args, s_res) = split_fun(&final_scheme.ty, params.len());
                 for (f, ft) in params.iter().zip(s_args) {
                     if let Some(v) = self.own_top.get_mut(f) {
-                        v.scheme = Scheme {
+                        Arc::make_mut(v).scheme = Scheme {
                             ngen: final_scheme.ngen,
                             preds: Vec::new(),
                             equalities: Vec::new(),
@@ -6883,14 +7014,14 @@ impl<'p> Infer<'p> {
             self.check_unambiguous(sig, mn, &scheme)?;
             self.own_top.insert(
                 mn.clone(),
-                ValInfo {
+                Arc::new(ValInfo {
                     name: mn.clone(),
                     module: self.module.clone(),
                     scheme,
                     kind: ValKind::Method {
                         class: qual.clone(),
                     },
-                },
+                }),
             );
         }
         self.has_class_equalities |= !equalities.is_empty();
@@ -7111,7 +7242,7 @@ impl<'p> Infer<'p> {
             let exported = is_exported(m.root, &f);
             let sym = fn_symbol(m, &f, exported);
             if let Some(v) = self.own_top.get_mut(&f) {
-                v.kind = ValKind::Fn { sym, arity: 1 };
+                Arc::make_mut(v).kind = ValKind::Fn { sym, arity: 1 };
             }
         }
         let binds: Vec<&CstNode> = decls
@@ -7147,17 +7278,35 @@ impl<'p> Infer<'p> {
         self.check_pat_syns(false)?;
         // Class default methods.
         for (class, cb) in &di.classes {
-            self.check_defaults(class, cb)?;
+            if self.defers {
+                continue;
+            }
+            let g = body_decls(cb);
+            for (mn, cl) in &g.funs {
+                self.check_default(class, cb, g.sigs.get(mn).copied(), mn, cl)?;
+            }
         }
         // Instance methods.
         for (idx, ib) in &di.instances {
-            self.check_instance(*idx, ib)?;
+            self.check_superclasses(*idx, ib)?;
+            if self.defers {
+                continue;
+            }
+            let g = body_decls(ib);
+            for (mn, cl) in &g.funs {
+                self.check_instance_method(*idx, ib, g.sigs.get(mn).copied(), mn, cl)?;
+            }
         }
+        self.finish_constraints()
+    }
+
+    /// Decides what the inferred bodies left open.
+    fn finish_constraints(&mut self) -> R<()> {
         // Remaining constraints at the top level are defaulted.
         let mut ps = Vec::new();
         self.solve_top(&mut ps)?;
         self.fix_local_groups();
-        Ok(())
+        self.check_reductions()
     }
 
     /// The `default` declaration of the module.
@@ -7214,50 +7363,52 @@ impl<'p> Infer<'p> {
         self.first_failure(Ok(()))
     }
 
-    fn check_defaults(&mut self, class: &str, cb: &CstNode) -> R<()> {
+    /// Checks the default of the method `mn` with the signature `sig`, which has the equations
+    /// `cl` in the class body `cb`.
+    fn check_default(
+        &mut self,
+        class: &str,
+        cb: &CstNode,
+        sig: Option<&CstNode>,
+        mn: &str,
+        cl: &[&CstNode],
+    ) -> R<()> {
         let ci = self.class_info(class)?.clone();
-        let Some(ba) = cb.child_rule("BlockAfter") else {
-            return Ok(());
-        };
-        let tds = ba.child_rules("TopDecl");
-        let g = group_decls(&tds);
+        let (_, ms) =
+            ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
+                format!("'{mn}' is not a method of class '{}'", class_display(class))
+            })?;
         // The variables of the class, and of the `forall` of the method, are in scope.
         let scoped = self.extensions.is_on("ScopedTypeVariables");
         let params = cb.child_rules("TyParam");
         let params = params.iter().filter_map(|p| p.child_rule("VarId"));
-        let params: Vec<String> = params.map(text).filter(|_| scoped).collect();
-        for (mn, cl) in &g.funs {
-            let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
-                format!("'{mn}' is not a method of class '{}'", class_display(class))
-            })?;
-            let of_method = g.sigs.get(mn).and_then(|te| te.child_rule("Forall"));
-            let of_method = of_method.map(forall_vars).unwrap_or_default();
-            let vars = params.iter().cloned().zip((0..).map(Ty::Gen));
-            let vars: Vec<(String, Ty)> = vars
-                .chain(of_method.into_iter().zip((ci.params..).map(Ty::Gen)))
-                .collect();
-            let mut preds = vec![Pred {
-                class: class.to_owned(),
-                args: (0..ci.params).map(Ty::Gen).collect(),
-            }];
-            preds.extend(ms.preds.clone());
-            let scheme = Scheme {
-                ngen: ms.ngen,
-                preds,
-                equalities: ms.equalities.clone(),
-                ty: ms.ty.clone(),
-            };
-            let mut dparams = vec!["_cls_dict".to_owned()];
-            dparams.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
-            let cls = cl.clone();
-            self.check_sig_scoped(mn, &scheme, &dparams, &vars, None, &|st, t| {
-                st.clauses(&cls, t)
-            })?;
-        }
-        Ok(())
+        let params = params.map(text).filter(|_| scoped);
+        let of_method = sig.and_then(|te| te.child_rule("Forall"));
+        let of_method = of_method.map(forall_vars).unwrap_or_default();
+        let vars: Vec<(String, Ty)> = params
+            .zip((0..).map(Ty::Gen))
+            .chain(of_method.into_iter().zip((ci.params..).map(Ty::Gen)))
+            .collect();
+        let mut preds = vec![Pred {
+            class: class.to_owned(),
+            args: (0..ci.params).map(Ty::Gen).collect(),
+        }];
+        preds.extend(ms.preds.clone());
+        let scheme = Scheme {
+            ngen: ms.ngen,
+            preds,
+            equalities: ms.equalities.clone(),
+            ty: ms.ty.clone(),
+        };
+        let mut dparams = vec!["_cls_dict".to_owned()];
+        dparams.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
+        self.check_sig_scoped(mn, &scheme, &dparams, &vars, None, &|st, t| {
+            st.clauses(cl, t)
+        })
     }
 
-    fn check_instance(&mut self, idx: usize, ib: &CstNode) -> R<()> {
+    /// Finds the evidence for the superclasses of the instance `idx`, declared by `ib`.
+    fn check_superclasses(&mut self, idx: usize, ib: &CstNode) -> R<()> {
         let inst = self.instance(idx).clone();
         let ci = self.class_info(&inst.class)?.clone();
         let params: Vec<String> = (0..inst.context.len())
@@ -7318,73 +7469,6 @@ impl<'p> Infer<'p> {
         let n = self.prog.instances.len();
         if idx >= n {
             self.new_instances[idx - n].supers = supers;
-        }
-        // Methods.
-        let Some(ba) = ib.child_rule("BlockAfter") else {
-            return Ok(());
-        };
-        let tds = ba.child_rules("TopDecl");
-        let g = group_decls(&tds);
-        let head_vars = if self.extensions.is_on("ScopedTypeVariables") {
-            self.instance_vars_in_scope(ib)?
-        } else {
-            BTreeMap::new()
-        };
-        for (mn, cl) in &g.funs {
-            let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
-                format!(
-                    "'{mn}' is not a method of class '{}'",
-                    class_display(&inst.class)
-                )
-            })?;
-            // forall inst vars, method vars. ctx, method_ctx => method type at the head.
-            let shift = inst.ngen;
-            let subst_gen = |i: u32| match inst.heads.get(i as usize) {
-                Some(head) => head.clone(),
-                None => Ty::Gen(i - ci.params + shift),
-            };
-            let mty = ms.ty.map_gen(&subst_gen);
-            let mut preds = inst.context.clone();
-            for p in &ms.preds {
-                preds.push(p.map(|t| t.map_gen(&subst_gen)));
-            }
-            let mut all_params = params.clone();
-            all_params.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
-            let scheme = Scheme {
-                ngen: shift + ms.ngen - ci.params,
-                preds,
-                equalities: inst
-                    .equalities
-                    .iter()
-                    .cloned()
-                    .chain(map_equalities(&ms.equalities, |t| t.map_gen(&subst_gen)))
-                    .collect(),
-                ty: mty,
-            };
-            let cls = cl.clone();
-            let what = format!("{}.{mn}", display_constraint(&inst.class, &inst.heads));
-            // The method may use its own instance, whatever other instances there are.
-            let own = Pred {
-                class: inst.class.clone(),
-                args: inst.heads.clone(),
-            };
-            let own_dict = Dict::Inst {
-                inst: idx,
-                args: params.iter().cloned().map(Dict::Param).collect(),
-            };
-            let mut vars = head_vars.clone();
-            if let Some(te) = g.sigs.get(mn) {
-                self.instance_signature(mn, te, &scheme, inst.ngen, &mut vars)?;
-            }
-            let vars: Vec<(String, Ty)> = vars.into_iter().collect();
-            self.check_sig_scoped(
-                &what,
-                &scheme,
-                &all_params,
-                &vars,
-                Some((&own, &own_dict)),
-                &|st, t| st.clauses(&cls, t),
-            )?;
         }
         Ok(())
     }
@@ -7459,14 +7543,84 @@ impl<'p> Infer<'p> {
         Ok(())
     }
 
-    fn finish(&mut self, _n_old: usize) -> R<TypeInfo> {
-        self.check_reductions()?;
-        let mut info = TypeInfo {
-            is_strict: self.extensions.is_on("Strict"),
-            quantified_args: std::mem::take(&mut self.quantified_args),
-            foreign: self.foreign_types.clone(),
-            ..TypeInfo::default()
+    /// Checks the method `mn` of the instance `idx`, which has the equations `cl` and maybe the
+    /// signature `sig` in the instance body `ib`.
+    fn check_instance_method(
+        &mut self,
+        idx: usize,
+        ib: &CstNode,
+        sig: Option<&CstNode>,
+        mn: &str,
+        cl: &[&CstNode],
+    ) -> R<()> {
+        let inst = self.instance(idx).clone();
+        let ci = self.class_info(&inst.class)?.clone();
+        let params: Vec<String> = (0..inst.context.len())
+            .map(|i| format!("_ctx{i}"))
+            .collect();
+        let (_, ms) = ci.methods.iter().find(|(n, _)| n == mn).ok_or_else(|| {
+            format!(
+                "'{mn}' is not a method of class '{}'",
+                class_display(&inst.class)
+            )
+        })?;
+        // forall inst vars, method vars. ctx, method_ctx => method type at the head.
+        let shift = inst.ngen;
+        let subst_gen = |i: u32| match inst.heads.get(i as usize) {
+            Some(head) => head.clone(),
+            None => Ty::Gen(i - ci.params + shift),
         };
+        let mty = ms.ty.map_gen(&subst_gen);
+        let mut preds = inst.context.clone();
+        for p in &ms.preds {
+            preds.push(p.map(|t| t.map_gen(&subst_gen)));
+        }
+        let mut all_params = params.clone();
+        all_params.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
+        let scheme = Scheme {
+            ngen: shift + ms.ngen - ci.params,
+            preds,
+            equalities: inst
+                .equalities
+                .iter()
+                .cloned()
+                .chain(map_equalities(&ms.equalities, |t| t.map_gen(&subst_gen)))
+                .collect(),
+            ty: mty,
+        };
+        let what = format!("{}.{mn}", display_constraint(&inst.class, &inst.heads));
+        // The method may use its own instance, whatever other instances there are.
+        let own = Pred {
+            class: inst.class.clone(),
+            args: inst.heads.clone(),
+        };
+        let own_dict = Dict::Inst {
+            inst: idx,
+            args: params.iter().cloned().map(Dict::Param).collect(),
+        };
+        let mut vars = if self.extensions.is_on("ScopedTypeVariables") {
+            self.instance_vars_in_scope(ib)?
+        } else {
+            BTreeMap::new()
+        };
+        if let Some(te) = sig {
+            self.instance_signature(mn, te, &scheme, inst.ngen, &mut vars)?;
+        }
+        let vars: Vec<(String, Ty)> = vars.into_iter().collect();
+        self.check_sig_scoped(
+            &what,
+            &scheme,
+            &all_params,
+            &vars,
+            Some((&own, &own_dict)),
+            &|st, t| st.clauses(cl, t),
+        )
+    }
+
+    /// What the lowering needs about the bodies that were inferred.
+    fn finish_bodies(&mut self, info: &mut TypeInfo) -> R<()> {
+        info.is_strict = self.extensions.is_on("Strict");
+        info.quantified_args = std::mem::take(&mut self.quantified_args);
         for (k, name, module, res, ids, ty) in std::mem::take(&mut self.occ_raw) {
             let dicts = ids
                 .iter()
@@ -7545,6 +7699,17 @@ impl<'p> Infer<'p> {
         info.binding_dicts = std::mem::take(&mut self.binding_dicts);
         info.local_dicts = std::mem::take(&mut self.local_dicts);
         info.pattern_dicts = std::mem::take(&mut self.pattern_dicts);
+        info.cases_lambdas = std::mem::take(&mut self.cases_lambdas);
+        info.synonym_updates = std::mem::take(&mut self.synonym_updates);
+        Ok(())
+    }
+
+    fn finish(&mut self) -> R<TypeInfo> {
+        let mut info = TypeInfo {
+            foreign: self.foreign_types.clone(),
+            ..TypeInfo::default()
+        };
+        self.finish_bodies(&mut info)?;
         let n = self.prog.instances.len();
         info.module_instances = (n..n + self.new_instances.len()).collect();
         info.fn_syms = self
@@ -7555,8 +7720,6 @@ impl<'p> Infer<'p> {
                 _ => None,
             })
             .collect();
-        info.cases_lambdas = std::mem::take(&mut self.cases_lambdas);
-        info.synonym_updates = std::mem::take(&mut self.synonym_updates);
         info.pat_syns = self
             .own_pat_syns
             .iter()

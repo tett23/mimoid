@@ -43,7 +43,7 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The expected values were of the solver before stage 1 (`eed9f81`), and root ADR 0185 and
-/// ADR 0236 changed them with the base library. They change with it: take them again, then, at the commit before
+/// ADR 0236 and the loops of the list functions changed them with the base library. They change with it: take them again, then, at the commit before
 /// and after the change of the solver.
 #[test]
 fn adr0221_i11_single_parameter_output_is_unchanged() {
@@ -114,7 +114,7 @@ main = do
     );
     assert_eq!(
         shape(&out.core),
-        (378, 5_639_473_282_175_857_402, 14_480_906_387_265_928_523)
+        (376, 10_782_989_967_578_906_014, 14_480_906_387_265_928_523)
     );
 }
 

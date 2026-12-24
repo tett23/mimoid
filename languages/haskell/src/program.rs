@@ -13,8 +13,8 @@ use crate::extensions::{
 use crate::ffi::HaskellFfi;
 use crate::infer::families::{family_result, head_and_args, map_equalities};
 use crate::infer::{
-    Candidate, Choice, ModSrc, Program, choose_instance, imports_of, infer_module,
-    instance_context, match_heads,
+    Candidate, Choice, ModSrc, ModuleEnv, Program, choose_instance, funbind_head, imports_of,
+    infer_module, instance_context, match_heads, top_decls,
 };
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
@@ -23,8 +23,10 @@ use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::slice::from_ref;
+use std::sync::Arc;
 
 /// Policy controlling which Haskell language subset is accepted for user modules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -717,6 +719,8 @@ pub struct Analyzed {
     pub root: CstNode,
     pub info: TypeInfo,
     pub inline_hints: BTreeMap<String, InlineHint>,
+    /// What the bodies need that are inferred at their first use (ADR 0283).
+    pub env: Option<RefCell<ModuleEnv>>,
 }
 
 /// Type-checks the user sources with the base library modules they import, in import
@@ -915,7 +919,7 @@ fn inject_external_symbols(
         let arity = scheme.ty.arity();
         iface.values.insert(
             sym.name.clone(),
-            ValInfo {
+            Arc::new(ValInfo {
                 name: sym.name.clone(),
                 module: mod_name.to_owned(),
                 scheme,
@@ -923,7 +927,7 @@ fn inject_external_symbols(
                     sym: sym.core_symbol.clone(),
                     arity,
                 },
-            },
+            }),
         );
     }
 }
@@ -1114,12 +1118,15 @@ fn analyze_sources(
     options: &HaskellCompileOptions,
 ) -> Result<(Program, Vec<Analyzed>), String> {
     let lp = load_sources(files, options, &mut parse_preprocessed)?;
-    analyze_loaded(lp, options)
+    analyze_loaded(lp, options, false)
 }
 
+/// With `only_used`, the bodies of the base library that have known types wait for the lowering,
+/// which infers those that the program uses (ADR 0283).
 fn analyze_loaded(
     lp: LoadedProgram,
     options: &HaskellCompileOptions,
+    only_used: bool,
 ) -> Result<(Program, Vec<Analyzed>), String> {
     let LoadedProgram {
         loaded,
@@ -1129,8 +1136,8 @@ fn analyze_loaded(
     let order = topo_order(&loaded, &ext, &external_modules)?;
     let mut prog = Program::default();
     inject_external_symbols(&mut prog.ifaces, &options.external_symbols, false);
-    let mut mods = Vec::new();
     let mut loaded: Vec<Option<Loaded>> = loaded.into_iter().map(Some).collect();
+    let mut mods = Vec::new();
     for i in order {
         let l = loaded[i].take().ok_or("a module is ordered twice")?;
         let sym = clean_hs_sym(if l.root.child_rule("ModId").is_some() {
@@ -1145,13 +1152,14 @@ fn analyze_loaded(
             is_lib: l.is_lib,
             extensions: ext.get(&l.name).cloned().unwrap_or_default(),
         };
-        let ti = infer_module(&mut prog, &m).map_err(|e| {
-            if l.is_lib {
-                format!("in the base library module {}: {e}", l.name)
-            } else {
-                e
-            }
-        })?;
+        let (ti, env) =
+            infer_module(&mut prog, &m, only_used && l.is_lib && i != 0).map_err(|e| {
+                if l.is_lib {
+                    format!("in the base library module {}: {e}", l.name)
+                } else {
+                    e
+                }
+            })?;
         if l.name == "Prelude" {
             inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
         }
@@ -1163,6 +1171,7 @@ fn analyze_loaded(
             root: l.root,
             info: ti,
             inline_hints: l.inline_hints,
+            env: env.map(RefCell::new),
         });
     }
     let parts: Vec<_> = mods
@@ -1453,7 +1462,44 @@ fn compile_loaded_with_options_and_exports(
     options: &HaskellCompileOptions,
     exports: &[String],
 ) -> Result<HaskellCompileOutput, String> {
-    let (prog, mods) = analyze_loaded(lp, options)?;
+    // Without a function to start from, a caller can use every function.
+    let only_used = !exports.is_empty() || lp.loaded.first().is_some_and(|l| has_main(&l.root));
+    Ok(compile_bodies(lp, options, exports, only_used)?.0)
+}
+
+fn has_main(root: &CstNode) -> bool {
+    top_decls(root)
+        .iter()
+        .filter_map(|td| td.child_rule("FunBind"))
+        .any(|fb| funbind_head(fb).is_some_and(|(n, _)| n == "main"))
+}
+
+/// For the tests of ADR 0283: compiles with every body of the base library if `all`, and also
+/// returns the number of the functions of the base library that were made at their first use.
+/// The files after the first count as modules of the base library.
+#[doc(hidden)]
+pub fn compile_with_bodies<I: ToSourceText>(
+    files: &[I],
+    options: &HaskellCompileOptions,
+    all: bool,
+) -> Result<(HaskellCompileOutput, usize), String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    with_compile_stack(|| {
+        let mut lp = load_sources(&sources, options, &mut parse_preprocessed)?;
+        for l in lp.loaded.iter_mut().take(sources.len()).skip(1) {
+            l.is_lib = true;
+        }
+        compile_bodies(lp, options, &[], !all)
+    })
+}
+
+fn compile_bodies(
+    lp: LoadedProgram,
+    options: &HaskellCompileOptions,
+    exports: &[String],
+    only_used: bool,
+) -> Result<(HaskellCompileOutput, usize), String> {
+    let (prog, mods) = analyze_loaded(lp, options, only_used)?;
     let entry_name = mods
         .iter()
         .find(|m| m.is_entry)
@@ -1470,10 +1516,11 @@ fn compile_loaded_with_options_and_exports(
             root: &m.root,
             info: &m.info,
             inline_hints: &m.inline_hints,
+            env: m.env.as_ref(),
         })
         .collect();
-    let (core, ffi) =
-        crate::lower::lower_program_with_ffi(&prog, &lms, exports, options.keep_all_instances)?;
+    let (core, ffi, lowered) =
+        crate::lower::lower_used_program(&prog, &lms, exports, options.keep_all_instances)?;
     // ADR 0240: list only the instances whose dictionary the drop of ADR 0178 left.
     let defined: BTreeSet<&str> = core.funcs.iter().map(|f| f.name.as_str()).collect();
     interface.instances = interface
@@ -1482,11 +1529,12 @@ fn compile_loaded_with_options_and_exports(
         .filter(|i| defined.contains(i.core_symbol.as_str()))
         .cloned()
         .collect();
-    Ok(HaskellCompileOutput {
+    let output = HaskellCompileOutput {
         interface,
         core,
         ffi,
-    })
+    };
+    Ok((output, lowered))
 }
 
 #[cfg(test)]
@@ -1544,7 +1592,7 @@ mod tests {
         let files = [SourceText::utf8("Main.hs", source)];
         let prog = with_compile_stack(move || {
             let loaded = load_sources(&files, &options, &mut parse_preprocessed)?;
-            Ok(analyze_loaded(loaded, &options)?.0)
+            Ok(analyze_loaded(loaded, &options, false)?.0)
         })
         .expect("the base library");
         let mut hidden = Vec::new();

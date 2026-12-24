@@ -7,14 +7,15 @@ use super::{
 use super::{ExportItemSpec, SubSpec, is_conname};
 use crate::types::{base_of, split_qual};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The scope that derived instances use. No source can name it.
 const DERIVE_SCOPE: &str = "MimoidDerive.";
 
 /// The entities in scope under any name, qualified or not, by the unqualified name.
 struct InScope<'a> {
-    values: BTreeMap<&'a str, Vec<&'a ValInfo>>,
-    ctors: BTreeMap<&'a str, Vec<&'a CtorInfo>>,
+    values: BTreeMap<&'a str, Vec<&'a Arc<ValInfo>>>,
+    ctors: BTreeMap<&'a str, Vec<&'a Arc<CtorInfo>>>,
     pat_syns: BTreeMap<&'a str, Vec<&'a PatSynInfo>>,
 }
 
@@ -28,7 +29,7 @@ fn by_base_name<T>(scope: &BTreeMap<String, Vec<T>>) -> BTreeMap<&str, Vec<&T>> 
     out
 }
 
-fn same_ctor(a: &CtorInfo, b: &CtorInfo) -> bool {
+fn same_ctor(a: &Arc<CtorInfo>, b: &Arc<CtorInfo>) -> bool {
     a.name == b.name && a.module == b.module && a.type_name == b.type_name
 }
 
@@ -73,7 +74,7 @@ impl Infer<'_> {
     }
 
     /// The constructors of a data type, in scope or not.
-    fn ctors_of(&self, t: &TypeEntity) -> Vec<&CtorInfo> {
+    fn ctors_of(&self, t: &TypeEntity) -> Vec<&Arc<CtorInfo>> {
         let TypeEntity::Data { qual, ctors, .. } = t else {
             return Vec::new();
         };
@@ -92,12 +93,12 @@ impl Infer<'_> {
     }
 
     /// Whether `v` is the selector function of a field of the data type `qual`.
-    fn is_field_of(&self, v: &ValInfo, qual: &str) -> bool {
+    fn is_field_of(&self, v: &Arc<ValInfo>, qual: &str) -> bool {
         let (args, _) = split_fun(&v.scheme.ty, 1);
         if args.first().and_then(|a| a.head_con()) != Some(qual) {
             return false;
         }
-        let has_field = |c: &CtorInfo| {
+        let has_field = |c: &Arc<CtorInfo>| {
             c.module == v.module && c.type_name == qual && c.fields.contains(&v.name)
         };
         if v.module == self.module {
@@ -112,7 +113,7 @@ impl Infer<'_> {
         }
     }
 
-    fn is_field(&self, v: &ValInfo) -> bool {
+    fn is_field(&self, v: &Arc<ValInfo>) -> bool {
         let (args, _) = split_fun(&v.scheme.ty, 1);
         args.first()
             .and_then(|a| a.head_con())
@@ -121,13 +122,13 @@ impl Infer<'_> {
 
     /// Whether `v` is a field of another type of the module that declares the type `qual`.
     /// The table of values has only the last field of a name.
-    fn is_field_beside(&self, v: &ValInfo, qual: &str) -> bool {
+    fn is_field_beside(&self, v: &Arc<ValInfo>, qual: &str) -> bool {
         split_qual(qual).is_some_and(|(m, _)| m == v.module) && self.is_field(v)
     }
 
     /// Two types can have a field of the same name (`DuplicateRecordFields`). The table keeps
     /// the later one.
-    fn export_value(&self, iface: &mut ModIface, name: &str, v: &ValInfo) -> R<()> {
+    fn export_value(&self, iface: &mut ModIface, name: &str, v: &Arc<ValInfo>) -> R<()> {
         if let Some(old) = iface.values.get(name)
             && !same_val(old, v)
             && !self.is_field(old)
@@ -139,7 +140,7 @@ impl Infer<'_> {
         Ok(())
     }
 
-    fn export_ctor(iface: &mut ModIface, name: &str, c: &CtorInfo) -> R<()> {
+    fn export_ctor(iface: &mut ModIface, name: &str, c: &Arc<CtorInfo>) -> R<()> {
         if iface.ctors.get(name).is_some_and(|old| !same_ctor(old, c))
             || iface.pat_syns.contains_key(name)
         {
@@ -218,7 +219,7 @@ impl Infer<'_> {
         Ok(())
     }
 
-    fn own_ctors(&self) -> impl Iterator<Item = &CtorInfo> {
+    fn own_ctors(&self) -> impl Iterator<Item = &Arc<CtorInfo>> {
         self.scope
             .ctors
             .iter()
@@ -265,13 +266,13 @@ impl Infer<'_> {
             let unq = k.strip_prefix(&prefix)?;
             split_qual(unq).is_none().then(|| unq.to_owned())
         };
-        let value_in_both = |n: &str, v: &ValInfo| {
+        let value_in_both = |n: &str, v: &Arc<ValInfo>| {
             self.scope
                 .values
                 .get(n)
                 .is_some_and(|vs| vs.iter().any(|u| same_val(u, v)))
         };
-        let ctor_in_both = |n: &str, c: &CtorInfo| {
+        let ctor_in_both = |n: &str, c: &Arc<CtorInfo>| {
             self.scope
                 .ctors
                 .get(n)
@@ -324,13 +325,13 @@ impl Infer<'_> {
     }
 
     /// The values that `raw` names. `R.f` in the module `R` is its own `f`.
-    pub(super) fn values_named(&self, raw: &str) -> Vec<&ValInfo> {
+    pub(super) fn values_named(&self, raw: &str) -> Vec<&Arc<ValInfo>> {
         let own = match split_qual(raw) {
             Some((q, base)) if q == self.module => self.own_top.get(base),
             Some(_) => None,
             None => self.own_top.get(raw),
         };
-        let mut out: Vec<&ValInfo> = own.into_iter().collect();
+        let mut out: Vec<&Arc<ValInfo>> = own.into_iter().collect();
         for v in self.scope.values.get(raw).into_iter().flatten() {
             if !out.iter().any(|o| same_val(o, v)) {
                 out.push(v);
@@ -505,7 +506,7 @@ impl Infer<'_> {
                 Self::export_type(iface, name, family, [])?;
                 return Ok(true);
             }
-            let ctors: Vec<&CtorInfo> = if qualified {
+            let ctors: Vec<&Arc<CtorInfo>> = if qualified {
                 self.scope.ctors.get(raw).into_iter().flatten().collect()
             } else {
                 scope.ctors.get(name).cloned().unwrap_or_default()
@@ -529,7 +530,7 @@ impl Infer<'_> {
             bundled.push(name.to_owned());
             return Ok(true);
         }
-        let values: Vec<&ValInfo> = if qualified {
+        let values: Vec<&Arc<ValInfo>> = if qualified {
             self.values_named(raw)
         } else {
             scope.values.get(name).cloned().unwrap_or_default()
@@ -617,6 +618,6 @@ impl Infer<'_> {
     }
 }
 
-fn is_method_of(v: &ValInfo, class: &str) -> bool {
+fn is_method_of(v: &Arc<ValInfo>, class: &str) -> bool {
     matches!(&v.kind, ValKind::Method { class: c } if c == class)
 }
