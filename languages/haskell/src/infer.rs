@@ -7,6 +7,7 @@
 
 mod exports;
 pub(crate) mod families;
+pub(crate) mod fundeps;
 pub(crate) mod kinds;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
@@ -15,6 +16,7 @@ use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
 use crate::types::*;
+use fundeps::Stuck;
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -218,6 +220,8 @@ pub struct Program {
     /// The classes of every module, by qualified name.
     pub classes: BTreeMap<String, ClassInfo>,
     pub instances: Vec<InstInfo>,
+    /// The modules that each module imports.
+    pub imports: BTreeMap<String, Vec<String>>,
     /// The symbols of the default methods, by qualified class name and method.
     pub default_syms: BTreeMap<(String, String), String>,
     /// The symbols of the methods that instances define, by instance and method.
@@ -852,7 +856,15 @@ pub struct Infer<'p> {
     extensions: ExtensionSet,
     /// Instances added by this module: (index in the extended list, info).
     new_instances: Vec<InstInfo>,
+    /// Where the source has each of `new_instances`.
+    instance_places: Vec<Place>,
     new_classes: BTreeMap<String, ClassInfo>,
+    /// The classes that have a functional dependency or a superclass that leads to one.
+    dependent_classes: BTreeSet<String>,
+    /// The modules that this module imports.
+    imports: Vec<String>,
+    /// The types of constructors whose variables are checked after the classes are declared.
+    unchecked_ctors: Vec<(Place, String, Scheme)>,
     /// The number of parameters of the classes of this module, also of those not yet in
     /// `new_classes`: a signature may use a class that is declared below.
     own_class_params: BTreeMap<String, usize>,
@@ -918,6 +930,14 @@ impl<'p> Infer<'p> {
         self.uses_forall && go(self, t)
     }
 
+    fn fresh_at(&mut self, level: u32) -> Ty {
+        let t = self.fresh_instance();
+        if let Ty::Var(v) = t {
+            self.levels[v as usize] = level;
+        }
+        t
+    }
+
     fn fresh_rigid(&mut self) -> Ty {
         let t = self.fresh();
         if let Ty::Var(v) = t {
@@ -944,10 +964,24 @@ impl<'p> Infer<'p> {
     }
 
     fn zonk(&self, t: &Ty) -> Ty {
-        match self.prune(t) {
-            Ty::App(a, b) => tapp(self.zonk(&a), self.zonk(&b)),
+        match t {
+            Ty::Var(v) => match &self.subst[*v as usize] {
+                Some(t) => self.zonk(t),
+                None if self.has_assumed_vars => match self.assumed_var(*v) {
+                    Some(t) => self.zonk(&t),
+                    None => t.clone(),
+                },
+                None => t.clone(),
+            },
+            Ty::App(..) | Ty::Con(_)
+                if self.family_app(t).is_some()
+                    && let Some(t) = self.reduce(t) =>
+            {
+                self.zonk(&t)
+            }
+            Ty::App(a, b) => tapp(self.zonk(a), self.zonk(b)),
             Ty::Forall(q) => q.map(&|t| self.zonk(t)),
-            t => t,
+            t => t.clone(),
         }
     }
 
@@ -2155,7 +2189,7 @@ impl Infer<'_> {
                 return Ok(());
             }
             let mut progressed = false;
-            let mut ambiguous = Vec::new();
+            let mut stuck = Vec::new();
             for w in now {
                 if self.failed.contains_key(&w.root) {
                     continue;
@@ -2166,15 +2200,45 @@ impl Infer<'_> {
                 progressed |= !flex.is_empty() && self.want_superclass_equalities(&w, &p);
                 let solved = self.solve_one(&w, &p, &flex);
                 self.given_scope = here;
-                match solved {
-                    Ok(false) => {}
-                    solved => {
-                        if let Err(e) = solved {
-                            self.fail(&w, e);
-                        }
+                let error = match solved {
+                    Ok(true) => {
                         progressed = true;
                         continue;
                     }
+                    Ok(false) => None,
+                    Err(e) => Some(e),
+                };
+                stuck.push(Stuck {
+                    wanted: w,
+                    pred: p,
+                    flex,
+                    error,
+                });
+            }
+            if stuck
+                .iter()
+                .any(|s| self.dependent_classes.contains(&s.pred.class))
+            {
+                if progressed || self.improve(&stuck) {
+                    // Dependencies may still decide type variables of the others.
+                    let rest = std::mem::take(&mut self.wanted);
+                    self.wanted = stuck.into_iter().map(|s| s.wanted).chain(rest).collect();
+                    continue;
+                }
+                if !quantify.is_empty() {
+                    self.keep_determined(&stuck, level, &mut quantify, allow_params);
+                }
+            }
+            let mut ambiguous = Vec::new();
+            for s in stuck {
+                let (w, p, flex) = (s.wanted, s.pred, s.flex);
+                if let Some(e) = s.error {
+                    self.fail(&w, e);
+                    progressed = true;
+                    continue;
+                }
+                if self.failed.contains_key(&w.root) {
+                    continue;
                 }
                 // The type of a binding does not have the equalities that only a scope in it
                 // could decide.
@@ -2231,7 +2295,8 @@ impl Infer<'_> {
     }
 
     /// Solves `w`, which is `p` with the undecided variables `flex`, from the assumptions or
-    /// with an instance. `false` if that has to wait for the variables.
+    /// with an instance. `false` if that has to wait for the variables. A constraint that is
+    /// over the limits is done, too.
     fn solve_one(&mut self, w: &Wanted, p: &Pred, flex: &[u32]) -> R<bool> {
         if p.class == EQUAL {
             return self.solve_equality(w, p);
@@ -2253,7 +2318,10 @@ impl Infer<'_> {
             self.evidence[w.id].ev = Some(Ev::Same(id));
             return Ok(true);
         }
-        self.check_limits(w, p)?;
+        if let Err(e) = self.check_limits(w, p) {
+            self.fail(w, e);
+            return Ok(true);
+        }
         if !flex.is_empty()
             && (self.may_be_given(w.scope, p) || p.args.iter().any(|t| self.waits_for_family(t)))
         {
@@ -2264,11 +2332,7 @@ impl Infer<'_> {
             for g in 0..self.instance(inst).ngen {
                 if let std::collections::btree_map::Entry::Vacant(e) = sub.entry(g) {
                     // The variable is only in the context.
-                    let t = self.fresh();
-                    if let Ty::Var(v) = t {
-                        self.levels[v as usize] = w.level;
-                    }
-                    e.insert(t);
+                    e.insert(self.fresh_at(w.level));
                 }
             }
             for (a, b) in self.instance(inst).equalities.clone() {
@@ -4900,21 +4964,19 @@ impl Infer<'_> {
         let mut sigs: Vec<_> = g.sigs.iter().collect();
         sigs.sort_by_key(|(_, te)| place(te));
         for (n, te) in sigs {
-            self.check_unambiguous(te, n, &schemes[n])?;
+            self.check_unambiguous(place(te), n, &schemes[n])?;
         }
         self.binding_group_inner(&g, &mut schemes, &sig_scoped, top)
     }
 
     /// Every type variable of the constraints of a signature must be decided by its type
     /// (ADR 0221).
-    fn check_unambiguous(&self, node: &CstNode, name: &str, s: &Scheme) -> R<()> {
+    fn check_unambiguous(&self, here: Place, name: &str, s: &Scheme) -> R<()> {
         if self.extensions.is_on("AllowAmbiguousTypes") {
             return Ok(());
         }
         let decided = self.decided_vars(s);
-        let undecided = s.preds.iter().find(|p| {
-            (0..s.ngen).any(|i| !decided.contains(&i) && p.args.iter().any(|t| has_gen(t, i)))
-        });
+        let undecided = fundeps::undecided(s, &decided);
         if undecided.is_none()
             && let Some(t) = self.ambiguous_family(s, &decided)
         {
@@ -4922,7 +4984,7 @@ impl Infer<'_> {
                 "ambiguous type variable: the type of '{name}' does not decide the types in '{}'",
                 display_ty(&t)
             );
-            return Err(at_place(place(node), &e));
+            return Err(at_place(here, &e));
         }
         match undecided {
             Some(p) => {
@@ -4930,7 +4992,7 @@ impl Infer<'_> {
                 let e = format!(
                     "ambiguous type variable: the type of '{name}' does not decide the types in '{p}'"
                 );
-                Err(at_place(place(node), &e))
+                Err(at_place(here, &e))
             }
             None => Ok(()),
         }
@@ -5311,7 +5373,7 @@ impl Infer<'_> {
             // the default types for the variables that only the others have.
             let mut own = s.clone();
             own.preds.retain(|p| !self.is_defaulted_constraint(s, p));
-            self.check_unambiguous(clause, n, &own)?;
+            self.check_unambiguous(place(clause), n, &own)?;
         }
         let group = group.filter(|_| !params.is_empty());
         if let Some(i) = group {
@@ -5612,6 +5674,8 @@ pub struct ModuleEnv {
     /// The instances of each class. Those of later modules are not in it.
     class_instances: BTreeMap<String, Vec<usize>>,
     defaults: Vec<Ty>,
+    /// See [`Infer::dependent_classes`].
+    dependent_classes: BTreeSet<String>,
     /// The functions with signatures, whose bodies are not inferred yet, with the type
     /// variables that the signature brings into scope.
     pending: BTreeMap<String, Vec<(String, Ty)>>,
@@ -5735,7 +5799,11 @@ impl<'p> Infer<'p> {
             fresh_dict: 0,
             extensions: env.extensions,
             new_instances: Vec::new(),
+            instance_places: Vec::new(),
             new_classes: BTreeMap::new(),
+            dependent_classes: env.dependent_classes,
+            imports: Vec::new(),
+            unchecked_ctors: Vec::new(),
             own_class_params: BTreeMap::new(),
             imported_quals: BTreeSet::new(),
             pat_syn_decls: Vec::new(),
@@ -5758,6 +5826,7 @@ impl<'p> Infer<'p> {
             own_top: self.own_top,
             class_instances: self.class_instances,
             defaults: self.defaults,
+            dependent_classes: self.dependent_classes,
             pending: self.pending,
         }
     }
@@ -5796,6 +5865,7 @@ pub fn infer_module(
     };
     let mut inf = Infer::new(prog, env);
     inf.defers = defers;
+    inf.imports = imports_of(m.root);
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
         for (cname, arg_ty, ty) in [
@@ -5912,6 +5982,7 @@ pub fn infer_module(
     let new_instances = std::mem::take(&mut inf.new_instances);
     let ctor_type_args = std::mem::take(&mut inf.own_ctor_type_args);
     let unsigned = std::mem::take(&mut inf.own_unsigned);
+    let imports = std::mem::take(&mut inf.imports);
     let families = std::mem::take(&mut inf.families);
     let family_instances = std::mem::take(&mut inf.own_family_instances);
     let env = inf.into_env();
@@ -5924,6 +5995,7 @@ pub fn infer_module(
     prog.unsigned.extend(unsigned);
     prog.classes.extend(new_classes);
     prog.instances.extend(new_instances);
+    prog.imports.insert(m.name.clone(), imports);
     prog.ifaces.insert(m.name.clone(), iface);
     for c in own_ctors {
         prog.ctors.insert((c.module.clone(), c.name.clone()), c);
@@ -6314,6 +6386,13 @@ impl<'p> Infer<'p> {
             }
         }
         self.check_superclass_cycles(classes.iter().map(|(name, _)| name.as_str()))?;
+        self.find_dependent_classes();
+        for (here, name, scheme) in std::mem::take(&mut self.unchecked_ctors) {
+            self.check_unambiguous(here, &name, &scheme)?;
+        }
+        for (_, cb) in &classes {
+            self.check_methods(cb)?;
+        }
         // Top-level values.
         let g = group_decls(decls);
         for (n, cl) in &g.funs {
@@ -6553,7 +6632,10 @@ impl<'p> Infer<'p> {
                 equalities: Vec::new(),
                 ty: funs(args.clone(), res.clone()),
             };
-            self.check_unambiguous(cd, &cname, &scheme)?;
+            if !scheme.preds.is_empty() || !self.families.is_empty() {
+                self.unchecked_ctors
+                    .push((place(cd), cname.clone(), scheme.clone()));
+            }
             let ctor = Arc::new(CtorInfo {
                 name: cname.clone(),
                 module: self.module.clone(),
@@ -6930,7 +7012,10 @@ impl<'p> Infer<'p> {
             .filter_map(|p| p.child_rule("VarId").map(text))
             .collect();
         let nparams = params.len() as u32;
-        let class_vars: BTreeMap<String, Ty> = params.into_iter().zip((0..).map(Ty::Gen)).collect();
+        let qual = format!("{}.{name}", self.module);
+        let fundeps = fundeps::declared_fundeps(cb, class_display(&qual), &params)?;
+        let class_vars: BTreeMap<String, Ty> =
+            params.iter().cloned().zip((0..).map(Ty::Gen)).collect();
         let supers = match cb.child_rule("Context") {
             Some(ctx) => {
                 let mut conv = TyConv {
@@ -6949,7 +7034,6 @@ impl<'p> Infer<'p> {
         let (supers, equalities) = split_equalities(supers);
         self.check_equalities(cb, &equalities)?;
         let mut methods = Vec::new();
-        let mut method_sigs = Vec::new();
         let mut defaults = Vec::new();
         if let Some(ba) = cb.child_rule("BlockAfter") {
             for td in ba.child_rules("TopDecl") {
@@ -6979,7 +7063,6 @@ impl<'p> Infer<'p> {
                     self.check_equalities(te, &equalities)?;
                     let ngen = counter.get();
                     for vn in ts.child_rules("VarName") {
-                        method_sigs.push(ts);
                         methods.push((
                             name_of(vn),
                             Scheme {
@@ -6998,8 +7081,7 @@ impl<'p> Infer<'p> {
                 }
             }
         }
-        let qual = format!("{}.{name}", self.module);
-        for ((mn, s), sig) in methods.iter().zip(method_sigs) {
+        for (mn, s) in &methods {
             let mut preds = vec![Pred {
                 class: qual.clone(),
                 args: (0..nparams).map(Ty::Gen).collect(),
@@ -7011,7 +7093,6 @@ impl<'p> Infer<'p> {
                 equalities: s.equalities.clone(),
                 ty: s.ty.clone(),
             };
-            self.check_unambiguous(sig, mn, &scheme)?;
             self.own_top.insert(
                 mn.clone(),
                 Arc::new(ValInfo {
@@ -7032,6 +7113,8 @@ impl<'p> Infer<'p> {
                 module: self.module.clone(),
                 module_sym: m.sym.clone(),
                 params: nparams,
+                param_names: params,
+                fundeps,
                 supers,
                 equalities,
                 methods,
@@ -7039,6 +7122,23 @@ impl<'p> Infer<'p> {
             },
         );
         Ok(qual)
+    }
+
+    /// The type variables of the methods of the class `cb`, which is declared.
+    fn check_methods(&self, cb: &CstNode) -> R<()> {
+        let Some(ba) = cb.child_rule("BlockAfter") else {
+            return Ok(());
+        };
+        for td in ba.child_rules("TopDecl") {
+            let Some(ts) = td.child_rule("TypeSig") else {
+                continue;
+            };
+            for vn in ts.child_rules("VarName") {
+                let name = name_of(vn);
+                self.check_unambiguous(place(ts), &name, &self.own_top[&name].scheme)?;
+            }
+        }
+        Ok(())
     }
 
     fn declare_instance(&mut self, m: &ModSrc, ib: &CstNode) -> R<usize> {
@@ -7127,7 +7227,7 @@ impl<'p> Infer<'p> {
                 display_constraint(&class, &heads)
             ));
         }
-        self.new_instances.push(InstInfo {
+        let inst = InstInfo {
             class,
             module: self.module.clone(),
             ngen,
@@ -7138,7 +7238,11 @@ impl<'p> Infer<'p> {
             sym,
             methods,
             supers: Vec::new(),
-        });
+        };
+        let here = place(ib.child_rule("Context").unwrap_or(class_node));
+        self.check_instance_fundeps(&inst, here)?;
+        self.new_instances.push(inst);
+        self.instance_places.push(here);
         let id = self.prog.instances.len() + self.new_instances.len() - 1;
         let class = self.instance(id).class.clone();
         self.class_instances.entry(class).or_default().push(id);

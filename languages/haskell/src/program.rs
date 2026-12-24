@@ -11,21 +11,21 @@ use crate::extensions::{
     syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
-use crate::infer::families::{family_result, head_and_args, map_equalities};
-use crate::infer::{
-    Candidate, Choice, ModSrc, ModuleEnv, Program, choose_instance, funbind_head, imports_of,
-    infer_module, instance_context, match_heads, top_decls,
-};
+use crate::infer::families::map_equalities;
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
+use crate::infer::{
+    ModSrc, ModuleEnv, Program, funbind_head, fundeps::dependent_classes, imports_of, infer_module,
+    top_decls,
+};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
-use crate::types::{HaskellFamilyInstance, Overlap, Pred, Scheme, Ty, tapp};
+use crate::resolve::{Resolver, Unresolved, is_closed};
+use crate::types::{FunDep, HaskellFamilyInstance, Overlap, Pred, Scheme, Ty};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::slice::from_ref;
 use std::sync::Arc;
 
 /// Policy controlling which Haskell language subset is accepted for user modules.
@@ -136,17 +136,15 @@ pub struct HaskellInterface {
     /// (ADR 0240).
     pub instances: Vec<HaskellInstanceSig>,
     /// Every instance of the program, in the order in which type inference tries them.
-    instance_table: Vec<HaskellInstanceSig>,
+    pub(crate) instance_table: Vec<HaskellInstanceSig>,
     /// The type instances of the program (ADR 0221).
     pub family_instances: Vec<HaskellFamilyInstance>,
+    /// Only for `resolve_instance`: the classes that have functional dependencies (ADR 0210).
+    pub class_fundeps: BTreeMap<String, Vec<FunDep>>,
+    /// Only for `resolve_instance`: the superclasses of the classes that reach a class in
+    /// `class_fundeps` through superclasses. The class parameters are `Gen(0)`, `Gen(1)`, ….
+    pub class_supers: BTreeMap<String, Vec<Pred>>,
 }
-
-/// How many contexts below the constraint `resolve_instance` follows.
-const MAX_INSTANCE_DEPTH: usize = 64;
-
-/// How many type nodes `resolve_instance` matches. Contexts that repeat or double a type
-/// variable grow exponentially within `MAX_INSTANCE_DEPTH`.
-const MAX_INSTANCE_WORK: usize = 1 << 18;
 
 impl HaskellInterface {
     /// The dictionary that type inference chooses for `class args`. `class` is the qualified
@@ -165,15 +163,9 @@ impl HaskellInterface {
         if !args.iter().all(is_closed) {
             return Err(HaskellDictError::OpenType(wanted));
         }
-        let mut work = MAX_INSTANCE_WORK;
         let mut chosen = Vec::new();
-        let dict = self
-            .resolve_pred(
-                &wanted.map(normalize_external_ty),
-                0,
-                &mut work,
-                &mut chosen,
-            )
+        let dict = Resolver::new(self)
+            .resolve(wanted.map(normalize_external_ty), &mut chosen)
             .map_err(|e| match e {
                 Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
                 Unresolved::Overlapping(p) => HaskellDictError::Overlapping(p),
@@ -192,117 +184,6 @@ impl HaskellInterface {
             Some((p, _)) => Err(HaskellDictError::Dropped(p)),
             None => Ok(dict),
         }
-    }
-
-    /// `t` with the results of its type families.
-    fn reduce_families(&self, t: &Ty, work: &mut usize) -> Result<Ty, Unresolved> {
-        if self.family_instances.is_empty() {
-            return Ok(t.clone());
-        }
-        *work = work.checked_sub(1).ok_or(Unresolved::Limit)?;
-        let t = match t {
-            Ty::App(f, a) => tapp(
-                self.reduce_families(f, work)?,
-                self.reduce_families(a, work)?,
-            ),
-            t => t.clone(),
-        };
-        let Some((family, args)) = head_and_args(&t) else {
-            return Ok(t);
-        };
-        let args: Vec<Ty> = args.into_iter().cloned().collect();
-        let instances = self.family_instances.iter().filter(|i| i.family == family);
-        match family_result(instances, &args) {
-            Some(t) => self.reduce_families(&t, work),
-            None => Ok(t),
-        }
-    }
-
-    fn resolve_pred<'a>(
-        &'a self,
-        p: &Pred,
-        depth: usize,
-        work: &mut usize,
-        chosen: &mut Vec<(Pred, &'a HaskellInstanceSig)>,
-    ) -> Result<HaskellDict, Unresolved> {
-        if depth > MAX_INSTANCE_DEPTH {
-            return Err(Unresolved::Limit);
-        }
-        *work = work
-            .checked_sub(p.args.iter().map(type_size).sum())
-            .ok_or(Unresolved::Limit)?;
-        let p = &Pred {
-            class: p.class.clone(),
-            args: p
-                .args
-                .iter()
-                .map(|t| self.reduce_families(t, work))
-                .collect::<Result<_, _>>()?,
-        };
-        let candidates = self
-            .instance_table
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.class == p.class)
-            .map(|(id, i)| Candidate {
-                id,
-                heads: &i.heads,
-                overlap: i.overlap,
-            })
-            .collect::<Vec<_>>();
-        let (inst, context) = match choose_instance(&candidates, &p.args, false) {
-            Choice::One(id, mut sub) => {
-                let inst = &self.instance_table[id];
-                for (a, b) in &inst.equalities {
-                    // A variable that only the context has gets its type from the equality.
-                    let at = |t: &Ty| t.map_gen(&|i| sub.get(&i).cloned().unwrap_or(Ty::Gen(i)));
-                    let (a, b) = (at(a), at(b));
-                    let a = self.reduce_families(&a, work)?;
-                    let b = self.reduce_families(&b, work)?;
-                    let mut left = sub.clone();
-                    if match_heads(from_ref(&a), from_ref(&b), &mut left) {
-                        sub = left;
-                    } else if !match_heads(from_ref(&b), from_ref(&a), &mut sub) {
-                        return Err(Unresolved::NoInstance(p.clone()));
-                    }
-                }
-                (inst, instance_context(&inst.context, &sub))
-            }
-            Choice::None | Choice::Later => return Err(Unresolved::NoInstance(p.clone())),
-            Choice::Overlapping(_) => return Err(Unresolved::Overlapping(p.clone())),
-        };
-        chosen.push((p.clone(), inst));
-        let args = context
-            .iter()
-            .map(|c| self.resolve_pred(c, depth + 1, work, chosen))
-            .collect::<Result<_, _>>()?;
-        Ok(HaskellDict {
-            core_symbol: inst.core_symbol.clone(),
-            args,
-        })
-    }
-}
-
-enum Unresolved {
-    NoInstance(Pred),
-    Overlapping(Pred),
-    Limit,
-}
-
-fn is_closed(ty: &Ty) -> bool {
-    match ty {
-        Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Con(_) | Ty::Bound(..) => true,
-        Ty::Forall(q) => q.types().all(is_closed),
-        Ty::App(f, a) => is_closed(f) && is_closed(a),
-    }
-}
-
-fn type_size(ty: &Ty) -> usize {
-    match ty {
-        Ty::App(f, a) => 1 + type_size(f) + type_size(a),
-        Ty::Forall(q) => 1 + q.types().map(type_size).sum::<usize>(),
-        _ => 1,
     }
 }
 
@@ -1356,6 +1237,19 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         })
         .collect();
     let family_instances = prog.family_instances.values().flatten().cloned().collect();
+    let class_fundeps = prog
+        .classes
+        .values()
+        .filter(|c| !c.fundeps.is_empty())
+        .map(|c| (c.name.clone(), c.fundeps.clone()))
+        .collect();
+    let dependent = dependent_classes(prog.classes.values());
+    let class_supers = prog
+        .classes
+        .values()
+        .filter(|c| c.supers.iter().any(|s| dependent.contains(&s.class)))
+        .map(|c| (c.name.clone(), c.supers.clone()))
+        .collect();
     let Some(iface) = prog.ifaces.get(module_name) else {
         return HaskellInterface {
             module_name: module_name.to_owned(),
@@ -1364,6 +1258,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             instance_table: instances,
             instances: Vec::new(),
             family_instances,
+            class_fundeps,
+            class_supers,
         };
     };
     let exports = iface
@@ -1416,6 +1312,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         family_instances,
         instance_table: instances,
         instances: Vec::new(),
+        class_fundeps,
+        class_supers,
     }
 }
 
@@ -1572,6 +1470,8 @@ mod tests {
                 .collect(),
             instance_table: table,
             family_instances: Vec::new(),
+            class_fundeps: BTreeMap::new(),
+            class_supers: BTreeMap::new(),
         }
     }
 

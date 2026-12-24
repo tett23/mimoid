@@ -214,7 +214,11 @@ ClassDecl(i :: Int) :: ()
 ClassDecl <- ClassBody(i, i)
 
 ClassBody(col :: Int, i :: Int) :: ()
-ClassBody <- Kw<'class'> (Context(i) Sym<'=>'>)? (ConId (Cont(i) TyParam)* / OpHead(i)) (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+ClassBody <- Kw<'class'> (Context(i) Sym<'=>'>)? (ConId (Cont(i) TyParam)* / OpHead(i)) (Sym<'|'> FunDep(i) (Comma FunDep(i))*)? (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+# A functional dependency (ADR 0210).
+FunDep(i :: Int) :: ()
+FunDep <- (Cont(i) VarId)* Sym<'->'> (Cont(i) VarId)*
 
 InstanceDecl(i :: Int) :: ()
 InstanceDecl <- InstBody(i, i)
