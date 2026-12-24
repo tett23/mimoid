@@ -815,12 +815,25 @@ sizeofMutableArray# :: MutableArray# s a -> Int#
 sizeofMutableArray# = prim'arrayLen
 
 copyMutableArray# :: MutableArray# s a -> Int# -> MutableArray# s a -> Int# -> Int# -> State# s -> State# s
-copyMutableArray# src soff dst doff len s = go 0# s
+copyMutableArray# src soff dst doff len s =
+  if spanInArray src soff len && spanInArray dst doff len
+    then
+      -- The arrays can be the same one, so the copy starts at the end that it does not overwrite.
+      if prim'ltInt soff doff then down (len -# 1#) s else up 0# s
+    else arrayRangeError "a copy"
   where
-    go i st =
-      if prim'ltInt i len
-        then prim'seq (prim'arrayCopyOne dst (doff +# i) src (soff +# i)) (go (i +# 1#) st)
-        else st
+    up i st = if prim'ltInt i len then prim'seq (one i) (up (i +# 1#) st) else st
+    down i st = if prim'ltInt i 0# then st else prim'seq (one i) (down (i -# 1#) st)
+    one i = prim'arrayCopyOne dst (doff +# i) src (soff +# i)
+
+-- Whether the `len` elements from `off` are all in the array.
+spanInArray :: MutableArray# s a -> Int# -> Int# -> Bool
+spanInArray arr off len =
+  if prim'ltInt len 0# then False else if prim'ltInt off 0# then False else prim'leInt off (prim'arrayLen arr -# len)
+
+{-# NOINLINE arrayRangeError #-}
+arrayRangeError :: String -> a
+arrayRangeError what = error ("GHC.Exts: " ++ what ++ " outside the array")
 
 {-# INLINE sameMutableArray# #-}
 sameMutableArray# :: MutableArray# s a -> MutableArray# s a -> Int#
@@ -828,7 +841,10 @@ sameMutableArray# a b = if prim'eqInt (prim'unsafeCoerce a) (prim'unsafeCoerce b
 
 {-# INLINE indexArray# #-}
 indexArray# :: Array# a -> Int# -> (# a #)
-indexArray# arr i = (# prim'arrayGet arr i #)
+indexArray# arr i =
+  if prim'ultWord (int2Word# i) (int2Word# (prim'arrayLen arr))
+    then (# prim'arrayGet arr i #)
+    else arrayRangeError "an index"
 
 {-# INLINE sizeofArray# #-}
 sizeofArray# :: Array# a -> Int#
@@ -860,9 +876,11 @@ freezeArray# src off len s =
 
 thawArray# :: Array# a -> Int# -> Int# -> State# s -> (# State# s, MutableArray# s a #)
 thawArray# src off len s =
-  case newArray# len (prim'unsafeCoerce ()) s of
-    (# s1, dst #) -> case copyArray# src off dst 0# len s1 of
-      s2 -> (# s2, dst #)
+  if spanInArray src off len
+    then case newArray# len (prim'unsafeCoerce ()) s of
+      (# s1, dst #) -> case copyArray# src off dst 0# len s1 of
+        s2 -> (# s2, dst #)
+    else arrayRangeError "a copy"
 
 {-# INLINE newSmallArray# #-}
 newSmallArray# :: Int# -> a -> State# s -> (# State# s, SmallMutableArray# s a #)

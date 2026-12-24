@@ -70,6 +70,24 @@ early = runST (ST (\s0 ->
             s4 -> case writeArray# m 1# 'c' s4 of
               s5 -> (# s5, (x, y) #)))
 
+-- A copy from one array to another.
+between :: Int# -> Int# -> Int# -> Arr Int
+between from to n = case fromL [1, 2, 3, 4, 5] of
+  Arr src -> runST (ST (\s0 ->
+    case newArray# 5# 0 s0 of
+      (# s1, dst #) -> case copyArray# src from dst to n s1 of
+        s2 -> case unsafeFreezeArray# dst s2 of
+          (# s3, a #) -> (# s3, Arr a #)))
+
+-- A copy within one array of five elements.
+shift :: Int# -> Int# -> Int# -> [Int]
+shift from to n = runST (ST (\s0 ->
+  case newArray# 5# 0 s0 of
+    (# s1, m #) -> case fill m 0# [1, 2, 3, 4, 5] s1 of
+      s2 -> case copyMutableArray# m from m to n s2 of
+        s3 -> case unsafeFreezeArray# m s3 of
+          (# s4, a #) -> (# s4, toL (Arr a) #)))
+
 size :: Arr a -> Int
 size (Arr a) = I# (sizeofArray# a)
 
@@ -84,6 +102,8 @@ main = do
   case fromL [undefined, 'k', undefined] of
     Arr a -> case cloneArray# a 1# 2# of
       c -> case indexArray# c 0# of (# x #) -> print (x, size (Arr c), size (Arr (cloneArray# a 3# 0#)))
+  print [toL (between 0# 2# 3#), toL (between 2# 0# 3#), toL (between 1# 1# 0#)]
+  print [shift 0# 1# 4#, shift 1# 0# 4#, shift 1# 3# 2#, shift 3# 1# 2#, shift 2# 2# 3#, shift 5# 0# 0#, shift 0# 5# 0#]
   print (missing (\a -> Arr (cloneArray# a 0# 3#)), missing (\a -> thawed a))
   where
     -- The copies do not evaluate the elements.
