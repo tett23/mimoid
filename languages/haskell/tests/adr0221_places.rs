@@ -272,7 +272,7 @@ instance Eq a => V [a] where v = id",
             .err()
             .unwrap_or_default();
         let line = HEADER.lines().count() + line;
-        let place = format!("{line}:{column}: ");
+        let place = format!("Main.hs:{line}:{column}: ");
         assert!(
             error.starts_with(&place) && error.contains(message),
             "expected {place}{message}\n{src}\n{error}"

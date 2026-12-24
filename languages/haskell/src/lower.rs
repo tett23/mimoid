@@ -30,7 +30,9 @@ use crate::infer::{
 };
 use crate::infer::{LibBody, ModuleEnv, Program, body_decls};
 use crate::normalize::normalize_tree;
-use crate::types::{Dict, Fixity, InstInfo, OpTree, Ty, base_of, fold_ops, resolve_ops};
+use crate::types::{
+    ClassDefault, Dict, Fixity, InstInfo, OWN_DICT, OpTree, Ty, base_of, fold_ops, resolve_ops,
+};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
     InlineHint, PrimOp,
@@ -198,6 +200,8 @@ pub struct LowerModule<'a> {
     pub name: &'a str,
     pub sym: &'a str,
     pub is_lib: bool,
+    /// The path as the caller gave it. `None` for a module of the base library.
+    pub path: Option<&'a std::path::Path>,
     pub is_entry: bool,
     pub root: &'a CstNode,
     pub info: &'a TypeInfo,
@@ -242,11 +246,7 @@ impl<'a> LowerModule<'a> {
     }
 
     fn error(&self, e: &str) -> String {
-        if self.is_lib {
-            format!("in the base library module {}: {e}", self.name)
-        } else {
-            e.to_owned()
-        }
+        crate::program::name_module_error(self.name, self.path, e)
     }
 }
 
@@ -3330,6 +3330,19 @@ impl Lw<'_> {
         self.method_with_dicts(class, m, d, &[], args)
     }
 
+    /// The dictionaries `dicts` of `InstInfo::default_dicts` in the instance with the
+    /// dictionary `own`, for a method that gets the dictionaries `extra`.
+    fn default_dicts(&mut self, dicts: &[Dict], own: E, extra: Vec<E>) -> R<Vec<E>> {
+        let outer = self.rec_dicts.len();
+        self.rec_dicts.push((OWN_DICT.to_owned(), own));
+        let extra = extra.into_iter().enumerate();
+        self.rec_dicts
+            .extend(extra.map(|(i, e)| (format!("_mctx{i}"), e)));
+        let r = self.dict_exprs(dicts);
+        self.rec_dicts.truncate(outer);
+        r
+    }
+
     fn method_with_dicts(
         &mut self,
         class: &str,
@@ -3365,11 +3378,19 @@ impl Lw<'_> {
             if self.prog.shares_default(*inst, m) {
                 return Ok(self.call_known(&self.inst_method_sym(*inst, m)?, extra, args, 0));
             }
-            if let Some((_, ar)) = ci.defaults.iter().find(|x| x.0 == m) {
+            let signed = ii.default_dicts.get(m);
+            // With a context, the dictionary has the method applied to all that it needs.
+            if let Some(default) = ci.default_of(m)
+                && (signed.is_none() || dargs.is_empty())
+            {
+                let sym = self.default_sym(class, m)?;
                 let de = self.dict_expr(d)?;
-                let mut ctx = vec![de];
-                ctx.extend(extra);
-                return Ok(self.call_known(&self.default_sym(class, m)?, ctx, args, *ar));
+                let mut ctx = vec![de.clone()];
+                match signed {
+                    None => ctx.extend(extra),
+                    Some(dicts) => ctx.extend(self.default_dicts(dicts, de, extra)?),
+                }
+                return Ok(self.call_known(&sym, ctx, args, default.arity));
             }
         }
         let de = self.dict_expr(d)?;
@@ -6089,11 +6110,10 @@ impl Lw<'_> {
                 .first()
                 .and_then(|fb| funbind_head(fb))
                 .map_or(0, |h| h.1);
-            let n_mctx = ci
-                .methods
-                .iter()
-                .find(|(n, _)| n == m)
-                .map_or(0, |(_, s)| s.preds.len());
+            let signature = ci.default_of(m).and_then(|d| d.signature.as_ref());
+            let n_mctx = signature
+                .or_else(|| ci.methods.iter().find(|(n, _)| n == m).map(|(_, s)| s))
+                .map_or(0, |s| s.preds.len());
             let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
             let body = self.with_scope(|s| s.fun_body(m, cls, &xs))?;
             let sym = self.default_sym(class, m)?;
@@ -6161,8 +6181,8 @@ impl Lw<'_> {
         Ok(ci
             .defaults
             .iter()
-            .filter(|(m, _)| self.prog.shares_default(idx, m))
-            .map(|(m, _)| m.clone())
+            .filter(|d| self.prog.shares_default(idx, &d.method))
+            .map(|d| d.method.clone())
             .collect())
     }
 
@@ -6172,7 +6192,11 @@ impl Lw<'_> {
         let sym = self.inst_method_sym(idx, m)?;
         let this = app(ii.sym.clone(), Vec::new());
         let default = self.default_sym(&ii.class, m)?;
-        let body = self.call_known(&default, vec![this], Vec::new(), 0);
+        let mut dicts = vec![this.clone()];
+        if let Some(signed) = ii.default_dicts.get(m) {
+            dicts.extend(self.default_dicts(signed, this, Vec::new())?);
+        }
+        let body = self.call_known(&default, dicts, Vec::new(), 0);
         self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
         self.push_fn(sym, Vec::new(), body);
         Ok(())
@@ -6198,7 +6222,7 @@ impl Lw<'_> {
             let e = self.dict_expr(d)?;
             fields.push(self.delay(e, &mut binds));
         }
-        for (m, ms) in &ci.methods {
+        for (mi, (m, ms)) in ci.methods.iter().enumerate() {
             let n_mctx = ms.preds.len();
             let f = if let Some((_, ar, _)) = ii.methods.iter().find(|x| x.0 == *m) {
                 let sym = self.inst_method_sym(idx, m)?;
@@ -6209,7 +6233,32 @@ impl Lw<'_> {
                 }
             } else if self.prog.shares_default(idx, m) {
                 app(self.inst_method_sym(idx, m)?, Vec::new())
-            } else if let Some((_, ar)) = ci.defaults.iter().find(|x| x.0 == *m) {
+            } else if let Some(signed) = ii.default_dicts.get(m) {
+                let sym = self.default_sym(&ii.class, m)?;
+                let ar = ci.default_of(m).map_or(0, |d| d.arity);
+                if n_mctx == 0 {
+                    let own = var(this.clone());
+                    let mut dicts = vec![own.clone()];
+                    dicts.extend(self.default_dicts(signed, own, Vec::new())?);
+                    self.call_known(&sym, dicts, Vec::new(), ar)
+                } else {
+                    // A function of the dictionaries of the method.
+                    let mut dicts = vec![var(OWN_DICT)];
+                    dicts.extend(self.dict_exprs(signed)?);
+                    let body = self.call_known(&sym, dicts, Vec::new(), ar);
+                    let params: Vec<String> = std::iter::once(OWN_DICT.to_owned())
+                        .chain(ctx.iter().cloned())
+                        .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
+                        .collect();
+                    // No method has a name that starts with a digit.
+                    let sym = format!("{}__{mi}dm", ii.sym);
+                    let total = params.len();
+                    self.push_fn(sym.clone(), params, body);
+                    let mut own = vec![var(this.clone())];
+                    own.extend(ctx_vars.iter().cloned());
+                    self.pap(&sym, total, own)
+                }
+            } else if let Some(ClassDefault { arity: ar, .. }) = ci.default_of(m) {
                 let sym = self.default_sym(&ii.class, m)?;
                 if *ar + n_mctx == 0 {
                     app(sym, vec![var(this.clone())])

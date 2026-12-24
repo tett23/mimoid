@@ -87,7 +87,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("DataKinds", Syntax),
     ext("DatatypeContexts", Syntax),
     ext("DeepSubsumption", Syntax),
-    ext("DefaultSignatures", RejectUse),
+    ext("DefaultSignatures", Syntax),
     ext("DeriveAnyClass", RejectUse),
     ext("DeriveDataTypeable", RejectUse),
     ext("DeriveFoldable", Syntax),
@@ -130,7 +130,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("ForeignFunctionInterface", Syntax),
     implying(
         "FunctionalDependencies",
-        RejectUse,
+        Syntax,
         &[("MultiParamTypeClasses", true)],
     ),
     ext("GADTSyntax", Syntax),
@@ -265,7 +265,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("TypeSynonymInstances", Syntax),
     ext("UnboxedSums", Syntax),
     implying("UnboxedTuples", Syntax, &[("UnboxedSums", true)]),
-    ext("UndecidableInstances", Syntax),
+    ext("UndecidableInstances", Semantic),
     ext("UndecidableSuperClasses", Syntax),
     ext("UnicodeSyntax", RejectUse),
     implying(

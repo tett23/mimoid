@@ -11,21 +11,22 @@ use crate::extensions::{
     syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
-use crate::infer::families::{family_result, head_and_args, map_equalities};
-use crate::infer::{
-    Candidate, Choice, ModSrc, ModuleEnv, Program, choose_instance, funbind_head, imports_of,
-    infer_module, instance_context, match_heads, top_decls,
-};
+use crate::infer::families::map_equalities;
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
+use crate::infer::{
+    ModSrc, ModuleEnv, Program, funbind_head, fundeps::dependent_classes, imports_of, infer_module,
+    top_decls,
+};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
-use crate::types::{HaskellFamilyInstance, Overlap, Pred, Scheme, Ty, tapp};
+use crate::resolve::{Resolver, Unresolved, is_closed};
+use crate::types::{FunDep, HaskellFamilyInstance, Overlap, Pred, Scheme, Ty};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::slice::from_ref;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Policy controlling which Haskell language subset is accepted for user modules.
@@ -136,17 +137,15 @@ pub struct HaskellInterface {
     /// (ADR 0240).
     pub instances: Vec<HaskellInstanceSig>,
     /// Every instance of the program, in the order in which type inference tries them.
-    instance_table: Vec<HaskellInstanceSig>,
+    pub(crate) instance_table: Vec<HaskellInstanceSig>,
     /// The type instances of the program (ADR 0221).
     pub family_instances: Vec<HaskellFamilyInstance>,
+    /// Only for `resolve_instance`: the classes that have functional dependencies (ADR 0210).
+    pub class_fundeps: BTreeMap<String, Vec<FunDep>>,
+    /// Only for `resolve_instance`: the superclasses of the classes that reach a class in
+    /// `class_fundeps` through superclasses. The class parameters are `Gen(0)`, `Gen(1)`, ….
+    pub class_supers: BTreeMap<String, Vec<Pred>>,
 }
-
-/// How many contexts below the constraint `resolve_instance` follows.
-const MAX_INSTANCE_DEPTH: usize = 64;
-
-/// How many type nodes `resolve_instance` matches. Contexts that repeat or double a type
-/// variable grow exponentially within `MAX_INSTANCE_DEPTH`.
-const MAX_INSTANCE_WORK: usize = 1 << 18;
 
 impl HaskellInterface {
     /// The dictionary that type inference chooses for `class args`. `class` is the qualified
@@ -165,15 +164,9 @@ impl HaskellInterface {
         if !args.iter().all(is_closed) {
             return Err(HaskellDictError::OpenType(wanted));
         }
-        let mut work = MAX_INSTANCE_WORK;
         let mut chosen = Vec::new();
-        let dict = self
-            .resolve_pred(
-                &wanted.map(normalize_external_ty),
-                0,
-                &mut work,
-                &mut chosen,
-            )
+        let dict = Resolver::new(self)
+            .resolve(wanted.map(normalize_external_ty), &mut chosen)
             .map_err(|e| match e {
                 Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
                 Unresolved::Overlapping(p) => HaskellDictError::Overlapping(p),
@@ -192,117 +185,6 @@ impl HaskellInterface {
             Some((p, _)) => Err(HaskellDictError::Dropped(p)),
             None => Ok(dict),
         }
-    }
-
-    /// `t` with the results of its type families.
-    fn reduce_families(&self, t: &Ty, work: &mut usize) -> Result<Ty, Unresolved> {
-        if self.family_instances.is_empty() {
-            return Ok(t.clone());
-        }
-        *work = work.checked_sub(1).ok_or(Unresolved::Limit)?;
-        let t = match t {
-            Ty::App(f, a) => tapp(
-                self.reduce_families(f, work)?,
-                self.reduce_families(a, work)?,
-            ),
-            t => t.clone(),
-        };
-        let Some((family, args)) = head_and_args(&t) else {
-            return Ok(t);
-        };
-        let args: Vec<Ty> = args.into_iter().cloned().collect();
-        let instances = self.family_instances.iter().filter(|i| i.family == family);
-        match family_result(instances, &args) {
-            Some(t) => self.reduce_families(&t, work),
-            None => Ok(t),
-        }
-    }
-
-    fn resolve_pred<'a>(
-        &'a self,
-        p: &Pred,
-        depth: usize,
-        work: &mut usize,
-        chosen: &mut Vec<(Pred, &'a HaskellInstanceSig)>,
-    ) -> Result<HaskellDict, Unresolved> {
-        if depth > MAX_INSTANCE_DEPTH {
-            return Err(Unresolved::Limit);
-        }
-        *work = work
-            .checked_sub(p.args.iter().map(type_size).sum())
-            .ok_or(Unresolved::Limit)?;
-        let p = &Pred {
-            class: p.class.clone(),
-            args: p
-                .args
-                .iter()
-                .map(|t| self.reduce_families(t, work))
-                .collect::<Result<_, _>>()?,
-        };
-        let candidates = self
-            .instance_table
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.class == p.class)
-            .map(|(id, i)| Candidate {
-                id,
-                heads: &i.heads,
-                overlap: i.overlap,
-            })
-            .collect::<Vec<_>>();
-        let (inst, context) = match choose_instance(&candidates, &p.args, false) {
-            Choice::One(id, mut sub) => {
-                let inst = &self.instance_table[id];
-                for (a, b) in &inst.equalities {
-                    // A variable that only the context has gets its type from the equality.
-                    let at = |t: &Ty| t.map_gen(&|i| sub.get(&i).cloned().unwrap_or(Ty::Gen(i)));
-                    let (a, b) = (at(a), at(b));
-                    let a = self.reduce_families(&a, work)?;
-                    let b = self.reduce_families(&b, work)?;
-                    let mut left = sub.clone();
-                    if match_heads(from_ref(&a), from_ref(&b), &mut left) {
-                        sub = left;
-                    } else if !match_heads(from_ref(&b), from_ref(&a), &mut sub) {
-                        return Err(Unresolved::NoInstance(p.clone()));
-                    }
-                }
-                (inst, instance_context(&inst.context, &sub))
-            }
-            Choice::None | Choice::Later => return Err(Unresolved::NoInstance(p.clone())),
-            Choice::Overlapping(_) => return Err(Unresolved::Overlapping(p.clone())),
-        };
-        chosen.push((p.clone(), inst));
-        let args = context
-            .iter()
-            .map(|c| self.resolve_pred(c, depth + 1, work, chosen))
-            .collect::<Result<_, _>>()?;
-        Ok(HaskellDict {
-            core_symbol: inst.core_symbol.clone(),
-            args,
-        })
-    }
-}
-
-enum Unresolved {
-    NoInstance(Pred),
-    Overlapping(Pred),
-    Limit,
-}
-
-fn is_closed(ty: &Ty) -> bool {
-    match ty {
-        Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Con(_) | Ty::Bound(..) => true,
-        Ty::Forall(q) => q.types().all(is_closed),
-        Ty::App(f, a) => is_closed(f) && is_closed(a),
-    }
-}
-
-fn type_size(ty: &Ty) -> usize {
-    match ty {
-        Ty::App(f, a) => 1 + type_size(f) + type_size(a),
-        Ty::Forall(q) => 1 + q.types().map(type_size).sum::<usize>(),
-        _ => 1,
     }
 }
 
@@ -591,8 +473,29 @@ struct Loaded {
     name: String,
     stem: String,
     root: CstNode,
-    is_lib: bool,
+    /// The path as the caller gave it. `None` for a module of the base library.
+    path: Option<PathBuf>,
     inline_hints: BTreeMap<String, InlineHint>,
+}
+
+impl Loaded {
+    const fn is_lib(&self) -> bool {
+        self.path.is_none()
+    }
+
+    fn name_error(&self, e: &str) -> String {
+        name_module_error(&self.name, self.path.as_deref(), e)
+    }
+}
+
+/// The error `e` of a module, with the file of the module, or with the name of the module when
+/// it is in the base library (ADR 0290). Only the callers that go through the modules one by
+/// one use this, so an error gets one name.
+pub(crate) fn name_module_error(module: &str, path: Option<&Path>, e: &str) -> String {
+    path.map_or_else(
+        || format!("in the base library module {module}: {e}"),
+        |path| with_source_path(path, e),
+    )
 }
 
 fn module_name(root: &CstNode) -> String {
@@ -715,6 +618,8 @@ pub struct Analyzed {
     pub name: String,
     pub sym: String,
     pub is_lib: bool,
+    /// The path as the caller gave it. `None` for a module of the base library.
+    pub path: Option<PathBuf>,
     pub is_entry: bool,
     pub root: CstNode,
     pub info: TypeInfo,
@@ -961,18 +866,23 @@ fn load_transitive_library_imports(
     external_modules: &BTreeSet<String>,
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<(), String> {
-    let mut queue: Vec<String> = loaded.iter().flat_map(|l| imports_of(&l.root)).collect();
+    // The names of modules, each with the index of a module that needs it.
+    let mut queue: Vec<(String, usize)> = loaded
+        .iter()
+        .enumerate()
+        .flat_map(|(i, l)| imports_of(&l.root).into_iter().map(move |m| (m, i)))
+        .collect();
     let ffi = loaded
         .iter()
         .any(|l| crate::ffi::has_foreign_decls(&l.root))
-        || queue.iter().any(|m| FFI_LIBRARY.contains(&m.as_str()));
+        || queue.iter().any(|(m, _)| FFI_LIBRARY.contains(&m.as_str()));
     if ext.values().any(|e| e.is_on("OverloadedStrings")) {
-        queue.push("Data.String".to_owned());
+        queue.push(("Data.String".to_owned(), 0));
     }
     if ffi {
-        queue.push("GHC.Exts".to_owned());
+        queue.push(("GHC.Exts".to_owned(), 0));
     }
-    while let Some(m) = queue.pop() {
+    while let Some((m, importer)) = queue.pop() {
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
@@ -985,18 +895,18 @@ fn load_transitive_library_imports(
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
-            queue.extend(imports_of(&root));
+            queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
             loaded.push(Loaded {
                 name: m.clone(),
                 stem: m.clone(),
                 root,
-                is_lib: true,
+                path: None,
                 inline_hints,
             });
         } else if external_modules.contains(&m) {
             continue;
         } else {
-            return Err(format!("unknown module '{m}'"));
+            return Err(loaded[importer].name_error(&format!("unknown module '{m}'")));
         }
     }
     Ok(())
@@ -1023,7 +933,7 @@ fn load_base_library_module(
         name: module_name.to_owned(),
         stem: module_name.to_owned(),
         root,
-        is_lib: true,
+        path: None,
         inline_hints,
     }];
     let external_modules: BTreeSet<String> = options
@@ -1082,7 +992,8 @@ fn load_sources(
             .to_owned();
         let name = module_name(&root);
         if loaded.iter().any(|l| l.name == name) {
-            return Err(format!("module '{name}' is given twice"));
+            let e = format!("module '{name}' is given twice");
+            return Err(with_source_path(&src.path, &e));
         }
         ext.insert(name.clone(), prepared.extensions);
         let inline_hints = collect_inline_pragmas(&src.text);
@@ -1090,7 +1001,7 @@ fn load_sources(
             name,
             stem,
             root,
-            is_lib: false,
+            path: Some(src.path.clone()),
             inline_hints,
         });
     }
@@ -1149,24 +1060,19 @@ fn analyze_loaded(
             name: l.name.clone(),
             sym: sym.clone(),
             root: &l.root,
-            is_lib: l.is_lib,
+            is_lib: l.is_lib(),
             extensions: ext.get(&l.name).cloned().unwrap_or_default(),
         };
-        let (ti, env) =
-            infer_module(&mut prog, &m, only_used && l.is_lib && i != 0).map_err(|e| {
-                if l.is_lib {
-                    format!("in the base library module {}: {e}", l.name)
-                } else {
-                    e
-                }
-            })?;
+        let (ti, env) = infer_module(&mut prog, &m, only_used && l.is_lib() && i != 0)
+            .map_err(|e| l.name_error(&e))?;
         if l.name == "Prelude" {
             inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
         }
         mods.push(Analyzed {
+            is_lib: l.is_lib(),
             name: l.name,
             sym,
-            is_lib: l.is_lib,
+            path: l.path.clone(),
             is_entry: i == 0,
             root: l.root,
             info: ti,
@@ -1186,7 +1092,7 @@ fn analyze_loaded(
 /// instances of `IsString`, which are visible whatever the module imports.
 fn dependencies(l: &Loaded, ext: &BTreeMap<String, ExtensionSet>) -> Vec<String> {
     let mut out = imports_of(&l.root);
-    if !l.is_lib
+    if !l.is_lib()
         && ext
             .get(&l.name)
             .is_some_and(|e| e.is_on("OverloadedStrings"))
@@ -1213,6 +1119,7 @@ fn topo_order(
     let mut done = BTreeSet::new();
     let mut visiting = BTreeSet::new();
     let mut out = Vec::new();
+    /// An error comes with the index of the module that it is in.
     fn visit(
         i: usize,
         modules: &[(&str, Vec<String>)],
@@ -1221,18 +1128,18 @@ fn topo_order(
         done: &mut BTreeSet<usize>,
         visiting: &mut BTreeSet<usize>,
         out: &mut Vec<usize>,
-    ) -> Result<(), String> {
+    ) -> Result<(), (usize, String)> {
         if done.contains(&i) {
             return Ok(());
         }
         if !visiting.insert(i) {
-            return Err(format!("import cycle through module '{}'", modules[i].0));
+            return Err((i, format!("import cycle through module '{}'", modules[i].0)));
         }
         for m in &modules[i].1 {
             if let Some(&j) = index.get(m.as_str()) {
                 visit(j, modules, index, external_modules, done, visiting, out)?;
             } else if !external_modules.contains(m) {
-                return Err(format!("unknown module '{m}'"));
+                return Err((i, format!("unknown module '{m}'")));
             }
         }
         visiting.remove(&i);
@@ -1249,7 +1156,8 @@ fn topo_order(
             &mut done,
             &mut visiting,
             &mut out,
-        )?;
+        )
+        .map_err(|(i, e)| loaded[i].name_error(&e))?;
     }
     Ok(out)
 }
@@ -1356,6 +1264,19 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         })
         .collect();
     let family_instances = prog.family_instances.values().flatten().cloned().collect();
+    let class_fundeps = prog
+        .classes
+        .values()
+        .filter(|c| !c.fundeps.is_empty())
+        .map(|c| (c.name.clone(), c.fundeps.clone()))
+        .collect();
+    let dependent = dependent_classes(prog.classes.values());
+    let class_supers = prog
+        .classes
+        .values()
+        .filter(|c| c.supers.iter().any(|s| dependent.contains(&s.class)))
+        .map(|c| (c.name.clone(), c.supers.clone()))
+        .collect();
     let Some(iface) = prog.ifaces.get(module_name) else {
         return HaskellInterface {
             module_name: module_name.to_owned(),
@@ -1364,6 +1285,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             instance_table: instances,
             instances: Vec::new(),
             family_instances,
+            class_fundeps,
+            class_supers,
         };
     };
     let exports = iface
@@ -1416,6 +1339,8 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         family_instances,
         instance_table: instances,
         instances: Vec::new(),
+        class_fundeps,
+        class_supers,
     }
 }
 
@@ -1487,7 +1412,7 @@ pub fn compile_with_bodies<I: ToSourceText>(
     with_compile_stack(|| {
         let mut lp = load_sources(&sources, options, &mut parse_preprocessed)?;
         for l in lp.loaded.iter_mut().take(sources.len()).skip(1) {
-            l.is_lib = true;
+            l.path = None;
         }
         compile_bodies(lp, options, &[], !all)
     })
@@ -1512,6 +1437,7 @@ fn compile_bodies(
             name: &m.name,
             sym: &m.sym,
             is_lib: m.is_lib,
+            path: m.path.as_deref(),
             is_entry: m.is_entry,
             root: &m.root,
             info: &m.info,
@@ -1572,6 +1498,8 @@ mod tests {
                 .collect(),
             instance_table: table,
             family_instances: Vec::new(),
+            class_fundeps: BTreeMap::new(),
+            class_supers: BTreeMap::new(),
         }
     }
 

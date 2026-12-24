@@ -413,8 +413,9 @@ impl Infer<'_> {
         Ok(())
     }
 
-    /// The variables of `s` that its type decides. The arguments of a type family do not follow
-    /// from the type that it stands for.
+    /// The variables of `s` that its type decides, also through its equalities and functional
+    /// dependencies. The arguments of a type family do not follow from the type that it stands
+    /// for.
     pub(super) fn decided_vars(&self, s: &Scheme) -> BTreeSet<u32> {
         fn add(inf: &Infer, t: &Ty, out: &mut BTreeSet<u32>) {
             if inf.family_app(t).is_some() {
@@ -443,6 +444,7 @@ impl Infer<'_> {
                     }
                 }
             }
+            self.add_dependent_vars(s, &mut out);
             if out.len() == before {
                 return out;
             }
