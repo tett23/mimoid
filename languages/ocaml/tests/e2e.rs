@@ -431,24 +431,29 @@ fn adr0051_i1_external_is_lowered_as_stub_per_adr0107() {
     assert!(names.iter().any(|n| n.ends_with("bar")));
 }
 
+// ADR 0285 lowers these forms: they run in the order written.
+
 #[test]
-fn adr0051_i1_structure_head_expr_is_reported() {
-    adr0051_assert_unsupported("print_int 1;;\nlet f x = x\n", 1, 1, "StrExp");
+fn adr0051_i1_structure_head_expr_is_lowered_per_adr0285() {
+    assert_program_prints(&[("main.ml", "print_int 1;;\nlet f x = x\n")], "1");
 }
 
 #[test]
-fn adr0051_i1_expr_after_semisemi_is_reported() {
-    adr0051_assert_unsupported("let f x = x\n;; print_int 1\n", 2, 4, "StrExp");
+fn adr0051_i1_expr_after_semisemi_is_lowered_per_adr0285() {
+    assert_program_prints(&[("main.ml", "let f x = x\n;; print_int (f 1)\n")], "1");
 }
 
 #[test]
-fn adr0051_i1_unit_let_outside_entry_is_reported() {
-    adr0051_assert_unsupported_in("let () = print_int 1\n", false, 1, 5, "LetBindingBody");
+fn adr0051_i1_unit_let_outside_entry_is_lowered_per_adr0285() {
+    assert_program_prints(&[("main.ml", ""), ("a.ml", "let () = print_int 1\n")], "1");
 }
 
 #[test]
-fn adr0051_i1_pattern_let_is_reported() {
-    adr0051_assert_unsupported("let (a, b) = (1, 2)\n", 1, 5, "LetBindingBody");
+fn adr0051_i1_pattern_let_is_lowered_per_adr0285() {
+    assert_program_prints(
+        &[("main.ml", "let (a, b) = (1, 2)\n;; print_int (a + b)\n")],
+        "3",
+    );
 }
 
 #[test]

@@ -178,6 +178,13 @@ pub fn assert_e2e_runs_out_of_memory(mods: &[FrontendCoreModule], expected_stdou
     }
 }
 
+/// Run `mods` on Wasm32 and natively, with optimisation, and return how both ended.
+#[must_use]
+pub fn outputs_wasm_and_native(mods: &[FrontendCoreModule]) -> [Output; 2] {
+    let (wasm, native) = run_wasm_and_native_outputs(mods, false, OPTIMIZED);
+    [wasm, native]
+}
+
 /// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
 /// writes string bytes as they are instead of decoding them as UTF-8.
 pub fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
