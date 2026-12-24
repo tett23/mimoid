@@ -28,7 +28,7 @@ data Bool = False | True
 data Maybe a = Nothing | Just a
 data Either a b = Left a | Right b
 data Ordering = LT | EQ | GT
--- For `sconcat`. A program sees it only through Data.List.NonEmpty and Data.Semigroup (ADR 0200).
+-- For `sconcat`. A program sees it only through Data.List.NonEmpty (ADR 0200).
 data NonEmpty a = a :| [a]
 data Int
 -- An exact integer: an immediate when it fits in 63 bits, and a heap value otherwise
