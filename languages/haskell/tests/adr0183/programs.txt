@@ -1404,3 +1404,399 @@ main = do
 Done Blue
 Failed "3 is not in (0,2)"
 Done True
+=== i11 associated types, type families and equalities
+{-# LANGUAGE TypeFamilies, UndecidableInstances #-}
+module Main where
+import Data.Kind (Type)
+import Data.Word (Word8)
+import qualified Data.Map as M
+
+-- An associated type, as JuicyPixels has it.
+class Pixel a where
+  type PixelBaseComponent a :: Type
+  components :: a -> [PixelBaseComponent a]
+  build :: [PixelBaseComponent a] -> a
+
+data RGB8 = RGB8 Word8 Word8 Word8 deriving Show
+newtype Gray = Gray Word8 deriving Show
+newtype Wide = Wide Int deriving Show
+instance Pixel RGB8 where
+  type PixelBaseComponent RGB8 = Word8
+  components (RGB8 r g b) = [r, g, b]
+  build [r, g, b] = RGB8 r g b
+  build _ = RGB8 0 0 0
+instance Pixel Gray where
+  type PixelBaseComponent Gray = Word8
+  components (Gray g) = [g]
+  build = Gray . head
+instance Pixel Wide where
+  type instance PixelBaseComponent Wide = Int
+  components (Wide g) = [g]
+  build = Wide . sum
+
+unpack :: (Pixel pixel, PixelBaseComponent pixel ~ Word8) => [pixel] -> [Word8]
+unpack ps = map (+ 1) (concatMap components ps)
+
+invert :: forall p. (Pixel p, PixelBaseComponent p ~ Word8) => p -> p
+invert p = build [255 - c | c <- cs]
+  where
+    cs :: [PixelBaseComponent p]
+    cs = components p
+
+total :: (Pixel p, Num (PixelBaseComponent p)) => p -> PixelBaseComponent p
+total = foldr (+) 0 . components
+
+-- Families at the top level.
+type family Elem c
+type instance Elem [a] = a
+type instance Elem (M.Map k v) = (k, v)
+type instance Elem (Maybe a) = Elem [a]
+
+class Container c where
+  toL :: c -> [Elem c]
+instance Container [a] where toL = id
+instance Container (M.Map k v) where toL = M.toList
+instance Container (Maybe a) where toL = maybe [] (: [])
+
+firstOf :: Container c => c -> Maybe (Elem c)
+firstOf c = case toL c of { x : _ -> Just x; [] -> Nothing }
+
+sumOf :: (Container c, Elem c ~ Int) => c -> Int
+sumOf = sum . toL
+
+type family Two a b
+type instance Two Int b = [b]
+type instance Two Bool b = Maybe b
+two :: Two Int Char -> Two Bool Char -> String
+two xs m = xs ++ maybe "" (: []) m
+
+-- Equalities.
+same :: (a ~ Int) => a -> a
+same x = x + 1
+swapEq :: (Int ~ a, b ~ [a]) => a -> b
+swapEq x = [x, x]
+pairEq :: (a ~ b, Show b) => a -> b -> String
+pairEq x y = show [x, y]
+viaVar :: (Container c, Elem c ~ e, Show e) => c -> [String]
+viaVar = map show . toL
+
+-- In a class and in an instance.
+class (Container s, Elem s ~ Char) => Str s where
+  text :: s -> String
+  text = map succ . toL
+instance Str [c0] => Str (Maybe c0) where text = maybe "-" (\c -> text [c])
+instance (a ~ Char) => Str [a] where text = toL
+shout :: Str s => s -> String
+shout s = text s ++ filter (/= ' ') (toL s)
+
+class Named a where named :: a -> String
+instance (a ~ Int) => Named (Maybe a) where named m = show (fmap (+ 1) m)
+
+data Box = forall s. Str s => Box s
+openBox :: Box -> String
+openBox (Box s) = toL s ++ "!"
+
+-- Types without signatures.
+loose c = length (toL c)
+looseEq c = sum (toL c) + (1 :: Int)
+
+main :: IO ()
+main = do
+  print (unpack [RGB8 1 2 3, RGB8 4 5 255], unpack [Gray 7])
+  print (invert (RGB8 1 2 3), invert (Gray 0))
+  print (total (RGB8 200 100 1), total (Wide 200))
+  print (firstOf "abc", firstOf (M.fromList [(1 :: Int, 'x')]), firstOf (Just True))
+  print (sumOf [1, 2, 3], sumOf (Just 4))
+  putStrLn (two "ab" (Just 'c'))
+  print (same 1, swapEq 2)
+  putStrLn (pairEq 'a' 'b')
+  print (viaVar [True, False], viaVar (M.fromList [(1 :: Int, 'x')]))
+  putStrLn (shout "ab" ++ shout (Just 'c'))
+  putStrLn (named (Just 4) ++ named Nothing)
+  putStrLn (openBox (Box "s") ++ openBox (Box (Just 't')))
+  print (loose "abc", loose (Just 'c'))
+  print (looseEq [1, 2], looseEq (Just 9))
+  print ((\x -> x) (3 :: Elem [Int]), (id :: (a ~ Int) => a -> a) 4)
+--- output
+([2,3,4,5,6,0],[8])
+(RGB8 254 253 252,Gray 255)
+(45,200)
+(Just 'a',Just (1,'x'),Just True)
+(6,4)
+abc
+(2,[2,2])
+"ab"
+(["True","False"],["(1,'x')"])
+ababcc
+Just 5Nothing
+s!t!
+(3,1)
+(4,10)
+(3,4)
+=== i11 type families of other modules
+{-# LANGUAGE TypeFamilies, UndecidableInstances #-}
+module Main where
+import Re (Has(..), Two(..), Three(three, Third), Top, Hidden(..), Plain)
+import qualified Fam as F
+data P = P Int Char
+instance Two P where { type Snd P = Char; two (P _ c) = c }
+instance Three P where { type Third P = F.Item [Int]; three (P n _) = n }
+instance F.Has P where { type Item P = Int; items (P n _) = [n] }
+type instance Top Char = F.Top Int
+f :: Has a => a -> [Item a]
+f = items
+g :: Top Char -> Plain
+g = not
+main :: IO ()
+main = do
+  print (f "ab", f (P 1 'x'), two (P 1 'x'))
+  print (three (P 5 'x'), g True)
+  putStrLn (hid (3 :: Int))
+--- file Re.hs
+module Re (module Fam) where
+import Fam
+--- file Fam.hs
+{-# LANGUAGE TypeFamilies #-}
+module Fam (Has(..), Two(Snd, two), Three(three), type Third, Top, Hidden(hid), Plain) where
+class Has a where { type Item a; items :: a -> [Item a] }
+class Two a where { type Snd a; two :: a -> Snd a }
+class Three a where { type Third a; three :: a -> Third a }
+class Hidden a where { type Secret a; hid :: a -> Secret a }
+type family Top a
+type instance Top Int = Bool
+type Plain = Top Int
+instance Has [b] where { type Item [b] = b; items = id }
+instance Hidden Int where { type Secret Int = String; hid = show }
+--- output
+("ab",[1],'x')
+(5,False)
+3
+=== i11 equality of a superclass in a branch
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class (b ~ Int) => D b where { d :: b -> Bool; d _ = True }
+instance D Int
+data T b = D b => MkT b
+f :: T b -> Bool
+f t = case t of MkT x -> x > 3
+main = print (f (MkT 1))
+--- output
+False
+=== i11 equality of a superclass with an existential type
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class (b ~ Int) => D b where { d :: b -> Bool; d _ = True }
+instance D Int
+data T = forall b. D b => MkT b
+f t = case t of MkT x -> x > 3
+main = print (f (MkT 1))
+--- output
+False
+=== i11 equality of two applications
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+type instance F Int = Bool
+f :: (F a ~ F b) => a -> b -> F b
+f _ = undefined
+main = print (length [f (1::Int) (2::Int)])
+--- output
+1
+=== i11 inferred type with an equality
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+type instance F Int = Bool
+g :: a -> F a -> F a
+g _ y = y
+main = do { let {h x = g x True}; print (h (1::Int)) }
+--- output
+True
+=== i11 associated type of a type constructor
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class C f where { type K f; look :: K f -> f a -> Maybe a }
+instance C [] where { type K [] = Int; look i xs = if i < length xs then Just (xs !! i) else Nothing }
+both :: (C f, K f ~ Int) => f a -> [Maybe a]
+both f = [look 0 f, look 1 f]
+main = print (length (both "a"), look 0 "xy")
+--- output
+(2,Just 'x')
+=== i11 wrong type for an equality
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+f :: (a ~ Int) => a -> Int
+f x = x
+main = print (f True)
+--- error
+expected 'Int', found 'Bool'
+=== i11 duplicate type instance
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+type instance F Int = Bool
+type instance F Int = Char
+main = print 1
+--- error
+the type instances 'F Int' and 'F Int' overlap
+=== i11 overlapping type instances
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+type instance F [a] = Bool
+type instance F [Int] = Char
+main = print 1
+--- error
+the type instances 'F [a]' and 'F [Int]' overlap
+=== i11 closed type family
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a where { F Int = Bool; F a = Char }
+main = print 1
+--- error
+the closed type family 'F' is not supported
+=== i11 data family
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+data family D a
+data instance D Int = DI
+main = print 1
+--- error
+data families are not supported
+=== i11 injectivity annotation
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a = r | r -> a
+main = print 1
+--- error
+the injectivity annotation of type family
+=== i11 equality without a variable or a family
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+f :: ([a] ~ [b]) => a -> b
+f x = x
+main = print (f 1)
+--- error
+needs a type variable or a type family on one side
+=== i11 circular equality
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+f :: (a ~ [a]) => a -> Int
+f _ = 1
+main = print 1
+--- error
+the equality 'a ~ [a]' is circular
+=== i11 equality in a quantified type
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+f :: (forall a. (a ~ Int) => a -> a) -> Int
+f g = g 1
+main = print (f id)
+--- error
+an equality in a quantified type is not supported
+=== i11 ambiguous type family
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+f :: F a -> Int
+f _ = 1
+main = print 1
+--- error
+does not decide the types in 'F a'
+=== i11 type from outside in a branch with an equality
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class (b ~ Int) => D b where { d :: b -> Bool; d _ = True }
+instance D Int
+data T b = D b => MkT b
+f t = case t of MkT _ -> True
+main = print (f (MkT 1))
+--- error
+could not decide whether
+=== i11 instance without the equality of its superclass
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class (b ~ Int) => D b where { d :: b -> Bool; d _ = True }
+instance D Char
+main = print 1
+--- error
+expected 'Char', found 'Int' (superclass of instance
+=== i11 equality in a constructor
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+data T a = (a ~ Int) => MkT a
+main = print 1
+--- error
+which needs GADTs
+=== i11 type family without an end
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+type instance F Int = F [Int]
+type instance F [a] = F [[a]]
+f :: F Int -> Int
+f _ = 1
+main = print (f 1)
+--- error
+reducing a type family goes deeper than 200
+=== i11 type family in the head of an instance
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+instance Show (F a) where { show _ = "" }
+main = print 1
+--- error
+cannot be in the head of an instance
+=== i11 associated type of another type
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class C a where { type T a; c :: a -> T a }
+instance C Int where { type T Bool = Int; c = id }
+main = print (c (1 :: Int))
+--- error
+must be the types of the instance
+=== i11 assumed equality that does not hold
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+f :: (F a ~ Int) => a -> F a
+f _ = 3
+type instance F Bool = Char
+main = print (f True)
+--- error
+expected 'Char', found 'Int'
+=== i11 type family is not injective
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+g :: a -> F a -> Int
+g _ _ = 1
+h :: a -> Int
+h x = g x True
+main = print 1
+--- error
+expected 'F t10', found 'Bool'
+=== i11 arguments of a type instance
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+type family F a
+type instance F Int Bool = Bool
+main = print 1
+--- error
+takes 1 arguments, but its instance gives 2
+=== i11 default of an associated type
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+class C a where { type T a; type T a = Int; c :: a -> T a }
+instance C Int where { c = id }
+main = print (c (1 :: Int))
+--- error
+a default for an associated type is not supported
+=== i11 equality as a type
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+f :: Int -> (a ~ Int)
+f = undefined
+main = print 1
+--- error
+can only be a constraint

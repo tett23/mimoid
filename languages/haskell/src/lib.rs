@@ -20,3 +20,4 @@ pub use program::{
     compile_program_with_options, compile_program_with_parser_and_options,
     validate_strict_haskell2010,
 };
+pub use types::HaskellFamilyInstance;

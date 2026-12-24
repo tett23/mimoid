@@ -374,6 +374,8 @@ impl fmt::Display for Pred {
 pub struct Scheme {
     pub ngen: u32,
     pub preds: Vec<Pred>,
+    /// The `t1 ~ t2` constraints of the signature.
+    pub equalities: Vec<(Ty, Ty)>,
     pub ty: Ty,
 }
 
@@ -382,6 +384,7 @@ impl Scheme {
         Scheme {
             ngen: 0,
             preds: Vec::new(),
+            equalities: Vec::new(),
             ty,
         }
     }
@@ -399,6 +402,8 @@ pub struct ClassInfo {
     /// The number of type parameters.
     pub params: u32,
     pub supers: Vec<Pred>,
+    /// The `t1 ~ t2` constraints of the declaration.
+    pub equalities: Vec<(Ty, Ty)>,
     pub methods: Vec<(String, Scheme)>,
     /// Default methods: name and number of argument patterns.
     pub defaults: Vec<(String, usize)>,
@@ -459,6 +464,8 @@ pub struct InstInfo {
     pub ngen: u32,
     pub heads: Vec<Ty>,
     pub context: Vec<Pred>,
+    /// The `t1 ~ t2` constraints of the declaration.
+    pub equalities: Vec<(Ty, Ty)>,
     pub overlap: Overlap,
     /// The symbol stem of the dictionary and method functions.
     pub sym: String,
@@ -468,6 +475,16 @@ pub struct InstInfo {
     /// Evidence of the superclass predicates at the head, in `ClassInfo::supers` order,
     /// with dictionary parameters `ctx0`, `ctx1`, ... for the context.
     pub supers: Vec<Dict>,
+}
+
+/// `family args = result`, from `type instance` or an associated type. The types use
+/// `Gen(0..ngen)` (ADR 0221).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellFamilyInstance {
+    pub family: String,
+    pub ngen: u32,
+    pub args: Vec<Ty>,
+    pub result: Ty,
 }
 
 impl InstInfo {

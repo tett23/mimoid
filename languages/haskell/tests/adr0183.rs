@@ -43,6 +43,11 @@ fn adr0183_i6_scoped_variables_in_annotations() {
 }
 
 #[test]
+fn adr0183_i11_equality_constraints() {
+    check("i11 ");
+}
+
+#[test]
 fn adr0183_i7_quantified_arguments_and_fields() {
     check("i7 ");
 }

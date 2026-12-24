@@ -6,7 +6,9 @@
 //! class predicates need.
 
 mod exports;
+pub(crate) mod families;
 
+use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
 use crate::derive::DERIVED_CONTEXT;
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
@@ -182,6 +184,14 @@ pub enum TypeEntity {
         /// The name qualified by the declaring module.
         qual: String,
     },
+    /// A type family (ADR 0183).
+    Family {
+        /// The name qualified by the declaring module.
+        qual: String,
+        arity: usize,
+        /// The qualified name of the class that it is an associated type of.
+        class: Option<String>,
+    },
 }
 
 /// What a module exports.
@@ -221,6 +231,9 @@ pub struct Program {
     pub ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
     /// The values without a type signature, which take no type arguments, by module and name.
     pub unsigned: BTreeSet<(String, String)>,
+    /// The type families of every module, by qualified name, and their instances.
+    pub families: BTreeMap<String, FamilyInfo>,
+    pub family_instances: BTreeMap<String, Vec<HaskellFamilyInstance>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -510,6 +523,7 @@ fn type_entity_id(t: &TypeEntity) -> String {
         TypeEntity::Data { qual, .. } => qual.clone(),
         TypeEntity::Synonym { qual, .. } => format!("syn {qual}"),
         TypeEntity::Class { qual } => format!("class {qual}"),
+        TypeEntity::Family { qual, .. } => qual.clone(),
     }
 }
 
@@ -697,6 +711,11 @@ struct Given {
 struct GivenScope {
     parent: Option<usize>,
     givens: Vec<Given>,
+    /// The equalities that may be assumed.
+    rules: Vec<Rule>,
+    /// The highest level of the variables that may not be decided here, because `rules` are
+    /// about types from outside.
+    closed: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -756,6 +775,21 @@ pub struct Infer<'p> {
     evidence: Vec<Evidence>,
     /// The scopes of assumptions. The first one is the top level, which has none.
     given_scopes: Vec<GivenScope>,
+    /// Whether a scope has a `closed` level, and a rule for a variable.
+    has_closed_scopes: bool,
+    has_assumed_vars: bool,
+    families: BTreeMap<String, FamilyInfo>,
+    own_family_instances: Vec<HaskellFamilyInstance>,
+    /// How many type families are being reduced inside each other.
+    reductions: std::cell::Cell<u32>,
+    /// Whether some class has an equality.
+    has_class_equalities: bool,
+    /// The constraints whose superclasses gave their equalities to the solver.
+    expanded: BTreeSet<usize>,
+    /// The equalities that `unify` could not decide.
+    stuck: Vec<(Ty, Ty)>,
+    /// The place of the expression that is being inferred.
+    here: Place,
     given_scope: usize,
     /// The solved constraints without undecided type variables, by scope.
     solved: BTreeMap<(usize, Pred), usize>,
@@ -890,8 +924,15 @@ impl<'p> Infer<'p> {
         match t {
             Ty::Var(v) => match &self.subst[*v as usize] {
                 Some(t2) => self.prune(t2),
+                None if self.has_assumed_vars => match self.assumed_var(*v) {
+                    Some(t2) => self.prune(&t2),
+                    None => t.clone(),
+                },
                 None => t.clone(),
             },
+            Ty::App(..) | Ty::Con(_) if !self.families.is_empty() => {
+                self.reduce(t).unwrap_or_else(|| t.clone())
+            }
             _ => t.clone(),
         }
     }
@@ -908,6 +949,7 @@ impl<'p> Infer<'p> {
         Scheme {
             ngen: s.ngen,
             preds: s.preds.iter().map(|p| self.zonk_pred(p)).collect(),
+            equalities: map_equalities(&s.equalities, |t| self.zonk(t)),
             ty: self.zonk(&s.ty),
         }
     }
@@ -919,6 +961,7 @@ impl<'p> Infer<'p> {
         Scheme {
             ngen: order.len() as u32,
             preds: Vec::new(),
+            equalities: Vec::new(),
             ty: gen_over(&z, &order),
         }
     }
@@ -965,19 +1008,43 @@ impl<'p> Infer<'p> {
         }
     }
 
+    /// Makes `a` and `b` equal. An equality of type families that nothing decides yet becomes a
+    /// constraint.
     fn unify(&mut self, a: &Ty, b: &Ty) -> R<()> {
+        let r = self.unify_types(a, b);
+        if !self.stuck.is_empty() {
+            self.defer_stuck();
+        }
+        if r.is_err() {
+            self.check_reductions()?;
+        }
+        r
+    }
+
+    fn unify_types(&mut self, a: &Ty, b: &Ty) -> R<()> {
         let a = self.prune(a);
         let b = self.prune(b);
         match (&a, &b) {
             (Ty::Var(x), Ty::Var(y)) if x == y => Ok(()),
             (Ty::Con(x), _) if x == "GHC.Exts.Any" => Ok(()),
             (_, Ty::Con(y)) if y == "GHC.Exts.Any" => Ok(()),
-            (Ty::Var(x), _) if !self.rigid[*x as usize] => self.bind(*x, &b),
-            (_, Ty::Var(y)) if !self.rigid[*y as usize] => self.bind(*y, &a),
+            (Ty::Var(x), _) if !self.rigid[*x as usize] && self.is_touchable(*x) => {
+                self.bind(*x, &b)
+            }
+            (_, Ty::Var(y)) if !self.rigid[*y as usize] && self.is_touchable(*y) => {
+                self.bind(*y, &a)
+            }
+            (Ty::Var(x), _) | (_, Ty::Var(x)) if !self.rigid[*x as usize] => {
+                self.stuck.push((self.zonk(&a), self.zonk(&b)));
+                Ok(())
+            }
+            _ if self.family_app(&a).is_some() || self.family_app(&b).is_some() => {
+                self.unify_family(&a, &b)
+            }
             (Ty::Con(x), Ty::Con(y)) if x == y => Ok(()),
             (Ty::App(f1, a1), Ty::App(f2, a2)) => {
-                self.unify(f1, f2)?;
-                self.unify(a1, a2)
+                self.unify_types(f1, f2)?;
+                self.unify_types(a1, a2)
             }
             (Ty::Forall(p), Ty::Forall(q))
                 if p.nvars == q.nvars
@@ -993,7 +1060,7 @@ impl<'p> Infer<'p> {
                 let r = std::iter::once(pt)
                     .chain(args(ps))
                     .zip(std::iter::once(qt).chain(args(qs)))
-                    .try_for_each(|(a, b)| self.unify(&a, &b));
+                    .try_for_each(|(a, b)| self.unify_types(&a, &b));
                 self.level -= 1;
                 r
             }
@@ -1006,7 +1073,12 @@ impl<'p> Infer<'p> {
     }
 
     fn bind(&mut self, v: u32, t: &Ty) -> R<()> {
-        self.occurs_adjust(v, t).map_err(|e| {
+        let adjusted = self.occurs_adjust(v, t);
+        if matches!(&adjusted, Err(e) if e.is_empty()) && !self.occurs_outside_families(v, t) {
+            self.stuck.push((Ty::Var(v), self.zonk(t)));
+            return Ok(());
+        }
+        adjusted.map_err(|e| {
             if e.is_empty() {
                 format!(
                     "infinite type: t{v} occurs in '{}' (type mismatch)",
@@ -1032,6 +1104,7 @@ impl<'p> Infer<'p> {
     fn instantiate_in(&mut self, s: &Scheme, order: Option<&[u32]>) -> (Ty, Vec<Pred>) {
         self.uses_forall |= s.ty.has_forall();
         let vars = self.instance_vars(s.ngen, order);
+        self.require_equalities(&s.equalities, &vars);
         Self::instantiate_at(s, &vars)
     }
 
@@ -1067,6 +1140,7 @@ impl<'p> Infer<'p> {
         let scope = self.locals.iter().rposition(|sc| sc.contains_key(name));
         self.var_uses.push((scope, name.to_owned()));
         let vars = self.instance_vars(lv.scheme.ngen, None);
+        self.require_equalities(&lv.scheme.equalities, &vars);
         let (t, preds) = Self::instantiate_at(&lv.scheme, &vars);
         let ids: Vec<usize> = preds.into_iter().map(|p| self.want(node, p)).collect();
         if let Some(g) = lv.group {
@@ -1084,16 +1158,7 @@ impl<'p> Infer<'p> {
 
     /// A constraint that `node` gives rise to.
     fn want(&mut self, node: &CstNode, pred: Pred) -> usize {
-        let id = self.new_evidence(pred, None);
-        self.wanted.push(Wanted {
-            id,
-            level: self.level,
-            scope: self.given_scope,
-            root: id,
-            depth: 0,
-            place: place(node),
-        });
-        id
+        self.want_at(place(node), pred)
     }
 
     fn new_evidence(&mut self, pred: Pred, parent: Option<usize>) -> usize {
@@ -1107,7 +1172,18 @@ impl<'p> Infer<'p> {
 
     /// Runs `f` where `givens` may be assumed, too.
     fn with_givens<T>(&mut self, givens: &[Given], f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        if givens.is_empty() {
+        self.with_assumptions(givens, &[], f)
+    }
+
+    /// `with_givens`, where `equalities` may be assumed, too. The types that the scope brings
+    /// have the current level.
+    fn with_assumptions<T>(
+        &mut self,
+        givens: &[Given],
+        equalities: &[(Ty, Ty)],
+        f: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        if givens.is_empty() && equalities.is_empty() {
             return f(self);
         }
         let outer = self.given_scope;
@@ -1118,9 +1194,16 @@ impl<'p> Infer<'p> {
                 .rev()
                 .flat_map(|g| self.given_closure(g))
                 .collect(),
+            ..GivenScope::default()
         });
         self.given_scope = self.given_scopes.len() - 1;
-        let r = f(self);
+        let of_classes = self.given_equalities(&self.given_scopes[self.given_scope].givens);
+        let level = self.level.saturating_sub(1);
+        let r = equalities
+            .iter()
+            .chain(&of_classes)
+            .try_for_each(|(a, b)| self.assume_equal(a, b, level))
+            .and_then(|()| f(self));
         self.given_scope = outer;
         r
     }
@@ -1208,7 +1291,8 @@ impl<'p> Infer<'p> {
                     .map(|t| match t {
                         TypeEntity::Data { qual, .. }
                         | TypeEntity::Synonym { qual, .. }
-                        | TypeEntity::Class { qual } => qual.as_str(),
+                        | TypeEntity::Class { qual }
+                        | TypeEntity::Family { qual, .. } => qual.as_str(),
                     })
                     .collect();
                 Err(format!("ambiguous class '{raw}': {}", names.join(", ")))
@@ -1481,6 +1565,9 @@ impl TyConv<'_, '_> {
             preds.extend(more);
             ty = t;
         }
+        if quantifies && preds.iter().any(|p| p.class == EQUAL) {
+            return Err("an equality in a quantified type is not supported (ADR 0183)".to_owned());
+        }
         if quantifies && !(marks.is_empty() && preds.is_empty()) {
             return Ok((Vec::new(), Quantified::over(&marks, &preds, &ty)));
         }
@@ -1572,6 +1659,12 @@ impl TyConv<'_, '_> {
             .map(|a| self.type_atom(a))
             .collect::<R<Vec<_>>>()?;
         self.no_quantified(&args)?;
+        if raw_class == EQUAL {
+            return Ok(vec![Pred {
+                class: raw_class,
+                args,
+            }]);
+        }
         if base_of(&raw_class) == "HasCallStack"
             && args.is_empty()
             && self.inf.scope.types.contains_key(&raw_class)
@@ -1614,6 +1707,15 @@ impl TyConv<'_, '_> {
         if let Some(q) = first.child_rule("QConId") {
             return self.con_app(&text(q), args);
         }
+        if text(first) == EQUAL {
+            return Err(format!(
+                "the equality '{}' can only be a constraint",
+                display_pred(&Pred {
+                    class: EQUAL.to_owned(),
+                    args
+                })
+            ));
+        }
         let head = self.type_atom(first)?;
         Ok(tapps(head, args))
     }
@@ -1630,6 +1732,12 @@ impl TyConv<'_, '_> {
                 Ok(tapps(expanded, rest.to_vec()))
             }
             TypeEntity::Class { .. } => Err(format!("class '{raw}' used as a type")),
+            TypeEntity::Family { qual, arity, .. } => {
+                if args.len() < arity {
+                    return Err(format!("type family '{raw}' needs {arity} arguments"));
+                }
+                Ok(tapps(Ty::Con(qual), args))
+            }
         }
     }
 
@@ -1720,7 +1828,7 @@ fn match_head(pat: &Ty, t: &Ty, sub: &mut BTreeMap<u32, Ty>) -> bool {
     }
 }
 
-fn match_heads(pats: &[Ty], ts: &[Ty], sub: &mut BTreeMap<u32, Ty>) -> bool {
+pub(crate) fn match_heads(pats: &[Ty], ts: &[Ty], sub: &mut BTreeMap<u32, Ty>) -> bool {
     pats.len() == ts.len() && pats.iter().zip(ts).all(|(p, t)| match_head(p, t, sub))
 }
 
@@ -2036,9 +2144,13 @@ impl Infer<'_> {
                 if self.failed.contains_key(&w.root) {
                     continue;
                 }
+                let here = std::mem::replace(&mut self.given_scope, w.scope);
                 let p = self.zonk_pred(&self.evidence[w.id].pred);
                 let flex = self.flexible_vars(&p);
-                match self.solve_one(&w, &p, &flex) {
+                progressed |= !flex.is_empty() && self.want_superclass_equalities(&w, &p);
+                let solved = self.solve_one(&w, &p, &flex);
+                self.given_scope = here;
+                match solved {
                     Ok(false) => {}
                     solved => {
                         if let Err(e) = solved {
@@ -2048,6 +2160,10 @@ impl Infer<'_> {
                         continue;
                     }
                 }
+                // The type of a binding does not have the equalities that only a scope in it
+                // could decide.
+                let allow_params =
+                    allow_params && (p.class != EQUAL || self.closed_level(w.scope).is_none());
                 let generalized = flex.iter().any(|v| quantify.contains(v));
                 if generalized && allow_params && !self.has_inner_rigid(&p, level) {
                     for v in flex {
@@ -2101,6 +2217,9 @@ impl Infer<'_> {
     /// Solves `w`, which is `p` with the undecided variables `flex`, from the assumptions or
     /// with an instance. `false` if that has to wait for the variables.
     fn solve_one(&mut self, w: &Wanted, p: &Pred, flex: &[u32]) -> R<bool> {
+        if p.class == EQUAL {
+            return self.solve_equality(w, p);
+        }
         if let Some(d) = self.given_dict(w.scope, p, false) {
             self.evidence[w.id].ev = Some(Ev::Dict(d));
             return Ok(true);
@@ -2115,7 +2234,9 @@ impl Infer<'_> {
             return Ok(true);
         }
         self.check_limits(w, p)?;
-        if !flex.is_empty() && self.may_be_given(w.scope, p) {
+        if !flex.is_empty()
+            && (self.may_be_given(w.scope, p) || p.args.iter().any(|t| self.waits_for_family(t)))
+        {
             return Ok(false);
         }
         let choice = self.choose(p, !flex.is_empty());
@@ -2129,6 +2250,15 @@ impl Infer<'_> {
                     }
                     e.insert(t);
                 }
+            }
+            for (a, b) in self.instance(inst).equalities.clone() {
+                let at = |t: &Ty| t.map_gen(&|g| sub[&g].clone());
+                let id = self.new_evidence(equality(at(&a), at(&b)), Some(w.id));
+                self.wanted.push(Wanted {
+                    id,
+                    depth: w.depth + 1,
+                    ..*w
+                });
             }
             let context = instance_context(&self.instance(inst).context, &sub);
             *self.led_to.entry(w.root).or_default() += context.len();
@@ -2276,11 +2406,15 @@ impl Infer<'_> {
         }
         if !chosen {
             for (w, p, _) in &other {
-                let p = display_pred(p);
-                self.fail(
-                    w,
-                    format!("ambiguous type variable: cannot choose an instance for '{p}'"),
-                );
+                let e = if p.class == EQUAL {
+                    format!("could not decide whether '{}' holds", display_pred(p))
+                } else {
+                    format!(
+                        "ambiguous type variable: cannot choose an instance for '{}'",
+                        display_pred(p)
+                    )
+                };
+                self.fail(w, e);
             }
         }
     }
@@ -2299,6 +2433,7 @@ impl Infer<'_> {
 
     /// The result `r` of a top-level group, or the first error in the source of a constraint.
     fn first_failure(&self, r: R<()>) -> R<()> {
+        self.check_reductions()?;
         match self.failed.values().min() {
             Some((place, e)) => Err(at_place(*place, e)),
             None => r,
@@ -2354,6 +2489,9 @@ impl Infer<'_> {
 }
 
 fn display_pred(p: &Pred) -> String {
+    if let (EQUAL, [a, b]) = (p.class.as_str(), &p.args[..]) {
+        return format!("{} ~ {}", display_ty(a), display_ty(b));
+    }
     display_constraint(&p.class, &p.args)
 }
 
@@ -2416,6 +2554,10 @@ impl Infer<'_> {
             self.fresh();
         }
         self.uses_forall |= t.has_forall();
+        let (preds, equalities) = split_equalities(preds);
+        for (a, b) in equalities {
+            self.unify_at(&a, &b, "a type annotation")?;
+        }
         Ok((preds, t))
     }
 
@@ -2667,6 +2809,7 @@ impl Infer<'_> {
         if let Some(l) = ae.child_rule("LamExpr") {
             return self.lam_expr(l, hint);
         }
+        self.here = place(ae);
         let ses = ae.child_rules("SimpleExpr");
         let mut it = ses.iter();
         let head = it.next().ok_or("empty application")?;
@@ -4641,10 +4784,13 @@ impl Infer<'_> {
             }),
         };
         let (preds, ty) = conv.type_expr(te)?;
+        let (preds, equalities) = split_equalities(preds);
+        self.check_equalities(te, &equalities)?;
         Ok((
             Scheme {
                 ngen: counter.get(),
                 preds,
+                equalities,
                 ty,
             },
             scoped,
@@ -4689,7 +4835,10 @@ impl Infer<'_> {
             }))
             .collect();
         let start = self.evidence.len();
-        let r = self.with_givens(&givens, |s| body(s, &ty));
+        let equalities = map_equalities(&scheme.equalities, |t| {
+            t.map_gen(&|i| skolems[i as usize].clone())
+        });
+        let r = self.with_assumptions(&givens, &equalities, |s| body(s, &ty));
         self.level = outer;
         for (v, old) in saved_scoped {
             match old {
@@ -4734,9 +4883,19 @@ impl Infer<'_> {
         if self.extensions.is_on("AllowAmbiguousTypes") {
             return Ok(());
         }
+        let decided = self.decided_vars(s);
         let undecided = s.preds.iter().find(|p| {
-            (0..s.ngen).any(|i| !has_gen(&s.ty, i) && p.args.iter().any(|t| has_gen(t, i)))
+            (0..s.ngen).any(|i| !decided.contains(&i) && p.args.iter().any(|t| has_gen(t, i)))
         });
+        if undecided.is_none()
+            && let Some(t) = self.ambiguous_family(s, &decided)
+        {
+            let e = format!(
+                "ambiguous type variable: the type of '{name}' does not decide the types in '{}'",
+                display_ty(&t)
+            );
+            return Err(at_place(place(node), &e));
+        }
         match undecided {
             Some(p) => {
                 let p = display_pred(p);
@@ -5077,16 +5236,18 @@ impl Infer<'_> {
                 ));
             }
         }
-        let preds: Vec<Pred> = params
-            .iter()
-            .map(|(p, _)| p.map(|t| gen_over(&self.zonk(t), &quant)))
-            .collect();
+        let (equal, params): (Vec<_>, Vec<_>) =
+            params.into_iter().partition(|(p, _)| p.class == EQUAL);
+        let of_scheme = |p: &Pred| p.map(|t| gen_over(&self.zonk(t), &quant));
+        let preds: Vec<Pred> = params.iter().map(|(p, _)| of_scheme(p)).collect();
+        let (_, equalities) = split_equalities(equal.iter().map(|(p, _)| of_scheme(p)).collect());
         let dicts: Vec<String> = params.iter().map(|(_, d)| d.clone()).collect();
         let mut inferred = BTreeMap::new();
         for n in mono.keys() {
             let s = Scheme {
                 ngen: quant.len() as u32,
                 preds: preds.clone(),
+                equalities: equalities.clone(),
                 ty: gen_over(&self.zonk(&tys[n]), &quant),
             };
             inferred.insert(n.clone(), s);
@@ -5414,6 +5575,15 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         wanted: Vec::new(),
         evidence: Vec::new(),
         given_scopes: vec![GivenScope::default()],
+        has_closed_scopes: false,
+        has_assumed_vars: false,
+        families: prog.families.clone(),
+        own_family_instances: Vec::new(),
+        reductions: std::cell::Cell::new(0),
+        has_class_equalities: prog.classes.values().any(|c| !c.equalities.is_empty()),
+        expanded: BTreeSet::new(),
+        stuck: Vec::new(),
+        here: (0, 0),
         given_scope: 0,
         solved: BTreeMap::new(),
         led_to: BTreeMap::new(),
@@ -5585,7 +5755,14 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     let new_instances = std::mem::take(&mut inf.new_instances);
     let ctor_type_args = std::mem::take(&mut inf.own_ctor_type_args);
     let unsigned = std::mem::take(&mut inf.own_unsigned);
+    let families = std::mem::take(&mut inf.families);
+    let family_instances = std::mem::take(&mut inf.own_family_instances);
     drop(inf);
+    prog.families = families;
+    for i in family_instances {
+        let of_family = prog.family_instances.entry(i.family.clone());
+        of_family.or_default().push(i);
+    }
     prog.ctor_type_args.extend(ctor_type_args);
     prog.unsigned.extend(unsigned);
     prog.classes.extend(new_classes);
@@ -5649,6 +5826,7 @@ impl<'p> Infer<'p> {
                 scheme: Scheme {
                     ngen: 1,
                     preds: Vec::new(),
+                    equalities: Vec::new(),
                     ty: funs(vec![Ty::Gen(0), list(Ty::Gen(0))], list(Ty::Gen(0))),
                 },
                 fields: Vec::new(),
@@ -5800,7 +5978,15 @@ impl<'p> Infer<'p> {
                             "module '{module}' does not export '{n}({s})'{note}"
                         ));
                     }
-                    if is_conname(&s) || s.starts_with(':') {
+                    let is_associated = |t: &TypeEntity| match (t, &iface.types[n]) {
+                        (TypeEntity::Family { class, .. }, TypeEntity::Class { qual }) => {
+                            class.as_ref() == Some(qual)
+                        }
+                        _ => false,
+                    };
+                    if iface.types.get(&s).is_some_and(is_associated) {
+                        tys.insert(s);
+                    } else if is_conname(&s) || s.starts_with(':') {
                         cons.insert(s);
                     } else {
                         vals.insert(s);
@@ -5902,6 +6088,7 @@ impl<'p> Infer<'p> {
                 self.scope.add_type(name, class);
             }
         }
+        self.declare_families(decls)?;
         self.check_deriving(decls)?;
         // Type synonyms, after the ones that they use (ADR 0230).
         for (name, tsd) in synonyms_in_order(&self.module, decls)? {
@@ -5935,6 +6122,7 @@ impl<'p> Infer<'p> {
             self.scope.add_type(qual, synonym.clone());
             self.scope.add_type(name, synonym);
         }
+        self.declare_family_instances(decls)?;
         // Constructors and fields.
         for dd in datas {
             self.declare_data(m, dd)?;
@@ -6149,6 +6337,12 @@ impl<'p> Infer<'p> {
                     Some(c) => conv.context(c)?,
                     None => Vec::new(),
                 };
+                if let Some(p) = preds.iter().find(|p| p.class == EQUAL) {
+                    return Err(format!(
+                        "the equality '{}' of constructor {cname} refines its result type, which needs GADTs; GADTs is not supported (ADR 0183)",
+                        display_pred(p)
+                    ));
+                }
                 let fds = cd.child_rules("FieldDecl");
                 if !fds.is_empty() {
                     for fd in fds {
@@ -6190,6 +6384,7 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: next.get(),
                 preds,
+                equalities: Vec::new(),
                 ty: funs(args.clone(), res.clone()),
             };
             self.check_unambiguous(cd, &cname, &scheme)?;
@@ -6218,6 +6413,7 @@ impl<'p> Infer<'p> {
                 let mut sel = Scheme {
                     ngen: params.len() as u32,
                     preds: Vec::new(),
+                    equalities: Vec::new(),
                     ty: fun(res.clone(), ft.clone()),
                 };
                 // The variables of a quantified field are those of its selector.
@@ -6227,6 +6423,7 @@ impl<'p> Infer<'p> {
                     sel = Scheme {
                         ngen: sel.ngen + q.nvars,
                         preds,
+                        equalities: Vec::new(),
                         ty: fun(res.clone(), t),
                     };
                 }
@@ -6317,7 +6514,14 @@ impl<'p> Infer<'p> {
                 bidirectional.then(|| fn_symbol(m, &name, is_exported(m.root, &name)));
             let has_sig = sigs.contains_key(&name);
             let scheme = if let Some(te) = sigs.get(&name) {
-                self.sig_scheme(te)?
+                let scheme = self.sig_scheme(te)?;
+                if !scheme.equalities.is_empty() {
+                    return Err(format!(
+                        "an equality in the type of the pattern synonym '{}' is not supported (ADR 0183)",
+                        name
+                    ));
+                }
+                scheme
             } else {
                 let arg_tys: Vec<Ty> = params.iter().map(|_| self.fresh()).collect();
                 let res_ty = self.fresh();
@@ -6358,6 +6562,7 @@ impl<'p> Infer<'p> {
                     let sel_scheme = Scheme {
                         ngen: scheme.ngen,
                         preds: Vec::new(),
+                        equalities: Vec::new(),
                         ty: fun(res_ty.clone(), ft),
                     };
                     self.own_top.insert(
@@ -6512,6 +6717,7 @@ impl<'p> Infer<'p> {
                         v.scheme = Scheme {
                             ngen: final_scheme.ngen,
                             preds: Vec::new(),
+                            equalities: Vec::new(),
                             ty: fun(s_res.clone(), ft),
                         };
                     }
@@ -6574,6 +6780,8 @@ impl<'p> Infer<'p> {
             }
             None => Vec::new(),
         };
+        let (supers, equalities) = split_equalities(supers);
+        self.check_equalities(cb, &equalities)?;
         let mut methods = Vec::new();
         let mut method_sigs = Vec::new();
         let mut defaults = Vec::new();
@@ -6601,6 +6809,8 @@ impl<'p> Infer<'p> {
                         conv.vars.insert(v, t);
                     }
                     let (preds, ty) = conv.type_expr(te)?;
+                    let (preds, equalities) = split_equalities(preds);
+                    self.check_equalities(te, &equalities)?;
                     let ngen = counter.get();
                     for vn in ts.child_rules("VarName") {
                         method_sigs.push(ts);
@@ -6609,6 +6819,7 @@ impl<'p> Infer<'p> {
                             Scheme {
                                 ngen,
                                 preds: preds.clone(),
+                                equalities: equalities.clone(),
                                 ty: ty.clone(),
                             },
                         ));
@@ -6631,6 +6842,7 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: s.ngen,
                 preds,
+                equalities: s.equalities.clone(),
                 ty: s.ty.clone(),
             };
             self.check_unambiguous(sig, mn, &scheme)?;
@@ -6646,6 +6858,7 @@ impl<'p> Infer<'p> {
                 },
             );
         }
+        self.has_class_equalities |= !equalities.is_empty();
         self.new_classes.insert(
             qual.clone(),
             ClassInfo {
@@ -6654,6 +6867,7 @@ impl<'p> Infer<'p> {
                 module_sym: m.sym.clone(),
                 params: nparams,
                 supers,
+                equalities,
                 methods,
                 defaults,
             },
@@ -6691,6 +6905,10 @@ impl<'p> Infer<'p> {
             None => Vec::new(),
         };
         drop(conv);
+        let (context, equalities) = split_equalities(context);
+        self.check_equalities(class_node, &equalities)?;
+        self.check_no_family(&heads, "an instance")
+            .map_err(|e| at_place(place(class_node), &e))?;
         let ngen = counter.get();
         self.check_class_args(
             class_node,
@@ -6749,6 +6967,7 @@ impl<'p> Infer<'p> {
             ngen,
             heads,
             context,
+            equalities,
             overlap,
             sym,
             methods,
@@ -6833,6 +7052,10 @@ impl<'p> Infer<'p> {
             Choice::One(id, types) => {
                 let inst = self.instance(id);
                 let at = |i: u32| types.get(&i).cloned().unwrap_or(Ty::Gen(i));
+                let side = |t: &Ty| self.zonk(&t.map_gen(&at));
+                if inst.equalities.iter().any(|(a, b)| side(a) != side(b)) {
+                    return Err(format!("no instance for '{}'", display_pred(p)));
+                }
                 inst.context
                     .iter()
                     .try_for_each(|c| self.simplify(&c.map(|t| t.map_gen(&at)), depth + 1, out))
@@ -6986,6 +7209,7 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: ms.ngen,
                 preds,
+                equalities: ms.equalities.clone(),
                 ty: ms.ty.clone(),
             };
             let mut dparams = vec!["_cls_dict".to_owned()];
@@ -7027,7 +7251,14 @@ impl<'p> Infer<'p> {
             .child_rule("Context")
             .or_else(|| ib.child_rule("QConId"))
             .ok_or("bad instance")?;
-        let super_ids: Vec<usize> = self.with_givens(&givens, |s| {
+        let equalities = map_equalities(&inst.equalities, |t| {
+            t.map_gen(&|i| skolems[i as usize].clone())
+        });
+        let super_ids: Vec<usize> = self.with_assumptions(&givens, &equalities, |s| {
+            let at = |t: &Ty| t.map_gen(&|i| heads[i as usize].clone());
+            for (a, b) in map_equalities(&ci.equalities, at) {
+                s.want(head, equality(a, b));
+            }
             Ok(ci
                 .supers
                 .iter()
@@ -7087,6 +7318,12 @@ impl<'p> Infer<'p> {
             let scheme = Scheme {
                 ngen: shift + ms.ngen - ci.params,
                 preds,
+                equalities: inst
+                    .equalities
+                    .iter()
+                    .cloned()
+                    .chain(map_equalities(&ms.equalities, |t| t.map_gen(&subst_gen)))
+                    .collect(),
                 ty: mty,
             };
             let cls = cl.clone();
@@ -7172,7 +7409,7 @@ impl<'p> Infer<'p> {
         }
         let (_, ty) = conv.type_expr(te)?;
         let mut at: BTreeMap<u32, Ty> = (0..ngen).map(|i| (i, Ty::Gen(i))).collect();
-        if !match_head(&ty, &scheme.ty, &mut at) {
+        if !match_head(&self.zonk(&ty), &self.zonk(&scheme.ty), &mut at) {
             return Err(format!(
                 "{}the signature of '{name}' in the instance is not as general as the type '{}' of the method",
                 at_place(place(te), ""),
@@ -7188,6 +7425,7 @@ impl<'p> Infer<'p> {
     }
 
     fn finish(&mut self, _n_old: usize) -> R<TypeInfo> {
+        self.check_reductions()?;
         let mut info = TypeInfo {
             is_strict: self.extensions.is_on("Strict"),
             quantified_args: std::mem::take(&mut self.quantified_args),
@@ -7333,7 +7571,7 @@ impl<'p> Infer<'p> {
                 .class_info(qual)
                 .map(|ci| ci.methods.iter().map(|(m, _)| m.clone()).collect())
                 .unwrap_or_default(),
-            TypeEntity::Synonym { .. } => Vec::new(),
+            TypeEntity::Synonym { .. } | TypeEntity::Family { .. } => Vec::new(),
         }
     }
 }

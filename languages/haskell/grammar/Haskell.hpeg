@@ -41,13 +41,15 @@ ExportItem <- Kw<'module'> ModId
 ExportSub <- QVarId / QConId / LParen Operator RParen
 
 # Blocks & Layout -------------------------------------------------------------
-# k: 0 = TopDecl, 1 = GadtCon, 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl, 5 = CasesAlt
+# k: 0 = TopDecl, 1 = GadtCon, 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl, 5 = CasesAlt,
+#    6 = FamilyEquation
 Item(k :: Int, c :: Int) :: ()
 Item <- &{ k == 0 } TopDecl(c)
       / &{ k == 1 } GadtCon(c)
       / &{ k == 2 } CaseAlt(c)
       / &{ k == 3 } DoStmt(c)
       / &{ k == 4 } LetDecl(c)
+      / &{ k == 6 } FamilyEquation(c)
       / CasesAlt(c)
 
 Block(k :: Int) :: ()
@@ -104,6 +106,9 @@ TopDecl <- ImportDecl(i)
          / DataDecl(i)
          / NewtypeDecl(i)
          / TypeDecl(i)
+         / FamilyDecl(i)
+         / FamilyInst(i)
+         / DataFamily(i)
          / RoleAnnotation(i)
          / PatternSynDecl(i)
          / ClassDecl(i)
@@ -177,6 +182,33 @@ FieldDecl <- (VarId / LParen Operator RParen) (Comma (VarId / LParen Operator RP
 
 TypeDecl(i :: Int) :: ()
 TypeDecl <- Kw<'type'> ConId (Cont(i) TyParam)* Sym<'='> TypeExpr(i) AtEnd(i)
+
+# A type family, at the top level or, without `family`, in a class (ADR 0183). The last two
+# parts are there for the error.
+FamilyDecl(i :: Int) :: ()
+FamilyDecl <- Kw<'type'> Kw<'family'>? ConId (Cont(i) TyParam)* KindSig(i)? (Injectivity(i) / ClosedFamily(i))? AtEnd(i)
+
+KindSig(i :: Int) :: ()
+KindSig <- Sym<'::'> TypeExpr(i)
+
+Injectivity(i :: Int) :: ()
+Injectivity <- Sym<'='> TyParam (Sym<'|'> VarId Sym<'->'> (Cont(i) VarId)+)?
+
+ClosedFamily(i :: Int) :: ()
+ClosedFamily <- Kw<'where'> BlockAfter(i, 6)
+
+# `type instance F t = r`, or `type F t = r` in an instance.
+FamilyInst(i :: Int) :: ()
+FamilyInst <- Kw<'type'> Kw<'instance'>? TypeApp(i) Sym<'='> TypeExpr(i) AtEnd(i)
+
+FamilyEquation(i :: Int) :: ()
+FamilyEquation <- TypeApp(i) Sym<'='> TypeExpr(i) AtEnd(i)
+
+DataFamily(i :: Int) :: ()
+DataFamily <- (Kw<'data'> / Kw<'newtype'>)
+              ( Kw<'family'> ConId (Cont(i) TyParam)* KindSig(i)?
+              / Kw<'instance'> TypeApp(i) (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving*
+              ) AtEnd(i)
 
 ClassDecl(i :: Int) :: ()
 ClassDecl <- ClassBody(i, i)
@@ -264,12 +296,17 @@ LetDecl <- FixDecl(i)
 
 # Types -----------------------------------------------------------------------
 Context(i :: Int) :: ()
-Context <- LParen TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen
-         / TypeApp(i)
+Context <- LParen TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen !(Cont(i) Sym<'~'>)
+         / TypeApp(i) TypeEquality(i)?
 
 TypeExpr(i :: Int) :: ()
-TypeExpr <- Forall? TypeApp(i) ( Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i)
-                                 (&Kw<'forall'> TypeExpr(i) / TypeApp(i)) )*
+TypeExpr <- Forall? TypeApp(i) TypeEquality(i)?
+            ( Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i)
+              (&Kw<'forall'> TypeExpr(i) / TypeApp(i) TypeEquality(i)?) )*
+
+# The rest of the constraint `a ~ b` (ADR 0183).
+TypeEquality(i :: Int) :: ()
+TypeEquality <- Cont(i) Sym<'~'> Cont(i) TypeApp(i)
 
 TypeApp(i :: Int) :: ()
 TypeApp <- TypeAtom (Cont(i) TypeAtom)*

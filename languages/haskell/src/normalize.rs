@@ -52,6 +52,7 @@ pub(crate) fn normalize_tree(n: &mut CstNode) -> Result<(), String> {
                 ));
             }
         }
+        "TypeExpr" | "Context" => type_equality(n),
         "ConDef" => constructor(n),
         "DataDecl" | "NewtypeDecl" => gadt_constructors(n),
         "FieldDecl" => rename(n, "Operator", "VarId"),
@@ -344,6 +345,31 @@ fn gadt_constructors(dd: &mut CstNode) {
             dd.children.push(cd);
         }
     }
+}
+
+/// `a ~ b` becomes `(~) a b`, the `TypeApp` of a constraint.
+fn type_equality(n: &mut CstNode) {
+    if !n.children.iter().any(|c| c.kind == "TypeEquality") {
+        return;
+    }
+    let mut out: Vec<CstNode> = Vec::new();
+    for mut c in std::mem::take(&mut n.children) {
+        if c.kind != "TypeEquality" {
+            out.push(c);
+            continue;
+        }
+        let atom = |t: CstNode| rule("TypeAtom", vec![rule("TypeExpr", vec![t])]);
+        let left = out.pop();
+        let (tilde, right): (Vec<_>, Vec<_>) =
+            c.children.drain(..).partition(|c| c.kind != "TypeApp");
+        let sides = left.into_iter().chain(right).map(atom);
+        let parts = std::iter::once(rule("TypeAtom", tilde)).chain(sides);
+        let mut app = rule("TypeApp", parts.collect());
+        // The place of the constraint is where its left side is.
+        app.span.start = app.children[1].span.start;
+        out.push(app);
+    }
+    n.children = out;
 }
 
 fn constructor(cd: &mut CstNode) {

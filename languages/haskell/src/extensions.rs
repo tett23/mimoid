@@ -240,7 +240,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("TypeData", RejectUse),
     implying(
         "TypeFamilies",
-        RejectUse,
+        Syntax,
         &[
             ("MonoLocalBinds", true),
             ("KindSignatures", true),
