@@ -285,3 +285,30 @@ main = do
 (True,True)
 (True,True,True)
 (True,True)
+=== values bits of bool
+module Main where
+
+import Control.Exception
+import Data.Bits
+
+main :: IO ()
+main = do
+  let bs = [False, True]
+  putStrLn (unwords [show ([a .&. b | a <- bs, b <- bs]), show ([a .|. b | a <- bs, b <- bs]), show ([xor a b | a <- bs, b <- bs]), show (map complement bs)])
+  putStrLn (unwords [show ([shift True n | n <- [-1, 0, 1]]), show ([rotate True n | n <- [-1, 0, 1]]), show (shiftL True 1), show (shiftR True 0), show (rotateL True 5), show (rotateR False 5)])
+  print (map bit [0, 1, 2] :: [Bool], [testBit True n | n <- [0, 1]], zeroBits :: Bool)
+  putStrLn (unwords [show (setBit False 0), show (setBit False 1), show (clearBit True 0), show (clearBit True 1), show (complementBit True 0)])
+  putStrLn (unwords [show (map popCount bs), show (bitSizeMaybe True), show (bitSize True), show (isSigned True)])
+  print (finiteBitSize True, map countLeadingZeros bs, map countTrailingZeros bs)
+  print (False .&. undefined, True .|. undefined)
+  r <- try (evaluate (True .&. undefined)) :: IO (Either ErrorCall Bool)
+  putStrLn (either (const "an error") show r)
+--- output
+[False,False,False,True] [False,True,True,True] [False,True,True,False] [True,False]
+[False,True,False] [True,True,True] False True True False
+([True,False,False],[True,False],False)
+True False False True False
+[0,1] Just 1 1 False
+(1,[1,0],[1,0])
+(False,True)
+an error

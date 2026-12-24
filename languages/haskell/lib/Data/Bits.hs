@@ -131,6 +131,30 @@ leadingZeros64 x0 =
 trailingZeros64 :: Int -> Int
 trailingZeros64 x = popCount64 (prim'andInt x (negate x) - 1)
 
+-- One bit (ADR 0214).
+instance Bits Bool where
+  (.&.) = (&&)
+  (.|.) = (||)
+  xor = (/=)
+  complement = not
+  shift x 0 = x
+  shift _ _ = False
+  rotate x _ = x
+  bit 0 = True
+  bit _ = False
+  testBit x 0 = x
+  testBit _ _ = False
+  bitSizeMaybe _ = Just 1
+  bitSize _ = 1
+  isSigned _ = False
+  popCount False = 0
+  popCount True = 1
+
+instance FiniteBits Bool where
+  finiteBitSize _ = 1
+  countTrailingZeros x = if x then 0 else 1
+  countLeadingZeros x = if x then 0 else 1
+
 instance Bits Int where
   (.&.) = prim'andInt
   (.|.) = prim'orInt
