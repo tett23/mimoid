@@ -1015,3 +1015,22 @@ let main _ =
         "9223372036854775807\n-9223372036854775808\n34359738376\n9223372036854775807\n-9223372036854775808\n34359738376\n",
     );
 }
+
+#[test]
+fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
+    assert_program_prints(
+        &[(
+            "Main.fs",
+            r#"module Main
+[<EntryPoint>]
+let main _ =
+    let f x = (x % 2L, x / 2L)
+    let (a, _) = f 4611686018427387904L
+    let (_, d) = f 2L
+    printfn "%d %d" a d
+    0
+"#,
+        )],
+        "0 1\n",
+    );
+}

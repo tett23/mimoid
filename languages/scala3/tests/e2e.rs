@@ -1307,3 +1307,23 @@ fn adr0053_a2_long_list_and_map() {
         "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
     );
 }
+
+#[test]
+fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"object Main:
+  def main(args: Array[String]): Unit =
+    val f = (x: Long) => (x % 2L, x / 2L)
+    f(4611686018427387904L) match
+      case (a, _) =>
+        f(2L) match
+          case (_, d) =>
+            println(a)
+            println(d)
+"#,
+        )],
+        "0\n1\n",
+    );
+}

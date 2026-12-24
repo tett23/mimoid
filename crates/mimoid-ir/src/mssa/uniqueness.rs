@@ -122,25 +122,58 @@ pub fn analyze_uniqueness_and_branchless_reuse(
     stats: &mut OptimizationStats,
 ) {
     let ownership = analyze_ownership_and_borrowing(program);
-    let mut plans = plan_reuse_and_uniqueness(program, &ownership, true, stats);
+    let mut plans = plan_reuse_and_uniqueness(program, &[], &ownership, true, stats);
     for func in &mut program.funcs {
         let sites = plans.remove(&func.name).unwrap_or_default();
         finalize_reuse_sites(func, sites, stats);
     }
 }
 
+/// The constructor tag of `src` in block `bi`: the tag it was built with, or the one checked in
+/// `bi` or in a block that always runs before it. `known_tags` comes from
+/// `compute_known_tags_per_bb`.
+fn tag_at(
+    known_tags: &[BTreeMap<VReg, u32>],
+    built_tags: &BTreeMap<VReg, u32>,
+    preds: &[Vec<BlockId>],
+    bi: BlockId,
+    src: VReg,
+) -> Option<u32> {
+    if let Some(&tag) = built_tags.get(&src) {
+        return Some(tag);
+    }
+    let mut seen = BTreeSet::new();
+    let mut bi = bi;
+    while seen.insert(bi) {
+        if let Some(&tag) = known_tags[bi].get(&src) {
+            return Some(tag);
+        }
+        let &[pred] = &preds[bi][..] else {
+            return None;
+        };
+        bi = pred;
+    }
+    None
+}
+
 /// Validates `DropReuse` safety, computes `fallback_dup_fields` / `unused_rc_fields`,
 /// downgrades unsafe reuse sites to `AllocCon`, and runs forward uniqueness analysis
 /// (before any `Dup` insertion!) to determine `guaranteed_unique` (root ADR 0092, ADR 0146).
+///
+/// `ctor_layouts` has the field kinds of each function of `program`, as used for boxing. A field
+/// that nothing reads is dropped by its kind there. When the constructor or its layout is not
+/// known, the cell is not reused, and its own `Drop` releases the fields by the cell's pointer
+/// mask.
 pub fn plan_reuse_and_uniqueness(
     program: &mut SsaProgram,
+    ctor_layouts: &[CtorFieldLayoutMap],
     ownership: &BTreeMap<String, OwnershipSummary>,
     optimize: bool,
     _stats: &mut OptimizationStats,
 ) -> BTreeMap<String, BTreeMap<VReg, ReuseSiteInfo>> {
     let mut plans: BTreeMap<String, BTreeMap<VReg, ReuseSiteInfo>> = BTreeMap::new();
 
-    for func in &mut program.funcs {
+    for (fi, func) in program.funcs.iter_mut().enumerate() {
         let n = func.blocks.len();
         if n == 0 {
             continue;
@@ -191,10 +224,36 @@ pub fn plan_reuse_and_uniqueness(
         // Synthesize LoadField for any field slot `0..arity` of a DropReuse whose LoadField was
         // already removed by DCE, so unused RC-managed fields are never leaked when `rc == 1`.
         let mut synth_inserts: Vec<(BlockId, usize, Vec<SsaInst>)> = Vec::new();
+        let mut unknown_fields: BTreeSet<VReg> = BTreeSet::new();
+        let has_reuse = func
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.insts)
+            .any(|i| matches!(i, SsaInst::DropReuse { .. }));
+        let known_tags = if has_reuse {
+            compute_known_tags_per_bb(func)
+        } else {
+            Vec::new()
+        };
+        let mut built_tags: BTreeMap<VReg, u32> = BTreeMap::new();
+        if has_reuse {
+            for inst in func.blocks.iter().flat_map(|bb| &bb.insts) {
+                if let SsaInst::AllocCon { dst, tag, .. } | SsaInst::AllocReuse { dst, tag, .. } =
+                    inst
+                {
+                    built_tags.insert(*dst, *tag);
+                }
+            }
+        }
         for bi in 0..n {
             let bb = &func.blocks[bi];
             for (ii, inst) in bb.insts.iter().enumerate() {
-                let SsaInst::DropReuse { src, arity, .. } = inst else {
+                let SsaInst::DropReuse {
+                    dst_token,
+                    src,
+                    arity,
+                } = inst
+                else {
                     continue;
                 };
                 if *arity == 0 {
@@ -211,11 +270,25 @@ pub fn plan_reuse_and_uniqueness(
                     }
                 }
                 let mut missing = Vec::new();
+                let kinds = ctor_layouts.get(fi).and_then(|layout| {
+                    let tag = tag_at(&known_tags, &built_tags, &preds_simple, bi, *src)?;
+                    // Boxing keeps every field of a constructor without a layout uniform.
+                    Some(layout.get(&tag).map_or(&[][..], Vec::as_slice))
+                });
                 for idx in 0..*arity {
                     if !present_indices.contains(&idx) {
+                        let Some(kinds) = kinds else {
+                            unknown_fields.insert(*dst_token);
+                            break;
+                        };
                         let f_vreg = func.num_vregs;
                         func.num_vregs += 1;
-                        func.vreg_types.push(ValType::Unknown);
+                        func.vreg_types.push(
+                            kinds
+                                .get(idx)
+                                .and_then(|k| k.exact_val_type())
+                                .unwrap_or(ValType::Unknown),
+                        );
                         load_field_from.insert(f_vreg, *src);
                         missing.push(SsaInst::LoadField {
                             dst: f_vreg,
@@ -427,7 +500,8 @@ pub fn plan_reuse_and_uniqueness(
                 || field_touched_before_reuse
                 || tok_escapes
                 || !tok_always_consumed
-                || missing_dup_bb;
+                || missing_dup_bb
+                || unknown_fields.contains(&rs.tok);
 
             if unsafe_reuse {
                 drop_reuse_to_remove.insert((rs.bb_idx, rs.inst_idx));
