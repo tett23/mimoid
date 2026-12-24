@@ -1817,6 +1817,12 @@ Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ
 
 言語共通ドライバの並列ワーカー数上限は環境変数 `MIMOID_PARSE_THREADS`（未設定または無効値は既定値 `1`、上限は入力ファイル数で丸める）で制御し、`2` 以上の場合は `COMPILE_STACK_BYTES` スタックのワーカーへストライド割り当てを行い、エラー時は最小の入力インデックスのエラーを返す（[ADR 0088](adr/0088-fsharp-library-replacement-and-parallel-parse.md)）。
 純粋 F# 評価対象は、本体と推移的 F# 依存に `.cs` と `.csproj` を含まず、`FSharp.Core` と .NET 基本クラスライブラリ以外の外部 C# NuGet パッケージに依存しないライブラリに限定する（[ADR 0088](adr/0088-fsharp-library-replacement-and-parallel-parse.md)）。
+F# の `string` と `printfn`、`sprintf` は、浮動小数点数を .NET 8 の不変カルチャーと同じ文字列にする（[ADR 0303](adr/0303-infer-types-in-the-fsharp-frontend.md)）。
+`string` と `%O` は読み戻すと同じ値になる最短の桁を、`%A` は有効数字 10 桁までを出す。
+`%f`、`%e`、`%g` とその大文字は、精度を指定でき、無ければ 6 桁である。桁への丸めは正確な値から行い、真ん中の値は偶数に丸める。
+書式の幅、`-`、`0`、`+`、空白の指定と、幅と精度を引数から取る `*` を使える。幅は UTF-16 の単位で数え、引数の幅が負なら例外を投げる。`%A` は幅と精度を使わない。
+`float32` は `float` と同じ 64 ビットの値で計算し、その最短の桁を出す。
+文字列は共通の `languages/common/src/float_text.rs` が作り、指数の形や `.0` の有無は言語ごとに指定する。
 
 ## リリース用コンパイラの配布
 

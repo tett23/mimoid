@@ -21,6 +21,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod format;
+
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
 const FSHARP_TRIVIA: &[&str] = &["Ws", "LineComment", "BlockComment", "Directive"];
 
@@ -964,6 +966,8 @@ struct LowerCtx {
     /// Shared with match-arm sub-contexts so that the constructors they register are kept.
     ctors: Rc<RefCell<CtorRegistry>>,
     funcs: Rc<RefCell<Vec<FrontendFunc>>>,
+    /// The names of the runtime functions in `funcs` (ADR 0303).
+    runtime: Rc<RefCell<BTreeSet<String>>>,
     fresh: Fresh,
     /// Constructors of this module: source name (`C` and `Type.C`) -> `(symbol, tag, arity)`
     known_ctors: BTreeMap<String, (String, u32, usize)>,
@@ -1021,6 +1025,7 @@ impl LowerCtx {
         Self {
             ctors: Rc::new(RefCell::new(ctors)),
             funcs: Rc::new(RefCell::new(Vec::new())),
+            runtime: Rc::default(),
             fresh: Fresh::with_prefix(generated_symbol(&module_path, input_index, "")),
             known_ctors: BTreeMap::new(),
             records: Vec::new(),
@@ -3975,24 +3980,15 @@ impl LowerCtx {
     fn lower_builtin_call(&mut self, path: &[String], args: Vec<TypedExpr>) -> TypedExpr {
         let joined = path.join(".");
         if joined == "printfn" {
-            let msg = format_printf_args(&args);
+            let msg = self.format_args(&args);
             return TypedExpr::scalar(rt_println(msg, &mut self.fresh));
         }
         if joined == "sprintf" {
-            return TypedExpr::string(format_printf_args(&args));
+            return TypedExpr::string(self.format_args(&args));
         }
         if joined == "string" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
-            return TypedExpr::string(if a.is_string {
-                a.expr
-            } else if a.is_float {
-                prim(
-                    PrimOp::IntToStr,
-                    vec![prim(PrimOp::FloatToInt, vec![a.expr])],
-                )
-            } else {
-                prim(PrimOp::IntToStr, vec![a.expr])
-            });
+            return TypedExpr::string(self.string_of(a));
         }
         if joined == "Array.zeroCreate" {
             let n = args
@@ -5251,80 +5247,6 @@ impl LowerCtx {
             _ => return None,
         })
     }
-}
-
-fn format_printf_args(args: &[TypedExpr]) -> FrontendExpr {
-    let Some(first) = args.first() else {
-        return str_lit("");
-    };
-    let FrontendExpr::StrLit(ref fmt) = first.expr else {
-        return first.expr.clone();
-    };
-    if args.len() == 1 && !fmt.contains("%%") {
-        return first.expr.clone();
-    }
-    let mut parts: Vec<FrontendExpr> = Vec::new();
-    let mut arg_idx = 1;
-    let bytes = fmt.as_bytes();
-    let mut lit_start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i > lit_start {
-                parts.push(str_lit(&fmt[lit_start..i]));
-            }
-            i += 1;
-            if i < bytes.len() && bytes[i] == b'%' {
-                parts.push(str_lit("%"));
-                i += 1;
-                lit_start = i;
-                continue;
-            }
-            while i < bytes.len()
-                && (bytes[i].is_ascii_digit()
-                    || matches!(bytes[i], b'.' | b'-' | b'+' | b' ' | b'#'))
-            {
-                i += 1;
-            }
-            let spec = bytes.get(i).copied().unwrap_or(b's');
-            if i < bytes.len() {
-                i += 1;
-            }
-            lit_start = i;
-            if let Some(arg) = args.get(arg_idx) {
-                arg_idx += 1;
-                let part = match spec {
-                    b's' => arg.expr.clone(),
-                    b'c' => prim(PrimOp::CharToStr, vec![arg.expr.clone()]),
-                    b'b' => if_else(arg.expr.clone(), str_lit("true"), str_lit("false")),
-                    _ => {
-                        if arg.is_string {
-                            arg.expr.clone()
-                        } else if arg.is_float {
-                            prim(
-                                PrimOp::IntToStr,
-                                vec![prim(PrimOp::FloatToInt, vec![arg.expr.clone()])],
-                            )
-                        } else {
-                            prim(PrimOp::IntToStr, vec![arg.expr.clone()])
-                        }
-                    }
-                };
-                parts.push(part);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    if lit_start < fmt.len() {
-        parts.push(str_lit(&fmt[lit_start..]));
-    }
-    if parts.is_empty() {
-        return str_lit("");
-    }
-    let mut iter = parts.into_iter();
-    let init = iter.next().unwrap();
-    iter.fold(init, |acc, p| prim(PrimOp::Append, vec![acc, p]))
 }
 
 /// The builtins that a call `path` with `argc` arguments lowers to (looked up after the
