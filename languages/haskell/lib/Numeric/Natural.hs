@@ -4,7 +4,6 @@ module Numeric.Natural
   ) where
 
 import Data.Bits (Bits (..))
-import Data.Ix (Ix (..))
 import Prelude
 
 -- Never negative.
@@ -66,13 +65,6 @@ instance Integral Natural where
     in (Natural q, Natural r)
   divMod = quotRem
   toInteger (Natural a) = a
-
-instance Ix Natural where
-  range (a, b) = [a .. b]
-  index b@(Natural m, _) i@(Natural n)
-    | inRange b i = fromInteger (n - m)
-    | otherwise = error "Data.Ix.index: Natural out of range"
-  inRange (a, b) i = a <= i && i <= b
 
 instance Bits Natural where
   (Natural a) .&. (Natural b) = Natural (a .&. b)

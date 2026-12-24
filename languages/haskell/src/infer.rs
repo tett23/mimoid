@@ -2128,7 +2128,7 @@ const STANDARD_CLASSES: &[&str] = &[
     "Prelude.Eq",
     "Prelude.Ord",
     "Prelude.Enum",
-    "Data.Ix.Ix",
+    "GHC.Ix.Ix",
     "Prelude.Bounded",
     "Prelude.Show",
     "Prelude.Read",
@@ -6328,8 +6328,8 @@ impl<'p> Infer<'p> {
         if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).
             self.import_one("Prelude", true, Some("MimoidDerive"), None)?;
-            if derives_ix(decls) && self.prog.ifaces.contains_key("Data.Ix") {
-                self.import_one("Data.Ix", true, Some("MimoidDerive"), None)?;
+            if derives_ix(decls) && self.prog.ifaces.contains_key("GHC.Ix") {
+                self.import_one("GHC.Ix", true, Some("MimoidDerive"), None)?;
             }
             let implied: Vec<&str> = crate::sugar::implied_modules(&self.extensions).collect();
             for module in implied {
@@ -7370,7 +7370,7 @@ impl<'p> Infer<'p> {
                 let raw = text(c);
                 let class = self.lookup_class(&raw)?;
                 if class != format!("Prelude.{}", base_of(&raw))
-                    && class != "Data.Ix.Ix"
+                    && class != "GHC.Ix.Ix"
                     && class != TYPEABLE
                 {
                     return Err(format!(
