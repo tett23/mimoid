@@ -1,6 +1,6 @@
 # ADR 0186: Haskell の newtype の構築子を、値を包まない恒等の変換にする
 
-Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"]}
+Status: superseded-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"changes":[{"part":"「`coerce`」の節の、`coerce` の実装を変えず、表現の違う型への `coerce` を受け付けること","by":["docs/adr/0253-give-unsafe-coerce-a-defined-meaning.md"],"kind":"replace"},{"part":"「表現」のうち、`Ptr` と `ByteArray` の判定を `is_newtype` に置き換える決定","by":["docs/adr/0271-evaluate-values-matched-by-haskell-unit-and-boxed-patterns.md"],"kind":"replace"}]}
 
 ## 文脈
 

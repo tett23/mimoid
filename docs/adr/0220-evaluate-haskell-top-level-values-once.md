@@ -1,6 +1,6 @@
 # ADR 0220: Haskell の一番上の値を、一度だけ評価する
 
-Status: superseded [{"part":"「循環」の節の報告の前に、ほかのスレッドの評価を待つこと","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"}]
+Status: superseded [{"part":"「循環」の節の報告の前に、ほかのスレッドの評価を待つこと","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"},{"part":"ホスト効果を使うネイティブの実行形式では、文面を書かず、停止命令で止まること","by":["docs/adr/0234-report-runtime-failures-from-language-executables.md"],"kind":"replace"}]
 
 ## 文脈
 

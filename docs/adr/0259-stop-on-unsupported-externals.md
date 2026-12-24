@@ -136,7 +136,7 @@ OCaml と Koka の節には、表に無い宣言を呼ぶ式が「エラーに�
 
 - 表に無い 241 の宣言の実装。[ADR 0064](0064-ocaml-standard-library-from-source-and-local-opens.md) の一覧にあるものはそれに従って足し、`Atomic` や `exit` のように無いものは別の ADR で決める。
 - コンパイルのエラーにすること。理由は「トレードオフ」に書く。
-- 言語のコマンドが作るネイティブの実行形式で、値 `14` の文面と終了コード `70` を出すこと。今は、ほかの失敗と同じく停止命令で止まり、`133` になる。ADR 0234（起案中）（`proposed`）が、全ての失敗をまとめて直す。
+- 言語のコマンドが作るネイティブの実行形式で、値 `14` の文面と終了コード `70` を出すこと。今は、ほかの失敗と同じく停止命令で止まり、`133` になる。[ADR 0234](0234-report-runtime-failures-from-language-executables.md)（起案中）（`proposed`）が、全ての失敗をまとめて直す。
 - 名前の文面を標準エラー出力に出すこと。今の `rt_putstr` には、出力先を選ぶ引数が無い。
 - OCaml の `match … with exception …`。今の mimoid は、`exception` の節を実行しない。別の不具合である。
 
@@ -213,5 +213,5 @@ OCaml の例外（`Failure` など）を投げる案も採らない。
 - [ADR 0163](0163-reject-unknown-builtins-and-abort-on-match-failure.md)
 - [ADR 0170](0170-report-numeric-failures.md)
 - [ADR 0191](0191-stop-on-invalid-characters.md)
-- ADR 0234（起案中）
+- [ADR 0234](0234-report-runtime-failures-from-language-executables.md)（起案中）
 - [ocaml/ocaml `c7b6787` の `stdlib/stdlib.ml`](https://github.com/ocaml/ocaml/blob/c7b6787eb4c2b4a89e2c190e7ffdfa25082d1a6d/stdlib/stdlib.ml)
