@@ -356,14 +356,14 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "LibAlg__f0___lam_43",
                 "LibAlg__f0___rt_foldl",
                 "LibAlg__f0___rt_sm_insert",
-                "LibAlg__f0___lam_46",
+                "LibAlg__f0___lam_49",
                 "LibAlg__f0__go_38",
                 "LibAlg__treeMapSum",
-                "LibAlg__f0___lam_79",
-                "LibAlg__f0___lam_107",
-                "LibAlg__f0__loop_51",
+                "LibAlg__f0___lam_88",
+                "LibAlg__f0___lam_119",
+                "LibAlg__f0__loop_57",
                 "LibAlg__mutBench",
-                "LibAlg__f0__go_118",
+                "LibAlg__f0__go_130",
                 "LibAlg__newtonSqrt",
             ],
         ),
@@ -584,7 +584,9 @@ fn adr0052_i1_module_path_falls_back_to_file_stem() {
 #[test]
 fn adr0052_i1_runtime_helpers_of_two_files_do_not_clash() {
     let lib = |m: &str| {
-        format!("module {m}\nexport\nsz : String -> Int\nsz s = foldl (+) 0 (unpack s)\n")
+        format!(
+            "module {m}\nexport\nsz : String -> Int\nsz s = foldl (\\acc, c => acc + ord c) 0 (unpack s)\n"
+        )
     };
     let a = lib("A");
     let b = lib("B");
