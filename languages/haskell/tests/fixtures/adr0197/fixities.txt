@@ -267,6 +267,14 @@ System.FilePath
 System.FilePath -<.> infixr 7
 System.FilePath <.> infixr 7
 System.FilePath </> infixr 5
+System.FilePath.Posix
+System.FilePath.Posix -<.> infixr 7
+System.FilePath.Posix <.> infixr 7
+System.FilePath.Posix </> infixr 5
+System.FilePath.Windows
+System.FilePath.Windows -<.> infixr 7
+System.FilePath.Windows <.> infixr 7
+System.FilePath.Windows </> infixr 5
 System.IO
 System.IO.Error
 System.IO.Unsafe

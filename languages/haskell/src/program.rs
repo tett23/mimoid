@@ -568,6 +568,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("System.Exit", include_str!("../lib/System/Exit.hs")),
     ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
+    (
+        "System.FilePath.Posix",
+        include_str!("../lib/System/FilePath/Posix.hs"),
+    ),
+    (
+        "System.FilePath.Windows",
+        include_str!("../lib/System/FilePath/Windows.hs"),
+    ),
     ("System.IO", include_str!("../lib/System/IO.hs")),
     ("System.IO.Error", include_str!("../lib/System/IO/Error.hs")),
     (

@@ -15,7 +15,7 @@
 # ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
 # run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
 # The rows of adr0186, adr0188, adr0197, adr0199, adr0202, adr0204, adr0205, adr0210,
-# adr0221_solver, adr0237, adr0267, adr0270, adr0283 and main_type are estimates from macOS.
+# adr0212, adr0221_solver, adr0237, adr0267, adr0270, adr0283 and main_type are estimates from macOS.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -115,6 +115,8 @@ adr0184::adr0184_i7_output_without_ffi_is_unchanged 15
 adr0202::adr0202_i4_pattern_builder_with_fewer_arguments 45
 adr0202::adr0202_i1_exponent_without_point 25
 adr0202::adr0202_i3_derived_ix 23
+adr0212::adr0212_i1_filepath_matches_ghc 23
+adr0212::adr0212_i1_windows_filepath_matches_ghc 23
 adr0202::adr0202_i2_pattern_keyword_in_lists 20
 adr0207::adr0207_i1_do_without_monad 15
 adr0181::adr0181_i4_casts_keep_the_bits 15
