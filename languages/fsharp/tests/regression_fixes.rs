@@ -89,3 +89,21 @@ let main _ =
     let mods = compile_all(&[("Main.fs", src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "37\n42\n42\n42\n");
 }
+
+#[test]
+fn mutually_recursive_local_functions_pass_their_captures() {
+    let src = "\
+module Main
+let f c =
+    let rec a n = if n = 0 then c else b (n - 1)
+    and b n = if n = 0 then c + 1 else a (n - 1)
+    a 3
+
+[<EntryPoint>]
+let main argv =
+    printfn \"%d\" (f 5)
+    0
+";
+    let mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "6\n");
+}

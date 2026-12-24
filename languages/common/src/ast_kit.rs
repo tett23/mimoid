@@ -17,6 +17,36 @@ pub fn collect_free_vars(
     collect_free_vars_with(expr, bound, &|_| None, out);
 }
 
+/// The captures of each function of a group of local functions that may call one another.
+///
+/// Before the captures are known, each call of the function `i` passes the single variable
+/// `markers[i]`, so `free[i]`, the free variables of its body, also names the functions it calls
+/// (directly, or through the closures inside it). The captures of a function are its own free
+/// variables and those of every function it can reach.
+#[must_use]
+pub fn resolve_group_captures(markers: &[String], free: &[BTreeSet<String>]) -> Vec<Vec<String>> {
+    let mut caps = free.to_vec();
+    loop {
+        let mut changed = false;
+        for i in 0..caps.len() {
+            for (j, marker) in markers.iter().enumerate() {
+                if i != j && caps[i].contains(marker) {
+                    let reached = caps[j].clone();
+                    let before = caps[i].len();
+                    caps[i].extend(reached);
+                    changed |= caps[i].len() != before;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    caps.into_iter()
+        .map(|vars| vars.into_iter().filter(|v| !markers.contains(v)).collect())
+        .collect()
+}
+
 /// `collect_free_vars` for an expression in which some variables stand for others:
 /// `resolve` gives the variables that such a variable stands for.
 pub fn collect_free_vars_with(
