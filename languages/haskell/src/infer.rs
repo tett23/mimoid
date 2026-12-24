@@ -12,6 +12,7 @@ pub(crate) mod kinds;
 pub(crate) mod specialize;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
+use crate::definitions::{check_body, check_module, check_pattern_vars, check_scope};
 use crate::derive::DERIVED_CONTEXT;
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
@@ -948,7 +949,7 @@ struct PatSynDecl {
     scheme: Scheme,
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
 impl<'p> Infer<'p> {
     fn fresh(&mut self) -> Ty {
@@ -1500,7 +1501,7 @@ impl<'p> Infer<'p> {
         f: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
         let givens = std::mem::take(&mut self.pattern_givens);
-        self.with_givens(&givens, |s| s.with_scope(mono_binds(binds), f))
+        self.with_givens(&givens, |s| s.with_scope(mono_binds(binds)?, f))
     }
 
     /// Infers `pats` and their scope with `f`. The type variables that the patterns bring into
@@ -3969,8 +3970,10 @@ fn split_fun(t: &Ty, n: usize) -> (Vec<Ty>, Ty) {
     (args, cur)
 }
 
-fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
-    binds
+/// The scope of the variables of one set of patterns, whose names must differ (ADR 0272).
+fn mono_binds(binds: Vec<(String, Ty)>) -> R<BTreeMap<String, LocalVar>> {
+    check_pattern_vars(binds.iter().map(|(n, _)| n))?;
+    Ok(binds
         .into_iter()
         .map(|(n, t)| {
             (
@@ -3983,7 +3986,7 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
                 },
             )
         })
-        .collect()
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -4804,9 +4807,7 @@ fn synonyms_in_order<'a>(module: &str, decls: &[&'a CstNode]) -> R<Vec<(String, 
             .filter_map(|u| Some(u.strip_prefix(module)?.strip_prefix('.')?.to_owned()))
             .collect();
         used.extend(own);
-        if decl_of.insert(name.clone(), tsd).is_some() {
-            return Err(format!("type '{name}' is defined twice"));
-        }
+        decl_of.insert(name.clone(), tsd);
         names.push(name.clone());
         deps.insert(name, used);
     }
@@ -5063,6 +5064,7 @@ impl Infer<'_> {
         self.binds_types = outer;
         let (pt, binds) = pattern?;
         self.check_not_opened(opened, "a pattern binding")?;
+        check_pattern_vars(binds.iter().map(|(n, _)| n))?;
         self.pat_bind_raw
             .push((key(fb), binds.iter().map(|(_, t)| t.clone()).collect()));
         self.with_where(wc, |s| s.fun_rhs(rhs, &pt, "a pattern binding"))?;
@@ -5775,6 +5777,7 @@ impl Infer<'_> {
         decls: &[&CstNode],
         body: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
+        check_scope(decls)?;
         let g = group_decls(decls);
         let mut names: BTreeSet<String> = g.funs.into_iter().map(|(n, _)| n).collect();
         for pb in g.pats {
@@ -6255,6 +6258,7 @@ pub fn infer_module(
             .or_default()
             .push(vi);
     }
+    check_module(&decls, m.extensions.is_on("DuplicateRecordFields"))?;
     let decl_info = inf.declare(m, &decls)?;
     let typeable_from = inf.prog.instances.len() + inf.new_instances.len();
     inf.declare_typeable(m, &decls);
@@ -6815,9 +6819,6 @@ impl<'p> Infer<'p> {
             }
         }
         for d in crate::ffi::import_decls(m.root)? {
-            if self.own_top.contains_key(&d.name) {
-                return Err(format!("'{}' is defined twice", d.name));
-            }
             let scheme = self.sig_scheme(d.ty)?;
             self.foreign_types.insert(d.name.clone(), scheme.ty.clone());
             let kind = ValKind::Fn {
@@ -7254,6 +7255,7 @@ impl<'p> Infer<'p> {
         let rhs = self.patterns(|s| s.pat_expr(&d.pat_rhs));
         self.scoped_tvars = outer_types;
         let (rhs_ty, rhs_binds) = rhs?;
+        check_pattern_vars(rhs_binds.iter().map(|(n, _)| n))?;
         if self.opened_patterns > opened {
             return Err(format!(
                 "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"
@@ -7371,7 +7373,7 @@ impl<'p> Infer<'p> {
                 PatSynBuilder::Expr(params, body) => {
                     let (arg_tys, res_ty) = split_fun(t, params.len());
                     let binds = params.iter().cloned().zip(arg_tys).collect();
-                    let bt = s.with_scope(mono_binds(binds), |s| s.expr(body))?;
+                    let bt = s.with_scope(mono_binds(binds)?, |s| s.expr(body))?;
                     let what = format!("builder of pattern synonym '{name}'");
                     s.unify_at(&res_ty, &bt, &what)
                 }
@@ -8001,6 +8003,7 @@ impl<'p> Infer<'p> {
         self.check_pat_syns()?;
         // Class default methods.
         for (class, cb) in &di.classes {
+            check_body(cb)?;
             if self.defers {
                 continue;
             }
@@ -8011,6 +8014,7 @@ impl<'p> Infer<'p> {
         }
         // Instance methods.
         for (idx, ib) in &di.instances {
+            check_body(ib)?;
             self.check_required_methods(*idx)?;
             self.check_superclasses(*idx, ib)?;
             if self.defers {
@@ -8718,7 +8722,14 @@ pub(crate) fn main_binder(td: &CstNode) -> Option<&CstNode> {
 
 /// Variables bound by a pattern binding's left-hand side.
 pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
-    fn go(n: &CstNode, out: &mut BTreeSet<String>) {
+    visit_pattern_vars(fb, &mut |name, _| {
+        out.insert(name);
+    });
+}
+
+/// Calls `out` with each variable of a pattern binding's left-hand side and its place.
+pub(crate) fn visit_pattern_vars<'a>(fb: &'a CstNode, out: &mut dyn FnMut(String, &'a CstNode)) {
+    fn go<'a>(n: &'a CstNode, out: &mut dyn FnMut(String, &'a CstNode)) {
         if n.is_token {
             return;
         }
@@ -8726,12 +8737,10 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
             "QName" => {
                 let s = name_of(n);
                 if !is_conname(&s) {
-                    out.insert(s);
+                    out(s, n);
                 }
             }
-            "VarId" => {
-                out.insert(text(n));
-            }
+            "VarId" => out(text(n), n),
             "ViewPat" => {
                 let es = n.child_rules("Expr");
                 if let Some(pat) = es.get(1) {
@@ -8743,11 +8752,12 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
                     if let Some(e) = fb.child_rule("Expr") {
                         go(e, out);
                     } else if let Some(qv) = fb.child_rule("QVarId") {
-                        out.insert(base_of(&text(qv)).to_owned());
+                        out(base_of(&text(qv)).to_owned(), qv);
                     }
                 }
             }
-            "InfixOp" => {}
+            // The variables of a type annotation are type variables.
+            "InfixOp" | "TypeExpr" => {}
             _ => {
                 for c in &n.children {
                     go(c, out);
