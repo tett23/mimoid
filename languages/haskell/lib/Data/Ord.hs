@@ -44,6 +44,9 @@ instance Ord a => Ord (Down a) where
   min (Down x) (Down y) = Down (max y x)
   max (Down x) (Down y) = Down (min y x)
 
+instance Foldable Down where
+  foldMap f (Down x) = f x
+
 instance Bounded a => Bounded (Down a) where
   minBound = Down maxBound
   maxBound = Down minBound

@@ -15,9 +15,11 @@ module Data.Foldable1 (
 import Prelude hiding (foldl1, foldr1, head, last, maximum, minimum)
 
 import Control.Monad (foldM)
+import Data.Functor.Identity (Identity (..))
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.Semigroup (Dual (..), First (..), Last (..))
+import Data.Ord (Down (..))
+import Data.Semigroup (Dual (..), First (..), Last (..), Product (..), Sum (..))
 
 class Foldable t => Foldable1 t where
     {-# MINIMAL foldMap1 | foldrMap1 #-}
@@ -188,3 +190,24 @@ instance Foldable1 ((,) a) where
     maximum (_, x) = x
     head (_, x) = x
     last (_, x) = x
+
+instance Foldable1 Identity where
+    foldMap1 f (Identity x) = f x
+
+instance Foldable1 Down where
+    foldMap1 f (Down x) = f x
+
+instance Foldable1 Dual where
+    foldMap1 f (Dual x) = f x
+
+instance Foldable1 Sum where
+    foldMap1 f (Sum x) = f x
+
+instance Foldable1 Product where
+    foldMap1 f (Product x) = f x
+
+instance Foldable1 First where
+    foldMap1 f (First x) = f x
+
+instance Foldable1 Last where
+    foldMap1 f (Last x) = f x

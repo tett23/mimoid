@@ -37,6 +37,12 @@ fn adr0200_i1_foldable1_matches_ghc() {
     );
 }
 
+/// Every name of the modules has the type that GHC gives.
+#[test]
+fn adr0200_a2_names_have_the_types_of_ghc() {
+    matches(include_str!("fixtures/nonempty/names.hs"), "'a'\n");
+}
+
 /// What another compiler sees of the modules.
 #[test]
 fn adr0200_i3_hidden_without_import() {
