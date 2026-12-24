@@ -1,72 +1,142 @@
 #!/usr/bin/env python3
-"""Print the ratios of ADR 0264 A3 on Linux, counted with cachegrind, as a Markdown table.
+"""Print the ratios of ADR 0264 A3 on Linux as Markdown tables.
 
 usage: closure-cycles-cachegrind BEFORE AFTER
 
 BEFORE and AFTER are source trees with release builds of `mimoid` and `mimoid-hs`. The programs are
-those of AFTER. Exits with 1 when a value is over its limit or a program prints something else.
+those of AFTER.
+
+V8 first runs baseline code and optimizes a function on another thread. Valgrind runs one thread at
+a time, so with the default flags the counts depend on when it switches threads. The limits
+therefore apply to two states that do not: `sync` optimizes at the same moments but on the main
+thread, and `optimized` compiles everything with the optimizing compiler from the start. The
+default flags are counted too, to show how much they vary, and timed without valgrind. Every
+version is measured twice, as A and B, and B/A of the same version is the noise.
+
+Exits with 1 when a value is over its limit or a program prints something else.
 """
 
+import concurrent.futures
+import hashlib
+import os
 import pathlib
 import platform
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 LIMITS = {"maybe": 1.02, "compose": 1.10, "short-loops": 1.10, "size": 1.01, "compile": 1.15}
+MODES = {
+    "sync": ["--wasm-sync-tier-up", "--single-threaded"],
+    "optimized": ["--no-liftoff", "--single-threaded"],
+    "default": [],
+}
+RUNS = 15
 
 
-def count(command, tmp):
+def count(command):
     """Returns the instructions of the command and what it prints."""
-    counts = tmp / "counts"
-    valgrind = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--smc-check=all-non-file"]
-    valgrind += [f"--log-file={tmp / 'log'}", f"--cachegrind-out-file={counts}"]
-    done = subprocess.run([*valgrind, *command], stdout=subprocess.PIPE)
-    if done.returncode != 0:
-        sys.exit(f"{command} failed: {done.returncode}\n{(tmp / 'log').read_text()}")
-    return int(re.search(r"^summary:\s*(\d+)", counts.read_text(), re.M)[1]), done.stdout
+    with tempfile.TemporaryDirectory() as name:
+        tmp = pathlib.Path(name)
+        valgrind = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--smc-check=all-non-file"]
+        valgrind += [f"--log-file={tmp / 'log'}", f"--cachegrind-out-file={tmp / 'counts'}"]
+        done = subprocess.run([*valgrind, *command], stdout=subprocess.PIPE)
+        if done.returncode != 0:
+            sys.exit(f"{command} failed: {done.returncode}\n{(tmp / 'log').read_text()}")
+        counts = (tmp / "counts").read_text()
+    return int(re.search(r"^summary:\s*(\d+)", counts, re.M)[1]), done.stdout.strip()
+
+
+def timed(command):
+    start = time.perf_counter()
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    return time.perf_counter() - start
 
 
 def main():
-    trees = [pathlib.Path(p).resolve() for p in sys.argv[1:3]]
-    programs = trees[1] / "benchmarks" / "closure-cycles"
-    rows = []
+    trees = {"before": pathlib.Path(sys.argv[1]).resolve(), "after": pathlib.Path(sys.argv[2]).resolve()}
+    programs = trees["after"] / "benchmarks" / "closure-cycles"
     wrong = []
-    with tempfile.TemporaryDirectory() as name:
+
+    def check(name, ratio, limit):
+        if limit is not None and ratio > limit:
+            wrong.append(f"{name}: {ratio:.3f} is over {limit}")
+
+    with tempfile.TemporaryDirectory() as name, concurrent.futures.ThreadPoolExecutor(
+        max(1, (os.cpu_count() or 2) - 1)
+    ) as pool:
         tmp = pathlib.Path(name)
+        jobs = {}
+        wasms = {}
         for program in ["maybe", "compose", "short-loops"]:
-            node, native, size, compiling = [], [], [], []
-            for tree in trees:
+            for version, tree in trees.items():
                 hs = tree / "languages/haskell/target/release/mimoid-hs"
-                mcor, wasm, exe = (tmp / f"p.{x}" for x in ["mcor", "wasm", "exe"])
+                mcor, wasm, exe = (tmp / f"{program}.{version}.{x}" for x in ["mcor", "wasm", "exe"])
                 source = programs / f"{program}.hs"
                 subprocess.run([hs, source, "-o", mcor, "--emit", "mcor"], check=True)
                 subprocess.run([hs, source, "-o", exe, "--emit", "exe"], check=True)
                 command = [tree / "target/release/mimoid", "compile", mcor, "-o", wasm]
                 command += ["--target", "wasm32-unknown-unknown", "--emit", "staticlib"]
-                compiling.append(count(command, tmp))
-                size.append((wasm.stat().st_size, b""))
-                native.append(count([exe], tmp))
-                node.append(count(["node", programs / "run.mjs", wasm], tmp))
-                if node[-1][1].strip() != native[-1][1].strip():
-                    wrong.append(f"{program}: node and the executable print different values")
-            rows.append((program, "Node.js", node, LIMITS[program]))
-            rows.append((program, "executable", native, None))
-            maybe = program == "maybe"
-            rows.append((program, "size of the Wasm", size, LIMITS["size"] if maybe else None))
-            limit = LIMITS["compile"] if maybe else None
-            rows.append((program, "compiling to Wasm", compiling, limit))
-    print(f"{platform.machine()} Linux, node {subprocess.check_output(['node', '--version'], text=True)}")
-    print("| program | value | before | after | ratio | limit |")
-    print("| --- | --- | ---: | ---: | ---: | ---: |")
-    for program, value, ((before, old), (after, new)), limit in rows:
-        ratio = after / before
-        print(f"| `{program}` | {value} | {before} | {after} | {ratio:.3f} | {limit or ''} |")
-        if old != new:
-            wrong.append(f"{program}, {value}: printed {new!r} instead of {old!r}")
-        if limit is not None and ratio > limit:
-            wrong.append(f"{program}, {value}: {ratio:.3f} is over {limit}")
+                subprocess.run(command, check=True)
+                wasms[program, version] = wasm
+                other = [*command[:4], tmp / f"{program}.{version}.again", *command[5:]]
+                jobs[program, "compiling to Wasm", version, "A"] = pool.submit(count, other)
+                jobs[program, "executable", version, "A"] = pool.submit(count, [exe])
+                for mode, flags in MODES.items():
+                    node = ["node", *flags, programs / "run.mjs", wasm]
+                    for repeat in "AB":
+                        jobs[program, mode, version, repeat] = pool.submit(count, node)
+        done = {key: job.result() for key, job in jobs.items()}
+
+        node = subprocess.check_output(["node", "--version"], text=True).strip()
+        print(f"{platform.machine()} Linux, node {node}\n")
+        print("| program | Wasm before | Wasm after | same bytes |\n| --- | --- | --- | --- |")
+        for program in ["maybe", "compose", "short-loops"]:
+            data = [wasms[program, v].read_bytes() for v in trees]
+            texts = [f"{len(d)}, `{hashlib.sha256(d).hexdigest()[:12]}`" for d in data]
+            print(f"| `{program}` | {' | '.join(texts)} | {'yes' if data[0] == data[1] else 'no'} |")
+            if program == "maybe":
+                check("size of the Wasm", len(data[1]) / len(data[0]), LIMITS["size"])
+            outputs = {value[1] for key, value in done.items() if key[0] == program and value[1]}
+            if len(outputs) != 1:
+                wrong.append(f"{program}: printed {outputs}")
+
+        print("\nInstructions, counted with cachegrind:\n")
+        print("| program | value | before | after | ratio | limit | B/A before | B/A after |")
+        print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for program in ["maybe", "compose", "short-loops"]:
+            for value in [*MODES, "executable", "compiling to Wasm"]:
+                a = [done[program, value, v, "A"][0] for v in trees]
+                noise = ["", ""]
+                if value in MODES:
+                    b = [done[program, value, v, "B"][0] for v in trees]
+                    noise = [f"{y / x:.4f}" for x, y in zip(a, b)]
+                limit = None
+                if value in ("sync", "optimized"):
+                    limit = LIMITS[program]
+                elif value == "compiling to Wasm" and program == "maybe":
+                    limit = LIMITS["compile"]
+                ratio = a[1] / a[0]
+                check(f"{program}, {value}", ratio, limit)
+                cells = [f"`{program}`", value, *map(str, a), f"{ratio:.3f}", str(limit or ""), *noise]
+                print(f"| {' | '.join(cells)} |")
+
+        print(f"\nSeconds with the default flags, without valgrind, median of {RUNS} (least to most):\n")
+        print("| program | before | before again | after | ratio | again / before |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for program in ["maybe", "compose", "short-loops"]:
+            seen = {"before": [], "again": [], "after": []}
+            for _ in range(RUNS):
+                for label, seconds in seen.items():
+                    wasm = wasms[program, "after" if label == "after" else "before"]
+                    seconds.append(timed(["node", programs / "run.mjs", wasm]))
+            middle = {label: statistics.median(s) for label, s in seen.items()}
+            texts = [f"{middle[k]:.3f} ({min(s):.3f} to {max(s):.3f})" for k, s in seen.items()]
+            ratios = [middle["after"] / middle["before"], middle["again"] / middle["before"]]
+            print(f"| `{program}` | {' | '.join(texts)} | {ratios[0]:.3f} | {ratios[1]:.3f} |")
     for line in wrong:
         print(f"\n- {line}")
     sys.exit(1 if wrong else 0)
