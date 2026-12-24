@@ -1015,6 +1015,17 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 
 `HaskellInterface::exports` と `HaskellInterface::data_types` は、最初に渡したソースのモジュールの公開の一覧だけを持つ。
 `name` は、一覧に修飾した名前で書いたものも、修飾を除いた名前になる。
+
+`HaskellDataSig` は、データ型のコンストラクタを二つの一覧で伝える（[ADR 0179](adr/0179-report-unexported-constructors-in-haskell-interface.md)）。
+`constructors` は、そのモジュールが公開した、その型のコンストラクタを、宣言の順に持つ。
+`declared_constructors` は、公開しているかに関わらず、宣言の全てのコンストラクタの名前を、宣言の順に持つ。
+`has_hidden_constructors` は、公開していないコンストラクタが一つ以上あるときだけ真を返す。
+公開していないコンストラクタの引数の数、フィールドの名前、型は渡さない。
+
+- `declared_constructors` にあって `constructors` に無い名前は、内部の情報である。呼び出し元は、その名前を使うコードを書かせてはならない。
+- 一つの型が、いくつものモジュールから違う一覧で公開されていても、`declared_constructors` は同じである。呼び出し元は、`qualified_name` が等しい型の `constructors` を合わせ、`declared_constructors` の順に並べてよい。
+- `declared_constructors` が空でも、値の無い型とは限らない。`Int` と `ByteString` の宣言にも、コンストラクタが無い。
+
 ほかのモジュールの公開関数は、そのモジュールを最初に渡してコンパイルした `HaskellInterface` で引く。
 `core_symbol` はソースを渡す順で変わらないので、その名前で、全てのソースを一度に渡した `core` の関数を呼べる。
 

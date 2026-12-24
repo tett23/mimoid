@@ -61,7 +61,20 @@ pub struct HaskellDataSig {
     pub name: String,
     pub qualified_name: String,
     pub arity: usize,
+    /// The constructors that the module exports, in declaration order.
     pub constructors: Vec<HaskellCtorSig>,
+    /// Names of all constructors in the declaration, exported or not, in declaration order
+    /// (ADR 0179). A caller must not let its users write a name that `constructors` lacks.
+    pub declared_constructors: Vec<String>,
+}
+
+impl HaskellDataSig {
+    /// Whether the module does not export some constructor of the declaration.
+    pub fn has_hidden_constructors(&self) -> bool {
+        self.declared_constructors
+            .iter()
+            .any(|name| self.constructors.iter().all(|c| c.name != *name))
+    }
 }
 
 /// A class instance `context => class head1 head2 ...` of any module of the program
@@ -1318,6 +1331,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
                     qualified_name: qual.clone(),
                     arity: *arity,
                     constructors,
+                    declared_constructors: ctors.clone(),
                 })
             }
             _ => None,
@@ -1449,6 +1463,60 @@ mod tests {
 
     fn int() -> Ty {
         tcon("Prelude.Int")
+    }
+
+    /// One program imports every module, so that each is compiled once.
+    #[test]
+    fn adr0179_a2_base_library_constructors_belong_to_their_types() {
+        let imports: String = BASE_LIBRARY
+            .iter()
+            .map(|(name, _)| format!("import qualified {name}\n"))
+            .collect();
+        let source =
+            format!("module Main where\nimport Prelude\n{imports}main :: IO ()\nmain = pure ()\n");
+        let options = HaskellCompileOptions::default();
+        let files = [SourceText::utf8("Main.hs", source)];
+        let prog = with_compile_stack(move || {
+            let loaded = load_sources(&files, &options, &mut parse_preprocessed)?;
+            Ok(analyze_loaded(loaded, &options)?.0)
+        })
+        .expect("the base library");
+        let mut hidden = Vec::new();
+        for (module, _) in BASE_LIBRARY {
+            let exported = &prog.ifaces.get(*module).expect(module).ctors;
+            for data in build_haskell_interface(&prog, module).data_types {
+                let place = format!("{module}: {}", data.qualified_name);
+                let names: Vec<&String> = data.constructors.iter().map(|c| &c.name).collect();
+                let expected: Vec<&String> = data
+                    .declared_constructors
+                    .iter()
+                    .filter(|name| {
+                        exported
+                            .get(*name)
+                            .is_some_and(|c| c.type_name == data.qualified_name)
+                    })
+                    .collect();
+                assert_eq!(names, expected, "{place}");
+                for c in &data.constructors {
+                    let mut result = &c.scheme.ty;
+                    while let Some((_, to)) = result.as_fun() {
+                        result = to;
+                    }
+                    while let Ty::App(f, _) = result {
+                        result = f;
+                    }
+                    assert_eq!(*result, tcon(&data.qualified_name), "{place}: {}", c.name);
+                }
+                if data.has_hidden_constructors() {
+                    hidden.push(place);
+                }
+            }
+        }
+        // An abstract type of the containers library.
+        assert!(
+            hidden.contains(&"Data.Map: Data.Map.Internal.Map".to_owned()),
+            "{hidden:?}"
+        );
     }
 
     #[test]
