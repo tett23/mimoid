@@ -1913,9 +1913,15 @@ where
         asm.ldrw_base(T0, 0, 4); // tag
         asm.mov_imm64(T1, u64::from(TAG_STRING));
         asm.cmp_reg(T0, T1);
+        let str_append = asm.new_label();
+        asm.b_cond_label(Cond::Eq, str_append);
+        // Bytes have the layout of a string.
+        asm.mov_imm64(T1, u64::from(TAG_BYTEARRAY));
+        asm.cmp_reg(T0, T1);
         let list_append = asm.new_label();
         asm.b_cond_label(Cond::Ne, list_append);
         // String append
+        asm.bind(str_append);
         asm.ldrw_base(T0, 0, 8); // len1
         asm.str_sp_off(T0, 16);
         let r_non_zero = asm.new_label();

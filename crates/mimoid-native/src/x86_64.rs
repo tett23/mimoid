@@ -2231,9 +2231,15 @@ fn emit_rt_helpers(
         asm.load_m32z_to_64(RAX, RDI, 4);
         asm.mov_ri64(RCX, i64::from(TAG_STRING));
         asm.cmp_rr(RAX, RCX);
+        let str_app = asm.new_label();
+        asm.jcc_label(Cc::E, str_app);
+        // Bytes have the layout of a string.
+        asm.mov_ri64(RCX, i64::from(TAG_BYTEARRAY));
+        asm.cmp_rr(RAX, RCX);
         let list_app = asm.new_label();
         asm.jcc_label(Cc::Ne, list_app);
         // String append
+        asm.bind(str_app);
         asm.load_m32z_to_64(RAX, RDI, 8);
         asm.store_m64(RBP, -24, RAX);
         let r_nz = asm.new_label();

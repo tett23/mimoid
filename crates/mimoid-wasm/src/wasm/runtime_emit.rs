@@ -3893,6 +3893,13 @@ pub(super) fn build_rt_append(rt: RtFns) -> Vec<u8> {
     b.push(0x41);
     write_i32_leb(&mut b, TAG_STRING);
     b.push(0x46); // tag == TAG_STRING
+    // Bytes have the layout of a string: tag == TAG_BYTEARRAY
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_BYTEARRAY);
+    b.push(0x46);
+    b.push(0x72);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
     // String append: len1 = [lp+8], len2 = (rp != 0 ? [rp+8] : 0)

@@ -1410,15 +1410,15 @@ fn adr0232_i4_i5_unchanged_lowering() {
             TargetTriple::Wasm32Wasip1,
             true,
             0,
-            6_613,
-            14_889_324_767_486_814_231,
+            6_623,
+            12_310_499_985_408_718_033,
         ),
         (
             TargetTriple::Wasm32Wasip1,
             false,
             0,
-            7_300,
-            3_961_266_788_793_708_838,
+            7_310,
+            9_183_992_798_882_258_608,
         ),
     ];
     let mut got = Vec::new();
