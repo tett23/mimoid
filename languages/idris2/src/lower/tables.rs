@@ -219,8 +219,9 @@ pub(super) fn parse_run_elab_derive(red: &CstNode) -> Option<DeriveSpec> {
     let first = args.first()?;
     let mut targets = Vec::new();
     for sl in first.find_all("StrLit") {
-        let s = extract_str_lit(sl).ok()?;
-        if !s.is_empty() {
+        if let Ok(s) = extract_str_lit(sl)
+            && !s.is_empty()
+        {
             targets.push(s);
         }
     }
@@ -1842,7 +1843,7 @@ impl LowerCtx {
                 vec!["a"],
                 vec![(":::", vec![a(), Ty::app(Ty::con("List"), a())])],
             ),
-            ("Pair", vec!["a", "b"], vec![("MkPair", vec![a(), b()])]),
+            ("Pair", vec!["a", "b"], vec![("_Tuple2", vec![a(), b()])]),
             ("Unit", vec![], vec![("MkUnit", vec![])]),
             (
                 "Dec",
@@ -2197,92 +2198,36 @@ impl LowerCtx {
             "Int", "Integer", "Double", "String", "Char", "Bool", "Bits8", "Bits16", "Bits32",
             "Bits64", "Nat", "Ordering",
         ];
-        if let Some(eq_q) = self.lookup_iface("Eq", t)
-            && t.builtin_ifaces.contains(&eq_q)
-        {
-            for p in prims {
+        for class in ["Eq", "Ord", "Show"] {
+            let Some(q) = self
+                .lookup_iface(class, t)
+                .filter(|q| t.builtin_ifaces.contains(q))
+            else {
+                continue;
+            };
+            let mut heads: Vec<(&str, Vec<Ty>)> = prims.iter().map(|p| (*p, vec![])).collect();
+            heads.extend([
+                ("Unit", vec![]),
+                ("List", vec![a()]),
+                ("Maybe", vec![a()]),
+                ("Pair", vec![a(), b()]),
+                ("Either", vec![a(), b()]),
+            ]);
+            for (name, params) in heads {
                 t.instances.push(Instance {
-                    iface: eq_q.clone(),
-                    head: vec![Ty::con(p)],
-                    context: Vec::new(),
-                    symbol: format!("__bi_Eq_{p}"),
-                    named: None,
-                });
-            }
-            for ctr in ["List", "Maybe"] {
-                t.instances.push(Instance {
-                    iface: eq_q.clone(),
-                    head: vec![Ty::app(Ty::con(ctr), a())],
-                    context: vec![Constraint {
-                        iface: eq_q.clone(),
-                        args: vec![a()],
-                    }],
-                    symbol: format!("__bi_Eq_{ctr}"),
-                    named: None,
-                });
-            }
-        }
-        if let Some(ord_q) = self.lookup_iface("Ord", t)
-            && t.builtin_ifaces.contains(&ord_q)
-        {
-            for p in [
-                "Int", "Integer", "Double", "String", "Char", "Bool", "Nat", "Ordering",
-            ] {
-                t.instances.push(Instance {
-                    iface: ord_q.clone(),
-                    head: vec![Ty::con(p)],
-                    context: Vec::new(),
-                    symbol: format!("__bi_Ord_{p}"),
-                    named: None,
-                });
-            }
-        }
-        if let Some(show_q) = self.lookup_iface("Show", t)
-            && t.builtin_ifaces.contains(&show_q)
-        {
-            for p in prims {
-                t.instances.push(Instance {
-                    iface: show_q.clone(),
-                    head: vec![Ty::con(p)],
-                    context: Vec::new(),
-                    symbol: format!("__bi_Show_{p}"),
-                    named: None,
-                });
-            }
-            for ctr in ["List", "Maybe"] {
-                t.instances.push(Instance {
-                    iface: show_q.clone(),
-                    head: vec![Ty::app(Ty::con(ctr), a())],
-                    context: vec![Constraint {
-                        iface: show_q.clone(),
-                        args: vec![a()],
-                    }],
-                    symbol: format!("__bi_Show_{ctr}"),
-                    named: None,
-                });
-            }
-            for ctr in ["Pair", "Either"] {
-                t.instances.push(Instance {
-                    iface: show_q.clone(),
-                    head: vec![Ty::apps(Ty::con(ctr), vec![a(), b()])],
-                    context: [a(), b()]
+                    iface: q.clone(),
+                    head: vec![Ty::apps(Ty::con(name), params.clone())],
+                    context: params
                         .into_iter()
-                        .map(|v| Constraint {
-                            iface: show_q.clone(),
-                            args: vec![v],
+                        .map(|p| Constraint {
+                            iface: q.clone(),
+                            args: vec![p],
                         })
                         .collect(),
-                    symbol: format!("__bi_Show_{ctr}"),
+                    symbol: format!("__bi_{class}_{name}"),
                     named: None,
                 });
             }
-            t.instances.push(Instance {
-                iface: show_q.clone(),
-                head: vec![Ty::con("Unit")],
-                context: Vec::new(),
-                symbol: "__bi_Show_Unit".to_owned(),
-                named: None,
-            });
         }
     }
 

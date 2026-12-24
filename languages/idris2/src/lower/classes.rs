@@ -19,6 +19,11 @@ use mimoid_lang_common::types::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Whether `di` is the `()` of the prelude, whose value has no constructor.
+fn is_unit(di: &DataInfo) -> bool {
+    di.ctors.iter().any(|c| c.sym == "MkUnit")
+}
+
 fn layout(t: &Tables, iface: &str) -> Option<DictLayout> {
     t.ifaces.get(iface).map(|i| DictLayout {
         tag: i.tag,
@@ -257,8 +262,7 @@ impl LowerCtx {
         let Some(info) = t.ifaces.get(iface).cloned() else {
             return;
         };
-        // A `Nat` literal and the arithmetic on `Nat` give an integer, not `Z` and `S`.
-        let number = ty_name == "Nat" && iface == "Show";
+        let number = ty_name == "Nat" && self.is_nat_ctor("S");
         if ty_name != "Bool"
             && !number
             && let Some(di) = t.data_defs.get(ty_name).cloned()
@@ -1167,6 +1171,11 @@ impl LowerCtx {
         ));
     }
 
+    /// The primitive operations of a class on the integer of a `Nat` of the prelude.
+    fn is_nat(&self, di: &DataInfo) -> bool {
+        di.name == "Nat" && self.is_nat_ctor("S") && di.ctors.iter().any(|c| c.sym == "S")
+    }
+
     fn derived_field_dict(
         &mut self,
         ty: &Ty,
@@ -1212,6 +1221,12 @@ impl LowerCtx {
     ) -> FrontendExpr {
         if di.ctors.is_empty() {
             return bool_lit(false);
+        }
+        if self.is_nat(di) {
+            return prim(PrimOp::Eq, vec![var(x), var(y)]);
+        }
+        if is_unit(di) {
+            return bool_lit(true);
         }
         let mut x_alts = Vec::with_capacity(di.ctors.len());
         for c in &di.ctors {
@@ -1269,6 +1284,20 @@ impl LowerCtx {
         let lt_tag = self.ctors.get_or_register("LT", 0);
         let eq_tag = self.ctors.get_or_register("EQ", 0);
         let gt_tag = self.ctors.get_or_register("GT", 0);
+        if self.is_nat(di) {
+            return if_else(
+                prim(PrimOp::Lt, vec![var(x), var(y)]),
+                make_con(lt_tag, "LT", vec![]),
+                if_else(
+                    prim(PrimOp::Eq, vec![var(x), var(y)]),
+                    make_con(eq_tag, "EQ", vec![]),
+                    make_con(gt_tag, "GT", vec![]),
+                ),
+            );
+        }
+        if is_unit(di) {
+            return make_con(eq_tag, "EQ", vec![]);
+        }
         let mut x_alts = Vec::with_capacity(di.ctors.len());
         for (ci, cx) in di.ctors.iter().enumerate() {
             let lx: Vec<String> = (0..cx.arg_tys.len())
@@ -1355,20 +1384,23 @@ impl LowerCtx {
         if di.ctors.is_empty() {
             return str_lit("");
         }
+        if self.is_nat(di) {
+            return prim(PrimOp::IntToStr, vec![var(x)]);
+        }
         let param_show = |ctx: &mut Self, i: usize| {
             ctx.method_value(iface_q, 0, &Dict::Param(i))
                 .map_or_else(unit, |(v, _)| v)
         };
         match (di.name.as_str(), dicts.len()) {
-            ("List", 1) => {
+            ("List", 1) if di.ctors.iter().any(|c| c.sym == "Cons") => {
                 let elem = param_show(self, 0);
                 return self.show_list(x, elem);
             }
-            ("Pair", 2) => {
+            ("Pair", 2) if di.ctors.iter().any(|c| c.sym == "_Tuple2") => {
                 let (first, second) = (param_show(self, 0), param_show(self, 1));
                 return self.show_pair(x, first, second);
             }
-            ("Unit", 0) => return str_lit("()"),
+            _ if is_unit(di) => return str_lit("()"),
             _ => {}
         }
         let app_tag = self.ctors.get_or_register("App", 0);

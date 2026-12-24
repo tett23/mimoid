@@ -19,5 +19,6 @@ pub mod ir;
 pub mod memory_limit;
 pub mod names;
 pub mod peghs;
+pub mod read_number;
 pub mod shortest;
 pub mod types;

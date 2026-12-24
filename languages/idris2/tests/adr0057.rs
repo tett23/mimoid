@@ -225,7 +225,7 @@ fn adr0057_implicit_binder_in_local_arg_and_mid_arrow_constraint() {
 #[test]
 fn adr0057_unevaluated_type_level_fn_and_gadt_pattern_no_false_mismatch() {
     assert_prints(
-        "module Main\n\ndata Nat = Z | S Nat\n\ndata EqP : a -> a -> Type where\n  ERefl : EqP x x\n\ncoe : (f : a -> Type) -> EqP i j -> f i -> f j\ncoe f ERefl x = x\n\ndata Box : Nat -> Type where\n  MkBox : Int -> Box n\n\ndoubleN : Nat -> Nat\ndoubleN Z = Z\ndoubleN (S k) = S (S (doubleN k))\n\nboxApp : (n : Nat) -> Box (doubleN n) -> Int\nboxApp Z (MkBox v) = v\nboxApp (S k) (MkBox v) = v\n\nmain : IO ()\nmain = do\n  let b : Box (doubleN Z) = MkBox 42\n  printLn (boxApp Z b)\n  printLn (coe (\\_ => Int) ERefl 42)\n",
+        "module Main\n\ndata Nat = Z | S Nat\n\ndata EqP : a -> a -> Type where\n  ERefl : EqP x x\n\ncoe : (f : a -> Type) -> EqP i j -> f i -> f j\ncoe f ERefl x = x\n\ndata Box : Nat -> Type where\n  MkBox : Int -> Box n\n\ndoubleN : Nat -> Nat\ndoubleN Z = Z\ndoubleN (S k) = S (S (doubleN k))\n\nboxApp : (n : Nat) -> Box (doubleN n) -> Int\nboxApp Z (MkBox v) = v\nboxApp (S k) (MkBox v) = v\n\nmain : IO ()\nmain = do\n  let b : Box (doubleN Z) = MkBox 42\n  printLn (boxApp Z b)\n  printLn (the Int (coe (\\_ => Int) ERefl 42))\n",
         "42\n42\n",
     );
 }
