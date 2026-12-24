@@ -1,0 +1,23 @@
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+[1,2,3] [] 0 False 1
+(256,255)
+Error in array index
+Enum.succ{Int32}: tried to take `succ' of maxBound
+Enum.toEnum{Word8}: tag (300) is outside of bounds (0,255)
+[1.0,1.5,2.0,2.5,3.0] [1.5,2.5,3.5] [3.0,2.0,1.0,0.0] [0.5,1.5,2.5]
+-2 4.0 2.5 0.5 [1.0,3.0]

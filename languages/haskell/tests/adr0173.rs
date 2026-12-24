@@ -1073,34 +1073,34 @@ main = do
   print (index (-5, 5 :: Int64) 0, rangeSize (5, 4 :: Word)) >> print (inRange (3, 9 :: Word16) 9, inRange (3, 9 :: Word32) 2)
   print (index ((0, 0), (3, 3 :: Int16)) (2 :: Word8, 1), range ((1, 2), (2, 3 :: Int32)) :: [(Word8, Int32)])
 "#,
-        r#"Enum.succ{Word8}: tried to take `succ' of last tag in enumeration
-Enum.pred{Word8}: tried to take `pred' of first tag in enumeration
-Enum.succ{Word16}: tried to take `succ' of last tag in enumeration
-Enum.pred{Word16}: tried to take `pred' of first tag in enumeration
-Enum.succ{Word32}: tried to take `succ' of last tag in enumeration
-Enum.pred{Word32}: tried to take `pred' of first tag in enumeration
-Enum.succ{Word64}: tried to take `succ' of last tag in enumeration
-Enum.pred{Word64}: tried to take `pred' of first tag in enumeration
-Enum.succ{Word}: tried to take `succ' of last tag in enumeration
-Enum.pred{Word}: tried to take `pred' of first tag in enumeration
-Enum.succ{Int8}: tried to take `succ' of last tag in enumeration
-Enum.pred{Int8}: tried to take `pred' of first tag in enumeration
-Enum.succ{Int16}: tried to take `succ' of last tag in enumeration
-Enum.pred{Int16}: tried to take `pred' of first tag in enumeration
-Enum.succ{Int32}: tried to take `succ' of last tag in enumeration
-Enum.pred{Int32}: tried to take `pred' of first tag in enumeration
-Enum.succ{Int64}: tried to take `succ' of last tag in enumeration
-Enum.pred{Int64}: tried to take `pred' of first tag in enumeration
-Enum.succ{Int}: tried to take `succ' of last tag in enumeration
-Enum.pred{Int}: tried to take `pred' of first tag in enumeration
-Enum.toEnum{Word8}: tag (300) is outside of enumeration's range (0,255)
-Enum.toEnum{Word16}: tag (-1) is outside of enumeration's range (0,65535)
-Enum.toEnum{Word32}: tag (4294967296) is outside of enumeration's range (0,4294967295)
-Enum.toEnum{Word64}: tag (-1) is outside of enumeration's range (0,18446744073709551615)
-Enum.toEnum{Word}: tag (-1) is outside of enumeration's range (0,18446744073709551615)
-Enum.toEnum{Int8}: tag (128) is outside of enumeration's range (-128,127)
-Enum.toEnum{Int16}: tag (-32769) is outside of enumeration's range (-32768,32767)
-Enum.toEnum{Int32}: tag (2147483648) is outside of enumeration's range (-2147483648,2147483647)
+        r#"Enum.succ{Word8}: tried to take `succ' of maxBound
+Enum.pred{Word8}: tried to take `pred' of minBound
+Enum.succ{Word16}: tried to take `succ' of maxBound
+Enum.pred{Word16}: tried to take `pred' of minBound
+Enum.succ{Word32}: tried to take `succ' of maxBound
+Enum.pred{Word32}: tried to take `pred' of minBound
+Enum.succ{Word64}: tried to take `succ' of maxBound
+Enum.pred{Word64}: tried to take `pred' of minBound
+Enum.succ{Word}: tried to take `succ' of maxBound
+Enum.pred{Word}: tried to take `pred' of minBound
+Enum.succ{Int8}: tried to take `succ' of maxBound
+Enum.pred{Int8}: tried to take `pred' of minBound
+Enum.succ{Int16}: tried to take `succ' of maxBound
+Enum.pred{Int16}: tried to take `pred' of minBound
+Enum.succ{Int32}: tried to take `succ' of maxBound
+Enum.pred{Int32}: tried to take `pred' of minBound
+Enum.succ{Int64}: tried to take `succ' of maxBound
+Enum.pred{Int64}: tried to take `pred' of minBound
+Prelude.Enum.succ{Int}: tried to take `succ' of maxBound
+Prelude.Enum.pred{Int}: tried to take `pred' of minBound
+Enum.toEnum{Word8}: tag (300) is outside of bounds (0,255)
+Enum.toEnum{Word16}: tag (-1) is outside of bounds (0,65535)
+Enum.toEnum{Word32}: tag (4294967296) is outside of bounds (0,4294967295)
+Enum.toEnum{Word64}: tag (-1) is outside of bounds (0,18446744073709551615)
+Enum.toEnum{Word}: tag (-1) is outside of bounds (0,18446744073709551615)
+Enum.toEnum{Int8}: tag (128) is outside of bounds (-128,127)
+Enum.toEnum{Int16}: tag (-32769) is outside of bounds (-32768,32767)
+Enum.toEnum{Int32}: tag (2147483648) is outside of bounds (-2147483648,2147483647)
 Enum.fromEnum{Word64}: value (18446744073709551615) is outside of Int's bounds (-9223372036854775808,9223372036854775807)
 Enum.fromEnum{Word}: value (9223372036854775808) is outside of Int's bounds (-9223372036854775808,9223372036854775807)
 ([2,255],0)

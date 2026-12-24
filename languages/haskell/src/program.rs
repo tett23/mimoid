@@ -547,6 +547,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),
+    (
+        "GHC.Internal.Ptr",
+        include_str!("../lib/GHC/Internal/Ptr.hs"),
+    ),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
     ("GHC.Ix", include_str!("../lib/GHC/Ix.hs")),

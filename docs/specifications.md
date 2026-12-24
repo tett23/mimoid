@@ -783,6 +783,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | `Ptr a`、`FunPtr a`、`ConstPtr a`、`StablePtr a` | ポインター |
 
 `Foreign.C.Types` の幅は、64 ビットの macOS と Linux のものである。
+`Foreign.C.Types` の型と、`Foreign.Ptr` の `IntPtr`、`WordPtr` のインスタンスは、中の型のものである。`show (IntPtr 5)` は `5` になる（[ADR 0297](adr/0297-add-the-instances-that-no-adr-covers.md)）。
+`ForeignPtr` の `==`、`compare`、`show` は、その番地のものである。
 
 標準のライブラリは、C を使わない形と、C と `Ptr` を共有する形の二つを持つ。
 利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
@@ -910,6 +912,8 @@ ASCII の文字は、表を読まずに答える。
 `throw` は値が求められたときに、`throwIO` は動作を実行したときに投げる。
 
 `Char`、`Bool`、`Ordering`、`()`、`deriving` した `Enum` の `succ`、`pred`、`toEnum`、`Data.Char` の `chr`、`digitToInt`、`intToDigit`、`!!`、`foldr1`、`foldl1`、`cycle`、`fromJust`、`Data.Map` の `!` は、範囲の外の引数で、GHC 9.14.1 と同じ文面の `ErrorCall` を投げる（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
+整数の型、`GeneralCategory`、`deriving` した型の `succ`、`pred`、`toEnum`、`index` の範囲の外の文面は、GHC 9.10.3 のものである（[ADR 0297](adr/0297-add-the-instances-that-no-adr-covers.md)）。
+`newtype` の `deriving Ix` の `index` は、中の型の `index` で、文面も中の型のものになる。
 `chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
 `enumFrom`、`enumFromThen`、`enumFromTo`、`enumFromThenTo` は `Enum` のメソッドで、`[a ..]` などの式はこれを呼ぶ。
 `Int` と 9 個の型の列は、`maxBound` か `minBound` で終わる。

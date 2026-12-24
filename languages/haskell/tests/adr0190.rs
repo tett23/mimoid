@@ -1,7 +1,7 @@
 //! Root ADR 0190: exceptions of Haskell have the types and the messages of GHC.
 //!
-//! The expected output is that of GHC 9.14.1. GHC 9.10.3 differs only in the messages of a
-//! derived `Enum`, which start with `toEnum{C}` instead of `Enum.toEnum{C}`.
+//! The expected output is that of GHC 9.14.1. The messages of a derived `Enum` are those of
+//! GHC 9.10.3, which start with `toEnum{C}` instead of `Enum.toEnum{C}` (ADR 0297).
 
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use mimoid_hs::program::{compile_program, compile_program_with_exports};
@@ -138,12 +138,12 @@ Ordering succ Prelude.Enum.Ordering.succ: bad argument
 Ordering pred Prelude.Enum.Ordering.pred: bad argument
 (((),True,False),(EQ,EQ),(True,GT))
 [X,Z,Y,Y]
-C 3 Enum.toEnum{C}: tag (3) is outside of enumeration's range (0,2)
-C -1 Enum.toEnum{C}: tag (-1) is outside of enumeration's range (0,2)
-C succ Enum.succ{C}: tried to take `succ' of last tag in enumeration
-C pred Enum.pred{C}: tried to take `pred' of first tag in enumeration
-One succ Enum.succ{One}: tried to take `succ' of last tag in enumeration
-One 7 Enum.toEnum{One}: tag (7) is outside of enumeration's range (0,0)
+C 3 toEnum{C}: tag (3) is outside of enumeration's range (0,2)
+C -1 toEnum{C}: tag (-1) is outside of enumeration's range (0,2)
+C succ succ{C}: tried to take `succ' of last tag in enumeration
+C pred pred{C}: tried to take `pred' of first tag in enumeration
+One succ succ{One}: tried to take `succ' of last tag in enumeration
+One 7 toEnum{One}: tag (7) is outside of enumeration's range (0,0)
 ([1114109,1114110,1114111,2,1,0],["abc","aceg"])
 (1,2)
 !! 2 Prelude.!!: index too large
