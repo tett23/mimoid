@@ -8,12 +8,14 @@ module GHC.IO
   , catch
   , evaluate
   , throwIO
+  , stToIO
   , unsafeDupablePerformIO
   , unsafeIOToST
   , unsafePerformIO
   , unsafeSTToIO
   ) where
 
+import Control.Monad.ST (stToIO)
 import Control.Monad.ST.Unsafe (unsafeIOToST, unsafeSTToIO)
 import System.IO.Unsafe (unsafeDupablePerformIO, unsafePerformIO)
 import Control.Exception (catch, evaluate, throwIO)
