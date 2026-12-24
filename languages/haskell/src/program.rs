@@ -17,14 +17,13 @@ use crate::infer::{
     ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module,
     is_hidden_in_prelude, main_binder, name_of, top_decls,
 };
-use crate::lower::{
-    EXCEPTION_MODULE, clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser,
-};
+use crate::lower::{EXCEPTION_MODULE, parse_preprocessed, parse_preprocessed_with_parser};
 use crate::resolve::{Resolver, Unresolved, is_closed};
 use crate::types::{FunDep, HaskellFamilyInstance, InstInfo, Overlap, Pred, Scheme, Ty, base_of};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
+use mimoid_lang_common::names::symbol;
 use mimoid_lang_common::peghs::CstNode;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1298,11 +1297,12 @@ fn analyze_loaded(
     let mut mods = Vec::new();
     for i in order {
         let l = loaded[i].take().ok_or("a module is ordered twice")?;
-        let sym = clean_hs_sym(if l.root.child_rule("ModId").is_some() {
+        let name = if l.root.child_rule("ModId").is_some() {
             &l.name
         } else {
             &l.stem
-        });
+        };
+        let sym = symbol(name.split('.'));
         let m = ModSrc {
             name: l.name.clone(),
             sym: sym.clone(),

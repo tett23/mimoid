@@ -24,7 +24,7 @@ use mimoid_lang_common::ir::{
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
-    qualified_symbol,
+    qualified_symbol, symbol_name, symbol_part,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
 use mimoid_lang_common::types::{Subst, Ty, unify};
@@ -740,11 +740,8 @@ fn qualified_this(sr: &CstNode) -> Option<String> {
 
 /// The name in the environment for the instance of a class. A class inside the methods of
 /// another captures it as it captures the locals.
-fn this_of(class_sym: &str) -> String {
-    format!(
-        "_this_of_{}",
-        class_sym.rsplit("__").next().unwrap_or(class_sym)
-    )
+fn this_of(class: &str) -> String {
+    format!("_this_of_{class}")
 }
 
 /// Error message for the left side of an assignment that the lowering does not know.
@@ -1572,7 +1569,7 @@ impl TypedExpr {
 
     fn inst(expr: FrontendExpr, sym: impl Into<String>) -> Self {
         let s = sym.into();
-        let ty = Ty::Con(s.rsplit("__").next().unwrap_or(&s).to_owned());
+        let ty = Ty::Con(symbol_name(&s));
         Self {
             expr,
             is_float: false,
@@ -2446,8 +2443,7 @@ impl LowerCtx {
                 let ty = if out_ty != Ty::Undetermined {
                     out_ty
                 } else if let Some(m) = owner_meta {
-                    let short = m.symbol.rsplit("__").next().unwrap_or(&m.symbol);
-                    Ty::Con(short.to_owned())
+                    Ty::Con(symbol_name(&m.symbol))
                 } else {
                     Ty::Con(n.name.clone())
                 };
@@ -3735,7 +3731,7 @@ impl LowerCtx {
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         scope.insert(this_var.to_owned());
-        for name in ["this".to_owned(), this_of(class_sym)] {
+        for name in ["this".to_owned(), this_of(&symbol_name(class_sym))] {
             env.insert(
                 name,
                 Binding::Val {
@@ -3837,7 +3833,7 @@ impl LowerCtx {
             let mut scope = BTreeSet::new();
             scope.insert(this_v.clone());
             self.var_classes.insert(this_v.clone(), meta.symbol.clone());
-            for name in ["this".to_owned(), this_of(&meta.symbol)] {
+            for name in ["this".to_owned(), this_of(&symbol_name(&meta.symbol))] {
                 env.insert(
                     name,
                     Binding::Val {
@@ -3941,7 +3937,7 @@ impl LowerCtx {
             let mut scope = BTreeSet::new();
             scope.insert(this_v.clone());
             self.var_classes.insert(this_v.clone(), enum_sym.clone());
-            for name in ["this".to_owned(), this_of(&enum_sym)] {
+            for name in ["this".to_owned(), this_of(&symbol_name(&enum_sym))] {
                 env.insert(
                     name,
                     Binding::Val {
@@ -4699,12 +4695,7 @@ impl LowerCtx {
             if meta.kind == ClassKind::Object {
                 for f in &meta.body_fields {
                     let tp = self.fresh.fresh("_ot");
-                    let fn_sym = qualified_symbol(
-                        &meta
-                            .module_path
-                            .child(anc_sym.rsplit("__").next().unwrap_or(anc_sym)),
-                        &f.name,
-                    );
+                    let fn_sym = format!("{anc_sym}__{}", symbol_part(&f.name));
                     let clo = self.lift_closure(vec![tp], app(&fn_sym, Vec::new()), &cell_scope);
                     vt_entries.insert(vt_key_method(&f.name), clo);
                 }

@@ -1,6 +1,6 @@
 # ADR 0281: 違う名前から、いつも違う記号を作る
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

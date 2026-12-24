@@ -53,9 +53,9 @@ main = print (f (1 :: Int) + m [2 :: Int])
         )
     };
     let main = body("_main");
-    assert!(main.contains("f__spec0"), "{main}");
-    assert!(main.contains("m__spec0"), "{main}");
-    let f = body("_f__spec0");
-    assert!(f.contains("m__spec0"), "{f}");
+    assert!(main.contains("f__1spec0"), "{main}");
+    assert!(main.contains("m__1spec0"), "{main}");
+    let f = body("_f__1spec0");
+    assert!(f.contains("m__1spec0"), "{f}");
     assert!(!f.contains("_dict_f_0"), "{f}");
 }

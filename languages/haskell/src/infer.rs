@@ -19,6 +19,7 @@ use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
 use crate::types::*;
 use fundeps::Stuck;
+use mimoid_lang_common::names::{derived_symbol, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -4254,7 +4255,7 @@ impl Infer<'_> {
         let f_ty = match &left {
             Some(vars) => {
                 let givens = self.pattern_givens.clone();
-                let binds = mono_binds(vars.clone());
+                let binds = mono_binds(vars.clone())?;
                 self.with_givens(&givens, |s| s.with_scope(binds, |s| s.expr(es[0])))
             }
             None => self.expr(es[0]),
@@ -5782,7 +5783,7 @@ impl Infer<'_> {
 /// A parsed module of the program.
 pub struct ModSrc<'a> {
     pub name: String,
-    /// The module's symbol prefix (`clean_hs_sym` of the name).
+    /// The module's symbol prefix (ADR 0281).
     pub sym: String,
     pub root: &'a CstNode,
     pub is_lib: bool,
@@ -5854,7 +5855,7 @@ pub fn fn_symbol(m: &ModSrc, raw: &str, _exported: bool) -> String {
 }
 
 pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
-    crate::lower::clean_hs_sym(&format!("{mod_sym}__{raw}"))
+    format!("{mod_sym}__{}", symbol_part(raw))
 }
 
 enum ExportItemSpec {
@@ -7120,7 +7121,7 @@ impl<'p> Infer<'p> {
                 ));
             }
             let match_sym =
-                crate::lower::clean_hs_sym(&format!("{}__ps_match_{}", self.module_sym, name));
+                derived_symbol(&self.module_sym, &format!("match_{}", symbol_part(&name)));
             let builder_sym =
                 bidirectional.then(|| fn_symbol(m, &name, is_exported(m.root, &name)));
             let has_sig = sigs.contains_key(&name);

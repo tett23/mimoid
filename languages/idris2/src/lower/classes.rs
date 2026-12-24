@@ -12,7 +12,7 @@ use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, case_expr, clean_sym, closure, if_else, let_in, make_con, prim,
     simple_fn, str_lit, unit, var,
 };
-use mimoid_lang_common::names::ModulePath;
+use mimoid_lang_common::names::{ModulePath, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{
     Constraint, Dict, DictLayout, Subst, Ty, dict_field, lower_dict, resolve_in,
@@ -933,7 +933,7 @@ impl LowerCtx {
         let self_dict = app(sym.clone(), dicts.iter().map(var).collect());
         for (i, (m, mty)) in info.iface.methods.iter().enumerate() {
             let k = explicit_arity(mty);
-            let msym = format!("{sym}__{}", clean_sym(m));
+            let msym = format!("{sym}__{}", symbol_part(m));
             match defs.iter().find(|(n, _)| n == m) {
                 Some((_, clauses)) => {
                     let n = extract_clause_lhs(clauses[0], &self.fixities)
@@ -1055,7 +1055,7 @@ impl LowerCtx {
         let dict_captures: Vec<FrontendExpr> = dicts.iter().map(var).collect();
         let self_dict = app(sym, dicts.iter().map(var).collect());
         for (mname, mty) in &info.iface.methods {
-            let msym = format!("{sym}__{}", clean_sym(mname));
+            let msym = format!("{sym}__{}", symbol_part(mname));
             let k = explicit_arity(mty);
             match (short_iface, mname.as_str()) {
                 ("Eq", "==") => {
@@ -1070,12 +1070,7 @@ impl LowerCtx {
                 ("Eq", "/=") => {
                     let x = self.fresh.fresh("_x");
                     let y = self.fresh.fresh("_y");
-                    let eq_sym = format!("{sym}__op_eq");
-                    let eq_msym = if self.funcs.iter().any(|f| f.name == eq_sym) {
-                        eq_sym
-                    } else {
-                        format!("{sym}__{}", clean_sym("=="))
-                    };
+                    let eq_msym = format!("{sym}__{}", symbol_part("=="));
                     let mut c_args = dict_captures.clone();
                     c_args.extend([var(&x), var(&y)]);
                     let body = if_else(app(eq_msym, c_args), bool_lit(false), bool_lit(true));

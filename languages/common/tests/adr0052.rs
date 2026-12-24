@@ -59,7 +59,7 @@ fn adr0052_i1_qualified_symbol_joins_module_path_and_name() {
 #[test]
 fn adr0052_i1_generated_symbol_includes_module_path_and_input_index() {
     let util = ModulePath::from_dotted("Util");
-    assert_eq!(generated_symbol(&util, 3, "_lam_7"), "Util__f3___lam_7");
+    assert_eq!(generated_symbol(&util, 3, "_lam_7"), "Util__1f3__lam_7");
     assert_ne!(
         generated_symbol(&util, 1, "_lam_0"),
         generated_symbol(&util, 2, "_lam_0")
@@ -73,8 +73,8 @@ fn adr0052_i1_generated_symbol_includes_module_path_and_input_index() {
 #[test]
 fn adr0052_i1_fresh_with_prefix_qualifies_generated_names() {
     let mut fresh = Fresh::with_prefix(generated_symbol(&ModulePath::from_dotted("A"), 2, ""));
-    assert_eq!(fresh.fresh("_lam"), "A__f2___lam_0");
-    assert_eq!(fresh.fresh("_lam"), "A__f2___lam_1");
+    assert_eq!(fresh.fresh("_lam"), "A__1f2__lam_0");
+    assert_eq!(fresh.fresh("_lam"), "A__1f2__lam_1");
     let mut plain = Fresh::default();
     assert_eq!(plain.fresh("_lam"), "_lam_0");
 }

@@ -48,10 +48,10 @@ main = print (case ('a', True) of { P c -> c; _ -> 'b' }, P 'c', One :: Int)
             .params
             .len()
     };
-    assert_eq!(params("Main__ps_match_P"), 1);
+    assert_eq!(params("Main__1match_P"), 1);
     assert_eq!(params("Main__P"), 1);
     // `Eq` and `Num`.
-    assert_eq!(params("Main__ps_match_One"), 3);
+    assert_eq!(params("Main__1match_One"), 3);
 }
 
 /// The base library infers the bodies of functions with signatures at their first use

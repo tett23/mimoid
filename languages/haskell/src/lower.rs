@@ -50,6 +50,7 @@ use mimoid_lang_common::ir::{
     rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
     unescape_haskell_string, unit, var,
 };
+use mimoid_lang_common::names::{derived_symbol, symbol, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
 #[cfg(feature = "peghs")]
 use mimoid_lang_common::peghs::PeghsGrammar;
@@ -786,10 +787,7 @@ fn declare_cafs(
         if core.caf_body_has_effects(f)? {
             // Haskell runs the effects of `unsafePerformIO` once, and the declaration only
             // allows them in a function that the body calls.
-            let hidden = std::iter::once(format!("{func}__effects"))
-                .chain((2..).map(|n| format!("{func}__effects_{n}")))
-                .find(|name| !index.contains_key(name))
-                .expect("the numbers do not end");
+            let hidden = derived_symbol(&func, "effects");
             let call = app(hidden.clone(), Vec::new());
             let body = std::mem::replace(&mut core.funcs[i].body, call);
             index.insert(hidden.clone(), core.funcs.len());
@@ -1105,7 +1103,7 @@ fn apply_exports(
         let n_dicts = dict_count(&internal_sym);
 
         let callee_sym = if internal_sym == exp {
-            let inner_name = format!("{exp}__inner");
+            let inner_name = derived_symbol(&exp, "inner");
             core.funcs[idx].name = inner_name.clone();
             core.funcs[idx].is_pub = false;
             renames.insert(exp.clone(), inner_name.clone());
@@ -1572,7 +1570,7 @@ fn is_pure_scalar_primop(op: PrimOp) -> bool {
 }
 
 fn strip_pap_suffix(sym: &str) -> &str {
-    if let Some((prefix, suffix)) = sym.rsplit_once("__pap")
+    if let Some((prefix, suffix)) = sym.rsplit_once("__1pap")
         && !suffix.is_empty()
         && suffix.bytes().all(|b| b.is_ascii_digit())
     {
@@ -2158,6 +2156,8 @@ enum Ctor {
     Boxed,
     Data {
         name: String,
+        /// Its symbol (ADR 0281).
+        sym: String,
         tag: u32,
         arity: usize,
         /// Which fields are evaluated first; empty when none is.
@@ -2189,6 +2189,7 @@ fn utuple_ctor(n: usize) -> Ctor {
     let name = format!("_UTuple{n}");
     Ctor::Data {
         tag: ctor_hash(&name),
+        sym: name.clone(),
         name,
         arity: n,
         strict_fields: Vec::new(),
@@ -2200,6 +2201,7 @@ fn usum_ctor(k: usize, i: usize) -> Ctor {
     let name = format!("_USum{k}_{i}");
     Ctor::Data {
         tag: ctor_hash(&name),
+        sym: name.clone(),
         name,
         arity: 1,
         strict_fields: Vec::new(),
@@ -2935,7 +2937,7 @@ impl Lw<'_> {
 
     fn lifted_name(&mut self) -> String {
         self.out.counter += 1;
-        format!("{}__lam{}", self.msym, self.out.counter)
+        derived_symbol(self.msym, &format!("lam{}", self.out.counter))
     }
 
     fn push_fn(&mut self, name: String, params: Vec<String>, body: E) {
@@ -3153,7 +3155,7 @@ impl Lw<'_> {
     }
 
     fn pap_fn(&mut self, sym: &str, total: usize, k: usize) -> String {
-        let name = format!("{sym}__pap{k}");
+        let name = derived_symbol(sym, &format!("pap{k}"));
         if !self.out.made.insert(name.clone()) {
             return name;
         }
@@ -3228,8 +3230,10 @@ impl Lw<'_> {
     /// the clauses. Their names are in scope.
     fn lift_local_fns(&mut self, fns: &[LocalFnDecl]) -> R<()> {
         for d in fns {
+            self.out.counter += 1;
+            let kind = format!("loc{}_{}", self.out.counter, symbol_part(d.name));
             let f = LocalFn {
-                sym: format!("{}__{}", self.msym, d.ir),
+                sym: derived_symbol(self.msym, &kind),
                 captures: None,
                 dicts: d.dicts.clone(),
                 arity: d.dicts.len() + d.args,
@@ -3327,6 +3331,7 @@ impl Lw<'_> {
         Ok(Ctor::Data {
             tag,
             name: ir,
+            sym: symbol(module.split('.').chain([name])),
             arity: ci.slots(),
             strict_fields: vec![false; ci.scheme.preds.len()]
                 .into_iter()
@@ -3443,8 +3448,10 @@ impl Lw<'_> {
 
     /// A function that builds constructor `c` from its fields.
     fn ctor_fn(&mut self, c: &Ctor) -> String {
-        let (_, ir) = c.heap().unwrap_or((0, String::new()));
-        let name = clean_hs_sym(&format!("_hs_mk_{ir}"));
+        let name = match c {
+            Ctor::Data { sym, .. } => format!("_hs_mk_{sym}"),
+            _ => format!("_hs_mk_{}", c.heap().map_or(String::new(), |(_, ir)| ir)),
+        };
         if self.out.made.insert(name.clone()) {
             let params: Vec<String> = (0..c.arity()).map(|i| format!("f{i}")).collect();
             let body = self.build_con(c, params.iter().map(var).collect());
@@ -3841,7 +3848,7 @@ impl Lw<'_> {
         if let Some((_, sym)) = self.closed_rec_dicts.iter().find(|(d, _)| d == dict) {
             return Ok(app(sym.clone(), Vec::new()));
         }
-        let sym = format!("{}__dict_rec{}", self.msym, self.closed_rec_dicts.len());
+        let sym = derived_symbol(self.msym, &format!("dict{}", self.closed_rec_dicts.len()));
         self.closed_rec_dicts.push((dict.clone(), sym.clone()));
         self.rec_dicts
             .push((name.to_owned(), app(sym.clone(), Vec::new())));
@@ -4465,7 +4472,7 @@ impl Lw<'_> {
             return Ok(app(fn_name.clone(), Vec::new()));
         }
         let idx = self.out.text_lits.len();
-        let fn_name = format!("{}__text_lit_{idx}", self.msym);
+        let fn_name = derived_symbol(self.msym, &format!("text{idx}"));
         self.out.text_lits.insert(key, fn_name.clone());
         let text_ctor = self.ctor("Data.Text.Internal", "Text")?;
         let byte_len = s.len() as i64;
@@ -4488,7 +4495,7 @@ impl Lw<'_> {
         if let Some(fn_name) = self.out.addr_lits.get(&key) {
             return Ok(app(fn_name.clone(), Vec::new()));
         }
-        let fn_name = format!("{}__addr_lit_{}", self.msym, self.out.addr_lits.len());
+        let fn_name = derived_symbol(self.msym, &format!("addr{}", self.out.addr_lits.len()));
         self.out.addr_lits.insert(key, fn_name.clone());
         let len = int(bytes.len() as i64);
         let decoded = self.lib_call(
@@ -7050,8 +7057,7 @@ impl Lw<'_> {
                         .chain(ctx.iter().cloned())
                         .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
                         .collect();
-                    // No method has a name that starts with a digit.
-                    let sym = format!("{}__{mi}dm", ii.sym);
+                    let sym = derived_symbol(&ii.sym, &format!("dm{mi}"));
                     let total = params.len();
                     self.push_fn(sym.clone(), params, body);
                     let mut own = vec![var(this.clone())];
@@ -7265,8 +7271,8 @@ mod tests {
         let cafs: Vec<&str> = core.cafs.iter().map(|c| c.func.as_str()).collect();
         assert_eq!(cafs, ["cell", "shown", "big"]);
         let exists = |name: &str| core.funcs.iter().any(|f| f.name == name);
-        assert!(exists("cell__effects") && exists("shown__effects"));
-        assert!(!exists("big__effects"));
+        assert!(exists("cell__1effects") && exists("shown__1effects"));
+        assert!(!exists("big__1effects"));
         assert_e2e_without_and_with_optimization(&[core], "E two\n");
     }
 }

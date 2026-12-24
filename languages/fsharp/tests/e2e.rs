@@ -379,7 +379,7 @@ fn adr0051_i2_no_code_only_source_is_unchanged() {
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies the names the lowering
-    // generates with the module path and the input index (`FsOfficial__f0__`); the functions
+    // generates with the module path and the input index (`FsOfficial__1f0_`); the functions
     // and their order are unchanged. The entry source FS_MAIN is compiled with the files it
     // uses.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
@@ -390,13 +390,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "FsOfficial__tak",
-                "FsOfficial__f0__isSafe_4",
-                "FsOfficial__f0__search_16",
+                "FsOfficial__1f0_isSafe_4",
+                "FsOfficial__1f0_search_16",
                 "FsOfficial__queensCount",
                 "FsOfficial__sieveSum",
                 "FsOfficial__newtonSqrt",
                 "FsOfficial__tryTest",
-                "FsOfficial__f0__main_entry0",
+                "FsOfficial__1f0_main_entry0",
                 "FsOfficial__main",
                 "mimoid_entry",
             ],
@@ -432,7 +432,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             FS_MAIN,
             &[("FsLib.fs", FS_LIB), ("FsParser.fs", FS_PARSER)],
             true,
-            &["FsMain__f0__main_entry0", "FsMain__main", "mimoid_entry"],
+            &["FsMain__1f0_main_entry0", "FsMain__main", "mimoid_entry"],
         ),
     ];
     for (src, deps, is_entry, want) in cases {
@@ -564,9 +564,9 @@ fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
         .collect();
     assert!(names.contains(&"A__f"), "{names:?}");
     assert!(names.contains(&"Main__main"), "{names:?}");
-    assert!(names.contains(&"Main__f0__main_entry0"), "{names:?}");
+    assert!(names.contains(&"Main__1f0_main_entry0"), "{names:?}");
     assert!(
-        names.iter().any(|n| n.starts_with("A__f1___lam_")),
+        names.iter().any(|n| n.starts_with("A__1f1__lam_")),
         "{names:?}"
     );
 }

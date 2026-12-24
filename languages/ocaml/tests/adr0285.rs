@@ -226,7 +226,7 @@ fn order_of_init(mods: &[FrontendCoreModule]) -> Vec<String> {
     let init = mods
         .iter()
         .flat_map(|m| &m.funcs)
-        .find(|f| f.name.ends_with("__program_init__once"))
+        .find(|f| f.name.ends_with("_program_init__1once"))
         .expect("the function that runs the program");
     let text = format!("{:?}", init.body);
     text.split("func: \"")
