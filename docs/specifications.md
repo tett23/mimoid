@@ -1894,6 +1894,7 @@ Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、
 Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ純粋 Scala 標準ライブラリ核（基底型、`scala.annotation`、`Predef`、`Option`、`Either`、`Try`、`List`、`scala.math`、および `Ordering`）と組み込み演算（`__mimoid_scala_*` および `java.lang.{Math, Integer, Long}` の純粋演算）により、標準定義を入力の再定義無しで解決する（[ADR 0072](adr/0072-scala3-standard-library-and-jdk-boundary.md)）。
 Scala 3 の `+`、`+=`、`==`、`!=`、`println`、`toString`、`s"…"` は、書いてある型か式の形から文字列、`Boolean`、`Char` と分かる値を、その型の値として扱う。
 型の分からない値（組、リスト、パターン、型を書いていない関数の結果を通ったもの）は、整数として扱う。
+Scala 3 の値の呼び出し `v(i)` は、`v` の型で決める。配列は要素、文字列は文字、`apply` を持つクラスのインスタンスは `apply`、ほかは関数の呼び出しにする。
 Scala 3 の代入の左には、`var` の変数、`c.n`（クラスの `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
 `l op= r` は、`l` が `op=` を持てばその呼び出しに、持たなければ `l = l op r` にし、受け手と引数を一度だけ、`r` より先に計算する。
 ほかの左の形、`val`、`case class` の `var`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。

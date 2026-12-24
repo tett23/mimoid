@@ -6119,18 +6119,7 @@ impl LowerCtx {
                     )?);
                 } else {
                     let callee = cur.take().ok_or("call missing callee")?;
-                    if callee.is_array && args.len() == 1 {
-                        cur = Some(TypedExpr::scalar(prim(
-                            PrimOp::ArrayGet,
-                            vec![callee.expr, args[0].expr.clone()],
-                        )));
-                    } else {
-                        let a_exprs = args.into_iter().map(|a| a.expr).collect();
-                        cur = Some(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
-                            callee.expr,
-                            a_exprs,
-                        )));
-                    }
+                    cur = Some(self.call_value(callee, args));
                 }
                 i += 1;
                 continue;
@@ -6678,6 +6667,35 @@ impl LowerCtx {
         self.lower_path_call_with_using(parts, args, false, env, node)
     }
 
+    /// `callee(args)` for a value: an element of an array, a character of a string, `apply` of
+    /// a class, or the call of a function.
+    fn call_value(&mut self, callee: TypedExpr, args: Vec<TypedExpr>) -> TypedExpr {
+        if callee.is_array && args.len() == 1 {
+            let elem = match &callee.ty {
+                Ty::App(_, t) => (**t).clone(),
+                _ => Ty::Undetermined,
+            };
+            let read = prim(PrimOp::ArrayGet, vec![callee.expr, args[0].expr.clone()]);
+            return self.with_known_ty(read, elem);
+        }
+        if callee.is_text() && args.len() == 1 {
+            return self.lower_method_call(callee, "charAt", args);
+        }
+        let has_apply = callee.class_sym.as_ref().is_some_and(|c| {
+            linearized_ancestors(c, &self.class_metas)
+                .iter()
+                .filter_map(|s| self.class_metas.get(s))
+                .any(|m| m.methods.iter().any(|d| d.name == "apply"))
+        });
+        if has_apply {
+            return self.lower_method_call(callee, "apply", args);
+        }
+        TypedExpr::scalar(call_closure(
+            callee.expr,
+            args.into_iter().map(|a| a.expr).collect(),
+        ))
+    }
+
     fn lower_path_call_with_using(
         &mut self,
         parts: &[String],
@@ -6687,35 +6705,25 @@ impl LowerCtx {
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
         if let [raw] = parts {
-            if let Some(Binding::MutCell {
-                cell,
-                is_array: true,
-                ..
-            }) = env.get(raw)
-                && args.len() == 1
+            if let Some(
+                b @ (Binding::Val { .. }
+                | Binding::MutCell { .. }
+                | Binding::LazyVal { .. }
+                | Binding::InstanceField { .. }),
+            ) = env.get(raw)
             {
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArrayGet,
-                    vec![prim(PrimOp::RefGet, vec![var(cell)]), args[0].expr.clone()],
-                )));
-            }
-            if let Some(Binding::Val {
-                var: v,
-                is_array: true,
-                ..
-            }) = env.get(raw)
-                && args.len() == 1
-            {
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArrayGet,
-                    vec![var(v), args[0].expr.clone()],
-                )));
-            }
-            if let Some(Binding::Val { var: v, .. }) = env.get(raw) {
-                return Ok(TypedExpr::scalar(call_closure(
-                    var(v),
-                    args.into_iter().map(|a| a.expr).collect(),
-                )));
+                let mut callee = self.eval_binding(b);
+                if let Binding::InstanceField {
+                    owner_sym, name, ..
+                } = b
+                    && let Some(ty) = self.field_type(owner_sym, name)
+                {
+                    let typed = self.with_field_ty(callee.expr.clone(), ty);
+                    if typed.class_sym.is_some() || typed.is_array || typed.is_str {
+                        callee = typed;
+                    }
+                }
+                return Ok(self.call_value(callee, args));
             }
             if let Some(Binding::InstanceMethod { name, ret_float }) = env.get(raw)
                 && let Some(ref this_v) = self.current_this

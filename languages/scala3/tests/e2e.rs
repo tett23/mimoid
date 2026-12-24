@@ -1558,3 +1558,33 @@ fn an_assignment_to_an_unknown_target_is_an_error() {
         assert!(err.contains(&format!("{line}:")), "{stmts}: {err}");
     }
 }
+
+/// `v(i)` for a value that is not a function. The expected output is that of Scala 3.5.0.
+#[test]
+fn a_value_is_applied_by_its_type() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"class Add(n: Int) { def apply(x: Int): Int = x + n }
+class Holder(val f: Int => Int, val add: Add) {
+  val cells = new Array[Int](2)
+  def run(): Int = { cells(1) = 5; cells(1) + f(1) + add(10) }
+}
+object Main {
+  def main(args: Array[String]): Unit = {
+    val add = new Add(3)
+    println(add(4))
+    val h = new Holder((x: Int) => x * 2, add)
+    println(h.run())
+    val ds = new Array[Double](1)
+    ds(0) = 2.5
+    println((ds(0) * 2).toInt)
+    var g = (x: Int) => x + 1
+    println(g(1))
+  }
+}
+"#,
+        )],
+        "7\n20\n5\n2\n",
+    );
+}
