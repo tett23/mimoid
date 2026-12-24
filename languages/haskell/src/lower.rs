@@ -200,6 +200,8 @@ pub struct LowerModule<'a> {
     pub name: &'a str,
     pub sym: &'a str,
     pub is_lib: bool,
+    /// The path as the caller gave it. `None` for a module of the base library.
+    pub path: Option<&'a std::path::Path>,
     pub is_entry: bool,
     pub root: &'a CstNode,
     pub info: &'a TypeInfo,
@@ -244,11 +246,7 @@ impl<'a> LowerModule<'a> {
     }
 
     fn error(&self, e: &str) -> String {
-        if self.is_lib {
-            format!("in the base library module {}: {e}", self.name)
-        } else {
-            e.to_owned()
-        }
+        crate::program::name_module_error(self.name, self.path, e)
     }
 }
 

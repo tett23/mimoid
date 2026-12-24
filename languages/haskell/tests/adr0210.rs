@@ -342,7 +342,8 @@ fn adr0210_i1_errors_name_the_place() {
         ),
     ] {
         let error = try_compile(program(name)).err().unwrap_or_default();
-        assert!(error.starts_with(start), "{name}\n{start}\n{error}");
+        let start = format!("Main.hs:{start}");
+        assert!(error.starts_with(&start), "{name}\n{start}\n{error}");
     }
 }
 
@@ -365,7 +366,7 @@ class P a where
             .err()
             .unwrap_or_default()
     });
-    assert!(errors[0].starts_with("5:"), "{}", errors[0]);
+    assert!(errors[0].starts_with("Main.hs:5:"), "{}", errors[0]);
     assert!(errors[0].contains("could not deduce 'Eq"), "{}", errors[0]);
     assert_eq!(errors[1], errors[0]);
     assert_eq!(errors[2], errors[0]);
@@ -406,11 +407,11 @@ fn adr0210_i1_default_signatures_belong_in_a_class() {
     for (src, place) in [
         (
             "f :: Int\nf = 1\ndefault f :: Int\nmain = print f\n",
-            "3:1: ",
+            "Main.hs:3:1: ",
         ),
         (
             "data T = T\ninstance Show T where { default show :: T -> String; show _ = \"\" }\nmain = print T\n",
-            "2:25: ",
+            "Main.hs:2:25: ",
         ),
     ] {
         let error = try_compile(src).err().unwrap_or_default();
