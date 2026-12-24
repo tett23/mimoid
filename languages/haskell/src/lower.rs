@@ -24,10 +24,10 @@
 use crate::fixed::{FixedInt, FixedOp, IntConst, div_rem, fixed_prim, mul_add};
 use crate::infer::specialize::{Version, version_symbol};
 use crate::infer::{
-    CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
-    ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
-    guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes, op_text,
-    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
+    CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, Resolved, SynonymUpdate, TypeInfo,
+    UnboxedKind, ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head,
+    group_decls, guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes,
+    op_text, parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
 };
 use crate::infer::{LibBody, ModuleEnv, Program, body_decls};
 use crate::normalize::normalize_tree;
@@ -2261,7 +2261,7 @@ enum Pat {
     /// written (ADR 0183), which a view pattern can depend on (ADR 0136).
     InOrder(Box<Pat>, Vec<(String, Pat)>),
     /// Pattern synonym match `P p1 ... pk` lowered via matcher symbol (ADR 0136).
-    Syn(String, usize, Vec<Pat>),
+    Syn(String, usize, Vec<Dict>, Vec<Pat>),
 }
 
 /// The pattern without the names in front of it.
@@ -2286,7 +2286,7 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
                 collect_pat_vars(p, out);
             }
         }
-        Pat::Con(_, args) | Pat::Syn(_, _, args) => {
+        Pat::Con(_, args) | Pat::Syn(_, _, _, args) => {
             for a in args {
                 collect_pat_vars(a, out);
             }
@@ -3780,6 +3780,17 @@ impl Lw<'_> {
         self.prog.version_for(versions, args)
     }
 
+    /// `dicts` as arguments of a matcher or a builder.
+    fn dict_args(&mut self, dicts: &[Dict], binds: &mut Vec<Bind>) -> R<Vec<E>> {
+        dicts
+            .iter()
+            .map(|d| {
+                let e = self.dict_expr(d)?;
+                Ok(self.delay(e, binds))
+            })
+            .collect()
+    }
+
     fn dict_expr(&mut self, d: &Dict) -> R<E> {
         Ok(match d {
             Dict::Inst { inst, args } => {
@@ -4969,6 +4980,8 @@ impl Lw<'_> {
                     let sym = ps
                         .builder_sym
                         .ok_or("internal: unidirectional record pattern synonym")?;
+                    let dicts = self.dict_args(&o.dicts, &mut binds)?;
+                    let fs = dicts.into_iter().chain(fs).collect();
                     (wrap(binds, app(sym, fs)), &recs[1..])
                 } else {
                     return Err("internal: unknown record constructor".to_owned());
@@ -4984,7 +4997,14 @@ impl Lw<'_> {
 
     /// The value `s` taken apart with a pattern synonym and built again with `vals` for the
     /// fields `names`.
-    fn synonym_update(&mut self, ps: &PatSynInfo, s: &str, names: &[String], vals: &[E]) -> R<E> {
+    fn synonym_update(
+        &mut self,
+        update: &SynonymUpdate,
+        s: &str,
+        names: &[String],
+        vals: &[E],
+    ) -> R<E> {
+        let ps = &update.synonym;
         let builder = ps
             .builder_sym
             .clone()
@@ -4993,6 +5013,7 @@ impl Lw<'_> {
         let pat = Pat::Syn(
             ps.match_sym.clone(),
             ps.params.len(),
+            update.match_dicts.clone(),
             olds.iter().cloned().map(Pat::Var).collect(),
         );
         let fail = match_failure("Non-exhaustive patterns in record update");
@@ -5011,6 +5032,8 @@ impl Lw<'_> {
                         Ok(var(l.delay_var(e, &mut binds)))
                     })
                     .collect::<R<Vec<_>>>()?;
+                let dicts = l.dict_args(&update.build_dicts, &mut binds)?;
+                let args = dicts.into_iter().chain(args).collect();
                 Ok(wrap(binds, app(builder.clone(), args)))
             })
         })
@@ -5279,7 +5302,7 @@ impl Lw<'_> {
         if let crate::infer::Resolved::Global(crate::infer::ValKind::Fn { sym, arity }) =
             &o.resolved
         {
-            return Ok(Pat::Syn(sym.clone(), *arity, args));
+            return Ok(Pat::Syn(sym.clone(), *arity, o.dicts.clone(), args));
         }
         Ok(Pat::Con(
             self.ctor(&o.module, &o.name)?,
@@ -5370,7 +5393,7 @@ impl Lw<'_> {
                 }
             }
             let record = match syn_info {
-                Some(match_sym) => Pat::Syn(match_sym, arity, args),
+                Some(match_sym) => Pat::Syn(match_sym, arity, o.dicts.clone(), args),
                 None => Pat::Con(
                     self.ctor(&o.module, &o.name)?,
                     self.with_pattern_dicts(qn, args),
@@ -5638,11 +5661,14 @@ impl Lw<'_> {
                 let body = self.pat(inner, &tmp, fail, k)?;
                 Ok(wrap(binds, body))
             }
-            Pat::Syn(match_sym, arity, args) => {
-                let called = app(match_sym.clone(), vec![var(v)]);
+            Pat::Syn(match_sym, arity, dicts, args) => {
+                let mut binds = Vec::new();
+                let mut call = self.dict_args(dicts, &mut binds)?;
+                call.push(var(v));
+                let called = app(match_sym.clone(), call);
                 if *arity == 0 {
                     let yes = k(self)?;
-                    return Ok(if_else(force(called), yes, fail.clone()));
+                    return Ok(wrap(binds, if_else(force(called), yes, fail.clone())));
                 }
                 let just_ctor = self.ctor("Prelude", "Just")?;
                 let (just_tag, just_name) = just_ctor.heap().unwrap_or((0, String::new()));
@@ -5653,11 +5679,12 @@ impl Lw<'_> {
                     let tup = Pat::Con(Ctor::Tuple(*arity), args.clone());
                     self.pat(&tup, &inner_var, fail, k)?
                 };
-                Ok(case_expr(
+                let matched = case_expr(
                     force(called),
                     vec![alt(just_tag, &just_name, vec![inner_var], body)],
                     Some(fail.clone()),
-                ))
+                );
+                Ok(wrap(binds, matched))
             }
             Pat::Con(Ctor::Bool(b), _) => {
                 let yes = k(self)?;
@@ -6622,7 +6649,7 @@ impl Lw<'_> {
                     .collect::<R<Vec<_>>>()?;
                 Ok(self.build_con(c, es))
             }
-            Pat::Syn(match_sym, _, args) => {
+            Pat::Syn(match_sym, _, dicts, args) => {
                 let ps = self
                     .prog
                     .pat_syns
@@ -6639,7 +6666,7 @@ impl Lw<'_> {
                     )
                 })?;
                 let mut binds = Vec::new();
-                let mut es = Vec::new();
+                let mut es = self.dict_args(dicts, &mut binds)?;
                 for a in args {
                     let e = self.pat_to_expr(a)?;
                     es.push(var(self.delay_var(e, &mut binds)));
@@ -6703,6 +6730,15 @@ impl Lw<'_> {
         let syns = self.info.pat_syns.clone();
         for ps in syns {
             let rhs_pat = self.pat_expr(&ps.pat_rhs)?;
+            let dicts = self
+                .info
+                .binding_dicts
+                .get(&ps.name)
+                .cloned()
+                .unwrap_or_default();
+            let with_dicts = |params: Vec<String>| -> Vec<String> {
+                dicts.iter().cloned().chain(params).collect()
+            };
             let scrut_var = "_ps_scrut".to_owned();
             let fail_expr = if ps.params.is_empty() {
                 bool_lit(false)
@@ -6733,7 +6769,11 @@ impl Lw<'_> {
                     },
                 )
             })?;
-            self.push_fn(ps.match_sym.clone(), vec![scrut_var], match_body);
+            self.push_fn(
+                ps.match_sym.clone(),
+                with_dicts(vec![scrut_var]),
+                match_body,
+            );
 
             if let Some(builder_sym) = &ps.builder_sym {
                 let (b_params, body) = match &ps.builder {
@@ -6760,14 +6800,15 @@ impl Lw<'_> {
                         (bp, body)
                     }
                 };
-                self.push_fn(builder_sym.clone(), b_params, body);
+                self.push_fn(builder_sym.clone(), with_dicts(b_params), body);
             }
 
             if ps.is_record {
                 let (just_tag, just_name) = just_ctor.heap().unwrap_or((0, String::new()));
                 for (i, f) in ps.params.iter().enumerate() {
                     let r_var = "_r".to_owned();
-                    let called = app(ps.match_sym.clone(), vec![var(&r_var)]);
+                    let args = with_dicts(vec![r_var.clone()]);
+                    let called = app(ps.match_sym.clone(), args.iter().map(var).collect());
                     let inner = self.fresh("_ps_v");
                     let err_expr =
                         hs_failure(Failure::RecSel, &format!("No match in record selector {f}"));
@@ -6805,7 +6846,7 @@ impl Lw<'_> {
                         )
                     };
                     let sym = self.top_sym(f);
-                    self.push_fn(sym, vec![r_var], body);
+                    self.push_fn(sym, args, body);
                 }
             }
         }
