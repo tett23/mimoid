@@ -56,6 +56,27 @@ fn invalid_arg(msg: &str) -> FrontendExpr {
     raise_predef("Invalid_argument", vec![str_lit(msg)])
 }
 
+/// `Sys.max_array_length` and `Sys.max_string_length` of a 64-bit OCaml (ADR 0258).
+const MAX_ARRAY_LENGTH: i64 = (1 << 54) - 1;
+const MAX_STRING_LENGTH: i64 = (1 << 57) - 9;
+
+/// `body` when `0 <= len <= max`, else `Invalid_argument name`. `len` has no effects.
+fn length_checked(name: &str, len: FrontendExpr, max: i64, body: FrontendExpr) -> FrontendExpr {
+    if matches!(len, FrontendExpr::IntLit(n) if (0..=max).contains(&n)) {
+        return body;
+    }
+    let bad = or(
+        p2(PrimOp::Lt, len.clone(), int(0)),
+        p2(PrimOp::Gt, len, int(max)),
+    );
+    if_else(bad, invalid_arg(name), body)
+}
+
+fn array_new_checked(name: &str, len: FrontendExpr, init: FrontendExpr) -> FrontendExpr {
+    let new = p2(PrimOp::ArrayNew, len.clone(), init);
+    length_checked(name, len, MAX_ARRAY_LENGTH, new)
+}
+
 fn failure(msg: &str) -> FrontendExpr {
     raise_predef("Failure", vec![str_lit(msg)])
 }
@@ -406,6 +427,25 @@ fn ba_product_range(f: &mut Fresh, dims: &str, lo: FrontendExpr, hi: FrontendExp
     })
 }
 
+/// The product of `dims`, or `-1`, which no array can have as its length, once a partial product
+/// is above the length field of a value (ADR 0258). The dimensions are not negative.
+fn ba_element_count(f: &mut Fresh, dims: &str, ndims: &str) -> FrontendExpr {
+    let max = i64::from(u32::MAX);
+    cell(f, int(1), |f, acc| {
+        let lp = for_up(f, int(0), var(ndims), |_, i| {
+            let d = p2(PrimOp::ArrayGet, var(dims), i);
+            let product = if_else(
+                p2(PrimOp::Gt, get(acc), p2(PrimOp::Div, int(max), d.clone())),
+                int(-1),
+                p2(PrimOp::Mul, get(acc), d.clone()),
+            );
+            let next = if_else(p2(PrimOp::Eq, d, int(0)), int(0), product);
+            if_else(p2(PrimOp::Lt, get(acc), int(0)), unit(), set(acc, next))
+        });
+        seq(f, vec![lp], get(acc))
+    })
+}
+
 fn ba_create(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
     bind(f, a(x, 0), |f, kind| {
         bind(f, a(x, 1), |f, layout| {
@@ -421,7 +461,7 @@ fn ba_create(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
                         });
                         let dims_copied = ba_copy_dims(f, dims_in);
                         let body = bind(f, dims_copied, |f, dims| {
-                            let total_e = ba_product_range(f, dims, int(0), var(ndims));
+                            let total_e = ba_element_count(f, dims, ndims);
                             bind(f, total_e, |f, total| {
                                 bind(f, is_ba_byte_kind(kind), |_, ib| {
                                     let bytes_expr = if_else(
@@ -1768,11 +1808,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%caml_bytes_set64u" | "%caml_string_set64u" => |f, x| bytes_set_le(f, x, 8, false),
         "%bytes_to_string" | "%bytes_of_string" => |_, x| a(x, 0),
         "caml_create_bytes" => |_, x| {
-            if_else(
-                p2(P::Lt, a(x, 0), int(0)),
-                invalid_arg("Bytes.create"),
-                p1(P::BytesNew, a(x, 0)),
-            )
+            let new = p1(P::BytesNew, a(x, 0));
+            length_checked("Bytes.create", a(x, 0), MAX_STRING_LENGTH, new)
         },
         "caml_fill_bytes" => |f, x| {
             let (s, ofs, len, c) = (a(x, 0), a(x, 1), a(x, 2), a(x, 3));
@@ -1807,17 +1844,12 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
                 prim(P::ArraySet, vec![a(x, 0), a(x, 1), a(x, 2)]),
             )
         },
-        "caml_make_vect" | "caml_array_make" => |_, x| {
-            if_else(
-                p2(P::Lt, a(x, 0), int(0)),
-                invalid_arg("Array.make"),
-                p2(P::ArrayNew, a(x, 0), a(x, 1)),
-            )
-        },
-        "caml_make_float_vect" | "caml_floatarray_create" | "caml_array_create_float" => {
-            |_, x| p2(P::ArrayNew, a(x, 0), float_lit(0.0))
+        "caml_make_vect" | "caml_array_make" | "caml_floatarray_make" => {
+            |_, x| array_new_checked("Array.make", a(x, 0), a(x, 1))
         }
-        "caml_floatarray_make" => |_, x| p2(P::ArrayNew, a(x, 0), a(x, 1)),
+        "caml_make_float_vect" | "caml_floatarray_create" | "caml_array_create_float" => {
+            |_, x| array_new_checked("Float.Array.create", a(x, 0), float_lit(0.0))
+        }
         "caml_array_sub" | "caml_floatarray_sub" => |f, x| array_sub(f, a(x, 0), a(x, 1), a(x, 2)),
         "caml_array_append" | "caml_floatarray_append" => |f, x| {
             let (s, t) = (a(x, 0), a(x, 1));

@@ -1933,9 +1933,15 @@ where
         asm.ldrw_base(T1, 1, 8);
         asm.bind(r_len_done);
         asm.str_sp_off(T1, 24); // len2
-        asm.add_reg(0, T0, T1);
-        asm.add_imm12(0, 0, 16);
+        asm.add_reg(T2, T0, T1);
+        asm.add_imm12(0, T2, 16);
+        emit_check_len_arm(asm, T2);
         asm.bl_sym("__mimoid_alloc");
+        let sa_ok = asm.new_label();
+        asm.cbnz_label(0, sa_ok);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        asm.bind(sa_ok);
         asm.mov_imm64(T0, 1);
         asm.strw_base(T0, 0, 0);
         asm.mov_imm64(T0, u64::from(TAG_STRING));
@@ -3319,11 +3325,6 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
         offset: asm.pos(),
         is_global: false,
     });
-    let an_pos = asm.new_label();
-    asm.cmp_imm12(0, 0);
-    asm.b_cond_label(Cond::Gt, an_pos);
-    asm.mov_imm64(0, 0);
-    asm.bind(an_pos);
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(48);
     asm.str_sp_off(19, 0);
@@ -3334,6 +3335,7 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.mov_reg(20, 1); // init
     asm.lsl_imm(0, 19, 3);
     asm.add_imm12(0, 0, 16);
+    emit_check_len_arm(asm, 19);
     asm.bl_sym("__mimoid_alloc");
     let an_ret = asm.new_label();
     asm.cbz_label(0, an_ret);
@@ -3440,11 +3442,6 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
         offset: asm.pos(),
         is_global: false,
     });
-    let bn_pos = asm.new_label();
-    asm.cmp_imm12(0, 0);
-    asm.b_cond_label(Cond::Gt, bn_pos);
-    asm.mov_imm64(0, 0);
-    asm.bind(bn_pos);
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(16);
     asm.str_sp_off(19, 0);
@@ -3455,6 +3452,7 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.and_reg(T0, T0, T1);
     asm.add_imm12(20, T0, 16);
     asm.mov_reg(0, 20);
+    emit_check_len_arm(asm, 19);
     asm.bl_sym("__mimoid_alloc");
     let bn_ret = asm.new_label();
     asm.cbz_label(0, bn_ret);
@@ -3645,6 +3643,16 @@ fn emit_unlink_arm(asm: &mut ArmAsm, node: u8, next: usize, prev: usize, head: u
     asm.cbz_label(T4, done);
     asm.str_base(T5, T4, prev);
     asm.bind(done);
+}
+
+/// Replaces the size in x0 with one that cannot be allocated when the length in `len` does not fit
+/// in the 32-bit length field of a value. A negative length does not fit.
+fn emit_check_len_arm(asm: &mut ArmAsm, len: u8) {
+    let fits = asm.new_label();
+    asm.lsr_imm(T0, len, 32);
+    asm.cbz_label(T0, fits);
+    asm.mov_imm64(0, 1 << 63);
+    asm.bind(fits);
 }
 
 /// Unmaps every node of the list at `head`. The size is at `[node + bytes]`. Uses `[SP]`.

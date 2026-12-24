@@ -3528,6 +3528,22 @@ impl LowerCtx {
     }
 
     /// Calls of builtin functions that the lowering matches by name (ADR 0052 step 5).
+    /// The primitive `prim`, which checks its length, with each argument evaluated once.
+    fn lower_checked_new(&mut self, prim: &str, args: &[TypedExpr]) -> TypedExpr {
+        let build = externs::lookup(prim).expect("allocation primitive");
+        let names: Vec<String> = args.iter().map(|_| self.fresh.fresh("_new")).collect();
+        let vars: Vec<FrontendExpr> = names.iter().map(var).collect();
+        let body = build(&mut self.fresh, &vars);
+        let expr = names
+            .into_iter()
+            .zip(args)
+            .rev()
+            .fold(body, |body, (name, arg)| {
+                let_in(name, arg.expr.clone(), body)
+            });
+        TypedExpr::scalar(expr)
+    }
+
     fn lower_builtin_call(
         &mut self,
         joined: &str,
@@ -3566,16 +3582,12 @@ impl LowerCtx {
                 return Ok(Some(TypedExpr::scalar(args[0].expr.clone())));
             }
             "Array.make" if args.len() == 2 => {
-                return Ok(Some(TypedExpr::scalar(prim(
-                    PrimOp::ArrayNew,
-                    vec![args[0].expr.clone(), args[1].expr.clone()],
-                ))));
+                return Ok(Some(self.lower_checked_new("caml_array_make", args)));
             }
             "Bytes.make" if args.len() == 2 => {
-                return Ok(Some(TypedExpr::scalar(prim(
-                    PrimOp::BytesNew,
-                    vec![args[0].expr.clone()],
-                ))));
+                return Ok(Some(
+                    self.lower_checked_new("caml_create_bytes", &args[..1]),
+                ));
             }
             "Bytes.get" if args.len() == 2 => {
                 return Ok(Some(TypedExpr::scalar(prim(

@@ -512,7 +512,10 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
         ),
     ];
     for (src, deps, is_entry, want) in cases {
-        assert_eq!(adr0051_fn_names_with(src, deps, is_entry), want);
+        let mut names = adr0051_fn_names_with(src, deps, is_entry);
+        // `new Array` uses an exception of the standard library (ADR 0258).
+        names.retain(|name| !name.starts_with("scala__"));
+        assert_eq!(names, want);
     }
 }
 
