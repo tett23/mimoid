@@ -1063,6 +1063,29 @@ pub fn compile_source_text(
     Ok(ctx.into_module())
 }
 
+/// The constructors that every module of a program knows, with their fixed tags.
+pub(crate) fn builtin_ctors() -> CtorRegistry {
+    let mut ctors = CtorRegistry::new();
+    for (name, _) in externs::PREDEF_EXCEPTIONS {
+        if let Some((sym, tag, arity)) = externs::predef_exception(name) {
+            ctors.register_fixed(sym, tag, arity);
+        }
+    }
+    ctors.register_fixed("Nil", TAG_NIL, 0);
+    ctors.register_fixed("_Cons", TAG_CONS, 2);
+    ctors.register_fixed("None", TAG_NONE, 0);
+    ctors.register_fixed("Some", TAG_SOME, 1);
+    ctors.register_fixed("_Tuple2", TAG_TUPLE2, 2);
+    ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
+    ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
+    ctors.register_fixed(
+        "_Bigarray",
+        mimoid_lang_common::ir::ctor_hash("_Bigarray"),
+        7,
+    );
+    ctors
+}
+
 /// The module path of a file: its stem with the first letter capitalized (ADR 0052).
 pub(crate) fn module_path_from_path(path: &Path) -> ModulePath {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Main");
@@ -1751,24 +1774,7 @@ fn name_offset(decl: &CstNode) -> usize {
 
 impl LowerCtx {
     fn new(module_path: ModulePath, input_index: usize, env: Rc<NameEnv>) -> Self {
-        let mut ctors = CtorRegistry::new();
-        for (name, _) in externs::PREDEF_EXCEPTIONS {
-            if let Some((sym, tag, arity)) = externs::predef_exception(name) {
-                ctors.register_fixed(sym, tag, arity);
-            }
-        }
-        ctors.register_fixed("Nil", TAG_NIL, 0);
-        ctors.register_fixed("_Cons", TAG_CONS, 2);
-        ctors.register_fixed("None", TAG_NONE, 0);
-        ctors.register_fixed("Some", TAG_SOME, 1);
-        ctors.register_fixed("_Tuple2", TAG_TUPLE2, 2);
-        ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
-        ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
-        ctors.register_fixed(
-            "_Bigarray",
-            mimoid_lang_common::ir::ctor_hash("_Bigarray"),
-            7,
-        );
+        let ctors = builtin_ctors();
         let opens = implicit_opens(&module_path, &env);
         let frames = root_frames(&module_path);
         Self {

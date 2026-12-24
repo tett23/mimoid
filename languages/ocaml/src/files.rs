@@ -1,11 +1,9 @@
 //! The order in which the files of a program run their top level (ADR 0285).
 
-use crate::lower::{for_each_ref_mut, struct_of};
+use crate::lower::{builtin_ctors, for_each_ref_mut, struct_of};
 use mimoid::frontend_ir::{CafDecl, FrontendCoreModule, FrontendExpr, FrontendFunc};
 use mimoid_lang_common::cli::SourceText;
-use mimoid_lang_common::ir::{
-    CtorRegistry, app, int, let_in, make_mimoid_entry, make_module, simple_fn, unit,
-};
+use mimoid_lang_common::ir::{app, int, let_in, make_mimoid_entry, make_module, simple_fn, unit};
 use mimoid_lang_common::names::{ModulePath, NameEnv, generated_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,7 +243,7 @@ pub(crate) fn add_init(
     let once = format!("{init}__once");
     call_all(once.clone(), files, &mut funcs);
     funcs.push(simple_fn(&init, false, Vec::new(), app(once, Vec::new())));
-    let mut m = make_module("ocaml", CtorRegistry::new(), funcs);
+    let mut m = make_module("ocaml", builtin_ctors(), funcs);
     m.cafs.push(CafDecl {
         func: init.clone(),
         origin: None,
