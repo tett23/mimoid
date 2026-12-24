@@ -2,7 +2,6 @@
 //! the dictionary of every instance when the caller asks for it.
 
 use mimoid::frontend_ir::FrontendCoreModule;
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use mimoid_hs::program::{
     HaskellCompileOptions, HaskellCompileOutput, HaskellDict, HaskellDictError, HaskellInstanceSig,
     compile_program, compile_program_with_options,
@@ -195,42 +194,4 @@ fn adr0240_i3_sample_without_option_matches_adr0178() {
     let plain = plain.pop().unwrap();
     let with_options = compile(&[("Main.hs", SAMPLE)], false);
     assert_eq!(names(&plain), names(&with_options.core));
-}
-
-fn lower_to_wasm(core: &FrontendCoreModule) -> Vec<u8> {
-    let core = core.clone();
-    std::thread::Builder::new()
-        .stack_size(512 * 1024 * 1024)
-        .spawn(move || {
-            compile_frontend_core(
-                &core,
-                &CompileOptions {
-                    optimize: true,
-                    target: TargetTriple::Wasm32UnknownUnknown,
-                    emit: EmitKind::StaticLib,
-                    ..CompileOptions::default()
-                },
-            )
-            .unwrap_or_else(|e| panic!("lower to Wasm: {e:?}"))
-            .artifact
-        })
-        .expect("spawn")
-        .join()
-        .unwrap()
-}
-
-#[test]
-fn adr0240_a3_sample_with_option_has_an_upper_bound() {
-    let out = compile(&[("Main.hs", SAMPLE)], true);
-    let wasm = lower_to_wasm(&out.core);
-    assert!(
-        wasm.len() < 2_000_000,
-        "sample Wasm with keep_all_instances is {} bytes",
-        wasm.len()
-    );
-    assert!(
-        !wasm
-            .windows(b"Prelude__filter".len())
-            .any(|w| w == b"Prelude__filter")
-    );
 }

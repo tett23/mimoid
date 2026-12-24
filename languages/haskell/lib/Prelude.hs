@@ -11,7 +11,7 @@ import qualified GHC.Prim
 
 infixr 9 .
 infixl 9 !!
-infixr 8 ^, **
+infixr 8 ^, ^^, **
 infixl 7 *, /, `quot`, `rem`, `div`, `mod`
 infixl 6 +, -
 infixr 6 <>
@@ -32,8 +32,9 @@ data Int
 -- An exact integer: an immediate when it fits in 63 bits, and a heap value otherwise
 -- (ADR 0175).
 data Integer
--- The decimal digits of an integer as bytes, after a '-' for a negative one (ADR 0185).
-data Decimal
+-- Bytes: the decimal digits of an integer, after a '-' for a negative one (ADR 0185), or a
+-- primitive literal, which has this type only here (ADR 0181).
+data Packed
 data Word
 data Double
 data Float
@@ -66,9 +67,9 @@ prim'quotInteger, prim'remInteger :: Integer -> Integer -> Integer
 prim'shiftLInteger, prim'shiftRInteger :: Integer -> Int -> Integer
 -- The number of bits of the magnitude.
 prim'integerBits :: Integer -> Int
-prim'integerToDecimal :: Integer -> Decimal
-prim'decimalLen :: Decimal -> Int
-prim'decimalByte :: Decimal -> Int -> Int
+prim'integerToDecimal :: Integer -> Packed
+prim'packedLen :: Packed -> Int
+prim'packedByte :: Packed -> Int -> Int
 prim'narrowWord :: Int -> Word
 prim'wordToInt :: Word -> Int
 prim'addWord, prim'subWord, prim'mulWord :: Word -> Word -> Word
@@ -82,6 +83,10 @@ prim'intToDouble :: Int -> Double
 prim'truncDouble :: Double -> Int
 prim'doubleToFloat :: Double -> Float
 prim'floatToDouble :: Float -> Double
+-- The bits of a Double as an Int, and back (ADR 0181).
+prim'doubleToBits :: Double -> Int
+prim'bitsToDouble :: Int -> Double
+prim'shiftRInt :: Int -> Int -> Int
 prim'eqChar, prim'neChar, prim'ltChar, prim'leChar, prim'gtChar, prim'geChar :: Char -> Char -> Bool
 prim'ord :: Char -> Int
 prim'chr :: Int -> Char
@@ -332,10 +337,11 @@ class Eq a => Ord a where
   (<), (<=), (>), (>=) :: a -> a -> Bool
   max, min :: a -> a -> a
   compare x y = if x == y then EQ else if x <= y then LT else GT
-  x < y = case compare x y of { LT -> True; _ -> False }
+  -- The forms of GHC, which decide the comparisons with a NaN inside a value (ADR 0181).
+  x < y = not (y <= x)
   x <= y = case compare x y of { GT -> False; _ -> True }
-  x > y = case compare x y of { GT -> True; _ -> False }
-  x >= y = case compare x y of { LT -> False; _ -> True }
+  x > y = not (x <= y)
+  x >= y = y <= x
   max x y = if x <= y then y else x
   min x y = if x <= y then x else y
 
@@ -356,6 +362,9 @@ class Num a where
 
 class Num a => Fractional a where
   (/) :: a -> a -> a
+  recip :: a -> a
+  recip x = 1 / x
+  x / y = x * recip y
   fromRational :: Rational -> a
 
 class (Num a, Ord a) => Integral a where
@@ -386,9 +395,33 @@ class Fractional a => Floating a where
   asinh x = log (x + sqrt (x * x + 1.0))
   acosh x = log (x + sqrt (x * x - 1.0))
   atanh x = 0.5 * log ((1.0 + x) / (1.0 - x))
+  log1p, expm1, log1pexp, log1mexp :: a -> a
+  log1p x = log (1.0 + x)
+  expm1 x = exp x - 1.0
+  log1pexp x = log1p (exp x)
+  log1mexp x = log1p (negate (exp x))
 
 class (Real a, Floating a) => RealFloat a where
-  isNaN, isInfinite, isNegativeZero :: a -> Bool
+  floatRadix :: a -> Integer
+  floatDigits :: a -> Int
+  floatRange :: a -> (Int, Int)
+  decodeFloat :: a -> (Integer, Int)
+  encodeFloat :: Integer -> Int -> a
+  exponent :: a -> Int
+  significand :: a -> a
+  scaleFloat :: Int -> a -> a
+  isNaN, isInfinite, isDenormalized, isNegativeZero, isIEEE :: a -> Bool
+  atan2 :: a -> a -> a
+  exponent x = case decodeFloat x of (m, e) -> if m == 0 then 0 else e + floatDigits x
+  significand x = case decodeFloat x of (m, _) -> encodeFloat m (negate (floatDigits x))
+  scaleFloat k x
+    | k == 0 || x == 0 || isNaN x || isInfinite x = x
+    | otherwise = case decodeFloat x of
+        (m, e) -> case floatRange x of
+          (low, high) ->
+            let !b = high - low + 4 * floatDigits x
+            in encodeFloat m (e + max (negate b) (min b k))
+  atan2 = prim'atan2
 
 class Enum a where
   succ, pred :: a -> a
@@ -422,10 +455,11 @@ read s = case [x | (x, rest) <- reads s, all isSpaceChar rest] of
 
 readListDefault :: (String -> [(a, String)]) -> String -> [([a], String)]
 readListDefault r s = case dropWhile isSpaceChar s of
-  ('[':rest) -> readElems r (dropWhile isSpaceChar rest)
+  ('[':rest) -> case dropWhile isSpaceChar rest of
+    ']':rs -> [([], rs)]
+    str -> readElems r str
   _ -> []
   where
-    readElems _ (']':rs) = [([], rs)]
     readElems rd str =
       [ (x : xs, rs2)
       | (x, rs1) <- rd str
@@ -742,13 +776,13 @@ prim'showInteger :: Integer -> String
 prim'showInteger n
   | prim'integerIsSmall n = prim'showInt (prim'integerSmallVal n)
   | otherwise = case prim'integerToDecimal n of
-      !s -> decimalChars s (prim'decimalLen s - 1) ""
+      !s -> decimalChars s (prim'packedLen s - 1) ""
 
 -- The characters at 0 .. i before the string.
-decimalChars :: Decimal -> Int -> String -> String
+decimalChars :: Packed -> Int -> String -> String
 decimalChars !s !i acc
   | i < 0 = acc
-  | otherwise = let !c = prim'chr (prim'decimalByte s i) in decimalChars s (i - 1) (c : acc)
+  | otherwise = let !c = prim'chr (prim'packedByte s i) in decimalChars s (i - 1) (c : acc)
 
 -- The low 64 bits.
 prim'integerToIntWrap :: Integer -> Int
@@ -772,14 +806,14 @@ prim'integerToDouble :: Integer -> Double
 prim'integerToDouble n
   | prim'integerIsSmall n = prim'intToDouble (prim'integerSmallVal n)
   | n < 0 = negate (prim'integerToDouble (negate n))
-  | otherwise = case leadingBits n of (m, e) -> scaleLeading e (prim'intToDouble m)
+  | otherwise = case leadingBits n of (m, e) -> prim'scaleExact e (prim'intToDouble m)
 
 prim'integerToFloat :: Integer -> Float
 prim'integerToFloat n
   | prim'integerIsSmall n = prim'intToFloat (prim'integerSmallVal n)
   | n < 0 = negate (prim'integerToFloat (negate n))
   | otherwise = case leadingBits n of
-      (m, e) -> prim'doubleToFloat (scaleLeading e (prim'floatToDouble (prim'intToFloat m)))
+      (m, e) -> prim'doubleToFloat (prim'scaleExact e (prim'floatToDouble (prim'intToFloat m)))
 
 prim'intToFloat :: Int -> Float
 prim'intToFloat n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
@@ -793,10 +827,6 @@ leadingBits !n =
       !q = prim'shiftRInteger n e
       !m = prim'integerSmallVal q
   in (if prim'shiftLInteger q e == n then m else prim'orInt m 1, e)
-
--- m * 2^e, which is infinite from 2^1024 on.
-scaleLeading :: Int -> Double -> Double
-scaleLeading e m = scalePow2 (if e > 1000 then 1000 else e) m
 
 instance Eq Word where
   (==) = prim'eqWord
@@ -888,7 +918,7 @@ instance Num Double where
   (*) = prim'mulDouble
   negate = prim'negDouble
   abs = prim'absDouble
-  signum x = if x > 0.0 then 1.0 else if x < 0.0 then -1.0 else 0.0
+  signum x = if x > 0.0 then 1.0 else if x < 0.0 then -1.0 else x
   fromInteger = prim'integerToDouble
 
 instance Fractional Double where
@@ -901,144 +931,224 @@ instance Real Double where
 instance Floating Double where
   pi = 3.141592653589793
   sqrt = prim'sqrtDouble
-  exp = expDouble
-  log = logDouble
-  x ** y
-    | y == 0.0 = 1.0
-    | x == 0.0 = if y > 0.0 then 0.0 else 1.0 / 0.0
-    | otherwise = expDouble (y * logDouble x)
-  sin = sinDouble
-  cos = cosDouble
-  atan = atanDouble
-  asin x = atanDouble (x / prim'sqrtDouble (1.0 - x * x))
-  acos x = pi / 2.0 - asin x
+  exp = prim'exp
+  log = prim'log
+  (**) = prim'power
+  sin = prim'sin
+  cos = prim'cos
+  tan = prim'tan
+  asin = prim'asin
+  acos = prim'acos
+  atan = prim'atan
+  sinh = prim'sinh
+  cosh = prim'cosh
+  tanh = prim'tanh
+  asinh = prim'asinh
+  acosh = prim'acosh
+  atanh = prim'atanh
+  log1p = prim'log1p
+  expm1 = prim'expm1
+  log1pexp = prim'log1pexp
+  log1mexp = prim'log1mexp
+
+-- The forms of GHC.Float.
+prim'log1pexp, prim'log1mexp :: (Ord a, Floating a) => a -> a
+prim'log1pexp a
+  | a <= 18 = log1p (exp a)
+  | a <= 100 = a + exp (negate a)
+  | otherwise = a
+prim'log1mexp a
+  | a > negate (log 2) = log (negate (expm1 a))
+  | otherwise = log1p (negate (exp a))
 
 instance Read Double where
-  readsPrec _ s = readSignedDouble (dropWhile isSpaceChar s)
+  readsPrec _ s = prim'readFloating 53 (-1074) s
 
-readSignedDouble :: String -> [(Double, String)]
-readSignedDouble ('-':cs) = [ (negate x, rest) | (x, rest) <- readUnsignedDouble cs ]
-readSignedDouble cs = readUnsignedDouble cs
+-- The number at the start of the string, in the format with p digits and the least exponent
+-- minE of the last digit, and the rest. It has the form of readWritten.
+prim'readFloating :: Int -> Int -> String -> [(Double, String)]
+prim'readFloating p minE s = case dropWhile isSpaceChar s of
+  '(':cs ->
+    [ (x, rest)
+    | (x, more) <- prim'readFloating p minE cs, ')':rest <- [dropWhile isSpaceChar more]
+    ]
+  '-':cs -> [(negate x, rest) | (x, rest) <- prim'readPositive p minE (dropWhile isSpaceChar cs)]
+  cs -> prim'readPositive p minE cs
 
-readUnsignedDouble :: String -> [(Double, String)]
-readUnsignedDouble s = case span (\c -> c >= '0' && c <= '9') s of
-  ("", _) -> []
-  (intPart, rest) ->
-    let whole = listFoldl (\acc d -> acc * 10.0 + prim'intToDouble (prim'ord d - 48)) 0.0 intPart
-    in case rest of
-      ('.':more) -> case span (\c -> c >= '0' && c <= '9') more of
-        ("", _) -> [(whole, rest)]
-        (fracPart, rest2) ->
-          let frac = fst (listFoldl (\(acc, w) d -> (acc + prim'intToDouble (prim'ord d - 48) * w, w * 0.1)) (0.0, 0.1) fracPart)
-          in [(whole + frac, rest2)]
-      _ -> [(whole, rest)]
+prim'readPositive :: Int -> Int -> String -> [(Double, String)]
+prim'readPositive p minE s = case s of
+  'N':'a':'N':rest | endsName rest -> [(prim'nan, rest)]
+  'I':'n':'f':'i':'n':'i':'t':'y':rest | endsName rest -> [(prim'infinity, rest)]
+  '0':c:cs
+    | c == 'x' || c == 'X' -> whole 16 c cs
+    | c == 'o' || c == 'O' -> whole 8 c cs
+    | c == 'b' || c == 'B' -> whole 2 c cs
+  _ -> case prim'scanDigits s 0 0 of
+    (# m, n, rest #)
+      | n == 0 -> []
+      | '.':more@(d:_) <- rest, isDecDigit d -> case prim'scanDigits more m n of
+          (# m', n', end #) -> prim'readExponent p minE s m' n' (n - n') end
+      | otherwise -> prim'readExponent p minE s m n 0 rest
+  where
+    whole radix c cs =
+      [ (prim'nearestScaled p minE (digitsToInteger r ds) 0, rest)
+      | (WrittenInt _ r ds, rest) <- readRadix False radix c cs
+      ]
+    endsName (c:_) = not
+      (isDecDigit c || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '\''
+        || prim'ord c > 160)
+    endsName [] = True
 
-ln2 :: Double
-ln2 = 0.6931471805599453
+-- The digits at the start of the string behind the n digits with the value m, and the rest. The
+-- value is right up to 18 digits.
+prim'scanDigits :: String -> Int -> Int -> (# Int, Int, String #)
+prim'scanDigits s !m !n = case s of
+  c:cs | isDecDigit c -> prim'scanDigits cs (m * 10 + (prim'ord c - 48)) (n + 1)
+  _ -> (# m, n, s #)
 
-expDouble :: Double -> Double
-expDouble x
-  | x == 0.0 = 1.0
-  | x > 709.78 = 1.0 / 0.0
-  | x < (-745.0) = 0.0
+-- The n digits at the start of s, whose value is m if n is small, times 10^e, and the exponent that
+-- may follow in the string end. A point stands among the digits when e is negative.
+prim'readExponent :: Int -> Int -> String -> Int -> Int -> Int -> String -> [(Double, String)]
+prim'readExponent p minE s !m !n !e end = case end of
+  c:rest | (c == 'e' || c == 'E') && startsExponent rest -> case rest of
+    '-':cs -> scaled (negate 1) cs
+    '+':cs -> scaled 1 cs
+    _ -> scaled 1 rest
+  _ -> [(value e, end)]
+  where
+    scaled sign cs = case span isDecDigit cs of
+      (es, rest) -> [(value (e + sign * listFoldl' bounded 0 es), rest)]
+    -- An exponent of 2^50 is as good as a greater one.
+    bounded !acc d = if acc > 1125899906842624 then acc else acc * 10 + digitOf d
+    -- One operation on Doubles is enough when it has exact operands. A Double holds digits up to
+    -- 2^53 and 10^22 exactly. For a Float the result is rounded a second time, which changes
+    -- nothing when the operands are exact in 24 bits, since 53 >= 2 * 24 + 2: digits up to 2^24,
+    -- and 10^10. The result is then no subnormal number.
+    value !k
+      | n <= 18 && m <= (if p == 53 then 9007199254740992 else 16777216) && k <= most && k >= negate most =
+          if k >= 0 then prim'intToDouble m * prim'tenTo k 1.0
+          else prim'intToDouble m / prim'tenTo (negate k) 1.0
+      | n <= 18 =
+          if m == 0 || k < -420 then 0.0
+          else if k > 400 then prim'infinity
+          else prim'nearestDecimal p minE (prim'intToInteger m) k
+      | otherwise =
+          prim'decimalValue p minE [c | c <- take (if e < 0 then n + 1 else n) s, isDecDigit c] k
+    most = if p == 53 then 22 else 10
+
+-- The number nearest to the digits ds times 10^e, rounded once. A number halfway between two of
+-- the format has at most 767 digits, so of more than 800 digits only whether the rest is 0
+-- counts.
+prim'decimalValue :: Int -> Int -> String -> Int -> Double
+prim'decimalValue p minE ds !e
+  | n == 0 || n + e < -400 = 0.0
+  | n + e > 400 = prim'infinity
+  | n > 800 = case splitAt 800 digits of
+      (first, rest) ->
+        if all (== '0') rest then value first (e + n - 800)
+        else value (first ++ "1") (e + n - 801)
+  | otherwise = value digits e
+  where
+    digits = dropWhile (== '0') ds
+    !n = listLength digits
+    value written = prim'nearestDecimal p minE (digitsToInteger 10 written)
+
+-- The number nearest to m * 10^k, for a positive m.
+prim'nearestDecimal :: Int -> Int -> Integer -> Int -> Double
+prim'nearestDecimal p minE !m !k
+  | k >= 0 = prim'nearestScaled p minE (m * 10 ^ k) 0
+  | otherwise = prim'nearestRatio p minE m (10 ^ negate k)
+
+-- 10^k * x for 0 <= k.
+prim'tenTo :: Int -> Double -> Double
+prim'tenTo !k !x = if k == 0 then x else prim'tenTo (k - 1) (x * 10.0)
+
+instance Enum Double where
+  succ x = x + 1.0
+  pred x = x - 1.0
+  toEnum = prim'intToDouble
+  fromEnum = prim'lowBits
+  enumFrom = prim'enumFrom
+  enumFromThen = prim'enumFromThen
+  enumFromTo = prim'enumFromTo
+  enumFromThenTo = prim'enumFromThenTo
+
+-- The low 64 bits of the integer part, and 0 for an infinity and a NaN.
+prim'lowBits :: Double -> Int
+prim'lowBits !x
+  | prim'absDouble x < 9.223372036854775808e18 = prim'truncDouble x
+  | otherwise = case prim'splitDouble (prim'absDouble x) of
+      (# m, e #) ->
+        let !n = if e > 63 then 0 else prim'shiftLInt m e
+        in if x < 0.0 then negate n else n
+
+-- The enumerations of GHC.Real: each number is found from the first one.
+prim'enumFrom :: Fractional a => a -> [a]
+prim'enumFrom n = go 0
+  where go !k = let !x = n + k in x : go (k + 1)
+
+prim'enumFromThen :: Fractional a => a -> a -> [a]
+prim'enumFromThen n m = go 0
+  where
+    !step = m - n
+    go !k = let !x = n + k * step in x : go (k + 1)
+
+prim'enumFromTo :: (Ord a, Fractional a) => a -> a -> [a]
+prim'enumFromTo n m = let !to = m + 1 / 2 in takeWhile (<= to) (prim'enumFrom n)
+
+prim'enumFromThenTo :: (Ord a, Fractional a) => a -> a -> a -> [a]
+prim'enumFromThenTo a b c =
+  let !half = (b - a) / 2
+      !end = c + half
+  in takeWhile (if b >= a then (<= end) else (>= end)) (prim'enumFromThen a b)
+
+instance RealFloat Double where
+  floatRadix _ = 2
+  floatDigits _ = 53
+  floatRange _ = (-1021, 1024)
+  decodeFloat = prim'decodeDouble
+  encodeFloat m e = case prim'leadingDouble m of
+    (# x, k #) -> prim'scaleRounded 53 (-1074) x (k + prim'clampExponent e)
+  isNaN x = x /= x
+  isInfinite x = x == prim'infinity || x == negate prim'infinity
+  isDenormalized x = x /= 0.0 && prim'exponentField x == 0
+  isNegativeZero x = prim'doubleToBits x == minBound
+  isIEEE _ = True
+
+-- (m, e) with x = m * 2^e, where m has 53 bits unless it is 0. An infinity and a NaN give what
+-- GHC reads in their bits.
+prim'decodeDouble :: Double -> (Integer, Int)
+prim'decodeDouble !x
+  | x == 0.0 = (0, 0)
+  | x /= x = (6755399441055744, 972)
+  | otherwise = case prim'splitDouble (prim'absDouble x) of
+      (# m, e #) ->
+        let !k = 53 - prim'intBits m
+            !n = prim'intToInteger (prim'shiftLInt m k)
+        in (if x < 0.0 then negate n else n, e - k)
+
+-- (x, k) with m near x * 2^k: the nearest Double when m is an Int, and the first 53 bits of m
+-- otherwise, as GHC does.
+prim'leadingDouble :: Integer -> (# Double, Int #)
+prim'leadingDouble !m
+  | m >= -9223372036854775808 && m <= 9223372036854775807 =
+      (# prim'intToDouble (prim'integerToIntWrap m), 0 #)
+  | m < 0 = case prim'leadingDouble (negate m) of (# x, k #) -> (# negate x, k #)
   | otherwise =
-      let k = prim'roundDouble (x / ln2)
-          r = x - prim'intToDouble k * ln2
-          t = expSeries 1 1.0 1.0 r
-      in scalePow2 k t
+      let !k = prim'integerBits m - 53
+      in (# prim'intToDouble (prim'integerToIntWrap (prim'shiftRInteger m k)), k #)
 
-expSeries :: Int -> Double -> Double -> Double -> Double
-expSeries n term acc r
-  | n > 20 = acc
-  | otherwise =
-      let term' = term * r / prim'intToDouble n
-      in expSeries (n + 1) term' (acc + term') r
+prim'clampExponent :: Int -> Int
+prim'clampExponent e = max (-1099511627776) (min 1099511627776 e)
 
-scalePow2 :: Int -> Double -> Double
-scalePow2 k x
-  | k == 0 = x
-  | k > 0 = scalePow2 (k - 1) (x * 2.0)
-  | otherwise = scalePow2 (k + 1) (x * 0.5)
-
-logDouble :: Double -> Double
-logDouble x
-  | x < 0.0 = 0.0 / 0.0
-  | x == 0.0 = (-1.0) / 0.0
-  | x == 1.0 = 0.0
-  | otherwise =
-      let (m, k) = normLog x 0
-          y = (m - 1.0) / (m + 1.0)
-          y2 = y * y
-          s = 2.0 * y * logSeries 1 1.0 1.0 y2
-      in s + prim'intToDouble k * ln2
-
-normLog :: Double -> Int -> (Double, Int)
-normLog m k
-  | m >= 1.4142135623730951 = normLog (m * 0.5) (k + 1)
-  | m < 0.7071067811865476 = normLog (m * 2.0) (k - 1)
-  | otherwise = (m, k)
-
-logSeries :: Int -> Double -> Double -> Double -> Double
-logSeries n term acc y2
-  | n > 25 = acc
-  | otherwise =
-      let term' = term * y2
-          d = prim'intToDouble (2 * n + 1)
-      in logSeries (n + 1) term' (acc + term' / d) y2
-
-wrapPi :: Double -> Double
-wrapPi x =
-  let twoPi = 6.283185307179586
-      k = prim'roundDouble (x / twoPi)
-  in x - prim'intToDouble k * twoPi
-
-sinDouble :: Double -> Double
-sinDouble x
-  | x == 0.0 = 0.0
-  | otherwise =
-      let r = wrapPi x
-      in sinSeries 1 r r (r * r)
-
-sinSeries :: Int -> Double -> Double -> Double -> Double
-sinSeries n term acc r2
-  | n > 14 = acc
-  | otherwise =
-      let d = prim'intToDouble (2 * n * (2 * n + 1))
-          term' = negate term * r2 / d
-      in sinSeries (n + 1) term' (acc + term') r2
-
-cosDouble :: Double -> Double
-cosDouble x
-  | x == 0.0 = 1.0
-  | otherwise =
-      let r = wrapPi x
-      in cosSeries 1 1.0 1.0 (r * r)
-
-cosSeries :: Int -> Double -> Double -> Double -> Double
-cosSeries n term acc r2
-  | n > 14 = acc
-  | otherwise =
-      let d = prim'intToDouble ((2 * n - 1) * (2 * n))
-          term' = negate term * r2 / d
-      in cosSeries (n + 1) term' (acc + term') r2
-
-atanDouble :: Double -> Double
-atanDouble x
-  | x < 0.0 = negate (atanDouble (negate x))
-  | x > 1.0 = (pi / 2.0) - atanDouble (1.0 / x)
-  | x > 0.41421356237309503 = (pi / 4.0) + atanSmall ((x - 1.0) / (x + 1.0))
-  | otherwise = atanSmall x
-
-atanSmall :: Double -> Double
-atanSmall x = atanSeries 1 x x (x * x)
-
-atanSeries :: Int -> Double -> Double -> Double -> Double
-atanSeries n term acc x2
-  | n > 18 = acc
-  | otherwise =
-      let term' = negate term * x2
-          d = prim'intToDouble (2 * n + 1)
-      in atanSeries (n + 1) term' (acc + term' / d) x2
+-- x * 2^k in the format of p and minE, rounded once.
+prim'scaleRounded :: Int -> Int -> Double -> Int -> Double
+prim'scaleRounded p minE !x !k
+  | x == 0.0 = x
+  | otherwise = case prim'splitDouble (prim'absDouble x) of
+      (# m, e #) ->
+        let !y = prim'nearestMagnitude p minE (prim'intToInteger m) (e + k)
+        in if x < 0.0 then negate y else y
 
 instance Show Double where
   showsPrec d x
@@ -1108,14 +1218,42 @@ instance Floating Float where
   asinh = prim'viaDouble asinh
   acosh = prim'viaDouble acosh
   atanh = prim'viaDouble atanh
+  log1p = prim'viaDouble log1p
+  expm1 = prim'viaDouble expm1
+  log1pexp = prim'log1pexp
+  log1mexp = prim'log1mexp
 
 instance RealFloat Float where
+  floatRadix _ = 2
+  floatDigits _ = 24
+  floatRange _ = (-125, 128)
+  -- A Float has 24 digits as a Double too, so the others are 0.
+  decodeFloat x = case prim'decodeDouble (prim'floatToDouble x) of
+    (m, e) ->
+      if e == 972 then (prim'shiftRInteger m 29, 105)
+      else if m == 0 then (0, 0) else (prim'shiftRInteger m 29, e + 29)
+  encodeFloat m e = case prim'leadingDouble m of
+    (# x, k #) -> prim'doubleToFloat
+      (prim'scaleRounded 24 (-149) (prim'floatToDouble (prim'doubleToFloat x)) (k + prim'clampExponent e))
+  isIEEE _ = True
+  isDenormalized x =
+    let !y = prim'absDouble (prim'floatToDouble x) in y > 0.0 && y < 1.1754943508222875e-38
   isNaN x = isNaN (prim'floatToDouble x)
   isInfinite x = isInfinite (prim'floatToDouble x)
   isNegativeZero x = isNegativeZero (prim'floatToDouble x)
 
 instance Read Float where
-  readsPrec d s = [ (prim'doubleToFloat x, rest) | (x, rest) <- readsPrec d s ]
+  readsPrec _ s = [(prim'doubleToFloat x, rest) | (x, rest) <- prim'readFloating 24 (-149) s]
+
+instance Enum Float where
+  succ x = x + 1.0
+  pred x = x - 1.0
+  toEnum = prim'intToFloat
+  fromEnum x = prim'lowBits (prim'floatToDouble x)
+  enumFrom = prim'enumFrom
+  enumFromThen = prim'enumFromThen
+  enumFromTo = prim'enumFromTo
+  enumFromThenTo = prim'enumFromThenTo
 
 instance Show Float where
   showsPrec d x
@@ -1203,6 +1341,15 @@ instance Read Bool where
 instance Show Bool where
   showsPrec _ True = showString "True"
   showsPrec _ False = showString "False"
+
+-- `<` of a tuple and of a derived type with at most three constructors, as GHC derives it.
+prim'isLess :: Ordering -> Bool
+prim'isLess LT = True
+prim'isLess _ = False
+
+-- x < y for values that start with fields that compare as o, and the rest of the fields.
+prim'lessThen :: Ordering -> Bool -> Bool
+prim'lessThen o rest = case o of { LT -> True; EQ -> rest; GT -> False }
 
 instance Eq Ordering where
   x == y = orderingIndex x == orderingIndex y
@@ -1324,6 +1471,11 @@ instance Eq a => Eq (Maybe a) where
   _ == _ = False
 
 instance Ord a => Ord (Maybe a) where
+  Just x < Just y = x < y
+  x < y = prim'isLess (compare x y)
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare Nothing Nothing = EQ
   compare Nothing (Just _) = LT
   compare (Just _) Nothing = GT
@@ -1367,6 +1519,12 @@ instance (Eq a, Eq b) => Eq (Either a b) where
   _ == _ = False
 
 instance (Ord a, Ord b) => Ord (Either a b) where
+  Left x < Left y = x < y
+  Right x < Right y = x < y
+  x < y = prim'isLess (compare x y)
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (Left x) (Left y) = compare x y
   compare (Left _) (Right _) = LT
   compare (Right _) (Left _) = GT
@@ -1405,6 +1563,10 @@ instance (Eq a, Eq b) => Eq (a, b) where
   (a, b) == (c, d) = a == c && b == d
 
 instance (Ord a, Ord b) => Ord (a, b) where
+  (a1, a2) < (b1, b2) = prim'lessThen (compare a1 b1) (a2 < b2)
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a, b) (c, d) = case compare a c of { EQ -> compare b d; r -> r }
 
 instance (Show a, Show b) => Show (a, b) where
@@ -1417,6 +1579,10 @@ instance (Eq a, Eq b, Eq c) => Eq (a, b, c) where
   (a, b, c) == (d, e, f) = a == d && b == e && c == f
 
 instance (Ord a, Ord b, Ord c) => Ord (a, b, c) where
+  (a1, a2, a3) < (b1, b2, b3) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (a3 < b3))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a, b, c) (d, e, f) = case compare a d of { EQ -> case compare b e of { EQ -> compare c f; r -> r }; r -> r }
 
 instance (Show a, Show b, Show c) => Show (a, b, c) where
@@ -1426,72 +1592,120 @@ instance (Eq a1, Eq a2, Eq a3, Eq a4) => Eq (a1, a2, a3, a4) where
   (a1, a2, a3, a4) == (b1, b2, b3, b4) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4) => Ord (a1, a2, a3, a4) where
+  (a1, a2, a3, a4) < (b1, b2, b3, b4) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (a4 < b4)))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4) (b1, b2, b3, b4) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> compare a4 b4; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5) => Eq (a1, a2, a3, a4, a5) where
   (a1, a2, a3, a4, a5) == (b1, b2, b3, b4, b5) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5) => Ord (a1, a2, a3, a4, a5) where
+  (a1, a2, a3, a4, a5) < (b1, b2, b3, b4, b5) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (a5 < b5))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5) (b1, b2, b3, b4, b5) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> compare a5 b5; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6) => Eq (a1, a2, a3, a4, a5, a6) where
   (a1, a2, a3, a4, a5, a6) == (b1, b2, b3, b4, b5, b6) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6) => Ord (a1, a2, a3, a4, a5, a6) where
+  (a1, a2, a3, a4, a5, a6) < (b1, b2, b3, b4, b5, b6) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (a6 < b6)))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6) (b1, b2, b3, b4, b5, b6) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> compare a6 b6; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7) => Eq (a1, a2, a3, a4, a5, a6, a7) where
   (a1, a2, a3, a4, a5, a6, a7) == (b1, b2, b3, b4, b5, b6, b7) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7) => Ord (a1, a2, a3, a4, a5, a6, a7) where
+  (a1, a2, a3, a4, a5, a6, a7) < (b1, b2, b3, b4, b5, b6, b7) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (a7 < b7))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7) (b1, b2, b3, b4, b5, b6, b7) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> compare a7 b7; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8) => Eq (a1, a2, a3, a4, a5, a6, a7, a8) where
   (a1, a2, a3, a4, a5, a6, a7, a8) == (b1, b2, b3, b4, b5, b6, b7, b8) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8) => Ord (a1, a2, a3, a4, a5, a6, a7, a8) where
+  (a1, a2, a3, a4, a5, a6, a7, a8) < (b1, b2, b3, b4, b5, b6, b7, b8) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (a8 < b8)))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8) (b1, b2, b3, b4, b5, b6, b7, b8) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> compare a8 b8; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9) == (b1, b2, b3, b4, b5, b6, b7, b8, b9) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9) < (b1, b2, b3, b4, b5, b6, b7, b8, b9) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (a9 < b9))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9) (b1, b2, b3, b4, b5, b6, b7, b8, b9) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> compare a9 b9; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) < (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (prim'lessThen (compare a9 b9) (a10 < b10)))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> compare a10 b10; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) < (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (prim'lessThen (compare a9 b9) (prim'lessThen (compare a10 b10) (a11 < b11))))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> compare a11 b11; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) < (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (prim'lessThen (compare a9 b9) (prim'lessThen (compare a10 b10) (prim'lessThen (compare a11 b11) (a12 < b12)))))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> compare a12 b12; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12, Eq a13) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12 && a13 == b13
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12, Ord a13) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) < (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (prim'lessThen (compare a9 b9) (prim'lessThen (compare a10 b10) (prim'lessThen (compare a11 b11) (prim'lessThen (compare a12 b12) (a13 < b13))))))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> compare a13 b13; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12, Eq a13, Eq a14) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12 && a13 == b13 && a14 == b14
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12, Ord a13, Ord a14) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) < (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (prim'lessThen (compare a9 b9) (prim'lessThen (compare a10 b10) (prim'lessThen (compare a11 b11) (prim'lessThen (compare a12 b12) (prim'lessThen (compare a13 b13) (a14 < b14)))))))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> case compare a13 b13 of { EQ -> compare a14 b14; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12, Eq a13, Eq a14, Eq a15) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
   (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12 && a13 == b13 && a14 == b14 && a15 == b15
 
 instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12, Ord a13, Ord a14, Ord a15) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) < (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) = prim'lessThen (compare a1 b1) (prim'lessThen (compare a2 b2) (prim'lessThen (compare a3 b3) (prim'lessThen (compare a4 b4) (prim'lessThen (compare a5 b5) (prim'lessThen (compare a6 b6) (prim'lessThen (compare a7 b7) (prim'lessThen (compare a8 b8) (prim'lessThen (compare a9 b9) (prim'lessThen (compare a10 b10) (prim'lessThen (compare a11 b11) (prim'lessThen (compare a12 b12) (prim'lessThen (compare a13 b13) (prim'lessThen (compare a14 b14) (a15 < b15))))))))))))))
+  x > y = y < x
+  x <= y = not (y < x)
+  x >= y = not (x < y)
   compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> case compare a13 b13 of { EQ -> case compare a14 b14 of { EQ -> compare a15 b15; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
 
 -- IO -----------------------------------------------------------------------------------
@@ -1740,6 +1954,9 @@ until p f x = if p x then x else until p f (f x)
 asTypeOf :: a -> a -> a
 asTypeOf x _ = x
 
+(^^) :: (Fractional a, Integral b) => a -> b -> a
+x ^^ n = if n >= 0 then x ^ n else recip (x ^ negate n)
+
 (^) :: (Num a, Integral b) => a -> b -> a
 x ^ n
   | n < 0 = error "Negative exponent"
@@ -1796,210 +2013,1308 @@ enumUpBy, enumDownBy :: Int -> Int -> Int -> [Int]
 enumUpBy !step !end !n = n : (if n > end then [] else let !n' = n + step in enumUpBy step end n')
 enumDownBy !step !end !n = n : (if n < end then [] else let !n' = n + step in enumDownBy step end n')
 
+-- The bits of a Double (ADR 0181) -----------------------------------------------------
+
+-- The exponent field of a Double, whose sign is dropped.
+prim'exponentField :: Double -> Int
+prim'exponentField x = prim'andInt (prim'lshrWord (prim'doubleToBits x) 52) 2047
+
+-- 2^k for -1074 <= k <= 1023.
+prim'pow2 :: Int -> Double
+prim'pow2 k
+  | k >= -1022 = prim'bitsToDouble (prim'shiftLInt (k + 1023) 52)
+  | otherwise = prim'bitsToDouble (prim'shiftLInt 1 (k + 1074))
+
+-- x * 2^k for any k, when the result needs no rounding.
+prim'scaleExact :: Int -> Double -> Double
+prim'scaleExact !k !x
+  | k > 900 = if k > 2100 then x * prim'pow2 1023 * prim'pow2 1023 * prim'pow2 1023
+              else prim'scaleExact (k - 900) (x * prim'pow2 900)
+  | k < -900 = if k < -2200 then x * 0.0 else prim'scaleExact (k + 900) (x * prim'pow2 (-900))
+  | otherwise = x * prim'pow2 k
+
+-- (m, e) with x = m * 2^e for a finite x > 0. m has 53 bits, or fewer for a subnormal x.
+prim'splitDouble :: Double -> (# Int, Int #)
+prim'splitDouble !x =
+  let !b = prim'doubleToBits x
+      !k = prim'andInt (prim'lshrWord b 52) 2047
+      !m = prim'andInt b 4503599627370495
+  in if k == 0 then (# m, -1074 #) else (# prim'orInt m 4503599627370496, k - 1075 #)
+
+-- The same without the zeros at the end of m.
+prim'splitOdd :: Double -> (# Int, Int #)
+prim'splitOdd x = case prim'splitDouble x of (# m, e #) -> prim'dropZeros m e
+
+prim'dropZeros :: Int -> Int -> (# Int, Int #)
+prim'dropZeros !m !e
+  | prim'andInt m 65535 == 0 = prim'dropZeros (prim'lshrWord m 16) (e + 16)
+  | prim'andInt m 1 == 0 = prim'dropZeros (prim'lshrWord m 1) (e + 1)
+  | otherwise = (# m, e #)
+
+-- The number of bits of n > 0.
+prim'intBits :: Int -> Int
+prim'intBits n = prim'integerBits (prim'intToInteger n)
+
+-- The floor of an x whose floor is an Int.
+prim'floorInt :: Double -> Int
+prim'floorInt !x =
+  let !n = prim'truncDouble x
+  in if prim'intToDouble n > x then n - 1 else n
+
+-- The number of the format with p digits and the least exponent minE of the last digit that is
+-- nearest to m * 2^e, rounded once, ties to even. A Float too large for the format is not
+-- infinite yet: the conversion to Float makes it so.
+prim'nearestScaled :: Int -> Int -> Integer -> Int -> Double
+prim'nearestScaled p minE m e
+  | m < 0 = negate (prim'nearestMagnitude p minE (negate m) e)
+  | otherwise = prim'nearestMagnitude p minE m e
+
+prim'nearestMagnitude :: Int -> Int -> Integer -> Int -> Double
+prim'nearestMagnitude !p !minE !m !e
+  | bits == 0 = 0.0
+  | e + bits > 1100 = prim'infinity
+  | e + bits < -1100 = 0.0
+  | drop' <= 0 = prim'scaleExact e (prim'intToDouble (prim'integerSmallVal m))
+  | otherwise =
+      let !q = prim'shiftRInteger m drop'
+          !rest = m - prim'shiftLInteger q drop'
+          !half = prim'shiftLInteger 1 (drop' - 1)
+          !n = prim'integerSmallVal q
+          !up = if rest == half then prim'andInt n 1 else if rest > half then 1 else 0
+      in prim'scaleExact (e + drop') (prim'intToDouble (n + up))
+  where
+    !bits = prim'integerBits m
+    !drop' = if bits - p > minE - e then bits - p else minE - e
+
+prim'nearestDouble :: Integer -> Int -> Double
+prim'nearestDouble = prim'nearestScaled 53 (-1074)
+
+-- The number of the format that is nearest to n / d for n >= 0 and d > 0. The quotient keeps two
+-- bits more than the format, and its last bit is 1 when the division leaves a rest.
+prim'nearestRatio :: Int -> Int -> Integer -> Integer -> Double
+prim'nearestRatio p minE n d =
+  let !k = p + 2 + prim'integerBits d - prim'integerBits n
+      !up = if k > 0 then k else 0
+      !down = if k < 0 then negate k else 0
+      !num = prim'shiftLInteger n up
+      !den = prim'shiftLInteger d down
+      !q = prim'quotInteger num den
+      !exact = q * den == num
+      !sticky = q + q + (if exact then 0 else 1)
+  in prim'nearestScaled p minE sticky (negate k - 1)
+
+-- The number of n digits of 6 bits from the byte i on. acc holds the digits before them.
+prim'packedInt :: Packed -> Int -> Int -> Int -> Int
+prim'packedInt !t !i !n !acc
+  | n == 0 = acc
+  | otherwise =
+      let !d = prim'andInt (prim'packedByte t i) 63
+      in prim'packedInt t (i + 1) (n - 1) (prim'orInt (prim'shiftLInt acc 6) d)
+
+-- The rows of a table of Doubles, each of which has 11 digits.
+prim'tablePair :: Packed -> Int -> (# Double, Double #)
+prim'tablePair !t !i =
+  let !h = prim'bitsToDouble (prim'packedInt t (22 * i) 11 0)
+      !l = prim'bitsToDouble (prim'packedInt t (22 * i + 11) 11 0)
+  in (# h, l #)
+
+prim'tableTriple :: Packed -> Int -> (# Double, Double, Double #)
+prim'tableTriple !t !i =
+  let !a = prim'bitsToDouble (prim'packedInt t (33 * i) 11 0)
+      !b = prim'bitsToDouble (prim'packedInt t (33 * i + 11) 11 0)
+      !c = prim'bitsToDouble (prim'packedInt t (33 * i + 22) 11 0)
+  in (# a, b, c #)
+
+prim'infinity, prim'nan :: Double
+prim'infinity = 1.0 / 0.0
+prim'nan = 0.0 / 0.0
+
+-- The functions of Floating (ADR 0181) ------------------------------------------------
+--
+-- Every function gives the Double nearest to the true value. The short computation finds the
+-- value as the sum of two Doubles, h + l, and a bound e of the error. When h + (l - e) and
+-- h + (l + e) are the same Double, it is the result. Otherwise the long computation takes over:
+-- it works on integers, and doubles its digits until the result is certain.
+--
+-- scripts/check-float-functions.py holds a copy of both, and compares them with each other and
+-- with the values of Python's `decimal`. A change here needs the same change there.
+--
+-- The functions rely on the order of the operations as it is written, and on one rounding for
+-- each of them.
+--
+-- The bounds of the error follow from u = 2^-53, the greatest relative error of one rounding. The
+-- comments of the parts count the roundings of the parts of a value that are not exact, at the
+-- greatest argument r of the polynomial. Smaller arguments give smaller errors. The operations on
+-- pairs (pairAdd and the ones after it) have at most 14 roundings of numbers below 2 * u times
+-- their operands, so their errors are below 2^-100 and do not count.
+
+-- The Double of h + l when the error e does not change it, and NaN otherwise.
+prim'certain :: Double -> Double -> Double -> Double
+prim'certain !h !l !e =
+  let !low = h + (l - e)
+      !high = h + (l + e)
+  in if low == high then low else prim'nan
+
+-- a + b as a sum of two Doubles, without an error.
+prim'twoSum :: Double -> Double -> (# Double, Double #)
+prim'twoSum !a !b =
+  let !s = a + b
+      !t = s - a
+      !e = (a - (s - t)) + (b - t)
+  in (# s, e #)
+
+-- The same for a = 0 or abs a >= abs b.
+prim'quickSum :: Double -> Double -> (# Double, Double #)
+prim'quickSum !a !b =
+  let !s = a + b
+      !e = b - (s - a)
+  in (# s, e #)
+
+-- a * b as a sum of two Doubles, without an error, by the splitting of Dekker.
+prim'twoProduct :: Double -> Double -> (# Double, Double #)
+prim'twoProduct !a !b =
+  let !p = a * b
+      !s = 134217729.0 * a
+      !ah = s - (s - a)
+      !al = a - ah
+      !t = 134217729.0 * b
+      !bh = t - (t - b)
+      !bl = b - bh
+      !e = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+  in (# p, e #)
+
+-- The sum, the product, the quotient and the square root of sums of two Doubles.
+
+prim'pairAdd :: Double -> Double -> Double -> Double -> (# Double, Double #)
+prim'pairAdd !xh !xl !yh !yl = case prim'twoSum xh yh of
+  (# s, e #) -> prim'quickSum s (e + (xl + yl))
+
+prim'pairMul :: Double -> Double -> Double -> Double -> (# Double, Double #)
+prim'pairMul !xh !xl !yh !yl = case prim'twoProduct xh yh of
+  (# p, e #) -> prim'quickSum p (e + (xh * yl + xl * yh))
+
+prim'pairDiv :: Double -> Double -> Double -> Double -> (# Double, Double #)
+prim'pairDiv !xh !xl !yh !yl =
+  let !q = xh / yh
+  in case prim'twoProduct q yh of
+      (# p, e #) -> prim'quickSum q (((xh - p) - e + xl - q * yl) / yh)
+
+prim'pairSqrt :: Double -> Double -> (# Double, Double #)
+prim'pairSqrt !xh !xl
+  | xh == 0.0 = (# 0.0, 0.0 #)
+  | otherwise =
+      let !a = prim'sqrtDouble xh
+      in case prim'twoProduct a a of
+          (# p, e #) -> prim'quickSum a (((xh - p) - e + xl) / (a + a))
+
+-- (a, b, k) with exp (h + l) = (a + b) * 2^k.
+--
+-- The relative error is below 2.0e-20, and 2^-65 = 2.7e-20. r = rh + rl is at most
+-- log 2 / 128 = 0.00542, and p = r^2 / 2 + r^3 / 6 + ... is at most 1.47e-5. In units of the table
+-- value th:
+--   the value of p, with 4 roundings               4 u p   = 6.6e-21
+--   p of rh alone instead of rh + rl               u r^2   = 3.3e-21
+--   tl * p, which is left out                      u p     = 1.6e-21
+--   p + rl, its product with th, and three sums    5 u p   = 8.2e-21
+--   the first term left out, r^8 / 8!, and the constants     < 1.0e-22
+-- The sum is 1.98e-20.
+prim'expPart :: Double -> Double -> (# Double, Double, Int #)
+prim'expPart !h !l =
+  let !i = prim'floorInt (h * prim'expInverse + 0.5)
+      !n = prim'intToDouble i
+  in case prim'twoSum (h - n * prim'expStep1) (l - n * prim'expStep2) of
+    (# rh, rl #) -> case prim'tablePair prim'expTable (prim'andInt i 63) of
+      (# th, tl #) -> case prim'twoProduct th rh of
+        (# ph, pl #) -> case prim'quickSum th ph of
+          (# a, b #) ->
+            let !p = rh * rh * prim'expPoly rh
+            in case prim'quickSum a (b + (pl + tl + th * (p + rl) + tl * rh)) of
+                (# c, d #) -> (# c, d, prim'shiftRInt i 6 #)
+
+-- exp h - 1.
+--
+-- Below 0.0054, h + h^2 / 2 is exact, and the rest v = h^3 / 6 + ... is at most 2.7e-8. It has 5
+-- roundings, and two sums follow: 7 u v = 2.1e-23, which is 3.9e-21 of the result. From 0.0054 on
+-- the error is the one of exp h, which is 2.0e-20 * (1 + abs (exp h - 1)) at most. So it is below
+-- 2^-63 of the result, plus 2^-65.
+prim'expm1Part :: Double -> (# Double, Double #)
+prim'expm1Part !h
+  | prim'absDouble h < 0.0054 =
+      case prim'twoProduct h h of
+        (# qh, ql #) -> case prim'quickSum h (0.5 * qh) of
+          (# a, b #) ->
+            prim'quickSum a (b + (0.5 * ql + h * qh * prim'expm1Poly h))
+  | otherwise = case prim'expPart h 0.0 of
+      (# a, b, k #) ->
+        let !p = prim'pow2 k
+        in prim'pairAdd (-1.0) 0.0 (a * p) (b * p)
+
+-- log (1 + zh + zl) for a small zh.
+--
+-- z - z^2 / 2 is exact, except for zl^2 / 2. The rest w = z^3 / 3 - ... is at most 1.6e-7 for the
+-- greatest z, 2^-7. It has 5 roundings, and two sums follow: 7 u w = 1.25e-22. The cube of zh
+-- alone leaves out u z^3 = 5.3e-23, and the first term left out is z^11 / 11 = 6e-25. The sum is
+-- 1.8e-22, which is 2.3e-20 of the result, and 1.6e-20 if zl = 0.
+prim'log1pSeries :: Double -> Double -> (# Double, Double #)
+prim'log1pSeries !zh !zl =
+  case prim'twoProduct zh zh of
+    (# qh, ql #) -> case prim'quickSum zh (-0.5 * qh) of
+      (# a, b #) ->
+        let !d = b + (zl - 0.5 * ql - zh * zl + zh * qh * prim'logPoly zh)
+        in (# a, d #)
+
+-- log ((h + l) * 2^extra) for h > 0.
+--
+-- r has 9 bits, so r * m - 1 is exact. With r = 1 and no power of 2 the error is the one of the
+-- series. Otherwise z is at most 0.0062, or 0.0040 next to 1, and the result is at least 0.0077.
+-- Four sums with numbers near w follow the series, so the error is 12 u w + u z^3, which is at most
+-- 4.3e-21 of the result. n has at most 11 bits, and ln2High 42, so their product is exact. In all,
+-- the relative error is below 2^-65 = 2.7e-20 for l = 0, and below 2^-64 for the others.
+prim'logPart :: Double -> Double -> Int -> (# Double, Double #)
+prim'logPart !h !l !extra
+  | prim'exponentField h == 0 = prim'logPart (h * 18014398509481984.0) (l * 18014398509481984.0) (extra - 54)
+  | otherwise =
+      let !b = prim'doubleToBits h
+          !half = prim'bitsToDouble (prim'orInt (prim'andInt b 4503599627370495) 4602678819172646912)
+          !low = half < 0.7071067811865476
+          !m = if low then half + half else half
+          !k = prim'lshrWord b 52 - (if low then 1023 else 1022)
+          !k2 = prim'shiftRInt k 1
+          !l' = l * prim'pow2 (negate k2) * prim'pow2 (k2 - k)
+          !n = prim'intToDouble (k + extra)
+      in case prim'tableTriple prim'logTable (prim'truncDouble (m * 128.0) - 90) of
+        (# r, th, tl #) -> case prim'twoProduct r m of
+          (# ph, pl #) -> case prim'twoSum (ph - 1.0) (pl + r * l') of
+            (# zh, zl #) -> case prim'log1pSeries zh zl of
+              (# a, d #) ->
+                if n == 0.0 && r == 1.0 then prim'quickSum a d else
+                case prim'twoSum (n * prim'ln2High) th of
+                  (# s, e #) -> case prim'twoSum s a of
+                    (# t, f #) ->
+                      prim'quickSum t (f + (e + (d + tl + n * prim'ln2Low)))
+
+-- log (1 + h + l). The relative error is below 2^-64, as for the two parts that it uses. An h with
+-- an error is positive, and its error does not grow, since h / (1 + h) is at most log (1 + h).
+prim'log1pPart :: Double -> Double -> (# Double, Double #)
+prim'log1pPart !h !l
+  | prim'absDouble h < 0.0077 = case prim'log1pSeries h l of (# a, b #) -> prim'quickSum a b
+  | otherwise = case prim'twoSum 1.0 h of
+      (# s, e #) -> case prim'quickSum s (e + l) of (# a, b #) -> prim'logPart a b 0
+
+-- The sine and the cosine of x > 0, and the part of the error from taking out the multiple of
+-- pi / 128.
+--
+-- Below 3e4 the multiple n has at most 21 bits, and the first two steps have 31 and 32, so the
+-- products are exact. The error of the third product, of its sum, and of the third step itself is
+-- at most 3 u n * 3.2e-23 = 1.1e-38 n, and 2^-122 n = 1.9e-37 n.
+-- For a large x, reduceLarge has a relative error below 2^-104, which 2^-100 covers with the sums
+-- after it.
+prim'sinCosPart :: Double -> (# Double, Double, Double, Double, Double #)
+prim'sinCosPart !x
+  | x < 3.0e4 =
+      let !i = prim'floorInt (x * prim'sinInverse + 0.5)
+          !n = prim'intToDouble i
+      in prim'sinCosRest i n x 0.0 (n * prim'error122)
+  | otherwise = case prim'reduceLarge x of
+      (# q, h, l #) ->
+        let !i = prim'floorInt (h * prim'sinInverse + 0.5)
+        in prim'sinCosRest (i + 64 * q) (prim'intToDouble i) h l (prim'error100 * prim'absDouble h)
+
+-- With r = rh + rl, at most pi / 256 = 0.0123, the sine is sh * cos r + ch * sin r. The numbers
+-- cm = cos r - 1 and sm = sin r - r are at most 7.6e-5 and 3.1e-7.
+--   times sh: the value of cm, with 3 roundings, its sum with rh * rl, the product, two sums, and
+--   sl * cm, which is left out                    8 u * 7.6e-5 = 6.8e-20
+--   times ch: the value of sm, with 5 roundings, its sum, the product, three sums, cl * sm, and
+--   the part rl * r^2 / 2 of the sine            11 u * 3.1e-7 + u r^3 / 2 = 4.8e-22
+-- The terms left out, r^10 / 10! and r^11 / 11!, are below 1.0e-25. The sine is at least 0.0122 or
+-- sh is 0, and sh is at most twice the sine. So the relative error is at most
+-- 2 * 6.8e-20 + 4.8e-22 / 0.0122 = 1.8e-19, and 2^-62 = 2.2e-19. The cosine is the same with sh
+-- and ch exchanged. Of the two, one has an error of at most 8.0e-20, so the error of the tangent is
+-- below 2.6e-19, and 2^-61 = 4.3e-19.
+prim'sinCosRest :: Int -> Double -> Double -> Double -> Double -> (# Double, Double, Double, Double, Double #)
+prim'sinCosRest !i !n !x !xl !err =
+  case prim'twoSum (x - n * prim'sinStep1) (negate (n * prim'sinStep2)) of
+    (# h, l #) -> case prim'quickSum h (l + (xl - n * prim'sinStep3)) of
+      (# rh, rl #) -> case prim'tablePair prim'sinTable (prim'andInt i 63) of
+        (# sh, sl #) -> case prim'tablePair prim'sinTable (64 - prim'andInt i 63) of
+          (# ch, cl #) ->
+            let !z = rh * rh
+                !sm = rh * z * prim'sinPoly z
+                !cm = z * prim'cosPoly z
+            in
+            case prim'twoProduct ch rh of
+              (# ph, pl #) -> case prim'twoSum sh ph of
+                (# a, b #) -> case prim'quickSum a (b + (pl + sl + cl * rh + ch * (rl + sm) + sh * (cm - rh * rl))) of
+                  (# s1, s2 #) -> case prim'twoProduct sh rh of
+                    (# qh, ql #) -> case prim'twoSum ch (negate qh) of
+                      (# c, d #) -> case prim'quickSum c (d + (cl - ql - sl * rh - sh * (rl + sm) + ch * (cm - rh * rl))) of
+                        (# c1, c2 #) ->
+                          case prim'andInt (prim'shiftRInt i 6) 3 of
+                            0 -> (# s1, s2, c1, c2, err #)
+                            1 -> (# c1, c2, negate s1, negate s2, err #)
+                            2 -> (# negate s1, negate s2, negate c1, negate c2, err #)
+                            _ -> (# negate c1, negate c2, s1, s2, err #)
+
+-- (q, h, l) for a large x: x is q * pi / 2 + h + l, except for multiples of 2 * pi. The product
+-- of x and 320 bits of 2 / pi gives q and the part below the point.
+prim'reduceLarge :: Double -> (# Int, Double, Double #)
+prim'reduceLarge x = case prim'splitDouble x of
+  (# m, e #) ->
+    let !skip = if e > 2 then prim'shiftRInt (e - 2) 5 else 0
+        !below = 32 * (skip + 10) - e
+        !words = prim'timesTwoOverPi (prim'lshrWord m 27) (prim'andInt m 134217727) (skip + 9) skip 0
+        !k = prim'shiftRInt below 5
+        !r = prim'andInt below 31
+        !(q : rest) = prim'takeWords r words (k + 1) []
+    in case rest of
+        f : _ | f >= 2147483648 ->
+          case prim'joinWords 2.3283064365386963e-10 (map (\w -> 4294967295 - w) rest) of
+            (# h, l #) -> case prim'pairMul (negate h) (negate l) prim'halfPiHigh prim'halfPiLow of
+              (# a, b #) -> (# prim'andInt (q + 1) 3, a, b #)
+        _ -> case prim'joinWords 2.3283064365386963e-10 rest of
+            (# h, l #) -> case prim'pairMul h l prim'halfPiHigh prim'halfPiLow of
+              (# a, b #) -> (# prim'andInt q 3, a, b #)
+
+-- The words of (high * 2^27 + low) times the words i down to skip of 2 / pi, the least first.
+prim'timesTwoOverPi :: Int -> Int -> Int -> Int -> Int -> [Int]
+prim'timesTwoOverPi !high !low !i !skip !carry
+  | i < skip = [prim'andInt carry 4294967295, prim'lshrWord carry 32, 0]
+  | otherwise =
+      let !w = prim'packedInt prim'twoOverPi (6 * i) 6 0
+          !t = high * w
+          !acc = carry + low * w + prim'shiftLInt (prim'andInt t 31) 27
+          !word = prim'andInt acc 4294967295
+      in word : prim'timesTwoOverPi high low (i - 1) skip (prim'lshrWord acc 32 + prim'lshrWord t 5)
+
+-- The first n words of the number shifted right by r bits, the greatest first.
+prim'takeWords :: Int -> [Int] -> Int -> [Int] -> [Int]
+prim'takeWords !r (a : bs@(b : _)) !n acc | n > 0 =
+  let !w = prim'andInt (prim'lshrWord (prim'orInt (prim'shiftLInt b 32) a) r) 4294967295
+  in prim'takeWords r bs (n - 1) (w : acc)
+prim'takeWords _ _ _ acc = acc
+
+-- The first five words from the first that is not 0. unit is the value of a bit of the first one.
+prim'joinWords :: Double -> [Int] -> (# Double, Double #)
+prim'joinWords !unit (0 : ws) = prim'joinWords (unit * 2.3283064365386963e-10) ws
+prim'joinWords !unit (w0 : w1 : w2 : w3 : w4 : _) =
+  let !u1 = unit * 2.3283064365386963e-10
+      !u2 = u1 * 2.3283064365386963e-10
+      !u3 = u2 * 2.3283064365386963e-10
+      !u4 = u3 * 2.3283064365386963e-10
+  in
+  case prim'quickSum (prim'intToDouble w0 * unit) (prim'intToDouble w1 * u1) of
+    (# a, b #) -> case prim'quickSum (prim'intToDouble w2 * u2) (prim'intToDouble w3 * u3) of
+      (# c, d #) -> case prim'quickSum a c of
+        (# s, t #) ->
+          prim'quickSum s (((t + b) + d) + prim'intToDouble w4 * u4)
+prim'joinWords _ _ = (# 0.0, 0.0 #)
+
+-- atan ((yh + yl) / (xh + xl)) for yh >= 0 and xh >= 0, not both 0.
+--
+-- z = zh + zl is at most 1 / 128, and w = z^3 / 3 - ... is at most 1.6e-7. It has 5 roundings, and
+-- two sums follow: 7 u w = 1.25e-22. The cube of zh alone leaves out u z^3 = 5.3e-23, and the first
+-- term left out is z^13 / 13 = 3.1e-29. The result is at least z, and at least 1 / 128 with a
+-- table value, so the relative error is at most 1.8e-22 * 128 = 2.3e-20, and 2^-64 = 5.4e-20.
+prim'atanPart :: Double -> Double -> Double -> Double -> (# Double, Double #)
+prim'atanPart !yh !yl !xh !xl
+  | yh > xh = case prim'atanBelow xh xl yh yl of
+      (# a, b #) -> prim'pairAdd prim'halfPiHigh prim'halfPiLow (negate a) (negate b)
+  | otherwise = prim'atanBelow yh yl xh xl
+
+prim'atanBelow :: Double -> Double -> Double -> Double -> (# Double, Double #)
+prim'atanBelow !yh !yl !xh !xl =
+  let !i = prim'truncDouble (yh / xh * 64.0 + 0.5)
+      !t = prim'intToDouble i / 64.0
+  in if i == 0 then prim'atanRest i yh yl xh xl else
+     case prim'twoProduct t xh of
+       (# ph, pl #) -> case prim'twoProduct t yh of
+         (# qh, ql #) -> case prim'pairAdd (yh - ph) yl (negate pl) (negate t * xl) of
+           (# ah, al #) -> case prim'pairAdd xh xl qh (ql + t * yl) of
+             (# bh, bl #) ->
+               prim'atanRest i ah al bh bl
+
+prim'atanRest :: Int -> Double -> Double -> Double -> Double -> (# Double, Double #)
+prim'atanRest !i !yh !yl !xh !xl =
+  case prim'pairDiv yh yl xh xl of
+    (# zh, zl #) -> case prim'tablePair prim'atanTable i of
+      (# th, tl #) -> case prim'twoSum th zh of
+        (# a, b #) ->
+          let !z = zh * zh
+          in prim'quickSum a (b + (zl + tl + zh * z * prim'atanPoly z))
+
+-- The other functions take their parts from the ones above:
+--   sinh, x < 1     2 * sinh x = e + e / (1 + e) with e = expm1 x. The error of e is at most
+--                   2.0e-20 * (1 + e), so the one of the sum is at most 2.0e-20 * 2 * cosh x, and
+--                   2 * cosh x is at most 2 * sinh x + 2: below 2^-63 of the result, plus 2^-63.
+--                   Below 0.0054 it is the relative error of e.
+--   sinh, x >= 1    2.0e-20 * coth 1 = 2.7e-20, below 2^-64.
+--   cosh            At most the relative error of exp, below 2^-65.
+--   tanh            e / (e + 2) with e = expm1 (2 * x). The error is at most
+--                   2 * 2.0e-20 * (1 + e) / (2 + e)^2 <= 1.0e-20, below 2^-65.
+--   asin, acos      The one of atan. For x < 0, acos subtracts from pi and stays above pi / 2.
+--   atan, x >= 2^60    pi / 2 leaves out at most 2^-60, below 2^-59.
+--   asinh, acosh, atanh    The one of log1p. Above 2^60, log (2 * x) leaves out less than 2^-120.
+--   x ** y          The error of log x is below 2^-65 of it, which gives 2^-65 * abs (y * log x),
+--                   and exp adds 2^-65.
+-- The bounds of the ADR are kept where they are greater than these.
+
+-- The long computation. A result (v, s, e) is the number v * 2^(-s), and e bounds the error of v.
+
+-- The nearest Double, from a computation with p bits below the point.
+prim'long :: (Int -> (# Integer, Int, Integer #)) -> Double
+prim'long f = prim'longFrom 256 f
+
+prim'longFrom :: Int -> (Int -> (# Integer, Int, Integer #)) -> Double
+prim'longFrom !p f = case f p of
+  (# v, s, e #) ->
+    let !low = prim'nearestDouble (v - e) (negate s)
+        !high = prim'nearestDouble (v + e) (negate s)
+    in if low == high then low else prim'longFrom (2 * p) f
+
+-- The bound of the truncations of one series and of its constants.
+prim'longError :: Integer
+prim'longError = 1024
+
+-- The floor of n * 2^k.
+prim'shiftInteger :: Integer -> Int -> Integer
+prim'shiftInteger n k
+  | k >= 0 = prim'shiftLInteger n k
+  | otherwise = prim'shiftRInteger n (negate k)
+
+-- x as a fixed-point number with p bits below the point.
+prim'fixed :: Double -> Int -> Integer
+prim'fixed x p
+  | x < 0.0 = negate (prim'fixed (negate x) p)
+  | x == 0.0 = 0
+  | otherwise = case prim'splitDouble x of (# m, e #) -> prim'shiftInteger (prim'intToInteger m) (e + p)
+
+-- The square root of n >= 0, without its fraction, by the method of Newton from above.
+prim'integerSqrt :: Integer -> Integer
+prim'integerSqrt n
+  | n < 2 = n
+  | otherwise = go (prim'shiftLInteger 1 (prim'lshrWord (prim'integerBits n + 1) 1))
+  where
+    go !x =
+      let !y = prim'shiftRInteger (x + prim'quotInteger n x) 1
+      in if y >= x then x else go y
+
+-- pi and ln 2 with p bits below the point.
+prim'longPi, prim'longLn2 :: Int -> Integer
+prim'longPi p
+  | p <= 1344 = prim'shiftRInteger prim'piBits (1344 - p)
+  | otherwise =
+      let q = p + 20
+          inverse n = let !s = prim'quotInteger (prim'shiftLInteger 1 q) n in go s s (n * n) 1
+          go !t !s !square !k
+            | t == 0 = s
+            | otherwise =
+                let !t' = negate (prim'quotInteger t square)
+                    !k' = k + 2
+                in go t' (s + prim'quotInteger t' k') square k'
+      in prim'shiftRInteger (4 * (4 * inverse 5 - inverse 239)) 20
+prim'longLn2 p
+  | p <= 320 = prim'shiftRInteger prim'ln2Bits (320 - p)
+  | otherwise = prim'shiftRInteger (2 * prim'atanhSeries (prim'quotInteger (prim'shiftLInteger 1 (p + 20)) 3) (p + 20)) 20
+
+-- atanh s.
+prim'atanhSeries :: Integer -> Int -> Integer
+prim'atanhSeries !s !p = go s s 1
+  where
+    !square = prim'shiftRInteger (s * s) p
+    go !t !r !k
+      | abs t <= 1 = r
+      | otherwise =
+          let !t' = prim'shiftRInteger (t * square) p
+              !k' = k + 2
+          in go t' (r + prim'quotInteger t' k') k'
+
+-- (e, k) with exp x = e * 2^(k - p).
+prim'longExp :: Integer -> Int -> (# Integer, Int #)
+prim'longExp !x !p =
+  let !ln2 = prim'longLn2 (p + 16)
+      !k = prim'floorDiv (prim'shiftLInteger x 17 + ln2) (2 * ln2)
+      !r = prim'shiftRInteger (prim'shiftLInteger x 16 - k * ln2) 16
+      !one = prim'shiftLInteger 1 p
+      go !t !s !n
+        | abs t <= 1 = s
+        | otherwise =
+            let !n' = n + 1
+                !t' = prim'quotInteger (prim'shiftRInteger (t * r) p) n'
+            in go t' (s + t') n'
+      !e = go one one 0
+  in (# e, prim'integerSmallVal k #)
+
+prim'floorDiv :: Integer -> Integer -> Integer
+prim'floorDiv n d =
+  let !q = prim'quotInteger n d
+  in if q * d > n then q - 1 else q
+
+prim'longExpm1 :: Integer -> Int -> Integer
+prim'longExpm1 x p = case prim'longExp x p of
+  (# e, k #) -> prim'shiftInteger e k - prim'shiftLInteger 1 p
+
+-- log (v * 2^(-s)).
+prim'longLog :: Integer -> Int -> Int -> Integer
+prim'longLog !v !s !p =
+  let !q = p + 20
+      !bits = prim'integerBits v
+      !m0 = prim'shiftInteger v (q - bits)
+      !one = prim'shiftLInteger 1 q
+      !low = m0 * m0 < prim'shiftLInteger 1 (2 * q - 1)
+      !m = if low then 2 * m0 else m0
+      !k = bits - s - (if low then 1 else 0)
+      !ratio = prim'quotInteger (prim'shiftLInteger (m - one) q) (m + one)
+  in prim'shiftRInteger (2 * prim'atanhSeries ratio q + prim'intToInteger k * prim'longLn2 q) 20
+
+-- atan (y / x) for y >= 0 and x >= 0, not both 0.
+prim'longAtan :: Integer -> Integer -> Int -> Integer
+prim'longAtan !y !x !p
+  | y > x = prim'shiftRInteger (prim'longPi p) 1 - prim'longAtan x y p
+  | otherwise =
+      let !q = p + 20
+          !one = prim'shiftLInteger 1 q
+          half !t = prim'quotInteger (prim'shiftLInteger t q) (one + prim'integerSqrt (one * one + t * t))
+          !t3 = half (half (half (prim'quotInteger (prim'shiftLInteger y q) x)))
+          !square = prim'shiftRInteger (t3 * t3) q
+          go !t !r !k !sign
+            | t == 0 = r
+            | otherwise =
+                let !t' = prim'shiftRInteger (t * square) q
+                    !k' = k + 2
+                    !d = prim'quotInteger t' k'
+                in go t' (if sign then r - d else r + d) k' (not sign)
+      in prim'shiftRInteger (go t3 t3 1 True) 17
+
+-- The sine and the cosine of x > 0.
+prim'longSinCos :: Double -> Int -> (# Integer, Integer #)
+prim'longSinCos !x !p =
+  let !e = prim'exponentField x - 1022
+      !q = p + (if e > 0 then e else 0) + 4
+      !fx = prim'fixed x q
+      !half = prim'shiftRInteger (prim'longPi (q + 1)) 2
+      !n = prim'quotInteger (2 * fx + half) (2 * half)
+      !r = prim'shiftRInteger (fx - n * half) (q - p)
+      !square = prim'shiftRInteger (r * r) p
+      go !t !s !k
+        | abs t <= 1 = s
+        | otherwise =
+            let !t' = negate (prim'quotInteger (prim'shiftRInteger (t * square) p) ((k + 1) * (k + 2)))
+            in go t' (s + t') (k + 2)
+      !one = prim'shiftLInteger 1 p
+      !s = go r r 1
+      !c = go one one 0
+      !quadrant = prim'integerSmallVal (n - prim'shiftLInteger (prim'shiftRInteger n 2) 2)
+      !ns = negate s
+      !nc = negate c
+  in case quadrant of
+      0 -> (# s, c #)
+      1 -> (# c, ns #)
+      2 -> (# ns, nc #)
+      _ -> (# nc, s #)
+
+-- The numerator and the shift of a finite x > 0: x = m * 2^(-s) with s >= 0.
+prim'overPower :: Double -> (# Integer, Int #)
+prim'overPower x = case prim'splitOdd x of
+  (# m, e #)
+    | e > 0 -> let !n = prim'shiftLInteger (prim'intToInteger m) e in (# n, 0 #)
+    | otherwise -> let !n = prim'intToInteger m
+                       !s = negate e
+                   in (# n, s #)
+
+-- The functions. Each one first gives the values that no computation can find.
+
+prim'exp :: Double -> Double
+prim'exp !x
+  | prim'absDouble x < 5.551115123125783e-17 = 1.0
+  | x > 746.0 = prim'infinity
+  | x < -746.0 = 0.0
+  | x /= x = x
+  | prim'absDouble x > 700.0 = long
+  | otherwise = case prim'expPart x 0.0 of
+      (# h, l, k #) ->
+        let !r = prim'certain h l (h * prim'error65)
+        in if r == r then r * prim'pow2 k else long
+  where
+    long = prim'long (\p -> case prim'longExp (prim'fixed x p) p of (# e, k #) -> (# e, p - k, prim'longError #))
+
+prim'expm1 :: Double -> Double
+prim'expm1 !x
+  | prim'absDouble x < 5.551115123125783e-17 = x
+  | x > 746.0 = prim'infinity
+  | x < -746.0 = -1.0
+  | x /= x = x
+  | prim'absDouble x > 700.0 = long
+  | otherwise = case prim'expm1Part x of
+      (# h, l #) ->
+        let !a = prim'absDouble h * prim'error63
+            !r = prim'certain h l (if prim'absDouble x >= 0.0054 then a + prim'error65 else a)
+        in if r == r then r else long
+  where
+    long = prim'long go
+    go p
+      | x > 60.0 = case prim'longExp (prim'fixed x p) p of
+          (# e, k #) -> (# e - prim'shiftRInteger (prim'shiftLInteger 1 p) k, p - k, prim'longError #)
+      | otherwise =
+          let !n = prim'truncDouble (x * 1.5) + 1
+          in (# prim'longExpm1 (prim'fixed x p) p, p, prim'shiftLInteger prim'longError (if n > 0 then n else 0) #)
+
+prim'log :: Double -> Double
+prim'log !x
+  | x > 0.0 =
+      if x == prim'infinity then x else if x == 1.0 then 0.0 else
+      case prim'logPart x 0.0 0 of
+        (# h, l #) ->
+          let !r = prim'certain h l (prim'absDouble h * prim'error64)
+          in if r == r then r else
+             case prim'overPower x of (# m, s #) -> prim'long (\p -> (# prim'longLog m s p, p, prim'longError #))
+  | x == 0.0 = negate prim'infinity
+  | x /= x = x
+  | otherwise = prim'nan
+
+prim'log1p :: Double -> Double
+prim'log1p !x
+  | prim'absDouble x < 5.551115123125783e-17 = x
+  | x > -1.0 =
+      if x == prim'infinity then x else
+      case prim'log1pPart x 0.0 of
+        (# h, l #) ->
+          let !r = prim'certain h l (prim'absDouble h * prim'error63)
+          in if r == r then r else
+             case prim'overPower (prim'absDouble x) of
+               (# m, s #) ->
+                 let !one = prim'shiftLInteger 1 s
+                     !v = if x < 0.0 then one - m else one + m
+                 in prim'long (\p -> (# prim'longLog v s p, p, prim'longError #))
+  | x == -1.0 = negate prim'infinity
+  | x /= x = x
+  | otherwise = prim'nan
+
+prim'sin, prim'cos, prim'tan :: Double -> Double
+prim'sin !x
+  | x < 0.0 = negate (prim'sin (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x == prim'infinity || x /= x = prim'nan
+  | otherwise = case prim'sinCosPart x of
+      (# h, l, _, _, err #) ->
+        let !r = prim'certain h l (prim'absDouble h * prim'error62 + err)
+        in if r == r then r else
+           prim'long (\p -> case prim'longSinCos x p of (# s, _ #) -> (# s, p, prim'longError #))
+prim'cos !x0
+  | x < 7.450580596923828e-9 = 1.0
+  | x == prim'infinity || x /= x = prim'nan
+  | otherwise = case prim'sinCosPart x of
+      (# _, _, h, l, err #) ->
+        let !r = prim'certain h l (prim'absDouble h * prim'error62 + err)
+        in if r == r then r else
+           prim'long (\p -> case prim'longSinCos x p of (# _, c #) -> (# c, p, prim'longError #))
+  where
+    !x = prim'absDouble x0
+prim'tan !x
+  | x < 0.0 = negate (prim'tan (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x == prim'infinity || x /= x = prim'nan
+  | otherwise = case prim'sinCosPart x of
+      (# sh, sl, ch, cl, err #) -> case prim'pairDiv sh sl ch cl of
+        (# h, l #) ->
+          let !t = sh / ch
+              !r = prim'certain h l (prim'absDouble h * prim'error61 + err * (1.0 + t * t) * 2.0)
+          in if r == r then r else prim'long go
+  where
+    go p = case prim'longSinCos x p of
+      (# s, c #) ->
+        let !q = prim'quotInteger (prim'shiftLInteger s p) c
+            !e = prim'quotInteger (prim'shiftLInteger prim'longError p) (abs c) * (abs (prim'shiftRInteger q p) + 2) + 1
+        in (# q, p, e #)
+
+prim'atan :: Double -> Double
+prim'atan !x
+  | x < 0.0 = negate (prim'atan (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x >= 1.152921504606847e18 = finish prim'halfPiHigh prim'halfPiLow prim'error59
+  | x /= x = x
+  | otherwise = case prim'atanPart x 0.0 1.0 0.0 of (# h, l #) -> finish h l (h * prim'error64)
+  where
+    finish h l e =
+      let !r = prim'certain h l e
+      in if r == r || x == prim'infinity then h + l else
+         case prim'overPower x of
+           (# m, s #) -> prim'long (\p -> (# prim'longAtan m (prim'shiftLInteger 1 s) p, p, prim'longError #))
+
+prim'asin, prim'acos :: Double -> Double
+prim'asin !x
+  | x < 0.0 = negate (prim'asin (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x <= 1.0 = case prim'besideOne x of
+      (# oh, ol #) -> case prim'atanPart x 0.0 oh ol of
+        (# h, l #) ->
+          let !r = prim'certain h l (h * prim'error64)
+          in if r == r then r else prim'long (\p -> case prim'longLegs x p of
+               (# m, other #) -> (# prim'longAtan m other p, p, prim'longError #))
+  | otherwise = prim'nan
+prim'acos !x
+  | a <= 1.0 =
+      if x == 1.0 then 0.0 else
+      case prim'besideOne x of
+        (# oh, ol #) -> case prim'atanPart oh ol a 0.0 of
+          (# h, l #) ->
+            if x > 0.0 then finish h l else
+            case prim'pairAdd (2.0 * prim'halfPiHigh) (2.0 * prim'halfPiLow) (negate h) (negate l) of
+              (# h', l' #) -> finish h' l'
+  | otherwise = prim'nan
+  where
+    !a = prim'absDouble x
+    finish h l =
+      let !r = prim'certain h l (h * prim'error63)
+      in if r == r then r else prim'long go
+    go p = case prim'longLegs a p of
+      (# m, other #) ->
+        let !v = prim'longAtan other m p
+        in (# (if x > 0.0 then v else prim'longPi p - v), p, prim'longError #)
+
+-- sqrt (1 - x^2).
+prim'besideOne :: Double -> (# Double, Double #)
+prim'besideOne x =
+  case prim'twoSum 1.0 (negate x) of
+    (# ah, al #) -> case prim'twoSum 1.0 x of
+      (# bh, bl #) -> case prim'pairMul ah al bh bl of
+        (# ph, pl #) ->
+          prim'pairSqrt ph pl
+
+-- Two numbers in the ratio of x and sqrt (1 - x^2).
+prim'longLegs :: Double -> Int -> (# Integer, Integer #)
+prim'longLegs x p
+  | x == 0.0 = (# 0, 1 #)
+  | otherwise = case prim'overPower x of
+      (# m, s #) ->
+        let !square = prim'shiftLInteger 1 (2 * s) - m * m
+            !other = prim'integerSqrt (prim'shiftLInteger square (2 * p))
+            !m' = prim'shiftLInteger m p
+        in (# m', other #)
+
+prim'sinh, prim'cosh, prim'tanh :: Double -> Double
+prim'sinh !x
+  | x < 0.0 = negate (prim'sinh (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x > 746.0 = prim'infinity
+  | x /= x = x
+  | x > 700.0 = long
+  | x < 1.0 =
+      case prim'expm1Part x of
+        (# eh, el #) -> case prim'pairAdd 1.0 0.0 eh el of
+          (# dh, dl #) -> case prim'pairDiv eh el dh dl of
+            (# qh, ql #) -> case prim'pairAdd eh el qh ql of
+              (# h, l #) ->
+                let !e = h * prim'error63
+                in finish h l (if x >= 0.0054 then e + prim'error63 else e) (-1)
+  | otherwise = case prim'expAndInverse x of
+      (# eh, el, ih, il, k #) -> case prim'pairAdd eh el (negate ih) (negate il) of
+        (# h, l #) -> finish h l (h * prim'error64) (k - 1)
+  where
+    finish h l e k =
+      let !r = prim'certain h l e
+      in if r == r then r * prim'pow2 k else long
+    long = prim'long (\p -> case prim'longExpInverse x p of
+      (# e, i, k #) -> (# e - i, p - k + 1, 2 * prim'longError #))
+prim'cosh !x0
+  | x < 7.450580596923828e-9 = 1.0
+  | x > 746.0 = prim'infinity
+  | x /= x = x
+  | x > 700.0 = long
+  | otherwise = case prim'expAndInverse x of
+      (# eh, el, ih, il, k #) -> case prim'pairAdd eh el ih il of
+        (# h, l #) ->
+          let !r = prim'certain h l (h * prim'error65)
+          in if r == r then r * prim'pow2 (k - 1) else long
+  where
+    !x = prim'absDouble x0
+    long = prim'long (\p -> case prim'longExpInverse x p of
+      (# e, i, k #) -> (# e + i, p - k + 1, 2 * prim'longError #))
+prim'tanh !x
+  | x < 0.0 = negate (prim'tanh (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x > 22.0 = 1.0
+  | x /= x = x
+  | otherwise =
+      case prim'expm1Part (2.0 * x) of
+        (# eh, el #) -> case prim'pairAdd eh el 2.0 0.0 of
+          (# dh, dl #) -> case prim'pairDiv eh el dh dl of
+            (# h, l #) ->
+              let !e = h * prim'error63
+                  !r = prim'certain h l (if x >= 0.0027 then e + prim'error65 else e)
+              in if r == r then r else prim'long (\p ->
+                   let !v = prim'longExpm1 (prim'fixed (2.0 * x) p) p
+                   in (# prim'quotInteger (prim'shiftLInteger v p) (v + prim'shiftLInteger 1 (p + 1)), p, 4 * prim'longError #))
+
+-- exp x and exp (-x), both over 2^k.
+prim'expAndInverse :: Double -> (# Double, Double, Double, Double, Int #)
+prim'expAndInverse x = case prim'expPart x 0.0 of
+  (# eh, el, k #) -> case prim'pairDiv 1.0 0.0 eh el of
+    (# h, l #) ->
+      let !p = prim'pow2 (negate k)
+          !ih = h * p * p
+          !il = l * p * p
+      in (# eh, el, ih, il, k #)
+
+prim'longExpInverse :: Double -> Int -> (# Integer, Integer, Int #)
+prim'longExpInverse x p = case prim'longExp (prim'fixed x p) p of
+  (# e, k #) ->
+    let !i = prim'shiftInteger (prim'quotInteger (prim'shiftLInteger 1 (2 * p)) e) (-2 * k)
+    in (# e, i, k #)
+
+prim'asinh, prim'acosh, prim'atanh :: Double -> Double
+prim'asinh !x
+  | x < 0.0 = negate (prim'asinh (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x == prim'infinity || x /= x = x
+  | x > 1.152921504606847e18 = case prim'logPart x 0.0 1 of (# h, l #) -> finish h l
+  | otherwise =
+      case prim'twoProduct x x of
+        (# qh, ql #) -> case prim'pairAdd 1.0 0.0 qh ql of
+          (# ah, al #) -> case prim'pairSqrt ah al of
+            (# rh, rl #) -> case prim'pairAdd 1.0 0.0 rh rl of
+              (# bh, bl #) -> case prim'pairDiv qh ql bh bl of
+                (# ch, cl #) -> case prim'pairAdd x 0.0 ch cl of
+                  (# uh, ul #) -> case prim'log1pPart uh ul of
+                    (# h, l #) ->
+                      finish h l
+  where
+    finish h l =
+      let !r = prim'certain h l (h * prim'error63)
+      in if r == r then r else prim'long (prim'longHyperbola x True)
+prim'acosh !x
+  | x > 1.0 =
+      if x == prim'infinity then x else
+      if x > 1.152921504606847e18 then (case prim'logPart x 0.0 1 of (# h, l #) -> finish h l) else
+      case prim'twoSum x (-1.0) of
+        (# th, tl #) -> case prim'pairAdd th tl 2.0 0.0 of
+          (# ah, al #) -> case prim'pairMul th tl ah al of
+            (# bh, bl #) -> case prim'pairSqrt bh bl of
+              (# rh, rl #) -> case prim'pairAdd th tl rh rl of
+                (# uh, ul #) -> case prim'log1pPart uh ul of
+                  (# h, l #) ->
+                    finish h l
+  | x == 1.0 = 0.0
+  | otherwise = prim'nan
+  where
+    finish h l =
+      let !r = prim'certain h l (h * prim'error63)
+      in if r == r then r else prim'long (prim'longHyperbola x False)
+prim'atanh !x
+  | x < 0.0 = negate (prim'atanh (negate x))
+  | x < 3.725290298461914e-9 = x
+  | x < 1.0 =
+      case prim'twoSum 1.0 (negate x) of
+        (# ah, al #) -> case prim'pairDiv (2.0 * x) 0.0 ah al of
+          (# uh, ul #) -> case prim'log1pPart uh ul of
+            (# h, l #) ->
+              let !r = prim'certain h l (h * prim'error63)
+              in if r == r then 0.5 * r else
+                 case prim'overPower x of
+                   (# m, s #) ->
+                     let !one = prim'shiftLInteger 1 s
+                     in prim'long (\p ->
+                          let !v = prim'quotInteger (prim'shiftLInteger (one + m) (p + 60)) (one - m)
+                          in (# prim'longLog v (p + 60) p, p + 1, prim'longError #))
+  | x == 1.0 = prim'infinity
+  | otherwise = prim'nan
+
+-- log (x + sqrt (x^2 + 1)), or with - 1 instead.
+prim'longHyperbola :: Double -> Bool -> Int -> (# Integer, Int, Integer #)
+prim'longHyperbola x plus p = case prim'overPower x of
+  (# m, s #) ->
+    let !one = prim'shiftLInteger 1 (2 * s)
+        !square = if plus then m * m + one else m * m - one
+        !v = prim'shiftLInteger m p + prim'integerSqrt (prim'shiftLInteger square (2 * p))
+    in (# prim'longLog v (s + p) p, p, prim'longError #)
+
+prim'power :: Double -> Double -> Double
+prim'power !x !y
+  | y == 0.0 || x == 1.0 = 1.0
+  | x /= x || y /= y = prim'nan
+  | x == 0.0 || a == prim'infinity =
+      let !big = (x == 0.0) == (y < 0.0)
+          !r = if big then prim'infinity else 0.0
+      in if odd' && (x < 0.0 || isNegativeZero x) then negate r else r
+  | prim'absDouble y == prim'infinity =
+      if a == 1.0 then 1.0 else if (a > 1.0) == (y > 0.0) then prim'infinity else 0.0
+  | x > 0.0 = prim'powerPositive x y
+  | odd' = negate (prim'powerPositive a y)
+  | prim'isWhole y = prim'powerPositive a y
+  | otherwise = prim'nan
+  where
+    !a = prim'absDouble x
+    !odd' = prim'isOdd y
+
+prim'isWhole, prim'isOdd :: Double -> Bool
+prim'isWhole y = prim'absDouble y >= 4503599627370496.0 || prim'intToDouble (prim'truncDouble y) == y
+prim'isOdd y =
+  prim'absDouble y < 9007199254740992.0 && prim'isWhole y && prim'andInt (prim'truncDouble y) 1 == 1
+
+prim'powerPositive :: Double -> Double -> Double
+prim'powerPositive !x !y =
+  let !exact = prim'exactPower x y
+  in if exact == exact then exact else case prim'logPart x 0.0 0 of
+      (# h, l #) -> prim'powerFromLog x y h l
+
+-- x ** y, where h + l is log x.
+prim'powerFromLog :: Double -> Double -> Double -> Double -> Double
+prim'powerFromLog !x !y !h !l
+  | size > 746.0 = prim'infinity
+  | size < -800.0 = 0.0
+  | prim'absDouble size < 2.7755575615628914e-17 = 1.0
+  | x < 2.2250738585072014e-308 || ay < 8.673617379884035e-19 || ay > 1.8446744073709552e19
+      || prim'absDouble size >= 700.0 = long
+  | otherwise =
+      case prim'twoProduct h y of
+        (# ph, pl #) -> case prim'quickSum ph (pl + l * y) of
+          (# th, tl #) -> case prim'expPart th tl of
+            (# eh, el, k #) ->
+              let !r = prim'certain eh el (eh * (prim'error65 * (1.0 + prim'absDouble th)))
+              in if r == r then r * prim'pow2 k else long
+  where
+    !size = h * y
+    !ay = prim'absDouble y
+    long = prim'long (prim'longPower x y)
+
+prim'longPower :: Double -> Double -> Int -> (# Integer, Int, Integer #)
+prim'longPower x y p =
+  case prim'overPower x of
+    (# m, s #) -> case prim'overPower (prim'absDouble y) of
+      (# n, t #) ->
+        let !e = prim'exponentField y - 1022
+            !guard = if e > 0 then e else 0
+            !size = prim'longLog m s (p + guard) * (if y < 0.0 then negate n else n)
+        in case prim'longExp (prim'shiftRInteger size (guard + t)) p of
+            (# v, k #) -> (# v, p - k, 4 * prim'longError #)
+
+-- x ** y for x > 0 when it has at most 54 significant bits, and NaN otherwise. Only then may it
+-- be halfway between two Doubles.
+prim'exactPower :: Double -> Double -> Double
+prim'exactPower !x !y =
+  case prim'splitOdd x of
+    (# m, e #) -> case prim'splitOdd (prim'absDouble y) of
+      (# n, t #) ->
+        prim'exactRoots m e n t (y < 0.0)
+
+prim'exactRoots :: Int -> Int -> Int -> Int -> Bool -> Double
+prim'exactRoots !m !e !n !t !inverse
+  | t < 0 =
+      let !r = prim'truncDouble (prim'sqrtDouble (prim'intToDouble m))
+      in if r * r /= m || prim'andInt e 1 == 1 then prim'nan
+         else prim'exactRoots r (prim'shiftRInt e 1) n (t + 1) inverse
+  | m == 1 =
+      if e == 0 then 1.0
+      else if t > 12 || n > 4096 then (if (e < 0) == inverse then prim'infinity else 0.0)
+      else let !k = e * prim'shiftLInt n t in prim'nearestDouble 1 (if inverse then negate k else k)
+  | inverse || t > 6 || n > 54 = prim'nan
+  | otherwise =
+      let !a = prim'shiftLInt n t
+      in if a > 54 then prim'nan else prim'smallPower m e a a 1
+
+prim'smallPower :: Int -> Int -> Int -> Int -> Int -> Double
+prim'smallPower !m !e !a !i !v
+  | i == 0 = prim'nearestDouble (prim'intToInteger v) (e * a)
+  | v > prim'quotInt 18014398509481983 m = prim'nan
+  | otherwise = prim'smallPower m e a (i - 1) (v * m)
+
+-- atan2 of the Haskell report, as GHC.Float writes it.
+prim'atan2 :: RealFloat a => a -> a -> a
+prim'atan2 y x
+  | x > 0 = atan (y / x)
+  | x == 0 && y > 0 = pi / 2
+  | x < 0 && y > 0 = pi + atan (y / x)
+  | (x <= 0 && y < 0) || (x < 0 && isNegativeZero y) || (isNegativeZero x && isNegativeZero y) =
+      negate (prim'atan2 (negate y) x)
+  | y == 0 && (x < 0 || isNegativeZero x) = pi
+  | x == 0 && y == 0 = y
+  | otherwise = x + y
+
+-- Written by scripts/check-float-functions.py tables (ADR 0181).
+
+-- 2^(i / 64), as 2 Doubles for each i.
+prim'expTable :: Packed
+prim'expTable =
+  "C?p@@@@@@@@@@@@@@@@@@@C?pKIh~]xAaKqqdHMSVpa]C?pV[CSEXUtCrM\\~Jd][QeC?patTX]YoHCqaakyKlhS?\
+  \C?pmUal~XdOCrXibyJwFDKC?px~prt}FbCq@Na\\gqWmSC?qDpGPDemQKrVqQ@yQIlzC?qPijnjRw`KrSK{~Z|SZ^\
+  \C?q\\k`|_UE{KrAdDFyuxivC?qhuok[|muCrNVtq{RVcdC?quH\\qZKfjCr^@Vx@hfP|C?rAcnHXhsVCrMqwVARhRU\
+  \C?rNGin]VHxCrYlGzvqpUsC?rZtUexgs]CrBoSNYPNgYC?rgiwuG}{aCrFDnbokQIUC?rthVfy@LKCrP@d]TvtGU\
+  \C?sAoxJL[\\UCrF}FkRLXKdC?sO@brYA[?CrSIrFDMeffC?s\\Z\\wNjgKKrVNnj?PnkbC?si}ltyY?wKquyC[VX_Wc\
+  \C?swjYLDcPbCrJv`dQ|Iz|C?tE`ha}rxjKq^|vd\\LIIxC?tS`a`XXdmCqHfwhD{xCPC?tajJupSsPCqspZNvdFKp\
+  \C?to}kUMbhgCq}Py^o{DKbC?t~[IvgRrgKrTlpgRVU_cC?uMBmVgT~BKr@^kx]lSrmC?u[t\\vmR_ZCrYnrpAGYNm\
+  \C?ujp_]REPiCrVLdpEQd^mC?uyv|UkREHCr[iodp`NY^C?vIGzpNeVEKrS`|E~PKRWC?vXcbBURHeKr[m`fGVQpt\
+  \C?vhIyf_soMKr[wSPSlfQVC?vw{H|YQhoKqkocihOHbkC?wGwWh{E}tKrA[d^FbGjYC?wW~mVPf_IKrPIEeWLVwS\
+  \C?whQQszpFGKrDEW_nAIdoC?wxoLvstybCqpWPJzEWe~C?xIXfYSLxSKr]SAwTESKXC?xZMf[QIKmKr_qob[uOZz\
+  \C?xkNUBJjC[CrVz_EVadlgC?x|ZzYEW\\vCrEsANbxy]lC?yMs^ps\\WeKqgW|^AmWz|C?y_XJ_wdyPKr]FEm|FxWQ\
+  \C?yqIFBh?BPCq|_DZp\\_J~C?zCFY{W^UeKrSVTe]GMTsC?zUPNrObU]Kr]Kv{[cTGaC?zgfmU^_v?CrP~ldN}?tq\
+  \C?zzI~YVmNmCrWh\\ttW\\rAC?{LzJxSqW{Kqb`ExpaM\\HC?{_w[r~uyGKquVD}~UJp{C?{sAzPR|GRCrBO]AzKYzD\
+  \C?|FYo]aUJ\\CrADFVITDc]C?|Y?DnU}EKCrRbDw?RCrmC?|mrC\\{yAiCqu@|oQzTg[C?}AruJAxe|Kr\\oC]C^Wj\\\
+  \C?}VAc\\~zRGCrB{PKWVs\\GC?}j^XCvsJECr\\HpAi[[TrC?}?I\\s^ym_KrQi\\uOFDm\\C?~TB{gbs?vCrCghf@j\\rO\
+  \C?~iJ~biICZKr^gBLWgBbSC?~~aonXUhgCr]q?RFiKZpC??TGY[[dU@CrYt~DmvJFKC??i|FAgiCXCrGREOsiYL^"#
+
+-- sin (i * pi / 128), as 2 Doubles for each i.
+prim'sinTable :: Packed
+prim'sinTable =
+  "@@@@@@@@@@@@@@@@@@@@@@C~YHUWwhvY~Ko{GVLIF`DpC~iGvWqC]`TKpiDktMUijPC~ruRBRsagvKqIhHbhovll\
+  \C~yEzZ|J[PlKp~IqcR[mZHC~?UdyVjWLNCqJIpQrfnUmC?BrAAncfDzCqQL@BhfaG`C?ExaQDbs?FCqeL_}wg]kF\
+  \C?H~K`|ZZXKKqb[Qfy?xvBC?LBxIj_d}cKpZ|TN^TaduC?OF_e{HU|[KqdK^{qGZKDC?QD]Ibl_YwCqxILHJmzjZ\
+  \C?Re@XnuY|FKquthvbqFDmC?TDurTEvXACqprWqJ~bTXC?Ucyiujq?]Kp^?\\CUcOX`C?WBHTp~dV_KqtRqg`adq]\
+  \C?X_^JfkjecKqgKNwSuZXPC?Y{weCjNvJCqfvhDiB}nkC?[WQ@IxUs@CqelvKKetFCC?\\qfzYL\\Q^CqVaPyYpw~O\
+  \C?^JutxAoX{Cq^CXd]OFaAC?_bzS[~IjzKpr{A?AmwZxC?`\\x^YHo?nKrJV`ECQtAlC?aGkMTFtlcKrN|cmij~Sq\
+  \C?aqslykfcHCrKI]tf_vX@C?b[PULwQK_KrEvgP~|w\\LC?cC?_|xW@uKqn?LXf}tioC?ck?hiHEByCq~ObWceTed\
+  \C?dSOLeBQwVCqhAvhl?\\ZsC?dylj{x~WiCqcpiOmskLgC?e_VdtcNr`KrGUrBYJ?nrC?fDK]UGRs_KqrT[MR?rhw\
+  \C?fhIyf_soMKrKwSPSlfQVC?gKP`w{?~VCr@uN|OGYE\\C?gm]|bZj~oKqp}S^lwpkWC?hNpxK?y]nKqv}BCxzcQu\
+  \C?hoHAkEQ]AKrBq^DntSMmC?iNbIIdfO{CrCuAfiHM|KC?il~AG|x]AKrCCnJF\\RQtC?jJZ^`Qb^BKqqJKlAW_Eu\
+  \C?jfvXiCjFcCpy}cChmmkHC?kBPiXEPH@KrIImhpC?sNC?k\\hMEFVx~KrKqi|rSfuaC?ku|Bl[yTjKrHIZ\\rkG@J\
+  \C?lNKKq`KvqKqvxKEu_HtGC?leTlaMAGuKqR~wX^eFXCC?l{WktOL]sKq^^vnujubnC?mPSSQS\\dzKrD{uJUtekr\
+  \C?mdFoOLhuFCqtU~XPHqkBC?mvqNvsLH|CrHOC_FDGvsC?nHRDD}h[eKr@EL]lDfTgC?nXhclRNDRKqaZu[raG]T\
+  \C?ngtEVqbwZCrGXKGbx?`^C?nutCgZDecCq~`l^Q}YsBC?oBg{{dcCWCquKGk\\ZtfIC?oNONlYNVIKq}^z~uGwKf\
+  \C?oXi_O}urpCquXa\\jMa?SC?oavSz\\TniCqzleYwc?rvC?oiuU?BJTWKrGhJcJDu\\_C?opfQpxY?SCrA{HYh{Jsn\
+  \C?ovHvctRTfKrH__XwbAGGC?oz\\vm@X`zCqeH^sPqgxuC?o}bGc^Vu~KqlU{pnIJhUC?o?Xa`aLtMKrAMTuEUnSK\
+  \C?p@@@@@@@@@@@@@@@@@@@"#
+
+-- atan (i / 64), as 2 Doubles for each i.
+prim'atanTable :: Packed
+prim'atanTable =
+  "@@@@@@@@@@@@@@@@@@@@@@C~O?uU[nwJ[KpbHLN]S_}PC~_?UV{jWXeKpu{DLTQIDlC~g~xFDLMhjKpH[ocweODE\
+  \C~o}UnwKOwjKp|dtvFtc|]C~s}Y|N_EV]CqZqLxhW_aGC~w{a`f@oDOKq\\~vULCCvXC~{xyz~[p_CCq_^x|ihEfG\
+  \C~?u[jZkB}nKqLtwZF]`pWC?Ax_k{AC\\gKqKREdTvl~LC?Cun{hqfIlCqfFclLzR`[C?ErXD^OlIjKqPUJll@P|}\
+  \C?GnWmKselBCqSQ{Bt~HGJC?Iijci[HXfCqL}`GgmCRNC?KdM]RdfBbCpa^qCRxNVkC?M]}W_HE\\vCqlYHtUMEe~\
+  \C?OVwWyKHC]Cqhjvx|}z~}C?Pg\\VWvFMbCqvKd\\yCKaeC?Qb?VcB?ExCqcCJQtbqoyC?R^C\\`U~}FKqp]|wS[_rA\
+  \C?SXg\\wA~oLKqiXzUDmgKXC?TRjPvpj|JKquu^P|U[NzC?ULJvYT\\uJKqbUfR@bDBBC?VEHPCB\\?bKqz\\e\\U\\Q|@\
+  \C?V}aeAyM{qKq|Xzkf}ndXC?WuVAKX{OwCqvgHa\\JrRZC?XldtyRaleCq{[Pnc]H~hC?YcMUESVlXCqyylfH?Piw\
+  \C?ZYN{CsBO}KqrS^p[TK_?C?[NiD]ieqlCqzxX^qreA@C?\\C[SISlgpKq|p\\ypdtptC?\\weMCKAMQKqzKOiDFOFm\
+  \C?]kF\\EX[mOCqzJw|bKvWbC?^]~m?EuhtCqpySwAosPuC?_PMtKUAPXKqjNYK\\NBhcC?`@yqspZPLKrKLleIr]VS\
+  \C?`YWzTvsCPKq}Vte_XtgfC?`qaQ[VtOZCqY]OhSmTAOC?aIUv[~}JiKqRoZ{apNxuC?a`ujHogpSCrLXasl@LLA\
+  \C?ax@nkwoztKqYJM|h^fZOC?bNwGbsIyjCqlPar_NBINC?beXyYLHxqKqpggNpqlBGC?b{fJDAloJCrLWUz_|L~M\
+  \C?cQ_@\\sc^{CrA@aDwqqDBC?cgCd\\uA\\ZKrBLDLqvK}FC?c|S~xgi[tCq~sxmIIdSpC?dQPY[^UmVKq?]m@VOwgH\
+  \C?dex~cIi{aCqrPYjG|jQXC?dzMy[mnpDCrDhsv~lwelC?eNOU{bPX_KrAnwRkveHLC?ea}`_\\r~{Kquy\\gXqZeP\
+  \C?euXfGEilXCq`@hyKq^_JC?fH`tQWWnNKqbmxTuCncAC?f[VXyH~BGKqvzf?kzKnzC?fmybRBsvYKrJ`CaabLTN\
+  \C?g@J_E^DXtKqxpttejm{vC?gRI^OnhxOCqGljXVVHRaC?gcvn}WSE^CrDAjBI`C]@C?guR`hgzBSCrEXHH^Ksji\
+  \C?hF]BwEXiMKq{}vHit{dWC?hWVeW[LKECqfmfy?rKcCC?hg?W?U?GxKrEVyi^Ewh[C?hxWjigLA^Kq~pXJkAB}a\
+  \C?iH_mTQBtXCrAibXsEEpG"#
+
+-- A number r near 128 / (i + 90.5), and - log r, as 3 Doubles for each i.
+prim'logTable :: Packed
+prim'logTable =
+  "C?vh@@@@@@@K?VKHKrn\\^UKqgmz~QTpCeC?vX@@@@@@@K?U]g\\WQUilKquIjvr`vXLC?vH@@@@@@@K?Toe~U]wba\
+  \CqbV[M[AHD}C?uz@@@@@@@K?TFyP\\s`onKqv?lF|@w[vC?ul@@@@@@@K?S]rYbo}a[CqKUbgXDWwgC?u\\@@@@@@@\
+  \K?RnS@znIteCqxekW}aRkTC?uN@@@@@@@K?RDRUYaaXLCqx]Euj||TKC?u@@@@@@@@K?QYurkjzXNKplyczkbC\\W\
+  \C?tr@@@@@@@K?Pn|s[CRR}CqjYgQFPIR@C?tf@@@@@@@K?PItwA[BLoKqnb\\~CWB^@C?tX@@@@@@@K?N|JwKwEdv\
+  \Kqdac^UC\\HMC?tL@@@@@@@K?Mp[r`j~q}KqhMLTYfK[|C?s~@@@@@@@K?LWKiTNnPeCqfHSRzlCcXC?sr@@@@@@@\
+  \K?KIy_nQcHLCqaT`v`EQswC?sf@@@@@@@K?I{xOR]ihtCqV}g|yo?NeC?sZ@@@@@@@K?HmF~BHvI[Kq_HPK]_IKl\
+  \C?sN@@@@@@@K?G]dpRcrDgKqbPMGgctSNC?sD@@@@@@@K?FZluB\\juQCqPd@yNGjbrC?rx@@@@@@@K?EInWch[Px\
+  \CqgQo~JQptzC?rn@@@@@@@K?DEhJ?\\go@CqAp`_aIrX[C?rb@@@@@@@K?BsJCu}_IQCqnLcW~H?@VC?rX@@@@@@@\
+  \K?AmrkUKv^`KqT`pHt\\lutC?rN@@@@@@@K?@guX^yqgCKq_T]TErpmvC?rB@@@@@@@K~~fKUIYqQgKq]HgECiZfX\
+  \C?qx@@@@@@@K~|WeROV|]CKpuua_o`VFqC?qn@@@@@@@K~zGoGXAasTKpw[_e{rq]?C?qf@@@@@@@K~xSobXzB`j\
+  \KqI[\\mDFyHgC?q\\@@@@@@@K~vAebiMuCDCqSbDVNpamjC?qR@@@@@@@K~snGVXl[[nCpeeJrcDi^cC?qH@@@@@@@\
+  \K~qYS[nhwkaCpwgZOhpbsZC?q@@@@@@@@K~oBcC@DVJfKqHWsI\\V{kMC?pv@@@@@@@K~jS~g?h}HuCpR`PBddvZt\
+  \C?pn@@@@@@@K~f_ySpeKvXKp?OgyNukKVC?pf@@@@@@@K~bi~pbENasKphaVz\\@^[]C?p\\@@@@@@@K~[g|@gkyFX\
+  \Copkfdbg\\ahC?pT@@@@@@@K~SsjQCQjUuCpPrujPJsh\\C?pL@@@@@@@K~GwD]_`PiwCpQ[WZGt}|aC?p@@@@@@@@\
+  \@@@@@@@@@@@@@@@@@@@@@@C?p@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@C?oh@@@@@@@C~HIDbcbJJjCpPRqXS_pf`\
+  \C?oX@@@@@@@C~TLjdef@sAKpxsZ|y@DFRC?oH@@@@@@@C~\\X}KlEJkrKp|xCBfakvFC?n|@@@@@@@C~aR^Od@EjM\
+  \KpeMHKQ~]_WC?nl@@@@@@@C~e\\UqL@|{oKpkoxclTAmVC?n\\@@@@@@@C~ihX^u\\}y|KqGIvIlakNkC?nP@@@@@@@\
+  \C~lrwOMw[KLKqNROlE@N?TC?n@@@@@@@@C~paYbugchGKq]upBY@k|rC?mt@@@@@@@C~rHGm\\^ER^Kq\\pOoNDDzj\
+  \C?md@@@@@@@C~tRExCv}~mCqQncRZk[qnC?mX@@@@@@@C~uzUiMeyGKCq_NGQ\\WDTJC?mH@@@@@@@C~xFWxoPNOp\
+  \Cp{grw?onuCC?l|@@@@@@@C~ypLLmSRUHCqOlKx|sATrC?lp@@@@@@@C~{ZlbMkUl\\Kq@AW{mGJV_C?ld@@@@@@@\
+  \C~}Ey^HHYMdCqIvo__]jtjC?lX@@@@@@@C~~qsfCBaD`KqJJ?fQ^@t?C?lH@@@@@@@C?@aYbugchGKqmupBY@k|r\
+  \C?k|@@@@@@@C?AXL`BRr^qKqbuV?vGBo{C?kp@@@@@@@C?BOWDjR\\HBKqfxxEaAQuiC?kd@@@@@@@C?CFyeMNd~E\
+  \Kq\\QqZ}?@sIC?kX@@@@@@@C?C~tVefRcLKqma~ZcUMAVC?kL@@@@@@@C?DwGnI^|GHKqiI}Qx@|WtC?kD@@@@@@@\
+  \C?E\\wsI@Xs]Cqd}M\\P?lNNC?jx@@@@@@@C?FUtz~cALzKp}MOCtXaomC?jl@@@@@@@C?GOKdGS}EMKqeHZ@@mL|A\
+  \C?j`@@@@@@@C?HH|EeTZOBKqaHrsgB~^AC?jT@@@@@@@C?ICFvy?KsYCq`UD\\yPZvYC?jL@@@@@@@C?IjG^Mzzhx\
+  \CqoQ}?X\\_a?C?j@@@@@@@@C?Jd~t|bmgcCqkroj]zWHCC?it@@@@@@@C?K`Q\\pnBORCpzCn\\uv_ClC?il@@@@@@@\
+  \C?LHBbkE?ftCqoDZhxTzWqC?i`@@@@@@@C?MDC_rYUy{CqfAbddIGFbC?iX@@@@@@@C?MlSvpuHe@CqZhQuI~Vry\
+  \C?iL@@@@@@@C?NiDR_AJkuKqmLyFZnTAtC?iD@@@@@@@C?OQtlSS_HiKqR_G_^uvjmC?hx@@@@@@@C?PGjyVIlZQ\
+  \KqA`iB}JSKbC?hp@@@@@@@C?P\\Sa`SUabCq|vq[mSiDxC?hh@@@@@@@C?PqBugXVKcCqQXl^]WQGnC?h\\@@@@@@@\
+  \C?QPV_oMg^CCp^BSZkuOinC?hT@@@@@@@C?QeVt{f|KzCqwn]ZMTJE]C?hL@@@@@@@C?Qz^EgbIgtCquDlMtfayN\
+  \C?h@@@@@@@@C?RZVHQMMnRCq~Cok]g[@kC?gx@@@@@@@C?RooA|wIMTKqxKZu?vFBHC?gp@@@@@@@C?SEOGatusd\
+  \KqsuidIy\\O\\C?gh@@@@@@@C?SZv]voaDWKqSIOCh`xVNC?g`@@@@@@@C?SpeIwLsFDKqrkR_eBh{FC?gT@@@@@@@\
+  \C?TQYG`Ty}IKqrlRTd^p~eC?gL@@@@@@@C?TgZ_soLP_KqiedhVcLkJC?gD@@@@@@@C?T}c_kni`PKqucKLRRyIE\
+  \C?f|@@@@@@@C?UStL[^~FiKqzkOv{vkdTC?ft@@@@@@@C?UjLk[om~aKq^[Bo_l~@wC?fl@@@@@@@C?V@mBJ|IGl\
+  \KqVzIHLB[\\?C?fd@@@@@@@C?VWUVMSN@KKqwXEiGRD`J"#
+
+-- The words of 32 bits of 2 / pi, below the point.
+prim'twoOverPi :: Packed
+prim'twoOverPi =
+  "Bb~XMnANQATiC|Iu_QCuMMw@C[XiVY@|PyAAC~TVNkC^n|UaBwIFxzABS]K`@FRR{j@ItYH\\C~G^l\\BqJZ\\~Ch`c\
+  \Wu@nntRDCigG@fBtWwyA@yd]XyBCTsgtB\\aE~KB}~R`{@_~I_?C^AY`OCoKqFKAZBft_AmMg{O@grpfwAOQc}fB^\
+  \W~hmAuI{kGCky_E{@}AsgwBJTiKjAk~u~q@_cUtHAV@sAFC|^vnkCps{p`BZ}CX]BixyEa"#
+
+prim'expPoly :: Double -> Double
+prim'expPoly !z = 0.5 + z * (0.16666666666666666 + z * (0.041666666666666664 + z * (0.008333333333333333 + z * (0.001388888888888889 + z * (0.0001984126984126984)))))
+
+prim'expm1Poly :: Double -> Double
+prim'expm1Poly !z = 0.16666666666666666 + z * (0.041666666666666664 + z * (0.008333333333333333 + z * (0.001388888888888889 + z * (0.0001984126984126984 + z * (2.48015873015873e-5)))))
+
+prim'logPoly :: Double -> Double
+prim'logPoly !z = 0.3333333333333333 + z * ((-0.25) + z * (0.2 + z * ((-0.16666666666666666) + z * (0.14285714285714285 + z * ((-0.125) + z * (0.1111111111111111 + z * ((-0.1))))))))
+
+prim'sinPoly :: Double -> Double
+prim'sinPoly !z = (-0.16666666666666666) + z * (0.008333333333333333 + z * ((-0.0001984126984126984) + z * (2.7557319223985893e-6)))
+
+prim'cosPoly :: Double -> Double
+prim'cosPoly !z = (-0.5) + z * (0.041666666666666664 + z * ((-0.001388888888888889) + z * (2.48015873015873e-5)))
+
+prim'atanPoly :: Double -> Double
+prim'atanPoly !z = (-0.3333333333333333) + z * (0.2 + z * ((-0.14285714285714285) + z * (0.1111111111111111 + z * ((-0.09090909090909091)))))
+
+prim'expStep1 :: Double
+prim'expStep1 = 0.010830424696223417
+
+prim'expStep2 :: Double
+prim'expStep2 = 2.572804622327669e-14
+
+prim'expInverse :: Double
+prim'expInverse = 92.33248261689366
+
+prim'ln2High :: Double
+prim'ln2High = 0.6931471805598903
+
+prim'ln2Low :: Double
+prim'ln2Low = 5.497923018708371e-14
+
+prim'sinStep1 :: Double
+prim'sinStep1 = 0.024543692605220713
+
+prim'sinStep2 :: Double
+prim'sinStep2 = 9.495469541099947e-13
+
+prim'sinStep3 :: Double
+prim'sinStep3 = 3.159791013743673e-23
+
+prim'sinInverse :: Double
+prim'sinInverse = 40.74366543152521
+
+prim'halfPiHigh :: Double
+prim'halfPiHigh = 1.5707963267948966
+
+prim'halfPiLow :: Double
+prim'halfPiLow = 6.123233995736766e-17
+
+prim'error59 :: Double
+prim'error59 = 1.734723475976807e-18
+
+prim'error61 :: Double
+prim'error61 = 4.336808689942018e-19
+
+prim'error62 :: Double
+prim'error62 = 2.168404344971009e-19
+
+prim'error63 :: Double
+prim'error63 = 1.0842021724855044e-19
+
+prim'error64 :: Double
+prim'error64 = 5.421010862427522e-20
+
+prim'error65 :: Double
+prim'error65 = 2.710505431213761e-20
+
+prim'error100 :: Double
+prim'error100 = 7.888609052210118e-31
+
+prim'error122 :: Double
+prim'error122 = 1.88079096131566e-37
+
+-- pi * 2^1344 and ln 2 * 2^320, within a few units.
+prim'piBits, prim'ln2Bits :: Integer
+prim'piBits = 1206324213383939840696634116286651848215022345688702202376703220819767595268758684156585649967149558867832323082704241817889652255773754136693280112885318651030753694189591781734890848659469128031880703048430441823841360221592277583113316471926870348450310552557873337944102108547653240345554066092170635375836863873409065872218117596698325684231746958399421338137312656819286876349290050405823060640948243
+prim'ln2Bits = 1480553391661173448385607439722553250922680800745876974795605978609098082859138712941075737848984
+
+-- The end of the tables.
+
 -- Double ----------------------------------------------------------------------------
 
-instance RealFloat Double where
-  isNaN x = x /= x
-  isInfinite x = x /= 0.0 && x == x * 2.0
-  isNegativeZero x = x == 0.0 && 1.0 / x < 0.0
-
 -- `show` of a Double as GHC writes it: the shortest digits that read back as the same
--- number (floatToDigits of GHC.Float, after Burger and Dybvig), in positional notation
--- for 0.1 <= x < 10^7 and in scientific notation otherwise. The intermediate
--- representation has no conversion from a Double to a string, so this is written here
--- on top of the arithmetic builtins.
+-- number, in positional notation for 0.1 <= x < 10^7 and in scientific notation otherwise.
 prim'showDouble :: Double -> String
-prim'showDouble x = showFloating 53 (-1074) x
+prim'showDouble x = prim'showFloating 53 (-1074) x
 
 -- `show` of a Float: the shortest digits that read back as the same binary32 number.
 prim'showFloat :: Float -> String
-prim'showFloat x = showFloating 24 (-149) (prim'floatToDouble x)
+prim'showFloat x = prim'showFloating 24 (-149) (prim'floatToDouble x)
 
 -- `show` of a number of the binary format with p digits in the significand and the least
 -- exponent minE of the last digit.
-showFloating :: Int -> Int -> Double -> String
-showFloating p minE x
-  | isNaN x = "NaN"
-  | isInfinite x = if x < 0.0 then "-Infinity" else "Infinity"
-  | x < 0.0 || isNegativeZero x = '-' : showPosFloating p minE (negate x)
-  | otherwise = showPosFloating p minE x
+prim'showFloating :: Int -> Int -> Double -> String
+prim'showFloating p minE !x
+  | x /= x = "NaN"
+  | x == prim'infinity = "Infinity"
+  | prim'doubleToBits x < 0 = '-' : prim'showFloating p minE (negate x)
+  | otherwise = case prim'decodeDouble x of
+      (m, e) -> case prim'decimalDigits p minE (prim'shiftRInteger m (53 - p)) (e + 53 - p) of
+        (is, k) -> prim'showShortest (map (\d -> prim'chr (d + 48)) is) k
 
-showPosFloating :: Int -> Int -> Double -> String
-showPosFloating p minE x =
-  let (is, e) = floatToDigits p minE x
-      ds = map (\d -> prim'chr (d + 48)) is
-  in if e < 0 || e > 7 then showDigitsExp ds e else showDigitsFixed ds e
+prim'showShortest :: String -> Int -> String
+prim'showShortest ds e
+  | e < 0 || e > 7 = prim'showExponent ds e
+  | otherwise = prim'showPositional ds e
 
-showDigitsExp :: String -> Int -> String
-showDigitsExp ds e = case ds of
+prim'showExponent :: String -> Int -> String
+prim'showExponent ds e = case ds of
   "0" -> "0.0e0"
   [d] -> d : ".0e" ++ prim'showInt (e - 1)
-  (d:ds') -> d : '.' : ds' ++ "e" ++ prim'showInt (e - 1)
-  [] -> "0.0e0"
+  d:rest -> d : '.' : rest ++ "e" ++ prim'showInt (e - 1)
+  [] -> ""
 
-showDigitsFixed :: String -> Int -> String
-showDigitsFixed ds e
+prim'showPositional :: String -> Int -> String
+prim'showPositional ds e
   | e <= 0 = "0." ++ replicate (negate e) '0' ++ ds
-  | otherwise = fixedGo e "" ds
+  | otherwise = go e ds
+  where
+    go 0 rest = '.' : (if null rest then "0" else rest)
+    go n [] = '0' : go (n - 1) []
+    go n (d:rest) = d : go (n - 1) rest
 
-fixedGo :: Int -> String -> String -> String
-fixedGo 0 s rs = digitsOrZero (reverse s) ++ '.' : digitsOrZero rs
-fixedGo n s [] = fixedGo (n - 1) ('0' : s) []
-fixedGo n s (r:rs) = fixedGo (n - 1) (r : s) rs
+-- The shortest digits of f0 * 2^e0 in the base, and the place of the point before them, as
+-- floatToDigits of GHC.Float finds them (after Burger and Dybvig). f0 has p digits unless it is
+-- 0. The place is at least guess. The caller finds the guess, so that `show` does not need `log`.
+prim'floatToDigits :: Integer -> Int -> Int -> Int -> Integer -> Int -> ([Int], Int)
+prim'floatToDigits !base !guess !p !minE !f0 !e0
+  | f0 == 0 = ([0], 0)
+  | otherwise = case start of
+      (# r, s, up, down #) ->
+        let !k = prim'digitsFixup base r s up guess
+        in if k >= 0 then (prim'digitsFrom base r (s * base ^ k) up down, k)
+           else let !b = base ^ negate k
+                in (prim'digitsFrom base (r * b) s (up * b) (down * b), k)
+  where
+    !n = if minE > e0 then minE - e0 else 0
+    !f = prim'shiftRInteger f0 n
+    !e = e0 + n
+    !least = f == prim'shiftLInteger 1 (p - 1)
+    start
+      | e >= 0 =
+          let !be = prim'shiftLInteger 1 e
+          in if least then (# prim'shiftLInteger f (e + 2), 4, 2 * be, be #)
+             else (# prim'shiftLInteger f (e + 1), 2, be, be #)
+      | e > minE && least = (# 4 * f, prim'shiftLInteger 1 (2 - e), 2, 1 #)
+      | otherwise = (# 2 * f, prim'shiftLInteger 1 (1 - e), 1, 1 #)
 
-digitsOrZero :: String -> String
-digitsOrZero [] = "0"
-digitsOrZero ls = ls
+-- The decimal digits, with the estimate of GHC.
+prim'decimalDigits :: Int -> Int -> Integer -> Int -> ([Int], Int)
+prim'decimalDigits !p !minE !f0 !e0 =
+  let !size = p - 1 + e0
+      !q = prim'quotInt (size * 8651) 28738
+  in prim'floatToDigits 10 (if size >= 0 then q + 1 else q) p minE f0 e0
 
--- The mantissa and the exponent of a positive finite number with p digits, as GHC's
--- decodeFloat: x = m * 2^e with low = 2^(p-1) <= m < 2^p. Halving and doubling are exact.
-decodeGo :: Double -> Double -> Int -> (Int, Int)
-decodeGo low y e
-  | y >= low * 2.0 = decodeGo low (y / 2.0) (e + 1)
-  | y < low = decodeGo low (y * 2.0) (e - 1)
-  | otherwise = (prim'truncDouble y, e)
+prim'digitsFixup :: Integer -> Integer -> Integer -> Integer -> Int -> Int
+prim'digitsFixup !base !r !s !up !k
+  | k >= 0 = if r + up <= s * base ^ k then k else prim'digitsFixup base r s up (k + 1)
+  | (r + up) * base ^ negate k <= s = k
+  | otherwise = prim'digitsFixup base r s up (k + 1)
 
--- GHC.Float.floatToDigits 10 for x >= 0 in the format of p and minE.
-floatToDigits :: Int -> Int -> Double -> ([Int], Int)
-floatToDigits p minE x
-  | x == 0.0 = ([0], 0)
-  | otherwise =
-      let low = pow2Int (p - 1)
-          (f0, e0) = decodeGo (prim'intToDouble low) x 0
-          n = minE - e0
-          f = if n > 0 then prim'quotInt f0 (pow2Int n) else f0
-          e = if n > 0 then e0 + n else e0
-          hidden = f == low
-          bf = bnFromInt f
-          (r, s, mUp, mDn) =
-            if e >= 0 then
-              let be = bnPow2 e in
-              if hidden
-                then (bnMulPow2 (e + 2) bf, bnFromInt 4, bnMulPow2 1 be, be)
-                else (bnMulPow2 (e + 1) bf, bnFromInt 2, be, be)
-            else if e > minE && hidden
-              then (bnMulPow2 2 bf, bnPow2 (negate e + 2), bnFromInt 2, bnFromInt 1)
-              else (bnMulPow2 1 bf, bnPow2 (negate e + 1), bnFromInt 1, bnFromInt 1)
-          lx = p - 1 + e0
-          k1 = prim'quotInt (lx * 8651) 28738
-          k0 = if lx >= 0 then k1 + 1 else k1
-          k = fdFixup r s mUp k0
-          rds = if k >= 0
-                  then fdGen [] r (bnMulPow10 k s) mUp mDn
-                  else let bk = bnMulPow10 (negate k) (bnFromInt 1)
-                       in fdGen [] (bnMul bk r) s (bnMul bk mUp) (bnMul bk mDn)
-      in (reverse rds, k)
-
-fdFixup :: [Int] -> [Int] -> [Int] -> Int -> Int
-fdFixup r s mUp n
-  | n >= 0 = if bnCompare (bnAdd r mUp) (bnMulPow10 n s) /= GT then n else fdFixup r s mUp (n + 1)
-  | otherwise = if bnCompare (bnMulPow10 (negate n) (bnAdd r mUp)) s /= GT then n else fdFixup r s mUp (n + 1)
-
-fdGen :: [Int] -> [Int] -> [Int] -> [Int] -> [Int] -> [Int]
-fdGen ds rn sN mUpN mDnN =
-  let (dn, rn') = bnQuotRemSmall (bnMulSmall 10 rn) sN
-      mUpN' = bnMulSmall 10 mUpN
-      mDnN' = bnMulSmall 10 mDnN
-      low = bnCompare rn' mDnN' == LT
-      high = bnCompare (bnAdd rn' mUpN') sN == GT
-  in if low && not high then dn : ds
-     else if high && not low then dn + 1 : ds
-     else if low && high
-       then (if bnCompare (bnMulSmall 2 rn') sN == LT then dn : ds else dn + 1 : ds)
-       else fdGen (dn : ds) rn' sN mUpN' mDnN'
-
-pow2Int :: Int -> Int
-pow2Int n = if n <= 0 then 1 else 2 * pow2Int (n - 1)
-
--- Natural numbers for floatToDigits: little-endian limbs in base 10000, without
--- high zero limbs.
-
-bnBase :: Int
-bnBase = 10000
-
-bnFromInt :: Int -> [Int]
-bnFromInt n = if n == 0 then [] else prim'remInt n bnBase : bnFromInt (prim'quotInt n bnBase)
-
-bnNorm :: [Int] -> [Int]
-bnNorm xs = reverse (dropWhile (\d -> d == 0) (reverse xs))
-
-bnAdd :: [Int] -> [Int] -> [Int]
-bnAdd xs ys = bnAddC 0 xs ys
-
-bnAddC :: Int -> [Int] -> [Int] -> [Int]
-bnAddC c [] [] = if c == 0 then [] else [c]
-bnAddC c (x:xs) [] = bnAddC1 c x xs []
-bnAddC c [] (y:ys) = bnAddC1 c y [] ys
-bnAddC c (x:xs) (y:ys) = bnAddC1 c (x + y) xs ys
-
-bnAddC1 :: Int -> Int -> [Int] -> [Int] -> [Int]
-bnAddC1 c t xs ys =
-  let v = t + c
-  in if v >= bnBase then (v - bnBase) : bnAddC 1 xs ys else v : bnAddC 0 xs ys
-
--- xs - ys for xs >= ys.
-bnSub :: [Int] -> [Int] -> [Int]
-bnSub xs ys = bnNorm (bnSubB 0 xs ys)
-
-bnSubB :: Int -> [Int] -> [Int] -> [Int]
-bnSubB _ [] _ = []
-bnSubB b (x:xs) [] = bnSubB1 (x - b) xs []
-bnSubB b (x:xs) (y:ys) = bnSubB1 (x - y - b) xs ys
-
-bnSubB1 :: Int -> [Int] -> [Int] -> [Int]
-bnSubB1 v xs ys = if v < 0 then (v + bnBase) : bnSubB 1 xs ys else v : bnSubB 0 xs ys
-
--- k * xs for 0 <= k <= 10000.
-bnMulSmall :: Int -> [Int] -> [Int]
-bnMulSmall k xs = if k == 0 then [] else bnMulSmallC k 0 xs
-
-bnMulSmallC :: Int -> Int -> [Int] -> [Int]
-bnMulSmallC _ c [] = if c == 0 then [] else bnFromInt c
-bnMulSmallC k c (x:xs) =
-  let v = k * x + c
-  in prim'remInt v bnBase : bnMulSmallC k (prim'quotInt v bnBase) xs
-
-bnMul :: [Int] -> [Int] -> [Int]
-bnMul [] _ = []
-bnMul (x:xs) ys = bnAdd (bnMulSmall x ys) (bnShift (bnMul xs ys))
-
-bnShift :: [Int] -> [Int]
-bnShift [] = []
-bnShift xs = 0 : xs
-
-bnMulPow2 :: Int -> [Int] -> [Int]
-bnMulPow2 n xs
-  | n >= 13 = bnMulPow2 (n - 13) (bnMulSmall 8192 xs)
-  | otherwise = bnMulSmall (pow2Int n) xs
-
-bnPow2 :: Int -> [Int]
-bnPow2 n = bnMulPow2 n (bnFromInt 1)
-
-bnMulPow10 :: Int -> [Int] -> [Int]
-bnMulPow10 n xs
-  | n >= 4 = bnMulPow10 (n - 4) (bnShift xs)
-  | n == 3 = bnMulSmall 1000 xs
-  | n == 2 = bnMulSmall 100 xs
-  | n == 1 = bnMulSmall 10 xs
-  | otherwise = xs
-
-bnCompare :: [Int] -> [Int] -> Ordering
-bnCompare xs ys =
-  let lx = listLength xs
-      ly = listLength ys
-  in if lx /= ly then compare lx ly else bnCompareHigh (reverse xs) (reverse ys)
-
-bnCompareHigh :: [Int] -> [Int] -> Ordering
-bnCompareHigh (x:xs) (y:ys) = if x == y then bnCompareHigh xs ys else compare x y
-bnCompareHigh _ _ = EQ
-
--- (q, r) with xs = q * ys + r, for a quotient below 10.
-bnQuotRemSmall :: [Int] -> [Int] -> (Int, [Int])
-bnQuotRemSmall xs ys = bnQuotRemGo 0 xs ys
-
-bnQuotRemGo :: Int -> [Int] -> [Int] -> (Int, [Int])
-bnQuotRemGo q xs ys =
-  if bnCompare xs ys == LT then (q, xs) else bnQuotRemGo (q + 1) (bnSub xs ys) ys
+prim'digitsFrom :: Integer -> Integer -> Integer -> Integer -> Integer -> [Int]
+prim'digitsFrom !base !r !s !up !down =
+  let !n = r * base
+      !d = prim'quotInteger n s
+      !r' = n - d * s
+      !up' = up * base
+      !down' = down * base
+      !low = r' < down'
+      !high = r' + up' > s
+      !digit = prim'integerToIntWrap d
+  in if low then [if high && 2 * r' >= s then digit + 1 else digit]
+     else if high then [digit + 1]
+     else digit : prim'digitsFrom base r' s up' down'
 
 liftA2 :: Applicative f => (a -> b -> c) -> f a -> f b -> f c
 liftA2 f a b = fmap f a <*> b

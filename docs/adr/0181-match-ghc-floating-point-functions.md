@@ -1,6 +1,6 @@
 # ADR 0181: Haskell の `Double` の数学関数を真の値に最も近い値にし、足りない関数を GHC にそろえる
 
-Status: superseded-pending {"changes":[{"part":"`RealFloat` の上位のクラスを `Real` のままとする部分","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"},{"part":"「`Ord` の既定の実装」の節の「組と、構築子が 3 個以下で `deriving` した型では、`<` を `compare` が `LT` であることとし」の部分と、調査の表と不変条件の表の `asinh (-8.763152437036118e59)` の値 `-138.71622337466184`","by":["docs/adr/0280-compare-the-last-field-with-the-operator-itself.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
+Status: superseded {"changes":[{"part":"`RealFloat` の上位のクラスを `Real` のままとする部分","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"},{"part":"「`Ord` の既定の実装」の節の「組と、構築子が 3 個以下で `deriving` した型では、`<` を `compare` が `LT` であることとし」の部分と、調査の表と不変条件の表の `asinh (-8.763152437036118e59)` の値 `-138.71622337466184`","by":["docs/adr/0280-compare-the-last-field-with-the-operator-itself.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
 
 ## 文脈
 

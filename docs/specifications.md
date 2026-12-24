@@ -756,9 +756,41 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `Float` は、`Double` と別の型 `Prelude.Float` である（[ADR 0169](adr/0169-make-haskell-float-binary32.md)）。
 値は、binary32 で表せる binary64 の値とし、中間表現では `Double` と同じ `Float64` で表す。
 四則、`sqrt`、`fromInteger` と、型が `Float` に決まる数のリテラルとリテラルのパターンは、正確な値を binary32 に一度だけ丸めた値になる。
-ほかの `Floating` の関数と `Read` は、`Double` の結果を丸める。
-`round` は `(Real a, Integral b) => a -> b` の関数で、`isNaN`、`isInfinite`、`isNegativeZero` は型クラス `RealFloat` のメソッドである。どれも `Float` と `Double` に使える。
+ほかの `Floating` の関数は、`Double` の結果を丸める。
+`read` は、書かれた数を binary32 に一度だけ丸める。
+`round` は `(Real a, Integral b) => a -> b` の関数で、`Float` と `Double` に使える。
 `Rational` は `Double` の別名なので、`Fractional a =>` の関数の中の型が決まらない小数のリテラルを `Float` で使うと、binary64 と binary32 で二度丸める。
+
+`Double` の `Floating` の関数は、`logBase` を除いて、真の値に最も近い `Double` を返す（[ADR 0181](adr/0181-match-ghc-floating-point-functions.md)）。
+真の値が二つの `Double` の真ん中なら、最近接偶数の値を返す。
+値は、ネイティブと wasm で同じである。
+関数は `Prelude.hs` に Haskell で書き、C のライブラリは呼ばない。
+初めに二つの `Double` の和で計算し、誤差の上限から値が一つに決まらないときだけ、`Integer` の固定小数点で、桁を 2 倍にしながら計算し直す。
+無限大、NaN、定義域の外の引数では、C の規格の附属書 F と同じ値を返す。
+GHC は C のライブラリの値を返すので、有限の値では最後の桁が GHC と違うことがある。
+違うことがある関数は、`exp`、`log`、`sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`sinh`、`cosh`、`tanh`、`asinh`、`acosh`、`atanh`、`**`、`log1p`、`expm1` と、これらから求める `logBase`、`atan2`、`log1pexp`、`log1mexp` である。
+`log1p`、`expm1`、`log1pexp`、`log1mexp` は `Floating` のメソッドで、`Numeric` と `GHC.Float` が公開し、`Prelude` は公開しない。
+関数の表、係数、誤差の上限は `scripts/check-float-functions.py` が作り、`check` で `Prelude.hs` の値、計算の誤差、返す値を確かめる。
+
+`RealFloat` は Haskell 2010 のメソッドの全てと `isDenormalized`、`isIEEE` を持ち、GHC と同じ値を返す。
+上位のクラスは `Real` と `Floating` である。
+`encodeFloat` は、`Int` に入らない整数では 53 ビットより下の桁を捨て、ほかでは最も近い値に丸める。
+`Double` と `Float` は `Enum` のインスタンスで、列挙は、上限に刻みの半分を足した値まで続ける。
+`Double` と `Float` の `read` は、前の空白、括弧、`-` とその後の空白、小数、指数、16 進、8 進、2 進の数、`NaN`、`Infinity` を読む。
+値は、書かれた数に最も近い値に一度だけ丸める。
+
+`Ord` の既定の実装は、`x <= y` を `compare x y` が `GT` でないこと、`x >= y` を `y <= x`、`x > y` を `not (x <= y)`、`x < y` を `not (y <= x)` とする。
+組、`Maybe`、`Either` と、構築子が 3 個以下で `deriving` した型は、`x < y` を GHC と同じ式で求める（[ADR 0280](adr/0280-compare-the-last-field-with-the-operator-itself.md)）。
+構築子が同じなら、最後を除くフィールドを順に `compare` で比べ、`LT` なら `True`、`GT` なら `False` とする。最後のフィールドは `<` で比べる。
+構築子が違うなら、`compare x y` が `LT` であることとする。
+`x > y` は `y < x`、`x <= y` は `not (y < x)`、`x >= y` は `not (x < y)` である。
+構築子が 4 個以上で、フィールドを持つ構築子がある型は、既定の実装を使う。
+`deriving` した `newtype` は、中の型の比較を使う。
+`Data.Ord` の `Down` は、`min` と `max` を含む全ての比較で、中の値の左右を入れ替える。
+この違いは、NaN を含む値の比較だけに現れる。
+
+`Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
+`GHC.Float` は、`Double`、`Float`、`Int` の間の変換と、`castDoubleToWord64` などのビット列との変換を公開する。
 
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
 `HaskellInterface` では、`GHC.Word.Word8`、`GHC.Int.Int8`、`Prelude.Word` のような修飾した名前で示す。
@@ -877,7 +909,23 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
 また、`peg-hs` 向けの純粋標準ライブラリシンボル計 47 エントリを備える（[ADR 0139](adr/0139-peg-hs-pure-stdlib-symbols.md)）。`Data.Text` は 26 関数（`all`、`any`、`breakOn`、`breakOnEnd`、`cons`、`count`、`drop`、`dropEnd`、`dropWhile`、`dropWhileEnd`、`filter`、`foldr`、`head`、`lines`、`span`、`split`、`splitAt`、`stripEnd`、`stripPrefix`、`stripStart`、`stripSuffix`、`take`、`takeWhile`、`takeWhileEnd`、`unwords`、`words`）を公開する。スライス操作は UTF-8 文字境界を保ち、`head` の空入力と `breakOn`・`breakOnEnd`・`count` の空検索語は実行時エラーで停止する。`Data.Map.Strict` は `Data.Map.Internal` の 8 関数（`elems`、`fromList`、`keys`、`map`、`member`、`null`、`toAscList`、`toList`）を再エクスポートし、新規 5 関数（`filter`、`fromListWith`、`fromSet`、`keysSet`、`mapWithKey`）を公開する。`Data.Map.Internal` の `map`・`mapWithKey`・`fromListWith`・`fromSet` は値を `prim'seq` で正格化し、`fromListWith` は `f new old` の順で結合する。加えて、`Data.Set` は `disjoint`、`Data.Char` は `isAsciiUpper`、`Data.List` は `inits` と `mapAccumL`、`Data.ByteString` は純粋 4 関数（`breakSubstring`、`isPrefixOf`、`null`、`splitAt`）を公開する。
 また、`mimoid-hs` は埋め込み `BASE_LIBRARY` 内のモジュールとその推移的インポートを `is_lib: true` でコンパイルする `compile_base_library_module_with_parser_and_options` を公開する一方、ユーザーソース向け API は引き続き `is_lib: false` と `prim'*` 予約保護を維持する（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
-加えて、`mimoid-hs` のトップレベル値（関数、パターン束縛、双方向パターンシノニム構築子、およびレコードフィールドセレクタ）の内部コアシンボルは、`is_lib`・公開可否・`main` にかかわらず常に `<mod_sym>__<raw>` に修飾される。`exports` が空のときは `apply_exports` が `ValKind::Fn.sym` 一致で各モジュールの型シグネチャを引き当て、`exports` が明示されたときだけ非修飾の公開ラッパをエントリモジュール優先・次いで全モジュール中一意の順で生成する（[ADR 0156](adr/0156-qualify-exported-haskell-fn-symbols.md)）。
+加えて、`mimoid-hs` のトップレベル値（関数、パターン束縛、双方向パターンシノニム構築子、およびレコードフィールドセレクタ）の内部コアシンボルは、`is_lib`・公開可否・`main` にかかわらず常に `<mod_sym>__<raw>` に修飾される。`exports` が空のときは `apply_exports` が `ValKind::Fn.sym` 一致で各モジュールの型シグネチャを引き当て、`exports` が明示されたときだけ非修飾の公開ラッパをエントリモジュール優先・次いで全モジュール中一意の順で生成する（[ADR 0156](adr/0156-qualify-exported-haskell-fn-symbols.md)）。基本ライブラリの `prim'` で始まる関数は、基本ライブラリの外から名前で参照できないので、公開の関数にしない。最適化は、その引数の型を呼び出しから求める（[ADR 0181](adr/0181-match-ghc-floating-point-functions.md)）。
+`mimoid-hs` は、`main` を持つか export を指定したプログラムでは、基本ライブラリの本体のうち、起点から届くものだけを型推論して下ろす（[ADR 0283](adr/0283-infer-and-lower-only-used-library-bodies.md)）。
+後で処理する本体は、シグネチャのある関数、クラスの既定のメソッド、インスタンスのメソッドである。
+起点は、利用者のモジュールの関数、export の名前が指す関数、実行時の補助の関数である。
+`keep_all_instances` が `true` なら、全てのインスタンスの辞書を足す。
+
+処理の順は次のとおりである。
+
+1. `infer_module` が、基本ライブラリのモジュールの型、クラス、インスタンスの頭部と上位のクラスの証拠、パターンシノニム、シグネチャの無い束縛を型推論し、本体が使う名前と、その時点で見えるインスタンスを `ModuleEnv` に残す。
+2. 利用者のモジュールは、使わない関数も含めて、全ての本体を型推論する。
+3. 下ろしは、基本ライブラリの関数の正格な引数と、値がサンクにならない戻り値を、シグネチャと左辺から先に記録し、利用者のモジュールを下ろす。
+4. `lower_used` が、下ろした式に現れた関数の名前を、見つけた順に調べる。後で処理する本体を指していれば、`ModuleEnv` で型推論して下ろし、その式の名前も調べる。辞書の関数と、シグネチャの無い関数も、名前が現れたときに下ろす。
+
+`ModuleEnv` のインスタンスは、そのモジュールの型推論を終えた時点のものなので、利用者のモジュールが重なるインスタンスを足しても、基本ライブラリの本体が使う辞書は変わらない。
+使わない本体の型の誤りは、利用者のコンパイルでは報告しない。
+代わりに、`adr0283_i2_every_library_body_compiles` が、全てのモジュールの全ての本体を型推論して下ろす。
+
 `mimoid-hs` は、基本ライブラリのモジュールを下ろす間に `Out::funcs` に足した関数（トップレベルの関数、インスタンスのメソッド、辞書の関数、部分適用の関数、およびラムダの関数）を基本ライブラリの関数として記録し、`apply_exports` と任意のホストエフェクトの処理の後に、到達しないものを `drop_unreachable_lib_funcs` で `FrontendCoreModule::funcs` から落とす。除去は、`mimoid_entry` を持つか export を指定したプログラムだけで行い、`mimoid_entry` が無く export も空のライブラリのビルドでは関数を落とさない。起点は、`mimoid_entry`、export を指定したときの `is_pub == true` の関数、および基本ライブラリの関数でないすべての関数（利用者のモジュールの関数とそのラムダと部分適用の関数、`_hs_*` の関数、`apply_exports` の包み関数と `<名前>__inner` の関数）の和集合であり、`HaskellCompileOptions::keep_all_instances` が `true` のときは全てのインスタンスの辞書の関数も起点に加わる（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。起点からは、`App`、`Closure`、および `Var` の参照をたどる。残る関数の参照はすべて出力の関数を指すので、`optimize == false` でも下ろせる。到達する基本ライブラリの関数は公開関数のまま残るので、Wasm の export は、到達する基本ライブラリの関数と利用者の関数だけになる（[ADR 0178](adr/0178-drop-unreachable-haskell-base-library-functions.md)）。
 また、深いサンク強制連鎖と文字列連結のスタック消費削減のため、シングルスレッド（`!is_mt`）Wasm の `build_rt_force` は `pending_head` 反復ループ（例外・メータリングエラー時は恒等サンク関数で親サンクを `UNFORCED` へ巻き戻す）を用い、`simplify_core` は非自己再帰の `Force(LetThunk { name, value, body: Var(name) })` を `Force(value)` へ簡約し、Haskell 下ろしは飽和した `Prelude.seq` 呼び出しを `let_strict(t, force(a), b)` へ直接降下する。あわせて、`Data.Text.Internal` の `concatTexts`・`unlinesTexts`・`intercalateTexts`、`Data.Text.length`、および `Prelude.lengthFrom` はトップレベルの正格末尾再帰ヘルパーと `prim'seq` により `O(1)` スタックで動作する（[ADR 0157](adr/0157-reduce-deep-thunk-force-stack-depth.md)）。
 さらに、mSSA の下ろしは、入口のブロックが純粋な前置きに続いて、自身の捕捉から読んだ値（`Copy` を挟むものを含む）への `Force(child)` を持つ非公開のサンク関数を、`SsaInst::ThunkYield` で `child` の強制を `yield` する初期関数と、強制した値を受け取って残りを計算する継続関数に分ける。シングルスレッドの Wasm の `build_rt_force_iter_cont` とネイティブの `__mimoid_force` は、`yield` を受けると親サンクと継続関数を明示的な継続スタック（`4096` バイトのチャンクに `168` フレーム）へ積んで `child` を評価し、`Add(Force(acc), 1)` のような先頭の `Force` を持つ深いサンク連鎖をコールスタックの深さに依存せずに評価する。先頭で定数を `Force` するサンクは分けない。前置きで作った箱は、`yield` の直後に解放されるためである。エラーのときは継続スタックを呼び出し開始時の深さまで戻し、積んだサンクを `UNFORCED` に戻す。ネイティブは空になったチャンクを一つだけ残して次に使い、二つ目からは OS に返す。残したチャンクは `__mimoid_reset_heap` が返す。マルチスレッドでは `ThunkYield` は `child` を直接強制して継続関数を呼ぶ（[ADR 0160](adr/0160-iterative-non-tail-force-continuation-stack.md)、[ADR 0176](adr/0176-split-thunks-only-on-captured-children.md)、[ADR 0222](adr/0222-allocate-large-blocks-from-spans.md)）。
@@ -1039,6 +1087,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 `HaskellInterface::instances` は、読み込んだ全てのモジュールのインスタンスのうち、辞書の関数が同じ出力の `core` に残るものを、型推論が調べる順に並べた表で、公開の一覧では絞らない（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
 全てのインスタンスの表は、同じ順で、`HaskellInterface` の非公開のフィールド `instance_table` が持つ。
 `HaskellCompileOptions::keep_all_instances`（既定は `false`）を `true` にすると、`main` の有無に関係なく、全てのインスタンスの辞書が `core` に残る（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
+このとき `core` に残る基本ライブラリの関数は、`mimoid_entry` か残した辞書から参照をたどって全て届く。大きさに上限は無い（[ADR 0289](adr/0289-check-reachability-instead-of-size-with-all-haskell-instances.md)）。
 ビルドごとの辞書の扱いは次の表のとおりである。「`main` を持つビルド」は、入口（最初に渡したソース）のモジュールが `main` を定義し、出力に `mimoid_entry` があるビルドであり、入口でないモジュールの `main` は扱いに関係しない。
 
 | ビルド | `keep_all_instances` | 辞書 | `instances` |

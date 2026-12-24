@@ -22,13 +22,13 @@
 //!   methods.
 
 use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
-use crate::infer::Program;
 use crate::infer::{
     CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
     guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes, op_text,
     parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
 };
+use crate::infer::{LibBody, ModuleEnv, Program, body_decls};
 use crate::normalize::normalize_tree;
 use crate::types::{Dict, Fixity, InstInfo, OpTree, Ty, base_of, fold_ops, resolve_ops};
 use mimoid::frontend_ir::{
@@ -49,8 +49,10 @@ use mimoid_lang_common::ir::{
 use mimoid_lang_common::peghs::CstNode;
 #[cfg(feature = "peghs")]
 use mimoid_lang_common::peghs::PeghsGrammar;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 #[cfg(feature = "peghs")]
 use std::sync::OnceLock;
 
@@ -200,6 +202,148 @@ pub struct LowerModule<'a> {
     pub root: &'a CstNode,
     pub info: &'a TypeInfo,
     pub inline_hints: &'a BTreeMap<String, InlineHint>,
+    /// For a base library module whose bodies are inferred and lowered at their first use
+    /// (ADR 0283).
+    pub env: Option<&'a RefCell<ModuleEnv>>,
+}
+
+impl<'a> LowerModule<'a> {
+    /// Runs `f` with the inference results `info` of this module, or of one body of it.
+    fn lower<T>(
+        &self,
+        prog: &Program,
+        out: &mut Out,
+        info: &TypeInfo,
+        f: impl FnOnce(&mut Lw) -> R<T>,
+    ) -> R<T> {
+        let start = out.funcs.len();
+        let mut lw = Lw {
+            prog,
+            info,
+            module: self.name,
+            msym: self.sym,
+            is_lib: self.is_lib,
+            root: self.root,
+            inline_hints: self.inline_hints,
+            out,
+            scopes: Vec::new(),
+            whnf_vars: BTreeSet::new(),
+            local_fns: BTreeMap::new(),
+            rec_dicts: Vec::new(),
+            closed_rec_dicts: Vec::new(),
+        };
+        let result = f(&mut lw).map_err(|e| self.error(&e))?;
+        lw.finish_local_fns(start);
+        if self.is_lib {
+            let added: Vec<String> = out.funcs[start..].iter().map(|f| f.name.clone()).collect();
+            out.lib_funcs.extend(added);
+        }
+        Ok(result)
+    }
+
+    fn error(&self, e: &str) -> String {
+        if self.is_lib {
+            format!("in the base library module {}: {e}", self.name)
+        } else {
+            e.to_owned()
+        }
+    }
+}
+
+/// A function of a base library module that is made at its first use.
+enum LibFn<'a> {
+    Fun(String, Vec<&'a CstNode>),
+    Default(String, &'a CstNode, String, Vec<&'a CstNode>),
+    Method(usize, &'a CstNode, String, Vec<&'a CstNode>),
+    /// A default method that the uses of one instance share.
+    Shared(usize, String),
+    Dictionary(usize),
+}
+
+/// Infers and lowers the functions of the modules with an environment that the others use, or
+/// that `named` has (ADR 0283). Returns how many there were.
+fn lower_used(
+    prog: &Program,
+    mods: &[LowerModule],
+    out: &mut Out,
+    named: impl IntoIterator<Item = String>,
+) -> R<usize> {
+    let mut waiting: BTreeMap<String, (&LowerModule, LibFn)> = BTreeMap::new();
+    for m in mods.iter().filter(|m| m.env.is_some()) {
+        let functions = m.lower(prog, out, m.info, |lw| lw.library_functions(m.root))?;
+        waiting.extend(functions.into_iter().map(|(sym, f)| (sym, (m, f))));
+    }
+    if waiting.is_empty() {
+        return Ok(0);
+    }
+    // Where the functions of `out` are, up to `indexed`.
+    let mut index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut indexed = 0;
+    let mut queue: VecDeque<String> = named.into_iter().collect();
+    let mut seen: BTreeSet<String> = queue.iter().cloned().collect();
+    let mut found = BTreeSet::new();
+    for f in out
+        .funcs
+        .iter()
+        .filter(|f| !out.lib_funcs.contains(&f.name))
+    {
+        collect_expr_refs(&f.body, &mut found);
+    }
+    for f in runtime_funcs() {
+        collect_expr_refs(&f.body, &mut found);
+    }
+    let mut lowered = 0;
+    loop {
+        for name in std::mem::take(&mut found) {
+            if !seen.contains(&name) {
+                seen.insert(name.clone());
+                queue.push_back(name);
+            }
+        }
+        let Some(name) = queue.pop_front() else {
+            return Ok(lowered);
+        };
+        if let Some((m, f)) = waiting.remove(&name) {
+            lowered += 1;
+            lower_library_function(prog, m, out, &f)?;
+        }
+        for (i, f) in out.funcs.iter().enumerate().skip(indexed) {
+            index.insert(f.name.clone(), i);
+        }
+        indexed = out.funcs.len();
+        if let Some(&i) = index.get(&name) {
+            collect_expr_refs(&out.funcs[i].body, &mut found);
+        }
+    }
+}
+
+fn lower_library_function(prog: &Program, m: &LowerModule, out: &mut Out, f: &LibFn) -> R<()> {
+    let infer = |body: LibBody, clauses: &[&CstNode]| {
+        let env = m.env.ok_or("internal: no environment")?;
+        env.borrow_mut()
+            .infer_body(prog, body, clauses)
+            .map_err(|e| m.error(&e))
+    };
+    match f {
+        LibFn::Fun(n, cls) => {
+            if m.env.is_some_and(|env| env.borrow().is_pending(n)) {
+                let info = infer(LibBody::Fun(n), cls)?;
+                m.lower(prog, out, &info, |lw| lw.lower_fun(n, cls))
+            } else {
+                m.lower(prog, out, m.info, |lw| lw.lower_fun(n, cls))
+            }
+        }
+        LibFn::Default(class, cb, method, cls) => {
+            let info = infer(LibBody::Default(class, cb, method), cls)?;
+            m.lower(prog, out, &info, |lw| lw.class_default(class, method, cls))
+        }
+        LibFn::Method(i, ib, method, cls) => {
+            let info = infer(LibBody::Method(*i, ib, method), cls)?;
+            m.lower(prog, out, &info, |lw| lw.instance_method(*i, method, cls))
+        }
+        LibFn::Shared(i, method) => m.lower(prog, out, m.info, |lw| lw.shared_default(*i, method)),
+        LibFn::Dictionary(i) => m.lower(prog, out, m.info, |lw| lw.dictionary(*i)),
+    }
 }
 
 fn is_state_token_ty(ty: &Ty) -> bool {
@@ -241,43 +385,50 @@ pub fn lower_program_with_ffi(
     exports: &[String],
     keep_all_instances: bool,
 ) -> R<(FrontendCoreModule, Option<crate::ffi::HaskellFfi>)> {
+    let (core, ffi, _) = lower_used_program(prog, mods, exports, keep_all_instances)?;
+    Ok((core, ffi))
+}
+
+/// [`lower_program_with_ffi`], and the number of the functions of the modules with an
+/// environment that were lowered.
+pub(crate) fn lower_used_program(
+    prog: &Program,
+    mods: &[LowerModule],
+    exports: &[String],
+    keep_all_instances: bool,
+) -> R<(FrontendCoreModule, Option<crate::ffi::HaskellFfi>, usize)> {
     let mut out = Out {
         exact_names: Fresh::with_prefix("_int"),
         ..Out::default()
     };
     register_ctors(prog, &mut out.ctors);
-    for m in mods {
-        let first_new = out.funcs.len();
-        let mut lw = Lw {
-            prog,
-            info: m.info,
-            module: m.name,
-            msym: m.sym,
-            is_lib: m.is_lib,
-            root: m.root,
-            inline_hints: m.inline_hints,
-            out: &mut out,
-            scopes: Vec::new(),
-            whnf_vars: BTreeSet::new(),
-            local_fns: BTreeMap::new(),
-            rec_dicts: Vec::new(),
-            closed_rec_dicts: Vec::new(),
-        };
-        lw.lower_module(m.is_entry).map_err(|e| {
-            if m.is_lib {
-                format!("in the base library module {}: {e}", m.name)
-            } else {
-                e
-            }
+    // What a call needs to know about the function that it calls.
+    for m in mods.iter().filter(|m| m.env.is_some()) {
+        m.lower(prog, &mut out, m.info, |lw| {
+            lw.note_strictness(&top_bindings(m.root));
+            Ok(())
         })?;
-        if m.is_lib {
-            let added: Vec<String> = out.funcs[first_new..]
-                .iter()
-                .map(|f| f.name.clone())
-                .collect();
-            out.lib_funcs.extend(added);
-        }
     }
+    for m in mods.iter().filter(|m| m.env.is_none()) {
+        m.lower(prog, &mut out, m.info, |lw| lw.lower_decls(m.is_entry))?;
+    }
+    // An export can name a function of any module.
+    let exported = exports.iter().flat_map(|exp| {
+        let symbols = prog
+            .ifaces
+            .values()
+            .filter_map(|iface| match &iface.values.get(exp)?.kind {
+                ValKind::Fn { sym, .. } => Some(sym.clone()),
+                _ => None,
+            });
+        std::iter::once(exp.clone()).chain(symbols)
+    });
+    let dictionaries = prog
+        .instances
+        .iter()
+        .filter(|_| keep_all_instances)
+        .map(|i| i.sym.clone());
+    let lowered = lower_used(prog, mods, &mut out, exported.chain(dictionaries))?;
     for f in &mut out.funcs {
         if out.forced_inline.contains(&f.name) && f.inline_hint != InlineHint::Never {
             f.inline_hint = InlineHint::Always;
@@ -489,7 +640,7 @@ pub fn lower_program_with_ffi(
     }
     roots.extend(kept_dictionaries.iter().map(|&name| name.to_owned()));
     declare_cafs(&mut core, candidates, roots)?;
-    Ok((core, ffi))
+    Ok((core, ffi, lowered))
 }
 
 /// Drops the base library functions that no root reaches (ADR 0178). The roots are
@@ -1849,18 +2000,19 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
         | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
         | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "decimalByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
         "bytesFill" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
-        | "integerToDecimal" | "decimalLen" | "negInt" | "negDouble" | "absDouble"
+        | "integerToDecimal" | "packedLen" | "negInt" | "negDouble" | "absDouble"
         | "sqrtDouble" | "intToDouble" | "truncDouble" | "doubleToFloat" | "floatToDouble"
-        | "intToInt" | "ord" | "chr" | "ioPure" | "putStr" | "error" | "raise" | "newIORef"
-        | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce"
-        | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
+        | "doubleToBits" | "bitsToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "putStr"
+        | "error" | "raise" | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen"
+        | "runIO" | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink"
+        | "fileSize" => 1,
         _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
 }
@@ -1911,6 +2063,8 @@ fn unop(name: &str) -> Option<PrimOp> {
         "intToDouble" => PrimOp::IntToFloat,
         "truncDouble" => PrimOp::FloatToInt,
         "doubleToFloat" => PrimOp::FRound32,
+        "doubleToBits" => PrimOp::FloatToBits,
+        "bitsToDouble" => PrimOp::BitsToFloat,
         _ => return None,
     })
 }
@@ -1928,14 +2082,14 @@ fn exact_prim(names: &mut Fresh, name: &str, next: &mut impl FnMut() -> E) -> Op
         "remInteger" => |_, x, y| exact::rem(x, y),
         "shiftLInteger" => |_, x, n| exact::shl(x, n),
         "shiftRInteger" => |_, x, n| exact::shr(x, n),
-        "decimalByte" => |_, s, i| prim(PrimOp::StrByteAt, vec![s, i]),
+        "packedByte" => |_, s, i| prim(PrimOp::StrByteAt, vec![s, i]),
         "negInteger" => return Some(exact::neg(names, force(next()))),
         "intToInteger" => return Some(exact::tag(names, force(next()))),
         "integerIsSmall" => return Some(prim(PrimOp::ExactIsSmall, vec![force(next())])),
         "integerSmallVal" => return Some(exact::raw(force(next()))),
         "integerBits" => return Some(exact::bit_length(force(next()))),
         "integerToDecimal" => return Some(exact::builtin("to_decimal", vec![force(next())])),
-        "decimalLen" => return Some(prim(PrimOp::StrLen, vec![force(next())])),
+        "packedLen" => return Some(prim(PrimOp::StrLen, vec![force(next())])),
         _ => return None,
     };
     let x = force(next());
@@ -2342,7 +2496,10 @@ impl Lw<'_> {
         if !self.is_lib {
             self.out.user_funcs.insert(name.clone());
         }
-        let mut f = simple_fn(name, true, params, body);
+        // Only the base library can name its `prim'` functions. As private functions they get
+        // types for their parameters from their calls.
+        let is_pub = !(self.is_lib && hs_name.starts_with("prim'"));
+        let mut f = simple_fn(name, is_pub, params, body);
         if let Some(&hint) = self.inline_hints.get(hs_name) {
             f.inline_hint = hint;
         }
@@ -3299,7 +3456,7 @@ impl Lw<'_> {
     /// The constructors of the data type `ty`, in declaration order.
     fn ctors_of(&self, ty: &Ty) -> Option<Vec<Ctor>> {
         let name = ty.head_con()?;
-        let of_type = |c: &&crate::infer::CtorInfo| c.type_name == name && !c.is_newtype;
+        let of_type = |c: &&Arc<crate::infer::CtorInfo>| c.type_name == name && !c.is_newtype;
         let first = self.prog.ctors.values().find(of_type)?;
         let ctor = |n: &String| self.ctor(&first.module, n).ok();
         first.siblings.iter().map(ctor).collect()
@@ -3816,6 +3973,9 @@ impl Lw<'_> {
         if let Some(s) = lit.child_rule("StrLit") {
             let is_addr = text(s).trim_end().ends_with('#');
             let text_val = str_lit_text(s)?;
+            if is_addr && self.module == "Prelude" {
+                return Ok(str_lit(scalar_text(&text_val)));
+            }
             if is_addr {
                 return self.addr_lit(&text_val);
             }
@@ -4583,7 +4743,7 @@ impl Lw<'_> {
                 .cloned()
             {
                 (
-                    ci.fields,
+                    ci.fields.clone(),
                     ci.arity,
                     format!("constructor '{}'", ci.name),
                     None,
@@ -4786,8 +4946,7 @@ impl Lw<'_> {
     /// Patterns of a function clause's left-hand side.
     fn lhs_pats(&mut self, lhs: &CstNode) -> R<Vec<Pat>> {
         let aes = lhs.child_rules("AppExpr");
-        let ops = lhs.child_rules("InfixOp");
-        let pats = if !ops.is_empty() && aes.len() >= 2 {
+        let pats = if is_infix_lhs(lhs) {
             vec![self.pat_app(aes[0])?, self.pat_app(aes[1])?]
         } else {
             let ses = aes.first().ok_or("bad binding")?.child_rules("SimpleExpr");
@@ -5407,25 +5566,47 @@ fn let_strict(name: String, value: E, body: E) -> E {
     }
 }
 
+/// Whether the left-hand side of an equation has its function as an operator.
+fn is_infix_lhs(lhs: &CstNode) -> bool {
+    lhs.child_rule("InfixOp").is_some() && lhs.child_rules("AppExpr").len() >= 2
+}
+
+/// The arguments on the left-hand side of an equation. An argument of an operator that is an
+/// application is `None`.
+fn lhs_args(lhs: &CstNode) -> Vec<Option<&CstNode>> {
+    let aes = lhs.child_rules("AppExpr");
+    if is_infix_lhs(lhs) {
+        return aes
+            .into_iter()
+            .take(2)
+            .map(|ae| match ae.child_rules("SimpleExpr")[..] {
+                [se] => Some(se),
+                _ => None,
+            })
+            .collect();
+    }
+    let ses = aes.first().map(|ae| ae.child_rules("SimpleExpr"));
+    ses.unwrap_or_default()
+        .into_iter()
+        .skip(1)
+        .map(Some)
+        .collect()
+}
+
+/// The top-level bindings of a module.
+fn top_bindings(root: &CstNode) -> Group<'_> {
+    let binds: Vec<&CstNode> = top_decls(root)
+        .into_iter()
+        .filter(|td| td.child_rule("TypeSig").is_some() || td.child_rule("FunBind").is_some())
+        .collect();
+    group_decls(&binds)
+}
+
 impl Lw<'_> {
     // -- modules -----------------------------------------------------------------
 
-    fn lower_module(&mut self, is_entry: bool) -> R<()> {
-        let start = self.out.funcs.len();
-        self.lower_decls(is_entry)?;
-        self.finish_local_fns(start);
-        Ok(())
-    }
-
-    fn lower_decls(&mut self, is_entry: bool) -> R<()> {
-        let root = self.root;
-        let decls = top_decls(root);
-        let binds: Vec<&CstNode> = decls
-            .iter()
-            .copied()
-            .filter(|td| td.child_rule("TypeSig").is_some() || td.child_rule("FunBind").is_some())
-            .collect();
-        let g = group_decls(&binds);
+    /// Records which functions take evaluated arguments or give values that are never thunks.
+    fn note_strictness(&mut self, g: &Group) {
         for (n, cls) in &g.funs {
             let sym = self.top_sym(n);
             let mut strict_set = BTreeSet::new();
@@ -5451,42 +5632,146 @@ impl Lw<'_> {
                     self.out.unlifted_ret_funcs.insert(sym.clone());
                 }
             }
-            if let Ok(clauses) = self.fun_clauses(cls)
-                && let Some(first) = clauses.first()
-            {
-                for i in 0..first.pats.len() {
-                    if clauses
-                        .iter()
-                        .all(|c| matches!(c.pats.get(i), Some(Pat::Bang(_))))
-                    {
-                        strict_set.insert(i);
-                    }
-                }
-            }
+            strict_set.extend(self.strict_arguments(cls));
             if !strict_set.is_empty() {
                 self.out.strict_params.insert(sym.clone(), strict_set);
             }
         }
-        for (n, cls) in &g.funs {
-            let sym = self.top_sym(n);
-            let dicts = self.info.binding_dicts.get(n).cloned().unwrap_or_default();
-            let arity = cls
-                .first()
-                .and_then(|fb| funbind_head(fb))
-                .map_or(0, |h| h.1);
-            let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
-            let body = self.with_scope(|s| s.fun_body(n, cls, &xs))?;
-            let unlifted = self
-                .prog
-                .ifaces
-                .get(self.module)
-                .and_then(|iface| iface.values.get(n))
-                .is_some_and(|vi| is_unlifted_ty(&vi.scheme.ty));
-            if !unlifted {
-                self.caf_candidate(&sym, n);
-            }
-            self.push_fn_with_hint(n, sym, dicts.into_iter().chain(xs).collect(), body);
+    }
+
+    /// The arguments with a bang pattern in every equation. The patterns may have no types yet.
+    fn strict_arguments(&mut self, cls: &[&CstNode]) -> BTreeSet<usize> {
+        let mut common: Option<BTreeSet<usize>> = None;
+        for fb in cls {
+            let Some(lhs) = fb
+                .child_rule("FunBindAt")
+                .and_then(|fba| fba.child_rule("LhsExpr"))
+            else {
+                return BTreeSet::new();
+            };
+            let strict: BTreeSet<usize> = lhs_args(lhs)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let strict = self.info.is_strict;
+                    p.map_or(strict, |p| match self.pat_simple(p) {
+                        Ok(pat) => matches!(self.outermost(pat), Pat::Bang(_)),
+                        // A constructor of a body that is not inferred yet.
+                        Err(_) if strict => p.child_rule("LazyPat").is_none(),
+                        Err(_) => p.child_rule("BangPat").is_some(),
+                    })
+                })
+                .map(|(i, _)| i)
+                .collect();
+            common = Some(match common {
+                Some(c) => c.intersection(&strict).copied().collect(),
+                None => strict,
+            });
         }
+        common.unwrap_or_default()
+    }
+
+    /// The functions of the module that wait for their first use, by symbol. Makes the others,
+    /// which are the variables of patterns, `foreign` declarations, field selectors and
+    /// pattern synonyms.
+    fn library_functions<'a>(&mut self, root: &'a CstNode) -> R<Vec<(String, LibFn<'a>)>> {
+        let decls = top_decls(root);
+        let g = top_bindings(root);
+        self.lower_patterns(&g)?;
+        self.foreign_decls()?;
+        self.field_selectors(&decls)?;
+        self.lower_pat_syns()?;
+        let mut out = Vec::new();
+        for (n, cls) in g.funs {
+            out.push((self.top_sym(&n), LibFn::Fun(n, cls)));
+        }
+        let mut instances = self.info.module_instances.iter();
+        for td in decls {
+            if let Some(cd) = td.child_rule("ClassDecl") {
+                let cb = cd.child_rule("ClassBody").ok_or("bad class")?;
+                let class = self.class_name(cb)?;
+                for (m, cls) in body_decls(cb).funs {
+                    let sym = self.default_sym(&class, &m)?;
+                    out.push((sym, LibFn::Default(class.clone(), cb, m, cls)));
+                }
+            } else if let Some(id) = td.child_rule("InstanceDecl") {
+                let ib = id.child_rule("InstBody").ok_or("bad instance")?;
+                let i = *instances.next().ok_or("internal: instance count")?;
+                for (m, cls) in body_decls(ib).funs {
+                    out.push((self.inst_method_sym(i, &m)?, LibFn::Method(i, ib, m, cls)));
+                }
+                for m in self.shared_defaults(i)? {
+                    out.push((self.inst_method_sym(i, &m)?, LibFn::Shared(i, m)));
+                }
+                out.push((self.instance(i).sym.clone(), LibFn::Dictionary(i)));
+            }
+        }
+        Ok(out)
+    }
+
+    fn lower_decls(&mut self, is_entry: bool) -> R<()> {
+        let decls = top_decls(self.root);
+        let g = top_bindings(self.root);
+        self.note_strictness(&g);
+        for (n, cls) in &g.funs {
+            self.lower_fun(n, cls)?;
+        }
+        self.lower_patterns(&g)?;
+        self.foreign_decls()?;
+        self.field_selectors(&decls)?;
+        self.lower_pat_syns()?;
+        let mut inst_i = 0;
+        for td in &decls {
+            if let Some(cd) = td.child_rule("ClassDecl") {
+                let cb = cd.child_rule("ClassBody").ok_or("bad class")?;
+                self.class_defaults(cb)?;
+            } else if let Some(id) = td.child_rule("InstanceDecl") {
+                let ib = id.child_rule("InstBody").ok_or("bad instance")?;
+                let idx = *self
+                    .info
+                    .module_instances
+                    .get(inst_i)
+                    .ok_or("internal: instance count")?;
+                inst_i += 1;
+                self.instance_decl(idx, ib)?;
+            }
+        }
+        if is_entry && g.funs.iter().any(|(n, _)| n == "main") {
+            let main = self.top_sym("main");
+            let run = call_closure(force(app(main, Vec::new())), vec![unit()]);
+            let body = try_catch(run, "_hs_uncaught", abort_program());
+            self.out
+                .funcs
+                .push(simple_fn("_hs_main", false, Vec::new(), body));
+            self.out.funcs.push(make_mimoid_entry("_hs_main"));
+        }
+        Ok(())
+    }
+
+    fn lower_fun(&mut self, n: &str, cls: &[&CstNode]) -> R<()> {
+        let sym = self.top_sym(n);
+        let dicts = self.info.binding_dicts.get(n).cloned().unwrap_or_default();
+        let arity = cls
+            .first()
+            .and_then(|fb| funbind_head(fb))
+            .map_or(0, |h| h.1);
+        let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
+        let body = self.with_scope(|s| s.fun_body(n, cls, &xs))?;
+        let unlifted = self
+            .prog
+            .ifaces
+            .get(self.module)
+            .and_then(|iface| iface.values.get(n))
+            .is_some_and(|vi| is_unlifted_ty(&vi.scheme.ty));
+        if !unlifted {
+            self.caf_candidate(&sym, n);
+        }
+        self.push_fn_with_hint(n, sym, dicts.into_iter().chain(xs).collect(), body);
+        Ok(())
+    }
+
+    /// The variables that patterns bind.
+    fn lower_patterns(&mut self, g: &Group) -> R<()> {
         for pb in &g.pats {
             let mut names = BTreeSet::new();
             pattern_binders(pb, &mut names);
@@ -5525,39 +5810,11 @@ impl Lw<'_> {
                 self.push_fn_with_hint(&n, sym, Vec::new(), body);
             }
         }
-        self.foreign_decls()?;
-        self.field_selectors(&decls)?;
-        self.lower_pat_syns()?;
-        let mut inst_i = 0;
-        for td in &decls {
-            if let Some(cd) = td.child_rule("ClassDecl") {
-                let cb = cd.child_rule("ClassBody").ok_or("bad class")?;
-                self.class_defaults(cb)?;
-            } else if let Some(id) = td.child_rule("InstanceDecl") {
-                let ib = id.child_rule("InstBody").ok_or("bad instance")?;
-                let idx = *self
-                    .info
-                    .module_instances
-                    .get(inst_i)
-                    .ok_or("internal: instance count")?;
-                inst_i += 1;
-                self.instance_decl(idx, ib)?;
-            }
-        }
-        if is_entry && g.funs.iter().any(|(n, _)| n == "main") {
-            let main = self.top_sym("main");
-            let run = call_closure(force(app(main, Vec::new())), vec![unit()]);
-            let body = try_catch(run, "_hs_uncaught", abort_program());
-            self.out
-                .funcs
-                .push(simple_fn("_hs_main", false, Vec::new(), body));
-            self.out.funcs.push(make_mimoid_entry("_hs_main"));
-        }
         Ok(())
     }
 
     /// Whether a constructor hides a type variable in the type of the field `f`.
-    fn hides_field(&self, ctors: &[CtorInfo], f: &str) -> bool {
+    fn hides_field(&self, ctors: &[Arc<CtorInfo>], f: &str) -> bool {
         ctors.iter().any(|c| {
             let at = c.fields.iter().position(|x| x == f);
             at.is_some_and(|i| c.hides_field(i))
@@ -5573,7 +5830,7 @@ impl Lw<'_> {
             else {
                 continue;
             };
-            let ctors: Vec<CtorInfo> = dd
+            let ctors: Vec<Arc<CtorInfo>> = dd
                 .child_rules("ConDef")
                 .iter()
                 .filter_map(|cd| cd.child_rule("ConId").map(text))
@@ -5811,16 +6068,23 @@ impl Lw<'_> {
         Ok(())
     }
 
-    fn class_defaults(&mut self, cb: &CstNode) -> R<()> {
+    /// The qualified name of the class that `cb` declares.
+    fn class_name(&self, cb: &CstNode) -> R<String> {
         let name = cb.child_rule("ConId").map(text).ok_or("bad class")?;
-        let class = format!("{}.{name}", self.module);
-        let ci = self.class(&class)?.clone();
-        let Some(ba) = cb.child_rule("BlockAfter") else {
-            return Ok(());
-        };
-        let tds = ba.child_rules("TopDecl");
-        let g = group_decls(&tds);
-        for (m, cls) in &g.funs {
+        Ok(format!("{}.{name}", self.module))
+    }
+
+    fn class_defaults(&mut self, cb: &CstNode) -> R<()> {
+        let class = self.class_name(cb)?;
+        for (m, cls) in &body_decls(cb).funs {
+            self.class_default(&class, m, cls)?;
+        }
+        Ok(())
+    }
+
+    fn class_default(&mut self, class: &str, m: &str, cls: &[&CstNode]) -> R<()> {
+        let ci = self.class(class)?.clone();
+        {
             let arity = cls
                 .first()
                 .and_then(|fb| funbind_head(fb))
@@ -5832,7 +6096,7 @@ impl Lw<'_> {
                 .map_or(0, |(_, s)| s.preds.len());
             let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
             let body = self.with_scope(|s| s.fun_body(m, cls, &xs))?;
-            let sym = self.default_sym(&class, m)?;
+            let sym = self.default_sym(class, m)?;
             let params: Vec<String> = std::iter::once("_cls_dict".to_owned())
                 .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
                 .chain(xs)
@@ -5843,53 +6107,83 @@ impl Lw<'_> {
     }
 
     fn instance_decl(&mut self, idx: usize, ib: &CstNode) -> R<()> {
+        for (m, cls) in &body_decls(ib).funs {
+            self.instance_method(idx, m, cls)?;
+        }
+        for m in self.shared_defaults(idx)? {
+            self.shared_default(idx, &m)?;
+        }
+        self.dictionary(idx)
+    }
+
+    /// The parameters for the dictionaries of the context of an instance.
+    fn context_params(ii: &InstInfo) -> Vec<String> {
+        (0..ii.context.len()).map(|i| format!("_ctx{i}")).collect()
+    }
+
+    fn instance_method(&mut self, idx: usize, m: &str, cls: &[&CstNode]) -> R<()> {
         let ii = self.instance(idx).clone();
         let ci = self.class(&ii.class)?.clone();
         let class_name = base_of(&ii.class);
-        let ctx: Vec<String> = (0..ii.context.len()).map(|i| format!("_ctx{i}")).collect();
-        if let Some(ba) = ib.child_rule("BlockAfter") {
-            let tds = ba.child_rules("TopDecl");
-            let g = group_decls(&tds);
-            for (m, cls) in &g.funs {
-                let arity = cls
-                    .first()
-                    .and_then(|fb| funbind_head(fb))
-                    .map_or(0, |h| h.1);
-                let n_mctx = ci
-                    .methods
-                    .iter()
-                    .find(|(n, _)| n == m)
-                    .map_or(0, |(_, s)| s.preds.len());
-                let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
-                let body = self.with_scope(|s| s.fun_body(m, cls, &xs))?;
-                let params = ctx
-                    .iter()
-                    .cloned()
-                    .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
-                    .chain(xs)
-                    .collect();
-                let sym = self.inst_method_sym(idx, m)?;
-                if ci
-                    .methods
-                    .iter()
-                    .any(|(n, s)| n == m && !is_unlifted_ty(&s.ty))
-                {
-                    self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
-                }
-                self.push_fn(sym, params, body);
-            }
+        let ctx = Self::context_params(&ii);
+        let arity = cls
+            .first()
+            .and_then(|fb| funbind_head(fb))
+            .map_or(0, |h| h.1);
+        let n_mctx = ci
+            .methods
+            .iter()
+            .find(|(n, _)| n == m)
+            .map_or(0, |(_, s)| s.preds.len());
+        let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
+        let body = self.with_scope(|s| s.fun_body(m, cls, &xs))?;
+        let params = ctx
+            .iter()
+            .cloned()
+            .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
+            .chain(xs)
+            .collect();
+        let sym = self.inst_method_sym(idx, m)?;
+        if ci
+            .methods
+            .iter()
+            .any(|(n, s)| n == m && !is_unlifted_ty(&s.ty))
+        {
+            self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
         }
-        for (m, _) in &ci.defaults {
-            if self.prog.shares_default(idx, m) {
-                let sym = self.inst_method_sym(idx, m)?;
-                let this = app(ii.sym.clone(), Vec::new());
-                let default = self.default_sym(&ii.class, m)?;
-                let body = self.call_known(&default, vec![this], Vec::new(), 0);
-                self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
-                self.push_fn(sym, Vec::new(), body);
-            }
-        }
-        // The dictionary: superclass dictionaries, then the methods.
+        self.push_fn(sym, params, body);
+        Ok(())
+    }
+
+    /// The default methods of which the instance `idx` has one shared value.
+    fn shared_defaults(&self, idx: usize) -> R<Vec<String>> {
+        let ci = self.class(&self.instance(idx).class)?;
+        Ok(ci
+            .defaults
+            .iter()
+            .filter(|(m, _)| self.prog.shares_default(idx, m))
+            .map(|(m, _)| m.clone())
+            .collect())
+    }
+
+    fn shared_default(&mut self, idx: usize, m: &str) -> R<()> {
+        let ii = self.instance(idx).clone();
+        let class_name = base_of(&ii.class);
+        let sym = self.inst_method_sym(idx, m)?;
+        let this = app(ii.sym.clone(), Vec::new());
+        let default = self.default_sym(&ii.class, m)?;
+        let body = self.call_known(&default, vec![this], Vec::new(), 0);
+        self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
+        self.push_fn(sym, Vec::new(), body);
+        Ok(())
+    }
+
+    fn dictionary(&mut self, idx: usize) -> R<()> {
+        let ii = self.instance(idx).clone();
+        let ci = self.class(&ii.class)?.clone();
+        let class_name = base_of(&ii.class);
+        let ctx = Self::context_params(&ii);
+        // Superclass dictionaries, then the methods.
         let mut binds = Vec::new();
         let ctx_vars: Vec<E> = ctx.iter().map(var).collect();
         let this = self.fresh("_self");
@@ -5973,6 +6267,7 @@ pub(crate) fn clean_hs_sym(s: &str) -> String {
             '|' => out.push_str("_br"),
             '!' => out.push_str("_ex"),
             '&' => out.push_str("_am"),
+            '^' => out.push_str("_ct"),
             _ => out.push('_'),
         }
     }

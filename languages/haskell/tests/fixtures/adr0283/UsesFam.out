@@ -1,0 +1,7 @@
+([2,3],6)
+("abc",'z','y')
+!abc!d
+[Int]&Bool Bool&[Int]
+Int"c" Bool/Just 'c' Ints'c'
+4.04
+labelx=3y=True

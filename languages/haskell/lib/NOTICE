@@ -6,7 +6,9 @@ The following functions have the same form as those of base 4.20.2.0 and ghc-int
 (https://hackage.haskell.org/package/containers-0.7), so the license of those packages is
 kept here:
 
-  Prelude.hs             power, powerTimes, showListWith, zip3
+  Prelude.hs             power, powerTimes, showListWith, zip3, prim'floatToDigits, prim'atan2,
+                         prim'log1pexp, prim'log1mexp
+  Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
   Data/Ix.hs             the instances for tuples
   Foreign/C/Error.hs     throwErrnoIfRetry
