@@ -1,0 +1,76 @@
+#!/bin/sh
+# Measure the cost of the tail calls through closures as a ratio to the compiler before them
+# (ADR 0237, limits in ADR 0264 A3).
+#   usage: adr0237-ratio maybe|compose|short-loops|size|compile
+# `maybe`, `compose` and `short-loops` count the instructions of Node.js, `size` takes the bytes
+# of the Wasm, and `compile` counts the instructions of the compiler. Prints the ratio of the
+# medians of three runs. Counts with `time -l`, so it runs on macOS on a real machine.
+set -eu
+
+# The commit right before ADR 0237.
+base=3bb5e29c67552712294aae88bbe8783c3bfe1a97
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+target=${CARGO_TARGET_DIR:-$repo_root/target}
+work=$target/adr0237
+programs=$repo_root/benchmarks/closure-cycles
+mkdir -p "$work"
+
+build() { # <source tree> <target directory>
+  (
+    cd "$1"
+    CARGO_TARGET_DIR=$2 cargo build --quiet --locked --release --bin mimoid
+    CARGO_TARGET_DIR=$2 cargo build --quiet --locked --release \
+      --manifest-path languages/haskell/Cargo.toml --bin mimoid-hs
+  ) >&2
+}
+
+if [ ! -d "$work/$base" ]; then
+  git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --quiet --depth 1 origin "$base"
+  mkdir "$work/$base.part"
+  git archive "$base" | tar x -C "$work/$base.part"
+  mv "$work/$base.part" "$work/$base"
+fi
+build "$work/$base" "$work/before"
+build "$repo_root" "$work/after"
+
+count() {
+  /usr/bin/time -l "$@" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+}
+
+measure() { # <before or after> <what>
+  bin=$work/$1/release
+  case $2 in
+    size | compile) program=maybe ;;
+    *) program=$2 ;;
+  esac
+  mcor=$work/$1/$program.mcor
+  wasm=$work/$1/$program.wasm
+  "$bin/mimoid-hs" "$programs/$program.hs" -o "$mcor" --emit mcor >&2
+  set -- "$2" "$bin/mimoid" compile "$mcor" --target wasm32-unknown-unknown \
+    --emit staticlib -o "$wasm"
+  what=$1
+  shift
+  "$@" >&2
+  case $what in
+    size) wc -c < "$wasm" ;;
+    compile) for _ in 1 2 3; do count "$@"; done | sort -n | sed -n 2p ;;
+    *) for _ in 1 2 3; do count node "$programs/run.mjs" "$wasm"; done | sort -n | sed -n 2p ;;
+  esac
+}
+
+case ${1:-} in
+  maybe | compose | short-loops | size | compile) ;;
+  *)
+    echo "usage: adr0237-ratio maybe|compose|short-loops|size|compile" >&2
+    exit 2
+    ;;
+esac
+before=$(measure before "$1")
+after=$(measure after "$1")
+echo "$1: $before -> $after" >&2
+awk -v before="$before" -v after="$after" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

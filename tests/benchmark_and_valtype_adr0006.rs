@@ -426,6 +426,7 @@ fn adr0006_i2_mssa_vreg_types_and_inst_rules() {
 #[test]
 fn adr0006_i3_join_semilattice_widens_mixed_types_to_unknown() {
     let mut prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

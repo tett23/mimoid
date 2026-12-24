@@ -1055,6 +1055,8 @@ pub struct RodataPool {
     /// Data offset of the state of the cycle collection, when the program makes candidates
     /// (ADR 0209).
     pub cycle_state: Option<usize>,
+    /// Data offset and size of the cell that every trampoline shares (ADR 0264).
+    pub bounce_slot: Option<(usize, usize)>,
 }
 
 /// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
@@ -1079,13 +1081,15 @@ pub struct NativeCafCell {
 }
 
 impl RodataPool {
-    /// Size of the zero-initialized data section: runtime words, static closures, CAF cells.
+    /// Size of the zero-initialized data section: runtime words, static closures, CAF cells, the
+    /// state of the cycle collection and the cell of the trampolines.
     #[must_use]
     pub fn data_size(&self) -> usize {
         NATIVE_DATA_SIZE
             + self.closure_data_offsets.len() * 32
             + self.cyclic.caf_cells.len() * CAF_CELL_BYTES
             + self.cycle_state.map_or(0, |_| CYCLE_STATE_BYTES)
+            + self.bounce_slot.map_or(0, |(_, size)| size)
     }
 }
 
@@ -1501,10 +1505,14 @@ impl RodataPool {
             cyclic,
             runtime_fail_msgs,
             cycle_state: None,
+            bounce_slot: None,
         };
         // After everything else, so that programs without a candidate keep their layout.
         if program_has_candidates(program) {
             pool.cycle_state = Some(pool.data_size());
+        }
+        if let Some(size) = mimoid_ir::mssa::bounce_slot_bytes(program) {
+            pool.bounce_slot = Some((pool.data_size(), size));
         }
         pool
     }

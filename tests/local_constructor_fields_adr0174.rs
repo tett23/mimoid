@@ -718,6 +718,7 @@ fn pair_ssa(rest: Vec<SsaInst>, term: SsaTerm, types: &[ValType]) -> SsaProgram 
         ..base.clone()
     };
     SsaProgram {
+        closure_cycles: Default::default(),
         funcs: vec![f, base, owns],
         ..counted_ssa(&module(vec![]), true)
     }

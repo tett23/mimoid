@@ -216,6 +216,7 @@ fn build_program(tail_apply: bool) -> SsaProgram {
     );
 
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

@@ -1,6 +1,7 @@
 mod analysis;
 mod boxing;
 mod cfg;
+mod closure_flow;
 mod dce;
 mod escape;
 mod exact;
@@ -25,6 +26,7 @@ pub use boxing::{
 pub use cfg::{
     compact_cfg, cse_ssa, dce_ssa, licm_ssa, reassociate_int_ops, results_of_unwound_calls,
 };
+pub use closure_flow::{ClosureCycles, bounce_slot_bytes};
 pub use escape::analyze_local_allocs;
 pub use hlir::{
     HlirBlock, HlirFunc, HlirInst, HlirProgram, HlirTypeAnalysis, is_hlir_inst,
@@ -53,6 +55,7 @@ pub use uniqueness::{analyze_uniqueness_and_branchless_reuse, plan_reuse_and_uni
 use analysis::*;
 use boxing::*;
 use cfg::*;
+use closure_flow::*;
 use lower::*;
 use rc::*;
 use thunk_split::*;
@@ -351,6 +354,7 @@ pub fn lower_to_ssa_with_options(
         ssa_funcs.push(ssa);
     }
     let mut program = SsaProgram {
+        closure_cycles: Default::default(),
         funcs: ssa_funcs,
         ctors: ctor_map,
         host_effects: core.host_effects.clone(),
@@ -385,12 +389,14 @@ pub fn lower_to_ssa_with_options(
             analysis
                 .ctor_layouts
                 .resize_with(program.funcs.len(), Default::default);
+            split_closure_cycles(&mut program, &mut analysis.ctor_layouts);
             insert_uniform_boxing_with_layouts(
                 &mut program,
                 &alloc_ctor_fields,
                 &analysis.ctor_layouts,
                 stats,
             );
+            finish_cycle_funcs(&mut program);
             Ok::<_, LowerError>(analysis)
         },
     )?;

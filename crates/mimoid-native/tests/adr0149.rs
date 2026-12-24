@@ -58,6 +58,7 @@ fn adr0149_i4_tagged_imm63_runtime_boundary_and_adr0067_native() {
         return;
     };
     let prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -184,6 +185,7 @@ fn adr0149_i5_aarch64_inline_rc_fastpath_matches_runtime_semantics() {
         return;
     };
     let prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

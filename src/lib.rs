@@ -532,6 +532,8 @@ fn compile_core_program_with_profile(
     profiler::measure_slot_us(
         prof_ctx.as_mut().map(|(_, t)| &mut t.lower_trampolines_us),
         || {
+            // Two threads would share the place.
+            ssa.closure_cycles.bounce_slot = opts.concurrency == ConcurrencyMode::SingleThread;
             mssa::lower_trampolines(
                 &mut ssa,
                 opts.target,

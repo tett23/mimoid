@@ -1,6 +1,6 @@
 # ADR 0237: クロージャを通る末尾呼び出しの輪で、スタックを使わないようにする
 
-Status: superseded-pending {"depends":["docs/adr/0218-check-the-tag-of-unwound-results.md","docs/adr/0235-return-uniform-values-from-cps-functions.md","docs/adr/0238-return-correctly-from-expanded-tail-calls.md"],"changes":[{"part":"受けいれ条件 A3","by":["docs/adr/0264-stop-allocating-trampoline-cells.md"],"kind":"replace"}]}
+Status: superseded {"depends":["docs/adr/0218-check-the-tag-of-unwound-results.md","docs/adr/0235-return-uniform-values-from-cps-functions.md","docs/adr/0238-return-correctly-from-expanded-tail-calls.md"],"changes":[{"part":"受けいれ条件 A3","by":["docs/adr/0264-stop-allocating-trampoline-cells.md"],"kind":"replace"}]}
 
 ## 文脈
 

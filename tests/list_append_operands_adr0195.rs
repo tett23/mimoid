@@ -651,6 +651,7 @@ fn rbp_disps(code: &[u8]) -> Vec<i32> {
 
 fn minimal_ssa_program() -> SsaProgram {
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

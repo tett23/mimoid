@@ -57,8 +57,10 @@ pub(super) fn compute_reused_in_block(func: &SsaFunc) -> Vec<BTreeSet<VReg>> {
 /// Expands `TailCall` to a non-pub callee that borrows any RC-managed owned argument,
 /// and `TailApplyClosure` with RC-managed inputs, into non-tail calls + `Return` so
 /// the caller can drop the owned values after the call completes.
-pub(super) fn is_trampoline_candidate_func(func: &SsaFunc) -> bool {
-    func.name.ends_with("__cps") || func.name.starts_with("__tramp_k_")
+pub(super) fn is_trampoline_candidate_func(func: &SsaFunc, cycles: &ClosureCycles) -> bool {
+    func.name.ends_with("__cps")
+        || func.name.starts_with("__tramp_k_")
+        || cycles.contains(&func.name)
 }
 
 pub(super) fn is_empty_capture_tail_closure_vreg(
@@ -185,10 +187,12 @@ pub(super) fn expand_non_transferring_tail_calls(
         tail_call_graph,
         tail_apply_fns,
         has_exc,
+        cycles,
     } = ctx;
     if trampoline_candidates.contains(func.name.as_str()) {
         return;
     }
+    let starts_cycles = cycles.is_origin(&func.name);
     let reaches_caller = |callee: &str| -> bool {
         let mut visited = BTreeSet::new();
         let mut stack = vec![callee.to_owned()];
@@ -257,7 +261,9 @@ pub(super) fn expand_non_transferring_tail_calls(
                 }
             }
             SsaTerm::TailApplyClosure { closure, args } => {
-                if tail_apply_loop_blocks[bi] {
+                if starts_cycles {
+                    true
+                } else if tail_apply_loop_blocks[bi] {
                     false
                 } else {
                     let is_owned_tracked = |v: VReg| -> bool {
@@ -291,12 +297,21 @@ pub(super) fn expand_non_transferring_tail_calls(
                 });
             }
             SsaTerm::TailApplyClosure { closure, args } => {
+                let applied = if starts_cycles {
+                    SsaInst::Call {
+                        dst,
+                        func: cycles.apply_loop(args.len()).to_owned(),
+                        args: std::iter::once(closure).chain(args).collect(),
+                    }
+                } else {
+                    SsaInst::ApplyClosure { dst, closure, args }
+                };
                 if func.ret_type == ValType::Scalar {
                     new_vreg_types.push(ValType::Unknown);
                     let unboxed = next_vreg;
                     next_vreg += 1;
                     new_vreg_types.push(ValType::Scalar);
-                    bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
+                    bb.insts.push(applied);
                     bb.insts.push(SsaInst::UnboxInt {
                         dst: unboxed,
                         src: dst,
@@ -305,7 +320,7 @@ pub(super) fn expand_non_transferring_tail_calls(
                 } else if func.ret_type == ValType::Float64 {
                     // The closure returns a boxed value (ADR 0238).
                     new_vreg_types.push(ValType::Unknown);
-                    bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
+                    bb.insts.push(applied);
                     bb.term = return_unboxed_float(
                         dst,
                         has_exc,
@@ -317,7 +332,7 @@ pub(super) fn expand_non_transferring_tail_calls(
                     );
                 } else {
                     new_vreg_types.push(func.ret_type);
-                    bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
+                    bb.insts.push(applied);
                 }
             }
             _ => {
@@ -382,6 +397,7 @@ pub(super) fn cancel_adjacent_dup_drop(insts: &mut Vec<SsaInst>) {
 }
 
 pub(super) struct RcPassContext<'a> {
+    cycles: &'a ClosureCycles,
     has_exc: bool,
     func_borrowed: &'a BTreeMap<String, BTreeSet<usize>>,
     pub_fns: &'a BTreeSet<String>,
@@ -1048,7 +1064,7 @@ pub(super) fn insert_perceus_rc(
     let trampoline_candidates: BTreeSet<String> = program
         .funcs
         .iter()
-        .filter(|f| is_trampoline_candidate_func(f))
+        .filter(|f| is_trampoline_candidate_func(f, &program.closure_cycles))
         .map(|f| f.name.clone())
         .collect();
     let tail_call_graph: BTreeMap<String, BTreeSet<String>> = program
@@ -1066,9 +1082,16 @@ pub(super) fn insert_perceus_rc(
             (f.name.clone(), callees)
         })
         .collect();
+    plan_apply_loops(program);
+    let cycles = std::mem::take(&mut program.closure_cycles);
     let func_borrowed: BTreeMap<String, BTreeSet<usize>> = ownership
         .iter()
         .map(|(name, summary)| (name.clone(), summary.borrowed_params.clone()))
+        .chain(
+            cycles
+                .apply_loops()
+                .map(|(n, name)| (name.to_owned(), (0..=n).collect())),
+        )
         .collect();
     let tail_apply_fns: BTreeSet<String> = program
         .funcs
@@ -1089,11 +1112,14 @@ pub(super) fn insert_perceus_rc(
         tail_call_graph: &tail_call_graph,
         tail_apply_fns: &tail_apply_fns,
         has_exc,
+        cycles: &cycles,
     };
     for func in &mut program.funcs {
         let sites = reuse_plans.remove(&func.name).unwrap_or_default();
         insert_perceus_rc_in_func(func, &ctx, sites, stats);
     }
+    program.closure_cycles = cycles;
+    add_apply_loops(program);
 }
 
 #[cfg(test)]

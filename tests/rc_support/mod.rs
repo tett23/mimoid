@@ -11,8 +11,10 @@ use mimoid::mssa::{
     lower_to_ssa_profiled_with_worklist_and_simd,
 };
 use mimoid::{
-    CompileOptions, EmitKind, OptimizationStats, PrimOp, TargetTriple, compile_frontend_core,
+    CompileOptions, ConcurrencyMode, EmitKind, OptimizationStats, PrimOp, TailCallMode,
+    TargetTriple, compile_frontend_core,
 };
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -283,11 +285,28 @@ fn stdout_of(mut cmd: Command, what: &str) -> String {
     String::from_utf8(out.stdout).expect("utf-8 stdout")
 }
 
+thread_local! {
+    static MODE: Cell<(TailCallMode, ConcurrencyMode)> = const { Cell::new((
+        TailCallMode::ReturnCall,
+        ConcurrencyMode::SingleThread,
+    )) };
+}
+
+/// Runs `body` with every module on this thread compiled in the given modes.
+pub fn with_modes(tail_call: TailCallMode, concurrency: ConcurrencyMode, body: impl FnOnce()) {
+    let before = MODE.replace((tail_call, concurrency));
+    body();
+    MODE.set(before);
+}
+
 fn options(target: TargetTriple, emit: EmitKind, optimize: bool) -> CompileOptions {
+    let (tail_call_mode, concurrency) = MODE.get();
     CompileOptions {
         target,
         emit,
         optimize,
+        tail_call_mode,
+        concurrency,
         ..CompileOptions::for_embedding()
     }
 }
@@ -398,6 +417,28 @@ pub fn run_with_js_flags(
     body: &str,
     tag: &str,
 ) -> String {
+    run_js(module, optimize, flags, "{}", body, tag)
+}
+
+/// [`run_with_js`] with the import object `imports`, whose functions may use `ex`.
+pub fn run_with_js_imports(
+    module: &FrontendCoreModule,
+    optimize: bool,
+    imports: &str,
+    body: &str,
+    tag: &str,
+) -> String {
+    run_js(module, optimize, &[], imports, body, tag)
+}
+
+fn run_js(
+    module: &FrontendCoreModule,
+    optimize: bool,
+    flags: &[&str],
+    imports: &str,
+    body: &str,
+    tag: &str,
+) -> String {
     let out = compile_frontend_core(
         module,
         &options(
@@ -413,7 +454,7 @@ pub fn run_with_js_flags(
         dir.0.join("run.mjs"),
         format!(
             "import fs from 'fs';\nconst wasm = fs.readFileSync(new URL('./mod.wasm', import.meta.url));\n\
-             const ex = (await WebAssembly.instantiate(wasm, {{}})).instance.exports;\n{body}"
+             const ex = (await WebAssembly.instantiate(wasm, {imports})).instance.exports;\n{body}"
         ),
     )
     .expect("write script");

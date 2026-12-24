@@ -663,6 +663,7 @@ fn build_stress_ssa_program() -> SsaProgram {
     );
 
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -852,6 +853,7 @@ fn adr0007_i3_x86_64_rex_sib_callee_save_and_tailcall_encoding() {
     assert_eq!(plan.used_callee, vec![3, 12, 13, 14, 15]);
 
     let program = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

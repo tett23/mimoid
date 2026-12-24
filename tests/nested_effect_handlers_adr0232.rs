@@ -1375,50 +1375,51 @@ fn adr0232_i4_i5_unchanged_lowering() {
         assert!(dump.contains("__EvidenceVec"), "{dump}");
     }
 
-    // The lengths and hashes are those of the compiler before this ADR (main at aab83c97).
+    // This ADR left the lengths and hashes as they were (main at aab83c97). ADR 0264 then changed
+    // them: a trampoline keeps its cells in one fixed place.
     // A change to the code generators changes them; the numbers of joins must stay.
     let golden = [
         (
             TargetTriple::Aarch64AppleDarwin,
             true,
             0,
-            11_586,
-            8_537_352_815_385_603_039,
+            11_754,
+            15_146_005_694_577_496_190,
         ),
         (
             TargetTriple::Aarch64AppleDarwin,
             false,
             0,
-            12_178,
-            11_747_952_881_282_290_717,
+            12_354,
+            9_614_419_477_467_642_707,
         ),
         (
             TargetTriple::X86_64UnknownLinuxGnu,
             true,
             0,
-            13_952,
-            5_624_038_774_096_308_227,
+            14_088,
+            16_354_739_561_617_144_057,
         ),
         (
             TargetTriple::X86_64UnknownLinuxGnu,
             false,
             0,
-            14_560,
-            7_855_938_774_381_551_004,
+            14_696,
+            3_986_433_341_198_337_512,
         ),
         (
             TargetTriple::Wasm32Wasip1,
             true,
             0,
-            6_623,
-            12_310_499_985_408_718_033,
+            6_675,
+            4_839_921_279_041_312_231,
         ),
         (
             TargetTriple::Wasm32Wasip1,
             false,
             0,
-            7_310,
-            9_183_992_798_882_258_608,
+            7_362,
+            16_072_071_059_282_858_688,
         ),
     ];
     let mut got = Vec::new();

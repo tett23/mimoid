@@ -60,6 +60,7 @@ fn empty_func(name: &str, params: Vec<usize>, blocks: Vec<SsaBlock>) -> SsaFunc 
 
 fn prog(funcs: Vec<SsaFunc>) -> SsaProgram {
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

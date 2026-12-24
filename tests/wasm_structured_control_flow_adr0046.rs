@@ -135,6 +135,7 @@ fn program() -> SsaProgram {
         })
         .collect();
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

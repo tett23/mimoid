@@ -67,6 +67,7 @@ fn lower_library(
         origins: Vec::new(),
         thunk_origins: BTreeMap::new(),
         cafs: Vec::new(),
+        closure_cycles: Default::default(),
     };
     compact_cfg(&mut library);
     infer_vreg_types(&mut library, stats);

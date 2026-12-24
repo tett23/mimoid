@@ -531,6 +531,7 @@ pub(super) fn analyze_closed_ctor_fields_for_subset(
         .map(|&fi| program.funcs[fi].clone())
         .collect();
     let sub_prog = SsaProgram {
+        closure_cycles: Default::default(),
         funcs: subset_funcs,
         ctors: BTreeMap::new(),
         host_effects: program.host_effects.clone(),
@@ -1824,6 +1825,7 @@ mod tests {
             })
             .collect();
         let mut program = SsaProgram {
+            closure_cycles: Default::default(),
             funcs,
             ctors: BTreeMap::new(),
             host_effects: Vec::new(),

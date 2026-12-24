@@ -730,6 +730,7 @@ fn make_sequential_local_alloc_program(count: usize) -> SsaProgram {
     }
 
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

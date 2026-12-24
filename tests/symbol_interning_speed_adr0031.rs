@@ -602,29 +602,29 @@ fn adr0044_i2_i3_modes_and_abi() {
             "opt",
             true,
             MeteringMode::Disabled,
-            9076,
-            "2b421274fde669604afe8a6d679442252b253e60211b229a283bbc6a5aefe95c",
+            9113,
+            "9c77687c6e6b5752c2870e5f835615416121eb041f3c7dcd2a268ee772fa9ee7",
         ),
         (
             "no-opt",
             false,
             MeteringMode::Disabled,
-            9197,
-            "ec32cac433651415615d297dcb8fbc6269bf626efd5c128a674e64733b304be0",
+            9234,
+            "3076ca3835047756985c4a731d56b577fba943e86913bb3fa8e8aae6138195e0",
         ),
         (
             "aggregated",
             true,
             MeteringMode::Aggregated,
-            9707,
-            "3cf213816c8133c4a827469d76d5b4c7f45bbad99036538c182f6a1c06cd250e",
+            9754,
+            "531757a2b4140c069eb6a563e27c2477c92bcea50024f245c6c644454ae07df6",
         ),
         (
             "exact",
             true,
             MeteringMode::Exact,
-            9771,
-            "cc7d275452675bd884a1b5868cd537e49dfa5d5de4a7b570cf10f3d335743b2e",
+            9818,
+            "81d05ab4e7bbd7b7d8c58e87e2838266331a3db72e2eea8fdb32f445c703528a",
         ),
     ] {
         let options = CompileOptions {
@@ -740,28 +740,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             mixed_effect_module(),
             GoldenExpected {
                 wasm: (
-                    7809,
-                    "ea9143a00bc47ce721cc4aa4bd10f0773f72075531cf48e5fc10edf57b091f7c",
+                    7859,
+                    "51ef8e7369db2d28ca1d83eae724d2410757a3788c21e8ad8faaf474da467757",
                 ),
                 mcore: (
                     4048,
                     "db1ed196d610f1e92a43d801271d3ed102e1e82252254a6044dd026d5e6a289c",
                 ),
                 mssa: (
-                    10427,
-                    "e5dd6b98866da8a2cbefe612594c081d500a1750b31af533a7d27c03c4ab3405",
+                    10603,
+                    "73bc649472dfbb2f24f3a193f655ac82623a5a3df37488424bd45305ecec2588",
                 ),
                 abi: (
                     30,
                     "33cf9c19e0be4966886d817d679feb302e60e4ea96e7cce2ca57e63e51859f01",
                 ),
                 arm: (
-                    15226,
-                    "bb78f92c40e24315525492f4bca8ff0e212532225a8a872909ade2d826b8ccf2",
+                    15496,
+                    "71fade2703019b2919fe643f59a171066471eb4ae11dd0e5987320fb668076b6",
                 ),
                 x64: (
-                    17200,
-                    "913f00afd998b483d5069e36f9bd67cc137fba8424e8c4a84dd22d63d4ffa649",
+                    17480,
+                    "6e8a3dac13257fdea6bb8cfe417a4efa0413e97c45cb79e26baf031435218f41",
                 ),
                 stats: OptimizationStats {
                     tail_resumptive_handlers: 1,
@@ -773,9 +773,9 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                     cps_functions_converted: 1,
                     trampolines_lowered: 3,
                     scalar_vregs: 60,
-                    heap_ptr_vregs: 43,
+                    heap_ptr_vregs: 46,
                     unknown_vregs: 32,
-                    rc_drops_emitted: 20,
+                    rc_drops_emitted: 14,
                     rc_scalar_skipped: 87,
                     local_allocs: 0,
                     ..OptimizationStats::default()
@@ -818,28 +818,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        13634,
-                        "ddbc5d4e9c29e7226e516d22e295b3b5d301f6ea3eb658e07188171d1e2cb1ce",
+                        13630,
+                        "b6e49d9b946a5a2d6584a42a31e4ad83300db22f764d4724453a25bebb7af0dd",
                     ),
                     mcore: (
                         13500,
                         "b6f4599d96a78fe2a55c22d450c34b21a110a9eef0c27e87fef6110857997197",
                     ),
                     mssa: (
-                        34779,
-                        "d79058eff65b337f279f4dd8a14520b8d9303ac4850f915abbbe45376e73df6b",
+                        34784,
+                        "78045a96c07ee7cc9a7e9a550e11b566350103901c18522d3543e80843cfb939",
                     ),
                     abi: (
                         212,
                         "398fcf847faa93e5447a8a0a43ddbe2e994b5086b1cf773c21973a1e9bca9886",
                     ),
                     arm: (
-                        25734,
-                        "b43b3821f2ae90d2a47593f2a5e039376f2af3ad211b4209969f295df7652841",
+                        25253,
+                        "bdcde0670f1cf5d6ef66b26b569d2cea0a8034eeec77094f938cdd072acd6194",
                     ),
                     x64: (
-                        29128,
-                        "c734c35381ae481e35231b2f9ef424d9f023e60980227b34ef458ed978c6e4e1",
+                        29408,
+                        "163b140a478dbf843a6023979d81529d60e9f83af9efca9a7bafdbd2ba77d527",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -852,10 +852,10 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         cse_eliminated: 46,
                         cps_functions_converted: 4,
                         trampolines_lowered: 11,
-                        scalar_vregs: 296,
-                        heap_ptr_vregs: 134,
+                        scalar_vregs: 298,
+                        heap_ptr_vregs: 139,
                         unknown_vregs: 60,
-                        rc_drops_emitted: 42,
+                        rc_drops_emitted: 20,
                         rc_scalar_skipped: 538,
                         local_allocs: 0,
                         ..OptimizationStats::default()
@@ -867,28 +867,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        443282,
-                        "03800fdc60112d2373d52f81c55e4bafa747f489f6945e171252a625bb24cd10",
+                        439360,
+                        "87a4031d88a94f723a26d3e105ce271ca882a55198171f064e7bf3a650bf918f",
                     ),
                     mcore: (
                         692846,
                         "a3a75d7da70ec6d0170e1e7c8c62598d223184c07fb19a5fc9ccf4e7aaf40c1c",
                     ),
                     mssa: (
-                        1700681,
-                        "6dc22dbb011d8a37acf84b012eeaf55689d6a429394079b452bad1748e8d2632",
+                        1697771,
+                        "b03cdd4d244a2eb4af399c038d74c951617a091fd18e1352f10c3bc551beed05",
                     ),
                     abi: (
                         12772,
                         "0c8b9cc4235f88542aad9cea9b9d4448f026b6aa410bf7a846cdc6abd99a5d21",
                     ),
                     arm: (
-                        891525,
-                        "f72d3bf4c9ffc6281096c4e62d8af7a63d34ab37768af849e056ae08e791e7ed",
+                        850015,
+                        "11d3e7d4173d4ef6860c0ee8ec697998911b1234d24a52098d6295538c912a01",
                     ),
                     x64: (
-                        949656,
-                        "d0c1009dd025e034bea7cf5c384bcb17b4f631ee013d73bf51373fc29e795bcf",
+                        956624,
+                        "4211c4cce267f0faa6d4ff31ed4a51435cdd984fd04eea1ad6d1bac4174e8c89",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,
@@ -901,10 +901,10 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         cse_eliminated: 2300,
                         cps_functions_converted: 200,
                         trampolines_lowered: 550,
-                        scalar_vregs: 14555,
-                        heap_ptr_vregs: 6504,
+                        scalar_vregs: 14655,
+                        heap_ptr_vregs: 6754,
                         unknown_vregs: 2853,
-                        rc_drops_emitted: 2100,
+                        rc_drops_emitted: 1000,
                         rc_scalar_skipped: 26900,
                         local_allocs: 0,
                         ..OptimizationStats::default()

@@ -1,6 +1,6 @@
 # 手で計る macOS の予算
 
-命令数を Apple Silicon の macOS で数える予算である。GitHub Actions の macOS は仮想マシンで、命令数を数えられないため、CI では計らない。割り当てと解放の実装を変えたときに、実機で表の「計測のコマンド」を動かし、値を上限と比べて `docs/benchmarks/` に記録する。
+命令数を Apple Silicon の macOS で数える予算である。GitHub Actions の macOS は仮想マシンで、命令数を数えられないため、CI では計らない。割り当てと解放の実装や、クロージャを通る末尾呼び出しの変換を変えたときに、実機で表の「計測のコマンド」を動かし、値を上限と比べて `docs/benchmarks/` に記録する。
 
 命令数を数えられない機械では、計測のコマンドが失敗する。計れないことを、予算を満たしたとは数えない。
 
@@ -15,3 +15,8 @@
 | aarch64 macOS の長い実行形式の命令数 | 解放を入れる前に対する割合の最大（%、5 回の中央値） | <= | 180 | `bin/exe-heap-cost long` | [ADR 0239 A3](adr/0239-reclaim-values-in-native-executables.md) |
 | aarch64 macOS の長い実行形式のメモリー | 最大の常駐量（MB、5 回の中央値） | <= | 30 | `bin/exe-heap-cost memory` | [ADR 0239 A3](adr/0239-reclaim-values-in-native-executables.md) |
 | aarch64 macOS のサンクとセルを使う実行形式の命令数 | 解放を入れる前に対する割合の最大（%、5 回の中央値） | <= | 140 | `bin/exe-heap-cost cells` | [ADR 0239 A5](adr/0239-reclaim-values-in-native-executables.md) |
+| ループでない `maybe` の命令数 | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/maybe.hs` を動かす Node.js の命令数の比（倍） | <= | 1.02 | `bin/adr0237-ratio maybe` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
+| `(.)` を重ねた関数の命令数 | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/compose.hs` を動かす Node.js の命令数の比（倍） | <= | 1.10 | `bin/adr0237-ratio compose` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
+| 300 回の `maybe` のループの命令数 | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/short-loops.hs` を動かす Node.js の命令数の比（倍） | <= | 1.10 | `bin/adr0237-ratio short-loops` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
+| ループでない `maybe` の Wasm の大きさ | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/maybe.hs` の Wasm の大きさの比（倍） | <= | 1.01 | `bin/adr0237-ratio size` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
+| ループでない `maybe` のコンパイルの命令数 | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/maybe.hs` を Wasm にするコンパイルの命令数の比（倍） | <= | 1.15 | `bin/adr0237-ratio compile` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |

@@ -840,7 +840,7 @@ pub fn emit_aarch64_program_with_options(
         !host_indices.is_empty(),
         cycle,
         &fn_lookup.adapter_funcs,
-        !fn_lookup.bounce_adapter_funcs.is_empty(),
+        rodata.bounce_slot.map(|(at, _)| at),
         &user_sym,
     )?;
 
@@ -1090,7 +1090,7 @@ fn emit_rt_helpers<F>(
     has_host_calls: bool,
     cycle: Option<(usize, CycleSettings)>,
     _adapter_funcs: &[&SsaFunc],
-    _has_bounces: bool,
+    bounce_slot: Option<usize>,
     user_sym: &F,
 ) -> Result<(), LowerError>
 where
@@ -2809,8 +2809,12 @@ where
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(16);
     asm.str_sp_off(0, 0);
-    asm.mov_imm64(0, 24);
-    asm.bl_sym("__mimoid_alloc");
+    if let Some(slot) = bounce_slot {
+        asm.adrp_add(0, RelocTarget::Data(slot));
+    } else {
+        asm.mov_imm64(0, 24);
+        asm.bl_sym("__mimoid_alloc");
+    }
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 0);
     asm.mov_imm64(T0, u64::from(TAG_TRAMP_DONE));
@@ -6901,6 +6905,10 @@ where
         } => {
             if *is_local && let Some(&off) = local_alloc_offs.get(dst) {
                 asm.add_imm12(0, REG_SP, off as u32);
+            } else if *tag == TAG_TRAMP_DONE
+                && let Some((slot, _)) = env.rodata.bounce_slot
+            {
+                asm.adrp_add(0, RelocTarget::Data(slot));
             } else {
                 asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
                 asm.bl_sym("__mimoid_alloc_uninit");
@@ -7232,10 +7240,14 @@ where
                     non_ptr_mask |= 1 << i;
                 }
             }
-            asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
-            asm.bl_sym("__mimoid_alloc_uninit");
-            if let Some(bail) = bail_label {
-                asm.cbz_label(0, bail);
+            if let Some((slot, _)) = env.rodata.bounce_slot {
+                asm.adrp_add(0, RelocTarget::Data(slot));
+            } else {
+                asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
+                asm.bl_sym("__mimoid_alloc_uninit");
+                if let Some(bail) = bail_label {
+                    asm.cbz_label(0, bail);
+                }
             }
             asm.mov_imm64(T0, 1);
             asm.strw_base(T0, 0, 0);
@@ -8994,6 +9006,7 @@ mod tests {
     fn adrp_and_call26_patching_ranges() {
         // Sanity check empty program compiles cleanly.
         let p = SsaProgram {
+            closure_cycles: Default::default(),
             origins: Vec::new(),
             thunk_origins: Default::default(),
             cafs: Vec::new(),
@@ -9027,6 +9040,7 @@ mod tests {
     #[test]
     fn adr0163_i2_backend_default_arm_errors() {
         let p = SsaProgram {
+            closure_cycles: Default::default(),
             origins: Vec::new(),
             thunk_origins: Default::default(),
             cafs: Vec::new(),
