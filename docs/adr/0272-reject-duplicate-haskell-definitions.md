@@ -1,6 +1,6 @@
 # ADR 0272: Haskell で、同じ名前の二重の定義を誤りにする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

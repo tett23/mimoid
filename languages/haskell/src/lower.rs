@@ -1768,7 +1768,7 @@ fn exact_lit(i: &IntConst) -> R<E> {
 }
 
 /// The error `e` at the start of `node`.
-fn located(node: &CstNode, e: &str) -> String {
+pub(crate) fn located(node: &CstNode, e: &str) -> String {
     let start = &node.span.start;
     format!("{}:{}: {e}", start.line, start.column)
 }

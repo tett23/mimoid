@@ -14,7 +14,8 @@
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
 # run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0188, adr0197, adr0199, adr0202, adr0204, adr0210, adr0221_solver, adr0283 and main_type are estimates from macOS.
+# The rows of adr0188, adr0197, adr0199, adr0202, adr0204, adr0210, adr0221_solver, adr0272,
+# adr0283 and main_type are estimates from macOS.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -105,6 +106,7 @@ adr0202::adr0202_i4_pattern_builder_with_fewer_arguments 45
 adr0202::adr0202_i1_exponent_without_point 25
 adr0202::adr0202_i3_derived_ix 23
 adr0202::adr0202_i2_pattern_keyword_in_lists 20
+adr0272::adr0272_i1_names_are_defined_once 16
 adr0207::adr0207_i1_do_without_monad 15
 adr0181::adr0181_i4_casts_keep_the_bits 15
 '

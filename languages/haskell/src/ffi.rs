@@ -6,7 +6,7 @@
 //! the C function. A pointer takes two of them, a byte array and an offset, so that the array
 //! is alive for the whole call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use mimoid_lang_common::peghs::CstNode;
@@ -247,8 +247,12 @@ fn spaced_tokens(node: &CstNode, out: &mut String) {
 /// the type inference checks the type and picks the instances.
 pub(crate) fn export_bindings(root: &CstNode) -> Result<String, String> {
     let mut out = String::new();
+    let mut names = BTreeSet::new();
     for d in export_decls(root)? {
         let binding = export_binding(&d.c_name);
+        if !names.insert(binding.clone()) {
+            return Err(format!("foreign export {} is defined twice", d.c_name));
+        }
         let mut ty = String::new();
         spaced_tokens(d.ty, &mut ty);
         let _ = writeln!(out, "{binding} :: {ty}\n{binding} = {}", d.name);
