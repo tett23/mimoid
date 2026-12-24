@@ -1,6 +1,6 @@
 # ADR 0209: 循環した遅延評価の値を、再帰の束縛から探して回収する
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"受けいれ条件 A2（循環を作るプログラムの命令数の上限）","by":["docs/adr/0302-record-the-cost-of-collecting-cycles.md"],"kind":"replace"}]
 
 ## 文脈
 
