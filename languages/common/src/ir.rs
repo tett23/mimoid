@@ -587,7 +587,8 @@ pub fn make_module(
     }
 }
 
-/// Unescape standard C/Haskell/ML string escapes inside quotes (`"..."` without surrounding quotes).
+/// Unescape the string escapes that ADR 0121 names. No frontend uses it: each language reads its
+/// literals with its own rules in [`crate::escape`].
 #[must_use]
 pub fn unescape_string(inner: &str) -> String {
     let mut out = String::with_capacity(inner.len());
@@ -632,6 +633,25 @@ pub fn unescape_string(inner: &str) -> String {
         }
     }
     out
+}
+
+/// A string with the bytes `bytes`. A `StrLit` holds UTF-8, so other bytes are set one by one.
+pub fn str_of_bytes(bytes: Vec<u8>, fresh: &mut Fresh) -> FrontendExpr {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(s) => return str_lit(s),
+        Err(e) => e.into_bytes(),
+    };
+    let buf = fresh.fresh("_lb");
+    let body = bytes
+        .iter()
+        .enumerate()
+        .rev()
+        .fold(var(&buf), |body, (i, b)| {
+            let args = vec![var(&buf), int(i as i64), int(i64::from(*b))];
+            let_in(fresh.fresh("_lbs"), prim(PrimOp::BytesSet, args), body)
+        });
+    let new = prim(PrimOp::BytesNew, vec![int(bytes.len() as i64)]);
+    let_in(buf, new, body)
 }
 
 fn decode_haskell_radix(
@@ -703,7 +723,7 @@ const HASKELL_ASCII_ESCAPES: &[(&str, char)] = &[
     ("SP", '\u{20}'),
 ];
 
-fn match_haskell_ascii_escape(
+pub(crate) fn match_haskell_ascii_escape(
     first: char,
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
 ) -> Option<char> {
@@ -790,32 +810,6 @@ pub fn unescape_haskell_string(inner: &str) -> Result<Vec<u32>, String> {
         }
     }
     Ok(out)
-}
-
-/// Unescape a single-quoted char literal (`'c'` or `'\n'`).
-#[must_use]
-pub fn parse_char_literal(raw: &str) -> i64 {
-    let inner = raw
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .unwrap_or(raw);
-    if let Some(rest) = inner.strip_prefix('\\') {
-        match rest.chars().next() {
-            Some('n') => 10,
-            Some('r') => 13,
-            Some('t') => 9,
-            Some('\\') => 92,
-            Some('\'') => 39,
-            Some('"') => 34,
-            Some('0') => 0,
-            Some('x') => i64::from_str_radix(&rest[1..], 16).unwrap_or(0),
-            Some(c) if c.is_ascii_digit() => rest.parse::<i64>().unwrap_or(0),
-            Some(c) => c as i64,
-            None => 0,
-        }
-    } else {
-        inner.chars().next().map_or(0, |c| c as i64)
-    }
 }
 
 /// Build an arbitrary-depth `PrimOp::StrByteAt`-based string->list converter helper if needed,
