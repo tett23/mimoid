@@ -1,6 +1,6 @@
 # ADR 0296: ブラウザの Wasm で、深い評価を複数のスタックに分ける
 
-Status: accepted-pending
+Status: superseded [{"part":null,"by":["docs/adr/0301-suspend-deep-wasm-evaluation-to-the-heap.md"],"kind":"replace"}]
 
 ## 文脈
 

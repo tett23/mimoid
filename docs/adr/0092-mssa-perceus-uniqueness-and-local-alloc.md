@@ -1,6 +1,6 @@
 # ADR 0092: `mSSA` における Perceus 一意性インプレース更新、非脱出局所割当、および Wasm フリーリスト回収
 
-Status: superseded [{"part":"I2 のうち、局所の構築子に対応する Dup と Drop を出さないという部分","by":["docs/adr/0174-keep-local-constructor-fields-alive.md"],"kind":"replace"}]
+Status: superseded [{"part":"I2 のうち、局所の構築子に対応する Dup と Drop を出さないという部分","by":["docs/adr/0174-keep-local-constructor-fields-alive.md"],"kind":"replace"},{"part":"関数の外に出ないセルを固定の領域に置くこと（--wasm-stack heap を指定した Wasm について）","by":["docs/adr/0301-suspend-deep-wasm-evaluation-to-the-heap.md"],"kind":"replace"}]
 
 ## 文脈
 

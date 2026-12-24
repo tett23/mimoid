@@ -1,6 +1,6 @@
 # ADR 0301: Wasm の深い評価を、途中のフレームをヒープに移して続ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
