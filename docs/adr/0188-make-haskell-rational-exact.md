@@ -1,6 +1,6 @@
 # ADR 0188: Haskell の `Rational` を正確な分数にし、`RealFrac` を加える
 
-Status: superseded-pending {"changes":[{"part":"`Ratio` の分母が `0` になる計算の例外を `ErrorCall` で投げる部分（文面と条件は変えない）","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0181-match-ghc-floating-point-functions.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
+Status: superseded {"changes":[{"part":"`Ratio` の分母が `0` になる計算の例外を `ErrorCall` で投げる部分（文面と条件は変えない）","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0181-match-ghc-floating-point-functions.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
 
 ## 文脈
 
