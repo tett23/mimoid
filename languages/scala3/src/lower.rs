@@ -23,7 +23,7 @@ use mimoid_lang_common::ir::{
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
-    qualified_symbol,
+    qualified_symbol, symbol_part,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
 use mimoid_lang_common::types::{Subst, Ty, unify};
@@ -4597,12 +4597,7 @@ impl LowerCtx {
             if meta.kind == ClassKind::Object {
                 for f in &meta.body_fields {
                     let tp = self.fresh.fresh("_ot");
-                    let fn_sym = qualified_symbol(
-                        &meta
-                            .module_path
-                            .child(anc_sym.rsplit("__").next().unwrap_or(anc_sym)),
-                        &f.name,
-                    );
+                    let fn_sym = format!("{anc_sym}__{}", symbol_part(&f.name));
                     let clo = self.lift_closure(vec![tp], app(&fn_sym, Vec::new()), &cell_scope);
                     vt_entries.insert(vt_key_method(&f.name), clo);
                 }

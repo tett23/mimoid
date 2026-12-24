@@ -4,7 +4,7 @@ use crate::lower::{builtin_ctors, for_each_ref_mut, struct_of};
 use mimoid::frontend_ir::{CafDecl, FrontendCoreModule, FrontendExpr, FrontendFunc};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::ir::{app, int, let_in, make_mimoid_entry, make_module, simple_fn, unit};
-use mimoid_lang_common::names::{ModulePath, NameEnv, generated_symbol};
+use mimoid_lang_common::names::{ModulePath, NameEnv, derived_symbol, generated_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -240,7 +240,7 @@ pub(crate) fn add_init(
         files.push(app(name, Vec::new()));
     }
     let init = program_init(entry);
-    let once = format!("{init}__once");
+    let once = derived_symbol(&init, "once");
     call_all(once.clone(), files, &mut funcs);
     funcs.push(simple_fn(&init, false, Vec::new(), app(once, Vec::new())));
     let mut m = make_module("ocaml", builtin_ctors(), funcs);
@@ -277,7 +277,7 @@ pub fn export_functions(
         if sym == "mimoid_entry" {
             continue;
         }
-        let inner = format!("{sym}__exported");
+        let inner = derived_symbol(sym, "exported");
         let args = f.params.iter().map(mimoid_lang_common::ir::var).collect();
         wrappers.push(FrontendFunc {
             body: let_in(

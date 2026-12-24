@@ -154,7 +154,7 @@ main = do
     let text_lit_count = core
         .funcs
         .iter()
-        .filter(|f| f.name.starts_with("Main__text_lit_"))
+        .filter(|f| f.name.starts_with("Main__1text"))
         .count();
     assert_eq!(
         text_lit_count, 4,
@@ -163,7 +163,7 @@ main = do
     for f in core
         .funcs
         .iter()
-        .filter(|f| f.name.starts_with("Main__text_lit_"))
+        .filter(|f| f.name.starts_with("Main__1text"))
     {
         assert!(
             !expr_calls_any(

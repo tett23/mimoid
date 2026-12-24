@@ -140,6 +140,9 @@ fn bodies_of(
     (output.core, bodies)
 }
 
+/// The names of the functions that the lowering makes and numbers, without the first digit.
+const NUMBERED: [&str; 5] = ["__lam", "__loc", "__text", "__addr", "__dict"];
+
 /// The text of `items`, without their order and without the numbers in names.
 fn shape<T: std::fmt::Debug>(items: &[T]) -> Vec<String> {
     let mut out: Vec<String> = items
@@ -148,8 +151,8 @@ fn shape<T: std::fmt::Debug>(items: &[T]) -> Vec<String> {
             let mut text = String::new();
             let mut skips = false;
             for c in format!("{item:?}").chars() {
-                skips =
-                    c.is_ascii_digit() && (skips || text.ends_with('_') || text.ends_with("__lam"));
+                skips = c.is_ascii_digit()
+                    && (skips || text.ends_with('_') || NUMBERED.iter().any(|n| text.ends_with(n)));
                 if !skips {
                     text.push(c);
                 }

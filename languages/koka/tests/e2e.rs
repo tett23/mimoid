@@ -434,7 +434,7 @@ fn adr0051_i2_no_code_only_source_is_unchanged() {
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies every top-level function
     // with the module path (public ones too) and the names the lowering generates with the
-    // module path and the input index (`kokalib__f0__`); the functions and their order are
+    // module path and the input index (`kokalib__1f0_`); the functions and their order are
     // unchanged. The entry source that imports other files is compiled with them.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
     let cases: [Case; 4] = [
@@ -444,14 +444,14 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "kokaofficial__tak",
-                "kokaofficial__is_safe",
-                "kokaofficial__search_queens",
-                "kokaofficial__queens_count",
-                "kokaofficial__sieve_sum",
-                "kokaofficial__newton_sqrt",
-                "kokaofficial__try_test",
-                "kokaofficial__eff_program",
-                "kokaofficial__test_effects",
+                "kokaofficial__0is_mnsafe",
+                "kokaofficial__0search_mnqueens",
+                "kokaofficial__0queens_mncount",
+                "kokaofficial__0sieve_mnsum",
+                "kokaofficial__0newton_mnsqrt",
+                "kokaofficial__0try_mntest",
+                "kokaofficial__0eff_mnprogram",
+                "kokaofficial__0test_mneffects",
                 "kokaofficial__main",
                 "mimoid_entry",
             ],
@@ -463,11 +463,11 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[
                 "kokalib__balance",
                 "kokalib__ins",
-                "kokalib__rb_insert",
-                "kokalib__rb_lookup",
-                "kokalib__rb_fold_sum",
-                "kokalib__f0__loop_152",
-                "kokalib__run_containers_state",
+                "kokalib__0rb_mninsert",
+                "kokalib__0rb_mnlookup",
+                "kokalib__0rb_mnfold_mnsum",
+                "kokalib__1f0_loop_152",
+                "kokalib__0run_mncontainers_mnstate",
             ],
         ),
         (
@@ -475,15 +475,15 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[],
             false,
             &[
-                "kokaparser__parse_ws",
-                "kokaparser__is_digit",
-                "kokaparser__parse_digits",
-                "kokaparser__parse_factor",
-                "kokaparser__parse_term_tail",
-                "kokaparser__parse_term",
-                "kokaparser__parse_expr_tail",
-                "kokaparser__parse_expr_go",
-                "kokaparser__eval_expr",
+                "kokaparser__0parse_mnws",
+                "kokaparser__0is_mndigit",
+                "kokaparser__0parse_mndigits",
+                "kokaparser__0parse_mnfactor",
+                "kokaparser__0parse_mnterm_mntail",
+                "kokaparser__0parse_mnterm",
+                "kokaparser__0parse_mnexpr_mntail",
+                "kokaparser__0parse_mnexpr_mngo",
+                "kokaparser__0eval_mnexpr",
             ],
         ),
         (
@@ -612,7 +612,7 @@ fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
     assert!(names.contains(&"main__main"), "{names:?}");
     assert!(names.contains(&"mimoid_entry"), "{names:?}");
     assert!(
-        names.iter().any(|n| n.starts_with("a__f1___lam_")),
+        names.iter().any(|n| n.starts_with("a__1f1__lam_")),
         "{names:?}"
     );
 }
@@ -629,9 +629,9 @@ fn adr0052_i1_module_header_qualifies_public_functions() {
     ])
     .expect("compile");
     let names = adr0052_fn_names(&mods);
-    assert!(names.contains(&"my__core__list__map_one"), "{names:?}");
+    assert!(names.contains(&"my__core__list__0map_mnone"), "{names:?}");
     assert!(names.contains(&"my__core__list__hidden"), "{names:?}");
-    assert!(!names.contains(&"map_one"), "{names:?}");
+    assert!(!names.contains(&"_0map_mnone"), "{names:?}");
     assert_e2e_wasm_and_native(&mods, "2\n3\n4\n");
 }
 
