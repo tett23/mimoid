@@ -54,6 +54,7 @@ adr0183::adr0183_i10_numeric_literals 30
 adr0186::adr0186_i4_records_shows_and_monads_are_unchanged 30
 adr0189::adr0189_i9_cpp_defines 29
 adr0183::adr0183_i4_cpp_follows_the_target 28
+adr0197::adr0197_i6_every_character 45
 adr0197::adr0197_i10_trees_match_the_sources 28
 adr0204::adr0204_i3_macro_arguments_match_ghc 28
 adr0210::adr0210_i1_fundep_programs_match_ghc 28
