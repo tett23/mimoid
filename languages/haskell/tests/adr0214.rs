@@ -12,7 +12,7 @@ const INSTANCES: &str = include_str!("data/base-instances.tsv");
 
 /// The modules that the names in the list come from. GHC writes a name with its module when
 /// two public modules define it differently, so each is also imported qualified.
-const MODULES: [&str; 26] = [
+const MODULES: [&str; 27] = [
     "Control.Applicative",
     "Control.Arrow",
     "Control.Exception",
@@ -30,6 +30,7 @@ const MODULES: [&str; 26] = [
     "Data.Monoid",
     "Data.Ord",
     "Data.Proxy",
+    "Data.Ratio",
     "Data.Semigroup",
     "Data.String",
     "Data.Void",
@@ -124,4 +125,9 @@ fn adr0214_i1_semigroup_and_laziness() {
 #[test]
 fn adr0214_i1_values_match_ghc() {
     ghc_programs::check(PROGRAMS, "values");
+}
+
+#[test]
+fn adr0214_i1_storable_matches_ghc() {
+    ghc_programs::check_native("adr0214/storable.hs", include_str!("adr0214/storable.out"));
 }
