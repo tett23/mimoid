@@ -139,15 +139,15 @@ prim'underflowError = prim'raiseUnderflow
 
 prim'succError, prim'predError :: String -> a
 prim'succError ty =
-  prim'error ("Enum.succ{" ++ ty ++ "}: tried to take `succ' of last tag in enumeration")
+  prim'error ("Enum.succ{" ++ ty ++ "}: tried to take `succ' of maxBound")
 prim'predError ty =
-  prim'error ("Enum.pred{" ++ ty ++ "}: tried to take `pred' of first tag in enumeration")
+  prim'error ("Enum.pred{" ++ ty ++ "}: tried to take `pred' of minBound")
 
 prim'toEnumError :: String -> Int -> String -> a
 prim'toEnumError ty n range =
   prim'error
     ( "Enum.toEnum{" ++ ty ++ "}: tag (" ++ prim'showInt n
-        ++ ") is outside of enumeration's range " ++ range
+        ++ ") is outside of bounds " ++ range
     )
 
 prim'fromEnumError :: String -> String -> a
@@ -713,8 +713,8 @@ isDecDigit :: Char -> Bool
 isDecDigit c = c >= '0' && c <= '9'
 
 instance Enum Int where
-  succ x = if x == maxBound then prim'succError "Int" else x + 1
-  pred x = if x == minBound then prim'predError "Int" else x - 1
+  succ x = if x == maxBound then prim'error "Prelude.Enum.succ{Int}: tried to take `succ' of maxBound" else x + 1
+  pred x = if x == minBound then prim'error "Prelude.Enum.pred{Int}: tried to take `pred' of minBound" else x - 1
   toEnum x = x
   fromEnum x = x
   enumFrom x = enumFromInt x

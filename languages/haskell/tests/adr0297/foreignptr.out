@@ -1,0 +1,4 @@
+True EQ False True False
+(0x0000000000001000,Just 0x0000000000000000)
+(True,True)
+(False,True,True)

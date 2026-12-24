@@ -4,6 +4,8 @@ use mimoid_hs::program::{HaskellCompileOptions, compile_program_with_options};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::run_wasm_and_native;
 use std::fmt::Write as _;
+use std::path::Path;
+use std::process::Command;
 
 /// What GHC 9.10.3 does with a program.
 enum Expected {
@@ -89,4 +91,29 @@ pub fn check(text: &str, prefix: &str) {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Compares the program `tests/<file>` with the output of GHC, natively. The library for C
+/// does not work on wasm (ADR 0184).
+#[allow(dead_code)]
+pub fn check_native(file: &str, expected: &str) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(file);
+    let name = file.replace(['/', '.'], "_");
+    let dir = std::env::temp_dir().join(format!("mimoid_{}_{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("main");
+    let built = Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
+        .arg(source)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "{file}: {errors}");
+    let out = Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{file}");
+    assert!(out.status.success(), "{file}");
 }
