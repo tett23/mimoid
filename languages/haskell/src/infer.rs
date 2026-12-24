@@ -55,6 +55,12 @@ pub(crate) fn parse_unboxed_expr(ue: &CstNode) -> Result<UnboxedKind<'_>, String
 /// Identifies a CST node across clones: start, end and rule.
 pub type Key = (usize, usize, String);
 
+/// The key of the field `f` that the `..` of the record construction `rb` gives.
+pub(crate) fn wild_field_key(rb: &CstNode, f: &str) -> Key {
+    let (start, end, kind) = key(rb);
+    (start, end, format!("{kind}.{f}"))
+}
+
 pub fn key(n: &CstNode) -> Key {
     (n.span.start.offset, n.span.end.offset, n.kind.clone())
 }
@@ -146,6 +152,14 @@ impl CtorInfo {
         let first = self.scheme.ngen - self.hidden_vars;
         args.get(i)
             .is_some_and(|t| (first..self.scheme.ngen).any(|v| has_gen(t, v)))
+    }
+
+    /// The number of dictionaries that the value of field `i` takes.
+    pub(crate) fn field_dicts(&self, i: usize) -> usize {
+        match split_fun(&self.scheme.ty, self.arity).0.get(i) {
+            Some(Ty::Forall(q)) => q.preds.len(),
+            _ => 0,
+        }
     }
 }
 
@@ -291,6 +305,9 @@ pub struct TypeInfo {
     /// Record updates, by `RecordBraces` node, whose fields belong to a pattern synonym
     /// (ADR 0183).
     pub synonym_updates: HashMap<Key, PatSynInfo>,
+    /// The parameters for the dictionaries of each argument and field value whose quantified
+    /// type has constraints (ADR 0183).
+    pub quantified_args: HashMap<Key, Vec<String>>,
 }
 
 fn dm_sym(module_sym: &str, class: &str, method: &str) -> String {
@@ -715,6 +732,14 @@ pub struct Infer<'p> {
     subst: Vec<Option<Ty>>,
     levels: Vec<u32>,
     rigid: Vec<bool>,
+    /// The variables that cannot be quantified types: those of the uses of a scheme.
+    instantiated: Vec<bool>,
+    /// Whether a type so far contains a quantified type. Most modules have none.
+    uses_forall: bool,
+    /// The type that the expression to infer next should have, if it has quantified types.
+    hint: Option<Ty>,
+    /// See [`TypeInfo::quantified_args`].
+    quantified_args: HashMap<Key, Vec<String>>,
     level: u32,
     wanted: Vec<Wanted>,
     evidence: Vec<Evidence>,
@@ -812,7 +837,30 @@ impl<'p> Infer<'p> {
         self.subst.push(None);
         self.levels.push(self.level);
         self.rigid.push(false);
+        self.instantiated.push(false);
         Ty::Var(v)
+    }
+
+    /// The type of a type variable of a scheme at a use. It cannot be a quantified type.
+    fn fresh_instance(&mut self) -> Ty {
+        let t = self.fresh();
+        if let Ty::Var(v) = t {
+            self.instantiated[v as usize] = true;
+        }
+        t
+    }
+
+    /// Whether `t` contains a quantified type.
+    fn has_forall(&self, t: &Ty) -> bool {
+        fn go(s: &Infer<'_>, t: &Ty) -> bool {
+            match t {
+                Ty::Var(v) => s.subst[*v as usize].as_ref().is_some_and(|t| go(s, t)),
+                Ty::App(a, b) => go(s, a) || go(s, b),
+                Ty::Forall(_) => true,
+                _ => false,
+            }
+        }
+        self.uses_forall && go(self, t)
     }
 
     fn fresh_rigid(&mut self) -> Ty {
@@ -836,6 +884,7 @@ impl<'p> Infer<'p> {
     fn zonk(&self, t: &Ty) -> Ty {
         match self.prune(t) {
             Ty::App(a, b) => tapp(self.zonk(&a), self.zonk(&b)),
+            Ty::Forall(q) => q.map(&|t| self.zonk(t)),
             t => t,
         }
     }
@@ -849,23 +898,13 @@ impl<'p> Infer<'p> {
     }
 
     fn quantify_ty(&self, ty: &Ty) -> Scheme {
-        fn go(t: &Ty, map: &mut BTreeMap<u32, u32>) -> Ty {
-            match t {
-                Ty::Var(v) => {
-                    let next = map.len() as u32;
-                    Ty::Gen(*map.entry(*v).or_insert(next))
-                }
-                Ty::App(f, a) => tapp(go(f, map), go(a, map)),
-                other => other.clone(),
-            }
-        }
         let z = self.zonk(ty);
-        let mut map = BTreeMap::new();
-        let qt = go(&z, &mut map);
+        let mut order = Vec::new();
+        z.vars(&mut order);
         Scheme {
-            ngen: map.len() as u32,
+            ngen: order.len() as u32,
             preds: Vec::new(),
-            ty: qt,
+            ty: gen_over(&z, &order),
         }
     }
 
@@ -891,11 +930,21 @@ impl<'p> Infer<'p> {
                 if self.levels[w as usize] > lv {
                     self.levels[w as usize] = lv;
                 }
+                self.instantiated[w as usize] |= self.instantiated[v as usize];
                 Ok(())
             }
             Ty::App(a, b) => {
                 self.occurs_adjust(v, &a)?;
                 self.occurs_adjust(v, &b)
+            }
+            Ty::Forall(q) => {
+                if self.instantiated[v as usize] {
+                    return Err(format!(
+                        "type mismatch: a type variable cannot stand for the quantified type '{}' (ImpredicativeTypes)",
+                        self.show(t)
+                    ));
+                }
+                q.types().try_for_each(|t| self.occurs_adjust(v, t))
             }
             _ => Ok(()),
         }
@@ -914,6 +963,24 @@ impl<'p> Infer<'p> {
             (Ty::App(f1, a1), Ty::App(f2, a2)) => {
                 self.unify(f1, f2)?;
                 self.unify(a1, a2)
+            }
+            (Ty::Forall(p), Ty::Forall(q))
+                if p.nvars == q.nvars
+                    && p.preds
+                        .iter()
+                        .map(|p| &p.class)
+                        .eq(q.preds.iter().map(|p| &p.class)) =>
+            {
+                self.level += 1;
+                let vars: Vec<Ty> = (0..p.nvars).map(|_| self.fresh_rigid()).collect();
+                let ((pt, ps), (qt, qs)) = (p.at(&vars), q.at(&vars));
+                let args = |ps: Vec<Pred>| ps.into_iter().flat_map(|p| p.args);
+                let r = std::iter::once(pt)
+                    .chain(args(ps))
+                    .zip(std::iter::once(qt).chain(args(qs)))
+                    .try_for_each(|(a, b)| self.unify(&a, &b));
+                self.level -= 1;
+                r
             }
             _ => Err(format!(
                 "type mismatch: expected '{}', found '{}'",
@@ -943,7 +1010,8 @@ impl<'p> Infer<'p> {
     }
 
     fn instantiate(&mut self, s: &Scheme) -> (Ty, Vec<Pred>) {
-        let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh()).collect();
+        self.uses_forall |= s.ty.has_forall();
+        let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh_instance()).collect();
         Self::instantiate_at(s, &vars)
     }
 
@@ -964,11 +1032,18 @@ impl<'p> Infer<'p> {
     fn use_local(&mut self, node: &CstNode, name: &str, lv: &LocalVar) -> (Ty, Vec<usize>) {
         let scope = self.locals.iter().rposition(|sc| sc.contains_key(name));
         self.var_uses.push((scope, name.to_owned()));
-        let vars: Vec<Ty> = (0..lv.scheme.ngen).map(|_| self.fresh()).collect();
+        let vars: Vec<Ty> = (0..lv.scheme.ngen).map(|_| self.fresh_instance()).collect();
         let (t, preds) = Self::instantiate_at(&lv.scheme, &vars);
         let ids: Vec<usize> = preds.into_iter().map(|p| self.want(node, p)).collect();
         if let Some(g) = lv.group {
             self.local_groups[g].uses.push((vars, ids.clone()));
+        }
+        // A variable of a pattern can have a quantified type (ADR 0183).
+        if let Ty::Forall(q) = self.prune(&t) {
+            let vars: Vec<Ty> = (0..q.nvars).map(|_| self.fresh_instance()).collect();
+            let (t, preds) = q.at(&vars);
+            let ids = preds.into_iter().map(|p| self.want(node, p)).collect();
+            return (t, ids);
         }
         (t, ids)
     }
@@ -1249,6 +1324,7 @@ impl<'p> Infer<'p> {
                 }
             })
             .collect();
+        self.uses_forall |= c.scheme.ty.has_forall();
         let (ty, preds) = Self::instantiate_at(&c.scheme, &vars);
         if c.is_existential() {
             self.opened_patterns += 1;
@@ -1286,6 +1362,7 @@ pub(crate) fn display_ty(t: &Ty) -> String {
         match t {
             Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
             Ty::App(a, b) => tapp(strip(a), strip(b)),
+            Ty::Forall(q) => q.map(&strip),
             t => t.clone(),
         }
     }
@@ -1299,9 +1376,10 @@ pub(crate) fn display_ty(t: &Ty) -> String {
 /// Converts type expressions with a map from type variable names to types.
 struct TyConv<'a, 'p> {
     inf: &'a Infer<'p>,
-    /// Nesting of `type_expr`: a `forall` below the top binds its variables to
-    /// `GHC.Exts.Any`, since quantification is not checked (ADR 0048).
+    /// Nesting of `type_expr`: a `forall` below the top makes a quantified type.
     depth: usize,
+    /// The number of names from `mark`.
+    marks: usize,
     vars: BTreeMap<String, Ty>,
     /// Make a new variable for an unknown name (with `next`), or fail.
     allow_new: bool,
@@ -1321,19 +1399,23 @@ impl TyConv<'_, '_> {
         Ok(t)
     }
 
-    /// A `TypeExpr`: `forall vs. ctx => a -> b`. Returns the context and the type.
+    /// A `TypeExpr`: `forall vs. ctx => a -> b`. Returns the context and the type. Below the
+    /// top, and where no variable can be new, they are one quantified type instead.
     fn type_expr(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
+        let quantifies = self.depth > 0 || !self.allow_new;
         let bound: Vec<String> = match te.child_rule("Forall") {
-            Some(fa) if self.depth > 0 || !self.allow_new => fa
+            Some(fa) if quantifies => fa
                 .child_rules("TyParam")
                 .iter()
                 .filter_map(|p| p.child_rule("VarId").map(text))
                 .collect(),
             _ => Vec::new(),
         };
+        let mut marks: Vec<String> = bound.iter().map(|_| self.mark()).collect();
         let saved: Vec<(String, Option<Ty>)> = bound
             .iter()
-            .map(|v| (v.clone(), self.vars.insert(v.clone(), tcon("GHC.Exts.Any"))))
+            .zip(&marks)
+            .map(|(v, m)| (v.clone(), self.vars.insert(v.clone(), tcon(m))))
             .collect();
         self.depth += 1;
         let r = self.type_expr_inner(te);
@@ -1344,7 +1426,57 @@ impl TyConv<'_, '_> {
                 None => self.vars.remove(&v),
             };
         }
-        r
+        let (mut preds, mut ty) = r?;
+        // `a -> forall b. t` is `forall b. a -> t`.
+        if let Ty::Forall(q) = &ty
+            && !(quantifies && marks.is_empty() && preds.is_empty())
+        {
+            let vars: Vec<Ty> = (0..q.nvars)
+                .map(|_| {
+                    if !quantifies {
+                        return (self.next)();
+                    }
+                    let m = self.mark();
+                    marks.push(m.clone());
+                    Ty::Con(m)
+                })
+                .collect();
+            let (t, more) = q.at(&vars);
+            preds.extend(more);
+            ty = t;
+        }
+        if quantifies && !(marks.is_empty() && preds.is_empty()) {
+            return Ok((Vec::new(), Quantified::over(&marks, &preds, &ty)));
+        }
+        Ok((preds, ty))
+    }
+
+    /// A type constructor that stands for a variable of a `forall`.
+    fn mark(&mut self) -> String {
+        self.marks += 1;
+        format!("forall {}", self.marks)
+    }
+
+    /// The function type `a -> r`. A `forall` of the result `r` comes before the arrow.
+    fn arrow(a: Ty, r: Ty) -> Ty {
+        match r {
+            Ty::Forall(mut q) => {
+                q.ty = fun(a, q.ty);
+                Ty::Forall(q)
+            }
+            r => fun(a, r),
+        }
+    }
+
+    /// Fails if a type of `args` is quantified: only functions and fields take one.
+    fn no_quantified(&self, args: &[Ty]) -> R<()> {
+        match args.iter().find(|t| matches!(t, Ty::Forall(_))) {
+            Some(t) => Err(format!(
+                "the quantified type '{}' cannot be an argument of a type (ImpredicativeTypes)",
+                display_ty(t)
+            )),
+            None => Ok(()),
+        }
     }
 
     fn type_expr_inner(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
@@ -1356,7 +1488,7 @@ impl TyConv<'_, '_> {
                 if t == "->" || t == "=>" {
                     seps.push(t.to_owned());
                 }
-            } else if c.kind == "TypeApp" {
+            } else if c.kind == "TypeApp" || c.kind == "TypeExpr" {
                 apps.push(c);
             }
         }
@@ -1367,12 +1499,15 @@ impl TyConv<'_, '_> {
         }
         let tys = apps[ctx_end..]
             .iter()
-            .map(|a| self.type_app(a))
+            .map(|a| match a.kind.as_str() {
+                "TypeExpr" => self.type_expr(a).map(|(_, t)| t),
+                _ => self.type_app(a),
+            })
             .collect::<R<Vec<_>>>()?;
         let ty = tys
             .into_iter()
             .rev()
-            .reduce(|acc, t| fun(t, acc))
+            .reduce(|acc, t| Self::arrow(t, acc))
             .ok_or("empty type")?;
         Ok((preds, ty))
     }
@@ -1400,6 +1535,7 @@ impl TyConv<'_, '_> {
             .iter()
             .map(|a| self.type_atom(a))
             .collect::<R<Vec<_>>>()?;
+        self.no_quantified(&args)?;
         if base_of(&raw_class) == "HasCallStack"
             && args.is_empty()
             && self.inf.scope.types.contains_key(&raw_class)
@@ -1438,6 +1574,7 @@ impl TyConv<'_, '_> {
             .iter()
             .map(|a| self.type_atom(a))
             .collect::<R<Vec<_>>>()?;
+        self.no_quantified(&args)?;
         if let Some(q) = first.child_rule("QConId") {
             return self.con_app(&text(q), args);
         }
@@ -1478,6 +1615,7 @@ impl TyConv<'_, '_> {
                 .iter()
                 .map(|te| self.type_expr(te).map(|(_, t)| t))
                 .collect::<R<Vec<_>>>()?;
+            self.no_quantified(&ts)?;
             return Ok(if bars > 0 { usum(ts) } else { utuple(ts) });
         }
         if at.child_rule("LBrack").is_some() {
@@ -1485,6 +1623,7 @@ impl TyConv<'_, '_> {
                 return Ok(tcon("[]"));
             };
             let (_, t) = self.type_expr(te)?;
+            self.no_quantified(std::slice::from_ref(&t))?;
             return Ok(list(t));
         }
         if at.has_token("->") {
@@ -1503,6 +1642,9 @@ impl TyConv<'_, '_> {
             .iter()
             .map(|te| self.type_expr(te).map(|(_, t)| t))
             .collect::<R<Vec<_>>>()?;
+        if ts.len() > 1 {
+            self.no_quantified(&ts)?;
+        }
         Ok(tuple(ts))
     }
 }
@@ -1515,6 +1657,7 @@ fn gen_over(t: &Ty, order: &[u32]) -> Ty {
             None => t.clone(),
         },
         Ty::App(a, b) => tapp(gen_over(a, order), gen_over(b, order)),
+        Ty::Forall(q) => q.map(&|t| gen_over(t, order)),
         t => t.clone(),
     }
 }
@@ -2214,6 +2357,7 @@ impl Infer<'_> {
             let mut conv = TyConv {
                 inf: self,
                 depth: 0,
+                marks: 0,
                 vars: BTreeMap::new(),
                 allow_new: true,
                 next: Box::new(|| {
@@ -2228,35 +2372,155 @@ impl Infer<'_> {
         for _ in &pending {
             self.fresh();
         }
+        self.uses_forall |= t.has_forall();
         Ok((preds, t))
     }
 
     fn op_expr(&mut self, oe: &CstNode) -> R<Ty> {
         let nts = oe.child_rules("NegTerm");
         let ops = op_nodes(oe);
-        if let [nt] = nts[..]
-            && ops.is_empty()
-        {
+        self.op_seq(&nts, &ops)
+    }
+
+    /// The operands `nts` with the operators `ops` between them.
+    fn op_seq(&mut self, nts: &[&CstNode], ops: &[&CstNode]) -> R<Ty> {
+        if let [nt] = nts[..] {
             let t = self.app_expr(nt.child_rule("AppExpr").ok_or("empty term")?)?;
             if is_negated(nt) {
                 self.negated(nt, &t);
             }
             return Ok(t);
         }
+        self.hint = None;
         let mut terms = Vec::with_capacity(nts.len());
-        for nt in &nts {
+        for nt in nts {
             let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
             terms.push(self.app_expr(ae)?);
+            // `f $ e` is checked like `f e`. All that follows is `e`, because no operator
+            // binds more loosely.
+            if self.uses_forall && terms.len() == 1 && !is_negated(nt) && self.is_apply(ops[0]) {
+                let f = terms.remove(0);
+                let (op, _) = self.op_occ(ops[0], ops[0])?;
+                let what = "operator '$'";
+                let rest = |s: &mut Self| s.op_seq(&nts[1..], &ops[1..]);
+                return self.apply(
+                    &f,
+                    || key(ops[0]),
+                    what,
+                    rest,
+                    |s, t| {
+                        let res = s.fresh();
+                        s.unify(&op, &funs(vec![f.clone(), t], res.clone()))
+                            .map_err(|e| format!("{e} in {what}"))?;
+                        Ok(res)
+                    },
+                );
+            }
         }
         let mut op_tys = Vec::with_capacity(ops.len());
-        let fixities = op_fixities_of(&ops, |o| {
+        let fixities = op_fixities_of(ops, |o| {
             let (t, fixity) = self.op_occ(o, o)?;
             op_tys.push(t);
             Ok(fixity)
         })?;
         let neg: Vec<bool> = nts.iter().map(|nt| is_negated(nt)).collect();
         let tree = resolve_ops(&neg, &fixities)?;
-        self.op_tree(&tree, &nts, &terms, &fixities, &op_tys)
+        self.op_tree(&tree, nts, &terms, &fixities, &op_tys)
+    }
+
+    /// Whether `op` is the `$` of the Prelude.
+    fn is_apply(&self, op: &CstNode) -> bool {
+        op_text(op) == "$"
+            && self.lookup_local("$").is_none()
+            && self.lookup_value("$").is_ok_and(|v| v.module == "Prelude")
+    }
+
+    /// The result of the function type `f` at the argument `arg` of the node `at`. `plain`
+    /// gives it for an argument whose type is not quantified.
+    fn apply(
+        &mut self,
+        f: &Ty,
+        at: impl FnOnce() -> Key,
+        what: &str,
+        arg: impl FnOnce(&mut Self) -> R<Ty>,
+        plain: impl FnOnce(&mut Self, Ty) -> R<Ty>,
+    ) -> R<Ty> {
+        self.hint = None;
+        let f = self.uses_forall.then(|| self.prune(f));
+        let param = f.as_ref().and_then(Ty::as_fun);
+        let Some((p, r)) = param.filter(|(p, _)| self.has_forall(p)) else {
+            let t = arg(self)?;
+            return plain(self, t);
+        };
+        if let Some(t) = self.checked(at, p, what, arg)? {
+            self.unify_at(p, &t, what)?;
+        }
+        Ok(r.clone())
+    }
+
+    /// Infers the expression of the node `at`, whose type should be `want`. Returns its type,
+    /// or nothing if `want` is quantified and the expression has that type (ADR 0183).
+    fn checked(
+        &mut self,
+        at: impl FnOnce() -> Key,
+        want: &Ty,
+        what: &str,
+        infer: impl FnOnce(&mut Self) -> R<Ty>,
+    ) -> R<Option<Ty>> {
+        self.hint = None;
+        let Ty::Forall(q) = self.prune(want) else {
+            if self.has_forall(want) {
+                self.hint = Some(want.clone());
+            }
+            return infer(self).map(Some);
+        };
+        let outer = self.level;
+        self.level += 1;
+        let vars: Vec<Ty> = (0..q.nvars).map(|_| self.fresh_rigid()).collect();
+        let (ty, preds) = q.at(&vars);
+        let mut names = Vec::new();
+        let givens: Vec<Given> = preds
+            .into_iter()
+            .map(|pred| {
+                self.fresh_dict += 1;
+                let name = format!("_qdict{}", self.fresh_dict);
+                names.push(name.clone());
+                Given {
+                    pred,
+                    dict: Dict::Param(name),
+                    last: false,
+                }
+            })
+            .collect();
+        if self.has_forall(&ty) {
+            self.hint = Some(ty.clone());
+        }
+        let r = self.with_givens(&givens, |s| {
+            let t = infer(s)?;
+            s.unify_at(&ty, &t, what)
+        });
+        self.level = outer;
+        r?;
+        self.solve(outer, &[], &mut Vec::new(), false)?;
+        if !names.is_empty() {
+            self.quantified_args.insert(at(), names);
+        }
+        Ok(None)
+    }
+
+    /// Infers the value `at` of the field `f`, whose type is `want`.
+    fn field_value(
+        &mut self,
+        at: impl FnOnce() -> Key,
+        want: &Ty,
+        f: &str,
+        infer: impl FnOnce(&mut Self) -> R<Ty>,
+    ) -> R<()> {
+        let what = format!("the field '{f}'");
+        match self.checked(at, want, &what, infer)? {
+            Some(t) => self.unify_at(want, &t, &what),
+            None => Ok(()),
+        }
     }
 
     fn op_tree(
@@ -2338,6 +2602,7 @@ impl Infer<'_> {
     }
 
     fn app_expr(&mut self, ae: &CstNode) -> R<Ty> {
+        let hint = self.hint.take();
         if let Some(c) = ae.child_rule("CaseExpr") {
             return self.case_expr(c);
         }
@@ -2348,24 +2613,37 @@ impl Infer<'_> {
             let blk = l.child_rule("Block").ok_or("bad let")?;
             let body = l.child_rule("Expr").ok_or("bad let")?;
             let decls = blk.child_rules("LetDecl");
-            return self.local_bindings(&decls, |s| s.expr(body));
+            return self.local_bindings(&decls, |s| {
+                s.hint = hint;
+                s.expr(body)
+            });
         }
         if let Some(i) = ae.child_rule("IfExpr") {
             return self.if_expr(i);
         }
         if let Some(l) = ae.child_rule("LamExpr") {
-            return self.lam_expr(l);
+            return self.lam_expr(l, hint);
         }
         let ses = ae.child_rules("SimpleExpr");
         let mut it = ses.iter();
         let head = it.next().ok_or("empty application")?;
+        if ses.len() == 1 {
+            self.hint = hint;
+        }
         let mut f = self.simple_expr(head)?;
         for a in it {
-            let at = self.simple_expr(a)?;
-            let r = self.fresh();
             let what = format!("the argument '{}'", text(a));
-            self.unify_at(&f, &fun(at, r.clone()), &what)?;
-            f = r;
+            f = self.apply(
+                &f,
+                || key(a),
+                &what,
+                |s| s.simple_expr(a),
+                |s, at| {
+                    let r = s.fresh();
+                    s.unify_at(&f, &fun(at, r.clone()), &what)?;
+                    Ok(r)
+                },
+            )?;
         }
         self.record_type(ae, &f);
         Ok(f)
@@ -2453,6 +2731,9 @@ impl Infer<'_> {
 
     fn simple_expr(&mut self, se: &CstNode) -> R<Ty> {
         let recs = se.child_rules("RecordBraces");
+        if !recs.is_empty() || se.child_rule("BracketedExpr").is_none() {
+            self.hint = None;
+        }
         let t = if !recs.is_empty() {
             self.record_expr(se, &recs)?
         } else {
@@ -2581,6 +2862,7 @@ impl Infer<'_> {
     }
 
     fn bracketed(&mut self, be: &CstNode) -> R<Ty> {
+        let hint = self.hint.take();
         if let Some(ts) = be.child_rule("TupleSection") {
             let slots = ts.child_rules("TupleSlot");
             let mut all_tys = Vec::with_capacity(slots.len());
@@ -2628,7 +2910,10 @@ impl Infer<'_> {
         }
         match es.len() {
             0 => Ok(tcon("()")),
-            1 => self.expr(es[0]),
+            1 => {
+                self.hint = hint;
+                self.expr(es[0])
+            }
             _ => {
                 let ts = es.iter().map(|e| self.expr(e)).collect::<R<Vec<_>>>()?;
                 Ok(tuple(ts))
@@ -2731,7 +3016,9 @@ impl Infer<'_> {
         Ok(a)
     }
 
-    fn lam_expr(&mut self, l: &CstNode) -> R<Ty> {
+    /// A lambda. The parameters that are quantified in the type `hint`, which the lambda should
+    /// have, get those types (ADR 0183).
+    fn lam_expr(&mut self, l: &CstNode, hint: Option<Ty>) -> R<Ty> {
         if let Some(blk) = l.child_rule("Block") {
             let arg = self.fresh();
             let res = self.fresh();
@@ -2753,7 +3040,22 @@ impl Infer<'_> {
                 args.push(t);
                 binds.extend(b);
             }
-            let r = s.with_pattern_vars(binds, |s| s.expr(body))?;
+            let mut hint = hint.map(|t| s.zonk(&t));
+            for t in &args {
+                let known = hint.as_ref().and_then(Ty::as_fun);
+                let Some((p, r)) = known.map(|(p, r)| (p.clone(), r.clone())) else {
+                    hint = None;
+                    break;
+                };
+                if s.has_forall(&p) {
+                    s.unify_at(&p, t, "a parameter of a lambda")?;
+                }
+                hint = Some(r);
+            }
+            let r = s.with_pattern_vars(binds, |s| {
+                s.hint = hint.filter(|t| s.has_forall(t));
+                s.expr(body)
+            })?;
             Ok(funs(args, r))
         })
     }
@@ -3055,12 +3357,12 @@ impl Infer<'_> {
                         .iter()
                         .position(|x| *x == f)
                         .ok_or_else(|| format!("{err_label} has no field '{f}'"))?;
-                    let et = if let Some(e) = fb.child_rule("Expr") {
-                        self.expr(e)?
-                    } else {
-                        self.var_occ(fb, &f)?
-                    };
-                    self.unify_at(&args[idx], &et, &format!("the field '{f}'"))?;
+                    match fb.child_rule("Expr") {
+                        Some(e) => self.field_value(|| key(e), &args[idx], &f, |s| s.expr(e))?,
+                        None => {
+                            self.field_value(|| key(fb), &args[idx], &f, |s| s.var_occ(fb, &f))?;
+                        }
+                    }
                 }
                 if has_dots {
                     let mut wild_occs = Vec::new();
@@ -3068,9 +3370,12 @@ impl Infer<'_> {
                         if seen.contains(f) {
                             continue;
                         }
-                        let (et, raw_occ) = self.resolve_implicit_var(recs[0], f)?;
-                        self.unify_at(&args[idx], &et, &format!("the field '{f}'"))?;
-                        wild_occs.push(raw_occ);
+                        let at = || wild_field_key(recs[0], f);
+                        self.field_value(at, &args[idx], f, |s| {
+                            let (t, raw_occ) = s.resolve_implicit_var(recs[0], f)?;
+                            wild_occs.push(raw_occ);
+                            Ok(t)
+                        })?;
                     }
                     self.wild_records_raw.push((key(recs[0]), wild_occs));
                 }
@@ -3108,12 +3413,10 @@ impl Infer<'_> {
                         ci.name
                     ));
                 }
-                let et = if let Some(e) = fb.child_rule("Expr") {
-                    self.expr(e)?
-                } else {
-                    self.var_occ(fb, n)?
-                };
-                self.unify_at(&args[idx], &et, &format!("the field '{n}'"))?;
+                match fb.child_rule("Expr") {
+                    Some(e) => self.field_value(|| key(e), &args[idx], n, |s| s.expr(e))?,
+                    None => self.field_value(|| key(fb), &args[idx], n, |s| s.var_occ(fb, n))?,
+                }
             }
             t = res;
         }
@@ -3750,6 +4053,7 @@ fn has_gen(t: &Ty, i: u32) -> bool {
     match t {
         Ty::Gen(j) => *j == i,
         Ty::App(a, b) => has_gen(a, i) || has_gen(b, i),
+        Ty::Forall(q) => q.types().any(|t| has_gen(t, i)),
         _ => false,
     }
 }
@@ -4030,6 +4334,27 @@ impl Infer<'_> {
                     args.push(pt);
                     binds.extend(b);
                 }
+                // A pattern that is not a variable takes a quantified argument at one type.
+                let mut known = s.uses_forall.then(|| s.prune(t));
+                for arg in &mut args {
+                    let Some((p, r)) = known
+                        .as_ref()
+                        .and_then(Ty::as_fun)
+                        .map(|(p, r)| (s.prune(p), s.prune(r)))
+                    else {
+                        break;
+                    };
+                    if let Ty::Forall(q) = &p
+                        && q.preds.is_empty()
+                        && !matches!(s.prune(arg), Ty::Var(_))
+                    {
+                        let vars: Vec<Ty> = (0..q.nvars).map(|_| s.fresh_instance()).collect();
+                        let want = q.at(&vars).0;
+                        s.unify_at(&want, arg, "a pattern of an argument")?;
+                        *arg = p.clone();
+                    }
+                    known = Some(r);
+                }
                 let res = s.fresh();
                 // `funbind_head` has no name for the equations of a builder.
                 let name = match funbind_head(fb) {
@@ -4049,6 +4374,7 @@ impl Infer<'_> {
 
     fn fun_rhs(&mut self, rhs: &CstNode, res: &Ty, name: &str) -> R<()> {
         if let Some(e) = rhs.child_rule("Expr") {
+            self.hint = self.has_forall(res).then(|| res.clone());
             let t = self.expr(e)?;
             return self.unify_at(res, &t, &format!("the body of '{name}'"));
         }
@@ -4105,6 +4431,7 @@ impl Infer<'_> {
         let mut conv = TyConv {
             inf: self,
             depth: 0,
+            marks: 0,
             vars,
             allow_new: true,
             next: Box::new(|| {
@@ -4148,6 +4475,7 @@ impl Infer<'_> {
         let outer = self.level;
         self.level += 1;
         let skolems: Vec<Ty> = (0..scheme.ngen).map(|_| self.fresh_rigid()).collect();
+        self.uses_forall |= scheme.ty.has_forall();
         let ty = scheme.ty.map_gen(&|i| skolems[i as usize].clone());
         let saved_scoped: Vec<(String, Option<Ty>)> = scoped
             .iter()
@@ -4886,6 +5214,10 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         subst: Vec::new(),
         levels: Vec::new(),
         rigid: Vec::new(),
+        instantiated: Vec::new(),
+        uses_forall: false,
+        hint: None,
+        quantified_args: HashMap::new(),
         level: 0,
         wanted: Vec::new(),
         evidence: Vec::new(),
@@ -5388,6 +5720,7 @@ impl<'p> Infer<'p> {
             let (_, rhs) = TyConv {
                 inf: self,
                 depth: 0,
+                marks: 0,
                 vars,
                 allow_new: false,
                 next: Box::new(|| tcon("?")),
@@ -5565,6 +5898,7 @@ impl<'p> Infer<'p> {
                     let shown = TyConv {
                         inf: self,
                         depth: 1,
+                        marks: 0,
                         vars,
                         allow_new: false,
                         next: Box::new(|| tcon("_")),
@@ -5602,6 +5936,7 @@ impl<'p> Infer<'p> {
                 let mut conv = TyConv {
                     inf: self,
                     depth: 1,
+                    marks: 0,
                     vars,
                     allow_new: result.is_some() && cd.child_rule("Forall").is_none(),
                     next: Box::new(next_var),
@@ -5662,11 +5997,21 @@ impl<'p> Infer<'p> {
                 if ctor.hides_field(i) {
                     continue;
                 }
-                let sel = Scheme {
+                let mut sel = Scheme {
                     ngen: params.len() as u32,
                     preds: Vec::new(),
                     ty: fun(res.clone(), ft.clone()),
                 };
+                // The variables of a quantified field are those of its selector.
+                if let Ty::Forall(q) = ft {
+                    let vars: Vec<Ty> = (sel.ngen..).take(q.nvars as usize).map(Ty::Gen).collect();
+                    let (t, preds) = q.at(&vars);
+                    sel = Scheme {
+                        ngen: sel.ngen + q.nvars,
+                        preds,
+                        ty: fun(res.clone(), t),
+                    };
+                }
                 self.own_top.insert(
                     f.clone(),
                     ValInfo {
@@ -6001,6 +6346,7 @@ impl<'p> Infer<'p> {
                 let mut conv = TyConv {
                     inf: self,
                     depth: 0,
+                    marks: 0,
                     vars: class_vars.clone(),
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
@@ -6020,6 +6366,7 @@ impl<'p> Infer<'p> {
                     let mut conv = TyConv {
                         inf: self,
                         depth: 0,
+                        marks: 0,
                         vars: class_vars.clone(),
                         allow_new: true,
                         next: Box::new(|| {
@@ -6097,6 +6444,7 @@ impl<'p> Infer<'p> {
         let mut conv = TyConv {
             inf: self,
             depth: 0,
+            marks: 0,
             vars: BTreeMap::new(),
             allow_new: true,
             next: Box::new(|| {
@@ -6439,6 +6787,7 @@ impl<'p> Infer<'p> {
     fn finish(&mut self, _n_old: usize) -> R<TypeInfo> {
         let mut info = TypeInfo {
             is_strict: self.extensions.is_on("Strict"),
+            quantified_args: std::mem::take(&mut self.quantified_args),
             foreign: self.foreign_types.clone(),
             ..TypeInfo::default()
         };

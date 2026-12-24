@@ -489,7 +489,13 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
 `deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
-入れ子の `forall` で量化した型変数は、どの型とも一致するものとして扱う。
+関数の引数、構築子とレコードのフィールドの型には、`(forall a. Show a => a -> String)` のような量化した型を書ける（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
+渡す式は、その型で検査する。`forall` の変数を特定の型に決める式と、変数が範囲の外の型に出る式は誤りにする。
+量化した型の変数は、使う所ごとに新しい型を当てる。制約のある量化した型の値は、制約の辞書を引数に取る関数である。
+引数やフィールドの型が分かっている所のラムダは、その型から引数の量化を受け取る。`withRestore (\restore -> …)` の `restore` は、注釈が無くても、二つの型で使える。
+`f $ e` は `f e` と同じに検査する。量化した引数を取る関数を、ほかの演算子やバッククォートで中置にすると、GHC と違い誤りになる。
+`Int -> forall a. a -> a` は、`forall a. Int -> a -> a` と同じに扱う。GHC は二つを別の型とする。
+`Maybe (forall a. a)` のように量化した型を型の引数に書くと、`… cannot be an argument of a type (ImpredicativeTypes)` の誤りになる。`map f [id]` の `f` の引数が量化した型であるときのように、型変数に量化した型が当たると、`a type variable cannot stand for the quantified type …` の誤りになる。
 
 名前は型の検査で解決し、解決できない名前はコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 名前は、局所の束縛、そのモジュールの最上位の定義、取り込んだモジュールの公開の名前の順に探す。
@@ -1098,7 +1104,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `deriving` のクラス名は、修飾した名前（`P.Eq`）でもよい。
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
 - 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は、正格フィールドには `delay_strict`（構築時の WHNF 評価、既知 WHNF 変数集合 `whnf_vars` に含まれる変数は冗長な `Force` を省略）、非正格フィールドには `delay`（遅延評価）を適用する。また非空構築子式は `_hcon` の `LetRec` ラッパーを置かずに直接 `MakeCon` として出力し、`let_strict` は `Purity::MutOrHostEffect` ではなく `Purity::PartialPure`（既知の純粋スカラまたは WHNF 変数の正格 `let` は `purity: None`）を付与し、`simplify_core` では `Force` を束縛する明示的 `PartialPure` だけを保護して純粋 DCE と展開を妨げない（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
-- 型は `forall s.` で量化してよい。量化は型の検査に使わない。
+- 型は `forall s.` で量化してよい。`->` の右にも `forall` を書ける。
 - レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
 - as パターン `v@p` を読む。
 - 遅延パターン `~p` と正格のパターン `!p` は、すぐ後が空白でも演算子の文字でもなく、すぐ前が識別子、リテラル、閉じる括弧でないときに読む。`a!i = e` は演算子 `!` の定義になる。すぐ前がそれらの `~` は誤りにし、`~!`、`!~`、`@~` は一つの演算子と読む。重ねるときは `~(!x)`、`p@(~x)` と書く（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）。

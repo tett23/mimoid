@@ -238,7 +238,8 @@ enum Unresolved {
 fn is_closed(ty: &Ty) -> bool {
     match ty {
         Ty::Var(_) | Ty::Gen(_) => false,
-        Ty::Con(_) => true,
+        Ty::Con(_) | Ty::Bound(..) => true,
+        Ty::Forall(q) => q.types().all(is_closed),
         Ty::App(f, a) => is_closed(f) && is_closed(a),
     }
 }
@@ -246,6 +247,7 @@ fn is_closed(ty: &Ty) -> bool {
 fn type_size(ty: &Ty) -> usize {
     match ty {
         Ty::App(f, a) => 1 + type_size(f) + type_size(a),
+        Ty::Forall(q) => 1 + q.types().map(type_size).sum::<usize>(),
         _ => 1,
     }
 }
@@ -816,6 +818,7 @@ fn normalize_external_ty(ty: &crate::types::Ty) -> crate::types::Ty {
             Box::new(normalize_external_ty(f)),
             Box::new(normalize_external_ty(a)),
         ),
+        Ty::Forall(q) => q.map(&normalize_external_ty),
         _ => ty.clone(),
     }
 }

@@ -268,7 +268,8 @@ Context <- LParen TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen
          / TypeApp(i)
 
 TypeExpr(i :: Int) :: ()
-TypeExpr <- Forall? TypeApp(i) (Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i) TypeApp(i))*
+TypeExpr <- Forall? TypeApp(i) ( Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i)
+                                 (&Kw<'forall'> TypeExpr(i) / TypeApp(i)) )*
 
 TypeApp(i :: Int) :: ()
 TypeApp <- TypeAtom (Cont(i) TypeAtom)*

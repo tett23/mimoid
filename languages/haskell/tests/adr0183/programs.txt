@@ -712,3 +712,234 @@ second
 y
 3
 5
+=== i7 quantified arguments and fields
+{-# LANGUAGE RankNTypes, LambdaCase, RecordWildCards, NamedFieldPuns #-}
+module Main where
+import Control.Monad.ST
+import Data.STRef
+
+app :: (forall a. a -> a) -> (Int, Char)
+app f = (f 1, f 'c')
+
+showBoth :: (forall a. Show a => a -> String) -> Int -> Bool -> String
+showBoth f a b = f a ++ f b
+
+two :: (forall a. (Show a, Num a) => a -> a -> String) -> String
+two f = f (1 :: Int) 2 ++ f (1.5 :: Double) 2
+
+-- a parameter that takes a quantified function
+withRestore :: ((forall a. [a] -> [a]) -> r) -> r
+withRestore k = k reverse
+
+withShow :: ((forall a. Show a => a -> String) -> r) -> r
+withShow k = k (\x -> "<" ++ show x ++ ">")
+
+data Runner = Runner { runIt :: forall a. Int -> [a] -> [a], label :: String }
+data Printer = Printer { put :: forall a. Show a => a -> String }
+newtype Nat f g = Nat { runNat :: forall x. f x -> g x }
+data P2 = P2 Int (forall a. a -> [a])
+
+type Lens s a = forall f. Functor f => (a -> f a) -> s -> f s
+newtype Id a = Id { unId :: a }
+instance Functor Id where fmap f (Id a) = Id (f a)
+newtype K b a = K { unK :: b }
+instance Functor (K b) where fmap _ (K b) = K b
+
+view :: Lens s a -> s -> a
+view l s = unK (l K s)
+over :: Lens s a -> (a -> a) -> s -> s
+over l f s = unId (l (Id . f) s)
+fstL :: Lens (a, c) a
+fstL k (a, c) = fmap (\x -> (x, c)) (k a)
+both :: Lens s a -> Lens a b -> Lens s b
+both f g = f . g
+
+result :: Int -> (forall a. a -> a) -> Int
+result n f = f n
+
+later :: Int -> forall a. Show a => a -> String
+later n x = show n ++ show x
+
+count :: (forall s. ST s (STRef s Int)) -> Int
+count mk = runST (do { r <- mk; modifySTRef r (+ 1); readSTRef r })
+
+nested :: ((forall a. a -> a) -> Int) -> Int
+nested k = k id + k (\x -> x)
+
+poly :: Int -> (forall a. [a] -> Int) -> Int
+poly n f = go n where
+  go 0 = 0
+  go k = f [k] + f "ab" + go (k - 1)
+
+class Hoist t where
+  hoist :: (forall a. Maybe a -> [a]) -> t Maybe -> t []
+newtype H f = H (f Int)
+instance Hoist H where
+  hoist f (H m) = H (f m)
+
+church :: (forall r. (a -> r -> r) -> r -> r) -> [a]
+church b = b (:) []
+
+main :: IO ()
+main = do
+  print (app id)
+  print (app (\x -> x))
+  print (app $ \x -> x)
+  putStrLn (showBoth show 1 True)
+  putStrLn (showBoth (\x -> show [x]) 1 True)
+  putStrLn (two (\a b -> show (a + b)))
+  print (withRestore (\r -> (r [1, 2 :: Int], r "ab")))
+  print (withRestore $ \r -> (r [1, 2 :: Int], r "ab"))
+  putStrLn (withShow (\s -> s 'x' ++ s (Just True)))
+  let r = Runner { runIt = take, label = "take" }
+  print (runIt r 2 [1, 2, 3 :: Int], runIt r 1 "xy", label r)
+  let r2 = r { runIt = drop }
+  print (runIt r2 2 [1, 2, 3 :: Int], runIt r2 1 "xy", label r2)
+  let p = Printer show
+  putStrLn (put p 1 ++ put p "s")
+  putStrLn (case p of Printer { put = q } -> q 'a' ++ q ())
+  putStrLn (case p of { Printer { .. } -> put 'a' ++ put () })
+  putStrLn (put (let put :: Show a => a -> String; put x = "(" ++ show x ++ ")" in Printer { .. }) True)
+  putStrLn (put (Printer { put = \x -> show (x, x) }) 'z')
+  print (runNat (Nat (\case { Just x -> [x]; Nothing -> [] })) (Just 'q'))
+  print (case P2 3 (\x -> [x, x]) of P2 n f -> (f n, f 'c'))
+  print (view fstL (1 :: Int, 'b'), over fstL (+ 1) (1 :: Int, 'b'))
+  print (view (both fstL fstL) ((7 :: Int, 'x'), "y"))
+  print (result 4 id)
+  putStrLn (later 1 'x')
+  print (count (newSTRef 41))
+  print (nested (\f -> f 3 + length (f "abc")))
+  print (poly 2 length)
+  print (case hoist (maybe [] (: [])) (H (Just 5)) of H xs -> xs)
+  print (church (\c n -> c 1 (c (2 :: Int) n)))
+  print (runST $ do { v <- newSTRef (0 :: Int); mapM_ (\i -> modifySTRef v (+ i)) [1 .. 10]; readSTRef v })
+--- output
+(1,'c')
+(1,'c')
+(1,'c')
+1True
+[1][True]
+33.5
+([2,1],"ba")
+([2,1],"ba")
+<'x'><Just True>
+([1,2],"x","take")
+([3],"y","take")
+1"s"
+'a'()
+'a'()
+(True)
+('z','z')
+"q"
+([3,3],"cc")
+(1,(2,'b'))
+7
+4
+1'x'
+42
+12
+6
+[5]
+[1,2]
+55
+=== i7 argument that fixes the variable
+{-# LANGUAGE RankNTypes #-}
+module Main where
+app :: (forall a. a -> a) -> Int
+app f = f 1
+main = print (app (\x -> x + 1))
+--- error
+could not deduce 'Num t3' from the context of the signature
+=== i7 reference that escapes runST
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import Control.Monad.ST
+import Data.STRef
+main = print (let r = runST (newSTRef 1) in runST (readSTRef r))
+--- error
+would escape its scope
+=== i7 quantified type in Maybe
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: Maybe (forall a. a -> a) -> Int
+f _ = 1
+main = print (f Nothing)
+--- error
+cannot be an argument of a type (ImpredicativeTypes)
+=== i7 quantified parameter through map
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a. a -> a) -> Int
+f g = g 1
+main = print (map f [id])
+--- error
+a type variable cannot stand for the quantified type
+=== i7 constraint that the type lacks
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a. Show a => a -> String) -> String
+f g = g 1
+main = putStrLn (f (\x -> show (x + 1)))
+--- error
+could not deduce 'Num t2' from the context of the signature
+=== i7 unannotated parameter
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a. a -> a) -> Int
+f g = g 1
+h x = f x
+main = print (h id)
+--- error
+would escape its scope
+=== i7 field that fixes the variable
+{-# LANGUAGE RankNTypes #-}
+module Main where
+data R = R { p :: forall a. a -> a }
+main = print (p (R { p = not }) True)
+--- error
+expected 't4', found 'Bool' in the field 'p'
+=== i7 argument at one element type
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a. [a] -> Int) -> Int
+f g = g "a"
+main = print (f sum)
+--- error
+in the argument 'sum'
+=== i7 quantified parameter as a value of one type
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a. a -> a) -> Int
+f g = g 1
+k g = f g + length (g "a")
+main = print (k id)
+--- error
+would escape its scope
+=== i7 parameter passed on
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a. a -> a) -> Int
+f g = g 1
+h :: (forall a. a -> a) -> Int
+h g = f g + f (\x -> g x)
+main = print (h id)
+--- output
+2
+=== i7 two variables
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: (forall a b. a -> b -> a) -> Int
+f g = g 1 (g True ())
+main = print (f const)
+--- output
+1
+=== i7 function with a quantified parameter as an argument
+{-# LANGUAGE RankNTypes #-}
+module Main where
+f :: ((forall a. a -> a) -> Int) -> Int
+f k = k id
+g :: (forall b. b -> b) -> Int
+g h = h 3
+main = print (f g)
+--- output
+3

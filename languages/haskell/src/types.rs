@@ -12,6 +12,68 @@ pub enum Ty {
     Gen(u32),
     Con(String),
     App(Box<Ty>, Box<Ty>),
+    /// The type of an argument or a field with `forall` or a context of its own (ADR 0183).
+    /// It is never the result of a function type.
+    Forall(Box<Quantified>),
+    /// The type variable `index` of the `Forall` that is `depth` levels out: `Bound(depth, index)`.
+    Bound(u32, u32),
+}
+
+/// `forall Bound(0, 0..nvars). preds => ty`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Quantified {
+    pub nvars: u32,
+    pub preds: Vec<Pred>,
+    pub ty: Ty,
+}
+
+impl Quantified {
+    /// The type and then the arguments of the constraints.
+    pub(crate) fn types(&self) -> impl Iterator<Item = &Ty> {
+        std::iter::once(&self.ty).chain(self.preds.iter().flat_map(|p| &p.args))
+    }
+
+    pub(crate) fn map(&self, f: &dyn Fn(&Ty) -> Ty) -> Ty {
+        Ty::Forall(Box::new(Quantified {
+            nvars: self.nvars,
+            preds: self.preds.iter().map(|p| p.map(f)).collect(),
+            ty: f(&self.ty),
+        }))
+    }
+
+    /// The type and the constraints with `args` for the variables.
+    pub(crate) fn at(&self, args: &[Ty]) -> (Ty, Vec<Pred>) {
+        fn go(t: &Ty, depth: u32, args: &[Ty]) -> Ty {
+            match t {
+                Ty::Bound(d, i) if *d == depth => args[*i as usize].clone(),
+                Ty::App(a, b) => tapp(go(a, depth, args), go(b, depth, args)),
+                Ty::Forall(q) => q.map(&|t| go(t, depth + 1, args)),
+                t => t.clone(),
+            }
+        }
+        let preds = self.preds.iter().map(|p| p.map(|t| go(t, 0, args)));
+        (go(&self.ty, 0, args), preds.collect())
+    }
+
+    /// `forall names. preds => ty`, where the type constructors `names` stand for the variables.
+    pub(crate) fn over(names: &[String], preds: &[Pred], ty: &Ty) -> Ty {
+        fn go(t: &Ty, depth: u32, names: &[String]) -> Ty {
+            match t {
+                Ty::Con(c) => match names.iter().position(|n| n == c) {
+                    Some(i) => Ty::Bound(depth, i as u32),
+                    None => t.clone(),
+                },
+                Ty::App(a, b) => tapp(go(a, depth, names), go(b, depth, names)),
+                Ty::Forall(q) => q.map(&|t| go(t, depth + 1, names)),
+                t => t.clone(),
+            }
+        }
+        Ty::Forall(Box::new(Quantified {
+            nvars: names.len() as u32,
+            preds: preds.iter().map(|p| p.map(|t| go(t, 0, names))).collect(),
+            ty: go(ty, 0, names),
+        }))
+    }
 }
 
 pub fn tcon(name: &str) -> Ty {
@@ -99,10 +161,19 @@ impl Ty {
         self.as_fun().map_or(0, |(_, r)| 1 + r.arity())
     }
 
+    pub(crate) fn has_forall(&self) -> bool {
+        match self {
+            Ty::App(a, b) => a.has_forall() || b.has_forall(),
+            Ty::Forall(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn map_gen(&self, f: &dyn Fn(u32) -> Ty) -> Ty {
         match self {
             Ty::Gen(i) => f(*i),
             Ty::App(a, b) => tapp(a.map_gen(f), b.map_gen(f)),
+            Ty::Forall(q) => q.map(&|t| t.map_gen(f)),
             t => t.clone(),
         }
     }
@@ -114,6 +185,7 @@ impl Ty {
                 a.vars(out);
                 b.vars(out);
             }
+            Ty::Forall(q) => q.types().for_each(|t| t.vars(out)),
             _ => {}
         }
     }
@@ -125,22 +197,65 @@ impl Ty {
         match self {
             Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
             Ty::App(f, a) => tapp(f.unqualified(), a.unqualified()),
-            Ty::Var(_) | Ty::Gen(_) => self.clone(),
+            Ty::Forall(q) => q.map(&Ty::unqualified),
+            Ty::Var(_) | Ty::Gen(_) | Ty::Bound(..) => self.clone(),
         }
+    }
+}
+
+/// The number of names that `Gen` types in `t` use.
+fn gens(t: &Ty) -> u32 {
+    match t {
+        Ty::Gen(i) => i + 1,
+        Ty::App(a, b) => gens(a).max(gens(b)),
+        Ty::Forall(q) => q.types().map(gens).max().unwrap_or(0),
+        _ => 0,
     }
 }
 
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fn go(t: &Ty, prec: u8, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// `outer` has the number of the first name of each enclosing `forall`.
+        fn go(t: &Ty, prec: u8, outer: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            if let Ty::Forall(q) = t {
+                let first = outer.last().map_or(0, |n| *n);
+                let inner: Vec<u32> =
+                    [&outer[..outer.len() - 1], &[first, first + q.nvars]].concat();
+                if prec > 0 {
+                    write!(f, "(")?;
+                }
+                if q.nvars > 0 {
+                    write!(f, "forall")?;
+                    (first..first + q.nvars).try_for_each(|i| write!(f, " {}", gen_name(i)))?;
+                    write!(f, ". ")?;
+                }
+                if let [p] = &q.preds[..] {
+                    pred(p, &inner, f)?;
+                    write!(f, " => ")?;
+                } else if !q.preds.is_empty() {
+                    write!(f, "(")?;
+                    for (i, p) in q.preds.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        pred(p, &inner, f)?;
+                    }
+                    write!(f, ") => ")?;
+                }
+                go(&q.ty, 0, &inner, f)?;
+                if prec > 0 {
+                    write!(f, ")")?;
+                }
+                return Ok(());
+            }
             match t.spine() {
                 (Ty::Con(c), args) if c == "->" && args.len() == 2 => {
                     if prec > 0 {
                         write!(f, "(")?;
                     }
-                    go(args[0], 1, f)?;
+                    go(args[0], 1, outer, f)?;
                     write!(f, " -> ")?;
-                    go(args[1], 0, f)?;
+                    go(args[1], 0, outer, f)?;
                     if prec > 0 {
                         write!(f, ")")?;
                     }
@@ -151,7 +266,7 @@ impl fmt::Display for Ty {
                         return write!(f, "String");
                     }
                     write!(f, "[")?;
-                    go(args[0], 0, f)?;
+                    go(args[0], 0, outer, f)?;
                     write!(f, "]")
                 }
                 (Ty::Con(c), args) if c.starts_with("(,") && args.len() == c.len() - 1 => {
@@ -160,7 +275,7 @@ impl fmt::Display for Ty {
                         if i > 0 {
                             write!(f, ", ")?;
                         }
-                        go(a, 0, f)?;
+                        go(a, 0, outer, f)?;
                     }
                     write!(f, ")")
                 }
@@ -168,10 +283,10 @@ impl fmt::Display for Ty {
                     if prec > 1 {
                         write!(f, "(")?;
                     }
-                    go(h, 2, f)?;
+                    go(h, 2, outer, f)?;
                     for a in args {
                         write!(f, " ")?;
-                        go(a, 2, f)?;
+                        go(a, 2, outer, f)?;
                     }
                     if prec > 1 {
                         write!(f, ")")?;
@@ -182,11 +297,23 @@ impl fmt::Display for Ty {
                     Ty::Var(v) => write!(f, "t{v}"),
                     Ty::Gen(v) => write!(f, "{}", gen_name(*v)),
                     Ty::Con(c) => write!(f, "{c}"),
-                    Ty::App(..) => unreachable!(),
+                    Ty::Bound(d, i) => {
+                        let first = outer.len().checked_sub(2 + *d as usize);
+                        write!(f, "{}", gen_name(first.map_or(0, |n| outer[n]) + i))
+                    }
+                    Ty::App(..) | Ty::Forall(_) => unreachable!(),
                 },
             }
         }
-        go(self, 0, f)
+        fn pred(p: &Pred, outer: &[u32], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(class_display(&p.class))?;
+            p.args.iter().try_for_each(|a| {
+                write!(f, " ")?;
+                go(a, 2, outer, f)
+            })
+        }
+        // The last number is that of the first name that is free.
+        go(self, 0, &[gens(self)], f)
     }
 }
 

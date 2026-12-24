@@ -24,10 +24,10 @@
 use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
-    CtorInfo, Group, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
+    CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
     guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes, op_text,
-    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con,
+    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
 };
 use crate::normalize::normalize_tree;
 use crate::types::{Dict, Fixity, InstInfo, OpTree, Ty, base_of, fold_ops, resolve_ops};
@@ -3316,7 +3316,9 @@ impl Lw<'_> {
                     all.extend(args);
                     self.call_local_fn(v, all)
                 } else {
-                    self.call_value(var(v), args)
+                    let mut all = self.dict_exprs(&o.dicts)?;
+                    all.extend(args);
+                    self.call_value(var(v), all)
                 })
             }
             Resolved::Global(ValKind::Ctor) => {
@@ -3497,6 +3499,7 @@ impl Lw<'_> {
             OpTree::Op(l, i, r) => {
                 let a = self.op_tree(l, nts, ops)?;
                 let b = self.op_tree(r, nts, ops)?;
+                let b = self.quantified(|| key(ops[*i]), b);
                 self.occ_apply(ops[*i], vec![a, b])
             }
         }
@@ -3578,7 +3581,10 @@ impl Lw<'_> {
         }
         let args = rest
             .iter()
-            .map(|a| self.simple_expr(a))
+            .map(|a| {
+                let e = self.simple_expr(a)?;
+                Ok(self.quantified(|| key(a), e))
+            })
             .collect::<R<Vec<_>>>()?;
         match head.child_rule("QName") {
             Some(qn) if head.child_rule("RecordBraces").is_none() => self.occ_apply(qn, args),
@@ -3587,6 +3593,27 @@ impl Lw<'_> {
                 Ok(self.call_value(f, args))
             }
         }
+    }
+
+    /// The value `e` of the node `at`. It is a function of its dictionaries if the parameter or
+    /// the field that takes it has a quantified type with constraints (ADR 0183).
+    fn quantified(&mut self, at: impl FnOnce() -> Key, e: E) -> E {
+        if self.info.quantified_args.is_empty() {
+            return e;
+        }
+        match self.info.quantified_args.get(&at()) {
+            Some(dicts) => self.make_lambda(dicts.clone(), e),
+            None => e,
+        }
+    }
+
+    /// The value that `fb` gives to a field.
+    fn field_value(&mut self, fb: &CstNode) -> R<E> {
+        let (at, e) = match fb.child_rule("Expr") {
+            Some(e) => (e, self.expr(e)?),
+            None => (fb, self.occ_apply(fb, Vec::new())?),
+        };
+        Ok(self.quantified(|| key(at), e))
     }
 
     fn simple_expr(&mut self, se: &CstNode) -> R<E> {
@@ -4129,11 +4156,7 @@ impl Lw<'_> {
                         let idx = ci.fields.iter().position(|x| *x == f).ok_or_else(|| {
                             format!("constructor '{}' has no field '{f}'", ci.name)
                         })?;
-                        let val = if let Some(e) = fb.child_rule("Expr") {
-                            self.expr(e)?
-                        } else {
-                            self.occ_apply(fb, Vec::new())?
-                        };
+                        let val = self.field_value(fb)?;
                         fields[idx] = Some(val);
                     }
                     if has_dots
@@ -4141,7 +4164,9 @@ impl Lw<'_> {
                     {
                         for (f, occ) in wilds {
                             if let Some(idx) = ci.fields.iter().position(|x| *x == f) {
-                                fields[idx] = Some(self.occ_apply_occ(&occ, Vec::new())?);
+                                let e = self.occ_apply_occ(&occ, Vec::new())?;
+                                let at = || wild_field_key(recs[0], &f);
+                                fields[idx] = Some(self.quantified(at, e));
                             }
                         }
                     }
@@ -4173,11 +4198,7 @@ impl Lw<'_> {
                         let idx = ps.params.iter().position(|x| *x == f).ok_or_else(|| {
                             format!("pattern synonym '{}' has no field '{f}'", ps.name)
                         })?;
-                        let val = if let Some(e) = fb.child_rule("Expr") {
-                            self.expr(e)?
-                        } else {
-                            self.occ_apply(fb, Vec::new())?
-                        };
+                        let val = self.field_value(fb)?;
                         fields[idx] = Some(val);
                     }
                     if has_dots
@@ -4258,13 +4279,7 @@ impl Lw<'_> {
         let names: Vec<String> = fbs.iter().map(|fb| field_name(fb)).collect();
         let vals = fbs
             .iter()
-            .map(|fb| {
-                if let Some(e) = fb.child_rule("Expr") {
-                    self.expr(e)
-                } else {
-                    self.occ_apply(fb, Vec::new())
-                }
-            })
+            .map(|fb| self.field_value(fb))
             .collect::<R<Vec<_>>>()?;
         let mut binds = Vec::new();
         let vals: Vec<E> = vals
@@ -5563,6 +5578,7 @@ impl Lw<'_> {
                     continue;
                 }
                 let mut alts = Vec::new();
+                let mut dicts: Vec<String> = Vec::new();
                 for c in &ctors {
                     let Some(i) = c.fields.iter().position(|x| *x == f) else {
                         continue;
@@ -5570,7 +5586,10 @@ impl Lw<'_> {
                     let k = self.ctor(&c.module, &c.name)?;
                     let (tag, ir) = k.heap().unwrap_or((0, String::new()));
                     let fs: Vec<String> = (0..c.slots()).map(|j| format!("_sf{j}")).collect();
-                    let body = force(var(fs[c.scheme.preds.len() + i].clone()));
+                    let field = var(fs[c.scheme.preds.len() + i].clone());
+                    dicts = (0..c.field_dicts(i)).map(|j| format!("_fd{j}")).collect();
+                    let args = dicts.iter().map(var).collect();
+                    let body = force(self.call_value(field, args));
                     alts.push(alt(tag, &ir, fs, body));
                 }
                 let body = case_expr(
@@ -5579,7 +5598,8 @@ impl Lw<'_> {
                     Some(hs_error(&format!("No match in record selector {f}"))),
                 );
                 let sym = self.top_sym(&f);
-                self.push_fn(sym, vec!["_r".to_owned()], body);
+                dicts.push("_r".to_owned());
+                self.push_fn(sym, dicts, body);
             }
         }
         Ok(())
