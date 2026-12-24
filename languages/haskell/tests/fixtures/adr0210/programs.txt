@@ -320,6 +320,145 @@ main = putStrLn (s (op (1 :: Int)))
 --- output
 bool
 
+=== ds basic
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p = ("d:" ++) . show }
+data T = T deriving Show
+instance P T
+instance P Int where p _ = "int"
+main = putStrLn (p T) >> putStrLn (p (1 :: Int))
+--- output
+d:T
+int
+
+=== ds instance lacks constraint
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p = show }
+data T = T
+instance P T
+main = print 1
+--- error
+4:10: no instance for 'Show T' (needed by the default definition of 'p')
+
+=== ds instance lacks constraint but defines method
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p = show }
+data T = T
+instance P T where p _ = "t"
+main = putStrLn (p T)
+--- output
+t
+
+=== ds instance context gives constraint
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p = show }
+instance Show a => P [a]
+main = putStrLn (p [1 :: Int])
+--- output
+[1]
+
+=== ds instance context lacks constraint
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p = show }
+instance P [a]
+main = print 1
+--- error
+3:10: could not deduce 'Show
+
+=== ds type differs
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> Int; p = length . show }
+main = print 1
+--- error
+2:45: default signature of 'p' does not match the type of the method
+
+=== ds other variable names
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> b -> (a, b); default p :: Num a => a -> c -> (a, c); p x y = (x + 1, y) }
+instance P Int
+main = print (p (1 :: Int) 'c')
+--- output
+(2,'c')
+
+=== ds without body
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String }
+instance P Int where p _ = "i"
+main = putStrLn (p (1 :: Int))
+--- error
+2:1: default signature of 'p' has no default definition
+
+=== ds no method
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { default q :: Show a => a -> String; p :: a -> String }
+main = print 1
+--- error
+2:27: 'q' is not a method of class 'Main.P'
+
+=== ds twice
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; default p :: Eq a => a -> String; p _ = "" }
+main = print 1
+--- error
+2:45: duplicate default signature for 'p'
+
+=== ds body checked without instance
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p x = if x then "" else show x }
+main = print 1
+--- error
+type mismatch: expected
+
+=== ds body needs more than the signature
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p x = if x == x then show x else "" }
+main = print 1
+--- error
+2:84: could not deduce 'Eq
+
+=== ds body uses own class
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: Show a => a -> String; p x = q x ++ show x; q :: a -> String; q _ = "q" }
+instance P Int
+instance P Bool where q _ = "b"
+main = putStrLn (p (1 :: Int)) >> putStrLn (p True)
+--- output
+q1
+bTrue
+
+=== ds two names
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p, r :: a -> String; default p, r :: Show a => a -> String; p = show; r = reverse . show }
+instance P Int
+main = putStrLn (p (12 :: Int) ++ r (12 :: Int))
+--- error
+syntax error
+
+=== ds more general than the method
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> [Int]; default p :: a -> [b]; p _ = [] }
+instance P Int
+main = print (p (1 :: Int))
+--- error
+2:44: default signature of 'p' does not match the type of the method
+
+=== ds missing instance position
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> String; default p :: (Show a, Num a) => a -> String; p x = show (x + 1) }
+instance P Bool
+instance P Int
+main = putStrLn (p (1 :: Int))
+--- error
+3:10: no instance for 'Num Bool' (needed by the default definition of 'p')
+
+=== ds superclass of default
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: a -> a -> Bool; default p :: Ord a => a -> a -> Bool; p x y = x == y && compare x y == EQ }
+instance P Int
+main = print (p (1 :: Int) 1)
+--- output
+True
+
 === fd context variable
 {-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
 class C a b | a -> b where op :: a -> b
@@ -389,6 +528,17 @@ f x = [op [x], x]
 main = print 1
 --- error
 4:8: solving 'Main.C [[
+
+=== ds method with its own context
+{-# LANGUAGE DefaultSignatures #-}
+class P a where { p :: Eq b => b -> b -> a -> String; default p :: (Show a, Eq b) => b -> b -> a -> String; p x y a = if x == y then show a else "" }
+class Q a where { q :: Ord b => b -> b -> a -> String; default q :: (Eq b, Show a) => b -> b -> a -> String; q x y a = if x == y then show a else "" }
+instance P Int
+instance Q Int
+main = putStrLn (p 'a' 'a' (1 :: Int)) >> putStrLn (q 'a' 'a' (2 :: Int))
+--- output
+1
+2
 
 === fd superclass of wanted improves by instance
 {-# LANGUAGE FunctionalDependencies, UndecidableInstances #-}
@@ -499,3 +649,202 @@ import K
 instance C Int Char where op _ = (head "j")
 --- error
 4:15: type mismatch: 
+
+=== ds multi hidden name
+module Main where
+import K (P (..))
+data T = T deriving Show
+instance P T
+main = putStrLn (p T)
+--- file K.hs
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module K where
+class P a where { p :: a -> String; default p :: Show a => a -> String; p = hid . show }
+hid = ("hid " ++)
+--- output
+hid T
+
+=== ds with fundep class through reader
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module Main where
+class Monad m => MS s m | m -> s where { gt :: m s; gt = st (\s -> (s, s)); pt :: s -> m (); pt s = st (const ((), s)); st :: (s -> (a, s)) -> m a; st f = do { s <- gt; let { (a, t) = f s }; pt t; return a }; {-# MINIMAL st | gt, pt #-} }
+newtype S s a = S { rs :: s -> (a, s) }
+instance Functor (S s) where fmap f (S g) = S (\s -> let (a, t) = g s in (f a, t))
+instance Applicative (S s) where { pure a = S (\s -> (a, s)); S f <*> S g = S (\s -> let { (h, t) = f s; (a, u) = g t } in (h a, u)) }
+instance Monad (S s) where S g >>= k = S (\s -> let (a, t) = g s in rs (k a) t)
+instance MS s (S s) where st = S
+newtype R r m a = R { rr :: r -> m a }
+instance Functor m => Functor (R r m) where fmap f (R g) = R (fmap f . g)
+instance Applicative m => Applicative (R r m) where { pure = R . const . pure; R f <*> R g = R (\r -> f r <*> g r) }
+instance Monad m => Monad (R r m) where R g >>= k = R (\r -> g r >>= \a -> rr (k a) r)
+instance MS s m => MS s (R r m) where st = R . const . st
+tick = do { n <- gt; pt (n + 1); return (n * 2) }
+main = print (rs (rr (tick >> tick) ()) (5 :: Int))
+--- output
+(12,7)
+
+=== ds mixed defaults
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+module Main where
+class E a where { e :: a -> Int; e _ = 1; f :: a -> Int; default f :: Show a => a -> Int; f = length . show; g :: a -> Int }
+data T = T
+instance E T where f _ = 3
+main = print (e T + f T)
+--- output
+4
+
+=== ds direct call with a method context
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+class P a where
+  q :: Ord b => a -> b -> b -> String
+  default q :: (Eq b, Show a) => a -> b -> b -> String
+  q a x y = show a ++ show (x == y)
+data T a = T a deriving Show
+instance Show a => P (T a)
+instance P Int
+use :: P a => a -> String
+use a = q a 'x' 'x' ++ q a (1 :: Int) 2
+main = do
+  putStrLn (q (3 :: Int) 'a' 'b')
+  putStrLn (q (T 'c') True True)
+  putStrLn (use (T (5 :: Int)) ++ use (6 :: Int))
+--- output
+3False
+T 'c'True
+T 5TrueT 5False6True6False
+
+=== ds one value for the instance
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+class P a where
+  names :: [a]
+  default names :: (Bounded a, Enum a) => [a]
+  names = [minBound ..]
+  (<+>) :: a -> a -> String
+  default (<+>) :: Show a => a -> a -> String
+  a <+> b = show a ++ "+" ++ show b
+data C = R | G | B deriving (Show, Eq, Bounded, Enum)
+instance P C
+instance P Bool where a <+> b = show (a && b)
+main = print (names :: [C]) >> putStrLn (R <+> B) >> print (names :: [Bool]) >> putStrLn (True <+> False)
+--- output
+[R,G,B]
+R+B
+[False,True]
+False
+
+=== ds own instance in the context
+{-# LANGUAGE FunctionalDependencies, DefaultSignatures, UndecidableInstances #-}
+class Size a where
+  size :: a -> Int
+  default size :: (Show a, Rep a) => a -> Int
+  size x = length (show x) + sum (map size (parts x))
+class Rep a where parts :: a -> [a]
+data N = Z | S N deriving Show
+instance Rep N where { parts Z = []; parts (S n) = [n] }
+instance Size N
+data L a = E | L a (L a) deriving Show
+instance Rep (L a) where { parts E = []; parts (L _ l) = [l] }
+instance Show a => Size (L a)
+main = print (size (S (S Z))) >> print (size (L 'a' (L 'b' E)))
+--- output
+11
+23
+
+=== fd liberal coverage by equality
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances, TypeFamilies #-}
+class C a b | a -> b where op :: a -> b
+instance (b ~ Bool) => C [a] b where op = null
+main = print (op "")
+--- output
+True
+
+=== fd with family
+{-# LANGUAGE FunctionalDependencies, TypeFamilies #-}
+type family F a
+type instance F Int = Bool
+class C a b | a -> b where op :: a -> b
+instance C Bool Char where op _ = 'k'
+g :: F Int -> Char
+g x = op x
+main = print (g True)
+--- output
+'k'
+
+=== ds type written through equality
+{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
+class P f where { p :: f Int -> Int; default p :: (f ~ g, Foldable g) => g Int -> Int; p = sum }
+instance P []
+main = print (p [1, 2, 3])
+--- error
+2:46: default signature of 'p' does not match the type of the method
+
+=== ds equality on class variable
+{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
+class P a where { p :: a -> Int; default p :: a ~ Int => a -> Int; p x = x + 1 }
+instance P Int
+main = print (p (4 :: Int))
+--- output
+5
+
+=== ds equality fails in instance
+{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
+class P a where { p :: a -> Int; default p :: a ~ Int => a -> Int; p x = x + 1 }
+instance P Bool
+main = print 1
+--- error
+3:10: type mismatch: expected 'Bool', found 'Int' (needed by the default definition of 'p')
+
+=== ds lifted through transformer
+{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
+class Monad m => L m where { say :: String -> m (); default say :: (m ~ t n, Tr t, L n) => String -> m (); say = lft . say }
+class Tr t where lft :: Monad m => m a -> t m a
+newtype I m a = I { runI :: m a }
+instance Functor m => Functor (I m) where fmap f (I m) = I (fmap f m)
+instance Applicative m => Applicative (I m) where { pure = I . pure; I f <*> I x = I (f <*> x) }
+instance Monad m => Monad (I m) where I m >>= k = I (m >>= runI . k)
+instance Tr I where lft = I
+instance L IO where say = putStrLn
+instance L m => L (I m)
+main = runI (say "hi" >> say "yo" :: I IO ())
+--- output
+hi
+yo
+
+=== ds fundep default
+{-# LANGUAGE DefaultSignatures, FunctionalDependencies #-}
+class W i f | f -> i where { im :: (i -> a -> b) -> f a -> f b; default im :: (i ~ Int, f ~ []) => (i -> a -> b) -> f a -> f b; im k = zipWith k [0 ..] }
+instance W Int []
+main = print (im (,) "ab")
+--- output
+[(0,'a'),(1,'b')]
+
+=== fd family argument does not determine
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances, TypeFamilies #-}
+type family F a
+type instance F Int = Bool
+class C a b | a -> b where op :: a -> b
+instance (F b ~ a, Show b) => C [a] b where op = undefined
+main = print 1
+--- error
+5:10: instance 'Main.C [a] b' does not determine 'b' (functional dependency 'a -> b')
+
+=== fd family result is determined
+{-# LANGUAGE FunctionalDependencies, UndecidableInstances, TypeFamilies #-}
+type family F a
+type instance F Int = Bool
+class C a b | a -> b where op :: a -> b
+instance (F a ~ b, b ~ Bool) => C [a] b where op _ = True
+main = print (op [1 :: Int])
+--- output
+True
+
+=== fd signature family argument ambiguous
+{-# LANGUAGE FunctionalDependencies, TypeFamilies #-}
+type family F a
+type instance F Int = Bool
+type instance F Char = Bool
+f :: (F b ~ a, Show b) => a -> Int
+f _ = 1
+main = print 1
+--- error
+5:6: ambiguous type variable: the type of 'f' does not decide the types in 'Show a'

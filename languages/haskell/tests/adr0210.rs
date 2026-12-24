@@ -1,4 +1,4 @@
-//! ADR 0210: functional dependencies.
+//! ADR 0210: functional dependencies and default signatures.
 //!
 //! The expected output and the places of errors are those of GHC 9.10.3.
 
@@ -323,8 +323,100 @@ fn adr0210_i1_errors_name_the_place() {
         ),
         ("fd defaulting", "4:8: ambiguous type variable"),
         ("fd improvement does not end", "4:8: solving "),
+        (
+            "ds type differs",
+            "2:45: default signature of 'p' does not match the type of the method",
+        ),
+        (
+            "ds without body",
+            "2:1: default signature of 'p' has no default definition",
+        ),
+        (
+            "ds no method",
+            "2:27: 'q' is not a method of class 'Main.P'",
+        ),
+        ("ds twice", "2:45: duplicate default signature for 'p'"),
+        (
+            "ds instance lacks constraint",
+            "4:10: no instance for 'Show T' (needed by the default definition of 'p')",
+        ),
     ] {
         let error = try_compile(program(name)).err().unwrap_or_default();
         assert!(error.starts_with(start), "{name}\n{start}\n{error}");
+    }
+}
+
+#[test]
+fn adr0210_i1_default_signature_programs_match_ghc() {
+    ghc_programs::check(PROGRAMS, "ds ");
+}
+
+#[test]
+fn adr0210_i6_default_bodies_are_checked_at_the_class() {
+    let class = "module Main (main) where
+class P a where
+  p :: a -> String
+  default p :: Show a => a -> String
+  p x = if x == x then show x else \"\"
+";
+    let main = "main :: IO ()\nmain = pure ()\n";
+    let errors = ["", "instance P Int\n", "instance P Int where p _ = \"\"\n"].map(|instance| {
+        try_compile(&format!("{class}{instance}{main}"))
+            .err()
+            .unwrap_or_default()
+    });
+    assert!(errors[0].starts_with("5:"), "{}", errors[0]);
+    assert!(errors[0].contains("could not deduce 'Eq"), "{}", errors[0]);
+    assert_eq!(errors[1], errors[0]);
+    assert_eq!(errors[2], errors[0]);
+}
+
+#[test]
+fn adr0210_i8_empty_instance_equals_written_body() {
+    let class = "{-# LANGUAGE DefaultSignatures #-}
+module Main (main) where
+class P a where
+  p :: Ord b => b -> a -> b -> String
+  default p :: (Show a, Q a, Eq b) => b -> a -> b -> String
+  p x a y = show a ++ q a ++ (if x == y then \"=\" else \"/\")
+class Q a where { q :: a -> String; q _ = \"q\" }
+data T a = T a | U [T a] deriving Show
+instance Q (T a) where { q (T _) = \"t\"; q (U ts) = concatMap q ts }
+";
+    let main = "
+use :: P a => a -> String
+use a = p 'x' a 'y' ++ p (1 :: Int) a 1
+main :: IO ()
+main = putStrLn (use (U [T 'a', U []])) >> putStrLn (p True (T ()) True)
+";
+    for instance in [
+        "instance Show a => P (T a)",
+        "instance Show a => P (T a) where p x a y = show a ++ q a ++ (if x == y then \"=\" else \"/\")",
+    ] {
+        assert_prints(
+            &format!("{class}{instance}{main}"),
+            "U [T 'a',U []]t/U [T 'a',U []]t=\nT ()t=\n",
+        );
+    }
+}
+
+/// `default m :: ...` has no meaning outside a class.
+#[test]
+fn adr0210_i1_default_signatures_belong_in_a_class() {
+    for (src, place) in [
+        (
+            "f :: Int\nf = 1\ndefault f :: Int\nmain = print f\n",
+            "3:1: ",
+        ),
+        (
+            "data T = T\ninstance Show T where { default show :: T -> String; show _ = \"\" }\nmain = print T\n",
+            "2:25: ",
+        ),
+    ] {
+        let error = try_compile(src).err().unwrap_or_default();
+        assert!(
+            error.starts_with(place) && error.contains("belongs in a class declaration"),
+            "{error}"
+        );
     }
 }

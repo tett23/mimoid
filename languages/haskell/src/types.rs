@@ -415,13 +415,27 @@ pub struct ClassInfo {
     /// The `t1 ~ t2` constraints of the declaration.
     pub equalities: Vec<(Ty, Ty)>,
     pub methods: Vec<(String, Scheme)>,
-    /// Default methods: name and number of argument patterns.
-    pub defaults: Vec<(String, usize)>,
+    pub defaults: Vec<ClassDefault>,
+}
+
+/// The default of a method.
+#[derive(Clone, Debug)]
+pub struct ClassDefault {
+    pub method: String,
+    /// The number of argument patterns.
+    pub arity: usize,
+    /// The type of `default m :: ...` (ADR 0210). The class parameters are `Gen(0..params)`.
+    /// The class itself is not in its `preds`.
+    pub signature: Option<Scheme>,
 }
 
 impl ClassInfo {
     pub fn method_index(&self, m: &str) -> Option<usize> {
         self.methods.iter().position(|(n, _)| n == m)
+    }
+
+    pub fn default_of(&self, m: &str) -> Option<&ClassDefault> {
+        self.defaults.iter().find(|d| d.method == m)
     }
 }
 
@@ -485,6 +499,10 @@ pub struct InstInfo {
     /// Evidence of the superclass predicates at the head, in `ClassInfo::supers` order,
     /// with dictionary parameters `ctx0`, `ctx1`, ... for the context.
     pub supers: Vec<Dict>,
+    /// For each method from a default with a signature, the dictionaries of the context of the
+    /// signature. The parameters are `_ctx0`, ... for the context of the instance, `_mctx0`, ...
+    /// for that of the method, and `OWN_DICT` for the instance itself.
+    pub default_dicts: BTreeMap<String, Vec<Dict>>,
 }
 
 /// `family args = result`, from `type instance` or an associated type. The types use
@@ -496,6 +514,9 @@ pub struct HaskellFamilyInstance {
     pub args: Vec<Ty>,
     pub result: Ty,
 }
+
+/// The parameter for the dictionary of an instance in its `default_dicts`.
+pub const OWN_DICT: &str = "_own";
 
 impl InstInfo {
     /// The type constructor of the head of an instance of a class with one parameter.

@@ -53,6 +53,7 @@ adr0183::adr0183_i4_cpp_follows_the_target 28
 adr0197::adr0197_i10_trees_match_the_sources 28
 adr0204::adr0204_i3_macro_arguments_match_ghc 28
 adr0210::adr0210_i1_fundep_programs_match_ghc 28
+adr0210::adr0210_i1_default_signature_programs_match_ghc 15
 adr0175::adr0175_i8_overflow_stops_only_when_used 27
 adr0204::adr0204_i1_newlines_inside_braces 27
 adr0178::adr0178_i1_i2_drop_unreachable_base_library_functions 24

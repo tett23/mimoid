@@ -1,27 +1,5 @@
 # Programs of ADR 0210 that need a later stage of ADR 0221.
 
-# stage 6: `~`
-=== fd liberal coverage by equality
-{-# LANGUAGE FunctionalDependencies, UndecidableInstances, TypeFamilies #-}
-class C a b | a -> b where op :: a -> b
-instance (b ~ Bool) => C [a] b where op = null
-main = print (op "")
---- output
-True
-
-# stage 6: type families
-=== fd with family
-{-# LANGUAGE FunctionalDependencies, TypeFamilies #-}
-type family F a
-type instance F Int = Bool
-class C a b | a -> b where op :: a -> b
-instance C Bool Char where op _ = 'k'
-g :: F Int -> Char
-g x = op x
-main = print (g True)
---- output
-'k'
-
 # stage 5: deriving
 === fd deriving newtype
 {-# LANGUAGE FunctionalDependencies, GeneralizedNewtypeDeriving #-}
@@ -36,50 +14,6 @@ tick = do { n <- gt; pt (n + 1); return n }
 main = case tick of App p -> print (runP p 41)
 --- output
 (41,42)
-
-# stage 6: `~`
-=== ds type written through equality
-{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
-class P f where { p :: f Int -> Int; default p :: (f ~ g, Foldable g) => g Int -> Int; p = sum }
-instance P []
-main = print (p [1, 2, 3])
---- error
-2:46: the message for GHC-72771
-
-# stage 6: `~`
-=== ds equality on class variable
-{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
-class P a where { p :: a -> Int; default p :: a ~ Int => a -> Int; p x = x + 1 }
-instance P Int
-main = print (p (4 :: Int))
---- output
-5
-
-# stage 6: `~`
-=== ds equality fails in instance
-{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
-class P a where { p :: a -> Int; default p :: a ~ Int => a -> Int; p x = x + 1 }
-instance P Bool
-main = print 1
---- error
-3:10: the message for GHC-18872
-
-# stage 6: `~`
-=== ds lifted through transformer
-{-# LANGUAGE DefaultSignatures, TypeFamilies #-}
-class Monad m => L m where { say :: String -> m (); default say :: (m ~ t n, Tr t, L n) => String -> m (); say = lft . say }
-class Tr t where lft :: Monad m => m a -> t m a
-newtype I m a = I { runI :: m a }
-instance Functor m => Functor (I m) where fmap f (I m) = I (fmap f m)
-instance Applicative m => Applicative (I m) where { pure = I . pure; I f <*> I x = I (f <*> x) }
-instance Monad m => Monad (I m) where I m >>= k = I (m >>= runI . k)
-instance Tr I where lft = I
-instance L IO where say = putStrLn
-instance L m => L (I m)
-main = runI (say "hi" >> say "yo" :: I IO ())
---- output
-hi
-yo
 
 # stage 7: Generic
 === ds generic
@@ -137,36 +71,3 @@ main = print (enc (foldr C N [1 .. 1000 :: Int]))
 --- output
 500501
 
-# stage 6: type families
-=== fd family argument does not determine
-{-# LANGUAGE FunctionalDependencies, UndecidableInstances, TypeFamilies #-}
-type family F a
-type instance F Int = Bool
-class C a b | a -> b where op :: a -> b
-instance (F b ~ a, Show b) => C [a] b where op = undefined
-main = print 1
---- error
-5:10: the message for GHC-21572
-
-# stage 6: type families
-=== fd family result is determined
-{-# LANGUAGE FunctionalDependencies, UndecidableInstances, TypeFamilies #-}
-type family F a
-type instance F Int = Bool
-class C a b | a -> b where op :: a -> b
-instance (F a ~ b, b ~ Bool) => C [a] b where op _ = True
-main = print (op [1 :: Int])
---- output
-True
-
-# stage 6: type families
-=== fd signature family argument ambiguous
-{-# LANGUAGE FunctionalDependencies, TypeFamilies #-}
-type family F a
-type instance F Int = Bool
-type instance F Char = Bool
-f :: (F b ~ a, Show b) => a -> Int
-f _ = 1
-main = print 1
---- error
-5:6: the message for GHC-25897
