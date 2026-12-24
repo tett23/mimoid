@@ -1,6 +1,6 @@
 # ADR 0296: ブラウザの Wasm で、深い評価を複数のスタックに分ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

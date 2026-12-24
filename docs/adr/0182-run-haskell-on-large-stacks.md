@@ -1,6 +1,6 @@
 # ADR 0182: 深い再帰を持つプログラムを、コードを変換せずに大きなスタックの上で動かす
 
-Status: superseded [{"part":"実装しないこと","by":["docs/adr/0193-report-exceptions-that-leave-library-functions.md"],"kind":"replace"}]
+Status: superseded [{"part":"実装しないこと","by":["docs/adr/0193-report-exceptions-that-leave-library-functions.md"],"kind":"replace"},{"part":"トレードオフの第二の代替案のうち JSPI を採らないことと、「実装しないこと」のうち、Wasm のスタック切り替えとブラウザで深い再帰を動かすための変換を入れないこと、Wasm の JS のグルーを成果物として出さないこと","by":["docs/adr/0296-chain-wasm-stacks-for-deep-evaluation.md"],"kind":"replace"},{"part":"「実装すること」の 5 と 9 の表のブラウザと Aleph の webview の行と、7 の上限","by":["docs/adr/0296-chain-wasm-stacks-for-deep-evaluation.md"],"kind":"supplement"}]
 
 ## 文脈
 

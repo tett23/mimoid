@@ -1,6 +1,6 @@
 # ADR 0299: Haskell の `BlockArguments` に対応する
 
-Status: proposed {"depends":["docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
+Status: accepted-pending
 
 ## 文脈
 
