@@ -1,0 +1,14 @@
+#!/bin/sh
+# Measure the size of the mcor of `main = print 1` in bytes (ADR 0200 A4).
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-print-mcor.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+echo 'main = print 1' > "$tmp/Main.hs"
+cargo run --quiet --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+  "$tmp/Main.hs" --emit mcor -o "$tmp/main.mcor" >/dev/null
+wc -c < "$tmp/main.mcor" | tr -d ' '
