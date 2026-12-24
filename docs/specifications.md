@@ -122,7 +122,15 @@ Perceus が数える型は、ヒープの構築子が解放するフィールド
 区間は、その構築子を持つほかの構築子、クロージャ、遅延値を最後に使う所まで延ばす。持つ側がヒープにあっても同じである。
 最適化が有効なときは、同じ関数で作った構築子への `Force` を、サンクの分割の前に構築子そのものへ置き換える（[ADR 0174](adr/0174-keep-local-constructor-fields-alive.md)）。
 
+最適化が有効なときは、局所の構築子を決めた直後に、`elide_immediate_rc` が、即値だと分かる値の `Dup` と `Drop` を消す（[ADR 0224](adr/0224-skip-reference-counts-of-known-immediates.md)）。
+即値だと分かる値は、63 ビットに収まる `BigIntLit` の結果、`ExactFromSmall` の結果、`ExactIsSmall` の検査で即値と分かった値である。
+検査で分かるのは、検査が真のときに進む枝の先のブロックと、それが支配するブロックの中だけである。
+検査の結果どうしの `BitAnd` は両方の値を、検査の結果とほかの真偽値の `BitAnd` は検査した値だけを、即値だと示す。
+枝の先が、前のブロックを二つ以上持つとき、検査の真と偽で同じとき、関数の入口のときは、検査を使わない。
+`Copy`、`Select`、ブロックの引数をまたいでは伝えない。
+
 `check_rc_balance` は、関数の各経路で所有の数と解放の数を照合する試験用の検査で、コンパイルでは動かさない（[ADR 0174](adr/0174-keep-local-constructor-fields-alive.md)）。
+`check_rc_balance_without_immediates` は、`elide_immediate_rc` の後に使う同じ検査で、経路の上で即値だと分かる値を数えない（[ADR 0224](adr/0224-skip-reference-counts-of-known-immediates.md)）。
 
 `infer_vreg_types_with_analysis` の後、`insert_uniform_boxing_with_layouts` は `HlirTypeAnalysis::ctor_layouts` を再利用し、`Scalar` と `Float64` の生の位置とそれ以外の一様な位置（`Unknown`、`TaggedImm63`、クロージャ引数と捕捉値、サンク結果、可変セルと配列の要素、例外値など）の境界で `BoxInt`、`BoxF64`、`UnboxInt`、`UnboxF64`、`DecodeBits`、および 63 ビット即値向けの無分岐命令 `ConstTaggedInt`、`TagImm63`、`UntagImm63`（結果型 `ValType::TaggedImm63`、非 RC 対象、`trace_in_ptr_mask == false`）を挿入する（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)、[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)）。
 一様な位置の整数は 63 ビットに収まれば `(n << 1) | 1` の即値に、収まらなければ 24 バイトの `TAG_BOXED_I64 = 0x4249_3634`（`ptr_mask = 0`、オフセット 16 に生 64 ビット値）に箱入れし、浮動小数点数は 24 バイトの `TAG_BOXED_F64 = 0x4246_3634` に箱入れする。
@@ -370,11 +378,11 @@ Wasm の割り当てと継続スタックのチャンクは、線形メモリが
 Wasm の通常最適化では、燃料計量を無効にしている場合に、単純なダイヤ形と単一入口・単一ラッチの単純なループを直接構造化する。
 ダイヤ形は `if`、ループは `block` と `loop` で出力し、分岐先のブロック引数は並列代入する。
 直接構造化の条件を満たさない複数ブロック関数は、`pc` と `br_table` でディスパッチする。
+ローカルを使い回す大きな関数では、後ろのブロックへの分岐はディスパッチを通らず、そのブロックへ直接に進む。V8 の最適化コンパイラは、ディスパッチへ戻る分岐の数だけ状態を合わせるので、分岐が 6000 個の関数で 3 GB を使うためである。
 公開 ABI とホストインポートは維持する（[ADR 0046](adr/0046-wasm-structured-simple-control-flow.md)）。
 
 Wasm のバックエンドは、mSSA のレジスターごとに一つのローカルを割り当て、大きな関数では、生存の範囲が重ならないレジスターにローカルを使い回す（[ADR 0228](adr/0228-share-wasm-locals-in-large-functions.md)）。
 V8 のコンパイラは分岐ごとに全部のローカルの状態を持つので、ローカルを減らさないと、大きな関数のコンパイルで node のメモリーが大きく増える。
-使い回しても、Node 26 より前では最適化コンパイラの分のメモリーが多い。
 対象は、レジスターの数と、「ブロックの数とインラインの即値の検査を出しうる `Dup` と `Drop` の数の和」の積が `2^20` を超える関数である。検査を出しうるのは、`may_be_heap_ptr` が真で、型が `HeapPtr`、`Bytes`、`HostOpaque` でない値（型の分からない値を含む）の `Dup` と `Drop` で、`SmallInt` の検査を省くかどうかは数えかたに影響しない。
 積が `2^20` 以下の関数の割り当ては変えない。
 割り当ては `mimoid-ir` の `share_locals`（`mssa/locals.rs`）が行い、ブロックの並びの順の位置で表した範囲の、始まりの順にローカルを選ぶ。同じ命令の入力と結果は、ローカルを共有しない。関数の引数、SIMD の値、一時のローカルは対象にしない。

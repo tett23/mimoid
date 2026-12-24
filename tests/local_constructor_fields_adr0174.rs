@@ -6,7 +6,10 @@ mod rc_support;
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendFunc, parse_frontend_core_binary,
 };
-use mimoid::mssa::{RcBalance, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, check_rc_balance};
+use mimoid::mssa::{
+    RcBalance, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, check_rc_balance,
+    check_rc_balance_without_immediates, elide_immediate_rc,
+};
 use mimoid::{PrimOp, Purity, ValType};
 use rc_support::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -491,10 +494,14 @@ fn check_differential(part: usize) {
         let ssa = counted_ssa(&module, optimize);
         assert_balanced(&ssa, &format!("optimize={optimize}"));
         if optimize {
-            let ssa = with_local_allocs(ssa);
+            let mut ssa = with_local_allocs(ssa);
             let locals = ssa.funcs.iter().flat_map(is_local).filter(|l| *l).count();
             assert!(locals > cases.len() / 4, "only {locals} local constructors");
             assert_balanced(&ssa, "after analyze_local_allocs");
+            // ADR 0224 I3.
+            elide_immediate_rc(&mut ssa);
+            let balance = check_rc_balance_without_immediates(&ssa);
+            assert_eq!(balance.errors, Vec::<String>::new());
         }
     }
     let calls: Vec<(String, i64)> = cases
@@ -1394,32 +1401,66 @@ int main(void) {
     }
 }
 
-/// A function with many counted integers must not make V8 take gigabytes: a branch for each
-/// `Drop` costs memory for every local of the function.
-#[test]
-fn adr0174_a2_large_wasm_function_compiles_in_little_memory() {
-    const STEPS: u64 = 1500;
+const STEPS: u64 = 1500;
+
+/// `n + 1 + 2 + ... + STEPS` in one function.
+fn many_additions() -> FrontendCoreModule {
     let name = |i: u64| format!("b{i}");
     let sum = (1..=STEPS)
         .rev()
         .fold(exact_to_small(var(&name(STEPS))), |body, i| {
             let_(&name(i), add(var(&name(i - 1)), exact(&[i])), body)
         });
-    let module = module(vec![func(
+    module(vec![func(
         "sum",
         true,
         &[("n", Scalar)],
         Scalar,
         let_("b0", exact_from_small(var("n")), sum),
-    )]);
-    let body = "const v = ex.sum(5n);\n\
-                console.log(`${v} ${process.resourceUsage().maxRSS >> 10}`);\n";
-    let out = run_with_js(&module, true, body, "adr0174_large");
+    )])
+}
+
+/// Prints `sum(5)` and the largest resident memory of node in MiB. On Linux, `maxRSS` starts at
+/// the size of the process that ran node, which is this test with the compiler in it.
+const SUM_AND_PEAK: &str = "
+const v = ex.sum(5n);
+let kib = process.resourceUsage().maxRSS;
+if (process.platform === 'linux') {
+  kib = Number(/VmHWM:\\s*(\\d+) kB/.exec(fs.readFileSync('/proc/self/status', 'utf8'))[1]);
+}
+console.log(`${v} ${kib >> 10}`);
+";
+
+/// A function with many counted integers must not make V8 take gigabytes: a branch for each
+/// `Drop` costs memory for every local of the function.
+#[test]
+fn adr0174_a2_large_wasm_function_compiles_in_little_memory() {
+    let module = many_additions();
+    let out = run_with_js(&module, true, SUM_AND_PEAK, "adr0174_large");
     let (value, mib) = out.trim().split_once(' ').expect("two numbers");
     assert_eq!(value, (5 + STEPS * (STEPS + 1) / 2).to_string());
     let mib: u64 = mib.parse().expect("MiB");
     println!("node used {mib} MiB");
     assert!(mib < 200, "node used {mib} MiB");
+}
+
+/// The optimizing compiler of V8 needs gigabytes for thousands of branches to one loop, and
+/// Node 24 stopped after the function had returned (root ADR 0228).
+#[test]
+fn adr0174_a2_large_wasm_function_optimizes_in_little_memory() {
+    let flags = ["--no-liftoff", "--no-wasm-tier-up"];
+    let out = run_with_js_flags(
+        &many_additions(),
+        true,
+        &flags,
+        SUM_AND_PEAK,
+        "adr0174_optimized",
+    );
+    let (value, mib) = out.trim().split_once(' ').expect("two numbers");
+    assert_eq!(value, (5 + STEPS * (STEPS + 1) / 2).to_string());
+    let mib: u64 = mib.parse().expect("MiB");
+    println!("node used {mib} MiB");
+    assert!(mib < 400, "node used {mib} MiB");
 }
 
 /// A binary tree with a number in each leaf.

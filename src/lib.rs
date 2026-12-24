@@ -545,7 +545,10 @@ fn compile_core_program_with_profile(
             prof_ctx
                 .as_mut()
                 .map(|(_, t)| &mut t.analyze_local_allocs_us),
-            || mssa::analyze_local_allocs(&mut ssa, &mut stats),
+            || {
+                mssa::analyze_local_allocs(&mut ssa, &mut stats);
+                mssa::elide_immediate_rc(&mut ssa);
+            },
         );
     }
     let (abi, wasm_imports) = prepare_codegen_ir(
