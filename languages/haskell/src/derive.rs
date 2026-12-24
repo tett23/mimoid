@@ -9,8 +9,8 @@ use crate::infer::declared_fixities;
 use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use crate::normalize::INFIX_CON;
 use crate::types::Fixity;
-use mimoid_lang_common::peghs::CstNode;
-use std::collections::BTreeMap;
+use mimoid_lang_common::peghs::{CstNode, Pos};
+use std::collections::{BTreeMap, BTreeSet};
 
 const P: &str = "MimoidDerive.";
 
@@ -108,6 +108,27 @@ fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape>
         infix,
         hash_shows,
     })
+}
+
+/// Whether the constructor has a context or type variables that the data type does not have.
+fn is_existential(cd: &CstNode) -> bool {
+    fn vars(n: &CstNode, out: &mut BTreeSet<String>) {
+        if n.kind == "TypeAtom"
+            && let Some(v) = n.child_rule("VarId")
+        {
+            out.insert(text(v));
+        }
+        for c in n.children.iter().filter(|c| !c.is_token) {
+            vars(c, out);
+        }
+    }
+    let Some(result) = cd.child_rule("GadtResult") else {
+        return cd.child_rule("Context").is_some() || cd.child_rule("Forall").is_some();
+    };
+    let (mut all, mut known) = (BTreeSet::new(), BTreeSet::new());
+    vars(cd, &mut all);
+    vars(result, &mut known);
+    cd.child_rule("Context").is_some() || all != known
 }
 
 fn head(s: &DataShape, class: &str) -> String {
@@ -362,6 +383,17 @@ fn derive_ix(s: &DataShape) -> Result<String, String> {
     Ok(out)
 }
 
+/// Errors in the generated `n` are reported at `at`. The offsets, which tell the nodes apart,
+/// stay.
+fn place_at(n: &mut CstNode, at: Pos) {
+    for p in [&mut n.span.start, &mut n.span.end] {
+        (p.line, p.column) = (at.line, at.column);
+    }
+    for c in &mut n.children {
+        place_at(c, at);
+    }
+}
+
 fn shift(n: &mut CstNode, by: usize) {
     n.span.start.offset += by;
     n.span.end.offset += by;
@@ -394,6 +426,8 @@ pub fn derived_instances_with(
     let decls = crate::infer::top_decls(root);
     let fixities = declared_fixities(&decls).into_iter().collect();
     let mut src = String::new();
+    // The first line of the code of each class, with the place of the class in the source.
+    let mut places: Vec<(usize, Pos)> = Vec::new();
     for td in decls {
         let Some(dd) = td
             .child_rule("DataDecl")
@@ -407,6 +441,17 @@ pub fn derived_instances_with(
             continue;
         }
         let s = shape(dd, &fixities).ok_or("bad data declaration")?;
+        if let Some(cd) = dd
+            .child_rules("ConDef")
+            .into_iter()
+            .find(|cd| is_existential(cd))
+        {
+            return Err(format!(
+                "cannot derive an instance for '{}': the constructor '{}' has type variables or a context of its own",
+                s.name,
+                cd.child_rule("ConId").map(text).unwrap_or_default()
+            ));
+        }
         for dv in dvs {
             let strat = dv.child_rule("DerivingStrategy").map(text);
             if strat.as_deref() == Some("anyclass") {
@@ -438,9 +483,15 @@ pub fn derived_instances_with(
                         ));
                     }
                 };
+                places.push((src.lines().count() + 1, c.span.start));
                 src.push_str(&code);
             }
         }
+    }
+    // Each exported function has a line for its type and one for its value.
+    let exports = src.lines().count() + 1;
+    for (i, d) in crate::ffi::export_decls(root)?.iter().enumerate() {
+        places.push((exports + 2 * i, d.ty.span.start));
     }
     src.push_str(&crate::ffi::export_bindings(root)?);
     let mut out = root.clone();
@@ -456,6 +507,14 @@ pub fn derived_instances_with(
                 .iter()
                 .filter(|c| !c.is_token && c.kind == "TopDecl")
                 .cloned()
+                .map(|mut d| {
+                    let line = d.span.start.line;
+                    let class = places.iter().rev().find(|(first, _)| *first <= line);
+                    if let Some((_, at)) = class {
+                        place_at(&mut d, *at);
+                    }
+                    d
+                })
                 .collect()
         })
         .unwrap_or_default();

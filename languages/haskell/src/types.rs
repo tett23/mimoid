@@ -119,6 +119,17 @@ impl Ty {
     }
 }
 
+impl Ty {
+    /// The type without the modules of its type constructors.
+    pub(crate) fn unqualified(&self) -> Ty {
+        match self {
+            Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
+            Ty::App(f, a) => tapp(f.unqualified(), a.unqualified()),
+            Ty::Var(_) | Ty::Gen(_) => self.clone(),
+        }
+    }
+}
+
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn go(t: &Ty, prec: u8, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -446,40 +457,239 @@ pub fn split_qual(raw: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Folds `first (op x)*` by the fixity of each `op`. `combine` gets the index of the
-/// operator in `ops`.
-pub fn fold_by_fixity<E>(
-    first: E,
-    ops: &[(Fixity, E)],
-    combine: &mut dyn FnMut(E, usize, E) -> E,
-) -> E
-where
-    E: Clone,
-{
-    fn go<E: Clone>(
-        lhs0: E,
-        ops: &[(Fixity, E)],
-        min: u8,
-        pos: &mut usize,
-        combine: &mut dyn FnMut(E, usize, E) -> E,
-    ) -> E {
-        let mut lhs = lhs0;
-        while *pos < ops.len() {
-            let (prec, assoc) = ops[*pos].0;
-            if prec < min {
-                break;
-            }
-            let i = *pos;
-            *pos += 1;
-            let next_min = match assoc {
-                Assoc::Right => prec,
-                _ => prec + 1,
-            };
-            let rhs = go(ops[i].1.clone(), ops, next_min, pos, combine);
-            lhs = combine(lhs, i, rhs);
-        }
-        lhs
+/// An operator expression grouped by fixity (ADR 0233). Numbers are the positions of the terms
+/// and of the operators.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpTree {
+    Term(usize),
+    /// Prefix negation. The number is the term right after the `-`.
+    Neg(usize, Box<OpTree>),
+    Op(Box<OpTree>, usize, Box<OpTree>),
+}
+
+/// The fixity of an operator, and the name for the error messages.
+#[derive(Clone, Debug)]
+pub struct OpFixity {
+    pub name: String,
+    pub prec: u8,
+    pub assoc: Assoc,
+}
+
+/// The precedence of prefix negation, whatever `-` is bound to (Haskell 2010, section 10.6).
+const NEG_PREC: u8 = 6;
+
+/// Groups `[-] t0 op0 [-] t1 …` as section 10.6 of Haskell 2010 does. `neg[i]` tells whether a
+/// `-` precedes term `i`. Two operators without negation never conflict.
+pub fn resolve_ops(neg: &[bool], ops: &[OpFixity]) -> Result<OpTree, String> {
+    if neg.len() != ops.len() + 1 {
+        return Err("empty expression".to_owned());
     }
-    let mut pos = 0;
-    go(first, ops, 0, &mut pos, combine)
+    Resolver { neg, ops, pos: 0 }.operand(None, 0)
+}
+
+/// Checks the section `(e op)` (`left`) or `(op e)`, where `tree` is `e` with the operators
+/// `ops`. As in GHC, the associativity of `op` does not matter, and an `e` without prefix
+/// negation is not checked.
+pub fn check_section(
+    tree: &OpTree,
+    ops: &[OpFixity],
+    op: &OpFixity,
+    left: bool,
+) -> Result<(), String> {
+    let (outer, assoc) = match tree {
+        OpTree::Term(_) => return Ok(()),
+        OpTree::Neg(..) => (NEG_PREC, Assoc::Left),
+        OpTree::Op(_, i, _) => (ops[*i].prec, ops[*i].assoc),
+    };
+    let side = if left { Assoc::Left } else { Assoc::Right };
+    if !has_negation(tree) || op.prec < outer || (op.prec == outer && assoc == side) {
+        return Ok(());
+    }
+    Err(mixed_negation(op))
+}
+
+/// Joins `terms`, none of which has a prefix negation, by the fixities of `ops`. `combine` gets
+/// the index of the operator in `ops`.
+pub fn fold_ops<T>(
+    terms: Vec<T>,
+    ops: &[OpFixity],
+    combine: &mut dyn FnMut(T, usize, T) -> Result<T, String>,
+) -> Result<T, String> {
+    fn go<T>(
+        tree: &OpTree,
+        terms: &mut std::vec::IntoIter<T>,
+        combine: &mut dyn FnMut(T, usize, T) -> Result<T, String>,
+    ) -> Result<T, String> {
+        match tree {
+            // The terms of a tree are in the order of the source.
+            OpTree::Term(_) => terms.next().ok_or_else(|| "internal: no term".to_owned()),
+            OpTree::Neg(_, inner) => go(inner, terms, combine),
+            OpTree::Op(l, i, r) => {
+                let l = go(l, terms, combine)?;
+                let r = go(r, terms, combine)?;
+                combine(l, *i, r)
+            }
+        }
+    }
+    let tree = resolve_ops(&vec![false; terms.len()], ops)?;
+    go(&tree, &mut terms.into_iter(), combine)
+}
+
+fn has_negation(tree: &OpTree) -> bool {
+    match tree {
+        OpTree::Term(_) => false,
+        OpTree::Neg(..) => true,
+        OpTree::Op(l, _, r) => has_negation(l) || has_negation(r),
+    }
+}
+
+fn mixed_negation(op: &OpFixity) -> String {
+    format!(
+        "cannot mix prefix negation and '{}' without parentheses",
+        op.name
+    )
+}
+
+struct Resolver<'a> {
+    neg: &'a [bool],
+    ops: &'a [OpFixity],
+    /// The number of operators read so far, which is also the number of the next term.
+    pos: usize,
+}
+
+impl Resolver<'_> {
+    /// The operand after the operator `prev`, with the operators that bind at `min` or tighter.
+    fn operand(&mut self, prev: Option<usize>, min: u8) -> Result<OpTree, String> {
+        let term = self.pos;
+        let lhs = OpTree::Term(term);
+        if !self.neg[term] {
+            return self.operators(lhs, min);
+        }
+        if let Some(op) = prev.map(|i| &self.ops[i])
+            && op.prec >= NEG_PREC
+        {
+            return Err(mixed_negation(op));
+        }
+        let negated = self.operators(lhs, NEG_PREC + 1)?;
+        if let Some(op) = self.ops.get(self.pos)
+            && op.prec == NEG_PREC
+            && op.assoc != Assoc::Left
+        {
+            return Err(mixed_negation(op));
+        }
+        self.operators(OpTree::Neg(term, Box::new(negated)), min)
+    }
+
+    /// Extends `lhs` with the operators that bind at `min` or tighter.
+    fn operators(&mut self, mut lhs: OpTree, min: u8) -> Result<OpTree, String> {
+        while let Some(op) = self.ops.get(self.pos)
+            && op.prec >= min
+        {
+            let i = self.pos;
+            self.pos += 1;
+            let min = match op.assoc {
+                Assoc::Right => op.prec,
+                Assoc::Left | Assoc::Non => op.prec + 1,
+            };
+            let rhs = self.operand(Some(i), min)?;
+            lhs = OpTree::Op(Box::new(lhs), i, Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `l6` is a left-associative operator of precedence 6, `r` a right-associative one and `n`
+    /// one without associativity.
+    fn op(name: &str) -> OpFixity {
+        let assoc = match &name[..1] {
+            "l" => Assoc::Left,
+            "r" => Assoc::Right,
+            _ => Assoc::Non,
+        };
+        OpFixity {
+            name: name.to_owned(),
+            prec: name[1..].parse().expect("a precedence"),
+            assoc,
+        }
+    }
+
+    fn is_op(word: &str) -> bool {
+        word.len() == 2
+    }
+
+    fn show(tree: &OpTree, terms: &[&str], ops: &[OpFixity]) -> String {
+        match tree {
+            OpTree::Term(i) => terms[*i].to_owned(),
+            OpTree::Neg(_, inner) => format!("-({})", show(inner, terms, ops)),
+            OpTree::Op(l, i, r) => {
+                let (l, r) = (show(l, terms, ops), show(r, terms, ops));
+                format!("({l} {} {r})", ops[*i].name)
+            }
+        }
+    }
+
+    /// Groups `- a l6 b`, or a section with its missing operand `c`.
+    fn group(expr: &str) -> Result<String, String> {
+        let mut words: Vec<&str> = expr.split(' ').collect();
+        let mut section = None;
+        if words[0] == "(" {
+            words = words[1..words.len() - 1].to_vec();
+            let left = !is_op(words[0]);
+            let name = words.remove(if left { words.len() - 1 } else { 0 });
+            section = Some((op(name), left));
+        }
+        let ops: Vec<OpFixity> = words
+            .iter()
+            .filter(|w| is_op(w))
+            .map(|name| op(name))
+            .collect();
+        let mut neg = Vec::new();
+        let mut terms = Vec::new();
+        for (i, word) in words.iter().enumerate() {
+            if *word != "-" && !is_op(word) {
+                neg.push(i > 0 && words[i - 1] == "-");
+                terms.push(*word);
+            }
+        }
+        let tree = resolve_ops(&neg, &ops)?;
+        let shown = show(&tree, &terms, &ops);
+        let Some((op, left)) = section else {
+            return Ok(shown);
+        };
+        check_section(&tree, &ops, &op, left)?;
+        Ok(if left {
+            format!("({shown} {} c)", op.name)
+        } else {
+            format!("(c {} {shown})", op.name)
+        })
+    }
+
+    /// Every pair of an operator of precedence 5, 6 or 7 and each associativity, with a `-` in
+    /// each place. GHC 9.10.3 gave the groupings, except those without a `-` that it rejects,
+    /// which are what they were before ADR 0233. The table has no expression with a `-` that
+    /// GHC rejects for two binary operators.
+    #[test]
+    fn adr0233_i1_groupings_match_ghc() {
+        let table = include_str!("../tests/fixtures/adr0233/grouping.txt");
+        let mut wrong = Vec::new();
+        for line in table.lines() {
+            let (expr, expected) = line.split_once(" | ").expect("a row");
+            let got = group(expr).unwrap_or_else(|e| {
+                assert!(
+                    e.starts_with("cannot mix prefix negation and '"),
+                    "{expr}: {e}"
+                );
+                "error".to_owned()
+            });
+            if got != expected {
+                wrong.push(format!("{expr}: {got}, not {expected}"));
+            }
+        }
+        assert_eq!(table.lines().count(), 419);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

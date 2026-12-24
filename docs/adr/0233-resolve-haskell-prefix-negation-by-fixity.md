@@ -1,6 +1,6 @@
 # ADR 0233: Haskell の単項の `-` を、優先順位 6 の演算子として解く
 
-Status: accepted-pending {"depends":["docs/adr/0197-complete-the-general-haskell-modules.md"]}
+Status: accepted {"depends":["docs/adr/0197-complete-the-general-haskell-modules.md"]}
 
 ## 文脈
 

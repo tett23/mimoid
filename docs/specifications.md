@@ -504,6 +504,24 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 宣言の無い演算子は、引数やパターンで束縛したものも含めて、`infixl 9` とする。
 標準のライブラリの演算子と、バッククォートで使う関数の優先順位は、GHC 9.10.3 と同じである。
 
+式の単項の `-` は、優先順位 6 の左結合の演算子として、Haskell 2010 の 10.6 節の規則で解く（[ADR 0233](adr/0233-resolve-haskell-prefix-negation-by-fixity.md)）。
+すぐ後の項から、優先順位 7 以上の演算子が続く所までの値に、`Prelude` の `Num` の `negate` を一度だけ使う。
+このため、``-7 `mod` 3`` は `-1`、`-2 ^ 2` は `-4` である。
+モジュールで `-` や `negate` を定義し直しても、`-` の優先順位を宣言しても、この規則は変わらない。
+
+次の式は、`cannot mix prefix negation and '<演算子>' without parentheses` のエラーにする。
+
+- 単項の `-` のすぐ前の演算子の優先順位が 6 以上である（`x + -y`）。
+- `-` のかかる範囲のすぐ後の演算子が、優先順位 6 で、左結合でない。
+- 単項の `-` を含む `e` のセクション `(e op)` か `(op e)` で、`op` の優先順位が、`e` の一番外の演算子より低くない（`(- 2 *)`、`(+ -2)`）。
+  一番外が単項の `-` なら、優先順位 6 の左結合とみなす。
+  優先順位が等しいときは、一番外の演算子が、`(e op)` では左結合、`(op e)` では右結合なら受けいれる。
+
+`(- e)` はセクションではなく、符号を変えた式である。
+二項演算子どうしの、並べられない組（`a == b == c` など）は、エラーにしない。
+パターンの `-` は、すぐ後の数のリテラルだけにかかり、続く演算子の優先順位に左右されない。
+`NegativeLiterals` と `LexicalNegation` には対応せず、有効にするとエラーにする。
+
 利用者のモジュールから取り込んだ名前は、`import` の形に応じて解決する。
 `import M (f)` は列挙した名前だけを、`import M` と `import M hiding (...)` は全ての修飾しない名前を、そのモジュールの公開の名前として扱う。
 一覧の名前は、値、型とクラス、構築子を区別して引く（[ADR 0236](adr/0236-reject-unknown-names-in-haskell-import-lists.md)）。
@@ -574,8 +592,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | 扱い | 拡張 |
 | --- | --- |
 | 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedStrings`、`StrictData` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DatatypeContexts`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`BlockArguments`、`ConstraintKinds`、`DataKinds`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExtendedLiterals`、`FunctionalDependencies`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -883,6 +901,22 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 - 一つの制約の型に現れる型構築子と型変数の数: 20,000
 - ソースの一つの制約から生まれる制約の数: 20,000
 
+制約の誤りは、`5:9: no instance for 'Show N' (in 'f')` のように、行と列で始まる（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
+位置は GHC に合わせ、制約を生んだ次の所の先頭を指す。
+
+| 制約を生んだもの | 指す所 |
+| --- | --- |
+| 変数、演算子、リテラル | その名前か、リテラル |
+| 左の演算子のセクション `(x +)` | 括弧の中の先頭 |
+| 前置の `-`、`[a ..]` の形の列 | その式 |
+| `do` の `Monad` | `let` でない最初の文 |
+| インスタンスの上位のクラス | `instance` の後の、文脈か頭 |
+| 導出したインスタンス | `deriving` の中のクラスの名前 |
+| 型から決まらない型変数 | 型注釈、メソッドの宣言、型注釈の無い束縛 |
+| 引数の数が違うクラス | そのクラスの名前 |
+
+一つの最上位の束縛の組に誤りが二つ以上あれば、ソースの順で最初のものを報告する。
+
 局所の束縛も、最上位の束縛と同じ規則で一般化する（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
 制約の付いた型になる局所の束縛は、辞書を引数に取る。互いに再帰する束縛は、型注釈が無くても、組の全員が同じ辞書を取る。
 型注釈の無い局所の束縛の使用が全て同じ型と同じ辞書なら、その辞書を固定した一つの定義にし、辞書を渡さない。
@@ -906,6 +940,17 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 スコープに無い名前は `unknown class 'Pretty'`、型とクラスを合わせて二つ以上に当たる名前は `ambiguous class 'Pretty': M.Pretty, N.Pretty`、型に当たる名前は `'T' is not a class` のエラーになる。
 数のリテラル、`do`、範囲の式、文字列のリテラル、数のクラスの既定は、標準ライブラリのクラスを使う。利用者が同じ名前のクラスを宣言しても、意味は変わらない。
 エラーのメッセージは、`Prelude` のクラスだけを修飾しない名前で、ほかのクラスを修飾した名前で示す。
+
+構築子は、`data S = forall a. Show a => S a` のように、データ型に無い型変数と制約を持てる（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
+`data S where S :: Show a => a -> S` の形も同じ意味で、レコードのフィールドも書ける。
+構築子の値は、制約の辞書をフィールドの前に持つ。パターンで分けた範囲では、その辞書で制約を満たす。
+構築子の型変数が範囲の外の型に出ると、`the type variable 't5' would escape its scope` のエラーになる。
+型にその型変数が現れるフィールドは、パターンと構築には使えるが、関数と更新には使えない。
+この構築子を持つ型の `deriving`、この構築子の `newtype`、パターンの束縛、遅延パターン、パターンシノニムは、エラーになる。
+`HaskellCtorSig::is_existential` は、この構築子で `true` になる。呼び出し元は、その値を直接に作ることも分けることもしてはならない。
+
+`where` の形の構築子の結果の型は、宣言した型に互いに違う型変数を並べたものに限る。
+ほかの型は `constructor I refines the result type to E Int, which needs GADTs; GADTs is not supported (ADR 0183)` のエラーになる。
 
 型シノニムは、書いた順によらず解く。後で定義したシノニムを、右辺に書ける（[ADR 0230](adr/0230-resolve-haskell-type-synonyms-in-any-order.md)）。
 シノニムの循環は、使うかによらず `cycle in type synonyms: A, B` のエラーになる。文面は、循環の全ての名前を書いた順に示す。

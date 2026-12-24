@@ -24,13 +24,13 @@
 use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
-    Group, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind, ValKind,
-    cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
-    guarded_alts, is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr, pattern_binders,
-    text, top_decls, tuple_con,
+    CtorInfo, Group, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
+    ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
+    guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes, op_text,
+    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con,
 };
 use crate::normalize::normalize_tree;
-use crate::types::{Dict, Fixity, InstInfo, Ty, base_of, fold_by_fixity};
+use crate::types::{Dict, Fixity, InstInfo, OpTree, Ty, base_of, fold_ops, resolve_ops};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
     InlineHint, PrimOp,
@@ -999,7 +999,7 @@ fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
             continue;
         }
         let (tag, n) = ctor_ir(m, c);
-        reg.register_fixed(n, tag, ci.arity);
+        reg.register_fixed(n, tag, ci.slots());
     }
     for (name, ci) in &prog.classes {
         let n = dict_ctor_name(name);
@@ -1726,6 +1726,8 @@ impl Ctor {
 enum Pat {
     Wild,
     Var(String),
+    /// A dictionary in a value, for the dictionary parameter of the name (ADR 0183).
+    Dict(String),
     As(String, Box<Pat>),
     Bang(Box<Pat>),
     /// `~p`: the match is delayed until a variable of `p` is used (ADR 0223).
@@ -1771,7 +1773,12 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
             out.extend(vars.iter().cloned());
             collect_pat_vars(inner, out);
         }
-        Pat::Wild | Pat::Char(_) | Pat::UnboxedInt(_) | Pat::Num(_, _) | Pat::Str(_, _) => {}
+        Pat::Wild
+        | Pat::Dict(_)
+        | Pat::Char(_)
+        | Pat::UnboxedInt(_)
+        | Pat::Num(_, _)
+        | Pat::Str(_, _) => {}
     }
 }
 
@@ -2206,7 +2213,7 @@ struct Lw<'a> {
     /// The local functions lifted so far, by IR variable (ADR 0187).
     local_fns: BTreeMap<String, LocalFn>,
     /// The dictionaries that refer to themselves and enclose the expression, by the name in
-    /// `Dict::Rec`.
+    /// `Dict::Rec`, and the ones that the enclosing patterns take from values.
     rec_dicts: Vec<(String, E)>,
     /// The functions of those without dictionary parameters.
     closed_rec_dicts: Vec<(Dict, String)>,
@@ -2696,8 +2703,11 @@ impl Lw<'_> {
         Ok(Ctor::Data {
             tag,
             name: ir,
-            arity: ci.arity,
-            strict_fields: ci.strict_fields.clone(),
+            arity: ci.slots(),
+            strict_fields: vec![false; ci.scheme.preds.len()]
+                .into_iter()
+                .chain(ci.strict_fields.iter().copied())
+                .collect(),
             many: ci.siblings.len() > 1,
         })
     }
@@ -3221,14 +3231,11 @@ fn pick(i: &str, first: i64, values: &[E]) -> E {
     )
 }
 
-/// An operator expression folded by fixity: leaves are term indices.
-#[derive(Clone)]
-enum OpTree {
-    Leaf(usize),
-    Node(Box<OpTree>, usize, Box<OpTree>),
-}
-
 impl Lw<'_> {
+    fn dict_exprs(&mut self, dicts: &[Dict]) -> R<Vec<E>> {
+        dicts.iter().map(|d| self.dict_expr(d)).collect()
+    }
+
     // -- names -------------------------------------------------------------------
 
     /// The occurrence `n` applied to `args`.
@@ -3314,7 +3321,9 @@ impl Lw<'_> {
             }
             Resolved::Global(ValKind::Ctor) => {
                 let c = self.ctor(&o.module, &o.name)?;
-                Ok(self.ctor_apply(&c, args))
+                let mut all = self.dict_exprs(&o.dicts)?;
+                all.extend(args);
+                Ok(self.ctor_apply(&c, all))
             }
             Resolved::Global(ValKind::Fn { sym, arity }) => {
                 if o.module == "GHC.Exts" && o.name == "inline" && !args.is_empty() {
@@ -3462,18 +3471,14 @@ impl Lw<'_> {
     fn op_expr(&mut self, oe: &CstNode) -> R<E> {
         let nts = oe.child_rules("NegTerm");
         let ops = op_nodes(oe);
-        if ops.is_empty() {
-            let nt = nts.first().ok_or("empty expression")?;
-            return self.neg_term(nt);
+        if let [nt] = nts[..]
+            && ops.is_empty()
+            && !is_negated(nt)
+        {
+            return self.app_expr(nt.child_rule("AppExpr").ok_or("empty term")?);
         }
-        let pairs = ops
-            .iter()
-            .enumerate()
-            .map(|(i, o)| Ok((self.op_fixity(o)?, OpTree::Leaf(i + 1))))
-            .collect::<R<Vec<_>>>()?;
-        let tree = fold_by_fixity(OpTree::Leaf(0), &pairs, &mut |l, i, r| {
-            OpTree::Node(Box::new(l), i, Box::new(r))
-        });
+        let neg: Vec<bool> = nts.iter().map(|nt| is_negated(nt)).collect();
+        let tree = resolve_ops(&neg, &op_fixities_of(&ops, |o| self.op_fixity(o))?)?;
         self.op_tree(&tree, &nts, &ops)
     }
 
@@ -3484,8 +3489,12 @@ impl Lw<'_> {
 
     fn op_tree(&mut self, t: &OpTree, nts: &[&CstNode], ops: &[&CstNode]) -> R<E> {
         match t {
-            OpTree::Leaf(i) => self.neg_term(nts[*i]),
-            OpTree::Node(l, i, r) => {
+            OpTree::Term(i) => {
+                let ae = nts[*i].child_rule("AppExpr").ok_or("empty term")?;
+                self.app_expr(ae)
+            }
+            OpTree::Neg(i, inner) => self.negation(nts[*i], inner, nts, ops),
+            OpTree::Op(l, i, r) => {
                 let a = self.op_tree(l, nts, ops)?;
                 let b = self.op_tree(r, nts, ops)?;
                 self.occ_apply(ops[*i], vec![a, b])
@@ -3493,26 +3502,26 @@ impl Lw<'_> {
         }
     }
 
-    fn neg_term(&mut self, nt: &CstNode) -> R<E> {
-        let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
-        let neg = nt
-            .children
-            .iter()
-            .any(|c| c.is_token && c.text.trim() == "-");
-        if neg
-            && let Some(lt) = self.info.lits.get(&key(nt)).cloned()
+    /// The negation of `inner` by the `-` of `nt`.
+    fn negation(
+        &mut self,
+        nt: &CstNode,
+        inner: &OpTree,
+        nts: &[&CstNode],
+        ops: &[&CstNode],
+    ) -> R<E> {
+        let lit = self.info.lits.get(&key(nt)).cloned();
+        if let OpTree::Term(_) = inner
+            && let Some(lt) = &lit
             && !matches!(lt, LitTy::Dict(_))
-            && let Some(c) = direct_int_lit(ae)
+            && let Some(c) = nt.child_rule("AppExpr").and_then(direct_int_lit)
         {
             return self
-                .num_lit(NumLit::Int(c.negate()), &lt)
+                .num_lit(NumLit::Int(c.negate()), lt)
                 .map_err(|e| located(nt, &e));
         }
-        let e = self.app_expr(ae)?;
-        if !neg {
-            return Ok(e);
-        }
-        let Some(lt) = self.info.lits.get(&key(nt)).cloned() else {
+        let e = self.op_tree(inner, nts, ops)?;
+        let Some(lt) = lit else {
             return Ok(match e {
                 E::IntLit(i) => int(i.wrapping_neg()),
                 _ => prim(PrimOp::Neg, vec![force(e)]),
@@ -4046,7 +4055,12 @@ impl Lw<'_> {
     /// Whether matching `p` always evaluates the value (ADR 0262).
     fn forces(&self, p: &Pat) -> bool {
         match under_as(p) {
-            Pat::Wild | Pat::Var(_) | Pat::Lazy(_) | Pat::View(..) | Pat::Syn(..) => false,
+            Pat::Wild
+            | Pat::Var(_)
+            | Pat::Dict(_)
+            | Pat::Lazy(_)
+            | Pat::View(..)
+            | Pat::Syn(..) => false,
             Pat::Num(_, k) => !matches!(self.info.lit_pats.get(k), Some((LitTy::Dict(_), _))),
             Pat::Str(_, k) => self
                 .info
@@ -4122,18 +4136,15 @@ impl Lw<'_> {
                             }
                         }
                     }
-                    let fs: Vec<E> = fields
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, f)| {
-                            f.unwrap_or_else(|| {
-                                hs_error(&format!(
-                                    "Missing field in record construction {}",
-                                    ci.fields.get(i).cloned().unwrap_or_default()
-                                ))
-                            })
+                    let mut fs = self.dict_exprs(&o.dicts)?;
+                    fs.extend(fields.into_iter().enumerate().map(|(i, f)| {
+                        f.unwrap_or_else(|| {
+                            hs_error(&format!(
+                                "Missing field in record construction {}",
+                                ci.fields.get(i).cloned().unwrap_or_default()
+                            ))
                         })
-                        .collect();
+                    }));
                     let c = self.ctor(&o.module, &o.name)?;
                     (self.build_con(&c, fs), &recs[1..])
                 } else if let Some(ps) = self
@@ -4255,7 +4266,7 @@ impl Lw<'_> {
         if let Some(ps) = self.info.synonym_updates.get(&key(rb)).cloned() {
             return Ok(wrap(binds, self.synonym_update(&ps, &s, &names, &vals)?));
         }
-        let has_all = |c: &crate::infer::CtorInfo| names.iter().all(|n| c.fields.contains(n));
+        let has_all = |c: &CtorInfo| names.iter().all(|n| c.fields.contains(n));
         let first = self
             .prog
             .ctors
@@ -4279,18 +4290,15 @@ impl Lw<'_> {
             }
             let c = self.ctor(&ci.module, &ci.name)?;
             let (tag, ir) = c.heap().unwrap_or((0, String::new()));
-            let fs: Vec<String> = (0..ci.arity).map(|i| format!("_rf{i}")).collect();
-            let new_fields: Vec<E> = ci
-                .fields
-                .iter()
-                .zip(&fs)
-                .map(|(f, v)| {
-                    names
-                        .iter()
-                        .position(|n| n == f)
-                        .map_or_else(|| var(v.clone()), |i| vals[i].clone())
-                })
-                .collect();
+            let fs: Vec<String> = (0..ci.slots()).map(|i| format!("_rf{i}")).collect();
+            let (dicts, old_fields) = fs.split_at(ci.scheme.preds.len());
+            let mut new_fields: Vec<E> = dicts.iter().map(var).collect();
+            new_fields.extend(ci.fields.iter().zip(old_fields).map(|(f, v)| {
+                names
+                    .iter()
+                    .position(|n| n == f)
+                    .map_or_else(|| var(v.clone()), |i| vals[i].clone())
+            }));
             let built = self.build_con(&c, new_fields);
             alts.push(alt(tag, &ir, fs, built));
         }
@@ -4445,11 +4453,7 @@ impl Lw<'_> {
 
     fn pat_term(&mut self, nt: &CstNode) -> R<Pat> {
         let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-        let neg = nt
-            .children
-            .iter()
-            .any(|c| c.is_token && c.text.trim() == "-");
-        match (neg, self.pat_app(ae)?) {
+        match (is_negated(nt), self.pat_app(ae)?) {
             (false, p) => Ok(p),
             (true, Pat::Num(n, k)) => Ok(Pat::Num(n.negate(), k)),
             (true, Pat::UnboxedInt(i)) => Ok(Pat::UnboxedInt(i.wrapping_neg())),
@@ -4459,30 +4463,16 @@ impl Lw<'_> {
 
     /// Patterns joined by constructor operators, grouped by their fixities (ADR 0223).
     fn pat_ops(&mut self, terms: Vec<Pat>, ops: &[&CstNode], whole: &CstNode) -> R<Pat> {
-        let mut terms = terms.into_iter();
-        let first = terms.next().ok_or("bad pattern")?;
-        if ops.is_empty() {
-            return Ok(first);
-        }
         if ops.iter().any(|o| !is_conname(&op_text(o))) {
             return Err(format!("unsupported operator pattern '{}'", text(whole)));
         }
-        let fixities = ops
-            .iter()
-            .map(|o| self.op_fixity(o))
-            .collect::<R<Vec<_>>>()?;
-        let pairs: Vec<(Fixity, Pat)> = fixities.into_iter().zip(terms).collect();
-        let mut err: Option<String> = None;
-        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
-            if op_text(ops[i]) == ":" {
-                return Pat::Con(Ctor::Cons, vec![l, r]);
+        let fixities = op_fixities_of(ops, |o| self.op_fixity(o))?;
+        fold_ops(terms, &fixities, &mut |l, i, r| {
+            if fixities[i].name == ":" {
+                return Ok(Pat::Con(Ctor::Cons, vec![l, r]));
             }
-            self.con_or_syn_pat(ops[i], vec![l, r]).unwrap_or_else(|e| {
-                err.get_or_insert(e);
-                Pat::Wild
-            })
-        });
-        err.map_or(Ok(res), Err)
+            self.con_or_syn_pat(ops[i], vec![l, r])
+        })
     }
 
     fn lazy_pat(&mut self, lp: &CstNode) -> R<Pat> {
@@ -4514,6 +4504,17 @@ impl Lw<'_> {
         self.con_or_syn_pat(qn, args)
     }
 
+    /// The fields `args` of the constructor pattern `qn` after the ones for its dictionaries.
+    fn with_pattern_dicts(&self, qn: &CstNode, args: Vec<Pat>) -> Vec<Pat> {
+        let dicts = self.info.pattern_dicts.get(&key(qn));
+        dicts
+            .into_iter()
+            .flatten()
+            .map(|n| Pat::Dict(n.clone()))
+            .chain(args)
+            .collect()
+    }
+
     fn con_or_syn_pat(&self, qn: &CstNode, args: Vec<Pat>) -> R<Pat> {
         let o = self.occ(qn)?;
         if let crate::infer::Resolved::Global(crate::infer::ValKind::Fn { sym, arity }) =
@@ -4521,7 +4522,10 @@ impl Lw<'_> {
         {
             return Ok(Pat::Syn(sym.clone(), *arity, args));
         }
-        Ok(Pat::Con(self.ctor(&o.module, &o.name)?, args))
+        Ok(Pat::Con(
+            self.ctor(&o.module, &o.name)?,
+            self.with_pattern_dicts(qn, args),
+        ))
     }
 
     fn pat_simple(&mut self, se: &CstNode) -> R<Pat> {
@@ -4598,7 +4602,10 @@ impl Lw<'_> {
             if let Some(match_sym) = syn_info {
                 return Ok(Pat::Syn(match_sym, arity, args));
             }
-            return Ok(Pat::Con(self.ctor(&o.module, &o.name)?, args));
+            return Ok(Pat::Con(
+                self.ctor(&o.module, &o.name)?,
+                self.with_pattern_dicts(qn, args),
+            ));
         }
         self.pat_common(se)
     }
@@ -4775,6 +4782,12 @@ impl Lw<'_> {
             Pat::Var(x) => {
                 self.bind_local(x, v);
                 k(self)
+            }
+            Pat::Dict(n) => {
+                self.rec_dicts.push((n.clone(), var(v)));
+                let r = k(self);
+                self.rec_dicts.pop();
+                r
             }
             Pat::As(x, inner) => {
                 self.bind_local(x, v);
@@ -5474,6 +5487,14 @@ impl Lw<'_> {
         Ok(())
     }
 
+    /// Whether a constructor hides a type variable in the type of the field `f`.
+    fn hides_field(&self, ctors: &[CtorInfo], f: &str) -> bool {
+        ctors.iter().any(|c| {
+            let at = c.fields.iter().position(|x| x == f);
+            at.is_some_and(|i| c.hides_field(i))
+        })
+    }
+
     fn field_selectors(&mut self, decls: &[&CstNode]) -> R<()> {
         let mut done = BTreeSet::new();
         for td in decls {
@@ -5483,14 +5504,14 @@ impl Lw<'_> {
             else {
                 continue;
             };
-            let ctors: Vec<crate::infer::CtorInfo> = dd
+            let ctors: Vec<CtorInfo> = dd
                 .child_rules("ConDef")
                 .iter()
                 .filter_map(|cd| cd.child_rule("ConId").map(text))
                 .filter_map(|c| self.prog.ctors.get(&(self.module.to_owned(), c)).cloned())
                 .collect();
             for f in ctors.iter().flat_map(|c| c.fields.clone()) {
-                if !done.insert(f.clone()) {
+                if !done.insert(f.clone()) || self.hides_field(&ctors, &f) {
                     continue;
                 }
                 let mut alts = Vec::new();
@@ -5500,8 +5521,8 @@ impl Lw<'_> {
                     };
                     let k = self.ctor(&c.module, &c.name)?;
                     let (tag, ir) = k.heap().unwrap_or((0, String::new()));
-                    let fs: Vec<String> = (0..c.arity).map(|j| format!("_sf{j}")).collect();
-                    let body = force(var(fs[i].clone()));
+                    let fs: Vec<String> = (0..c.slots()).map(|j| format!("_sf{j}")).collect();
+                    let body = force(var(fs[c.scheme.preds.len() + i].clone()));
                     alts.push(alt(tag, &ir, fs, body));
                 }
                 let body = case_expr(
@@ -5519,6 +5540,7 @@ impl Lw<'_> {
     fn pat_to_expr(&mut self, p: &Pat) -> R<E> {
         match p {
             Pat::Var(x) => Ok(var(self.lookup_local(x)?)),
+            Pat::Dict(n) => self.dict_expr(&Dict::Param(n.clone())),
             Pat::Bang(inner) => Ok(force(self.pat_to_expr(inner)?)),
             Pat::Con(c, args) => {
                 let es = args
@@ -5849,14 +5871,7 @@ impl Lw<'_> {
 
 /// The head of an instance as it is written, without the modules of its types.
 fn instance_head(head: &Ty) -> String {
-    fn unqualified(ty: &Ty) -> Ty {
-        match ty {
-            Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
-            Ty::App(f, a) => Ty::App(Box::new(unqualified(f)), Box::new(unqualified(a))),
-            Ty::Var(_) | Ty::Gen(_) => ty.clone(),
-        }
-    }
-    let text = unqualified(head).to_string();
+    let text = head.unqualified().to_string();
     if text.contains(' ') && !text.starts_with(['[', '(']) {
         format!("({text})")
     } else {

@@ -5,6 +5,8 @@
 //! - `(x op y) z = e` becomes `op x y z = e`.
 //! - The constructor of ``a :+ b``, ``a `C` b`` and `(:+) a b` becomes a `ConId` before its
 //!   `ArgType`s; an `InfixCon` node stays where the declaration is infix.
+//! - `data T a where C, D :: t -> T a` has a `ConDef` for each of `C` and `D`, with the
+//!   `GadtResult` of its type (ADR 0183).
 //! - A field named `(<+>)` becomes a `VarId` or `QVarId` like any other.
 
 use crate::infer::{is_conname, op_nodes, op_text, text};
@@ -41,6 +43,7 @@ pub(crate) fn normalize_tree(n: &mut CstNode) -> Result<(), String> {
             }
         }
         "ConDef" => constructor(n),
+        "DataDecl" | "NewtypeDecl" => gadt_constructors(n),
         "FieldDecl" => rename(n, "Operator", "VarId"),
         "FieldBind" => rename(n, "Operator", "QVarId"),
         _ => {}
@@ -293,6 +296,29 @@ fn operand(parts: &[CstNode]) -> CstNode {
         .collect();
     let expr = rule("Expr", vec![rule("OpExpr", terms)]);
     rule("SimpleExpr", vec![rule("BracketedExpr", vec![expr])])
+}
+
+/// Puts the constructors of the `where` form of a data type in `ConDef` nodes.
+fn gadt_constructors(dd: &mut CstNode) {
+    let Some(at) = dd.children.iter().position(|c| c.kind == "BlockAfter") else {
+        return;
+    };
+    let block = dd.children.remove(at);
+    for con in block.child_rules("GadtCon") {
+        for name in con.child_rules("GadtName") {
+            let mut parts = name.children.clone();
+            for c in con.children.iter().filter(|c| !c.is_token) {
+                match c.kind.as_str() {
+                    "Forall" | "Context" | "FieldDecl" | "GadtResult" => parts.push(c.clone()),
+                    "GadtArg" => parts.push(con_arg(c.clone())),
+                    _ => {}
+                }
+            }
+            let mut cd = rule("ConDef", parts);
+            constructor(&mut cd);
+            dd.children.push(cd);
+        }
+    }
 }
 
 fn constructor(cd: &mut CstNode) {
