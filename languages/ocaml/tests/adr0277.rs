@@ -176,7 +176,6 @@ const FORMS: &[(&str, &str, &str)] = &[
         "extension `[%foo]`",
     ),
     ("let f x = x.%(1)", "1:11", "index operator `x.%(1)`"),
-    ("let f x = x.{1}", "1:11", "bigarray index `x.{1}`"),
     ("let x = ~a:1, 2", "1:9", "labeled tuple `~a:1`"),
     ("let f a = ~a, 2", "1:11", "labeled tuple `~a`"),
     (
@@ -425,7 +424,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
         &[
             ("SimpleDot Dot LP SeqExpr RP", Yes),
             ("SimpleDot Dot LB SeqExpr RB", Yes),
-            ("SimpleDot Dot LC SeqExpr RC", No("bigarray index")),
+            ("SimpleDot Dot LC SeqExpr RC", Yes),
             (
                 "SimpleDot (Dot ModLongident)? DotOpTok Sp (LP ExprSemiList RP / LB ExprSemiList RB / LC ExprSemiList RC)",
                 No("index operator"),

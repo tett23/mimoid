@@ -1609,7 +1609,7 @@ OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f 
 | 多相ヴァリアント | `` `A ``、`#t` |
 | オブジェクト | `object ... end`、`new c`、`{< ... >}`、`o#m` |
 | 拡張 | `[%foo ...]`、`let%foo`、`match%foo`、`;%foo`（`[%atomic.loc e.f]` と `[%extension_constructor C]` を除く） |
-| 添字の演算子と Bigarray の添字 | `e.%(i)`、`e.{i}` |
+| 添字の演算子 | `e.%(i)` |
 | ラベル付きの組 | `(~x:1, ~y:2)`、`(~x, ..)` |
 | 名前だけのラベル引数 | `f ~a`、`f ?a`（`f ~a:e` は、書いた順に渡す） |
 | 範囲、小数、配列、`effect` のパターンと、`match` の腕のいちばん外でない `exception` のパターン | `'a'..'z'`、`1.5`、`[\|a; b\|]`、`effect E, k`、`Some (exception p)` |

@@ -38,7 +38,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "LabeledArg" if !has(n, "SimpleExpr") => Some("labeled argument"),
         "SimpleExpr" if has(n, "Hash") => Some("method call"),
         "SimpleDot" if has(n, "DotOpTok") => Some("index operator"),
-        "SimpleDot" if has(n, "LC") => Some("bigarray index"),
         "SimpleAtom"
             if has(n, "ClassLongident") || has(n, "ClassStructure") || has(n, "LBraceLt") =>
         {
