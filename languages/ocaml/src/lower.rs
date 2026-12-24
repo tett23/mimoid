@@ -4,6 +4,7 @@ use crate::exit;
 use crate::externs;
 use crate::files;
 use crate::gate::{self, FormErrors};
+use crate::printf::{self, Conversion, ConversionKind, FormatPart, Padding, Precision, Side, Sign};
 use crate::stdlib;
 use mimoid::frontend_ir::{
     CafDecl, CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc,
@@ -18,8 +19,8 @@ use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
     if_else, int, let_in, let_rec, make_con, make_module, perform, prim, resume_expr, rt_putstr,
-    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit, var,
-    while_loop,
+    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit,
+    unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -4417,6 +4418,188 @@ impl LowerCtx {
         Err(unresolved_name(fn_node))
     }
 
+    /// A call of a function of `Printf` or `Format` (ADR 0256), whose format is the argument
+    /// `at`. The values are computed once, as they are written. If there are fewer than the
+    /// format takes, the result is a function of the others; if there are more, they go to the
+    /// result.
+    fn lower_format_call(
+        &mut self,
+        joined: &str,
+        arg_nodes: &[&CstNode],
+        args: &[TypedExpr],
+        at: usize,
+    ) -> Result<TypedExpr, String> {
+        let start = arg_nodes[at].span.start;
+        let format = self.resolve_static_format(&args[at].expr).ok_or_else(|| {
+            format!(
+                "{}:{}: unsupported dynamic format string in `{joined}`",
+                start.line, start.column
+            )
+        })?;
+        let parts = printf::parse(&format, joined.starts_with("Format."))
+            .ok_or_else(|| format!("{}:{}: invalid format `{format}`", start.line, start.column))?;
+        // `asprintf` passes a formatter that writes to a string, which `Format` does not have.
+        let no_formatter = matches!(joined, "Format.asprintf" | "Format.kasprintf");
+        let stops = parts.iter().find_map(|p| match p {
+            FormatPart::Unsupported(text) => Some(text.as_str()),
+            FormatPart::Conv(c) if no_formatter => match c.kind {
+                ConversionKind::Custom => Some("%a"),
+                ConversionKind::Continuation => Some("%t"),
+                _ => None,
+            },
+            _ => None,
+        });
+
+        let mut lets: Vec<(String, FrontendExpr)> = Vec::new();
+        for arg in args[..at].iter().chain(&args[at + 1..]) {
+            lets.push((self.fresh.fresh("_fa"), arg.expr.clone()));
+        }
+        let mut names: Vec<String> = lets.iter().map(|(name, _)| name.clone()).collect();
+        let result = if let Some(text) = stops {
+            unsupported(
+                &mut self.fresh,
+                &format!("unsupported format `{text}` in `{joined}`"),
+            )
+        } else {
+            let scope: BTreeSet<String> = names.iter().cloned().collect();
+            let mut values = names.split_off(at);
+            let arity = parts.iter().map(|p| match p {
+                FormatPart::Conv(c) => c.arity(),
+                _ => 0,
+            });
+            let arity: usize = arity.sum();
+            let rest = values.split_off(arity.min(values.len()));
+            let params: Vec<String> = (values.len()..arity)
+                .map(|_| self.fresh.fresh("_fp"))
+                .collect();
+            values.extend(params.iter().cloned());
+            let body = self.format_body(joined, &parts, &names, &values);
+            let full = if params.is_empty() {
+                body
+            } else {
+                self.lift_closure(params, body, &scope)
+            };
+            if rest.is_empty() {
+                full
+            } else {
+                call_closure(full, rest.iter().map(var).collect())
+            }
+        };
+        let expr = lets
+            .into_iter()
+            .rev()
+            .fold(result, |body, (name, value)| let_in(name, value, body));
+        Ok(TypedExpr::scalar(expr))
+    }
+
+    /// What `joined` does once it has all the `values`. `before` are the arguments before the
+    /// format.
+    fn format_body(
+        &mut self,
+        joined: &str,
+        parts: &[FormatPart],
+        before: &[String],
+        values: &[String],
+    ) -> FrontendExpr {
+        match joined {
+            "Printf.ifprintf" | "Printf.ibprintf" => return unit(),
+            "Printf.ikfprintf" => return call_closure(var(&before[0]), vec![var(&before[1])]),
+            _ => {}
+        }
+        let to_string = joined.ends_with("sprintf") || joined == "Format.kasprintf";
+        let out = if to_string {
+            unit()
+        } else if let Some(out) = before.first() {
+            var(out)
+        } else {
+            let (module, name) = match joined {
+                "Printf.printf" => ("Stdlib", "stdout"),
+                "Printf.eprintf" => ("Stdlib", "stderr"),
+                "Format.printf" => ("Format", "std_formatter"),
+                _ => ("Format", "err_formatter"),
+            };
+            self.resolve_value(&[module.to_owned(), name.to_owned()])
+                .map_or_else(unit, |(sym, _)| app(sym, Vec::new()))
+        };
+        let mut values = values.iter().map(var);
+        let mut next = || values.next().unwrap_or_else(unit);
+        let mut steps: Vec<(String, FrontendExpr)> = Vec::new();
+        let mut text: Vec<FrontendExpr> = Vec::new();
+        for part in parts {
+            let conv = match part {
+                FormatPart::Lit(s) => {
+                    text.push(str_lit(s));
+                    continue;
+                }
+                FormatPart::Newline => {
+                    text.push(str_lit("\n"));
+                    continue;
+                }
+                FormatPart::Unsupported(_) => continue,
+                FormatPart::Conv(conv) => conv,
+            };
+            let call = match conv.kind {
+                ConversionKind::Custom => {
+                    let f = next();
+                    call_closure(f, vec![out.clone(), next()])
+                }
+                ConversionKind::Continuation => call_closure(next(), vec![out.clone()]),
+                _ => {
+                    text.push(converted(conv, &mut next));
+                    continue;
+                }
+            };
+            if !to_string && !text.is_empty() {
+                let write = self.write_format(joined, &out, concat(std::mem::take(&mut text)));
+                steps.push((self.fresh.fresh("_fw"), write));
+            }
+            let name = self.fresh.fresh("_fc");
+            if to_string {
+                text.push(var(&name));
+            }
+            steps.push((name, call));
+        }
+        let last = if to_string {
+            let s = concat(text);
+            match before.first() {
+                Some(k) => call_closure(var(k), vec![s]),
+                None => s,
+            }
+        } else if text.is_empty() {
+            unit()
+        } else {
+            self.write_format(joined, &out, concat(text))
+        };
+        steps
+            .into_iter()
+            .rev()
+            .fold(last, |body, (name, step)| let_in(name, step, body))
+    }
+
+    /// Write `s`, a part of the output of the function `joined`, to `out`.
+    fn write_format(&mut self, joined: &str, out: &FrontendExpr, s: FrontendExpr) -> FrontendExpr {
+        let (module, name, arity) = match joined {
+            "Format.printf" => ("Stdlib", "print_string", 1),
+            "Printf.eprintf" | "Format.eprintf" => ("Stdlib", "prerr_string", 1),
+            "Format.fprintf" => ("Format", "pp_print_string", 2),
+            "Printf.fprintf" => ("Stdlib", "output_string", 2),
+            "Printf.bprintf" => ("Buffer", "add_string", 2),
+            _ => ("", "", 0),
+        };
+        if arity > 0
+            && let Some((sym, n)) = self.resolve_value(&[module.to_owned(), name.to_owned()])
+            && n == arity
+        {
+            let args = if arity == 1 {
+                vec![s]
+            } else {
+                vec![out.clone(), s]
+            };
+            return app(sym, args);
+        }
+        let_in(self.fresh.fresh("_pf"), rt_putstr(s), unit())
+    }
+
     /// Calls of builtin functions that the lowering matches by name (ADR 0052 step 5).
     /// The primitive `prim`, which checks its length, with each argument evaluated once.
     fn lower_checked_new(&mut self, prim: &str, args: &[TypedExpr]) -> TypedExpr {
@@ -4554,113 +4737,20 @@ impl LowerCtx {
             "format_of_string" | "Stdlib.format_of_string" if args.len() == 1 => {
                 return Ok(Some(args[0].clone()));
             }
-            "Printf.printf" | "Printf.eprintf" | "Format.printf" | "Format.eprintf"
+            "Printf.printf" | "Printf.eprintf" | "Printf.sprintf" | "Format.printf"
+            | "Format.eprintf" | "Format.sprintf" | "Format.asprintf"
                 if !args.is_empty() =>
             {
-                let fmt = self.resolve_static_format(&args[0].expr).ok_or_else(|| {
-                    format!(
-                        "{}:{}: unsupported dynamic format string in `{joined}`",
-                        arg_nodes[0].span.start.line, arg_nodes[0].span.start.column
-                    )
-                })?;
-                let s = lower_ocaml_printf_fmt(&fmt, &args[1..]);
-                let print = if joined.ends_with(".eprintf") {
-                    "prerr_string"
-                } else {
-                    "print_string"
-                };
-                if joined != "Printf.printf"
-                    && let Some((sym, 1)) =
-                        self.resolve_value(&["Stdlib".to_owned(), print.to_owned()])
-                {
-                    return Ok(Some(TypedExpr::scalar(app(sym, vec![s]))));
-                }
-                let pv = self.fresh.fresh("_pf");
-                return Ok(Some(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit()))));
+                return self.lower_format_call(joined, arg_nodes, args, 0).map(Some);
             }
-            "Printf.sprintf" | "Format.sprintf" | "Format.asprintf" if !args.is_empty() => {
-                let fmt = self.resolve_static_format(&args[0].expr).ok_or_else(|| {
-                    format!(
-                        "{}:{}: unsupported dynamic format string in `{joined}`",
-                        arg_nodes[0].span.start.line, arg_nodes[0].span.start.column
-                    )
-                })?;
-                return Ok(Some(TypedExpr::scalar(lower_ocaml_printf_fmt(
-                    &fmt,
-                    &args[1..],
-                ))));
+            "Printf.ksprintf" | "Printf.fprintf" | "Printf.bprintf" | "Printf.ifprintf"
+            | "Printf.ibprintf" | "Format.ksprintf" | "Format.kasprintf" | "Format.fprintf"
+                if args.len() >= 2 =>
+            {
+                return self.lower_format_call(joined, arg_nodes, args, 1).map(Some);
             }
-            "Printf.ksprintf" | "Format.ksprintf" | "Format.kasprintf" if args.len() >= 2 => {
-                let fmt = self.resolve_static_format(&args[1].expr).ok_or_else(|| {
-                    format!(
-                        "{}:{}: unsupported dynamic format string in `{joined}`",
-                        arg_nodes[1].span.start.line, arg_nodes[1].span.start.column
-                    )
-                })?;
-                let s = lower_ocaml_printf_fmt(&fmt, &args[2..]);
-                return Ok(Some(TypedExpr::scalar(call_closure(
-                    args[0].expr.clone(),
-                    vec![s],
-                ))));
-            }
-            "Printf.fprintf" if args.len() >= 2 => {
-                let fmt = self.resolve_static_format(&args[1].expr).ok_or_else(|| {
-                    format!(
-                        "{}:{}: unsupported dynamic format string in `{joined}`",
-                        arg_nodes[1].span.start.line, arg_nodes[1].span.start.column
-                    )
-                })?;
-                let s = lower_ocaml_printf_fmt(&fmt, &args[2..]);
-                if let Some((sym, 2)) =
-                    self.resolve_value(&["Stdlib".to_owned(), "output_string".to_owned()])
-                {
-                    return Ok(Some(TypedExpr::scalar(app(
-                        sym,
-                        vec![args[0].expr.clone(), s],
-                    ))));
-                }
-                let pv = self.fresh.fresh("_pf");
-                return Ok(Some(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit()))));
-            }
-            "Printf.bprintf" if args.len() >= 2 => {
-                let fmt = self.resolve_static_format(&args[1].expr).ok_or_else(|| {
-                    format!(
-                        "{}:{}: unsupported dynamic format string in `{joined}`",
-                        arg_nodes[1].span.start.line, arg_nodes[1].span.start.column
-                    )
-                })?;
-                let s = lower_ocaml_printf_fmt(&fmt, &args[2..]);
-                if let Some((sym, 2)) =
-                    self.resolve_value(&["Buffer".to_owned(), "add_string".to_owned()])
-                {
-                    return Ok(Some(TypedExpr::scalar(app(
-                        sym,
-                        vec![args[0].expr.clone(), s],
-                    ))));
-                }
-                return Ok(Some(TypedExpr::scalar(unit())));
-            }
-            "Printf.ifprintf" | "Printf.ibprintf" | "Printf.ikfprintf" => {
-                return Ok(Some(TypedExpr::scalar(unit())));
-            }
-            "Format.fprintf" if args.len() >= 2 => {
-                let fmt = self.resolve_static_format(&args[1].expr).ok_or_else(|| {
-                    format!(
-                        "{}:{}: unsupported dynamic format string in `{joined}`",
-                        arg_nodes[1].span.start.line, arg_nodes[1].span.start.column
-                    )
-                })?;
-                let s = lower_ocaml_printf_fmt(&fmt, &args[2..]);
-                if let Some((sym, 2)) =
-                    self.resolve_value(&["Format".to_owned(), "pp_print_string".to_owned()])
-                {
-                    return Ok(Some(TypedExpr::scalar(app(
-                        sym,
-                        vec![args[0].expr.clone(), s],
-                    ))));
-                }
-                let pv = self.fresh.fresh("_pf");
-                return Ok(Some(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit()))));
+            "Printf.ikfprintf" if args.len() >= 3 => {
+                return self.lower_format_call(joined, arg_nodes, args, 2).map(Some);
             }
             "raise" if args.len() == 1 => {
                 return Ok(Some(TypedExpr::scalar(throw_expr(args[0].expr.clone()))));
@@ -7155,49 +7245,6 @@ fn parse_ocaml_int_lit(raw: &str) -> Result<i64, String> {
     Ok(val)
 }
 
-fn lower_ocaml_printf_fmt(fmt: &str, args: &[TypedExpr]) -> FrontendExpr {
-    let mut parts: Vec<FrontendExpr> = Vec::new();
-    let mut lit = String::new();
-    let mut chars = fmt.chars().peekable();
-    let mut arg_idx = 0usize;
-    while let Some(ch) = chars.next() {
-        if ch == '%'
-            && let Some(&spec) = chars.peek()
-        {
-            chars.next();
-            if spec == '%' {
-                lit.push('%');
-                continue;
-            }
-            if !lit.is_empty() {
-                parts.push(str_lit(std::mem::take(&mut lit)));
-            }
-            if let Some(arg) = args.get(arg_idx) {
-                arg_idx += 1;
-                let part = match spec {
-                    's' => arg.expr.clone(),
-                    'b' => if_else(arg.expr.clone(), str_lit("true"), str_lit("false")),
-                    'c' => prim(PrimOp::CharToStr, vec![arg.expr.clone()]),
-                    'f' if arg.is_float => prim(
-                        PrimOp::IntToStr,
-                        vec![prim(PrimOp::FloatToInt, vec![arg.expr.clone()])],
-                    ),
-                    _ => prim(PrimOp::IntToStr, vec![arg.expr.clone()]),
-                };
-                parts.push(part);
-            }
-            continue;
-        }
-        lit.push(ch);
-    }
-    if !lit.is_empty() || parts.is_empty() {
-        parts.push(str_lit(lit));
-    }
-    let mut iter = parts.into_iter();
-    let first = iter.next().unwrap();
-    iter.fold(first, |acc, p| prim(PrimOp::Append, vec![acc, p]))
-}
-
 pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     if n.is_token && n.kind == kind {
         return Some(n);
@@ -7208,4 +7255,80 @@ pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'
         }
     }
     None
+}
+
+/// The strings of `parts`, joined.
+fn concat(parts: Vec<FrontendExpr>) -> FrontendExpr {
+    parts
+        .into_iter()
+        .reduce(|all, part| prim(PrimOp::Append, vec![all, part]))
+        .unwrap_or_else(|| str_lit(""))
+}
+
+/// The string that `conv` makes from the values that `next` returns, with the functions of
+/// `lib/mimoid_printf.ml` (ADR 0256).
+fn converted(conv: &Conversion, next: &mut impl FnMut() -> FrontendExpr) -> FrontendExpr {
+    let call = |name: &str, args| app(format!("{}__{name}", stdlib::PRINTF), args);
+    let symbol = |c: char| int(i64::from(u32::from(c)));
+    let number = |n: u64| int(i64::try_from(n).unwrap_or(i64::MAX));
+    let width = match conv.padding {
+        Padding::None => None,
+        Padding::Literal { side, width } => Some((side, number(width))),
+        Padding::Argument { side } => Some((side, next())),
+    };
+    let precision = match conv.precision {
+        Precision::None => None,
+        Precision::Literal(n) => Some(number(n)),
+        Precision::Argument => Some(next()),
+    };
+    let value = next();
+    let sign = symbol(match conv.sign {
+        Sign::Minus => '-',
+        Sign::Plus => '+',
+        Sign::Space => ' ',
+    });
+    let s = match conv.kind {
+        ConversionKind::Int { symbol: 'd', .. } if conv.sign == Sign::Minus && !conv.alternate => {
+            prim(PrimOp::IntToStr, vec![value])
+        }
+        ConversionKind::Int { symbol: c, bits32 } => call(
+            if bits32 {
+                "convert_int32"
+            } else {
+                "convert_int"
+            },
+            vec![symbol(c), sign, bool_lit(conv.alternate), value],
+        ),
+        ConversionKind::Float { symbol: c } => {
+            let (c, default) = match c {
+                'F' if conv.alternate => ('C', -6),
+                'F' => ('F', 12),
+                'h' | 'H' => (c, -6),
+                _ => (c, 6),
+            };
+            let precision = precision.clone().unwrap_or_else(|| int(default));
+            call("convert_float", vec![symbol(c), sign, precision, value])
+        }
+        ConversionKind::Str => value,
+        ConversionKind::CamlStr => call("string_to_caml_string", vec![value]),
+        ConversionKind::Char => call("char_string", vec![value]),
+        ConversionKind::CamlChar => call("format_caml_char", vec![value]),
+        ConversionKind::Bool => if_else(value, str_lit("true"), str_lit("false")),
+        ConversionKind::Custom | ConversionKind::Continuation => value,
+    };
+    let s = match (conv.kind, precision) {
+        (ConversionKind::Int { .. }, Some(p)) => call("fix_int_precision", vec![p, s]),
+        _ => s,
+    };
+    match width {
+        None => s,
+        Some((side, width)) => {
+            let name = match side {
+                Side::Left => "pad_left",
+                Side::Right => "pad_right",
+                Side::Zeros => "pad_zeros",
+            };
+            call(name, vec![width, s])
+        }
+    }
 }

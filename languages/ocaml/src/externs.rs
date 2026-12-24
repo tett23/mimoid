@@ -8,6 +8,7 @@
 //! `external` without an entry is an `unsupported external` where it is called (`I3`). The
 //! groups follow the order of the ADR.
 
+use crate::stdlib::PRINTF;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
     Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
@@ -1635,6 +1636,11 @@ fn format_int(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
     )
 }
 
+/// A primitive that `lib/mimoid_printf.ml` defines (ADR 0256).
+fn printf_call(name: &str, x: &[FrontendExpr]) -> FrontendExpr {
+    app(format!("{PRINTF}__{name}"), x.to_vec())
+}
+
 /// `caml_array_concat` (`runtime/array.c`): the arrays of a list, joined.
 fn array_concat(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
     let l = a(x, 0);
@@ -1813,6 +1819,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%bswap_int64" | "%bswap_native" => |f, x| bswap_bytes(f, a(x, 0), 8),
         "caml_int_of_string" => int_of_string,
         "caml_format_int" => format_int,
+        "caml_format_float" => |_, x| printf_call("format_float", x),
+        "caml_hexstring_of_float" => |_, x| printf_call("convert_hex", x),
         "caml_int_compare" => |_, x| compare_with(a(x, 0), a(x, 1), P::Lt, P::Gt),
 
         // Group 2: strings and byte sequences (`String`, `Bytes`, `Buffer`; `runtime/str.c`).
