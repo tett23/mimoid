@@ -28,6 +28,7 @@ use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with
 use mimoid_lang_common::peghs::CstNode;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -588,6 +589,15 @@ fn module_name(root: &CstNode) -> String {
 /// from a Haskell source file, mapping each identifier to its `InlineHint`.
 pub fn collect_inline_pragmas(source: &str) -> BTreeMap<String, InlineHint> {
     let mut hints = BTreeMap::new();
+    for range in pragmas(source) {
+        parse_inline_pragma_body(source[range].trim(), &mut hints);
+    }
+    hints
+}
+
+/// Where the texts between `{-#` and `#-}` are in a Haskell source file.
+pub(crate) fn pragmas(source: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
     let bytes = source.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -604,8 +614,7 @@ pub fn collect_inline_pragmas(source: &str) -> BTreeMap<String, InlineHint> {
             if i + 2 < len && bytes[i + 2] == b'#' {
                 let pragma_start = i + 3;
                 if let Some(rel_end) = source[pragma_start..].find("#-}") {
-                    let pragma = source[pragma_start..pragma_start + rel_end].trim();
-                    parse_inline_pragma_body(pragma, &mut hints);
+                    found.push(pragma_start..pragma_start + rel_end);
                     i = pragma_start + rel_end + 3;
                     continue;
                 }
@@ -645,7 +654,7 @@ pub fn collect_inline_pragmas(source: &str) -> BTreeMap<String, InlineHint> {
         i += 1;
     }
 
-    hints
+    found
 }
 
 fn parse_inline_pragma_body(pragma: &str, hints: &mut BTreeMap<String, InlineHint>) {

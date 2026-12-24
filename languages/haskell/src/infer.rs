@@ -9,6 +9,7 @@ mod exports;
 pub(crate) mod families;
 pub(crate) mod fundeps;
 pub(crate) mod kinds;
+pub(crate) mod specialize;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
 use crate::derive::DERIVED_CONTEXT;
@@ -228,6 +229,8 @@ pub struct Program {
     pub inst_method_syms: BTreeMap<(usize, String), String>,
     /// The declared fixities of top-level operators and class methods.
     pub fixities: Fixities,
+    /// The versions that `SPECIALIZE` makes (ADR 0201).
+    pub versions: specialize::Versions,
     /// Every constructor of every module, exported or not, by module and name.
     pub ctors: BTreeMap<(String, String), Arc<CtorInfo>>,
     /// Every pattern synonym of every module, exported or not, by module and name.
@@ -297,6 +300,8 @@ pub struct TypeInfo {
     pub fixities: HashMap<Key, Fixity>,
     /// The `Monad` dictionary of each `do` block.
     pub dos: HashMap<Key, Dict>,
+    /// The `MonadFail` dictionary of each `p <- e` of a `do` whose pattern can fail (ADR 0201).
+    pub do_fails: HashMap<Key, Dict>,
     /// Numeric literal patterns: what the literal becomes and the `Eq` dictionary of the
     /// comparison.
     pub lit_pats: HashMap<Key, (LitTy, Dict)>,
@@ -843,6 +848,7 @@ pub struct Infer<'p> {
     cases_lambdas: BTreeSet<Key>,
     synonym_updates: HashMap<Key, PatSynInfo>,
     do_raw: Vec<(Key, usize)>,
+    do_fail_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
     binding_dicts: BTreeMap<String, Vec<String>>,
     /// The dictionary parameters of local bindings, by their first clause.
@@ -852,6 +858,8 @@ pub struct Infer<'p> {
     pattern_givens: Vec<Given>,
     /// The number of patterns of existential constructors so far.
     opened_patterns: usize,
+    /// How many patterns that can fail to match have been read (ADR 0201).
+    failable_patterns: usize,
     local_groups: Vec<LocalGroup>,
     /// The groups around the binding that is inferred, by the types that they generalize.
     enclosing_group: Option<usize>,
@@ -868,6 +876,7 @@ pub struct Infer<'p> {
     extensions: ExtensionSet,
     /// Instances added by this module: (index in the extended list, info).
     new_instances: Vec<InstInfo>,
+    new_versions: specialize::Versions,
     /// Where the source has each of `new_instances`.
     instance_places: Vec<Place>,
     new_classes: BTreeMap<String, ClassInfo>,
@@ -3615,8 +3624,13 @@ impl Infer<'_> {
             let a = self.fresh();
             self.unify_at(&tapp(m.clone(), a.clone()), &rhs, "a do binding")?;
             return self.with_patterns_in(&es[..1], |st| {
+                let failable = st.failable_patterns;
                 let (pt, binds) = st.pat_expr(es[0])?;
                 st.unify_at(&a, &pt, "a do pattern")?;
+                if st.failable_patterns > failable {
+                    let id = st.want(s, Pred::new("Prelude.MonadFail", m.clone()));
+                    st.do_fail_raw.push((key(s), id));
+                }
                 if rest.is_empty() {
                     return Err("the last statement of a do block must be an expression".to_owned());
                 }
@@ -4000,7 +4014,16 @@ impl Infer<'_> {
         Ok(fixity)
     }
 
+    /// A pattern synonym can always fail, even with a `COMPLETE` pragma, and a constructor can
+    /// when its type has another one.
+    fn note_ctor_pattern(&mut self, ctor: Option<&Arc<CtorInfo>>) {
+        if ctor.is_none_or(|c| c.siblings.len() != 1) {
+            self.failable_patterns += 1;
+        }
+    }
+
     fn cons_pat(&mut self, head: PatRes, tail: PatRes) -> R<PatRes> {
+        self.failable_patterns += 1;
         self.unify_at(&list(head.0), &tail.0, "a cons pattern")?;
         let mut binds = tail.1;
         binds.extend(head.1);
@@ -4010,7 +4033,9 @@ impl Infer<'_> {
     fn lazy_pat(&mut self, lp: &CstNode) -> R<PatRes> {
         let inner = lp.child_rule("SimpleExpr").ok_or("bad lazy pattern")?;
         let opened = self.opened_patterns;
+        let failable = self.failable_patterns;
         let (t, binds) = self.pat_simple(inner)?;
+        self.failable_patterns = failable;
         self.check_not_opened(opened, "a lazy pattern")?;
         self.lazy_raw.push(t.clone());
         self.lazy_raw.extend(binds.iter().map(|(_, t)| t.clone()));
@@ -4093,6 +4118,7 @@ impl Infer<'_> {
             Some(ci) => self.open_ctor(node, ci),
             None => self.instantiate(&scheme).0,
         };
+        self.note_ctor_pattern(ctor.as_ref());
         let (fts, res) = split_fun(&ct, arity);
         let mut binds = Vec::new();
         for (ft, (at, b)) in fts.iter().zip(args) {
@@ -4107,7 +4133,9 @@ impl Infer<'_> {
         if es.len() != 2 {
             return Err("bad view pattern".to_owned());
         }
+        let failable = self.failable_patterns;
         let f_ty = self.expr(es[0])?;
+        self.failable_patterns = failable;
         let scrut_ty = self.fresh();
         let res_ty = self.fresh();
         self.unify_at(
@@ -4205,6 +4233,7 @@ impl Infer<'_> {
                 Some(ci) => self.open_ctor(qn, ci),
                 None => self.instantiate(&scheme).0,
             };
+            self.note_ctor_pattern(ctor.as_ref());
             let (fts, res) = split_fun(&ct, arity);
             let mut binds = Vec::new();
             let mut seen = BTreeSet::new();
@@ -4259,6 +4288,7 @@ impl Infer<'_> {
             return self.pat_bracketed(be);
         }
         if let Some(le) = se.child_rule("ListExpr") {
+            self.failable_patterns += 1;
             let elem = self.fresh();
             let mut bs = Vec::new();
             for e in le.child_rules("Expr") {
@@ -4280,6 +4310,7 @@ impl Infer<'_> {
     }
 
     fn lit_pat(&mut self, lit: &CstNode) -> R<PatRes> {
+        self.failable_patterns += 1;
         if let Some(il) = lit.child_rule("IntLit") {
             let raw = text(il);
             if raw.ends_with("##") {
@@ -5830,12 +5861,14 @@ impl<'p> Infer<'p> {
             pat_bind_raw: Vec::new(),
             enum_raw: Vec::new(),
             do_raw: Vec::new(),
+            do_fail_raw: Vec::new(),
             types_raw: Vec::new(),
             binding_dicts: BTreeMap::new(),
             local_dicts: HashMap::new(),
             pattern_dicts: HashMap::new(),
             pattern_givens: Vec::new(),
             opened_patterns: 0,
+            failable_patterns: 0,
             local_groups: Vec::new(),
             enclosing_group: None,
             fixed_params: BTreeMap::new(),
@@ -5846,6 +5879,7 @@ impl<'p> Infer<'p> {
             fresh_dict: 0,
             extensions: env.extensions,
             new_instances: Vec::new(),
+            new_versions: specialize::Versions::default(),
             instance_places: Vec::new(),
             new_classes: BTreeMap::new(),
             dependent_classes: env.dependent_classes,
@@ -6032,6 +6066,7 @@ pub fn infer_module(
     let own_pat_syns: Vec<PatSynInfo> = inf.own_pat_syns.clone();
     let new_classes = std::mem::take(&mut inf.new_classes);
     let new_instances = std::mem::take(&mut inf.new_instances);
+    let new_versions = std::mem::take(&mut inf.new_versions);
     let ctor_type_args = std::mem::take(&mut inf.own_ctor_type_args);
     let unsigned = std::mem::take(&mut inf.own_unsigned);
     let imports = std::mem::take(&mut inf.imports);
@@ -6047,6 +6082,7 @@ pub fn infer_module(
     prog.unsigned.extend(unsigned);
     prog.classes.extend(new_classes);
     prog.instances.extend(new_instances);
+    prog.versions.extend(new_versions);
     prog.imports.insert(m.name.clone(), imports);
     prog.ifaces.insert(m.name.clone(), iface);
     for c in own_ctors {
@@ -7675,7 +7711,8 @@ impl<'p> Infer<'p> {
                 self.check_instance_method(*idx, ib, g.sigs.get(mn).copied(), mn, cl)?;
             }
         }
-        self.finish_constraints()
+        self.finish_constraints()?;
+        self.specializations(decls, &di.instances)
     }
 
     /// The `main` that the module `Main` defines or exports has a type `IO t` (Haskell 2010,
@@ -8162,6 +8199,9 @@ impl<'p> Infer<'p> {
         info.fixities = std::mem::take(&mut self.op_fixities);
         for (k, id) in std::mem::take(&mut self.do_raw) {
             info.dos.insert(k, self.finalize(id)?);
+        }
+        for (k, id) in std::mem::take(&mut self.do_fail_raw) {
+            info.do_fails.insert(k, self.finalize(id)?);
         }
         for (k, num, eq) in std::mem::take(&mut self.litpat_raw) {
             let lt = self.lit_ty(self.finalize(num)?);

@@ -22,6 +22,7 @@
 //!   methods.
 
 use crate::fixed::{FixedInt, FixedOp, IntConst, div_rem, fixed_prim, mul_add};
+use crate::infer::specialize::{Version, version_symbol};
 use crate::infer::{
     CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
@@ -51,6 +52,7 @@ use mimoid_lang_common::ir::{
 use mimoid_lang_common::peghs::CstNode;
 #[cfg(feature = "peghs")]
 use mimoid_lang_common::peghs::PeghsGrammar;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -237,6 +239,7 @@ impl<'a> LowerModule<'a> {
             local_fns: BTreeMap::new(),
             rec_dicts: Vec::new(),
             closed_rec_dicts: Vec::new(),
+            version: None,
         };
         let result = f(&mut lw).map_err(|e| self.error(&e))?;
         lw.finish_local_fns(start);
@@ -262,6 +265,8 @@ enum LibFn<'a> {
     Dictionary(usize),
     /// An instance of `Typeable`, which has no declaration (ADR 0190).
     Typeable(usize),
+    /// The version of the number of a function, a method or a dictionary (ADR 0201).
+    Version(Box<LibFn<'a>>, usize),
 }
 
 /// Infers and lowers the functions of the modules with an environment that the others use, or
@@ -321,34 +326,62 @@ fn lower_used(
     }
 }
 
-fn lower_library_function(prog: &Program, m: &LowerModule, out: &mut Out, f: &LibFn) -> R<()> {
-    let infer = |body: LibBody, clauses: &[&CstNode]| {
-        let env = m.env.ok_or("internal: no environment")?;
-        env.borrow_mut()
-            .infer_body(prog, body, clauses)
-            .map_err(|e| m.error(&e))
+/// The type information of `f`, whose body may wait for its inference.
+fn body_info<'a>(prog: &Program, m: &LowerModule<'a>, f: &LibFn) -> R<Cow<'a, TypeInfo>> {
+    let Some(env) = m.env else {
+        return Ok(Cow::Borrowed(m.info));
     };
-    match f {
-        LibFn::Fun(n, cls) => {
-            if m.env.is_some_and(|env| env.borrow().is_pending(n)) {
-                let info = infer(LibBody::Fun(n), cls)?;
-                m.lower(prog, out, &info, |lw| lw.lower_fun(n, cls))
-            } else {
-                m.lower(prog, out, m.info, |lw| lw.lower_fun(n, cls))
-            }
+    let (body, clauses) = match f {
+        LibFn::Fun(n, cls) if env.borrow().is_pending(n) => (LibBody::Fun(n), cls),
+        LibFn::Default(class, cb, method, cls) => (LibBody::Default(class, cb, method), cls),
+        LibFn::Method(i, ib, method, cls) => (LibBody::Method(*i, ib, method), cls),
+        LibFn::Version(f, _) => return body_info(prog, m, f),
+        _ => return Ok(Cow::Borrowed(m.info)),
+    };
+    let info = env.borrow_mut().infer_body(prog, body, clauses);
+    info.map(Cow::Owned).map_err(|e| m.error(&e))
+}
+
+fn lower_library_function(prog: &Program, m: &LowerModule, out: &mut Out, f: &LibFn) -> R<()> {
+    let info = body_info(prog, m, f)?;
+    let LibFn::Version(of, i) = f else {
+        return m.lower(prog, out, &info, |lw| lw.lower_library_function(f));
+    };
+    let of_instance = |i: &usize, n: usize| {
+        let names = (0..n).map(|i| format!("_ctx{i}")).collect();
+        (prog.versions.instances.get(i), names)
+    };
+    let (versions, params): (_, Vec<String>) = match &**of {
+        LibFn::Fun(n, _) => {
+            let sym = m.lower(prog, out, &info, |lw| Ok(lw.top_sym(n)))?;
+            let params = info.binding_dicts.get(n).cloned().unwrap_or_default();
+            (prog.versions.functions.get(&sym), params)
         }
-        LibFn::Default(class, cb, method, cls) => {
-            let info = infer(LibBody::Default(class, cb, method), cls)?;
-            m.lower(prog, out, &info, |lw| lw.class_default(class, method, cls))
+        LibFn::Method(i, ..) | LibFn::Dictionary(i) => {
+            of_instance(i, prog.instances[*i].context.len())
         }
-        LibFn::Method(i, ib, method, cls) => {
-            let info = infer(LibBody::Method(*i, ib, method), cls)?;
-            m.lower(prog, out, &info, |lw| lw.instance_method(*i, method, cls))
-        }
-        LibFn::Shared(i, method) => m.lower(prog, out, m.info, |lw| lw.shared_default(*i, method)),
-        LibFn::Dictionary(i) => m.lower(prog, out, m.info, |lw| lw.dictionary(*i)),
-        LibFn::Typeable(i) => m.lower(prog, out, m.info, |lw| lw.typeable_instance(*i)),
-    }
+        _ => return Err("internal: a version of another function".to_owned()),
+    };
+    let version = versions
+        .and_then(|v| v.get(*i))
+        .ok_or("internal: no such version")?;
+    let own: BTreeMap<String, Dict> = std::iter::zip(params, &version.dicts)
+        .filter_map(|(p, d)| Some((p, d.clone()?)))
+        .collect();
+    let info = info.with_dicts(prog, &own);
+    m.lower(prog, out, &info, |lw| {
+        lw.version = Some((*i, own));
+        lw.lower_library_function(of)
+    })
+}
+
+/// The numbers of the versions of the function `name` that have no function in its place.
+fn versions_to_make(versions: Option<&Vec<Version>>, name: &str) -> Vec<usize> {
+    let versions = versions.into_iter().flatten().enumerate();
+    versions
+        .filter(|(_, v)| !v.by.contains_key(name))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn is_state_token_ty(ty: &Ty) -> bool {
@@ -416,6 +449,12 @@ pub(crate) fn lower_used_program(
     }
     for m in mods.iter().filter(|m| m.env.is_none()) {
         m.lower(prog, &mut out, m.info, |lw| lw.lower_decls(m.is_entry))?;
+        let functions = m.lower(prog, &mut out, m.info, |lw| lw.waiting_functions(m.root))?;
+        for (_, f) in functions {
+            if matches!(f, LibFn::Version(..)) {
+                lower_library_function(prog, m, &mut out, &f)?;
+            }
+        }
     }
     // An export can name a function of any module.
     let exported = exports.iter().flat_map(|exp| {
@@ -2751,6 +2790,9 @@ struct Lw<'a> {
     rec_dicts: Vec<(String, E)>,
     /// The functions of those without dictionary parameters.
     closed_rec_dicts: Vec<(Dict, String)>,
+    /// The number of the version that is lowered, and the dictionaries that it knows, by their
+    /// parameters (ADR 0201).
+    version: Option<(usize, BTreeMap<String, Dict>)>,
 }
 
 /// A local function lifted to the top level (ADR 0187).
@@ -3669,10 +3711,38 @@ impl Lw<'_> {
             .ok_or_else(|| format!("internal: no symbol for method '{m}' of an instance"))
     }
 
+    /// The function of method `m` that instance `i` defines, in a version of the instance, and
+    /// its arity.
+    fn method_function(&self, i: usize, version: Option<usize>, m: &str) -> R<(String, usize)> {
+        let sym = self.inst_method_sym(i, m)?;
+        let arity = || {
+            let method = self.instance(i).methods.iter().find(|x| x.0 == m);
+            method.map_or(0, |x| x.1)
+        };
+        let Some(v) = version else {
+            return Ok((sym, arity()));
+        };
+        let by = self.prog.versions.instances.get(&i);
+        Ok(match by.and_then(|vs| vs.get(v)?.by.get(m)) {
+            Some(by) => by.clone(),
+            None => (version_symbol(&sym, v), arity()),
+        })
+    }
+
+    /// The version of the instance `inst` for the dictionaries `args`, and those that it takes.
+    fn instance_version(&self, inst: usize, args: &[Dict]) -> Option<(usize, Vec<Dict>)> {
+        let versions = self.prog.versions.instances.get(&inst);
+        self.prog.version_for(versions, args)
+    }
+
     fn dict_expr(&mut self, d: &Dict) -> R<E> {
         Ok(match d {
             Dict::Inst { inst, args } => {
                 let sym = self.instance(*inst).sym.clone();
+                let (sym, args) = match self.instance_version(*inst, args) {
+                    Some((v, rest)) => (version_symbol(&sym, v), rest),
+                    None => (sym, args.clone()),
+                };
                 let a = args
                     .iter()
                     .map(|x| self.dict_expr(x))
@@ -3779,19 +3849,21 @@ impl Lw<'_> {
             .collect::<R<Vec<_>>>()?;
         if let Dict::Inst { inst, args: dargs } = d {
             let ii = self.instance(*inst).clone();
-            if let Some((_, ar, alias)) = ii.methods.iter().find(|x| x.0 == m) {
+            if let Some((_, _, alias)) = ii.methods.iter().find(|x| x.0 == m) {
                 if let Some(pn) = alias
                     && let Some(par) = prim_arity(pn.trim_start_matches("prim'"))
                     && args.len() >= par
                 {
                     return self.prim_apply(pn, args);
                 }
-                let mut ctx = dargs
-                    .iter()
-                    .map(|x| self.dict_expr(x))
-                    .collect::<R<Vec<_>>>()?;
+                let (version, dargs) = match self.instance_version(*inst, dargs) {
+                    Some((v, rest)) => (Some(v), rest),
+                    None => (None, dargs.clone()),
+                };
+                let (sym, arity) = self.method_function(*inst, version, m)?;
+                let mut ctx = self.dict_exprs(&dargs)?;
                 ctx.extend(extra);
-                return Ok(self.call_known(&self.inst_method_sym(*inst, m)?, ctx, args, *ar));
+                return Ok(self.call_known(&sym, ctx, args, arity));
             }
             if self.prog.shares_default(*inst, m) {
                 return Ok(self.call_known(&self.inst_method_sym(*inst, m)?, extra, args, 0));
@@ -3980,21 +4052,29 @@ impl Lw<'_> {
                 {
                     return Ok(r);
                 }
-                let dicts: Vec<E> = if o.dicts.is_empty() && o.module == self.module {
+                let dicts: Vec<Dict> = if o.dicts.is_empty() && o.module == self.module {
                     // A recursive call of an overloaded binding without a signature
                     // passes the binding's own dictionary parameters.
-                    self.info
-                        .binding_dicts
-                        .get(&o.name)
-                        .map(|ps| ps.iter().map(var).collect())
-                        .unwrap_or_default()
+                    let own = self.version.as_ref().map(|(_, own)| own);
+                    let dict = |p: &String| {
+                        let known = own.and_then(|own| own.get(p)).cloned();
+                        known.unwrap_or_else(|| Dict::Param(p.clone()))
+                    };
+                    let params = self.info.binding_dicts.get(&o.name);
+                    params.into_iter().flatten().map(dict).collect()
                 } else {
-                    o.dicts
-                        .iter()
-                        .map(|d| self.dict_expr(d))
-                        .collect::<R<Vec<_>>>()?
+                    o.dicts.clone()
                 };
-                Ok(self.call_known(sym, dicts, args, *arity))
+                let versions = self.prog.versions.functions.get(sym);
+                let (sym, arity, dicts) = match self.prog.version_for(versions, &dicts) {
+                    Some((i, rest)) => match versions.and_then(|vs| vs[i].by.get(&o.name)) {
+                        Some((by, arity)) => (by.clone(), *arity, rest),
+                        None => (version_symbol(sym, i), *arity, rest),
+                    },
+                    None => (sym.clone(), *arity, dicts),
+                };
+                let dicts = self.dict_exprs(&dicts)?;
+                Ok(self.call_known(&sym, dicts, args, arity))
             }
             Resolved::Global(ValKind::Method { class }) => {
                 let d = o
@@ -5040,7 +5120,7 @@ impl Lw<'_> {
             let pat = self.pat_expr(es[0])?;
             let pat = self.outermost(pat);
             let x = self.fresh("_x");
-            let fail = self.do_fail(d)?;
+            let fail = self.do_fail(s)?;
             let body =
                 self.with_scope(|st| st.pat(&pat, &x, &fail, &mut |st| st.do_stmts(rest, d)))?;
             let k = self.make_lambda(vec![x], body);
@@ -5055,30 +5135,14 @@ impl Lw<'_> {
         self.method("Prelude.Monad", ">>", d, vec![m, next])
     }
 
-    /// A failed pattern of a `do` binding: `fail` of the monad's `MonadFail` instance,
-    /// or a runtime error when there is none.
-    fn do_fail(&mut self, d: &Dict) -> R<E> {
-        let head = match d {
-            Dict::Inst { inst, .. } => self.instance(*inst).head_con().map(str::to_owned),
-            _ => None,
+    /// A failed pattern of the `do` binding `s`: `fail` of the monad (ADR 0201). A pattern
+    /// that cannot fail has no dictionary, and its failure is not used.
+    fn do_fail(&mut self, s: &CstNode) -> R<E> {
+        let Some(d) = self.info.do_fails.get(&key(s)).cloned() else {
+            return Ok(hs_failure(Failure::ErrorCall, DO_FAILURE));
         };
-        let mf = head.and_then(|h| {
-            self.prog.instances.iter().position(|i| {
-                i.class == "Prelude.MonadFail" && i.context.is_empty() && i.head_con() == Some(&h)
-            })
-        });
-        match mf {
-            Some(j) => self.method(
-                "Prelude.MonadFail",
-                "fail",
-                &Dict::Inst {
-                    inst: j,
-                    args: Vec::new(),
-                },
-                vec![str_list(&code_points(DO_FAILURE))],
-            ),
-            None => Ok(hs_failure(Failure::ErrorCall, DO_FAILURE)),
-        }
+        let message = str_list(&code_points(DO_FAILURE));
+        self.method("Prelude.MonadFail", "fail", &d, vec![message])
     }
 
     // -- patterns ----------------------------------------------------------------
@@ -6094,6 +6158,7 @@ impl Lw<'_> {
     fn note_strictness(&mut self, g: &Group) {
         for (n, cls) in &g.funs {
             let sym = self.top_sym(n);
+            let versions = 0..self.prog.versions.functions.get(&sym).map_or(0, Vec::len);
             let mut strict_set = BTreeSet::new();
             if let Some(vi) = self
                 .prog
@@ -6115,10 +6180,16 @@ impl Lw<'_> {
                 }
                 if is_unlifted_ty(cur) {
                     self.out.unlifted_ret_funcs.insert(sym.clone());
+                    let versions = versions.clone().map(|i| version_symbol(&sym, i));
+                    self.out.unlifted_ret_funcs.extend(versions);
                 }
             }
             strict_set.extend(self.strict_arguments(cls));
             if !strict_set.is_empty() {
+                for i in versions {
+                    let sym = version_symbol(&sym, i);
+                    self.out.strict_params.insert(sym, strict_set.clone());
+                }
                 self.out.strict_params.insert(sym.clone(), strict_set);
             }
         }
@@ -6166,9 +6237,19 @@ impl Lw<'_> {
         self.foreign_decls()?;
         self.field_selectors(&decls)?;
         self.lower_pat_syns()?;
+        self.waiting_functions(root)
+    }
+
+    fn waiting_functions<'a>(&self, root: &'a CstNode) -> R<Vec<(String, LibFn<'a>)>> {
+        let decls = top_decls(root);
         let mut out = Vec::new();
-        for (n, cls) in g.funs {
-            out.push((self.top_sym(&n), LibFn::Fun(n, cls)));
+        for (n, cls) in top_bindings(root).funs {
+            let sym = self.top_sym(&n);
+            for i in versions_to_make(self.prog.versions.functions.get(&sym), &n) {
+                let f = LibFn::Fun(n.clone(), cls.clone());
+                out.push((version_symbol(&sym, i), LibFn::Version(Box::new(f), i)));
+            }
+            out.push((sym, LibFn::Fun(n, cls)));
         }
         let mut instances = self.info.module_instances.iter();
         for td in decls {
@@ -6182,8 +6263,19 @@ impl Lw<'_> {
             } else if let Some(id) = td.child_rule("InstanceDecl") {
                 let ib = id.child_rule("InstBody").ok_or("bad instance")?;
                 let i = *instances.next().ok_or("internal: instance count")?;
+                let versions = self.prog.versions.instances.get(&i);
                 for (m, cls) in body_decls(ib).funs {
-                    out.push((self.inst_method_sym(i, &m)?, LibFn::Method(i, ib, m, cls)));
+                    let sym = self.inst_method_sym(i, &m)?;
+                    for v in versions_to_make(versions, &m) {
+                        let f = LibFn::Method(i, ib, m.clone(), cls.clone());
+                        out.push((version_symbol(&sym, v), LibFn::Version(Box::new(f), v)));
+                    }
+                    out.push((sym, LibFn::Method(i, ib, m, cls)));
+                }
+                for v in versions_to_make(versions, "") {
+                    let f = LibFn::Dictionary(i);
+                    let sym = version_symbol(&self.instance(i).sym, v);
+                    out.push((sym, LibFn::Version(Box::new(f), v)));
                 }
                 for m in self.shared_defaults(i)? {
                     out.push((self.inst_method_sym(i, &m)?, LibFn::Shared(i, m)));
@@ -6195,6 +6287,34 @@ impl Lw<'_> {
             out.push((self.instance(i).sym.clone(), LibFn::Typeable(i)));
         }
         Ok(out)
+    }
+
+    fn lower_library_function(&mut self, f: &LibFn) -> R<()> {
+        match f {
+            LibFn::Fun(n, cls) => self.lower_fun(n, cls),
+            LibFn::Default(class, _, method, cls) => self.class_default(class, method, cls),
+            LibFn::Method(i, _, method, cls) => self.instance_method(*i, method, cls),
+            LibFn::Shared(i, method) => self.shared_default(*i, method),
+            LibFn::Dictionary(i) => self.dictionary(*i),
+            LibFn::Typeable(i) => self.typeable_instance(*i),
+            LibFn::Version(..) => Err("internal: a version of a version".to_owned()),
+        }
+    }
+
+    /// The symbol of the function `sym` in the version that is lowered.
+    fn own_symbol(&self, sym: String) -> String {
+        match &self.version {
+            Some((i, _)) => version_symbol(&sym, *i),
+            None => sym,
+        }
+    }
+
+    /// The parameters `params` whose dictionaries the version that is lowered does not know.
+    fn unknown_dicts(&self, mut params: Vec<String>) -> Vec<String> {
+        if let Some((_, own)) = &self.version {
+            params.retain(|p| !own.contains_key(p));
+        }
+        params
     }
 
     fn lower_decls(&mut self, is_entry: bool) -> R<()> {
@@ -6269,8 +6389,9 @@ impl Lw<'_> {
     }
 
     fn lower_fun(&mut self, n: &str, cls: &[&CstNode]) -> R<()> {
-        let sym = self.top_sym(n);
+        let sym = self.own_symbol(self.top_sym(n));
         let dicts = self.info.binding_dicts.get(n).cloned().unwrap_or_default();
+        let dicts = self.unknown_dicts(dicts);
         let arity = cls
             .first()
             .and_then(|fb| funbind_head(fb))
@@ -6698,13 +6819,13 @@ impl Lw<'_> {
             .map_or(0, |(_, s)| s.preds.len());
         let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
         let body = self.with_scope(|s| s.fun_body(m, cls, &xs))?;
-        let params = ctx
-            .iter()
-            .cloned()
+        let params = self
+            .unknown_dicts(ctx)
+            .into_iter()
             .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
             .chain(xs)
             .collect();
-        let sym = self.inst_method_sym(idx, m)?;
+        let sym = self.own_symbol(self.inst_method_sym(idx, m)?);
         if ci
             .methods
             .iter()
@@ -6744,10 +6865,18 @@ impl Lw<'_> {
     }
 
     fn dictionary(&mut self, idx: usize) -> R<()> {
-        let ii = self.instance(idx).clone();
+        let mut ii = self.instance(idx).clone();
+        ii.sym = self.own_symbol(ii.sym);
+        let mut version = None;
+        if let Some((i, own)) = &self.version {
+            let known = |d: &mut Dict| *d = self.prog.known_dict(d, own);
+            ii.supers.iter_mut().for_each(known);
+            ii.default_dicts.values_mut().flatten().for_each(known);
+            version = Some(*i);
+        }
         let ci = self.class(&ii.class)?.clone();
         let class_name = base_of(&ii.class);
-        let ctx = Self::context_params(&ii);
+        let ctx = self.unknown_dicts(Self::context_params(&ii));
         // Superclass dictionaries, then the methods.
         let mut binds = Vec::new();
         let ctx_vars: Vec<E> = ctx.iter().map(var).collect();
@@ -6765,9 +6894,9 @@ impl Lw<'_> {
         }
         for (mi, (m, ms)) in ci.methods.iter().enumerate() {
             let n_mctx = ms.preds.len();
-            let f = if let Some((_, ar, _)) = ii.methods.iter().find(|x| x.0 == *m) {
-                let sym = self.inst_method_sym(idx, m)?;
-                if *ar + n_mctx == 0 {
+            let f = if ii.methods.iter().any(|x| x.0 == *m) {
+                let (sym, ar) = self.method_function(idx, version, m)?;
+                if ar + n_mctx == 0 {
                     app(sym, ctx_vars.clone())
                 } else {
                     self.pap(&sym, ctx.len() + n_mctx + ar, ctx_vars.clone())
