@@ -2457,9 +2457,6 @@ orderingIndex GT = 2
 (<$>) :: Functor f => (a -> b) -> f a -> f b
 f <$> x = fmap f x
 
-(<$) :: Functor f => a -> f b -> f a
-x <$ m = fmap (const x) m
-
 (=<<) :: Monad m => (a -> m b) -> m a -> m b
 f =<< m = m >>= f
 

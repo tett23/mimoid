@@ -57,6 +57,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 | Idris 2 の `newArray` と `newBuffer` | 失敗 `4` | 失敗 `4` |
 
 旧形式 `.mcor` の後方互換として、`lower_frontend_core` は `FrontendExpr::Perform` の `(eff, op)` が `host_effects` に一致し、かつ同モジュール内に `Handle` がないか当該 `op` を捕捉する `Handle` がない場合に `CoreExpr::HostCall` へ自動正規化する（[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
+関数の名前は、モジュールの中で一つずつである。`validate` は、同じ名前の関数が二つあれば、中身が同じでも `func '<名前>' is defined twice` の誤りにする。モジュールをつなぐ前の `validate_structural` は、この検査をしない（[ADR 0272](adr/0272-reject-duplicate-haskell-definitions.md)）。
 `erased_params` に指定されたパラメータが関数本体で値として参照されている場合は `LowerError` を返し、参照されない場合は `run_phase1_passes` の `strip_erased_call_args` が `App` と `Closure`（未捕捉パラメータがある場合はラッパー関数を生成）の双方から消去位置を除去する（[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
 複数モジュール結合には `link_frontend_modules` と `link_mcore_binaries`（およびコンパイルまで一括で行う `compile_mcore_binaries`）を備え、完全一致する共有定義を冪等に重複除去しつつ、タグ、本体、またはシグネチャが衝突する別定義を `CompileErrorKind::Validation` で拒否する（[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
 `crates/mimoid-ir/src/mcore/` は `CoreProgram` を受け取って ANF と Join Point（`Join` と `Jump`）を核とする `mCore` 上で 4 段階純粋性階層（`TotalPure`、`PartialPure`、`ReadOnlyEffect`、`MutOrHostEffect`）を推論し、以下の変換と最適化を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0150](adr/0150-ir-module-decomposition-shared-analysis-and-frontend-ast.md)）。
@@ -1330,7 +1331,33 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 型シノニムは、書いた順によらず解く。後で定義したシノニムを、右辺に書ける（[ADR 0230](adr/0230-resolve-haskell-type-synonyms-in-any-order.md)）。
 シノニムの循環は、使うかによらず `cycle in type synonyms: A, B` のエラーになる。文面は、循環の全ての名前を書いた順に示す。
 間に `data` か `newtype` が入る再帰は、循環ではない。
-一つのモジュールに同じ名前のシノニムを二度定義すると、`type 'A' is defined twice` のエラーになる。
+
+次の範囲ごとに、一つの名前を一度だけ定義できる（[ADR 0272](adr/0272-reject-duplicate-haskell-definitions.md)）。
+
+| 範囲 | 名前 |
+| --- | --- |
+| モジュールの値 | トップレベルの関数とパターンの変数、クラスのメソッド、`data` と `newtype` とパターンシノニムのフィールド、`foreign import` |
+| モジュールの構築子 | `data` と `newtype` の構築子、パターンシノニム |
+| モジュールの型 | `data`、`newtype`、型シノニム、クラス |
+| 一つの `let` か `where` | 関数とパターンの変数 |
+| 一つのインスタンス、一つのクラスの既定の定義 | メソッド |
+| 一組のパターン | 変数 |
+| 一つの型かクラスの宣言 | 型の引数 |
+
+一つの型の複数の構築子は、同じフィールドを持てる。一つの構築子の中では持てない。
+`DuplicateRecordFields` を付けたモジュールでは、違う型も同じ名前のフィールドを持てる。関数やメソッドとは重ねられない。
+関数の節は続けて書き、引数の数をそろえる。間にほかの定義、型注釈、宣言があると、後の節は二つ目の定義になる。
+`{-# INLINE f #-}` のようなプラグマは、GHC と違い、節の間に書ける。
+型注釈も、一つの範囲で一つの名前に一つだけ書ける。
+誤りは、二つ目に現れた場所とともに、次の文面で示す。パターンの変数の誤りには、場所が付かない。
+
+| 誤り | 文面 |
+| --- | --- |
+| 二重の定義（値、構築子、型の引数） | `<行>:<列>: 'f' is defined twice` |
+| 二重の定義（型） | `<行>:<列>: type 'A' is defined twice` |
+| 引数の数の違い | `<行>:<列>: the equations of 'f' have different numbers of arguments` |
+| 二つの型注釈 | `<行>:<列>: 'f' has two type signatures` |
+| パターンの変数の重複 | `the patterns bind 'x' twice` |
 
 モジュールの公開の一覧には、修飾した名前も書ける。公開する名前は、修飾を除いたものである（[ADR 0226](adr/0226-export-haskell-names-written-with-a-qualifier.md)）。
 一覧の名前は、書いたとおりの修飾でスコープから引く。自分のモジュールの定義は、一覧でも式、パターン、型でも、`<モジュール>.<名前>` の形でも引ける。

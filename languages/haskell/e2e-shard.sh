@@ -17,7 +17,7 @@
 # adr0198, adr0199, adr0200, adr0202, adr0204, adr0205, adr0210, adr0212, adr0214, adr0221_solver,
 # adr0237, adr0267, adr0270, adr0283, adr0297 and main_type have the later time only. A test that
 # no run timed keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
+# The rows of adr0272 and adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -118,6 +118,7 @@ adr0184::adr0184_i11_pointer_cells_are_shared_with_c 15
 adr0184::adr0184_i7_output_without_ffi_is_unchanged 15
 adr0198::adr0198_a1_programs_1 15
 adr0198::adr0198_i5_lazy_chunks 15
+adr0272::adr0272_i1_names_are_defined_once 16
 adr0207::adr0207_i1_do_without_monad 15
 adr0221_places::adr0221_a1_errors_name_the_place 15
 adr0283::adr0283_i2_every_library_body_compiles 15
