@@ -7266,7 +7266,7 @@ fn concat(parts: Vec<FrontendExpr>) -> FrontendExpr {
 }
 
 /// The string that `conv` makes from the values that `next` returns, with the functions of
-/// `lib/mimoid_printf.ml` (ADR 0256).
+/// `src/mimoid_printf.ml` (ADR 0256).
 fn converted(conv: &Conversion, next: &mut impl FnMut() -> FrontendExpr) -> FrontendExpr {
     let call = |name: &str, args| app(format!("{}__{name}", stdlib::PRINTF), args);
     let symbol = |c: char| int(i64::from(u32::from(c)));

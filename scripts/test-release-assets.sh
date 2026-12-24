@@ -27,8 +27,8 @@ done
 rm "$repo/languages/haskell/lib/LICENSE"
 mkdir "$repo/languages/ocaml/lib/stdlib" "$repo/languages/ocaml/src"
 cp "$script_dir/../languages/ocaml/src/stdlib.rs" "$repo/languages/ocaml/src/"
-ocaml_sources=$(sed -n 's|.*include_str!("../lib/\(.*\.ml\)").*|\1|p' "$repo/languages/ocaml/src/stdlib.rs")
-for file in $ocaml_sources; do echo "$file" > "$repo/languages/ocaml/lib/$file"; done
+ocaml_sources=$(sed -n 's|.*include_str!("\(.*\.ml\)").*|\1|p' "$repo/languages/ocaml/src/stdlib.rs")
+for file in $ocaml_sources; do echo "${file##*/}" > "$repo/languages/ocaml/src/$file"; done
 for pin in OCAML_REV:ocaml KOKA_REV:koka; do
   sed -n "s/^${pin%%:*}=\"\(.*\)\"$/\1/p" "$script_dir/fetch-lang-libs.sh" \
     > "$repo/languages/${pin#*:}/lib/.fetched-rev"
@@ -55,7 +55,7 @@ done
 [ "$(cat "$work/$package_name/licenses/ocaml-stdlib/mimoid_printf.ml")" = mimoid_printf.ml ]
 diff -r -x mimoid_printf.ml "$repo/languages/ocaml/lib/stdlib" "$work/$package_name/licenses/ocaml-stdlib"
 
-for file in ocaml/lib/mimoid_printf.ml ocaml/lib/stdlib/sys.ml ocaml/lib/stdlib/list.ml ocaml/lib/LICENSE ocaml/lib/NOTICE ocaml/lib/.fetched-rev koka/lib/LICENSE \
+for file in ocaml/src/mimoid_printf.ml ocaml/lib/stdlib/sys.ml ocaml/lib/stdlib/list.ml ocaml/lib/LICENSE ocaml/lib/NOTICE ocaml/lib/.fetched-rev koka/lib/LICENSE \
   koka/lib/NOTICE koka/lib/.fetched-rev fsharp/lib/LICENSE fsharp/lib/NOTICE \
   scala3/lib/LICENSE scala3/lib/NOTICE haskell/lib/NOTICE; do
   mv "$repo/languages/$file" "$work/held"

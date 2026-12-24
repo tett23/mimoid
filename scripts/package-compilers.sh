@@ -64,11 +64,11 @@ done
 # mimoid-ocaml embeds sources under the LGPL, two of them changed for mimoid, so the sources
 # go with it (clause 4 of the license).
 mkdir "$bundle/licenses/ocaml-stdlib"
-ocaml_sources=$(sed -n 's|.*include_str!("../lib/\(.*\.ml\)").*|\1|p' \
+ocaml_sources=$(sed -n 's|.*include_str!("\(.*\.ml\)").*|\1|p' \
   "$repo_root/languages/ocaml/src/stdlib.rs")
 [ -n "$ocaml_sources" ] || { echo "error: mimoid-ocaml embeds no library source" >&2; exit 1; }
 for file in $ocaml_sources; do
-  bundle_library_text "$repo_root/languages/ocaml/lib/$file" "ocaml-stdlib/${file##*/}"
+  bundle_library_text "$repo_root/languages/ocaml/src/$file" "ocaml-stdlib/${file##*/}"
 done
 # ADR 0197 fixes this name. The file contains the license of the functions it names.
 bundle_library_text "$repo_root/languages/haskell/lib/NOTICE" mimoid-hs-base.NOTICE

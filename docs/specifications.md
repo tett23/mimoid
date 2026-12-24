@@ -1659,7 +1659,7 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 OCaml が拒む書式は、`` <ファイル>:<行>:<列>: invalid format `<書式>` `` のコンパイルのエラーになる。
 実行の時に決まる書式も、コンパイルのエラーになる。
 
-幅、精度、小数の変換は、`camlinternalFormat.ml` の関数を写した `languages/ocaml/lib/mimoid_printf.ml` にあり、使うプログラムだけに入る。
+幅、精度、小数の変換は、`camlinternalFormat.ml` の関数を写した `languages/ocaml/src/mimoid_printf.ml` にあり、使うプログラムだけに入る。
 `string_of_float` が使う `caml_format_float` と、`caml_hexstring_of_float` も、この関数で作る。
 
 同じモジュールで同じ名前を二度以上定義する最上位の `let` は、定義ごとに別の記号を持つ。

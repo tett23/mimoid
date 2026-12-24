@@ -1636,7 +1636,7 @@ fn format_int(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
     )
 }
 
-/// A primitive that `lib/mimoid_printf.ml` defines (ADR 0256).
+/// A primitive that `src/mimoid_printf.ml` defines (ADR 0256).
 fn printf_call(name: &str, x: &[FrontendExpr]) -> FrontendExpr {
     app(format!("{PRINTF}__{name}"), x.to_vec())
 }

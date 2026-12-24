@@ -105,7 +105,7 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("ListLabels", include_str!("../lib/stdlib/listLabels.ml")),
     ("Map", include_str!("../lib/stdlib/map.ml")),
     ("Marshal", include_str!("../lib/stdlib/marshal.ml")),
-    (PRINTF, include_str!("../lib/mimoid_printf.ml")),
+    (PRINTF, include_str!("mimoid_printf.ml")),
     ("MoreLabels", include_str!("../lib/stdlib/moreLabels.ml")),
     ("Mutex", include_str!("../lib/stdlib/mutex.ml")),
     ("Nativeint", include_str!("../lib/stdlib/nativeint.ml")),
