@@ -1066,6 +1066,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 `HaskellInterface::instances` は、読み込んだ全てのモジュールのインスタンスのうち、辞書の関数が同じ出力の `core` に残るものを、型推論が調べる順に並べた表で、公開の一覧では絞らない（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
 全てのインスタンスの表は、同じ順で、`HaskellInterface` の非公開のフィールド `instance_table` が持つ。
 `HaskellCompileOptions::keep_all_instances`（既定は `false`）を `true` にすると、`main` の有無に関係なく、全てのインスタンスの辞書が `core` に残る（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
+このとき `core` に残る基本ライブラリの関数は、`mimoid_entry` か残した辞書から参照をたどって全て届く。大きさに上限は無い（[ADR 0289](adr/0289-check-reachability-instead-of-size-with-all-haskell-instances.md)）。
 ビルドごとの辞書の扱いは次の表のとおりである。「`main` を持つビルド」は、入口（最初に渡したソース）のモジュールが `main` を定義し、出力に `mimoid_entry` があるビルドであり、入口でないモジュールの `main` は扱いに関係しない。
 
 | ビルド | `keep_all_instances` | 辞書 | `instances` |

@@ -1033,7 +1033,7 @@ prim'readExponent p minE s !m !n !e end = case end of
           else if k > 400 then prim'infinity
           else prim'nearestDecimal p minE (prim'intToInteger m) k
       | otherwise =
-          prim'decimalValue p minE (filter isDecDigit (take (if e < 0 then n + 1 else n) s)) k
+          prim'decimalValue p minE [c | c <- take (if e < 0 then n + 1 else n) s, isDecDigit c] k
     most = if p == 53 then 22 else 10
 
 -- The number nearest to the digits ds times 10^e, rounded once. A number halfway between two of

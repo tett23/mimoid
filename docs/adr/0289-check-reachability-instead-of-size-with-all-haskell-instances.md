@@ -1,6 +1,6 @@
 # ADR 0289: 全てのインスタンスを残す Haskell のビルドは、大きさでなく到達で確かめる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
