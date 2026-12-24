@@ -455,7 +455,7 @@ report :: Show b => String -> [b] -> IO ()
 report op rs = putStrLn (op ++ " " ++ show (hash (concatMap (\r -> show r ++ ";") rs)))
 
 err :: a -> IO ()
-err x = catch (evaluate x >> putStrLn "a value") (\(ErrorCall m) -> putStrLn m)
+err x = catch (evaluate x >> putStrLn "a value") (\e -> putStrLn (displayException (e :: SomeException)))
 
 main :: IO ()
 main = do
@@ -525,7 +525,7 @@ t :: Integer
 t = 2 ^ 64
 
 try' :: Show a => a -> IO ()
-try' x = print x `catch` (\(ErrorCall m) -> putStrLn m)
+try' x = print x `catch` (\e -> putStrLn (displayException (e :: SomeException)))
 
 main :: IO ()
 main = do
@@ -620,7 +620,7 @@ t :: Natural
 t = 2 ^ 64
 
 try' :: Show a => a -> IO ()
-try' x = print x `catch` (\(ErrorCall m) -> putStrLn m)
+try' x = print x `catch` (\e -> putStrLn (displayException (e :: SomeException)))
 
 main :: IO ()
 main = do
