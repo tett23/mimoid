@@ -298,6 +298,16 @@ pub struct Occ {
     pub ty: Ty,
 }
 
+/// How a record update builds a constructor again (ADR 0275).
+#[derive(Clone, Debug)]
+pub struct CtorUpdate {
+    pub ctor: Arc<CtorInfo>,
+    /// The parameters for the dictionaries in the old value.
+    pub old_dicts: Vec<String>,
+    /// The dictionaries of the new value.
+    pub new_dicts: Vec<Dict>,
+}
+
 /// What a numeric literal becomes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LitTy {
@@ -368,6 +378,8 @@ pub struct TypeInfo {
     /// Record updates, by `RecordBraces` node, whose fields belong to a pattern synonym
     /// (ADR 0183).
     pub synonym_updates: HashMap<Key, SynonymUpdate>,
+    /// The constructors that each other record update accepts, by `RecordBraces` node (ADR 0275).
+    pub record_updates: HashMap<Key, Vec<CtorUpdate>>,
     /// The parameters for the dictionaries of each argument and field value whose quantified
     /// type has constraints (ADR 0183).
     pub quantified_args: HashMap<Key, Vec<String>>,
@@ -799,6 +811,9 @@ struct LocalGroup {
 
 type FieldOccRaw = (String, String, String, Resolved, Vec<usize>, Ty);
 
+/// A constructor, the parameters for its old dictionaries, and the evidence of the new ones.
+type CtorUpdateRaw = (Arc<CtorInfo>, Vec<String>, Vec<usize>);
+
 pub struct Infer<'p> {
     prog: &'p Program,
     module: String,
@@ -881,6 +896,7 @@ pub struct Infer<'p> {
     enum_raw: Vec<(Key, usize)>,
     cases_lambdas: BTreeSet<Key>,
     synonym_updates_raw: Vec<(Key, PatSynInfo, Vec<usize>, Vec<usize>)>,
+    record_updates_raw: Vec<(Key, Vec<CtorUpdateRaw>)>,
     do_raw: Vec<(Key, usize)>,
     do_fail_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
@@ -1558,6 +1574,20 @@ impl<'p> Infer<'p> {
     /// The type of the constructor `c` in a pattern of `node`. Its own type variables are new,
     /// and its constraints become assumptions.
     fn open_ctor(&mut self, node: &CstNode, c: &CtorInfo) -> Ty {
+        let (ty, names, givens) = self.open_scheme(c);
+        if c.is_existential() {
+            self.opened_patterns += 1;
+        }
+        self.pattern_givens.extend(givens);
+        if !names.is_empty() {
+            self.pattern_dicts.insert(key(node), names);
+        }
+        ty
+    }
+
+    /// The type of a value that the constructor `c` built, and the parameters for its
+    /// dictionaries with what they give.
+    fn open_scheme(&mut self, c: &CtorInfo) -> (Ty, Vec<String>, Vec<Given>) {
         let known = c.scheme.ngen - c.hidden_vars;
         let vars: Vec<Ty> = (0..c.scheme.ngen)
             .map(|i| {
@@ -1570,24 +1600,19 @@ impl<'p> Infer<'p> {
             .collect();
         self.uses_forall |= c.scheme.ty.has_forall();
         let (ty, preds) = Self::instantiate_at(&c.scheme, &vars);
-        if c.is_existential() {
-            self.opened_patterns += 1;
-        }
         let mut names = Vec::new();
+        let mut givens = Vec::new();
         for pred in preds {
             self.fresh_dict += 1;
             let name = format!("_pdict{}", self.fresh_dict);
-            self.pattern_givens.push(Given {
+            givens.push(Given {
                 pred,
                 dict: Dict::Param(name.clone()),
                 last: false,
             });
             names.push(name);
         }
-        if !names.is_empty() {
-            self.pattern_dicts.insert(key(node), names);
-        }
-        ty
+        (ty, names, givens)
     }
 
     /// Opens a scope that binds `names`, each with a number of its own.
@@ -3788,6 +3813,79 @@ impl Infer<'_> {
         Ok(new_res)
     }
 
+    /// The constructors of one type that have all the fields `names` of an update. The fields are
+    /// in scope, but the constructors need not be.
+    fn ctors_with_fields(&self, fbs: &[&CstNode], names: &[String]) -> R<Vec<Arc<CtorInfo>>> {
+        let has_all = |c: &&Arc<CtorInfo>| names.iter().all(|n| c.fields.contains(n));
+        let in_scope = || self.scope.ctors.values().flatten();
+        let field = fbs[0].child_rule("QVarId").map(text).unwrap_or_default();
+        let module = self.lookup_value(&field).ok().map(|v| v.module.clone());
+        let first = in_scope()
+            .chain(self.prog.ctors.values())
+            .filter(has_all)
+            .find(|c| module.as_ref() == Some(&c.module))
+            // A field whose type hides a type variable is not a value.
+            .or_else(|| in_scope().find(has_all))
+            .ok_or_else(|| format!("no constructor has the field '{}'", names[0]))?;
+        let ctors = first.siblings.iter().filter_map(|name| {
+            let id = (first.module.clone(), name.clone());
+            let is_it = |c: &&Arc<CtorInfo>| (&c.module, &c.name) == (&id.0, &id.1);
+            self.prog.ctors.get(&id).or_else(|| in_scope().find(is_it))
+        });
+        Ok(ctors.filter(has_all).cloned().collect())
+    }
+
+    /// `e {f = v}` with a field of a constructor. Its type is that of the `case` expression which
+    /// builds each constructor with the fields again, so type arguments may change (ADR 0275).
+    fn ctor_update(
+        &mut self,
+        rb: &CstNode,
+        fbs: &[&CstNode],
+        names: &[String],
+        base: &Ty,
+    ) -> R<Ty> {
+        let accepted = self.ctors_with_fields(fbs, names)?;
+        let result = self.fresh();
+        let mut values: Vec<Ty> = Vec::new();
+        let mut updates = Vec::new();
+        for c in &accepted {
+            let outer = self.level;
+            self.level += u32::from(c.is_existential());
+            let (old, old_dicts, givens) = self.open_scheme(c);
+            let (old_args, old_result) = split_fun(&old, c.arity);
+            self.unify_at(&old_result, base, "a record update")?;
+            let (new, wanted) = self.instantiate(&c.scheme);
+            let (new_args, new_result) = split_fun(&new, c.arity);
+            self.unify_at(&new_result, &result, "a record update")?;
+            for ((f, old), new) in c.fields.iter().zip(&old_args).zip(&new_args) {
+                if !names.contains(f) {
+                    self.unify_at(new, old, &format!("the field '{f}'"))?;
+                }
+            }
+            let new_dicts = self.with_givens(&givens, |s| {
+                Ok(wanted.into_iter().map(|p| s.want(rb, p)).collect())
+            })?;
+            self.level = outer;
+            let at = |n: &String| c.fields.iter().position(|f| f == n);
+            let types: Vec<Ty> = (names.iter().filter_map(at))
+                .map(|i| new_args[i].clone())
+                .collect();
+            for ((n, t), value) in names.iter().zip(&types).zip(&values) {
+                self.unify_at(t, value, &format!("the field '{n}'"))?;
+            }
+            values = types;
+            updates.push((c.clone(), old_dicts, new_dicts));
+        }
+        for ((fb, n), t) in fbs.iter().zip(names).zip(&values) {
+            match fb.child_rule("Expr") {
+                Some(e) => self.field_value(|| key(e), t, n, |s| s.expr(e))?,
+                None => self.field_value(|| key(fb), t, n, |s| s.var_occ(fb, n))?,
+            }
+        }
+        self.record_updates_raw.push((key(rb), updates));
+        Ok(result)
+    }
+
     fn record_expr(&mut self, se: &CstNode, recs: &[&CstNode]) -> R<Ty> {
         let head = se.child_rule("QName").map(name_of);
         let (mut t, updates) = match head {
@@ -3883,36 +3981,14 @@ impl Infer<'_> {
                 return Err("record wildcard '..' is not allowed in record update".to_owned());
             }
             let names: Vec<String> = fbs.iter().map(|fb| field_name(fb)).collect();
-            let first = names.first().ok_or("empty record update")?;
+            if names.is_empty() {
+                return Err("empty record update".to_owned());
+            }
             if let Some(ps) = self.synonym_with_fields(&names) {
                 t = self.synonym_update(rb, &ps, &fbs, &names, &t)?;
                 continue;
             }
-            let ci = self
-                .scope
-                .ctors
-                .values()
-                .flatten()
-                .find(|c| names.iter().all(|n| c.fields.contains(n)))
-                .cloned()
-                .ok_or_else(|| format!("no constructor has the field '{first}'"))?;
-            let (ct, _) = self.instantiate(&ci.scheme);
-            let (args, res) = split_fun(&ct, ci.arity);
-            self.unify_at(&res, &t, "a record update")?;
-            for (fb, n) in fbs.iter().zip(&names) {
-                let idx = ci.fields.iter().position(|x| x == n).unwrap();
-                if ci.hides_field(idx) {
-                    return Err(format!(
-                        "the field '{n}' cannot be updated: its type has a type variable that '{}' hides",
-                        ci.name
-                    ));
-                }
-                match fb.child_rule("Expr") {
-                    Some(e) => self.field_value(|| key(e), &args[idx], n, |s| s.expr(e))?,
-                    None => self.field_value(|| key(fb), &args[idx], n, |s| s.var_occ(fb, n))?,
-                }
-            }
-            t = res;
+            t = self.ctor_update(rb, &fbs, &names, &t)?;
         }
         Ok(t)
     }
@@ -6103,6 +6179,7 @@ impl<'p> Infer<'p> {
             foreign_types: BTreeMap::new(),
             cases_lambdas: BTreeSet::new(),
             synonym_updates_raw: Vec::new(),
+            record_updates_raw: Vec::new(),
             bundled: BTreeMap::new(),
             defers: false,
             is_lib: false,
@@ -8563,6 +8640,20 @@ impl<'p> Infer<'p> {
                     build_dicts,
                 },
             );
+        }
+        for (k, updates) in std::mem::take(&mut self.record_updates_raw) {
+            let updates = updates.into_iter().map(|(ctor, old_dicts, ids)| {
+                Ok(CtorUpdate {
+                    old_dicts,
+                    new_dicts: ids
+                        .into_iter()
+                        .map(|i| self.finalize(i))
+                        .collect::<R<_>>()
+                        .map_err(|e| format!("{e} for an update of '{}'", ctor.name))?,
+                    ctor,
+                })
+            });
+            info.record_updates.insert(k, updates.collect::<R<_>>()?);
         }
         Ok(())
     }
