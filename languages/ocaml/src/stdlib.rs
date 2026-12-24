@@ -161,6 +161,10 @@ pub(crate) struct LibMeta {
 /// Static pre-parsed metadata cache for `EMBEDDED` (`ModuleInterface` + `ExternInfo`).
 const STDLIB_META_BYTES: &[u8] = include_bytes!("stdlib_meta.bin");
 
+/// The number of the format of `stdlib_meta.bin`, at its start. Format 2 has the fields of
+/// records (ADR 0287).
+const META_FORMAT: u32 = 2;
+
 fn read_u8(bytes: &[u8], pos: &mut usize) -> Option<u8> {
     let b = *bytes.get(*pos)?;
     *pos += 1;
@@ -196,6 +200,9 @@ fn decode_meta_table(bytes: &[u8]) -> Option<Vec<LibMeta>> {
         return None;
     }
     let mut pos = 0;
+    if read_u32(bytes, &mut pos)? != META_FORMAT {
+        return None;
+    }
     let count = read_u32(bytes, &mut pos)? as usize;
     if count != EMBEDDED.len() {
         return None;
@@ -221,6 +228,13 @@ fn decode_meta_table(bytes: &[u8]) -> Option<Vec<LibMeta>> {
                         arity: read_u32(bytes, &mut pos)? as usize,
                     },
                     3 => NameKind::Module,
+                    4 => NameKind::Field {
+                        tag: read_u32(bytes, &mut pos)?,
+                        arity: read_u32(bytes, &mut pos)? as usize,
+                        index: read_u32(bytes, &mut pos)? as usize,
+                        mutable: read_u8(bytes, &mut pos)? != 0,
+                        decl: read_u32(bytes, &mut pos)? as usize,
+                    },
                     _ => return None,
                 };
                 let public = read_u8(bytes, &mut pos)? != 0;
@@ -516,10 +530,98 @@ pub(crate) fn with_library_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimoid_lang_common::cli::with_compile_stack;
 
     #[test]
     fn stdlib_meta_cache_decodes_all_modules() {
         let table = meta_table().expect("stdlib_meta.bin should decode");
         assert_eq!(table.len(), EMBEDDED.len());
+    }
+
+    fn put(out: &mut Vec<u8>, n: usize) {
+        out.extend(u32::try_from(n).unwrap().to_le_bytes());
+    }
+
+    fn put_str(out: &mut Vec<u8>, s: &str) {
+        put(out, s.len());
+        out.extend(s.as_bytes());
+    }
+
+    fn put_path(out: &mut Vec<u8>, path: &ModulePath) {
+        put(out, path.0.len());
+        path.0.iter().for_each(|p| put_str(out, p));
+    }
+
+    fn put_name(out: &mut Vec<u8>, n: &ExportedName) {
+        put_str(out, &n.name);
+        put_str(out, &n.symbol);
+        match n.kind {
+            NameKind::Function { arity } => {
+                out.push(0);
+                put(out, arity);
+            }
+            NameKind::Value => out.push(1),
+            NameKind::Constructor { tag, arity } => {
+                out.push(2);
+                put(out, tag as usize);
+                put(out, arity);
+            }
+            NameKind::Module => out.push(3),
+            NameKind::Field {
+                tag,
+                arity,
+                index,
+                mutable,
+                decl,
+            } => {
+                out.push(4);
+                put(out, tag as usize);
+                put(out, arity);
+                put(out, index);
+                out.push(u8::from(mutable));
+                put(out, decl);
+            }
+        }
+        out.push(u8::from(n.public));
+    }
+
+    fn encode() -> Vec<u8> {
+        let mut out = Vec::new();
+        put(&mut out, META_FORMAT as usize);
+        put(&mut out, EMBEDDED.len());
+        for i in 0..EMBEDDED.len() {
+            let m = module(i).expect("a library module");
+            put(&mut out, m.iface.modules.len());
+            for e in &m.iface.modules {
+                put_path(&mut out, &e.path);
+                put(&mut out, e.names.len());
+                e.names.iter().for_each(|n| put_name(&mut out, n));
+                put(&mut out, e.includes.len());
+                e.includes.iter().for_each(|p| put_path(&mut out, p));
+            }
+            put(&mut out, m.externs.len());
+            for (sym, x) in &m.externs {
+                put_str(&mut out, sym);
+                put_str(&mut out, &x.prim);
+                put(&mut out, x.arity);
+                out.push(u8::from(x.ret_float));
+            }
+        }
+        out
+    }
+
+    /// `MIMOID_WRITE_STDLIB_META=1` writes the file again.
+    #[test]
+    fn stdlib_meta_is_up_to_date() {
+        let fresh = with_compile_stack(|| Ok(encode())).unwrap();
+        if std::env::var_os("MIMOID_WRITE_STDLIB_META").is_some() {
+            let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib_meta.bin");
+            std::fs::write(file, &fresh).unwrap();
+            return;
+        }
+        assert!(
+            fresh == STDLIB_META_BYTES,
+            "stdlib_meta.bin is out of date: test with MIMOID_WRITE_STDLIB_META=1"
+        );
     }
 }

@@ -255,11 +255,15 @@ const FORMS: &[(&str, &str, &str)] = &[
         "1:25",
         "labeled tuple pattern `~(a : int)`",
     ),
-    ("let x = { zz = 1 }", "1:9", "record `{ zz = 1 }`"),
+    (
+        "let x = { zz = 1 }",
+        "1:9",
+        "no record type has exactly the fields `zz`",
+    ),
     (
         "type r = { a : int; b : int }\nlet x = { a = 1 }",
         "2:9",
-        "record `{ a = 1 }`",
+        "no record type has exactly the fields `a`",
     ),
     (
         "type r = { a : int; b : int }\nlet f x = { x with zz = 1 }",
@@ -281,6 +285,9 @@ fn message(at: &str, form: &str) -> String {
         Some(form) => format!("{}`", form.replacen("`` ", "`", 1)),
         None => form.to_owned(),
     };
+    if form.starts_with("no ") {
+        return format!("main.ml:{at}: {form}");
+    }
     format!("main.ml:{at}: unsupported {form}")
 }
 

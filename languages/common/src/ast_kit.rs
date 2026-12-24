@@ -245,6 +245,51 @@ pub enum Pat {
     IntRange(i64, i64),
     /// The value that a mutable cell holds when the pattern is matched.
     Ref(Box<Pat>),
+    /// Fields of a record whose type only its tag tells.
+    Fields(Vec<FieldPat>),
+}
+
+/// A pattern for one field of a record: `alts` holds the field in each type the record may have.
+#[derive(Debug, Clone)]
+pub struct FieldPat {
+    pub alts: Vec<FieldRef>,
+    /// A value of no tag in `alts` is a cell, and the field is what it holds.
+    pub cell: bool,
+    pub pat: Pat,
+}
+
+/// A field of a record type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRef {
+    pub ctor: String,
+    pub tag: u32,
+    pub arity: usize,
+    pub index: usize,
+    /// The field holds a cell.
+    pub mutable: bool,
+}
+
+/// Read a field of the record `record`, whose type its tag tells among `alts`.
+pub fn read_field(record: &str, alts: &[FieldRef], cell: bool, fresh: &mut Fresh) -> FrontendExpr {
+    let alts = alts
+        .iter()
+        .map(|f| {
+            let bindings: Vec<String> = (0..f.arity).map(|_| fresh.fresh("_rf")).collect();
+            let value = var(&bindings[f.index]);
+            FrontendAlt {
+                tag: f.tag,
+                ctor_name: f.ctor.clone(),
+                body: if f.mutable {
+                    prim(PrimOp::RefGet, vec![value])
+                } else {
+                    value
+                },
+                bindings,
+            }
+        })
+        .collect();
+    let default = cell.then(|| prim(PrimOp::RefGet, vec![var(record)]));
+    case_expr(var(record), alts, default)
 }
 
 /// A compiled pattern arm: `(pattern, optional_guard_builder, body_builder)` where
@@ -393,6 +438,22 @@ fn compile_single_pat<'a>(
             let body = compile_single_pat(&v, inner, env, &s2, fresh, on_fail, cont);
             let_in(v, prim(PrimOp::RefGet, vec![var(sv)]), body)
         }
+        Pat::Fields(fields) => {
+            let binds: Vec<String> = fields.iter().map(|_| fresh.fresh("_fv")).collect();
+            let reads: Vec<FrontendExpr> = fields
+                .iter()
+                .map(|f| read_field(sv, &f.alts, f.cell, fresh))
+                .collect();
+            let pats: Vec<Pat> = fields.iter().map(|f| f.pat.clone()).collect();
+            let mut s2 = scope.clone();
+            s2.extend(binds.iter().cloned());
+            let body = chain_field_pats(&binds, &pats, env, &s2, fresh, on_fail, cont);
+            binds
+                .into_iter()
+                .zip(reads)
+                .rev()
+                .fold(body, |body, (b, read)| let_in(b, read, body))
+        }
         Pat::Con { ctor, tag, args } => {
             let mut binds = Vec::with_capacity(args.len());
             for _ in args {
@@ -511,6 +572,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
         Pat::Ref(a) => collect_pat_names(a, out),
+        Pat::Fields(fields) => fields.iter().for_each(|f| collect_pat_names(&f.pat, out)),
         Pat::Wild
         | Pat::Int(_)
         | Pat::IntRange(..)
