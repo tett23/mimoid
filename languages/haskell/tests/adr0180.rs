@@ -1077,7 +1077,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept those
-/// of the commit before it; the present ones are of ADR 0197, whose
+/// of the commit before it; the present ones are of ADR 0186, which removes
+/// the constructors of `newtype`s, on top of ADR 0197, whose
 /// `Foldable` has more methods and is what `mapM_` uses, on top of the `IsList` instances of `Data.Map` and
 /// `Data.Set` (ADR 0183), on top of the loops of the list functions, ADR 0204, whose functions at
 /// the end of the Prelude move the numbers in the names of later modules, on top of ADR 0199, which
@@ -1156,8 +1157,8 @@ main = do
     assert_eq!(
         [classes, monads].map(|main| shape(&compile(main, &[]).core)),
         [
-            (423, 1_831_236_498_279_151_756, 557_656_936_073_908_768),
-            (334, 12_832_887_888_332_112_747, 13_597_413_870_295_266_328),
+            (423, 11_139_679_955_649_202_800, 557_656_936_073_908_768),
+            (334, 12_195_999_776_711_821_084, 13_597_413_870_295_266_328),
         ]
     );
 }

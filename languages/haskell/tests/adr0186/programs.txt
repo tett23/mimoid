@@ -1,0 +1,313 @@
+# Programs of ADR 0186 and what GHC 9.10.3 prints. The form is that of adr0183/programs.txt.
+=== i1 seq forces the field
+import Control.Exception
+newtype N = N Int deriving Show
+newtype M = M N
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (\(ErrorCall m) -> m) show r) }
+main :: IO ()
+main = do
+  go (seq (N (error "x")) 1)
+  go (seq (M (N (error "y"))) 1)
+  go (seq [N (error "z")] 1)
+  go (seq N 2)
+  go (N undefined' `seq` 3)
+ where undefined' = error "u"
+--- output
+x
+y
+1
+2
+u
+=== i2 newtype patterns do not force
+import Control.Exception
+newtype N = N Int
+newtype M a = M { unM :: a }
+data D = D Int
+f1, f2, f3, f4 :: N -> Int
+f1 (N _) = 1
+f2 (N x) = 1
+f3 (N 0) = 1
+f3 _ = 2
+f4 (N !x) = 1
+d :: D -> Int
+d (D _) = 1
+g :: M (M Int) -> Int
+g (M (M _)) = 1
+h :: M (Maybe Int) -> Int
+h (M (Just _)) = 1
+h (M Nothing) = 2
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (\(ErrorCall m) -> m) show r) }
+main :: IO ()
+main = do
+  go (f1 (error "f1"))
+  go (f2 (error "f2"))
+  go (f3 (error "f3"))
+  go (f4 (error "f4"))
+  go (d (error "d"))
+  go (g (error "g"))
+  go (h (error "h"))
+  go (case error "c1" of N _ -> 1)
+  go (case error "c2" of { N x | x > 1 -> 1; N _ -> 2 })
+  go (case error "c3" of { n@(N _) -> 1 })
+  go (case error "c4" of { M (N _) -> 1 })
+  go (case error "c5" of { M (D _) -> 1 })
+  go (case error "c6" of { N x -> x })
+  go ((\(N _) -> 1) (error "l"))
+  go (case error "c8" of M ~(D _) -> 1)
+  go (let N _ = error "p" in 1)
+  go (let !(N _) = error "q" in 1)
+  go (case error "c7" of D _ -> 1)
+  go (length [() | M _ <- [error "m", error "n"]])
+--- output
+1
+1
+f3
+f4
+d
+1
+h
+1
+c2
+1
+1
+c5
+c6
+1
+1
+1
+q
+c7
+2
+=== i3 coerce round trips
+import Data.Coerce
+import qualified Data.Map as M
+newtype N = N Int deriving (Show, Eq, Ord)
+newtype O = O N deriving Show
+newtype F = F (Int -> Int)
+main :: IO ()
+main = do
+  print (coerce (3 :: Int) :: N)
+  print (coerce [N 1, N 2] :: [Int])
+  print (coerce ([] :: [Int]) :: [N])
+  print (coerce (O (N 4)) :: Int)
+  print (coerce (5 :: Int) :: O)
+  print (coerce (Just (N 6), [N 7]) :: (Maybe Int, [Int]))
+  print (coerce (coerce (M.fromList [(1 :: Int, N 2)]) :: M.Map Int Int) :: M.Map Int N)
+  print ((coerce (F (+ 1)) :: Int -> Int) 8)
+  print ((coerce ((+ 1) :: Int -> Int) :: N -> N) (N 9))
+  print (map coerce [N 1, N 2] == [1 :: Int, 2])
+--- output
+N 3
+[1,2]
+[]
+4
+O (N 5)
+(Just 6,[7])
+fromList [(1,N 2)]
+9
+N 10
+True
+=== i4 records
+newtype N = N { unN :: Int } deriving (Show, Eq, Ord)
+newtype P a = P { unP :: (a, Int) } deriving (Show, Eq)
+main :: IO ()
+main = do
+  let n = N 5
+  print (n {unN = 6})
+  print ((undefined :: N) {unN = 7})
+  print (N {unN = 8})
+  print (unN n, unP (P ('a', 1)), map unN [n, N 2])
+  print (P ("s", 2)) 
+  print ((P ('a', 1)) {unP = ('t', 3)})
+  print (compare (N 1) (N 2), maximum [N 3, N 9, N 4])
+  let N {unN = k} = n
+  print k
+--- output
+N {unN = 6}
+N {unN = 7}
+N {unN = 8}
+(5,('a',1),[5,2])
+P {unP = ("s",2)}
+P {unP = ('t',3)}
+(LT,N {unN = 9})
+5
+=== i4 shows
+newtype N = N Int deriving Show
+newtype S = S String deriving Show
+newtype M a = M (Maybe a) deriving Show
+main :: IO ()
+main = do
+  putStrLn (showsPrec 11 (N (-1)) "")
+  print (N (-1), S "x")
+  print (M (Just (N 2)), [M (Nothing :: Maybe Int)])
+  print (Just (S "y"))
+--- output
+(N (-1))
+(N (-1),S "x")
+(M (Just (N 2)),[M Nothing])
+Just (S "y")
+=== i4 functions and higher order
+newtype F a b = F (a -> b)
+newtype N = N Int deriving Show
+app :: F a b -> a -> b
+app (F f) = f
+twice :: (a -> a) -> a -> a
+twice f = f . f
+main :: IO ()
+main = do
+  print (map N [1, 2, 3])
+  print (zipWith (\f x -> app f x) [F (+ 1), F (* 2)] [10, 20 :: Int])
+  print (app (F (\a b -> a - b)) (5 :: Int) (3 :: Int))
+  print (fmap N (Just 4), (N . (+ 1)) 5, N $ 6)
+  print (foldr (\(N a) (N b) -> N (a + b)) (N 0) (map N [1 .. 10]))
+  let F g = F (\x -> x * 3) in print (g (7 :: Int))
+--- output
+[N 1,N 2,N 3]
+[11,40]
+2
+(Just (N 4),N 6,N 6)
+N 55
+21
+=== i4 state monad
+newtype State s a = State { runState :: s -> (a, s) }
+instance Functor (State s) where
+  fmap f (State g) = State (\s -> let (a, t) = g s in (f a, t))
+instance Applicative (State s) where
+  pure a = State (\s -> (a, s))
+  State f <*> State g = State (\s -> let { (h, t) = f s; (a, u) = g t } in (h a, u))
+instance Monad (State s) where
+  m >>= k = State (\s -> let (a, t) = runState m s in runState (k a) t)
+get :: State s s
+get = State (\s -> (s, s))
+put :: s -> State s ()
+put s = State (const ((), s))
+count :: Int -> State Int Int
+count 0 = get
+count n = do { s <- get; put $! (s + n); count (n - 1) }
+main :: IO ()
+main = do
+  print (runState (count 1000) 0)
+  print (fst (runState (mapM (\x -> do { s <- get; put (s + x); pure (s * x) }) [1 .. 5]) 1))
+  print (take 3 (fst (runState (sequence [pure n | n <- [1 .. 3 :: Int]]) 'c')))
+--- output
+(500500,500500)
+[1,4,12,28,55]
+[1,2,3]
+=== i4 parser with recursion
+newtype Parser a = Parser { run :: String -> Maybe (a, String) }
+instance Functor Parser where
+  fmap f (Parser p) = Parser (\s -> fmap (\(a, r) -> (f a, r)) (p s))
+instance Applicative Parser where
+  pure a = Parser (\s -> Just (a, s))
+  Parser f <*> q = Parser (\s -> case f s of { Nothing -> Nothing; Just (g, r) -> run (fmap g q) r })
+orElse :: Parser a -> Parser a -> Parser a
+orElse (Parser p) q = Parser (\s -> maybe (run q s) Just (p s))
+char :: Char -> Parser Char
+char c = Parser (\s -> case s of { (x : xs) | x == c -> Just (c, xs); _ -> Nothing })
+many1, many0 :: Parser a -> Parser [a]
+many1 p = (:) <$> p <*> many0 p
+many0 p = many1 p `orElse` pure []
+nest :: Parser Int
+nest = (((\_ n _ -> n + 1) <$> char '(') <*> nest <*> char ')') `orElse` pure 0
+main :: IO ()
+main = do
+  print (run (many0 (char 'a')) "aaab")
+  print (run nest "((()))x")
+--- output
+Just ("aaa","b")
+Just (3,"x")
+=== i4 library newtypes
+import Control.Applicative
+import Control.Monad.ST
+import Data.Functor.Identity
+import qualified Data.IntMap.Strict as IM
+import qualified Data.IntSet as IS
+import Data.Monoid
+import Data.Ord
+import Data.List (sortBy, sortOn)
+import Data.STRef
+sumST :: [Int] -> Int
+sumST xs = runST (do { r <- newSTRef 0; mapM_ (\x -> modifySTRef' r (+ x)) xs; readSTRef r })
+main :: IO ()
+main = do
+  print (sumST [1 .. 100])
+  print (runIdentity (mapM (\x -> Identity (x + 1)) [1, 2, 3 :: Int]))
+  print (getSum (foldMap Sum [1 .. 10 :: Int]), getProduct (foldMap Product [1 .. 5 :: Int]))
+  print (getAll (foldMap (All . even) [2, 4 :: Int]), getAny (foldMap (Any . odd) [2, 4 :: Int]))
+  print (sortBy (comparing Down) [3, 1, 2 :: Int], sortOn Down "hello")
+  print (appEndo (foldMap (Endo . (+)) [1, 2, 3 :: Int]) 0)
+  print (IM.lookup 1 (IM.insertWith (+) 1 5 (IM.insert 1 (2 :: Int) IM.empty)), IS.toList (IS.fromList [3, 1, 3]))
+  print (Sum 3 :: Sum Int)
+--- output
+5050
+[2,3,4]
+(55,120)
+(True,False)
+([3,2,1],"ollhe")
+6
+(Just 7,[1,3])
+Sum {getSum = 3}
+=== i4 classes and exceptions
+import Control.Exception
+newtype Meters = Meters Double deriving (Eq, Ord, Show)
+class Unit u where { amount :: u -> Double; make :: Double -> u }
+instance Unit Meters where { amount (Meters d) = d; make = Meters }
+instance Num Meters where
+  Meters a + Meters b = Meters (a + b)
+  Meters a * Meters b = Meters (a * b)
+  abs (Meters a) = Meters (abs a)
+  signum (Meters a) = Meters (signum a)
+  negate (Meters a) = Meters (negate a)
+  fromInteger = Meters . fromInteger
+newtype Oops = Oops String deriving Show
+instance Exception Oops
+main :: IO ()
+main = do
+  print (sum [Meters 1.5, 2], amount (make 3 + 4 :: Meters))
+  r <- try (throwIO (Oops "no")) :: IO (Either Oops ())
+  print r
+  r2 <- try (throwIO (Oops "late") :: IO Int)
+  case r2 of { Left (Oops m) -> putStrLn m; Right n -> print n }
+--- output
+(Meters 3.5,7.0)
+Left (Oops "no")
+late
+=== i4 quantified fields
+{-# LANGUAGE RankNTypes #-}
+newtype Shower = Shower { run :: forall a. Show a => a -> String }
+newtype Pick = Pick { pick :: forall a. a -> a -> a }
+newtype Nat f g = Nat { nat :: forall a. f a -> g a }
+twice :: Shower -> (String, String)
+twice (Shower f) = (f (1 :: Int), f "s")
+main :: IO ()
+main = do
+  let s = Shower show
+  print (twice s, run s 'c', run (s {run = \x -> show [x]}) True)
+  print (pick (Pick const) 'a' 'b', pick (Pick (\_ y -> y)) (1 :: Int) 2)
+  print (nat (Nat (\m -> maybe [] pure m)) (Just 'x'))
+--- output
+(("1","\"s\""),"'c'","[True]")
+('a',2)
+"x"
+=== i2 later alternatives force
+import Control.Exception
+newtype M a = M a
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (\(ErrorCall m) -> m) show r) }
+no :: Bool
+no = length "ab" > 2
+main :: IO ()
+main = do
+  go (case error "a" of { x | no -> 1; M () -> 2 })
+  go (case error "b" of { M _ | no -> 1; M (M ()) -> 2 })
+  go (case error "c" of { M _ | no -> 1; M (M _) -> 2 })
+  go (case error "d" of { M () -> 1 })
+  go (case error "e" of { M _ | no -> 1; M (Just _) -> 2; M Nothing -> 3 })
+--- output
+a
+b
+2
+d
+e
