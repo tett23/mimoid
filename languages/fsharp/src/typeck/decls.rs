@@ -1,0 +1,686 @@
+//! The types that the declarations of a file give (ADR 0303).
+
+use super::patterns::split_path;
+use super::{Expected, Infer, Kind, TypeDef, UNIT, tuple};
+use crate::lower::{
+    ParsedMemberHead, collect_type_member_defns, find_first_token_kind, is_fn_binding,
+    nested_module, parse_member_binding_head, short_type_name,
+};
+use mimoid_lang_common::infer::{DataCase, DataType, Scheme, free_metas};
+use mimoid_lang_common::names::ModulePath;
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A `type` declaration while its group is inferred.
+struct Declared<'a> {
+    node: &'a CstNode,
+    /// The path of the type, when its definition is in this file.
+    path: Option<String>,
+    name: String,
+    /// The type of `this`.
+    this: Ty,
+    params: Vec<String>,
+    /// The types that the names of the type parameters stand for.
+    type_vars: BTreeMap<String, Ty>,
+    /// The type of the parameters of the primary constructor.
+    ctor: Ty,
+    members: Vec<Member<'a>>,
+}
+
+struct Member<'a> {
+    core: &'a CstNode,
+    name: String,
+    is_static: bool,
+    ty: Ty,
+    type_vars: BTreeMap<String, Ty>,
+}
+
+impl Infer<'_> {
+    /// Infer the declarations of the module or namespace `path`.
+    pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
+        let saved = self.names.enter_module(path, decls);
+        for d in decls {
+            if let Some(item) = d
+                .child_rule("ModuleDeclCore")
+                .and_then(|core| core.children.iter().find(|c| !c.is_token))
+            {
+                self.type_vars.clear();
+                self.declaration(d, item);
+            }
+        }
+        self.names.leave_module(saved);
+    }
+
+    fn declaration(&mut self, d: &CstNode, item: &CstNode) {
+        match item.kind.as_str() {
+            "OpenDecl" => {
+                self.opens_generic_collections |=
+                    item.collect_text().contains("System.Collections.Generic");
+                // An unknown module is an error of the lowering.
+                let _ = self.names.open_module(item);
+            }
+            "TypeDefns" => self.type_group(&item.find_all("TypeDefn")),
+            "ModuleDefn" => {
+                if let Some((name, inner, _)) = nested_module(d) {
+                    let path = self.names.module_path.child(&name);
+                    self.module(path, &inner);
+                }
+            }
+            "LetDecl" => {
+                if let Some(la) = item.child_rule("LetAt") {
+                    self.top_level_let(la);
+                }
+            }
+            "SeqItem" => {
+                self.expr(item, Expected::Nothing);
+            }
+            "ValSig" => {
+                if let (Some(name), Some(t)) = (
+                    item.child_rule("IdentOrOp"),
+                    item.child_rule("TypeWithConstraints"),
+                ) {
+                    let ty = self.annotation(t);
+                    let scheme = self.generalize(&ty, false);
+                    let sym = self.names.top_sym(name.collect_text().trim());
+                    self.file.values.insert(sym, scheme);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Keep the types that a top-level definition shares with what follows it.
+    fn define(&mut self, sym: String, scheme: Scheme) {
+        self.share(&scheme.ty);
+        self.file.values.insert(sym, scheme);
+    }
+
+    /// Keep what is not solved in the type of a definition from being generalized.
+    fn share(&mut self, ty: &Ty) {
+        let mut metas = Vec::new();
+        free_metas(&self.s, ty, &mut metas);
+        if !metas.is_empty() {
+            self.shared.push(ty.clone());
+        }
+    }
+
+    fn top_level_let(&mut self, la: &CstNode) {
+        let bindings = la.child_rules("Binding");
+        let recursive = la.has_token("rec") || bindings.len() > 1;
+        let functions: Vec<(&CstNode, String, Ty)> = bindings
+            .iter()
+            .filter(|b| is_fn_binding(b))
+            .filter_map(|&b| {
+                let sym = self.names.top_sym(&Self::function_name(b)?);
+                Some((b, sym, self.s.fresh()))
+            })
+            .collect();
+        let shared = self.shared.len();
+        if recursive {
+            for (_, sym, t) in &functions {
+                self.shared.push(t.clone());
+                self.file
+                    .values
+                    .insert(sym.clone(), Scheme::mono(t.clone()));
+            }
+        }
+        for (b, sym, t) in &functions {
+            let result = self.active_cases(sym);
+            let f = self.function(b);
+            if let Some((cases, params)) = result {
+                let probable = Ty::arrows((0..params).map(|_| self.s.fresh()).collect(), cases);
+                self.same(b, &f, &probable);
+            }
+            self.same(b, t, &f);
+        }
+        self.shared.truncate(shared);
+        for (b, sym, t) in functions {
+            let scheme = self.generalize(&t, b.has_token("inline"));
+            self.define(sym, scheme);
+        }
+        for b in bindings.into_iter().filter(|b| !is_fn_binding(b)) {
+            for (name, scheme) in self.value_binding(b) {
+                let sym = self.names.top_sym(&name);
+                self.define(sym, scheme);
+            }
+        }
+    }
+
+    /// The type of the cases of the complete active pattern that the function `sym` defines
+    /// (ADR 0063), and the number of the parameters of the function. The cases become the
+    /// constructors that the function returns.
+    fn active_cases(&mut self, sym: &str) -> Option<(Ty, usize)> {
+        let cases: Vec<(String, usize, usize)> = self
+            .names
+            .active_cases
+            .values()
+            .filter(|c| c.fn_sym == sym)
+            .filter_map(|c| {
+                let (ctor, _, arity) = c.ctor.as_ref()?;
+                Some((ctor.clone(), *arity, c.params))
+            })
+            .collect();
+        let params = cases.first()?.2;
+        let short = |s: &String| -> String {
+            self.names
+                .active_cases
+                .iter()
+                .find(|(_, c)| c.ctor.as_ref().is_some_and(|(ctor, ..)| ctor == s))
+                .map(|(n, _)| n.clone())
+                .unwrap_or_default()
+        };
+        let names: Vec<String> = cases.iter().map(|(c, ..)| short(c)).collect();
+        let parts: Vec<Ty> = cases.iter().map(|_| self.s.fresh()).collect();
+        let head = Ty::con(&format!("active:{sym}|{}", names.join("|")));
+        let ty = Ty::apps(head, parts.clone());
+        for ((ctor, arity, _), part) in cases.into_iter().zip(parts) {
+            let t = if arity == 0 {
+                ty.clone()
+            } else {
+                Ty::arrow(part, ty.clone())
+            };
+            self.file.values.insert(ctor, Scheme::mono(t));
+        }
+        Some((ty, params))
+    }
+
+    // Types ---------------------------------------------------------------------------
+
+    fn type_group(&mut self, defns: &[&CstNode]) {
+        let mut group: Vec<Declared> = defns.iter().filter_map(|td| self.declare(td)).collect();
+        // The other declarations of the group may use an abbreviation before its line.
+        let is_abbreviation = |d: &&mut Declared| abbreviated(d.node).is_some();
+        for d in group.iter_mut().filter(is_abbreviation) {
+            self.representation(d);
+        }
+        for d in group.iter_mut().filter(|d| !is_abbreviation(d)) {
+            self.representation(d);
+        }
+        for d in &mut group {
+            self.signatures_of(d);
+        }
+        for d in &group {
+            self.bodies_of(d);
+        }
+        for d in group {
+            self.generalize_members(d);
+        }
+    }
+
+    fn declare<'n>(&mut self, td: &'n CstNode) -> Option<Declared<'n>> {
+        let head = td.child_rule("TypeName")?;
+        let long = head
+            .child_rule("LongIdentNoSp")
+            .or_else(|| head.child_rule("LongIdent"))?
+            .collect_text();
+        let name = short_type_name(&long);
+        let mut own: Vec<String> = Vec::new();
+        for v in head.find_all("Typar") {
+            let v = v
+                .collect_text()
+                .trim()
+                .trim_start_matches(['\'', '^'])
+                .to_owned();
+            if !own.contains(&v) {
+                own.push(v);
+            }
+        }
+        let extended = td
+            .child_rule("TypeDefnRhs")
+            .is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
+        let path = if extended {
+            self.find_type(&split_path(long.split('<').next().unwrap_or(&long)))
+        } else {
+            Some(self.names.module_path.child(&name).dotted())
+        };
+        let params = match path.as_deref().and_then(|p| self.type_def(p)) {
+            Some(d) if extended => d.params.clone(),
+            _ => own.clone(),
+        };
+        let vars: Vec<Ty> = params.iter().map(|p| Ty::var(p)).collect();
+        let type_vars = own.into_iter().zip(vars.iter().cloned()).collect();
+        let this = match &path {
+            Some(p) => Ty::apps(Ty::con(p), vars),
+            None => Ty::Undetermined,
+        };
+        if let (Some(p), false) = (&path, extended) {
+            self.file.types.insert(
+                p.clone(),
+                TypeDef {
+                    params: params.clone(),
+                    ..TypeDef::default()
+                },
+            );
+        }
+        Some(Declared {
+            node: td,
+            path,
+            name,
+            this,
+            params,
+            type_vars,
+            ctor: Ty::con(UNIT),
+            members: Vec::new(),
+        })
+    }
+
+    /// The definition of the type of `d` in this file, to change it.
+    fn definition(&mut self, d: &Declared) -> Option<&mut TypeDef> {
+        let path = d.path.as_deref()?;
+        if !self.file.types.contains_key(path) {
+            // `type T with` adds to a type of another file.
+            let known = self.known.type_def(path)?.clone();
+            self.file.types.insert(path.to_owned(), known);
+        }
+        self.file.types.get_mut(path)
+    }
+
+    fn representation(&mut self, d: &Declared) {
+        let td = d.node;
+        self.type_vars = d.type_vars.clone();
+        if let Some(t) = abbreviated(td) {
+            let ty = self.annotation(t);
+            if let Some(def) = self.definition(d) {
+                def.kind = Kind::Abbreviation(ty);
+            }
+            return;
+        }
+        let Some(tr) = td
+            .child_rule("TypeDefnRhs")
+            .and_then(|r| r.child_rule("TypeBodyAt"))
+            .and_then(|b| b.child_rule("TypeRepr"))
+        else {
+            return;
+        };
+        let mut cases = tr.find_all("UnionCase");
+        if cases.is_empty()
+            && (tr.child_rule("UnionFields").is_some() || tr.child_rule("SConst").is_some())
+        {
+            cases.push(tr);
+        }
+        if cases.iter().any(|c| c.child_rule("SConst").is_some()) {
+            self.structure(d, Vec::new(), Kind::Enum);
+        } else if !cases.is_empty() {
+            let cases = cases
+                .into_iter()
+                .filter_map(|c| self.union_case(d, c))
+                .collect();
+            self.structure(d, cases, Kind::Union);
+        } else if let Some(fields) = tr
+            .child_rule("RecordRepr")
+            .and_then(|r| r.child_rule("RecordFieldsAt"))
+        {
+            let fields: Vec<(String, Ty)> = fields
+                .child_rules("RecordField")
+                .into_iter()
+                .filter_map(|f| {
+                    let name = find_first_token_kind(f, "IdentText")?.text.clone();
+                    let ty = self.annotation(f.child_rule("Type")?);
+                    Some((name, ty))
+                })
+                .collect();
+            let record = self.names.records.iter().rev().find(|r| r.name == d.name);
+            let case = record.map(|r| DataCase {
+                name: r.name.clone(),
+                symbol: r.ctor.clone(),
+                tag: r.tag,
+                fields: fields.clone(),
+            });
+            self.structure(d, case.into_iter().collect(), Kind::Record(fields));
+        }
+    }
+
+    /// Record how the values of the type of `d` are built.
+    fn structure(&mut self, d: &Declared, cases: Vec<DataCase>, kind: Kind) {
+        let compares_itself = d.node.child_rule("Attributes").is_some_and(|a| {
+            let text = a.collect_text();
+            [
+                "CustomEquality",
+                "ReferenceEquality",
+                "NoEquality",
+                "CustomComparison",
+                "NoComparison",
+            ]
+            .iter()
+            .any(|w| text.contains(w))
+        }) || collect_type_member_defns(d.node).iter().any(|m| {
+            m.find_first("MemberBinding").is_some_and(|b| {
+                b.collect_text()
+                    .split('=')
+                    .next()
+                    .is_some_and(|h| h.contains(".Equals"))
+            })
+        });
+        if let Some(path) = d.path.clone()
+            && !compares_itself
+        {
+            let params = d.params.clone();
+            self.file.data.insert(path, DataType { params, cases });
+        }
+        if let Some(def) = self.definition(d) {
+            def.kind = kind;
+        }
+    }
+
+    fn union_case(&mut self, d: &Declared, c: &CstNode) -> Option<DataCase> {
+        let name = find_first_token_kind(c, "IdentText")?.text.clone();
+        let (symbol, tag, _) = self
+            .names
+            .known_ctors
+            .get(&format!("{}.{name}", d.name))
+            .cloned()?;
+        let fields: Vec<(String, Ty)> = c
+            .child_rule("UnionFields")
+            .map(|f| f.child_rules("UnionField"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| {
+                let name = f
+                    .child_rule("IdentTok")
+                    .map(|n| n.collect_text().trim().to_owned())
+                    .unwrap_or_default();
+                let ty = f
+                    .child_rule("AppType")
+                    .map_or(Ty::Undetermined, |t| self.annotation(t));
+                (name, ty)
+            })
+            .collect();
+        let types: Vec<Ty> = fields.iter().map(|(_, t)| t.clone()).collect();
+        let ty = match (types.as_slice(), c.child_rule("Type")) {
+            (_, Some(_)) => Ty::Undetermined,
+            ([], None) => d.this.clone(),
+            ([one], None) => Ty::arrow(one.clone(), d.this.clone()),
+            _ => Ty::arrow(tuple(types), d.this.clone()),
+        };
+        let vars = d.params.clone();
+        self.file.values.insert(symbol.clone(), Scheme { vars, ty });
+        Some(DataCase {
+            name,
+            symbol,
+            tag,
+            fields,
+        })
+    }
+
+    /// The types that the heads of the members and the primary constructor give.
+    fn signatures_of(&mut self, d: &mut Declared) {
+        let mut overloaded = BTreeSet::new();
+        let cores: Vec<&CstNode> = collect_type_member_defns(d.node)
+            .into_iter()
+            .filter_map(|m| m.child_rule("MemberCore"))
+            .collect();
+        for core in &cores {
+            self.type_vars = d.type_vars.clone();
+            if let Some(i) = core.child_rule("InheritClause") {
+                let base = i.child_rule("Type").map(|t| self.annotation(t));
+                if let Some(def) = self.definition(d) {
+                    def.base = base;
+                }
+                continue;
+            }
+            let Some((name, ty)) = self.signature(core) else {
+                continue;
+            };
+            if d.members.iter().any(|m| m.name == name) {
+                overloaded.insert(name.clone());
+            }
+            d.members.push(Member {
+                core,
+                name,
+                is_static: core.has_token("static"),
+                ty,
+                type_vars: std::mem::take(&mut self.type_vars),
+            });
+        }
+        let members: Vec<(String, bool, Scheme)> = d
+            .members
+            .iter()
+            .map(|m| {
+                let ty = if overloaded.contains(&m.name) {
+                    Ty::Undetermined
+                } else {
+                    m.ty.clone()
+                };
+                let vars = d.params.clone();
+                (m.name.clone(), m.is_static, Scheme { vars, ty })
+            })
+            .collect();
+        for (name, is_static, scheme) in members {
+            if is_static {
+                let sym = self.names.top_sym(&format!("{}.{name}", d.name));
+                self.file.values.insert(sym, scheme.clone());
+            }
+            if let Some(def) = self.definition(d) {
+                def.members.insert(name, scheme);
+            }
+        }
+        // Other constructors take other arguments.
+        let others = cores.iter().any(|c| c.child_rule("CtorBody").is_some());
+        let primary = d.node.child_rule("PrimaryCtor");
+        if primary.is_none() && !others {
+            return;
+        }
+        if primary.is_some_and(|p| p.child_rule("Pattern").is_some()) {
+            d.ctor = self.s.fresh();
+        }
+        let arg = if others {
+            Ty::Undetermined
+        } else {
+            d.ctor.clone()
+        };
+        let sym = self.names.top_sym(&d.name);
+        let scheme = Scheme {
+            vars: d.params.clone(),
+            ty: Ty::arrow(arg, d.this.clone()),
+        };
+        self.file.values.insert(sym, scheme);
+    }
+
+    /// The name of a member and the type that its head gives.
+    fn signature(&mut self, core: &CstNode) -> Option<(String, Ty)> {
+        if let Some(p) = core.child_rule("AutoProperty") {
+            let name = find_first_token_kind(p, "IdentText")?.text.clone();
+            let ty = match p.child_rule("Type") {
+                Some(t) => self.annotation(t),
+                None => self.s.fresh(),
+            };
+            return Some((name, ty));
+        }
+        if let Some(a) = core.child_rule("AbstractSig") {
+            let name = a.child_rule("IdentOrOp")?.collect_text().trim().to_owned();
+            return Some((name, self.annotation(a.child_rule("TypeWithConstraints")?)));
+        }
+        if let Some(b) = core.child_rule("MemberBinding") {
+            let head = parse_member_binding_head(b, core.has_token("static"))?;
+            let params = head.param_aps.iter().map(|_| self.s.fresh()).collect();
+            let result = match annotated_result(b) {
+                Some(t) => self.annotation(t),
+                None => self.s.fresh(),
+            };
+            return Some((member_name(&head), Ty::arrows(params, result)));
+        }
+        // `val x: T`
+        let name = core
+            .child_rule("IdentTok")?
+            .collect_text()
+            .trim()
+            .to_owned();
+        Some((name, self.annotation(core.child_rule("Type")?)))
+    }
+
+    fn bodies_of(&mut self, d: &Declared) {
+        let mark = self.locals.len();
+        self.type_vars = d.type_vars.clone();
+        if let Some(p) = d
+            .node
+            .child_rule("PrimaryCtor")
+            .and_then(|c| c.child_rule("Pattern"))
+        {
+            self.pattern(p, &d.ctor);
+        }
+        if let Some(this) = d.node.child_rule("IdentTok") {
+            let this = this.collect_text().trim().to_owned();
+            self.locals.push((this, Scheme::mono(d.this.clone())));
+        }
+        let cores: Vec<&CstNode> = collect_type_member_defns(d.node)
+            .into_iter()
+            .filter_map(|m| m.child_rule("MemberCore"))
+            .collect();
+        for core in &cores {
+            if let Some(la) = core.child_rule("LetAt") {
+                self.let_at(la);
+            } else if let Some(b) = core.child_rule("BlockAt") {
+                self.expr(b, Expected::Nothing);
+            } else if let Some(arg) = core
+                .child_rule("InheritClause")
+                .and_then(|i| i.child_rule("Atomic"))
+            {
+                self.expr(arg, Expected::Nothing);
+            }
+        }
+        for core in &cores {
+            if core.has_token("interface")
+                && let Some(t) = core.child_rule("Type")
+                && let Some(members) = core.child_rule("MembersAt")
+            {
+                self.type_vars = d.type_vars.clone();
+                let interface = self.annotation(t);
+                self.implementations(members, &interface, &d.this);
+            }
+        }
+        for m in &d.members {
+            self.type_vars = m.type_vars.clone();
+            if let Some(p) = m.core.child_rule("AutoProperty") {
+                let t = self.body(p.child_rule("Block"), None);
+                self.same(p, &m.ty, &t);
+            } else if let Some(b) = m.core.child_rule("MemberBinding") {
+                self.member_body(b, m.is_static, &d.this, &m.ty);
+            }
+        }
+        self.locals.truncate(mark);
+    }
+
+    /// Check the body of a member against its type.
+    fn member_body(&mut self, b: &CstNode, is_static: bool, this: &Ty, ty: &Ty) {
+        let Some(head) = parse_member_binding_head(b, is_static) else {
+            return;
+        };
+        let mark = self.locals.len();
+        if let Some(name) = &head.self_name {
+            self.locals.push((name.clone(), Scheme::mono(this.clone())));
+        }
+        let mut rest = self.s.shallow(ty);
+        for p in &head.param_aps {
+            let (dom, cod) = match rest {
+                Ty::Pi { dom, cod, .. } => (*dom, self.s.shallow(&cod)),
+                _ => (Ty::Undetermined, Ty::Undetermined),
+            };
+            self.pattern(p, &dom);
+            rest = cod;
+        }
+        let blocks: Vec<&CstNode> = match b.child_rule("Block") {
+            Some(b) => vec![b],
+            None => {
+                for a in b.child_rules("Accessor") {
+                    self.accessor(a);
+                }
+                Vec::new()
+            }
+        };
+        for body in blocks {
+            match self.s.shallow(&rest) {
+                Ty::Meta(m) => {
+                    let t = self.expr(body, Expected::Nothing);
+                    self.same(body, &Ty::Meta(m), &t);
+                }
+                t => {
+                    self.expr(body, Expected::Want(&t));
+                }
+            }
+        }
+        self.locals.truncate(mark);
+    }
+
+    /// `get () = ...` and `set v = ...`
+    fn accessor(&mut self, a: &CstNode) {
+        let mark = self.locals.len();
+        for p in a
+            .child_rule("HeadPattern")
+            .and_then(|h| h.find_first("PatternApp"))
+            .map(|p| p.child_rules("AtomicPattern"))
+            .unwrap_or_default()
+        {
+            let t = self.s.fresh();
+            self.pattern(p, &t);
+        }
+        self.body(a.child_rule("Block"), None);
+        self.locals.truncate(mark);
+    }
+
+    /// Check the members of an implementation of `interface` in a value of the type `this`.
+    pub(super) fn implementations(&mut self, members: &CstNode, interface: &Ty, this: &Ty) {
+        for core in members
+            .child_rules("MemberDefn")
+            .into_iter()
+            .filter_map(|m| m.child_rule("MemberCore"))
+        {
+            let Some(b) = core.child_rule("MemberBinding") else {
+                continue;
+            };
+            let interface = self.s.shallow(interface);
+            let ty = parse_member_binding_head(b, false)
+                .and_then(|h| self.member_type(&interface, &member_name(&h)))
+                .unwrap_or(Ty::Undetermined);
+            self.member_body(b, false, this, &ty);
+        }
+    }
+
+    fn generalize_members(&mut self, d: Declared) {
+        for m in &d.members {
+            let generalized = self.generalize(&m.ty, m.core.has_token("inline"));
+            let Some(def) = self.definition(&d) else {
+                return;
+            };
+            let Some(scheme) = def.members.get_mut(&m.name) else {
+                continue;
+            };
+            if scheme.ty == Ty::Undetermined {
+                continue;
+            }
+            scheme.ty = generalized.ty;
+            scheme.vars.extend(generalized.vars);
+            let scheme = scheme.clone();
+            if m.is_static {
+                let sym = self.names.top_sym(&format!("{}.{}", d.name, m.name));
+                self.define(sym, scheme);
+            } else {
+                self.share(&scheme.ty);
+            }
+        }
+        self.share(&d.ctor);
+    }
+}
+
+fn member_name(head: &ParsedMemberHead) -> String {
+    head.mname.clone()
+}
+
+/// The annotation of the result of a member.
+fn annotated_result(b: &CstNode) -> Option<&CstNode> {
+    b.child_rule("HeadPattern")?
+        .find_first("PatternTyped")?
+        .child_rule("TypeWithConstraints")
+}
+
+/// The type that a declaration abbreviates.
+fn abbreviated(td: &CstNode) -> Option<&CstNode> {
+    let repr = td
+        .child_rule("TypeDefnRhs")?
+        .child_rule("TypeBodyAt")?
+        .child_rule("TypeRepr")?;
+    if repr.has_token("delegate") {
+        return None;
+    }
+    repr.child_rule("Type")
+}

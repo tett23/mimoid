@@ -1,0 +1,1901 @@
+//! The types of expressions (ADR 0303).
+
+use super::patterns::split_path;
+use super::syntax::{
+    constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
+};
+use super::{
+    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, INT, Infer, Kind, LIST, OPTION, SEQ, STRING, Scheme,
+    UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
+};
+use crate::lower::{
+    atomic_base_ident, atomic_simple_path, compare_precedence, dot_target_name, is_fn_binding,
+};
+use mimoid_lang_common::ast_kit::fold_infix;
+use mimoid_lang_common::infer::place_of;
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::BTreeMap;
+
+/// The operands and operators of a `CompareExpr` by precedence.
+#[derive(Clone)]
+enum Infix<'a> {
+    Operand(&'a CstNode),
+    Apply(Box<Infix<'a>>, String, Box<Infix<'a>>),
+}
+
+impl<'a> Infix<'a> {
+    fn first(&self) -> &'a CstNode {
+        match self {
+            Infix::Operand(n) => n,
+            Infix::Apply(l, ..) => l.first(),
+        }
+    }
+
+    /// The expression that the tree is, when it has no operator.
+    fn operand(&self) -> Option<&'a CstNode> {
+        match self {
+            Infix::Operand(n) => Some(n),
+            Infix::Apply(..) => None,
+        }
+    }
+
+    fn last(&self) -> &'a CstNode {
+        match self {
+            Infix::Operand(n) => n,
+            Infix::Apply(.., r) => r.last(),
+        }
+    }
+}
+
+/// Where the items of a comprehension go.
+#[derive(Clone)]
+enum Sink {
+    /// The items of a list, array or sequence; `implicit` when it has no `yield`.
+    Items { item: Ty, implicit: bool },
+    /// The members of a builder of the type.
+    Builder(Ty),
+}
+
+const FORMATS: [&str; 7] = [
+    "printfn",
+    "printf",
+    "eprintfn",
+    "eprintf",
+    "sprintf",
+    "failwithf",
+    "invalidOpf",
+];
+
+impl Infer<'_> {
+    /// The type of the expression `node`, recorded at its place.
+    pub(super) fn expr(&mut self, node: &CstNode, expected: Expected) -> Ty {
+        let core = core_of(node);
+        let ty = self.core(core, expected);
+        let ty = match expected {
+            Expected::Want(w) => self.convert(core, w, &ty),
+            _ => ty,
+        };
+        self.record(node, &ty);
+        ty
+    }
+
+    /// Record the type of `node` and of the expressions that it wraps.
+    fn record(&mut self, node: &CstNode, ty: &Ty) {
+        for n in std::iter::successors(Some(node), |c| wrapped(c)) {
+            self.table.record(place_of(n), ty.clone());
+        }
+    }
+
+    fn want(&mut self, node: &CstNode, ty: &Ty) {
+        self.expr(node, Expected::Want(ty));
+    }
+
+    /// The type of an expression whose value is that of an enclosing expression: the type
+    /// that the context needs, if it needs one.
+    fn tail(&mut self, node: &CstNode, expected: Expected) -> Ty {
+        let ty = self.expr(node, expected);
+        match expected {
+            Expected::Want(w) => w.clone(),
+            _ => ty,
+        }
+    }
+
+    fn core(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        match n.kind.as_str() {
+            "BlockAt" | "ValueAt" => self.items(&n.child_rules("SeqItem"), expected),
+            "SeqItem" => self.items(&[n], expected),
+            "TypedExpr" => match (
+                n.child_rule("AssignExpr"),
+                n.child_rule("TypeWithConstraints"),
+            ) {
+                (Some(e), Some(a)) => {
+                    let ty = self.annotation(a);
+                    self.want(e, &ty);
+                    ty
+                }
+                _ => Ty::Undetermined,
+            },
+            "AssignExpr" => self.assignment(n),
+            "TupleExpr" => self.tuple(n, expected),
+            "RangeExpr" => {
+                let int = self.number(INT);
+                for b in n.child_rules("OrExpr") {
+                    self.want(b, &int);
+                }
+                of(SEQ, int)
+            }
+            "OrExpr" | "AndExpr" => {
+                let bool = Ty::con(BOOL);
+                for kind in ["AndExpr", "CompareExpr"] {
+                    for e in n.child_rules(kind) {
+                        self.want(e, &bool);
+                    }
+                }
+                bool
+            }
+            "CompareExpr" => self.comparisons(n, expected),
+            "HatExpr" => self.hat(n, expected),
+            "ConsExpr" => {
+                let (Some(head), Some(tail)) =
+                    (n.child_rule("TypeTestExpr"), n.child_rule("ConsExpr"))
+                else {
+                    return Ty::Undetermined;
+                };
+                let item = self.s.fresh();
+                let list = of(LIST, item.clone());
+                if let Expected::Hint(e) | Expected::Want(e) = expected {
+                    self.hint(&list, e);
+                }
+                self.first_want(head, &item);
+                self.want(tail, &list);
+                list
+            }
+            "TypeTestExpr" => {
+                if let Some(e) = n.child_rule("AddExpr") {
+                    self.expr(e, Expected::Nothing);
+                }
+                Ty::con(BOOL)
+            }
+            "AddExpr" => self.arithmetic(n, "MulExpr", "AddOp"),
+            "MulExpr" => self.arithmetic(n, "PowExpr", "MulOp"),
+            "PowExpr" => self.power(n),
+            "PrefixExpr" => {
+                let (Some(op), Some(e)) = (n.child_rule("PrefixOp"), n.child_rule("PrefixExpr"))
+                else {
+                    return Ty::Undetermined;
+                };
+                self.prefix(n, op.collect_text().trim(), e)
+            }
+            "ArgExpr" => {
+                let (Some(op), Some(e)) =
+                    (n.child_rule("AdjacentPrefixOp"), n.child_rule("Atomic"))
+                else {
+                    return Ty::Undetermined;
+                };
+                self.prefix(n, op.collect_text().trim(), e)
+            }
+            "KeywordExpr" => self.keyword(n, expected),
+            "AppExpr" => self.application(n, expected),
+            "AppHead" => self.app_head(n),
+            "Atomic" => self.atomic(n, expected),
+            "AtomCore" => self.atom(n, expected),
+            _ => self.undetermined(n, format!("the form `{}`", n.kind)),
+        }
+    }
+
+    /// Check an expression against a type that may still be unsolved: then the type of the
+    /// expression solves it.
+    fn first_want(&mut self, node: &CstNode, ty: &Ty) {
+        if self.is_unsolved(ty) {
+            let t = self.expr(node, Expected::Nothing);
+            self.same(node, ty, &t);
+        } else {
+            self.want(node, ty);
+        }
+    }
+
+    fn items(&mut self, items: &[&CstNode], expected: Expected) -> Ty {
+        let mark = self.locals.len();
+        let mut result = Ty::con(UNIT);
+        for (i, item) in items.iter().enumerate() {
+            let last = i + 1 == items.len();
+            result = Ty::con(UNIT);
+            if let Some(la) = item.child_rule("LetAt") {
+                self.let_at(la);
+                if let Some(body) = item.child_rule("BlockAt") {
+                    result = self.expr(body, expected);
+                    break;
+                }
+            } else if let Some(e) = item.child_rule("TypedExpr") {
+                let plain = is_plain(item);
+                let t = self.expr(
+                    e,
+                    if last && plain {
+                        expected
+                    } else {
+                        Expected::Nothing
+                    },
+                );
+                result = if plain { t } else { Ty::Undetermined };
+            } else if let Some(b) = item.child_rule("BlockAt") {
+                self.expr(b, Expected::Nothing);
+            }
+        }
+        self.locals.truncate(mark);
+        result
+    }
+
+    fn assignment(&mut self, n: &CstNode) -> Ty {
+        let (Some(target), Some(value)) = (n.child_rule("TupleExpr"), n.child_rule("AssignExpr"))
+        else {
+            return Ty::Undetermined;
+        };
+        let t = self.expr(target, Expected::Nothing);
+        if n.has_token(":=") {
+            let item = self.s.fresh();
+            self.same(n, &t, &of("ref", item.clone()));
+            self.first_want(value, &item);
+        } else {
+            self.first_want(value, &t);
+        }
+        Ty::con(UNIT)
+    }
+
+    fn tuple(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let items = n.child_rules("RangeExpr");
+        let wanted: Option<Vec<Ty>> = match expected {
+            Expected::Hint(e) | Expected::Want(e) => tuple_items(&self.s.shallow(e))
+                .filter(|ts| ts.len() == items.len())
+                .map(|ts| ts.into_iter().cloned().collect()),
+            Expected::Nothing => None,
+        };
+        let types = items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| match (&wanted, expected) {
+                (Some(ts), Expected::Want(_)) => self.tail(e, Expected::Want(&ts[i])),
+                (Some(ts), _) => self.expr(e, Expected::Hint(&ts[i])),
+                (None, _) => self.expr(e, Expected::Nothing),
+            })
+            .collect();
+        tuple(types)
+    }
+
+    // Operators -----------------------------------------------------------------------
+
+    /// The type of a symbolic function that the inputs define, applied to `l` and `r`.
+    fn defined_operator(&mut self, n: &CstNode, op: &str, l: &Ty, r: &Ty) -> Option<Ty> {
+        let f = self.path_type(&[format!("({op})")])?;
+        let result = self.s.fresh();
+        let used = Ty::arrows(vec![l.clone(), r.clone()], result.clone());
+        Some(if self.same(n, &f, &used) {
+            result
+        } else {
+            Ty::Undetermined
+        })
+    }
+
+    /// The common type of the operands of an operator that takes two values of one type.
+    /// An operand of an undetermined type has the type of the other one.
+    fn operands(
+        &mut self,
+        n: &CstNode,
+        l: (&Ty, Option<&CstNode>),
+        r: (&Ty, Option<&CstNode>),
+    ) -> Ty {
+        let (a, b) = (self.s.shallow(l.0), self.s.shallow(r.0));
+        let one_type = |t: &Ty| {
+            is_integer(t)
+                || matches!(t, Ty::Con(c) if [FLOAT, STRING, BOOL, CHAR].contains(&c.as_str()))
+        };
+        match (&a, &b) {
+            (Ty::Undetermined, t) if one_type(t) => {
+                l.1.into_iter().for_each(|n| self.record(n, t));
+                b
+            }
+            (t, Ty::Undetermined) if one_type(t) => {
+                r.1.into_iter().for_each(|n| self.record(n, t));
+                a
+            }
+            (Ty::Undetermined, _) | (_, Ty::Undetermined) => Ty::Undetermined,
+            // The lowering converts the other operand.
+            (x, y) if *x == Ty::con(FLOAT) && is_integer(y) => a,
+            (x, y) if is_integer(x) && *y == Ty::con(FLOAT) => b,
+            (x, y) if is_integer(x) && is_integer(y) => a,
+            _ => {
+                if self.same(n, &a, &b) {
+                    a
+                } else {
+                    Ty::Undetermined
+                }
+            }
+        }
+    }
+
+    /// The type of `l op r`, and the restriction to numbers when neither type is known.
+    fn arithmetic_result(
+        &mut self,
+        n: &CstNode,
+        op: &str,
+        l: (&Ty, Option<&CstNode>),
+        r: (&Ty, Option<&CstNode>),
+    ) -> Ty {
+        for t in [l.0, r.0] {
+            let t = self.s.shallow(t);
+            if let Some(c) = t.head_con().map(str::to_owned)
+                && self.type_def(&c).is_some()
+            {
+                // An operator that the type defines
+                let f = self.member_type(&t, &format!("({op})"));
+                let result = self.s.fresh();
+                let args = tuple(vec![l.0.clone(), r.0.clone()]);
+                return match f {
+                    Some(f) if self.same(n, &f, &Ty::arrow(args, result.clone())) => result,
+                    _ => self.undetermined(n, format!("the operator `{op}` of `{c}`")),
+                };
+            }
+        }
+        let t = self.operands(n, l, r);
+        if self.is_unsolved(&t) {
+            self.restricted.push((t.clone(), INT));
+        }
+        t
+    }
+
+    fn arithmetic(&mut self, n: &CstNode, operand: &str, operator: &str) -> Ty {
+        let operands = n.child_rules(operand);
+        let Some((first, rest)) = operands.split_first() else {
+            return Ty::Undetermined;
+        };
+        let mut ty = self.expr(first, Expected::Nothing);
+        let mut left = Some(*first);
+        for (op, right) in n.child_rules(operator).into_iter().zip(rest) {
+            let r = self.expr(right, Expected::Nothing);
+            let text = op.collect_text();
+            let op = text.trim();
+            ty = match op {
+                "+" | "-" | "*" | "/" | "%" => {
+                    let t = self.arithmetic_result(n, op, (&ty, left), (&r, Some(right)));
+                    self.choose_by(n, op, &t);
+                    t
+                }
+                "mod" | "land" | "lor" | "lxor" => self.operands(n, (&ty, left), (&r, Some(right))),
+                _ => match self.defined_operator(n, op, &ty, &r) {
+                    Some(t) => t,
+                    None => self.undetermined(n, format!("the operator `{op}`")),
+                },
+            };
+            left = None;
+        }
+        ty
+    }
+
+    fn power(&mut self, n: &CstNode) -> Ty {
+        let (Some(base), Some(op), Some(exponent)) = (
+            n.child_rule("PrefixExpr"),
+            n.child_rule("PowOp"),
+            n.child_rule("PowExpr"),
+        ) else {
+            return Ty::Undetermined;
+        };
+        let l = self.expr(base, Expected::Nothing);
+        let r = self.expr(exponent, Expected::Nothing);
+        if op.collect_text().trim() == "**" {
+            let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
+            if self.is_unsolved(&t) {
+                self.restricted.push((t.clone(), FLOAT));
+            }
+            t
+        } else {
+            l
+        }
+    }
+
+    fn prefix(&mut self, n: &CstNode, op: &str, operand: &CstNode) -> Ty {
+        let t = self.expr(operand, Expected::Nothing);
+        match op {
+            "-" | "+" => {
+                if self.is_unsolved(&t) {
+                    self.restricted.push((t.clone(), INT));
+                }
+                if op == "-" {
+                    self.choose_by(n, "-", &t);
+                }
+                t
+            }
+            "!" => {
+                let item = self.s.fresh();
+                // The lowering reads `!` of a boolean as `not`.
+                match self.s.shallow(&t) {
+                    Ty::Con(c) if c == BOOL => t,
+                    _ if self.same(n, &t, &of("ref", item.clone())) => item,
+                    _ => Ty::Undetermined,
+                }
+            }
+            _ => self.undetermined(n, format!("the operator `{op}`")),
+        }
+    }
+
+    fn comparisons(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let operands = n.child_rules("HatExpr");
+        let operators = n.child_rules("CompareOp");
+        let casts = n.child_rules("AppType");
+        if let Some(target) = casts.last() {
+            for e in operands {
+                self.expr(e, Expected::Nothing);
+            }
+            return if operators.is_empty() {
+                self.annotation(target)
+            } else {
+                self.undetermined(n, "a cast inside operators".to_owned())
+            };
+        }
+        let Some((first, rest)) = operands.split_first() else {
+            return Ty::Undetermined;
+        };
+        let rest: Vec<(String, Infix)> = operators
+            .iter()
+            .zip(rest)
+            .map(|(op, e)| (op.collect_text().trim().to_owned(), Infix::Operand(e)))
+            .collect();
+        let tree = fold_infix(
+            Infix::Operand(first),
+            &rest,
+            1,
+            &mut 0,
+            &compare_precedence,
+            &mut |l, op, r| Infix::Apply(Box::new(l), op.to_owned(), Box::new(r)),
+        );
+        self.infix(n, &tree, expected)
+    }
+
+    /// The type of a tree of operators, recorded at the place from its first to its last
+    /// operand.
+    fn infix(&mut self, n: &CstNode, tree: &Infix, expected: Expected) -> Ty {
+        let Infix::Apply(l, op, r) = tree else {
+            return self.expr(tree.first(), expected);
+        };
+        let ty = self.infix_apply(n, l, op, r, expected);
+        let place = (place_of(tree.first()).0, place_of(tree.last()).1);
+        self.table.record(place, ty.clone());
+        ty
+    }
+
+    fn infix_apply(
+        &mut self,
+        n: &CstNode,
+        l: &Infix,
+        op: &str,
+        r: &Infix,
+        expected: Expected,
+    ) -> Ty {
+        match op {
+            "|>" => {
+                let arg = self.infix(n, l, Expected::Nothing);
+                let result = self.s.fresh();
+                self.hint_result(&result, expected);
+                let probable = Ty::arrow(arg.clone(), result);
+                let f = self.infix(n, r, Expected::Hint(&probable));
+                self.apply_type(n, &f, &[arg])
+            }
+            "<|" => {
+                let f = self.infix(n, l, Expected::Nothing);
+                match self.s.shallow(&f) {
+                    Ty::Pi { dom, cod, .. } => {
+                        self.hint_result(&cod, expected);
+                        self.infix(n, r, Expected::Want(&dom));
+                        *cod
+                    }
+                    f => {
+                        let arg = self.infix(n, r, Expected::Nothing);
+                        self.apply_type(n, &f, &[arg])
+                    }
+                }
+            }
+            ">>" | "<<" => {
+                let (first, second) = if op == ">>" { (l, r) } else { (r, l) };
+                let (a, b, c) = (self.s.fresh(), self.s.fresh(), self.s.fresh());
+                if let Expected::Hint(e) | Expected::Want(e) = expected {
+                    self.hint(&Ty::arrow(a.clone(), c.clone()), e);
+                }
+                let f = self.infix(n, first, Expected::Hint(&Ty::arrow(a, b.clone())));
+                let middle = self.s.fresh();
+                let arg = match self.s.shallow(&f) {
+                    Ty::Pi { dom, .. } => *dom,
+                    _ => middle,
+                };
+                let b = self.apply_type(n, &f, std::slice::from_ref(&arg));
+                let g = self.infix(n, second, Expected::Hint(&Ty::arrow(b.clone(), c)));
+                let c = self.apply_type(n, &g, &[b]);
+                Ty::arrow(arg, c)
+            }
+            "||" | "or" | "&&" | "&" => {
+                let bool = Ty::con(BOOL);
+                self.infix(n, l, Expected::Want(&bool));
+                self.infix(n, r, Expected::Want(&bool));
+                bool
+            }
+            _ => {
+                let a = self.infix(n, l, Expected::Nothing);
+                let b = self.infix(n, r, Expected::Hint(&a));
+                match op {
+                    "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
+                        let t = self.operands(n, (&a, l.operand()), (&b, r.operand()));
+                        self.choose_by(n, op, &t);
+                        Ty::con(BOOL)
+                    }
+                    "|||" | "&&&" => self.operands(n, (&a, None), (&b, None)),
+                    "<<<" | ">>>" => a,
+                    _ => match self.defined_operator(n, op, &a, &b) {
+                        Some(t) => t,
+                        None => self.undetermined(n, format!("the operator `{op}`")),
+                    },
+                }
+            }
+        }
+    }
+
+    fn hint_result(&mut self, result: &Ty, expected: Expected) {
+        if let Expected::Hint(e) | Expected::Want(e) = expected {
+            self.hint(result, e);
+        }
+    }
+
+    /// `@`, `^` and the operators that start with them.
+    fn hat(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let (Some(l), Some(op), Some(r)) = (
+            n.child_rule("ConsExpr"),
+            n.child_rule("HatOp"),
+            n.child_rule("HatExpr"),
+        ) else {
+            return Ty::Undetermined;
+        };
+        let text = op.collect_text();
+        match text.trim() {
+            "@" => {
+                let list = of(LIST, self.s.fresh());
+                self.hint_result(&list, expected);
+                self.want(l, &list);
+                self.want(r, &list);
+                list
+            }
+            op => {
+                let a = self.expr(l, Expected::Nothing);
+                let b = self.expr(r, Expected::Nothing);
+                match (op, self.defined_operator(n, op, &a, &b)) {
+                    (_, Some(t)) => t,
+                    ("^" | "^^^", None) => self.operands(n, (&a, Some(l)), (&b, Some(r))),
+                    _ => self.undetermined(n, format!("the operator `{op}`")),
+                }
+            }
+        }
+    }
+
+    // Keywords ------------------------------------------------------------------------
+
+    /// The type of a branch of an expression whose earlier branches have the type `joined`.
+    fn branch(&mut self, node: &CstNode, expected: Expected, joined: &mut Option<Ty>) {
+        if let Expected::Want(w) = expected {
+            self.want(node, w);
+            *joined = Some(w.clone());
+            return;
+        }
+        match joined {
+            Some(t) if !self.is_unsolved(t) => {
+                let t = t.clone();
+                self.want(node, &t);
+            }
+            _ => {
+                let t = self.expr(node, expected);
+                match joined {
+                    Some(j) => {
+                        let j = j.clone();
+                        self.same(node, &j, &t);
+                    }
+                    None if t != Ty::Undetermined => *joined = Some(t),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn keyword(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let nothing = Expected::Nothing;
+        if let Some(e) = n.child_rule("IfExpr") {
+            let mut joined = None;
+            let blocks = e.child_rules("BlockAt");
+            let elifs = e.child_rules("ElifBranch");
+            let conditions =
+                std::iter::once(blocks).chain(elifs.iter().map(|b| b.child_rules("BlockAt")));
+            for pair in conditions {
+                if let [c, body] = pair.as_slice() {
+                    self.want(c, &Ty::con(BOOL));
+                    self.branch(body, expected, &mut joined);
+                }
+            }
+            return match e
+                .child_rule("ElseBranch")
+                .and_then(|b| b.child_rule("BlockAt"))
+            {
+                Some(body) => {
+                    self.branch(body, expected, &mut joined);
+                    joined.unwrap_or(Ty::Undetermined)
+                }
+                None => Ty::con(UNIT),
+            };
+        }
+        if let Some(e) = n.child_rule("MatchExpr") {
+            let (Some(value), Some(clauses)) = (e.child_rule("BlockAt"), e.child_rule("Clauses"))
+            else {
+                return Ty::Undetermined;
+            };
+            let t = self.expr(value, nothing);
+            return self.clauses(clauses, &t, expected, None);
+        }
+        if let Some(e) = n.child_rule("TryExpr") {
+            let blocks = e.child_rules("BlockAt");
+            let mut joined = None;
+            if let Some(body) = blocks.first() {
+                self.branch(body, expected, &mut joined);
+            }
+            if let Some(clauses) = e.child_rule("Clauses") {
+                return self.clauses(clauses, &Ty::con(EXN), expected, joined);
+            }
+            if let Some(last) = blocks.get(1) {
+                self.expr(last, nothing);
+            }
+            return joined.unwrap_or(Ty::Undetermined);
+        }
+        if n.has_token("while") {
+            if let [c, body] = n.child_rules("BlockAt").as_slice() {
+                self.want(c, &Ty::con(BOOL));
+                self.expr(body, nothing);
+            }
+            return Ty::con(UNIT);
+        }
+        if let Some(e) = n.child_rule("ForExpr") {
+            let mark = self.locals.len();
+            self.for_variable(e);
+            if let Some(body) = e
+                .child_rule("ForBody")
+                .and_then(|b| b.child_rule("BlockAt"))
+            {
+                self.expr(body, nothing);
+            }
+            self.locals.truncate(mark);
+            return Ty::con(UNIT);
+        }
+        if let Some(la) = n.child_rule("LetAt") {
+            let mark = self.locals.len();
+            self.let_at(la);
+            let t = n
+                .child_rule("BlockAt")
+                .map_or(Ty::Undetermined, |b| self.tail(b, expected));
+            self.locals.truncate(mark);
+            return t;
+        }
+        let context = match expected {
+            Expected::Hint(e) | Expected::Want(e) => self.s.shallow(e),
+            Expected::Nothing => Ty::Undetermined,
+        };
+        if let Some(clauses) = n.child_rule("Clauses") {
+            let arg = self.s.fresh();
+            let result = self.s.fresh();
+            self.hint(&Ty::arrow(arg.clone(), result.clone()), &context);
+            let t = self.lambda_body(&result, expected, |s, e| s.clauses(clauses, &arg, e, None));
+            return Ty::arrow(arg, t);
+        }
+        if n.has_token("fun") {
+            return self.lambda(n, context, expected);
+        }
+        self.undetermined(n, "a keyword expression".to_owned())
+    }
+
+    /// The type of the body of a function whose context says that it returns `result`.
+    fn lambda_body(
+        &mut self,
+        result: &Ty,
+        expected: Expected,
+        body: impl FnOnce(&mut Self, Expected) -> Ty,
+    ) -> Ty {
+        match (expected, self.is_unsolved(result)) {
+            (Expected::Want(_), false) => {
+                body(self, Expected::Want(result));
+                result.clone()
+            }
+            (_, false) => body(self, Expected::Hint(result)),
+            _ => body(self, Expected::Nothing),
+        }
+    }
+
+    fn lambda(&mut self, n: &CstNode, context: Ty, expected: Expected) -> Ty {
+        let mark = self.locals.len();
+        let mut context = context;
+        let mut params = Vec::new();
+        for p in n.child_rules("AtomicPattern") {
+            let (dom, cod) = match context {
+                Ty::Pi { dom, cod, .. } => (*dom, self.s.shallow(&cod)),
+                _ => (Ty::Undetermined, Ty::Undetermined),
+            };
+            let t = if dom == Ty::Undetermined {
+                self.s.fresh()
+            } else {
+                dom
+            };
+            self.pattern(p, &t);
+            params.push(t);
+            context = cod;
+        }
+        let result = if context == Ty::Undetermined {
+            self.s.fresh()
+        } else {
+            context
+        };
+        let t = match n.child_rule("BlockAt") {
+            Some(body) => self.lambda_body(&result, expected, |s, e| s.expr(body, e)),
+            None => Ty::Undetermined,
+        };
+        self.locals.truncate(mark);
+        Ty::arrows(params, t)
+    }
+
+    fn clauses(
+        &mut self,
+        n: &CstNode,
+        value: &Ty,
+        expected: Expected,
+        mut joined: Option<Ty>,
+    ) -> Ty {
+        self.each_clause(n, value, |s, body| s.branch(body, expected, &mut joined));
+        joined.unwrap_or(Ty::Undetermined)
+    }
+
+    fn each_clause(&mut self, n: &CstNode, value: &Ty, mut body: impl FnMut(&mut Self, &CstNode)) {
+        for c in n
+            .child_rule("ClausesAt")
+            .map(|c| c.child_rules("Clause"))
+            .unwrap_or_default()
+        {
+            let mark = self.locals.len();
+            if let Some(p) = c.child_rule("Pattern") {
+                self.pattern(p, value);
+            }
+            if let Some(guard) = c.child_rule("TypedExpr") {
+                self.want(guard, &Ty::con(BOOL));
+            }
+            if let Some(b) = c.child_rule("BlockAt") {
+                body(self, b);
+            }
+            self.locals.truncate(mark);
+        }
+    }
+
+    /// Bind the variable of a `for` loop and check what it ranges over.
+    fn for_variable(&mut self, e: &CstNode) -> Ty {
+        let bounds = e.child_rules("TypedExpr");
+        let mut over = Ty::Undetermined;
+        let item = if bounds.is_empty() {
+            match e.child_rule("BlockAt") {
+                Some(b) => {
+                    over = self.expr(b, Expected::Nothing);
+                    self.item_of(b, &over)
+                }
+                None => Ty::Undetermined,
+            }
+        } else {
+            for b in bounds {
+                self.want(b, &Ty::con(INT));
+            }
+            Ty::con(INT)
+        };
+        if let Some(p) = e.child_rule("Pattern") {
+            self.pattern(p, &item);
+        }
+        over
+    }
+
+    /// The type of the items of a collection.
+    fn item_of(&mut self, node: &CstNode, ty: &Ty) -> Ty {
+        let t = self.s.shallow(ty);
+        for con in [LIST, ARRAY, SEQ, "Set"] {
+            if let Some(item) = argument_of(&t, con) {
+                return item.clone();
+            }
+        }
+        match &t {
+            Ty::Con(c) if c == STRING => Ty::con(CHAR),
+            Ty::Undetermined => t,
+            _ => self.undetermined(node, format!("the items of `{t}`")),
+        }
+    }
+
+    // Let bindings --------------------------------------------------------------------
+
+    pub(super) fn let_at(&mut self, la: &CstNode) {
+        let bindings = la.child_rules("Binding");
+        let recursive = la.has_token("rec") || bindings.len() > 1;
+        let mark = self.locals.len();
+        let functions: Vec<(&CstNode, String, Ty)> = bindings
+            .iter()
+            .filter(|b| is_fn_binding(b))
+            .map(|&b| {
+                (
+                    b,
+                    Self::function_name(b).unwrap_or_default(),
+                    self.s.fresh(),
+                )
+            })
+            .collect();
+        if recursive {
+            for (_, name, t) in &functions {
+                self.locals.push((name.clone(), Scheme::mono(t.clone())));
+            }
+        }
+        for (b, _, t) in &functions {
+            let f = self.function(b);
+            self.same(b, t, &f);
+        }
+        self.locals.truncate(mark);
+        let schemes: Vec<(String, Scheme)> = functions
+            .into_iter()
+            .map(|(b, name, t)| (name, self.generalize(&t, b.has_token("inline"))))
+            .collect();
+        self.locals.extend(schemes);
+        for b in bindings.into_iter().filter(|b| !is_fn_binding(b)) {
+            let bound = self.value_binding(b);
+            self.locals.extend(bound);
+        }
+    }
+
+    /// The name of the function that a binding defines.
+    pub(super) fn function_name(b: &CstNode) -> Option<String> {
+        crate::lower::parse_binding_head(b).map(|(name, ..)| name)
+    }
+
+    /// The variables of the pattern on the left of a value binding.
+    pub(super) fn value_binding(&mut self, b: &CstNode) -> Vec<(String, Scheme)> {
+        let t = self.s.fresh();
+        let mark = self.locals.len();
+        let pattern = b.child_rule("HeadPattern");
+        if let Some(p) = pattern {
+            self.pattern(p, &t);
+        }
+        let mut bound = self.locals.split_off(mark);
+        let Some(body) = b.child_rule("Block") else {
+            return bound;
+        };
+        if self.is_unsolved(&t) {
+            let value = self.expr(body, Expected::Nothing);
+            self.same(b, &t, &value);
+        } else {
+            self.want(body, &t);
+        }
+        if let [(name, scheme)] = bound.as_mut_slice()
+            && !b.has_token("mutable")
+            && is_value(body)
+            && pattern.and_then(Self::pattern_variable).as_ref() == Some(name)
+        {
+            *scheme = self.generalize(&scheme.ty.clone(), false);
+        }
+        bound
+    }
+
+    /// The type of the function that a binding defines, before it is generalized.
+    pub(super) fn function(&mut self, b: &CstNode) -> Ty {
+        let mark = self.locals.len();
+        let head = b.child_rule("HeadPattern");
+        let result = head
+            .and_then(|h| h.find_first("PatternTyped"))
+            .and_then(|p| p.child_rule("TypeWithConstraints"))
+            .map(|a| self.annotation(a));
+        let params: Vec<Ty> = head
+            .and_then(|h| h.find_first("PatternApp"))
+            .map(|p| p.child_rules("AtomicPattern"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| {
+                let t = self.s.fresh();
+                self.pattern(p, &t);
+                t
+            })
+            .collect();
+        let t = self.body(b.child_rule("Block"), result);
+        self.locals.truncate(mark);
+        Ty::arrows(params, t)
+    }
+
+    /// The type of a body with the result type `result`, if it has an annotation.
+    pub(super) fn body(&mut self, body: Option<&CstNode>, result: Option<Ty>) -> Ty {
+        match (body, result) {
+            (Some(b), Some(r)) => {
+                self.want(b, &r);
+                r
+            }
+            (Some(b), None) => self.expr(b, Expected::Nothing),
+            (None, r) => r.unwrap_or(Ty::Undetermined),
+        }
+    }
+
+    // Applications --------------------------------------------------------------------
+
+    /// The type of `f` applied to values of the types `args`.
+    fn apply_type(&mut self, node: &CstNode, f: &Ty, args: &[Ty]) -> Ty {
+        args.iter()
+            .fold(f.clone(), |f, arg| match self.s.shallow(&f) {
+                Ty::Pi { dom, cod, .. } => {
+                    let failures = self.failures;
+                    let (d, a) = (self.s.shallow(&dom), self.s.shallow(arg));
+                    // A conversion of a value without a place of its own is not recorded.
+                    if !self.is_subtype(node, &d, &a) {
+                        self.same(node, &d, &a);
+                    }
+                    if self.failures == failures {
+                        *cod
+                    } else {
+                        Ty::Undetermined
+                    }
+                }
+                Ty::Meta(m) => {
+                    let result = self.s.fresh();
+                    self.same(node, &Ty::Meta(m), &Ty::arrow(arg.clone(), result.clone()));
+                    result
+                }
+                Ty::Undetermined => Ty::Undetermined,
+                t => self.undetermined(node, format!("the call of a value of the type `{t}`")),
+            })
+    }
+
+    /// The type of `f` applied to the expressions `args`.
+    fn apply(&mut self, node: &CstNode, f: &Ty, args: &[&CstNode], expected: Expected) -> Ty {
+        let mut doms = Vec::with_capacity(args.len());
+        let mut result = self.s.shallow(f);
+        for _ in args {
+            result = match result {
+                Ty::Pi { dom, cod, .. } => {
+                    doms.push(*dom);
+                    self.s.shallow(&cod)
+                }
+                Ty::Meta(m) => {
+                    let (d, r) = (self.s.fresh(), self.s.fresh());
+                    self.same(node, &Ty::Meta(m), &Ty::arrow(d.clone(), r.clone()));
+                    doms.push(d);
+                    r
+                }
+                Ty::Undetermined => Ty::Undetermined,
+                t => self.undetermined(node, format!("the call of a value of the type `{t}`")),
+            };
+        }
+        self.hint_result(&result, expected);
+        let mut failed = false;
+        for (i, arg) in args.iter().enumerate() {
+            match doms.get(i) {
+                Some(d) => {
+                    let failures = self.failures;
+                    self.want(arg, d);
+                    failed |= self.failures > failures && !is_lambda(arg);
+                }
+                None => {
+                    self.expr(arg, Expected::Nothing);
+                }
+            }
+        }
+        if failed { Ty::Undetermined } else { result }
+    }
+
+    fn application(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let Some(head) = n.child_rule("AppHead") else {
+            return Ty::Undetermined;
+        };
+        let args = n.child_rules("ArgExpr");
+        if let [arg] = args.as_slice()
+            && let Some(body) = core_of(arg).child_rule("BraceBody")
+            && core_of(arg).kind == "AtomCore"
+            && body.child_rule("ObjectExpr").is_none()
+            && body.child_rule("RecordExprFieldsAt").is_none()
+        {
+            return self.computation(head, body);
+        }
+        if let Some(path) = head.child_rule("Atomic").and_then(atomic_simple_path)
+            && self.local(&path[0]).is_none()
+            && let Some(t) = self.builtin_call(n, &path, &args, expected)
+        {
+            return t;
+        }
+        let f = self.expr(head, Expected::Nothing);
+        self.apply(n, &f, &args, expected)
+    }
+
+    /// The type of a call of a function that the lowering knows, whose operation depends on
+    /// the types of the arguments or on a format.
+    fn builtin_call(
+        &mut self,
+        n: &CstNode,
+        path: &[String],
+        args: &[&CstNode],
+        expected: Expected,
+    ) -> Option<Ty> {
+        let name = match path {
+            [name] if self.names.lookup_own(name).is_none() => name.as_str(),
+            [module, name] if module == "Printf" => name.as_str(),
+            _ => return None,
+        };
+        if FORMATS.contains(&name) {
+            let (format, rest) = args.split_first()?;
+            let Some(text) = string_literal(format).map(str::to_owned) else {
+                for a in args {
+                    self.expr(a, Expected::Nothing);
+                }
+                return Some(Ty::Undetermined);
+            };
+            self.expr(format, Expected::Nothing);
+            let result = match name {
+                "sprintf" => Ty::con(STRING),
+                "failwithf" | "invalidOpf" => self.s.fresh(),
+                _ => Ty::con(UNIT),
+            };
+            let (f, shown) = self.format_type(&text, result);
+            let t = self.apply(n, &f, rest, expected);
+            for (i, spec) in shown {
+                if let Some(arg) = rest.get(i) {
+                    let ty = self.table.get(place_of(arg)).cloned();
+                    self.choose_by(arg, &format!("%{spec}"), &ty.unwrap_or(Ty::Undetermined));
+                }
+            }
+            return Some(t);
+        }
+        let f = self.builtin(path)?;
+        let t = self.apply(n, &f, args, expected);
+        if CHOSEN_BY_ARGUMENT.contains(&name)
+            && let Some(arg) = args.first()
+        {
+            let ty = self.table.get(place_of(arg)).cloned();
+            self.choose_by(n, name, &ty.unwrap_or(Ty::Undetermined));
+        }
+        Some(t)
+    }
+
+    /// The type of the function that a format string makes, and the arguments that are shown
+    /// by their types.
+    fn format_type(&mut self, format: &str, result: Ty) -> (Ty, Vec<(usize, char)>) {
+        let mut args = Vec::new();
+        let mut shown = Vec::new();
+        for (spec, stars) in conversions(format) {
+            args.extend((0..stars).map(|_| Ty::con(INT)));
+            args.push(match spec {
+                'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'B' => self.number(INT),
+                'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'M' => self.number(FLOAT),
+                's' => Ty::con(STRING),
+                'c' => Ty::con(CHAR),
+                'b' => Ty::con(BOOL),
+                'A' | 'O' => {
+                    shown.push((args.len(), spec));
+                    self.s.fresh()
+                }
+                _ => Ty::Undetermined,
+            });
+        }
+        (Ty::arrows(args, result), shown)
+    }
+
+    /// The type of a function that F# defines and the library here does not.
+    fn builtin(&mut self, path: &[String]) -> Option<Ty> {
+        let [name] = path else {
+            return None;
+        };
+        let con = Ty::con;
+        Some(match name.as_str() {
+            "string" => Ty::arrow(self.s.fresh(), con(STRING)),
+            "int" | "int32" => Ty::arrow(self.s.fresh(), con(INT)),
+            "int64" | "int16" | "sbyte" | "byte" | "uint16" | "uint32" | "uint64" | "nativeint"
+            | "unativeint" => Ty::arrow(self.s.fresh(), con(name)),
+            "float" | "double" | "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT)),
+            "char" => Ty::arrow(self.s.fresh(), con(CHAR)),
+            "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
+            | "tanh" | "exp" | "log" | "log10" | "ceil" | "floor" | "round" | "truncate" => {
+                Ty::arrow(con(FLOAT), con(FLOAT))
+            }
+            "atan2" => Ty::arrows(vec![con(FLOAT), con(FLOAT)], con(FLOAT)),
+            "nan" | "infinity" => con(FLOAT),
+            "compare" => {
+                let t = self.s.fresh();
+                Ty::arrows(vec![t.clone(), t], con(INT))
+            }
+            "min" | "max" => {
+                let t = self.s.fresh();
+                Ty::arrows(vec![t.clone(), t.clone()], t)
+            }
+            "hash" | "sign" => Ty::arrow(self.s.fresh(), con(INT)),
+            "ref" => {
+                let t = self.s.fresh();
+                Ty::arrow(t.clone(), of("ref", t))
+            }
+            "exit" => Ty::arrow(con(INT), self.s.fresh()),
+            "abs" => {
+                let t = self.number(INT);
+                Ty::arrow(t.clone(), t)
+            }
+            "pown" => {
+                let t = self.number(INT);
+                Ty::arrows(vec![t.clone(), con(INT)], t)
+            }
+            _ => return None,
+        })
+    }
+
+    fn app_head(&mut self, n: &CstNode) -> Ty {
+        if let Some(new) = n.child_rule("NewExpr") {
+            let ty = new
+                .child_rule("AppType")
+                .map_or(Ty::Undetermined, |t| self.annotation(t));
+            if let Some(arg) = new.child_rule("Atomic") {
+                self.expr(arg, Expected::Nothing);
+            }
+            return ty;
+        }
+        let t = n
+            .child_rule("AppExpr")
+            .map_or(Ty::Undetermined, |e| self.expr(e, Expected::Nothing));
+        if n.has_token("lazy") {
+            of("Lazy", t)
+        } else if n.has_token("assert") {
+            Ty::con(UNIT)
+        } else {
+            self.undetermined(n, "a cast".to_owned())
+        }
+    }
+
+    // Names and members ---------------------------------------------------------------
+
+    /// The type of the definition that `path` names outside the local variables.
+    fn path_type(&mut self, path: &[String]) -> Option<Ty> {
+        if let [name] = path
+            && self.names.lookup_own(name).is_none()
+            && let Some(t) = self.builtin(path)
+        {
+            return Some(t);
+        }
+        if let Some(t) = self.literal(path) {
+            return Some(t);
+        }
+        if let Some(r) = self.names.resolve_name(path) {
+            let scheme = self.value(r.symbol()).cloned();
+            return Some(scheme.map_or(Ty::Undetermined, |s| s.instantiate(&mut self.s)));
+        }
+        if let Some(t) = self.constructor(path) {
+            return Some(t);
+        }
+        // The embedded library is written over primitives.
+        let [name] = path else {
+            return None;
+        };
+        let sym = name
+            .starts_with("__mimoid_")
+            .then(|| qualified_symbol(&ModulePath::from_dotted("Primitives"), name))?;
+        let scheme = self.value(&sym).cloned()?;
+        Some(scheme.instantiate(&mut self.s))
+    }
+
+    fn atomic(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let Some(core) = n.child_rule("AtomCore") else {
+            return Ty::Undetermined;
+        };
+        let postfixes = n.child_rules("PostFix");
+        let base = atomic_base_ident(core).filter(|b| self.local(b).is_none());
+        let (mut ty, mut rest) = match base {
+            Some(base) => self.static_path(core, base, &postfixes, n, expected),
+            None => (self.expr(core, Expected::Nothing), postfixes.as_slice()),
+        };
+        let start = place_of(n).0;
+        while let Some((p, tail)) = rest.split_first() {
+            let last = if tail.is_empty() {
+                expected
+            } else {
+                Expected::Nothing
+            };
+            ty = self.postfix(p, &ty, last);
+            self.table.record((start, place_of(p).1), ty.clone());
+            rest = tail;
+        }
+        ty
+    }
+
+    /// The type of the longest path of names at the start of an atomic expression that is
+    /// defined outside the local variables, and the postfixes after it.
+    fn static_path<'n>(
+        &mut self,
+        core: &CstNode,
+        base: String,
+        postfixes: &'n [&'n CstNode],
+        n: &CstNode,
+        expected: Expected,
+    ) -> (Ty, &'n [&'n CstNode]) {
+        let mut path = vec![base];
+        // The number of postfixes that each prefix of the path takes.
+        let mut taken = vec![0];
+        for (i, p) in postfixes.iter().enumerate() {
+            if let Some(t) = p.child_rule("DotTarget") {
+                path.push(dot_target_name(t));
+                taken.push(i + 1);
+            } else if p.child_rule("TypeArgsAdj").is_none() {
+                break;
+            }
+        }
+        // `string(x)` and `sprintf("%d")(x)`
+        let after = *taken.last().unwrap_or(&0);
+        if let Some(call) = postfixes.get(after)
+            && call.has_token("(")
+            && let Some(arg) = call
+                .child_rule("ParenBody")
+                .and_then(|b| b.child_rule("BlockAt"))
+            && let Some(t) = self.builtin_call(n, &path, &[arg], expected)
+        {
+            let place = (place_of(n).0, place_of(call).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after + 1..]);
+        }
+        for k in (1..=path.len()).rev() {
+            if let Some(t) = self.path_type(&path[..k]) {
+                let end = taken[k - 1];
+                if t == Ty::Undetermined {
+                    self.undetermined(core, format!("the type of `{}`", path[..k].join(".")));
+                }
+                let place = match end {
+                    0 => place_of(core),
+                    _ => (place_of(n).0, place_of(postfixes[end - 1]).1),
+                };
+                self.table.record(place, t.clone());
+                return (t, &postfixes[end..]);
+            }
+        }
+        let t = self.undetermined(core, format!("the name `{}`", path.join(".")));
+        (t, &postfixes[after..])
+    }
+
+    fn postfix(&mut self, p: &CstNode, receiver: &Ty, expected: Expected) -> Ty {
+        if p.child_rule("TypeArgsAdj").is_some() {
+            return receiver.clone();
+        }
+        if let Some(target) = p.child_rule("DotTarget") {
+            return self.field(p, receiver, &dot_target_name(target));
+        }
+        if let Some(index) = p.child_rule("IndexArgs") {
+            let elems = index.child_rules("IndexElem");
+            let mut slice = elems.len() != 1;
+            for e in elems {
+                slice |= e.has_token("..") || e.has_token("*");
+                for r in e
+                    .child_rules("RangeExpr")
+                    .into_iter()
+                    .chain(e.child_rules("OrExpr"))
+                {
+                    slice |= r.has_token("..");
+                    self.expr(r, Expected::Nothing);
+                }
+            }
+            let t = self.s.shallow(receiver);
+            if slice {
+                return t;
+            }
+            return match tuple_or_map(&t) {
+                Some(value) => value,
+                None => self.item_of(p, &t),
+            };
+        }
+        if p.has_token("(") {
+            return match p
+                .child_rule("ParenBody")
+                .and_then(|b| b.child_rule("BlockAt"))
+            {
+                Some(arg) => self.apply(p, receiver, &[arg], expected),
+                None => self.apply_type(p, receiver, &[Ty::con(UNIT)]),
+            };
+        }
+        self.undetermined(p, "a dynamic member".to_owned())
+    }
+
+    /// The type of the member `name` that the declaration of `t` gives.
+    pub(super) fn member_type(&mut self, t: &Ty, name: &str) -> Option<Ty> {
+        let (head, args) = t.spine();
+        let Ty::Con(con) = head else {
+            return None;
+        };
+        let def = self.type_def(con)?;
+        let field = match &def.kind {
+            Kind::Record(fields) => fields.iter().find(|(f, _)| f == name).map(|(_, t)| t),
+            _ => None,
+        };
+        let scheme = match field {
+            Some(t) => Scheme::mono(t.clone()),
+            None => match def.members.get(name) {
+                Some(s) => s.clone(),
+                None => {
+                    let base = def.base.clone()?;
+                    return self.member_type(&base, name);
+                }
+            },
+        };
+        let params: BTreeMap<String, Ty> = def
+            .params
+            .iter()
+            .cloned()
+            .zip(args.into_iter().cloned())
+            .collect();
+        let scheme = Scheme {
+            vars: scheme
+                .vars
+                .into_iter()
+                .filter(|v| !params.contains_key(v))
+                .collect(),
+            ty: scheme.ty.subst_vars(&params),
+        };
+        Some(scheme.instantiate(&mut self.s))
+    }
+
+    pub(super) fn member(&mut self, node: &CstNode, t: &Ty, name: &str) -> Ty {
+        let t = self.s.shallow(t);
+        if t == Ty::Undetermined {
+            return t;
+        }
+        if let Some(m) = self.member_type(&t, name) {
+            return m;
+        }
+        let collection = [LIST, ARRAY, "Set"].iter().find_map(|c| argument_of(&t, c));
+        let option = [OPTION, VALUE_OPTION, "ref", "Lazy"]
+            .iter()
+            .find_map(|c| argument_of(&t, c));
+        match (name, collection, option) {
+            ("Length" | "Count", Some(_), _) => Ty::con(INT),
+            ("Length", ..) if t == Ty::con(STRING) => Ty::con(INT),
+            ("Head", Some(item), _) => item.clone(),
+            ("Tail", Some(_), _) => t.clone(),
+            ("IsEmpty", Some(_), _) | ("IsSome" | "IsNone", _, Some(_)) => Ty::con(BOOL),
+            ("Value" | "contents", _, Some(item)) => item.clone(),
+            ("Message", ..) if t == Ty::con(EXN) => Ty::con(STRING),
+            ("ToString", ..) => Ty::arrow(Ty::con(UNIT), Ty::con(STRING)),
+            _ if self.is_unsolved(&t) => self.undetermined(
+                node,
+                format!("the member `{name}` of a value without a type"),
+            ),
+            _ => {
+                let owner = t.head_con().unwrap_or("a function").to_owned();
+                self.undetermined(node, format!("the member `{name}` of `{owner}`"))
+            }
+        }
+    }
+
+    /// The type of the last declared record that has all the fields `names`.
+    pub(super) fn record_with(&mut self, names: &[&str]) -> Option<Ty> {
+        let ctor = self
+            .names
+            .records
+            .iter()
+            .rev()
+            .find(|r| names.iter().all(|n| r.fields.iter().any(|f| f == n)))
+            .map(|r| r.name.clone())?;
+        let path = self.find_type(&[ctor])?;
+        let params = self.type_def(&path)?.params.len();
+        let args = (0..params).map(|_| self.s.fresh()).collect();
+        Some(Ty::apps(Ty::con(&path), args))
+    }
+
+    // Atoms ---------------------------------------------------------------------------
+
+    fn atom(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        if n.has_token("[|") || n.has_token("[") {
+            return self.collection(n, expected);
+        }
+        if let Some(body) = n.child_rule("ParenBody") {
+            return match body.child_rule("BlockAt") {
+                Some(b) => self.tail(b, expected),
+                None => Ty::con(UNIT),
+            };
+        }
+        if n.has_token("begin") {
+            return n
+                .child_rule("BlockAt")
+                .map_or(Ty::con(UNIT), |b| self.tail(b, expected));
+        }
+        if let Some(op) = n.child_rule("OpName") {
+            return self.operator_function(n, op.collect_text().trim());
+        }
+        if n.has_token("(*)") {
+            return self.operator_function(n, "*");
+        }
+        if let Some(body) = n.child_rule("BraceBody") {
+            return self.braces(n, body, expected);
+        }
+        if let Some(c) = n.child_rule("Const") {
+            for hole in c.find_all("HoleBody") {
+                if let Some(b) = hole.child_rule("BlockAt") {
+                    let t = self.expr(b, Expected::Nothing);
+                    self.choose_by(hole, "an interpolated string", &t);
+                }
+            }
+            return constant(&c.collect_text());
+        }
+        if let Some(k) = n.child_rule("KeywordAtom") {
+            return match k.collect_text().trim() {
+                "true" | "false" => Ty::con(BOOL),
+                "null" => self.s.fresh(),
+                word => self.undetermined(n, format!("`{word}`")),
+            };
+        }
+        if let Some(name) = atomic_base_ident(n) {
+            if let Some(scheme) = self.local(&name).cloned() {
+                let t = scheme.instantiate(&mut self.s);
+                if t == Ty::Undetermined {
+                    self.undetermined(n, format!("the variable `{name}`"));
+                }
+                return t;
+            }
+            return match self.path_type(std::slice::from_ref(&name)) {
+                Some(Ty::Undetermined) => self.undetermined(n, format!("the type of `{name}`")),
+                Some(t) => t,
+                None => self.undetermined(n, format!("the name `{name}`")),
+            };
+        }
+        if n.has_token("(") && n.children.iter().all(|c| c.is_token) {
+            return Ty::con(UNIT);
+        }
+        self.undetermined(n, "a form of an atom".to_owned())
+    }
+
+    /// The type of an operator in parentheses.
+    fn operator_function(&mut self, n: &CstNode, op: &str) -> Ty {
+        if let Some(t) = self.path_type(&[format!("({op})")]) {
+            return t;
+        }
+        let binary = |t: Ty, r: Ty| Ty::arrows(vec![t.clone(), t], r);
+        match op {
+            "+" | "-" | "*" | "/" | "%" => {
+                let t = self.number(INT);
+                binary(t.clone(), t)
+            }
+            "=" | "<>" | "<" | "<=" | ">" | ">=" => binary(self.s.fresh(), Ty::con(BOOL)),
+            "&&" | "||" => binary(Ty::con(BOOL), Ty::con(BOOL)),
+            "~-" | "~+" => {
+                let t = self.number(INT);
+                Ty::arrow(t.clone(), t)
+            }
+            "@" => {
+                let list = of(LIST, self.s.fresh());
+                binary(list.clone(), list)
+            }
+            "::" => {
+                let item = self.s.fresh();
+                let list = of(LIST, item.clone());
+                Ty::arrow(tuple(vec![item, list.clone()]), list)
+            }
+            _ => self.undetermined(n, format!("the operator `{op}`")),
+        }
+    }
+
+    fn collection(&mut self, n: &CstNode, expected: Expected) -> Ty {
+        let con = if n.has_token("[|") { ARRAY } else { LIST };
+        let item = self.s.fresh();
+        let ty = of(con, item.clone());
+        self.hint_result(&ty, expected);
+        if let Some(b) = n.child_rule("BlockAt") {
+            let sink = Sink::Items {
+                item,
+                implicit: !yields(b),
+            };
+            self.comprehension(&b.child_rules("SeqItem"), &sink);
+        }
+        ty
+    }
+
+    fn braces(&mut self, n: &CstNode, body: &CstNode, expected: Expected) -> Ty {
+        if let Some(o) = body.child_rule("ObjectExpr") {
+            return self.object(o);
+        }
+        if let Some(fields) = body.child_rule("RecordExprFieldsAt") {
+            return self.record_expr(n, body, fields, expected);
+        }
+        if let Some(b) = body.child_rule("BlockAt") {
+            self.expr(b, Expected::Nothing);
+        }
+        self.undetermined(n, "an expression in braces".to_owned())
+    }
+
+    fn record_expr(
+        &mut self,
+        n: &CstNode,
+        body: &CstNode,
+        fields: &CstNode,
+        expected: Expected,
+    ) -> Ty {
+        let values: Vec<(String, &CstNode)> = fields
+            .child_rules("RecordExprField")
+            .into_iter()
+            .filter_map(|f| {
+                let name = split_path(&f.child_rule("LongIdent")?.collect_text()).pop()?;
+                Some((name, f.child_rule("ValueAt")?))
+            })
+            .collect();
+        let copied = body
+            .child_rule("AppExpr")
+            .map(|e| self.expr(e, Expected::Nothing));
+        let context = match expected {
+            Expected::Hint(e) | Expected::Want(e) => Some(self.s.shallow(e)),
+            Expected::Nothing => None,
+        };
+        let names: Vec<&str> = values.iter().map(|(f, _)| f.as_str()).collect();
+        let is_record = |s: &Self, t: &Ty| {
+            t.head_con()
+                .and_then(|c| s.type_def(c))
+                .is_some_and(|d| matches!(d.kind, Kind::Record(_)))
+        };
+        let ty = match copied.into_iter().chain(context).find(|t| {
+            let t = self.s.shallow(t);
+            is_record(self, &t)
+        }) {
+            Some(t) => t,
+            None => match self.record_with(&names) {
+                Some(t) => t,
+                None => self.undetermined(n, "a record without a declaration".to_owned()),
+            },
+        };
+        for (name, value) in values {
+            let t = self.member(value, &ty, &name);
+            self.first_want(value, &t);
+        }
+        ty
+    }
+
+    /// `{ new I with ... }`: the members have the types that the interface gives.
+    fn object(&mut self, o: &CstNode) -> Ty {
+        let ty = o
+            .child_rule("AppType")
+            .map_or(Ty::Undetermined, |t| self.annotation(t));
+        if let Some(arg) = o.child_rule("Atomic") {
+            self.expr(arg, Expected::Nothing);
+        }
+        if let Some(members) = o.child_rule("MembersAt") {
+            self.implementations(members, &ty, &ty);
+        }
+        for i in o.child_rules("InterfaceImpl") {
+            let t = i
+                .child_rule("AppType")
+                .map_or(Ty::Undetermined, |t| self.annotation(t));
+            if let Some(members) = i.child_rule("MembersAt") {
+                self.implementations(members, &t, &ty);
+            }
+        }
+        ty
+    }
+
+    // Comprehensions and computation expressions --------------------------------------
+
+    /// `builder { ... }`: the type that the members of the builder give (`seq` makes a
+    /// sequence of its items).
+    fn computation(&mut self, head: &CstNode, body: &CstNode) -> Ty {
+        let builder = self.expr(head, Expected::Nothing);
+        let items = body
+            .child_rule("BlockAt")
+            .map(|b| b.child_rules("SeqItem"))
+            .unwrap_or_default();
+        let is_seq = matches!(self.s.shallow(&builder), Ty::Con(c) if c == "Builders.SeqBuilder");
+        if is_seq {
+            let item = self.s.fresh();
+            let sink = Sink::Items {
+                item: item.clone(),
+                implicit: !items.iter().any(|i| yields(i)),
+            };
+            self.comprehension(&items, &sink);
+            return of(SEQ, item);
+        }
+        let mut t = self.comprehension(&items, &Sink::Builder(builder.clone()));
+        if let Some(delay) = self.member_type(&builder, "Delay") {
+            t = self.apply_type(body, &delay, &[Ty::arrow(Ty::con(UNIT), t)]);
+        }
+        if let Some(run) = self.member_type(&builder, "Run") {
+            t = self.apply_type(body, &run, &[t]);
+        }
+        t
+    }
+
+    /// The type of a call of a member of a builder.
+    fn builder_call(&mut self, node: &CstNode, sink: &Sink, member: &str, args: Vec<Ty>) -> Ty {
+        let Sink::Builder(b) = sink else {
+            return Ty::con(UNIT);
+        };
+        let b = self.s.shallow(b);
+        match self.member_type(&b, member) {
+            Some(f) => {
+                let arg = match args.len() {
+                    0 => Ty::con(UNIT),
+                    1 => args.into_iter().next().unwrap_or(Ty::Undetermined),
+                    _ => tuple(args),
+                };
+                self.apply_type(node, &f, &[arg])
+            }
+            None => Ty::Undetermined,
+        }
+    }
+
+    /// The type of the items of a comprehension, for a builder; the items of a list go to
+    /// `sink`.
+    fn comprehension(&mut self, items: &[&CstNode], sink: &Sink) -> Ty {
+        let mark = self.locals.len();
+        let t = self.comprehension_items(items, sink);
+        self.locals.truncate(mark);
+        t
+    }
+
+    fn comprehension_items(&mut self, items: &[&CstNode], sink: &Sink) -> Ty {
+        let Some((item, rest)) = items.split_first() else {
+            return self.zero(sink);
+        };
+        if let Some(la) = item.child_rule("LetAt") {
+            let bang = la
+                .child_rule("LetKw")
+                .is_some_and(|k| k.collect_text().contains('!'));
+            if bang {
+                return self.bang_bindings(la, item, rest, sink);
+            }
+            self.let_at(la);
+            return match item.child_rule("BlockAt") {
+                Some(b) => self.comprehension_items(&b.child_rules("SeqItem"), sink),
+                None => self.comprehension_items(rest, sink),
+            };
+        }
+        if item.has_token("do!") {
+            let t = item
+                .child_rule("BlockAt")
+                .map_or(Ty::Undetermined, |b| self.expr(b, Expected::Nothing));
+            let next = self.comprehension_items(rest, sink);
+            return self.builder_call(item, sink, "Bind", vec![t, Ty::arrow(Ty::con(UNIT), next)]);
+        }
+        let first = if let Some(k) = item.child_rule("YieldKw") {
+            let keyword = k.collect_text().trim().to_owned();
+            item.child_rule("TypedExpr")
+                .map_or(Ty::Undetermined, |e| self.yielded(item, &keyword, e, sink))
+        } else if let Some(e) = item.child_rule("TypedExpr").filter(|_| is_plain(item)) {
+            self.comprehension_expr(e, sink)
+        } else if let Some(b) = item.child_rule("BlockAt") {
+            self.expr(b, Expected::Nothing);
+            return self.comprehension_items(rest, sink);
+        } else {
+            self.builder_call(item, sink, "Return", vec![Ty::con(UNIT)])
+        };
+        if rest.is_empty() {
+            return first;
+        }
+        let next = self.comprehension_items(rest, sink);
+        if next == Ty::Undetermined {
+            first
+        } else {
+            next
+        }
+    }
+
+    fn zero(&mut self, sink: &Sink) -> Ty {
+        match sink {
+            Sink::Items { .. } => Ty::con(UNIT),
+            Sink::Builder(b) => {
+                let b = self.s.shallow(b);
+                match self.member_type(&b, "Zero").map(|f| self.s.shallow(&f)) {
+                    Some(Ty::Pi { cod, .. }) => *cod,
+                    _ => Ty::Undetermined,
+                }
+            }
+        }
+    }
+
+    fn yielded(&mut self, node: &CstNode, keyword: &str, e: &CstNode, sink: &Sink) -> Ty {
+        match (sink, keyword) {
+            (Sink::Items { item, .. }, "yield" | "return" | "->") => {
+                self.first_want(e, &item.clone());
+                Ty::con(UNIT)
+            }
+            (Sink::Items { item, .. }, _) => {
+                let t = self.expr(e, Expected::Nothing);
+                let t = self.item_of(e, &t);
+                self.same(e, &item.clone(), &t);
+                Ty::con(UNIT)
+            }
+            (Sink::Builder(_), _) => {
+                let member = match keyword {
+                    "return" => "Return",
+                    "return!" => "ReturnFrom",
+                    "yield!" => "YieldFrom",
+                    _ => "Yield",
+                };
+                let t = self.expr(e, Expected::Nothing);
+                self.builder_call(node, sink, member, vec![t])
+            }
+        }
+    }
+
+    /// `let! p = e` and what follows: the function that `Bind` takes.
+    fn bang_bindings(
+        &mut self,
+        la: &CstNode,
+        item: &CstNode,
+        rest: &[&CstNode],
+        sink: &Sink,
+    ) -> Ty {
+        let mut result = None;
+        for b in la.child_rules("Binding") {
+            let value = b
+                .child_rule("Block")
+                .map_or(Ty::Undetermined, |b| self.expr(b, Expected::Nothing));
+            let (bound, next) = (self.s.fresh(), self.s.fresh());
+            let t = self.builder_call(
+                b,
+                sink,
+                "Bind",
+                vec![value, Ty::arrow(bound.clone(), next.clone())],
+            );
+            let bound = if t == Ty::Undetermined {
+                Ty::Undetermined
+            } else {
+                bound
+            };
+            if let Some(p) = b.child_rule("HeadPattern") {
+                self.pattern(p, &bound);
+            }
+            result = Some((t, next));
+        }
+        let body = match item.child_rule("BlockAt") {
+            Some(b) => self.comprehension_items(&b.child_rules("SeqItem"), sink),
+            None => self.comprehension_items(rest, sink),
+        };
+        match result {
+            Some((t, next)) => {
+                self.same(la, &next, &body);
+                t
+            }
+            None => body,
+        }
+    }
+
+    /// An expression among the items of a comprehension: the blocks inside `if`, `match`,
+    /// `for` and the like are items, too.
+    fn comprehension_expr(&mut self, e: &CstNode, sink: &Sink) -> Ty {
+        let core = core_of(e);
+        let nothing = Expected::Nothing;
+        if core.kind != "KeywordExpr" {
+            return self.plain_item(e, sink);
+        }
+        if let Some(i) = core.child_rule("IfExpr") {
+            let elifs = i.child_rules("ElifBranch");
+            let pairs = std::iter::once(i.child_rules("BlockAt"))
+                .chain(elifs.iter().map(|b| b.child_rules("BlockAt")));
+            let mut result = Ty::Undetermined;
+            for pair in pairs {
+                if let [c, body] = pair.as_slice() {
+                    self.want(c, &Ty::con(BOOL));
+                    let t = self.comprehension(&body.child_rules("SeqItem"), sink);
+                    result = self.joined(core, result, t);
+                }
+            }
+            if let Some(b) = i
+                .child_rule("ElseBranch")
+                .and_then(|b| b.child_rule("BlockAt"))
+            {
+                let t = self.comprehension(&b.child_rules("SeqItem"), sink);
+                result = self.joined(core, result, t);
+            }
+            return result;
+        }
+        if let Some(m) = core.child_rule("MatchExpr") {
+            let value = m
+                .child_rule("BlockAt")
+                .map_or(Ty::Undetermined, |b| self.expr(b, nothing));
+            return m.child_rule("Clauses").map_or(Ty::Undetermined, |c| {
+                self.comprehension_clauses(core, c, &value, sink, Ty::Undetermined)
+            });
+        }
+        if let Some(t) = core.child_rule("TryExpr") {
+            let blocks = t.child_rules("BlockAt");
+            let result = blocks.first().map_or(Ty::Undetermined, |b| {
+                self.comprehension(&b.child_rules("SeqItem"), sink)
+            });
+            if let Some(last) = blocks.get(1) {
+                self.expr(last, nothing);
+            }
+            return match t.child_rule("Clauses") {
+                Some(c) => self.comprehension_clauses(core, c, &Ty::con(EXN), sink, result),
+                None => result,
+            };
+        }
+        if let Some(f) = core.child_rule("ForExpr") {
+            let mark = self.locals.len();
+            let over = self.for_variable(f);
+            let mut t = Ty::Undetermined;
+            if let Some(fb) = f.child_rule("ForBody")
+                && let Some(b) = fb.child_rule("BlockAt")
+            {
+                t = if fb.has_token("->") {
+                    self.yielded(f, "->", b, sink)
+                } else {
+                    self.comprehension(&b.child_rules("SeqItem"), sink)
+                };
+            }
+            self.locals.truncate(mark);
+            let item = self.s.fresh();
+            return self.builder_call(f, sink, "For", vec![over, Ty::arrow(item, t)]);
+        }
+        if core.has_token("while") {
+            if let [c, body] = core.child_rules("BlockAt").as_slice() {
+                self.want(c, &Ty::con(BOOL));
+                self.comprehension(&body.child_rules("SeqItem"), sink);
+            }
+            return self.zero(sink);
+        }
+        self.plain_item(e, sink)
+    }
+
+    fn joined(&mut self, node: &CstNode, a: Ty, b: Ty) -> Ty {
+        match (&a, &b) {
+            (Ty::Undetermined, _) => b,
+            (_, Ty::Undetermined) => a,
+            _ => {
+                self.same(node, &a, &b);
+                a
+            }
+        }
+    }
+
+    fn comprehension_clauses(
+        &mut self,
+        node: &CstNode,
+        clauses: &CstNode,
+        value: &Ty,
+        sink: &Sink,
+        result: Ty,
+    ) -> Ty {
+        let mut result = result;
+        self.each_clause(clauses, value, |s, body| {
+            let t = s.comprehension(&body.child_rules("SeqItem"), sink);
+            result = s.joined(node, result.clone(), t);
+        });
+        result
+    }
+
+    fn plain_item(&mut self, e: &CstNode, sink: &Sink) -> Ty {
+        match sink {
+            Sink::Items {
+                item,
+                implicit: true,
+            } => {
+                let item = item.clone();
+                // `[a .. b]` has the items of the range.
+                if core_of(e).kind == "RangeExpr" {
+                    let t = self.expr(e, Expected::Nothing);
+                    let t = self.item_of(e, &t);
+                    self.same(e, &item, &t);
+                } else {
+                    self.first_want(e, &item);
+                }
+                Ty::con(UNIT)
+            }
+            Sink::Items { .. } => {
+                self.expr(e, Expected::Nothing);
+                Ty::con(UNIT)
+            }
+            Sink::Builder(_) => {
+                self.expr(e, Expected::Nothing);
+                self.zero(sink)
+            }
+        }
+    }
+}
+
+/// The functions whose operation is chosen by the type of the first argument.
+const CHOSEN_BY_ARGUMENT: [&str; 8] = [
+    "string", "int", "float", "abs", "compare", "min", "max", "sign",
+];
+
+/// The type of the values of a map.
+fn tuple_or_map(t: &Ty) -> Option<Ty> {
+    let (head, args) = t.spine();
+    match args.as_slice() {
+        [_, value] if *head == Ty::con("Map") => Some((*value).clone()),
+        _ => None,
+    }
+}

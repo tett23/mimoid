@@ -11,6 +11,7 @@ pub mod exact;
 pub mod float_text;
 pub mod harness;
 pub mod hex_float;
+pub mod infer;
 pub mod ir;
 /// Test support shared with the root workspace.
 #[doc(hidden)]

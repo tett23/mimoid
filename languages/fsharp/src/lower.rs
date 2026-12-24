@@ -5,6 +5,7 @@ use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix, resolve_group_captures,
 };
 use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
     make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
@@ -15,13 +16,17 @@ use mimoid_lang_common::names::{
     TypeMemberExport, generated_symbol, qualified_symbol,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
+use mimoid_lang_common::types::Ty;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod choose;
 mod format;
+
+use choose::TypeFunctions;
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
 const FSHARP_TRIVIA: &[&str] = &["Ws", "LineComment", "BlockComment", "Directive"];
@@ -94,9 +99,28 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
     },
     dump_cst,
     compile_library: Some(compile_fsharp_library),
+    infer: Some(crate::typeck::infer),
 };
 
-const FSCORE_PATH: &str = "FSharpCore.fs";
+pub(crate) const FSCORE_PATH: &str = "FSharpCore.fs";
+
+/// The modules of the embedded library.
+pub(crate) const CORE_CHUNKS: [&str; 14] = [
+    "Operators",
+    "Option",
+    "ValueOption",
+    "Result",
+    "__CoreList",
+    "List",
+    "Array",
+    "Seq",
+    "String",
+    "Map",
+    "Set",
+    "Printf",
+    "Async",
+    "Builders",
+];
 
 fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
     static SPLIT: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -150,7 +174,7 @@ fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
 
 type ParsedCoreChunk = Result<(CstNode, ModuleInterface), String>;
 
-fn parse_fsharp_core_chunk(
+pub(crate) fn fsharp_core_chunk(
     name: &str,
 ) -> Result<Option<&'static (CstNode, ModuleInterface)>, String> {
     static CACHE: OnceLock<BTreeMap<String, OnceLock<ParsedCoreChunk>>> = OnceLock::new();
@@ -179,7 +203,7 @@ fn parse_fsharp_core_chunk(
     }
 }
 
-fn contains_ident(haystack: &str, word: &str) -> bool {
+pub(crate) fn contains_ident(haystack: &str, word: &str) -> bool {
     let mut start = 0;
     let hb = haystack.as_bytes();
     while let Some(pos) = haystack[start..].find(word) {
@@ -196,7 +220,7 @@ fn contains_ident(haystack: &str, word: &str) -> bool {
     false
 }
 
-fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'static str> {
+pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'static str> {
     let tokens = cst.collect_tokens();
     let mut out = BTreeSet::new();
     out.insert("Operators");
@@ -238,13 +262,13 @@ fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'static str> {
     out
 }
 
-fn with_fsharp_core_env_for_chunks<'a>(
+pub(crate) fn with_fsharp_core_env_for_chunks<'a>(
     user_env: &NameEnv,
     chunks: impl IntoIterator<Item = &'a str>,
 ) -> Result<NameEnv, String> {
     let mut full = user_env.clone();
     for chunk in chunks {
-        if let Some((_, iface)) = parse_fsharp_core_chunk(chunk)? {
+        if let Some((_, iface)) = fsharp_core_chunk(chunk)? {
             for entry in &iface.modules {
                 if entry.path.0.is_empty() && full.has_module(&entry.path) {
                     continue;
@@ -403,22 +427,7 @@ pub fn compile_fsharp_library(
     let mut needed_chunks: BTreeSet<&'static str> = BTreeSet::new();
     for sym in &queue {
         let prefix = sym.split("__").next().unwrap_or("");
-        for chunk in [
-            "Operators",
-            "Option",
-            "ValueOption",
-            "Result",
-            "__CoreList",
-            "List",
-            "Array",
-            "Seq",
-            "String",
-            "Map",
-            "Set",
-            "Printf",
-            "Async",
-            "Builders",
-        ] {
+        for chunk in CORE_CHUNKS {
             if prefix == chunk {
                 needed_chunks.insert(chunk);
             }
@@ -446,7 +455,7 @@ pub fn compile_fsharp_library(
     let mut ctx = LowerCtx::new(ModulePath::default(), usize::MAX, full_env);
     ctx.is_stdlib_unit = true;
     for chunk in &needed_chunks {
-        let Some((cst, _)) = parse_fsharp_core_chunk(chunk)? else {
+        let Some((cst, _)) = fsharp_core_chunk(chunk)? else {
             continue;
         };
         let scopes = file_scopes(Path::new(FSCORE_PATH), cst);
@@ -634,20 +643,21 @@ pub fn compile_source(
             .push(simple_fn(init_sym, true, Vec::new(), seq_e));
     }
     let ctors = ctx.ctors.borrow().clone();
-    let funcs = ctx.funcs.take();
+    let mut funcs = ctx.funcs.take();
+    funcs.append(&mut ctx.type_functions.borrow_mut().funcs);
     Ok(make_module("fsharp", ctors, funcs))
 }
 
 /// A top-level namespace or module of a file and its declarations (ADR 0056).
-struct FileScope<'a> {
-    path: ModulePath,
-    decls: Vec<&'a CstNode>,
+pub(crate) struct FileScope<'a> {
+    pub(crate) path: ModulePath,
+    pub(crate) decls: Vec<&'a CstNode>,
     auto_open: bool,
 }
 
 /// The namespaces of a file (`namespace global` is the root path), its `module A.B` header,
 /// or, for a file with neither, the implicit module of the capitalized file stem (ADR 0056).
-fn file_scopes<'a>(path: &Path, root: &'a CstNode) -> Vec<FileScope<'a>> {
+pub(crate) fn file_scopes<'a>(path: &Path, root: &'a CstNode) -> Vec<FileScope<'a>> {
     let Some(fb) = root.child_rule("FileBody") else {
         return Vec::new();
     };
@@ -682,7 +692,7 @@ fn file_scopes<'a>(path: &Path, root: &'a CstNode) -> Vec<FileScope<'a>> {
 
 /// The implicit module of a file without a header: its stem with the first letter
 /// capitalized (ADR 0056).
-fn module_path_from_path(path: &Path) -> ModulePath {
+pub(crate) fn module_path_from_path(path: &Path) -> ModulePath {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Main");
     let mut chars = stem.chars();
     let name = match chars.next() {
@@ -721,7 +731,7 @@ fn has_attribute(node: &CstNode, name: &str) -> bool {
 /// A nested `module M = <declarations>` (ADR 0056): its name, its declarations and whether it
 /// is `[<AutoOpen>]`. A module abbreviation `module M = A.B` is not one; the grammar reads
 /// its right-hand side as a `LongIdent` or as a body of one dotted-name expression.
-fn nested_module(d: &CstNode) -> Option<(String, Vec<&CstNode>, bool)> {
+pub(crate) fn nested_module(d: &CstNode) -> Option<(String, Vec<&CstNode>, bool)> {
     let mda = d
         .child_rule("ModuleDeclCore")?
         .child_rule("ModuleDefn")?
@@ -823,6 +833,8 @@ struct TypedExpr {
     is_array: bool,
     is_string: bool,
     type_name: Option<String>,
+    /// The type that the inference found, when every part of it is known (ADR 0303).
+    ty: Option<Ty>,
 }
 
 impl TypedExpr {
@@ -833,6 +845,7 @@ impl TypedExpr {
             is_array: false,
             is_string: false,
             type_name: None,
+            ty: None,
         }
     }
 
@@ -843,6 +856,7 @@ impl TypedExpr {
             is_array: false,
             is_string: false,
             type_name: None,
+            ty: None,
         }
     }
 
@@ -853,6 +867,7 @@ impl TypedExpr {
             is_array: true,
             is_string: false,
             type_name: None,
+            ty: None,
         }
     }
 
@@ -863,6 +878,7 @@ impl TypedExpr {
             is_array: false,
             is_string: true,
             type_name: None,
+            ty: None,
         }
     }
 
@@ -873,11 +889,11 @@ impl TypedExpr {
 }
 
 #[derive(Debug, Clone)]
-struct RecordDef {
-    name: String,
-    ctor: String,
-    tag: u32,
-    fields: Vec<String>,
+pub(crate) struct RecordDef {
+    pub(crate) name: String,
+    pub(crate) ctor: String,
+    pub(crate) tag: u32,
+    pub(crate) fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -926,7 +942,7 @@ impl TypeMemberInfo {
 
 /// What a name outside the local scope resolves to (ADR 0052).
 #[derive(Debug, Clone)]
-enum Resolved {
+pub(crate) enum Resolved {
     Ctor {
         sym: String,
         tag: u32,
@@ -939,16 +955,24 @@ enum Resolved {
     },
 }
 
+impl Resolved {
+    pub(crate) fn symbol(&self) -> &str {
+        match self {
+            Resolved::Ctor { sym, .. } | Resolved::Func { sym, .. } => sym,
+        }
+    }
+}
+
 /// A case of an active pattern of this module (ADR 0063).
 #[derive(Debug, Clone)]
-struct ActiveCase {
+pub(crate) struct ActiveCase {
     /// The symbol of the function that the `let (|A|B|) x = ...` defines.
-    fn_sym: String,
+    pub(crate) fn_sym: String,
     /// The parameters of the function; the last is the value that is matched.
-    params: usize,
+    pub(crate) params: usize,
     /// The constructor of the case, or `None` for a partial pattern `(|A|_|)`, whose
     /// function returns `Some` or `None`.
-    ctor: Option<(String, u32, usize)>,
+    pub(crate) ctor: Option<(String, u32, usize)>,
 }
 
 /// The clauses of a match that are compiled together (ADR 0063): ordinary patterns over the
@@ -961,25 +985,42 @@ struct ClauseGroup<'a> {
 
 type PreparedParams = (Vec<String>, Vec<(String, Pat)>);
 
+/// The names of the module around a nested one.
+pub(crate) struct SavedNames {
+    path: ModulePath,
+    fns: BTreeSet<String>,
+    ctors: BTreeMap<String, (String, u32, usize)>,
+    private: BTreeSet<String>,
+    active: BTreeMap<String, ActiveCase>,
+    records: Vec<RecordDef>,
+    accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
+    literals: BTreeMap<String, LiteralValue>,
+    type_infos: BTreeMap<String, TypeMemberInfo>,
+    opens: usize,
+}
+
 #[derive(Clone)]
-struct LowerCtx {
+pub(crate) struct LowerCtx {
     /// Shared with match-arm sub-contexts so that the constructors they register are kept.
     ctors: Rc<RefCell<CtorRegistry>>,
     funcs: Rc<RefCell<Vec<FrontendFunc>>>,
     /// The names of the runtime functions in `funcs` (ADR 0303).
     runtime: Rc<RefCell<BTreeSet<String>>>,
+    /// The functions that compare the values of one type (ADR 0303). They are not in `funcs`,
+    /// since a local function that is lowered again drops the functions of its first pass.
+    type_functions: Rc<RefCell<TypeFunctions>>,
     fresh: Fresh,
     /// Constructors of this module: source name (`C` and `Type.C`) -> `(symbol, tag, arity)`
-    known_ctors: BTreeMap<String, (String, u32, usize)>,
+    pub(crate) known_ctors: BTreeMap<String, (String, u32, usize)>,
     /// Record definitions indexed by record name + field accessors
-    records: Vec<RecordDef>,
+    pub(crate) records: Vec<RecordDef>,
     field_accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
     /// Return float metadata for known module functions
     fn_ret_float: BTreeMap<String, bool>,
     /// Parameter count for known functions (excluding lifted closure captures)
     fn_arities: BTreeMap<String, usize>,
     /// Active pattern cases of this module, by case name (ADR 0063).
-    active_cases: BTreeMap<String, ActiveCase>,
+    pub(crate) active_cases: BTreeMap<String, ActiveCase>,
     /// Literal constant values (`enum` cases and `[<Literal>]`) of this module (ADR 0080).
     literals: BTreeMap<String, LiteralValue>,
     /// Type constructors, methods, properties, and interface vtables of this module (ADR 0080).
@@ -988,7 +1029,7 @@ struct LowerCtx {
     fn_ret_type: BTreeMap<String, String>,
     /// Top-level `do <expr>` initializer expressions in source order (ADR 0080).
     init_exprs: Vec<FrontendExpr>,
-    module_path: ModulePath,
+    pub(crate) module_path: ModulePath,
     input_index: usize,
     /// Top-level functions and values of this module.
     module_fns: BTreeSet<String>,
@@ -999,7 +1040,7 @@ struct LowerCtx {
     env: Rc<NameEnv>,
     /// Modules and namespaces brought in by `open`, in order; a later one shadows an earlier
     /// one.
-    opens: Vec<ModulePath>,
+    pub(crate) opens: Vec<ModulePath>,
     /// True when compiling the embedded `FSharpCore.fs` library (enables `__mimoid_*` primitives).
     is_stdlib_unit: bool,
     /// The first error raised while lowering a match arm or guard, whose callbacks cannot
@@ -1008,7 +1049,7 @@ struct LowerCtx {
 }
 
 impl LowerCtx {
-    fn new(module_path: ModulePath, input_index: usize, env: Rc<NameEnv>) -> Self {
+    pub(crate) fn new(module_path: ModulePath, input_index: usize, env: Rc<NameEnv>) -> Self {
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("_Cons", TAG_CONS, 2);
@@ -1026,6 +1067,7 @@ impl LowerCtx {
             ctors: Rc::new(RefCell::new(ctors)),
             funcs: Rc::new(RefCell::new(Vec::new())),
             runtime: Rc::default(),
+            type_functions: Rc::default(),
             fresh: Fresh::with_prefix(generated_symbol(&module_path, input_index, "")),
             known_ctors: BTreeMap::new(),
             records: Vec::new(),
@@ -1050,7 +1092,7 @@ impl LowerCtx {
     }
 
     /// The symbol of a top-level definition of this module (ADR 0052).
-    fn top_sym(&self, name: &str) -> String {
+    pub(crate) fn top_sym(&self, name: &str) -> String {
         qualified_symbol(&self.module_path, name)
     }
 
@@ -1106,39 +1148,51 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// Lower the namespace or module `path` with `decls` (ADR 0056). Its names, union cases
-    /// and `open`s end with it; those of the enclosing modules stay visible through the name
-    /// environment.
+    /// Lower the namespace or module `path` with `decls` (ADR 0056).
     fn lower_module(
         &mut self,
         path: ModulePath,
         decls: &[&CstNode],
         is_entry: bool,
     ) -> Result<(), String> {
-        let saved_path = std::mem::replace(&mut self.module_path, path);
-        let saved_fns = std::mem::take(&mut self.module_fns);
-        let saved_ctors = std::mem::take(&mut self.known_ctors);
-        let saved_private = std::mem::take(&mut self.private_names);
-        let saved_active = self.active_cases.clone();
-        let saved_records = self.records.clone();
-        let saved_accessors = self.field_accessors.clone();
-        let saved_literals = self.literals.clone();
-        let saved_type_infos = self.type_infos.clone();
-        let saved_opens = self.opens.len();
+        let saved = self.enter_module(path, decls);
+        let res = self.lower_decls(decls, is_entry);
+        self.leave_module(saved);
+        res
+    }
+
+    /// Make the namespace or module `path` with `decls` the current one (ADR 0056). Its names,
+    /// union cases and `open`s end with [`LowerCtx::leave_module`]; those of the enclosing
+    /// modules stay visible through the name environment.
+    pub(crate) fn enter_module(&mut self, path: ModulePath, decls: &[&CstNode]) -> SavedNames {
+        let saved = SavedNames {
+            path: std::mem::replace(&mut self.module_path, path),
+            fns: std::mem::take(&mut self.module_fns),
+            ctors: std::mem::take(&mut self.known_ctors),
+            private: std::mem::take(&mut self.private_names),
+            active: self.active_cases.clone(),
+            records: self.records.clone(),
+            accessors: self.field_accessors.clone(),
+            literals: self.literals.clone(),
+            type_infos: self.type_infos.clone(),
+            opens: self.opens.len(),
+        };
         // Pass 1: register types & function symbols so forward/mutual references resolve cleanly.
         self.register_decls(decls);
-        let res = self.lower_decls(decls, is_entry);
-        self.module_path = saved_path;
-        self.module_fns = saved_fns;
-        self.known_ctors = saved_ctors;
-        self.private_names = saved_private;
-        self.active_cases = saved_active;
-        self.records = saved_records;
-        self.field_accessors = saved_accessors;
-        self.literals = saved_literals;
-        self.type_infos = saved_type_infos;
-        self.opens.truncate(saved_opens);
-        res
+        saved
+    }
+
+    pub(crate) fn leave_module(&mut self, saved: SavedNames) {
+        self.module_path = saved.path;
+        self.module_fns = saved.fns;
+        self.known_ctors = saved.ctors;
+        self.private_names = saved.private;
+        self.active_cases = saved.active;
+        self.records = saved.records;
+        self.field_accessors = saved.accessors;
+        self.literals = saved.literals;
+        self.type_infos = saved.type_infos;
+        self.opens.truncate(saved.opens);
     }
 
     /// Pass 2: lower bindings, type constructors/members, and top-level `do` (ADR 0051, ADR 0080).
@@ -1526,7 +1580,7 @@ impl LowerCtx {
         self.type_infos.insert(tname, info);
     }
 
-    fn lookup_literal(&self, path: &[String]) -> Option<LiteralValue> {
+    pub(crate) fn lookup_literal(&self, path: &[String]) -> Option<LiteralValue> {
         let joined = path.join(".");
         if let Some(v) = self.literals.get(&joined) {
             return Some(v.clone());
@@ -1977,7 +2031,7 @@ impl LowerCtx {
     /// `open A.B`: push the module or namespace and then its `[<AutoOpen>]` modules (ADR
     /// 0056), skip a standard-library one, or report an unknown module (ADR 0052). `open type
     /// T` brings static members only and is skipped.
-    fn open_module(&mut self, decl: &CstNode) -> Result<(), String> {
+    pub(crate) fn open_module(&mut self, decl: &CstNode) -> Result<(), String> {
         let Some(li) = decl.child_rule("LongIdent") else {
             return Ok(());
         };
@@ -2002,7 +2056,7 @@ impl LowerCtx {
 
     /// The `[<AutoOpen>]` modules inside `path`, each followed by its own, in path order (ADR
     /// 0056 `I6`).
-    fn auto_opened(&self, path: &ModulePath) -> Vec<ModulePath> {
+    pub(crate) fn auto_opened(&self, path: &ModulePath) -> Vec<ModulePath> {
         self.env
             .auto_open_children(path)
             .into_iter()
@@ -2015,7 +2069,11 @@ impl LowerCtx {
     /// from this module outward (ADR 0056), the full path, then a path relative to an opened
     /// module or namespace, latest `open` first, then a path relative to the namespace of this
     /// module (ADR 0052).
-    fn resolve_module_ref(&self, qual: &[String], namespaces: bool) -> Option<ModulePath> {
+    pub(crate) fn resolve_module_ref(
+        &self,
+        qual: &[String],
+        namespaces: bool,
+    ) -> Option<ModulePath> {
         if qual.is_empty() {
             return None;
         }
@@ -2088,7 +2146,7 @@ impl LowerCtx {
     }
 
     /// A union case, function or value of this module, private ones included.
-    fn lookup_own(&self, name: &str) -> Option<Resolved> {
+    pub(crate) fn lookup_own(&self, name: &str) -> Option<Resolved> {
         if let Some((sym, tag, arity)) = self.known_ctors.get(name) {
             return Some(Resolved::Ctor {
                 sym: sym.clone(),
@@ -2132,7 +2190,7 @@ impl LowerCtx {
     /// `M.x` (or `M.Type.Case`) goes through the module `M`; the longest module qualifier is
     /// tried first, and `Type.Case` without a module is looked up like an unqualified name.
     /// Builtins are not resolved here. Foreign constructors are registered in this module.
-    fn resolve_name(&self, path: &[String]) -> Option<Resolved> {
+    pub(crate) fn resolve_name(&self, path: &[String]) -> Option<Resolved> {
         let found = (0..path.len()).rev().find_map(|k| {
             let (qual, rest) = path.split_at(k);
             let name = rest.join(".");
@@ -2158,7 +2216,7 @@ impl LowerCtx {
     }
 
     /// Resolve a constructor in a pattern or expression, then builtin fixed-tag constructors.
-    fn resolve_ctor(&self, path: &[String]) -> Option<(String, u32, usize)> {
+    pub(crate) fn resolve_ctor(&self, path: &[String]) -> Option<(String, u32, usize)> {
         match self.resolve_name(path) {
             Some(Resolved::Ctor { sym, tag, arity }) => Some((sym, tag, arity)),
             Some(Resolved::Func { .. }) => None,
@@ -2186,6 +2244,7 @@ impl LowerCtx {
                 is_array: is_fsharp_core_array_ret(&sym),
                 is_string: is_fsharp_core_string_ret(&sym),
                 type_name: self.lookup_ret_type(&sym),
+                ty: None,
                 expr: app(sym, Vec::new()),
                 is_float: ret_float,
             },
@@ -2329,7 +2388,7 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(unit()))
     }
 
-    fn lower_block_at(
+    fn lower_block_at_untyped(
         &mut self,
         ba: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2651,12 +2710,13 @@ impl LowerCtx {
                     is_array,
                     is_string,
                     type_name: None,
+                    ty: None,
                 })
             }
         }
     }
 
-    fn lower_typed_expr(
+    fn lower_typed_expr_untyped(
         &mut self,
         te: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2712,8 +2772,7 @@ impl LowerCtx {
                 && let Some(ie) = ia.child_rule("IndexElem")
                 && let Some(re) = ie.child_rule("RangeExpr")
             {
-                let arr_e =
-                    self.lower_atom_core(at.child_rule("AtomCore").unwrap(), None, env, scope)?;
+                let arr_e = self.lower_atom_core(at.child_rule("AtomCore").unwrap(), env, scope)?;
                 let idx_e = self.lower_range_expr(re, env, scope)?;
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::ArraySet,
@@ -2724,7 +2783,7 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(unit()))
     }
 
-    fn lower_tuple_expr(
+    fn lower_tuple_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2795,7 +2854,7 @@ impl LowerCtx {
         Ok(cur)
     }
 
-    fn lower_compare_expr(
+    fn lower_compare_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2807,10 +2866,11 @@ impl LowerCtx {
         if ops.is_empty() {
             return Ok(first);
         }
+        let first = (first, place_of(items[0]));
         let mut pairs = Vec::with_capacity(ops.len());
         for (op_n, rhs_n) in ops.into_iter().zip(items.into_iter().skip(1)) {
             let r = self.lower_hat_expr(rhs_n, env, scope)?;
-            pairs.push((op_n.collect_text().trim().to_owned(), r));
+            pairs.push((op_n.collect_text().trim().to_owned(), (r, place_of(rhs_n))));
         }
         let mut pos = 0;
         let res = fold_infix(
@@ -2818,17 +2878,14 @@ impl LowerCtx {
             &pairs,
             1,
             &mut pos,
-            &|op| match op {
-                "|>" => (1, false),
-                "<|" => (1, true),
-                ">>" | "<<" => (2, false),
-                "||" | "or" => (3, false),
-                "&&" | "&" => (4, false),
-                _ => (5, false),
+            &compare_precedence,
+            &mut |(l, start), op, (r, end)| {
+                let place = (start.0, end.1);
+                let e = self.combine_fs_compare(l, op, r);
+                (self.typed(place, e), place)
             },
-            &mut |l, op, r| self.combine_fs_compare(l, op, r),
         );
-        Ok(res)
+        Ok(res.0)
     }
 
     fn combine_fs_compare(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
@@ -2863,6 +2920,9 @@ impl LowerCtx {
                         if_else(eq_e, bool_lit(false), bool_lit(true))
                     });
                 }
+                if !zero_cmp && let Some(e) = self.compare_values(op, &l, &r) {
+                    return TypedExpr::scalar(e);
+                }
                 let is_f = l.is_float || r.is_float;
                 let le = promote_if_needed(l.expr, l.is_float, is_f);
                 let re = promote_if_needed(r.expr, r.is_float, is_f);
@@ -2886,7 +2946,7 @@ impl LowerCtx {
         }
     }
 
-    fn lower_hat_expr(
+    fn lower_hat_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2952,7 +3012,7 @@ impl LowerCtx {
         TypedExpr::scalar(app(sym, vec![lhs.expr, rhs.expr]))
     }
 
-    fn lower_cons_expr(
+    fn lower_cons_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2987,7 +3047,7 @@ impl LowerCtx {
         self.lower_add_expr(ae, env, scope)
     }
 
-    fn lower_add_expr(
+    fn lower_add_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -3000,32 +3060,12 @@ impl LowerCtx {
             let r = self.lower_mul_expr(rhs_n, env, scope)?;
             let op_txt = op_n.collect_text();
             let op = op_txt.trim();
-            if op == "+" && (cur.is_string || r.is_string) {
-                cur = TypedExpr::string(prim(PrimOp::Append, vec![cur.expr, r.expr]));
-                continue;
-            }
-            let is_f = cur.is_float || r.is_float;
-            let le = promote_if_needed(cur.expr, cur.is_float, is_f);
-            let re = promote_if_needed(r.expr, r.is_float, is_f);
-            let prim_op = match (op, is_f) {
-                ("+", true) => PrimOp::FAdd,
-                ("-", true) => PrimOp::FSub,
-                ("+", false) => PrimOp::Add,
-                ("-", false) => PrimOp::Sub,
-                _ => PrimOp::Add,
-            };
-            cur = TypedExpr {
-                expr: prim(prim_op, vec![le, re]),
-                is_float: is_f,
-                is_array: false,
-                is_string: false,
-                type_name: None,
-            };
+            cur = self.arithmetic(cur, op, r);
         }
         Ok(cur)
     }
 
-    fn lower_mul_expr(
+    fn lower_mul_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -3038,24 +3078,9 @@ impl LowerCtx {
             let r = self.lower_pow_expr(rhs_n, env, scope)?;
             let op_txt = op_n.collect_text();
             let op = op_txt.trim();
-            let is_f = cur.is_float || r.is_float;
-            let le = promote_if_needed(cur.expr, cur.is_float, is_f);
-            let re = promote_if_needed(r.expr, r.is_float, is_f);
-            let prim_op = match (op, is_f) {
-                ("*", true) => PrimOp::FMul,
-                ("/", true) => PrimOp::FDiv,
-                ("*", false) => PrimOp::Mul,
-                ("/", false) => PrimOp::Div,
-                ("%", false) => PrimOp::Mod,
-                _ => PrimOp::Mul,
-            };
-            cur = TypedExpr {
-                expr: prim(prim_op, vec![le, re]),
-                is_float: is_f,
-                is_array: false,
-                is_string: false,
-                type_name: None,
-            };
+            // The other operators of this precedence are read as `*`.
+            let op = if matches!(op, "/" | "%") { op } else { "*" };
+            cur = self.arithmetic(cur, op, r);
         }
         Ok(cur)
     }
@@ -3072,7 +3097,7 @@ impl LowerCtx {
         self.lower_prefix_expr(pe, env, scope)
     }
 
-    fn lower_prefix_expr(
+    fn lower_prefix_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -3109,7 +3134,7 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(unit()))
     }
 
-    fn lower_keyword_expr(
+    fn lower_keyword_expr_untyped(
         &mut self,
         ke: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -3137,6 +3162,7 @@ impl LowerCtx {
                     is_array: et.is_array || else_t.is_array,
                     is_string: et.is_string || else_t.is_string,
                     type_name: et.type_name.or(else_t.type_name),
+                    ty: None,
                 };
             }
             return Ok(TypedExpr {
@@ -3145,6 +3171,7 @@ impl LowerCtx {
                 is_array: then_t.is_array || else_t.is_array,
                 is_string: then_t.is_string || else_t.is_string,
                 type_name: then_t.type_name.or(else_t.type_name),
+                ty: None,
             });
         }
 
@@ -3372,7 +3399,7 @@ impl LowerCtx {
         Ok(compiled)
     }
 
-    fn lower_app_expr(
+    fn lower_app_expr_untyped(
         &mut self,
         ae: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -3856,6 +3883,7 @@ impl LowerCtx {
                     is_array: false,
                     is_string: false,
                     type_name: None,
+                    ty: None,
                 });
             }
             if let Some(b @ (Binding::Val { .. } | Binding::MutCell { .. })) = env.get(raw) {
@@ -3893,6 +3921,13 @@ impl LowerCtx {
                 "sprintf"
             };
             return Ok(self.lower_builtin_call(&[short.to_owned()], args));
+        }
+        if let [name] = path
+            && let [l, r] = args.as_slice()
+            && self.lookup_own(name).is_none()
+            && let Some(e) = self.choose_order(name, l, r)
+        {
+            return Ok(e);
         }
         if let Some(r) = self.resolve_name(path) {
             if !self.is_stdlib_unit
@@ -3950,6 +3985,7 @@ impl LowerCtx {
                     is_array: is_fsharp_core_array_ret(&sym),
                     is_string: is_fsharp_core_string_ret(&sym),
                     type_name: self.lookup_ret_type(&sym),
+                    ty: None,
                     expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
                     is_float: ret_float,
                 }
@@ -4008,6 +4044,8 @@ impl LowerCtx {
             let a = args.into_iter().next().unwrap();
             return TypedExpr::scalar(if a.is_float {
                 prim(PrimOp::FloatToInt, vec![a.expr])
+            } else if a.is_string {
+                self.parse_int(a.expr)
             } else {
                 a.expr
             });
@@ -4038,22 +4076,8 @@ impl LowerCtx {
         }
         if joined == "round" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
-            let rv = self.fresh.fresh("_rnd");
-            return TypedExpr::scalar(let_in(
-                &rv,
-                a.expr,
-                if_else(
-                    prim(PrimOp::FGe, vec![var(&rv), float_lit(0.0)]),
-                    prim(
-                        PrimOp::FloatToInt,
-                        vec![prim(PrimOp::FAdd, vec![var(&rv), float_lit(0.5)])],
-                    ),
-                    prim(
-                        PrimOp::FloatToInt,
-                        vec![prim(PrimOp::FSub, vec![var(&rv), float_lit(0.5)])],
-                    ),
-                ),
-            ));
+            let x = promote_if_needed(a.expr, a.is_float, a.ty.is_some());
+            return self.round(x);
         }
         if joined == "fst" && args.len() == 1 {
             return self.extract_tuple_elem(args.into_iter().next().unwrap().expr, 0);
@@ -4100,7 +4124,7 @@ impl LowerCtx {
         TypedExpr::scalar(case_expr(tup, alts, None))
     }
 
-    fn lower_arg_expr(
+    fn lower_arg_expr_untyped(
         &mut self,
         an: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -4140,8 +4164,11 @@ impl LowerCtx {
         let ac = at.child_rule("AtomCore").ok_or("Atomic missing AtomCore")?;
         let pfs = at.child_rules("PostFix");
         if pfs.is_empty() {
-            return self.lower_atom_core(ac, None, env, scope);
+            return self.lower_atom_core(ac, env, scope);
         }
+
+        // The place of the expression that ends with a postfix.
+        let place_to = |pf: &CstNode| (place_of(at).0, place_of(pf).1);
 
         // A static qualified path like `FsLib.runContainersState`, `Util.Color.R` or
         // `RBTree.Node(...)`: the base identifier is not a local and the leading postfixes are
@@ -4174,21 +4201,26 @@ impl LowerCtx {
                 } else {
                     Vec::new()
                 };
-                let mut res = self.lower_fsharp_call(ac, &parts, arg_t, env, scope)?;
+                let res = self.lower_fsharp_call(ac, &parts, arg_t, env, scope)?;
+                let mut res = self.typed(place_to(paren), res);
                 for pf in &rest[1..] {
-                    res = self.apply_postfix(res, pf, env, scope)?;
+                    let e = self.apply_postfix(res, pf, env, scope)?;
+                    res = self.typed(place_to(pf), e);
                 }
                 return Ok(res);
             }
             if rest.is_empty() && parts.len() >= 2 {
+                let place = place_of(at);
                 if let Some(lit) = self.lookup_literal(&parts) {
-                    return Ok(literal_to_typed_expr(lit));
+                    return Ok(self.typed(place, literal_to_typed_expr(lit)));
                 }
                 if let Some(r) = self.resolve_name(&parts) {
-                    return Ok(self.resolved_value(r));
+                    let e = self.resolved_value(r);
+                    return Ok(self.typed(place, e));
                 }
                 if let Some((sym, tag, arity)) = builtin_ctor(&parts) {
-                    return Ok(self.resolved_value(Resolved::Ctor { sym, tag, arity }));
+                    let e = self.resolved_value(Resolved::Ctor { sym, tag, arity });
+                    return Ok(self.typed(place, e));
                 }
                 // `xs.Length` on a module-level value: lowered as a postfix below.
                 if self.resolve_name(&parts[..1]).is_none() && builtin_ctor(&parts[..1]).is_none() {
@@ -4197,9 +4229,10 @@ impl LowerCtx {
             }
         }
 
-        let mut cur = self.lower_atom_core(ac, None, env, scope)?;
+        let mut cur = self.lower_atom_core(ac, env, scope)?;
         for pf in pfs {
-            cur = self.apply_postfix(cur, pf, env, scope)?;
+            let e = self.apply_postfix(cur, pf, env, scope)?;
+            cur = self.typed(place_to(pf), e);
         }
         Ok(cur)
     }
@@ -4325,10 +4358,9 @@ impl LowerCtx {
         Err(unresolved_at(node, prop))
     }
 
-    fn lower_atom_core(
+    fn lower_atom_core_untyped(
         &mut self,
         ac: &CstNode,
-        _extra: Option<&CstNode>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
@@ -4377,6 +4409,12 @@ impl LowerCtx {
                 return self.lower_block_at(ba, env, scope);
             }
             return Ok(TypedExpr::scalar(unit()));
+        }
+        if let Some(op) = ac.child_rule("OpName")
+            && let Some(ty) = self.type_at(ac)
+            && let Some(f) = self.function_value(op.collect_text().trim(), &ty)
+        {
+            return Ok(f);
         }
         if ac.has_token("(") && ac.child_rule("ParenBody").is_none() {
             return Ok(TypedExpr::scalar(unit()));
@@ -4431,6 +4469,12 @@ impl LowerCtx {
             }
             if let Some(lit) = self.lookup_literal(std::slice::from_ref(id)) {
                 return Ok(literal_to_typed_expr(lit));
+            }
+            if self.lookup_own(id).is_none()
+                && let Some(ty) = self.type_at(ac)
+                && let Some(f) = self.function_value(id, &ty)
+            {
+                return Ok(f);
             }
             // ADR 0052, ADR 0079: this module, opened modules, then builtin constructors.
             if let Some(r) = self.resolve_name(std::slice::from_ref(id)) {
@@ -4624,6 +4668,7 @@ impl LowerCtx {
                 is_array: *is_array,
                 is_string: *is_string,
                 type_name: type_name.clone(),
+                ty: None,
             },
             Binding::MutCell {
                 cell,
@@ -4637,6 +4682,7 @@ impl LowerCtx {
                 is_array: *is_array,
                 is_string: *is_string,
                 type_name: type_name.clone(),
+                ty: None,
             },
             Binding::LocalFn {
                 sym,
@@ -4656,6 +4702,7 @@ impl LowerCtx {
                         is_array: false,
                         is_string: false,
                         type_name: None,
+                        ty: None,
                     }
                 }
             }
@@ -5115,6 +5162,40 @@ impl LowerCtx {
     }
 }
 
+/// Lowering functions that give the result the type that the inference found for the node
+/// (ADR 0303).
+macro_rules! typed_lowering {
+    ($($name:ident => $untyped:ident),* $(,)?) => {
+        impl LowerCtx {
+            $(fn $name(
+                &mut self,
+                node: &CstNode,
+                env: &BTreeMap<String, Binding>,
+                scope: &BTreeSet<String>,
+            ) -> Result<TypedExpr, String> {
+                let e = self.$untyped(node, env, scope)?;
+                Ok(self.typed(place_of(node), e))
+            })*
+        }
+    };
+}
+
+typed_lowering! {
+    lower_block_at => lower_block_at_untyped,
+    lower_typed_expr => lower_typed_expr_untyped,
+    lower_tuple_expr => lower_tuple_expr_untyped,
+    lower_compare_expr => lower_compare_expr_untyped,
+    lower_hat_expr => lower_hat_expr_untyped,
+    lower_cons_expr => lower_cons_expr_untyped,
+    lower_add_expr => lower_add_expr_untyped,
+    lower_mul_expr => lower_mul_expr_untyped,
+    lower_prefix_expr => lower_prefix_expr_untyped,
+    lower_keyword_expr => lower_keyword_expr_untyped,
+    lower_app_expr => lower_app_expr_untyped,
+    lower_arg_expr => lower_arg_expr_untyped,
+    lower_atom_core => lower_atom_core_untyped,
+}
+
 /// Builtin fixed-tag constructors shared across all modules (ADR 0052, ADR 0079).
 fn builtin_ctor(path: &[String]) -> Option<(String, u32, usize)> {
     let tail2 = match path {
@@ -5261,6 +5342,18 @@ fn is_builtin_call(path: &[String], argc: usize) -> bool {
     }
 }
 
+/// The precedence of an operator of a `CompareExpr`, and whether it is right associative.
+pub(crate) fn compare_precedence(op: &str) -> (u8, bool) {
+    match op {
+        "|>" => (1, false),
+        "<|" => (1, true),
+        ">>" | "<<" => (2, false),
+        "||" | "or" => (3, false),
+        "&&" | "&" => (4, false),
+        _ => (5, false),
+    }
+}
+
 fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {
     if want_flt && !is_flt {
         prim(PrimOp::IntToFloat, vec![e])
@@ -5346,6 +5439,15 @@ fn lower_const_text(raw: &str) -> Result<TypedExpr, String> {
             .map_err(|e| format!("bad F# float '{t}': {e}"))?;
         return Ok(TypedExpr::float(float_lit(if neg { -v } else { v })));
     }
+    let decimal = !body.starts_with("0x") && !body.starts_with("0X");
+    if decimal && let Some(digits) = body.strip_suffix(['f', 'F']) {
+        // `1f` is a number of the type `float32`.
+        let v: f64 = digits
+            .replace('_', "")
+            .parse()
+            .map_err(|e| format!("bad F# float '{t}': {e}"))?;
+        return Ok(TypedExpr::float(float_lit(if neg { -v } else { v })));
+    }
     let int_clean: String = clean
         .trim_end_matches(|c: char| c.is_ascii_alphabetic())
         .to_owned();
@@ -5372,7 +5474,7 @@ fn lower_const_text(raw: &str) -> Result<TypedExpr, String> {
     Ok(TypedExpr::scalar(int(if neg { -v } else { v })))
 }
 
-fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
+pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     if n.is_token && n.kind == kind {
         return Some(n);
     }
@@ -5384,7 +5486,7 @@ fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> 
     None
 }
 
-fn is_fn_binding(b: &CstNode) -> bool {
+pub(crate) fn is_fn_binding(b: &CstNode) -> bool {
     b.child_rule("HeadPattern")
         .and_then(|hp| hp.find_first("PatternApp"))
         .and_then(|pa| pa.child_rule("PatternHead"))
@@ -5412,7 +5514,7 @@ fn tuple_ctor_for_len(n: usize, ctors: &mut CtorRegistry) -> (u32, String) {
     }
 }
 
-fn short_type_name(raw: &str) -> String {
+pub(crate) fn short_type_name(raw: &str) -> String {
     let before_args = raw.split('<').next().unwrap_or(raw).trim();
     before_args
         .split('.')
@@ -5456,7 +5558,7 @@ fn eval_literal_block(blk: &CstNode) -> Option<LiteralValue> {
     expr_to_literal(&lower_const_text(&te.collect_text()).ok()?.expr)
 }
 
-fn collect_type_member_defns(td: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn collect_type_member_defns(td: &CstNode) -> Vec<&CstNode> {
     let mut out = Vec::new();
     let Some(rhs) = td.child_rule("TypeDefnRhs") else {
         return out;
@@ -5483,16 +5585,19 @@ fn collect_type_member_defns(td: &CstNode) -> Vec<&CstNode> {
     out
 }
 
-struct ParsedMemberHead<'a> {
-    self_name: Option<String>,
-    mname: String,
-    param_aps: Vec<&'a CstNode>,
+pub(crate) struct ParsedMemberHead<'a> {
+    pub(crate) self_name: Option<String>,
+    pub(crate) mname: String,
+    pub(crate) param_aps: Vec<&'a CstNode>,
     extra_arity: usize,
     is_prop: bool,
     ret_type_name: Option<String>,
 }
 
-fn parse_member_binding_head<'a>(mb: &'a CstNode, is_static: bool) -> Option<ParsedMemberHead<'a>> {
+pub(crate) fn parse_member_binding_head<'a>(
+    mb: &'a CstNode,
+    is_static: bool,
+) -> Option<ParsedMemberHead<'a>> {
     let hp = mb.child_rule("HeadPattern")?;
     let p_typed = hp.find_first("PatternTyped")?;
     let ret_type_name = p_typed
@@ -5717,7 +5822,7 @@ fn single_typed_param_pattern(ap: &CstNode) -> Option<(String, bool, bool, bool,
 }
 
 #[allow(clippy::type_complexity)]
-fn parse_binding_head(
+pub(crate) fn parse_binding_head(
     b: &CstNode,
 ) -> Option<(String, Vec<(String, bool, bool, bool)>, bool, bool)> {
     let has_entry = b
@@ -5809,7 +5914,7 @@ fn applies_name(node: &CstNode, name: &str) -> bool {
 }
 
 /// The only child rule of `n` named `kind`, or `None` when there are none or several.
-fn only_child_rule<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
+pub(crate) fn only_child_rule<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     match n.child_rules(kind).as_slice() {
         [one] => Some(one),
         _ => None,
@@ -5831,12 +5936,12 @@ fn is_float_ty(ty: &str) -> bool {
 }
 
 /// The identifier of an `AtomCore` that is nothing but an identifier.
-fn atomic_base_ident(ac: &CstNode) -> Option<String> {
+pub(crate) fn atomic_base_ident(ac: &CstNode) -> Option<String> {
     let tok = find_first_token_kind(ac, "IdentText")?;
     (ac.collect_text().trim() == tok.text).then(|| tok.text.clone())
 }
 
-fn atomic_simple_path(at: &CstNode) -> Option<Vec<String>> {
+pub(crate) fn atomic_simple_path(at: &CstNode) -> Option<Vec<String>> {
     let ac = at.child_rule("AtomCore")?;
     let base = atomic_base_ident(ac)?;
     let mut parts = vec![base];
@@ -5850,7 +5955,7 @@ fn atomic_simple_path(at: &CstNode) -> Option<Vec<String>> {
     Some(parts)
 }
 
-fn dot_target_name(dt: &CstNode) -> String {
+pub(crate) fn dot_target_name(dt: &CstNode) -> String {
     find_first_token_kind(dt, "IdentText")
         .map(|t| t.text.clone())
         .unwrap_or_else(|| dt.collect_text().trim().to_owned())

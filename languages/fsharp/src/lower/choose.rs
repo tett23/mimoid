@@ -1,0 +1,586 @@
+//! The operations that are chosen by the types that the inference found (ADR 0303).
+
+use super::{
+    LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3,
+    TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
+};
+use crate::typeck::{
+    ARRAY, BOOL, CHAR, FLOAT, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION, argument_of,
+    is_integer, tuple_items,
+};
+use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
+use mimoid_lang_common::infer::{Place, is_determined, place_of};
+use mimoid_lang_common::ir::{
+    app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, var,
+};
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The functions that compare the values of one type, by the type.
+#[derive(Default)]
+pub(super) struct TypeFunctions {
+    names: BTreeMap<(Relation, String), String>,
+    pub(super) funcs: Vec<FrontendFunc>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Relation {
+    Equality,
+    Order,
+}
+
+/// How the values of a type are compared.
+enum Shape {
+    Integer,
+    Unsigned,
+    Float,
+    Text,
+    Array(Ty),
+    /// The tag, the symbol and the fields of each constructor in order.
+    Cases(Vec<(u32, String, Vec<Ty>)>),
+}
+
+/// The result of an order when a `nan` makes two values unordered.
+const UNORDERED: i64 = i64::MIN;
+
+/// The number of types that one comparison may need. A type that contains itself with ever
+/// larger arguments has no end.
+const MAX_COMPARED_TYPES: usize = 100;
+
+/// A function of the embedded library that only the lowering calls.
+fn library(name: &str) -> String {
+    qualified_symbol(&ModulePath::from_dotted("Operators"), name)
+}
+
+/// `cond && rest`
+fn and(cond: FrontendExpr, rest: FrontendExpr) -> FrontendExpr {
+    match rest {
+        FrontendExpr::BoolLit(true) => cond,
+        rest => if_else(cond, rest, bool_lit(false)),
+    }
+}
+
+impl LowerCtx {
+    /// `e` with the type that the inference found for the expression at `place`. Where the
+    /// type is not known, `e` keeps what the lowering knows about it.
+    pub(super) fn typed(&self, place: Place, e: TypedExpr) -> TypedExpr {
+        let Some(table) = self.env.inference.tables.get(self.input_index) else {
+            return e;
+        };
+        if table.is_converted(place) {
+            let expr = promote_if_needed(e.expr, e.is_float, true);
+            return TypedExpr::float(expr).of_type(&Ty::con(FLOAT));
+        }
+        match table.get(place) {
+            Some(ty) => e.of_type(ty),
+            None => e,
+        }
+    }
+
+    /// The type that the inference found for `node`, when every part of it is known.
+    pub(super) fn type_at(&self, node: &CstNode) -> Option<Ty> {
+        let table = self.env.inference.tables.get(self.input_index)?;
+        let ty = table.get(place_of(node))?;
+        is_determined(ty).then(|| ty.clone())
+    }
+
+    /// The type of the operands of an operation on two values of one type.
+    fn operand_type(l: &TypedExpr, r: &TypedExpr) -> Option<Ty> {
+        l.ty.clone().or_else(|| r.ty.clone())
+    }
+
+    /// `l op r` for a comparison operator on values that are compared by their structure or
+    /// as strings, or `None` for the values that the machine compares.
+    pub(super) fn compare_values(
+        &mut self,
+        op: &str,
+        l: &TypedExpr,
+        r: &TypedExpr,
+    ) -> Option<FrontendExpr> {
+        let ty = Self::operand_type(l, r)?;
+        if !matches!(
+            self.shape(&ty)?,
+            Shape::Text | Shape::Array(_) | Shape::Cases(_)
+        ) || !self.is_comparable(&ty)
+        {
+            return None;
+        }
+        let (x, y) = (l.expr.clone(), r.expr.clone());
+        Some(match op {
+            "=" => self.equal(&ty, x, y),
+            "<>" | "!=" => if_else(self.equal(&ty, x, y), bool_lit(false), bool_lit(true)),
+            _ => {
+                let order = self.order(&ty, bool_lit(false), x, y);
+                let c = self.fresh.fresh("_order");
+                let test = match op {
+                    "<" => PrimOp::Lt,
+                    "<=" => PrimOp::Le,
+                    ">" => PrimOp::Gt,
+                    ">=" => PrimOp::Ge,
+                    _ => return None,
+                };
+                let holds = if_else(
+                    prim(PrimOp::Eq, vec![var(&c), int(UNORDERED)]),
+                    bool_lit(false),
+                    prim(test, vec![var(&c), int(0)]),
+                );
+                let_in(c, order, holds)
+            }
+        })
+    }
+
+    /// `compare l r`, `min l r` and `max l r`, or `None` when the type is not known.
+    pub(super) fn choose_order(
+        &mut self,
+        name: &str,
+        l: &TypedExpr,
+        r: &TypedExpr,
+    ) -> Option<TypedExpr> {
+        let ty = Self::operand_type(l, r)?;
+        if !self.is_comparable(&ty) {
+            return None;
+        }
+        let (x, y) = (self.fresh.fresh("_x"), self.fresh.fresh("_y"));
+        let result = match name {
+            "compare" => {
+                let order = self.order(&ty, bool_lit(true), var(&x), var(&y));
+                TypedExpr::scalar(order)
+            }
+            "min" | "max" => {
+                let value = |v: &String| TypedExpr::scalar(var(v)).of_type(&ty);
+                let op = if name == "min" { "<" } else { ">" };
+                let chosen = self.combine_fs_compare(value(&x), op, value(&y)).expr;
+                let either = if_else(chosen, var(&x), var(&y));
+                // A `nan` is the smallest and the largest number.
+                let expr = if ty == Ty::con(FLOAT) {
+                    if_else(prim(PrimOp::FEq, vec![var(&x), var(&x)]), either, var(&x))
+                } else {
+                    either
+                };
+                TypedExpr::scalar(expr).of_type(&ty)
+            }
+            _ => return None,
+        };
+        let expr = let_in(&x, l.expr.clone(), let_in(&y, r.expr.clone(), result.expr));
+        Some(TypedExpr { expr, ..result })
+    }
+
+    /// The function `name` as a value of the type `ty`: a closure that chooses the operation
+    /// by the types of the arguments.
+    pub(super) fn function_value(&mut self, name: &str, ty: &Ty) -> Option<TypedExpr> {
+        let mut args = Vec::new();
+        let mut rest = ty;
+        while let Ty::Pi { dom, cod, .. } = rest {
+            args.push((self.fresh.fresh("_a"), (**dom).clone()));
+            rest = cod;
+        }
+        let values: Vec<TypedExpr> = args
+            .iter()
+            .map(|(v, t)| TypedExpr::scalar(var(v)).of_type(t))
+            .collect();
+        let body = match (name, values.as_slice()) {
+            ("compare" | "min" | "max", [l, r]) => self.choose_order(name, l, r)?.expr,
+            ("+" | "-" | "*" | "/" | "%", [l, r]) => {
+                self.arithmetic(l.clone(), name, r.clone()).expr
+            }
+            ("=" | "<>" | "<" | "<=" | ">" | ">=" | "&&" | "||", [l, r]) => {
+                self.combine_fs_compare(l.clone(), name, r.clone()).expr
+            }
+            ("string" | "int" | "float" | "abs" | "round", [_]) => {
+                self.lower_builtin_call(&[name.to_owned()], values).expr
+            }
+            _ => return None,
+        };
+        let params = args.into_iter().map(|(v, _)| v).collect();
+        let closure = self.lift_closure(params, body, &BTreeSet::new());
+        Some(TypedExpr::scalar(closure).of_type(ty))
+    }
+
+    /// `l op r` for an arithmetic operator.
+    pub(super) fn arithmetic(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
+        if op == "+" && (l.is_string || r.is_string) {
+            return TypedExpr::string(prim(PrimOp::Append, vec![l.expr, r.expr]));
+        }
+        let is_f = l.is_float || r.is_float;
+        let args = vec![
+            promote_if_needed(l.expr, l.is_float, is_f),
+            promote_if_needed(r.expr, r.is_float, is_f),
+        ];
+        if op == "%" && is_f {
+            return TypedExpr::float(app(library("__remainder"), args));
+        }
+        let expr = prim(
+            match (op, is_f) {
+                ("-", true) => PrimOp::FSub,
+                ("*", true) => PrimOp::FMul,
+                ("/", true) => PrimOp::FDiv,
+                (_, true) => PrimOp::FAdd,
+                ("-", false) => PrimOp::Sub,
+                ("*", false) => PrimOp::Mul,
+                ("/", false) => PrimOp::Div,
+                ("%", false) => PrimOp::Mod,
+                (_, false) => PrimOp::Add,
+            },
+            args,
+        );
+        if is_f {
+            TypedExpr::float(expr)
+        } else {
+            TypedExpr::scalar(expr)
+        }
+    }
+
+    /// `int s` for a string.
+    pub(super) fn parse_int(&self, s: FrontendExpr) -> FrontendExpr {
+        app(library("__parseInt"), vec![s])
+    }
+
+    /// `round x`, which rounds a half to the even neighbor.
+    pub(super) fn round(&self, x: FrontendExpr) -> TypedExpr {
+        TypedExpr::float(app(library("__round"), vec![x]))
+    }
+
+    fn shape(&self, ty: &Ty) -> Option<Shape> {
+        if is_integer(ty) {
+            let unsigned = [Ty::con("uint64"), Ty::con("unativeint")].contains(ty);
+            return Some(if unsigned {
+                Shape::Unsigned
+            } else {
+                Shape::Integer
+            });
+        }
+        if let Some(items) = tuple_items(ty) {
+            let (tag, name) = match items.len() {
+                2 => (TAG_TUPLE2, "_Tuple2".to_owned()),
+                3 => (TAG_TUPLE3, "_Tuple3".to_owned()),
+                4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
+                n => {
+                    let name = format!("_Tuple{n}");
+                    let tag = self.ctors.borrow_mut().get_or_register(&name, n);
+                    (tag, name)
+                }
+            };
+            let fields = items.into_iter().cloned().collect();
+            return Some(Shape::Cases(vec![(tag, name, fields)]));
+        }
+        if let Some(item) = argument_of(ty, ARRAY) {
+            return Some(Shape::Array(item.clone()));
+        }
+        let case = |tag: u32, name: &str, fields: &[&Ty]| {
+            let fields = fields.iter().map(|&t| t.clone()).collect();
+            (tag, name.to_owned(), fields)
+        };
+        let (head, args) = ty.spine();
+        let Ty::Con(con) = head else {
+            return None;
+        };
+        Some(match (con.as_str(), args.as_slice()) {
+            (FLOAT, []) => Shape::Float,
+            (STRING, []) => Shape::Text,
+            (BOOL | CHAR | UNIT, []) => Shape::Integer,
+            (LIST, [item]) => Shape::Cases(vec![
+                case(TAG_NIL, "Nil", &[]),
+                case(TAG_CONS, "_Cons", &[item, ty]),
+            ]),
+            (OPTION, [item]) => Shape::Cases(vec![
+                case(TAG_NONE, "None", &[]),
+                case(TAG_SOME, "Some", &[item]),
+            ]),
+            (VALUE_OPTION, [item]) => Shape::Cases(vec![
+                case(TAG_VALUE_NONE, "ValueNone", &[]),
+                case(TAG_VALUE_SOME, "ValueSome", &[item]),
+            ]),
+            (RESULT, [ok, error]) => Shape::Cases(vec![
+                case(TAG_OK, "Ok", &[ok]),
+                case(TAG_ERROR, "Error", &[error]),
+            ]),
+            _ => {
+                let cases = self.env.inference.data.get(con)?.cases_for(&args)?;
+                // A type without constructors is an enumeration, whose values are integers.
+                if cases.is_empty() {
+                    return Some(Shape::Integer);
+                }
+                let fields = |fs: Vec<(String, Ty)>| fs.into_iter().map(|(_, t)| t).collect();
+                Shape::Cases(
+                    cases
+                        .into_iter()
+                        .map(|c| (c.tag, c.symbol, fields(c.fields)))
+                        .collect(),
+                )
+            }
+        })
+    }
+
+    /// Whether the values of `ty` and of the types inside it are compared here.
+    fn is_comparable(&self, ty: &Ty) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![ty.clone()];
+        while let Some(t) = open.pop() {
+            if seen.contains(&t) {
+                continue;
+            }
+            if !is_determined(&t) || seen.len() >= MAX_COMPARED_TYPES {
+                return false;
+            }
+            match self.shape(&t) {
+                None => return false,
+                Some(Shape::Array(item)) => open.push(item),
+                Some(Shape::Cases(cases)) => {
+                    open.extend(cases.into_iter().flat_map(|(.., fields)| fields));
+                }
+                Some(_) => {}
+            }
+            seen.insert(t);
+        }
+        true
+    }
+
+    /// The function that compares the values of `ty`, made on its first use.
+    fn type_function(
+        &mut self,
+        relation: Relation,
+        ty: &Ty,
+        make: impl FnOnce(&mut Self, &str) -> FrontendFunc,
+    ) -> String {
+        let key = (relation, ty.encode());
+        if let Some(name) = self.type_functions.borrow().names.get(&key) {
+            return name.clone();
+        }
+        let count = self.type_functions.borrow().names.len();
+        let name = self.gen_sym(&format!(
+            "{}_{count}",
+            match relation {
+                Relation::Equality => "equal",
+                Relation::Order => "order",
+            }
+        ));
+        self.type_functions
+            .borrow_mut()
+            .names
+            .insert(key, name.clone());
+        let func = make(self, &name);
+        self.type_functions.borrow_mut().funcs.push(func);
+        name
+    }
+
+    /// Whether `x` and `y` of the type `ty` are equal.
+    fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+        let args = vec![x, y];
+        match self.shape(ty) {
+            Some(Shape::Float) => prim(PrimOp::FEq, args),
+            Some(Shape::Text) => prim(PrimOp::StrEq, args),
+            Some(Shape::Array(item)) => {
+                let same_length = prim(
+                    PrimOp::Eq,
+                    args.iter()
+                        .map(|a| prim(PrimOp::ArrayLen, vec![a.clone()]))
+                        .collect(),
+                );
+                let f = self.type_function(Relation::Equality, ty, |ctx, name| {
+                    ctx.array_equality(name, &item)
+                });
+                and(same_length, app(f, [args, vec![int(0)]].concat()))
+            }
+            Some(Shape::Cases(cases)) => {
+                let f = self.type_function(Relation::Equality, ty, |ctx, name| {
+                    ctx.case_equality(name, &cases)
+                });
+                app(f, args)
+            }
+            _ => prim(PrimOp::Eq, args),
+        }
+    }
+
+    /// The function of two arrays of one length and an index that compares them from there.
+    fn array_equality(&mut self, name: &str, item: &Ty) -> FrontendFunc {
+        let [x, y, i] = ["_x", "_y", "_i"].map(|n| self.fresh.fresh(n));
+        let get = |a: &String| prim(PrimOp::ArrayGet, vec![var(a), var(&i)]);
+        let next = prim(PrimOp::Add, vec![var(&i), int(1)]);
+        let rest = app(name, vec![var(&x), var(&y), next]);
+        let same = self.equal(item, get(&x), get(&y));
+        let end = prim(
+            PrimOp::Eq,
+            vec![var(&i), prim(PrimOp::ArrayLen, vec![var(&x)])],
+        );
+        let body = if_else(end, bool_lit(true), and(same, rest));
+        simple_fn(name, false, vec![x, y, i], body)
+    }
+
+    fn alternative(
+        &mut self,
+        (tag, symbol, fields): &(u32, String, Vec<Ty>),
+        body: impl FnOnce(&mut Self, &[String]) -> FrontendExpr,
+    ) -> FrontendAlt {
+        self.ctors
+            .borrow_mut()
+            .register_fixed(symbol.clone(), *tag, fields.len());
+        let bindings: Vec<String> = fields.iter().map(|_| self.fresh.fresh("_f")).collect();
+        let body = body(self, &bindings);
+        FrontendAlt {
+            tag: *tag,
+            ctor_name: symbol.clone(),
+            bindings,
+            body,
+        }
+    }
+
+    fn case_equality(&mut self, name: &str, cases: &[(u32, String, Vec<Ty>)]) -> FrontendFunc {
+        let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
+        let alts = cases
+            .iter()
+            .map(|case| {
+                self.alternative(case, |ctx, xs| {
+                    let same = ctx.alternative(case, |ctx, ys| {
+                        let fields: Vec<FrontendExpr> = case
+                            .2
+                            .iter()
+                            .zip(xs.iter().zip(ys))
+                            .map(|(t, (a, b))| ctx.equal(t, var(a), var(b)))
+                            .collect();
+                        fields
+                            .into_iter()
+                            .rev()
+                            .fold(bool_lit(true), |rest, field| and(field, rest))
+                    });
+                    let other = (cases.len() > 1).then(|| bool_lit(false));
+                    case_expr(var(&y), vec![same], other)
+                })
+            })
+            .collect();
+        let body = case_expr(var(&x), alts, None);
+        simple_fn(name, false, vec![x, y], body)
+    }
+
+    /// The order of `x` and `y` of the type `ty`: negative, zero, positive, or
+    /// [`UNORDERED`]. When `total` holds, a `nan` has a place in the order, as in `compare`.
+    fn order(
+        &mut self,
+        ty: &Ty,
+        total: FrontendExpr,
+        x: FrontendExpr,
+        y: FrontendExpr,
+    ) -> FrontendExpr {
+        match self.shape(ty) {
+            Some(Shape::Float) => {
+                // `total` is a parameter or a literal, so it can be used as it is.
+                app(library("__compareFloats"), vec![total, x, y])
+            }
+            Some(Shape::Text) => app(library("__compareStrings"), vec![x, y]),
+            Some(Shape::Array(item)) => {
+                let f = self.type_function(Relation::Order, ty, |ctx, name| {
+                    ctx.array_order(name, &item)
+                });
+                app(f, vec![total, x, y, int(0)])
+            }
+            Some(Shape::Cases(cases)) => {
+                let f = self.type_function(Relation::Order, ty, |ctx, name| {
+                    ctx.case_order(name, &cases)
+                });
+                app(f, vec![total, x, y])
+            }
+            shape => {
+                let less = if matches!(shape, Some(Shape::Unsigned)) {
+                    PrimOp::ULt
+                } else {
+                    PrimOp::Lt
+                };
+                let [a, b] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
+                let test = |op, l: &String, r: &String| prim(op, vec![var(l), var(r)]);
+                let body = if_else(
+                    test(less, &a, &b),
+                    int(-1),
+                    if_else(test(PrimOp::Eq, &a, &b), int(0), int(1)),
+                );
+                let_in(a, x, let_in(b, y, body))
+            }
+        }
+    }
+
+    /// `first`, or `rest` when `first` is zero.
+    fn then_order(&mut self, first: FrontendExpr, rest: FrontendExpr) -> FrontendExpr {
+        let c = self.fresh.fresh("_order");
+        let equal = prim(PrimOp::Eq, vec![var(&c), int(0)]);
+        let_in(&c, first, if_else(equal, rest, var(&c)))
+    }
+
+    /// The function of two arrays and an index: a shorter array is smaller, and arrays of
+    /// one length are ordered by their items.
+    fn array_order(&mut self, name: &str, item: &Ty) -> FrontendFunc {
+        let [total, x, y, i] = ["_total", "_x", "_y", "_i"].map(|n| self.fresh.fresh(n));
+        let len = |a: &String| prim(PrimOp::ArrayLen, vec![var(a)]);
+        let get = |a: &String| prim(PrimOp::ArrayGet, vec![var(a), var(&i)]);
+        let next = prim(PrimOp::Add, vec![var(&i), int(1)]);
+        let rest = app(name, vec![var(&total), var(&x), var(&y), next]);
+        let first = self.order(item, var(&total), get(&x), get(&y));
+        let items = self.then_order(first, rest);
+        let body = if_else(
+            prim(PrimOp::Lt, vec![len(&x), len(&y)]),
+            int(-1),
+            if_else(
+                prim(PrimOp::Gt, vec![len(&x), len(&y)]),
+                int(1),
+                if_else(prim(PrimOp::Eq, vec![var(&i), len(&x)]), int(0), items),
+            ),
+        );
+        simple_fn(name, false, vec![total, x, y, i], body)
+    }
+
+    fn case_order(&mut self, name: &str, cases: &[(u32, String, Vec<Ty>)]) -> FrontendFunc {
+        let [total, x, y] = ["_total", "_x", "_y"].map(|n| self.fresh.fresh(n));
+        let alts = cases
+            .iter()
+            .enumerate()
+            .map(|(i, case)| {
+                self.alternative(case, |ctx, xs| {
+                    let alts = cases
+                        .iter()
+                        .enumerate()
+                        .map(|(j, other)| {
+                            ctx.alternative(other, |ctx, ys| {
+                                if i != j {
+                                    return int(i as i64 - j as i64);
+                                }
+                                let fields: Vec<FrontendExpr> = case
+                                    .2
+                                    .iter()
+                                    .zip(xs.iter().zip(ys))
+                                    .map(|(t, (a, b))| ctx.order(t, var(&total), var(a), var(b)))
+                                    .collect();
+                                let mut fields = fields.into_iter().rev();
+                                let last = fields.next().unwrap_or_else(|| int(0));
+                                fields.fold(last, |rest, field| ctx.then_order(field, rest))
+                            })
+                        })
+                        .collect();
+                    case_expr(var(&y), alts, None)
+                })
+            })
+            .collect();
+        let body = case_expr(var(&x), alts, None);
+        simple_fn(name, false, vec![total, x, y], body)
+    }
+}
+
+impl TypedExpr {
+    /// `self` with what the type `ty` says about it, if the type is known.
+    pub(super) fn of_type(self, ty: &Ty) -> Self {
+        let head = ty.spine().0;
+        if matches!(head, Ty::Meta(_) | Ty::Var(_) | Ty::Undetermined) {
+            return self;
+        }
+        let type_name = self.type_name.or_else(|| match head {
+            Ty::Con(c) if c.contains('.') => Some(c.clone()),
+            _ => None,
+        });
+        Self {
+            expr: self.expr,
+            is_float: *ty == Ty::con(FLOAT),
+            is_array: argument_of(ty, ARRAY).is_some(),
+            is_string: *ty == Ty::con(STRING),
+            type_name,
+            ty: is_determined(ty).then(|| ty.clone()),
+        }
+    }
+}

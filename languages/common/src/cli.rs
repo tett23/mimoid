@@ -1,5 +1,6 @@
 //! Shared compiler CLI driver and standalone host executable linker for language frontends.
 
+use crate::infer::Inference;
 use crate::names::{ModuleInterface, NameEnv};
 use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
@@ -10,6 +11,7 @@ use mimoid::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Numbers the link directories of one process, so that parallel links never share one.
@@ -736,6 +738,27 @@ pub struct ModuleFrontend {
     /// to the modules of the whole program, the inputs first and in their order. `None` for
     /// a frontend whose program is its inputs.
     pub compile_library: Option<LibraryHook>,
+    /// Infer the types of all inputs before any input is lowered (ADR 0303): `(sources,
+    /// csts, env)` to what [`NameEnv::inference`] holds. The CSTs are empty when the driver
+    /// does not keep them. `None` for a frontend that does not infer types here.
+    pub infer: Option<InferHook>,
+}
+
+/// See [`ModuleFrontend::infer`].
+pub type InferHook = fn(&[SourceText], &[CstNode], &NameEnv) -> Inference;
+
+/// The names of all inputs, with the types that the inference of `frontend` finds.
+fn environment(
+    frontend: &ModuleFrontend,
+    inputs: &[SourceText],
+    csts: &[CstNode],
+    interfaces: &[ModuleInterface],
+) -> NameEnv {
+    let mut env = NameEnv::from_interfaces(interfaces);
+    if let Some(infer) = frontend.infer {
+        env.inference = Arc::new(infer(inputs, csts, &env));
+    }
+    env
 }
 
 /// See [`ModuleFrontend::compile_library`].
@@ -868,7 +891,7 @@ fn compile_sources(
                     .map_err(|e| with_source_path(&src.path, &e))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let env = NameEnv::from_interfaces(&interfaces);
+        let env = environment(frontend, inputs, &csts, &interfaces);
         let mods = inputs
             .iter()
             .zip(&csts)
@@ -893,7 +916,7 @@ fn compile_sources(
         drop(cst);
         Ok(iface)
     })?;
-    let env = NameEnv::from_interfaces(&interfaces);
+    let env = environment(frontend, inputs, &[], &interfaces);
 
     // Pass 2 (ADR 0073): parse and lower each input independently in parallel, dropping `CstNode` immediately.
     let mods = parallel_map_inputs(inputs, max_threads, |idx, src| {

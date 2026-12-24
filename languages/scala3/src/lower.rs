@@ -110,6 +110,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
     },
     dump_cst,
     compile_library: Some(crate::classes::finish_program),
+    infer: None,
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
