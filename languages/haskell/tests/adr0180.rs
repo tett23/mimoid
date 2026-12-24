@@ -1076,13 +1076,13 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
     )
 }
 
-/// The output contains the base library, so the expected values change with it. ADR 0180 kept
-/// those of the commit before it; the present ones are of the loops of the list functions, on top
-/// of ADR 0204, whose functions at the end of
-/// the Prelude move the numbers in the names of later modules, on top of ADR 0199, which changed
-/// `Data.Map`, ADR 0236, whose library modules import more of each other, root ADR 0185, which
-/// computes `Integer` with the shared builtins, ADR 0183, which matches consecutive `let !p = e`
-/// in order, ADR 0220, which evaluates the top-level values once, ADR 0175, ADR 0173, ADR 0187,
+/// The output contains the base library, so the expected values change with it. ADR 0180 kept those
+/// of the commit before it; the present ones are of the `IsList` instances of `Data.Map` and
+/// `Data.Set` (ADR 0183), on top of the loops of the list functions, ADR 0204, whose functions at
+/// the end of the Prelude move the numbers in the names of later modules, on top of ADR 0199, which
+/// changed `Data.Map`, ADR 0236, whose library modules import more of each other, root ADR 0185,
+/// which computes `Integer` with the shared builtins, ADR 0183, which matches consecutive
+/// `let !p = e` in order, ADR 0220, which evaluates the top-level values once, ADR 0175, ADR 0173, ADR 0187,
 /// which lifts the local functions, and ADR 0178, which drops the base library functions that the
 /// program does not reach.
 #[test]
@@ -1155,11 +1155,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (315, 1_075_819_254_519_075_355, 15_250_502_585_019_749_932),
+            (313, 8_812_456_353_087_028_021, 15_250_502_585_019_749_932),
         ),
         (
             monads,
-            (215, 12_718_006_193_578_014_382, 1_922_770_354_500_745_031),
+            (213, 14_841_781_787_642_244_413, 16_231_067_089_996_706_494),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);

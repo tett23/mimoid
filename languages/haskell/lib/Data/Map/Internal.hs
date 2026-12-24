@@ -10,6 +10,7 @@ module Data.Map.Internal
 
 import Data.Functor.Identity (Identity (..))
 import Prelude hiding (drop, filter, foldl, foldl', foldr, lookup, map, null, splitAt, take, toList)
+import qualified GHC.IsList as L
 import qualified Prelude as P
 import qualified Data.Set.Internal as S
 
@@ -599,6 +600,11 @@ instance Ord k => Monoid (Map k a) where
 -- Lazy also for a map of Data.Map.Strict, as in containers.
 instance Functor (Map k) where
   fmap f m = map f m
+
+instance Ord k => L.IsList (Map k a) where
+  type Item (Map k a) = (k, a)
+  fromList = fromList
+  toList = toList
 
 instance Foldable (Map k) where
   foldMap f m = foldMapWithKey (\_ x -> f x) m

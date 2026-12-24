@@ -452,6 +452,12 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("GHC.TypeLits", include_str!("../lib/GHC/TypeLits.hs")),
+    ("GHC.IsList", include_str!("../lib/GHC/IsList.hs")),
+    ("GHC.StaticPtr", include_str!("../lib/GHC/StaticPtr.hs")),
+    (
+        "GHC.StaticPtr.Internal",
+        include_str!("../lib/GHC/StaticPtr/Internal.hs"),
+    ),
     ("Numeric", include_str!("../lib/Numeric.hs")),
     ("Numeric.Natural", include_str!("../lib/Numeric/Natural.hs")),
     (
@@ -879,6 +885,11 @@ fn load_transitive_library_imports(
     if ext.values().any(|e| e.is_on("OverloadedStrings")) {
         queue.push(("Data.String".to_owned(), 0));
     }
+    queue.extend(
+        ext.values()
+            .flat_map(crate::sugar::implied_modules)
+            .map(|m| (m.to_owned(), 0)),
+    );
     if ffi {
         queue.push(("GHC.Exts".to_owned(), 0));
     }
@@ -977,11 +988,13 @@ fn load_sources(
             options.target,
         )
         .map_err(|e| with_source_path(&src.path, &e))?;
-        let root = parse_fn(&prepared.text).map_err(|e| {
+        let mut root = parse_fn(&prepared.text).map_err(|e| {
             let hint = syntax_error_hint(&prepared.extensions);
             with_source_path(&src.path, &format!("{e}{hint}"))
         })?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
+        crate::sugar::rewrite(&mut root, &prepared.extensions)
+            .map_err(|e| with_source_path(&src.path, &e))?;
         let root = crate::derive::add_derived_instances(root, parse_fn)
             .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
@@ -1098,6 +1111,9 @@ fn dependencies(l: &Loaded, ext: &BTreeMap<String, ExtensionSet>) -> Vec<String>
             .is_some_and(|e| e.is_on("OverloadedStrings"))
     {
         out.push("Data.String".to_owned());
+    }
+    if let Some(e) = ext.get(&l.name).filter(|_| !l.is_lib()) {
+        out.extend(crate::sugar::implied_modules(e).map(str::to_owned));
     }
     out
 }

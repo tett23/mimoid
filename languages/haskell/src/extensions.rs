@@ -184,7 +184,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("NumericUnderscores", Syntax),
     ext("OverlappingInstances", RejectUse),
     ext("OverloadedLabels", RejectDeclaration),
-    ext("OverloadedLists", RejectDeclaration),
+    ext("OverloadedLists", Semantic),
     ext("OverloadedRecordDot", RejectDeclaration),
     ext("OverloadedRecordUpdate", RejectDeclaration),
     ext("OverloadedStrings", Semantic),
@@ -223,7 +223,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("StandaloneDeriving", RejectUse),
     implying("StandaloneKindSignatures", Syntax, &[("CUSKs", false)]),
     ext("StarIsType", Semantic),
-    ext("StaticPointers", RejectUse),
+    ext("StaticPointers", Semantic),
     implying("Strict", Semantic, &[("StrictData", true)]),
     ext("StrictData", Semantic),
     implying(
@@ -908,8 +908,7 @@ fn check_uses(src: &str, extensions: &ExtensionSet) -> Result<(), String> {
     };
     let splices = extensions.is_on("TemplateHaskell");
     let quasi = extensions.is_on("QuasiQuotes");
-    let static_word = extensions.is_on("StaticPointers");
-    if quotes.is_none() && !quasi && !static_word {
+    if quotes.is_none() && !quasi {
         return Ok(());
     }
     let bytes = src.as_bytes();
@@ -935,10 +934,6 @@ fn check_uses(src: &str, extensions: &ExtensionSet) -> Result<(), String> {
                 .iter()
                 .take_while(|c| is_ident_byte(**c) || **c == b'\'')
                 .count();
-            let qualified = i > 0 && bytes[i - 1] == b'.' && i > 1 && is_ident_byte(bytes[i - 2]);
-            if static_word && &src[i..i + len] == "static" && !qualified {
-                return fail(i, "StaticPointers");
-            }
             i += len;
         } else if b == b'[' {
             if let Some(name) = quotes

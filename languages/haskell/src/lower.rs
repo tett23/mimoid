@@ -2004,7 +2004,7 @@ fn prim_arity(name: &str) -> Option<usize> {
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
-        "bytesFill" => 4,
+        "bytesFill" | "arrayCopyOne" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
         | "integerToDecimal" | "packedLen" | "negInt" | "negDouble" | "absDouble"
@@ -3095,6 +3095,18 @@ impl Lw<'_> {
                 let i = force(next());
                 prim(PrimOp::ArrayGet, vec![a, i])
             }
+            // Copies one element at once, without evaluating it (ADR 0205).
+            "arrayCopyOne" => {
+                let [dst, i, src, j] = [(); 4].map(|()| force(next()));
+                let x = self.fresh("_x");
+                let done = self.fresh("_u");
+                let set = prim(PrimOp::ArraySet, vec![dst, i, var(x.clone())]);
+                let_in(
+                    x,
+                    prim(PrimOp::ArrayGet, vec![src, j]),
+                    let_in(done, set, unit()),
+                )
+            }
             "runIO" => call_closure(force(next()), vec![unit()]),
             "unsafeCoerce" => next(),
             _ => return Err(format!("unknown builtin 'prim'{name}'")),
@@ -3525,6 +3537,21 @@ impl Lw<'_> {
                     let rest = args.split_off(2);
                     let v = self.prim_body("seq", args)?;
                     return Ok(self.call_value(v, rest));
+                }
+                if o.module == "Prelude"
+                    && matches!(o.name.as_str(), "&&" | "||")
+                    && args.len() == 2
+                {
+                    // The second operand stays in the tail position of the branch (ADR 0295).
+                    let mut args = args.into_iter();
+                    let (Some(first), Some(second)) = (args.next(), args.next()) else {
+                        unreachable!()
+                    };
+                    return Ok(if o.name == "&&" {
+                        if_else(force(first), second, E::BoolLit(false))
+                    } else {
+                        if_else(force(first), E::BoolLit(true), second)
+                    });
                 }
                 if o.module == "Unsafe.Coerce"
                     && o.name == "unsafeCoerce"

@@ -1,7 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE CPP #-}
--- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132, ADR 0204).
+-- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132, ADR 0204, ADR 0205).
 module GHC.Exts
   ( Any
   , IsString (..)
@@ -28,6 +28,7 @@ module GHC.Exts
   , Addr# (..)
   , Ptr (..)
   , ByteArray#
+  , Array#
   , MutableArray#
   , SmallMutableArray#
   , MutableByteArray#
@@ -78,6 +79,15 @@ module GHC.Exts
   , writeArray#
   , sizeofMutableArray#
   , copyMutableArray#
+  , sameMutableArray#
+  , indexArray#
+  , sizeofArray#
+  , unsafeFreezeArray#
+  , unsafeThawArray#
+  , copyArray#
+  , cloneArray#
+  , freezeArray#
+  , thawArray#
   , newSmallArray#
   , readSmallArray#
   , writeSmallArray#
@@ -167,6 +177,7 @@ module GHC.Exts
   , seq
   ) where
 
+import GHC.IsList (IsList (..))
 import Data.Coerce (coerce)
 import Data.Ord (Down (..))
 import Data.Kind (Constraint)
@@ -190,6 +201,7 @@ type Word32# = Word#
 type Word64# = Word#
 data ByteArray#
 data MutableArray# s a
+type Array# = MutableArray# RealWorld
 type SmallMutableArray# = MutableArray#
 data MutableByteArray# s
 data Addr# = Addr# (MutableByteArray# RealWorld) (MutableArray# RealWorld Any) Int#
@@ -230,6 +242,7 @@ prim'arrayNew :: Int# -> a -> IO (MutableArray# s a)
 prim'arrayLen :: MutableArray# s a -> Int#
 prim'arrayGet :: MutableArray# s a -> Int# -> a
 prim'arraySet :: MutableArray# s a -> Int# -> a -> IO ()
+prim'arrayCopyOne :: MutableArray# s a -> Int# -> MutableArray# s a -> Int# -> ()
 prim'bytesNew :: Int# -> IO (MutableByteArray# s)
 prim'bytesLen :: MutableByteArray# s -> Int#
 prim'bytesGet :: MutableByteArray# s -> Int# -> Int#
@@ -803,14 +816,72 @@ sizeofMutableArray# :: MutableArray# s a -> Int#
 sizeofMutableArray# = prim'arrayLen
 
 copyMutableArray# :: MutableArray# s a -> Int# -> MutableArray# s a -> Int# -> Int# -> State# s -> State# s
-copyMutableArray# src soff dst doff len s = go 0# s
+copyMutableArray# src soff dst doff len s =
+  if spanInArray src soff len && spanInArray dst doff len
+    then
+      -- The arrays can be the same one, so the copy starts at the end that it does not overwrite.
+      if prim'ltInt soff doff then down (len -# 1#) s else up 0# s
+    else arrayRangeError "a copy"
   where
-    go i st =
-      if prim'ltInt i len
-        then
-          let v = prim'arrayGet src (soff +# i)
-           in prim'seq (prim'runIO (prim'arraySet dst (doff +# i) v)) (go (i +# 1#) st)
-        else st
+    up i st = if prim'ltInt i len then prim'seq (one i) (up (i +# 1#) st) else st
+    down i st = if prim'ltInt i 0# then st else prim'seq (one i) (down (i -# 1#) st)
+    one i = prim'arrayCopyOne dst (doff +# i) src (soff +# i)
+
+-- Whether the `len` elements from `off` are all in the array.
+spanInArray :: MutableArray# s a -> Int# -> Int# -> Bool
+spanInArray arr off len =
+  if prim'ltInt len 0# then False else if prim'ltInt off 0# then False else prim'leInt off (prim'arrayLen arr -# len)
+
+{-# NOINLINE arrayRangeError #-}
+arrayRangeError :: String -> a
+arrayRangeError what = error ("GHC.Exts: " ++ what ++ " outside the array")
+
+{-# INLINE sameMutableArray# #-}
+sameMutableArray# :: MutableArray# s a -> MutableArray# s a -> Int#
+sameMutableArray# a b = if prim'eqInt (prim'unsafeCoerce a) (prim'unsafeCoerce b) then 1# else 0#
+
+{-# INLINE indexArray# #-}
+indexArray# :: Array# a -> Int# -> (# a #)
+indexArray# arr i =
+  if prim'ultWord (int2Word# i) (int2Word# (prim'arrayLen arr))
+    then (# prim'arrayGet arr i #)
+    else arrayRangeError "an index"
+
+{-# INLINE sizeofArray# #-}
+sizeofArray# :: Array# a -> Int#
+sizeofArray# = prim'arrayLen
+
+-- An Array# is the MutableArray# itself, so neither direction copies.
+{-# INLINE unsafeFreezeArray# #-}
+unsafeFreezeArray# :: MutableArray# s a -> State# s -> (# State# s, Array# a #)
+unsafeFreezeArray# arr s = (# s, prim'unsafeCoerce arr #)
+
+{-# INLINE unsafeThawArray# #-}
+unsafeThawArray# :: Array# a -> State# s -> (# State# s, MutableArray# s a #)
+unsafeThawArray# arr s = (# s, prim'unsafeCoerce arr #)
+
+{-# INLINE copyArray# #-}
+copyArray# :: Array# a -> Int# -> MutableArray# s a -> Int# -> Int# -> State# s -> State# s
+copyArray# src = copyMutableArray# (prim'unsafeCoerce src)
+
+cloneArray# :: Array# a -> Int# -> Int# -> Array# a
+cloneArray# src off len =
+  case thawArray# src off len realWorld# of
+    (# _, arr #) -> arr
+
+{-# INLINE freezeArray# #-}
+freezeArray# :: MutableArray# s a -> Int# -> Int# -> State# s -> (# State# s, Array# a #)
+freezeArray# src off len s =
+  case thawArray# (prim'unsafeCoerce src) off len s of
+    (# s1, arr #) -> (# s1, prim'unsafeCoerce arr #)
+
+thawArray# :: Array# a -> Int# -> Int# -> State# s -> (# State# s, MutableArray# s a #)
+thawArray# src off len s =
+  if spanInArray src off len
+    then case newArray# len (prim'unsafeCoerce ()) s of
+      (# s1, dst #) -> case copyArray# src off dst 0# len s1 of
+        s2 -> (# s2, dst #)
+    else arrayRangeError "a copy"
 
 {-# INLINE newSmallArray# #-}
 newSmallArray# :: Int# -> a -> State# s -> (# State# s, SmallMutableArray# s a #)
@@ -845,16 +916,6 @@ readWord32Array# ba i s = (# s, prim'bytesGetU32 ba i #)
 {-# INLINE writeWord32Array# #-}
 writeWord32Array# :: MutableByteArray# s -> Int# -> Word32# -> State# s -> State# s
 writeWord32Array# ba i w32 s = prim'seq (prim'runIO (prim'bytesSetU32 ba i w32)) s
-
-class IsList l where
-  fromList :: [a] -> l
-  fromListN :: Int -> [a] -> l
-  toList :: l -> [a]
-  fromListN _ = fromList
-
-instance IsList [a] where
-  fromList xs = prim'unsafeCoerce xs
-  toList xs = prim'unsafeCoerce xs
 
 build :: (forall b. (a -> b -> b) -> b -> b) -> [a]
 build g = g (:) []

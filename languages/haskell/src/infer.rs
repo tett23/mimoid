@@ -807,6 +807,8 @@ pub struct Infer<'p> {
     /// The number of each binding in scope, one map for each local scope.
     local_numbers: Vec<BTreeMap<String, u32>>,
     next_local_number: u32,
+    /// The number of the scopes in `locals` that are outside of the innermost `static`.
+    static_scope: usize,
     /// The declared fixities of local bindings.
     local_fixities: Fixities,
     op_fixities: HashMap<Key, Fixity>,
@@ -1247,6 +1249,20 @@ impl<'p> Infer<'p> {
 
     fn lookup_local(&self, name: &str) -> Option<&LocalVar> {
         self.locals.iter().rev().find_map(|m| m.get(name))
+    }
+
+    /// The body of `static` must not use a variable `name` from outside of it (ADR 0183).
+    fn check_static(&self, name: &str) -> R<()> {
+        let outside = &self.locals[..self.static_scope];
+        let inside = &self.locals[self.static_scope..];
+        if outside.iter().any(|m| m.contains_key(name))
+            && !inside.iter().any(|m| m.contains_key(name))
+        {
+            return Err(format!(
+                "'{name}' is used in a static form but it is not a top-level name"
+            ));
+        }
+        Ok(())
     }
 
     fn lookup_value(&self, raw: &str) -> R<Arc<ValInfo>> {
@@ -3009,6 +3025,7 @@ impl Infer<'_> {
         if split_qual(raw).is_none()
             && let Some(lv) = self.lookup_local(raw).cloned()
         {
+            self.check_static(raw)?;
             self.check_signed(raw, |_| lv.signed)?;
             let (t, ids) = self.use_local(at, raw, &lv);
             self.occ_raw.push((
@@ -3127,7 +3144,13 @@ impl Infer<'_> {
             return self.unboxed_expr(ue);
         }
         if let Some(be) = se.child_rule("BracketedExpr") {
-            return self.bracketed(be);
+            if se.child_rule(crate::sugar::STATIC_BODY).is_none() {
+                return self.bracketed(be);
+            }
+            let scope = std::mem::replace(&mut self.static_scope, self.locals.len());
+            let t = self.bracketed(be);
+            self.static_scope = scope;
+            return t;
         }
         if let Some(le) = se.child_rule("ListExpr") {
             return self.list_expr(se, le);
@@ -3794,6 +3817,7 @@ impl Infer<'_> {
 
     fn resolve_implicit_var(&mut self, node: &CstNode, name: &str) -> R<(Ty, FieldOccRaw)> {
         if let Some(lv) = self.lookup_local(name).cloned() {
+            self.check_static(name)?;
             let (t, ids) = self.use_local(node, name, &lv);
             return Ok((
                 t.clone(),
@@ -5774,6 +5798,7 @@ impl<'p> Infer<'p> {
             class_instances: env.class_instances,
             locals: Vec::new(),
             local_numbers: Vec::new(),
+            static_scope: 0,
             next_local_number: 0,
             local_fixities: Fixities::new(),
             op_fixities: HashMap::new(),
@@ -6105,6 +6130,12 @@ impl<'p> Infer<'p> {
             if derives_ix(decls) && self.prog.ifaces.contains_key("Data.Ix") {
                 self.import_one("Data.Ix", true, Some("MimoidDerive"), None)?;
             }
+            let implied: Vec<&str> = crate::sugar::implied_modules(&self.extensions).collect();
+            for module in implied {
+                if self.prog.ifaces.contains_key(module) {
+                    self.import_one(module, true, Some(crate::sugar::SCOPE), None)?;
+                }
+            }
         }
         self.scope.add_ctor(
             ":".to_owned(),
@@ -6196,7 +6227,7 @@ impl<'p> Infer<'p> {
             }
         }
         let q = alias.unwrap_or(module).to_owned();
-        if alias != Some("MimoidDerive") {
+        if !matches!(alias, Some("MimoidDerive" | crate::sugar::SCOPE)) {
             self.imported_quals.insert(q.clone());
         }
         // Which names are imported: listed ones (with their constructors and fields) or
@@ -6798,14 +6829,15 @@ impl<'p> Infer<'p> {
                     .collect::<R<Vec<_>>>()?,
                 None => Vec::new(),
             };
-            let pat_rhs = psa
-                .child_rule("Expr")
-                .ok_or("bad pattern synonym RHS")?
-                .clone();
+            let rhs = psa.child_rules("Expr");
+            let pat_rhs = (*rhs.first().ok_or("bad pattern synonym RHS")?).clone();
             let wc = psa.child_rule("WhereClause");
             let builder = match wc.and_then(|w| w.child_rule("BlockAfter")) {
                 Some(ba) => Some(pat_syn_builder(&name, params.len(), ba)?),
-                None => None,
+                // `crate::sugar` adds the right side as an expression.
+                None => rhs
+                    .get(1)
+                    .map(|e| PatSynBuilder::Expr(params.clone(), (*e).clone())),
             };
             let bidirectional = psa.has_token("=") || builder.is_some();
             if !bidirectional && builder.is_none() && wc.is_some() {
@@ -7255,6 +7287,12 @@ impl<'p> Infer<'p> {
             check_no_default_sigs(&ba.child_rules("TopDecl"))?;
         }
         let class = self.lookup_class(&text(class_node))?;
+        if class == kinds::KNOWN_SYMBOL {
+            return Err(at_place(
+                place(class_node),
+                &format!("the class '{class}' does not support user-specified instances"),
+            ));
+        }
         let atoms = ib.child_rules("TypeAtom");
         let counter = std::cell::Cell::new(0u32);
         let mut conv = TyConv {

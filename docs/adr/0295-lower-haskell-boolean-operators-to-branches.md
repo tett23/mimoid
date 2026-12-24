@@ -1,6 +1,6 @@
 # ADR 0295: Haskell の `&&` と `||` を分岐に下ろす
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
