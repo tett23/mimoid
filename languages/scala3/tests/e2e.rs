@@ -1535,11 +1535,6 @@ fn an_assignment_to_an_unknown_target_is_an_error() {
         ),
         ("class C(val x: Int)", "var c = new C(1); c += 1", "c"),
         ("", "var a = 1; var b = 2; a + b += 1", "a"),
-        (
-            "class C { var x = 1; def f(): Runnable = new Runnable { def run(): Unit = { C.this.x = 2 } } }\n  trait Runnable { def run(): Unit }",
-            "new C().f().run()",
-            "C.this.x",
-        ),
     ] {
         let src = format!(
             "object Main:\n  {defs}\n  def main(args: Array[String]): Unit =\n    {stmts}\n"
@@ -1547,13 +1542,65 @@ fn an_assignment_to_an_unknown_target_is_an_error() {
         let err = compile_one("Main.scala", &src, true).expect_err(stmts);
         let wanted = format!(": unsupported assignment target `{target}`");
         assert!(err.ends_with(&wanted), "{stmts}: {err}");
-        let line = if stmts.contains(target) {
-            defs.matches('\n').count() + 4
-        } else {
-            2
-        };
+        let line = defs.matches('\n').count() + 4;
         assert!(err.contains(&format!("{line}:")), "{stmts}: {err}");
     }
+}
+
+/// `C.this` is the instance of `C`, also in a class inside its methods. The expected output is
+/// that of Scala 3.5.0.
+#[test]
+fn a_qualified_this_names_the_instance_of_its_class() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"trait Run { def run(): Unit }
+class C(val n: Int) {
+  var x = 1
+  def twice(): Int = C.this.x * 2
+  def f(): Unit = {
+    C.this.x += 4
+    println(C.this.x)
+    println(x)
+    println(C.this.n + C.this.twice())
+  }
+  def g(): Run = new Run {
+    var x = 7
+    def run(): Unit = {
+      println(this.x)
+      C.this.x += x
+      println(C.this.x)
+      C.this.x = 3
+      println(x)
+      println(C.this.twice())
+    }
+  }
+}
+case class P(a: Int) { def b: Int = P.this.a + 1 }
+object Main {
+  def main(args: Array[String]): Unit = {
+    val c = new C(10)
+    c.f()
+    c.g().run()
+    println(c.x)
+    println(P(4).b)
+  }
+}
+"#,
+        )],
+        "5\n5\n20\n7\n12\n7\n6\n3\n5\n",
+    );
+}
+
+/// The instance of an outer class that is not captured is an error, never another instance.
+#[test]
+fn a_qualified_this_of_an_unknown_class_is_an_error() {
+    let src = "object Main:\n  class C { var x = 1; def f(): Int = D.this.x }\n  def main(args: Array[String]): Unit = println(new C().f())\n";
+    let err = compile_one("Main.scala", src, true).expect_err("an unknown class");
+    assert_eq!(
+        err.rsplit(": ").next(),
+        Some("unsupported expression `SimpleRef`")
+    );
 }
 
 /// `v(i)` for a value that is not a function. The expected output is that of Scala 3.5.0.

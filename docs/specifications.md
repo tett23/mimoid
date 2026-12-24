@@ -1986,6 +1986,7 @@ Scala 3 の値の呼び出し `v(i)` は、`v` の型で決める。配列は要
 Scala 3 の代入の左には、`var` の変数、`c.n`（クラスの `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
 `l op= r` は、`l` が `op=` を持てばその呼び出しに、持たなければ `l = l op r` にし、受け手と引数を一度だけ、`r` より先に計算する。
 ほかの左の形、`val`、`case class` の `var`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
+`C.this` は、`C` のメソッドの中と、その中の無名クラスの中で、`C` のインスタンスを表す。ほかの所では `` unsupported expression `SimpleRef` `` のエラーにする。
 `scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
 補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
 
