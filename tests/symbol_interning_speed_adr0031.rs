@@ -596,34 +596,35 @@ fn adr0044_i2_i3_modes_and_abi() {
     // updated again.
     // Root ADR 0185 made the Wasm allocator use freed blocks above 256 bytes again, so they were
     // updated again.
+    // The Wasm `rt_append` tests for byte arrays too, ten more bytes, so they were updated again.
     for (label, optimize, metering, size, hash) in [
         (
             "opt",
             true,
             MeteringMode::Disabled,
-            9066,
-            "4ec2571ad4bb45c31459f512d3f9cc7e9493d16754d437fb504d0e72ac4cd5ad",
+            9076,
+            "2b421274fde669604afe8a6d679442252b253e60211b229a283bbc6a5aefe95c",
         ),
         (
             "no-opt",
             false,
             MeteringMode::Disabled,
-            9187,
-            "3cb097b0695d470a98f9194772a1cb1807e11cba89b74af728d4b39440cad42e",
+            9197,
+            "ec32cac433651415615d297dcb8fbc6269bf626efd5c128a674e64733b304be0",
         ),
         (
             "aggregated",
             true,
             MeteringMode::Aggregated,
-            9697,
-            "d054758041a10f73de72da155c0eb420b99c439beebc3fd2d9de4f9aad81b382",
+            9707,
+            "3cf213816c8133c4a827469d76d5b4c7f45bbad99036538c182f6a1c06cd250e",
         ),
         (
             "exact",
             true,
             MeteringMode::Exact,
-            9761,
-            "3e25f9849cc99a1b7d2376248df93c3f8589eb1dea47cb66657618e5f6ae2f05",
+            9771,
+            "cc7d275452675bd884a1b5868cd537e49dfa5d5de4a7b570cf10f3d335743b2e",
         ),
     ] {
         let options = CompileOptions {
@@ -662,14 +663,16 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     // switches to the reserved run stack, so the `arm` and `x64` goldens were updated again.
     // Root ADR 0174 tests the lowest bit before `Dup` and `Drop` on x86_64, which changed the
     // `x64` goldens of the modules with such instructions.
+    // The Wasm `rt_append` tests for byte arrays too, ten more bytes, so the `wasm` goldens were
+    // updated again.
     let fc_cases: [(&str, FrontendCoreModule, GoldenExpected); 3] = [
         (
             "empty",
             empty_module(),
             GoldenExpected {
                 wasm: (
-                    4200,
-                    "ae329d362fd35ba540fab33c4384c70e1c945939c67e8c0c01492dbd70be7bda",
+                    4210,
+                    "939e869390a9c12b4fcf22f7fd7bfa276aec7d1edffb399c28a64b0f43316b8f",
                 ),
                 mcore: (
                     0,
@@ -699,8 +702,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             pure_and_unreachable_module(),
             GoldenExpected {
                 wasm: (
-                    4239,
-                    "14d656d938da5ed052b716ebeacd9d66aff049b6a2437ec30c367064aafc9a5d",
+                    4249,
+                    "2c1f249acb9016c40a4b9eb9c24c30dad282207ede0f239b7659a2fb3e310424",
                 ),
                 mcore: (
                     274,
@@ -737,8 +740,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             mixed_effect_module(),
             GoldenExpected {
                 wasm: (
-                    7799,
-                    "e2958a8f732c5beba1a07d16760a478a3e7149c0a3d62f8f91f8b7b2a6d8cc5b",
+                    7809,
+                    "ea9143a00bc47ce721cc4aa4bd10f0773f72075531cf48e5fc10edf57b091f7c",
                 ),
                 mcore: (
                     4048,
@@ -815,8 +818,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        13624,
-                        "17a45b2abd26f030ac665e497d52c74592eed070441fc3ec724a379851663e05",
+                        13634,
+                        "ddbc5d4e9c29e7226e516d22e295b3b5d301f6ea3eb658e07188171d1e2cb1ce",
                     ),
                     mcore: (
                         13500,
@@ -864,8 +867,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        443272,
-                        "8bbaf91e6a833f548dc3fd691dd3794c8b509a38335322a5e33091c4ce541638",
+                        443282,
+                        "03800fdc60112d2373d52f81c55e4bafa747f489f6945e171252a625bb24cd10",
                     ),
                     mcore: (
                         692846,
