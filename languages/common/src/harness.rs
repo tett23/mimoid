@@ -464,6 +464,13 @@ fn run_wasip1(mods: &[FrontendCoreModule], entry: &str) -> std::process::Output 
 }
 
 /// Compiles for `wasm32-wasip1` with optimization, runs the entry function `_start` under
+/// Node, and returns how it ended.
+#[must_use]
+pub fn output_wasip1_start(mods: &[FrontendCoreModule]) -> Output {
+    run_wasip1(mods, "_start")
+}
+
+/// Compiles for `wasm32-wasip1` with optimization, runs the entry function `_start` under
 /// Node, and checks that it writes `expected_stdout` and exits with 0 (ADR 0196).
 pub fn assert_wasip1_start(mods: &[FrontendCoreModule], expected_stdout: &str) {
     let run = run_wasip1(mods, "_start");

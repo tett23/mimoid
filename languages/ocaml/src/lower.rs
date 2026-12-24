@@ -1,5 +1,6 @@
 //! CST -> `FrontendCoreModule` lowering for OCaml 5 via `libpeghs` (`OCaml.hpeg`).
 
+use crate::exit;
 use crate::externs;
 use crate::files;
 use crate::gate::{self, FormErrors};
@@ -41,7 +42,7 @@ const TAG_CONS: u32 = 101;
 const TAG_NONE: u32 = 102;
 const TAG_SOME: u32 = 103;
 const TAG_TUPLE2: u32 = 104;
-const TAG_TUPLE3: u32 = 105;
+pub(crate) const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
 
 /// Standard-library modules whose `open`, `let open` and `module U = M` are skipped instead
@@ -529,6 +530,10 @@ fn add_library(
     while let Some(sym) = queue.pop() {
         if !done.insert(sym.clone()) {
             continue;
+        }
+        if sym == files::AT_EXIT {
+            // The entry calls it (ADR 0279).
+            queue.push(files::DO_AT_EXIT.to_owned());
         }
         if !index.contains_key(&sym)
             && let Some((head, _)) = sym.split_once("__")
@@ -1120,6 +1125,10 @@ pub fn compile_source_text(
     }
     lowered?;
     ctx.push_file_init(uses);
+    if let Some(facts) = exit::facts(&ctx.module_path, cst) {
+        let name = ctx.gen_sym(exit::FACTS);
+        ctx.funcs.push(simple_fn(name, false, Vec::new(), facts));
+    }
     Ok(ctx.into_module())
 }
 
@@ -1409,7 +1418,7 @@ fn try_flat_items(st: Option<&CstNode>) -> Result<Vec<&CstNode>, String> {
 }
 
 /// Non-failing variant of [`try_flat_items`] for embedded standard-library pre-scans.
-fn flat_items(st: Option<&CstNode>) -> Vec<&CstNode> {
+pub(crate) fn flat_items(st: Option<&CstNode>) -> Vec<&CstNode> {
     try_flat_items(st).unwrap_or_default()
 }
 
@@ -1581,7 +1590,7 @@ fn nested_struct(lsi: &CstNode) -> Option<(String, Option<&CstNode>)> {
 }
 
 /// The nested modules among `items`, in source order.
-fn nested_structs<'a>(items: &[&'a CstNode]) -> Vec<(String, Option<&'a CstNode>)> {
+pub(crate) fn nested_structs<'a>(items: &[&'a CstNode]) -> Vec<(String, Option<&'a CstNode>)> {
     items
         .iter()
         .filter_map(|si| nested_struct(si.child_rule("LocalStructureItem")?))
@@ -4555,9 +4564,14 @@ impl LowerCtx {
                     )
                 })?;
                 let s = lower_ocaml_printf_fmt(&fmt, &args[1..]);
-                if joined.starts_with("Format.")
+                let print = if joined.ends_with(".eprintf") {
+                    "prerr_string"
+                } else {
+                    "print_string"
+                };
+                if joined != "Printf.printf"
                     && let Some((sym, 1)) =
-                        self.resolve_value(&["Stdlib".to_owned(), "print_string".to_owned()])
+                        self.resolve_value(&["Stdlib".to_owned(), print.to_owned()])
                 {
                     return Ok(Some(TypedExpr::scalar(app(sym, vec![s]))));
                 }
@@ -6100,6 +6114,15 @@ impl LowerCtx {
         // Constructors first registered inside an arm (e.g. from another module).
         let arm_ctors: Rc<RefCell<Vec<CtorEntry>>> = Rc::new(RefCell::new(Vec::new()));
         let mut arms: Vec<PatArm<'static>> = Vec::new();
+        if last.is_some()
+            && let Some((ctor, tag, _)) = externs::predef_exception(externs::EXIT)
+        {
+            // No handler of the program sees `exit` (ADR 0279).
+            let again = throw_expr(var(sv));
+            let args = vec![Pat::Wild];
+            let exit = Pat::Con { ctor, tag, args };
+            arms.push((exit, None, Box::new(move |_, _, _| again)));
+        }
         for (pat_node, mc) in cases {
             let local_mod_ctor_var = pat_node
                 .find_first("ConstrLongident")

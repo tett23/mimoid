@@ -351,10 +351,10 @@ fn adr0285_i9_an_initialization_that_raises_runs_again() {
 #include <stdio.h>
 extern int64_t mimoid_entry(void);
 extern void __mimoid_set_host_ctx(void *user_data, void *dispatch_fn);
-/* The entry prints an exception through its only host function. */
+/* The entry writes the text of an exception to the channel 2 (ADR 0279). */
 static int64_t host(void *ctx, int64_t op, const int64_t *argv, int64_t argc, int64_t *cost, int64_t *err) {
-    const uint8_t *text = (const uint8_t *)(uintptr_t)argv[0];
-    (void)ctx, (void)op, (void)argc;
+    const uint8_t *text = (const uint8_t *)(uintptr_t)argv[argc == 3];
+    (void)ctx, (void)op;
     *cost = *err = 0;
     fwrite(text + 16, 1, *(const uint32_t *)(text + 8), stdout);
     return 0;
@@ -370,7 +370,8 @@ int main(void) {
 "#;
     if let Some(run) = run_from_c(&mods, "again", c_src) {
         let out = String::from_utf8_lossy(&run.stdout).into_owned();
-        assert!(out.contains("|1 0 0\n"), "{run:?}");
+        let expected = "Fatal error: exception Failure(\"first\")\n|2 0 0\n";
+        assert_eq!(out, expected, "{run:?}");
     }
 }
 

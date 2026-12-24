@@ -366,7 +366,9 @@ fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
 
 fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
     let m = adr0051_compile(src, is_entry).expect("compile");
-    m.funcs.iter().map(|f| f.name.clone()).collect()
+    // `compile_library` takes out the function with the exceptions of the file (ADR 0279).
+    let names = m.funcs.iter().map(|f| f.name.clone());
+    names.filter(|n| !n.ends_with("__ending_facts")).collect()
 }
 
 fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
@@ -498,9 +500,9 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[("lib_ml.ml", LIB_ML)],
             true,
             &[
-                "Adr0051__f0___lam_7",
-                "Adr0051__f0___lam_12",
-                "Adr0051__f0___lam_13",
+                "Adr0051__f0___lam_9",
+                "Adr0051__f0___lam_14",
+                "Adr0051__f0___lam_15",
                 "Adr0051__eff_test",
                 "Adr0051__f0__main_entry",
                 "mimoid_entry",
