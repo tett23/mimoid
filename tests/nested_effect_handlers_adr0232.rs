@@ -106,6 +106,16 @@ fn perf(op: &str, arg: E) -> E {
 fn resume(e: E) -> E {
     E::Resume(Box::new(e))
 }
+fn throw(e: E) -> E {
+    E::Throw(Box::new(e))
+}
+fn try_(body: E, name: &str, handler: E) -> E {
+    E::TryCatch {
+        body: Box::new(body),
+        catch_var: name.to_owned(),
+        handler: Box::new(handler),
+    }
+}
 fn has_resume(e: &E) -> bool {
     let mut found = matches!(e, E::Resume(_));
     let mut copy = e.clone();
@@ -253,7 +263,11 @@ fn each_child(e: &mut E, f: &mut impl FnMut(&mut E)) {
                 f(r);
             }
         }
-        E::Resume(a) => f(a),
+        E::TryCatch { body, handler, .. } => {
+            f(body);
+            f(handler);
+        }
+        E::Resume(a) | E::Throw(a) => f(a),
         E::Var(_) | E::IntLit(_) | E::UnitLit => {}
         other => panic!("not built here: {other:?}"),
     }
@@ -274,15 +288,17 @@ enum Val<'a> {
     Join(&'a [String], &'a E, Env<'a>),
 }
 
-/// A value, or an operation with the rest of the computation.
+/// A value, an exception, or an operation with the rest of the computation.
 enum Comp<'a> {
     Done(Val<'a>),
+    Throw(Val<'a>),
     Op(&'a str, Vec<Val<'a>>, K<'a>),
 }
 
 fn bind<'a>(m: Comp<'a>, k: K<'a>) -> Comp<'a> {
     match m {
         Comp::Done(v) => k(v),
+        Comp::Throw(v) => Comp::Throw(v),
         Comp::Op(op, args, c) => Comp::Op(op, args, Rc::new(move |v| bind(c(v), k.clone()))),
     }
 }
@@ -335,6 +351,7 @@ impl<'a> Interp<'a> {
     ) -> Comp<'a> {
         match (m, ret) {
             (Comp::Done(v), None) => Comp::Done(v),
+            (Comp::Throw(v), _) => Comp::Throw(v),
             (Comp::Done(v), Some((name, body))) => {
                 self.eval(body, &extend(&env, [(name.clone(), v)]))
             }
@@ -350,6 +367,18 @@ impl<'a> Interp<'a> {
                     }
                 }
             }
+        }
+    }
+
+    fn catch(self, m: Comp<'a>, name: &'a str, handler: &'a E, env: Env<'a>) -> Comp<'a> {
+        match m {
+            Comp::Done(v) => Comp::Done(v),
+            Comp::Throw(v) => self.eval(handler, &extend(&env, [(name.to_owned(), v)])),
+            Comp::Op(op, args, c) => Comp::Op(
+                op,
+                args,
+                Rc::new(move |v| self.catch(c(v), name, handler, env.clone())),
+            ),
         }
     }
 
@@ -477,6 +506,12 @@ impl<'a> Interp<'a> {
                 handlers,
                 ret,
             } => self.handle(self.eval(body, &env), handlers, ret.as_ref(), env),
+            E::Throw(e) => bind(self.eval(e, &env), Rc::new(Comp::Throw)),
+            E::TryCatch {
+                body,
+                catch_var,
+                handler,
+            } => self.catch(self.eval(body, &env), catch_var, handler, env),
             E::Resume(arg) => {
                 let Val::Cont(k) = env["resume"].clone() else {
                     panic!("resume is not bound")
@@ -522,6 +557,7 @@ fn interpret(p: &Prog) -> i64 {
                 let interp = Interp { funcs: &p.funcs };
                 match interp.eval(&p.main, &Rc::new(BTreeMap::new())) {
                     Comp::Done(v) => number(&v),
+                    Comp::Throw(_) => panic!("{}: an exception", p.label),
                     Comp::Op(op, ..) => panic!("{}: no handler for {op}", p.label),
                 }
             })
@@ -1001,6 +1037,125 @@ fn adr0232_i1_nested_handlers_reach_the_right_clause() {
         branches(2),
         loop_in_general,
         loop_in_two_handlers,
+    ]);
+}
+
+/// The catch of a `try` covers the rest of its body after an operation, but not the rest of
+/// its handler.
+#[test]
+fn adr0232_i1_exceptions_leave_their_handler() {
+    let a = |e| perf("A.a", e);
+    // Each operation adds 1000 to the result, so that the values count them.
+    let counted = |body| with(body, "A.a", add(resume(mul(var("n"), 10)), int(1000)));
+    let rethrow = func(
+        "rethrow",
+        &["n"],
+        try_(
+            throw(var("n")),
+            "e",
+            let_("x", a(var("e")), throw(add(var("x"), int(1)))),
+        ),
+    );
+    let finally = func(
+        "finally",
+        &["fin", "action"],
+        let_(
+            "r",
+            try_(
+                call(var("action"), vec![int(0)]),
+                "e",
+                let_("_", call(var("fin"), vec![int(1)]), throw(var("e"))),
+            ),
+            let_("_", call(var("fin"), vec![int(2)]), var("r")),
+        ),
+    );
+    let fin = func("fin", &["n"], a(var("n")));
+    let fails = func("fails", &["n"], throw(add(a(var("n")), int(5))));
+    let returns = func("returns", &["n"], add(a(var("n")), int(5)));
+    let finally_with = |action| app("finally", vec![clo("fin", vec![]), clo(action, vec![])]);
+    let finally_funcs = |action: &FrontendFunc| vec![finally.clone(), fin.clone(), action.clone()];
+    let again = func(
+        "again",
+        &["n"],
+        with(a(var("n")), "A.a", add(a(add(var("n"), int(1))), int(3))),
+    );
+    assert_known(vec![
+        (
+            prog(
+                "rethrow after an operation",
+                vec![rethrow.clone()],
+                counted(try_(
+                    app("rethrow", vec![int(1)]),
+                    "e",
+                    add(var("e"), int(7)),
+                )),
+            ),
+            1018,
+        ),
+        (
+            prog(
+                "rethrow to a handler with an operation",
+                vec![rethrow.clone()],
+                counted(try_(
+                    try_(
+                        app("rethrow", vec![int(1)]),
+                        "e",
+                        let_("x", a(var("e")), throw(add(var("x"), int(2)))),
+                    ),
+                    "e",
+                    add(a(var("e")), int(3)),
+                )),
+            ),
+            4123,
+        ),
+        (
+            prog(
+                "finally after an exception",
+                finally_funcs(&fails),
+                counted(try_(finally_with("fails"), "e", add(var("e"), int(7)))),
+            ),
+            2012,
+        ),
+        (
+            prog(
+                "finally after a value",
+                finally_funcs(&returns),
+                counted(try_(finally_with("returns"), "e", int(7))),
+            ),
+            2005,
+        ),
+        (
+            prog(
+                "rethrow through a nested handler",
+                vec![rethrow],
+                counted(try_(
+                    with(app("rethrow", vec![int(1)]), "B.b", resume(var("n"))),
+                    "e",
+                    a(var("e")),
+                )),
+            ),
+            2110,
+        ),
+        (
+            prog(
+                "a clause performs its own operation again",
+                vec![again.clone()],
+                counted(app("again", vec![int(1)])),
+            ),
+            1023,
+        ),
+        (
+            prog(
+                "a clause performs its own operation again under a catch",
+                vec![again],
+                counted(try_(
+                    let_("x", app("again", vec![int(1)]), throw(var("x"))),
+                    "e",
+                    a(var("e")),
+                )),
+            ),
+            2230,
+        ),
     ]);
 }
 

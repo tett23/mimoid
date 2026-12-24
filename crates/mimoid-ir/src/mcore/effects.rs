@@ -6322,21 +6322,29 @@ pub(super) fn bounce_transform_expr(
                 body: guard_body,
             });
 
-            let mut cont_call_args = cap_exprs.clone();
-            cont_call_args.push(CoreExpr::TryCatch {
-                body: Box::new(CoreExpr::CallClosure {
+            // Only the rest of the body runs under the catch again. The rest of the handler
+            // does not, so the guard is inside the `TryCatch`.
+            let guarded = |body: CoreExpr, handler: CoreExpr| {
+                let mut args = cap_exprs.clone();
+                args.push(body);
+                CoreExpr::TryCatch {
+                    body: Box::new(CoreExpr::App {
+                        func: guard_sym,
+                        args,
+                        is_tail: false,
+                    }),
+                    catch_var,
+                    handler: Box::new(handler),
+                }
+            };
+            let cont_body = guarded(
+                CoreExpr::CallClosure {
                     closure: Box::new(CoreExpr::Var(kinv)),
                     args: vec![CoreExpr::Var(rvv)],
                     is_tail: false,
-                }),
-                catch_var,
-                handler: Box::new(handler_bounce.clone()),
-            });
-            let cont_body = CoreExpr::App {
-                func: guard_sym,
-                args: cont_call_args,
-                is_tail: true,
-            };
+                },
+                handler_bounce.clone(),
+            );
             let mut cont_params = caps;
             cont_params.push(kinv_name);
             cont_params.push(rvv_name);
@@ -6356,17 +6364,7 @@ pub(super) fn bounce_transform_expr(
                 body: cont_body,
             });
 
-            let mut init_args = cap_exprs;
-            init_args.push(CoreExpr::TryCatch {
-                body: Box::new(body_bounce),
-                catch_var,
-                handler: Box::new(handler_bounce),
-            });
-            CoreExpr::App {
-                func: guard_sym,
-                args: init_args,
-                is_tail: false,
-            }
+            guarded(body_bounce, handler_bounce)
         }
         other => {
             match split_first_bounce_subexpr(

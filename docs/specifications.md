@@ -50,6 +50,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
   関数境界を越える `Perform` に対しては静的コールグラフ解析で到達可能な操作だけを特定し、関数ごとに証拠渡しかバウンス表現を選ぶ。
   証拠渡しでは、関数は単一の証拠ベクトル引数 `__ev_vec: ValType::HeapPtr`（タグ `TAG_EVIDENCE_VEC = 0x4556_5643` のコンストラクタ `__EvidenceVec`）を受け取り、各 `Perform` で固定スロットの `LoadField` と `__ev_apply_<引数の数>` の呼び出しにより O(1) で節を呼び出す。`erased_params` と `unique_params` の位置は `+1` ずらす（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0093](adr/0093-mcore-generalized-evidence-passing.md)、[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
   バウンス表現では、関数は値の `__EffDone` か、起こした操作とその後の計算の `__EffYield` を返し、`Handle` がそれを見て節を選ぶ。純粋関数は変更しない（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
+  バウンス表現の `TryCatch` は、本体が起こした操作から再開した残りの本体にも、同じ `TryCatch` を付ける。例外を受けた後の節には付けないので、節が操作の後に投げた例外は、外側の `TryCatch` へ届く。
   操作を起こす関数は、次のどれかに当たるならバウンス表現を、当たらないなら証拠渡しを使う。この判定は、変わらなくなるまで繰り返す（[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
   - どこかの `Handle` が `GeneralCont` か `Abortive` の節で受ける操作を起こす。
   - バウンス表現の関数を呼び、その操作を外へ出す。
