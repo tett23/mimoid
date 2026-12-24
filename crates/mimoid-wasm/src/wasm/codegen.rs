@@ -79,6 +79,8 @@ struct EmitCtx<'a> {
     heap_init: i32,
     /// Whether `Dup` and `Drop` of a `SmallInt` test for an immediate before the call.
     inline_small_int_test: bool,
+    /// Whether a branch to a later block goes there without the dispatch.
+    direct_forward_branches: bool,
 }
 
 /// The most locals times inline tests of `SmallInt` `Dup` and `Drop` in one function. Both
@@ -178,7 +180,8 @@ pub(super) fn build_ssa_func_body(
     let simd_vregs: Vec<VReg> = (0..func.num_vregs)
         .filter(|&v| is_simd[v] && vreg_to_local[v] == u32::MAX)
         .collect();
-    if shares_locals(func) {
+    let is_large = shares_locals(func);
+    if is_large {
         next_local = mimoid_ir::mssa::share_locals(func, &mut vreg_to_local, &is_simd, next_local);
     } else {
         for (slot, is_simd) in vreg_to_local.iter_mut().zip(&is_simd) {
@@ -264,6 +267,7 @@ pub(super) fn build_ssa_func_body(
         heap_init: env.heap_init,
         inline_small_int_test: small_int_rc_count(func).saturating_mul(next_local as usize)
             <= MAX_LOCALS_TIMES_SMALL_INT_TESTS,
+        direct_forward_branches: is_large,
     };
 
     let mut b = Vec::new();
@@ -2735,6 +2739,37 @@ fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[
     }
 }
 
+/// Whether the branch from block `from` to block `to` needs no dispatch. The code of the
+/// blocks follows their order, and the end of a `block` stands before the code of each.
+fn is_direct(ctx: &EmitCtx<'_>, from: BlockId, to: BlockId) -> bool {
+    ctx.direct_forward_branches && to > from
+}
+
+/// Goes to block `to` after the arguments are assigned. `loop_depth` is the label of the
+/// dispatch loop at the end of block `from`, and `inside` counts the `if` around the branch.
+///
+/// V8 before 14 merges the state of every branch to the dispatch loop, which took 3 GB for
+/// 6000 of them, so a large function branches there only to go back (root ADR 0228).
+fn emit_jump(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    from: BlockId,
+    to: BlockId,
+    loop_depth: u32,
+    inside: u32,
+) {
+    let label = if is_direct(ctx, from, to) {
+        if to == from + 1 {
+            return;
+        }
+        (to - from - 1) as u32
+    } else {
+        loop_depth
+    };
+    b.push(0x0C);
+    write_u32_leb(b, label + inside);
+}
+
 fn emit_term(
     ctx: &EmitCtx<'_>,
     b: &mut Vec<u8>,
@@ -2823,9 +2858,8 @@ fn emit_term(
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
             }
-            emit_branch_assign(ctx, b, func, *target, args);
-            b.push(0x0C);
-            write_u32_leb(b, depth);
+            emit_branch_assign(ctx, b, func, cur_bb, *target, args);
+            emit_jump(ctx, b, cur_bb, *target, depth, 0);
         }
         SsaTerm::CondBr {
             cond,
@@ -2850,7 +2884,10 @@ fn emit_term(
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
             }
-            emit_branch_assign(ctx, b, func, *then_target, then_args);
+            emit_branch_assign(ctx, b, func, cur_bb, *then_target, then_args);
+            if ctx.direct_forward_branches {
+                emit_jump(ctx, b, cur_bb, *then_target, depth, 1);
+            }
             b.push(0x05);
             if *else_target <= cur_bb
                 && let Some(consume_fn) = ctx.extra_rt.consume_fuel
@@ -2860,10 +2897,15 @@ fn emit_term(
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
             }
-            emit_branch_assign(ctx, b, func, *else_target, else_args);
+            emit_branch_assign(ctx, b, func, cur_bb, *else_target, else_args);
+            if ctx.direct_forward_branches {
+                emit_jump(ctx, b, cur_bb, *else_target, depth, 1);
+            }
             b.push(0x0B);
-            b.push(0x0C);
-            write_u32_leb(b, depth);
+            if !ctx.direct_forward_branches {
+                b.push(0x0C);
+                write_u32_leb(b, depth);
+            }
         }
         SsaTerm::Trap => {
             b.push(0x00);
@@ -2887,10 +2929,14 @@ fn emit_branch_assign(
     ctx: &EmitCtx<'_>,
     b: &mut Vec<u8>,
     func: &SsaFunc,
+    from: BlockId,
     target: BlockId,
     args: &[VReg],
 ) {
     emit_edge_args(ctx, b, func, target, args);
+    if is_direct(ctx, from, target) {
+        return;
+    }
     b.push(0x41);
     write_i32_leb(b, target as i32);
     b.push(0x21);

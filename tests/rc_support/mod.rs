@@ -387,6 +387,17 @@ pub fn observe_wasm(
 
 /// Runs `body` under Node with the exports of the module in `ex`.
 pub fn run_with_js(module: &FrontendCoreModule, optimize: bool, body: &str, tag: &str) -> String {
+    run_with_js_flags(module, optimize, &[], body, tag)
+}
+
+/// [`run_with_js`] with command line options for node.
+pub fn run_with_js_flags(
+    module: &FrontendCoreModule,
+    optimize: bool,
+    flags: &[&str],
+    body: &str,
+    tag: &str,
+) -> String {
     let out = compile_frontend_core(
         module,
         &options(
@@ -407,7 +418,7 @@ pub fn run_with_js(module: &FrontendCoreModule, optimize: bool, body: &str, tag:
     )
     .expect("write script");
     let mut node = Command::new("node");
-    node.arg(dir.0.join("run.mjs"));
+    node.args(flags).arg(dir.0.join("run.mjs"));
     stdout_of(node, tag)
 }
 
