@@ -1328,6 +1328,23 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 - フィールドの選択は値を求めて返す。レコードの更新は、新しいフィールドの値になる。`seq` は、中の値を求める。
 - `coerce` は値を変えないので、`newtype` と元の型の間、およびそれを引数に持つ同じ型の構築子の間で正しい。GHC と違い、型は `a -> b` で、`Coercible` の検査をしない。表現の違う型への `coerce` は、GHC では型の誤りになるが、mimoid では受け付け、誤った値になる。
 
+正格の `ByteString` の受け渡しは、入口で変わる（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。
+`HaskellCompileOutput` を返すライブラリの入口（`compile_program_with_options`、`compile_program_with_parser_and_options`、`compile_base_library_module_with_parser_and_options`）は、値を変換しない。フロントエンドには次を約束する。
+
+- 引数、結果、フィールド、リスト、型変数のどこでも、`ByteString` は構築子 `Data.ByteString.Internal.BytesSlice` の値である。タグは、ほかの構築子と同じく名前から求める。
+- フィールドは順に、バイト列、開始の位置、長さで、どれも評価済みである。
+- 開始の位置と長さは 0 以上で、その和はバイト列の長さを超えない。フロントエンドが作る値も、これを満たす。
+- 引数の型は `FrontendValType::Unknown` である。`HaskellInterface` は、`BytesSlice` を公開の構築子として示さない。
+
+CLI と、`compile_program`、`compile_program_to_output`、`compile_program_with_exports`、`compile_program_with_exports_and_options` は、公開の関数を包み、ホストに `ByteString` をバイト列そのもの（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）として見せる。
+
+- 引数は写さない。結果は、バイト列の全体ならそのまま、一部なら写して渡す。
+- 変換するのは、引数か結果そのもの、組・`Maybe`・`Either` の要素、関数の引数と結果、`IO` の動作の結果である。これらは入れ子にできる。関数は呼んだとき、`IO` の動作は動かしたときに変換する。
+- 型の中の型族は結果の型に、`a ~ ByteString` のような等式の変数は等しい型に置き換えてから、変換する場所を決める。`forall` の付いた引数の中も変換する。フロントエンドの入口の型は、宣言のままである。
+- 変換する結果は、`ByteString` と、そこに届くまでの構築子、関数、動作の値を評価して返す。`Just (error "boom")` は、`Maybe ByteString` なら呼んだときに例外になり、`Maybe Int` なら評価しない。
+- リスト、`Map`、利用者の `data` の中の値は `BytesSlice` の値のまま、型変数で渡る値は受け取ったまま渡す。`newtype N = N ByteString` の値も、型が `N` なので変換せず、`BytesSlice` の値のまま渡す（[ADR 0186](adr/0186-erase-haskell-newtype-constructors.md)）。遅延の `ByteString` と `Text` も変換しない。
+- `AbiManifest` は、`ByteString` の引数だけをバイト列の型とする。
+
 `where`、`let`、`do` の `let` で定義した、引数を一つ以上取る関数は、トップレベルの関数に持ち上げ、外の変数を先頭の引数に加える（[ADR 0187](adr/0187-call-local-haskell-functions-directly.md)）。
 引数のそろった呼び出しは、持ち上げた関数の直接の呼び出しである。閉包は、関数を値として使うときと、引数の足りない呼び出しのときだけ作る。外の変数は、値を求めずに渡す。
 自分か、互いに呼び合う組の関数への、引数のそろった末尾の呼び出しは、トップレベルの関数でも局所の関数でも、スタックを使わない。

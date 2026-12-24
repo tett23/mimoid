@@ -501,7 +501,8 @@ fn adr0166_i2_every_given_module_follows_the_dictionary_convention() {
     // The number of parameters with the dictionaries, and the parameters that are bytes.
     let expected = [
         ("A__eta", 3, vec![]),
-        ("A__sized", 3, vec![2]),
+        // A frontend passes a `ByteString` in its Haskell representation (ADR 0198).
+        ("A__sized", 3, vec![]),
         ("A__shared", 3, vec![]),
         ("A__plain", 2, vec![]),
         ("B__eta", 3, vec![]),

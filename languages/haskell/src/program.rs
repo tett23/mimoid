@@ -1555,7 +1555,7 @@ fn compile_whole_program(
     options: &HaskellCompileOptions,
 ) -> Result<HaskellCompileOutput, String> {
     let lp = load_sources(files, options, &mut parse_preprocessed)?;
-    compile_loaded_with_options_and_exports(lp, options, exports)
+    compile_loaded_with_options_and_exports(lp, options, exports, true)
 }
 
 fn compile_sources_with_options(
@@ -1570,17 +1570,18 @@ fn compile_loaded_with_options(
     lp: LoadedProgram,
     options: &HaskellCompileOptions,
 ) -> Result<HaskellCompileOutput, String> {
-    compile_loaded_with_options_and_exports(lp, options, &[])
+    compile_loaded_with_options_and_exports(lp, options, &[], false)
 }
 
 fn compile_loaded_with_options_and_exports(
     lp: LoadedProgram,
     options: &HaskellCompileOptions,
     exports: &[String],
+    for_host: bool,
 ) -> Result<HaskellCompileOutput, String> {
     // Without a function to start from, a caller can use every function.
     let only_used = !exports.is_empty() || lp.loaded.first().is_some_and(|l| has_main(&l.root));
-    Ok(compile_bodies(lp, options, exports, only_used)?.0)
+    Ok(compile_bodies(lp, options, exports, only_used, for_host)?.0)
 }
 
 fn has_main(root: &CstNode) -> bool {
@@ -1613,7 +1614,7 @@ pub fn compile_with_bodies<I: ToSourceText>(
         for l in lp.loaded.iter_mut().take(sources.len()).skip(1) {
             l.path = None;
         }
-        compile_bodies(lp, options, &[], !all)
+        compile_bodies(lp, options, &[], !all, false)
     })
 }
 
@@ -1622,6 +1623,7 @@ fn compile_bodies(
     options: &HaskellCompileOptions,
     exports: &[String],
     only_used: bool,
+    for_host: bool,
 ) -> Result<(HaskellCompileOutput, usize), String> {
     let (prog, mods) = analyze_loaded(lp, options, only_used)?;
     let entry_name = mods
@@ -1644,8 +1646,13 @@ fn compile_bodies(
             env: m.env.as_ref(),
         })
         .collect();
-    let (core, ffi, lowered) =
-        crate::lower::lower_used_program(&prog, &lms, exports, options.keep_all_instances)?;
+    let (core, ffi, lowered) = crate::lower::lower_used_program(
+        &prog,
+        &lms,
+        exports,
+        options.keep_all_instances,
+        for_host,
+    )?;
     // ADR 0240: list only the instances whose dictionary the drop of ADR 0178 left.
     let defined: BTreeSet<&str> = core.funcs.iter().map(|f| f.name.as_str()).collect();
     interface.instances = interface
