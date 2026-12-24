@@ -51,7 +51,47 @@ pub(super) enum Decision {
     PostfixFn { sym: String, dicts: Vec<Dict> },
 }
 
-pub(super) type Decisions = BTreeMap<usize, Decision>;
+/// The types the lowering computes differently on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Prim {
+    Double,
+    String,
+    /// `Int`, `Integer`, `Nat` and the fixed-width integers.
+    Integer,
+}
+
+/// What the lowering takes from the checker.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Decisions {
+    names: BTreeMap<usize, Decision>,
+    /// The type of an expression, by the start and the end of its node.
+    exprs: BTreeMap<(usize, usize), Prim>,
+    /// The operand type of an operator and the argument and result types of a `cast`, by the
+    /// start of the name.
+    operands: BTreeMap<usize, (Option<Prim>, Option<Prim>)>,
+}
+
+impl Decisions {
+    fn insert(&mut self, key: usize, d: Decision) {
+        self.names.insert(key, d);
+    }
+
+    pub(super) fn name(&self, n: &CstNode) -> Option<&Decision> {
+        self.names.get(&key(n))
+    }
+
+    pub(super) fn expr(&self, n: &CstNode) -> Option<Prim> {
+        self.exprs.get(&extent(n)).copied()
+    }
+
+    pub(super) fn operands(&self, n: &CstNode) -> (Option<Prim>, Option<Prim>) {
+        self.operands.get(&key(n)).copied().unwrap_or_default()
+    }
+}
+
+fn extent(n: &CstNode) -> (usize, usize) {
+    (n.span.start.offset, n.span.end.offset)
+}
 
 #[derive(Clone, Debug)]
 enum Local {
@@ -122,6 +162,8 @@ struct Tc {
     list_metas: Vec<u32>,
     str_lit_metas: Vec<StrLitMeta>,
     decided: Vec<(usize, Decision)>,
+    exprs: Vec<((usize, usize), Ty)>,
+    operands: Vec<(usize, Ty, Ty)>,
     t: Rc<Tables>,
     gadt_refined: bool,
     is_stdlib: bool,
@@ -141,6 +183,8 @@ impl Tc {
             list_metas: Vec::new(),
             str_lit_metas: Vec::new(),
             decided: Vec::new(),
+            exprs: Vec::new(),
+            operands: Vec::new(),
             t,
             gadt_refined: false,
             is_stdlib,
@@ -159,6 +203,8 @@ impl Tc {
             list_metas: Vec::new(),
             str_lit_metas: Vec::new(),
             decided: Vec::new(),
+            exprs: Vec::new(),
+            operands: Vec::new(),
             t: self.t.clone(),
             gadt_refined: false,
             is_stdlib: self.is_stdlib,
@@ -270,6 +316,24 @@ impl Tc {
             "{}:{}: type mismatch: expected `{}`, found `{}`",
             node.span.start.line, node.span.start.column, e, a
         ))
+    }
+
+    /// The primitive type `ty` stands for.
+    fn prim(&self, ty: &Ty) -> Option<Prim> {
+        let Ty::Con(c) = self.s.shallow(ty) else {
+            return None;
+        };
+        let prim = |c: &str| match c {
+            "Double" => Some(Prim::Double),
+            "String" => Some(Prim::String),
+            "Int" | "Integer" | "Nat" | "Int8" | "Int16" | "Int32" | "Int64" | "Bits8"
+            | "Bits16" | "Bits32" | "Bits64" => Some(Prim::Integer),
+            _ => None,
+        };
+        prim(&c).or_else(|| match normalize_ty(&self.t, &Ty::Con(c)) {
+            Ty::Con(c) => prim(&c),
+            _ => None,
+        })
     }
 
     /// Instantiate a declared type: its free variables and leading implicit binders become
@@ -577,7 +641,7 @@ impl LowerCtx {
         top_decls: &[(ModulePath, &CstNode)],
     ) -> Result<Decisions, String> {
         self.local_dicts.clear();
-        let mut decisions = Decisions::new();
+        let mut decisions = Decisions::default();
         let t = self.tables.clone();
         let mut idx = 0;
         let mut impl_index = 0;
@@ -768,12 +832,12 @@ impl LowerCtx {
             }
         }
         for m in tc.list_metas.clone() {
-            if tc.s.get(m).is_none() {
+            if matches!(tc.s.shallow(&Ty::Meta(m)), Ty::Meta(_)) {
                 let _ = unify(&mut tc.s, &Ty::Meta(m), &Ty::con("List"));
             }
         }
         for m in tc.lit_metas.clone() {
-            if tc.s.get(m).is_none() {
+            if matches!(tc.s.shallow(&Ty::Meta(m)), Ty::Meta(_)) {
                 let _ = unify(&mut tc.s, &Ty::Meta(m), &int());
             }
         }
@@ -784,7 +848,7 @@ impl LowerCtx {
                 self.try_settle_record(tc, p, true)?;
             }
         }
-        decisions.extend(std::mem::take(&mut tc.decided));
+        decisions.names.extend(std::mem::take(&mut tc.decided));
         let interfaces = tc.t.interfaces();
         let str_metas = std::mem::take(&mut tc.str_lit_metas);
         let fs_iface = self.lookup_iface("FromString", &tc.t);
@@ -906,7 +970,9 @@ impl LowerCtx {
                                             | "__bi_Show_Bits64"
                                     )
                             );
-                            if !is_prim_builtin {
+                            // `compare`, `max` and `min` have no other lowering.
+                            let named = matches!(name.as_str(), "compare" | "max" | "min");
+                            if !is_prim_builtin || named {
                                 decisions.insert(key, Decision::Method { iface, index, dict });
                             }
                         }
@@ -915,6 +981,8 @@ impl LowerCtx {
                                 && matches!(
                                     name.as_str(),
                                     "show"
+                                        | "print"
+                                        | "printLn"
                                         | "map"
                                         | "pure"
                                         | "<*>"
@@ -1005,6 +1073,14 @@ impl LowerCtx {
                 }
                 Pending::Field { .. } | Pending::Update { .. } => {}
             }
+        }
+        for (at, ty) in std::mem::take(&mut tc.exprs) {
+            if let Some(p) = tc.prim(&ty) {
+                decisions.exprs.insert(at, p);
+            }
+        }
+        for (at, l, r) in std::mem::take(&mut tc.operands) {
+            decisions.operands.insert(at, (tc.prim(&l), tc.prim(&r)));
         }
         Ok(())
     }
@@ -1851,6 +1927,12 @@ impl LowerCtx {
     }
 
     fn tc_infer(&mut self, tc: &mut Tc, node: &CstNode, env: &Env) -> Result<Ty, String> {
+        let ty = self.tc_infer_node(tc, node, env)?;
+        tc.exprs.push((extent(node), ty.clone()));
+        Ok(ty)
+    }
+
+    fn tc_infer_node(&mut self, tc: &mut Tc, node: &CstNode, env: &Env) -> Result<Ty, String> {
         match node.kind.as_str() {
             "TypeExpr" => {
                 if let Some(e) = node.child_rule("Expr") {
@@ -2051,7 +2133,9 @@ impl LowerCtx {
             } => {
                 let lt = self.tc_op_tree(tc, lhs, env)?;
                 let rt = self.tc_op_tree(tc, rhs, env)?;
-                self.op_ty(tc, op_node, op, &lt, &rt, op_node)
+                let res = self.op_ty(tc, op_node, op, &lt, &rt, op_node)?;
+                tc.operands.push((key(op_node), lt, res.clone()));
+                Ok(res)
             }
         }
     }
@@ -2382,8 +2466,24 @@ impl LowerCtx {
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
             if let Some(e) = be.child_rule("Expr") {
-                // An operator section: type the operand only.
-                self.tc_infer(tc, e, env)?;
+                let operand = self.tc_infer(tc, e, env)?;
+                let Some(op) = be.child_rule("IOperator") else {
+                    return Ok(Ty::Undetermined);
+                };
+                let sym = op.collect_text().trim().to_owned();
+                let builtin = matches!(
+                    self.resolve(op, &sym, &BTreeMap::new()),
+                    Ok(Resolved::Builtin(_))
+                );
+                // `(- e)` is a negation, not a section.
+                if sym == "-" {
+                    return Ok(operand);
+                }
+                if builtin && matches!(sym.as_str(), "+" | "*" | "/") {
+                    tc.operands
+                        .push((key(op), operand.clone(), operand.clone()));
+                    return Ok(Ty::arrow(operand.clone(), operand));
+                }
                 return Ok(Ty::Undetermined);
             }
             let mut items: Vec<&CstNode> = be.child_rules("TypeExpr");
@@ -2578,7 +2678,34 @@ impl LowerCtx {
                     None => Ty::Undetermined,
                 }
             }
-            Resolved::Builtin(b) => builtin_ty(tc, &b),
+            Resolved::Builtin(b) => {
+                let ty = builtin_ty(tc, &b);
+                if matches!(b.as_str(), "printLn" | "print")
+                    && let Some(iface) = self.lookup_iface("Show", &tc.t)
+                    && let Some(index) = tc.t.ifaces[&iface]
+                        .iface
+                        .methods
+                        .iter()
+                        .position(|(n, _)| n == "show")
+                {
+                    let (arg, _) = tc.split_arrow(&ty);
+                    tc.pending.push(Pending::Method {
+                        key: key(nm),
+                        pos: pos(nm),
+                        name: b.clone(),
+                        iface,
+                        index,
+                        args: vec![arg],
+                        named: None,
+                        extra_givens: tc.extra_givens(),
+                    });
+                }
+                if b == "cast" {
+                    let (from, to) = tc.split_arrow(&ty);
+                    tc.operands.push((key(nm), from, to));
+                }
+                ty
+            }
             Resolved::Local(_) => Ty::Undetermined,
         })
     }
@@ -2808,6 +2935,10 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             Ty::arrow(a.clone(), Ty::app(f, a))
         }
         "not" => Ty::arrow(bool_ty(), bool_ty()),
+        "cast" => {
+            let to = tc.fresh();
+            Ty::arrow(a, to)
+        }
         "map" => {
             let b2 = tc.fresh();
             let f = tc.fresh();

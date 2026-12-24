@@ -2261,6 +2261,28 @@ impl LowerCtx {
                     named: None,
                 });
             }
+            for ctr in ["Pair", "Either"] {
+                t.instances.push(Instance {
+                    iface: show_q.clone(),
+                    head: vec![Ty::apps(Ty::con(ctr), vec![a(), b()])],
+                    context: [a(), b()]
+                        .into_iter()
+                        .map(|v| Constraint {
+                            iface: show_q.clone(),
+                            args: vec![v],
+                        })
+                        .collect(),
+                    symbol: format!("__bi_Show_{ctr}"),
+                    named: None,
+                });
+            }
+            t.instances.push(Instance {
+                iface: show_q.clone(),
+                head: vec![Ty::con("Unit")],
+                context: Vec::new(),
+                symbol: "__bi_Show_Unit".to_owned(),
+                named: None,
+            });
         }
     }
 

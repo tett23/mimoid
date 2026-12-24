@@ -1524,6 +1524,12 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 宣言した `interface` のメソッドは、同じ名前の組み込みの関数（`show`、`pure` など）より先に見つかる。
 ほかのモジュールの公開の `interface`、実装、`record`、関数の型も、名前の表で渡して解決に使う。
 プログラムが自ら宣言していないときは、`Prelude` の基本データ型（`Nat`、`Bool`、`Ordering`、`Maybe`、`Either`、`List`、`List1`、`Pair`、`Unit`、`Dec`、`Prec`）と基本 `interface`（`FromString`、`Eq`、`Ord`、`Show`、`Semigroup`、`Monoid`、`Functor`、`Applicative`、`Monad` など）およびプリミティブ既定実装を組み込みのテーブルへ登録する（[ADR 0085](adr/0085-idris2-fromstring-overloads-and-elab-derivation.md)）。
+検査で決まった型が `Double` の式は、組の要素、構築子の欄、関数の結果のどこから来ても、演算子を浮動小数点数の演算に下ろし、整数のリテラルを浮動小数点数の値にする。
+`print` と `printLn` は、引数の型の `Show` の実装を使い、`show` と同じ文字列を出す。
+組み込みの `Show` の文字列は Idris 2 0.8.0 に合わせ、`Double` は Chez Scheme の `number->string` の形（`4.5`、`1e-4`、`1e10`、`+inf.0`、`5e-324|1`）で、`String` と `Char` は引用符とエスケープを付けて出す。
+構築子の引数の中の負の数と、引数を持つ構築子は、括弧で囲む。
+型が決まらない式は、式の形から浮動小数点数か文字列と分かるときを除き、整数として出す。
+`cast` は、`Int` などの整数と `Double` のあいだと、その二つから `String` への変換を行い、文字列から数への変換は行わない。
 期待型が決まった式位置の文字列リテラルは `FromString` 実装の `fromString` を呼び出し、決まらない文字列リテラルは `String` として扱う。
 `%runElab` のうち `derive`、`deriveIndexed`、`deriveMutual`、`derivePattern` による標準インターフェースの導出は、対象型が存在する場合に実装と辞書を合成して下ろし、`%transform` はコードを出さずに読み飛ばす。
 `deriveParserState` など汎用リフレクション評価を要する `%runElab` は、下ろせない宣言のまま残る。
