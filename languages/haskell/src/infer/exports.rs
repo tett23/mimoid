@@ -364,12 +364,6 @@ impl Infer<'_> {
             };
             return self.export_value(iface, name, v);
         }
-        if subs.is_none() {
-            one(self.scope.pat_syns.get(raw).map_or(0, Vec::len))?;
-            if let Some(ps) = self.lookup_pat_syn(raw) {
-                return self.export_pat_syn(iface, name, &ps);
-            }
-        }
         let t = match self.scope.types.get(raw).map(Vec::as_slice) {
             None | Some([]) => {
                 return Err(format!("exported name '{raw}' is not in scope"));
