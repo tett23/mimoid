@@ -1743,6 +1743,11 @@ impl LowerCtx {
             .or_else(|| ws.child_rule("NamedHandler"))
             .or_else(|| ws.find_first("OpClauses"))
         else {
+            if let Some(mask) = ws.find_first("InjectExpr")
+                && !masks_only_unhandled_effects(mask)
+            {
+                return Err(unsupported_expression(mask));
+            }
             return Ok(body);
         };
         let ops = handler_n.find_all("HandlerOp");
@@ -2659,6 +2664,34 @@ impl LowerCtx {
         Ok(out)
     }
 
+    /// `mask<effects>(action)`, `mask<effects>{ block }`, or the function `mask<effects>`: run the
+    /// action. The effects that no handler handles need nothing else. Skipping the innermost
+    /// handler of another effect is not supported.
+    fn lower_mask(
+        &mut self,
+        mask: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        if !masks_only_unhandled_effects(mask) {
+            if is_stdlib_module(&self.scope.module) {
+                let stop = unsupported(&mut self.fresh, "expression `InjectExpr`");
+                return Ok(TypedExpr::scalar(stop));
+            }
+            return Err(unsupported_expression(mask));
+        }
+        let action = if let Some(blk) = mask.child_rule("Block") {
+            self.lower_trailing(&[blk], env, scope)?.remove(0).expr
+        } else if let Some(e) = mask.child_rule("Expr") {
+            self.lower_expr(e, env, scope)?.expr
+        } else {
+            let v = self.fresh.fresh("_action");
+            let body = call_clo(var(&v), Vec::new());
+            return Ok(TypedExpr::scalar(self.lift_closure(vec![v], body, scope)));
+        };
+        Ok(TypedExpr::scalar(call_clo(action, Vec::new())))
+    }
+
     fn lower_atom(
         &mut self,
         atom: &CstNode,
@@ -2707,6 +2740,9 @@ impl LowerCtx {
                 cur = make_con(TAG_CONS, "Cons", vec![v, cur]);
             }
             return Ok(TypedExpr::scalar(cur));
+        }
+        if let Some(mask) = atom.child_rule("InjectExpr") {
+            return self.lower_mask(mask, env, scope);
         }
         if let Some(ic) = atom.child_rule("IdCon") {
             let raw = ic.collect_text().trim().to_owned();
@@ -3423,6 +3459,21 @@ fn unsupported_expression(node: &CstNode) -> String {
         "{}:{}: unsupported expression `{}`",
         node.span.start.line, node.span.start.column, node.kind
     )
+}
+
+/// Whether a `mask` (not `mask behind`) names only effects of `std/core/types` that have no handler.
+fn masks_only_unhandled_effects(mask: &CstNode) -> bool {
+    let effects = mask.child_rules("PType");
+    !effects.is_empty()
+        && !mask.has_token("behind")
+        && effects.iter().all(|e| {
+            let text = e.collect_text();
+            let name = text.trim().split('<').next().unwrap_or_default();
+            matches!(
+                name,
+                "div" | "ndet" | "console" | "alloc" | "read" | "write" | "st" | "local" | "total"
+            )
+        })
 }
 
 pub(crate) fn group_suffixes<'a>(suffixes: &[&'a CstNode]) -> (Vec<&'a CstNode>, Vec<Step<'a>>) {
