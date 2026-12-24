@@ -1,6 +1,6 @@
 # ADR 0277: OCaml の可変フィールドへの代入を実行し、下ろせない構文を誤りにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

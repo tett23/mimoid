@@ -1,6 +1,6 @@
 # ADR 0285: OCaml の最上位の束縛を、書いた順に一度だけ実行する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
