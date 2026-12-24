@@ -1,6 +1,6 @@
 //! The expressions and patterns that the grammar reads and the lowering does not know (ADR 0277).
 
-use crate::lower::find_first_token_kind;
+use crate::lower::{find_first_token_kind, split_exceptions};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeSet;
 
@@ -78,6 +78,15 @@ pub(crate) fn form_error(form: &str, n: &CstNode) -> (usize, usize, String) {
 
 /// Call `f` with the form of every node under `root` that the lowering does not know.
 pub fn unsupported_forms(root: &CstNode, f: &mut dyn FnMut(&'static str, &CstNode)) {
+    visit(root, &BTreeSet::new(), f);
+}
+
+/// `known` holds the `exception` patterns of the enclosing `match` cases (ADR 0278).
+fn visit(
+    root: &CstNode,
+    known: &BTreeSet<*const CstNode>,
+    f: &mut dyn FnMut(&'static str, &CstNode),
+) {
     if root.is_token
         || matches!(
             root.kind.as_str(),
@@ -86,10 +95,29 @@ pub fn unsupported_forms(root: &CstNode, f: &mut dyn FnMut(&'static str, &CstNod
     {
         return;
     }
-    if let Some(form) = unsupported_form(root) {
+    if let Some(form) = unsupported_form(root)
+        && !known.contains(&std::ptr::from_ref(root))
+    {
         f(form, root);
     }
-    root.children.iter().for_each(|c| unsupported_forms(c, f));
+    let mut own = BTreeSet::new();
+    if root.kind == "OpenExpr" && root.has_token("match") {
+        for case in root
+            .child_rules("MatchCases")
+            .into_iter()
+            .flat_map(|cases| cases.child_rules("MatchCase"))
+        {
+            let raised = case.child_rule("Pattern").map(split_exceptions);
+            own.extend(
+                raised
+                    .into_iter()
+                    .flat_map(|(_, r)| r)
+                    .map(std::ptr::from_ref),
+            );
+        }
+    }
+    let below = if own.is_empty() { known } else { &own };
+    root.children.iter().for_each(|c| visit(c, below, f));
 }
 
 /// One line for each error. When the tree has a form of `unsupported_form`, `catch_all` is

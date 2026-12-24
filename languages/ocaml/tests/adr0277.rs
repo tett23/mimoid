@@ -217,8 +217,8 @@ const FORMS: &[(&str, &str, &str)] = &[
         "array pattern `[||]`",
     ),
     (
-        "let f x = match x with exception Not_found -> 1",
-        "1:24",
+        "let f x = match x with Some (exception Not_found) -> 1",
+        "1:30",
         "exception pattern `exception Not_found`",
     ),
     (
@@ -534,7 +534,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
             ("ConstrLongident PatGen", Yes),
             ("Tag PatGen", No("polymorphic variant")),
             ("K<'lazy'> ExtAttrs SimplePattern", No("lazy pattern")),
-            ("K<'exception'> ExtAttrs PatGen", No("exception pattern")),
+            ("K<'exception'> ExtAttrs PatGen", Yes),
             (
                 "K<'effect'> PatGen Comma SimplePattern",
                 No("effect pattern"),
@@ -641,14 +641,9 @@ fn adr0277_i8_every_alternative_is_classified() {
 
 /// The forms left in the embedded standard library, by file.
 const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] = &[
-    ("arg.ml", &[("exception pattern", 2)]),
     (
         "buffer.ml",
-        &[
-            ("exception pattern", 1),
-            ("labeled argument", 4),
-            ("range pattern", 3),
-        ],
+        &[("labeled argument", 4), ("range pattern", 3)],
     ),
     ("bytes.ml", &[("range pattern", 12)]),
     ("camlinternalFormatBasics.ml", &[("polymorphic variant", 2)]),
@@ -658,19 +653,11 @@ const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] = &[
     ),
     ("char.ml", &[("range pattern", 23)]),
     ("digest.ml", &[("range pattern", 3)]),
-    ("domain.ml", &[("exception pattern", 1)]),
     ("ephemeron.ml", &[("lazy expression", 1)]),
     ("filename.ml", &[("range pattern", 2)]),
-    ("fun.ml", &[("exception pattern", 1)]),
     ("gc.ml", &[("labeled argument", 1)]),
-    ("in_channel.ml", &[("exception pattern", 8)]),
-    (
-        "lazy.ml",
-        &[("exception pattern", 1), ("lazy expression", 2)],
-    ),
+    ("lazy.ml", &[("lazy expression", 2)]),
     ("lexing.ml", &[("labeled argument", 1)]),
-    ("mutex.ml", &[("exception pattern", 1)]),
-    ("printexc.ml", &[("exception pattern", 1)]),
     ("random.ml", &[("labeled argument", 29)]),
     ("stdlib.ml", &[("range pattern", 1)]),
     ("string.ml", &[("labeled argument", 52)]),

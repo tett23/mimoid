@@ -1594,6 +1594,11 @@ OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f 
 `assert e` は、`e` が偽なら `Assert_failure (ファイル, 行, 桁)` を投げる。
 `s.[i]` は `String.get s i` と同じで、範囲の外では `Invalid_argument "index out of bounds"` を投げる。
 
+`match e with ... | exception p -> ...` の例外の腕は、`e` が投げた例外だけを受け、腕の本体と `when` の条件が投げた例外は受けない（[ADR 0278](adr/0278-match-exceptions-in-ocaml.md)）。
+値と例外をいちばん外の `|` でつないだ腕は、どちらの場合にも選ばれ、本体のコードは二つになる。
+`try` のどの腕にも、`match` のどの例外の腕にも合わない例外は、同じ値のまま外へ投げ直す。
+例外の腕だけの `match` は、`match without a value case` の誤りにする。
+
 入力のファイルにある次の形は、呼ばれない関数の中でも、`` ocaml: main.ml:3:12: unsupported binding operator `let* a = 1 in a` `` の形の誤りにする。
 引用は 60 文字までで、一つのファイルに複数あれば、書いた順に全て出す。
 
@@ -1607,7 +1612,7 @@ OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f 
 | 添字の演算子と Bigarray の添字 | `e.%(i)`、`e.{i}` |
 | ラベル付きの組 | `(~x:1, ~y:2)`、`(~x, ..)` |
 | 名前だけのラベル引数 | `f ~a`、`f ?a`（`f ~a:e` は、書いた順に渡す） |
-| 範囲、小数、配列、`exception`、`effect` のパターン | `'a'..'z'`、`1.5`、`[\|a; b\|]`、`exception p`、`effect E, k` |
+| 範囲、小数、配列、`effect` のパターンと、`match` の腕のいちばん外でない `exception` のパターン | `'a'..'z'`、`1.5`、`[\|a; b\|]`、`effect E, k`、`Some (exception p)` |
 
 埋め込んだ標準ライブラリのソースは、この検査の対象にしない。
 残る形の数は、試験 `adr0277_i8_library_forms_are_listed` に固定する。

@@ -4385,6 +4385,45 @@ impl LowerCtx {
             let sv = self.fresh.fresh("_m");
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
+            let (values, exns) = split_exception_cases(mc);
+            if !exns.is_empty() && values.is_empty() {
+                self.forms.borrow_mut().insert((
+                    oe.span.start.line,
+                    oe.span.start.column,
+                    "match without a value case".to_owned(),
+                ));
+            }
+            if !exns.is_empty() {
+                let ex = self.fresh.fresh("_ex");
+                s2.insert(ex.clone());
+                let r = self.fresh.fresh("_r");
+                let t = self.fresh.fresh("_t");
+                let ok = self.ctors.get_or_register("_Returned", 1);
+                let ng = self.ctors.get_or_register("_Raised", 1);
+                let on_value = self.lower_cases(&sv, values, None, env, &s2)?;
+                let again = Some(throw_expr(var(&ex)));
+                let on_exn = self.lower_cases(&ex, exns, again, env, &s2)?;
+                let run = try_catch(
+                    let_in(&t, scrut, make_con(ok, "_Returned", vec![var(&t)])),
+                    &ex,
+                    make_con(ng, "_Raised", vec![var(&ex)]),
+                );
+                let alt = |tag, name: &str, b: &String, body| FrontendAlt {
+                    tag,
+                    ctor_name: name.to_owned(),
+                    bindings: vec![b.clone()],
+                    body,
+                };
+                let alts = vec![
+                    alt(ok, "_Returned", &sv, on_value),
+                    alt(ng, "_Raised", &ex, on_exn),
+                ];
+                return Ok(TypedExpr::scalar(let_in(
+                    &r,
+                    run,
+                    case_expr(var(&r), alts, None),
+                )));
+            }
             let body = self.lower_match_cases(&sv, mc, env, &s2)?;
             return Ok(TypedExpr::scalar(let_in(sv, scrut, body)));
         }
@@ -4396,7 +4435,8 @@ impl LowerCtx {
             let ex_v = self.fresh.fresh("_ex");
             let mut s2 = scope.clone();
             s2.insert(ex_v.clone());
-            let handler_e = self.lower_match_cases(&ex_v, mc, env, &s2)?;
+            let again = Some(throw_expr(var(&ex_v)));
+            let handler_e = self.lower_cases(&ex_v, whole_cases(mc), again, env, &s2)?;
             return Ok(TypedExpr {
                 expr: try_catch(try_t.expr, ex_v, handler_e),
                 is_float: try_t.is_float,
@@ -5503,14 +5543,25 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
+        self.lower_cases(sv, whole_cases(mcs), None, env, scope)
+    }
+
+    /// The arms of `cases`. `last` runs when none of them matches.
+    fn lower_cases(
+        &mut self,
+        sv: &str,
+        cases: Vec<Case<'_>>,
+        last: Option<FrontendExpr>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
         let arm_funcs = Rc::new(RefCell::new(Vec::new()));
         // Errors inside an arm are reported after the arms are compiled (ADR 0052 `I3`).
         let err_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         // Constructors first registered inside an arm (e.g. from another module).
         let arm_ctors: Rc<RefCell<Vec<CtorEntry>>> = Rc::new(RefCell::new(Vec::new()));
         let mut arms: Vec<PatArm<'static>> = Vec::new();
-        for mc in mcs.child_rules("MatchCase") {
-            let pat_node = mc.child_rule("Pattern").unwrap();
+        for (pat_node, mc) in cases {
             let local_mod_ctor_var = pat_node
                 .find_first("ConstrLongident")
                 .filter(|cl| cl.collect_text().trim() == pat_node.collect_text().trim())
@@ -5522,7 +5573,11 @@ impl LowerCtx {
             let pat = if local_mod_ctor_var.is_some() {
                 Pat::Wild
             } else {
-                self.lower_pattern(pat_node)?
+                match pat_node.kind.as_str() {
+                    "PatGen" => self.lower_pat_gen(pat_node)?,
+                    "PatTuple" => self.lower_pat_tuple(pat_node)?,
+                    _ => self.lower_pattern(pat_node)?,
+                }
             };
             let guard_seq = mc.child_rule("SeqExpr").filter(|_| mc.has_token("when"));
             let body_seq = mc.child_rules("SeqExpr").into_iter().last().cloned();
@@ -5633,6 +5688,9 @@ impl LowerCtx {
                     e
                 }),
             ));
+        }
+        if let Some(e) = last {
+            arms.push((Pat::Wild, None, Box::new(move |_, _, _| e)));
         }
         let empty = BTreeMap::new();
         let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
@@ -6310,6 +6368,64 @@ fn simple_expr_path(se: &CstNode) -> Option<Vec<String>> {
     let sa = sd.child_rule("SimpleAtom")?;
     let vl = sa.child_rule("ValLongident")?;
     Some(val_longident_path(vl))
+}
+
+/// The pattern of an arm, and the `MatchCase` it belongs to.
+type Case<'a> = (&'a CstNode, &'a CstNode);
+
+fn whole_cases(cases: &CstNode) -> Vec<Case<'_>> {
+    cases
+        .child_rules("MatchCase")
+        .into_iter()
+        .map(|mc| (mc.child_rule("Pattern").unwrap(), mc))
+        .collect()
+}
+
+/// The value cases and the exception cases of a `match`, each in the order written. A case
+/// whose pattern joins both kinds with `|` is in both (ADR 0278).
+fn split_exception_cases(cases: &CstNode) -> (Vec<Case<'_>>, Vec<Case<'_>>) {
+    let (mut values, mut raised) = (Vec::new(), Vec::new());
+    for (pat, mc) in whole_cases(cases) {
+        let (v, r) = split_exceptions(pat);
+        values.extend(v.into_iter().map(|p| (p, mc)));
+        raised.extend(
+            r.into_iter()
+                .filter_map(|p| Some((p.child_rule("PatGen")?, mc))),
+        );
+    }
+    (values, raised)
+}
+
+/// The outermost alternatives of `p`: the patterns of values, and the `exception p` nodes.
+pub(crate) fn split_exceptions(p: &CstNode) -> (Vec<&CstNode>, Vec<&CstNode>) {
+    let one = |kind: &str| p.child_rule(kind).into_iter().collect::<Vec<_>>();
+    let parts = match p.kind.as_str() {
+        "Pattern" if p.child_rule("PatTuple").is_some() || p.child_rule("Attribute").is_some() => {
+            let mut parts = one("Pattern");
+            parts.extend(p.child_rule("PatTuple"));
+            parts
+        }
+        "PatTuple" => one("PatCons"),
+        "PatCons" if p.child_rule("PatCons").is_none() => one("PatGen"),
+        "PatGen" if p.has_token("exception") => return (Vec::new(), vec![p]),
+        "PatGen" if p.child_rule("ConstrLongident").is_none() => one("SimplePattern"),
+        "SimplePattern"
+            if p.child_rule("CoreType").is_none() && p.child_rule("ModLongident").is_none() =>
+        {
+            one("Pattern")
+        }
+        _ => Vec::new(),
+    };
+    let (mut values, mut raised) = (Vec::new(), Vec::new());
+    for part in parts {
+        let (v, r) = split_exceptions(part);
+        values.extend(v);
+        raised.extend(r);
+    }
+    if raised.is_empty() {
+        values = vec![p];
+    }
+    (values, raised)
 }
 
 fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
