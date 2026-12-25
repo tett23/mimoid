@@ -15,11 +15,11 @@ use runtime_drop::{build_rt_drop, build_rt_dup, build_rt_free_cell};
 use runtime_emit::{
     build_bounce_adapter, build_closure_adapter, build_rt_append, build_rt_apply1,
     build_rt_apply1_step, build_rt_array_get, build_rt_array_new, build_rt_array_set,
-    build_rt_bytes_copy, build_rt_bytes_fill, build_rt_bytes_new, build_rt_bytes_set,
-    build_rt_bytes_set_u32, build_rt_char_to_str, build_rt_drop_reuse, build_rt_force,
-    build_rt_int_to_str, build_rt_list_length, build_rt_list_range, build_rt_list_reverse,
-    build_rt_ref_get, build_rt_ref_new, build_rt_ref_set, build_rt_str_eq, build_rt_str_slice,
-    build_rt_thunk_id,
+    build_rt_array_unshare, build_rt_bytes_copy, build_rt_bytes_fill, build_rt_bytes_new,
+    build_rt_bytes_set, build_rt_bytes_set_u32, build_rt_char_to_str, build_rt_drop_reuse,
+    build_rt_force, build_rt_int_to_str, build_rt_list_length, build_rt_list_range,
+    build_rt_list_reverse, build_rt_ref_get, build_rt_ref_new, build_rt_ref_set, build_rt_str_eq,
+    build_rt_str_slice, build_rt_thunk_id,
 };
 
 use crate::wasm_embed::{
@@ -51,7 +51,7 @@ use mimoid_ir::mssa::{
     TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
     THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
     VReg, caf_entry_name, const_int_regs, program_has_candidates, program_has_exceptions,
-    program_has_mut_ops,
+    program_has_mut_ops, program_unshares_arrays,
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
@@ -162,6 +162,7 @@ pub(super) struct ExtraRtFns {
     pub(super) array_new: Option<u32>,
     pub(super) array_get: Option<u32>,
     pub(super) array_set: Option<u32>,
+    pub(super) array_unshare: Option<u32>,
     pub(super) bytes_new: Option<u32>,
     pub(super) bytes_set: Option<u32>,
     pub(super) bytes_copy: Option<u32>,
@@ -587,6 +588,9 @@ fn emit_wasm_with_flavor(
         extra_rt.bytes_copy = Some(alloc_extra());
         extra_rt.bytes_set_u32 = Some(alloc_extra());
         extra_rt.bytes_fill = Some(alloc_extra());
+    }
+    if program_unshares_arrays(program) {
+        extra_rt.array_unshare = Some(alloc_extra());
     }
     if needs_exact_helpers {
         extra_rt.exact = Some(ExactRt {
@@ -1119,6 +1123,9 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(ty_i64_i64_i64_to_i64); // bytes_set_u32
         let ty_i64_x4_to_i64 = intern_type(&mut types, vec![VALTYPE_I64; 4], vec![VALTYPE_I64]);
         func_type_indices.push(ty_i64_x4_to_i64); // bytes_fill
+    }
+    if extra_rt.array_unshare.is_some() {
+        func_type_indices.push(ty_i64_to_i64);
     }
     if extra_rt.exact.is_some() {
         func_type_indices.push(ty_i32_to_i32); // exact.alloc
@@ -1724,6 +1731,12 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_bytes_copy());
         helpers.push(build_rt_bytes_set_u32());
         helpers.push(build_rt_bytes_fill());
+    }
+    if extra_rt.array_unshare.is_some() {
+        let array_new = extra_rt
+            .array_new
+            .expect("allocated with the mutable operations");
+        helpers.push(build_rt_array_unshare(rt, array_new, is_mt));
     }
     if let Some(exact) = extra_rt.exact {
         helpers.push(alloc_body(OnAllocFailure::ReturnNull));

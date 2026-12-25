@@ -2563,6 +2563,109 @@ pub(super) fn build_rt_array_new(rt: RtFns, new_candidate: Option<u32>) -> Vec<u
     b
 }
 
+/// `ArrayUnshare` (root ADR 0316): takes the reference to the array, and returns the array when it
+/// is the only one, and otherwise a copy.
+pub(super) fn build_rt_array_unshare(rt: RtFns, array_new: u32, is_mt: bool) -> Vec<u8> {
+    // param 0: arr(i64) -> i64
+    // local 1: p(i32), 2: q(i32), 3: i(i32), 4: n(i32), 5: val(i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+
+    push_local_get(&mut b, 0);
+    b.push(0xA7); // i32.wrap_i64
+    b.push(0x22); // local.tee
+    write_u32_leb(&mut b, 1);
+    b.push(0x45); // i32.eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i64_const(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // The count of a candidate is 0x8000_0000 + n (ADR 0209).
+    push_local_get(&mut b, 1);
+    if is_mt {
+        push_atomic_load_i32(&mut b, 0);
+    } else {
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 0);
+    }
+    push_i32_const(&mut b, i32::MAX);
+    b.push(0x71); // i32.and
+    push_i32_const(&mut b, 1);
+    b.push(0x46); // i32.eq
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x22);
+    write_u32_leb(&mut b, 4);
+    b.push(0xAD); // i64.extend_i32_u
+    push_i64_const(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, array_new);
+    b.push(0xA7);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+
+    push_local_get(&mut b, 4);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03); // loop
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 3);
+    push_i32_const(&mut b, 3);
+    b.push(0x74); // i32.shl
+    b.push(0x6A);
+    b.push(0x29); // i64.load
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x22);
+    write_u32_leb(&mut b, 5);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 3);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 5);
+    b.push(0x37); // i64.store
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    push_local_get(&mut b, 3);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    push_local_get(&mut b, 4);
+    b.push(0x49); // i32.lt_u
+    b.push(0x0D);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    push_local_get(&mut b, 2);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
 pub(super) fn build_rt_array_get(rt: RtFns) -> Vec<u8> {
     // param 0: arr(i64), param 1: idx(i64) -> i64
     // local 2: p(i32), local 3: val(i64)

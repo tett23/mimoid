@@ -3447,6 +3447,7 @@ pub(super) fn lower_val_expr(
                     | PrimOp::RefNew
                     | PrimOp::RefGet
                     | PrimOp::ArrayLen
+                    | PrimOp::ArrayUnshare
                     | PrimOp::BytesNew
                     | PrimOp::BytesLen
                     | PrimOp::ExactIsSmall

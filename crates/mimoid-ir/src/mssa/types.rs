@@ -70,6 +70,7 @@ pub(super) fn infer_local_vreg_scalar_map(
                         PrimOp::CharToStr
                         | PrimOp::IntToStr
                         | PrimOp::RefNew
+                        | PrimOp::ArrayUnshare
                         | PrimOp::ExactNew => ValType::HeapPtr,
                         PrimOp::BytesNew => ValType::Bytes,
                         PrimOp::RefGet => ValType::Unknown,
@@ -1512,6 +1513,7 @@ pub(super) fn infer_func_vreg_types(
                             PrimOp::CharToStr
                             | PrimOp::IntToStr
                             | PrimOp::RefNew
+                            | PrimOp::ArrayUnshare
                             | PrimOp::ExactNew => ValType::HeapPtr,
                             PrimOp::BytesNew => ValType::Bytes,
                             PrimOp::RefGet => ValType::Unknown,
