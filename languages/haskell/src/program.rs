@@ -1265,6 +1265,26 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
     (
+        "GHC.Internal.Contravariant.Compose",
+        include_str!("../lib/GHC/Internal/Contravariant/Compose.hs"),
+    ),
+    (
+        "GHC.Internal.Contravariant.Product",
+        include_str!("../lib/GHC/Internal/Contravariant/Product.hs"),
+    ),
+    (
+        "GHC.Internal.Contravariant.Sum",
+        include_str!("../lib/GHC/Internal/Contravariant/Sum.hs"),
+    ),
+    (
+        "GHC.Internal.Generics.Version",
+        include_str!("../lib/GHC/Internal/Generics/Version.hs"),
+    ),
+    (
+        "Data.Binary.Tree",
+        include_str!("../lib/Data/Binary/Tree.hs"),
+    ),
+    (
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),
@@ -2024,6 +2044,19 @@ const INSTANCE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
     ("Control.Monad.Primitive", PRIMITIVE_INSTANCES),
     (READ_MODULE, READ_INSTANCES),
+    ("Data.Binary.Class", &[("Data.Tree", "Data.Binary.Tree")]),
+    (
+        "Data.Functor.Contravariant",
+        &[
+            ("Data.Functor.Compose", "GHC.Internal.Contravariant.Compose"),
+            ("Data.Functor.Product", "GHC.Internal.Contravariant.Product"),
+            ("Data.Functor.Sum", "GHC.Internal.Contravariant.Sum"),
+        ],
+    ),
+    (
+        GENERICS,
+        &[("Data.Version", "GHC.Internal.Generics.Version")],
+    ),
 ];
 
 /// The modules of [`INSTANCE_TABLES`] that go with the loaded modules.

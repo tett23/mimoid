@@ -1,5 +1,5 @@
--- Data.Version (ADR 0215), from ghc-internal 9.1003.0. The instance of Read is in
--- GHC.Internal.Read.Version.
+-- Data.Version (ADR 0215), from ghc-internal 9.1003.0. The instances of Read and
+-- Generic are in GHC.Internal.Read.Version and GHC.Internal.Generics.Version.
 module Data.Version
   ( Version (..)
   , showVersion
@@ -9,6 +9,7 @@ module Data.Version
 
 import Data.Char (isAlphaNum, isDigit)
 import Data.List (intersperse, sort)
+import GHC.IsList (IsList (..))
 import Prelude
 import Text.ParserCombinators.ReadP (ReadP, char, many, munch1, sepBy1)
 
@@ -24,6 +25,11 @@ instance Eq Version where
 
 instance Ord Version where
   v1 `compare` v2 = versionBranch v1 `compare` versionBranch v2
+
+instance IsList Version where
+  type Item Version = Int
+  fromList = makeVersion
+  toList = versionBranch
 
 showVersion :: Version -> String
 showVersion (Version branch tags)

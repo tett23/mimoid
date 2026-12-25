@@ -608,3 +608,152 @@ undefined
 undefined
 ((2,Sum {getSum = 3}),(2,Sum {getSum = 3}))
 ((2,[1,2]),(2,[1,2]))
+=== i3 the instances of MonadFix and MonadZip
+import Control.Applicative.Backwards
+import Control.Applicative.Lift
+import Control.Monad.Fix
+import Control.Monad.Trans.Accum
+import Control.Monad.Trans.Except
+import Control.Monad.Trans.Identity
+import Control.Monad.Trans.Maybe
+import qualified Control.Monad.Trans.RWS.CPS as RC
+import qualified Control.Monad.Trans.RWS.Lazy as RL
+import qualified Control.Monad.Trans.RWS.Strict as RS
+import Control.Monad.Trans.Reader
+import qualified Control.Monad.Trans.State.Lazy as SL
+import qualified Control.Monad.Trans.State.Strict as SS
+import qualified Control.Monad.Trans.Writer.CPS as WC
+import qualified Control.Monad.Trans.Writer.Lazy as WL
+import qualified Control.Monad.Trans.Writer.Strict as WS
+import Control.Monad.Zip
+import Data.Functor.Constant
+import Data.Functor.Reverse
+
+knot :: Monad m => m () -> [Int] -> m [Int]
+knot act xs = act >> return (1 : take 3 (map (* 2) xs))
+
+main :: IO ()
+main = do
+  runMaybeT (mfix (knot (return ()))) >>= print
+  runExceptT (mfix (knot (return ()))) >>= \r -> print (r :: Either String [Int])
+  runIdentityT (mfix (knot (return ()))) >>= print
+  runReaderT (mfix (\xs -> ask >>= \n -> knot (return ()) (map (+ n) xs))) 5 >>= print
+  SL.runStateT (mfix (knot (SL.modify (+ 1)))) 0 >>= print
+  SS.runStateT (mfix (knot (SS.modify (+ 1)))) 0 >>= print
+  WL.runWriterT (mfix (knot (WL.tell "l"))) >>= print
+  WS.runWriterT (mfix (knot (WS.tell "s"))) >>= print
+  WC.runWriterT (mfix (knot (WC.tell "c"))) >>= print
+  RL.runRWST (mfix (knot (RL.tell "l"))) 'r' 'q' >>= print
+  RS.runRWST (mfix (knot (RS.tell "s"))) 'r' 'q' >>= print
+  RC.runRWST (mfix (knot (RC.tell "c"))) 'r' 'q' >>= print
+  runAccumT (mfix (knot (add "a"))) "0" >>= print
+  print (mzip (MaybeT [Just 1, Nothing]) (MaybeT [Just 'a', Just 'b']))
+  print (mzipWith (+) (ExceptT [Right 1, Left "e"]) (ExceptT [Right 10, Right 20]))
+  print (mzip (IdentityT [1, 2]) (IdentityT "ab"))
+  print (runReaderT (mzip (reader (+ 1)) (ReaderT (\r -> Just (r * 2)))) 3)
+  print (mzip (WL.WriterT [(1, "x")]) (WL.WriterT [('a', "y")]))
+  print (mzip (WS.WriterT [(1, "x")]) (WS.WriterT [('a', "y")]))
+--- output
+Just [1,2,4,8]
+Right [1,2,4,8]
+[1,2,4,8]
+[1,12,34,78]
+([1,2,4,8],1)
+([1,2,4,8],1)
+([1,2,4,8],"l")
+([1,2,4,8],"s")
+([1,2,4,8],"c")
+([1,2,4,8],'q',"l")
+([1,2,4,8],'q',"s")
+([1,2,4,8],'q',"c")
+([1,2,4,8],"a")
+MaybeT [Just (1,'a'),Nothing]
+ExceptT [Right 11,Left "e"]
+IdentityT [(1,'a'),(2,'b')]
+Just (4,6)
+WriterT [((1,'a'),"xy")]
+WriterT [((1,'a'),"xy")]
+=== i3 the lifted classes
+import Control.Applicative.Backwards
+import Control.Applicative.Lift
+import Control.Monad.Trans.Except
+import Control.Monad.Trans.Identity
+import Control.Monad.Trans.Maybe
+import Control.Monad.Trans.Reader
+import qualified Control.Monad.Trans.Writer.Lazy as WL
+import qualified Control.Monad.Trans.Writer.Strict as WS
+import Data.Bifoldable
+import Data.Bitraversable
+import Data.Functor.Classes
+import Data.Functor.Compose
+import Data.Functor.Constant
+import Data.Functor.Contravariant
+import Data.Functor.Product
+import Data.Functor.Reverse
+import Data.Functor.Sum
+import Data.Monoid (Alt (..))
+import qualified Control.Category as C
+
+both :: (Show a, Read a, Ord a) => a -> a -> IO ()
+both x y = do
+  putStrLn (showsPrec 11 x "")
+  print (x == y, x < y, compare x y, read (show x) == x, (reads (show y ++ " z") :: [(Int, String)]) == [])
+
+main :: IO ()
+main = do
+  both (Backwards (Just 1)) (Backwards (Just 2))
+  both (Pure 1 :: Lift Maybe Int) (Other (Just 1))
+  both (Other [2]) (Other [1, 3] :: Lift [] Int)
+  both (MaybeT [Just 1, Nothing]) (MaybeT [Nothing])
+  both (ExceptT [Left 'e', Right 1]) (ExceptT [Right 0])
+  both (IdentityT "ab") (IdentityT "b")
+  both (WL.WriterT [(1, "x")]) (WL.WriterT [(1, "y")])
+  both (WS.WriterT (Just (1, "x"))) (WS.WriterT Nothing)
+  both (Constant 1 :: Constant Int Char) (Constant (-1))
+  both (Reverse [1, 2]) (Reverse [1])
+  print (liftCompare compare (MaybeT (Just (Just 'a'))) (MaybeT (Just (Just 'b'))))
+  print (liftEq2 (==) (==) (Constant 'a') (Constant 'a' :: Constant Char Int))
+  print (bifoldMap show show (Constant 1 :: Constant Int Int))
+  print =<< bitraverse (\x -> x + 1 <$ print x) return (Constant 1 :: Constant Int Char)
+  let p = Predicate even
+  print (getPredicate (runReaderT (contramap length (ReaderT (\n -> contramap (+ n) p))) 1) "abc")
+  print (map (getPredicate (getAlt (contramap (+ 1) (Alt p)))) [1, 2])
+  case contramap length (Pair p (Predicate (> 2))) of
+    Pair a b -> print (getPredicate a "abc", getPredicate b "abc")
+  case contramap length (InR (Predicate odd) :: Sum Predicate Predicate Int) of
+    InL _ -> putStrLn "InL"
+    InR b -> print (getPredicate b "abc")
+  print (fmap (\q -> getPredicate q "ab") (getCompose (contramap length (Compose [p, Predicate (> 5)]))))
+  print (getOp (C.id C.. Op show C.. Op length) "12345")
+--- output
+(Backwards (Just 1))
+(False,True,LT,True,True)
+(Pure 1)
+(False,True,LT,True,True)
+(Other [2])
+(False,False,GT,True,True)
+(MaybeT [Just 1,Nothing])
+(False,False,GT,True,True)
+(ExceptT [Left 'e',Right 1])
+(False,True,LT,True,True)
+(IdentityT "ab")
+(False,True,LT,True,True)
+(WriterT [(1,"x")])
+(False,True,LT,True,True)
+(WriterT (Just (1,"x")))
+(False,False,GT,True,True)
+(Constant 1)
+(False,False,GT,True,True)
+(Reverse [1,2])
+(False,False,GT,True,True)
+LT
+True
+"1"
+1
+Constant 2
+True
+[True,False]
+(False,True)
+True
+[True,False]
+7

@@ -34,6 +34,10 @@ import Control.Monad
 
 import qualified Control.Monad.Fail as Fail
 
+import Control.Monad.Fix
+
+import Control.Monad.Zip (MonadZip(mzipWith))
+
 type Reader r = ReaderT r Identity
 
 reader :: (Monad m) => (r -> a) -> ReaderT r m a
@@ -122,6 +126,10 @@ instance (MonadPlus m) => MonadPlus (ReaderT r m) where
     m `mplus` n = ReaderT $ \ r -> runReaderT m r `mplus` runReaderT n r
     {-# INLINE mplus #-}
 
+instance (MonadFix m) => MonadFix (ReaderT r m) where
+    mfix f = ReaderT $ \ r -> mfix $ \ a -> runReaderT (f a) r
+    {-# INLINE mfix #-}
+
 instance MonadTrans (ReaderT r) where
     lift   = liftReaderT
     {-# INLINE lift #-}
@@ -129,6 +137,15 @@ instance MonadTrans (ReaderT r) where
 instance (MonadIO m) => MonadIO (ReaderT r m) where
     liftIO = lift . liftIO
     {-# INLINE liftIO #-}
+
+instance (MonadZip m) => MonadZip (ReaderT r m) where
+    mzipWith f (ReaderT m) (ReaderT n) = ReaderT $ \ a ->
+        mzipWith f (m a) (n a)
+    {-# INLINE mzipWith #-}
+
+instance Contravariant m => Contravariant (ReaderT r m) where
+    contramap f = ReaderT . fmap (contramap f) . runReaderT
+    {-# INLINE contramap #-}
 
 liftReaderT :: m a -> ReaderT r m a
 liftReaderT m = ReaderT (const m)

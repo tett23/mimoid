@@ -1,0 +1,6 @@
+Version {versionBranch = [1,2,3], versionTags = []}
+[4,5]
+True
+([1,2],["a"])
+Version True versionBranch versionTags
+Version False

@@ -1059,12 +1059,12 @@ ASCII の文字は、表を読まずに答える。
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | 同じスクリプトで作る。鍵のビットで分ける木で、公開の名前は containers と同じである。`Data.IntMap.Merge.Strict` と `Data.IntMap.Merge.Lazy` もある。`Data.IntSet` は 64 ビットの組ごとに要素を持つ。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Sequence`、`Data.Tree`、`Data.Graph` | 同じスクリプトで作る。公開の名前は containers と同じである。`Data.Sequence` のパターンシノニム `Empty`、`:<\|`、`:\|>` と、`Data.Graph` の `CyclicSCC` も使える。`Generic`、`Data`、`Lift` のインスタンスは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
-| `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
+| `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Sum`、`Product`、`Compose` のインスタンスは `GHC.Internal.Contravariant` の下のモジュールにあり、型とクラスの両方のモジュールを読み込むプログラムだけが読み込む。`GHC.Generics` の型のインスタンスは無い。 |
 | `Data.Binary`、`Data.Binary.Get`、`Data.Binary.Put`、`Data.Binary.Builder` | binary 0.8.9.3 のソースから作り、書くバイト列は GHC と同じである（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。扱いは、この表の後に書く。 |
 | `Data.Complex` | base 4.20.2.0 のソースから作り、公開の名前を全て持つ（[ADR 0217](adr/0217-add-haskell-data-complex.md)）。式は GHC と同じで、三角関数や対数を通る値は、最後の桁が GHC と違うことがある。`Data`、`Generic`、`Generic1` のインスタンスは無い。`NFData` のインスタンスは `Control.DeepSeq.Complex` にある。 |
 | `Data.Fixed` | base 4.20.2.0 のソースから `scripts/import-time.sh` で作り、公開の名前を全て持つ（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。`Fixed` と `HasResolution` の引数の種は `Type` だけなので、`Fixed 1000` のように型の数で分解能を書くと、誤りになる。`Data` のインスタンスは無い。 |
 | `Data.Time`、`Data.Time.Calendar`、`Data.Time.Clock`、`Data.Time.LocalTime`、`Data.Time.Format` など | time 1.12.2 の 17 の公開のモジュールを、同じ名前で、そのソースから作る（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。時計と時間帯を読む関数は無い。扱いは、この表の後に書く。 |
-| `Data.Version` | base 4.20.2.0 のソースから作る（[ADR 0215](adr/0215-add-data-version-and-paths-modules.md)）。`Generic` と `IsList` のインスタンスは無い。 |
+| `Data.Version` | base 4.20.2.0 のソースから作る（[ADR 0215](adr/0215-add-data-version-and-paths-modules.md)）。`Generic` のインスタンスは `GHC.Internal.Generics.Version` にあり、`GHC.Generics` も読み込むプログラムだけが読み込む。 |
 | `Control.Category`、`Control.Arrow`、`Data.Bool`、`Data.Eq`、`Text.Show` | base 4.20 と同じ公開の名前を持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。`Arrow` は `Category` を上位のクラスに持つ。関数、`Kleisli`、`ArrowMonad` と、`Control.Applicative` の `WrappedMonad`、`WrappedArrow` は、base と同じインスタンスを持つ（[ADR 0214](adr/0214-add-the-remaining-base-instances-and-ghc-clock.md)）。`Generic`、`Generic1`、`Data` のインスタンスは無い。`Alternative IO` の `<\|>` は、`IOException` だけを捕まえて次の動作へ進む。`empty` は `user error (mzero)` を投げる。 |
 | `Text.Read`、`GHC.Read`、`Text.Read.Lex`、`Text.ParserCombinators.ReadP`、`Text.ParserCombinators.ReadPrec` | base 4.20.2.0 と同じ公開の名前を持ち、ghc-internal 9.1003.0 のソースから作る（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。扱いは、この表の後に書く。 |
 | `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
@@ -1218,10 +1218,11 @@ binary 0.8.9.3 の `Data.Binary` と、その `Get`、`Put`、`Builder` のモ�
 GHC と違って、`deriving Generic` をした型の、中身の無い `instance Binary T` は、誤りになる。
 代わりに、`put` で欄を順に書き、`get` で同じ順に読む。
 `Data.Binary.Generic` は無い。
+`Data.Tree` の `Tree` のインスタンスは `Data.Binary.Tree` にあり、`Data.Tree` も読み込むプログラムだけが読み込む。
 
 次のものも無い。
 
-- `Data.Tree` の `Tree`、`Fingerprint`、型の実行時の表現、`Option`、`GHC.Generics` の型のインスタンス
+- `Fingerprint`、型の実行時の表現、`Option`、`GHC.Generics` の型のインスタンス
 - `Data.Binary.Get.Internal` の `readNWith`
 
 `flush` は、塊を区切らずに何も書かない。
@@ -1247,8 +1248,6 @@ transformers 0.6.1.1 の 24 のモジュールは、そのソースを前処理�
 元のパッケージとの違いは次のとおりである。
 
 - `MonadTrans` は、上位の制約 `forall m. Monad m => Monad (t m)` を持たない。`MonadTrans t` と `Monad m` だけから `Monad (t m)` を得るプログラムは、型の誤りになる。
-- `MonadFix`、`MonadZip`、`Bifoldable`、`Bitraversable`、`Data.Functor.Classes` のクラスのインスタンスは無い。変換子、`Backwards`、`Lift`、`Reverse` の `Eq`、`Ord`、`Show`、`Read` と、`Constant` の `Show` と `Read` も、`Data.Functor.Classes` を使うので無い。
-- `ReaderT` の `Contravariant` のインスタンスは無い。
 - `Generic` と `Data` のインスタンスは無い。
 
 GHC 9.10.3 の base が公開する型のインスタンスの一覧は、`languages/haskell/tests/data/base-instances.tsv` にある（[ADR 0214](adr/0214-add-the-remaining-base-instances-and-ghc-clock.md)）。

@@ -17,6 +17,8 @@ import Control.Monad.Trans.Class (MonadTrans(lift))
 
 import Data.Foldable1 (Foldable1(foldMap1))
 
+import Data.Functor.Classes
+
 import Data.Functor.Contravariant
 
 import Control.Applicative
@@ -24,11 +26,36 @@ import Control.Monad (MonadPlus(mzero, mplus))
 
 import qualified Control.Monad.Fail as Fail
 
+import Control.Monad.Fix (MonadFix(mfix))
+
+import Control.Monad.Zip (MonadZip(mzipWith))
+
 import Data.Foldable
 
 import Prelude hiding (foldr, foldr1, foldl, foldl1, null, length)
 
 newtype IdentityT f a = IdentityT { runIdentityT :: f a }
+
+instance (Eq1 f) => Eq1 (IdentityT f) where
+    liftEq eq (IdentityT x) (IdentityT y) = liftEq eq x y
+    {-# INLINE liftEq #-}
+
+instance (Ord1 f) => Ord1 (IdentityT f) where
+    liftCompare comp (IdentityT x) (IdentityT y) = liftCompare comp x y
+    {-# INLINE liftCompare #-}
+
+instance (Read1 f) => Read1 (IdentityT f) where
+    liftReadsPrec rp rl = readsData $
+        readsUnaryWith (liftReadsPrec rp rl) "IdentityT" IdentityT
+
+instance (Show1 f) => Show1 (IdentityT f) where
+    liftShowsPrec sp sl d (IdentityT m) =
+        showsUnaryWith (liftShowsPrec sp sl) "IdentityT" d m
+
+instance (Eq1 f, Eq a) => Eq (IdentityT f a) where (==) = eq1
+instance (Ord1 f, Ord a) => Ord (IdentityT f a) where compare = compare1
+instance (Read1 f, Read a) => Read (IdentityT f a) where readsPrec = readsPrec1
+instance (Show1 f, Show a) => Show (IdentityT f a) where showsPrec = showsPrec1
 
 instance (Functor m) => Functor (IdentityT m) where
     fmap f = mapIdentityT (fmap f)
@@ -88,9 +115,17 @@ instance (MonadPlus m) => MonadPlus (IdentityT m) where
     mplus = lift2IdentityT mplus
     {-# INLINE mplus #-}
 
+instance (MonadFix m) => MonadFix (IdentityT m) where
+    mfix f = IdentityT (mfix (runIdentityT . f))
+    {-# INLINE mfix #-}
+
 instance (MonadIO m) => MonadIO (IdentityT m) where
     liftIO = IdentityT . liftIO
     {-# INLINE liftIO #-}
+
+instance (MonadZip m) => MonadZip (IdentityT m) where
+    mzipWith f = lift2IdentityT (mzipWith f)
+    {-# INLINE mzipWith #-}
 
 instance MonadTrans IdentityT where
     lift = IdentityT

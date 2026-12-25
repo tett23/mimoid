@@ -1,5 +1,5 @@
--- Data.Functor.Contravariant (ADR 0201), from base 4.20.2.0. The instances for Alt, Sum,
--- Product, Compose and Category wait for those types and that class (ADR 0197).
+-- Data.Functor.Contravariant (ADR 0201), from base 4.20.2.0. The instances for Sum,
+-- Product and Compose are in GHC.Internal.Contravariant.
 module Data.Functor.Contravariant
   ( Contravariant (..)
   , phantom
@@ -16,10 +16,12 @@ module Data.Functor.Contravariant
   ) where
 
 import Control.Applicative (Const (..))
+import qualified Control.Category as C
 import Data.Function (on)
-import Data.Monoid (All (..))
+import Data.Monoid (All (..), Alt (..))
 import Data.Proxy (Proxy (..))
 import Data.Semigroup (Semigroup (..))
+import Prelude
 
 class Contravariant f where
   contramap :: (a' -> a) -> f a -> f a'
@@ -45,6 +47,9 @@ instance Contravariant (Const a) where
 
 instance Contravariant Proxy where
   contramap _ _ = Proxy
+
+instance Contravariant f => Contravariant (Alt f) where
+  contramap f (Alt a) = Alt (contramap f a)
 
 newtype Predicate a = Predicate { getPredicate :: a -> Bool }
 
@@ -99,6 +104,10 @@ instance Semigroup a => Semigroup (Op a b) where
 
 instance Monoid a => Monoid (Op a b) where
   mempty = Op (\_ -> mempty)
+
+instance C.Category Op where
+  id = Op id
+  Op f . Op g = Op (g . f)
 
 instance Contravariant (Op a) where
   contramap f (Op g) = Op (g . f)

@@ -51,6 +51,8 @@ import Control.Monad
 
 import qualified Control.Monad.Fail as Fail
 
+import Control.Monad.Fix
+
 type RWS r w s = RWST r w s Identity
 
 rws :: (r -> s -> (a, s, w)) -> RWS r w s a
@@ -154,6 +156,10 @@ instance (Monoid w, MonadPlus m) => MonadPlus (RWST r w s m) where
     {-# INLINE mzero #-}
     RWST m `mplus` RWST n = RWST $ \ r s -> m r s `mplus` n r s
     {-# INLINE mplus #-}
+
+instance (Monoid w, MonadFix m) => MonadFix (RWST r w s m) where
+    mfix f = RWST $ \ r s -> mfix $ \ ~(a, _, _) -> runRWST (f a) r s
+    {-# INLINE mfix #-}
 
 instance (Monoid w) => MonadTrans (RWST r w s) where
     lift m = RWST $ \ _ s -> do

@@ -27,6 +27,8 @@ module Control.Monad.Trans.Except (
 import Control.Monad.IO.Class
 import Control.Monad.Signatures
 import Control.Monad.Trans.Class
+import Data.Functor.Classes
+
 import Data.Functor.Contravariant
 
 import Data.Functor.Identity
@@ -35,6 +37,10 @@ import Control.Applicative
 import Control.Monad
 
 import qualified Control.Monad.Fail as Fail
+
+import Control.Monad.Fix
+
+import Control.Monad.Zip (MonadZip(mzipWith))
 
 type Except e = ExceptT e Identity
 
@@ -57,6 +63,38 @@ withExcept = withExceptT
 {-# INLINE withExcept #-}
 
 newtype ExceptT e m a = ExceptT (m (Either e a))
+
+instance (Eq e, Eq1 m) => Eq1 (ExceptT e m) where
+    liftEq eq (ExceptT x) (ExceptT y) = liftEq (liftEq eq) x y
+    {-# INLINE liftEq #-}
+
+instance (Ord e, Ord1 m) => Ord1 (ExceptT e m) where
+    liftCompare comp (ExceptT x) (ExceptT y) =
+        liftCompare (liftCompare comp) x y
+    {-# INLINE liftCompare #-}
+
+instance (Read e, Read1 m) => Read1 (ExceptT e m) where
+    liftReadsPrec rp rl = readsData $
+        readsUnaryWith (liftReadsPrec rp' rl') "ExceptT" ExceptT
+      where
+        rp' = liftReadsPrec rp rl
+        rl' = liftReadList rp rl
+
+instance (Show e, Show1 m) => Show1 (ExceptT e m) where
+    liftShowsPrec sp sl d (ExceptT m) =
+        showsUnaryWith (liftShowsPrec sp' sl') "ExceptT" d m
+      where
+        sp' = liftShowsPrec sp sl
+        sl' = liftShowList sp sl
+
+instance (Eq e, Eq1 m, Eq a) => Eq (ExceptT e m a)
+    where (==) = eq1
+instance (Ord e, Ord1 m, Ord a) => Ord (ExceptT e m a)
+    where compare = compare1
+instance (Read e, Read1 m, Read a) => Read (ExceptT e m a) where
+    readsPrec = readsPrec1
+instance (Show e, Show1 m, Show a) => Show (ExceptT e m a) where
+    showsPrec = showsPrec1
 
 runExceptT :: ExceptT e m a -> m (Either e a)
 runExceptT (ExceptT m) = m
@@ -134,6 +172,11 @@ instance (Monad m, Monoid e) => MonadPlus (ExceptT e m) where
             Right x -> return (Right x)
     {-# INLINEABLE mplus #-}
 
+instance (MonadFix m) => MonadFix (ExceptT e m) where
+    mfix f = ExceptT (mfix (runExceptT . f . either (const bomb) id))
+      where bomb = error "mfix (ExceptT): inner computation returned Left value"
+    {-# INLINE mfix #-}
+
 instance MonadTrans (ExceptT e) where
     lift = ExceptT . liftM Right
     {-# INLINE lift #-}
@@ -141,6 +184,10 @@ instance MonadTrans (ExceptT e) where
 instance (MonadIO m) => MonadIO (ExceptT e m) where
     liftIO = lift . liftIO
     {-# INLINE liftIO #-}
+
+instance (MonadZip m) => MonadZip (ExceptT e m) where
+    mzipWith f (ExceptT a) (ExceptT b) = ExceptT $ mzipWith (liftA2 f) a b
+    {-# INLINE mzipWith #-}
 
 instance Contravariant m => Contravariant (ExceptT e m) where
     contramap f = ExceptT . contramap (fmap f) . runExceptT

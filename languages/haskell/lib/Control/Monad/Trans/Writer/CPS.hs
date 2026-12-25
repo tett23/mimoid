@@ -28,6 +28,7 @@ module Control.Monad.Trans.Writer.CPS (
 
 import Control.Applicative
 import Control.Monad
+import Control.Monad.Fix
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Class
 import Control.Monad.Signatures
@@ -117,6 +118,10 @@ instance (Functor m, MonadPlus m) => MonadPlus (WriterT w m) where
     {-# INLINE mzero #-}
     mplus = (<|>)
     {-# INLINE mplus #-}
+
+instance (MonadFix m) => MonadFix (WriterT w m) where
+    mfix f = WriterT $ \ w -> mfix $ \ ~(a, _) -> unWriterT (f a) w
+    {-# INLINE mfix #-}
 
 instance MonadTrans (WriterT w) where
     lift m = WriterT $ \ w -> do
