@@ -361,6 +361,15 @@ jobs:
         # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
         if: matrix.lang == 'koka' || matrix.lang == 'ocaml' || matrix.lang == 'emet'
         run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Cache Idris 2 stdlib
+        if: matrix.lang == 'idris2'
+        uses: actions/cache@v4
+        with:
+          path: languages/idris2/.std-libs
+          key: ${{ runner.os }}-idris2-std-cecc1d5
+      - name: Fetch Idris 2 stdlib
+        if: matrix.lang == 'idris2'
+        run: sh scripts/fetch-lang-libs.sh idris2-std
       - name: Check language formatting and Clippy
         if: matrix.os == 'ubuntu-latest'
         shell: bash
