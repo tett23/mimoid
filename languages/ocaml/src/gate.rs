@@ -41,7 +41,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "SeqExpr" if has(n, "AttrId") => Some("extension"),
         "LetBindings" if !has(n, "LetBindingsNoExt") => Some("extension"),
         "TupleElem" if !has(n, "OrExpr") => Some("labeled tuple"),
-        "AppCore" if n.has_token("lazy") => Some("lazy expression"),
         "AppCore" | "SimpleAtom" | "PatGen" | "SimplePattern" if has(n, "Tag") => {
             Some("polymorphic variant")
         }
@@ -62,7 +61,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         }
         "PatTuple" if has(n, "DotDot") => Some("partial tuple pattern"),
         "PatTupleElem" if !has(n, "PatCons") => Some("labeled tuple pattern"),
-        "PatGen" if n.has_token("lazy") => Some("lazy pattern"),
         "PatGen" if n.has_token("exception") => Some("exception pattern"),
         "PatGen" if n.has_token("effect") => Some("effect pattern"),
         "SimplePattern" if has(n, "DotDot") && char_range(n).is_none() => Some("range pattern"),
