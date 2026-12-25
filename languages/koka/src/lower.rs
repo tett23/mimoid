@@ -1,8 +1,8 @@
 //! CST -> `FrontendCoreModule` lowering for Koka 3 via `libpeghs` (`Koka.hpeg`).
 
 use mimoid::frontend_ir::{
-    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
-    PrimOp,
+    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, FrontendValType,
+    HandlerKind, PrimOp,
 };
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
@@ -14,8 +14,8 @@ use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
-    while_loop,
+    rt_host_effect, rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit,
+    unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -629,6 +629,7 @@ impl SubCtx {
             mod_fns: self.mod_fns,
             tester_helpers: self.tester_helpers,
             cctx_emitted: false,
+            reads_environment: false,
             hole: None,
             scope: self.scope,
             plans: self.plans,
@@ -668,6 +669,8 @@ struct LowerCtx {
     mod_fns: BTreeMap<String, String>,
     tester_helpers: BTreeMap<String, String>,
     cctx_emitted: bool,
+    /// Whether a function uses the host effect `rt_env_into`.
+    reads_environment: bool,
     /// The variable for the `hole` of the `ctx` that is being lowered.
     hole: Option<String>,
     scope: Rc<Scope>,
@@ -706,6 +709,7 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             tester_helpers: BTreeMap::new(),
             cctx_emitted: false,
+            reads_environment: false,
             hole: None,
             scope,
             plans,
@@ -1343,6 +1347,7 @@ impl LowerCtx {
             self.funcs.push(f);
             return Ok(());
         };
+        self.reads_environment |= externs::reads_environment(&full);
         if full.starts_with("std/core/types/") && full.contains("cctx") && !self.cctx_emitted {
             self.cctx_emitted = true;
             self.funcs.extend(externs::cctx_helpers());
@@ -4743,7 +4748,18 @@ fn finish_library(
     states: BTreeMap<usize, LibState>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     for (_, st) in states {
-        mods.push(make_module("koka", st.ctx.ctors, st.ctx.funcs));
+        let mut module = make_module("koka", st.ctx.ctors, st.ctx.funcs);
+        if st.ctx.reads_environment {
+            let params = [
+                FrontendValType::HeapPtr,
+                FrontendValType::HeapPtr,
+                FrontendValType::Scalar,
+            ];
+            module
+                .host_effects
+                .push(rt_host_effect("rt_env_into", &params));
+        }
+        mods.push(module);
     }
     Ok(mods)
 }
