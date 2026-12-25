@@ -33,6 +33,7 @@ pub(crate) use syntax::core_of;
 
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
+pub(crate) const FLOAT32: &str = "float32";
 pub(crate) const STRING: &str = "string";
 pub(crate) const BOOL: &str = "bool";
 pub(crate) const CHAR: &str = "char";

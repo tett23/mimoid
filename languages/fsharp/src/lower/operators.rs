@@ -8,7 +8,7 @@ use super::{
     tuple_ctor_for_len,
 };
 use crate::number::Number;
-use crate::typeck::{CHAR, FLOAT, STRING, core_of, integer_size, is_integer};
+use crate::typeck::{CHAR, FLOAT, FLOAT32, STRING, core_of, integer_size, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{app, call_closure, int, prim};
 use mimoid_lang_common::peghs::CstNode;
@@ -38,11 +38,11 @@ fn unresolved(name: &str) -> String {
     format!("unresolved name `{name}`")
 }
 
-fn undetermined(op: &str) -> String {
+pub(super) fn undetermined(op: &str) -> String {
     format!("cannot determine the type for `{op}`")
 }
 
-fn unsupported(op: &str, ty: &Ty) -> String {
+pub(super) fn unsupported(op: &str, ty: &Ty) -> String {
     format!("unsupported operator `{op}` for the type `{ty}`")
 }
 
@@ -178,7 +178,9 @@ impl LowerCtx {
         let ty = self.type_at(node);
         if !self.defines_operator(&name, node)
             && let Some(ty) = &ty
-            && let Some(f) = self.function_value(op, ty)
+            && let Some(f) = self
+                .function_value(op, ty)
+                .map_err(|why| error_at(node, &why))?
         {
             return Ok(f);
         }
@@ -224,13 +226,23 @@ impl LowerCtx {
             "+" | "-" | "*" | "/" | "%" => {
                 self.check_number(op, &l)?;
                 self.check_number(op, &r)?;
-                Ok(self.arithmetic(l, op, r))
+                let single = self.has_single_operands(op, &l, &r)?;
+                let e = self.arithmetic(l, op, r);
+                Ok(if single {
+                    TypedExpr::float(self.to_single(e.expr))
+                } else {
+                    e
+                })
             }
             "&&&" | "|||" | "^^^" | "<<<" | ">>>" => self.bit_operation(op, l, r),
             "**" => {
                 if !l.is_float && !r.is_float {
                     let ty = l.ty.or(r.ty);
                     return Err(ty.map_or_else(|| undetermined(op), |ty| unsupported(op, &ty)));
+                }
+                // The C library rounds a power of `float32` in its own way.
+                if self.has_single_operands(op, &l, &r)? {
+                    return Err(unsupported(op, &Ty::con(FLOAT32)));
                 }
                 let args = [l, r].map(|e| promote_if_needed(e.expr, e.is_float, true));
                 Ok(TypedExpr::float(app(library("__power"), args.to_vec())))
@@ -277,8 +289,10 @@ impl LowerCtx {
         let Some(ty) = &e.ty else {
             return Ok(());
         };
-        let is_text = [STRING, CHAR].iter().any(|t| *ty == Ty::con(t));
-        if *ty == Ty::con(FLOAT) || (op == "+" && is_text) || self.integer_size(ty).is_some() {
+        let is_one_of = |types: &[&str]| types.iter().any(|t| *ty == Ty::con(t));
+        let is_text = is_one_of(&[STRING, CHAR]);
+        if is_one_of(&[FLOAT, FLOAT32]) || (op == "+" && is_text) || self.integer_size(ty).is_some()
+        {
             Ok(())
         } else {
             Err(unsupported(op, ty))
@@ -286,7 +300,7 @@ impl LowerCtx {
     }
 
     /// The number of bits of the integers of the type `ty`, and whether they have a sign.
-    fn integer_size(&self, ty: &Ty) -> Option<(u32, bool)> {
+    pub(super) fn integer_size(&self, ty: &Ty) -> Option<(u32, bool)> {
         let Ty::Con(con) = ty else {
             return None;
         };
