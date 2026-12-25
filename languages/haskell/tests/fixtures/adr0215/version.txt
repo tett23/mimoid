@@ -1,0 +1,9 @@
+(True,False)
+(True,True)
+(EQ,LT)
+1.2-x
+|0.1.0.0-a-b
+Version {versionBranch = [1,2], versionTags = ["x"]}
+Just (Version {versionBranch = [1,2], versionTags = []})
+([3,4],["t"])
+["1","1.9","1.10"]

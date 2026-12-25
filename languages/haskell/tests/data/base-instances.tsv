@@ -595,7 +595,7 @@ Eq	Eq Timeout	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq TrName	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq TyCon	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Unique	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq Version	pending 0215
+Eq	Eq Version	have
 Eq	Eq Void	have
 Eq	Eq Word	have
 Eq	Eq Word16	have
@@ -1456,7 +1456,7 @@ Ord	Ord ThreadId	have
 Ord	Ord ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord TyCon	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord Unique	excluded a type of the runtime, or one that mimoid does not have
-Ord	Ord Version	pending 0215
+Ord	Ord Version	have
 Ord	Ord Void	have
 Ord	Ord Word	have
 Ord	Ord Word16	have
@@ -2061,7 +2061,7 @@ Show	Show TyCon	excluded a type of the runtime, or one that mimoid does not have
 Show	Show TypeLitSort	excluded a type of the runtime, or one that mimoid does not have
 Show	Show VecCount	excluded a type of the runtime, or one that mimoid does not have
 Show	Show VecElem	excluded a type of the runtime, or one that mimoid does not have
-Show	Show Version	pending 0215
+Show	Show Version	have
 Show	Show Void	have
 Show	Show Word	have
 Show	Show Word16	have
