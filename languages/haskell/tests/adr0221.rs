@@ -71,7 +71,7 @@ fn adr0221_i1_constraint_kinds() {
 }
 
 #[test]
-fn adr0221_unsupported_deriving_is_named() {
+fn adr0221_a1_unsupported_deriving_is_named() {
     for (class, message) in [
         (
             "Lift",
