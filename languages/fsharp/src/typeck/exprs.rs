@@ -8,46 +8,12 @@ use super::{
     ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, INT, Infer, Kind, LIST, OPTION, SEQ, STRING, Scheme,
     UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
-use crate::lower::{
-    atomic_base_ident, atomic_simple_path, compare_precedence, dot_target_name, is_fn_binding,
-};
-use mimoid_lang_common::ast_kit::fold_infix;
+use crate::lower::{atomic_base_ident, atomic_simple_path, dot_target_name, is_fn_binding};
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::BTreeMap;
-
-/// The operands and operators of a `CompareExpr` by precedence.
-#[derive(Clone)]
-enum Infix<'a> {
-    Operand(&'a CstNode),
-    Apply(Box<Infix<'a>>, String, Box<Infix<'a>>),
-}
-
-impl<'a> Infix<'a> {
-    fn first(&self) -> &'a CstNode {
-        match self {
-            Infix::Operand(n) => n,
-            Infix::Apply(l, ..) => l.first(),
-        }
-    }
-
-    /// The expression that the tree is, when it has no operator.
-    fn operand(&self) -> Option<&'a CstNode> {
-        match self {
-            Infix::Operand(n) => Some(n),
-            Infix::Apply(..) => None,
-        }
-    }
-
-    fn last(&self) -> &'a CstNode {
-        match self {
-            Infix::Operand(n) => n,
-            Infix::Apply(.., r) => r.last(),
-        }
-    }
-}
 
 /// Where the items of a comprehension go.
 #[derive(Clone)]
@@ -435,94 +401,89 @@ impl Infer<'_> {
         let Some((first, rest)) = operands.split_first() else {
             return Ty::Undetermined;
         };
-        let rest: Vec<(String, Infix)> = operators
-            .iter()
-            .zip(rest)
-            .map(|(op, e)| (op.collect_text().trim().to_owned(), Infix::Operand(e)))
-            .collect();
-        let tree = fold_infix(
-            Infix::Operand(first),
-            &rest,
-            1,
-            &mut 0,
-            &compare_precedence,
-            &mut |l, op, r| Infix::Apply(Box::new(l), op.to_owned(), Box::new(r)),
-        );
-        self.infix(n, &tree, expected)
-    }
-
-    /// The type of a tree of operators, recorded at the place from its first to its last
-    /// operand.
-    fn infix(&mut self, n: &CstNode, tree: &Infix, expected: Expected) -> Ty {
-        let Infix::Apply(l, op, r) = tree else {
-            return self.expr(tree.first(), expected);
+        let operators: Vec<String> = operators.iter().map(|o| o.collect_text()).collect();
+        if rest.is_empty() {
+            return self.expr(first, expected);
+        }
+        // The first function of `f >> g` takes what the result takes.
+        let composed = operators.iter().all(|op| op.trim() == ">>");
+        let probable = match expected {
+            Expected::Hint(Ty::Pi { dom, .. }) | Expected::Want(Ty::Pi { dom, .. }) if composed => {
+                Some(Ty::arrow((**dom).clone(), self.s.fresh()))
+            }
+            _ => None,
         };
-        let ty = self.infix_apply(n, l, op, r, expected);
-        let place = (place_of(tree.first()).0, place_of(tree.last()).1);
-        self.table.record(place, ty.clone());
+        let mut ty = self.expr(
+            first,
+            probable.as_ref().map_or(Expected::Nothing, Expected::Hint),
+        );
+        let start = place_of(first).0;
+        let mut left = Some(*first);
+        for (i, (op, right)) in operators.iter().zip(rest).enumerate() {
+            let expected = if i + 1 == rest.len() {
+                expected
+            } else {
+                Expected::Nothing
+            };
+            ty = self.infix(n, (ty, left), op.trim(), right, expected);
+            self.table.record((start, place_of(right).1), ty.clone());
+            left = None;
+        }
         ty
     }
 
-    fn infix_apply(
+    /// The type of `l op r`, for the type `l.0` of the left operand. `l.1` is that operand when
+    /// it has no operator of this precedence.
+    fn infix(
         &mut self,
         n: &CstNode,
-        l: &Infix,
+        l: (Ty, Option<&CstNode>),
         op: &str,
-        r: &Infix,
+        r: &CstNode,
         expected: Expected,
     ) -> Ty {
+        let (a, left) = l;
         match op {
             "|>" => {
-                let arg = self.infix(n, l, Expected::Nothing);
                 let result = self.s.fresh();
                 self.hint_result(&result, expected);
-                let probable = Ty::arrow(arg.clone(), result);
-                let f = self.infix(n, r, Expected::Hint(&probable));
-                self.apply_type(n, &f, &[arg])
+                let probable = Ty::arrow(a.clone(), result);
+                let f = self.expr(r, Expected::Hint(&probable));
+                self.apply_type(n, &f, &[a])
             }
-            "<|" => {
-                let f = self.infix(n, l, Expected::Nothing);
-                match self.s.shallow(&f) {
-                    Ty::Pi { dom, cod, .. } => {
-                        self.hint_result(&cod, expected);
-                        self.infix(n, r, Expected::Want(&dom));
-                        *cod
-                    }
-                    f => {
-                        let arg = self.infix(n, r, Expected::Nothing);
-                        self.apply_type(n, &f, &[arg])
-                    }
+            "<|" => match self.s.shallow(&a) {
+                Ty::Pi { dom, cod, .. } => {
+                    self.hint_result(&cod, expected);
+                    self.expr(r, Expected::Want(&dom));
+                    *cod
                 }
-            }
-            ">>" | "<<" => {
-                let (first, second) = if op == ">>" { (l, r) } else { (r, l) };
-                let (a, b, c) = (self.s.fresh(), self.s.fresh(), self.s.fresh());
-                if let Expected::Hint(e) | Expected::Want(e) = expected {
-                    self.hint(&Ty::arrow(a.clone(), c.clone()), e);
+                f => {
+                    let arg = self.expr(r, Expected::Nothing);
+                    self.apply_type(n, &f, &[arg])
                 }
-                let f = self.infix(n, first, Expected::Hint(&Ty::arrow(a, b.clone())));
-                let middle = self.s.fresh();
-                let arg = match self.s.shallow(&f) {
-                    Ty::Pi { dom, .. } => *dom,
-                    _ => middle,
-                };
-                let b = self.apply_type(n, &f, std::slice::from_ref(&arg));
-                let g = self.infix(n, second, Expected::Hint(&Ty::arrow(b.clone(), c)));
-                let c = self.apply_type(n, &g, &[b]);
-                Ty::arrow(arg, c)
+            },
+            ">>" => {
+                let arg = self.parameter(&a);
+                let middle = self.apply_type(n, &a, std::slice::from_ref(&arg));
+                let probable = Ty::arrow(middle.clone(), self.s.fresh());
+                let g = self.expr(r, Expected::Hint(&probable));
+                let result = self.apply_type(n, &g, &[middle]);
+                Ty::arrow(arg, result)
             }
-            "||" | "or" | "&&" | "&" => {
-                let bool = Ty::con(BOOL);
-                self.infix(n, l, Expected::Want(&bool));
-                self.infix(n, r, Expected::Want(&bool));
-                bool
+            "<<" => {
+                let middle = self.parameter(&a);
+                let probable = Ty::arrow(self.s.fresh(), middle);
+                let f = self.expr(r, Expected::Hint(&probable));
+                let arg = self.parameter(&f);
+                let middle = self.apply_type(n, &f, std::slice::from_ref(&arg));
+                let result = self.apply_type(n, &a, &[middle]);
+                Ty::arrow(arg, result)
             }
             _ => {
-                let a = self.infix(n, l, Expected::Nothing);
-                let b = self.infix(n, r, Expected::Hint(&a));
+                let b = self.expr(r, Expected::Hint(&a));
                 match op {
                     "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
-                        let t = self.operands(n, (&a, l.operand()), (&b, r.operand()));
+                        let t = self.operands(n, (&a, left), (&b, Some(r)));
                         self.choose_by(n, op, &t);
                         Ty::con(BOOL)
                     }
@@ -534,6 +495,14 @@ impl Infer<'_> {
                     },
                 }
             }
+        }
+    }
+
+    /// The type of the parameter of a function of the type `f`.
+    fn parameter(&mut self, f: &Ty) -> Ty {
+        match self.s.shallow(f) {
+            Ty::Pi { dom, .. } => *dom,
+            _ => self.s.fresh(),
         }
     }
 
