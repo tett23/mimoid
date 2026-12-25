@@ -28,6 +28,13 @@ package scala {
       case Left(a) => Left(a)
     }
 
+    def foreach[U](f: B => U): Unit = this match {
+      case Right(b) =>
+        f(b)
+        ()
+      case Left(_) => ()
+    }
+
     def fold[C](fa: A => C, fb: B => C): C = this match {
       case Left(a) => fa(a)
       case Right(b) => fb(b)
