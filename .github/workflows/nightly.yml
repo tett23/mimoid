@@ -222,6 +222,87 @@ jobs:
       - name: Run popular libraries (full)
         run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode full --timeout 15
 
+  ocaml-compare-bench:
+    # The time before and after ADR 0286, on one machine (A3). It is not judged.
+    if: ${{ !inputs.only_cache }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # The commit before the implementation of ADR 0286.
+      BEFORE_SHA: 588c0145ebf00ea8c7af878bb9c0e91119c8e33b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Cache OCaml stdlib
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
+      - name: Fetch OCaml stdlib
+        run: sh scripts/fetch-lang-libs.sh ocaml
+      - name: Build the OCaml compiler before and after
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          CARGO_INCREMENTAL: '0'
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/before" "$BEFORE_SHA"
+          (cd "$RUNNER_TEMP/before" && sh scripts/fetch-lang-libs.sh ocaml)
+          for side in "$RUNNER_TEMP/before" "$GITHUB_WORKSPACE"; do
+            cargo +stable build --release --locked --manifest-path "$side/languages/ocaml/Cargo.toml"
+          done
+      - name: Compare the time of OCaml programs
+        run: |
+          mkdir -p "$RUNNER_TEMP/ocaml-compare"
+          out="$RUNNER_TEMP/ocaml-compare/ocaml-compare.md"
+          {
+            echo "Before: $BEFORE_SHA. After: $GITHUB_SHA. User CPU time, the median (least-most) of 7 runs."
+            lscpu | sed -n 's/^Model name: */CPU: /p'
+            echo
+          } > "$out"
+          status=0
+          python3 scripts/bench-ocaml-compare.py \
+            "$RUNNER_TEMP/before/languages/ocaml/target/release/mimoid-ocaml" \
+            languages/ocaml/target/release/mimoid-ocaml >> "$out" || status=$?
+          cat "$out" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload the comparison
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ocaml-compare
+          path: ${{ runner.temp }}/ocaml-compare/ocaml-compare.md
+          if-no-files-found: ignore
+
   formal-nightly:
     if: ${{ !inputs.only_cache }}
     runs-on: ubuntu-latest
