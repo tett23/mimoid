@@ -146,3 +146,18 @@ fn adr0213_i4_primitive_strings_reject_wide_characters() {
     }
     compile_hs(&program(r##""\xFF"#"##)).expect("a character up to '\\xFF' is accepted");
 }
+
+/// `Golem.Syntax.Chars` as golem has it at 506d9c2a2 (A2), a literal of another type with
+/// `IsString`, and the bytes of a primitive literal.
+#[test]
+fn adr0213_a2_golem_chars_and_other_literals() {
+    let modules = compile_program(&[
+        SourceText::utf8("Main.hs", include_str!("fixtures/adr0213/Main.hs")),
+        SourceText::utf8(
+            "Golem/Syntax/Chars.hs",
+            include_str!("fixtures/adr0213/Golem/Syntax/Chars.hs"),
+        ),
+    ])
+    .expect("compile Golem.Syntax.Chars");
+    assert_e2e_wasm_and_native(&modules, include_str!("fixtures/adr0213/expected.txt"));
+}
