@@ -3,14 +3,22 @@
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
-    CtorRegistry, Fresh, app, bool_lit, case_expr, if_else, int, make_module, prim, simple_fn,
-    str_lit, var,
+    CtorRegistry, Fresh, app, bool_lit, case_expr, float_lit, if_else, int, make_module, prim,
+    simple_fn, str_lit, var,
 };
 use mimoid_lang_common::read_number;
+use mimoid_lang_common::shortest::Precision;
+use mimoid_lang_common::single;
 use std::collections::BTreeSet;
 
 /// The text of a `Double`, as `Double.toString` of Java 19 and later gives it.
 const DOUBLE_TEXT: &str = "scala__runtime__DoubleText";
+/// The text of a `Float`.
+const FLOAT_TEXT: &str = "scala__runtime__FloatText";
+/// The `Float` nearest to a `Double`.
+const SINGLE: &str = "scala__runtime__Single";
+/// The `Float` nearest to a `Long`.
+const LONG_SINGLE: &str = "scala__runtime__LongSingle";
 /// The text of a `String` that may be `null`.
 const STRING_TEXT: &str = "scala__runtime__StringText";
 /// Whether two `String`s that may be `null` are equal.
@@ -51,6 +59,26 @@ pub(crate) fn read_double(s: FrontendExpr, fresh: &mut Fresh) -> FrontendExpr {
     case_expr(app(READ_NUMBER, vec![s]), vec![pair], None)
 }
 
+pub(crate) fn float_text(x: FrontendExpr) -> FrontendExpr {
+    app(FLOAT_TEXT, vec![x])
+}
+
+/// The `Float` nearest to the `Double` `x`.
+pub(crate) fn single(x: FrontendExpr) -> FrontendExpr {
+    match x {
+        FrontendExpr::FloatLit(x) => float_lit(f64::from(x as f32)),
+        x => app(SINGLE, vec![x]),
+    }
+}
+
+/// The `Float` nearest to the integer `n`.
+pub(crate) fn integer_single(n: FrontendExpr) -> FrontendExpr {
+    match n {
+        FrontendExpr::IntLit(n) => float_lit(f64::from(n as f32)),
+        n => app(LONG_SINGLE, vec![n]),
+    }
+}
+
 pub(crate) fn double_text(x: FrontendExpr) -> FrontendExpr {
     app(DOUBLE_TEXT, vec![x])
 }
@@ -64,7 +92,7 @@ fn is_made(e: &FrontendExpr) -> bool {
                 op: PrimOp::Append | PrimOp::IntToStr | PrimOp::CharToStr | PrimOp::StrSlice,
                 ..
             }
-    ) || matches!(e, FrontendExpr::App { func, .. } if [DOUBLE_TEXT, STRING_TEXT].contains(&func.as_str()))
+    ) || matches!(e, FrontendExpr::App { func, .. } if [DOUBLE_TEXT, FLOAT_TEXT, STRING_TEXT].contains(&func.as_str()))
 }
 
 pub(crate) fn string_text(s: FrontendExpr) -> FrontendExpr {
@@ -95,15 +123,48 @@ pub(crate) fn is_null(x: &str) -> FrontendExpr {
 /// The module with the functions of this file that `used` names.
 pub(crate) fn module(used: &BTreeSet<String>) -> Option<FrontendCoreModule> {
     let mut funcs: Vec<FrontendFunc> = Vec::new();
-    if used.contains(DOUBLE_TEXT) {
-        let text = FloatText {
-            name: DOUBLE_TEXT.to_owned(),
-            pair: PAIR,
-        };
-        funcs.extend(text.functions(&mut Fresh::with_prefix(DOUBLE_TEXT)));
-        // One digit is the nearest of the two-digit numbers: 4.9E-324, not 5.0E-324.
-        let body = text.shortest("d", 2, &JAVA);
-        funcs.push(simple_fn(DOUBLE_TEXT, false, vec!["d".to_owned()], body));
+    for (name, precision) in [
+        (DOUBLE_TEXT, Precision::Double),
+        (FLOAT_TEXT, Precision::Single),
+    ] {
+        if used.contains(name) {
+            let text = FloatText {
+                name: name.to_owned(),
+                pair: PAIR,
+            };
+            funcs.extend(text.functions_of(&mut Fresh::with_prefix(name), precision));
+            // One digit is the nearest of the two-digit numbers: 4.9E-324, not 5.0E-324.
+            let body = text.shortest("d", 2, &JAVA);
+            funcs.push(simple_fn(name, false, vec!["d".to_owned()], body));
+        }
+    }
+    if used.contains(SINGLE) || used.contains(LONG_SINGLE) {
+        let params = vec!["x".to_owned()];
+        funcs.push(simple_fn(SINGLE, false, params, single::nearest()));
+    }
+    if used.contains(LONG_SINGLE) {
+        // A `Double` holds 53 bits. Of the 11 bits below those of a large number, only whether one
+        // is set changes the `Float`.
+        let low = || int(2047);
+        let binary = |op, a, b| prim(op, vec![a, b]);
+        let carry = binary(PrimOp::Add, binary(PrimOp::BitAnd, var("n"), low()), low());
+        let marked = binary(
+            PrimOp::BitAnd,
+            binary(PrimOp::BitOr, var("n"), carry),
+            int(!2047),
+        );
+        let limit = 1_i64 << 53;
+        let is_large = if_else(
+            binary(PrimOp::Gt, var("n"), int(limit)),
+            bool_lit(true),
+            binary(PrimOp::Lt, var("n"), int(-limit)),
+        );
+        let held = prim(
+            PrimOp::IntToFloat,
+            vec![if_else(is_large, marked, var("n"))],
+        );
+        let body = app(SINGLE, vec![held]);
+        funcs.push(simple_fn(LONG_SINGLE, false, vec!["n".to_owned()], body));
     }
     if used.iter().any(|f| f.starts_with(READ_NUMBER)) {
         let mut fresh = Fresh::with_prefix(READ_NUMBER);

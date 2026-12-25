@@ -53,3 +53,8 @@ fn adr0312_i4_strings_are_read_as_java_reads_them() {
 fn adr0312_a1_programs_use_the_numbers_in_all_places() {
     check_file!("programs");
 }
+
+#[test]
+fn adr0312_i1_rounding_gives_the_upper_of_two_near_integers() {
+    check_file!("rounding");
+}

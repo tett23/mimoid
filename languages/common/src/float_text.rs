@@ -8,7 +8,7 @@ use crate::ir::{
     Fresh, app, bind, bool_lit, case_expr, float_lit, if_else, int, let_in, make_con, p1, p2, prim,
     simple_fn, str_lit, var,
 };
-use crate::shortest;
+use crate::shortest::{self, Precision};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp as P};
 
 /// How a language writes the digits `0.ds * 10^k` of a number.
@@ -105,7 +105,14 @@ impl FloatText<'_> {
     /// The runtime functions, to be defined once.
     #[must_use]
     pub fn functions(&self, f: &mut Fresh) -> Vec<FrontendFunc> {
-        let mut funcs = shortest::functions(f, &self.sym("shortest"), self.pair);
+        self.functions_of(f, Precision::Double)
+    }
+
+    /// The runtime functions for numbers of `precision`.
+    #[must_use]
+    pub fn functions_of(&self, f: &mut Fresh, precision: Precision) -> Vec<FrontendFunc> {
+        let name = self.sym("shortest");
+        let mut funcs = shortest::functions_of(f, &name, self.pair, precision);
         let mut define = |part: &str, params: &[&str], body: FrontendExpr| {
             let params = params.iter().map(|p| (*p).to_owned()).collect();
             funcs.push(simple_fn(self.sym(part), false, params, body));
