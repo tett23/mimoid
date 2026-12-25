@@ -92,6 +92,16 @@ impl LowerCtx {
         table.get(place_of(node))?.head_con().map(str::to_owned)
     }
 
+    /// Whether `node` is of the type `unit`, or `None` when its type is not known. A type
+    /// variable is not `unit`.
+    pub(super) fn is_unit(&self, node: &CstNode) -> Option<bool> {
+        let table = self.env.inference.tables.get(self.input_index)?;
+        match table.get(place_of(node))? {
+            Ty::Undetermined | Ty::Meta(_) => None,
+            ty => Some(*ty == Ty::con(UNIT)),
+        }
+    }
+
     /// The type of the operands of an operation on two values of one type.
     fn operand_type(l: &TypedExpr, r: &TypedExpr) -> Option<Ty> {
         l.ty.clone().or_else(|| r.ty.clone())
