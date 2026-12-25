@@ -2293,6 +2293,21 @@ Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約�
 塊の中に置けるのは関数の型の宣言と定義と、コードを出さない宣言だけで、`data`、`record`、`interface`、実装などは下ろせない宣言として報告する。
 節の引数が宣言の型の明示の引数より少ない一つの節の定義（`sh = show`）は、残りの引数に右辺を適用する関数として下ろす。
 
+Idris 2 の `Lazy t` と `Inf t` の値は、初めて使うときに一度だけ求める（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
+`Delay e` は求める前の値を作り、`Force x` とパターン `Delay p` は値を求める。入れ子の遅延の値は一段ずつ求める。
+書かない `Delay` と `Force` は、型の検査が補う。`Lazy t` を期待する所の `t` の式には `Delay` を、`t` を期待する所の `Lazy t` の値には `Force` を足し、どちらも `Lazy t` ならそのまま渡す。
+期待する型は、`if` と `case` の枝、`let` の本体、ラムダ、リスト、組、関数と構築子の引数へ渡す。`Lazy t` を期待する `if` と `case` は、条件をすぐに求め、枝だけを遅らせる。
+期待する型が何でもよい所（`printLn x` など）の `Lazy t` の値には、`Force` を足す。
+型が分からず、補うかを決められない所は、`` cannot determine the type for `Force` `` か `` `Delay` `` と標準出力に書いて止まるコードにする。
+引数の無い最上位の `Lazy t` の値は CAF にし、使う所の全てで一つの値を使う。
+Idris 2 0.8.0 との違いは、次のとおりである。
+
+- Idris 2 は、`Lazy` の引数を使うたびに求めなおす。ここでは一度だけ求めるので、`unsafePerformIO` のような式の中の副作用の回数が違う。
+- `IO` の動作は、値を求めるときに動く。`Lazy (IO t)` の引数を二度動かすプログラムは、Idris 2 では二度、ここでは一度だけ動く。
+- 型を書かない `let` で遅延の値に名前を付けると、Idris 2 はそこで値を求める。ここでは使うときに求める。
+- 求める途中で自分の値を求めると、`idris2: a lazy value needs its own value` と標準エラーに書いて、終了コード `70` で止まる。Idris 2 は止まらない。
+- `Lazy t` と `Inf t` を同じ型として扱い、`%auto_lazy off` を読み飛ばすので、Idris 2 が型の誤りにするプログラムを受けることがある。
+
 Idris 2 の `Data.IOArray` の配列は、要素を `Maybe` で持つ（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。
 `newArray` は `Nothing` で埋め、`readArray` は書いていない要素と範囲の外で `Nothing` を返し、`writeArray` は書いたかどうかの `Bool` を返す。
 `Data.IORef` の `newIORef`、`readIORef`、`writeIORef`、`modifyIORef` は、中間表現の参照のセルを作り、読み、書く。

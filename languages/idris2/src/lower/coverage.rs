@@ -32,6 +32,11 @@ fn flat_head(mut row: Vec<Pat>) -> Vec<Vec<Pat>> {
             row.insert(0, *p);
             flat_head(row)
         }
+        // The value of a lazy value is any value of its type.
+        Pat::Delay(p) => {
+            row.insert(0, *p);
+            flat_head(row)
+        }
         Pat::Or(l, r) => [l, r]
             .into_iter()
             .flat_map(|p| {
