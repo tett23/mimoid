@@ -1887,6 +1887,11 @@ impl LowerCtx {
                 }
             }
             "AppExpr" => {
+                if node.child_rule("IOperator").is_some()
+                    && let Some(e) = node.child_rule("Expr")
+                {
+                    return self.tc_pat(tc, e, expected, env);
+                }
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return bind_all(node, env);
                 };
@@ -1957,6 +1962,8 @@ impl LowerCtx {
                 }
                 if let Some(a) = node.child_rule("Atom") {
                     if let Some(c) = a.child_rule("Constant") {
+                        // A number of type `Double` is matched as one (ADR 0307).
+                        tc.exprs.push((extent(c), expected.clone()));
                         let lt = constant_ty(tc, c);
                         if unify(&mut tc.s, expected, &lt).is_err() {
                             tc.gadt_refined = true;
@@ -2001,6 +2008,10 @@ impl LowerCtx {
                     return;
                 }
                 if let Some(be) = node.child_rule("BracketedExpr") {
+                    if let Some(e) = be.child_rule("Expr") {
+                        // `(-1)`
+                        return self.tc_pat(tc, e, expected, env);
+                    }
                     let mut items: Vec<&CstNode> = be.child_rules("TypeExpr");
                     if let Some(net) = be
                         .child_rule("Tuple")
@@ -2021,6 +2032,17 @@ impl LowerCtx {
                     }
                     return;
                 }
+                if let Some(le) = node.child_rule("SnocListExpr") {
+                    let elem = tc.fresh();
+                    let lst = self.snoc_list(tc, le, elem.clone());
+                    if unify(&mut tc.s, expected, &lst).is_err() {
+                        tc.gadt_refined = true;
+                    }
+                    for e in le.child_rules("Expr") {
+                        self.tc_pat(tc, e, &elem, env);
+                    }
+                    return;
+                }
                 if let Some(le) = node.child_rule("ListExpr") {
                     let elem = tc.fresh();
                     let lst = tc.listy(elem.clone());
@@ -2036,6 +2058,24 @@ impl LowerCtx {
             }
             _ => bind_all(node, env),
         }
+    }
+
+    /// The type of a `[< ... ]` with elements of type `elem`: that of `:<`, as `at` sees it.
+    fn snoc_list(&mut self, tc: &mut Tc, at: &CstNode, elem: Ty) -> Ty {
+        let Some(f) = self
+            .resolve_pat_ctor(at, ":<")
+            .ok()
+            .flatten()
+            .and_then(|(sym, _)| tc.t.ctor_types.get(&sym).cloned())
+        else {
+            return Ty::Undetermined;
+        };
+        let (ty, _) = tc.instantiate(&f);
+        let (list, rest) = tc.split_arrow(&ty);
+        let (last, result) = tc.split_arrow(&rest);
+        let _ = unify(&mut tc.s, &last, &elem);
+        let _ = unify(&mut tc.s, &list, &result);
+        result
     }
 
     /// The instantiated type of the constructor a pattern head names, if known.
@@ -2107,6 +2147,13 @@ impl LowerCtx {
             "Expr" => {
                 if let Some(l) = node.child_rule("Let") {
                     return self.tc_let(tc, l, env);
+                }
+                if let Some(r) = node.child_rule("Rewrite")
+                    && let Some(body) = r.child_rule("TypeExpr")
+                {
+                    // The equality changes the type of the body in a way that is not checked.
+                    self.tc_infer(tc, body, env)?;
+                    return Ok(Ty::Undetermined);
                 }
                 match node.child_rule("OpExpr") {
                     Some(oe) => self.tc_infer(tc, oe, env),
@@ -2785,7 +2832,18 @@ impl LowerCtx {
             {
                 items.extend(net.child_rules("TypeExpr"));
             }
-            if be.child_rule("IOperator").is_some() || be.has_token("**") {
+            if let Some(op) = be.child_rule("IOperator")
+                && let [item] = items[..]
+            {
+                // `(x +)`
+                let l = self.tc_infer(tc, item, env)?;
+                let r = tc.fresh();
+                let sym = op.collect_text().trim().trim_matches('`').trim().to_owned();
+                let res = self.op_ty(tc, op, &sym, &l, &r, op)?;
+                tc.operands.push((key(op), l, res.clone()));
+                return Ok(Ty::arrow(r, res));
+            }
+            if be.has_token("**") {
                 for i in &items {
                     self.tc_infer(tc, i, env)?;
                 }
@@ -2796,6 +2854,13 @@ impl LowerCtx {
                 tys.push(self.tc_infer(tc, i, env)?);
             }
             return Ok(tuple_ty(tys));
+        }
+        if let Some(le) = sre.child_rule("SnocListExpr") {
+            let elem = tc.fresh();
+            for e in le.child_rules("Expr") {
+                self.tc_check(tc, e, &elem, env)?;
+            }
+            return Ok(self.snoc_list(tc, le, elem));
         }
         if let Some(le) = sre.child_rule("ListExpr") {
             let elem = tc.fresh();

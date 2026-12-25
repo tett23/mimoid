@@ -1144,18 +1144,27 @@ pub fn unsupported_declaration(node: &CstNode) -> String {
 /// `<line>:<column>: unsupported expression `<kind>``. The CLI prefixes it with `<file>:`.
 #[must_use]
 pub fn unsupported_expression(node: &CstNode) -> String {
-    format!(
-        "{}:{}: unsupported expression `{}`",
-        node.span.start.line, node.span.start.column, node.kind
-    )
+    unsupported_form(node, "expression", &node.kind)
 }
 
-/// Error message for a pattern that a frontend cannot lower. See [`unsupported_expression`].
+/// Error message for a pattern that a frontend cannot lower (ADR 0307), like
+/// [`unsupported_expression`].
 #[must_use]
 pub fn unsupported_pattern(node: &CstNode) -> String {
+    unsupported_form(node, "pattern", &node.kind)
+}
+
+/// Error message for the operator `node` that a frontend cannot lower (ADR 0307):
+/// `<line>:<column>: unsupported operator `<operator>``.
+#[must_use]
+pub fn unsupported_operator(node: &CstNode) -> String {
+    unsupported_form(node, "operator", node.collect_text().trim())
+}
+
+fn unsupported_form(node: &CstNode, what: &str, name: &str) -> String {
     format!(
-        "{}:{}: unsupported pattern `{}`",
-        node.span.start.line, node.span.start.column, node.kind
+        "{}:{}: unsupported {what} `{name}`",
+        node.span.start.line, node.span.start.column
     )
 }
 
