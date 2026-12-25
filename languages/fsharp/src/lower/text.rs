@@ -521,8 +521,8 @@ impl LowerCtx {
             let message =
                 "unsupported `%A` of a value that needs a line of more than 80 characters";
             let stop = unsupported(&mut ctx.fresh, message);
-            let body = ctx.with_lines(var("lines"), |ctx, text, column| {
-                let end = p2(P::Add, var(column), ctx.text_length(var("s")));
+            let body = ctx.with_lines(var("lines"), |_, text, column| {
+                let end = p2(P::Add, var(column), p1(P::StrLen, var("s")));
                 let longer = vec![append(var(text), var("s")), var("end")];
                 let fits = p2(P::Le, var("end"), int(LINE_WIDTH));
                 let longer = make_con(TAG_TUPLE2, "_Tuple2", longer);
