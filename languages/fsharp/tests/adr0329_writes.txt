@@ -1,0 +1,30 @@
+[|1; 2; 3|]
+[|1; 2; 3|]
+[|1; 9; 9|]
+Index was outside the bounds of the array.: [|1; 9; 9|]
+Index was outside the bounds of the array.: [|1; 2; 3|]
+Index was outside the bounds of the array.: [|1; 2; 3|]
+The input must be non-negative.
+targetIndex = -1 (Parameter 'targetIndex'): [|1; 2; 3|]
+The input must be non-negative.
+count = -2 (Parameter 'count'): [|1; 2; 3|]
+The input must be non-negative.
+targetIndex = -1 (Parameter 'targetIndex'): [|1; 2; 3|]
+[|1; 1; 2|]
+[|2; 3; 3|]
+[|1; 2; 3|]
+[|1; 7; 8|]
+Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray'): [|1; 2; 3|]
+Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray'): [|1; 2; 3|]
+Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray'): [|1; 2; 3|]
+[|1; 2; 3|]
+Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray'): [|1; 2; 3|]
+Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray'): [|1; 2; 3|]
+length ('-1') must be a non-negative value. (Parameter 'length')
+Actual value was -1.: [|1; 2; 3|]
+sourceIndex ('-1') must be greater than or equal to '0'. (Parameter 'sourceIndex')
+Actual value was -1.: [|1; 2; 3|]
+destinationIndex ('-1') must be greater than or equal to '0'. (Parameter 'destinationIndex')
+Actual value was -1.: [|1; 2; 3|]
+[|1; 2; 1; 2; 3; 4|]
+[|3; 4; 5; 6; 5; 6|]

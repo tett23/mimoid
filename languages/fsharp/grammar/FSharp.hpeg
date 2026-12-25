@@ -308,7 +308,12 @@ TypeTestExpr(m :: Int, im :: Int) :: ()
 TypeTestExpr <- AddExpr(m, im) (Infix(im) ':?' !'>' Sp AppType(m))*
 
 AddExpr(m :: Int, im :: Int) :: ()
-AddExpr <- MulExpr(m, im) (Infix(im) AddOp MulExpr(m, im))*
+AddExpr <- MulExpr(m, im) (!ItemSign(m) Infix(im) AddOp MulExpr(m, im))*
+
+# A `+` or a `-` at the column of the items, with nothing after it, is the sign of a new item
+# (dotnet/fsharp 775aac53, LexFilter.fs:2715-2765). ADR 0329.
+ItemSign(m :: Int) :: ()
+ItemSign <- &{ _col + 1 == m } [+\-] !OpChar ![ \t\r\n]
 
 MulExpr(m :: Int, im :: Int) :: ()
 MulExpr <- PowExpr(m, im) (Infix(im) MulOp PowExpr(m, im))*

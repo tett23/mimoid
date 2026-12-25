@@ -2530,6 +2530,16 @@ F# の整数の計算と変換は、.NET 8 と同じ値になる（[ADR 0312](ad
 | 配列と文字列の範囲外の添字、`a.[i] <- v` と `a.[i].X <- v` の添字、`Array.get`、`Array.set`、`Array.item` | 例外 `Index was outside the bounds of the array.` |
 | リストの範囲外の添字、`List.item`、`Seq.item` | .NET の `ArgumentException` の文面の例外 |
 
+F# の、位置や個数を受け取る関数は、集まりの外の引数に、.NET 8 と同じ文面の例外を投げる（[ADR 0329](adr/0329-stop-silent-differences-in-fsharp-ranges-and-signs.md)）。
+`Array` の `sub`、`take`、`skip`、`fill`、`blit`、`map2`、`zip`、`List` の `take`、`skip`、`map2`、`zip`、`init`、`replicate`、`chunkBySize`、`windowed`、`String` の `init`、`replicate` がこの扱いになる。
+負の個数の `Array.skip` と `List.skip` は `0` とみなし、負の個数の `Array.truncate` は空の配列を返す。
+`Array.fill` は、配列の終わりまで書いてから例外を投げる。`Array.blit` は、例外を投げるときは一つも書かず、同じ配列の重なる範囲も写す前の値を写す。
+`List.map2` は、短いほうのリストが終わるまで関数を呼んでから例外を投げる。
+.NET の `Array.sub` は位置と個数の和が 32 ビットを越えると別の例外を投げるが、このときも集まりの外の引数の文面にする。
+
+F# の項目の並びでは、項目の桁から始まり、すぐ後ろに空白の無い `+` と `-` は、新しい項目の符号である（ADR 0329）。
+`x` の次の行の同じ桁に `-y` と書けば二つの項目になり、`- y` と書けば引き算になる。括弧の中と、関数などの本体の並びも同じである。
+
 浮動小数点数の変換は、aarch64 の .NET 8 の結果に合わせる。
 計算、`abs`、変換の型が推論で決まらない所は、幅を推測しない。実行すると `` <ファイル>:<行>:<列>: cannot determine the type for `<演算>` `` を出して止まる。
 

@@ -132,7 +132,8 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 pub(crate) const FSCORE_PATH: &str = "FSharpCore.fs";
 
 /// The modules of the embedded library.
-pub(crate) const CORE_CHUNKS: [&str; 15] = [
+pub(crate) const CORE_CHUNKS: [&str; 16] = [
+    "__Errors",
     "Operators",
     "__Ref",
     "Option",
@@ -257,7 +258,7 @@ pub(crate) fn contains_ident(haystack: &str, word: &str) -> bool {
 pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'static str> {
     let tokens = cst.collect_tokens();
     let mut out = BTreeSet::new();
-    out.insert("Operators");
+    out.extend(["__Errors", "Operators"]);
     let candidates = [
         ("Option", &["Option"][..]),
         ("ValueOption", &["ValueOption"]),
@@ -481,7 +482,7 @@ pub fn compile_fsharp_library(
     if needed_chunks.is_empty() {
         return Ok(mods);
     }
-    needed_chunks.insert("Operators");
+    needed_chunks.extend(["__Errors", "Operators"]);
 
     let full_env = Rc::new(with_fsharp_core_env_for_chunks(
         user_env,
