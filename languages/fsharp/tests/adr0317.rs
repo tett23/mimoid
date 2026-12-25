@@ -144,6 +144,11 @@ fn adr0317_i5_powers_match_dotnet() {
         &[],
         include_str!("adr0317_powers.txt"),
     );
+    assert_prints(
+        include_str!("adr0317_constants.fs"),
+        &[],
+        include_str!("adr0317_constants.txt"),
+    );
 }
 
 #[test]

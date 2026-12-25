@@ -56,6 +56,9 @@ module Operators =
         | Choice1Of2 of 'T1
         | Choice2Of2 of 'T2
 
+    let nan: float = 0.0 / 0.0
+    let infinity: float = 1.0 / 0.0
+
     let not x = if x then false else true
     let ignore _ = ()
     let id x = x
