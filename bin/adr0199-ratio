@@ -1,0 +1,175 @@
+#!/bin/sh
+# Compare Haskell's containers with those before ADR 0199.
+#   usage: adr0199-ratio insert|lookup|peg-runtime|size|compile
+# `insert` puts 100,000 keys into a `Data.Map.Strict` and `lookup` looks 100,000 times into one with
+# 10,000 (A4). `peg-runtime` parses JSON with the runtime library of peg-hs and renders the tree as
+# CBOR (A6). They print the ratio of the instructions to those with `Old.*`, the modules of the
+# library at the commit before the ADR. Counts with callgrind on Linux and `time -l` on macOS.
+# `size` prints how many bytes larger the executable of `insert` and `lookup` is (A5).
+# `compile` prints the instructions, in millions, to compile a small program with `Data.Map.Strict`,
+# the `UseMap` of docs/benchmarks/2026-12-24-adr-0197-library-trees.md (A5).
+set -eu
+
+# The last commit of main with the old modules.
+old_rev=f85ba32b19c1783066d84305b462cfa6fad71d7e
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0199.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/before" "$dir/after"
+
+# Names the old modules in place of those of the library.
+use_old() {
+  sed -E 's/(^|[^A-Za-z.])Data\.(Map|Set|IntMap|IntSet)($|[^A-Za-z])/\1Old.\2\3/g'
+}
+
+old_modules() {
+  if ! git cat-file -e "$old_rev" 2>/dev/null; then
+    git fetch -q --depth 1 https://github.com/tett23/mimoid.git "$old_rev"
+  fi
+  for m in Map/Internal Map/Strict Map/Strict/Internal Set Set/Internal IntSet IntSet/Internal; do
+    git show "$old_rev:languages/haskell/lib/Data/$m.hs" | use_old | sed "s/prim'seq/seq/g" \
+      > "$dir/before/Old_$(echo "$m" | tr / _).hs"
+  done
+}
+
+# The main module: $1 keys, looked up $2 times.
+map_main() {
+  cat <<HS
+module Main where
+
+import Data.List (foldl')
+import qualified Data.Map.Strict as Map
+
+keys :: [Int]
+keys = [(i * 7919) \`mod\` 100003 | i <- [1 .. $1]]
+
+main :: IO ()
+main = do
+  let m = foldl' (\\t k -> Map.insert k (k + 1) t) Map.empty keys
+      look s _ = foldl' (\\t k -> maybe t (+ t) (Map.lookup k m)) s keys
+  print (Map.size m, foldl' look 0 [1 .. $2 :: Int])
+HS
+}
+
+# Puts peg-hs's runtime library and a parser that peg-hs generated into $dir/after. The commit is
+# the one that scripts/fetch-libpeghs.sh pins. PEG_HS_SRC names a clone that has it.
+fetch_peg_runtime() {
+  rev=$(sed -n 's/^PEG_HS_REV="\([0-9a-f]\{40\}\)"$/\1/p' scripts/fetch-libpeghs.sh)
+  src=${PEG_HS_SRC:-}
+  if [ -z "$src" ]; then
+    src=$dir/peg-hs
+    git init -q "$src"
+    git -C "$src" fetch -q --depth 1 https://github.com/tett23/peg-hs.git "$rev"
+  fi
+  mkdir "$dir/src"
+  git -C "$src" archive "$rev" packages/peg-runtime/src conformance/bench/Conformance/Bench/JsonSyntax.hs |
+    tar -x -C "$dir/src"
+  # Cbor.Direct writes to handles through pointers. The program uses neither it nor its importers.
+  find "$dir/src" -name '*.hs' ! -path '*/Cbor/Direct.hs' ! -name Entry.hs ! -name Runtime.hs | while read -r path; do
+    cp "$path" "$dir/after/$(echo "${path#"$dir/src/"}" | tr / _)"
+  done
+}
+
+peg_main() {
+  cat <<'HS'
+module Main where
+
+import qualified Conformance.Bench.JsonSyntax as Json
+import qualified Data.ByteString as BS
+import qualified Data.Text as T
+import Peg.Runtime.Cbor (renderCbor)
+import Peg.Runtime.Json (parseResultJson)
+
+-- | A JSON document with one record on each line.
+document :: Int -> T.Text
+document n = T.pack ("[\n" ++ concatMap record [1 .. n] ++ "null\n]\n")
+  where
+    record i = "  {\"id\": " ++ show i ++ ", \"tags\": [\"a\", \"\\u3042\", true], \"next\": {\"v\": -1.5e3}},\n"
+
+main :: IO ()
+main = case Json.parseSyntax (document 20) of
+  Left _ -> putStrLn "syntax error"
+  Right root -> print (BS.length (renderCbor (parseResultJson Json.nameOfSyntaxKind root [] Nothing)))
+HS
+}
+
+# The instructions that the program with its arguments takes.
+count() {
+  if [ "$(uname)" = Darwin ]; then
+    /usr/bin/time -l "$@" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+  else
+    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$@" 2>&1 >/dev/null |
+      awk '/Collected :/ { print $4 }'
+  fi
+}
+
+mode=${1:-}
+if [ "$mode" = compile ]; then
+  cat > "$dir/Main.hs" <<'HS'
+import qualified Data.Map.Strict as Map
+main = print (Map.toList (Map.insertWith (+) 1 2 (Map.singleton 1 3)))
+HS
+  cargo build --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs >&2
+  compiler=${CARGO_TARGET_DIR:-$repo_root/languages/haskell/target}/release/mimoid-hs
+  count "$compiler" "$dir/Main.hs" --emit mcor -o "$dir/main.mcor" |
+    awk '{ n = $1 } END { if (n + 0 <= 0) exit 1; printf "%d\n", n / 1000000 }'
+  exit 0
+fi
+case $mode in
+  insert) map_main 100000 0 > "$dir/after/Main.hs" ;;
+  lookup) map_main 10000 10 > "$dir/after/Main.hs" ;;
+  size) map_main 1000 1 > "$dir/after/Main.hs" ;;
+  peg-runtime)
+    fetch_peg_runtime
+    peg_main > "$dir/after/Main.hs"
+    ;;
+  *)
+    echo "usage: adr0199-ratio insert|lookup|peg-runtime|size|compile" >&2
+    exit 2
+    ;;
+esac
+for path in "$dir"/after/*.hs; do
+  use_old < "$path" > "$dir/before/$(basename "$path")"
+done
+if ! grep -q '^import.* Old\.' "$dir"/before/*.hs; then
+  echo "adr0199-ratio: $mode does not import the containers" >&2
+  exit 1
+fi
+old_modules
+
+for side in before after; do
+  set -- "$dir/$side/Main.hs"
+  for path in "$dir/$side"/*.hs; do
+    [ "$path" = "$dir/$side/Main.hs" ] || set -- "$@" "$path"
+  done
+  cargo run --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+    "$@" -XGHC2021 -o "$dir/$side/main" >&2
+done
+if [ "$("$dir/before/main")" != "$("$dir/after/main")" ]; then
+  echo "adr0199-ratio: the values differ" >&2
+  exit 1
+fi
+if [ "$mode" = size ]; then
+  before=$(wc -c < "$dir/before/main")
+  after=$(wc -c < "$dir/after/main")
+  echo "$before -> $after" >&2
+  echo $((after - before))
+  exit 0
+fi
+# The count of callgrind is the same in every run, and callgrind is slow.
+median() {
+  if [ "$(uname)" = Darwin ]; then
+    for _ in 1 2 3; do count "$1"; done | sort -n | sed -n 2p
+  else
+    count "$1"
+  fi
+}
+before=$(median "$dir/before/main")
+after=$(median "$dir/after/main")
+echo "$before -> $after" >&2
+awk -v before="$before" -v after="$after" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

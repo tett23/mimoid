@@ -1,0 +1,55 @@
+#!/bin/sh
+# Compare the instructions to read an expression of 4001 tokens with the lexer and the parser of
+# the calculator in the tests: those that `alex` and `happy -a -g` make, against those of
+# `alex -g` and `happy -agc` (ADR 0204 A5). Prints the ratio. Counts with callgrind on Linux and
+# `time -l` on macOS.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+calc=languages/haskell/tests/fixtures/alex-happy/calc
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0204.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+cat >"$dir/Main.hs" <<'HS'
+module Main where
+
+import Lexer (lexer)
+import Parser (Exp (..), parse)
+
+total :: Exp -> Int
+total (Bin _ a b) = total a + total b
+total (Lit n) = n
+total _ = 0
+
+main :: IO ()
+main = do
+  let tokens = lexer (concat (replicate 2000 "1 + ") ++ "1")
+  print (length tokens, total (parse tokens))
+HS
+
+count() {
+  if [ "$(uname)" = Darwin ]; then
+    /usr/bin/time -l "$1" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+  else
+    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$1" 2>&1 >/dev/null |
+      awk '/Collected :/ { print $4 }'
+  fi
+}
+
+for side in ghc plain; do
+  cargo run --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+    "$dir/Main.hs" "$calc/$side/Lexer.hs" "$calc/$side/Parser.hs" -o "$dir/$side" >&2
+  value=$("$dir/$side")
+  if [ "$value" != '(4001,2001)' ]; then
+    echo "adr0204-ratio: $side gave '$value'" >&2
+    exit 1
+  fi
+done
+before=$(count "$dir/ghc")
+after=$(count "$dir/plain")
+echo "$before -> $after" >&2
+awk -v before="$before" -v after="$after" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

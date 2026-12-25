@@ -16,3 +16,9 @@
 | `Data.Binary` で書いて読み戻す命令数の伸び | 2,000 個の `(Int, Maybe Int)` に対する、20,000 個の命令数の比（倍）。100,000 個が 8 MB のスタックで終わらないと、計測が失敗する | <= | 12 | `bin/adr0207-ratio` | [ADR 0207 A5、A6](adr/0207-add-haskell-data-binary.md) |
 | `Data.Array` を引く命令数 | `Array Int Int` を 22 万回引く命令数の、段 1 の前の作りを写した配列に対する比（倍）。上限は、段 1 の前の 454.2 百万の 1.15 倍を、写した配列の 393.8 百万で割った値 | <= | 1.32 | `bin/adr0205-ratio boxed` | [ADR 0205 A4](adr/0205-add-haskell-arrays.md) |
 | peg-hs の実行時のライブラリの命令数 | JSON を構文解析し、木を CBOR で書く命令数の、`UArray` だけを段 2 の前の作りの写しに替えたものに対する比（倍） | <= | 1.05 | `bin/adr0205-ratio peg-runtime` | [ADR 0205 A5](adr/0205-add-haskell-arrays.md) |
+| `Data.Map.Strict` の `insert` の命令数 | 10 万個の鍵を入れる命令数の、ADR の前の `Data.Map` の写しに対する比（倍） | <= | 1.1 | `bin/adr0199-ratio insert` | [ADR 0199 A4](adr/0199-complete-haskell-containers.md) |
+| `Data.Map.Strict` の `lookup` の命令数 | 1 万個の鍵を入れて 10 万回引く命令数の、ADR の前の `Data.Map` の写しに対する比（倍） | <= | 1.1 | `bin/adr0199-ratio lookup` | [ADR 0199 A4](adr/0199-complete-haskell-containers.md) |
+| `Data.Map.Strict` を使う実行形式の大きさ | `insert` と `lookup` を使う実行形式の大きさから、ADR の前の `Data.Map` の写しを使うものを引いた差（バイト） | <= | 262144 | `bin/adr0199-ratio size` | [ADR 0199 A5](adr/0199-complete-haskell-containers.md) |
+| `Data.Map.Strict` を使うプログラムのコンパイルの命令数 | 2 行のプログラムを `--emit mcor` で書き出す命令数（百万）。上限は、構文木を埋め込む前の、macOS での値 | <= | 20518 | `bin/adr0199-ratio compile` | [ADR 0199 A5](adr/0199-complete-haskell-containers.md) |
+| peg-hs の実行時のライブラリの命令数（containers） | JSON を構文解析し、木を CBOR で書く命令数の、ADR の前の `Data.Map`、`Data.Set`、`Data.IntSet` の写しを使うものに対する比（倍） | <= | 1.05 | `bin/adr0199-ratio peg-runtime` | [ADR 0199 A6](adr/0199-complete-haskell-containers.md) |
+| 指定の無い alex と happy の生成物の命令数 | トークンが 4001 個の式を読む命令数の、`alex -g` と `happy -agc` の生成物に対する比（倍） | <= | 3 | `bin/adr0204-ratio` | [ADR 0204 A5](adr/0204-compile-alex-and-happy-output.md) |
