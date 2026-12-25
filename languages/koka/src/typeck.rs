@@ -36,6 +36,9 @@ pub(crate) const TYPE_PREFIX: &str = "%ty:";
 /// The prefix of the hidden names that carry a public type alias between inputs.
 const ALIAS_PREFIX: &str = "%alias:";
 
+/// Prefix of the hidden names that mark the symbols that are values, not functions (ADR 0309).
+const VAL_PREFIX: &str = "%val:";
+
 /// The constructor that marks the type of a local function, whose type variables each use
 /// instantiates.
 const LOCAL_SCHEME: &str = "%scheme";
@@ -119,6 +122,8 @@ struct Cand {
     local: bool,
     /// A lexical binding from `env` (an implicit parameter or locally qualified local function).
     in_env: bool,
+    /// A `val` or an `extern` value: its name alone has the value, and is not a function.
+    is_val: bool,
 }
 
 enum Found {
@@ -143,6 +148,14 @@ struct TopFn<'a> {
     declared: Option<Ty>,
     public: bool,
     is_val: bool,
+}
+
+impl TopFn<'_> {
+    fn is_value(&self) -> bool {
+        // An `extern` value: its type is not that of a function.
+        let extern_value = |t: &Ty| split_fun(t).is_none();
+        self.is_val || self.declared.as_ref().is_some_and(extern_value)
+    }
 }
 
 /// The top-level definitions of a file that the checker types (ADR 0058, ADR 0061).
@@ -1238,6 +1251,15 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         let t = ctors.get(&c.name)?.clone();
         Some((ctor_symbol(module, &c.name).0, t, c.public))
     });
+    let val_names = top_fns(root, module)
+        .into_iter()
+        .filter(TopFn::is_value)
+        .map(|f| ExportedName {
+            name: format!("{VAL_PREFIX}{}", f.sym),
+            symbol: f.sym,
+            kind: NameKind::Value,
+            public: f.public,
+        });
     let aliases = collect_aliases(root);
     let alias_names = aliases.into_iter().filter_map(|(name, def)| {
         if !def.public {
@@ -1261,6 +1283,7 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
             public,
         })
         .chain(alias_names)
+        .chain(val_names)
         .collect()
 }
 
@@ -1764,6 +1787,7 @@ impl<'a> Checker<'a> {
                         ty: self.schemes.get(&f.sym).cloned(),
                         local: *module == self.scope.module,
                         in_env: false,
+                        is_val: f.is_value(),
                     },
                 );
             }
@@ -1785,6 +1809,9 @@ impl<'a> Checker<'a> {
                         ty: self.cand_type(module, &n.symbol),
                         local: *module == self.scope.module,
                         in_env: false,
+                        is_val: (self.scope.env)
+                            .lookup(module, &format!("{VAL_PREFIX}{}", n.symbol))
+                            .is_some(),
                     },
                 );
             }
@@ -1843,6 +1870,7 @@ impl<'a> Checker<'a> {
                     ty: Some(t.clone()),
                     local: true,
                     in_env: true,
+                    is_val: false,
                 });
             }
         }
@@ -2433,7 +2461,7 @@ impl<'a> Checker<'a> {
                         matches!(self.s.apply(want).spine().0, Ty::Con(c) if c.starts_with("->"));
                     if want_fun && unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
                         fits.push((c, s, params, false));
-                    } else if !self.is_local_function(c)
+                    } else if (c.is_val || !params.is_empty())
                         && params.iter().all(|(n, _)| is_implicit(n) || is_optional(n))
                         && unify(&mut s, &ret, want).is_ok()
                     {
@@ -3412,13 +3440,9 @@ impl<'a> Checker<'a> {
                 && let Found::Funcs(cands) = self.resolve(&raw, env)
                 && !cands.is_empty()
                 && (cands.len() > 1
-                    || cands.iter().any(|c| {
-                        let is_local_val =
-                            c.local && self.fns.iter().any(|f| f.sym == c.sym && f.is_val);
-                        !is_local_val
-                            && (takes_args(c)
-                                || c.ty.as_ref().is_some_and(|t| split_fun(t).is_some()))
-                    }))
+                    || cands
+                        .iter()
+                        .any(|c| !c.is_val && c.ty.as_ref().and_then(split_fun).is_some()))
             {
                 let ret = self.s.fresh();
                 pending.push(Pending {
@@ -3632,11 +3656,6 @@ impl<'a> Checker<'a> {
         cur
     }
 
-    /// Whether `c` is a function of the module, not a `val`: its name alone does not call it.
-    fn is_local_function(&self, c: &Cand) -> bool {
-        c.local && self.fns.iter().any(|f| f.sym == c.sym && !f.is_val)
-    }
-
     /// Whether `t` is a type a call copies (ADR 0316): a type constructor other than a function.
     fn is_structure(&self, t: &Ty) -> bool {
         let t = self.s.apply(t);
@@ -3644,7 +3663,7 @@ impl<'a> Checker<'a> {
         matches!(t.spine().0, Ty::Con(c) if !c.starts_with("->"))
     }
 
-    /// Whether `raw` is a local binding or a `val` of the module whose value a call copies.
+    /// Whether `raw` is a local binding or a `val` whose value a call copies.
     fn names_a_structure(&mut self, raw: &str, env: &Env) -> bool {
         match self.resolve(raw, env) {
             Found::Local(t) => {
@@ -3657,9 +3676,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Found::Funcs(cands) => {
-                cands
-                    .iter()
-                    .all(|c| c.local && self.fns.iter().any(|f| f.sym == c.sym && f.is_val))
+                cands.iter().all(|c| c.is_val)
                     && cands.iter().all(|c| {
                         c.ty.as_ref()
                             .and_then(split_fun)
@@ -3864,8 +3881,7 @@ impl<'a> Checker<'a> {
                 Found::Funcs(cands) => {
                     // A name whose every definition takes arguments is a function value;
                     // otherwise the lowering calls it with no arguments.
-                    let is_function = |c| takes_args(c) || c.in_env || self.is_local_function(c);
-                    if !cands.iter().all(is_function) {
+                    if !cands.iter().all(|c| c.in_env || !c.is_val) {
                         return self.select_call(
                             (ic, &raw),
                             &cands,
@@ -3992,12 +4008,6 @@ struct Pending<'n> {
     kind: PendingKind<'n>,
     ret: Ty,
     env: Env,
-}
-
-fn takes_args(c: &Cand) -> bool {
-    c.ty.as_ref()
-        .and_then(split_fun)
-        .is_some_and(|(ps, _)| ps.iter().any(|(n, _)| !is_implicit(n)))
 }
 
 fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
