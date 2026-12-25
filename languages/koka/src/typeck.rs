@@ -15,9 +15,9 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    CtorDecl, DefKind, Scope, ambiguous_name, atom_literal, collect_stmt_seqs, ctor_decls,
-    ctor_symbol, field_name, find_token_kind, group_suffixes, included_modules, is_stdlib_module,
-    op_key, op_of_key, op_prec, split_qualified, top_decls, top_defs,
+    COPY_NAME, CtorDecl, DefKind, Scope, ambiguous_name, atom_literal, collect_stmt_seqs,
+    ctor_decls, ctor_symbol, field_name, find_token_kind, group_suffixes, included_modules,
+    is_stdlib_module, op_key, op_of_key, op_prec, split_qualified, top_decls, top_defs,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -228,6 +228,31 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                     body: None,
                     declared: Some(fun_ty(vec![owner], Ty::con("bool"))),
                     public,
+                    is_val: false,
+                }
+            }
+            DefKind::Copy { ctor, .. } => {
+                let Some(c) = ctor_decls(root).into_iter().find(|c| c.name == ctor) else {
+                    continue;
+                };
+                let owner = ctor_result(&c);
+                let mut params = vec![owner.clone()];
+                params.extend(c.fields.iter().map(|f| {
+                    let t = bind_type_vars(&field_type(f), &c.type_params);
+                    match field_name(f) {
+                        Some(name) => optional_param(&name, t),
+                        None => t,
+                    }
+                }));
+                TopFn {
+                    raw: d.raw,
+                    sym: d.sym,
+                    params: Vec::new(),
+                    result: None,
+                    params_node: None,
+                    body: None,
+                    declared: Some(fun_ty(params, owner)),
+                    public: c.public,
                     is_val: false,
                 }
             }
@@ -3149,7 +3174,10 @@ impl<'a> Checker<'a> {
         let (lead, steps) = group_suffixes(&suffixes);
         let ic = atom.child_rule("IdCon");
         let first_applier = steps.first().is_some_and(|s| s.node.kind == "Applier");
-        let direct_call = ic.is_some() && (!lead.is_empty() || first_applier);
+        let copies = first_applier
+            && lead.is_empty()
+            && ic.is_some_and(|ic| self.names_a_structure(ic.collect_text().trim(), env));
+        let direct_call = ic.is_some() && (!lead.is_empty() || first_applier && !copies);
         let skip = usize::from(direct_call && lead.is_empty());
         let n_rest = steps.len() - skip;
         let mut cur = if direct_call && let Some(ic) = ic {
@@ -3212,6 +3240,18 @@ impl<'a> Checker<'a> {
                     let mut pending = Vec::new();
                     let mut args = self.args(st.node, env, &mut pending);
                     args.extend(self.trailing(&st.trailing, env, &mut pending));
+                    if self.is_structure(&cur) {
+                        cur = self.copy(
+                            st.node,
+                            cur,
+                            args,
+                            if last { exp } else { None },
+                            env,
+                            &mut pending,
+                        );
+                        self.finish(pending);
+                        continue;
+                    }
                     let r = self.s.fresh();
                     let callee = if args.iter().all(|(n, _)| n.is_none()) {
                         split_fun(&self.s.apply(&cur))
@@ -3232,6 +3272,67 @@ impl<'a> Checker<'a> {
             }
         }
         cur
+    }
+
+    /// Whether `t` is a type a call copies (ADR 0316): a type constructor other than a function.
+    fn is_structure(&self, t: &Ty) -> bool {
+        let t = self.s.apply(t);
+        let t = self.expand_type_at(&t, 0, true).unwrap_or(t);
+        matches!(t.spine().0, Ty::Con(c) if !c.starts_with("->"))
+    }
+
+    /// Whether `raw` is a local binding or a `val` of the module whose value a call copies.
+    fn names_a_structure(&self, raw: &str, env: &Env) -> bool {
+        match self.resolve(raw, env) {
+            Found::Local(t) => {
+                let t = self.s.apply(&t);
+                match t.spine() {
+                    (Ty::Con(c), args) if c == "local-var" && args.len() == 2 => {
+                        self.is_structure(args[1])
+                    }
+                    _ => self.is_structure(&t),
+                }
+            }
+            Found::Funcs(cands) => {
+                cands
+                    .iter()
+                    .all(|c| c.local && self.fns.iter().any(|f| f.sym == c.sym && f.is_val))
+                    && cands.iter().all(|c| {
+                        c.ty.as_ref()
+                            .and_then(split_fun)
+                            .is_some_and(|(_, t)| self.is_structure(&t))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// `s(k = 3)`: the copy of the value of type `this` with the named fields changed
+    /// (ADR 0316). An argument without a name is an error.
+    fn copy<'n>(
+        &mut self,
+        node: &'n CstNode,
+        this: Ty,
+        args: Vec<Param>,
+        expected: Option<&Ty>,
+        env: &Env,
+        pending: &mut Vec<Pending<'n>>,
+    ) -> Ty {
+        let cands = match self.resolve(COPY_NAME, env) {
+            Found::Funcs(cands) if args.iter().all(|(n, _)| n.is_some()) => cands,
+            _ => {
+                let this = self.s.apply(&this);
+                self.fail(format!(
+                    "{}:{}: a value of type `{}` is not a function",
+                    node.span.start.line,
+                    node.span.start.column,
+                    show_ty(&this)
+                ));
+                return Ty::Undetermined;
+            }
+        };
+        let args: Vec<Param> = std::iter::once((None, this)).chain(args).collect();
+        self.select_call((node, COPY_NAME), &cands, &args, expected, env, pending)
     }
 
     /// The types of trailing lambdas (`{ ... }` and `fn(x) ...` after a call), deferred.
