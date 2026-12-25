@@ -1,4 +1,4 @@
-{-# LANGUAGE BangPatterns #-}
+{-# LANGUAGE BangPatterns, CPP #-}
 -- Threads and `MVar` (ADR 0216). One thread runs at a time, and another one gets the turn only
 -- when a host effect waits, or when a value is needed that another thread evaluates. So a function
 -- that reads an `IORef` and writes it back is not interrupted, as long as it does nothing of the
@@ -22,6 +22,7 @@ module GHC.Internal.Conc
   , tryReadMVar
   , isEmptyMVar
   , BlockedIndefinitelyOnMVar (..)
+  , BlockedIndefinitelyOnSTM (..)
   ) where
 
 import Data.IORef
@@ -64,19 +65,32 @@ instance Show BlockedIndefinitelyOnMVar where
 
 instance Exception BlockedIndefinitelyOnMVar
 
+data BlockedIndefinitelyOnSTM = BlockedIndefinitelyOnSTM
+
+instance Show BlockedIndefinitelyOnSTM where
+  showsPrec _ _ = showString "thread blocked indefinitely in an STM transaction"
+
+instance Exception BlockedIndefinitelyOnSTM
+
 forkIO :: IO () -> IO ThreadId
 forkIO action = do
   n <- prim'threadFork (runThread action)
   if n < 0 then ioError (ioErrFromCode "forkIO" Nothing n) else return (Prim'ThreadId n)
 
--- An exception ends only its thread, with a message unless it is one of the two that tell a
--- thread to end.
+-- An exception ends only its thread, with a message unless it is one of those that tell a thread
+-- to end. The compiler defines `MIMOID_STM` in a program with `STM` (ADR 0251).
 runThread :: IO () -> IO ()
 runThread action = action `catch` \e -> case fromException e of
   Just BlockedIndefinitelyOnMVar -> return ()
   Nothing -> case fromException e of
     Just ThreadKilled -> return ()
+#ifdef MIMOID_STM
+    _ -> case fromException e of
+      Just BlockedIndefinitelyOnSTM -> return ()
+      Nothing -> report e
+#else
     _ -> report e
+#endif
 
 -- The message of `uncaughtException` in `GHC.Internal.Exception`, but for an exit code too. It is
 -- written again here, so that a program without threads stays as it is.

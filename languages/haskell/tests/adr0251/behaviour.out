@@ -1,0 +1,32 @@
+orElse 0
+a 0
+throwSTM threw out
+a 0
+catchSTM ()
+a 0
+b 10
+other handler threw not mine
+left throws threw left
+retry in catchSTM "right"
+retry alone threw thread blocked indefinitely in an STM transaction
+check threw thread blocked indefinitely in an STM transaction
+both retry threw thread blocked indefinitely in an STM transaction
+nested threw Control.Concurrent.STM.atomically was nested
+after nested 5
+own write 13
+swap 13
+state "1"
+a 2
+lazy 2
+lazy 3
+modifyTVar' threw strict
+lazy 3
+(True,False)
+monoid "xy"
+fix [1,2,4,8,16]
+big 4611686018427387907
+dbl 12.0
+huge 515377520732011331036461129765621272702107522004
+1001000
+a 5000050002
+b -5000049990

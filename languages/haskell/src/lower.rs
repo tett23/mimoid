@@ -2175,15 +2175,15 @@ struct Clause<'c> {
 fn prim_arity(name: &str) -> Option<usize> {
     Some(match name {
         "addInt" | "subInt" | "mulInt" | "eqInt" | "neInt" | "ltInt" | "leInt" | "gtInt"
-        | "geInt" | "sameIORef" | "addDouble" | "subDouble" | "mulDouble" | "divDouble"
-        | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
-        | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
-        | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
-        | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
-        | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq"
-        | "strAppend" | "typeRep" => 2,
+        | "geInt" | "sameIORef" | "sameObject" | "addDouble" | "subDouble" | "mulDouble"
+        | "divDouble" | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble"
+        | "geDouble" | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar"
+        | "ioBind" | "ioThen" | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt"
+        | "shiftLInt" | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt"
+        | "rawQuotWord" | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger"
+        | "eqInteger" | "ltInteger" | "leInteger" | "quotInteger" | "remInteger"
+        | "shiftLInteger" | "shiftRInteger" | "packedByte" | "bytesGet" | "bytesGetU32"
+        | "arrayGet" | "arrayNew" | "typeEq" | "strAppend" | "typeRep" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" => 3,
         "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
         "bytesFill" | "arrayCopyOne" | "bytesPutChar" => 4,
@@ -3628,6 +3628,11 @@ impl Lw<'_> {
     fn prim_body(&mut self, name: &str, args: Vec<E>) -> R<E> {
         let mut it = args.into_iter();
         let mut next = || it.next().unwrap_or(E::UnitLit);
+        // The same object, or the same word if the values are not on the heap. It evaluates
+        // neither of them (ADR 0251).
+        if name == "sameObject" {
+            return Ok(prim(PrimOp::Eq, vec![next(), next()]));
+        }
         if let Some(op) = binop(name) {
             let a = force(next());
             let b = force(next());

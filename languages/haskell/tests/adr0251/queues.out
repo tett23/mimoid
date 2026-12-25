@@ -1,0 +1,22 @@
+TQueue True
+TBQueue 1 True
+TBQueue 10 True
+TMVar True
+TChan True
+(True,10,False)
+[1,2,3,4,5,6,7,8,9,10]
+10
+Nothing
+0
+[0,1,2]
+Nothing
+"xy"
+"xy"
+Nothing
+False
+'a'
+'d'
+(Just 'd',True)
+2
+[0,1,4,9,200,25,36,49,64,81]
+(0,9)

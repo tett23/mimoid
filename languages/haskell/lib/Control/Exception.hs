@@ -14,6 +14,7 @@ module Control.Exception
   , SomeAsyncException (..)
   , AsyncException (..)
   , BlockedIndefinitelyOnMVar (..)
+  , BlockedIndefinitelyOnSTM (..)
   , asyncExceptionToException
   , asyncExceptionFromException
   , throw
@@ -39,7 +40,7 @@ module Control.Exception
   , onException
   ) where
 
-import GHC.Internal.Conc (BlockedIndefinitelyOnMVar (..))
+import GHC.Internal.Conc (BlockedIndefinitelyOnMVar (..), BlockedIndefinitelyOnSTM (..))
 import GHC.Internal.Exception
 
 data Handler a = forall e. Exception e => Handler (e -> IO a)

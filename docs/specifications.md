@@ -1069,6 +1069,7 @@ ASCII の文字は、表を読まずに答える。
 | `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
 | `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、中間表現のバイト列、開始の位置、長さの三つを評価済みで持つ構築子 `BytesSlice` で、作った後に書き換えない。`take`、`drop`、`splitAt`、`stripPrefix`、`break`、`split` などはバイト列を共有し、`copy` は使う部分だけの新しいバイト列を作る。長さが 0 の切り出しは、元のバイト列を残さない。`BytesSlice` と、書き込み先のバイト列の型 `Bytes` は、標準ライブラリだけが使える。`BS` のパターンは、開始の位置を足した番地と長さを見せる。`BS` の式は、管理された番地ではバイト列を共有し、C の番地では中身を写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用いる（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
 | `Control.Concurrent`、`Control.Concurrent.MVar` | 「Haskell のスレッド」の節に書く（[ADR 0216](adr/0216-run-haskell-threads-and-processes.md)）。 |
+| `Control.Concurrent.STM`、`Control.Concurrent.STM.TVar`、`TMVar`、`TChan`、`TQueue`、`TBQueue`、`TSem`、`TArray`、`Control.Monad.STM`、`GHC.Conc`、`GHC.Conc.Sync` | 「Haskell の `STM`」の節に書く（[ADR 0251](adr/0251-add-haskell-stm.md)）。 |
 | `System.Process` | 「Haskell の子プロセス」の節に書く（[ADR 0216](adr/0216-run-haskell-threads-and-processes.md)）。 |
 | `System.IO`、`System.Environment`、`Data.Text.IO`、`Data.ByteString` と `Data.ByteString.Builder` の入出力 | 「Haskell の入出力」の節に書く（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
 | `Debug.Trace` | GHC 9.10.3 と同じ 17 個の名前を公開する（[ADR 0291](adr/0291-add-haskell-debug-trace.md)）。`trace` とその仲間は、文字列を終わりまで求めてから、標準エラー出力（番号 `2`）へ、文字列と改行を一度の `rt_hput_bytes` で、UTF-8 で書く。サロゲートと `\0` は捨て、`\0` を捨てたときは警告の行を続ける。書くことの失敗は無視して値を返す。書く回数と順は GHC の `-O0` と同じで、最適化と出力の対象で変わらない。`traceStack` は経路を書かず、`traceEvent` や `traceMarker` は文字列を求めるだけで、何も書かない。 |
@@ -3165,7 +3166,9 @@ mimoid のコードを動かし、ヒープに触れるのは、「順番」を�
 
 `main` が終わると、ほかのスレッドは後始末を動かさずに消える。
 子スレッドが捕まえない例外は、`main` と同じ形の文面を標準エラー出力に書き、そのスレッドだけを終える。`ExitCode` も同じである。
-`BlockedIndefinitelyOnMVar` と `ThreadKilled` では、何も書かない。
+`BlockedIndefinitelyOnMVar`、`BlockedIndefinitelyOnSTM`、`ThreadKilled` では、何も書かない。
+`BlockedIndefinitelyOnSTM` を見分けるのは、`STM` のモジュールを読み込むプログラムだけである。
+`STM` を使わずにこの例外を投げると、ほかの例外と同じ文面を書く（[ADR 0251](adr/0251-add-haskell-stm.md)）。
 ヒープの上限のような続けられない失敗は、どのスレッドで起きてもプログラムを終える。
 
 動けるスレッドも、OS の中で待つスレッドも無くなると、`MVar` を待つ全てのスレッドが `BlockedIndefinitelyOnMVar` の例外を受ける。
@@ -3201,6 +3204,30 @@ GHC と違う所は次のとおりである。
 - 複数のコアを使わない。`getNumCapabilities` は `1`、`rtsSupportsBoundThreads` は `False` を返し、`runInBoundThread` は例外にする。
 - `foreign import` の C の関数が待つ間、ほかのスレッドは動かない。
 - `killThread`、`throwTo`、`mkWeakThreadId`、`forkOS`、`forkOn` は無い。
+
+### Haskell の `STM`
+
+`STM` は、モジュール `GHC.Internal.STM` に Haskell で書く（[ADR 0251](adr/0251-add-haskell-stm.md)）。
+取引は、読んだ変数と値、書く変数と値を記録に取り、終わりに確かめてから変数へ書く。
+
+- 変数は、作った順の番号、値、待つスレッドの三つを持つ。`Eq` は番号で比べる。
+- 時計は、書き込みを終えた取引の数である。変数を初めて読むときに時計が進んでいれば、それまでに読んだ全ての値が今も同じかを確かめ、違えば初めからやり直す。このため、取引の途中の計算は、いつも一つの時点の値だけを見る。
+- 値が同じかは、組み込み `prim'sameObject` で、同じ物かどうかで決める。即値は語で比べる。どちらの値も評価しない。
+- `retry` は、読んだ全ての変数に自分を登録してから、`rt_thread_park` で待つ。書き込みを終えた取引は、書いた変数を待つスレッドを、待ち始めた順に一度ずつ起こす。
+- `retry` とやり直しは、公開しない例外で表す。`catchSTM` の後始末には渡らない。
+- `atomically` の中で `atomically` を動かすと、`Control.Concurrent.STM.atomically was nested` の `ErrorCall` になる。
+
+動けるスレッドも、OS の中で待つスレッドも無くなると、`retry` で待つスレッドは `BlockedIndefinitelyOnSTM` の例外を受ける。
+`forkIO` を使えない出力でも、一つのスレッドの取引は動き、`retry` で待つと、すぐにこの例外になる。
+
+`Control.Concurrent.STM` と、その下の `TArray`、`TBQueue`、`TChan`、`TMVar`、`TQueue`、`TSem` は、stm 2.5.3.1 のソースから `scripts/import-stm.sh` で作る。
+`GHC.Conc` と `GHC.Conc.Sync` は、`STM` の名前だけを持つ。
+
+GHC と違う所は次のとおりである。
+
+- `STM` と `TVar` の構築子、`atomically#` などの組み込みは公開しない。
+- `mkWeakTVar` と `mkWeakTMVar` は無く、使うと、名前が無いという誤りになる。
+- 計算だけを続ける取引は、ほかのスレッドに替わらない。
 
 ### Haskell の子プロセス
 
@@ -3257,6 +3284,7 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 `formal/` 配下の Lean 4 証明（停止性 4 モジュール、マルチスレッド安全性 1 モジュール、および循環の回収 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)、[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)、[lean-dependencies-cycle-collection.md](lean-dependencies-cycle-collection.md)）。
 また、並行プロトコル `formal/MultithreadedRcAndThunk.tla`（`formal/MultithreadedRcAndThunk.cfg`）の TLC 2.19 モデル検査結果も [lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md) に記録済みである。
 `formal/HaskellThreads.tla` は、Haskell のスレッドが待つ規則と起こす規則を調べる（[ADR 0216](adr/0216-run-haskell-threads-and-processes.md)）。値がちょうど一つの `takeMVar` に順に届くこと、報告する循環が本物であること、プログラムが必ず終わることを、3 スレッド、`MVar` 1 個、サンク 2 個、操作 2 回ずつの範囲で確かめる。
+`formal/HaskellStm.tla` は、`STM` の取引の読み、終わり、待ちの登録、通知、割り込みを調べる（[ADR 0251](adr/0251-add-haskell-stm.md)）。取引の途中の計算が一つの時点の値だけを見ること、終わった取引が順に一つずつ動かしたときと同じ結果になること、読んだ変数が変わったスレッドが眠り続けないこと、終わった待ちが並びに残らないことを、3 スレッド、変数 2 個、取引 1 回ずつの範囲で確かめる。
 `scripts/ci/check-formal.sh` は全 6 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
