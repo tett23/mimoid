@@ -83,6 +83,7 @@ const MOCK_FRONTEND: ModuleFrontend = ModuleFrontend {
     compile_source: mock_compile,
     dump_cst: mock_dump,
     compile_library: None,
+    infer: None,
 };
 
 fn compile_eager_reference(inputs: &[(&str, &str)]) -> Result<Vec<FrontendCoreModule>, String> {

@@ -27,6 +27,135 @@ module Operators =
     let invalidOp msg = __mimoid_throw msg
     let failwith msg = __mimoid_throw msg
     let raise exn = __mimoid_throw exn
+    // The functions below are called only by the lowering, where the types of the operands
+    // choose them (ADR 0303).
+
+    /// `a % b` for floating-point numbers: the remainder has the sign of `a` and is exact.
+    let __remainder (a: float) (b: float) : float =
+        let x: float = if a < 0.0 then -a else a
+        let y: float = if b < 0.0 then -b else b
+        let infinity: float = 1.0 / 0.0
+        if y = 0.0 || a <> a || b <> b || x = infinity then infinity - infinity
+        else if y = infinity then a
+        else
+            // The largest `y * 2^k` that is not larger than `r`
+            let rec scale (r: float) (t: float) : float = if t + t <= r then scale r (t + t) else t
+            let rec go (r: float) : float = if r < y then r else go (r - scale r y)
+            let r: float = go x
+            if a < 0.0 || (a = 0.0 && 1.0 / a < 0.0) then -r else r
+
+    /// `round x`: a half goes to the even neighbor.
+    let __round (x: float) : float =
+        if x <> x || x >= 4503599627370496.0 || x <= -4503599627370496.0 then x
+        else
+            let n = int x
+            let t: float = float n
+            let d: float = x - t
+            let odd = n % 2 <> 0
+            let r: float =
+                if d > 0.5 || (d = 0.5 && odd) then t + 1.0
+                else if d < -0.5 || (d = -0.5 && odd) then t - 1.0
+                else t
+            if r = 0.0 && x < 0.0 then -0.0 else r
+
+    /// The order of two numbers. A `nan` is unordered, unless `total` holds.
+    let __compareFloats total (x: float) (y: float) =
+        if x < y then -1
+        else if x > y then 1
+        else if x = y then 0
+        else if total then (if y = y then -1 else if x = x then 1 else 0)
+        else -9223372036854775807 - 1
+
+    /// The code point that starts at the byte `i` of a string in UTF-8.
+    let __codePoint s i =
+        let b = __mimoid_str_at s i
+        let next k = __mimoid_str_at s (i + k) - 128
+        if b < 128 then b
+        else if b < 224 then (b - 192) * 64 + next 1
+        else if b < 240 then ((b - 224) * 64 + next 1) * 64 + next 2
+        else (((b - 240) * 64 + next 1) * 64 + next 2) * 64 + next 3
+
+    /// The number of UTF-16 code units of the bytes of `s` from `i`.
+    let rec __unitsFrom s i acc =
+        if i >= __mimoid_str_len s then acc
+        else
+            let b = __mimoid_str_at s i
+            if b < 128 then __unitsFrom s (i + 1) (acc + 1)
+            else if b < 192 then __unitsFrom s (i + 1) acc
+            else if b < 240 then __unitsFrom s (i + 1) (acc + 1)
+            else __unitsFrom s (i + 1) (acc + 2)
+
+    /// `String.CompareOrdinal x y`: the difference of the first UTF-16 code units that differ.
+    /// When one string starts with the other, .NET 8 reads the zero that ends the shorter one if
+    /// its length is zero or odd, and returns the difference of the lengths otherwise.
+    let __compareStrings x y =
+        let n = __mimoid_str_len x
+        let m = __mimoid_str_len y
+        // The first byte that differs, moved back to the start of its character
+        let rec start i = if i > 0 && __mimoid_str_at x i / 64 = 2 then start (i - 1) else i
+        let unit c = if c < 65536 then c else 55296 + (c - 65536) / 1024
+        let rec go i =
+            if i >= n && i >= m then 0
+            else if i >= n || i >= m then
+                let shorter = if i >= n then __unitsFrom x 0 0 else __unitsFrom y 0 0
+                if shorter > 0 && shorter % 2 = 0 then __unitsFrom x i 0 - __unitsFrom y i 0
+                else if i >= n then 0 - unit (__codePoint y i)
+                else unit (__codePoint x i)
+            else if __mimoid_str_at x i = __mimoid_str_at y i then go (i + 1)
+            else
+                let k = start i
+                let a = __codePoint x k
+                let b = __codePoint y k
+                if unit a = unit b then a - b else unit a - unit b
+        go 0
+
+    /// `int s`: an integer with a sign and one of the prefixes `0x`, `0o` and `0b`.
+    let __parseInt s =
+        let n = __mimoid_str_len s
+        let fail () =
+            __mimoid_throw (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
+        let isSpace i =
+            let b = __mimoid_str_at s i
+            b = 32 || (b >= 9 && b <= 13)
+        let rec first i = if i < n && isSpace i then first (i + 1) else i
+        let rec last i = if i > 0 && isSpace (i - 1) then last (i - 1) else i
+        let from = first 0
+        let until = last n
+        let sign = if from < until then __mimoid_str_at s from else 0
+        let digits = if sign = 45 || sign = 43 then from + 1 else from
+        let prefix =
+            if digits + 2 < until && __mimoid_str_at s digits = 48 then __mimoid_str_at s (digits + 1)
+            else 0
+        let radix =
+            if prefix = 120 || prefix = 88 then 16
+            else if prefix = 111 || prefix = 79 then 8
+            else if prefix = 98 || prefix = 66 then 2
+            else 10
+        let value b =
+            if b >= 48 && b <= 57 then b - 48
+            else if b >= 97 && b <= 102 then b - 87
+            else if b >= 65 && b <= 70 then b - 55
+            else 99
+        let limit = if radix = 10 then 2147483648 else 4294967295
+        let rec go i acc =
+            if i >= until then acc
+            else
+                let d = value (__mimoid_str_at s i)
+                if d >= radix then fail ()
+                else if acc * radix + d > limit then
+                    __mimoid_throw "Value was either too large or too small for an Int32."
+                else go (i + 1) (acc * radix + d)
+        let start = if radix = 10 then digits else digits + 2
+        if start >= until then fail ()
+        else
+            let v = go start 0
+            // The other radixes give the bits of the number.
+            let w = if v > 2147483647 && radix <> 10 then v - 4294967296 else v
+            if sign = 45 then 0 - w
+            else if w > 2147483647 then
+                __mimoid_throw "Value was either too large or too small for an Int32."
+            else w
+
     let (|>) x f = f x
     let (<|) f x = f x
     let (>>) f g x = g (f x)

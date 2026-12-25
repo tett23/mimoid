@@ -1,0 +1,632 @@
+//! The type inference of F# (ADR 0303): Hindley-Milner with the rules of F# that the
+//! lowering needs.
+//!
+//! The inference walks every file in dependency order before the lowering and records the
+//! type of each expression by its position. It resolves names with the tables of the
+//! lowering, so that both see the same definitions. It never reports a type error: where
+//! types do not unify, or where a type is not known, the type is `Ty::Undetermined` and the
+//! inference goes on.
+
+mod decls;
+mod exprs;
+mod patterns;
+mod syntax;
+
+use crate::lower::{
+    CORE_CHUNKS, FSCORE_PATH, LowerCtx, contains_ident, file_scopes, fsharp_core_chunk,
+    module_path_from_path, needed_fsharp_core_chunks_for_cst, parse,
+    with_fsharp_core_env_for_chunks,
+};
+use mimoid_lang_common::cli::SourceText;
+use mimoid_lang_common::infer::{
+    DataType, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined, place_of,
+};
+use mimoid_lang_common::names::{ModulePath, NameEnv};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::{Subst, Ty, unify};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+/// The names of the types that the inference knows without a declaration.
+pub(crate) const FLOAT: &str = "float";
+pub(crate) const STRING: &str = "string";
+pub(crate) const BOOL: &str = "bool";
+pub(crate) const CHAR: &str = "char";
+pub(crate) const UNIT: &str = "unit";
+pub(crate) const INT: &str = "int";
+pub(crate) const LIST: &str = "list";
+pub(crate) const ARRAY: &str = "array";
+pub(crate) const OPTION: &str = "option";
+pub(crate) const VALUE_OPTION: &str = "voption";
+pub(crate) const RESULT: &str = "Result";
+const SEQ: &str = "seq";
+const OBJ: &str = "obj";
+const EXN: &str = "exn";
+
+/// The integer types: values of all of them are machine integers.
+const INTEGERS: [&str; 11] = [
+    INT,
+    "int64",
+    "int16",
+    "sbyte",
+    "byte",
+    "uint16",
+    "uint32",
+    "uint64",
+    "nativeint",
+    "unativeint",
+    "enum",
+];
+
+pub(crate) fn is_integer(ty: &Ty) -> bool {
+    matches!(ty, Ty::Con(c) if INTEGERS.contains(&c.as_str()))
+}
+
+/// The type of tuples of `items`.
+pub(crate) fn tuple(items: Vec<Ty>) -> Ty {
+    Ty::apps(Ty::con(&format!("*{}", items.len())), items)
+}
+
+/// The item types of a tuple type.
+pub(crate) fn tuple_items(ty: &Ty) -> Option<Vec<&Ty>> {
+    let (head, args) = ty.spine();
+    matches!(head, Ty::Con(c) if c.starts_with('*')).then_some(args)
+}
+
+/// The argument of the type constructor `con` with one parameter.
+pub(crate) fn argument_of<'a>(ty: &'a Ty, con: &str) -> Option<&'a Ty> {
+    match ty {
+        Ty::App(f, a) if **f == Ty::con(con) => Some(a),
+        _ => None,
+    }
+}
+
+fn of(con: &str, arg: Ty) -> Ty {
+    Ty::app(Ty::con(con), arg)
+}
+
+/// A declared type.
+#[derive(Debug, Clone, Default)]
+struct TypeDef {
+    params: Vec<String>,
+    kind: Kind,
+    /// The types of the members: a property has its type, a method is a function of its
+    /// arguments. An overloaded member has an undetermined type.
+    members: BTreeMap<String, Scheme>,
+    base: Option<Ty>,
+}
+
+#[derive(Debug, Clone, Default)]
+enum Kind {
+    Record(Vec<(String, Ty)>),
+    Union,
+    Enum,
+    Abbreviation(Ty),
+    #[default]
+    Class,
+}
+
+/// The types that a file declares: of its values by symbol, and its types by path.
+#[derive(Debug, Clone, Default)]
+struct FileTypes {
+    values: BTreeMap<String, Scheme>,
+    types: BTreeMap<String, TypeDef>,
+    data: BTreeMap<String, DataType>,
+}
+
+impl FileTypes {
+    fn extend(&mut self, other: FileTypes) {
+        self.values.extend(other.values);
+        self.types.extend(other.types);
+        self.data.extend(other.data);
+    }
+}
+
+/// The types of the inputs before this one and of the library.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    inputs: &'a FileTypes,
+    library: &'a [&'static FileTypes],
+}
+
+impl Known<'_> {
+    fn value(&self, sym: &str) -> Option<&Scheme> {
+        self.inputs
+            .values
+            .get(sym)
+            .or_else(|| self.library.iter().find_map(|f| f.values.get(sym)))
+    }
+
+    fn type_def(&self, path: &str) -> Option<&TypeDef> {
+        self.inputs
+            .types
+            .get(path)
+            .or_else(|| self.library.iter().find_map(|f| f.types.get(path)))
+    }
+}
+
+/// What the context of an expression says about its type.
+#[derive(Clone, Copy)]
+enum Expected<'a> {
+    Nothing,
+    /// The type that the expression probably has.
+    Hint(&'a Ty),
+    /// The type that the expression is converted to.
+    Want(&'a Ty),
+}
+
+/// Why the type of the expression at a place is not known.
+struct Cause {
+    place: (usize, usize),
+    text: String,
+}
+
+struct Infer<'a> {
+    names: LowerCtx,
+    known: Known<'a>,
+    file: FileTypes,
+    s: Subst,
+    table: TypeTable,
+    /// The local variables, innermost last.
+    locals: Vec<(String, Scheme)>,
+    /// The type variables that annotations of the current declaration name.
+    type_vars: BTreeMap<String, Ty>,
+    /// The types that an operator restricts to numbers, with their defaults. They are not
+    /// generalized.
+    restricted: Vec<(Ty, &'static str)>,
+    /// The types of the top-level values and functions that are not generalized.
+    shared: Vec<Ty>,
+    causes: Vec<Cause>,
+    /// The number of pairs of types that did not unify.
+    failures: usize,
+    /// Whether `List` is the class of .NET, not the list of F#.
+    opens_generic_collections: bool,
+}
+
+impl<'a> Infer<'a> {
+    fn new(names: LowerCtx, known: Known<'a>) -> Self {
+        Self {
+            names,
+            known,
+            file: FileTypes::default(),
+            s: Subst::new(),
+            table: TypeTable::default(),
+            locals: Vec::new(),
+            type_vars: BTreeMap::new(),
+            restricted: Vec::new(),
+            shared: Vec::new(),
+            causes: Vec::new(),
+            failures: 0,
+            opens_generic_collections: false,
+        }
+    }
+
+    fn value(&self, sym: &str) -> Option<&Scheme> {
+        self.file.values.get(sym).or_else(|| self.known.value(sym))
+    }
+
+    fn type_def(&self, path: &str) -> Option<&TypeDef> {
+        self.file
+            .types
+            .get(path)
+            .or_else(|| self.known.type_def(path))
+    }
+
+    fn local(&self, name: &str) -> Option<&Scheme> {
+        self.locals
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t)
+    }
+
+    fn is_unsolved(&self, ty: &Ty) -> bool {
+        matches!(self.s.shallow(ty), Ty::Meta(_))
+    }
+
+    /// An undetermined type, with the reason for the count of ADR 0303 `A3`.
+    fn undetermined(&mut self, node: &CstNode, why: String) -> Ty {
+        self.causes.push(Cause {
+            place: place_of(node),
+            text: why,
+        });
+        Ty::Undetermined
+    }
+
+    /// A type that an operator restricts to numbers.
+    fn number(&mut self, default: &'static str) -> Ty {
+        let t = self.s.fresh();
+        self.restricted.push((t.clone(), default));
+        t
+    }
+
+    /// Unify two types. The types that do not unify stay as they are.
+    fn same(&mut self, node: &CstNode, a: &Ty, b: &Ty) -> bool {
+        let ok = unify(&mut self.s, a, b).is_ok();
+        if !ok {
+            self.failures += 1;
+            self.undetermined(node, "types that do not unify".to_owned());
+        }
+        ok
+    }
+
+    /// Take what is certain from a type that an expression probably has.
+    fn hint(&mut self, actual: &Ty, probable: &Ty) {
+        let (a, p) = (self.s.shallow(actual), self.s.shallow(probable));
+        match (&a, &p) {
+            (Ty::Meta(_), t) if self.accepts_subtypes(t) => {}
+            (Ty::Meta(_), _) | (_, Ty::Meta(_)) => {
+                let _ = unify(&mut self.s, &a, &p);
+            }
+            (Ty::App(f, x), Ty::App(g, y)) => {
+                let sequence =
+                    |t: &Ty| matches!(t, Ty::Con(c) if [SEQ, LIST, ARRAY].contains(&c.as_str()));
+                if f == g || (sequence(f) && sequence(g)) {
+                    self.hint(x, y);
+                } else if matches!((&**f, &**g), (Ty::App(..), Ty::App(..))) {
+                    self.hint(f, g);
+                    self.hint(x, y);
+                }
+            }
+            (
+                Ty::Pi { dom, cod, .. },
+                Ty::Pi {
+                    dom: dom2,
+                    cod: cod2,
+                    ..
+                },
+            ) => {
+                self.hint(dom, dom2);
+                self.hint(cod, cod2);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether values of other types are passed where `ty` is needed.
+    fn accepts_subtypes(&self, ty: &Ty) -> bool {
+        match ty.head_con() {
+            Some(OBJ | SEQ) => true,
+            Some(c) => self
+                .type_def(c)
+                .is_some_and(|d| matches!(d.kind, Kind::Class)),
+            None => false,
+        }
+    }
+
+    /// Whether a value of the type `actual` is passed where `wanted` is needed without
+    /// being of that type.
+    fn is_subtype(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> bool {
+        if matches!(actual, Ty::Meta(_)) || !self.accepts_subtypes(wanted) {
+            return false;
+        }
+        match (argument_of(wanted, SEQ), actual) {
+            (Some(item), Ty::App(f, a)) if matches!(&**f, Ty::Con(c) if [LIST, ARRAY, "Set"].contains(&c.as_str())) => {
+                self.same(node, item, a)
+            }
+            (Some(item), Ty::Con(c)) if c == STRING => self.same(node, item, &Ty::con(CHAR)),
+            _ => wanted.head_con() != actual.head_con(),
+        }
+    }
+
+    /// The type of the expression `node` of the type `actual` where `wanted` is needed.
+    fn convert(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> Ty {
+        let (w, a) = (self.s.shallow(wanted), self.s.shallow(actual));
+        if a == Ty::Undetermined || w == Ty::Undetermined {
+            return a;
+        }
+        if is_integer(&a) && w == Ty::con(FLOAT) {
+            self.table.record_conversion(place_of(node));
+            return w;
+        }
+        if is_integer(&a) && is_integer(&w) {
+            return w;
+        }
+        if self.is_subtype(node, &w, &a) {
+            return a;
+        }
+        if self.same(node, &w, &a) {
+            w
+        } else {
+            Ty::Undetermined
+        }
+    }
+
+    /// The scheme of a definition: what neither the locals, nor a shared type, nor an
+    /// operator fixes becomes a type variable.
+    fn generalize(&mut self, ty: &Ty, inline: bool) -> Scheme {
+        let mut fixed = Vec::new();
+        for (_, scheme) in &self.locals {
+            free_metas(&self.s, &scheme.ty, &mut fixed);
+        }
+        for t in &self.shared {
+            free_metas(&self.s, t, &mut fixed);
+        }
+        let s = &self.s;
+        self.restricted
+            .retain(|(t, _)| matches!(s.shallow(t), Ty::Meta(_)));
+        if inline {
+            let mut own = Vec::new();
+            free_metas(s, ty, &mut own);
+            own.retain(|m| !fixed.contains(m));
+            self.restricted
+                .retain(|(t, _)| !matches!(s.shallow(t), Ty::Meta(m) if own.contains(&m)));
+        } else {
+            for (t, _) in &self.restricted {
+                free_metas(s, t, &mut fixed);
+            }
+        }
+        Scheme::generalize(s, ty, &fixed.into_iter().collect::<BTreeSet<_>>())
+    }
+
+    /// Count an operation that is chosen by the type `ty`.
+    fn choose_by(&mut self, node: &CstNode, operation: &str, ty: &Ty) {
+        self.table.undetermined.push(UndeterminedPlace {
+            line: node.span.start.line,
+            column: node.span.start.column,
+            operation: operation.to_owned(),
+            ty: ty.clone(),
+            cause: String::new(),
+        });
+        self.causes.push(Cause {
+            place: place_of(node),
+            text: String::new(),
+        });
+    }
+
+    /// Give the numbers without a type their defaults, and return the table of the file and
+    /// the types that other files use.
+    fn finish(mut self) -> (TypeTable, FileTypes) {
+        for (t, default) in std::mem::take(&mut self.restricted) {
+            if self.is_unsolved(&t) {
+                let _ = unify(&mut self.s, &t, &Ty::con(default));
+            }
+        }
+        let s = &self.s;
+        for v in self.file.values.values_mut() {
+            v.ty = without_metas(&s.apply(&v.ty));
+        }
+        for d in self.file.types.values_mut() {
+            for m in d.members.values_mut() {
+                m.ty = without_metas(&s.apply(&m.ty));
+            }
+        }
+        let mut table = self.table.solved(s);
+        // The places of the operations are in `causes` in the same order as in the table.
+        let mut places = self.causes.iter().filter(|c| c.text.is_empty());
+        for u in &mut table.undetermined {
+            let (start, end) = places.next().map_or((0, 0), |c| c.place);
+            u.cause = self
+                .causes
+                .iter()
+                .find(|c| !c.text.is_empty() && start <= c.place.0 && c.place.1 <= end)
+                .map(|c| c.text.clone())
+                .unwrap_or_else(|| {
+                    if u.ty.has_undetermined() {
+                        "a value whose type is not known".to_owned()
+                    } else {
+                        "a type variable".to_owned()
+                    }
+                });
+        }
+        table.undetermined.retain(|u| !is_determined(&u.ty));
+        (table, self.file)
+    }
+}
+
+/// `ty` with its metavariables undetermined: they mean nothing in another file.
+fn without_metas(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Meta(_) => Ty::Undetermined,
+        Ty::App(f, a) => Ty::app(without_metas(f), without_metas(a)),
+        Ty::Pi { dom, cod, .. } => Ty::arrow(without_metas(dom), without_metas(cod)),
+        t => t.clone(),
+    }
+}
+
+/// The types of the library functions whose source does not give the type that F# gives:
+/// the sequences, maps and sets, which are lists here, and the functions over primitives.
+const SIGNATURES: &str = include_str!("../lib/FSharpCore.types.fsi");
+
+fn signatures() -> &'static FileTypes {
+    static CACHE: OnceLock<FileTypes> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let Ok(cst) = parse(SIGNATURES) else {
+            return FileTypes::default();
+        };
+        let empty = FileTypes::default();
+        infer_file(
+            Path::new(FSCORE_PATH),
+            &cst,
+            usize::MAX,
+            &NameEnv::default(),
+            Known {
+                inputs: &empty,
+                library: &[],
+            },
+        )
+        .1
+    })
+}
+
+/// The types of a module of the library, from its source and [`SIGNATURES`].
+fn chunk_types(name: &str) -> Option<&'static FileTypes> {
+    static CACHE: OnceLock<BTreeMap<&'static str, OnceLock<FileTypes>>> = OnceLock::new();
+    let cell = CACHE
+        .get_or_init(|| CORE_CHUNKS.iter().map(|n| (*n, OnceLock::new())).collect())
+        .get(name)?;
+    Some(cell.get_or_init(|| {
+        let Ok(Some((cst, _))) = fsharp_core_chunk(name) else {
+            return FileTypes::default();
+        };
+        let needs: &[&str] = match name {
+            "Operators" => &[],
+            "Builders" => &["Operators", "__CoreList", "Async"],
+            "__CoreList" | "Option" | "ValueOption" | "Result" | "Async" | "Printf" => {
+                &["Operators"]
+            }
+            _ => &["Operators", "__CoreList"],
+        };
+        let library: Vec<&'static FileTypes> = std::iter::once(signatures())
+            .chain(needs.iter().filter_map(|n| chunk_types(n)))
+            .collect();
+        let chunks = needs.iter().copied().chain([name]);
+        let Ok(env) = with_fsharp_core_env_for_chunks(&NameEnv::default(), chunks) else {
+            return FileTypes::default();
+        };
+        let known = Known {
+            inputs: &FileTypes::default(),
+            library: &library,
+        };
+        infer_file(Path::new(FSCORE_PATH), cst, usize::MAX, &env, known).1
+    }))
+}
+
+fn infer_file(
+    path: &Path,
+    cst: &CstNode,
+    input_index: usize,
+    env: &NameEnv,
+    known: Known,
+) -> (TypeTable, FileTypes) {
+    let scopes = file_scopes(path, cst);
+    let module = scopes
+        .first()
+        .map_or_else(ModulePath::default, |s| s.path.clone());
+    let mut infer = Infer::new(
+        LowerCtx::new(module, input_index, Rc::new(env.clone())),
+        known,
+    );
+    for scope in &scopes {
+        infer.module(scope.path.clone(), &scope.decls);
+    }
+    infer.finish()
+}
+
+/// The inputs in an order in which an input follows those whose modules it names. Inputs
+/// that name one another keep the reverse of the order in which they were given, since the
+/// entry comes first.
+fn dependency_order(sources: &[SourceText], paths: &[Vec<ModulePath>]) -> Vec<usize> {
+    fn visit(
+        i: usize,
+        sources: &[SourceText],
+        paths: &[Vec<ModulePath>],
+        seen: &mut [bool],
+        out: &mut Vec<usize>,
+    ) {
+        if std::mem::replace(&mut seen[i], true) {
+            return;
+        }
+        for (j, defined) in paths.iter().enumerate().rev() {
+            let named = |p: &ModulePath| {
+                p.0.last()
+                    .is_some_and(|last| contains_ident(&sources[i].text, last))
+            };
+            if j != i && !seen[j] && defined.iter().any(named) {
+                visit(j, sources, paths, seen, out);
+            }
+        }
+        out.push(i);
+    }
+    let mut seen = vec![false; sources.len()];
+    let mut out = Vec::with_capacity(sources.len());
+    for i in (0..sources.len()).rev() {
+        visit(i, sources, paths, &mut seen, &mut out);
+    }
+    out
+}
+
+/// Infer the types of all inputs (ADR 0303).
+pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+    let is_signature = |s: &SourceText| s.path.extension().is_some_and(|e| e == "fsi");
+    let mut tables = vec![TypeTable::default(); sources.len()];
+    let mut inputs = FileTypes::default();
+    let mut library_data = BTreeMap::new();
+    let paths: Vec<Vec<ModulePath>> = match sources {
+        [_] => vec![Vec::new()],
+        _ => sources
+            .iter()
+            .map(|s| {
+                let mut paths = module_paths(&s.text);
+                paths.push(module_path_from_path(&s.path));
+                paths
+            })
+            .collect(),
+    };
+    for i in dependency_order(sources, &paths) {
+        let src = &sources[i];
+        if is_signature(src) {
+            continue;
+        }
+        let parsed;
+        let cst = match csts.get(i) {
+            Some(cst) => cst,
+            None => match parse(&src.text) {
+                Ok(cst) => {
+                    parsed = cst;
+                    &parsed
+                }
+                Err(_) => continue,
+            },
+        };
+        let chunks = needed_fsharp_core_chunks_for_cst(cst);
+        let library: Vec<&'static FileTypes> = std::iter::once(signatures())
+            .chain(chunks.iter().filter_map(|c| chunk_types(c)))
+            .collect();
+        let Ok(full_env) = with_fsharp_core_env_for_chunks(env, chunks) else {
+            continue;
+        };
+        for f in &library {
+            library_data.extend(f.data.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let known = Known {
+            inputs: &inputs,
+            library: &library,
+        };
+        let (table, types) = infer_file(&src.path, cst, i, &full_env, known);
+        if std::env::var_os(UNDETERMINED_ENV).is_some() {
+            report_undetermined(&src.path, &table);
+        }
+        tables[i] = table;
+        inputs.extend(types);
+    }
+    let mut data = library_data;
+    data.extend(inputs.data);
+    Inference { tables, data }
+}
+
+/// Write the places whose type is not determined to the standard error when it is set.
+const UNDETERMINED_ENV: &str = "MIMOID_FSHARP_UNDETERMINED";
+
+fn report_undetermined(path: &Path, table: &TypeTable) {
+    for u in &table.undetermined {
+        eprintln!(
+            "{}:{}:{}: cannot determine the type for `{}`: {} (`{}`)",
+            path.display(),
+            u.line,
+            u.column,
+            u.operation,
+            u.cause,
+            u.ty
+        );
+    }
+}
+
+/// The paths after `namespace` and `module` in a source text, for the order of the inputs.
+fn module_paths(text: &str) -> Vec<ModulePath> {
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace().skip_while(|w| {
+                ["private", "internal", "public", "rec"].contains(w) || w.starts_with("[<")
+            });
+            let keyword = words.next()?;
+            if keyword != "module" && keyword != "namespace" {
+                return None;
+            }
+            let name = words.find(|w| !["private", "internal", "public", "rec"].contains(w))?;
+            Some(ModulePath::from_dotted(name.trim_end_matches('=')))
+        })
+        .collect()
+}

@@ -4,9 +4,11 @@
 //! them; the CLI merges the interfaces into one [`NameEnv`] and passes it to every
 //! `compile_source` call, so that a reference resolves against the definitions of all inputs.
 
+use crate::infer::Inference;
 use crate::ir::clean_sym;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The full name of a module: dot-separated components. Empty is the root.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -153,6 +155,8 @@ pub struct ModuleInterface {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NameEnv {
     pub modules: BTreeMap<ModulePath, ModuleEntry>,
+    /// The types that the inference of the frontend found (ADR 0303).
+    pub inference: Arc<Inference>,
 }
 
 impl NameEnv {
@@ -262,7 +266,10 @@ impl NameEnv {
                 (path.clone(), entry)
             })
             .collect();
-        Self { modules }
+        Self {
+            modules,
+            inference: Arc::default(),
+        }
     }
 
     #[must_use]
