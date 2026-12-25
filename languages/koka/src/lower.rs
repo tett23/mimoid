@@ -2519,6 +2519,11 @@ impl LowerCtx {
                 &ret,
             ));
         }
+        if let Some(Plan::CallValue(sym)) = self.plans.get(&typeck::key(node)).cloned() {
+            self.check_extern(node, &sym)?;
+            let callee = app(sym, Vec::new());
+            return Ok(TypedExpr::scalar(call_clo(callee, arg_exprs(args))));
+        }
         if let Some(Plan::Apply {
             name,
             args: plan_args,
@@ -2903,7 +2908,7 @@ impl LowerCtx {
                         });
                     }
                 }
-                Some(Plan::RawOp(_) | Plan::Apply { .. }) | None => {}
+                Some(Plan::RawOp(_) | Plan::Apply { .. } | Plan::CallValue(_)) | None => {}
             }
             let resolved = match self.resolve(ic, &raw, env) {
                 Ok(r) => r,
