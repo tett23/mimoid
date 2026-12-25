@@ -1,0 +1,104 @@
+
+ Claim<Main@7.8-7.15><Main@7.8-7.15><Main@7.8-7.9> wprivate f (Prim<Main@7.12-7.15> PrT Int).
+
+ Claim<Main@10.8-10.20><Main@10.8-10.20><Main@10.8-10.9> wprivate f (Pi<Main@10.12-10.20> w()_ (Prim<Main@10.12-10.15> PrT Int) (BindVar<Main@10.19-10.20> a))
+ Def<Main@10.22-10.29> f
+  |<Main@10.22-10.29> (App<Main@10.22-10.25> `f<Main@10.22-10.23> (BindVar<Main@10.24-10.25> x)) `x<Main@10.28-10.29>..
+
+ Claim<Main@13.8-13.21><Main@13.8-13.21><Main@13.8-13.9> wprivate f (App<Main@13.15-13.21> `List<Main@13.15-13.19> (BindVar<Main@13.20-13.21> a))
+ Claim<Main@13.8-13.21><Main@13.8-13.21><Main@13.11-13.12> wprivate g (App<Main@13.15-13.21> `List<Main@13.15-13.19> (BindVar<Main@13.20-13.21> a)).
+
+ Claim<Main@16.8-16.41><Main@16.15-16.41><Main@16.15-16.16> wexport f (Pi<Main@16.19-16.41> 0{}b (Type<Main@16.26-16.30>) (Pi<Main@16.35-16.41> w()_ (BindVar<Main@16.35-16.36> a) `b<Main@16.40-16.41>)).
+
+ Claim<Main@19.8-19.47><Main@19.10-19.47><Main@19.10-19.11> 1private f (Pi<Main@19.14-19.47> w()_ (App<Main@19.14-19.22> (App<Main@19.14-19.22> `Vect<Main@19.14-19.18> (BindVar<Main@19.19-19.20> n)) (BindVar<Main@19.21-19.22> a)) (Pi<Main@19.26-19.47> w()m `Nat<Main@19.31-19.34> (App<Main@19.39-19.47> (App<Main@19.39-19.47> `Vect<Main@19.39-19.43> `m<Main@19.44-19.45>) (BindVar<Main@19.46-19.47> b)))).
+
+ Def<Main@22.8-22.17> f
+  |<Main@22.8-22.17> (App<Main@22.8-22.13> (App<Main@22.8-22.13> `f<Main@22.8-22.9> `Z<Main@22.10-22.11>) (BindVar<Main@22.12-22.13> y)) `y<Main@22.16-22.17>
+  |<Main@22.19-22.40> (App<Main@22.19-22.28> (App<Main@22.19-22.28> `f<Main@22.19-22.20> (App<Main@22.22-22.25> `S<Main@22.22-22.23> (BindVar<Main@22.24-22.25> k))) (BindVar<Main@22.27-22.28> y)) (App<Main@22.31-22.40> `S<Main@22.31-22.32> (App<Main@22.34-22.39> (App<Main@22.34-22.39> `f<Main@22.34-22.35> `k<Main@22.36-22.37>) `y<Main@22.38-22.39>))..
+
+ Def<Main@25.8-25.36> f
+  |<Main@25.8-25.36> (App<Main@25.8-25.11> `f<Main@25.8-25.9> (BindVar<Main@25.10-25.11> x)) (Local<Main@25.8-25.36>
+ Claim<Main@25.22-25.29><Main@25.22-25.29><Main@25.22-25.23> wprivate y (Prim<Main@25.26-25.29> PrT Int)
+ Def<Main@25.31-25.36> y
+  |<Main@25.31-25.36> `y<Main@25.31-25.32> `x<Main@25.35-25.36>.. `y<Main@25.14-25.15>)..
+
+ Def<Main@28.8-28.15> f
+  |<Main@28.8-28.15> (App<Main@28.8-28.11> `f<Main@28.8-28.9> (BindVar<Main@28.10-28.11> x)) (App<Main@28.14-28.15> `fromInteger<Main@28.14-28.15> (Prim<Main@28.14-28.15> BI 1)).
+ Def<Main@28.17-28.24> g
+  |<Main@28.17-28.24> (App<Main@28.17-28.20> `g<Main@28.17-28.18> (BindVar<Main@28.19-28.20> y)) (App<Main@28.23-28.24> `fromInteger<Main@28.23-28.24> (Prim<Main@28.23-28.24> BI 2)).
+ Def<Main@28.26-28.33> f
+  |<Main@28.26-28.33> (App<Main@28.26-28.29> `f<Main@28.26-28.27> (BindVar<Main@28.28-28.29> z)) (App<Main@28.32-28.33> `fromInteger<Main@28.32-28.33> (Prim<Main@28.32-28.33> BI 3))..
+
+ Def<Main@31.8-31.21> +
+  |<Main@31.8-31.21> (App<Main@31.8-31.13> (App<Main@31.8-31.13> `+<Main@31.10-31.11> (BindVar<Main@31.8-31.9> x)) (BindVar<Main@31.12-31.13> y)) (App<Main@31.16-31.21> (App<Main@31.16-31.21> `f<Main@31.16-31.17> `x<Main@31.18-31.19>) `y<Main@31.20-31.21>)..
+
+ Def<Main@34.8-34.19> f
+  |<Main@34.8-34.19> `f<Main@34.8-34.9> (Lam<Main@34.13-34.14> w()x (Implicit<Main@34.13-34.14> F) `x<Main@34.18-34.19>)..
+
+ Def<Main@37.9-37.16> f
+  |<Main@37.9-37.16> (App<Main@37.9-37.12> `f<Main@37.9-37.10> (Implicit<Main@37.11-37.12> T)) (App<Main@37.15-37.16> `fromInteger<Main@37.15-37.16> (Prim<Main@37.15-37.16> BI 1))..
+
+ Claim<Main@40.9-40.54><Main@40.29-40.54><Main@40.29-40.30> wpublic total f (Pi<Main@40.33-40.54> wauto_ (App<Main@40.33-40.39> `Show<Main@40.33-40.37> (BindVar<Main@40.38-40.39> a)) (Pi<Main@40.43-40.54> w()_ (BindVar<Main@40.43-40.44> a) (Prim<Main@40.48-40.54> PrT String))).
+
+ Data<Main@43.9-43.27><Main@43.9-43.27>-T(Type<Main@43.9-43.17>)
+  :<Main@43.18-43.19><Main@43.18-43.19>A `T<Main@43.14-43.15>
+  :<Main@43.22-43.27><Main@43.22-43.23>B (Pi<Main@43.24-43.27> w()_ (Prim<Main@43.24-43.27> PrT Int) `T<Main@43.14-43.15>)..
+
+ Data<Main@46.9-46.62><Main@46.9-46.62>-T(Pi<Main@46.18-46.30> w()_ (Type<Main@46.18-46.22>) (Type<Main@46.26-46.30>))
+  :<Main@46.39-46.46><Main@46.39-46.40>A (App<Main@46.43-46.46> `T<Main@46.43-46.44> (BindVar<Main@46.45-46.46> a))
+  :<Main@46.48-46.60><Main@46.48-46.49>B (Pi<Main@46.52-46.60> w()_ (BindVar<Main@46.52-46.53> a) (App<Main@46.57-46.60> `T<Main@46.57-46.58> (BindVar<Main@46.59-46.60> a)))..
+
+ Def<Main@49.9-49.21> f
+  |<Main@49.9-49.21> (App<Main@49.9-49.17> `f<Main@49.9-49.10> (Default<Main@49.13-49.14> (App<Main@49.12-49.16> (App<Main@49.12-49.14> `NS[Builtin]MkPair<Main@49.13-49.14> (BindVar<Main@49.12-49.13> x)) (BindVar<Main@49.15-49.16> y)) (App<Main@49.12-49.16> (App<Main@49.12-49.14> `NS[Builtin]Pair<Main@49.13-49.14> (BindVar<Main@49.12-49.13> x)) (BindVar<Main@49.15-49.16> y)) (App<Main@49.12-49.16> (App<Main@49.12-49.14> `NS[Builtin]MkPair<Main@49.13-49.14> (BindVar<Main@49.12-49.13> x)) (BindVar<Main@49.15-49.16> y)))) `x<Main@49.20-49.21>..
+
+ Def<Main@52.9-52.16> f
+  |<Main@52.9-52.16> (App<Main@52.9-52.12> `f<Main@52.9-52.10> (App<Main@52.11-52.12> `fromInteger<Main@52.11-52.12> (Prim<Main@52.11-52.12> BI 1))) (App<Main@52.15-52.16> `fromInteger<Main@52.15-52.16> (Prim<Main@52.15-52.16> BI 2))..
+
+ Def<Main@55.9-55.20> f
+  |<Main@55.9-55.20> (App<Main@55.9-55.16> (Named<Main@55.9-55.16> n `f<Main@55.9-55.10> (BindVar<Main@55.12-55.13> n)) (BindVar<Main@55.15-55.16> x)) `n<Main@55.19-55.20>..
+
+ Data<Main@58.9-58.54><Main@58.9-58.54>-T(Pi<Main@58.16-58.17> w()_ (Type<Main@58.9-58.21>) (Pi<Main@58.18-58.19> w()_ (Type<Main@58.9-58.21>) (Type<Main@58.9-58.21>)))
+  :<Main@58.22-58.38><Main@58.22-58.23>A (Pi<Main@58.24-58.29> w()_ (App<Main@58.25-58.28> `f<Main@58.25-58.26> (BindVar<Main@58.27-58.28> a)) (Pi<Main@58.30-58.38> w()_ (App<Main@58.31-58.37> `List<Main@58.31-58.35> (BindVar<Main@58.36-58.37> b)) (App<Main@58.9-58.21> (App<Main@58.9-58.21> `T<Main@58.14-58.15> (BindVar<Main@58.16-58.17> a)) (BindVar<Main@58.18-58.19> n))))
+  :<Main@58.41-58.42><Main@58.41-58.42>B (App<Main@58.9-58.21> (App<Main@58.9-58.21> `T<Main@58.14-58.15> (BindVar<Main@58.16-58.17> a)) (BindVar<Main@58.18-58.19> n))
+  :<Main@58.45-58.54><Main@58.45-58.50>:*: (Pi<Main@58.51-58.52> w()_ (BindVar<Main@58.51-58.52> a) (Pi<Main@58.53-58.54> w()_ (BindVar<Main@58.53-58.54> n) (App<Main@58.9-58.21> (App<Main@58.9-58.21> `T<Main@58.14-58.15> (BindVar<Main@58.16-58.17> a)) (BindVar<Main@58.18-58.19> n))))..
+
+ Data<Main@61.9-61.56><Main@61.17-61.56>private T(Type<Main@61.26-61.30>)
+  :<Main@61.39-61.54><Main@61.39-61.40>A (Pi<Main@61.46-61.54> w()_ (Prim<Main@61.46-61.49> PrT Int) `T<Main@61.53-61.54>)
+  :<Main@61.39-61.54><Main@61.42-61.43>C (Pi<Main@61.46-61.54> w()_ (Prim<Main@61.46-61.49> PrT Int) `T<Main@61.53-61.54>)..
+
+ Claim<Main@64.9-64.16><Main@64.9-64.16><Main@64.9-64.10> wprivate f (Prim<Main@64.13-64.16> PrT Int)
+ Def<Main@64.18-64.42> f
+  |<Main@64.18-64.42> `f<Main@64.18-64.19> (Case<Main@64.22-64.42> `x<Main@64.27-64.28> (Implicit<Main@64.22-64.42> F))
+  |<Main@64.34-64.40> (BindVar<Main@64.34-64.35> y) `y<Main@64.39-64.40>..
+ Claim<Main@64.44-64.68><Main@64.44-64.68><Main@64.44-64.45> wprivate g (Pi<Main@64.48-64.68> w()_ (BindVar<Main@64.48-64.49> a) (Pi<Main@64.53-64.68> w{}b (Type<Main@64.58-64.62>) `b<Main@64.67-64.68>)).
+
+ Def<Main@67.9-67.35> f
+  |<Main@67.9-67.35> (App<Main@67.9-67.26> (App<Main@67.9-67.26> `f<Main@67.9-67.10> (App<Main@67.12-67.15> `S<Main@67.12-67.13> (BindVar<Main@67.14-67.15> n))) (App<Main@67.18-67.25> (App<Main@67.18-67.25> `::<Main@67.20-67.22> (BindVar<Main@67.18-67.19> x)) (BindVar<Main@67.23-67.25> xs))) (App<Main@67.29-67.35> (App<Main@67.29-67.31> `::<Main@67.29-67.30> `n<Main@67.30-67.31>) (App<Main@67.31-67.35> (App<Main@67.31-67.34> `::<Main@67.31-67.32> `x<Main@67.33-67.34>) `Nil<Main@67.34-67.35>))..
+
+ Def<Main@70.9-70.20> <+>
+  |<Main@70.9-70.20> (App<Main@70.9-70.16> (App<Main@70.9-70.16> `<+><Main@70.11-70.14> (BindVar<Main@70.9-70.10> x)) (BindVar<Main@70.15-70.16> y)) `x<Main@70.19-70.20>..
+
+ Def<Main@73.9-73.23> f
+  |!<Main@73.9-73.23> (App<Main@73.9-73.12> `f<Main@73.9-73.10> (BindVar<Main@73.11-73.12> x))..
+
+ Def<Main@76.9-76.29> f
+  |<Main@76.9-76.29> (App<Main@76.9-76.23> (Auto<Main@76.9-76.23> `f<Main@76.9-76.10> (BindVar<Main@76.13-76.14> x)) (As<Main@76.16-76.23><Main@76.16-76.17> n (App<Main@76.19-76.22> `S<Main@76.19-76.20> (Implicit<Main@76.21-76.22> T)))) (App<Main@76.26-76.29> `x<Main@76.26-76.27> `n<Main@76.28-76.29>)..
+
+ Claim<Main@79.9-79.41><Main@79.24-79.41><Main@79.24-79.25> wexport inline f (Pi<Main@79.28-79.41> wauto_ (Pi<Main@79.29-79.35> w()_ (BindVar<Main@79.29-79.30> a) (BindVar<Main@79.34-79.35> b)) (BindVar<Main@79.40-79.41> a)).
+
+ Claim<Main@82.9-82.36><Main@82.9-82.36><Main@82.9-82.10> wprivate f (Pi<Main@82.13-82.36> w()_ (App<Main@82.13-82.16> `f<Main@82.13-82.14> (BindVar<Main@82.15-82.16> a)) (Pi<Main@82.20-82.36> w()f (BindVar<Main@82.25-82.26> b) (First<Main@82.31-82.36> (App<Main@82.31-82.36> (App<Main@82.31-82.36> `===<Main@82.31-82.36> `f<Main@82.31-82.32>) `f<Main@82.35-82.36>) (App<Main@82.31-82.36> (App<Main@82.31-82.36> `~=~<Main@82.31-82.36> `f<Main@82.31-82.32>) `f<Main@82.35-82.36>)))).
+
+ Claim<Main@85.9-85.23><Main@85.9-85.23><Main@85.9-85.10> wprivate f (Pi<Main@85.13-85.23> w()_ `Nat<Main@85.13-85.16> `Nat<Main@85.20-85.23>)
+ Def<Main@85.25-85.32> f
+  |<Main@85.25-85.32> (App<Main@85.25-85.28> `f<Main@85.25-85.26> `Z<Main@85.27-85.28>) `Z<Main@85.31-85.32>
+  |<Main@85.34-85.73> (App<Main@85.34-85.41> `f<Main@85.34-85.35> (App<Main@85.37-85.40> `S<Main@85.37-85.38> (BindVar<Main@85.39-85.40> n))) (Local<Main@85.50-85.66>
+ Claim<Main@85.50-85.57><Main@85.50-85.57><Main@85.50-85.51> wprivate g `Nat<Main@85.54-85.57>
+ Def<Main@85.59-85.66> g
+  |<Main@85.59-85.66> `g<Main@85.59-85.60> (App<Main@85.63-85.66> `f<Main@85.63-85.64> `n<Main@85.65-85.66>).. `g<Main@85.72-85.73>)..
+
+ Claim<Main@88.9-88.50><Main@88.45-88.50><Main@88.45-88.46> wprivate covering noinline tcinline macro f (BindVar<Main@88.49-88.50> a).
+
+ Data<Main@91.9-91.60><Main@91.31-91.60>public partial T(Type<Main@91.40-91.44>)
+  :<Main@91.53-91.58><Main@91.53-91.54>A `T<Main@91.57-91.58>..
+
+ Claim<Main@94.9-94.22><Main@94.17-94.22><Main@94.17-94.18> 0private hint f (BindVar<Main@94.21-94.22> a).

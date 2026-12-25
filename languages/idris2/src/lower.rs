@@ -38,6 +38,7 @@ mod desugar;
 mod dpair;
 mod hole;
 mod number;
+mod quote;
 mod show;
 mod strings;
 mod tables;
@@ -1201,7 +1202,8 @@ impl LowerCtx {
             self.register_fixities(&top_decls);
         }
         let end = root.span.end.offset + 1;
-        Ok(desugar::desugar(root.clone(), end, &self.fixities))
+        let module = self.module_path.0.join(".");
+        Ok(desugar::desugar(root.clone(), &module, end, &self.fixities))
     }
 
     /// Register a constructor of this module under its qualified symbol; the tag is the
@@ -2553,6 +2555,14 @@ impl LowerCtx {
                     bool_lit(false),
                     bool_lit(true),
                 )));
+            }
+            "showParens" if args.len() >= 2 => {
+                let [is_wrapped, s] = [0, 1].map(|i| args[i].expr.clone());
+                let text = self.fresh.fresh("_s");
+                let open = prim(PrimOp::Append, vec![str_lit("("), var(&text)]);
+                let wrapped = prim(PrimOp::Append, vec![open, str_lit(")")]);
+                let value = if_else(is_wrapped, wrapped, var(&text));
+                return Some(TypedExpr::text(let_in(&text, s, value)));
             }
             "delay" if !args.is_empty() => {
                 // The argument is computed before the call.
@@ -5708,7 +5718,7 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
         | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst" | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
-        "the" | "const" | "cong" | "minus" => 2,
+        "the" | "const" | "cong" | "minus" | "showParens" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,
         _ => return text::arity(raw),
