@@ -1,6 +1,6 @@
 # ADR 0299: Haskell の `BlockArguments` に対応する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
