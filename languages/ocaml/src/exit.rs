@@ -3,7 +3,7 @@
 
 use crate::externs::{EXIT, OPEN_OUT, PREDEF_EXCEPTIONS, PUT_STDERR, predef_exception};
 use crate::files::{DO_AT_EXIT, module_of};
-use crate::lower::{TAG_TUPLE3, builtin_ctors, flat_items, module_externs, nested_structs};
+use crate::lower::{TAG_TUPLE3, again, builtin_ctors, flat_items, module_externs, nested_structs};
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect,
     FrontendValType, PrimOp,
@@ -15,6 +15,7 @@ use mimoid_lang_common::ir::{
 };
 use mimoid_lang_common::names::{ModulePath, generated_symbol, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
+use std::collections::BTreeSet;
 
 /// The exit code for the exception that ended the program, after its message.
 const UNCAUGHT: &str = "ocaml_uncaught";
@@ -58,7 +59,11 @@ pub(crate) fn entry(init: &str) -> FrontendFunc {
 
 /// What [`add_functions`] needs to know of the source `cst` of the module `path`, one item in a
 /// line: the source is gone when the whole program is put together (ADR 0073).
-pub(crate) fn facts(path: &ModulePath, cst: &CstNode) -> Option<FrontendExpr> {
+pub(crate) fn facts(
+    path: &ModulePath,
+    cst: &CstNode,
+    symbol_of: &dyn Fn(&str) -> String,
+) -> Option<FrontendExpr> {
     let mut lines = Vec::new();
     if module_externs(path, cst)
         .iter()
@@ -66,7 +71,7 @@ pub(crate) fn facts(path: &ModulePath, cst: &CstNode) -> Option<FrontendExpr> {
     {
         lines.push(OPEN_OUT.to_owned());
     }
-    declared(path, cst.child_rule("Structure"), &mut lines);
+    declared(path, cst.child_rule("Structure"), symbol_of, &mut lines);
     (!lines.is_empty()).then(|| str_lit(lines.join("\n")))
 }
 
@@ -278,18 +283,42 @@ fn shapes(facts: &[(usize, String)], mods: &[FrontendCoreModule]) -> Vec<Excepti
 
 /// The exceptions that a structure declares: the name in the message, the symbol and the shapes
 /// of the arguments.
-fn declared(path: &ModulePath, body: Option<&CstNode>, out: &mut Vec<String>) {
+fn declared(
+    path: &ModulePath,
+    body: Option<&CstNode>,
+    symbol_of: &dyn Fn(&str) -> String,
+    out: &mut Vec<String>,
+) {
     let items = flat_items(body);
+    let mut known = BTreeSet::new();
     for si in &items {
-        let Some(name) = si
-            .child_rule("LocalStructureItem")
-            .and_then(|l| l.child_rule("SigExceptionDecl"))
+        let Some(lsi) = si.child_rule("LocalStructureItem") else {
+            continue;
+        };
+        let extension = lsi.child_rule("StrTypeExtension");
+        let added = extension.map(|e| e.child_rules("ExtConstructor"));
+        let added = added.into_iter().flatten().filter_map(|c| {
+            c.child_rule("ConstrIdent")
+                .or_else(|| c.child_rule("ConstructorDecl")?.child_rule("ConstrIdent"))
+        });
+        let alias = lsi.child_rule("StrExceptionDecl");
+        let alias = alias.and_then(|e| e.child_rule("ConstrIdent"));
+        for name in added.chain(alias) {
+            known.insert(name.collect_text().trim().to_owned());
+        }
+        let Some(name) = lsi
+            .child_rule("SigExceptionDecl")
             .and_then(|e| e.child_rule("ConstrIdent"))
         else {
             continue;
         };
         let name = name.collect_text().trim().to_owned();
-        let symbol = qualified_symbol(path, &name);
+        let symbol = if known.insert(name.clone()) {
+            qualified_symbol(path, &name)
+        } else {
+            qualified_symbol(path, &again(&name, lsi.span.start.offset))
+        };
+        let symbol = symbol_of(&symbol);
         let args: String = si
             .find_first("ConstructorArguments")
             .map(|a| a.child_rules("AtomicType"))
@@ -305,6 +334,6 @@ fn declared(path: &ModulePath, body: Option<&CstNode>, out: &mut Vec<String>) {
         out.push(format!("{}.{name}\t{symbol}\t{args}", path.dotted()));
     }
     for (name, body) in nested_structs(&items) {
-        declared(&path.child(&name), body, out);
+        declared(&path.child(&name), body, symbol_of, out);
     }
 }

@@ -1,7 +1,9 @@
 //! CST -> `FrontendCoreModule` lowering for OCaml 5 via `libpeghs` (`OCaml.hpeg`).
 
+mod ctors;
 mod labelled;
 
+pub(crate) use ctors::{again, library_modules, record, variant};
 #[cfg(test)]
 pub(crate) use labelled::signature_labels;
 
@@ -31,7 +33,7 @@ use mimoid_lang_common::ir::{
     str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
-use mimoid_lang_common::labels::{LabelType, ParamLabel};
+use mimoid_lang_common::labels::{LabelType, ParamLabel, Space};
 use mimoid_lang_common::lazy_value::{self, RecValues};
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, derived_symbol,
@@ -41,7 +43,7 @@ use mimoid_lang_common::peghs::{
     CstNode, PeghsGrammar, Pos, unknown_module, unresolved_name, unsupported_declaration,
 };
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -481,10 +483,10 @@ fn lib_contexts(
                 let at = name_offset(pd);
                 ctx.define(&name, at, info.arity);
                 index.insert(ctx.def_sym(&name, at), (me, LibDef::Extern(pd)));
+            } else if has_exceptions(lsi) {
+                ctx.define_exceptions(lsi);
             } else if let Some(path) = lsi.child_rule("OpenDecl").and_then(plain_module_path) {
                 ctx.bring_names_of(&path);
-            } else if let Some(td) = lsi.child_rule("TypeDecls") {
-                ctx.define_records(td);
             } else if let Some((name, body)) = nested_struct(lsi) {
                 nested.push((name, body, ctx.frames.clone()));
             }
@@ -521,7 +523,7 @@ pub(crate) fn library_types(index: usize) -> Result<Vec<String>, String> {
         let items = flat_items(st);
         let mut ctx = LowerCtx::new(path.clone(), at, Rc::default());
         ctx.register_items(&items);
-        out.extend(ctx.ctor_order.take().iter().map(|ctors| ctors.join(" ")));
+        out.extend(ctx.ctor_order.take());
         for (name, body) in nested_structs(&items) {
             walk(&path.child(&name), body, at, out);
         }
@@ -566,6 +568,7 @@ fn add_library(
     }
     let full_env = Rc::new(full_env);
     let lib_externs = Rc::new(lib_meta_extern_map(&lib));
+    let program = Rc::new(OnceCell::from(ctors::Program::new(env)));
     let mut ctxs: Vec<LibCtx> = Vec::new();
     let mut index: BTreeMap<String, (usize, LibDef)> = BTreeMap::new();
     let mut loaded_mods: BTreeSet<usize> = BTreeSet::new();
@@ -598,6 +601,7 @@ fn add_library(
                 full_env.clone(),
             );
             ctx.lib_externs = lib_externs.clone();
+            ctx.program = program.clone();
             ctx.file.clone_from(&m.file);
             lib_contexts(
                 &m.file,
@@ -789,6 +793,11 @@ pub fn collect_interface(
     if path.extension().is_some_and(|e| e == "mli") {
         hide_records(&module, st, &mut modules);
     }
+    if let Some(top) = modules.iter_mut().find(|m| m.path == module) {
+        let cells = cell_keys(cst).into_iter();
+        top.labels
+            .extend(cells.map(|key| (key, LabelType::Unknown)));
+    }
     Ok(ModuleInterface {
         input_index,
         modules,
@@ -868,19 +877,7 @@ fn collect_module(
             public: true,
         })
         .collect();
-    let mut ctor_exports: Vec<ExportedName> = ctx
-        .known_ctors
-        .iter()
-        .map(|(name, (symbol, tag, arity))| ExportedName {
-            name: name.clone(),
-            symbol: symbol.clone(),
-            kind: NameKind::Constructor {
-                tag: *tag,
-                arity: *arity,
-            },
-            public: true,
-        })
-        .collect();
+    let mut ctor_exports = ctx.exception_exports();
     let mut field_exports = ctx.field_exports();
     let mut local_aliases = outer_aliases.clone();
     let mut exported_aliases = Vec::new();
@@ -918,7 +915,8 @@ fn collect_module(
                 ctx.push_names_of(m);
             } else if let Some(td) = lsi.child_rule("TypeDecls") {
                 ctx.note_types(td);
-                ctx.define_records(td);
+            } else if has_exceptions(lsi) {
+                ctx.define_exceptions(lsi);
             } else if nested_struct(lsi).is_some() {
                 nested_scopes.push(ctx.frames.clone());
             }
@@ -1133,6 +1131,13 @@ fn collect_functor_inst(
             )?;
         }
     }
+    if def.of_library {
+        // The program does not see the types inside the functor.
+        let constructor = Space::Constructor.key("");
+        for entry in out.iter_mut().filter(|e| e.path.0.starts_with(&target.0)) {
+            entry.labels.retain(|k, _| !k.starts_with(&constructor));
+        }
+    }
     if let Some(declared) = def.declared_entry(target)
         && let Some(entry) = out.iter_mut().find(|e| e.path == *target)
     {
@@ -1213,8 +1218,13 @@ pub fn compile_source_text(
     let uses = files::used_inputs(cst, &module, env);
     let mut roots = module_roots(cst);
     roots.extend(user_functor_roots());
+    let program = ctors::Program::new(env);
     let (env, lib) = stdlib::with_library_meta(env, &roots)?;
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env));
+    ctx.program = Rc::new(OnceCell::from(program));
+    if let Some(collision) = ctx.program().collision() {
+        return Err(collision);
+    }
     ctx.lib_externs = Rc::new(lib_meta_extern_map(&lib));
     ctx.latin1 = src.encoding == SourceEncoding::Latin1;
     ctx.file = src.path.display().to_string();
@@ -1227,8 +1237,11 @@ pub fn compile_source_text(
         return Err(gate::report(&forms, known, &ctx.file));
     }
     lowered?;
+    if let Some(collision) = ctx.program().collision() {
+        return Err(collision);
+    }
     ctx.push_file_init(uses);
-    if let Some(facts) = exit::facts(&ctx.module_path, cst) {
+    if let Some(facts) = exit::facts(&ctx.module_path, cst, &|s| ctx.exception_symbol(s)) {
         let name = ctx.gen_sym(exit::FACTS);
         ctx.funcs.push(simple_fn(name, false, Vec::new(), facts));
     }
@@ -1828,10 +1841,14 @@ impl TypedExpr {
 /// A record type.
 #[derive(Debug, Clone)]
 struct RecordDef {
+    /// The symbol of the type.
+    decl: String,
+    /// The constructor of the values, by the names of the fields (ADR 0311).
     ctor: String,
     tag: u32,
+    /// In the order of their names, as a value holds them.
     fields: Vec<String>,
-    /// Whether each field is `mutable`: such a field holds a cell.
+    /// Whether each field holds a cell: it is `mutable` in some type with the same fields.
     mutable: Vec<bool>,
     /// Where its declaration starts.
     at: usize,
@@ -1853,13 +1870,19 @@ impl RecordDef {
     fn has_exactly(&self, labels: &[String]) -> bool {
         self.fields.len() == labels.len() && labels.iter().all(|l| self.fields.contains(l))
     }
+}
 
-    /// The record of a constructor `A of { .. }`: only `A { .. }` makes one.
-    fn is_inline(&self) -> bool {
-        self.ctor
-            .rsplit_once(RECORD_CTOR)
-            .is_some_and(|(_, name)| name.starts_with(|c: char| c.is_ascii_uppercase()))
-    }
+/// An exception, or a constructor that `+=` adds.
+#[derive(Debug, Clone)]
+struct ExceptionDef {
+    name: String,
+    /// The symbol of its declaration.
+    symbol: String,
+    arity: usize,
+    /// Where its declaration starts.
+    at: usize,
+    /// The module that declares it.
+    home: ModulePath,
 }
 
 /// Starts the name of the constructor of a record type.
@@ -1880,16 +1903,21 @@ struct LowerCtx {
     ctors: CtorRegistry,
     funcs: Vec<FrontendFunc>,
     fresh: Fresh,
-    /// Constructors of this module: source name -> (symbol, tag, arity).
-    known_ctors: BTreeMap<String, (String, u32, usize)>,
+    /// The exceptions of this module and of the modules around it, in the order written.
+    exceptions: Vec<ExceptionDef>,
+    /// Those of the expressions around the current one, with the number of `opens` before each.
+    local_exceptions: Vec<(usize, ExceptionDef)>,
+    /// What the place of a constructor says about it, by the offset of its name. The lowering of
+    /// the constructor takes it out.
+    wants: Rc<RefCell<BTreeMap<usize, ctors::Want>>>,
+    /// What the names of all inputs say together, one for all copies.
+    program: Rc<OnceCell<ctors::Program>>,
     records: Vec<RecordDef>,
     /// The record types of the inner modules that are done.
     seen_records: Vec<RecordDef>,
     /// The nested modules of this file that are not defined yet: a name before them means
     /// another module.
     later_modules: BTreeSet<ModulePath>,
-    /// The type of the record literal or pattern that is the argument of `A of { .. }`.
-    inline: Option<RecordDef>,
     fn_ret_float: BTreeMap<String, bool>,
     module_path: ModulePath,
     input_index: usize,
@@ -1935,9 +1963,9 @@ struct LowerCtx {
     parens: Option<(usize, Pos)>,
     /// The forms of the file that are not known, one set for all copies.
     forms: Rc<RefCell<FormErrors>>,
-    /// The constructors of each type that is not an exception, in the order written, one list
-    /// for all copies (ADR 0286).
-    ctor_order: Rc<RefCell<Vec<Vec<String>>>>,
+    /// The types of the file, as [`compare::add_functions`] reads them, one list for all copies
+    /// (ADR 0286).
+    ctor_order: Rc<RefCell<Vec<String>>>,
     /// The labels of the functions of the file, one table for all copies (ADR 0314).
     labels: Rc<RefCell<labelled::LabelTable>>,
     /// Whether the code is the body of a functor of the standard library.
@@ -1962,7 +1990,8 @@ struct Frame {
     /// The modules of `open` and `include`.
     modules: Vec<(usize, ModulePath)>,
     /// The record types.
-    records: Vec<(usize, RecordDef)>,
+    /// The exceptions, and the constructors that `+=` adds.
+    exceptions: Vec<(usize, ExceptionDef)>,
     len: usize,
     /// The number of steps that the expression being lowered sees.
     seen: usize,
@@ -1994,24 +2023,24 @@ impl Frame {
             .or_else(|| def.map(|(_, sym, arity)| (sym.clone(), *arity)))
     }
 
-    /// The latest record type among the steps seen that satisfies `pred` (ADR 0287).
-    fn find_record(
+    /// The latest exception `name` among the steps seen (ADR 0311).
+    fn find_exception(
         &self,
-        pred: impl Fn(&RecordDef) -> bool,
-        of_module: impl Fn(&ModulePath) -> Option<RecordDef>,
-    ) -> Option<RecordDef> {
+        name: &str,
+        of_module: impl Fn(&ModulePath) -> Option<(String, usize)>,
+    ) -> Option<(String, usize)> {
         let own = self
-            .records
+            .exceptions
             .iter()
             .rev()
-            .find(|(at, r)| *at < self.seen && pred(r));
+            .find(|(at, e)| *at < self.seen && e.name == name);
         self.modules
             .iter()
             .rev()
             .filter(|(at, _)| *at < self.seen)
-            .take_while(|(at, _)| own.is_none_or(|r| r.0 < *at))
+            .take_while(|(at, _)| own.is_none_or(|e| e.0 < *at))
             .find_map(|(_, m)| of_module(m))
-            .or_else(|| own.map(|(_, r)| r.clone()))
+            .or_else(|| own.map(|(_, e)| (e.symbol.clone(), e.arity)))
     }
 }
 
@@ -2056,11 +2085,13 @@ impl LowerCtx {
             ctors,
             funcs: Vec::new(),
             fresh: Fresh::with_prefix(generated_symbol(&module_path, input_index, "")),
-            known_ctors: BTreeMap::new(),
+            exceptions: Vec::new(),
+            local_exceptions: Vec::new(),
+            wants: Rc::default(),
+            program: Rc::default(),
             records: Vec::new(),
             seen_records: Vec::new(),
             later_modules: BTreeSet::new(),
-            inline: None,
             fn_ret_float: BTreeMap::new(),
             module_path,
             input_index,
@@ -2270,20 +2301,41 @@ impl LowerCtx {
         }
     }
 
-    /// The record types that `decl` declares come into scope.
-    fn define_records(&mut self, decl: &CstNode) {
-        let at = decl.span.start.offset;
-        let new: Vec<RecordDef> = self
-            .records
+    /// The exceptions that `lsi` declares come into scope.
+    fn define_exceptions(&mut self, lsi: &CstNode) {
+        let at = lsi.span.start.offset;
+        let new: Vec<ExceptionDef> = self
+            .exceptions
             .iter()
-            .filter(|r| r.at == at && r.home == self.module_path && !r.is_inline())
+            .filter(|e| e.at == at && e.home == self.module_path)
             .cloned()
             .collect();
-        for r in new {
+        for e in new {
             let frame = self.frame();
             let at = frame.step();
-            frame.records.push((at, r));
+            frame.exceptions.push((at, e));
         }
+    }
+
+    /// The exceptions of this module, the last one of each name.
+    fn exception_exports(&self) -> Vec<ExportedName> {
+        let own = self
+            .exceptions
+            .iter()
+            .filter(|e| e.home == self.module_path);
+        let latest: BTreeMap<&str, &ExceptionDef> = own.map(|e| (e.name.as_str(), e)).collect();
+        latest
+            .into_values()
+            .map(|e| ExportedName {
+                name: e.name.clone(),
+                symbol: e.symbol.clone(),
+                kind: NameKind::Constructor {
+                    tag: mimoid_lang_common::ir::ctor_hash(&e.symbol),
+                    arity: e.arity,
+                },
+                public: true,
+            })
+            .collect()
     }
 
     fn push_names_of(&mut self, module: ModulePath) {
@@ -2409,12 +2461,9 @@ impl LowerCtx {
     }
 
     fn into_module(mut self) -> FrontendCoreModule {
-        let types: Vec<String> = self
-            .ctor_order
-            .take()
-            .iter()
-            .map(|ctors| ctors.join(" "))
-            .collect();
+        let types = self.ctor_order.take();
+        let types: BTreeSet<String> = types.into_iter().collect();
+        let types: Vec<String> = types.into_iter().collect();
         if !types.is_empty() {
             // A space keeps the name apart from every name of a program.
             let name = format!("{} {}", self.gen_sym(""), compare::CTOR_ORDER);
@@ -2456,7 +2505,6 @@ impl LowerCtx {
         let saved_path = std::mem::replace(&mut self.module_path, inner);
         let saved_fns = std::mem::take(&mut self.module_fns);
         let saved_shadow = std::mem::take(&mut self.shadow);
-        let saved_ctors = self.known_ctors.clone();
         let saved_opens = self.opens.len();
         let saved_aliases = self.aliases.clone();
         let saved_records = self.records.len();
@@ -2466,7 +2514,6 @@ impl LowerCtx {
         self.module_path = saved_path;
         self.module_fns = saved_fns;
         self.shadow = saved_shadow;
-        self.known_ctors = saved_ctors;
         self.opens.truncate(saved_opens);
         self.aliases = saved_aliases;
         self.seen_records
@@ -2496,17 +2543,7 @@ impl LowerCtx {
                 public: true,
             })
             .collect();
-        for (name, (symbol, tag, arity)) in &self.known_ctors {
-            names.push(ExportedName {
-                name: name.clone(),
-                symbol: symbol.clone(),
-                kind: NameKind::Constructor {
-                    tag: *tag,
-                    arity: *arity,
-                },
-                public: true,
-            });
-        }
+        names.extend(self.exception_exports());
         names.extend(self.field_exports());
         for (n, _) in nested_structs(nested_items) {
             names.push(ExportedName {
@@ -2613,6 +2650,16 @@ impl LowerCtx {
 
     /// Lower the body of a module that is not written at the path `target`: the argument or the
     /// result of a functor, or a module in an expression. `outer` holds the values it sees.
+    /// The frames of the module, and one of the `let exception`s around this expression.
+    fn frames_in_expression(&self) -> Vec<Frame> {
+        let mut frame = Frame::default();
+        for (_, e) in &self.local_exceptions {
+            let at = frame.step();
+            frame.exceptions.push((at, e.clone()));
+        }
+        self.frames.iter().cloned().chain([frame]).collect()
+    }
+
     fn lower_module_body_at(
         &mut self,
         target: &ModulePath,
@@ -2622,10 +2669,10 @@ impl LowerCtx {
         outer: &[Frame],
     ) -> Result<(), String> {
         let saved_frames = std::mem::replace(&mut self.frames, with_new_frame(outer));
+        let saved_exceptions = std::mem::take(&mut self.local_exceptions);
         let saved_path = std::mem::replace(&mut self.module_path, target.clone());
         let saved_fns = std::mem::take(&mut self.module_fns);
         let saved_shadow = std::mem::take(&mut self.shadow);
-        let saved_ctors = self.known_ctors.clone();
         let saved_opens = self.opens.len();
         let saved_aliases = std::mem::replace(&mut self.aliases, body_aliases);
         let saved_records = self.records.len();
@@ -2654,11 +2701,11 @@ impl LowerCtx {
         self.module_path = saved_path;
         self.module_fns = saved_fns;
         self.shadow = saved_shadow;
-        self.known_ctors = saved_ctors;
         self.opens.truncate(saved_opens);
         self.aliases = saved_aliases;
         self.seen_records
             .extend(self.records.drain(saved_records..));
+        self.local_exceptions = saved_exceptions;
         extend_name_env(&mut self.env, vec![entry]);
         res
     }
@@ -2789,6 +2836,7 @@ impl LowerCtx {
         let Some(item) = si.children.iter().find(|c| !c.is_token) else {
             return Ok(());
         };
+        self.define_exceptions(item);
         match item.kind.as_str() {
             "LetBindings" => match item.child_rule("LetBindingsNoExt") {
                 Some(lbn) if lbn.has_token("rec") => {
@@ -2853,7 +2901,6 @@ impl LowerCtx {
                     }
                     "TypeDecls" => {
                         self.note_types(decl);
-                        self.define_records(decl);
                         Ok(())
                     }
                     "StrTypeExtension" | "StrExceptionDecl" | "SigExceptionDecl"
@@ -2915,51 +2962,59 @@ impl LowerCtx {
     /// Register the types, exceptions and extensions of `lsi`. With `flatten_modules` (a `let
     /// module` structure), those of a module binding's structure are registered in this module.
     fn register_local_structure_item(&mut self, lsi: &CstNode, flatten_modules: bool) {
+        let at = lsi.span.start.offset;
         if let Some(td) = lsi.child_rule("TypeDecls") {
             self.register_type_decls(td);
         }
         if let Some(ste) = lsi.child_rule("StrTypeExtension") {
-            for ec in ste.find_all("ExtConstructor") {
+            for ec in ste.child_rules("ExtConstructor") {
+                let alias = ec.child_rule("ConstrLongident");
                 if let Some(cd) = ec.child_rule("ConstructorDecl") {
-                    self.register_constructor_decl(cd);
+                    self.register_exception_decl(cd, at, flatten_modules);
+                } else if let (Some(ci), Some(target)) = (ec.child_rule("ConstrIdent"), alias) {
+                    self.register_exception_alias(ci, target, at, flatten_modules);
                 }
             }
         }
-        if let Some(sed) = lsi.child_rule("SigExceptionDecl")
-            && let Some(ci) = sed.child_rule("ConstrIdent")
-        {
-            let cname = ci.collect_text().trim().to_owned();
-            let arity = sed
-                .child_rule("GeneralizedArgs")
-                .and_then(|ga| ga.child_rule("ConstructorArguments"))
-                .map(|ca| ca.child_rules("AtomicType").len())
-                .unwrap_or(0);
-            self.register_ctor(cname, arity);
+        if let Some(sed) = lsi.child_rule("SigExceptionDecl") {
+            self.register_exception_decl(sed, at, flatten_modules);
         }
+        // `exception X = Y`: `X` names the constructor `Y` (ADR 0064), such as the exceptions of
+        // the compiler that `stdlib.ml` exports again.
         if let Some(sed) = lsi.child_rule("StrExceptionDecl")
             && let Some(ci) = sed.child_rule("ConstrIdent")
+            && let Some(target) = sed.child_rule("ConstrLongident")
         {
-            // `exception X = Y`: `X` names the constructor `Y` (ADR 0064), such as the
-            // exceptions of the compiler that `stdlib.ml` exports again.
-            let cname = ci.collect_text().trim().to_owned();
-            let target = sed
-                .child_rule("ConstrLongident")
-                .map(|c| c.collect_text().trim().to_owned())
-                .unwrap_or_default();
-            let found = externs::predef_exception(&target)
-                .or_else(|| self.known_ctors.get(&target).cloned());
-            match found {
-                Some((sym, tag, arity)) => {
-                    self.ctors.register_fixed(sym.clone(), tag, arity);
-                    self.known_ctors.insert(cname, (sym, tag, arity));
-                }
-                None => self.register_ctor(cname, 1),
-            }
+            self.register_exception_alias(ci, target, at, flatten_modules);
         }
         if flatten_modules && let Some(mb) = lsi.child_rule("ModuleBinding") {
             for inner_lsi in mb.find_all("LocalStructureItem") {
                 self.register_local_structure_item(inner_lsi, true);
             }
+        }
+    }
+
+    /// Register the exception that `decl`, which has a name and arguments, declares.
+    fn register_exception_decl(&mut self, decl: &CstNode, at: usize, local: bool) {
+        let Some(name) = decl.child_rule("ConstrIdent") else {
+            return;
+        };
+        let name = name.collect_text().trim().to_owned();
+        self.register_inline_record(&name, decl);
+        self.register_exception(&name, constructor_decl_arity(decl), at, local);
+    }
+
+    fn register_exception_alias(
+        &mut self,
+        name: &CstNode,
+        target: &CstNode,
+        at: usize,
+        local: bool,
+    ) {
+        let name = name.collect_text().trim().to_owned();
+        match self.exception_of_alias(target.collect_text().trim()) {
+            Some((symbol, arity)) => self.push_exception(&name, symbol, arity, at, local),
+            None => self.register_exception(&name, 1, at, local),
         }
     }
 
@@ -2988,58 +3043,73 @@ impl LowerCtx {
         }
     }
 
-    fn register_record_fields(&mut self, ctor: String, lds: &CstNode, at: usize) {
-        let mut fields = Vec::new();
-        let mut mutable = Vec::new();
+    fn register_record_fields(&mut self, decl: String, lds: &CstNode, at: usize) {
+        let mut written = Vec::new();
         for ld in lds.child_rules("LabelDecl") {
             if let Some(lid) = ld.child_rule("Lid") {
-                mutable.push(ld.has_token("mutable"));
-                fields.push(lid.collect_text().trim().to_owned());
+                let name = lid.collect_text().trim().to_owned();
+                written.push((name, ld.has_token("mutable")));
             }
         }
-        let tag = self.ctors.get_or_register(&ctor, fields.len());
-        self.records.push(RecordDef {
+        if matches!(written.as_slice(), [(name, _)] if name == "contents") {
+            // It may be a `ref`, whose value is a cell.
+            return;
+        }
+        let order: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
+        let order = order.join(" ");
+        written.sort();
+        let (fields, mutable): (Vec<String>, Vec<bool>) = written.into_iter().unzip();
+        let (ctor, tag) = self.register_record(&fields);
+        self.ctor_order
+            .borrow_mut()
+            .push(format!("{} {tag} {order}", compare::RECORD));
+        let record = RecordDef {
+            decl,
             ctor,
             tag,
             fields,
             mutable,
             at,
             home: self.module_path.clone(),
-        });
+        };
+        self.records.push(self.with_cells(record));
+    }
+
+    /// `record` with the fields that hold a cell in some type of the program.
+    fn with_cells(&self, mut record: RecordDef) -> RecordDef {
+        for (field, mutable) in record.fields.iter().zip(&mut record.mutable) {
+            *mutable |= self.is_cell(&record.ctor, field);
+        }
+        record
     }
 
     fn register_non_empty_type_kind(&mut self, tname: &str, netk: &CstNode, at: usize) {
         if let Some(cds) = netk.child_rule("ConstructorDecls") {
-            let manifest = netk
-                .child_rule("CoreType")
-                .and_then(|ct| self.manifest_module(&ct.collect_text()));
             let mut order = Vec::new();
             for cd in cds.child_rules("ConstructorDecl") {
-                order.extend(match &manifest {
-                    Some(m) => self.register_manifest_ctor(m, cd),
-                    None => self.register_constructor_decl(cd),
-                });
+                order.extend(self.register_constructor_decl(cd));
             }
             if !order.is_empty() {
-                self.ctor_order.borrow_mut().push(order);
+                let types = format!("{} {}", compare::VARIANT, order.join(" "));
+                self.ctor_order.borrow_mut().push(types);
             }
         } else if let Some(lds) = netk.child_rule("LabelDecls") {
             // A value of `ref` is a cell.
             if tname == "ref" && self.module_path.0 == [stdlib::STDLIB] {
                 return;
             }
-            let ctor = match netk
+            let decl = match netk
                 .child_rule("CoreType")
                 .and_then(|ct| self.manifest_record(&ct.collect_text()))
             {
-                Some(ctor) => ctor,
+                Some(decl) => decl,
                 None => self.top_sym(&format!("{RECORD_CTOR}{tname}")),
             };
-            self.register_record_fields(ctor, lds, at);
+            self.register_record_fields(decl, lds, at);
         }
     }
 
-    /// The constructor of the record type `M.u` that `type t = M.u = { .. }` declares again.
+    /// The symbol of the record type `M.u` that `type t = M.u = { .. }` declares again.
     fn manifest_record(&self, manifest: &str) -> Option<String> {
         let last = manifest
             .split_whitespace()
@@ -3072,7 +3142,7 @@ impl LowerCtx {
                     .enumerate()
                     .map(move |(index, name)| ExportedName {
                         name: name.clone(),
-                        symbol: r.ctor.clone(),
+                        symbol: r.decl.clone(),
                         kind: NameKind::Field {
                             tag: r.tag,
                             arity: r.fields.len(),
@@ -3114,7 +3184,8 @@ impl LowerCtx {
             let key = (n.symbol.starts_with(&own), decl, n.symbol.as_str());
             let (def, known) = found.entry(key).or_insert_with(|| {
                 let def = RecordDef {
-                    ctor: n.symbol.clone(),
+                    decl: n.symbol.clone(),
+                    ctor: String::new(),
                     tag,
                     fields: vec![String::new(); arity],
                     mutable: vec![false; arity],
@@ -3133,7 +3204,10 @@ impl LowerCtx {
         found
             .into_values()
             .filter(|(def, known)| *known == def.fields.len())
-            .map(|(def, _)| def)
+            .map(|(def, _)| {
+                let (ctor, tag) = record(&def.fields);
+                self.with_cells(RecordDef { ctor, tag, ..def })
+            })
             .collect()
     }
 
@@ -3141,7 +3215,9 @@ impl LowerCtx {
     /// every type of the program that has all of them. A qualified label narrows the search to
     /// its module.
     fn records_with(&mut self, labels: &[Vec<String>]) -> Vec<RecordDef> {
-        let found = self.record_types(labels);
+        let mut seen = BTreeSet::new();
+        let mut found = self.record_types(labels);
+        found.retain(|r| seen.insert(r.tag));
         for r in &found {
             self.ctors
                 .register_fixed(r.ctor.clone(), r.tag, r.fields.len());
@@ -3152,7 +3228,7 @@ impl LowerCtx {
     fn record_types(&self, labels: &[Vec<String>]) -> Vec<RecordDef> {
         let mut found: Vec<RecordDef> = Vec::new();
         let mut add = |r: RecordDef| {
-            if found.iter().all(|f| f.ctor != r.ctor) {
+            if found.iter().all(|f| f.decl != r.decl) {
                 found.push(r);
             }
         };
@@ -3174,7 +3250,7 @@ impl LowerCtx {
                     for (m, n) in self.env.fields_named(name) {
                         self.records_of(m)
                             .into_iter()
-                            .filter(|r| r.ctor == n.symbol)
+                            .filter(|r| r.decl == n.symbol)
                             .for_each(&mut add);
                     }
                 }
@@ -3199,134 +3275,53 @@ impl LowerCtx {
             .collect()
     }
 
-    /// The type of `{ l1 = ..; l2 = .. }`: the latest one in scope with exactly these fields
-    /// (ADR 0287).
+    /// The type of `{ l1 = ..; l2 = .. }`: any one of the program with exactly these fields
+    /// (ADR 0311).
     fn record_to_make(&mut self, labels: &[Vec<String>]) -> Option<RecordDef> {
         let names: Vec<String> = labels.iter().filter_map(|l| l.last().cloned()).collect();
-        let pred = |r: &RecordDef| !r.is_inline() && r.has_exactly(&names);
-        let latest = |m: &ModulePath| self.records_of(m).into_iter().rev().find(pred);
-        let found = if let Some(label) = labels.iter().find(|l| l.len() > 1) {
-            match self.resolve_module_ref(&label[..label.len() - 1])? {
-                ModRef::Input(m) => latest(&m),
-                ModRef::Own => self.frames.last().and_then(|f| f.find_record(pred, latest)),
-            }
-        } else {
-            self.local_open_base
-                .and_then(|base| {
-                    self.opens[base.min(self.opens.len())..]
-                        .iter()
-                        .rev()
-                        .find_map(latest)
-                })
-                .or_else(|| {
-                    self.frames
-                        .iter()
-                        .rev()
-                        .find_map(|f| f.find_record(pred, latest))
-                })
-        }?;
-        self.ctors
-            .register_fixed(found.ctor.clone(), found.tag, found.fields.len());
-        Some(found)
+        let found = self.records_with(labels);
+        let own = found.into_iter().find(|r| r.has_exactly(&names));
+        own.or_else(|| self.library_record(&names))
     }
 
-    /// The type of `arg` in `A { .. }`, where `A` is declared as `A of { .. }`.
-    fn inline_argument(
-        &mut self,
-        cl: &CstNode,
-        arg: &CstNode,
-    ) -> Result<Option<RecordDef>, String> {
-        let text = arg.collect_text();
-        if !(text.starts_with('{') && text.ends_with('}')) {
-            return Ok(None);
-        }
-        let (ctor, ..) = self.resolve_ctor(cl)?;
-        Ok(self.inline_record(&ctor, &short_ctor_name(&cl.collect_text())))
+    /// A record type of a library module that the program does not name.
+    fn library_record(&mut self, names: &[String]) -> Option<RecordDef> {
+        let mut fields = names.to_vec();
+        fields.sort();
+        let (ctor, tag) = record(&fields);
+        library_modules(tag).next()?;
+        let mutable = vec![false; fields.len()];
+        self.ctors.register_fixed(ctor.clone(), tag, fields.len());
+        let record = RecordDef {
+            decl: ctor.clone(),
+            ctor,
+            tag,
+            fields,
+            mutable,
+            at: 0,
+            home: ModulePath::default(),
+        };
+        Some(self.with_cells(record))
     }
 
-    /// The record of the constructor whose symbol is `ctor` and whose name is `name`, when it
-    /// is declared as `name of { .. }`.
-    fn inline_record(&mut self, ctor: &str, name: &str) -> Option<RecordDef> {
-        let sym = format!("{}{RECORD_CTOR}{name}", ctor.strip_suffix(name)?);
-        let found = self
-            .records
-            .iter()
-            .chain(&self.seen_records)
-            .find(|r| r.ctor == sym)
-            .cloned()
-            .or_else(|| {
-                let modules: Vec<ModulePath> = self.env.modules.keys().cloned().collect();
-                modules
-                    .iter()
-                    .flat_map(|m| self.records_of(m))
-                    .find(|r| r.ctor == sym)
-            })?;
-        self.ctors
-            .register_fixed(sym, found.tag, found.fields.len());
-        Some(found)
-    }
-
-    /// The module whose constructors `type t = <manifest> = A | B` exports again (ADR 0064):
-    /// the module of a qualified type path; for an unqualified one in the standard library
-    /// (`result`), `Stdlib`. `None` for a type of this module.
-    fn manifest_module(&self, manifest: &str) -> Option<ModulePath> {
-        let last = manifest
-            .split_whitespace()
-            .last()?
-            .trim_matches(|c| c == '(' || c == ')');
-        match last.rsplit_once('.') {
-            Some((m, _)) => Some(ModulePath::from_dotted(m)),
-            None if stdlib::is_library_index(self.input_index)
-                && self.module_path.0.first().map(String::as_str) != Some(stdlib::STDLIB) =>
-            {
-                Some(ModulePath(vec![stdlib::STDLIB.to_owned()]))
-            }
-            None => None,
-        }
-    }
-
-    /// A constructor that a manifest type exports again: the constructor of `module`.
-    fn register_manifest_ctor(&mut self, module: &ModulePath, cd: &CstNode) -> Option<String> {
-        let cname = cd.child_rule("ConstrIdent")?.collect_text();
-        let cname = cname.trim().to_owned();
-        if is_predefined_ctor(&cname) {
-            return None;
-        }
-        let sym = qualified_symbol(module, &cname);
-        let arity = constructor_decl_arity(cd);
-        let tag = mimoid_lang_common::ir::ctor_hash(&sym);
-        self.ctors.register_fixed(sym.clone(), tag, arity);
-        self.known_ctors.insert(cname, (sym.clone(), tag, arity));
-        Some(sym)
-    }
-
-    /// Register a constructor that this module declares, and return its symbol.
+    /// Register a constructor of a type, and return its tag and its name.
     fn register_constructor_decl(&mut self, cd: &CstNode) -> Option<String> {
-        let cname = cd.child_rule("ConstrIdent")?.collect_text();
-        let cname = cname.trim().to_owned();
-        if is_predefined_ctor(&cname) {
-            return None;
-        }
-        let arity = constructor_decl_arity(cd);
-        if let Some(lds) = cd
+        let name = ctors::constructor_name(cd)?;
+        self.register_inline_record(&name, cd);
+        let (_, tag) = self.register_variant(&name, constructor_decl_arity(cd));
+        Some(format!("{tag}:{name}"))
+    }
+
+    /// Register the record of a constructor `A of { .. }`.
+    fn register_inline_record(&mut self, name: &str, decl: &CstNode) {
+        if let Some(lds) = decl
             .child_rule("GeneralizedArgs")
             .and_then(|ga| ga.child_rule("ConstructorArguments"))
             .and_then(|ca| ca.child_rule("LabelDecls"))
         {
-            let ctor = self.top_sym(&format!("{RECORD_CTOR}{cname}"));
-            self.register_record_fields(ctor, lds, cd.span.start.offset);
+            let symbol = self.top_sym(&format!("{RECORD_CTOR}{name}"));
+            self.register_record_fields(symbol, lds, decl.span.start.offset);
         }
-        let sym = self.top_sym(&cname);
-        self.register_ctor(cname, arity);
-        Some(sym)
-    }
-
-    /// Register a constructor of this module under its qualified symbol; the tag is the
-    /// `ctor_hash` of the symbol (ADR 0052).
-    fn register_ctor(&mut self, cname: String, arity: usize) {
-        let sym = self.top_sym(&cname);
-        let tag = self.ctors.get_or_register(&sym, arity);
-        self.known_ctors.insert(cname, (sym, tag, arity));
     }
 
     /// `open M` (top level or `let open M in`): push the module, skip a standard-library
@@ -3591,98 +3586,6 @@ impl LowerCtx {
         }
     }
 
-    /// Resolve a constructor reference: this module, opened modules latest first, then the
-    /// builtin `None` and `Some`; a qualified path through its module. Unknown constructors
-    /// are an `unresolved name` error (ADR 0052). Returns `(symbol, tag, arity)`.
-    fn resolve_ctor(&mut self, cl: &CstNode) -> Result<(String, u32, usize), String> {
-        let full = cl.collect_text().trim().to_owned();
-        let path: Vec<String> = full.split('.').map(ToOwned::to_owned).collect();
-        let Some((name, qual)) = path.split_last() else {
-            return Err(unresolved_name(cl));
-        };
-        let foreign = |m: &ModulePath| {
-            let n = self
-                .env
-                .lookup_public_kind(m, name, |k| matches!(k, NameKind::Constructor { .. }))?;
-            match n.kind {
-                NameKind::Constructor { tag, arity } => Some((n.symbol.clone(), tag, arity)),
-                _ => None,
-            }
-        };
-        let is_ctor = |k: &NameKind| matches!(k, NameKind::Constructor { .. });
-        let found = if qual.is_empty() {
-            let local_opens = self.local_open_base.and_then(|base| {
-                self.opens[base.min(self.opens.len())..]
-                    .iter()
-                    .rev()
-                    .find_map(foreign)
-            });
-            local_opens
-                .or_else(|| self.known_ctors.get(name).cloned())
-                .or_else(|| {
-                    let (m, _) = self.env.lookup_in_chain(&self.module_path, name, is_ctor)?;
-                    foreign(&m)
-                })
-                .or_else(|| self.opens.iter().rev().find_map(foreign))
-        } else {
-            match self.resolve_module_ref(qual) {
-                Some(ModRef::Own) => self
-                    .known_ctors
-                    .get(name)
-                    .filter(|(sym, _, _)| *sym == self.top_sym(name))
-                    .cloned()
-                    .or_else(|| foreign(&self.module_path)),
-                Some(ModRef::Input(m)) => foreign(&m),
-                None => None,
-            }
-        };
-        let builtin = || match name.as_str() {
-            "None" => Some(("None".to_owned(), TAG_NONE, 0)),
-            "Some" => Some(("Some".to_owned(), TAG_SOME, 1)),
-            // The exceptions of the compiler (ADR 0064 `I6`).
-            _ => externs::predef_exception(name),
-        };
-        let (sym, tag, arity) = match found.or_else(builtin) {
-            Some(r) => r,
-            None if qual.is_empty() => self.unique_ctor(cl, name)?,
-            None => return Err(unresolved_name(cl)),
-        };
-        self.ctors.register_fixed(sym.clone(), tag, arity);
-        Ok((sym, tag, arity))
-    }
-
-    /// The last step for an unqualified constructor (ADR 0054): the one public constructor
-    /// of that name among all inputs; two or more are an `ambiguous constructor` error that
-    /// lists the modules in name order, none is an `unresolved name` error. A constructor that
-    /// `include` re-exports under another module counts once (ADR 0056).
-    fn unique_ctor(&self, cl: &CstNode, name: &str) -> Result<(String, u32, usize), String> {
-        let mut seen = BTreeSet::new();
-        let found: Vec<_> = self
-            .env
-            .constructors_named(name)
-            .into_iter()
-            .filter(|(_, n)| n.public)
-            .filter_map(|(m, n)| match n.kind {
-                NameKind::Constructor { tag, arity } => Some((m, (n.symbol.clone(), tag, arity))),
-                _ => None,
-            })
-            .filter(|(_, (sym, _, _))| seen.insert(sym.clone()))
-            .collect();
-        match found.as_slice() {
-            [] => Err(unresolved_name(cl)),
-            [(_, r)] => Ok(r.clone()),
-            many => Err(format!(
-                "{}:{}: ambiguous constructor `{name}` (candidates: {})",
-                cl.span.start.line,
-                cl.span.start.column,
-                many.iter()
-                    .map(|(m, _)| format!("`{}`", m.dotted()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
-        }
-    }
-
     fn lower_top_let_bindings(&mut self, lbn: &CstNode) -> Result<(), String> {
         let is_rec = lbn.has_token("rec");
         let mut cyclic = Vec::new();
@@ -3709,6 +3612,7 @@ impl LowerCtx {
             };
             let (funcs, etas) = (self.funcs.len(), is_rec.then(|| self.eta_cache.clone()));
             let (env, scope) = (BTreeMap::new(), BTreeSet::new());
+            self.want_type_of_binding(b);
             let res = self.lower_seq_expr(se, &env, &scope)?;
             let declared = self.read_labels(&env, |r| r.declared(b));
             let res = self.use_declared(se, &declared, res, &env, &scope)?;
@@ -4519,6 +4423,24 @@ impl LowerCtx {
         Ok(self.unknown_expr("expression", node))
     }
 
+    /// Whether `path` is a function that raises its first argument.
+    fn is_raise(&self, path: &[String], env: &BTreeMap<String, Binding>) -> bool {
+        let name = path.last().map_or("", String::as_str);
+        if !matches!(name, "raise" | "raise_notrace" | "raise_with_backtrace")
+            || env.contains_key(&path[0])
+        {
+            return false;
+        }
+        self.resolve_value(path).is_none_or(|(sym, _)| {
+            [
+                "Stdlib__raise",
+                "Stdlib__raise_notrace",
+                "Printexc__raise_with_backtrace",
+            ]
+            .contains(&sym.as_str())
+        })
+    }
+
     fn lower_app_core(
         &mut self,
         node: &CstNode,
@@ -4531,25 +4453,15 @@ impl LowerCtx {
         if let Some(cl) = node.child_rule("ConstrLongident")
             && let Some(arg_se) = node.child_rule("SimpleExpr")
         {
-            let full_ctor = short_ctor_name(&cl.collect_text());
-            self.inline = self.inline_argument(cl, arg_se)?;
             let arg = self.lower_simple_expr(arg_se, env, scope)?;
             let arg = self.use_value(arg_se, &LabelType::Unknown, arg, env, scope)?;
-            if full_ctor == "Some" {
-                return Ok(TypedExpr::scalar(make_con(
-                    TAG_SOME,
-                    "Some",
-                    vec![arg.expr],
-                )));
-            }
-            let (cname, tag, arity) = self.resolve_ctor(cl)?;
-            let mut fields = vec![arg.expr];
-            if arity > 1
-                && let FrontendExpr::MakeCon { fields: tf, .. } = &fields[0]
-                && tf.len() == arity
-            {
-                fields = tf.clone();
-            }
+            let (cname, tag, arity) = self.ctor_to_make(cl, Some(arg_se))?;
+            let fields = match &arg.expr {
+                FrontendExpr::MakeCon { fields, .. } if arity > 1 && fields.len() == arity => {
+                    fields.clone()
+                }
+                _ => vec![arg.expr],
+            };
             return Ok(TypedExpr::scalar(make_con(tag, cname, fields)));
         }
         let las = node.child_rules("LabeledArg");
@@ -4599,6 +4511,11 @@ impl LowerCtx {
                 && !env.contains_key(&path[0])
                 && self.resolve_value(path).is_none()
         });
+        if let (Some(path), Some(first)) = (&path, arg_nodes.first())
+            && self.is_raise(path, env)
+        {
+            self.want_exception(first);
+        }
         let mut args = Vec::with_capacity(arg_nodes.len());
         for (i, an) in arg_nodes.iter().enumerate() {
             let forms = (handlers && i == 2).then(|| self.forms.borrow().clone());
@@ -5075,7 +4992,8 @@ impl LowerCtx {
         if let Some(ac) = inner.find_first("AppCore")
             && let Some(cl) = ac.child_rule("ConstrLongident")
         {
-            let (op, _, _) = self.resolve_ctor(cl)?;
+            self.want_exception(ac);
+            let (op, _, _) = self.ctor_to_make(cl, ac.child_rule("SimpleExpr"))?;
             let arg = if let Some(s) = ac.child_rule("SimpleExpr") {
                 vec![self.lower_simple_expr(s, env, scope)?.expr]
             } else {
@@ -5084,7 +5002,8 @@ impl LowerCtx {
             return Ok((op, arg));
         }
         if let Some(cl) = inner.find_first("ConstrLongident") {
-            return Ok((self.resolve_ctor(cl)?.0, Vec::new()));
+            self.want_exception(inner);
+            return Ok((self.ctor_to_make(cl, None)?.0, Vec::new()));
         }
         Err(unresolved_name(inner))
     }
@@ -5142,6 +5061,7 @@ impl LowerCtx {
                         let Some(pat_n) = mc.child_rule("Pattern") else {
                             continue;
                         };
+                        self.want_exceptions(pat_n);
                         let pat = self.lower_pattern(pat_n)?;
                         let Pat::Con { ctor, args, .. } = pat else {
                             continue;
@@ -5442,6 +5362,7 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let saved_opens = self.opens.len();
         let saved_base = self.local_open_base;
+        let saved_exceptions = self.local_exceptions.len();
         let saved_aliases = self.aliases.clone();
         let saved_local = self.in_local_module;
         let mut env_in = None;
@@ -5472,7 +5393,7 @@ impl LowerCtx {
                     body,
                     self.aliases.clone(),
                     std::slice::from_ref(&self.module_path.clone()),
-                    &self.frames.clone(),
+                    &self.frames_in_expression(),
                 )?;
                 self.aliases.insert(name, local_mod);
             } else if let Some(mb_body) = mb_body
@@ -5490,11 +5411,15 @@ impl LowerCtx {
             }
         } else {
             self.register_local_structure_item(lsi, true);
+            if let Some(td) = lsi.child_rule("TypeDecls") {
+                self.note_types(td);
+            }
         }
         self.in_local_module = saved_local;
         let res = self.lower_seq_expr(body_seq, env_in.as_ref().unwrap_or(env), scope);
         self.opens.truncate(saved_opens);
         self.local_open_base = saved_base;
+        self.local_exceptions.truncate(saved_exceptions);
         self.aliases = saved_aliases;
         res
     }
@@ -5623,6 +5548,7 @@ impl LowerCtx {
                         .or_else(|| b.child_rule("SeqExpr"));
                     let rhs = match rhs_se {
                         Some(s) => {
+                            self.want_type_of_binding(b);
                             let rhs = self.lower_seq_expr(s, env, scope)?;
                             self.use_bound(b, s, rhs, env, scope)?
                         }
@@ -6225,7 +6151,7 @@ impl LowerCtx {
                     vec![str_lit(ctor_name), var(mod_var)],
                 )));
             }
-            let (sym, tag, _) = self.resolve_ctor(cl)?;
+            let (sym, tag, _) = self.extension(cl)?;
             return Ok(TypedExpr::scalar(make_con(
                 TAG_TUPLE2,
                 "_Tuple2",
@@ -6239,8 +6165,12 @@ impl LowerCtx {
             {
                 self.parens = Some((inner, sa.span.start));
             }
+            let constraint = sa.child_rule("TypeConstraint");
+            if let Some(ty) = constraint.and_then(|tc| tc.child_rule("CoreType")) {
+                self.want_type(se, ty);
+            }
             let e = self.lower_seq_expr(se, env, scope)?;
-            let Some(tc) = sa.child_rule("TypeConstraint") else {
+            let Some(tc) = constraint else {
                 return Ok(e);
             };
             let declared = self.read_labels(env, |r| r.constraint(tc));
@@ -6270,18 +6200,12 @@ impl LowerCtx {
             if short == "false" {
                 return Ok(TypedExpr::scalar(bool_lit(false)));
             }
-            if short == "[]" {
-                return Ok(TypedExpr::scalar(make_con(TAG_NIL, "Nil", Vec::new())));
-            }
-            if short == "None" {
-                return Ok(TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())));
-            }
             if let Some((mod_name, _)) = full.split_once('.')
                 && let Some(mod_var) = self.local_mod_vars.get(mod_name)
             {
                 return Ok(TypedExpr::scalar(var(mod_var)));
             }
-            let (cname, tag, _) = self.resolve_ctor(cl)?;
+            let (cname, tag, _) = self.ctor_to_make(cl, None)?;
             return Ok(TypedExpr::scalar(make_con(tag, cname, Vec::new())));
         }
         // ValLongident
@@ -6319,7 +6243,6 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let inline = self.inline.take();
         let mut labels = Vec::new();
         let mut values = BTreeMap::new();
         for rf in rc.child_rules("RecordExprField") {
@@ -6364,9 +6287,7 @@ impl LowerCtx {
             });
         }
         let names: Vec<String> = labels.iter().filter_map(|l| l.last().cloned()).collect();
-        let rec = inline
-            .filter(|r| r.has_exactly(&names))
-            .or_else(|| self.record_to_make(&labels));
+        let rec = self.record_to_make(&labels);
         if let Some(rec) = rec {
             let args = rec
                 .fields
@@ -6587,7 +6508,11 @@ impl LowerCtx {
             let exit = Pat::Con { ctor, tag, args };
             arms.push((exit, None, Box::new(move |_, _, _| again)));
         }
+        let is_for_exceptions = matches!(unmatched, Unmatched::Raise);
         for (pat_node, mc) in cases {
+            if is_for_exceptions {
+                self.want_exceptions(pat_node);
+            }
             let local_mod_ctor_var = pat_node
                 .find_first("ConstrLongident")
                 .filter(|cl| cl.collect_text().trim() == pat_node.collect_text().trim())
@@ -6817,44 +6742,14 @@ impl LowerCtx {
 
     fn lower_pat_gen(&mut self, node: &CstNode) -> Result<Pat, String> {
         if let Some(cl) = node.child_rule("ConstrLongident") {
-            let short = short_ctor_name(&cl.collect_text());
-            if let Some(arg) = node
-                .child_rule("PatGen")
-                .or_else(|| node.child_rule("SimplePattern"))
-            {
-                self.inline = self.inline_argument(cl, arg)?;
-            }
-            let inner = if let Some(pg) = node.child_rule("PatGen") {
-                self.lower_pat_gen(pg)?
-            } else if let Some(sp) = node.child_rule("SimplePattern") {
-                self.lower_simple_pattern(sp)?
-            } else {
-                Pat::Wild
+            let arg = node.child_rule("PatGen");
+            let arg = arg.or_else(|| node.child_rule("SimplePattern"));
+            let inner = match arg {
+                Some(pg) if pg.kind == "PatGen" => self.lower_pat_gen(pg)?,
+                Some(sp) => self.lower_simple_pattern(sp)?,
+                None => Pat::Wild,
             };
-            if short == "Some" {
-                return Ok(Pat::Con {
-                    ctor: "Some".to_owned(),
-                    tag: TAG_SOME,
-                    args: vec![inner],
-                });
-            }
-            let (cname, tag, arity) = self.resolve_ctor(cl)?;
-            let args = if arity > 1 {
-                if let Pat::Con { args: tf, .. } = &inner
-                    && tf.len() == arity
-                {
-                    tf.clone()
-                } else {
-                    vec![inner]
-                }
-            } else {
-                vec![inner]
-            };
-            return Ok(Pat::Con {
-                ctor: cname,
-                tag,
-                args,
-            });
+            return self.ctor_pattern(cl, arg, &inner);
         }
         if let Some(sp) = node.child_rule("SimplePattern") {
             let inner = self.lower_simple_pattern(sp)?;
@@ -6865,6 +6760,28 @@ impl LowerCtx {
             });
         }
         Ok(self.unknown_pat("pattern", node))
+    }
+
+    /// The pattern of the constructor `cl` whose argument `arg` has the pattern `inner`. It is for
+    /// every constructor that may have the name (ADR 0311).
+    fn ctor_pattern(
+        &mut self,
+        cl: &CstNode,
+        arg: Option<&CstNode>,
+        inner: &Pat,
+    ) -> Result<Pat, String> {
+        let ctors = self.ctors_to_match(cl, arg)?;
+        let parts = ctors.into_iter().map(|(ctor, tag, arity)| {
+            let args = match inner {
+                _ if arg.is_none() => Vec::new(),
+                Pat::Con { args, .. } if arity > 1 && args.len() == arity => args.clone(),
+                Pat::Wild => vec![Pat::Wild; arity],
+                whole => vec![whole.clone()],
+            };
+            Pat::Con { ctor, tag, args }
+        });
+        let both = |a, b| Pat::Or(Box::new(a), Box::new(b));
+        Ok(parts.reduce(both).unwrap_or(Pat::Wild))
     }
 
     fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
@@ -6881,12 +6798,14 @@ impl LowerCtx {
             });
         }
         if let Some(p) = sp.child_rule("Pattern") {
+            if let Some(ty) = sp.child_rule("CoreType") {
+                self.want_type(p, ty);
+            }
             return self.lower_pattern(p);
         }
         if let Some(sdp) = sp.child_rule("SimpleDelimitedPattern")
             && let Some(rpc) = sdp.child_rule("RecordPatContent")
         {
-            let inline = self.inline.take();
             let mut labels = Vec::new();
             let mut pats = Vec::new();
             for field in rpc.child_rules("RecordPatField") {
@@ -6901,10 +6820,7 @@ impl LowerCtx {
                 });
                 labels.push(label);
             }
-            let recs = match inline {
-                Some(rec) => vec![rec],
-                None => self.records_with(&labels),
-            };
+            let recs = self.records_with(&labels);
             let is_ref = labels == [["contents"]];
             let index = |r: &RecordDef, label: &[String]| {
                 let name = label.last()?;
@@ -7006,19 +6922,7 @@ impl LowerCtx {
             if short == "false" {
                 return Ok(Pat::Bool(false));
             }
-            if short == "None" {
-                return Ok(Pat::Con {
-                    ctor: "None".to_owned(),
-                    tag: TAG_NONE,
-                    args: Vec::new(),
-                });
-            }
-            let (cname, tag, _) = self.resolve_ctor(cl)?;
-            return Ok(Pat::Con {
-                ctor: cname,
-                tag,
-                args: Vec::new(),
-            });
+            return self.ctor_pattern(cl, None, &Pat::Wild);
         }
         if let Some(vi) = sp.child_rule("ValIdent") {
             return Ok(Pat::Var(clean_val_ident(vi)));
@@ -7434,11 +7338,26 @@ pub(crate) fn val_longident_path(vl: &CstNode) -> Vec<String> {
 /// The constructors of the types the compiler predefines (`list`, `option`, `bool`, `unit`),
 /// which the lowering builds with fixed tags: a type that exports them again does not
 /// define them (ADR 0064).
-fn is_predefined_ctor(name: &str) -> bool {
-    matches!(
-        name.trim(),
-        "[]" | "(::)" | "::" | "None" | "Some" | "true" | "false" | "()"
-    )
+/// Whether `lsi` declares exceptions or constructors with `+=`.
+fn has_exceptions(lsi: &CstNode) -> bool {
+    ["SigExceptionDecl", "StrExceptionDecl", "StrTypeExtension"]
+        .iter()
+        .any(|kind| lsi.child_rule(kind).is_some())
+}
+
+/// The keys of the `mutable` fields of all record types in `cst` (ADR 0311).
+fn cell_keys(cst: &CstNode) -> Vec<String> {
+    let mut out = Vec::new();
+    for decls in cst.find_all("LabelDecls") {
+        let named = |d: &CstNode| Some(d.child_rule("Lid")?.collect_text().trim().to_owned());
+        let decls = decls.child_rules("LabelDecl");
+        let mut fields: Vec<String> = decls.iter().filter_map(|d| named(d)).collect();
+        fields.sort();
+        let (ctor, _) = record(&fields);
+        let cells = decls.iter().filter(|d| d.has_token("mutable"));
+        out.extend(cells.filter_map(|d| Some(ctors::cell_key(&ctor, &named(d)?))));
+    }
+    out
 }
 
 /// The arity of a `ConstructorDecl`.
