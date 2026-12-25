@@ -20,11 +20,12 @@ use mimoid::frontend_ir::{
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::early_return::misplaced_return;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
     if_else, int, let_in, make_con, make_module, perform, prim, rt_host_effect, rt_println,
-    simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var, while_loop,
+    simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -43,8 +44,10 @@ use std::sync::OnceLock;
 
 mod choose;
 mod exceptions;
+mod returns;
 
 use choose::TypeFunctions;
+use returns::{Place, Returns};
 
 const SCALA3_GRAMMAR: &str = include_str!("../grammar/Scala3.hpeg");
 const SCALA3_TRIVIA: &[&str] = &["Ws", "Comment", "Newline"];
@@ -164,11 +167,11 @@ pub fn compile_source(
         // Its argument would run before the call, and once (ADR 0298 lowers it).
         return Err(unsupported_expression(param));
     }
-    let mut tail_returns = BTreeSet::new();
-    collect_tail_returns(cst, &mut tail_returns);
-    ctx.tail_returns = Rc::new(tail_returns);
     ctx.lower_compilation_unit(cst, is_entry)?;
     ctx.drain_arms()?;
+    if let Some(err) = ctx.funcs.iter().find_map(|f| misplaced_return(&f.body)) {
+        return Err(err);
+    }
     let writes_uncaught = ctx.funcs.iter().any(|f| f.name == "mimoid_entry");
     let mut module = make_module("scala3", ctx.ctors, ctx.funcs);
     if writes_uncaught {
@@ -781,108 +784,6 @@ fn by_name_param(node: &CstNode) -> Option<&CstNode> {
         return Some(node);
     }
     node.children.iter().find_map(by_name_param)
-}
-
-/// The starts of the `return`s that end the body of a `def` in `node` (ADR 0307): the value of
-/// such a `return` is the value of the body. ADR 0310 lowers the others.
-fn collect_tail_returns(node: &CstNode, out: &mut BTreeSet<usize>) {
-    if node.kind == "DefDef"
-        && let Some(body) = node.child_rule("Body")
-    {
-        tail_returns_of(body, out);
-    }
-    for c in &node.children {
-        collect_tail_returns(c, out);
-    }
-}
-
-/// Adds the starts of the `return`s in `node` whose value is the value of `node`.
-fn tail_returns_of(node: &CstNode, out: &mut BTreeSet<usize>) {
-    let mut next: Vec<&CstNode> = Vec::new();
-    match node.kind.as_str() {
-        "Body" => next.extend(
-            ["IndentBlock", "Expr"]
-                .iter()
-                .find_map(|k| node.child_rule(k)),
-        ),
-        "IndentBlock" | "BraceStats" => next.extend(node.child_rule("Block")),
-        "Block" => {
-            let mut stats = Vec::new();
-            collect_list_nodes(node, "BlockStat", "BlockMore", "Block", &mut stats);
-            next.extend(stats.last().and_then(|s| s.child_rule("Expr")));
-        }
-        "Expr" => next.extend(node.child_rule("Expr1")),
-        "CaseClauses" => {
-            collect_list_nodes(node, "CaseClause", "CaseMore", "CaseClauses", &mut next);
-        }
-        "CaseClause" => next.extend(node.child_rule("CaseBody")),
-        "CaseBody" => next.extend(
-            node.child_rule("Block")
-                .or_else(|| node.child_rule("IndentBlock")),
-        ),
-        "Expr1" if node.has_token("return") => {
-            out.insert(node.span.start.offset);
-        }
-        "Expr1" if node.has_token("try") => {
-            next.extend(node.child_rule("Body"));
-            if let Some(cb) = node
-                .child_rule("Catches")
-                .and_then(|c| c.child_rule("CatchBody"))
-            {
-                next.extend(
-                    cb.child_rule("BlockExpr")
-                        .or_else(|| cb.child_rule("IndentCases"))
-                        .and_then(|c| c.child_rule("CaseClauses")),
-                );
-                next.extend(
-                    cb.child_rule("ExprCaseClause")
-                        .and_then(|c| c.child_rule("Body")),
-                );
-            }
-        }
-        "Expr1" => {
-            if let Some(rest) = node
-                .child_rule("IfExpr")
-                .and_then(|i| i.child_rule("IfRest"))
-            {
-                let condition = usize::from(rest.child_rule("Expr").is_none());
-                next.extend(rest.child_rules("Body").into_iter().skip(condition));
-                next.extend(
-                    rest.child_rule("ElsePart")
-                        .and_then(|e| e.child_rule("Body")),
-                );
-            } else if node.child_rule("Body").is_none() {
-                next.extend(
-                    node.child_rule("PostfixExpr")
-                        .and_then(|p| p.child_rule("InfixExpr")),
-                );
-            }
-        }
-        "InfixExpr" => {
-            if let Some(m) = node.child_rules("MatchClause").last() {
-                next.extend(match_cases(m));
-            } else if node.child_rule("InfixTail").is_none() {
-                next.extend(
-                    node.child_rule("PrefixExpr")
-                        .filter(|p| p.child_rule("PrefixOperator").is_none())
-                        .and_then(|p| p.child_rule("SimpleExpr")),
-                );
-            }
-        }
-        "SimpleExpr" => next.extend(match node.child_rules("SimpleExprTail").last() {
-            Some(tail) => match_cases(tail),
-            None => node
-                .child_rule("SimpleExpr0")
-                .and_then(|s| s.child_rule("BlockExpr"))
-                .and_then(|b| b.child_rule("BraceBlock"))
-                .filter(|b| b.child_rule("LambdaStart").is_none())
-                .and_then(|b| b.child_rule("BraceStats")),
-        }),
-        _ => {}
-    }
-    for n in next {
-        tail_returns_of(n, out);
-    }
 }
 
 /// The library types without a class that carries their methods at run time.
@@ -1948,8 +1849,8 @@ pub(crate) struct LowerCtx {
     /// Whether the source is one of the embedded library, where a form without a lowering stops the
     /// program instead of the compilation (ADR 0307).
     embedded: bool,
-    /// Where the `return`s start that end the body of their `def`, whose value they are.
-    tail_returns: Rc<BTreeSet<usize>>,
+    /// The `def` that a `return` leaves.
+    returns: Option<Returns>,
 }
 
 impl LowerCtx {
@@ -2053,7 +1954,7 @@ impl LowerCtx {
             ext_counter: 0,
             file: "".into(),
             embedded: false,
-            tail_returns: Rc::new(BTreeSet::new()),
+            returns: None,
         }
     }
 
@@ -2115,7 +2016,7 @@ impl LowerCtx {
             ext_counter: self.ext_counter,
             file: self.file.clone(),
             embedded: self.embedded,
-            tail_returns: self.tail_returns.clone(),
+            returns: self.returns.clone(),
         }
     }
 
@@ -3247,7 +3148,7 @@ impl LowerCtx {
                 self.lower_given_inst_impl(&sym, parent_refs, &tstats, &env, &scope)?
                     .expr
             } else if let Some(b) = gi_n.child_rule("Body") {
-                self.lower_body(b, &env, &scope)?.expr
+                self.lower_def_body(b, &env, &scope)?
             } else {
                 self.reject_expr(gi_n)?.expr
             }
@@ -3490,7 +3391,7 @@ impl LowerCtx {
             }
             self.note_param_types(dd, &explicit);
             let body = if let Some(b) = dd.child_rule("Body") {
-                self.lower_body(b, &env, &scope)?.expr
+                self.lower_def_body(b, &env, &scope)?
             } else {
                 self.reject_expr(dd)?.expr
             };
@@ -3950,7 +3851,9 @@ impl LowerCtx {
                 let init_v = self.fresh.fresh("_lzp");
                 let mut init_scope = scope.clone();
                 init_scope.insert(init_v.clone());
-                let rhs = self.lower_initializer(pd, env, &init_scope)?;
+                let rhs = self.inside(Place::Closure, |ctx| {
+                    ctx.lower_initializer(pd, env, &init_scope)
+                })?;
                 let mut is_flt = rhs.is_float;
                 if let Some(t) = pd.child_rule("Type")
                     && is_float_type_text(&t.collect_text())
@@ -4132,7 +4035,7 @@ impl LowerCtx {
             s2.insert(sv.clone());
             let env_c = env.clone();
             let rest_vec: Vec<CstNode> = rest.iter().map(|n| (*n).clone()).collect();
-            let sub = self.snapshot();
+            let mut sub = self.snapshot();
             let arm: PatArm<'_> = (
                 pat,
                 None,
@@ -4149,7 +4052,8 @@ impl LowerCtx {
                         );
                     }
                     let rest_refs: Vec<&CstNode> = rest_vec.iter().collect();
-                    let res = sub.clone_and_lower_block(&rest_refs, &env2, pat_scope);
+                    sub.fresh = fr.clone();
+                    let res = sub.lower_block_stats(&rest_refs, &env2, pat_scope);
                     let expr_res = res.as_ref().map(|t| t.expr.clone()).map_err(|e| e.clone());
                     sub.finish_arm(fr, expr_res, unit()) // default: after an error
                 }),
@@ -4160,19 +4064,6 @@ impl LowerCtx {
         }
 
         self.reject_expr(pd)
-    }
-
-    fn clone_and_lower_block(
-        &self,
-        stats: &[&CstNode],
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<TypedExpr, String> {
-        let mut sub = self.snapshot();
-        let res = sub.lower_block_stats(stats, env, scope);
-        self.arm.funcs.borrow_mut().extend(sub.funcs);
-        self.arm.ctors.borrow_mut().extend(sub.ctors.ctors);
-        res
     }
 
     fn build_class_member_env(
@@ -4334,7 +4225,7 @@ impl LowerCtx {
             }
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v.clone());
-            let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+            let body_e = self.lower_def_body(body_n, &env, &scope)?;
             self.current_class = prev_cls;
             self.current_this = prev_this;
             let wrapped = if fbinds.is_empty() {
@@ -4445,7 +4336,7 @@ impl LowerCtx {
             self.note_param_types(dd, &pnames[1..]);
             let prev_cls = self.current_class.replace(enum_sym.clone());
             let prev_this = self.current_this.replace(this_v);
-            let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+            let body_e = self.lower_def_body(body_n, &env, &scope)?;
             self.current_class = prev_cls;
             self.current_this = prev_this;
             self.funcs.push(simple_fn(
@@ -4518,7 +4409,7 @@ impl LowerCtx {
         let prev_cls = self.current_class.replace(obj_sym.to_owned());
         let prev_this = self.current_this.replace(this_v);
         let body = if let Some(b) = dd.child_rule("Body") {
-            self.lower_body(b, &env, &scope)?.expr
+            self.lower_def_body(b, &env, &scope)?
         } else {
             self.reject_expr(dd)?.expr
         };
@@ -4828,7 +4719,7 @@ impl LowerCtx {
             }
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v);
-            let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+            let body_e = self.lower_def_body(body_n, &env, &scope)?;
             self.local_implicits.truncate(saved_imps);
             self.current_type_params = saved_tps;
             self.current_class = prev_cls;
@@ -5034,6 +4925,7 @@ impl LowerCtx {
         self.var_classes.insert(this_v.clone(), meta.symbol.clone());
         let prev_cls = self.current_class.replace(meta.symbol.clone());
         let prev_this = self.current_this.replace(this_v.clone());
+        let returns = self.returns.take();
 
         let mut stmts = Vec::new();
         for ts in tstats {
@@ -5104,6 +4996,7 @@ impl LowerCtx {
         }
         self.current_class = prev_cls;
         self.current_this = prev_this;
+        self.returns = returns;
 
         let body = stmts.into_iter().rev().fold(
             unit(), /* default: the end of the statements */
@@ -5407,7 +5300,7 @@ impl LowerCtx {
             self.fn_ret_class.insert(sym.clone(), csym);
         }
         let body = if let Some(b) = dd.child_rule("Body") {
-            self.lower_body(b, &env, &scope)?.expr
+            self.lower_def_body(b, &env, &scope)?
         } else {
             self.reject_expr(dd)?.expr
         };
@@ -5437,7 +5330,7 @@ impl LowerCtx {
             let sv = self.fresh.fresh("_arg");
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
-            let arm = self.build_case_arm(ec, false, env)?;
+            let arm = self.inside(Place::Closure, |ctx| ctx.build_case_arm(ec, false, env))?;
             let empty_pat_env = BTreeMap::new();
             let match_e = compile_pat_arms(&sv, vec![arm], &empty_pat_env, &s2, &mut self.fresh);
             self.drain_arms()?;
@@ -5539,7 +5432,7 @@ impl LowerCtx {
                 let Some(body_n) = dd.child_rule("Body") else {
                     return self.reject_expr(dd);
                 };
-                let tmp_body = self.lower_body(body_n, &inner_env, &inner_scope)?.expr;
+                let tmp_body = self.lower_def_body(body_n, &inner_env, &inner_scope)?;
 
                 let mut body_bound = BTreeSet::new();
                 for pv in &raw_param_vars {
@@ -5561,7 +5454,7 @@ impl LowerCtx {
                             ret_float,
                         },
                     );
-                    self.lower_body(body_n, &inner_env, &inner_scope)?.expr
+                    self.lower_def_body(body_n, &inner_env, &inner_scope)?
                 };
 
                 let mut full_params = caps.clone();
@@ -5640,7 +5533,9 @@ impl LowerCtx {
             let mut env2 = env.clone();
             let mut scope2 = scope.clone();
             let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
-            let body_e = self.lower_body(body, &env2, &scope2)?.expr;
+            let body_e = self
+                .inside(Place::Closure, |ctx| ctx.lower_body(body, &env2, &scope2))?
+                .expr;
             return Ok(TypedExpr::func(
                 self.lift_closure(pvars, body_e, scope),
                 Ty::Undetermined,
@@ -5682,7 +5577,9 @@ impl LowerCtx {
         let param = self.fresh.fresh("_finp");
         let mut inner = scope.clone();
         inner.insert(param.clone());
-        let body = self.lower_body(fin, env, &inner)?.expr;
+        let body = self
+            .inside(Place::Finally, |ctx| ctx.lower_body(fin, env, &inner))?
+            .expr;
         let clo = self.lift_closure(vec![param], body, scope);
         let run = |v: &str| call_closure(var(v), vec![unit()]); // default: an unused argument
         let fin_v = self.fresh.fresh("_fin");
@@ -5724,7 +5621,11 @@ impl LowerCtx {
             let Some(b0) = bodies.first() else {
                 return self.reject_expr(e1);
             };
-            let try_body = self.lower_body(b0, env, scope)?;
+            if bodies.len() == 1 && e1.child_rule("Catches").is_none() {
+                return self.lower_body(b0, env, scope);
+            }
+            let mut try_body = self.inside(Place::Inside, |ctx| ctx.lower_body(b0, env, scope))?;
+            let returns;
             let after_catch = if let Some(ct) = e1.child_rule("Catches") {
                 let Some(cb) = ct.child_rule("CatchBody") else {
                     return self.reject_expr(ct);
@@ -5732,7 +5633,10 @@ impl LowerCtx {
                 let ex_v = self.fresh.fresh("_ex");
                 let mut s2 = scope.clone();
                 s2.insert(ex_v.clone());
-                let handler_e = self.lower_catch_body(cb, &ex_v, env, &s2)?;
+                let mut handler_e = self.inside(Place::Inside, |ctx| {
+                    ctx.lower_catch_body(cb, &ex_v, env, &s2)
+                })?;
+                returns = self.leave_try(&mut try_body.expr, Some(&mut handler_e))?;
                 TypedExpr {
                     is_str: try_body.is_text(),
                     expr: try_catch(try_body.expr, ex_v, handler_e),
@@ -5744,11 +5648,17 @@ impl LowerCtx {
                     full: Ty::Undetermined,
                 }
             } else {
+                returns = self.leave_try(&mut try_body.expr, None)?;
                 try_body
             };
-            return match bodies.get(1) {
-                Some(fin) => self.lower_finally(after_catch, fin, env, scope),
-                None => Ok(after_catch),
+            let value = match bodies.get(1) {
+                Some(fin) => self.lower_finally(after_catch, fin, env, scope)?,
+                None => after_catch,
+            };
+            return if returns {
+                self.after_try(e1, value)
+            } else {
+                Ok(value)
             };
         }
         if e1.has_token("throw")
@@ -5758,14 +5668,11 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(throw_expr(arg)));
         }
         if e1.has_token("return") {
-            // ADR 0310 lowers the `return`s that leave a `def` early.
-            if !self.tail_returns.contains(&e1.span.start.offset) {
-                return self.reject_expr(e1);
-            }
-            return match e1.child_rule("Body") {
-                Some(b) => self.lower_body(b, env, scope),
-                None => Ok(TypedExpr::scalar(unit())), // default: `return` gives `()`
+            let value = match e1.child_rule("Body") {
+                Some(b) => self.lower_body(b, env, scope)?.expr,
+                None => unit(), // default: `return` gives `()`
             };
+            return Ok(TypedExpr::scalar(self.lower_return(e1, value)?));
         }
         if !e1.has_token("macro")
             && let Some(pf) = e1.child_rule("PostfixExpr")
@@ -6362,9 +6269,11 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let cond = if let Some(e) = wr.child_rule("Expr") {
-            self.lower_expr(e, env, scope)?.expr
+            self.inside(Place::Condition, |ctx| ctx.lower_expr(e, env, scope))?
+                .expr
         } else if let Some(b0) = wr.child_rule("Body") {
-            self.lower_body(b0, env, scope)?.expr
+            self.inside(Place::Condition, |ctx| ctx.lower_body(b0, env, scope))?
+                .expr
         } else {
             return self.reject_expr(wr);
         };
@@ -6377,8 +6286,8 @@ impl LowerCtx {
         let Some(body_n) = body_n else {
             return self.reject_expr(wr);
         };
-        let body_e = self.lower_body(body_n, env, scope)?.expr;
-        Ok(TypedExpr::scalar(while_loop(cond, body_e)))
+        let body_e = self.inside(Place::Inside, |ctx| ctx.lower_body(body_n, env, scope))?;
+        Ok(TypedExpr::scalar(self.leave_loop(wr, cond, body_e.expr)?))
     }
 
     fn lower_catch_body(
@@ -8435,8 +8344,10 @@ impl LowerCtx {
             ph_vars.push(pv);
         }
         let res = match node.kind.as_str() {
-            "Expr" => self.lower_expr(node, env, &scope2),
-            "InfixExpr" => self.lower_infix_expr(node, env, &scope2),
+            "Expr" => self.inside(Place::Closure, |ctx| ctx.lower_expr(node, env, &scope2)),
+            "InfixExpr" => self.inside(Place::Closure, |ctx| {
+                ctx.lower_infix_expr(node, env, &scope2)
+            }),
             _ => self.reject_expr(node),
         };
         for span in inserted {
@@ -8482,7 +8393,10 @@ impl LowerCtx {
         let mut scope2 = scope.clone();
         let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
         let body = match blk {
-            Some(blk) => self.lower_block(blk, &env2, &scope2)?.expr,
+            Some(blk) => {
+                self.inside(Place::Closure, |ctx| ctx.lower_block(blk, &env2, &scope2))?
+                    .expr
+            }
             None => unit(), // default: `{ x => }`
         };
         Ok(TypedExpr::func(
@@ -8583,7 +8497,9 @@ impl LowerCtx {
         let sv = self.fresh.fresh("_arg");
         let mut s2 = scope.clone();
         s2.insert(sv.clone());
-        let body = self.lower_match_cases(&sv, cc, env, &s2)?;
+        let body = self.inside(Place::Closure, |ctx| {
+            ctx.lower_match_cases(&sv, cc, env, &s2)
+        })?;
         Ok(TypedExpr::func(
             self.lift_closure(vec![sv], body, scope),
             Ty::Undetermined,
