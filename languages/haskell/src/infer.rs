@@ -5130,7 +5130,7 @@ fn builder_head(lhs: &CstNode) -> R<(String, usize)> {
             let app = lhs.child_rule("AppExpr").ok_or("bad builder lhs")?;
             let ses = app.child_rules("SimpleExpr");
             let head = ses.first().ok_or("bad builder lhs")?;
-            Ok((text(head), ses.len() - 1))
+            Ok((name_of(head), ses.len() - 1))
         }
         [op] => Ok((op_text(op), 2)),
         _ => Err("bad builder lhs".to_owned()),

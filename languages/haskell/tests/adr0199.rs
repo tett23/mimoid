@@ -4,6 +4,8 @@
 //! The modules are written for mimoid until the ones of containers can be imported, so that
 //! `PENDING` lists the programs of the ADR that need the rest.
 
+mod ghc_programs;
+
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_hs::program::compile_program;
 use mimoid_lang_common::cli::SourceText;
@@ -93,4 +95,9 @@ fn adr0199_a1_programs_match_ghc() {
         }
     }
     assert_eq!(pending, PENDING);
+}
+
+#[test]
+fn adr0199_i7_operator_pattern_synonyms() {
+    ghc_programs::check(include_str!("fixtures/containers/operators.txt"), "operator");
 }
