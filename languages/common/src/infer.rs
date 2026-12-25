@@ -26,6 +26,7 @@ pub struct TypeTable {
     conversions: HashSet<Place>,
     /// The expressions whose value gets another form.
     changes: HashMap<Place, Change>,
+    by_name: HashMap<Place, bool>,
     /// The operations that are chosen by type, whose type the inference did not determine.
     pub undetermined: Vec<UndeterminedPlace>,
     /// The errors that a frontend reports instead of lowering the file: `<line>:<column>: <why>`.
@@ -87,6 +88,18 @@ impl TypeTable {
     #[must_use]
     pub fn change(&self, place: Place) -> Option<&Change> {
         self.changes.get(&place)
+    }
+
+    /// Record that the argument at `place` is given by name (ADR 0298), or, when `known` does not
+    /// hold, that the callee is not known and a function with its name takes arguments by name.
+    pub fn record_by_name(&mut self, place: Place, known: bool) {
+        self.by_name.insert(place, known);
+    }
+
+    /// What [`Self::record_by_name`] recorded for the argument at `place`.
+    #[must_use]
+    pub fn by_name(&self, place: Place) -> Option<bool> {
+        self.by_name.get(&place).copied()
     }
 
     /// The type of the expression at `place`, when the table has one.

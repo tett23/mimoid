@@ -2576,7 +2576,7 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` を、値を作る式では定義
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスと `enum` の本体の式の文とパターンの `val`、足りない親の構築子の引数、知らない記号の演算子（`1 :+ 2`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
+今は、`inline` の付いた `match`、`?=>` の関数、下に書く形の名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスと `enum` の本体の式の文とパターンの `val`、足りない親の構築子の引数、知らない記号の演算子（`1 :+ 2`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
 知らないメンバーは、受け手の型が分かれば `` unsupported member `<型>.<名前>` ``、分からなければ `` cannot determine the type for `<名前>` `` を、場所と共に標準出力に書いて、`__unsupported` で止まるコードにする。知らないクラスの `new` は、同じく `` unsupported class `<名前>` `` で止まる（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 `length` も、文字列、配列、`List` のどれか分からなければ、このコードにする。
 埋め込んだ Scala 3 の標準ライブラリにある下ろしかたの無い形も、エラーにせず、実行した所で同じ文面を書いて止まる。
@@ -2850,6 +2850,18 @@ Scala 3 の標準の例外は、埋め込んだクラスのインスタンスで
 Scala 3 のフロントエンドは、下ろす前に全ての入力の型を推論し、演算、比較、表示を値の型で選ぶ（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 推論は、組、`case class` の欄、`List`、`Option`、パターンの変数、無名関数、型の引数を持つ関数の結果を通った値にも、型を付ける。推論が型を決められなくても、コンパイルのエラーにはしない。
 `Int` の `+`、`-`、`*`、`/`、`<<`、`>>>` と単項の `-` は、結果を 32 ビットに丸める。シフトの数は、`Int` なら下の 5 ビット、`Long` なら下の 6 ビットを使う。
+Scala 3 の名前渡しの引数（`x: => T`）は、呼ぶ前に求めず、使うたびに求める（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
+関数、メソッド、クラスの構築子、`extension` のメソッド、演算子が受け取れる。
+`Option` の `getOrElse` と `fold`、`Either` の `getOrElse`、`List` の `fill` も、引数を名前渡しで受け取る。
+名前渡しかどうかは、呼ぶ相手の宣言で決める。
+受け手の型が分からず、同じ名前の関数が名前渡しの引数を持つときは、引数を求めずに、`` cannot determine the type for `=>` `` を場所と共に書いて止まる。
+次の形は、コンパイルのエラーにする。
+
+- 名前渡しの引数を取る関数の型（`(=> T) => U`）。
+- `case class` と `enum` の欄、`using` の引数、`extension` の受け手の名前渡し。
+- 名前渡しの引数を取る関数を、値として使うこと、一部の引数の並びだけで呼ぶこと、`super` から呼ぶこと。
+- 名前渡しの引数を取るメソッドを、関数リテラルで実装すること（SAM 変換）。
+
 Scala 3 の数と添字は、Java 21 で動く Scala 3.5.0 と同じ値と例外になる（[ADR 0312](adr/0312-follow-each-languages-numbers-and-bounds.md)）。
 `toByte`、`toShort`、`toChar`、`toInt`、`toLong` は、値を型の幅に切る。小数は、範囲の外なら最大値か最小値に、`NaN` は `0` にし、32 ビットより狭い型へは `Int` にしてから切る。`Int.MaxValue`、`Double.NaN` などの定数も使える。
 整数の `/` と `%` は、除数が `0` なら例外 `ArithmeticException` を投げる。使わない値の計算も投げる。

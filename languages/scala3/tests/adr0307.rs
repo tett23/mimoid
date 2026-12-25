@@ -37,7 +37,6 @@ fn rejects(body: &str, message: &str) {
 #[test]
 fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, rule) in [
-        ("def late(s: @@=> Int): Int = 1", "ParamType"),
         (
             "def g(a: Int): Int = a\n    println(g(@@a = 1))",
             "ExprInParens",
