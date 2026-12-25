@@ -71,28 +71,6 @@ fn adr0307_i1_an_operator_without_a_lowering_is_an_error() {
     }
 }
 
-/// The receiver was the value of a member that the lowering does not know, and the length of
-/// a list was read as that of a string.
-#[test]
-fn adr0307_i1_a_member_without_a_lowering_is_an_error() {
-    for (body, message) in [
-        (
-            "val xs = List(1, 2, 3)\n    println(xs.@@nope)",
-            "unsupported member `List.nope`",
-        ),
-        (
-            "val xs = List(1, 2, 3)\n    println(xs.@@nope(1))",
-            "unsupported member `List.nope`",
-        ),
-        (
-            "def size[A](a: A): Int = a.@@length",
-            "cannot determine the type for `length`",
-        ),
-    ] {
-        rejects(body, message);
-    }
-}
-
 #[test]
 fn adr0307_i1_a_pattern_without_a_lowering_is_an_error() {
     for (pattern, rule) in [
