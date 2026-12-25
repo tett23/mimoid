@@ -6496,11 +6496,12 @@ impl LowerCtx {
                 is_str,
                 ..
             } => {
-                let key = if owner_sym.starts_with("_cap_") {
-                    vt_key_field_get(owner_sym.strip_prefix("_cap_").unwrap_or(owner_sym), name)
-                } else {
-                    vt_key_field_get(owner_sym, name)
-                };
+                // The `_cap_mut_` prefix also starts with `_cap_`, so it goes first.
+                let owner = owner_sym
+                    .strip_prefix("_cap_mut_")
+                    .or_else(|| owner_sym.strip_prefix("_cap_"))
+                    .unwrap_or(owner_sym);
+                let key = vt_key_field_get(owner, name);
                 let expr = if let Some(ref this_v) = self.current_this {
                     let raw_get =
                         vt_call(var(this_v), key, Vec::new(), Vec::new(), &mut self.fresh);

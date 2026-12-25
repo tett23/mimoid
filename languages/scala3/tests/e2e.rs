@@ -1597,14 +1597,19 @@ object Main {
   def main(args: Array[String]): Unit = {
     var n = 10
     var s = "a"
-    val r = new Run { def run(): Unit = { n += 1; n *= 2; n = n + 1; s += "b" } }
+    var d = 1.5
+    val step = 3
+    val r = new Run { def run(): Unit = { n += 1; n *= 2; n = n + 1; s += "b"; d *= 2; d += step } }
     r.run(); println(n)
     r.run(); println(n)
     println(s + "|")
+    println((d * 2).toInt)
+    n = 1
+    r.run(); println(n)
   }
 }
 "#,
         )],
-        "23\n49\nabb|\n",
+        "23\n49\nabb|\n30\n5\n",
     );
 }
