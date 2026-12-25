@@ -1,0 +1,224 @@
+# Temporary: small F# programs compared with .NET 8, and the official tests that compile.
+# Push it on a branch fsprobe/** on top of 16097bc5. Do not merge it.
+name: FSharp probe
+on:
+  push:
+    branches: ['fsprobe/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Build
+        run: cargo +stable build --release --locked --bin mimoid-fsharp --manifest-path languages/fsharp/Cargo.toml
+      - run: sh scripts/fetch-lang-tests.sh fsharp
+      - name: Probe
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/w/net"
+          cat > "$RUNNER_TEMP/w/programs.json" <<'JSON'
+          {
+           "a1": [
+            [
+             "A1.fs",
+             "module A1\ntype ICommand =\n    abstract Id : string\ntype ICommand<'T> =\n    inherit ICommand\n    abstract Execute : 'T -> int\nlet run (c: ICommand<int>) = c.Execute 1\nlet name (c: ICommand<int>) = c.Id\n[<EntryPoint>]\nlet main _ =\n    printfn \"ok\"\n    0\n"
+            ]
+           ],
+           "a2": [
+            [
+             "A2.fs",
+             "module A2\ntype ICommand =\n    abstract Id : string\ntype ICommand2<'T> =\n    inherit ICommand\n    abstract Execute : 'T -> int\nlet run (c: ICommand2<int>) = c.Execute 1\nlet name (c: ICommand2<int>) = c.Id\n[<EntryPoint>]\nlet main _ =\n    printfn \"ok\"\n    0\n"
+            ]
+           ],
+           "b1": [
+            [
+             "B1.fs",
+             "module B1\ntype Box =\n    { A: int }\n    member this.Show() = \"plain\"\ntype Box<'T> =\n    { B: 'T }\n    member this.Show() = \"generic\"\n[<EntryPoint>]\nlet main _ =\n    printfn \"%s %s\" ({ A = 1 }.Show()) ({ B = 2 }.Show())\n    0\n"
+            ]
+           ],
+           "b2": [
+            [
+             "B2.fs",
+             "module B2\ntype Box =\n    { A: int }\n    static member Name = \"plain\"\ntype Box<'T> =\n    { B: 'T }\n    static member Name = \"generic\"\n[<EntryPoint>]\nlet main _ =\n    printfn \"%s %s\" Box.Name Box<int>.Name\n    0\n"
+            ]
+           ],
+           "b3": [
+            [
+             "B3.fs",
+             "module B3\ntype Box = { A: int }\ntype Box<'T> = { B: 'T }\nlet f (x: Box) = x.A\nlet g (x: Box<int>) = x.B\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d %d\" (f { A = 1 }) (g { B = 2 })\n    0\n"
+            ]
+           ],
+           "b4": [
+            [
+             "B4.fs",
+             "module B4\ntype Shape =\n    | Dot\n    | Line of int\ntype Shape<'T> =\n    | Dot2\n    | Line2 of 'T\nlet s (x: obj) =\n    match x with\n    | :? Shape -> \"plain\"\n    | :? Shape<int> -> \"generic\"\n    | _ -> \"other\"\n[<EntryPoint>]\nlet main _ =\n    printfn \"%s %s\" (s (box (Line 1))) (s (box (Line2 1)))\n    0\n"
+            ]
+           ],
+           "b5": [
+            [
+             "B5.fs",
+             "module B5\ntype Box(a: int) =\n    member this.Show() = \"plain\" + string a\ntype Box<'T>(b: 'T) =\n    member this.Show() = \"generic\"\n[<EntryPoint>]\nlet main _ =\n    printfn \"%s %s\" (Box(1).Show()) (Box<int>(2).Show())\n    0\n"
+            ]
+           ],
+           "b6": [
+            [
+             "B6.fs",
+             "module B6\ntype Box = { A: int }\ntype Box<'T> = { B: 'T }\n[<EntryPoint>]\nlet main _ =\n    printfn \"%A %A %b\" { A = 1 } { B = 2 } ({ B = 2 } = { B = 2 })\n    0\n"
+            ]
+           ],
+           "b7": [
+            [
+             "B7.fs",
+             "module B7\ntype Pair<'T> = { One: 'T }\ntype Pair<'T, 'U> = { Left: 'T; Right: 'U }\ntype Pair = Pair<int, string>\nlet f (x: Pair) = x.Left\nlet g (x: Pair<int>) = x.One\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d %d\" (f { Left = 1; Right = \"a\" }) (g { One = 2 })\n    0\n"
+            ]
+           ],
+           "b8": [
+            [
+             "B8.fs",
+             "module B8\ntype Shape =\n    | Dot\n    | Line of int\ntype Shape<'T> =\n    | Dot\n    | Line of 'T\nlet plain (x: Shape) = match x with Shape.Dot -> 0 | Shape.Line n -> n\nlet general (x: Shape<int>) = match x with Shape.Dot -> 0 | Shape.Line n -> n + 100\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d %d\" (plain (Shape.Line 1)) (general (Shape.Line 2))\n    0\n"
+            ]
+           ],
+           "c1": [
+            [
+             "C1.fs",
+             "module C1\nlet a = (printfn \"a\"; 1)\ndo printfn \"b\"\nlet c = (printfn \"c\"; a + 1)\nlet unused = (printfn \"unused\"; 5)\ndo printfn \"%d %d\" a c\n[<EntryPoint>]\nlet main _ =\n    printfn \"main %d\" a\n    0\n"
+            ]
+           ],
+           "c2": [
+            [
+             "C2.fs",
+             "module C2\nlet a = (printfn \"a\"; 1)\nprintfn \"b\"\nif a = 2 then failwith \"no\"\nlet c = (printfn \"c\"; a + 1)\nprintfn \"%d %d\" a c\n[<EntryPoint>]\nlet main _ =\n    printfn \"main %d\" a\n    0\n"
+            ]
+           ],
+           "c3": [
+            [
+             "C3.fs",
+             "module C3\nlet a = 1\nprintfn \"b\"\n1 + 1\nexit (a + 2)\n"
+            ]
+           ],
+           "c4": [
+            [
+             "C4.fs",
+             "module C4\nlet a = 1\ndo printfn \"b\"\ndo exit (a + 2)\n"
+            ]
+           ],
+           "d1": [
+            [
+             "D1.fs",
+             "module D1\nlet twice<'T> (f: 'T -> 'T) (x: 'T) = f (f x)\nlet inline pair<'a, 'b when 'a: equality> (x: 'a) (y: 'b) = if x = x then (x, y) else (x, y)\nlet none<'T> : 'T list = []\nlet count<'T> (xs: 'T list) = List.length xs\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d %d\" (twice (fun x -> x + 1) 1) (twice<int> (fun x -> x * 2) 3)\n    printfn \"%A\" (pair<int, string> 1 \"b\")\n    printfn \"%d %d\" (List.length none<int>) (count<string> [ \"a\" ])\n    0\n"
+            ]
+           ],
+           "d2": [
+            [
+             "D2.fs",
+             "module D2\nlet twice<'T> (f: 'T -> 'T) (x: 'T) = f (f x)\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d\" (twice (fun x -> x + 1) 1)\n    0\n"
+            ]
+           ],
+           "d3": [
+            [
+             "D3.fs",
+             "module D3\nlet twice (f: 'T -> 'T) (x: 'T) = f (f x)\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d\" (twice<int> (fun x -> x + 1) 1)\n    0\n"
+            ]
+           ],
+           "d4": [
+            [
+             "D4.fs",
+             "module D4\n[<EntryPoint>]\nlet main _ =\n    let twice<'T> (f: 'T -> 'T) (x: 'T) = f (f x)\n    printfn \"%d\" (twice (fun x -> x + 1) 1)\n    0\n"
+            ]
+           ],
+           "e1": [
+            [
+             "One.fs",
+             "namespace N\ntype Box =\n    { A: int }\n    member this.Show() = \"plain\"\n"
+            ],
+            [
+             "Two.fs",
+             "namespace N\ntype Box<'T> =\n    { B: 'T }\n    member this.Show() = \"generic\"\n"
+            ],
+            [
+             "Main.fs",
+             "module Main\nopen N\n[<EntryPoint>]\nlet main _ =\n    printfn \"%s %s\" ({ A = 1 }.Show()) ({ B = 2 }.Show())\n    0\n"
+            ]
+           ]
+          }
+          JSON
+          cat > "$RUNNER_TEMP/run.py" <<'PY'
+          import collections, concurrent.futures as cf, json, os, re, subprocess, sys
+          M, W, REPO = sys.argv[1:4]
+          PROGRAMS = json.loads(open(os.path.join(W, "programs.json")).read())
+          def run(cmd, cwd, t=120):
+              try:
+                  r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=t)
+                  return r.returncode, r.stdout, r.stderr
+              except subprocess.TimeoutExpired:
+                  return "timeout", "", ""
+          def last(s): return " | ".join(l.strip() for l in s.strip().splitlines()[-3:])[:300]
+          def show(code, out, err): return f"exit {code} out {out!r}" + (f" err {last(err)!r}" if code != 0 else "")
+          PROJ = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><InvariantGlobalization>true</InvariantGlobalization></PropertyGroup><ItemGroup>%s</ItemGroup></Project>'
+          for name, files in PROGRAMS.items():
+              d = os.path.join(W, name); os.makedirs(d)
+              for f, text in files: open(os.path.join(d, f), "w").write(text)
+              names = [f for f, _ in files]
+              # The entry is the first input of mimoid and the last file of .NET.
+              code, out, err = run(["prlimit", "--data=6442450944", M, *reversed(names), "-o", "a.out"], d)
+              if code == 0:
+                  code, out, err = run(["prlimit", "--data=1073741824", "./a.out"], d, 20); what = "ran"
+              else: what = "compile"
+              print(f"RESULT {name} mimoid {what}: {show(code, out, err)}", flush=True)
+              p = os.path.join(W, "net"); subprocess.run(["rm", "-rf", os.path.join(p, "p")]); os.makedirs(os.path.join(p, "p"))
+              for f, text in files: open(os.path.join(p, "p", f), "w").write(text)
+              open(os.path.join(p, "p", "p.fsproj"), "w").write(PROJ % "".join(f'<Compile Include="{f}"/>' for f in names))
+              code, out, err = run(["dotnet", "build", "-v", "q", "--nologo"], os.path.join(p, "p"), 300)
+              notes = sorted(set(re.findall(r"(?:warning|error) FS\d+", out)))
+              if code == 0:
+                  code, out, err = run(["dotnet", "run", "--no-build"], os.path.join(p, "p")); what = "ran"
+                  print(f"RESULT {name} .NET {what}: {show(code, out, err)} {notes}", flush=True)
+              else: print(f"RESULT {name} .NET build failed: {notes} {last(out)}", flush=True)
+
+          # Official tests that are only definitions, to take the place of the three smoke tests.
+          D = os.path.join(REPO, "languages/fsharp/.official-tests")
+          found = []
+          for l in open(os.path.join(REPO, "languages/fsharp/official-tests.tsv")):
+              r = l.rstrip("\n").split("\t"); p = os.path.join(D, r[0])
+              if r[1] != "xfail" or not r[0].endswith(".fs") or not os.path.exists(p): continue
+              s = open(p, encoding="utf-8-sig", errors="replace").read()
+              if 'status="error"' in s or os.path.basename(p).startswith(("E_", "W_")): continue
+              found.append((r[0], len(s)))
+          def one(x):
+              path, size = x
+              o = os.path.join(W, "o" + str(abs(hash(path))))
+              code, out, err = run(["prlimit", "--data=6442450944", M, os.path.join(D, path), "--emit", "mcor", "-o", o], W, 60)
+              if code != 0: return path, size, code, re.sub(r"^.*?:\d+:\d+: ", "", last(err)), None
+              code2, out2, err2 = run(["prlimit", "--data=6442450944", M, os.path.join(D, path), "-o", o + ".x"], W, 60)
+              if code2 != 0: return path, size, 0, "", f"no program: {last(err2)}"
+              return path, size, 0, "", show(*run(["prlimit", "--data=1073741824", o + ".x"], W, 20))
+          with cf.ThreadPoolExecutor(4) as pool: rows = list(pool.map(one, found))
+          print("RESULT official tried", len(rows), "compiled", sum(r[2] == 0 for r in rows))
+          for path, size, code, err, prog in sorted(rows, key=lambda r: -r[1]):
+              if code == 0: print("RESULT OK", size, path, "|", prog)
+          kinds = collections.Counter(re.sub(r"`[^`]*`", "`_`", r[3]) for r in rows if r[2] != 0)
+          for k, n in kinds.most_common(40): print("RESULT kind", n, k)
+          for r in rows:
+              if r[2] not in (0, 1): print("RESULT stopped", r[2], r[0], r[3])
+          PY
+          v=$(dotnet --list-sdks | sed -n 's/^\(8\.[0-9.]*\) .*/\1/p' | tail -1)
+          if [ -n "$v" ]; then printf '{"sdk":{"version":"%s"}}' "$v" > "$RUNNER_TEMP/w/net/global.json"; fi
+          (cd "$RUNNER_TEMP/w/net" && echo "RESULT .NET $(dotnet --version)")
+          python3 -I "$RUNNER_TEMP/run.py" "${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/languages/fsharp/target}/release/mimoid-fsharp" "$RUNNER_TEMP/w" "$GITHUB_WORKSPACE"
