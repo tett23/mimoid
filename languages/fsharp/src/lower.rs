@@ -28,6 +28,7 @@ use std::sync::OnceLock;
 mod choose;
 mod computation;
 mod format;
+mod library;
 mod objects;
 mod operators;
 mod single;
@@ -3808,6 +3809,11 @@ impl LowerCtx {
         if let Some(at) = ah.child_rule("Atomic") {
             let head_path = atomic_simple_path(at);
             if let Some(path) = head_path {
+                if let Some((f, _)) = self.library_function(at, env)? {
+                    let args = args.into_iter().map(|a| a.expr).collect();
+                    let call = mimoid_lang_common::ir::call_closure(f.expr, args);
+                    return Ok(TypedExpr::scalar(call));
+                }
                 return self.lower_fsharp_call(at, &path, args, env, scope);
             }
         }
@@ -4172,12 +4178,19 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let ac = at.child_rule("AtomCore").ok_or("Atomic missing AtomCore")?;
         let pfs = at.child_rules("PostFix");
+        // The place of the expression that ends with a postfix.
+        let place_to = |pf: &CstNode| (place_of(at).0, place_of(pf).1);
+        if let Some((f, taken)) = self.library_function(at, env)? {
+            let mut result = f;
+            for pf in &pfs[taken..] {
+                let e = self.apply_postfix(result, pf, env, scope)?;
+                result = self.typed(place_to(pf), e);
+            }
+            return Ok(result);
+        }
         if pfs.is_empty() {
             return self.lower_atom_core(ac, env, scope);
         }
-
-        // The place of the expression that ends with a postfix.
-        let place_to = |pf: &CstNode| (place_of(at).0, place_of(pf).1);
 
         // A static qualified path like `FsLib.runContainersState`, `Util.Color.R` or
         // `RBTree.Node(...)`: the base identifier is not a local and the leading postfixes are

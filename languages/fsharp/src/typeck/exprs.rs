@@ -984,6 +984,7 @@ impl Infer<'_> {
             .fold(f.clone(), |f, arg| match self.s.shallow(&f) {
                 Ty::Pi { dom, cod, .. } => {
                     let failures = self.failures;
+                    self.drop_defaults(&dom, arg);
                     let (d, a) = (self.s.shallow(&dom), self.s.shallow(arg));
                     // A conversion of a value without a place of its own is not recorded.
                     if !self.is_subtype(node, &d, &a) {
@@ -1231,6 +1232,11 @@ impl Infer<'_> {
         if let Some(t) = self.literal(path) {
             return Some(t);
         }
+        if let Some((module, name)) = self.names.library_name(path)
+            && let Some(t) = self.sum_type(module, &name)
+        {
+            return Some(t);
+        }
         if let Some(r) = self.names.resolve_name(path) {
             let scheme = self.value(r.symbol()).cloned();
             return Some(scheme.map_or(Ty::Undetermined, |s| s.instantiate(&mut self.s)));
@@ -1247,6 +1253,28 @@ impl Infer<'_> {
             .then(|| qualified_symbol(&ModulePath::from_dotted("Primitives"), name))?;
         let scheme = self.value(&sym).cloned()?;
         Some(scheme.instantiate(&mut self.s))
+    }
+
+    /// The type of `sum` and `sumBy`, which add numbers of any type.
+    fn sum_type(&mut self, module: &str, name: &str) -> Option<Ty> {
+        let collection = match module {
+            "List" => LIST,
+            "Array" => ARRAY,
+            "Seq" => SEQ,
+            _ => return None,
+        };
+        match name {
+            "sum" => {
+                let item = self.number(INT);
+                Some(Ty::arrow(of(collection, item.clone()), item))
+            }
+            "sumBy" => {
+                let (item, key) = (self.s.fresh(), self.number(INT));
+                let projection = Ty::arrow(item.clone(), key.clone());
+                Some(Ty::arrows(vec![projection, of(collection, item)], key))
+            }
+            _ => None,
+        }
     }
 
     fn atomic(&mut self, n: &CstNode, expected: Expected) -> Ty {
