@@ -2604,6 +2604,7 @@ F# の `seq` は、要素を読むときに、読んだ分だけ計算する（[
 `Seq` の関数が `seq` でない値を受け取れば、`cannot read this value as a sequence` を出し、失敗 `14` で止まる。
 `seq` を含む型の値の `%A`、`=`、`<>` と、`Seq.distinct` のように値を比べる関数は、誤りにする（段 2 で足す）。
 型の決まらない値の `=` は、値が `_Seq` か、`_Seq` を要素に持つリストなら、`` cannot compare a value of the type `seq` `` を出し、失敗 `14` で止まる。
+`_Seq` を作りうる入力 (`seq` か `Seq` の語、または波括弧と `..` を持つファイル) が一つもないプログラムには、この検査を入れない。
 
 F# の `use x = e` は、その範囲の終わりで、`x` の `Dispose` を一度だけ呼ぶ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
 `System.IDisposable` を `interface ... with` で実装したクラス、その子のクラス、`{ new System.IDisposable with ... }` の値に使える。`null` には何もしない。
