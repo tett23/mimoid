@@ -2,7 +2,9 @@
 //! `val`/`var`/`lazy val`/pattern `PatDef`, and body-bearing `enum`.
 
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::harness::{
+    assert_e2e_wasm_and_native, assert_e2e_without_and_with_optimization,
+};
 use mimoid_scala3::lower::FRONTEND;
 use std::path::Path;
 
@@ -127,6 +129,15 @@ object Main {
 }
 "#;
     assert_prints(&[("Main.scala", src)], "42\n");
+}
+
+/// Closures, and functions that become closures, read and write `val` and `var` in the arguments
+/// of `println`. The expected lines are the output of Scala 3.5.0.
+#[test]
+fn adr0070_i5_closures_read_and_write_the_values() {
+    let mods = compile_all(&[("Main.scala", include_str!("adr0070/closures.scala"))]);
+    let expected = include_str!("adr0070/closures.out");
+    assert_e2e_without_and_with_optimization(&mods.expect("compile"), expected);
 }
 
 #[test]
