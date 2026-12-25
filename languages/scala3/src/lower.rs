@@ -1,10 +1,10 @@
 //! CST -> `FrontendCoreModule` lowering for Scala 3 via `libpeghs` (`Scala3.hpeg`).
 
 use crate::classes::{
-    ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta, ScalaValKind,
-    TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_CLASS, VT_IS, VT_UNCAUGHT,
-    collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name, is_throwable,
-    library_exception, linearized_ancestors, parent_constr_apps, resolve_parent,
+    BY_NAME, ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta,
+    ScalaValKind, TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_CLASS, VT_IS,
+    VT_UNCAUGHT, collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name,
+    is_throwable, library_exception, linearized_ancestors, parent_constr_apps, resolve_parent,
     resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set, vt_key_method,
     vt_key_setter, vt_key_super,
 };
@@ -25,6 +25,7 @@ use mimoid_lang_common::ast_kit::{
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::early_return::misplaced_return;
 use mimoid_lang_common::escape;
+use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
     if_else, int, let_in, make_con, make_module, perform, prim, rt_host_effect, rt_println,
@@ -178,8 +179,9 @@ pub fn compile_source(
     if input_index >= crate::stdlib::STDLIB_INPUT_BASE {
         ctx.embedded = true;
     } else if let Some(param) = by_name_param(cst) {
-        // Its argument would run before the call, and once (ADR 0298 lowers it).
         return Err(unsupported_expression(param));
+    } else if let Some(err) = ctx.unsupported_form() {
+        return Err(err);
     }
     ctx.lower_compilation_unit(cst, is_entry)?;
     ctx.drain_arms()?;
@@ -790,12 +792,52 @@ pub(crate) fn has_symbol(node: &CstNode, text: &str) -> bool {
         .any(|c| c.is_token && c.text.contains(text))
 }
 
-/// The first parameter, in the source or in a type, that takes its argument by name.
+/// Whether the `ParamType` `node` takes its argument by name (ADR 0298).
+pub(crate) fn is_by_name(node: &CstNode) -> bool {
+    has_symbol(node, "=>") || has_symbol(node, "\u{21D2}")
+}
+
+/// The text of the type of the values of the `ParamType` `node`.
+fn param_type_text(node: &CstNode) -> String {
+    let text = node.collect_text();
+    let text = text.trim();
+    let value = text
+        .strip_prefix("=>")
+        .or_else(|| text.strip_prefix('\u{21D2}'));
+    value.unwrap_or(text).to_owned()
+}
+
+/// The first parameter that takes its argument by name in a form without a lowering: in a function
+/// type, a `case class`, an `enum`, a `using` clause or the receiver of an `extension`.
 fn by_name_param(node: &CstNode) -> Option<&CstNode> {
-    if matches!(node.kind.as_str(), "ParamType" | "FunArgType")
-        && (has_symbol(node, "=>") || has_symbol(node, "\u{21D2}") || has_symbol(node, "->"))
-    {
-        return Some(node);
+    match node.kind.as_str() {
+        "FunArgType" if is_by_name(node) || has_symbol(node, "->") => return Some(node),
+        "ParamType" if has_symbol(node, "->") => return Some(node),
+        _ => {}
+    }
+    let named = |n: &CstNode, rule: &str| {
+        let params = n.find_all(rule).into_iter();
+        let mut types = params.filter_map(|p| p.child_rule("Param")?.child_rule("ParamType"));
+        types.any(is_by_name)
+    };
+    let is_other = match node.kind.as_str() {
+        "TmplDef" if has_kw(node, "case") => node
+            .child_rule("ClassDef")
+            .and_then(|c| c.child_rule("ClassConstr"))
+            .is_some_and(|c| named(c, "ClsParam")),
+        "EnumDef" => named(node, "ClsParam"),
+        "ClsParamClause" => is_implicit_term_clause(node) && named(node, "ClsParam"),
+        "DefTermClause" => is_implicit_term_clause(node) && named(node, "DefTermParam"),
+        "Extension" => (node.child_rule("DefTermParam"))
+            .and_then(|p| p.child_rule("Param")?.child_rule("ParamType"))
+            .is_some_and(is_by_name),
+        _ => false,
+    };
+    if is_other {
+        return node
+            .find_all("ParamType")
+            .into_iter()
+            .find(|p| is_by_name(p));
     }
     node.children.iter().find_map(by_name_param)
 }
@@ -1368,10 +1410,8 @@ fn extract_cls_params_meta(cd: &CstNode) -> Vec<ClassFieldMeta> {
         if let Some(p) = cp.child_rule("Param")
             && let Some(id) = p.child_rule("Id")
         {
-            let ty_txt = p
-                .child_rule("ParamType")
-                .map(|pt| pt.collect_text())
-                .unwrap_or_default();
+            let written = p.child_rule("ParamType");
+            let ty_txt = written.map(param_type_text).unwrap_or_default();
             let is_var = has_kw(cp, "var");
             out.push(ClassFieldMeta {
                 name: node_id_text(id),
@@ -1381,7 +1421,10 @@ fn extract_cls_params_meta(cd: &CstNode) -> Vec<ClassFieldMeta> {
                 is_array: ty_txt.contains("Array["),
                 is_str: ty_txt.trim() == "String",
                 has_init: true,
-                ty: field_type_text(&ty_txt, None),
+                ty: match written {
+                    Some(pt) if is_by_name(pt) => format!("{BY_NAME}{ty_txt}"),
+                    _ => field_type_text(&ty_txt, None),
+                },
             });
         }
     }
@@ -1878,6 +1921,8 @@ pub(crate) struct LowerCtx {
     val_metas: Rc<BTreeMap<String, ValMetaEntry>>,
     /// Static class symbol for local IR variables (`_x -> "C"`) when known.
     var_classes: BTreeMap<String, String>,
+    /// The variables that hold the closure of an argument given by name (ADR 0298).
+    by_name_vars: BTreeSet<String>,
     /// Static return class symbol for functions/methods.
     fn_ret_class: BTreeMap<String, String>,
     /// Currently lowered class/trait/anonymous class symbol and its `this` IR var.
@@ -2001,6 +2046,7 @@ impl LowerCtx {
             class_metas: Rc::new(class_metas),
             val_metas: Rc::new(val_metas),
             var_classes: BTreeMap::new(),
+            by_name_vars: BTreeSet::new(),
             fn_ret_class: BTreeMap::new(),
             current_class: None,
             current_this: None,
@@ -2063,6 +2109,7 @@ impl LowerCtx {
             class_metas: self.class_metas.clone(),
             val_metas: self.val_metas.clone(),
             var_classes: self.var_classes.clone(),
+            by_name_vars: self.by_name_vars.clone(),
             fn_ret_class: self.fn_ret_class.clone(),
             current_class: self.current_class.clone(),
             current_this: self.current_this.clone(),
@@ -2163,6 +2210,7 @@ impl LowerCtx {
 
     /// Keep the written types of the parameters `vars` of a `def` (see [`Self::library_ty`]).
     fn note_param_types(&mut self, dd: &CstNode, vars: &[String]) {
+        self.note_by_name_params(dd, vars);
         let Some(clauses) = dd.child_rule("DefParamClauses") else {
             return;
         };
@@ -3284,7 +3332,7 @@ impl LowerCtx {
                 is_array: *is_arr,
                 is_str: false,
                 has_init: true,
-                ty: String::new(),
+                ty: self.captured_type_text(&outer_env[n]),
             })
             .collect();
 
@@ -4349,6 +4397,7 @@ impl LowerCtx {
                 scope.insert(pv.clone());
                 pnames.push(pv);
             }
+            self.note_by_name_params(dd, &pnames[1..]);
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v.clone());
             let body_e = self.lower_def_body(body_n, &env, &scope)?;
@@ -4640,7 +4689,7 @@ impl LowerCtx {
                 is_array: *is_arr,
                 is_str: false,
                 has_init: true,
-                ty: String::new(),
+                ty: self.captured_type_text(&outer_env[n]),
             })
             .collect();
 
@@ -4879,6 +4928,9 @@ impl LowerCtx {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&cp.name)));
             pnames.push(pv.clone());
             scope.insert(pv.clone());
+            if cp.is_by_name() {
+                self.by_name_vars.insert(pv.clone());
+            }
             env.insert(
                 cp.name.clone(),
                 Binding::Val {
@@ -5220,7 +5272,13 @@ impl LowerCtx {
                     );
                     self.lift_closure(vec![t_p], lazy_body, &cell_scope)
                 } else {
-                    self.lift_closure(vec![t_p], prim(PrimOp::RefGet, vec![var(&cv)]), &cell_scope)
+                    let value = prim(PrimOp::RefGet, vec![var(&cv)]);
+                    let value = if f.is_by_name() {
+                        call_closure(value, vec![unit()])
+                    } else {
+                        value
+                    };
+                    self.lift_closure(vec![t_p], value, &cell_scope)
                 };
                 vt_entries.insert(get_key, getter_clo.clone());
                 if f.has_init || !vt_entries.contains_key(&vt_key_method(&f.name)) {
@@ -5400,6 +5458,7 @@ impl LowerCtx {
             scope.insert(v.clone());
             pnames.push(v);
         }
+        self.note_by_name_params(dd, &pnames);
         let saved_imps = self.local_implicits.len();
         let saved_tps = self.push_def_type_params(dd);
         for (iname, ity, i_flt, i_arr) in extract_def_implicit_params(dd) {
@@ -6058,7 +6117,7 @@ impl LowerCtx {
             .iter()
             .filter_map(|s| self.class_metas.get(s))
             .find_map(|m| field_of(m, name))
-            .map(|f| crate::typeck::parse_type_text(&f.ty, &BTreeSet::new()))
+            .map(|f| crate::typeck::parse_type_text(f.value_type(), &BTreeSet::new()))
     }
 
     /// The type of a field, or the result type of a method, of the class `sym`.
@@ -6548,9 +6607,9 @@ impl LowerCtx {
             };
             let op = op_n.collect_text().trim().to_owned();
             let rhs = if let Some(pe) = tail.child_rule("PrefixExpr") {
-                self.lower_prefix_expr(pe, env, scope)?
+                self.lower_argument(pe, scope, |ctx| ctx.lower_prefix_expr(pe, env, scope))?
             } else if let Some(ca) = tail.child_rule("ColonArgument") {
-                self.lower_colon_arg(ca, env, scope)?
+                self.lower_argument(ca, scope, |ctx| ctx.lower_colon_arg(ca, env, scope))?
             } else {
                 return self.reject_expr(tail);
             };
@@ -6566,7 +6625,7 @@ impl LowerCtx {
                 return Err(unsupported_assign_target(first_pre));
             }
             let (op, rhs) = rest.remove(0);
-            let rhs = self.fold_infix_ops(rhs, &rest)?;
+            let rhs = self.fold_infix_ops(rhs, &rest, scope)?;
             return self.lower_compound_assign(first_pre, &op, rhs, env, scope);
         }
 
@@ -6575,7 +6634,7 @@ impl LowerCtx {
             first
         } else {
             let at = rest[0].1.1;
-            self.fold_infix_ops((first, at), &rest)?
+            self.fold_infix_ops((first, at), &rest, scope)?
         };
 
         // Match clauses after infix expr (`e match ...`)
@@ -6599,13 +6658,18 @@ impl LowerCtx {
         &mut self,
         first: (TypedExpr, &CstNode),
         rest: &[(String, (TypedExpr, &CstNode))],
+        scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let mut err = None;
         let mut pos = 0;
         let (value, _) = fold_infix(first, rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
             let value = match self.infix(l.0.clone(), op, r.0.clone()) {
                 Some(value) => Ok(value),
-                None => self.infix_method(l.0.clone(), op, r.0, r.1),
+                None => {
+                    // The operator, not its argument, tells that the argument is given by name.
+                    let arg = self.lower_argument(r.1, scope, |_| Ok(r.0));
+                    arg.and_then(|arg| self.infix_method(l.0.clone(), op, arg, r.1))
+                }
             };
             let value = value.unwrap_or_else(|e| {
                 err.get_or_insert(e);
@@ -7322,7 +7386,11 @@ impl LowerCtx {
                 is_float,
                 is_array,
             } => TypedExpr {
-                expr: var(v),
+                expr: if self.by_name_vars.contains(v) {
+                    call_closure(var(v), vec![unit()])
+                } else {
+                    var(v)
+                },
                 is_float: *is_float,
                 is_array: *is_array,
                 is_str: false,
@@ -7980,6 +8048,9 @@ impl LowerCtx {
         if !self.has_member(&r, op) {
             return self.reject(unsupported_operator(node, op));
         }
+        if self.by_name_argument(node).is_some() {
+            return self.reject(unsupported_operator(node, op));
+        }
         let first = self.fresh.fresh("_first");
         let argument = TypedExpr {
             expr: var(&first),
@@ -8634,6 +8705,65 @@ impl LowerCtx {
         }
     }
 
+    /// Whether the argument at `node` is given by name, or `Some(false)` when the callee is not
+    /// known and can take it so.
+    fn by_name_argument(&self, node: &CstNode) -> Option<bool> {
+        self.type_table()?.by_name(place_of(node))
+    }
+
+    /// The argument at `node`, which `lower` makes: a closure that computes it when it is given by
+    /// name (ADR 0298).
+    fn lower_argument(
+        &mut self,
+        node: &CstNode,
+        scope: &BTreeSet<String>,
+        lower: impl FnOnce(&mut Self) -> Result<TypedExpr, String>,
+    ) -> Result<TypedExpr, String> {
+        match self.by_name_argument(node) {
+            None => lower(self),
+            Some(true) => {
+                let value = self.inside(Place::Closure, lower)?;
+                let closure = self.lift_closure(Vec::new(), value.expr, scope);
+                Ok(TypedExpr {
+                    expr: closure,
+                    ..value
+                })
+            }
+            Some(false) => {
+                let at = &node.span.start;
+                Ok(TypedExpr::scalar(self.stop(&format!(
+                    "{}:{}: cannot determine the type for `=>`",
+                    at.line, at.column
+                ))))
+            }
+        }
+    }
+
+    /// Remember which of the parameters `vars` of `dd` hold a closure.
+    fn note_by_name_params(&mut self, dd: &CstNode, vars: &[String]) {
+        let Some(clauses) = dd.child_rule("DefParamClauses") else {
+            return;
+        };
+        for (param, var) in explicit_params(clauses).into_iter().zip(vars) {
+            if param.child_rule("ParamType").is_some_and(is_by_name) {
+                self.by_name_vars.insert(var.clone());
+            }
+        }
+    }
+
+    /// The type of the field of an instance that captures `binding`.
+    fn captured_type_text(&self, binding: &Binding) -> String {
+        match binding {
+            Binding::Val { var, .. } if self.by_name_vars.contains(var) => BY_NAME.to_owned(),
+            _ => String::new(),
+        }
+    }
+
+    /// The first form of the file that the inference knows to have no lowering.
+    fn unsupported_form(&self) -> Option<String> {
+        self.type_table()?.errors.first().cloned()
+    }
+
     fn extract_arg_exprs(
         &mut self,
         args_node: &CstNode,
@@ -8656,12 +8786,15 @@ impl LowerCtx {
                 self.extract_parens_exprs_expected(pa, expected_tys, env, scope)
             }
             Some(be) if be.kind == "BlockExpr" => {
-                let res = self.lower_block_expr(be, env, scope)?;
-                let mut res = self.typed_node(be, res);
-                if let Some(exp) = expected_tys.first() {
-                    res = self.maybe_wrap_sam(res, exp);
-                }
-                Ok(vec![res])
+                let arg = self.lower_argument(be, scope, |ctx| {
+                    let res = ctx.lower_block_expr(be, env, scope)?;
+                    let mut res = ctx.typed_node(be, res);
+                    if let Some(exp) = expected_tys.first() {
+                        res = ctx.maybe_wrap_sam(res, exp);
+                    }
+                    Ok(res)
+                });
+                Ok(vec![arg?])
             }
             Some(other) => Err(unsupported_expression(other)),
             None => Ok(Vec::new()),
@@ -8684,14 +8817,16 @@ impl LowerCtx {
         let mut out = Vec::new();
         for (idx, item) in eip.child_rules("ExprInParens").into_iter().enumerate() {
             let exp_ty = expected_tys.get(idx);
-            let mut te = match value_in_parens(item) {
-                Ok(value) => self.lower_maybe_placeholder(value, exp_ty, env, scope)?,
-                Err(item) => self.reject_expr(item)?,
-            };
-            if let Some(exp) = exp_ty {
-                te = self.maybe_wrap_sam(te, exp);
-            }
-            out.push(te);
+            out.push(self.lower_argument(item, scope, |ctx| {
+                let mut te = match value_in_parens(item) {
+                    Ok(value) => ctx.lower_maybe_placeholder(value, exp_ty, env, scope)?,
+                    Err(item) => ctx.reject_expr(item)?,
+                };
+                if let Some(exp) = exp_ty {
+                    te = ctx.maybe_wrap_sam(te, exp);
+                }
+                Ok(te)
+            })?);
         }
         Ok(out)
     }
@@ -8929,11 +9064,13 @@ impl LowerCtx {
     ) -> Result<Vec<TypedExpr>, String> {
         let mut out = Vec::new();
         for item in eip.child_rules("ExprInParens") {
-            out.push(match value_in_parens(item) {
-                Ok(e) if e.kind == "Expr" => self.lower_expr(e, env, scope)?,
-                Ok(inf) => self.lower_infix_expr(inf, env, scope)?,
-                Err(item) => self.reject_expr(item)?,
-            });
+            out.push(
+                self.lower_argument(item, scope, |ctx| match value_in_parens(item) {
+                    Ok(e) if e.kind == "Expr" => ctx.lower_expr(e, env, scope),
+                    Ok(inf) => ctx.lower_infix_expr(inf, env, scope),
+                    Err(item) => ctx.reject_expr(item),
+                })?,
+            );
         }
         Ok(out)
     }
@@ -9891,7 +10028,7 @@ fn extract_def_params(dpc: &CstNode) -> Vec<(String, bool, bool)> {
             let name = node_id_text(p.child_rule("Id")?);
             let ty_txt = p
                 .child_rule("ParamType")
-                .map(|pt| pt.collect_text())
+                .map(param_type_text)
                 .unwrap_or_default();
             Some((name, is_float_type_text(&ty_txt), ty_txt.contains("Array[")))
         })

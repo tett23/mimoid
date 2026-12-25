@@ -101,6 +101,21 @@ pub struct ClassFieldMeta {
     pub ty: String,
 }
 
+/// The mark before the type of a field that holds the closure of an argument given by name.
+pub(crate) const BY_NAME: &str = "=>";
+
+impl ClassFieldMeta {
+    /// Whether the field holds a closure that computes its value at each use (ADR 0298).
+    pub(crate) fn is_by_name(&self) -> bool {
+        self.ty.starts_with(BY_NAME)
+    }
+
+    /// The text of the type of the value of the field.
+    pub(crate) fn value_type(&self) -> &str {
+        self.ty.strip_prefix(BY_NAME).unwrap_or(&self.ty)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClassMethodMeta {
     pub name: String,
