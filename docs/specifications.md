@@ -2353,7 +2353,7 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、`for`、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、中置のメソッドの呼び出し（`5 max 7`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
+今は、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、知らない記号の演算子（`1 :+ 2`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
 知らないメンバーは、受け手の型が分かれば `` unsupported member `<型>.<名前>` ``、分からなければ `` cannot determine the type for `<名前>` `` を、場所と共に標準出力に書いて、`__unsupported` で止まるコードにする。知らないクラスの `new` は、同じく `` unsupported class `<名前>` `` で止まる（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 `length` も、文字列、配列、`List` のどれか分からなければ、このコードにする。
 埋め込んだ Scala 3 の標準ライブラリにある下ろしかたの無い形も、エラーにせず、実行した所で同じ文面を書いて止まる。
@@ -2551,6 +2551,16 @@ Scala 3 の代入の左には、`var` の変数、`c.n`（クラスか `case cla
 引数の無い関数の値 `() => e` は、使わない引数を一つ持つクロージャにし、呼び出しは `()` を渡す。
 `l op= r` は、`l` が `op=` を持てばその呼び出しに、持たなければ `l = l op r` にし、受け手と引数を一度だけ、`r` より先に計算する。
 ほかの左の形、`val`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
+Scala 3 の `for` は、下ろす前に、構文木の上で `foreach`、`map`、`flatMap`、`withFilter` の呼び出しに書き換える（[ADR 0315](adr/0315-run-scala-for-loops-and-keep-record-updates.md)）。
+`yield` があれば最後の生成器を `map`、ほかを `flatMap` に、無ければ全てを `foreach` にする。`if` は `withFilter` に、生成器に続く値の定義は `e.map { case x @ p => d match { case y @ q => (x, y) } }` にする。
+生成器のパターンは、`case` が付くか、変数、`_`、型の付いた変数、それらの組のほかの形なら、合わない要素を先に `withFilter` で除く。
+受け手は、これらのメソッドを持てばよく、利用者のクラスでもよい。`List`、`Option`、`Either`、`Try`、配列、文字列、`Range`、`Vector` が `foreach` を持つ。
+`Range` は `a to b`、`a until b`、`r by n` で作り、要素の数を 64 ビットで数えるので、`Int` の端の値でも要素の数だけ動いて終わる。`by 0` は `IllegalArgumentException` を投げる。
+`Range` と `Vector` は、`length`、`size`、`isEmpty`、`nonEmpty`、`head`、`last`、`sum`、`map`、`flatMap`、`foreach`、`withFilter`、`toList`、添字を持つ。`Range` の `map` と `flatMap` は `Vector` を返す。`Vector` は中で `List` を持つので、添字は要素の数に比例する時間がかかる。
+`List`、`Vector`、`Range` の `==` は、どの組でも、要素を順に比べる。
+`flatMap` は、関数が `Option`、`Range`、`Vector` を返せば `List` に直してからつなぐ。関数の結果の型が分からなければ `` cannot determine the type for `flatMap` `` を、要素の型の分からない `sum` は `` cannot determine the type for `sum` `` を書いて止まる。
+名前の中置の演算子 `a f b` は、メソッドの呼び出し `a.f(b)` と同じに下ろす。
+括弧の中の `(_ * 2)` は、その括弧を範囲とする関数である。
 `C.this` は、`C` のメソッドの中と、その中の無名クラスの中で、`C` のインスタンスを表す。ほかの所では `` unsupported expression `SimpleRef` `` のエラーにする。
 Scala 3 のリテラルの逃がしは `\b` `\t` `\n` `\f` `\r` `\"` `\'` `\\` と `\uHHHH`（`u` は何個でもよい）で、ほかは誤りである。`"""…"""` と `raw"…"` は読まない（[ADR 0313](adr/0313-read-every-string-escape-and-format.md)）。
 文字列の上位と下位のサロゲートの対は一つの文字にし、片方だけなら誤りにする。

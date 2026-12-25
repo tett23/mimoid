@@ -37,8 +37,6 @@ fn rejects(body: &str, message: &str) {
 #[test]
 fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, rule) in [
-        ("@@for i <- 1 to 3 do println(i)", "Expr1"),
-        ("val y = @@for i <- 1 to 3 yield i", "Expr1"),
         ("def late(s: @@=> Int): Int = 1", "ParamType"),
         (
             "def g(a: Int): Int = a\n    println(g(@@a = 1))",
@@ -57,8 +55,6 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
 #[test]
 fn adr0307_i1_an_operator_without_a_lowering_is_an_error() {
     for (body, op) in [
-        ("println(5 @@max 7)", "max"),
-        ("println(1 + 5 @@plus 7)", "plus"),
         ("println(1.5 @@% 2.0)", "%"),
         ("println(@@~1.5)", "~"),
         ("println(List(1) @@- 2)", "-"),
@@ -88,7 +84,7 @@ fn with_library(main: &str) -> Vec<FrontendCoreModule> {
 object Lib:
   def next(x: Int): Int = x + 1
   def loop(x: Int): Int =
-    for i <- 1 to 3 do println(i)
+    println(next(a = 1))
     x
   def typed(x: Int): Int = x match
     case 1 => 7
@@ -131,7 +127,7 @@ object Main:
 #[test]
 fn adr0307_i3_the_library_stops_where_it_runs() {
     for (call, message) in [
-        ("loop(1)", "5:5: unsupported expression `Expr1`"),
+        ("loop(1)", "5:18: unsupported expression `ExprInParens`"),
         ("typed(2)", "9:10: unsupported pattern `Pattern1`"),
     ] {
         let program = with_library(&format!(

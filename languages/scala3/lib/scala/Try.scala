@@ -33,6 +33,13 @@ package scala.util {
       case Failure(e) => Failure(e)
     }
 
+    def foreach[U](f: A => U): Unit = this match {
+      case Success(v) =>
+        f(v)
+        ()
+      case Failure(_) => ()
+    }
+
     def fold[B](fa: Throwable => B, fb: A => B): B = this match {
       case Failure(e) => fa(e)
       case Success(v) => fb(v)
