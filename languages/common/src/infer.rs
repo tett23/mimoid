@@ -240,6 +240,8 @@ pub struct Inference {
     pub tables: Vec<TypeTable>,
     /// The types whose values are compared and shown by their structure.
     pub data: BTreeMap<String, DataType>,
+    /// The path of the first input, which has the entry point.
+    pub first_input: String,
 }
 
 #[cfg(test)]
