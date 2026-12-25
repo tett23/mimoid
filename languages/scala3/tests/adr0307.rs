@@ -9,6 +9,7 @@ use mimoid_lang_common::harness::{
 use mimoid_lang_common::names::NameEnv;
 use mimoid_scala3::lower::{FRONTEND, collect_interface, compile_source, parse};
 use std::path::Path;
+use std::sync::Arc;
 
 fn compile(source: &str) -> Result<Vec<FrontendCoreModule>, String> {
     compile_program(&FRONTEND, &[(Path::new("Main.scala"), source)])
@@ -90,8 +91,8 @@ object Lib:
     case s: String => 8
     case _ => 9
 "#;
-    // The indices of the embedded sources start at 10,000.
-    let inputs = [("Main.scala", main, 0), ("lib/Lib.scala", LIBRARY, 10_100)];
+    // The indices of the embedded sources start at 10,000. The types of both are in one inference.
+    let inputs = [("Main.scala", main, 0), ("lib/Lib.scala", LIBRARY, 10_001)];
     let parsed = inputs.map(|(path, source, index)| {
         let cst = parse(source).expect(path);
         (Path::new(path), cst, index)
@@ -100,7 +101,10 @@ object Lib:
         .iter()
         .map(|(path, cst, index)| collect_interface(path, cst, *index).expect("interface"))
         .collect();
-    let env = NameEnv::from_interfaces(&interfaces);
+    let mut env = NameEnv::from_interfaces(&interfaces);
+    let csts = parsed.each_ref().map(|(_, cst, _)| cst.clone());
+    let infer = FRONTEND.infer.expect("the inference");
+    env.inference = Arc::new(infer(&[], &csts, &env));
     let modules = parsed
         .iter()
         .map(|(path, cst, index)| compile_source(path, cst, *index, *index == 0, &env))

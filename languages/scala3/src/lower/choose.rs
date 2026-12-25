@@ -2,7 +2,7 @@
 
 use super::{
     LowerCtx, TAG_CONS, TAG_NIL, TAG_NONE, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3, TAG_TUPLE4, TypedExpr,
-    combine_infix, is_library_class, promote_if_needed, to_text,
+    combine_infix, is_library_class, promote_if_needed,
 };
 use crate::classes::{
     ClassKind, ScalaClassMeta, TAG_INST, is_throwable, linearized_ancestors, vt_call_or,
@@ -129,6 +129,11 @@ impl TypedExpr {
             _ => Ty::Undetermined,
         }
     }
+}
+
+/// Whether nothing tells the type of the value.
+pub(super) fn is_unknown(e: &TypedExpr) -> bool {
+    e.known_type() == Ty::Undetermined && !super::is_not_scalar(e)
 }
 
 impl LowerCtx {
@@ -265,9 +270,19 @@ impl LowerCtx {
         }
     }
 
-    /// The type under which both an `a` and a `b` are compared.
+    /// The type under which both an `a` and a `b` are compared. Where one of them is not known, the
+    /// other does not tell how both are built.
     fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
         let is = |t: &Ty, names: [&str; 2]| names.iter().any(|n| *t == con(n));
+        if *a == Ty::Undetermined || *b == Ty::Undetermined {
+            // An empty collection has no elements to compare.
+            let is_empty = [a, b].contains(&&con("Nothing"));
+            return Some(if is_empty {
+                con("Nothing")
+            } else {
+                Ty::Undetermined
+            });
+        }
         if a == b || is(b, ["Nothing", "Null"]) {
             return Some(a.clone());
         }
@@ -307,7 +322,7 @@ impl LowerCtx {
         };
         let (a, b) = (l.known_type(), r.known_type());
         if op == "+" && (a == con("String") || b == con("String")) {
-            let parts = [self.text(l), self.text(r)];
+            let parts = [self.text_for("+", l), self.text_for("+", r)];
             return Some(TypedExpr::text(concat(parts)));
         }
         if matches!(op, "==" | "!=")
@@ -343,6 +358,9 @@ impl LowerCtx {
             };
             let expr = let_in(x, l.expr, let_in(y, r.expr, body));
             return Some(TypedExpr::boolean(expr));
+        }
+        if self.needs_type(&l, op, &r) {
+            return Some(self.undetermined(op, vec![l, r]));
         }
         let (l, r) = self.as_singles(l, r);
         if l.is_single() && r.is_single() {
@@ -397,6 +415,40 @@ impl LowerCtx {
         Some(self.of_type(value, &ty))
     }
 
+    /// Whether the types of the operands of `op`, which chooses by them, are not known.
+    fn needs_type(&self, l: &TypedExpr, op: &str, r: &TypedExpr) -> bool {
+        let null = con("Null");
+        let is_null = |e: &TypedExpr| e.known_type() == null;
+        let is_chosen = match op {
+            "==" | "!=" => !is_null(l) && !is_null(r),
+            "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" | "&" | "|" | "^" | "<<"
+            | ">>" | ">>>" => true,
+            _ => false,
+        };
+        let (a, b) = (l.known_type(), r.known_type());
+        // The types of the parts of both sides.
+        let has_unknown_part = matches!(op, "==" | "!=")
+            && ![&a, &b].contains(&&Ty::Undetermined)
+            && self.join(&a, &b).is_some_and(|t| !is_determined(&t));
+        is_chosen && (is_unknown(l) || is_unknown(r) || has_unknown_part)
+    }
+
+    /// The code for the operation `op` on the values `args`, of which one has a type that is not
+    /// known: it computes them and stops (ADR 0305, 6).
+    pub(super) fn undetermined(&mut self, op: &str, args: Vec<TypedExpr>) -> TypedExpr {
+        let (line, column) = self.operation_at;
+        let stop = self.stop(&format!(
+            "{line}:{column}: cannot determine the type for `{op}`"
+        ));
+        let lets = args.into_iter().map(|e| (self.fresh.fresh("_u"), e.expr));
+        TypedExpr::scalar(super::bind_all(lets.collect(), stop))
+    }
+
+    /// Say that the next operation is at `node`.
+    pub(super) fn operate_at(&mut self, node: &CstNode) {
+        self.operation_at = (node.span.start.line, node.span.start.column);
+    }
+
     /// `-e`
     pub(super) fn negated(&self, e: TypedExpr) -> TypedExpr {
         if e.is_float {
@@ -440,8 +492,6 @@ impl LowerCtx {
             .filter(|_| self.join(&x, &y).is_some())
     }
 
-    /// The string that `toString` gives for a value. A value of an unknown type is still written
-    /// as an integer.
     /// The lists of two collections of different classes, which can have the same elements.
     fn same_collections(&self, l: TypedExpr, r: TypedExpr) -> (TypedExpr, TypedExpr) {
         let (a, b) = (l.known_type(), r.known_type());
@@ -467,10 +517,16 @@ impl LowerCtx {
         self.of_type(TypedExpr::scalar(list), &Ty::app(con("List"), item))
     }
 
+    /// The string that `toString` gives for a value.
     pub(super) fn text(&mut self, e: TypedExpr) -> FrontendExpr {
+        self.text_for("toString", e)
+    }
+
+    /// The text of `e` for the operation `op`.
+    fn text_for(&mut self, op: &str, e: TypedExpr) -> FrontendExpr {
         match self.known_text(&e) {
             Some(text) => text,
-            None => to_text(e),
+            None => self.undetermined(op, vec![e]).expr,
         }
     }
 

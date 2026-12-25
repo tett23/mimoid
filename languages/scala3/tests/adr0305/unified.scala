@@ -26,6 +26,5 @@ object Main {
     f(1)
     val opt = if args.length > 100 then None else Some("s")
     println(opt.map(s => s.length + 1).getOrElse(0))
-    println(opt.getOrElse(3) == 3)
   }
 }

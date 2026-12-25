@@ -1,6 +1,6 @@
 //! What the declarations of a program say about types, and the walk over them (ADR 0305, 2).
 
-use super::infer::{Frame, Infer, Local, Owner, maker_of};
+use super::infer::{ANONYMOUS, Frame, Infer, Local, Owner, maker_of};
 use super::{extract_type_params_and_bounds, parse_scala_type, parse_type_text};
 use crate::classes::{BY_NAME, ClassKind, parent_constr_apps};
 use crate::lower::{
@@ -10,6 +10,7 @@ use crate::lower::{
 };
 use crate::lower::{extract_def_implicit_params, extract_given_info};
 use crate::typeck::infer::parameters_of;
+use mimoid_lang_common::infer::is_determined;
 use mimoid_lang_common::ir::ctor_hash;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -136,6 +137,8 @@ pub(super) struct Extension {
 
 #[derive(Debug, Default)]
 pub(super) struct Decls {
+    /// The types that `type A[B] = C` names: the parameters and the type.
+    pub aliases: BTreeMap<String, (Vec<String>, Ty)>,
     /// The definitions of packages and objects, and the constructors, by symbol.
     pub defs: BTreeMap<String, Sig>,
     /// The classes by symbol, and the objects by [`object_type`].
@@ -183,13 +186,25 @@ impl Infer {
             // The lowering reports an import that it cannot resolve.
             let _ = self.ctx.push_import(import);
         } else if let Some(ext) = stat.child_rule("Extension") {
-            self.extension(ext);
+            if !self.naming {
+                self.extension(ext);
+            }
         } else if let Some(def) = stat.child_rule("Def") {
             match def.child_rule("TmplDef") {
-                Some(tmpl) => self.template(tmpl),
+                Some(tmpl) => {
+                    self.template(tmpl);
+                    let class = tmpl.child_rule("ClassDef");
+                    if self.collecting
+                        && !self.naming
+                        && stat_has_keyword(stat, "implicit")
+                        && let Some(class) = class
+                    {
+                        self.implicit_class(class);
+                    }
+                }
                 None => {
                     self.definition(def, owner);
-                    if stat_has_keyword(stat, "final") {
+                    if !self.naming && stat_has_keyword(stat, "final") {
                         self.constant(def, owner);
                     }
                 }
@@ -231,7 +246,36 @@ impl Infer {
         }
     }
 
+    /// `type A[B] = C`
+    fn type_definition(&mut self, node: &CstNode, owner: Option<&str>) {
+        let (Some(name), Some(ty)) = (node.child_rule("Id"), node.child_rule("Type")) else {
+            return;
+        };
+        let name = node_id_text(name);
+        let clauses = node.child_rules("HkTypeParamClause");
+        let params: Vec<String> = (clauses.iter())
+            .flat_map(|c| c.find_all("HkTypeParam"))
+            .filter_map(|p| p.child_rule("Id"))
+            .map(node_id_text)
+            .collect();
+        let symbol = owner.map_or_else(
+            || qualified_symbol(&self.ctx.module_path, &name),
+            |class| format!("{class}__{name}"),
+        );
+        let saved = self.ctx.current_type_params.clone();
+        self.ctx.current_type_params.extend(params.iter().cloned());
+        let ty = self.parse(ty);
+        self.ctx.current_type_params = saved;
+        self.decls.aliases.insert(symbol, (params, ty));
+    }
+
     fn definition(&mut self, def: &CstNode, owner: Option<&str>) {
+        if self.naming {
+            if let Some(def) = def.child_rule("TypeDef") {
+                self.type_definition(def, owner);
+            }
+            return;
+        }
         if let Some(dd) = def.child_rule("DefDef") {
             let Some(name) = dd.child_rule("Id").map(node_id_text) else {
                 return;
@@ -261,10 +305,30 @@ impl Infer {
             }
             return;
         }
-        for (name, ty) in self.value_definition(pd) {
+        let inherited = match (owner, &patdef_bound_names(pd)[..]) {
+            (Some(_), [name]) if pd.child_rule("Type").is_none() => {
+                let key = self.key(owner, name);
+                self.inherited(&key, &key)
+            }
+            _ => None,
+        };
+        for (name, ty) in self.value_definition_as(pd, inherited.as_ref()) {
             let key = self.key(owner, &name);
             self.set_result(key, &ty);
         }
+    }
+
+    /// The type of the member `overridden` for the definition `own` that overrides it.
+    fn inherited(&self, overridden: &str, own: &str) -> Option<Ty> {
+        let (class, name) = overridden.split_once('#')?;
+        let class = self.own_type(class);
+        let mut classes = self.ancestors(&class);
+        if overridden != own {
+            classes.insert(0, class);
+        }
+        let sig = classes.iter().find_map(|c| self.own_member(c, name))?;
+        let ty = self.result_of(&sig);
+        (sig.tparams.is_empty() && is_determined(&ty)).then_some(ty)
     }
 
     /// Whether a method of the class `owner` can be overridden.
@@ -397,6 +461,10 @@ impl Infer {
         let Some(body) = def.body else {
             return;
         };
+        // The type of the method that this one overrides, for one without a written type.
+        let inherited = (overridden.as_deref())
+            .filter(|_| def.sig.ret.is_none() && def.sig.tparams.is_empty())
+            .and_then(|key| self.inherited(key, &def.sig.key));
         self.owners.push(Owner::Def {
             key: def.sig.key.clone(),
             params: def.sig.tparams.clone(),
@@ -405,7 +473,7 @@ impl Infer {
         let locals = (def.params.into_iter()).map(|(n, t)| (n, Local::Value(by_name(t).0)));
         self.frames.push(Frame::Locals(locals.collect()));
         let outer = std::mem::replace(&mut self.result, def.sig.ret.clone());
-        let ty = self.body(body, def.sig.ret.as_ref());
+        let ty = self.body(body, def.sig.ret.as_ref().or(inherited.as_ref()));
         self.result = outer;
         self.frames.pop();
         self.owners.pop();
@@ -476,7 +544,7 @@ impl Infer {
         let params = extract_class_params(constr);
         let saved = self.ctx.current_type_params.clone();
         self.ctx.current_type_params.extend(params.iter().cloned());
-        if self.collecting {
+        if self.collecting && !self.naming {
             let lists = self.class_params(constr);
             let mut class = Class::new(kind, params, self.parents(node));
             let own = class.own_type(&symbol);
@@ -497,6 +565,11 @@ impl Infer {
                     tag: ctor_hash(&symbol),
                     fields: lists.concat(),
                 });
+            } else if kind == ClassKind::Class {
+                // `A(…)` makes an instance as `new A(…)` does.
+                let mut maker = class.ctor.clone();
+                maker.key = maker_of(&symbol);
+                self.decls.defs.insert(maker.key.clone(), maker);
             } else if kind == ClassKind::Enum {
                 class.cases = self.enum_constructors(node, &class.params, &own);
             }
@@ -607,7 +680,7 @@ impl Infer {
         };
         let own = object_type(&qualified_symbol(&self.ctx.module_path, &name));
         let path = self.ctx.module_path.child(&name);
-        if self.collecting {
+        if self.collecting && !self.naming {
             let mut class = Class::new(ClassKind::Object, Vec::new(), self.parents(node));
             class.module = Some(path.clone());
             class.case_object = case_object;
@@ -625,6 +698,28 @@ impl Infer {
         self.frames.pop();
         self.ctx.imports.truncate(imports);
         self.ctx.leave_module(outer);
+    }
+
+    /// The methods of the `implicit class` `node` are also those of its parameter.
+    fn implicit_class(&mut self, node: &CstNode) {
+        let symbol = class_ctor(&self.ctx.module_path, node).map(|(symbol, ..)| symbol);
+        let Some(class) = symbol.and_then(|s| self.decls.classes.get(&s)) else {
+            return;
+        };
+        let Some([receiver]) = class.ctor.lists.first().map(Vec::as_slice) else {
+            return;
+        };
+        let methods = class.members.iter().filter_map(|(name, sig)| {
+            let mut sig = sig.clone()?;
+            sig.tparams.splice(0..0, class.params.iter().cloned());
+            Some(Extension {
+                name: name.clone(),
+                receiver: receiver.clone(),
+                sig,
+            })
+        });
+        let methods: Vec<Extension> = methods.collect();
+        self.decls.extensions.extend(methods);
     }
 
     /// The methods of an `extension`. Their type parameters are those of the clause too.
@@ -726,7 +821,8 @@ impl Infer {
     pub(super) fn instance_body(&mut self, parent: &Ty, container: &CstNode) {
         let stats = template_stats_from_body_container(container);
         self.frames.push(Frame::Class(parent.clone()));
-        self.frames.push(Frame::Locals(BTreeMap::new()));
+        let members = (ANONYMOUS.to_owned(), Local::Value(parent.clone()));
+        self.frames.push(Frame::Locals(BTreeMap::from([members])));
         // A method can use a value that comes after it.
         for pd in stats
             .iter()
@@ -763,10 +859,15 @@ impl Infer {
 
     /// Infer `val pattern: Type = body` and give the names with their types.
     pub(super) fn value_definition(&mut self, pd: &CstNode) -> Vec<(String, Ty)> {
+        self.value_definition_as(pd, None)
+    }
+
+    /// [`Self::value_definition`] where the value overrides one of the type `inherited`.
+    fn value_definition_as(&mut self, pd: &CstNode, inherited: Option<&Ty>) -> Vec<(String, Ty)> {
         let written = pd.child_rule("Type").map(|t| self.parse(t));
         let found = pd
             .child_rule("Body")
-            .map(|b| self.body(b, written.as_ref()));
+            .map(|b| self.body(b, written.as_ref().or(inherited)));
         let ty = written.or(found).unwrap_or(Ty::Undetermined);
         if let Some(pattern) = pd.child_rule("Pattern2") {
             let mut vars = Vec::new();

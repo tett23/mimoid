@@ -229,6 +229,7 @@ impl LowerCtx {
                     None => text,
                 })
             }
+            'c' | 'd' if is_unknown => return Ok(self.stop(&undetermined)),
             'c' => {
                 if !is_unknown && !["Char", "Byte", "Short", "Int"].contains(&&name[..]) {
                     return mismatch();

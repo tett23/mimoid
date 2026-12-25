@@ -285,3 +285,106 @@ fn adr0305_i2_floats_have_single_precision() {
         include_str!("adr0305/floats.out"),
     );
 }
+
+/// The types of a method that overrides one, of a function as an instance, of `A(…)`, of the
+/// methods of an implicit class, of a type alias and of an intersection.
+#[test]
+fn adr0305_i1_the_inference_knows_the_types_of_definitions() {
+    check(
+        include_str!("adr0305/definitions.scala"),
+        include_str!("adr0305/definitions.out"),
+    );
+}
+
+#[test]
+fn adr0305_i1_the_files_of_a_program_know_the_types_of_each_other() {
+    let main = "object Main {\n  def main(args: Array[String]): Unit = {\n    \
+                val c = new Late(10)\n    c.inc(20)\n    println(c.value + 1)\n    \
+                println(A.half(5))\n    println(A.half(5) == 2.5)\n  }\n}\n\
+                class Late(base: Int) extends Counter(base * 2) {\n  \
+                override def value = super.value + 2\n}\n";
+    let other = "class Counter(start: Int) {\n  var count = start\n  \
+                 def inc(by: Int): Unit = { count = count + by }\n  def value = count\n}\n\
+                 object A {\n  def half(n: Int) = n / 2.0\n}\n";
+    let files = [
+        (Path::new("Main.scala"), main),
+        (Path::new("A.scala"), other),
+    ];
+    let mods = compile_program(&FRONTEND, &files).expect("compile");
+    assert_e2e_without_and_with_optimization(&mods, "43\n2.5\ntrue\n");
+}
+
+/// What the program does with `v`, whose type the inference does not find, and the message.
+const UNKNOWN: [(&str, &str); 12] = [
+    (
+        "println(v)",
+        "5:5: cannot determine the type for `toString`",
+    ),
+    (
+        "println(s\"$v\")",
+        "5:15: cannot determine the type for `toString`",
+    ),
+    (
+        "println(\"a\" + v)",
+        "5:17: cannot determine the type for `+`",
+    ),
+    ("println(v + 1)", "5:15: cannot determine the type for `+`"),
+    ("println(-v)", "5:13: cannot determine the type for `-`"),
+    ("println(1 < v)", "5:15: cannot determine the type for `<`"),
+    (
+        "println(v == 4)",
+        "5:15: cannot determine the type for `==`",
+    ),
+    (
+        "println(Some(v) == Some(4))",
+        "5:21: cannot determine the type for `==`",
+    ),
+    (
+        "println(v match { case 4 => 1; case _ => 2 })",
+        "5:28: cannot determine the type for `==`",
+    ),
+    (
+        "println(v.toLong)",
+        "5:15: cannot determine the type for `toLong`",
+    ),
+    (
+        "println(math.abs(v))",
+        "5:13: cannot determine the type for `abs`",
+    ),
+    (
+        "println(f\"$v%d\")",
+        "5:15: cannot determine the type for `%d`",
+    ),
+];
+
+/// The type of a value that a method with a type parameter `F[_]` gives is not inferred.
+#[test]
+fn adr0305_i3_an_unknown_type_stops_the_program() {
+    for (code, text) in UNKNOWN {
+        let source = format!(
+            "trait Get[F[_]] {{ def get[A](fa: F[A]): A }}\n\
+             class Box[A](val a: A)\n\
+             class GetBox extends Get[Box] {{ def get[A](fa: Box[A]): A = fa.a }}\n\
+             object Main {{ def first[F[_]](g: Get[F], x: F[Int]): Unit = {{ val v = g.get(x)\n    \
+             {code} }}\n\
+             def main(args: Array[String]): Unit = {{ println(\"before\"); first(new GetBox, new Box(4)) }} }}\n"
+        );
+        let files = [(Path::new("Main.scala"), source.as_str())];
+        let mods = compile_program(&FRONTEND, &files).expect("compile");
+        assert_e2e_stops_after(&mods, &format!("before\nMain.scala:{text}\n"));
+    }
+}
+
+/// An empty collection has no element that is compared.
+#[test]
+fn adr0305_i3_an_empty_collection_is_compared_without_the_type_of_its_elements() {
+    check(
+        "trait Get[F[_]] { def get[A](fa: F[A]): A }\n\
+         class Box[A](val a: A)\n\
+         class GetBox extends Get[Box] { def get[A](fa: Box[A]): A = fa.a }\n\
+         object Main {\n  def first[F[_]](g: Get[F], x: F[Int]): Unit = {\n    val v = g.get(x)\n    \
+         println(List(v) == Nil)\n    println(Some(v) != None)\n  }\n  \
+         def main(args: Array[String]): Unit = first(new GetBox, new Box(4))\n}\n",
+        "false\ntrue\n",
+    );
+}

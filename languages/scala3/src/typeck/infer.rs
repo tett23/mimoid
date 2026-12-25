@@ -76,6 +76,8 @@ pub(super) struct Infer {
     pub decls: Decls,
     /// Whether the walk reads the declarations.
     pub collecting: bool,
+    /// Whether the walk reads only the names of types (`type A = B`).
+    pub naming: bool,
     /// Whether the pass found a type of a body.
     pub changed: bool,
     pub frames: Vec<Frame>,
@@ -97,7 +99,18 @@ pub(super) struct Infer {
 }
 
 /// Infer the types of the program `csts`.
-pub(crate) fn infer(_: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+    // The driver does not keep the trees of a program of many files.
+    if csts.is_empty() && !sources.is_empty() {
+        let parsed = sources.iter().map(|s| crate::lower::parse(&s.text));
+        // The driver has reported a file that cannot be read.
+        let csts: Vec<CstNode> = parsed.collect::<Result<_, _>>().unwrap_or_default();
+        return if csts.is_empty() {
+            Inference::default()
+        } else {
+            infer(&[], &csts, env)
+        };
+    }
     let Some(library) = crate::stdlib::library_csts().filter(|_| !csts.is_empty()) else {
         return Inference::default();
     };
@@ -141,6 +154,7 @@ fn infer_files(
         ctx: context(&csts[0], base),
         decls: Decls::default(),
         collecting: true,
+        naming: false,
         changed: false,
         frames: Vec::new(),
         result: None,
@@ -153,6 +167,16 @@ fn infer_files(
         stops: 0,
         placeholders: BTreeMap::new(),
     };
+    // The second walk knows the names that others stand for.
+    this.naming = true;
+    for _ in 0..2 {
+        for (cst, ctx) in csts.iter().zip(&mut contexts) {
+            std::mem::swap(&mut this.ctx, ctx);
+            this.unit(cst);
+            std::mem::swap(&mut this.ctx, ctx);
+        }
+    }
+    this.naming = false;
     for (cst, i) in library.iter().zip(crate::stdlib::STDLIB_INPUT_BASE..) {
         this.ctx = context(cst, i);
         this.unit(cst);
@@ -290,6 +314,9 @@ pub(super) fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
         t => t.clone(),
     }
 }
+
+/// A name that no program can define, among the members of an anonymous class.
+pub(super) const ANONYMOUS: &str = "new";
 
 /// The symbol of the function that makes the instances of a class.
 pub(crate) fn maker_of(class: &str) -> String {
@@ -679,20 +706,51 @@ impl Infer {
     /// undetermined.
     pub(super) fn canonical(&self, ty: &Ty) -> Ty {
         match ty {
-            Ty::Con(name) => self.class_type(name),
+            Ty::Con(name) => (self.alias(ty)).unwrap_or_else(|| self.class_type(name)),
             Ty::App(head, b)
                 if let Ty::App(op, a) = &**head
                     && **op == con("|") =>
             {
                 self.union(self.canonical(a), self.canonical(b))
             }
-            Ty::App(head, arg) => match self.canonical(head) {
+            Ty::App(head, b)
+                if let Ty::App(op, a) = &**head
+                    && (**op == con("&") || **op == con("with")) =>
+            {
+                let (a, b) = (self.canonical(a), self.canonical(b));
+                match [(&a, &b), (&b, &a)].map(|(a, b)| self.conforms(&mut Subst::new(), a, b)) {
+                    [true, _] => a,
+                    [_, true] => b,
+                    _ => Ty::Undetermined,
+                }
+            }
+            Ty::App(head, arg) => match self.alias(ty).unwrap_or_else(|| self.canonical(head)) {
+                full if self.alias(ty).is_some() => full,
                 Ty::Undetermined => Ty::Undetermined,
                 head => Ty::app(head, self.canonical(arg)),
             },
             Ty::Pi { dom, cod, .. } => Ty::arrow(self.canonical(dom), self.canonical(cod)),
             t => t.clone(),
         }
+    }
+
+    /// The type for which `ty` is another name.
+    fn alias(&self, ty: &Ty) -> Option<Ty> {
+        let (head, args) = ty.spine();
+        let parts: Vec<String> = (head.head_con()?.split('.'))
+            .map(|p| p.trim().to_owned())
+            .collect();
+        let classes = self.frames.iter().rev().filter_map(|f| match f {
+            Frame::Class(class) if parts.len() == 1 => {
+                Some(format!("{}__{}", class.head_con()?, parts[0]))
+            }
+            _ => None,
+        });
+        let mut symbols = classes.chain(self.ctx.type_symbols(&parts));
+        let (params, full) = symbols.find_map(|s| self.decls.aliases.get(&s))?;
+        let args = args.into_iter().map(|t| self.canonical(t));
+        let map: BTreeMap<String, Ty> = params.iter().cloned().zip(args).collect();
+        (map.len() == params.len()).then(|| full.subst_vars(&map))
     }
 
     /// The type `a | b`: `Any` if a value of it does not tell its type.
@@ -725,6 +783,8 @@ impl Infer {
         let of_library = parts.len() == 1 || matches!(parts[0].as_str(), "scala" | "java");
         match parts.last().and_then(|n| builtin_type(n)) {
             Some(name) if of_library => con(name),
+            // It needs no import: in Scala it is in the package `scala`.
+            _ if class.is_none() && name == "Ordering" => con("scala__math__Ordering"),
             _ => class.map_or(Ty::Undetermined, Ty::Con),
         }
     }
@@ -768,6 +828,12 @@ impl Infer {
                 let Some(target) = p.head_con() else {
                     return a == p;
                 };
+                // A function is an instance of a class that lacks one method.
+                if let Ty::Pi { .. } = a {
+                    let (params, ret) = self.wanted_function(Some(&p));
+                    let method = Ty::arrows(params, ret);
+                    return matches!(method, Ty::Pi { .. }) && self.conforms(s, &a, &method);
+                }
                 let Some(base) = self.base_type(&a, target) else {
                     return false;
                 };
@@ -862,7 +928,7 @@ impl Infer {
     }
 
     /// The types that `ty` extends, each once, with a class before those that it extends.
-    fn ancestors(&self, ty: &Ty) -> Vec<Ty> {
+    pub(super) fn ancestors(&self, ty: &Ty) -> Vec<Ty> {
         let mut out = Vec::new();
         let mut open = vec![ty.clone()];
         while let Some(t) = open.pop() {
@@ -883,7 +949,7 @@ impl Infer {
 
     // ---- Members -------------------------------------------------------------------
 
-    fn result_of(&self, sig: &Sig) -> Ty {
+    pub(super) fn result_of(&self, sig: &Sig) -> Ty {
         sig.ret
             .clone()
             .or_else(|| self.decls.results.get(&sig.key).cloned())
@@ -906,7 +972,7 @@ impl Infer {
         })
     }
 
-    fn own_member(&self, ty: &Ty, name: &str) -> Option<Sig> {
+    pub(super) fn own_member(&self, ty: &Ty, name: &str) -> Option<Sig> {
         let (head, args) = ty.spine();
         let class = self.decls.classes.get(head.head_con()?)?;
         let own = match &class.module {
@@ -1048,6 +1114,9 @@ impl Infer {
         }
         // The `this` of `this.m` is an `Id` of the grammar.
         if parts[0] == "this" {
+            if let Some(member) = parts.get(1).and_then(|name| self.anonymous_member(name)) {
+                return (member, 2);
+            }
             return (Callee::value(self.this_type(None)), 1);
         }
         let definition = |symbol: &str| match symbol.strip_prefix("scala__math__") {
@@ -1091,6 +1160,19 @@ impl Infer {
             return (Callee::Builtin(parts[0].clone()), 1);
         }
         (Callee::Builtin(parts.join(".")), parts.len())
+    }
+
+    /// The member `name` that the anonymous class around the expression defines.
+    fn anonymous_member(&self, name: &str) -> Option<Callee> {
+        let class = (self.frames.iter()).rposition(|f| matches!(f, Frame::Class(_)))?;
+        let Some(Frame::Locals(members)) = self.frames.get(class + 1) else {
+            return None;
+        };
+        members.get(ANONYMOUS)?;
+        Some(match members.get(name)? {
+            Local::Value(ty) => Callee::value(ty.clone()),
+            Local::Def(sig) => Callee::Sig(sig.clone()),
+        })
     }
 
     fn is_local_value(&self, name: &str) -> bool {
@@ -1350,7 +1432,7 @@ impl Infer {
     /// The type of `expr`, whose `_` at `places` are the parameters of a function.
     fn section(&mut self, expr: &CstNode, places: &[Place], want: Option<&Ty>) -> Ty {
         self.instance_of_function(expr, want);
-        let (mut params, ret) = wanted_function(want);
+        let (mut params, ret) = self.wanted_function(want);
         let items = self.untupled(expr, places.len(), &params);
         let gets = items.as_ref().map(|_| params.clone());
         params = items.unwrap_or(params);
@@ -1400,6 +1482,22 @@ impl Infer {
         }
     }
 
+    /// The parameters and the result of the function that the context needs, which can be the one
+    /// method that an instance of a class lacks.
+    fn wanted_function(&self, want: Option<&Ty>) -> (Vec<Ty>, Ty) {
+        let method = want.and_then(|want| {
+            let name = self.ctx.missing_method(want.head_con()?)?;
+            self.class_member(want, &name)
+        });
+        match method {
+            Some(sig) => {
+                let params = sig.lists.iter().flatten().map(|t| by_name(t.clone()).0);
+                (params.collect(), self.result_of(&sig))
+            }
+            None => wanted_function(want),
+        }
+    }
+
     /// The type of a function whose parameters `node` names and whose body `body` infers.
     fn function(
         &mut self,
@@ -1408,7 +1506,7 @@ impl Infer {
         body: impl FnOnce(&mut Self, Option<&Ty>) -> Ty,
     ) -> Ty {
         self.instance_of_function(node, want);
-        let (wanted, ret) = wanted_function(want);
+        let (wanted, ret) = self.wanted_function(want);
         let mut locals = BTreeMap::new();
         let mut params = Vec::new();
         let written = fun_params(node);
@@ -1435,7 +1533,12 @@ impl Infer {
         if let Some(clause) = clauses.first() {
             self.instance_of_function(clause, want);
         }
-        let (mut params, ret) = wanted_function(want);
+        let (mut params, mut ret) = self.wanted_function(want);
+        // The clauses of `A => B => C` give functions, unless they take `(A, B)` apart.
+        if params.len() > 1 && !clauses.iter().any(|c| has_tuple_pattern(c)) {
+            let rest = params.split_off(1);
+            ret = Ty::arrows(rest, ret);
+        }
         let value = match params.len() {
             0 => {
                 params.push(Ty::Undetermined);
@@ -2362,6 +2465,9 @@ impl Infer {
                 let value = wanted.or_else(|| found.into_iter().next());
                 return Ty::app(con("Option"), value.unwrap_or(Ty::Undetermined));
             }
+            "summon" | "implicitly" | "Predef.summon" | "Predef.implicitly" => {
+                return targs.first().cloned().unwrap_or(Ty::Undetermined);
+            }
             "BigInt" => {
                 for item in items {
                     self.argument(item, None);
@@ -2424,7 +2530,9 @@ impl Infer {
             (_, "round", [x]) if of_math => con(if *x == con("Float") { "Int" } else { "Long" }),
             (_, "PI" | "E" | "Pi", []) if of_math => double,
             (_, _, [_]) if of_math && real => double,
-            _ => crate::lower::constant_type(name).unwrap_or(Ty::Undetermined),
+            _ => crate::lower::constant_type(name)
+                .or_else(|| crate::lower::library_builtin_type(name))
+                .unwrap_or(Ty::Undetermined),
         }
     }
 
@@ -2613,6 +2721,9 @@ impl Infer {
             if *value == con("Any") {
                 let ty = literal_type(literal).unwrap_or(Ty::Undetermined);
                 self.record(place_of(literal), &Ty::app(con(EQUALS), ty));
+            } else if *value == Ty::Undetermined {
+                self.operation(literal, "==", value);
+                self.record(place_of(literal), &Ty::app(con(EQUALS), Ty::Undetermined));
             } else if is_real(value) && literal_type(literal).is_some_and(|t| is_integral(&t)) {
                 self.record(place_of(literal), value);
                 self.table.record_conversion(place_of(literal));

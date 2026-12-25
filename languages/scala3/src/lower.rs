@@ -40,7 +40,7 @@ use mimoid_lang_common::peghs::{
     unsupported_pattern,
 };
 use mimoid_lang_common::types::{Subst, Ty, unify};
-pub(crate) use numbers::constant_type;
+pub(crate) use numbers::{constant_type, library_builtin_type};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -1929,6 +1929,8 @@ pub(crate) struct LowerCtx {
     /// Currently lowered class/trait/anonymous class symbol and its `this` IR var.
     current_class: Option<String>,
     current_this: Option<String>,
+    /// The line and the column of the operation that is lowered, for the messages.
+    operation_at: (usize, usize),
     /// All method/field names defined on any class/trait in `NameEnv`.
     all_class_members: Rc<BTreeSet<String>>,
     /// Enum methods indexed by method name -> `(enum_sym, case_ctor_sym, tag, arity)`.
@@ -2059,6 +2061,7 @@ impl LowerCtx {
             fn_ret_class: BTreeMap::new(),
             current_class: None,
             current_this: None,
+            operation_at: (0, 0),
             all_class_members: Rc::new(all_class_members),
             enum_by_method: Rc::new(enum_by_method),
             given_cands: Rc::new(given_cands),
@@ -2130,6 +2133,7 @@ impl LowerCtx {
             fn_ret_class: self.fn_ret_class.clone(),
             current_class: self.current_class.clone(),
             current_this: self.current_this.clone(),
+            operation_at: self.operation_at,
             all_class_members: self.all_class_members.clone(),
             enum_by_method: self.enum_by_method.clone(),
             given_cands: self.given_cands.clone(),
@@ -2800,6 +2804,9 @@ impl LowerCtx {
         err_node: Option<&CstNode>,
     ) -> Result<TypedExpr, String> {
         if !self.user_symbols.contains(&n.symbol) {
+            if let Some(node) = err_node {
+                self.operate_at(node);
+            }
             if n.symbol == "scala__math__abs"
                 && let Some(te) = self.lower_builtin_call("scala.math.abs", args.clone())
             {
@@ -3752,6 +3759,15 @@ impl LowerCtx {
         )
     }
 
+    /// The name of the one method that the instances of `class` lack.
+    pub(crate) fn missing_method(&self, class: &str) -> Option<String> {
+        let meta = self.class_metas.get(class)?;
+        let is_open = matches!(meta.kind, ClassKind::Trait | ClassKind::Class);
+        let mut missing = meta.methods.iter().filter(|m| m.is_abstract);
+        let method = missing.next().filter(|_| is_open)?;
+        missing.next().is_none().then(|| method.name.clone())
+    }
+
     fn sam_info_of_ty(&self, ty: &Ty) -> Option<(ScalaClassMeta, ClassMethodMeta)> {
         let head = ty_head_con(ty)?;
         let csym = self.resolve_class_by_parts(&[head.to_owned()])?;
@@ -3843,6 +3859,40 @@ impl LowerCtx {
     }
 
     /// The class that a parent reference names.
+    /// The symbols that the name `parts` of a type can have, the nearest first.
+    pub(crate) fn type_symbols(&self, parts: &[String]) -> Vec<String> {
+        let name = parts.join(".");
+        let of = |module: &ModulePath, name: &str| {
+            let mut path = module.clone();
+            let mut names = name.split('.').collect::<Vec<_>>();
+            let last = names.pop().unwrap_or(name);
+            for name in names {
+                path = path.child(name);
+            }
+            qualified_symbol(&path, last)
+        };
+        let scopes = self.scopes.iter().rev().map(|s| of(&s.path, &name));
+        let imports = self.imports.iter().filter_map(|item| match item {
+            ImportItem::Named {
+                local,
+                name,
+                member_of: Some(module),
+                ..
+            } if *local == parts[0] && parts.len() == 1 => Some(of(module, name)),
+            ImportItem::Named {
+                local,
+                target: Some(module),
+                ..
+            } if *local == parts[0] && parts.len() > 1 => Some(of(module, &parts[1..].join("."))),
+            ImportItem::Wildcard { module, hidden } if !hidden.contains(&parts[0]) => {
+                Some(of(module, &name))
+            }
+            _ => None,
+        });
+        let root = of(&ModulePath::default(), &name);
+        scopes.chain([root]).chain(imports).collect()
+    }
+
     pub(crate) fn parent_class(&self, parts: &[String]) -> Option<String> {
         self.resolve_class_by_parts(parts)
             .or_else(|| resolve_parent(&self.module_path, parts, &self.class_metas))
@@ -6491,6 +6541,7 @@ impl LowerCtx {
             });
         }
         let infix = &op[..op.len() - 1];
+        self.operate_at(target);
         let value = if let Some(value) = self.big_infix(&current, infix, &rhs) {
             value.expr
         } else if self.has_member(&current, infix) {
@@ -6749,6 +6800,7 @@ impl LowerCtx {
         let mut err = None;
         let mut pos = 0;
         let (value, _) = fold_infix(first, rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
+            self.operate_at(r.1);
             let value = match self.infix(l.0.clone(), op, r.0.clone()) {
                 Some(value) => Ok(value),
                 None => {
@@ -6791,6 +6843,10 @@ impl LowerCtx {
             let is_big = inner.class_sym.as_deref() == Some(BIG_INT) && op.trim() == "-";
             if is_not_scalar(&inner) && !is_big || op.trim() == "~" && inner.is_float {
                 return self.reject(unsupported_operator(po, op.trim()));
+            }
+            if op.trim() != "!" && choose::is_unknown(&inner) {
+                self.operate_at(po);
+                return Ok(self.undetermined(op.trim(), vec![inner]));
             }
             return Ok(match op.trim() {
                 "-" => self.negated(inner),
@@ -7454,7 +7510,10 @@ impl LowerCtx {
             (pieces.into_iter())
                 .map(|piece| match piece {
                     Piece::Text(text, _) => str_lit(text),
-                    Piece::Value(value, _) => self.text(value),
+                    Piece::Value(value, node) => {
+                        self.operate_at(node);
+                        self.text(value)
+                    }
                 })
                 .collect()
         };
@@ -7960,6 +8019,7 @@ impl LowerCtx {
             }
         }
         let joined = parts.join(".");
+        self.operate_at(node);
         if let Some(te) = self.lower_builtin_call(&joined, args) {
             return Ok(te);
         }
@@ -7971,6 +8031,11 @@ impl LowerCtx {
 
     /// The builtin functions and constructors the lowering knows by name, or `None`.
     fn lower_builtin_call(&mut self, joined: &str, args: Vec<TypedExpr>) -> Option<TypedExpr> {
+        let name = joined.rsplit(['.', '_']).next().unwrap_or(joined);
+        let is_number = ["sqrt", "ceil", "floor", "abs", "max", "min", "round"].contains(&name);
+        if is_number && args.iter().any(choose::is_unknown) {
+            return Some(self.undetermined(name, args));
+        }
         match joined {
             "println"
             | "Console.println"
@@ -8267,6 +8332,30 @@ impl LowerCtx {
         Some(self.of_type(TypedExpr::scalar(sum), &item))
     }
 
+    /// The calls of the method `name` of each `case class` and `enum` that has it with these
+    /// arguments, for a receiver whose class is not known.
+    fn data_alternatives(&mut self, name: &str, args: &[FrontendExpr]) -> Vec<FrontendAlt> {
+        let mut alternatives = Vec::new();
+        for (owner, case, tag, fields) in self.enum_by_method.get(name).into_iter().flatten() {
+            let takes = |m: &ClassMethodMeta| m.name == name && m.arity == args.len();
+            if !(self.class_metas.get(owner)).is_some_and(|c| c.methods.iter().any(takes)) {
+                continue;
+            }
+            let binds: Vec<String> = (0..*fields).map(|_| self.fresh.fresh("_ef")).collect();
+            let value = self.fresh.fresh("_escr");
+            let made = make_con(*tag, case.clone(), binds.iter().map(var).collect());
+            let all = std::iter::once(var(&value)).chain(args.iter().cloned());
+            let call = app(format!("{owner}__{name}"), all.collect());
+            alternatives.push(FrontendAlt {
+                tag: *tag,
+                ctor_name: case.clone(),
+                bindings: binds,
+                body: let_in(&value, made, call),
+            });
+        }
+        alternatives
+    }
+
     fn lower_method_call(
         &mut self,
         recv: TypedExpr,
@@ -8359,26 +8448,7 @@ impl LowerCtx {
             if self.lacks_member(&recv, method) {
                 return self.unknown_member(&recv, method, node);
             }
-            let mut extra_alts = Vec::new();
-            if let Some(ecands) = self.enum_by_method.get(method) {
-                for (esym, csym, tag, arity) in ecands {
-                    let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
-                    let scrut_var = self.fresh.fresh("_escr");
-                    let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
-                    let mut call_args = vec![var(&scrut_var)];
-                    call_args.extend(arg_exprs.iter().cloned());
-                    extra_alts.push(FrontendAlt {
-                        tag: *tag,
-                        ctor_name: csym.clone(),
-                        bindings: binds,
-                        body: let_in(
-                            &scrut_var,
-                            recon,
-                            app(format!("{esym}__{method}"), call_args),
-                        ),
-                    });
-                }
-            }
+            let extra_alts = self.data_alternatives(method, &arg_exprs);
             let ty = recv
                 .class_sym
                 .as_deref()
@@ -8393,26 +8463,7 @@ impl LowerCtx {
             return Ok(ext_te);
         }
         if self.all_class_members.contains(method) {
-            let mut extra_alts = Vec::new();
-            if let Some(ecands) = self.enum_by_method.get(method) {
-                for (esym, csym, tag, arity) in ecands {
-                    let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
-                    let scrut_var = self.fresh.fresh("_escr");
-                    let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
-                    let mut call_args = vec![var(&scrut_var)];
-                    call_args.extend(arg_exprs.iter().cloned());
-                    extra_alts.push(FrontendAlt {
-                        tag: *tag,
-                        ctor_name: csym.clone(),
-                        bindings: binds,
-                        body: let_in(
-                            &scrut_var,
-                            recon,
-                            app(format!("{esym}__{method}"), call_args),
-                        ),
-                    });
-                }
-            }
+            let extra_alts = self.data_alternatives(method, &arg_exprs);
             let stop = self.unknown_member(&recv, method, node)?.expr;
             return Ok(TypedExpr::scalar(vt_call_or(
                 recv.expr,
@@ -8627,8 +8678,14 @@ impl LowerCtx {
                 return self.unknown_member(&recv, prop, node);
             }
         }
-        // A value of an unknown type is still taken as an integer (ADR 0305).
         let scalar = recv.class_sym.is_none() && !is_not_scalar(&recv);
+        let converts = matches!(
+            prop,
+            "toByte" | "toShort" | "toChar" | "toInt" | "toLong" | "toFloat" | "toDouble"
+        );
+        if converts && choose::is_unknown(&recv) {
+            return self.unknown_member(&recv, prop, node);
+        }
         if scalar && let "toByte" | "toShort" | "toChar" | "toInt" | "toLong" = prop {
             return Ok(self.integer_of(recv, &prop[2..]));
         }
@@ -8647,7 +8704,8 @@ impl LowerCtx {
                 return Ok(TypedExpr::text(text));
             }
             if scalar {
-                return Ok(TypedExpr::text(to_text(recv)));
+                self.operate_at(node);
+                return Ok(TypedExpr::text(self.text(recv)));
             }
         }
         if library.is_some() {
@@ -8726,23 +8784,7 @@ impl LowerCtx {
             extra_alts.push(alt);
         }
         // Enum methods when receiver static type is not tracked
-        if let Some(ecands) = self.enum_by_method.get(prop) {
-            for (esym, csym, tag, arity) in ecands {
-                let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
-                let scrut_var = self.fresh.fresh("_escr");
-                let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
-                extra_alts.push(FrontendAlt {
-                    tag: *tag,
-                    ctor_name: csym.clone(),
-                    bindings: binds,
-                    body: let_in(
-                        &scrut_var,
-                        recon,
-                        app(format!("{esym}__{prop}"), vec![var(&scrut_var)]),
-                    ),
-                });
-            }
-        }
+        extra_alts.extend(self.data_alternatives(prop, &[]));
         if recv.class_sym.is_some()
             && (self.all_class_members.contains(prop) || !self.has_extension(&recv, prop, 0))
         {
@@ -9459,6 +9501,13 @@ impl LowerCtx {
             }
             let te = lower_literal(lit)?;
             if let Some(ty) = self.compared_type(lit) {
+                if ty == Ty::Undetermined {
+                    let at = &lit.span.start;
+                    return Ok(Pat::Unsupported(format!(
+                        "{}:{}:{}: cannot determine the type for `==`",
+                        self.file, at.line, at.column
+                    )));
+                }
                 return Ok(self.equal_pattern(&ty, te));
             }
             return match &te.expr {

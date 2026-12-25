@@ -484,7 +484,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "ScalaLib__1f0__lam_119",
                 "ScalaLib__ins",
                 "ScalaLib__insert",
-                "ScalaLib__1f0__lam_140",
+                "ScalaLib__1f0__lam_146",
                 "ScalaLib__lookup",
                 "ScalaLib__stepState",
                 "ScalaLib__runContainersState",
@@ -497,15 +497,15 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[
                 "ScalaParser__skipWs",
                 "ScalaParser__parseNat",
-                "ScalaParser__1f0__lam_33",
-                "ScalaParser__parseFactor",
                 "ScalaParser__1f0__lam_60",
+                "ScalaParser__parseFactor",
                 "ScalaParser__1f0__lam_93",
+                "ScalaParser__1f0__lam_132",
                 "ScalaParser__parseTerm",
-                "ScalaParser__1f0__lam_128",
-                "ScalaParser__1f0__lam_161",
+                "ScalaParser__1f0__lam_171",
+                "ScalaParser__1f0__lam_210",
                 "ScalaParser__parseExpr",
-                "ScalaParser__1f0__lam_193",
+                "ScalaParser__1f0__lam_248",
                 "ScalaParser__evalExprStr",
             ],
         ),
@@ -523,6 +523,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             ],
         ),
     ];
+    // Without an inference the operations are code that stops, which only the numbers show.
     for (src, deps, is_entry, want) in cases {
         let mut names = adr0051_fn_names_with(src, deps, is_entry);
         // `new Array` uses an exception of the standard library (ADR 0258).

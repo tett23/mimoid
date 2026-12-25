@@ -63,6 +63,18 @@ pub(crate) fn constant_type(path: &str) -> Option<Ty> {
     constant(path).map(|e| e.known_type())
 }
 
+/// The type of the result of a function that only the embedded library calls.
+pub(crate) fn library_builtin_type(name: &str) -> Option<Ty> {
+    Some(con(match name.strip_prefix("__mimoid_scala_")? {
+        "byte" | "exact_bits" => "Int",
+        "exact_low" | "round" => "Long",
+        "exact_lt" | "exact_eq" => "Boolean",
+        "exact_text" | "slice" => "String",
+        "sqrt" | "ceil" | "floor" | "nan" | "infinity" | "ratio" | "read" => "Double",
+        _ => return None,
+    }))
+}
+
 /// `e` as a value of the integer type `ty`.
 fn narrow(ty: &str, e: FrontendExpr) -> FrontendExpr {
     let (bits, signed) = match ty {
