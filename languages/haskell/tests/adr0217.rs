@@ -1,5 +1,8 @@
 //! ADR 0217: `Data.Complex`. The expected outputs are those of GHC 9.10.3.
 
+#[allow(dead_code)]
+mod ghc_programs;
+
 use mimoid_hs::program::compile_program;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::{assert_e2e_wasm_and_native, run_wasm_and_native};
@@ -75,4 +78,10 @@ fn adr0217_i4_show_and_read() {
 #[test]
 fn adr0217_a3_instances_match_ghc() {
     matches(fixture!("instances"));
+}
+
+/// The modules for C memory are only there for native programs (ADR 0184).
+#[test]
+fn adr0217_a3_storable_matches_ghc() {
+    ghc_programs::check_native("fixtures/adr0217/storable.hs", fixture!("storable").1);
 }
