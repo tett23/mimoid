@@ -66,8 +66,8 @@ fn adr0307_i1_an_operator_without_a_lowering_is_an_error() {
 #[test]
 fn adr0307_i1_a_pattern_without_a_lowering_is_an_error() {
     for (pattern, rule) in [
-        ("@@n: Int", "Pattern1"),
-        ("(@@n: Int)", "Pattern1"),
+        ("@@n: String", "Pattern1"),
+        ("(@@n: String)", "Pattern1"),
         ("Some(@@n: Int)", "Pattern1"),
         ("List(@@ns*)", "PatternItem"),
         ("@@`x`", "SimplePattern"),
