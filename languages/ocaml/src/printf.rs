@@ -17,10 +17,10 @@ pub(crate) enum FormatPart {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConversionKind {
-    /// `symbol` is one of `duxXo`; `%i` is `%d`. `bits32` is set for `%l`.
+    /// `symbol` is one of `duxXo`; `%i` is `%d`. `bits` is the width of the value.
     Int {
         symbol: char,
-        bits32: bool,
+        bits: u32,
     },
     Str,
     CamlStr,
@@ -333,7 +333,11 @@ fn conversion(text: &[char], start: usize) -> Option<(FormatPart, usize)> {
                 }
                 conv(ConversionKind::Int {
                     symbol: if decimal { 'd' } else { base },
-                    bits32: symbol == 'l',
+                    bits: match symbol {
+                        'l' => 32,
+                        'n' | 'L' => 64,
+                        _ => 63,
+                    },
                 })?
             }
         }
