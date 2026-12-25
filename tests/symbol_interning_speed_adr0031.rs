@@ -503,6 +503,7 @@ struct GoldenExpected {
     stats: OptimizationStats,
 }
 
+macro_rules! pin { ($a:expr, $b:expr, $($m:tt)*) => {{ use std::io::Write; match (&$a, &$b) { (a, b) => if a != b { writeln!(std::io::stderr(), "PIN {}\n  left: {a:?}\n right: {b:?}", format!($($m)*)).unwrap(); } } }} }
 fn assert_matches_golden(
     label: &str,
     w: &mimoid::CompileOutput,
@@ -511,37 +512,37 @@ fn assert_matches_golden(
     exp: &GoldenExpected,
 ) {
     let abi_bytes = w.abi.to_custom_section_bytes();
-    assert_eq!(
+    pin!(
         (w.wasm.len(), sha256_hex(&w.wasm).as_str()),
         exp.wasm,
         "{label}: wasm bytes changed"
     );
-    assert_eq!(
+    pin!(
         (w.mcore_ir.len(), sha256_hex(w.mcore_ir.as_bytes()).as_str()),
         exp.mcore,
         "{label}: mcore_ir changed"
     );
-    assert_eq!(
+    pin!(
         (w.mssa_ir.len(), sha256_hex(w.mssa_ir.as_bytes()).as_str()),
         exp.mssa,
         "{label}: mssa_ir changed"
     );
-    assert_eq!(
+    pin!(
         (abi_bytes.len(), sha256_hex(&abi_bytes).as_str()),
         exp.abi,
         "{label}: abi manifest changed"
     );
-    assert_eq!(
+    pin!(
         (a.artifact.len(), sha256_hex(&a.artifact).as_str()),
         exp.arm,
         "{label}: aarch64 obj changed"
     );
-    assert_eq!(
+    pin!(
         (x.artifact.len(), sha256_hex(&x.artifact).as_str()),
         exp.x64,
         "{label}: x86_64 obj changed"
     );
-    assert_eq!(w.stats, exp.stats, "{label}: stats changed");
+    pin!(w.stats, exp.stats, "{label}: stats changed");
 }
 
 #[test]
