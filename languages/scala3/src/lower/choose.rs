@@ -1,0 +1,778 @@
+//! The operations that are chosen by the types that the inference found (ADR 0305, 3).
+
+use super::{
+    LowerCtx, TAG_CONS, TAG_NIL, TAG_NONE, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3, TAG_TUPLE4, TypedExpr,
+    combine_infix, is_library_class, promote_if_needed, to_text,
+};
+use crate::classes::{
+    ClassKind, ScalaClassMeta, TAG_INST, is_throwable, linearized_ancestors, vt_call_or,
+    vt_key_method,
+};
+use crate::runtime::{double_text, is_null, string_equals, string_text};
+use crate::typeck::decls::object_type;
+use crate::typeck::infer::{is_integral, is_real, promoted};
+use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
+use mimoid_lang_common::infer::{DataCase, Place, is_determined, place_of};
+use mimoid_lang_common::ir::{
+    app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, str_lit, var,
+};
+use mimoid_lang_common::names::{derived_symbol, symbol_name};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::width;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+/// The functions of a file that compare or write the values of one type, by the type.
+pub(super) type TypeFunctions = Rc<RefCell<BTreeMap<(Relation, String), String>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Relation {
+    Equality,
+    Text,
+}
+
+/// How the values of a type are compared and written.
+enum Shape {
+    Integer,
+    Boolean,
+    Char,
+    Real,
+    Text,
+    Unit,
+    Null,
+    /// The type without values.
+    Nothing,
+    /// An array or a function, which is equal only to itself.
+    Identity,
+    List(Ty),
+    Data {
+        cases: Vec<DataCase>,
+        /// The class if a value can also be an instance.
+        instances: Option<String>,
+    },
+}
+
+/// The number of types that one operation may need. A type that contains itself with ever larger
+/// arguments has no end.
+const MAX_TYPES: usize = 100;
+
+fn concat(parts: impl IntoIterator<Item = FrontendExpr>) -> FrontendExpr {
+    parts
+        .into_iter()
+        .reduce(|a, b| prim(PrimOp::Append, vec![a, b]))
+        .unwrap_or_else(|| str_lit(""))
+}
+
+/// The low 32 bits of `e` as an `Int`.
+fn wrap(e: FrontendExpr) -> FrontendExpr {
+    match e {
+        FrontendExpr::IntLit(n) => int(i64::from(n as i32)),
+        e => width::wrap(32, true, e),
+    }
+}
+
+/// `cond && rest`
+fn and(cond: FrontendExpr, rest: FrontendExpr) -> FrontendExpr {
+    match rest {
+        FrontendExpr::BoolLit(true) => cond,
+        rest => if_else(cond, rest, bool_lit(false)), // default: `&&`
+    }
+}
+
+fn not(e: FrontendExpr) -> FrontendExpr {
+    if_else(e, bool_lit(false), bool_lit(true)) // default: `!`
+}
+
+fn con(name: &str) -> Ty {
+    Ty::con(name)
+}
+
+/// The symbol of the class or the object with the type name `name`.
+fn class_of(name: &str) -> &str {
+    name.strip_suffix('$').unwrap_or(name)
+}
+
+fn defines(meta: &ScalaClassMeta, name: &str) -> bool {
+    meta.methods
+        .iter()
+        .any(|m| m.name == name && !m.is_abstract)
+}
+
+impl TypedExpr {
+    /// The type of the value, or `Undetermined`. A name in `ty` can be a guess, so only those that
+    /// the lowering sets when it knows them count.
+    pub(super) fn known_type(&self) -> Ty {
+        if self.full != Ty::Undetermined {
+            return self.full.clone();
+        }
+        if self.is_float {
+            return con("Double");
+        }
+        if self.is_text() {
+            return con("String");
+        }
+        match self.ty.head_con() {
+            Some("Boolean" | "Char" | "Null" | "Double") => self.ty.clone(),
+            _ => Ty::Undetermined,
+        }
+    }
+}
+
+impl LowerCtx {
+    /// `e` with the type that the inference found for the expression at `place`. Where the type
+    /// is not known, `e` keeps what the lowering knows about it.
+    pub(super) fn typed(&self, place: Place, e: TypedExpr) -> TypedExpr {
+        let Some(table) = self.env.inference.tables.get(self.input_index) else {
+            return e;
+        };
+        if table.is_converted(place) {
+            if e.is_float {
+                return e;
+            }
+            let expr = promote_if_needed(e.expr, false, true);
+            return self.of_type(TypedExpr::float(expr), &con("Double"));
+        }
+        match table.get(place) {
+            Some(ty) => self.of_type(e, ty),
+            None => e,
+        }
+    }
+
+    pub(super) fn typed_node(&self, node: &CstNode, e: TypedExpr) -> TypedExpr {
+        self.typed(place_of(node), e)
+    }
+
+    /// `e` as the value of the first `count` names of a path that starts at `node`. The `ends` are
+    /// the ends of the names.
+    pub(super) fn typed_part(
+        &self,
+        node: &CstNode,
+        ends: &[usize],
+        count: usize,
+        e: TypedExpr,
+    ) -> TypedExpr {
+        match count.checked_sub(1).and_then(|i| ends.get(i)) {
+            Some(end) => self.typed((node.span.start.offset, *end), e),
+            None => e,
+        }
+    }
+
+    /// The type of `node` that the inference recorded.
+    pub(super) fn type_at(&self, node: &CstNode) -> Option<&Ty> {
+        let table = self.env.inference.tables.get(self.input_index)?;
+        table.get(place_of(node))
+    }
+
+    pub(super) fn is_converted(&self, node: &CstNode) -> bool {
+        let table = self.env.inference.tables.get(self.input_index);
+        table.is_some_and(|t| t.is_converted(place_of(node)))
+    }
+
+    /// `e` with what the type `ty` says about it.
+    pub(super) fn of_type(&self, e: TypedExpr, ty: &Ty) -> TypedExpr {
+        if matches!(ty, Ty::Pi { .. }) {
+            return TypedExpr {
+                is_fn: true,
+                full: ty.clone(),
+                ..e
+            };
+        }
+        let Some(head) = ty.head_con().filter(|h| *h != "Nothing") else {
+            return e;
+        };
+        // The lowering knows the form of the value.
+        if e.is_float && !is_real(ty) || e.is_text() && head != "String" {
+            return e;
+        }
+        let class = Some(class_of(head))
+            .filter(|c| !is_library_class(c) && self.class_metas.contains_key(*c));
+        // The class of an instance that was just made can be narrower than its type.
+        let narrower = e.class_sym.as_deref().is_some_and(|own| {
+            class.is_none_or(|c| {
+                linearized_ancestors(own, &self.class_metas)
+                    .iter()
+                    .any(|a| a == c)
+            })
+        });
+        let named = class.is_some() || !matches!(head, "Any" | "Unit" | "Null");
+        let keeps = narrower || !named || e.ty != Ty::Undetermined && !is_determined(ty);
+        TypedExpr {
+            is_float: e.is_float || is_real(ty),
+            is_array: e.is_array || head == "Array",
+            is_str: e.is_str || head == "String",
+            class_sym: if narrower {
+                e.class_sym
+            } else {
+                class.map(str::to_owned)
+            },
+            ty: if keeps { e.ty } else { source_type(ty) },
+            full: ty.clone(),
+            ..e
+        }
+    }
+
+    /// The type under which both an `a` and a `b` are compared.
+    fn join(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let is = |t: &Ty, names: [&str; 2]| names.iter().any(|n| *t == con(n));
+        if a == b || is(b, ["Nothing", "Null"]) {
+            return Some(a.clone());
+        }
+        if is(a, ["Nothing", "Null"]) {
+            return Some(b.clone());
+        }
+        let ((ha, xs), (hb, ys)) = (a.spine(), b.spine());
+        let (ca, cb) = (ha.head_con()?, hb.head_con()?);
+        if ca == cb && xs.len() == ys.len() {
+            let args = xs.into_iter().zip(ys).map(|(x, y)| self.join(x, y));
+            return Some(Ty::apps(ha.clone(), args.collect::<Option<_>>()?));
+        }
+        let extends = |c: &str, p: &str| {
+            linearized_ancestors(class_of(c), &self.class_metas)
+                .iter()
+                .any(|a| a == class_of(p))
+        };
+        if extends(ca, cb) {
+            Some(b.clone())
+        } else if extends(cb, ca) {
+            Some(a.clone())
+        } else {
+            None
+        }
+    }
+
+    /// `l op r` for the operators that are chosen by the types of both sides.
+    pub(super) fn infix(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
+        let (a, b) = (l.known_type(), r.known_type());
+        if op == "+" && (a == con("String") || b == con("String")) {
+            let parts = [self.text(l), self.text(r)];
+            return Some(TypedExpr::text(concat(parts)));
+        }
+        if matches!(op, "==" | "!=")
+            && ![&a, &b].contains(&&con("Null"))
+            && let Some(ty) = self.join(&a, &b)
+            && matches!(
+                self.shape(Relation::Equality, &ty),
+                Some(Shape::List(_) | Shape::Data { .. } | Shape::Identity)
+            )
+            && self.is_known(Relation::Equality, &ty)
+        {
+            let same = self.equal(&ty, l.expr, r.expr);
+            return Some(TypedExpr::boolean(if op == "==" {
+                same
+            } else {
+                not(same)
+            }));
+        }
+        if a == con("Boolean") && a == b && matches!(op, "&" | "|" | "^") {
+            let (x, y) = (self.fresh.fresh("_x"), self.fresh.fresh("_y"));
+            let body = match op {
+                "&" => and(var(&x), var(&y)),
+                "|" => if_else(var(&x), bool_lit(true), var(&y)),
+                _ => if_else(var(&x), not(var(&y)), var(&y)),
+            };
+            let expr = let_in(x, l.expr, let_in(y, r.expr, body));
+            return Some(TypedExpr::boolean(expr));
+        }
+        let ty = match promoted(&a, &b).filter(is_integral) {
+            Some(ty) if ["+", "-", "*", "/", "%", "&", "|", "^"].contains(&op) => ty,
+            // The type of a shift is that of its left side.
+            Some(_) if ["<<", ">>", ">>>"].contains(&op) => {
+                return self.shift(promoted(&a, &a)?, l, op, r);
+            }
+            _ => return combine_infix(l, op, r),
+        };
+        let mut value = combine_infix(l, op, r)?;
+        if ty == con("Int") && matches!(op, "+" | "-" | "*" | "/") {
+            value.expr = wrap(value.expr);
+        }
+        Some(self.of_type(value, &ty))
+    }
+
+    /// A shift, which uses only the low bits of the number on the right.
+    fn shift(&mut self, ty: Ty, l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
+        let is_int = ty == con("Int");
+        let mask = if is_int { 31 } else { 63 };
+        let count = match r.expr {
+            FrontendExpr::IntLit(n) => int(n & mask),
+            e => prim(PrimOp::BitAnd, vec![e, int(mask)]),
+        };
+        let mut l = l;
+        if is_int && op == ">>>" {
+            l.expr = prim(PrimOp::BitAnd, vec![l.expr, int(0xffff_ffff)]);
+        }
+        let mut value = combine_infix(l, op, TypedExpr::scalar(count))?;
+        if is_int && op != ">>" {
+            value.expr = wrap(value.expr);
+        }
+        Some(self.of_type(value, &ty))
+    }
+
+    /// `-e`
+    pub(super) fn negated(&self, e: TypedExpr) -> TypedExpr {
+        if e.is_float {
+            return TypedExpr::float(prim(PrimOp::FNeg, vec![e.expr]));
+        }
+        let ty = e.known_type();
+        let value = prim(PrimOp::Neg, vec![e.expr]);
+        match promoted(&ty, &ty) {
+            Some(ty) if ty == con("Int") => self.of_type(TypedExpr::scalar(wrap(value)), &ty),
+            Some(ty) => self.of_type(TypedExpr::scalar(value), &ty),
+            None => TypedExpr::scalar(value),
+        }
+    }
+
+    /// `e.toInt`
+    pub(super) fn to_int(&self, e: TypedExpr) -> FrontendExpr {
+        if e.known_type() == con("Long") {
+            wrap(e.expr)
+        } else {
+            e.expr
+        }
+    }
+
+    /// `a.equals(b)` for a value whose class can be compared, or `None`.
+    pub(super) fn equals_method(&mut self, a: &TypedExpr, b: &TypedExpr) -> Option<TypedExpr> {
+        let (x, y) = (a.known_type(), b.known_type());
+        if [&x, &y].iter().any(|t| promoted(t, t).is_some()) {
+            return None;
+        }
+        self.infix(a.clone(), "==", b.clone())
+            .filter(|_| self.join(&x, &y).is_some())
+    }
+
+    /// The string that `toString` gives for a value. A value of an unknown type is still written
+    /// as an integer.
+    pub(super) fn text(&mut self, e: TypedExpr) -> FrontendExpr {
+        match self.known_text(&e) {
+            Some(text) => text,
+            None => to_text(e),
+        }
+    }
+
+    /// The text of a value whose type is known.
+    pub(super) fn known_text(&mut self, e: &TypedExpr) -> Option<FrontendExpr> {
+        let mut ty = e.known_type();
+        if ty == Ty::Undetermined {
+            ty = Ty::Con(e.class_sym.clone()?);
+        }
+        self.is_known(Relation::Text, &ty)
+            .then(|| self.text_of(&ty, e.expr.clone()))
+    }
+
+    // ---- The values of a type ------------------------------------------------------
+
+    fn shape(&self, relation: Relation, ty: &Ty) -> Option<Shape> {
+        if matches!(ty, Ty::Pi { .. }) {
+            return (relation == Relation::Equality).then_some(Shape::Identity);
+        }
+        let case = |tag: u32, name: &str, fields: &[&Ty]| DataCase {
+            name: name.to_owned(),
+            symbol: name.to_owned(),
+            tag,
+            fields: fields
+                .iter()
+                .map(|t| (String::new(), (*t).clone()))
+                .collect(),
+        };
+        let data = |cases| Shape::Data {
+            cases,
+            instances: None,
+        };
+        let (head, args) = ty.spine();
+        let name = head.head_con()?;
+        Some(match (name, &args[..]) {
+            ("Boolean", []) => Shape::Boolean,
+            ("Char", []) => Shape::Char,
+            ("String", []) => Shape::Text,
+            ("Unit", []) => Shape::Unit,
+            ("Null", []) => Shape::Null,
+            ("Nothing", []) => Shape::Nothing,
+            ("Array", [_]) if relation == Relation::Equality => Shape::Identity,
+            ("List", [item]) => Shape::List((*item).clone()),
+            ("Option", [item]) => data(vec![
+                case(TAG_NONE, "None", &[]),
+                case(TAG_SOME, "Some", &[item]),
+            ]),
+            ("_Tuple2", [_, _]) => data(vec![case(TAG_TUPLE2, name, &args)]),
+            ("_Tuple3", [_, _, _]) => data(vec![case(TAG_TUPLE3, name, &args)]),
+            ("_Tuple4", [_, _, _, _]) => data(vec![case(TAG_TUPLE4, name, &args)]),
+            _ if is_integral(ty) => Shape::Integer,
+            _ if is_real(ty) => Shape::Real,
+            _ => {
+                let meta = self.class_metas.get(class_of(name))?;
+                let cases = self.env.inference.data.get(name)?.cases_for(&args)?;
+                // The `case class` would need the method of a class that it extends.
+                let inherits = |c: &DataCase| {
+                    self.owner(c)
+                        .is_none_or(|owner| self.inherits_method(owner, relation))
+                };
+                if cases.iter().any(inherits) {
+                    return None;
+                }
+                let instances = !matches!(meta.kind, ClassKind::CaseClass | ClassKind::Enum);
+                Shape::Data {
+                    cases,
+                    instances: instances.then(|| meta.symbol.clone()),
+                }
+            }
+        })
+    }
+
+    /// The `case class` or the `enum` of a constructor of the program.
+    fn owner(&self, case: &DataCase) -> Option<&ScalaClassMeta> {
+        self.class_metas.get(&case.symbol).or_else(|| {
+            self.class_metas
+                .values()
+                .find(|m| m.enum_cases.iter().any(|(c, ..)| *c == case.symbol))
+        })
+    }
+
+    /// Whether the text or the equality of `owner` is a method of a class that it extends.
+    fn inherits_method(&self, owner: &ScalaClassMeta, relation: Relation) -> bool {
+        let name = method_of(relation);
+        !defines(owner, name)
+            && !(relation == Relation::Text && is_throwable(&owner.symbol, &self.class_metas))
+            && linearized_ancestors(&owner.symbol, &self.class_metas)
+                .iter()
+                .filter_map(|a| self.class_metas.get(a))
+                .any(|m| defines(m, name))
+    }
+
+    /// Whether the values of `ty` and of the types inside it can be compared or written here.
+    fn is_known(&self, relation: Relation, ty: &Ty) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![ty.clone()];
+        while let Some(t) = open.pop() {
+            if seen.contains(&t) {
+                continue;
+            }
+            if seen.len() >= MAX_TYPES {
+                return false;
+            }
+            match self.shape(relation, &t) {
+                None => return false,
+                Some(Shape::List(item)) => open.push(item),
+                Some(Shape::Data { cases, .. }) => {
+                    open.extend(cases.into_iter().flat_map(|c| c.fields).map(|(_, t)| t));
+                }
+                Some(_) => {}
+            }
+            seen.insert(t);
+        }
+        true
+    }
+
+    /// The function that compares or writes the values of `ty`, made on its first use.
+    fn type_function(
+        &mut self,
+        relation: Relation,
+        ty: &Ty,
+        make: impl FnOnce(&mut Self, &str) -> (Vec<String>, FrontendExpr),
+    ) -> String {
+        let key = (relation, ty.encode());
+        if let Some(name) = self.type_functions.borrow().get(&key) {
+            return name.clone();
+        }
+        let name = self.fresh.fresh(match relation {
+            Relation::Equality => "_equal",
+            Relation::Text => "_text",
+        });
+        // A type can contain itself, so the name is known before the function is made.
+        self.type_functions.borrow_mut().insert(key, name.clone());
+        let (params, body) = make(self, &name);
+        self.funcs.push(simple_fn(&name, false, params, body));
+        name
+    }
+
+    fn alternative(
+        &mut self,
+        case: &DataCase,
+        body: impl FnOnce(&mut Self, &[String]) -> FrontendExpr,
+    ) -> FrontendAlt {
+        self.ctors
+            .register_fixed(&case.symbol, case.tag, case.fields.len());
+        let bindings: Vec<String> = case.fields.iter().map(|_| self.fresh.fresh("_f")).collect();
+        let body = body(self, &bindings);
+        FrontendAlt {
+            tag: case.tag,
+            ctor_name: case.symbol.clone(),
+            bindings,
+            body,
+        }
+    }
+
+    /// The function of the program that compares or writes the values of `case`.
+    fn own_function(&self, case: &DataCase, relation: Relation) -> Option<String> {
+        let owner = self.owner(case)?;
+        let name = method_of(relation);
+        if defines(owner, name) {
+            Some(format!("{}__{name}", owner.symbol))
+        } else if relation == Relation::Text && is_throwable(&owner.symbol, &self.class_metas) {
+            Some(derived_symbol(&owner.symbol, "uncaught"))
+        } else {
+            None
+        }
+    }
+
+    /// The text of `x`, whose type `ty` is known.
+    fn text_of(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        let Some(shape) = self.shape(Relation::Text, ty) else {
+            return self.stop(" cannot determine the type of a value");
+        };
+        match shape {
+            Shape::Integer => prim(PrimOp::IntToStr, vec![x]),
+            Shape::Boolean => if_else(x, str_lit("true"), str_lit("false")),
+            Shape::Char => prim(PrimOp::CharToStr, vec![x]),
+            Shape::Real => double_text(x),
+            Shape::Text => string_text(x),
+            Shape::Unit => let_in(self.fresh.fresh("_u"), x, str_lit("()")),
+            Shape::Null => let_in(self.fresh.fresh("_u"), x, str_lit("null")),
+            Shape::Nothing | Shape::Identity => {
+                let stop = self.stop(" cannot determine the type of a value");
+                let_in(self.fresh.fresh("_u"), x, stop)
+            }
+            Shape::List(item) => {
+                let f =
+                    self.type_function(Relation::Text, ty, |ctx, name| ctx.list_text(name, &item));
+                app(f, vec![str_lit("List("), x])
+            }
+            Shape::Data { cases, instances } => {
+                let f = self.type_function(Relation::Text, ty, |ctx, _| {
+                    ctx.data_text(&cases, instances.is_some())
+                });
+                app(f, vec![x])
+            }
+        }
+    }
+
+    /// The function that writes the rest of a list after the text before it.
+    fn list_text(&mut self, name: &str, item: &Ty) -> (Vec<String>, FrontendExpr) {
+        let names = ["_s", "_xs", "_h", "_t", "_h2", "_t2", "_r"];
+        let [s, xs, h, t, h2, t2, r] = names.map(|n| self.fresh.fresh(n));
+        let head = self.text_of(item, var(&h));
+        let alt = |tag, name: &str, bindings, body| FrontendAlt {
+            tag,
+            ctor_name: name.to_owned(),
+            bindings,
+            body,
+        };
+        let more = app(name, vec![concat([var(&r), str_lit(", ")]), var(&t)]);
+        let end = concat([var(&r), str_lit(")")]);
+        let rest = case_expr(
+            var(&t),
+            vec![
+                alt(TAG_NIL, "Nil", Vec::new(), end),
+                alt(TAG_CONS, "_Cons", vec![h2, t2], more),
+            ],
+            None,
+        );
+        let list = case_expr(
+            var(&xs),
+            vec![
+                alt(TAG_NIL, "Nil", Vec::new(), concat([var(&s), str_lit(")")])),
+                alt(
+                    TAG_CONS,
+                    "_Cons",
+                    vec![h, t],
+                    let_in(r, concat([var(&s), head]), rest),
+                ),
+            ],
+            None,
+        );
+        let body = if_else(is_null(&xs), str_lit("null"), list);
+        (vec![s, xs], body)
+    }
+
+    fn data_text(&mut self, cases: &[DataCase], instances: bool) -> (Vec<String>, FrontendExpr) {
+        let x = self.fresh.fresh("_x");
+        let mut alts = Vec::new();
+        for case in cases {
+            let own = self.own_function(case, Relation::Text);
+            let is_class = self.class_metas.contains_key(&case.symbol);
+            alts.push(self.alternative(case, |ctx, fields| {
+                if let Some(f) = own {
+                    return string_text(app(f, vec![var(&x)]));
+                }
+                let is_tuple = case.symbol.starts_with("_Tuple");
+                let name = if is_tuple { "" } else { &case.name };
+                if fields.is_empty() {
+                    return str_lit(if is_class {
+                        format!("{name}()")
+                    } else {
+                        name.to_owned()
+                    });
+                }
+                let mut parts = vec![str_lit(format!("{name}("))];
+                for (i, (field, (_, ty))) in fields.iter().zip(&case.fields).enumerate() {
+                    if i > 0 {
+                        parts.push(str_lit(","));
+                    }
+                    parts.push(ctx.text_of(ty, var(field)));
+                }
+                parts.push(str_lit(")"));
+                concat(parts)
+            }));
+        }
+        let value = if instances {
+            let stop = self.stop(" cannot determine the type of a value");
+            string_text(vt_call_or(
+                var(&x),
+                vt_key_method("toString"),
+                Vec::new(),
+                alts,
+                stop,
+                &mut self.fresh,
+            ))
+        } else {
+            case_expr(var(&x), alts, None)
+        };
+        let body = if_else(is_null(&x), str_lit("null"), value);
+        (vec![x], body)
+    }
+
+    /// Whether `x` and `y` of the known type `ty` are equal.
+    fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+        let (cases, instances) = match self.shape(Relation::Equality, ty) {
+            Some(Shape::Real) => return prim(PrimOp::FEq, vec![x, y]),
+            Some(Shape::Text) => return string_equals(x, y),
+            Some(Shape::Data { cases, instances }) => (cases, instances),
+            Some(Shape::List(item)) => {
+                let case = |tag, name: &str, fields: Vec<Ty>| DataCase {
+                    name: name.to_owned(),
+                    symbol: name.to_owned(),
+                    tag,
+                    fields: fields.into_iter().map(|t| (String::new(), t)).collect(),
+                };
+                let cons = vec![item, ty.clone()];
+                let cases = vec![
+                    case(TAG_NIL, "Nil", Vec::new()),
+                    case(TAG_CONS, "_Cons", cons),
+                ];
+                (cases, None)
+            }
+            _ => return prim(PrimOp::Eq, vec![x, y]),
+        };
+        let f = self.type_function(Relation::Equality, ty, |ctx, _| {
+            ctx.data_equality(&cases, instances.as_deref())
+        });
+        app(f, vec![x, y])
+    }
+
+    fn data_equality(
+        &mut self,
+        cases: &[DataCase],
+        instances: Option<&str>,
+    ) -> (Vec<String>, FrontendExpr) {
+        let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
+        let mut alts = Vec::new();
+        for case in cases {
+            let own = self.own_function(case, Relation::Equality);
+            alts.push(self.alternative(case, |ctx, xs| {
+                if let Some(f) = own {
+                    return app(f, vec![var(&x), var(&y)]);
+                }
+                let same = ctx.alternative(case, |ctx, ys| {
+                    let mut all = bool_lit(true);
+                    for (i, (_, ty)) in case.fields.iter().enumerate().rev() {
+                        all = and(ctx.equal(ty, var(&xs[i]), var(&ys[i])), all);
+                    }
+                    all
+                });
+                case_expr(var(&y), vec![same], Some(bool_lit(false))) // default: another constructor
+            }));
+        }
+        let value = match instances {
+            None => case_expr(var(&x), alts, None),
+            Some(class) if self.has_own_equality(class) => {
+                let stop = self.stop(" cannot determine the type of a value");
+                vt_call_or(
+                    var(&x),
+                    vt_key_method("equals"),
+                    vec![var(&y)],
+                    alts,
+                    stop,
+                    &mut self.fresh,
+                )
+            }
+            Some(_) => {
+                alts.push(FrontendAlt {
+                    tag: TAG_INST,
+                    ctor_name: "_Inst".to_owned(),
+                    bindings: vec![self.fresh.fresh("_vt"), self.fresh.fresh("_tag")],
+                    body: prim(PrimOp::Eq, vec![var(&x), var(&y)]),
+                });
+                case_expr(var(&x), alts, None)
+            }
+        };
+        let body = if_else(
+            is_null(&x),
+            is_null(&y),
+            if_else(is_null(&y), bool_lit(false), value), // default: only `y` is `null`
+        );
+        (vec![x, y], body)
+    }
+
+    /// Whether an instance of `class` can have its own `equals`.
+    fn has_own_equality(&self, class: &str) -> bool {
+        self.class_metas.values().any(|m| {
+            defines(m, "equals")
+                && (linearized_ancestors(&m.symbol, &self.class_metas)
+                    .iter()
+                    .any(|a| a == class)
+                    || linearized_ancestors(class, &self.class_metas).contains(&m.symbol)
+                    // A class can extend both.
+                    || m.kind == ClassKind::Trait)
+        })
+    }
+
+    /// The methods that every instance has: the `toString` of an exception and of a `case object`,
+    /// and `equals` where the program defines one.
+    pub(super) fn common_methods(
+        &mut self,
+        sym: &str,
+        exception_text: Option<&FrontendExpr>,
+    ) -> Vec<(u32, FrontendExpr)> {
+        let mut methods = Vec::new();
+        let none = BTreeSet::new();
+        let is_case_object = self
+            .env
+            .inference
+            .data
+            .get(&object_type(sym))
+            .is_some_and(|d| d.display.has_own_text);
+        if let Some(text) = exception_text {
+            methods.push((vt_key_method("toString"), text.clone()));
+        } else if is_case_object {
+            let this = self.fresh.fresh("_t");
+            let text = self.lift_closure(vec![this], str_lit(symbol_name(sym)), &none);
+            methods.push((vt_key_method("toString"), text));
+        }
+        if self.all_class_members.contains("equals") {
+            let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
+            let same = prim(PrimOp::Eq, vec![var(&x), var(&y)]);
+            let same = self.lift_closure(vec![x, y], same, &none);
+            methods.push((vt_key_method("equals"), same));
+        }
+        methods
+    }
+}
+
+fn method_of(relation: Relation) -> &'static str {
+    match relation {
+        Relation::Equality => "equals",
+        Relation::Text => "toString",
+    }
+}
+
+/// `ty` with the names that the program writes, for the search of extension methods and givens.
+pub(super) fn source_type(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Con(name) if matches!(name.as_str(), "Nothing" | "Null" | "Any") => Ty::Undetermined,
+        Ty::Con(name) => Ty::Con(symbol_name(class_of(name))),
+        Ty::App(f, a) => Ty::app(source_type(f), source_type(a)),
+        Ty::Pi { dom, cod, .. } => Ty::arrow(source_type(dom), source_type(cod)),
+        t => t.clone(),
+    }
+}

@@ -51,6 +51,13 @@ package scala.collection.immutable {
     case h :: t => if h == elem then true else listContains(t, elem)
   }
 
+  private def listForeach[A, U](xs: List[A], f: A => U): Unit = xs match {
+    case Nil => ()
+    case h :: t =>
+      f(h)
+      listForeach(t, f)
+  }
+
   private def listTake[A](xs: List[A], n: Int): List[A] =
     if n <= 0 then Nil
     else xs match {
@@ -101,6 +108,7 @@ package scala.collection.immutable {
     def size: Int = listLength(xs, 0)
     def reverse: List[A] = listReverseAcc(xs, Nil)
     def map[B](f: A => B): List[B] = listMap(xs, f)
+    def foreach[U](f: A => U): Unit = listForeach(xs, f)
     def flatMap[B](f: A => List[B]): List[B] = listFlatMap(xs, f)
     def filter(p: A => Boolean): List[A] = listFilter(xs, p)
     def foldLeft[B](z: B)(op: (B, A) => B): B = listFoldLeft(xs, z, op)
