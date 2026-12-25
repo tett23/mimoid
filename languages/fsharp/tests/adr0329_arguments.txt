@@ -1,0 +1,144 @@
+[||]
+The index is outside the legal range.
+count = 0, array.Length = 3 (Parameter 'count')
+The index is outside the legal range.
+count = 5, array.Length = 3 (Parameter 'count')
+The input must be non-negative.
+startIndex = -1 (Parameter 'startIndex')
+The input must be non-negative.
+startIndex = -1 (Parameter 'startIndex')
+[|2; 3|]
+[|1; 2; 3|]
+The index is outside the legal range.
+count = 4, array.Length = 3 (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+[|1; 2|]
+[1; 2]
+[||]
+[]
+[||]
+[]
+[|1; 2|]
+[1; 2]
+[||]
+[]
+[|1; 2|]
+[1; 2]
+[||]
+[]
+[|1; 2|]
+[1; 2]
+The input sequence has an insufficient number of elements.
+The input sequence has an insufficient number of elements.
+The list was 1 element shorter than the index
+The index is outside the legal range.
+count = 3, array.Length = 2 (Parameter 'count')
+The index is outside the legal range.
+count = 3, distance past the list = 1 (Parameter 'count')
+[|1; 2|]
+[1; 2]
+The input sequence has an insufficient number of elements.
+The input sequence has an insufficient number of elements.
+The list was 3 elements shorter than the index
+The index is outside the legal range.
+count = 5, array.Length = 2 (Parameter 'count')
+The index is outside the legal range.
+count = 5, distance past the list = 3 (Parameter 'count')
+[|1; 2|]
+[1; 2]
+The arrays have different lengths.
+array1.Length = 1, array2.Length = 3 (Parameter 'array1')
+The lists had different lengths.
+list1 is 2 elements shorter than list2 (Parameter 'list1')
+The arrays have different lengths.
+array1.Length = 1, array2.Length = 3 (Parameter 'array1')
+The lists had different lengths.
+list1 is 2 elements shorter than list2 (Parameter 'list1')
+The arrays have different lengths.
+array1.Length = 3, array2.Length = 1 (Parameter 'array1')
+The lists had different lengths.
+list2 is 2 elements shorter than list1 (Parameter 'list2')
+The arrays have different lengths.
+array1.Length = 3, array2.Length = 1 (Parameter 'array1')
+The lists had different lengths.
+list2 is 2 elements shorter than list1 (Parameter 'list2')
+The arrays have different lengths.
+array1.Length = 1, array2.Length = 2 (Parameter 'array1')
+The lists had different lengths.
+list1 is 1 element shorter than list2 (Parameter 'list1')
+The arrays have different lengths.
+array1.Length = 1, array2.Length = 2 (Parameter 'array1')
+The lists had different lengths.
+list1 is 1 element shorter than list2 (Parameter 'list1')
+[|4; 6|]
+[4; 6]
+[|(1, 3); (2, 4)|]
+[(1, 3); (2, 4)]
+The arrays have different lengths.
+array1.Length = 0, array2.Length = 1 (Parameter 'array1')
+The lists had different lengths.
+list1 is 1 element shorter than list2 (Parameter 'list1')
+[|(0, 1)|]
+[(0, 1)]
+The arrays have different lengths.
+array1.Length = 2, array2.Length = 0 (Parameter 'array1')
+The lists had different lengths.
+list2 is 2 elements shorter than list1 (Parameter 'list2')
+The arrays have different lengths.
+array1.Length = 2, array2.Length = 1 (Parameter 'array1')
+The lists had different lengths.
+list2 is 1 element shorter than list1 (Parameter 'list2')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+The input must be non-negative. (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+The input must be non-negative.
+count = -1 (Parameter 'count')
+[]
+[]
+[||]
+[||]
+""
+""
+[0; 1]
+[7; 7]
+[|0; 1|]
+[|7; 7|]
+"01"
+"abab"
+The input must be positive.
+chunkSize = -1 (Parameter 'chunkSize')
+The input must be positive.
+windowSize = -1 (Parameter 'windowSize')
+The input must be positive.
+chunkSize = 0 (Parameter 'chunkSize')
+The input must be positive.
+windowSize = 0 (Parameter 'windowSize')
+[[1]; [2]; [3]]
+[[1]; [2]; [3]]
+[[1; 2]; [3]]
+[[1; 2]; [2; 3]]
+[[1; 2; 3]]
+[]
+The index is outside the legal range.
+count = 5, distance past the list = 5 (Parameter 'count')
+The input sequence has an insufficient number of elements.
+The list was 1 element shorter than the index
+The input must be positive.
+windowSize = 0 (Parameter 'windowSize')
+The input must be positive.
+chunkSize = 0 (Parameter 'chunkSize')
+5
+7
+The lists had different lengths.
+list2 is 1 element shorter than list1 (Parameter 'list2')
