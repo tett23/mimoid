@@ -1,0 +1,50 @@
+name: Koka probe
+on: push
+permissions:
+  contents: read
+jobs:
+  lang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: ["koka"]
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Fetch the standard library
+        if: matrix.lang == 'koka' || matrix.lang == 'ocaml' || matrix.lang == 'emet'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Probe
+        shell: bash
+        run: |
+          cargo +stable build --manifest-path languages/koka/Cargo.toml
+          B=$PWD/languages/koka/target/debug/mimoid-koka
+          python3 - <<'PY'
+          import re
+          s = open('languages/koka/tests/adr0281.rs').read()
+          p = re.search(r'fun cps\(k.*?(?="#;)', s, re.S)[0]
+          open('p_cps.kk', 'w').write(p)
+          open('p_cqs.kk', 'w').write(re.sub(r'\bcps\b', 'cqs', p))
+          for n in ('cps', 'hand'):
+              q = (p if n == 'cps' else re.sub(r'\bcps\b', 'cqs', p)).replace('[%s, hand]' % ('cps' if n == 'cps' else 'cqs'), '[hand, hand]')
+              open('p_no_%s.kk' % n, 'w').write(q)
+          PY
+          set +e
+          for f in p_*.kk; do for o in "" "--no-opt"; do for e in mcor wasm; do
+            ( ulimit -v 6000000; /usr/bin/time -f "%e s %M KB" timeout 60 $B $f $o --emit $e -o out.$e ) > log 2>&1; echo "RESULT compile $f [$o] $e rc=$? $(grep -av '^$' log | tail -5 | tr '\n' ' ' | cut -c1-300) $(cat out.$e 2>/dev/null | wc -c)"; rm -f out.$e
+          done; done; done
