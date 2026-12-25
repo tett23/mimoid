@@ -2,7 +2,9 @@
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_lang_common::cli::{SourceText, compile_program};
-use mimoid_lang_common::harness::{assert_e2e_without_and_with_optimization, assert_wasip1};
+use mimoid_lang_common::harness::{
+    assert_e2e_stops_after, assert_e2e_without_and_with_optimization, assert_wasip1,
+};
 use mimoid_ocaml::lower::FRONTEND;
 use std::cmp::Ordering;
 use std::fmt::Write;
@@ -354,12 +356,28 @@ fn adr0286_i4_the_order_does_not_depend_on_the_file_of_the_type() {
 
 #[test]
 fn adr0286_i4_a_constructor_with_two_arities_stops_the_program() {
-    let source = "type a = A of int\ntype b = A of int * int\n\
-        let f = function A (x, y) -> x + y\n\
-        let g : a -> int = function A x -> x\n\
-        let () = print_int (List.length [1]); print_string (if [2] = [2] then \"t\" else \"f\")\n";
+    let types = "type a = A of int\nlet one : a = A 1\ntype b = A of int * int\n\
+        let show : a -> int = function A x -> x\n\
+        let one = show one\nlet two = A (1, 2)\nlet () = print_int one\n";
     // Only a comparison of such a value stops the program.
-    assert_modules_print(&compile(source), "1t");
+    let other = format!("{types}let () = print_string (if [2] = [2] then \"t\" else \"f\")\n");
+    assert_modules_print(&compile(&other), "1t");
+    let order = format!("{types}let () = print_string (if two < A (1, 3) then \"t\" else \"f\")\n");
+    assert_e2e_stops_after(
+        &compile(&order),
+        "1compare: types of a module declare `A` with different numbers of arguments\n",
+    );
+}
+
+#[test]
+fn adr0286_i4_a_pattern_without_the_arguments_is_no_other_constructor() {
+    assert_prints(
+        r#"type t = N of int * int | L
+let n = function N _ -> 1 | L -> 0
+let () = print_int (n (N (1, 2))); b (N (1, 2) = N (1, 2)); b (N (1, 2) < N (1, 3)); b (L < N (0, 0))
+"#,
+        "1ttt",
+    );
 }
 
 #[test]
@@ -408,6 +426,25 @@ let () =
   let r = ref 1 in b (f r r); b (r != r); b (Repr.phys_equal R R)
 "#,
         "tfftftftfftttftttft",
+    );
+}
+
+#[test]
+fn adr0286_i7_compare_and_set_finds_a_constructor_without_arguments() {
+    assert_prints(
+        r#"type s = Idle | Busy
+let () =
+  let a = Atomic.make None in
+  b (Atomic.compare_and_set a None (Some 1)); b (Atomic.compare_and_set a None (Some 2));
+  let s = Atomic.make Idle in
+  b (Atomic.compare_and_set s Idle Busy); b (Atomic.compare_and_set s Idle Busy);
+  b (Atomic.compare_and_set s Busy Idle);
+  let l = Atomic.make [] in b (Atomic.compare_and_set l [] [1]);
+  let n = Atomic.make 1 in b (Atomic.compare_and_set n 1 2); b (Atomic.compare_and_set n 1 3);
+  let r = ref 1 in let c = Atomic.make r in
+  b (Atomic.compare_and_set c (ref 1) r); b (Atomic.compare_and_set c r (ref 2))
+"#,
+        "tftftttfft",
     );
 }
 

@@ -1750,7 +1750,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%atomic_cas" | "%atomic_cas_loc" => |f, x| {
             let set = seq(f, vec![p2(P::RefSet, a(x, 0), a(x, 2))], bool_lit(true));
             if_else(
-                p2(P::Eq, p1(P::RefGet, a(x, 0)), a(x, 1)),
+                compare::same(p1(P::RefGet, a(x, 0)), a(x, 1)),
                 set,
                 bool_lit(false),
             )
