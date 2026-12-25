@@ -246,6 +246,35 @@ pub fn bind(
     let_in(n.clone(), e, b)
 }
 
+/// The value of the mutable cell in the variable `cell`.
+#[must_use]
+pub fn get(cell: &str) -> FrontendExpr {
+    p1(PrimOp::RefGet, var(cell))
+}
+
+/// Puts `v` in the mutable cell in the variable `cell`.
+#[must_use]
+pub fn set(cell: &str, v: FrontendExpr) -> FrontendExpr {
+    p2(PrimOp::RefSet, var(cell), v)
+}
+
+/// `e1; e2; ...; last`.
+pub fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr {
+    es.into_iter().rev().fold(last, |acc, e| {
+        let n = f.fresh("_s");
+        let_in(n, e, acc)
+    })
+}
+
+/// A fresh mutable cell with `init`.
+pub fn cell(
+    f: &mut Fresh,
+    init: FrontendExpr,
+    body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
+) -> FrontendExpr {
+    bind(f, p1(PrimOp::RefNew, init), body)
+}
+
 #[must_use]
 pub fn if_else(cond: FrontendExpr, then_br: FrontendExpr, else_br: FrontendExpr) -> FrontendExpr {
     FrontendExpr::If {

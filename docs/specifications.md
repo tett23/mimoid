@@ -2323,12 +2323,17 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 `Integral Nat` は、`Data.Nat` を import したモジュールだけで使える。
 型の変数と利用者の型の計算は実装のメソッドを呼び、数の型の計算は直接下ろす。
 `minus` の結果と、`Nat` への `cast` の結果は、負なら 0 にする。
-`strIndex` の範囲外の添字と、無限大や `NaN` から整数への `cast` は、例外を投げて止まる。
+`strIndex` の範囲外の添字、空の文字列の `strHead` と `strTail`、無限大や `NaN` から整数への `cast` は、例外を投げて止まる。
 `print` と `printLn` は、引数の型の `Show` の実装を使い、`show` と同じ文字列を出す。
 組み込みの `Show` の文字列は Idris 2 0.8.0 に合わせ、`Double` は Chez Scheme の `number->string` の形（`4.5`、`1e-4`、`1e10`、`+inf.0`、`5e-324|1`）で、`String` と `Char` は引用符とエスケープを付けて出す。
 構築子の引数の中の負の数と、引数を持つ構築子は、括弧で囲む。
 四則演算、`div`、`mod`、`++`、比較、`abs`、`negate`、`cast`、`show`、`print`、`printLn`、`length` の動きは、検査で決まった型で選ぶ。
 `length` は、`List` の要素の数か、`String` の長さになる。
+文字列は UTF-8 で持ち、長さ、添字、部分文字列は、Idris 2 と同じく文字（符号位置）の数で数える（[ADR 0321](adr/0321-count-strings-in-each-languages-units.md)）。
+添字と長さを求めるには文字列を前から読むので、`strIndex` は位置に、`length` は長さに比例する時間がかかる。
+`reverse` は `List` と `String` を、`toUpper` と `toLower` は `Char` と `String` を受け、引数の型で選ぶ。
+`toUpper` と `toLower` は、ASCII の文字だけを変える。
+`strSubstr` は負の位置と長さを 0 とみなし、`strSubstr` と `substr` は文字列の終わりを越える部分を除く。
 型が決まらないときと、その型に実装が無いときは、整数とみなさず、行と列を付けてコンパイルの誤りにする。
 文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Integer` ``、`` `cast` from `D` to `Int` is not supported `` である。
 ただし、式の形から浮動小数点数か文字列と分かる式は、その型の演算にする。
