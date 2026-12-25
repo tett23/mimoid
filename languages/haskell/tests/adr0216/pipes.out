@@ -1,0 +1,13 @@
+text
+ExitSuccess
+""
+ExitFailure (-15)
+ExitSuccess
+out
+err
+closed
+one
+two
+(ExitSuccess,"","a\n")
+ExitSuccess
+Left (ExitFailure 1)

@@ -23,7 +23,6 @@
 - **循環の回収の速さの改善**：循環を作るプログラムの命令数は、回収なしの最大 2.78 倍である（[計測の記録](benchmarks/2026-12-24-adr0302-cycle-cost.md)）。
   言語の機能の実装が全て済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0302](adr/0302-record-the-cost-of-collecting-cycles.md)）。
   試作の枝 `impl/adr-0209-cost` は、ネイティブの比を `Fibs` で 1.14 倍、`Deep` で 1.22 倍、`Big` で 1.57 倍まで減らした。
-- **Haskell の `System.Process`**：[ADR 0216](adr/0216-run-haskell-threads-and-processes.md) の段 2 である。段 1 のスレッドと `MVar` は使える。
 - **Haskell の出力の大きさと速さの改善**：`putStrLn "a"` だけのプログラムの Wasm は 93,795 バイトで、1 文字の `putStr` の命令数は、入出力をライブラリのコードにする前の 1.14 倍である（[計測の記録](benchmarks/2026-12-24-adr0196-output-cost.md)）。
   機能の実装が済んだ後に着手し、上限の値はその時の ADR で決める（[ADR 0318](adr/0318-record-the-cost-of-haskell-output.md)）。
   次の案は、どれも効果を確かめていない。
