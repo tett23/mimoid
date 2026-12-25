@@ -795,6 +795,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "System.IO.Unsafe",
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
+    ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
     ("Text.Read", include_str!("../lib/Text/Read.hs")),
     ("Text.Show", include_str!("../lib/Text/Show.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),

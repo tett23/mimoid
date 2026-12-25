@@ -1,0 +1,253 @@
+The programs that ADR 0203 compares with GHC 9.10.3. The name starts with the invariant that the
+program is for.
+
+=== i1 base cases
+import Text.Printf
+main :: IO ()
+main = do
+  printf "%d %5d|%-5d|%05d %+d % d\n" (1 :: Int) (42 :: Int) (42 :: Int) (42 :: Int) (7 :: Int) (7 :: Int)
+  printf "%02x %04X %#x %o %b %c %s %%\n" (10 :: Int) (48879 :: Int) (255 :: Int) (8 :: Int) (5 :: Int) 'z' "str"
+  putStrLn (printf "%10s|%-10s|%.2s" "ab" "cd" "efgh")
+  putStrLn (printf "%.4f %8.3f %e %g %g" (3.14159265 :: Double) (2.5 :: Double) (1234.5 :: Double) (0.1 :: Double) (1.0e10 :: Double))
+  printf "%x %u\n" (-1 :: Int) (-1 :: Int)
+--- output
+1    42|42   |00042 +7  7
+0a BEEF 0xff 10 101 z str %
+        ab|cd        |ef
+3.1416    2.500 1.2345e3 0.1 1.0e10
+ffffffffffffffff 18446744073709551615
+=== i2 io string handle
+import Text.Printf
+import System.IO
+f :: Int -> IO ()
+f n = do
+  printf "a %d\n" n
+  hPrintf stdout "b %s %d\n" (show n) n
+  let s = printf "%d-%d" n (n + 1) :: String
+  putStrLn s
+main = f 3
+--- output
+a 3
+b 3 3
+3-4
+=== i1 base width and flags
+import Text.Printf
+main = do
+  putStrLn (printf "[%6d][%-6d][%06d][%+06d][% d][%.3d][%6.3d]" (-42 :: Int) (-42 :: Int) (-42 :: Int) (42 :: Int) (42 :: Int) (7 :: Int) (7 :: Int))
+  putStrLn (printf "[%*d][%-*d][%.*f]" (6 :: Int) (42 :: Int) (6 :: Int) (42 :: Int) (2 :: Int) (3.14159 :: Double))
+  putStrLn (printf "[%#o][%#b][%#X][%08.3f][%+.1e]" (8 :: Int) (5 :: Int) (255 :: Int) (3.14159 :: Double) (12345.678 :: Double))
+--- output
+[   -42][-42   ][-00042][+00042][ 42][007][   007]
+[    42][42    ][3.14]
+[010][0b101][0XFF][0003.142][+1.2e4]
+=== i1 base sized integers
+import Text.Printf
+import Data.Word
+import Data.Int
+main = putStrLn (printf "%d %d %x %u %hhx %d" (200 :: Word8) (-5 :: Int8) (-1 :: Int16) (-1 :: Int32) (-1 :: Int) (2 ^ 70 :: Integer))
+--- output
+200 -5 ffff 4294967295 ff 1180591620717411303424
+=== i1 base doubles
+import Text.Printf
+main = mapM_ (\x -> putStrLn (printf "%f %.0f %.2f %e %.3e %g %.3g %s" x x x x x x x (show x))) [0, 1, 0.5, 1.5, 2.675, 1.0e-3, 123456789.125, 1.0e22, -0.0, 1 / 0 :: Double]
+--- output
+0.0 0 0.00 0.0e0 0.000e0 0.0 0.000 0.0
+1.0 1 1.00 1.0e0 1.000e0 1.0 1.000 1.0
+0.5 0 0.50 5.0e-1 5.000e-1 0.5 0.500 0.5
+1.5 2 1.50 1.5e0 1.500e0 1.5 1.500 1.5
+2.675 3 2.68 2.675e0 2.675e0 2.675 2.675 2.675
+0.001 0 0.00 1.0e-3 1.000e-3 1.0e-3 1.000e-3 1.0e-3
+123456789.125 123456789 123456789.12 1.23456789125e8 1.235e8 1.23456789125e8 1.235e8 1.23456789125e8
+10000000000000000000000.0 10000000000000000000000 10000000000000000000000.00 1.0e22 1.000e22 1.0e22 1.000e22 1.0e22
+-0.0 -0 -0.00 -0.0e0 -0.000e0 -0.0 -0.000 -0.0
+Infinity Infinity Infinity Infinity Infinity Infinity Infinity Infinity
+=== i1 base float
+import Text.Printf
+main = putStrLn (printf "%.3f %f" (0.1 :: Float) (16777216 :: Float))
+--- output
+0.100 16777216.0
+=== i1 base v
+import Text.Printf
+main = putStrLn (printf "%v %v %v %v" (1 :: Int) 'c' "s" (1.5 :: Double))
+--- output
+1 c s 1.5
+=== i1 text strict
+import Text.Printf
+import qualified Data.Text as T
+main = printf "%s|%5s\n" (T.pack "ab") (T.pack "cd")
+--- output
+ab|   cd
+=== i1 base instance of the user
+import Text.Printf
+data V = V Int Int
+instance PrintfArg V where
+  formatArg (V a b) f | fmtChar (vFmt 'V' f) == 'V' = formatString (show a ++ "/" ++ show b) (f { fmtChar = 's', fmtPrecision = Nothing })
+  formatArg _ f = errorBadFormat (fmtChar f)
+main = printf "%V %8V\n" (V 1 2) (V 3 4)
+--- output
+1/2      3/4
+=== i3 missing argument
+import Text.Printf
+import Control.Exception
+main = do { r <- try (evaluate (length (printf "%d %d" (1 :: Int) :: String))); putStrLn (either (\e -> takeWhile (/= '\n') (show (e :: ErrorCall))) show r) }
+--- output
+printf: argument list ended prematurely
+=== i3 bad character
+import Text.Printf
+import Control.Exception
+main = do { r <- try (evaluate (length (printf "%q" (1 :: Int) :: String))); putStrLn (either (\e -> takeWhile (/= '\n') (show (e :: ErrorCall))) show r) }
+--- output
+printf: bad formatting char 'q'
+=== i1 base class of the user
+class Sum r where sumOf :: Int -> r
+instance Sum Int where sumOf = id
+instance (Integral a, Sum r) => Sum (a -> r) where sumOf acc = \x -> sumOf (acc + fromIntegral x)
+main = print (sumOf 0 (1 :: Int) (2 :: Int) (3 :: Int) :: Int)
+--- output
+6
+=== i2 in do
+import Text.Printf
+import System.IO
+f :: Int -> IO Int
+f n = do { printf "a\n"; printf "%d\n" n; hPrintf stdout "%s!\n" (show n); return n }
+main :: IO ()
+main = do
+  n <- f 3
+  mapM_ (printf "%d;") [n, n + 1]
+  printf "\n"
+  u <- printf "%c\n" 'x'
+  print (u == ())
+--- output
+a
+3
+3!
+3;4;
+x
+True
+=== i3 messages
+import Control.Exception
+import Text.Printf
+-- The whole text, so that nothing may follow the message.
+say :: String -> IO ()
+say s = try (evaluate (length s)) >>= either (\(ErrorCall m) -> print m) print
+main :: IO ()
+main = do
+  say (printf "%d %d" (1 :: Int))
+  say (printf "x" (1 :: Int))
+  say (printf "%q" (1 :: Int))
+  say (printf "%q" "s")
+  say (printf "%q" (1.5 :: Double))
+  say (printf "%d" "s")
+  say (printf "%s" (1 :: Int))
+  say (printf "%")
+  say (printf "%" (1 :: Int))
+  say (printf "%5" (1 :: Int))
+  say (printf "%hh" (1 :: Int))
+  say (printf "%.")
+  say (printf "%*d" (1 :: Int))
+  say (printf "%*d" "s" (1 :: Int))
+  say (printf "%.3q" 'c')
+  say (printf "%x" (-1 :: Integer))
+  say (printf "%c" (2 ^ 40 :: Integer))
+  r <- try (hPrintfNothing) :: IO (Either ErrorCall ())
+  print r
+  where hPrintfNothing = printf "%d\n"
+--- output
+"printf: argument list ended prematurely"
+"printf: formatting string ended prematurely"
+"printf: bad formatting char 'q'"
+"printf: bad formatting char 'q'"
+"printf: bad formatting char 'q'"
+"printf: bad formatting char 'd'"
+"printf: bad formatting char 's'"
+"printf: argument list ended prematurely"
+"printf: formatting string ended prematurely"
+"printf: formatting string ended prematurely"
+"printf: formatting string ended prematurely"
+"printf: argument list ended prematurely"
+"printf: argument list ended prematurely"
+"printf: bad formatting char 'd'"
+"printf: bad formatting char 'q'"
+"printf: bad argument"
+"printf: illegal char conversion"
+Left printf: argument list ended prematurely
+=== i1 text lazy
+import Text.Printf
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+main :: IO ()
+main = do
+  printf "%s|%-6s|%.2s|%v\n" (TL.pack "ab") (TL.pack "cd") (TL.pack "efgh") (TL.pack "\955x")
+  printf "%s|%-6s|%.2s|%v\n" (T.pack "ab") (T.pack "cd") (T.pack "efgh") (T.pack "\955x")
+--- output
+ab|cd    |ef|λx
+ab|cd    |ef|λx
+=== i1 base more
+import Numeric.Natural
+import Text.Printf
+main :: IO ()
+main = do
+  printf "%d %5d %#x %u %c\n" (12 :: Natural) (3 :: Natural) (255 :: Natural) (2 ^ 65 :: Natural) (65 :: Int)
+  printf "%-+5d| %+-5d| %0-5d| %- 5d|\n" (1 :: Int) (2 :: Int) (3 :: Int) (4 :: Int)
+  printf "%-*d|%*d|%.*s|%%|\n" (5 :: Int) (1 :: Int) (-5 :: Int) (2 :: Int) (1 :: Int) "abc"
+  printf "%s %s\n" (show [1, 2 :: Int]) (printf "%03d" (7 :: Int) :: String)
+--- output
+12     3 0xff 36893488147419103232 A
++1   | +2   | 3    |  4   |
+1    |2    |a|%|
+[1,2] 007
+=== i1 base public names
+import System.IO (Handle)
+import Text.Printf
+-- Every public name, at its type in base.
+p :: PrintfType r => String -> r
+p = printf
+h :: HPrintfType r => Handle -> String -> r
+h = hPrintf
+a :: PrintfArg a => a -> (FieldFormatter, ModifierParser)
+a x = (formatArg x, parseFormat x)
+v :: Char -> FieldFormat -> FieldFormat
+v = vFmt
+fs :: IsChar c => [c] -> FieldFormatter
+fs = formatString
+fc :: Char -> FieldFormatter
+fc = formatChar
+fi :: (Integral a, Bounded a) => a -> FieldFormatter
+fi = formatInt
+fn :: Integer -> FieldFormatter
+fn = formatInteger
+fr :: RealFloat a => a -> FieldFormatter
+fr = formatRealFloat
+es :: [a]
+es = [errorBadFormat 'x', errorShortFormat, errorMissingArgument, errorBadArgument, perror "x"]
+c :: IsChar c => c -> c
+c = fromChar . toChar
+adjust :: Maybe FormatAdjustment -> String
+adjust (Just LeftAdjust) = "left"
+adjust (Just ZeroPad) = "zero"
+adjust Nothing = "none"
+sign :: Maybe FormatSign -> String
+sign (Just SignPlus) = "plus"
+sign (Just SignSpace) = "space"
+sign Nothing = "none"
+-- Shows what the parser of the format gives.
+data Probe = Probe
+instance PrintfArg Probe where
+  parseFormat _ s = case parseFormat (0 :: Int) s of FormatParse m k rest -> FormatParse { fpModifiers = m, fpChar = k, fpRest = rest }
+  formatArg _ (FieldFormat { fmtWidth = w, fmtPrecision = q, fmtAdjust = j, fmtSign = g, fmtAlternate = l, fmtModifiers = m, fmtChar = k }) =
+    shows (w, q, adjust j, sign g, l, m, k)
+main :: IO ()
+main = do
+  p "%-+#12.3hhk|%0 lk|%Lk\n" Probe Probe Probe
+  let f = FieldFormat { fmtWidth = Just 6, fmtPrecision = Nothing, fmtAdjust = Just ZeroPad, fmtSign = Just SignPlus, fmtAlternate = False, fmtModifiers = "", fmtChar = 'v' }
+  mapM_ (\k -> putStrLn (k f "")) [fi (42 :: Int), fn 42, fr (1.5 :: Double), fs "ab" . v 's', fc 'x', fst (a 'y')]
+  print (length (es :: [Int]), c 'q')
+--- output
+(Just 12,Just 3,"left","plus",True,"hh",'k')|(Nothing,Nothing,"zero","space",False,"l",'k')|(Nothing,Nothing,"none","none",False,"L",'k')
++00042
++00042
++001.5
+0000ab
+00000x
+00000y
+(5,'q')

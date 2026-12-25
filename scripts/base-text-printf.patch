@@ -1,0 +1,36 @@
+--- a/Text/Printf.hs
++++ b/Text/Printf.hs
+@@ -23,12 +23,14 @@
+ 
+ import Prelude
+ import Data.Char
+-import GHC.Internal.Int
+-import GHC.Internal.Data.List (stripPrefix)
+-import GHC.Internal.Word
+-import GHC.Internal.Numeric
+-import GHC.Internal.Numeric.Natural
+-import GHC.Internal.System.IO
++import Data.Int
++import Data.List (stripPrefix)
++import qualified Data.Text as T
++import qualified Data.Text.Lazy as TL
++import Data.Word
++import Numeric
++import Numeric.Natural
++import System.IO
+ 
+ printf :: (PrintfType r) => String -> r
+ printf fmts = spr fmts []
+@@ -74,6 +76,12 @@
+ instance (IsChar c) => PrintfArg [c] where
+     formatArg = formatString
+ 
++instance PrintfArg T.Text where
++    formatArg txt = formatString (T.unpack txt)
++
++instance PrintfArg TL.Text where
++    formatArg txt = formatString (TL.unpack txt)
++
+ instance PrintfArg Int where
+     formatArg = formatInt
+     parseFormat = parseIntFormat
