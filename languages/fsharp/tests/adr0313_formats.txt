@@ -1,0 +1,42 @@
+ff FF 10 101
+ffffffff ffffffffffffffff ff
+FF FFFF FFFF FFFFFFFFFFFFFFFF
+37777777777 1777777777777777777777 377 177777
+11111111111111111111111111111111 1111111111111111111111111111111111111111111111111111111111111111 10000000
+4294967295 18446744073709551615 255 65535
+18446744073709551615 4294967295 18446744073709551615 18446744073709551615
+0 0 0 0
+80000000 8000000000000000 1000000000000000000000
+42|   42|42   |00042|+42| 42
+-42|  -42|-42  |-0042|-42|-42
+42   |  +42|+42  |+0042| 0042| 42  |
+-42  |  -42|-42  |-0042|-0042|-42  |
+   ff|ff   |000ff|+ff| ff|+00ff|ff   |
+   FF|FF   |000FF|+FF| FF|+00FF|
+   10|10   |00010|+10| 10|+0010|
+  101|101  |00101|+101| 101|+0101|101  |
+  4294967295|4294967295  |004294967295|+4294967295| 4294967295|
+    7|7    |00007|+7| 7|+0007|
+     18446744073709551615|18446744073709551615     |0000018446744073709551615|+18446744073709551615|
+a    b|c    |
+   ab|ab   |ab|
+  true|false |true|
+   42|42   |00042|   ab|    ff|
+    3.14|2.5|-0002.5|
+    7%|%|100%
+ff ffffff01 
+3-a
+   42|a   7|b
+<   1>
+<ffffffff>
+1010,10100
+1-a-b
+1,2;3,4;
+totalWidth ('-1') must be a non-negative value. (Parameter 'totalWidth')
+Actual value was -1.
+totalWidth ('-5') must be a non-negative value. (Parameter 'totalWidth')
+Actual value was -5.
+totalWidth ('-1') must be a non-negative value. (Parameter 'totalWidth')
+Actual value was -1.
+totalWidth ('-1') must be a non-negative value. (Parameter 'totalWidth')
+Actual value was -1.
