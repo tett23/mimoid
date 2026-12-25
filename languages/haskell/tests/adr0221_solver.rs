@@ -440,3 +440,49 @@ main = return ()
         Err(HaskellDictError::TooDeep(Pred::new("Prelude.Show", fix)))
     );
 }
+
+/// `m ~ St (World m)` decides `m`, because `World (St s)` is `s`.
+#[test]
+fn a_variable_can_be_equal_to_a_type_with_a_family_of_it() {
+    assert_prints(
+        r#"{-# LANGUAGE TypeFamilies, RankNTypes, KindSignatures #-}
+module Main where
+import Data.Kind (Type)
+class Monad m => Prim m where { type World m; tick :: Ref (World m) -> m Int }
+newtype Ref (s :: Type) = Ref Int
+newtype St (s :: Type) a = St a
+instance Functor (St s) where fmap f (St a) = St (f a)
+instance Applicative (St s) where { pure = St; St f <*> St a = St (f a) }
+instance Monad (St s) where St a >>= k = k a
+instance Prim (St s) where { type World (St s) = s; tick (Ref n) = St (n + 1) }
+run :: (forall s. St s a) -> a
+run m = case m of St a -> a
+new :: Int -> St s (Ref s)
+new n = St (Ref n)
+-- `m ~ St (World m)`, where nothing else decides `m`.
+withRef :: (forall s. Ref s -> St s a) -> a
+withRef k = run (new 1 >>= k)
+steps :: (Ref s -> St s b) -> St s b
+steps k = new 5 >>= k
+count :: (forall s. St s (Ref s)) -> Int
+count p = run (p >>= tick)
+twice :: (forall s. St s (Ref s)) -> Int
+twice p = run (do { r <- p; _ <- tick r; tick r })
+main :: IO ()
+main = do
+  print (count (new 40), twice (new 50))
+  print (withRef (\r -> tick r >>= \a -> tick r >>= \b -> return (a, b)))
+  print (run (steps (\r -> let go n = if n == 0 then tick r else tick r >> go (n - 1) in go (3 :: Int))))
+  print (run (do { r <- new 7; let { t = tick r }; a <- t; b <- tick r; return (a + b) }))
+"#,
+        "(41,51)\n(2,2)\n6\n16\n",
+    );
+}
+
+#[test]
+fn an_endless_equality_with_a_family_is_an_error() {
+    assert_error(
+        "{-# LANGUAGE TypeFamilies #-}\nmodule Main where\ntype family F a\ntype instance F [a] = [F a]\nf :: a -> [F a] -> a\nf x _ = x\nmain :: IO ()\nmain = print (length [\\x -> x `seq` f x x])\n",
+        "could not decide whether",
+    );
+}
