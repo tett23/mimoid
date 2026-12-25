@@ -1,0 +1,22 @@
+b a: false false true true
+a ab: true true false false
+ab a: false false true true
+a a: false true false true
+ : false true false true
+ a: true true false false
+Z a: true true false false
+ax ax: false true false true
+z é: true true false false
+😀 ｡: true true false false
+｡ 😀: false false true true
+𐀀 : true true false false
+퟿ 𐀀: true true false false
+ �: true true false false
+😀 😁: true true false false
+􏿿 �: true true false false
+x😀 x｡y: true true false false
+apple
+true
+true
+true
+true
