@@ -19,11 +19,19 @@
 # no run timed keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
 # Rows that took longer on ubuntu-latest in the CI run of 576c545 on 2026-12-25 have that time.
 # The rows of adr0272, adr0196 (but i4), adr0201 and adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
+# The first rows of adr0202 and adr0207, and adr0212_i2, are guesses.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
 
 weights='
+adr0202::adr0202_i4_matches_time_and_fixed 60
+adr0202::adr0202_i4_names_have_the_types_of_ghc 40
+adr0207::adr0207_i3_get_matches_binary 30
+adr0207::adr0207_i4_put_matches_binary 30
+adr0207::adr0207_a2_names_have_the_types_of_ghc 30
+adr0207::adr0207_i5_instances_round_trip 25
+adr0212::adr0212_i2_directory_operations_match_ghc 25
 adr0182::adr0182_i1_i2_i3_native_run_stack 124
 adr0197::adr0197_i10_trees_match_the_sources 109
 adr0184::adr0184_i8_unsupported_declarations_are_errors 100
