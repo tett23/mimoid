@@ -1,0 +1,6 @@
+[Nothing,Nothing,Nothing,Just '\NUL',Just '\US',Nothing,Just '\65534',Just '\65535',Nothing,Nothing,Just '\SOH']
+Nothing
+["U+0001","U+0061","U+D800","U+FFFF","U+10FFFF"]
+(Codes [97,55296],Codes [55357,56832])
+[True,False,False]
+[255,128,122]
