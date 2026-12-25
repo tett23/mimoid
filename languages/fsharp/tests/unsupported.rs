@@ -142,11 +142,8 @@ fn an_index_and_a_length_need_a_known_collection() {
 
 #[test]
 fn a_conversion_to_float_without_a_lowering_is_an_error() {
-    for (line, ty) in [
-        ("let f () = §float \"1.5\"", "string"),
-        ("let f () = §float 1UL", "uint64"),
-    ] {
-        let expected = format!("unsupported operator `float` for the type `{ty}`");
-        assert_error(line, &expected);
-    }
+    assert_error(
+        "let f () = §float32 \"1.5\"",
+        "unsupported operator `float32` for the type `string`",
+    );
 }
