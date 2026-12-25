@@ -1,4 +1,5 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE TypeFamilies #-}
 -- Byte arrays backed by GHC ByteArray# (ADR 0135, ADR 0132).
 module Data.Array.Byte
   ( ByteArray (..)
@@ -20,6 +21,7 @@ import GHC.Exts
   )
 import qualified Data.ByteString as BS
 import Data.ByteString.Internal (fromHostBytes, toHostBytes)
+import qualified GHC.IsList as L
 
 prim'narrowWord8 :: Int -> Word8
 
@@ -76,3 +78,20 @@ instance Semigroup ByteArray where
 
 instance Monoid ByteArray where
   mempty = byteArrayFromList []
+
+instance L.IsList ByteArray where
+  type Item ByteArray = Word8
+  fromList = byteArrayFromList
+  fromListN n xs
+    | n < 0 = failure "ByteArrayFromListN: specified size is negative"
+    | otherwise = go 0 xs
+    where
+      -- GHC writes each element before it looks at the rest.
+      go i [] = if i == n then byteArrayFromList xs else failure (known "less")
+      go i (y : ys) = if i < n then y `seq` go (i + 1) ys else failure (known "greater")
+      known how = "byteArrayFromListN: list length " ++ how ++ " than specified size"
+      failure what = errorWithoutStackTrace ("Data.Array.Byte." ++ what)
+  toList a = go 0
+    where
+      n = sizeofByteArray a
+      go i = if i >= n then [] else indexByteArray a i : go (i + 1)

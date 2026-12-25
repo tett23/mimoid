@@ -21,6 +21,7 @@ use crate::lower::{
     EXCEPTION_MODULE, LITERAL_MODULE, has_long_string, parse_preprocessed,
     parse_preprocessed_with_parser,
 };
+use crate::packages::{HaskellPackage, check_packages, paths_module, unknown_module};
 use crate::resolve::{Resolver, Unresolved, is_closed};
 use crate::types::{FunDep, HaskellFamilyInstance, InstInfo, Overlap, Pred, Scheme, Ty, base_of};
 use mimoid::TargetTriple;
@@ -227,6 +228,8 @@ pub struct HaskellCompileOptions {
     pub extensions: Vec<HaskellExtensionScope>,
     /// Names CPP defines in every source the caller gives, with their values (ADR 0189).
     pub cpp_defines: Vec<(String, String)>,
+    /// The packages whose `Paths_` modules the frontend makes when a source imports them (ADR 0215).
+    pub packages: Vec<HaskellPackage>,
     /// Keep the dictionary of every instance, even in a build whose entry defines `main`
     /// (ADR 0240).
     pub keep_all_instances: bool,
@@ -268,6 +271,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/CTypes.hs"),
     ),
     (
+        "Control.DeepSeq.Complex",
+        include_str!("../lib/Control/DeepSeq/Complex.hs"),
+    ),
+    (
         "Control.DeepSeq.Graph",
         include_str!("../lib/Control/DeepSeq/Graph.hs"),
     ),
@@ -306,6 +313,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.DeepSeq.Vector",
         include_str!("../lib/Control/DeepSeq/Vector.hs"),
+    ),
+    (
+        "Control.Concurrent",
+        include_str!("../lib/Control/Concurrent.hs"),
+    ),
+    (
+        "Control.Concurrent.MVar",
+        include_str!("../lib/Control/Concurrent/MVar.hs"),
     ),
     (
         "Control.Exception",
@@ -508,6 +523,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
+    ("Data.Complex", include_str!("../lib/Data/Complex.hs")),
     (
         "Data.Containers.ListUtils",
         include_str!("../lib/Data/Containers/ListUtils.hs"),
@@ -671,6 +687,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
     ("Data.Vector", include_str!("../lib/Data/Vector.hs")),
+    ("Data.Version", include_str!("../lib/Data/Version.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
     ("Debug.Trace", include_str!("../lib/Debug/Trace.hs")),
@@ -717,6 +734,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Arr", include_str!("../lib/GHC/Arr.hs")),
     ("GHC.IOArray", include_str!("../lib/GHC/IOArray.hs")),
     (
+        "GHC.Internal.Base",
+        include_str!("../lib/GHC/Internal/Base.hs"),
+    ),
+    (
+        "GHC.Internal.Control.Arrow",
+        include_str!("../lib/GHC/Internal/Control/Arrow.hs"),
+    ),
+    (
         "GHC.Internal.Data.Semigroup.Internal",
         include_str!("../lib/GHC/Internal/Data/Semigroup/Internal.hs"),
     ),
@@ -742,6 +767,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
+    ),
+    (
+        "GHC.Internal.Conc",
+        include_str!("../lib/GHC/Internal/Conc.hs"),
+    ),
+    (
+        "GHC.Internal.Posix",
+        include_str!("../lib/GHC/Internal/Posix.hs"),
     ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (
@@ -800,6 +833,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "System.IO.Unsafe",
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
+    ("System.Process", include_str!("../lib/System/Process.hs")),
     ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
     ("Text.Read", include_str!("../lib/Text/Read.hs")),
     ("Text.Show", include_str!("../lib/Text/Show.hs")),
@@ -843,13 +877,17 @@ impl Loaded {
 }
 
 /// The error `e` of a module, with the file of the module, or with the name of the module when
-/// it is in the base library (ADR 0290). Only the callers that go through the modules one by
+/// it is in the base library (ADR 0290), or `<Paths_x>` for a module that the frontend made
+/// (ADR 0215). Only the callers that go through the modules one by
 /// one use this, so an error gets one name.
 pub(crate) fn name_module_error(module: &str, path: Option<&Path>, e: &str) -> String {
-    path.map_or_else(
-        || format!("in the base library module {module}: {e}"),
-        |path| with_source_path(path, e),
-    )
+    match path {
+        Some(path) => with_source_path(path, e),
+        None if module.starts_with("Paths_") => {
+            with_source_path(Path::new(&format!("<{module}>")), e)
+        }
+        None => format!("in the base library module {module}: {e}"),
+    }
 }
 
 fn module_name(root: &CstNode) -> String {
@@ -1231,6 +1269,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
         "Data.ByteString.Lazy.Internal",
         "Control.DeepSeq.LazyByteString",
     ),
+    ("Data.Complex", "Control.DeepSeq.Complex"),
     ("Data.Graph", "Control.DeepSeq.Graph"),
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
@@ -1257,6 +1296,7 @@ fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, ExtensionSet>,
     external_modules: &BTreeSet<String>,
+    packages: &[HaskellPackage],
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<(), String> {
     // The names of modules, each with the index of a module that needs it.
@@ -1327,8 +1367,23 @@ fn load_transitive_library_imports(
             });
         } else if external_modules.contains(&m) {
             continue;
+        } else if let Some(src) = paths_module(packages, &m) {
+            let in_paths = |e: String| name_module_error(&m, None, &e);
+            let prepared = prepare_library(&src, false).map_err(in_paths)?;
+            let root = parse_fn(&prepared.text).map_err(in_paths)?;
+            queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
+            ext.insert(m.clone(), prepared.extensions);
+            loaded.push(Loaded {
+                name: m.clone(),
+                stem: m,
+                has_long_string: false,
+                root,
+                path: None,
+                inline_hints: BTreeMap::new(),
+                required: BTreeSet::new(),
+            });
         } else {
-            return Err(loaded[importer].name_error(&format!("unknown module '{m}'")));
+            return Err(loaded[importer].name_error(&unknown_module(&m)));
         }
     }
     Ok(())
@@ -1371,7 +1426,7 @@ fn load_base_library_module(
             }
         })
         .collect();
-    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, parse_fn)?;
+    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, &[], parse_fn)?;
     Ok(LoadedProgram {
         loaded,
         ext,
@@ -1390,6 +1445,7 @@ fn load_sources(
         return Err("StrictHaskell2010 rejects GHC extensions given by the caller".to_owned());
     }
     check_scopes(&options.extensions)?;
+    check_packages(&options.packages)?;
     for src in files {
         if options.policy == HaskellSubsetPolicy::StrictHaskell2010 {
             validate_strict_haskell2010(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
@@ -1444,7 +1500,13 @@ fn load_sources(
             }
         })
         .collect();
-    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, parse_fn)?;
+    load_transitive_library_imports(
+        &mut loaded,
+        &mut ext,
+        &external_modules,
+        &options.packages,
+        parse_fn,
+    )?;
     Ok(LoadedProgram {
         loaded,
         ext,
@@ -1638,7 +1700,7 @@ fn topo_order(
             if let Some(&j) = index.get(m.as_str()) {
                 visit(j, modules, index, external_modules, done, visiting, out)?;
             } else if !external_modules.contains(m) {
-                return Err((i, format!("unknown module '{m}'")));
+                return Err((i, unknown_module(m)));
             }
         }
         visiting.remove(&i);

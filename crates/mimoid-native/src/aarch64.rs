@@ -29,6 +29,7 @@ use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
     RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
 };
+use super::{THREAD_STATE_WORDS, initial_depth};
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::cycle_rt::{
@@ -844,6 +845,7 @@ pub fn emit_aarch64_program_with_options(
         cycle,
         &fn_lookup.adapter_funcs,
         rodata.bounce_slot.map(|(at, _)| at),
+        rodata.thunk_wait,
         &user_sym,
     )?;
 
@@ -1098,6 +1100,7 @@ fn emit_rt_helpers<F>(
     cycle: Option<(usize, CycleSettings)>,
     _adapter_funcs: &[&SsaFunc],
     bounce_slot: Option<usize>,
+    thunk_wait: Option<usize>,
     user_sym: &F,
 ) -> Result<(), LowerError>
 where
@@ -2396,6 +2399,8 @@ where
             asm.ret();
         } else {
             // Fast path when root thunk is already evaluated or blackholed.
+            let root_retry = asm.new_label();
+            asm.bind(root_retry);
             asm.ldrw_base(T1, 0, 8); // state
             asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
             let root_not_eval = asm.new_label();
@@ -2416,6 +2421,9 @@ where
             asm.bind(root_not_eval);
             asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
             asm.b_cond_label(Cond::Ne, do_eval);
+            if let Some(slot) = thunk_wait {
+                emit_thunk_wait_arm(asm, slot, 0, root_retry);
+            }
             emit_cyclic_report_call_arm(asm, 0);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.brk();
@@ -2625,6 +2633,9 @@ where
             asm.bind(check_bh);
             asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
             asm.b_cond_label(Cond::Ne, eval_cur);
+            if let Some(slot) = thunk_wait {
+                emit_thunk_wait_arm(asm, slot, 19, force_loop);
+            }
             emit_cyclic_report_call_arm(asm, 19);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.brk();
@@ -3047,6 +3058,14 @@ where
         asm.str_base(0, T0, DATA_OFF_HOST_CTX);
         asm.str_base(1, T0, DATA_OFF_HOST_FN);
         asm.ret();
+    }
+    if let Some(slot) = thunk_wait {
+        push_rt(symbols, "__mimoid_set_thunk_wait", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(slot));
+        asm.str_base(0, T0, 0);
+        asm.ret();
+        push_rt(symbols, "__mimoid_swap_thread_state", asm.pos());
+        emit_swap_thread_state_arm(asm, initial_depth(opts));
     }
 
     if is_library || metering_active {
@@ -4900,12 +4919,7 @@ fn emit_ensure_limits_arm(asm: &mut ArmAsm, opts: &CompileOptions) {
     asm.str_base(T1, T0, DATA_OFF_INITED);
     asm.mov_imm64(T1, opts.limits.default_step_limit.max(0) as u64);
     asm.str_base(T1, T0, DATA_OFF_FUEL);
-    let depth = if opts.limits.default_depth_limit == 0 {
-        i64::MAX as u64
-    } else {
-        u64::from(opts.limits.default_depth_limit)
-    };
-    asm.mov_imm64(T1, depth);
+    asm.mov_imm64(T1, initial_depth(opts));
     asm.str_base(T1, T0, DATA_OFF_DEPTH);
     asm.mov_imm64(T1, opts.limits.heap_limit_bytes.unwrap_or(0));
     asm.str_base(T1, T0, DATA_OFF_HEAP_LIMIT);
@@ -5259,6 +5273,67 @@ fn emit_caf_cell_ref_arm(asm: &mut ArmAsm, data_off: usize, entry_sym: &str, is_
         asm.strw_base(T2, T0, 4);
     }
     asm.bind(done);
+}
+
+/// Before a cycle is reported: while the thunk in `cell_reg` is under evaluation, calls the
+/// function at `slot` with it and whether the same thunk was waited for just before. A result
+/// other than 0 tells that another thread ran, and the code goes on at `retry` once the state
+/// has changed. Falls through, with `cell_reg` unchanged, when no function is set or the result
+/// is 0 (ADR 0216).
+fn emit_thunk_wait_arm(asm: &mut ArmAsm, slot: usize, cell_reg: u8, retry: usize) {
+    let again = asm.new_label();
+    let report = asm.new_label();
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(16);
+    asm.str_sp_off(cell_reg, 0);
+    asm.mov_imm64(1, 0);
+    asm.bind(again);
+    asm.adrp_add(T0, RelocTarget::Data(slot));
+    asm.ldr_base(T1, T0, 0);
+    asm.cbz_label(T1, report);
+    asm.ldr_sp_off(0, 0);
+    asm.blr_reg(T1);
+    asm.cbz_label(0, report);
+    asm.mov_imm64(1, 1);
+    asm.ldr_sp_off(T0, 0);
+    asm.ldrw_base(T1, T0, 8);
+    asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
+    asm.b_cond_label(Cond::Eq, again);
+    asm.ldr_sp_off(cell_reg, 0);
+    asm.ldp_fp_lr_post();
+    asm.b_label(retry);
+    asm.bind(report);
+    asm.ldr_sp_off(cell_reg, 0);
+    asm.ldp_fp_lr_post();
+}
+
+/// `__mimoid_swap_thread_state(save: x0, load: x1)`: keeps the words of this thread at `save`,
+/// unless it is null, and takes those at `load`, or those of a new thread if it is null
+/// (ADR 0216).
+fn emit_swap_thread_state_arm(asm: &mut ArmAsm, depth: u64) {
+    let load = asm.new_label();
+    let fresh = asm.new_label();
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.cbz_label(0, load);
+    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
+        asm.ldr_base(T1, T0, off);
+        asm.str_base(T1, 0, i * 8);
+    }
+    asm.bind(load);
+    asm.cbz_label(1, fresh);
+    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
+        asm.ldr_base(T1, 1, i * 8);
+        asm.str_base(T1, T0, off);
+    }
+    asm.ret();
+    asm.bind(fresh);
+    asm.mov_imm64(T1, 0);
+    for off in THREAD_STATE_WORDS {
+        asm.str_base(T1, T0, off);
+    }
+    asm.mov_imm64(T1, depth);
+    asm.str_base(T1, T0, DATA_OFF_DEPTH);
+    asm.ret();
 }
 
 /// Calls `__mimoid_cyclic_report` with the cyclic cell in `cell_reg` (ADR 0161).

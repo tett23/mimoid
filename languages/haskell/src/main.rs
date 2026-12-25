@@ -1,5 +1,6 @@
 use mimoid_hs::extensions::{HaskellExtensionScope, prepare_source_for};
 use mimoid_hs::lower::{dump_cst_preprocessed, dump_cst_with_path};
+use mimoid_hs::packages::HaskellPackage;
 use mimoid_hs::program::{HaskellCompileOptions, compile_program_to_output};
 use mimoid_lang_common::cli::{
     CLink, LanguageFlags, SourceText, run_program_compiler_cli_with_flags,
@@ -10,6 +11,7 @@ const FLAGS_HELP: &str = "  \
   -X<extension>                         turn a GHC extension on (-XNo... turns it off) in every input
   --extensions-for <path>=<ext>[,...]   use these extensions for the inputs under <path> instead of -X
   -D<name>[=<value>]                    define a CPP name (1 without a value) in every input
+  --package <name>=<version>            make Paths_<name> for this cabal package; repeatable
   --c-source <file>     compile this C file and link it (native exe and sharedlib)
   --c-include <dir>     search this directory for the headers of C files and capi imports
   --link-arg <arg>      pass this argument to the C linker
@@ -39,12 +41,19 @@ fn parse_flag(options: &mut Options, args: &[String]) -> Result<usize, String> {
     Ok(2)
 }
 
-/// Reads `-X`, `--extensions-for` and `-D` (ADR 0189).
+/// Reads `-X`, `--extensions-for` and `-D` (ADR 0189), and `--package` (ADR 0215).
 fn parse_haskell_flag(
     options: &mut HaskellCompileOptions,
     args: &[String],
 ) -> Result<usize, String> {
     let flag = args[0].as_str();
+    if flag == "--package" {
+        let value = args
+            .get(1)
+            .ok_or("missing <name>=<version> after --package")?;
+        options.packages.push(HaskellPackage::parse(value)?);
+        return Ok(2);
+    }
     if flag == "--extensions-for" {
         let value = args
             .get(1)

@@ -2198,7 +2198,7 @@ const STANDARD_CLASSES: &[&str] = &[
     "Prelude.Read",
     "Prelude.Functor",
     "Prelude.Monad",
-    "Control.Monad.MonadPlus",
+    "GHC.Internal.Base.MonadPlus",
     "Prelude.MonadFail",
     "Prelude.Semigroup",
     "Prelude.Monoid",
@@ -2206,7 +2206,7 @@ const STANDARD_CLASSES: &[&str] = &[
     "Prelude.Applicative",
     "Prelude.Foldable",
     "Prelude.Traversable",
-    "Control.Applicative.Alternative",
+    "GHC.Internal.Base.Alternative",
 ];
 
 const NUMERIC_CLASSES: &[&str] = &[

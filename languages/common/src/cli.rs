@@ -3,7 +3,7 @@
 use crate::infer::Inference;
 use crate::names::{ModuleInterface, NameEnv};
 use crate::peghs::CstNode;
-use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr};
 use mimoid::{
     CompileOptions, EmitKind, HostDispatchMode, RtHostEffects, TargetTriple, WasmStackMode,
     compile_frontend_core, link_frontend_modules,
@@ -99,6 +99,70 @@ fn handle_function(op: &str) -> Option<&'static str> {
     })
 }
 
+/// The function of `threads.c` that carries out the host effect `op` (ADR 0216).
+fn thread_function(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "rt_thread_fork" => "t_fork",
+        "rt_thread_self" => "t_number",
+        "rt_thread_park" => "t_park",
+        "rt_thread_unpark" => "t_unpark",
+        "rt_thread_yield" => "t_yield",
+        "rt_thread_delay" => "t_delay",
+        _ => return None,
+    })
+}
+
+/// The function of `processes.c` that carries out the host effect `op` (ADR 0216).
+fn process_function(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "rt_proc_spawn" => "p_spawn",
+        "rt_proc_wait" => "p_wait",
+        "rt_proc_signal" => "p_signal",
+        "rt_pipe" => "p_pipe",
+        "rt_getpid" => "p_getpid",
+        _ => return None,
+    })
+}
+
+/// What a program sees in an environment that has no threads and processes: the functions that
+/// make or end one and `rt_thread_delay` are not supported, and nothing can wake the only thread
+/// (ADR 0216).
+#[must_use]
+pub fn system_effect_without_c(op: &str) -> Option<i64> {
+    Some(match op {
+        "rt_thread_fork" | "rt_thread_delay" | "rt_proc_spawn" | "rt_proc_wait"
+        | "rt_proc_signal" | "rt_pipe" | "rt_getpid" => -3,
+        "rt_thread_self" => 1,
+        "rt_thread_park" => -1,
+        "rt_thread_unpark" | "rt_thread_yield" => 0,
+        _ => return None,
+    })
+}
+
+/// Replaces the effects of threads and processes in `module` with [`system_effect_without_c`]: only an
+/// executable that is linked with C has them. With `keep_delay`, the program can still sleep
+/// (ADR 0216).
+pub fn remove_system_effects(module: &mut FrontendCoreModule, keep_delay: bool) {
+    let constant =
+        |op: &str| system_effect_without_c(op).filter(|_| !keep_delay || op != "rt_thread_delay");
+    if !module
+        .host_effects
+        .iter()
+        .any(|h| constant(&h.op).is_some())
+    {
+        return;
+    }
+    // The library calls an effect in one function that does nothing else.
+    for f in &mut module.funcs {
+        if let FrontendExpr::HostCall { op, .. } = &f.body
+            && let Some(n) = constant(op)
+        {
+            f.body = FrontendExpr::IntLit(n);
+        }
+    }
+    module.host_effects.retain(|h| constant(&h.op).is_none());
+}
+
 /// What [`link_with_c`] makes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CArtifact {
@@ -108,6 +172,8 @@ enum CArtifact {
 
 /// The function that starts a program.
 const ENTRY: &str = "mimoid_entry";
+/// The function that runs the action of a new thread, which `threads.c` calls (ADR 0216).
+pub const THREAD_ENTRY: &str = "_hs_run_thread";
 
 /// `module` as an executable, which must have an entry point (ADR 0284). Without C of its own, an
 /// executable shows only the entry to C, so that no name of the source replaces a C function.
@@ -118,7 +184,7 @@ fn executable_module(module: &FrontendCoreModule, c: &CLink) -> Result<FrontendC
     let mut module = module.clone();
     if *c == CLink::default() {
         for f in &mut module.funcs {
-            f.is_pub = f.name == ENTRY;
+            f.is_pub = f.name == ENTRY || f.name == THREAD_ENTRY;
         }
     }
     Ok(module)
@@ -133,12 +199,17 @@ fn link_with_c(
     artifact: CArtifact,
     out_path: &Path,
 ) -> Result<(), String> {
-    let executable;
+    let mut own;
     let module = if artifact == CArtifact::Exe {
-        executable = executable_module(module, c)?;
-        &executable
+        own = executable_module(module, c)?;
+        if base.target.as_str().contains("windows") {
+            remove_system_effects(&mut own, false);
+        }
+        &own
     } else {
-        module
+        own = module.clone();
+        remove_system_effects(&mut own, false);
+        &own
     };
     let needs_host = !module.host_effects.is_empty() || *c != CLink::default();
     if !needs_host {
@@ -177,6 +248,9 @@ fn link_with_c(
     let shim_c = tmp.join("shim.c");
     fs::write(&lib_a, &out.artifact).map_err(|e| format!("write libmod.a failed: {e}"))?;
     let mut dispatch_arms = String::new();
+    if module.host_effects.iter().any(|h| h.op == "rt_thread_fork") {
+        dispatch_arms.push_str("    t_check_turn();\n");
+    }
     let mut protos = String::new();
     let needs_fs = module.host_effects.iter().any(|he| {
         matches!(
@@ -185,6 +259,13 @@ fn link_with_c(
         )
     });
     let mut needs_handles = false;
+    let has_effect = |op: &str| module.host_effects.iter().any(|h| h.op == op);
+    let has_threads = has_effect("rt_thread_fork");
+    let has_processes = module
+        .host_effects
+        .iter()
+        .any(|h| process_function(&h.op).is_some());
+    let sleeps = has_threads || has_effect("rt_thread_delay");
     for (idx, he) in module.host_effects.iter().enumerate() {
         match he.op.as_str() {
             "rt_putstr" => {
@@ -334,7 +415,18 @@ fn link_with_c(
                 dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {op}(argv);\n"));
             }
             op => {
-                if let Some(f) = handle_function(op) {
+                if let Some(f) = thread_function(op).filter(|_| has_threads) {
+                    dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {f}(argv);\n"));
+                } else if op == "rt_thread_delay" {
+                    dispatch_arms.push_str(&format!(
+                        "    if (op_id == {idx}) {{ t_sleep(argv[0]); return 0; }}\n"
+                    ));
+                } else if let Some(f) = process_function(op) {
+                    needs_handles = true;
+                    dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {f}(argv);\n"));
+                } else if let Some(n) = system_effect_without_c(op) {
+                    dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {n};\n"));
+                } else if let Some(f) = handle_function(op) {
                     needs_handles = true;
                     dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {f}(argv);\n"));
                 }
@@ -348,13 +440,26 @@ fn link_with_c(
         } else {
             "#define H_FLUSHES 0\n"
         };
-    let handles = if needs_handles {
-        concat!("\n", include_str!("handles.c"))
+    let mut parts = String::new();
+    for (used, part) in [
+        (needs_handles || has_threads, include_str!("failures.c")),
+        (sleeps, include_str!("sleep.c")),
+        (has_threads, include_str!("threads.c")),
+        (needs_handles, include_str!("handles.c")),
+        (has_processes, include_str!("processes.c")),
+    ] {
+        if used {
+            parts.push('\n');
+            parts.push_str(part);
+        }
+    }
+    let threads = if has_threads {
+        "#include <pthread.h>\n#define H_THREADS 1\n"
     } else {
-        ""
+        "#define H_THREADS 0\n"
     };
-    let extra_headers = if needs_handles || needs_fs {
-        "#include <errno.h>\n#include <fcntl.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n#ifdef _WIN32\n#include <io.h>\n#else\n#include <poll.h>\n#include <time.h>\n#include <unistd.h>\n#endif\n"
+    let extra_headers = if needs_handles || needs_fs || sleeps {
+        "#include <errno.h>\n#include <fcntl.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n#ifdef _WIN32\n#include <io.h>\n#include <windows.h>\n#else\n#include <poll.h>\n#include <time.h>\n#include <unistd.h>\n#endif\n"
     } else {
         ""
     };
@@ -363,6 +468,15 @@ fn link_with_c(
         (
             "#include <signal.h>\n",
             "#ifdef SIGPIPE\n    signal(SIGPIPE, SIG_IGN);\n#endif\n",
+        )
+    } else {
+        ("", "")
+    };
+    // `posix_spawn_file_actions_addchdir_np` of glibc and musl needs _GNU_SOURCE.
+    let (gnu_source, process_headers) = if has_processes {
+        (
+            "#define _GNU_SOURCE\n",
+            "#include <signal.h>\n#include <spawn.h>\n#include <sys/wait.h>\n",
         )
     } else {
         ("", "")
@@ -384,10 +498,10 @@ fn link_with_c(
             .to_owned(),
     };
     let c_src = format!(
-        r#"#include <stdint.h>
+        r#"{gnu_source}#include <stdint.h>
 #include <stdio.h>
-{signal_header}{extra_headers}
-{flushes}{handles}
+{signal_header}{extra_headers}{process_headers}
+{flushes}{threads}{parts}
 extern void __mimoid_set_host_ctx(void *user_data, void *dispatch_fn);
 {protos}
 static int64_t host_dispatch(void *ctx, int64_t op_id, const int64_t *argv, int64_t argc, int64_t *out_cost, int64_t *out_err) {{
@@ -411,6 +525,10 @@ static int64_t host_dispatch(void *ctx, int64_t op_id, const int64_t *argv, int6
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
     let mut cmd = Command::new(&cc);
     cmd.arg("-O2");
+    if has_threads {
+        // A part of the C library since glibc 2.34.
+        cmd.arg("-pthread");
+    }
     for dir in &c.include_dirs {
         cmd.arg("-I").arg(dir);
     }
@@ -1077,11 +1195,20 @@ where
         ));
     }
 
-    let linked = if mods.len() == 1 {
+    let mut linked = if mods.len() == 1 {
         mods.into_iter().next().unwrap()
     } else {
         link_frontend_modules(&mods).map_err(|e| format!("module link error: {e}"))?
     };
+    let has_threads = match emit {
+        OutputEmit::Mcor => true,
+        OutputEmit::Auto | OutputEmit::Exe => !is_wasm && !target.as_str().contains("windows"),
+        _ => false,
+    };
+    if !has_threads {
+        let sleeps = emit == OutputEmit::Exe && target == TargetTriple::Wasm32Wasip1;
+        remove_system_effects(&mut linked, sleeps);
+    }
 
     if matches!(
         emit,

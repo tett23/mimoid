@@ -1063,6 +1063,9 @@ pub struct RodataPool {
     pub cycle_state: Option<usize>,
     /// Data offset and size of the cell that every trampoline shares (ADR 0264).
     pub bounce_slot: Option<(usize, usize)>,
+    /// Data offset of the function that waits for a thunk that another thread evaluates, when
+    /// the program makes threads (ADR 0216).
+    pub thunk_wait: Option<usize>,
 }
 
 /// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
@@ -1086,6 +1089,35 @@ pub struct NativeCafCell {
     pub origin: Option<u32>,
 }
 
+/// The host effect that starts a thread (ADR 0216). Only a module that has it gets the functions
+/// for threads.
+const THREAD_FORK_EFFECT: &str = "rt_thread_fork";
+
+/// The words of the data section that every thread of a single-threaded library has for itself, in
+/// the order in which `__mimoid_swap_thread_state` keeps them (ADR 0216). The words of ADR 0193
+/// and ADR 0194 are among them, because each thread is inside the library on its own.
+pub(crate) const THREAD_STATE_WORDS: [usize; 11] = [
+    DATA_OFF_DEPTH,
+    DATA_OFF_EXC_ACTIVE,
+    DATA_OFF_EXC_VAL,
+    DATA_OFF_FORCE_YIELD_CHILD,
+    DATA_OFF_FORCE_YIELD_CONT,
+    DATA_OFF_FORCE_CONT_HEAD,
+    DATA_OFF_FORCE_CONT_LEN,
+    DATA_OFF_RUN_STACK_BASE,
+    DATA_OFF_RUN_STACK_NEST,
+    DATA_OFF_LIB_CALL_DEPTH,
+    DATA_OFF_CALL_OWNER,
+];
+
+/// The value of `DATA_OFF_DEPTH` before the first call.
+pub(crate) fn initial_depth(opts: &CompileOptions) -> u64 {
+    match opts.limits.default_depth_limit {
+        0 => i64::MAX as u64,
+        limit => u64::from(limit),
+    }
+}
+
 impl RodataPool {
     /// Size of the zero-initialized data section: runtime words, static closures, CAF cells, the
     /// state of the cycle collection and the cell of the trampolines.
@@ -1096,6 +1128,7 @@ impl RodataPool {
             + self.cyclic.caf_cells.len() * CAF_CELL_BYTES
             + self.cycle_state.map_or(0, |_| CYCLE_STATE_BYTES)
             + self.bounce_slot.map_or(0, |(_, size)| size)
+            + self.thunk_wait.map_or(0, |_| 8)
     }
 }
 
@@ -1506,6 +1539,7 @@ impl RodataPool {
             runtime_fail_msgs,
             cycle_state: None,
             bounce_slot: None,
+            thunk_wait: None,
         };
         // After everything else, so that programs without a candidate keep their layout.
         if program_has_candidates(program, count_refs) {
@@ -1513,6 +1547,13 @@ impl RodataPool {
         }
         if let Some(size) = mimoid_ir::mssa::bounce_slot_bytes(program) {
             pool.bounce_slot = Some((pool.data_size(), size));
+        }
+        if program
+            .host_effects
+            .iter()
+            .any(|h| h.op == THREAD_FORK_EFFECT)
+        {
+            pool.thunk_wait = Some(pool.data_size());
         }
         pool
     }
@@ -1613,6 +1654,13 @@ const EFFECTS_WITH_C: &[(&str, &str)] = &[
     ("rt_handle_set_encoding", "hSetEncoding or hSetBinaryMode"),
     ("rt_arg_into", "getArgs or getProgName"),
     ("rt_env_into", "lookupEnv or getEnv"),
+    ("rt_thread_fork", "forkIO or forkFinally"),
+    ("rt_thread_delay", "threadDelay"),
+    ("rt_proc_spawn", "createProcess"),
+    ("rt_proc_wait", "waitForProcess"),
+    ("rt_proc_signal", "terminateProcess"),
+    ("rt_pipe", "createPipe"),
+    ("rt_getpid", "getCurrentPid"),
 ];
 
 /// Refuses an executable without C whose program needs an effect that only the C host has.

@@ -12,8 +12,9 @@ kept here:
                          prim'log1pexp, prim'log1mexp
   Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat,
                          showIntAtBase, showSigned
-  Control/Applicative.hs WrappedMonad, WrappedArrow
-  Control/Arrow.hs       the classes and functions
+  Control/Applicative.hs WrappedMonad, WrappedArrow and their instances
+  Control/Arrow.hs, GHC/Internal/Control/Arrow.hs
+                         the classes, functions and instances
   Control/Category.hs    the class and functions
   Control/Monad.hs       forever, guard, join, liftM2 to liftM5, mapAndUnzipM, mfilter, >=>, <=<,
                          <$!>
@@ -43,6 +44,7 @@ The following modules are those of base 4.20.2.0, with fewer comments and other 
   Control/Monad/Zip.hs
   Data/Bifoldable.hs
   Data/Bitraversable.hs
+  Data/Complex.hs
   Data/Functor/Classes.hs
   Data/Functor/Compose.hs
   Data/Functor/Product.hs
@@ -60,6 +62,9 @@ scripts/base-text-printf.patch, which changes the imports and adds the instances
 for the strict and the lazy Text, which are in text itself in GHC:
 
   Text/Printf.hs
+
+Data/Version.hs is GHC/Internal/Data/Version.hs of ghc-internal 9.1003.0 without parseVersion and
+the instances of Read, Generic and IsList (ADR 0215).
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places

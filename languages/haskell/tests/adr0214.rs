@@ -12,10 +12,11 @@ const INSTANCES: &str = include_str!("data/base-instances.tsv");
 
 /// The modules that the names in the list come from. GHC writes a name with its module when
 /// two public modules define it differently, so each is also imported qualified.
-const MODULES: [&str; 43] = [
+const MODULES: [&str; 48] = [
     "Control.Applicative",
     "Control.Arrow",
     "Control.Category",
+    "Control.Concurrent",
     "Control.Exception",
     "Control.Monad",
     "Control.Monad.Fix",
@@ -30,6 +31,7 @@ const MODULES: [&str; 43] = [
     "Data.Bitraversable",
     "Data.Bits",
     "Data.Char",
+    "Data.Complex",
     "Data.Foldable1",
     "Data.Functor.Classes",
     "Data.Functor.Compose",
@@ -49,12 +51,15 @@ const MODULES: [&str; 43] = [
     "Data.Semigroup",
     "Data.String",
     "Data.Tuple",
+    "Data.Version",
     "Data.Void",
     "Data.Word",
     "Foreign",
     "Foreign.C.ConstPtr",
     "Foreign.C.Types",
+    "GHC.IsList",
     "Numeric.Natural",
+    "System.Exit",
     "System.IO",
 ];
 
@@ -141,6 +146,12 @@ fn adr0214_i1_semigroup_and_laziness() {
 #[test]
 fn adr0214_i1_values_match_ghc() {
     ghc_programs::check(PROGRAMS, "values");
+}
+
+/// Only an `IOException` makes `<|>` run the second action.
+#[test]
+fn adr0214_i2_io_alternative() {
+    ghc_programs::check(PROGRAMS, "io");
 }
 
 #[test]

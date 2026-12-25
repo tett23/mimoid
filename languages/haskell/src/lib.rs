@@ -9,6 +9,7 @@ pub mod infer;
 pub mod lower;
 mod magic_hash;
 mod normalize;
+pub mod packages;
 pub mod program;
 mod resolve;
 mod sugar;
@@ -16,6 +17,7 @@ pub mod types;
 
 pub use extensions::HaskellExtensionScope;
 pub use lower::HASKELL_GRAMMAR;
+pub use packages::HaskellPackage;
 pub use program::{
     HaskellCompileOptions, HaskellCompileOutput, HaskellCtorSig, HaskellDataSig, HaskellDict,
     HaskellDictError, HaskellExportSig, HaskellExternalSymbol, HaskellInstanceSig,
