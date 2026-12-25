@@ -27,7 +27,8 @@ use crate::infer::{
     CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, Resolved, SynonymUpdate, TypeInfo,
     UnboxedKind, ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head,
     group_decls, guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes,
-    op_text, parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
+    op_text, parse_unboxed_expr, pat_items, pattern_binders, text, top_decls, tuple_con,
+    view_parts, wild_field_key,
 };
 use crate::infer::{LibBody, ModuleEnv, Program, body_decls};
 use crate::normalize::normalize_tree;
@@ -55,6 +56,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(feature = "peghs")]
@@ -240,6 +242,7 @@ impl<'a> LowerModule<'a> {
             inline_hints: self.inline_hints,
             out,
             scopes: Vec::new(),
+            group_scopes: 0..0,
             whnf_vars: BTreeSet::new(),
             local_fns: BTreeMap::new(),
             rec_dicts: Vec::new(),
@@ -2897,6 +2900,9 @@ struct Lw<'a> {
     out: &'a mut Out,
     /// Local names in scope: Haskell name to IR variable.
     scopes: Vec<BTreeMap<String, String>>,
+    /// While the pattern of a pattern binding is matched, the scopes that its view patterns do
+    /// not see: from the one of its group to the one before its own variables (ADR 0288).
+    group_scopes: Range<usize>,
     /// IR variables known to already be in weak head normal form (ADR 0146).
     whnf_vars: BTreeSet<String>,
     /// The local functions lifted so far, by IR variable (ADR 0187).
@@ -3062,6 +3068,30 @@ impl Lw<'_> {
         self.scopes.push(BTreeMap::new());
         let r = f(self);
         self.scopes.pop();
+        r
+    }
+
+    /// Runs `f`, which matches the pattern of a binding in the group with the scope `group`.
+    fn binding_pattern<T>(&mut self, group: usize, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let scopes = group..self.scopes.len();
+        let outer = std::mem::replace(&mut self.group_scopes, scopes);
+        let r = f(self);
+        self.group_scopes = outer;
+        r
+    }
+
+    /// Runs `f` without the scopes in `group_scopes`.
+    fn outside_group<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let range = std::mem::take(&mut self.group_scopes);
+        let hidden: Vec<_> = self.scopes[range.clone()]
+            .iter_mut()
+            .map(std::mem::take)
+            .collect();
+        let r = f(self);
+        for (scope, names) in self.scopes[range.clone()].iter_mut().zip(hidden) {
+            *scope = names;
+        }
+        self.group_scopes = range;
         r
     }
 
@@ -5457,8 +5487,8 @@ impl Lw<'_> {
                     .position(|x| *x == f)
                     .ok_or_else(|| format!("{label} has no field '{f}'"))?;
                 written.push(idx);
-                args[idx] = if let Some(e) = fb.child_rule("Expr") {
-                    self.pat_expr(e)?
+                args[idx] = if let [e] = pat_items(fb)[..] {
+                    self.pat_view_or_expr(e)?
                 } else {
                     Pat::Var(f)
                 };
@@ -5526,12 +5556,7 @@ impl Lw<'_> {
             return self.unboxed_pat(ue);
         }
         if let Some(be) = n.child_rule("BracketedExpr") {
-            let items: Vec<&CstNode> = be
-                .children
-                .iter()
-                .filter(|c| !c.is_token && (c.kind == "ViewPat" || c.kind == "Expr"))
-                .collect();
-            return match items.as_slice() {
+            return match pat_items(be).as_slice() {
                 [] => Ok(Pat::Con(Ctor::Unit, Vec::new())),
                 [one] => self.pat_view_or_expr(one),
                 many => {
@@ -5544,10 +5569,9 @@ impl Lw<'_> {
             };
         }
         if let Some(le) = n.child_rule("ListExpr") {
-            let ps = le
-                .child_rules("Expr")
-                .iter()
-                .map(|e| self.pat_expr(e))
+            let ps = pat_items(le)
+                .into_iter()
+                .map(|e| self.pat_view_or_expr(e))
                 .collect::<R<Vec<_>>>()?;
             return Ok(ps
                 .into_iter()
@@ -5568,12 +5592,9 @@ impl Lw<'_> {
 
     fn pat_view_or_expr(&mut self, n: &CstNode) -> R<Pat> {
         if n.kind == "ViewPat" {
-            let es = n.child_rules("Expr");
-            if es.len() != 2 {
-                return Err("bad view pattern".to_owned());
-            }
-            let inner = self.pat_expr(es[1])?;
-            return Ok(Pat::View(es[0].clone(), Box::new(inner)));
+            let (view, pat) = view_parts(n)?;
+            let inner = self.pat_view_or_expr(pat)?;
+            return Ok(Pat::View(view.clone(), Box::new(inner)));
         }
         self.pat_expr(n)
     }
@@ -5585,7 +5606,7 @@ impl Lw<'_> {
                 let mut state_vars = Vec::new();
                 let mut value_pats = Vec::new();
                 for (e, is_state) in es.into_iter().zip(mask) {
-                    let p = self.pat_expr(e)?;
+                    let p = self.pat_view_or_expr(e)?;
                     if is_state {
                         collect_pat_vars(&p, &mut state_vars);
                     } else {
@@ -5604,7 +5625,7 @@ impl Lw<'_> {
                 }
             }
             UnboxedKind::Sum { total, index, expr } => {
-                let p = self.pat_expr(expr)?;
+                let p = self.pat_view_or_expr(expr)?;
                 Ok(Pat::Con(usum_ctor(total, index), vec![p]))
             }
         }
@@ -5748,7 +5769,7 @@ impl Lw<'_> {
                 })
             }
             Pat::View(view_node, inner) => {
-                let f = self.expr(view_node)?;
+                let f = self.outside_group(|s| s.expr(view_node))?;
                 let applied = self.call_value(f, vec![var(v)]);
                 let mut binds = Vec::new();
                 let tmp = self.delay_var(applied, &mut binds);
@@ -6042,10 +6063,14 @@ impl Lw<'_> {
     /// The variable `b` of a pattern binding that takes dictionaries. The variables share no
     /// value, because each use can have other dictionaries.
     fn pat_binding_variable(&mut self, pb: &CstNode, b: &str) -> R<E> {
+        // The top level has no scopes to hide.
+        let group = self.scopes.len().saturating_sub(1);
         self.with_scope(|s| {
             let bound = s.pat_binding(pb)?;
             let whole = s.fresh("_pb");
-            let v = s.select_binder(&bound.pat, &bound.text, &whole, b)?;
+            let v = s.binding_pattern(group, |s| {
+                s.select_binder(&bound.pat, &bound.text, &whole, b)
+            })?;
             Ok(let_rec(
                 vec![(whole, CycleMode::Blackhole, force(bound.value))],
                 v,
@@ -6074,6 +6099,7 @@ impl Lw<'_> {
     /// The match does not force the variables of `p`.
     fn strict_binds<F: FnOnce(&mut Self) -> R<E>>(
         &mut self,
+        group: usize,
         parts: &[PatBinding],
         names: &[Vec<String>],
         body: &mut Option<F>,
@@ -6096,18 +6122,28 @@ impl Lw<'_> {
         let tmp = self.fresh("_pb");
         let fail = pattern_failure(&part.text);
         self.whnf_vars.insert(tmp.clone());
-        let matched = self.pat(inner, &tmp, &fail, &mut |s| {
+        let mut then = |s: &mut Self| -> R<E> {
             let bound = aliases
                 .iter()
                 .map(|(n, ir)| Ok((ir.clone(), s.lookup_local(n)?)))
                 .collect::<R<Vec<_>>>()?;
-            let b = s.strict_binds(rest, &names[1..], body)?;
+            let b = s.strict_binds(group, rest, &names[1..], body)?;
             Ok(bound.into_iter().rev().fold(b, |b, (ir, v)| E::Let {
                 name: ir,
                 value: Box::new(var(v)),
                 body: Box::new(b),
                 purity: Some(Purity::TotalPure),
             }))
+        };
+        let matched = self.binding_pattern(group, |s| {
+            s.with_scope(|s| {
+                s.pat(inner, &tmp, &fail, &mut |s| {
+                    let scopes = std::mem::take(&mut s.group_scopes);
+                    let r = then(s);
+                    s.group_scopes = scopes;
+                    r
+                })
+            })
         });
         self.whnf_vars.remove(&tmp);
         Ok(let_strict(tmp, force(part.value.clone()), matched?))
@@ -6116,6 +6152,7 @@ impl Lw<'_> {
     /// Local declarations (`let`, `where`), then `body` in their scope.
     fn local_group(&mut self, decls: &[&CstNode], body: impl FnOnce(&mut Self) -> R<E>) -> R<E> {
         let g: Group = group_decls(decls);
+        let group = self.scopes.len();
         self.with_scope(|s| {
             for (n, _) in &g.funs {
                 let ir = s.fresh(n);
@@ -6256,7 +6293,7 @@ impl Lw<'_> {
                 }
             }
             if !parts.is_empty() && s.binds_in_order(&parts, &pat_names)? {
-                return s.strict_binds(&parts, &pat_names, &mut Some(body));
+                return s.strict_binds(group, &parts, &pat_names, &mut Some(body));
             }
             let mut parts = parts.into_iter();
             for (pb, names) in pats.iter().zip(&pat_names) {
@@ -6272,13 +6309,15 @@ impl Lw<'_> {
                     // The match, not the variables: `let !(a, b) = e` leaves `b` lazy.
                     let fail = pattern_failure(&part.text);
                     let matched = s.fresh("_pm");
-                    let check = s.with_scope(|s| {
-                        let v = s.pat(inner, &tmp, &fail, &mut |_| Ok(unit()))?;
-                        Ok(E::Let {
-                            name: s.fresh("_bang"),
-                            value: Box::new(force(var(&tmp))),
-                            body: Box::new(v),
-                            purity: Some(Purity::PartialPure),
+                    let check = s.binding_pattern(group, |s| {
+                        s.with_scope(|s| {
+                            let v = s.pat(inner, &tmp, &fail, &mut |_| Ok(unit()))?;
+                            Ok(E::Let {
+                                name: s.fresh("_bang"),
+                                value: Box::new(force(var(&tmp))),
+                                body: Box::new(v),
+                                purity: Some(Purity::PartialPure),
+                            })
                         })
                     })?;
                     binds.push((matched.clone(), CycleMode::Blackhole, check));
@@ -6286,7 +6325,9 @@ impl Lw<'_> {
                 }
                 for n in names {
                     let ir = s.lookup_local(n)?;
-                    let v = s.select_binder(&part.pat, &part.text, &tmp, n)?;
+                    let v = s.binding_pattern(group, |s| {
+                        s.select_binder(&part.pat, &part.text, &tmp, n)
+                    })?;
                     binds.push((ir.clone(), CycleMode::Blackhole, force(v)));
                     if part.is_unlifted {
                         strict_vars.push(ir);

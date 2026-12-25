@@ -1,0 +1,520 @@
+# Programs of ADR 0288 and what GHC 9.10.3 does with them. See adr0183/programs.txt.
+=== names right variable
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f n = let (at n -> r, n) = ("ab", 0) in r
+main = print (f 1)
+--- output
+'b'
+=== names right variable where
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f n = r where (at n -> r, n) = ("ab", 0 :: Int)
+main = print (f 1)
+--- output
+'b'
+=== names other binding
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f k = let { k = 1; (at k -> r) = "ab" } in (r, k)
+main = print (f 0)
+--- output
+('a',1)
+=== names other binding where
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f k = (r, k) where { k = 1 :: Int; (at k -> r) = "ab" }
+main = print (f 0)
+--- output
+('a',1)
+=== names own variable
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f r = let (at r -> r) = [5, 6] in r
+main = print (f 1 :: Int)
+--- output
+6
+=== names outer let
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = do
+  let k = 1
+  let { k = 0; (at k -> r) = "ab" }
+  print (r, k)
+--- output
+('b',0)
+=== names left variable
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let (n, at n -> r) = (1, "ab") in r)
+--- output
+'b'
+=== names left before outer
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f n = let (n, at n -> r) = (1, "ab") in (n, r)
+main = print (f 0)
+--- output
+(1,'b')
+=== names function argument
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let { k = 1; f (at k -> r) = r } in f "ab")
+--- output
+'b'
+=== names function argument top
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+k = 1
+f (at k -> r) = r
+main = print (f "ab")
+--- output
+'b'
+=== names lambda in the group
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let { k = 1; f = \(at k -> r) -> r } in f "ab")
+--- output
+'b'
+=== names bang
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE BangPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f n = let !(at n -> r, n) = ("ab", 0) in (r, n)
+main = print (f 1)
+--- output
+('b',0)
+=== names bangs in order
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE BangPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f n k = let { !(n, at n -> r) = (k, "ab"); !(at n -> s, j) = ("cd", r) } in (n, r, s, j)
+main = print (f 0 1)
+--- output
+(1,'b','c','b')
+=== names lazy pattern
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f n = let ~(n, ~(at n -> r, at k -> s)) = (1, ("ab", "cd")); k = 1 in (n, r, s)
+ where k = 0
+main = print (f 0)
+--- output
+(1,'b','c')
+=== names strict
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE Strict #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f k = let { k = 1; (at k -> r) = "ab" } in (r, k)
+main = print (f 0)
+--- output
+('a',1)
+=== names overloaded
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE NoMonomorphismRestriction #-}
+f k = let { k = 10; ((+ 1) -> r, (* 2) -> k2) = (3, 4) } in (r + k, r + 0.5, k2)
+main = print (f 1)
+--- output
+(14,4.5,8)
+=== names overloaded outer
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE NoMonomorphismRestriction #-}
+g k = let { ((!! k) -> r, k) = ([1, 2], 3) } in (r + 1 :: Int, r + 0.5 :: Double)
+main = print (g 1)
+--- output
+(3,2.5)
+=== names expression in a view
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f k = let { k = 1; ((\(at k -> c) -> let { k = 2; (at k -> d) = "xyz" } in (c, d)) -> r) = "ab" } in (r, k)
+main = print (f 0)
+--- output
+(('a','x'),1)
+=== names operator
+{-# LANGUAGE ViewPatterns #-}
+infixr 5 |>
+(|>) = (-)
+f (|>) = let { infixl 5 |>; a |> b = a + b; ((\x -> x |> 2 |> 1) -> r) = 10 } in (r, 1 |> 2)
+main = print (f (*))
+--- output
+(20,3)
+=== names dictionaries
+{-# LANGUAGE ViewPatterns #-}
+f :: (Show a, Num a) => a -> (String, a)
+f k = let { j = 1; ((\x -> show (x + k)) -> r) = 2 } in (r, j)
+k = ()
+main = print (f (5 :: Int))
+--- output
+("7",1)
+=== names view uses binding with signature
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f k = let { k :: Int; k = 1; (at k -> r) = "ab" } in (r, k)
+main = print (f 0)
+--- output
+('a',1)
+=== names other pattern
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+f k = let { (k, _) = (1, 2); (at k -> r) = "ab" } in (r, k)
+main = print (f 0)
+--- output
+('a',1)
+=== names instance where
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+class C a where c :: a -> Char
+instance C Int where
+  c k = r where { (at k -> r, k) = ("ab", 7 :: Int) }
+main = print (c (1 :: Int))
+--- output
+'b'
+=== names top imported
+{-# LANGUAGE ViewPatterns #-}
+(length -> r, length) = ("ab", 0)
+main = print r
+--- output
+2
+=== names top qualified import
+{-# LANGUAGE ViewPatterns #-}
+import qualified Data.List as L
+(L.sort -> r, sort) = ("ba", 0)
+main = print (r, sort)
+--- output
+("ab",0)
+=== names top method
+{-# LANGUAGE ViewPatterns #-}
+class C a where m :: a -> Int
+instance C Int where m = (+ 1)
+(m -> r) = 4 :: Int
+(Main.m -> s) = 5 :: Int
+main = print (r, s)
+--- output
+(5,6)
+=== names top constructor
+{-# LANGUAGE ViewPatterns #-}
+data T = T { g :: Int } deriving Show
+(T -> r) = 4
+(g -> s, Main.g -> t) = (T 5, T 6)
+main = print (r, s, t)
+--- output
+(T {g = 4},5,6)
+=== names top left variable
+{-# LANGUAGE ViewPatterns #-}
+at' :: Int -> [a] -> a
+at' n xs = xs !! n
+(n, (!! n) -> r) = (1, "ab")
+main = print (n, r)
+--- output
+(1,'b')
+=== names synonym field
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE PatternSynonyms #-}
+pattern Q { a, b } = (a, b)
+(a -> r) = (4, 5)
+main = print r
+--- output
+4
+=== names overloaded lists
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE OverloadedLists #-}
+f :: Int -> Int
+f toList = let { toList = 1 :: Int; [a, b] = [toList, 2] :: [Int] } in a + b
+main = print (f 0)
+--- output
+3
+=== group right variable
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let (at n -> r, n) = ("ab", 0) in r)
+--- error
+unknown function 'n'
+=== group other binding
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let { k = 1; (at k -> r) = "ab" } in r)
+--- error
+unknown function 'k'
+=== group other binding where
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print r where { k = 1; (at k -> r) = "ab" }
+--- error
+unknown function 'k'
+=== group function
+{-# LANGUAGE ViewPatterns #-}
+main = print (let { g = (+ 1); (g -> r) = 1 } in r)
+--- error
+unknown function 'g'
+=== group function with a signature
+{-# LANGUAGE ViewPatterns #-}
+main = print (let { g :: Int -> Int; g x = x + 1; (g -> r) = 1 } in r)
+--- error
+unknown function 'g'
+=== group own variable
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let (at r -> r) = [5, 6] in r)
+--- error
+unknown function 'r'
+=== group other pattern
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let { (k, _) = (1, 2); (at k -> r) = "ab" } in r)
+--- error
+unknown function 'k'
+=== group bang
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE BangPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let { !k = 1; !(at k -> r) = "ab" } in r)
+--- error
+unknown function 'k'
+=== group inside a view
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+main = print (let { k = 1; ((\x -> let y = at k x in y) -> r) = "ab" } in r)
+--- error
+unknown function 'k'
+=== group top function
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+(at 1 -> r) = "ab"
+main = print r
+--- error
+unknown function 'at'
+=== group top qualified
+{-# LANGUAGE ViewPatterns #-}
+module Main where
+at :: Int -> [a] -> a
+at n xs = xs !! n
+(Main.at 1 -> r) = "ab"
+main = print r
+--- error
+unknown function 'Main.at'
+=== group top right variable
+{-# LANGUAGE ViewPatterns #-}
+((!! n) -> r, n) = ("ab", 0)
+main = print r
+--- error
+unknown function 'n'
+=== group top inside a view
+{-# LANGUAGE ViewPatterns #-}
+at :: Int -> [a] -> a
+at n xs = xs !! n
+((\x -> let y = at 1 x in y) -> r) = "ab"
+main = print r
+--- error
+unknown function 'at'
+=== bare list
+{-# LANGUAGE ViewPatterns #-}
+f [negate -> d] = d
+f [negate -> a, b, abs -> c] = a + b + c
+f _ = 0
+main = print (f [1], f [1, 2, -3], f [])
+--- output
+(-1,4,0)
+=== bare list left variable
+{-# LANGUAGE ViewPatterns #-}
+f [n, (+ n) -> m, (* m) -> k] = (n, m, k)
+f _ = (0, 0, 0)
+main = print (f [1, 2, 3])
+--- output
+(1,3,9)
+=== bare list lambda
+{-# LANGUAGE ViewPatterns #-}
+f [\x -> x -> d] = d
+f [(\x -> x + 1) -> d, \x -> x * 2 -> e] = d + e
+f _ = 0
+main = print (f [7], f [1, 2])
+--- output
+(7,6)
+=== bare list nested
+{-# LANGUAGE ViewPatterns #-}
+f [[negate -> d], [e, (+ e) -> g]] = (d, e, g)
+f _ = (0, 0, 0)
+main = print (f [[1], [2, 3]])
+--- output
+(-1,2,5)
+=== bare list literal
+{-# LANGUAGE ViewPatterns #-}
+f [even -> True, 3] = "even"
+f [negate -> -5] = "five"
+f _ = "none"
+main = print (f [2, 3], f [5], f [1, 3])
+--- output
+("even","five","none")
+=== bare field
+{-# LANGUAGE ViewPatterns #-}
+data R = R { p :: Int, q :: Int }
+f R { q = negate -> d } = d
+g R { q = n, p = (+ n) -> m } = (n, m)
+main = print (f (R 1 2), g (R 1 2))
+--- output
+(-2,(2,3))
+=== bare field puns
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE NamedFieldPuns, RecordWildCards #-}
+data R = R { p :: Int, q :: Int }
+f R { p, q = (+ p) -> d } = (p, d)
+g R { q = negate -> d, .. } = (p, d)
+main = print (f (R 1 2), g (R 1 2))
+--- output
+((1,3),(1,-2))
+=== bare unboxed tuple
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE UnboxedTuples, UnboxedSums #-}
+f :: (# Int, String #) -> Char
+f (# n, (!! n) -> r #) = r
+main = print (f (# 1, "ab" #))
+--- output
+'b'
+=== bare unboxed sum
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE UnboxedTuples, UnboxedSums #-}
+f :: (# Int | Bool #) -> Int
+f (# negate -> n | #) = n
+f (# | not -> True #) = 1
+f _ = 2
+main = print (f (# 3 | #), f (# | False #), f (# | True #))
+--- output
+(-3,1,2)
+=== bare view of a view
+{-# LANGUAGE ViewPatterns #-}
+f (negate -> abs -> d) = d
+g [negate -> abs -> d, (+ d) -> negate -> e] = (d, e)
+g _ = (0, 0)
+main = print (f 3, g [4, 5])
+--- output
+(3,(4,-9))
+=== bare tuple
+{-# LANGUAGE ViewPatterns #-}
+f (negate -> abs -> d, (+ d) -> e) = (d, e)
+main = print (f (3, 4))
+--- output
+(3,7)
+=== bare in other patterns
+{-# LANGUAGE ViewPatterns #-}
+data R = R { p :: Int, q :: Int }
+main = do
+  [negate -> a] <- return [1]
+  R { p = negate -> b } <- return (R 2 3)
+  print (a, b, [x | [negate -> x] <- [[1], [], [2]]])
+  print ((\[negate -> x] -> x) [4], case [5] of { [negate -> x] -> x; _ -> 0 })
+  let { [negate -> c] = [6]; R { q = negate -> d } = R 7 8 }
+  print (c, d)
+--- output
+(-1,-2,[-1,-2])
+(-4,-5)
+(-6,-8)
+=== bare names in let
+{-# LANGUAGE ViewPatterns #-}
+f k = let { k = 1; [(+ k) -> r] = [10] } in (r, k)
+main = print (f 5)
+--- output
+(15,1)
+=== bare names on the top
+{-# LANGUAGE ViewPatterns #-}
+data R = R { p :: Int, q :: Int }
+[negate -> a, (+ a) -> b] = [1, 2]
+R { q = abs -> c } = R 3 (-4)
+main = print (a, b, c)
+--- output
+(-1,1,4)
+=== bare overloaded lists
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE OverloadedLists #-}
+f :: [Int] -> Int
+f [negate -> d] = d
+f [a, (+ a) -> b] = b
+f _ = 0
+main = print ((f [1], f [2, 3], f []))
+--- output
+(-1,5,0)
+=== bare synonym
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE PatternSynonyms #-}
+pattern N :: Int -> [Int]
+pattern N d <- [negate -> d]
+f (N d) = d
+f _ = 0
+main = print ((f [1], f []))
+--- output
+(-1,0)
+=== elsewhere list expression
+{-# LANGUAGE ViewPatterns #-}
+main = print ([negate -> 1])
+--- error
+syntax error
+=== elsewhere field expression
+{-# LANGUAGE ViewPatterns #-}
+data R = R { p :: Int, q :: Int }
+main = print (p R { p = negate -> 1, q = 2 })
+--- error
+syntax error
+=== elsewhere unboxed tuple expression
+{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE UnboxedTuples, UnboxedSums #-}
+f x = (# negate -> x, 1 #)
+main = print 1
+--- error
+syntax error
+=== elsewhere range
+{-# LANGUAGE ViewPatterns #-}
+f [negate -> a ..] = a
+main = print 1
+--- error
+syntax error
+=== elsewhere comprehension
+{-# LANGUAGE ViewPatterns #-}
+main = print [negate -> x | x <- [1]]
+--- error
+syntax error
+=== elsewhere lambda
+{-# LANGUAGE ViewPatterns #-}
+main = print ((\negate id -> d -> d) 1)
+--- error
+syntax error
+=== elsewhere case
+{-# LANGUAGE ViewPatterns #-}
+main = print (case 1 of negate -> d -> d)
+--- error
+syntax error
+=== elsewhere statement
+{-# LANGUAGE ViewPatterns #-}
+main = do
+  negate -> d <- return 1
+  print d
+--- error
+syntax error
+=== elsewhere binding
+{-# LANGUAGE ViewPatterns #-}
+main = print (let negate -> d = 1 in d)
+--- error
+syntax error
