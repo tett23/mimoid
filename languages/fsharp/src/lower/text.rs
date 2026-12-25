@@ -261,8 +261,13 @@ impl LowerCtx {
         match self.layout(ty).ok_or_else(unknown)? {
             Layout::Word => Ok(()),
             Layout::Array(_) => dotnet_name(ty).map(drop).ok_or_else(unknown),
-            // The library has no text for the values of `Result`.
-            _ if self.display(ty).has_own_text || ty.head_con() == Some(RESULT) => Err(unknown()),
+            // The library has no text for the values of `Result`, and `ToString` of a reference is
+            // the name of its type.
+            _ if self.display(ty).has_own_text
+                || [RESULT, REF].iter().any(|c| ty.head_con() == Some(c)) =>
+            {
+                Err(unknown())
+            }
             Layout::Union(_) if !is_option(ty) => self.check_layout(operation, true, ty),
             Layout::Record(..) => self.check_layout(operation, true, ty),
             layout => layout
@@ -359,7 +364,7 @@ impl LowerCtx {
     fn plain_items(&mut self, first: &str, ty: &Ty, item: &Ty, xs: FrontendExpr) -> FrontendExpr {
         let f = self.type_function(Relation::Plain, ty, |ctx, name| {
             let [xs, text, left] = ["_xs", "_text", "_left"].map(|n| ctx.fresh.fresh(n));
-            let nil = self.shown_alternative(
+            let nil = ctx.shown_alternative(
                 (TAG_NIL, "Nil".to_owned(), Vec::new()),
                 Vec::new(),
                 append(var(&text), str_lit("]")),
@@ -374,7 +379,7 @@ impl LowerCtx {
             let next = app(name, vec![var(&bindings[1]), longer, fewer]);
             let cut = append(var(&text), str_lit("; ... ]"));
             let body = if_else(is(0), cut, next);
-            let alts = vec![nil, self.shown_alternative(cons, bindings, body)];
+            let alts = vec![nil, ctx.shown_alternative(cons, bindings, body)];
             let body = case_expr(var(&xs), alts, None);
             simple_fn(name, false, vec![xs, text, left], body)
         });

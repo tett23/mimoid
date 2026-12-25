@@ -217,7 +217,13 @@ pub(crate) fn fsharp_core_chunk(
             .map(|(_, s)| s.as_str())
             .unwrap_or("");
         let cst = parse(src)?;
-        let iface = collect_interface(Path::new(FSCORE_PATH), &cst, usize::MAX)?;
+        let mut iface = collect_interface(Path::new(FSCORE_PATH), &cst, usize::MAX)?;
+        // The table of names finds a name by its place in the order.
+        for entry in &mut iface.modules {
+            entry
+                .names
+                .sort_by(|a, b| (&a.name, &a.symbol).cmp(&(&b.name, &b.symbol)));
+        }
         Ok((cst, iface))
     });
     match res {
