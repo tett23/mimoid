@@ -45,6 +45,8 @@ pub(super) enum Decision {
         index: usize,
         dict: Dict,
     },
+    /// A `do` in `IO`, whose actions run in order.
+    Sequence,
     /// A function with constraints: the dictionaries it takes first.
     Dicts(Vec<Dict>),
     /// A record update of the record type `record`.
@@ -661,6 +663,36 @@ fn bool_ty() -> Ty {
     Ty::con("Bool")
 }
 
+/// The name of the head constructor of `ty`, without its module.
+fn last_name(ty: &Ty) -> Option<&str> {
+    ty.head_con().and_then(|c| c.rsplit('.').next())
+}
+
+/// Whether `d` holds a built-in dictionary of `IO`, not counting `d` itself when `direct`.
+fn passes_io(d: &Dict, direct: bool) -> bool {
+    match d {
+        Dict::Param(_) => false,
+        Dict::Super { of, .. } => passes_io(of, direct),
+        Dict::Instance { symbol, args } => {
+            (!direct && symbol.starts_with("__bi_") && symbol.ends_with("_IO"))
+                || args.iter().any(|a| passes_io(a, false))
+        }
+    }
+}
+
+/// Whether the actions of a `do` in `monad` run in order with nothing between them: in `IO`,
+/// in `Elab`, which only the compiler runs, and in the `io` of `HasIO io`, an interface that
+/// is not in the tables, so that no given constraint is about its variable.
+fn runs_in_order(monad: &Ty, tc: &Tc, extra: &[(Constraint, Option<String>)]) -> bool {
+    match monad {
+        Ty::Var(_) => !tc.givens[..tc.base_givens]
+            .iter()
+            .chain(extra.iter().map(|(g, _)| g))
+            .any(|g| g.args.contains(monad)),
+        m => matches!(last_name(m), Some("IO" | "Elab")),
+    }
+}
+
 fn io(t: Ty) -> Ty {
     Ty::app(Ty::con("IO"), t)
 }
@@ -974,6 +1006,11 @@ impl LowerCtx {
                         iface: iface.clone(),
                         args,
                     };
+                    let is_do = name == "do";
+                    if is_do && runs_in_order(&tc.s.apply(&c.args[0]), tc, &extra_givens) {
+                        decisions.insert(key, Decision::Sequence);
+                        continue;
+                    }
                     match self.tc_resolve(
                         tc,
                         &interfaces,
@@ -1013,11 +1050,31 @@ impl LowerCtx {
                             );
                             // `compare`, `max` and `min` have no other lowering.
                             let named = matches!(name.as_str(), "compare" | "max" | "min");
+                            // `pure` in `IO` and `map` of a list have their own lowering.
+                            let is_prim_builtin = is_prim_builtin
+                                || matches!(
+                                    &dict,
+                                    Dict::Instance { symbol, .. } if matches!(
+                                        (symbol.as_str(), name.as_str()),
+                                        ("__bi_Applicative_IO", "pure")
+                                            | ("__bi_Functor_List", "map")
+                                    )
+                                );
                             if !is_prim_builtin || named {
                                 decisions.insert(key, Decision::Method { iface, index, dict });
                             } else {
                                 decisions.primitive.insert(key);
                             }
+                        }
+                        // The lowering reports the `do` that has no decision.
+                        Err(_) if is_do => {}
+                        Err(e)
+                            if matches!(name.as_str(), "map" | "pure" | "<*>" | ">>=")
+                                && !super::is_stdlib_module(&self.module_path)
+                                && last_name(&tc.s.apply(&c.args[0]))
+                                    .is_some_and(|m| !matches!(m, "IO" | "Elab" | "Grammar")) =>
+                        {
+                            return Err(e);
                         }
                         Err(_)
                             if tc.t.builtin_ifaces.contains(&iface)
@@ -1175,6 +1232,17 @@ impl LowerCtx {
             Some(n) => resolve_named(&tc.t.instances, interfaces, &all_givens, &tc.s, n, c),
             None => resolve_in(&tc.t.instances, interfaces, &all_givens, &tc.s, c),
         };
+        // An action runs where it is written, so only a method that takes it at once may have
+        // the `Monad` of `IO`: a function would run its argument before the call, and once.
+        let direct = interfaces
+            .get(&c.iface)
+            .is_some_and(|i| i.methods.iter().any(|(m, _)| m == name));
+        if r.as_ref().is_ok_and(|d| passes_io(d, direct)) {
+            let iface = c.iface.rsplit('.').next().unwrap_or(&c.iface);
+            return Err(format!(
+                "{line}:{col}: the `{iface}` of `IO` cannot be passed to `{name}`"
+            ));
+        }
         r.map_err(|e| match e {
             ResolveError::NoInstance(c) => {
                 let iface = c.iface.rsplit('.').next().unwrap_or(&c.iface).to_owned();
@@ -2061,16 +2129,26 @@ impl LowerCtx {
 
     fn tc_let(&mut self, tc: &mut Tc, l: &CstNode, env: &Env) -> Result<Ty, String> {
         let mut env = env.clone();
+        let result = tc.fresh();
         if let Some(nb) = l.child_rule("NonEmptyBlock") {
-            env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &env)?;
+            env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &result, &env)?;
         }
-        match l.child_rule("TypeExpr") {
-            Some(te) => self.tc_infer(tc, te, &env),
-            None => Ok(Ty::Undetermined),
-        }
+        let Some(te) = l.child_rule("TypeExpr") else {
+            return Ok(Ty::Undetermined);
+        };
+        self.tc_check(tc, te, &result, &env)?;
+        Ok(result)
     }
 
-    fn tc_let_blocks(&mut self, tc: &mut Tc, lbs: &[&CstNode], env: &Env) -> Result<Env, String> {
+    /// The names that the blocks bind. The alternatives of a binding give `result`, the type of
+    /// the whole `let` or `do`.
+    fn tc_let_blocks(
+        &mut self,
+        tc: &mut Tc,
+        lbs: &[&CstNode],
+        result: &Ty,
+        env: &Env,
+    ) -> Result<Env, String> {
         let mut env = env.clone();
         let t = tc.t.clone();
         let mut claims: BTreeMap<String, FnType> = BTreeMap::new();
@@ -2142,6 +2220,7 @@ impl LowerCtx {
                     let ann = self.read_ty(tes[0], &t);
                     tc.unify_at(rhs, &ann, &rty)?;
                 }
+                self.tc_case_alts(tc, &super::alternatives(binder), (&rty, None), result, &env)?;
                 self.tc_pat(tc, lhs, &rty, &mut env);
             } else if lb.child_rule("TopDecl").is_some() {
                 env = self.tc_local_block(tc, lb, &env)?;
@@ -2266,10 +2345,7 @@ impl LowerCtx {
             return Ok(res);
         }
         if let Some(db) = ae.child_rule("DoBlock") {
-            if let Some(b) = db.child_rule("Block") {
-                self.tc_do(tc, &b.find_all("DoAct"), env)?;
-            }
-            return Ok(Ty::Undetermined);
+            return self.tc_do(tc, db, env);
         }
         if let Some(lam) = ae.child_rule("Lam") {
             return self.tc_lam(tc, lam, env);
@@ -2577,38 +2653,73 @@ impl LowerCtx {
         Ok(rty)
     }
 
-    fn tc_do(&mut self, tc: &mut Tc, acts: &[&CstNode], env: &Env) -> Result<(), String> {
+    /// The type `m a` of a `do`. Each action is in the monad `m`, whose `>>=` joins them.
+    fn tc_do(&mut self, tc: &mut Tc, db: &CstNode, env: &Env) -> Result<Ty, String> {
+        let acts = db
+            .child_rule("Block")
+            .map(|b| b.find_all("DoAct"))
+            .unwrap_or_default();
+        let monad = tc.fresh();
+        let value = tc.fresh();
+        let result = Ty::app(monad.clone(), value.clone());
         let mut env = env.clone();
-        for act in acts {
+        for (i, act) in acts.iter().enumerate() {
             if let Some(nb) = act.child_rule("NonEmptyBlock") {
-                env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &env)?;
+                env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &result, &env)?;
                 continue;
             }
-            if act.has_token("<-") {
-                let rhs = act.child_rules("Expr");
-                let Some(rhs_e) = rhs.last() else {
-                    continue;
-                };
-                let rty = self.tc_infer(tc, rhs_e, &env)?;
-                let elem = match tc.s.apply(&rty) {
+            let exprs = act.child_rules("Expr");
+            let Some(e) = exprs.last() else {
+                continue;
+            };
+            let ty = self.tc_infer(tc, e, &env)?;
+            let bind = act.has_token("<-");
+            let mut elem = if !bind && i + 1 == acts.len() {
+                value.clone()
+            } else {
+                tc.fresh()
+            };
+            // `Grammar` has its own `>>=`, whose actions differ in an index.
+            let known = normalize_ty(&tc.t, &tc.s.apply(&ty));
+            if matches!(known.spine().0, Ty::Undetermined) || last_name(&known) == Some("Grammar") {
+                elem = match known {
                     Ty::App(_, a) => *a,
                     _ => Ty::Undetermined,
                 };
-                if let Some(dbn) = act.child_rule("DoBindName") {
-                    let n = dbn.collect_text().trim().to_owned();
-                    if n != "_" {
-                        env.insert(n, Local::Mono(elem));
-                    }
-                } else if rhs.len() > 1 {
-                    self.tc_pat(tc, rhs[0], &elem, &mut env);
-                }
+            } else {
+                tc.unify_at(e, &Ty::app(monad.clone(), elem.clone()), &ty)?;
+            }
+            if !bind {
                 continue;
             }
-            if let Some(e) = act.child_rule("Expr") {
-                self.tc_infer(tc, e, &env)?;
+            self.tc_case_alts(tc, &super::alternatives(act), (&elem, None), &result, &env)?;
+            if let Some(dbn) = act.child_rule("DoBindName") {
+                let n = dbn.collect_text().trim().to_owned();
+                if n != "_" {
+                    env.insert(n, Local::Mono(elem));
+                }
+            } else if exprs.len() > 1 {
+                self.tc_pat(tc, exprs[0], &elem, &mut env);
             }
         }
-        Ok(())
+        if let Some(iface) = self.lookup_iface("Monad", &tc.t.clone())
+            && let Some(index) =
+                tc.t.ifaces
+                    .get(&iface)
+                    .and_then(|i| i.iface.methods.iter().position(|(n, _)| n == ">>="))
+        {
+            tc.pending.push(Pending::Method {
+                key: key(db),
+                pos: pos(db),
+                name: "do".to_owned(),
+                iface,
+                index,
+                args: vec![monad],
+                named: None,
+                extra_givens: tc.extra_givens(),
+            });
+        }
+        Ok(result)
     }
 
     /// `e`, `e.f.g`.
