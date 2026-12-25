@@ -11,6 +11,7 @@ use mimoid::frontend_ir::FrontendExpr;
 use mimoid_lang_common::ir::{app, if_else, int, let_in, make_con, unit, var};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::{CstNode, Pos};
+use mimoid_lang_common::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The builder of a computation expression.
@@ -477,6 +478,43 @@ impl LowerCtx {
         Ok(TypedExpr::array(array.expr))
     }
 
+    /// The elements of the list or the array `node`. A value of the type `unit` is not an element
+    /// next to values of another type.
+    pub(super) fn lower_elements(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<Vec<FrontendExpr>, String> {
+        let items = node.child_rule("BlockAt");
+        let items = items.map_or_else(Vec::new, |b| b.child_rules("SeqItem"));
+        let units: Vec<Option<bool>> = items
+            .iter()
+            .map(|item| self.is_unit(item.child_rule("TypedExpr")?))
+            .collect();
+        let other = units
+            .iter()
+            .position(|own| own.is_some() && units[0].is_some() && *own != units[0]);
+        if let Some(other) = other
+            && !self.has_objects(node)
+        {
+            return Err(error_at(
+                items[other],
+                "the type of the element is not the type of the elements before it",
+            ));
+        }
+        items
+            .into_iter()
+            .map(|item| Ok(self.lower_seq_items(&[item], env, scope)?.expr))
+            .collect()
+    }
+
+    /// Whether the elements of the list or the array `node` can be of any type.
+    fn has_objects(&self, node: &CstNode) -> bool {
+        self.type_at(node)
+            .is_some_and(|t| matches!(&t, Ty::App(_, item) if **item == Ty::con("obj")))
+    }
+
     /// `first .. step .. last` as a list. The step is 1 without `step`.
     pub(super) fn range(
         &mut self,
@@ -500,7 +538,7 @@ impl LowerCtx {
 }
 
 /// Whether each item of a list or an array is one element of it (F# specification, 6.3.13).
-pub(super) fn has_only_elements(items: &CstNode) -> bool {
+pub(crate) fn has_only_elements(items: &CstNode) -> bool {
     items.child_rules("SeqItem").into_iter().all(|item| {
         let core = core_of(item);
         let is_lambda = ["fun", "function"].iter().any(|word| core.has_token(word));

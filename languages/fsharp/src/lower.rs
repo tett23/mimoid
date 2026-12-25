@@ -36,7 +36,8 @@ mod single;
 mod text;
 
 use choose::TypeFunctions;
-use computation::{Body, Builder, has_comprehension, has_only_elements};
+pub(crate) use computation::has_only_elements;
+use computation::{Body, Builder, has_comprehension};
 pub(crate) use objects::class_path;
 pub(crate) use operators::{operator_name, prefix_name};
 
@@ -4541,12 +4542,7 @@ impl LowerCtx {
             return self.lower_comprehension(ac, ba, env, scope);
         }
         if is_array_form(ac) {
-            let mut elems = Vec::new();
-            if let Some(ba) = ac.child_rule("BlockAt") {
-                for item in ba.child_rules("SeqItem") {
-                    elems.push(self.lower_seq_items(&[item], env, scope)?.expr);
-                }
-            }
+            let elems = self.lower_elements(ac, env, scope)?;
             let n = elems.len();
             if n == 0 {
                 return Ok(TypedExpr::array(prim(
@@ -4568,12 +4564,7 @@ impl LowerCtx {
             )));
         }
         if is_list_form(ac) {
-            let mut elems = Vec::new();
-            if let Some(ba) = ac.child_rule("BlockAt") {
-                for item in ba.child_rules("SeqItem") {
-                    elems.push(self.lower_seq_items(&[item], env, scope)?.expr);
-                }
-            }
+            let elems = self.lower_elements(ac, env, scope)?;
             let mut list_e = make_con(TAG_NIL, "Nil", Vec::new());
             for elem in elems.into_iter().rev() {
                 list_e = make_con(TAG_CONS, "_Cons", vec![elem, list_e]);

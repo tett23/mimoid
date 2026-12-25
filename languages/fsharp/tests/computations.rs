@@ -33,6 +33,15 @@ let f () = b { let! x = 1 in return x }
 #[test]
 fn items_without_a_lowering_are_errors() {
     for (line, expected) in [
+        // Without `for` and the like, each expression is an element (as in .NET, FS0001).
+        (
+            "let f () = [ printfn \"a\"; 7 ]",
+            "Main.fs:2:27: the type of the element is not the type of the elements before it",
+        ),
+        (
+            "let f () = [| 7; () |]",
+            "Main.fs:2:18: the type of the element is not the type of the elements before it",
+        ),
         (
             "let f () = [ while true do yield 1 ]",
             "Main.fs:2:14: unsupported expression `while true do yield 1`",
