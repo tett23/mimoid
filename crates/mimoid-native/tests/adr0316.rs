@@ -11,7 +11,9 @@ mod busy_exe;
 use cases::lower;
 use mimoid_ir::frontend_ir::FrontendCoreModule;
 use mimoid_ir::mssa::ConcurrencyMode;
-use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, ResourceLimits, TargetTriple};
+use mimoid_ir::{
+    AbiManifest, CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple,
+};
 use mimoid_native::NativeOsKind;
 use mimoid_native::aarch64::emit_aarch64_program_with_options;
 use mimoid_native::emit_native_with_options;
@@ -49,6 +51,9 @@ fn opts(target: TargetTriple, optimize: bool, concurrency: ConcurrencyMode) -> C
         target,
         emit: EmitKind::Exe,
         limits: ResourceLimits {
+            // The limit of the heap needs the metering.
+            metering: MeteringMode::Aggregated,
+            default_step_limit: 1 << 40,
             heap_limit_bytes: Some(HEAP_LIMIT),
             ..ResourceLimits::default()
         },

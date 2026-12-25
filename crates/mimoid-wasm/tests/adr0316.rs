@@ -7,7 +7,7 @@ mod unshare;
 
 use cases::lower;
 use mimoid_ir::frontend_ir::FrontendCoreModule;
-use mimoid_ir::{AbiManifest, CompileOptions, ResourceLimits, TargetTriple};
+use mimoid_ir::{AbiManifest, CompileOptions, MeteringMode, ResourceLimits, TargetTriple};
 use mimoid_wasm::wasm::emit_wasm_with_options;
 use std::fs;
 use std::path::PathBuf;
@@ -28,6 +28,9 @@ fn opts(optimize: bool) -> CompileOptions {
     CompileOptions {
         target: TargetTriple::Wasm32Wasip1,
         limits: ResourceLimits {
+            // The limit of the heap needs the metering.
+            metering: MeteringMode::Aggregated,
+            default_step_limit: 1 << 40,
             heap_limit_bytes: Some(HEAP_LIMIT),
             ..ResourceLimits::default()
         },
