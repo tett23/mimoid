@@ -3,8 +3,9 @@
 use super::patterns::split_path;
 use super::{Expected, Infer, Kind, TypeDef, UNIT, tuple};
 use crate::lower::{
-    ParsedMemberHead, collect_type_member_defns, find_first_token_kind, getter_of, is_fn_binding,
-    nested_module, parse_member_binding_head, setter_of, short_type_name,
+    ParsedMemberHead, collect_type_member_defns, declared_key, find_first_token_kind, getter_of,
+    is_fn_binding, nested_module, parse_member_binding_head, plain_name, setter_of,
+    type_parameters,
 };
 use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
 use mimoid_lang_common::names::ModulePath;
@@ -62,6 +63,7 @@ impl Infer<'_> {
     pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
         let saved = self.names.enter_module(path, decls);
         for d in decls {
+            self.names.here = d.span.end.offset;
             if let Some(item) = d
                 .child_rule("ModuleDeclCore")
                 .and_then(|core| core.children.iter().find(|c| !c.is_token))
@@ -266,38 +268,19 @@ impl Infer<'_> {
             .child_rule("LongIdentNoSp")
             .or_else(|| head.child_rule("LongIdent"))?
             .collect_text();
-        let name = short_type_name(&long);
-        let mut own: Vec<String> = Vec::new();
-        for v in head.find_all("Typar") {
-            let v = v
-                .collect_text()
-                .trim()
-                .trim_start_matches(['\'', '^'])
-                .to_owned();
-            if !own.contains(&v) {
-                own.push(v);
-            }
-        }
+        let name = declared_key(head)?;
+        let own = type_parameters(head);
         let extended = td
             .child_rule("TypeDefnRhs")
             .is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
         let path = if extended {
-            self.find_type(&split_path(long.split('<').next().unwrap_or(&long)))
+            let mut path = split_path(long.split('<').next().unwrap_or(&long));
+            path.pop();
+            path.push(name.clone());
+            self.find_type(&path)
         } else {
             Some(self.names.module_path.child(&name).dotted())
         };
-        // A path stands for one type: a second one with another number of parameters is an error
-        // of the lowering.
-        if !extended
-            && path
-                .as_deref()
-                .and_then(|p| self.input_type(p))
-                .is_some_and(|d| d.params.len() != own.len())
-        {
-            let start = head.span.start;
-            self.table.same_names.push((start.line, start.column, name));
-            return None;
-        }
         let params = match path.as_deref().and_then(|p| self.type_def(p)) {
             Some(d) if extended => d.params.clone(),
             _ => own.clone(),
@@ -387,7 +370,7 @@ impl Infer<'_> {
                 .collect();
             let record = self.names.records.iter().rev().find(|r| r.name == d.name);
             let case = record.map(|r| DataCase {
-                name: r.name.clone(),
+                name: plain_name(&r.name).to_owned(),
                 symbol: r.ctor.clone(),
                 tag: r.tag,
                 fields: fields.clone(),

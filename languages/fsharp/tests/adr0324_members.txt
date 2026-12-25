@@ -1,0 +1,12 @@
+plain 1 generic
+1 2
+Box Box<T> Box<T>
+3 y
+2 more
+1 2 2 z 5
+11 21
+line 4 generic line four generic dot
+{ A = 1 } { B = "x" } Line 4 Line (4, "four")
+2 run 1 name n
+true true
+[1; 2]

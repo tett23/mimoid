@@ -605,8 +605,8 @@ fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
             .find(|c| c.name == name)
             .map(|c| (c.tag, c.arity))
     };
-    let a = ctor(&mods[1], "A__T").expect("A__T");
-    let b = ctor(&mods[2], "B__T").expect("B__T");
+    let a = ctor(&mods[1], "A__t__T").expect("A__t__T");
+    let b = ctor(&mods[2], "B__u__T").expect("B__u__T");
     assert_eq!(a.1, 1);
     assert_eq!(b.1, 2);
     assert_ne!(a.0, b.0);
