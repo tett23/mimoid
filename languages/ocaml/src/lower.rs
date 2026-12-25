@@ -2525,6 +2525,11 @@ impl LowerCtx {
             p.extend(callee.iter().cloned());
             cands.push(ModulePath(p));
         }
+        for open in self.opens.iter().rev() {
+            let mut p = open.0.clone();
+            p.extend(callee.iter().cloned());
+            cands.push(ModulePath(p));
+        }
         cands.push(ModulePath(callee.to_vec()));
         for cand in cands {
             if let Some(def) = find_functor_def(&cand) {
@@ -3356,6 +3361,21 @@ impl LowerCtx {
                 None
             }
         };
+        let opened = |cur: &[String]| {
+            self.opens.iter().rev().find_map(|o| {
+                let mut nested = o.clone();
+                nested.0.extend(cur.iter().cloned());
+                if classify(nested.clone()).is_some() {
+                    return Some(nested.0);
+                }
+                let alias = self
+                    .env
+                    .lookup_public_kind(o, &cur[0], |k| matches!(k, NameKind::Module))?;
+                let mut p = ModulePath::from_dotted(&alias.symbol).0;
+                p.extend(cur[1..].iter().cloned());
+                Some(p)
+            })
+        };
         let mut cur = qual.to_vec();
         let mut seen: BTreeSet<Vec<String>> = BTreeSet::new();
         for hop in 0..32 {
@@ -3378,6 +3398,14 @@ impl LowerCtx {
             }
             if let Some(p) = self.find_nested_module(&cur) {
                 return classify(p);
+            }
+            // `open StdLabels` hides the module `List` of the library.
+            if hop == 0
+                && let Some(next) = opened(&cur)
+                && next != cur
+            {
+                cur = next;
+                continue;
             }
             if let Some(r) = classify(ModulePath(cur.clone())) {
                 return Some(r);
@@ -3414,21 +3442,10 @@ impl LowerCtx {
                     continue;
                 }
             }
-            if let Some(opened_next) = self.opens.iter().rev().find_map(|o| {
-                let mut nested = o.clone();
-                nested.0.extend(cur.iter().cloned());
-                if classify(nested.clone()).is_some() {
-                    return Some(nested.0);
-                }
-                let alias = self
-                    .env
-                    .lookup_public_kind(o, &cur[0], |k| matches!(k, NameKind::Module))?;
-                let mut p = ModulePath::from_dotted(&alias.symbol).0;
-                p.extend(cur[1..].iter().cloned());
-                Some(p)
-            }) && opened_next != cur
+            if let Some(next) = opened(&cur)
+                && next != cur
             {
-                cur = opened_next;
+                cur = next;
                 continue;
             }
             return None;
