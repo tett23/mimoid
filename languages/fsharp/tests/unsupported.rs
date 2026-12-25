@@ -28,7 +28,11 @@ fn expressions_without_a_lowering_are_errors() {
         ("let f x = §<@ x @>", "<@ x @>"),
         ("let f () = §{| X = 1 |}", "{| X = 1 |}"),
         ("let f () =\n  §yield 1\n  2", "yield 1"),
-        ("let f g =\n  §use x = g ()\n  x", "use x = g ()"),
+        (
+            "let f g = async {\n  §use x = g ()\n  return x }",
+            "use x = g ()",
+        ),
+        ("§use x = null", "use x = null"),
         ("let f (s: string) = s§.[1..]", ".[1..]"),
         ("let f (a: int[]) = a§.[^1]", ".[^1]"),
         (
@@ -48,6 +52,11 @@ fn declarations_without_a_lowering_are_errors() {
         ("let §(a, b) = (1, 2)", "Binding"),
         ("let f n =\n  let rec §x = n\n  x", "Binding"),
         ("§open type System.Math", "OpenDecl"),
+        ("exception E of int\n§exception F = E", "ExceptionDefn"),
+        (
+            "§exception E of int with\n  member _.X = 1",
+            "ExceptionDefn",
+        ),
     ];
     for (source, rule) in cases {
         assert_error(source, &format!("unsupported declaration `{rule}`"));
@@ -59,7 +68,7 @@ fn members_without_a_lowering_are_errors() {
     let cases = [
         ("§inherit obj()", "a base class"),
         (
-            "§interface System.IDisposable with\n    member _.Dispose() = ()",
+            "§interface System.IComparable with\n    member _.CompareTo(_) = 0",
             "the implementation of an interface",
         ),
         ("§new(x: int) = T()", "another constructor"),

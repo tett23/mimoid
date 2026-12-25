@@ -63,7 +63,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 | OCaml の `Array` と `Bytes` | `Invalid_argument`。文面は OCaml と同じ関数の名前 | `Sys.max_array_length` か `Sys.max_string_length` を超えれば `Invalid_argument`、超えなければ失敗 `4` |
 | OCaml の `Bigarray` | `Invalid_argument "Bigarray.create"` | 要素の数の積が途中で一度でも `2^32 - 1` を超えれば失敗 `4` |
 | Scala 3 の `new Array` | `NegativeArraySizeException`。文面は長さの十進数 | 失敗 `4` |
-| F# の `Array.zeroCreate`、`Array.create`、`Array.init` | `ArgumentException`。値は、`invalidArg` と同じく文面の文字列 | 失敗 `4` |
+| F# の `Array.zeroCreate`、`Array.create`、`Array.init` | `System.ArgumentException` | 失敗 `4` |
 | Koka の `vector` | 長さ `0` | 失敗 `4` |
 | Idris 2 の `newArray` と `newBuffer` | 失敗 `4` | 失敗 `4` |
 
@@ -2552,10 +2552,17 @@ F# の `int "12"` などは、前後の空白と `_` を除いてから読む。
 `float` は、10 進の小数、指数、`NaN`、`Infinity` を読み、正確な値から一度だけ丸める。範囲を超える数は無限大か 0 になる。
 読めない文字列は `FormatException`、範囲の外は `OverflowException` の、.NET と同じ文面の例外を投げる。
 
-F# の `x :? T` は、`T` が `null` を値に持たないクラスで、`x` の型が `T` だと推論で決まるときだけ、真になる。
-値は実行時に型を持たないので、ほかの場合は `` unsupported type test `:? <型>` `` で始まる、位置つきの誤りにする。
-パターンの `:? T` も同じである。`try ... with` の節の全体が `:? exn` か `:? System.Exception` のときは、全ての例外を受ける。ほかの例外の型は区別できないので、誤りにする。
-`x :?> T` は、`x` の型が `T` と同じだと推論で決まるときだけ通す。ほかの場合は `` unsupported cast `:?> <型>` `` で始まる誤りにし、`downcast` は常に誤りにする。
+F# の `x :? T` と `x :?> T` は、次の場合だけ調べられる（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+
+| `x` の型 | `T` | 調べかた |
+| --- | --- | --- |
+| `exn` | `exn` か、`raise` に書ける型と `MatchFailureException` | 例外の型の名前と、その親 |
+| 入力が定義したクラス | `inherit` でつながるクラス | 値の構築子の印。親の値は、子を調べると偽になる |
+| `T` と同じ型 | `null` を値に持たないクラス | いつも真 |
+
+ほかの場合は、値の型がコンパイルのときに決まらないので、`` unsupported type test `:? <型>` `` か `` unsupported cast `:?> <型>` `` で始まる、位置つきの誤りにする。`downcast` は常に誤りにする。
+パターンの `:? T as y` は、`y` を `T` の値として束縛する。
+当たらない `:?>` は、例外 `System.InvalidCastException` を起こす。
 
 F# の `float32` は `float` で持ち、`+`、`-`、`*`、`/`、`%` と `float32` への変換のたびに、最も近い単精度の値へ丸める。ちょうど中間の値は偶数へ丸める。
 `float32` の定数は、10 進の桁から単精度へ一度だけ丸める。
@@ -2565,12 +2572,43 @@ F# の `float32` は `float` で持ち、`+`、`-`、`*`、`/`、`%` と `float3
 F# のパターンは、整数、真偽、文字、文字列、浮動小数点数の定数、`null`、変数、`_`、組、リスト、配列、構築子、`|`、`&`、`as` を値と比べる。
 浮動小数点数は IEEE 754 の等しさで比べ、`nan` はどの定数にも当たらない。`[| ... |]` は、長さが同じで、全ての要素が当たるときに当たる。
 レコード（`{ X = p }`）、名前つきのフィールド（`C(x = p)`）、バイト列（`"a"B`）、`?x`、値を計算しない `[<Literal>]`（`1 + 2` など）のパターンは、`` unsupported pattern `<パターン>` `` の位置つきの誤りにする。
-どの節にも当たらない `match` と、当たらない束縛や引数は、例外 `The match cases were incomplete` を起こす。`try ... with` のどの節にも当たらない例外は、そのまま外へ伝える。`for` は、当たらない要素を飛ばす。
+どの節にも当たらない `match` と、当たらない束縛や引数は、例外 `The match cases were incomplete` を起こす。`try ... with` のどの節にも当たらない例外は、そのまま外へ伝える。文の `for` は当たらない要素を飛ばし、内包の `for` は同じ例外を起こす。
 
 コンピュテーション式の中の `if`、`match`、`for` は、その本体も項の並びとして下ろす。`yield` の無い式では、`unit` でない値の式を `Yield` にする。型が決まらない式は誤りにする。
-項に要るメンバーがビルダーに無ければ、`` the builder has no member `<メンバー>` for this use `` の誤りにする。`while`、`try`、`match!`、`use`、`use!`、`and!` の項は誤りにする。
+項に要るメンバーがビルダーに無ければ、`` the builder has no member `<メンバー>` for this use `` の誤りにする。`while` は `While`、`try` は `TryWith` と `TryFinally` のメンバーを使う。`use` の項は `seq` と内包だけで使え、`match!`、`use!`、`and!` の項は誤りにする。
 `[ ... ]` と `[| ... |]` は、項が要素だけでなければ、`seq` のコンピュテーション式と同じに下ろす。`[for x in xs -> e]`、`[if c then yield e]`、`[yield! xs]` などがこれに当たる。項が要素だけのときは、`unit` の要素とほかの型の要素が混じれば誤りにする。
-`a .. b` と `a .. s .. b` は整数だけで使える。`s` が 0 なら例外を起こす。
+
+F# の範囲 `a .. b` と `a .. s .. b` は、整数、`char`、`float`、`float32` で使える（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+端と間隔は、書いた順に一度ずつ計算する。`for i in a .. b do` はリストを作らずに数える。端が型の最大値や最小値でも、数はあふれない。
+小数の範囲の要素の数と値は、.NET 8 と同じ式で求める。`[0.0 .. 0.1 .. 0.3]` は三つの要素を持つ。
+間隔が `0` か `nan` のとき、または小数の端が `nan` のときは、`System.ArgumentException` を起こす。
+型が決まらない範囲と、`bigint` の範囲は誤りにする。
+
+`for` は、範囲、リスト、配列、文字列、`seq` を読む。文字列は UTF-16 の単位で読む。
+値の型が推論で決まらなければ、実行のときに値の種類を見分ける。どれでもない値では、`` <ファイル>:<行>:<列>: cannot iterate over this value `` を出し、失敗 `14` で止まる。
+
+F# の `use x = e` は、その範囲の終わりで、`x` の `Dispose` を一度だけ呼ぶ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+`System.IDisposable` を `interface ... with` で実装したクラス、その子のクラス、`{ new System.IDisposable with ... }` の値に使える。`null` には何もしない。
+二つ以上の `use` は、書いた順の逆に呼ぶ。例外が外へ伝わるときも呼び、`Dispose` が例外を起こせば、その例外に置き換わる。`using e f` も同じである。
+`Dispose` を持たない値では、範囲の終わりに `` <ファイル>:<行>:<列>: cannot dispose of this value `` を出し、失敗 `14` で止まる。
+最上位の `use` と、`async` や利用者のビルダーの中の `use` は誤りにする。
+
+F# の例外は、型の名前と文面を持つ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+
+| 起こす式 | 型 |
+| --- | --- |
+| `failwith m`、`raise (Failure m)` | `System.Exception` |
+| `invalidArg p m` | `System.ArgumentException`。文面は `m (Parameter 'p')` |
+| `invalidOp m` | `System.InvalidOperationException` |
+| `raise (System.T(...))` | `System.T` |
+| `raise (E v)` | `exception E of ...` の宣言。文面は `E` と、`%A` の形の値である |
+| どの節にも当たらない `match` | `Microsoft.FSharp.Core.MatchFailureException` |
+| 埋め込みのライブラリと演算 | .NET 8 と同じ型と文面 |
+
+`raise` に書ける `System` の型は、`Exception`、`SystemException`、`ArgumentException`、`ArgumentNullException`、`ArgumentOutOfRangeException`、`ArithmeticException`、`DivideByZeroException`、`OverflowException`、`FormatException`、`IndexOutOfRangeException`、`InvalidCastException`、`InvalidOperationException`、`NullReferenceException`、`Collections.Generic.KeyNotFoundException` である。
+構築子の引数は、無し、文面、パラメーターの名前と文面の組だけを受け付ける。`e.Message` は文面を返し、`reraise ()` は `with` の節の中だけで使える。
+`exn` か、`exn` を含む値の `=` や `<`、`exn` の `string` と `%A` は誤りにする。`exception F = E` と、メンバーを持つ例外の宣言も誤りにする。
+どこでも受けない例外は、標準エラー出力に `Unhandled exception. <型>: <文面>` を書き、プログラムを止める。ネイティブの終了コードは `134` である。.NET が続けて書く呼び出しの列は書かない。
 
 F# の `{ r with X = v }` は、`r` を一度だけ計算し、`X` だけが違う新しいレコードを作る。レコードのフィールドの値は、書いた順に計算する。フィールドの中のフィールドを変える `{ r with A.B = v }` は誤りにする。
 `new T(...)` は、入力が定義したクラス `T` の `T(...)` と同じである。
@@ -2610,8 +2648,7 @@ F# の代入の左は、変数、`e.X`、`e.[i]`、`e.[i..j]` である。受け
 `for` で `Map` の要素を取り出す式は誤りにする。
 
 下ろす方法の無い式は `` unsupported expression `<式>` ``、宣言は `unsupported declaration` などの、位置つきの誤りにし、ほかの値に置き換えない。
-`lazy`、`assert`、`fixed`、`match!`、`use`、引用（`<@ ... @>`）、匿名レコード、部分列（`xs.[1..]`）、バイト列（`"a"B`）などがこれに当たる。
-`float` は、文字列と 64 ビットの符号なし整数に対しては誤りにする。
+`lazy`、`assert`、`fixed`、`match!`、引用（`<@ ... @>`）、匿名レコード、部分列（`xs.[1..]`）、バイト列（`"a"B`）などがこれに当たる。
 
 比較の結果は .NET と同じである。文字列は UTF-16 の符号単位の順に並べ、`compare` は最初に異なる符号単位の差か、長さの差を返す。
 `nan` を含む値の `<` などは偽になり、`compare` は `nan` を含む値にも順を付ける。
@@ -2622,6 +2659,7 @@ F# の代入の左は、変数、`e.X`、`e.[i]`、`e.[i..j]` である。受け
 F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、最上位の `do`、および追加の構文を下ろす（[ADR 0080](adr/0080-fsharp-types-members-ce-fsi-and-syntax.md)）。
 列挙型と `[<Literal>]` の整数、浮動小数点数、真偽値、文字、文字列定数は、式とパターンの双方で定数の値に展開する。
 クラスと構造体は、主構築子からフィールド束縛、`do` の式、メンバーの閉包を詰めた表現を作り、インスタンスメンバー、静的メンバー、プロパティ、同じモジュールの型拡張を下ろす。
+クラスの `inherit C(...)` は、親の値と自分のフィールドを並べた値にし、親のメンバーは親の値に対して呼ぶ。親を持つクラスの `override` と、`System.IDisposable` のほかのインターフェースの実装は誤りにする（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
 オブジェクト式はメソッド名を閉包と並べた仮想テーブルの表現に下ろし、`.fsi` シグネチャファイルは同じモジュールの公開名だけを残して構築子タグの重複を防ぐ。
 コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`For` の呼び出しへ変換する。
 最上位の `do` は、そのファイルの値と一緒に実行する。

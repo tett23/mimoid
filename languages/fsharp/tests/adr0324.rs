@@ -125,13 +125,10 @@ fn adr0324_i3_written_types_choose_by_count() {
 
 #[test]
 fn adr0324_i3_a_type_that_inherits_its_name_is_an_error() {
-    let expected = "unsupported member of a type: a base class";
-    for source in [
+    assert_error(
         "module Main\ntype I =\n  abstract A: int\ntype I<'T> =\n  §inherit I\n  abstract B: 'T\n",
-        "module Main\ntype C() =\n  member _.A = 1\ntype C<'T>() =\n  §inherit C()\n",
-    ] {
-        assert_error(source, expected);
-    }
+        "unsupported member of a type: a base class",
+    );
 }
 
 #[test]

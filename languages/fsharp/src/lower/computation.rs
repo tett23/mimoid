@@ -2,13 +2,14 @@
 //! specification, 6.3.10). A list or an array with items like `for` is a computation expression
 //! with the builder of `seq`.
 
+use super::iterate::Range;
 use super::{
     Binding, LowerCtx, Pat, TypedExpr, error_at, incomplete_match, is_array_form, is_list_form,
-    only_child_rule, operators, tuple_ctor_for_len, unsupported_expression,
+    only_child_rule, tuple_ctor_for_len, unsupported_expression, with_caught,
 };
 use crate::typeck::{core_of, is_plain, yields};
 use mimoid::frontend_ir::FrontendExpr;
-use mimoid_lang_common::ir::{app, if_else, int, let_in, make_con, unit, var};
+use mimoid_lang_common::ir::{app, if_else, let_in, make_con, throw_expr, unit, var};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::{CstNode, Pos};
 use mimoid_lang_common::types::Ty;
@@ -56,6 +57,11 @@ impl Body {
             None => Self::Block(block.clone()),
         }
     }
+}
+
+/// Whether the keyword of a binding is `use`.
+pub(super) fn is_use(keyword: &CstNode) -> bool {
+    keyword.collect_text().trim() == "use"
 }
 
 fn owned(items: &[&CstNode]) -> Vec<CstNode> {
@@ -238,6 +244,11 @@ impl LowerCtx {
             return self.call_member(b, "Zero", Vec::new());
         };
         if let Some(la) = item.child_rule("LetAt") {
+            // A sequence of the library is computed at once, so its `use` is that of a block.
+            let is_use = la.child_rules("LetKw").iter().any(|k| is_use(k));
+            if is_use && b.source != Source::Sequence {
+                return Err(unsupported_expression(la));
+            }
             let rest = match item.child_rule("BlockAt") {
                 Some(_) if !rest.is_empty() => return Err(unsupported_expression(item)),
                 Some(inner) => owned(&inner.child_rules("SeqItem")),
@@ -388,7 +399,22 @@ impl LowerCtx {
         if let Some(e) = node.child_rule("ForExpr") {
             return Ok(Some(self.lower_for_item(b, e, env, scope)?));
         }
-        // `while`, `try` and `match!`
+        if node.has_token("while")
+            && let [condition, block] = node.child_rules("BlockAt")[..]
+            && self.has_member(b, "While")
+        {
+            let condition = self.lower_block_at(condition, env, scope)?.expr;
+            let block = self.lower_body(&Body::of_block(block, Some(b)), env, scope)?;
+            let guard = self.thunk(condition, scope);
+            let block = self.delayed(b, block, scope)?;
+            return Ok(Some(self.call_member(b, "While", vec![guard, block])?));
+        }
+        if let Some(e) = node.child_rule("TryExpr")
+            && let Some(&first) = e.child_rules("BlockAt").first()
+        {
+            return self.lower_try_item(b, e, first, env, scope).map(Some);
+        }
+        // `match!`
         let has_no_items = ["fun", "function", "fixed"]
             .iter()
             .any(|k| node.has_token(k))
@@ -398,6 +424,65 @@ impl LowerCtx {
         } else {
             Err(unsupported_expression(node))
         }
+    }
+
+    fn thunk(&mut self, body: FrontendExpr, scope: &BTreeSet<String>) -> FrontendExpr {
+        let param = self.fresh.fresh("__unit");
+        self.lift_closure(vec![param], body, scope)
+    }
+
+    /// The argument of `While`, `TryFinally` and `TryWith`: the members of the embedded library
+    /// take the function that computes the items, and those of the inputs what `Delay` returns.
+    fn delayed(
+        &mut self,
+        b: &Builder,
+        body: FrontendExpr,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        if b.source == Source::Inputs {
+            self.delay(b, body, scope)
+        } else {
+            Ok(self.thunk(body, scope))
+        }
+    }
+
+    /// `try` among the items, whose first block is `first`.
+    fn lower_try_item(
+        &mut self,
+        b: &Builder,
+        node: &CstNode,
+        first: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let clauses = node.child_rule("Clauses");
+        let member = if clauses.is_some() {
+            "TryWith"
+        } else {
+            "TryFinally"
+        };
+        if !self.has_member(b, member) {
+            return Err(unsupported_expression(node));
+        }
+        let body = self.lower_body(&Body::of_block(first, Some(b)), env, scope)?;
+        let body = self.delayed(b, body, scope)?;
+        let last = if let Some(clauses) = clauses {
+            let exception = self.fresh.fresh("_ex");
+            let mut inner = scope.clone();
+            inner.insert(exception.clone());
+            // An exception that no clause takes goes on.
+            let again = throw_expr(var(&exception));
+            let env = &with_caught(env, &exception);
+            let handler = self.lower_clauses(&exception, clauses, Some(b), again, env, &inner)?;
+            self.lift_closure(vec![exception], handler, scope)
+        } else {
+            let [_, last] = node.child_rules("BlockAt")[..] else {
+                return Err(unsupported_expression(node));
+            };
+            let last = self.lower_block_at(last, env, scope)?.expr;
+            self.thunk(last, scope)
+        };
+        self.call_member(b, member, vec![body, last])
     }
 
     fn lower_for_item(
@@ -429,7 +514,8 @@ impl LowerCtx {
         {
             let first = self.lower_typed_expr(first, env, scope)?;
             let last = self.lower_typed_expr(last, env, scope)?;
-            self.range(node, first, None, last)?
+            let step = None;
+            self.range(node, Range { first, step, last })?
         } else {
             return Err(unsupported());
         };
@@ -513,27 +599,6 @@ impl LowerCtx {
     fn has_objects(&self, node: &CstNode) -> bool {
         self.type_at(node)
             .is_some_and(|t| matches!(&t, Ty::App(_, item) if **item == Ty::con("obj")))
-    }
-
-    /// `first .. step .. last` as a list. The step is 1 without `step`.
-    pub(super) fn range(
-        &mut self,
-        node: &CstNode,
-        first: TypedExpr,
-        step: Option<TypedExpr>,
-        last: TypedExpr,
-    ) -> Result<TypedExpr, String> {
-        let ty = first.ty.as_ref().or(last.ty.as_ref());
-        let ty = ty.ok_or_else(|| error_at(node, &operators::undetermined("..")))?;
-        // The operations on the values are those of integers of 64 bits with a sign.
-        let is_supported = self
-            .integer_size(ty)
-            .is_some_and(|(bits, signed)| signed || bits < 64);
-        if !is_supported {
-            return Err(error_at(node, &operators::unsupported("..", ty)));
-        }
-        let step = step.unwrap_or_else(|| TypedExpr::scalar(int(1)));
-        self.call_library(node, ["__CoreList", "__range"], vec![first, step, last])
     }
 }
 

@@ -313,6 +313,8 @@ impl LowerCtx {
                 list
             }
         };
+        // The message for a collection without items names the kind of the collection.
+        let filled = || app(own("__filled"), vec![var(&items)]);
         let body = match name {
             "contains" => {
                 let is_equal = self.operate("=", value(&x), value(&f)).ok()?.expr;
@@ -351,13 +353,13 @@ impl LowerCtx {
                 } else {
                     shared("reduce")
                 };
-                app(reduce, vec![better, var(&items)])
+                app(reduce, vec![better, filled()])
             }
             "minBy" | "maxBy" => {
                 let op = if name == "minBy" { "<" } else { ">" };
                 let is_better = self.operate(op, value(&x), value(&y)).ok()?.expr;
                 let is_better = self.lift_closure(vec![x, y], is_better, &captured);
-                let args = vec![is_better, var(&f), of_list(var(&items))];
+                let args = vec![is_better, var(&f), of_list(filled())];
                 app(shared("__bestWith"), args)
             }
             "distinct" | "distinctBy" => {
