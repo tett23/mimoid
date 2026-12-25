@@ -1,6 +1,4 @@
 base/Control/App.idr
-base/Control/Monad/Error/Either.idr
-base/Control/Monad/Maybe.idr
 base/Control/Order.idr
 base/Control/Relation.idr
 base/Data/Bits.idr
@@ -10,12 +8,10 @@ base/Data/Fin.idr
 base/Data/Fin/Arith.idr
 base/Data/Fin/Properties.idr
 base/Data/Fin/Split.idr
-base/Data/IOArray.idr
 base/Data/List.idr
 base/Data/List/AtIndex.idr
 base/Data/List/Elem.idr
 base/Data/List/HasLength.idr
-base/Data/List/Lazy.idr
 base/Data/List/Lazy/Quantifiers.idr
 base/Data/List/Quantifiers.idr
 base/Data/List/Views.idr
@@ -41,7 +37,6 @@ base/Data/Vect/AtIndex.idr
 base/Data/Vect/Elem.idr
 base/Data/Vect/Quantifiers.idr
 base/Data/Vect/Views.idr
-base/Data/Zippable.idr
 base/Decidable/Equality/Core.idr
 base/Deriving/Common.idr
 base/Deriving/Foldable.idr
@@ -49,18 +44,9 @@ base/Deriving/Functor.idr
 base/Deriving/Show.idr
 base/Deriving/Traversable.idr
 base/Language/Reflection.idr
-base/Syntax/PreorderReasoning.idr
 base/Syntax/PreorderReasoning/Generic.idr
 base/Syntax/WithProof.idr
-base/System.idr
 base/System/Clock.idr
-base/System/Directory.idr
-base/System/File.idr
-base/System/File/Meta.idr
-base/System/File/ReadWrite.idr
-base/System/Signal.idr
 prelude/Builtin.idr
-prelude/Prelude/Interfaces.idr
 prelude/Prelude/Num.idr
 prelude/Prelude/Show.idr
-prelude/Prelude/Types.idr

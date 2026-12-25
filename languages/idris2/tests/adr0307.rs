@@ -32,46 +32,33 @@ fn error_of(files: &[(&Path, &str)]) -> String {
 }
 
 #[test]
-fn adr0307_i1_idiom_brackets_are_an_error() {
-    let src = program("", &["printLn [| (+) (Just 1) (Just 2) |]"]);
-    assert_eq!(
-        error_of(&[(Path::new("Main.idr"), &src)]),
-        "Main.idr:6:11: unsupported expression `IdiomOpen`"
-    );
-}
-
-#[test]
 fn adr0307_i1_an_unused_function_is_checked() {
     let src = program(
-        "unused : Int -> List Int\nunused n = [1 .. n]\n",
+        "unused : Int -> List Int\nunused n = ?later\n",
         &["printLn 1"],
     );
     assert_eq!(
         error_of(&[(Path::new("Main.idr"), &src)]),
-        "Main.idr:4:13: unsupported expression `ListExpr`"
+        "Main.idr:4:12: unsupported expression `Atom`"
     );
 }
 
 #[test]
 fn adr0307_i1_the_standard_namespaces_are_checked() {
     let main = program("import Data.Lib\n", &["printLn one"]);
-    let lib = "module Data.Lib\n\nexport\none : Int\none = 1\n\nunused : Int -> List Int\nunused n = [1 .. n]\n";
+    let lib = "module Data.Lib\n\nexport\none : Int\none = 1\n\nunused : Int -> List Int\nunused n = ?later\n";
     assert_eq!(
         error_of(&[
             (Path::new("Main.idr"), &main),
             (Path::new("Data/Lib.idr"), lib)
         ]),
-        "Data/Lib.idr:8:13: unsupported expression `ListExpr`"
+        "Data/Lib.idr:8:12: unsupported expression `Atom`"
     );
 }
 
 #[test]
 fn adr0307_i1_the_other_forms_are_errors() {
     for (decls, expected) in [
-        (
-            "f : Int -> List Int\nf n = [x | x <- [n]]\n",
-            "4:8: unsupported expression `ListExpr`",
-        ),
         (
             "f : (Int, Int) -> Int\nf p = ?hole\n",
             "4:7: unsupported expression `Atom`",

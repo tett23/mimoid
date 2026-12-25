@@ -107,7 +107,7 @@ pub(in crate::lower) fn core(node: &CstNode) -> &CstNode {
 pub(in crate::lower) fn operand_place(tree: &OpTree<'_>) -> Place {
     match tree {
         OpTree::Atom(n) => extent(core(n)),
-        OpTree::Negate { op, .. } => extent(op),
+        OpTree::Prefix { op, .. } => extent(op),
         OpTree::BinOp { op_node, .. } => extent(op_node),
     }
 }

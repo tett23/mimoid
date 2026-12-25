@@ -294,6 +294,24 @@ impl LowerCtx {
             self.funcs.push(simple_fn(sym, true, Vec::new(), dict));
             return;
         }
+        if let Some(ty_name) = sym.strip_prefix("__bi_Range_") {
+            return self.emit_builtin_range(ty_name, sym);
+        }
+        if let Some(ty_name) = sym.strip_prefix("__bi_Alternative_") {
+            let Some(info) = t.ifaces.get("Alternative").cloned() else {
+                return;
+            };
+            let x = self.fresh.fresh("_x");
+            let some = self.builtin_pure(ty_name, unit()); // ADR 0307: `()`
+            let none = if ty_name == "Maybe" { "Nothing" } else { "Nil" };
+            let none = make_con(self.ctors.get_or_register(none, 0), none, Vec::new());
+            let f = format!("{sym}__guard");
+            let body = if_else(var(&x), some, none);
+            self.funcs.push(simple_fn(&f, false, vec![x], body));
+            let dict = make_con(info.tag, info.ctor_sym, vec![closure(f, Vec::new())]);
+            self.funcs.push(simple_fn(sym, true, Vec::new(), dict));
+            return;
+        }
         for class in ["Functor", "Applicative", "Monad"] {
             if let Some(ty_name) = sym.strip_prefix(&format!("__bi_{class}_")) {
                 return self.emit_builtin_monad(class, ty_name, sym);

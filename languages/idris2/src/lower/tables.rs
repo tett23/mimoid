@@ -251,7 +251,35 @@ pub(super) fn parse_run_elab_derive(red: &CstNode) -> Option<DeriveSpec> {
     Some(DeriveSpec { targets, ifaces })
 }
 
-pub(super) type FixityMap = BTreeMap<String, (u8, bool)>;
+/// The operators in scope: `(precedence, right_assoc)` of the infix ones, and the precedence of
+/// the prefix ones.
+#[derive(Debug, Clone, Default)]
+pub struct FixityMap {
+    pub infix: BTreeMap<String, (u8, bool)>,
+    pub prefix: BTreeMap<String, u8>,
+}
+
+impl FixityMap {
+    fn insert(&mut self, is_infix: bool, op: String, fixity: (u8, bool)) {
+        if is_infix {
+            self.infix.insert(op, fixity);
+        } else {
+            self.prefix.insert(op, fixity.0);
+        }
+    }
+
+    /// The fixity `text` that the hidden name `name` of a module holds.
+    fn insert_hidden(&mut self, name: &str, text: &str) {
+        for (tag, is_infix) in [(FIX_PREFIX, true), (PREFIX_PREFIX, false)] {
+            if let Some(op) = name.strip_prefix(tag)
+                && let Some((p, r)) = text.split_once(',')
+                && let Ok(prec) = p.parse::<u8>()
+            {
+                self.insert(is_infix, op.to_owned(), (prec, r == "1"));
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tables {
@@ -320,6 +348,8 @@ pub(super) const CTOR_PREFIX: &str = "%ctor:";
 pub(super) const REC_PREFIX: &str = "%rec:";
 pub(super) const IMPL_PREFIX: &str = "%impl:";
 pub(super) const FIX_PREFIX: &str = "%fix:";
+/// The hidden names of the operators that are declared `prefix`.
+const PREFIX_PREFIX: &str = "%prefix:";
 pub(super) const DATA_PREFIX: &str = "%data:";
 
 pub(super) type FixityEntry = (String, (u8, bool));
@@ -327,9 +357,6 @@ pub(super) type FixityEntry = (String, (u8, bool));
 /// Parse a `FixDecl` (`infixl 5 comb`, ...), returning `(is_infix, [(op, (prec, right_assoc))])`.
 pub(super) fn parse_fix_decl(fd: &CstNode) -> Option<(bool, Vec<FixityEntry>)> {
     let fix = fd.child_rule("Fix")?;
-    if fix.has_token("prefix") {
-        return Some((false, Vec::new()));
-    }
     let right = fix.has_token("infixr");
     let prec: u8 = fd
         .child_rule("IntLit")
@@ -344,13 +371,13 @@ pub(super) fn parse_fix_decl(fd: &CstNode) -> Option<(bool, Vec<FixityEntry>)> {
         }
         ops.push((op, (prec, right)));
     }
-    Some((true, ops))
+    Some((!fix.has_token("prefix"), ops))
 }
 
 /// Precedence (`>= 1` for `fold_infix`) and right-associativity of an operator from
 /// `fixities` and Idris 2's `Prelude/Ops.idr` + `Builtin.idr`.
 pub(super) fn op_fixity(fixities: &FixityMap, op: &str) -> (u8, bool) {
-    if let Some(&(prec, right)) = fixities.get(op) {
+    if let Some(&(prec, right)) = fixities.infix.get(op) {
         return (prec.saturating_add(1), right);
     }
     let (prec, right) = match op {
@@ -1121,27 +1148,29 @@ impl LowerCtx {
 
     /// Collect imported and local `FixDecl` operator fixities before clause extraction.
     pub(super) fn register_fixities(&mut self, top_decls: &[(ModulePath, &CstNode)]) {
-        self.fixities.clear();
+        self.fixities = FixityMap::default();
         for m in self.imported_modules() {
             let Some(names) = self.names.names(&m) else {
                 continue;
             };
             for n in names.iter().filter(|n| n.public) {
-                if let Some(op) = n.name.strip_prefix(FIX_PREFIX)
-                    && let Some((p, r)) = n.symbol.split_once(',')
-                    && let Ok(prec) = p.parse::<u8>()
-                {
-                    self.fixities.insert(op.to_owned(), (prec, r == "1"));
-                }
+                self.fixities.insert_hidden(&n.name, &n.symbol);
             }
         }
         for (_, td) in top_decls {
             if let Some(fd) = td.child_rule("FixDecl")
-                && let Some((true, ops)) = parse_fix_decl(fd)
+                && let Some((is_infix, ops)) = parse_fix_decl(fd)
             {
                 for (op, fix) in ops {
-                    self.fixities.insert(op, fix);
+                    self.fixities.insert(is_infix, op, fix);
                 }
+            }
+        }
+        // `Syntax.WithProof` and `Syntax.PreorderReasoning.Ops` of the standard library, as in
+        // `op_fixity`.
+        for (op, prec) in [("@@", 10), ("|~", 1)] {
+            if !self.fixities.infix.contains_key(op) {
+                self.fixities.prefix.entry(op.to_owned()).or_insert(prec);
             }
         }
     }
@@ -1205,12 +1234,8 @@ impl LowerCtx {
                             .insert(r.ctor_sym.clone(), record_ctor_fn_type(&r, t));
                         t.records.insert(r.name.clone(), r);
                     }
-                } else if let Some(op) = n.name.strip_prefix(FIX_PREFIX) {
-                    if let Some((p, r)) = sym.split_once(',')
-                        && let Ok(prec) = p.parse::<u8>()
-                    {
-                        t.fixities.insert(op.to_owned(), (prec, r == "1"));
-                    }
+                } else if n.name.starts_with(FIX_PREFIX) || n.name.starts_with(PREFIX_PREFIX) {
+                    t.fixities.insert_hidden(&n.name, sym);
                 } else if n.name.starts_with(DATA_PREFIX) {
                     if let Some(d) = dec_data(sym) {
                         t.data_defs.insert(d.name.clone(), d);
@@ -1283,12 +1308,13 @@ impl LowerCtx {
                 }
             } else if let Some(fd) = td.child_rule("FixDecl") {
                 let public = is_exported(fd);
-                if let Some((true, ops)) = parse_fix_decl(fd) {
+                if let Some((is_infix, ops)) = parse_fix_decl(fd) {
+                    let tag = if is_infix { FIX_PREFIX } else { PREFIX_PREFIX };
                     for (op, (prec, right)) in ops {
                         out.push((
                             ns.clone(),
                             hidden(
-                                format!("{FIX_PREFIX}{op}"),
+                                format!("{tag}{op}"),
                                 format!("{prec},{}", if right { 1 } else { 0 }),
                                 public,
                             ),
@@ -1967,6 +1993,8 @@ impl LowerCtx {
                 args: vec![ty()],
             }]
         };
+        let list = |t: Ty| Ty::app(Ty::con("List"), t);
+        let stream = |t: Ty| Ty::app(Ty::con("Stream"), t);
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
             (
                 "Interpolation",
@@ -2187,6 +2215,43 @@ impl LowerCtx {
                     ),
                 ],
             ),
+            (
+                "Range",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![
+                    (
+                        "rangeFromTo",
+                        Ty::arrows(vec![ty(), ty()], list(ty())),
+                        None,
+                    ),
+                    (
+                        "rangeFromThenTo",
+                        Ty::arrows(vec![ty(), ty(), ty()], list(ty())),
+                        None,
+                    ),
+                    ("rangeFrom", Ty::arrow(ty(), stream(ty())), None),
+                    (
+                        "rangeFromThen",
+                        Ty::arrows(vec![ty(), ty()], stream(ty())),
+                        None,
+                    ),
+                ],
+            ),
+            // Only `guard`, which the comprehensions need. The methods of `Alternative` have no
+            // lowering (ADR 0307), so the name of the interface stays unknown to programs.
+            (
+                "Alternative",
+                vec!["f"],
+                vec![],
+                vec![],
+                vec![(
+                    "guard",
+                    Ty::arrow(bool_t(), Ty::app(f(), Ty::con("Unit"))),
+                    None,
+                )],
+            ),
             ("Generic", vec!["t"], vec![], vec![], vec![]),
             (
                 "Meta",
@@ -2226,8 +2291,10 @@ impl LowerCtx {
             let ctor_sym = format!("__builtin_dict_{name}");
             let arity = supers.len() + methods.len();
             let tag = self.ctors.get_or_register(&ctor_sym, arity);
-            t.iface_names
-                .insert((ModulePath(Vec::new()), name.to_owned()), name.to_owned());
+            if name != "Alternative" {
+                t.iface_names
+                    .insert((ModulePath(Vec::new()), name.to_owned()), name.to_owned());
+            }
             t.builtin_ifaces.insert(name.to_owned());
             let mut m_list = Vec::with_capacity(methods.len());
             let mut d_list = Vec::with_capacity(methods.len());
@@ -2312,6 +2379,32 @@ impl LowerCtx {
                     head: vec![Ty::con(name)],
                     context: Vec::new(),
                     symbol: format!("__bi_Interpolation_{name}"),
+                    named: None,
+                });
+            }
+        }
+        if t.builtin_ifaces.contains("Range") {
+            for name in number::TYPES
+                .iter()
+                .filter(|name| **name != "Double")
+                .chain(&["Char"])
+            {
+                t.instances.push(Instance {
+                    iface: "Range".to_owned(),
+                    head: vec![Ty::con(name)],
+                    context: Vec::new(),
+                    symbol: format!("__bi_Range_{name}"),
+                    named: None,
+                });
+            }
+        }
+        if t.builtin_ifaces.contains("Alternative") {
+            for name in ["Maybe", "List"] {
+                t.instances.push(Instance {
+                    iface: "Alternative".to_owned(),
+                    head: vec![Ty::con(name)],
+                    context: Vec::new(),
+                    symbol: format!("__bi_Alternative_{name}"),
                     named: None,
                 });
             }

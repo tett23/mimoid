@@ -139,7 +139,7 @@ fn decl_names(td: &CstNode, fixities: &FixityMap) -> Vec<String> {
 /// claims and definitions, and declarations without code (ADR 0051).
 pub(super) fn allowed_in_block(decl: &CstNode) -> bool {
     match decl.kind.as_str() {
-        "Definition" => extract_clause_lhs(decl, &FixityMap::new()).is_some(),
+        "Definition" => extract_clause_lhs(decl, &FixityMap::default()).is_some(),
         "LocalClaim" | "DataDecl" | "ImplDecl" | "Directive" | "FixDecl" | "FailDecls"
         | "BuiltinDecl" | "CgDirectiveDecl" | "TransformDecl" => true,
         "RunElabDecl" => super::tables::parse_run_elab_derive(decl).is_some(),
