@@ -86,7 +86,9 @@ module Data.Text
   , group
   , groupBy
   , inits
+  , initsNE
   , tails
+  , tailsNE
   , splitOn
   , split
   , chunksOf
@@ -615,12 +617,21 @@ groupBy same t@(Text _ _ len) = case uncons t of
     in slice 0 i t : groupBy same (slice i (len - i) t)
 
 inits, tails :: Text -> [Text]
-inits t@(Text a off len) = empty : go 0
-  where
-    go i
-      | i >= len = []
-      | otherwise = case decodeAt a (off + i) of (_, d) -> slice 0 (i + d) t : go (i + d)
-tails t = t : maybe [] (\(_, rest) -> tails rest) (uncons t)
+inits t = case initsNE t of
+  x :| xs -> x : xs
+tails t = case tailsNE t of
+  x :| xs -> x : xs
+
+initsNE, tailsNE :: Text -> NonEmpty Text
+initsNE t = empty :| case t of
+  Text a off len ->
+    let go i
+          | i >= len = []
+          | otherwise = case decodeAt a (off + i) of (_, d) -> slice 0 (i + d) t : go (i + d)
+    in go 0
+tailsNE t = case uncons t of
+  Nothing -> empty :| []
+  Just (_, rest) -> t :| tails rest
 
 chunksOf :: Int -> Text -> [Text]
 chunksOf k t = case splitAt k t of

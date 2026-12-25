@@ -92,7 +92,9 @@ module Data.Text.Lazy
   , group
   , groupBy
   , inits
+  , initsNE
   , tails
+  , tailsNE
   , splitOn
   , split
   , chunksOf
@@ -644,15 +646,24 @@ groupBy eq (Chunk t ts) = cons x ys : groupBy eq zs
                                 xs = chunk (T.tail t) ts
 
 inits :: Text -> [Text]
-inits = (Empty :) . inits' id
+inits t = case initsNE t of
+  x :| xs -> x : xs
+
+initsNE :: Text -> NonEmpty Text
+initsNE t0 = Empty :| inits' id t0
   where
     inits' _ Empty = []
     inits' f (Chunk t ts) =
       L.map (f . fromStrict) (P.tail (T.inits t)) ++ inits' (f . Chunk t) ts
 
 tails :: Text -> [Text]
-tails Empty = [Empty]
-tails ts = ts : maybe [] (tails . snd) (uncons ts)
+tails t = case tailsNE t of
+  x :| xs -> x : xs
+
+tailsNE :: Text -> NonEmpty Text
+tailsNE ts = case uncons ts of
+  Nothing -> Empty :| []
+  Just (_, rest) -> ts :| tails rest
 
 splitOn :: Text
         -> Text
