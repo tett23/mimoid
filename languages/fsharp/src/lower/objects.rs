@@ -267,10 +267,8 @@ impl LowerCtx {
         record: &str,
         bound: Vec<(String, String, FrontendExpr)>,
     ) -> Result<FrontendExpr, String> {
-        let of_field: Vec<_> = bound
-            .iter()
-            .map(|(name, ..)| self.records_with_field(name))
-            .collect();
+        let names: Vec<_> = bound.iter().map(|(name, ..)| name.clone()).collect();
+        let of_field: Vec<_> = names.iter().map(|n| self.records_with_field(n)).collect();
         let Some((first, others)) = of_field.split_first() else {
             return Err(unsupported_expression(node));
         };
@@ -309,7 +307,7 @@ impl LowerCtx {
             });
         }
         if alts.is_empty() {
-            return Err(error_at(node, "no record type has all these fields"));
+            return Err(error_at(node, &no_record_with(&names)));
         }
         Ok(let_fields(bound, case_expr(var(record), alts, None)))
     }
@@ -375,4 +373,10 @@ pub(crate) fn class_path(new: &CstNode) -> Option<Vec<String>> {
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
     };
     path.iter().all(is_name).then_some(path)
+}
+
+/// The error for fields that no record type has together (ADR 0315).
+fn no_record_with(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|n| format!("`{n}`")).collect();
+    format!("no record type has the fields {}", names.join(", "))
 }

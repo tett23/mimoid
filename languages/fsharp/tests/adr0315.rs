@@ -25,7 +25,8 @@ fn adr0315_i4_a_copy_without_one_meaning_is_an_error() {
         ("I.V = 1; I.V = 2", "the field `V` appears more than once"),
         // The field `V` of the type `Inner` or of the field `Inner`
         ("Inner.V = 1", "unsupported expression"),
-        ("I.Z = 1", "no record type has all these fields"),
+        ("I.Z = 1", "no record type has the fields `Z`"),
+        ("Q = 1; Z = 2", "no record type has the fields `Q`, `Z`"),
     ] {
         let source = format!("module Main\n{types}\nlet f (o: Outer) = {{ o with {fields} }}\n");
         let error = compile(&source).expect_err(fields);
