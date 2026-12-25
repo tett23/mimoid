@@ -174,3 +174,15 @@ toL (Q xs) = xs
 [1,2,3]
 (5,0)
 (6,7)
+
+=== derived order without default types
+module Main where
+
+default ()
+
+data V = A | B Bool | C deriving (Eq, Ord, Show)
+
+main :: IO ()
+main = print (compare A C, maximum [B True, A, B False], C < A)
+--- output
+(LT,B True,False)

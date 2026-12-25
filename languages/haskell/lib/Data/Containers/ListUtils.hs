@@ -1,23 +1,53 @@
--- Removal of duplicates from lists (ADR 0199). The results are lazy, as in containers 0.7.
-module Data.Containers.ListUtils (nubOrd, nubOrdOn, nubInt, nubIntOn) where
+-- Made from Data/Containers/ListUtils.hs of containers 0.7 by
+-- scripts/import-containers.sh and scripts/containers.patch (ADR 0199). Do not edit.
+--
+-- Copyright   :  (c) Gershom Bazerman 2018
+-- License     :  BSD-style (see NOTICE)
 
-import qualified Data.Set.Internal as S
+{-# LANGUAGE BangPatterns #-}
+
+module Data.Containers.ListUtils (
+       nubOrd,
+       nubOrdOn,
+       nubInt,
+       nubIntOn
+       ) where
+
+import Data.Set (Set)
+import qualified Data.Set as Set
+import qualified Data.IntSet as IntSet
+import Data.IntSet (IntSet)
 
 nubOrd :: Ord a => [a] -> [a]
 nubOrd = nubOrdOn id
+{-# INLINE nubOrd #-}
 
 nubOrdOn :: Ord b => (a -> b) -> [a] -> [a]
-nubOrdOn f = go S.Tip
+nubOrdOn f = \xs -> nubOrdOnExcluding f Set.empty xs
+{-# INLINE nubOrdOn #-}
+
+nubOrdOnExcluding :: Ord b => (a -> b) -> Set b -> [a] -> [a]
+nubOrdOnExcluding f = go
   where
     go _ [] = []
-    go seen (x : xs)
-      | S.member k seen = go seen xs
-      | otherwise = x : go (S.insert k seen) xs
-      where
-        k = f x
+    go s (x:xs)
+      | fx `Set.member` s = go s xs
+      | otherwise = x : go (Set.insert fx s) xs
+      where !fx = f x
 
 nubInt :: [Int] -> [Int]
-nubInt = nubOrd
+nubInt = nubIntOn id
+{-# INLINE nubInt #-}
 
 nubIntOn :: (a -> Int) -> [a] -> [a]
-nubIntOn = nubOrdOn
+nubIntOn f = \xs -> nubIntOnExcluding f IntSet.empty xs
+{-# INLINE nubIntOn #-}
+
+nubIntOnExcluding :: (a -> Int) -> IntSet -> [a] -> [a]
+nubIntOnExcluding f = go
+  where
+    go _ [] = []
+    go s (x:xs)
+      | fx `IntSet.member` s = go s xs
+      | otherwise = x : go (IntSet.insert fx s) xs
+      where !fx = f x
