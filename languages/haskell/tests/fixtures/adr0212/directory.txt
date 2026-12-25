@@ -1,0 +1,127 @@
+"d": (True,False,True)
+"d/": (True,False,True)
+"dl": (True,False,True)
+"f": (False,True,True)
+"f/": (False,False,False)
+"fl": (False,True,True)
+"f/x": (False,False,False)
+"broken": (False,False,False)
+"self": (False,False,False)
+"": (False,False,False)
+"d\NUL": (False,False,False)
+"nope": (False,False,False)
+"locked/in": (False,False,False)
+"locked/f": (False,False,False)
+False
+link "d": no failure
+False
+link "d/": no failure
+True
+link "dl": no failure
+False
+link "f": no failure
+link "f/": inappropriate type, f/
+True
+link "fl": no failure
+link "f/x": inappropriate type, f/x
+True
+link "broken": no failure
+True
+link "self": no failure
+link "": does not exist, 
+link "nope": does not exist, nope
+link "locked/in": permission denied, locked/in
+link "locked/f": permission denied, locked/f
+link NUL: invalid argument
+doesDirectoryExist surrogate: invalid argument
+doesFileExist surrogate: invalid argument
+doesPathExist surrogate: invalid argument
+permissions: [Permissions {readable = True, writable = True, executable = False, searchable = True},Permissions {readable = True, writable = True, executable = False, searchable = False},Permissions {readable = False, writable = False, executable = False, searchable = False},Permissions {readable = True, writable = True, executable = False, searchable = True},Permissions {readable = True, writable = True, executable = False, searchable = True}]
+getPermissions: does not exist, nope
+listDirectory missing: does not exist, nope
+listDirectory file: inappropriate type, f
+listDirectory locked: permission denied, locked
+listDirectory: ["broken","d","dl","f","fl","locked","self"]
+empty: []
+contents: [".",".."]
+createDirectory again: already exists, d
+createDirectory parent: does not exist, p/q
+createDirectory empty: does not exist, 
+createDirectory long: invalid argument, nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+createDirectory NUL: invalid argument
+k and m: [True,True,True]
+createDirectoryIfMissing False: does not exist, q/r
+createDirectoryIfMissing file: already exists, f
+createDirectoryIfMissing in file: inappropriate type, f/x
+posix: already exists, posix
+True
+renameFile missing: does not exist
+renameFile to directory: inappropriate type, d
+renameFile from directory: inappropriate type, d
+renamed: [False,True]
+renameDirectory file: inappropriate type, f
+removeFile: does not exist, nope
+removeDirectory full: unsatisfied constraints, a
+removeDirectory file: inappropriate type, f
+kept: [False,True]
+removeDirectoryRecursive file: inappropriate type, f
+removeDirectoryRecursive link: inappropriate type, dl
+kept: [False,False,False,True]
+canonicalizePath "./d/../d/": "./d"
+canonicalizePath "nope/a/../b": "./nope/a/../b"
+canonicalizePath "": "."
+canonicalizePath "self": "./self"
+canonicalizePath "dl/keep": "./d/keep"
+canonicalizePath "dl/no/../x": "./d/no/../x"
+canonicalizePath "broken": "./gone"
+canonicalizePath "broken/y": "./gone/y"
+canonicalizePath "f/": "./f"
+canonicalizePath "/": "/"
+canonicalizePath "a//b/./c": "./a/b/c"
+canonicalizePath NUL: "./a\NULb"
+canonicalizePath surrogate: invalid argument
+makeAbsolute "./d/../d/": "./d/../d/"
+makeAbsolute "/a/./b": "/a/b"
+makeAbsolute "": "."
+makeAbsolute "x": "./x"
+makeAbsolute ".": "."
+makeAbsolute "a//b/": "./a/b/"
+makeRelativeToCurrentDirectory: ["a",".","/zz","b"]
+in d: "./d"
+back: "."
+setCurrentDirectory missing: does not exist, nope
+setCurrentDirectory file: inappropriate type, f
+getSearchPath: ["d",".","d/nope"]
+findExecutable: [Just "d/x",Nothing,Nothing,Nothing,Nothing,Just "/bin/sh"]
+findExecutables: ["d/x","./x"]
+findExecutablesInDirectories: ["./x","d/x"]
+findFile: Just "d/x"
+findFiles: ["d/x","./x"]
+findFileWith: Nothing
+findFilesWith: ["d/x","./x"]
+copied: (Permissions {readable = True, writable = True, executable = True, searchable = False},"hi")
+link replaced: (False,True)
+copyFile missing: does not exist, nope
+copyFile to directory: inappropriate type, d
+copyFile parent: does not exist, n
+copyFile from directory: inappropriate type
+f is the same: "hi"
+big: (200000,True)
+copyPermissions: Permissions {readable = True, writable = True, executable = True, searchable = False}
+copyPermissions: does not exist, nope
+getFileSize: 2
+getFileSize: does not exist, nope
+getSymbolicLinkTarget: ["d","gone"]
+getSymbolicLinkTarget file: invalid argument, f
+getSymbolicLinkTarget missing: does not exist, nope
+removeDirectoryLink missing: does not exist, nope
+createFileLink again: already exists
+home: "/h"
+temporary: "/x"
+xdg: ["/h/.local/share/app","/h/.config/app","/h/.cache/app","/h/.local/state/app"]
+xdg empty: "/h/.local/share"
+xdg lists: [["/usr/local/share/","/usr/share/"],["/etc/xdg"]]
+app: "/h/.app"
+documents: "/h"
+many: (1000,1000)
+left: ["a","big","big2","broken","cl","copied","d","dl","f","fl","many","posix","self","x"]

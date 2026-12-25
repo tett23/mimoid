@@ -49,7 +49,7 @@ prim'bytesNew :: Int -> IO Prim'Bytes
 prim'bytesGet :: Prim'Bytes -> Int -> Int
 -- Starts a process, writes the ends of its pipes, and returns its number.
 prim'procSpawn :: Prim'Bytes -> Prim'Bytes -> IO Int
--- With 1, waits until the process has ended. With 0, takes its status, or returns -12.
+-- With 1, waits until the process has ended. With 0, takes its status, or returns -15.
 prim'procWait :: Int -> Int -> IO Int
 prim'procSignal :: Int -> Int -> IO Int
 prim'pipe :: Prim'Bytes -> IO Int

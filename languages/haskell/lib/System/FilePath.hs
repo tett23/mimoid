@@ -10,7 +10,7 @@ module System.FilePath(
     searchPathSeparator, isSearchPathSeparator,
     extSeparator, isExtSeparator,
 
-    splitSearchPath,
+    splitSearchPath, getSearchPath,
 
     splitExtension,
     takeExtension, replaceExtension, (-<.>), dropExtension, addExtension, hasExtension, (<.>),

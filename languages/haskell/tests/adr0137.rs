@@ -295,6 +295,7 @@ fn adr0137_i3_native_filesystem_queries() {
 import Control.Exception (IOException, try)
 import System.Directory (doesFileExist, pathIsSymbolicLink)
 import System.IO.Error (isDoesNotExistError, isPermissionError)
+import Data.List (isInfixOf)
 
 main :: IO ()
 main = do
@@ -312,7 +313,7 @@ main = do
   rMiss <- try (pathIsSymbolicLink {missing}) :: IO (Either IOException Bool)
   print (case rMiss of {{ Left e -> isDoesNotExistError e; Right _ -> False }})
   rNul <- try (pathIsSymbolicLink {nul}) :: IO (Either IOException Bool)
-  print (case rNul of {{ Left e -> isDoesNotExistError e; Right _ -> False }})
+  print (case rNul of {{ Left e -> isInfixOf "invalid argument" (show e); Right _ -> False }})
 {perm_check_hs}"#,
         reg = path_str(&reg),
         link_file = path_str(&link_to_file),

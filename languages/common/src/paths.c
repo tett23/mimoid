@@ -1,0 +1,239 @@
+/* The files and directories of a Haskell program, by their paths (ADR 0212). It follows
+   `handles.c`. Each function does one operation of the system. */
+#ifdef _WIN32
+#define F_UNSUPPORTED(name) \
+    static int64_t name(const int64_t *argv) { (void)argv; return RC_UNSUPPORTED; }
+F_UNSUPPORTED(f_stat)
+F_UNSUPPORTED(f_access)
+F_UNSUPPORTED(f_mkdir)
+F_UNSUPPORTED(f_unlink)
+F_UNSUPPORTED(f_rmdir)
+F_UNSUPPORTED(f_rename)
+F_UNSUPPORTED(f_chmod)
+F_UNSUPPORTED(f_symlink)
+F_UNSUPPORTED(f_copy)
+F_UNSUPPORTED(f_dir_into)
+F_UNSUPPORTED(f_readlink_into)
+F_UNSUPPORTED(f_realpath_into)
+F_UNSUPPORTED(f_cwd_into)
+F_UNSUPPORTED(f_chdir)
+F_UNSUPPORTED(f_home_into)
+#else
+
+/* The failure with the kind that GHC gives to `error`. */
+static int64_t f_failure(int error) {
+    switch (error) {
+    case ENOENT: return RC_NOT_FOUND;
+    case EACCES: case EPERM: case EROFS: case EDQUOT: case EFBIG: return RC_PERMISSION;
+    case EEXIST: return RC_EXISTS;
+    case EBUSY: case ETXTBSY: return RC_BUSY;
+    case ENOSPC: case EMFILE: case EMLINK: return RC_FULL;
+    case EISDIR: return RC_WRONG_TYPE;
+    case ENOTDIR: return RC_NOT_DIRECTORY;
+    case EINVAL: case ENAMETOOLONG: case ELOOP: return RC_INVALID;
+    default:
+        /* The same number as EEXIST on some systems. */
+        return error == ENOTEMPTY ? RC_NOT_EMPTY : RC_UNSUPPORTED;
+    }
+}
+
+static int64_t f_result(int rc) {
+    return rc == 0 ? 0 : f_failure(errno);
+}
+
+/* What `field` tells about a path: 0 is its kind (1 for a file, 2 for a directory, 3 for a link),
+   1 its size and 2 its mode. */
+static int64_t f_stat(const int64_t *argv) {
+    char *path = h_c_string(argv[0]);
+    if (path == NULL) return RC_INVALID;
+    struct stat st;
+    int64_t rc = f_result(argv[1] ? stat(path, &st) : lstat(path, &st));
+    free(path);
+    if (rc != 0) return rc;
+    switch (argv[2]) {
+    case 0: return S_ISDIR(st.st_mode) ? 2 : S_ISLNK(st.st_mode) ? 3 : 1;
+    case 1: return (int64_t)st.st_size;
+    default: return (int64_t)(st.st_mode & 07777);
+    }
+}
+
+/* Runs a call that takes `path` and gives 0 or -1. */
+#define F_CALL(name, call) \
+    static int64_t name(const int64_t *argv) { \
+        char *path = h_c_string(argv[0]); \
+        if (path == NULL) return RC_INVALID; \
+        int64_t rc = f_result(call); \
+        free(path); \
+        return rc; \
+    }
+F_CALL(f_access, access(path, (argv[1] & 4 ? R_OK : 0) | (argv[1] & 2 ? W_OK : 0) | (argv[1] & 1 ? X_OK : 0)))
+F_CALL(f_mkdir, mkdir(path, (mode_t)argv[1]))
+F_CALL(f_unlink, unlink(path))
+F_CALL(f_rmdir, rmdir(path))
+F_CALL(f_chmod, chmod(path, (mode_t)argv[1]))
+F_CALL(f_chdir, chdir(path))
+
+static int64_t f_two(const int64_t *argv, int (*call)(const char *, const char *)) {
+    char *from = h_c_string(argv[0]), *to = h_c_string(argv[1]);
+    int64_t rc = from == NULL || to == NULL ? RC_INVALID : f_result(call(from, to));
+    free(from);
+    free(to);
+    return rc;
+}
+
+static int64_t f_rename(const int64_t *argv) {
+    return f_two(argv, rename);
+}
+
+static int64_t f_symlink(const int64_t *argv) {
+    return f_two(argv, symlink);
+}
+
+/* Failures of the destination and of its directory. */
+enum { F_AT_TARGET = -100, F_AT_DIRECTORY = -200 };
+
+/* Writes all of `from` to `to`. */
+static int64_t f_transfer(int from, int to) {
+    static char buffer[65536];
+    for (;;) {
+        ssize_t n = read(from, buffer, sizeof buffer);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return f_failure(errno);
+        if (n == 0) return 0;
+        for (ssize_t done = 0; done < n;) {
+            ssize_t w = write(to, buffer + done, (size_t)(n - done));
+            if (w < 0 && errno == EINTR) continue;
+            if (w < 0) return F_AT_TARGET + f_failure(errno);
+            done += w;
+        }
+    }
+}
+
+/* Copies a file with its mode. The copy is a file of its own in the directory of `to` until all of
+   it is written, so a failure changes nothing. */
+static int64_t f_copy_file(const char *from, const char *to, char *made) {
+    const char *name = strrchr(to, '/');
+    size_t len = name ? (size_t)(name + 1 - to) : 0;
+    memcpy(made, to, len);
+    strcpy(made + len, ".copyFileXXXXXX");
+    int out = mkstemp(made);
+    if (out < 0) return F_AT_DIRECTORY + f_failure(errno);
+    fcntl(out, F_SETFD, FD_CLOEXEC);
+    int64_t rc = 0;
+    struct stat st;
+    int in = open(from, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (in < 0) rc = f_failure(errno);
+    if (rc == 0 && fstat(in, &st) != 0) rc = f_failure(errno);
+    if (rc == 0 && S_ISDIR(st.st_mode)) rc = RC_WRONG_TYPE;
+    if (rc == 0) rc = f_transfer(in, out);
+    /* As in GHC, a mode that cannot be set is not a failure. */
+    if (rc == 0 && fchmod(out, st.st_mode & 07777) != 0) errno = 0;
+    if (in >= 0) close(in);
+    if (close(out) != 0 && errno != EINTR && rc == 0) rc = F_AT_TARGET + f_failure(errno);
+    if (rc == 0 && rename(made, to) != 0) rc = F_AT_TARGET + f_failure(errno);
+    if (rc != 0) unlink(made);
+    return rc;
+}
+
+static int64_t f_copy(const int64_t *argv) {
+    char *from = h_c_string(argv[0]), *to = h_c_string(argv[1]);
+    char *made = to ? (char *)malloc(strlen(to) + 32) : NULL;
+    int64_t rc = from == NULL || made == NULL ? RC_INVALID : f_copy_file(from, to, made);
+    free(from);
+    free(to);
+    free(made);
+    return rc;
+}
+
+/* The names in a directory, each with a NUL at its end. The result is the number of bytes of all
+   names, which are complete if it is not more than the size of the buffer. */
+static int64_t f_dir_into(const int64_t *argv) {
+    char *path = h_c_string(argv[0]);
+    if (path == NULL) return RC_INVALID;
+    DIR *dir = opendir(path);
+    int64_t rc = dir ? 0 : f_failure(errno);
+    free(path);
+    if (dir == NULL) return rc;
+    struct bytes b = h_first(argv[1], argv[2]);
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (entry == NULL) {
+            if (errno == EINTR) continue;
+            if (errno != 0) rc = f_failure(errno);
+            break;
+        }
+        int64_t len = (int64_t)strlen(entry->d_name) + 1;
+        if (rc + len <= b.len) memcpy(b.at + rc, entry->d_name, (size_t)len);
+        rc += len;
+    }
+    closedir(dir);
+    return rc;
+}
+
+/* Copies out and frees a string that a call made, or NULL with the failure in `errno`. */
+static int64_t f_give(char *s, int64_t object, int64_t max) {
+    if (s == NULL) return f_failure(errno);
+    int64_t len = h_copy_out(s, object, max);
+    free(s);
+    return len;
+}
+
+static int64_t f_readlink_into(const int64_t *argv) {
+    char *path = h_c_string(argv[0]);
+    if (path == NULL) return RC_INVALID;
+    struct bytes b = h_first(argv[1], argv[2]);
+    char *target = NULL;
+    size_t size = 4096;
+    ssize_t n;
+    for (;; size *= 2) {
+        char *more = (char *)realloc(target, size);
+        if (more == NULL) {
+            free(target);
+            free(path);
+            return RC_UNSUPPORTED;
+        }
+        target = more;
+        n = readlink(path, target, size);
+        if (n < (ssize_t)size) break;
+    }
+    int64_t rc = n < 0 ? f_failure(errno) : n;
+    if (n >= 0 && n <= b.len) memcpy(b.at, target, (size_t)n);
+    free(target);
+    free(path);
+    return rc;
+}
+
+static int64_t f_realpath_into(const int64_t *argv) {
+    char *path = h_c_string(argv[0]);
+    if (path == NULL) return RC_INVALID;
+    char *real = realpath(path, NULL);
+    int error = errno;
+    free(path);
+    errno = error;
+    return f_give(real, argv[1], argv[2]);
+}
+
+static int64_t f_cwd_into(const int64_t *argv) {
+    return f_give(getcwd(NULL, 0), argv[0], argv[1]);
+}
+
+/* The home directory of the user in the list of the system. */
+static int64_t f_home_into(const int64_t *argv) {
+    struct passwd user, *found = NULL;
+    char *buffer = NULL;
+    int error = ERANGE;
+    for (size_t size = 1024; error == ERANGE; size *= 2) {
+        char *more = (char *)realloc(buffer, size);
+        if (more == NULL) {
+            free(buffer);
+            return RC_UNSUPPORTED;
+        }
+        buffer = more;
+        error = getpwuid_r(geteuid(), &user, buffer, size, &found);
+    }
+    int64_t rc = error != 0 ? f_failure(error) : found == NULL ? RC_NOT_FOUND : h_copy_out(user.pw_dir, argv[0], argv[1]);
+    free(buffer);
+    return rc;
+}
+#endif

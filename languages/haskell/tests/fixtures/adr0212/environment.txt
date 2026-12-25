@@ -1,0 +1,5 @@
+/tmp
+(True,True)
+True
+[["/usr/local/share/","/usr/share/"],["/etc/xdg"]]
+does not exist

@@ -124,6 +124,28 @@ fn process_function(op: &str) -> Option<&'static str> {
     })
 }
 
+/// The function of `paths.c` that carries out the host effect `op` (ADR 0212).
+fn path_function(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "rt_path_stat" => "f_stat",
+        "rt_path_access" => "f_access",
+        "rt_path_mkdir" => "f_mkdir",
+        "rt_path_unlink" => "f_unlink",
+        "rt_path_rmdir" => "f_rmdir",
+        "rt_path_rename" => "f_rename",
+        "rt_path_chmod" => "f_chmod",
+        "rt_path_symlink" => "f_symlink",
+        "rt_path_copy" => "f_copy",
+        "rt_dir_into" => "f_dir_into",
+        "rt_readlink_into" => "f_readlink_into",
+        "rt_realpath_into" => "f_realpath_into",
+        "rt_cwd_into" => "f_cwd_into",
+        "rt_chdir" => "f_chdir",
+        "rt_home_into" => "f_home_into",
+        _ => return None,
+    })
+}
+
 /// What a program sees in an environment that has no threads and processes: the functions that
 /// make or end one and `rt_thread_delay` are not supported, and nothing can wake the only thread
 /// (ADR 0216).
@@ -259,6 +281,7 @@ fn link_with_c(
         )
     });
     let mut needs_handles = false;
+    let mut needs_paths = false;
     let has_effect = |op: &str| module.host_effects.iter().any(|h| h.op == op);
     let has_threads = has_effect("rt_thread_fork");
     let has_processes = module
@@ -323,8 +346,12 @@ fn link_with_c(
             res = S_ISLNK(st.st_mode) ? 1 : 0;
         }} else if (errno == EACCES || errno == EPERM) {{
             res = -2;
-        }} else if (errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG) {{
+        }} else if (errno == ENOENT) {{
             res = -1;
+        }} else if (errno == ENOTDIR) {{
+            res = -14;
+        }} else if (errno == ENAMETOOLONG || errno == ELOOP) {{
+            res = -13;
         }} else {{
             res = -3;
         }}
@@ -424,6 +451,10 @@ fn link_with_c(
                 } else if let Some(f) = process_function(op) {
                     needs_handles = true;
                     dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {f}(argv);\n"));
+                } else if let Some(f) = path_function(op) {
+                    needs_handles = true;
+                    needs_paths = true;
+                    dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {f}(argv);\n"));
                 } else if let Some(n) = system_effect_without_c(op) {
                     dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {n};\n"));
                 } else if let Some(f) = handle_function(op) {
@@ -447,6 +478,7 @@ fn link_with_c(
         (has_threads, include_str!("threads.c")),
         (needs_handles, include_str!("handles.c")),
         (has_processes, include_str!("processes.c")),
+        (needs_paths, include_str!("paths.c")),
     ] {
         if used {
             parts.push('\n');
@@ -481,6 +513,11 @@ fn link_with_c(
     } else {
         ("", "")
     };
+    let path_headers = if needs_paths {
+        "#ifndef _WIN32\n#include <dirent.h>\n#include <pwd.h>\n#endif\n"
+    } else {
+        ""
+    };
     let keep_arguments = if needs_handles {
         "    h_argc = argc;\n    h_argv = argv;\n"
     } else {
@@ -500,7 +537,7 @@ fn link_with_c(
     let c_src = format!(
         r#"{gnu_source}#include <stdint.h>
 #include <stdio.h>
-{signal_header}{extra_headers}{process_headers}
+{signal_header}{extra_headers}{process_headers}{path_headers}
 {flushes}{threads}{parts}
 extern void __mimoid_set_host_ctx(void *user_data, void *dispatch_fn);
 {protos}
