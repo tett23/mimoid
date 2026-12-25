@@ -33,7 +33,7 @@ Applicative	Applicative ((->) r)	have
 Applicative	Applicative (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
 Applicative	Applicative (Control.Monad.ST.ST s)	have
 Applicative	Applicative (Either e)	have
-Applicative	Applicative Complex	excluded no module Data.Complex
+Applicative	Applicative Complex	have
 Applicative	Applicative Data.Monoid.First	have
 Applicative	Applicative Data.Monoid.Last	have
 Applicative	Applicative Data.Monoid.Product	have
@@ -605,7 +605,7 @@ Eq	Eq Word8	have
 Eq	Eq WordPtr	have
 Eq	Eq a => Eq (And a)	pending 0197
 Eq	Eq a => Eq (Arg a b)	have
-Eq	Eq a => Eq (Complex a)	excluded no module Data.Complex
+Eq	Eq a => Eq (Complex a)	have
 Eq	Eq a => Eq (Const a b)	have
 Eq	Eq a => Eq (Data.Monoid.First a)	have
 Eq	Eq a => Eq (Data.Monoid.Last a)	have
@@ -639,7 +639,7 @@ Eq1	(Generic1 f, Eq1 (Rep1 f)) => Eq1 (Generically1 f)	pending 0221
 Eq1	Eq a => Eq1 ((,) a)	have
 Eq1	Eq a => Eq1 (Const a)	have
 Eq1	Eq a => Eq1 (Either a)	have
-Eq1	Eq1 Complex	excluded no module Data.Complex
+Eq1	Eq1 Complex	have
 Eq1	Eq1 Down	have
 Eq1	Eq1 Identity	have
 Eq1	Eq1 Maybe	have
@@ -754,7 +754,7 @@ Floating	Floating a => Floating (Const a b)	have
 Floating	Floating a => Floating (Down a)	have
 Floating	Floating a => Floating (Identity a)	have
 Floating	Floating a => Floating (Op a b)	have
-Floating	RealFloat a => Floating (Complex a)	excluded no module Data.Complex
+Floating	RealFloat a => Floating (Complex a)	have
 Foldable	(Foldable f, Foldable g) => Foldable (Compose f g)	have
 Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Product.Product f g)	have
 Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Sum.Sum f g)	have
@@ -767,7 +767,7 @@ Foldable	Foldable (Array i)	pending 0205
 Foldable	Foldable (Const m)	have
 Foldable	Foldable (Either a)	have
 Foldable	Foldable (K1 i c)	pending 0221
-Foldable	Foldable Complex	excluded no module Data.Complex
+Foldable	Foldable Complex	have
 Foldable	Foldable Data.Monoid.First	have
 Foldable	Foldable Data.Monoid.Last	have
 Foldable	Foldable Data.Monoid.Product	have
@@ -805,7 +805,7 @@ Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :*: g)	pending 0221
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :+: g)	pending 0221
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :.: g)	pending 0221
 Foldable1	Foldable1 ((,) a)	have
-Foldable1	Foldable1 Complex	excluded no module Data.Complex
+Foldable1	Foldable1 Complex	have
 Foldable1	Foldable1 Data.Monoid.Product	have
 Foldable1	Foldable1 Data.Monoid.Sum	have
 Foldable1	Foldable1 Data.Semigroup.First	have
@@ -834,7 +834,7 @@ Fractional	Fractional a => Fractional (Identity a)	have
 Fractional	Fractional a => Fractional (Op a b)	have
 Fractional	HasResolution a => Fractional (Fixed a)	pending 0202
 Fractional	Integral a => Fractional (Ratio a)	pending 0188
-Fractional	RealFloat a => Fractional (Complex a)	excluded no module Data.Complex
+Fractional	RealFloat a => Fractional (Complex a)	have
 Functor	(Functor f, Functor g) => Functor (Compose f g)	have
 Functor	(Functor f, Functor g) => Functor (Data.Functor.Product.Product f g)	have
 Functor	(Functor f, Functor g) => Functor (Data.Functor.Sum.Sum f g)	have
@@ -866,7 +866,7 @@ Functor	Functor (URec Int)	pending 0221
 Functor	Functor (URec Word)	pending 0221
 Functor	Functor ArgDescr	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor ArgOrder	excluded a type of the runtime, or one that mimoid does not have
-Functor	Functor Complex	excluded no module Data.Complex
+Functor	Functor Complex	have
 Functor	Functor Data.Monoid.First	have
 Functor	Functor Data.Monoid.Last	have
 Functor	Functor Data.Monoid.Product	have
@@ -1078,7 +1078,7 @@ Monad	Monad ((->) r)	have
 Monad	Monad (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
 Monad	Monad (Control.Monad.ST.ST s)	have
 Monad	Monad (Either e)	have
-Monad	Monad Complex	excluded no module Data.Complex
+Monad	Monad Complex	have
 Monad	Monad Data.Monoid.First	have
 Monad	Monad Data.Monoid.Last	have
 Monad	Monad Data.Monoid.Product	have
@@ -1123,7 +1123,7 @@ MonadFix	MonadFix ((->) r)	have
 MonadFix	MonadFix (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
 MonadFix	MonadFix (Control.Monad.ST.ST s)	have
 MonadFix	MonadFix (Either e)	have
-MonadFix	MonadFix Complex	excluded no module Data.Complex
+MonadFix	MonadFix Complex	have
 MonadFix	MonadFix Data.Monoid.First	have
 MonadFix	MonadFix Data.Monoid.Last	have
 MonadFix	MonadFix Data.Monoid.Product	have
@@ -1165,7 +1165,7 @@ MonadPlus	MonadPlus f => MonadPlus (Rec1 f)	pending 0221
 MonadPlus	MonadPlus m => MonadPlus (Kleisli m a)	have
 MonadZip	(MonadZip f, MonadZip g) => MonadZip (Data.Functor.Product.Product f g)	have
 MonadZip	(MonadZip f, MonadZip g) => MonadZip (f :*: g)	pending 0221
-MonadZip	MonadZip Complex	excluded no module Data.Complex
+MonadZip	MonadZip Complex	have
 MonadZip	MonadZip Data.Monoid.First	have
 MonadZip	MonadZip Data.Monoid.Last	have
 MonadZip	MonadZip Data.Monoid.Product	have
@@ -1311,7 +1311,7 @@ Num	Num a => Num (Data.Semigroup.Min a)	have
 Num	Num a => Num (Down a)	have
 Num	Num a => Num (Identity a)	have
 Num	Num a => Num (Op a b)	have
-Num	RealFloat a => Num (Complex a)	excluded no module Data.Complex
+Num	RealFloat a => Num (Complex a)	have
 Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	pending 0221
 Ord	(Ix i, Ord e) => Ord (Array i e)	pending 0205
 Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Product.Product f g a)	have
@@ -1654,7 +1654,7 @@ Read	Read Word64	have
 Read	Read Word8	have
 Read	Read WordPtr	have
 Read	Read a => Read (And a)	pending 0197
-Read	Read a => Read (Complex a)	excluded no module Data.Complex
+Read	Read a => Read (Complex a)	pending 0197
 Read	Read a => Read (Const a b)	pending 0197
 Read	Read a => Read (Data.Monoid.First a)	pending 0197
 Read	Read a => Read (Data.Monoid.Last a)	pending 0197
@@ -1686,7 +1686,7 @@ Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Sum.Sum f g)	pending 0197
 Read1	Read a => Read1 ((,) a)	pending 0214
 Read1	Read a => Read1 (Const a)	pending 0197
 Read1	Read a => Read1 (Either a)	pending 0214
-Read1	Read1 Complex	excluded no module Data.Complex
+Read1	Read1 Complex	pending 0197
 Read1	Read1 Down	pending 0197
 Read1	Read1 Identity	pending 0197
 Read1	Read1 Maybe	pending 0214
@@ -2070,7 +2070,7 @@ Show	Show Word64	have
 Show	Show Word8	have
 Show	Show WordPtr	have
 Show	Show a => Show (And a)	pending 0197
-Show	Show a => Show (Complex a)	excluded no module Data.Complex
+Show	Show a => Show (Complex a)	have
 Show	Show a => Show (Const a b)	have
 Show	Show a => Show (Data.Monoid.First a)	have
 Show	Show a => Show (Data.Monoid.Last a)	have
@@ -2105,7 +2105,7 @@ Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Sum.Sum f g)	have
 Show1	Show a => Show1 ((,) a)	have
 Show1	Show a => Show1 (Const a)	have
 Show1	Show a => Show1 (Either a)	have
-Show1	Show1 Complex	excluded no module Data.Complex
+Show1	Show1 Complex	have
 Show1	Show1 Down	have
 Show1	Show1 Identity	have
 Show1	Show1 Maybe	have
@@ -2191,7 +2191,7 @@ Storable	Storable Word32	have
 Storable	Storable Word64	have
 Storable	Storable Word8	have
 Storable	Storable WordPtr	have
-Storable	Storable a => Storable (Complex a)	excluded no module Data.Complex
+Storable	Storable a => Storable (Complex a)	have
 Storable	Storable a => Storable (Const a b)	have
 Storable	Storable a => Storable (Down a)	have
 Storable	Storable a => Storable (Identity a)	have
@@ -2220,7 +2220,7 @@ Traversable	Traversable (Arg a)	have
 Traversable	Traversable (Const m)	have
 Traversable	Traversable (Either a)	have
 Traversable	Traversable (K1 i c)	pending 0221
-Traversable	Traversable Complex	excluded no module Data.Complex
+Traversable	Traversable Complex	have
 Traversable	Traversable Data.Monoid.First	have
 Traversable	Traversable Data.Monoid.Last	have
 Traversable	Traversable Data.Monoid.Product	have
