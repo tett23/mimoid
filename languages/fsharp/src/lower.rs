@@ -3685,8 +3685,8 @@ impl LowerCtx {
         Ok(self.apply_resolved(f, args))
     }
 
-    /// The items of the collection `e` at `node` as a list, which a sequence, a set and a map
-    /// already are.
+    /// The items of the collection `e` at `node` as a list, which a sequence and a set already
+    /// are. The items of a map are not pairs in F#.
     fn list_of(&mut self, node: &CstNode, e: TypedExpr) -> Result<TypedExpr, String> {
         if e.is_array {
             return self.call_library(node, ["__CoreList", "ofArray"], vec![e]);
@@ -3695,7 +3695,7 @@ impl LowerCtx {
             return self.call_library(node, ["String", "toSeq"], vec![e]);
         }
         match self.type_head(node).as_deref() {
-            Some(LIST | SEQ | "Set" | "Map") => Ok(e),
+            Some(LIST | SEQ | "Set") => Ok(e),
             Some(other) => {
                 let why = format!("unsupported collection of the type `{other}`");
                 Err(error_at(node, &why))
@@ -3914,14 +3914,6 @@ impl LowerCtx {
             return Ok(e);
         }
         if let Some(r) = self.resolve_name(path) {
-            if !self.is_stdlib_unit
-                && let Resolved::Func { ref sym, .. } = r
-                && args.first().is_some_and(|a| a.is_string)
-                && let Some(str_fn) = map_set_str_variant(sym)
-                && let Some(r_str) = self.resolve_name(&str_fn)
-            {
-                return Ok(self.apply_resolved(r_str, args));
-            }
             return Ok(self.apply_resolved(r, args));
         }
         if let Some((sym, tag, arity)) = builtin_ctor(path) {
@@ -5462,21 +5454,6 @@ fn is_fsharp_core_string_ret(sym: &str) -> bool {
             | "String__ofSeq"
             | "Operators__string"
     )
-}
-
-fn map_set_str_variant(sym: &str) -> Option<Vec<String>> {
-    let (m, f) = match sym {
-        "Map__tryFind" => ("Map", "__tryFindStr"),
-        "Map__find" => ("Map", "__findStr"),
-        "Map__containsKey" => ("Map", "__containsKeyStr"),
-        "Map__remove" => ("Map", "__removeStr"),
-        "Map__add" => ("Map", "__addStr"),
-        "Set__contains" => ("Set", "__containsStr"),
-        "Set__add" => ("Set", "__addStr"),
-        "Set__remove" => ("Set", "__removeStr"),
-        _ => return None,
-    };
-    Some(vec![m.to_owned(), f.to_owned()])
 }
 
 impl LowerCtx {
