@@ -2992,8 +2992,15 @@ impl LowerCtx {
             };
             return match resolved {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
-                Resolved::Ctor { sym, tag, .. } => {
-                    Ok(TypedExpr::scalar(make_con(tag, sym, Vec::new())))
+                // A constructor with fields is a function here: its calls do not come to an atom.
+                Resolved::Ctor { sym, tag, arity } => {
+                    let fields: Vec<_> = (0..arity).map(|_| self.fresh.fresh("_field")).collect();
+                    let value = make_con(tag, sym, fields.iter().map(var).collect());
+                    Ok(TypedExpr::scalar(if fields.is_empty() {
+                        value
+                    } else {
+                        self.lift_closure(fields, value, scope)
+                    }))
                 }
                 Resolved::EffectOp(label) => Ok(TypedExpr::scalar(self.operate(label, Vec::new()))),
                 Resolved::Func { sym } => {
