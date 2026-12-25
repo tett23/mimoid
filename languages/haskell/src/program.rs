@@ -802,6 +802,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read/DataSemigroup.hs"),
     ),
     (
+        "GHC.Internal.Read.Array",
+        include_str!("../lib/GHC/Internal/Read/Array.hs"),
+    ),
+    (
+        "GHC.Internal.Read.UArray",
+        include_str!("../lib/GHC/Internal/Read/UArray.hs"),
+    ),
+    (
         "GHC.Internal.Read.Directory",
         include_str!("../lib/GHC/Internal/Read/Directory.hs"),
     ),
@@ -1358,6 +1366,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
 /// come with [`READ_MODULE`].
 const READ_INSTANCES: &[(&str, &str)] = &[
     ("Control.Applicative", "GHC.Internal.Read.Applicative"),
+    ("Data.Array.Base", "GHC.Internal.Read.UArray"),
     ("Data.ByteString.Internal", "GHC.Internal.Read.ByteString"),
     (
         "Data.ByteString.Lazy.Internal",
@@ -1370,6 +1379,7 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
     ("Data.Version", "GHC.Internal.Read.Version"),
+    ("GHC.Arr", "GHC.Internal.Read.Array"),
     ("System.Directory", "GHC.Internal.Read.Directory"),
     (
         "GHC.Internal.Data.Semigroup.Internal",
