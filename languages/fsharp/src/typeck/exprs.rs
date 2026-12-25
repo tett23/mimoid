@@ -1802,22 +1802,33 @@ impl Infer<'_> {
         fields: &CstNode,
         expected: Expected,
     ) -> Ty {
-        let values: Vec<(String, &CstNode)> = fields
-            .child_rules("RecordExprField")
-            .into_iter()
-            .filter_map(|f| {
-                let name = split_path(&f.child_rule("LongIdent")?.collect_text()).pop()?;
-                Some((name, f.child_rule("ValueAt")?))
-            })
-            .collect();
         let copied = body
             .child_rule("AppExpr")
             .map(|e| self.expr(e, Expected::Nothing));
+        let of_copied = copied.as_ref().map(|t| self.s.shallow(t));
+        let known = of_copied.and_then(|t| match &self.type_def(t.head_con()?)?.kind {
+            Kind::Record(fields) => Some(fields.clone()),
+            _ => None,
+        });
+        // `{ r with A.B = 1 }` changes the field `B` of the field `A`.
+        let values: Vec<(Vec<String>, &CstNode)> = fields
+            .child_rules("RecordExprField")
+            .into_iter()
+            .filter_map(|f| {
+                let mut path = split_path(&f.child_rule("LongIdent")?.collect_text());
+                let nested = match copied {
+                    Some(_) => self.names.field_path(known.as_deref(), &path),
+                    None => None,
+                };
+                let path = nested.or_else(|| Some(vec![path.pop()?]))?;
+                Some((path, f.child_rule("ValueAt")?))
+            })
+            .collect();
         let context = match expected {
             Expected::Hint(e) | Expected::Want(e) => Some(self.s.shallow(e)),
             Expected::Nothing => None,
         };
-        let names: Vec<&str> = values.iter().map(|(f, _)| f.as_str()).collect();
+        let names: Vec<&str> = values.iter().map(|(f, _)| f[0].as_str()).collect();
         // `M`, `T` or `M.T` of a field that is written `M.T.Name`
         let qualifier = fields
             .child_rules("RecordExprField")
@@ -1849,8 +1860,10 @@ impl Infer<'_> {
                 None => self.undetermined(n, "a record without a declaration".to_owned()),
             },
         };
-        for (name, value) in values {
-            let t = self.member(value, &ty, &name);
+        for (path, value) in values {
+            let t = path
+                .iter()
+                .fold(ty.clone(), |t, name| self.member(value, &t, name));
             self.first_want(value, &t);
         }
         ty

@@ -24,8 +24,9 @@ fn a_class_that_the_inputs_do_not_define_is_an_error() {
     assert_eq!(error, "Main.fs:2:12: unresolved name `StringBuilder`");
 }
 
+/// `A.B` is the field `B` of the type `A` or that of the field `A`.
 #[test]
-fn a_copy_that_changes_a_field_of_a_field_is_an_error() {
+fn a_copy_that_changes_a_field_of_a_field_or_of_a_type_is_an_error() {
     let source = "module Main
 type A = { B: int }
 type C = { A: A }

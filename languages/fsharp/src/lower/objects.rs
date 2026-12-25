@@ -19,6 +19,9 @@ struct Field {
     value: FrontendExpr,
 }
 
+/// The path `A.B` of a field in `{ r with A.B = 1 }` and its value.
+type Change = (Vec<String>, FrontendExpr);
+
 impl LowerCtx {
     fn lower_fields(
         &mut self,
@@ -145,8 +148,7 @@ impl LowerCtx {
             .collect()
     }
 
-    /// `{ copied with fields }`. The record types with the fields have different tags, so the
-    /// value of `copied` tells which one it is, as in `r.X`.
+    /// `{ copied with fields }`
     fn copy_record(
         &mut self,
         node: &CstNode,
@@ -155,21 +157,116 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let fields = self.lower_fields(fields, env, scope)?;
-        // `{ r with A.B = 1 }` changes the field `B` of the field `A` when `A` is not a type or
-        // a module. A name that is both is not decided here.
-        let names_field = |f: &Field| {
-            let q = &f.qualifier;
-            q.first().is_some_and(|first| {
-                !self.records_with_field(first).is_empty()
-                    || (self.lookup_type_info(&q.join(".")).is_none()
-                        && self.resolve_module_ref(q, false).is_none())
-            })
-        };
-        if fields.iter().any(names_field) {
-            return Err(unsupported_expression(node));
+        let ty = copied.ty.clone();
+        let mut changes = Vec::new();
+        for field in self.lower_fields(fields, env, scope)? {
+            let mut path = field.qualifier;
+            path.push(field.name);
+            let known = ty.as_ref().and_then(|t| self.record_fields(t));
+            let path = self
+                .field_path(known.as_deref(), &path)
+                .ok_or_else(|| unsupported_expression(node))?;
+            changes.push((path, field.value));
         }
-        let bound = self.bind_fields(fields);
+        let record = self.fresh.fresh("_copied");
+        let result = self.copy_with(node, &record, ty.as_ref(), changes)?;
+        let result = let_in(record, copied.expr, result);
+        Ok(TypedExpr::scalar(result).with_type_name(copied.type_name))
+    }
+
+    /// The names and the types of the fields of the record type `ty`.
+    fn record_fields(&self, ty: &Ty) -> Option<Vec<(String, Ty)>> {
+        let (_, args) = ty.spine();
+        let data = self.env.inference.data.get(ty.head_con()?)?;
+        let cases = data.cases_for(&args).filter(|_| data.display.is_record)?;
+        Some(cases.into_iter().flat_map(|c| c.fields).collect())
+    }
+
+    /// The fields that `path` goes through in `{ r with M.T.A.B = 1 }`, without the module and the
+    /// type before them. `known` has the fields of the type of `r`, if it is known.
+    /// `None` when a name may be a field or a type.
+    pub(crate) fn field_path(
+        &self,
+        known: Option<&[(String, Ty)]>,
+        path: &[String],
+    ) -> Option<Vec<String>> {
+        let last = path.len().checked_sub(1)?;
+        if last == 0 {
+            return Some(path.to_vec());
+        }
+        let qualifies = |end: &usize| {
+            let q = &path[..*end];
+            self.lookup_type_info(&q.join(".")).is_some()
+                || self.resolve_module_ref(q, false).is_some()
+        };
+        if let Some(known) = known {
+            let first = (0..last).find(|&i| known.iter().any(|(f, _)| *f == path[i]));
+            return match first {
+                Some(0) if qualifies(&1) => None,
+                first => Some(path[first.unwrap_or(last)..].to_vec()),
+            };
+        }
+        let is_field = !self.records_with_field(&path[0]).is_empty();
+        match (1..=last).rev().find(qualifies) {
+            Some(end) => (!is_field).then(|| path[end..].to_vec()),
+            None => is_field.then(|| path.to_vec()),
+        }
+    }
+
+    /// The record `record`, a variable, with `changes`: the values of fields and of fields of its
+    /// fields, whose changes are made together where the first of them is written.
+    fn copy_with(
+        &mut self,
+        node: &CstNode,
+        record: &str,
+        ty: Option<&Ty>,
+        changes: Vec<Change>,
+    ) -> Result<FrontendExpr, String> {
+        let mut groups: Vec<(String, Vec<Change>)> = Vec::new();
+        for (path, value) in changes {
+            let (name, rest) = path.split_first().ok_or("a field without a name")?;
+            let change = (rest.to_vec(), value);
+            match groups.iter_mut().find(|(n, _)| n == name) {
+                Some((_, inner)) => inner.push(change),
+                None => groups.push((name.clone(), vec![change])),
+            }
+        }
+        let mut bound = Vec::new();
+        for (name, mut inner) in groups {
+            let is_whole = inner.iter().any(|(path, _)| path.is_empty());
+            let value = if !is_whole {
+                let field_type = ty.and_then(|t| self.record_fields(t));
+                let field_type = field_type.into_iter().flatten().find(|(f, _)| *f == name);
+                let field_type = field_type.map(|(_, t)| t);
+                let whole = TypedExpr::scalar(var(record));
+                let whole = match ty {
+                    Some(ty) => whole.of_type(ty),
+                    None => whole,
+                };
+                let scope = BTreeSet::new();
+                let field = self.resolve_dot_member(node, whole, &name, &scope)?;
+                let copied = self.fresh.fresh("_copied");
+                let changed = self.copy_with(node, &copied, field_type.as_ref(), inner)?;
+                let_in(copied, field.expr, changed)
+            } else if let (Some((_, value)), true) = (inner.pop(), inner.is_empty()) {
+                value
+            } else {
+                let why = format!("the field `{name}` appears more than once");
+                return Err(error_at(node, &why));
+            };
+            bound.push((name, self.fresh.fresh("_field"), value));
+        }
+        self.copy_bound(node, record, bound)
+    }
+
+    /// The record `record`, a variable, with the values of its fields in `bound`. The record types
+    /// with the fields have different tags, so the value tells which one it is, as in `r.X`.
+    fn copy_bound(
+        &mut self,
+        node: &CstNode,
+        record: &str,
+        bound: Vec<(String, String, FrontendExpr)>,
+    ) -> Result<FrontendExpr, String> {
         let of_field: Vec<_> = bound
             .iter()
             .map(|(name, ..)| self.records_with_field(name))
@@ -214,10 +311,7 @@ impl LowerCtx {
         if alts.is_empty() {
             return Err(error_at(node, "no record type has all these fields"));
         }
-        let record = self.fresh.fresh("_copied");
-        let result = let_fields(bound, case_expr(var(&record), alts, None));
-        let result = let_in(record, copied.expr, result);
-        Ok(TypedExpr::scalar(result).with_type_name(copied.type_name))
+        Ok(let_fields(bound, case_expr(var(record), alts, None)))
     }
 
     /// `new T(argument)` is `T(argument)` for a class `T` of the inputs.
