@@ -60,6 +60,7 @@ use std::sync::Arc;
 #[cfg(feature = "peghs")]
 use std::sync::OnceLock;
 
+mod coerce;
 mod foreign;
 mod host;
 
@@ -3896,6 +3897,11 @@ impl Lw<'_> {
                 let name = dict_ctor_name(crate::infer::kinds::KNOWN_SYMBOL);
                 wrap(binds, con(ctor_hash(&name), name, vec![text]))
             }
+            Dict::Natural(digits) => {
+                let name = dict_ctor_name(crate::infer::kinds::KNOWN_NAT);
+                let value = exact_lit(&IntConst::parse(digits))?;
+                con(ctor_hash(&name), name, vec![value])
+            }
         })
     }
 
@@ -4048,6 +4054,9 @@ impl Lw<'_> {
         if o.module == "GHC.Exts" && matches!(o.name.as_str(), "tagToEnum#" | "dataToTag#") {
             return self.enum_tag(&o, args).map_err(|e| located(n, &e));
         }
+        if let Some(e) = self.coercion(&o, &args).map_err(|e| located(n, &e))? {
+            return Ok(e);
+        }
         self.occ_apply_occ(&o, args)
     }
 
@@ -4160,20 +4169,6 @@ impl Lw<'_> {
                     } else {
                         if_else(force(first), E::BoolLit(true), second)
                     });
-                }
-                if o.module == "Unsafe.Coerce"
-                    && o.name == "unsafeCoerce"
-                    && matches!(args.first(), Some(E::BigIntLit { .. }))
-                {
-                    // A literal without a type of its own is an `Integer`, so `unsafeCoerce 0` gives
-                    // an exact literal to a use that may expect the raw bits of an `Int`. The
-                    // optimizer puts the literal into the raw operation, and the backend rejects
-                    // it with a panic ("SmallInt BinOp Add received raw arg"). A value that is
-                    // read from a mutable cell is not moved there.
-                    let mut args = args;
-                    let cell = prim(PrimOp::RefNew, vec![args.remove(0)]);
-                    let coerced = prim(PrimOp::RefGet, vec![cell]);
-                    return Ok(self.call_value(coerced, args));
                 }
                 if o.module == "Prelude"
                     && o.name == "fromIntegral"

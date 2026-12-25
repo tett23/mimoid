@@ -398,6 +398,11 @@ pub(super) fn analyze_closed_ctor_fields_with_seeds(
                             }
                         }
                     }
+                    SsaInst::Builtin { name, args, .. } if name == REINTERPRET_BUILTIN => {
+                        if let Some(tags) = tags_of[fi].get(args[0]) {
+                            escaping_tags.extend(tags.iter().copied());
+                        }
+                    }
                     SsaInst::MakeImmortal { obj }
                     | SsaInst::MakeCyclic { obj }
                     | SsaInst::ExcThrow { val: obj } => {
