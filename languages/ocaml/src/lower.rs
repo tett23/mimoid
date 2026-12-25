@@ -2330,7 +2330,7 @@ impl LowerCtx {
             .collect();
         if !types.is_empty() {
             // A space keeps the name apart from every name of a program.
-            let name = self.gen_sym(&format!(" {}", compare::CTOR_ORDER));
+            let name = format!("{} {}", self.gen_sym(""), compare::CTOR_ORDER);
             self.funcs.push(simple_fn(name, false, types, int(0)));
         }
         let mut m = make_module("ocaml", self.ctors, self.funcs);
