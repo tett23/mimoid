@@ -131,7 +131,37 @@ category c
     n = ord c
 
 generalCategory :: Char -> GeneralCategory
-generalCategory c = toEnum (category c)
+generalCategory c = case category c of
+  0 -> UppercaseLetter
+  1 -> LowercaseLetter
+  2 -> TitlecaseLetter
+  3 -> ModifierLetter
+  4 -> OtherLetter
+  5 -> NonSpacingMark
+  6 -> SpacingCombiningMark
+  7 -> EnclosingMark
+  8 -> DecimalNumber
+  9 -> LetterNumber
+  10 -> OtherNumber
+  11 -> ConnectorPunctuation
+  12 -> DashPunctuation
+  13 -> OpenPunctuation
+  14 -> ClosePunctuation
+  15 -> InitialQuote
+  16 -> FinalQuote
+  17 -> OtherPunctuation
+  18 -> MathSymbol
+  19 -> CurrencySymbol
+  20 -> ModifierSymbol
+  21 -> OtherSymbol
+  22 -> Space
+  23 -> LineSeparator
+  24 -> ParagraphSeparator
+  25 -> Control
+  26 -> Format
+  27 -> Surrogate
+  28 -> PrivateUse
+  _ -> NotAssigned
 
 isUpper, isLower, isAlpha, isLetter, isAlphaNum :: Char -> Bool
 isUpper c = let k = category c in k == 0 || k == 2
