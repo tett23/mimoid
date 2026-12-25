@@ -1,0 +1,36 @@
+1 a
+2 do
+3 c
+4 unused
+plain 4
+if
+for 1
+for 2
+while 2
+while 1
+5 dropped
+three
+in the module
+6 x
+deep 6
+7 y
+8 after deep
+pair
+9 d
+9 e
+10 wild
+unit
+11 f
+12 g
+13 some
+11 12 1 6 7 13
+3 2
+14 r
+14 s
+15 held
+15
+16 as
+16 16
+9 0 16
+9 0 16
+main 12 e 7

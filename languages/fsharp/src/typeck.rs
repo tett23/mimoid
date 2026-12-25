@@ -552,8 +552,9 @@ fn infer_file(
         known,
     );
     infer.display.is_private = cst.find_all("NamedModule").into_iter().any(is_private);
+    infer.names.declare_file(&scopes);
     for scope in &scopes {
-        infer.module(scope.path.clone(), &scope.decls);
+        infer.module(scope.path.clone(), &scope.decls, scope.is_rec);
     }
     infer.finish()
 }
@@ -664,7 +665,12 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
             }
         }
     }
-    Inference { tables, data }
+    let first_input = sources.first().map(|s| s.path.display().to_string());
+    Inference {
+        tables,
+        data,
+        first_input: first_input.unwrap_or_default(),
+    }
 }
 
 /// Write the places whose type is not determined to the standard error when it is set.

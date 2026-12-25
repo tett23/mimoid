@@ -239,13 +239,12 @@ impl Infer<'_> {
 
     // Operators -----------------------------------------------------------------------
 
-    /// The type of the operator `name` when the inputs define it as a function that is in scope
-    /// at `n`.
-    fn operator_definition(&mut self, n: &CstNode, name: &str) -> Option<Ty> {
+    /// The type of the operator `name` when the inputs define it as a function that is in scope.
+    fn operator_definition(&mut self, name: &str) -> Option<Ty> {
         if let Some(scheme) = self.local(name).cloned() {
             return Some(scheme.instantiate(&mut self.s));
         }
-        if !self.names.defines_operator(name, n) {
+        if !self.names.defines_operator(name) {
             return None;
         }
         self.path_type(&[name.to_owned()])
@@ -260,7 +259,7 @@ impl Infer<'_> {
         r: &CstNode,
         expected: Expected,
     ) -> Option<Ty> {
-        let f = self.operator_definition(n, &format!("({op})"))?;
+        let f = self.operator_definition(&format!("({op})"))?;
         let f = self.apply_type(n, &f, std::slice::from_ref(l));
         Some(self.apply(n, &f, &[r], expected))
     }
@@ -441,7 +440,7 @@ impl Infer<'_> {
 
     fn prefix(&mut self, n: &CstNode, op: &str, operand: &CstNode) -> Ty {
         let name = prefix_name(op);
-        if let Some(f) = self.operator_definition(n, &name) {
+        if let Some(f) = self.operator_definition(&name) {
             return self.apply(n, &f, &[operand], Expected::Nothing);
         }
         let t = self.expr(operand, Expected::Nothing);
@@ -617,7 +616,7 @@ impl Infer<'_> {
         };
         let text = op.collect_text();
         let op = text.trim();
-        if op == "@" && self.operator_definition(n, "(@)").is_none() {
+        if op == "@" && self.operator_definition("(@)").is_none() {
             let list = of(LIST, self.s.fresh());
             self.hint_result(&list, expected);
             self.want(l, &list);
@@ -1082,7 +1081,7 @@ impl Infer<'_> {
         expected: Expected,
     ) -> Option<Ty> {
         let name = match path {
-            [name] if self.names.lookup_own(name).is_none() => name.as_str(),
+            [name] if !self.names.is_defined(name) => name.as_str(),
             [module, name] if module == "Printf" => name.as_str(),
             _ => return None,
         };
@@ -1233,7 +1232,7 @@ impl Infer<'_> {
     /// The type of the definition that `path` names outside the local variables.
     fn path_type(&mut self, path: &[String]) -> Option<Ty> {
         if let [name] = path
-            && self.names.lookup_own(name).is_none()
+            && !self.names.is_defined(name)
             && let Some(t) = self.builtin(path)
         {
             return Some(t);
@@ -1582,7 +1581,7 @@ impl Infer<'_> {
     /// The type of an operator in parentheses.
     fn operator_function(&mut self, n: &CstNode, op: &str) -> Ty {
         let name = format!("({op})");
-        if let Some(t) = self.operator_definition(n, &name) {
+        if let Some(t) = self.operator_definition(&name) {
             return t;
         }
         let binary = |t: Ty, r: Ty| Ty::arrows(vec![t.clone(), t], r);

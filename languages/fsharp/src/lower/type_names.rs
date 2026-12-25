@@ -1,6 +1,7 @@
 //! The keys of the types (ADR 0324). `Box` and `Box<'T>` are two types, so the key of a type is
 //! its name with the number of its parameters: `Box` and ``Box`1``.
 
+use super::scopes::Usage;
 use super::{LowerCtx, atomic_base_ident, atomic_simple_path, dot_target_name, error_at};
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
 use mimoid_lang_common::peghs::CstNode;
@@ -247,7 +248,7 @@ impl LowerCtx {
             return;
         };
         let counts = self.type_counts(qualifier, name);
-        let is_other = || !counts.is_empty() && self.find_name(path).is_none();
+        let is_other = || !counts.is_empty() && self.find_name(path, Usage::Expression).is_none();
         if counts.contains(&params) || is_other() {
             let key = type_key(name, params);
             if let Some(last) = path.last_mut() {
