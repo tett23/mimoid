@@ -18,6 +18,16 @@ module Control.Monad
   , replicateM_
   , filterM
   , guard
+  , join
+  , liftM2
+  , liftM3
+  , liftM4
+  , liftM5
+  , mapAndUnzipM
+  , mfilter
+  , (>=>)
+  , (<=<)
+  , (<$!>)
   , forever
   , zipWithM
   , zipWithM_
@@ -32,6 +42,9 @@ module Control.Monad
 import Control.Applicative (Alternative (..), asum)
 import Data.Traversable (forM)
 import Prelude
+
+infixr 1 >=>, <=<
+infixl 4 <$!>
 
 class (Alternative m, Monad m) => MonadPlus m where
   mzero :: m a
@@ -94,3 +107,34 @@ zipWithM_ f xs ys = foldr (*>) (pure ()) (zipWith f xs ys)
 
 forever :: Applicative f => f a -> f b
 forever a = let a' = a *> a' in a'
+
+join :: Monad m => m (m a) -> m a
+join x = x >>= id
+
+(>=>) :: Monad m => (a -> m b) -> (b -> m c) -> a -> m c
+f >=> g = \x -> f x >>= g
+
+(<=<) :: Monad m => (b -> m c) -> (a -> m b) -> a -> m c
+(<=<) = flip (>=>)
+
+(<$!>) :: Monad m => (a -> b) -> m a -> m b
+f <$!> m = m >>= \x -> let z = f x in z `seq` return z
+
+mapAndUnzipM :: Applicative m => (a -> m (b, c)) -> [a] -> m ([b], [c])
+mapAndUnzipM f xs = unzip <$> traverse f xs
+
+mfilter :: MonadPlus m => (a -> Bool) -> m a -> m a
+mfilter p ma = ma >>= \a -> if p a then return a else mzero
+
+liftM2 :: Monad m => (a -> b -> r) -> m a -> m b -> m r
+liftM2 f m1 m2 = do { x1 <- m1; x2 <- m2; return (f x1 x2) }
+
+liftM3 :: Monad m => (a -> b -> c -> r) -> m a -> m b -> m c -> m r
+liftM3 f m1 m2 m3 = do { x1 <- m1; x2 <- m2; x3 <- m3; return (f x1 x2 x3) }
+
+liftM4 :: Monad m => (a -> b -> c -> d -> r) -> m a -> m b -> m c -> m d -> m r
+liftM4 f m1 m2 m3 m4 = do { x1 <- m1; x2 <- m2; x3 <- m3; x4 <- m4; return (f x1 x2 x3 x4) }
+
+liftM5 :: Monad m => (a -> b -> c -> d -> e -> r) -> m a -> m b -> m c -> m d -> m e -> m r
+liftM5 f m1 m2 m3 m4 m5 =
+  do { x1 <- m1; x2 <- m2; x3 <- m3; x4 <- m4; x5 <- m5; return (f x1 x2 x3 x4 x5) }
