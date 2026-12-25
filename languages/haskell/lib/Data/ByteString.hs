@@ -66,7 +66,9 @@ module Data.ByteString
   , group
   , groupBy
   , inits
+  , initsNE
   , tails
+  , tailsNE
   , stripPrefix
   , stripSuffix
   , split
@@ -395,10 +397,20 @@ groupBy k b = case uncons b of
     in take n b : groupBy k (drop n b)
 
 inits :: ByteString -> [ByteString]
-inits b = [take n b | n <- [0 .. length b]]
+inits b = case initsNE b of
+  x :| xs -> x : xs
+
+initsNE :: ByteString -> NonEmpty ByteString
+initsNE b = b `seq` (empty :| [take n b | n <- [1 .. length b]])
 
 tails :: ByteString -> [ByteString]
-tails b = [drop n b | n <- [0 .. length b]]
+tails b = case tailsNE b of
+  x :| xs -> x : xs
+
+tailsNE :: ByteString -> NonEmpty ByteString
+tailsNE b
+  | null b = empty :| []
+  | otherwise = b :| tails (drop 1 b)
 
 index :: ByteString -> Int -> Word8
 index b n

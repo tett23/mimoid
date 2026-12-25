@@ -49,6 +49,7 @@ module Data.ByteString.Lazy.Char8
   , indexMaybe
   , init
   , inits
+  , initsNE
   , intercalate
   , intersperse
   , isPrefixOf
@@ -97,6 +98,7 @@ module Data.ByteString.Lazy.Char8
   , stripSuffix
   , tail
   , tails
+  , tailsNE
   , take
   , takeEnd
   , takeWhile
@@ -126,8 +128,8 @@ import qualified Data.ByteString as B
 import Data.ByteString.Internal (c2w, isSpaceWord8, readBounded, readDigits, w2c)
 import Data.ByteString.Lazy
   ( append, compareLength, concat, copy, cycle, drop, dropEnd, empty, fromChunks, group
-  , hPut, init, inits, intercalate, isPrefixOf, isSuffixOf, length, null, reverse, splitAt
-  , stripPrefix, stripSuffix, tail, tails, take, takeEnd, toChunks, transpose
+  , hPut, init, inits, initsNE, intercalate, isPrefixOf, isSuffixOf, length, null, reverse, splitAt
+  , stripPrefix, stripSuffix, tail, tails, tailsNE, take, takeEnd, toChunks, transpose
   )
 import qualified Data.ByteString.Lazy as L
 import Data.ByteString.Lazy.Internal
