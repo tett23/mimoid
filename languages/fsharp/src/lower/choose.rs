@@ -88,8 +88,12 @@ impl LowerCtx {
 
     /// The type that the inference found for `node`, when every part of it is known.
     pub(super) fn type_at(&self, node: &CstNode) -> Option<Ty> {
+        self.type_at_place(place_of(node))
+    }
+
+    pub(super) fn type_at_place(&self, place: Place) -> Option<Ty> {
         let table = self.env.inference.tables.get(self.input_index)?;
-        let ty = table.get(place_of(node))?;
+        let ty = table.get(place)?;
         is_determined(ty).then(|| ty.clone())
     }
 

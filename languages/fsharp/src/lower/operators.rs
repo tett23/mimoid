@@ -10,7 +10,7 @@ use super::{
 use crate::number::Number;
 use crate::typeck::{CHAR, FLOAT, FLOAT32, STRING, core_of, integer_size, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
-use mimoid_lang_common::ir::{app, call_closure, int, prim};
+use mimoid_lang_common::ir::{app, call_closure, int, prim, unsupported as stop};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,8 +224,19 @@ impl LowerCtx {
                 Ok(self.combine_fs_compare(l, op, r))
             }
             "+" | "-" | "*" | "/" | "%" => {
-                self.check_number(op, &l)?;
-                self.check_number(op, &r)?;
+                let checked = self
+                    .check_number(op, &l)
+                    .and_then(|()| self.check_number(op, &r));
+                if let Err(why) = checked {
+                    // F# rejects operands of two types. A program whose types are wrong is still
+                    // compiled (ADR 0303, I4), so it stops where it computes the value.
+                    return match (&l.ty, &r.ty) {
+                        (Some(a), Some(b)) if a != b => {
+                            Ok(TypedExpr::scalar(stop(&mut self.fresh, &why)))
+                        }
+                        _ => Err(why),
+                    };
+                }
                 let single = self.has_single_operands(op, &l, &r)?;
                 let e = self.arithmetic(l, op, r);
                 Ok(if single {

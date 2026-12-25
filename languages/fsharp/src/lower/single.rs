@@ -22,6 +22,8 @@ impl LowerCtx {
         match &x.ty {
             Some(ty) => Ok(*ty == Ty::con(FLOAT32)),
             // The embedded library is lowered without its types. It has no `float32`.
+            // `compile_source` may be called without the inference.
+            None if self.env.inference.tables.get(self.input_index).is_none() => Ok(false),
             None if x.is_float && !self.is_stdlib_unit => Err(undetermined(operation)),
             None => Ok(false),
         }
