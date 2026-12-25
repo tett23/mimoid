@@ -17,6 +17,7 @@ languages/emet/lib/build.rs
 languages/emet/lib/LICENSE
 languages/emet/lib/.fetched-rev
 languages/emet/lib/target/
+languages/idris2/.std-libs/
 languages/*/.official-tests/
 languages/*/.popular-libs
 languages/*/.popular-libs/

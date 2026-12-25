@@ -139,6 +139,8 @@ jobs:
           PEG_HS_SRC: ${{ github.workspace }}/_peg-hs
           PEG_HS_ALLOW_UNPINNED: '1'
         run: sh scripts/fetch-libpeghs.sh
+      - name: Fetch Idris 2 stdlib
+        run: sh scripts/fetch-lang-libs.sh idris2-std
       - name: Test languages crates against peg-hs HEAD
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
