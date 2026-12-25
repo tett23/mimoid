@@ -3798,10 +3798,9 @@ impl LowerCtx {
                     let args = [arr, idx, rhs].map(TypedExpr::scalar).to_vec();
                     return self.lower_ocaml_call(node, &path, &[], args, env, scope);
                 }
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArraySet,
-                    vec![arr, idx, rhs],
-                )));
+                return Ok(TypedExpr::scalar(
+                    self.checked_access("%array_safe_set", vec![arr, idx, rhs]),
+                ));
             }
             if let Some(sd) = se.child_rule("SimpleDot")
                 && let Some(base_sd) = sd.child_rule("SimpleDot")
@@ -5652,10 +5651,9 @@ impl LowerCtx {
                         let_in(&sv, base.expr, e),
                     )));
                 }
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArrayGet,
-                    vec![base.expr, idx],
-                )));
+                return Ok(TypedExpr::scalar(
+                    self.checked_access("%array_safe_get", vec![base.expr, idx]),
+                ));
             }
             if let Some(ll) = sd.child_rule("LabelLongident") {
                 let label = label_path(ll);
@@ -5680,6 +5678,17 @@ impl LowerCtx {
             return self.lower_simple_atom(sa, env, scope);
         }
         Ok(self.unknown_expr("expression", sd))
+    }
+
+    /// The primitive `name` of `args`, which are computed in order before the index is checked.
+    fn checked_access(&mut self, name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+        let vars: Vec<String> = args.iter().map(|_| self.fresh.fresh("_aa")).collect();
+        let params: Vec<FrontendExpr> = vars.iter().map(var).collect();
+        let access = externs::lookup(name).expect("array primitive")(&mut self.fresh, &params);
+        vars.into_iter()
+            .zip(args)
+            .rev()
+            .fold(access, |body, (v, arg)| let_in(v, arg, body))
     }
 
     fn lower_bigarray_indices(

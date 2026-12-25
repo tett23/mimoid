@@ -173,7 +173,8 @@ fn checked_range(
     body: FrontendExpr,
 ) -> FrontendExpr {
     let oob = if width == 1 {
-        or(p2(PrimOp::Lt, i.clone(), int(0)), p2(PrimOp::Ge, i, len))
+        // A negative index is a large unsigned one.
+        p2(PrimOp::UGe, i, len)
     } else {
         or(
             p2(PrimOp::Lt, i.clone(), int(0)),
