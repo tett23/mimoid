@@ -208,3 +208,11 @@ main = do
 fn adr0205_a2_unboxed_public_names_have_the_types_of_ghc() {
     assert_output(include_str!("fixtures/array/names-unboxed.hs"), "names\n");
 }
+
+#[test]
+fn adr0205_i1_arrays_can_be_read() {
+    assert_output(
+        include_str!("fixtures/array/read.hs"),
+        include_str!("fixtures/array/read.txt"),
+    );
+}
