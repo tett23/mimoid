@@ -1652,6 +1652,11 @@ const EFFECTS_WITH_C: &[(&str, &str)] = &[
     ("rt_env_into", "lookupEnv or getEnv"),
     ("rt_thread_fork", "forkIO or forkFinally"),
     ("rt_thread_delay", "threadDelay"),
+    ("rt_proc_spawn", "createProcess"),
+    ("rt_proc_wait", "waitForProcess"),
+    ("rt_proc_signal", "terminateProcess"),
+    ("rt_pipe", "createPipe"),
+    ("rt_getpid", "getCurrentPid"),
 ];
 
 /// Refuses an executable without C whose program needs an effect that only the C host has.

@@ -1,0 +1,37 @@
+(ExitSuccess,True)
+Just ExitSuccess
+Nothing
+(ExitFailure 2,True)
+Just (ExitFailure 2)
+Nothing
+(ExitFailure 44,True)
+Just (ExitFailure 44)
+Nothing
+(ExitFailure (-9),True)
+Just (ExitFailure (-9))
+Nothing
+Nothing
+True
+[ExitFailure 7,ExitFailure 7]
+ExitFailure (-15)
+(True,"nope-xyz")
+(True,"true")
+callProcess: sh "-c" "exit 2" (exit 2): failed
+callCommand: exit 3 (exit 3): failed
+readCreateProcess: sh "-c" "exit 4" (exit 4): failed
+system: invalid argument (null command)
+ExitFailure 5
+ExitFailure 6
+ExitFailure 8
+λx
+(968895,True)
+""
+(ExitFailure 9,"in","err\n")
+/
+1x y
+y
+ExitFailure (-13)
+CreateProcess {cmdspec = RawCommand "a" ["b c"], cwd = Nothing, env = Nothing, std_in = Inherit, std_out = Inherit, std_err = Inherit, close_fds = False, create_group = False, delegate_ctlc = False, detach_console = False, create_new_console = False, new_session = False, child_group = Nothing, child_user = Nothing, use_process_jobs = False}
+False
+a.sh '' 'b c' 'it'\''s' d-e_f,g/h
+True

@@ -41,7 +41,7 @@ use mimoid::frontend_ir::{
 };
 use mimoid::mcore::{CafDecl, OriginId, Purity, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
-use mimoid_lang_common::cli::{THREAD_ENTRY, thread_effect_without_threads};
+use mimoid_lang_common::cli::{THREAD_ENTRY, system_effect_without_c};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
@@ -2492,6 +2492,16 @@ const HOST_IO: &[HostIo] = {
             "rt_thread_delay",
             &[I],
         ),
+        host_io("procSpawn", "_hs_io_proc_spawn", "rt_proc_spawn", &[P, P]),
+        host_io("procWait", "_hs_io_proc_wait", "rt_proc_wait", &[I, I]),
+        host_io(
+            "procSignal",
+            "_hs_io_proc_signal",
+            "rt_proc_signal",
+            &[I, I],
+        ),
+        host_io("pipe", "_hs_io_pipe", "rt_pipe", &[P]),
+        host_io("getPid", "_hs_io_getpid", "rt_getpid", &[]),
     ]
 };
 
@@ -2520,10 +2530,11 @@ const RC_WRONG_WAY: i64 = -10;
 /// The body of the helper of `op` in a program whose handles do not change: none that opens or
 /// closes a handle needs a check of the host, and none that sets an encoding has another than
 /// `utf8` (ADR 0196). A program that starts no thread, or that has `exports` and so becomes a
-/// library, is the only thread (ADR 0216).
+/// library, is the only thread, and a library has no processes (ADR 0216).
 fn body_without_host(op: &str, reachable: &BTreeSet<String>, exports: bool) -> Option<E> {
-    if (exports || (op != "rt_thread_delay" && !reachable.contains(THREAD_FORK)))
-        && let Some(n) = thread_effect_without_threads(op)
+    let needs_threads = op.starts_with("rt_thread_") && op != "rt_thread_delay";
+    if (exports || (needs_threads && !reachable.contains(THREAD_FORK)))
+        && let Some(n) = system_effect_without_c(op)
     {
         return Some(int(n));
     }
@@ -2532,7 +2543,14 @@ fn body_without_host(op: &str, reachable: &BTreeSet<String>, exports: bool) -> O
     match op {
         "rt_handle_encoding" if !reachable.contains("_hs_io_handle_set_encoding") => Some(int(0)),
         "rt_hcheck"
-            if !reachable.contains("_hs_io_hopen") && !reachable.contains("_hs_io_hclose") =>
+            if ![
+                "_hs_io_hopen",
+                "_hs_io_hclose",
+                "_hs_io_proc_spawn",
+                "_hs_io_pipe",
+            ]
+            .iter()
+            .any(|helper| reachable.contains(*helper)) =>
         {
             // The number of the way that the handle does not have.
             let wrong = |n: i64| if_else(is(n, force(var("a1"))), int(RC_WRONG_WAY), int(0));

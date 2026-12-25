@@ -293,6 +293,7 @@ data IOErrorType
   | ResourceVanished
   | UnsupportedOperation
   | UserError
+  | OtherError
 
 tagIOErrorType :: IOErrorType -> Int
 tagIOErrorType e = case e of
@@ -307,7 +308,8 @@ tagIOErrorType e = case e of
   PermissionError -> 8
   ResourceVanished -> 9
   UnsupportedOperation -> 10
-  _ -> 11
+  UserError -> 11
+  _ -> 12
 
 instance Eq IOErrorType where
   a == b = tagIOErrorType a == tagIOErrorType b
@@ -328,7 +330,8 @@ instance Show IOErrorType where
     PermissionError -> prim'strPack "permission denied"
     ResourceVanished -> prim'strPack "resource vanished"
     UnsupportedOperation -> prim'strPack "unsupported operation"
-    UserError -> prim'strPack "user error"))
+    UserError -> prim'strPack "user error"
+    OtherError -> prim'strPack "failed"))
 
 -- The kind, the function, the description, the handle and the file.
 data IOException = IOException IOErrorType String String (Maybe Handle) (Maybe FilePath)

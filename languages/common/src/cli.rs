@@ -112,12 +112,26 @@ fn thread_function(op: &str) -> Option<&'static str> {
     })
 }
 
-/// What a program sees in an environment where no thread can start: `rt_thread_fork` and
-/// `rt_thread_delay` are not supported, and nothing can wake the only thread (ADR 0216).
-#[must_use]
-pub fn thread_effect_without_threads(op: &str) -> Option<i64> {
+/// The function of `processes.c` that carries out the host effect `op` (ADR 0216).
+fn process_function(op: &str) -> Option<&'static str> {
     Some(match op {
-        "rt_thread_fork" | "rt_thread_delay" => -3,
+        "rt_proc_spawn" => "p_spawn",
+        "rt_proc_wait" => "p_wait",
+        "rt_proc_signal" => "p_signal",
+        "rt_pipe" => "p_pipe",
+        "rt_getpid" => "p_getpid",
+        _ => return None,
+    })
+}
+
+/// What a program sees in an environment that has no threads and processes: the functions that
+/// make or end one and `rt_thread_delay` are not supported, and nothing can wake the only thread
+/// (ADR 0216).
+#[must_use]
+pub fn system_effect_without_c(op: &str) -> Option<i64> {
+    Some(match op {
+        "rt_thread_fork" | "rt_thread_delay" | "rt_proc_spawn" | "rt_proc_wait"
+        | "rt_proc_signal" | "rt_pipe" | "rt_getpid" => -3,
         "rt_thread_self" => 1,
         "rt_thread_park" => -1,
         "rt_thread_unpark" | "rt_thread_yield" => 0,
@@ -125,13 +139,12 @@ pub fn thread_effect_without_threads(op: &str) -> Option<i64> {
     })
 }
 
-/// Replaces the effects of threads in `module` with [`thread_effect_without_threads`]: only an
-/// executable that is linked with C has threads. With `keep_delay`, the program can still sleep
+/// Replaces the effects of threads and processes in `module` with [`system_effect_without_c`]: only an
+/// executable that is linked with C has them. With `keep_delay`, the program can still sleep
 /// (ADR 0216).
-pub fn remove_thread_effects(module: &mut FrontendCoreModule, keep_delay: bool) {
-    let constant = |op: &str| {
-        thread_effect_without_threads(op).filter(|_| !keep_delay || op != "rt_thread_delay")
-    };
+pub fn remove_system_effects(module: &mut FrontendCoreModule, keep_delay: bool) {
+    let constant =
+        |op: &str| system_effect_without_c(op).filter(|_| !keep_delay || op != "rt_thread_delay");
     if !module
         .host_effects
         .iter()
@@ -190,12 +203,12 @@ fn link_with_c(
     let module = if artifact == CArtifact::Exe {
         own = executable_module(module, c)?;
         if base.target.as_str().contains("windows") {
-            remove_thread_effects(&mut own, false);
+            remove_system_effects(&mut own, false);
         }
         &own
     } else {
         own = module.clone();
-        remove_thread_effects(&mut own, false);
+        remove_system_effects(&mut own, false);
         &own
     };
     let needs_host = !module.host_effects.is_empty() || *c != CLink::default();
@@ -248,6 +261,10 @@ fn link_with_c(
     let mut needs_handles = false;
     let has_effect = |op: &str| module.host_effects.iter().any(|h| h.op == op);
     let has_threads = has_effect("rt_thread_fork");
+    let has_processes = module
+        .host_effects
+        .iter()
+        .any(|h| process_function(&h.op).is_some());
     let sleeps = has_threads || has_effect("rt_thread_delay");
     for (idx, he) in module.host_effects.iter().enumerate() {
         match he.op.as_str() {
@@ -404,7 +421,10 @@ fn link_with_c(
                     dispatch_arms.push_str(&format!(
                         "    if (op_id == {idx}) {{ t_sleep(argv[0]); return 0; }}\n"
                     ));
-                } else if let Some(n) = thread_effect_without_threads(op) {
+                } else if let Some(f) = process_function(op) {
+                    needs_handles = true;
+                    dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {f}(argv);\n"));
+                } else if let Some(n) = system_effect_without_c(op) {
                     dispatch_arms.push_str(&format!("    if (op_id == {idx}) return {n};\n"));
                 } else if let Some(f) = handle_function(op) {
                     needs_handles = true;
@@ -426,6 +446,7 @@ fn link_with_c(
         (sleeps, include_str!("sleep.c")),
         (has_threads, include_str!("threads.c")),
         (needs_handles, include_str!("handles.c")),
+        (has_processes, include_str!("processes.c")),
     ] {
         if used {
             parts.push('\n');
@@ -451,6 +472,15 @@ fn link_with_c(
     } else {
         ("", "")
     };
+    // `posix_spawn_file_actions_addchdir_np` of glibc and musl needs _GNU_SOURCE.
+    let (gnu_source, process_headers) = if has_processes {
+        (
+            "#define _GNU_SOURCE\n",
+            "#include <signal.h>\n#include <spawn.h>\n#include <sys/wait.h>\n",
+        )
+    } else {
+        ("", "")
+    };
     let keep_arguments = if needs_handles {
         "    h_argc = argc;\n    h_argv = argv;\n"
     } else {
@@ -468,9 +498,9 @@ fn link_with_c(
             .to_owned(),
     };
     let c_src = format!(
-        r#"#include <stdint.h>
+        r#"{gnu_source}#include <stdint.h>
 #include <stdio.h>
-{signal_header}{extra_headers}
+{signal_header}{extra_headers}{process_headers}
 {flushes}{threads}{parts}
 extern void __mimoid_set_host_ctx(void *user_data, void *dispatch_fn);
 {protos}
@@ -1177,7 +1207,7 @@ where
     };
     if !has_threads {
         let sleeps = emit == OutputEmit::Exe && target == TargetTriple::Wasm32Wasip1;
-        remove_thread_effects(&mut linked, sleeps);
+        remove_system_effects(&mut linked, sleeps);
     }
 
     if matches!(
