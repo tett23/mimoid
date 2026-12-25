@@ -1,0 +1,305 @@
+//! The operators. An operator is, in this order, a function that the inputs define, a member of
+//! the type of an operand, or the operation of F# that the types of the operands choose. Anything
+//! else is an error at the operator.
+
+use super::choose::library;
+use super::{
+    Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, promote_if_needed,
+    tuple_ctor_for_len,
+};
+use crate::typeck::{CHAR, FLOAT, INT, STRING, is_integer};
+use mimoid::frontend_ir::{FrontendExpr, PrimOp};
+use mimoid_lang_common::ir::{app, call_closure, int, prim};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The operators that the embedded library defines. The lowering has their operations.
+const LIBRARY_OPERATORS: [&str; 4] = ["(|>)", "(<|)", "(>>)", "(<<)"];
+
+/// The name of the function that a prefix operator calls: `(~-)` for `-`, and `(!!)` for `!!`.
+pub(crate) fn prefix_name(op: &str) -> String {
+    if op.starts_with(['!', '~']) {
+        format!("({op})")
+    } else {
+        format!("(~{op})")
+    }
+}
+
+/// The name `(op)` of the operator that a binding, a pattern or an expression has in parentheses,
+/// without the spaces of the source.
+pub(crate) fn operator_name(n: &CstNode) -> Option<String> {
+    let op = n.child_rule("OpName")?;
+    Some(format!("({})", op.collect_text().trim()))
+}
+
+fn unresolved(name: &str) -> String {
+    format!("unresolved name `{name}`")
+}
+
+fn undetermined(op: &str) -> String {
+    format!("cannot determine the type for `{op}`")
+}
+
+fn unsupported(op: &str, ty: &Ty) -> String {
+    format!("unsupported operator `{op}` for the type `{ty}`")
+}
+
+impl LowerCtx {
+    /// The definition of the operator `name` outside the local variables that is in scope at
+    /// `node`. A definition of this file is in scope after its end, or from its start with `rec`.
+    pub(super) fn operator_definition(&self, name: &str, node: &CstNode) -> Option<Resolved> {
+        self.resolve_name(&[name.to_owned()]).filter(|r| {
+            self.operator_starts
+                .get(r.symbol())
+                .is_none_or(|start| *start <= node.span.start.offset)
+        })
+    }
+
+    /// Whether the inputs define the operator `name` outside the local variables at `node`.
+    pub(crate) fn defines_operator(&self, name: &str, node: &CstNode) -> bool {
+        !self.is_stdlib_unit
+            && self.operator_definition(name, node).is_some_and(|r| {
+                !(LIBRARY_OPERATORS.contains(&name) && r.symbol() == library(name))
+            })
+    }
+
+    /// `l op r` for the operator at `op_n`.
+    pub(super) fn binary_operator(
+        &mut self,
+        op_n: &CstNode,
+        l: TypedExpr,
+        r: TypedExpr,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let text = op_n.collect_text();
+        let op = text.trim();
+        let name = format!("({op})");
+        if env.contains_key(&name) || self.defines_operator(&name, op_n) {
+            return self.call_operator(op_n, name, vec![l, r], env, scope);
+        }
+        self.operate(op, l, r).map_err(|why| error_at(op_n, &why))
+    }
+
+    /// `op x` for the prefix operator at `op_n`.
+    pub(super) fn prefix_operator(
+        &mut self,
+        op_n: &CstNode,
+        x: TypedExpr,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let text = op_n.collect_text();
+        let op = text.trim();
+        let name = prefix_name(op);
+        if env.contains_key(&name) || self.defines_operator(&name, op_n) {
+            return self.call_operator(op_n, name, vec![x], env, scope);
+        }
+        self.operate_prefix(op, x)
+            .map_err(|why| error_at(op_n, &why))
+    }
+
+    /// Call the function `name` that the inputs define. It may take fewer parameters than `args`
+    /// and return a function.
+    fn call_operator(
+        &mut self,
+        node: &CstNode,
+        name: String,
+        mut args: Vec<TypedExpr>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let path = [name];
+        let arity = match env.get(&path[0]) {
+            Some(Binding::LocalFn { arity, .. }) => *arity,
+            Some(_) => args.len(),
+            None => match self.resolve_name(&path) {
+                Some(Resolved::Func { arity, .. }) => arity,
+                _ => args.len(),
+            },
+        };
+        let rest = args.split_off(arity.min(args.len()));
+        let e = self.lower_fsharp_call(node, &path, args, env, scope)?;
+        if rest.is_empty() {
+            return Ok(e);
+        }
+        let rest = rest.into_iter().map(|a| a.expr).collect();
+        Ok(TypedExpr::scalar(call_closure(e.expr, rest)))
+    }
+
+    /// The operator `op` in parentheses, as a value.
+    pub(super) fn operator_value(
+        &mut self,
+        node: &CstNode,
+        op: &str,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<TypedExpr, String> {
+        let name = format!("({op})");
+        if let Some(b) = env.get(&name) {
+            return Ok(self.eval_binding(b));
+        }
+        let ty = self.type_at(node);
+        if !self.defines_operator(&name, node)
+            && let Some(ty) = &ty
+            && let Some(f) = self.function_value(op, ty)
+        {
+            return Ok(f);
+        }
+        if let Some(r) = self.operator_definition(&name, node) {
+            return Ok(self.resolved_value(r));
+        }
+        let why = ty.map_or_else(|| undetermined(op), |ty| unsupported(op, &ty));
+        Err(error_at(node, &why))
+    }
+
+    /// The call of the static member `name` that the type of one of `args` declares.
+    fn member_operator(&mut self, name: &str, args: &[&TypedExpr]) -> Option<TypedExpr> {
+        let (sym, arity) = args.iter().find_map(|a| {
+            let info = self.lookup_type_info(a.type_name.as_deref()?)?;
+            let (sym, arity, _, is_static) = info.methods.get(name)?;
+            is_static.then(|| (sym.clone(), *arity))
+        })?;
+        let mut values: Vec<FrontendExpr> = args.iter().map(|a| a.expr.clone()).collect();
+        if arity == 1 && values.len() > 1 {
+            let (tag, ctor) = tuple_ctor_for_len(values.len(), &mut self.ctors.borrow_mut());
+            values = vec![make_con(tag, ctor, values)];
+        }
+        let result = self.lookup_ret_type(&sym);
+        Some(TypedExpr::scalar(app(sym, values)).with_type_name(result))
+    }
+
+    /// `l op r` for an operator that the inputs do not define as a function. The error does not
+    /// say where the operator is.
+    pub(super) fn operate(
+        &mut self,
+        op: &str,
+        l: TypedExpr,
+        r: TypedExpr,
+    ) -> Result<TypedExpr, String> {
+        let name = format!("({op})");
+        if let Some(e) = self.member_operator(&name, &[&l, &r]) {
+            return Ok(e);
+        }
+        match op {
+            "|>" | "<|" | ">>" | "<<" | "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
+                Ok(self.combine_fs_compare(l, op, r))
+            }
+            "+" | "-" | "*" | "/" | "%" => {
+                self.check_number(op, &l)?;
+                self.check_number(op, &r)?;
+                Ok(self.arithmetic(l, op, r))
+            }
+            "&&&" | "|||" | "^^^" | "<<<" | ">>>" => self.bit_operation(op, l, r),
+            "**" => {
+                if !l.is_float && !r.is_float {
+                    let ty = l.ty.or(r.ty);
+                    return Err(ty.map_or_else(|| undetermined(op), |ty| unsupported(op, &ty)));
+                }
+                let args = [l, r].map(|e| promote_if_needed(e.expr, e.is_float, true));
+                Ok(TypedExpr::float(app(library("__power"), args.to_vec())))
+            }
+            _ => Err(unresolved(&name)),
+        }
+    }
+
+    /// `op x` for an operator that the inputs do not define as a function.
+    pub(super) fn operate_prefix(&mut self, op: &str, x: TypedExpr) -> Result<TypedExpr, String> {
+        let name = prefix_name(op);
+        if let Some(e) = self.member_operator(&name, &[&x]) {
+            return Ok(e);
+        }
+        match name.as_str() {
+            "(~-)" => {
+                self.check_number("-", &x)?;
+                Ok(if x.is_float {
+                    TypedExpr::float(prim(PrimOp::FNeg, vec![x.expr]))
+                } else {
+                    TypedExpr::scalar(prim(PrimOp::Neg, vec![x.expr]))
+                })
+            }
+            "(~+)" => {
+                self.check_number("+", &x)?;
+                Ok(x)
+            }
+            "(~~~)" => {
+                let ty = x.ty.ok_or_else(|| undetermined(op))?;
+                let (bits, signed) = self.integer_size(&ty).ok_or_else(|| unsupported(op, &ty))?;
+                let e = if signed || bits == 64 {
+                    prim(PrimOp::BitNot, vec![x.expr])
+                } else {
+                    prim(PrimOp::BitXor, vec![x.expr, int((1 << bits) - 1)])
+                };
+                Ok(TypedExpr::scalar(e).of_type(&ty))
+            }
+            _ => Err(unresolved(&name)),
+        }
+    }
+
+    /// An error when the type of `e` is known and has no arithmetic.
+    fn check_number(&self, op: &str, e: &TypedExpr) -> Result<(), String> {
+        let Some(ty) = &e.ty else {
+            return Ok(());
+        };
+        let is_text = [STRING, CHAR].iter().any(|t| *ty == Ty::con(t));
+        if *ty == Ty::con(FLOAT) || (op == "+" && is_text) || self.integer_size(ty).is_some() {
+            Ok(())
+        } else {
+            Err(unsupported(op, ty))
+        }
+    }
+
+    /// The number of bits of the integers of the type `ty`, and whether they have a sign. The
+    /// values of an enumeration are of the type `int`.
+    fn integer_size(&self, ty: &Ty) -> Option<(u32, bool)> {
+        let Ty::Con(con) = ty else {
+            return None;
+        };
+        match con.as_str() {
+            "sbyte" => Some((8, true)),
+            "byte" => Some((8, false)),
+            "int16" => Some((16, true)),
+            "uint16" => Some((16, false)),
+            INT | "enum" => Some((32, true)),
+            "uint32" => Some((32, false)),
+            "int64" | "nativeint" => Some((64, true)),
+            "uint64" | "unativeint" => Some((64, false)),
+            _ => self.is_enumeration(ty).then_some((32, true)),
+        }
+    }
+
+    /// `l op r` for an operator on the bits of integers. The values of a type are in its range,
+    /// so only `<<<` can leave it.
+    fn bit_operation(&self, op: &str, l: TypedExpr, r: TypedExpr) -> Result<TypedExpr, String> {
+        let is_shift = matches!(op, "<<<" | ">>>");
+        let ty = if is_shift { l.ty } else { l.ty.or(r.ty) };
+        let ty = ty.ok_or_else(|| undetermined(op))?;
+        let (bits, signed) = self
+            .integer_size(&ty)
+            .filter(|_| !is_shift || is_integer(&ty))
+            .ok_or_else(|| unsupported(op, &ty))?;
+        let (x, y) = (l.expr, r.expr);
+        // A shift takes the count modulo the number of bits.
+        let count = |y| prim(PrimOp::BitAnd, vec![y, int(i64::from(bits) - 1)]);
+        let e = match op {
+            "&&&" => prim(PrimOp::BitAnd, vec![x, y]),
+            "|||" => prim(PrimOp::BitOr, vec![x, y]),
+            "^^^" => prim(PrimOp::BitXor, vec![x, y]),
+            ">>>" if signed => prim(PrimOp::AShr, vec![x, count(y)]),
+            ">>>" => prim(PrimOp::LShr, vec![x, count(y)]),
+            _ => {
+                let shifted = prim(PrimOp::Shl, vec![x, count(y)]);
+                let unused = int(64 - i64::from(bits));
+                match (bits, signed) {
+                    (64, _) => shifted,
+                    (_, false) => prim(PrimOp::BitAnd, vec![shifted, int((1 << bits) - 1)]),
+                    (_, true) => {
+                        let high = prim(PrimOp::Shl, vec![shifted, unused.clone()]);
+                        prim(PrimOp::AShr, vec![high, unused])
+                    }
+                }
+            }
+        };
+        Ok(TypedExpr::scalar(e).of_type(&ty))
+    }
+}

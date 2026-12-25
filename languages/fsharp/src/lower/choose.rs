@@ -50,7 +50,7 @@ const UNORDERED: i64 = i64::MIN;
 const MAX_COMPARED_TYPES: usize = 100;
 
 /// A function of the embedded library that only the lowering calls.
-fn library(name: &str) -> String {
+pub(super) fn library(name: &str) -> String {
     qualified_symbol(&ModulePath::from_dotted("Operators"), name)
 }
 
@@ -182,11 +182,12 @@ impl LowerCtx {
             .collect();
         let body = match (name, values.as_slice()) {
             ("compare" | "min" | "max", [l, r]) => self.choose_order(name, l, r)?.expr,
-            ("+" | "-" | "*" | "/" | "%", [l, r]) => {
-                self.arithmetic(l.clone(), name, r.clone()).expr
-            }
-            ("=" | "<>" | "<" | "<=" | ">" | ">=" | "&&" | "||", [l, r]) => {
-                self.combine_fs_compare(l.clone(), name, r.clone()).expr
+            ("&&", [l, r]) => and(l.expr.clone(), r.expr.clone()),
+            ("||", [l, r]) => if_else(l.expr.clone(), bool_lit(true), r.expr.clone()),
+            ("@", [l, r]) => self.inline_list_append(l.clone(), r.clone()).expr,
+            ("~-" | "~+" | "~~~", [x]) => self.operate_prefix(name, x.clone()).ok()?.expr,
+            (op, [l, r]) if !op.starts_with(|c: char| c.is_alphanumeric() || c == '_') => {
+                self.operate(op, l.clone(), r.clone()).ok()?.expr
             }
             ("string" | "int" | "float" | "abs" | "round", [_]) => {
                 self.lower_builtin_call(&[name.to_owned()], values).expr
@@ -311,6 +312,12 @@ impl LowerCtx {
                 )
             }
         })
+    }
+
+    /// Whether `ty` is an enumeration, whose values are integers.
+    pub(super) fn is_enumeration(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Con(c) if self.env.inference.data.contains_key(c))
+            && matches!(self.shape(ty), Some(Shape::Integer))
     }
 
     /// Whether the values of `ty` and of the types inside it are compared here.
