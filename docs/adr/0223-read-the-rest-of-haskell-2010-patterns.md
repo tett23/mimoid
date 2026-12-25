@@ -1,6 +1,6 @@
 # ADR 0223: Haskell 2010 の遅延パターン、中置の構築子、残りのパターンの構文を読む
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
