@@ -1,0 +1,7 @@
+98901
+True
+Right True
+Left (0,"not enough bytes")
+Left (1,"Could not map value 7 to Bool")
+error: Could not map value 7 to Bool
+True

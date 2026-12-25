@@ -523,6 +523,25 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
+    ("Data.Binary", include_str!("../lib/Data/Binary.hs")),
+    (
+        "Data.Binary.Builder",
+        include_str!("../lib/Data/Binary/Builder.hs"),
+    ),
+    (
+        "Data.Binary.Class",
+        include_str!("../lib/Data/Binary/Class.hs"),
+    ),
+    (
+        "Data.Binary.FloatCast",
+        include_str!("../lib/Data/Binary/FloatCast.hs"),
+    ),
+    ("Data.Binary.Get", include_str!("../lib/Data/Binary/Get.hs")),
+    (
+        "Data.Binary.Get.Internal",
+        include_str!("../lib/Data/Binary/Get/Internal.hs"),
+    ),
+    ("Data.Binary.Put", include_str!("../lib/Data/Binary/Put.hs")),
     ("Data.Fixed", include_str!("../lib/Data/Fixed.hs")),
     ("Data.Format", include_str!("../lib/Data/Format.hs")),
     ("Data.Time", include_str!("../lib/Data/Time.hs")),

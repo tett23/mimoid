@@ -1031,6 +1031,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
 | `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
+| `Data.Binary`、`Data.Binary.Get`、`Data.Binary.Put`、`Data.Binary.Builder` | binary 0.8.9.3 のソースから作り、書くバイト列は GHC と同じである（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。扱いは、この表の後に書く。 |
 | `Data.Complex` | base 4.20.2.0 のソースから作り、公開の名前を全て持つ（[ADR 0217](adr/0217-add-haskell-data-complex.md)）。式は GHC と同じで、三角関数や対数を通る値は、最後の桁が GHC と違うことがある。`Data`、`Generic`、`Generic1` のインスタンスは無い。`NFData` のインスタンスは `Control.DeepSeq.Complex` にある。 |
 | `Data.Fixed` | base 4.20.2.0 のソースから `scripts/import-time.sh` で作り、公開の名前を全て持つ（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。`Fixed` と `HasResolution` の引数の種は `Type` だけなので、`Fixed 1000` のように型の数で分解能を書くと、誤りになる。`Data` のインスタンスは無い。 |
 | `Data.Time`、`Data.Time.Calendar`、`Data.Time.Clock`、`Data.Time.LocalTime`、`Data.Time.Format` など | time 1.12.2 の 17 の公開のモジュールを、同じ名前で、そのソースから作る（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。時計と時間帯を読む関数は無い。扱いは、この表の後に書く。 |
@@ -1155,6 +1156,25 @@ ASCII の文字は、表を読まずに答える。
 標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
 名前はコンマで区切って並べられる。
 利用者のソースに書いたこのプラグマは、読み飛ばす。
+
+binary 0.8.9.3 の `Data.Binary` と、その `Get`、`Put`、`Builder` のモジュールは、ソースを前処理し、`scripts/binary.patch` を当てて作る（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。
+`scripts/import-binary.sh` がファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
+`Get` の結果、読んだ位置、失敗の文面と、`Put` が作るバイト列は、GHC 9.10.3 の binary と同じである。
+塊の区切りは、同じとは限らない。
+
+`Binary` のインスタンスには、`put` と `get` の両方を書く。
+GHC と違って、`deriving Generic` をした型の、中身の無い `instance Binary T` は、誤りになる。
+代わりに、`put` で欄を順に書き、`get` で同じ順に読む。
+`Data.Binary.Generic` は無い。
+
+次のものも無い。
+
+- `Data.Tree` の `Tree`、`Fingerprint`、型の実行時の表現、`Option`、`GHC.Generics` の型のインスタンス
+- `Data.Binary.Get.Internal` の `readNWith`
+
+`flush` は、塊を区切らずに何も書かない。
+`Word` と `Int` は、どの対象でも 8 バイトで書く。
+名前が `host` で終わる関数は、どの対象でもリトルエンディアンで読み書きする。
 
 time 1.12.2 の 17 の公開のモジュールは、`Data.Time`、`Data.Time.Calendar`、`Data.Time.Calendar.Easter`、`.Julian`、`.Month`、`.MonthDay`、`.OrdinalDate`、`.Quarter`、`.WeekDate`、`Data.Time.Clock`、`Data.Time.Clock.POSIX`、`.System`、`.TAI`、`Data.Time.Format`、`Data.Time.Format.ISO8601`、`.Internal`、`Data.Time.LocalTime` である（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。
 これらと `Data.Fixed` は、二つのパッケージのソースを前処理し、`scripts/time.patch` を当てて作る。
