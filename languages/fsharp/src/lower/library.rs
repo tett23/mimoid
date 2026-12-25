@@ -5,9 +5,8 @@
 use super::operators::{undetermined, unsupported};
 use super::{
     Binding, LowerCtx, TypedExpr, atomic_base_ident, dot_target_name, error_at, fsharp_core_chunk,
-    map_set_str_variant,
 };
-use crate::typeck::{ARRAY, FLOAT, FLOAT32, LIST, SEQ, STRING, argument_of, is_integer};
+use crate::typeck::{ARRAY, FLOAT, FLOAT32, LIST, SEQ, argument_of, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::infer::{is_determined, place_of};
 use mimoid_lang_common::ir::{
@@ -29,30 +28,35 @@ const MODULES: [&str; 8] = [
     "Set",
 ];
 
-/// The functions of `Map` and `Set` that compare keys.
-const KEYED: [&str; 18] = [
-    "add",
-    "change",
-    "contains",
-    "containsKey",
-    "difference",
-    "find",
-    "intersect",
-    "isSubset",
-    "isSuperset",
-    "maxElement",
-    "minElement",
-    "ofArray",
-    "ofList",
-    "ofSeq",
-    "remove",
-    "tryFind",
-    "union",
-    "unionMany",
+/// The functions of `Map` and `Set` that compare keys. Their first parameter in the embedded
+/// library is the function that compares the keys.
+const KEYED: [&str; 22] = [
+    "Map.add",
+    "Map.change",
+    "Map.containsKey",
+    "Map.find",
+    "Map.ofArray",
+    "Map.ofList",
+    "Map.ofSeq",
+    "Map.remove",
+    "Map.tryFind",
+    "Set.add",
+    "Set.contains",
+    "Set.difference",
+    "Set.intersect",
+    "Set.isSubset",
+    "Set.isSuperset",
+    "Set.map",
+    "Set.ofArray",
+    "Set.ofList",
+    "Set.ofSeq",
+    "Set.remove",
+    "Set.union",
+    "Set.unionMany",
 ];
 
 /// A function of the module that lists, sequences and arrays share.
-fn shared(name: &str) -> String {
+pub(super) fn shared(name: &str) -> String {
     qualified_symbol(&ModulePath::from_dotted("__CoreList"), name)
 }
 
@@ -137,18 +141,15 @@ impl LowerCtx {
             }
             return self.sum(module, &called, name == "sumBy", result).map(Some);
         }
+        if KEYED.contains(&called.as_str()) {
+            return self.keyed(module, name, &params, result).map(Some);
+        }
         let item = |t: &&Ty| {
             [LIST, ARRAY, SEQ]
                 .iter()
                 .find_map(|c| argument_of(t, c).cloned())
         };
         let key = match (module, name) {
-            ("Map" | "Set", _) if KEYED.contains(&name) || called == "Set.map" => {
-                let types = std::iter::once(&result).chain(&params);
-                types
-                    .filter(|t| t.head_con() == Some(module))
-                    .find_map(|t| t.spine().1.first().map(|&key| key.clone()))
-            }
             ("Map" | "Set", _) => None,
             (_, "contains") => params.first().map(|&t| t.clone()),
             (_, "sort" | "sortDescending" | "sortInPlace" | "min" | "max" | "distinct") => {
@@ -166,17 +167,44 @@ impl LowerCtx {
         let Some(key) = key.filter(|key| is_determined(key) && self.needs_comparison(key)) else {
             return Ok(None);
         };
-        if matches!(module, "Map" | "Set") {
-            let symbol = qualified_symbol(&ModulePath::from_dotted(module), name);
-            let of_strings = map_set_str_variant(&symbol)
-                .filter(|_| key == Ty::con(STRING))
-                .and_then(|path| self.resolve_name(&path))
-                .ok_or_else(|| unsupported(&called, &key))?;
-            return Ok(Some(self.resolved_value(of_strings)));
-        }
         self.compare_items(module, name, &key)
             .ok_or_else(|| unsupported(&called, &key))
             .map(Some)
+    }
+
+    /// The function `name` of `Map` or `Set` that compares keys, with the function that compares
+    /// those of its type.
+    fn keyed(
+        &mut self,
+        module: &str,
+        name: &str,
+        params: &[&Ty],
+        result: &Ty,
+    ) -> Result<TypedExpr, String> {
+        let called = format!("{module}.{name}");
+        let is_collection = |t: &&Ty| t.head_con() == Some(module);
+        // The result of `Map.find` may be another map, and that of `Set.map` has other items.
+        let collection = params
+            .last()
+            .copied()
+            .filter(|_| called != "Set.map")
+            .filter(is_collection)
+            .or_else(|| Some(result).filter(is_collection));
+        let key = collection
+            .and_then(|t| t.spine().1.first().map(|&key| key.clone()))
+            .filter(is_determined)
+            .ok_or_else(|| undetermined(&called))?;
+        let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
+        let value = |v: &String| TypedExpr::scalar(var(v)).of_type(&key);
+        let order = self
+            .choose_order("compare", &value(&x), &value(&y))
+            .ok_or_else(|| unsupported(&called, &key))?;
+        let order = self.lift_closure(vec![x, y], order.expr, &BTreeSet::new());
+        let path = [module.to_owned(), name.to_owned()];
+        let function = self
+            .resolve_name(&path)
+            .ok_or_else(|| format!("unresolved name `{called}`"))?;
+        Ok(self.apply_resolved(function, vec![TypedExpr::scalar(order)]))
     }
 
     /// `sum`, or `sumBy` when `is_projected` is set, for items of the type `ty`.
