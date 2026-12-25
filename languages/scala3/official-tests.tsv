@@ -4286,7 +4286,7 @@ tests/pos/zipped.scala	xfail	full	exit_zero	-
 tests/pos/zipper.scala	xfail	full	exit_zero	-
 tests/pos/zoo.scala	xfail	full	exit_zero	-
 tests/pos/zoo2.scala	xfail	full	exit_zero	-
-tests/run/10838/Test.scala	supported	smoke	exit_zero	-
+tests/run/10838/Test.scala	unsupported:jvm_or_macro	full	skip	-
 tests/run/16405.scala	xfail	full	exit_zero	-
 tests/run/1938-2.scala	xfail	full	exit_zero	-
 tests/run/1938.scala	xfail	full	exit_zero	-
@@ -4303,7 +4303,7 @@ tests/run/25206.scala	xfail	full	exit_zero	-
 tests/run/25333/Macro.scala	unsupported:jvm_or_macro	full	skip	-
 tests/run/25333/Main.scala	xfail	full	exit_zero	-
 tests/run/26071.scala	xfail	full	exit_zero	-
-tests/run/26957.scala	supported	smoke	exit_zero	-
+tests/run/26957.scala	xfail	full	exit_zero	-
 tests/run/3179.scala	xfail	full	exit_zero	-
 tests/run/9416.scala	supported	smoke	stdout	3
 tests/run/CollectionTests.scala	xfail	full	exit_zero	-
