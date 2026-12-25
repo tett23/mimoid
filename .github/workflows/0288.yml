@@ -1,0 +1,100 @@
+# ADR 0288 A3: the instructions of parsing the whole base library with the grammars of two commits.
+# Push it on a branch from 2de9393c (or later) to regen/**. Both commits have to be in the history.
+name: Parse cost of ADR 0288
+on:
+  push:
+    branches: ['regen/**']
+permissions:
+  contents: read
+jobs:
+  parse-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+      BEFORE: 45a003ec
+      AFTER: 2de9393c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Install valgrind
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends valgrind
+      - name: Write the two grammars and the program that parses
+        run: |
+          git show "$BEFORE:languages/haskell/grammar/Haskell.hpeg" > "$RUNNER_TEMP/before.hpeg"
+          git show "$AFTER:languages/haskell/grammar/Haskell.hpeg" > "$RUNNER_TEMP/after.hpeg"
+          cat > languages/haskell/examples/parse_library.rs <<'RUST'
+          //! parse_library <grammar> <load|parse>
+          use mimoid_hs::extensions::prepare_library;
+          use mimoid_hs::program::BASE_LIBRARY;
+          use mimoid_lang_common::peghs::PeghsGrammar;
+
+          fn main() -> Result<(), Box<dyn std::error::Error>> {
+              let args: Vec<String> = std::env::args().collect();
+              let grammar = PeghsGrammar::load(&std::fs::read_to_string(&args[1])?, None)?;
+              let mut texts = Vec::new();
+              for (module, source) in BASE_LIBRARY {
+                  texts.push((module, prepare_library(source, false)?.text));
+              }
+              // The first parse also pays for what the library makes once.
+              grammar.parse_raw_cbor_cst_bytes(b"module A where\n")?;
+              let mut bytes = 0;
+              if args[2] == "parse" {
+                  for (module, text) in &texts {
+                      let (rc, tree) = grammar.parse_raw_cbor_cst_bytes(text.as_bytes())?;
+                      if rc != 0 {
+                          return Err(format!("{module}: rc={rc}").into());
+                      }
+                      bytes += tree.len();
+                  }
+              }
+              println!("{} modules, {bytes} bytes of trees", texts.len());
+              Ok(())
+          }
+          RUST
+      - name: Build
+        working-directory: languages/haskell
+        run: cargo +stable build --release --example parse_library
+      - name: Parse without valgrind
+        working-directory: languages/haskell
+        run: |
+          exe=$(find target -type f -path '*release*' -name 'parse_library*' -perm -u+x ! -name '*.d' | head -n 1)
+          test -n "$exe"
+          echo "EXE=$PWD/$exe" >> "$GITHUB_ENV"
+          for g in before after; do time "$exe" "$RUNNER_TEMP/$g.hpeg" parse; done
+      - name: Count the instructions
+        run: |
+          set -o pipefail
+          count() {
+            valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null \
+              "$EXE" "$RUNNER_TEMP/$1.hpeg" "$2" 2> "$1-$2.log" >&2 || { cat "$1-$2.log" >&2; return 1; }
+            sed -n 's/.*I *refs: *\([0-9,]*\).*/\1/p' "$1-$2.log" | tr -d ,
+          }
+          {
+            echo "| grammar | load | load and parse | parse |"
+            echo "| --- | ---: | ---: | ---: |"
+            for g in before after; do
+              load=$(count "$g" load)
+              all=$(count "$g" parse)
+              test -n "$load" && test -n "$all"
+              echo "| $g | $load | $all | $((all - load)) |"
+            done
+          } | tee parse-cost.md
+          cat parse-cost.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: parse-cost
+          path: |
+            parse-cost.md
+            *.log
