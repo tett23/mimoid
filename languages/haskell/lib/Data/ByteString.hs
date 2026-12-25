@@ -129,7 +129,7 @@ import Data.ByteString.Lazy.Internal (fromStrict, toStrict)
 import qualified Data.List as List
 import Data.Word (Word8)
 import GHC.Internal.Handle (Handle, handleNumber, stdin)
-import GHC.Internal.IO (IOMode (..), Prim'Bytes, hGetBytes, hPutBytes, readBytes, withBinaryFile)
+import GHC.Internal.IO (IOMode (..), Prim'Bytes, ensureNotLazy, hGetBytes, hPutBytes, readBytes, withBinaryFile)
 import GHC.Internal.IOError (handleError)
 
 prim'bytesNew :: Int -> IO Bytes
@@ -580,6 +580,7 @@ hGetSome h n =
   if n <= 0
     then return empty
     else do
+      ensureNotLazy "hGetSome" h
       buf <- prim'bytesNew n
       got <- prim'hGetSomeInto (handleNumber h) buf n
       if got < 0
