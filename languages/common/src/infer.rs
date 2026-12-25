@@ -26,6 +26,8 @@ pub struct TypeTable {
     conversions: HashSet<Place>,
     /// The operations that are chosen by type, whose type the inference did not determine.
     pub undetermined: Vec<UndeterminedPlace>,
+    /// The errors that a frontend reports instead of lowering the file: `<line>:<column>: <why>`.
+    pub errors: Vec<String>,
 }
 
 /// An operation that is chosen by type, whose type the inference did not determine.
