@@ -8,7 +8,10 @@ module Foreign.Storable
   ) where
 
 import Data.Bits (shiftR)
+import Data.Functor.Const (Const (..))
+import Data.Functor.Identity (Identity (..))
 import Data.Int (Int16, Int32, Int64, Int8)
+import Data.Ord (Down (..))
 import Data.Ratio (Ratio, denominator, numerator, (%))
 import Data.Word (Word16, Word32, Word64, Word8)
 import GHC.Exts
@@ -179,16 +182,43 @@ instance (Storable a, Integral a) => Storable (Ratio a) where
 
 castRatio :: Ptr (Ratio a) -> Ptr a
 castRatio (Ptr a) = Ptr a
+instance Storable a => Storable (Const a b) where
+  sizeOf (Const x) = sizeOf x
+  alignment (Const x) = alignment x
+  peek p = fmap Const (peek (castPtr p))
+  poke p (Const x) = poke (castPtr p) x
+  peekByteOff p n = fmap Const (peekByteOff p n)
+  pokeByteOff p n (Const x) = pokeByteOff p n x
+
+instance Storable a => Storable (Identity a) where
+  sizeOf (Identity x) = sizeOf x
+  alignment (Identity x) = alignment x
+  peek p = fmap Identity (peek (castPtr p))
+  poke p (Identity x) = poke (castPtr p) x
+  peekByteOff p n = fmap Identity (peekByteOff p n)
+  pokeByteOff p n (Identity x) = pokeByteOff p n x
+
+instance Storable a => Storable (Down a) where
+  sizeOf (Down x) = sizeOf x
+  alignment (Down x) = alignment x
+  peek p = fmap Down (peek (castPtr p))
+  poke p (Down x) = poke (castPtr p) x
+  peekByteOff p n = fmap Down (peekByteOff p n)
+  pokeByteOff p n (Down x) = pokeByteOff p n x
+
 #else
 module Foreign.Storable
   ( Storable (..)
   ) where
 
 import Data.Bits (shiftR)
+import Data.Functor.Const (Const (..))
+import Data.Functor.Identity (Identity (..))
 import Data.Int (Int16, Int32, Int64, Int8)
+import Data.Ord (Down (..))
 import Data.Ratio (Ratio, denominator, numerator, (%))
 import Data.Word (Word16, Word32, Word64, Word8)
-import Foreign.Ptr (Ptr (..), plusPtr)
+import Foreign.Ptr (Ptr (..), castPtr, plusPtr)
 import GHC.Exts
   ( Int (..)
   , readAddrOffAddr#
@@ -328,4 +358,29 @@ instance (Storable a, Integral a) => Storable (Ratio a) where
 
 castRatio :: Ptr (Ratio a) -> Ptr a
 castRatio (Ptr a) = Ptr a
+
+instance Storable a => Storable (Const a b) where
+  sizeOf (Const x) = sizeOf x
+  alignment (Const x) = alignment x
+  peek p = fmap Const (peek (castPtr p))
+  poke p (Const x) = poke (castPtr p) x
+  peekByteOff p n = fmap Const (peekByteOff p n)
+  pokeByteOff p n (Const x) = pokeByteOff p n x
+
+instance Storable a => Storable (Identity a) where
+  sizeOf (Identity x) = sizeOf x
+  alignment (Identity x) = alignment x
+  peek p = fmap Identity (peek (castPtr p))
+  poke p (Identity x) = poke (castPtr p) x
+  peekByteOff p n = fmap Identity (peekByteOff p n)
+  pokeByteOff p n (Identity x) = pokeByteOff p n x
+
+instance Storable a => Storable (Down a) where
+  sizeOf (Down x) = sizeOf x
+  alignment (Down x) = alignment x
+  peek p = fmap Down (peek (castPtr p))
+  poke p (Down x) = poke (castPtr p) x
+  peekByteOff p n = fmap Down (peekByteOff p n)
+  pokeByteOff p n (Down x) = pokeByteOff p n x
+
 #endif

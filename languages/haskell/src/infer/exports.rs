@@ -377,9 +377,9 @@ impl Infer<'_> {
     /// The values that `raw` names. `R.f` in the module `R` is its own `f`.
     pub(super) fn values_named(&self, raw: &str) -> Vec<&Arc<ValInfo>> {
         let own = match split_qual(raw) {
-            Some((q, base)) if q == self.module => self.own_top.get(base),
+            Some((q, base)) if q == self.module => self.own_value(base),
             Some(_) => None,
-            None => self.own_top.get(raw),
+            None => self.own_value(raw),
         };
         let mut out: Vec<&Arc<ValInfo>> = own.into_iter().collect();
         for v in self.scope.values.get(raw).into_iter().flatten() {

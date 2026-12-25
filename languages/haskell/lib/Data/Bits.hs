@@ -4,6 +4,9 @@ module Data.Bits
   , FiniteBits (..)
   ) where
 
+import Data.Functor.Const (Const (..))
+import Data.Functor.Identity (Identity (..))
+import Data.Ord (Down (..))
 import GHC.Int (Int16, Int32, Int64, Int8)
 import GHC.Word (Word16, Word32, Word64, Word8)
 
@@ -633,3 +636,90 @@ instance FiniteBits Int64 where
   finiteBitSize _ = 64
   countLeadingZeros x = leadingZeros64 (prim'int64ToInt x)
   countTrailingZeros x = if x == 0 then 64 else trailingZeros64 (prim'int64ToInt x)
+
+instance Bits a => Bits (Const a b) where
+  Const x .&. Const y = Const (x .&. y)
+  Const x .|. Const y = Const (x .|. y)
+  xor (Const x) (Const y) = Const (xor x y)
+  complement (Const x) = Const (complement x)
+  shift (Const x) n = Const (shift x n)
+  shiftL (Const x) n = Const (shiftL x n)
+  shiftR (Const x) n = Const (shiftR x n)
+  unsafeShiftL (Const x) n = Const (unsafeShiftL x n)
+  unsafeShiftR (Const x) n = Const (unsafeShiftR x n)
+  rotate (Const x) n = Const (rotate x n)
+  rotateL (Const x) n = Const (rotateL x n)
+  rotateR (Const x) n = Const (rotateR x n)
+  setBit (Const x) n = Const (setBit x n)
+  clearBit (Const x) n = Const (clearBit x n)
+  complementBit (Const x) n = Const (complementBit x n)
+  zeroBits = Const zeroBits
+  bit n = Const (bit n)
+  testBit (Const x) n = testBit x n
+  popCount (Const x) = popCount x
+  bitSizeMaybe (Const x) = bitSizeMaybe x
+  bitSize (Const x) = bitSize x
+  isSigned (Const x) = isSigned x
+
+instance FiniteBits a => FiniteBits (Const a b) where
+  finiteBitSize (Const x) = finiteBitSize x
+  countLeadingZeros (Const x) = countLeadingZeros x
+  countTrailingZeros (Const x) = countTrailingZeros x
+
+instance Bits a => Bits (Identity a) where
+  Identity x .&. Identity y = Identity (x .&. y)
+  Identity x .|. Identity y = Identity (x .|. y)
+  xor (Identity x) (Identity y) = Identity (xor x y)
+  complement (Identity x) = Identity (complement x)
+  shift (Identity x) n = Identity (shift x n)
+  shiftL (Identity x) n = Identity (shiftL x n)
+  shiftR (Identity x) n = Identity (shiftR x n)
+  unsafeShiftL (Identity x) n = Identity (unsafeShiftL x n)
+  unsafeShiftR (Identity x) n = Identity (unsafeShiftR x n)
+  rotate (Identity x) n = Identity (rotate x n)
+  rotateL (Identity x) n = Identity (rotateL x n)
+  rotateR (Identity x) n = Identity (rotateR x n)
+  setBit (Identity x) n = Identity (setBit x n)
+  clearBit (Identity x) n = Identity (clearBit x n)
+  complementBit (Identity x) n = Identity (complementBit x n)
+  zeroBits = Identity zeroBits
+  bit n = Identity (bit n)
+  testBit (Identity x) n = testBit x n
+  popCount (Identity x) = popCount x
+  bitSizeMaybe (Identity x) = bitSizeMaybe x
+  bitSize (Identity x) = bitSize x
+  isSigned (Identity x) = isSigned x
+
+instance FiniteBits a => FiniteBits (Identity a) where
+  finiteBitSize (Identity x) = finiteBitSize x
+  countLeadingZeros (Identity x) = countLeadingZeros x
+  countTrailingZeros (Identity x) = countTrailingZeros x
+
+instance Bits a => Bits (Down a) where
+  Down x .&. Down y = Down (x .&. y)
+  Down x .|. Down y = Down (x .|. y)
+  xor (Down x) (Down y) = Down (xor x y)
+  complement (Down x) = Down (complement x)
+  shift (Down x) n = Down (shift x n)
+  shiftL (Down x) n = Down (shiftL x n)
+  shiftR (Down x) n = Down (shiftR x n)
+  unsafeShiftL (Down x) n = Down (unsafeShiftL x n)
+  unsafeShiftR (Down x) n = Down (unsafeShiftR x n)
+  rotate (Down x) n = Down (rotate x n)
+  rotateL (Down x) n = Down (rotateL x n)
+  rotateR (Down x) n = Down (rotateR x n)
+  setBit (Down x) n = Down (setBit x n)
+  clearBit (Down x) n = Down (clearBit x n)
+  complementBit (Down x) n = Down (complementBit x n)
+  zeroBits = Down zeroBits
+  bit n = Down (bit n)
+  testBit (Down x) n = testBit x n
+  popCount (Down x) = popCount x
+  bitSizeMaybe (Down x) = bitSizeMaybe x
+  bitSize (Down x) = bitSize x
+  isSigned (Down x) = isSigned x
+
+instance FiniteBits a => FiniteBits (Down a) where
+  finiteBitSize (Down x) = finiteBitSize x
+  countLeadingZeros (Down x) = countLeadingZeros x
+  countTrailingZeros (Down x) = countTrailingZeros x

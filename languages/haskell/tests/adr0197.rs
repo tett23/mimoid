@@ -306,6 +306,36 @@ fn adr0197_a1_tuples_and_names() {
     );
 }
 
+/// Functions and tuples as functors, and the instances of `Solo`, `Identity`, `Const` and `Down`.
+#[test]
+fn adr0197_a1_wrappers() {
+    assert_matches_ghc(
+        "wrappers",
+        include_str!("fixtures/adr0197/wrappers.hs"),
+        include_str!("fixtures/adr0197/wrappers.txt"),
+    );
+}
+
+/// The wrappers of `Data.Monoid` and `Data.Semigroup`, and the classes of types of two arguments.
+#[test]
+fn adr0197_a1_monoids() {
+    assert_matches_ghc(
+        "monoids",
+        include_str!("fixtures/adr0197/monoids.hs"),
+        include_str!("fixtures/adr0197/monoids.txt"),
+    );
+}
+
+/// Fixed points, zips, the lifted classes, and compositions, products and sums of functors.
+#[test]
+fn adr0197_a1_functors() {
+    assert_matches_ghc(
+        "functors",
+        include_str!("fixtures/adr0197/functors.hs"),
+        include_str!("fixtures/adr0197/functors.txt"),
+    );
+}
+
 /// The functions of `Numeric` on integers.
 #[test]
 fn adr0197_a1_numeric() {

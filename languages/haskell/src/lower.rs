@@ -27,7 +27,8 @@ use crate::infer::{
     CtorInfo, Group, Key, LitTy, Occ, PatSynBuilder, Resolved, SynonymUpdate, TypeInfo,
     UnboxedKind, ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head,
     group_decls, guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes,
-    op_text, parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con, wild_field_key,
+    op_text, parse_unboxed_expr, pat_items, pattern_binders, text, top_decls, tuple_con,
+    view_parts, wild_field_key,
 };
 use crate::infer::{LibBody, ModuleEnv, Program, body_decls};
 use crate::normalize::normalize_tree;
@@ -55,6 +56,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(feature = "peghs")]
@@ -240,6 +242,7 @@ impl<'a> LowerModule<'a> {
             inline_hints: self.inline_hints,
             out,
             scopes: Vec::new(),
+            group_scopes: 0..0,
             whnf_vars: BTreeSet::new(),
             local_fns: BTreeMap::new(),
             rec_dicts: Vec::new(),
@@ -402,6 +405,37 @@ pub(crate) fn is_unlifted_ty(ty: &Ty) -> bool {
         Ty::Con(c) => c.ends_with('#') || c.starts_with("_UTuple") || c.starts_with("_USum"),
         _ => false,
     }
+}
+
+/// What the right-hand side of a local pattern binding is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rhs {
+    Lifted,
+    Unlifted,
+    /// See [`is_lazy_single`].
+    LazySingle,
+}
+
+/// Whether `ty` is an unboxed tuple with one field besides the state token, and that field can
+/// be a thunk. Its value is the field itself, so the value must not be forced (ADR 0292).
+fn is_lazy_single(ty: &Ty) -> bool {
+    single_field(ty).is_some_and(|one| !is_unlifted_ty(one) || is_lazy_single(one))
+}
+
+/// Whether the field of the [`is_lazy_single`] `ty` is a tuple of the same kind.
+fn is_nested_single(ty: &Ty) -> bool {
+    single_field(ty).is_some_and(is_lazy_single)
+}
+
+/// The field of an unboxed tuple with one field besides the state token.
+fn single_field(ty: &Ty) -> Option<&Ty> {
+    let (head, args) = ty.spine();
+    if !matches!(head, Ty::Con(c) if c.starts_with("_UTuple")) {
+        return None;
+    }
+    let mut fields = args.into_iter().filter(|t| !is_state_token_ty(t));
+    let one = fields.next()?;
+    fields.next().is_none().then_some(one)
 }
 
 /// Lowers all modules of a program into one module.
@@ -1135,6 +1169,8 @@ struct Out {
     unlifted_ret_funcs: BTreeSet<String>,
     /// The helpers of [`HOST_IO`] that the program refers to.
     host_io: BTreeSet<&'static str>,
+    /// The functions of [`Self::unlifted_ret_funcs`] whose result is an [`is_lazy_single`].
+    lazy_single_funcs: BTreeSet<String>,
     /// The `foreign` declarations (ADR 0184).
     foreign: foreign::Foreign,
     /// Top-level function names emitted from non-library (user) modules.
@@ -1674,7 +1710,7 @@ struct PatBinding {
     /// The pattern for the message of the failure.
     text: String,
     value: E,
-    is_unlifted: bool,
+    kind: Rhs,
 }
 
 /// The text of the list that `str_list` makes.
@@ -2897,6 +2933,9 @@ struct Lw<'a> {
     out: &'a mut Out,
     /// Local names in scope: Haskell name to IR variable.
     scopes: Vec<BTreeMap<String, String>>,
+    /// While the pattern of a pattern binding is matched, the scopes that its view patterns do
+    /// not see: from the one of its group to the one before its own variables (ADR 0288).
+    group_scopes: Range<usize>,
     /// IR variables known to already be in weak head normal form (ADR 0146).
     whnf_vars: BTreeSet<String>,
     /// The local functions lifted so far, by IR variable (ADR 0187).
@@ -3065,6 +3104,30 @@ impl Lw<'_> {
         r
     }
 
+    /// Runs `f`, which matches the pattern of a binding in the group with the scope `group`.
+    fn binding_pattern<T>(&mut self, group: usize, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let scopes = group..self.scopes.len();
+        let outer = std::mem::replace(&mut self.group_scopes, scopes);
+        let r = f(self);
+        self.group_scopes = outer;
+        r
+    }
+
+    /// Runs `f` without the scopes in `group_scopes`.
+    fn outside_group<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let range = std::mem::take(&mut self.group_scopes);
+        let hidden: Vec<_> = self.scopes[range.clone()]
+            .iter_mut()
+            .map(std::mem::take)
+            .collect();
+        let r = f(self);
+        for (scope, names) in self.scopes[range.clone()].iter_mut().zip(hidden) {
+            *scope = names;
+        }
+        self.group_scopes = range;
+        r
+    }
+
     fn occ(&self, n: &CstNode) -> R<&Occ> {
         self.info
             .occs
@@ -3105,19 +3168,26 @@ impl Lw<'_> {
         }
     }
 
+    fn is_lazy_single_call(&self, e: &E) -> bool {
+        matches!(e, E::App { func, .. } if self.out.lazy_single_funcs.contains(func))
+    }
+
     /// An atomic expression for `e`: `e` itself, or a thunk/let bound in `binds`.
     fn delay(&mut self, e: E, binds: &mut Vec<Bind>) -> E {
         if is_atomic(&e) {
             e
         } else if self.is_strict_scalar_or_unlifted(&e) {
             let t = self.fresh("_s");
+            let lazy = self.is_lazy_single_call(&e);
             binds.push(Bind {
                 name: t.clone(),
-                value: force(e),
+                value: if lazy { e } else { force(e) },
                 strict: true,
                 pure: true,
             });
-            self.whnf_vars.insert(t.clone());
+            if !lazy {
+                self.whnf_vars.insert(t.clone());
+            }
             var(t)
         } else {
             let t = self.fresh("_t");
@@ -3132,7 +3202,11 @@ impl Lw<'_> {
     }
 
     /// A strict atomic expression for `e`: `e` itself if non-var atomic or known WHNF var, or a strict `Let`.
+    /// The result of an [`is_lazy_single`] stays unevaluated.
     fn delay_strict(&mut self, e: E, binds: &mut Vec<Bind>) -> E {
+        if self.is_lazy_single_call(&e) {
+            return self.delay(e, binds);
+        }
         if (is_atomic(&e) && !matches!(e, E::Var(_)))
             || matches!(&e, E::Var(v) if self.whnf_vars.contains(v))
         {
@@ -3157,14 +3231,15 @@ impl Lw<'_> {
             E::Var(v) => v.clone(),
             _ => {
                 let strict = self.is_strict_scalar_or_unlifted(&e);
+                let lazy = self.is_lazy_single_call(&e);
                 let t = self.fresh(if strict { "_s" } else { "_t" });
                 binds.push(Bind {
                     name: t.clone(),
-                    value: force(e),
+                    value: if lazy { e } else { force(e) },
                     strict,
                     pure: strict,
                 });
-                if strict {
+                if strict && !lazy {
                     self.whnf_vars.insert(t.clone());
                 }
                 t
@@ -4500,7 +4575,29 @@ impl Lw<'_> {
                 }
                 let result = match value_exprs.len() {
                     0 => unit(),
-                    1 => value_exprs.into_iter().next().unwrap(),
+                    1 => {
+                        let e = value_exprs.into_iter().next().unwrap();
+                        let ty = self.info.types.get(&key(ue));
+                        if matches!(
+                            &e,
+                            E::Prim {
+                                op: PrimOp::ArrayGet,
+                                ..
+                            }
+                        ) {
+                            // The read happens now, and does not evaluate the element.
+                            e
+                        } else if ty.is_some_and(is_nested_single) {
+                            // Making the inner tuple runs now, and does not evaluate its field.
+                            e
+                        } else if ty.is_none_or(is_lazy_single) {
+                            let mut binds = Vec::new();
+                            let e = self.delay(e, &mut binds);
+                            wrap(binds, e)
+                        } else {
+                            e
+                        }
+                    }
                     n => self.build_unboxed_con(&utuple_ctor(n), value_exprs),
                 };
                 Ok(self.wrap_state_effects(state_exprs, result))
@@ -4941,6 +5038,10 @@ impl Lw<'_> {
             return Ok(wrap(binds, body));
         }
         let s = self.fresh("_sc");
+        if ty.is_some_and(is_lazy_single) {
+            let body = self.match_alts(&s, &clauses)?;
+            return Ok(let_strict(s, se, body));
+        }
         let inserted = self.whnf_vars.insert(s.clone());
         let body = self.match_alts(&s, &clauses);
         if inserted {
@@ -5457,8 +5558,8 @@ impl Lw<'_> {
                     .position(|x| *x == f)
                     .ok_or_else(|| format!("{label} has no field '{f}'"))?;
                 written.push(idx);
-                args[idx] = if let Some(e) = fb.child_rule("Expr") {
-                    self.pat_expr(e)?
+                args[idx] = if let [e] = pat_items(fb)[..] {
+                    self.pat_view_or_expr(e)?
                 } else {
                     Pat::Var(f)
                 };
@@ -5526,12 +5627,7 @@ impl Lw<'_> {
             return self.unboxed_pat(ue);
         }
         if let Some(be) = n.child_rule("BracketedExpr") {
-            let items: Vec<&CstNode> = be
-                .children
-                .iter()
-                .filter(|c| !c.is_token && (c.kind == "ViewPat" || c.kind == "Expr"))
-                .collect();
-            return match items.as_slice() {
+            return match pat_items(be).as_slice() {
                 [] => Ok(Pat::Con(Ctor::Unit, Vec::new())),
                 [one] => self.pat_view_or_expr(one),
                 many => {
@@ -5544,10 +5640,9 @@ impl Lw<'_> {
             };
         }
         if let Some(le) = n.child_rule("ListExpr") {
-            let ps = le
-                .child_rules("Expr")
-                .iter()
-                .map(|e| self.pat_expr(e))
+            let ps = pat_items(le)
+                .into_iter()
+                .map(|e| self.pat_view_or_expr(e))
                 .collect::<R<Vec<_>>>()?;
             return Ok(ps
                 .into_iter()
@@ -5568,12 +5663,9 @@ impl Lw<'_> {
 
     fn pat_view_or_expr(&mut self, n: &CstNode) -> R<Pat> {
         if n.kind == "ViewPat" {
-            let es = n.child_rules("Expr");
-            if es.len() != 2 {
-                return Err("bad view pattern".to_owned());
-            }
-            let inner = self.pat_expr(es[1])?;
-            return Ok(Pat::View(es[0].clone(), Box::new(inner)));
+            let (view, pat) = view_parts(n)?;
+            let inner = self.pat_view_or_expr(pat)?;
+            return Ok(Pat::View(view.clone(), Box::new(inner)));
         }
         self.pat_expr(n)
     }
@@ -5585,7 +5677,7 @@ impl Lw<'_> {
                 let mut state_vars = Vec::new();
                 let mut value_pats = Vec::new();
                 for (e, is_state) in es.into_iter().zip(mask) {
-                    let p = self.pat_expr(e)?;
+                    let p = self.pat_view_or_expr(e)?;
                     if is_state {
                         collect_pat_vars(&p, &mut state_vars);
                     } else {
@@ -5604,7 +5696,7 @@ impl Lw<'_> {
                 }
             }
             UnboxedKind::Sum { total, index, expr } => {
-                let p = self.pat_expr(expr)?;
+                let p = self.pat_view_or_expr(expr)?;
                 Ok(Pat::Con(usum_ctor(total, index), vec![p]))
             }
         }
@@ -5748,7 +5840,7 @@ impl Lw<'_> {
                 })
             }
             Pat::View(view_node, inner) => {
-                let f = self.expr(view_node)?;
+                let f = self.outside_group(|s| s.expr(view_node))?;
                 let applied = self.call_value(f, vec![var(v)]);
                 let mut binds = Vec::new();
                 let tmp = self.delay_var(applied, &mut binds);
@@ -6008,16 +6100,21 @@ impl Lw<'_> {
             _ => match_failure("Non-exhaustive guards in pattern binding"),
         };
         let value = self.rhs(rhs, fba.child_rule("WhereClause"), &fail)?;
-        let is_unlifted = rhs
+        let ty = rhs
             .child_rule("Expr")
-            .and_then(|expr| self.info.types.get(&key(expr)))
-            .is_some_and(is_unlifted_ty)
-            || self.info.unlifted_binds.contains(&key(pb));
+            .and_then(|expr| self.info.types.get(&key(expr)));
+        let kind = if ty.is_some_and(is_lazy_single) {
+            Rhs::LazySingle
+        } else if ty.is_some_and(is_unlifted_ty) || self.info.unlifted_binds.contains(&key(pb)) {
+            Rhs::Unlifted
+        } else {
+            Rhs::Lifted
+        };
         Ok(PatBinding {
             pat,
             text,
             value,
-            is_unlifted,
+            kind,
         })
     }
 
@@ -6042,10 +6139,14 @@ impl Lw<'_> {
     /// The variable `b` of a pattern binding that takes dictionaries. The variables share no
     /// value, because each use can have other dictionaries.
     fn pat_binding_variable(&mut self, pb: &CstNode, b: &str) -> R<E> {
+        // The top level has no scopes to hide.
+        let group = self.scopes.len().saturating_sub(1);
         self.with_scope(|s| {
             let bound = s.pat_binding(pb)?;
             let whole = s.fresh("_pb");
-            let v = s.select_binder(&bound.pat, &bound.text, &whole, b)?;
+            let v = s.binding_pattern(group, |s| {
+                s.select_binder(&bound.pat, &bound.text, &whole, b)
+            })?;
             Ok(let_rec(
                 vec![(whole, CycleMode::Blackhole, force(bound.value))],
                 v,
@@ -6063,7 +6164,9 @@ impl Lw<'_> {
             }
             let mut fvs = BTreeSet::new();
             collect_free_vars(&part.value, &BTreeSet::new(), &mut fvs);
-            if !(part.is_unlifted || matches!(part.pat, Pat::Bang(_))) || !later.is_disjoint(&fvs) {
+            if !(part.kind != Rhs::Lifted || matches!(part.pat, Pat::Bang(_)))
+                || !later.is_disjoint(&fvs)
+            {
                 return Ok(false);
             }
         }
@@ -6074,6 +6177,7 @@ impl Lw<'_> {
     /// The match does not force the variables of `p`.
     fn strict_binds<F: FnOnce(&mut Self) -> R<E>>(
         &mut self,
+        group: usize,
         parts: &[PatBinding],
         names: &[Vec<String>],
         body: &mut Option<F>,
@@ -6095,27 +6199,43 @@ impl Lw<'_> {
         }
         let tmp = self.fresh("_pb");
         let fail = pattern_failure(&part.text);
-        self.whnf_vars.insert(tmp.clone());
-        let matched = self.pat(inner, &tmp, &fail, &mut |s| {
+        let lazy = part.kind == Rhs::LazySingle;
+        if !lazy {
+            self.whnf_vars.insert(tmp.clone());
+        }
+        let mut then = |s: &mut Self| -> R<E> {
             let bound = aliases
                 .iter()
                 .map(|(n, ir)| Ok((ir.clone(), s.lookup_local(n)?)))
                 .collect::<R<Vec<_>>>()?;
-            let b = s.strict_binds(rest, &names[1..], body)?;
+            let b = s.strict_binds(group, rest, &names[1..], body)?;
             Ok(bound.into_iter().rev().fold(b, |b, (ir, v)| E::Let {
                 name: ir,
                 value: Box::new(var(v)),
                 body: Box::new(b),
                 purity: Some(Purity::TotalPure),
             }))
+        };
+        let matched = self.binding_pattern(group, |s| {
+            s.with_scope(|s| {
+                s.pat(inner, &tmp, &fail, &mut |s| {
+                    let scopes = std::mem::take(&mut s.group_scopes);
+                    let r = then(s);
+                    s.group_scopes = scopes;
+                    r
+                })
+            })
         });
         self.whnf_vars.remove(&tmp);
-        Ok(let_strict(tmp, force(part.value.clone()), matched?))
+        let value = part.value.clone();
+        let value = if lazy { value } else { force(value) };
+        Ok(let_strict(tmp, value, matched?))
     }
 
     /// Local declarations (`let`, `where`), then `body` in their scope.
     fn local_group(&mut self, decls: &[&CstNode], body: impl FnOnce(&mut Self) -> R<E>) -> R<E> {
         let g: Group = group_decls(decls);
+        let group = self.scopes.len();
         self.with_scope(|s| {
             for (n, _) in &g.funs {
                 let ir = s.fresh(n);
@@ -6211,8 +6331,14 @@ impl Lw<'_> {
                 }
             }
             if parts.len() == 1 {
-                let PatBinding { pat, value: e, .. } = parts[0].clone();
-                if let Pat::Bang(inner) = &pat
+                let PatBinding {
+                    pat,
+                    value: e,
+                    kind,
+                    ..
+                } = parts[0].clone();
+                if kind != Rhs::LazySingle
+                    && let Pat::Bang(inner) = &pat
                     && let Pat::Var(n) = &**inner
                 {
                     let ir = s.lookup_local(n)?;
@@ -6238,7 +6364,8 @@ impl Lw<'_> {
                         return Ok(let_strict(ir, force(e), b));
                     }
                 }
-                if let Pat::Var(n) = &pat
+                if kind != Rhs::LazySingle
+                    && let Pat::Var(n) = &pat
                     && s.is_strict_scalar_or_unlifted(&e)
                 {
                     let ir = s.lookup_local(n)?;
@@ -6256,29 +6383,43 @@ impl Lw<'_> {
                 }
             }
             if !parts.is_empty() && s.binds_in_order(&parts, &pat_names)? {
-                return s.strict_binds(&parts, &pat_names, &mut Some(body));
+                return s.strict_binds(group, &parts, &pat_names, &mut Some(body));
             }
             let mut parts = parts.into_iter();
             for (pb, names) in pats.iter().zip(&pat_names) {
-                let part = match parts.next() {
+                let mut part = match parts.next() {
                     Some(part) => part,
                     None => s.local_pat_binding(pb)?,
                 };
+                if part.kind == Rhs::LazySingle {
+                    // The variables share a cell, so that running `e` does not evaluate the field.
+                    let field = s.fresh("_uf");
+                    let c = utuple_ctor(1);
+                    let (tag, name) = c.heap().ok_or("internal: no cell for a single result")?;
+                    part.value = let_strict(
+                        field.clone(),
+                        part.value,
+                        make_con(tag, name, vec![var(field)]),
+                    );
+                    part.pat = Pat::Con(c, vec![part.pat]);
+                }
                 let tmp = s.fresh("_pb");
                 binds.push((tmp.clone(), CycleMode::Blackhole, force(part.value)));
-                if part.is_unlifted {
+                if part.kind != Rhs::Lifted {
                     strict_vars.push(tmp.clone());
                 } else if let Pat::Bang(inner) = &part.pat {
                     // The match, not the variables: `let !(a, b) = e` leaves `b` lazy.
                     let fail = pattern_failure(&part.text);
                     let matched = s.fresh("_pm");
-                    let check = s.with_scope(|s| {
-                        let v = s.pat(inner, &tmp, &fail, &mut |_| Ok(unit()))?;
-                        Ok(E::Let {
-                            name: s.fresh("_bang"),
-                            value: Box::new(force(var(&tmp))),
-                            body: Box::new(v),
-                            purity: Some(Purity::PartialPure),
+                    let check = s.binding_pattern(group, |s| {
+                        s.with_scope(|s| {
+                            let v = s.pat(inner, &tmp, &fail, &mut |_| Ok(unit()))?;
+                            Ok(E::Let {
+                                name: s.fresh("_bang"),
+                                value: Box::new(force(var(&tmp))),
+                                body: Box::new(v),
+                                purity: Some(Purity::PartialPure),
+                            })
                         })
                     })?;
                     binds.push((matched.clone(), CycleMode::Blackhole, check));
@@ -6286,9 +6427,11 @@ impl Lw<'_> {
                 }
                 for n in names {
                     let ir = s.lookup_local(n)?;
-                    let v = s.select_binder(&part.pat, &part.text, &tmp, n)?;
+                    let v = s.binding_pattern(group, |s| {
+                        s.select_binder(&part.pat, &part.text, &tmp, n)
+                    })?;
                     binds.push((ir.clone(), CycleMode::Blackhole, force(v)));
-                    if part.is_unlifted {
+                    if part.kind == Rhs::Unlifted {
                         strict_vars.push(ir);
                     }
                 }
@@ -6384,16 +6527,21 @@ impl Lw<'_> {
                     && let Ty::App(arr, arg_ty) = f.as_ref()
                     && matches!(arr.as_ref(), Ty::Con(c) if c == "->" || c == "Prelude.->")
                 {
-                    if is_unlifted_ty(arg_ty) {
+                    if is_unlifted_ty(arg_ty) && !is_lazy_single(arg_ty) {
                         strict_set.insert(idx);
                     }
                     idx += 1;
                     cur = res;
                 }
                 if is_unlifted_ty(cur) {
-                    self.out.unlifted_ret_funcs.insert(sym.clone());
+                    let lazy = is_lazy_single(cur);
                     let versions = versions.clone().map(|i| version_symbol(&sym, i));
-                    self.out.unlifted_ret_funcs.extend(versions);
+                    for name in versions.chain([sym.clone()]) {
+                        if lazy {
+                            self.out.lazy_single_funcs.insert(name.clone());
+                        }
+                        self.out.unlifted_ret_funcs.insert(name);
+                    }
                 }
             }
             strict_set.extend(self.strict_arguments(cls));

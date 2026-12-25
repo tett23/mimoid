@@ -8,28 +8,58 @@ The following functions have the same form as those of base 4.20.2.0 and ghc-int
 (https://hackage.haskell.org/package/containers-0.7), so the license of those packages is
 kept here:
 
-  Prelude.hs             power, powerTimes, showListWith, zip3, prim'floatToDigits, prim'atan2,
+  Prelude.hs             power, powerTimes, showListWith, unzip3, zip3, prim'floatToDigits, prim'atan2,
                          prim'log1pexp, prim'log1mexp
   Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat,
                          showIntAtBase, showSigned
-  Control/Monad.hs       forever
+  Control/Applicative.hs WrappedMonad, WrappedArrow
+  Control/Arrow.hs       the classes and functions
+  Control/Category.hs    the class and functions
+  Control/Monad.hs       forever, guard, join, liftM2 to liftM5, mapAndUnzipM, mfilter, >=>, <=<,
+                         <$!>
+  Data/Bool.hs           bool
+  Data/Foldable.hs       foldrM, foldlM
+  Data/Function.hs       applyWhen
   Data/List.hs           dropWhileEnd, groupBy, isSuffixOf, iterate', permutations, scanl',
-                         stripPrefix, subsequences
+                         stripPrefix, subsequences, mapAccumL, mapAccumR, nubBy, the functions
+                         from delete to unionBy, the generic functions, unsnoc, and the zips and
+                         unzips of four lists and more
+  Data/Traversable.hs    mapAccumM, forAccumM, fmapDefault, foldMapDefault
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
   Data/Bifunctor.hs      the instances for tuples
   Data/Proxy.hs          the instances of Proxy
+  Data/Monoid.hs, Data/Semigroup.hs, GHC/Internal/Data/Semigroup/Internal.hs
+                         the instances, stimesMonoid, cycle1, mtimesDefault
   Data/Void.hs           the instance of Semigroup
+  Data/Functor/Identity.hs, Data/Functor/Const.hs, Data/Ord.hs, Data/Tuple.hs
+                         the instances
   Control/Applicative.hs the Alternative instance of ZipList
   Foreign/C/Error.hs     throwErrnoIfRetry
 
 The following modules are those of base 4.20.2.0, with fewer comments and other imports
-(ADR 0200):
+(ADR 0197, ADR 0200):
 
+  Control/Monad/Fix.hs
+  Control/Monad/Zip.hs
+  Data/Bifoldable.hs
+  Data/Bitraversable.hs
+  Data/Functor/Classes.hs
+  Data/Functor/Compose.hs
+  Data/Functor/Product.hs
+  Data/Functor/Sum.hs
+  Data/Bifoldable1.hs
   Data/Foldable1.hs
   Data/List/NonEmpty.hs
 
 Data/Functor/Contravariant.hs is that of base 4.20.2.0 without the instances for types that
 mimoid does not have, and with written instances in place of derived ones (ADR 0201).
+
+The following module is made from the source of base 4.20.2.0 by scripts/import-base.sh
+(ADR 0203). The script leaves out the documentation, and applies
+scripts/base-text-printf.patch, which changes the imports and adds the instances of PrintfArg
+for the strict and the lazy Text, which are in text itself in GHC:
+
+  Text/Printf.hs
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places

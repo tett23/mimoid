@@ -28,6 +28,8 @@
 %inline BRest
 %inline CasesEntries
 %inline CasesRest
+%inline AppArg
+%inline BlockExpr
 
 # Program ---------------------------------------------------------------------
 Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
@@ -398,12 +400,20 @@ NegTerm(i :: Int, p :: Int) :: ()
 NegTerm <- Sym<'-'>? AppExpr(i, p)
 
 AppExpr(i :: Int, p :: Int) :: ()
-AppExpr <- CaseExpr(i)
-         / DoExpr(i)
-         / LetExpr(i)
-         / IfExpr(i)
-         / LamExpr(i)
-         / SimpleExpr(p) (Cont(i) (TypeArg / SimpleExpr(p)))*
+AppExpr <- BlockExpr(i) (&{ p == 0 } Cont(i) AppArg(i, p))*
+         / SimpleExpr(p) (Cont(i) AppArg(i, p))*
+
+AppArg(i :: Int, p :: Int) :: ()
+AppArg <- TypeArg
+        / &{ p == 0 } BlockExpr(i)
+        / SimpleExpr(p)
+
+BlockExpr(i :: Int) :: ()
+BlockExpr <- CaseExpr(i)
+           / DoExpr(i)
+           / LetExpr(i)
+           / IfExpr(i)
+           / LamExpr(i)
 
 # White space before the `@` makes a type argument of it, not an as-pattern.
 TypeArg <- '@' !Ws !OpChar Sp TypeAtom
@@ -497,8 +507,8 @@ SimpleExpr <- ( &{ p == 1 } BangPat
 
 UnboxedExpr(p :: Int) :: ()
 UnboxedExpr <- LUnboxed ( RUnboxed
-                        / (Sym<'|'>+ Expr(0 - 1, p) Sym<'|'>* / Expr(0 - 1, p) Sym<'|'>+) RUnboxed
-                        / Expr(0 - 1, p) (Comma Expr(0 - 1, p))* RUnboxed )
+                        / (Sym<'|'>+ (&{ p == 1 } ViewPat / Expr(0 - 1, p)) Sym<'|'>* / (&{ p == 1 } ViewPat / Expr(0 - 1, p)) Sym<'|'>+) RUnboxed
+                        / (&{ p == 1 } ViewPat / Expr(0 - 1, p)) (Comma (&{ p == 1 } ViewPat / Expr(0 - 1, p)))* RUnboxed )
 
 BangPat <- '!' !Ws !OpChar Sp SimpleExpr(1)
 
@@ -512,9 +522,9 @@ RecordBraces <- LBrace (FieldBind(p) (Comma FieldBind(p))*)? RBrace
 
 FieldBind(p :: Int) :: ()
 FieldBind <- Sym<'..'>
-           / (QVarId / LParen Operator RParen) (Sym<'='> Expr(0 - 1, p))?
+           / (QVarId / LParen Operator RParen) (Sym<'='> (&{ p == 1 } ViewPat / Expr(0 - 1, p)))?
 
-ViewPat <- Expr(0 - 1, 0) Sym<'->'> Expr(0 - 1, 1)
+ViewPat <- Expr(0 - 1, 0) Sym<'->'> (ViewPat / Expr(0 - 1, 1))
 
 BracketedExpr(p :: Int) :: ()
 BracketedExpr <- RParen
@@ -535,7 +545,7 @@ ListExpr(p :: Int) :: ()
 ListExpr <- RBrack
           / Expr(0 - 1, p) Sym<'|'> ListQual (Comma ListQual)* RBrack
           / Expr(0 - 1, p) (Comma Expr(0 - 1, p))? Sym<'..'> (RBrack / Expr(0 - 1, p) RBrack)
-          / Expr(0 - 1, p) (Comma Expr(0 - 1, p))* RBrack
+          / (&{ p == 1 } ViewPat / Expr(0 - 1, p)) (Comma (&{ p == 1 } ViewPat / Expr(0 - 1, p)))* RBrack
 
 ListQual <- Kw<'let'> Block(4) !Kw<'in'>
           / Expr(0 - 1, 1) Sym<'<-'> Expr(0 - 1, 0)

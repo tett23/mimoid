@@ -26,7 +26,8 @@ module Numeric
   , showSigned
   ) where
 
-import Data.Char (digitToInt, intToDigit, isAlpha, isAlphaNum, isDigit, isHexDigit, isOctDigit, isSpace)
+import Data.Char (digitToInt, intToDigit, isDigit, isHexDigit, isOctDigit, isSpace)
+import GHC.Internal.Read (lex)
 
 -- The digits of a number that is not negative, in the base.
 showIntAtBase :: Integral a => a -> (Int -> Char) -> a -> ShowS
@@ -81,35 +82,12 @@ readFloat s = prim'readUnsigned fromInteger prim'fromWritten (dropWhile isSpace 
 readSigned :: Real a => ReadS a -> ReadS a
 readSigned readPos s = signed s ++ inside
   where
-    signed r = token r ++ [(negate x, t) | ("-", more) <- lexToken r, (x, t) <- token more]
-    token r = [(n, t) | (str, t) <- lexToken r, (n, "") <- readPos str]
+    signed r = token r ++ [(negate x, t) | ("-", more) <- lex r, (x, t) <- token more]
+    token r = [(n, t) | (str, t) <- lex r, (n, "") <- readPos str]
     inside =
       [ (x, u)
-      | ("(", r) <- lexToken s, (x, t) <- readSigned readPos r, (")", u) <- lexToken t
+      | ("(", r) <- lex s, (x, t) <- readSigned readPos r, (")", u) <- lex t
       ]
-
--- The first token and the rest, as GHC's lex.
-lexToken :: ReadS String
-lexToken s = case dropWhile isSpace s of
-  [] -> [("", "")]
-  t@(c:cs)
-    | c `elem` ",;()[]{}`" -> [([c], cs)]
-    | isSymbolChar c -> [span isSymbolChar t]
-    | c == '"' || c == '\'' -> quoted c [c] cs
-    | isAlpha c || c == '_' -> [span (\d -> isAlphaNum d || d == '_' || d == '\'') t]
-    | isDigit c ->
-        [ (take (length t - length rest) t, rest)
-        | ((), rest) <- prim'readUnsigned (const ()) (\_ _ _ _ _ -> ()) t
-        ]
-    | otherwise -> []
-  where
-    isSymbolChar d = d `elem` "!@#$%&*+./<=>?\\^|:-~"
-    quoted q acc r = case r of
-      '\\':d:more -> quoted q (d : '\\' : acc) more
-      d:more
-        | d == q -> [(reverse (d : acc), more)]
-        | otherwise -> quoted q (d : acc) more
-      [] -> []
 
 -- The digits of a number that is not negative in the base, and the place of the point before
 -- them. They are the shortest digits that read back as the same number.

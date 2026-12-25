@@ -23,6 +23,7 @@ module Data.List
   , takeWhile
   , dropWhile
   , unzip
+  , unzip3
   , inits
   , mapAccumL
   , (!!)
@@ -79,9 +80,55 @@ module Data.List
   , tails
   , subsequences
   , permutations
+  , (!?)
+  , (\\)
+  , List
+  , delete
+  , deleteBy
+  , deleteFirstsBy
+  , elemIndices
+  , findIndex
+  , findIndices
+  , foldl1'
+  , genericDrop
+  , genericIndex
+  , genericLength
+  , genericReplicate
+  , genericSplitAt
+  , genericTake
+  , insert
+  , insertBy
+  , intersect
+  , intersectBy
+  , isSubsequenceOf
+  , mapAccumR
+  , maximumBy
+  , minimumBy
+  , nubBy
+  , singleton
+  , union
+  , unionBy
+  , unsnoc
+  , unzip4
+  , unzip5
+  , unzip6
+  , unzip7
+  , zip4
+  , zip5
+  , zip6
+  , zip7
+  , zipWith4
+  , zipWith5
+  , zipWith6
+  , zipWith7
   ) where
 
 import Prelude
+
+infix 5 \\
+infixl 9 !?
+
+type List = []
 
 -- As lazy as that of GHC, but each part skips the elements of the other one with a loop, like
 -- `span`.
@@ -140,8 +187,15 @@ intercalate :: [a] -> [[a]] -> [a]
 intercalate xs xss = concat (intersperse xs xss)
 
 nub :: Eq a => [a] -> [a]
-nub [] = []
-nub (x:xs) = x : nub (filter (/= x) xs)
+nub = nubBy (==)
+
+nubBy :: (a -> a -> Bool) -> [a] -> [a]
+nubBy eq l = go l []
+  where
+    go [] _ = []
+    go (y:ys) xs = if seen y xs then go ys xs else y : go ys (y : xs)
+    seen _ [] = False
+    seen y (x:xs) = x `eq` y || seen y xs
 
 group :: Eq a => [a] -> [[a]]
 group = groupBy (==)
@@ -202,12 +256,51 @@ permutations xs0 = xs0 : perms xs0 []
           let (us, zs) = interleave' (f . (y :)) ys r
           in (y : us, f (t : y : us) : zs)
 
-mapAccumL :: (s -> a -> (s, b)) -> s -> [a] -> (s, [b])
-mapAccumL _ s [] = (s, [])
-mapAccumL f s (x:xs) =
-  let (s', y) = f s x
-      (s'', ys) = mapAccumL f s' xs
-  in (s'', y : ys)
+-- The state passes through the structure from the left, and the result is as lazy as `traverse`.
+newtype StateL s a = StateL (s -> (s, a))
+
+runStateL :: StateL s a -> s -> (s, a)
+runStateL (StateL f) = f
+
+instance Functor (StateL s) where
+  fmap f (StateL k) = StateL (\s -> let (s', v) = k s in (s', f v))
+
+instance Applicative (StateL s) where
+  pure x = StateL (\s -> (s, x))
+  StateL kf <*> StateL kv = StateL (\s ->
+    let (s', f) = kf s
+        (s'', v) = kv s'
+    in (s'', f v))
+  liftA2 f (StateL kx) (StateL ky) = StateL (\s ->
+    let (s', x) = kx s
+        (s'', y) = ky s'
+    in (s'', f x y))
+
+-- The same from the right.
+newtype StateR s a = StateR (s -> (s, a))
+
+runStateR :: StateR s a -> s -> (s, a)
+runStateR (StateR f) = f
+
+instance Functor (StateR s) where
+  fmap f (StateR k) = StateR (\s -> let (s', v) = k s in (s', f v))
+
+instance Applicative (StateR s) where
+  pure x = StateR (\s -> (s, x))
+  StateR kf <*> StateR kv = StateR (\s ->
+    let (s', v) = kv s
+        (s'', f) = kf s'
+    in (s'', f v))
+  liftA2 f (StateR kx) (StateR ky) = StateR (\s ->
+    let (s', y) = ky s
+        (s'', x) = kx s'
+    in (s'', f x y))
+
+mapAccumL :: Traversable t => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
+mapAccumL f s t = runStateL (traverse (\x -> StateL (\s' -> f s' x)) t) s
+
+mapAccumR :: Traversable t => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
+mapAccumR f s t = runStateR (traverse (\x -> StateR (\s' -> f s' x)) t) s
 
 -- Each value is evaluated before the list that holds it.
 iterate' :: (a -> a) -> a -> [a]
@@ -248,3 +341,171 @@ isPrefixOf [] _ = True
 isPrefixOf _ [] = False
 isPrefixOf (x:xs) (y:ys) = if x == y then isPrefixOf xs ys else False
 isInfixOf needle haystack = any (isPrefixOf needle) (tails haystack)
+
+(!?) :: [a] -> Int -> Maybe a
+xs !? n = if n < 0 then Nothing else go xs n
+  where
+    go [] _ = Nothing
+    go (y:ys) i = if i == 0 then Just y else go ys (i - 1)
+
+singleton :: a -> [a]
+singleton x = [x]
+
+unsnoc :: [a] -> Maybe ([a], a)
+unsnoc = foldr (\x -> Just . maybe ([], x) (\ ~(a, b) -> (x : a, b))) Nothing
+
+elemIndices :: Eq a => a -> [a] -> [Int]
+elemIndices x = findIndices (x ==)
+
+findIndex :: (a -> Bool) -> [a] -> Maybe Int
+findIndex p xs = case findIndices p xs of
+  [] -> Nothing
+  i:_ -> Just i
+
+findIndices :: (a -> Bool) -> [a] -> [Int]
+findIndices p = go 0
+  where
+    go _ [] = []
+    go i (x:xs) = if p x then i : go (i + 1) xs else go (i + 1) xs
+
+isSubsequenceOf :: Eq a => [a] -> [a] -> Bool
+isSubsequenceOf [] _ = True
+isSubsequenceOf _ [] = False
+isSubsequenceOf a@(x:a') (y:b)
+  | x == y = isSubsequenceOf a' b
+  | otherwise = isSubsequenceOf a b
+
+delete :: Eq a => a -> [a] -> [a]
+delete = deleteBy (==)
+
+deleteBy :: (a -> a -> Bool) -> a -> [a] -> [a]
+deleteBy _ _ [] = []
+deleteBy eq x (y:ys) = if x `eq` y then ys else y : deleteBy eq x ys
+
+deleteFirstsBy :: (a -> a -> Bool) -> [a] -> [a] -> [a]
+deleteFirstsBy eq = foldl (flip (deleteBy eq))
+
+(\\) :: Eq a => [a] -> [a] -> [a]
+(\\) = foldl (flip delete)
+
+union :: Eq a => [a] -> [a] -> [a]
+union = unionBy (==)
+
+unionBy :: (a -> a -> Bool) -> [a] -> [a] -> [a]
+unionBy eq xs ys = xs ++ foldl (flip (deleteBy eq)) (nubBy eq ys) xs
+
+intersect :: Eq a => [a] -> [a] -> [a]
+intersect = intersectBy (==)
+
+intersectBy :: (a -> a -> Bool) -> [a] -> [a] -> [a]
+intersectBy _ [] _ = []
+intersectBy _ _ [] = []
+intersectBy eq xs ys = [x | x <- xs, any (eq x) ys]
+
+insert :: Ord a => a -> [a] -> [a]
+insert e ls = insertBy compare e ls
+
+insertBy :: (a -> a -> Ordering) -> a -> [a] -> [a]
+insertBy _ x [] = [x]
+insertBy cmp x ys@(y:ys') = case cmp x y of
+  GT -> y : insertBy cmp x ys'
+  _ -> x : ys
+
+maximumBy :: Foldable t => (a -> a -> Ordering) -> t a -> a
+maximumBy cmp t = case foldl' pick Nothing t of
+  Nothing -> errorWithoutStackTrace "maximumBy: empty structure"
+  Just x -> x
+  where
+    pick Nothing y = Just $! y
+    pick (Just x) y = Just $! (case cmp x y of { GT -> x; _ -> y })
+
+minimumBy :: Foldable t => (a -> a -> Ordering) -> t a -> a
+minimumBy cmp t = case foldl' pick Nothing t of
+  Nothing -> errorWithoutStackTrace "minimumBy: empty structure"
+  Just x -> x
+  where
+    pick Nothing y = Just $! y
+    pick (Just x) y = Just $! (case cmp x y of { GT -> y; _ -> x })
+
+foldl1' :: (a -> a -> a) -> [a] -> a
+foldl1' f (x:xs) = foldl' f x xs
+foldl1' _ [] = error "Prelude.foldl1': empty list"
+
+-- Lazy in the number. At Int and Integer GHC adds up strictly, with the same result.
+genericLength :: Num i => [a] -> i
+genericLength [] = 0
+genericLength (_:l) = 1 + genericLength l
+
+genericTake :: Integral i => i -> [a] -> [a]
+genericTake n _ | n <= 0 = []
+genericTake _ [] = []
+genericTake n (x:xs) = x : genericTake (n - 1) xs
+
+genericDrop :: Integral i => i -> [a] -> [a]
+genericDrop n xs | n <= 0 = xs
+genericDrop _ [] = []
+genericDrop n (_:xs) = genericDrop (n - 1) xs
+
+genericSplitAt :: Integral i => i -> [a] -> ([a], [a])
+genericSplitAt n xs | n <= 0 = ([], xs)
+genericSplitAt _ [] = ([], [])
+genericSplitAt n (x:xs) = (x : xs', xs'')
+  where (xs', xs'') = genericSplitAt (n - 1) xs
+
+genericIndex :: Integral i => [a] -> i -> a
+genericIndex (x:_) 0 = x
+genericIndex (_:xs) n
+  | n > 0 = genericIndex xs (n - 1)
+  | otherwise = errorWithoutStackTrace "List.genericIndex: negative argument."
+genericIndex _ _ = errorWithoutStackTrace "List.genericIndex: index too large."
+
+genericReplicate :: Integral i => i -> a -> [a]
+genericReplicate n x = genericTake n (repeat x)
+
+zip4 :: [a] -> [b] -> [c] -> [d] -> [(a, b, c, d)]
+zip4 = zipWith4 (,,,)
+
+zipWith4 :: (a -> b -> c -> d -> r) -> [a] -> [b] -> [c] -> [d] -> [r]
+zipWith4 z (a:as) (b:bs) (c:cs) (d:ds) = z a b c d : zipWith4 z as bs cs ds
+zipWith4 _ _ _ _ _ = []
+
+unzip4 :: [(a, b, c, d)] -> ([a], [b], [c], [d])
+unzip4 = foldr
+  (\(a, b, c, d) ~(as, bs, cs, ds) -> (a : as, b : bs, c : cs, d : ds))
+  ([], [], [], [])
+
+zip5 :: [a] -> [b] -> [c] -> [d] -> [e] -> [(a, b, c, d, e)]
+zip5 = zipWith5 (,,,,)
+
+zipWith5 :: (a -> b -> c -> d -> e -> r) -> [a] -> [b] -> [c] -> [d] -> [e] -> [r]
+zipWith5 z (a:as) (b:bs) (c:cs) (d:ds) (e:es) = z a b c d e : zipWith5 z as bs cs ds es
+zipWith5 _ _ _ _ _ _ = []
+
+unzip5 :: [(a, b, c, d, e)] -> ([a], [b], [c], [d], [e])
+unzip5 = foldr
+  (\(a, b, c, d, e) ~(as, bs, cs, ds, es) -> (a : as, b : bs, c : cs, d : ds, e : es))
+  ([], [], [], [], [])
+
+zip6 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [(a, b, c, d, e, f)]
+zip6 = zipWith6 (,,,,,)
+
+zipWith6 :: (a -> b -> c -> d -> e -> f -> r) -> [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [r]
+zipWith6 z (a:as) (b:bs) (c:cs) (d:ds) (e:es) (f:fs) = z a b c d e f : zipWith6 z as bs cs ds es fs
+zipWith6 _ _ _ _ _ _ _ = []
+
+unzip6 :: [(a, b, c, d, e, f)] -> ([a], [b], [c], [d], [e], [f])
+unzip6 = foldr
+  (\(a, b, c, d, e, f) ~(as, bs, cs, ds, es, fs) -> (a : as, b : bs, c : cs, d : ds, e : es, f : fs))
+  ([], [], [], [], [], [])
+
+zip7 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [(a, b, c, d, e, f, g)]
+zip7 = zipWith7 (,,,,,,)
+
+zipWith7 :: (a -> b -> c -> d -> e -> f -> g -> r) -> [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [r]
+zipWith7 z (a:as) (b:bs) (c:cs) (d:ds) (e:es) (f:fs) (g:gs) = z a b c d e f g : zipWith7 z as bs cs ds es fs gs
+zipWith7 _ _ _ _ _ _ _ _ = []
+
+unzip7 :: [(a, b, c, d, e, f, g)] -> ([a], [b], [c], [d], [e], [f], [g])
+unzip7 = foldr
+  (\(a, b, c, d, e, f, g) ~(as, bs, cs, ds, es, fs, gs) -> (a : as, b : bs, c : cs, d : ds, e : es, f : fs, g : gs))
+  ([], [], [], [], [], [], [])

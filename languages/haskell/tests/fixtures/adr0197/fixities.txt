@@ -65,14 +65,19 @@ Control.Monad >=> infixr 1
 Control.Monad >> infixl 1
 Control.Monad >>= infixl 1
 Control.Monad.Fail
+Control.Monad.Fix
 Control.Monad.IO.Class
 Control.Monad.ST
 Control.Monad.ST.Unsafe
 Control.Monad.State.Strict
+Control.Monad.Zip
 Data.Array
 Data.Array.Byte
 Data.Array.Unboxed
+Data.Bifoldable
+Data.Bifoldable1
 Data.Bifunctor
+Data.Bitraversable
 Data.Bits
 Data.Bits !<<. infixl 8
 Data.Bits !>>. infixl 8
@@ -119,7 +124,14 @@ Data.Functor $> infixl 4
 Data.Functor <$ infixl 4
 Data.Functor <$> infixl 4
 Data.Functor <&> infixl 1
+Data.Functor.Classes
+Data.Functor.Compose
+Data.Functor.Compose Compose infixr 9
+Data.Functor.Compose Compose infixr 9
+Data.Functor.Const
 Data.Functor.Identity
+Data.Functor.Product
+Data.Functor.Sum
 Data.Graph
 Data.IORef
 Data.Int
@@ -233,6 +245,7 @@ GHC.Exts seq infixr 0
 GHC.Exts ~ infix 4
 GHC.Exts ~~ infix 4
 GHC.Int
+GHC.Internal.Data.Semigroup.Internal
 GHC.Word
 GHC.ForeignPtr
 GHC.Foreign

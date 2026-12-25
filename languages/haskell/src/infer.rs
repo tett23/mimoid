@@ -40,7 +40,7 @@ pub(crate) fn parse_unboxed_expr(ue: &CstNode) -> Result<UnboxedKind<'_>, String
     for c in &ue.children {
         if c.is_token && c.text.trim() == "|" {
             bars += 1;
-        } else if !c.is_token && c.kind == "Expr" {
+        } else if is_pat_item(c) {
             if index.is_none() {
                 index = Some(bars);
             }
@@ -59,6 +59,24 @@ pub(crate) fn parse_unboxed_expr(ue: &CstNode) -> Result<UnboxedKind<'_>, String
         })
     } else {
         Ok(UnboxedKind::Tuple(exprs))
+    }
+}
+
+/// Whether `n` is an expression, or a view pattern among the parts of a pattern (ADR 0288).
+fn is_pat_item(n: &CstNode) -> bool {
+    !n.is_token && (n.kind == "ViewPat" || n.kind == "Expr")
+}
+
+/// The expressions and the view patterns directly in `n`.
+pub(crate) fn pat_items(n: &CstNode) -> Vec<&CstNode> {
+    n.children.iter().filter(|c| is_pat_item(c)).collect()
+}
+
+/// The function and the pattern of the view pattern `vp`.
+pub(crate) fn view_parts(vp: &CstNode) -> Result<(&CstNode, &CstNode), String> {
+    match pat_items(vp)[..] {
+        [f, pat] => Ok((f, pat)),
+        _ => Err("bad view pattern".to_owned()),
     }
 }
 
@@ -872,6 +890,12 @@ pub struct Infer<'p> {
     /// The variables bound so far, from left to right, by the patterns that are being matched
     /// together. A view pattern uses them (ADR 0136). `None` outside such patterns.
     pat_left: Option<Vec<(String, Ty)>>,
+    /// Whether the pattern that is being matched is the left side of a pattern binding, whose
+    /// view patterns do not see the bindings of the innermost group (ADR 0288).
+    is_binding_pattern: bool,
+    /// The functions and variables of the top level, and whether they are out of scope.
+    top_bindings: BTreeSet<String>,
+    hides_top_bindings: bool,
     /// The declared fixities of local bindings.
     local_fixities: Fixities,
     op_fixities: HashMap<Key, Fixity>,
@@ -1351,7 +1375,7 @@ impl<'p> Infer<'p> {
 
     fn lookup_value(&self, raw: &str) -> R<Arc<ValInfo>> {
         if split_qual(raw).is_none()
-            && let Some(v) = self.own_top.get(raw)
+            && let Some(v) = self.own_value(raw)
         {
             return Ok(v.clone());
         }
@@ -1366,6 +1390,12 @@ impl<'p> Infer<'p> {
                     .join(", ")
             )),
         }
+    }
+
+    /// The value `name` of this module, if it is in scope.
+    fn own_value(&self, name: &str) -> Option<&Arc<ValInfo>> {
+        let hidden = self.hides_top_bindings && self.top_bindings.contains(name);
+        self.own_top.get(name).filter(|_| !hidden)
     }
 
     fn lookup_ctor(&self, raw: &str) -> R<Arc<CtorInfo>> {
@@ -3331,14 +3361,14 @@ impl Infer<'_> {
                 let mut ts = Vec::new();
                 let mut bs = Vec::new();
                 for e in es {
-                    let (t, b) = self.pat_expr(e)?;
+                    let (t, b) = self.pat_item(e)?;
                     ts.push(t);
                     bs.extend(b);
                 }
                 (utuple(ts), bs)
             }
             UnboxedKind::Sum { total, index, expr } => {
-                let (t, bs) = self.pat_expr(expr)?;
+                let (t, bs) = self.pat_item(expr)?;
                 let ts = (0..total)
                     .map(|i| if i == index { t.clone() } else { self.fresh() })
                     .collect();
@@ -4339,21 +4369,41 @@ impl Infer<'_> {
         Ok((res, binds))
     }
 
-    fn pat_view(&mut self, vp: &CstNode) -> R<PatRes> {
-        let es = vp.child_rules("Expr");
-        if es.len() != 2 {
-            return Err("bad view pattern".to_owned());
+    /// Runs `f` outside the innermost group of bindings.
+    fn outside_group<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        if self.locals.is_empty() {
+            let outer = std::mem::replace(&mut self.hides_top_bindings, true);
+            let r = f(self);
+            self.hides_top_bindings = outer;
+            return r;
         }
+        let group = self.locals.pop();
+        let numbers = self.local_numbers.pop();
+        let r = f(self);
+        self.locals.extend(group);
+        self.local_numbers.extend(numbers);
+        r
+    }
+
+    fn pat_view(&mut self, vp: &CstNode) -> R<PatRes> {
+        let (view, pat) = view_parts(vp)?;
         let failable = self.failable_patterns;
         let left = self.pat_left.take();
-        let f_ty = match &left {
+        let is_binding = std::mem::take(&mut self.is_binding_pattern);
+        let infer_view = |s: &mut Self| match &left {
             Some(vars) => {
-                let givens = self.pattern_givens.clone();
+                let givens = s.pattern_givens.clone();
                 let binds = mono_binds(vars.clone())?;
-                self.with_givens(&givens, |s| s.with_scope(binds, |s| s.expr(es[0])))
+                s.with_givens(&givens, |s| s.with_scope(binds, |s| s.expr(view)))
             }
-            None => self.expr(es[0]),
+            None => s.expr(view),
+        };
+        let f_ty = if is_binding {
+            self.outside_group(infer_view)
+        } else {
+            infer_view(self)
         }?;
+        self.is_binding_pattern = is_binding;
         self.pat_left = left;
         self.failable_patterns = failable;
         let scrut_ty = self.fresh();
@@ -4363,33 +4413,32 @@ impl Infer<'_> {
             &fun(scrut_ty.clone(), res_ty.clone()),
             "a view pattern function",
         )?;
-        let (pat_ty, binds) = self.pat_expr(es[1])?;
+        let (pat_ty, binds) = self.pat_item(pat)?;
         self.unify_at(&res_ty, &pat_ty, "a view pattern result")?;
         Ok((scrut_ty, binds))
+    }
+
+    /// A part of a pattern that can be a view pattern without parentheses.
+    fn pat_item(&mut self, n: &CstNode) -> R<PatRes> {
+        if n.kind == "ViewPat" {
+            self.pat_view(n)
+        } else {
+            self.pat_expr(n)
+        }
     }
 
     fn pat_bracketed(&mut self, be: &CstNode) -> R<PatRes> {
         if be.child_rule("TupleSection").is_some() {
             return Err("tuple section is not allowed in a pattern".to_owned());
         }
-        let items: Vec<&CstNode> = be
-            .children
-            .iter()
-            .filter(|c| !c.is_token && (c.kind == "ViewPat" || c.kind == "Expr"))
-            .collect();
-        match items.as_slice() {
+        match pat_items(be).as_slice() {
             [] => Ok((tcon("()"), Vec::new())),
-            [one] if one.kind == "ViewPat" => self.pat_view(one),
-            [one] => self.pat_expr(one),
+            [one] => self.pat_item(one),
             many => {
                 let mut ts = Vec::new();
                 let mut bs = Vec::new();
                 for item in many {
-                    let (t, b) = if item.kind == "ViewPat" {
-                        self.pat_view(item)?
-                    } else {
-                        self.pat_expr(item)?
-                    };
+                    let (t, b) = self.pat_item(item)?;
                     ts.push(t);
                     bs.extend(b);
                 }
@@ -4465,8 +4514,8 @@ impl Infer<'_> {
                     .iter()
                     .position(|x| *x == f)
                     .ok_or_else(|| format!("{label} '{c}' has no field '{f}'"))?;
-                let (pt, b) = if let Some(e) = fb.child_rule("Expr") {
-                    self.pat_expr(e)?
+                let (pt, b) = if let [e] = pat_items(fb)[..] {
+                    self.pat_item(e)?
                 } else {
                     let t = self.fresh();
                     (t.clone(), vec![self.pat_var(f.clone(), t)])
@@ -4507,8 +4556,8 @@ impl Infer<'_> {
             self.failable_patterns += 1;
             let elem = self.fresh();
             let mut bs = Vec::new();
-            for e in le.child_rules("Expr") {
-                let (t, b) = self.pat_expr(e)?;
+            for e in pat_items(le) {
+                let (t, b) = self.pat_item(e)?;
                 self.unify_at(&elem, &t, "a list pattern")?;
                 bs.extend(b);
             }
@@ -4601,8 +4650,8 @@ impl Infer<'_> {
         if let Some(le) = lp.child_rule("ListExpr") {
             let elem = self.fresh();
             let mut bs = Vec::new();
-            for e in le.child_rules("Expr") {
-                let (t, b) = self.pat_expr(e)?;
+            for e in pat_items(le) {
+                let (t, b) = self.pat_item(e)?;
                 self.unify_at(&elem, &t, "a list pattern")?;
                 bs.extend(b);
             }
@@ -4875,6 +4924,41 @@ fn refs_in(n: &CstNode, out: &mut BTreeSet<String>) {
     }
     for c in &n.children {
         refs_in(c, out);
+    }
+}
+
+/// The names that the clause `c` refers to. `views` gets the ones in the view patterns on the left
+/// side of a pattern binding, which are outside the group of the binding (ADR 0288).
+fn refs_of_clause(c: &CstNode, out: &mut BTreeSet<String>, views: &mut BTreeSet<String>) {
+    fn of_pattern(n: &CstNode, out: &mut BTreeSet<String>, views: &mut BTreeSet<String>) {
+        if n.kind == "ViewPat"
+            && let Ok((view, pat)) = view_parts(n)
+        {
+            refs_in(view, views);
+            of_pattern(pat, out, views);
+            return;
+        }
+        if n.kind == "QName" || n.kind == "InfixOp" {
+            refs_in(n, out);
+            return;
+        }
+        for c in &n.children {
+            of_pattern(c, out, views);
+        }
+    }
+    let binding = (c.kind == "FunBind" && funbind_head(c).is_none())
+        .then(|| c.child_rule("FunBindAt"))
+        .flatten();
+    let Some(binding) = binding else {
+        refs_in(c, out);
+        return;
+    };
+    for part in &binding.children {
+        if part.kind == "LhsExpr" {
+            of_pattern(part, out, views);
+        } else {
+            refs_in(part, out);
+        }
     }
 }
 
@@ -5155,7 +5239,9 @@ impl Infer<'_> {
         let wc = fba.child_rule("WhereClause");
         let opened = self.opened_patterns;
         let outer = std::mem::replace(&mut self.binds_types, false);
-        let pattern = self.lhs_pattern(lhs);
+        let outer_binding = std::mem::replace(&mut self.is_binding_pattern, true);
+        let pattern = self.patterns(|s| s.lhs_pattern(lhs));
+        self.is_binding_pattern = outer_binding;
         self.binds_types = outer;
         let (pt, binds) = pattern?;
         self.check_not_opened(opened, "a pattern binding")?;
@@ -5408,19 +5494,23 @@ impl Infer<'_> {
         let mut weak: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (id, clauses) in nodes {
             let mut r = BTreeSet::new();
+            let mut views = BTreeSet::new();
             for c in &clauses {
-                refs_in(c, &mut r);
+                refs_of_clause(c, &mut r, &mut views);
             }
             if top {
                 // `R.f` in `R` is `f`.
-                let own: Vec<String> = r
-                    .iter()
-                    .filter_map(|x| split_qual(x))
-                    .filter(|(q, _)| *q == self.module)
-                    .map(|(_, base)| base.to_owned())
-                    .collect();
-                r.extend(own);
+                for names in [&mut r, &mut views] {
+                    let own: Vec<String> = names
+                        .iter()
+                        .filter_map(|x| split_qual(x))
+                        .filter(|(q, _)| *q == self.module)
+                        .map(|(_, base)| base.to_owned())
+                        .collect();
+                    names.extend(own);
+                }
             }
+            r.extend(views.into_iter().filter(|x| !binding_of.contains_key(x)));
             let mut fields = BTreeSet::new();
             for c in &clauses {
                 field_refs_in(c, &mut fields);
@@ -6147,6 +6237,9 @@ impl<'p> Infer<'p> {
             class_instances: env.class_instances,
             locals: Vec::new(),
             local_numbers: Vec::new(),
+            is_binding_pattern: false,
+            top_bindings: BTreeSet::new(),
+            hides_top_bindings: false,
             static_scope: 0,
             next_local_number: 0,
             local_fixities: Fixities::new(),
@@ -6880,6 +6973,10 @@ impl<'p> Infer<'p> {
         }
         // Top-level values.
         let g = group_decls(decls);
+        self.top_bindings = g.funs.iter().map(|(n, _)| n.clone()).collect();
+        for pb in &g.pats {
+            pattern_binders(pb, &mut self.top_bindings);
+        }
         for (n, cl) in &g.funs {
             let exported = is_exported(m.root, n);
             let sym = fn_symbol(m, n, exported);
@@ -8852,14 +8949,13 @@ pub(crate) fn visit_pattern_vars<'a>(fb: &'a CstNode, out: &mut dyn FnMut(String
             }
             "VarId" => out(text(n), n),
             "ViewPat" => {
-                let es = n.child_rules("Expr");
-                if let Some(pat) = es.get(1) {
+                if let Ok((_, pat)) = view_parts(n) {
                     go(pat, out);
                 }
             }
             "RecordBraces" => {
                 for fb in n.child_rules("FieldBind") {
-                    if let Some(e) = fb.child_rule("Expr") {
+                    if let [e] = pat_items(fb)[..] {
                         go(e, out);
                     } else if let Some(qv) = fb.child_rule("QVarId") {
                         out(base_of(&text(qv)).to_owned(), qv);

@@ -106,3 +106,12 @@ main = do
 fn adr0200_a1_programs_match_ghc() {
     ghc_programs::check(include_str!("fixtures/nonempty/programs.txt"), "");
 }
+
+/// `Foldable1` and `Bifoldable1` of the types of `Data.Monoid`, `Data.Semigroup` and `Data.Functor`.
+#[test]
+fn adr0200_a1_more_instances() {
+    matches(
+        include_str!("fixtures/nonempty/more_instances.hs"),
+        include_str!("fixtures/nonempty/more_instances.txt"),
+    );
+}

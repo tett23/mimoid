@@ -210,6 +210,40 @@ fn adr0223_i1_lazy_patterns_do_not_force() {
     assert_exception("f !(~x) = 2", "f undefined", "Prelude.undefined");
 }
 
+const STRICT: &str = r#"{-# LANGUAGE Strict, TypeFamilies #-}
+import Control.Exception
+
+u :: (Int, Int)
+u = undefined
+f1, f2, f3 :: (Int, Int) -> Int
+f1 ~(a, b) = 1
+f2 ~x = 1
+f3 ~(~(a, b)) = 1
+f4, f5 :: () -> Int
+f4 () = let ~(a, b) = u in 1
+f5 () = let (a, b) = u in 1
+f6 :: (a ~ Int) => a -> Int
+f6 ~x = 1
+
+run :: Int -> IO ()
+run ~n = do
+  ~r <- try (evaluate n) :: IO (Either ErrorCall Int)
+  putStrLn (either (\_ -> "stops") show r)
+
+main :: IO ()
+main = do
+  run (f1 u) >> run (f2 u) >> run (f3 u)
+  run (f4 ()) >> run (f5 ())
+  run (f6 undefined)
+"#;
+
+/// Under `Strict`, the outermost `~` only takes away the `!` that the extension adds, except in
+/// `let`.
+#[test]
+fn adr0223_i1_lazy_patterns_under_strict() {
+    assert_output(STRICT, "stops\n1\n1\n1\nstops\n1\n");
+}
+
 const ONCE: &str = r#"
 import Data.IORef
 import System.IO.Unsafe

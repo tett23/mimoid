@@ -15,11 +15,16 @@ module Data.Foldable1 (
 import Prelude hiding (foldl1, foldr1, head, last, maximum, minimum)
 
 import Control.Monad (foldM)
+import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
+import qualified Data.Functor.Product as Functor
+import qualified Data.Functor.Sum as Functor
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
+import qualified Data.Monoid as Mon
 import Data.Ord (Down (..))
-import Data.Semigroup (Dual (..), First (..), Last (..), Product (..), Sum (..))
+import Data.Semigroup (Dual (..), First (..), Last (..), Max (..), Min (..), Product (..), Sum (..))
+import Data.Tuple (Solo (..))
 
 class Foldable t => Foldable1 t where
     {-# MINIMAL foldMap1 | foldrMap1 #-}
@@ -191,8 +196,25 @@ instance Foldable1 ((,) a) where
     head (_, x) = x
     last (_, x) = x
 
+instance Foldable1 Solo where
+    foldMap1 f (MkSolo y) = f y
+    toNonEmpty (MkSolo x) = x :| []
+    minimum (MkSolo x) = x
+    maximum (MkSolo x) = x
+    head (MkSolo x) = x
+    last (MkSolo x) = x
+
 instance Foldable1 Identity where
     foldMap1 f (Identity x) = f x
+    foldrMap1 g _ (Identity x) = g x
+    foldrMap1' g _ (Identity x) = g x
+    foldlMap1 g _ (Identity x) = g x
+    foldlMap1' g _ (Identity x) = g x
+    toNonEmpty (Identity x) = x :| []
+    head (Identity x) = x
+    last (Identity x) = x
+    minimum (Identity x) = x
+    maximum (Identity x) = x
 
 instance Foldable1 Down where
     foldMap1 f (Down x) = f x
@@ -211,3 +233,65 @@ instance Foldable1 First where
 
 instance Foldable1 Last where
     foldMap1 f (Last x) = f x
+
+instance Foldable1 Min where
+    foldMap1 f (Min x) = f x
+
+instance Foldable1 Max where
+    foldMap1 f (Max x) = f x
+
+instance Foldable1 f => Foldable1 (Mon.Alt f) where
+    fold1 (Mon.Alt t) = fold1 t
+    foldMap1 f (Mon.Alt t) = foldMap1 f t
+    foldMap1' f (Mon.Alt t) = foldMap1' f t
+    toNonEmpty (Mon.Alt t) = toNonEmpty t
+    maximum (Mon.Alt t) = maximum t
+    minimum (Mon.Alt t) = minimum t
+    head (Mon.Alt t) = head t
+    last (Mon.Alt t) = last t
+    foldrMap1 g f (Mon.Alt t) = foldrMap1 g f t
+    foldlMap1' g f (Mon.Alt t) = foldlMap1' g f t
+    foldlMap1 g f (Mon.Alt t) = foldlMap1 g f t
+    foldrMap1' g f (Mon.Alt t) = foldrMap1' g f t
+
+instance Foldable1 f => Foldable1 (Mon.Ap f) where
+    fold1 (Mon.Ap t) = fold1 t
+    foldMap1 f (Mon.Ap t) = foldMap1 f t
+    foldMap1' f (Mon.Ap t) = foldMap1' f t
+    toNonEmpty (Mon.Ap t) = toNonEmpty t
+    maximum (Mon.Ap t) = maximum t
+    minimum (Mon.Ap t) = minimum t
+    head (Mon.Ap t) = head t
+    last (Mon.Ap t) = last t
+    foldrMap1 g f (Mon.Ap t) = foldrMap1 g f t
+    foldlMap1' g f (Mon.Ap t) = foldlMap1' g f t
+    foldlMap1 g f (Mon.Ap t) = foldlMap1 g f t
+    foldrMap1' g f (Mon.Ap t) = foldrMap1' g f t
+
+instance (Foldable1 f, Foldable1 g) => Foldable1 (Functor.Product f g) where
+    foldMap1 f (Functor.Pair x y)    = foldMap1 f x <> foldMap1 f y
+    foldrMap1 g f (Functor.Pair x y) = foldr f (foldrMap1 g f y) x
+    head (Functor.Pair x _) = head x
+    last (Functor.Pair _ y) = last y
+
+instance (Foldable1 f, Foldable1 g) => Foldable1 (Functor.Sum f g) where
+    foldMap1 f (Functor.InL x) = foldMap1 f x
+    foldMap1 f (Functor.InR y) = foldMap1 f y
+    foldrMap1 g f (Functor.InL x) = foldrMap1 g f x
+    foldrMap1 g f (Functor.InR y) = foldrMap1 g f y
+    toNonEmpty (Functor.InL x) = toNonEmpty x
+    toNonEmpty (Functor.InR y) = toNonEmpty y
+    head (Functor.InL x) = head x
+    head (Functor.InR y) = head y
+    last (Functor.InL x) = last x
+    last (Functor.InR y) = last y
+    minimum (Functor.InL x) = minimum x
+    minimum (Functor.InR y) = minimum y
+    maximum (Functor.InL x) = maximum x
+    maximum (Functor.InR y) = maximum y
+
+instance (Foldable1 f, Foldable1 g) => Foldable1 (Compose f g) where
+    foldMap1 f (Compose t) = foldMap1 (foldMap1 f) t
+    foldrMap1 f g (Compose t) = foldrMap1 (foldrMap1 f g) (\xs x -> foldr g x xs) t
+    head (Compose t) = head (head t)
+    last (Compose t) = last (last t)

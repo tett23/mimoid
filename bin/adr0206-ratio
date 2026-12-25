@@ -1,0 +1,80 @@
+#!/bin/sh
+# Compare the instructions of `Data.Vector` with those of another structure (ADR 0206).
+#   usage: adr0206-ratio list|index
+# `list` builds, maps and folds 1000 elements 50 times, against a list (A4). `index` calls
+# `V.unsafeIndex` a million times, against `(!)` of `Data.Array` (A5). Prints the ratio of the
+# medians of three runs. Counts with callgrind on Linux and `time -l` on macOS.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0206.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+fold() { # <import> <expression that builds and maps> <fold>
+  cat <<HS
+module Main where
+import $1
+run :: Int -> Int -> Int
+run 0 a = a
+run k a = let { b = $3 (\\x y -> (x + y) \`mod\` 1000003) a ($2) } in b \`seq\` run (k - 1) b
+main :: IO ()
+main = print (run 50 0)
+HS
+}
+
+index() { # <import> <type> <expression that builds> <index operation>
+  cat <<HS
+module Main where
+import $1
+go :: $2 -> Int -> Int -> Int
+go v n a = if n == 0 then a else let { b = a + $4 v (n \`mod\` 1000) } in b \`seq\` go v (n - 1) b
+main :: IO ()
+main = print (go ($3) 1000000 0)
+HS
+}
+
+case ${1:-} in
+  list)
+    fold 'Data.List (foldl'"')" 'map (\x -> x * 3 + k) (take 1000 [k ..])' "foldl'" > "$dir/before.hs"
+    fold 'qualified Data.Vector as V' 'V.map (\x -> x * 3 + k) (V.fromListN 1000 [k ..])' "V.foldl'" > "$dir/after.hs"
+    ;;
+  index)
+    index 'Data.Array' 'Array Int Int' 'listArray (0, 999) [0 ..]' '(!)' > "$dir/before.hs"
+    index 'qualified Data.Vector as V' 'V.Vector Int' 'V.fromListN 1000 [0 ..]' 'V.unsafeIndex' > "$dir/after.hs"
+    ;;
+  *)
+    echo "usage: adr0206-ratio list|index" >&2
+    exit 2
+    ;;
+esac
+
+count() {
+  if [ "$(uname)" = Darwin ]; then
+    /usr/bin/time -l "$1" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+  else
+    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$1" 2>&1 >/dev/null |
+      awk '/Collected :/ { print $4 }'
+  fi
+}
+
+for side in before after; do
+  mkdir "$dir/$side"
+  mv "$dir/$side.hs" "$dir/$side/Main.hs"
+  cargo run --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+    "$dir/$side/Main.hs" -o "$dir/$side/main" >&2
+done
+if [ "$("$dir/before/main")" != "$("$dir/after/main")" ]; then
+  echo "adr0206-ratio: the values differ" >&2
+  exit 1
+fi
+median() {
+  for _ in 1 2 3; do count "$1"; done | sort -n | sed -n 2p
+}
+before=$(median "$dir/before/main")
+after=$(median "$dir/after/main")
+echo "$1: $before -> $after" >&2
+awk -v before="$before" -v after="$after" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

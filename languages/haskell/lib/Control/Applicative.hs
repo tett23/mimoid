@@ -3,16 +3,20 @@ module Control.Applicative
   ( Applicative (..)
   , Alternative (..)
   , Const (..)
+  , WrappedMonad (..)
+  , WrappedArrow (..)
   , ZipList (..)
   , (<$>)
   , (<$)
+  , (<**>)
   , asum
   , liftA
   , liftA3
   , optional
   ) where
 
-import Prelude (Applicative (..), Foldable (..), (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Traversable (..), Eq, Ord, Show, (++), zipWith, repeat)
+import Prelude (Applicative (..), Foldable (..), (<$>), (<$), ($), Maybe (..), Functor (..), Traversable (..), Eq, Ord, Show, (++), zipWith, repeat)
+import Data.Functor.Const (Const (..))
 import Data.Proxy (Proxy (..))
 
 class Applicative f => Alternative f where
@@ -30,6 +34,11 @@ class Applicative f => Alternative f where
       some_v = (:) <$> v <*> many_v
 
 infixl 3 <|>
+infixl 4 <**>
+
+-- The effects are those of `<*>`, in the order of the arguments.
+(<**>) :: Applicative f => f a -> f (a -> b) -> f b
+(<**>) = liftA2 (\a f -> f a)
 
 instance Alternative Maybe where
   empty = Nothing
@@ -43,16 +52,6 @@ instance Alternative [] where
 instance Alternative Proxy where
   empty = Proxy
   _ <|> _ = Proxy
-
-newtype Const a b = Const { getConst :: a }
-  deriving (Eq, Ord, Show)
-
-instance Functor (Const m) where
-  fmap _ (Const v) = Const v
-
-instance Monoid m => Applicative (Const m) where
-  pure _ = Const mempty
-  Const f <*> Const v = Const (mappend f v)
 
 newtype ZipList a = ZipList { getZipList :: [a] }
   deriving (Eq, Ord, Show, Foldable, Traversable)
@@ -83,3 +82,8 @@ optional v = Just <$> v <|> pure Nothing
 
 asum :: (Foldable t, Alternative f) => t (f a) -> f a
 asum = foldr (<|>) empty
+
+-- The instances of the two are not here yet (ADR 0214).
+newtype WrappedMonad m a = WrapMonad { unwrapMonad :: m a }
+
+newtype WrappedArrow a b c = WrapArrow { unwrapArrow :: a b c }

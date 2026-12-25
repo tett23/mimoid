@@ -39,6 +39,11 @@ Ix{Integer}.index: Index (2) out of range ((0,1))
 'c'
 3
 forced
+@@copied-laziness
+(4,4,4)
+(4,5,(0,3))
+5
+(0,1)
 @@st-array
 (("xyxx","wyxx",'z'),(1,4),(True,4))
 @@negative-and-wide
