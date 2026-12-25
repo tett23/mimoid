@@ -4,9 +4,7 @@
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::{
-    assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
-};
+use mimoid_lang_common::harness::{assert_e2e_ends_with, assert_e2e_without_and_with_optimization};
 use mimoid_scala3::lower::FRONTEND;
 use std::path::Path;
 
@@ -40,7 +38,9 @@ fn adr0310_i1_a_return_ends_the_def_around_it() {
 #[test]
 fn adr0310_i5_a_return_after_the_end_of_its_def_is_an_exception() {
     let mods = compile(include_str!("adr0310/ended.scala")).expect("compile");
-    assert_e2e_stops_after(&mods, "1\n");
+    // ADR 0305, section 5: the end of an exception that nothing catches.
+    let stderr = "Exception in thread \"main\" scala.runtime.NonLocalReturnControl\n";
+    assert_e2e_ends_with(&mods, "1\n", stderr, 1);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Root ADR 0281: names that were the same symbol before are different functions.
 
-use mimoid::frontend_ir::FrontendExpr;
+use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 use mimoid_scala3::lower::FRONTEND;
@@ -26,7 +26,14 @@ def a_b(n: Int): Int = n + 4
     assert_eq!(names.len(), funcs.len());
     for (name, added) in [("_0_pl_hk", 1), ("_plus_q", 2), ("_0a_mnb", 3), ("a_b", 4)] {
         let f = funcs.iter().find(|f| f.name == name).expect(name);
-        let FrontendExpr::Prim { args, .. } = &f.body else {
+        // `Int` has 32 bits (ADR 0312, section 2): the sum is in the shift that wraps it.
+        let mut sum = &f.body;
+        while let FrontendExpr::Prim { op, args, .. } = sum
+            && *op != PrimOp::Add
+        {
+            sum = &args[0];
+        }
+        let FrontendExpr::Prim { args, .. } = sum else {
             panic!("{name}: {:?}", f.body);
         };
         assert_eq!(args[1], FrontendExpr::IntLit(added), "{name}");
