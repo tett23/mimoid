@@ -56,3 +56,26 @@ def g(b: `B-C`): Int = b.n
     let mods = compile_program(&FRONTEND, &[(Path::new("p.scala"), src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "8\n5\n6\n");
 }
+
+/// The core names its own functions `f__1cps`, so a user function `cps` must stay an ordinary one.
+#[test]
+fn adr0281_i6_a_function_named_cps() {
+    let src = r#"def len(xs: List[Int]): Int = xs match
+  case Nil => 0
+  case _ :: r => 1 + len(r)
+
+def cps(k: List[Int] => Int, xs: List[Int]): Int = xs match
+  case Nil => k(Nil)
+  case x :: r => cps((a: List[Int]) => k(x :: a), r)
+
+def hand(k: List[Int] => Int, xs: List[Int]): Int = k(xs.map((x: Int) => x + 1))
+
+def loop(n: Int, f: (List[Int] => Int, List[Int]) => Int, g: (List[Int] => Int, List[Int]) => Int, acc: Int): Int =
+  if n == 0 then acc
+  else loop(n - 1, g, f, acc + f((a: List[Int]) => len(a), List(n, 2, 3)))
+
+@main def run(): Unit = println(loop(1000, cps, hand, 0))
+"#;
+    let mods = compile_program(&FRONTEND, &[(Path::new("main.scala"), src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "3000\n");
+}

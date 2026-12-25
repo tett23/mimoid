@@ -246,7 +246,7 @@ fn adr0237_i5_names_of_user_functions_mean_nothing() {
         "count__cyc",
         "next__cycl",
         "next__cycl_entry",
-        "maybe__cyc__tramp_step",
+        "maybe__cyc__1tramp_step",
         "__tramp_loop_1",
         "__tramp_loop_step_1",
     ] {

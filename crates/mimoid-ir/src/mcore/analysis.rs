@@ -21,7 +21,7 @@ pub(super) fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut Opti
         if !f.constraints.is_empty() {
             let cname = f.name.clone();
             let cid = program.syms.intern(&cname);
-            let spec_name = format!("{cname}__spec_Int");
+            let spec_name = format!("{cname}__1spec_Int");
             let spec_id = program.syms.intern(&spec_name);
             constrained_names.insert(cname);
             constrained_spec_map.insert(cid, spec_id);
@@ -32,7 +32,7 @@ pub(super) fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut Opti
     for cname in &constrained_names {
         if let Some(orig) = program.funcs.iter().find(|f| &f.name == cname) {
             let mut spec = orig.clone();
-            spec.name = format!("{cname}__spec_Int");
+            spec.name = format!("{cname}__1spec_Int");
             spec.constraints.clear();
             spec.body = rewrite_method_calls(spec.body, &instance_methods);
             stats.dicts_eliminated += 1;

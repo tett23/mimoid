@@ -427,7 +427,7 @@ fn adr0009_i2_tramp_pack_tag_and_ptr_mask() {
                 if let SsaInst::MakeBounceClosure { func, .. } = inst {
                     saw_make_bounce = true;
                     assert!(
-                        func.ends_with("__tramp_step") || func.starts_with("__tramp_apply_step_"),
+                        func.ends_with("__1tramp_step") || func.starts_with("__tramp_apply_step_"),
                         "unexpected MakeBounceClosure target in {}: {func}",
                         f.name
                     );
@@ -898,7 +898,7 @@ int main(void) {
             list_vals[1]
         );
         assert_eq!(tree_vals[0], 67_584);
-        // Updated per ADR 0014 I1: bounded direct recursion (`inc_tree__direct`) eliminates
+        // Updated per ADR 0014 I1: bounded direct recursion (`inc_tree__1direct`) eliminates
         // trampoline allocations and reuses tree nodes in-place via `AllocReuse`, so
         // `run_tree_fbip(50)` performs only initial `mk_tree(10, 1)` allocations (<= 2048).
         assert!(

@@ -216,9 +216,12 @@ pub fn summarize_ir(core: &CoreProgram, ssa: &SsaProgram) -> IrProfileSummary {
         summary.ssa_insts += fn_insts;
         summary.ssa_terms += fn_terms;
 
-        let cat = if func.name.ends_with("__direct") {
+        let cat = if func.name.ends_with("__1direct") {
             &mut summary.direct_rec
-        } else if func.name.ends_with("__cps") || func.name.contains("__tramp_") {
+        } else if func.name.ends_with("__1cps")
+            || func.name.contains("__tramp_")
+            || func.name.contains("__1tramp_")
+        {
             &mut summary.cps_tramp
         } else {
             &mut summary.regular

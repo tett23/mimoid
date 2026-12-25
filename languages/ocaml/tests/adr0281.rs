@@ -18,3 +18,17 @@ let () =
     let mods = compile_program(&FRONTEND, &[(Path::new("o1.ml"), src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "2 3 1 100\n");
 }
+
+/// The core names its own functions `f__1cps`, so a user function `cps` must stay an ordinary one.
+#[test]
+fn adr0281_i6_a_function_named_cps() {
+    let src = r#"let rec cps k xs = match xs with [] -> k [] | x :: r -> cps (fun a -> k (x :: a)) r
+let hand k xs = k (List.map (fun x -> x + 1) xs)
+let rec loop n fs acc =
+  if n = 0 then acc
+  else loop (n - 1) fs (acc + (List.nth fs (n mod 2)) (fun a -> List.length a) [n; 2; 3])
+let () = Printf.printf "%d\n" (loop 1000 [cps; hand] 0)
+"#;
+    let mods = compile_program(&FRONTEND, &[(Path::new("main.ml"), src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "3000\n");
+}
