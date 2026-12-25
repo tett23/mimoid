@@ -2,8 +2,8 @@
 //! used across the 6 language frontends in `languages/`.
 
 use crate::ir::{
-    Fresh, bool_lit, case_expr, closure, if_else, int, join_expr, jump_expr, let_in, prim,
-    simple_fn, str_lit, str_of_bytes, var,
+    Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
+    prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,6 +236,11 @@ pub enum Pat {
     Str(String),
     /// A string whose bytes are not UTF-8.
     Bytes(Vec<u8>),
+    /// A floating-point number, equal as IEEE 754 defines it: no value matches a `nan`.
+    Float(f64),
+    /// A pattern of an embedded library that the frontend cannot lower. The program writes the
+    /// text and stops where it tries the pattern (ADR 0307).
+    Unsupported(String),
     Con {
         ctor: String,
         tag: u32,
@@ -433,6 +438,12 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Float(x) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Unsupported(text) => unsupported(fresh, text),
         Pat::Bytes(bytes) => {
             let text = str_of_bytes(bytes.clone(), fresh);
             if_else(
@@ -589,7 +600,9 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         | Pat::BigInt { .. }
         | Pat::Bool(_)
         | Pat::Str(_)
-        | Pat::Bytes(_) => {}
+        | Pat::Bytes(_)
+        | Pat::Float(_)
+        | Pat::Unsupported(_) => {}
     }
 }
 

@@ -1938,6 +1938,11 @@ Scala 3 の中括弧の塊の引数（`f(41) { y => y + 1 }`）は、括弧の�
 F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外から見えない構築子として宣言し、節のパターン全体が能動パターンの場合だけ、定義を照合する値に当てた結果をその構築子で照合する。
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
+Koka のフロントエンドは、下ろしかたの無い式、文、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` か `` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
+今は、式の `handle` と `handler`、`with` の後のハンドラーでない式（`with try fn(e) …` や `with x <- e`）、操作の節を持たない `return` の節、`finally` と `initially` の節、`val x = e` の節、`val x = e in e`、関数になる位置のブロック（`({ … })`）、`ctx`、`hole`、`_` の式、`x` と `r` と `a[i]` のほかへの代入、`[…]` のパターン、欄の名前の付いたパターンが、これに当たる。
+埋め込んだ Koka の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
+パターンは、その枝を調べる所で止まる。
+小数の定数のパターンは、等しい小数にだけ合う。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
 F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。
