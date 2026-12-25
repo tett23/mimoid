@@ -241,6 +241,28 @@ fn hs_class_decl<'a>(name: &'a str) -> FixtureNode<'a> {
     rule("TopDecl", vec![rule("ClassDecl", vec![body])])
 }
 
+/// The tree of `instance (MimoidDerive.Eq a) => MimoidDerive.Eq (Down a) where`, which has no
+/// methods: only the types of the module matter here.
+fn hs_eq_down_cbor() -> Vec<u8> {
+    let atom = |child| rule("TypeAtom", vec![child]);
+    let paren = |kind, app| {
+        let open = rule("LParen", vec![tok("Sym", "(")]);
+        let close = rule("RParen", vec![tok("Sym", ")")]);
+        let ty = rule("TypeExpr", vec![rule("TypeApp", app)]);
+        rule(kind, vec![open, ty, close])
+    };
+    let eq = || hs_qcon_id("MimoidDerive.Eq");
+    let context = paren("Context", vec![atom(eq()), atom(hs_var_id("a"))]);
+    let down = paren(
+        "TypeAtom",
+        vec![atom(hs_qcon_id("Down")), atom(hs_var_id("a"))],
+    );
+    let body = rule("InstBody", vec![context, eq(), down]);
+    let decl = rule("TopDecl", vec![rule("InstanceDecl", vec![body])]);
+    let cst = rule("Module", vec![rule("Block", vec![decl])]);
+    encode_cst_doc(Some(cst), &[])
+}
+
 fn hs_prelude_cbor() -> Vec<u8> {
     let int_decl = rule("TopDecl", vec![rule("DataDecl", vec![hs_con_id("Int")])]);
     let char_decl = rule("TopDecl", vec![rule("DataDecl", vec![hs_con_id("Char")])]);
@@ -558,6 +580,10 @@ fn adr0134_i1_compile_data_char_general_category_with_parser_without_peghs() {
                 ],
             );
             return Ok(encode_cst_doc(Some(cst), &[]));
+        }
+        // `Data.Char` reads its tables with `GHC.Exts`, which imports `Data.Ord` (ADR 0197).
+        if src.starts_with("instance (MimoidDerive.Eq a) => MimoidDerive.Eq (Down a) where") {
+            return Ok(hs_eq_down_cbor());
         }
         if src.contains("instance MimoidDerive.Eq GeneralCategory where")
             && src.contains("instance MimoidDerive.Bounded GeneralCategory where")
