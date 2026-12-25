@@ -1143,7 +1143,7 @@ impl LowerCtx {
             }
             if let Some(gd) = body.child_rule("GadtData") {
                 for cd in gd.find_all("ConDecl") {
-                    let arity = count_pi_args(cd.child_rule("TypeExpr"));
+                    let arity = count_explicit_args(cd.child_rule("TypeExpr"));
                     for dcn in cd.child_rules("DataConstructorName") {
                         let cname = clean_idr_name(dcn);
                         self.register_ctor(ns, cname, arity, public);
@@ -5324,11 +5324,38 @@ fn parse_fn_sig(te: Option<&CstNode>) -> FnSig {
     }
 }
 
-fn count_pi_args(te: Option<&CstNode>) -> usize {
-    let Some(t) = te else {
+fn is_fat_arrow(n: &CstNode) -> bool {
+    n.child_rule("BindSymbol")
+        .is_some_and(|b| b.collect_text().trim() == "=>")
+}
+
+/// The number of explicit arguments of a constructor whose type is `te`: the arrows of the
+/// arguments themselves and the implicit arguments do not count.
+fn count_explicit_args(te: Option<&CstNode>) -> usize {
+    let Some(te) = te else {
         return 0;
     };
-    t.collect_text().matches("->").count()
+    let rest = |n: &CstNode| count_explicit_args(n.child_rule("TypeExpr"));
+    if let Some(binder) = te.child_rule("Binder") {
+        let Some(pi) = binder.children.iter().find(|c| !c.is_token) else {
+            return 0;
+        };
+        let names = match pi.child_rule("PiBindListName") {
+            Some(b) if pi.kind == "ExplicitPi" && !is_fat_arrow(pi) => {
+                b.child_rules("BinderName").len()
+            }
+            _ => 0,
+        };
+        return names + rest(pi);
+    }
+    if te.child_rule("TypeExpr").is_some() {
+        return usize::from(!is_fat_arrow(te)) + rest(te);
+    }
+    // `(A -> P)` is the same type as `A -> P`.
+    let text = te.collect_text();
+    te.find_first("BracketedExpr")
+        .filter(|b| b.collect_text().trim() == text.trim() && b.child_rules("TypeExpr").len() == 1)
+        .map_or(0, rest)
 }
 
 fn clean_idr_name(nm: &CstNode) -> String {
