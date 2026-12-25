@@ -4801,6 +4801,36 @@ fn forall_vars(fa: &CstNode) -> Vec<String> {
     names.map(text).collect()
 }
 
+/// Fails if the `forall` of an instance names a variable twice, or leaves out a variable of the
+/// context or of the head.
+fn check_instance_forall(ib: &CstNode) -> R<()> {
+    fn free(n: &CstNode, bound: &[String]) -> Option<String> {
+        if n.kind == "TypeAtom"
+            && let Some(v) = n.child_rule("VarId").map(text)
+            && !bound.contains(&v)
+        {
+            return Some(v);
+        }
+        n.children.iter().find_map(|c| free(c, bound))
+    }
+    let Some(bound) = ib.child_rule("Forall").map(forall_vars) else {
+        return Ok(());
+    };
+    for (i, v) in bound.iter().enumerate() {
+        if bound[..i].contains(v) {
+            return Err(format!(
+                "conflicting definitions for the type variable '{v}'"
+            ));
+        }
+    }
+    let head = ib.children.iter();
+    let mut head = head.filter(|c| c.kind == "Context" || c.kind == "TypeAtom");
+    match head.find_map(|c| free(c, &bound)) {
+        Some(v) => Err(format!("type variable '{v}' is not in scope")),
+        None => Ok(()),
+    }
+}
+
 /// Fails if the pattern or the left-hand side `ae` has a type argument.
 fn no_type_args(ae: &CstNode) -> R<()> {
     match ae.child_rule("TypeArg") {
@@ -8013,6 +8043,7 @@ impl<'p> Infer<'p> {
                 "the class 'Typeable' does not support instances of the user",
             ));
         }
+        check_instance_forall(ib).map_err(|e| at_place(place(class_node), &e))?;
         let atoms = ib.child_rules("TypeAtom");
         let counter = std::cell::Cell::new(0u32);
         let mut conv = TyConv {

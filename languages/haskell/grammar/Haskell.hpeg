@@ -229,7 +229,7 @@ InstanceDecl(i :: Int) :: ()
 InstanceDecl <- InstBody(i, i)
 
 InstBody(col :: Int, i :: Int) :: ()
-InstBody <- InstKw InstPragma? (Context(i) Sym<'=>'>)? (QConId (Cont(i) TypeAtom)* !(Cont(i) TypeOp) / OpInstHead(i)) (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+InstBody <- InstKw InstPragma? Forall? (Context(i) Sym<'=>'>)? (QConId (Cont(i) TypeAtom)* !(Cont(i) TypeOp) / OpInstHead(i)) (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
 
 # The name of a declared type or class that is an operator, with its parameters (ADR 0183).
 OpHead(i :: Int) :: ()
