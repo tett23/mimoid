@@ -536,6 +536,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/FixedWidth.hs"),
     ),
     (
+        "GHC.Internal.FloatBits",
+        include_str!("../lib/GHC/Internal/FloatBits.hs"),
+    ),
+    (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
     ),
