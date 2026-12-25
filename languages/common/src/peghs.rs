@@ -1140,6 +1140,25 @@ pub fn unsupported_declaration(node: &CstNode) -> String {
     )
 }
 
+/// Error message for an expression, or a statement, that a frontend cannot lower (ADR 0307):
+/// `<line>:<column>: unsupported expression `<kind>``. The CLI prefixes it with `<file>:`.
+#[must_use]
+pub fn unsupported_expression(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported expression `{}`",
+        node.span.start.line, node.span.start.column, node.kind
+    )
+}
+
+/// Error message for a pattern that a frontend cannot lower. See [`unsupported_expression`].
+#[must_use]
+pub fn unsupported_pattern(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported pattern `{}`",
+        node.span.start.line, node.span.start.column, node.kind
+    )
+}
+
 /// Error message for a reference that resolves nowhere (ADR 0052):
 /// `<line>:<column>: unresolved name `<name>``, where `<name>` is the node's token text.
 /// The CLI prefixes it with `<file>:`.

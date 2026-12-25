@@ -1332,7 +1332,8 @@ fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
 }
 
 /// Strings, booleans and characters keep their type through variables, parameters and results.
-/// The expected lines are the output of Scala 3.5.0.
+/// The expected lines are the output of Scala 3.5.0. A parameter by name, which was evaluated
+/// before the call, is an error until ADR 0298 (ADR 0307).
 #[test]
 fn values_of_a_known_type_are_joined_compared_and_printed_by_it() {
     assert_program_prints(
@@ -1345,7 +1346,6 @@ fn values_of_a_known_type_are_joined_compared_and_printed_by_it() {
   def same(a: String, b: String): Unit = println(a == b)
   def differ(a: String, b: String): Unit = println(a != b)
   def flag(b: Boolean, c: Char): Unit = println("" + b + " " + c)
-  def later(s: => String): Unit = println("later " + s)
   def main(args: Array[String]): Unit =
     say("n")
     println("a" + bang("xy"))
@@ -1365,14 +1365,14 @@ fn values_of_a_known_type_are_joined_compared_and_printed_by_it() {
     differ("a" + "x", "ax")
     flag(1 < 2, 'q')
     println(!(s == t))
-    later("xy")
 "#,
         )],
-        "evaluated n\naxy!\np!q!\nzxy1\nless\ntop top\nf xy\ntrue\nfalse\nfalse\ntrue q\ntrue\nlater xy\n",
+        "evaluated n\naxy!\np!q!\nzxy1\nless\ntop top\nf xy\ntrue\nfalse\nfalse\ntrue q\ntrue\n",
     );
 }
 
-/// The expected output is that of Scala 3.5.0.
+/// The expected output is that of Scala 3.5.0. A pattern with a type, which matched every value,
+/// is an error until ADR 0305 (ADR 0307).
 #[test]
 fn a_field_of_a_class_is_read_through_any_expression() {
     assert_program_prints(
@@ -1407,13 +1407,12 @@ object Main {
     val (p, q) = (new Ap(19), 1); println("tuple " + p.n)
     lazy val z = new Ap(20); println("lazy " + z.n)
     var w = new Ap(21); w = new Ap(22); println("var " + w.n)
-    val e: Any = new Ap(23); e match { case y: Ap => println("typed " + y.n); case _ => () }
     val b = { val i = 24; new Ap(i) }; println("block " + b.n)
   }
 }
 "#,
         )],
-        "top 1\ntv 2\nO.g 11\nO.gt 12\nbox 3\ncb 4\ntrait 5\ngeneric 6\npick 13\ninfer 15\nif 7\nmatch 9\nlambda 16\nlamres 17\nsome 18\ntuple 19\nlazy 20\nvar 22\ntyped 23\nblock 24\n",
+        "top 1\ntv 2\nO.g 11\nO.gt 12\nbox 3\ncb 4\ntrait 5\ngeneric 6\npick 13\ninfer 15\nif 7\nmatch 9\nlambda 16\nlamres 17\nsome 18\ntuple 19\nlazy 20\nvar 22\nblock 24\n",
     );
 }
 
