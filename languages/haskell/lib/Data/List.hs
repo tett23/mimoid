@@ -33,12 +33,16 @@ module Data.List
   , concat
   , concatMap
   , drop
+  , dropWhileEnd
   , elem
   , filter
   , foldl
   , foldr
   , head
   , init
+  , isInfixOf
+  , isPrefixOf
+  , isSuffixOf
   , iterate
   , iterate'
   , last
@@ -59,7 +63,9 @@ module Data.List
   , scanl1
   , scanr
   , scanr1
+  , stripPrefix
   , sum
+  , uncons
   , tail
   , take
   , unlines
@@ -211,3 +217,34 @@ scanl' :: (b -> a -> b) -> b -> [a] -> [b]
 scanl' f q ls = q `seq` (q : (case ls of
   [] -> []
   x:xs -> scanl' f (f q x) xs))
+
+stripPrefix :: Eq a => [a] -> [a] -> Maybe [a]
+stripPrefix [] ys = Just ys
+stripPrefix (x:xs) (y:ys) | x == y = stripPrefix xs ys
+stripPrefix _ _ = Nothing
+
+-- Drops from the second list one element for each of the first, and then one for each of the rest.
+isSuffixOf :: Eq a => [a] -> [a] -> Bool
+isSuffixOf ns hs = case dropLengthMaybe ns hs of
+  Nothing -> False
+  Just delta -> case dropLengthMaybe delta hs of
+    Nothing -> False
+    Just end -> ns == end
+
+dropLengthMaybe :: [a] -> [b] -> Maybe [b]
+dropLengthMaybe [] ys = Just ys
+dropLengthMaybe _ [] = Nothing
+dropLengthMaybe (_:xs) (_:ys) = dropLengthMaybe xs ys
+
+uncons :: [a] -> Maybe (a, [a])
+uncons [] = Nothing
+uncons (x:xs) = Just (x, xs)
+
+dropWhileEnd :: (a -> Bool) -> [a] -> [a]
+dropWhileEnd p = foldr (\x xs -> if p x && null xs then [] else x : xs) []
+
+isPrefixOf, isInfixOf :: Eq a => [a] -> [a] -> Bool
+isPrefixOf [] _ = True
+isPrefixOf _ [] = False
+isPrefixOf (x:xs) (y:ys) = if x == y then isPrefixOf xs ys else False
+isInfixOf needle haystack = any (isPrefixOf needle) (tails haystack)

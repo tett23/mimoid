@@ -1,6 +1,6 @@
 # ADR 0270: Haskell のパターンシノニムに、型の制約の辞書を渡す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

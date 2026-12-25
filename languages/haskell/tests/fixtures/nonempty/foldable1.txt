@@ -1,0 +1,222 @@
+NonEmpty foldMap1: ("5281","5281")
+NonEmpty toNonEmpty: 5 :| [2,8,1]
+NonEmpty maximum: (8,1)
+NonEmpty head: (5,1)
+NonEmpty foldrMap1: ("(5(2(81)))","(5(2(81)))")
+NonEmpty foldlMap1: ("(((52)8)1)","(((52)8)1)")
+NonEmpty foldr1: (10,10)
+NonEmpty foldl1: (-6,-6)
+NonEmpty foldrM1: Just 10
+NonEmpty foldlM1: Just (-6)
+NonEmpty foldrMapM1: [10,11]
+NonEmpty foldlMapM1: [-6,-11]
+NonEmpty maximumBy: 8
+NonEmpty minimumBy: 1
+one foldMap1: ("5","5")
+one toNonEmpty: 5 :| []
+one maximum: (5,5)
+one head: (5,5)
+one foldrMap1: ("5","5")
+one foldlMap1: ("5","5")
+one foldr1: (5,5)
+one foldl1: (5,5)
+one foldrM1: Just 5
+one foldlM1: Just 5
+one foldrMapM1: [5,0]
+one foldlMapM1: [5,0]
+one maximumBy: 5
+one minimumBy: 5
+pair foldMap1: ("5","5")
+pair toNonEmpty: 5 :| []
+pair maximum: (5,5)
+pair head: (5,5)
+pair foldrMap1: ("5","5")
+pair foldlMap1: ("5","5")
+pair foldr1: (5,5)
+pair foldl1: (5,5)
+pair foldrM1: Just 5
+pair foldlM1: Just 5
+pair foldrMapM1: [5,0]
+pair foldlMapM1: [5,0]
+pair maximumBy: 5
+pair minimumBy: 5
+foldMap1 only foldMap1: ("5281","5281")
+foldMap1 only toNonEmpty: 5 :| [2,8,1]
+foldMap1 only maximum: (8,1)
+foldMap1 only head: (5,1)
+foldMap1 only foldrMap1: ("(5(2(81)))","(5(2(81)))")
+foldMap1 only foldlMap1: ("(((52)8)1)","(((52)8)1)")
+foldMap1 only foldr1: (10,10)
+foldMap1 only foldl1: (-6,-6)
+foldMap1 only foldrM1: Just 10
+foldMap1 only foldlM1: Just (-6)
+foldMap1 only foldrMapM1: [10,11]
+foldMap1 only foldlMapM1: [-6,-11]
+foldMap1 only maximumBy: 8
+foldMap1 only minimumBy: 1
+foldrMap1 only foldMap1: ("5281","5281")
+foldrMap1 only toNonEmpty: 5 :| [2,8,1]
+foldrMap1 only maximum: (8,1)
+foldrMap1 only head: (5,1)
+foldrMap1 only foldrMap1: ("(5(2(81)))","(5(2(81)))")
+foldrMap1 only foldlMap1: ("(((52)8)1)","(((52)8)1)")
+foldrMap1 only foldr1: (10,10)
+foldrMap1 only foldl1: (-6,-6)
+foldrMap1 only foldrM1: Just 10
+foldrMap1 only foldlM1: Just (-6)
+foldrMap1 only foldrMapM1: [10,11]
+foldrMap1 only foldlMapM1: [-6,-11]
+foldrMap1 only maximumBy: 8
+foldrMap1 only minimumBy: 1
+Identity foldMap1: ("5","5")
+Identity toNonEmpty: 5 :| []
+Identity maximum: (5,5)
+Identity head: (5,5)
+Identity foldrMap1: ("5","5")
+Identity foldlMap1: ("5","5")
+Identity foldr1: (5,5)
+Identity foldl1: (5,5)
+Identity foldrM1: Just 5
+Identity foldlM1: Just 5
+Identity foldrMapM1: [5,0]
+Identity foldlMapM1: [5,0]
+Identity maximumBy: 5
+Identity minimumBy: 5
+Down foldMap1: ("5","5")
+Down toNonEmpty: 5 :| []
+Down maximum: (5,5)
+Down head: (5,5)
+Down foldrMap1: ("5","5")
+Down foldlMap1: ("5","5")
+Down foldr1: (5,5)
+Down foldl1: (5,5)
+Down foldrM1: Just 5
+Down foldlM1: Just 5
+Down foldrMapM1: [5,0]
+Down foldlMapM1: [5,0]
+Down maximumBy: 5
+Down minimumBy: 5
+Dual foldMap1: ("5","5")
+Dual toNonEmpty: 5 :| []
+Dual maximum: (5,5)
+Dual head: (5,5)
+Dual foldrMap1: ("5","5")
+Dual foldlMap1: ("5","5")
+Dual foldr1: (5,5)
+Dual foldl1: (5,5)
+Dual foldrM1: Just 5
+Dual foldlM1: Just 5
+Dual foldrMapM1: [5,0]
+Dual foldlMapM1: [5,0]
+Dual maximumBy: 5
+Dual minimumBy: 5
+Sum foldMap1: ("5","5")
+Sum toNonEmpty: 5 :| []
+Sum maximum: (5,5)
+Sum head: (5,5)
+Sum foldrMap1: ("5","5")
+Sum foldlMap1: ("5","5")
+Sum foldr1: (5,5)
+Sum foldl1: (5,5)
+Sum foldrM1: Just 5
+Sum foldlM1: Just 5
+Sum foldrMapM1: [5,0]
+Sum foldlMapM1: [5,0]
+Sum maximumBy: 5
+Sum minimumBy: 5
+Product foldMap1: ("5","5")
+Product toNonEmpty: 5 :| []
+Product maximum: (5,5)
+Product head: (5,5)
+Product foldrMap1: ("5","5")
+Product foldlMap1: ("5","5")
+Product foldr1: (5,5)
+Product foldl1: (5,5)
+Product foldrM1: Just 5
+Product foldlM1: Just 5
+Product foldrMapM1: [5,0]
+Product foldlMapM1: [5,0]
+Product maximumBy: 5
+Product minimumBy: 5
+First foldMap1: ("5","5")
+First toNonEmpty: 5 :| []
+First maximum: (5,5)
+First head: (5,5)
+First foldrMap1: ("5","5")
+First foldlMap1: ("5","5")
+First foldr1: (5,5)
+First foldl1: (5,5)
+First foldrM1: Just 5
+First foldlM1: Just 5
+First foldrMapM1: [5,0]
+First foldlMapM1: [5,0]
+First maximumBy: 5
+First minimumBy: 5
+Last foldMap1: ("5","5")
+Last toNonEmpty: 5 :| []
+Last maximum: (5,5)
+Last head: (5,5)
+Last foldrMap1: ("5","5")
+Last foldlMap1: ("5","5")
+Last foldr1: (5,5)
+Last foldl1: (5,5)
+Last foldrM1: Just 5
+Last foldlM1: Just 5
+Last foldrMapM1: [5,0]
+Last foldlMapM1: [5,0]
+Last maximumBy: 5
+Last minimumBy: 5
+Identity foldr: ([1,2],4,"5")
+Identity foldr1: (5,5)
+Identity toList: ("a",True,False)
+Identity lazy: (False,1,[1])
+Identity sum: (-0.0,2.5)
+Identity maximum: ('a','b')
+Down foldr: ([1,2],4,"5")
+Down foldr1: (5,5)
+Down toList: ("a",True,False)
+Down lazy: (False,1,[1])
+Down sum: (0.0,2.5)
+Down maximum: ('a','b')
+Dual foldr: ([1,2],4,"5")
+Dual foldr1: (5,5)
+Dual toList: ("a",True,False)
+Dual lazy: (False,1,[1])
+Dual sum: (-0.0,2.5)
+Dual maximum: ('a','b')
+Sum foldr: ([1,2],4,"5")
+Sum foldr1: (5,5)
+Sum toList: ("a",True,False)
+Sum lazy: (False,1,[1])
+Sum sum: (-0.0,2.5)
+Sum maximum: ('a','b')
+Product foldr: ([1,2],4,"5")
+Product foldr1: (5,5)
+Product toList: ("a",True,False)
+Product lazy: (False,1,[1])
+Product sum: (-0.0,2.5)
+Product maximum: ('a','b')
+First foldr: ([1,2],4,"5")
+First foldr1: (5,5)
+First toList: ("a",True,False)
+First lazy: (False,1,[1])
+First sum: (0.0,2.5)
+First maximum: ('a','b')
+Last foldr: ([1,2],4,"5")
+Last foldr1: (5,5)
+Last toList: ("a",True,False)
+Last lazy: (False,1,[1])
+Last sum: (0.0,2.5)
+Last maximum: ('a','b')
+intercalate1: ("a, b, c","a")
+intercalate1 tree: "a, b"
+lazy foldMap1: [1,2,3]
+lazy foldrMap1: [1,2,3]
+lazy head: (1,1)
+lazy foldlMap1: 3
+strict foldlMap1': Prelude.undefined
+strict foldlMap1' first: Prelude.undefined
+strict foldrMap1': Prelude.undefined
+strict foldrMap1' last: Prelude.undefined
+fold1: ("ab","ab","ab")
+semigroup: (First {getFirst = 1},Last {getLast = 2})

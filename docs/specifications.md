@@ -704,6 +704,10 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 - `LambdaCase`: `\cases` は、引数の数が同じ枝を、関数の定義を並べたときと同じ順に照合する。引数の数が違うとエラーにする。
   `LambdaCase` が無効なソースの、枝が一つでガードの無い `\cases x -> e` は、`cases` を引数とするラムダと読む。
 - `PatternSynonyms`: 同義語のフィールドで更新する式は、同義語で分けてから作り直すので、型が変わってよい。
+  同義語の型には、右辺のパターンと組み立ての式が使うクラスの制約が付く（[ADR 0270](adr/0270-pass-dictionaries-to-haskell-pattern-synonyms.md)）。
+  照合、組み立て、フィールドの選択と更新は、使う場所の型のインスタンスを使うので、`pattern One = 1` は `Int` にも `Double` にも使える。
+  型注釈を書くときは、要る制約を全て書かなければならない。
+  ビューパターンの関数を通して自分を使う同義語は、エラーになる。
   公開と取り込みの一覧に `pattern P` と書くと、パターンシノニムか構築子の `P` だけを指し、型は含まない。
   無い名前はエラーになる。
   `pattern` は変数の名前にも使える。
@@ -742,7 +746,7 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 - `OverloadedLists`: 式の `[a, b]` を `fromListN 2 [a, b]`、`[a ..]` などの列を `fromList [a ..]`、パターンの `[p, q]` を `(toList -> [p, q])` と読む。
   名前は、取り込みに関わらず `GHC.IsList` のものである。リストの内包表記と `:` は、いつもリストである。
   型が決まらないときは、リストとは決めずにエラーにする。
-  `IsList` のインスタンスは、リスト、`Data.Map`、`Data.Set` にある。`GHC.Exts` も `IsList` を公開する。
+  `IsList` のインスタンスは、リスト、`NonEmpty`、`Data.Map`、`Data.Set` にある。`GHC.Exts` も `IsList` を公開する。
 - `StaticPointers`: `static` を予約語にし、`static e` を型 `IsStatic p => p t` の式と読む。無効なソースでは、`static` は変数の名前である。
   `e` は、トップレベルの名前と、`e` の中で束縛した変数だけを使える。GHC は、局所の変数に依存しない `let` の変数も使える。
   GHC と違い、`t` に `Typeable` を求めない。
@@ -783,6 +787,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | `Ptr a`、`FunPtr a`、`ConstPtr a`、`StablePtr a` | ポインター |
 
 `Foreign.C.Types` の幅は、64 ビットの macOS と Linux のものである。
+`Foreign.C.Types` の型と、`Foreign.Ptr` の `IntPtr`、`WordPtr` のインスタンスは、中の型のものである。`show (IntPtr 5)` は `5` になる（[ADR 0297](adr/0297-add-the-instances-that-no-adr-covers.md)）。
+`ForeignPtr` の `==`、`compare`、`show` は、その番地のものである。
 
 標準のライブラリは、C を使わない形と、C と `Ptr` を共有する形の二つを持つ。
 利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
@@ -877,9 +883,15 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 構築子が 4 個以上で、フィールドを持つ構築子がある型は、既定の実装を使う。
 `deriving` した `newtype` は、中の型の比較を使う。
 `Data.Ord` の `Down` は、`min` と `max` を含む全ての比較で、中の値の左右を入れ替える。
+`show (Down 1)` は `Down 1` で、`Read` も同じ形を読む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 この違いは、NaN を含む値の比較だけに現れる。
 
-`Numeric` は、整数の `showHex` と `readHex` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
+`Data.Char` の述語、`generalCategory`、`toUpper`、`toLower`、`toTitle` は、全ての文字で GHC 9.10.3 と同じ答えを返す（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
+Unicode 15.1.0 の表は、`scripts/gen-haskell-unicode.py` が書いた `GHC.Unicode.Tables` にあり、これらの関数に届くプログラムだけが含む。
+ASCII の文字は、表を読まずに答える。
+`isSpace`、`words`、`read` は 22 個の空白を比べて決めるので、表を使わない。
+`Char` と `String` の `show` は、制御文字を `\DEL` や `\SO\&H` のように、GHC と同じ名前で書く。
+`Numeric` は、整数の `showIntAtBase`、`showInt`、`showBin`、`showOct`、`showHex`、`showSigned`、`readInt`、`readBin`、`readOct`、`readDec`、`readHex` と `lexDigits` のほかに、`showEFloat`、`showFFloat`、`showGFloat`、`showFFloatAlt`、`showGFloatAlt`、`showFloat`、`showHFloat`、`floatToDigits` を公開する。
 `readFloat` は、符号の無い数を `Double` の `read` と同じ字句で読む。`Rational` では正確な値、`Double` と `Float` では一度だけ丸めた値を返す。`NaN` と `Infinity` は読まない。
 `readSigned` は、`-` と括弧の付いた数を、渡した関数で読む。
 `GHC.Float` は、`Double`、`Float`、`Int` の間の変換と、`castDoubleToWord64` などのビット列との変換を公開する。
@@ -887,6 +899,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 `Word8`、`Word16`、`Word32`、`Word64`、`Word` と、`Int8`、`Int16`、`Int32`、`Int64` の 9 個は、`Int` とも互いとも違う型である（[ADR 0173](adr/0173-make-haskell-fixed-width-integers-distinct-types.md)）。
 `HaskellInterface` では、`GHC.Word.Word8`、`GHC.Int.Int8`、`Prelude.Word` のような修飾した名前で示す。
 `GHC.Exts` の `W#` は `Word` の、`I#` は `Int` の、`C#` は `Char` の、`D#` は `Double` の、`F#` は `Float` の構築子である。
+`I8#`、`W64#` のような、固定幅の型の構築子は公開しない。配列のモジュールは、内部のモジュール `GHC.Internal.FixedWidth` にあるパターンシノニムを使う（[ADR 0205](adr/0205-add-haskell-arrays.md)）。
 
 値は `Int` と同じ生の 64 ビットで、いつも型ごとに決まった形にしておく。
 幅が 64 より小さい型では、幅より上の桁を、符号なしの型は `0` で、符号つきの型は符号で埋める。
@@ -903,6 +916,8 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 `throw` は値が求められたときに、`throwIO` は動作を実行したときに投げる。
 
 `Char`、`Bool`、`Ordering`、`()`、`deriving` した `Enum` の `succ`、`pred`、`toEnum`、`Data.Char` の `chr`、`digitToInt`、`intToDigit`、`!!`、`foldr1`、`foldl1`、`cycle`、`fromJust`、`Data.Map` の `!` は、範囲の外の引数で、GHC 9.14.1 と同じ文面の `ErrorCall` を投げる（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
+整数の型、`GeneralCategory`、`deriving` した型の `succ`、`pred`、`toEnum`、`index` の範囲の外の文面は、GHC 9.10.3 のものである（[ADR 0297](adr/0297-add-the-instances-that-no-adr-covers.md)）。
+`newtype` の `deriving Ix` の `index` は、中の型の `index` で、文面も中の型のものになる。
 `chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
 `enumFrom`、`enumFromThen`、`enumFromTo`、`enumFromThenTo` は `Enum` のメソッドで、`[a ..]` などの式はこれを呼ぶ。
 `Int` と 9 個の型の列は、`maxBound` か `minBound` で終わる。
@@ -965,7 +980,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 これらは要素を `toList` で取り出してから、リストの関数で処理する。
 `replicateM`、`replicateM_`、`filterM`、`forever`、`zipWithM`、`zipWithM_` は `Applicative` だけを求める。
 `Prelude`、`Control.Monad`、`Data.List`、`Data.Foldable` が公開する同じ名前は同じ関数なので、組み合わせて import しても曖昧にならない。
-`liftA2` は `Applicative`、`foldMap'` と `foldr'` は `Foldable`、`stimes` は `Semigroup` のメソッドで、`<*>` と `liftA2` はどちらか一方を定義すればよい。
+`liftA2` は `Applicative`、`foldMap'` と `foldr'` は `Foldable`、`sconcat` と `stimes` は `Semigroup` のメソッドで、`<*>` と `liftA2`、`<>` と `sconcat` は、どちらか一方を定義すればよい。
 `span`、`break`、`partition`、`lines` は、先頭の結果を、残りを求めずに返す。
 `foldl'` は、最初の値も求める。
 `Prelude` は `foldr`・`foldl`・`foldl'` とともに遅延定義の `scanl`・`scanl1`・`scanr`・`scanr1` を提供する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。
@@ -974,22 +989,34 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | --- | --- |
 | `Control.Exception`、`System.Exit`、`System.IO.Error`、`Data.Typeable` | 例外の型と、投げる、捕まえる、後始末をする関数を置く（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。中身は `GHC.Internal.Exception` にある。 |
 | `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `MonadPlus` を持ち、`Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
-| `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
+| `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。`stToIO` は、`Control.Monad.ST` と `GHC.IO` が公開する。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
 | `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
-| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、中間表現のバイト列、開始の位置、長さの三つを評価済みで持つ構築子 `BytesSlice` で、作った後に書き換えない。`take`、`drop`、`splitAt`、`stripPrefix`、`break`、`split` などはバイト列を共有し、`copy` は使う部分だけの新しいバイト列を作る。長さが 0 の切り出しは、元のバイト列を残さない。`BytesSlice` と、書き込み先のバイト列の型 `Bytes` は、標準ライブラリだけが使える。`BS` のパターンは、開始の位置を足した番地と長さを見せる。`BS` の式は、管理された番地ではバイト列を共有し、C の番地では中身を写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用い、`Builder` は単一バッファ直書きで構築する（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
+| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、中間表現のバイト列、開始の位置、長さの三つを評価済みで持つ構築子 `BytesSlice` で、作った後に書き換えない。`take`、`drop`、`splitAt`、`stripPrefix`、`break`、`split` などはバイト列を共有し、`copy` は使う部分だけの新しいバイト列を作る。長さが 0 の切り出しは、元のバイト列を残さない。`BytesSlice` と、書き込み先のバイト列の型 `Bytes` は、標準ライブラリだけが使える。`BS` のパターンは、開始の位置を足した番地と長さを見せる。`BS` の式は、管理された番地ではバイト列を共有し、C の番地では中身を写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用いる（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
 | `System.IO`、`Data.Text.IO`、`Data.ByteString.Builder` の `hPutBuilder` | `Handle` は番号と名前の組で、`0`、`1`、`2` が `stdin`、`stdout`、`stderr` である。番号で等しさを決め、`show` は `{handle: <stdout>}` の形にする。構築子は公開しない。`hPutStr`、`hPutStrLn`、`hPutBuilder` は、その `Handle` のファイルへ `rt_hput_bytes` で書き、失敗を `IOException` にする。`putStr`、`putStrLn`、`print` は `rt_putstr` で標準出力へ書く。書くバイトをためないので、どの関数を混ぜても書いた順に並び、失敗で止まる前に書いたバイトは失われない。GHC と違い、`BlockBuffering` でも、書いた直後にファイルに現れる。1 回に書く文字列を求める途中で例外が起きたら、その文字列は書かない。ファイルを開く関数、閉じる関数、バッファと符号を変える関数は無い（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
 | `Debug.Trace` | GHC 9.10.3 と同じ 17 個の名前を公開する（[ADR 0291](adr/0291-add-haskell-debug-trace.md)）。`trace` とその仲間は、文字列を終わりまで求めてから、標準エラー出力（番号 `2`）へ、文字列と改行を一度の `rt_hput_bytes` で、UTF-8 で書く。サロゲートと `\0` は捨て、`\0` を捨てたときは警告の行を続ける。書くことの失敗は無視して値を返す。書く回数と順は GHC の `-O0` と同じで、最適化と出力の対象で変わらない。`traceStack` は経路を書かず、`traceEvent` や `traceMarker` は文字列を求めるだけで、何も書かない。 |
-| `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`。開始の位置を持たない）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。`encodeUtf8` は `Text` のバイト列を共有する。`decodeUtf8'` は、入力がバイト列の全体なら共有し、一部なら使う部分だけを写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
-| `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
-| `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
-| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけで、`Word8` などを添字に使うと型のエラーになる。`Data.Array` と同じく、`Ix` を再公開する。 |
+| `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`。開始の位置を持たない）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。`toUpper`、`toLower`、`toCaseFold`、`toTitle` は、Unicode 16.0.0 の表で、一つの文字を三つまでの文字に変える。表は `scripts/gen-haskell-unicode.py` が作る。部分関数の例外の文面は、text 2.1.3 と同じである。`encodeUtf8` は `Text` のバイト列を共有する。`decodeUtf8'` は、入力がバイト列の全体なら共有し、一部なら使う部分だけを写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.ByteString.Lazy`、`Data.ByteString.Lazy.Internal`、`Data.ByteString.Lazy.Char8` | 遅延の `ByteString` は、空でない正格の `ByteString` の並びで、`Empty` と `Chunk` の二つの構築子を持つ。続きは、要るまで評価しない。塊の大きさは、bytestring 0.12.2.0 と同じである。`defaultChunkSize` は 32,752 バイト、`smallChunkSize` は 4,080 バイトである（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.ByteString.Builder`、`Data.ByteString.Builder.Internal` | `Builder` は部品の木で、書き込むときに塊を作る。初めの塊は 4,080 バイト、次からは 32,752 バイトで、部品の最大の大きさが残りに入らなければ次の塊へ移る。8,160 バイトを超える `byteString` は、写さずに一つの塊にする。塊の切れ目は GHC と同じである（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.ByteString.Short` | `ShortByteString` は、使う部分だけのバイト列を持つ（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.Text.Encoding`、`Data.Text.Lazy.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。正しくない並びでは、文字の始まりにも続きにもならないバイトごとに、`OnDecodeError` を一度呼ぶ。`lenientDecode` は、そのバイトごとに U+FFFD を置く。入力が文字の途中で終わるときは、残りのバイトごとに呼ぶ。`streamDecodeUtf8With` は、途中のバイトを次の塊に渡す。UTF-16 と UTF-32 も復号する（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.Text.Lazy`、`Data.Text.Internal.Lazy` | 遅延の `Text` は、空でない正格の `Text` の並びである。`defaultChunkSize` は 16,368 バイト、`smallChunkSize` は 112 バイトで、text 2.1.3 と同じである（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.Text.Lazy.Builder`、`Data.Text.Lazy.Builder.Int`、`Data.Text.Lazy.Builder.RealFloat` | `Builder` は、112 バイトの塊に書く。残りに入らない部品は次の塊に書き、128 バイトを超える `fromText` は写さずに一つの塊にする（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.Text.Read`、`Data.Text.Lazy.Read` | 数を読む。遅延の `decimal` は、text 2.1.3 と同じく、空でない入力が数字で始まらないとき、失敗ではなく 0 を返す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
+| `Data.Ix`、`GHC.Ix`、`Data.Array`、`GHC.Arr` | ghc-internal 9.1003.0 と array 0.5.8.0 のソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。公開の名前と、範囲の外の添字と与えていない要素の文面は、GHC 9.10.3 と同じである。`Ix` のインスタンスは、`Int`、`Integer`、`Natural`、`Word`、固定幅の整数、`Char`、`Bool`、`Ordering`、`GeneralCategory`、`()`、`Void`、`Proxy`、2 個から 15 個の組にある。`Solo` のインスタンスと、`Array` の `Read` のインスタンスは無い。 |
+| `Data.Array.Base`、`Data.Array.IArray`、`Data.Array.Unboxed`、`Data.Array.MArray`、`Data.Array.ST`、`Data.Array.IO`、`Data.Array.Unsafe`、`Data.Array.MArray.Safe`、`Data.Array.ST.Safe`、`Data.Array.IO.Safe`、`GHC.IOArray` | 上と同じ二つのソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`UArray`、`STUArray`、`IOUArray` の要素の型は、`Bool`、`Char`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個で、ほかの型はインスタンスが無い誤りになる。要素は、配列を作るときに求める。`UArray` の `Read` のインスタンス、`Ptr`、`FunPtr`、`StablePtr` の要素、`hGetArray`、`hPutArray`、遅延の `ST` のインスタンス、`Data.Array.Storable` は無い。`unsafeAt`、`unsafeRead`、`unsafeWrite` に範囲の外の位置を渡すと、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。`unsafeFreeze` と `unsafeThaw` は、GHC と違って、いつも配列を写す。`runSTArray` と `runSTUArray` は写さない。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
+| `Data.List.NonEmpty`、`Data.Foldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Read`、`MonadFix`、`MonadZip`、`Eq1` などのインスタンスはまだ無い。`Foldable1` のインスタンスは、`NonEmpty`、2 個の組、`Identity`、`Down`、`Dual`、`Sum`、`Product`、`First`、`Last` にある。ほかの型のものと `Data.Bifoldable1` はまだ無い。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
+| `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`System.Environment` が要る `getSearchPath` は、まだ無い（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
+
+`GHC.Exts` のバイト列の読み書き `index…Array#`、`read…Array#`、`write…Array#` は、`Char`、`WideChar`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個の型にある（[ADR 0205](adr/0205-add-haskell-arrays.md)）。
+値は低いほうのバイトから並び、位置は要素の番号である。
+範囲の外の位置では、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。
 
 `GHC.Exts` には、配列とバイト列の演算に加えて、次の演算がある（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
 
@@ -1047,6 +1074,12 @@ GHC 9.10.3 の base が公開する型のインスタンスの一覧は、`langu
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
+ビューパターンの式では、一緒に照合するパターンのうち、左に書いたものが束縛した変数を使える。
+関数やラムダの左の引数、同じ組やリストや構築子の左のパターン、先に書いたレコードのフィールドが、これに当たる。
+同じ名前が外側にもあれば、左のパターンの変数を選ぶ。
+右に書いたパターンの変数は使えない。
+レコードのパターンのフィールドは、宣言の順でなく、パターンに書いた順に照合する（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
+`let`、`where`、トップレベルのパターンの束縛だけは、同じ範囲で定義した全ての名前を使える。GHC は、このうち左のもの以外を誤りにするか、外側の同じ名前を選ぶ（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
 また、`peg-hs` 向けの純粋標準ライブラリシンボル計 47 エントリを備える（[ADR 0139](adr/0139-peg-hs-pure-stdlib-symbols.md)）。`Data.Text` は 26 関数（`all`、`any`、`breakOn`、`breakOnEnd`、`cons`、`count`、`drop`、`dropEnd`、`dropWhile`、`dropWhileEnd`、`filter`、`foldr`、`head`、`lines`、`span`、`split`、`splitAt`、`stripEnd`、`stripPrefix`、`stripStart`、`stripSuffix`、`take`、`takeWhile`、`takeWhileEnd`、`unwords`、`words`）を公開する。スライス操作は UTF-8 文字境界を保ち、`head` の空入力と `breakOn`・`breakOnEnd`・`count` の空検索語は実行時エラーで停止する。`Data.Map.Strict` は `Data.Map.Internal` の 8 関数（`elems`、`fromList`、`keys`、`map`、`member`、`null`、`toAscList`、`toList`）を再エクスポートし、新規 5 関数（`filter`、`fromListWith`、`fromSet`、`keysSet`、`mapWithKey`）を公開する。`Data.Map.Internal` の `map`・`mapWithKey`・`fromListWith`・`fromSet` は値を `prim'seq` で正格化し、`fromListWith` は `f new old` の順で結合する。加えて、`Data.Set` は `disjoint`、`Data.Char` は `isAsciiUpper`、`Data.List` は `inits` と `mapAccumL`、`Data.ByteString` は純粋 4 関数（`breakSubstring`、`isPrefixOf`、`null`、`splitAt`）を公開する。
 また、`mimoid-hs` は埋め込み `BASE_LIBRARY` 内のモジュールとその推移的インポートを `is_lib: true` でコンパイルする `compile_base_library_module_with_parser_and_options` を公開する一方、ユーザーソース向け API は引き続き `is_lib: false` と `prim'*` 予約保護を維持する（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
 加えて、`mimoid-hs` のトップレベル値（関数、パターン束縛、双方向パターンシノニム構築子、およびレコードフィールドセレクタ）の内部コアシンボルは、`is_lib`・公開可否・`main` にかかわらず常に `<mod_sym>__<raw>` に修飾される。`exports` が空のときは `apply_exports` が `ValKind::Fn.sym` 一致で各モジュールの型シグネチャを引き当て、`exports` が明示されたときだけ非修飾の公開ラッパをエントリモジュール優先・次いで全モジュール中一意の順で生成する（[ADR 0156](adr/0156-qualify-exported-haskell-fn-symbols.md)）。基本ライブラリの `prim'` で始まる関数は、基本ライブラリの外から名前で参照できないので、公開の関数にしない。最適化は、その引数の型を呼び出しから求める（[ADR 0181](adr/0181-match-ghc-floating-point-functions.md)）。
@@ -1228,6 +1261,9 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 
 - `MonomorphismRestriction`（宣言が無くても有効）: 引数を書かない束縛かパターンの束縛が組にあれば、制約の付いた型変数を一般化しない。`NoMonomorphismRestriction` で外せる。外して一般化した `!p = e` は、GHC と同じく、束縛した所では評価しない。
 - `MonoLocalBinds`（`GADTs` と `TypeFamilies` も有効にする）: 型注釈の無い局所の束縛のうち、決まっていない型を外の変数から受け取るものを一般化しない。
+
+型を書かないトップレベルの値の型は、定義したモジュールの中で決まる（[ADR 0267](adr/0267-close-the-types-of-exported-haskell-values.md)）。
+使う側のモジュールの使いかたでは変わらない。
 
 型注釈のあるパターンの変数に、制約の付いた型は書けない（`unsupported: 'x' is bound by a pattern and its signature has a class context`）。
 
@@ -1496,7 +1532,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
 - 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は、正格フィールドには `delay_strict`（構築時の WHNF 評価、既知 WHNF 変数集合 `whnf_vars` に含まれる変数は冗長な `Force` を省略）、非正格フィールドには `delay`（遅延評価）を適用する。また非空構築子式は `_hcon` の `LetRec` ラッパーを置かずに直接 `MakeCon` として出力し、`let_strict` は `Purity::MutOrHostEffect` ではなく `Purity::PartialPure`（既知の純粋スカラまたは WHNF 変数の正格 `let` は `purity: None`）を付与し、`simplify_core` では `Force` を束縛する明示的 `PartialPure` だけを保護して純粋 DCE と展開を妨げない（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 - 型は `forall s.` で量化してよい。`->` の右にも `forall` を書ける。
-- レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
+- レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。ラムダの引数のパターンにも、`\C {f = p} y -> e` のように括弧を付けずに書ける。フィールドの無い宣言 `data E = E {}` も読み、`E` は引数の無い構築子になる。
 - as パターン `v@p` を読む。`@` の前には空白を置かない。空白があると型の適用として読むので、`v @p` と `v @ p` はエラーになる。
 - 遅延パターン `~p` と正格のパターン `!p` は、すぐ後が空白でも演算子の文字でもなく、すぐ前が識別子、リテラル、閉じる括弧でないときに読む。`a!i = e` は演算子 `!` の定義になる。すぐ前がそれらの `~` は誤りにし、`~!`、`!~`、`@~` は一つの演算子と読む。重ねるときは `~(!x)`、`p@(~x)` と書く（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）。
 - 構築子は、`型 :+ 型`、``型 `C` 型``、`(:+) 型 …`、`(:%) { … }` の形でも宣言できる。両側の型には `!` を付けてよく、`Maybe a :+ [a]` のように型の適用も書ける。フィールドの名前には `(<+>)` のような演算子も書ける。
@@ -1526,6 +1562,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `let` と `where` のパターンの束縛が、持ち上げられていない型の変数を束縛するときは、値を先に求める。
 - 記号の構築子の中間表現の名前は、記号を演算子の関数と同じ綴りに置き換えたもの（`M.:+` は `M._cl_pl`）で、綴りの無い文字は `_x<文字コードの 16 進>` にする。`HaskellInterface::data_types` には `:+` のまま書く。`Show` の導出は、中置で宣言した構築子を `1 :+ 2`、前に置いて宣言したものを `(:+) 1 2` の形で示す。
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
+- 2 要素から 15 要素までのタプルは `Show`、`Read`、`Bounded` の、5 要素までは `Semigroup` と `Monoid` のインスタンスも持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 - `Prelude` は 2 要素から 15 要素までのタプルに対する `Eq` と短絡辞書順比較の `Ord` インスタンスを定義し、下ろしの `register_ctors` は `_Tuple2` から `_Tuple15` までを事前登録する（`_Tuple2` から `_Tuple4` の固定タグ `105`、`106`、`107` は不変、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 - Haskell の文字リテラルと文字列リテラルは、Haskell 2010 第 2.6 節の全 34 種の ASCII 制御名エスケープ（大文字のみ、最長一致）を復号し、未定義または小文字の制御名はエラーとして拒否する（`CharTok` は `( 'DC' [1-4] / [A-Z]+ )` を受理する、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 - Haskell のリテラルの数のエスケープは、`0` から `0x10FFFF` までの番号を受け付け、それを超える番号をビルドの誤りにする。
@@ -1539,7 +1576,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
   | ほかの `IsString` の型 | `String` を `fromString` に渡す |
   | `"…"#` | ビルドの誤り。`0xFF` を超えるほかの文字も同じである |
 
-- `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor`、`Foldable`、`Traversable` の `(,) a` のインスタンス（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold`、`foldMap'`、`foldr'`、`toList` と `Semigroup` の `stimes` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
+- `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor`、`Foldable`、`Traversable` の `(,) a` のインスタンス（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold`、`foldMap'`、`foldr'`、`toList` と `Semigroup` の `sconcat`、`stimes` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
 同じ版の peg-runtime の `src` の全てのモジュール（ファイルと標準出力に書く `hPutCbor` を除く）と、Emet の文法から作るモジュールを入力にした `mimoid-hs --emit mcor` が 0 で終わるか（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md) の A2）は、`sh scripts/check-peg-runtime-mcor.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。

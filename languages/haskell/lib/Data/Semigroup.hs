@@ -11,7 +11,7 @@ module Data.Semigroup
   , Dual (..)
   ) where
 
-import Prelude (Semigroup (..), Monoid (..), Eq, Ord (..), Ordering (..), Show, Bool (..), Num (..), Integral, (&&), (||), (.), (^), id, error, fromIntegral, otherwise, (==))
+import Prelude (Semigroup (..), NonEmpty (..), Monoid (..), Foldable (..), Eq, Ord (..), Ordering (..), Show, Bool (..), Num (..), Integral, (&&), (||), (.), (^), id, error, fromIntegral, otherwise, (==))
 
 stimesIdempotent :: Integral b => b -> a -> a
 stimesIdempotent n x
@@ -56,6 +56,7 @@ newtype First a = First { getFirst :: a } deriving (Eq, Ord, Show)
 instance Semigroup (First a) where
   a <> _ = a
   stimes = stimesIdempotent
+  sconcat (x :| _) = x
 
 newtype Last a = Last { getLast :: a } deriving (Eq, Ord, Show)
 instance Semigroup (Last a) where
@@ -79,3 +80,54 @@ instance Semigroup a => Semigroup (Dual a) where
   stimes n (Dual x) = Dual (stimes n x)
 instance Monoid a => Monoid (Dual a) where
   mempty = Dual mempty
+
+instance Foldable Sum where
+  foldMap f (Sum x) = f x
+  foldr f z (Sum x) = f x z
+  foldl f z (Sum x) = f z x
+  foldr1 _ = getSum
+  foldl1 _ = getSum
+  toList (Sum x) = [x]
+  null _ = False
+  length _ = 1
+  elem x (Sum y) = x == y
+  maximum = getSum
+  minimum = getSum
+  sum = getSum
+  product = getSum
+
+instance Foldable Product where
+  foldMap f (Product x) = f x
+  foldr f z (Product x) = f x z
+  foldl f z (Product x) = f z x
+  foldr1 _ = getProduct
+  foldl1 _ = getProduct
+  toList (Product x) = [x]
+  null _ = False
+  length _ = 1
+  elem x (Product y) = x == y
+  maximum = getProduct
+  minimum = getProduct
+  sum = getProduct
+  product = getProduct
+
+instance Foldable Dual where
+  foldMap f (Dual x) = f x
+  foldr f z (Dual x) = f x z
+  foldl f z (Dual x) = f z x
+  foldr1 _ = getDual
+  foldl1 _ = getDual
+  toList (Dual x) = [x]
+  null _ = False
+  length _ = 1
+  elem x (Dual y) = x == y
+  maximum = getDual
+  minimum = getDual
+  sum = getDual
+  product = getDual
+
+instance Foldable First where
+  foldMap f (First x) = f x
+
+instance Foldable Last where
+  foldMap f (Last x) = f x

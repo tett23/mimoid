@@ -117,7 +117,7 @@ Bitraversable	Bitraversable (K1 i)	pending 0221
 Bitraversable	Bitraversable Arg	pending 0197
 Bitraversable	Bitraversable Const	pending 0197
 Bitraversable	Bitraversable Either	pending 0214
-Bits	Bits Bool	pending 0214
+Bits	Bits Bool	have
 Bits	Bits CBlkCnt	excluded mimoid has no such C type
 Bits	Bits CBlkSize	excluded mimoid has no such C type
 Bits	Bits CBool	have
@@ -164,7 +164,7 @@ Bits	Bits Int16	have
 Bits	Bits Int32	have
 Bits	Bits Int64	have
 Bits	Bits Int8	have
-Bits	Bits IntPtr	excluded no ADR adds it
+Bits	Bits IntPtr	have
 Bits	Bits Integer	have
 Bits	Bits Natural	have
 Bits	Bits Word	have
@@ -172,7 +172,7 @@ Bits	Bits Word16	have
 Bits	Bits Word32	have
 Bits	Bits Word64	have
 Bits	Bits Word8	have
-Bits	Bits WordPtr	excluded no ADR adds it
+Bits	Bits WordPtr	have
 Bits	Bits a => Bits (And a)	pending 0197
 Bits	Bits a => Bits (Const a b)	pending 0197
 Bits	Bits a => Bits (Down a)	pending 0197
@@ -254,7 +254,7 @@ Bounded	Bounded Int16	have
 Bounded	Bounded Int32	have
 Bounded	Bounded Int64	have
 Bounded	Bounded Int8	have
-Bounded	Bounded IntPtr	excluded no ADR adds it
+Bounded	Bounded IntPtr	have
 Bounded	Bounded Levity	excluded a type of the runtime, or one that mimoid does not have
 Bounded	Bounded Ordering	have
 Bounded	Bounded SourceStrictness	pending 0221
@@ -266,7 +266,7 @@ Bounded	Bounded Word16	have
 Bounded	Bounded Word32	have
 Bounded	Bounded Word64	have
 Bounded	Bounded Word8	have
-Bounded	Bounded WordPtr	excluded no ADR adds it
+Bounded	Bounded WordPtr	have
 Bounded	Bounded a => Bounded (And a)	pending 0197
 Bounded	Bounded a => Bounded (Const a b)	pending 0197
 Bounded	Bounded a => Bounded (Data.Monoid.Product a)	pending 0197
@@ -330,8 +330,8 @@ Enum	Enum CChar	have
 Enum	Enum CClock	excluded mimoid has no such C type
 Enum	Enum CClockId	excluded mimoid has no such C type
 Enum	Enum CDev	excluded mimoid has no such C type
-Enum	Enum CDouble	excluded no ADR adds it
-Enum	Enum CFloat	excluded no ADR adds it
+Enum	Enum CDouble	have
+Enum	Enum CFloat	have
 Enum	Enum CFsBlkCnt	excluded mimoid has no such C type
 Enum	Enum CFsFilCnt	excluded mimoid has no such C type
 Enum	Enum CGid	excluded mimoid has no such C type
@@ -387,7 +387,7 @@ Enum	Enum Int16	have
 Enum	Enum Int32	have
 Enum	Enum Int64	have
 Enum	Enum Int8	have
-Enum	Enum IntPtr	excluded no ADR adds it
+Enum	Enum IntPtr	have
 Enum	Enum Integer	have
 Enum	Enum IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
 Enum	Enum Levity	excluded a type of the runtime, or one that mimoid does not have
@@ -403,7 +403,7 @@ Enum	Enum Word16	have
 Enum	Enum Word32	have
 Enum	Enum Word64	have
 Enum	Enum Word8	have
-Enum	Enum WordPtr	excluded no ADR adds it
+Enum	Enum WordPtr	have
 Enum	Enum a => Enum (And a)	pending 0197
 Enum	Enum a => Enum (Const a b)	pending 0197
 Enum	Enum a => Enum (Data.Semigroup.First a)	pending 0197
@@ -443,7 +443,7 @@ Eq	Eq (Chan a)	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq (Coercion a b)	excluded proofs of type equality have no module
 Eq	Eq (ConstPtr a)	have
 Eq	Eq (Fixed a)	pending 0202
-Eq	Eq (ForeignPtr a)	excluded no ADR adds it
+Eq	Eq (ForeignPtr a)	have
 Eq	Eq (FunPtr a)	have
 Eq	Eq (IOArray i e)	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq (IOPort a)	excluded a type of the runtime, or one that mimoid does not have
@@ -684,7 +684,7 @@ Exception	Exception Void	pending 0197
 Exception	Exception a => Exception (ExceptionWithContext a)	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception e => Exception (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
 ExceptionAnnotation	ExceptionAnnotation Backtraces	excluded a type of the runtime, or one that mimoid does not have
-FiniteBits	FiniteBits Bool	pending 0214
+FiniteBits	FiniteBits Bool	have
 FiniteBits	FiniteBits CBlkCnt	excluded mimoid has no such C type
 FiniteBits	FiniteBits CBlkSize	excluded mimoid has no such C type
 FiniteBits	FiniteBits CBool	have
@@ -731,13 +731,13 @@ FiniteBits	FiniteBits Int16	have
 FiniteBits	FiniteBits Int32	have
 FiniteBits	FiniteBits Int64	have
 FiniteBits	FiniteBits Int8	have
-FiniteBits	FiniteBits IntPtr	excluded no ADR adds it
+FiniteBits	FiniteBits IntPtr	have
 FiniteBits	FiniteBits Word	have
 FiniteBits	FiniteBits Word16	have
 FiniteBits	FiniteBits Word32	have
 FiniteBits	FiniteBits Word64	have
 FiniteBits	FiniteBits Word8	have
-FiniteBits	FiniteBits WordPtr	excluded no ADR adds it
+FiniteBits	FiniteBits WordPtr	have
 FiniteBits	FiniteBits a => FiniteBits (And a)	pending 0197
 FiniteBits	FiniteBits a => FiniteBits (Const a b)	pending 0197
 FiniteBits	FiniteBits a => FiniteBits (Down a)	pending 0197
@@ -961,7 +961,7 @@ Integral	Integral Int16	have
 Integral	Integral Int32	have
 Integral	Integral Int64	have
 Integral	Integral Int8	have
-Integral	Integral IntPtr	excluded no ADR adds it
+Integral	Integral IntPtr	have
 Integral	Integral Integer	have
 Integral	Integral Natural	have
 Integral	Integral Word	have
@@ -969,7 +969,7 @@ Integral	Integral Word16	have
 Integral	Integral Word32	have
 Integral	Integral Word64	have
 Integral	Integral Word8	have
-Integral	Integral WordPtr	excluded no ADR adds it
+Integral	Integral WordPtr	have
 Integral	Integral a => Integral (Const a b)	pending 0197
 Integral	Integral a => Integral (Identity a)	pending 0197
 IsChar	IsChar Char	pending 0203
@@ -1003,8 +1003,8 @@ Ix	Ix Associativity	pending 0221
 Ix	Ix Bool	have
 Ix	Ix CBlkCnt	excluded mimoid has no such C type
 Ix	Ix CBlkSize	excluded mimoid has no such C type
-Ix	Ix CBool	excluded no ADR adds it
-Ix	Ix CChar	excluded no ADR adds it
+Ix	Ix CBool	have
+Ix	Ix CChar	have
 Ix	Ix CClockId	excluded mimoid has no such C type
 Ix	Ix CDev	excluded mimoid has no such C type
 Ix	Ix CFsBlkCnt	excluded mimoid has no such C type
@@ -1012,35 +1012,35 @@ Ix	Ix CFsFilCnt	excluded mimoid has no such C type
 Ix	Ix CGid	excluded mimoid has no such C type
 Ix	Ix CId	excluded mimoid has no such C type
 Ix	Ix CIno	excluded mimoid has no such C type
-Ix	Ix CInt	excluded no ADR adds it
+Ix	Ix CInt	have
 Ix	Ix CIntMax	excluded mimoid has no such C type
-Ix	Ix CIntPtr	excluded no ADR adds it
+Ix	Ix CIntPtr	have
 Ix	Ix CKey	excluded mimoid has no such C type
-Ix	Ix CLLong	excluded no ADR adds it
-Ix	Ix CLong	excluded no ADR adds it
+Ix	Ix CLLong	have
+Ix	Ix CLong	have
 Ix	Ix CMode	excluded mimoid has no such C type
 Ix	Ix CNfds	excluded mimoid has no such C type
 Ix	Ix CNlink	excluded mimoid has no such C type
 Ix	Ix COff	excluded mimoid has no such C type
 Ix	Ix CPid	excluded mimoid has no such C type
-Ix	Ix CPtrdiff	excluded no ADR adds it
+Ix	Ix CPtrdiff	have
 Ix	Ix CRLim	excluded mimoid has no such C type
-Ix	Ix CSChar	excluded no ADR adds it
-Ix	Ix CShort	excluded no ADR adds it
+Ix	Ix CSChar	have
+Ix	Ix CShort	have
 Ix	Ix CSigAtomic	excluded mimoid has no such C type
-Ix	Ix CSize	excluded no ADR adds it
+Ix	Ix CSize	have
 Ix	Ix CSocklen	excluded mimoid has no such C type
 Ix	Ix CSsize	excluded mimoid has no such C type
 Ix	Ix CTcflag	excluded mimoid has no such C type
-Ix	Ix CUChar	excluded no ADR adds it
-Ix	Ix CUInt	excluded no ADR adds it
+Ix	Ix CUChar	have
+Ix	Ix CUInt	have
 Ix	Ix CUIntMax	excluded mimoid has no such C type
-Ix	Ix CUIntPtr	excluded no ADR adds it
-Ix	Ix CULLong	excluded no ADR adds it
-Ix	Ix CULong	excluded no ADR adds it
-Ix	Ix CUShort	excluded no ADR adds it
+Ix	Ix CUIntPtr	have
+Ix	Ix CULLong	have
+Ix	Ix CULong	have
+Ix	Ix CUShort	have
 Ix	Ix CUid	excluded mimoid has no such C type
-Ix	Ix CWchar	excluded no ADR adds it
+Ix	Ix CWchar	have
 Ix	Ix Char	have
 Ix	Ix DecidedStrictness	pending 0221
 Ix	Ix Fd	excluded mimoid has no such C type
@@ -1051,7 +1051,7 @@ Ix	Ix Int16	have
 Ix	Ix Int32	have
 Ix	Ix Int64	have
 Ix	Ix Int8	have
-Ix	Ix IntPtr	excluded no ADR adds it
+Ix	Ix IntPtr	have
 Ix	Ix Integer	have
 Ix	Ix Natural	have
 Ix	Ix Ordering	have
@@ -1064,7 +1064,7 @@ Ix	Ix Word16	have
 Ix	Ix Word32	have
 Ix	Ix Word64	have
 Ix	Ix Word8	have
-Ix	Ix WordPtr	excluded no ADR adds it
+Ix	Ix WordPtr	have
 Ix	Ix a => Ix (Const a b)	pending 0197
 Ix	Ix a => Ix (Down a)	pending 0197
 Ix	Ix a => Ix (Identity a)	pending 0197
@@ -1294,7 +1294,7 @@ Num	Num Int16	have
 Num	Num Int32	have
 Num	Num Int64	have
 Num	Num Int8	have
-Num	Num IntPtr	excluded no ADR adds it
+Num	Num IntPtr	have
 Num	Num Integer	have
 Num	Num Natural	have
 Num	Num Word	have
@@ -1302,7 +1302,7 @@ Num	Num Word16	have
 Num	Num Word32	have
 Num	Num Word64	have
 Num	Num Word8	have
-Num	Num WordPtr	excluded no ADR adds it
+Num	Num WordPtr	have
 Num	Num a => Num (Const a b)	pending 0197
 Num	Num a => Num (Data.Monoid.Product a)	pending 0197
 Num	Num a => Num (Data.Monoid.Sum a)	pending 0197
@@ -1338,7 +1338,7 @@ Ord	Ord ()	have
 Ord	Ord (Coercion a b)	excluded proofs of type equality have no module
 Ord	Ord (ConstPtr a)	have
 Ord	Ord (Fixed a)	pending 0202
-Ord	Ord (ForeignPtr a)	excluded no ADR adds it
+Ord	Ord (ForeignPtr a)	have
 Ord	Ord (FunPtr a)	have
 Ord	Ord (Proxy s)	have
 Ord	Ord (Ptr a)	have
@@ -1631,7 +1631,7 @@ Read	Read Int16	have
 Read	Read Int32	have
 Read	Read Int64	have
 Read	Read Int8	have
-Read	Read IntPtr	excluded no ADR adds it
+Read	Read IntPtr	have
 Read	Read Integer	have
 Read	Read Lexeme	pending 0197
 Read	Read Natural	have
@@ -1652,7 +1652,7 @@ Read	Read Word16	have
 Read	Read Word32	have
 Read	Read Word64	have
 Read	Read Word8	have
-Read	Read WordPtr	excluded no ADR adds it
+Read	Read WordPtr	have
 Read	Read a => Read (And a)	pending 0197
 Read	Read a => Read (Complex a)	excluded no module Data.Complex
 Read	Read a => Read (Const a b)	pending 0197
@@ -1758,7 +1758,7 @@ Real	Real Int16	have
 Real	Real Int32	have
 Real	Real Int64	have
 Real	Real Int8	have
-Real	Real IntPtr	excluded no ADR adds it
+Real	Real IntPtr	have
 Real	Real Integer	have
 Real	Real Natural	have
 Real	Real Word	have
@@ -1766,7 +1766,7 @@ Real	Real Word16	have
 Real	Real Word32	have
 Real	Real Word64	have
 Real	Real Word8	have
-Real	Real WordPtr	excluded no ADR adds it
+Real	Real WordPtr	have
 Real	Real a => Real (Const a b)	pending 0197
 Real	Real a => Real (Down a)	pending 0197
 Real	Real a => Real (Identity a)	pending 0197
@@ -1873,7 +1873,7 @@ Show	Show ()	have
 Show	Show (Coercion a b)	excluded proofs of type equality have no module
 Show	Show (ConstPtr a)	have
 Show	Show (Control.Monad.ST.ST s a)	have
-Show	Show (ForeignPtr a)	excluded no ADR adds it
+Show	Show (ForeignPtr a)	have
 Show	Show (FunPtr a)	have
 Show	Show (OrderingI a b)	excluded proofs of type equality have no module
 Show	Show (Proxy s)	have
@@ -2118,8 +2118,8 @@ Show2	Show a => Show2 ((,,) a)	pending 0214
 Show2	Show2 (,)	pending 0214
 Show2	Show2 Const	pending 0197
 Show2	Show2 Either	pending 0214
-Storable	(Storable a, Integral a) => Storable (Ratio a)	pending 0214
-Storable	Storable ()	pending 0214
+Storable	(Storable a, Integral a) => Storable (Ratio a)	have
+Storable	Storable ()	have
 Storable	Storable (ConstPtr a)	have
 Storable	Storable (FunPtr a)	have
 Storable	Storable (Ptr a)	have
@@ -2183,14 +2183,14 @@ Storable	Storable Int16	have
 Storable	Storable Int32	have
 Storable	Storable Int64	have
 Storable	Storable Int8	have
-Storable	Storable IntPtr	excluded no ADR adds it
+Storable	Storable IntPtr	have
 Storable	Storable IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
 Storable	Storable Word	have
 Storable	Storable Word16	have
 Storable	Storable Word32	have
 Storable	Storable Word64	have
 Storable	Storable Word8	have
-Storable	Storable WordPtr	excluded no ADR adds it
+Storable	Storable WordPtr	have
 Storable	Storable a => Storable (Complex a)	excluded no module Data.Complex
 Storable	Storable a => Storable (Const a b)	pending 0197
 Storable	Storable a => Storable (Down a)	pending 0197

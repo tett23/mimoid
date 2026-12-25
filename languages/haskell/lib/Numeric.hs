@@ -1,11 +1,17 @@
--- Showing and reading numbers (ADR 0049).
+-- Showing and reading numbers (ADR 0049, ADR 0197).
 module Numeric
   ( Floating (..)
   , floatToDigits
   , intToDigit
+  , lexDigits
+  , readBin
+  , readDec
   , readFloat
   , readHex
+  , readInt
+  , readOct
   , readSigned
+  , showBin
   , showEFloat
   , showFFloat
   , showFFloatAlt
@@ -14,20 +20,58 @@ module Numeric
   , showGFloatAlt
   , showHFloat
   , showHex
+  , showInt
+  , showIntAtBase
+  , showOct
+  , showSigned
   ) where
 
-import Data.Char (digitToInt, intToDigit, isAlpha, isAlphaNum, isDigit, isHexDigit, isSpace)
+import Data.Char (digitToInt, intToDigit, isAlpha, isAlphaNum, isDigit, isHexDigit, isOctDigit, isSpace)
 
--- The hexadecimal digits of a non-negative number, in lower case, as GHC's showHex.
-showHex :: Integral a => a -> ShowS
-showHex x s =
-  if x < 0 then error "Numeric.showHex: can't show negative numbers" else hexDigits x s
+-- The digits of a number that is not negative, in the base.
+showIntAtBase :: Integral a => a -> (Int -> Char) -> a -> ShowS
+showIntAtBase base toChr n0 r0
+  | base <= 1 =
+      errorWithoutStackTrace
+        ("GHC.Internal.Numeric.showIntAtBase: applied to unsupported base " ++ show (toInteger base))
+  | n0 < 0 =
+      errorWithoutStackTrace
+        ("GHC.Internal.Numeric.showIntAtBase: applied to negative number " ++ show (toInteger n0))
+  | otherwise = go n0 r0
+  where
+    go n r =
+      let q = n `quot` base
+          c = toChr (fromIntegral (n `rem` base))
+      in c `seq` (if q == 0 then c : r else go q (c : r))
 
-readHex :: (Eq a, Num a) => String -> [(a, String)]
-readHex s =
-  case span isHexDigit s of
-    ([], _) -> []
-    (ds, rest) -> [(foldl' (\acc c -> acc * 16 + fromIntegral (digitToInt c)) 0 ds, rest)]
+showHex, showOct, showBin, showInt :: Integral a => a -> ShowS
+showHex = showIntAtBase 16 intToDigit
+showOct = showIntAtBase 8 intToDigit
+showBin = showIntAtBase 2 intToDigit
+showInt n r
+  | n < 0 = errorWithoutStackTrace "GHC.Internal.Numeric.showInt: can't show negative numbers"
+  | otherwise = shows (toInteger n) r
+
+showSigned :: Real a => (a -> ShowS) -> Int -> a -> ShowS
+showSigned showPos p x
+  | x < 0 = showParen (p > 6) (showChar '-' . showPos (negate x))
+  | otherwise = showPos x
+
+readInt :: Num a => a -> (Char -> Bool) -> (Char -> Int) -> ReadS a
+readInt base isBaseDigit value s = case span isBaseDigit s of
+  ([], _) -> []
+  (ds, rest) -> [(foldl' (\acc c -> acc * base + fromIntegral (value c)) 0 ds, rest)]
+
+readHex, readDec, readOct, readBin :: (Eq a, Num a) => ReadS a
+readHex = readInt 16 isHexDigit digitToInt
+readDec = readInt 10 isDigit digitToInt
+readOct = readInt 8 isOctDigit digitToInt
+readBin = readInt 2 (`elem` "01") digitToInt
+
+lexDigits :: ReadS String
+lexDigits s = case span isDigit s of
+  ([], _) -> []
+  r -> [r]
 
 -- A number without a sign: exact in a Rational, and rounded once in a Double and a Float (ADR 0188).
 readFloat :: RealFrac a => ReadS a
@@ -66,14 +110,6 @@ lexToken s = case dropWhile isSpace s of
         | d == q -> [(reverse (d : acc), more)]
         | otherwise -> quoted q (d : acc) more
       [] -> []
-
--- The digits are taken in the type of the number, which may hold more than an Int.
-hexDigits :: Integral a => a -> String -> String
-hexDigits x acc =
-  let q = x `quot` 16
-      d = fromIntegral (x `rem` 16)
-      c = if d < 10 then prim'chr (48 + d) else prim'chr (87 + d)
-  in if q == 0 then c : acc else hexDigits q (c : acc)
 
 -- The digits of a number that is not negative in the base, and the place of the point before
 -- them. They are the shortest digits that read back as the same number.

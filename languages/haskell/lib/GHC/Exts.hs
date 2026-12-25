@@ -72,7 +72,6 @@ module GHC.Exts
   , writeWord8OffAddr#
   , copyAddrToAddrNonOverlapping#
   , copyByteArrayToAddr#
-  , indexWord8Array#
   , sizeofByteArray#
   , newArray#
   , readArray#
@@ -94,8 +93,54 @@ module GHC.Exts
   , newByteArray#
   , setByteArray#
   , copyMutableByteArray#
+  , indexCharArray#
+  , readCharArray#
+  , writeCharArray#
+  , indexWideCharArray#
+  , readWideCharArray#
+  , writeWideCharArray#
+  , indexIntArray#
+  , readIntArray#
+  , writeIntArray#
+  , indexWordArray#
+  , readWordArray#
+  , writeWordArray#
+  , indexFloatArray#
+  , readFloatArray#
+  , writeFloatArray#
+  , indexDoubleArray#
+  , readDoubleArray#
+  , writeDoubleArray#
+  , indexInt8Array#
+  , readInt8Array#
+  , writeInt8Array#
+  , indexInt16Array#
+  , readInt16Array#
+  , writeInt16Array#
+  , indexInt32Array#
+  , readInt32Array#
+  , writeInt32Array#
+  , indexInt64Array#
+  , readInt64Array#
+  , writeInt64Array#
+  , indexWord8Array#
+  , readWord8Array#
+  , writeWord8Array#
+  , indexWord16Array#
+  , readWord16Array#
+  , writeWord16Array#
+  , indexWord32Array#
   , readWord32Array#
   , writeWord32Array#
+  , indexWord64Array#
+  , readWord64Array#
+  , writeWord64Array#
+  , unsafeFreezeByteArray#
+  , unsafeThawByteArray#
+  , sizeofMutableByteArray#
+  , getSizeofMutableByteArray#
+  , sameMutableByteArray#
+  , copyByteArray#
   , keepAlive#
   , unsafeCoerce#
   , tagToEnum#
@@ -177,6 +222,7 @@ module GHC.Exts
   , seq
   ) where
 
+import GHC.Internal.FloatBits (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble)
 import GHC.IsList (IsList (..))
 import Data.Coerce (coerce)
 import Data.Ord (Down (..))
@@ -782,10 +828,6 @@ byteSwap64# w = byteSwap32# (w `uncheckedShiftRL#` 32#) `or#` (byteSwap32# w `un
 byteSwap# :: Word# -> Word#
 byteSwap# w = byteSwap64# w
 
-{-# INLINE indexWord8Array# #-}
-indexWord8Array# :: ByteArray# -> Int# -> Word8#
-indexWord8Array# ba i = int2Word# (prim'bytesGet (prim'unsafeCoerce ba) i)
-
 {-# INLINE sizeofByteArray# #-}
 sizeofByteArray# :: ByteArray# -> Int#
 sizeofByteArray# ba = prim'bytesLen (prim'unsafeCoerce ba)
@@ -909,13 +951,244 @@ setByteArray# ba off len val s = prim'seq (prim'runIO (prim'bytesFill ba off len
 copyMutableByteArray# :: MutableByteArray# s -> Int# -> MutableByteArray# s -> Int# -> Int# -> State# s -> State# s
 copyMutableByteArray# src soff dst doff len s = prim'seq (prim'runIO (prim'bytesCopy dst doff src soff len)) s
 
+-- The elements of a byte array are little-endian (ADR 0205). An index outside the array stops
+-- the program; GHC does not say what happens there. The index counts elements.
+{-# INLINE elementIn# #-}
+elementIn# :: MutableByteArray# s -> Int# -> Int# -> Bool
+elementIn# ba i scale = prim'ultWord (int2Word# i) (prim'lshrWord (int2Word# (prim'bytesLen ba)) scale)
+
+getElem8#, getElem16#, getElem32#, getElem64# :: MutableByteArray# s -> Int# -> Word#
+getElem8# ba i = if elementIn# ba i 0# then byteAt# ba i else arrayRangeError "an index"
+getElem16# ba i =
+  if elementIn# ba i 1#
+    then case i *# 2# of j -> byteAt# ba j `or#` (byteAt# ba (j +# 1#) `uncheckedShiftL#` 8#)
+    else arrayRangeError "an index"
+getElem32# ba i = if elementIn# ba i 2# then prim'bytesGetU32 ba i else arrayRangeError "an index"
+getElem64# ba i =
+  if elementIn# ba i 3#
+    then case i *# 2# of j -> prim'bytesGetU32 ba j `or#` (prim'bytesGetU32 ba (j +# 1#) `uncheckedShiftL#` 32#)
+    else arrayRangeError "an index"
+
+{-# INLINE byteAt# #-}
+byteAt# :: MutableByteArray# s -> Int# -> Word#
+byteAt# ba i = int2Word# (prim'bytesGet ba i)
+
+setElem8#, setElem16#, setElem32#, setElem64# :: MutableByteArray# s -> Int# -> Word# -> State# s -> State# s
+setElem8# ba i w s = if elementIn# ba i 0# then setByteAt# ba i w s else arrayRangeError "an index"
+setElem16# ba i w s =
+  if elementIn# ba i 1#
+    then case i *# 2# of j -> setByteAt# ba (j +# 1#) (w `uncheckedShiftRL#` 8#) (setByteAt# ba j w s)
+    else arrayRangeError "an index"
+setElem32# ba i w s =
+  if elementIn# ba i 2#
+    then prim'seq (prim'runIO (prim'bytesSetU32 ba i w)) s
+    else arrayRangeError "an index"
+setElem64# ba i w s =
+  if elementIn# ba i 3#
+    then case i *# 2# of
+      j ->
+        prim'seq
+          (prim'runIO (prim'bytesSetU32 ba j (narrow32Word# w)))
+          (prim'seq (prim'runIO (prim'bytesSetU32 ba (j +# 1#) (w `uncheckedShiftRL#` 32#))) s)
+    else arrayRangeError "an index"
+
+{-# INLINE setByteAt# #-}
+setByteAt# :: MutableByteArray# s -> Int# -> Word# -> State# s -> State# s
+setByteAt# ba i w s = prim'seq (prim'runIO (prim'bytesSet ba i (word2Int# (w `and#` 0xff##)))) s
+
+
+{-# INLINE indexCharArray# #-}
+indexCharArray# :: ByteArray# -> Int# -> Char#
+indexCharArray# ba i = prim'chr (word2Int# (getElem8# (prim'unsafeCoerce ba) i))
+
+{-# INLINE readCharArray# #-}
+readCharArray# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Char# #)
+readCharArray# ba i s = let !x = prim'chr (word2Int# (getElem8# ba i)) in (# s, x #)
+
+{-# INLINE writeCharArray# #-}
+writeCharArray# :: MutableByteArray# s -> Int# -> Char# -> State# s -> State# s
+writeCharArray# ba i x s = setElem8# ba i (int2Word# (prim'ord x)) s
+
+{-# INLINE indexWideCharArray# #-}
+indexWideCharArray# :: ByteArray# -> Int# -> Char#
+indexWideCharArray# ba i = prim'chr (word2Int# (getElem32# (prim'unsafeCoerce ba) i))
+
+{-# INLINE readWideCharArray# #-}
+readWideCharArray# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Char# #)
+readWideCharArray# ba i s = let !x = prim'chr (word2Int# (getElem32# ba i)) in (# s, x #)
+
+{-# INLINE writeWideCharArray# #-}
+writeWideCharArray# :: MutableByteArray# s -> Int# -> Char# -> State# s -> State# s
+writeWideCharArray# ba i x s = setElem32# ba i (int2Word# (prim'ord x)) s
+
+{-# INLINE indexIntArray# #-}
+indexIntArray# :: ByteArray# -> Int# -> Int#
+indexIntArray# ba i = word2Int# (getElem64# (prim'unsafeCoerce ba) i)
+
+{-# INLINE readIntArray# #-}
+readIntArray# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Int# #)
+readIntArray# ba i s = let !x = word2Int# (getElem64# ba i) in (# s, x #)
+
+{-# INLINE writeIntArray# #-}
+writeIntArray# :: MutableByteArray# s -> Int# -> Int# -> State# s -> State# s
+writeIntArray# ba i x s = setElem64# ba i (int2Word# x) s
+
+{-# INLINE indexWordArray# #-}
+indexWordArray# :: ByteArray# -> Int# -> Word#
+indexWordArray# ba i = getElem64# (prim'unsafeCoerce ba) i
+
+{-# INLINE readWordArray# #-}
+readWordArray# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word# #)
+readWordArray# ba i s = let !x = getElem64# ba i in (# s, x #)
+
+{-# INLINE writeWordArray# #-}
+writeWordArray# :: MutableByteArray# s -> Int# -> Word# -> State# s -> State# s
+writeWordArray# ba i x s = setElem64# ba i x s
+
+{-# INLINE indexFloatArray# #-}
+indexFloatArray# :: ByteArray# -> Int# -> Float#
+indexFloatArray# ba i = prim'unsafeCoerce (castWord32ToFloat (prim'unsafeCoerce (getElem32# (prim'unsafeCoerce ba) i)))
+
+{-# INLINE readFloatArray# #-}
+readFloatArray# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Float# #)
+readFloatArray# ba i s = let !x = prim'unsafeCoerce (castWord32ToFloat (prim'unsafeCoerce (getElem32# ba i))) in (# s, x #)
+
+{-# INLINE writeFloatArray# #-}
+writeFloatArray# :: MutableByteArray# s -> Int# -> Float# -> State# s -> State# s
+writeFloatArray# ba i x s = setElem32# ba i (prim'unsafeCoerce (castFloatToWord32 (prim'unsafeCoerce x))) s
+
+{-# INLINE indexDoubleArray# #-}
+indexDoubleArray# :: ByteArray# -> Int# -> Double#
+indexDoubleArray# ba i = prim'unsafeCoerce (castWord64ToDouble (prim'unsafeCoerce (getElem64# (prim'unsafeCoerce ba) i)))
+
+{-# INLINE readDoubleArray# #-}
+readDoubleArray# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Double# #)
+readDoubleArray# ba i s = let !x = prim'unsafeCoerce (castWord64ToDouble (prim'unsafeCoerce (getElem64# ba i))) in (# s, x #)
+
+{-# INLINE writeDoubleArray# #-}
+writeDoubleArray# :: MutableByteArray# s -> Int# -> Double# -> State# s -> State# s
+writeDoubleArray# ba i x s = setElem64# ba i (prim'unsafeCoerce (castDoubleToWord64 (prim'unsafeCoerce x))) s
+
+{-# INLINE indexInt8Array# #-}
+indexInt8Array# :: ByteArray# -> Int# -> Int8#
+indexInt8Array# ba i = narrow8Int# (word2Int# (getElem8# (prim'unsafeCoerce ba) i))
+
+{-# INLINE readInt8Array# #-}
+readInt8Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Int8# #)
+readInt8Array# ba i s = let !x = narrow8Int# (word2Int# (getElem8# ba i)) in (# s, x #)
+
+{-# INLINE writeInt8Array# #-}
+writeInt8Array# :: MutableByteArray# s -> Int# -> Int8# -> State# s -> State# s
+writeInt8Array# ba i x s = setElem8# ba i (int2Word# x) s
+
+{-# INLINE indexInt16Array# #-}
+indexInt16Array# :: ByteArray# -> Int# -> Int16#
+indexInt16Array# ba i = narrow16Int# (word2Int# (getElem16# (prim'unsafeCoerce ba) i))
+
+{-# INLINE readInt16Array# #-}
+readInt16Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Int16# #)
+readInt16Array# ba i s = let !x = narrow16Int# (word2Int# (getElem16# ba i)) in (# s, x #)
+
+{-# INLINE writeInt16Array# #-}
+writeInt16Array# :: MutableByteArray# s -> Int# -> Int16# -> State# s -> State# s
+writeInt16Array# ba i x s = setElem16# ba i (int2Word# x) s
+
+{-# INLINE indexInt32Array# #-}
+indexInt32Array# :: ByteArray# -> Int# -> Int32#
+indexInt32Array# ba i = narrow32Int# (word2Int# (getElem32# (prim'unsafeCoerce ba) i))
+
+{-# INLINE readInt32Array# #-}
+readInt32Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Int32# #)
+readInt32Array# ba i s = let !x = narrow32Int# (word2Int# (getElem32# ba i)) in (# s, x #)
+
+{-# INLINE writeInt32Array# #-}
+writeInt32Array# :: MutableByteArray# s -> Int# -> Int32# -> State# s -> State# s
+writeInt32Array# ba i x s = setElem32# ba i (int2Word# x) s
+
+{-# INLINE indexInt64Array# #-}
+indexInt64Array# :: ByteArray# -> Int# -> Int64#
+indexInt64Array# ba i = word2Int# (getElem64# (prim'unsafeCoerce ba) i)
+
+{-# INLINE readInt64Array# #-}
+readInt64Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Int64# #)
+readInt64Array# ba i s = let !x = word2Int# (getElem64# ba i) in (# s, x #)
+
+{-# INLINE writeInt64Array# #-}
+writeInt64Array# :: MutableByteArray# s -> Int# -> Int64# -> State# s -> State# s
+writeInt64Array# ba i x s = setElem64# ba i (int2Word# x) s
+
+{-# INLINE indexWord8Array# #-}
+indexWord8Array# :: ByteArray# -> Int# -> Word8#
+indexWord8Array# ba i = getElem8# (prim'unsafeCoerce ba) i
+
+{-# INLINE readWord8Array# #-}
+readWord8Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word8# #)
+readWord8Array# ba i s = let !x = getElem8# ba i in (# s, x #)
+
+{-# INLINE writeWord8Array# #-}
+writeWord8Array# :: MutableByteArray# s -> Int# -> Word8# -> State# s -> State# s
+writeWord8Array# ba i x s = setElem8# ba i x s
+
+{-# INLINE indexWord16Array# #-}
+indexWord16Array# :: ByteArray# -> Int# -> Word16#
+indexWord16Array# ba i = getElem16# (prim'unsafeCoerce ba) i
+
+{-# INLINE readWord16Array# #-}
+readWord16Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word16# #)
+readWord16Array# ba i s = let !x = getElem16# ba i in (# s, x #)
+
+{-# INLINE writeWord16Array# #-}
+writeWord16Array# :: MutableByteArray# s -> Int# -> Word16# -> State# s -> State# s
+writeWord16Array# ba i x s = setElem16# ba i x s
+
+{-# INLINE indexWord32Array# #-}
+indexWord32Array# :: ByteArray# -> Int# -> Word32#
+indexWord32Array# ba i = getElem32# (prim'unsafeCoerce ba) i
+
 {-# INLINE readWord32Array# #-}
 readWord32Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word32# #)
-readWord32Array# ba i s = (# s, prim'bytesGetU32 ba i #)
+readWord32Array# ba i s = let !x = getElem32# ba i in (# s, x #)
 
 {-# INLINE writeWord32Array# #-}
 writeWord32Array# :: MutableByteArray# s -> Int# -> Word32# -> State# s -> State# s
-writeWord32Array# ba i w32 s = prim'seq (prim'runIO (prim'bytesSetU32 ba i w32)) s
+writeWord32Array# ba i x s = setElem32# ba i x s
+
+{-# INLINE indexWord64Array# #-}
+indexWord64Array# :: ByteArray# -> Int# -> Word64#
+indexWord64Array# ba i = getElem64# (prim'unsafeCoerce ba) i
+
+{-# INLINE readWord64Array# #-}
+readWord64Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word64# #)
+readWord64Array# ba i s = let !x = getElem64# ba i in (# s, x #)
+
+{-# INLINE writeWord64Array# #-}
+writeWord64Array# :: MutableByteArray# s -> Int# -> Word64# -> State# s -> State# s
+writeWord64Array# ba i x s = setElem64# ba i x s
+
+-- A ByteArray# is the MutableByteArray# itself, so neither direction copies.
+{-# INLINE unsafeFreezeByteArray# #-}
+unsafeFreezeByteArray# :: MutableByteArray# s -> State# s -> (# State# s, ByteArray# #)
+unsafeFreezeByteArray# ba s = (# s, prim'unsafeCoerce ba #)
+
+{-# INLINE unsafeThawByteArray# #-}
+unsafeThawByteArray# :: ByteArray# -> State# s -> (# State# s, MutableByteArray# s #)
+unsafeThawByteArray# ba s = (# s, prim'unsafeCoerce ba #)
+
+{-# INLINE sizeofMutableByteArray# #-}
+sizeofMutableByteArray# :: MutableByteArray# s -> Int#
+sizeofMutableByteArray# ba = prim'bytesLen ba
+
+{-# INLINE getSizeofMutableByteArray# #-}
+getSizeofMutableByteArray# :: MutableByteArray# s -> State# s -> (# State# s, Int# #)
+getSizeofMutableByteArray# ba s = (# s, prim'bytesLen ba #)
+
+{-# INLINE sameMutableByteArray# #-}
+sameMutableByteArray# :: MutableByteArray# s -> MutableByteArray# s -> Int#
+sameMutableByteArray# a b = if prim'eqInt (prim'unsafeCoerce a) (prim'unsafeCoerce b) then 1# else 0#
+
+{-# INLINE copyByteArray# #-}
+copyByteArray# :: ByteArray# -> Int# -> MutableByteArray# s -> Int# -> Int# -> State# s -> State# s
+copyByteArray# src = copyMutableByteArray# (prim'unsafeCoerce src)
 
 build :: (forall b. (a -> b -> b) -> b -> b) -> [a]
 build g = g (:) []

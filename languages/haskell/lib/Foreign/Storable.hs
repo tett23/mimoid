@@ -9,8 +9,8 @@ module Foreign.Storable
 
 import Data.Bits (shiftR)
 import Data.Int (Int16, Int32, Int64, Int8)
+import Data.Ratio (Ratio, denominator, numerator, (%))
 import Data.Word (Word16, Word32, Word64, Word8)
-import Foreign.Ptr (FunPtr, Ptr (..), castFunPtrToPtr, castPtr, castPtrToFunPtr, plusPtr)
 import GHC.Exts
   ( Int (..)
   , readAddrOffAddr#
@@ -26,6 +26,7 @@ import GHC.Exts
   , writeWord8OffAddr#
   )
 import GHC.IO (IO (..))
+import GHC.Internal.Ptr (FunPtr, Ptr (..), castFunPtrToPtr, castPtr, castPtrToFunPtr, plusPtr)
 
 class Storable a where
   sizeOf :: a -> Int
@@ -159,6 +160,25 @@ instance Storable Bool where
   alignment _ = 4
   peek p = readBytes 4 p >>= \n -> return (n /= 0)
   poke p b = writeBytes 4 p (if b then 1 else 0)
+
+instance Storable () where
+  sizeOf _ = 0
+  alignment _ = 1
+  peek _ = return ()
+  poke _ _ = return ()
+
+-- The numerator, and then the denominator (ADR 0214).
+instance (Storable a, Integral a) => Storable (Ratio a) where
+  sizeOf x = 2 * sizeOf (numerator x)
+  alignment x = alignment (numerator x)
+  peek p = do
+    r <- peek (castRatio p)
+    i <- peekByteOff p (sizeOf r)
+    return (r % i)
+  poke p x = poke (castRatio p) (numerator x) >> pokeByteOff p (sizeOf (numerator x)) (denominator x)
+
+castRatio :: Ptr (Ratio a) -> Ptr a
+castRatio (Ptr a) = Ptr a
 #else
 module Foreign.Storable
   ( Storable (..)
@@ -166,6 +186,7 @@ module Foreign.Storable
 
 import Data.Bits (shiftR)
 import Data.Int (Int16, Int32, Int64, Int8)
+import Data.Ratio (Ratio, denominator, numerator, (%))
 import Data.Word (Word16, Word32, Word64, Word8)
 import Foreign.Ptr (Ptr (..), plusPtr)
 import GHC.Exts
@@ -288,4 +309,23 @@ instance Storable (Ptr a) where
   poke (Ptr a) (Ptr r) = IO (\s0 -> (# writeAddrOffAddr# a 0# r s0, () #))
   peekByteOff p off = peek (plusPtr p off)
   pokeByteOff p off x = poke (plusPtr p off) x
+
+instance Storable () where
+  sizeOf _ = 0
+  alignment _ = 1
+  peek _ = return ()
+  poke _ _ = return ()
+
+-- The numerator, and then the denominator (ADR 0214).
+instance (Storable a, Integral a) => Storable (Ratio a) where
+  sizeOf x = 2 * sizeOf (numerator x)
+  alignment x = alignment (numerator x)
+  peek p = do
+    r <- peek (castRatio p)
+    i <- peekByteOff p (sizeOf r)
+    return (r % i)
+  poke p x = poke (castRatio p) (numerator x) >> pokeByteOff p (sizeOf (numerator x)) (denominator x)
+
+castRatio :: Ptr (Ratio a) -> Ptr a
+castRatio (Ptr a) = Ptr a
 #endif

@@ -313,11 +313,11 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
     for (i, (c, _, _)) in s.ctors.iter().enumerate() {
         out.push_str(&format!("  toEnum {i} = {c}\n"));
     }
-    // The messages of GHC (ADR 0190).
+    // The messages of GHC 9.10.3 (ADR 0190, ADR 0297).
     let name = &s.name;
     let last = s.ctors.len() - 1;
     out.push_str(&format!(
-        "  toEnum n = {P}error (({P}++) \"Enum.toEnum{{{name}}}: tag (\" \
+        "  toEnum n = {P}error (({P}++) \"toEnum{{{name}}}: tag (\" \
          (({P}++) ({P}show n) \") is outside of enumeration's range (0,{last})\"))\n"
     ));
     let first = &s.ctors[0].0;
@@ -331,7 +331,7 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
         let (end, _, _) = &s.ctors[end];
         let step = step.replacen(['+', '-'], &format!("{P}{}", &step[..1]), 1);
         out.push_str(&format!(
-            "  {method} {end} = {P}error \"Enum.{method}{{{name}}}: tried to take `{method}' \
+            "  {method} {end} = {P}error \"{method}{{{name}}}: tried to take `{method}' \
              of {which} tag in enumeration\"\n  {method} x = {P}toEnum ({P}fromEnum x {step})\n"
         ));
     }
@@ -363,7 +363,7 @@ fn derive_bounded(s: &DataShape) -> Result<String, String> {
 
 /// The instance of `Ix` for an enumeration or a type with one constructor, as in chapter 11 of
 /// the Haskell 2010 report. The inference brings the names of `Data.Ix` into scope for it.
-fn derive_ix(s: &DataShape) -> Result<String, String> {
+fn derive_ix(s: &DataShape, is_newtype: bool) -> Result<String, String> {
     let is_enum = !s.ctors.is_empty() && s.ctors.iter().all(|(_, n, _)| *n == 0);
     let mut out = head(s, "Ix");
     if is_enum {
@@ -411,9 +411,15 @@ fn derive_ix(s: &DataShape) -> Result<String, String> {
             s.name
         ));
     }
-    out.push_str(&format!(
-        "  index b i = if {P}inRange b i then {P}unsafeIndex b i else {P}error \"Error in array index\"\n"
-    ));
+    // The index of a newtype is that of its field, with its message (ADR 0297).
+    out.push_str(&match s.ctors.as_slice() {
+        [(c, _, _)] if is_newtype => {
+            format!("  index ({c} l, {c} u) ({c} i) = {P}index (l, u) i\n")
+        }
+        _ => format!(
+            "  index b i = if {P}inRange b i then {P}unsafeIndex b i else {P}error \"Error in array index\"\n"
+        ),
+    });
     Ok(out)
 }
 
@@ -536,7 +542,7 @@ pub(crate) fn add_derived_instances(
                     "Show" => derive_show(&s),
                     "Enum" => derive_enum(&s)?,
                     "Bounded" => derive_bounded(&s)?,
-                    "Ix" => derive_ix(&s)?,
+                    "Ix" => derive_ix(&s, is_newtype)?,
                     "Functor" | "Foldable" | "Traversable"
                         if strat.as_deref() == Some("newtype") =>
                     {

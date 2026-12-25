@@ -91,8 +91,9 @@ fn adr0197_i2_library_fixities_match_ghc() {
             };
             let ours = format!("{keyword} {prec}");
             let theirs = match name.as_str() {
-                // Built-in syntax, which no module of GHC exports.
-                ":" => "infixr 5",
+                // `:` is built-in syntax, which no module of GHC exports, and `:|` is in the Prelude
+                // for `sconcat` (ADR 0200).
+                ":" | ":|" => "infixr 5",
                 n => names.get(n).map_or("infixl 9", String::as_str),
             };
             checked += 1;
@@ -293,4 +294,60 @@ main = do
         &compile_program(&[SourceText::utf8("Main.hs", program)]).expect("compile"),
         "(3,2)\n([100000],[100000],99999)\n([100000],50000)\n([100000,1],1)\n",
     );
+}
+
+/// The instances of the tuples and of `Down`, and the functions on lists.
+#[test]
+fn adr0197_a1_tuples_and_names() {
+    assert_matches_ghc(
+        "tuples_and_names",
+        include_str!("fixtures/adr0197/tuples_and_names.hs"),
+        include_str!("fixtures/adr0197/tuples_and_names.txt"),
+    );
+}
+
+/// The functions of `Numeric` on integers.
+#[test]
+fn adr0197_a1_numeric() {
+    assert_matches_ghc(
+        "numeric",
+        include_str!("fixtures/adr0197/numeric.hs"),
+        include_str!("fixtures/adr0197/numeric.txt"),
+    );
+}
+
+/// Each line has one number for the answers of a function for all the characters.
+#[test]
+fn adr0197_i6_every_character() {
+    assert_matches_ghc(
+        "every_character",
+        include_str!("fixtures/adr0197/every_character.hs"),
+        include_str!("fixtures/adr0197/every_character.txt"),
+    );
+}
+
+/// The text of characters and strings, and `lexLitChar` and `readLitChar`.
+#[test]
+fn adr0197_i7_shown_characters() {
+    assert_matches_ghc(
+        "shown_characters",
+        include_str!("fixtures/adr0197/shown_characters.hs"),
+        include_str!("fixtures/adr0197/shown_characters.txt"),
+    );
+}
+
+/// Only a program that reaches a function of `Data.Char` contains the Unicode tables.
+#[test]
+fn adr0197_i8_no_table_without_data_char() {
+    let has_table = |body: &str| {
+        let src = format!("module Main where\nimport Data.Char\nmain :: IO ()\nmain = {body}\n");
+        compile_program(&[SourceText::utf8("Main.hs", &src)])
+            .expect("compile")
+            .iter()
+            .flat_map(|m| &m.funcs)
+            .any(|f| f.name.starts_with("GHC__Unicode__Tables__"))
+    };
+    assert!(!has_table("print 1"));
+    assert!(!has_table("print (words \"a b\", isSpace 'a')"));
+    assert!(has_table("print (isAlpha 'a')"));
 }

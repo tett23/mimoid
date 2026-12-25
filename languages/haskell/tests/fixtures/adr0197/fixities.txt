@@ -108,6 +108,7 @@ Data.Either
 Data.Foldable
 Data.Foldable elem infix 4
 Data.Foldable notElem infix 4
+Data.Foldable1
 Data.Function
 Data.Function $ infixr 0
 Data.Function & infixl 1
@@ -134,6 +135,8 @@ Data.List notElem infix 4
 Data.Map
 Data.Map.Internal
 Data.Map.Strict
+Data.List.NonEmpty
+Data.List.NonEmpty <| infixr 5
 Data.Maybe
 Data.Monoid
 Data.Monoid <> infixr 6
@@ -267,6 +270,14 @@ System.FilePath
 System.FilePath -<.> infixr 7
 System.FilePath <.> infixr 7
 System.FilePath </> infixr 5
+System.FilePath.Posix
+System.FilePath.Posix -<.> infixr 7
+System.FilePath.Posix <.> infixr 7
+System.FilePath.Posix </> infixr 5
+System.FilePath.Windows
+System.FilePath.Windows -<.> infixr 7
+System.FilePath.Windows <.> infixr 7
+System.FilePath.Windows </> infixr 5
 System.IO
 System.IO.Error
 System.IO.Unsafe

@@ -1,5 +1,7 @@
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, PrimOp};
 use mimoid_hs::lower::compile_source;
+use mimoid_hs::program::compile_program;
+use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 use std::path::Path;
 
@@ -207,32 +209,56 @@ main =
     assert_e2e_wasm_and_native(&[core], expected);
 }
 
+/// A read or a write of a word outside the array stops with an `ErrorCall` (ADR 0205). A fill that
+/// leaves the array writes nothing, as `BytesFill` does. `tests/out_of_range_access_adr0021.rs`
+/// checks the primops themselves.
 #[test]
 fn adr0128_i4_cross_backend_bytes_primops() {
     let src = r#"{-# LANGUAGE MagicHash, UnboxedTuples #-}
 module Main where
 
+import Control.Exception
 import GHC.Exts
+import GHC.IO (IO (..))
 
-readW32 :: MutableByteArray# s -> Int# -> Int
-readW32 ba i = case readWord32Array# ba i realWorld# of
-  (# _, w #) -> I# (word2Int# (word32ToWord# w))
+data Bytes = Bytes (MutableByteArray# RealWorld)
+
+new :: Int -> IO Bytes
+new (I# n) = IO (\s -> case newByteArray# n s of (# s1, ba #) -> (# s1, Bytes ba #))
+
+fill :: Bytes -> Int -> Int -> Int -> IO ()
+fill (Bytes ba) (I# off) (I# len) (I# x) = IO (\s -> case setByteArray# ba off len x s of s1 -> (# s1, () #))
+
+readW32 :: Bytes -> Int -> IO Int
+readW32 (Bytes ba) (I# i) = IO (\s -> case readWord32Array# ba i s of
+  (# s1, w #) -> (# s1, I# (word2Int# (word32ToWord# w)) #))
+
+writeW32 :: Bytes -> Int -> IO ()
+writeW32 (Bytes ba) (I# i) = IO (\s -> case writeWord32Array# ba i (wordToWord32# 0x11223344##) s of
+  s1 -> (# s1, () #))
+
+try' :: Show a => IO a -> IO ()
+try' x = try (x >>= evaluate) >>= either (\(ErrorCall m) -> putStrLn m) print
 
 main :: IO ()
-main = case newByteArray# 8# realWorld# of
-  (# s0, ba #) ->
-    case setByteArray# ba 0# 8# 0# s0 of
-      s1 -> case setByteArray# ba 1# 3# 0x1FF# s1 of
-        s2 -> case writeWord32Array# ba (0# -# 1#) (wordToWord32# 0x11223344##) s2 of
-          s3 -> case writeWord32Array# ba 2# (wordToWord32# 0x11223344##) s3 of
-            s4 -> case setByteArray# ba 6# 4# 0x55# s4 of
-              _ -> do
-                print [readW32 ba (0# -# 1#), readW32 ba 2#, readW32 ba 0#, readW32 ba 1#]
+main = do
+  ba <- new 8
+  fill ba 0 8 0
+  fill ba 1 3 0x1FF
+  let contents = mapM (readW32 ba) [0, 1] >>= print
+  contents
+  mapM_ (try' . readW32 ba) [-1, 2]
+  mapM_ (try' . writeW32 ba) [-1, 2]
+  mapM_ (\(off, len) -> try' (fill ba off len 0x55)) [(6, 4), (-1, 2)]
+  contents
+  writeW32 ba 1
+  contents
 "#;
-    let core =
-        compile_source(Path::new("Main.hs"), src, false).expect("compile_source should succeed");
-    let expected = "[0,0,4294967040,0]\n";
-    assert_e2e_wasm_and_native(&[core], expected);
+    let mods = compile_program(&[SourceText::utf8("Main.hs", src)]).expect("compile_program");
+    let stop = "GHC.Exts: an index outside the array\n".repeat(4);
+    let expected =
+        format!("[4294967040,0]\n{stop}()\n()\n[4294967040,0]\n[4294967040,287454020]\n");
+    assert_e2e_wasm_and_native(&mods, &expected);
 }
 
 #[test]

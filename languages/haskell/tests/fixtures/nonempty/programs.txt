@@ -1,0 +1,111 @@
+GHC 9.10.3 gives these results.
+
+=== nonempty import basics
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
+main = do
+  let n = 3 :| [1, 2]
+  print (NE.head n, NE.toList (NE.sort n), NE.length n)
+  print (NE.nonEmpty ([] :: [Int]), NE.nonEmpty [1, 2])
+  print (NE.map (+ 1) n, NE.reverse n, NE.zip n n)
+--- output
+(3,[1,2,3],3)
+(Nothing,Just (1 :| [2]))
+(4 :| [2,3],2 :| [1,3],(3,3) :| [(1,1),(2,2)])
+=== nonempty group
+import qualified Data.List.NonEmpty as NE
+main = print (NE.group [1, 1, 2]) >> print (NE.groupBy (\a b -> even a == even b) [2, 4, 1]) >> print (NE.groupWith (`mod` 2) [1, 3, 2]) >> print (NE.groupAllWith (`mod` 2) [1, 2, 3])
+--- output
+[1 :| [1],2 :| []]
+[2 :| [4],1 :| []]
+[1 :| [3],2 :| []]
+[2 :| [],1 :| [3]]
+=== nonempty instances
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Semigroup
+main = print ((1 :| [2]) <> (3 :| [])) >> print (sconcat ("a" :| ["b", "c"])) >> print (maximum (1 :| [5, 2]), sum (1 :| [2])) >> print ((1 :| [2]) >>= \x -> x :| [x]) >> print (traverse (\x -> Just (x + 1)) (1 :| [2]))
+--- output
+1 :| [2,3]
+"abc"
+(5,3)
+1 :| [1,2,2]
+Just (2 :| [3])
+=== nonempty lazy
+import qualified Data.List.NonEmpty as NE
+main = print (NE.take 3 (NE.iterate (+ 1) 1)) >> print (NE.take 2 (NE.repeat 'a')) >> print (NE.head (1 NE.:| undefined)) >> print (NE.takeWhile (< 3) (NE.cycle (1 NE.:| [2, 3])))
+--- output
+[1,2,3]
+"aa"
+1
+[1,2]
+=== foldable1 user type
+import Data.Foldable1
+import Data.List.NonEmpty (NonEmpty (..))
+data T a = L a | N (T a) (T a)
+instance Foldable T where
+  foldMap f (L a) = f a
+  foldMap f (N a b) = foldMap f a <> foldMap f b
+instance Foldable1 T where
+  foldMap1 f (L a) = f a
+  foldMap1 f (N a b) = foldMap1 f a <> foldMap1 f b
+main = print (toNonEmpty (N (L 1) (N (L 2) (L 3))), Data.Foldable1.last (N (L 1) (L 2)), intercalate1 ", " (N (L "a") (L "b")))
+--- output
+(1 :| [2,3],2,"a, b")
+=== unqualified from both modules
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Semigroup
+main = print (sconcat ("a" :| ["b"]))
+--- output
+"ab"
+=== a program can define the names
+infixl 1 :|
+data NonEmpty = Int :| Int deriving Show
+sconcat :: NonEmpty -> Int
+sconcat (a :| b) = a + b
+main = print (sconcat (1 + 1 :| 2)) >> print (1 :| 2)
+--- output
+4
+1 :| 2
+=== a program can define the names with an import of the Prelude
+import Prelude
+data NonEmpty = Int :| Int
+sconcat (a :| b) = a + b
+main = print (sconcat (1 :| 2))
+--- output
+3
+=== the type is not in the Prelude
+f :: NonEmpty Int -> Int
+f _ = 1
+main = print 1
+--- error
+NonEmpty
+=== the constructor is not in the Prelude
+main = case 1 :| [2] of _ -> print 1
+--- error
+:|
+=== sconcat is not in the Prelude
+main = print (sconcat undefined)
+--- error
+sconcat
+=== the Prelude does not export the type
+import Prelude (NonEmpty)
+main = return ()
+--- error
+does not export 'NonEmpty'
+=== OverloadedLists
+{-# LANGUAGE OverloadedLists #-}
+import Data.List.NonEmpty (NonEmpty (..))
+f :: NonEmpty Int -> Int
+f (a :| as) = a + length as
+main = print (f [5, 6, 7]) >> print ([1, 2] :: NonEmpty Int)
+--- output
+7
+1 :| [2]
+=== IsList methods
+{-# LANGUAGE TypeFamilies #-}
+import GHC.IsList
+import Data.List.NonEmpty (NonEmpty (..))
+main = print (fromList "ab" :: NonEmpty Char) >> print (toList (1 :| [2]))
+--- output
+'a' :| "b"
+[1,2]

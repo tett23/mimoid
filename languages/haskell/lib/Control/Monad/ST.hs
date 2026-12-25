@@ -1,5 +1,10 @@
 -- The state thread monad (ADR 0049); see Control.Monad.ST.Unsafe.
-module Control.Monad.ST (ST, runST, RealWorld) where
+module Control.Monad.ST (ST, runST, stToIO, RealWorld) where
 
 import GHC.Exts (RealWorld)
-import Control.Monad.ST.Unsafe (ST, runST)
+import GHC.ST (ST (..), runST)
+import Prelude (IO (..))
+
+{-# INLINE stToIO #-}
+stToIO :: ST RealWorld a -> IO a
+stToIO (ST m) = IO m

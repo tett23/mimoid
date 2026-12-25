@@ -1,6 +1,7 @@
 The Haskell base library in this directory is written for mimoid (ADR 0049) and is under
-the license of mimoid, except the files made from deepseq, which the last part of this
-file lists. mimoid-hs embeds it in its executable.
+the license of mimoid, except the files made from the sources of GHC, array, deepseq,
+filepath, text and bytestring, and the Unicode tables, which this file lists. mimoid-hs
+embeds it in its executable.
 
 The following functions have the same form as those of base 4.20.2.0 and ghc-internal
 9.1003.0 (https://hackage.haskell.org/package/base-4.20.2.0) or of containers 0.7
@@ -9,16 +10,23 @@ kept here:
 
   Prelude.hs             power, powerTimes, showListWith, zip3, prim'floatToDigits, prim'atan2,
                          prim'log1pexp, prim'log1mexp
-  Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat
+  Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat,
+                         showIntAtBase, showSigned
   Control/Monad.hs       forever
-  Data/List.hs           groupBy, iterate', permutations, scanl', subsequences
+  Data/List.hs           dropWhileEnd, groupBy, isSuffixOf, iterate', permutations, scanl',
+                         stripPrefix, subsequences
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
-  Data/Ix.hs             the instances for tuples, Proxy and Void
   Data/Bifunctor.hs      the instances for tuples
   Data/Proxy.hs          the instances of Proxy
   Data/Void.hs           the instance of Semigroup
   Control/Applicative.hs the Alternative instance of ZipList
   Foreign/C/Error.hs     throwErrnoIfRetry
+
+The following modules are those of base 4.20.2.0, with fewer comments and other imports
+(ADR 0200):
+
+  Data/Foldable1.hs
+  Data/List/NonEmpty.hs
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places
@@ -27,6 +35,26 @@ where values are evaluated are those of containers:
   Data/Map/Internal.hs
   Data/Map/Strict/Internal.hs
   Data/Set/Internal.hs
+
+The following modules are made from the sources of ghc-internal 9.1003.0
+(https://hackage.haskell.org/package/ghc-internal-9.1003.0) and array 0.5.8.0
+(https://hackage.haskell.org/package/array-0.5.8.0) by scripts/import-array.sh (ADR 0205).
+The script leaves out the documentation, the notes and the rewrite rules, and applies
+scripts/array.patch, which changes the imports, leaves out the instance for Solo and adds
+the instances for Array, for the integers of fixed width, GeneralCategory and Proxy that are in
+other modules of ghc-internal:
+
+  GHC/Ix.hs              from GHC/Internal/Ix.hs
+  GHC/Arr.hs             from GHC/Internal/Arr.hs
+  GHC/IOArray.hs         from GHC/Internal/IOArray.hs
+  Data/Array.hs          from Data/Array.hs of array
+  Data/Array/*.hs        from the files of array with the same names, except Byte.hs, which is
+                         written for mimoid
+
+For Data/Array/*.hs, scripts/array.patch also leaves out the elements of the types Ptr, FunPtr
+and StablePtr, the instance for the lazy ST monad, the instance of Read, hGetArray, hPutArray and
+the arrays of Data.Array.Storable, and copies arrays with the operations of GHC.Exts instead of
+the function memcpy of C.
 
 The license is:
 
@@ -56,6 +84,26 @@ FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
 UNIVERSITY COURT OF THE UNIVERSITY OF GLASGOW OR THE CONTRIBUTORS BE LIABLE
 FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
 DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+
+Parts of array and ghc-internal are derived from the Haskell 98 Report:
+
+Code derived from the document "Report on the Programming Language
+Haskell 98", is distributed under the following license:
+
+  Copyright (c) 2002 Simon Peyton Jones
+
+  The authors intend this Report to belong to the entire Haskell
+  community, and so we grant permission to copy and distribute it for
+  any purpose, provided that it is reproduced in its entirety,
+  including this Notice.  Modified versions of this Report may also be
+  copied and distributed for any purpose, provided that the modified
+  version is clearly presented as such, and that it does not claim to
+  be a definition of the Haskell 98 Language.
 
 -----------------------------------------------------------------------------
 
@@ -123,5 +171,252 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
 LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 DAMAGE.
+
+-----------------------------------------------------------------------------
+
+The tables of GHC/Unicode/Tables.hs are made by scripts/gen-haskell-unicode.py from
+UnicodeData.txt and DerivedCoreProperties.txt of Unicode 15.1.0
+(https://www.unicode.org/Public/15.1.0/ucd/). Their license is:
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+-----------------------------------------------------------------------------
+
+filepath 1.5.4.0
+================
+
+https://hackage.haskell.org/package/filepath-1.5.4.0
+
+Files: System/FilePath.hs from the file of the same name, and
+System/FilePath/Posix.hs and System/FilePath/Windows.hs, both from
+System/FilePath/Internal.hs. scripts/import-filepath.sh makes them. It runs the
+preprocessor, and leaves out the comments and getSearchPath
+(docs/adr/0212-complete-haskell-directory-and-filepath.md).
+
+License of filepath:
+
+Copyright Neil Mitchell 2005-2020.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+
+    * Neither the name of Neil Mitchell nor the names of other
+      contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-----------------------------------------------------------------------------
+
+text 2.1.3
+==========
+
+https://hackage.haskell.org/package/text-2.1.3
+
+The following files are made from those of the package with the same names, changed for the
+representation of Data.Text.Internal, without fusion and the functions in C, and with only the
+instances and names that ADR 0198 has:
+
+  Data/Text/Internal/Lazy.hs
+  Data/Text/Lazy.hs
+  Data/Text/Lazy/Builder/RealFloat.hs
+  Data/Text/Lazy/Read.hs and Data/Text/Read.hs, with parts of Data/Text/Internal/Read.hs
+
+The other modules of Data/Text/ are written for mimoid. The texts of the errors, the sizes of
+the chunks and what the decoders do with wrong bytes are those of the package.
+
+License of text:
+
+Copyright (c) 2008-2009, Tom Harper
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above
+      copyright notice, this list of conditions and the following
+      disclaimer in the documentation and/or other materials provided
+      with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-----------------------------------------------------------------------------
+
+bytestring 0.12.2.0
+===================
+
+https://hackage.haskell.org/package/bytestring-0.12.2.0
+
+The following files are made from those of the package with the same names, changed for the
+representation of Data.ByteString.Internal, without the functions in C, and with only the
+instances and names that ADR 0198 has:
+
+  Data/ByteString.hs
+  Data/ByteString/Char8.hs
+  Data/ByteString/Lazy.hs
+  Data/ByteString/Lazy/Char8.hs
+  Data/ByteString/Lazy/Internal.hs, with parts of Data/ByteString/Lazy.hs
+  Data/ByteString/Short.hs, from Data/ByteString/Short/Internal.hs
+
+The other modules of Data/ByteString/ are written for mimoid. The texts of the errors and the
+sizes of the chunks are those of the package.
+
+License of bytestring:
+
+Copyright (c) Don Stewart 2005-2009
+          (c) Duncan Coutts 2006-2015
+          (c) David Roundy 2003-2005
+          (c) Simon Meier 2010-2011
+          (c) Koz Ross 2021
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the author nor the names of his contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHORS OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-----------------------------------------------------------------------------
+
+Unicode Character Database 16.0.0
+=================================
+
+https://www.unicode.org/Public/16.0.0/ucd/
+
+scripts/gen-haskell-unicode.py makes Data/Text/Internal/CaseMapping.hs from UnicodeData.txt,
+SpecialCasing.txt and CaseFolding.txt.
+
+License of the Unicode data files:
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 
 -----------------------------------------------------------------------------

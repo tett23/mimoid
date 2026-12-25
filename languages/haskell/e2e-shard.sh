@@ -12,19 +12,21 @@
 # list, so each test runs in exactly one shard.
 #
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
-# ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
-# run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0186, adr0188, adr0197, adr0199, adr0202, adr0204, adr0210, adr0221_solver, adr0237, adr0283 and main_type are estimates from macOS.
+# ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab), and of the
+# ubuntu-latest time in the CI run of 034aff3 on 2026-12-25. The rows of adr0186, adr0188, adr0197,
+# adr0198, adr0199, adr0200, adr0202, adr0204, adr0205, adr0210, adr0212, adr0214, adr0221_solver,
+# adr0237, adr0267, adr0270, adr0283, adr0297 and main_type have the later time only. A test that
+# no run timed keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
 
 weights='
-adr0199::adr0199_a1_programs_match_ghc 200
-adr0188::adr0188_i6_literals_beyond_the_range_are_errors 128
+adr0188::adr0188_i6_literals_beyond_the_range_are_errors 173
 adr0182::adr0182_i1_i2_i3_native_run_stack 124
 adr0184::adr0184_i8_unsupported_declarations_are_errors 100
 adr0223::adr0223_a1_other_programs_match_ghc_1 92
+adr0197::adr0197_i10_trees_match_the_sources 83
 adr0223::adr0223_a1_other_programs_match_ghc_2 72
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 71
 adr0189::adr0189_i1_flag_api_and_pragma_agree 70
@@ -34,81 +36,84 @@ adr0189::adr0189_i7_unsupported_syntax_is_an_error 61
 adr0226::adr0226_i3_invalid_export_lists_are_errors 60
 adr0180::adr0180_i3_class_names_resolve_in_scope 59
 adr0223::adr0223_a1_lazy_programs_match_ghc_2 56
-adr0204::adr0204_i7_exts_operations 52
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
 adr0183::adr0183_i1_nested_bang_patterns 48
-adr0221_solver::adr0221_i2_instance_order_does_not_matter 47
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
-adr0237::adr0237_i1_loops_do_not_use_stack 40
-adr0283::adr0283_i1_used_bodies_give_the_same_core 32
-adr0283::adr0283_i2_every_library_body_compiles 27
-main_type::programs_with_main_match_ghc 32
+adr0199::adr0199_a1_programs_match_ghc 42
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0221::adr0221_i1_programs_match_ghc 39
 adr0223::adr0223_a4_infix_programs_match_ghc_2 39
+adr0197::adr0197_i6_every_character 38
 adr0230::adr0230_i1_order_of_synonyms_has_no_meaning 35
+adr0267::adr0267_i3_exported_values_match_ghc 35
+adr0270::adr0270_i1_i2_synonyms_match_ghc 33
 adr0139::adr0139_i3_map_strict_reexports_and_new_functions 32
 adr0183::adr0183_a2_cases 32
-adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 31
+adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 32
+main_type::programs_with_main_match_ghc 32
+adr0198::adr0198_a2_names_have_the_types_of_ghc 31
+adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 30
 adr0183::adr0183_i10_numeric_literals 30
-adr0186::adr0186_i4_records_shows_and_monads_are_unchanged 30
 adr0189::adr0189_i9_cpp_defines 29
 adr0183::adr0183_i4_cpp_follows_the_target 28
-adr0197::adr0197_i10_trees_match_the_sources 28
-adr0204::adr0204_i3_macro_arguments_match_ghc 28
-adr0210::adr0210_i1_fundep_programs_match_ghc 28
-adr0210::adr0210_i1_default_signature_programs_match_ghc 15
 adr0175::adr0175_i8_overflow_stops_only_when_used 27
-adr0204::adr0204_i1_newlines_inside_braces 27
+adr0210::adr0210_i1_fundep_programs_match_ghc 27
+adr0257::adr0257_i4_second_trees_exist_only_where_the_texts_differ 26
+adr0198::adr0198_i6_every_character 25
 adr0178::adr0178_i1_i2_drop_unreachable_base_library_functions 24
-adr0196::adr0196_i4_output_before_a_failure_is_kept 24
 adr0181::adr0181_i1_functions_return_the_nearest_double 24
+adr0196::adr0196_i4_output_before_a_failure_is_kept 24
 adr0166::adr0166_i2_every_given_module_follows_the_dictionary_convention 23
 adr0180::adr0180_i1_same_named_classes_are_distinct 23
+adr0198::adr0198_a1_programs_3 23
 adr0223::adr0223_i3_lazy_pattern_is_a_let 23
-adr0184::adr0184_a1_shared_library 22
+adr0283::adr0283_i1_used_bodies_give_the_same_core 23
 adr0181::adr0181_i5_real_float_and_enum_match_ghc 22
 adr0181::adr0181_i9_short_and_long_paths_agree 22
-adr0230::adr0230_i4_output_is_unchanged 21
+adr0184::adr0184_a1_shared_library 22
 adr0181::adr0181_i2_special_arguments_terminate 21
+adr0230::adr0230_i4_output_is_unchanged 21
+adr0257::adr0257_i2_a_tree_of_the_other_text_is_not_used 21
+adr0198::adr0198_i9_frontend_sees_one_representation 20
 adr0220::adr0220_i5_cycles_stop 20
 adr0221_constraints::adr0221_i1_class_arguments_are_counted 20
 adr0143::adr0143_i1_i2_dotted_module_record_strict_field_forces 19
 adr0173::adr0173_i1_operations_match_ghc 19
 adr0180::adr0180_i2_unimported_module_changes_nothing 19
+adr0181::adr0181_i6_read_inverts_show 19
 adr0193::adr0193_i4_nested_exception_reaches_outer_call 19
 adr0230::adr0230_i2_cycles_are_errors 19
-adr0181::adr0181_i6_read_inverts_show 19
 adr0131::adr0131_i1_public_ffi_forces_non_pointfree_return_thunk 18
 adr0146::adr0146_i6_let_strict_preserves_purity_and_bang_semantics 18
 adr0166::adr0166_i2_external_call_with_dictionary_matches_haskell 18
+adr0198::adr0198_i10_chunk_sizes 18
 adr0226::adr0226_i6_unqualified_and_module_exports_are_unchanged 18
 adr0135::adr0135_i1_natural_arithmetic_and_underflow_guard 17
 adr0143::adr0143_i1_i2_record_strict_field_forces_on_construction 17
 adr0180::adr0180_i5_instance_symbols_are_unique 17
+adr0181::adr0181_i7_fixed_digits_match_ghc 17
 adr0183::adr0183_a2_record_synonym_update 17
 adr0189::adr0189_i8_defaults_are_unchanged 17
 adr0223::adr0223_i6_infix_constructors 17
 adr0226::adr0226_i2_subordinate_names_belong_to_the_type 17
 e2e::adr0048_i5_existing_haskell_e2e_unchanged 17
-adr0221_solver::adr0221_i3_constraints_wait_for_their_types 17
-adr0204::adr0204_i7_tag_to_enum_needs_an_enumeration 17
-adr0181::adr0181_i7_fixed_digits_match_ghc 17
 adr0137::adr0137_i2_host_effects_emitted_only_when_used 16
 adr0184::adr0184_a1_api_and_ffi_directory 16
+adr0194::adr0194_i1_concurrent_calls_abort_with_message 16
+adr0204::adr0204_i7_exts_operations 16
+adr0210::adr0210_i1_default_signature_programs_match_ghc 16
 adr0213::adr0213_i4_primitive_strings_reject_wide_characters 16
 adr0223::adr0223_i4_tilde_tokens 16
 adr0226::adr0226_i5_own_module_name_qualifies_own_definitions 16
-adr0204::adr0204_i5_negative_unboxed_literals 16
-adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 15
+adr0179::adr0179_i1_i2_i4_exports_and_declared_constructors 15
+adr0181::adr0181_i4_casts_keep_the_bits 15
 adr0184::adr0184_i11_pointer_cells_are_shared_with_c 15
 adr0184::adr0184_i7_output_without_ffi_is_unchanged 15
-adr0202::adr0202_i4_pattern_builder_with_fewer_arguments 45
-adr0202::adr0202_i1_exponent_without_point 25
-adr0202::adr0202_i3_derived_ix 23
-adr0202::adr0202_i2_pattern_keyword_in_lists 20
+adr0198::adr0198_a1_programs_1 15
+adr0198::adr0198_i5_lazy_chunks 15
 adr0207::adr0207_i1_do_without_monad 15
-adr0181::adr0181_i4_casts_keep_the_bits 15
+adr0221_places::adr0221_a1_errors_name_the_place 15
+adr0283::adr0283_i2_every_library_body_compiles 15
 '
 
 # Prefixes of `<target>::<test>`.

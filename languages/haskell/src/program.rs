@@ -14,8 +14,8 @@ use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
 use crate::infer::{ModIface, TYPEABLE, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{
-    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module, main_binder,
-    name_of, top_decls,
+    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module,
+    is_hidden_in_prelude, main_binder, name_of, top_decls,
 };
 use crate::lower::{
     EXCEPTION_MODULE, clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser,
@@ -315,10 +315,41 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Monad/State/Strict.hs"),
     ),
     ("Data.Array", include_str!("../lib/Data/Array.hs")),
+    ("Data.Array.Base", include_str!("../lib/Data/Array/Base.hs")),
     ("Data.Array.Byte", include_str!("../lib/Data/Array/Byte.hs")),
+    (
+        "Data.Array.IArray",
+        include_str!("../lib/Data/Array/IArray.hs"),
+    ),
+    ("Data.Array.IO", include_str!("../lib/Data/Array/IO.hs")),
+    (
+        "Data.Array.IO.Internals",
+        include_str!("../lib/Data/Array/IO/Internals.hs"),
+    ),
+    (
+        "Data.Array.IO.Safe",
+        include_str!("../lib/Data/Array/IO/Safe.hs"),
+    ),
+    (
+        "Data.Array.MArray",
+        include_str!("../lib/Data/Array/MArray.hs"),
+    ),
+    (
+        "Data.Array.MArray.Safe",
+        include_str!("../lib/Data/Array/MArray/Safe.hs"),
+    ),
+    ("Data.Array.ST", include_str!("../lib/Data/Array/ST.hs")),
+    (
+        "Data.Array.ST.Safe",
+        include_str!("../lib/Data/Array/ST/Safe.hs"),
+    ),
     (
         "Data.Array.Unboxed",
         include_str!("../lib/Data/Array/Unboxed.hs"),
+    ),
+    (
+        "Data.Array.Unsafe",
+        include_str!("../lib/Data/Array/Unsafe.hs"),
     ),
     ("Data.Bifunctor", include_str!("../lib/Data/Bifunctor.hs")),
     ("Data.Bits", include_str!("../lib/Data/Bits.hs")),
@@ -344,6 +375,18 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/ByteString/Lazy.hs"),
     ),
     (
+        "Data.ByteString.Lazy.Char8",
+        include_str!("../lib/Data/ByteString/Lazy/Char8.hs"),
+    ),
+    (
+        "Data.ByteString.Lazy.Internal",
+        include_str!("../lib/Data/ByteString/Lazy/Internal.hs"),
+    ),
+    (
+        "Data.ByteString.Short",
+        include_str!("../lib/Data/ByteString/Short.hs"),
+    ),
+    (
         "Data.ByteString.Unsafe",
         include_str!("../lib/Data/ByteString/Unsafe.hs"),
     ),
@@ -355,6 +398,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Either", include_str!("../lib/Data/Either.hs")),
     ("Data.Foldable", include_str!("../lib/Data/Foldable.hs")),
+    ("Data.Foldable1", include_str!("../lib/Data/Foldable1.hs")),
     ("Data.Function", include_str!("../lib/Data/Function.hs")),
     ("Data.Functor", include_str!("../lib/Data/Functor.hs")),
     (
@@ -385,6 +429,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Ix", include_str!("../lib/Data/Ix.hs")),
     ("Data.Kind", include_str!("../lib/Data/Kind.hs")),
     ("Data.List", include_str!("../lib/Data/List.hs")),
+    (
+        "Data.List.NonEmpty",
+        include_str!("../lib/Data/List/NonEmpty.hs"),
+    ),
     ("Data.Map", include_str!("../lib/Data/Map.hs")),
     (
         "Data.Map.Internal",
@@ -429,11 +477,40 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Text.Internal",
         include_str!("../lib/Data/Text/Internal.hs"),
     ),
+    (
+        "Data.Text.Internal.CaseMapping",
+        include_str!("../lib/Data/Text/Internal/CaseMapping.hs"),
+    ),
+    (
+        "Data.Text.Internal.Lazy",
+        include_str!("../lib/Data/Text/Internal/Lazy.hs"),
+    ),
     ("Data.Text.Lazy", include_str!("../lib/Data/Text/Lazy.hs")),
     (
         "Data.Text.Lazy.Builder",
         include_str!("../lib/Data/Text/Lazy/Builder.hs"),
     ),
+    (
+        "Data.Text.Lazy.Builder.Int",
+        include_str!("../lib/Data/Text/Lazy/Builder/Int.hs"),
+    ),
+    (
+        "Data.Text.Lazy.Builder.RealFloat",
+        include_str!("../lib/Data/Text/Lazy/Builder/RealFloat.hs"),
+    ),
+    (
+        "Data.Text.Lazy.Encoding",
+        include_str!("../lib/Data/Text/Lazy/Encoding.hs"),
+    ),
+    (
+        "Data.Text.Lazy.IO",
+        include_str!("../lib/Data/Text/Lazy/IO.hs"),
+    ),
+    (
+        "Data.Text.Lazy.Read",
+        include_str!("../lib/Data/Text/Lazy/Read.hs"),
+    ),
+    ("Data.Text.Read", include_str!("../lib/Data/Text/Read.hs")),
     (
         "Data.Text.Unsafe",
         include_str!("../lib/Data/Text/Unsafe.hs"),
@@ -487,6 +564,8 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Foreign.Storable",
         include_str!("../lib/Foreign/Storable.hs"),
     ),
+    ("GHC.Arr", include_str!("../lib/GHC/Arr.hs")),
+    ("GHC.IOArray", include_str!("../lib/GHC/IOArray.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
@@ -499,6 +578,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Exception.hs"),
     ),
     (
+        "GHC.Internal.FixedWidth",
+        include_str!("../lib/GHC/Internal/FixedWidth.hs"),
+    ),
+    (
+        "GHC.Internal.FloatBits",
+        include_str!("../lib/GHC/Internal/FloatBits.hs"),
+    ),
+    (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
     ),
@@ -506,13 +593,22 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),
+    (
+        "GHC.Internal.Ptr",
+        include_str!("../lib/GHC/Internal/Ptr.hs"),
+    ),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
+    ("GHC.Ix", include_str!("../lib/GHC/Ix.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("GHC.TypeLits", include_str!("../lib/GHC/TypeLits.hs")),
     ("GHC.IsList", include_str!("../lib/GHC/IsList.hs")),
+    (
+        "GHC.Unicode.Tables",
+        include_str!("../lib/GHC/Unicode/Tables.hs"),
+    ),
     ("GHC.StaticPtr", include_str!("../lib/GHC/StaticPtr.hs")),
     (
         "GHC.StaticPtr.Internal",
@@ -526,6 +622,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("System.Exit", include_str!("../lib/System/Exit.hs")),
     ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
+    (
+        "System.FilePath.Posix",
+        include_str!("../lib/System/FilePath/Posix.hs"),
+    ),
+    (
+        "System.FilePath.Windows",
+        include_str!("../lib/System/FilePath/Windows.hs"),
+    ),
     ("System.IO", include_str!("../lib/System/IO.hs")),
     ("System.IO.Error", include_str!("../lib/System/IO/Error.hs")),
     (
@@ -955,7 +1059,10 @@ const FFI_LIBRARY: &[&str] = &[
 /// the programs that do not name `NFData` pay nothing for them (ADR 0211).
 const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.ByteString.Internal", "Control.DeepSeq.ByteString"),
-    ("Data.ByteString.Lazy", "Control.DeepSeq.LazyByteString"),
+    (
+        "Data.ByteString.Lazy.Internal",
+        "Control.DeepSeq.LazyByteString",
+    ),
     ("Data.Graph", "Control.DeepSeq.Graph"),
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
@@ -963,7 +1070,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Sequence", "Control.DeepSeq.Sequence"),
     ("Data.Set.Internal", "Control.DeepSeq.Set"),
     ("Data.Text.Internal", "Control.DeepSeq.Text"),
-    ("Data.Text.Lazy", "Control.DeepSeq.LazyText"),
+    ("Data.Text.Internal.Lazy", "Control.DeepSeq.LazyText"),
     ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
 ];
 
@@ -1491,6 +1598,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
     let data_types = iface
         .types
         .iter()
+        .filter(|(name, _)| module_name != "Prelude" || !is_hidden_in_prelude(name))
         .filter_map(|(name, entity)| match entity {
             TypeEntity::Data { qual, arity, ctors } => {
                 let is_newtype = ctors

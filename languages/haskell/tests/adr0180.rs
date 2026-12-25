@@ -1077,7 +1077,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept those
-/// of the commit before it; the present ones are of ADR 0186, which removes
+/// of the commit before it; the present ones are of ADR 0200, which adds `sconcat`
+/// to the dictionaries of `Semigroup`, on top of ADR 0186, which removes
 /// the constructors of `newtype`s, on top of ADR 0197, whose
 /// `Foldable` has more methods and is what `mapM_` uses, on top of the `IsList` instances of `Data.Map` and
 /// `Data.Set` (ADR 0183), on top of the loops of the list functions, ADR 0204, whose functions at
@@ -1157,8 +1158,8 @@ main = do
     assert_eq!(
         [classes, monads].map(|main| shape(&compile(main, &[]).core)),
         [
-            (423, 11_139_679_955_649_202_800, 557_656_936_073_908_768),
-            (334, 12_195_999_776_711_821_084, 13_597_413_870_295_266_328),
+            (423, 18_187_936_251_824_199_909, 15_082_937_987_045_635_127),
+            (338, 13_277_470_680_293_325_158, 6_755_989_781_722_713_583),
         ]
     );
 }
