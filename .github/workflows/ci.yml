@@ -396,12 +396,12 @@ jobs:
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}"
           elif [ "${{ matrix.lang }}" = "koka" ]; then
-            # Run heavy test targets (adr0065, adr0115, adr0172, adr0174, e2e) in koka-e2e to stay within the 300s CI budget.
+            # Run heavy test targets (adr0065, adr0115, adr0172, adr0174, adr0309, adr0310, e2e) in koka-e2e to stay within the 300s CI budget.
             args=(--lib --bins)
             for f in languages/koka/tests/*.rs; do
               name=$(basename "$f" .rs)
               case "$name" in
-                adr0065|adr0115|adr0172|adr0174|e2e) continue ;;
+                adr0065|adr0115|adr0172|adr0174|adr0309|adr0310|e2e) continue ;;
               esac
               args+=(--test "$name")
             done
@@ -582,7 +582,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        target: [adr0065, adr0115, adr0172, adr0174, e2e]
+        target: [adr0065, adr0115, adr0172, adr0174, adr0309, adr0310, e2e]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -651,6 +651,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
+        shard: [1, 2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -688,7 +689,7 @@ jobs:
       - name: Run OCaml test files
         shell: bash
         run: |
-          targets=$(sh languages/ocaml/test-shard.sh e2e)
+          targets=$(sh languages/ocaml/test-shard.sh "e2e-${{ matrix.shard }}")
           args=()
           for name in $targets; do args+=(--test "$name"); done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
@@ -710,7 +711,7 @@ jobs:
         if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: budget-results-ocaml-e2e-${{ matrix.os }}
+          name: budget-results-ocaml-e2e-${{ matrix.os }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/mimoid-budget-results
           if-no-files-found: ignore
 

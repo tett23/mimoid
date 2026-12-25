@@ -1,9 +1,9 @@
 #!/bin/sh
-# Select the test files that one of the two CI jobs of OCaml runs.
-#   usage: test-shard.sh languages|e2e
+# Select the test files that one of the three CI jobs of OCaml runs.
+#   usage: test-shard.sh languages|e2e-1|e2e-2
 #
 # `languages` is the job of ci.yml that also runs the unit tests, the official tests and the
-# popular libraries. `e2e` is the job ocaml-e2e. The files are those of tests/, so a new file
+# popular libraries. `e2e-1` and `e2e-2` are those of ocaml-e2e. The files are those of tests/, so a new file
 # goes to one of the jobs without a change here. Each file, slowest first, goes to the job with
 # the least expected time so far.
 #
@@ -12,16 +12,21 @@
 set -eu
 
 case "${1-}" in
-  languages | e2e) job=$1 ;;
-  *) echo "usage: test-shard.sh languages|e2e" >&2; exit 2 ;;
+  languages | e2e-1 | e2e-2) job=$1 ;;
+  *) echo "usage: test-shard.sh languages|e2e-1|e2e-2" >&2; exit 2 ;;
 esac
 
 weights='
+adr0311 83
 adr0256 48
+adr0298 47
 adr0285 32
 adr0277 24
+adr0286 23
 adr0059 19
 e2e 15
+adr0314 14
+adr0312 9
 adr0064 9
 shadowed_names 7
 adr0279 7
@@ -53,9 +58,10 @@ done | awk -v weights="$(printf '%s' "$weights" | tr '\n' ' ')" '
   BEGIN { n = split(weights, w, " "); for (i = 1; i < n; i += 2) weight[w[i]] = w[i + 1] }
   { print (($1 in weight) ? weight[$1] : 6), $1 }
 ' | LC_ALL=C sort -k1,1nr -k2,2 | awk -v job="$job" -v start="$languages_load" '
-  BEGIN { sum["languages"] = start; sum["e2e"] = 0 }
+  BEGIN { sum["languages"] = start; sum["e2e-1"] = 0; sum["e2e-2"] = 0 }
   {
-    to = sum["e2e"] <= sum["languages"] ? "e2e" : "languages"
+    to = sum["e2e-1"] <= sum["e2e-2"] ? "e2e-1" : "e2e-2"
+    if (sum["languages"] < sum[to]) to = "languages"
     sum[to] += $1
     if (to == job) print $2
   }
