@@ -48,7 +48,7 @@ combine : Mon a => a -> a -> a
 combine x y = op x (op y empty)
 
 main : IO ()
-main = putStrLn (show (combine 3 4))
+main = putStrLn (show (combine (the Int 3) 4))
 "#;
     assert_prints(src, "12\n");
 }
@@ -90,7 +90,7 @@ implementation (A a, B a) => W (Box a) where
   fw (MkBox x) = fa x + fb x
 
 main : IO ()
-main = putStrLn (show (fw (MkBox 5)))
+main = putStrLn (show (fw (MkBox (the Int 5))))
 "#;
     assert_prints(tuple_src, "15\n");
 
