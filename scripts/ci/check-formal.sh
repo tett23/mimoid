@@ -111,7 +111,7 @@ if [ "$run_tla" -eq 1 ]; then
   fi
   (
     cd "$formal_dir"
-    for model in MultithreadedRcAndThunk HaskellThreads; do
+    for model in MultithreadedRcAndThunk HaskellThreads HaskellStm; do
       java -jar "$jar" -cleanup -workers 1 -config "$model.cfg" "$model.tla"
     done
   )

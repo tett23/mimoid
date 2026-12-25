@@ -1,0 +1,9 @@
+10000
+(500050000,-500050000,0)
+100
+("left",7)
+Nothing
+9
+Left thread blocked indefinitely in an STM transaction
+Left thread blocked indefinitely in an MVar operation
+True

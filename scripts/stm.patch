@@ -1,0 +1,18 @@
+--- a/Control/Concurrent/STM/TMVar.hs
++++ b/Control/Concurrent/STM/TMVar.hs
+@@ -25,3 +25,2 @@
+         isEmptyTMVar,
+-        mkWeakTMVar
+ 
+@@ -29,5 +28,3 @@
+ 
+-import GHC.Base
+ import GHC.Conc
+-import GHC.Weak
+ 
+@@ -111,5 +108 @@
+     Just _  -> return False
+-
+-mkWeakTMVar :: TMVar a -> IO () -> IO (Weak (TMVar a))
+-mkWeakTMVar tmv@(TMVar (TVar t#)) (IO finalizer) = IO $ \s ->
+-    case mkWeak# t# tmv finalizer s of (# s1, w #) -> (# s1, Weak w #)

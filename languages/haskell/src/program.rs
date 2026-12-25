@@ -8,8 +8,8 @@
 use crate::base_tree::library_tree;
 use crate::derive::standalone;
 use crate::extensions::{
-    ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_source_for,
-    syntax_error_hint,
+    ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_library_with,
+    prepare_source_for, syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
@@ -332,6 +332,38 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Concurrent/MVar.hs"),
     ),
     (
+        "Control.Concurrent.STM",
+        include_str!("../lib/Control/Concurrent/STM.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TArray",
+        include_str!("../lib/Control/Concurrent/STM/TArray.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TBQueue",
+        include_str!("../lib/Control/Concurrent/STM/TBQueue.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TChan",
+        include_str!("../lib/Control/Concurrent/STM/TChan.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TMVar",
+        include_str!("../lib/Control/Concurrent/STM/TMVar.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TQueue",
+        include_str!("../lib/Control/Concurrent/STM/TQueue.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TSem",
+        include_str!("../lib/Control/Concurrent/STM/TSem.hs"),
+    ),
+    (
+        "Control.Concurrent.STM.TVar",
+        include_str!("../lib/Control/Concurrent/STM/TVar.hs"),
+    ),
+    (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
     ),
@@ -355,6 +387,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.Monad.ST.Unsafe",
         include_str!("../lib/Control/Monad/ST/Unsafe.hs"),
+    ),
+    (
+        "Control.Monad.STM",
+        include_str!("../lib/Control/Monad/STM.hs"),
     ),
     (
         "Control.Monad.State.Strict",
@@ -1015,6 +1051,12 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
+    ),
+    ("GHC.Conc", include_str!("../lib/GHC/Conc.hs")),
+    ("GHC.Conc.Sync", include_str!("../lib/GHC/Conc/Sync.hs")),
+    (
+        "GHC.Internal.STM",
+        include_str!("../lib/GHC/Internal/STM.hs"),
     ),
     (
         "GHC.Internal.Conc",
@@ -1965,6 +2007,24 @@ fn load_transitive_library_imports(
             return Err(loaded[importer].name_error(&unknown_module(&m)));
         }
     }
+    use_stm_threads(loaded, parse_fn)
+}
+
+/// With `STM`, a thread that ends with `BlockedIndefinitelyOnSTM` writes nothing. A program
+/// without `STM` keeps the threads that do not know that exception (ADR 0251).
+fn use_stm_threads(loaded: &mut [Loaded], parse_fn: &mut ParseModuleFn<'_>) -> Result<(), String> {
+    if loaded.iter().all(|l| l.name != "GHC.Internal.STM") {
+        return Ok(());
+    }
+    let Some(threads) = loaded.iter_mut().find(|l| l.name == "GHC.Internal.Conc") else {
+        return Ok(());
+    };
+    let source = include_str!("../lib/GHC/Internal/Conc.hs");
+    let in_module = |e: String| format!("in the base library module GHC.Internal.Conc: {e}");
+    let prepared = prepare_library_with(source, &["MIMOID_STM"]).map_err(in_module)?;
+    let root = parse_fn(&prepared.text).map_err(in_module)?;
+    threads.root =
+        crate::derive::add_derived_instances(root, false, parse_fn).map_err(in_module)?;
     Ok(())
 }
 

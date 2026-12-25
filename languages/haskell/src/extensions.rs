@@ -698,15 +698,21 @@ pub fn prepare_source_for(
 /// [`prepare_source`] for a library module, which follows only its own pragmas. With `ffi`,
 /// CPP defines `MIMOID_FFI` in it (ADR 0184).
 pub fn prepare_library(source: &str, ffi: bool) -> Result<PreparedSource, String> {
-    let name = crate::ffi::FFI_CPP_NAME.to_owned();
-    let defines = [(name, "1".to_owned())];
-    prepare(
-        source,
-        None,
-        Vec::new,
-        if ffi { &defines } else { &[] },
-        None,
-    )
+    let names: &[&str] = if ffi {
+        &[crate::ffi::FFI_CPP_NAME]
+    } else {
+        &[]
+    };
+    prepare_library_with(source, names)
+}
+
+/// [`prepare_library`] with the CPP names that the program needs.
+pub(crate) fn prepare_library_with(source: &str, names: &[&str]) -> Result<PreparedSource, String> {
+    let defines: Vec<_> = names
+        .iter()
+        .map(|n| ((*n).to_owned(), "1".to_owned()))
+        .collect();
+    prepare(source, None, Vec::new, &defines, None)
 }
 
 fn prepare(
