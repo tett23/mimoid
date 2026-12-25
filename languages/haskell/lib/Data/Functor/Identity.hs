@@ -1,6 +1,8 @@
 -- Data.Functor.Identity (ADR 0069).
 module Data.Functor.Identity (Identity (..)) where
 
+import Prelude
+
 newtype Identity a = Identity { runIdentity :: a }
 
 instance Eq a => Eq (Identity a) where

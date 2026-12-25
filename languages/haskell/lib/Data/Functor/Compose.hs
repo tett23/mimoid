@@ -4,6 +4,7 @@ module Data.Functor.Compose (Compose (..)) where
 import Control.Applicative
 import Data.Functor.Classes
 import Data.Monoid (All (..), Any (..), Product (..), Sum (..))
+import Prelude
 
 infixr 9 `Compose`
 

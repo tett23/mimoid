@@ -29,6 +29,7 @@ import Data.Functor.Identity (Identity (..))
 import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
+import GHC.Internal.Read (lex, readParen)
 
 class Eq1 f where
     liftEq :: (a -> b -> Bool) -> f a -> f b -> Bool

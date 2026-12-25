@@ -734,6 +734,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (
+        "GHC.Internal.Read",
+        include_str!("../lib/GHC/Internal/Read.hs"),
+    ),
+    (
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),

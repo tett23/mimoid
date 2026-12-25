@@ -1,6 +1,8 @@
 -- Data.Functor.Const (ADR 0197), after ghc-internal 9.1003.0.
 module Data.Functor.Const (Const (..)) where
 
+import Prelude
+
 newtype Const a b = Const { getConst :: a }
 
 instance Eq a => Eq (Const a b) where
