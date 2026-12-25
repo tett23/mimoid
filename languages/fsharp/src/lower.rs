@@ -16,7 +16,7 @@ use mimoid_lang_common::ir::{
 };
 use mimoid_lang_common::names::{
     ExportedName, LiteralValue, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
-    TypeMemberExport, generated_symbol, qualified_symbol,
+    TypeMemberExport, generated_symbol, qualified_symbol, symbol,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
 use mimoid_lang_common::types::Ty;
@@ -454,9 +454,8 @@ pub fn compile_fsharp_library(
     let mut needed_chunks: BTreeSet<&'static str> = BTreeSet::new();
     for sym in &queue {
         for chunk in CORE_CHUNKS {
-            // The name of the module `__CoreList` starts with the separator itself.
-            let rest = sym.strip_prefix(chunk);
-            if rest.is_some_and(|rest| rest.starts_with("__")) {
+            let module = format!("{}__", symbol([chunk]));
+            if sym.starts_with(&module) {
                 needed_chunks.insert(chunk);
             }
         }

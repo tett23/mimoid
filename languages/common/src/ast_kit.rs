@@ -470,11 +470,6 @@ fn compile_single_pat<'a>(
                 on_fail.clone(),
             )
         }
-        Pat::Float(x) => if_else(
-            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
-            cont(env.clone(), scope.clone(), fresh),
-            on_fail.clone(),
-        ),
         Pat::Array(items) => {
             let binds: Vec<String> = items.iter().map(|_| fresh.fresh("_item")).collect();
             let mut s2 = scope.clone();
