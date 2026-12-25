@@ -109,3 +109,9 @@ main = print (fromList "ab" :: NonEmpty Char) >> print (toList (1 :| [2]))
 --- output
 'a' :| "b"
 [1,2]
+=== nonempty of read
+import Data.List.NonEmpty (NonEmpty (..))
+main = print (read "1 :| [2,3]" :: NonEmpty Int) >> print (reads "(1 :| []) x" :: [(NonEmpty Int, String)])
+--- output
+1 :| [2,3]
+[(1 :| []," x")]

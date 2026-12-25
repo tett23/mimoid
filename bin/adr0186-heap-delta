@@ -1,0 +1,77 @@
+#!/bin/sh
+# The bytes that the heap grows by when a parser that peg-hs generated runs again and again and
+# each result is dropped (ADR 0186 A4). It parses JSON with the runtime library of peg-hs and
+# renders the tree as CBOR. The first call also evaluates top-level values, which stay (ADR 0220),
+# and the closures that refer to themselves wait for the cycle collector (ADR 0209).
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0186.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+# The commit is the one that scripts/fetch-libpeghs.sh pins. PEG_HS_SRC names a clone that has it.
+rev=$(sed -n 's/^PEG_HS_REV="\([0-9a-f]\{40\}\)"$/\1/p' scripts/fetch-libpeghs.sh)
+src=${PEG_HS_SRC:-}
+if [ -z "$src" ]; then
+  src=$dir/peg-hs
+  git init -q "$src"
+  git -C "$src" fetch -q --depth 1 https://github.com/tett23/peg-hs.git "$rev"
+fi
+mkdir "$dir/src" "$dir/modules"
+git -C "$src" archive "$rev" packages/peg-runtime/src conformance/bench/Conformance/Bench/JsonSyntax.hs |
+  tar -x -C "$dir/src"
+# Cbor.Direct writes to handles through pointers. The program uses neither it nor its importers.
+find "$dir/src" -name '*.hs' ! -path '*/Cbor/Direct.hs' ! -name Entry.hs ! -name Runtime.hs | while read -r path; do
+  cp "$path" "$dir/modules/$(echo "${path#"$dir/src/"}" | tr / _)"
+done
+
+cat >"$dir/Main.hs" <<'HS'
+module Main (run) where
+
+import qualified Conformance.Bench.JsonSyntax as Json
+import qualified Data.ByteString as BS
+import qualified Data.Text as T
+import Peg.Runtime.Cbor (renderCbor)
+import Peg.Runtime.Json (parseResultJson)
+
+document :: Int -> T.Text
+document n = T.pack ("[\n" ++ concatMap record [1 .. n] ++ "null\n]\n")
+  where
+    record i = "  {\"id\": " ++ show i ++ ", \"tags\": [\"a\", \"\\u3042\", true], \"next\": {\"v\": -1.5e3}},\n"
+
+run :: Int -> BS.ByteString
+run n = case Json.parseSyntax (document n) of
+  Left _ -> BS.empty
+  Right root -> renderCbor (parseResultJson Json.nameOfSyntaxKind root [] Nothing)
+HS
+
+cat >"$dir/driver.c" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+extern int64_t __mimoid_heap_in_use(void);
+extern void __mimoid_drop(int64_t);
+extern void __mimoid_collect_cycles(void);
+extern int64_t run(int64_t);
+int main(void) {
+    int64_t before = __mimoid_heap_in_use(), kept = 0, most = 0, result = 0;
+    for (int i = 0; i < 20; i++) {
+        int64_t value = run(((int64_t)(i % 5 + 5) << 1) | 1);
+        result = __mimoid_heap_in_use() - before;
+        __mimoid_drop(value);
+        __mimoid_collect_cycles();
+        int64_t used = __mimoid_heap_in_use();
+        if (i == 0) kept = used;
+        if (used - kept > most) most = used - kept;
+    }
+    fprintf(stderr, "with the last result: %lld bytes, after the first call: %lld bytes\n",
+            (long long)result, (long long)kept);
+    printf("%lld\n", (long long)most);
+    return 0;
+}
+C
+
+cargo run --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+  "$dir/Main.hs" "$dir"/modules/*.hs -XGHC2021 --emit staticlib --export run -o "$dir/libprog.a" >&2
+cc -pthread "$dir/driver.c" "$dir/libprog.a" -o "$dir/driver"
+"$dir/driver"
