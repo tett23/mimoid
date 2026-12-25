@@ -1,0 +1,40 @@
+seq [1; 2; 3; 4; ...]
+<1><2>seq [1; 2]
+<1><2><3><4>seq [1; 2; 3; 4]
+<1><2><3><4><5>seq [1; 2; 3; 4; ...]
+<1><2><3><4><5>seq [1; 2; 3; 4; ...]
+seq []
+[1; 2]
+[1; 2] [|1; 2|] set [1; 2] "abc"
+[Some [1; 2]; Some [|1; 2|]; Some (set [1; 2]); None]
+(set [3; 4], set [5], set [5])
+seq ["1"; "2"]
+seq [[1; 1]; [2; 2]]
+seq [seq [0]; seq [0; 1]; seq [0; 1; 2; 3; ...]]
+map [(1, "a")]
+[seq [1; 2]; [3]]
+[|seq [1; 2]|]
+Some (seq [1; 2])
+(seq [1; 2], 3)
+{ S = seq [1; 2]
+  N = 1 }
+{ S = [1; 2]
+  N = 1 }
+Case (seq [1; 2; 3; 4; ...], 1)
+seq [{ S = [1]
+       N = 1 }; { S = [2]
+                  N = 2 }]
+seq ["xxxxxxxxxxxxxxx"; "xxxxxxxxxxxxxxx"; "xxxxxxxxxxxxxxx"; "xxxxxxxxxxxxxxx"]
+seq ["xxxxxxxxxxxxxx"; "xxxxxxxxxxxxxx"; "xxxxxxxxxxxxxx"; "xxxxxxxxxxxxxx"]
+seq [(1, "a"); (2, "a")]
+true false
+true false
+true false false false
+true false
+true false
+true
+true
+true
+true
+3
+true

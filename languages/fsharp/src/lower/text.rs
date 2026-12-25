@@ -6,14 +6,19 @@
 //! here; the program stops instead.
 
 use super::choose::{Case, Relation};
+use super::exceptions::message;
 use super::integer::{is_exact, is_unsigned_64};
+use super::iterate::{
+    KIND_ARRAY, KIND_EMPTY, KIND_LIST, KIND_SEQUENCE, KIND_SET, KIND_STRING, KIND_UNKNOWN,
+    sequence_function,
+};
 use super::operators::undetermined;
 use super::{
     LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_VALUE_NONE,
     TAG_VALUE_SOME, TypedExpr,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, STRING, UNIT,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, SEQ, STRING, UNIT,
     VALUE_OPTION, argument_of, is_integer, tuple,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
@@ -36,6 +41,9 @@ const MAX_LENGTH: i64 = 10_000;
 const SHOWN_KEYED: i64 = 9;
 const SHOWN_ITEMS: i64 = 3;
 
+/// The items of a sequence that `%A` writes.
+const SHOWN_SEQUENCE: i64 = 4;
+
 /// The number of types that one text may need. A type that contains itself with ever larger
 /// arguments has no end.
 const MAX_SHOWN_TYPES: usize = 100;
@@ -46,6 +54,8 @@ enum Layout {
     Word,
     Array(Ty),
     List(Ty),
+    /// A list, a set, an array, a string or a sequence that is computed when it is read
+    Sequence(Ty),
     /// A map or a set: its name and the type of its items, which are in a list.
     Keyed(&'static str, Ty),
     Tuple(Case),
@@ -60,7 +70,9 @@ impl Layout {
     fn parts(self) -> Vec<Ty> {
         match self {
             Self::Word => Vec::new(),
-            Self::Array(item) | Self::List(item) | Self::Keyed(_, item) => vec![item],
+            Self::Array(item) | Self::List(item) | Self::Sequence(item) | Self::Keyed(_, item) => {
+                vec![item]
+            }
             Self::Tuple((.., fields)) | Self::Record((.., fields), _) => fields,
             Self::Union(cases) => cases.into_iter().flat_map(|(_, (.., f))| f).collect(),
         }
@@ -190,6 +202,7 @@ impl LowerCtx {
             (c, []) if is_integer(ty) && integer_names(c).is_some() => Layout::Word,
             (ARRAY, &[item]) => Layout::Array(item.clone()),
             (LIST, &[item]) => Layout::List(item.clone()),
+            (SEQ, &[item]) => Layout::Sequence(item.clone()),
             ("Set", &[item]) => Layout::Keyed("set", item.clone()),
             ("Map", &[key, value]) => Layout::Keyed("map", tuple(vec![key.clone(), value.clone()])),
             (OPTION, &[item]) => Layout::Union(vec![
@@ -260,6 +273,7 @@ impl LowerCtx {
         let unknown = || unsupported_text(operation, ty);
         match self.layout(ty).ok_or_else(unknown)? {
             Layout::Word => Ok(()),
+            Layout::Sequence(_) => Err(unknown()),
             Layout::Array(_) => dotnet_name(ty).map(drop).ok_or_else(unknown),
             // The library has no text for the values of `Result`, and `ToString` of a reference is
             // the name of its type.
@@ -559,7 +573,8 @@ impl LowerCtx {
                 }
             }
             Some(layout) => {
-                let is_argument = is_argument && matches!(layout, Layout::Union(_));
+                let is_argument =
+                    is_argument && matches!(layout, Layout::Union(_) | Layout::Sequence(_));
                 let f = self.value_function(ty);
                 app(f, vec![x, int(i64::from(is_argument)), lines])
             }
@@ -596,6 +611,7 @@ impl LowerCtx {
                 );
                 if_else(p2(P::Eq, var(n), p1(P::ArrayLen, var(x))), end, rest)
             }
+            Some(Layout::Sequence(item)) => self.sequence_body(&item, [x, n, lines]),
             Some(Layout::List(item)) => self.list_body(name, ty, &item, [x, n, lines], false),
             Some(Layout::Keyed(_, item)) => self.list_body(name, ty, &item, [x, n, lines], true),
             Some(Layout::Tuple(case)) => {
@@ -640,6 +656,82 @@ impl LowerCtx {
                 case_expr(var(x), alts, None)
             }
         }
+    }
+
+    /// The value `x` of the type `seq<item>`, which is written as the value that it is. A sequence
+    /// is read while its items are written, one item further than those.
+    fn sequence_body(&mut self, item: &Ty, [x, is_argument, lines]: [&str; 3]) -> FrontendExpr {
+        let of = |con: &str| Ty::app(Ty::con(con), item.clone());
+        // The text around the only field of a constructor
+        let closing = |text| if_else(p2(P::Eq, var(is_argument), int(1)), text, str_lit(""));
+        let mut unknown = |why: &str| {
+            let why = format!("cannot write a value of the type `seq` that {why}");
+            unsupported(&mut self.fresh, &why)
+        };
+        let (other, unknown) = (
+            unknown("is no collection"),
+            unknown("may be a set or a map"),
+        );
+
+        let [n, x_item, before] = ["_n", "_item", "_before"].map(|v| self.fresh.fresh(v));
+        let is_first = p2(P::Eq, var(&n), int(0));
+        let open = if_else(is_first.clone(), str_lit("["), str_lit("; "));
+        let written = self.write(var(&before), open);
+        let written = self.value(item, false, var(&x_item), written);
+        let params = vec![n.clone(), x_item, before.clone()];
+        let write = self.lift_closure(params, written, &BTreeSet::new());
+        let is_cut = p2(P::Eq, var(&n), int(-1));
+        let end = if_else(is_first, str_lit("[]"), str_lit("]"));
+        let end = append(
+            if_else(is_cut, str_lit("; ...]"), end),
+            closing(str_lit(")")),
+        );
+        let closed = self.write(var(&before), end);
+        let captured = BTreeSet::from([is_argument.to_owned()]);
+        let close = self.lift_closure(vec![n, before], closed, &captured);
+        // FSharp.Core writes an exception in the place of the sequence.
+        let e = self.fresh.fresh("_e");
+        let error = append(str_lit("Error: "), message(var(&e)));
+        let error = self.write(var(lines), error);
+        let fail = self.lift_closure(vec![e], error, &BTreeSet::from([lines.to_owned()]));
+
+        let named = self.write(var(lines), append(closing(str_lit("(")), str_lit("seq ")));
+        let args = vec![int(SHOWN_SEQUENCE), write, close, fail, named, var(x)];
+        let sequence = sequence_function("__show", args);
+
+        let set = if is_nullable(item) {
+            // .NET raises an exception for a `null` in a set.
+            unknown.clone()
+        } else {
+            let mut set = |is_argument| {
+                let items = sequence_function("toList", vec![var(x)]);
+                self.value(&of("Set"), is_argument, items, var(lines))
+            };
+            if_else(p2(P::Eq, var(is_argument), int(1)), set(true), set(false))
+        };
+        let string = if *item == Ty::con(CHAR) {
+            self.value(&Ty::con(STRING), false, var(x), var(lines))
+        } else {
+            other.clone()
+        };
+        let list = self.value(&of(LIST), false, var(x), var(lines));
+        let array = self.value(&of(ARRAY), false, var(x), var(lines));
+
+        let kind = self.fresh.fresh("_kind");
+        let body = [
+            (KIND_LIST, list),
+            (KIND_ARRAY, array),
+            (KIND_STRING, string),
+            (KIND_SEQUENCE, sequence.clone()),
+            (KIND_EMPTY, sequence),
+            (KIND_SET, set),
+            (KIND_UNKNOWN, unknown),
+        ]
+        .into_iter()
+        .fold(other, |rest, (k, shown)| {
+            if_else(p2(P::Eq, var(&kind), int(k)), shown, rest)
+        });
+        let_in(kind, self.sequence_kind(var(x)), body)
     }
 
     /// The function of the items of a list, or of a map or a set when `is_keyed` holds. The caller

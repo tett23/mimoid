@@ -10,10 +10,12 @@ use super::{
     contains_ident, error_at, sequence_mark, unsupported_expression,
 };
 use crate::typeck::{
-    ARRAY, CHAR, FLOAT, FLOAT32, LIST, OBJ, SEQ, STRING, core_of, inside_parens, is_plain,
+    ARRAY, CHAR, FLOAT, FLOAT32, LIST, OBJ, SEQ, STRING, changes_to_sequence, core_of,
+    inside_parens, is_plain,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid::mssa::{TAG_BOXED_F64, TAG_BOXED_I64, TAG_MUTARRAY};
+use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, float_lit, if_else, int, let_in, make_con, p1, p2, rt_putstr,
     str_lit, unit, unsupported as stop, var,
@@ -124,7 +126,7 @@ impl Reader {
 }
 
 /// A call of a function of the library that reads sequences.
-fn sequence_function(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+pub(super) fn sequence_function(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
     let module = ModulePath::from_dotted("__Sequence");
     app(qualified_symbol(&module, name), args)
 }
@@ -135,10 +137,30 @@ fn thunk(ctx: &mut LowerCtx, body: FrontendExpr, captured: &[&str]) -> FrontendE
     ctx.lift_closure(vec![param], body, &captured)
 }
 
-/// The sequence that `start` begins to read.
-fn sequence(start: FrontendExpr) -> FrontendExpr {
-    make_con(TAG_SEQ, "_Seq", vec![start])
+/// What a sequence was made of, which tells how .NET writes and compares it.
+#[derive(Clone, Copy)]
+enum Origin {
+    Sequence,
+    Set,
+    /// A list, a set or a map
+    Unknown,
+    /// `Seq.empty`, which equals every other one
+    Empty,
 }
+
+/// The sequence that `start` begins to read.
+fn sequence(start: FrontendExpr, origin: Origin) -> FrontendExpr {
+    make_con(TAG_SEQ, "_Seq", vec![start, int(origin as i64)])
+}
+
+/// The kinds of the values of a type `seq`, as [`LowerCtx::sequence_kind`] tells them.
+pub(super) const KIND_LIST: i64 = 1;
+pub(super) const KIND_ARRAY: i64 = 2;
+pub(super) const KIND_STRING: i64 = 3;
+pub(super) const KIND_SEQUENCE: i64 = 4;
+pub(super) const KIND_SET: i64 = KIND_SEQUENCE + Origin::Set as i64;
+pub(super) const KIND_UNKNOWN: i64 = KIND_SEQUENCE + Origin::Unknown as i64;
+pub(super) const KIND_EMPTY: i64 = KIND_SEQUENCE + Origin::Empty as i64;
 
 fn error(message: &str) -> FrontendExpr {
     raise(ARGUMENT, str_lit(message))
@@ -232,7 +254,7 @@ impl LowerCtx {
         range: Range,
     ) -> Result<TypedExpr, String> {
         let start = self.read_range(node, range, Reader::Sequence, unit())?;
-        Ok(TypedExpr::scalar(sequence(start)))
+        Ok(TypedExpr::scalar(sequence(start, Origin::Sequence)))
     }
 
     /// The operands are computed once and in the order in which they are written, and the number
@@ -588,7 +610,7 @@ impl LowerCtx {
                 ("_Cons", TAG_CONS, 2, 1),
                 ("_Kind_Array", TAG_MUTARRAY, 0, 2),
                 ("_Kind_String", TAG_STRING, 0, 3),
-                ("_Seq", TAG_SEQ, 1, 4),
+                ("_Seq", TAG_SEQ, 2, 4),
             ];
             let alts = kinds.map(|(ctor_name, tag, arity, kind)| {
                 let mut ctors = ctx.ctors.borrow_mut();
@@ -609,12 +631,72 @@ impl LowerCtx {
         })
     }
 
+    /// The kind of `x` of a type `seq`, or 0 for a value that is not one.
+    pub(super) fn sequence_kind(&mut self, x: FrontendExpr) -> FrontendExpr {
+        let kind = self.collection_kind();
+        let name = self.runtime("sequence_kind", |ctx, name| {
+            let bindings = ["_u", "origin"].map(str::to_owned).to_vec();
+            let alt = FrontendAlt {
+                tag: TAG_SEQ,
+                ctor_name: "_Seq".to_owned(),
+                bindings,
+                body: p2(P::Add, var("kind"), var("origin")),
+            };
+            let is_made = p2(P::Eq, var("kind"), int(KIND_SEQUENCE));
+            let of_seq = case_expr(var("x"), vec![alt], None);
+            let body = if_else(is_made, of_seq, var("kind"));
+            ctx.define(
+                name,
+                &["x"],
+                let_in("kind", app(&kind, vec![var("x")]), body),
+            );
+        });
+        app(name, vec![x])
+    }
+
+    /// The value `e` of the type `from` where a `seq` is needed. A set and a map are lists here,
+    /// so the sequence remembers that it is no list.
+    pub(super) fn as_sequence(&mut self, from: &Ty, to: &Ty, e: TypedExpr) -> TypedExpr {
+        let is_sequence = |t: &Ty| [SEQ, LIST].iter().any(|c| t.head_con() == Some(c));
+        if e.ty.as_ref().is_some_and(is_sequence) || e.is_array || e.is_string {
+            return e;
+        }
+        let name = if from.head_con() == Some("Set") {
+            "__ofSet"
+        } else {
+            "__ofUnknown"
+        };
+        TypedExpr::scalar(sequence_function(name, vec![e.expr])).of_type(to)
+    }
+
+    /// `x :> T`, which is the cast `target` in `node`. Only the casts to `seq` change a value.
+    pub(super) fn sequence_cast(
+        &mut self,
+        x: TypedExpr,
+        node: &CstNode,
+        target: &CstNode,
+    ) -> TypedExpr {
+        let to = self
+            .env
+            .inference
+            .tables
+            .get(self.input_index)
+            .and_then(|t| t.get(place_of(target)).cloned());
+        let from =
+            x.ty.clone()
+                .unwrap_or_else(|| self.type_before(node, target));
+        match to {
+            Some(to) if changes_to_sequence(&from, &to) => self.as_sequence(&from, &to, x),
+            _ => x,
+        }
+    }
+
     /// The value `e` of an unknown type to compare. The program stops when the value is a sequence,
     /// an `obj`, or a list with one. A program that makes none of them is not checked.
     pub(super) fn without_sequence(&mut self, e: TypedExpr) -> TypedExpr {
         let objects = (TAG_OBJECT, OBJECT, FIELDS.len());
         let kinds = [
-            (sequence_mark(), "sequence", SEQ, (TAG_SEQ, "_Seq", 1)),
+            (sequence_mark(), "sequence", SEQ, (TAG_SEQ, "_Seq", 2)),
             (object_mark(), "object", OBJ, objects),
         ];
         kinds
@@ -681,14 +763,17 @@ impl LowerCtx {
             // The value with another type
             "__mimoid_cast" => arg,
             "__mimoid_kind" => app(self.collection_kind(), vec![arg]),
-            "__mimoid_seq" => sequence(arg),
+            "__mimoid_seq" => sequence(arg, Origin::Sequence),
+            "__mimoid_seq_empty" => sequence(arg, Origin::Empty),
+            "__mimoid_seq_set" => sequence(arg, Origin::Set),
+            "__mimoid_seq_unknown" => sequence(arg, Origin::Unknown),
             "__mimoid_seq_start" => {
                 let start = self.fresh.fresh("_start");
                 let body = call_closure(var(&start), vec![unit()]);
                 let alt = FrontendAlt {
                     tag: TAG_SEQ,
                     ctor_name: "_Seq".to_owned(),
-                    bindings: vec![start],
+                    bindings: vec![start, self.fresh.fresh("_origin")],
                     body,
                 };
                 case_expr(arg, vec![alt], None)

@@ -2,6 +2,7 @@
 
 use super::boxes;
 use super::integer::{conversion, is_unsigned_64};
+use super::iterate::{KIND_ARRAY, KIND_SEQUENCE, KIND_STRING, KIND_UNKNOWN, sequence_function};
 use super::{
     LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3,
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
@@ -14,7 +15,7 @@ use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{Place, is_determined, place_of};
 use mimoid_lang_common::ir::{
-    app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, var,
+    app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, unsupported, var,
 };
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -50,6 +51,8 @@ enum Shape {
     Float,
     Text,
     Array(Ty),
+    /// A list, a set, an array, a string or a sequence that is computed when it is read
+    Sequence(Ty),
     /// The constructors in order.
     Cases(Vec<Case>),
 }
@@ -99,6 +102,11 @@ impl LowerCtx {
                 self.as_object(&known, e.expr)
             };
         }
+        let to = table.get(place).filter(|t| t.head_con() == Some(SEQ));
+        if let (Some(to), Some(change)) = (to.cloned(), table.change(place)) {
+            let from = change.from.clone();
+            return self.as_sequence(&from, &to, e);
+        }
         if table.is_converted(place) {
             let expr = promote_if_needed(e.expr, e.is_float, true);
             return TypedExpr::float(expr).of_type(&Ty::con(FLOAT));
@@ -138,7 +146,9 @@ impl LowerCtx {
 
     /// The type of the operands of an operation on two values of one type.
     fn operand_type(l: &TypedExpr, r: &TypedExpr) -> Option<Ty> {
-        l.ty.clone().or_else(|| r.ty.clone())
+        let is_sequence = |e: &&TypedExpr| e.ty.as_ref().is_some_and(|t| t.head_con() == Some(SEQ));
+        let sequence = [l, r].into_iter().find(is_sequence);
+        sequence.unwrap_or(l).ty.clone().or_else(|| r.ty.clone())
     }
 
     /// `l op r` for a comparison operator on values that are compared by their structure or
@@ -152,7 +162,7 @@ impl LowerCtx {
         let ty = Self::operand_type(l, r)?;
         if !matches!(
             self.shape(&ty)?,
-            Shape::Text | Shape::Array(_) | Shape::Cases(_)
+            Shape::Text | Shape::Array(_) | Shape::Sequence(_) | Shape::Cases(_)
         ) || !self.is_comparable(&ty)
         {
             return None;
@@ -189,7 +199,7 @@ impl LowerCtx {
         r: &TypedExpr,
     ) -> Option<TypedExpr> {
         let ty = Self::operand_type(l, r)?;
-        if !self.is_comparable(&ty) {
+        if !self.is_comparable(&ty) || self.has_no_order(&ty) {
             return None;
         }
         let (x, y) = (self.fresh.fresh("_x"), self.fresh.fresh("_y"));
@@ -338,6 +348,7 @@ impl LowerCtx {
             (BOOL | CHAR | UNIT, []) => Shape::Integer,
             // Two lazy values are equal when they are the same one.
             (LAZY, [_]) => Shape::Integer,
+            (SEQ, [item]) => Shape::Sequence((*item).clone()),
             (LIST, [item]) => Shape::Cases(vec![
                 case(TAG_NIL, "Nil", &[]),
                 case(TAG_CONS, "_Cons", &[item, ty]),
@@ -412,7 +423,7 @@ impl LowerCtx {
             }
             match self.shape(&t) {
                 None => return false,
-                Some(Shape::Array(item)) => open.push(item),
+                Some(Shape::Array(item) | Shape::Sequence(item)) => open.push(item),
                 Some(Shape::Cases(cases)) => {
                     open.extend(cases.into_iter().flat_map(|(.., fields)| fields));
                 }
@@ -423,14 +434,24 @@ impl LowerCtx {
         true
     }
 
-    /// True when the values of `ty` hold an exception or a sequence. .NET compares the exceptions
-    /// of `exception E of ...` by their fields and the others by their identity, and a sequence
-    /// by its items when it is a list, an array or a string.
+    /// True when it is not known how .NET compares the values of `ty`: they hold an exception, an
+    /// `obj` or a sequence of unknown items. .NET compares the exceptions of `exception E of ...`
+    /// by their fields and the others by their identity.
     pub(super) fn has_two_equalities(&self, ty: &Ty) -> bool {
+        self.holds(ty, &[EXN, OBJ]) || self.holds(ty, &[SEQ]) && !self.is_comparable(ty)
+    }
+
+    /// True when `ty` holds a type whose values have no order here.
+    pub(super) fn has_no_order(&self, ty: &Ty) -> bool {
+        self.holds(ty, &[EXN, OBJ, SEQ])
+    }
+
+    /// Whether a value of `ty` may have a part of one of the types `names`.
+    fn holds(&self, ty: &Ty, names: &[&str]) -> bool {
         let mut seen = BTreeSet::new();
         let mut open = vec![ty.clone()];
         while let Some(t) = open.pop() {
-            if t == Ty::con(EXN) || t == Ty::con(OBJ) || t.head_con() == Some(SEQ) {
+            if t.head_con().is_some_and(|c| names.contains(&c)) {
                 return true;
             }
             if seen.contains(&t) || seen.len() >= MAX_COMPARED_TYPES {
@@ -497,6 +518,12 @@ impl LowerCtx {
                 });
                 and(same_length, app(f, [args, vec![int(0)]].concat()))
             }
+            Some(Shape::Sequence(item)) => {
+                let f = self.type_function(Relation::Equality, ty, |ctx, name| {
+                    ctx.sequence_equality(name, &item)
+                });
+                app(f, args)
+            }
             Some(Shape::Cases(cases)) => {
                 let f = self.type_function(Relation::Equality, ty, |ctx, name| {
                     ctx.case_equality(name, &cases)
@@ -505,6 +532,39 @@ impl LowerCtx {
             }
             _ => prim(PrimOp::Eq, args),
         }
+    }
+
+    /// The function that compares two values of the type `seq<item>`: lists, sets, arrays and
+    /// strings by their items, and other sequences by their identity. A list, a set and an array
+    /// are never equal.
+    fn sequence_equality(&mut self, name: &str, item: &Ty) -> FrontendFunc {
+        let [x, y, a, b] = ["_x", "_y", "_a", "_b"].map(|n| self.fresh.fresh(n));
+        let of = |con: &str| Ty::app(Ty::con(con), item.clone());
+        let is = |k: &String, kind| prim(PrimOp::Eq, vec![var(k), int(kind)]);
+        let items = |v: &String| sequence_function("toList", vec![var(v)]);
+        // The values of `Seq.empty` have a kind of their own and no items, so they are equal.
+        let lists = self.equal(&of(LIST), items(&x), items(&y));
+        let arrays = self.equal(&of(ARRAY), var(&x), var(&y));
+        let strings = if *item == Ty::con(CHAR) {
+            prim(PrimOp::StrEq, vec![var(&x), var(&y)])
+        } else {
+            bool_lit(false)
+        };
+        let same = if_else(is(&a, KIND_STRING), strings, lists);
+        let same = if_else(is(&a, KIND_ARRAY), arrays, same);
+        let identical = prim(PrimOp::Eq, vec![var(&x), var(&y)]);
+        let same = if_else(is(&a, KIND_SEQUENCE), identical, same);
+        let one_kind = prim(PrimOp::Eq, vec![var(&a), var(&b)]);
+        let mut body = if_else(one_kind, same, bool_lit(false));
+        for kind in [0, KIND_UNKNOWN] {
+            let why = "cannot compare a value of the type `seq` that may be a set or a map";
+            let why = unsupported(&mut self.fresh, why);
+            let is_one = if_else(is(&a, kind), bool_lit(true), is(&b, kind));
+            body = if_else(is_one, why, body);
+        }
+        let body = let_in(&b, self.sequence_kind(var(&y)), body);
+        let body = let_in(&a, self.sequence_kind(var(&x)), body);
+        simple_fn(name, false, vec![x, y], body)
     }
 
     /// The function of two arrays of one length and an index that compares them from there.
