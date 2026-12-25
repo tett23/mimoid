@@ -3,7 +3,7 @@
 
 use crate::externs::{EXIT, OPEN_OUT, PREDEF_EXCEPTIONS, PUT_STDERR, predef_exception};
 use crate::files::{DO_AT_EXIT, module_of};
-use crate::lower::{TAG_TUPLE3, again, builtin_ctors, flat_items, module_externs, nested_structs};
+use crate::lower::{again, builtin_ctors, flat_items, module_externs, nested_structs, tuple_key};
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect,
     FrontendValType, PrimOp,
@@ -149,9 +149,10 @@ fn ending(shapes: &[ExceptionShape], at_exit: &FrontendExpr) -> Vec<FrontendFunc
             .collect();
         let body = if shape.tuple {
             let fields: Vec<String> = shape.args.iter().map(|_| fresh.fresh("t")).collect();
+            let (tag, ctor_name) = tuple_key(fields.len());
             let alt = FrontendAlt {
-                tag: TAG_TUPLE3,
-                ctor_name: "_Tuple3".to_owned(),
+                tag,
+                ctor_name,
                 body: fatal(shape.text(&fields)),
                 bindings: fields,
             };
@@ -268,13 +269,14 @@ fn shapes(facts: &[(usize, String)], mods: &[FrontendCoreModule]) -> Vec<Excepti
         };
         let args: Vec<ArgShape> = args.chars().map(ArgShape::read).collect();
         let known = mods[*i].ctors.iter().find(|c| c.name == symbol);
-        if let Some(ctor) = known.filter(|c| c.arity == args.len()) {
+        let tuple = known.is_some_and(|c| c.arity == 1) && args.len() > 1;
+        if let Some(ctor) = known.filter(|c| tuple || c.arity == args.len()) {
             out.push(ExceptionShape {
                 printed: printed.to_owned(),
                 symbol: symbol.to_owned(),
                 tag: ctor.tag,
                 args,
-                tuple: false,
+                tuple,
             });
         }
     }

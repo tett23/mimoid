@@ -28,10 +28,10 @@ use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
 use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
-    CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
-    if_else, int, let_in, make_con, make_module, perform, prim, resume_expr, rt_putstr, simple_fn,
-    str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
-    while_loop,
+    CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
+    handle_expr, if_else, int, let_in, make_con, make_module, perform, prim, resume_expr,
+    rt_putstr, simple_fn, str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit,
+    unsupported, var, while_loop,
 };
 use mimoid_lang_common::labels::{LabelType, ParamLabel, Space};
 use mimoid_lang_common::lazy_value::{self, RecValues};
@@ -798,6 +798,12 @@ pub fn collect_interface(
         top.labels
             .extend(cells.map(|key| (key, LabelType::Unknown)));
     }
+    if !stdlib::is_library_index(input_index) {
+        let inner = ctors::inner_variants(cst, &module, &modules);
+        if let Some(top) = modules.iter_mut().find(|m| m.path == module) {
+            top.labels.extend(inner);
+        }
+    }
     Ok(ModuleInterface {
         input_index,
         modules,
@@ -1263,11 +1269,7 @@ pub(crate) fn builtin_ctors() -> CtorRegistry {
     ctors.register_fixed("_Tuple2", TAG_TUPLE2, 2);
     ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
     ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
-    ctors.register_fixed(
-        "_Bigarray",
-        mimoid_lang_common::ir::ctor_hash("_Bigarray"),
-        7,
-    );
+    ctors.register_fixed("_Bigarray", ctor_hash("_Bigarray"), 7);
     lazy_value::register(&mut ctors);
     ctors
 }
@@ -2330,7 +2332,7 @@ impl LowerCtx {
                 name: e.name.clone(),
                 symbol: e.symbol.clone(),
                 kind: NameKind::Constructor {
-                    tag: mimoid_lang_common::ir::ctor_hash(&e.symbol),
+                    tag: ctor_hash(&e.symbol),
                     arity: e.arity,
                 },
                 public: true,
@@ -3308,7 +3310,7 @@ impl LowerCtx {
     fn register_constructor_decl(&mut self, cd: &CstNode) -> Option<String> {
         let name = ctors::constructor_name(cd)?;
         self.register_inline_record(&name, cd);
-        let (_, tag) = self.register_variant(&name, constructor_decl_arity(cd));
+        let (_, tag, _) = self.register_variant(&name, constructor_decl_arity(cd));
         Some(format!("{tag}:{name}"))
     }
 
@@ -3830,15 +3832,11 @@ impl LowerCtx {
     }
 
     fn tuple_ctor(&mut self, n: usize) -> (u32, String) {
-        match n {
-            2 => (TAG_TUPLE2, "_Tuple2".to_owned()),
-            3 => (TAG_TUPLE3, "_Tuple3".to_owned()),
-            4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
-            _ => {
-                let name = format!("_Tuple{n}");
-                (self.ctors.get_or_register(&name, n), name)
-            }
+        let (tag, name) = tuple_key(n);
+        if n > 4 {
+            self.ctors.register_fixed(name.clone(), tag, n);
         }
+        (tag, name)
     }
 
     /// Define the values `syms`, which `e` computes together: `e` is the value of the only one,
@@ -7397,6 +7395,18 @@ fn cell_keys(cst: &CstNode) -> Vec<String> {
         out.extend(cells.filter_map(|d| Some(ctors::cell_key(&ctor, &named(d)?))));
     }
     out
+}
+
+/// The tag and the symbol of a tuple of `n` parts.
+pub(crate) fn tuple_key(n: usize) -> (u32, String) {
+    let name = format!("_Tuple{n}");
+    let tag = match n {
+        2 => TAG_TUPLE2,
+        3 => TAG_TUPLE3,
+        4 => TAG_TUPLE4,
+        _ => ctor_hash(&name),
+    };
+    (tag, name)
 }
 
 /// The arity of a `ConstructorDecl`.
