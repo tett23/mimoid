@@ -936,3 +936,494 @@ main = printLn (f [] (Snoc 9 []))
         "{error}"
     );
 }
+
+#[test]
+fn adr0323_i4_arguments_show_the_value_of_an_underscore() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+%ambiguity_depth 12
+
+implicitN : (n : Nat) -> Vect n Integer -> Nat
+implicitN n _ = n
+
+both : (n : Nat) -> Vect n Integer -> Vect n Bool -> Nat
+both n xs _ = implicitN _ xs + n
+
+nested : (n : Nat) -> Vect n Integer -> Nat
+nested m xs = implicitN _ xs * 10
+
+erased : (0 n : Nat) -> Vect n Integer -> Integer
+erased _ [] = 0
+erased _ (x :: _) = x
+
+typed : (a : Type) -> Show a => a -> String
+typed _ x = show x
+
+proof1 : (n : Nat) -> (n = n) -> Nat
+proof1 n Refl = n + 1
+
+record Token where
+  constructor MkToken
+  code : Integer
+
+
+
+
+code2 : Token -> Integer
+code2 t = t.code
+
+viaSearch : Token -> Integer -> Integer
+viaSearch t n = code2 %search + n
+
+showIt : Show a => a -> String
+showIt x = show @{%search} x
+
+main : IO ()
+main = do
+  printLn (implicitN _ [1, 2, 3])
+  printLn (both 2 [5, 6] [True, False])
+  printLn (nested 2 [1, 2])
+  printLn (erased _ [7, 8])
+  putStrLn (typed _ True ++ typed _ 'x')
+  printLn (proof1 3 Refl)
+  printLn (viaSearch (MkToken 40) 2)
+  putStrLn (showIt 5)
+"####,
+        ),
+        r####"3
+4
+20
+7
+True'x'
+4
+42
+5
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_clauses_and_case_alternatives_show_the_value() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+implicitN : (n : Nat) -> Vect n Integer -> Nat
+implicitN n _ = n
+
+-- an inner binding hides the parameter
+hides : (n : Nat) -> Vect n Integer -> Nat
+hides n xs = let k = 100 in implicitN _ xs + k
+
+inCase : (n : Nat) -> Vect n Integer -> Maybe Nat -> Nat
+inCase n xs m = case m of
+  Just k => implicitN _ xs + k
+  Nothing => implicitN _ xs
+
+inLam : (n : Nat) -> Vect n Integer -> Integer -> Nat
+inLam n xs = \z => implicitN _ xs
+
+tail1 : (n : Nat) -> Vect n Integer -> Nat
+tail1 (S k) (x :: xs) = implicitN _ xs
+tail1 Z [] = 0
+
+data CmpN : Nat -> Nat -> Type where
+  LT1 : (y : Nat) -> CmpN x (x + S y)
+  EQ1 : CmpN x x
+  GT1 : (x : Nat) -> CmpN (y + S x) y
+
+cmpN : (x, y : Nat) -> CmpN x y
+cmpN Z Z = EQ1
+cmpN Z (S k) = LT1 k
+cmpN (S k) Z = GT1 k
+cmpN (S x) (S y) with (cmpN x y)
+  cmpN (S x) (S (x + S k)) | LT1 k = LT1 k
+  cmpN (S x) (S x) | EQ1 = EQ1
+  cmpN (S (y + S k)) (S y) | GT1 k = GT1 k
+
+showCmp : CmpN a b -> String
+showCmp (LT1 y) = "LT " ++ show y
+showCmp EQ1 = "EQ"
+showCmp (GT1 x) = "GT " ++ show x
+
+wrap : Vect n Integer -> (m : Nat ** Vect m Integer)
+wrap xs = (_ ** 9 :: 8 :: [7])
+
+main : IO ()
+main = do
+  printLn (hides 2 [5, 6])
+  printLn (inCase 2 [5, 6] (Just 5))
+  printLn (inCase 2 [5, 6] Nothing)
+  printLn (inLam 2 [5, 6] 1)
+  printLn (tail1 3 [1, 2, 3])
+  putStrLn (showCmp (cmpN 3 7))
+  putStrLn (showCmp (cmpN 7 3))
+  putStrLn (showCmp (cmpN 4 4))
+  putStrLn (showCmp (cmpN 0 4))
+  putStrLn (showCmp (cmpN 4 0))
+  printLn (fst (wrap [1]))
+"####,
+        ),
+        r####"102
+7
+2
+2
+2
+LT 3
+GT 3
+EQ
+LT 3
+GT 3
+3
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_a_vector_after_a_cons_is_one_shorter() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+len : (n : Nat) -> Vect n Integer -> Nat
+len n _ = n
+
+grow : (n : Nat) -> Vect n Integer -> Nat
+grow n xs = len _ (1 :: xs)
+
+grow2 : (n : Nat) -> Vect n Integer -> Nat
+grow2 n xs = len _ (1 :: 2 :: xs)
+
+shrink : (n : Nat) -> Vect n Integer -> Nat
+shrink (S (S k)) (x :: y :: xs) = len _ xs * 100 + len _ (y :: xs) * 10 + len _ (x :: y :: xs)
+shrink _ _ = 7
+
+local : (n : Nat) -> Vect n Integer -> Nat
+local n xs = let ys = 0 :: xs in len _ (5 :: ys)
+
+inCase : (n : Nat) -> Vect n Integer -> Nat
+inCase (S k) xs = case xs of
+  (y :: ys) => len _ ys
+inCase Z _ = 9
+
+wrap : Integer -> (m : Nat ** Vect m Integer)
+wrap x = (_ ** x :: x :: [x])
+
+
+main : IO ()
+main = do
+  printLn (len _ (1 :: [2]))
+  printLn (len _ (1 :: 2 :: [3, 4]))
+  printLn (len _ (1 :: 2 :: Nil))
+  printLn (grow 3 [1, 2, 3])
+  printLn (grow2 3 [1, 2, 3])
+  printLn (shrink 4 [1, 2, 3, 4])
+  printLn (shrink 1 [1])
+  printLn (local 2 [1, 2])
+  printLn (inCase 3 [1, 2, 3])
+  printLn (fst (wrap 1))
+"####,
+        ),
+        r####"2
+4
+2
+4
+5
+234
+7
+4
+2
+3
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_erased_fields_take_no_value() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+record Ex (this : Type -> Type) where
+  constructor Ev
+  0 fst : Type
+  snd : this fst
+  count : Integer
+
+make : Maybe Integer -> Ex Maybe
+make x = Ev Integer x 4
+
+make2 : Maybe Integer -> Ex Maybe
+make2 x = Ev _ x 5
+
+curry1 : (Ex Maybe -> c) -> (0 x : Type) -> Maybe x -> Integer -> c
+curry1 f x = \m, n => f (Ev _ m n)
+
+look : Ex Maybe -> Integer
+look (Ev _ (Just _) n) = n
+look (Ev t Nothing n) = 0 - n
+
+build : ((0 t : Type) -> Maybe t -> Integer -> Ex Maybe) -> Ex Maybe
+build f = f Integer (Just 3) 12
+
+data Box : Type -> Type where
+  MkBox : (0 n : Nat) -> a -> Box a
+
+unbox : Box a -> a
+unbox (MkBox _ x) = x
+
+record Two where
+  constructor MkTwo
+  0 a : Integer
+  b : Integer
+  0 c : Integer
+  d : Integer
+
+main : IO ()
+main = do
+  printLn (count (make (Just 3)))
+  printLn (count (make2 (Just 3)))
+  printLn (look (make (Just 3)))
+  printLn (look (make2 Nothing))
+  printLn (curry1 look Integer (Just 1) 8)
+  printLn (count (build Ev))
+  printLn (unbox (MkBox 3 'x'))
+  printLn (b (MkTwo 1 2 3 4) * 10 + d (MkTwo 1 2 3 4))
+  printLn (d (MkTwo 1 { d = 7 } 2 3))
+"####,
+        ),
+        r####"4
+5
+4
+-5
+8
+12
+'x'
+24
+7
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_dictionaries_types_and_visible_variables() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+-- values written twice
+len : (n : Nat) -> Vect n Integer -> Nat
+len n _ = n
+
+zipped : (n : Nat) -> Vect n Integer -> Vect n Integer -> Nat
+zipped n xs ys = len _ xs + len _ ys
+
+same : (x : Nat) -> x = x
+same _ = Refl
+
+kinded : (f : Type -> Type) -> Functor f => f Integer -> f Integer
+kinded _ x = map (+ 1) x
+
+search2 : Show a => Eq a => a -> a -> String
+search2 x y = if (==) @{%search} x y then show @{%search} x else "different"
+
+data Color = Red | Green
+
+name : (c : Color) -> (0 _ : c = Red) -> Integer
+name Red _ = 1
+name Green _ = 2
+
+ofSearch : Color -> Integer
+ofSearch c = pick %search
+  where
+    pick : Color -> Integer
+    pick Red = 10
+    pick Green = 20
+
+coerced : Integer -> Integer
+coerced x = prim__believe_me _ _ x
+
+main : IO ()
+main = do
+  printLn (zipped _ [1, 2] [3, 4])
+  printLn (kinded _ (Just 3))
+  putStrLn (search2 3 3)
+  putStrLn (search2 'a' 'b')
+  printLn (ofSearch Green)
+  printLn (coerced 7)
+"####,
+        ),
+        r####"4
+Just 4
+3
+different
+20
+7
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_patterns_show_the_value() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+len : (n : Nat) -> Vect n Integer -> Nat
+len n _ = n
+
+data Sized : Type where
+  MkSized : (n : Nat) -> Vect n Integer -> Sized
+
+record Rec where
+  constructor MkRec
+  size : Nat
+  items : Vect size Integer
+
+ofSized : Sized -> Nat
+ofSized (MkSized n xs) = len _ xs
+
+ofRec : Rec -> Nat
+ofRec (MkRec n xs) = len _ xs
+
+ofPair : (n : Nat ** Vect n Integer) -> Nat
+ofPair (n ** xs) = len _ xs
+
+caseSized : Sized -> Nat
+caseSized s = case s of
+  MkSized (S m) (x :: ys) => len _ ys
+  MkSized Z [] => 50
+
+letSized : Sized -> Nat
+letSized s = let MkSized k ys = s in len _ ys
+
+sized : Vect n Integer -> (m : Nat) -> Vect m Integer -> Sized
+sized _ m ys = MkSized _ ys
+
+build : Rec
+build = MkRec _ [1, 2, 3, 4]
+
+main : IO ()
+main = do
+  printLn (ofSized (MkSized _ [1, 2]))
+  printLn (ofSized (MkSized 2 [1, 2]))
+  printLn (ofRec build)
+  printLn (ofPair (_ ** [1, 2, 3]))
+  printLn (caseSized (MkSized 2 [1, 2]))
+  printLn (letSized (MkSized 2 [1, 2]))
+  printLn (ofSized (sized [1] 3 [1, 2, 3]))
+"####,
+        ),
+        r####"2
+2
+4
+3
+1
+2
+3
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_a_name_stands_for_the_nearest_variable() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+len : (n : Nat) -> Vect n Integer -> Nat
+len n _ = n
+
+data Sized : Type where
+  MkSized : (n : Nat) -> Vect n Integer -> Sized
+
+-- inner variables hide outer ones of the same name
+hidden : (n : Nat) -> Vect n Integer -> Sized -> Nat
+hidden n xs (MkSized m ys) = go m ys * 100 + len _ xs
+  where
+    go : (n : Nat) -> Vect n Integer -> Nat
+    go m zs = len _ zs * 10 + len _ xs
+
+swapped : (a : Nat) -> (b : Nat) -> Vect a Integer -> Nat
+swapped a b xs with (xs)
+  swapped b a _ | ys = len _ ys
+
+caseOuter : (n : Nat) -> Vect n Integer -> Sized -> Nat
+caseOuter k xs s = case s of
+  MkSized n ys => len _ ys * 10 + len _ xs
+
+lambda : (n : Nat) -> Vect n Integer -> Sized -> Nat
+lambda n xs = \(MkSized k ys) => len _ ys * 10 + len _ xs
+
+main : IO ()
+main = do
+  printLn (hidden 2 [1, 2] (MkSized 3 [1, 2, 3]))
+  printLn (swapped 1 5 [1])
+  printLn (caseOuter 2 [1, 2] (MkSized 3 [1, 2, 3]))
+  printLn (lambda 2 [1, 2] (MkSized 3 [1, 2, 3]))
+"####,
+        ),
+        r####"3202
+1
+32
+32
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i4_a_value_that_nothing_decides_is_an_error() {
+    let cases = [
+        // Nothing shows the value.
+        (
+            "f : Nat -> Nat\nf n = n + 1\n\nx : Nat\nx = f _\n",
+            "7:7",
+            "_",
+        ),
+        // Two variables have the type.
+        (
+            "f : Integer -> Integer -> Integer\nf a b = %search\n",
+            "4:9",
+            "%search",
+        ),
+        // The variable is hidden.
+        (
+            "data T : Nat -> Type where\n  MkT : (n : Nat) -> T n\n\ng : (n : Nat) -> T n -> Nat\ng n _ = n\n\nf : (n : Nat) -> T n -> Nat -> Nat\nf n t m = case m of\n  n => g _ t\n",
+            "11:10",
+            "_",
+        ),
+        // An implicit argument has no value at run time.
+        (
+            "data T : Nat -> Type where\n  MkT : (n : Nat) -> T n\n\ng : (n : Nat) -> T n -> Nat\ng n _ = n\n\nf : {n : Nat} -> T n -> Nat\nf t = g _ t\n",
+            "10:9",
+            "_",
+        ),
+        // The operands of `++` differ in the length.
+        (
+            "import Data.Vect\n\ng : (n : Nat) -> Vect n Integer -> Nat\ng n _ = n\n\nf : (n : Nat) -> Vect n Integer -> Nat\nf n xs = g _ (xs ++ xs)\n",
+            "9:12",
+            "_",
+        ),
+    ];
+    for (body, at, form) in cases {
+        let src = format!("module Main\n\n{body}\nmain : IO ()\nmain = pure ()\n");
+        let error =
+            compile_program(&FRONTEND, &[(Path::new("Main.idr"), &src)]).expect_err("an error");
+        let want = format!("{at}: cannot determine the value of `{form}`");
+        assert!(error.contains(&want), "{src}\n{error}");
+    }
+}

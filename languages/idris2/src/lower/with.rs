@@ -170,7 +170,15 @@ impl LowerCtx {
                     forced.push(*n);
                     out.push(Pat::Wild); // ADR 0307: the patterns after `|` decide the value
                 }
-                _ => out.push(self.lower_clause_arg_pat(arg)?),
+                _ => {
+                    if let ClauseArg::Node(n) = arg {
+                        self.forced_inside(n, &mut forced);
+                    }
+                    self.values_after_bar = true;
+                    let pat = self.lower_clause_arg_pat(arg);
+                    self.values_after_bar = false;
+                    out.push(pat?);
+                }
             }
         }
         for p in pats {
@@ -187,6 +195,16 @@ impl LowerCtx {
             }
         }
         Ok(out)
+    }
+
+    fn forced_inside<'n>(&mut self, n: &'n CstNode, out: &mut Vec<&'n CstNode>) {
+        if matches!(n.kind.as_str(), "OpExprBase" | "AppExpr") && self.is_forced(n) {
+            out.push(n);
+            return;
+        }
+        for c in &n.children {
+            self.forced_inside(c, out);
+        }
     }
 
     /// Whether the pattern `n` applies a function, such as `xs ++ [x]`: in a clause of a `with`,

@@ -9,10 +9,11 @@
 
 use super::dependent::{clause_variable, refine, settled};
 use super::dpair::{dpair, open};
+use super::hole::{self, Hole, HoleValue};
 use super::number;
 use super::strings::{StrPart, is_multi_line, str_lit_parts};
 use super::tables::{
-    FnType, HIDDEN_VAR, IfaceInfo, RecArg, Tables, impl_defs, impl_header, impl_symbol,
+    CtorArgs, FnType, HIDDEN_VAR, IfaceInfo, RecArg, Tables, impl_defs, impl_header, impl_symbol,
     map_record_ctor_args, simple_name, tuple_ty, ty_to_constraint,
 };
 use super::with::{self, WithClause};
@@ -24,7 +25,7 @@ use super::{
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{
-    Constraint, Dict, Literal, ResolveError, Subst, Ty, resolve_in, resolve_named, unify,
+    Constraint, Dict, Literal, Quantity, ResolveError, Subst, Ty, resolve_in, resolve_named, unify,
 };
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -165,6 +166,8 @@ pub(super) struct Decisions {
     implied: BTreeMap<(usize, usize), lazy::Implied>,
     /// The integer literals whose type is the `data Nat` that the prelude itself declares.
     data_nats: BTreeSet<usize>,
+    /// The values of `_` and `%search`, by the start of the atom.
+    holes: BTreeMap<usize, HoleValue>,
 }
 
 impl Decisions {
@@ -182,6 +185,10 @@ impl Decisions {
 
     pub(super) fn implied(&self, n: &CstNode) -> Option<lazy::Implied> {
         self.implied_at(extent(n))
+    }
+
+    pub(super) fn hole(&self, n: &CstNode) -> Option<&HoleValue> {
+        self.holes.get(&key(n))
     }
 
     /// Whether the literal at `n` stands for `Z` and `S`.
@@ -265,7 +272,9 @@ pub(super) enum Local {
     Poly(FnType),
     /// A parameter of a function whose type applies type functions. Its type can keep such an
     /// application until an alternative of a `case` decides it.
-    Dependent(Ty),
+    ///
+    /// The variable, if any, is the one that stands for the value in the types.
+    Dependent(Ty, Option<String>),
 }
 
 pub(super) type Env = BTreeMap<String, Local>;
@@ -291,6 +300,8 @@ enum Pending {
     DPair {
         pos: (usize, usize),
         pair: Ty,
+        /// The value of the first part, if it is `_`.
+        value: Ty,
         first: Ty,
         second: Ty,
     },
@@ -363,6 +374,17 @@ struct NumberLit {
 /// The state of checking one definition.
 #[derive(Clone)]
 struct Tc {
+    holes: Vec<Hole>,
+    /// The types of the list literals, with the numbers of their elements.
+    list_lengths: Vec<(Ty, usize)>,
+    /// The containers of the lists after a `::` and of the lists it makes, until one is known.
+    conses: Vec<(Ty, Ty)>,
+    /// The lengths of the vectors after a `::` and of the vectors it makes.
+    longer: Vec<(Ty, Ty)>,
+    /// The types of the operands of `++`, which have one type even where they are vectors.
+    appended: Vec<Ty>,
+    /// The implicit arguments of the clauses so far, which have no type and no value.
+    implicits: BTreeSet<String>,
     overloads: Vec<Overload>,
     /// The overloaded names that are the method, by their start.
     methods: BTreeSet<usize>,
@@ -402,6 +424,12 @@ impl Tc {
             literals: Vec::new(),
             unknown: Vec::new(),
             amounts: Vec::new(),
+            holes: Vec::new(),
+            list_lengths: Vec::new(),
+            conses: Vec::new(),
+            longer: Vec::new(),
+            appended: Vec::new(),
+            implicits: BTreeSet::new(),
             overloads: Vec::new(),
             methods: BTreeSet::new(),
             list_metas: Vec::new(),
@@ -428,6 +456,12 @@ impl Tc {
             literals: Vec::new(),
             unknown: Vec::new(),
             amounts: Vec::new(),
+            holes: Vec::new(),
+            list_lengths: Vec::new(),
+            conses: Vec::new(),
+            longer: Vec::new(),
+            appended: Vec::new(),
+            implicits: BTreeSet::new(),
             overloads: Vec::new(),
             methods: BTreeSet::new(),
             list_metas: Vec::new(),
@@ -544,6 +578,69 @@ impl Tc {
         Ty::app(f, elem)
     }
 
+    /// The types of the list after a `::` and of the list it makes, of elements of the type
+    /// `elem`. They have the same container, except that vectors differ in the length.
+    fn cons_types(&mut self, elem: &Ty) -> (Ty, Ty) {
+        let (tail, whole) = (self.listy(elem.clone()), self.listy(elem.clone()));
+        if let (Ty::App(f, _), Ty::App(g, _)) = (&tail, &whole) {
+            self.conses.push(((**f).clone(), (**g).clone()));
+        }
+        (tail, whole)
+    }
+
+    fn link_conses(&mut self) {
+        if self.conses.is_empty() {
+            return;
+        }
+        loop {
+            let before = self.conses.len();
+            for (tail, whole) in std::mem::take(&mut self.conses) {
+                let known = [&tail, &whole].map(|t| self.s.shallow(t));
+                if known.iter().all(|t| matches!(t, Ty::Meta(_))) {
+                    self.conses.push((tail, whole));
+                } else if known.iter().any(is_vector) {
+                    let lengths = [&tail, &whole].map(|t| {
+                        let n = self.s.fresh();
+                        let _ = unify(&mut self.s, t, &Ty::app(Ty::con("Vect"), n.clone()));
+                        n
+                    });
+                    let [short, long] = lengths;
+                    self.longer.push((short, long));
+                } else {
+                    let _ = unify(&mut self.s, &tail, &whole);
+                }
+            }
+            if self.conses.len() == before {
+                break;
+            }
+        }
+        self.link_lengths();
+    }
+
+    /// Give a length that is not known yet the value that the vector one element shorter or
+    /// longer has.
+    fn link_lengths(&mut self) {
+        loop {
+            let before = self.longer.len();
+            for (short, long) in std::mem::take(&mut self.longer) {
+                let (a, b) = (self.s.shallow(&short), self.s.shallow(&long));
+                match (&a, &b) {
+                    (Ty::Meta(_), Ty::Meta(_)) => self.longer.push((short, long)),
+                    (Ty::Meta(_), _) => {
+                        let _ = unify(&mut self.s, &a, &hole::predecessor(&b));
+                    }
+                    (_, Ty::Meta(_)) => {
+                        let _ = unify(&mut self.s, &b, &hole::successor(&a));
+                    }
+                    _ => {}
+                }
+            }
+            if self.longer.len() == before {
+                break;
+            }
+        }
+    }
+
     fn check_ty_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
         let mut exp = self.s.shallow(expected);
         let mut act = self.s.shallow(actual);
@@ -570,10 +667,12 @@ impl Tc {
     }
 
     fn unify_pos(&mut self, at: (usize, usize), expected: &Ty, actual: &Ty) -> Result<(), String> {
+        self.link_conses();
         let e_norm = normalize_ty(&self.t, &self.s.apply(expected));
         let a_norm = normalize_ty(&self.t, &self.s.apply(actual));
         self.note_unknown(&e_norm, &a_norm);
         if unify(&mut self.s, &e_norm, &a_norm).is_ok() {
+            self.link_conses();
             return Ok(());
         }
         let e = normalize_ty(&self.t, &self.s.apply(&e_norm));
@@ -606,6 +705,19 @@ impl Tc {
     /// known, as when the module that gives the type is not among the inputs.
     fn is_unseen(&self, ty: &Ty) -> bool {
         self.is_stdlib && matches!(self.s.shallow(ty), Ty::Undetermined | Ty::Meta(_))
+    }
+
+    fn push_hole(&mut self, atom: &CstNode, ty: Ty, value: Ty, erased: bool, env: &Env) {
+        self.holes.push(Hole {
+            key: key(atom),
+            pos: pos(atom),
+            search: atom.child_rule("Underscore").is_none(),
+            ty,
+            value,
+            erased,
+            env: env.clone(),
+            givens: self.extra_givens(),
+        });
     }
 
     /// The primitive type `ty` stands for.
@@ -1295,11 +1407,13 @@ impl LowerCtx {
                 o.pos.0, o.pos.1, o.name, o.method.0
             ));
         }
+        tc.link_conses();
         for m in tc.list_metas.clone() {
             if matches!(tc.s.shallow(&Ty::Meta(m)), Ty::Meta(_)) {
                 let _ = unify(&mut tc.s, &Ty::Meta(m), &Ty::con("List"));
             }
         }
+        tc.link_conses();
         tc.default_literals();
         improve_determining(tc)?;
         let pending = std::mem::take(&mut tc.pending);
@@ -1309,6 +1423,7 @@ impl LowerCtx {
             }
         }
         self.decide_list_lits(tc);
+        self.decide_holes(tc, decisions);
         decisions.names.extend(std::mem::take(&mut tc.decided));
         let interfaces = tc.t.interfaces();
         let str_metas = std::mem::take(&mut tc.str_lit_metas);
@@ -1897,7 +2012,7 @@ impl LowerCtx {
             } => {
                 if matches!(field.as_str(), "fst" | "snd")
                     && !tc.t.records.contains_key("DPair")
-                    && let Some((a, b)) = dpair_types(tc, arg)
+                    && let Some((a, b)) = dpair_types(tc, arg, &Ty::Undetermined)
                 {
                     let part = if field == "fst" { a } else { b };
                     let _ = unify(&mut tc.s, result, &part);
@@ -1959,13 +2074,14 @@ impl LowerCtx {
             Pending::DPair {
                 pos,
                 pair,
+                value,
                 first,
                 second,
             } => {
                 let (a, b) = match normalize_ty(&tc.t, &tc.s.apply(pair)).spine() {
                     (Ty::Meta(_), _) if !last => return Ok(false),
                     (Ty::Undetermined, _) => (Ty::Undetermined, Ty::Undetermined),
-                    _ => match dpair_types(tc, pair) {
+                    _ => match dpair_types(tc, pair, value) {
                         Some(parts) => parts,
                         None => {
                             let built = dpair(first.clone(), second.clone());
@@ -1988,7 +2104,7 @@ impl LowerCtx {
                 let (part, record) = match found.spine() {
                     (Ty::Meta(_), _) if !last => return Ok(false),
                     (Ty::Undetermined, _) => (Ty::Undetermined, None),
-                    _ => match dpair_types(tc, arg) {
+                    _ => match dpair_types(tc, arg, &Ty::Undetermined) {
                         Some((a, b)) => (if *first { a } else { b }, Some("DPair")),
                         None => {
                             let (a, b) = (tc.fresh(), tc.fresh());
@@ -2031,7 +2147,16 @@ impl LowerCtx {
         if b.kind != "ArgExpr" && self.is_dpair_type(a, |x| env.contains_key(x)) {
             return Ok(Ty::con("Type"));
         }
-        let first = self.tc_infer(tc, a, env)?;
+        let mut value = Ty::Undetermined;
+        let first = match hole::hole_atom(a) {
+            Some(atom) => {
+                let ty = tc.fresh();
+                value = tc.fresh();
+                tc.push_hole(atom, ty.clone(), value.clone(), false, env);
+                ty
+            }
+            None => self.tc_infer(tc, a, env)?,
+        };
         let second = match self.dpair_parts(b) {
             Some(parts) if b.kind == "NestedDPair" => self.tc_dpair(tc, b, parts, env)?,
             _ => self.tc_infer(tc, b, env)?,
@@ -2040,6 +2165,7 @@ impl LowerCtx {
         tc.pending.push(Pending::DPair {
             pos: pos(n),
             pair: pair.clone(),
+            value,
             first,
             second,
         });
@@ -2155,11 +2281,13 @@ impl LowerCtx {
         if let Some(ref t) = ty {
             let mut fvs = Vec::new();
             t.free_vars(&mut fvs);
+            tc.implicits.extend(fvs.iter().cloned());
             for fv in fvs {
                 env.entry(fv).or_insert(Local::Mono(Ty::Undetermined));
             }
         }
         let mut forced = Vec::new();
+        let mut links = Vec::new();
         let mut cur = ty.unwrap_or(Ty::Undetermined);
         // Rigid: leading implicit binders of the declared type stay variables.
         while let Ty::Pi {
@@ -2196,24 +2324,15 @@ impl LowerCtx {
                 }
                 let (dom, cod) = match cur.clone() {
                     Ty::Pi { name, dom, cod, .. } => {
-                        let pn_opt = match arg {
-                            ClauseArg::Node(n) if n.kind == "SimpleExpr" => simple_name(n),
-                            ClauseArg::Node(n) if n.kind == "SimplerExpr" => {
-                                n.child_rule("Atom").and_then(|a| a.child_rule("Name"))
-                            }
-                            _ => None,
-                        };
-                        let cod = match (&name, pn_opt) {
-                            (Some(n), Some(pn)) if clean_idr_name(pn) != *n => cod.subst_vars(
-                                &BTreeMap::from([(n.clone(), Ty::var(&clean_idr_name(pn)))]),
-                            ),
-                            (Some(n), None) => {
-                                let mut fvs = Vec::new();
-                                cod.free_vars(&mut fvs);
-                                if fvs.iter().any(|v| v == n) {
+                        let cod = match (&name, arg) {
+                            (Some(n), ClauseArg::Node(p)) if mentions(&cod, n) => {
+                                if clause_variable(p).is_none() {
                                     tc.gadt_refined = true;
                                 }
-                                *cod
+                                match self.shown_value(tc, p, &env, &mut links) {
+                                    Ty::Undetermined => *cod,
+                                    value => cod.subst_vars(&BTreeMap::from([(n.clone(), value)])),
+                                }
                             }
                             _ => *cod,
                         };
@@ -2225,7 +2344,12 @@ impl LowerCtx {
                     ClauseArg::Node(n) if !pats.is_empty() && self.is_forced(n) => {
                         forced.push((*n, dom));
                     }
-                    _ => self.tc_clause_arg(tc, arg, &dom, &mut env),
+                    _ => {
+                        let before =
+                            std::mem::replace(&mut self.values_after_bar, !pats.is_empty());
+                        self.tc_clause_arg(tc, arg, &dom, &mut env);
+                        self.values_after_bar = before;
+                    }
                 }
                 cur = cod;
             }
@@ -2253,6 +2377,7 @@ impl LowerCtx {
                 cur = ty;
             }
         }
+        link(&mut env, links);
         if tc.given_vars.len() > prev_gv {
             self.local_dicts
                 .insert(ca.span.start.offset, tc.given_vars[prev_gv..].to_vec());
@@ -2326,7 +2451,24 @@ impl LowerCtx {
                     self.with_refined(&t, &sig, e, r, &names)
                 })
             });
-            let inner_pats: Vec<_> = inner_pats.into_iter().zip(tys.iter().cloned()).collect();
+            // The variables of the outer clause in the types of the values, as the inner clause
+            // names them.
+            let mut map = BTreeMap::new();
+            if let (Some(outer), Some(inner)) =
+                (&lhs, extract_clause_lhs_from_ca(inner.lhs, &self.fixities))
+            {
+                for (o, i) in outer.args.iter().zip(&inner.args) {
+                    if let (ClauseArg::Node(o), ClauseArg::Node(i)) = (o, i)
+                        && let Some(x) = clause_variable(o)
+                        && Some(&x) != clause_variable(i).as_ref()
+                    {
+                        let t = tc.t.clone();
+                        map.insert(x, self.pattern_index(i, &t));
+                    }
+                }
+            }
+            let tys = tys.iter().map(|ty| tc.s.apply(ty).subst_vars(&map));
+            let inner_pats: Vec<_> = inner_pats.into_iter().zip(tys).collect();
             self.tc_clause_at(
                 tc,
                 inner,
@@ -2430,11 +2572,12 @@ impl LowerCtx {
         match op {
             "::" => {
                 let elem = tc.fresh();
-                let lst = tc.listy(elem.clone());
-                if unify(&mut tc.s, expected, &lst).is_err() {
+                let (tail, whole) = tc.cons_types(&elem);
+                if unify(&mut tc.s, expected, &whole).is_err() {
                     tc.gadt_refined = true;
                 }
-                (elem, lst)
+                tc.link_conses();
+                (elem, tail)
             }
             "," | "#" | "**" => {
                 let a = tc.fresh();
@@ -2480,15 +2623,26 @@ impl LowerCtx {
         if unify(&mut tc.s, expected, &rty).is_err() {
             tc.gadt_refined = true;
         }
-        let Ok((slots, _)) = map_record_ctor_args(r, args) else {
+        let Ok(CtorArgs { slots, erased, .. }) = map_record_ctor_args(r, args) else {
             for a in args {
                 bind_all(a, env);
             }
             return;
         };
+        let mut map = r.with_erased(map, || tc.fresh());
+        for e in erased {
+            self.tc_pat(tc, e, &Ty::Undetermined, env);
+        }
+        let mut links = Vec::new();
         let t = tc.t.clone();
         for (i, slot) in slots.into_iter().enumerate() {
             let fty = r.fields[i].1.subst_vars(&map);
+            if let Some(RecArg::Expr(e)) = &slot {
+                let value = self.shown_value(tc, e, env, &mut links);
+                if value != Ty::Undetermined {
+                    map.insert(r.fields[i].0.clone(), value);
+                }
+            }
             let is_auto = r.field_metas[i].auto;
             match slot {
                 Some(RecArg::Expr(e)) => {
@@ -2527,6 +2681,7 @@ impl LowerCtx {
                 }
             }
         }
+        link(env, links);
     }
 
     /// Bind the variables of a pattern, typed by `expected` where the pattern's
@@ -2621,9 +2776,15 @@ impl LowerCtx {
         env: &mut Env,
     ) {
         let (first, second) = (tc.fresh(), tc.fresh());
+        let mut links = Vec::new();
+        let value = self.shown_value(tc, a, env, &mut links);
+        if value != Ty::Undetermined {
+            tc.gadt_refined = true;
+        }
         let p = Pending::DPair {
             pos: pos(node),
             pair: expected.clone(),
+            value,
             first: first.clone(),
             second: second.clone(),
         };
@@ -2632,9 +2793,46 @@ impl LowerCtx {
         }
         self.tc_pat(tc, a, &first, env);
         self.tc_pat(tc, b, &second, env);
+        link(env, links);
+    }
+
+    /// What the pattern `p` shows of the value it matches, for the types that mention the value.
+    /// `links` gets the variables of `p` and those that stand for them in the types, which differ
+    /// where `env` has another variable of the same name.
+    fn shown_value(
+        &mut self,
+        tc: &mut Tc,
+        p: &CstNode,
+        env: &Env,
+        links: &mut Vec<(String, String)>,
+    ) -> Ty {
+        let t = tc.t.clone();
+        let value = self.pattern_index(p, &t);
+        let mut vars = Vec::new();
+        value.free_vars(&mut vars);
+        let mut map = BTreeMap::new();
+        for v in vars {
+            if v.starts_with(|c: char| c.is_uppercase()) {
+                continue;
+            }
+            let shown = if env.contains_key(&v) {
+                format!("{v}%{}", p.span.start.offset)
+            } else {
+                v.clone()
+            };
+            map.insert(v.clone(), Ty::var(&shown));
+            links.push((v, shown));
+        }
+        value.subst_vars(&map)
     }
 
     fn tc_pat(&mut self, tc: &mut Tc, node: &CstNode, expected: &Ty, env: &mut Env) {
+        if self.values_after_bar
+            && matches!(node.kind.as_str(), "OpExpr" | "OpExprBase" | "AppExpr")
+            && self.is_forced(node)
+        {
+            return;
+        }
         match node.kind.as_str() {
             "NestedDPair" => {
                 if let Some(parts) = self.dpair_parts(node) {
@@ -2739,7 +2937,22 @@ impl LowerCtx {
                 let unseen = tc.is_unseen(expected);
                 let mut cur = if unseen { Ty::Undetermined } else { cty };
                 let mut doms = Vec::new();
-                for _ in &args {
+                let mut links = Vec::new();
+                for a in &args {
+                    if let Ty::Pi {
+                        name: Some(n),
+                        dom,
+                        cod,
+                        ..
+                    } = tc.skip_implicits(cur.clone())
+                        && mentions(&cod, &n)
+                    {
+                        let value = self.shown_value(tc, a, env, &mut links);
+                        doms.push(*dom);
+                        cur = forget_applied(&cod.subst_vars(&BTreeMap::from([(n, value)])));
+                        tc.gadt_refined = true;
+                        continue;
+                    }
                     let (d, c) = tc.split_arrow(&cur);
                     doms.push(d);
                     cur = c;
@@ -2754,6 +2967,7 @@ impl LowerCtx {
                 for (a, d) in args.into_iter().zip(doms) {
                     self.tc_pat(tc, a, &d, env);
                 }
+                link(env, links);
             }
             "SimplerExpr" => {
                 if let Some(un) = node.child_rule("UserName")
@@ -2911,6 +3125,50 @@ impl LowerCtx {
         Some(self.inst_listy(tc, &r.0, &f))
     }
 
+    /// The values of `_` and `%search`. One without a value is an error of the lowering, which
+    /// knows whether anything reads it.
+    fn decide_holes(&mut self, tc: &mut Tc, decisions: &mut Decisions) {
+        let interfaces = tc.t.interfaces();
+        for (ty, n) in std::mem::take(&mut tc.list_lengths) {
+            let ty = tc.s.apply(&ty);
+            let (head, args) = ty.spine();
+            if matches!(head, Ty::Con(c) if c == "Vect")
+                && let [length @ Ty::Meta(_), _] = args[..]
+                && let Ok(n) = i64::try_from(n)
+            {
+                let _ = unify(&mut tc.s, length, &Ty::Lit(Literal::Int(n)));
+            }
+        }
+        tc.link_lengths();
+        tc.longer.clear();
+        let appended = std::mem::take(&mut tc.appended);
+        let lengths_mixed = appended.iter().any(|ty| vector(&tc.s, ty).is_some());
+        for h in std::mem::take(&mut tc.holes) {
+            let ty = normalize_ty(&tc.t, &tc.s.apply(&h.ty));
+            let value = if h.erased || hole::is_kind(&ty) {
+                Some(HoleValue::Empty)
+            } else if hole::is_equality(&ty) {
+                Some(HoleValue::Refl)
+            } else if !h.search {
+                // The operands of a `++` of vectors that was read before its operands got their
+                // types share one length.
+                let value = tc.s.apply(&h.value);
+                (!lengths_mixed)
+                    .then(|| hole::written_value(&value, tc.prim(&ty), &h.env))
+                    .flatten()
+            } else if let Some(c) = ty_to_constraint(&ty, &tc.t) {
+                self.tc_resolve(tc, &interfaces, &c, None, h.pos, "%search", &h.givens)
+                    .ok()
+                    .map(HoleValue::Dict)
+            } else {
+                visible_value(tc, &ty, &h.env)
+            };
+            if let Some(value) = value {
+                decisions.holes.insert(h.key, value);
+            }
+        }
+    }
+
     /// The constructors of the list literals whose type is not `List`: those named `Nil` and `::`
     /// of the type, as in Idris 2.
     fn decide_list_lits(&mut self, tc: &mut Tc) {
@@ -2942,12 +3200,14 @@ impl LowerCtx {
         match sym {
             "Nil" => {
                 let e = tc.fresh();
-                tc.listy(e)
+                let nil = tc.listy(e);
+                tc.list_lengths.push((nil.clone(), 0));
+                nil
             }
             "Cons" => {
                 let e = tc.fresh();
-                let l = tc.listy(e.clone());
-                Ty::arrows(vec![e, l.clone()], l)
+                let (tail, whole) = tc.cons_types(&e);
+                Ty::arrows(vec![e, tail], whole)
             }
             _ => tc.instantiate(f).0,
         }
@@ -3183,7 +3443,7 @@ impl LowerCtx {
         // An alternative of `case x of` gives a parameter `x` its pattern as the value.
         let parameter = scrut_node
             .and_then(clause_variable)
-            .filter(|x| matches!(env.get(x), Some(Local::Dependent(_))));
+            .filter(|x| matches!(env.get(x), Some(Local::Dependent(..))));
         for alt in alts {
             let prev_gadt = tc.gadt_refined;
             let prev_g = tc.givens.len();
@@ -3337,6 +3597,7 @@ impl LowerCtx {
                         .trim()
                         .to_owned(),
                 )
+                .filter(|name| name != "%search")
             })
             .collect();
         let vals: Vec<&CstNode> = args
@@ -3437,27 +3698,44 @@ impl LowerCtx {
                     && let Some(rname) = tc.t.record_ctors.get(&sym).cloned()
                     && let Some(r) = tc.t.records.get(&rname).cloned()
                 {
-                    let (slots, extra) = map_record_ctor_args(&r, &args)?;
+                    let CtorArgs {
+                        slots,
+                        extra,
+                        missing,
+                        ..
+                    } = map_record_ctor_args(&r, &args)?;
                     let map: BTreeMap<String, Ty> =
                         r.params.iter().map(|p| (p.clone(), tc.fresh())).collect();
                     let rty = r.ty().subst_vars(&map);
                     tc.meet_wanted(ae, &rty, 0);
                     let mut constraints = Vec::new();
                     let mut named_dicts = Vec::new();
+                    let mut map = r.with_erased(map, || tc.fresh());
                     let mut missing_explicit = Vec::new();
+                    let mut missing = missing.into_iter().peekable();
                     let t = tc.t.clone();
                     for (i, slot) in slots.into_iter().enumerate() {
+                        while missing.next_if(|&before| before <= i).is_some() {
+                            missing_explicit.push(Ty::Undetermined);
+                        }
                         let fty = r.fields[i].1.subst_vars(&map);
                         match slot {
                             Some(RecArg::Expr(e)) => {
-                                self.tc_check(tc, e, &fty, env)?;
+                                let mut value = Ty::Undetermined;
+                                if let Some(atom) = hole::hole_atom(e) {
+                                    value = tc.fresh();
+                                    tc.push_hole(atom, fty, value.clone(), false, env);
+                                } else {
+                                    self.tc_check(tc, e, &fty, env)?;
+                                }
+                                map.insert(r.fields[i].0.clone(), value);
                             }
                             Some(RecArg::Shorthand(sna)) => {
                                 let fname = clean_idr_name(sna);
                                 if let Some(l) = env.get(&fname) {
                                     let actual = match l.clone() {
                                         Local::Mono(mt) => mt,
-                                        Local::Dependent(dt) => settled(&tc.t, &dt),
+                                        Local::Dependent(dt, _) => settled(&tc.t, &dt),
                                         Local::Poly(pf) => tc.instantiate(&pf).0,
                                     };
                                     tc.check_ty_at(sna, &fty, &actual)?;
@@ -3510,6 +3788,7 @@ impl LowerCtx {
                             extra_givens: tc.extra_givens(),
                         });
                     }
+                    missing_explicit.extend(missing.map(|_| Ty::Undetermined));
                     let ret = Ty::arrows(missing_explicit, rty);
                     return self.tc_apply_rest(tc, ret, &extra, env);
                 }
@@ -3624,6 +3903,23 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<Ty, String> {
         for a in args {
+            if let Some(atom) = hole::hole_atom(a)
+                && let Ty::Pi {
+                    name,
+                    quantity,
+                    dom,
+                    cod,
+                    ..
+                } = tc.skip_implicits(fty.clone())
+            {
+                let value = tc.fresh();
+                fty = match name {
+                    Some(n) => cod.subst_vars(&BTreeMap::from([(n, value.clone())])),
+                    None => *cod,
+                };
+                tc.push_hole(atom, *dom, value, quantity == Quantity::Zero, env);
+                continue;
+            }
             // An explicit type argument decides the later types.
             if let Ty::Pi {
                 name: Some(n),
@@ -3942,11 +4238,18 @@ impl LowerCtx {
             }
             let lst = tc.listy(elem);
             if super::plain_list(sre).is_some() {
+                let n = le.child_rules("Expr").len();
+                tc.list_lengths.push((lst.clone(), n));
                 tc.list_lits.push((key(sre), lst.clone()));
             }
             return Ok(lst);
         }
         if let Some(a) = sre.child_rule("Atom") {
+            if hole::is_hole(a) {
+                let (ty, value) = (tc.fresh(), tc.fresh());
+                tc.push_hole(a, ty.clone(), value, false, env);
+                return Ok(ty);
+            }
             if let Some(c) = a.child_rule("Constant") {
                 return Ok(constant_ty(tc, c));
             }
@@ -4026,7 +4329,7 @@ impl LowerCtx {
         if let Some(l) = env.get(raw) {
             return Ok(match l.clone() {
                 Local::Mono(t) => t,
-                Local::Dependent(t) => settled(&tc.t, &t),
+                Local::Dependent(t, _) => settled(&tc.t, &t),
                 Local::Poly(f) => tc.instantiate(&f).0,
             });
         }
@@ -4285,7 +4588,17 @@ impl LowerCtx {
             return Ok(res);
         }
         match op {
-            "+" | "-" | "*" | "/" | "mod" | "div" | "++" => {
+            "++" => {
+                if let (Some((_, a)), Some((_, b))) = (vector(&tc.s, l), vector(&tc.s, r)) {
+                    tc.unify_at(rn, &a, &b)?;
+                    let length = tc.fresh();
+                    return Ok(Ty::apps(Ty::con("Vect"), vec![length, a]));
+                }
+                tc.unify_at(rn, l, r)?;
+                tc.appended.push(l.clone());
+                Ok(l.clone())
+            }
+            "+" | "-" | "*" | "/" | "mod" | "div" => {
                 tc.unify_at(rn, l, r)?;
                 Ok(l.clone())
             }
@@ -4316,9 +4629,10 @@ impl LowerCtx {
                 Ok(bool_ty())
             }
             "::" => {
-                let lst = tc.listy(l.clone());
-                supply(tc, 1, &lst, r)?;
-                Ok(lst)
+                let (tail, whole) = tc.cons_types(l);
+                supply(tc, 1, &tail, r)?;
+                tc.link_conses();
+                Ok(whole)
             }
             "$" => {
                 let (d, c) = tc.split_arrow(l);
@@ -4440,6 +4754,18 @@ fn forget_applied(ty: &Ty) -> Ty {
     }
 }
 
+/// The type of a function that takes a type first, which it does not read, and then is of the type
+/// `cod`.
+fn erased_type(cod: Ty) -> Ty {
+    Ty::Pi {
+        name: None,
+        implicit: false,
+        quantity: Quantity::Zero,
+        dom: Box::new(Ty::con("Type")),
+        cod: Box::new(cod),
+    }
+}
+
 fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
     let a = tc.fresh();
     match b {
@@ -4456,6 +4782,11 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         "abs" | "negate" | "id" => Ty::arrow(a.clone(), a),
         "delay" => Ty::arrow(a.clone(), lazy(a)),
         "force" => Ty::arrow(lazy(a.clone()), a),
+        "prim__believe_me" => {
+            let value = Ty::arrow(a, tc.fresh());
+            erased_type(erased_type(value))
+        }
+        "prim__crash" => erased_type(Ty::arrow(string(), a)),
         // A `String` or a `List`, which the lowering tells apart by the operand.
         "length" => Ty::arrow(a, Ty::con("Nat")),
         "strIndex" => Ty::arrows(vec![string(), int()], Ty::con("Char")),
@@ -4548,6 +4879,61 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
     }
 }
 
+fn is_vector(container: &Ty) -> bool {
+    matches!(container, Ty::App(f, _) if **f == Ty::con("Vect"))
+}
+
+/// The length and the type of the elements, if `ty` is the type of a vector.
+fn vector(s: &Subst, ty: &Ty) -> Option<(Ty, Ty)> {
+    let ty = s.apply(ty);
+    match ty.spine() {
+        (Ty::Con(c), args) if c == "Vect" && args.len() == 2 => {
+            Some((args[0].clone(), args[1].clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the variable `name` occurs in `ty`.
+fn mentions(ty: &Ty, name: &str) -> bool {
+    let mut vars = Vec::new();
+    ty.free_vars(&mut vars);
+    vars.iter().any(|v| v == name)
+}
+
+/// Note the variables that stand in the types for the values of variables of `env`.
+fn link(env: &mut Env, links: Vec<(String, String)>) {
+    for (x, shown) in links {
+        if let Some(Local::Mono(ty) | Local::Dependent(ty, _)) = env.get(&x).cloned() {
+            env.insert(x, Local::Dependent(ty, Some(shown)));
+        }
+    }
+}
+
+/// The only variable of `env` that has the type `ty`.
+fn visible_value(tc: &mut Tc, ty: &Ty, env: &Env) -> Option<HoleValue> {
+    if ty.has_metas() || ty.has_undetermined() {
+        return None;
+    }
+    let mut found = None;
+    for (x, local) in env {
+        let (Local::Mono(t) | Local::Dependent(t, _)) = local else {
+            continue;
+        };
+        let t = normalize_ty(&tc.t, &tc.s.apply(t));
+        if t == Ty::Undetermined && tc.implicits.contains(x) {
+            continue;
+        }
+        let before = tc.s.clone();
+        let fits = unify(&mut tc.s, &t, ty).is_ok();
+        tc.s = before;
+        if fits && (t != *ty || found.replace(x).is_some()) {
+            return None;
+        }
+    }
+    found.map(|x| HoleValue::Variable(x.clone()))
+}
+
 impl Pending {
     /// Whether this decides types, and not only how the lowering reads them.
     fn is_structural(&self) -> bool {
@@ -4561,12 +4947,13 @@ impl Pending {
     }
 }
 
-/// The types of the parts of `ty`, if it is known to be a dependent pair.
-fn dpair_types(tc: &Tc, ty: &Ty) -> Option<(Ty, Ty)> {
+/// The types of the parts of `ty`, if it is known to be a dependent pair, whose first part has the
+/// value `value`.
+fn dpair_types(tc: &Tc, ty: &Ty, value: &Ty) -> Option<(Ty, Ty)> {
     let ty = normalize_ty(&tc.t, &tc.s.apply(ty));
     match ty.spine() {
         (Ty::Con(c), args) if c == "DPair" => match args[..] {
-            [a, b] => Some((a.clone(), forget_applied(&open(b, &Ty::Undetermined)))),
+            [a, b] => Some((a.clone(), forget_applied(&open(b, value)))),
             _ => None,
         },
         _ => None,

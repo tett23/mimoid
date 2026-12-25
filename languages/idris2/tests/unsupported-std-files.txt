@@ -1,6 +1,5 @@
 base/Control/App.idr
 base/Data/Bits.idr
-base/Data/DPair.idr
 base/Data/Fin/Arith.idr
 base/Data/List.idr
 base/Data/List/Lazy/Quantifiers.idr
@@ -24,5 +23,3 @@ base/Deriving/Show.idr
 base/Deriving/Traversable.idr
 base/Language/Reflection.idr
 base/Syntax/PreorderReasoning/Generic.idr
-prelude/Builtin.idr
-prelude/Prelude/Num.idr
