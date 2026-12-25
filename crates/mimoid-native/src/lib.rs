@@ -12,7 +12,7 @@ use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
     SsaTerm, TAG_BIGINT, VReg, caf_entry_name, program_has_candidates, program_has_exceptions,
-    program_has_mut_ops,
+    program_has_mut_ops, program_unshares_arrays,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};

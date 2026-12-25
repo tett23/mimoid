@@ -1,4 +1,5 @@
 //! Programs shared by the ADR 0316 tests of the IR, native, and wasm crates.
+#![allow(dead_code)]
 
 use crate::cases::*;
 use mimoid_ir::builtins::ValType;
@@ -8,8 +9,8 @@ use mimoid_ir::mcore::{CafDecl, PrimOp};
 const S: ValType = ValType::Scalar;
 const A: ValType = ValType::HeapPtr;
 
-/// The heap of every program here.
-pub const HEAP_LIMIT: u64 = 1 << 20;
+/// The heap of every program here. An array of 100,000 elements fits, and two of them do not.
+pub const HEAP_LIMIT: u64 = 3 << 19;
 
 fn new(len: i64, value: E) -> E {
     prim(PrimOp::ArrayNew, vec![int(len), value])
