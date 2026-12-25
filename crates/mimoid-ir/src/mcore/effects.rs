@@ -5872,7 +5872,9 @@ pub(super) fn expr_needs_bounce(
     has_bounce_closures: bool,
 ) -> bool {
     match expr {
-        CoreExpr::HostCall { args, .. } => args.iter().any(has_control_ops),
+        CoreExpr::HostCall { args, .. } => args
+            .iter()
+            .any(|a| expr_needs_bounce(a, syms, bounce_funcs, has_bounce_closures)),
         CoreExpr::Perform { .. } => true,
         CoreExpr::App { func, args, .. } => {
             bounce_funcs.contains(syms.resolve(*func))
