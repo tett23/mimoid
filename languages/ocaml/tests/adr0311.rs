@@ -390,10 +390,11 @@ let () = p (f (X 1)); p (f (M.X 1)); p (f (Y : t)); p (match M.Z with Y -> 5 | Z
 
 #[test]
 fn adr0311_i5_forms_that_need_a_type() {
-    assert_error(
-        "type t = P of (int * int)\ntype u = P of int * int\nlet v =\n  P (5, 1)\n",
-        "main.ml:4:3: constructor `P` may take 2 arguments or one tuple; write its type, as in \
-         `(P (a, b) : t)`",
+    // ADR 0330: this one needs no type.
+    assert_prints(
+        "type t = P of (int * int)\ntype u = P of int * int\nlet v =\n  P (5, 1)\n\
+         let () = match v with P (x, y) -> p (x - y)\n",
+        "4 ",
     );
     assert_error(
         "type t = Empty | Node\nopen Queue\nlet v = Empty\n",
