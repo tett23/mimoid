@@ -1471,7 +1471,7 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 標準のクラスは、GHC 9.10.3 の `GHC.Builtin.Names` の `standardClassKeys` のうち `random` パッケージのものを除いたものである。
 それ以外は `ambiguous type variable: cannot choose an instance for 'Main.C, Num'` のようなエラーになる。
 
-`default` の宣言は一つのモジュールに一つだけ書け、`default ()` は既定の型を無くす。数のクラスのインスタンスが無い型は `the default type 'Bool' is not an instance of 'Num'` のエラーになる。
+`default` の宣言は一つのモジュールに一つだけ書け、`default ()` は既定の型を無くす。導出したインスタンスの本体には、宣言は効かない。数のクラスのインスタンスが無い型は `the default type 'Bool' is not an instance of 'Num'` のエラーになる。
 型注釈とクラスのメソッドの制約に、型から決まらない型変数があれば、`ambiguous type variable: the type of 'f' does not decide the types in 'Show a'` の形のエラーになる。インスタンスの文脈に、頭から決まらない型変数があるときも同じである。`AllowAmbiguousTypes` で外せる。
 
 制約、上位のクラス、インスタンスの頭、`deriving` に書いた名前は、型と同じスコープから引く。修飾した名前（`instance M.Pretty Char`）も書ける。

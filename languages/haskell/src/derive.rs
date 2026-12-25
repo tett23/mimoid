@@ -18,7 +18,8 @@ use crate::types::{Fixity, base_of};
 use mimoid_lang_common::peghs::{CstNode, Pos, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
-const P: &str = "MimoidDerive.";
+/// The qualifier of the names of the library in derived code.
+pub(crate) const P: &str = "MimoidDerive.";
 
 /// Marks the body of an instance from a standalone `deriving` (ADR 0221).
 pub(crate) const STANDALONE: &str = "StandaloneDeriving";
@@ -268,8 +269,7 @@ fn derive_ord(s: &DataShape, is_newtype: bool) -> String {
             } else {
                 format!("({c}{})", " _".repeat(*n))
             };
-            // The type does not depend on the `default` of the module.
-            out.push_str(&format!("      mimoidConIndex {wild} = ({i} :: {P}Int)\n"));
+            out.push_str(&format!("      mimoidConIndex {wild} = {i}\n"));
         }
     }
     out

@@ -186,3 +186,28 @@ main :: IO ()
 main = print (compare A C, maximum [B True, A, B False], C < A)
 --- output
 (LT,B True,False)
+
+=== derived order without default types, standalone
+{-# LANGUAGE StandaloneDeriving #-}
+module Main where
+
+import Data.Ix
+
+default ()
+
+data V = A | B Bool | C deriving (Eq, Ord, Show, Read)
+data E = X | Y | Z deriving (Eq, Ord, Show, Read, Enum, Bounded, Ix)
+data W a = P a | Q { w :: a } | R a a
+deriving instance Eq a => Eq (W a)
+deriving instance Ord a => Ord (W a)
+deriving instance Show a => Show (W a)
+
+main :: IO ()
+main = do
+  print (compare A C, maximum [B True, A, B False], C < A)
+  print ([minBound .. maxBound :: E], range (X, Z), index (X, Z) Y, read "[Y,Z]" :: [E])
+  print (compare (P 'a') (R 'b' 'c'), Q 'x', read "B True" :: V)
+--- output
+(LT,B True,False)
+([X,Y,Z],[X,Y,Z],1,[Y,Z])
+(LT,Q {w = 'x'},B True)
