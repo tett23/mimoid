@@ -4,7 +4,9 @@ use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
     PrimOp,
 };
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::ast_kit::{
+    Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
+};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
 use mimoid_lang_common::early_return;
 use mimoid_lang_common::escape;
@@ -36,7 +38,9 @@ use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
 
 mod handler;
+mod unmatched;
 pub(crate) use handler::{clause_block, handler_ops};
+use unmatched::Places;
 
 const KOKA_GRAMMAR: &str = include_str!("../grammar/Koka.hpeg");
 const KOKA_TRIVIA: &[&str] = &[
@@ -478,7 +482,7 @@ pub fn compile_source(
         embedded: false,
     });
     let checked = typeck::check(cst, &scope, false)?;
-    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), cst);
     ctx.lower_program(cst, is_entry)?;
     Ok(make_module("koka", ctx.ctors, ctx.funcs))
 }
@@ -607,6 +611,7 @@ struct SubCtx {
     tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
+    places: Rc<Places>,
 }
 
 impl SubCtx {
@@ -623,6 +628,7 @@ impl SubCtx {
             hole: None,
             scope: self.scope,
             plans: self.plans,
+            places: self.places,
             entry_target: None,
         }
     }
@@ -663,11 +669,20 @@ struct LowerCtx {
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
+    /// What each match raises when no arm matches (ADR 0308).
+    places: Rc<Places>,
     entry_target: Option<String>,
 }
 
 impl LowerCtx {
-    fn new(scope: Rc<Scope>, fresh: Fresh, plans: Rc<BTreeMap<typeck::Key, Plan>>) -> Self {
+    /// The state for the module `scope`, whose source is `root`.
+    fn new(
+        scope: Rc<Scope>,
+        fresh: Fresh,
+        plans: Rc<BTreeMap<typeck::Key, Plan>>,
+        root: &CstNode,
+    ) -> Self {
+        let places = Rc::new(Places::of(root, &scope.module));
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("Cons", TAG_CONS, 2);
@@ -690,6 +705,7 @@ impl LowerCtx {
             hole: None,
             scope,
             plans,
+            places,
             entry_target: None,
         }
     }
@@ -704,6 +720,7 @@ impl LowerCtx {
             tester_helpers: self.tester_helpers.clone(),
             scope: self.scope.clone(),
             plans: self.plans.clone(),
+            places: self.places.clone(),
         }
     }
 
@@ -1410,7 +1427,8 @@ impl LowerCtx {
         for (k, (pname, is_arr, implicit)) in params_info.into_iter().enumerate() {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
             if let Some(Some(pa)) = param_pats.get(k) {
-                matches.push((pv.clone(), self.lower_pat_atom(pa)?));
+                let fail = self.unmatched(pa)?;
+                matches.push((pv.clone(), self.lower_pat_atom(pa)?, fail));
             } else {
                 bind_param(
                     env,
@@ -1432,7 +1450,7 @@ impl LowerCtx {
     fn lower_body_with_params(
         &mut self,
         node: &CstNode,
-        matches: &[(String, Pat)],
+        matches: &[(String, Pat, FrontendExpr)],
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
@@ -1484,12 +1502,12 @@ impl LowerCtx {
     /// Match each `(param, pattern)` in turn, then lower `ble` with the pattern variables.
     fn lower_matched_params(
         &mut self,
-        matches: &[(String, Pat)],
+        matches: &[(String, Pat, FrontendExpr)],
         ble: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
-        let Some(((pv, pat), rest)) = matches.split_first() else {
+        let Some(((pv, pat, fail), rest)) = matches.split_first() else {
             return Ok(self.lower_block_expr(ble, env, scope)?.expr);
         };
         let arm_funcs = Rc::new(RefCell::new(Vec::new()));
@@ -1500,7 +1518,7 @@ impl LowerCtx {
             env.clone(),
             self.sub_ctx(),
         );
-        let rest: Vec<(String, Pat)> = rest.to_vec();
+        let rest = rest.to_vec();
         let ble = ble.clone();
         let body =
             move |p_env: &BTreeMap<String, String>, p_scope: &BTreeSet<String>, fr: &mut Fresh| {
@@ -1522,9 +1540,10 @@ impl LowerCtx {
                 e
             };
         let empty = BTreeMap::new();
-        let out = compile_pat_arms(
+        let out = compile_pat_arms_or(
             pv,
             vec![(pat.clone(), None, Box::new(body))],
+            fail.clone(),
             &empty,
             scope,
             &mut self.fresh,
@@ -1532,6 +1551,11 @@ impl LowerCtx {
         self.funcs.extend(arm_funcs.borrow_mut().drain(..));
         take_error(&err_slot)?;
         Ok(out)
+    }
+
+    /// What runs when nothing matches in `node` (ADR 0308).
+    fn unmatched(&mut self, node: &CstNode) -> Result<FrontendExpr, String> {
+        self.places.raise(node, &mut self.ctors)
     }
 
     /// A form without a lowering: an error, and in the embedded standard library, where the
@@ -1743,9 +1767,11 @@ impl LowerCtx {
                                     res
                                 };
                             let empty = BTreeMap::new();
-                            let compiled = compile_pat_arms(
+                            let fail = self.unmatched(lvd)?;
+                            let compiled = compile_pat_arms_or(
                                 &sv,
                                 vec![(other_pat, None, Box::new(body_fn))],
+                                fail,
                                 &empty,
                                 &s2,
                                 &mut self.fresh,
@@ -2076,7 +2102,7 @@ impl LowerCtx {
                 .or_else(|| mb.child_rule("MatchI"))
                 .map(|m| m.child_rules("MatchRule"))
                 .unwrap_or_default();
-            let body = self.lower_match_rules(&sv, &rules, env, &s2)?;
+            let body = self.lower_match_rules(me, &sv, &rules, env, &s2)?;
             return Ok(TypedExpr::scalar(let_in(sv, scrut, body)));
         }
 
@@ -3100,6 +3126,7 @@ impl LowerCtx {
 
     fn lower_match_rules(
         &mut self,
+        node: &CstNode,
         sv: &str,
         rules: &[&CstNode],
         env: &BTreeMap<String, Binding>,
@@ -3149,7 +3176,8 @@ impl LowerCtx {
             }
         }
         let empty = BTreeMap::new();
-        let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        let fail = self.unmatched(node)?;
+        let res = compile_pat_arms_or(sv, arms, fail, &empty, scope, &mut self.fresh);
         self.funcs.extend(arm_funcs.borrow_mut().drain(..));
         take_error(&err_slot)?;
         Ok(res)
@@ -3595,7 +3623,9 @@ struct BuiltCallArgs {
 
 struct PreparedParams {
     pvars: Vec<String>,
-    matches: Vec<(String, Pat)>,
+    /// The parameters that are patterns: the variable, the pattern, and what runs when it does
+    /// not match.
+    matches: Vec<(String, Pat, FrontendExpr)>,
 }
 
 /// Bind a parameter by its name, and an implicit one also as `?name`.
@@ -4487,7 +4517,7 @@ pub fn compile_library(
         });
         let checked = typeck::check(&m.cst, &scope, true)?;
         let fresh = Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
-        let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+        let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), &m.cst);
         ctx.register_program(&m.cst);
         states.insert(mi, LibState { module: m, ctx });
         Ok(())
@@ -4765,7 +4795,12 @@ mod tests {
             has_main: true,
             embedded: true,
         });
-        let mut ctx = LowerCtx::new(scope, Fresh::with_prefix("test"), Rc::new(BTreeMap::new()));
+        let mut ctx = LowerCtx::new(
+            scope,
+            Fresh::with_prefix("test"),
+            Rc::new(BTreeMap::new()),
+            &cst,
+        );
         ctx.lower_program(&cst, false).expect("lower");
         format!("{:?}", ctx.funcs)
     }
@@ -4802,7 +4837,6 @@ mod tests {
             has_main: false,
             embedded: false,
         });
-        let mut ctx = LowerCtx::new(scope, Fresh::with_prefix("test"), Rc::new(BTreeMap::new()));
         let node = CstNode {
             kind: "OpExpr".to_owned(),
             label: None,
@@ -4822,6 +4856,12 @@ mod tests {
             text: String::new(),
             children: Vec::new(),
         };
+        let mut ctx = LowerCtx::new(
+            scope,
+            Fresh::with_prefix("test"),
+            Rc::new(BTreeMap::new()),
+            &node,
+        );
         let l = TypedExpr::scalar(int(1));
         let r = TypedExpr::scalar(int(2));
         let mut err = None;
