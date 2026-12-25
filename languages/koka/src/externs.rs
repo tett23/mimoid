@@ -14,7 +14,9 @@ use mimoid_lang_common::ir::{
     rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
-pub(crate) use mimoid_lang_common::ir::{and, bind, p1, p2};
+pub(crate) use mimoid_lang_common::ir::{and, bind, cell, get, p1, p2, seq, set};
+pub(crate) use mimoid_lang_common::utf8::byte_at;
+use mimoid_lang_common::utf8::{count_chars, for_chars, utf8_decode, utf8_len};
 
 /// Builds the body of an `extern` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
@@ -35,31 +37,6 @@ pub(crate) fn not(x: FrontendExpr) -> FrontendExpr {
 
 pub(crate) fn or(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     if_else(x, bool_lit(true), y)
-}
-
-pub(crate) fn get(cell: &str) -> FrontendExpr {
-    p1(PrimOp::RefGet, var(cell))
-}
-
-pub(crate) fn set(cell: &str, v: FrontendExpr) -> FrontendExpr {
-    p2(PrimOp::RefSet, var(cell), v)
-}
-
-/// `e1; e2; ...; last`.
-pub(crate) fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr {
-    es.into_iter().rev().fold(last, |acc, e| {
-        let n = f.fresh("_s");
-        let_in(n, e, acc)
-    })
-}
-
-/// A fresh mutable cell with `init`.
-pub(crate) fn cell(
-    f: &mut Fresh,
-    init: FrontendExpr,
-    body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    bind(f, p1(PrimOp::RefNew, init), body)
 }
 
 pub(crate) fn tuple2(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
@@ -324,109 +301,6 @@ pub(crate) fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr
 }
 
 // ---- strings ------------------------------------------------------------------------
-
-pub(crate) fn byte_at(s: &str, i: FrontendExpr) -> FrontendExpr {
-    p2(PrimOp::StrByteAt, var(s), i)
-}
-
-/// The number of bytes of the UTF-8 sequence that starts with byte `b`.
-fn utf8_len(b: FrontendExpr) -> FrontendExpr {
-    if_else(
-        p2(PrimOp::Lt, b.clone(), int(0xC0)),
-        int(1),
-        if_else(
-            p2(PrimOp::Lt, b.clone(), int(0xE0)),
-            int(2),
-            if_else(p2(PrimOp::Lt, b, int(0xF0)), int(3), int(4)),
-        ),
-    )
-}
-
-/// The code point that starts at byte `i` of `s`, whose sequence has `n` bytes.
-fn utf8_decode(f: &mut Fresh, s: &str, i: &str, n: &str) -> FrontendExpr {
-    let cont = |k: i64| {
-        p2(
-            PrimOp::BitAnd,
-            byte_at(s, p2(PrimOp::Add, var(i), int(k))),
-            int(0x3F),
-        )
-    };
-    let sh = |e: FrontendExpr, k: i64| p2(PrimOp::Shl, e, int(k));
-    let or_ = |x: FrontendExpr, y: FrontendExpr| p2(PrimOp::BitOr, x, y);
-    bind(f, byte_at(s, var(i)), |_, b0| {
-        if_else(
-            p2(PrimOp::Eq, var(n), int(1)),
-            var(b0),
-            if_else(
-                p2(PrimOp::Eq, var(n), int(2)),
-                or_(sh(p2(PrimOp::BitAnd, var(b0), int(0x1F)), 6), cont(1)),
-                if_else(
-                    p2(PrimOp::Eq, var(n), int(3)),
-                    or_(
-                        or_(
-                            sh(p2(PrimOp::BitAnd, var(b0), int(0x0F)), 12),
-                            sh(cont(1), 6),
-                        ),
-                        cont(2),
-                    ),
-                    or_(
-                        or_(
-                            or_(
-                                sh(p2(PrimOp::BitAnd, var(b0), int(0x07)), 18),
-                                sh(cont(1), 12),
-                            ),
-                            sh(cont(2), 6),
-                        ),
-                        cont(3),
-                    ),
-                ),
-            ),
-        )
-    })
-}
-
-/// Visit the code points of `s` from byte `from` to byte `to`: `step(f, cp)` for each.
-fn for_chars(
-    f: &mut Fresh,
-    s: &str,
-    from: FrontendExpr,
-    to: FrontendExpr,
-    step: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    cell(f, from, |f, i| {
-        bind(f, to, |f, end| {
-            let n = f.fresh("_n");
-            let ivar = f.fresh("_i");
-            let cp = f.fresh("_cp");
-            let decode = utf8_decode(f, s, &ivar, &n);
-            let body = step(f, &cp);
-            let inner = let_in(
-                ivar.clone(),
-                get(i),
-                let_in(
-                    n.clone(),
-                    utf8_len(byte_at(s, var(&ivar))),
-                    let_in(
-                        cp,
-                        decode,
-                        seq(f, vec![body], set(i, p2(PrimOp::Add, var(&ivar), var(&n)))),
-                    ),
-                ),
-            );
-            while_loop(p2(PrimOp::Lt, get(i), var(end)), inner)
-        })
-    })
-}
-
-/// The number of code points of `s` between bytes `from` and `to`.
-fn count_chars(f: &mut Fresh, s: &str, from: FrontendExpr, to: FrontendExpr) -> FrontendExpr {
-    cell(f, int(0), |f, c| {
-        let lp = for_chars(f, s, from, to, |_, _| {
-            set(c, p2(PrimOp::Add, get(c), int(1)))
-        });
-        seq(f, vec![lp], get(c))
-    })
-}
 
 /// The code points of `s` as a vector (`kk_string_to_chars`).
 fn string_to_vector(f: &mut Fresh, s: FrontendExpr) -> FrontendExpr {

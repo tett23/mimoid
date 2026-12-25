@@ -347,33 +347,6 @@ impl LowerCtx {
         self.of_exact(Prim::Nat, exact::ex(P::Sub, x, y))
     }
 
-    /// The character of the string `s` at the position `i`. A position outside the string stops
-    /// the program, as in Idris 2.
-    pub(super) fn char_at(&mut self, s: FrontendExpr, i: FrontendExpr) -> FrontendExpr {
-        let (sv, iv) = (self.fresh.fresh("_s"), self.fresh.fresh("_i"));
-        let shown = self.show_string(var(&sv));
-        let message = [
-            str_lit("Exception in string-ref: "),
-            p1(P::IntToStr, var(&iv)),
-            str_lit(" is not a valid index for "),
-            shown,
-            str_lit("\n"),
-        ]
-        .into_iter()
-        .reduce(|x, y| p2(P::Append, x, y))
-        .expect("the message has parts");
-        let inside = and(
-            p2(P::Ge, var(&iv), int(0)),
-            p2(P::Lt, var(&iv), p1(P::StrLen, var(&sv))),
-        );
-        let body = if_else(
-            inside,
-            p2(P::StrByteAt, var(&sv), var(&iv)),
-            FrontendExpr::Throw(Box::new(message)),
-        );
-        let_in(&sv, s, let_in(&iv, i, body))
-    }
-
     /// The comparison `op` of two values of the type `ty`; a type without a name here has 64-bit
     /// integers.
     pub(super) fn compare(
