@@ -4,11 +4,14 @@
 use crate::externs::{EXIT, OPEN_OUT, PREDEF_EXCEPTIONS, PUT_STDERR, predef_exception};
 use crate::files::{DO_AT_EXIT, module_of};
 use crate::lower::{TAG_TUPLE3, builtin_ctors, flat_items, module_externs, nested_structs};
-use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
+use mimoid::frontend_ir::{
+    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect,
+    FrontendValType, PrimOp,
+};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::ir::{
     Fresh, app, case_expr, host_call, if_else, int, let_in, make_mimoid_entry, make_module, prim,
-    rt_hput_bytes_host_effect, simple_fn, str_lit, try_catch, unit, var,
+    rt_host_effect, simple_fn, str_lit, try_catch, unit, var,
 };
 use mimoid_lang_common::names::{ModulePath, generated_symbol, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -91,9 +94,9 @@ pub(crate) fn add_functions(sources: &[SourceText], mods: &mut Vec<FrontendCoreM
     let put = simple_fn(PUT_STDERR, false, vec!["s".to_owned()], body);
     let mut output = make_module("ocaml", builtin_ctors(), vec![put]);
     let mut ending = make_module("ocaml", builtin_ctors(), ending(&shapes, &at_exit));
-    ending.host_effects.push(rt_hput_bytes_host_effect());
+    ending.host_effects.push(write_effect());
     if writes {
-        output.host_effects.push(rt_hput_bytes_host_effect());
+        output.host_effects.push(write_effect());
     }
     mods.extend([ending, output]);
 }
@@ -104,6 +107,16 @@ pub(crate) fn remove_entry(mods: &mut Vec<FrontendCoreModule>) {
     for m in mods {
         m.funcs.retain(|f| f.name != "mimoid_entry");
     }
+}
+
+/// The effect that writes the bytes of a string to a descriptor.
+fn write_effect() -> FrontendHostEffect {
+    let params = [
+        FrontendValType::Scalar,
+        FrontendValType::HeapPtr,
+        FrontendValType::Scalar,
+    ];
+    rt_host_effect("rt_hput_bytes", &params)
 }
 
 fn to_stderr(s: &str) -> FrontendExpr {
