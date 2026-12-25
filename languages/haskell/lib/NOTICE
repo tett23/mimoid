@@ -18,6 +18,8 @@ kept here:
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
   Data/Bifunctor.hs      the instances for tuples
   Data/Proxy.hs          the instances of Proxy
+  Data/Monoid.hs, Data/Semigroup.hs, GHC/Internal/Data/Semigroup/Internal.hs
+                         the instances, stimesMonoid, cycle1, mtimesDefault
   Data/Void.hs           the instance of Semigroup
   Data/Functor/Identity.hs, Data/Functor/Const.hs, Data/Ord.hs, Data/Tuple.hs
                          the instances
@@ -25,8 +27,10 @@ kept here:
   Foreign/C/Error.hs     throwErrnoIfRetry
 
 The following modules are those of base 4.20.2.0, with fewer comments and other imports
-(ADR 0200):
+(ADR 0197, ADR 0200):
 
+  Data/Bifoldable.hs
+  Data/Bitraversable.hs
   Data/Foldable1.hs
   Data/List/NonEmpty.hs
 

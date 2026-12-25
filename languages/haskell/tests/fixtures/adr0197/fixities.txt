@@ -72,7 +72,9 @@ Control.Monad.State.Strict
 Data.Array
 Data.Array.Byte
 Data.Array.Unboxed
+Data.Bifoldable
 Data.Bifunctor
+Data.Bitraversable
 Data.Bits
 Data.Bits !<<. infixl 8
 Data.Bits !>>. infixl 8
@@ -234,6 +236,7 @@ GHC.Exts seq infixr 0
 GHC.Exts ~ infix 4
 GHC.Exts ~~ infix 4
 GHC.Int
+GHC.Internal.Data.Semigroup.Internal
 GHC.Word
 GHC.ForeignPtr
 GHC.Foreign

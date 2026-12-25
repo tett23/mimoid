@@ -316,6 +316,16 @@ fn adr0197_a1_wrappers() {
     );
 }
 
+/// The wrappers of `Data.Monoid` and `Data.Semigroup`, and the classes of types of two arguments.
+#[test]
+fn adr0197_a1_monoids() {
+    assert_matches_ghc(
+        "monoids",
+        include_str!("fixtures/adr0197/monoids.hs"),
+        include_str!("fixtures/adr0197/monoids.txt"),
+    );
+}
+
 /// The functions of `Numeric` on integers.
 #[test]
 fn adr0197_a1_numeric() {
