@@ -21,8 +21,8 @@ let bits () =
   printfn "%d" (200uy >>> 3)
   printfn "%d" (100y <<< 1)
   printfn "%d" (~~~1us)
-  printfn "%d" (4294967295u >>> 28)
-  printfn "%d" (2147483649u <<< 1)
+  printfn "%d" (0xFFFFFFFFu >>> 28)
+  printfn "%d" (0x80000001u <<< 1)
   printfn "%d" (List.fold (|||) 0 [ 1; 2; 4 ])
   printfn "%d" (List.fold (^^^) 5 [ 1; 4 ])
 

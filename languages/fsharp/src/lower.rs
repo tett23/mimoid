@@ -1,5 +1,6 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
+use crate::number::{Number, Value};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
@@ -1708,6 +1709,9 @@ impl LowerCtx {
         if tname.is_empty() {
             return Ok(());
         }
+        for constant in td.find_all("SConst") {
+            lower_sconst(constant)?;
+        }
         let Some(info) = self.type_infos.get(&tname).cloned() else {
             return Ok(());
         };
@@ -2880,6 +2884,9 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        for op_n in node.child_rules("OrOp") {
+            self.check_not_redefined(op_n, env)?;
+        }
         let items = node.child_rules("AndExpr");
         let mut cur = self.lower_and_expr(items[0], env, scope)?;
         for rhs in items.into_iter().skip(1) {
@@ -2895,6 +2902,9 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        for op_n in node.child_rules("AndOp") {
+            self.check_not_redefined(op_n, env)?;
+        }
         let items = node.child_rules("CompareExpr");
         let mut cur = self.lower_compare_expr(items[0], env, scope)?;
         for rhs in items.into_iter().skip(1) {
@@ -3081,7 +3091,26 @@ impl LowerCtx {
         let ae = node
             .child_rule("AddExpr")
             .ok_or("TypeTestExpr missing AddExpr")?;
-        self.lower_add_expr(ae, env, scope)
+        let mut value = self.lower_add_expr(ae, env, scope)?;
+        for target in node.child_rules("AppType") {
+            value = self.type_test(value, target)?;
+        }
+        Ok(value)
+    }
+
+    /// `x :? T`. A value does not have its type at run time, so the test has a result only when
+    /// `T`, a class whose values are not `null`, is the type that the inference gives `x`.
+    fn type_test(&mut self, x: TypedExpr, target: &CstNode) -> Result<TypedExpr, String> {
+        let known = x.ty.is_some() && self.type_at(target) == x.ty;
+        if !known {
+            let why = format!(
+                "unsupported type test `:? {}`: the type of the value is not known at compile time",
+                target.collect_text().trim()
+            );
+            return Err(error_at(target, &why));
+        }
+        let value = self.fresh.fresh("_tested");
+        Ok(TypedExpr::scalar(let_in(value, x.expr, bool_lit(true))))
     }
 
     fn lower_add_expr_untyped(
@@ -3147,6 +3176,9 @@ impl LowerCtx {
         if let Some(op_n) = node.child_rule("PrefixOp")
             && let Some(inner) = node.child_rule("PrefixExpr")
         {
+            if let Some(constant) = Self::negative_constant(op_n, inner) {
+                return constant;
+            }
             let operand = self.lower_prefix_expr(inner, env, scope)?;
             return self.prefix_operator(op_n, operand, env, scope);
         }
@@ -4155,11 +4187,15 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let inner = self.lower_atomic(an.child_rule("Atomic").unwrap(), env, scope)?;
-        if let Some(op_n) = an.child_rule("AdjacentPrefixOp") {
-            return self.prefix_operator(op_n, inner, env, scope);
+        let atomic = an.child_rule("Atomic").ok_or("ArgExpr missing Atomic")?;
+        let Some(op_n) = an.child_rule("AdjacentPrefixOp") else {
+            return self.lower_atomic(atomic, env, scope);
+        };
+        if let Some(constant) = Self::negative_constant(op_n, atomic) {
+            return constant;
         }
-        Ok(inner)
+        let operand = self.lower_atomic(atomic, env, scope)?;
+        self.prefix_operator(op_n, operand, env, scope)
     }
 
     fn lower_app_head(
@@ -5099,7 +5135,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<FrontendExpr, String> {
         if let Some(sc) = ap.child_rule("SConst") {
-            return Ok(lower_const_text(&sc.collect_text())?.expr);
+            return Ok(lower_sconst(sc)?.expr);
         }
         let Some(li) = ap.child_rule("LongIdent") else {
             return Err(unsupported_active_pattern(ap, ap.collect_text().trim()));
@@ -5251,11 +5287,7 @@ impl LowerCtx {
             return self.lower_pattern(p);
         }
         if let Some(sc) = ap.child_rule("SConst") {
-            let te = if let Some(c) = sc.child_rule("Const") {
-                lower_const(c)?
-            } else {
-                lower_const_text(&sc.collect_text())?
-            };
+            let te = lower_sconst(sc)?;
             return Ok(match &te.expr {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
@@ -5534,86 +5566,38 @@ fn lower_const(c: &CstNode) -> Result<TypedExpr, String> {
         };
         return Ok(TypedExpr::string(str_lit(decoded)));
     }
-    lower_const_text(&c.collect_text())
+    lower_const_text(&c.collect_text()).map_err(|why| error_at(c, &why))
 }
 
+/// The constant that `raw` is: a number with its sign, `true`, `false` or `null`. The error does
+/// not say where the constant is.
 fn lower_const_text(raw: &str) -> Result<TypedExpr, String> {
     let t = raw.trim();
-    if t == "true" {
-        return Ok(TypedExpr::scalar(bool_lit(true)));
+    match t {
+        "true" => return Ok(TypedExpr::scalar(bool_lit(true))),
+        "false" => return Ok(TypedExpr::scalar(bool_lit(false))),
+        "null" => return Ok(TypedExpr::scalar(int(0))),
+        _ => {}
     }
-    if t == "false" {
-        return Ok(TypedExpr::scalar(bool_lit(false)));
+    Number::parse(t)
+        .ok_or_else(|| format!("unsupported constant `{t}`"))?
+        .value()
+        .map(number)
+}
+
+fn number(value: Value) -> TypedExpr {
+    match value {
+        Value::Integer(n) => TypedExpr::scalar(int(n)),
+        Value::Real(x) => TypedExpr::float(float_lit(x)),
     }
-    if t == "null" {
-        return Ok(TypedExpr::scalar(int(0)));
+}
+
+/// A constant of a pattern or of an enumeration, whose number may have a sign.
+fn lower_sconst(sc: &CstNode) -> Result<TypedExpr, String> {
+    match sc.child_rule("Const") {
+        Some(c) if c.span.start == sc.span.start => lower_const(c),
+        _ => lower_const_text(&sc.collect_text()).map_err(|why| error_at(sc, &why)),
     }
-    let neg = t.starts_with('-');
-    let body = t
-        .strip_prefix('-')
-        .or_else(|| t.strip_prefix('+'))
-        .unwrap_or(t);
-    let clean: String = body
-        .chars()
-        .filter(|c| {
-            *c != '_' && !c.is_ascii_alphabetic()
-                || *c == 'e'
-                || *c == 'E'
-                || *c == 'x'
-                || *c == 'X'
-                || *c == 'b'
-                || *c == 'B'
-                || *c == 'o'
-                || *c == 'O'
-        })
-        .collect();
-    if body.contains('.')
-        || ((body.contains('e') || body.contains('E'))
-            && !body.starts_with("0x")
-            && !body.starts_with("0X"))
-    {
-        let flt_clean: String = body
-            .chars()
-            .filter(|c| *c != '_' && !matches!(c, 'f' | 'F' | 'd' | 'D' | 'm' | 'M'))
-            .collect();
-        let v: f64 = flt_clean
-            .parse()
-            .map_err(|e| format!("bad F# float '{t}': {e}"))?;
-        return Ok(TypedExpr::float(float_lit(if neg { -v } else { v })));
-    }
-    let decimal = !body.starts_with("0x") && !body.starts_with("0X");
-    if decimal && let Some(digits) = body.strip_suffix(['f', 'F']) {
-        // `1f` is a number of the type `float32`.
-        let v: f64 = digits
-            .replace('_', "")
-            .parse()
-            .map_err(|e| format!("bad F# float '{t}': {e}"))?;
-        return Ok(TypedExpr::float(float_lit(if neg { -v } else { v })));
-    }
-    let int_clean: String = clean
-        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
-        .to_owned();
-    let v = if let Some(h) = int_clean
-        .strip_prefix("0x")
-        .or_else(|| int_clean.strip_prefix("0X"))
-    {
-        i64::from_str_radix(h, 16).map_err(|e| format!("bad F# hex '{t}': {e}"))?
-    } else if let Some(o) = int_clean
-        .strip_prefix("0o")
-        .or_else(|| int_clean.strip_prefix("0O"))
-    {
-        i64::from_str_radix(o, 8).map_err(|e| format!("bad F# oct '{t}': {e}"))?
-    } else if let Some(b) = int_clean
-        .strip_prefix("0b")
-        .or_else(|| int_clean.strip_prefix("0B"))
-    {
-        i64::from_str_radix(b, 2).map_err(|e| format!("bad F# bin '{t}': {e}"))?
-    } else {
-        int_clean
-            .parse::<i64>()
-            .map_err(|e| format!("bad F# int '{t}': {e}"))?
-    };
-    Ok(TypedExpr::scalar(int(if neg { -v } else { v })))
 }
 
 pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
@@ -5676,12 +5660,7 @@ fn expr_to_literal(expr: &FrontendExpr) -> Option<LiteralValue> {
 }
 
 fn eval_sconst_literal(sc: &CstNode) -> Option<LiteralValue> {
-    let te = if let Some(c) = sc.child_rule("Const") {
-        lower_const(c).ok()?
-    } else {
-        lower_const_text(&sc.collect_text()).ok()?
-    };
-    expr_to_literal(&te.expr)
+    expr_to_literal(&lower_sconst(sc).ok()?.expr)
 }
 
 fn eval_literal_block(blk: &CstNode) -> Option<LiteralValue> {
