@@ -120,6 +120,8 @@ struct TypeDef {
     /// The types of the members: a property has its type, a method is a function of its
     /// arguments. An overloaded member has an undetermined type.
     members: BTreeMap<String, Scheme>,
+    /// The types of the type parameters that the heads of the members write, in order (ADR 0326).
+    written: BTreeMap<String, Vec<Ty>>,
     base: Option<Ty>,
     /// The type has the attribute `AllowNullLiteral`.
     allows_null: bool,
@@ -135,10 +137,34 @@ enum Kind {
     Class,
 }
 
+/// The names of the variables in `types`.
+fn names_of(types: &[Ty]) -> impl Iterator<Item = String> + '_ {
+    types.iter().filter_map(|t| match t {
+        Ty::Var(name) => Some(name.to_string()),
+        _ => None,
+    })
+}
+
+/// The first `count` parameters of the function type `ty`, and the rest.
+fn split_written(ty: Ty, count: usize) -> (Vec<Ty>, Ty) {
+    let mut params = Vec::with_capacity(count);
+    let mut rest = ty;
+    while params.len() < count {
+        let Ty::Pi { dom, cod, .. } = rest else {
+            break;
+        };
+        params.push(*dom);
+        rest = *cod;
+    }
+    (params, rest)
+}
+
 /// The types that a file declares: of its values by symbol, and its types by path.
 #[derive(Debug, Clone, Default)]
 struct FileTypes {
     values: BTreeMap<String, Scheme>,
+    /// The types of the type parameters that the heads of the functions write, in order.
+    written: BTreeMap<String, Vec<Ty>>,
     types: BTreeMap<String, TypeDef>,
     data: BTreeMap<String, DataType>,
 }
@@ -146,6 +172,7 @@ struct FileTypes {
 impl FileTypes {
     fn extend(&mut self, other: FileTypes) {
         self.values.extend(other.values);
+        self.written.extend(other.written);
         self.types.extend(other.types);
         self.data.extend(other.data);
     }
@@ -159,6 +186,10 @@ struct Known<'a> {
 }
 
 impl Known<'_> {
+    fn written(&self, sym: &str) -> &[Ty] {
+        self.inputs.written.get(sym).map_or(&[], Vec::as_slice)
+    }
+
     fn value(&self, sym: &str) -> Option<&Scheme> {
         self.inputs
             .values
@@ -239,6 +270,12 @@ impl<'a> Infer<'a> {
 
     fn value(&self, sym: &str) -> Option<&Scheme> {
         self.file.values.get(sym).or_else(|| self.known.value(sym))
+    }
+
+    /// The types of the type parameters that the definition of `sym` writes.
+    fn written(&self, sym: &str) -> &[Ty] {
+        let own = self.file.written.get(sym).map(Vec::as_slice);
+        own.unwrap_or_else(|| self.known.written(sym))
     }
 
     fn type_def(&self, path: &str) -> Option<&TypeDef> {
@@ -410,6 +447,80 @@ impl<'a> Infer<'a> {
             }
         }
         Scheme::generalize(s, ty, &fixed.into_iter().collect::<BTreeSet<_>>())
+    }
+
+    /// The types for the type parameters `names` that the head at `node` writes. The annotations
+    /// of the definition name them. Only the operators of an `inline` function are chosen by the
+    /// types of its uses, so its parameters are types that the body may restrict.
+    fn declare_type_params(&mut self, node: &CstNode, names: &[String], inline: bool) -> Vec<Ty> {
+        let declare = |name: &String| {
+            let t = if inline {
+                self.s.fresh()
+            } else {
+                Ty::var(&format!("{name}@{}", node.span.start.offset))
+            };
+            self.type_vars.insert(name.clone(), t.clone());
+            t
+        };
+        names.iter().map(declare).collect()
+    }
+
+    /// Like [`Infer::generalize`], for a definition that writes the type parameters `written`.
+    /// Their types get the names of the variables of the scheme.
+    fn generalize_written(&mut self, ty: &Ty, written: &[Ty], inline: bool) -> (Scheme, Vec<Ty>) {
+        let whole = Ty::arrows(written.to_vec(), ty.clone());
+        let scheme = self.generalize(&whole, inline);
+        let (written, ty) = split_written(scheme.ty, written.len());
+        let mut vars = scheme.vars;
+        vars.extend(
+            names_of(&written)
+                .filter(|v| !vars.contains(v))
+                .collect::<Vec<_>>(),
+        );
+        (Scheme { vars, ty }, written)
+    }
+
+    /// The type of a use of `name`, whose definition has the type `scheme` and writes the type
+    /// parameters `written`. `args` are the expression and its type arguments.
+    fn instantiate(
+        &mut self,
+        name: &str,
+        scheme: &Scheme,
+        written: &[Ty],
+        args: Option<(&CstNode, &CstNode)>,
+    ) -> Ty {
+        if written.is_empty() {
+            return scheme.instantiate(&mut self.s);
+        }
+        // The definition may not be generalized yet.
+        let whole = Scheme {
+            vars: scheme.vars.clone(),
+            ty: Ty::arrows(written.to_vec(), self.s.apply(&scheme.ty)),
+        };
+        let whole = whole.instantiate(&mut self.s);
+        let (params, ty) = split_written(whole, written.len());
+        let Some((node, args)) = args else {
+            return ty;
+        };
+        let args = args.child_rule("TypeArgList");
+        let args = args.map(|a| a.child_rules("TypeArg")).unwrap_or_default();
+        if args.len() != written.len() {
+            let (takes, given) = (written.len(), args.len());
+            let plural = if takes == 1 { "" } else { "s" };
+            let verb = if given == 1 { "is" } else { "are" };
+            let (line, column) = (node.span.start.line, node.span.start.column);
+            self.table.errors.push(format!(
+                "{line}:{column}: `{name}` takes {takes} type argument{plural}, but {given} {verb} written"
+            ));
+            return Ty::Undetermined;
+        }
+        for (arg, param) in args.into_iter().zip(params) {
+            if let Some(t) = arg.child_rule("Type") {
+                let t = self.annotation(t);
+                self.same(node, &param, &t);
+            }
+        }
+        ty
     }
 
     /// Count an operation that is chosen by the type `ty`.
