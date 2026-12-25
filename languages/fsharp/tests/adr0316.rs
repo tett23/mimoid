@@ -1,6 +1,7 @@
 //! ADR 0316: an assignment changes the place that it names, for every name of the value.
 //!
-//! The expected output is that of F# 8 (`docs/adr/0316-assign-through-mutable-fields.md`).
+//! The expected output is that of .NET SDK 8.0.428 (`dotnet run`), except where a test says that
+//! the ADR decides otherwise.
 
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, PrimOp};
 use mimoid_fsharp::lower::FRONTEND;
@@ -131,9 +132,10 @@ let main _ =
   printfn "%b %b" (r = { A = 9; B = "b" }) (r < { A = 8; B = "c" })
   printfn "%A" { C = 1.5 }
   printfn "%b" (ref 1 = ref 1)
+  printfn "%A" (ref 5)
   0
 "#,
-        "1 9\nb9 one\ntrue false\n{ C = 1.5 }\ntrue\n",
+        "1 9\nb9 one\ntrue false\n{ C = 1.5 }\ntrue\n{ contents = 5 }\n",
     );
 }
 
@@ -246,6 +248,11 @@ fn adr0316_i6_unknown_targets_are_errors() {
     for (source, text) in cases {
         assert_error(&source, &target(text));
     }
+    // .NET writes the name of the type.
+    assert_error(
+        "module Main\nlet f (r: int ref) = §string r",
+        "unsupported `string` of the type `ref int`",
+    );
     // Another type has the field, so only the value tells that the place is unknown.
     let source = format!(
         "module Main\n{struct_p}type R = {{ mutable X: int; Y: int }}\nlet make () : P = {{ X = 1 }}\n\
@@ -344,6 +351,8 @@ let main _ =
     }
 }
 
+/// .NET computes the values of a `module rec` when they are first read, and writes `later`. The
+/// ADR stops here instead.
 #[test]
 fn adr0316_i7_a_value_that_is_not_computed_stops() {
     let source = r#"module rec Main
@@ -368,13 +377,37 @@ let main _ = first
     );
 }
 
-/// A slice that does not fit writes nothing.
 #[test]
 fn adr0316_a1_programs_print_as_in_the_reference() {
     assert_prints(
         r#"module Main
 
 type R = { mutable Xs: int[] }
+
+[<EntryPoint>]
+let main _ =
+  let a = [| 1; 2; 3; 4 |]
+  a.[1..2] <- [| 8; 9 |]
+  a.[2..1] <- [| 5 |]
+  printfn "%d %d %d %d" a.[0] a.[1] a.[2] a.[3]
+  let r = { Xs = [| 3; 4 |] }
+  r.Xs.[0] <- 5
+  let nested = [| [| 1 |]; [| 7 |] |]
+  nested.[1].[0] <- 5
+  printfn "%d %d" r.Xs.[0] nested.[1].[0]
+  0
+"#,
+        "1 8 9 4\n5 5\n",
+    );
+}
+
+/// A slice that does not fit writes nothing, and a slice of the same array is the one before the
+/// write. ADR 0316 decides both: .NET SDK 8.0.428 writes the items one by one, prints
+/// `1 1 1 1` for the second line, and has written `5 6 5 6` at the end.
+#[test]
+fn adr0316_i6_slices_are_written_as_a_whole_or_not() {
+    assert_prints(
+        r#"module Main
 
 let show (a: int[]) = printfn "%d %d %d %d" a.[0] a.[1] a.[2] a.[3]
 
@@ -386,24 +419,16 @@ let attempt f =
 
 [<EntryPoint>]
 let main _ =
-  let a = [| 1; 2; 3; 4 |]
-  a.[1..2] <- [| 8; 9 |]
+  let a = [| 1; 8; 9; 4 |]
   show a
   a.[1..3] <- a
-  show a
-  a.[2..1] <- [| 5 |]
   show a
   attempt (fun () -> a.[0..2] <- [| 5; 6 |])
   attempt (fun () -> a.[2..4] <- [| 5; 6; 7 |])
   show a
-  let r = { Xs = [| 3; 4 |] }
-  r.Xs.[0] <- 5
-  let nested = [| [| 1 |]; [| 7 |] |]
-  nested.[1].[0] <- 5
-  printfn "%d %d" r.Xs.[0] nested.[1].[0]
   0
 "#,
-        "1 8 9 4\n1 1 8 9\n1 1 8 9\nfailed\nfailed\n1 1 8 9\n5 5\n",
+        "1 8 9 4\n1 1 8 9\nfailed\nfailed\n1 1 8 9\n",
     );
 }
 

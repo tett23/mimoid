@@ -116,8 +116,8 @@ fn patterns_take_the_values_of_the_specification() {
 #[test]
 fn patterns_that_are_not_matched_are_errors() {
     assert_error(
-        "type R = { X: int }\nlet f r = match r with { X = 1 } -> 1 | _ -> 2",
-        "Main.fs:3:24: unsupported pattern `{X=1}`",
+        "type R = { X: int }\nlet f r = match r with { Y = 1 } -> 1 | _ -> 2",
+        "Main.fs:3:24: no record type has all these fields",
     );
     assert_error(
         "[<Literal>]\nlet A = 1 + 2\nlet f x = match x with A -> 1 | _ -> 2",
@@ -201,7 +201,7 @@ fn undefined_operators_are_errors() {
         "let f x = x |||> x",
         "Main.fs:2:13: unresolved name `(|||>)`",
     );
-    assert_error("let f x = !x", "Main.fs:2:11: unresolved name `(!)`");
+    assert_error("let f x = !!x", "Main.fs:2:11: unresolved name `(!!)`");
     assert_error(
         "let f x = x +. 1\nlet (+.) a b = a - b",
         "Main.fs:2:13: unresolved name `(+.)`",
