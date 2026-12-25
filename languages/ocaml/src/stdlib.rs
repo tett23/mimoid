@@ -143,7 +143,15 @@ pub(crate) const PRINTF: &str = "Mimoid_printf";
 pub(crate) const MORE_LABELS: &str = "MoreLabels";
 
 /// The primitives that call the functions of `PRINTF`.
-const PRINTF_PRIMITIVES: [&str; 2] = ["\"caml_format_float\"", "\"caml_hexstring_of_float\""];
+const PRINTF_PRIMITIVES: [&str; 7] = [
+    "\"caml_format_float\"",
+    "\"caml_hexstring_of_float\"",
+    "\"caml_int_of_string\"",
+    "\"caml_int32_of_string\"",
+    "\"caml_int64_of_string\"",
+    "\"caml_nativeint_of_string\"",
+    "\"caml_float_of_string\"",
+];
 
 /// The input index the names of library module `i` are generated with.
 pub(crate) fn input_index(i: usize) -> usize {

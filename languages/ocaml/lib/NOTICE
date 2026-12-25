@@ -26,7 +26,9 @@ Changed: languages/ocaml/src/mimoid_printf.ml is not a copy. It was written for
 mimoid on 2026-12-24 (docs/adr/0256) from functions of stdlib/camlinternalFormat.ml
 (fix_padding, fix_int_precision, transform_int_alt, string_to_caml_string,
 format_caml_char, convert_float), stdlib/bytes.ml and stdlib/char.ml (escaped) and
-runtime/floats.c (caml_hexstring_of_float) of the same commit. It is under the
+runtime/floats.c (caml_hexstring_of_float) of the same commit. On 2026-12-25
+(docs/adr/0312) functions that follow runtime/ints.c (parse_intnat) and
+runtime/floats.c (caml_float_of_string, caml_float_of_hex) were added. It is under the
 same license, with the copyright notices at its top.
 
 Generated: mimoid-ocaml also embeds languages/ocaml/src/stdlib_meta.bin, a table
