@@ -255,6 +255,47 @@ fun main()
 }
 
 #[test]
+fn adr0327_a4_replace_all_replaces_from_the_left() {
+    assert_prints(
+        r#"fun p(s : string)
+  println("[" ++ s ++ "]")
+fun main()
+  p("abcabc".replace-all("b", "XY"))
+  p("abcabc".replace-all("bc", ""))
+  p("aaaaa".replace-all("aa", "b"))
+  p("aaa".replace-all("a", "aa"))
+  p("".replace-all("a", "b"))
+  p("".replace-all("", "b"))
+  p("abc".replace-all("", "-"))
+  p("aé😀b".replace-all("é", "日本"))
+  p("aé😀b".replace-all("", "-"))
+  p("abc".replace-all("abcd", "x"))
+  p("abc".replace-all("abc", "x"))
+  p("abc".replace-all("abc", ""))
+  p("abc".replace-all("x", "y"))
+  p("a.b.c".replace-all(".", "$&"))
+  p("dddd".replace-all("dd", "d").replace-all("dd", "ddd"))
+"#,
+        r#"[aXYcaXYc]
+[aa]
+[bba]
+[aaaaaa]
+[]
+[]
+[abc]
+[a日本😀b]
+[aé😀b]
+[abc]
+[x]
+[]
+[abc]
+[a$&b$&c]
+[ddd]
+"#,
+    );
+}
+
+#[test]
 fn adr0327_i6_errors() {
     for (statement, error) in [
         (

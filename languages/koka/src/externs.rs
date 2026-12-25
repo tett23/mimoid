@@ -605,6 +605,28 @@ fn split(f: &mut Fresh, s: FrontendExpr, sep: FrontendExpr) -> FrontendExpr {
     })
 }
 
+/// `s` with `with` in the places of `pattern`, from the left. An empty `pattern` is in no place
+/// (`kk_string_replace_all`).
+fn replace_all(
+    f: &mut Fresh,
+    s: FrontendExpr,
+    pattern: FrontendExpr,
+    with: FrontendExpr,
+) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        bind(f, pattern, |f, pattern| {
+            bind(f, with, |f, with| {
+                let parts = split(f, var(s), var(pattern));
+                if_else(
+                    p2(PrimOp::Eq, p1(PrimOp::StrLen, var(pattern)), int(0)),
+                    var(s),
+                    vector_join(f, parts, Some(var(with))),
+                )
+            })
+        })
+    })
+}
+
 /// Run `step` with the start and the end of each `sep` in `s`, from the left. An empty `sep` is
 /// between any two characters.
 fn for_cuts(
@@ -1399,6 +1421,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         },
         "std/core/string/vector" => |f, x| string_to_vector(f, a(x, 0)),
         "std/core/string/splitv" => |f, x| split(f, a(x, 0), a(x, 1)),
+        "std/core/string/replace-all" => |f, x| replace_all(f, a(x, 0), a(x, 1), a(x, 2)),
         "std/core/string/list" => |f, x| string_to_list(f, a(x, 0)),
         "std/core/string/listchar/string" => |f, x| list_to_string(f, a(x, 0)),
         "std/core/string/(==)" => |_, x| p2(P::StrEq, a(x, 0), a(x, 1)),
