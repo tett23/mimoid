@@ -613,8 +613,8 @@ impl Splitter<'_> {
                 && self.ins[i].split
                 && let Some((_, n)) = self.dispatch_at(i)
             {
-                for k in i + 1..=i + n {
-                    self.ins[k].split = true;
+                for block in &mut self.ins[i + 1..=i + n] {
+                    block.split = true;
                 }
             }
         }
