@@ -512,6 +512,18 @@ let () =
     );
 }
 
+/// The parameters are not boxed, because every call passes an integer, or a float.
+#[test]
+fn adr0286_i1_parameters_that_are_not_boxed() {
+    assert_prints(
+        r#"let rec sum i n acc = if i > n then acc else sum (i + 1) n (acc + i)
+let rec up x y = if x < y then up (x +. 1.0) y else x
+let () = print_int (sum 1 10 0); print_int (int_of_float (up 0.5 3.0))
+"#,
+        "553",
+    );
+}
+
 #[test]
 fn adr0286_i11_floats_whose_type_is_not_known() {
     assert_prints(
