@@ -1939,6 +1939,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
+`std/os/path` の `partsep` は `/`、`pathsep` は `:` で、`realpath`、`cwd`、`homedir`、`tempdir`、`app-path` の `extern` は表に無い。
 表に無い `extern` もコンパイルでき、呼ばなければ何も起きない。
 呼ぶと、`` unsupported extern `<名前>` `` の行を標準出力に書き、`__unsupported` で止まる（[ADR 0107](adr/0107-ocaml-koka-external-decl-lowering.md)、[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
 `try` と `finally` のハンドラーは実行しない。

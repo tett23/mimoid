@@ -443,6 +443,31 @@ fn index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
     })
 }
 
+/// The last byte index of `sub` in `s`, or `-1`. For an empty `sub`, it is the index of the last
+/// byte of `s` (`kk_string_last_index_of1`).
+fn last_index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        bind(f, sub, |f, sub| {
+            let len = |v: &str| p1(PrimOp::StrLen, var(v));
+            let start = p2(PrimOp::Sub, len(s), len(sub));
+            let search = cell(f, start, |f, i| {
+                let miss = p2(PrimOp::Eq, matches_at(f, s, sub, get(i)), bool_lit(false));
+                let lp = while_loop(
+                    and(p2(PrimOp::Ge, get(i), int(0)), miss),
+                    set(i, p2(PrimOp::Sub, get(i), int(1))),
+                );
+                let found = if_else(p2(PrimOp::Lt, get(i), int(0)), int(-1), get(i));
+                seq(f, vec![lp], found)
+            });
+            if_else(
+                p2(PrimOp::Eq, len(sub), int(0)),
+                p2(PrimOp::Sub, len(s), int(1)),
+                search,
+            )
+        })
+    })
+}
+
 /// The parts of `s` between the places of `sep` as a vector, or its characters when `sep` is
 /// empty (`kk_string_splitv`).
 fn split(f: &mut Fresh, s: FrontendExpr, sep: FrontendExpr) -> FrontendExpr {
@@ -1407,6 +1432,9 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             })
         },
         "std/core/sslice/xindex-of" => |f, x| p2(P::Add, index_of(f, a(x, 0), a(x, 1)), int(1)),
+        "std/core/sslice/xlast-index-of" => {
+            |f, x| p2(P::Add, last_index_of(f, a(x, 0), a(x, 1)), int(1))
+        }
         "std/core/sslice/xstarts-with" => |f, x| {
             bind(f, a(x, 0), |f, s| {
                 bind(f, a(x, 1), |f, pre| matches_at(f, s, pre, int(0)))
@@ -1599,6 +1627,8 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         | "std/core/hnd/keep-yielding-final" => {
             |f, _| unsupported(f, "std/core/hnd: yielding is not supported")
         }
+        "std/os/path/partsep" => |_, _| str_lit("/"),
+        "std/os/path/pathsep" => |_, _| str_lit(":"),
         // Group 6: `std/core/console` through the host effect `rt_putstr` (ADR 0018).
         "std/core/console/xprintsln" => |f, x| rt_println(a(x, 0), f),
         "std/core/console/xprints" => |_, x| rt_putstr(a(x, 0)),
