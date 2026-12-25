@@ -664,7 +664,15 @@ pub fn finish_program(
         }
     }
 
-    if top_vals.is_empty() || !has_entry {
+    if !has_entry {
+        return Ok(mods);
+    }
+    for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
+        if f.name != "mimoid_entry" {
+            f.is_pub = false;
+        }
+    }
+    if top_vals.is_empty() {
         return Ok(mods);
     }
 
@@ -815,13 +823,31 @@ pub fn finish_program(
         entry.body = body;
     }
 
-    for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
-        if f.name != "mimoid_entry" {
-            f.is_pub = false;
-        }
-    }
+    retain_reachable(&mut mods);
 
     Ok(mods)
+}
+
+/// Remove the functions that `mimoid_entry` does not reach. The handlers of the values are only
+/// around the entry, so a function that reads a value and is never called has no handler.
+fn retain_reachable(mods: &mut [FrontendCoreModule]) {
+    let bodies: BTreeMap<&str, &FrontendExpr> = mods
+        .iter()
+        .flat_map(|m| &m.funcs)
+        .map(|f| (f.name.as_str(), &f.body))
+        .collect();
+    let mut reached = BTreeSet::new();
+    let mut names = BTreeSet::from(["mimoid_entry".to_owned()]);
+    while let Some(name) = names.pop_first() {
+        if let Some(body) = bodies.get(name.as_str())
+            && reached.insert(name)
+        {
+            collect_expr_refs(body, &mut names);
+        }
+    }
+    for m in mods {
+        m.funcs.retain(|f| reached.contains(&f.name));
+    }
 }
 
 fn topo_sort_inits(
