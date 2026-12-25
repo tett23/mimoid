@@ -18,28 +18,11 @@ const EFFECT: &str = "effect ask\n  ctl ask(n : int) : int\n\n";
 #[test]
 fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, at, rule) in [
+        ("  val x = _\n  println(2)\n", "5:11", "Atom"),
         (
-            "  val r = handle({ ask(1) })\n    ctl ask(n) resume(n)\n  println(r)\n",
-            "5:18",
-            "Block",
-        ),
-        (
-            "  with handle({ ask(1) })\n    ctl ask(n) resume(n)\n  1\n",
-            "5:3",
-            "WithStat",
-        ),
-        ("  val x = ({ 1 })\n  println(2)\n", "5:12", "Block"),
-        ("  println((val x = 1 in x))\n", "5:12", "ValExpr"),
-        (
-            "  val c = ctx Cons(1, hole)\n  println(2)\n",
-            "5:11",
-            "Atom",
-        ),
-        ("  with try fn(e) 1\n  2\n", "5:3", "WithStat"),
-        (
-            "  with x <- [1, 2].foreach\n  println(x)\n",
-            "5:3",
-            "WithStat",
+            "  with h <- named handler\n    ctl ask(n) resume(n)\n  println(1)\n",
+            "5:13",
+            "HandlerExpr",
         ),
     ] {
         let error = compile(&format!("{EFFECT}fun main()\n{body}")).expect_err(body);
@@ -54,12 +37,11 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
 #[test]
 fn adr0307_i1_a_pattern_without_a_lowering_is_an_error() {
     for (pattern, at, rule) in [
-        ("[]", "6:5", "PatAtom"),
-        ("[a, b]", "6:5", "PatAtom"),
-        ("Cons([], _)", "6:10", "PatAtom"),
-        ("Cons(tail = t, head = h)", "6:10", "NamedPattern"),
+        ("Cons((fst = a, _), _)", "6:11", "NamedPattern"),
+        ("[(_, snd = b)]", "6:10", "NamedPattern"),
     ] {
-        let source = format!("\n\n\nfun main()\n  match [[1]]\n    {pattern} -> 1\n    _ -> 2\n");
+        let source =
+            format!("\n\n\nfun main()\n  match [(1, 2)]\n    {pattern} -> 1\n    _ -> 2\n");
         let error = compile(&source).expect_err(pattern);
         assert_eq!(
             error,
@@ -164,11 +146,18 @@ fn adr0307_i2_i3_the_standard_library_stops_where_it_runs() {
     let unused = compile("fun main()\n  println([1, 2].map(fn(x) x + 1).sum)\n").expect("compile");
     assert_e2e_without_and_with_optimization(&unused, "5\n");
     let used = compile(
-        "fun main()\n  println(\"a\")\n  try(fn(e) println(\"caught\"))\n    println([1, 2].partition(fn(x) x > 1).fst.sum)\n",
+        r#"import std/text/parse
+fun main()
+  println("a")
+  try(fn(e) println("caught"))
+    match "1".slice.parse({ choose([{ char('a') }, { char('b') }]) })
+      ParseOk(x, _) -> println(x)
+      ParseError(m, _) -> println(m)
+"#,
     )
     .expect("compile");
     assert_e2e_stops_after(
         &used,
-        "a\nstd/core/list.kk:338:27: unsupported expression `Atom`\n",
+        "a\nstd/text/parse.kk:82:5: a clause with a `resume` after another `resume` is not supported\n",
     );
 }
