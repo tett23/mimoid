@@ -49,6 +49,7 @@ fn adr0206_i1_matches_vector() {
         "boxed-monadic",
         "fold-variants",
         "monadic-functions",
+        "classes",
     ]);
 }
 

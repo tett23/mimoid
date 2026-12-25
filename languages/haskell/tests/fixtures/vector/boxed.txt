@@ -200,3 +200,25 @@ main = do
   t (V.accum (+) v [(3, 1)]) >> t (V.update v (V.fromList [(-1, 0)])) >> t (V.backpermute v (V.fromList [0, 3]))
   t (V.indexM v 3 :: Maybe Int) >> t (V.headM e :: Maybe Int) >> t (V.constructN (-1) V.length) >> t (V.constructrN (-2) V.length)
   t (v V.!? 3) >> t (v V.!? (-1))
+@@classes
+{-# LANGUAGE OverloadedLists #-}
+import Control.Monad.Fix
+import Control.Monad.Zip
+import Data.Functor.Classes
+import qualified Data.Vector as V
+import qualified GHC.IsList as L
+main :: IO ()
+main = do
+  let v = V.fromList [3, 1, 2 :: Int]
+  print (read "[3,1,2]" == v, reads " [ 1 , 2 ] rest" :: [(V.Vector Int, String)])
+  print (read "[[1.5],[]]" :: V.Vector (V.Vector Double))
+  print (reads "(1,2)" :: [(V.Vector Int, String)])
+  print (readsPrec1 0 "[4,5]x" :: [(V.Vector Int, String)])
+  print (["a", "b"] :: V.Vector String, L.toList v, L.fromListN 2 [7, 8] == (V.fromList [7, 8 :: Int]))
+  print (mzip v (V.fromList "ab"), mzipWith (+) v v, munzip (V.fromList [(1 :: Int, 'x'), (2, 'y')]))
+  print (V.map (take 4) (mfix (\xs -> V.fromList [1 : xs, 2 : xs, [3 :: Int]])))
+  print (V.length (mfix (\x -> V.empty :: V.Vector Int)))
+  print (liftEq (\a b -> a == fromEnum b) v (V.fromList "\3\1\2"), eq1 v (V.take 2 v))
+  print (liftCompare (\a b -> compare (show a) b) v (V.fromList ["3", "2"]), compare1 v v)
+  putStrLn (showsPrec1 11 v "")
+  putStrLn (liftShowsPrec (\_ x -> showString (replicate x '*')) (\xs -> shows (map negate xs)) 11 v "")
