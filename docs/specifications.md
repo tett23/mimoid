@@ -2344,7 +2344,7 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 
 下ろしかたの無い式、演算子、パターンは、使わない関数の中でも、標準ライブラリの名前空間のモジュールの中でも、コンパイルの誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
 文面は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` である。
-今は下ろせない主な形は、`[> …]`、依存の組 `(a ** b)` の値、穴 `?h`、`%search`、引用、`f x | e`、本体の `with`、値としての `_` である。
+今は下ろせない主な形は、`[> …]`、穴 `?h`、`%search`、引用、`f x | e`、本体の `with`、値としての `_` である。
 型だけを書く式は、実行時の値を持たないので、`()` と同じ値にする。
 
 次の形は、型の検査の前に、Idris 2 と同じ規則で、ほかの式に書き換える（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
@@ -2366,7 +2366,12 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 `Stream` が無いので、`rangeFrom` と `rangeFromThen` は、実行した所で文面を書いて失敗 `14` で止まる。
 `guard` の組み込みの実装は、`Maybe` と `List` にある。
 
-下ろせない形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 52 はコンパイルできない。
+依存の組は、型の所では `DPair` の型として読み、式とパターンでは `MkDPair a b` にする。`(a ** b ** c)` は `MkDPair a (MkDPair b c)` である。
+`(x ** b)` の `x` が束縛の無い名前のときは、式の所でも型として読む。
+`fst`、`snd` と `.fst`、`.snd` は、引数の型が組か依存の組かによって、その一つめか二つめの値を取り出す。一つめの値は、実行時にも残す。
+二つめの値の型が一つめの値に依存して決まらないとき、その値のリテラルの型は決まらず、誤りになる。
+
+下ろせない形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 45 はコンパイルできない。
 その名簿は `languages/idris2/tests/unsupported-std-files.txt` にあり、コンパイルできないファイルの集まりが名簿と等しいことと、失敗の文面が下ろしかたの無い形の誤りだけであることを、試験が確かめる（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
 試験は、`sh scripts/fetch-lang-libs.sh idris2-std` が `languages/idris2/.std-libs` に取得したソースを読み、CI では、ソースが無ければ不合格になる。
 実装の無い標準の名前（`reverse`、`sum`、`either`、`prim__` で始まる名前、`Text.Parser` の `Grammar` のほかの `<|>` など）は、コンパイルを通し、呼んだ所で `` <モジュール>: <行>:<列>: unresolved name `<名前>` `` を標準出力に出して失敗 `14` で止まる。

@@ -1,12 +1,9 @@
 base/Control/App.idr
 base/Control/Order.idr
-base/Control/Relation.idr
 base/Data/Bits.idr
-base/Data/Colist1.idr
 base/Data/DPair.idr
 base/Data/Fin.idr
 base/Data/Fin/Arith.idr
-base/Data/Fin/Properties.idr
 base/Data/Fin/Split.idr
 base/Data/List.idr
 base/Data/List/AtIndex.idr
@@ -28,9 +25,7 @@ base/Data/SnocList/Elem.idr
 base/Data/SnocList/Operations.idr
 base/Data/SnocList/Quantifiers.idr
 base/Data/So.idr
-base/Data/SortedMap.idr
 base/Data/SortedMap/Dependent.idr
-base/Data/Stream.idr
 base/Data/String.idr
 base/Data/Vect.idr
 base/Data/Vect/AtIndex.idr
@@ -45,8 +40,6 @@ base/Deriving/Show.idr
 base/Deriving/Traversable.idr
 base/Language/Reflection.idr
 base/Syntax/PreorderReasoning/Generic.idr
-base/Syntax/WithProof.idr
 base/System/Clock.idr
 prelude/Builtin.idr
 prelude/Prelude/Num.idr
-prelude/Prelude/Show.idr

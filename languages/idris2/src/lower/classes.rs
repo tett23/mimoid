@@ -7,7 +7,7 @@ use super::tables::{
     DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
     impl_header, impl_symbol, record_ctor_name, record_fields,
 };
-use super::{Binding, LowerCtx, TypedExpr, clean_idr_name, extract_clause_lhs};
+use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, clean_idr_name, extract_clause_lhs};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, case_expr, clean_sym, closure, if_else, let_in, make_con, prim,
@@ -832,6 +832,28 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let t = self.tables.clone();
         let f = field_name(nm);
+        let pair = match record {
+            "Pair" => Some((TAG_TUPLE2, "_Tuple2")),
+            "DPair" => Some((self.ctors.get_or_register("MkDPair", 2), "MkDPair")),
+            _ => None,
+        };
+        if let Some((tag, ctor)) = pair.filter(|_| !t.records.contains_key(record)) {
+            let alt = self.part_alt(f == "fst", tag, ctor);
+            let mut args = args.into_iter().map(|a| a.expr);
+            let Some(first) = args.next() else {
+                let p = self.fresh.fresh("_p");
+                let body = case_expr(var(&p), vec![alt], None);
+                let f = self.lift_closure(vec![p], body, &BTreeSet::new());
+                return Ok(TypedExpr::scalar(f));
+            };
+            let part = case_expr(first, vec![alt], None);
+            let rest: Vec<FrontendExpr> = args.collect();
+            return Ok(TypedExpr::scalar(if rest.is_empty() {
+                part
+            } else {
+                call_closure(part, rest)
+            }));
+        }
         let r = t.records.get(record).ok_or_else(|| {
             format!(
                 "{}:{}: unknown record `{record}`",
