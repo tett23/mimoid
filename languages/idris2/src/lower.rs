@@ -16,7 +16,7 @@ use mimoid_lang_common::names::{
 };
 use mimoid_lang_common::peghs::{
     CstNode, PeghsGrammar, unknown_module, unresolved_name, unsupported_declaration,
-    unsupported_expression, unsupported_pattern,
+    unsupported_expression, unsupported_literal, unsupported_pattern,
 };
 use mimoid_lang_common::types::Dict;
 use std::cell::RefCell;
@@ -5196,8 +5196,11 @@ fn lower_idr_constant(c: &CstNode) -> Result<TypedExpr, String> {
             .map_err(|e| format!("bad Idris float '{s}': {e}"))?;
         return Ok(TypedExpr::float(float_lit(v)));
     }
-    // A primitive type, which has no value at run time.
-    Ok(TypedExpr::scalar(int(0))) // ADR 0307: a type
+    if c.child_rule("PrimType").is_some() {
+        // A primitive type, which has no value at run time.
+        return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+    }
+    Err(unsupported_literal(c))
 }
 
 /// The alternative of `n` that an error names: its first child, if that is a rule.

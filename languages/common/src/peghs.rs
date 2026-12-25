@@ -1154,6 +1154,13 @@ pub fn unsupported_pattern(node: &CstNode) -> String {
     unsupported_form(node, "pattern", &node.kind)
 }
 
+/// Error message for the literal `node` that a frontend cannot read (ADR 0313):
+/// `<line>:<column>: unsupported literal `<rule>``.
+#[must_use]
+pub fn unsupported_literal(node: &CstNode) -> String {
+    unsupported_form(node, "literal", &node.kind)
+}
+
 /// Error message for the operator `node` that a frontend cannot lower (ADR 0307):
 /// `<line>:<column>: unsupported operator `<operator>``.
 #[must_use]
