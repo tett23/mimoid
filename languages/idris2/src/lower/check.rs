@@ -12,12 +12,14 @@ use super::dpair::{dpair, open};
 use super::number;
 use super::strings::{StrPart, is_multi_line, str_lit_parts};
 use super::tables::{
-    FnType, IfaceInfo, RecArg, Tables, impl_defs, impl_header, impl_symbol, map_record_ctor_args,
-    simple_name, tuple_ty, ty_to_constraint,
+    FnType, HIDDEN_VAR, IfaceInfo, RecArg, Tables, impl_defs, impl_header, impl_symbol,
+    map_record_ctor_args, simple_name, tuple_ty, ty_to_constraint,
 };
+use super::with::{self, WithClause};
 use super::{
-    ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs, negated,
-    negative_literal, split_op_expr_base, split_prefix, split_qualified,
+    ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs,
+    extract_clause_lhs_from_ca, negated, negative_literal, split_op_expr_base, split_prefix,
+    split_qualified,
 };
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -359,6 +361,7 @@ struct NumberLit {
 }
 
 /// The state of checking one definition.
+#[derive(Clone)]
 struct Tc {
     overloads: Vec<Overload>,
     /// The overloaded names that are the method, by their start.
@@ -599,6 +602,12 @@ impl Tc {
         ))
     }
 
+    /// Whether `ty`, the type of a value to match in a module of the standard library, is not
+    /// known, as when the module that gives the type is not among the inputs.
+    fn is_unseen(&self, ty: &Ty) -> bool {
+        self.is_stdlib && matches!(self.s.shallow(ty), Ty::Undetermined | Ty::Meta(_))
+    }
+
     /// The primitive type `ty` stands for.
     fn prim(&self, ty: &Ty) -> Option<Prim> {
         let Ty::Con(c) = self.s.shallow(ty) else {
@@ -654,6 +663,11 @@ impl Tc {
             .filter(|v| !keep.contains(v))
             .map(|v| (v, self.s.fresh()))
             .collect();
+        for (v, meta) in &map {
+            if v.starts_with(HIDDEN_VAR) {
+                self.unknown.push(meta.clone());
+            }
+        }
         let ty = self.skip_implicits(f.ty.subst_vars(&map));
         let cs = f
             .constraints
@@ -2114,14 +2128,30 @@ impl LowerCtx {
         let Some(ca) = def.child_rule("ClauseAt") else {
             return Ok(());
         };
-        let Some(rhs) = ca.child_rule("ParseRHS") else {
+        let clause = WithClause::outermost(ca);
+        self.tc_clause_at(tc, clause, &[], ty, dependent, env)
+    }
+
+    /// Check a clause that has `pats`, patterns of the types beside them, after `|`.
+    fn tc_clause_at(
+        &mut self,
+        tc: &mut Tc,
+        clause: WithClause<'_>,
+        pats: &[(&CstNode, Ty)],
+        ty: Option<Ty>,
+        dependent: Option<&Ty>,
+        outer_env: &Env,
+    ) -> Result<(), String> {
+        let ca = clause.at;
+        let Some(rhs) = clause.rhs() else {
             return Ok(());
         };
+        let declared = ty.clone();
         let prev_gadt = tc.gadt_refined;
         let prev_g = tc.givens.len();
         let prev_gv = tc.given_vars.len();
         tc.gadt_refined = false;
-        let mut env = env.clone();
+        let mut env = outer_env.clone();
         if let Some(ref t) = ty {
             let mut fvs = Vec::new();
             t.free_vars(&mut fvs);
@@ -2129,6 +2159,7 @@ impl LowerCtx {
                 env.entry(fv).or_insert(Local::Mono(Ty::Undetermined));
             }
         }
+        let mut forced = Vec::new();
         let mut cur = ty.unwrap_or(Ty::Undetermined);
         // Rigid: leading implicit binders of the declared type stay variables.
         while let Ty::Pi {
@@ -2144,7 +2175,7 @@ impl LowerCtx {
             }
             cur = *cod;
         }
-        if let Some(lhs) = extract_clause_lhs(def, &self.fixities) {
+        if let Some(lhs) = extract_clause_lhs_from_ca(clause.lhs, &self.fixities) {
             for arg in &lhs.args {
                 if matches!(arg, ClauseArg::Brace(_)) {
                     self.tc_clause_arg(tc, arg, &Ty::Undetermined, &mut env);
@@ -2190,7 +2221,12 @@ impl LowerCtx {
                     }
                     _ => (Ty::Undetermined, Ty::Undetermined),
                 };
-                self.tc_clause_arg(tc, arg, &dom, &mut env);
+                match arg {
+                    ClauseArg::Node(n) if !pats.is_empty() && self.is_forced(n) => {
+                        forced.push((*n, dom));
+                    }
+                    _ => self.tc_clause_arg(tc, arg, &dom, &mut env),
+                }
                 cur = cod;
             }
         }
@@ -2202,8 +2238,14 @@ impl LowerCtx {
         {
             cur = *cod;
         }
+        for (p, ty) in pats {
+            self.tc_pat(tc, p, ty, &mut env);
+        }
+        for (n, ty) in forced {
+            self.tc_check(tc, n, &ty, &env)?;
+        }
         if let Some(sig) = dependent
-            && let Some(lhs) = extract_clause_lhs(def, &self.fixities)
+            && let Some(lhs) = extract_clause_lhs_from_ca(clause.lhs, &self.fixities)
         {
             let t = tc.t.clone();
             let body = rhs.child_rule("TypeExpr");
@@ -2214,6 +2256,12 @@ impl LowerCtx {
         if tc.given_vars.len() > prev_gv {
             self.local_dicts
                 .insert(ca.span.start.offset, tc.given_vars[prev_gv..].to_vec());
+        }
+        if rhs.child_rule("WithStart").is_some() {
+            let res = self.tc_with(tc, clause, pats, (declared, dependent), (outer_env, &env));
+            tc.truncate_pat_dicts(prev_g, prev_gv);
+            tc.gadt_refined = prev_gadt;
+            return res;
         }
         if rhs.child_rule("TypeExpr").is_none() {
             tc.truncate_pat_dicts(prev_g, prev_gv);
@@ -2235,6 +2283,60 @@ impl LowerCtx {
         tc.truncate_pat_dicts(prev_g, prev_gv);
         tc.gadt_refined = prev_gadt;
         res
+    }
+
+    /// Check the clauses of the `with` of `clause`, a clause of a function of the type `ty`.
+    /// `env` is the environment around the function, and that of the right side of `clause`.
+    fn tc_with(
+        &mut self,
+        tc: &mut Tc,
+        clause: WithClause<'_>,
+        pats: &[(&CstNode, Ty)],
+        (ty, dependent): (Option<Ty>, Option<&Ty>),
+        (outer_env, env): (&Env, &Env),
+    ) -> Result<(), String> {
+        let Some(rhs) = clause.rhs() else {
+            return Ok(());
+        };
+        let problems = with::problems(rhs);
+        let mut tys: Vec<Ty> = pats.iter().map(|(_, ty)| ty.clone()).collect();
+        for p in &problems {
+            tys.push(self.tc_simpler(tc, p, env)?);
+        }
+        let mut inner_env = outer_env.clone();
+        for proof in problems.iter().filter_map(|p| with::proof_name(p)) {
+            inner_env.insert(proof, Local::Mono(Ty::Undetermined));
+        }
+        let lhs = extract_clause_lhs_from_ca(clause.lhs, &self.fixities);
+        if let Some(lhs) = &lhs {
+            let values = FnType::plain(Ty::arrows(tys.clone(), Ty::con("Unit")));
+            inner_env.insert(with::with_key(&lhs.head, tys.len()), Local::Poly(values));
+        }
+        let names = match (dependent, &lhs) {
+            (Some(sig), Some(lhs)) => Self::clause_parameters(sig, &lhs.args),
+            _ => BTreeMap::new(),
+        };
+        let around: Vec<&CstNode> = pats.iter().map(|(p, _)| *p).collect();
+        for (inner, inner_pats) in clause.inner(&around) {
+            let refined = dependent.map(|sig| {
+                let mut t = (*tc.t).clone();
+                t.keep_type_fns = true;
+                let new = &inner_pats[pats.len().min(inner_pats.len())..];
+                problems.iter().zip(new).fold(sig.clone(), |sig, (e, r)| {
+                    self.with_refined(&t, &sig, e, r, &names)
+                })
+            });
+            let inner_pats: Vec<_> = inner_pats.into_iter().zip(tys.iter().cloned()).collect();
+            self.tc_clause_at(
+                tc,
+                inner,
+                &inner_pats,
+                ty.clone(),
+                refined.as_ref(),
+                &inner_env,
+            )?;
+        }
+        Ok(())
     }
 
     /// Local declarations (`where`, `let` blocks): claims, then definitions.
@@ -2429,6 +2531,87 @@ impl LowerCtx {
 
     /// Bind the variables of a pattern, typed by `expected` where the pattern's
     /// constructors are known; otherwise `Undetermined`.
+    /// Choose the module of `raw` at `nm` by the types of the arguments `vals` when several modules
+    /// define it.
+    fn choose_module(
+        &mut self,
+        tc: &mut Tc,
+        nm: &CstNode,
+        raw: &str,
+        vals: &[&CstNode],
+        env: &Env,
+    ) {
+        if vals.is_empty()
+            || split_qualified(raw).is_some()
+            || self
+                .typed_modules
+                .borrow()
+                .contains_key(&nm.span.start.offset)
+        {
+            return;
+        }
+        let modules = self.modules_with(raw);
+        if modules.len() < 2 {
+            return;
+        }
+        let before = tc.clone();
+        let args: Result<Vec<Ty>, String> =
+            vals.iter().map(|v| self.tc_infer(tc, v, env)).collect();
+        let Ok(args) = args else {
+            *tc = before;
+            return;
+        };
+        let known = tc.s.clone();
+        let mut fitting = Vec::new();
+        for m in modules {
+            let f = match self.module_name(&m, raw) {
+                Some(Resolved::Fn { sym, .. }) => tc.t.fn_types.get(&sym).cloned(),
+                Some(Resolved::Ctor { sym, .. }) => tc.t.ctor_types.get(&sym).cloned(),
+                _ => None,
+            };
+            let Some(f) = f else { continue };
+            let mut ty = tc.instantiate(&f).0;
+            let fits = args.iter().all(|a| {
+                let (dom, cod) = tc.split_arrow(&ty);
+                ty = cod;
+                let dom = normalize_ty(&tc.t, &tc.s.apply(&dom));
+                let a = normalize_ty(&tc.t, &tc.s.apply(a));
+                unify(&mut tc.s, &dom, &a).is_ok()
+            });
+            tc.s = known.clone();
+            if fits {
+                fitting.push(m);
+            }
+        }
+        *tc = before;
+        if let [m] = &fitting[..] {
+            self.typed_modules
+                .borrow_mut()
+                .insert(nm.span.start.offset, m.clone());
+        }
+    }
+
+    /// Take the constructor `nm` of the type `expected` when another type has a constructor of the
+    /// same name.
+    fn choose_ctor(&mut self, tc: &Tc, nm: &CstNode, expected: &Ty) {
+        let raw = clean_idr_name(nm);
+        let ty = normalize_ty(&tc.t, &tc.s.apply(expected));
+        let (Ty::Con(name), None) = (ty.spine().0, split_qualified(&raw)) else {
+            return;
+        };
+        let Some(chosen) = tc.t.data_defs.get(name).and_then(|d| {
+            let c = d.ctors.iter().find(|c| c.name == raw)?;
+            Some((c.sym.clone(), c.tag))
+        }) else {
+            return;
+        };
+        if !matches!(self.resolve_pat_ctor(nm, &raw), Ok(Some((sym, _))) if sym == chosen.0) {
+            self.typed_ctors
+                .borrow_mut()
+                .insert(nm.span.start.offset, chosen);
+        }
+    }
+
     fn tc_dpair_pat(
         &mut self,
         tc: &mut Tc,
@@ -2516,6 +2699,9 @@ impl LowerCtx {
                 if all_args.is_empty() {
                     return self.tc_pat(tc, se, expected, env);
                 }
+                if let Some(nm) = simple_name(se) {
+                    self.choose_ctor(tc, nm, expected);
+                }
                 if let Some(nm) = simple_name(se)
                     && let Ok(Some((sym, _))) = self.resolve_pat_ctor(nm, &clean_idr_name(nm))
                     && let Some(rname) = tc.t.record_ctors.get(&sym).cloned()
@@ -2548,10 +2734,14 @@ impl LowerCtx {
                 let Some(cty) = self.pat_ctor_type(tc, se) else {
                     return bind_all(node, env);
                 };
-                let mut cur = cty;
-                for a in args {
+                // The type may come from a module that is not among the inputs, and then `se` may
+                // be another constructor than the one that this file sees.
+                let unseen = tc.is_unseen(expected);
+                let mut cur = if unseen { Ty::Undetermined } else { cty };
+                let mut doms = Vec::new();
+                for _ in &args {
                     let (d, c) = tc.split_arrow(&cur);
-                    self.tc_pat(tc, a, &d, env);
+                    doms.push(d);
                     cur = c;
                 }
                 if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cur) {
@@ -2560,6 +2750,9 @@ impl LowerCtx {
                     }
                 } else {
                     tc.gadt_refined = true;
+                }
+                for (a, d) in args.into_iter().zip(doms) {
+                    self.tc_pat(tc, a, &d, env);
                 }
             }
             "SimplerExpr" => {
@@ -2587,6 +2780,7 @@ impl LowerCtx {
                     }
                     if let Some(nm) = a.child_rule("Name") {
                         let raw = clean_idr_name(nm);
+                        self.choose_ctor(tc, nm, expected);
                         let resolved_ctor = self.resolve_pat_ctor(nm, &raw).ok().flatten();
                         if let Some((ref sym, _)) = resolved_ctor
                             && let Some(rname) = tc.t.record_ctors.get(sym).cloned()
@@ -2605,6 +2799,9 @@ impl LowerCtx {
                             || raw.starts_with(|c: char| c.is_ascii_uppercase())
                             || resolved_ctor.is_some();
                         if is_ctor {
+                            if tc.is_unseen(expected) {
+                                return;
+                            }
                             if let Some(cty) = self.pat_ctor_type(tc, node) {
                                 if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cty)
                                 {
@@ -3147,6 +3344,19 @@ impl LowerCtx {
             .copied()
             .filter(|a| a.child_rule("SimpleExpr").is_some())
             .collect();
+        let after_bars = with::bars(ae);
+        if !after_bars.is_empty() {
+            let head = simple_name(se).map(clean_idr_name).unwrap_or_default();
+            let Some(Local::Poly(f)) = env.get(&with::with_key(&head, after_bars.len())) else {
+                return Err(with::no_enclosing_with(ae, &head));
+            };
+            let mut values = tc.instantiate(&f.clone()).0;
+            for v in after_bars {
+                let (dom, cod) = tc.split_arrow(&values);
+                self.tc_check(tc, v, &dom, env)?;
+                values = cod;
+            }
+        }
         if let Some(parts) = self.dpair_parts(ae)
             && parts[0].kind == "ArgExpr"
         {
@@ -3155,6 +3365,7 @@ impl LowerCtx {
         if let Some(nm) = simple_name(se) {
             let raw = clean_idr_name(nm);
             if !env.contains_key(&raw) {
+                self.choose_module(tc, nm, &raw, &vals, env);
                 // `cast {to = T} x`, where `from` may be given too.
                 if raw == "cast"
                     && !vals.is_empty()

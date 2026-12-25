@@ -180,6 +180,30 @@ pub(super) fn reduce(t: &Tables, ty: &Ty, binds: &BTreeMap<String, Ty>, keep: bo
     }
 }
 
+/// `ty` with `to` for each `from` in it.
+pub(super) fn replace_type(ty: &Ty, from: &Ty, to: &Ty) -> Ty {
+    if ty == from {
+        return to.clone();
+    }
+    match ty {
+        Ty::App(f, x) => Ty::app(replace_type(f, from, to), replace_type(x, from, to)),
+        Ty::Pi {
+            name,
+            implicit,
+            quantity,
+            dom,
+            cod,
+        } => Ty::Pi {
+            name: name.clone(),
+            implicit: *implicit,
+            quantity: *quantity,
+            dom: Box::new(replace_type(dom, from, to)),
+            cod: Box::new(replace_type(cod, from, to)),
+        },
+        _ => ty.clone(),
+    }
+}
+
 /// The type an expression that reads a parameter of the type `ty` has.
 pub(super) fn settled(t: &Tables, ty: &Ty) -> Ty {
     if has_type_fn(ty) {
@@ -426,6 +450,31 @@ impl LowerCtx {
         let sig = &self.dpair_args(t, sig, args);
         let values: Vec<Ty> = args.iter().map(|a| self.pattern_value(a, t)).collect();
         go(t, sig, values.into_iter(), &BTreeMap::new())
+    }
+
+    /// The parameters of `sig` that the variables among the arguments of a clause stand for.
+    pub(super) fn clause_parameters(sig: &Ty, args: &[ClauseArg<'_>]) -> BTreeMap<String, Ty> {
+        let mut out = BTreeMap::new();
+        let mut args = args.iter().filter(|a| !matches!(a, ClauseArg::Brace(_)));
+        let mut cur = sig;
+        while let Ty::Pi {
+            implicit,
+            name,
+            cod,
+            ..
+        } = cur
+        {
+            if !*implicit {
+                let Some(arg) = args.next() else { break };
+                if let (ClauseArg::Node(n), Some(p)) = (arg, name)
+                    && let Some(v) = clause_variable(n)
+                {
+                    out.insert(v, Ty::var(p));
+                }
+            }
+            cur = cod;
+        }
+        out
     }
 
     /// `sig`, where the pairs among `args` decide the types of their second parts.

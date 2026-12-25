@@ -1112,6 +1112,20 @@ impl LowerCtx {
             env = self.lower_local_decls_block(blk, &env, scope)?;
         }
         let extra_args: Vec<TypedExpr> = extra.iter().map(|v| TypedExpr::scalar(var(v))).collect();
+        if rhs.child_rule("WithStart").is_some() {
+            let frame = super::with::Frame {
+                lhs: ca,
+                pats: &[],
+                params: pvars,
+                param_is_float: &[],
+                outer: outer_env,
+            };
+            let f = self.lower_with(ca, &frame, &env, scope)?;
+            return Ok(call_closure(
+                f,
+                extra_args.into_iter().map(|a| a.expr).collect(),
+            ));
+        }
         let Some(te) = rhs.child_rule("TypeExpr") else {
             return self.lower_parse_rhs(rhs, &env, scope);
         };
