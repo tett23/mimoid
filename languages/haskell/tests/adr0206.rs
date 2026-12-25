@@ -108,10 +108,7 @@ fn adr0206_i5_error_messages() {
 
 #[test]
 fn adr0206_i6_generated_files_are_current() {
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../scripts/gen-vector.py"
-    );
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/gen-vector.py");
     let out = Command::new("python3")
         .args([script, "--check"])
         .output()
