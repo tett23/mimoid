@@ -5,7 +5,7 @@ use crate::classes::{
     TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_IS, VT_UNCAUGHT,
     collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name, is_throwable,
     library_exception, linearized_ancestors, parent_constr_apps, resolve_parent,
-    resolve_parent_symbol, vt_call, vt_key_field_get, vt_key_field_set, vt_key_method,
+    resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set, vt_key_method,
     vt_key_setter, vt_key_super,
 };
 use crate::runtime::{double_text, equals_null, string_equals, string_text};
@@ -154,8 +154,9 @@ pub fn compile_source(
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
     let mut ctx = LowerCtx::new(input_index, Rc::new(env.clone()));
+    ctx.file = path.to_string_lossy().into();
     if input_index >= crate::stdlib::STDLIB_INPUT_BASE {
-        ctx.embedded = Some(path.to_string_lossy().into());
+        ctx.embedded = true;
     } else if let Some(param) = by_name_param(cst) {
         // Its argument would run before the call, and once (ADR 0298 lowers it).
         return Err(unsupported_expression(param));
@@ -1926,9 +1927,11 @@ struct LowerCtx {
     /// Per-module counters synchronized with `collect_stats`/`collect_object`.
     given_counter: usize,
     ext_counter: usize,
-    /// The path of a source of the embedded library, where a form without a lowering stops the
+    /// The path of the source, in the messages of a program that stops.
+    file: Rc<str>,
+    /// Whether the source is one of the embedded library, where a form without a lowering stops the
     /// program instead of the compilation (ADR 0307).
-    embedded: Option<Rc<str>>,
+    embedded: bool,
     /// Where the `return`s start that end the body of their `def`, whose value they are.
     tail_returns: Rc<BTreeSet<usize>>,
 }
@@ -2031,7 +2034,8 @@ impl LowerCtx {
             user_symbols,
             given_counter: 0,
             ext_counter: 0,
-            embedded: None,
+            file: "".into(),
+            embedded: false,
             tail_returns: Rc::new(BTreeSet::new()),
         }
     }
@@ -2075,7 +2079,8 @@ impl LowerCtx {
             user_symbols: self.user_symbols.clone(),
             given_counter: self.given_counter,
             ext_counter: self.ext_counter,
-            embedded: self.embedded.clone(),
+            file: self.file.clone(),
+            embedded: self.embedded,
             tail_returns: self.tail_returns.clone(),
         }
     }
@@ -2083,13 +2088,17 @@ impl LowerCtx {
     /// A form without a lowering: the error `err`, and in the embedded library, whose unused
     /// parts must not stop a compilation, code that writes it and stops (ADR 0307).
     fn reject(&mut self, err: String) -> Result<TypedExpr, String> {
-        match &self.embedded {
-            None => Err(err),
-            Some(file) => {
-                let text = format!("{file}:{err}");
-                Ok(TypedExpr::scalar(unsupported(&mut self.fresh, &text)))
-            }
+        if self.embedded {
+            Ok(TypedExpr::scalar(self.stop(&err)))
+        } else {
+            Err(err)
         }
+    }
+
+    /// Code that writes `err` with the path of the source and stops the program (ADR 0305, 6).
+    fn stop(&mut self, err: &str) -> FrontendExpr {
+        let text = format!("{}:{err}", self.file);
+        unsupported(&mut self.fresh, &text)
     }
 
     fn reject_expr(&mut self, node: &CstNode) -> Result<TypedExpr, String> {
@@ -2099,20 +2108,33 @@ impl LowerCtx {
     /// Like [`Self::reject`]: the embedded library stops where it tries the pattern.
     fn reject_pattern(&self, node: &CstNode) -> Result<Pat, String> {
         let err = unsupported_pattern(node);
-        match &self.embedded {
-            None => Err(err),
-            Some(file) => Ok(Pat::Unsupported(format!("{file}:{err}"))),
+        if self.embedded {
+            Ok(Pat::Unsupported(format!("{}:{err}", self.file)))
+        } else {
+            Err(err)
         }
     }
 
-    fn reject_member(
+    /// Code that stops the program at a member that the instances of `class` do not have.
+    fn stop_without_member(&mut self, class: &str) -> FrontendExpr {
+        let text = format!(
+            "{}: unsupported member of `{}`",
+            self.file,
+            symbol_name(class)
+        );
+        unsupported(&mut self.fresh, &text)
+    }
+
+    /// Code that stops the program where it uses a member that the type of the receiver does not
+    /// have, or whose type is not known (ADR 0305, 6).
+    fn unknown_member(
         &mut self,
         recv: &TypedExpr,
         name: &str,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
         let at = &node.span.start;
-        self.reject(match type_name(recv) {
+        let err = match type_name(recv) {
             Some(ty) => format!(
                 "{}:{}: unsupported member `{ty}.{name}`",
                 at.line, at.column
@@ -2121,7 +2143,8 @@ impl LowerCtx {
                 "{}:{}: cannot determine the type for `{name}`",
                 at.line, at.column
             ),
-        })
+        };
+        Ok(TypedExpr::scalar(self.stop(&err)))
     }
 
     /// The written type of a variable, a field or a result if its members are those of the
@@ -3582,6 +3605,7 @@ impl LowerCtx {
         let cap_fn = self.fresh.fresh("_scfn");
         let mut cscope = BTreeSet::new();
         cscope.insert(cap_fn.clone());
+        let no_member = self.stop_without_member(&meta.symbol);
         let is_method = self.is_method(&linearized_ancestors(&meta.symbol, &self.class_metas));
         let vt_body = if_else(
             prim(
@@ -3592,7 +3616,7 @@ impl LowerCtx {
             if_else(
                 prim(PrimOp::Eq, vec![var(&mid_v), int(i64::from(VT_IS))]),
                 is_method,
-                unit(), // default: a member that the object does not have (ADR 0305)
+                no_member,
             ),
         );
         let vt_clo = self.lift_closure(vec![mid_v], vt_body, &cscope);
@@ -5201,16 +5225,14 @@ impl LowerCtx {
             vt_entries.insert(VT_UNCAUGHT, text);
         }
 
-        let vt_body = vt_entries.into_iter().fold(
-            unit(), /* default: a member that the object does not have (ADR 0305) */
-            |acc, (key, clo)| {
-                if_else(
-                    prim(PrimOp::Eq, vec![var(&mid_v), int(key as i64)]),
-                    clo,
-                    acc,
-                )
-            },
-        );
+        let no_member = self.stop_without_member(sym);
+        let vt_body = vt_entries.into_iter().fold(no_member, |acc, (key, clo)| {
+            if_else(
+                prim(PrimOp::Eq, vec![var(&mid_v), int(key as i64)]),
+                clo,
+                acc,
+            )
+        });
         let vt_clo = self.lift_closure(vec![mid_v], vt_body, &cell_scope);
 
         let inst_v = self.fresh.fresh("_new_inst");
@@ -6823,12 +6845,13 @@ impl LowerCtx {
                 if let Some(err) = self.classify_stdlib_or_macro_err(&ty_parts, ca) {
                     return Err(err);
                 }
-                return self.reject(format!(
+                let err = format!(
                     "{}:{}: unsupported class `{}`",
                     ca.span.start.line,
                     ca.span.start.column,
                     ty_parts.join(".")
-                ));
+                );
+                return Ok(TypedExpr::scalar(self.stop(&err)));
             }
             return self.reject_expr(nb);
         }
@@ -7324,7 +7347,7 @@ impl LowerCtx {
         }
         if is_not_scalar(&callee) && !callee.is_fn {
             // `xs(i)` is `xs.apply(i)`: this value is no function.
-            return self.reject_member(&callee, "apply", node);
+            return self.unknown_member(&callee, "apply", node);
         }
         Ok(TypedExpr::scalar(call_closure(
             callee.expr,
@@ -7672,7 +7695,7 @@ impl LowerCtx {
         if library.is_some() {
             return match self.try_lower_extension_call(&recv, method, &arg_exprs) {
                 Some(call) => Ok(call),
-                None => self.reject_member(&recv, method, node),
+                None => self.unknown_member(&recv, method, node),
             };
         }
         if let Some(ref csym) = recv.class_sym
@@ -7693,7 +7716,7 @@ impl LowerCtx {
                 || !self.has_matching_extension(&recv.ty, method, arg_exprs.len()))
         {
             if self.lacks_member(&recv, method) {
-                return self.reject_member(&recv, method, node);
+                return self.unknown_member(&recv, method, node);
             }
             let mut extra_alts = Vec::new();
             if let Some(ecands) = self.enum_by_method.get(method) {
@@ -7719,11 +7742,13 @@ impl LowerCtx {
                 .class_sym
                 .as_deref()
                 .map_or(Ty::Undetermined, |c| self.method_result(c, method));
-            let call = vt_call(
+            let stop = self.unknown_member(&recv, method, node)?.expr;
+            let call = vt_call_or(
                 recv.expr,
                 vt_key_method(method),
                 arg_exprs,
                 extra_alts,
+                stop,
                 &mut self.fresh,
             );
             return Ok(self.with_known_ty(call, ty));
@@ -7752,15 +7777,17 @@ impl LowerCtx {
                     });
                 }
             }
-            return Ok(TypedExpr::scalar(vt_call(
+            let stop = self.unknown_member(&recv, method, node)?.expr;
+            return Ok(TypedExpr::scalar(vt_call_or(
                 recv.expr,
                 vt_key_method(method),
                 arg_exprs,
                 extra_alts,
+                stop,
                 &mut self.fresh,
             )));
         }
-        self.reject_member(&recv, method, node)
+        self.unknown_member(&recv, method, node)
     }
 
     /// Whether the class of `recv` is known not to have the member `name`. A trait and the
@@ -7925,7 +7952,7 @@ impl LowerCtx {
             }
             if type_name(&recv).is_none() {
                 // A string, an array and a list have different lengths (ADR 0307).
-                return self.reject_member(&recv, prop, node);
+                return self.unknown_member(&recv, prop, node);
             }
         }
         // A value of an unknown type is still taken as an integer (ADR 0305).
@@ -7956,7 +7983,7 @@ impl LowerCtx {
         if library.is_some() {
             return match self.try_lower_extension_call(&recv, prop, &[]) {
                 Some(call) => Ok(call),
-                None => self.reject_member(&recv, prop, node),
+                None => self.unknown_member(&recv, prop, node),
             };
         }
         // Tuple field access `._1` .. `._4`
@@ -8042,28 +8069,32 @@ impl LowerCtx {
                 || !self.has_matching_extension(&recv.ty, prop, 0))
         {
             if extra_alts.is_empty() && self.lacks_member(&recv, prop) {
-                return self.reject_member(&recv, prop, node);
+                return self.unknown_member(&recv, prop, node);
             }
             let ty = recv
                 .class_sym
                 .as_deref()
                 .map_or(Ty::Undetermined, |c| self.member_type(c, prop));
-            let read = vt_call(
+            let stop = self.unknown_member(&recv, prop, node)?.expr;
+            let read = vt_call_or(
                 recv.expr,
                 vt_key_method(prop),
                 Vec::new(),
                 extra_alts,
+                stop,
                 &mut self.fresh,
             );
             return Ok(self.with_known_ty(read, ty));
         }
         if !extra_alts.is_empty() {
             // The receiver of an unknown type may also be an instance of a class.
-            return Ok(TypedExpr::scalar(vt_call(
+            let stop = self.unknown_member(&recv, prop, node)?.expr;
+            return Ok(TypedExpr::scalar(vt_call_or(
                 recv.expr,
                 vt_key_method(prop),
                 Vec::new(),
                 extra_alts,
+                stop,
                 &mut self.fresh,
             )));
         }
@@ -8071,15 +8102,17 @@ impl LowerCtx {
             return Ok(ext_te);
         }
         if self.all_class_members.contains(prop) {
-            return Ok(TypedExpr::scalar(vt_call(
+            let stop = self.unknown_member(&recv, prop, node)?.expr;
+            return Ok(TypedExpr::scalar(vt_call_or(
                 recv.expr,
                 vt_key_method(prop),
                 Vec::new(),
                 Vec::new(),
+                stop,
                 &mut self.fresh,
             )));
         }
-        self.reject_member(&recv, prop, node)
+        self.unknown_member(&recv, prop, node)
     }
 
     fn lower_exprs_in_parens_value(
