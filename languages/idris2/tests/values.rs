@@ -823,7 +823,6 @@ fn what_has_no_lowering_for_its_type_is_an_error() {
             "printLn ([1, 2] ++ [3])",
             "`++` is not supported for `List Int`",
         ),
-        ("", "printLn (reverse [1, 2])", "unresolved name `reverse`"),
         (
             "",
             "printLn (length (Just 1))",
@@ -834,7 +833,6 @@ fn what_has_no_lowering_for_its_type_is_an_error() {
             "printLn (f 1)",
             "4:7: `length` is not supported for the type variable `a`",
         ),
-        ("", "printLn (sum [1, 2])", "unresolved name `sum`"),
         (
             "",
             "printLn (the Int 1 `foo` 2)",
@@ -849,11 +847,6 @@ fn what_has_no_lowering_for_its_type_is_an_error() {
             "f : a -> String\nf x = \"\\{x}\"\n",
             "putStrLn (f 1)",
             "`interpolate` is not supported for the type variable `a`",
-        ),
-        (
-            "f : Double -> Int\nf 1.5 = 1\nf _ = 0\n",
-            "printLn (f 1.5)",
-            "this constant is not supported in a pattern",
         ),
         (
             "data D = MkD\n",

@@ -306,7 +306,7 @@ impl LowerCtx {
             .enumerate()
             .map(|(i, n)| match env.get(&param_key(n)) {
                 Some(b) if !mask.get(i).copied().unwrap_or(false) => self.eval_binding(b),
-                _ => TypedExpr::scalar(unit()),
+                _ => TypedExpr::scalar(unit()), // ADR 0307: an erased parameter
             })
             .collect()
     }
