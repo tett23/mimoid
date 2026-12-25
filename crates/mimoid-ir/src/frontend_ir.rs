@@ -1756,17 +1756,18 @@ impl FrontendCoreModule {
         Ok(())
     }
 
-    /// Validates structural invariants and self-contained closure targets of a `FrontendCoreModule`.
+    /// Validates structural invariants, self-contained closure targets, and the argument counts of
+    /// direct calls of a `FrontendCoreModule`.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_structural()?;
-        let mut defined_funcs: BTreeSet<&str> = BTreeSet::new();
+        let mut arity: HashMap<&str, usize> = HashMap::new();
         for f in &self.funcs {
-            if !defined_funcs.insert(&f.name) {
+            if arity.insert(&f.name, f.params.len()).is_some() {
                 return Err(format!("func '{}' is defined twice", f.name));
             }
         }
         for f in &self.funcs {
-            check_expr_closure_targets(&f.body, &defined_funcs)?;
+            check_call_arity(f, &arity)?;
         }
         self.validate_cafs()
     }
@@ -2892,16 +2893,37 @@ fn check_expr_bigint_bounds(root: &FrontendExpr) -> Result<(), String> {
     Ok(())
 }
 
-fn check_expr_closure_targets(
-    root: &FrontendExpr,
-    defined_funcs: &BTreeSet<&str>,
-) -> Result<(), String> {
-    let mut stack = vec![root];
+/// Rejects each `App` in `f` with a wrong number of arguments, and each `Closure` with an unknown
+/// target or too many captures (ADR 0294). `arity` holds the number of parameters of every
+/// function of the module, with the erased ones, which are taken out of the calls later.
+fn check_call_arity(f: &FrontendFunc, arity: &HashMap<&str, usize>) -> Result<(), String> {
+    let mut stack = vec![&f.body];
     while let Some(expr) = stack.pop() {
-        if let FrontendExpr::Closure { func, .. } = expr
-            && !defined_funcs.contains(func.as_str())
-        {
-            return Err(format!("unknown closure target '{func}'"));
+        match expr {
+            FrontendExpr::App { func, args, .. } => {
+                if let Some(&takes) = arity.get(func.as_str())
+                    && args.len() != takes
+                {
+                    return Err(format!(
+                        "func '{}' calls '{func}' with {} argument(s), but it takes {takes}",
+                        f.name,
+                        args.len()
+                    ));
+                }
+            }
+            FrontendExpr::Closure { func, captures } => {
+                let Some(&takes) = arity.get(func.as_str()) else {
+                    return Err(format!("unknown closure target '{func}'"));
+                };
+                if captures.len() > takes {
+                    return Err(format!(
+                        "func '{}' captures {} value(s) for '{func}', but it takes {takes}",
+                        f.name,
+                        captures.len()
+                    ));
+                }
+            }
+            _ => {}
         }
         match expr {
             FrontendExpr::Var(_)
