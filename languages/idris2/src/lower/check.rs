@@ -78,6 +78,8 @@ pub(super) struct Decisions {
     /// The methods that are the primitive operation of the machine integers, booleans,
     /// characters and `Double`, by the start of the name.
     primitive: BTreeSet<usize>,
+    /// The names whose operand is a `List`, by their start.
+    lists: BTreeSet<usize>,
 }
 
 impl Decisions {
@@ -87,6 +89,11 @@ impl Decisions {
 
     pub(super) fn name(&self, n: &CstNode) -> Option<&Decision> {
         self.names.get(&key(n))
+    }
+
+    /// Whether the operand of the function named at `n` is a `List`.
+    pub(super) fn is_list(&self, n: &CstNode) -> bool {
+        self.lists.contains(&key(n))
     }
 
     pub(super) fn expr(&self, n: &CstNode) -> Option<Prim> {
@@ -1117,10 +1124,17 @@ impl LowerCtx {
         }
         for (at, l, r) in std::mem::take(&mut tc.operands) {
             decisions.operands.insert(at, (tc.prim(&l), tc.prim(&r)));
-            let words = [l, r].map(|ty| match tc.s.apply(&ty) {
-                Ty::Undetermined | Ty::Meta(_) => None,
-                Ty::Var(v) => Some(format!("the type variable `{v}`")),
-                ty => Some(format!("`{ty}`")),
+            let operand = normalize_ty(&tc.t, &tc.s.apply(&l));
+            if matches!(operand.spine().0, Ty::Con(c) if c == "List") {
+                decisions.lists.insert(at);
+            }
+            let words = [l, r].map(|ty| {
+                let ty = tc.s.apply(&ty);
+                match (ty.spine().0, &ty) {
+                    (Ty::Undetermined | Ty::Meta(_), _) => None,
+                    (_, Ty::Var(v)) => Some(format!("the type variable `{v}`")),
+                    _ => Some(format!("`{ty}`")),
+                }
             });
             decisions.words.insert(at, words);
         }
@@ -2869,7 +2883,7 @@ impl LowerCtx {
                 }
                 if matches!(
                     b.as_str(),
-                    "cast" | "+" | "-" | "*" | "/" | "div" | "mod" | "abs" | "negate"
+                    "cast" | "+" | "-" | "*" | "/" | "div" | "mod" | "abs" | "negate" | "length"
                 ) {
                     let (from, to) = tc.split_arrow(&ty);
                     tc.operands.push((key(nm), from, to));
@@ -3146,8 +3160,8 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         "not" => Ty::arrow(bool_ty(), bool_ty()),
         "+" | "-" | "*" | "/" | "div" | "mod" => Ty::arrows(vec![a.clone(), a.clone()], a),
         "abs" | "negate" | "id" => Ty::arrow(a.clone(), a),
-        // A `String` or a `List`.
-        "length" => Ty::arrow(Ty::Undetermined, Ty::con("Nat")),
+        // A `String` or a `List`, which the lowering tells apart by the operand.
+        "length" => Ty::arrow(a, Ty::con("Nat")),
         "strIndex" => Ty::arrows(vec![string(), int()], Ty::con("Char")),
         "unpack" => Ty::arrow(string(), Ty::app(Ty::con("List"), Ty::con("Char"))),
         "isSpace" | "isDigit" => Ty::arrow(Ty::con("Char"), bool_ty()),
