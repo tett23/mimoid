@@ -1,0 +1,41 @@
+Dog(rex,6)
+max
+36
+max36
+max36
+1
+6
+Box(5,x)
+s!
+Box(s,x)
+Box(5,x)
+14
+9
+List(4, 3)
+2
+a2
+Acc(2)
+2
+true
+true
+Temp(3.0,true,3.5)
+1.5
+Temp(4.0,true,3.5)
+own 3
+Pair(1,Box(8,in))
+1
+Box(4,h)
+12
+Box(6,h)
+one
+two
+Dog(n2,1)
+Dog(pos,12)
+Dog(pos,1)
+4
+e3
+true
+false
+List(Dog(p,10), Dog(q,20))
+List(Dog(p,0), Dog(q,0))
+max

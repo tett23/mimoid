@@ -6,7 +6,7 @@ use crate::ir::{
     Fresh, app, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr,
     let_in, prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
-use crate::lazy_value::force_keeping_errors;
+use crate::lazy_value::{force, force_keeping_errors};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -262,6 +262,8 @@ pub enum Pat {
     Ref(Box<Pat>),
     /// The value of a lazy value, which is computed when the pattern is matched (ADR 0298).
     Lazy(Box<Pat>),
+    /// The value of a lazy value that `lazy_value::delay` made.
+    Delay(Box<Pat>),
     /// Fields of a record whose type only its tag tells.
     Fields(Vec<FieldPat>),
     /// The pattern, for a value that the function with this name gives `true` for.
@@ -381,18 +383,6 @@ pub fn compile_pat_arms_or<'a>(
     );
 
     join_expr(&fail_j, Vec::new(), fail_body, check)
-}
-
-/// [`compile_pat_arms_or`] with the value `0` when no arm matches: for the languages whose
-/// failures ADR 0308 does not raise yet.
-pub fn compile_pat_arms<'a>(
-    sv: &str,
-    arms: Vec<PatArm<'a>>,
-    env: &BTreeMap<String, String>,
-    scope: &BTreeSet<String>,
-    fresh: &mut Fresh,
-) -> FrontendExpr {
-    compile_pat_arms_or(sv, arms, int(0), env, scope, fresh)
 }
 
 #[allow(clippy::type_complexity)]
@@ -536,6 +526,14 @@ fn compile_single_pat<'a>(
             let body = compile_single_pat(&v, inner, env, &s2, fresh, on_fail, cont);
             let_in(v, value, body)
         }
+        Pat::Delay(inner) => {
+            let v = fresh.fresh("_rv");
+            let mut s2 = scope.clone();
+            s2.insert(v.clone());
+            let value = force(fresh, var(sv));
+            let body = compile_single_pat(&v, inner, env, &s2, fresh, on_fail, cont);
+            let_in(v, value, body)
+        }
         Pat::Fields(fields) => {
             let binds: Vec<String> = fields.iter().map(|_| fresh.fresh("_fv")).collect();
             let reads: Vec<FrontendExpr> = fields
@@ -673,7 +671,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             collect_pat_names(b, out);
         }
         Pat::Or(a, _) | Pat::Succ(a) => collect_pat_names(a, out),
-        Pat::Ref(a) | Pat::Lazy(a) | Pat::Test(_, a) => collect_pat_names(a, out),
+        Pat::Ref(a) | Pat::Lazy(a) | Pat::Delay(a) | Pat::Test(_, a) => collect_pat_names(a, out),
         Pat::Fields(fields) => fields.iter().for_each(|f| collect_pat_names(&f.pat, out)),
         Pat::Wild
         | Pat::Int(_)

@@ -258,3 +258,64 @@ fun main()
         "main.kk:3:15: no overload of `(+)` for `(() -> int, int) -> _`"
     );
 }
+
+#[test]
+fn adr0309_i1_functions_in_top_level_values_are_called() {
+    assert_prints(
+        r#"val f = fn(x : int) x + 1
+val g = fn() { println("g"); 3 }
+val h = if f(1) == 2 then fn(x : int, y : int) x * y else fn(x : int, y : int) x
+val k = fn(s : string) s ++ "!"
+fun main()
+  println(f(1))
+  println(g())
+  println(h(3, 4))
+  println(5.f)
+  println(k("a"))
+  println("b".k)
+  val m = g
+  println(m())
+  println([1, 2].map(f).show)
+"#,
+        "2\ng\n3\n12\n6\na!\nb!\ng\n3\n[2,3]\n",
+    );
+    assert_prints(
+        r#"import std/core/vector
+val empty = 7
+fun main()
+  val v : vector<int> = empty()
+  println(v.length + empty)
+"#,
+        "7\n",
+    );
+    assert_error(
+        r#"val f = fn(x : int) x + 1
+fun main()
+  println(f("a"))
+"#,
+        "3:13: type mismatch: expected `int`, found `string`",
+    );
+}
+
+/// Named arguments are computed as they are written, not in the order of the parameters.
+#[test]
+fn adr0309_i1_named_arguments_are_computed_as_written() {
+    assert_prints(
+        r#"fun nz(n : int)
+  println(n); n
+fun f(a : int, b : int, c : int = 5) a * 100 + b * 10 + c
+struct pt
+  x : int
+  y : int
+fun main()
+  println(f(b = nz(1), a = nz(2)))
+  println(f(nz(3), c = nz(1), b = nz(2)))
+  val p = Pt(y = nz(4), x = nz(5))
+  println(p.x)
+  val g = fn(k : int, m : int) k - m
+  println(g(m = nz(6), k = nz(7)))
+  println(p(y = nz(8), x = nz(9)).y)
+"#,
+        "1\n2\n215\n3\n1\n2\n321\n4\n5\n5\n6\n7\n1\n8\n9\n8\n",
+    );
+}

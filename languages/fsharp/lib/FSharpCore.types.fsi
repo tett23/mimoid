@@ -10,6 +10,7 @@ module Operators =
     val invalidOp : string -> 'a
     val failwith : string -> 'a
     val raise : exn -> 'a
+    val using : 'a -> ('a -> 'b) -> 'b
 
 module __Ref =
     val ref : 'a -> 'a ref
@@ -31,6 +32,13 @@ module Primitives =
     val __mimoid_str_len : string -> int
     val __mimoid_str_sub : string -> int -> int -> string
     val __mimoid_throw : 'a -> 'b
+    val __mimoid_exn : string -> string -> exn
+    val __mimoid_dispose : 'a -> unit
+    val __mimoid_cast : 'a -> 'b
+    val __mimoid_kind : 'a -> int
+    val __mimoid_seq : (unit -> 'b) -> seq<'a>
+    val __mimoid_seq_start : 'a -> 'b
+    val __mimoid_no_sequence : unit -> 'a
     val __mimoid_ref_new : 'a -> 'a ref
     val __mimoid_ref_get : 'a ref -> 'a
     val __mimoid_ref_set : 'a ref -> 'a -> unit
@@ -42,6 +50,9 @@ module Option =
 module Array =
     val zeroCreate : int -> 'a array
     val create : int -> 'a -> 'a array
+    val concat : seq<'a array> -> 'a array
+    val toSeq : 'a array -> seq<'a>
+    val ofSeq : seq<'a> -> 'a array
 
 module String =
     val IsNullOrEmpty : string -> bool
@@ -51,6 +62,7 @@ module String =
     val ofSeq : seq<char> -> string
 
 module List =
+    val concat : seq<'a list> -> 'a list
     val toSeq : 'a list -> seq<'a>
     val ofSeq : seq<'a> -> 'a list
 
@@ -91,9 +103,16 @@ module Seq =
     val toList : seq<'a> -> 'a list
     val ofArray : 'a array -> seq<'a>
     val toArray : seq<'a> -> 'a array
+    val initInfinite : (int -> 'a) -> seq<'a>
     val take : int -> seq<'a> -> seq<'a>
     val skip : int -> seq<'a> -> seq<'a>
     val truncate : int -> seq<'a> -> seq<'a>
+    val takeWhile : ('a -> bool) -> seq<'a> -> seq<'a>
+    val skipWhile : ('a -> bool) -> seq<'a> -> seq<'a>
+    val pairwise : seq<'a> -> seq<'a * 'a>
+    val windowed : int -> seq<'a> -> seq<'a array>
+    val chunkBySize : int -> seq<'a> -> seq<'a array>
+    val groupBy : ('a -> 'k) -> seq<'a> -> seq<'k * seq<'a>>
     val indexed : seq<'a> -> seq<int * 'a>
     val zip : seq<'a> -> seq<'b> -> seq<'a * 'b>
     val distinct : seq<'a> -> seq<'a>

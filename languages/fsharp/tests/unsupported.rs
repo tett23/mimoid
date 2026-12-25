@@ -28,7 +28,11 @@ fn expressions_without_a_lowering_are_errors() {
         ("let f x = §<@ x @>", "<@ x @>"),
         ("let f () = §{| X = 1 |}", "{| X = 1 |}"),
         ("let f () =\n  §yield 1\n  2", "yield 1"),
-        ("let f g =\n  §use x = g ()\n  x", "use x = g ()"),
+        (
+            "let f g = async {\n  §use x = g ()\n  return x }",
+            "use x = g ()",
+        ),
+        ("§use x = null", "use x = null"),
         ("let f (s: string) = s§.[1..]", ".[1..]"),
         ("let f (a: int[]) = a§.[^1]", ".[^1]"),
         (
@@ -45,9 +49,14 @@ fn expressions_without_a_lowering_are_errors() {
 #[test]
 fn declarations_without_a_lowering_are_errors() {
     let cases = [
-        ("let §(a, b) = (1, 2)", "Binding"),
+        ("let §Some x = Some 1", "Binding"),
         ("let f n =\n  let rec §x = n\n  x", "Binding"),
         ("§open type System.Math", "OpenDecl"),
+        ("exception E of int\n§exception F = E", "ExceptionDefn"),
+        (
+            "§exception E of int with\n  member _.X = 1",
+            "ExceptionDefn",
+        ),
     ];
     for (source, rule) in cases {
         assert_error(source, &format!("unsupported declaration `{rule}`"));
@@ -59,7 +68,7 @@ fn members_without_a_lowering_are_errors() {
     let cases = [
         ("§inherit obj()", "a base class"),
         (
-            "§interface System.IDisposable with\n    member _.Dispose() = ()",
+            "§interface System.IComparable with\n    member _.CompareTo(_) = 0",
             "the implementation of an interface",
         ),
         ("§new(x: int) = T()", "another constructor"),
@@ -85,36 +94,6 @@ fn members_without_a_lowering_are_errors() {
         "let size x = x + 1\ntype T() =\n  let §size x = x + 2\n  member _.F(x: int) = size x",
         "unsupported function `size` of a class in its members",
     );
-}
-
-#[test]
-fn two_types_of_one_name_are_an_error() {
-    let expected = |name| {
-        format!("unsupported type `{name}`: another type has this name and other type parameters")
-    };
-    for source in [
-        "type Box = { A: int }\ntype §Box<'T> = { B: 'T }",
-        "type Box<'T> = { B: 'T }\ntype §Box<'T, 'U> = { C: 'T; D: 'U }",
-        "type Box<'T> = { B: 'T }\ntype §Box = Box<int>",
-        "type Box = { A: int }\nand §Box<'T>(x: 'T) =\n  member _.X = x",
-        // The base would be the type itself.
-        "type Box =\n  abstract A: int\ntype §Box<'T> =\n  inherit Box\n  abstract B: 'T\n\
-         let f (b: Box<int>) = b.A",
-    ] {
-        assert_error(source, &expected("Box"));
-    }
-    let inputs = [
-        (
-            Path::new("Main.fs"),
-            "namespace N\ntype Box<'T> = { B: 'T }\nmodule Main =\n  let f () = 1",
-        ),
-        (
-            Path::new("Other.fs"),
-            "namespace N\ntype Box = { A: int }\nmodule Other =\n  let f () = Main.f ()",
-        ),
-    ];
-    let error = compile_program(&FRONTEND, &inputs).expect_err("two types");
-    assert_eq!(error, format!("Other.fs:2:6: {}", expected("Box")));
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! this file and, through the name tables (ADR 0052), of the imported modules.
 
 use super::dependent::TypeFnClause;
+use super::dpair::{dpair, forget_families};
 use super::{
     LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module, number,
     split_qualified,
@@ -36,6 +37,15 @@ pub(super) struct RecordFieldMeta {
     pub auto: bool,
 }
 
+/// A field of a `record` with the quantity 0, which has no value at run time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ErasedField {
+    pub name: String,
+    /// The number of the fields with a value before it, if it is an explicit argument of the
+    /// constructor.
+    pub before: Option<usize>,
+}
+
 /// A `record`: a single-constructor data type with one projection per field.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RecordInfo {
@@ -46,7 +56,7 @@ pub(super) struct RecordInfo {
     pub tag: u32,
     pub fields: Vec<(String, Ty)>,
     pub field_metas: Vec<RecordFieldMeta>,
-    pub erased_fields: Vec<String>,
+    pub erased_fields: Vec<ErasedField>,
     pub proj_syms: Vec<String>,
 }
 
@@ -70,13 +80,46 @@ pub(super) enum RecArg<'n> {
     Dict(&'n CstNode),
 }
 
+/// The arguments of the constructor of a record.
+pub(super) struct CtorArgs<'n> {
+    /// For each field with a value.
+    pub slots: Vec<Option<RecArg<'n>>>,
+    /// The arguments after those of the constructor.
+    pub extra: Vec<&'n CstNode>,
+    /// The arguments for the erased fields.
+    pub erased: Vec<&'n CstNode>,
+    /// The `before` of the explicit erased fields without an argument.
+    pub missing: Vec<usize>,
+}
+
+impl RecordInfo {
+    /// `map`, which gives the types for the parameters, with new ones for the erased fields that
+    /// the types of the other fields mention.
+    pub fn with_erased(
+        &self,
+        mut map: BTreeMap<String, Ty>,
+        mut fresh: impl FnMut() -> Ty,
+    ) -> BTreeMap<String, Ty> {
+        for e in &self.erased_fields {
+            map.insert(e.name.clone(), fresh());
+        }
+        map
+    }
+}
+
 /// Align positional, named (`{ f = e }`, `{ f }`), and auto-dictionary (`@{ d }`) constructor
-/// arguments against `r`'s non-erased fields, returning `(slots, extra_trailing_args)`.
+/// arguments against the fields of `r`.
 pub(super) fn map_record_ctor_args<'n>(
     r: &RecordInfo,
     args: &[&'n CstNode],
-) -> Result<(Vec<Option<RecArg<'n>>>, Vec<&'n CstNode>), String> {
+) -> Result<CtorArgs<'n>, String> {
     let n = r.fields.len();
+    let mut erased = Vec::new();
+    let mut missing: Vec<&ErasedField> = r
+        .erased_fields
+        .iter()
+        .filter(|e| e.before.is_some())
+        .collect();
     let mut slots: Vec<Option<RecArg<'n>>> = vec![None; n];
     let mut extra: Vec<&'n CstNode> = Vec::new();
     for &arg in args {
@@ -100,7 +143,10 @@ pub(super) fn map_record_ctor_args<'n>(
                         Some(te) => RecArg::Expr(te),
                         None => RecArg::Shorthand(sna),
                     });
-                } else if r.erased_fields.contains(&fname) || r.params.contains(&fname) {
+                } else if r.erased_fields.iter().any(|e| e.name == fname)
+                    || r.params.contains(&fname)
+                {
+                    missing.retain(|e| e.name != fname);
                     // Erased field or type parameter named at call/pattern site.
                 } else {
                     return Err(format!(
@@ -112,14 +158,25 @@ pub(super) fn map_record_ctor_args<'n>(
             continue;
         }
         if let Some(se) = arg.child_rule("SimpleExpr") {
-            if let Some(pos) = (0..n).find(|&i| slots[i].is_none() && !r.field_metas[i].implicit) {
+            let pos = (0..n).find(|&i| slots[i].is_none() && !r.field_metas[i].implicit);
+            if let Some(e) = missing.first()
+                && e.before <= pos.or(Some(n))
+            {
+                missing.remove(0);
+                erased.push(se);
+            } else if let Some(pos) = pos {
                 slots[pos] = Some(RecArg::Expr(se));
             } else {
                 extra.push(se);
             }
         }
     }
-    Ok((slots, extra))
+    Ok(CtorArgs {
+        slots,
+        extra,
+        erased,
+        missing: missing.iter().filter_map(|e| e.before).collect(),
+    })
 }
 
 /// An `interface` and the constructor of its dictionaries. `defaults[i]` is the symbol of
@@ -251,7 +308,35 @@ pub(super) fn parse_run_elab_derive(red: &CstNode) -> Option<DeriveSpec> {
     Some(DeriveSpec { targets, ifaces })
 }
 
-pub(super) type FixityMap = BTreeMap<String, (u8, bool)>;
+/// The operators in scope: `(precedence, right_assoc)` of the infix ones, and the precedence of
+/// the prefix ones.
+#[derive(Debug, Clone, Default)]
+pub struct FixityMap {
+    pub infix: BTreeMap<String, (u8, bool)>,
+    pub prefix: BTreeMap<String, u8>,
+}
+
+impl FixityMap {
+    fn insert(&mut self, is_infix: bool, op: String, fixity: (u8, bool)) {
+        if is_infix {
+            self.infix.insert(op, fixity);
+        } else {
+            self.prefix.insert(op, fixity.0);
+        }
+    }
+
+    /// The fixity `text` that the hidden name `name` of a module holds.
+    fn insert_hidden(&mut self, name: &str, text: &str) {
+        for (tag, is_infix) in [(FIX_PREFIX, true), (PREFIX_PREFIX, false)] {
+            if let Some(op) = name.strip_prefix(tag)
+                && let Some((p, r)) = text.split_once(',')
+                && let Ok(prec) = p.parse::<u8>()
+            {
+                self.insert(is_infix, op.to_owned(), (prec, r == "1"));
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Tables {
@@ -298,6 +383,30 @@ pub(super) struct Tables {
 }
 
 impl Tables {
+    /// Gives the types of imported modules in imported signatures their qualified names. A module's
+    /// interface is made before those of its imports are known, so it names their types as the
+    /// source does.
+    fn qualify_imported(&mut self) {
+        let mut names: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        for ((_, name), symbol) in &self.imported_types {
+            names
+                .entry(name)
+                .and_modify(|s| *s = s.filter(|s| s == symbol))
+                .or_insert(Some(symbol));
+        }
+        let signatures = self
+            .ctor_types
+            .values_mut()
+            .chain(self.fn_types.values_mut());
+        let fields = self.records.values_mut().flat_map(|r| &mut r.fields);
+        for ty in signatures
+            .map(|f| &mut f.ty)
+            .chain(fields.map(|(_, ty)| ty))
+        {
+            qualify(ty, &names);
+        }
+    }
+
     pub fn interfaces(&self) -> BTreeMap<String, Interface> {
         self.ifaces
             .iter()
@@ -320,6 +429,8 @@ pub(super) const CTOR_PREFIX: &str = "%ctor:";
 pub(super) const REC_PREFIX: &str = "%rec:";
 pub(super) const IMPL_PREFIX: &str = "%impl:";
 pub(super) const FIX_PREFIX: &str = "%fix:";
+/// The hidden names of the operators that are declared `prefix`.
+const PREFIX_PREFIX: &str = "%prefix:";
 pub(super) const DATA_PREFIX: &str = "%data:";
 
 pub(super) type FixityEntry = (String, (u8, bool));
@@ -327,9 +438,6 @@ pub(super) type FixityEntry = (String, (u8, bool));
 /// Parse a `FixDecl` (`infixl 5 comb`, ...), returning `(is_infix, [(op, (prec, right_assoc))])`.
 pub(super) fn parse_fix_decl(fd: &CstNode) -> Option<(bool, Vec<FixityEntry>)> {
     let fix = fd.child_rule("Fix")?;
-    if fix.has_token("prefix") {
-        return Some((false, Vec::new()));
-    }
     let right = fix.has_token("infixr");
     let prec: u8 = fd
         .child_rule("IntLit")
@@ -344,13 +452,13 @@ pub(super) fn parse_fix_decl(fd: &CstNode) -> Option<(bool, Vec<FixityEntry>)> {
         }
         ops.push((op, (prec, right)));
     }
-    Some((true, ops))
+    Some((!fix.has_token("prefix"), ops))
 }
 
 /// Precedence (`>= 1` for `fold_infix`) and right-associativity of an operator from
 /// `fixities` and Idris 2's `Prelude/Ops.idr` + `Builtin.idr`.
 pub(super) fn op_fixity(fixities: &FixityMap, op: &str) -> (u8, bool) {
-    if let Some(&(prec, right)) = fixities.get(op) {
+    if let Some(&(prec, right)) = fixities.infix.get(op) {
         return (prec.saturating_add(1), right);
     }
     let (prec, right) = match op {
@@ -512,7 +620,10 @@ fn enc_record(r: &RecordInfo) -> String {
             }
             .to_owned()
         })),
-        enc_list(r.erased_fields.iter().cloned()),
+        enc_list(r.erased_fields.iter().map(|e| {
+            let before = e.before.map(|n| n.to_string()).unwrap_or_default();
+            format!("{}{GS}{before}", e.name)
+        })),
     ]
     .join(&US.to_string())
 }
@@ -554,10 +665,16 @@ fn dec_record(s: &str) -> Option<RecordInfo> {
             },
         })
         .collect();
-    let erased_fields: Vec<String> = dec_list(erased)
+    let erased_fields: Vec<ErasedField> = dec_list(erased)
         .into_iter()
-        .map(ToOwned::to_owned)
-        .collect();
+        .map(|e| {
+            let (name, before) = e.split_once(GS)?;
+            Some(ErasedField {
+                name: name.to_owned(),
+                before: before.parse().ok(),
+            })
+        })
+        .collect::<Option<_>>()?;
     Some(RecordInfo {
         name: (*name).to_owned(),
         param_implicits,
@@ -991,6 +1108,7 @@ impl LowerCtx {
             }
         }
         self.import_tables(&mut t);
+        t.qualify_imported();
         self.register_builtins(&mut t);
         // Type definitions, so that declared types can unfold them.
         for (i, (ns, td)) in top_decls.iter().enumerate() {
@@ -1121,27 +1239,29 @@ impl LowerCtx {
 
     /// Collect imported and local `FixDecl` operator fixities before clause extraction.
     pub(super) fn register_fixities(&mut self, top_decls: &[(ModulePath, &CstNode)]) {
-        self.fixities.clear();
+        self.fixities = FixityMap::default();
         for m in self.imported_modules() {
             let Some(names) = self.names.names(&m) else {
                 continue;
             };
             for n in names.iter().filter(|n| n.public) {
-                if let Some(op) = n.name.strip_prefix(FIX_PREFIX)
-                    && let Some((p, r)) = n.symbol.split_once(',')
-                    && let Ok(prec) = p.parse::<u8>()
-                {
-                    self.fixities.insert(op.to_owned(), (prec, r == "1"));
-                }
+                self.fixities.insert_hidden(&n.name, &n.symbol);
             }
         }
         for (_, td) in top_decls {
             if let Some(fd) = td.child_rule("FixDecl")
-                && let Some((true, ops)) = parse_fix_decl(fd)
+                && let Some((is_infix, ops)) = parse_fix_decl(fd)
             {
                 for (op, fix) in ops {
-                    self.fixities.insert(op, fix);
+                    self.fixities.insert(is_infix, op, fix);
                 }
+            }
+        }
+        // `Syntax.WithProof` and `Syntax.PreorderReasoning.Ops` of the standard library, as in
+        // `op_fixity`.
+        for (op, prec) in [("@@", 10), ("|~", 1)] {
+            if !self.fixities.infix.contains_key(op) {
+                self.fixities.prefix.entry(op.to_owned()).or_insert(prec);
             }
         }
     }
@@ -1205,12 +1325,8 @@ impl LowerCtx {
                             .insert(r.ctor_sym.clone(), record_ctor_fn_type(&r, t));
                         t.records.insert(r.name.clone(), r);
                     }
-                } else if let Some(op) = n.name.strip_prefix(FIX_PREFIX) {
-                    if let Some((p, r)) = sym.split_once(',')
-                        && let Ok(prec) = p.parse::<u8>()
-                    {
-                        t.fixities.insert(op.to_owned(), (prec, r == "1"));
-                    }
+                } else if n.name.starts_with(FIX_PREFIX) || n.name.starts_with(PREFIX_PREFIX) {
+                    t.fixities.insert_hidden(&n.name, sym);
                 } else if n.name.starts_with(DATA_PREFIX) {
                     if let Some(d) = dec_data(sym) {
                         t.data_defs.insert(d.name.clone(), d);
@@ -1283,12 +1399,13 @@ impl LowerCtx {
                 }
             } else if let Some(fd) = td.child_rule("FixDecl") {
                 let public = is_exported(fd);
-                if let Some((true, ops)) = parse_fix_decl(fd) {
+                if let Some((is_infix, ops)) = parse_fix_decl(fd) {
+                    let tag = if is_infix { FIX_PREFIX } else { PREFIX_PREFIX };
                     for (op, (prec, right)) in ops {
                         out.push((
                             ns.clone(),
                             hidden(
-                                format!("{FIX_PREFIX}{op}"),
+                                format!("{tag}{op}"),
                                 format!("{prec},{}", if right { 1 } else { 0 }),
                                 public,
                             ),
@@ -1419,8 +1536,16 @@ impl LowerCtx {
         if let Some(gd) = body.child_rule("GadtData") {
             let mut params = Vec::new();
             let mut ctors = Vec::new();
+            // `data View : List a -> Type` has the argument `a`, which its types do not show.
+            let mut hidden = Vec::new();
+            if let Some(kind) = gd.child_rule("TypeExpr") {
+                self.read_fn_type(Some(kind), t).ty.free_vars(&mut hidden);
+            }
             for cd in gd.find_all("ConDecl") {
-                let fty = self.read_fn_type(cd.child_rule("TypeExpr"), t);
+                let mut fty = self.read_fn_type(cd.child_rule("TypeExpr"), t);
+                if !hidden.is_empty() {
+                    fty.ty = mark_hidden(&fty.ty);
+                }
                 let (arg_tys, res_ty) = explicit_doms_and_result(&fty.ty);
                 if params.is_empty()
                     && let (_, spine_args) = res_ty.spine()
@@ -1494,7 +1619,10 @@ impl LowerCtx {
             bound.insert(f.name.clone());
             all_typed.push((f.name.clone(), f.implicit, f.auto, f.erased, fty.clone()));
             if f.erased {
-                erased_fields.push(f.name);
+                erased_fields.push(ErasedField {
+                    name: f.name,
+                    before: (!f.implicit).then_some(fields.len()),
+                });
             } else {
                 fields.push((f.name, fty));
                 field_metas.push(RecordFieldMeta {
@@ -1866,12 +1994,15 @@ impl LowerCtx {
             (
                 "DPair",
                 vec!["a", "p"],
-                vec![("MkDPair", vec![a(), Ty::app(Ty::var("p"), a())])],
+                vec![("MkDPair", vec![a(), Ty::Undetermined])],
             ),
             (
                 "Exists",
                 vec!["p"],
-                vec![("Evidence", vec![a(), Ty::app(Ty::var("p"), a())])],
+                vec![(
+                    "Evidence",
+                    vec![Ty::Undetermined, Ty::app(Ty::var("p"), a())],
+                )],
             ),
             (
                 "Fin",
@@ -1967,6 +2098,8 @@ impl LowerCtx {
                 args: vec![ty()],
             }]
         };
+        let list = |t: Ty| Ty::app(Ty::con("List"), t);
+        let stream = |t: Ty| Ty::app(Ty::con("Stream"), t);
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
             (
                 "Interpolation",
@@ -2187,6 +2320,43 @@ impl LowerCtx {
                     ),
                 ],
             ),
+            (
+                "Range",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![
+                    (
+                        "rangeFromTo",
+                        Ty::arrows(vec![ty(), ty()], list(ty())),
+                        None,
+                    ),
+                    (
+                        "rangeFromThenTo",
+                        Ty::arrows(vec![ty(), ty(), ty()], list(ty())),
+                        None,
+                    ),
+                    ("rangeFrom", Ty::arrow(ty(), stream(ty())), None),
+                    (
+                        "rangeFromThen",
+                        Ty::arrows(vec![ty(), ty()], stream(ty())),
+                        None,
+                    ),
+                ],
+            ),
+            // Only `guard`, which the comprehensions need. The methods of `Alternative` have no
+            // lowering (ADR 0307), so the name of the interface stays unknown to programs.
+            (
+                "Alternative",
+                vec!["f"],
+                vec![],
+                vec![],
+                vec![(
+                    "guard",
+                    Ty::arrow(bool_t(), Ty::app(f(), Ty::con("Unit"))),
+                    None,
+                )],
+            ),
             ("Generic", vec!["t"], vec![], vec![], vec![]),
             (
                 "Meta",
@@ -2226,8 +2396,10 @@ impl LowerCtx {
             let ctor_sym = format!("__builtin_dict_{name}");
             let arity = supers.len() + methods.len();
             let tag = self.ctors.get_or_register(&ctor_sym, arity);
-            t.iface_names
-                .insert((ModulePath(Vec::new()), name.to_owned()), name.to_owned());
+            if name != "Alternative" {
+                t.iface_names
+                    .insert((ModulePath(Vec::new()), name.to_owned()), name.to_owned());
+            }
             t.builtin_ifaces.insert(name.to_owned());
             let mut m_list = Vec::with_capacity(methods.len());
             let mut d_list = Vec::with_capacity(methods.len());
@@ -2316,6 +2488,32 @@ impl LowerCtx {
                 });
             }
         }
+        if t.builtin_ifaces.contains("Range") {
+            for name in number::TYPES
+                .iter()
+                .filter(|name| **name != "Double")
+                .chain(&["Char"])
+            {
+                t.instances.push(Instance {
+                    iface: "Range".to_owned(),
+                    head: vec![Ty::con(name)],
+                    context: Vec::new(),
+                    symbol: format!("__bi_Range_{name}"),
+                    named: None,
+                });
+            }
+        }
+        if t.builtin_ifaces.contains("Alternative") {
+            for name in ["Maybe", "List"] {
+                t.instances.push(Instance {
+                    iface: "Alternative".to_owned(),
+                    head: vec![Ty::con(name)],
+                    context: Vec::new(),
+                    symbol: format!("__bi_Alternative_{name}"),
+                    named: None,
+                });
+            }
+        }
         // An implementation holds that of `Num`, so the interfaces are there together.
         if number::CLASSES.iter().all(|c| {
             self.lookup_iface(c, t)
@@ -2391,7 +2589,10 @@ impl LowerCtx {
         let mut constraints = Vec::new();
         let bound = BTreeSet::new();
         let ty = self.read_te(te, t, &mut Some(&mut constraints), 0, &bound);
-        FnType { ty, constraints }
+        FnType {
+            ty: forget_families(ty),
+            constraints,
+        }
     }
 
     /// A type written in any expression node.
@@ -2621,7 +2822,7 @@ impl LowerCtx {
         })
     }
 
-    fn read_node_bound(
+    pub(super) fn read_node_bound(
         &mut self,
         node: &CstNode,
         t: &Tables,
@@ -2653,7 +2854,8 @@ impl LowerCtx {
                     (Some(op), Some(e)) => {
                         let op = op.collect_text().trim().to_owned();
                         if op == "=" {
-                            return Ty::Undetermined;
+                            // Nothing compares the sides.
+                            return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
                         }
                         let rhs = self.read_node_bound(e, t, depth, bound);
                         Ty::apps(Ty::Con(op), vec![lhs, rhs])
@@ -2662,6 +2864,12 @@ impl LowerCtx {
                 }
             }
             "AppExpr" => {
+                if let Some(le) = node.child_rule("LazyExpr")
+                    && matches!(super::lazy_word(le), "Lazy" | "Inf")
+                    && let Some(ty) = le.child_rule("SimpleExpr")
+                {
+                    return super::check::lazy::lazy(self.read_node_bound(ty, t, depth, bound));
+                }
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return Ty::Undetermined;
                 };
@@ -2722,6 +2930,12 @@ impl LowerCtx {
                         return Ty::apps(Ty::Con(format!("%fn:{raw}")), arg_tys);
                     }
                     let head = self.read_node_bound(se, t, depth, bound);
+                    if head == Ty::con("DPair")
+                        && let [_, p] = args[..]
+                    {
+                        let first = arg_tys.into_iter().next().unwrap_or(Ty::Undetermined);
+                        return dpair(first, self.read_family(p, t, depth, bound));
+                    }
                     return Ty::apps(head, arg_tys);
                 }
                 let head = self.read_node_bound(se, t, depth, bound);
@@ -2749,6 +2963,9 @@ impl LowerCtx {
                     return self.read_atom(a, t, depth, bound);
                 }
                 if let Some(be) = node.child_rule("BracketedExpr") {
+                    if be.has_token("**") || be.child_rule("DPairType").is_some() {
+                        return self.read_dpair(be, t, depth, bound);
+                    }
                     let mut tes: Vec<&CstNode> = be.child_rules("TypeExpr");
                     if let Some(net) = be
                         .child_rule("Tuple")
@@ -2757,8 +2974,7 @@ impl LowerCtx {
                     {
                         tes.extend(net.child_rules("TypeExpr"));
                     }
-                    if be.child_rule("IOperator").is_some() || be.child_rule("DPairType").is_some()
-                    {
+                    if be.child_rule("IOperator").is_some() {
                         return Ty::Undetermined;
                     }
                     let tys: Vec<Ty> = tes
@@ -2833,7 +3049,7 @@ impl LowerCtx {
         }
     }
 
-    fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<TypeDef> {
+    pub(super) fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<TypeDef> {
         if let Some((q, name)) = split_qualified(raw) {
             let m = self.qualifier_module(q)?;
             return t
@@ -2859,7 +3075,13 @@ impl LowerCtx {
 
     /// One step of unfolding: a one-clause definition whose result, with the arguments
     /// substituted, is a constructor application. Anything else is undetermined.
-    fn unfold_type_def(&mut self, def: &TypeDef, args: Vec<Ty>, t: &Tables, depth: usize) -> Ty {
+    pub(super) fn unfold_type_def(
+        &mut self,
+        def: &TypeDef,
+        args: Vec<Ty>,
+        t: &Tables,
+        depth: usize,
+    ) -> Ty {
         if args.len() != def.params.len() {
             return Ty::Undetermined;
         }
@@ -2882,6 +3104,24 @@ impl LowerCtx {
             _ => Ty::Undetermined,
         }
     }
+}
+
+/// The start of the name of a type variable of a constructor that its result does not show.
+pub(super) const HIDDEN_VAR: &str = "%hidden:";
+
+/// The type of a constructor, where the type variables that the result does not show have
+/// `HIDDEN_VAR` in their name: nothing tells the type that such a variable stands for.
+fn mark_hidden(ty: &Ty) -> Ty {
+    let mut vars = Vec::new();
+    ty.free_vars(&mut vars);
+    let mut shown = Vec::new();
+    explicit_doms_and_result(ty).1.free_vars(&mut shown);
+    let map = vars
+        .into_iter()
+        .filter(|v| !shown.contains(v))
+        .map(|v| (v.clone(), Ty::Var(format!("{HIDDEN_VAR}{v}"))))
+        .collect();
+    ty.subst_vars(&map)
 }
 
 /// `A.B` + `T` -> `A.B.T`.
@@ -2916,6 +3156,23 @@ fn builtin_type_name(n: &str) -> String {
     match n {
         "Unit" => "Unit".to_owned(),
         other => other.to_owned(),
+    }
+}
+
+/// Puts the qualified name for each type of `names` in `ty`. The names that stand for more than one
+/// type have none.
+fn qualify(ty: &mut Ty, names: &BTreeMap<&str, Option<&str>>) {
+    match ty {
+        Ty::Con(c) => {
+            if let Some(Some(symbol)) = names.get(c.as_str()) {
+                (*symbol).clone_into(c);
+            }
+        }
+        Ty::App(a, b) | Ty::Pi { dom: a, cod: b, .. } => {
+            qualify(a, names);
+            qualify(b, names);
+        }
+        _ => {}
     }
 }
 

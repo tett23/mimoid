@@ -1,15 +1,19 @@
 //! CST -> `FrontendCoreModule` lowering for Idris 2 via `libpeghs` (`Idris2.hpeg`).
 
-use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
+use mimoid::frontend_ir::{
+    CafDecl, CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, OriginId, PrimOp,
+    RuntimeOrigin,
+};
+use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms_or};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, if_else,
-    int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
-    unit, var,
+    int, let_in, make_con, make_mimoid_entry, make_module, match_fail, prim, rt_println, simple_fn,
+    str_lit, unit, var,
 };
+use mimoid_lang_common::lazy_value;
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
@@ -30,10 +34,16 @@ mod check;
 mod classes;
 mod coverage;
 mod dependent;
+mod desugar;
+mod dpair;
+mod hole;
 mod number;
+mod quote;
 mod show;
 mod strings;
 mod tables;
+mod text;
+mod with;
 
 use strings::{StrPart, extract_str_lit, str_lit_parts};
 
@@ -78,6 +88,11 @@ pub(super) fn is_stdlib_module(path: &ModulePath) -> bool {
         .is_some_and(|m| STDLIB_NAMESPACES.contains(&m.as_str()))
 }
 
+/// What the thunk of a lazy value does when it needs its own value: the message of the first
+/// origin of the module.
+const LAZY_CYCLE: CycleMode = CycleMode::BlackholeAt(OriginId(0));
+const LAZY_CYCLE_MESSAGE: &str = "idris2: a lazy value needs its own value\n";
+
 /// The operators with a lowering of their own when no definition is in scope.
 const BUILTIN_OPS: &[&str] = &[
     "$", "<|>", "::", "&&", "||", "++", "+", "-", "*", "/", "div", "mod", ".&.", ".|.", "xor",
@@ -94,7 +109,6 @@ const UNIMPLEMENTED: &[&str] = &[
     "compare",
     "either",
     "sum",
-    "reverse",
     "decToMaybe",
     "shift",
     "modeStr",
@@ -315,7 +329,19 @@ pub fn compile_source(
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
     ctx.lower_program(cst, is_entry)?;
-    Ok(make_module("idris2", ctx.ctors, ctx.funcs))
+    ctx.name_builtin_functions();
+    let mut module = make_module("idris2", ctx.ctors, ctx.funcs);
+    module.cafs = ctx
+        .cafs
+        .into_iter()
+        .map(|func| CafDecl { func, origin: None })
+        .collect();
+    if module.ctors.iter().any(|c| c.name == lazy_value::LAZY) {
+        module.origins = vec![RuntimeOrigin {
+            cyclic_message: LAZY_CYCLE_MESSAGE.to_owned(),
+        }];
+    }
+    Ok(module)
 }
 
 /// The module path of a file: its `module` header, else its file stem (ADR 0052).
@@ -415,6 +441,9 @@ pub(super) enum Binding {
     },
     Erased,
 }
+
+/// The number of the functions, the cached closures and the generated functions.
+type Emitted = (usize, BTreeMap<String, String>, BTreeSet<String>);
 
 #[derive(Debug, Clone)]
 struct TypedExpr {
@@ -530,6 +559,12 @@ struct LowerCtx {
     /// The generated functions of the program so far, which the copies for the pattern arms
     /// share: the functions of every arm are kept.
     rt_emitted: Rc<RefCell<BTreeSet<String>>>,
+    /// The constructors that the type of the value chose for a name in a pattern, by the start of
+    /// the name, where the name alone gives another constructor.
+    typed_ctors: Rc<RefCell<BTreeMap<usize, (String, u32)>>>,
+    /// The modules that the types of the arguments chose for a name that several modules define,
+    /// by the start of the name.
+    typed_modules: Rc<RefCell<BTreeMap<usize, ModulePath>>>,
     module_path: ModulePath,
     /// The module and its `namespace`s, by full path (ADR 0056).
     file_modules: BTreeSet<ModulePath>,
@@ -547,6 +582,9 @@ struct LowerCtx {
     decisions: Rc<check::Decisions>,
     /// Pattern-bound auto dictionary variable names per clause/arm start offset (ADR 0084).
     local_dicts: BTreeMap<usize, Vec<String>>,
+    /// Whether the pattern being read is an argument of a clause with patterns after `|`, which
+    /// decide what the applications of functions in it are.
+    values_after_bar: bool,
     /// Operator fixities `(precedence, right_assoc)` in scope (ADR 0084).
     fixities: tables::FixityMap,
     /// The dictionary arguments of the function being lowered (ADR 0057).
@@ -561,6 +599,8 @@ struct LowerCtx {
     block_params: BTreeMap<usize, Vec<String>>,
     /// The `parameters` blocks of the definition being checked or lowered.
     cur_blocks: Vec<usize>,
+    /// The functions without arguments that give a lazy value, which is made once.
+    cafs: Vec<String>,
 }
 
 impl LowerCtx {
@@ -585,6 +625,8 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             eta_cache: BTreeMap::new(),
             rt_emitted: Rc::default(),
+            typed_ctors: Rc::default(),
+            typed_modules: Rc::default(),
             file_modules: BTreeSet::from([module_path.clone()]),
             cur_ns: module_path.clone(),
             module_path,
@@ -596,17 +638,35 @@ impl LowerCtx {
             tables: Rc::new(tables::Tables::default()),
             decisions: Rc::new(check::Decisions::default()),
             local_dicts: BTreeMap::new(),
-            fixities: BTreeMap::new(),
+            values_after_bar: false,
+            fixities: tables::FixityMap::default(),
             dict_params: Vec::new(),
             partial: false,
             decl_blocks: Rc::new(blocks::BlockMap::new()),
             fn_blocks: BTreeMap::new(),
             block_params: BTreeMap::new(),
             cur_blocks: Vec::new(),
+            cafs: Vec::new(),
         }
     }
 
     /// A copy for lowering a pattern arm: same tables, no functions of its own yet.
+    /// The state of what the lowering has emitted, for `discard_since`.
+    fn emitted(&self) -> Emitted {
+        (
+            self.funcs.len(),
+            self.eta_cache.clone(),
+            self.rt_emitted.borrow().clone(),
+        )
+    }
+
+    /// Drop the functions since `emitted`: they call a local function without what it captures.
+    fn discard_since(&mut self, (funcs, eta_cache, rt_emitted): Emitted) {
+        self.funcs.truncate(funcs);
+        self.eta_cache = eta_cache;
+        *self.rt_emitted.borrow_mut() = rt_emitted;
+    }
+
     fn snapshot(&self) -> Self {
         Self {
             ctors: self.ctors.clone(),
@@ -618,6 +678,8 @@ impl LowerCtx {
             mod_fns: self.mod_fns.clone(),
             eta_cache: BTreeMap::new(),
             rt_emitted: self.rt_emitted.clone(),
+            typed_ctors: self.typed_ctors.clone(),
+            typed_modules: self.typed_modules.clone(),
             module_path: self.module_path.clone(),
             file_modules: self.file_modules.clone(),
             cur_ns: self.cur_ns.clone(),
@@ -629,6 +691,7 @@ impl LowerCtx {
             tables: self.tables.clone(),
             decisions: self.decisions.clone(),
             local_dicts: self.local_dicts.clone(),
+            values_after_bar: self.values_after_bar,
             fixities: self.fixities.clone(),
             dict_params: self.dict_params.clone(),
             partial: self.partial,
@@ -636,6 +699,7 @@ impl LowerCtx {
             fn_blocks: self.fn_blocks.clone(),
             block_params: self.block_params.clone(),
             cur_blocks: self.cur_blocks.clone(),
+            cafs: Vec::new(),
         }
     }
 
@@ -817,6 +881,35 @@ impl LowerCtx {
                 .any(|m| self.module_ctor(m, raw).is_some())
     }
 
+    /// The modules whose `name` a reference may mean when the innermost namespaces of this file have
+    /// none: the types decide between them.
+    fn modules_with(&self, name: &str) -> Vec<ModulePath> {
+        let within = |m: &ModulePath| self.module_name(m, name).is_some();
+        let around: Vec<ModulePath> = self
+            .cur_ns
+            .ancestors()
+            .take_while(|m| self.file_modules.contains(m))
+            .collect();
+        if around.iter().any(within) {
+            return Vec::new();
+        }
+        let own: Vec<ModulePath> = self
+            .file_modules
+            .iter()
+            .filter(|m| within(m))
+            .cloned()
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+        self.imports
+            .unqualified
+            .iter()
+            .filter(|m| within(m))
+            .cloned()
+            .collect()
+    }
+
     /// The single definition that the imports bring for `name`, chosen by `pick`. Two
     /// different definitions are an error when the name is used (ADR 0052 `I6`).
     fn imported<T>(
@@ -925,6 +1018,14 @@ impl LowerCtx {
         raw: &str,
         env: &BTreeMap<String, Binding>,
     ) -> Result<Resolved, String> {
+        let typed = self
+            .typed_modules
+            .borrow()
+            .get(&node.span.start.offset)
+            .cloned();
+        if let Some(r) = typed.and_then(|m| self.module_name(&m, raw)) {
+            return Ok(r);
+        }
         if let Some((q, name)) = split_qualified(raw) {
             if let Some(m) = self.qualifier_module(q) {
                 if let Some(r) = self.module_name(&m, name) {
@@ -990,6 +1091,9 @@ impl LowerCtx {
         node: &CstNode,
         raw: &str,
     ) -> Result<Option<(String, u32)>, String> {
+        if let Some(c) = self.typed_ctors.borrow().get(&node.span.start.offset) {
+            return Ok(Some(c.clone()));
+        }
         let qualified = split_qualified(raw).is_some();
         let found = if qualified {
             match self.resolve(node, raw, &BTreeMap::new())? {
@@ -1024,6 +1128,7 @@ impl LowerCtx {
 
     fn lower_program(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
         self.resolve_imports(root)?;
+        let root = &self.desugared(root)?;
         let Some(blk) = root.child_rule("Block") else {
             return Ok(());
         };
@@ -1090,6 +1195,17 @@ impl LowerCtx {
         Ok(())
     }
 
+    /// The program without the forms that stand for others (ADR 0323).
+    fn desugared(&mut self, root: &CstNode) -> Result<CstNode, String> {
+        if let Some(blk) = root.child_rule("Block") {
+            let (top_decls, _) = collect_top_decls_with_blocks(blk, &self.module_path)?;
+            self.register_fixities(&top_decls);
+        }
+        let end = root.span.end.offset + 1;
+        let module = self.module_path.0.join(".");
+        Ok(desugar::desugar(root.clone(), &module, end, &self.fixities))
+    }
+
     /// Register a constructor of this module under its qualified symbol; the tag is the
     /// `ctor_hash` of the symbol (ADR 0052).
     fn register_ctor(&mut self, ns: &ModulePath, cname: String, arity: usize, public: bool) {
@@ -1119,7 +1235,7 @@ impl LowerCtx {
             }
             if let Some(gd) = body.child_rule("GadtData") {
                 for cd in gd.find_all("ConDecl") {
-                    let arity = count_pi_args(cd.child_rule("TypeExpr"));
+                    let arity = count_explicit_args(cd.child_rule("TypeExpr"));
                     for dcn in cd.child_rules("DataConstructorName") {
                         let cname = clean_idr_name(dcn);
                         self.register_ctor(ns, cname, arity, public);
@@ -1230,6 +1346,20 @@ impl LowerCtx {
                 params.push(pv);
             }
         }
+        let is_lazy = self
+            .tables
+            .fn_types
+            .get(&sym)
+            .is_some_and(|f| check::lazy::inside(&f.ty).is_some());
+        if is_lazy && params.is_empty() {
+            // The uses share one lazy value. The body of a function in the table of CAFs only
+            // calls another one (ADR 0162).
+            let once = mimoid_lang_common::names::derived_symbol(&sym, "once");
+            self.funcs.push(simple_fn(&once, false, params, body));
+            body = app(once, Vec::new());
+            self.cafs.push(sym.clone());
+            params = Vec::new();
+        }
         self.funcs.push(simple_fn(sym, true, params, body));
         Ok(())
     }
@@ -1242,13 +1372,28 @@ impl LowerCtx {
         outer_env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
+        let clauses: Vec<_> = clauses
+            .iter()
+            .filter_map(|cl| cl.child_rule("ClauseAt"))
+            .map(|ca| (with::WithClause::outermost(ca), Vec::new()))
+            .collect();
+        self.lower_parsed_clauses(&clauses, pvars, param_is_float, outer_env, scope)
+    }
+
+    /// The clauses with the patterns that they have after `|`.
+    fn lower_parsed_clauses(
+        &mut self,
+        clauses: &[(with::WithClause<'_>, with::WithPats<'_>)],
+        pvars: &[String],
+        param_is_float: &[bool],
+        outer_env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
         // Fast path: 1 clause where all args are plain variables / wildcards.
         let mut parsed_clauses = Vec::with_capacity(clauses.len());
-        for cl in clauses {
-            let ca = cl.child_rule("ClauseAt").unwrap();
-            let rhs = ca.child_rule("ParseRHS").unwrap();
-            let pats = self.extract_clause_arg_pats(ca)?;
-            parsed_clauses.push((ca.span.start.offset, pats, rhs));
+        for (clause, with_pats) in clauses {
+            let pats = self.with_clause_pats(clause, with_pats)?;
+            parsed_clauses.push((clause, pats, with_pats));
         }
 
         if parsed_clauses.len() == 1
@@ -1270,14 +1415,18 @@ impl LowerCtx {
                     );
                 }
             }
-            return self.lower_parse_rhs(parsed_clauses[0].2, &env2, scope);
+            let (clause, _, with_pats) = &parsed_clauses[0];
+            let frame = with::Frame {
+                lhs: clause.lhs,
+                pats: with_pats,
+                params: pvars,
+                param_is_float,
+                outer: outer_env,
+            };
+            return self.lower_clause_rhs(clause.at, &frame, &env2, scope);
         }
 
-        if pvars.is_empty() {
-            return self.lower_parse_rhs(parsed_clauses[0].2, outer_env, scope);
-        }
-
-        // General multi-clause lowering via tuple + compile_pat_arms.
+        // General multi-clause lowering via tuple + compile_pat_arms_or.
         let (scrut_expr, sv, s2) = if pvars.len() == 1 {
             (var(&pvars[0]), pvars[0].clone(), scope.clone())
         } else {
@@ -1292,7 +1441,8 @@ impl LowerCtx {
         let arm_ctors = Rc::new(RefCell::new(Vec::new()));
         let err_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let mut arms: Vec<PatArm<'static>> = Vec::with_capacity(parsed_clauses.len());
-        for (ca_off, pats, rhs) in parsed_clauses {
+        for (clause, pats, with_pats) in parsed_clauses {
+            let ca_off = clause.at.span.start.offset;
             let mut float_vars = BTreeSet::new();
             for (idx, p) in pats.iter().enumerate() {
                 if param_is_float.get(idx).copied().unwrap_or(false)
@@ -1306,7 +1456,11 @@ impl LowerCtx {
             } else {
                 self.build_tuple_pat(pats)
             };
-            let rhs_c = rhs.clone();
+            let at = clause.at.clone();
+            let lhs = clause.lhs.clone();
+            let with_pats: Vec<CstNode> = with_pats.iter().map(|p| (*p).clone()).collect();
+            let params = pvars.to_vec();
+            let floats = param_is_float.to_vec();
             let oe = outer_env.clone();
             let arm_dicts = self.local_dicts.get(&ca_off).cloned().unwrap_or_default();
             let mut sub = self.snapshot();
@@ -1319,7 +1473,7 @@ impl LowerCtx {
                 None,
                 Box::new(move |p_env, p_scope, fr| {
                     sub.fresh = fr.clone();
-                    let mut env2 = oe;
+                    let mut env2 = oe.clone();
                     for (k, v) in p_env {
                         env2.insert(
                             k.clone(),
@@ -1334,8 +1488,16 @@ impl LowerCtx {
                             sub.dict_params.push(bvar.clone());
                         }
                     }
+                    let with_pats: Vec<&CstNode> = with_pats.iter().collect();
+                    let frame = with::Frame {
+                        lhs: &lhs,
+                        pats: &with_pats,
+                        params: &params,
+                        param_is_float: &floats,
+                        outer: &oe,
+                    };
                     let e = sub
-                        .lower_parse_rhs(&rhs_c, &env2, p_scope)
+                        .lower_clause_rhs(&at, &frame, &env2, p_scope)
                         .unwrap_or_else(|err| {
                             es.borrow_mut().get_or_insert(err);
                             unit() // ADR 0307: the error is reported below
@@ -1349,7 +1511,7 @@ impl LowerCtx {
         }
 
         let empty = BTreeMap::new();
-        let compiled = compile_pat_arms(&sv, arms, &empty, &s2, &mut self.fresh);
+        let compiled = compile_pat_arms_or(&sv, arms, match_fail(), &empty, &s2, &mut self.fresh);
         if let Some(err) = err_slot.borrow_mut().take() {
             return Err(err);
         }
@@ -1362,6 +1524,23 @@ impl LowerCtx {
         } else {
             Ok(let_in(sv, scrut_expr, compiled))
         }
+    }
+
+    /// The right side of the clause `ca`.
+    fn lower_clause_rhs(
+        &mut self,
+        ca: &CstNode,
+        frame: &with::Frame<'_>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let Some(rhs) = ca.child_rule("ParseRHS") else {
+            return Err(unsupported_expression(ca));
+        };
+        if rhs.child_rule("WithStart").is_some() {
+            return self.lower_with(ca, frame, env, scope);
+        }
+        self.lower_parse_rhs(rhs, env, scope)
     }
 
     fn lower_parse_rhs(
@@ -1380,9 +1559,6 @@ impl LowerCtx {
         }
         if let Some(te) = rhs.child_rule("TypeExpr") {
             return Ok(self.lower_type_expr(te, &env_after, scope)?.expr);
-        }
-        if let Some(w) = rhs.child_rule("WithStart") {
-            return Err(unsupported_expression(w));
         }
         // An `impossible` clause, whose patterns match no value.
         Ok(unit()) // ADR 0307: `impossible`
@@ -1453,6 +1629,7 @@ impl LowerCtx {
                 );
                 let prev_g = self.in_grammar;
                 self.in_grammar = sig.is_grammar;
+                let before = self.emitted();
                 let tmp_body = self.lower_clause_list(
                     &group,
                     &pvars,
@@ -1468,6 +1645,7 @@ impl LowerCtx {
                 let final_body = if caps.is_empty() {
                     tmp_body
                 } else {
+                    self.discard_since(before);
                     env_after.insert(
                         head.clone(),
                         Binding::LocalFn {
@@ -1513,7 +1691,8 @@ impl LowerCtx {
         }
         if let Some(b) = node.child_rule("Binder") {
             if let Some(lam) = b.child_rule("Lam") {
-                return self.lower_lam(lam, env, scope);
+                let f = self.lower_lam(lam, env, scope)?;
+                return Ok(self.with_steps(node, f));
             }
             // The other binders write a type, which has no value at run time.
             return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
@@ -1528,7 +1707,8 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         if let Some(l) = node.child_rule("Let") {
-            return self.lower_let(l, env, scope);
+            let e = self.lower_let(l, env, scope)?;
+            return Ok(self.with_steps(node, e));
         }
         if let Some(oe) = node.child_rule("OpExpr") {
             return self.lower_op_expr(oe, env, scope);
@@ -1537,7 +1717,8 @@ impl LowerCtx {
             && let Some(body) = r.child_rule("TypeExpr")
         {
             // The equality changes the type of the body, not its value.
-            return self.lower_type_expr(body, env, scope);
+            let e = self.lower_type_expr(body, env, scope)?;
+            return Ok(self.with_steps(node, e));
         }
         Err(unsupported_expression(form(node)))
     }
@@ -1612,7 +1793,7 @@ impl LowerCtx {
             let oe = env.clone();
             let alts = alternatives(binder);
             return self.lower_let_pat_cont(
-                (pat, lhs_e, &alts),
+                (pat, lhs_e, &alts, true),
                 rhs,
                 &oe,
                 scope,
@@ -1673,6 +1854,7 @@ impl LowerCtx {
         );
         let prev_g = self.in_grammar;
         self.in_grammar = sig.is_grammar;
+        let before = self.emitted();
         let tmp_body = self.lower_type_expr(rhs_te, &env_body, &inner_scope)?.expr;
         let bound: BTreeSet<String> = pvars.iter().cloned().collect();
         let mut fvs = BTreeSet::new();
@@ -1681,6 +1863,7 @@ impl LowerCtx {
         let final_body = if caps.is_empty() {
             tmp_body
         } else {
+            self.discard_since(before);
             env_body.insert(
                 head.to_owned(),
                 Binding::LocalFn {
@@ -1724,7 +1907,8 @@ impl LowerCtx {
                 let Some(tree) = split_op_expr_base(node, &self.fixities) else {
                     return Err(unsupported_expression(node));
                 };
-                self.lower_op_tree(&tree, env, scope)
+                let e = self.lower_op_tree(&tree, env, scope)?;
+                Ok(self.with_steps(node, e))
             }
             "AppExpr" => self.lower_app_expr(node, env, scope),
             "SimpleExpr" => self.lower_simple_expr(node, env, scope),
@@ -1743,7 +1927,8 @@ impl LowerCtx {
             let Some(tree) = split_op_expr_base(oeb, &self.fixities) else {
                 return Err(unsupported_expression(oeb));
             };
-            return self.lower_op_tree(&tree, env, scope);
+            let e = self.lower_op_tree(&tree, env, scope)?;
+            return Ok(self.with_steps(oeb, e));
         }
         Err(unsupported_expression(form(oe)))
     }
@@ -1756,11 +1941,15 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         match tree {
             OpTree::Atom(n) => self.lower_cst_node(n, env, scope),
-            OpTree::Negate { op, operand, .. } => {
+            OpTree::Prefix { node, op, .. } if op.collect_text().trim() != "-" => {
+                Err(unsupported_expression(form(node)))
+            }
+            OpTree::Prefix { op, operand, .. } => {
                 if let Some(c) = negative_literal(operand) {
                     return self.lower_constant(c, true);
                 }
                 let x = self.lower_op_tree(operand, env, scope)?;
+                let x = self.operand_steps(operand, x);
                 self.lower_sign(op, "negate", x)
             }
             OpTree::BinOp {
@@ -1771,9 +1960,54 @@ impl LowerCtx {
             } => {
                 let l = self.lower_op_tree(lhs, env, scope)?;
                 let r = self.lower_op_tree(rhs, env, scope)?;
+                let l = self.operand_steps(lhs, l);
+                let r = self.operand_steps(rhs, r);
                 self.combine_idr_op(l, op_node, op, r)
             }
         }
+    }
+
+    /// `e`, the value of the operand `tree`, with the `Delay` or the `Force` of its place. The
+    /// value of an atom has it already.
+    fn operand_steps(&mut self, tree: &OpTree<'_>, e: TypedExpr) -> TypedExpr {
+        let (OpTree::Prefix { op: at, .. } | OpTree::BinOp { op_node: at, .. }) = tree else {
+            return e;
+        };
+        match self.decisions.implied(at) {
+            Some(step) => self.step(at, step, e),
+            None => e,
+        }
+    }
+
+    /// `e`, the value of `n`, with the `Delay` or the `Force` of its place (ADR 0298).
+    fn with_steps(&mut self, n: &CstNode, e: TypedExpr) -> TypedExpr {
+        match self.decisions.implied(n) {
+            Some(step) if std::ptr::eq(check::lazy::core(n), n) => self.step(n, step, e),
+            _ => e,
+        }
+    }
+
+    fn step(&mut self, n: &CstNode, step: check::lazy::Implied, e: TypedExpr) -> TypedExpr {
+        match step {
+            check::lazy::Implied::Delay => self.delay(e),
+            check::lazy::Implied::Force(ty) => {
+                let e = self.force(e);
+                with_prim(ty, e)
+            }
+            check::lazy::Implied::Unknown(name) => {
+                self.stop(n, &format!("cannot determine the type for `{name}`"))
+            }
+        }
+    }
+
+    fn delay(&mut self, e: TypedExpr) -> TypedExpr {
+        lazy_value::register_thunk(&mut self.ctors);
+        TypedExpr::scalar(lazy_value::delay(&mut self.fresh, LAZY_CYCLE, e.expr))
+    }
+
+    fn force(&mut self, e: TypedExpr) -> TypedExpr {
+        lazy_value::register_thunk(&mut self.ctors);
+        TypedExpr::scalar(lazy_value::force(&mut self.fresh, e.expr))
     }
 
     fn combine_idr_op(
@@ -1965,8 +2199,14 @@ impl LowerCtx {
     }
 
     /// `e`, the value of the node `n`, with the type the checker found.
-    fn with_type(&self, n: &CstNode, e: TypedExpr) -> TypedExpr {
-        with_prim(self.decisions.expr(n), e)
+    fn with_type(&mut self, n: &CstNode, e: TypedExpr) -> TypedExpr {
+        let core = check::lazy::core(n);
+        if !std::ptr::eq(core, n) && self.decisions.implied(core).is_some() {
+            // The type is that of the value before its step.
+            return e;
+        }
+        let e = with_prim(self.decisions.expr(n), e);
+        self.with_steps(n, e)
     }
 
     /// An application with `extra` arguments appended (ADR 0057: a method defined with
@@ -1997,21 +2237,38 @@ impl LowerCtx {
         if let Some(ife) = ae.child_rule("If") {
             return self.lower_if(ife, env, scope);
         }
-        if let Some(tree) = negated(ae).and_then(|n| split_negation(ae, n, &self.fixities)) {
+        if let Some(tree) = negated(ae).and_then(|n| split_prefix(ae, n, &self.fixities)) {
             return self.lower_op_tree(&tree, env, scope);
         }
-        if let Some(le) = ae.child_rule("LazyExpr")
-            && ["Lazy", "Inf"]
-                .iter()
-                .any(|w| le.collect_text().trim().starts_with(w))
-        {
-            // A type, which has no value at run time.
-            return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+        if let Some(le) = ae.child_rule("LazyExpr") {
+            let word = lazy_word(le);
+            if matches!(word, "Lazy" | "Inf") {
+                // A type, which has no value at run time.
+                return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+            }
+            let e = le
+                .child_rule("SimpleExpr")
+                .ok_or(unsupported_expression(le))?;
+            let e = self.lower_simple_expr(e, env, scope)?;
+            return Ok(match word {
+                "Delay" => self.delay(e),
+                _ => self.force(e),
+            });
         }
 
         let Some(se) = ae.child_rule("SimpleExpr") else {
             return Err(unsupported_expression(form(ae)));
         };
+        if !with::bars(ae).is_empty() {
+            let head = tables::simple_name(se).map(clean_idr_name);
+            let call = self.lower_with_call(ae, head, env, scope)?;
+            return Ok(if extra.is_empty() {
+                call
+            } else {
+                let extra = extra.into_iter().map(|a| a.expr).collect();
+                TypedExpr::scalar(call_closure(call.expr, extra))
+            });
+        }
         let arg_nodes = ae.child_rules("ArgExpr");
         for an in &arg_nodes {
             if an.child_rule("SimpleExpr").is_none() && an.child_rule("BraceArgs").is_none() {
@@ -2020,6 +2277,18 @@ impl LowerCtx {
         }
         if arg_nodes.is_empty() && extra.is_empty() {
             return self.lower_simple_expr(se, env, scope);
+        }
+        // A lazy function.
+        if self.decisions.implied(check::lazy::core(se)).is_some() {
+            let f = self.lower_simple_expr(se, env, scope)?;
+            let mut args = Vec::new();
+            for an in &arg_nodes {
+                if let Some(ase) = an.child_rule("SimpleExpr") {
+                    args.push(self.lower_simple_expr(ase, env, scope)?.expr);
+                }
+            }
+            args.extend(extra.into_iter().map(|a| a.expr));
+            return Ok(TypedExpr::scalar(call_closure(f.expr, args)));
         }
         // `{ f := v } r` (ADR 0057).
         if se.child_rule("PostfixProj").is_none()
@@ -2087,12 +2356,21 @@ impl LowerCtx {
             && let Some(rname) = self.tables.record_ctors.get(sym).cloned()
             && let Some(r) = self.tables.records.get(&rname).cloned()
         {
-            let (slots, extra_nodes) = tables::map_record_ctor_args(&r, &arg_nodes)?;
+            let tables::CtorArgs {
+                slots,
+                extra: extra_nodes,
+                missing,
+                ..
+            } = tables::map_record_ctor_args(&r, &arg_nodes)?;
+            let mut missing = missing.into_iter().peekable();
             let mut auto_dicts = self.decided_dicts(nm).into_iter();
             let mut slot_exprs = Vec::with_capacity(r.fields.len());
             let mut missing_params = Vec::new();
             let mut s2 = scope.clone();
             for (i, slot) in slots.into_iter().enumerate() {
+                while missing.next_if(|&before| before <= i).is_some() {
+                    missing_params.push(self.fresh.fresh("_erased"));
+                }
                 match slot {
                     Some(tables::RecArg::Expr(e)) => {
                         slot_exprs.push(self.lower_cst_node(e, env, scope)?.expr);
@@ -2101,7 +2379,10 @@ impl LowerCtx {
                         let fname = clean_idr_name(sna);
                         let res = self.resolve(sna, &fname, env)?;
                         slot_exprs.push(match res {
-                            Resolved::Local(b) => self.eval_binding(&b).expr,
+                            Resolved::Local(b) => {
+                                let value = self.eval_binding(&b);
+                                self.with_steps(sna, value).expr
+                            }
                             _ => return Err(unresolved_name(sna)),
                         });
                     }
@@ -2151,6 +2432,7 @@ impl LowerCtx {
                     }
                 }
             }
+            missing_params.extend(missing.map(|_| self.fresh.fresh("_erased")));
             let con = make_con(tag, sym.clone(), slot_exprs);
             if !missing_params.is_empty() {
                 return Ok(TypedExpr::scalar(self.lift_closure(
@@ -2271,15 +2553,23 @@ impl LowerCtx {
                     bool_lit(true),
                 )));
             }
-            "prim__strHead" if !args.is_empty() => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::StrByteAt,
-                    vec![args.into_iter().next().unwrap().expr, int(0)],
-                )));
+            "showParens" if args.len() >= 2 => {
+                let [is_wrapped, s] = [0, 1].map(|i| args[i].expr.clone());
+                let text = self.fresh.fresh("_s");
+                let open = prim(PrimOp::Append, vec![str_lit("("), var(&text)]);
+                let wrapped = prim(PrimOp::Append, vec![open, str_lit(")")]);
+                let value = if_else(is_wrapped, wrapped, var(&text));
+                return Some(TypedExpr::text(let_in(&text, s, value)));
             }
-            "strIndex" if args.len() >= 2 => {
-                let [s, i] = [0, 1].map(|i| args[i].expr.clone());
-                return Some(TypedExpr::scalar(self.char_at(s, i)));
+            "delay" if !args.is_empty() => {
+                // The argument is computed before the call.
+                let x = self.fresh.fresh("_x");
+                let value = args.into_iter().next().unwrap().expr;
+                let delayed = self.delay(TypedExpr::scalar(var(&x))).expr;
+                return Some(TypedExpr::scalar(let_in(x, value, delayed)));
+            }
+            "force" if !args.is_empty() => {
+                return Some(self.force(args.into_iter().next().unwrap()));
             }
             "the" if args.len() >= 2 => {
                 return Some(args.into_iter().nth(1).unwrap());
@@ -2301,7 +2591,6 @@ impl LowerCtx {
                 }
                 return Some(val);
             }
-            "ord" if !args.is_empty() => return Some(args.into_iter().next().unwrap()),
             "isSpace" if !args.is_empty() => {
                 let c = args.into_iter().next().unwrap().expr;
                 let cv = self.fresh.fresh("_ch");
@@ -2334,13 +2623,6 @@ impl LowerCtx {
                         prim(PrimOp::Le, vec![var(&cv), int(57)]),
                         bool_lit(false),
                     ),
-                )));
-            }
-            "unpack" if !args.is_empty() => {
-                let ufn = self.ensure_rt_unpack();
-                return Some(TypedExpr::scalar(app(
-                    ufn,
-                    vec![args.into_iter().next().unwrap().expr, int(0)],
                 )));
             }
             "map" if args.len() == 2 => {
@@ -2398,11 +2680,15 @@ impl LowerCtx {
             // The value of `IO`, `Fin` and the like is that of the argument, and the functions
             // from an empty type are never called.
             "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "believe_me"
-            | "prim__believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-            | "irrelevantEq" | "interpolate"
+            | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity" | "irrelevantEq"
+            | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
+            }
+            // The first two arguments are types.
+            "prim__believe_me" if args.len() >= 3 => {
+                return Some(args.into_iter().nth(2).unwrap());
             }
             "const" if args.len() >= 2 => {
                 return Some(args.into_iter().next().unwrap());
@@ -2527,10 +2813,7 @@ impl LowerCtx {
         {
             return Ok(stop);
         }
-        Ok(TypedExpr::scalar(exact::tag_fit(prim(
-            PrimOp::StrLen,
-            vec![arg.expr],
-        ))))
+        Ok(TypedExpr::scalar(exact::tag_fit(self.count(arg.expr))))
     }
 
     fn lower_idr_call(
@@ -2600,6 +2883,9 @@ impl LowerCtx {
             Resolved::Builtin(raw) if raw == "length" && args.len() == 1 => {
                 let arg = args.into_iter().next().expect("the length is one");
                 self.lower_length(nm, arg)
+            }
+            Resolved::Builtin(raw) if text::arity(&raw) == Some(args.len()) => {
+                self.text_call(nm, &raw, args)
             }
             Resolved::Builtin(raw) => match self.lower_builtin_call(&raw, args) {
                 Some(e) => Ok(e),
@@ -2845,16 +3131,17 @@ impl LowerCtx {
             arms.push(self.case_arm(alt, env, &out)?);
         }
         let empty = BTreeMap::new();
-        let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        let res = compile_pat_arms_or(sv, arms, match_fail(), &empty, scope, &mut self.fresh);
         self.take_arms(&out)?;
         Ok(res)
     }
 
     /// Bind `pat`, at `at`, to `rhs` in what `cont` lowers. `alts` are the alternatives for the
-    /// values that `pat` does not take; each gives the result of the whole.
+    /// values that `pat` does not take; each gives the result of the whole. A
+    /// `let`, unlike `<-`, does not compute a value that nothing uses (ADR 0308).
     fn lower_let_pat_cont<F>(
         &mut self,
-        (pat, at, alts): (Pat, &CstNode, &[&CstNode]),
+        (pat, at, alts, is_let): (Pat, &CstNode, &[&CstNode], bool),
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
@@ -2872,6 +3159,9 @@ impl LowerCtx {
             Pat::Wild => {
                 let vn = self.fresh.fresh("_w");
                 let tail = cont(self, env, scope)?;
+                if is_let {
+                    return Ok(tail);
+                }
                 Ok(TypedExpr {
                     expr: let_in(vn, rhs.expr, tail.expr),
                     is_float: tail.is_float,
@@ -2891,6 +3181,13 @@ impl LowerCtx {
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
                 let tail = cont(self, &env2, &s2)?;
+                if is_let {
+                    let mut used = BTreeSet::new();
+                    collect_free_vars(&tail.expr, &BTreeSet::new(), &mut used);
+                    if !used.contains(&vn) {
+                        return Ok(tail);
+                    }
+                }
                 Ok(TypedExpr {
                     expr: let_in(vn, rhs.expr, tail.expr),
                     is_float: tail.is_float,
@@ -2946,9 +3243,10 @@ impl LowerCtx {
                 for alt in alts {
                     arms.push(self.case_arm(alt, env, &out)?);
                 }
-                self.close_arms(at, &mut arms)?;
+                self.check_arms(at, &arms)?;
                 let empty = BTreeMap::new();
-                let body = compile_pat_arms(&sv, arms, &empty, &s2, &mut self.fresh);
+                let body =
+                    compile_pat_arms_or(&sv, arms, match_fail(), &empty, &s2, &mut self.fresh);
                 self.take_arms(&out)?;
                 let (is_float, is_str) = *tail_flags.borrow();
                 Ok(TypedExpr {
@@ -3073,14 +3371,20 @@ impl LowerCtx {
                     sub.lower_do_acts(&refs, inner.as_ref(), env2, s2)
                 };
                 if monad.is_none() {
-                    return self.lower_let_pat_cont((pat, exprs[0], &alts), rhs, env, scope, tail);
+                    return self.lower_let_pat_cont(
+                        (pat, exprs[0], &alts, false),
+                        rhs,
+                        env,
+                        scope,
+                        tail,
+                    );
                 }
                 let vn = self.fresh.fresh("_do");
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
                 let value = TypedExpr::scalar(var(&vn));
                 let body =
-                    self.lower_let_pat_cont((pat, exprs[0], &alts), value, env, &s2, tail)?;
+                    self.lower_let_pat_cont((pat, exprs[0], &alts, false), value, env, &s2, tail)?;
                 return self.lower_bind(monad, vn, rhs, body, scope);
             }
             let vn = self.fresh.fresh("_do");
@@ -3161,7 +3465,7 @@ impl LowerCtx {
             let alts = alternatives(binder);
             let inner = monad.cloned();
             return self.lower_let_pat_cont(
-                (pat, lhs, &alts),
+                (pat, lhs, &alts, true),
                 rhs,
                 env,
                 scope,
@@ -3365,7 +3669,7 @@ impl LowerCtx {
         let te_owned = te.clone();
         Ok(self
             .lower_let_pat_cont(
-                (pat, &at, &[]),
+                (pat, &at, &[], false),
                 TypedExpr::scalar(var(&pv)),
                 env,
                 scope,
@@ -3401,7 +3705,8 @@ impl LowerCtx {
         if projs.is_empty() {
             return self.lower_simpler_expr(sre, env, scope);
         }
-        let mut cur = self.lower_simpler_expr(sre, env, scope)?;
+        let cur = self.lower_simpler_expr(sre, env, scope)?;
+        let mut cur = self.with_steps(sre, cur);
         for pp in projs {
             cur = self.lower_postfix_proj(pp, cur)?;
         }
@@ -3522,7 +3827,8 @@ impl LowerCtx {
                     let ps: Vec<String> = (0..arity)
                         .map(|i| self.fresh.fresh(&format!("_ca{i}")))
                         .collect();
-                    let body = make_con(tag, cname, ps.iter().map(var).collect());
+                    let body = make_con(tag, cname.clone(), ps.iter().map(var).collect());
+                    let ps = self.with_erased_params(&cname, ps);
                     return Ok(TypedExpr::scalar(self.lift_closure(
                         ps,
                         body,
@@ -3634,6 +3940,9 @@ impl LowerCtx {
                 }
                 return self.missing_name(nm, &raw);
             }
+            if hole::is_hole(a) {
+                return self.lower_hole(a, env);
+            }
             if matches!(a.collect_text().trim(), "Type" | "%World" | "%MkWorld") {
                 // A type and the token of the world have no value at run time.
                 return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
@@ -3670,7 +3979,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         // `(- e)` is a negation, not a section.
-        if let Some(tree) = negated(be).and_then(|n| split_negation(be, n, &self.fixities)) {
+        if let Some(tree) = negated(be).and_then(|n| split_prefix(be, n, &self.fixities)) {
             return self.lower_op_tree(&tree, env, scope);
         }
         // Section `(+ rhs)`
@@ -3690,9 +3999,8 @@ impl LowerCtx {
         }
         // Check `(<expr> <op>)` right section or `()`
         let tes = be.child_rules("TypeExpr");
-        if be.child_rule("DPairType").is_some() {
-            // A type, which has no value at run time.
-            return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+        if let Some(pair) = self.lower_dpair(be, env, scope)? {
+            return Ok(pair);
         }
         if let Some(n) = unread_bracket(be) {
             return Err(unsupported_expression(n));
@@ -3782,6 +4090,12 @@ impl LowerCtx {
     }
 
     fn lower_pat(&mut self, node: &CstNode) -> Result<Pat, String> {
+        if self.values_after_bar
+            && matches!(node.kind.as_str(), "OpExpr" | "OpExprBase" | "AppExpr")
+            && self.is_forced(node)
+        {
+            return Ok(Pat::Wild); // ADR 0307: the patterns after `|` decide the value
+        }
         match node.kind.as_str() {
             "TypeExpr" | "Expr" => match node
                 .child_rule("OpExpr")
@@ -3817,8 +4131,11 @@ impl LowerCtx {
     fn lower_pat_op_tree(&mut self, tree: &OpTree<'_>) -> Result<Pat, String> {
         match tree {
             OpTree::Atom(n) => self.lower_pat(n),
-            OpTree::Negate { node, operand, .. } => match operand.as_ref() {
-                OpTree::Atom(n) if let Some(c) = number::whole_constant(n) => {
+            OpTree::Prefix { node, op, operand } => match operand.as_ref() {
+                OpTree::Atom(n)
+                    if op.collect_text().trim() == "-"
+                        && let Some(c) = number::whole_constant(n) =>
+                {
                     self.lower_constant_pat(c, true)
                 }
                 _ => Err(unsupported_pattern(node)),
@@ -3856,7 +4173,7 @@ impl LowerCtx {
                 tag: TAG_CONS,
                 args: vec![lpat, rpat],
             }),
-            "," | "#" | "**" => Ok(self.build_tuple_pat(vec![lpat, rpat])),
+            "," | "#" => Ok(self.build_tuple_pat(vec![lpat, rpat])),
             // No value has a constructor that the inputs do not declare: the names that would
             // make one stop the program first.
             _ if is_stdlib_module(&self.module_path) => Ok(Pat::Con {
@@ -3868,13 +4185,50 @@ impl LowerCtx {
         }
     }
 
+    /// Give the implementations and the default methods of the prelude, which every module that uses
+    /// them has, the names of this module. Their bodies call functions of the module.
+    fn name_builtin_functions(&mut self) {
+        let names: BTreeMap<String, String> = self
+            .funcs
+            .iter()
+            .filter(|f| f.name.starts_with("__bi_") || f.name.starts_with("__bd_"))
+            .map(|f| (f.name.clone(), self.gen_sym(&f.name)))
+            .collect();
+        for f in &mut self.funcs {
+            if let Some(name) = names.get(&f.name) {
+                f.name = name.clone();
+            }
+            mimoid_lang_common::ir::rename_func_refs_map(&mut f.body, &names);
+        }
+    }
+
+    /// The parameters of the function that makes a value of the constructor `ctor`, where `params`
+    /// are those for the fields with a value.
+    fn with_erased_params(&mut self, ctor: &str, params: Vec<String>) -> Vec<String> {
+        let tables = self.tables.clone();
+        let record = tables.record_ctors.get(ctor);
+        let Some(r) = record.and_then(|r| tables.records.get(r)) else {
+            return params;
+        };
+        let mut before = r.erased_fields.iter().filter_map(|e| e.before).peekable();
+        let mut out = Vec::new();
+        for (i, p) in params.into_iter().enumerate() {
+            while before.next_if(|&n| n <= i).is_some() {
+                out.push(self.fresh.fresh("_erased"));
+            }
+            out.push(p);
+        }
+        out.extend(before.map(|_| self.fresh.fresh("_erased")));
+        out
+    }
+
     fn lower_pat_record_ctor(
         &mut self,
         pat_off: usize,
         r: &tables::RecordInfo,
         args: &[&CstNode],
     ) -> Result<Pat, String> {
-        let (slots, _) = tables::map_record_ctor_args(r, args)?;
+        let slots = tables::map_record_ctor_args(r, args)?.slots;
         let mut pat_args = Vec::with_capacity(r.fields.len());
         for (i, slot) in slots.into_iter().enumerate() {
             match slot {
@@ -3902,6 +4256,13 @@ impl LowerCtx {
     fn lower_pat_app(&mut self, ae: &CstNode) -> Result<Pat, String> {
         if let Some(p) = self.lower_negative_pat(ae)? {
             return Ok(p);
+        }
+        if let Some(le) = ae.child_rule("LazyExpr")
+            && lazy_word(le) == "Delay"
+            && let Some(p) = le.child_rule("SimpleExpr")
+        {
+            lazy_value::register_thunk(&mut self.ctors);
+            return Ok(Pat::Delay(Box::new(self.lower_simple_pat(p)?)));
         }
         let Some(se) = ae.child_rule("SimpleExpr") else {
             return Err(unsupported_pattern(form(ae)));
@@ -3958,7 +4319,7 @@ impl LowerCtx {
         if node.child_rule("IOperator").is_none() || node.child_rule("Expr").is_none() {
             return Ok(None);
         }
-        let tree = negated(node).and_then(|n| split_negation(node, n, &self.fixities));
+        let tree = negated(node).and_then(|n| split_prefix(node, n, &self.fixities));
         match tree {
             Some(tree) => self.lower_pat_op_tree(&tree).map(Some),
             None => Err(unsupported_pattern(node)),
@@ -3987,6 +4348,9 @@ impl LowerCtx {
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
             if let Some(p) = self.lower_negative_pat(be)? {
+                return Ok(p);
+            }
+            if let Some(p) = self.lower_dpair_pat(be)? {
                 return Ok(p);
             }
             if let Some(n) = unread_bracket(be).or_else(|| be.child_rule("IOperator")) {
@@ -4197,15 +4561,24 @@ impl LowerCtx {
 
     /// The first or the second part of a pair.
     fn pair_part(&mut self, first: bool, pair: FrontendExpr) -> FrontendExpr {
+        // The checker did not say whether this is a pair or a dependent pair.
+        let dpair = self.ctors.get_or_register("MkDPair", 2);
+        let alts = vec![
+            self.part_alt(first, TAG_TUPLE2, "_Tuple2"),
+            self.part_alt(first, dpair, "MkDPair"),
+        ];
+        case_expr(pair, alts, None)
+    }
+
+    /// The part of `value`, which the constructor `ctor` made from two values.
+    fn part_alt(&mut self, first: bool, tag: u32, ctor: &str) -> mimoid::frontend_ir::FrontendAlt {
         let (a, b) = (self.fresh.fresh("_a"), self.fresh.fresh("_b"));
-        let part = var(if first { &a } else { &b });
-        let alt = mimoid::frontend_ir::FrontendAlt {
-            tag: TAG_TUPLE2,
-            ctor_name: "_Tuple2".to_owned(),
+        mimoid::frontend_ir::FrontendAlt {
+            tag,
+            ctor_name: ctor.to_owned(),
+            body: var(if first { &a } else { &b }),
             bindings: vec![a, b],
-            body: part,
-        };
-        case_expr(pair, vec![alt], None)
+        }
     }
 
     /// A tuple: `(a, b, c)` is the pair `(a, (b, c))`.
@@ -4247,37 +4620,6 @@ impl LowerCtx {
         self.funcs
             .push(simple_fn(&lam_name, false, full_params, body));
         mimoid_lang_common::ir::closure(lam_name, caps.into_iter().map(var).collect())
-    }
-
-    fn ensure_rt_unpack(&mut self) -> String {
-        let fnm = self.gen_sym("_rt_unpack");
-        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
-            let body = if_else(
-                prim(
-                    PrimOp::Ge,
-                    vec![var("_i"), prim(PrimOp::StrLen, vec![var("_s")])],
-                ),
-                make_con(TAG_NIL, "Nil", Vec::new()),
-                make_con(
-                    TAG_CONS,
-                    "Cons",
-                    vec![
-                        prim(PrimOp::StrByteAt, vec![var("_s"), var("_i")]),
-                        app(
-                            &fnm,
-                            vec![var("_s"), prim(PrimOp::Add, vec![var("_i"), int(1)])],
-                        ),
-                    ],
-                ),
-            );
-            self.funcs.push(simple_fn(
-                &fnm,
-                false,
-                vec!["_s".to_owned(), "_i".to_owned()],
-                body,
-            ));
-        }
-        fnm
     }
 
     fn ensure_rt_map(&mut self) -> String {
@@ -4795,7 +5137,7 @@ fn check_top_decl(td: &CstNode) -> Result<(), String> {
         return Ok(());
     };
     match decl.kind.as_str() {
-        "Definition" if extract_clause_lhs(decl, &tables::FixityMap::new()).is_some() => Ok(()),
+        "Definition" if extract_clause_lhs(decl, &tables::FixityMap::default()).is_some() => Ok(()),
         "DataDecl" | "LocalClaim" | "Directive" | "FixDecl" | "FailDecls" | "BuiltinDecl"
         | "CgDirectiveDecl" | "TransformDecl" => Ok(()),
         "RunElabDecl" if tables::parse_run_elab_derive(decl).is_some() => Ok(()),
@@ -4836,8 +5178,9 @@ fn extract_let_fn_head(lhs_e: &CstNode) -> Option<(String, Vec<String>)> {
 
 pub(super) enum OpTree<'n> {
     Atom(&'n CstNode),
-    /// `- operand`, where `op` is the minus sign. `node` is the form that starts with it.
-    Negate {
+    /// `op operand` with a prefix operator, such as the minus sign. `node` is the form that starts
+    /// with it.
+    Prefix {
         node: &'n CstNode,
         op: &'n CstNode,
         operand: Box<OpTree<'n>>,
@@ -4850,18 +5193,27 @@ pub(super) enum OpTree<'n> {
     },
 }
 
-/// The precedence of the minus sign before a value, as [`tables::op_fixity`] counts it.
-const NEGATION: u8 = 11;
+/// The precedence of the prefix operator `op`, as [`tables::op_fixity`] counts it.
+fn prefix_fixity(fixities: &tables::FixityMap, op: &CstNode) -> u8 {
+    let op = op.collect_text();
+    let op = op.trim().trim_matches('`').trim();
+    fixities.prefix.get(op).map_or(11, |p| p.saturating_add(1))
+}
 
-/// A value of an operator chain, with the minus signs before it as `(node, op)`.
+/// A value of an operator chain, with the prefix operators before it as `(node, op)`.
 type SignedAtom<'n> = (Vec<(&'n CstNode, &'n CstNode)>, &'n CstNode);
 
-/// The parts of an operator chain. A sign stands before one value, so the grammar's `- (a + b)`
+/// The parts of an operator chain. A minus sign stands before one value, so the grammar's `- (a + b)`
 /// of `- a + b` is taken apart here.
 #[derive(Default)]
 struct OpChain<'n> {
     atoms: Vec<SignedAtom<'n>>,
     ops: Vec<(String, &'n CstNode)>,
+}
+
+/// The prefix operator that `node` starts with, and the expression after it.
+fn prefixed(node: &CstNode) -> Option<(&CstNode, &CstNode)> {
+    Some((node.child_rule("IOperator")?, node.child_rule("Expr")?))
 }
 
 /// The minus sign that `node` starts with, and the expression after it.
@@ -4886,7 +5238,7 @@ impl<'n> OpChain<'n> {
             return Some(());
         };
         let ae = oeb.child_rule("AppExpr")?;
-        match negated(ae) {
+        match prefixed(ae) {
             Some((op, inner)) => {
                 signs.push((ae, op));
                 self.push_expr(signs, inner)?;
@@ -4921,7 +5273,7 @@ impl<'n> OpChain<'n> {
 
     fn push_base(&mut self, oeb: &'n CstNode) -> Option<()> {
         let ae = oeb.child_rule("AppExpr")?;
-        match negated(ae) {
+        match prefixed(ae) {
             Some((op, inner)) => self.push_expr(vec![(ae, op)], inner)?,
             None => self.atoms.push((Vec::new(), ae)),
         }
@@ -4948,12 +5300,12 @@ struct OpFolder<'n, 'f> {
 }
 
 impl<'n> OpFolder<'n, '_> {
-    /// `atom` with its signs, each of which takes the operators that bind tighter than it.
+    /// `atom` with its prefix operators, each of which takes the operators that bind tighter.
     fn signed(&mut self, (signs, atom): SignedAtom<'n>) -> OpTree<'n> {
         let mut tree = OpTree::Atom(atom);
         for (node, op) in signs.into_iter().rev() {
-            let operand = self.infix(tree, NEGATION + 1);
-            tree = OpTree::Negate {
+            let operand = self.infix(tree, prefix_fixity(self.fixities, op) + 1);
+            tree = OpTree::Prefix {
                 node,
                 op,
                 operand: Box::new(operand),
@@ -5000,8 +5352,8 @@ pub(super) fn negative_literal<'n>(operand: &OpTree<'n>) -> Option<&'n CstNode> 
     }
 }
 
-/// The chain of `node`, a form that starts with the minus sign `op` before `e`.
-pub(super) fn split_negation<'n>(
+/// The chain of `node`, a form that starts with the prefix operator `op` before `e`.
+pub(super) fn split_prefix<'n>(
     node: &'n CstNode,
     (op, e): (&'n CstNode, &'n CstNode),
     fixities: &tables::FixityMap,
@@ -5040,7 +5392,7 @@ fn op_tree_to_clause_arg<'n>(tree: OpTree<'n>) -> Option<ClauseArg<'n>> {
     Some(match tree {
         OpTree::Atom(n) => ClauseArg::Node(n),
         // The node also holds the operators after the operand.
-        OpTree::Negate { node, operand, .. } => match *operand {
+        OpTree::Prefix { node, operand, .. } => match *operand {
             OpTree::Atom(n)
                 if negated(node)?.1.collect_text().trim() == n.collect_text().trim() =>
             {
@@ -5163,7 +5515,7 @@ fn op_tree_to_clause_lhs<'n>(tree: OpTree<'n>) -> Option<ClauseLhs<'n>> {
             head: op,
             args: vec![op_tree_to_clause_arg(*lhs)?, op_tree_to_clause_arg(*rhs)?],
         }),
-        OpTree::Negate { .. } => None,
+        OpTree::Prefix { .. } => None,
         OpTree::Atom(ae) => {
             let se = ae.child_rule("SimpleExpr")?;
             let mut args = Vec::new();
@@ -5238,11 +5590,38 @@ fn parse_fn_sig(te: Option<&CstNode>) -> FnSig {
     }
 }
 
-fn count_pi_args(te: Option<&CstNode>) -> usize {
-    let Some(t) = te else {
+fn is_fat_arrow(n: &CstNode) -> bool {
+    n.child_rule("BindSymbol")
+        .is_some_and(|b| b.collect_text().trim() == "=>")
+}
+
+/// The number of explicit arguments of a constructor whose type is `te`: the arrows of the
+/// arguments themselves and the implicit arguments do not count.
+fn count_explicit_args(te: Option<&CstNode>) -> usize {
+    let Some(te) = te else {
         return 0;
     };
-    t.collect_text().matches("->").count()
+    let rest = |n: &CstNode| count_explicit_args(n.child_rule("TypeExpr"));
+    if let Some(binder) = te.child_rule("Binder") {
+        let Some(pi) = binder.children.iter().find(|c| !c.is_token) else {
+            return 0;
+        };
+        let names = match pi.child_rule("PiBindListName") {
+            Some(b) if pi.kind == "ExplicitPi" && !is_fat_arrow(pi) => {
+                b.child_rules("BinderName").len()
+            }
+            _ => 0,
+        };
+        return names + rest(pi);
+    }
+    if te.child_rule("TypeExpr").is_some() {
+        return usize::from(!is_fat_arrow(te)) + rest(te);
+    }
+    // `(A -> P)` is the same type as `A -> P`.
+    let text = te.collect_text();
+    te.find_first("BracketedExpr")
+        .filter(|b| b.collect_text().trim() == text.trim() && b.child_rules("TypeExpr").len() == 1)
+        .map_or(0, rest)
 }
 
 fn clean_idr_name(nm: &CstNode) -> String {
@@ -5323,6 +5702,15 @@ fn plain_list(sre: &CstNode) -> Option<&CstNode> {
     })
 }
 
+/// The word that a `LazyExpr` starts with.
+fn lazy_word(le: &CstNode) -> &'static str {
+    let text = le.collect_text();
+    ["Lazy", "Inf", "Delay", "Force"]
+        .into_iter()
+        .find(|w| text.trim_start().starts_with(w))
+        .unwrap_or_default()
+}
+
 /// The part of `(...)` that has no lowering: a dependent pair, a projection section or a tuple
 /// that leaves out an element.
 fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
@@ -5341,15 +5729,14 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
 /// The number of arguments of a name of the prelude whose lowering is the same for every type.
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
-        "putStrLn" | "putStr" | "sqrt" | "not" | "ord" | "isSpace" | "isDigit" | "unpack"
-        | "id" | "void" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
-        | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst"
-        | "snd" => 1,
-        "abs" | "negate" | "interpolate" => 1,
-        "the" | "const" | "cong" | "strIndex" | "minus" => 2,
+        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void"
+        | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
+        | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst" | "snd" => 1,
+        "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
+        "the" | "const" | "cong" | "minus" | "showParens" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,
-        _ => return None,
+        _ => return text::arity(raw),
     })
 }
 

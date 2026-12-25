@@ -107,6 +107,10 @@ pub struct TypeMemberExport {
     pub field_count: usize,
     /// An assignment to a value of the type changes one place, and not the other copies.
     pub is_struct: bool,
+    /// The base class, as the declaration names it.
+    pub base: Option<String>,
+    /// The name that the runtime of the language gives the type.
+    pub runtime_name: String,
 }
 
 /// One module of an input file: its full path, the names it defines, the modules whose
@@ -217,6 +221,12 @@ impl NameEnv {
                             }
                             cur.methods
                                 .extend(ti.methods.iter().map(|(mk, mv)| (mk.clone(), mv.clone())));
+                            if cur.base.is_none() {
+                                cur.base.clone_from(&ti.base);
+                            }
+                            if cur.runtime_name.is_empty() {
+                                cur.runtime_name.clone_from(&ti.runtime_name);
+                            }
                             if cur.vtable_sym.is_none() {
                                 cur.vtable_sym.clone_from(&ti.vtable_sym);
                                 cur.vtable_tag = ti.vtable_tag;

@@ -7,8 +7,9 @@ use super::tables::{
     DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
     impl_header, impl_symbol, record_ctor_name, record_fields,
 };
-use super::{Binding, LowerCtx, TypedExpr, clean_idr_name, extract_clause_lhs};
+use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, clean_idr_name, extract_clause_lhs};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
+use mimoid_lang_common::ast_kit::Pat;
 use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, case_expr, clean_sym, closure, if_else, let_in, make_con, prim,
     simple_fn, str_lit, unit, var,
@@ -290,6 +291,24 @@ impl LowerCtx {
             };
             let f = format!("{sym}__interpolate");
             self.funcs.push(simple_fn(&f, false, vec![x], text));
+            let dict = make_con(info.tag, info.ctor_sym, vec![closure(f, Vec::new())]);
+            self.funcs.push(simple_fn(sym, true, Vec::new(), dict));
+            return;
+        }
+        if let Some(ty_name) = sym.strip_prefix("__bi_Range_") {
+            return self.emit_builtin_range(ty_name, sym);
+        }
+        if let Some(ty_name) = sym.strip_prefix("__bi_Alternative_") {
+            let Some(info) = t.ifaces.get("Alternative").cloned() else {
+                return;
+            };
+            let x = self.fresh.fresh("_x");
+            let some = self.builtin_pure(ty_name, unit()); // ADR 0307: `()`
+            let none = if ty_name == "Maybe" { "Nothing" } else { "Nil" };
+            let none = make_con(self.ctors.get_or_register(none, 0), none, Vec::new());
+            let f = format!("{sym}__guard");
+            let body = if_else(var(&x), some, none);
+            self.funcs.push(simple_fn(&f, false, vec![x], body));
             let dict = make_con(info.tag, info.ctor_sym, vec![closure(f, Vec::new())]);
             self.funcs.push(simple_fn(sym, true, Vec::new(), dict));
             return;
@@ -814,6 +833,28 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let t = self.tables.clone();
         let f = field_name(nm);
+        let pair = match record {
+            "Pair" => Some((TAG_TUPLE2, "_Tuple2")),
+            "DPair" => Some((self.ctors.get_or_register("MkDPair", 2), "MkDPair")),
+            _ => None,
+        };
+        if let Some((tag, ctor)) = pair.filter(|_| !t.records.contains_key(record)) {
+            let alt = self.part_alt(f == "fst", tag, ctor);
+            let mut args = args.into_iter().map(|a| a.expr);
+            let Some(first) = args.next() else {
+                let p = self.fresh.fresh("_p");
+                let body = case_expr(var(&p), vec![alt], None);
+                let f = self.lift_closure(vec![p], body, &BTreeSet::new());
+                return Ok(TypedExpr::scalar(f));
+            };
+            let part = case_expr(first, vec![alt], None);
+            let rest: Vec<FrontendExpr> = args.collect();
+            return Ok(TypedExpr::scalar(if rest.is_empty() {
+                part
+            } else {
+                call_closure(part, rest)
+            }));
+        }
         let r = t.records.get(record).ok_or_else(|| {
             format!(
                 "{}:{}: unknown record `{record}`",
@@ -1052,9 +1093,13 @@ impl LowerCtx {
         let ca = clause.child_rule("ClauseAt").ok_or("clause")?;
         let rhs = ca.child_rule("ParseRHS").ok_or("clause")?;
         let pats = self.extract_clause_arg_pats(ca)?;
+        if !pats.iter().all(|p| matches!(p, Pat::Var(_) | Pat::Wild)) {
+            let f = self.lower_clause_list(&[clause], pvars, &[], outer_env, scope)?;
+            return Ok(call_closure(f, extra.iter().map(var).collect()));
+        }
         let mut env = outer_env.clone();
         for (p, v) in pats.iter().zip(pvars) {
-            if let mimoid_lang_common::ast_kit::Pat::Var(raw) = p {
+            if let Pat::Var(raw) = p {
                 env.insert(
                     raw.clone(),
                     Binding::Val {
@@ -1072,6 +1117,20 @@ impl LowerCtx {
             env = self.lower_local_decls_block(blk, &env, scope)?;
         }
         let extra_args: Vec<TypedExpr> = extra.iter().map(|v| TypedExpr::scalar(var(v))).collect();
+        if rhs.child_rule("WithStart").is_some() {
+            let frame = super::with::Frame {
+                lhs: ca,
+                pats: &[],
+                params: pvars,
+                param_is_float: &[],
+                outer: outer_env,
+            };
+            let f = self.lower_with(ca, &frame, &env, scope)?;
+            return Ok(call_closure(
+                f,
+                extra_args.into_iter().map(|a| a.expr).collect(),
+            ));
+        }
         let Some(te) = rhs.child_rule("TypeExpr") else {
             return self.lower_parse_rhs(rhs, &env, scope);
         };

@@ -14,7 +14,9 @@ use mimoid_lang_common::ir::{
     rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
-pub(crate) use mimoid_lang_common::ir::{and, bind, p1, p2};
+pub(crate) use mimoid_lang_common::ir::{and, bind, cell, get, p1, p2, seq, set};
+pub(crate) use mimoid_lang_common::utf8::byte_at;
+use mimoid_lang_common::utf8::{count_chars, for_chars, utf8_decode, utf8_len};
 
 /// Builds the body of an `extern` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
@@ -35,31 +37,6 @@ pub(crate) fn not(x: FrontendExpr) -> FrontendExpr {
 
 pub(crate) fn or(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     if_else(x, bool_lit(true), y)
-}
-
-pub(crate) fn get(cell: &str) -> FrontendExpr {
-    p1(PrimOp::RefGet, var(cell))
-}
-
-pub(crate) fn set(cell: &str, v: FrontendExpr) -> FrontendExpr {
-    p2(PrimOp::RefSet, var(cell), v)
-}
-
-/// `e1; e2; ...; last`.
-pub(crate) fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr {
-    es.into_iter().rev().fold(last, |acc, e| {
-        let n = f.fresh("_s");
-        let_in(n, e, acc)
-    })
-}
-
-/// A fresh mutable cell with `init`.
-pub(crate) fn cell(
-    f: &mut Fresh,
-    init: FrontendExpr,
-    body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    bind(f, p1(PrimOp::RefNew, init), body)
 }
 
 pub(crate) fn tuple2(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
@@ -325,109 +302,6 @@ pub(crate) fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr
 
 // ---- strings ------------------------------------------------------------------------
 
-pub(crate) fn byte_at(s: &str, i: FrontendExpr) -> FrontendExpr {
-    p2(PrimOp::StrByteAt, var(s), i)
-}
-
-/// The number of bytes of the UTF-8 sequence that starts with byte `b`.
-fn utf8_len(b: FrontendExpr) -> FrontendExpr {
-    if_else(
-        p2(PrimOp::Lt, b.clone(), int(0xC0)),
-        int(1),
-        if_else(
-            p2(PrimOp::Lt, b.clone(), int(0xE0)),
-            int(2),
-            if_else(p2(PrimOp::Lt, b, int(0xF0)), int(3), int(4)),
-        ),
-    )
-}
-
-/// The code point that starts at byte `i` of `s`, whose sequence has `n` bytes.
-fn utf8_decode(f: &mut Fresh, s: &str, i: &str, n: &str) -> FrontendExpr {
-    let cont = |k: i64| {
-        p2(
-            PrimOp::BitAnd,
-            byte_at(s, p2(PrimOp::Add, var(i), int(k))),
-            int(0x3F),
-        )
-    };
-    let sh = |e: FrontendExpr, k: i64| p2(PrimOp::Shl, e, int(k));
-    let or_ = |x: FrontendExpr, y: FrontendExpr| p2(PrimOp::BitOr, x, y);
-    bind(f, byte_at(s, var(i)), |_, b0| {
-        if_else(
-            p2(PrimOp::Eq, var(n), int(1)),
-            var(b0),
-            if_else(
-                p2(PrimOp::Eq, var(n), int(2)),
-                or_(sh(p2(PrimOp::BitAnd, var(b0), int(0x1F)), 6), cont(1)),
-                if_else(
-                    p2(PrimOp::Eq, var(n), int(3)),
-                    or_(
-                        or_(
-                            sh(p2(PrimOp::BitAnd, var(b0), int(0x0F)), 12),
-                            sh(cont(1), 6),
-                        ),
-                        cont(2),
-                    ),
-                    or_(
-                        or_(
-                            or_(
-                                sh(p2(PrimOp::BitAnd, var(b0), int(0x07)), 18),
-                                sh(cont(1), 12),
-                            ),
-                            sh(cont(2), 6),
-                        ),
-                        cont(3),
-                    ),
-                ),
-            ),
-        )
-    })
-}
-
-/// Visit the code points of `s` from byte `from` to byte `to`: `step(f, cp)` for each.
-fn for_chars(
-    f: &mut Fresh,
-    s: &str,
-    from: FrontendExpr,
-    to: FrontendExpr,
-    step: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    cell(f, from, |f, i| {
-        bind(f, to, |f, end| {
-            let n = f.fresh("_n");
-            let ivar = f.fresh("_i");
-            let cp = f.fresh("_cp");
-            let decode = utf8_decode(f, s, &ivar, &n);
-            let body = step(f, &cp);
-            let inner = let_in(
-                ivar.clone(),
-                get(i),
-                let_in(
-                    n.clone(),
-                    utf8_len(byte_at(s, var(&ivar))),
-                    let_in(
-                        cp,
-                        decode,
-                        seq(f, vec![body], set(i, p2(PrimOp::Add, var(&ivar), var(&n)))),
-                    ),
-                ),
-            );
-            while_loop(p2(PrimOp::Lt, get(i), var(end)), inner)
-        })
-    })
-}
-
-/// The number of code points of `s` between bytes `from` and `to`.
-fn count_chars(f: &mut Fresh, s: &str, from: FrontendExpr, to: FrontendExpr) -> FrontendExpr {
-    cell(f, int(0), |f, c| {
-        let lp = for_chars(f, s, from, to, |_, _| {
-            set(c, p2(PrimOp::Add, get(c), int(1)))
-        });
-        seq(f, vec![lp], get(c))
-    })
-}
-
 /// The code points of `s` as a vector (`kk_string_to_chars`).
 fn string_to_vector(f: &mut Fresh, s: FrontendExpr) -> FrontendExpr {
     bind(f, s, |f, s| {
@@ -566,6 +440,98 @@ fn index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
                 })
             })
         })
+    })
+}
+
+/// The parts of `s` between the places of `sep` as a vector, or its characters when `sep` is
+/// empty (`kk_string_splitv`).
+fn split(f: &mut Fresh, s: FrontendExpr, sep: FrontendExpr) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        bind(f, sep, |f, sep| {
+            bind(f, p1(PrimOp::StrLen, var(s)), |f, len| {
+                cell(f, int(1), |f, n| {
+                    let count = for_cuts(f, s, len, sep, |_, _, _| {
+                        set(n, p2(PrimOp::Add, get(n), int(1)))
+                    });
+                    let parts = p2(PrimOp::ArrayNew, get(n), str_lit(""));
+                    let fill = bind(f, parts, |f, v| {
+                        cell(f, int(0), |f, k| {
+                            cell(f, int(0), |f, last| {
+                                let part = |end: FrontendExpr| {
+                                    let start = get(last);
+                                    let size = p2(PrimOp::Sub, end, start.clone());
+                                    let part = prim(PrimOp::StrSlice, vec![var(s), start, size]);
+                                    prim(PrimOp::ArraySet, vec![var(v), get(k), part])
+                                };
+                                let lp = for_cuts(f, s, len, sep, |f, at, next| {
+                                    let end = set(last, next);
+                                    let write = vec![part(at), end];
+                                    seq(f, write, set(k, p2(PrimOp::Add, get(k), int(1))))
+                                });
+                                seq(f, vec![lp, part(var(len))], var(v))
+                            })
+                        })
+                    });
+                    seq(f, vec![count], fill)
+                })
+            })
+        })
+    })
+}
+
+/// `s` with `with` in the places of `pattern`, from the left. An empty `pattern` is in no place
+/// (`kk_string_replace_all`).
+fn replace_all(
+    f: &mut Fresh,
+    s: FrontendExpr,
+    pattern: FrontendExpr,
+    with: FrontendExpr,
+) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        bind(f, pattern, |f, pattern| {
+            bind(f, with, |f, with| {
+                let parts = split(f, var(s), var(pattern));
+                if_else(
+                    p2(PrimOp::Eq, p1(PrimOp::StrLen, var(pattern)), int(0)),
+                    var(s),
+                    vector_join(f, parts, Some(var(with))),
+                )
+            })
+        })
+    })
+}
+
+/// Run `step` with the start and the end of each `sep` in `s`, from the left. An empty `sep` is
+/// between any two characters.
+fn for_cuts(
+    f: &mut Fresh,
+    s: &str,
+    len: &str,
+    sep: &str,
+    step: impl FnOnce(&mut Fresh, FrontendExpr, FrontendExpr) -> FrontendExpr,
+) -> FrontendExpr {
+    let size = || p1(PrimOp::StrLen, var(sep));
+    let empty = || p2(PrimOp::Eq, size(), int(0));
+    cell(f, int(0), |f, i| {
+        let found = matches_at(f, s, sep, get(i));
+        let starts_character = p2(
+            PrimOp::Ne,
+            p2(PrimOp::BitAnd, byte_at(s, get(i)), int(0xC0)),
+            int(0x80),
+        );
+        let between = and(p2(PrimOp::Gt, get(i), int(0)), starts_character);
+        let next = || p2(PrimOp::Add, get(i), size());
+        let cut = step(f, get(i), next());
+        let skip = if_else(empty(), p2(PrimOp::Add, get(i), int(1)), next());
+        let cut = seq(f, vec![cut], set(i, skip));
+        while_loop(
+            p2(PrimOp::Lt, get(i), var(len)),
+            if_else(
+                if_else(empty(), between, found),
+                cut,
+                set(i, p2(PrimOp::Add, get(i), int(1))),
+            ),
+        )
     })
 }
 
@@ -1176,9 +1142,17 @@ pub(crate) fn takes_exact_ints(full: &str) -> bool {
     )
 }
 
-/// `finally(fin, action)` (`std/core/hnd`): `fin` runs once when `action` returns and once
-/// when it raises an exception, which is then raised again (ADR 0065 `I2`, `I3`).
+/// `finally(fin, action)` (`std/core/hnd`).
 fn finally(f: &mut Fresh, fin: FrontendExpr, action: FrontendExpr) -> FrontendExpr {
+    bind(f, action, |f, action| {
+        let body = call(&[var(action)], 0, Vec::new());
+        finally_around(f, fin, body)
+    })
+}
+
+/// The function `fin` runs once when `body` has a value and once when it raises an exception,
+/// which is then raised again (ADR 0065 `I2`, `I3`).
+pub(crate) fn finally_around(f: &mut Fresh, fin: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
     bind(f, fin, |f, fin| {
         let e = f.fresh("_fx");
         let on_exn = seq(
@@ -1186,7 +1160,7 @@ fn finally(f: &mut Fresh, fin: FrontendExpr, action: FrontendExpr) -> FrontendEx
             vec![call(&[var(fin)], 0, Vec::new())],
             throw_expr(var(&e)),
         );
-        let res = try_catch(call(&[action], 0, Vec::new()), e, on_exn);
+        let res = try_catch(body, e, on_exn);
         bind(f, res, |f, r| {
             seq(f, vec![call(&[var(fin)], 0, Vec::new())], var(r))
         })
@@ -1320,6 +1294,8 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             })
         },
         "std/core/string/vector" => |f, x| string_to_vector(f, a(x, 0)),
+        "std/core/string/splitv" => |f, x| split(f, a(x, 0), a(x, 1)),
+        "std/core/string/replace-all" => |f, x| replace_all(f, a(x, 0), a(x, 1), a(x, 2)),
         "std/core/string/list" => |f, x| string_to_list(f, a(x, 0)),
         "std/core/string/listchar/string" => |f, x| list_to_string(f, a(x, 0)),
         "std/core/string/(==)" => |_, x| p2(P::StrEq, a(x, 0), a(x, 1)),

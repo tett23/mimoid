@@ -111,6 +111,8 @@ pub struct ClassMethodMeta {
     pub param_lists: Vec<usize>,
     /// The text of the result type, empty when it is not written.
     pub ret_ty: String,
+    /// Whether the only parameter is an `Any`, like that of the `equals` that `==` calls.
+    pub takes_any: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -281,14 +283,15 @@ fn encode_methods(methods: &[ClassMethodMeta]) -> String {
             let pl: Vec<String> = m.param_lists.iter().map(usize::to_string).collect();
             let rc = m.ret_class.as_deref().unwrap_or("");
             format!(
-                "{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}",
                 m.name,
                 m.arity,
                 if m.is_abstract { '1' } else { '0' },
                 if m.ret_float { '1' } else { '0' },
                 rc,
                 pl.join(";"),
-                escape_type_text(&m.ret_ty)
+                escape_type_text(&m.ret_ty),
+                if m.takes_any { '1' } else { '0' }
             )
         })
         .collect::<Vec<_>>()
@@ -316,6 +319,7 @@ fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
                 ret_class: (!sp[4].is_empty()).then(|| sp[4].to_owned()),
                 param_lists,
                 ret_ty: sp.get(6).map(|t| unescape_type_text(t)).unwrap_or_default(),
+                takes_any: sp.get(7) == Some(&"1"),
             })
         })
         .collect()
@@ -438,7 +442,7 @@ pub fn library_exception(
 pub fn jvm_package(name: &str) -> &'static str {
     match name {
         "NoSuchElementException" => "java.util",
-        "NotImplementedError" => "scala",
+        "MatchError" | "NotImplementedError" => "scala",
         _ => "java.lang",
     }
 }
@@ -521,6 +525,8 @@ pub fn vt_key_super(class_sym: &str, method: &str) -> u32 {
 pub const VT_IS: u32 = 1;
 /// The method of every exception that gives its text in the message of a program that it ends.
 pub const VT_UNCAUGHT: u32 = 2;
+/// The method of every instance that gives the name of its class on the Java virtual machine.
+pub const VT_CLASS: u32 = 3;
 
 pub fn vt_call(
     inst: FrontendExpr,
@@ -664,7 +670,15 @@ pub fn finish_program(
         }
     }
 
-    if top_vals.is_empty() || !has_entry {
+    if !has_entry {
+        return Ok(mods);
+    }
+    for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
+        if f.name != "mimoid_entry" {
+            f.is_pub = false;
+        }
+    }
+    if top_vals.is_empty() {
         return Ok(mods);
     }
 
@@ -730,8 +744,12 @@ pub fn finish_program(
         .first_mut()
         .and_then(|m| m.funcs.iter_mut().find(|f| f.name == "mimoid_entry"))
     {
-        let main_body = std::mem::replace(&mut entry.body, unit());
-        let mut body = main_body;
+        // An exception of an initializer is written like one of `main`.
+        let start = match &mut entry.body {
+            FrontendExpr::TryCatch { body, .. } => &mut **body,
+            body => body,
+        };
+        let mut body = std::mem::replace(start, unit());
 
         // Initialize eager `val`, `var`, and `object extends` singletons in dependency order.
         for (k, (sym, _)) in ordered_eager.iter().enumerate().rev() {
@@ -748,6 +766,8 @@ pub fn finish_program(
                 body,
             );
         }
+        *start = body;
+        let mut body = std::mem::replace(&mut entry.body, unit());
 
         // Install `TailResumptive` handlers for lazy vals (`None`/`Some(v)` cells).
         let base_lazy = ordered_eager.len();
@@ -815,13 +835,31 @@ pub fn finish_program(
         entry.body = body;
     }
 
-    for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
-        if f.name != "mimoid_entry" {
-            f.is_pub = false;
-        }
-    }
+    retain_reachable(&mut mods);
 
     Ok(mods)
+}
+
+/// Remove the functions that `mimoid_entry` does not reach. The handlers of the values are only
+/// around the entry, so a function that reads a value and is never called has no handler.
+fn retain_reachable(mods: &mut [FrontendCoreModule]) {
+    let bodies: BTreeMap<&str, &FrontendExpr> = mods
+        .iter()
+        .flat_map(|m| &m.funcs)
+        .map(|f| (f.name.as_str(), &f.body))
+        .collect();
+    let mut reached = BTreeSet::new();
+    let mut names = BTreeSet::from(["mimoid_entry".to_owned()]);
+    while let Some(name) = names.pop_first() {
+        if let Some(body) = bodies.get(name.as_str())
+            && reached.insert(name)
+        {
+            collect_expr_refs(body, &mut names);
+        }
+    }
+    for m in mods {
+        m.funcs.retain(|f| reached.contains(&f.name));
+    }
 }
 
 fn topo_sort_inits(

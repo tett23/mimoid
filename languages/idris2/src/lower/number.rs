@@ -310,9 +310,26 @@ impl LowerCtx {
                     let zero = con("FZ", zero, Vec::new());
                     return Ok((0..n).fold(zero, |p, _| con("FS", next, vec![p])));
                 }
+                Ok(NumberAs::Method { .. }) if self.decisions.is_data_nat(c) => {
+                    let n = fin_depth(neg, &words).ok_or_else(|| unsupported_pattern(c))?;
+                    let mut ctor = |name| {
+                        self.resolve_pat_ctor(c, name)?
+                            .ok_or_else(|| unsupported_pattern(c))
+                    };
+                    let con = |(ctor, tag), args| Pat::Con { ctor, tag, args };
+                    let (zero, next) = (con(ctor("Z")?, Vec::new()), ctor("S")?);
+                    return Ok((0..n).fold(zero, |p, _| con(next.clone(), vec![p])));
+                }
                 Ok(NumberAs::Method { .. }) => return Err(unsupported_pattern(c)),
                 Err(message) => {
                     let at = c.span.start;
+                    if super::is_stdlib_module(&self.module_path) {
+                        let module = self.module_path.dotted();
+                        return Ok(Pat::Unsupported(format!(
+                            "{module}: {}:{}: {message}",
+                            at.line, at.column
+                        )));
+                    }
                     return Err(format!("{}:{}: {message}", at.line, at.column));
                 }
             },
@@ -345,33 +362,6 @@ impl LowerCtx {
     /// `minus x y` of two `Nat`.
     pub(super) fn nat_minus(&mut self, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
         self.of_exact(Prim::Nat, exact::ex(P::Sub, x, y))
-    }
-
-    /// The character of the string `s` at the position `i`. A position outside the string stops
-    /// the program, as in Idris 2.
-    pub(super) fn char_at(&mut self, s: FrontendExpr, i: FrontendExpr) -> FrontendExpr {
-        let (sv, iv) = (self.fresh.fresh("_s"), self.fresh.fresh("_i"));
-        let shown = self.show_string(var(&sv));
-        let message = [
-            str_lit("Exception in string-ref: "),
-            p1(P::IntToStr, var(&iv)),
-            str_lit(" is not a valid index for "),
-            shown,
-            str_lit("\n"),
-        ]
-        .into_iter()
-        .reduce(|x, y| p2(P::Append, x, y))
-        .expect("the message has parts");
-        let inside = and(
-            p2(P::Ge, var(&iv), int(0)),
-            p2(P::Lt, var(&iv), p1(P::StrLen, var(&sv))),
-        );
-        let body = if_else(
-            inside,
-            p2(P::StrByteAt, var(&sv), var(&iv)),
-            FrontendExpr::Throw(Box::new(message)),
-        );
-        let_in(&sv, s, let_in(&iv, i, body))
     }
 
     /// The comparison `op` of two values of the type `ty`; a type without a name here has 64-bit
@@ -775,6 +765,138 @@ impl LowerCtx {
         }
         let dict = make_con(info.tag, info.ctor_sym, fields);
         self.funcs.push(simple_fn(sym, true, Vec::new(), dict));
+    }
+
+    /// The implementation `sym` of `Range` for the type `ty_name`, by the definitions of
+    /// `Prelude.Types`.
+    pub(super) fn emit_builtin_range(&mut self, ty_name: &str, sym: &str) {
+        let t = self.tables.clone();
+        let (Some(info), Some(ty)) = (t.ifaces.get("Range").cloned(), Prim::named(ty_name)) else {
+            return;
+        };
+        // The characters are counted as `Int`.
+        let n = if ty == Prim::Char {
+            Prim::named("Int").expect("`Int` is a number")
+        } else {
+            ty
+        };
+        let nil = make_con(self.ctors.get_or_register("Nil", 0), "Nil", Vec::new());
+        let cons = self.ctors.get_or_register("Cons", 2);
+        let element = |ctx: &mut Self| match ty {
+            Prim::Char => {
+                ctx.lower_cast(TypedExpr::scalar(var("_n")), Some(n), Some(Prim::Char))
+                    .expr
+            }
+            _ => var("_n"),
+        };
+        // `takeUntil` and `takeBefore` of the numbers from `_n` by the step `_d`.
+        let mut walks = Vec::new();
+        for (until, up) in [(true, true), (true, false), (false, true), (false, false)] {
+            let f = format!(
+                "{sym}__{}{}",
+                ["before", "until"][usize::from(until)],
+                ["down", "up"][usize::from(up)]
+            );
+            let end = match (until, up) {
+                (true, true) => ">=",
+                (true, false) => "<=",
+                (false, true) => ">",
+                (false, false) => "<",
+            };
+            let ended = self.compare(end, Some(n), var("_n"), var("_end"));
+            let next = match up {
+                true => self.arithmetic("+", n, var("_n"), var("_d")),
+                false => self.difference(n, var("_n"), var("_d")),
+            };
+            let rest = app(&f, vec![next, var("_end"), var("_d")]);
+            let mut item = |tail| {
+                let head = element(self);
+                make_con(cons, "Cons", vec![head, tail])
+            };
+            let body = if until {
+                let last = item(nil.clone());
+                if_else(ended, last, item(rest))
+            } else {
+                let more = item(rest);
+                if_else(ended, nil.clone(), more)
+            };
+            self.funcs
+                .push(simple_fn(&f, false, names(&["_n", "_end", "_d"]), body));
+            walks.push(f);
+        }
+        let one = || literal(n, false, vec![1]);
+        let (x, y, z) = (|| var("_n"), || var("_y"), || var("_z"));
+        let single = make_con(cons, "Cons", vec![element(self), nil.clone()]);
+        let compared = |ctx: &mut Self, a, b, below, same, above| {
+            let (av, bv) = (ctx.fresh.fresh("_a"), ctx.fresh.fresh("_b"));
+            let lt = ctx.compare("<", Some(n), var(&av), var(&bv));
+            let eq = ctx.compare("==", Some(n), var(&av), var(&bv));
+            let body = if_else(lt, below, if_else(eq, same, above));
+            let_in(&av, a, let_in(&bv, b, body))
+        };
+        let walk = |until: bool, up: bool, end, d| {
+            let i = usize::from(!until) * 2 + usize::from(!up);
+            app(&walks[i], vec![x(), end, d])
+        };
+        let from_to = compared(
+            self,
+            x(),
+            y(),
+            walk(true, true, y(), one()),
+            single.clone(),
+            walk(true, false, y(), one()),
+        );
+        let up_step = self.difference(n, y(), x());
+        let down_step = self.difference(n, x(), y());
+        let (up, down) = (
+            walk(false, true, z(), up_step),
+            walk(false, false, z(), down_step),
+        );
+        let from_then_to = if n == Prim::Nat {
+            let reached = self.compare(">=", Some(n), z(), x());
+            let only = self.compare("==", Some(n), x(), z());
+            compared(
+                self,
+                x(),
+                y(),
+                if_else(reached, up, nil.clone()),
+                if_else(only, single, nil),
+                down,
+            )
+        } else {
+            let (from_x, from_y) = (self.difference(n, z(), x()), self.difference(n, z(), y()));
+            let same = and(
+                self.compare("==", Some(n), x(), y()),
+                self.compare("==", Some(n), y(), z()),
+            );
+            compared(self, from_x, from_y, down, if_else(same, single, nil), up)
+        };
+        let mut fields = Vec::new();
+        for (method, params, body) in [
+            ("rangeFromTo", &["_n", "_y"][..], from_to),
+            ("rangeFromThenTo", &["_n", "_y", "_z"], from_then_to),
+        ] {
+            let f = format!("{sym}__{method}");
+            self.funcs.push(simple_fn(&f, false, names(params), body));
+            fields.push(closure(f, Vec::new()));
+        }
+        for (method, params) in [("rangeFrom", &["_n"][..]), ("rangeFromThen", &["_n", "_y"])] {
+            let f = format!("{sym}__{method}");
+            let message = format!("`{method}` has no lowering: `Stream` is not supported");
+            let body = mimoid_lang_common::ir::unsupported(&mut self.fresh, &message);
+            self.funcs.push(simple_fn(&f, false, names(params), body));
+            fields.push(closure(f, Vec::new()));
+        }
+        let dict = make_con(info.tag, info.ctor_sym, fields);
+        self.funcs.push(simple_fn(sym, true, Vec::new(), dict));
+    }
+
+    /// `x - y`, where the difference of two `Nat` is not below zero.
+    fn difference(&mut self, ty: Prim, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+        match ty {
+            Prim::Nat => self.nat_minus(x, y),
+            _ => self.arithmetic("-", ty, x, y),
+        }
     }
 
     /// The amount `n` of a shift as a 64-bit integer, or `None` when its type is not one.

@@ -51,6 +51,13 @@ package scala.collection.immutable {
     case h :: t => if h == elem then true else listContains(t, elem)
   }
 
+  private def listForeach[A, U](xs: List[A], f: A => U): Unit = xs match {
+    case Nil => ()
+    case h :: t =>
+      f(h)
+      listForeach(t, f)
+  }
+
   private def listTake[A](xs: List[A], n: Int): List[A] =
     if n <= 0 then Nil
     else xs match {
@@ -64,6 +71,11 @@ package scala.collection.immutable {
       case Nil => Nil
       case _ :: t => listDrop(t, n - 1)
     }
+
+  private def listApply[A](xs: List[A], n: Int, wanted: Int): A = xs match {
+    case h :: t => if n == 0 then h else listApply(t, n - 1, wanted)
+    case Nil => throw new IndexOutOfBoundsException("" + wanted)
+  }
 
   private def listFlatMap[A, B](xs: List[A], f: A => List[B]): List[B] = xs match {
     case Nil => Nil
@@ -101,6 +113,7 @@ package scala.collection.immutable {
     def size: Int = listLength(xs, 0)
     def reverse: List[A] = listReverseAcc(xs, Nil)
     def map[B](f: A => B): List[B] = listMap(xs, f)
+    def foreach[U](f: A => U): Unit = listForeach(xs, f)
     def flatMap[B](f: A => List[B]): List[B] = listFlatMap(xs, f)
     def filter(p: A => Boolean): List[A] = listFilter(xs, p)
     def foldLeft[B](z: B)(op: (B, A) => B): B = listFoldLeft(xs, z, op)
@@ -110,6 +123,7 @@ package scala.collection.immutable {
     def forall(p: A => Boolean): Boolean = listForall(xs, p)
     def find(p: A => Boolean): Option[A] = listFind(xs, p)
     def contains(elem: A): Boolean = listContains(xs, elem)
+    def apply(n: Int): A = listApply(xs, n, n)
     def take(n: Int): List[A] = listTake(xs, n)
     def drop(n: Int): List[A] = listDrop(xs, n)
   }

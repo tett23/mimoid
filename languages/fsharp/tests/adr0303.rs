@@ -97,7 +97,7 @@ fn adr0303_i2_a_negative_width_is_an_exception() {
 
 [<EntryPoint>]
 let main _ =
-  try printfn "%s" (sprintf "%*d" -5 42) with e -> printfn "%s" e
+  try printfn "%s" (sprintf "%*d" -5 42) with e -> printfn "%s" e.Message
   printfn "%s|%s|%s" (string 1e-5) (string (0.1 + 0.2)) (string 7)
   printfn "%A|%.0f|%5.1f%%" (0.1 + 0.2) 2.5 12.5
   0

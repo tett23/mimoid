@@ -1,6 +1,9 @@
 //! Bidirectional type parsing, unification, `given`/`using`/`implicit` search,
 //! `extension`/`implicit class` resolution, placeholder `_`, and SAM conversion (ADR 0071).
 
+pub(crate) mod decls;
+pub(crate) mod infer;
+
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Quantity, Subst, Ty, unify};
@@ -767,8 +770,24 @@ fn pick_unique_tier(
     Ok(deduped.into_iter().next())
 }
 
+/// Whether all of `node` is `_`.
+pub(crate) fn is_underscore(node: &CstNode) -> bool {
+    let mut at = node;
+    while !at.is_token {
+        let mut parts = at.children.iter().filter(|c| match c.is_token {
+            true => !c.text.trim().is_empty(),
+            false => c.span.start.offset < c.span.end.offset,
+        });
+        match (parts.next(), parts.next()) {
+            (Some(only), None) => at = only,
+            _ => return false,
+        }
+    }
+    at.text.trim() == "_"
+}
+
 /// Collect direct placeholder `SimpleExpr0` spans (`(start_byte, end_byte)`) inside `node`
-/// without crossing into nested lambdas, blocks, or nested argument lists.
+/// that make `node` a function: those that no smaller expression holds.
 pub fn collect_direct_placeholders(node: &CstNode, out: &mut Vec<(usize, usize)>) {
     if node.kind == "SimpleExpr0"
         && node
@@ -783,19 +802,22 @@ pub fn collect_direct_placeholders(node: &CstNode, out: &mut Vec<(usize, usize)>
         out.push((node.span.start.offset, node.span.end.offset));
         return;
     }
-    // Stop at nested lambdas, nested argument clauses, or block expressions.
-    if matches!(
-        node.kind.as_str(),
-        "FunParams" | "ParArgumentExprs" | "BlockExpr" | "MatchCases"
-    ) {
+    // A function literal and a block hold the `_` in them.
+    if matches!(node.kind.as_str(), "FunParams" | "BlockExpr" | "MatchCases") {
         return;
     }
-    // Also stop if `Expr` itself is a lambda `x => ...`
     if node.kind == "Expr" && node.child_rule("FunParams").is_some() {
         return;
     }
     for ch in &node.children {
-        if !ch.is_token {
+        // An `Expr` in `node`, like the argument in `f(_ * 2)`, is a function of its own unless it
+        // is only `_` or `_: T`.
+        let is_function = match ch.kind.as_str() {
+            "Expr" => !is_underscore(ch),
+            "PostfixExpr" if node.kind == "ExprInParens" => !is_underscore(ch),
+            _ => false,
+        };
+        if !ch.is_token && !is_function {
             collect_direct_placeholders(ch, out);
         }
     }

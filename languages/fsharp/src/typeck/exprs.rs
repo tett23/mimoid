@@ -10,8 +10,8 @@ use super::{
     tuple_items,
 };
 use crate::lower::{
-    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, has_only_elements,
-    is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
+    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
+    has_only_elements, is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -239,13 +239,12 @@ impl Infer<'_> {
 
     // Operators -----------------------------------------------------------------------
 
-    /// The type of the operator `name` when the inputs define it as a function that is in scope
-    /// at `n`.
-    fn operator_definition(&mut self, n: &CstNode, name: &str) -> Option<Ty> {
+    /// The type of the operator `name` when the inputs define it as a function that is in scope.
+    fn operator_definition(&mut self, name: &str) -> Option<Ty> {
         if let Some(scheme) = self.local(name).cloned() {
             return Some(scheme.instantiate(&mut self.s));
         }
-        if !self.names.defines_operator(name, n) {
+        if !self.names.defines_operator(name) {
             return None;
         }
         self.path_type(&[name.to_owned()])
@@ -260,7 +259,7 @@ impl Infer<'_> {
         r: &CstNode,
         expected: Expected,
     ) -> Option<Ty> {
-        let f = self.operator_definition(n, &format!("({op})"))?;
+        let f = self.operator_definition(&format!("({op})"))?;
         let f = self.apply_type(n, &f, std::slice::from_ref(l));
         Some(self.apply(n, &f, &[r], expected))
     }
@@ -441,7 +440,7 @@ impl Infer<'_> {
 
     fn prefix(&mut self, n: &CstNode, op: &str, operand: &CstNode) -> Ty {
         let name = prefix_name(op);
-        if let Some(f) = self.operator_definition(n, &name) {
+        if let Some(f) = self.operator_definition(&name) {
             return self.apply(n, &f, &[operand], Expected::Nothing);
         }
         let t = self.expr(operand, Expected::Nothing);
@@ -617,7 +616,7 @@ impl Infer<'_> {
         };
         let text = op.collect_text();
         let op = text.trim();
-        if op == "@" && self.operator_definition(n, "(@)").is_none() {
+        if op == "@" && self.operator_definition("(@)").is_none() {
             let list = of(LIST, self.s.fresh());
             self.hint_result(&list, expected);
             self.want(l, &list);
@@ -1082,7 +1081,7 @@ impl Infer<'_> {
         expected: Expected,
     ) -> Option<Ty> {
         let name = match path {
-            [name] if self.names.lookup_own(name).is_none() => name.as_str(),
+            [name] if !self.names.is_defined(name) => name.as_str(),
             [module, name] if module == "Printf" => name.as_str(),
             _ => return None,
         };
@@ -1232,8 +1231,17 @@ impl Infer<'_> {
 
     /// The type of the definition that `path` names outside the local variables.
     fn path_type(&mut self, path: &[String]) -> Option<Ty> {
+        self.path_type_with(path, None)
+    }
+
+    /// Like [`Infer::path_type`], for the expression and its type arguments.
+    fn path_type_with(
+        &mut self,
+        path: &[String],
+        args: Option<(&CstNode, &CstNode)>,
+    ) -> Option<Ty> {
         if let [name] = path
-            && self.names.lookup_own(name).is_none()
+            && !self.names.is_defined(name)
             && let Some(t) = self.builtin(path)
         {
             return Some(t);
@@ -1247,11 +1255,21 @@ impl Infer<'_> {
             return Some(t);
         }
         if let Some(r) = self.names.resolve_name(path) {
-            let scheme = self.value(r.symbol()).cloned();
-            return Some(scheme.map_or(Ty::Undetermined, |s| s.instantiate(&mut self.s)));
+            let Some(scheme) = self.value(r.symbol()).cloned() else {
+                return Some(Ty::Undetermined);
+            };
+            let written = self.written(r.symbol()).to_vec();
+            let name = path.last().map_or("", String::as_str);
+            return Some(self.instantiate(name, &scheme, &written, args));
         }
         if let Some(t) = self.constructor(path) {
             return Some(t);
+        }
+        if path == ["reraise"] {
+            return Some(Ty::arrow(Ty::con(UNIT), self.s.fresh()));
+        }
+        if exception_type(path).is_some() {
+            return Some(Ty::arrow(self.s.fresh(), Ty::con(EXN)));
         }
         // The embedded library is written over primitives.
         let [name] = path else {
@@ -1320,17 +1338,15 @@ impl Infer<'_> {
         n: &CstNode,
         expected: Expected,
     ) -> (Ty, &'n [&'n CstNode]) {
-        let mut path = vec![base];
+        let is_name = |p: &&&CstNode| {
+            p.child_rule("DotTarget").is_some() || p.child_rule("TypeArgsAdj").is_some()
+        };
+        let names = &postfixes[..postfixes.iter().take_while(is_name).count()];
+        let path = self.names.path_of_names(base, names);
         // The number of postfixes that each prefix of the path takes.
-        let mut taken = vec![0];
-        for (i, p) in postfixes.iter().enumerate() {
-            if let Some(t) = p.child_rule("DotTarget") {
-                path.push(dot_target_name(t));
-                taken.push(i + 1);
-            } else if p.child_rule("TypeArgsAdj").is_none() {
-                break;
-            }
-        }
+        let dots = names.iter().enumerate();
+        let dots = dots.filter(|(_, p)| p.child_rule("DotTarget").is_some());
+        let taken: Vec<usize> = std::iter::once(0).chain(dots.map(|(i, _)| i + 1)).collect();
         // `string(x)` and `sprintf("%d")(x)`
         let after = *taken.last().unwrap_or(&0);
         if let Some(call) = postfixes.get(after)
@@ -1345,8 +1361,12 @@ impl Infer<'_> {
             return (t, &postfixes[after + 1..]);
         }
         for k in (1..=path.len()).rev() {
-            if let Some(t) = self.path_type(&path[..k]) {
-                let end = taken[k - 1];
+            let end = taken[k - 1];
+            let list = |p: &'n CstNode| p.child_rule("TypeArgsAdj");
+            let own = end.checked_sub(1).and_then(|i| postfixes.get(i));
+            let own = own.and_then(|p| list(p.child_rule("DotTarget")?));
+            let args = own.or_else(|| postfixes.get(end).and_then(|p| list(p)));
+            if let Some(t) = self.path_type_with(&path[..k], args.map(|args| (n, args))) {
                 if t == Ty::Undetermined {
                     self.undetermined(core, format!("the type of `{}`", path[..k].join(".")));
                 }
@@ -1367,7 +1387,14 @@ impl Infer<'_> {
             return receiver.clone();
         }
         if let Some(target) = p.child_rule("DotTarget") {
-            return self.field(p, receiver, &dot_target_name(target));
+            let name = dot_target_name(target);
+            if let Some(args) = target.child_rule("TypeArgsAdj") {
+                let t = self.s.shallow(receiver);
+                if let Some(t) = self.member_type_with(&t, &name, Some((p, args))) {
+                    return t;
+                }
+            }
+            return self.field(p, receiver, &name);
         }
         if let Some(index) = p.child_rule("IndexArgs") {
             let elems = index.child_rules("IndexElem");
@@ -1414,6 +1441,16 @@ impl Infer<'_> {
 
     /// The type of the member `name` that the declaration of `t` gives.
     pub(super) fn member_type(&mut self, t: &Ty, name: &str) -> Option<Ty> {
+        self.member_type_with(t, name, None)
+    }
+
+    /// Like [`Infer::member_type`], for the expression and the type arguments of the member.
+    fn member_type_with(
+        &mut self,
+        t: &Ty,
+        name: &str,
+        type_args: Option<(&CstNode, &CstNode)>,
+    ) -> Option<Ty> {
         let (head, args) = t.spine();
         let Ty::Con(con) = head else {
             return None;
@@ -1429,10 +1466,11 @@ impl Infer<'_> {
                 Some(s) => s.clone(),
                 None => {
                     let base = def.base.clone()?;
-                    return self.member_type(&base, name);
+                    return self.member_type_with(&base, name, type_args);
                 }
             },
         };
+        let written = def.written.get(name).cloned().unwrap_or_default();
         let params: BTreeMap<String, Ty> = def
             .params
             .iter()
@@ -1447,7 +1485,8 @@ impl Infer<'_> {
                 .collect(),
             ty: scheme.ty.subst_vars(&params),
         };
-        Some(scheme.instantiate(&mut self.s))
+        let written: Vec<Ty> = written.iter().map(|t| t.subst_vars(&params)).collect();
+        Some(self.instantiate(name, &scheme, &written, type_args))
     }
 
     pub(super) fn member(&mut self, node: &CstNode, t: &Ty, name: &str) -> Ty {
@@ -1489,6 +1528,7 @@ impl Infer<'_> {
             .records
             .iter()
             .rev()
+            .filter(|r| r.start < self.names.here)
             .find(|r| names.iter().all(|n| r.fields.iter().any(|f| f == n)))
             .map(|r| r.name.clone())?;
         let path = self.find_type(&[ctor])?;
@@ -1577,7 +1617,7 @@ impl Infer<'_> {
     /// The type of an operator in parentheses.
     fn operator_function(&mut self, n: &CstNode, op: &str) -> Ty {
         let name = format!("({op})");
-        if let Some(t) = self.operator_definition(n, &name) {
+        if let Some(t) = self.operator_definition(&name) {
             return t;
         }
         let binary = |t: Ty, r: Ty| Ty::arrows(vec![t.clone(), t], r);

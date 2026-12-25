@@ -2,23 +2,38 @@
 //!
 //! A file has one function that computes its values and runs its `do` in the order of the source.
 //! The entry point calls that of its own file. Every read and write of a value calls that of the
-//! file with the value first, and the second call does nothing.
+//! file with the value first, and the second call does nothing. When an exception ends the first
+//! call, each later one throws an exception too (ADR 0325).
 
-use super::{LowerCtx, TAG_NONE, TAG_SOME};
+use super::exceptions::{TYPE_INITIALIZATION, exception};
+use super::scopes::Meaning;
+use super::{
+    LowerCtx, PatArm, TAG_NONE, TAG_SOME, builtin_ctor, incomplete_match, is_private,
+    module_path_from_path, pattern_names, unsupported_declaration,
+};
 use crate::typeck::{core_of, is_lambda, is_value};
 use mimoid::frontend_ir::{CafDecl, FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
-    app, bool_lit, case_expr, if_else, let_in, make_con, prim, simple_fn, unit,
-    unsupported as stop, var,
+    app, case_expr, if_else, int, let_in, make_con, p2, prim, simple_fn, str_lit, throw_expr,
+    try_catch, unit, unsupported as stop, var,
 };
 use mimoid_lang_common::names::derived_symbol;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// The end of the name that stands for the setter of a `mutable` value in the table of names. No
 /// source can have it.
 pub(super) const SETTER: &str = "@set";
+
+/// The marks of the function that computes the values of a file: it did not start, it started or
+/// ended, and an exception ended it.
+const NEW: i64 = 0;
+const STARTED: i64 = 1;
+const FAILED: i64 = 2;
 
 /// The number of steps that one function runs, which keeps the nesting of expressions small.
 const STEPS: usize = 256;
@@ -42,6 +57,16 @@ impl TopValues {
 /// The function that sets the `mutable` value `sym`.
 pub(super) fn setter_symbol(sym: &str) -> String {
     derived_symbol(sym, "set")
+}
+
+fn cell_symbol(sym: &str) -> String {
+    derived_symbol(sym, "cell")
+}
+
+/// Set the variable `sym`.
+fn write(sym: &str, value: FrontendExpr) -> FrontendExpr {
+    let cell = app(cell_symbol(sym), Vec::new());
+    prim(PrimOp::RefSet, vec![cell, some(value)])
 }
 
 fn some(value: FrontendExpr) -> FrontendExpr {
@@ -130,10 +155,86 @@ impl LowerCtx {
 
     /// The value `sym`, which is `value` until `setter` changes it.
     pub(super) fn define_value(&mut self, sym: &str, setter: Option<String>, value: FrontendExpr) {
-        let cell = derived_symbol(sym, "cell");
+        self.define_variable(sym, setter);
+        self.run_once(write(sym, value));
+    }
+
+    /// Give the variables of the pattern at the head of `b` names. A name with a capital is
+    /// that of a case when some input has such a case.
+    pub(super) fn register_pattern(&mut self, b: &CstNode, from: usize) {
+        for name in self.pattern_variables(b) {
+            if is_private(b) {
+                self.private_names.insert(name.clone());
+            }
+            self.module_fns.insert(name.clone());
+            if b.has_token("mutable") {
+                self.register_value_setter(&name);
+            }
+            let symbol = self.top_sym(&name);
+            self.fn_ret_float.insert(symbol.clone(), false);
+            self.fn_arities.insert(symbol, 0);
+            self.declare(&name, from, place_of(b).0, Meaning::Value(None));
+        }
+    }
+
+    fn pattern_variables(&self, b: &CstNode) -> BTreeSet<String> {
+        let is_case = |name: &String| {
+            name.starts_with(char::is_uppercase)
+                && (builtin_ctor(std::slice::from_ref(name)).is_some()
+                    || self.known_ctors.contains_key(name)
+                    || self.env.modules.is_empty()
+                    || !self.env.constructors_named(name).is_empty())
+        };
+        let names = b.child_rule("HeadPattern").map(pattern_names);
+        let mut names = names.unwrap_or_default();
+        names.retain(|name| !is_case(name));
+        names.into_iter().collect()
+    }
+
+    /// `let (a, b) = e`: compute `e` once, and keep the variables like values.
+    pub(super) fn define_pattern(&mut self, b: &CstNode) -> Result<(), String> {
+        let unsupported = || unsupported_declaration(b);
+        let block = b.child_rule("Block").ok_or_else(unsupported)?;
+        let value = self.lower_block(block, &BTreeMap::new(), &BTreeSet::new())?;
+        let head = b.child_rule("HeadPattern").ok_or_else(unsupported)?;
+        let pattern = self.lower_pattern(head.child_rule("Pattern").ok_or_else(unsupported)?)?;
+        let names = self.pattern_variables(b);
+        let symbols: BTreeMap<String, String> = names
+            .iter()
+            .map(|name| (name.clone(), self.top_sym(name)))
+            .collect();
+        for symbol in symbols.values() {
+            let setter = b.has_token("mutable").then(|| setter_symbol(symbol));
+            self.define_variable(symbol, setter);
+        }
+        let bound = RefCell::new(BTreeSet::new());
+        let arm: PatArm<'_> = (
+            pattern,
+            None,
+            Box::new(|variables, _, _| {
+                bound.borrow_mut().extend(variables.keys().cloned());
+                variables.iter().fold(unit(), |rest, (name, value)| {
+                    let symbol = symbols.get(name).map_or("", String::as_str);
+                    let_in(format!("_set_{value}"), write(symbol, var(value)), rest)
+                })
+            }),
+        );
+        let matched = self.fresh.fresh("_let");
+        let scope = BTreeSet::from([matched.clone()]);
+        let body = self.match_value(&matched, vec![arm], incomplete_match(), &scope)?;
+        // The names are read before the `open`s of the file, so a name with a capital can turn
+        // out to be another kind of name.
+        if *bound.borrow() != names {
+            return Err(unsupported());
+        }
+        self.run_once(let_in(matched, value.expr, body));
+        Ok(())
+    }
+
+    /// The functions that read and set the variable `sym`, which has no value yet.
+    fn define_variable(&mut self, sym: &str, setter: Option<String>) {
+        let cell = cell_symbol(sym);
         self.define_cell(&cell, make_con(TAG_NONE, "None", Vec::new()));
-        let write = |value| prim(PrimOp::RefSet, vec![app(&cell, Vec::new()), some(value)]);
-        self.run_once(write(value));
 
         let init = app(self.init_symbol(), Vec::new());
         let [done, value] = ["_init", "_value"].map(|n| self.fresh.fresh(n));
@@ -150,13 +251,15 @@ impl LowerCtx {
         self.define_function(sym, true, Vec::new(), let_in(done, init.clone(), read));
         if let Some(setter) = setter {
             let [done, new] = ["_init", "_new"].map(|n| self.fresh.fresh(n));
-            let body = let_in(done, init, write(var(&new)));
+            let body = let_in(done, init, write(sym, var(&new)));
             self.define_function(&setter, true, vec![new], body);
         }
     }
 
-    /// The function that computes the values of this file, when it has any.
-    pub(super) fn define_init(&mut self) -> Option<String> {
+    /// The function that computes the values of this file, when it has any. It throws the
+    /// exception that ends it as it is when `is_program` is set, and otherwise one that says that
+    /// the file has no values.
+    pub(super) fn define_init(&mut self, is_program: bool) -> Option<String> {
         if self.values.steps.is_empty() {
             return None;
         }
@@ -174,24 +277,39 @@ impl LowerCtx {
                 })
                 .collect();
         }
-        let started = format!("{init}_started");
-        self.define_cell(&started, bool_lit(false));
-        let started = || app(&started, Vec::new());
-        let mark = prim(PrimOp::RefSet, vec![started(), bool_lit(true)]);
-        let steps = self.call_all(&steps, unit());
-        let compute = let_in(self.fresh.fresh("_started"), mark, steps);
-        let is_started = prim(PrimOp::RefGet, vec![started()]);
-        let body = if_else(is_started, unit(), compute);
+        let state = format!("{init}_state");
+        self.define_cell(&state, int(NEW));
+        let failure = format!("{init}_failure");
+        self.define_cell(&failure, unit());
+        let set = |cell: &str, value| prim(PrimOp::RefSet, vec![app(cell, Vec::new()), value]);
+        let get = |cell: &str| prim(PrimOp::RefGet, vec![app(cell, Vec::new())]);
+        let thrown = if is_program {
+            var("_thrown")
+        } else {
+            let file = module_path_from_path(Path::new(&self.file)).dotted();
+            let why = format!("The type initializer for '{file}' threw an exception.");
+            exception(str_lit(TYPE_INITIALIZATION), str_lit(&why))
+        };
+        let fail = let_in(
+            "_failure",
+            thrown,
+            let_in(
+                "_kept",
+                set(&failure, var("_failure")),
+                let_in(
+                    "_failed",
+                    set(&state, int(FAILED)),
+                    throw_expr(var("_failure")),
+                ),
+            ),
+        );
+        let steps = try_catch(self.call_all(&steps, unit()), "_thrown", fail);
+        let compute = let_in("_started", set(&state, int(STARTED)), steps);
+        let is_in = |mark| p2(PrimOp::Eq, get(&state), int(mark));
+        let again = if_else(is_in(FAILED), throw_expr(get(&failure)), unit());
+        let body = if_else(is_in(NEW), compute, again);
         self.define_function(&init, true, Vec::new(), body);
         Some(init)
-    }
-
-    /// A function that calls `init` and then `target`.
-    pub(super) fn after_init(&mut self, init: &str, target: &str) -> String {
-        let name = format!("{init}_entry");
-        let body = self.call_all(&[init.to_owned()], app(target, Vec::new()));
-        self.define_function(&name, true, Vec::new(), body);
-        name
     }
 
     fn call_all(&self, functions: &[String], last: FrontendExpr) -> FrontendExpr {

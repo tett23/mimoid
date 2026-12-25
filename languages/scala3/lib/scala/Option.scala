@@ -22,7 +22,7 @@ package scala {
       case Some(x) => x
       case None => throw new NoSuchElementException("None.get")
     }
-    def getOrElse[B](default: B): B = opt match {
+    def getOrElse[B >: A](default: B): B = opt match {
       case Some(x) => x
       case None => default
     }

@@ -63,7 +63,7 @@ pub(crate) fn is_lambda(n: &CstNode) -> bool {
 }
 
 /// The expression inside the parentheses around `n`, if there are any.
-pub(super) fn inside_parens(n: &CstNode) -> &CstNode {
+pub(crate) fn inside_parens(n: &CstNode) -> &CstNode {
     let core = core_of(n);
     match core
         .child_rule("ParenBody")
@@ -171,6 +171,7 @@ mod tests {
             ("1.5e-3", "float"),
             ("1.5f", "float32"),
             ("1L", "int64"),
+            ("1I", "bigint"),
             ("1uy", "byte"),
             ("0x1FL", "int64"),
             ("'a'", "char"),

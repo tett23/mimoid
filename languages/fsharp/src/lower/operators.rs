@@ -6,7 +6,7 @@ use super::choose::library;
 use super::integer::is_exact;
 use super::{
     Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, number, promote_if_needed,
-    tuple_ctor_for_len,
+    sequence_mark, tuple_ctor_for_len,
 };
 use crate::number::Number;
 use crate::typeck::{BIGINT, CHAR, FLOAT, FLOAT32, INT, STRING, core_of, integer_size, is_integer};
@@ -52,20 +52,10 @@ pub(super) fn unsupported(op: &str, ty: &Ty) -> String {
 }
 
 impl LowerCtx {
-    /// The definition of the operator `name` outside the local variables that is in scope at
-    /// `node`. A definition of this file is in scope after its end, or from its start with `rec`.
-    pub(super) fn operator_definition(&self, name: &str, node: &CstNode) -> Option<Resolved> {
-        self.resolve_name(&[name.to_owned()]).filter(|r| {
-            self.operator_starts
-                .get(r.symbol())
-                .is_none_or(|start| *start <= node.span.start.offset)
-        })
-    }
-
-    /// Whether the inputs define the operator `name` outside the local variables at `node`.
-    pub(crate) fn defines_operator(&self, name: &str, node: &CstNode) -> bool {
+    /// Whether the inputs define the operator `name` outside the local variables.
+    pub(crate) fn defines_operator(&self, name: &str) -> bool {
         !self.is_stdlib_unit
-            && self.operator_definition(name, node).is_some_and(|r| {
+            && self.resolve_name(&[name.to_owned()]).is_some_and(|r| {
                 !(LIBRARY_OPERATORS.contains(&name) && r.symbol() == library(name))
             })
     }
@@ -82,7 +72,7 @@ impl LowerCtx {
         let text = op_n.collect_text();
         let op = text.trim();
         let name = format!("({op})");
-        if env.contains_key(&name) || self.defines_operator(&name, op_n) {
+        if env.contains_key(&name) || self.defines_operator(&name) {
             return self.call_operator(op_n, name, vec![l, r], env, scope);
         }
         let is_unknown = self.is_undetermined(&[&l, &r]);
@@ -133,7 +123,7 @@ impl LowerCtx {
         let text = op_n.collect_text();
         let op = text.trim();
         let name = format!("({op})");
-        if env.contains_key(&name) || self.defines_operator(&name, op_n) {
+        if env.contains_key(&name) || self.defines_operator(&name) {
             return Err(error_at(
                 op_n,
                 &format!("unsupported redefinition of the operator `{op}`"),
@@ -153,7 +143,7 @@ impl LowerCtx {
         let text = op_n.collect_text();
         let op = text.trim();
         let name = prefix_name(op);
-        if env.contains_key(&name) || self.defines_operator(&name, op_n) {
+        if env.contains_key(&name) || self.defines_operator(&name) {
             return self.call_operator(op_n, name, vec![x], env, scope);
         }
         let is_unknown = self.is_undetermined(&[&x]);
@@ -201,7 +191,7 @@ impl LowerCtx {
             return Ok(self.eval_binding(b));
         }
         let ty = self.type_at(node);
-        if !self.defines_operator(&name, node)
+        if !self.defines_operator(&name)
             && let Some(ty) = &ty
             && let Some(f) = self
                 .function_value(op, ty)
@@ -209,7 +199,7 @@ impl LowerCtx {
         {
             return Ok(f);
         }
-        if let Some(r) = self.operator_definition(&name, node) {
+        if let Some(r) = self.resolve_name(&[name]) {
             return Ok(self.resolved_value(r));
         }
         let why = ty.map_or_else(|| undetermined(op), |ty| unsupported(op, &ty));
@@ -245,9 +235,22 @@ impl LowerCtx {
             return Ok(e);
         }
         match op {
-            "|>" | "<|" | ">>" | "<<" | "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
+            "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
+                let known = [&l, &r].into_iter().filter_map(|e| e.ty.as_ref());
+                let undecided = known.into_iter().find(|ty| self.has_two_equalities(ty));
+                if let Some(ty) = undecided {
+                    return Err(unsupported(op, ty));
+                }
+                let is_unknown = [&l, &r].iter().all(|e| e.ty.is_none() && !e.is_string);
+                let is_checked = !self.is_stdlib_unit && self.env.has_module(&sequence_mark());
+                let [l, r] = if is_unknown && is_checked {
+                    [l, r].map(|e| self.without_sequence(e))
+                } else {
+                    [l, r]
+                };
                 Ok(self.combine_fs_compare(l, op, r))
             }
+            "|>" | "<|" | ">>" | "<<" => Ok(self.combine_fs_compare(l, op, r)),
             "+" | "-" | "*" | "/" | "%" => {
                 let checked = self
                     .check_number(op, &l)

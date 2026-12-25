@@ -1,5 +1,55 @@
 namespace global
 
+/// The exceptions of the library. A module of the inputs with the name `Operators` replaces the
+/// embedded one, so they have a module of their own.
+[<AutoOpen>]
+module __Errors =
+    let __withNumber (msg: string) (n: int) (rest: string) =
+        __mimoid_str_concat msg (__mimoid_str_concat (__mimoid_int_to_str n) rest)
+    let __withParameter (msg: string) (param: string) =
+        if __mimoid_str_len param = 0 then msg
+        else __mimoid_str_concat msg (__mimoid_str_concat " (Parameter '" (__mimoid_str_concat param "')"))
+    let __argument param msg =
+        __mimoid_throw (__mimoid_exn "System.ArgumentException" (__withParameter msg param))
+    let __invalidOperation msg = __mimoid_throw (__mimoid_exn "System.InvalidOperationException" msg)
+    let __outOfRange param msg =
+        __mimoid_throw (__mimoid_exn "System.ArgumentOutOfRangeException" (__withParameter msg param))
+    /// An argument of a method of .NET, whose message ends with the value `n`.
+    let __outOfRangeValue (param: string) (n: int) (rest: string) =
+        let head = __mimoid_str_concat param (__withNumber " ('" n rest)
+        let message = __mimoid_str_concat (__withParameter head param) (__withNumber "\nActual value was " n ".")
+        __mimoid_throw (__mimoid_exn "System.ArgumentOutOfRangeException" message)
+    let __outsideArray () =
+        __mimoid_throw (__mimoid_exn "System.IndexOutOfRangeException" "Index was outside the bounds of the array.")
+    let __overflow msg = __mimoid_throw (__mimoid_exn "System.OverflowException" msg)
+    let __formatError msg = __mimoid_throw (__mimoid_exn "System.FormatException" msg)
+    let __keyNotFound msg =
+        __mimoid_throw (__mimoid_exn "System.Collections.Generic.KeyNotFoundException" msg)
+    let __notFound () =
+        __keyNotFound "An index satisfying the predicate was not found in the collection."
+    let __emptyList () = __argument "list" "The input list was empty."
+    let __emptyArray () = __argument "array" "The input array was empty."
+    let __emptySequence param = __argument param "The input sequence was empty."
+    let __checkNonNegative (param: string) (n: int) =
+        if n < 0 then
+            let head = __mimoid_str_concat "The input must be non-negative.\n" param
+            __argument param (__mimoid_str_concat head (__withNumber " = " n ""))
+    let __checkPositive (param: string) (n: int) =
+        if n <= 0 then
+            let head = __mimoid_str_concat "The input must be positive.\n" param
+            __argument param (__mimoid_str_concat head (__withNumber " = " n ""))
+    /// `n` elements, as the messages of .NET write them.
+    let __elements (n: int) = __withNumber "" n (if n = 1 then " element" else " elements")
+    let __beyondArray (n: int) (size: int) =
+        let head = __withNumber "The index is outside the legal range.\ncount = " n ", array.Length = "
+        __outOfRange "count" (__withNumber head size "")
+    /// The exception for the lists `list1` and `list2`, of which `shorter` ends `n` items before
+    /// `longer`.
+    let __differentLengths (shorter: string) (n: int) (longer: string) =
+        let head = __mimoid_str_concat "The lists had different lengths.\n" shorter
+        let by = __mimoid_str_concat " is " (__mimoid_str_concat (__elements n) " shorter than ")
+        __argument shorter (__mimoid_str_concat head (__mimoid_str_concat by longer))
+
 [<AutoOpen>]
 module Operators =
     type Choice<'T1, 'T2> =
@@ -19,10 +69,12 @@ module Operators =
     let max a b = if a > b then a else b
     let box x = x
     let unbox x = x
-    let invalidArg _param msg = __mimoid_throw msg
-    let invalidOp msg = __mimoid_throw msg
-    let failwith msg = __mimoid_throw msg
+    let invalidArg param msg = __argument param msg
+    let invalidOp msg = __invalidOperation msg
+    let failwith msg = __mimoid_throw (__mimoid_exn "System.Exception" msg)
     let raise exn = __mimoid_throw exn
+    let using resource action =
+        try action resource finally __mimoid_dispose resource
     // The functions below are called only by the lowering, where the types of the operands
     // choose them (ADR 0303).
 
@@ -328,7 +380,7 @@ module Operators =
         go 0 0 ""
 
     let __invalidFormat s =
-        __mimoid_throw (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
+        __formatError (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
 
     /// Whether the bytes of `s` from `i` are all zero, which .NET ignores after a number
     let rec __isEnd s i = i >= __mimoid_str_len s || (__mimoid_str_at s i = 0 && __isEnd s (i + 1))
@@ -340,7 +392,7 @@ module Operators =
         let t = __withoutUnderscores (__trim s)
         let n = __mimoid_str_len t
         let outside name =
-            __mimoid_throw (__mimoid_str_concat "Value was either too large or too small for " name)
+            __overflow (__mimoid_str_concat "Value was either too large or too small for " name)
         let own =
             if wide then (if signed then "an Int64." else "a UInt64.")
             else if signed then "an Int32."
@@ -372,7 +424,7 @@ module Operators =
                 let l = low * radix + d
                 let h = high * radix + l / 4294967296L
                 go (i + 1) (if h >= limit then limit else h) (l % 4294967296L)
-        if from >= n then __mimoid_throw "Input string was not in a correct format."
+        if from >= n then __formatError "Input string was not in a correct format."
         else
             let sign = if radix = 10 && not negated then __mimoid_str_at t from else 0
             let digits =
@@ -405,11 +457,11 @@ module Operators =
                     else if high >= limit then outside (if signed && not wide then widest else own)
                     else ()
                 else if __mimoid_str_at t from = 45 then
-                    __mimoid_throw "String cannot contain a minus sign if the base is not 10."
-                else if last = digits then __mimoid_throw "Could not find any recognizable digits."
+                    __argument "" "String cannot contain a minus sign if the base is not 10."
+                else if last = digits then __formatError "Could not find any recognizable digits."
                 else if high >= limit then outside widest
                 else if last < n then
-                    __mimoid_throw "Additional non-parsable characters are at the end of the string."
+                    __formatError "Additional non-parsable characters are at the end of the string."
                 else ()
                 if wide then (if negated then 0 - bits else bits)
                 else if high > 0 then outside "a UInt32."
@@ -424,7 +476,7 @@ module Operators =
         let n = __mimoid_str_len s
         let b = if n > 0 then __mimoid_str_at s 0 else 255
         let size = if b < 128 then 1 else if b < 224 then 2 else if b < 240 then 3 else 0
-        if n = 0 || size <> n then __mimoid_throw "String must be exactly one character long."
+        if n = 0 || size <> n then __formatError "String must be exactly one character long."
         else __codePoint s 0
 
     /// The number that `float s` reads, with an exponent, or one of `+inf.0`, `-inf.0` and `+nan.0`
@@ -469,8 +521,6 @@ module Operators =
             else if __mimoid_str_len nan > 0 then nan
             else __invalidFormat t
 
-    let __outsideArray () = __mimoid_throw "Index was outside the bounds of the array."
-
     /// `arr.[i]`
     let __arrayItem arr i =
         if i < 0 || i >= __mimoid_array_len arr then __outsideArray () else __mimoid_array_get arr i
@@ -488,9 +538,9 @@ module Operators =
         let count = finish - start + 1
         if count > 0 then
             if start < 0 || start + count > __mimoid_array_len a then
-                __mimoid_throw "Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"
+                __argument "destinationArray" "Destination array was not long enough. Check the destination index, length, and the array's lower bounds."
             else if count > __mimoid_array_len b then
-                __mimoid_throw "Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray')"
+                __argument "sourceArray" "Source array was not long enough. Check the source index, length, and the array's lower bounds."
             else
                 // `a` and `b` may be one array, whose items move to higher indexes.
                 let rec go i =
@@ -528,7 +578,7 @@ module Option =
     let get opt =
         match opt with
         | Some v -> v
-        | None -> __mimoid_throw "Option.Value was None"
+        | None -> __argument "option" "The option value was None"
     let map f opt =
         match opt with
         | Some v -> Some (f v)
@@ -619,7 +669,7 @@ module ValueOption =
     let get opt =
         match opt with
         | ValueSome v -> v
-        | ValueNone -> __mimoid_throw "ValueOption.Value was ValueNone"
+        | ValueNone -> __argument "option" "The option value was None"
     let map f opt =
         match opt with
         | ValueSome v -> ValueSome (f v)
@@ -756,11 +806,11 @@ module __CoreList =
     let head xs =
         match xs with
         | x :: _ -> x
-        | [] -> __mimoid_throw "List.head: empty list"
+        | [] -> __emptyList ()
     let tail xs =
         match xs with
         | _ :: rest -> rest
-        | [] -> __mimoid_throw "List.tail: empty list"
+        | [] -> __emptyList ()
     let tryHead xs =
         match xs with
         | x :: _ -> Some x
@@ -769,7 +819,7 @@ module __CoreList =
         match xs with
         | [x] -> x
         | _ :: rest -> last rest
-        | [] -> __mimoid_throw "List.last: empty list"
+        | [] -> __emptyList ()
     let rec tryLast xs =
         match xs with
         | [x] -> Some x
@@ -792,14 +842,17 @@ module __CoreList =
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
     /// The reverse of `before`, and then `after`.
     let __onto before after = fold (fun acc x -> x :: acc) after before
-    /// `[first .. step .. last]`. Only the lowering calls it.
-    let __range first step last =
-        if step = 0 then __mimoid_throw "The step of a range cannot be zero. (Parameter 'step')"
-        else if (step > 0 && last < first) || (step < 0 && last > first) then []
-        else
-            let rec go i acc =
-                if i < 0 then acc else go (i - 1) (first + i * step :: acc)
-            go ((last - first) / step) []
+    /// The UTF-16 code units of a string. Only the lowering calls it.
+    let __textItems (s: string) =
+        let rec go i acc =
+            if i >= __mimoid_str_len s then rev acc
+            else
+                let c = __codePoint s i
+                if c < 128 then go (i + 1) (c :: acc)
+                else if c < 2048 then go (i + 2) (c :: acc)
+                else if c < 65536 then go (i + 3) (c :: acc)
+                else go (i + 4) (56320 + c % 1024 :: 55232 + c / 1024 :: acc)
+        go 0 []
     let map f xs =
         let rec go acc rest =
             match rest with
@@ -812,11 +865,6 @@ module __CoreList =
             | [] -> rev acc
             | x :: tl -> go (i + 1) (f i x :: acc) tl
         go 0 [] xs
-    let rec map2 f xs ys =
-        match xs, ys with
-        | [], [] -> []
-        | x :: xt, y :: yt -> f x y :: map2 f xt yt
-        | _ -> __mimoid_throw "List.map2: different lengths"
     let filter pred xs =
         let rec go acc rest =
             match rest with
@@ -842,7 +890,7 @@ module __CoreList =
     let foldBack f xs acc = fold (fun a x -> f x a) acc (rev xs)
     let reduce f xs =
         match xs with
-        | [] -> __mimoid_throw "List.reduce: empty list"
+        | [] -> __emptyList ()
         | x :: tl -> fold f x tl
     let scan f state xs =
         let rec go s acc rest =
@@ -881,7 +929,7 @@ module __CoreList =
     let find pred xs =
         match tryFind pred xs with
         | Some x -> x
-        | None -> __mimoid_throw "List.find: not found"
+        | None -> __notFound ()
     let rec tryPick f xs =
         match xs with
         | [] -> None
@@ -892,7 +940,7 @@ module __CoreList =
     let pick f xs =
         match tryPick f xs with
         | Some v -> v
-        | None -> __mimoid_throw "List.pick: not found"
+        | None -> __notFound ()
     let contains x xs = exists (fun y -> y = x) xs
     let init count f =
         let rec go i acc =
@@ -901,27 +949,15 @@ module __CoreList =
     let replicate count x = init count (fun _ -> x)
     let rec item idx xs =
         match xs with
-        | [] -> __mimoid_throw "The index was outside the range of elements in the list. (Parameter 'index')"
+        | [] -> __argument "index" "The index was outside the range of elements in the list."
         | x :: tl -> if idx = 0 then x else item (idx - 1) tl
     /// `xs.[idx]`
     let __listItem xs idx =
         let rec go i rest =
             match rest with
-            | [] -> __mimoid_throw "The index was outside the range of elements in the list. (Parameter 'n')"
+            | [] -> __argument "n" "The index was outside the range of elements in the list."
             | x :: tl -> if i = 0 then x else go (i - 1) tl
-        if idx < 0 then __mimoid_throw "The input must be non-negative. (Parameter 'n')" else go idx xs
-    /// `Seq.item`
-    let __sequenceItem idx xs =
-        let text a n b = __mimoid_str_concat a (__mimoid_str_concat (__mimoid_int_to_str n) b)
-        let rec go i rest =
-            match rest with
-            | [] ->
-                let unit = if i = 0 then " element" else " elements"
-                let message = text "The input sequence has an insufficient number of elements.\nseq was short by " (i + 1) unit
-                __mimoid_throw (__mimoid_str_concat message " (Parameter 'index')")
-            | x :: tl -> if i = 0 then x else go (i - 1) tl
-        if idx < 0 then __mimoid_throw (text "The input must be non-negative.\nindex = " idx " (Parameter 'index')")
-        else go idx xs
+        if idx < 0 then __argument "n" "The input must be non-negative." else go idx xs
     let rec tryItem idx xs =
         match xs with
         | [] -> None
@@ -931,7 +967,10 @@ module __CoreList =
             if n <= 0 then rev acc
             else
                 match rest with
-                | [] -> __mimoid_throw "List.take: insufficient elements"
+                | [] ->
+                    let head = "The input sequence has an insufficient number of elements.\nThe list was "
+                    let message = __mimoid_str_concat head (__elements n)
+                    __invalidOperation (__mimoid_str_concat message " shorter than the index")
                 | x :: tl -> go (n - 1) (x :: acc) tl
         go count [] xs
     let truncate count xs =
@@ -942,18 +981,7 @@ module __CoreList =
                 | [] -> rev acc
                 | x :: tl -> go (n - 1) (x :: acc) tl
         go count [] xs
-    let rec skip count xs =
-        if count <= 0 then xs
-        else
-            match xs with
-            | [] -> __mimoid_throw "List.skip: insufficient elements"
-            | _ :: tl -> skip (count - 1) tl
     let indexed xs = mapi (fun i x -> (i, x)) xs
-    let rec zip xs ys =
-        match xs, ys with
-        | [], [] -> []
-        | x :: xt, y :: yt -> (x, y) :: zip xt yt
-        | _ -> __mimoid_throw "List.zip: different lengths"
     let unzip pairs =
         let rec go a b rest =
             match rest with
@@ -993,7 +1021,7 @@ module __CoreList =
     /// whether the key `a` is better than the key `b`. Only the lowering calls it.
     let __bestWith better proj xs =
         match xs with
-        | [] -> __mimoid_throw "List.minBy: empty list"
+        | [] -> __emptySequence "list"
         | x :: tl ->
             let (best, _) =
                 fold (fun (bx, bk) y ->
@@ -1020,11 +1048,13 @@ module __CoreList =
             if ka > kb then -1 else if ka < kb then 1 else 0) xs
     let sum xs = fold (fun a x -> a + x) 0 xs
     let sumBy proj xs = fold (fun a x -> a + proj x) 0 xs
-    let min xs = reduce (fun a x -> if x < a then x else a) xs
-    let max xs = reduce (fun a x -> if x > a then x else a) xs
+    /// `xs`, which has at least one item.
+    let __filled param xs = if isEmpty xs then __emptySequence param else xs
+    let min xs = reduce (fun a x -> if x < a then x else a) (__filled "list" xs)
+    let max xs = reduce (fun a x -> if x > a then x else a) (__filled "list" xs)
     let minBy proj xs =
         match xs with
-        | [] -> __mimoid_throw "List.minBy: empty list"
+        | [] -> __emptySequence "list"
         | x :: tl ->
             let (best, _) =
                 fold (fun (bx, bk) y ->
@@ -1033,7 +1063,7 @@ module __CoreList =
             best
     let maxBy proj xs =
         match xs with
-        | [] -> __mimoid_throw "List.maxBy: empty list"
+        | [] -> __emptySequence "list"
         | x :: tl ->
             let (best, _) =
                 fold (fun (bx, bk) y ->
@@ -1071,7 +1101,133 @@ module __CoreList =
             if i < 0 then acc else go (i - 1) (__mimoid_array_get arr i :: acc)
         go (len - 1) []
 
+/// The functions that read sequences. A sequence is a list, an array, a string, or a value that
+/// `__mimoid_seq` makes of the function that begins to read it.
+module __Sequence =
+    /// What reading gives: the item, the function that reads on, and the function to call instead
+    /// when nobody reads on. When a function that reads throws, nothing is left to call.
+    type Step<'T> =
+        | End
+        | Item of 'T * (unit -> Step<'T>) * (unit -> unit)
+        /// An item that is computed when it is needed.
+        | Delayed of (unit -> 'T) * (unit -> Step<'T>) * (unit -> unit)
+
+    let __noStop () = ()
+    let rec __listStep xs =
+        match xs with
+        | [] -> End
+        | x :: tl -> Item (x, (fun () -> __listStep tl), __noStop)
+    let rec __arrayStep arr i =
+        if i >= __mimoid_array_len arr then End
+        else Item (__mimoid_array_get arr i, (fun () -> __arrayStep arr (i + 1)), __noStop)
+    /// Begin to read a collection.
+    let __open s =
+        match __mimoid_kind s with
+        | 1 -> __listStep (__mimoid_cast s)
+        | 2 -> __arrayStep (__mimoid_cast s) 0
+        | 3 -> __listStep (__CoreList.__textItems (__mimoid_cast s))
+        | 4 -> __mimoid_seq_start s
+        | _ -> __mimoid_no_sequence ()
+    /// `f ()`. An exception goes on after `stop ()`.
+    let __guard stop f =
+        try f ()
+        with e ->
+            stop ()
+            __mimoid_throw e
+    let __both first second = try first () finally second ()
+    /// Read no further than this step.
+    let __cancel step =
+        match step with
+        | End -> ()
+        | Item (_, _, stop) -> stop ()
+        | Delayed (_, _, stop) -> stop ()
+    /// The step with its item computed.
+    let __settle step =
+        match step with
+        | Delayed (compute, rest, stop) -> Item (__guard stop compute, rest, stop)
+        | _ -> step
+
+    let fold f acc s =
+        let rec go acc step =
+            match __settle step with
+            | Item (x, rest, stop) ->
+                let next = __guard stop (fun () -> f acc x)
+                go next (rest ())
+            | _ -> acc
+        go acc (__open s)
+    let iter f s =
+        let rec go step =
+            match __settle step with
+            | Item (x, rest, stop) ->
+                let _ = __guard stop (fun () -> f x)
+                go (rest ())
+            | _ -> ()
+        go (__open s)
+    let toList s =
+        if __mimoid_kind s = 1 then __mimoid_cast s
+        else __CoreList.rev (fold (fun acc x -> x :: acc) [] s)
+    /// The items of the lists that `f` gives.
+    let __collectToList f s =
+        __CoreList.rev (fold (fun acc x -> fold (fun acc y -> y :: acc) acc (f x)) [] s)
+
+    let __item x rest = Item (x, rest, __noStop)
+    let __end () = End
+    let delay f = __mimoid_seq (fun () -> __open (f ()))
+    /// The step with this item and those after it computed.
+    let rec __computed step =
+        match __settle step with
+        | Item (x, rest, stop) ->
+            Item (x, (fun () -> __computed (rest ())), stop)
+        | _ -> End
+    /// The items of `a`, and then what `next` begins to read
+    let __andThen a next =
+        let rec go step =
+            match __settle step with
+            | Item (x, rest, stop) -> Item (x, (fun () -> go (rest ())), stop)
+            | _ -> next ()
+        __mimoid_seq (fun () -> go (__open a))
+    /// The items of the sequences that `f` gives. The inner sequence is stopped first.
+    let collect f s =
+        let rec outer step =
+            match __settle step with
+            | Item (x, rest, stop) -> inner (fun () -> __open (f x)) rest stop
+            | _ -> End
+        and inner next rest stop =
+            match __guard stop (fun () -> __settle (next ())) with
+            | Item (y, next, own) ->
+                Item (y, (fun () -> inner next rest stop), (fun () -> __both own stop))
+            | _ -> outer (rest ())
+        __mimoid_seq (fun () -> outer (__open s))
+    let __while guard body =
+        let rec go step =
+            match __settle step with
+            | Item (x, rest, stop) -> Item (x, (fun () -> go (rest ())), stop)
+            | _ -> if guard () then go (__open (body ())) else End
+        __mimoid_seq (fun () -> go End)
+    let __tryFinally body last =
+        let rec go next =
+            match __guard last (fun () -> __settle (next ())) with
+            | Item (x, rest, stop) ->
+                Item (x, (fun () -> go rest), (fun () -> __both stop last))
+            | _ ->
+                last ()
+                End
+        __mimoid_seq (fun () -> go (fun () -> __open (body ())))
+    let __tryWith body handler =
+        let rec go next =
+            let read = try Ok (next ()) with e -> Error e
+            match read with
+            | Error e -> __open (handler e)
+            | Ok step ->
+                match step with
+                | End -> End
+                | Item (x, rest, stop) -> Item (x, (fun () -> go rest), stop)
+                | Delayed (compute, rest, stop) ->
+                    Delayed (compute, (fun () -> go rest), stop)
+        __mimoid_seq (fun () -> go (fun () -> __open (body ())))
+
 module List =
+    let __filled xs = __CoreList.__filled "list" xs
     let empty = []
     let isEmpty xs = __CoreList.isEmpty xs
     let singleton x = __CoreList.singleton x
@@ -1086,10 +1242,17 @@ module List =
     let append xs ys = __CoreList.append xs ys
     let map f xs = __CoreList.map f xs
     let mapi f xs = __CoreList.mapi f xs
-    let map2 f xs ys = __CoreList.map2 f xs ys
+    let map2 f xs ys =
+        let rec go acc xs ys =
+            match xs, ys with
+            | [], [] -> __CoreList.rev acc
+            | x :: xt, y :: yt -> go (f x y :: acc) xt yt
+            | [], _ -> __differentLengths "list1" (__CoreList.length ys) "list2"
+            | _ -> __differentLengths "list2" (__CoreList.length xs) "list1"
+        go [] xs ys
     let filter pred xs = __CoreList.filter pred xs
     let choose f xs = __CoreList.choose f xs
-    let concat lists = __CoreList.concat lists
+    let concat lists = __CoreList.concat (__Sequence.toList lists)
     let collect f xs = __CoreList.collect f xs
     let foldBack f xs acc = __CoreList.foldBack f xs acc
     let reduce f xs = __CoreList.reduce f xs
@@ -1103,15 +1266,40 @@ module List =
     let tryPick f xs = __CoreList.tryPick f xs
     let pick f xs = __CoreList.pick f xs
     let contains x xs = __CoreList.contains x xs
-    let init count f = __CoreList.init count f
-    let replicate count x = __CoreList.replicate count x
+    let init count f =
+        __checkNonNegative "count" count
+        __CoreList.init count f
+    let replicate count x =
+        if count < 0 then __argument "count" "The input must be non-negative."
+        else __CoreList.replicate count x
     let item idx xs = __CoreList.item idx xs
     let tryItem idx xs = __CoreList.tryItem idx xs
-    let take count xs = __CoreList.take count xs
+    let take count xs =
+        __checkNonNegative "count" count
+        let rec go n acc rest =
+            if n = 0 then __CoreList.rev acc
+            else
+                match rest with
+                | [] ->
+                    let head = "The input sequence has an insufficient number of elements.\nThe list was "
+                    let message = __mimoid_str_concat head (__elements n)
+                    __invalidOperation (__mimoid_str_concat message " shorter than the index")
+                | x :: tl -> go (n - 1) (x :: acc) tl
+        go count [] xs
     let truncate count xs = __CoreList.truncate count xs
-    let skip count xs = __CoreList.skip count xs
+    let skip count xs =
+        let rec go n rest =
+            if n <= 0 then rest
+            else
+                match rest with
+                | [] ->
+                    let head = "The index is outside the legal range.\ncount = "
+                    let message = __withNumber head count ", distance past the list = "
+                    __outOfRange "count" (__withNumber message n "")
+                | _ :: tl -> go (n - 1) tl
+        go count xs
     let indexed xs = __CoreList.indexed xs
-    let zip xs ys = __CoreList.zip xs ys
+    let zip xs ys = map2 (fun x y -> (x, y)) xs ys
     let unzip pairs = __CoreList.unzip pairs
     let partition pred xs = __CoreList.partition pred xs
     let distinct xs = __CoreList.distinct xs
@@ -1128,23 +1316,27 @@ module List =
     let minBy proj xs = __CoreList.minBy proj xs
     let maxBy proj xs = __CoreList.maxBy proj xs
     let pairwise xs = __CoreList.pairwise xs
-    let chunkBySize size xs = __CoreList.chunkBySize size xs
-    let windowed size xs = __CoreList.windowed size xs
+    let chunkBySize size xs =
+        __checkPositive "chunkSize" size
+        __CoreList.chunkBySize size xs
+    let windowed size xs =
+        __checkPositive "windowSize" size
+        __CoreList.windowed size xs
     let toArray xs = __CoreList.toArray xs
     let ofArray arr = __CoreList.ofArray arr
-    let ofSeq s = s
+    let ofSeq s = __Sequence.toList s
     let toSeq s = s
 
 module Array =
     let empty = [||]
     let length arr = __mimoid_array_len arr
+    let __filled arr = if __mimoid_array_len arr = 0 then __emptyArray () else arr
     let isEmpty arr = __mimoid_array_len arr = 0
     let get arr i = __arrayItem arr i
     let set arr i v = __setArrayItem arr i v
     let __count n =
-        if n < 0 then
-            __mimoid_throw (__mimoid_str_concat (__mimoid_str_concat "The input must be non-negative.\ncount = " (__mimoid_int_to_str n)) " (Parameter 'count')")
-        else n
+        __checkNonNegative "count" n
+        n
     let zeroCreate n = __mimoid_array_new (__count n) 0
     let create n v = __mimoid_array_new (__count n) v
     let singleton x = [| x |]
@@ -1160,7 +1352,13 @@ module Array =
     let copy arr = __init (__mimoid_array_len arr) (fun i -> __mimoid_array_get arr i)
     let map f arr = __init (__mimoid_array_len arr) (fun i -> f (__mimoid_array_get arr i))
     let mapi f arr = __init (__mimoid_array_len arr) (fun i -> f i (__mimoid_array_get arr i))
-    let map2 f a b = __init (__mimoid_array_len a) (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
+    let map2 f a b =
+        let n = __mimoid_array_len a
+        let m = __mimoid_array_len b
+        if n <> m then
+            let head = __withNumber "The arrays have different lengths.\narray1.Length = " n ", array2.Length = "
+            __argument "array1" (__withNumber head m "")
+        __init n (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
     let iter f arr =
         let n = __mimoid_array_len arr
         let rec go i =
@@ -1186,20 +1384,20 @@ module Array =
         go (__mimoid_array_len arr - 1) acc
     let reduce f arr =
         let n = __mimoid_array_len arr
-        if n = 0 then __mimoid_throw "Array.reduce: empty array"
+        if n = 0 then __emptyArray ()
         else
             let rec go i a =
                 if i >= n then a else go (i + 1) (f a (__mimoid_array_get arr i))
             go 1 (__mimoid_array_get arr 0)
     let toList arr = __CoreList.ofArray arr
     let ofList xs = __CoreList.toArray xs
-    let toSeq arr = __CoreList.ofArray arr
-    let ofSeq s = __CoreList.toArray s
+    let toSeq arr = __mimoid_cast arr
+    let ofSeq s = __CoreList.toArray (__Sequence.toList s)
     let filter pred arr = __CoreList.toArray (__CoreList.filter pred (__CoreList.ofArray arr))
     let choose f arr = __CoreList.toArray (__CoreList.choose f (__CoreList.ofArray arr))
     let collect f arr = __CoreList.toArray (__CoreList.collect (fun x -> __CoreList.ofArray (f x)) (__CoreList.ofArray arr))
     let append a b = __CoreList.toArray (__CoreList.append (__CoreList.ofArray a) (__CoreList.ofArray b))
-    let concat arrs = __CoreList.toArray (__CoreList.collect __CoreList.ofArray arrs)
+    let concat arrs = __CoreList.toArray (__CoreList.collect __CoreList.ofArray (__Sequence.toList arrs))
     let rev arr =
         let n = __mimoid_array_len arr
         __init n (fun i -> __mimoid_array_get arr (n - 1 - i))
@@ -1228,7 +1426,7 @@ module Array =
     let find pred arr =
         match tryFind pred arr with
         | Some x -> x
-        | None -> __mimoid_throw "Array.find: not found"
+        | None -> __notFound ()
     let tryPick f arr =
         let n = __mimoid_array_len arr
         let rec go i =
@@ -1241,39 +1439,74 @@ module Array =
     let pick f arr =
         match tryPick f arr with
         | Some v -> v
-        | None -> __mimoid_throw "Array.pick: not found"
+        | None -> __notFound ()
     let contains x arr = exists (fun y -> y = x) arr
-    let sub arr start count = init count (fun i -> __mimoid_array_get arr (start + i))
-    let blit src srcIdx dst dstIdx count =
+    let __sub arr start count = __init count (fun i -> __mimoid_array_get arr (start + i))
+    let sub arr start count =
+        let n = __mimoid_array_len arr
+        __checkNonNegative "startIndex" start
+        __checkNonNegative "count" count
+        if count > n - start then __beyondArray count n else __sub arr start count
+    let __blit src srcIdx dst dstIdx count =
         let rec go i =
             if i < count then
                 __mimoid_array_set dst (dstIdx + i) (__mimoid_array_get src (srcIdx + i))
                 go (i + 1)
-        go 0
+        // An array that is copied to a later place of itself is read from the end.
+        let rec back i =
+            if i >= 0 then
+                __mimoid_array_set dst (dstIdx + i) (__mimoid_array_get src (srcIdx + i))
+                back (i - 1)
+        if srcIdx < dstIdx then back (count - 1) else go 0
+    let blit src srcIdx dst dstIdx count =
+        let isNegative = "') must be greater than or equal to '0'."
+        let tooShort (kind: string) (param: string) (index: string) =
+            let head = __mimoid_str_concat kind " array was not long enough. Check the "
+            let rest = " index, length, and the array's lower bounds."
+            __argument param (__mimoid_str_concat head (__mimoid_str_concat index rest))
+        if count < 0 then __outOfRangeValue "length" count "') must be a non-negative value."
+        else if srcIdx < 0 then __outOfRangeValue "sourceIndex" srcIdx isNegative
+        else if dstIdx < 0 then __outOfRangeValue "destinationIndex" dstIdx isNegative
+        else if count > __mimoid_array_len src - srcIdx then tooShort "Source" "sourceArray" "source"
+        else if count > __mimoid_array_len dst - dstIdx then
+            tooShort "Destination" "destinationArray" "destination"
+        else __blit src srcIdx dst dstIdx count
     let fill arr start count v =
+        __checkNonNegative "targetIndex" start
+        __checkNonNegative "count" count
+        let room = __mimoid_array_len arr - start
+        let size = if count < room then count else room
         let rec go i =
-            if i < count then
+            if i < size then
                 __mimoid_array_set arr (start + i) v
                 go (i + 1)
         go 0
+        if count > 0 && count > room then __outsideArray ()
     let item i arr = __arrayItem arr i
     let tryItem i arr =
         if i >= 0 && i < __mimoid_array_len arr then Some (__mimoid_array_get arr i) else None
     let head arr =
-        if __mimoid_array_len arr = 0 then __mimoid_throw "Array.head: empty" else __mimoid_array_get arr 0
+        if __mimoid_array_len arr = 0 then __emptyArray () else __mimoid_array_get arr 0
     let tryHead arr = tryItem 0 arr
     let last arr =
         let n = __mimoid_array_len arr
-        if n = 0 then __mimoid_throw "Array.last: empty" else __mimoid_array_get arr (n - 1)
+        if n = 0 then __emptyArray () else __mimoid_array_get arr (n - 1)
     let tryLast arr =
         let n = __mimoid_array_len arr
         if n = 0 then None else Some (__mimoid_array_get arr (n - 1))
-    let take n arr = sub arr 0 n
-    let skip n arr = sub arr n (__mimoid_array_len arr - n)
+    let take n arr =
+        __checkNonNegative "count" n
+        if n > __mimoid_array_len arr then
+            __invalidOperation "The input sequence has an insufficient number of elements."
+        else __sub arr 0 n
+    let skip n arr =
+        let len = __mimoid_array_len arr
+        let from = if n < 0 then 0 else n
+        if from > len then __beyondArray n len else __sub arr from (len - from)
     let truncate n arr =
         let len = __mimoid_array_len arr
         let k = if n < len then n else len
-        sub arr 0 k
+        __sub arr 0 (if k < 0 then 0 else k)
     let indexed arr = mapi (fun i x -> (i, x)) arr
     let zip a b = map2 (fun x y -> (x, y)) a b
     let unzip arr =
@@ -1310,68 +1543,348 @@ module Array =
     let max arr = reduce (fun a x -> if x > a then x else a) arr
 
 module Seq =
-    let empty = []
-    let isEmpty s = __CoreList.isEmpty s
-    let singleton x = [x]
-    let head s = __CoreList.head s
-    let tryHead s = __CoreList.tryHead s
-    let last s = __CoreList.last s
-    let tryLast s = __CoreList.tryLast s
-    let length s = __CoreList.length s
-    let rev s = __CoreList.rev s
-    let append a b = __CoreList.append a b
-    let concat ss = __CoreList.concat ss
-    let map f s = __CoreList.map f s
-    let mapi f s = __CoreList.mapi f s
-    let map2 f a b = __CoreList.map2 f a b
-    let collect f s = __CoreList.collect f s
-    let filter pred s = __CoreList.filter pred s
-    let choose f s = __CoreList.choose f s
-    let fold f acc s = __CoreList.fold f acc s
-    let foldBack f s acc = __CoreList.foldBack f s acc
-    let reduce f s = __CoreList.reduce f s
-    let scan f state s = __CoreList.scan f state s
-    let iter f s = __CoreList.iter f s
-    let iteri f s = __CoreList.iteri f s
-    let exists pred s = __CoreList.exists pred s
-    let forall pred s = __CoreList.forall pred s
-    let find pred s = __CoreList.find pred s
-    let tryFind pred s = __CoreList.tryFind pred s
-    let pick f s = __CoreList.pick f s
-    let tryPick f s = __CoreList.tryPick f s
-    let contains x s = __CoreList.contains x s
-    let init n f = __CoreList.init n f
-    let replicate n x = __CoreList.replicate n x
-    let ofList xs = xs
-    let toList s = s
-    let ofArray arr = __CoreList.ofArray arr
-    let toArray s = __CoreList.toArray s
-    let take n s = __CoreList.take n s
-    let skip n s = __CoreList.skip n s
-    let truncate n s = __CoreList.truncate n s
-    let indexed s = __CoreList.indexed s
-    let zip a b = __CoreList.zip a b
-    let distinct s = __CoreList.distinct s
-    let distinctBy proj s = __CoreList.distinctBy proj s
-    let sort s = __CoreList.sort s
-    let sortBy proj s = __CoreList.sortBy proj s
-    let sortWith cmp s = __CoreList.sortWith cmp s
-    let sum s = __CoreList.sum s
-    let sumBy proj s = __CoreList.sumBy proj s
-    let min s = __CoreList.min s
-    let max s = __CoreList.max s
-    let item i s = __CoreList.__sequenceItem i s
-    let tryItem i s = __CoreList.tryItem i s
-    let delay f = f ()
-    let cache s = s
-    let readonly s = s
-    let cast s = s
+    let empty = __mimoid_seq (fun () -> __Sequence.__end ())
+    let singleton x = __mimoid_seq (fun () -> __Sequence.__item x (fun () -> __Sequence.__end ()))
+    let delay f = __Sequence.delay f
+    let toList s = __Sequence.toList s
+    let toArray s = __CoreList.toArray (__Sequence.toList s)
+    let ofList xs = __mimoid_cast xs
+    let ofArray arr = __mimoid_cast arr
+    let readonly s = delay (fun () -> s)
+    let cast s = delay (fun () -> s)
+
+    let isEmpty s =
+        let step = __Sequence.__open s
+        __Sequence.__cancel step
+        match step with
+        | __Sequence.End -> true
+        | _ -> false
+    let length s =
+        let rec go n step =
+            match step with
+            | __Sequence.End -> n
+            | __Sequence.Item (_, rest, _) -> go (n + 1) (rest ())
+            | __Sequence.Delayed (_, rest, _) -> go (n + 1) (rest ())
+        go 0 (__Sequence.__open s)
+    let tryHead s =
+        match __Sequence.__settle (__Sequence.__open s) with
+        | __Sequence.Item (x, _, stop) ->
+            stop ()
+            Some x
+        | _ -> None
+    let head s =
+        match tryHead s with
+        | Some x -> x
+        | None -> __emptySequence "source"
+    /// The item `i`, or `missing n` when the sequence ends `n` items before it.
+    let __itemOr missing i s =
+        let rec go left step =
+            match step with
+            | __Sequence.End -> missing (left + 1)
+            | __Sequence.Item (x, rest, stop) ->
+                if left = 0 then
+                    stop ()
+                    Some x
+                else go (left - 1) (rest ())
+            | __Sequence.Delayed (compute, rest, stop) ->
+                if left = 0 then
+                    let x = __Sequence.__guard stop compute
+                    stop ()
+                    Some x
+                else go (left - 1) (rest ())
+        go i (__Sequence.__open s)
+    let tryItem i s = if i < 0 then None else __itemOr (fun _ -> None) i s
+    let item i s =
+        if i < 0 then __checkNonNegative "index" i
+        let missing n =
+            let head = "The input sequence has an insufficient number of elements.\nseq was short by "
+            __argument "index" (__mimoid_str_concat head (__elements n))
+        match __itemOr missing i s with
+        | Some x -> x
+        | None -> missing 0
+    let fold f acc s = __Sequence.fold f acc s
+    let foldBack f s acc = __CoreList.foldBack f (toList s) acc
+    let tryLast s = fold (fun _ x -> Some x) None s
+    let last s =
+        match tryLast s with
+        | Some x -> x
+        | None -> __emptySequence "source"
+    let reduce f s =
+        let step acc x =
+            match acc with
+            | Some y -> Some (f y x)
+            | None -> Some x
+        match fold step None s with
+        | Some x -> x
+        | None -> __emptySequence "source"
+    let iter f s = __Sequence.iter f s
+    let iteri f s =
+        let _ = fold (fun i x -> let _ = f i x in i + 1) 0 s
+        ()
+    let sum s = fold (fun a x -> a + x) 0 s
+    let sumBy proj s = fold (fun a x -> a + proj x) 0 s
+    let min s = reduce (fun a b -> if b < a then b else a) s
+    let max s = reduce (fun a b -> if b > a then b else a) s
+    let tryPick f s =
+        let rec go step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                match __Sequence.__guard stop (fun () -> f x) with
+                | Some y ->
+                    stop ()
+                    Some y
+                | None -> go (rest ())
+            | _ -> None
+        go (__Sequence.__open s)
+    let pick f s =
+        match tryPick f s with
+        | Some x -> x
+        | None -> __notFound ()
+    let tryFind pred s = tryPick (fun x -> if pred x then Some x else None) s
+    let find pred s = pick (fun x -> if pred x then Some x else None) s
+    let exists pred s =
+        match tryFind pred s with
+        | Some _ -> true
+        | None -> false
+    let forall pred s = if exists (fun x -> if pred x then false else true) s then false else true
+    let contains x s = exists (fun y -> y = x) s
+
+    let append a b =
+        __Sequence.__andThen a (fun () -> __Sequence.__computed (__Sequence.__open b))
+    let collect f s = __Sequence.collect f s
+    let concat ss = collect (fun s -> s) ss
+    let choose f s =
+        let rec go step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                match __Sequence.__guard stop (fun () -> f x) with
+                | Some y -> __Sequence.Item (y, (fun () -> go (rest ())), stop)
+                | None -> go (rest ())
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go (__Sequence.__open s))
+    let filter pred s = choose (fun x -> if pred x then Some x else None) s
+    let map f s = choose (fun x -> Some (f x)) s
+    let mapi f s =
+        let rec go i step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                let y = __Sequence.__guard stop (fun () -> f i x)
+                __Sequence.Item (y, (fun () -> go (i + 1) (rest ())), stop)
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go 0 (__Sequence.__open s))
+    let indexed s = mapi (fun i x -> (i, x)) s
+    let map2 f a b =
+        // `stop2` stops the second sequence, of which the last item is read.
+        let rec go next1 next2 stop2 =
+            match __Sequence.__guard stop2 (fun () -> __Sequence.__settle (next1 ())) with
+            | __Sequence.Item (x, rest1, stop1) ->
+                match __Sequence.__guard stop1 (fun () -> __Sequence.__settle (next2 ())) with
+                | __Sequence.Item (y, rest2, stop2) ->
+                    let stop () = __Sequence.__both stop1 stop2
+                    let z = __Sequence.__guard stop (fun () -> f x y)
+                    __Sequence.Item (z, (fun () -> go rest1 rest2 stop2), stop)
+                | _ ->
+                    stop1 ()
+                    __Sequence.End
+            // .NET reads both sequences at each step.
+            | _ ->
+                __Sequence.__cancel (next2 ())
+                __Sequence.End
+        __mimoid_seq (fun () ->
+            go (fun () -> __Sequence.__open a) (fun () -> __Sequence.__open b) __Sequence.__noStop)
+    let zip a b = map2 (fun x y -> (x, y)) a b
+    let truncate n s =
+        let rec go left next stop =
+            if left <= 0 then
+                stop ()
+                __Sequence.End
+            else
+                match __Sequence.__settle (next ()) with
+                | __Sequence.Item (x, rest, stop) ->
+                    __Sequence.Item (x, (fun () -> go (left - 1) rest stop), stop)
+                | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go n (fun () -> __Sequence.__open s) __Sequence.__noStop)
+    let take n s =
+        __checkNonNegative "count" n
+        let rec go left next stop =
+            if left = 0 then
+                stop ()
+                __Sequence.End
+            else
+                match __Sequence.__settle (next ()) with
+                | __Sequence.Item (x, rest, stop) ->
+                    __Sequence.Item (x, (fun () -> go (left - 1) rest stop), stop)
+                | _ ->
+                    let head = "The input sequence has an insufficient number of elements.: tried to take "
+                    let head = __mimoid_str_concat head (__elements left)
+                    let found = __mimoid_str_concat " past the end of the seq. Use Seq.truncate to get " (__mimoid_int_to_str n)
+                    __invalidOperation (__mimoid_str_concat head (__mimoid_str_concat found " or less elements"))
+        __mimoid_seq (fun () -> go n (fun () -> __Sequence.__open s) __Sequence.__noStop)
+    let skip n s =
+        let rec go i step =
+            if i > n then __Sequence.__computed step
+            else
+                match step with
+                | __Sequence.End ->
+                    let head = "tried to skip The input sequence has an insufficient number of elements. "
+                    let past = __mimoid_str_concat (__mimoid_int_to_str i) " past the end of the seq"
+                    __invalidOperation (__mimoid_str_concat head past)
+                | __Sequence.Item (_, rest, _) -> go (i + 1) (rest ())
+                | __Sequence.Delayed (_, rest, _) -> go (i + 1) (rest ())
+        __mimoid_seq (fun () -> go 1 (__Sequence.__open s))
+    let takeWhile pred s =
+        let rec go step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                if __Sequence.__guard stop (fun () -> pred x) then
+                    __Sequence.Item (x, (fun () -> go (rest ())), stop)
+                else
+                    stop ()
+                    __Sequence.End
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go (__Sequence.__open s))
+    let skipWhile pred s =
+        let rec go step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                if __Sequence.__guard stop (fun () -> pred x) then go (rest ())
+                else __Sequence.Item (x, rest, stop)
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go (__Sequence.__open s))
+    let scan f state s =
+        let rec go acc step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                let next = __Sequence.__guard stop (fun () -> f acc x)
+                __Sequence.Item (next, (fun () -> go next (rest ())), stop)
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> __Sequence.__item state (fun () -> go state (__Sequence.__open s)))
+    let pairwise s =
+        let rec go last step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                __Sequence.Item ((last, x), (fun () -> go x (rest ())), stop)
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () ->
+            match __Sequence.__settle (__Sequence.__open s) with
+            | __Sequence.Item (x, rest, _) -> go x (rest ())
+            | _ -> __Sequence.End)
+    let windowed size s =
+        __checkPositive "windowSize" size
+        // `last` holds the last items in the reverse order, one less than an array has.
+        let rec go n last step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                let items = x :: last
+                if n < size then go (n + 1) items (rest ())
+                else
+                    let kept = __CoreList.truncate (size - 1) items
+                    let window = __CoreList.toArray (__CoreList.rev items)
+                    __Sequence.Item (window, (fun () -> go n kept (rest ())), stop)
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go 1 [] (__Sequence.__open s))
+    let chunkBySize size s =
+        __checkPositive "chunkSize" size
+        let chunk items = __CoreList.toArray (__CoreList.rev items)
+        let rec go n items step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                if n < size then go (n + 1) (x :: items) (rest ())
+                else __Sequence.Item (chunk (x :: items), (fun () -> go 1 [] (rest ())), stop)
+            | _ ->
+                match items with
+                | [] -> __Sequence.End
+                | _ -> __Sequence.__item (chunk items) (fun () -> __Sequence.End)
+        __mimoid_seq (fun () -> go 1 [] (__Sequence.__open s))
+    /// `distinctBy proj s` where `eq` compares the keys. The lowering calls it, too.
+    let __distinctWith eq proj s =
+        let rec go seen step =
+            match __Sequence.__settle step with
+            | __Sequence.Item (x, rest, stop) ->
+                let k = __Sequence.__guard stop (fun () -> proj x)
+                if __CoreList.exists (fun y -> eq y k) seen then go seen (rest ())
+                else __Sequence.Item (x, (fun () -> go (k :: seen) (rest ())), stop)
+            | _ -> __Sequence.End
+        __mimoid_seq (fun () -> go [] (__Sequence.__open s))
+    let distinctBy proj s = __distinctWith (fun a b -> a = b) proj s
+    let distinct s = distinctBy (fun x -> x) s
+
+    let rev s = delay (fun () -> __CoreList.rev (toList s))
+    let sort s = delay (fun () -> __CoreList.sort (toList s))
+    let sortBy proj s = delay (fun () -> __CoreList.sortBy proj (toList s))
+    let sortWith cmp s = delay (fun () -> __CoreList.sortWith cmp (toList s))
+    /// `groupBy proj s` where `eq` compares the keys. The lowering calls it.
+    let __groupWith eq proj s =
+        // The groups with their items in the reverse order
+        let rec add k x groups =
+            match groups with
+            | [] -> [(k, [x])]
+            | (own, items) :: tl ->
+                if eq own k then (own, x :: items) :: tl else (own, items) :: add k x tl
+        delay (fun () ->
+            let groups = fold (fun groups x -> add (proj x) x groups) [] s
+            __CoreList.map (fun (k, items) -> (k, __CoreList.rev items)) groups)
+    let groupBy proj s = __groupWith (fun a b -> a = b) proj s
+
+    let initInfinite f =
+        let rec go i =
+            if i < 0 then __invalidOperation "Enumeration based on System.Int32 exceeded System.Int32.MaxValue."
+            else __Sequence.Delayed ((fun () -> f i), (fun () -> go (i + 1)), __Sequence.__noStop)
+        __mimoid_seq (fun () -> go 0)
+    let init n f =
+        __checkNonNegative "count" n
+        let rec go i =
+            if i >= n then __Sequence.End
+            else __Sequence.Delayed ((fun () -> f i), (fun () -> go (i + 1)), __Sequence.__noStop)
+        __mimoid_seq (fun () -> go 0)
+    let replicate n x =
+        if n < 0 then __outOfRange "count" "Specified argument was out of the range of valid values."
+        let rec go i =
+            if i >= n then __Sequence.End else __Sequence.__item x (fun () -> go (i + 1))
+        __mimoid_seq (fun () -> go 0)
     let unfold f state =
-        let rec go st acc =
+        let rec go st =
             match f st with
-            | None -> __CoreList.rev acc
-            | Some (x, nextSt) -> go nextSt (x :: acc)
-        go state []
+            | None -> __Sequence.End
+            | Some (x, next) -> __Sequence.__item x (fun () -> go next)
+        __mimoid_seq (fun () -> go state)
+
+    /// What `cache` knows about an item.
+    type CachedItem<'T> =
+        | CachedUnread of (unit -> __Sequence.Step<'T>)
+        | CachedRead of __Sequence.Step<'T>
+        /// The source threw an exception, so it is read from its start again.
+        | CachedFailed
+    let cache s =
+        let start = CachedUnread (fun () -> __Sequence.__open s)
+        let first = __mimoid_ref_new start
+        // The step of the item `i`, which `cell` knows
+        let rec at i cell =
+            match __mimoid_ref_get cell with
+            | CachedRead step -> step
+            | CachedFailed -> again i (at 0 first)
+            | CachedUnread next ->
+                let read =
+                    try Ok (__Sequence.__settle (next ())) with e -> Error e
+                match read with
+                | Error e ->
+                    let _ = __mimoid_ref_set cell CachedFailed
+                    let _ = __mimoid_ref_set first start
+                    __mimoid_throw e
+                | Ok step ->
+                    let step =
+                        match step with
+                        | __Sequence.Item (x, rest, _) ->
+                            let after = __mimoid_ref_new (CachedUnread rest)
+                            __Sequence.__item x (fun () -> at (i + 1) after)
+                        | _ -> __Sequence.End
+                    let _ = __mimoid_ref_set cell (CachedRead step)
+                    step
+        and again i step =
+            match step with
+            | __Sequence.Item (_, rest, _) -> if i = 0 then step else again (i - 1) (rest ())
+            | _ -> step
+        __mimoid_seq (fun () -> at 0 first)
 
 module String =
     let length s = __mimoid_str_len s
@@ -1394,13 +1907,15 @@ module String =
             | x :: tl ->
                 if first then go x false tl
                 else go (__mimoid_str_concat acc (__mimoid_str_concat sep x)) false tl
-        go "" true strs
+        go "" true (__Sequence.toList strs)
     let init count f =
+        __checkNonNegative "count" count
         let rec go i acc =
             if i >= count then acc
             else go (i + 1) (__mimoid_str_concat acc (f i))
         go 0 ""
     let replicate count s =
+        __checkNonNegative "count" count
         let rec go i acc =
             if i >= count then acc
             else go (i + 1) (__mimoid_str_concat acc s)
@@ -1537,13 +2052,9 @@ module String =
             else
                 go (i + 1) start acc
         __CoreList.toArray (go 0 0 [])
-    let toSeq s =
-        let n = __mimoid_str_len s
-        let rec go i acc =
-            if i < 0 then acc else go (i - 1) (__mimoid_int_to_char (__mimoid_str_at s i) :: acc)
-        go (n - 1) []
+    let toSeq s = __mimoid_cast s
     let ofSeq chars =
-        __CoreList.fold (fun acc c -> __mimoid_str_concat acc (__mimoid_char_to_str (__mimoid_char_to_int c))) "" chars
+        __Sequence.fold (fun acc c -> __mimoid_str_concat acc (__mimoid_char_to_str (__mimoid_char_to_int c))) "" chars
 
 module Map =
     // The pairs of a key and a value in the order of the keys, each key once. The lowering gives
@@ -1560,7 +2071,7 @@ module Map =
     let find cmp key m =
         match tryFind cmp key m with
         | Some v -> v
-        | None -> __mimoid_throw "Map.find: key not found"
+        | None -> __keyNotFound "The given key was not present in the dictionary."
     let containsKey cmp key m =
         match tryFind cmp key m with
         | Some _ -> true
@@ -1598,7 +2109,7 @@ module Map =
     let toList m = m
     let ofList cmp pairs = __CoreList.fold (fun acc (k, v) -> add cmp k v acc) [] pairs
     let toSeq m = m
-    let ofSeq cmp pairs = ofList cmp pairs
+    let ofSeq cmp pairs = ofList cmp (__Sequence.toList pairs)
     let toArray m = __CoreList.toArray m
     let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
     let keys m = __CoreList.map (fun (k, _) -> k) m
@@ -1627,7 +2138,7 @@ module Set =
         go [] s
     let remove cmp x s = __CoreList.filter (fun y -> if cmp x y = 0 then false else true) s
     let union cmp a b = __CoreList.fold (fun acc x -> add cmp x acc) a b
-    let unionMany cmp sets = __CoreList.fold (fun acc s -> union cmp acc s) [] sets
+    let unionMany cmp sets = __Sequence.fold (fun acc s -> union cmp acc s) [] sets
     let intersect cmp a b = __CoreList.filter (fun x -> contains cmp x b) a
     let difference cmp a b = __CoreList.filter (fun x -> if contains cmp x b then false else true) a
     let isSubset cmp a b = __CoreList.forall (fun x -> contains cmp x b) a
@@ -1641,16 +2152,16 @@ module Set =
     let forall pred s = __CoreList.forall pred s
     let minElement s =
         match s with
-        | [] -> __mimoid_throw "Set.minElement: empty set"
+        | [] -> __argument "s" "Set contains no elements."
         | x :: _ -> x
     let maxElement s =
         match __CoreList.rev s with
-        | [] -> __mimoid_throw "Set.maxElement: empty set"
+        | [] -> __argument "s" "Set contains no elements."
         | x :: _ -> x
     let toList s = s
     let ofList cmp xs = __CoreList.fold (fun acc x -> add cmp x acc) [] xs
     let toSeq s = s
-    let ofSeq cmp xs = ofList cmp xs
+    let ofSeq cmp xs = ofList cmp (__Sequence.toList xs)
     let toArray s = __CoreList.toArray s
     let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
 
@@ -1675,18 +2186,35 @@ module Async =
 
 [<AutoOpen>]
 module Builders =
+    /// The builder of `seq { ... }`: what its members give computes the items when they are read.
     type SeqBuilder() =
         member _.Yield(x) = [x]
         member _.YieldFrom(xs) = xs
+        member _.Combine(a, b) = __Sequence.__andThen a (fun () -> __Sequence.__open b)
+        member _.Delay(f) = __Sequence.delay f
+        member _.Zero() = []
+        member _.For(xs, f) = __Sequence.collect f xs
+        member _.While(guard, body) = __Sequence.__while guard body
+        member _.TryFinally(body, last) = __Sequence.__tryFinally body last
+        member _.TryWith(body, handler) = __Sequence.__tryWith body handler
+
+    /// The builder of the lists and the arrays that are not written as their elements.
+    type __ListBuilder() =
+        member _.Yield(x) = [x]
+        member _.YieldFrom(xs) = __Sequence.toList xs
         member _.Combine(a, b) = __CoreList.append a b
         member _.Delay(f) = f ()
         member _.Zero() = []
-        member _.For(xs, f) = __CoreList.collect f xs
+        member _.For(xs, f) = __Sequence.__collectToList f xs
         member _.While(guard, body) =
             let rec go acc =
                 if guard () then go (__CoreList.append acc (body ()))
                 else acc
             go []
+        member _.TryFinally(body, last) =
+            try body () finally last ()
+        member _.TryWith(body, handler) =
+            try body () with e -> handler e
         member _.Run(xs) = xs
 
     type AsyncBuilder() =
@@ -1701,7 +2229,7 @@ module Builders =
         member _.Zero() = Async.Return ()
         member _.For(xs, f) =
             Async.AsyncThunk (fun () ->
-                __CoreList.iter (fun x -> let _ = Async.RunSynchronously (f x) in ()) xs)
+                __Sequence.iter (fun x -> let _ = Async.RunSynchronously (f x) in ()) xs)
         member _.While(guard, body) =
             Async.AsyncThunk (fun () ->
                 let rec go () =
@@ -1711,4 +2239,5 @@ module Builders =
                 go ())
 
     let seq : SeqBuilder = SeqBuilder()
+    let __list : __ListBuilder = __ListBuilder()
     let async : AsyncBuilder = AsyncBuilder()

@@ -6,8 +6,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, STRING, UNIT,
-    VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, SEQ,
+    STRING, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::exact;
@@ -411,6 +411,28 @@ impl LowerCtx {
         true
     }
 
+    /// True when the values of `ty` hold an exception or a sequence. .NET compares the exceptions
+    /// of `exception E of ...` by their fields and the others by their identity, and a sequence
+    /// by its items when it is a list, an array or a string.
+    pub(super) fn has_two_equalities(&self, ty: &Ty) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![ty.clone()];
+        while let Some(t) = open.pop() {
+            if t == Ty::con(EXN) || t.head_con() == Some(SEQ) {
+                return true;
+            }
+            if seen.contains(&t) || seen.len() >= MAX_COMPARED_TYPES {
+                continue;
+            }
+            open.extend(t.spine().1.into_iter().cloned());
+            if let Some(Shape::Cases(cases)) = self.shape(&t) {
+                open.extend(cases.into_iter().flat_map(|(.., fields)| fields));
+            }
+            seen.insert(t);
+        }
+        false
+    }
+
     /// The function that compares or writes the values of `ty`, made on its first use.
     pub(super) fn type_function(
         &mut self,
@@ -658,11 +680,11 @@ impl TypedExpr {
         if matches!(head, Ty::Meta(_) | Ty::Var(_) | Ty::Undetermined) {
             return self;
         }
-        let type_name = self.type_name.or_else(|| match head {
-            Ty::Con(c) if c.contains('.') => Some(c.clone()),
+        let type_name = match head {
+            Ty::Con(c) if c.contains(['.', '`']) => Some(c.clone()),
             Ty::Con(c) if c == REF => Some(REF_TYPE.to_owned()),
-            _ => None,
-        });
+            _ => self.type_name,
+        };
         Self {
             expr: self.expr,
             is_float: [FLOAT, FLOAT32].iter().any(|t| *ty == Ty::con(t)),

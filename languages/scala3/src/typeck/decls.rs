@@ -1,0 +1,648 @@
+//! What the declarations of a program say about types, and the walk over them (ADR 0305, 2).
+
+use super::infer::{Frame, Infer, Local};
+use super::{extract_type_params_and_bounds, parse_scala_type, parse_type_text};
+use crate::classes::{ClassKind, parent_constr_apps};
+use crate::lower::{
+    class_ctor, enum_cases, extension_methods_of, has_kw, node_id_text, packaging_block,
+    patdef_bound_names, template_self_alias, template_stats, template_stats_from_body_container,
+};
+use mimoid_lang_common::ir::ctor_hash;
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::BTreeMap;
+
+/// The type of a definition: a function of its parameter lists, or a value without lists.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Sig {
+    /// Names the type of the body in [`Decls::results`] when the type is not written.
+    pub key: String,
+    pub tparams: Vec<String>,
+    /// The types that type parameters extend: `A` in `[B >: A]`.
+    pub lower: Vec<(String, Ty)>,
+    /// The parameter lists that a call gives.
+    pub lists: Vec<Vec<Ty>>,
+    /// The written type of the result.
+    pub ret: Option<Ty>,
+}
+
+impl Sig {
+    pub fn value(key: String, ret: Option<Ty>) -> Self {
+        Self {
+            key,
+            ret,
+            ..Self::default()
+        }
+    }
+
+    pub fn function(params: Vec<Ty>, ret: Ty) -> Self {
+        Self {
+            lists: vec![params],
+            ret: Some(ret),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Class {
+    pub kind: ClassKind,
+    pub params: Vec<String>,
+    pub parents: Vec<Ty>,
+    /// The members of a class. `None` for an overloaded one.
+    pub members: BTreeMap<String, Option<Sig>>,
+    /// The module whose definitions are the members of an object.
+    pub module: Option<ModulePath>,
+    pub ctor: Sig,
+    pub case_object: bool,
+    /// The constructors of the values of a `case class` or an `enum`.
+    pub cases: Vec<Case>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Case {
+    pub name: String,
+    pub symbol: String,
+    pub tag: u32,
+    pub fields: Vec<(String, Ty)>,
+}
+
+impl Class {
+    fn new(kind: ClassKind, params: Vec<String>, parents: Vec<Ty>) -> Self {
+        Self {
+            kind,
+            params,
+            parents,
+            members: BTreeMap::new(),
+            module: None,
+            ctor: Sig::default(),
+            case_object: false,
+            cases: Vec::new(),
+        }
+    }
+
+    /// The type of the instances whose type arguments are the parameters.
+    pub fn own_type(&self, symbol: &str) -> Ty {
+        let args = self.params.iter().map(|p| Ty::var(p)).collect();
+        Ty::apps(Ty::con(symbol), args)
+    }
+
+    fn add(&mut self, name: String, sig: Sig) {
+        self.members
+            .entry(name)
+            .and_modify(|m| *m = None)
+            .or_insert(Some(sig));
+    }
+}
+
+/// The name of the type of the object with this symbol. A class can have the same symbol.
+pub(crate) fn object_type(symbol: &str) -> String {
+    format!("{symbol}$")
+}
+
+/// An extension method.
+#[derive(Debug, Clone)]
+pub(super) struct Extension {
+    pub name: String,
+    pub receiver: Ty,
+    pub sig: Sig,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Decls {
+    /// The definitions of packages and objects, and the constructors, by symbol.
+    pub defs: BTreeMap<String, Sig>,
+    /// The classes by symbol, and the objects by [`object_type`].
+    pub classes: BTreeMap<String, Class>,
+    pub extensions: Vec<Extension>,
+    /// The types of the bodies whose definitions do not write them.
+    pub results: BTreeMap<String, Ty>,
+}
+
+/// The head of a definition with its body.
+struct Def<'c> {
+    sig: Sig,
+    params: Vec<(String, Ty)>,
+    body: Option<&'c CstNode>,
+}
+
+impl Infer {
+    /// Read the declarations of a package, or infer their bodies. The walk is the same for
+    /// both, so that they see the same scopes.
+    pub(super) fn package(&mut self, stats: &[&CstNode]) {
+        let imports = self.ctx.imports.len();
+        for stat in stats {
+            if let Some(pkg) = stat.child_rule("Packaging") {
+                if let Some(obj) = pkg.child_rule("ObjectDef") {
+                    self.object(obj, false);
+                } else if let Some((path, body)) = packaging_block(&self.ctx.module_path, pkg) {
+                    let outer = self.ctx.enter_module(path, true);
+                    self.package(&body);
+                    self.ctx.leave_module(outer);
+                }
+            } else {
+                self.statement(stat, None);
+            }
+        }
+        self.ctx.imports.truncate(imports);
+    }
+
+    /// A definition in a package or an object, or in the class `owner`.
+    fn statement(&mut self, stat: &CstNode, owner: Option<&str>) {
+        if let Some(import) = stat.child_rule("Import") {
+            // The lowering reports an import that it cannot resolve.
+            let _ = self.ctx.push_import(import);
+        } else if let Some(ext) = stat.child_rule("Extension") {
+            self.extension(ext);
+        } else if let Some(def) = stat.child_rule("Def") {
+            match def.child_rule("TmplDef") {
+                Some(tmpl) => self.template(tmpl),
+                None => self.definition(def, owner),
+            }
+        }
+    }
+
+    fn template(&mut self, tmpl: &CstNode) {
+        if let Some(obj) = tmpl.child_rule("ObjectDef") {
+            self.object(obj, has_kw(tmpl, "case"));
+        } else if let Some(class) = tmpl.child_rule("ClassDef") {
+            let kind = if has_kw(tmpl, "case") {
+                ClassKind::CaseClass
+            } else if has_kw(tmpl, "trait") {
+                ClassKind::Trait
+            } else {
+                ClassKind::Class
+            };
+            self.class(class, kind);
+        } else if let Some(def) = tmpl.child_rule("EnumDef") {
+            self.class(def, ClassKind::Enum);
+        } else if let Some(given) = tmpl.child_rule("GivenDef")
+            && !self.collecting
+        {
+            self.given(given);
+        }
+    }
+
+    fn definition(&mut self, def: &CstNode, owner: Option<&str>) {
+        if let Some(dd) = def.child_rule("DefDef") {
+            let Some(name) = dd.child_rule("Id").map(node_id_text) else {
+                return;
+            };
+            let key = self.key(owner, &name);
+            if self.collecting {
+                let saved = self.ctx.push_def_type_params(dd);
+                let sig = self.head(dd, key).sig;
+                self.ctx.current_type_params = saved;
+                self.declare(owner, name, sig);
+            } else {
+                self.def_body(dd, key);
+            }
+            return;
+        }
+        let Some(pd) = def.child_rule("PatDef") else {
+            return;
+        };
+        if self.collecting {
+            let written = pd.child_rule("Type").map(|t| self.parse(t));
+            for name in patdef_bound_names(pd) {
+                let sig = Sig::value(self.key(owner, &name), written.clone());
+                self.declare(owner, name, sig);
+            }
+            return;
+        }
+        for (name, ty) in self.value_definition(pd) {
+            let key = self.key(owner, &name);
+            self.set_result(key, &ty);
+        }
+    }
+
+    /// The name of a definition in [`Decls::results`].
+    fn key(&self, owner: Option<&str>, name: &str) -> String {
+        match owner {
+            Some(class) => format!("{class}#{name}"),
+            None => qualified_symbol(&self.ctx.module_path, name),
+        }
+    }
+
+    fn declare(&mut self, owner: Option<&str>, name: String, sig: Sig) {
+        match owner {
+            Some(class) => {
+                if let Some(class) = self.decls.classes.get_mut(class) {
+                    class.add(name, sig);
+                }
+            }
+            None => {
+                self.decls.defs.insert(sig.key.clone(), sig);
+            }
+        }
+    }
+
+    fn set_result(&mut self, key: String, ty: &Ty) {
+        let ty = self.settled(ty);
+        if self.decls.results.get(&key) != Some(&ty) {
+            self.changed = true;
+            self.decls.results.insert(key, ty);
+        }
+    }
+
+    /// The name and the type of a `Param`.
+    fn param(&self, param: &CstNode) -> (String, Ty) {
+        let name = param.child_rule("Id").map(node_id_text).unwrap_or_default();
+        let ty = param.child_rule("ParamType").map_or(Ty::Undetermined, |t| {
+            // `A*` is a sequence, which the lowering does not make.
+            if t.collect_text().trim_end().ends_with('*') {
+                Ty::Undetermined
+            } else {
+                self.parse(t)
+            }
+        });
+        (name, ty)
+    }
+
+    /// Read the head of `dd`, whose type parameters are in scope.
+    fn head<'c>(&self, dd: &'c CstNode, key: String) -> Def<'c> {
+        let mut sig = Sig {
+            key,
+            ret: dd.child_rule("Type").map(|t| self.parse(t)),
+            ..Sig::default()
+        };
+        let mut params = Vec::new();
+        if let Some(clauses) = dd.child_rule("DefParamClauses") {
+            for clause in clauses.child_rules("DefTypeParamClause") {
+                sig.tparams.extend(extract_type_params_and_bounds(clause).0);
+                sig.lower.extend(self.lower_bounds(clause));
+            }
+            for clause in clauses.child_rules("DefTermClause") {
+                let list: Vec<_> = clause
+                    .find_all("DefTermParam")
+                    .into_iter()
+                    .filter_map(|p| p.child_rule("Param"))
+                    .map(|p| self.param(p))
+                    .collect();
+                if !has_kw(clause, "using") && !has_kw(clause, "implicit") {
+                    sig.lists
+                        .push(list.iter().map(|(_, t)| t.clone()).collect());
+                }
+                params.extend(list);
+            }
+        }
+        Def {
+            sig,
+            params,
+            body: dd.child_rule("Body"),
+        }
+    }
+
+    fn lower_bounds(&self, clause: &CstNode) -> Vec<(String, Ty)> {
+        let bound = |param: &CstNode| {
+            let name = node_id_text(param.child_rule("Id")?);
+            let bounds = param.find_all("TypeBounds").first()?.collect_text();
+            let lower = bounds.trim().strip_prefix(">:")?;
+            let lower = lower.split("<:").next()?;
+            let ty = parse_type_text(lower, &self.ctx.current_type_params);
+            Some((name, self.canonical(&ty)))
+        };
+        let params = clause.find_all("DefTypeParam");
+        params.into_iter().filter_map(bound).collect()
+    }
+
+    fn def_body(&mut self, dd: &CstNode, key: String) {
+        let saved = self.ctx.push_def_type_params(dd);
+        let def = self.head(dd, key);
+        self.def_with(def);
+        self.ctx.current_type_params = saved;
+    }
+
+    fn def_with(&mut self, def: Def) {
+        let Some(body) = def.body else {
+            return;
+        };
+        let locals = def.params.into_iter().map(|(n, t)| (n, Local::Value(t)));
+        self.frames.push(Frame::Locals(locals.collect()));
+        let outer = std::mem::replace(&mut self.result, def.sig.ret.clone());
+        let ty = self.body(body, def.sig.ret.as_ref());
+        self.result = outer;
+        self.frames.pop();
+        if def.sig.ret.is_none() {
+            self.set_result(def.sig.key, &ty);
+        }
+    }
+
+    /// The `def`s among the statements of a block see each other.
+    pub(super) fn declare_local_defs(&mut self, stats: &[&CstNode]) {
+        for stat in stats {
+            if let Some(dd) = stat.child_rule("Def").and_then(|d| d.child_rule("DefDef"))
+                && let Some(name) = dd.child_rule("Id").map(node_id_text)
+            {
+                let saved = self.ctx.push_def_type_params(dd);
+                let sig = self.head(dd, self.local_key(dd)).sig;
+                self.ctx.current_type_params = saved;
+                self.bind(name, Local::Def(sig));
+            }
+        }
+    }
+
+    pub(super) fn local_def(&mut self, dd: &CstNode) {
+        let key = self.local_key(dd);
+        self.def_body(dd, key);
+    }
+
+    fn local_key(&self, node: &CstNode) -> String {
+        format!("{}@{}", self.ctx.input_index, node.span.start.offset)
+    }
+
+    /// The parameter lists of a constructor that a call gives.
+    fn class_params(&self, constr: Option<&CstNode>) -> Vec<Vec<(String, Ty)>> {
+        let clauses = constr.and_then(|c| c.child_rule("ClsParamClauses"));
+        clauses
+            .map_or_else(Vec::new, |c| c.child_rules("ClsParamClause"))
+            .into_iter()
+            .filter(|c| !has_kw(c, "using") && !has_kw(c, "implicit"))
+            .map(|c| {
+                c.find_all("ClsParam")
+                    .into_iter()
+                    .filter_map(|p| p.child_rule("Param"))
+                    .map(|p| self.param(p))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn parents(&self, node: &CstNode) -> Vec<Ty> {
+        parent_constr_apps(node)
+            .into_iter()
+            .filter_map(|(app, _)| app.child_rule("SimpleType1"))
+            .map(|t| self.parse(t))
+            .collect()
+    }
+
+    fn class(&mut self, node: &CstNode, kind: ClassKind) {
+        let Some((symbol, name, _)) = class_ctor(&self.ctx.module_path, node) else {
+            return;
+        };
+        let constr = node.child_rule("ClassConstr");
+        let params = constr
+            .and_then(|c| c.child_rule("ClsTypeParamClause"))
+            .map_or_else(Vec::new, |c| extract_type_params_and_bounds(c).0);
+        let saved = self.ctx.current_type_params.clone();
+        self.ctx.current_type_params.extend(params.iter().cloned());
+        if self.collecting {
+            let lists = self.class_params(constr);
+            let mut class = Class::new(kind, params, self.parents(node));
+            let own = class.own_type(&symbol);
+            class.ctor = constructor(&class.params, &lists, own.clone());
+            for (field, ty) in lists.iter().flatten() {
+                class.add(field.clone(), Sig::value(String::new(), Some(ty.clone())));
+            }
+            if kind == ClassKind::CaseClass {
+                self.decls.defs.insert(symbol.clone(), class.ctor.clone());
+                class.cases.push(Case {
+                    name,
+                    symbol: symbol.clone(),
+                    tag: ctor_hash(&symbol),
+                    fields: lists.concat(),
+                });
+            } else if kind == ClassKind::Enum {
+                class.cases = self.enum_constructors(node, &class.params, &own);
+            }
+            self.decls.classes.insert(symbol.clone(), class);
+        }
+        let imports = self.ctx.imports.len();
+        let depth = self.frames.len();
+        self.frames.push(Frame::Class(symbol.clone()));
+        if !self.collecting {
+            if let Some(alias) = template_self_alias(node)
+                && let Some(class) = self.decls.classes.get(&symbol)
+            {
+                let this = Local::Value(class.own_type(&symbol));
+                self.frames
+                    .push(Frame::Locals(BTreeMap::from([(alias, this)])));
+            }
+            self.parent_arguments(node);
+        }
+        for stat in template_stats(node) {
+            self.statement(stat, Some(&symbol));
+        }
+        self.frames.truncate(depth);
+        self.ctx.imports.truncate(imports);
+        self.ctx.current_type_params = saved;
+    }
+
+    /// The cases of an `enum`, whose constructors are functions.
+    fn enum_constructors(&mut self, node: &CstNode, params: &[String], own: &Ty) -> Vec<Case> {
+        let mut symbols = enum_cases(&self.ctx.module_path, node)
+            .map_or_else(Vec::new, |(_, cases)| cases)
+            .into_iter();
+        let mut cases = Vec::new();
+        for case in template_stats(node)
+            .into_iter()
+            .filter_map(|s| s.child_rule("EnumCase"))
+        {
+            let constr = case.child_rule("ClassConstr");
+            let lists = self.class_params(constr);
+            let parent = case
+                .child_rule("ConstrApps")
+                .and_then(|c| c.child_rule("ConstrApp"))
+                .and_then(|c| c.child_rule("SimpleType1"))
+                .map(|t| self.parse(t));
+            let mut ctor = constructor(params, &lists, parent.unwrap_or_else(|| own.clone()));
+            if lists.is_empty() {
+                ctor.lists.clear();
+            }
+            // `case A, B` declares a case for each name.
+            let names = if constr.is_some() {
+                1
+            } else {
+                case.child_rules("Id").len()
+            };
+            for (symbol, name, _) in symbols.by_ref().take(names) {
+                self.decls.defs.insert(symbol.clone(), ctor.clone());
+                cases.push(Case {
+                    name,
+                    tag: ctor_hash(&symbol),
+                    symbol,
+                    fields: lists.concat(),
+                });
+            }
+        }
+        cases
+    }
+
+    fn parent_arguments(&mut self, node: &CstNode) {
+        for (app, _) in parent_constr_apps(node) {
+            let lists = app.child_rules("ParArgumentExprs");
+            if let Some(ty) = app.child_rule("SimpleType1").filter(|_| !lists.is_empty()) {
+                let ty = self.parse(ty);
+                self.construct(&ty, &lists, None);
+            }
+        }
+    }
+
+    fn object(&mut self, node: &CstNode, case_object: bool) {
+        let Some(name) = node.child_rule("Id").map(node_id_text) else {
+            return;
+        };
+        let own = object_type(&qualified_symbol(&self.ctx.module_path, &name));
+        let path = self.ctx.module_path.child(&name);
+        if self.collecting {
+            let mut class = Class::new(ClassKind::Object, Vec::new(), self.parents(node));
+            class.module = Some(path.clone());
+            class.case_object = case_object;
+            self.decls.classes.insert(own.clone(), class);
+        }
+        let outer = self.ctx.enter_module(path, false);
+        let imports = self.ctx.imports.len();
+        self.frames.push(Frame::Class(own));
+        if !self.collecting {
+            self.parent_arguments(node);
+        }
+        for stat in template_stats(node) {
+            self.statement(stat, None);
+        }
+        self.frames.pop();
+        self.ctx.imports.truncate(imports);
+        self.ctx.leave_module(outer);
+    }
+
+    /// The methods of an `extension`. Their type parameters are those of the clause too.
+    fn extension(&mut self, node: &CstNode) {
+        let saved = self.ctx.current_type_params.clone();
+        let tparams = node
+            .child_rule("DefTypeParamClause")
+            .map_or_else(Vec::new, |c| extract_type_params_and_bounds(c).0);
+        self.ctx.current_type_params.extend(tparams.iter().cloned());
+        let receiver = node
+            .child_rule("DefTermParam")
+            .and_then(|p| p.child_rule("Param"))
+            .map(|p| self.param(p));
+        if let Some((param, ty)) = receiver {
+            let this = Local::Value(ty.clone());
+            self.frames
+                .push(Frame::Locals(BTreeMap::from([(param, this)])));
+            for dd in extension_methods_of(node) {
+                let Some(name) = dd.child_rule("Id").map(node_id_text) else {
+                    continue;
+                };
+                let inner = self.ctx.push_def_type_params(dd);
+                let mut def = self.head(dd, self.local_key(dd));
+                if self.collecting {
+                    def.sig.tparams.splice(0..0, tparams.iter().cloned());
+                    self.decls.extensions.push(Extension {
+                        name,
+                        receiver: ty.clone(),
+                        sig: def.sig,
+                    });
+                } else {
+                    self.def_with(def);
+                }
+                self.ctx.current_type_params = inner;
+            }
+            self.frames.pop();
+        }
+        self.ctx.current_type_params = saved;
+    }
+
+    /// The bodies of a `given`.
+    fn given(&mut self, node: &CstNode) {
+        let Some(body) = node
+            .child_rule("GivenTail")
+            .and_then(|t| t.child_rule("GivenSig"))
+            .and_then(|s| s.child_rule("GivenImpl"))
+        else {
+            return;
+        };
+        let saved = self.ctx.current_type_params.clone();
+        for clause in node.find_all("DefTypeParamClause") {
+            let (params, _) = extract_type_params_and_bounds(clause);
+            self.ctx.current_type_params.extend(params);
+        }
+        let ty = body
+            .child_rule("GivenType")
+            .or_else(|| {
+                body.child_rule("ConstrApps")
+                    .and_then(|c| c.child_rule("ConstrApp"))
+                    .and_then(|c| c.child_rule("SimpleType1"))
+            })
+            .map_or(Ty::Undetermined, |t| self.parse(t));
+        if let Some(value) = body.child_rule("Body") {
+            self.body(value, Some(&ty));
+        } else {
+            let body = body.child_rule("WithTemplateBody").unwrap_or(body);
+            self.instance_body(&ty, body);
+        }
+        self.ctx.current_type_params = saved;
+    }
+
+    /// The body of an anonymous class that extends `parent`.
+    pub(super) fn instance_body(&mut self, parent: &Ty, container: &CstNode) {
+        let stats = template_stats_from_body_container(container);
+        let class = parent.head_con().unwrap_or_default().to_owned();
+        self.frames.push(Frame::Class(class));
+        self.frames.push(Frame::Locals(BTreeMap::new()));
+        // A method can use a value that comes after it.
+        for pd in stats
+            .iter()
+            .filter_map(|s| s.child_rule("Def")?.child_rule("PatDef"))
+        {
+            let ty = pd
+                .child_rule("Type")
+                .map_or(Ty::Undetermined, |t| self.parse(t));
+            for name in patdef_bound_names(pd) {
+                self.bind(name, Local::Value(ty.clone()));
+            }
+        }
+        self.declare_local_defs(&stats);
+        for def in stats.iter().filter_map(|s| s.child_rule("Def")) {
+            if let Some(pd) = def.child_rule("PatDef") {
+                for (name, ty) in self.value_definition(pd) {
+                    self.bind(name, Local::Value(ty));
+                }
+            } else if let Some(dd) = def.child_rule("DefDef") {
+                self.local_def(dd);
+            }
+        }
+        self.frames.pop();
+        self.frames.pop();
+    }
+
+    /// The type that `node` writes, with the symbols of the classes.
+    pub(super) fn parse(&self, node: &CstNode) -> Ty {
+        self.canonical(&parse_scala_type(node, &self.ctx.current_type_params))
+    }
+
+    /// Infer `val pattern: Type = body` and give the names with their types.
+    pub(super) fn value_definition(&mut self, pd: &CstNode) -> Vec<(String, Ty)> {
+        let written = pd.child_rule("Type").map(|t| self.parse(t));
+        let found = pd
+            .child_rule("Body")
+            .map(|b| self.body(b, written.as_ref()));
+        let ty = written.or(found).unwrap_or(Ty::Undetermined);
+        if let Some(pattern) = pd.child_rule("Pattern2") {
+            let mut vars = Vec::new();
+            self.pattern2(pattern, &ty, &mut vars);
+            return vars;
+        }
+        patdef_bound_names(pd)
+            .into_iter()
+            .map(|name| (name, ty.clone()))
+            .collect()
+    }
+}
+
+fn constructor(params: &[String], lists: &[Vec<(String, Ty)>], ret: Ty) -> Sig {
+    let mut lists: Vec<Vec<Ty>> = lists
+        .iter()
+        .map(|list| list.iter().map(|(_, t)| t.clone()).collect())
+        .collect();
+    if lists.is_empty() {
+        lists.push(Vec::new());
+    }
+    Sig {
+        key: String::new(),
+        tparams: params.to_vec(),
+        lower: Vec::new(),
+        lists,
+        ret: Some(ret),
+    }
+}

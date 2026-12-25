@@ -40,9 +40,11 @@ pub fn misplaced_return(expr: &FrontendExpr) -> Option<String> {
     }
 }
 
-fn has_mark(expr: &FrontendExpr) -> bool {
+/// Whether `expr` has a mark that [`eliminate`] removes.
+#[must_use]
+pub fn has_return(expr: &FrontendExpr) -> bool {
     matches!(expr, FrontendExpr::BuiltinCall { name, .. } if name == MARK)
-        || children(expr).into_iter().any(has_mark)
+        || children(expr).into_iter().any(has_return)
 }
 
 /// Remove the marks of the body of a function. A body without one is returned as it is.
@@ -66,7 +68,7 @@ enum Next {
 /// function.
 fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), String> {
     use FrontendExpr as E;
-    if !has_mark(expr) {
+    if !has_return(expr) {
         // A jump in `expr` may go to a join point around it, which passes its own value on.
         match next {
             Next::Result => return Ok(()),
@@ -86,7 +88,7 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
         }
         E::Let {
             name, value, body, ..
-        } if has_mark(value) => {
+        } if has_return(value) => {
             let join = fresh.fresh("_after");
             leave(value, &Next::Join(join.clone()), fresh)?;
             let cont = take(value);
@@ -100,15 +102,15 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             Ok(())
         }
         E::Let { body, .. } => leave(body, next, fresh),
-        E::LetThunk { value, body, .. } if !has_mark(value) => leave(body, next, fresh),
-        E::LetRec { bindings, body } if !bindings.iter().any(|b| has_mark(&b.value)) => {
+        E::LetThunk { value, body, .. } if !has_return(value) => leave(body, next, fresh),
+        E::LetRec { bindings, body } if !bindings.iter().any(|b| has_return(&b.value)) => {
             leave(body, next, fresh)
         }
         E::Join { body, cont, .. } => {
             leave(body, next, fresh)?;
             leave(cont, next, fresh)
         }
-        E::If { cond, .. } if has_mark(cond) => {
+        E::If { cond, .. } if has_return(cond) => {
             let v = fresh.fresh("_cond");
             let value = std::mem::replace(&mut **cond, var(&v));
             *expr = let_in(v, value, take(expr));
@@ -120,7 +122,7 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             leave(then_br, next, fresh)?;
             leave(else_br, next, fresh)
         }
-        E::Case { scrutinee, .. } if has_mark(scrutinee) => {
+        E::Case { scrutinee, .. } if has_return(scrutinee) => {
             let v = fresh.fresh("_scrut");
             let value = std::mem::replace(&mut **scrutinee, var(&v));
             *expr = let_in(v, value, take(expr));
@@ -137,19 +139,7 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             Ok(())
         }
         _ => {
-            let mut lets = Vec::new();
-            if let Some(mut args) = operands(expr) {
-                let bound = args.iter().rposition(|a| has_mark(a)).map_or(0, |i| i + 1);
-                for arg in args.drain(..bound) {
-                    if !matches!(
-                        arg,
-                        E::Var(_) | E::IntLit(_) | E::BoolLit(_) | E::StrLit(_) | E::UnitLit
-                    ) {
-                        let v = fresh.fresh("_arg");
-                        lets.push((v.clone(), std::mem::replace(arg, var(v))));
-                    }
-                }
-            }
+            let lets = name_operands(expr, has_return, fresh);
             if let Some(error) = misplaced_return(expr) {
                 return Err(error);
             }
@@ -164,6 +154,30 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             leave(expr, next, fresh)
         }
     }
+}
+
+/// Put variables in place of the operands of a call up to the last one for which `found` holds,
+/// and return the variables with the operands, in the order in which they are computed.
+pub fn name_operands(
+    expr: &mut FrontendExpr,
+    found: impl Fn(&FrontendExpr) -> bool,
+    fresh: &mut Fresh,
+) -> Vec<(String, FrontendExpr)> {
+    use FrontendExpr as E;
+    let mut lets = Vec::new();
+    if let Some(mut args) = operands(expr) {
+        let bound = args.iter().rposition(|a| found(a)).map_or(0, |i| i + 1);
+        for arg in args.drain(..bound) {
+            if !matches!(
+                arg,
+                E::Var(_) | E::IntLit(_) | E::BoolLit(_) | E::StrLit(_) | E::UnitLit
+            ) {
+                let v = fresh.fresh("_arg");
+                lets.push((v.clone(), std::mem::replace(arg, var(v))));
+            }
+        }
+    }
+    lets
 }
 
 fn take(expr: &mut FrontendExpr) -> FrontendExpr {
@@ -213,12 +227,16 @@ fn ends_in_jump(expr: &FrontendExpr) -> bool {
     }
 }
 
-fn jumps_to(expr: &FrontendExpr, join: &str) -> bool {
+/// Whether `expr` jumps to `join`.
+#[must_use]
+pub fn jumps_to(expr: &FrontendExpr, join: &str) -> bool {
     matches!(expr, FrontendExpr::Jump { name, .. } if name == join)
         || children(expr).into_iter().any(|e| jumps_to(e, join))
 }
 
-fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
+/// The direct parts of `expr`.
+#[must_use]
+pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
     use FrontendExpr as E;
     match expr {
         E::Var(_)
@@ -276,6 +294,68 @@ fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
     }
 }
 
+/// [`children`], to rewrite them.
+#[must_use]
+pub fn children_mut(expr: &mut FrontendExpr) -> Vec<&mut FrontendExpr> {
+    use FrontendExpr as E;
+    match expr {
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BoolLit(_)
+        | E::StrLit(_)
+        | E::HostOpaqueLit { .. }
+        | E::BigIntLit { .. }
+        | E::FloatLit(_)
+        | E::UnitLit
+        | E::Erased => Vec::new(),
+        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => vec![value, body],
+        E::LetRec { bindings, body } => bindings
+            .iter_mut()
+            .map(|b| &mut *b.value)
+            .chain(std::iter::once(&mut **body))
+            .collect(),
+        E::Force(e) | E::Resume(e) | E::Throw(e) | E::Assume { body: e, .. } => vec![e],
+        E::Join { body, cont, .. } => vec![body, cont],
+        E::Jump { args, .. }
+        | E::Prim { args, .. }
+        | E::MakeCon { fields: args, .. }
+        | E::App { args, .. }
+        | E::BuiltinCall { args, .. }
+        | E::Closure { captures: args, .. }
+        | E::HostCall { args, .. }
+        | E::Perform { args, .. } => args.iter_mut().collect(),
+        E::CallClosure { closure, args, .. } => {
+            std::iter::once(&mut **closure).chain(args).collect()
+        }
+        E::If {
+            cond,
+            then_br,
+            else_br,
+        } => vec![cond, then_br, else_br],
+        E::Case {
+            scrutinee,
+            alts,
+            default,
+        } => std::iter::once(&mut **scrutinee)
+            .chain(alts.iter_mut().map(|a| &mut a.body))
+            .chain(default.as_deref_mut())
+            .collect(),
+        E::While { cond, body } => vec![cond, body],
+        E::TryCatch { body, handler, .. } => vec![body, handler],
+        E::Handle {
+            body,
+            handlers,
+            ret,
+        } => std::iter::once(&mut **body)
+            .chain(handlers.iter_mut().map(|h| &mut h.body))
+            .chain(ret.as_mut().map(|(_, r)| &mut **r))
+            .collect(),
+        E::RecordMake { fields } => fields.iter_mut().map(|(_, e)| e).collect(),
+        E::RecordGet { record, .. } => vec![record],
+        E::RecordSet { record, value, .. } => vec![record, value],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,7 +383,7 @@ mod tests {
     fn assert_runs(body: FrontendExpr, expected: &str) {
         let mut fresh = Fresh::with_prefix("t");
         let body = eliminate(body, &mut fresh).expect("eliminate");
-        assert!(!has_mark(&body), "{body:?}");
+        assert!(!has_return(&body), "{body:?}");
         let show = |n| rt_putstr(prim(PrimOp::IntToStr, vec![app("f", vec![int(n)])]));
         let entry = let_in(
             "_1",

@@ -1,0 +1,41 @@
+append: f0 f1 f2 f0 f1 f2 6
+yield!: 4
+only yield!: 3
+yield! in try: f0 f1 f2 fin 3
+for: f0 f1 f2 f0 f1 f2 6
+for over: f0 f1 f2 3
+concat: f0 f1 f2 f0 f1 f2 6
+collect: f0 f1 f2 3
+skip: f1 f2 2
+take: f0 f1 2
+truncate: f0 f1 2
+map: f0 f1 f2 3
+cache: f0 f1 f2 33
+delay: 3
+readonly: 3
+cast: 3
+tryItem: f1 Some 1 None
+item: f1 1
+last: f0 f1 f2 2
+isEmpty: false
+skip 5: !tried to skip The input sequence has an insufficient number of elements. 4 past the end of the seq
+take 9: f0 f1 f2 !The input sequence has an insufficient number of elements.: tried to take 6 elements past the end of the seq. Use Seq.truncate to get 9 or less elements
+init fails: 3 0 fin!one
+init in with:  0!one
+init in for:  0 9
+groupBy: 1=a,c 2=bb,dd 
+groupBy keys: big=7 small=3 
+distinct: a,b
+sort: a,b,c
+sums: 3.5 6.0
+max: c 0.5
+contains: true false
+two readers: <1>11 <2>21 22 <3>31 32 33 
+chars: abc
+unsigned: 250 252 254 
+down: 3 2 1 
+none: 0
+for to: 3 6 
+array comprehension: f0 f1 f2 f0 f1 f2 [|1; 0; 1; 2; 2; 0; 1; 2|] ['a'; 'b']
+comprehension fails: fin !body
+tuple: a2 x1 

@@ -24,10 +24,22 @@ pub fn place_of(node: &CstNode) -> Place {
 pub struct TypeTable {
     types: HashMap<Place, Ty>,
     conversions: HashSet<Place>,
+    /// The expressions whose value gets another form.
+    changes: HashMap<Place, Change>,
     /// The operations that are chosen by type, whose type the inference did not determine.
     pub undetermined: Vec<UndeterminedPlace>,
-    /// The definitions of a type whose name another type already has: line, column and name.
-    pub same_names: Vec<(usize, usize, String)>,
+    /// The errors that a frontend reports instead of lowering the file: `<line>:<column>: <why>`.
+    pub errors: Vec<String>,
+}
+
+/// The value of an expression that has the form of the type `from` where its context needs the form
+/// of the type `to`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub line: usize,
+    pub column: usize,
+    pub from: Ty,
+    pub to: Ty,
 }
 
 /// An operation that is chosen by type, whose type the inference did not determine.
@@ -51,6 +63,30 @@ impl TypeTable {
     /// Record that the expression at `place` is converted to the type its context needs.
     pub fn record_conversion(&mut self, place: Place) {
         self.conversions.insert(place);
+    }
+
+    /// Record that the value of `node` changes its form from that of `from` to that of `to`.
+    pub fn record_change(&mut self, node: &CstNode, from: Ty, to: Ty) {
+        let start = &node.span.start;
+        let change = Change {
+            line: start.line,
+            column: start.column,
+            from,
+            to,
+        };
+        self.changes.insert(place_of(node), change);
+    }
+
+    /// Forget the conversion and the change of the expression at `place`, which is inferred again.
+    pub fn forget(&mut self, place: Place) {
+        self.conversions.remove(&place);
+        self.changes.remove(&place);
+    }
+
+    /// How the value of the expression at `place` changes its form, if it does.
+    #[must_use]
+    pub fn change(&self, place: Place) -> Option<&Change> {
+        self.changes.get(&place)
     }
 
     /// The type of the expression at `place`, when the table has one.
@@ -242,6 +278,8 @@ pub struct Inference {
     pub tables: Vec<TypeTable>,
     /// The types whose values are compared and shown by their structure.
     pub data: BTreeMap<String, DataType>,
+    /// The path of the first input, which has the entry point.
+    pub first_input: String,
 }
 
 #[cfg(test)]

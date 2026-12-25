@@ -1,5 +1,6 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
+use super::exceptions::{OUT_OF_RANGE, raise};
 use super::integer::is_unsigned_64;
 use super::operators::undetermined;
 use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, error_at};
@@ -8,7 +9,7 @@ use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
     app, bind, bool_lit, float_lit, if_else, int, let_in, p1, p2, prim, rt_println, rt_putstr,
-    simple_fn, str_lit, throw_expr, unsupported as stop, var,
+    simple_fn, str_lit, unsupported as stop, var,
 };
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -387,7 +388,7 @@ impl LowerCtx {
                 append(head, str_lit(NEGATIVE_WIDTH)),
                 append(w(), str_lit(".")),
             );
-            let error = throw_expr(message);
+            let error = raise(OUT_OF_RANGE, message);
             let negative = p2(P::Lt, var("w"), int(0));
             ctx.define(name, &["w"], if_else(negative, error, var("w")));
         });
@@ -583,7 +584,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<Option<TypedExpr>, String> {
         let name = match path {
-            [name] if !env.contains_key(name) && self.lookup_own(name).is_none() => name,
+            [name] if !env.contains_key(name) && !self.is_defined(name) => name,
             [module, name] if module == "Printf" && !env.contains_key(module) => name,
             _ => return Ok(None),
         };

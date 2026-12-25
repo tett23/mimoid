@@ -1,10 +1,11 @@
 //! The types that the declarations of a file give (ADR 0303).
 
 use super::patterns::split_path;
-use super::{Expected, Infer, Kind, TypeDef, UNIT, tuple};
+use super::{EXN, Expected, Infer, Kind, TypeDef, UNIT, names_of, tuple};
 use crate::lower::{
-    ParsedMemberHead, collect_type_member_defns, find_first_token_kind, getter_of, is_fn_binding,
-    nested_module, parse_member_binding_head, setter_of, short_type_name,
+    ParsedMemberHead, binding_head, collect_type_member_defns, declared_key, exception_name,
+    find_first_token_kind, getter_of, is_rec_module, nested_module, only_child_rule,
+    parse_member_binding_head, plain_name, setter_of, type_parameter_names, type_parameters,
 };
 use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
 use mimoid_lang_common::names::ModulePath;
@@ -33,6 +34,8 @@ struct Member<'a> {
     name: String,
     is_static: bool,
     ty: Ty,
+    /// The types of the type parameters that the head writes.
+    written: Vec<Ty>,
     type_vars: BTreeMap<String, Ty>,
 }
 
@@ -57,11 +60,24 @@ fn has_own_layout(n: &CstNode) -> bool {
     })
 }
 
+/// The type of a union case with the fields `fields` of a value of the type `whole`.
+fn case_type(fields: &[(String, Ty)], whole: &Ty) -> Ty {
+    match fields {
+        [] => whole.clone(),
+        [(_, one)] => Ty::arrow(one.clone(), whole.clone()),
+        _ => {
+            let types = fields.iter().map(|(_, t)| t.clone()).collect();
+            Ty::arrow(tuple(types), whole.clone())
+        }
+    }
+}
+
 impl Infer<'_> {
     /// Infer the declarations of the module or namespace `path`.
-    pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
-        let saved = self.names.enter_module(path, decls);
+    pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode], is_rec: bool) {
+        let saved = self.names.enter_module(path, decls, is_rec);
         for d in decls {
+            self.names.here = d.span.end.offset;
             if let Some(item) = d
                 .child_rule("ModuleDeclCore")
                 .and_then(|core| core.children.iter().find(|c| !c.is_token))
@@ -90,10 +106,12 @@ impl Infer<'_> {
                     let outer = self.display.is_private;
                     let defined = item.child_rule("ModuleDefnAt");
                     self.display.is_private |= defined.is_some_and(is_private);
-                    self.module(path, &inner);
+                    let is_rec = self.names.is_rec() || is_rec_module(d);
+                    self.module(path, &inner, is_rec);
                     self.display.is_private = outer;
                 }
             }
+            "ExceptionDefn" => self.exception(item),
             "LetDecl" => {
                 if let Some(la) = item.child_rule("LetAt") {
                     self.top_level_let(la);
@@ -155,26 +173,52 @@ impl Infer<'_> {
     fn top_level_let(&mut self, la: &CstNode) {
         let bindings = la.child_rules("Binding");
         let recursive = la.has_token("rec") || bindings.len() > 1;
+        // A value with type parameters is computed at each use like a function (ADR 0326).
+        let is_function = |b: &CstNode| {
+            binding_head(b).is_some_and(|h| !h.params.is_empty() || !h.type_params.is_empty())
+        };
         let functions: Vec<(&CstNode, String, Ty)> = bindings
             .iter()
-            .filter(|b| is_fn_binding(b))
+            .filter(|b| is_function(b))
             .filter_map(|&b| {
                 let sym = self.names.top_sym(&Self::function_name(b)?);
                 Some((b, sym, self.s.fresh()))
             })
             .collect();
+        let outer = self.type_vars.clone();
+        for (b, sym, t) in &functions {
+            let Some(head) = binding_head(b).filter(|h| !h.type_params.is_empty()) else {
+                continue;
+            };
+            let written = self.declare_type_params(b, &head.type_params, b.has_token("inline"));
+            let params = head.params.iter().map(|p| self.annotated(p)).collect();
+            let result = match annotated_result(b) {
+                Some(a) => self.annotation(a),
+                None => self.s.fresh(),
+            };
+            self.same(b, t, &Ty::arrows(params, result));
+            self.file.written.insert(sym.clone(), written);
+            self.type_vars.clone_from(&outer);
+        }
         let shared = self.shared.len();
         if recursive {
             for (_, sym, t) in &functions {
                 self.shared.push(t.clone());
-                self.file
-                    .values
-                    .insert(sym.clone(), Scheme::mono(t.clone()));
+                let vars = names_of(self.written(sym)).collect();
+                let ty = t.clone();
+                self.file.values.insert(sym.clone(), Scheme { vars, ty });
             }
         }
         for (b, sym, t) in &functions {
             let result = self.active_cases(sym);
+            let names = binding_head(b).map(|h| h.type_params).unwrap_or_default();
+            let written = self.written(sym).to_vec();
+            self.type_vars
+                .extend(names.into_iter().zip(written.iter().cloned()));
             let f = self.function(b);
+            if !written.is_empty() {
+                self.type_vars.clone_from(&outer);
+            }
             if let Some((cases, params)) = result {
                 let probable = Ty::arrows((0..params).map(|_| self.s.fresh()).collect(), cases);
                 self.same(b, &f, &probable);
@@ -183,10 +227,14 @@ impl Infer<'_> {
         }
         self.shared.truncate(shared);
         for (b, sym, t) in functions {
-            let scheme = self.generalize(&t, b.has_token("inline"));
+            let written = self.file.written.remove(&sym).unwrap_or_default();
+            let (scheme, written) = self.generalize_written(&t, &written, b.has_token("inline"));
+            if !written.is_empty() {
+                self.file.written.insert(sym.clone(), written);
+            }
             self.define(sym, scheme);
         }
-        for b in bindings.into_iter().filter(|b| !is_fn_binding(b)) {
+        for b in bindings.into_iter().filter(|b| !is_function(b)) {
             if let Some((name, ty)) = self.literal_binding(b) {
                 let sym = self.names.top_sym(&name);
                 self.define(sym, Scheme::mono(ty));
@@ -203,30 +251,22 @@ impl Infer<'_> {
     /// (ADR 0063), and the number of the parameters of the function. The cases become the
     /// constructors that the function returns.
     fn active_cases(&mut self, sym: &str) -> Option<(Ty, usize)> {
-        let cases: Vec<(String, usize, usize)> = self
+        let cases: Vec<(String, String, usize, usize)> = self
             .names
-            .active_cases
-            .values()
-            .filter(|c| c.fn_sym == sym)
-            .filter_map(|c| {
+            .file_names
+            .cases_of(sym)
+            .into_iter()
+            .filter_map(|(name, c)| {
                 let (ctor, _, arity) = c.ctor.as_ref()?;
-                Some((ctor.clone(), *arity, c.params))
+                Some((name.clone(), ctor.clone(), *arity, c.params))
             })
             .collect();
-        let params = cases.first()?.2;
-        let short = |s: &String| -> String {
-            self.names
-                .active_cases
-                .iter()
-                .find(|(_, c)| c.ctor.as_ref().is_some_and(|(ctor, ..)| ctor == s))
-                .map(|(n, _)| n.clone())
-                .unwrap_or_default()
-        };
-        let names: Vec<String> = cases.iter().map(|(c, ..)| short(c)).collect();
+        let params = cases.first()?.3;
+        let names: Vec<&str> = cases.iter().map(|(name, ..)| name.as_str()).collect();
         let parts: Vec<Ty> = cases.iter().map(|_| self.s.fresh()).collect();
         let head = Ty::con(&format!("active:{sym}|{}", names.join("|")));
         let ty = Ty::apps(head, parts.clone());
-        for ((ctor, arity, _), part) in cases.into_iter().zip(parts) {
+        for ((_, ctor, arity, _), part) in cases.into_iter().zip(parts) {
             let t = if arity == 0 {
                 ty.clone()
             } else {
@@ -266,38 +306,19 @@ impl Infer<'_> {
             .child_rule("LongIdentNoSp")
             .or_else(|| head.child_rule("LongIdent"))?
             .collect_text();
-        let name = short_type_name(&long);
-        let mut own: Vec<String> = Vec::new();
-        for v in head.find_all("Typar") {
-            let v = v
-                .collect_text()
-                .trim()
-                .trim_start_matches(['\'', '^'])
-                .to_owned();
-            if !own.contains(&v) {
-                own.push(v);
-            }
-        }
+        let name = declared_key(head)?;
+        let own = type_parameters(head);
         let extended = td
             .child_rule("TypeDefnRhs")
             .is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
         let path = if extended {
-            self.find_type(&split_path(long.split('<').next().unwrap_or(&long)))
+            let mut path = split_path(long.split('<').next().unwrap_or(&long));
+            path.pop();
+            path.push(name.clone());
+            self.find_type(&path)
         } else {
             Some(self.names.module_path.child(&name).dotted())
         };
-        // A path stands for one type: a second one with another number of parameters is an error
-        // of the lowering.
-        if !extended
-            && path
-                .as_deref()
-                .and_then(|p| self.input_type(p))
-                .is_some_and(|d| d.params.len() != own.len())
-        {
-            let start = head.span.start;
-            self.table.same_names.push((start.line, start.column, name));
-            return None;
-        }
         let params = match path.as_deref().and_then(|p| self.type_def(p)) {
             Some(d) if extended => d.params.clone(),
             _ => own.clone(),
@@ -387,7 +408,7 @@ impl Infer<'_> {
                 .collect();
             let record = self.names.records.iter().rev().find(|r| r.name == d.name);
             let case = record.map(|r| DataCase {
-                name: r.name.clone(),
+                name: plain_name(&r.name).to_owned(),
                 symbol: r.ctor.clone(),
                 tag: r.tag,
                 fields: fields.clone(),
@@ -447,15 +468,36 @@ impl Infer<'_> {
         }
     }
 
-    fn union_case(&mut self, d: &Declared, c: &CstNode) -> Option<DataCase> {
-        let name = find_first_token_kind(c, "IdentText")?.text.clone();
-        let (symbol, tag, _) = self
-            .names
-            .known_ctors
-            .get(&format!("{}.{name}", d.name))
-            .cloned()?;
-        let fields: Vec<(String, Ty)> = c
-            .child_rule("UnionFields")
+    /// `exception E of ...`: the message shows the fields like the case `E` of a union.
+    fn exception(&mut self, ed: &CstNode) {
+        let Some(name) = find_first_token_kind(ed, "IdentText").map(|t| t.text.clone()) else {
+            return;
+        };
+        let Some((symbol, tag, _)) = self.names.known_ctors.get(&name).cloned() else {
+            return;
+        };
+        let fields = self.case_fields(ed);
+        let ty = case_type(&fields, &Ty::con(EXN));
+        let vars = Vec::new();
+        self.file.values.insert(symbol.clone(), Scheme { vars, ty });
+        let path = self.names.module_path.child(&exception_name(&name));
+        let case = DataCase {
+            name,
+            symbol,
+            tag,
+            fields,
+        };
+        let data = DataType {
+            params: Vec::new(),
+            cases: vec![case],
+            display: Display::default(),
+        };
+        self.file.data.insert(path.dotted(), data);
+    }
+
+    /// The names and the types of the fields of the union case `c`.
+    fn case_fields(&mut self, c: &CstNode) -> Vec<(String, Ty)> {
+        c.child_rule("UnionFields")
             .map(|f| f.child_rules("UnionField"))
             .unwrap_or_default()
             .into_iter()
@@ -469,13 +511,20 @@ impl Infer<'_> {
                     .map_or(Ty::Undetermined, |t| self.annotation(t));
                 (name, ty)
             })
-            .collect();
-        let types: Vec<Ty> = fields.iter().map(|(_, t)| t.clone()).collect();
-        let ty = match (types.as_slice(), c.child_rule("Type")) {
-            (_, Some(_)) => Ty::Undetermined,
-            ([], None) => d.this.clone(),
-            ([one], None) => Ty::arrow(one.clone(), d.this.clone()),
-            _ => Ty::arrow(tuple(types), d.this.clone()),
+            .collect()
+    }
+
+    fn union_case(&mut self, d: &Declared, c: &CstNode) -> Option<DataCase> {
+        let name = find_first_token_kind(c, "IdentText")?.text.clone();
+        let (symbol, tag, _) = self
+            .names
+            .known_ctors
+            .get(&format!("{}.{name}", d.name))
+            .cloned()?;
+        let fields = self.case_fields(c);
+        let ty = match c.child_rule("Type") {
+            Some(_) => Ty::Undetermined,
+            None => case_type(&fields, &d.this),
         };
         let vars = d.params.clone();
         self.file.values.insert(symbol.clone(), Scheme { vars, ty });
@@ -503,6 +552,8 @@ impl Infer<'_> {
                 }
                 continue;
             }
+            let names = member_type_params(core);
+            let written = self.declare_type_params(core, &names, core.has_token("inline"));
             let Some((name, ty)) = self.signature(core) else {
                 continue;
             };
@@ -514,10 +565,11 @@ impl Infer<'_> {
                 name,
                 is_static: core.has_token("static"),
                 ty,
+                written,
                 type_vars: std::mem::take(&mut self.type_vars),
             });
         }
-        let members: Vec<(String, bool, Scheme)> = d
+        let members: Vec<(String, bool, Scheme, Vec<Ty>)> = d
             .members
             .iter()
             .map(|m| {
@@ -526,16 +578,24 @@ impl Infer<'_> {
                 } else {
                     m.ty.clone()
                 };
-                let vars = d.params.clone();
-                (m.name.clone(), m.is_static, Scheme { vars, ty })
+                let vars = d.params.iter().cloned().chain(names_of(&m.written));
+                let vars = vars.collect();
+                let written = m.written.clone();
+                (m.name.clone(), m.is_static, Scheme { vars, ty }, written)
             })
             .collect();
-        for (name, is_static, scheme) in members {
+        for (name, is_static, scheme, written) in members {
             if is_static {
                 let sym = self.names.top_sym(&format!("{}.{name}", d.name));
+                if !written.is_empty() {
+                    self.file.written.insert(sym.clone(), written.clone());
+                }
                 self.file.values.insert(sym, scheme.clone());
             }
             if let Some(def) = self.definition(d) {
+                if !written.is_empty() {
+                    def.written.insert(name.clone(), written);
+                }
                 def.members.insert(name, scheme);
             }
         }
@@ -561,6 +621,25 @@ impl Infer<'_> {
         self.file.values.insert(sym, scheme);
     }
 
+    /// The type that the annotations of the parameter `p` give.
+    fn annotated(&mut self, p: &CstNode) -> Ty {
+        let tuple_of = ["Pattern", "PatternOr", "PatternAnd", "PatternTuple"]
+            .iter()
+            .try_fold(p, |n, kind| only_child_rule(n, kind));
+        let items = tuple_of.map(|n| n.child_rules("PatternTyped"));
+        let types = items.unwrap_or_default().into_iter().map(|item| {
+            match item.child_rule("TypeWithConstraints") {
+                Some(a) => self.annotation(a),
+                None => self.s.fresh(),
+            }
+        });
+        match <[Ty; 1]>::try_from(types.collect::<Vec<_>>()) {
+            Ok([one]) => one,
+            Err(none) if none.is_empty() => self.s.fresh(),
+            Err(many) => tuple(many),
+        }
+    }
+
     /// The name of a member and the type that its head gives.
     fn signature(&mut self, core: &CstNode) -> Option<(String, Ty)> {
         if let Some(p) = core.child_rule("AutoProperty") {
@@ -577,7 +656,12 @@ impl Infer<'_> {
         }
         if let Some(b) = core.child_rule("MemberBinding") {
             let head = parse_member_binding_head(b, core.has_token("static"))?;
-            let params = head.param_aps.iter().map(|_| self.s.fresh()).collect();
+            let is_generic = !head.type_params.is_empty();
+            let params = head.param_aps.iter().map(|p| match is_generic {
+                true => self.annotated(p),
+                false => self.s.fresh(),
+            });
+            let params = params.collect();
             let result = match annotated_result(b) {
                 Some(t) => self.annotation(t),
                 None => self.s.fresh(),
@@ -729,7 +813,8 @@ impl Infer<'_> {
 
     fn generalize_members(&mut self, d: Declared) {
         for m in &d.members {
-            let generalized = self.generalize(&m.ty, m.core.has_token("inline"));
+            let inline = m.core.has_token("inline");
+            let (generalized, written) = self.generalize_written(&m.ty, &m.written, inline);
             let Some(def) = self.definition(&d) else {
                 return;
             };
@@ -740,10 +825,20 @@ impl Infer<'_> {
                 continue;
             }
             scheme.ty = generalized.ty;
-            scheme.vars.extend(generalized.vars);
+            for var in generalized.vars {
+                if !scheme.vars.contains(&var) {
+                    scheme.vars.push(var);
+                }
+            }
             let scheme = scheme.clone();
+            if !written.is_empty() {
+                def.written.insert(m.name.clone(), written.clone());
+            }
             if m.is_static {
                 let sym = self.names.top_sym(&format!("{}.{}", d.name, m.name));
+                if !written.is_empty() {
+                    self.file.written.insert(sym.clone(), written);
+                }
                 self.define(sym, scheme);
             } else {
                 self.share(&scheme.ty);
@@ -751,6 +846,20 @@ impl Infer<'_> {
         }
         self.share(&d.ctor);
     }
+}
+
+/// The names of the type parameters that the head of the member `core` writes.
+fn member_type_params(core: &CstNode) -> Vec<String> {
+    if let Some(list) = core
+        .child_rule("AbstractSig")
+        .and_then(|a| a.child_rule("TypeArgsAdj"))
+    {
+        return type_parameter_names(list);
+    }
+    core.child_rule("MemberBinding")
+        .and_then(binding_head)
+        .map(|h| h.type_params)
+        .unwrap_or_default()
 }
 
 fn member_name(head: &ParsedMemberHead) -> String {

@@ -4,7 +4,9 @@ use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
     PrimOp,
 };
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::ast_kit::{
+    Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
+};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
 use mimoid_lang_common::early_return;
 use mimoid_lang_common::escape;
@@ -12,7 +14,7 @@ use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
+    rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
 use mimoid_lang_common::names::{
@@ -20,7 +22,7 @@ use mimoid_lang_common::names::{
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{
-    CstNode, PeghsGrammar, unknown_module, unresolved_name, unsupported_declaration,
+    CstNode, PeghsGrammar, Pos, unknown_module, unresolved_name, unsupported_declaration,
     unsupported_expression, unsupported_pattern,
 };
 use std::cell::RefCell;
@@ -34,6 +36,11 @@ use crate::externs;
 use crate::stdlib::{self, LibModule};
 use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
+
+mod handler;
+mod unmatched;
+pub(crate) use handler::{clause_block, handler_ops};
+use unmatched::Places;
 
 const KOKA_GRAMMAR: &str = include_str!("../grammar/Koka.hpeg");
 const KOKA_TRIVIA: &[&str] = &[
@@ -261,8 +268,17 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
                     let name = id.collect_text().trim().to_owned();
+                    let symbol = qualified_symbol(module, &name);
+                    if handler::declares_ctl(od) {
+                        out.push(ExportedName {
+                            name: handler::ctl_name(&symbol),
+                            symbol: symbol.clone(),
+                            kind: NameKind::Value,
+                            public: true,
+                        });
+                    }
                     out.push(ExportedName {
-                        symbol: qualified_symbol(module, &name),
+                        symbol,
                         name,
                         kind: NameKind::Value,
                         public,
@@ -466,7 +482,7 @@ pub fn compile_source(
         embedded: false,
     });
     let checked = typeck::check(cst, &scope, false)?;
-    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), cst);
     ctx.lower_program(cst, is_entry)?;
     Ok(make_module("koka", ctx.ctors, ctx.funcs))
 }
@@ -595,6 +611,7 @@ struct SubCtx {
     tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
+    places: Rc<Places>,
 }
 
 impl SubCtx {
@@ -608,8 +625,10 @@ impl SubCtx {
             mod_fns: self.mod_fns,
             tester_helpers: self.tester_helpers,
             cctx_emitted: false,
+            hole: None,
             scope: self.scope,
             plans: self.plans,
+            places: self.places,
             entry_target: None,
         }
     }
@@ -645,14 +664,25 @@ struct LowerCtx {
     mod_fns: BTreeMap<String, String>,
     tester_helpers: BTreeMap<String, String>,
     cctx_emitted: bool,
+    /// The variable for the `hole` of the `ctx` that is being lowered.
+    hole: Option<String>,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
+    /// What each match raises when no arm matches (ADR 0308).
+    places: Rc<Places>,
     entry_target: Option<String>,
 }
 
 impl LowerCtx {
-    fn new(scope: Rc<Scope>, fresh: Fresh, plans: Rc<BTreeMap<typeck::Key, Plan>>) -> Self {
+    /// The state for the module `scope`, whose source is `root`.
+    fn new(
+        scope: Rc<Scope>,
+        fresh: Fresh,
+        plans: Rc<BTreeMap<typeck::Key, Plan>>,
+        root: &CstNode,
+    ) -> Self {
+        let places = Rc::new(Places::of(root, &scope.module));
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("Cons", TAG_CONS, 2);
@@ -672,8 +702,10 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             tester_helpers: BTreeMap::new(),
             cctx_emitted: false,
+            hole: None,
             scope,
             plans,
+            places,
             entry_target: None,
         }
     }
@@ -688,6 +720,7 @@ impl LowerCtx {
             tester_helpers: self.tester_helpers.clone(),
             scope: self.scope.clone(),
             plans: self.plans.clone(),
+            places: self.places.clone(),
         }
     }
 
@@ -908,6 +941,10 @@ impl LowerCtx {
                     if let Some(id) = od.child_rule("Identifier") {
                         let name = id.collect_text().trim().to_owned();
                         let label = qualified_symbol(&module, &name);
+                        if handler::declares_ctl(od) {
+                            self.effect_ops
+                                .insert(handler::ctl_name(&label), label.clone());
+                        }
                         self.effect_ops.insert(name, label);
                     }
                 }
@@ -969,9 +1006,42 @@ impl LowerCtx {
             && let Some(ref target) = self.entry_target
             && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
         {
-            self.funcs.push(make_mimoid_entry(target));
+            let entry = self.entry(&target.clone());
+            self.funcs.push(entry);
         }
         Ok(())
+    }
+
+    /// The entry of a program: it runs `target`, and writes an exception that nothing catches
+    /// as Koka does, with the exit code 1 (ADR 0308).
+    fn entry(&mut self, target: &str) -> FrontendFunc {
+        let [x, message, info, seq] =
+            ["_uncaught", "_message", "_info", "_seq"].map(|n| self.fresh.fresh(n));
+        let exn = ModulePath::from_dotted("std/core/exn");
+        let (ctor_name, tag) = ctor_symbol(&exn, "Exception");
+        self.ctors.register_fixed(ctor_name.clone(), tag, 2);
+        let line = [
+            str_lit("uncaught exception: "),
+            var(&message),
+            str_lit("\n"),
+        ];
+        let write = line
+            .into_iter()
+            .rev()
+            .fold(int(1), |rest, s| let_in(&seq, rt_putstr(s), rest));
+        let report = FrontendAlt {
+            tag,
+            ctor_name,
+            bindings: vec![message, info],
+            body: write,
+        };
+        let mut entry = make_mimoid_entry(target);
+        entry.body = try_catch(
+            let_in(&seq, app(target, Vec::new()), int(0)), // checked: the exit code
+            &x,
+            case_expr(var(&x), vec![report], None),
+        );
+        entry
     }
 
     /// Lower the definition `d` of a library module as the function `sym`: the definition, a
@@ -1357,7 +1427,8 @@ impl LowerCtx {
         for (k, (pname, is_arr, implicit)) in params_info.into_iter().enumerate() {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
             if let Some(Some(pa)) = param_pats.get(k) {
-                matches.push((pv.clone(), self.lower_pat_atom(pa)?));
+                let fail = self.unmatched(pa)?;
+                matches.push((pv.clone(), self.lower_pat_atom(pa)?, fail));
             } else {
                 bind_param(
                     env,
@@ -1379,7 +1450,7 @@ impl LowerCtx {
     fn lower_body_with_params(
         &mut self,
         node: &CstNode,
-        matches: &[(String, Pat)],
+        matches: &[(String, Pat, FrontendExpr)],
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
@@ -1431,12 +1502,12 @@ impl LowerCtx {
     /// Match each `(param, pattern)` in turn, then lower `ble` with the pattern variables.
     fn lower_matched_params(
         &mut self,
-        matches: &[(String, Pat)],
+        matches: &[(String, Pat, FrontendExpr)],
         ble: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
-        let Some(((pv, pat), rest)) = matches.split_first() else {
+        let Some(((pv, pat, fail), rest)) = matches.split_first() else {
             return Ok(self.lower_block_expr(ble, env, scope)?.expr);
         };
         let arm_funcs = Rc::new(RefCell::new(Vec::new()));
@@ -1447,7 +1518,7 @@ impl LowerCtx {
             env.clone(),
             self.sub_ctx(),
         );
-        let rest: Vec<(String, Pat)> = rest.to_vec();
+        let rest = rest.to_vec();
         let ble = ble.clone();
         let body =
             move |p_env: &BTreeMap<String, String>, p_scope: &BTreeSet<String>, fr: &mut Fresh| {
@@ -1469,9 +1540,10 @@ impl LowerCtx {
                 e
             };
         let empty = BTreeMap::new();
-        let out = compile_pat_arms(
+        let out = compile_pat_arms_or(
             pv,
             vec![(pat.clone(), None, Box::new(body))],
+            fail.clone(),
             &empty,
             scope,
             &mut self.fresh,
@@ -1479,6 +1551,11 @@ impl LowerCtx {
         self.funcs.extend(arm_funcs.borrow_mut().drain(..));
         take_error(&err_slot)?;
         Ok(out)
+    }
+
+    /// What runs when nothing matches in `node` (ADR 0308).
+    fn unmatched(&mut self, node: &CstNode) -> Result<FrontendExpr, String> {
+        self.places.raise(node, &mut self.ctors)
     }
 
     /// A form without a lowering: an error, and in the embedded standard library, where the
@@ -1550,7 +1627,10 @@ impl LowerCtx {
         let st = stmts[0];
         let rest = &stmts[1..];
 
-        if let Some(ds) = st.child_rule("DeclStatement") {
+        if st.kind == "Expr" {
+            return self.lower_expr(st, env, scope);
+        }
+        if let Some(ds) = declaration(st) {
             let fds = ds.child_rules("LocalFunDecl");
             if !fds.is_empty() {
                 let mut env_after = env.clone();
@@ -1687,9 +1767,11 @@ impl LowerCtx {
                                     res
                                 };
                             let empty = BTreeMap::new();
-                            let compiled = compile_pat_arms(
+                            let fail = self.unmatched(lvd)?;
+                            let compiled = compile_pat_arms_or(
                                 &sv,
                                 vec![(other_pat, None, Box::new(body_fn))],
+                                fail,
                                 &empty,
                                 &s2,
                                 &mut self.fresh,
@@ -1732,7 +1814,7 @@ impl LowerCtx {
             }
 
             if let Some(ws) = ds.child_rule("WithStat") {
-                return self.lower_with(ws, env, scope, |cx| cx.lower_stmt_list(rest, env, scope));
+                return self.lower_with(ws, env, scope, RestBody::Stmts(rest));
             }
         }
 
@@ -1740,7 +1822,7 @@ impl LowerCtx {
             let head = if let Some(ws) = es.child_rule("WithStat")
                 && let Some(ble) = es.child_rule("BlockExpr")
             {
-                self.lower_with(ws, env, scope, |cx| cx.lower_block_expr(ble, env, scope))?
+                self.lower_with(ws, env, scope, RestBody::Block(ble))?
             } else if let Some(be) = es.child_rule("BasicExpr") {
                 self.lower_basic_expr(be, env, scope)?
             } else if let Some(re) = es.child_rule("ReturnExpr") {
@@ -1803,151 +1885,100 @@ impl LowerCtx {
         ws: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
-        body: impl FnOnce(&mut Self) -> Result<TypedExpr, String>,
+        body: RestBody<'_>,
     ) -> Result<TypedExpr, String> {
-        // `with e` passes the rest to `e` as a function, and `with x <- e` binds `x` there.
-        if with_handler(ws).is_none() && !runs_the_rest(ws) {
-            return self.stop_expression(ws);
+        let handler = with_handler(ws);
+        if handler.is_none() && !runs_the_rest(ws) {
+            let Some(e) = ws.child_rule("BasicExpr") else {
+                // `with x <- named handler …`.
+                return self.stop_expression(ws);
+            };
+            let rest = Rest { with: ws, body };
+            return match with_callee(e) {
+                Some(ae) => self.lower_app_expr(ae, env, scope, Some(rest)),
+                None => {
+                    let callee = self.lower_basic_expr(e, env, scope)?;
+                    self.call_with_rest(callee, rest, env, scope)
+                }
+            };
         }
         self.register_with_ops(ws);
-        let mut body = body(self)?;
+        let mut body = self.lower_rest(body, env, scope)?;
         body.expr = self.function_body(body.expr)?;
-        self.wrap_with_stat(ws, body, env, scope)
+        match handler {
+            Some(h) => self.handle(h, body, env, scope),
+            None => Ok(body),
+        }
     }
 
-    fn wrap_with_stat(
+    fn lower_rest(
         &mut self,
-        ws: &CstNode,
-        body: TypedExpr,
+        body: RestBody<'_>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let Some(handler_n) = with_handler(ws) else {
-            return Ok(body);
-        };
-        // `finally` and `initially`.
-        if let Some(clause) = handler_n
-            .find_all("HandlerOpX")
-            .into_iter()
-            .find(|c| c.child_rule("HandlerOp").is_none())
-        {
-            return self.stop_expression(clause);
+        match body {
+            RestBody::Stmts(stmts) => self.lower_stmt_list(stmts, env, scope),
+            RestBody::Block(ble) => self.lower_block_expr(ble, env, scope),
         }
-        let ops = handler_n.find_all("HandlerOp");
-        // The exception clause and the variable its parameter (`exn`) is bound to (ADR 0065).
-        let mut exn_handler: Option<(Option<String>, FrontendExpr)> = None;
-        let mut eff_handlers = Vec::new();
-        let mut ret_opt = None;
+    }
 
-        for hop in ops {
-            if is_return_clause(hop) {
-                let Some(ble) = hop
-                    .child_rule("BodyExpr")
-                    .and_then(|be| be.child_rule("BlockExpr"))
-                else {
-                    return self.stop_expression(hop);
-                };
-                let raw = hop
-                    .child_rule("ParamId")
-                    .map(|p| p.collect_text().trim().to_owned())
-                    .unwrap_or_else(|| "_r".to_owned());
-                let rv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                let mut env2 = env.clone();
-                env2.insert(
-                    raw,
-                    Binding::Val {
-                        var: rv.clone(),
-                        is_array: false,
-                    },
-                );
-                let mut s2 = scope.clone();
-                s2.insert(rv.clone());
-                let re = self.lower_block_expr(ble, &env2, &s2)?.expr;
-                let re = self.function_body(re)?;
-                ret_opt = Some((rv, Box::new(re)));
-                continue;
+    /// The rest of a block after `with e` as a function, whose parameter is the `x` of
+    /// `with x <- e` (ADR 0327).
+    fn rest_function(
+        &mut self,
+        rest: Rest<'_>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let mut inner_env = env.clone();
+        let mut inner = scope.clone();
+        let mut params = Vec::new();
+        if let Some(binder) = with_binder(rest.with)? {
+            let v = (self.fresh).fresh(&format!(
+                "_{}",
+                clean_sym(binder.name.as_deref().unwrap_or("w"))
+            ));
+            if let Some(name) = binder.name {
+                let is_array = binder
+                    .annot
+                    .is_some_and(|t| t.collect_text().contains("vector"));
+                let var = v.clone();
+                inner_env.insert(name, Binding::Val { var, is_array });
             }
-            let Some(qi) = hop.child_rule("QIdentifier") else {
-                return self.stop_expression(hop);
-            };
-            let op_name = qi.collect_text().trim().to_owned();
-            let sort_txt = hop
-                .child_rule("OpSortClause")
-                .map(|s| s.collect_text())
-                .unwrap_or_default();
-            let mut env2 = env.clone();
-            let mut s2 = scope.clone();
-            let mut params = Vec::new();
-            if let Some(op_pars) = hop.child_rule("OpParams") {
-                for op in op_pars.child_rules("OpParam") {
-                    let pname = op
-                        .child_rule("ParamId")
-                        .map(|p| p.collect_text().trim().to_owned())
-                        .unwrap_or_else(|| "_p".to_owned());
-                    let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                    env2.insert(
-                        pname,
-                        Binding::Val {
-                            var: pv.clone(),
-                            is_array: false,
-                        },
-                    );
-                    s2.insert(pv.clone());
-                    params.push(pv);
-                }
-            }
-            // `val x = e` has no body.
-            let Some(ble) = hop
-                .child_rule("BodyExpr")
-                .and_then(|be| be.child_rule("BlockExpr"))
-            else {
-                return self.stop_expression(hop);
-            };
-            let raw_body = self.lower_block_expr(ble, &env2, &s2)?.expr;
-            let raw_body = self.function_body(raw_body)?;
+            inner.insert(v.clone());
+            params.push(v);
+        }
+        let body = self.lower_rest(rest.body, &inner_env, &inner)?.expr;
+        let body = self.function_body(body)?;
+        Ok(TypedExpr::scalar(self.lift_closure(params, body, scope)))
+    }
 
-            if op_name.rsplit('/').next() == Some("throw-exn") {
-                exn_handler = Some((params.first().cloned(), raw_body));
-            } else if sort_txt.trim() == "fun" || sort_txt.trim().is_empty() {
-                eff_handlers.push(FrontendHandler {
-                    op: self.op_label(&op_name),
-                    params,
-                    kind: HandlerKind::TailResumptive,
-                    body: resume_expr(raw_body),
-                });
-            } else {
-                // `ctl` handler: check whether body contains `Resume`
-                let kind = if expr_has_resume(&raw_body) {
-                    if matches!(raw_body, FrontendExpr::Resume(_)) {
-                        HandlerKind::TailResumptive
-                    } else {
-                        HandlerKind::GeneralCont
-                    }
-                } else {
-                    HandlerKind::Abortive
-                };
-                eff_handlers.push(FrontendHandler {
-                    op: self.op_label(&op_name),
-                    params,
-                    kind,
-                    body: raw_body,
-                });
-            }
-        }
+    fn call_with_rest(
+        &mut self,
+        callee: TypedExpr,
+        rest: Rest<'_>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let rest = self.rest_function(rest, env, scope)?;
+        Ok(TypedExpr::scalar(call_clo(callee.expr, vec![rest.expr])))
+    }
 
-        // Without an operation, `return` would need a handler that only maps the result.
-        if ret_opt.is_some() && eff_handlers.is_empty() {
-            return self.stop_expression(ws);
-        }
-        let mut res = body.expr;
-        if !eff_handlers.is_empty() {
-            res = handle_expr(res, eff_handlers, ret_opt);
-        }
-        if let Some((pv, eh)) = exn_handler {
-            let ex_v = pv.unwrap_or_else(|| self.fresh.fresh("_ex"));
-            res = try_catch(res, ex_v, eh);
-        }
-        Ok(TypedExpr { expr: res, ..body })
+    /// A block in the place of an expression: a function without parameters.
+    fn lower_block_function(
+        &mut self,
+        blk: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let body = self.lower_block(blk, env, scope)?.expr;
+        let body = self.function_body(body)?;
+        Ok(TypedExpr::scalar(self.lift_closure(
+            Vec::new(),
+            body,
+            scope,
+        )))
     }
 
     fn lower_expr(
@@ -1960,7 +1991,15 @@ impl LowerCtx {
             && let Some(ws) = we.child_rule("WithStat")
             && let Some(ble) = we.child_rule("BlockExpr")
         {
-            return self.lower_with(ws, env, scope, |cx| cx.lower_block_expr(ble, env, scope));
+            return self.lower_with(ws, env, scope, RestBody::Block(ble));
+        }
+        if let Some(blk) = node.child_rule("Block") {
+            return self.lower_block_function(blk, env, scope);
+        }
+        if let Some(ve) = node.child_rule("ValExpr")
+            && let Some(e) = ve.child_rule("Expr")
+        {
+            return self.lower_stmt_list(&[ve, e], env, scope);
         }
         if let Some(lam) = node.child_rule("Lambda") {
             return self.lower_lambda(lam, env, scope);
@@ -1971,7 +2010,6 @@ impl LowerCtx {
         if let Some(be) = node.child_rule("BasicExpr") {
             return self.lower_basic_expr(be, env, scope);
         }
-        // `val x = e in e`, and a block here, which is a function of no parameters.
         self.stop_expression(sole_rule(node))
     }
 
@@ -2047,6 +2085,10 @@ impl LowerCtx {
             return self.lower_lambda(lam, env, scope);
         }
 
+        if let Some(h) = be.child_rule("HandlerExpr") {
+            return self.handler_value(h, env, scope);
+        }
+
         if let Some(me) = be.child_rule("MatchExpr") {
             let scrut = self
                 .lower_ntl_expr(me.child_rule("NtlExpr").unwrap(), env, scope)?
@@ -2060,7 +2102,7 @@ impl LowerCtx {
                 .or_else(|| mb.child_rule("MatchI"))
                 .map(|m| m.child_rules("MatchRule"))
                 .unwrap_or_default();
-            let body = self.lower_match_rules(&sv, &rules, env, &s2)?;
+            let body = self.lower_match_rules(me, &sv, &rules, env, &s2)?;
             return Ok(TypedExpr::scalar(let_in(sv, scrut, body)));
         }
 
@@ -2263,7 +2305,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let a_kind = if is_ntl { "NtlAppExpr" } else { "AppExpr" };
-        let mut cur = self.lower_app_expr(pre.child_rule(a_kind).unwrap(), env, scope)?;
+        let mut cur = self.lower_app_expr(pre.child_rule(a_kind).unwrap(), env, scope, None)?;
         for po in pre.child_rules("PrefixOp").into_iter().rev() {
             let op = po.collect_text().trim().to_owned();
             cur = match self.plans.get(&typeck::key(po)) {
@@ -2283,11 +2325,14 @@ impl LowerCtx {
         Ok(cur)
     }
 
+    /// An application, with the rest of the block after `with` as the last argument of its last
+    /// call (ADR 0327).
     fn lower_app_expr(
         &mut self,
         ae: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
+        with: Option<Rest<'_>>,
     ) -> Result<TypedExpr, String> {
         let atom = ae.child_rule("Atom").ok_or("AppExpr missing Atom")?;
         // Every suffix is lowered: a node of an unknown kind is an error, not skipped (ADR 0063).
@@ -2319,59 +2364,68 @@ impl LowerCtx {
         let ic = atom.child_rule("IdCon");
         let first_applier = steps.first().is_some_and(|s| s.node.kind == "Applier");
         let copy = |s: &CstNode| matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. }));
-        let direct_call =
-            ic.is_some() && (!lead.is_empty() || first_applier && !copy(steps[0].node));
-        let skip = usize::from(direct_call && lead.is_empty());
+        let direct_call = ic.is_some()
+            && (!lead.is_empty()
+                || first_applier && !copy(steps[0].node)
+                || steps.is_empty() && with.is_some());
+        let skip = usize::from(direct_call && lead.is_empty() && !steps.is_empty());
         let mut cur = if direct_call && let Some(ic) = ic {
             let raw = ic.collect_text().trim().to_owned();
-            let args = if lead.is_empty() {
+            let mut args = if skip == 1 {
                 let mut args = self.extract_applier_args(steps[0].node, env, scope)?;
                 args.extend(self.lower_trailing(&steps[0].trailing, env, scope)?);
                 args
             } else {
                 self.lower_trailing(&lead, env, scope)?
             };
+            if steps.len() == skip
+                && let Some(rest) = with
+            {
+                args.push(self.rest_function(rest, env, scope)?);
+            }
             self.lower_koka_call(ic, &raw, args, env)?
         } else {
-            self.lower_atom(atom, env, scope)?
+            let value = self.lower_atom(atom, env, scope)?;
+            match with {
+                Some(rest) if steps.is_empty() => self.call_with_rest(value, rest, env, scope)?,
+                _ => value,
+            }
         };
 
-        for st in &steps[skip..] {
+        for (i, st) in steps.iter().enumerate().skip(skip) {
+            let with = with.filter(|_| i + 1 == steps.len());
             let s = st.node;
             match s.kind.as_str() {
                 "DotSuffix" => {
-                    cur = self.apply_dot_suffix(cur, s, &st.trailing, env, scope)?;
+                    cur = self.apply_dot_suffix(cur, st, with, env, scope)?;
                 }
                 "Indexer" => {
                     let [e] = s.child_rules("Expr")[..] else {
                         return self.stop_expression(s);
                     };
-                    {
-                        let idx = self.lower_expr(e, env, scope)?;
-                        if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
-                            cur = self.lower_koka_call(s, "@index", vec![cur, idx], env)?;
-                            continue;
-                        }
+                    let idx = self.lower_expr(e, env, scope)?;
+                    cur = if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
+                        self.lower_koka_call(s, "@index", vec![cur, idx], env)?
+                    } else {
                         // The index is an `int`: an exact integer (ADR 0065).
-                        let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
-                        let is_arr = cur.is_array;
-                        cur = TypedExpr {
-                            expr: prim(
-                                if is_arr {
-                                    PrimOp::ArrayGet
-                                } else {
-                                    PrimOp::StrByteAt
-                                },
-                                vec![cur.expr, idx_untagged],
-                            ),
-                            is_array: false,
-                            is_str: false,
+                        let index = exact::untag(&mut self.fresh, idx.expr);
+                        let get = if cur.is_array {
+                            PrimOp::ArrayGet
+                        } else {
+                            PrimOp::StrByteAt
                         };
+                        TypedExpr::scalar(prim(get, vec![cur.expr, index]))
+                    };
+                    if let Some(rest) = with {
+                        cur = self.call_with_rest(cur, rest, env, scope)?;
                     }
                 }
                 "Applier" => {
                     let mut args = self.extract_applier_args(s, env, scope)?;
                     args.extend(self.lower_trailing(&st.trailing, env, scope)?);
+                    if let Some(rest) = with {
+                        args.push(self.rest_function(rest, env, scope)?);
+                    }
                     // `s(k = 3)`: the copy of a structure (ADR 0316).
                     if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
                         args.insert(0, cur);
@@ -2392,18 +2446,22 @@ impl LowerCtx {
     fn apply_dot_suffix(
         &mut self,
         recv: TypedExpr,
-        ds: &CstNode,
-        trailing: &[&CstNode],
+        step: &Step<'_>,
+        with: Option<Rest<'_>>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        let ds = step.node;
         let method_node = ds.child_rule("IdCon").unwrap_or(ds);
         let method = method_node.collect_text().trim().to_owned();
         let mut all_args = vec![recv];
         if let Some(ap) = ds.child_rule("Applier") {
             all_args.extend(self.extract_applier_args(ap, env, scope)?);
         }
-        all_args.extend(self.lower_trailing(trailing, env, scope)?);
+        all_args.extend(self.lower_trailing(&step.trailing, env, scope)?);
+        if let Some(rest) = with {
+            all_args.push(self.rest_function(rest, env, scope)?);
+        }
         self.lower_koka_call(method_node, &method, all_args, env)
     }
 
@@ -2419,9 +2477,7 @@ impl LowerCtx {
             out.push(if l.kind == "Lambda" {
                 self.lower_lambda(l, env, scope)?
             } else {
-                let body = self.lower_block(l, env, scope)?.expr;
-                let body = self.function_body(body)?;
-                TypedExpr::scalar(self.lift_closure(Vec::new(), body, scope))
+                self.lower_block_function(l, env, scope)?
             });
         }
         Ok(out)
@@ -2439,6 +2495,19 @@ impl LowerCtx {
         let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
         let mut out = Vec::with_capacity(plan_args.len());
         let mut lets = Vec::new();
+        // Named arguments in another order than that of the parameters are computed as written.
+        let order: Vec<usize> = (plan_args.iter())
+            .filter_map(|a| match a {
+                Arg::Given(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        if !order.is_sorted() {
+            for slot in given.iter_mut().flatten() {
+                let v = self.fresh.fresh("_named");
+                lets.push((v.clone(), std::mem::replace(slot, var(v))));
+            }
+        }
         for a in plan_args {
             let expr = match a {
                 Arg::Given(i) => given
@@ -2518,6 +2587,11 @@ impl LowerCtx {
                 Self::wrap_lets(built.lets, app(sym, built.out)),
                 &ret,
             ));
+        }
+        if let Some(Plan::CallValue(sym)) = self.plans.get(&typeck::key(node)).cloned() {
+            self.check_extern(node, &sym)?;
+            let callee = app(sym, Vec::new());
+            return Ok(TypedExpr::scalar(call_clo(callee, arg_exprs(args))));
         }
         if let Some(Plan::Apply {
             name,
@@ -2633,11 +2707,8 @@ impl LowerCtx {
                 None => self.stop_expression(node),
             };
         }
-        Ok(TypedExpr::scalar(if self.scope.has_main {
-            perform(None, label, args.collect())
-        } else {
-            throw_expr(str_lit(format!("unhandled algebraic effect `{label}`")))
-        }))
+        let args = args.collect();
+        Ok(TypedExpr::scalar(self.operate(label.to_owned(), args)))
     }
 
     /// The value the type checker selected for an implicit parameter or a function name used
@@ -2867,10 +2938,7 @@ impl LowerCtx {
             let mut cur = make_con(TAG_NIL, "Nil", Vec::new());
             for ae in le.child_rules("AExpr").into_iter().rev() {
                 let e = ae.child_rule("Expr").unwrap();
-                let v = match e.child_rule("Block") {
-                    Some(blk) => self.lower_trailing(&[blk], env, scope)?.remove(0).expr,
-                    None => self.lower_expr(e, env, scope)?.expr,
-                };
+                let v = self.lower_expr(e, env, scope)?.expr;
                 cur = make_con(TAG_CONS, "Cons", vec![v, cur]);
             }
             return Ok(TypedExpr::scalar(cur));
@@ -2903,7 +2971,10 @@ impl LowerCtx {
                         });
                     }
                 }
-                Some(Plan::RawOp(_) | Plan::Apply { .. }) | None => {}
+                Some(
+                    Plan::RawOp(_) | Plan::Apply { .. } | Plan::CallValue(_) | Plan::Fields(_),
+                )
+                | None => {}
             }
             let resolved = match self.resolve(ic, &raw, env) {
                 Ok(r) => r,
@@ -2924,15 +2995,7 @@ impl LowerCtx {
                 Resolved::Ctor { sym, tag, .. } => {
                     Ok(TypedExpr::scalar(make_con(tag, sym, Vec::new())))
                 }
-                Resolved::EffectOp(label) => {
-                    if !self.scope.has_main {
-                        Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
-                            "unhandled algebraic effect `{label}`"
-                        )))))
-                    } else {
-                        Ok(TypedExpr::scalar(perform(None, label, Vec::new())))
-                    }
-                }
+                Resolved::EffectOp(label) => Ok(TypedExpr::scalar(self.operate(label, Vec::new()))),
                 Resolved::Func { sym } => {
                     self.check_extern(ic, &sym)?;
                     let sym = self.maybe_tester_sym(&sym);
@@ -2942,8 +3005,55 @@ impl LowerCtx {
                 Resolved::Builtin(_) => Err(unresolved_name(ic)),
             };
         }
-        // `ctx`, `hole` and `_`.
+        let at = atom.span.start;
+        if atom.has_token("hole") {
+            return match &self.hole {
+                Some(hole) => Ok(TypedExpr::scalar(var(hole))),
+                None => {
+                    self.stop_or_error(format!("{}:{}: `hole` outside `ctx`", at.line, at.column))
+                }
+            };
+        }
+        if let Some(e) = atom.child_rule("NtlExpr") {
+            let hole = self.fresh.fresh("_hole");
+            let mut inner = scope.clone();
+            inner.insert(hole.clone());
+            let outer = self.hole.replace(hole.clone());
+            let value = self.lower_ntl_expr(e, env, &inner);
+            self.hole = outer;
+            let value = value?.expr;
+            return match self.context(hole, value, scope) {
+                Some(context) => Ok(TypedExpr::scalar(context)),
+                None => self.stop_or_error(ill_formed_context(at)),
+            };
+        }
+        // `_`.
         self.stop_expression(atom)
+    }
+
+    /// The function that puts its argument in the place of `hole` in `value` (ADR 0327). What
+    /// is beside the path to the hole is computed before the function is made.
+    fn context(
+        &mut self,
+        hole: String,
+        mut value: FrontendExpr,
+        scope: &BTreeSet<String>,
+    ) -> Option<FrontendExpr> {
+        let mut path = HolePath {
+            hole: &hole,
+            fresh: &mut self.fresh,
+            lets: Vec::new(),
+            holes: 0,
+        };
+        path.follow(&mut value)?;
+        let (lets, holes) = (path.lets, path.holes);
+        if holes != 1 {
+            return None;
+        }
+        let mut scope = scope.clone();
+        scope.extend(lets.iter().map(|(name, _)| name.clone()));
+        let context = self.lift_closure(vec![hole], value, &scope);
+        Some(Self::wrap_lets(lets, context))
     }
 
     fn eval_binding(&mut self, b: &Binding) -> TypedExpr {
@@ -3016,6 +3126,7 @@ impl LowerCtx {
 
     fn lower_match_rules(
         &mut self,
+        node: &CstNode,
         sv: &str,
         rules: &[&CstNode],
         env: &BTreeMap<String, Binding>,
@@ -3065,7 +3176,8 @@ impl LowerCtx {
             }
         }
         let empty = BTreeMap::new();
-        let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        let fail = self.unmatched(node)?;
+        let res = compile_pat_arms_or(sv, arms, fail, &empty, scope, &mut self.fresh);
         self.funcs.extend(arm_funcs.borrow_mut().drain(..));
         take_error(&err_slot)?;
         Ok(res)
@@ -3102,8 +3214,17 @@ impl LowerCtx {
             let nps = pa.child_rules("NamedPattern");
             let no_args = nps.is_empty();
             let mut arg_pats = Vec::with_capacity(nps.len());
-            for np in &nps {
-                arg_pats.push(self.lower_named_pattern(np, big_guards)?);
+            if let Some(Plan::Fields(slots)) = self.plans.get(&typeck::key(pa)).cloned() {
+                for slot in slots {
+                    arg_pats.push(match slot.and_then(|i| nps[i].child_rule("Pattern")) {
+                        Some(p) => self.lower_pattern_with(p, big_guards)?,
+                        None => Pat::Wild, // checked: a field that the pattern does not name
+                    });
+                }
+            } else {
+                for np in &nps {
+                    arg_pats.push(self.lower_named_pattern(np, big_guards)?);
+                }
             }
             if (cname == "True" || cname == "False") && no_args {
                 return Ok(Pat::Bool(cname == "True"));
@@ -3198,7 +3319,21 @@ impl LowerCtx {
         if pa.children.iter().any(|c| c.kind == "WildcardTok") {
             return Ok(Pat::Wild); // checked: `_`
         }
-        // `[p, …]`.
+        if is_list_pattern(pa) {
+            let mut list = Pat::Con {
+                ctor: "Nil".to_owned(),
+                tag: TAG_NIL,
+                args: Vec::new(),
+            };
+            for p in pa.child_rules("Pattern").into_iter().rev() {
+                list = Pat::Con {
+                    ctor: "Cons".to_owned(),
+                    tag: TAG_CONS,
+                    args: vec![self.lower_pattern_with(p, big_guards)?, list],
+                };
+            }
+            return Ok(list);
+        }
         self.stop_pattern(pa)
     }
 
@@ -3488,7 +3623,9 @@ struct BuiltCallArgs {
 
 struct PreparedParams {
     pvars: Vec<String>,
-    matches: Vec<(String, Pat)>,
+    /// The parameters that are patterns: the variable, the pattern, and what runs when it does
+    /// not match.
+    matches: Vec<(String, Pat, FrontendExpr)>,
 }
 
 /// Bind a parameter by its name, and an implicit one also as `?name`.
@@ -3535,33 +3672,6 @@ pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstN
     None
 }
 
-fn expr_has_resume(e: &FrontendExpr) -> bool {
-    match e {
-        FrontendExpr::Resume(_) => true,
-        FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
-            expr_has_resume(value) || expr_has_resume(body)
-        }
-        FrontendExpr::Force(inner) | FrontendExpr::Throw(inner) => expr_has_resume(inner),
-        FrontendExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => expr_has_resume(cond) || expr_has_resume(then_br) || expr_has_resume(else_br),
-        FrontendExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            expr_has_resume(scrutinee)
-                || alts.iter().any(|a| expr_has_resume(&a.body))
-                || default.as_deref().is_some_and(expr_has_resume)
-        }
-        FrontendExpr::Join { body, cont, .. } => expr_has_resume(body) || expr_has_resume(cont),
-        FrontendExpr::While { cond, body } => expr_has_resume(cond) || expr_has_resume(body),
-        _ => false,
-    }
-}
-
 /// A suffix of an application and the trailing lambdas after it (`f(x) { ... }`).
 pub(crate) struct Step<'a> {
     pub(crate) node: &'a CstNode,
@@ -3582,7 +3692,7 @@ pub(crate) fn with_handler(ws: &CstNode) -> Option<&CstNode> {
         .or_else(|| ws.child_rule("BasicExpr")?.child_rule("HandlerExpr"))?;
     (h.child_rule("NtlExpr").is_none()
         && !h.has_token("named")
-        && h.find_first("HandlerOp").is_some())
+        && (h.find_first("HandlerOp").is_some() || h.find_first("HandlerOpX").is_some()))
     .then_some(h)
 }
 
@@ -3611,6 +3721,142 @@ pub(crate) fn runs_the_rest(ws: &CstNode) -> bool {
             && mask.child_rule("Expr").is_none()
             && masks_only_unhandled_effects(mask)
     })
+}
+
+pub(crate) fn ill_formed_context(at: Pos) -> String {
+    format!(
+        "{}:{}: `ctx` needs exactly one `hole`, under constructors only",
+        at.line, at.column
+    )
+}
+
+/// Whether `pa` is `[p, …]`. The brackets of `[]` are one token.
+pub(crate) fn is_list_pattern(pa: &CstNode) -> bool {
+    pa.children
+        .iter()
+        .any(|c| c.is_token && c.text.starts_with('['))
+}
+
+/// The declaration that the statement `st` is. `val p = e in e` starts with one too.
+pub(crate) fn declaration(st: &CstNode) -> Option<&CstNode> {
+    if st.kind == "ValExpr" {
+        return Some(st);
+    }
+    st.child_rule("DeclStatement")
+}
+
+/// What follows `with`: the statements after it in the block, or the body of `with … in`.
+#[derive(Clone, Copy)]
+pub(crate) enum RestBody<'a> {
+    Stmts(&'a [&'a CstNode]),
+    Block(&'a CstNode),
+}
+
+/// What follows `with e`: a function that is the last argument of `e` (ADR 0327).
+#[derive(Clone, Copy)]
+pub(crate) struct Rest<'a> {
+    pub(crate) with: &'a CstNode,
+    pub(crate) body: RestBody<'a>,
+}
+
+/// The `x : t` of `with x : t <- e`.
+pub(crate) struct WithBinder<'a> {
+    /// Nothing for `_`.
+    pub(crate) name: Option<String>,
+    pub(crate) annot: Option<&'a CstNode>,
+}
+
+pub(crate) fn with_binder(ws: &CstNode) -> Result<Option<WithBinder<'_>>, String> {
+    let Some(binder) = ws.child_rule("WithBinder") else {
+        return Ok(None);
+    };
+    let pattern = binder.child_rule("PatAtom");
+    let name = pattern.map(|p| p.collect_text().trim().to_owned());
+    let plain = pattern.is_some_and(|p| {
+        p.child_rule("QIdentifier").is_some() && p.child_rule("Pattern").is_none()
+    });
+    if !plain && name.as_deref() != Some("_") {
+        let at = pattern.unwrap_or(binder).span.start;
+        return Err(format!(
+            "{}:{}: unsupported pattern in `with`",
+            at.line, at.column
+        ));
+    }
+    Ok(Some(WithBinder {
+        name: name.filter(|_| plain),
+        annot: binder.child_rule("TypeAnnotPar"),
+    }))
+}
+
+/// The application that `e` of `with e` is, in any number of parentheses.
+pub(crate) fn with_callee(e: &CstNode) -> Option<&CstNode> {
+    let op = e.child_rule("OpExpr")?;
+    let prefix = op.child_rule("PrefixExpr")?;
+    if op.child_rule("OperatorVar").is_some() || prefix.child_rule("PrefixOp").is_some() {
+        return None;
+    }
+    let app = prefix.child_rule("AppExpr")?;
+    let inner = || {
+        let mut rules = app.children.iter().filter(|c| !c.is_token);
+        let (Some(atom), None) = (rules.next(), rules.next()) else {
+            return None;
+        };
+        let [ae] = atom.child_rule("TupleExpr")?.child_rules("AExpr")[..] else {
+            return None;
+        };
+        if ae.child_rule("PTypeScheme").is_some() {
+            return None;
+        }
+        with_callee(ae.child_rule("Expr")?.child_rule("BasicExpr")?)
+    };
+    Some(inner().unwrap_or(app))
+}
+
+/// The way from the value of a `ctx` through its constructors to the hole.
+struct HolePath<'a> {
+    hole: &'a str,
+    fresh: &'a mut Fresh,
+    /// What is beside the way, in the order of its computation.
+    lets: Vec<(String, FrontendExpr)>,
+    holes: usize,
+}
+
+impl HolePath<'_> {
+    /// Whether the hole is in `e`.
+    fn is_on(&self, e: &FrontendExpr) -> bool {
+        let mut free = BTreeSet::new();
+        collect_free_vars(e, &BTreeSet::new(), &mut free);
+        free.contains(self.hole)
+    }
+
+    /// Leaves only variables beside the way in `e`. Nothing when the way goes through anything
+    /// but constructors.
+    fn follow(&mut self, e: &mut FrontendExpr) -> Option<()> {
+        match e {
+            FrontendExpr::Var(v) if v == self.hole => self.holes += 1,
+            // Arguments in another order than that of the fields. Koka 3.2.9 rejects a hole there.
+            FrontendExpr::Let {
+                name, value, body, ..
+            } if !self.is_on(value) => {
+                self.lets.push((name.clone(), handler::take(value)));
+                self.follow(body)?;
+                *e = handler::take(body);
+            }
+            FrontendExpr::MakeCon { fields, .. } => {
+                for field in fields {
+                    if self.is_on(field) {
+                        self.follow(field)?;
+                    } else {
+                        let v = self.fresh.fresh("_beside");
+                        let beside = std::mem::replace(field, var(&v));
+                        self.lets.push((v, beside));
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
 }
 
 /// The rule that `node` consists of, or `node` itself.
@@ -4271,7 +4517,7 @@ pub fn compile_library(
         });
         let checked = typeck::check(&m.cst, &scope, true)?;
         let fresh = Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
-        let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+        let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), &m.cst);
         ctx.register_program(&m.cst);
         states.insert(mi, LibState { module: m, ctx });
         Ok(())
@@ -4345,7 +4591,10 @@ pub fn compile_library(
             }
         }
     }
-    if !vals.is_empty()
+    let markers = handler::uses_markers(
+        (mods.iter().flat_map(|m| &m.funcs)).chain(states.values().flat_map(|st| &st.ctx.funcs)),
+    );
+    if (markers || !vals.is_empty())
         && has_entry
         && let Some(entry) = mods
             .first_mut()
@@ -4382,6 +4631,9 @@ pub fn compile_library(
         for c in cells.iter().rev() {
             body = let_in(c, prim(PrimOp::RefNew, vec![unit()]), body); // checked: the initializer sets it
         }
+        if markers {
+            body = handler::with_markers(body);
+        }
         entry.body = body;
         // The values are read under the handlers of the entry only: no function but the
         // entry is exported, so that none is compiled outside the entry.
@@ -4391,6 +4643,7 @@ pub fn compile_library(
                 f.is_pub = false;
             }
         }
+        retain_reachable(&mut out);
         return Ok(out);
     }
     finish_library(mods, states)
@@ -4436,6 +4689,28 @@ pub fn library_operators_without_plan() -> Result<(Vec<String>, usize), String> 
         }
     }
     Ok((missing, total))
+}
+
+/// Remove the functions that `mimoid_entry` does not reach. The handlers of the values are only
+/// around the entry, so a function that reads a value and is never called has no handler.
+fn retain_reachable(mods: &mut [FrontendCoreModule]) {
+    let bodies: BTreeMap<&str, &FrontendExpr> = mods
+        .iter()
+        .flat_map(|m| &m.funcs)
+        .map(|f| (f.name.as_str(), &f.body))
+        .collect();
+    let mut reached = BTreeSet::new();
+    let mut queue = vec!["mimoid_entry".to_owned()];
+    while let Some(name) = queue.pop() {
+        if let Some(body) = bodies.get(name.as_str())
+            && reached.insert(name)
+        {
+            collect_refs(body, &mut queue);
+        }
+    }
+    for m in mods {
+        m.funcs.retain(|f| reached.contains(&f.name));
+    }
 }
 
 fn finish_library(
@@ -4543,7 +4818,12 @@ mod tests {
             has_main: true,
             embedded: true,
         });
-        let mut ctx = LowerCtx::new(scope, Fresh::with_prefix("test"), Rc::new(BTreeMap::new()));
+        let mut ctx = LowerCtx::new(
+            scope,
+            Fresh::with_prefix("test"),
+            Rc::new(BTreeMap::new()),
+            &cst,
+        );
         ctx.lower_program(&cst, false).expect("lower");
         format!("{:?}", ctx.funcs)
     }
@@ -4551,15 +4831,15 @@ mod tests {
     #[test]
     fn adr0307_i2_i3_a_library_form_without_a_lowering_becomes_a_stop() {
         for (source, message) in [
+            ("fun f()\n  _\n", "2:3: unsupported expression `Atom`"),
             (
-                "fun f()\n  ctx hole\n",
-                "2:3: unsupported expression `Atom`",
+                "fun f(x)\n  match x\n    (fst = a, _) -> 1\n    _ -> 2\n",
+                "3:6: unsupported pattern `NamedPattern`",
             ),
             (
-                "fun f(x)\n  match x\n    [] -> 1\n    _ -> 2\n",
-                "3:5: unsupported pattern `PatAtom`",
+                "fun f((fst = a, _))\n  1\n",
+                "1:8: unsupported pattern `NamedPattern`",
             ),
-            ("fun f([])\n  1\n", "1:7: unsupported pattern `PatAtom`"),
         ] {
             let funcs = lower_embedded(source);
             assert!(
@@ -4580,7 +4860,6 @@ mod tests {
             has_main: false,
             embedded: false,
         });
-        let mut ctx = LowerCtx::new(scope, Fresh::with_prefix("test"), Rc::new(BTreeMap::new()));
         let node = CstNode {
             kind: "OpExpr".to_owned(),
             label: None,
@@ -4600,6 +4879,12 @@ mod tests {
             text: String::new(),
             children: Vec::new(),
         };
+        let mut ctx = LowerCtx::new(
+            scope,
+            Fresh::with_prefix("test"),
+            Rc::new(BTreeMap::new()),
+            &node,
+        );
         let l = TypedExpr::scalar(int(1));
         let r = TypedExpr::scalar(int(2));
         let mut err = None;

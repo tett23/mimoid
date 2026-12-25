@@ -1,11 +1,14 @@
 //! The values that `{ X = 1 }`, `{ r with X = 1 }` and `new T(...)` make.
 
 use super::{
-    Binding, LowerCtx, RecordDef, TypedExpr, error_at, unresolved_at, unsupported_expression,
+    Binding, LowerCtx, RecordDef, TypedExpr, error_at, plain_name, unresolved_at,
+    unsupported_expression, written_key,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{case_expr, let_in, make_con, prim, unit, var};
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A field of a record expression.
@@ -66,13 +69,18 @@ impl LowerCtx {
         let qualifier = qualifiers.rfind(|q| !q.is_empty()).cloned();
         let qualifier = qualifier.unwrap_or_default();
         let names: BTreeSet<&String> = fields.iter().map(|f| &f.name).collect();
-        let own = self.records.iter().find(|r| {
-            r.fields.len() == names.len()
+        // The type that the inference found comes first (ADR 0324).
+        let inferred = self
+            .type_at(node)
+            .and_then(|t| self.record_type(&t, &names));
+        let own = self.records.iter().rev().find(|r| {
+            r.start < self.here
+                && r.fields.len() == names.len()
                 && r.fields.iter().all(|f| names.contains(f))
-                && qualifier.last().is_none_or(|q| *q == r.name)
+                && qualifier.last().is_none_or(|q| q == plain_name(&r.name))
         });
-        let record = own
-            .cloned()
+        let record = inferred
+            .or_else(|| own.cloned())
             .or_else(|| self.foreign_record(&qualifier, &names).map(|(_, r)| r))
             .filter(|_| names.len() == fields.len())
             .ok_or_else(|| {
@@ -83,6 +91,24 @@ impl LowerCtx {
                 }
             })?;
         Ok(self.make_record(record, fields))
+    }
+
+    /// The record type `ty`, when it has exactly the fields `names`.
+    fn record_type(&self, ty: &Ty, names: &BTreeSet<&String>) -> Option<RecordDef> {
+        let (module, name) = ty.head_con()?.rsplit_once('.')?;
+        let module = ModulePath::from_dotted(module);
+        let ctor = qualified_symbol(&module, name);
+        let own = self.records.iter().find(|r| r.ctor == ctor);
+        let is_this = |key: &str| key == name;
+        let record = own
+            .cloned()
+            .or_else(|| Some(self.record_of(&module, true, Some(&is_this), names)?.1))
+            .filter(|r| r.fields.len() == names.len())
+            .filter(|r| r.fields.iter().all(|f| names.contains(f)))?;
+        let (ctor, size) = (record.ctor.clone(), record.fields.len());
+        let mut ctors = self.ctors.borrow_mut();
+        ctors.register_fixed(ctor, record.tag, size);
+        Some(record)
     }
 
     /// The values are computed in the order in which the fields are written.
@@ -202,10 +228,22 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let path = class_path(node).ok_or_else(|| unsupported_expression(node))?;
+        if let Some(name) = self.exception_named(&path) {
+            let args = match node.child_rule("Atomic") {
+                Some(arg) if !arg.child_rules("PostFix").is_empty() => {
+                    return Err(unsupported_expression(node));
+                }
+                Some(arg) if arg.collect_text().trim() != "()" => {
+                    vec![self.lower_atomic(arg, env, scope)?]
+                }
+                _ => Vec::new(),
+            };
+            return self.new_exception(node, name, args);
+        }
         let constructor = self
             .resolve_name(&path)
             .filter(|r| self.is_class_constructor(r.symbol()))
-            .ok_or_else(|| unresolved_at(node, &path.join(".")))?;
+            .ok_or_else(|| self.unresolved(node, &path))?;
         let args = match node.child_rule("Atomic") {
             Some(arg) if !arg.child_rules("PostFix").is_empty() => {
                 return Err(unsupported_expression(node));
@@ -235,11 +273,11 @@ fn let_fields(bound: Vec<(String, String, FrontendExpr)>, body: FrontendExpr) ->
 /// The path of the class `T` in `new T<...>(...)`, or `None` when `T` is not a name.
 pub(crate) fn class_path(new: &CstNode) -> Option<Vec<String>> {
     let text = new.child_rule("AppType")?.collect_text();
-    let name = text.split('<').next()?;
-    let path: Vec<String> = name.split('.').map(|p| p.trim().to_owned()).collect();
+    let path: Vec<String> = written_key(&text).split('.').map(str::to_owned).collect();
     let is_name = |p: &String| {
         !p.is_empty()
-            && p.chars()
+            && plain_name(p)
+                .chars()
                 .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\''))
     };
     path.iter().all(is_name).then_some(path)

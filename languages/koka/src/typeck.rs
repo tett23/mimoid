@@ -15,10 +15,11 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    COPY_NAME, CtorDecl, DefKind, Scope, ambiguous_name, atom_literal, collect_stmt_seqs,
-    ctor_decls, ctor_symbol, field_name, find_token_kind, group_suffixes, included_modules,
-    is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest, split_qualified,
-    top_decls, top_defs, with_handler,
+    COPY_NAME, CtorDecl, DefKind, Rest, RestBody, Scope, ambiguous_name, atom_literal,
+    clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, field_name,
+    find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
+    is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest,
+    split_qualified, top_decls, top_defs, with_binder, with_callee, with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -104,6 +105,11 @@ pub(crate) enum Plan {
     Apply { name: String, args: Vec<Arg> },
     /// `!r` of a reference or a local variable: read it (ADR 0058).
     Deref,
+    /// A call of the function that the `val` with this symbol has.
+    CallValue(String),
+    /// A constructor pattern whose arguments are not one for each field in their order: the
+    /// argument for each field, if any (ADR 0327).
+    Fields(Vec<Option<usize>>),
     /// A builtin operator on operands of this type: `int`, `float64`, `bool`, `char`, `string`
     /// or `ssize_t`. Any other type at the end of the check, and an operator without a plan,
     /// is an error (ADR 0225, ADR 0309).
@@ -1009,6 +1015,8 @@ struct Checker<'a> {
     local_aliases: BTreeMap<String, AliasDef>,
     effect_ops: BTreeMap<String, String>,
     ctor_defaults: Vec<Vec<(String, Ty, Option<&'a CstNode>)>>,
+    /// Where the `ctx` starts whose value is being checked.
+    context: Option<Pos>,
     hole_ty: Option<Ty>,
     s: Subst,
     plans: BTreeMap<Key, Plan>,
@@ -1197,6 +1205,7 @@ pub(crate) fn check_with(
         effect_ops,
         ctor_defaults,
         hole_ty: None,
+        context: None,
         s: Subst::new(),
         plans: BTreeMap::new(),
         results: Vec::new(),
@@ -2061,7 +2070,15 @@ impl<'a> Checker<'a> {
                 self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending)
             }
             Found::Other => Ty::Undetermined,
-            Found::Funcs(cands) => {
+            Found::Funcs(mut cands) => {
+                // A `val` of another type than a function hides no function that can be called.
+                if cands.iter().any(|c| !self.is_plain_val(c)) {
+                    cands.retain(|c| !self.is_plain_val(c));
+                }
+                if let Some((sym, t)) = self.function_in_val(&cands) {
+                    self.plans.insert(key(node), Plan::CallValue(sym));
+                    return self.call_type(node, &t, &args);
+                }
                 if raw == "try" && args.len() == 2 {
                     let quiet = std::mem::replace(&mut self.quiet, true);
                     let saved_s = self.s.clone();
@@ -2090,6 +2107,33 @@ impl<'a> Checker<'a> {
                 self.select_call((node, raw), &cands, &args, expected, env, pending)
             }
         }
+    }
+
+    /// Whether `c` is a `val` with a type that is known not to be a function.
+    fn is_plain_val(&self, c: &Cand) -> bool {
+        let value = c.ty.as_ref().and_then(split_fun).map(|(_, value)| value);
+        c.is_val
+            && value.is_some_and(|t| {
+                split_fun(&t).is_none() && matches!(self.s.apply(&t), Ty::Con(..) | Ty::App(..))
+            })
+    }
+
+    /// The `val` that a call of `cands` calls, with its type: that of the module before an
+    /// imported one, when no function is as near.
+    fn function_in_val(&mut self, cands: &[Cand]) -> Option<(String, Ty)> {
+        let local = cands.iter().any(|c| c.local);
+        let mut near = cands.iter().filter(|c| c.local == local);
+        let (c, None) = (near.next()?, near.next()) else {
+            return None;
+        };
+        if !c.is_val {
+            return None;
+        }
+        let t = match &c.ty {
+            Some(t) => instantiate(t, &mut self.s),
+            None => return Some((c.sym.clone(), Ty::Undetermined)),
+        };
+        Some((c.sym.clone(), split_fun(&t).map_or(t, |(_, value)| value)))
     }
 
     /// A call of a value of type `t`, whose arguments are those of `t` in their order.
@@ -2212,9 +2256,12 @@ impl<'a> Checker<'a> {
         pending: &mut Vec<Pending<'n>>,
     ) -> Option<Vec<Arg>> {
         let defer = !self.trial
-            && pending
-                .iter()
-                .any(|p| matches!(p.kind, PendingKind::LambdaOrBlock(..)));
+            && pending.iter().any(|p| {
+                matches!(
+                    p.kind,
+                    PendingKind::LambdaOrBlock(..) | PendingKind::Rest(_)
+                )
+            });
         let mut out = Vec::with_capacity(slots.len());
         for (idx, slot) in slots.iter().enumerate() {
             out.push(match slot {
@@ -2562,9 +2609,15 @@ impl<'a> Checker<'a> {
             && let Some(ws) = we.child_rule("WithStat")
             && let Some(ble) = we.child_rule("BlockExpr")
         {
-            return self.with_stat(ws, env, exp, result_position(ble), |ck, exp| {
-                ck.block_expr(ble, env, exp)
-            });
+            return self.with_stat(ws, env, exp, RestBody::Block(ble));
+        }
+        if let Some(blk) = node.child_rule("Block") {
+            return self.block_function(blk, env);
+        }
+        if let Some(ve) = node.child_rule("ValExpr")
+            && let Some(e) = ve.child_rule("Expr")
+        {
+            return self.stmts(&[ve, e], env, exp);
         }
         if let Some(lam) = node.child_rule("Lambda") {
             return self.lambda(lam, env);
@@ -2577,6 +2630,15 @@ impl<'a> Checker<'a> {
         }
         // The lowering rejects the other forms (ADR 0307).
         Ty::Undetermined
+    }
+
+    /// A block in the place of an expression: a function without parameters.
+    fn block_function(&mut self, blk: &CstNode, env: &Env) -> Ty {
+        let ret = self.s.fresh();
+        let at = result_position(blk);
+        let t = self.function_body(at, ret.clone(), |ck| ck.block(blk, env, Some(&ret)));
+        self.unify_at(at, &ret, &t);
+        fun_ty(Vec::new(), ret)
     }
 
     fn block(&mut self, blk: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
@@ -2592,7 +2654,10 @@ impl<'a> Checker<'a> {
         let Some((st, rest)) = stmts.split_first() else {
             return unit_ty();
         };
-        if let Some(ds) = st.child_rule("DeclStatement") {
+        if st.kind == "Expr" {
+            return self.expr(st, env, exp);
+        }
+        if let Some(ds) = declaration(st) {
             let fds = ds.child_rules("LocalFunDecl");
             if !fds.is_empty() {
                 let mut env2 = env.clone();
@@ -2699,8 +2764,7 @@ impl<'a> Checker<'a> {
                 return self.stmts(rest, &env2, exp);
             }
             if let Some(ws) = ds.child_rule("WithStat") {
-                let at = rest.last().map_or(ws.span.end, |s| s.span.start);
-                return self.with_stat(ws, env, exp, at, |ck, exp| ck.stmts(rest, env, exp));
+                return self.with_stat(ws, env, exp, RestBody::Stmts(rest));
             }
         }
         if let Some(es) = st.child_rule("ExprStatement") {
@@ -2709,9 +2773,7 @@ impl<'a> Checker<'a> {
                 && let Some(ble) = es.child_rule("BlockExpr")
             {
                 let exp = if last { exp } else { None };
-                self.with_stat(ws, env, exp, result_position(ble), |ck, exp| {
-                    ck.block_expr(ble, env, exp)
-                })
+                self.with_stat(ws, env, exp, RestBody::Block(ble))
             } else if let Some(be) = es.child_rule("BasicExpr") {
                 self.basic(be, env, if last { exp } else { None })
             } else if let Some(re) = es.child_rule("ReturnExpr") {
@@ -2727,38 +2789,110 @@ impl<'a> Checker<'a> {
         self.stmts(rest, env, exp)
     }
 
-    /// `with` and the rest of the block that it takes, `body`, which ends at `at`.
-    fn with_stat(
-        &mut self,
-        ws: &CstNode,
-        env: &Env,
-        exp: Option<&Ty>,
-        at: Pos,
-        body: impl FnOnce(&mut Self, Option<&Ty>) -> Ty,
-    ) -> Ty {
+    /// `with` and what runs under it.
+    fn with_stat(&mut self, ws: &CstNode, env: &Env, exp: Option<&Ty>, body: RestBody<'_>) -> Ty {
         let handler = with_handler(ws);
-        let clauses = ws.find_all("HandlerOp");
-        let known = handler.is_some() || runs_the_rest(ws);
-        let returns = clauses.iter().any(|hop| is_return_clause(hop));
-        let exp = exp.filter(|_| known && !returns);
-        let ret = exp.cloned().unwrap_or_else(|| self.s.fresh());
-        let body_ty = self.function_body(at, ret, |ck| body(ck, exp));
-        if handler.is_none() {
-            for hop in clauses {
-                self.clause(hop, &Ty::Undetermined, &Ty::Undetermined, env);
-            }
-            // The lowering rejects the other forms (ADR 0307).
-            return if known { body_ty } else { Ty::Undetermined };
+        if handler.is_none() && !runs_the_rest(ws) {
+            return self.with_call(ws, env, exp, body);
         }
-        let result = if returns {
+        let returns = handler.is_some_and(|h| {
+            let (ops, _) = handler_ops(h);
+            ops.into_iter().any(is_return_clause)
+        });
+        let exp = exp.filter(|_| !returns);
+        let ret = exp.cloned().unwrap_or_else(|| self.s.fresh());
+        let at = rest_position(ws, body);
+        let body_ty = self.function_body(at, ret, |ck| ck.rest(body, env, exp));
+        match handler {
+            Some(h) => self.handler_result(h, &body_ty, env),
+            None => body_ty,
+        }
+    }
+
+    /// `with e`, `with x <- e` or `with x = e`: a call of `e` with the rest of the block as one
+    /// more argument (ADR 0327).
+    fn with_call(&mut self, ws: &CstNode, env: &Env, exp: Option<&Ty>, body: RestBody<'_>) -> Ty {
+        let named = |e: &&CstNode| {
+            e.child_rule("HandlerExpr")
+                .is_some_and(|h| h.has_token("named"))
+        };
+        let Some(e) = ws.child_rule("BasicExpr").filter(|e| !named(e)) else {
+            // A named handler, which the lowering rejects.
+            return Ty::Undetermined;
+        };
+        if let Err(error) = with_binder(ws) {
+            self.fail(error);
+            return Ty::Undetermined;
+        }
+        let rest = Rest { with: ws, body };
+        match with_callee(e) {
+            Some(ae) => self.app(ae, env, exp, Some(rest)),
+            None => {
+                let callee = self.basic(e, env, None);
+                self.call_with_rest(callee, rest, env)
+            }
+        }
+    }
+
+    /// A call of a value of type `callee` with the rest of a block as its argument.
+    fn call_with_rest(&mut self, callee: Ty, rest: Rest<'_>, env: &Env) -> Ty {
+        let mut pending = Vec::new();
+        let arg = Actual::new(rest.with, self.defer_rest(rest, env, &mut pending));
+        let t = self.call_type(rest.with, &callee, &[arg]);
+        self.finish(pending);
+        t
+    }
+
+    fn rest(&mut self, body: RestBody<'_>, env: &Env, exp: Option<&Ty>) -> Ty {
+        match body {
+            RestBody::Stmts(stmts) => self.stmts(stmts, env, exp),
+            RestBody::Block(ble) => self.block_expr(ble, env, exp),
+        }
+    }
+
+    /// The type of the value of the handler `h` of a body of type `body`.
+    fn handler_result(&mut self, h: &CstNode, body: &Ty, env: &Env) -> Ty {
+        let (mut ops, others) = handler_ops(h);
+        // The type of `return` is that of the value of a `resume`.
+        ops.sort_by_key(|hop| !is_return_clause(hop));
+        let result = if ops.iter().any(|hop| is_return_clause(hop)) {
             self.s.fresh()
         } else {
-            body_ty.clone()
+            body.clone()
         };
-        for hop in clauses {
-            self.clause(hop, &body_ty, &result, env);
+        for x in others {
+            let mut env = env.clone();
+            if let Some(p) = x.child_rule("ParamId") {
+                env.insert(p.collect_text().trim().to_owned(), Ty::con("int"));
+            }
+            if let Some(ble) = clause_block(x) {
+                let ret = self.s.fresh();
+                self.function_body(result_position(ble), ret, |ck| {
+                    ck.block_expr(ble, &env, None)
+                });
+            }
+        }
+        for hop in ops {
+            self.clause(hop, body, &result, env);
         }
         result
+    }
+
+    /// `handler { clauses }`, a function of the action, and `handle(action) { clauses }`.
+    fn handler_value(&mut self, h: &CstNode, env: &Env) -> Ty {
+        let body = self.s.fresh();
+        let action = fun_ty(Vec::new(), body.clone());
+        let given = h.child_rule("NtlExpr");
+        if let Some(e) = given {
+            let t = self.op_expr(e, true, env, None);
+            self.unify_at(e.span.start, &action, &t);
+        }
+        let result = self.handler_result(h, &body, env);
+        if given.is_some() {
+            result
+        } else {
+            fun_ty(vec![action], result)
+        }
     }
 
     /// A clause of a handler of a body of type `body`, which gives a value of type `result`.
@@ -2769,6 +2903,11 @@ impl<'a> Checker<'a> {
         env2.insert("resume-shallow".to_owned(), Ty::Undetermined);
         let mut want = result.clone();
         if is_return_clause(hop) {
+            if let Some(ta) = hop.child_rule("TypeAnnotPar") {
+                let written = self.expand_ty_checked(&read_type(ta));
+                let written = instantiate(&written, &mut self.s);
+                self.unify_at(ta.span.start, body, &written);
+            }
             if let Some(p) = hop.child_rule("ParamId") {
                 env2.insert(p.collect_text().trim().to_owned(), body.clone());
             }
@@ -2816,12 +2955,7 @@ impl<'a> Checker<'a> {
                 env2.insert("resume-shallow".to_owned(), resume);
             }
         }
-        // The body of `val x = e` is not in a `BodyExpr`.
-        let ble = hop
-            .child_rule("BodyExpr")
-            .and_then(|be| be.child_rule("BlockExpr"))
-            .or_else(|| hop.child_rule("BlockExpr"));
-        if let Some(ble) = ble {
+        if let Some(ble) = clause_block(hop) {
             let at = result_position(ble);
             let exp = (!matches!(want, Ty::Undetermined)).then_some(&want);
             let t = self.function_body(at, want.clone(), |ck| ck.block_expr(ble, &env2, exp));
@@ -2988,6 +3122,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(lam) = be.child_rule("Lambda") {
             return self.lambda(lam, env);
+        }
+        if let Some(h) = be.child_rule("HandlerExpr") {
+            return self.handler_value(h, env);
         }
         if let Some(me) = be.child_rule("MatchExpr") {
             let scrut = match me.child_rule("NtlExpr") {
@@ -3344,7 +3481,7 @@ impl<'a> Checker<'a> {
         let Some(ae) = pre.child_rule(a_kind) else {
             return Ty::Undetermined;
         };
-        let t = self.app(ae, env, if ops.is_empty() { exp } else { None });
+        let t = self.app(ae, env, if ops.is_empty() { exp } else { None }, None);
         ops.into_iter()
             .rev()
             .fold(t, |t, op| self.prefix_op(op, t, env))
@@ -3484,6 +3621,30 @@ impl<'a> Checker<'a> {
         t
     }
 
+    /// The rest of the block after `with`, whose body is checked as that of a function argument.
+    fn defer_rest<'n>(&mut self, rest: Rest<'n>, env: &Env, pending: &mut Vec<Pending<'n>>) -> Ty {
+        let binder = with_binder(rest.with).unwrap_or_default();
+        let mut env = env.clone();
+        let mut params = Vec::new();
+        if let Some(binder) = binder {
+            let t = match binder.annot {
+                Some(ta) => self.expand_ty_checked(&read_type(ta)),
+                None => self.s.fresh(),
+            };
+            if let Some(name) = binder.name {
+                env.insert(name, t.clone());
+            }
+            params.push(t);
+        }
+        let ret = self.s.fresh();
+        pending.push(Pending {
+            kind: PendingKind::Rest(rest),
+            ret: ret.clone(),
+            env,
+        });
+        fun_ty(params, ret)
+    }
+
     /// Check the bodies of the deferred function arguments.
     fn finish(&mut self, pending: Vec<Pending<'_>>) {
         for p in pending {
@@ -3510,6 +3671,13 @@ impl<'a> Checker<'a> {
                     };
                     self.unify_at(at, &p.ret, &bt);
                 }
+                PendingKind::Rest(rest) => {
+                    let at = rest_position(rest.with, rest.body);
+                    let t = self.function_body(at, p.ret.clone(), |ck| {
+                        ck.rest(rest.body, &p.env, Some(&p.ret))
+                    });
+                    self.unify_at(at, &p.ret, &t);
+                }
                 PendingKind::FuncVal { ic, raw } => {
                     let want = self.s.apply(&p.ret);
                     if let Some(v) = self.function_value(ic, &raw, &want, &p.env, 1) {
@@ -3534,7 +3702,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn app(&mut self, ae: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+    /// An application, with the rest of the block after `with` as the last argument of its last
+    /// call (ADR 0327).
+    fn app(&mut self, ae: &CstNode, env: &Env, exp: Option<&Ty>, with: Option<Rest<'_>>) -> Ty {
         let Some(atom) = ae.child_rule("Atom") else {
             return Ty::Undetermined;
         };
@@ -3569,22 +3739,32 @@ impl<'a> Checker<'a> {
         let copies = first_applier
             && lead.is_empty()
             && ic.is_some_and(|ic| self.names_a_structure(ic.collect_text().trim(), env));
-        let direct_call = ic.is_some() && (!lead.is_empty() || first_applier && !copies);
-        let skip = usize::from(direct_call && lead.is_empty());
+        let direct_call = ic.is_some()
+            && (!lead.is_empty() || first_applier && !copies || steps.is_empty() && with.is_some());
+        let skip = usize::from(direct_call && lead.is_empty() && !steps.is_empty());
         let n_rest = steps.len() - skip;
         let mut cur = if direct_call && let Some(ic) = ic {
             let raw = ic.collect_text().trim().to_owned();
+            self.hole_in_arguments(&raw, &suffixes, env);
             let mut pending = Vec::new();
             let mut args = Vec::new();
             let prev_suppress = self.suppress_deref;
             if raw == "@byref" || raw.ends_with("/@byref") {
                 self.suppress_deref = true;
             }
-            if lead.is_empty() {
+            if skip == 1 {
                 args = self.args(steps[0].node, env, &mut pending);
                 args.extend(self.trailing(&steps[0].trailing, env, &mut pending));
             } else {
                 args.extend(self.trailing(&lead, env, &mut pending));
+            }
+            if n_rest == 0
+                && let Some(rest) = with
+            {
+                args.push(Actual::new(
+                    rest.with,
+                    self.defer_rest(rest, env, &mut pending),
+                ));
             }
             self.suppress_deref = prev_suppress;
             let t = self.call(
@@ -3598,7 +3778,12 @@ impl<'a> Checker<'a> {
             self.finish(pending);
             t
         } else {
-            self.atom(atom, env, if suffixes.is_empty() { exp } else { None })
+            let exp = exp.filter(|_| suffixes.is_empty() && with.is_none());
+            let t = self.atom(atom, env, exp);
+            match with {
+                Some(rest) if steps.is_empty() => self.call_with_rest(t, rest, env),
+                _ => t,
+            }
         };
         let rest = &steps[skip..];
         for (i, st) in rest.iter().enumerate() {
@@ -3609,6 +3794,7 @@ impl<'a> Checker<'a> {
                         Actual::new(ae, cur),
                         st.node,
                         &st.trailing,
+                        with.filter(|_| last),
                         env,
                         if last { exp } else { None },
                     );
@@ -3627,11 +3813,20 @@ impl<'a> Checker<'a> {
                         env,
                         &mut Vec::new(),
                     );
+                    if last && let Some(rest) = with {
+                        cur = self.call_with_rest(cur, rest, env);
+                    }
                 }
                 "Applier" => {
                     let mut pending = Vec::new();
                     let mut args = self.args(st.node, env, &mut pending);
                     args.extend(self.trailing(&st.trailing, env, &mut pending));
+                    if last && let Some(rest) = with {
+                        args.push(Actual::new(
+                            rest.with,
+                            self.defer_rest(rest, env, &mut pending),
+                        ));
+                    }
                     if self.is_structure(&cur) {
                         cur = self.copy(
                             st.node,
@@ -3654,6 +3849,29 @@ impl<'a> Checker<'a> {
             }
         }
         cur
+    }
+
+    /// Koka 3.2.9 takes no hole in the arguments of a constructor that are not one for each field
+    /// in their order, or of one that has a field with a default value (ADR 0327).
+    fn hole_in_arguments(&mut self, raw: &str, suffixes: &[&CstNode], env: &Env) {
+        let (Some(at), [args]) = (self.context, suffixes) else {
+            return;
+        };
+        if !has_hole(args) {
+            return;
+        }
+        let Found::Ctor(_, t) = self.resolve(raw, env) else {
+            return;
+        };
+        let fields = split_fun(&t).map(|(fields, _)| fields).unwrap_or_default();
+        let args = args.child_rules("Argument");
+        let in_order = args.iter().zip(&fields).all(|(arg, (field, _))| {
+            arg.child_rule("IdCon")
+                .is_none_or(|n| param_raw_name(field) == Some(n.collect_text().trim()))
+        });
+        if !in_order || fields.iter().any(|(field, _)| is_optional(field)) {
+            self.fail(ill_formed_context(at));
+        }
     }
 
     /// Whether `t` is a type a call copies (ADR 0316): a type constructor other than a function.
@@ -3742,6 +3960,7 @@ impl<'a> Checker<'a> {
         recv: Actual,
         ds: &'n CstNode,
         trailing: &[&'n CstNode],
+        with: Option<Rest<'n>>,
         env: &Env,
         exp: Option<&Ty>,
     ) -> Ty {
@@ -3755,6 +3974,12 @@ impl<'a> Checker<'a> {
             args.extend(self.args(ap, env, &mut pending));
         }
         args.extend(self.trailing(trailing, env, &mut pending));
+        if let Some(rest) = with {
+            args.push(Actual::new(
+                rest.with,
+                self.defer_rest(rest, env, &mut pending),
+            ));
+        }
         if !matches!(self.resolve(&method, env), Found::Funcs(_)) {
             self.finish(std::mem::take(&mut pending));
             match method.as_str() {
@@ -3795,16 +4020,7 @@ impl<'a> Checker<'a> {
             let mut elem = self.s.fresh();
             for ae in le.child_rules("AExpr") {
                 if let Some(e) = ae.child_rule("Expr") {
-                    let t = if let Some(b) = e.child_rule("Block") {
-                        let ret = self.s.fresh();
-                        let at = result_position(b);
-                        let bt =
-                            self.function_body(at, ret.clone(), |ck| ck.block(b, env, Some(&ret)));
-                        self.unify_at(at, &ret, &bt);
-                        fun_ty(Vec::new(), ret)
-                    } else {
-                        self.expr(e, env, None)
-                    };
+                    let t = self.expr(e, env, None);
                     if !self.unify_at(e.span.start, &elem, &t) {
                         elem = Ty::Undetermined;
                     }
@@ -3834,9 +4050,11 @@ impl<'a> Checker<'a> {
             && atom.children.iter().any(|c| c.is_token && c.text == "ctx")
         {
             let prev_hole = self.hole_ty.take();
+            let outer = self.context.replace(atom.span.start);
             let res_ty = self.op_expr(ne, true, env, None);
             let hole_ty = self.hole_ty.take().unwrap_or_else(|| res_ty.clone());
             self.hole_ty = prev_hole;
+            self.context = outer;
             return Ty::apps(Ty::con("cctx"), vec![res_ty, hole_ty]);
         }
         if let Some(ic) = atom.child_rule("IdCon") {
@@ -3930,24 +4148,26 @@ impl<'a> Checker<'a> {
                 .get(&tok.text)
                 .cloned()
                 .or_else(|| self.imported_ctor_type(&tok.text).map(|(_, t)| t));
-            let fields = match ct.map(|ct| instantiate(&ct, &mut self.s)) {
-                Some(ct) => match split_fun(&ct) {
-                    Some((ps, ret)) if ps.len() == nps.len() => {
-                        self.unify_at(pa.span.start, t, &ret);
-                        ps.into_iter().map(|(_, p)| p).collect()
-                    }
-                    None if nps.is_empty() => {
-                        self.unify_at(pa.span.start, t, &ct);
-                        Vec::new()
-                    }
-                    _ => vec![Ty::Undetermined; nps.len()],
-                },
-                None => vec![Ty::Undetermined; nps.len()],
-            };
-            for (np, ft) in nps.iter().zip(fields) {
-                if let Some(p) = np.child_rule("Pattern") {
-                    self.bind_pattern(p, &ft, env);
+            let Some(ct) = ct.map(|ct| instantiate(&ct, &mut self.s)) else {
+                for p in nps.iter().filter_map(|np| np.child_rule("Pattern")) {
+                    self.bind_pattern(p, &Ty::Undetermined, env);
                 }
+                return;
+            };
+            let (fields, result) = split_fun(&ct).unwrap_or_else(|| (Vec::new(), ct));
+            self.unify_at(pa.span.start, t, &result);
+            let slots = match field_slots(pa, &tok.text, &fields, &nps) {
+                Ok(slots) => slots,
+                Err(error) => return self.fail(error),
+            };
+            for (slot, (_, ft)) in slots.iter().zip(&fields) {
+                if let Some(p) = slot.and_then(|i| nps[i].child_rule("Pattern")) {
+                    self.bind_pattern(p, ft, env);
+                }
+            }
+            let named = nps.iter().any(|np| np.child_rule("Identifier").is_some());
+            if named || nps.len() < slots.len() {
+                self.plans.insert(key(pa), Plan::Fields(slots));
             }
             return;
         }
@@ -3959,6 +4179,18 @@ impl<'a> Checker<'a> {
             env.insert(qi.collect_text().trim().to_owned(), t.clone());
             if let Some(inner) = pa.child_rule("Pattern") {
                 self.bind_pattern(inner, t, env);
+            }
+            return;
+        }
+        if is_list_pattern(pa) {
+            let elem = self.s.fresh();
+            let elem = if self.unify_at(pa.span.start, t, &list_ty(elem.clone())) {
+                elem
+            } else {
+                Ty::Undetermined
+            };
+            for p in pa.child_rules("Pattern") {
+                self.bind_pattern(p, &elem, env);
             }
             return;
         }
@@ -3991,6 +4223,8 @@ impl<'a> Checker<'a> {
 #[derive(Clone)]
 enum PendingKind<'n> {
     LambdaOrBlock(&'n CstNode, Vec<(ParamInfo, Ty)>),
+    /// The rest of a block after `with`. Its parameter is in the environment.
+    Rest(Rest<'n>),
     FuncVal {
         ic: &'n CstNode,
         raw: String,
@@ -4008,6 +4242,65 @@ struct Pending<'n> {
     kind: PendingKind<'n>,
     ret: Ty,
     env: Env,
+}
+
+/// The argument of a constructor pattern that each field takes: those without a name in the
+/// order of the fields, then the named ones (ADR 0327).
+fn field_slots(
+    pa: &CstNode,
+    ctor: &str,
+    fields: &[Param],
+    nps: &[&CstNode],
+) -> Result<Vec<Option<usize>>, String> {
+    if nps.len() > fields.len() {
+        let Pos { line, column, .. } = pa.span.start;
+        return Err(format!(
+            "{line}:{column}: `{ctor}` has {} fields, but {} patterns are written",
+            fields.len(),
+            nps.len()
+        ));
+    }
+    let name = |i: usize| nps[i].child_rule("Identifier");
+    let mut slots: Vec<Option<usize>> = (0..nps.len())
+        .filter(|&i| name(i).is_none())
+        .map(Some)
+        .collect();
+    let positional = slots.len();
+    slots.resize(fields.len(), None);
+    for i in 0..nps.len() {
+        let Some(id) = name(i) else { continue };
+        let Pos { line, column, .. } = id.span.start;
+        let text = id.collect_text();
+        let field = text.trim();
+        let slot = (positional..fields.len())
+            .find(|&f| param_raw_name(&fields[f].0) == Some(field))
+            .ok_or_else(|| {
+                format!("{line}:{column}: `{ctor}` has no field `{field}` left to match")
+            })?;
+        if slots[slot].replace(i).is_some() {
+            return Err(format!(
+                "{line}:{column}: field `{field}` is matched more than once"
+            ));
+        }
+    }
+    Ok(slots)
+}
+
+/// Whether the `hole` of the `ctx` around `node` is in it.
+fn has_hole(node: &CstNode) -> bool {
+    if node.is_token {
+        return node.text == "hole";
+    }
+    let context = node.kind == "Atom" && node.has_token("ctx");
+    !context && node.children.iter().any(has_hole)
+}
+
+/// Where the value of the rest of a block starts.
+fn rest_position(ws: &CstNode, body: RestBody<'_>) -> Pos {
+    match body {
+        RestBody::Stmts(stmts) => stmts.last().map_or(ws.span.end, |s| s.span.start),
+        RestBody::Block(ble) => result_position(ble),
+    }
 }
 
 fn bare_idcon(e: &CstNode) -> Option<&CstNode> {

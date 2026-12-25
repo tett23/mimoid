@@ -37,12 +37,6 @@ fn rejects(body: &str, message: &str) {
 #[test]
 fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, rule) in [
-        ("@@for i <- 1 to 3 do println(i)", "Expr1"),
-        ("val y = @@for i <- 1 to 3 yield i", "Expr1"),
-        (
-            "def early(n: Int): Int = { if n > 0 then { @@return 1 }; 2 }",
-            "Expr1",
-        ),
         ("def late(s: @@=> Int): Int = 1", "ParamType"),
         (
             "def g(a: Int): Int = a\n    println(g(@@a = 1))",
@@ -61,8 +55,6 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
 #[test]
 fn adr0307_i1_an_operator_without_a_lowering_is_an_error() {
     for (body, op) in [
-        ("println(5 @@max 7)", "max"),
-        ("println(1 + 5 @@plus 7)", "plus"),
         ("println(1.5 @@% 2.0)", "%"),
         ("println(@@~1.5)", "~"),
         ("println(List(1) @@- 2)", "-"),
@@ -74,8 +66,8 @@ fn adr0307_i1_an_operator_without_a_lowering_is_an_error() {
 #[test]
 fn adr0307_i1_a_pattern_without_a_lowering_is_an_error() {
     for (pattern, rule) in [
-        ("@@n: Int", "Pattern1"),
-        ("(@@n: Int)", "Pattern1"),
+        ("@@n: String", "Pattern1"),
+        ("(@@n: String)", "Pattern1"),
         ("Some(@@n: Int)", "Pattern1"),
         ("List(@@ns*)", "PatternItem"),
         ("@@`x`", "SimplePattern"),
@@ -92,7 +84,7 @@ fn with_library(main: &str) -> Vec<FrontendCoreModule> {
 object Lib:
   def next(x: Int): Int = x + 1
   def loop(x: Int): Int =
-    for i <- 1 to 3 do println(i)
+    println(next(a = 1))
     x
   def typed(x: Int): Int = x match
     case 1 => 7
@@ -135,7 +127,7 @@ object Main:
 #[test]
 fn adr0307_i3_the_library_stops_where_it_runs() {
     for (call, message) in [
-        ("loop(1)", "5:5: unsupported expression `Expr1`"),
+        ("loop(1)", "5:18: unsupported expression `ExprInParens`"),
         ("typed(2)", "9:10: unsupported pattern `Pattern1`"),
     ] {
         let program = with_library(&format!(
@@ -252,4 +244,19 @@ fn adr0307_i5_unit_and_wildcards_are_kept() {
 "#,
         "any\nunit\n1\n2\n",
     );
+}
+
+/// A statement in the body of a `case class` or an `enum` would run for each value.
+#[test]
+fn adr0307_i1_a_statement_in_a_body_without_a_lowering_is_an_error() {
+    for source in [
+        "case class A(x: Int) {\n  println(x)\n}\n",
+        "case class A(x: Int) {\n  println(x)\n  def f: Int = x\n}\n",
+        "enum A {\n  println(1)\n  case B\n}\n",
+    ] {
+        let source =
+            format!("{source}object Main {{ def main(a: Array[String]): Unit = println(1) }}\n");
+        let error = compile(&source).expect_err(&source);
+        assert_eq!(error, "Main.scala:2:3: unsupported expression `Expr`");
+    }
 }

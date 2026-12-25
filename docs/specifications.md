@@ -63,7 +63,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 | OCaml の `Array` と `Bytes` | `Invalid_argument`。文面は OCaml と同じ関数の名前 | `Sys.max_array_length` か `Sys.max_string_length` を超えれば `Invalid_argument`、超えなければ失敗 `4` |
 | OCaml の `Bigarray` | `Invalid_argument "Bigarray.create"` | 要素の数の積が途中で一度でも `2^32 - 1` を超えれば失敗 `4` |
 | Scala 3 の `new Array` | `NegativeArraySizeException`。文面は長さの十進数 | 失敗 `4` |
-| F# の `Array.zeroCreate`、`Array.create`、`Array.init` | `ArgumentException`。値は、`invalidArg` と同じく文面の文字列 | 失敗 `4` |
+| F# の `Array.zeroCreate`、`Array.create`、`Array.init` | `System.ArgumentException` | 失敗 `4` |
 | Koka の `vector` | 長さ `0` | 失敗 `4` |
 | Idris 2 の `newArray` と `newBuffer` | 失敗 `4` | 失敗 `4` |
 
@@ -149,6 +149,8 @@ Perceus が数える型は、ヒープの構築子が解放するフィールド
 `SmallInt` の値は、末尾呼び出しを普通の呼び出しに開く理由にしない。
 公開でない関数への `TailCall` では、呼び出し先が `SmallInt` の引数の所有を受けとる。
 公開の関数は `SmallInt` の引数を借用し、クロージャはすべての引数を借用する。
+普通の呼び出しに開けない末尾呼び出しで値を渡される関数は、公開かどうかによらず、その引数を所有する。
+その関数がクロージャのコードでもあれば、引数を借用して元の関数を呼ぶ入口 `…__entry` を作り、クロージャはそれを指す（[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 一つの呼び出しが、同じ値を借用の引数と所有の引数の両方に渡すときは、呼び出し元が `Dup` で参照を一つ残し、呼び出しの後に解放する（[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 これらを末尾で呼ぶときに渡した `SmallInt` は解放されず、63 ビットに収まらない値は、渡すたびに箱一つ分が漏れる（[ADR 0174](adr/0174-keep-local-constructor-fields-alive.md)）。
 
@@ -360,7 +362,7 @@ mimoid に実装が無いことを知らせる組み込み `__unsupported` も�
 | `4` | ヒープの上限 |
 | `5` | ホスト効果の失敗 |
 | `6` | 正確な整数の、`2^32` ビットの限りの超過 |
-| `7` | パターン照合の失敗（`__match_fail`） |
+| `7` | パターン照合の失敗（`__match_fail`）。Idris 2 のどの節にも合わない照合を含む |
 | `8` | 仮定の失敗（`__assume_fail`） |
 | `9` | 捕まえない例外 |
 | `10` | 0 での除算 |
@@ -1285,6 +1287,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 6 言語のフロントエンドの CLI が作るネイティブの実行形式には、`mimoid_entry` が要る。
 無ければ、`no entry point: the first source file has no main function` の誤りになる。
 OCaml のプログラムは、最上位の束縛を順に実行するので、入口をいつも持つ（[ADR 0285](adr/0285-run-ocaml-top-level-bindings-once.md)）。
+F# のプログラムも、入口をいつも持つ（[ADR 0325](adr/0325-run-fsharp-top-level-expressions-in-order.md)）。
 ライブラリと Wasm には、入口が無くてもよい（[ADR 0284](adr/0284-start-executables-only-at-an-entry-point.md)）。
 
 Scala 3 では、最初に渡したソースの次の関数が入口の候補になる。
@@ -1764,7 +1767,32 @@ Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、下ろし方
 宣言の並びを走査する箇所は、届いた宣言を、下ろす宣言、コードを出さない宣言（型の別名、型の宣言、`import`、`open`、結合の宣言、処理系への指示、`data` のように構築子を登録するだけの宣言、本体の定義を持たない `class` など、Idris 2 の `failing` の塊）、下ろせない宣言に分け、ソースで最初の下ろせない宣言を `` <ファイル>:<行>:<列>: unsupported declaration `<規則の名前>` `` の形で報告する。
 このとき CLI は 1 で終わり、出力ファイルを作らない。
 CLI は、構文エラーなど `compile_source` が返す他のエラーにも `<ファイル>: ` を頭に付ける。
-F# のフロントエンドは、同じ名前空間かモジュールにある、名前が同じで型引数の数が違う二つの型（`Box` と `Box<'T>` など）を区別できないので、後の宣言の位置で `` unsupported type `Box`: another type has this name and other type parameters `` のエラーにする。二つの型が別のファイルにあるときも同じである。
+F# のフロントエンドは、名前が同じで型引数の数が違う型（`Box` と `Box<'T>` など）を、別の型として区別する（[ADR 0324](adr/0324-tell-fsharp-types-apart-by-type-parameters.md)）。
+型として書いた名前（注釈、`:?`、`:>`、`inherit`、`interface`、`new`、型の略称の右側）は、書いた型引数の数が合う型だけを指す。
+式の `Box.Make` や `Shape.Line` は、型引数を書けばその数の型を指し、書かなければ、型引数の無い型、ただ一つの型引数を持つ型の順に選ぶ。どちらでも決まらなければ `` ambiguous type `Pair`: write the type arguments, as in `Pair<_>` `` のエラーにする。
+パターンの `Shape.Line` は、その場合を持つ、最も後に宣言した型のものである。
+型の名前を書かない場合と欄は、使う所より前の、最も後に宣言した型のものになる。
+同じ名前空間の二つのファイルが同じ名前の場合を宣言し、ほかのファイルが型の名前を書かずに使うと、ファイルの順が決まらないので `` ambiguous name `Dot`: two files of this module declare it `` のエラーにする。
+
+F# の値、関数、能動パターン、判別共用体の場合、入れ子のモジュールの名前は、使う所より前に書いた次のもののうち、最も後のものを指す（[ADR 0325](adr/0325-run-fsharp-top-level-expressions-in-order.md)）。
+
+- 同じモジュールの宣言。`let rec` の組の中では、組の名前も見える。
+- `open M`。`M` の公開の名前を、その位置で宣言したとみなす。
+- `[<AutoOpen>]` のモジュール。その終わりの位置で `open` したとみなす。
+
+無ければ、囲むモジュールを同じ決まりで内側から外側へ探し、それでも無ければ標準ライブラリを探す。
+ほかのファイルの名前は、このファイルの始めより前にあるとみなす。
+`module rec` と `namespace rec` の中では、中の全ての宣言が初めから見える。
+パターンの中の名前は、場合、能動パターンの場合、`[<Literal>]` の定数だけを指し、ほかの値は隠さない。
+`List.map` のように修飾した名前では、見えるモジュールのうち同じ名前のものを後のものから順に見て、その名前を持つものを選ぶ。
+型の名前とレコードのフィールドの名前には、この順を使わない。
+
+F# のモジュールの束縛とメンバーは、名前の後に型引数を書ける（`let swap<'a, 'b> (x: 'a) (y: 'b) = ...`、`member _.Id<'T>(x: 'T) = ...`。[ADR 0326](adr/0326-read-explicit-type-parameters-in-fsharp.md)）。
+呼ぶ側に書いた型（`swap<int, string>`）は、書いた順に当て、`_` は推論に任せる。
+数が合わなければ `` `swap` takes 2 type arguments, but 1 is written `` のエラーにする。型引数を書かない定義に型を書いた呼び出しでは、書いた型を読み飛ばす。
+制約（`when` の後）は読み飛ばす。
+型引数を書いた値（`let made<'T> : 'T list = ...`）は、参照するたびに計算する。
+関数やクラスの中の `let` に型引数を書くと、`explicit type parameters are only allowed on the bindings of a module and on members` のエラーにする。
 
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
@@ -1808,7 +1836,7 @@ Haskell の下ろしが作る関数の記号は、基にした記号の後に `_
 構築子を作る関数の記号は、`_hs_mk_` の後に構築子の記号をつないだものである。
 構築子のタグは修飾した名前から作り、組み込みの構築子（`None`、`Some`、`Just`、`Nil` など）のタグは変えない。
 CLI は、全ての入力を構文解析し、各ファイルの公開の名前を集めて表を作ってから、各ファイルを下ろす。
-修飾しない名前は、局所の束縛、同じモジュール、`import` と `open` で持ち込んだ名前、同じパッケージや名前空間のほかのファイル、組み込みの名前の順に探す。
+F# のほかの言語では、修飾しない名前は、局所の束縛、同じモジュール、`import` と `open` で持ち込んだ名前、同じパッケージや名前空間のほかのファイル、組み込みの名前の順に探す。
 同じ強さで二つのモジュールから持ち込んだ名前を使うと `ambiguous name` のエラーに、どこにも見つからない名前は `` <行>:<列>: unresolved name `<名前>` `` のエラーになり、推測した記号は出さない。
 入力に無いモジュールを `import` や `open` で名指すと `` unknown module `<名前>` `` のエラーになる。
 ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす（Koka と F# は埋め込んだソースにも無いときだけ）。
@@ -1827,6 +1855,7 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 `default/` の修飾子を持つ定義（`default/show/println`）は、ほかに合う候補が無いときだけ選ぶ。
 既定の値を持つ引数（`precision : int = -21`）を呼び出しが与えなければ、定義したモジュールが作る既定の値の関数を呼んで渡す。
 `name = expr` の名前付き引数は `?name` と同様に通常の仮引数と既定値付き仮引数およびデータ構築子にも使え、名前付き引数を先に割り当ててから残りの位置引数を割り当て、省略した既定値フィールドも構築子の既定値関数から補う（[ADR 0076](adr/0076-koka-named-and-default-arguments.md)）。
+名前付き引数は、仮引数の順でなく、書いた順に計算する。
 局所の関数と、関数を持つ値の呼び出しでも、名前のある引数を名前で、残りを順に渡す。
 局所の関数が省ける引数を持てば、省いた引数の既定の値を、その関数の前に見える名前を使って計算する。
 局所の関数は、使う所ごとに型の変数を決める。
@@ -1880,8 +1909,84 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `std/core/types` の `cctx` 関連 `extern`（`cctx/empty`、`cctx/(++.)`、`cctx/(++)`、`@cctx-create`、`@cctx-extend`、`@cctx-compose-extend` 等）は、破壊的再利用を行わない純粋な構成適用関数として組み込み表から下ろす（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 `std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろす。
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
-ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。
+
+Koka の `with e` は、同じ塊の残りを関数にし、`e` の最後の引数として渡す（[ADR 0327](adr/0327-read-remaining-koka-expression-forms.md)）。
+`e` が呼び出しなら、その引数に足す。`e` を囲む括弧は外して見る。
+ほかの式なら、`e` の値を、残りの関数だけを引数にして呼ぶ。
+`with x <- e` と `with x = e` では、残りの関数が `x` を受け取る。`x` に書けるのは、名前か `_` だけである（ほかは `` unsupported pattern in `with` ``）。
+残りの中の `return` は、残りの関数だけから抜ける。
+
+次の形は、右の形と同じ意味である。
+
+| 形 | 同じ意味の形 |
+| --- | --- |
+| `val p = e1 in e2` | `{ val p = e1; e2 }` を塊として計算した値 |
+| 式の位置の `{ … }`（`({ … })` など） | `fn() { … }` |
+| `[p1, …, pn]` のパターン | `Cons(p1, … Cons(pn, Nil))` |
+
+`ctx e` は、`e` の中の `hole` を穴として残した値を作る。
+穴までの道の横にある引数は、`ctx` を計算するときに、書いた順に一度だけ計算する。
+値は、穴に入れる値を受け取って、穴までの構築子を作るクロージャである。同じ `ctx` を何度使っても、前の結果は変わらない。
+穴は一つだけで、構築子（組とリストの式を含む）の引数の中だけに置ける。
+欄の順でない名前つきの引数や、既定値のある欄を持つ構築子の引数には置けない。
+どれも `` `ctx` needs exactly one `hole`, under constructors only `` のエラーにし、`ctx` の外の `hole` は `` `hole` outside `ctx` `` のエラーにする。
+
+構築子のパターンは、初めに名前の無い引数を前の欄から当て、次に名前の付いた引数（`Pt(a, z = c)`）を残りの欄に当てる。
+書かなかった欄は、どの値にも合う。
+
+| 誤り | 文面 |
+| --- | --- |
+| 残った欄に無い名前 | `` `Pt` has no field `q` left to match `` |
+| 同じ欄を二度書く | `` field `x` is matched more than once `` |
+| 引数が多い | `` `Pt` has 3 fields, but 4 patterns are written `` |
+
+ハンドラーは、`with`、`handle(action) { 節 }`、関数の値になる `handler { 節 }` の三つの形で書ける（[ADR 0328](adr/0328-run-koka-finalizers-when-an-operation-does-not-resume.md)）。
+`handler { 節 }` は、`action` を受け取り、`with handler { 節 }` の下で呼ぶ関数である。
+節は次の順に走る。
+
+| 順 | 走るもの | 例外を投げたとき |
+| --- | --- | --- |
+| 1 | `initially(0)` | `finally` は走らない |
+| 2 | `val` の節の右辺。書いた順に、操作を読む回数によらず一度だけ | `finally` が走る |
+| 3 | 本体 | `finally` が走る |
+| 4 | `return` の節 | `finally` が走る |
+| 5 | `finally` | 残りの外側の後始末の後に、その例外が外へ出る |
+
+操作の節が無いハンドラーも書ける。
+二つ目の `finally` か `initially` の節は、`` a handler has more than one `finally` clause `` の形のエラーにする。
+
+操作が再開せずに抜けるとき、操作の所からそのハンドラーまでの、途中の後始末（`finally` の関数と節）は、内から外へ一度ずつ走る。
+
+| 節 | 節の本体と後始末の順 |
+| --- | --- |
+| `final ctl` | 途中の後始末の後に、節の本体 |
+| 再開しない `ctl` の枝 | 節の本体の後に、途中の後始末 |
+| 再開する前に例外を投げた `ctl` の節 | 途中の後始末の後に、その例外が外へ出る |
+| 再開しない `raw ctl` の枝 | 途中の後始末は走らない |
+
+後始末が例外を投げると、残りの後始末の後にその例外が外へ出て、`final ctl` の節の本体は走らない。
+再開した先が抜けたときの値は、抜けた操作を扱うハンドラーの、最も内側の `resume` の値になる。
+`try` は、抜けることを捕まえない。
+`fun` の節が投げた例外は、操作の所を通らずにハンドラーの外へ出るので、途中の後始末と `try` は動かない。
+
+`ctl` か `final ctl` で宣言した操作は、値を包む構築子か、抜けることを表す `Unwind` を返し、操作の所が `Unwind` を例外として投げる。
+`Unwind` は、ハンドラーを置くたびに新しく作る印を持ち、同じ印のハンドラーが受け取る。
+印は、プログラムの入口が置くハンドラーが数える。
+
+次の節は、`<行>:<列>` の付いたエラーにする。
+
+- 関数の値（`fn`、局所の関数、引数の `{ … }`、`with` の後の部分）の中の `resume`。
+- 一つの枝で、`resume` の後にもう一度 `resume` を書いた `ctl` の節。
+- `fun` か `val` で宣言した操作の、`resume` で終わらない枝を持つ節と、`final ctl` の節。
+
+埋め込んだ標準のライブラリの節は、エラーにせず、走らせた所で同じ文面を書いて止まる（`std/text/parse` の `||` など）。
+
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
+捕まえない例外は、`uncaught exception: <文面>` と改行を標準出力に書き、終了コード `1` で終わる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+どの枝にも合わない `match` と、合わない `val` と引数のパターンは、`std/core/exn` の `error-pattern` と同じ例外を投げる。
+文面は `<モジュール>(<行>,<桁>): <定義の名前>: pattern match failure` で、桁は行の始めからのバイトの数で数え、二文字に足りなければ左に空白を置く。
+`lazy match` の桁は、`match` の桁である。
+定義の名前は、照合を囲む一番内側の `fun` か `val` の名前で、後に文が続く式の文の中では `_` になる。
 `int` は常に mimoid の正確な整数（`ExactInt`）である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^32` ビットを超える計算は失敗 `6` で止まる（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
 `int` の演算は、正確な整数の演算と `__exact_*` の組み込みに下ろす。
 加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果が限りの内なら、途中の計算で限りを超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
@@ -1897,6 +2002,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 最上位の `val x = e` は、引数を持たない関数 `x` として名前を持つ。
 入口（`main`）を持つプログラムでは、入口が `main` の前に、入力の全ての `val` と、プログラムが読むライブラリの `val` の右辺を、モジュールの依存の順と宣言の順に、ちょうど一度だけ評価する。
 `val` は、入口が置く末尾で再開するハンドラーの操作で読み、入口のほかの関数は外へ公開しない。
+入口から届かない関数は、型を検査した後に除く。
 入口を持たないプログラムでは、`val` を読むたびに右辺を評価し、右辺が純粋でない `val` を読む式は `` <行>:<列>: unsupported expression `<名前>` `` のエラーになる。
 右辺が純粋とは、`fn`、ハンドラー、`with`、`var`、局所の関数を含まず、右辺の名前が全て、構築子、`True`、`False`、または同じモジュールの定義のうち効果の無い（`total` の）結果の型を宣言した関数か `extern`、同じく純粋な `val` であることである。
 
@@ -1932,8 +2038,8 @@ OCaml、F#、Idris 2、Scala 3 のフロントエンドは、入れ子のモジ�
 下ろす形は、OCaml の `module M = struct ... end` と `module M : S = struct ... end`、F# の `namespace`（一つのファイルに複数、`namespace rec`、`namespace global`）と入れ子の `module M =`、Idris 2 の `namespace N`、Scala 3 の `object` の中の `object` と `package a { ... }` である。
 入れ子のモジュールの完全な名前は、外のモジュールの完全な名前に入れ子の名前を足したもので、中の定義の記号と構築子のタグはこの名前で修飾する。
 F# の `namespace` も `module` の見出しも無いファイルは、ファイル名の語幹の先頭を大文字にした名前のモジュールになる。
-修飾しない名前は、今いるモジュールから外側のモジュールへ順に探し、内側の名前が外側の名前を隠す。
-修飾した参照 `N.f` の `N` は、今いるモジュールから外側へ順に入れ子のモジュールを探してから、上の順で探す。
+F# のほかの言語では、修飾しない名前は、今いるモジュールから外側のモジュールへ順に探し、内側の名前が外側の名前を隠す。
+F# のほかの言語では、修飾した参照 `N.f` の `N` は、今いるモジュールから外側へ順に入れ子のモジュールを探してから、上の順で探す。
 入れ子の中の `open` と `import` は、その入れ子の終わりまで効く。
 Idris 2 の同じファイルの二つの `namespace` が同じ名前を定義し、修飾せずに使うと `ambiguous name` のエラーになる。
 Idris 2 の同じファイルの、使う場所を囲まない一つの `namespace` の関数が、`interface` のメソッドと同じ名前を持つときは、使う場所の型と実装の有無で一つに決める。
@@ -2230,12 +2336,17 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 `Integral Nat` は、`Data.Nat` を import したモジュールだけで使える。
 型の変数と利用者の型の計算は実装のメソッドを呼び、数の型の計算は直接下ろす。
 `minus` の結果と、`Nat` への `cast` の結果は、負なら 0 にする。
-`strIndex` の範囲外の添字と、無限大や `NaN` から整数への `cast` は、例外を投げて止まる。
+`strIndex` の範囲外の添字、空の文字列の `strHead` と `strTail`、無限大や `NaN` から整数への `cast` は、例外を投げて止まる。
 `print` と `printLn` は、引数の型の `Show` の実装を使い、`show` と同じ文字列を出す。
 組み込みの `Show` の文字列は Idris 2 0.8.0 に合わせ、`Double` は Chez Scheme の `number->string` の形（`4.5`、`1e-4`、`1e10`、`+inf.0`、`5e-324|1`）で、`String` と `Char` は引用符とエスケープを付けて出す。
 構築子の引数の中の負の数と、引数を持つ構築子は、括弧で囲む。
 四則演算、`div`、`mod`、`++`、比較、`abs`、`negate`、`cast`、`show`、`print`、`printLn`、`length` の動きは、検査で決まった型で選ぶ。
 `length` は、`List` の要素の数か、`String` の長さになる。
+文字列は UTF-8 で持ち、長さ、添字、部分文字列は、Idris 2 と同じく文字（符号位置）の数で数える（[ADR 0321](adr/0321-count-strings-in-each-languages-units.md)）。
+添字と長さを求めるには文字列を前から読むので、`strIndex` は位置に、`length` は長さに比例する時間がかかる。
+`reverse` は `List` と `String` を、`toUpper` と `toLower` は `Char` と `String` を受け、引数の型で選ぶ。
+`toUpper` と `toLower` は、ASCII の文字だけを変える。
+`strSubstr` は負の位置と長さを 0 とみなし、`strSubstr` と `substr` は文字列の終わりを越える部分を除く。
 型が決まらないときと、その型に実装が無いときは、整数とみなさず、行と列を付けてコンパイルの誤りにする。
 文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Integer` ``、`` `cast` from `D` to `Int` is not supported `` である。
 ただし、式の形から浮動小数点数か文字列と分かる式は、その型の演算にする。
@@ -2245,9 +2356,85 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 
 下ろしかたの無い式、演算子、パターンは、使わない関数の中でも、標準ライブラリの名前空間のモジュールの中でも、コンパイルの誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
 文面は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` である。
-今は下ろせない主な形は、`[| … |]`、`!e`、範囲 `[a .. b]`、内包表記 `[e | …]`、`[> …]`、依存の組 `(a ** b)` の値、穴 `?h`、`%search`、引用、`f x | e`、本体の `with`、値としての `_` である。
+今は下ろせない主な形は、`[> …]` と穴 `?h` である。
 型だけを書く式は、実行時の値を持たないので、`()` と同じ値にする。
-この形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 66 はコンパイルできない。
+
+次の形は、型の検査の前に、Idris 2 と同じ規則で、ほかの式に書き換える（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
+
+| 形 | 書き換えた後 |
+| --- | --- |
+| `!e` | 囲む範囲の外側の `e >>= \x => …` と、`x` |
+| `[\| f x y \|]`、`N.[\| … \|]` | `pure f <*> x <*> y`。`N` があれば、`N` の `pure` と `<*>` |
+| `N.do` | `N` の `>>=` と `>>` の呼び出し。中の `[\| … \|]`、内包表記、`pure` も `N` のものを使う |
+| `[e \| x <- xs, c]` | `do { x <- xs; guard c; pure e }` |
+| `[a..b]`、`[a, b..c]`、`[a..]`、`[a, b..]` | `rangeFromTo`、`rangeFromThenTo`、`rangeFrom`、`rangeFromThen` の呼び出し |
+| `(,)`、`(x, )`、`(, y)` | 組を作る関数 |
+| `(.f.g)`、`.f.g` | `\r => r.f.g` |
+| `prefix` で宣言した演算子の `op e` | `(op) e`。結ぶ範囲は、宣言の強さで決める |
+
+`!e` を束縛する範囲は、最も内側の、`do` の一つの文、節や `case` の枝の右辺、ラムダ式の本体、`let` の本体、`if` の `then` と `else` の枝である。
+一つの範囲の `!e` は、左から右の順に、内側のものを先に束縛する。
+組み込みの `Range` の実装は、`Double` のほかの数の型と `Char` にある。型の変数の範囲は、`Range a` の制約が無ければ誤りになる。
+`Stream` が無いので、`rangeFrom` と `rangeFromThen` は、実行した所で文面を書いて失敗 `14` で止まる。
+`guard` の組み込みの実装は、`Maybe` と `List` にある。
+
+依存の組は、型の所では `DPair` の型として読み、式とパターンでは `MkDPair a b` にする。`(a ** b ** c)` は `MkDPair a (MkDPair b c)` である。
+`(x ** b)` の `x` が束縛の無い名前のときは、式の所でも型として読む。
+`fst`、`snd` と `.fst`、`.snd` は、引数の型が組か依存の組かによって、その一つめか二つめの値を取り出す。一つめの値は、実行時にも残す。
+二つめの値の型が一つめの値に依存して決まらないとき、その値のリテラルの型は決まらず、誤りになる。
+
+`with` を持つ節 `f p1 … pn with (e1) | … | (em)` は、`e1` から `em` までを左から一度ずつ求め、補助の関数を呼ぶ。
+補助の関数は、`f` の引数と、`with` の値を受け取り、内側の節を、上から順に調べる。
+
+- 左辺が `_` の内側の節は、外側の節の左辺のパターンを使う。
+- 内側の節の左辺の、関数を当てはめたパターン（`xs ++ [x]` など）は、照合しない。その変数は、`|` の後のパターンが束縛する。
+- どの節にも合わなければ、失敗 `7` で止まる。外側の関数の、後の節へは進まない。
+- `proof p` の `p` の値は、`Refl` である。
+- 内側の節の右辺の `f x1 … xn | v` は、値 `v` を渡して、補助の関数を呼ぶ。`f` の `with` の外では、誤りになる。
+- 型の中の `e` は、内側のパターンの値に置き換える。
+
+パターンの構築子の名前が、いくつもの型にあるときは、照合する値の型の構築子を選ぶ。
+いくつもの名前空間にある関数の名前は、引数の型に合うものが一つなら、それを選ぶ。
+`data View : List a -> Type` の `a` のように、型の適用に現れない型の引数が決まらないとき、その型のリテラルは、`Integer` にせず、誤りにする。
+
+式の `_` と `%search` の値は、コンパイルのときに、次の順に決める。
+
+1. 型、多重度 `0` の引数、等しさの証明は、実行のときに読まないので、値を持たない。
+2. `_` は、型の検査が一つに決めた値にする。値は、リテラル、`Nat` の `Z` と `S`、見えている変数のどれかである。`len : (n : Nat) -> Vect n Integer -> Nat` のとき、`len _ [1, 2]` の `_` は `2` になる。
+3. `%search` は、型がインターフェースの制約なら、その実装の辞書にする。
+4. `%search` は、その型を持つ見えている変数が一つだけなら、その変数にする。
+5. ほかは、位置を付けて、`` cannot determine the value of `_` `` か `` cannot determine the value of `%search` `` の誤りにする。
+
+型の中の関数の適用（`x + S y` など）は計算しないので、それが決める `_` は、誤りになる。
+暗黙の引数は、実行のときの値を持たないので、`_` と `%search` の値に選ばない。
+多重度 `0` の明示のフィールドを持つ `record` の構築子は、その引数を受け取り、値には入れない。
+
+引用は、書いた式や宣言を、`Language.Reflection.TTImp` と `Language.Reflection.TT` の構築子で作った値にする。
+値を作るには、この二つのモジュールのソースを、入力に加える。
+
+| 形 | 値の型 |
+| --- | --- |
+| `` `(e) `` | `TTImp` |
+| `` `{n} `` | `Name` |
+| `` `[ds] `` | `List Decl` |
+
+- 値は、位置の `FC` を含めて、Idris 2 0.8.0 と同じである。
+- 式は、`if` を `case` に、`do` を `>>=` と `>>` に、演算子を関数の適用に書き換えた後の形になる。
+- パターンの変数と、宣言の型の自由な小文字の名前は、`IBindVar` になる。
+- `~e` は、`e` の値をその場所に入れる。
+- 宣言は、型の宣言、`with` の無い節、`data` を引用できる。
+
+次の形が引用の中にあれば、その位置で `` unsupported expression `<規則の名前> in a quotation` `` の誤りにする。
+
+- `with` の節と、`data` のほかの種類の宣言
+- 引用、`!e`、`[> …]`、補間のある文字列、`"""` の文字列
+- `N.do` と `N.[| … |]`
+- `(* a + b)` のように、演算子の結ぶ範囲が節の外へ出るもの
+
+`Name` の `show` は、名前空間の無い名前で動く。
+名前空間のある名前と `TTImp` の `show` は、実装の無い標準の名前（`reverse` など）を呼ぶ所で止まる。
+
+下ろせない形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 22 はコンパイルできない。
 その名簿は `languages/idris2/tests/unsupported-std-files.txt` にあり、コンパイルできないファイルの集まりが名簿と等しいことと、失敗の文面が下ろしかたの無い形の誤りだけであることを、試験が確かめる（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
 試験は、`sh scripts/fetch-lang-libs.sh idris2-std` が `languages/idris2/.std-libs` に取得したソースを読み、CI では、ソースが無ければ不合格になる。
 実装の無い標準の名前（`reverse`、`sum`、`either`、`prim__` で始まる名前、`Text.Parser` の `Grammar` のほかの `<|>` など）は、コンパイルを通し、呼んだ所で `` <モジュール>: <行>:<列>: unresolved name `<名前>` `` を標準出力に出して失敗 `14` で止まる。
@@ -2320,6 +2507,24 @@ Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約�
 塊の中に置けるのは関数の型の宣言と定義と、コードを出さない宣言だけで、`data`、`record`、`interface`、実装などは下ろせない宣言として報告する。
 節の引数が宣言の型の明示の引数より少ない一つの節の定義（`sh = show`）は、残りの引数に右辺を適用する関数として下ろす。
 
+Idris 2 の、どの節にも合わない関数、`case`、パターンは、捕まえられない失敗 `7` で止まる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+`let` で束縛した名前を本体が使わなければ、その値を計算しない。
+
+Idris 2 の `Lazy t` と `Inf t` の値は、初めて使うときに一度だけ求める（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
+`Delay e` は求める前の値を作り、`Force x` とパターン `Delay p` は値を求める。入れ子の遅延の値は一段ずつ求める。
+書かない `Delay` と `Force` は、型の検査が補う。`Lazy t` を期待する所の `t` の式には `Delay` を、`t` を期待する所の `Lazy t` の値には `Force` を足し、どちらも `Lazy t` ならそのまま渡す。
+期待する型は、`if` と `case` の枝、`let` の本体、ラムダ、リスト、組、関数と構築子の引数へ渡す。`Lazy t` を期待する `if` と `case` は、条件をすぐに求め、枝だけを遅らせる。
+期待する型が何でもよい所（`printLn x` など）の `Lazy t` の値には、`Force` を足す。
+型が分からず、補うかを決められない所は、`` cannot determine the type for `Force` `` か `` `Delay` `` と標準出力に書いて止まるコードにする。
+引数の無い最上位の `Lazy t` の値は CAF にし、使う所の全てで一つの値を使う。
+Idris 2 0.8.0 との違いは、次のとおりである。
+
+- Idris 2 は、`Lazy` の引数を使うたびに求めなおす。ここでは一度だけ求めるので、`unsafePerformIO` のような式の中の副作用の回数が違う。
+- `IO` の動作は、値を求めるときに動く。`Lazy (IO t)` の引数を二度動かすプログラムは、Idris 2 では二度、ここでは一度だけ動く。
+- 型を書かない `let` で遅延の値に名前を付けると、Idris 2 はそこで値を求める。ここでは使うときに求める。
+- 求める途中で自分の値を求めると、`idris2: a lazy value needs its own value` と標準エラーに書いて、終了コード `70` で止まる。Idris 2 は止まらない。
+- `Lazy t` と `Inf t` を同じ型として扱い、`%auto_lazy off` を読み飛ばすので、Idris 2 が型の誤りにするプログラムを受けることがある。
+
 Idris 2 の `Data.IOArray` の配列は、要素を `Maybe` で持つ（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。
 `newArray` は `Nothing` で埋め、`readArray` は書いていない要素と範囲の外で `Nothing` を返し、`writeArray` は書いたかどうかの `Bool` を返す。
 `Data.IORef` の `newIORef`、`readIORef`、`writeIORef`、`modifyIORef` は、中間表現の参照のセルを作り、読み、書く。
@@ -2361,24 +2566,29 @@ F# の演算子の優先順位と結合は、F# の言語仕様の 4.4.2 の表�
 `|>`、`<|`、`>>`、`<<`、`&&&`、`|||`、`<<<`、`>>>` は、`=` や `<` と同じ一つの優先順位の左結合で、`&&` と `||` より強く、`^`、`@`、`::`、`+` より弱い。
 利用者が定義した演算子は、先頭の `.` を除いた最初の文字で優先順位が決まる（`.||` は `|>` と同じ）。
 
-F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外から見えない構築子として宣言し、節のパターン全体が能動パターンの場合だけ、定義を照合する値に当てた結果をその構築子で照合する。
+F# の `let (|A|B|) x = ...` は、`A` と `B` を、値を作る式では定義の外から見えない構築子として宣言し、節のパターン全体が能動パターンの場合だけ、定義を照合する値に当てた結果をその構築子で照合する。
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、`for`、`def` の本体の終わりにない `return`、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、中置のメソッドの呼び出し（`5 max 7`）、小数の `%`、クラスでない型（`String`、`Int`、`Any`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
+今は、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスと `enum` の本体の式の文とパターンの `val`、足りない親の構築子の引数、知らない記号の演算子（`1 :+ 2`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
 知らないメンバーは、受け手の型が分かれば `` unsupported member `<型>.<名前>` ``、分からなければ `` cannot determine the type for `<名前>` `` を、場所と共に標準出力に書いて、`__unsupported` で止まるコードにする。知らないクラスの `new` は、同じく `` unsupported class `<名前>` `` で止まる（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 `length` も、文字列、配列、`List` のどれか分からなければ、このコードにする。
 埋め込んだ Scala 3 の標準ライブラリにある下ろしかたの無い形も、エラーにせず、実行した所で同じ文面を書いて止まる。
 `try … finally` は、本体と `catch` が値を返しても例外を投げても、後始末を 1 回実行してから、その値を返すか、例外を投げなおす。
 Scala 3 の小数の定数のパターンは、等しい小数にだけ合う。
 Koka のフロントエンドは、下ろしかたの無い式、文、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` か `` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、式の `handle` と `handler`、`with` の後のハンドラーでない式（`with try fn(e) …` や `with x <- e`）、操作の節を持たない `return` の節、`finally` と `initially` の節、`val x = e` の節、`val x = e in e`、関数になる位置のブロック（`({ … })`）、`ctx`、`hole`、`_` の式、`x` と `r` と `a[i]` のほかへの代入、`[…]` のパターン、欄の名前の付いたパターンが、これに当たる。
+今は、名前つきのハンドラー、`_` の式、`x` と `r` と `a[i]` のほかへの代入、欄の名前の付いた組のパターン（`(fst = a, b)`）が、これに当たる。
 埋め込んだ Koka の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
 パターンは、その枝を調べる所で止まる。
 小数の定数のパターンは、等しい小数にだけ合う。
 Koka の `return e` は、最も内側の関数を `e` の値で終え、残りを動かさない（[ADR 0310](adr/0310-lower-early-returns-as-exits.md)）。
 無名関数、引数の `{ … }`、`while` の条件と本体、`with` の後の部分、ハンドラーの節も、それぞれ一つの関数である。
 関数の外の `return`（最上位の `val` の右辺と、引数の既定の値の中）は、`` <ファイル>:<行>:<列>: unsupported return in this position `` のエラーにする。
+Scala 3 の `return e` は、最も内側の `def` を `e` の値で終え、残りを動かさない。
+`while` と `try` の中からも抜け、`finally` は先に 1 回だけ動く。その `finally` が例外を投げれば、`return` は取り消される。
+無名関数と `lazy val` の中の `return` は、専用の値を投げて、それを作った呼び出しの `def` を終える。利用者の `catch` のうち、`Throwable` と型の無い `case` だけが、この値を捕まえて `return` を取り消す。`def` が終わった後なら、捕まえられない例外 `scala.runtime.NonLocalReturnControl` になる。
+`def` の外と `finally` の中の `return` は、Koka と同じ文面のエラーにする。
+`return` の値は、同じ行か、字下げした次の行に書く。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
 F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。
@@ -2432,6 +2642,16 @@ F# の整数の計算と変換は、.NET 8 と同じ値になる（[ADR 0312](ad
 | 配列と文字列の範囲外の添字、`a.[i] <- v` と `a.[i].X <- v` の添字、`Array.get`、`Array.set`、`Array.item` | 例外 `Index was outside the bounds of the array.` |
 | リストの範囲外の添字、`List.item`、`Seq.item` | .NET の `ArgumentException` の文面の例外 |
 
+F# の、位置や個数を受け取る関数は、集まりの外の引数に、.NET 8 と同じ文面の例外を投げる（[ADR 0329](adr/0329-stop-silent-differences-in-fsharp-ranges-and-signs.md)）。
+`Array` の `sub`、`take`、`skip`、`fill`、`blit`、`map2`、`zip`、`List` の `take`、`skip`、`map2`、`zip`、`init`、`replicate`、`chunkBySize`、`windowed`、`String` の `init`、`replicate` がこの扱いになる。
+負の個数の `Array.skip` と `List.skip` は `0` とみなし、負の個数の `Array.truncate` は空の配列を返す。
+`Array.fill` は、配列の終わりまで書いてから例外を投げる。`Array.blit` は、例外を投げるときは一つも書かず、同じ配列の重なる範囲も写す前の値を写す。
+`List.map2` は、短いほうのリストが終わるまで関数を呼んでから例外を投げる。
+.NET の `Array.sub` は位置と個数の和が 32 ビットを越えると別の例外を投げるが、このときも集まりの外の引数の文面にする。
+
+F# の項目の並びでは、項目の桁から始まり、すぐ後ろに空白の無い `+` と `-` は、新しい項目の符号である（[ADR 0329](adr/0329-stop-silent-differences-in-fsharp-ranges-and-signs.md)）。
+`x` の次の行の同じ桁に `-y` と書けば二つの項目になり、`- y` と書けば引き算になる。括弧の中と、関数などの本体の並びも同じである。
+
 浮動小数点数の変換は、aarch64 の .NET 8 の結果に合わせる。
 計算、`abs`、変換の型が推論で決まらない所は、幅を推測しない。実行すると `` <ファイル>:<行>:<列>: cannot determine the type for `<演算>` `` を出して止まる。
 
@@ -2444,10 +2664,17 @@ F# の `int "12"` などは、前後の空白と `_` を除いてから読む。
 `float` は、10 進の小数、指数、`NaN`、`Infinity` を読み、正確な値から一度だけ丸める。範囲を超える数は無限大か 0 になる。
 読めない文字列は `FormatException`、範囲の外は `OverflowException` の、.NET と同じ文面の例外を投げる。
 
-F# の `x :? T` は、`T` が `null` を値に持たないクラスで、`x` の型が `T` だと推論で決まるときだけ、真になる。
-値は実行時に型を持たないので、ほかの場合は `` unsupported type test `:? <型>` `` で始まる、位置つきの誤りにする。
-パターンの `:? T` も同じである。`try ... with` の節の全体が `:? exn` か `:? System.Exception` のときは、全ての例外を受ける。ほかの例外の型は区別できないので、誤りにする。
-`x :?> T` は、`x` の型が `T` と同じだと推論で決まるときだけ通す。ほかの場合は `` unsupported cast `:?> <型>` `` で始まる誤りにし、`downcast` は常に誤りにする。
+F# の `x :? T` と `x :?> T` は、次の場合だけ調べられる（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+
+| `x` の型 | `T` | 調べかた |
+| --- | --- | --- |
+| `exn` | `exn` か、`raise` に書ける型と `MatchFailureException` | 例外の型の名前と、その親 |
+| 入力が定義したクラス | `inherit` でつながるクラス | 値の構築子の印。親の値は、子を調べると偽になる |
+| `T` と同じ型 | `null` を値に持たないクラス | いつも真 |
+
+ほかの場合は、値の型がコンパイルのときに決まらないので、`` unsupported type test `:? <型>` `` か `` unsupported cast `:?> <型>` `` で始まる、位置つきの誤りにする。`downcast` は常に誤りにする。
+パターンの `:? T as y` は、`y` を `T` の値として束縛する。
+当たらない `:?>` は、例外 `System.InvalidCastException` を起こす。
 
 F# の `float32` は `float` で持ち、`+`、`-`、`*`、`/`、`%` と `float32` への変換のたびに、最も近い単精度の値へ丸める。ちょうど中間の値は偶数へ丸める。
 `float32` の定数は、10 進の桁から単精度へ一度だけ丸める。
@@ -2457,12 +2684,66 @@ F# の `float32` は `float` で持ち、`+`、`-`、`*`、`/`、`%` と `float3
 F# のパターンは、整数、真偽、文字、文字列、浮動小数点数の定数、`null`、変数、`_`、組、リスト、配列、構築子、`|`、`&`、`as` を値と比べる。
 浮動小数点数は IEEE 754 の等しさで比べ、`nan` はどの定数にも当たらない。`[| ... |]` は、長さが同じで、全ての要素が当たるときに当たる。
 レコード（`{ X = p }`）、名前つきのフィールド（`C(x = p)`）、バイト列（`"a"B`）、`?x`、値を計算しない `[<Literal>]`（`1 + 2` など）のパターンは、`` unsupported pattern `<パターン>` `` の位置つきの誤りにする。
-どの節にも当たらない `match` と、当たらない束縛や引数は、例外 `The match cases were incomplete` を起こす。`try ... with` のどの節にも当たらない例外は、そのまま外へ伝える。`for` は、当たらない要素を飛ばす。
+どの節にも当たらない `match` と、当たらない束縛や引数は、例外 `The match cases were incomplete` を起こす。`try ... with` のどの節にも当たらない例外は、そのまま外へ伝える。文の `for` は当たらない要素を飛ばし、内包の `for` は同じ例外を起こす。
 
 コンピュテーション式の中の `if`、`match`、`for` は、その本体も項の並びとして下ろす。`yield` の無い式では、`unit` でない値の式を `Yield` にする。型が決まらない式は誤りにする。
-項に要るメンバーがビルダーに無ければ、`` the builder has no member `<メンバー>` for this use `` の誤りにする。`while`、`try`、`match!`、`use`、`use!`、`and!` の項は誤りにする。
-`[ ... ]` と `[| ... |]` は、項が要素だけでなければ、`seq` のコンピュテーション式と同じに下ろす。`[for x in xs -> e]`、`[if c then yield e]`、`[yield! xs]` などがこれに当たる。項が要素だけのときは、`unit` の要素とほかの型の要素が混じれば誤りにする。
-`a .. b` と `a .. s .. b` は整数だけで使える。`s` が 0 なら例外を起こす。
+項に要るメンバーがビルダーに無ければ、`` the builder has no member `<メンバー>` for this use `` の誤りにする。`while` は `While`、`try` は `TryWith` と `TryFinally` のメンバーを使う。`use` の項は `seq` と内包だけで使え、`match!`、`use!`、`and!` の項は誤りにする。
+`[ ... ]` と `[| ... |]` は、項が要素だけでなければ、`seq` のコンピュテーション式と同じ書きかたの項として下ろし、その場で全ての項を計算する。`[for x in xs -> e]`、`[if c then yield e]`、`[yield! xs]` などがこれに当たる。項が要素だけのときは、`unit` の要素とほかの型の要素が混じれば誤りにする。
+
+F# の範囲 `a .. b` と `a .. s .. b` は、整数、`char`、`float`、`float32` で使える（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+端と間隔は、書いた順に一度ずつ計算する。`for i in a .. b do` はリストを作らずに数える。端が型の最大値や最小値でも、数はあふれない。
+小数の範囲の要素の数と値は、.NET 8 と同じ式で求める。`[0.0 .. 0.1 .. 0.3]` は三つの要素を持つ。
+間隔が `0` か `nan` のとき、または小数の端が `nan` のときは、`System.ArgumentException` を起こす。
+型が決まらない範囲と、`bigint` の範囲は誤りにする。
+
+`for` は、範囲、リスト、配列、文字列、`seq` を読む。文字列は UTF-16 の単位で読む。
+値の型が推論で決まらなければ、実行のときに値の種類を見分ける。どれでもない値では、`` <ファイル>:<行>:<列>: cannot iterate over this value `` を出し、失敗 `14` で止まる。
+
+F# の `seq` は、要素を読むときに、読んだ分だけ計算する（[ADR 0319](adr/0319-delay-fsharp-sequences.md) の段 1 まで）。
+リスト、配列、文字列は、`seq` を受け取る所にそのまま渡す。配列は、読むときの中身になる。
+`seq { ... }` と `Seq` の関数の結果は、構築子 `_Seq` の値で、読み始める関数を一つ持つ。二度読めば、中の計算も二度起きる。
+読む側は、一度に一つの要素を受け取り、最後まで読むか、途中でやめるときに後始末の関数を一度呼ぶ。後始末は、内側の `use` と `finally` から順に動く。
+要素を読む所で例外が起きれば、読む側に例外が届く前に、中の後始末を終える。二つの `seq` を並べて読む `Seq.zip` と `Seq.map2` では、例外を投げた側を先に後始末する。
+`seq { a .. b }` は、端と間隔を式の所で一度計算し、要素は読むときに一つずつ作る。
+自分を最後に `yield!` で呼ぶ `seq` は、段の数によらず、スタックを積まない。
+
+| `Seq` の関数 | 動き |
+| --- | --- |
+| `map`、`filter`、`take`、`collect` など、`seq` を返す関数 | 結果を読むときに、要るだけ元を読む |
+| `init`、`initInfinite` | 要素を使うまで、要素の関数を呼ばない。`length` では呼ばない |
+| `sort`、`sortBy`、`sortWith`、`rev`、`groupBy` | 結果の初めの要素を読むときに、元を全て読む |
+| `head`、`exists`、`tryFind`、`item` など | 答えが決まれば、読むのをやめる |
+| `length`、`fold`、`sum`、`toList` など | その場で最後まで読む |
+| `cache` | 読んだ要素を覚える。元が例外を投げれば、覚えた要素を捨て、次は元を初めから読む |
+
+`Seq.minBy`、`Seq.maxBy`、`Seq.average`、`Seq.countBy` は、まだ無い。
+`Seq` の関数が `seq` でない値を受け取れば、`cannot read this value as a sequence` を出し、失敗 `14` で止まる。
+`seq` を含む型の値の `%A`、`=`、`<>` と、`Seq.distinct` のように値を比べる関数は、誤りにする（段 2 で足す）。
+型の決まらない値の `=` は、値が `_Seq` か、`_Seq` を要素に持つリストなら、`` cannot compare a value of the type `seq` `` を出し、失敗 `14` で止まる。
+`_Seq` を作りうる入力 (`seq` か `Seq` の語、または波括弧と `..` を持つファイル) が一つもないプログラムには、この検査を入れない。
+
+F# の `use x = e` は、その範囲の終わりで、`x` の `Dispose` を一度だけ呼ぶ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+`System.IDisposable` を `interface ... with` で実装したクラス、その子のクラス、`{ new System.IDisposable with ... }` の値に使える。`null` には何もしない。
+二つ以上の `use` は、書いた順の逆に呼ぶ。例外が外へ伝わるときも呼び、`Dispose` が例外を起こせば、その例外に置き換わる。`using e f` も同じである。
+`Dispose` を持たない値では、範囲の終わりに `` <ファイル>:<行>:<列>: cannot dispose of this value `` を出し、失敗 `14` で止まる。
+最上位の `use` と、`async` や利用者のビルダーの中の `use` は誤りにする。
+
+F# の例外は、型の名前と文面を持つ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
+
+| 起こす式 | 型 |
+| --- | --- |
+| `failwith m`、`raise (Failure m)` | `System.Exception` |
+| `invalidArg p m` | `System.ArgumentException`。文面は `m (Parameter 'p')` |
+| `invalidOp m` | `System.InvalidOperationException` |
+| `raise (System.T(...))` | `System.T` |
+| `raise (E v)` | `exception E of ...` の宣言。文面は `E` と、`%A` の形の値である |
+| どの節にも当たらない `match` | `Microsoft.FSharp.Core.MatchFailureException` |
+| 埋め込みのライブラリと演算 | .NET 8 と同じ型と文面 |
+
+`raise` に書ける `System` の型は、`Exception`、`SystemException`、`ArgumentException`、`ArgumentNullException`、`ArgumentOutOfRangeException`、`ArithmeticException`、`DivideByZeroException`、`OverflowException`、`FormatException`、`IndexOutOfRangeException`、`InvalidCastException`、`InvalidOperationException`、`NullReferenceException`、`Collections.Generic.KeyNotFoundException` である。
+構築子の引数は、無し、文面、パラメーターの名前と文面の組だけを受け付ける。`e.Message` は文面を返し、`reraise ()` は `with` の節の中だけで使える。
+`exn` か、`exn` を含む値の `=` や `<`、`exn` の `string` と `%A` は誤りにする。`exception F = E` と、メンバーを持つ例外の宣言も誤りにする。
+どこでも受けない例外は、標準エラー出力に `Unhandled exception. <型>: <文面>` を書き、プログラムを止める。ネイティブの終了コードは `134` である。.NET が続けて書く呼び出しの列は書かない。
 
 F# の `{ r with X = v }` は、`r` を一度だけ計算し、`X` だけが違う新しいレコードを作る。レコードのフィールドの値は、書いた順に計算する。フィールドの中のフィールドを変える `{ r with A.B = v }` は誤りにする。
 `new T(...)` は、入力が定義したクラス `T` の `T(...)` と同じである。
@@ -2476,9 +2757,22 @@ F# のレコードの `mutable` のフィールドは参照のセルを持ち、
 `with get` と `set` を書いたプロパティは、読みと書きの二つのメソッドになり、`Item` のプロパティは `c.[i]` と `c.[i] <- v` で使える。
 `ref`、`!`、`:=`、`.Value` は、`contents` という `mutable` のフィールドを持つ、`FSharpCore.fs` のレコードで動く。
 
-F# の最上位の値は、ファイルごとに、書いた順に、多くても一度だけ計算する。
-入口のあるファイルは入口の関数の始めに、ほかのファイルは、そのファイルの値を初めて読むか書くときに、入れ子のモジュールの値、`static member val`、`do` を含めて全て計算する。
-どの値も参照されないファイルの値と `do` は、実行しない。
+F# の最上位の値と式は、ファイルごとに、書いた順に、多くても一度だけ計算する（[ADR 0325](adr/0325-run-fsharp-top-level-expressions-in-order.md)）。
+初めに渡したファイルは入口の始めに、ほかのファイルは、そのファイルの値を初めて読むか書くときに、入れ子のモジュールの値と式、`static member val` を含めて全て計算する。
+どの値も参照されないファイルの値と式は、実行しない。
+式の値は、`do` の有無によらず捨てる。`yield`、`return`、`do!` のように、コンピュテーション式の中だけの形は、`` unsupported declaration `SeqItem` `` の誤りにする。
+最上位の `let` の左には、`let (a, b) = e`、`let _ = e`、`let () = e` のように、パターンも書ける。`e` は一度だけ計算し、合わなければ局所の `let` と同じ例外を起こす。
+大文字で始まる名前は、入力のどれかに同じ名前の場合があれば、その場合とみなす。その場合が見えない所のパターンは、`` unsupported declaration `Binding` `` の誤りにする。
+
+入口になるのは、初めに渡したファイルの `[<EntryPoint>]` を付けた関数だけであり、返した整数が終了コードになる。
+この関数が無ければ、ファイルの値と式を計算し、終了コード `0` で終わる。属性の無い `main` は、ほかの関数と同じである。
+ほかのファイルの `[<EntryPoint>]` は、`` the entry point must be in the first input, `Main.fs` `` の誤りにする。
+
+最上位の計算が例外で終わると、そのファイルの後の宣言は実行しない。
+値を参照した所と、入口の始めでは、`System.TypeInitializationException` を起こし、その後の参照も、計算し直さずに同じ例外を起こす。
+文面は `The type initializer for '<ファイルのモジュールの名前>' threw an exception.` であり、.NET が型の名前に付けるアセンブリの名前は書かない。
+初めに渡したファイルに `[<EntryPoint>]` の関数が無いときは、元の例外をそのまま起こす。
+
 値はセルに置き、計算の途中で、まだ計算していない値を読むと、文面を書いて止まる。
 定数だけの値、関数、型の変数を持つ値は、引数の無い関数か関数のままで、読んでも計算を始めない。`let mutable` の値は、定数でもセルに置く。
 
@@ -2502,8 +2796,7 @@ F# の代入の左は、変数、`e.X`、`e.[i]`、`e.[i..j]` である。受け
 `for` で `Map` の要素を取り出す式は誤りにする。
 
 下ろす方法の無い式は `` unsupported expression `<式>` ``、宣言は `unsupported declaration` などの、位置つきの誤りにし、ほかの値に置き換えない。
-`lazy`、`assert`、`fixed`、`match!`、`use`、引用（`<@ ... @>`）、匿名レコード、部分列（`xs.[1..]`）、バイト列（`"a"B`）などがこれに当たる。
-`float` は、文字列と 64 ビットの符号なし整数に対しては誤りにする。
+`lazy`、`assert`、`fixed`、`match!`、引用（`<@ ... @>`）、匿名レコード、部分列（`xs.[1..]`）、バイト列（`"a"B`）などがこれに当たる。
 
 比較の結果は .NET と同じである。文字列は UTF-16 の符号単位の順に並べ、`compare` は最初に異なる符号単位の差か、長さの差を返す。
 `nan` を含む値の `<` などは偽になり、`compare` は `nan` を含む値にも順を付ける。
@@ -2511,12 +2804,12 @@ F# の代入の左は、変数、`e.X`、`e.[i]`、`e.[i..j]` である。受け
 推論は型の誤りを報告しない。型が決まらない所は、リテラルや注釈から分かる浮動小数点数、配列、文字列のほかは、整数として扱う。
 環境変数 `MIMOID_FSHARP_UNDETERMINED` を設定すると、型が決まらない所と原因を標準エラー出力に書く。
 
-F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、最上位の `do`、および追加の構文を下ろす（[ADR 0080](adr/0080-fsharp-types-members-ce-fsi-and-syntax.md)）。
+F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、および追加の構文を下ろす（[ADR 0080](adr/0080-fsharp-types-members-ce-fsi-and-syntax.md)）。
 列挙型と `[<Literal>]` の整数、浮動小数点数、真偽値、文字、文字列定数は、式とパターンの双方で定数の値に展開する。
 クラスと構造体は、主構築子からフィールド束縛、`do` の式、メンバーの閉包を詰めた表現を作り、インスタンスメンバー、静的メンバー、プロパティ、同じモジュールの型拡張を下ろす。
+クラスの `inherit C(...)` は、親の値と自分のフィールドを並べた値にし、親のメンバーは親の値に対して呼ぶ。親を持つクラスの `override` と、`System.IDisposable` のほかのインターフェースの実装は誤りにする（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
 オブジェクト式はメソッド名を閉包と並べた仮想テーブルの表現に下ろし、`.fsi` シグネチャファイルは同じモジュールの公開名だけを残して構築子タグの重複を防ぐ。
 コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`For` の呼び出しへ変換する。
-最上位の `do` は、そのファイルの値と一緒に実行する。
 `FSharp.hpeg` の括弧内改行演算子は、中置演算の列制約だけを緩め、引数の列制約と項の区切り制約を保つことで構文木の互換性と解析速度を維持する。
 
 Scala 3 のフロントエンドは、`class`、`abstract class`、`sealed class`、`trait`、無名クラス、`object` の継承、最上位と各本体の `val` / `var` / `lazy val` とパターン分解の `PatDef`、および本体に `def` を持つ `enum` を下ろす（[ADR 0070](adr/0070-scala3-classes-traits-and-patdef-lowering.md)）。
@@ -2535,15 +2828,69 @@ Scala 3 のパターン `x: T` は、`T` がクラス、トレイト、`case cla
 Scala 3 の標準の例外は、埋め込んだクラスのインスタンスである。`catch` のどの `case` にも合わない例外は、投げなおす。
 捕まえられなかった例外は、`Exception in thread "main" <クラスの完全な名前>: <文面>` を標準エラー出力に書き、終了コード `1` で終わる。文面が `null` なら名前だけを書き、`toString` を定義した例外はその結果を書く。スタックトレースは書かない。
 標準の例外の完全な名前は、Scala と同じく `java.lang.RuntimeException`、`java.util.NoSuchElementException`、`scala.NotImplementedError` などである。
-トップレベルか `object` の `val` を初期化する間の、捕まえられなかった例外は、エラー `9`（`UncaughtException`）で終わる。
-Scala 3 の `+`、`+=`、`==`、`!=`、`println`、`toString`、`s"…"` は、書いてある型か式の形から文字列、`Boolean`、`Char` と分かる値を、その型の値として扱う。
-型の分からない値（組、リスト、パターン、型を書いていない関数の結果を通ったもの）は、整数として扱う。
+トップレベルか `object` の `val` を初期化する間の、捕まえられなかった例外も、同じ形で書いて終わる。Scala が書く `java.lang.ExceptionInInitializerError` は付けない。
+どの `case` にも合わない `match` と関数、合わない `val` のパターンは、`scala.MatchError` を投げる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+`getMessage` は、Scala 3.5.0 と同じ `<値の文字列> (of class <クラスの名前>)` を、最初に読むときに作る。
+値の型かクラスの名前が分からなければ、読んだ所で `` cannot determine the type for `getMessage` `` を書き、失敗 `14` で止まる。
+クラスの名前が分からないのは、型引数の型の値、`Vector`、`Range`、引数の無い `enum` の `case`、名前の無いクラスと、照合の所に直接書いていない、`Int`、`Long`、`Double`、`Char`、`Boolean` だけの二つ組である。
+Scala 3 のフロントエンドは、下ろす前に全ての入力の型を推論し、演算、比較、表示を値の型で選ぶ（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
+推論は、組、`case class` の欄、`List`、`Option`、パターンの変数、無名関数、型の引数を持つ関数の結果を通った値にも、型を付ける。推論が型を決められなくても、コンパイルのエラーにはしない。
+`Int` の `+`、`-`、`*`、`/`、`<<`、`>>>` と単項の `-` は、結果を 32 ビットに丸める。シフトの数は、`Int` なら下の 5 ビット、`Long` なら下の 6 ビットを使う。
+Scala 3 の数と添字は、Java 21 で動く Scala 3.5.0 と同じ値と例外になる（[ADR 0312](adr/0312-follow-each-languages-numbers-and-bounds.md)）。
+`toByte`、`toShort`、`toChar`、`toInt`、`toLong` は、値を型の幅に切る。小数は、範囲の外なら最大値か最小値に、`NaN` は `0` にし、32 ビットより狭い型へは `Int` にしてから切る。`Int.MaxValue`、`Double.NaN` などの定数も使える。
+整数の `/` と `%` は、除数が `0` なら例外 `ArithmeticException` を投げる。使わない値の計算も投げる。
+範囲の外の添字は、配列では `ArrayIndexOutOfBoundsException`、文字列の `charAt` と `substring` では `StringIndexOutOfBoundsException`、`List` では `IndexOutOfBoundsException` を投げる。要素への代入は、右辺を計算した後、書く前に添字を調べる。文字列の添字は UTF-8 のバイトで数える。
+文字列の `toByte`、`toShort`、`toInt`、`toLong` は、符号と、BMP の十進の数字だけを読む。`toDouble` は、前後の空白、末尾の `f` と `d`、`0x` の小数、`NaN`、`Infinity` も読む。読めない文字列は `NumberFormatException` を投げ、`toIntOption` などは `None` を返す。
+`BigInt` は埋め込みライブラリのクラスで、正確な整数を持つ。四則、`%`、`/%`、シフト、比較、`pow`、`mod`、`gcd`、`abs`、`min`、`max`、`signum`、`bitLength`、`toInt`、`toLong`、`toDouble` を持ち、`BigInt` が要る所にある整数は `BigInt` に変換する。
+`Double` が要る所にある整数の型の式は、`Double` に変換する。`List(1, 2.5)` のような並びと、`if`、`match`、`try` の枝では、`Int` のリテラルを、ほかの全ての値に共通の一つの数の型にそろえる。`println(if b then 1 else 2.0)` のように `Any` を受ける所の枝は、そろえない。
+`case class`、`enum`、組、`List`、`Option` の `==` は、同じ構築子で欄が全て等しいときに真になる。`equals` を定義したクラスはその `equals` を使い、ほかのクラスと配列は同じものかどうかを調べる。
+`println`、`toString`、`s"…"`、文字列の `+` は、`P(1,a)`、`Some(a)`、`List(1, 2)`、`(1,a)`、`()`、`null` の形で書き、`toString` を定義したクラスはその結果を、例外は `<クラスの完全な名前>: <文面>` を、`case object` は名前を書く。`toString` を定義していないクラスのインスタンスを書く所では、`` unsupported member of `<クラス>` `` を書いて止まる。
+`Any`、`AnyVal`、`AnyRef`、`Matchable` の値は、値と型の情報の組にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。型の情報は、種類、型の名前、表示の関数、比較の関数を持つ。`null` は組にしない。
+合併型 `A | B` の値も、`Any` と同じ組にする。ただし、全ての候補がクラスのインスタンスなら、値が自分の型を持つので組にしない。枝や並びの要素の型が違い、共通の親の型が無ければ、`Any` として扱う。
+`Any` の値への `case x: T`、リテラル、構築子のパターンは、組の型の情報で選ぶ。`Any` の `==` は、両方が数か文字なら数の型をそろえて比べ、ほかは種類が同じときだけ中の値を比べる。
+`List[Int]` の値を `List[Any]` の所へ渡すように、作り終えた入れ物の要素や関数の引数と結果を `Any` に広げる所は、`` <ファイル>:<行>:<列>: unsupported conversion from `<型>` to `<型>` `` を書いて止まる。`Any` の `Some(1)` を `case Some(x)` で受ける所も同じである。
+型の引数の型の値と、推論が型を決められなかった値は、今は整数として計算、比較、表示する。
 両辺が文字列と分かる `<`、`<=`、`>`、`>=` は、UTF-16 の単位の番号を前から比べた順にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。片方だけが文字列と分かるときは、`` unsupported operator `<演算子>` `` のエラーにする。
 Scala 3 の値の呼び出し `v(i)` は、`v` の型で決める。配列は要素、文字列は文字、`apply` を持つクラスのインスタンスは `apply`、ほかは関数の呼び出しにする。
-Scala 3 の代入の左には、`var` の変数、`c.n`（クラスの `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
+Scala 3 の代入の左には、`var` の変数、`c.n`（クラスか `case class` の `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
+受け手、引数、右辺を、この順に一度ずつ計算する。受け手が配列か `update` を持つクラスか分からない `e(i) = v` は、`` cannot determine the type for `update` `` を書いて止まる。
+`case class` の `var` の引数と、本体の `val` と `var` は、参照のセルに置く（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。本体の欄は構築子の引数の欄の後に続く隠した欄で、パターン、`==`、表示は、これを見ない。パターンが束縛した `var` の値は、照合した時の値である。
+`e.copy(y = 3)` は、`e` と引数を書いた順に一度ずつ計算し、同じ型の新しい値を作る。元の値とは欄を共有せず、本体の初めの値の式をもう一度計算する。利用者が `copy` を定義していれば、それを呼ぶ。
+引数の無い関数の値 `() => e` は、使わない引数を一つ持つクロージャにし、呼び出しは `()` を渡す。
 `l op= r` は、`l` が `op=` を持てばその呼び出しに、持たなければ `l = l op r` にし、受け手と引数を一度だけ、`r` より先に計算する。
-ほかの左の形、`val`、`case class` の `var`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
+ほかの左の形、`val`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
+Scala 3 の `for` は、下ろす前に、構文木の上で `foreach`、`map`、`flatMap`、`withFilter` の呼び出しに書き換える（[ADR 0315](adr/0315-run-scala-for-loops-and-keep-record-updates.md)）。
+`yield` があれば最後の生成器を `map`、ほかを `flatMap` に、無ければ全てを `foreach` にする。`if` は `withFilter` に、生成器に続く値の定義は `e.map { case x @ p => d match { case y @ q => (x, y) } }` にする。
+生成器のパターンは、`case` が付くか、変数、`_`、型の付いた変数、それらの組のほかの形なら、合わない要素を先に `withFilter` で除く。
+受け手は、これらのメソッドを持てばよく、利用者のクラスでもよい。`List`、`Option`、`Either`、`Try`、配列、文字列、`Range`、`Vector` が `foreach` を持つ。
+`Range` は `a to b`、`a until b`、`r by n` で作り、要素の数を 64 ビットで数えるので、`Int` の端の値でも要素の数だけ動いて終わる。`by 0` は `IllegalArgumentException` を投げる。
+`Range` と `Vector` は、`length`、`size`、`isEmpty`、`nonEmpty`、`head`、`last`、`sum`、`map`、`flatMap`、`foreach`、`withFilter`、`toList`、添字を持つ。`Range` の `map` と `flatMap` は `Vector` を返す。`Vector` は中で `List` を持つので、添字は要素の数に比例する時間がかかる。
+`List`、`Vector`、`Range` の `==` は、どの組でも、要素を順に比べる。
+`flatMap` は、関数が `Option`、`Range`、`Vector` を返せば `List` に直してからつなぐ。関数の結果の型が分からなければ `` cannot determine the type for `flatMap` `` を、要素の型の分からない `sum` は `` cannot determine the type for `sum` `` を書いて止まる。
+名前の中置の演算子 `a f b` は、メソッドの呼び出し `a.f(b)` と同じに下ろす。
+`_` を引数に持つ関数の範囲は、`_` だけでも `_: T` だけでもない、最も内側の式（引数、括弧の中、塊の文など）である。`f(_)` は `x => f(x)` に、`f(_ * 2)` は `f(x => x * 2)` になる。
+組を一つ受ける関数が要る所の `(a, b) => e` と `_ + _` は、組の要素を引数に受ける。引数を二つ以上受ける関数が要る所の `{ case (a, b) => e }` は、引数を組にして照合する。
+`Float` は、最も近い単精度の値を 64 ビットの小数で持ち、`+`、`-`、`*`、`/`、整数と `Double` からの変換のたびに、一度だけ丸める。`Double` と混ぜた計算は `Double` になる。文字列は、単精度に読み戻せる最短の桁を、`Double` と同じ形で書く。
+`math.round` は、二つの整数の真ん中を大きいほうへ丸め、`Double` では `Long`、`Float` では `Int` を返す。
 `C.this` は、`C` のメソッドの中と、その中の無名クラスの中で、`C` のインスタンスを表す。ほかの所では `` unsupported expression `SimpleRef` `` のエラーにする。
+Scala 3 のリテラルの逃がしは `\b` `\t` `\n` `\f` `\r` `\"` `\'` `\\` と `\uHHHH`（`u` は何個でもよい）で、ほかは誤りである。`"""…"""` と `raw"…"` は読まない（[ADR 0313](adr/0313-read-every-string-escape-and-format.md)）。
+文字列の上位と下位のサロゲートの対は一つの文字にし、片方だけなら誤りにする。
+`f"…"` は、値のすぐ後の書式を読み、無ければ `%s` とする。
+
+| 変換 | 受け取る値 | 旗 |
+| --- | --- | --- |
+| `%d` | 整数、`Char`、`BigInt` | `-` `0` `+` 空白 `(` `,` |
+| `%x` `%X` `%o` | 整数、`Char`。負の数は型の幅の二の補数 | `-` `0` |
+| `%c` | `Char`、`Byte`、`Short`、`Int` | `-` |
+| `%b` | `Boolean` | `-` |
+| `%s` | 全て | `-` |
+| `%f` `%g` | 小数、整数、`Char` | `-` `0` `+` 空白 `(` `,` |
+| `%e` | 小数、整数、`Char` | `-` `0` `+` 空白 `(` |
+| `%n` `%%` | 取らない | `%%` だけが `-` |
+
+幅は `%n` のほかに、精度は小数、`%s`、`%b` に付く。小数は、最短の桁の十進数を四捨五入して丸める。幅と `%s` の精度は、UTF-16 の単位で数える。
+型の合わない値と、Scala が拒む書式は `` invalid format `<書式>` ``、Scala にあって mimoid が作らない書式（`%h`、`%S`、`#`、`%1$s` など）は `` unsupported format `<書式>` `` のコンパイルのエラーにする。
+型の分からない値の `%b`、`%f`、`%e`、`%g` と、型の分からない負の数の `%x`、`%o` は、`` cannot determine the type for `<変換>` `` を書いて止まる。
 `scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
 補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
 

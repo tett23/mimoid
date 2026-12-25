@@ -3,9 +3,10 @@
 use crate::lower::{compile_source, parse};
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc};
 use mimoid_lang_common::names::{ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv};
+use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub const EMBEDDED: &[(&str, &str)] = &[
     ("scala/Base.scala", include_str!("../lib/scala/Base.scala")),
@@ -25,6 +26,22 @@ pub const EMBEDDED: &[(&str, &str)] = &[
     ("scala/List.scala", include_str!("../lib/scala/List.scala")),
     ("scala/Math.scala", include_str!("../lib/scala/Math.scala")),
     (
+        "scala/BigInt.scala",
+        include_str!("../lib/scala/BigInt.scala"),
+    ),
+    (
+        "scala/Numbers.scala",
+        include_str!("../lib/scala/Numbers.scala"),
+    ),
+    (
+        "scala/Collections.scala",
+        include_str!("../lib/scala/Collections.scala"),
+    ),
+    (
+        "scala/Format.scala",
+        include_str!("../lib/scala/Format.scala"),
+    ),
+    (
         "scala/StringOrder.scala",
         include_str!("../lib/scala/StringOrder.scala"),
     ),
@@ -33,6 +50,7 @@ pub const EMBEDDED: &[(&str, &str)] = &[
 pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;
 
 struct ParsedLib {
+    csts: Vec<CstNode>,
     ifaces: Vec<ModuleInterface>,
     all_symbols: BTreeSet<String>,
 }
@@ -43,6 +61,7 @@ fn parsed_lib() -> Result<&'static ParsedLib, String> {
         .get_or_init(|| {
             let mut ifaces = Vec::with_capacity(EMBEDDED.len());
             let mut all_symbols = BTreeSet::new();
+            let mut csts = Vec::with_capacity(EMBEDDED.len());
             for (i, (rel, src)) in EMBEDDED.iter().enumerate() {
                 let cst = parse(src).map_err(|e| format!("stdlib {rel}: {e}"))?;
                 let mut iface =
@@ -57,8 +76,10 @@ fn parsed_lib() -> Result<&'static ParsedLib, String> {
                     }
                 }
                 ifaces.push(iface);
+                csts.push(cst);
             }
             Ok(ParsedLib {
+                csts,
                 ifaces,
                 all_symbols,
             })
@@ -94,6 +115,18 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
                         .push(n.clone());
                 }
             }
+        } else if m.path == ModulePath::from_dotted("scala") {
+            for n in &m.names {
+                let other = match n.name.as_str() {
+                    "BigInt" => "scala.math",
+                    "Range" | "Vector" => "scala.collection.immutable",
+                    _ => continue,
+                };
+                extras
+                    .entry(ModulePath::from_dotted(other))
+                    .or_default()
+                    .push(n.clone());
+            }
         } else if m.path == ModulePath::from_dotted("scala.collection.immutable") {
             for n in &m.names {
                 if n.name == "List" {
@@ -112,6 +145,11 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
             iface.modules.push(ModuleEntry::new(p, ns));
         }
     }
+}
+
+/// The syntax trees of [`EMBEDDED`], in its order.
+pub(crate) fn library_csts() -> Option<&'static [CstNode]> {
+    parsed_lib().ok().map(|lib| &lib.csts[..])
 }
 
 fn hidden_target_symbol(n: &ExportedName) -> Option<&str> {
@@ -178,14 +216,20 @@ pub fn merge_env(user_env: &NameEnv) -> NameEnv {
             });
         }
     }
-    NameEnv::from_interfaces(&ifaces)
+    NameEnv {
+        inference: user_env.inference.clone(),
+        ..NameEnv::from_interfaces(&ifaces)
+    }
 }
 
 fn compile_all_embedded(env: &NameEnv) -> Result<Vec<FrontendCoreModule>, String> {
+    let env = &NameEnv {
+        inference: Arc::new(crate::typeck::infer::infer_library(env)),
+        ..env.clone()
+    };
     let mut out = Vec::with_capacity(EMBEDDED.len());
-    for (i, (rel, src)) in EMBEDDED.iter().enumerate() {
-        let cst = parse(src).map_err(|e| format!("stdlib {rel}: {e}"))?;
-        let m = compile_source(Path::new(rel), &cst, STDLIB_INPUT_BASE + i, false, env)
+    for (i, ((rel, _), cst)) in EMBEDDED.iter().zip(&parsed_lib()?.csts).enumerate() {
+        let m = compile_source(Path::new(rel), cst, STDLIB_INPUT_BASE + i, false, env)
             .map_err(|e| format!("stdlib {rel}: {e}"))?;
         out.push(m);
     }

@@ -5,15 +5,31 @@ use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, REF,
     RESULT, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
+use crate::lower::ActiveCase;
 use crate::lower::{
-    find_first_token_kind, is_array_form, is_list_form, is_unit_form, only_child_rule,
-    operator_name,
+    exception_type, find_first_token_kind, is_array_form, is_list_form, is_unit_form,
+    only_child_rule, operator_name, type_key,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{LiteralValue, ModulePath};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::BTreeMap;
+
+/// The type of the pattern `n` when the whole of it is `:? T`.
+fn whole_type_test(n: &CstNode) -> Option<&CstNode> {
+    [
+        "PatternAnd",
+        "PatternTuple",
+        "PatternTyped",
+        "PatternCons",
+        "PatternApp",
+        "AtomicPattern",
+        "AppType",
+    ]
+    .iter()
+    .try_fold(n, |n, k| only_child_rule(n, k))
+}
 
 pub(super) fn split_path(text: &str) -> Vec<String> {
     text.split('.').map(|p| p.trim().to_owned()).collect()
@@ -69,7 +85,7 @@ impl Infer<'_> {
             .collect()
     }
 
-    /// The path of the declared type that `parts` names.
+    /// The path of the declared type that `parts` names, which end with its key (ADR 0324).
     pub(super) fn find_type(&self, parts: &[String]) -> Option<String> {
         let (name, qualifier) = parts.split_last()?;
         let modules = if qualifier.is_empty() {
@@ -91,19 +107,15 @@ impl Infer<'_> {
         let Some(name) = parts.last() else {
             return Ty::Undetermined;
         };
-        if let Some(path) = self.find_type(parts) {
+        let mut key = parts.to_vec();
+        if let Some(last) = key.last_mut() {
+            *last = type_key(name, args.len());
+        }
+        if let Some(path) = self.find_type(&key) {
             let (params, kind) = self
                 .type_def(&path)
                 .map(|d| (d.params.clone(), d.kind.clone()))
                 .unwrap_or_default();
-            let args = if args.is_empty() {
-                params.iter().map(|_| self.s.fresh()).collect()
-            } else {
-                args
-            };
-            if args.len() != params.len() {
-                return self.undetermined(node, format!("the arguments of the type `{name}`"));
-            }
             return match kind {
                 Kind::Abbreviation(t) => {
                     t.subst_vars(&params.into_iter().zip(args).collect::<BTreeMap<_, _>>())
@@ -121,6 +133,7 @@ impl Infer<'_> {
                 Ty::apps(Ty::con(con), (0..n).map(|_| self.s.fresh()).collect())
             }
             Some((con, n)) if args.len() == n => Ty::apps(Ty::con(con), args),
+            _ if exception_type(parts).is_some() => Ty::con(EXN),
             _ => self.undetermined(node, format!("the type `{}`", parts.join("."))),
         }
     }
@@ -239,11 +252,15 @@ impl Infer<'_> {
                 }
             }
             "Pattern" => {
-                if let Some(p) = n.child_rule("PatternOr") {
+                let left = n.child_rule("PatternOr");
+                if let Some(p) = left {
                     self.pattern(p, t);
                 }
                 if let Some(p) = n.child_rule("Pattern") {
-                    self.pattern(p, t);
+                    // The value that passes the test `:? T` is a `T`.
+                    let tested = left.and_then(whole_type_test).map(|t| self.annotation(t));
+                    let tested = tested.filter(|t| *t != Ty::Undetermined);
+                    self.pattern(p, tested.as_ref().unwrap_or(t));
                 }
             }
             "PatternOr" => self.alternatives(n, t),
@@ -330,8 +347,8 @@ impl Infer<'_> {
             return;
         };
         let name = head.collect_text().trim().to_owned();
-        if self.names.active_cases.contains_key(&name) {
-            return self.active_pattern(n, &name, &args, t);
+        if let Some(case) = self.names.active_case(&name) {
+            return self.active_pattern(n, &name, &case, &args, t);
         }
         let Some(ctor) = self.constructor(&split_path(&name)) else {
             let unknown = self.undetermined(head, format!("the pattern `{name}`"));
@@ -355,8 +372,15 @@ impl Infer<'_> {
 
     /// The case `name` of an active pattern (ADR 0063): the function takes the arguments and
     /// the matched value, and returns the cases, or an option when the pattern is partial.
-    fn active_pattern(&mut self, n: &CstNode, name: &str, args: &[&CstNode], t: &Ty) {
-        let case = self.names.active_cases[name].clone();
+    fn active_pattern(
+        &mut self,
+        n: &CstNode,
+        name: &str,
+        case: &ActiveCase,
+        args: &[&CstNode],
+        t: &Ty,
+    ) {
+        let name = name.rsplit('.').next().unwrap_or(name).trim();
         let mut f = match self.value(&case.fn_sym).cloned() {
             Some(scheme) => scheme.instantiate(&mut self.s),
             None => Ty::Undetermined,
@@ -495,8 +519,8 @@ impl Infer<'_> {
     /// A name in a pattern: a literal, a constructor without fields, or a variable.
     fn named_pattern(&mut self, n: &CstNode, name: &str, t: &Ty) {
         let path = split_path(name);
-        if self.names.active_cases.contains_key(name) {
-            return self.active_pattern(n, name, &[], t);
+        if let Some(case) = self.names.active_case(name) {
+            return self.active_pattern(n, name, &case, &[], t);
         }
         if let Some(ty) = self.literal(&path) {
             self.same(n, t, &ty);
@@ -511,7 +535,7 @@ impl Infer<'_> {
 
     /// The type of the literal or the enumeration case `path`.
     pub(super) fn literal(&mut self, path: &[String]) -> Option<Ty> {
-        let value = self.names.lookup_literal(path)?;
+        let value = self.names.lookup_literal(path, true)?;
         if let Some((_, qualifier)) = path.split_last()
             && let Some(p) = self.find_type(qualifier)
             && self
@@ -537,7 +561,9 @@ impl Infer<'_> {
 
     /// The type of the constructor `path`: a function of its fields, or its value.
     pub(super) fn constructor(&mut self, path: &[String]) -> Option<Ty> {
-        let (sym, ..) = self.names.resolve_ctor(path)?;
+        let Some((sym, ..)) = self.names.resolve_pattern_ctor(path) else {
+            return (path == ["Failure"]).then(|| Ty::arrow(Ty::con(STRING), Ty::con(EXN)));
+        };
         if let Some(scheme) = self.value(&sym).cloned() {
             return Some(scheme.instantiate(&mut self.s));
         }

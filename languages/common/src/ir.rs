@@ -1,6 +1,6 @@
 //! Shared `FrontendCoreModule` builder utilities across the 6 language frontends.
 
-use mimoid::builtins::UNSUPPORTED_BUILTIN;
+use mimoid::builtins::{MATCH_FAIL_BUILTIN, UNSUPPORTED_BUILTIN};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     FrontendHandler, FrontendHostEffect, FrontendRecBinding, FrontendValType,
@@ -246,6 +246,35 @@ pub fn bind(
     let_in(n.clone(), e, b)
 }
 
+/// The value of the mutable cell in the variable `cell`.
+#[must_use]
+pub fn get(cell: &str) -> FrontendExpr {
+    p1(PrimOp::RefGet, var(cell))
+}
+
+/// Puts `v` in the mutable cell in the variable `cell`.
+#[must_use]
+pub fn set(cell: &str, v: FrontendExpr) -> FrontendExpr {
+    p2(PrimOp::RefSet, var(cell), v)
+}
+
+/// `e1; e2; ...; last`.
+pub fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr {
+    es.into_iter().rev().fold(last, |acc, e| {
+        let n = f.fresh("_s");
+        let_in(n, e, acc)
+    })
+}
+
+/// A fresh mutable cell with `init`.
+pub fn cell(
+    f: &mut Fresh,
+    init: FrontendExpr,
+    body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
+) -> FrontendExpr {
+    bind(f, p1(PrimOp::RefNew, init), body)
+}
+
 #[must_use]
 pub fn if_else(cond: FrontendExpr, then_br: FrontendExpr, else_br: FrontendExpr) -> FrontendExpr {
     FrontendExpr::If {
@@ -411,19 +440,31 @@ pub fn resume_expr(val: FrontendExpr) -> FrontendExpr {
     FrontendExpr::Resume(Box::new(val))
 }
 
+/// Stop the program, because no pattern matches (ADR 0308). No handler of the program catches this,
+/// and `Throw` keeps the failure when the result is not used.
+#[must_use]
+pub fn match_fail() -> FrontendExpr {
+    throw_expr(FrontendExpr::BuiltinCall {
+        name: MATCH_FAIL_BUILTIN.to_owned(),
+        args: Vec::new(),
+    })
+}
+
 /// Write `msg` and stop the program, because mimoid does not implement what the program needs.
 /// No handler of the program catches this (ADR 0259).
 #[must_use]
 pub fn unsupported(fresh: &mut Fresh, msg: &str) -> FrontendExpr {
+    unsupported_text(fresh, str_lit(format!("{msg}\n")))
+}
+
+/// [`unsupported`] with a line that the program computes.
+#[must_use]
+pub fn unsupported_text(fresh: &mut Fresh, line: FrontendExpr) -> FrontendExpr {
     let stop = FrontendExpr::BuiltinCall {
         name: UNSUPPORTED_BUILTIN.to_owned(),
         args: Vec::new(),
     };
-    let_in(
-        fresh.fresh("_unsupported"),
-        rt_putstr(str_lit(format!("{msg}\n"))),
-        stop,
-    )
+    let_in(fresh.fresh("_unsupported"), rt_putstr(line), stop)
 }
 
 /// Build the function of an unimplemented external declaration (ADR 0107): it stops the program
@@ -815,6 +856,137 @@ pub fn make_list_len_fn(
             Some(var("acc")),
         ),
     )
+}
+
+/// Calls and closures in `e` of a function that `renames` has get its new name.
+pub fn rename_func_refs_map(e: &mut FrontendExpr, renames: &BTreeMap<String, String>) {
+    visit_mut(e, &mut |e| {
+        if let FrontendExpr::App { func, .. } | FrontendExpr::Closure { func, .. } = e
+            && let Some(new) = renames.get(func)
+        {
+            *func = new.clone();
+        }
+    });
+}
+
+/// Applies `f` to `e` and to every expression in it.
+pub fn visit_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut FrontendExpr)) {
+    f(e);
+    match e {
+        FrontendExpr::Var(_)
+        | FrontendExpr::IntLit(_)
+        | FrontendExpr::BoolLit(_)
+        | FrontendExpr::StrLit(_)
+        | FrontendExpr::HostOpaqueLit { .. }
+        | FrontendExpr::BigIntLit { .. }
+        | FrontendExpr::FloatLit(_)
+        | FrontendExpr::UnitLit
+        | FrontendExpr::Erased => {}
+        FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
+            visit_mut(value, f);
+            visit_mut(body, f);
+        }
+        FrontendExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                visit_mut(&mut b.value, f);
+            }
+            visit_mut(body, f);
+        }
+        FrontendExpr::Force(x) | FrontendExpr::Resume(x) | FrontendExpr::Throw(x) => {
+            visit_mut(x, f)
+        }
+        FrontendExpr::Join { body, cont, .. } => {
+            visit_mut(body, f);
+            visit_mut(cont, f);
+        }
+        FrontendExpr::Jump { args, .. }
+        | FrontendExpr::Prim { args, .. }
+        | FrontendExpr::BuiltinCall { args, .. } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::MakeCon { fields, .. } => {
+            for x in fields {
+                visit_mut(x, f);
+            }
+        }
+        FrontendExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            visit_mut(scrutinee, f);
+            for a in alts {
+                visit_mut(&mut a.body, f);
+            }
+            if let Some(d) = default {
+                visit_mut(d, f);
+            }
+        }
+        FrontendExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            visit_mut(cond, f);
+            visit_mut(then_br, f);
+            visit_mut(else_br, f);
+        }
+        FrontendExpr::App { args, .. } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::Closure { captures, .. } => {
+            for c in captures {
+                visit_mut(c, f);
+            }
+        }
+        FrontendExpr::CallClosure { closure, args, .. } => {
+            visit_mut(closure, f);
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::HostCall { args, .. } | FrontendExpr::Perform { args, .. } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            visit_mut(body, f);
+            for h in handlers {
+                visit_mut(&mut h.body, f);
+            }
+            if let Some((_, r)) = ret {
+                visit_mut(r, f);
+            }
+        }
+        FrontendExpr::Assume { body, .. } => visit_mut(body, f),
+        FrontendExpr::While { cond, body } => {
+            visit_mut(cond, f);
+            visit_mut(body, f);
+        }
+        FrontendExpr::TryCatch { body, handler, .. } => {
+            visit_mut(body, f);
+            visit_mut(handler, f);
+        }
+        FrontendExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                visit_mut(v, f);
+            }
+        }
+        FrontendExpr::RecordGet { record, .. } => visit_mut(record, f),
+        FrontendExpr::RecordSet { record, value, .. } => {
+            visit_mut(record, f);
+            visit_mut(value, f);
+        }
+    }
 }
 
 #[cfg(test)]

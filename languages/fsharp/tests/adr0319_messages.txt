@@ -1,0 +1,23 @@
+take few: <1>1 <2>2 !The input sequence has an insufficient number of elements.: tried to take 1 element past the end of the seq. Use Seq.truncate to get 3 or less elements
+take negative: !The input must be non-negative.
+count = -1 (Parameter 'count')
+init negative: !The input must be non-negative.
+count = -1 (Parameter 'count')
+skip few: made <1><2>!tried to skip The input sequence has an insufficient number of elements. 3 past the end of the seq
+head empty: !The input sequence was empty. (Parameter 'source')
+last empty: !The input sequence was empty. (Parameter 'source')
+max empty: !The input sequence was empty. (Parameter 'source')
+reduce empty: !The input sequence was empty. (Parameter 'source')
+item few: <1><2>!The input sequence has an insufficient number of elements.
+seq was short by 4 elements (Parameter 'index')
+item negative: !The input must be non-negative.
+index = -1 (Parameter 'index')
+find none: <1><2>!An index satisfying the predicate was not found in the collection.
+windowed 0: !The input must be positive.
+windowSize = 0 (Parameter 'windowSize')
+chunk 0: !The input must be positive.
+chunkSize = 0 (Parameter 'chunkSize')
+replicate -1: !Specified argument was out of the range of valid values. (Parameter 'count')
+step 0: !The step of a range cannot be zero. (Parameter 'step')
+for matches: 1 !The match cases were incomplete
+loop skips: 1 3 

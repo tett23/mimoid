@@ -3,7 +3,7 @@
 use super::choose::{Case, library};
 use super::{
     Binding, LowerCtx, TypeMemberInfo, TypedExpr, atomic_base_ident, dot_target_name, error_at,
-    setter_name, shown_text, single_index, storage_name, unsupported_expression,
+    setter_name, shown_text, single_index, storage_name, type_key, unsupported_expression,
 };
 use crate::typeck::core_of;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
@@ -93,15 +93,11 @@ enum Place {
     },
 }
 
-/// The path `base.a.b` of names, unless one of `postfixes` is another postfix.
-fn static_path(base: String, postfixes: &[&CstNode]) -> Option<Vec<String>> {
-    let mut path = vec![base];
-    for postfix in postfixes {
-        if postfix.child_rule("TypeArgsAdj").is_none() {
-            path.push(dot_target_name(postfix.child_rule("DotTarget")?));
-        }
-    }
-    Some(path)
+/// Whether each of `postfixes` is a name or the arguments of a type.
+fn is_static_path(postfixes: &[&CstNode]) -> bool {
+    postfixes
+        .iter()
+        .all(|p| p.child_rule("TypeArgsAdj").is_some() || p.child_rule("DotTarget").is_some())
 }
 
 /// The variables that a place needs, in the order in which they are computed.
@@ -193,7 +189,7 @@ impl LowerCtx {
 
     /// The constructor of the values that `ref` makes, with an item of the type `item`.
     pub(super) fn reference_case(&self, item: &Ty) -> Option<Case> {
-        let ctor = qualified_symbol(&ModulePath::from_dotted("__Ref"), "Ref");
+        let ctor = qualified_symbol(&ModulePath::from_dotted("__Ref"), &type_key("Ref", 1));
         let found = self.records_with_field("contents");
         let (_, tag, ..) = found.iter().find(|(symbol, ..)| *symbol == ctor)?;
         Some((*tag, ctor, vec![item.clone()]))
@@ -292,7 +288,8 @@ impl LowerCtx {
                 field
             }
         });
-        let body = case_expr(var(&this), vec![read], None);
+        let part = self.part_of_class(info, &this);
+        let body = case_expr(part, vec![read], None);
         let get = simple_fn(get, true, vec![this], body);
         self.funcs.borrow_mut().push(get);
         if let Some((set, ..)) = info.methods.get(&setter_name(name))
@@ -300,7 +297,8 @@ impl LowerCtx {
         {
             let [this, value] = ["_this", "_value"].map(|n| self.fresh.fresh(n));
             let write = self.in_slot(&slot, |cell| prim(PrimOp::RefSet, vec![cell, var(&value)]));
-            let body = case_expr(var(&this), vec![write], None);
+            let part = self.part_of_class(info, &this);
+            let body = case_expr(part, vec![write], None);
             let set = simple_fn(set, true, vec![this, value], body);
             self.funcs.borrow_mut().push(set);
         }
@@ -346,9 +344,9 @@ impl LowerCtx {
         Ok(Some(make_con(tag, name, values)))
     }
 
-    /// The method `name` of the type of `receiver`, when the type is known and has it.
+    /// The method `name` of the type of `receiver` or of its bases, when the type is known.
     fn method_of(&self, receiver: &TypedExpr, name: &str) -> Option<(String, usize)> {
-        let info = self.lookup_type_info(receiver.type_name.as_deref()?)?;
+        let info = self.owner_of(receiver.type_name.as_deref()?, name)?;
         let (sym, arity, _, is_static) = info.methods.get(name)?;
         (!is_static).then(|| (sym.clone(), *arity))
     }
@@ -436,7 +434,10 @@ impl LowerCtx {
                 _ => None,
             };
         }
-        let path = static_path(base, postfixes)?;
+        if !is_static_path(postfixes) {
+            return None;
+        }
+        let path = self.path_of_names(base, postfixes);
         let get = self.resolve_name(&path)?.symbol().to_owned();
         let set = self.value_setter(&path, &get)?;
         Some(Place::Value { get, set })
@@ -448,7 +449,11 @@ impl LowerCtx {
         if env.contains_key(&base) {
             return None;
         }
-        let path = static_path(base, &at.child_rules("PostFix"))?;
+        let postfixes = at.child_rules("PostFix");
+        if !is_static_path(&postfixes) {
+            return None;
+        }
+        let path = self.path_of_names(base, &postfixes);
         let (property, owner) = path.split_last()?;
         // A value of the module hides the type.
         if self

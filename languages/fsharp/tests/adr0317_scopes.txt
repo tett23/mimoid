@@ -1,0 +1,38 @@
+A a | B 9 b!9 | C c!150
+6 6 c!156
+A c! true true
+c!15
+Unable to cast object of type 'A' to type 'B'.
+open a
+open b
+body
+dispose b of D b
+dispose a of D a
+42
+open t
+dispose t of D t
+body
+fail f
+dispose f
+open 0
+dispose 0 of D 0
+zero
+open xe
+make x
+x D xe
+dispose xe of D xe
+loop 1
+object 1
+loop 2
+object 2
+open list
+between
+dispose list of D list
+[1; 2]
+open u
+D u
+dispose u of D u
+null
+object 9
+open cast
+dispose cast of D cast
