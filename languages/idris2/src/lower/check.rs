@@ -51,6 +51,13 @@ pub(super) enum Decision {
     Dicts(Vec<Dict>),
     /// A record update of the record type `record`.
     Update { record: String },
+    /// A list literal of another type than `List`: the symbols and tags of its `Nil` and `::`.
+    ListOf {
+        nil: (String, u32),
+        cons: (String, u32),
+    },
+    /// A list literal of the type named here, which has no `Nil` and `::`.
+    NoList(String),
     /// A user-defined postfix projection function `(.f)` with its dictionaries.
     PostfixFn { sym: String, dicts: Vec<Dict> },
 }
@@ -198,6 +205,8 @@ struct Tc {
     pending: Vec<Pending>,
     lit_metas: Vec<u32>,
     list_metas: Vec<u32>,
+    /// The list literals and their types.
+    list_lits: Vec<(usize, Ty)>,
     str_lit_metas: Vec<StrLitMeta>,
     decided: Vec<(usize, Decision)>,
     exprs: Vec<((usize, usize), Ty)>,
@@ -219,6 +228,7 @@ impl Tc {
             pending: Vec::new(),
             lit_metas: Vec::new(),
             list_metas: Vec::new(),
+            list_lits: Vec::new(),
             str_lit_metas: Vec::new(),
             decided: Vec::new(),
             exprs: Vec::new(),
@@ -239,6 +249,7 @@ impl Tc {
             pending: Vec::new(),
             lit_metas: Vec::new(),
             list_metas: Vec::new(),
+            list_lits: Vec::new(),
             str_lit_metas: Vec::new(),
             decided: Vec::new(),
             exprs: Vec::new(),
@@ -921,6 +932,7 @@ impl LowerCtx {
                 self.try_settle_record(tc, p, true)?;
             }
         }
+        self.decide_list_lits(tc);
         decisions.names.extend(std::mem::take(&mut tc.decided));
         let interfaces = tc.t.interfaces();
         let str_metas = std::mem::take(&mut tc.str_lit_metas);
@@ -2046,6 +2058,7 @@ impl LowerCtx {
                 if let Some(le) = node.child_rule("ListExpr") {
                     let elem = tc.fresh();
                     let lst = tc.listy(elem.clone());
+                    tc.list_lits.push((key(node), lst.clone()));
                     if unify(&mut tc.s, expected, &lst).is_err() {
                         tc.gadt_refined = true;
                     }
@@ -2089,6 +2102,32 @@ impl LowerCtx {
                 .cloned()
                 .or_else(|| builtin_ctor_type(&r.0))?;
         Some(self.inst_listy(tc, &r.0, &f))
+    }
+
+    /// The constructors of the list literals whose type is not `List`: those named `Nil` and `::`
+    /// of the type, as in Idris 2.
+    fn decide_list_lits(&mut self, tc: &mut Tc) {
+        for (key, ty) in std::mem::take(&mut tc.list_lits) {
+            let mut head = tc.s.apply(&ty);
+            while let Ty::App(f, _) = head {
+                head = *f;
+            }
+            let Ty::Con(name) = head else { continue };
+            let Some(data) = tc.t.data_defs.get(&name).filter(|_| name != "List") else {
+                continue;
+            };
+            let ctor = |n: &str, arity: usize| {
+                data.ctors
+                    .iter()
+                    .find(|c| c.name == n && c.arg_tys.len() == arity)
+                    .map(|c| (c.sym.clone(), c.tag))
+            };
+            let decision = match (ctor("Nil", 0), ctor("::", 2)) {
+                (Some(nil), Some(cons)) => Decision::ListOf { nil, cons },
+                _ => Decision::NoList(name),
+            };
+            tc.decided.push((key, decision));
+        }
     }
 
     /// Instantiate a constructor type; `Nil`/`Cons` get a defaulting container.
@@ -2867,7 +2906,11 @@ impl LowerCtx {
             for e in le.child_rules("Expr") {
                 self.tc_check(tc, e, &elem, env)?;
             }
-            return Ok(tc.listy(elem));
+            let lst = tc.listy(elem);
+            if super::plain_list(sre).is_some() {
+                tc.list_lits.push((key(sre), lst.clone()));
+            }
+            return Ok(lst);
         }
         if let Some(a) = sre.child_rule("Atom") {
             if let Some(c) = a.child_rule("Constant") {
