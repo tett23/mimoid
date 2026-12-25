@@ -1,0 +1,226 @@
+# Programs of ADR 0202 and what GHC 9.10.3 prints. The form is that of ../../adr0183/programs.txt.
+=== fixed
+import Data.Fixed
+main = do
+  print (3.75 :: Centi)
+  print (2.5 * 1.5 :: Milli, (-7.25) `div'` (2 :: Deci) :: Int, (-7.25) `mod'` (2 :: Double))
+  print (showFixed True (1.500 :: Micro))
+  print (truncate (12.9 :: Pico) :: Integer)
+--- output
+3.75
+(3.750,-4,0.75)
+"1.5"
+12
+=== calendar
+import Data.Time.Calendar
+main = do
+  let d = fromGregorian 2026 12 23
+  print d
+  print (toGregorian (addDays 100 d), diffDays d (fromGregorian 2000 1 1))
+  print (dayOfWeek d, isLeapYear 2000, gregorianMonthLength 2024 2)
+  print (addGregorianMonthsClip 2 d, addGregorianYearsRollOver 1 (fromGregorian 2024 2 29))
+  print (fromGregorianValid 2023 2 29, showGregorian d, d < addDays 1 d, [d .. addDays 2 d])
+--- output
+2026-12-23
+((2027,4,2),9853)
+(Wednesday,True,29)
+(2027-02-23,2025-03-01)
+(Nothing,"2026-12-23",True,[2026-12-23,2026-12-24,2026-12-25])
+=== clock-arithmetic
+import Data.Time.Calendar
+import Data.Time.Clock
+import Data.Time.Clock.POSIX
+import Data.Time.LocalTime
+main = do
+  let u = UTCTime (fromGregorian 2026 12 23) 3661
+  print (utcTimeToPOSIXSeconds u, addUTCTime 86400 u == UTCTime (fromGregorian 2026 12 24) 3661)
+  print (diffUTCTime (addUTCTime 90 u) u, timeToTimeOfDay 3661,midday)
+  print (utcToLocalTime (hoursToTimeZone 9) u)
+  print (timeZoneOffsetString (minutesToTimeZone 330))
+  print (posixSecondsToUTCTime 0)
+--- output
+(1797987661s,True)
+(90s,01:01:01,12:00:00)
+2026-12-23 10:01:01
+"+0530"
+1970-01-01 00:00:00 UTC
+=== format-and-parse
+import Data.Time.Calendar
+import Data.Time.Format
+import Data.Time.LocalTime
+main = do
+  let d = fromGregorian 2026 12 23
+      l = LocalTime d (TimeOfDay 10 20 30)
+  putStrLn (formatTime defaultTimeLocale "%Y-%m-%d %a %b %j" d)
+  putStrLn (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M %I%P" l)
+  print (parseTimeM True defaultTimeLocale "%Y-%m-%d" "2026-02-29" :: Maybe Day)
+  print (parseTimeM True defaultTimeLocale "%Y-%m-%d" "2024-02-29" :: Maybe Day)
+  print (parseTimeM False defaultTimeLocale "%d %b %Y" "3 Mar 2024" :: Maybe Day)
+  print (parseTimeM True defaultTimeLocale "%H:%M" "07:45" :: Maybe TimeOfDay)
+--- output
+2026-12-23 Wed Dec 357
+2026-12-23T10:20 10am
+Nothing
+Just 2024-02-29
+Nothing
+Just 07:45:00
+=== read-and-leap-second
+import Data.Time
+import Text.Read
+main = do
+  print (readMaybe "2024-02-29" :: Maybe Day)
+  print (readMaybe "2024-02-29 10:00:00 +0900" :: Maybe ZonedTime)
+  print (UTCTime (fromGregorian 2026 12 31) 86400.5)
+  print (fromGregorian 2023 2 31, fromGregorian (-5) 1 1, fromGregorian 12345 1 1)
+  print (parseTimeM False defaultTimeLocale "%Y-%m-%dT%H:%M:%S%Q%z" "2024-02-29T10:00:00.123456789012+09:00" :: Maybe ZonedTime)
+  print (formatTime defaultTimeLocale "%s %q %3Q %G-W%V-%u" (UTCTime (fromGregorian 2027 1 1) 0.25))
+--- output
+Just 2024-02-29
+Just 2024-02-29 10:00:00 +0900
+2026-12-31 23:59:60.5 UTC
+(2023-02-28,-0005-01-01,12345-01-01)
+Just 2024-02-29 10:00:00.123456789012 +0900
+"1798761600 250000000000 .250 2026-W53-5"
+=== iso8601
+import Data.Time
+import Data.Time.Format.ISO8601
+main = putStrLn (iso8601Show (UTCTime (fromGregorian 2026 12 23) 3661.5)) >> print (iso8601ParseM "2026-12-23" :: Maybe Day)
+--- output
+2026-12-23T01:01:01.5Z
+Just 2026-12-23
+=== week-and-month
+import Data.Time.Calendar
+import Data.Time.Calendar.Month
+import Data.Time.Calendar.WeekDate
+import Data.Time.Calendar.OrdinalDate
+main = do { let { d = fromGregorian 2027 1 1 }; print (toWeekDate d, toOrdinalDate d); let { YearMonth y m = dayPeriod d }; print (y, m, addMonths 14 (YearMonth 2026 12)) }
+--- output
+((2026,53,5),(2027,1))
+(2027,1,2028-02)
+=== all-days
+-- Every day of the years 1900 to 2100 (A2).
+import Data.List (foldl')
+import Data.Time.Calendar
+import Data.Time.Calendar.OrdinalDate
+import Data.Time.Calendar.WeekDate
+
+mix :: Int -> Int -> Int
+mix h x = (h * 31 + x) `mod` 1000000007
+
+main :: IO ()
+main = do
+  let days = [fromGregorian 1900 1 1 .. fromGregorian 2100 12 31]
+      step h d =
+        let (y, m, dd) = toGregorian d
+            (wy, w, wd) = toWeekDate d
+            (oy, yd) = toOrdinalDate d
+            same = fromGregorian y m dd == d && fromWeekDate wy w wd == d && fromOrdinalDate oy yd == d
+         in foldl' mix h [fromInteger y, m, dd, fromInteger wy, w, wd, fromInteger oy, yd, fromEnum same]
+  print (length days, foldl' step 7 days)
+--- output
+(73414,510486171)
+=== deepseq-every-type
+import Control.DeepSeq
+import Control.Exception
+import Data.Fixed
+import Data.Ratio
+import Data.Time
+import Data.Time.Calendar.Month
+import Data.Time.Calendar.Quarter
+import Data.Time.Clock.System
+import Data.Time.Clock.TAI
+
+-- Whether the value has a weak head normal form, and whether it has a normal form.
+check :: NFData a => String -> a -> IO ()
+check name x = do
+  whnf <- ends (x `seq` ())
+  nf <- ends (rnf x)
+  putStrLn (name ++ " " ++ show whnf ++ " " ++ show nf)
+
+ends :: () -> IO Bool
+ends u = either no (const True) <$> try (evaluate u)
+  where
+    no :: SomeException -> Bool
+    no _ = False
+
+main :: IO ()
+main = do
+  let day = fromGregorian 2026 12 25
+      bad = error "inside"
+      time = TimeOfDay 1 2 3.5
+      zone = TimeZone 540 False "JST"
+      local = LocalTime day time
+  check "Day" day >> check "Day" (ModifiedJulianDay bad)
+  check "DayOfWeek" Friday
+  check "Month" (MkMonth 5) >> check "Month" (MkMonth bad)
+  check "QuarterOfYear" Q3
+  check "Quarter" (MkQuarter 5) >> check "Quarter" (MkQuarter bad)
+  check "CalendarDiffDays" (CalendarDiffDays 1 2) >> check "CalendarDiffDays" (CalendarDiffDays 1 bad)
+  check "DiffTime" (3.25 :: DiffTime) >> check "DiffTime" (picosecondsToDiffTime bad)
+  check "NominalDiffTime" nominalDay >> check "NominalDiffTime" (secondsToNominalDiffTime bad)
+  check "UTCTime" (UTCTime day 5) >> check "UTCTime" (UTCTime day bad) >> check "UTCTime" (UTCTime bad 5)
+  check "UniversalTime" (ModJulianDate (1 % 3)) >> check "UniversalTime" (ModJulianDate bad)
+  check "AbsoluteTime" taiEpoch >> check "AbsoluteTime" (addAbsoluteTime bad taiEpoch)
+  check "SystemTime" (MkSystemTime 1 2) >> check "SystemTime" (MkSystemTime 1 bad)
+  check "TimeOfDay" time >> check "TimeOfDay" (TimeOfDay 1 2 bad)
+  check "TimeZone" zone >> check "TimeZone" (TimeZone 540 False ('J' : bad))
+  check "LocalTime" local >> check "LocalTime" (LocalTime day time { todMin = bad })
+  check "CalendarDiffTime" (CalendarDiffTime 1 2) >> check "CalendarDiffTime" (CalendarDiffTime bad 2)
+  check "ZonedTime" (ZonedTime local zone) >> check "ZonedTime" (ZonedTime local zone { timeZoneName = bad })
+  check "Fixed" (1.5 :: Milli) >> check "Fixed" (MkFixed bad :: Milli)
+  check "Ratio" (1 % 3 :: Rational) >> check "Ratio" (Just bad :: Maybe Rational)
+--- output
+Day True True
+Day False False
+DayOfWeek True True
+Month True True
+Month False False
+QuarterOfYear True True
+Quarter True True
+Quarter False False
+CalendarDiffDays True True
+CalendarDiffDays True False
+DiffTime True True
+DiffTime False False
+NominalDiffTime True True
+NominalDiffTime False False
+UTCTime True True
+UTCTime True False
+UTCTime True False
+UniversalTime True True
+UniversalTime False False
+AbsoluteTime True True
+AbsoluteTime False False
+SystemTime True True
+SystemTime False False
+TimeOfDay True True
+TimeOfDay True False
+TimeZone True True
+TimeZone True False
+LocalTime True True
+LocalTime True False
+CalendarDiffTime True True
+CalendarDiffTime True False
+ZonedTime True True
+ZonedTime True False
+Fixed True True
+Fixed False False
+Ratio True True
+Ratio True False
+=== deepseq-after-fixed
+import Control.DeepSeq
+import Data.Fixed
+import Data.Time.Clock
+
+main :: IO ()
+main = do
+  let d = secondsToDiffTime 5 + 0.25 :: DiffTime
+  print (d `deepseq` d)
+  print (force (1.5 :: Milli))
+  print (rnf (nominalDay * 2))
+  print (rnf (UTCTime (toEnum 60000) d))
+--- output
+5.25s
+1.500
+()
+()

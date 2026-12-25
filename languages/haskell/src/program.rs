@@ -275,6 +275,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/Complex.hs"),
     ),
     (
+        "Control.DeepSeq.Fixed",
+        include_str!("../lib/Control/DeepSeq/Fixed.hs"),
+    ),
+    (
         "Control.DeepSeq.Graph",
         include_str!("../lib/Control/DeepSeq/Graph.hs"),
     ),
@@ -523,6 +527,193 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
+    ("Data.Binary", include_str!("../lib/Data/Binary.hs")),
+    (
+        "Data.Binary.Builder",
+        include_str!("../lib/Data/Binary/Builder.hs"),
+    ),
+    (
+        "Data.Binary.Class",
+        include_str!("../lib/Data/Binary/Class.hs"),
+    ),
+    (
+        "Data.Binary.FloatCast",
+        include_str!("../lib/Data/Binary/FloatCast.hs"),
+    ),
+    ("Data.Binary.Get", include_str!("../lib/Data/Binary/Get.hs")),
+    (
+        "Data.Binary.Get.Internal",
+        include_str!("../lib/Data/Binary/Get/Internal.hs"),
+    ),
+    ("Data.Binary.Put", include_str!("../lib/Data/Binary/Put.hs")),
+    ("Data.Fixed", include_str!("../lib/Data/Fixed.hs")),
+    ("Data.Format", include_str!("../lib/Data/Format.hs")),
+    ("Data.Time", include_str!("../lib/Data/Time.hs")),
+    (
+        "Data.Time.Calendar",
+        include_str!("../lib/Data/Time/Calendar.hs"),
+    ),
+    (
+        "Data.Time.Calendar.CalendarDiffDays",
+        include_str!("../lib/Data/Time/Calendar/CalendarDiffDays.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Days",
+        include_str!("../lib/Data/Time/Calendar/Days.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Easter",
+        include_str!("../lib/Data/Time/Calendar/Easter.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Gregorian",
+        include_str!("../lib/Data/Time/Calendar/Gregorian.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Julian",
+        include_str!("../lib/Data/Time/Calendar/Julian.hs"),
+    ),
+    (
+        "Data.Time.Calendar.JulianYearDay",
+        include_str!("../lib/Data/Time/Calendar/JulianYearDay.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Month",
+        include_str!("../lib/Data/Time/Calendar/Month.hs"),
+    ),
+    (
+        "Data.Time.Calendar.MonthDay",
+        include_str!("../lib/Data/Time/Calendar/MonthDay.hs"),
+    ),
+    (
+        "Data.Time.Calendar.OrdinalDate",
+        include_str!("../lib/Data/Time/Calendar/OrdinalDate.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Private",
+        include_str!("../lib/Data/Time/Calendar/Private.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Quarter",
+        include_str!("../lib/Data/Time/Calendar/Quarter.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Types",
+        include_str!("../lib/Data/Time/Calendar/Types.hs"),
+    ),
+    (
+        "Data.Time.Calendar.Week",
+        include_str!("../lib/Data/Time/Calendar/Week.hs"),
+    ),
+    (
+        "Data.Time.Calendar.WeekDate",
+        include_str!("../lib/Data/Time/Calendar/WeekDate.hs"),
+    ),
+    ("Data.Time.Clock", include_str!("../lib/Data/Time/Clock.hs")),
+    (
+        "Data.Time.Clock.Internal.AbsoluteTime",
+        include_str!("../lib/Data/Time/Clock/Internal/AbsoluteTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.DiffTime",
+        include_str!("../lib/Data/Time/Clock/Internal/DiffTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.NominalDiffTime",
+        include_str!("../lib/Data/Time/Clock/Internal/NominalDiffTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.POSIXTime",
+        include_str!("../lib/Data/Time/Clock/Internal/POSIXTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.SystemTime",
+        include_str!("../lib/Data/Time/Clock/Internal/SystemTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.UniversalTime",
+        include_str!("../lib/Data/Time/Clock/Internal/UniversalTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.UTCDiff",
+        include_str!("../lib/Data/Time/Clock/Internal/UTCDiff.hs"),
+    ),
+    (
+        "Data.Time.Clock.Internal.UTCTime",
+        include_str!("../lib/Data/Time/Clock/Internal/UTCTime.hs"),
+    ),
+    (
+        "Data.Time.Clock.POSIX",
+        include_str!("../lib/Data/Time/Clock/POSIX.hs"),
+    ),
+    (
+        "Data.Time.Clock.System",
+        include_str!("../lib/Data/Time/Clock/System.hs"),
+    ),
+    (
+        "Data.Time.Clock.TAI",
+        include_str!("../lib/Data/Time/Clock/TAI.hs"),
+    ),
+    (
+        "Data.Time.Format",
+        include_str!("../lib/Data/Time/Format.hs"),
+    ),
+    (
+        "Data.Time.Format.Format.Class",
+        include_str!("../lib/Data/Time/Format/Format/Class.hs"),
+    ),
+    (
+        "Data.Time.Format.Format.Instances",
+        include_str!("../lib/Data/Time/Format/Format/Instances.hs"),
+    ),
+    (
+        "Data.Time.Format.Internal",
+        include_str!("../lib/Data/Time/Format/Internal.hs"),
+    ),
+    (
+        "Data.Time.Format.ISO8601",
+        include_str!("../lib/Data/Time/Format/ISO8601.hs"),
+    ),
+    (
+        "Data.Time.Format.Locale",
+        include_str!("../lib/Data/Time/Format/Locale.hs"),
+    ),
+    (
+        "Data.Time.Format.Parse",
+        include_str!("../lib/Data/Time/Format/Parse.hs"),
+    ),
+    (
+        "Data.Time.Format.Parse.Class",
+        include_str!("../lib/Data/Time/Format/Parse/Class.hs"),
+    ),
+    (
+        "Data.Time.Format.Parse.Instances",
+        include_str!("../lib/Data/Time/Format/Parse/Instances.hs"),
+    ),
+    (
+        "Data.Time.LocalTime",
+        include_str!("../lib/Data/Time/LocalTime.hs"),
+    ),
+    (
+        "Data.Time.LocalTime.Internal.CalendarDiffTime",
+        include_str!("../lib/Data/Time/LocalTime/Internal/CalendarDiffTime.hs"),
+    ),
+    (
+        "Data.Time.LocalTime.Internal.LocalTime",
+        include_str!("../lib/Data/Time/LocalTime/Internal/LocalTime.hs"),
+    ),
+    (
+        "Data.Time.LocalTime.Internal.TimeOfDay",
+        include_str!("../lib/Data/Time/LocalTime/Internal/TimeOfDay.hs"),
+    ),
+    (
+        "Data.Time.LocalTime.Internal.TimeZone",
+        include_str!("../lib/Data/Time/LocalTime/Internal/TimeZone.hs"),
+    ),
+    (
+        "Data.Time.LocalTime.Internal.ZonedTime",
+        include_str!("../lib/Data/Time/LocalTime/Internal/ZonedTime.hs"),
+    ),
     ("Data.Complex", include_str!("../lib/Data/Complex.hs")),
     (
         "Data.Containers.ListUtils",
@@ -776,6 +967,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Posix",
         include_str!("../lib/GHC/Internal/Posix.hs"),
     ),
+    (
+        "GHC.Internal.Path",
+        include_str!("../lib/GHC/Internal/Path.hs"),
+    ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (
         "GHC.Internal.Read",
@@ -796,6 +991,18 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Read.DataSemigroup",
         include_str!("../lib/GHC/Internal/Read/DataSemigroup.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Array",
+        include_str!("../lib/GHC/Internal/Read/Array.hs"),
+    ),
+    (
+        "GHC.Internal.Read.UArray",
+        include_str!("../lib/GHC/Internal/Read/UArray.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Directory",
+        include_str!("../lib/GHC/Internal/Read/Directory.hs"),
     ),
     (
         "GHC.Internal.Read.LazyByteString",
@@ -857,6 +1064,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "System.Directory",
         include_str!("../lib/System/Directory.hs"),
+    ),
+    (
+        "System.Posix.Types",
+        include_str!("../lib/System/Posix/Types.hs"),
+    ),
+    (
+        "System.Posix.Directory",
+        include_str!("../lib/System/Posix/Directory.hs"),
     ),
     (
         "System.Environment",
@@ -1326,6 +1541,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
         "Control.DeepSeq.LazyByteString",
     ),
     ("Data.Complex", "Control.DeepSeq.Complex"),
+    ("Data.Fixed", "Control.DeepSeq.Fixed"),
     ("Data.Graph", "Control.DeepSeq.Graph"),
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
@@ -1342,6 +1558,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
 /// come with [`READ_MODULE`].
 const READ_INSTANCES: &[(&str, &str)] = &[
     ("Control.Applicative", "GHC.Internal.Read.Applicative"),
+    ("Data.Array.Base", "GHC.Internal.Read.UArray"),
     ("Data.ByteString.Internal", "GHC.Internal.Read.ByteString"),
     (
         "Data.ByteString.Lazy.Internal",
@@ -1354,6 +1571,8 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
     ("Data.Version", "GHC.Internal.Read.Version"),
+    ("GHC.Arr", "GHC.Internal.Read.Array"),
+    ("System.Directory", "GHC.Internal.Read.Directory"),
     (
         "GHC.Internal.Data.Semigroup.Internal",
         "GHC.Internal.Read.Semigroup",
@@ -1398,19 +1617,69 @@ fn may_read(source: &str) -> bool {
         .any(|word| NAMES.contains(&word) || PREFIXES.iter().any(|p| word.starts_with(p)))
 }
 
-/// The modules of [`DEEPSEQ_INSTANCES`] and [`READ_INSTANCES`] that go with the loaded modules.
+/// The modules of the classes that have modules of instances, and those modules, each after the
+/// module of its type.
+const INSTANCE_TABLES: &[(&str, &[(&str, &str)])] = &[
+    ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
+    (READ_MODULE, READ_INSTANCES),
+];
+
+/// The modules of [`INSTANCE_TABLES`] that go with the loaded modules.
 fn instance_modules(loaded: &[Loaded]) -> impl Iterator<Item = &'static str> {
     let has = |m: &str| loaded.iter().any(|l| l.name == m);
-    let tables = [
-        ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
-        (READ_MODULE, READ_INSTANCES),
-    ];
-    tables
-        .into_iter()
+    INSTANCE_TABLES
+        .iter()
         .filter(move |(class, _)| has(class))
-        .flat_map(|(_, table)| table)
+        .flat_map(|(_, table)| *table)
         .filter(move |(ty, _)| has(ty))
         .map(|(_, m)| *m)
+}
+
+/// The modules of instances that each library module needs before it. It can use an instance if
+/// its imports lead to both the class and the type. The modules that a module of instances
+/// itself imports come before that module, so they do not wait for it.
+fn library_instances(loaded: &[Loaded]) -> BTreeMap<&str, Vec<&'static str>> {
+    let imports: BTreeMap<&str, Vec<String>> = loaded
+        .iter()
+        .map(|l| (l.name.as_str(), imports_of(&l.root)))
+        .collect();
+    let reach = |start: &str| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(m) = stack.pop() {
+            for next in imports.get(m).into_iter().flatten() {
+                if seen.insert(next.as_str()) {
+                    stack.push(next);
+                }
+            }
+        }
+        seen
+    };
+    let present: Vec<_> = instance_modules(loaded).map(|m| (m, reach(m))).collect();
+    if present.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for l in loaded.iter().filter(|l| l.is_lib()) {
+        let below = reach(&l.name);
+        let needed: Vec<&'static str> = INSTANCE_TABLES
+            .iter()
+            .filter(|(class, _)| below.contains(class))
+            .flat_map(|(_, table)| *table)
+            .filter(|(ty, instances)| {
+                below.contains(ty)
+                    && *instances != l.name
+                    && present
+                        .iter()
+                        .any(|(m, below)| m == instances && !below.contains(l.name.as_str()))
+            })
+            .map(|(_, instances)| *instances)
+            .collect();
+        if !needed.is_empty() {
+            out.insert(l.name.as_str(), needed);
+        }
+    }
+    out
 }
 
 fn load_transitive_library_imports(
@@ -1807,9 +2076,16 @@ fn topo_order(
     if index.contains_key(READ_MODULE) {
         instances.push(READ_MODULE);
     }
+    let library = library_instances(loaded);
     let modules: Vec<(&str, Vec<String>)> = loaded
         .iter()
-        .map(|l| (l.name.as_str(), dependencies(l, ext, &instances)))
+        .map(|l| {
+            let mut needed = dependencies(l, ext, &instances);
+            if let Some(more) = library.get(l.name.as_str()) {
+                needed.extend(more.iter().map(|m| (*m).to_owned()));
+            }
+            (l.name.as_str(), needed)
+        })
         .collect();
     let mut done = BTreeSet::new();
     let mut visiting = BTreeSet::new();

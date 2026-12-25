@@ -1,0 +1,49 @@
+#!/bin/sh
+# Compare the instructions to write and read back `[(Int, Maybe Int)]` with 20,000 elements and
+# with 2,000 (ADR 0207 A5). Prints the ratio. It fails when 100,000 elements do not get to the end
+# with a stack of 8 MB (A6). Counts with callgrind on Linux and `time -l` on macOS.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0207.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+cat >"$dir/Main.hs" <<'HS'
+import Data.Binary
+import qualified Data.ByteString.Lazy as L
+import System.Environment (getArgs)
+
+main :: IO ()
+main = do
+  [n] <- fmap (map read) getArgs
+  let xs = [(i, if even i then Just (i * 3) else Nothing) | i <- [1 .. n]] :: [(Int, Maybe Int)]
+      bytes = encode xs
+      back = decode bytes :: [(Int, Maybe Int)]
+  print (L.length bytes, sum (map fst back), sum [x | (_, Just x) <- back])
+HS
+cargo run --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+  "$dir/Main.hs" -o "$dir/main" >&2
+
+# 8176 KB, because the limit of macOS is a little less than 8 MB.
+large=$(ulimit -s 8176 && "$dir/main" 100000)
+if [ "$large" != '(1300008,5000050000,7500150000)' ]; then
+  echo "adr0207-ratio: 100000 elements gave '$large'" >&2
+  exit 1
+fi
+
+count() {
+  if [ "$(uname)" = Darwin ]; then
+    /usr/bin/time -l "$dir/main" "$1" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+  else
+    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$dir/main" "$1" 2>&1 >/dev/null |
+      awk '/Collected :/ { print $4 }'
+  fi
+}
+before=$(count 2000)
+after=$(count 20000)
+echo "2000 -> 20000: $before -> $after" >&2
+awk -v before="$before" -v after="$after" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

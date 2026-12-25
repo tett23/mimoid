@@ -1,6 +1,6 @@
 # ADR 0205: Haskell の配列を、base と array のソースから作る
 
-Status: superseded-pending [{"part":"自分を引く配列のメモリが終わりまで返らないと仕様書に書くこと","by":["docs/adr/0209-reclaim-cyclic-lazy-values.md"],"kind":"replace"}]
+Status: superseded [{"part":"自分を引く配列のメモリが終わりまで返らないと仕様書に書くこと","by":["docs/adr/0209-reclaim-cyclic-lazy-values.md"],"kind":"replace"}]
 
 ## 文脈
 

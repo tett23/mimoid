@@ -1,0 +1,40 @@
+#!/bin/sh
+# Compare the CPU time to compile a program that uses only the calendar of `Data.Time` with that
+# of `main = print 1` (ADR 0202 A4). Prints the ratio of the medians of five runs.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0202.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+mkdir "$dir/plain" "$dir/calendar"
+echo 'main = print 1' >"$dir/plain/Main.hs"
+cat >"$dir/calendar/Main.hs" <<'HS'
+import Data.Time.Calendar
+main = print (addDays 100 (fromGregorian 2026 12 23))
+HS
+
+cargo build --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs >&2
+compiler=${CARGO_TARGET_DIR:-$repo_root/languages/haskell/target}/release/mimoid-hs
+for name in plain calendar; do "$compiler" "$dir/$name/Main.hs" -o "$dir/$name/main" >&2; done
+if [ "$("$dir/calendar/main")" != 2027-04-02 ]; then
+  echo "adr0202-calendar-ratio: the value is wrong" >&2
+  exit 1
+fi
+
+# The user and system time of a compilation, in seconds.
+seconds() {
+  { /usr/bin/time -p "$compiler" "$dir/$1/Main.hs" -o "$dir/$1/main" >/dev/null; } 2>&1 |
+    awk '/^(user|sys) / { t += $2 } END { print t }'
+}
+median() {
+  for _ in 1 2 3 4 5; do seconds "$1"; done | sort -n | sed -n 3p
+}
+plain=$(median plain)
+calendar=$(median calendar)
+echo "calendar: $plain -> $calendar" >&2
+awk -v before="$plain" -v after="$calendar" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'

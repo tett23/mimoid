@@ -1033,7 +1033,10 @@ ASCII の文字は、表を読まずに答える。
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
 | `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
+| `Data.Binary`、`Data.Binary.Get`、`Data.Binary.Put`、`Data.Binary.Builder` | binary 0.8.9.3 のソースから作り、書くバイト列は GHC と同じである（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。扱いは、この表の後に書く。 |
 | `Data.Complex` | base 4.20.2.0 のソースから作り、公開の名前を全て持つ（[ADR 0217](adr/0217-add-haskell-data-complex.md)）。式は GHC と同じで、三角関数や対数を通る値は、最後の桁が GHC と違うことがある。`Data`、`Generic`、`Generic1` のインスタンスは無い。`NFData` のインスタンスは `Control.DeepSeq.Complex` にある。 |
+| `Data.Fixed` | base 4.20.2.0 のソースから `scripts/import-time.sh` で作り、公開の名前を全て持つ（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。`Fixed` と `HasResolution` の引数の種は `Type` だけなので、`Fixed 1000` のように型の数で分解能を書くと、誤りになる。`Data` のインスタンスは無い。 |
+| `Data.Time`、`Data.Time.Calendar`、`Data.Time.Clock`、`Data.Time.LocalTime`、`Data.Time.Format` など | time 1.12.2 の 17 の公開のモジュールを、同じ名前で、そのソースから作る（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。時計と時間帯を読む関数は無い。扱いは、この表の後に書く。 |
 | `Data.Version` | base 4.20.2.0 のソースから作る（[ADR 0215](adr/0215-add-data-version-and-paths-modules.md)）。`Generic` と `IsList` のインスタンスは無い。 |
 | `Control.Category`、`Control.Arrow`、`Data.Bool`、`Data.Eq`、`Text.Show` | base 4.20 と同じ公開の名前を持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。`Arrow` は `Category` を上位のクラスに持つ。関数、`Kleisli`、`ArrowMonad` と、`Control.Applicative` の `WrappedMonad`、`WrappedArrow` は、base と同じインスタンスを持つ（[ADR 0214](adr/0214-add-the-remaining-base-instances-and-ghc-clock.md)）。`Generic`、`Generic1`、`Data` のインスタンスは無い。`Alternative IO` の `<\|>` は、`IOException` だけを捕まえて次の動作へ進む。`empty` は `user error (mzero)` を投げる。 |
 | `Text.Read`、`GHC.Read`、`Text.Read.Lex`、`Text.ParserCombinators.ReadP`、`Text.ParserCombinators.ReadPrec` | base 4.20.2.0 と同じ公開の名前を持ち、ghc-internal 9.1003.0 のソースから作る（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。扱いは、この表の後に書く。 |
@@ -1051,8 +1054,8 @@ ASCII の文字は、表を読まずに答える。
 | `Data.Text.Lazy`、`Data.Text.Internal.Lazy` | 遅延の `Text` は、空でない正格の `Text` の並びである。`defaultChunkSize` は 16,368 バイト、`smallChunkSize` は 112 バイトで、text 2.1.3 と同じである（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
 | `Data.Text.Lazy.Builder`、`Data.Text.Lazy.Builder.Int`、`Data.Text.Lazy.Builder.RealFloat` | `Builder` は、112 バイトの塊に書く。残りに入らない部品は次の塊に書き、128 バイトを超える `fromText` は写さずに一つの塊にする（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
 | `Data.Text.Read`、`Data.Text.Lazy.Read` | 数を読む。遅延の `decimal` は、text 2.1.3 と同じく、空でない入力が数字で始まらないとき、失敗ではなく 0 を返す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
-| `Data.Ix`、`GHC.Ix`、`Data.Array`、`GHC.Arr` | ghc-internal 9.1003.0 と array 0.5.8.0 のソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。公開の名前と、範囲の外の添字と与えていない要素の文面は、GHC 9.10.3 と同じである。`Ix` のインスタンスは、`Int`、`Integer`、`Natural`、`Word`、固定幅の整数、`Char`、`Bool`、`Ordering`、`GeneralCategory`、`()`、`Void`、`Proxy`、2 個から 15 個の組にある。`Solo` のインスタンスと、`Array` の `Read` のインスタンスは無い。 |
-| `Data.Array.Base`、`Data.Array.IArray`、`Data.Array.Unboxed`、`Data.Array.MArray`、`Data.Array.ST`、`Data.Array.IO`、`Data.Array.Unsafe`、`Data.Array.MArray.Safe`、`Data.Array.ST.Safe`、`Data.Array.IO.Safe`、`GHC.IOArray` | 上と同じ二つのソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`UArray`、`STUArray`、`IOUArray` の要素の型は、`Bool`、`Char`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個で、ほかの型はインスタンスが無い誤りになる。要素は、配列を作るときに求める。`UArray` の `Read` のインスタンス、`Ptr`、`FunPtr`、`StablePtr` の要素、`hGetArray`、`hPutArray`、遅延の `ST` のインスタンス、`Data.Array.Storable` は無い。`unsafeAt`、`unsafeRead`、`unsafeWrite` に範囲の外の位置を渡すと、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。`unsafeFreeze` と `unsafeThaw` は、GHC と違って、いつも配列を写す。`runSTArray` と `runSTUArray` は写さない。 |
+| `Data.Ix`、`GHC.Ix`、`Data.Array`、`GHC.Arr` | ghc-internal 9.1003.0 と array 0.5.8.0 のソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。公開の名前と、範囲の外の添字と与えていない要素の文面は、GHC 9.10.3 と同じである。`Ix` のインスタンスは、`Int`、`Integer`、`Natural`、`Word`、固定幅の整数、`Char`、`Bool`、`Ordering`、`GeneralCategory`、`()`、`Void`、`Proxy`、2 個から 15 個の組にある。`Solo` のインスタンスは、`Data.Ix` を読み込むプログラムだけが持つ。`Array` の `Read` のインスタンスは、`GHC.Internal.Read.Array` にある。 |
+| `Data.Array.Base`、`Data.Array.IArray`、`Data.Array.Unboxed`、`Data.Array.MArray`、`Data.Array.ST`、`Data.Array.IO`、`Data.Array.Unsafe`、`Data.Array.MArray.Safe`、`Data.Array.ST.Safe`、`Data.Array.IO.Safe`、`GHC.IOArray` | 上と同じ二つのソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`UArray`、`STUArray`、`IOUArray` の要素の型は、`Bool`、`Char`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個で、ほかの型はインスタンスが無い誤りになる。要素は、配列を作るときに求める。`UArray` の `Read` のインスタンスは、`GHC.Internal.Read.UArray` にある。`Ptr`、`FunPtr`、`StablePtr` の要素、`hGetArray`、`hPutArray`、遅延の `ST` のインスタンス、`Data.Array.Storable` は無い。`unsafeAt`、`unsafeRead`、`unsafeWrite` に範囲の外の位置を渡すと、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。`unsafeFreeze` と `unsafeThaw` は、GHC と違って、いつも配列を写す。`runSTArray` と `runSTUArray` は写さない。 |
 | `Data.Vector` | vector 0.13.2.0 と同じ名前と結果を持つ（[ADR 0206](adr/0206-add-haskell-data-vector.md)）。扱いは、この表の後に書く。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
@@ -1063,7 +1066,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.List.NonEmpty`、`Data.Foldable1`、`Data.Bifoldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Foldable1` のインスタンスは、`Generic` の表現の型を除き、base と同じ型にある。`NonEmpty` を返す `initsNE` と `tailsNE` は、`Data.Text`、`Data.Text.Lazy`、`Data.ByteString`、`Data.ByteString.Lazy` と、後の二つの `Char8` のモジュールにある。`Data.Graph` の `SCC` は、`NonEmpty` の代わりにリストを持つ。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `Text.Printf` | base 4.20.2.0 のソースから `scripts/import-base.sh` で作り、公開の名前とインスタンスを全て持つ（[ADR 0203](adr/0203-add-haskell-text-printf.md)）。書式の誤りは、base と同じ文面の `ErrorCall` を投げる。正格と遅延の `Text` の `PrintfArg` のインスタンスは、text と違い、`Data.Text` ではなくこのモジュールにある。`Text.Printf` を import しないプログラムは、このモジュールを読み込まない。 |
-| `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`System.Environment` が要る `getSearchPath` は、まだ無い（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
+| `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`getSearchPath` は、環境変数 `PATH` を分ける（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型である。`unsafeCoerce` と、`GHC.Exts` の演算の一覧は、この表の後に書く。 |
 
 `unsafeCoerce` と `unsafeCoerce#` は、使う場所の前後の型で動きが決まる（[ADR 0253](adr/0253-give-unsafe-coerce-a-defined-meaning.md)）。
@@ -1141,8 +1144,10 @@ ASCII の文字は、表を読まずに答える。
 `Control.DeepSeq.Internal` は、クラスと、関数と、`Prelude` の型のインスタンスを持ち、`Prelude` だけを読み込む。
 `Control.DeepSeq` は、`Control.DeepSeq.Internal` を再公開し、`Data.Int`、`Data.Word`、`Data.Array`、`Data.IORef` などの型のインスタンスを足す。
 `Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Graph` と、正格と遅延の `Text` と `ByteString`、`Vector` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
-`Foreign.C.Types` の数の型のインスタンスは、`Control.DeepSeq.CTypes` にある。
+`Foreign.C.Types` の数の型のインスタンスは `Control.DeepSeq.CTypes` に、`Fixed` のインスタンスは `Control.DeepSeq.Fixed` にある。
 これらのモジュールは、型のモジュールと `Control.DeepSeq.Internal` の両方を読み込むプログラムだけが、import が無くても読み込む。
+基本ライブラリのモジュールの import が、クラスと型の両方に届くときは、そのインスタンスのモジュールを、使うモジュールより先に処理する。
+`Read` のインスタンスだけのモジュールも、同じ順に処理する。
 `NFData` を使わないプログラムは、`Data.Map` などを使っても、これらを読み込まない。
 
 元のパッケージとの違いは次のとおりである。
@@ -1155,6 +1160,37 @@ ASCII の文字は、表を読まずに答える。
 標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
 名前はコンマで区切って並べられる。
 利用者のソースに書いたこのプラグマは、読み飛ばす。
+
+binary 0.8.9.3 の `Data.Binary` と、その `Get`、`Put`、`Builder` のモジュールは、ソースを前処理し、`scripts/binary.patch` を当てて作る（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。
+`scripts/import-binary.sh` がファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
+`Get` の結果、読んだ位置、失敗の文面と、`Put` が作るバイト列は、GHC 9.10.3 の binary と同じである。
+塊の区切りは、同じとは限らない。
+
+`Binary` のインスタンスには、`put` と `get` の両方を書く。
+GHC と違って、`deriving Generic` をした型の、中身の無い `instance Binary T` は、誤りになる。
+代わりに、`put` で欄を順に書き、`get` で同じ順に読む。
+`Data.Binary.Generic` は無い。
+
+次のものも無い。
+
+- `Data.Tree` の `Tree`、`Fingerprint`、型の実行時の表現、`Option`、`GHC.Generics` の型のインスタンス
+- `Data.Binary.Get.Internal` の `readNWith`
+
+`flush` は、塊を区切らずに何も書かない。
+`Word` と `Int` は、どの対象でも 8 バイトで書く。
+名前が `host` で終わる関数は、どの対象でもリトルエンディアンで読み書きする。
+
+time 1.12.2 の 17 の公開のモジュールは、`Data.Time`、`Data.Time.Calendar`、`Data.Time.Calendar.Easter`、`.Julian`、`.Month`、`.MonthDay`、`.OrdinalDate`、`.Quarter`、`.WeekDate`、`Data.Time.Clock`、`Data.Time.Clock.POSIX`、`.System`、`.TAI`、`Data.Time.Format`、`Data.Time.Format.ISO8601`、`.Internal`、`Data.Time.LocalTime` である（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。
+これらと `Data.Fixed` は、二つのパッケージのソースを前処理し、`scripts/time.patch` を当てて作る。
+`scripts/import-time.sh` がファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
+暦、書式、読み取り、`UTCTime` の計算の結果は、GHC 9.10.3 の time と同じである。
+次の名前は無く、使うと、名前が無い誤りになる。
+
+- 時計を読む `getCurrentTime`、`getPOSIXTime`、`getSystemTime`、`getTime_resolution`、`taiClock`
+- 時間帯を読む `getTimeZone`、`getCurrentTimeZone`、`getZonedTime`、`utcToLocalZonedTime`
+
+`Data` と `Lift` のインスタンスは無い。
+これらのモジュールは、ホストエフェクトを足さない。
 
 transformers 0.6.1.1 の 24 のモジュールは、そのソースを前処理し、`scripts/transformers.patch` を当てて作る（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。
 `scripts/import-transformers.sh` がファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
@@ -1279,7 +1315,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 `FrontendCoreModule.cafs`（`CafDecl { func, origin }`）に挙げたトップレベルの 0 引数関数は CAF として、実行（ライブラリでは `__mimoid_reset_heap` の間）ごとに高々一度だけ評価する。検証は、引数を持つもの、本体の純粋さが `MutOrHostEffect` のもの（宣言が `ReadOnlyEffect` の外部の効果の呼び出しと `Throw` は許す）、存在しないもの、重複、範囲の外の出自を拒み、バイナリ形式はフラグ `MCORE_BIN_FLAG_CAFS_V2`（`0x0200`）の後ろに表を書く。mSSA は CAF ごとに `__mimoid_caf_<func>` の入口関数（サンク関数の ABI、`InlineHint::Never`）を作り、CAF 自身の入口のほかからの参照を `SsaInst::CafRef` と `Force` に下ろす。CAF への参照は非末尾再帰の CPS 変換の呼び出しグラフに数えない。セルは参照カウントが `i32::MAX` の不滅のサンクセル（32 バイト）で、`+12` の `result_traced` は `func` の型によらず `1` とする。単一スレッドの Wasm はセルを初期値つきの静的データに置く。ネイティブは `.data` のゼロのセルを、マルチスレッドの Wasm は能動的なデータセグメントの外（マルチスレッドの管理の領域の後ろでヒープの前）のゼロのセルを、最初の参照で初期化する（マルチスレッドでは `+0` の比較交換で初期化する者を一人に決め、タグを最後に原子的に公開し、ほかのスレッドはタグが立つまで待つ）。そのため、一つの共有メモリに後からインスタンスを作っても評価済みのセルは書き直されない。`__mimoid_reset_heap` は全てのセルを初期状態（単一スレッドの Wasm は初期値、そのほかはゼロ）に戻し、評価が例外で終わったセルは `UNFORCED` に戻って次の参照で評価し直す。評価中の CAF を同じスレッドが再び強制すると、`CafDecl.origin` を出自として報告する（[ADR 0162](adr/0162-caf-global-thunk-cells.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0、`__unsupported`/0、`__reinterpret`/1）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`__unsupported` は、終端は同じだが、純粋さは `Throw` と同じ `MutOrHostEffect` とする。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
-ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。`rt_hopen` など「Haskell の入出力」の節の残りのホスト効果と、`rt_thread_fork`、`rt_thread_delay`、「Haskell の子プロセス」の節のホスト効果に届くプログラムは、ビルドの誤りにし、文面に使えない関数の名前を入れる（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
+ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。`rt_hopen` など「Haskell の入出力」の節の残りのホスト効果と、`rt_thread_fork`、`rt_thread_delay`、「Haskell の子プロセス」の節と「Haskell のディレクトリ」の節のホスト効果に届くプログラムは、ビルドの誤りにし、文面に使えない関数の名前を入れる（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown の実行形式と `Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
 実行形式の入口は、引数の無い `mimoid_entry` があればそれを、無ければ引数の無い `main` を一度だけ呼ぶ。`mimoid_entry` の値は書かず、終了コードにする。wasm32-wasip2 の `run` は、この値が `0` でなければ失敗を返す。`main` の値は標準出力に書く。`mimoid_entry` は 6 言語のフロントエンドが作る（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
@@ -2992,7 +3028,10 @@ F# の `string`、`%O`、`%A` は、値の型を使って文字列を作る。�
 | `-9` | 閉じている、または無い `Handle` である | `illegal operation` |
 | `-10` | 読むだけ、または書くだけの `Handle` である | `illegal operation` |
 | `-11` | 入力の終わり | `end of file` |
-| `-12` | 子プロセスがまだ動いている | 例外にしない |
+| `-12` | 空でない | `unsatisfied constraints` |
+| `-13` | 引数が正しくない、名前が長すぎる、またはリンクが循環している | `invalid argument` |
+| `-14` | ディレクトリでない | `inappropriate type` |
+| `-15` | 子プロセスがまだ動いている | 例外にしない |
 
 不正なバイトと、符号にできない文字の種類は `invalid argument`、知らない符号の名前の種類は `does not exist` である。
 
@@ -3016,6 +3055,53 @@ GHC と違う所は次のとおりである。
 - `Prelude` の `readFile` は遅延しない。不正なバイトの例外は、呼んだときに起きる。
 - `readFile` の三つの関数は、書くために開いているファイルも読める。
 - `String` を遅延して読む `getContents`、`interact`、`hGetContents` と、`getLine`、`hGetLine`、`isEOF`、`hSeek` などは無い。
+
+### Haskell のディレクトリ
+
+`System.Directory` は、directory 1.3.8.5 と同じ手順を、`languages/haskell/lib/System/Directory.hs` に書いたものである（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。
+`doesFileExist` と `pathIsSymbolicLink`（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）のほか、次の関数と型を持つ。
+
+| 種類 | 名前 |
+| --- | --- |
+| 調べる | `doesDirectoryExist`、`doesPathExist`、`getFileSize`、`getSymbolicLinkTarget`、`listDirectory`、`getDirectoryContents` |
+| 作る、消す | `createDirectory`、`createDirectoryIfMissing`、`createFileLink`、`createDirectoryLink`、`removeFile`、`removeDirectory`、`removeDirectoryLink`、`removeDirectoryRecursive`、`removePathForcibly` |
+| 名前を変える、写す | `renamePath`、`renameFile`、`renameDirectory`、`copyFile`、`copyPermissions` |
+| パス | `canonicalizePath`、`makeAbsolute`、`makeRelativeToCurrentDirectory`、`getCurrentDirectory`、`setCurrentDirectory`、`withCurrentDirectory` |
+| 探す | `findExecutable`、`findExecutables`、`findExecutablesInDirectories`、`findFile`、`findFiles`、`findFileWith`、`findFilesWith`、`exeExtension` |
+| 決まった場所 | `getHomeDirectory`、`getTemporaryDirectory`、`getAppUserDataDirectory`、`getUserDocumentsDirectory`、`getXdgDirectory`、`getXdgDirectoryList`、`XdgDirectory`、`XdgDirectoryList` |
+| 許可 | `Permissions`、`getPermissions`、`setPermissions` と、欄を読む、変える関数 |
+
+`System.Posix.Directory` は `createDirectory` だけを、`System.Posix.Types` は `CMode` と `FileMode` だけを持つ。
+`CMode` は、どの OS でも `Word32` を包む。
+
+ホスト効果は `languages/common/src/paths.c` にあり、OS の一つの操作だけを行う。条件を分ける処理は Haskell の側にある。
+失敗の番号は「Haskell の入出力」の節の表のとおりである。
+
+| ホスト効果 | 動作 |
+| --- | --- |
+| `rt_path_stat` | パスの種類（`1` ファイル、`2` ディレクトリ、`3` リンク）、大きさ、モードのどれかを返す |
+| `rt_path_access` | 読む、書く、動かす許可を調べる |
+| `rt_path_mkdir`、`rt_path_unlink`、`rt_path_rmdir`、`rt_path_rename`、`rt_path_chmod`、`rt_path_symlink`、`rt_chdir` | 同じ名前の OS の関数を呼ぶ |
+| `rt_path_copy` | 先と同じディレクトリに一時的なファイルを作り、書き終えてから名前を変える。先での失敗は番号から `100` を、先の親での失敗は `200` を引いて返す |
+| `rt_dir_into`、`rt_readlink_into`、`rt_realpath_into`、`rt_cwd_into`、`rt_home_into` | 結果のバイト列が入るだけの場所があれば書き、要る長さを返す |
+
+NUL を含むパスでは、ホストを呼ばずに `invalid argument` の失敗とする。
+UTF-8 でない名前は「Haskell の入出力」の節の `UTF-8//ROUNDTRIP` で文字にするので、`listDirectory` が返した名前でそのファイルを開ける。
+
+| 出力 | 動作 |
+| --- | --- |
+| C をリンクした macOS と Linux の実行形式とライブラリ | 動く |
+| C を使わない実行形式 | `doesFileExist` と `pathIsSymbolicLink` だけが動き、ほかはビルドの誤りになる |
+| `Wasi` の wasm32-wasip1、Windows | ホスト効果が `-3` を返す。`doesDirectoryExist` と `doesPathExist` は `False`、失敗を例外にする関数は `unsupported operation` の例外になる |
+| `golem_host` から読み込む wasm | ホストが渡すもの |
+
+GHC と違う所は次のとおりである。
+
+- `doesFileExist` は、普通のファイルでだけ `True` を返す。GHC は、ディレクトリでなければ `/dev/null` のような装置でも `True` を返す。
+- 環境変数 `HOME` と `TMPDIR` が空のとき、`getHomeDirectory` は利用者の一覧にある場所を、`getTemporaryDirectory` は `/tmp` を返す。GHC は空の文字列を返す。
+- 名前を変える関数とリンクを作る関数の例外は、元のパスかリンクのパスを持つ。GHC の例外はパスを持たない。
+- 例外の場所は、呼んだ関数の名前だけである。文面に OS の説明は入らない。
+- 時刻を扱う関数、`copyFileWithMetadata`、`System.Directory.OsPath` は無い。
 
 ### Haskell のスレッド
 
@@ -3107,7 +3193,6 @@ GHC と違う所は次のとおりである。
 
 - `callProcess`、`callCommand`、`system`、`rawSystem` の間に Ctrl-C を押すと、親も終わる。
 - 引数、環境変数、パスの途中に `U+0000` があると、`invalid argument` の例外になる。
-- `std_out` に `stderr` を、`std_err` に `stdout` を渡すと、二つが入れ替わる。GHC 9.10.3 では、両方が標準エラー出力になる。
 - `interruptProcessGroupOf` と `createPipeFd` は無い。
 
 ## リリース用コンパイラの配布

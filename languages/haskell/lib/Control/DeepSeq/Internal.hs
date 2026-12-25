@@ -71,6 +71,7 @@ module Control.DeepSeq.Internal (
   rnf2,
 ) where
 
+import Prelude (Ratio, denominator, numerator)
 import Prelude
 
 infixr 0 $!!
@@ -299,6 +300,15 @@ instance NFData () where rnf = rwhnf
 --
 --  @since 1.3.0.0
 instance NFData (a -> b) where rnf = rwhnf
+
+-- | Available on @base >=4.9@
+--
+-- @since 1.4.3.0
+instance NFData1 Ratio where
+  liftRnf r x = r (numerator x) `seq` r (denominator x)
+
+instance NFData a => NFData (Ratio a) where
+  rnf x = rnf (numerator x, denominator x)
 
 instance NFData a => NFData (Maybe a) where rnf = rnf1
 

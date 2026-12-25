@@ -314,7 +314,7 @@ Enum	(a ~ b) => Enum (a :~: b)	excluded proofs of type equality have no module
 Enum	(a ~~ b) => Enum (a :~~: b)	excluded proofs of type equality have no module
 Enum	Coercible a b => Enum (Coercion a b)	excluded proofs of type equality have no module
 Enum	Enum ()	have
-Enum	Enum (Fixed a)	pending 0202
+Enum	Enum (Fixed a)	have
 Enum	Enum (Proxy s)	have
 Enum	Enum (f (g a)) => Enum (Compose f g a)	have
 Enum	Enum (f a) => Enum (Alt f a)	have
@@ -437,12 +437,12 @@ Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m
 Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
 Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n, Eq o) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
 Eq	(Generic1 f, Eq (Rep1 f a)) => Eq (Generically1 f a)	pending 0221
-Eq	(Ix i, Eq e) => Eq (Array i e)	pending 0205
+Eq	(Ix i, Eq e) => Eq (Array i e)	have
 Eq	Eq ()	have
 Eq	Eq (Chan a)	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq (Coercion a b)	excluded proofs of type equality have no module
 Eq	Eq (ConstPtr a)	have
-Eq	Eq (Fixed a)	pending 0202
+Eq	Eq (Fixed a)	have
 Eq	Eq (ForeignPtr a)	have
 Eq	Eq (FunPtr a)	have
 Eq	Eq (IOArray i e)	excluded a type of the runtime, or one that mimoid does not have
@@ -763,7 +763,7 @@ Foldable	(Foldable f, Foldable g) => Foldable (f :+: g)	pending 0221
 Foldable	(Foldable f, Foldable g) => Foldable (f :.: g)	pending 0221
 Foldable	Foldable ((,) a)	have
 Foldable	Foldable (Arg a)	have
-Foldable	Foldable (Array i)	pending 0205
+Foldable	Foldable (Array i)	have
 Foldable	Foldable (Const m)	have
 Foldable	Foldable (Either a)	have
 Foldable	Foldable (K1 i c)	pending 0221
@@ -832,7 +832,7 @@ Fractional	Fractional a => Fractional (Const a b)	have
 Fractional	Fractional a => Fractional (Down a)	have
 Fractional	Fractional a => Fractional (Identity a)	have
 Fractional	Fractional a => Fractional (Op a b)	have
-Fractional	HasResolution a => Fractional (Fixed a)	pending 0202
+Fractional	HasResolution a => Fractional (Fixed a)	have
 Fractional	Integral a => Fractional (Ratio a)	pending 0188
 Fractional	RealFloat a => Fractional (Complex a)	have
 Functor	(Functor f, Functor g) => Functor (Compose f g)	have
@@ -852,7 +852,7 @@ Functor	Functor ((,,,,,) a b c d e)	have
 Functor	Functor ((,,,,,,) a b c d e f)	have
 Functor	Functor ((->) r)	have
 Functor	Functor (Arg a)	have
-Functor	Functor (Array i)	pending 0205
+Functor	Functor (Array i)	have
 Functor	Functor (Const m)	have
 Functor	Functor (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor (Control.Monad.ST.ST s)	have
@@ -905,14 +905,14 @@ GHCiSandboxIO	GHCiSandboxIO IO	pending 0197
 GHCiSandboxIO	GHCiSandboxIO NoIO	excluded a type of the runtime, or one that mimoid does not have
 HPrintfType	(PrintfArg a, HPrintfType r) => HPrintfType (a -> r)	pending 0203
 HPrintfType	(a ~ ()) => HPrintfType (IO a)	pending 0203
-HasResolution	HasResolution E0	pending 0202
-HasResolution	HasResolution E1	pending 0202
-HasResolution	HasResolution E12	pending 0202
-HasResolution	HasResolution E2	pending 0202
-HasResolution	HasResolution E3	pending 0202
-HasResolution	HasResolution E6	pending 0202
-HasResolution	HasResolution E9	pending 0202
-HasResolution	KnownNat n => HasResolution n	pending 0202
+HasResolution	HasResolution E0	have
+HasResolution	HasResolution E1	have
+HasResolution	HasResolution E12	have
+HasResolution	HasResolution E2	have
+HasResolution	HasResolution E3	have
+HasResolution	HasResolution E6	have
+HasResolution	HasResolution E9	have
+HasResolution	KnownNat n => HasResolution n	excluded Fixed takes no numbers of the types (ADR 0202)
 IODevice	IODevice GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
 Integral	Integral (f (g a)) => Integral (Compose f g a)	have
 Integral	Integral CBlkCnt	excluded mimoid has no such C type
@@ -1234,7 +1234,7 @@ Monoid	Num a => Monoid (Data.Monoid.Product a)	have
 Monoid	Num a => Monoid (Data.Monoid.Sum a)	have
 Monoid	Semigroup a => Monoid (Maybe a)	have
 Num	(Applicative f, Num a) => Num (Ap f a)	have
-Num	HasResolution a => Num (Fixed a)	pending 0202
+Num	HasResolution a => Num (Fixed a)	have
 Num	Integral a => Num (Ratio a)	pending 0188
 Num	Num (f (g a)) => Num (Compose f g a)	have
 Num	Num (f a) => Num (Alt f a)	have
@@ -1313,7 +1313,7 @@ Num	Num a => Num (Identity a)	have
 Num	Num a => Num (Op a b)	have
 Num	RealFloat a => Num (Complex a)	have
 Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	pending 0221
-Ord	(Ix i, Ord e) => Ord (Array i e)	pending 0205
+Ord	(Ix i, Ord e) => Ord (Array i e)	have
 Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Product.Product f g a)	have
 Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Sum.Sum f g a)	have
 Ord	(Ord (f p), Ord (g p)) => Ord ((:*:) f g p)	pending 0221
@@ -1337,7 +1337,7 @@ Ord	Integral a => Ord (Ratio a)	pending 0188
 Ord	Ord ()	have
 Ord	Ord (Coercion a b)	excluded proofs of type equality have no module
 Ord	Ord (ConstPtr a)	have
-Ord	Ord (Fixed a)	pending 0202
+Ord	Ord (Fixed a)	have
 Ord	Ord (ForeignPtr a)	have
 Ord	Ord (FunPtr a)	have
 Ord	Ord (Proxy s)	have
@@ -1527,7 +1527,7 @@ PrintfType	(a ~ ()) => PrintfType (IO a)	pending 0203
 PrintfType	IsChar c => PrintfType [c]	pending 0203
 RawIO	RawIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
 Read	(Integral a, Read a) => Read (Ratio a)	have
-Read	(Ix a, Read a, Read b) => Read (Array a b)	pending 0205
+Read	(Ix a, Read a, Read b) => Read (Array a b)	have
 Read	(Read (f a), Read (g a)) => Read (Data.Functor.Product.Product f g a)	have
 Read	(Read (f a), Read (g a)) => Read (Data.Functor.Sum.Sum f g a)	have
 Read	(Read (f p), Read (g p)) => Read ((:*:) f g p)	pending 0221
@@ -1551,7 +1551,7 @@ Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Re
 Read	(a ~ b) => Read (a :~: b)	excluded proofs of type equality have no module
 Read	(a ~~ b) => Read (a :~~: b)	excluded proofs of type equality have no module
 Read	Coercible a b => Read (Coercion a b)	excluded proofs of type equality have no module
-Read	HasResolution a => Read (Fixed a)	pending 0202
+Read	HasResolution a => Read (Fixed a)	have
 Read	Read ()	have
 Read	Read (Proxy t)	have
 Read	Read (U1 p)	pending 0221
@@ -1699,7 +1699,7 @@ Read2	Read a => Read2 ((,,) a)	have
 Read2	Read2 (,)	have
 Read2	Read2 Const	have
 Read2	Read2 Either	have
-Real	HasResolution a => Real (Fixed a)	pending 0202
+Real	HasResolution a => Real (Fixed a)	have
 Real	Integral a => Real (Ratio a)	pending 0188
 Real	Real (f (g a)) => Real (Compose f g a)	have
 Real	Real CBlkCnt	excluded mimoid has no such C type
@@ -1778,7 +1778,7 @@ RealFloat	RealFloat Float	have
 RealFloat	RealFloat a => RealFloat (Const a b)	have
 RealFloat	RealFloat a => RealFloat (Down a)	have
 RealFloat	RealFloat a => RealFloat (Identity a)	have
-RealFrac	HasResolution a => RealFrac (Fixed a)	pending 0202
+RealFrac	HasResolution a => RealFrac (Fixed a)	have
 RealFrac	Integral a => RealFrac (Ratio a)	pending 0188
 RealFrac	RealFrac (f (g a)) => RealFrac (Compose f g a)	have
 RealFrac	RealFrac CDouble	pending 0188
@@ -1847,7 +1847,7 @@ Semigroup	Semigroup a => Semigroup (Solo a)	have
 Semigroup	Semigroup b => Semigroup (a -> b)	have
 Semigroup	Semigroup c => Semigroup (K1 i c p)	pending 0221
 Semigroup	Semigroup p => Semigroup (Par1 p)	pending 0221
-Show	(Ix a, Show a, Show b) => Show (Array a b)	pending 0205
+Show	(Ix a, Show a, Show b) => Show (Array a b)	have
 Show	(Show (f a), Show (g a)) => Show (Data.Functor.Product.Product f g a)	have
 Show	(Show (f a), Show (g a)) => Show (Data.Functor.Sum.Sum f g a)	have
 Show	(Show (f p), Show (g p)) => Show ((:*:) f g p)	pending 0221
@@ -1868,7 +1868,7 @@ Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Sh
 Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m)	have
 Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
 Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n, Show o) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
-Show	HasResolution a => Show (Fixed a)	pending 0202
+Show	HasResolution a => Show (Fixed a)	have
 Show	Show ()	have
 Show	Show (Coercion a b)	excluded proofs of type equality have no module
 Show	Show (ConstPtr a)	have
@@ -2214,7 +2214,7 @@ Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Sum.Sum 
 Traversable	(Traversable f, Traversable g) => Traversable (f :*: g)	pending 0221
 Traversable	(Traversable f, Traversable g) => Traversable (f :+: g)	pending 0221
 Traversable	(Traversable f, Traversable g) => Traversable (f :.: g)	pending 0221
-Traversable	Ix i => Traversable (Array i)	pending 0205
+Traversable	Ix i => Traversable (Array i)	have
 Traversable	Traversable ((,) a)	have
 Traversable	Traversable (Arg a)	have
 Traversable	Traversable (Const m)	have
