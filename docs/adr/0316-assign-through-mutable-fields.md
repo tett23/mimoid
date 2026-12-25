@@ -1,6 +1,6 @@
 # ADR 0316: F#、Scala 3、Koka、Idris 2 の書き換えを、別名からも見えるようにする
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"6 節の、最上位に直に書いた F# の式を誤りのままにする部分","by":["docs/adr/0325-run-fsharp-top-level-expressions-in-order.md"],"kind":"replace"},{"part":"6 節の、初期化の関数の印に「失敗」を足すこと","by":["docs/adr/0325-run-fsharp-top-level-expressions-in-order.md"],"kind":"supplement"}]
 
 ## 文脈
 

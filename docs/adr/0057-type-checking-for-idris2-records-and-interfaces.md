@@ -1,6 +1,6 @@
 # ADR 0057: 型の検査を言語のフロントエンドの共通の部品にし、Idris 2 の `record` と `interface` を型で下ろす
 
-Status: accepted
+Status: superseded [{"part":"実装しないことの、`with` の型の精密化と `auto` の引数の探索のうち、`with` の内側の節で分かる等しさを型に当てはめることと、式の `_` と `%search` の値を決めること","by":["docs/adr/0323-lower-remaining-idris-forms.md"],"kind":"replace"}]
 
 ## 文脈
 

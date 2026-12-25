@@ -1,6 +1,6 @@
 # ADR 0284: 実行形式は入口の関数だけから始め、Scala 3 の `@main` を入口にする
 
-Status: superseded [{"part":"不変条件 I2 の表の、`main` の無い OCaml のソースを `no entry point: …` の誤りにする部分と、`tests/adr0284.rs` の OCaml の試験","by":["docs/adr/0285-run-ocaml-top-level-bindings-once.md"],"kind":"replace"}]
+Status: superseded [{"part":"不変条件 I2 の表の、`main` の無い OCaml のソースを `no entry point: …` の誤りにする部分と、`tests/adr0284.rs` の OCaml の試験","by":["docs/adr/0285-run-ocaml-top-level-bindings-once.md"],"kind":"replace"},{"part":"不変条件 I2 の表の、`main` の無い F# のソースを誤りにする部分","by":["docs/adr/0325-run-fsharp-top-level-expressions-in-order.md"],"kind":"replace"}]
 
 ## 文脈
 

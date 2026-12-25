@@ -1,6 +1,6 @@
 # ADR 0312: 整数の幅、0 での除算、範囲外の添字、文字列から数への変換を、言語ごとの決まりに合わせる
 
-Status: accepted-pending {"depends":["docs/adr/0303-infer-types-in-the-fsharp-frontend.md","docs/adr/0305-infer-types-in-the-scala-frontend.md","docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
+Status: superseded-pending {"depends":["docs/adr/0303-infer-types-in-the-fsharp-frontend.md","docs/adr/0305-infer-types-in-the-scala-frontend.md","docs/adr/0307-reject-unsupported-expressions-and-patterns.md"],"changes":[{"part":"F# の範囲外の添字を例外にする決定に、位置と個数を受け取る配列とリストの関数を足すこと","by":["docs/adr/0329-stop-silent-differences-in-fsharp-ranges-and-signs.md"],"kind":"supplement"}]}
 
 ## 文脈
 
