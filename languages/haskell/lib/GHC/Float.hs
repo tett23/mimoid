@@ -16,6 +16,7 @@ module GHC.Float
   , castFloatToWord32
   , showSignedFloat
   , floatToDigits
+  , roundTo
   ) where
 
 import GHC.Word (Word32, Word64)
@@ -86,3 +87,20 @@ showSignedFloat :: RealFloat a => (a -> ShowS) -> Int -> a -> ShowS
 showSignedFloat showPos p x
   | x < 0 || isNegativeZero x = showParen (p > 6) (showChar '-' . showPos (negate x))
   | otherwise = showPos x
+
+-- `d` digits of a number in base `base`, whose half goes to the even digit, and 1 before them
+-- if they overflow (as in ghc-internal 9.1003.0).
+roundTo :: Int -> Int -> [Int] -> (Int, [Int])
+roundTo base d is = case go d True is of
+  (0, ds) -> (0, ds)
+  (_, ds) -> (1, 1 : ds)
+  where
+    half = base `quot` 2
+    go n _ [] = (0, replicate n 0)
+    go 0 e (x : xs)
+      | x == half && e && all (== 0) xs = (0, [])
+      | otherwise = (if x >= half then 1 else 0, [])
+    go n _ (i : xs) =
+      let (c, ds) = go (n - 1) (even i) xs
+          i' = c + i
+      in if i' == base then (1, 0 : ds) else (0, i' : ds)

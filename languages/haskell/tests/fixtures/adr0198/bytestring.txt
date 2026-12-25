@@ -1,0 +1,57 @@
+(True,True,[1,3])
+(Just 2,Just 3,Nothing)
+(7,249,3)
+([3,1,2,1],255,3)
+(255,3,2)
+([7,7,7],"","A")
+([1,1,2,3]," ,dehllloorw","")
+(Just (104,"ello, world"),Just ("hello, worl",100),Nothing)
+(("hello, ","world"),("hello, ","world"),("hello",", world"))
+(["he","","o, wor","d"],[],["hell",", w","rld"])
+(["aa","b","ccc"],["abc","abd"],[])
+("hello, world, x, ","",True)
+(Just "hello, wor",Just "o, world",Nothing)
+(["abc","bc","c",""],["","a","ab","abc"],[""])
+([(97,120),(98,121)],[6,2,4,2],"bdc")
+(("ABC",Just 68),("ABCDEF",Nothing))
+"<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz"
+((1160,"ifmmp-!xpsme"),(3,"`bd"))
+(["ade","bf","c"],Nothing,Just 1)
+("abcc","bccd","ccaa")
+("ccb","","bcd")
+("dlrow ,olleh","a-b-c","a")
+("hel","rld","hello, wo")
+("","","hello, world")
+("he","d","hello, worl")
+("llo, world",("hello",", world"),("hello, world",""))
+(("owor","hell, ld"),"owor",Just 111)
+(("hello, ","world"),("","hello, world"),("hello, world",""))
+("aabbcc","ab",3)
+(119,32,True)
+(True,False,"Ahello, worldB")
+(104,100,"a")
+[True,True,False,False,False,False,True,False,False]
+(LT,"ab")
+Data.ByteString.head: empty ByteString
+Data.ByteString.last: empty ByteString
+Data.ByteString.tail: empty ByteString
+Data.ByteString.init: empty ByteString
+Data.ByteString.maximum: empty ByteString
+Data.ByteString.foldr1: empty ByteString
+Data.ByteString.index: index too large: 5, length = 4
+Data.ByteString.index: negative index: -1
+Data.ByteString.minimum: empty ByteString
+Data.ByteString.foldl1': empty ByteString
+(Just (-12,"a"),Nothing,Just (12,""))
+("a",Nothing,Just (-9223372036854775808,"z"))
+(Nothing,Nothing,Just (255," "))
+(Nothing,Just (-128,""),Nothing)
+(Just (123456789012345678901234567890123456789012345678901234567890,"x"),Just (12,""),Nothing)
+("a\187",["a","b","","c"],["a","b","c"])
+("x\ny\n","a  b",[])
+([('a','c'),('b','d')],("ac","bd"),[2,3,10])
+(("hello,"," world"),("hello,"," world"),'o')
+("a ",Just 7,"hello, world")
+(97,'\200',True)
+(("AB",[67]),("A",[]),("x","yz"))
+(100,"hello, worl","el")

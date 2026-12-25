@@ -4424,7 +4424,7 @@ impl Lw<'_> {
     }
 
     fn is_text_isstring_dict(&self, d: &Dict) -> bool {
-        self.is_isstring_dict_of(d, "Data.Text")
+        self.is_isstring_dict_of(d, "Data.Text.Internal")
     }
 
     /// Whether `d` is the instance of `IsString` that `module` declares.

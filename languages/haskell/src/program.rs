@@ -344,6 +344,18 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/ByteString/Lazy.hs"),
     ),
     (
+        "Data.ByteString.Lazy.Char8",
+        include_str!("../lib/Data/ByteString/Lazy/Char8.hs"),
+    ),
+    (
+        "Data.ByteString.Lazy.Internal",
+        include_str!("../lib/Data/ByteString/Lazy/Internal.hs"),
+    ),
+    (
+        "Data.ByteString.Short",
+        include_str!("../lib/Data/ByteString/Short.hs"),
+    ),
+    (
         "Data.ByteString.Unsafe",
         include_str!("../lib/Data/ByteString/Unsafe.hs"),
     ),
@@ -429,11 +441,40 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Text.Internal",
         include_str!("../lib/Data/Text/Internal.hs"),
     ),
+    (
+        "Data.Text.Internal.CaseMapping",
+        include_str!("../lib/Data/Text/Internal/CaseMapping.hs"),
+    ),
+    (
+        "Data.Text.Internal.Lazy",
+        include_str!("../lib/Data/Text/Internal/Lazy.hs"),
+    ),
     ("Data.Text.Lazy", include_str!("../lib/Data/Text/Lazy.hs")),
     (
         "Data.Text.Lazy.Builder",
         include_str!("../lib/Data/Text/Lazy/Builder.hs"),
     ),
+    (
+        "Data.Text.Lazy.Builder.Int",
+        include_str!("../lib/Data/Text/Lazy/Builder/Int.hs"),
+    ),
+    (
+        "Data.Text.Lazy.Builder.RealFloat",
+        include_str!("../lib/Data/Text/Lazy/Builder/RealFloat.hs"),
+    ),
+    (
+        "Data.Text.Lazy.Encoding",
+        include_str!("../lib/Data/Text/Lazy/Encoding.hs"),
+    ),
+    (
+        "Data.Text.Lazy.IO",
+        include_str!("../lib/Data/Text/Lazy/IO.hs"),
+    ),
+    (
+        "Data.Text.Lazy.Read",
+        include_str!("../lib/Data/Text/Lazy/Read.hs"),
+    ),
+    ("Data.Text.Read", include_str!("../lib/Data/Text/Read.hs")),
     (
         "Data.Text.Unsafe",
         include_str!("../lib/Data/Text/Unsafe.hs"),
@@ -955,7 +996,10 @@ const FFI_LIBRARY: &[&str] = &[
 /// the programs that do not name `NFData` pay nothing for them (ADR 0211).
 const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.ByteString.Internal", "Control.DeepSeq.ByteString"),
-    ("Data.ByteString.Lazy", "Control.DeepSeq.LazyByteString"),
+    (
+        "Data.ByteString.Lazy.Internal",
+        "Control.DeepSeq.LazyByteString",
+    ),
     ("Data.Graph", "Control.DeepSeq.Graph"),
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
@@ -963,7 +1007,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Sequence", "Control.DeepSeq.Sequence"),
     ("Data.Set.Internal", "Control.DeepSeq.Set"),
     ("Data.Text.Internal", "Control.DeepSeq.Text"),
-    ("Data.Text.Lazy", "Control.DeepSeq.LazyText"),
+    ("Data.Text.Internal.Lazy", "Control.DeepSeq.LazyText"),
     ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
 ];
 

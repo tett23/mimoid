@@ -437,8 +437,188 @@ fn adr0198_i3_slice_bounds() {
     same_everywhere(&mods, &fixture("slices.txt"));
 }
 
-/// Runs a program with `foreign` declarations.
-fn run_with_c(name: &str, text: &str) -> String {
+/// The compiler recurses on deep expressions; this gives it the stack that the CLI gives it.
+fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn_scoped(scope, f)
+            .expect("spawn")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// Checks that the program of a fixture writes what it writes with GHC.
+fn as_in_ghc(name: &str) {
+    on_big_stack(|| compare_with_ghc(name));
+}
+
+fn compare_with_ghc(name: &str) {
+    let mods = compile_program(&source(&fixture(&format!("{name}.hs")))).expect("compile Haskell");
+    same_everywhere(&mods, &fixture(&format!("{name}.txt")));
+}
+
+/// The instances are visible to a program that imports only the module of the type.
+#[test]
+fn adr0198_i3_instances_come_with_the_type() {
+    as_in_ghc("internal_only");
+}
+
+/// The build steps of a program write into the chunks.
+#[test]
+fn adr0198_i10_build_steps_write_their_bytes() {
+    as_in_ghc("steps");
+}
+
+#[test]
+fn adr0198_i3_strict_functions() {
+    as_in_ghc("bytestring");
+    as_in_ghc("text");
+}
+
+#[test]
+fn adr0198_i4_chunk_boundaries() {
+    as_in_ghc("boundaries");
+}
+
+#[test]
+fn adr0198_i5_lazy_chunks() {
+    as_in_ghc("lazy_bytestring");
+    as_in_ghc("lazy_text");
+}
+
+/// The hashes of what all characters become are those of GHC. A run takes long, so only the
+/// native program runs.
+#[test]
+fn adr0198_i6_every_character() {
+    assert_eq!(
+        run_natively("every_character", &fixture("every_character.hs")),
+        fixture("every_character.txt")
+    );
+}
+
+#[test]
+fn adr0198_i7_decoders() {
+    as_in_ghc("encoding");
+}
+
+#[test]
+fn adr0198_i8_text_is_utf8() {
+    as_in_ghc("utf8");
+}
+
+#[test]
+fn adr0198_i10_chunk_sizes() {
+    as_in_ghc("bytestring_builder");
+    as_in_ghc("text_builder");
+}
+
+/// The sections of a file, which begin with a line `=== name`.
+fn sections(text: &str) -> Vec<(&str, &str)> {
+    text.split("=== ")
+        .skip(1)
+        .map(|s| s.split_once('\n').unwrap())
+        .collect()
+}
+
+/// The programs that need what ADR 0197 adds to `Prelude` and that is not there yet: `Show` for
+/// tuples of more than three, the names of the control characters in `show`, and `read` for
+/// strings.
+const NEEDS_ADR_0197: &[&str] = &[
+    "text drop and take with multibyte",
+    "text splitOn and breakOn",
+    "text strip and words unicode",
+    "text split and chunks",
+    "text show",
+    "text ord and read",
+    "bytestring show",
+    "bytestring take negative",
+    "bytestring char8 truncates",
+    "lazy bytestring infinite",
+    "text read functions",
+    "text index and zip",
+    "bytestring functions",
+    "bytestring char8 readInt",
+    "bytestring drop shares",
+];
+
+/// Runs every fourth program of the ADR. `-- exits with 1` after a program means that GHC
+/// stops with an exception and writes nothing.
+fn programs(quarter: usize) {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/text/programs.txt"),
+    )
+    .unwrap();
+    for program in text.split("@@").skip(1).skip(quarter).step_by(4) {
+        let (name, rest) = program.split_once('\n').unwrap();
+        if NEEDS_ADR_0197.contains(&name) {
+            continue;
+        }
+        println!("{name}");
+        if let Some((program, _)) = rest.split_once("\n-- exits with 1\n") {
+            let out = output_of(&name.replace(' ', "_"), program);
+            assert!(!out.status.success() && out.stdout.is_empty(), "{name}");
+        } else {
+            let (program, expected) = rest.split_once("\n--\n").unwrap();
+            same_everywhere(&compile_program(&source(program)).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn adr0198_a1_programs_1() {
+    on_big_stack(|| programs(0));
+}
+
+#[test]
+fn adr0198_a1_programs_2() {
+    on_big_stack(|| programs(1));
+}
+
+#[test]
+fn adr0198_a1_programs_3() {
+    on_big_stack(|| programs(2));
+}
+
+#[test]
+fn adr0198_a1_programs_4() {
+    on_big_stack(|| programs(3));
+}
+
+/// Every name has the type that it has in GHC. `names.txt` is made from the output of
+/// `:browse`, without the names that the ADR leaves to others.
+#[test]
+fn adr0198_a2_names_have_the_types_of_ghc() {
+    let names = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/text/names.txt"),
+    )
+    .unwrap();
+    let mut wrong = String::new();
+    for (module, body) in sections(&names) {
+        let text = format!(
+            "{{-# LANGUAGE RankNTypes #-}}\nmodule Main where\n{body}main :: IO ()\nmain = return ()\n"
+        );
+        if let Err(e) = on_big_stack(|| compile_program(&source(&text)).map(drop)) {
+            wrong += &format!("{module}: {e}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// Runs a program natively, which can have `foreign` declarations.
+fn run_natively(name: &str, text: &str) -> String {
+    let out = output_of(name, text);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Builds and runs a program natively.
+fn output_of(name: &str, text: &str) -> std::process::Output {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("mimoid_adr0198_{}_{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -457,17 +637,12 @@ fn run_with_c(name: &str, text: &str) -> String {
     );
     let out = Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_dir_all(dir);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap()
+    out
 }
 
 #[test]
 fn adr0198_i3_addresses_of_haskell_and_of_c() {
-    assert_eq!(run_with_c("raw", &fixture("raw.hs")), fixture("raw.txt"));
+    assert_eq!(run_natively("raw", &fixture("raw.hs")), fixture("raw.txt"));
 }
 
 /// A byte string of C memory has its own bytes. GHC would show the change.
@@ -475,7 +650,6 @@ fn adr0198_i3_addresses_of_haskell_and_of_c() {
 fn adr0198_i3_c_memory_is_copied() {
     let text = r#"
 module Main where
-import Data.ByteString ()
 import Data.ByteString.Internal (ByteString (..))
 import Data.Word (Word8)
 import Foreign.C.Types (CSize (..))
@@ -493,7 +667,7 @@ main = do
   b `seq` pokeByteOff p 0 (90 :: Word8)
   print b
 "#;
-    assert_eq!(run_with_c("copied", text), "\"AB\"\n");
+    assert_eq!(run_natively("copied", text), "\"AB\"\n");
 }
 
 /// A thousand parts of a megabyte, all alive, take the memory of one.
@@ -677,7 +851,10 @@ fn adr0198_i9_only_the_library_sees_the_parts() {
             "ByteString(BytesSlice)",
         ),
         ("Data.ByteString.Internal (toHostBytes)", "toHostBytes"),
+        ("Data.ByteString.Internal (setByte)", "setByte"),
         ("Data.Text.Array (bytesOfArray)", "bytesOfArray"),
+        ("Data.Text.Encoding (stateBytes)", "stateBytes"),
+        ("Data.Text.Lazy.Builder (number)", "number"),
     ] {
         let text = format!("module Main where\nimport {import}\nmain :: IO ()\nmain = return ()\n");
         let error = compile_program(&source(&text)).expect_err(import);
