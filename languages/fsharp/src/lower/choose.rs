@@ -18,7 +18,7 @@ use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The functions that compare the values of one type, by the type.
+/// The functions that compare or write the values of one type, by the type.
 #[derive(Default)]
 pub(super) struct TypeFunctions {
     names: BTreeMap<(Relation, String), String>,
@@ -26,10 +26,17 @@ pub(super) struct TypeFunctions {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Relation {
+pub(super) enum Relation {
     Equality,
     Order,
+    /// `ToString`
+    Plain,
+    /// `%A`
+    Structured,
 }
+
+/// The tag, the symbol and the types of the fields of a constructor.
+pub(super) type Case = (u32, String, Vec<Ty>);
 
 /// How the values of a type are compared.
 enum Shape {
@@ -38,8 +45,8 @@ enum Shape {
     Float,
     Text,
     Array(Ty),
-    /// The tag, the symbol and the fields of each constructor in order.
-    Cases(Vec<(u32, String, Vec<Ty>)>),
+    /// The constructors in order.
+    Cases(Vec<Case>),
 }
 
 /// The result of an order when a `nan` makes two values unordered.
@@ -360,7 +367,7 @@ impl LowerCtx {
     }
 
     /// The tag, the symbol and the types of the items of a tuple type.
-    pub(super) fn tuple_case(&self, ty: &Ty) -> Option<(u32, String, Vec<Ty>)> {
+    pub(super) fn tuple_case(&self, ty: &Ty) -> Option<Case> {
         tuple_items(ty)?;
         match self.shape(ty)? {
             Shape::Cases(cases) => cases.into_iter().next(),
@@ -398,8 +405,8 @@ impl LowerCtx {
         true
     }
 
-    /// The function that compares the values of `ty`, made on its first use.
-    fn type_function(
+    /// The function that compares or writes the values of `ty`, made on its first use.
+    pub(super) fn type_function(
         &mut self,
         relation: Relation,
         ty: &Ty,
@@ -415,6 +422,8 @@ impl LowerCtx {
             match relation {
                 Relation::Equality => "equal",
                 Relation::Order => "order",
+                Relation::Plain => "plain",
+                Relation::Structured => "structured",
             }
         ));
         self.type_functions
@@ -471,7 +480,7 @@ impl LowerCtx {
 
     fn alternative(
         &mut self,
-        (tag, symbol, fields): &(u32, String, Vec<Ty>),
+        (tag, symbol, fields): &Case,
         body: impl FnOnce(&mut Self, &[String]) -> FrontendExpr,
     ) -> FrontendAlt {
         self.ctors
@@ -487,7 +496,7 @@ impl LowerCtx {
         }
     }
 
-    fn case_equality(&mut self, name: &str, cases: &[(u32, String, Vec<Ty>)]) -> FrontendFunc {
+    fn case_equality(&mut self, name: &str, cases: &[Case]) -> FrontendFunc {
         let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
         let alts = cases
             .iter()
@@ -588,7 +597,7 @@ impl LowerCtx {
         simple_fn(name, false, vec![total, x, y, i], body)
     }
 
-    fn case_order(&mut self, name: &str, cases: &[(u32, String, Vec<Ty>)]) -> FrontendFunc {
+    fn case_order(&mut self, name: &str, cases: &[Case]) -> FrontendFunc {
         let [total, x, y] = ["_total", "_x", "_y"].map(|n| self.fresh.fresh(n));
         let alts = cases
             .iter()

@@ -181,6 +181,20 @@ pub struct DataType {
     pub params: Vec<String>,
     /// The constructors in declaration order.
     pub cases: Vec<DataCase>,
+    pub display: Display,
+}
+
+/// What the text that a language makes of a value depends on besides the constructors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Display {
+    /// The type is a record, whose text has the names of the fields.
+    pub is_record: bool,
+    /// The constructors are private.
+    pub is_private: bool,
+    /// The program defines the text of the values.
+    pub has_own_text: bool,
+    /// The program defines the text that shows the structure of the values.
+    pub has_own_layout: bool,
 }
 
 /// A constructor of a [`DataType`].

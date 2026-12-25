@@ -22,7 +22,6 @@ module Operators =
     let char x = __mimoid_int_to_char x
     let byte x = x
     let int64 x = x
-    let string x = __mimoid_int_to_str x
     let invalidArg _param msg = __mimoid_throw msg
     let invalidOp msg = __mimoid_throw msg
     let failwith msg = __mimoid_throw msg
@@ -620,17 +619,6 @@ module __CoreList =
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
     /// The reverse of `before`, and then `after`.
     let __onto before after = fold (fun acc x -> x :: acc) after before
-    /// `first`, the texts of the first `count` items with `; ` between them, and `]`. `last` takes
-    /// the place of the other items. Only the lowering calls it.
-    let __show show first last count xs =
-        let rec go acc separator left rest =
-            match rest with
-            | [] -> __mimoid_str_concat acc "]"
-            | x :: tl ->
-                let head = __mimoid_str_concat acc separator
-                if left = 0 then __mimoid_str_concat head last
-                else go (__mimoid_str_concat head (show x)) "; " (left - 1) tl
-        go first "" count xs
     /// `[first .. step .. last]`. Only the lowering calls it.
     let __range first step last =
         if step = 0 then __mimoid_throw "The step of a range cannot be zero. (Parameter 'step')"
