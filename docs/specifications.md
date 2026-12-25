@@ -1889,6 +1889,18 @@ OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f 
 一致する型が無ければ、`` no record type has exactly the fields `a`, `d` `` の誤りになる。
 OCaml は、期待する型が分かるときはその型を選ぶので、フィールドの組が同じ型が二つ見えるときは、結果が違うことがある。
 `assert e` は、`e` が偽なら `Assert_failure (ファイル, 行, 桁)` を投げる。
+どの腕にも合わない `match` と `function`、合わない `let` と引数のパターンは、`Match_failure (ファイル, 行, 桁)` を投げる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+桁は、行の始めからのバイト数である。
+位置は、次の表のとおりで、`ocamlopt` と同じである。
+
+| 形 | 位置 |
+| --- | --- |
+| `match` | 式の始め。その式だけを囲む括弧か `begin` があれば、いちばん外の括弧の始め |
+| `function` | `function` の語 |
+| 式の中の `let p = e in`。`p` は一つだけで、`Some`、`::`、`()` などの構築子を含み、属性が無い | `match` と同じ |
+| ほかの `let` | パターンの始め。`(p : t)` では `p` の始め |
+| 関数の引数 | 引数の始め。ラベルがあれば、ラベルの始め |
+
 `s.[i]` は `String.get s i` と同じで、範囲の外では `Invalid_argument "index out of bounds"` を投げる。
 
 パターン `'a'..'z'` は、両端を含む文字の範囲に合い、`'z'..'a'` も同じ範囲である。
