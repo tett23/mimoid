@@ -2015,7 +2015,8 @@ Koka の `with e` は、同じ塊の残りを関数にし、`e` の最後の引�
 - 一つの枝で、`resume` の後にもう一度 `resume` を書いた `ctl` の節。
 - `fun` か `val` で宣言した操作の、`resume` で終わらない枝を持つ節と、`final ctl` の節。
 
-埋め込んだ標準のライブラリの節は、エラーにせず、走らせた所で同じ文面を書いて止まる（`std/text/parse` の `||` など）。
+埋め込んだ標準のライブラリの節は、エラーにせず、走らせた所で同じ文面を書いて止まる（`std/text/parse` の `parse` と `parse-eof` の中で `||` を使うときなど）。
+`std/text/parse` の `starts-with` は、`pick` を二度再開せずに、前の答えを覚えて構文解析器を初めからやり直すので、`||`、`choose`、`optional`、`many` と、これを使う `std/os/path` の `path` は動く（[ADR 0327](adr/0327-read-remaining-koka-expression-forms.md)）。
 
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
 捕まえない例外は、`uncaught exception: <文面>` と改行を標準出力に書き、終了コード `1` で終わる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
