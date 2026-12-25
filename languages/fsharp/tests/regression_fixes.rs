@@ -107,3 +107,10 @@ let main argv =
     let mods = compile_all(&[("Main.fs", src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "6\n");
 }
+
+/// `precedence.txt` is what .NET SDK 8.0.428 prints for the program.
+#[test]
+fn operators_have_the_precedence_of_the_specification() {
+    let mods = compile_all(&[("Main.fs", include_str!("precedence.fs"))]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, include_str!("precedence.txt"));
+}
