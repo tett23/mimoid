@@ -15,8 +15,8 @@ Alternative	Alternative STM	excluded a type of the runtime, or one that mimoid d
 Alternative	Alternative U1	pending 0221
 Alternative	Alternative ZipList	have
 Alternative	Alternative []	have
-Alternative	Alternative f => Alternative (Alt f)	pending 0197
-Alternative	Alternative f => Alternative (Ap f)	pending 0197
+Alternative	Alternative f => Alternative (Alt f)	have
+Alternative	Alternative f => Alternative (Ap f)	have
 Alternative	Alternative f => Alternative (M1 i c f)	pending 0221
 Alternative	Alternative f => Alternative (Rec1 f)	pending 0221
 Alternative	Alternative m => Alternative (Kleisli m a)	pending 0214
@@ -34,16 +34,16 @@ Applicative	Applicative (Control.Monad.ST.Lazy.ST s)	excluded a type of the runt
 Applicative	Applicative (Control.Monad.ST.ST s)	have
 Applicative	Applicative (Either e)	have
 Applicative	Applicative Complex	excluded no module Data.Complex
-Applicative	Applicative Data.Monoid.First	pending 0197
-Applicative	Applicative Data.Monoid.Last	pending 0197
-Applicative	Applicative Data.Monoid.Product	pending 0197
-Applicative	Applicative Data.Monoid.Sum	pending 0197
-Applicative	Applicative Data.Semigroup.First	pending 0197
-Applicative	Applicative Data.Semigroup.Last	pending 0197
-Applicative	Applicative Data.Semigroup.Max	pending 0197
-Applicative	Applicative Data.Semigroup.Min	pending 0197
+Applicative	Applicative Data.Monoid.First	have
+Applicative	Applicative Data.Monoid.Last	have
+Applicative	Applicative Data.Monoid.Product	have
+Applicative	Applicative Data.Monoid.Sum	have
+Applicative	Applicative Data.Semigroup.First	have
+Applicative	Applicative Data.Semigroup.Last	have
+Applicative	Applicative Data.Semigroup.Max	have
+Applicative	Applicative Data.Semigroup.Min	have
 Applicative	Applicative Down	have
-Applicative	Applicative Dual	pending 0197
+Applicative	Applicative Dual	have
 Applicative	Applicative GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
 Applicative	Applicative IO	have
 Applicative	Applicative Identity	have
@@ -59,8 +59,8 @@ Applicative	Applicative Solo	have
 Applicative	Applicative U1	pending 0221
 Applicative	Applicative ZipList	have
 Applicative	Applicative []	have
-Applicative	Applicative f => Applicative (Alt f)	pending 0197
-Applicative	Applicative f => Applicative (Ap f)	pending 0197
+Applicative	Applicative f => Applicative (Alt f)	have
+Applicative	Applicative f => Applicative (Ap f)	have
 Applicative	Applicative f => Applicative (M1 i c f)	pending 0221
 Applicative	Applicative f => Applicative (Rec1 f)	pending 0221
 Applicative	Applicative m => Applicative (Kleisli m a)	pending 0214
@@ -80,16 +80,16 @@ ArrowLoop	ArrowLoop (->)	pending 0214
 ArrowLoop	MonadFix m => ArrowLoop (Kleisli m)	pending 0214
 ArrowPlus	MonadPlus m => ArrowPlus (Kleisli m)	pending 0214
 ArrowZero	MonadPlus m => ArrowZero (Kleisli m)	pending 0214
-Bifoldable	Bifoldable ((,,) x)	pending 0214
-Bifoldable	Bifoldable ((,,,) x y)	pending 0214
-Bifoldable	Bifoldable ((,,,,) x y z)	pending 0214
-Bifoldable	Bifoldable ((,,,,,) x y z w)	pending 0214
-Bifoldable	Bifoldable ((,,,,,,) x y z w v)	pending 0214
-Bifoldable	Bifoldable (,)	pending 0214
+Bifoldable	Bifoldable ((,,) x)	have
+Bifoldable	Bifoldable ((,,,) x y)	have
+Bifoldable	Bifoldable ((,,,,) x y z)	have
+Bifoldable	Bifoldable ((,,,,,) x y z w)	have
+Bifoldable	Bifoldable ((,,,,,,) x y z w v)	have
+Bifoldable	Bifoldable (,)	have
 Bifoldable	Bifoldable (K1 i)	pending 0221
-Bifoldable	Bifoldable Arg	pending 0197
-Bifoldable	Bifoldable Const	pending 0197
-Bifoldable	Bifoldable Either	pending 0214
+Bifoldable	Bifoldable Arg	have
+Bifoldable	Bifoldable Const	have
+Bifoldable	Bifoldable Either	have
 Bifoldable1	Bifoldable1 ((,,) x)	pending 0214
 Bifoldable1	Bifoldable1 ((,,,) x y)	pending 0214
 Bifoldable1	Bifoldable1 ((,,,,) x y z)	pending 0214
@@ -104,19 +104,19 @@ Bifunctor	Bifunctor ((,,,,,) x1 x2 x3 x4)	have
 Bifunctor	Bifunctor ((,,,,,,) x1 x2 x3 x4 x5)	have
 Bifunctor	Bifunctor (,)	have
 Bifunctor	Bifunctor (K1 i)	pending 0221
-Bifunctor	Bifunctor Arg	pending 0197
+Bifunctor	Bifunctor Arg	have
 Bifunctor	Bifunctor Const	have
 Bifunctor	Bifunctor Either	have
-Bitraversable	Bitraversable ((,,) x)	pending 0214
-Bitraversable	Bitraversable ((,,,) x y)	pending 0214
-Bitraversable	Bitraversable ((,,,,) x y z)	pending 0214
-Bitraversable	Bitraversable ((,,,,,) x y z w)	pending 0214
-Bitraversable	Bitraversable ((,,,,,,) x y z w v)	pending 0214
-Bitraversable	Bitraversable (,)	pending 0214
+Bitraversable	Bitraversable ((,,) x)	have
+Bitraversable	Bitraversable ((,,,) x y)	have
+Bitraversable	Bitraversable ((,,,,) x y z)	have
+Bitraversable	Bitraversable ((,,,,,) x y z w)	have
+Bitraversable	Bitraversable ((,,,,,,) x y z w v)	have
+Bitraversable	Bitraversable (,)	have
 Bitraversable	Bitraversable (K1 i)	pending 0221
-Bitraversable	Bitraversable Arg	pending 0197
-Bitraversable	Bitraversable Const	pending 0197
-Bitraversable	Bitraversable Either	pending 0214
+Bitraversable	Bitraversable Arg	have
+Bitraversable	Bitraversable Const	have
+Bitraversable	Bitraversable Either	have
 Bits	Bits Bool	have
 Bits	Bits CBlkCnt	excluded mimoid has no such C type
 Bits	Bits CBlkSize	excluded mimoid has no such C type
@@ -180,7 +180,7 @@ Bits	Bits a => Bits (Identity a)	have
 Bits	Bits a => Bits (Iff a)	pending 0197
 Bits	Bits a => Bits (Ior a)	pending 0197
 Bits	Bits a => Bits (Xor a)	pending 0197
-Bounded	(Applicative f, Bounded a) => Bounded (Ap f a)	pending 0197
+Bounded	(Applicative f, Bounded a) => Bounded (Ap f a)	have
 Bounded	(Bounded a, Bounded b) => Bounded (a, b)	have
 Bounded	(Bounded a, Bounded b, Bounded c) => Bounded (a, b, c)	have
 Bounded	(Bounded a, Bounded b, Bounded c, Bounded d) => Bounded (a, b, c, d)	have
@@ -200,7 +200,7 @@ Bounded	(a ~~ b) => Bounded (a :~~: b)	excluded proofs of type equality have no 
 Bounded	Bounded ()	have
 Bounded	Bounded (Proxy t)	have
 Bounded	Bounded (f (g a)) => Bounded (Compose f g a)	pending 0197
-Bounded	Bounded All	pending 0197
+Bounded	Bounded All	have
 Bounded	Bounded Associativity	pending 0221
 Bounded	Bounded Bool	have
 Bounded	Bounded ByteOrder	excluded a type of the runtime, or one that mimoid does not have
@@ -245,7 +245,7 @@ Bounded	Bounded CUShort	have
 Bounded	Bounded CUid	excluded mimoid has no such C type
 Bounded	Bounded CWchar	have
 Bounded	Bounded Char	have
-Bounded	Bounded Data.Monoid.Any	pending 0197
+Bounded	Bounded Data.Monoid.Any	have
 Bounded	Bounded DecidedStrictness	pending 0221
 Bounded	Bounded Fd	excluded mimoid has no such C type
 Bounded	Bounded GeneralCategory	have
@@ -269,20 +269,20 @@ Bounded	Bounded Word8	have
 Bounded	Bounded WordPtr	have
 Bounded	Bounded a => Bounded (And a)	pending 0197
 Bounded	Bounded a => Bounded (Const a b)	have
-Bounded	Bounded a => Bounded (Data.Monoid.Product a)	pending 0197
-Bounded	Bounded a => Bounded (Data.Monoid.Sum a)	pending 0197
-Bounded	Bounded a => Bounded (Data.Semigroup.First a)	pending 0197
-Bounded	Bounded a => Bounded (Data.Semigroup.Last a)	pending 0197
-Bounded	Bounded a => Bounded (Data.Semigroup.Max a)	pending 0197
-Bounded	Bounded a => Bounded (Data.Semigroup.Min a)	pending 0197
+Bounded	Bounded a => Bounded (Data.Monoid.Product a)	have
+Bounded	Bounded a => Bounded (Data.Monoid.Sum a)	have
+Bounded	Bounded a => Bounded (Data.Semigroup.First a)	have
+Bounded	Bounded a => Bounded (Data.Semigroup.Last a)	have
+Bounded	Bounded a => Bounded (Data.Semigroup.Max a)	have
+Bounded	Bounded a => Bounded (Data.Semigroup.Min a)	have
 Bounded	Bounded a => Bounded (Down a)	have
-Bounded	Bounded a => Bounded (Dual a)	pending 0197
+Bounded	Bounded a => Bounded (Dual a)	have
 Bounded	Bounded a => Bounded (Identity a)	have
 Bounded	Bounded a => Bounded (Iff a)	pending 0197
 Bounded	Bounded a => Bounded (Ior a)	pending 0197
 Bounded	Bounded a => Bounded (Solo a)	have
 Bounded	Bounded a => Bounded (Xor a)	pending 0197
-Bounded	Bounded m => Bounded (WrappedMonoid m)	pending 0197
+Bounded	Bounded m => Bounded (WrappedMonoid m)	have
 Bounded	Coercible a b => Bounded (Coercion a b)	excluded proofs of type equality have no module
 BufferedIO	BufferedIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
 Category	Category (->)	pending 0214
@@ -317,8 +317,8 @@ Enum	Enum ()	have
 Enum	Enum (Fixed a)	pending 0202
 Enum	Enum (Proxy s)	have
 Enum	Enum (f (g a)) => Enum (Compose f g a)	pending 0197
-Enum	Enum (f a) => Enum (Alt f a)	pending 0197
-Enum	Enum (f a) => Enum (Ap f a)	pending 0197
+Enum	Enum (f a) => Enum (Alt f a)	have
+Enum	Enum (f a) => Enum (Ap f a)	have
 Enum	Enum Associativity	pending 0221
 Enum	Enum Bool	have
 Enum	Enum ByteOrder	excluded a type of the runtime, or one that mimoid does not have
@@ -406,15 +406,15 @@ Enum	Enum Word8	have
 Enum	Enum WordPtr	have
 Enum	Enum a => Enum (And a)	pending 0197
 Enum	Enum a => Enum (Const a b)	have
-Enum	Enum a => Enum (Data.Semigroup.First a)	pending 0197
-Enum	Enum a => Enum (Data.Semigroup.Last a)	pending 0197
-Enum	Enum a => Enum (Data.Semigroup.Max a)	pending 0197
-Enum	Enum a => Enum (Data.Semigroup.Min a)	pending 0197
+Enum	Enum a => Enum (Data.Semigroup.First a)	have
+Enum	Enum a => Enum (Data.Semigroup.Last a)	have
+Enum	Enum a => Enum (Data.Semigroup.Max a)	have
+Enum	Enum a => Enum (Data.Semigroup.Min a)	have
 Enum	Enum a => Enum (Identity a)	have
 Enum	Enum a => Enum (Iff a)	pending 0197
 Enum	Enum a => Enum (Ior a)	pending 0197
 Enum	Enum a => Enum (Solo a)	have
-Enum	Enum a => Enum (WrappedMonoid a)	pending 0197
+Enum	Enum a => Enum (WrappedMonoid a)	have
 Enum	Enum a => Enum (Xor a)	pending 0197
 Enum	Integral a => Enum (Ratio a)	pending 0188
 Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Product.Product f g a)	pending 0197
@@ -474,8 +474,8 @@ Eq	Eq (a :~: b)	excluded proofs of type equality have no module
 Eq	Eq (a :~~: b)	excluded proofs of type equality have no module
 Eq	Eq (f (g a)) => Eq (Compose f g a)	pending 0197
 Eq	Eq (f (g p)) => Eq ((:.:) f g p)	pending 0221
-Eq	Eq (f a) => Eq (Alt f a)	pending 0197
-Eq	Eq (f a) => Eq (Ap f a)	pending 0197
+Eq	Eq (f a) => Eq (Alt f a)	have
+Eq	Eq (f a) => Eq (Ap f a)	have
 Eq	Eq (f p) => Eq (M1 i c f p)	pending 0221
 Eq	Eq (f p) => Eq (Rec1 f p)	pending 0221
 Eq	Eq All	have
@@ -604,7 +604,7 @@ Eq	Eq Word64	have
 Eq	Eq Word8	have
 Eq	Eq WordPtr	have
 Eq	Eq a => Eq (And a)	pending 0197
-Eq	Eq a => Eq (Arg a b)	pending 0197
+Eq	Eq a => Eq (Arg a b)	have
 Eq	Eq a => Eq (Complex a)	excluded no module Data.Complex
 Eq	Eq a => Eq (Const a b)	have
 Eq	Eq a => Eq (Data.Monoid.First a)	have
@@ -613,8 +613,8 @@ Eq	Eq a => Eq (Data.Monoid.Product a)	have
 Eq	Eq a => Eq (Data.Monoid.Sum a)	have
 Eq	Eq a => Eq (Data.Semigroup.First a)	have
 Eq	Eq a => Eq (Data.Semigroup.Last a)	have
-Eq	Eq a => Eq (Data.Semigroup.Max a)	pending 0197
-Eq	Eq a => Eq (Data.Semigroup.Min a)	pending 0197
+Eq	Eq a => Eq (Data.Semigroup.Max a)	have
+Eq	Eq a => Eq (Data.Semigroup.Min a)	have
 Eq	Eq a => Eq (Down a)	have
 Eq	Eq a => Eq (Dual a)	have
 Eq	Eq a => Eq (Identity a)	have
@@ -628,7 +628,7 @@ Eq	Eq a => Eq (Xor a)	pending 0197
 Eq	Eq a => Eq (ZipList a)	have
 Eq	Eq a => Eq [a]	have
 Eq	Eq c => Eq (K1 i c p)	pending 0221
-Eq	Eq m => Eq (WrappedMonoid m)	pending 0197
+Eq	Eq m => Eq (WrappedMonoid m)	have
 Eq	Eq p => Eq (Par1 p)	pending 0221
 Eq1	(Eq a, Eq b) => Eq1 ((,,) a b)	pending 0214
 Eq1	(Eq a, Eq b, Eq c) => Eq1 ((,,,) a b c)	pending 0214
@@ -762,22 +762,22 @@ Foldable	(Foldable f, Foldable g) => Foldable (f :*: g)	pending 0221
 Foldable	(Foldable f, Foldable g) => Foldable (f :+: g)	pending 0221
 Foldable	(Foldable f, Foldable g) => Foldable (f :.: g)	pending 0221
 Foldable	Foldable ((,) a)	have
-Foldable	Foldable (Arg a)	pending 0197
+Foldable	Foldable (Arg a)	have
 Foldable	Foldable (Array i)	pending 0205
 Foldable	Foldable (Const m)	have
 Foldable	Foldable (Either a)	have
 Foldable	Foldable (K1 i c)	pending 0221
 Foldable	Foldable Complex	excluded no module Data.Complex
-Foldable	Foldable Data.Monoid.First	pending 0197
-Foldable	Foldable Data.Monoid.Last	pending 0197
-Foldable	Foldable Data.Monoid.Product	pending 0197
-Foldable	Foldable Data.Monoid.Sum	pending 0197
-Foldable	Foldable Data.Semigroup.First	pending 0197
-Foldable	Foldable Data.Semigroup.Last	pending 0197
-Foldable	Foldable Data.Semigroup.Max	pending 0197
-Foldable	Foldable Data.Semigroup.Min	pending 0197
+Foldable	Foldable Data.Monoid.First	have
+Foldable	Foldable Data.Monoid.Last	have
+Foldable	Foldable Data.Monoid.Product	have
+Foldable	Foldable Data.Monoid.Sum	have
+Foldable	Foldable Data.Semigroup.First	have
+Foldable	Foldable Data.Semigroup.Last	have
+Foldable	Foldable Data.Semigroup.Max	have
+Foldable	Foldable Data.Semigroup.Min	have
 Foldable	Foldable Down	have
-Foldable	Foldable Dual	pending 0197
+Foldable	Foldable Dual	have
 Foldable	Foldable Identity	have
 Foldable	Foldable Maybe	have
 Foldable	Foldable NonEmpty	have
@@ -794,8 +794,8 @@ Foldable	Foldable UWord	pending 0221
 Foldable	Foldable V1	pending 0221
 Foldable	Foldable ZipList	have
 Foldable	Foldable []	have
-Foldable	Foldable f => Foldable (Alt f)	pending 0197
-Foldable	Foldable f => Foldable (Ap f)	pending 0197
+Foldable	Foldable f => Foldable (Alt f)	have
+Foldable	Foldable f => Foldable (Ap f)	have
 Foldable	Foldable f => Foldable (M1 i c f)	pending 0221
 Foldable	Foldable f => Foldable (Rec1 f)	pending 0221
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Compose f g)	pending 0200
@@ -851,7 +851,7 @@ Functor	Functor ((,,,,) a b c d)	have
 Functor	Functor ((,,,,,) a b c d e)	have
 Functor	Functor ((,,,,,,) a b c d e f)	have
 Functor	Functor ((->) r)	have
-Functor	Functor (Arg a)	pending 0197
+Functor	Functor (Arg a)	have
 Functor	Functor (Array i)	pending 0205
 Functor	Functor (Const m)	have
 Functor	Functor (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
@@ -867,16 +867,16 @@ Functor	Functor (URec Word)	pending 0221
 Functor	Functor ArgDescr	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor ArgOrder	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor Complex	excluded no module Data.Complex
-Functor	Functor Data.Monoid.First	pending 0197
-Functor	Functor Data.Monoid.Last	pending 0197
-Functor	Functor Data.Monoid.Product	pending 0197
-Functor	Functor Data.Monoid.Sum	pending 0197
-Functor	Functor Data.Semigroup.First	pending 0197
-Functor	Functor Data.Semigroup.Last	pending 0197
-Functor	Functor Data.Semigroup.Max	pending 0197
-Functor	Functor Data.Semigroup.Min	pending 0197
+Functor	Functor Data.Monoid.First	have
+Functor	Functor Data.Monoid.Last	have
+Functor	Functor Data.Monoid.Product	have
+Functor	Functor Data.Monoid.Sum	have
+Functor	Functor Data.Semigroup.First	have
+Functor	Functor Data.Semigroup.Last	have
+Functor	Functor Data.Semigroup.Max	have
+Functor	Functor Data.Semigroup.Min	have
 Functor	Functor Down	have
-Functor	Functor Dual	pending 0197
+Functor	Functor Dual	have
 Functor	Functor GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
 Functor	Functor Handler	pending 0214
 Functor	Functor IO	have
@@ -895,8 +895,8 @@ Functor	Functor U1	pending 0221
 Functor	Functor V1	pending 0221
 Functor	Functor ZipList	have
 Functor	Functor []	have
-Functor	Functor f => Functor (Alt f)	pending 0197
-Functor	Functor f => Functor (Ap f)	pending 0197
+Functor	Functor f => Functor (Alt f)	have
+Functor	Functor f => Functor (Ap f)	have
 Functor	Functor f => Functor (M1 i c f)	pending 0221
 Functor	Functor f => Functor (Rec1 f)	pending 0221
 Functor	Functor m => Functor (Kleisli m a)	pending 0214
@@ -1079,16 +1079,16 @@ Monad	Monad (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one 
 Monad	Monad (Control.Monad.ST.ST s)	have
 Monad	Monad (Either e)	have
 Monad	Monad Complex	excluded no module Data.Complex
-Monad	Monad Data.Monoid.First	pending 0197
-Monad	Monad Data.Monoid.Last	pending 0197
-Monad	Monad Data.Monoid.Product	pending 0197
-Monad	Monad Data.Monoid.Sum	pending 0197
-Monad	Monad Data.Semigroup.First	pending 0197
-Monad	Monad Data.Semigroup.Last	pending 0197
-Monad	Monad Data.Semigroup.Max	pending 0197
-Monad	Monad Data.Semigroup.Min	pending 0197
+Monad	Monad Data.Monoid.First	have
+Monad	Monad Data.Monoid.Last	have
+Monad	Monad Data.Monoid.Product	have
+Monad	Monad Data.Monoid.Sum	have
+Monad	Monad Data.Semigroup.First	have
+Monad	Monad Data.Semigroup.Last	have
+Monad	Monad Data.Semigroup.Max	have
+Monad	Monad Data.Semigroup.Min	have
 Monad	Monad Down	have
-Monad	Monad Dual	pending 0197
+Monad	Monad Dual	have
 Monad	Monad GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
 Monad	Monad IO	have
 Monad	Monad Identity	have
@@ -1103,8 +1103,8 @@ Monad	Monad STM	excluded a type of the runtime, or one that mimoid does not have
 Monad	Monad Solo	have
 Monad	Monad U1	pending 0221
 Monad	Monad []	have
-Monad	Monad f => Monad (Alt f)	pending 0197
-Monad	Monad f => Monad (Ap f)	pending 0197
+Monad	Monad f => Monad (Alt f)	have
+Monad	Monad f => Monad (Ap f)	have
 Monad	Monad f => Monad (M1 i c f)	pending 0221
 Monad	Monad f => Monad (Rec1 f)	pending 0221
 Monad	Monad m => Monad (Kleisli m a)	pending 0214
@@ -1116,7 +1116,7 @@ MonadFail	MonadFail Maybe	have
 MonadFail	MonadFail ReadP	pending 0197
 MonadFail	MonadFail ReadPrec	pending 0197
 MonadFail	MonadFail []	have
-MonadFail	MonadFail f => MonadFail (Ap f)	pending 0197
+MonadFail	MonadFail f => MonadFail (Ap f)	have
 MonadFix	(MonadFix f, MonadFix g) => MonadFix (Data.Functor.Product.Product f g)	pending 0197
 MonadFix	(MonadFix f, MonadFix g) => MonadFix (f :*: g)	pending 0221
 MonadFix	MonadFix ((->) r)	pending 0197
@@ -1158,8 +1158,8 @@ MonadPlus	MonadPlus ReadPrec	pending 0197
 MonadPlus	MonadPlus STM	excluded a type of the runtime, or one that mimoid does not have
 MonadPlus	MonadPlus U1	pending 0221
 MonadPlus	MonadPlus []	pending 0214
-MonadPlus	MonadPlus f => MonadPlus (Alt f)	pending 0197
-MonadPlus	MonadPlus f => MonadPlus (Ap f)	pending 0197
+MonadPlus	MonadPlus f => MonadPlus (Alt f)	have
+MonadPlus	MonadPlus f => MonadPlus (Ap f)	have
 MonadPlus	MonadPlus f => MonadPlus (M1 i c f)	pending 0221
 MonadPlus	MonadPlus f => MonadPlus (Rec1 f)	pending 0221
 MonadPlus	MonadPlus m => MonadPlus (Kleisli m a)	pending 0214
@@ -1183,7 +1183,7 @@ MonadZip	MonadZip []	pending 0214
 MonadZip	MonadZip f => MonadZip (Alt f)	pending 0197
 MonadZip	MonadZip f => MonadZip (M1 i c f)	pending 0221
 MonadZip	MonadZip f => MonadZip (Rec1 f)	pending 0221
-Monoid	(Applicative f, Monoid a) => Monoid (Ap f a)	pending 0197
+Monoid	(Applicative f, Monoid a) => Monoid (Ap f a)	have
 Monoid	(Generic a, Monoid (Rep a ())) => Monoid (Generically a)	pending 0221
 Monoid	(Monoid (f a), Monoid (g a)) => Monoid (Data.Functor.Product.Product f g a)	pending 0197
 Monoid	(Monoid (f p), Monoid (g p)) => Monoid ((:*:) f g p)	pending 0221
@@ -1191,17 +1191,17 @@ Monoid	(Monoid a, Monoid b) => Monoid (a, b)	have
 Monoid	(Monoid a, Monoid b, Monoid c) => Monoid (a, b, c)	have
 Monoid	(Monoid a, Monoid b, Monoid c, Monoid d) => Monoid (a, b, c, d)	have
 Monoid	(Monoid a, Monoid b, Monoid c, Monoid d, Monoid e) => Monoid (a, b, c, d, e)	have
-Monoid	(Ord a, Bounded a) => Monoid (Data.Semigroup.Max a)	pending 0197
-Monoid	(Ord a, Bounded a) => Monoid (Data.Semigroup.Min a)	pending 0197
-Monoid	Alternative f => Monoid (Alt f a)	pending 0197
+Monoid	(Ord a, Bounded a) => Monoid (Data.Semigroup.Max a)	have
+Monoid	(Ord a, Bounded a) => Monoid (Data.Semigroup.Min a)	have
+Monoid	Alternative f => Monoid (Alt f a)	have
 Monoid	Bits a => Monoid (Ior a)	pending 0197
 Monoid	Bits a => Monoid (Xor a)	pending 0197
 Monoid	FiniteBits a => Monoid (And a)	pending 0197
 Monoid	FiniteBits a => Monoid (Iff a)	pending 0197
 Monoid	Monoid ()	have
 Monoid	Monoid (Comparison a)	have
-Monoid	Monoid (Data.Monoid.First a)	pending 0197
-Monoid	Monoid (Data.Monoid.Last a)	pending 0197
+Monoid	Monoid (Data.Monoid.First a)	have
+Monoid	Monoid (Data.Monoid.Last a)	have
 Monoid	Monoid (Endo a)	have
 Monoid	Monoid (Equivalence a)	have
 Monoid	Monoid (Predicate a)	have
@@ -1228,16 +1228,16 @@ Monoid	Monoid a => Monoid (STM a)	excluded a type of the runtime, or one that mi
 Monoid	Monoid a => Monoid (Solo a)	have
 Monoid	Monoid b => Monoid (a -> b)	have
 Monoid	Monoid c => Monoid (K1 i c p)	pending 0221
-Monoid	Monoid m => Monoid (WrappedMonoid m)	pending 0197
+Monoid	Monoid m => Monoid (WrappedMonoid m)	have
 Monoid	Monoid p => Monoid (Par1 p)	pending 0221
 Monoid	Num a => Monoid (Data.Monoid.Product a)	have
 Monoid	Num a => Monoid (Data.Monoid.Sum a)	have
 Monoid	Semigroup a => Monoid (Maybe a)	have
-Num	(Applicative f, Num a) => Num (Ap f a)	pending 0197
+Num	(Applicative f, Num a) => Num (Ap f a)	have
 Num	HasResolution a => Num (Fixed a)	pending 0202
 Num	Integral a => Num (Ratio a)	pending 0188
 Num	Num (f (g a)) => Num (Compose f g a)	pending 0197
-Num	Num (f a) => Num (Alt f a)	pending 0197
+Num	Num (f a) => Num (Alt f a)	have
 Num	Num CBlkCnt	excluded mimoid has no such C type
 Num	Num CBlkSize	excluded mimoid has no such C type
 Num	Num CBool	have
@@ -1304,10 +1304,10 @@ Num	Num Word64	have
 Num	Num Word8	have
 Num	Num WordPtr	have
 Num	Num a => Num (Const a b)	have
-Num	Num a => Num (Data.Monoid.Product a)	pending 0197
-Num	Num a => Num (Data.Monoid.Sum a)	pending 0197
-Num	Num a => Num (Data.Semigroup.Max a)	pending 0197
-Num	Num a => Num (Data.Semigroup.Min a)	pending 0197
+Num	Num a => Num (Data.Monoid.Product a)	have
+Num	Num a => Num (Data.Monoid.Sum a)	have
+Num	Num a => Num (Data.Semigroup.Max a)	have
+Num	Num a => Num (Data.Semigroup.Min a)	have
 Num	Num a => Num (Down a)	have
 Num	Num a => Num (Identity a)	have
 Num	Num a => Num (Op a b)	have
@@ -1358,8 +1358,8 @@ Ord	Ord (a :~: b)	excluded proofs of type equality have no module
 Ord	Ord (a :~~: b)	excluded proofs of type equality have no module
 Ord	Ord (f (g a)) => Ord (Compose f g a)	pending 0197
 Ord	Ord (f (g p)) => Ord ((:.:) f g p)	pending 0221
-Ord	Ord (f a) => Ord (Alt f a)	pending 0197
-Ord	Ord (f a) => Ord (Ap f a)	pending 0197
+Ord	Ord (f a) => Ord (Alt f a)	have
+Ord	Ord (f a) => Ord (Ap f a)	have
 Ord	Ord (f p) => Ord (M1 i c f p)	pending 0221
 Ord	Ord (f p) => Ord (Rec1 f p)	pending 0221
 Ord	Ord All	have
@@ -1464,7 +1464,7 @@ Ord	Ord Word32	have
 Ord	Ord Word64	have
 Ord	Ord Word8	have
 Ord	Ord WordPtr	have
-Ord	Ord a => Ord (Arg a b)	pending 0197
+Ord	Ord a => Ord (Arg a b)	have
 Ord	Ord a => Ord (Const a b)	have
 Ord	Ord a => Ord (Data.Monoid.First a)	have
 Ord	Ord a => Ord (Data.Monoid.Last a)	have
@@ -1472,8 +1472,8 @@ Ord	Ord a => Ord (Data.Monoid.Product a)	have
 Ord	Ord a => Ord (Data.Monoid.Sum a)	have
 Ord	Ord a => Ord (Data.Semigroup.First a)	have
 Ord	Ord a => Ord (Data.Semigroup.Last a)	have
-Ord	Ord a => Ord (Data.Semigroup.Max a)	pending 0197
-Ord	Ord a => Ord (Data.Semigroup.Min a)	pending 0197
+Ord	Ord a => Ord (Data.Semigroup.Max a)	have
+Ord	Ord a => Ord (Data.Semigroup.Min a)	have
 Ord	Ord a => Ord (Down a)	have
 Ord	Ord a => Ord (Dual a)	have
 Ord	Ord a => Ord (Identity a)	have
@@ -1483,7 +1483,7 @@ Ord	Ord a => Ord (Solo a)	have
 Ord	Ord a => Ord (ZipList a)	have
 Ord	Ord a => Ord [a]	have
 Ord	Ord c => Ord (K1 i c p)	pending 0221
-Ord	Ord m => Ord (WrappedMonoid m)	pending 0197
+Ord	Ord m => Ord (WrappedMonoid m)	have
 Ord	Ord p => Ord (Par1 p)	pending 0221
 Ord1	(Generic1 f, Ord1 (Rep1 f)) => Ord1 (Generically1 f)	pending 0221
 Ord1	(Ord a, Ord b) => Ord1 ((,,) a b)	pending 0214
@@ -1788,7 +1788,7 @@ RealFrac	RealFrac Float	pending 0188
 RealFrac	RealFrac a => RealFrac (Const a b)	have
 RealFrac	RealFrac a => RealFrac (Down a)	have
 RealFrac	RealFrac a => RealFrac (Identity a)	have
-Semigroup	(Applicative f, Semigroup a) => Semigroup (Ap f a)	pending 0197
+Semigroup	(Applicative f, Semigroup a) => Semigroup (Ap f a)	have
 Semigroup	(Generic a, Semigroup (Rep a ())) => Semigroup (Generically a)	pending 0221
 Semigroup	(Semigroup (f a), Semigroup (g a)) => Semigroup (Data.Functor.Product.Product f g a)	pending 0197
 Semigroup	(Semigroup (f p), Semigroup (g p)) => Semigroup ((:*:) f g p)	pending 0221
@@ -1796,16 +1796,16 @@ Semigroup	(Semigroup a, Semigroup b) => Semigroup (a, b)	have
 Semigroup	(Semigroup a, Semigroup b, Semigroup c) => Semigroup (a, b, c)	have
 Semigroup	(Semigroup a, Semigroup b, Semigroup c, Semigroup d) => Semigroup (a, b, c, d)	have
 Semigroup	(Semigroup a, Semigroup b, Semigroup c, Semigroup d, Semigroup e) => Semigroup (a, b, c, d, e)	have
-Semigroup	Alternative f => Semigroup (Alt f a)	pending 0197
+Semigroup	Alternative f => Semigroup (Alt f a)	have
 Semigroup	Bits a => Semigroup (And a)	pending 0197
 Semigroup	Bits a => Semigroup (Ior a)	pending 0197
 Semigroup	Bits a => Semigroup (Xor a)	pending 0197
 Semigroup	FiniteBits a => Semigroup (Iff a)	pending 0197
-Semigroup	Monoid m => Semigroup (WrappedMonoid m)	pending 0197
+Semigroup	Monoid m => Semigroup (WrappedMonoid m)	have
 Semigroup	Num a => Semigroup (Data.Monoid.Product a)	have
 Semigroup	Num a => Semigroup (Data.Monoid.Sum a)	have
-Semigroup	Ord a => Semigroup (Data.Semigroup.Max a)	pending 0197
-Semigroup	Ord a => Semigroup (Data.Semigroup.Min a)	pending 0197
+Semigroup	Ord a => Semigroup (Data.Semigroup.Max a)	have
+Semigroup	Ord a => Semigroup (Data.Semigroup.Min a)	have
 Semigroup	Semigroup ()	have
 Semigroup	Semigroup (Comparison a)	have
 Semigroup	Semigroup (Data.Foldable1.FromMaybe b)	excluded a type of the runtime, or one that mimoid does not have
@@ -1852,7 +1852,7 @@ Show	(Show (f a), Show (g a)) => Show (Data.Functor.Product.Product f g a)	pendi
 Show	(Show (f a), Show (g a)) => Show (Data.Functor.Sum.Sum f g a)	pending 0197
 Show	(Show (f p), Show (g p)) => Show ((:*:) f g p)	pending 0221
 Show	(Show (f p), Show (g p)) => Show ((:+:) f g p)	pending 0221
-Show	(Show a, Show b) => Show (Arg a b)	pending 0197
+Show	(Show a, Show b) => Show (Arg a b)	have
 Show	(Show a, Show b) => Show (Either a b)	have
 Show	(Show a, Show b) => Show (a, b)	have
 Show	(Show a, Show b, Show c) => Show (a, b, c)	have
@@ -1894,8 +1894,8 @@ Show	Show (a :~: b)	excluded proofs of type equality have no module
 Show	Show (a :~~: b)	excluded proofs of type equality have no module
 Show	Show (f (g a)) => Show (Compose f g a)	pending 0197
 Show	Show (f (g p)) => Show ((:.:) f g p)	pending 0221
-Show	Show (f a) => Show (Alt f a)	pending 0197
-Show	Show (f a) => Show (Ap f a)	pending 0197
+Show	Show (f a) => Show (Alt f a)	have
+Show	Show (f a) => Show (Ap f a)	have
 Show	Show (f p) => Show (M1 i c f p)	pending 0221
 Show	Show (f p) => Show (Rec1 f p)	pending 0221
 Show	Show All	have
@@ -2078,8 +2078,8 @@ Show	Show a => Show (Data.Monoid.Product a)	have
 Show	Show a => Show (Data.Monoid.Sum a)	have
 Show	Show a => Show (Data.Semigroup.First a)	have
 Show	Show a => Show (Data.Semigroup.Last a)	have
-Show	Show a => Show (Data.Semigroup.Max a)	pending 0197
-Show	Show a => Show (Data.Semigroup.Min a)	pending 0197
+Show	Show a => Show (Data.Semigroup.Max a)	have
+Show	Show a => Show (Data.Semigroup.Min a)	have
 Show	Show a => Show (Down a)	have
 Show	Show a => Show (Dual a)	have
 Show	Show a => Show (ExceptionWithContext a)	excluded a type of the runtime, or one that mimoid does not have
@@ -2095,7 +2095,7 @@ Show	Show a => Show (ZipList a)	have
 Show	Show a => Show [a]	have
 Show	Show c => Show (K1 i c p)	pending 0221
 Show	Show e => Show (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
-Show	Show m => Show (WrappedMonoid m)	pending 0197
+Show	Show m => Show (WrappedMonoid m)	have
 Show	Show p => Show (Par1 p)	pending 0221
 Show1	(Show a, Show b) => Show1 ((,,) a b)	pending 0214
 Show1	(Show a, Show b, Show c) => Show1 ((,,,) a b c)	pending 0214
@@ -2216,21 +2216,21 @@ Traversable	(Traversable f, Traversable g) => Traversable (f :+: g)	pending 0221
 Traversable	(Traversable f, Traversable g) => Traversable (f :.: g)	pending 0221
 Traversable	Ix i => Traversable (Array i)	pending 0205
 Traversable	Traversable ((,) a)	have
-Traversable	Traversable (Arg a)	pending 0197
+Traversable	Traversable (Arg a)	have
 Traversable	Traversable (Const m)	have
 Traversable	Traversable (Either a)	have
 Traversable	Traversable (K1 i c)	pending 0221
 Traversable	Traversable Complex	excluded no module Data.Complex
-Traversable	Traversable Data.Monoid.First	pending 0197
-Traversable	Traversable Data.Monoid.Last	pending 0197
-Traversable	Traversable Data.Monoid.Product	pending 0197
-Traversable	Traversable Data.Monoid.Sum	pending 0197
-Traversable	Traversable Data.Semigroup.First	pending 0197
-Traversable	Traversable Data.Semigroup.Last	pending 0197
-Traversable	Traversable Data.Semigroup.Max	pending 0197
-Traversable	Traversable Data.Semigroup.Min	pending 0197
+Traversable	Traversable Data.Monoid.First	have
+Traversable	Traversable Data.Monoid.Last	have
+Traversable	Traversable Data.Monoid.Product	have
+Traversable	Traversable Data.Monoid.Sum	have
+Traversable	Traversable Data.Semigroup.First	have
+Traversable	Traversable Data.Semigroup.Last	have
+Traversable	Traversable Data.Semigroup.Max	have
+Traversable	Traversable Data.Semigroup.Min	have
 Traversable	Traversable Down	have
-Traversable	Traversable Dual	pending 0197
+Traversable	Traversable Dual	have
 Traversable	Traversable Identity	have
 Traversable	Traversable Maybe	have
 Traversable	Traversable NonEmpty	have
@@ -2247,7 +2247,7 @@ Traversable	Traversable UWord	pending 0221
 Traversable	Traversable V1	pending 0221
 Traversable	Traversable ZipList	have
 Traversable	Traversable []	have
-Traversable	Traversable f => Traversable (Alt f)	pending 0197
-Traversable	Traversable f => Traversable (Ap f)	pending 0197
+Traversable	Traversable f => Traversable (Alt f)	have
+Traversable	Traversable f => Traversable (Ap f)	have
 Traversable	Traversable f => Traversable (M1 i c f)	pending 0221
 Traversable	Traversable f => Traversable (Rec1 f)	pending 0221

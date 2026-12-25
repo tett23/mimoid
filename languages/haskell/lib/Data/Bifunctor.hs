@@ -1,6 +1,8 @@
 -- Data.Bifunctor (ADR 0069).
 module Data.Bifunctor (Bifunctor (..)) where
 
+import Data.Functor.Const (Const (..))
+
 class Bifunctor p where
   bimap :: (a -> b) -> (c -> d) -> p a c -> p b d
   first :: (a -> b) -> p a c -> p b c
@@ -12,6 +14,9 @@ class Bifunctor p where
 instance Bifunctor Either where
   bimap f _ (Left a) = Left (f a)
   bimap _ g (Right b) = Right (g b)
+
+instance Bifunctor Const where
+  bimap f _ (Const a) = Const (f a)
 
 instance Bifunctor (,) where
   bimap f g (a, b) = (f a, g b)
