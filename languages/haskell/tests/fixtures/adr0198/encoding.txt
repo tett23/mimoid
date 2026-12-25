@@ -1,0 +1,33 @@
+386360504
+(645413092,394041384)
+466223519
+921122948
+552702566
+834398369
+[[97,195,169,227,129,130,240,159,152,128],[97,0,233,0,66,48,61,216,0,222],[0,97,0,233,48,66,216,61,222,0],[97,0,0,0,233,0,0,0,66,48,0,0,0,246,1,0],[0,0,0,97,0,0,0,233,0,0,48,66,0,1,246,0]]
+[[97,195,169,227,129,130,240,159,152,128,122],[97,0,233,0,66,48,61,216,0,222,122,0],[0,97,0,233,48,66,216,61,222,0,0,122],[97,0,0,0,233,0,0,0,66,48,0,0,0,246,1,0,122,0,0,0],[0,0,0,97,0,0,0,233,0,0,48,66,0,1,246,0,0,0,0,122]]
+[4,4,4,4]
+[822272693,772143263,28245205,28245205]
+[597184167,339416423,591679107,591679107]
+("a\200",("ab","\200c"),(Just "ab",Nothing))
+("a\200","ab","ab")
+("a\195\169\227\129\130\240\159\152\128","a\195\169\227\129\130\240\159\152\128z")
+decodeASCII: detected non-ASCII codepoint 200 at position 2
+Cannot decode byte '\xff': Data.Text.Encoding: Invalid UTF-8 stream
+Cannot decode byte '\xff': Data.Text.Internal.Encoding: Invalid UTF-8 stream
+Cannot decode byte '\x81': Data.Text.Encoding: Invalid UTF-8 stream
+Cannot decode input: Data.Text.Internal.Encoding.Fusion.streamUtf16LE: Invalid UTF-16LE stream
+Cannot decode input: Data.Text.Internal.Encoding.Fusion.streamUtf32BE: Invalid UTF-32BE stream
+Cannot decode input: Data.Text.Lazy.Encoding.Fusion.streamUtf16LE: Invalid UTF-16LE stream
+Cannot decode byte '\x61': Data.Text.Lazy.Encoding.Fusion.streamUtf32BE: Invalid UTF-32BE stream
+Cannot encode character '\x61': x
+Cannot encode input: x
+overflow
+(Cannot decode byte '\x5': x,False,Nothing)
+("ab","\227\129",Utf8State {utf8CodePointState = DecoderState 24, partialUtf8CodePoint = PartialUtf8CodePoint 48464128})
+("ab\12354z!","",Just (Utf8State {utf8CodePointState = DecoderState 0, partialUtf8CodePoint = PartialUtf8CodePoint 0}))
+((2,Just (Utf8State {utf8CodePointState = DecoderState 0, partialUtf8CodePoint = PartialUtf8CodePoint 0})),(-2,Nothing),(-2,Just (Utf8State {utf8CodePointState = DecoderState 24, partialUtf8CodePoint = PartialUtf8CodePoint 48464128})))
+[Just (Utf8State {utf8CodePointState = DecoderState 24, partialUtf8CodePoint = PartialUtf8CodePoint 29491200}),Just (Utf8State {utf8CodePointState = DecoderState 48, partialUtf8CodePoint = PartialUtf8CodePoint 31457280}),Just (Utf8State {utf8CodePointState = DecoderState 24, partialUtf8CodePoint = PartialUtf8CodePoint 48275456}),Just (Utf8State {utf8CodePointState = DecoderState 60, partialUtf8CodePoint = PartialUtf8CodePoint 32309248}),Just (Utf8State {utf8CodePointState = DecoderState 36, partialUtf8CodePoint = PartialUtf8CodePoint 31522816}),Just (Utf8State {utf8CodePointState = DecoderState 72, partialUtf8CodePoint = PartialUtf8CodePoint 32505856}),Just (Utf8State {utf8CodePointState = DecoderState 84, partialUtf8CodePoint = PartialUtf8CodePoint 32571392}),Just (Utf8State {utf8CodePointState = DecoderState 96, partialUtf8CodePoint = PartialUtf8CodePoint 32768000}),Just (Utf8State {utf8CodePointState = DecoderState 36, partialUtf8CodePoint = PartialUtf8CodePoint 49577984}),Just (Utf8State {utf8CodePointState = DecoderState 24, partialUtf8CodePoint = PartialUtf8CodePoint 66158720})]
+(Iter '\233' 2,1,Iter '\128512' (-4))
+(-1,'a',"\233\12354\128512")
+(10,"a\233","Text [98,99] 1 2")

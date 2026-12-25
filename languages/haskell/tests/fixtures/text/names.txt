@@ -1,0 +1,2000 @@
+=== Data.ByteString.Builder
+import qualified Data.ByteString.Builder
+import qualified Data.ByteString.Builder.Internal
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.ByteString.Short
+import qualified Data.Int
+import qualified Data.Word
+n0 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Builder.Internal.Builder
+n0 = Data.ByteString.Builder.byteString
+n1 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Builder.Internal.Builder
+n1 = Data.ByteString.Builder.byteStringHex
+n2 :: Char -> Data.ByteString.Builder.Internal.Builder
+n2 = Data.ByteString.Builder.char7
+n3 :: Char -> Data.ByteString.Builder.Internal.Builder
+n3 = Data.ByteString.Builder.char8
+n4 :: Char -> Data.ByteString.Builder.Internal.Builder
+n4 = Data.ByteString.Builder.charUtf8
+n5 :: Double -> Data.ByteString.Builder.Internal.Builder
+n5 = Data.ByteString.Builder.doubleBE
+n6 :: Double -> Data.ByteString.Builder.Internal.Builder
+n6 = Data.ByteString.Builder.doubleDec
+n7 :: Double -> Data.ByteString.Builder.Internal.Builder
+n7 = Data.ByteString.Builder.doubleHexFixed
+n8 :: Double -> Data.ByteString.Builder.Internal.Builder
+n8 = Data.ByteString.Builder.doubleLE
+n9 :: Float -> Data.ByteString.Builder.Internal.Builder
+n9 = Data.ByteString.Builder.floatBE
+n10 :: Float -> Data.ByteString.Builder.Internal.Builder
+n10 = Data.ByteString.Builder.floatDec
+n11 :: Float -> Data.ByteString.Builder.Internal.Builder
+n11 = Data.ByteString.Builder.floatHexFixed
+n12 :: Float -> Data.ByteString.Builder.Internal.Builder
+n12 = Data.ByteString.Builder.floatLE
+n13 :: Data.ByteString.Builder.FloatFormat -> Double -> Data.ByteString.Builder.Internal.Builder
+n13 = Data.ByteString.Builder.formatDouble
+n14 :: Data.ByteString.Builder.FloatFormat -> Float -> Data.ByteString.Builder.Internal.Builder
+n14 = Data.ByteString.Builder.formatFloat
+n15 :: Data.ByteString.Builder.FloatFormat
+n15 = Data.ByteString.Builder.generic
+n16 :: Data.Int.Int16 -> Data.ByteString.Builder.Internal.Builder
+n16 = Data.ByteString.Builder.int16BE
+n17 :: Data.Int.Int16 -> Data.ByteString.Builder.Internal.Builder
+n17 = Data.ByteString.Builder.int16Dec
+n18 :: Data.Int.Int16 -> Data.ByteString.Builder.Internal.Builder
+n18 = Data.ByteString.Builder.int16HexFixed
+n19 :: Data.Int.Int16 -> Data.ByteString.Builder.Internal.Builder
+n19 = Data.ByteString.Builder.int16LE
+n20 :: Data.Int.Int32 -> Data.ByteString.Builder.Internal.Builder
+n20 = Data.ByteString.Builder.int32BE
+n21 :: Data.Int.Int32 -> Data.ByteString.Builder.Internal.Builder
+n21 = Data.ByteString.Builder.int32Dec
+n22 :: Data.Int.Int32 -> Data.ByteString.Builder.Internal.Builder
+n22 = Data.ByteString.Builder.int32HexFixed
+n23 :: Data.Int.Int32 -> Data.ByteString.Builder.Internal.Builder
+n23 = Data.ByteString.Builder.int32LE
+n24 :: Data.Int.Int64 -> Data.ByteString.Builder.Internal.Builder
+n24 = Data.ByteString.Builder.int64BE
+n25 :: Data.Int.Int64 -> Data.ByteString.Builder.Internal.Builder
+n25 = Data.ByteString.Builder.int64Dec
+n26 :: Data.Int.Int64 -> Data.ByteString.Builder.Internal.Builder
+n26 = Data.ByteString.Builder.int64HexFixed
+n27 :: Data.Int.Int64 -> Data.ByteString.Builder.Internal.Builder
+n27 = Data.ByteString.Builder.int64LE
+n28 :: Data.Int.Int8 -> Data.ByteString.Builder.Internal.Builder
+n28 = Data.ByteString.Builder.int8
+n29 :: Data.Int.Int8 -> Data.ByteString.Builder.Internal.Builder
+n29 = Data.ByteString.Builder.int8Dec
+n30 :: Data.Int.Int8 -> Data.ByteString.Builder.Internal.Builder
+n30 = Data.ByteString.Builder.int8HexFixed
+n31 :: Int -> Data.ByteString.Builder.Internal.Builder
+n31 = Data.ByteString.Builder.intDec
+n32 :: Integer -> Data.ByteString.Builder.Internal.Builder
+n32 = Data.ByteString.Builder.integerDec
+n33 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Builder.Internal.Builder
+n33 = Data.ByteString.Builder.lazyByteString
+n34 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Builder.Internal.Builder
+n34 = Data.ByteString.Builder.lazyByteStringHex
+n35 :: Data.ByteString.Builder.FloatFormat
+n35 = Data.ByteString.Builder.scientific
+n36 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Builder.Internal.Builder
+n36 = Data.ByteString.Builder.shortByteString
+n37 :: Int -> Data.ByteString.Builder.FloatFormat
+n37 = Data.ByteString.Builder.standard
+n38 :: Data.ByteString.Builder.FloatFormat
+n38 = Data.ByteString.Builder.standardDefaultPrecision
+n39 :: String -> Data.ByteString.Builder.Internal.Builder
+n39 = Data.ByteString.Builder.string7
+n40 :: String -> Data.ByteString.Builder.Internal.Builder
+n40 = Data.ByteString.Builder.string8
+n41 :: String -> Data.ByteString.Builder.Internal.Builder
+n41 = Data.ByteString.Builder.stringUtf8
+n42 :: Data.ByteString.Builder.Internal.Builder -> Data.ByteString.Lazy.Internal.LazyByteString
+n42 = Data.ByteString.Builder.toLazyByteString
+n43 :: Data.Word.Word16 -> Data.ByteString.Builder.Internal.Builder
+n43 = Data.ByteString.Builder.word16BE
+n44 :: Data.Word.Word16 -> Data.ByteString.Builder.Internal.Builder
+n44 = Data.ByteString.Builder.word16Dec
+n45 :: Data.Word.Word16 -> Data.ByteString.Builder.Internal.Builder
+n45 = Data.ByteString.Builder.word16Hex
+n46 :: Data.Word.Word16 -> Data.ByteString.Builder.Internal.Builder
+n46 = Data.ByteString.Builder.word16HexFixed
+n47 :: Data.Word.Word16 -> Data.ByteString.Builder.Internal.Builder
+n47 = Data.ByteString.Builder.word16LE
+n48 :: Data.Word.Word32 -> Data.ByteString.Builder.Internal.Builder
+n48 = Data.ByteString.Builder.word32BE
+n49 :: Data.Word.Word32 -> Data.ByteString.Builder.Internal.Builder
+n49 = Data.ByteString.Builder.word32Dec
+n50 :: Data.Word.Word32 -> Data.ByteString.Builder.Internal.Builder
+n50 = Data.ByteString.Builder.word32Hex
+n51 :: Data.Word.Word32 -> Data.ByteString.Builder.Internal.Builder
+n51 = Data.ByteString.Builder.word32HexFixed
+n52 :: Data.Word.Word32 -> Data.ByteString.Builder.Internal.Builder
+n52 = Data.ByteString.Builder.word32LE
+n53 :: Data.Word.Word64 -> Data.ByteString.Builder.Internal.Builder
+n53 = Data.ByteString.Builder.word64BE
+n54 :: Data.Word.Word64 -> Data.ByteString.Builder.Internal.Builder
+n54 = Data.ByteString.Builder.word64Dec
+n55 :: Data.Word.Word64 -> Data.ByteString.Builder.Internal.Builder
+n55 = Data.ByteString.Builder.word64Hex
+n56 :: Data.Word.Word64 -> Data.ByteString.Builder.Internal.Builder
+n56 = Data.ByteString.Builder.word64HexFixed
+n57 :: Data.Word.Word64 -> Data.ByteString.Builder.Internal.Builder
+n57 = Data.ByteString.Builder.word64LE
+n58 :: Data.Word.Word8 -> Data.ByteString.Builder.Internal.Builder
+n58 = Data.ByteString.Builder.word8
+n59 :: Data.Word.Word8 -> Data.ByteString.Builder.Internal.Builder
+n59 = Data.ByteString.Builder.word8Dec
+n60 :: Data.Word.Word8 -> Data.ByteString.Builder.Internal.Builder
+n60 = Data.ByteString.Builder.word8Hex
+n61 :: Data.Word.Word8 -> Data.ByteString.Builder.Internal.Builder
+n61 = Data.ByteString.Builder.word8HexFixed
+n62 :: Word -> Data.ByteString.Builder.Internal.Builder
+n62 = Data.ByteString.Builder.wordDec
+n63 :: Word -> Data.ByteString.Builder.Internal.Builder
+n63 = Data.ByteString.Builder.wordHex
+=== Data.ByteString.Char8
+import qualified Data.ByteString.Char8
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.Int
+import qualified Data.Word
+import qualified Foreign.C.String
+import qualified GHC.Stack
+import qualified Numeric.Natural
+n0 :: Data.ByteString.Internal.ByteString -> Int -> Maybe Char
+n0 = (Data.ByteString.Char8.!?)
+n1 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Bool
+n1 = Data.ByteString.Char8.all
+n2 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Bool
+n2 = Data.ByteString.Char8.any
+n3 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n3 = Data.ByteString.Char8.append
+n4 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n4 = Data.ByteString.Char8.break
+n5 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n5 = Data.ByteString.Char8.breakEnd
+n6 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n6 = Data.ByteString.Char8.breakSubstring
+n7 :: [Data.ByteString.Internal.ByteString] -> Data.ByteString.Internal.ByteString
+n7 = Data.ByteString.Char8.concat
+n8 :: (Char -> Data.ByteString.Internal.ByteString) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n8 = Data.ByteString.Char8.concatMap
+n9 :: Char -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n9 = Data.ByteString.Char8.cons
+n10 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n10 = Data.ByteString.Char8.copy
+n11 :: Char -> Data.ByteString.Internal.ByteString -> Int
+n11 = Data.ByteString.Char8.count
+n12 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n12 = Data.ByteString.Char8.drop
+n13 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n13 = Data.ByteString.Char8.dropEnd
+n14 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n14 = Data.ByteString.Char8.dropSpace
+n15 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n15 = Data.ByteString.Char8.dropWhile
+n16 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n16 = Data.ByteString.Char8.dropWhileEnd
+n17 :: Char -> Data.ByteString.Internal.ByteString -> Bool
+n17 = Data.ByteString.Char8.elem
+n18 :: Char -> Data.ByteString.Internal.ByteString -> Maybe Int
+n18 = Data.ByteString.Char8.elemIndex
+n19 :: Char -> Data.ByteString.Internal.ByteString -> Maybe Int
+n19 = Data.ByteString.Char8.elemIndexEnd
+n20 :: Char -> Data.ByteString.Internal.ByteString -> [Int]
+n20 = Data.ByteString.Char8.elemIndices
+n21 :: Data.ByteString.Internal.ByteString
+n21 = Data.ByteString.Char8.empty
+n22 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n22 = Data.ByteString.Char8.filter
+n23 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Maybe Char
+n23 = Data.ByteString.Char8.find
+n24 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Maybe Int
+n24 = Data.ByteString.Char8.findIndex
+n25 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Maybe Int
+n25 = Data.ByteString.Char8.findIndexEnd
+n26 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> [Int]
+n26 = Data.ByteString.Char8.findIndices
+n27 :: (a -> Char -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n27 = Data.ByteString.Char8.foldl
+n28 :: (a -> Char -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n28 = Data.ByteString.Char8.foldl'
+n29 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Char
+n29 = Data.ByteString.Char8.foldl1
+n30 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Char
+n30 = Data.ByteString.Char8.foldl1'
+n31 :: (Char -> a -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n31 = Data.ByteString.Char8.foldr
+n32 :: (Char -> a -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n32 = Data.ByteString.Char8.foldr'
+n33 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Char
+n33 = Data.ByteString.Char8.foldr1
+n34 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Char
+n34 = Data.ByteString.Char8.foldr1'
+n35 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Lazy.Internal.LazyByteString
+n35 = Data.ByteString.Char8.fromStrict
+n36 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n36 = Data.ByteString.Char8.group
+n37 :: (Char -> Char -> Bool) -> Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n37 = Data.ByteString.Char8.groupBy
+n38 :: Data.ByteString.Internal.ByteString -> Char
+n38 = Data.ByteString.Char8.head
+n39 :: Data.ByteString.Internal.ByteString -> Int -> Char
+n39 = Data.ByteString.Char8.index
+n40 :: Data.ByteString.Internal.ByteString -> Int -> Maybe Char
+n40 = Data.ByteString.Char8.indexMaybe
+n41 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n41 = Data.ByteString.Char8.init
+n42 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n42 = Data.ByteString.Char8.inits
+n43 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString] -> Data.ByteString.Internal.ByteString
+n43 = Data.ByteString.Char8.intercalate
+n44 :: Char -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n44 = Data.ByteString.Char8.intersperse
+n45 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Bool
+n45 = Data.ByteString.Char8.isInfixOf
+n46 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Bool
+n46 = Data.ByteString.Char8.isPrefixOf
+n47 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Bool
+n47 = Data.ByteString.Char8.isSuffixOf
+n48 :: Data.ByteString.Internal.ByteString -> Char
+n48 = Data.ByteString.Char8.last
+n49 :: Data.ByteString.Internal.ByteString -> Int
+n49 = Data.ByteString.Char8.length
+n50 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n50 = Data.ByteString.Char8.lines
+n51 :: (Char -> Char) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n51 = Data.ByteString.Char8.map
+n52 :: (acc -> Char -> (acc, Char)) -> acc -> Data.ByteString.Internal.ByteString -> (acc, Data.ByteString.Internal.ByteString)
+n52 = Data.ByteString.Char8.mapAccumL
+n53 :: (acc -> Char -> (acc, Char)) -> acc -> Data.ByteString.Internal.ByteString -> (acc, Data.ByteString.Internal.ByteString)
+n53 = Data.ByteString.Char8.mapAccumR
+n54 :: Data.ByteString.Internal.ByteString -> Char
+n54 = Data.ByteString.Char8.maximum
+n55 :: Data.ByteString.Internal.ByteString -> Char
+n55 = Data.ByteString.Char8.minimum
+n56 :: Char -> Data.ByteString.Internal.ByteString -> Bool
+n56 = Data.ByteString.Char8.notElem
+n57 :: Data.ByteString.Internal.ByteString -> Bool
+n57 = Data.ByteString.Char8.null
+n58 :: String -> Data.ByteString.Internal.ByteString
+n58 = Data.ByteString.Char8.pack
+n59 :: Foreign.C.String.CString -> IO Data.ByteString.Internal.ByteString
+n59 = Data.ByteString.Char8.packCString
+n60 :: Foreign.C.String.CStringLen -> IO Data.ByteString.Internal.ByteString
+n60 = Data.ByteString.Char8.packCStringLen
+n61 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n61 = Data.ByteString.Char8.packZipWith
+n62 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n62 = Data.ByteString.Char8.partition
+n63 :: Data.ByteString.Internal.ByteString -> Maybe (Int, Data.ByteString.Internal.ByteString)
+n63 = Data.ByteString.Char8.readInt
+n64 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Int.Int16, Data.ByteString.Internal.ByteString)
+n64 = Data.ByteString.Char8.readInt16
+n65 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Int.Int32, Data.ByteString.Internal.ByteString)
+n65 = Data.ByteString.Char8.readInt32
+n66 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Int.Int64, Data.ByteString.Internal.ByteString)
+n66 = Data.ByteString.Char8.readInt64
+n67 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Int.Int8, Data.ByteString.Internal.ByteString)
+n67 = Data.ByteString.Char8.readInt8
+n68 :: Data.ByteString.Internal.ByteString -> Maybe (Integer, Data.ByteString.Internal.ByteString)
+n68 = Data.ByteString.Char8.readInteger
+n69 :: Data.ByteString.Internal.ByteString -> Maybe (Numeric.Natural.Natural, Data.ByteString.Internal.ByteString)
+n69 = Data.ByteString.Char8.readNatural
+n70 :: Data.ByteString.Internal.ByteString -> Maybe (Word, Data.ByteString.Internal.ByteString)
+n70 = Data.ByteString.Char8.readWord
+n71 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Word.Word16, Data.ByteString.Internal.ByteString)
+n71 = Data.ByteString.Char8.readWord16
+n72 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Word.Word32, Data.ByteString.Internal.ByteString)
+n72 = Data.ByteString.Char8.readWord32
+n73 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Word.Word64, Data.ByteString.Internal.ByteString)
+n73 = Data.ByteString.Char8.readWord64
+n74 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Word.Word8, Data.ByteString.Internal.ByteString)
+n74 = Data.ByteString.Char8.readWord8
+n75 :: Int -> Char -> Data.ByteString.Internal.ByteString
+n75 = Data.ByteString.Char8.replicate
+n76 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n76 = Data.ByteString.Char8.reverse
+n77 :: (Char -> Char -> Char) -> Char -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n77 = Data.ByteString.Char8.scanl
+n78 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n78 = Data.ByteString.Char8.scanl1
+n79 :: (Char -> Char -> Char) -> Char -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n79 = Data.ByteString.Char8.scanr
+n80 :: (Char -> Char -> Char) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n80 = Data.ByteString.Char8.scanr1
+n81 :: Char -> Data.ByteString.Internal.ByteString
+n81 = Data.ByteString.Char8.singleton
+n82 :: Data.ByteString.Internal.ByteString -> Char -> Data.ByteString.Internal.ByteString
+n82 = Data.ByteString.Char8.snoc
+n83 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n83 = Data.ByteString.Char8.sort
+n84 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n84 = Data.ByteString.Char8.span
+n85 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n85 = Data.ByteString.Char8.spanEnd
+n86 :: Char -> Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n86 = Data.ByteString.Char8.split
+n87 :: Int -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n87 = Data.ByteString.Char8.splitAt
+n88 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n88 = Data.ByteString.Char8.splitWith
+n89 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n89 = Data.ByteString.Char8.strip
+n90 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Maybe Data.ByteString.Internal.ByteString
+n90 = Data.ByteString.Char8.stripPrefix
+n91 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Maybe Data.ByteString.Internal.ByteString
+n91 = Data.ByteString.Char8.stripSuffix
+n92 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n92 = Data.ByteString.Char8.tail
+n93 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n93 = Data.ByteString.Char8.tails
+n94 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n94 = Data.ByteString.Char8.take
+n95 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n95 = Data.ByteString.Char8.takeEnd
+n96 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n96 = Data.ByteString.Char8.takeWhile
+n97 :: (Char -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n97 = Data.ByteString.Char8.takeWhileEnd
+n98 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Internal.StrictByteString
+n98 = Data.ByteString.Char8.toStrict
+n99 :: [Data.ByteString.Internal.ByteString] -> [Data.ByteString.Internal.ByteString]
+n99 = Data.ByteString.Char8.transpose
+n100 :: Data.ByteString.Internal.ByteString -> Maybe (Char, Data.ByteString.Internal.ByteString)
+n100 = Data.ByteString.Char8.uncons
+n101 :: (a -> Maybe (Char, a)) -> a -> Data.ByteString.Internal.ByteString
+n101 = Data.ByteString.Char8.unfoldr
+n102 :: Int -> (a -> Maybe (Char, a)) -> a -> (Data.ByteString.Internal.ByteString, Maybe a)
+n102 = Data.ByteString.Char8.unfoldrN
+n103 :: [Data.ByteString.Internal.ByteString] -> Data.ByteString.Internal.ByteString
+n103 = Data.ByteString.Char8.unlines
+n104 :: Data.ByteString.Internal.ByteString -> [Char]
+n104 = Data.ByteString.Char8.unpack
+n105 :: Data.ByteString.Internal.ByteString -> Maybe (Data.ByteString.Internal.ByteString, Char)
+n105 = Data.ByteString.Char8.unsnoc
+n106 :: [Data.ByteString.Internal.ByteString] -> Data.ByteString.Internal.ByteString
+n106 = Data.ByteString.Char8.unwords
+n107 :: [(Char, Char)] -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n107 = Data.ByteString.Char8.unzip
+n108 :: Data.ByteString.Internal.ByteString -> (Foreign.C.String.CString -> IO a) -> IO a
+n108 = Data.ByteString.Char8.useAsCString
+n109 :: Data.ByteString.Internal.ByteString -> (Foreign.C.String.CStringLen -> IO a) -> IO a
+n109 = Data.ByteString.Char8.useAsCStringLen
+n110 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n110 = Data.ByteString.Char8.words
+n111 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> [(Char, Char)]
+n111 = Data.ByteString.Char8.zip
+n112 :: (Char -> Char -> a) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> [a]
+n112 = Data.ByteString.Char8.zipWith
+=== Data.ByteString.Internal
+import qualified Data.ByteString.Internal
+import qualified Data.Word
+import qualified Foreign.ForeignPtr
+import qualified Foreign.Ptr
+n0 :: IO a -> a
+n0 = Data.ByteString.Internal.accursedUnutterablePerformIO
+n1 :: Char -> Data.Word.Word8
+n1 = Data.ByteString.Internal.c2w
+n2 :: String -> Int -> Int -> Int
+n2 = Data.ByteString.Internal.checkedAdd
+n3 :: String -> Int -> Int -> Int
+n3 = Data.ByteString.Internal.checkedMultiply
+n4 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO ()) -> IO Data.ByteString.Internal.ByteString
+n4 = Data.ByteString.Internal.create
+n5 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO Int) -> IO Data.ByteString.Internal.ByteString
+n5 = Data.ByteString.Internal.createAndTrim
+n6 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO (Int, Int, a)) -> IO (Data.ByteString.Internal.ByteString, a)
+n6 = Data.ByteString.Internal.createAndTrim'
+n7 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO Int) -> IO Data.ByteString.Internal.ByteString
+n7 = Data.ByteString.Internal.createUptoN
+n8 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO (Int, a)) -> IO (Data.ByteString.Internal.ByteString, a)
+n8 = Data.ByteString.Internal.createUptoN'
+n9 :: Data.ByteString.Internal.ByteString
+n9 = Data.ByteString.Internal.empty
+n10 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Int
+n10 = Data.ByteString.Internal.findIndexOrLength
+n11 :: Foreign.ForeignPtr.ForeignPtr Data.Word.Word8 -> Int -> Int -> Data.ByteString.Internal.ByteString
+n11 = Data.ByteString.Internal.fromForeignPtr
+n12 :: Foreign.ForeignPtr.ForeignPtr Data.Word.Word8 -> Int -> Data.ByteString.Internal.ByteString
+n12 = Data.ByteString.Internal.fromForeignPtr0
+n13 :: Char -> Bool
+n13 = Data.ByteString.Internal.isSpaceChar8
+n14 :: Data.Word.Word8 -> Bool
+n14 = Data.ByteString.Internal.isSpaceWord8
+n15 :: Int -> IO (Foreign.ForeignPtr.ForeignPtr a)
+n15 = Data.ByteString.Internal.mallocByteString
+n16 :: String -> a
+n16 = Data.ByteString.Internal.overflowError
+n17 :: [Data.Word.Word8] -> Data.ByteString.Internal.ByteString
+n17 = Data.ByteString.Internal.packBytes
+n18 :: [Char] -> Data.ByteString.Internal.ByteString
+n18 = Data.ByteString.Internal.packChars
+n19 :: Int -> [Data.Word.Word8] -> (Data.ByteString.Internal.ByteString, [Data.Word.Word8])
+n19 = Data.ByteString.Internal.packUptoLenBytes
+n20 :: Int -> [Char] -> (Data.ByteString.Internal.ByteString, [Char])
+n20 = Data.ByteString.Internal.packUptoLenChars
+n21 :: Foreign.ForeignPtr.ForeignPtr a -> Int -> Foreign.ForeignPtr.ForeignPtr b
+n21 = Data.ByteString.Internal.plusForeignPtr
+n22 :: Data.ByteString.Internal.ByteString -> (Foreign.ForeignPtr.ForeignPtr Data.Word.Word8, Int, Int)
+n22 = Data.ByteString.Internal.toForeignPtr
+n23 :: Data.ByteString.Internal.ByteString -> (Foreign.ForeignPtr.ForeignPtr Data.Word.Word8, Int)
+n23 = Data.ByteString.Internal.toForeignPtr0
+n24 :: Data.ByteString.Internal.ByteString -> [Data.Word.Word8] -> [Data.Word.Word8]
+n24 = Data.ByteString.Internal.unpackAppendBytesLazy
+n25 :: Data.ByteString.Internal.ByteString -> [Data.Word.Word8] -> [Data.Word.Word8]
+n25 = Data.ByteString.Internal.unpackAppendBytesStrict
+n26 :: Data.ByteString.Internal.ByteString -> [Char] -> [Char]
+n26 = Data.ByteString.Internal.unpackAppendCharsLazy
+n27 :: Data.ByteString.Internal.ByteString -> [Char] -> [Char]
+n27 = Data.ByteString.Internal.unpackAppendCharsStrict
+n28 :: Data.ByteString.Internal.ByteString -> [Data.Word.Word8]
+n28 = Data.ByteString.Internal.unpackBytes
+n29 :: Data.ByteString.Internal.ByteString -> [Char]
+n29 = Data.ByteString.Internal.unpackChars
+n30 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO ()) -> Data.ByteString.Internal.ByteString
+n30 = Data.ByteString.Internal.unsafeCreate
+n31 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO Int) -> Data.ByteString.Internal.ByteString
+n31 = Data.ByteString.Internal.unsafeCreateUptoN
+n32 :: Int -> (Foreign.Ptr.Ptr Data.Word.Word8 -> IO (Int, a)) -> (Data.ByteString.Internal.ByteString, a)
+n32 = Data.ByteString.Internal.unsafeCreateUptoN'
+n33 :: Int -> [Data.Word.Word8] -> Data.ByteString.Internal.ByteString
+n33 = Data.ByteString.Internal.unsafePackLenBytes
+n34 :: Int -> [Char] -> Data.ByteString.Internal.ByteString
+n34 = Data.ByteString.Internal.unsafePackLenChars
+n35 :: Foreign.ForeignPtr.ForeignPtr a -> (Foreign.Ptr.Ptr a -> IO b) -> IO b
+n35 = Data.ByteString.Internal.unsafeWithForeignPtr
+n36 :: Data.Word.Word8 -> Char
+n36 = Data.ByteString.Internal.w2c
+=== Data.ByteString.Lazy.Char8
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Lazy.Char8
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.Int
+import qualified Data.Word
+import qualified GHC.Stack
+import qualified Numeric.Natural
+n0 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Maybe Char
+n0 = (Data.ByteString.Lazy.Char8.!?)
+n1 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n1 = Data.ByteString.Lazy.Char8.all
+n2 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n2 = Data.ByteString.Lazy.Char8.any
+n3 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n3 = Data.ByteString.Lazy.Char8.append
+n4 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n4 = Data.ByteString.Lazy.Char8.break
+n5 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n5 = Data.ByteString.Lazy.Char8.breakEnd
+n6 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Ordering
+n6 = Data.ByteString.Lazy.Char8.compareLength
+n7 :: [Data.ByteString.Lazy.Internal.ByteString] -> Data.ByteString.Lazy.Internal.ByteString
+n7 = Data.ByteString.Lazy.Char8.concat
+n8 :: (Char -> Data.ByteString.Lazy.Internal.ByteString) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n8 = Data.ByteString.Lazy.Char8.concatMap
+n9 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n9 = Data.ByteString.Lazy.Char8.cons
+n10 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n10 = Data.ByteString.Lazy.Char8.cons'
+n11 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n11 = Data.ByteString.Lazy.Char8.copy
+n12 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64
+n12 = Data.ByteString.Lazy.Char8.count
+n13 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n13 = Data.ByteString.Lazy.Char8.cycle
+n14 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n14 = Data.ByteString.Lazy.Char8.drop
+n15 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n15 = Data.ByteString.Lazy.Char8.dropEnd
+n16 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n16 = Data.ByteString.Lazy.Char8.dropWhile
+n17 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n17 = Data.ByteString.Lazy.Char8.dropWhileEnd
+n18 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n18 = Data.ByteString.Lazy.Char8.elem
+n19 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n19 = Data.ByteString.Lazy.Char8.elemIndex
+n20 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n20 = Data.ByteString.Lazy.Char8.elemIndexEnd
+n21 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> [Data.Int.Int64]
+n21 = Data.ByteString.Lazy.Char8.elemIndices
+n22 :: Data.ByteString.Lazy.Internal.ByteString
+n22 = Data.ByteString.Lazy.Char8.empty
+n23 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n23 = Data.ByteString.Lazy.Char8.filter
+n24 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Char
+n24 = Data.ByteString.Lazy.Char8.find
+n25 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n25 = Data.ByteString.Lazy.Char8.findIndex
+n26 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n26 = Data.ByteString.Lazy.Char8.findIndexEnd
+n27 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> [Data.Int.Int64]
+n27 = Data.ByteString.Lazy.Char8.findIndices
+n28 :: (a -> Char -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n28 = Data.ByteString.Lazy.Char8.foldl
+n29 :: (a -> Char -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n29 = Data.ByteString.Lazy.Char8.foldl'
+n30 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Char
+n30 = Data.ByteString.Lazy.Char8.foldl1
+n31 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Char
+n31 = Data.ByteString.Lazy.Char8.foldl1'
+n32 :: (Char -> a -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n32 = Data.ByteString.Lazy.Char8.foldr
+n33 :: (Char -> a -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n33 = Data.ByteString.Lazy.Char8.foldr'
+n34 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Char
+n34 = Data.ByteString.Lazy.Char8.foldr1
+n35 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Char
+n35 = Data.ByteString.Lazy.Char8.foldr1'
+n36 :: [Data.ByteString.Internal.StrictByteString] -> Data.ByteString.Lazy.Internal.LazyByteString
+n36 = Data.ByteString.Lazy.Char8.fromChunks
+n37 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Lazy.Internal.LazyByteString
+n37 = Data.ByteString.Lazy.Char8.fromStrict
+n38 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n38 = Data.ByteString.Lazy.Char8.group
+n39 :: (Char -> Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n39 = Data.ByteString.Lazy.Char8.groupBy
+n40 :: Data.ByteString.Lazy.Internal.ByteString -> Char
+n40 = Data.ByteString.Lazy.Char8.head
+n41 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Char
+n41 = Data.ByteString.Lazy.Char8.index
+n42 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Maybe Char
+n42 = Data.ByteString.Lazy.Char8.indexMaybe
+n43 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n43 = Data.ByteString.Lazy.Char8.init
+n44 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n44 = Data.ByteString.Lazy.Char8.inits
+n45 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString] -> Data.ByteString.Lazy.Internal.ByteString
+n45 = Data.ByteString.Lazy.Char8.intercalate
+n46 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n46 = Data.ByteString.Lazy.Char8.intersperse
+n47 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n47 = Data.ByteString.Lazy.Char8.isPrefixOf
+n48 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n48 = Data.ByteString.Lazy.Char8.isSuffixOf
+n49 :: (Char -> Char) -> Char -> Data.ByteString.Lazy.Internal.ByteString
+n49 = Data.ByteString.Lazy.Char8.iterate
+n50 :: Data.ByteString.Lazy.Internal.ByteString -> Char
+n50 = Data.ByteString.Lazy.Char8.last
+n51 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64
+n51 = Data.ByteString.Lazy.Char8.length
+n52 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n52 = Data.ByteString.Lazy.Char8.lines
+n53 :: (Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n53 = Data.ByteString.Lazy.Char8.map
+n54 :: (acc -> Char -> (acc, Char)) -> acc -> Data.ByteString.Lazy.Internal.ByteString -> (acc, Data.ByteString.Lazy.Internal.ByteString)
+n54 = Data.ByteString.Lazy.Char8.mapAccumL
+n55 :: (acc -> Char -> (acc, Char)) -> acc -> Data.ByteString.Lazy.Internal.ByteString -> (acc, Data.ByteString.Lazy.Internal.ByteString)
+n55 = Data.ByteString.Lazy.Char8.mapAccumR
+n56 :: Data.ByteString.Lazy.Internal.ByteString -> Char
+n56 = Data.ByteString.Lazy.Char8.maximum
+n57 :: Data.ByteString.Lazy.Internal.ByteString -> Char
+n57 = Data.ByteString.Lazy.Char8.minimum
+n58 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n58 = Data.ByteString.Lazy.Char8.notElem
+n59 :: Data.ByteString.Lazy.Internal.ByteString -> Bool
+n59 = Data.ByteString.Lazy.Char8.null
+n60 :: [Char] -> Data.ByteString.Lazy.Internal.ByteString
+n60 = Data.ByteString.Lazy.Char8.pack
+n61 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n61 = Data.ByteString.Lazy.Char8.packZipWith
+n62 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n62 = Data.ByteString.Lazy.Char8.partition
+n63 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Int, Data.ByteString.Lazy.Internal.ByteString)
+n63 = Data.ByteString.Lazy.Char8.readInt
+n64 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Int.Int16, Data.ByteString.Lazy.Internal.ByteString)
+n64 = Data.ByteString.Lazy.Char8.readInt16
+n65 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Int.Int32, Data.ByteString.Lazy.Internal.ByteString)
+n65 = Data.ByteString.Lazy.Char8.readInt32
+n66 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Int.Int64, Data.ByteString.Lazy.Internal.ByteString)
+n66 = Data.ByteString.Lazy.Char8.readInt64
+n67 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Int.Int8, Data.ByteString.Lazy.Internal.ByteString)
+n67 = Data.ByteString.Lazy.Char8.readInt8
+n68 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Integer, Data.ByteString.Lazy.Internal.ByteString)
+n68 = Data.ByteString.Lazy.Char8.readInteger
+n69 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Numeric.Natural.Natural, Data.ByteString.Lazy.Internal.ByteString)
+n69 = Data.ByteString.Lazy.Char8.readNatural
+n70 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Word, Data.ByteString.Lazy.Internal.ByteString)
+n70 = Data.ByteString.Lazy.Char8.readWord
+n71 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Word.Word16, Data.ByteString.Lazy.Internal.ByteString)
+n71 = Data.ByteString.Lazy.Char8.readWord16
+n72 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Word.Word32, Data.ByteString.Lazy.Internal.ByteString)
+n72 = Data.ByteString.Lazy.Char8.readWord32
+n73 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Word.Word64, Data.ByteString.Lazy.Internal.ByteString)
+n73 = Data.ByteString.Lazy.Char8.readWord64
+n74 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Word.Word8, Data.ByteString.Lazy.Internal.ByteString)
+n74 = Data.ByteString.Lazy.Char8.readWord8
+n75 :: Char -> Data.ByteString.Lazy.Internal.ByteString
+n75 = Data.ByteString.Lazy.Char8.repeat
+n76 :: Data.Int.Int64 -> Char -> Data.ByteString.Lazy.Internal.ByteString
+n76 = Data.ByteString.Lazy.Char8.replicate
+n77 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n77 = Data.ByteString.Lazy.Char8.reverse
+n78 :: (Char -> Char -> Char) -> Char -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n78 = Data.ByteString.Lazy.Char8.scanl
+n79 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n79 = Data.ByteString.Lazy.Char8.scanl1
+n80 :: (Char -> Char -> Char) -> Char -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n80 = Data.ByteString.Lazy.Char8.scanr
+n81 :: (Char -> Char -> Char) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n81 = Data.ByteString.Lazy.Char8.scanr1
+n82 :: Char -> Data.ByteString.Lazy.Internal.ByteString
+n82 = Data.ByteString.Lazy.Char8.singleton
+n83 :: Data.ByteString.Lazy.Internal.ByteString -> Char -> Data.ByteString.Lazy.Internal.ByteString
+n83 = Data.ByteString.Lazy.Char8.snoc
+n84 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n84 = Data.ByteString.Lazy.Char8.span
+n85 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n85 = Data.ByteString.Lazy.Char8.spanEnd
+n86 :: Char -> Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n86 = Data.ByteString.Lazy.Char8.split
+n87 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n87 = Data.ByteString.Lazy.Char8.splitAt
+n88 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n88 = Data.ByteString.Lazy.Char8.splitWith
+n89 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.ByteString.Lazy.Internal.ByteString
+n89 = Data.ByteString.Lazy.Char8.stripPrefix
+n90 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.ByteString.Lazy.Internal.ByteString
+n90 = Data.ByteString.Lazy.Char8.stripSuffix
+n91 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n91 = Data.ByteString.Lazy.Char8.tail
+n92 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n92 = Data.ByteString.Lazy.Char8.tails
+n93 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n93 = Data.ByteString.Lazy.Char8.take
+n94 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n94 = Data.ByteString.Lazy.Char8.takeEnd
+n95 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n95 = Data.ByteString.Lazy.Char8.takeWhile
+n96 :: (Char -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n96 = Data.ByteString.Lazy.Char8.takeWhileEnd
+n97 :: Data.ByteString.Lazy.Internal.LazyByteString -> [Data.ByteString.Internal.StrictByteString]
+n97 = Data.ByteString.Lazy.Char8.toChunks
+n98 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Internal.StrictByteString
+n98 = Data.ByteString.Lazy.Char8.toStrict
+n99 :: [Data.ByteString.Lazy.Internal.ByteString] -> [Data.ByteString.Lazy.Internal.ByteString]
+n99 = Data.ByteString.Lazy.Char8.transpose
+n100 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Char, Data.ByteString.Lazy.Internal.ByteString)
+n100 = Data.ByteString.Lazy.Char8.uncons
+n101 :: (a -> Maybe (Char, a)) -> a -> Data.ByteString.Lazy.Internal.ByteString
+n101 = Data.ByteString.Lazy.Char8.unfoldr
+n102 :: [Data.ByteString.Lazy.Internal.ByteString] -> Data.ByteString.Lazy.Internal.ByteString
+n102 = Data.ByteString.Lazy.Char8.unlines
+n103 :: Data.ByteString.Lazy.Internal.ByteString -> [Char]
+n103 = Data.ByteString.Lazy.Char8.unpack
+n104 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.ByteString.Lazy.Internal.ByteString, Char)
+n104 = Data.ByteString.Lazy.Char8.unsnoc
+n105 :: [Data.ByteString.Lazy.Internal.ByteString] -> Data.ByteString.Lazy.Internal.ByteString
+n105 = Data.ByteString.Lazy.Char8.unwords
+n106 :: [(Char, Char)] -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n106 = Data.ByteString.Lazy.Char8.unzip
+n107 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n107 = Data.ByteString.Lazy.Char8.words
+n108 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> [(Char, Char)]
+n108 = Data.ByteString.Lazy.Char8.zip
+n109 :: (Char -> Char -> a) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> [a]
+n109 = Data.ByteString.Lazy.Char8.zipWith
+=== Data.ByteString.Lazy.Internal
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.Word
+n0 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n0 = Data.ByteString.Lazy.Internal.checkInvariant
+n1 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n1 = Data.ByteString.Lazy.Internal.chunk
+n2 :: Int
+n2 = Data.ByteString.Lazy.Internal.chunkOverhead
+n3 :: Int
+n3 = Data.ByteString.Lazy.Internal.defaultChunkSize
+n4 :: (a -> Data.ByteString.Internal.StrictByteString -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n4 = Data.ByteString.Lazy.Internal.foldlChunks
+n5 :: (Data.ByteString.Internal.StrictByteString -> a -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n5 = Data.ByteString.Lazy.Internal.foldrChunks
+n6 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Lazy.Internal.LazyByteString
+n6 = Data.ByteString.Lazy.Internal.fromStrict
+n7 :: Data.ByteString.Lazy.Internal.ByteString -> Bool
+n7 = Data.ByteString.Lazy.Internal.invariant
+n8 :: [Data.Word.Word8] -> Data.ByteString.Lazy.Internal.ByteString
+n8 = Data.ByteString.Lazy.Internal.packBytes
+n9 :: [Char] -> Data.ByteString.Lazy.Internal.ByteString
+n9 = Data.ByteString.Lazy.Internal.packChars
+n10 :: Int
+n10 = Data.ByteString.Lazy.Internal.smallChunkSize
+n11 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Internal.StrictByteString
+n11 = Data.ByteString.Lazy.Internal.toStrict
+n12 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.Word.Word8]
+n12 = Data.ByteString.Lazy.Internal.unpackBytes
+n13 :: Data.ByteString.Lazy.Internal.ByteString -> [Char]
+n13 = Data.ByteString.Lazy.Internal.unpackChars
+=== Data.ByteString.Lazy
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Lazy
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.Int
+import qualified Data.Word
+import qualified GHC.Stack
+n0 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Maybe Data.Word.Word8
+n0 = (Data.ByteString.Lazy.!?)
+n1 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n1 = Data.ByteString.Lazy.all
+n2 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n2 = Data.ByteString.Lazy.any
+n3 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n3 = Data.ByteString.Lazy.append
+n4 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n4 = Data.ByteString.Lazy.break
+n5 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n5 = Data.ByteString.Lazy.breakEnd
+n6 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Ordering
+n6 = Data.ByteString.Lazy.compareLength
+n7 :: [Data.ByteString.Lazy.Internal.ByteString] -> Data.ByteString.Lazy.Internal.ByteString
+n7 = Data.ByteString.Lazy.concat
+n8 :: (Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n8 = Data.ByteString.Lazy.concatMap
+n9 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n9 = Data.ByteString.Lazy.cons
+n10 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n10 = Data.ByteString.Lazy.cons'
+n11 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n11 = Data.ByteString.Lazy.copy
+n12 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64
+n12 = Data.ByteString.Lazy.count
+n13 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n13 = Data.ByteString.Lazy.cycle
+n14 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n14 = Data.ByteString.Lazy.drop
+n15 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n15 = Data.ByteString.Lazy.dropEnd
+n16 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n16 = Data.ByteString.Lazy.dropWhile
+n17 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n17 = Data.ByteString.Lazy.dropWhileEnd
+n18 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n18 = Data.ByteString.Lazy.elem
+n19 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n19 = Data.ByteString.Lazy.elemIndex
+n20 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n20 = Data.ByteString.Lazy.elemIndexEnd
+n21 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> [Data.Int.Int64]
+n21 = Data.ByteString.Lazy.elemIndices
+n22 :: Data.ByteString.Lazy.Internal.ByteString
+n22 = Data.ByteString.Lazy.empty
+n23 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n23 = Data.ByteString.Lazy.filter
+n24 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Word.Word8
+n24 = Data.ByteString.Lazy.find
+n25 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n25 = Data.ByteString.Lazy.findIndex
+n26 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.Int.Int64
+n26 = Data.ByteString.Lazy.findIndexEnd
+n27 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> [Data.Int.Int64]
+n27 = Data.ByteString.Lazy.findIndices
+n28 :: (a -> Data.Word.Word8 -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n28 = Data.ByteString.Lazy.foldl
+n29 :: (a -> Data.Word.Word8 -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n29 = Data.ByteString.Lazy.foldl'
+n30 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n30 = Data.ByteString.Lazy.foldl1
+n31 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n31 = Data.ByteString.Lazy.foldl1'
+n32 :: (a -> Data.ByteString.Internal.StrictByteString -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n32 = Data.ByteString.Lazy.foldlChunks
+n33 :: (Data.Word.Word8 -> a -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n33 = Data.ByteString.Lazy.foldr
+n34 :: (Data.Word.Word8 -> a -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n34 = Data.ByteString.Lazy.foldr'
+n35 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n35 = Data.ByteString.Lazy.foldr1
+n36 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n36 = Data.ByteString.Lazy.foldr1'
+n37 :: (Data.ByteString.Internal.StrictByteString -> a -> a) -> a -> Data.ByteString.Lazy.Internal.ByteString -> a
+n37 = Data.ByteString.Lazy.foldrChunks
+n38 :: [Data.ByteString.Internal.StrictByteString] -> Data.ByteString.Lazy.Internal.LazyByteString
+n38 = Data.ByteString.Lazy.fromChunks
+n39 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Lazy.Internal.LazyByteString
+n39 = Data.ByteString.Lazy.fromStrict
+n40 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n40 = Data.ByteString.Lazy.group
+n41 :: (Data.Word.Word8 -> Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n41 = Data.ByteString.Lazy.groupBy
+n42 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n42 = Data.ByteString.Lazy.head
+n43 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Data.Word.Word8
+n43 = Data.ByteString.Lazy.index
+n44 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64 -> Maybe Data.Word.Word8
+n44 = Data.ByteString.Lazy.indexMaybe
+n45 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n45 = Data.ByteString.Lazy.init
+n46 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n46 = Data.ByteString.Lazy.inits
+n47 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString] -> Data.ByteString.Lazy.Internal.ByteString
+n47 = Data.ByteString.Lazy.intercalate
+n48 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n48 = Data.ByteString.Lazy.intersperse
+n49 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n49 = Data.ByteString.Lazy.isPrefixOf
+n50 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n50 = Data.ByteString.Lazy.isSuffixOf
+n51 :: (Data.Word.Word8 -> Data.Word.Word8) -> Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString
+n51 = Data.ByteString.Lazy.iterate
+n52 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n52 = Data.ByteString.Lazy.last
+n53 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Int.Int64
+n53 = Data.ByteString.Lazy.length
+n54 :: (Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n54 = Data.ByteString.Lazy.map
+n55 :: (acc -> Data.Word.Word8 -> (acc, Data.Word.Word8)) -> acc -> Data.ByteString.Lazy.Internal.ByteString -> (acc, Data.ByteString.Lazy.Internal.ByteString)
+n55 = Data.ByteString.Lazy.mapAccumL
+n56 :: (acc -> Data.Word.Word8 -> (acc, Data.Word.Word8)) -> acc -> Data.ByteString.Lazy.Internal.ByteString -> (acc, Data.ByteString.Lazy.Internal.ByteString)
+n56 = Data.ByteString.Lazy.mapAccumR
+n57 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n57 = Data.ByteString.Lazy.maximum
+n58 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8
+n58 = Data.ByteString.Lazy.minimum
+n59 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Bool
+n59 = Data.ByteString.Lazy.notElem
+n60 :: Data.ByteString.Lazy.Internal.ByteString -> Bool
+n60 = Data.ByteString.Lazy.null
+n61 :: [Data.Word.Word8] -> Data.ByteString.Lazy.Internal.ByteString
+n61 = Data.ByteString.Lazy.pack
+n62 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n62 = Data.ByteString.Lazy.packZipWith
+n63 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n63 = Data.ByteString.Lazy.partition
+n64 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString
+n64 = Data.ByteString.Lazy.repeat
+n65 :: Data.Int.Int64 -> Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString
+n65 = Data.ByteString.Lazy.replicate
+n66 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n66 = Data.ByteString.Lazy.reverse
+n67 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n67 = Data.ByteString.Lazy.scanl
+n68 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n68 = Data.ByteString.Lazy.scanl1
+n69 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n69 = Data.ByteString.Lazy.scanr
+n70 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n70 = Data.ByteString.Lazy.scanr1
+n71 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString
+n71 = Data.ByteString.Lazy.singleton
+n72 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString
+n72 = Data.ByteString.Lazy.snoc
+n73 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n73 = Data.ByteString.Lazy.span
+n74 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n74 = Data.ByteString.Lazy.spanEnd
+n75 :: Data.Word.Word8 -> Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n75 = Data.ByteString.Lazy.split
+n76 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n76 = Data.ByteString.Lazy.splitAt
+n77 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n77 = Data.ByteString.Lazy.splitWith
+n78 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.ByteString.Lazy.Internal.ByteString
+n78 = Data.ByteString.Lazy.stripPrefix
+n79 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> Maybe Data.ByteString.Lazy.Internal.ByteString
+n79 = Data.ByteString.Lazy.stripSuffix
+n80 :: GHC.Stack.HasCallStack => Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n80 = Data.ByteString.Lazy.tail
+n81 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.ByteString.Lazy.Internal.ByteString]
+n81 = Data.ByteString.Lazy.tails
+n82 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n82 = Data.ByteString.Lazy.take
+n83 :: Data.Int.Int64 -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n83 = Data.ByteString.Lazy.takeEnd
+n84 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n84 = Data.ByteString.Lazy.takeWhile
+n85 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString
+n85 = Data.ByteString.Lazy.takeWhileEnd
+n86 :: Data.ByteString.Lazy.Internal.LazyByteString -> [Data.ByteString.Internal.StrictByteString]
+n86 = Data.ByteString.Lazy.toChunks
+n87 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Internal.StrictByteString
+n87 = Data.ByteString.Lazy.toStrict
+n88 :: [Data.ByteString.Lazy.Internal.ByteString] -> [Data.ByteString.Lazy.Internal.ByteString]
+n88 = Data.ByteString.Lazy.transpose
+n89 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.Word.Word8, Data.ByteString.Lazy.Internal.ByteString)
+n89 = Data.ByteString.Lazy.uncons
+n90 :: (a -> Maybe (Data.Word.Word8, a)) -> a -> Data.ByteString.Lazy.Internal.ByteString
+n90 = Data.ByteString.Lazy.unfoldr
+n91 :: Data.ByteString.Lazy.Internal.ByteString -> [Data.Word.Word8]
+n91 = Data.ByteString.Lazy.unpack
+n92 :: Data.ByteString.Lazy.Internal.ByteString -> Maybe (Data.ByteString.Lazy.Internal.ByteString, Data.Word.Word8)
+n92 = Data.ByteString.Lazy.unsnoc
+n93 :: [(Data.Word.Word8, Data.Word.Word8)] -> (Data.ByteString.Lazy.Internal.ByteString, Data.ByteString.Lazy.Internal.ByteString)
+n93 = Data.ByteString.Lazy.unzip
+n94 :: Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> [(Data.Word.Word8, Data.Word.Word8)]
+n94 = Data.ByteString.Lazy.zip
+n95 :: (Data.Word.Word8 -> Data.Word.Word8 -> a) -> Data.ByteString.Lazy.Internal.ByteString -> Data.ByteString.Lazy.Internal.ByteString -> [a]
+n95 = Data.ByteString.Lazy.zipWith
+=== Data.ByteString.Short
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Short
+import qualified Data.Word
+import qualified Foreign.C.String
+import qualified GHC.Stack
+n0 :: Data.ByteString.Short.ShortByteString -> Int -> Maybe Data.Word.Word8
+n0 = (Data.ByteString.Short.!?)
+n1 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Bool
+n1 = Data.ByteString.Short.all
+n2 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Bool
+n2 = Data.ByteString.Short.any
+n3 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n3 = Data.ByteString.Short.append
+n4 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n4 = Data.ByteString.Short.break
+n5 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n5 = Data.ByteString.Short.breakEnd
+n6 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n6 = Data.ByteString.Short.breakSubstring
+n7 :: [Data.ByteString.Short.ShortByteString] -> Data.ByteString.Short.ShortByteString
+n7 = Data.ByteString.Short.concat
+n8 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n8 = Data.ByteString.Short.cons
+n9 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString -> Int
+n9 = Data.ByteString.Short.count
+n10 :: Int -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n10 = Data.ByteString.Short.drop
+n11 :: Int -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n11 = Data.ByteString.Short.dropEnd
+n12 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n12 = Data.ByteString.Short.dropWhile
+n13 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n13 = Data.ByteString.Short.dropWhileEnd
+n14 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString -> Bool
+n14 = Data.ByteString.Short.elem
+n15 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString -> Maybe Int
+n15 = Data.ByteString.Short.elemIndex
+n16 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString -> [Int]
+n16 = Data.ByteString.Short.elemIndices
+n17 :: Data.ByteString.Short.ShortByteString
+n17 = Data.ByteString.Short.empty
+n18 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n18 = Data.ByteString.Short.filter
+n19 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Maybe Data.Word.Word8
+n19 = Data.ByteString.Short.find
+n20 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Maybe Int
+n20 = Data.ByteString.Short.findIndex
+n21 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> [Int]
+n21 = Data.ByteString.Short.findIndices
+n22 :: (a -> Data.Word.Word8 -> a) -> a -> Data.ByteString.Short.ShortByteString -> a
+n22 = Data.ByteString.Short.foldl
+n23 :: (a -> Data.Word.Word8 -> a) -> a -> Data.ByteString.Short.ShortByteString -> a
+n23 = Data.ByteString.Short.foldl'
+n24 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Short.ShortByteString -> Data.Word.Word8
+n24 = Data.ByteString.Short.foldl1
+n25 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Short.ShortByteString -> Data.Word.Word8
+n25 = Data.ByteString.Short.foldl1'
+n26 :: (Data.Word.Word8 -> a -> a) -> a -> Data.ByteString.Short.ShortByteString -> a
+n26 = Data.ByteString.Short.foldr
+n27 :: (Data.Word.Word8 -> a -> a) -> a -> Data.ByteString.Short.ShortByteString -> a
+n27 = Data.ByteString.Short.foldr'
+n28 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Short.ShortByteString -> Data.Word.Word8
+n28 = Data.ByteString.Short.foldr1
+n29 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Short.ShortByteString -> Data.Word.Word8
+n29 = Data.ByteString.Short.foldr1'
+n30 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Internal.ByteString
+n30 = Data.ByteString.Short.fromShort
+n31 :: GHC.Stack.HasCallStack => Data.ByteString.Short.ShortByteString -> Data.Word.Word8
+n31 = Data.ByteString.Short.head
+n32 :: GHC.Stack.HasCallStack => Data.ByteString.Short.ShortByteString -> Int -> Data.Word.Word8
+n32 = Data.ByteString.Short.index
+n33 :: Data.ByteString.Short.ShortByteString -> Int -> Maybe Data.Word.Word8
+n33 = Data.ByteString.Short.indexMaybe
+n34 :: GHC.Stack.HasCallStack => Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n34 = Data.ByteString.Short.init
+n35 :: Data.ByteString.Short.ShortByteString -> [Data.ByteString.Short.ShortByteString] -> Data.ByteString.Short.ShortByteString
+n35 = Data.ByteString.Short.intercalate
+n36 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> Bool
+n36 = Data.ByteString.Short.isInfixOf
+n37 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> Bool
+n37 = Data.ByteString.Short.isPrefixOf
+n38 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> Bool
+n38 = Data.ByteString.Short.isSuffixOf
+n39 :: Data.ByteString.Short.ShortByteString -> Bool
+n39 = Data.ByteString.Short.isValidUtf8
+n40 :: GHC.Stack.HasCallStack => Data.ByteString.Short.ShortByteString -> Data.Word.Word8
+n40 = Data.ByteString.Short.last
+n41 :: Data.ByteString.Short.ShortByteString -> Int
+n41 = Data.ByteString.Short.length
+n42 :: (Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n42 = Data.ByteString.Short.map
+n43 :: Data.ByteString.Short.ShortByteString -> Bool
+n43 = Data.ByteString.Short.null
+n44 :: [Data.Word.Word8] -> Data.ByteString.Short.ShortByteString
+n44 = Data.ByteString.Short.pack
+n45 :: Foreign.C.String.CString -> IO Data.ByteString.Short.ShortByteString
+n45 = Data.ByteString.Short.packCString
+n46 :: Foreign.C.String.CStringLen -> IO Data.ByteString.Short.ShortByteString
+n46 = Data.ByteString.Short.packCStringLen
+n47 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n47 = Data.ByteString.Short.partition
+n48 :: Int -> Data.Word.Word8 -> Data.ByteString.Short.ShortByteString
+n48 = Data.ByteString.Short.replicate
+n49 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n49 = Data.ByteString.Short.reverse
+n50 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString
+n50 = Data.ByteString.Short.singleton
+n51 :: Data.ByteString.Short.ShortByteString -> Data.Word.Word8 -> Data.ByteString.Short.ShortByteString
+n51 = Data.ByteString.Short.snoc
+n52 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n52 = Data.ByteString.Short.span
+n53 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n53 = Data.ByteString.Short.spanEnd
+n54 :: Data.Word.Word8 -> Data.ByteString.Short.ShortByteString -> [Data.ByteString.Short.ShortByteString]
+n54 = Data.ByteString.Short.split
+n55 :: Int -> Data.ByteString.Short.ShortByteString -> (Data.ByteString.Short.ShortByteString, Data.ByteString.Short.ShortByteString)
+n55 = Data.ByteString.Short.splitAt
+n56 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> [Data.ByteString.Short.ShortByteString]
+n56 = Data.ByteString.Short.splitWith
+n57 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> Maybe Data.ByteString.Short.ShortByteString
+n57 = Data.ByteString.Short.stripPrefix
+n58 :: Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString -> Maybe Data.ByteString.Short.ShortByteString
+n58 = Data.ByteString.Short.stripSuffix
+n59 :: GHC.Stack.HasCallStack => Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n59 = Data.ByteString.Short.tail
+n60 :: Int -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n60 = Data.ByteString.Short.take
+n61 :: Int -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n61 = Data.ByteString.Short.takeEnd
+n62 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n62 = Data.ByteString.Short.takeWhile
+n63 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Short.ShortByteString -> Data.ByteString.Short.ShortByteString
+n63 = Data.ByteString.Short.takeWhileEnd
+n64 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Short.ShortByteString
+n64 = Data.ByteString.Short.toShort
+n65 :: Data.ByteString.Short.ShortByteString -> Maybe (Data.Word.Word8, Data.ByteString.Short.ShortByteString)
+n65 = Data.ByteString.Short.uncons
+n66 :: (a -> Maybe (Data.Word.Word8, a)) -> a -> Data.ByteString.Short.ShortByteString
+n66 = Data.ByteString.Short.unfoldr
+n67 :: Int -> (a -> Maybe (Data.Word.Word8, a)) -> a -> (Data.ByteString.Short.ShortByteString, Maybe a)
+n67 = Data.ByteString.Short.unfoldrN
+n68 :: Data.ByteString.Short.ShortByteString -> [Data.Word.Word8]
+n68 = Data.ByteString.Short.unpack
+n69 :: Data.ByteString.Short.ShortByteString -> Maybe (Data.ByteString.Short.ShortByteString, Data.Word.Word8)
+n69 = Data.ByteString.Short.unsnoc
+n70 :: Data.ByteString.Short.ShortByteString -> (Foreign.C.String.CString -> IO a) -> IO a
+n70 = Data.ByteString.Short.useAsCString
+n71 :: Data.ByteString.Short.ShortByteString -> (Foreign.C.String.CStringLen -> IO a) -> IO a
+n71 = Data.ByteString.Short.useAsCStringLen
+=== Data.ByteString.Unsafe
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Unsafe
+import qualified Data.Word
+import qualified Foreign.C.String
+import qualified Foreign.Ptr
+n0 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n0 = Data.ByteString.Unsafe.unsafeDrop
+n1 :: Data.ByteString.Internal.ByteString -> IO ()
+n1 = Data.ByteString.Unsafe.unsafeFinalize
+n2 :: Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n2 = Data.ByteString.Unsafe.unsafeHead
+n3 :: Data.ByteString.Internal.ByteString -> Int -> Data.Word.Word8
+n3 = Data.ByteString.Unsafe.unsafeIndex
+n4 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n4 = Data.ByteString.Unsafe.unsafeInit
+n5 :: Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n5 = Data.ByteString.Unsafe.unsafeLast
+n6 :: Foreign.C.String.CString -> IO Data.ByteString.Internal.ByteString
+n6 = Data.ByteString.Unsafe.unsafePackCString
+n7 :: Foreign.Ptr.Ptr Data.Word.Word8 -> Int -> IO () -> IO Data.ByteString.Internal.ByteString
+n7 = Data.ByteString.Unsafe.unsafePackCStringFinalizer
+n8 :: Foreign.C.String.CStringLen -> IO Data.ByteString.Internal.ByteString
+n8 = Data.ByteString.Unsafe.unsafePackCStringLen
+n9 :: Foreign.C.String.CString -> IO Data.ByteString.Internal.ByteString
+n9 = Data.ByteString.Unsafe.unsafePackMallocCString
+n10 :: Foreign.C.String.CStringLen -> IO Data.ByteString.Internal.ByteString
+n10 = Data.ByteString.Unsafe.unsafePackMallocCStringLen
+n11 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n11 = Data.ByteString.Unsafe.unsafeTail
+n12 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n12 = Data.ByteString.Unsafe.unsafeTake
+n13 :: Data.ByteString.Internal.ByteString -> (Foreign.C.String.CString -> IO a) -> IO a
+n13 = Data.ByteString.Unsafe.unsafeUseAsCString
+n14 :: Data.ByteString.Internal.ByteString -> (Foreign.C.String.CStringLen -> IO a) -> IO a
+n14 = Data.ByteString.Unsafe.unsafeUseAsCStringLen
+=== Data.ByteString
+import qualified Data.ByteString
+import qualified Data.ByteString.Internal
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.Word
+import qualified Foreign.C.String
+import qualified GHC.Stack
+n0 :: Data.ByteString.Internal.ByteString -> Int -> Maybe Data.Word.Word8
+n0 = (Data.ByteString.!?)
+n1 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Bool
+n1 = Data.ByteString.all
+n2 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Bool
+n2 = Data.ByteString.any
+n3 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n3 = Data.ByteString.append
+n4 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n4 = Data.ByteString.break
+n5 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n5 = Data.ByteString.breakEnd
+n6 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n6 = Data.ByteString.breakSubstring
+n7 :: [Data.ByteString.Internal.ByteString] -> Data.ByteString.Internal.ByteString
+n7 = Data.ByteString.concat
+n8 :: (Data.Word.Word8 -> Data.ByteString.Internal.ByteString) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n8 = Data.ByteString.concatMap
+n9 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n9 = Data.ByteString.cons
+n10 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n10 = Data.ByteString.copy
+n11 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Int
+n11 = Data.ByteString.count
+n12 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n12 = Data.ByteString.drop
+n13 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n13 = Data.ByteString.dropEnd
+n14 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n14 = Data.ByteString.dropWhile
+n15 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n15 = Data.ByteString.dropWhileEnd
+n16 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Bool
+n16 = Data.ByteString.elem
+n17 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Maybe Int
+n17 = Data.ByteString.elemIndex
+n18 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Maybe Int
+n18 = Data.ByteString.elemIndexEnd
+n19 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> [Int]
+n19 = Data.ByteString.elemIndices
+n20 :: Data.ByteString.Internal.ByteString
+n20 = Data.ByteString.empty
+n21 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n21 = Data.ByteString.filter
+n22 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Maybe Data.Word.Word8
+n22 = Data.ByteString.find
+n23 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Maybe Int
+n23 = Data.ByteString.findIndex
+n24 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Maybe Int
+n24 = Data.ByteString.findIndexEnd
+n25 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> [Int]
+n25 = Data.ByteString.findIndices
+n26 :: (a -> Data.Word.Word8 -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n26 = Data.ByteString.foldl
+n27 :: (a -> Data.Word.Word8 -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n27 = Data.ByteString.foldl'
+n28 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n28 = Data.ByteString.foldl1
+n29 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n29 = Data.ByteString.foldl1'
+n30 :: (Data.Word.Word8 -> a -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n30 = Data.ByteString.foldr
+n31 :: (Data.Word.Word8 -> a -> a) -> a -> Data.ByteString.Internal.ByteString -> a
+n31 = Data.ByteString.foldr'
+n32 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n32 = Data.ByteString.foldr1
+n33 :: GHC.Stack.HasCallStack => (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n33 = Data.ByteString.foldr1'
+n34 :: Data.ByteString.Internal.StrictByteString -> Data.ByteString.Lazy.Internal.LazyByteString
+n34 = Data.ByteString.fromStrict
+n35 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n35 = Data.ByteString.group
+n36 :: (Data.Word.Word8 -> Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n36 = Data.ByteString.groupBy
+n37 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n37 = Data.ByteString.head
+n38 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Int -> Data.Word.Word8
+n38 = Data.ByteString.index
+n39 :: Data.ByteString.Internal.ByteString -> Int -> Maybe Data.Word.Word8
+n39 = Data.ByteString.indexMaybe
+n40 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n40 = Data.ByteString.init
+n41 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n41 = Data.ByteString.inits
+n42 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString] -> Data.ByteString.Internal.ByteString
+n42 = Data.ByteString.intercalate
+n43 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n43 = Data.ByteString.intersperse
+n44 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Bool
+n44 = Data.ByteString.isInfixOf
+n45 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Bool
+n45 = Data.ByteString.isPrefixOf
+n46 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Bool
+n46 = Data.ByteString.isSuffixOf
+n47 :: Data.ByteString.Internal.ByteString -> Bool
+n47 = Data.ByteString.isValidUtf8
+n48 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n48 = Data.ByteString.last
+n49 :: Data.ByteString.Internal.ByteString -> Int
+n49 = Data.ByteString.length
+n50 :: (Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n50 = Data.ByteString.map
+n51 :: (acc -> Data.Word.Word8 -> (acc, Data.Word.Word8)) -> acc -> Data.ByteString.Internal.ByteString -> (acc, Data.ByteString.Internal.ByteString)
+n51 = Data.ByteString.mapAccumL
+n52 :: (acc -> Data.Word.Word8 -> (acc, Data.Word.Word8)) -> acc -> Data.ByteString.Internal.ByteString -> (acc, Data.ByteString.Internal.ByteString)
+n52 = Data.ByteString.mapAccumR
+n53 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n53 = Data.ByteString.maximum
+n54 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.Word.Word8
+n54 = Data.ByteString.minimum
+n55 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Bool
+n55 = Data.ByteString.notElem
+n56 :: Data.ByteString.Internal.ByteString -> Bool
+n56 = Data.ByteString.null
+n57 :: [Data.Word.Word8] -> Data.ByteString.Internal.ByteString
+n57 = Data.ByteString.pack
+n58 :: Foreign.C.String.CString -> IO Data.ByteString.Internal.ByteString
+n58 = Data.ByteString.packCString
+n59 :: Foreign.C.String.CStringLen -> IO Data.ByteString.Internal.ByteString
+n59 = Data.ByteString.packCStringLen
+n60 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n60 = Data.ByteString.packZipWith
+n61 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n61 = Data.ByteString.partition
+n62 :: Int -> Data.Word.Word8 -> Data.ByteString.Internal.ByteString
+n62 = Data.ByteString.replicate
+n63 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n63 = Data.ByteString.reverse
+n64 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n64 = Data.ByteString.scanl
+n65 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n65 = Data.ByteString.scanl1
+n66 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n66 = Data.ByteString.scanr
+n67 :: (Data.Word.Word8 -> Data.Word.Word8 -> Data.Word.Word8) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n67 = Data.ByteString.scanr1
+n68 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString
+n68 = Data.ByteString.singleton
+n69 :: Data.ByteString.Internal.ByteString -> Data.Word.Word8 -> Data.ByteString.Internal.ByteString
+n69 = Data.ByteString.snoc
+n70 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n70 = Data.ByteString.sort
+n71 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n71 = Data.ByteString.span
+n72 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n72 = Data.ByteString.spanEnd
+n73 :: Data.Word.Word8 -> Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n73 = Data.ByteString.split
+n74 :: Int -> Data.ByteString.Internal.ByteString -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n74 = Data.ByteString.splitAt
+n75 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n75 = Data.ByteString.splitWith
+n76 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Maybe Data.ByteString.Internal.ByteString
+n76 = Data.ByteString.stripPrefix
+n77 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> Maybe Data.ByteString.Internal.ByteString
+n77 = Data.ByteString.stripSuffix
+n78 :: GHC.Stack.HasCallStack => Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n78 = Data.ByteString.tail
+n79 :: Data.ByteString.Internal.ByteString -> [Data.ByteString.Internal.ByteString]
+n79 = Data.ByteString.tails
+n80 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n80 = Data.ByteString.take
+n81 :: Int -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n81 = Data.ByteString.takeEnd
+n82 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n82 = Data.ByteString.takeWhile
+n83 :: (Data.Word.Word8 -> Bool) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString
+n83 = Data.ByteString.takeWhileEnd
+n84 :: Data.ByteString.Lazy.Internal.LazyByteString -> Data.ByteString.Internal.StrictByteString
+n84 = Data.ByteString.toStrict
+n85 :: [Data.ByteString.Internal.ByteString] -> [Data.ByteString.Internal.ByteString]
+n85 = Data.ByteString.transpose
+n86 :: Data.ByteString.Internal.ByteString -> Maybe (Data.Word.Word8, Data.ByteString.Internal.ByteString)
+n86 = Data.ByteString.uncons
+n87 :: (a -> Maybe (Data.Word.Word8, a)) -> a -> Data.ByteString.Internal.ByteString
+n87 = Data.ByteString.unfoldr
+n88 :: Int -> (a -> Maybe (Data.Word.Word8, a)) -> a -> (Data.ByteString.Internal.ByteString, Maybe a)
+n88 = Data.ByteString.unfoldrN
+n89 :: Data.ByteString.Internal.ByteString -> [Data.Word.Word8]
+n89 = Data.ByteString.unpack
+n90 :: Data.ByteString.Internal.ByteString -> Maybe (Data.ByteString.Internal.ByteString, Data.Word.Word8)
+n90 = Data.ByteString.unsnoc
+n91 :: [(Data.Word.Word8, Data.Word.Word8)] -> (Data.ByteString.Internal.ByteString, Data.ByteString.Internal.ByteString)
+n91 = Data.ByteString.unzip
+n92 :: Data.ByteString.Internal.ByteString -> (Foreign.C.String.CString -> IO a) -> IO a
+n92 = Data.ByteString.useAsCString
+n93 :: Data.ByteString.Internal.ByteString -> (Foreign.C.String.CStringLen -> IO a) -> IO a
+n93 = Data.ByteString.useAsCStringLen
+n94 :: Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> [(Data.Word.Word8, Data.Word.Word8)]
+n94 = Data.ByteString.zip
+n95 :: (Data.Word.Word8 -> Data.Word.Word8 -> a) -> Data.ByteString.Internal.ByteString -> Data.ByteString.Internal.ByteString -> [a]
+n95 = Data.ByteString.zipWith
+=== Data.Text.Encoding.Error
+import qualified Data.Text.Encoding.Error
+n0 :: Data.Text.Encoding.Error.OnError a b
+n0 = Data.Text.Encoding.Error.ignore
+n1 :: Data.Text.Encoding.Error.OnDecodeError
+n1 = Data.Text.Encoding.Error.lenientDecode
+n2 :: b -> Data.Text.Encoding.Error.OnError a b
+n2 = Data.Text.Encoding.Error.replace
+n3 :: Data.Text.Encoding.Error.OnDecodeError
+n3 = Data.Text.Encoding.Error.strictDecode
+n4 :: Data.Text.Encoding.Error.OnEncodeError
+n4 = Data.Text.Encoding.Error.strictEncode
+=== Data.Text.Encoding
+import qualified Data.ByteString.Builder.Internal
+import qualified Data.ByteString.Internal
+import qualified Data.Text.Encoding
+import qualified Data.Text.Encoding.Error
+import qualified Data.Text.Internal
+n0 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n0 = Data.Text.Encoding.decodeASCII
+n1 :: Data.ByteString.Internal.ByteString -> Maybe Data.Text.Internal.Text
+n1 = Data.Text.Encoding.decodeASCII'
+n2 :: Data.ByteString.Internal.ByteString -> (Data.Text.Internal.Text, Data.ByteString.Internal.ByteString)
+n2 = Data.Text.Encoding.decodeASCIIPrefix
+n3 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n3 = Data.Text.Encoding.decodeLatin1
+n4 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n4 = Data.Text.Encoding.decodeUtf16BE
+n5 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n5 = Data.Text.Encoding.decodeUtf16BEWith
+n6 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n6 = Data.Text.Encoding.decodeUtf16LE
+n7 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n7 = Data.Text.Encoding.decodeUtf16LEWith
+n8 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n8 = Data.Text.Encoding.decodeUtf32BE
+n9 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n9 = Data.Text.Encoding.decodeUtf32BEWith
+n10 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n10 = Data.Text.Encoding.decodeUtf32LE
+n11 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n11 = Data.Text.Encoding.decodeUtf32LEWith
+n12 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n12 = Data.Text.Encoding.decodeUtf8
+n13 :: Data.ByteString.Internal.ByteString -> Either Data.Text.Encoding.Error.UnicodeException Data.Text.Internal.Text
+n13 = Data.Text.Encoding.decodeUtf8'
+n14 :: Data.ByteString.Internal.ByteString -> (Data.Text.Encoding.StrictTextBuilder, Data.ByteString.Internal.ByteString, Maybe Data.Text.Encoding.Utf8State)
+n14 = Data.Text.Encoding.decodeUtf8Chunk
+n15 :: Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n15 = Data.Text.Encoding.decodeUtf8Lenient
+n16 :: Data.Text.Encoding.Utf8State -> Data.ByteString.Internal.ByteString -> (Data.Text.Encoding.StrictTextBuilder, Data.ByteString.Internal.ByteString, Maybe Data.Text.Encoding.Utf8State)
+n16 = Data.Text.Encoding.decodeUtf8More
+n17 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Internal.ByteString -> Data.Text.Internal.Text
+n17 = Data.Text.Encoding.decodeUtf8With
+n18 :: Data.Text.Internal.Text -> Data.ByteString.Internal.ByteString
+n18 = Data.Text.Encoding.encodeUtf16BE
+n19 :: Data.Text.Internal.Text -> Data.ByteString.Internal.ByteString
+n19 = Data.Text.Encoding.encodeUtf16LE
+n20 :: Data.Text.Internal.Text -> Data.ByteString.Internal.ByteString
+n20 = Data.Text.Encoding.encodeUtf32BE
+n21 :: Data.Text.Internal.Text -> Data.ByteString.Internal.ByteString
+n21 = Data.Text.Encoding.encodeUtf32LE
+n22 :: Data.Text.Internal.Text -> Data.ByteString.Internal.ByteString
+n22 = Data.Text.Encoding.encodeUtf8
+n23 :: Data.Text.Internal.Text -> Data.ByteString.Builder.Internal.Builder
+n23 = Data.Text.Encoding.encodeUtf8Builder
+n24 :: Data.Text.Encoding.Utf8State
+n24 = Data.Text.Encoding.startUtf8State
+n25 :: Data.ByteString.Internal.ByteString -> Data.Text.Encoding.Decoding
+n25 = Data.Text.Encoding.streamDecodeUtf8
+n26 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Internal.ByteString -> Data.Text.Encoding.Decoding
+n26 = Data.Text.Encoding.streamDecodeUtf8With
+n27 :: Data.Text.Encoding.StrictTextBuilder -> Data.Text.Internal.Text
+n27 = Data.Text.Encoding.strictBuilderToText
+n28 :: Data.Text.Internal.Text -> Data.Text.Encoding.StrictTextBuilder
+n28 = Data.Text.Encoding.textToStrictBuilder
+n29 :: Data.ByteString.Internal.ByteString -> (Int, Maybe Data.Text.Encoding.Utf8State)
+n29 = Data.Text.Encoding.validateUtf8Chunk
+n30 :: Data.Text.Encoding.Utf8State -> Data.ByteString.Internal.ByteString -> (Int, Maybe Data.Text.Encoding.Utf8State)
+n30 = Data.Text.Encoding.validateUtf8More
+=== Data.Text.IO
+import qualified Data.Text.IO
+import qualified Data.Text.Internal
+n0 :: Data.Text.Internal.Text -> IO ()
+n0 = Data.Text.IO.putStr
+n1 :: Data.Text.Internal.Text -> IO ()
+n1 = Data.Text.IO.putStrLn
+=== Data.Text.Internal.Lazy
+import qualified Data.Text.Internal
+import qualified Data.Text.Internal.Lazy
+n0 :: Data.Text.Internal.Text -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n0 = Data.Text.Internal.Lazy.chunk
+n1 :: Int
+n1 = Data.Text.Internal.Lazy.chunkOverhead
+n2 :: Int
+n2 = Data.Text.Internal.Lazy.defaultChunkSize
+n3 :: Data.Text.Internal.Lazy.Text
+n3 = Data.Text.Internal.Lazy.empty
+n4 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Bool
+n4 = Data.Text.Internal.Lazy.equal
+n5 :: (a -> Data.Text.Internal.Text -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n5 = Data.Text.Internal.Lazy.foldlChunks
+n6 :: (Data.Text.Internal.Text -> a -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n6 = Data.Text.Internal.Lazy.foldrChunks
+n7 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n7 = Data.Text.Internal.Lazy.lazyInvariant
+n8 :: Data.Text.Internal.Lazy.Text -> String
+n8 = Data.Text.Internal.Lazy.showStructure
+n9 :: Int
+n9 = Data.Text.Internal.Lazy.smallChunkSize
+n10 :: Data.Text.Internal.Lazy.Text -> Bool
+n10 = Data.Text.Internal.Lazy.strictInvariant
+=== Data.Text.Internal
+import qualified Data.Int
+import qualified Data.Text.Array
+import qualified Data.Text.Internal
+n0 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n0 = Data.Text.Internal.append
+n1 :: Data.Text.Internal.Text
+n1 = Data.Text.Internal.empty
+n2 :: (a -> c) -> Maybe (a, b) -> Maybe (c, b)
+n2 = Data.Text.Internal.firstf
+n3 :: Int -> Int -> Int
+n3 = Data.Text.Internal.mul
+n4 :: Data.Int.Int32 -> Data.Int.Int32 -> Data.Int.Int32
+n4 = Data.Text.Internal.mul32
+n5 :: Data.Int.Int64 -> Data.Int.Int64 -> Data.Int.Int64
+n5 = Data.Text.Internal.mul64
+n6 :: String -> Data.Text.Internal.Text
+n6 = Data.Text.Internal.pack
+n7 :: Char -> Char
+n7 = Data.Text.Internal.safe
+n8 :: Data.Text.Internal.Text -> String
+n8 = Data.Text.Internal.showText
+n9 :: Data.Text.Array.Array -> Int -> Int -> Data.Text.Internal.Text
+n9 = Data.Text.Internal.text
+n10 :: Data.Text.Array.Array -> Int -> Int -> Data.Text.Internal.Text
+n10 = Data.Text.Internal.textP
+=== Data.Text.Lazy.Builder.Int
+import qualified Data.Text.Lazy.Builder
+import qualified Data.Text.Lazy.Builder.Int
+n0 :: Integral a => a -> Data.Text.Lazy.Builder.Builder
+n0 = Data.Text.Lazy.Builder.Int.decimal
+n1 :: Integral a => a -> Data.Text.Lazy.Builder.Builder
+n1 = Data.Text.Lazy.Builder.Int.hexadecimal
+=== Data.Text.Lazy.Builder.RealFloat
+import qualified Data.Text.Lazy.Builder
+import qualified Data.Text.Lazy.Builder.RealFloat
+n0 :: RealFloat a => Data.Text.Lazy.Builder.RealFloat.FPFormat -> Maybe Int -> a -> Data.Text.Lazy.Builder.Builder
+n0 = Data.Text.Lazy.Builder.RealFloat.formatRealFloat
+n1 :: RealFloat a => a -> Data.Text.Lazy.Builder.Builder
+n1 = Data.Text.Lazy.Builder.RealFloat.realFloat
+=== Data.Text.Lazy.Builder
+import qualified Data.Text.Internal
+import qualified Data.Text.Internal.Lazy
+import qualified Data.Text.Lazy.Builder
+n0 :: Data.Text.Lazy.Builder.Builder
+n0 = Data.Text.Lazy.Builder.flush
+n1 :: Data.Text.Internal.Lazy.Text -> Data.Text.Lazy.Builder.Builder
+n1 = Data.Text.Lazy.Builder.fromLazyText
+n2 :: String -> Data.Text.Lazy.Builder.Builder
+n2 = Data.Text.Lazy.Builder.fromString
+n3 :: Data.Text.Internal.Text -> Data.Text.Lazy.Builder.Builder
+n3 = Data.Text.Lazy.Builder.fromText
+n4 :: Char -> Data.Text.Lazy.Builder.Builder
+n4 = Data.Text.Lazy.Builder.singleton
+n5 :: Data.Text.Lazy.Builder.Builder -> Data.Text.Internal.Lazy.Text
+n5 = Data.Text.Lazy.Builder.toLazyText
+n6 :: Int -> Data.Text.Lazy.Builder.Builder -> Data.Text.Internal.Lazy.Text
+n6 = Data.Text.Lazy.Builder.toLazyTextWith
+=== Data.Text.Lazy.Encoding
+import qualified Data.ByteString.Builder.Internal
+import qualified Data.ByteString.Lazy.Internal
+import qualified Data.Text.Encoding.Error
+import qualified Data.Text.Internal.Lazy
+import qualified Data.Text.Lazy.Encoding
+n0 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n0 = Data.Text.Lazy.Encoding.decodeASCII
+n1 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n1 = Data.Text.Lazy.Encoding.decodeLatin1
+n2 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n2 = Data.Text.Lazy.Encoding.decodeUtf16BE
+n3 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n3 = Data.Text.Lazy.Encoding.decodeUtf16BEWith
+n4 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n4 = Data.Text.Lazy.Encoding.decodeUtf16LE
+n5 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n5 = Data.Text.Lazy.Encoding.decodeUtf16LEWith
+n6 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n6 = Data.Text.Lazy.Encoding.decodeUtf32BE
+n7 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n7 = Data.Text.Lazy.Encoding.decodeUtf32BEWith
+n8 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n8 = Data.Text.Lazy.Encoding.decodeUtf32LE
+n9 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n9 = Data.Text.Lazy.Encoding.decodeUtf32LEWith
+n10 :: Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n10 = Data.Text.Lazy.Encoding.decodeUtf8
+n11 :: Data.ByteString.Lazy.Internal.ByteString -> Either Data.Text.Encoding.Error.UnicodeException Data.Text.Internal.Lazy.Text
+n11 = Data.Text.Lazy.Encoding.decodeUtf8'
+n12 :: Data.Text.Encoding.Error.OnDecodeError -> Data.ByteString.Lazy.Internal.ByteString -> Data.Text.Internal.Lazy.Text
+n12 = Data.Text.Lazy.Encoding.decodeUtf8With
+n13 :: Data.Text.Internal.Lazy.Text -> Data.ByteString.Lazy.Internal.ByteString
+n13 = Data.Text.Lazy.Encoding.encodeUtf16BE
+n14 :: Data.Text.Internal.Lazy.Text -> Data.ByteString.Lazy.Internal.ByteString
+n14 = Data.Text.Lazy.Encoding.encodeUtf16LE
+n15 :: Data.Text.Internal.Lazy.Text -> Data.ByteString.Lazy.Internal.ByteString
+n15 = Data.Text.Lazy.Encoding.encodeUtf32BE
+n16 :: Data.Text.Internal.Lazy.Text -> Data.ByteString.Lazy.Internal.ByteString
+n16 = Data.Text.Lazy.Encoding.encodeUtf32LE
+n17 :: Data.Text.Internal.Lazy.Text -> Data.ByteString.Lazy.Internal.ByteString
+n17 = Data.Text.Lazy.Encoding.encodeUtf8
+n18 :: Data.Text.Internal.Lazy.Text -> Data.ByteString.Builder.Internal.Builder
+n18 = Data.Text.Lazy.Encoding.encodeUtf8Builder
+=== Data.Text.Lazy.IO
+import qualified Data.Text.Internal.Lazy
+import qualified Data.Text.Lazy.IO
+n0 :: Data.Text.Internal.Lazy.Text -> IO ()
+n0 = Data.Text.Lazy.IO.putStr
+n1 :: Data.Text.Internal.Lazy.Text -> IO ()
+n1 = Data.Text.Lazy.IO.putStrLn
+=== Data.Text.Lazy.Read
+import qualified Data.Text.Lazy.Read
+n0 :: Integral a => Data.Text.Lazy.Read.Reader a
+n0 = Data.Text.Lazy.Read.decimal
+n1 :: Data.Text.Lazy.Read.Reader Double
+n1 = Data.Text.Lazy.Read.double
+n2 :: Integral a => Data.Text.Lazy.Read.Reader a
+n2 = Data.Text.Lazy.Read.hexadecimal
+n3 :: Fractional a => Data.Text.Lazy.Read.Reader a
+n3 = Data.Text.Lazy.Read.rational
+n4 :: Num a => Data.Text.Lazy.Read.Reader a -> Data.Text.Lazy.Read.Reader a
+n4 = Data.Text.Lazy.Read.signed
+=== Data.Text.Lazy
+import qualified Data.Int
+import qualified Data.Text.Internal
+import qualified Data.Text.Internal.Lazy
+import qualified Data.Text.Lazy
+import qualified GHC.Stack
+n0 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Bool
+n0 = Data.Text.Lazy.all
+n1 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Bool
+n1 = Data.Text.Lazy.any
+n2 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n2 = Data.Text.Lazy.append
+n3 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n3 = Data.Text.Lazy.break
+n4 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n4 = Data.Text.Lazy.breakOn
+n5 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> [(Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)]
+n5 = Data.Text.Lazy.breakOnAll
+n6 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n6 = Data.Text.Lazy.breakOnEnd
+n7 :: Data.Int.Int64 -> Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n7 = Data.Text.Lazy.center
+n8 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n8 = Data.Text.Lazy.chunksOf
+n9 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Maybe (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n9 = Data.Text.Lazy.commonPrefixes
+n10 :: Data.Text.Internal.Lazy.Text -> Data.Int.Int64 -> Ordering
+n10 = Data.Text.Lazy.compareLength
+n11 :: [Data.Text.Internal.Lazy.Text] -> Data.Text.Internal.Lazy.Text
+n11 = Data.Text.Lazy.concat
+n12 :: (Char -> Data.Text.Internal.Lazy.Text) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n12 = Data.Text.Lazy.concatMap
+n13 :: Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n13 = Data.Text.Lazy.cons
+n14 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Data.Int.Int64
+n14 = Data.Text.Lazy.count
+n15 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n15 = Data.Text.Lazy.cycle
+n16 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n16 = Data.Text.Lazy.drop
+n17 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n17 = Data.Text.Lazy.dropAround
+n18 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n18 = Data.Text.Lazy.dropEnd
+n19 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n19 = Data.Text.Lazy.dropWhile
+n20 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n20 = Data.Text.Lazy.dropWhileEnd
+n21 :: Char -> Data.Text.Internal.Lazy.Text -> Bool
+n21 = Data.Text.Lazy.elem
+n22 :: Data.Text.Internal.Lazy.Text
+n22 = Data.Text.Lazy.empty
+n23 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n23 = Data.Text.Lazy.filter
+n24 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Maybe Char
+n24 = Data.Text.Lazy.find
+n25 :: (a -> Char -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n25 = Data.Text.Lazy.foldl
+n26 :: (a -> Char -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n26 = Data.Text.Lazy.foldl'
+n27 :: GHC.Stack.HasCallStack => (Char -> Char -> Char) -> Data.Text.Internal.Lazy.Text -> Char
+n27 = Data.Text.Lazy.foldl1
+n28 :: GHC.Stack.HasCallStack => (Char -> Char -> Char) -> Data.Text.Internal.Lazy.Text -> Char
+n28 = Data.Text.Lazy.foldl1'
+n29 :: (a -> Data.Text.Internal.Text -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n29 = Data.Text.Lazy.foldlChunks
+n30 :: Monad m => (a -> Char -> m a) -> a -> Data.Text.Internal.Lazy.Text -> m a
+n30 = Data.Text.Lazy.foldlM'
+n31 :: (Char -> a -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n31 = Data.Text.Lazy.foldr
+n32 :: GHC.Stack.HasCallStack => (Char -> Char -> Char) -> Data.Text.Internal.Lazy.Text -> Char
+n32 = Data.Text.Lazy.foldr1
+n33 :: (Data.Text.Internal.Text -> a -> a) -> a -> Data.Text.Internal.Lazy.Text -> a
+n33 = Data.Text.Lazy.foldrChunks
+n34 :: [Data.Text.Internal.Text] -> Data.Text.Internal.Lazy.Text
+n34 = Data.Text.Lazy.fromChunks
+n35 :: Data.Text.Internal.StrictText -> Data.Text.Internal.Lazy.LazyText
+n35 = Data.Text.Lazy.fromStrict
+n36 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n36 = Data.Text.Lazy.group
+n37 :: (Char -> Char -> Bool) -> Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n37 = Data.Text.Lazy.groupBy
+n38 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Char
+n38 = Data.Text.Lazy.head
+n39 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Int.Int64 -> Char
+n39 = Data.Text.Lazy.index
+n40 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n40 = Data.Text.Lazy.init
+n41 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n41 = Data.Text.Lazy.inits
+n42 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text] -> Data.Text.Internal.Lazy.Text
+n42 = Data.Text.Lazy.intercalate
+n43 :: Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n43 = Data.Text.Lazy.intersperse
+n44 :: Data.Text.Internal.Lazy.Text -> Bool
+n44 = Data.Text.Lazy.isAscii
+n45 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Bool
+n45 = Data.Text.Lazy.isInfixOf
+n46 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Bool
+n46 = Data.Text.Lazy.isPrefixOf
+n47 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Bool
+n47 = Data.Text.Lazy.isSuffixOf
+n48 :: (Char -> Char) -> Char -> Data.Text.Internal.Lazy.Text
+n48 = Data.Text.Lazy.iterate
+n49 :: Data.Int.Int64 -> Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n49 = Data.Text.Lazy.justifyLeft
+n50 :: Data.Int.Int64 -> Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n50 = Data.Text.Lazy.justifyRight
+n51 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Char
+n51 = Data.Text.Lazy.last
+n52 :: Data.Text.Internal.Lazy.Text -> Data.Int.Int64
+n52 = Data.Text.Lazy.length
+n53 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n53 = Data.Text.Lazy.lines
+n54 :: (Char -> Char) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n54 = Data.Text.Lazy.map
+n55 :: (a -> Char -> (a, Char)) -> a -> Data.Text.Internal.Lazy.Text -> (a, Data.Text.Internal.Lazy.Text)
+n55 = Data.Text.Lazy.mapAccumL
+n56 :: (a -> Char -> (a, Char)) -> a -> Data.Text.Internal.Lazy.Text -> (a, Data.Text.Internal.Lazy.Text)
+n56 = Data.Text.Lazy.mapAccumR
+n57 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Char
+n57 = Data.Text.Lazy.maximum
+n58 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Char
+n58 = Data.Text.Lazy.minimum
+n59 :: Data.Text.Internal.Lazy.Text -> Bool
+n59 = Data.Text.Lazy.null
+n60 :: String -> Data.Text.Internal.Lazy.Text
+n60 = Data.Text.Lazy.pack
+n61 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n61 = Data.Text.Lazy.partition
+n62 :: Char -> Data.Text.Internal.Lazy.Text
+n62 = Data.Text.Lazy.repeat
+n63 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n63 = Data.Text.Lazy.replace
+n64 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n64 = Data.Text.Lazy.replicate
+n65 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n65 = Data.Text.Lazy.reverse
+n66 :: (Char -> Char -> Char) -> Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n66 = Data.Text.Lazy.scanl
+n67 :: (Char -> Char -> Char) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n67 = Data.Text.Lazy.scanl1
+n68 :: (Char -> Char -> Char) -> Char -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n68 = Data.Text.Lazy.scanr
+n69 :: (Char -> Char -> Char) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n69 = Data.Text.Lazy.scanr1
+n70 :: Show a => a -> Data.Text.Internal.Lazy.Text
+n70 = Data.Text.Lazy.show
+n71 :: Char -> Data.Text.Internal.Lazy.Text
+n71 = Data.Text.Lazy.singleton
+n72 :: Data.Text.Internal.Lazy.Text -> Char -> Data.Text.Internal.Lazy.Text
+n72 = Data.Text.Lazy.snoc
+n73 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n73 = Data.Text.Lazy.span
+n74 :: Monad m => (Char -> m Bool) -> Data.Text.Internal.Lazy.Text -> m (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n74 = Data.Text.Lazy.spanEndM
+n75 :: Monad m => (Char -> m Bool) -> Data.Text.Internal.Lazy.Text -> m (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n75 = Data.Text.Lazy.spanM
+n76 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n76 = Data.Text.Lazy.split
+n77 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> (Data.Text.Internal.Lazy.Text, Data.Text.Internal.Lazy.Text)
+n77 = Data.Text.Lazy.splitAt
+n78 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n78 = Data.Text.Lazy.splitOn
+n79 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n79 = Data.Text.Lazy.strip
+n80 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n80 = Data.Text.Lazy.stripEnd
+n81 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Maybe Data.Text.Internal.Lazy.Text
+n81 = Data.Text.Lazy.stripPrefix
+n82 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n82 = Data.Text.Lazy.stripStart
+n83 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Maybe Data.Text.Internal.Lazy.Text
+n83 = Data.Text.Lazy.stripSuffix
+n84 :: GHC.Stack.HasCallStack => Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n84 = Data.Text.Lazy.tail
+n85 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n85 = Data.Text.Lazy.tails
+n86 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n86 = Data.Text.Lazy.take
+n87 :: Data.Int.Int64 -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n87 = Data.Text.Lazy.takeEnd
+n88 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n88 = Data.Text.Lazy.takeWhile
+n89 :: (Char -> Bool) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n89 = Data.Text.Lazy.takeWhileEnd
+n90 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n90 = Data.Text.Lazy.toCaseFold
+n91 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Text]
+n91 = Data.Text.Lazy.toChunks
+n92 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n92 = Data.Text.Lazy.toLower
+n93 :: Data.Text.Internal.Lazy.LazyText -> Data.Text.Internal.StrictText
+n93 = Data.Text.Lazy.toStrict
+n94 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n94 = Data.Text.Lazy.toTitle
+n95 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n95 = Data.Text.Lazy.toUpper
+n96 :: [Data.Text.Internal.Lazy.Text] -> [Data.Text.Internal.Lazy.Text]
+n96 = Data.Text.Lazy.transpose
+n97 :: Data.Text.Internal.Lazy.Text -> Maybe (Char, Data.Text.Internal.Lazy.Text)
+n97 = Data.Text.Lazy.uncons
+n98 :: (a -> Maybe (Char, a)) -> a -> Data.Text.Internal.Lazy.Text
+n98 = Data.Text.Lazy.unfoldr
+n99 :: Data.Int.Int64 -> (a -> Maybe (Char, a)) -> a -> Data.Text.Internal.Lazy.Text
+n99 = Data.Text.Lazy.unfoldrN
+n100 :: [Data.Text.Internal.Lazy.Text] -> Data.Text.Internal.Lazy.Text
+n100 = Data.Text.Lazy.unlines
+n101 :: Data.Text.Internal.Lazy.Text -> String
+n101 = Data.Text.Lazy.unpack
+n102 :: Data.Text.Internal.Lazy.Text -> Maybe (Data.Text.Internal.Lazy.Text, Char)
+n102 = Data.Text.Lazy.unsnoc
+n103 :: [Data.Text.Internal.Lazy.Text] -> Data.Text.Internal.Lazy.Text
+n103 = Data.Text.Lazy.unwords
+n104 :: Data.Text.Internal.Lazy.Text -> [Data.Text.Internal.Lazy.Text]
+n104 = Data.Text.Lazy.words
+n105 :: Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> [(Char, Char)]
+n105 = Data.Text.Lazy.zip
+n106 :: (Char -> Char -> Char) -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text -> Data.Text.Internal.Lazy.Text
+n106 = Data.Text.Lazy.zipWith
+=== Data.Text.Read
+import qualified Data.Text.Read
+n0 :: Integral a => Data.Text.Read.Reader a
+n0 = Data.Text.Read.decimal
+n1 :: Data.Text.Read.Reader Double
+n1 = Data.Text.Read.double
+n2 :: Integral a => Data.Text.Read.Reader a
+n2 = Data.Text.Read.hexadecimal
+n3 :: Fractional a => Data.Text.Read.Reader a
+n3 = Data.Text.Read.rational
+n4 :: Num a => Data.Text.Read.Reader a -> Data.Text.Read.Reader a
+n4 = Data.Text.Read.signed
+=== Data.Text.Unsafe
+import qualified Control.Monad.ST
+import qualified Data.Text.Array
+import qualified Data.Text.Internal
+import qualified Data.Text.Unsafe
+n0 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n0 = Data.Text.Unsafe.dropWord8
+n1 :: Control.Monad.ST.ST s a -> Control.Monad.ST.ST s a
+n1 = Data.Text.Unsafe.inlineInterleaveST
+n2 :: IO a -> a
+n2 = Data.Text.Unsafe.inlinePerformIO
+n3 :: Data.Text.Internal.Text -> Int -> Data.Text.Unsafe.Iter
+n3 = Data.Text.Unsafe.iter
+n4 :: Data.Text.Array.Array -> Int -> Data.Text.Unsafe.Iter
+n4 = Data.Text.Unsafe.iterArray
+n5 :: Data.Text.Internal.Text -> Int -> Int
+n5 = Data.Text.Unsafe.iter_
+n6 :: Data.Text.Internal.Text -> Int
+n6 = Data.Text.Unsafe.lengthWord8
+n7 :: Data.Text.Internal.Text -> Int -> Data.Text.Unsafe.Iter
+n7 = Data.Text.Unsafe.reverseIter
+n8 :: Data.Text.Array.Array -> Int -> Data.Text.Unsafe.Iter
+n8 = Data.Text.Unsafe.reverseIterArray
+n9 :: Data.Text.Internal.Text -> Int -> Int
+n9 = Data.Text.Unsafe.reverseIter_
+n10 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n10 = Data.Text.Unsafe.takeWord8
+n11 :: IO a -> a
+n11 = Data.Text.Unsafe.unsafeDupablePerformIO
+n12 :: Data.Text.Internal.Text -> Char
+n12 = Data.Text.Unsafe.unsafeHead
+n13 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n13 = Data.Text.Unsafe.unsafeTail
+=== Data.Text
+import qualified Data.Text
+import qualified Data.Text.Internal
+import qualified GHC.Stack
+n0 :: (Char -> Bool) -> Data.Text.Internal.Text -> Bool
+n0 = Data.Text.all
+n1 :: (Char -> Bool) -> Data.Text.Internal.Text -> Bool
+n1 = Data.Text.any
+n2 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n2 = Data.Text.append
+n3 :: (Char -> Bool) -> Data.Text.Internal.Text -> (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n3 = Data.Text.break
+n4 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text -> (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n4 = Data.Text.breakOn
+n5 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text -> [(Data.Text.Internal.Text, Data.Text.Internal.Text)]
+n5 = Data.Text.breakOnAll
+n6 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text -> (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n6 = Data.Text.breakOnEnd
+n7 :: Int -> Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n7 = Data.Text.center
+n8 :: Int -> Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n8 = Data.Text.chunksOf
+n9 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Maybe (Data.Text.Internal.Text, Data.Text.Internal.Text, Data.Text.Internal.Text)
+n9 = Data.Text.commonPrefixes
+n10 :: Data.Text.Internal.Text -> Int -> Ordering
+n10 = Data.Text.compareLength
+n11 :: [Data.Text.Internal.Text] -> Data.Text.Internal.Text
+n11 = Data.Text.concat
+n12 :: (Char -> Data.Text.Internal.Text) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n12 = Data.Text.concatMap
+n13 :: Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n13 = Data.Text.cons
+n14 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n14 = Data.Text.copy
+n15 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text -> Int
+n15 = Data.Text.count
+n16 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n16 = Data.Text.drop
+n17 :: (Char -> Bool) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n17 = Data.Text.dropAround
+n18 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n18 = Data.Text.dropEnd
+n19 :: (Char -> Bool) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n19 = Data.Text.dropWhile
+n20 :: (Char -> Bool) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n20 = Data.Text.dropWhileEnd
+n21 :: Char -> Data.Text.Internal.Text -> Bool
+n21 = Data.Text.elem
+n22 :: Data.Text.Internal.Text
+n22 = Data.Text.empty
+n23 :: (Char -> Bool) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n23 = Data.Text.filter
+n24 :: (Char -> Bool) -> Data.Text.Internal.Text -> Maybe Char
+n24 = Data.Text.find
+n25 :: (Char -> Bool) -> Data.Text.Internal.Text -> Maybe Int
+n25 = Data.Text.findIndex
+n26 :: (a -> Char -> a) -> a -> Data.Text.Internal.Text -> a
+n26 = Data.Text.foldl
+n27 :: (a -> Char -> a) -> a -> Data.Text.Internal.Text -> a
+n27 = Data.Text.foldl'
+n28 :: GHC.Stack.HasCallStack => (Char -> Char -> Char) -> Data.Text.Internal.Text -> Char
+n28 = Data.Text.foldl1
+n29 :: GHC.Stack.HasCallStack => (Char -> Char -> Char) -> Data.Text.Internal.Text -> Char
+n29 = Data.Text.foldl1'
+n30 :: Monad m => (a -> Char -> m a) -> a -> Data.Text.Internal.Text -> m a
+n30 = Data.Text.foldlM'
+n31 :: (Char -> a -> a) -> a -> Data.Text.Internal.Text -> a
+n31 = Data.Text.foldr
+n32 :: (Char -> a -> a) -> a -> Data.Text.Internal.Text -> a
+n32 = Data.Text.foldr'
+n33 :: GHC.Stack.HasCallStack => (Char -> Char -> Char) -> Data.Text.Internal.Text -> Char
+n33 = Data.Text.foldr1
+n34 :: Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n34 = Data.Text.group
+n35 :: (Char -> Char -> Bool) -> Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n35 = Data.Text.groupBy
+n36 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Char
+n36 = Data.Text.head
+n37 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Int -> Char
+n37 = Data.Text.index
+n38 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text
+n38 = Data.Text.init
+n39 :: Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n39 = Data.Text.inits
+n40 :: Data.Text.Internal.Text -> [Data.Text.Internal.Text] -> Data.Text.Internal.Text
+n40 = Data.Text.intercalate
+n41 :: Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n41 = Data.Text.intersperse
+n42 :: Data.Text.Internal.Text -> Bool
+n42 = Data.Text.isAscii
+n43 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Bool
+n43 = Data.Text.isInfixOf
+n44 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Bool
+n44 = Data.Text.isPrefixOf
+n45 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Bool
+n45 = Data.Text.isSuffixOf
+n46 :: Int -> Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n46 = Data.Text.justifyLeft
+n47 :: Int -> Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n47 = Data.Text.justifyRight
+n48 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Char
+n48 = Data.Text.last
+n49 :: Data.Text.Internal.Text -> Int
+n49 = Data.Text.length
+n50 :: Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n50 = Data.Text.lines
+n51 :: (Char -> Char) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n51 = Data.Text.map
+n52 :: (a -> Char -> (a, Char)) -> a -> Data.Text.Internal.Text -> (a, Data.Text.Internal.Text)
+n52 = Data.Text.mapAccumL
+n53 :: (a -> Char -> (a, Char)) -> a -> Data.Text.Internal.Text -> (a, Data.Text.Internal.Text)
+n53 = Data.Text.mapAccumR
+n54 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Char
+n54 = Data.Text.maximum
+n55 :: Int -> Data.Text.Internal.Text -> Int
+n55 = Data.Text.measureOff
+n56 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Char
+n56 = Data.Text.minimum
+n57 :: Data.Text.Internal.Text -> Bool
+n57 = Data.Text.null
+n58 :: String -> Data.Text.Internal.Text
+n58 = Data.Text.pack
+n59 :: (Char -> Bool) -> Data.Text.Internal.Text -> (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n59 = Data.Text.partition
+n60 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n60 = Data.Text.replace
+n61 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n61 = Data.Text.replicate
+n62 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n62 = Data.Text.reverse
+n63 :: (Char -> Char -> Char) -> Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n63 = Data.Text.scanl
+n64 :: (Char -> Char -> Char) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n64 = Data.Text.scanl1
+n65 :: (Char -> Char -> Char) -> Char -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n65 = Data.Text.scanr
+n66 :: (Char -> Char -> Char) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n66 = Data.Text.scanr1
+n67 :: Show a => a -> Data.Text.Internal.Text
+n67 = Data.Text.show
+n68 :: Char -> Data.Text.Internal.Text
+n68 = Data.Text.singleton
+n69 :: Data.Text.Internal.Text -> Char -> Data.Text.Internal.Text
+n69 = Data.Text.snoc
+n70 :: (Char -> Bool) -> Data.Text.Internal.Text -> (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n70 = Data.Text.span
+n71 :: Monad m => (Char -> m Bool) -> Data.Text.Internal.Text -> m (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n71 = Data.Text.spanEndM
+n72 :: Monad m => (Char -> m Bool) -> Data.Text.Internal.Text -> m (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n72 = Data.Text.spanM
+n73 :: (Char -> Bool) -> Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n73 = Data.Text.split
+n74 :: Int -> Data.Text.Internal.Text -> (Data.Text.Internal.Text, Data.Text.Internal.Text)
+n74 = Data.Text.splitAt
+n75 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n75 = Data.Text.splitOn
+n76 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n76 = Data.Text.strip
+n77 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n77 = Data.Text.stripEnd
+n78 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Maybe Data.Text.Internal.Text
+n78 = Data.Text.stripPrefix
+n79 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n79 = Data.Text.stripStart
+n80 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> Maybe Data.Text.Internal.Text
+n80 = Data.Text.stripSuffix
+n81 :: GHC.Stack.HasCallStack => Data.Text.Internal.Text -> Data.Text.Internal.Text
+n81 = Data.Text.tail
+n82 :: Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n82 = Data.Text.tails
+n83 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n83 = Data.Text.take
+n84 :: Int -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n84 = Data.Text.takeEnd
+n85 :: (Char -> Bool) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n85 = Data.Text.takeWhile
+n86 :: (Char -> Bool) -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n86 = Data.Text.takeWhileEnd
+n87 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n87 = Data.Text.toCaseFold
+n88 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n88 = Data.Text.toLower
+n89 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n89 = Data.Text.toTitle
+n90 :: Data.Text.Internal.Text -> Data.Text.Internal.Text
+n90 = Data.Text.toUpper
+n91 :: [Data.Text.Internal.Text] -> [Data.Text.Internal.Text]
+n91 = Data.Text.transpose
+n92 :: Data.Text.Internal.Text -> Maybe (Char, Data.Text.Internal.Text)
+n92 = Data.Text.uncons
+n93 :: (a -> Maybe (Char, a)) -> a -> Data.Text.Internal.Text
+n93 = Data.Text.unfoldr
+n94 :: Int -> (a -> Maybe (Char, a)) -> a -> Data.Text.Internal.Text
+n94 = Data.Text.unfoldrN
+n95 :: [Data.Text.Internal.Text] -> Data.Text.Internal.Text
+n95 = Data.Text.unlines
+n96 :: Data.Text.Internal.Text -> String
+n96 = Data.Text.unpack
+n97 :: Data.Text.Internal.Text -> Maybe (Data.Text.Internal.Text, Char)
+n97 = Data.Text.unsnoc
+n98 :: [Data.Text.Internal.Text] -> Data.Text.Internal.Text
+n98 = Data.Text.unwords
+n99 :: Data.Text.Internal.Text -> [Data.Text.Internal.Text]
+n99 = Data.Text.words
+n100 :: Data.Text.Internal.Text -> Data.Text.Internal.Text -> [(Char, Char)]
+n100 = Data.Text.zip
+n101 :: (Char -> Char -> Char) -> Data.Text.Internal.Text -> Data.Text.Internal.Text -> Data.Text.Internal.Text
+n101 = Data.Text.zipWith

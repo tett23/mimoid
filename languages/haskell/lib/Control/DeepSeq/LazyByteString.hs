@@ -3,6 +3,6 @@
 module Control.DeepSeq.LazyByteString () where
 
 import Control.DeepSeq.Internal (NFData (rnf))
-import Data.ByteString.Lazy (ByteString, toStrict)
+import Data.ByteString.Lazy.Internal (ByteString, foldrChunks)
 
-instance NFData ByteString where rnf x = seq (toStrict x) ()
+instance NFData ByteString where rnf = foldrChunks (\_ rest -> rest) ()

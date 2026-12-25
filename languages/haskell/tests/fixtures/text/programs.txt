@@ -1,0 +1,240 @@
+@@text case mapping
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = do
+  print (T.toUpper "straße ŉ ﬁ")
+  print (T.toLower "İSTANBUL ΑΣ")
+  print (T.map succ "ab")
+--
+"STRASSE \700N FI"
+"i\775stanbul \945\963"
+"bc"
+@@text drop and take with multibyte
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (T.take 2 "あいう", T.drop 1 "あいう", T.take (-1) "ab", T.drop 9 "ab", T.splitAt 1 "é1")
+--
+("\12354\12356","\12356\12358","","",("\233","1"))
+@@text splitOn and breakOn
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = do
+  print (T.splitOn "," ",a,,b,", T.splitOn "aa" "aaaaa", T.breakOn "x" "abxcx", T.breakOnEnd "x" "abxcx")
+  print (T.count "aa" "aaaa", T.replace "aa" "b" "aaaaa")
+--
+(["","a","","b",""],["","","a"],("ab","xcx"),("abxcx",""))
+(2,"bba")
+@@text splitOn empty
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (T.splitOn "" "ab")
+-- exits with 1
+@@text strip and words unicode
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (T.strip "\x3000 a\xA0", T.words "a\x3000\&b\xA0\&c\td", T.lines "a\r\nb\n\nc", T.lines "a\n")
+--
+("a",["a","b","c","d"],["a\r","b","","c"],["a"])
+@@text split and chunks
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (T.split (== 'a') "aabbaca", T.split (== 'a') "", T.unlines ["a", "b"], T.unwords ["a", "", "b"])
+--
+(["","","bb","c",""],[""],"a\nb\n","a  b")
+@@text head empty
+module Main where
+import qualified Data.Text as T
+main = print (T.head T.empty)
+-- exits with 1
+@@text show
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (T.pack "a\"b\n\1234\&5\SOH")
+--
+"a\"b\n\1234\&5\SOH"
+@@text ord and read
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (compare ("a" :: T.Text) "ab", ("\xFFFF" :: T.Text) < "\x10000", read "\"ab\"" :: T.Text)
+--
+(LT,True,"ab")
+@@text foldr lazy
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = print (T.foldr (\c r -> c == 'a' || r) (error "end") "bab", T.any (== 'b') "ab", T.zip "ab" "xyz")
+--
+(True,True,[('a','x'),('b','y')])
+@@text surrogate pack
+module Main where
+import qualified Data.Text as T
+main = print (T.pack ['a', toEnum 0xD800, 'b'])
+--
+"a\65533b"
+@@lazy text infinite
+module Main where
+import qualified Data.Text.Lazy as TL
+main = print (TL.take 5 (TL.cycle (TL.pack "ab")))
+--
+"ababa"
+@@lazy text lazy tail
+module Main where
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text as T
+main = print (TL.head (TL.append (TL.pack "ab") (error "tail")))
+--
+'a'
+@@lazy text fromChunks
+module Main where
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text as T
+main = print (TL.toChunks (TL.fromChunks [T.pack "a", T.empty, T.pack "b"]), TL.length (TL.pack "ab"))
+--
+(["a","b"],2)
+@@lazy text infinite pack
+module Main where
+import qualified Data.Text.Lazy as TL
+main = print (TL.unpack (TL.take 3 (TL.pack (cycle "xy"))))
+--
+"xyx"
+@@builder lazy output
+module Main where
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Builder as B
+main = print (TL.unpack (TL.take 3 (B.toLazyText (mconcat (repeat (B.fromString "ab"))))))
+--
+"aba"
+@@bytestring show
+module Main where
+import qualified Data.ByteString as B
+main = print (B.pack [0, 34, 65, 200, 255], B.length (B.pack [1, 2]))
+--
+("\NUL\"A\200\255",2)
+@@bytestring take negative
+module Main where
+import qualified Data.ByteString as B
+main = print (B.take (-1) (B.pack [1]), B.drop (-1) (B.pack [1]), B.splitAt 5 (B.pack [1]))
+--
+("","\SOH",("\SOH",""))
+@@bytestring char8 truncates
+module Main where
+import qualified Data.ByteString.Char8 as C
+main = print (C.pack "a\955", C.lines (C.pack "a\nb\n"), C.words (C.pack " a  b "), C.unlines [C.pack "x"])
+--
+("a\187",["a","b"],["a","b"],"x\n")
+@@bytestring ord
+module Main where
+import qualified Data.ByteString as B
+main = print (compare (B.pack [200]) (B.pack [100, 1]), B.pack [1] == B.pack [1], mempty :: B.ByteString)
+--
+(GT,True,"")
+@@bytestring uncons loop
+module Main where
+import qualified Data.ByteString as B
+go :: Int -> B.ByteString -> Int
+go n b = if B.null b then n else go (n + 1) (B.drop 1 b)
+main = print (go 0 (B.pack (replicate 20000 1)))
+--
+20000
+@@lazy bytestring infinite
+module Main where
+import qualified Data.ByteString.Lazy as L
+main = print (L.take 3 (L.cycle (L.pack [1, 2])))
+--
+"\SOH\STX\SOH"
+@@encoding invalid
+module Main where
+import qualified Data.ByteString as B
+import qualified Data.Text.Encoding as E
+import qualified Data.Text.Encoding.Error as E
+main = print (E.decodeUtf8' (B.pack [97, 98]), E.decodeUtf8With E.lenientDecode (B.pack [97, 255, 98, 0xE3, 0x81]))
+--
+(Right "ab","a\65533b\65533\65533")
+@@encoding error text
+module Main where
+import qualified Data.ByteString as B
+import qualified Data.Text.Encoding as E
+main = print (E.decodeUtf8' (B.pack [97, 255]))
+--
+Left Cannot decode byte '\xff': Data.Text.Encoding: Invalid UTF-8 stream
+@@encoding strict error
+module Main where
+import qualified Data.ByteString as B
+import qualified Data.Text.Encoding as E
+main = print (E.decodeUtf8 (B.pack [97, 255]))
+-- exits with 1
+@@text read functions
+module Main where
+import qualified Data.Text as T
+import Data.Text.Read
+main = do
+  print (decimal (T.pack "12ab") :: Either String (Int, T.Text))
+  print (signed decimal (T.pack "-3") :: Either String (Int, T.Text), signed decimal (T.pack "+3") :: Either String (Int, T.Text))
+  print (hexadecimal (T.pack "0xFFg") :: Either String (Int, T.Text), double (T.pack "1.5e3x"), double (T.pack ".5"), rational (T.pack "1e2") :: Either String (Double, T.Text))
+  print (decimal (T.pack "x") :: Either String (Int, T.Text), decimal T.empty :: Either String (Int, T.Text), signed decimal (T.pack "-") :: Either String (Int, T.Text))
+  print (decimal (T.pack "99999999999999999999") :: Either String (Int, T.Text))
+--
+Right (12,"ab")
+(Right (-3,""),Right (3,""))
+(Right (255,"g"),Right (1500.0,"x"),Left "input does not start with a digit",Right (100.0,""))
+(Left "input does not start with a digit",Left "input does not start with a digit",Left "input does not start with a digit")
+Right (7766279631452241919,"")
+@@text index and zip
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import qualified Data.Text as T
+main = do
+  print (T.index "abc" 1, T.find (> 'a') "abc", T.unsnoc "ab", T.unsnoc "", T.last "ab", T.tails "ab", T.inits "ab")
+  print (T.groupBy (==) "aabc", T.justifyRight 4 '0' "12", T.justifyLeft 1 'x' "ab", T.center 5 '_' "ab", T.center 4 '_' "a")
+  print (T.chunksOf 2 "abcde", T.chunksOf 0 "ab", T.breakOnAll "/" "a/b/c", T.commonPrefixes "foobar" "fooquux", T.transpose ["abc", "de"])
+  print (T.toTitle "hello wORLD ﬁx o'neil", T.toCaseFold "Straße", T.mapAccumL (\a c -> (a + 1, succ c)) 0 "ab", T.scanl max 'a' "bac")
+--
+('b',Just 'b',Just ("a",'b'),Nothing,'b',["ab","b",""],["","a","ab"])
+(["aa","b","c"],"0012","ab","__ab_","__a_")
+(["ab","cd","e"],[],[("a","/b/c"),("a/b","/c")],Just ("foo","bar","quux"),["ad","be","c"])
+("Hello World Fix O'neil","strasse",(2,"bc"),"abbc")
+@@text index error
+module Main where
+import qualified Data.Text as T
+main = print (T.index (T.pack "ab") 5)
+-- exits with 1
+@@bytestring functions
+module Main where
+import qualified Data.ByteString as B
+main = do
+  let b = B.pack [3, 1, 2, 1]
+  print (B.all (> 0) b, B.elemIndices 1 b, B.findIndex (== 2) b, B.foldl' (+) 0 b, B.index b 2, B.replicate 3 7, B.singleton 1, B.sort b)
+  print (B.uncons b, B.unsnoc b, B.breakEnd (== 1) b, B.spanEnd (== 1) b, B.split 1 b, B.splitWith (== 1) B.empty, B.group (B.pack [1, 1, 2]))
+  print (B.intercalate (B.pack [0]) [b, b], B.isInfixOf (B.pack [1, 2]) b, B.stripSuffix (B.pack [1]) b, B.tails (B.pack [1, 2]), B.zip b b)
+  print (B.unfoldrN 3 (\x -> Just (x, x + 1)) 5, B.mapAccumL (\a x -> (a + x, a)) 0 b, B.transpose [B.pack [1, 2], B.pack [3]], b B.!? 9)
+--
+(True,[1,3],Just 2,7,2,"\a\a\a","\SOH","\SOH\SOH\STX\ETX")
+(Just (3,"\SOH\STX\SOH"),Just ("\ETX\SOH\STX",1),("\ETX\SOH\STX\SOH",""),("\ETX\SOH\STX","\SOH"),["\ETX","\STX",""],[],["\SOH\SOH","\STX"])
+("\ETX\SOH\STX\SOH\NUL\ETX\SOH\STX\SOH",True,Just "\ETX\SOH\STX",["\SOH\STX","\STX",""],[(3,3),(1,1),(2,2),(1,1)])
+(("\ENQ\ACK\a",Just 8),(7,"\NUL\ETX\EOT\ACK"),["\SOH\ETX","\STX"],Nothing)
+@@bytestring index error
+module Main where
+import qualified Data.ByteString as B
+main = print (B.index (B.pack [1]) 3)
+-- exits with 1
+@@bytestring char8 readInt
+module Main where
+import qualified Data.ByteString.Char8 as C
+main = print (C.readInt (C.pack "-12a"), C.readInt (C.pack "99999999999999999999"), C.readInteger (C.pack "+12"), C.strip (C.pack " a "), C.readInt (C.pack "x"))
+--
+(Just (-12,"a"),Nothing,Just (12,""),"a",Nothing)
+@@bytestring drop shares
+module Main where
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Unsafe as U
+main = print (U.unsafeIndex (B.drop 2 (B.pack [1, 2, 3])) 0, U.unsafeDrop 1 (B.pack [1, 2]))
+--
+(3,"\STX")
