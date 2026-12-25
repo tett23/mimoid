@@ -4,8 +4,8 @@ use super::patterns::split_path;
 use super::{EXN, Expected, Infer, Kind, TypeDef, UNIT, tuple};
 use crate::lower::{
     ParsedMemberHead, collect_type_member_defns, declared_key, exception_name,
-    find_first_token_kind, getter_of, is_fn_binding, nested_module, parse_member_binding_head,
-    plain_name, setter_of, type_parameters,
+    find_first_token_kind, getter_of, is_fn_binding, is_rec_module, nested_module,
+    parse_member_binding_head, plain_name, setter_of, type_parameters,
 };
 use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
 use mimoid_lang_common::names::ModulePath;
@@ -72,8 +72,8 @@ fn case_type(fields: &[(String, Ty)], whole: &Ty) -> Ty {
 
 impl Infer<'_> {
     /// Infer the declarations of the module or namespace `path`.
-    pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
-        let saved = self.names.enter_module(path, decls);
+    pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode], is_rec: bool) {
+        let saved = self.names.enter_module(path, decls, is_rec);
         for d in decls {
             self.names.here = d.span.end.offset;
             if let Some(item) = d
@@ -104,7 +104,8 @@ impl Infer<'_> {
                     let outer = self.display.is_private;
                     let defined = item.child_rule("ModuleDefnAt");
                     self.display.is_private |= defined.is_some_and(is_private);
-                    self.module(path, &inner);
+                    let is_rec = self.names.is_rec() || is_rec_module(d);
+                    self.module(path, &inner, is_rec);
                     self.display.is_private = outer;
                 }
             }
@@ -218,30 +219,22 @@ impl Infer<'_> {
     /// (ADR 0063), and the number of the parameters of the function. The cases become the
     /// constructors that the function returns.
     fn active_cases(&mut self, sym: &str) -> Option<(Ty, usize)> {
-        let cases: Vec<(String, usize, usize)> = self
+        let cases: Vec<(String, String, usize, usize)> = self
             .names
-            .active_cases
-            .values()
-            .filter(|c| c.fn_sym == sym)
-            .filter_map(|c| {
+            .file_names
+            .cases_of(sym)
+            .into_iter()
+            .filter_map(|(name, c)| {
                 let (ctor, _, arity) = c.ctor.as_ref()?;
-                Some((ctor.clone(), *arity, c.params))
+                Some((name.clone(), ctor.clone(), *arity, c.params))
             })
             .collect();
-        let params = cases.first()?.2;
-        let short = |s: &String| -> String {
-            self.names
-                .active_cases
-                .iter()
-                .find(|(_, c)| c.ctor.as_ref().is_some_and(|(ctor, ..)| ctor == s))
-                .map(|(n, _)| n.clone())
-                .unwrap_or_default()
-        };
-        let names: Vec<String> = cases.iter().map(|(c, ..)| short(c)).collect();
+        let params = cases.first()?.3;
+        let names: Vec<&str> = cases.iter().map(|(name, ..)| name.as_str()).collect();
         let parts: Vec<Ty> = cases.iter().map(|_| self.s.fresh()).collect();
         let head = Ty::con(&format!("active:{sym}|{}", names.join("|")));
         let ty = Ty::apps(head, parts.clone());
-        for ((ctor, arity, _), part) in cases.into_iter().zip(parts) {
+        for ((_, ctor, arity, _), part) in cases.into_iter().zip(parts) {
             let t = if arity == 0 {
                 ty.clone()
             } else {

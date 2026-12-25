@@ -324,8 +324,8 @@ fn adr0051_i1_top_do_is_lowered_per_adr0080() {
 }
 
 #[test]
-fn adr0051_i1_top_expr_is_reported() {
-    adr0051_assert_unsupported("module A\n\nprintfn \"hi\"\n", 3, 1, "SeqItem");
+fn adr0051_i1_top_yield_is_reported() {
+    adr0051_assert_unsupported("module A\n\nyield 1\n", 3, 1, "SeqItem");
 }
 
 #[test]
@@ -351,7 +351,7 @@ fn adr0051_i1_extern_is_reported() {
 
 #[test]
 fn adr0051_i1_unreadable_binding_head_is_reported() {
-    adr0051_assert_unsupported("module A\n\nlet () = printfn \"hi\"\n", 3, 5, "Binding");
+    adr0051_assert_unsupported("module A\n\nlet Some x = Some 1\n", 3, 5, "Binding");
 }
 
 #[test]
