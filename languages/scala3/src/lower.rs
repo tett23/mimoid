@@ -9,12 +9,12 @@ use crate::classes::{
     vt_key_setter, vt_key_super,
 };
 use crate::runtime::{double_text, equals_null, string_equals, string_text};
-use crate::typeck::infer::BIG_INT;
+use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, flat_map_class};
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
     env_def_sigs, env_ext_candidates, env_given_candidates, extract_type_params_and_bounds,
-    fresh_var_map, instantiate_ty, normalize_con_name, parse_scala_type, resolve_implicit,
-    ty_head_con,
+    fresh_var_map, instantiate_ty, is_underscore, normalize_con_name, parse_scala_type,
+    resolve_implicit, ty_head_con,
 };
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, PrimOp,
@@ -137,7 +137,9 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
-    Ok(grammar()?.parse_cst(source, SCALA3_TRIVIA)?.cst)
+    let mut cst = grammar()?.parse_cst(source, SCALA3_TRIVIA)?.cst;
+    crate::comprehensions::rewrite(&mut cst);
+    Ok(cst)
 }
 
 /// The modules and names one file defines (ADR 0052): the definitions at the top of the
@@ -3693,12 +3695,15 @@ impl LowerCtx {
                 _ => {}
             }
         }
-        // `BigInt` needs no import.
-        let is_big = matches!(
-            parts.join(".").as_str(),
-            "BigInt" | "scala.BigInt" | "scala.math.BigInt" | "math.BigInt"
-        );
-        (is_big && self.class_metas.contains_key(BIG_INT)).then(|| BIG_INT.to_owned())
+        // These names need no import.
+        let class = match parts.join(".").as_str() {
+            "BigInt" | "scala.BigInt" | "scala.math.BigInt" | "math.BigInt" => BIG_INT,
+            "Either" | "scala.Either" | "scala.util.Either" => "scala__Either",
+            "Range" | "scala.Range" | "scala.collection.immutable.Range" => RANGE,
+            "Vector" | "scala.Vector" | "scala.collection.immutable.Vector" => VECTOR,
+            _ => return None,
+        };
+        (self.class_metas.contains_key(class)).then(|| class.to_owned())
     }
 
     /// The exception of the embedded library that `parts` names without an import.
@@ -6511,9 +6516,10 @@ impl LowerCtx {
         let mut err = None;
         let mut pos = 0;
         let (value, _) = fold_infix(first, rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
-            let value = self
-                .infix(l.0.clone(), op, r.0)
-                .map_or_else(|| self.reject(unsupported_operator(r.1, op)), Ok);
+            let value = match self.infix(l.0.clone(), op, r.0.clone()) {
+                Some(value) => Ok(value),
+                None => self.infix_method(l.0.clone(), op, r.0, r.1),
+            };
             let value = value.unwrap_or_else(|e| {
                 err.get_or_insert(e);
                 l.0
@@ -7424,6 +7430,8 @@ impl LowerCtx {
                 .map(|(n, _)| n),
         };
         Ok(found.and_then(|n| match n.kind {
+            // `Vector(…)` takes any number of elements.
+            _ if n.symbol.strip_prefix(VECTOR) == Some("__new") => None,
             NameKind::Function { arity } if arity > 0 => {
                 Some((arity, self.param_lists.get(&n.symbol).cloned()))
             }
@@ -7555,6 +7563,10 @@ impl LowerCtx {
             && let Some(arg) = args.first()
         {
             return Ok(self.big_int(arg.clone()));
+        }
+        if n.symbol == format!("{VECTOR}__new") {
+            let items = args.into_iter().map(|a| a.expr).collect();
+            return Ok(TypedExpr::inst(vector(list_of(items)), VECTOR));
         }
         let is_val = self.val_metas.contains_key(&n.symbol);
         let is_value = matches!(n.kind, NameKind::Value | NameKind::Function { arity: 0 })
@@ -7858,6 +7870,10 @@ impl LowerCtx {
                 Some(TypedExpr::scalar(e))
             }
             "Array" | "scala.Array" => Some(self.array_of(args)),
+            "Vector" | "scala.Vector" => {
+                let items = args.into_iter().map(|a| a.expr).collect();
+                Some(TypedExpr::inst(vector(list_of(items)), VECTOR))
+            }
             "Some" if args.len() == 1 => {
                 let a = args.into_iter().next()?;
                 let opt_ty = Ty::app(Ty::Con("Option".to_owned()), a.ty);
@@ -7865,6 +7881,36 @@ impl LowerCtx {
             }
             _ => self.number_builtin(joined, &args),
         }
+    }
+
+    /// `l op r` as the call `l.op(r)`, or `r.op(l)` for an operator that ends with `:`.
+    fn infix_method(
+        &mut self,
+        l: TypedExpr,
+        op: &str,
+        r: TypedExpr,
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        let is_known = !op.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '`');
+        if !op.ends_with(':') {
+            if is_known && !self.has_member(&l, op) {
+                return self.reject(unsupported_operator(node, op));
+            }
+            return self.lower_method_call(l, op.trim_matches('`'), vec![r], node);
+        }
+        if !self.has_member(&r, op) {
+            return self.reject(unsupported_operator(node, op));
+        }
+        let first = self.fresh.fresh("_first");
+        let argument = TypedExpr {
+            expr: var(&first),
+            ..l.clone()
+        };
+        let call = self.lower_method_call(r, op, vec![argument], node)?;
+        Ok(TypedExpr {
+            expr: let_in(first, l.expr, call.expr),
+            ..call
+        })
     }
 
     /// `Array(e, …)`
@@ -7892,6 +7938,77 @@ impl LowerCtx {
         }
     }
 
+    /// The arguments of `flatMap` of a collection, whose function then gives a list (ADR 0315, 2).
+    /// An error is the code that stops at a function whose result has no known type.
+    fn flat_map_argument(
+        &mut self,
+        recv: &TypedExpr,
+        method: &str,
+        mut args: Vec<TypedExpr>,
+        node: &CstNode,
+    ) -> Result<Vec<TypedExpr>, FrontendExpr> {
+        if method != "flatMap" || flat_map_class(&recv.known_type()).is_none() {
+            return Ok(args);
+        }
+        let [function] = &mut args[..] else {
+            return Ok(args);
+        };
+        let result = match &function.full {
+            Ty::Pi { cod, .. } => (**cod).clone(),
+            _ => Ty::Undetermined,
+        };
+        let to_list = match result.head_con() {
+            Some("List" | "Nothing") => return Ok(args),
+            Some(class @ (RANGE | VECTOR)) => format!("{class}__toList"),
+            Some("Option") => {
+                let module = ModulePath::from_dotted("scala.runtime.Collections");
+                qualified_symbol(&module, "optionList")
+            }
+            _ => {
+                let start = &node.span.start;
+                return Err(self.stop(&format!(
+                    "{}:{}: cannot determine the type for `flatMap`",
+                    start.line, start.column
+                )));
+            }
+        };
+        let (f, x) = (self.fresh.fresh("_f"), self.fresh.fresh("_x"));
+        let body = app(to_list, vec![call_function(var(&f), vec![var(&x)])]);
+        let scope = BTreeSet::from([f.clone()]);
+        let closure = self.lift_closure(vec![x], body, &scope);
+        function.expr = let_in(f, function.expr.clone(), closure);
+        Ok(args)
+    }
+
+    /// `xs.sum` by the type of the elements, or `None` if `recv` is no list.
+    fn sum(&mut self, recv: &TypedExpr, node: &CstNode) -> Option<TypedExpr> {
+        let ty = recv.known_type();
+        if !matches!(ty.head_con(), Some("List" | VECTOR)) {
+            return None;
+        }
+        let item = element_of(&ty).unwrap_or(Ty::Undetermined);
+        let name = match item.head_con() {
+            Some(name @ ("Byte" | "Short" | "Char" | "Int" | "Long" | "Double")) => name,
+            Some("Float") => "Double",
+            Some(BIG_INT) => "BigInt",
+            _ => {
+                let start = &node.span.start;
+                let stop = self.stop(&format!(
+                    "{}:{}: cannot determine the type for `sum`",
+                    start.line, start.column
+                ));
+                return Some(TypedExpr::scalar(stop));
+            }
+        };
+        let list = self.list_from(recv.clone(), &ty, item.clone());
+        let module = ModulePath::from_dotted("scala.runtime.Collections");
+        let sum = app(
+            qualified_symbol(&module, &format!("sum{name}")),
+            vec![list.expr],
+        );
+        Some(self.of_type(TypedExpr::scalar(sum), &item))
+    }
+
     fn lower_method_call(
         &mut self,
         recv: TypedExpr,
@@ -7899,6 +8016,10 @@ impl LowerCtx {
         args: Vec<TypedExpr>,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
+        let args = match self.flat_map_argument(&recv, method, args, node) {
+            Ok(args) => args,
+            Err(stop) => return Ok(TypedExpr::scalar(stop)),
+        };
         if args.is_empty()
             && recv.class_sym.is_none()
             && matches!(
@@ -8230,6 +8351,11 @@ impl LowerCtx {
         prop: &str,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
+        if prop == "sum"
+            && let Some(sum) = self.sum(&recv, node)
+        {
+            return Ok(sum);
+        }
         let int_ty = || Ty::Con("Int".to_owned());
         let library = library_type_name(&recv);
         if prop == "length" {
@@ -8465,7 +8591,8 @@ impl LowerCtx {
                 self.extract_parens_exprs_expected(pa, expected_tys, env, scope)
             }
             Some(be) if be.kind == "BlockExpr" => {
-                let mut res = self.lower_block_expr(be, env, scope)?;
+                let res = self.lower_block_expr(be, env, scope)?;
+                let mut res = self.typed_node(be, res);
                 if let Some(exp) = expected_tys.first() {
                     res = self.maybe_wrap_sam(res, exp);
                 }
@@ -8544,6 +8671,7 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let mut spans = Vec::new();
         collect_direct_placeholders(node, &mut spans);
+        spans.retain(|s| !self.placeholders.contains_key(s));
         if spans.is_empty() {
             return match node.kind.as_str() {
                 "Expr" => self.lower_expr(node, env, scope),
@@ -8683,7 +8811,8 @@ impl LowerCtx {
         let mut out = Vec::new();
         for item in eip.child_rules("ExprInParens") {
             out.push(match value_in_parens(item) {
-                Ok(e) if e.kind == "Expr" => self.lower_expr(e, env, scope)?,
+                Ok(e) if e.kind == "Expr" && is_underscore(e) => self.lower_expr(e, env, scope)?,
+                Ok(e) if e.kind == "Expr" => self.lower_maybe_placeholder(e, None, env, scope)?,
                 Ok(inf) => self.lower_infix_expr(inf, env, scope)?,
                 Err(item) => self.reject_expr(item)?,
             });
@@ -9139,6 +9268,16 @@ pub(crate) fn scala_op_spec(op: &str) -> (u8, bool) {
 
 fn negate(e: FrontendExpr) -> FrontendExpr {
     if_else(e, bool_lit(false), bool_lit(true)) // default: `!`
+}
+
+fn list_of(items: Vec<FrontendExpr>) -> FrontendExpr {
+    let nil = make_con(TAG_NIL, "Nil", Vec::new());
+    (items.into_iter().rev()).fold(nil, |t, h| make_con(TAG_CONS, "_Cons", vec![h, t]))
+}
+
+/// The `Vector` with the elements of a list.
+fn vector(list: FrontendExpr) -> FrontendExpr {
+    app(format!("{VECTOR}__new"), vec![list])
 }
 
 /// Add `text` to the end of the pieces of an interpolated string.

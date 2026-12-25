@@ -134,6 +134,28 @@ pub(crate) fn tuple(items: Vec<Ty>) -> Ty {
 
 /// The class of the integers without a bound.
 pub(crate) const BIG_INT: &str = "scala__BigInt";
+pub(crate) const RANGE: &str = "scala__Range";
+pub(crate) const VECTOR: &str = "scala__Vector";
+
+/// The type of the elements of a collection.
+pub(crate) fn element_of(ty: &Ty) -> Option<Ty> {
+    let (head, args) = ty.spine();
+    match (head.head_con()?, &args[..]) {
+        (RANGE, _) => Some(con("Int")),
+        ("List" | "Option" | VECTOR, [item]) => Some((*item).clone()),
+        _ => None,
+    }
+}
+
+/// The class of what `flatMap` of a collection of the type `ty` makes, if its function can give
+/// any collection.
+pub(crate) fn flat_map_class(ty: &Ty) -> Option<&'static str> {
+    match ty.head_con()? {
+        "List" | "scala__ListFilter" => Some("List"),
+        RANGE | VECTOR | "scala__RangeFilter" | "scala__VectorFilter" => Some(VECTOR),
+        _ => None,
+    }
+}
 
 /// The order of the numeric types: a value is converted to the types with higher ranks.
 fn rank(ty: &Ty) -> Option<u8> {
@@ -221,6 +243,38 @@ fn arguments(list: &CstNode) -> Vec<&CstNode> {
             .map_or_else(Vec::new, |e| e.child_rules("ExprInParens")),
         _ => vec![list],
     }
+}
+
+/// Whether an infix operator is a name with letters.
+fn is_name(op: &str) -> bool {
+    op.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '`')
+}
+
+/// Whether `sum` adds the elements of the type `ty`.
+pub(crate) fn is_sum_type(ty: &Ty) -> bool {
+    is_integral(ty) || is_real(ty) || *ty == con(BIG_INT)
+}
+
+/// `flatMap` for a function that gives any type, which becomes the result.
+fn any_flat_map(sig: Sig) -> Sig {
+    let given = Ty::Var("R".to_owned());
+    let params = sig.lists.into_iter().next().unwrap_or_default();
+    let element = match params.first().map(uncurry) {
+        Some((params, _)) if params.len() == 1 => params[0].clone(),
+        _ => Ty::Undetermined,
+    };
+    Sig {
+        key: String::new(),
+        tparams: vec!["R".to_owned()],
+        lower: Vec::new(),
+        lists: vec![vec![Ty::arrows(vec![element], given.clone())]],
+        ret: Some(given),
+    }
+}
+
+/// The collection of the class `class` that `flatMap` makes from collections of the type `ty`.
+fn flat_mapped(class: &str, ty: &Ty) -> Ty {
+    element_of(ty).map_or(Ty::Undetermined, |item| Ty::app(con(class), item))
 }
 
 /// Whether the types of the parameters of an argument come from its context.
@@ -539,6 +593,9 @@ impl Infer {
         let (head, args) = ty.spine();
         let head = head.head_con().unwrap_or_default();
         match (head, name) {
+            ("List" | VECTOR, "sum") if is_sum_type(args[0]) => {
+                return value(args[0].clone());
+            }
             (_, "toString") => return value(con("String")),
             (_, "hashCode") => return value(con("Int")),
             (_, "equals") => return Some(Sig::function(vec![con("Any")], con("Boolean"))),
@@ -627,6 +684,9 @@ impl Infer {
         let definition = |symbol: &str| match symbol.strip_prefix("scala__math__") {
             _ if symbol.strip_prefix(BIG_INT) == Some("__new") => {
                 Callee::Builtin("BigInt".to_owned())
+            }
+            _ if symbol.strip_prefix(VECTOR) == Some("__new") => {
+                Callee::Builtin("Vector".to_owned())
             }
             Some(name) => Callee::Builtin(format!("math.{name}")),
             None => match self.decls.defs.get(symbol) {
@@ -803,8 +863,16 @@ impl Infer {
 
     fn argument(&mut self, item: &CstNode, want: Option<&Ty>) -> Ty {
         match item.kind.as_str() {
-            "BlockExpr" => return self.block_expr(item, want),
+            "BlockExpr" => {
+                let ty = self.block_expr(item, want);
+                self.record(place_of(item), &ty);
+                return ty;
+            }
             "ColonArgument" => return self.colon_argument(item, want),
+            "PrefixExpr" => {
+                let ty = self.prefix(item, want);
+                return self.adapt(item, ty, want);
+            }
             _ => {}
         }
         if let Some(value) = item.child_rule("PostfixExpr") {
@@ -1164,6 +1232,9 @@ impl Infer {
             .filter(|w| w.head_con() == Some("List") && matches.is_empty())
             .filter(|_| tails.iter().all(|t| operator(t) == "::"));
         let element = list.and_then(|l| l.spine().1.first().copied());
+        if matches.is_empty() && !tails.is_empty() && tails.iter().all(|t| is_name(&operator(t))) {
+            return self.infix_calls(first, &tails);
+        }
         let mut value = self.prefix(first, element);
         if element.is_some() {
             value = self.adapt(first, value, element);
@@ -1218,6 +1289,38 @@ impl Infer {
             result = self.clauses(&cases, &result, want);
         }
         result
+    }
+
+    /// `l op r op r`, where all of `op` are names: calls of methods from the left.
+    fn infix_calls(&mut self, first: &CstNode, tails: &[&CstNode]) -> Ty {
+        let mut value = self.prefix(first, None);
+        for tail in tails {
+            let op = tail.child_rule("InfixOp").map(|o| o.collect_text());
+            let op = op.unwrap_or_default();
+            let op = op.trim().trim_matches('`');
+            let operand =
+                (tail.child_rule("PrefixExpr")).or_else(|| tail.child_rule("ColonArgument"));
+            let Some(operand) = operand else {
+                return Ty::Undetermined;
+            };
+            value = match self.member(&value, op) {
+                Some(sig) if op == "flatMap" && flat_map_class(&value).is_some() => {
+                    let class = flat_map_class(&value).unwrap_or_default();
+                    let found = self.apply(&any_flat_map(sig), &[], &[operand], None);
+                    flat_mapped(class, &found)
+                }
+                Some(sig) => self.apply(&sig, &[], &[operand], None),
+                None => {
+                    self.argument(operand, None);
+                    if matches!(op, "eq" | "ne") {
+                        con("Boolean")
+                    } else {
+                        Ty::Undetermined
+                    }
+                }
+            };
+        }
+        value
     }
 
     fn binary(&self, l: &Ty, op: &str, r: &Ty) -> Ty {
@@ -1288,6 +1391,8 @@ impl Infer {
                 .map(node_id_text)
         };
         let mut i = 0;
+        // The class that the called `flatMap` makes.
+        let mut flat_map = None;
         let mut callee = if let Some(name) = plain_name(start) {
             let mut parts = vec![name];
             parts.extend(tails.iter().map_while(|t| member_name(t)));
@@ -1340,7 +1445,9 @@ impl Infer {
             {
                 // The arguments are those of the value of the member.
                 let value = self.value_of(sig);
-                self.record((from, tails[i - 1].span.end.offset), &value);
+                if value != Ty::Undetermined {
+                    self.record((from, tails[i - 1].span.end.offset), &value);
+                }
             }
             i += lists.len();
             let want = want.filter(|_| i >= tails.len());
@@ -1350,6 +1457,9 @@ impl Infer {
                 Callee::Sig(sig) => self.apply(&sig.clone(), &targs, &lists, want),
                 Callee::Builtin(name) => self.builtin(&name.clone(), start, &targs, &lists, want),
             };
+            if let Some(class) = flat_map.take() {
+                ty = flat_mapped(class, &ty);
+            }
             let end = match i {
                 0 => start.span.end.offset,
                 _ => tails[i - 1].span.end.offset,
@@ -1374,6 +1484,10 @@ impl Infer {
                     continue;
                 }
                 callee = match self.member(&ty, &name) {
+                    Some(sig) if name == "flatMap" && flat_map_class(&ty).is_some() => {
+                        flat_map = flat_map_class(&ty);
+                        Callee::Sig(any_flat_map(sig))
+                    }
                     Some(sig) => Callee::Sig(sig),
                     None => Callee::value(Ty::Undetermined),
                 };
@@ -1469,8 +1583,12 @@ impl Infer {
                 }
                 return con(BIG_INT);
             }
-            "List" | "Array" | "scala.Array" => {
-                let list = if name == "List" { "List" } else { "Array" };
+            "List" | "Array" | "scala.Array" | "Vector" => {
+                let list = match name {
+                    "List" => "List",
+                    "Vector" => VECTOR,
+                    _ => "Array",
+                };
                 let mut wanted = element(list);
                 let literals: Option<Vec<Ty>> = items.iter().map(|i| number_literal(i)).collect();
                 if wanted.is_none() {
