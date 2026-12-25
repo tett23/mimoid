@@ -614,3 +614,325 @@ fn adr0323_i2_a_part_of_another_type_is_an_error() {
         assert!(error.contains(message), "want `{message}`, got `{error}`");
     }
 }
+
+#[test]
+fn adr0323_i3_with_calls_a_function_of_its_clauses() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+import Data.Vect
+
+%ambiguity_depth 12
+
+two : Integer -> Integer -> Integer
+two a b with (a > b) | (b > 0)
+  _ | True | True = 1
+  _ | True | False = 2
+  _ | False | _ = 3
+
+loop : Nat -> Integer -> Integer
+loop n acc with (n)
+  loop n acc | Z = acc
+  loop n acc | S k = loop k (acc + 2) | k
+
+search : Integer -> List Integer -> String
+search k [] = "none"
+search k (x :: xs) with (x == k)
+  search k (k' :: xs) | True = "found before " ++ show xs
+  _ | False with (xs)
+    _ | [] = "last " ++ show x
+    _ | (y :: _) = show y ++ " " ++ search k xs
+
+nested : Bool -> Integer -> Integer
+nested b n with (b)
+  nested b n | c with (n + 1)
+    nested b 0 | True | 1 = 100
+    nested b n | True | m = m * 10
+    _ | m = m - 1
+
+proved : (n : Nat) -> String
+proved n with (n) proof p
+  _ | Z = "zero"
+  _ | S k = case p of Refl => "above " ++ show k
+
+T : Bool -> Type
+T True = Integer
+T False = String
+
+zeroN : Nat -> Bool
+zeroN Z = True
+zeroN (S _) = False
+
+val : (n : Nat) -> T (zeroN n)
+val n with (zeroN n)
+  _ | True = 5
+  _ | False = "text"
+
+onVar : (b : Bool) -> T b -> String
+onVar b x with (b)
+  onVar b x | True = "int"
+  onVar b x | False = "str"
+
+infixl 6 <+->
+
+(<+->) : Integer -> Integer -> Integer
+x <+-> y with (x < y)
+  x <+-> y | True = y - x
+  _ | False = x - y
+
+evens : Vect n Integer -> (m ** Vect m Integer)
+evens [] = (0 ** [])
+evens (x :: xs) with (evens xs)
+  _ | (m ** ys) = if x `mod` 2 == 0 then (S m ** x :: ys) else (m ** ys)
+
+items : Vect n a -> List a
+items [] = []
+items (x :: xs) = x :: items xs
+
+interface Name a where
+  name : a -> String
+
+Name Bool where
+  name b with (b)
+    _ | True = "yes"
+    _ | False = "no"
+
+inside : Integer -> Integer
+inside z = go z 3
+  where
+    go : Integer -> Integer -> Integer
+    go x n with (n > 0)
+      go x n | True = go (x + z) (n - 1)
+      go x n | False = x
+
+poly : Show a => Eq a => a -> a -> String
+poly x y with (x == y)
+  _ | True = show x ++ "="
+  _ | False = show x ++ "/" ++ show y
+
+bytes : Bits8 -> Bits8 -> Bits8
+bytes a b with (a + b)
+  _ | 0 = 255
+  _ | s = s + 250
+
+banged : Integer -> Maybe Integer
+banged n with (n * 2)
+  _ | m = Just (!(Just m) + 1)
+
+main : IO ()
+main = do
+  printLn (two 3 1, two 3 0, two 1 3)
+  printLn (loop 4 1)
+  putStrLn (search 3 [1, 2, 3, 4])
+  putStrLn (search 9 [1, 2])
+  printLn (nested True 0, nested True 4, nested False 4)
+  putStrLn (proved 0 ++ " " ++ proved 3)
+  printLn (the Integer (val 0))
+  putStrLn (val 3)
+  putStrLn (onVar True 3 ++ onVar False "x")
+  printLn (3 <+-> 5, 5 <+-> 3)
+  printLn (items (snd (evens [1, 2, 3, 4, 6])))
+  putStrLn (name True ++ name False)
+  printLn (inside 5)
+  putStrLn (poly 1 1 ++ poly 'a' 'b')
+  printLn (bytes 200 56, bytes 5 5)
+  printLn (banged 4)
+"####,
+        ),
+        r####"(1, (2, 3))
+9
+2 3 found before [4]
+2 last 2
+(100, (50, 4))
+zero above 2
+5
+text
+intstr
+(2, 2)
+[2, 4, 6]
+yesno
+20
+1='a'/'b'
+(255, 4)
+Just 9
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i3_a_view_decides_the_arguments() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+%ambiguity_depth 12
+
+data View : List a -> Type where
+  Empty : View []
+  Snoc : (x : a) -> (xs : List a) -> View xs -> View (xs ++ [x])
+
+add : List a -> a -> List a
+add [] y = [y]
+add (x :: xs) y = x :: add xs y
+
+view : (xs : List a) -> View xs
+view xs = help [] Empty xs
+  where
+    help : (ys : List a) -> View ys -> (zs : List a) -> View (ys ++ zs)
+    help ys v [] = believe_me v
+    help ys v (z :: zs) = believe_me (help (add ys z) (believe_me (Snoc z ys v)) zs)
+
+backwards : List a -> List a
+backwards xs with (view xs)
+  backwards [] | Empty = []
+  backwards (ys ++ [y]) | Snoc y ys rec = y :: backwards ys | rec
+
+lastPlus : List Bits8 -> Bits8
+lastPlus xs with (view xs)
+  lastPlus [] | Empty = 0
+  lastPlus (ys ++ [y]) | Snoc y ys _ = y + 250
+
+total1 : List Integer -> Integer
+total1 xs with (length xs)
+  total1 [] | _ = 0
+  total1 (x :: xs) | S k = x + (total1 xs | k)
+  total1 (x :: xs) | Z = 0
+
+main : IO ()
+main = do
+  printLn (backwards [1, 2, 3])
+  printLn (backwards (unpack "abc"))
+  printLn (lastPlus [1, 2, 9])
+  printLn (total1 [3, 4, 5])
+"####,
+        ),
+        r####"[3, 2, 1]
+['c', 'b', 'a']
+3
+12
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i3_the_type_of_the_value_chooses_the_constructor() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+%ambiguity_depth 12
+
+data A = Mk Integer | Other
+
+namespace Second
+  public export
+  data B = Mk String | Rest
+
+namespace Third
+  public export
+  data C = Other | Rest
+
+namespace L
+  export
+  size : A -> Integer -> Integer
+  size (Mk n) k = n + k
+  size Other k = k
+
+namespace R
+  export
+  size : B -> Integer -> Integer
+  size (Mk _) k = k * 100
+  size Rest k = k * 10
+
+f : B -> String
+f (Mk s) = s
+f Rest = "rest"
+
+g : A -> Integer
+g (Mk n) = n
+g Other = 0
+
+h : C -> Maybe B -> String
+h c m with (c)
+  h c (Just (Mk s)) | Rest = s
+  h c m | Other = "other"
+  _ | Rest = "none"
+
+main : IO ()
+main = do
+  putStrLn (f (Second.Mk "a") ++ f Second.Rest)
+  printLn (g (Main.Mk 3) + g Main.Other)
+  putStrLn (h Third.Rest (Just (Second.Mk "x")) ++ h Third.Other Nothing ++ h Third.Rest Nothing)
+  printLn (size (Main.Mk 3) 4, size (Second.Mk "") 5, size Second.Rest 6)
+"####,
+        ),
+        r####"arest
+3
+xothernone
+(7, (500, 60))
+"####,
+    );
+}
+
+#[test]
+fn adr0323_i3_values_are_found_once_and_no_clause_after_the_with_is_tried() {
+    let src = "module Main
+
+noisy : String -> Integer -> Integer
+noisy s n = unsafePerformIO (do putStrLn s; pure n)
+
+once : Integer -> Integer
+once n with (noisy \"first\" n) | (noisy \"second\" (n + 1))
+  _ | 0 | _ = 0
+  _ | a | 3 = a
+  once n | a | b with (noisy \"third\" (a + b))
+    _ | c = a + b + c
+
+partial
+gap : Integer -> Bool -> Integer
+gap n b with (n > 3)
+  gap n True | True = 1
+  gap 9 False | _ = 2
+gap n b = 5
+
+partial
+main : IO ()
+main = do
+  printLn (once 5)
+  printLn (gap 4 True)
+  printLn (gap 9 False)
+  printLn (gap 1 True)
+";
+    assert_e2e_stops_after(&compile(src), "first\nsecond\nthird\n22\n1\n2\n");
+}
+
+#[test]
+fn adr0323_i3_a_value_after_a_bar_needs_the_with_around_it() {
+    let src = "module Main\n\nf : Integer -> Integer\nf x = 1\n\nmain : IO ()\nmain = printLn (f 1 | 2)\n";
+    let error = compile_program(&FRONTEND, &[(Path::new("Main.idr"), src)]).expect_err("an error");
+    assert!(
+        error.contains("7:17: `f … | …` is outside of a `with` of `f`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn adr0323_i3_a_type_argument_that_no_type_shows_is_not_integer() {
+    let src = "module Main
+
+data View : List a -> Type where
+  Snoc : (x : a) -> (xs : List a) -> View xs
+
+f : (xs : List Bits8) -> View xs -> Bits8
+f _ (Snoc y ys) = y + 250
+
+main : IO ()
+main = printLn (f [] (Snoc 9 []))
+";
+    let error = compile_program(&FRONTEND, &[(Path::new("Main.idr"), src)]).expect_err("an error");
+    assert!(
+        error.contains("10:28: cannot determine the type for `9`"),
+        "{error}"
+    );
+}

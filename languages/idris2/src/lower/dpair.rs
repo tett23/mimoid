@@ -121,7 +121,7 @@ fn written_parts(n: &CstNode) -> Option<[&CstNode; 2]> {
 }
 
 /// The rule below `n` that all of its text belongs to, down to a `(...)` or an application.
-fn inside(n: &CstNode) -> Option<&CstNode> {
+pub(super) fn inside(n: &CstNode) -> Option<&CstNode> {
     match n.kind.as_str() {
         "ArgExpr" | "AppExpr" if n.child_rule("ArgExpr").is_none() => n.child_rule("SimpleExpr"),
         "TypeExpr" if n.child_rule("TypeExpr").is_none() => n.child_rule("Expr"),

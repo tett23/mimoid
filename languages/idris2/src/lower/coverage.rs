@@ -214,17 +214,28 @@ impl LowerCtx {
                 at.span.start.line, at.span.start.column
             ));
         }
-        arms.push((
-            Pat::Wild,
-            None,
-            Box::new(|_, _, _| {
-                // `Throw` keeps the failure when the result is not used.
-                FrontendExpr::Throw(Box::new(FrontendExpr::BuiltinCall {
-                    name: MATCH_FAIL_BUILTIN.to_owned(),
-                    args: Vec::new(),
-                }))
-            }),
-        ));
+        arms.push(stop_arm());
         Ok(())
     }
+
+    /// Add the arm that stops the program where no clause of a `with` takes the values.
+    pub(super) fn close_with(&self, arms: &mut Vec<PatArm<'static>>) {
+        if self.cover(arms.iter().map(|a| vec![a.0.clone()]).collect()) != Cover::All {
+            arms.push(stop_arm());
+        }
+    }
+}
+
+fn stop_arm() -> PatArm<'static> {
+    (
+        Pat::Wild,
+        None,
+        Box::new(|_, _, _| {
+            // `Throw` keeps the failure when the result is not used.
+            FrontendExpr::Throw(Box::new(FrontendExpr::BuiltinCall {
+                name: MATCH_FAIL_BUILTIN.to_owned(),
+                args: Vec::new(),
+            }))
+        }),
+    )
 }

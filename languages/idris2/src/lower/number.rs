@@ -323,6 +323,13 @@ impl LowerCtx {
                 Ok(NumberAs::Method { .. }) => return Err(unsupported_pattern(c)),
                 Err(message) => {
                     let at = c.span.start;
+                    if super::is_stdlib_module(&self.module_path) {
+                        let module = self.module_path.dotted();
+                        return Ok(Pat::Unsupported(format!(
+                            "{module}: {}:{}: {message}",
+                            at.line, at.column
+                        )));
+                    }
                     return Err(format!("{}:{}: {message}", at.line, at.column));
                 }
             },
