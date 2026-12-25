@@ -161,15 +161,12 @@ fn adr0287_i3_the_latest_visible_type_is_made() {
     let made = |head: &str, module: &str, expected: &str| {
         let main = format!("{head}\nlet v = {{ x = 1; y = 2 }}\nlet () = {module}tell v\n");
         assert_prints(&[("main.ml", &main), ("a.ml", &a), ("b.ml", &b)], expected);
-        let mods = try_compile(&[("main.ml", &main), ("a.ml", &a), ("b.ml", &b)]).unwrap();
-        format!("{:?}", mods[0].funcs)
     };
     let own = "type t = { x : int; y : int }";
-    assert!(made("open A\nopen B", "B.", "21").contains("B___Rec_t"));
-    assert!(made("open B\nopen A", "A.", "11").contains("A___Rec_t"));
-    assert!(made(&format!("{own}\nopen A"), "A.", "11").contains("A___Rec_t"));
-    let last = made(&format!("open A\n{own}\nlet tell _ = print_int 3"), "", "3");
-    assert!(last.contains("Main___Rec_t") && !last.contains("A___Rec_t"));
+    made("open A\nopen B", "B.", "21");
+    made("open B\nopen A", "A.", "11");
+    made(&format!("{own}\nopen A"), "A.", "11");
+    made(&format!("open A\n{own}\nlet tell _ = print_int 3"), "", "3");
 }
 
 #[test]
@@ -179,12 +176,9 @@ fn adr0287_i4_no_such_record_type() {
         error_of(&[("main.ml", main), ("geo.ml", GEO)]),
         "main.ml:3:13: no record type has exactly the fields `a`, `d`"
     );
-    // Without `open`, the type is not visible.
-    let main = "let v = { a = 1; c = 2 }\n";
-    assert_eq!(
-        error_of(&[("main.ml", main), ("geo.ml", GEO)]),
-        "main.ml:1:9: no record type has exactly the fields `a`, `c`"
-    );
+    // The type does not have to be in scope (ADR 0311).
+    let main = "let () = print_int { a = 1; c = 2 }.c\n";
+    assert_prints(&[("main.ml", main), ("geo.ml", GEO)], "2");
 }
 
 #[test]

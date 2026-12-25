@@ -979,7 +979,7 @@ fn more_known(a: LabelType, b: LabelType, names: &dyn Names) -> LabelType {
         LabelType::Unknown => 0,
         LabelType::Var => 1,
         LabelType::Name { .. } | LabelType::Applied(..) => 2,
-        LabelType::Data | LabelType::Fn(..) => 3,
+        LabelType::Data | LabelType::Tuple(_) | LabelType::Fn(..) => 3,
     };
     if rank(&b) > rank(&a) { b } else { a }
 }
