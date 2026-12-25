@@ -2395,7 +2395,7 @@ impl LowerCtx {
             // from an empty type are never called.
             "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "believe_me"
             | "prim__believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-            | "irrelevantEq"
+            | "irrelevantEq" | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
@@ -3425,10 +3425,13 @@ impl LowerCtx {
                     StrPart::Value(at, e) => {
                         let value = self.lower_expr(e, env, scope)?;
                         let ty = self.decisions.operands(at).0;
-                        if ty == Some(check::Prim::String) || (ty.is_none() && value.is_str) {
+                        if let Some(text) = self.lower_decided_name(at, vec![value.clone()]) {
+                            text?.expr
+                        } else if ty == Some(check::Prim::String) || (ty.is_none() && value.is_str)
+                        {
                             value.expr
                         } else {
-                            // Only a `String` is its own text (ADR 0170).
+                            // The implementation gives the text of the value (ADR 0322).
                             match self.undecided(at, "interpolate")? {
                                 Some(stop) => stop.expr,
                                 None => value.expr,
@@ -5239,7 +5242,7 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "id" | "void" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
         | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst"
         | "snd" => 1,
-        "abs" | "negate" => 1,
+        "abs" | "negate" | "interpolate" => 1,
         "the" | "const" | "cong" | "strIndex" | "minus" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,

@@ -1969,6 +1969,13 @@ impl LowerCtx {
         };
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
             (
+                "Interpolation",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![("interpolate", Ty::arrow(ty(), str_ty()), None)],
+            ),
+            (
                 "Num",
                 vec!["ty"],
                 vec![],
@@ -2291,6 +2298,24 @@ impl LowerCtx {
             "Int", "Integer", "Double", "String", "Char", "Bool", "Int8", "Int16", "Int32",
             "Int64", "Bits8", "Bits16", "Bits32", "Bits64", "Nat", "Ordering",
         ];
+        if t.builtin_ifaces.contains("Interpolation") {
+            let imported = self
+                .imports
+                .stdlib
+                .contains("Data.Primitives.Interpolation");
+            let numbers = number::TYPES
+                .iter()
+                .filter(|name| imported && **name != "Double");
+            for name in numbers.chain(&["String"]) {
+                t.instances.push(Instance {
+                    iface: "Interpolation".to_owned(),
+                    head: vec![Ty::con(name)],
+                    context: Vec::new(),
+                    symbol: format!("__bi_Interpolation_{name}"),
+                    named: None,
+                });
+            }
+        }
         // An implementation holds that of `Num`, so the interfaces are there together.
         if number::CLASSES.iter().all(|c| {
             self.lookup_iface(c, t)
