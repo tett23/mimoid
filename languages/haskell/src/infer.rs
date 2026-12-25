@@ -2248,6 +2248,20 @@ impl Infer<'_> {
         })
     }
 
+    /// Whether the code around `level` can still make an assumption of `scope` the constraint
+    /// `p`, which has no undecided variables: in `Gift k :: Gift a r`, the type of the
+    /// constructor gives `k` an assumption on a type that only the annotation decides.
+    fn waits_for_given(&self, scope: usize, p: &Pred, level: u32) -> bool {
+        self.may_be_given(scope, p)
+            && self.givens_of(scope).any(|g| {
+                g.pred.class == p.class
+                    && self
+                        .flexible_vars(&self.zonk_pred(&g.pred))
+                        .iter()
+                        .any(|v| self.levels[*v as usize] <= level)
+            })
+    }
+
     fn instances_of(&self, class: &str) -> impl Iterator<Item = usize> {
         self.class_instances
             .get(class)
@@ -2339,6 +2353,10 @@ impl Infer<'_> {
                         continue;
                     }
                     Ok(false) => None,
+                    Err(_) if flex.is_empty() && self.waits_for_given(w.scope, &p, level) => {
+                        self.wanted.push(Wanted { level, ..w });
+                        continue;
+                    }
                     Err(e) => Some(e),
                 };
                 stuck.push(Stuck {
@@ -2434,11 +2452,11 @@ impl Infer<'_> {
         if p.class == EQUAL {
             return self.solve_equality(w, p);
         }
-        if let Some(d) = kinds::known_literal(p) {
-            self.evidence[w.id].ev = Some(Ev::Dict(d));
-            return Ok(true);
-        }
-        if let Some(d) = self.given_dict(w.scope, p, false) {
+        // As in GHC, an assumption on a literal comes before the dictionary of the literal.
+        if let Some(d) = self
+            .given_dict(w.scope, p, false)
+            .or_else(|| kinds::known_literal(p))
+        {
             self.evidence[w.id].ev = Some(Ev::Dict(d));
             return Ok(true);
         }
