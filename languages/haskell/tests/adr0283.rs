@@ -8,6 +8,7 @@ use mimoid_hs::program::{
 };
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::names::symbol_name;
 
 const PUT_STR_LN: &str = "main :: IO ()\nmain = putStrLn \"a\"\n";
 
