@@ -29,6 +29,7 @@ use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
     RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
 };
+use super::{THREAD_STATE_WORDS, initial_depth};
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::cycle_rt::{
@@ -953,6 +954,7 @@ pub fn emit_x86_64_program_with_options(
         !host_indices.is_empty(),
         cycle,
         rodata.bounce_slot.map(|(at, _)| at),
+        rodata.thunk_wait,
     );
     if has_thunks {
         // __mimoid_cyclic_report(cell: rdi): records ERR_CYCLIC_THUNK and its origin (ADR 0161).
@@ -1222,6 +1224,7 @@ fn emit_rt_helpers(
     has_host_calls: bool,
     cycle: Option<(usize, CycleSettings)>,
     bounce_slot: Option<usize>,
+    thunk_wait: Option<usize>,
 ) {
     let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
     let is_win = os.is_windows();
@@ -2901,6 +2904,9 @@ fn emit_rt_helpers(
             asm.bind(check_bh);
             asm.cmp_ri32(RCX, THUNK_STATE_BLACKHOLE as i32);
             asm.jcc_label(Cc::Ne, eval_cur);
+            if let Some(slot) = thunk_wait {
+                emit_thunk_wait_x64(asm, slot, force_loop, is_win);
+            }
             asm.rt_call_sym("__mimoid_cyclic_report", is_win);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.ud2();
@@ -3376,6 +3382,16 @@ fn emit_rt_helpers(
         asm.store_m64(R8, DATA_OFF_HOST_CTX as i32, RDI);
         asm.store_m64(R8, DATA_OFF_HOST_FN as i32, RSI);
         asm.rt_ret(is_win);
+    }
+    if let Some(slot) = thunk_wait {
+        push_rt(symbols, "__mimoid_set_thunk_wait", asm.pos());
+        asm.rt_enter(is_win);
+        asm.lea_rip(R8, RelocTarget::Data(slot));
+        asm.store_m64(R8, 0, RDI);
+        asm.rt_ret(is_win);
+        push_rt(symbols, "__mimoid_swap_thread_state", asm.pos());
+        asm.rt_enter(is_win);
+        emit_swap_thread_state_x64(asm, initial_depth(opts), is_win);
     }
 
     if is_library || metering_active {
@@ -5745,6 +5761,65 @@ fn emit_caf_cell_ref_x64(asm: &mut X64Asm, data_off: usize, entry_sym: &str, is_
     asm.mov_ri64(RCX, i64::from(TAG_THUNK));
     asm.store_m32(RDX, 4, RCX);
     asm.bind(done);
+}
+
+/// The x86_64 form of `emit_thunk_wait_arm` for the loop of `__mimoid_force`: the thunk is at
+/// `[rbp - 8]`, and `[rbp - 80]` is free. Falls through with the thunk in `rdi` (ADR 0216).
+fn emit_thunk_wait_x64(asm: &mut X64Asm, slot: usize, retry: usize, is_win: bool) {
+    let again = asm.new_label();
+    let report = asm.new_label();
+    asm.mov_ri64(RAX, 0);
+    asm.store_m64(RBP, -80, RAX);
+    asm.bind(again);
+    asm.lea_rip(R8, RelocTarget::Data(slot));
+    asm.load_m64(RAX, R8, 0);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, report);
+    let (first, second) = if is_win { (RCX, RDX) } else { (RDI, RSI) };
+    asm.load_m64(first, RBP, -8);
+    asm.load_m64(second, RBP, -80);
+    asm.call_r(RAX);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, report);
+    asm.mov_ri64(RAX, 1);
+    asm.store_m64(RBP, -80, RAX);
+    asm.load_m64(RDI, RBP, -8);
+    asm.load_m32z_to_64(RCX, RDI, 8);
+    asm.cmp_ri32(RCX, THUNK_STATE_BLACKHOLE as i32);
+    asm.jcc_label(Cc::E, again);
+    asm.jmp_label(retry);
+    asm.bind(report);
+    asm.load_m64(RDI, RBP, -8);
+}
+
+/// The body of `__mimoid_swap_thread_state(save: rdi, load: rsi)`; see
+/// `emit_swap_thread_state_arm` (ADR 0216).
+fn emit_swap_thread_state_x64(asm: &mut X64Asm, depth: u64, is_win: bool) {
+    let load = asm.new_label();
+    let fresh = asm.new_label();
+    asm.lea_rip(R8, RelocTarget::Data(0));
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, load);
+    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
+        asm.load_m64(RAX, R8, off as i32);
+        asm.store_m64(RDI, i as i32 * 8, RAX);
+    }
+    asm.bind(load);
+    asm.test_rr(RSI, RSI);
+    asm.jcc_label(Cc::E, fresh);
+    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
+        asm.load_m64(RAX, RSI, i as i32 * 8);
+        asm.store_m64(R8, off as i32, RAX);
+    }
+    asm.rt_ret(is_win);
+    asm.bind(fresh);
+    asm.mov_ri64(RAX, 0);
+    for off in THREAD_STATE_WORDS {
+        asm.store_m64(R8, off as i32, RAX);
+    }
+    asm.mov_ri64(RAX, depth as i64);
+    asm.store_m64(R8, DATA_OFF_DEPTH as i32, RAX);
+    asm.rt_ret(is_win);
 }
 
 /// Emits `__mimoid_cyclic_report(cell: rdi)` (ADR 0161, ADR 0162). See `emit_cyclic_report_arm`.

@@ -448,7 +448,7 @@ Eq	Eq (FunPtr a)	have
 Eq	Eq (IOArray i e)	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq (IOPort a)	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq (IORef a)	excluded needs a comparison of the location
-Eq	Eq (MVar a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (MVar a)	have
 Eq	Eq (MutableByteArray s)	excluded needs a comparison of the location
 Eq	Eq (OrderingI a b)	excluded proofs of type equality have no module
 Eq	Eq (Proxy s)	have
@@ -589,7 +589,7 @@ Eq	Eq SourceStrictness	pending 0221
 Eq	Eq SourceUnpackedness	pending 0221
 Eq	Eq SpecConstrAnnotation	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq StackEntry	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq ThreadId	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq ThreadId	have
 Eq	Eq ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Timeout	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq TrName	excluded a type of the runtime, or one that mimoid does not have
@@ -657,7 +657,7 @@ Exception	Exception ArithException	pending 0190
 Exception	Exception ArrayException	pending 0190
 Exception	Exception AssertionFailed	pending 0190
 Exception	Exception AsyncException	pending 0190
-Exception	Exception BlockedIndefinitelyOnMVar	pending 0190
+Exception	Exception BlockedIndefinitelyOnMVar	have
 Exception	Exception BlockedIndefinitelyOnSTM	pending 0190
 Exception	Exception CompactionFailed	pending 0190
 Exception	Exception Control.Exception.TypeError	pending 0190
@@ -1452,7 +1452,7 @@ Ord	Ord SomeSymbol	excluded a type of the runtime, or one that mimoid does not h
 Ord	Ord SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord SourceStrictness	pending 0221
 Ord	Ord SourceUnpackedness	pending 0221
-Ord	Ord ThreadId	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord ThreadId	have
 Ord	Ord ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord TyCon	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord Unique	excluded a type of the runtime, or one that mimoid does not have
@@ -1906,7 +1906,7 @@ Show	Show AssertionFailed	pending 0190
 Show	Show Associativity	pending 0221
 Show	Show AsyncException	pending 0190
 Show	Show BlockReason	excluded a type of the runtime, or one that mimoid does not have
-Show	Show BlockedIndefinitelyOnMVar	pending 0190
+Show	Show BlockedIndefinitelyOnMVar	have
 Show	Show BlockedIndefinitelyOnSTM	pending 0190
 Show	Show Bool	have
 Show	Show BufferMode	pending 0214
@@ -2051,7 +2051,7 @@ Show	Show SourceUnpackedness	pending 0221
 Show	Show StackEntry	excluded a type of the runtime, or one that mimoid does not have
 Show	Show StaticPtrInfo	excluded a type of the runtime, or one that mimoid does not have
 Show	Show TextEncoding	have
-Show	Show ThreadId	excluded a type of the runtime, or one that mimoid does not have
+Show	Show ThreadId	have
 Show	Show ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
 Show	Show TickyFlags	excluded a type of the runtime, or one that mimoid does not have
 Show	Show Timeout	excluded a type of the runtime, or one that mimoid does not have

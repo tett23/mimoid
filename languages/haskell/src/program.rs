@@ -300,6 +300,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/Text.hs"),
     ),
     (
+        "Control.Concurrent",
+        include_str!("../lib/Control/Concurrent.hs"),
+    ),
+    (
+        "Control.Concurrent.MVar",
+        include_str!("../lib/Control/Concurrent/MVar.hs"),
+    ),
+    (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
     ),
@@ -690,6 +698,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
+    ),
+    (
+        "GHC.Internal.Conc",
+        include_str!("../lib/GHC/Internal/Conc.hs"),
     ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (

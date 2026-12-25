@@ -1,12 +1,6 @@
 /* The handles of a Haskell program, its arguments and its environment (ADR 0196). A failure is
-   one of these numbers, on every system. H_FLUSHES tells whether other code can leave output in
-   the buffers of C. */
-enum {
-    RC_NOT_FOUND = -1, RC_PERMISSION = -2, RC_UNSUPPORTED = -3, RC_EXISTS = -4, RC_BUSY = -5,
-    RC_FULL = -6, RC_WRONG_TYPE = -7, RC_VANISHED = -8, RC_CLOSED = -9, RC_WRONG_WAY = -10,
-    RC_EOF = -11
-};
-
+   one of the numbers of `failures.c`. H_FLUSHES tells whether other code can leave output in
+   the buffers of C, and H_THREADS whether the program can start threads (ADR 0216). */
 static int h_argc;
 static char **h_argv;
 
@@ -90,6 +84,9 @@ static int64_t h_put(const int64_t *argv) {
 struct handle {
     int fd;
     uint8_t readable, writable, closed, encoding;
+#if H_THREADS
+    uint8_t busy; /* a thread is in the system with it */
+#endif
     dev_t dev;
     ino_t ino;
     uint8_t *ahead; /* bytes that h_wait has read */
@@ -129,6 +126,25 @@ static struct handle *h_find(int64_t n, enum way way, int64_t *rc) {
     *rc = 0;
     return h;
 }
+
+/* `h_use` is `h_find` for an operation that can wait in the system, or that ends the handle. It
+   waits until no other thread is in the system with the handle. Between H_SYSTEM and H_RETURN,
+   other threads run and can move the table, so H_RETURN finds the handle again. */
+#if H_THREADS
+static struct handle *h_use(int64_t n, enum way way, int64_t *rc) {
+    for (;;) {
+        struct handle *h = h_find(n, way, rc);
+        if (h == NULL || !h->busy) return h;
+        t_wait_for_handle(n);
+    }
+}
+#define H_SYSTEM(h, n) ((h)->busy = 1, t_enter_system())
+#define H_RETURN(h, n) (t_leave_system(), (h) = &h_table[n], (h)->busy = 0, t_handle_is_free(n))
+#else
+#define h_use h_find
+#define H_SYSTEM(h, n) ((void)0)
+#define H_RETURN(h, n) ((void)0)
+#endif
 
 /* Waits until `poll` reports the file, at most `ms` milliseconds, or without a limit if `ms` is
    negative. Returns what `poll` returns. */
@@ -223,7 +239,7 @@ static int64_t h_open(const int64_t *argv) {
 
 static int64_t h_close(const int64_t *argv) {
     int64_t rc;
-    struct handle *h = h_find(argv[0], EITHER, &rc);
+    struct handle *h = h_use(argv[0], EITHER, &rc);
     /* Closed before, which is no failure. */
     if (h == NULL) return argv[0] >= 0 && argv[0] < h_count ? 0 : rc;
     h->closed = 1;
@@ -244,13 +260,17 @@ static int64_t h_check(const int64_t *argv) {
 static int64_t h_wait(const int64_t *argv) {
     enum { AHEAD = 4096 };
     int64_t rc;
-    struct handle *h = h_find(argv[0], READS, &rc);
+    struct handle *h = h_use(argv[0], READS, &rc);
     if (h == NULL) return rc;
     if (h->ahead_len > 0) return 1;
-    int ready = h_poll(h->fd, POLLIN, argv[1]);
-    if (ready <= 0) return ready == 0 ? 0 : h_failure(errno);
     if (h->ahead == NULL && (h->ahead = (uint8_t *)malloc(AHEAD)) == NULL) return RC_FULL;
-    int64_t n = h_read(h->fd, h->ahead, AHEAD);
+    int fd = h->fd;
+    uint8_t *ahead = h->ahead;
+    H_SYSTEM(h, argv[0]);
+    int ready = h_poll(fd, POLLIN, argv[1]);
+    int64_t n = ready < 0 ? h_failure(errno) : ready == 0 ? 0 : h_read(fd, ahead, AHEAD);
+    H_RETURN(h, argv[0]);
+    if (ready == 0) return 0;
     if (n <= 0) return n == 0 ? RC_EOF : n;
     h->ahead_len = (size_t)n;
     return 1;
@@ -271,11 +291,17 @@ static int64_t h_set_encoding(const int64_t *argv) {
 
 static int64_t h_get(const int64_t *argv) {
     int64_t rc;
-    struct handle *h = h_find(argv[0], READS, &rc);
+    struct handle *h = h_use(argv[0], READS, &rc);
     if (h == NULL) return rc;
     struct bytes b = h_first(argv[1], argv[2]);
     if (b.len == 0) return 0;
-    if (h->ahead_len == 0) return h_read(h->fd, b.at, (size_t)b.len);
+    if (h->ahead_len == 0) {
+        int fd = h->fd;
+        H_SYSTEM(h, argv[0]);
+        rc = h_read(fd, b.at, (size_t)b.len);
+        H_RETURN(h, argv[0]);
+        return rc;
+    }
     size_t n = h->ahead_len < (size_t)b.len ? h->ahead_len : (size_t)b.len;
     memcpy(b.at, h->ahead, n);
     h->ahead_len -= n;
@@ -285,23 +311,26 @@ static int64_t h_get(const int64_t *argv) {
 
 static int64_t h_put(const int64_t *argv) {
     int64_t rc;
-    struct handle *h = h_find(argv[0], WRITES, &rc);
+    struct handle *h = h_use(argv[0], WRITES, &rc);
     if (h == NULL) return rc;
     struct bytes b = h_first(argv[1], argv[2]);
     if (H_FLUSHES && argv[0] == 1) fflush(stdout);
     if (H_FLUSHES && argv[0] == 2) fflush(stderr);
-    while (b.len > 0) {
-        ssize_t n = write(h->fd, b.at, (size_t)b.len);
+    int fd = h->fd;
+    H_SYSTEM(h, argv[0]);
+    while (rc == 0 && b.len > 0) {
+        ssize_t n = write(fd, b.at, (size_t)b.len);
         if (n > 0) {
             b.at += n;
             b.len -= n;
         } else if (n == 0) {
-            return RC_UNSUPPORTED;
-        } else if (!h_again(h->fd, POLLOUT)) {
-            return h_failure(errno);
+            rc = RC_UNSUPPORTED;
+        } else if (!h_again(fd, POLLOUT)) {
+            rc = h_failure(errno);
         }
     }
-    return 0;
+    H_RETURN(h, argv[0]);
+    return rc;
 }
 
 #endif

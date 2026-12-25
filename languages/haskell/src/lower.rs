@@ -41,6 +41,7 @@ use mimoid::frontend_ir::{
 };
 use mimoid::mcore::{CafDecl, OriginId, Purity, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
+use mimoid_lang_common::cli::{THREAD_ENTRY, thread_effect_without_threads};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
@@ -533,7 +534,7 @@ pub(crate) fn lower_used_program(
             // A function that is not reachable keeps a body without the effect, because its
             // callers pass the closure-target validation before the dead-code elimination.
             let body = if reachable.contains(e.helper) {
-                body_without_host(e.op, &reachable)
+                body_without_host(e.op, &reachable, !exports.is_empty())
             } else {
                 Some(E::IntLit(RC_UNSUPPORTED))
             };
@@ -546,6 +547,10 @@ pub(crate) fn lower_used_program(
                 }
             }
         }
+    }
+    if core.host_effects.iter().any(|h| h.op == "rt_thread_fork") {
+        core.funcs.push(thread_entry());
+        out.user_funcs.insert(THREAD_ENTRY.to_owned());
     }
     let kept_dictionaries: BTreeSet<&str> = if keep_all_instances {
         prog.instances.iter().map(|i| i.sym.as_str()).collect()
@@ -2259,15 +2264,15 @@ struct Clause<'c> {
 fn prim_arity(name: &str) -> Option<usize> {
     Some(match name {
         "addInt" | "subInt" | "mulInt" | "eqInt" | "neInt" | "ltInt" | "leInt" | "gtInt"
-        | "geInt" | "addDouble" | "subDouble" | "mulDouble" | "divDouble" | "eqDouble"
-        | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble" | "eqChar" | "neChar"
-        | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen" | "seq"
-        | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt" | "shiftRInt"
-        | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord" | "rawRemWord"
-        | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger" | "leInteger"
-        | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger" | "packedByte"
-        | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq" | "strAppend"
-        | "typeRep" => 2,
+        | "geInt" | "sameIORef" | "addDouble" | "subDouble" | "mulDouble" | "divDouble"
+        | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
+        | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
+        | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
+        | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
+        | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
+        | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
+        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq"
+        | "strAppend" | "typeRep" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" => 3,
         "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
         "bytesFill" | "arrayCopyOne" | "bytesPutChar" => 4,
@@ -2294,7 +2299,8 @@ fn binop(name: &str) -> Option<PrimOp> {
         "addInt" => PrimOp::Add,
         "subInt" => PrimOp::Sub,
         "mulInt" => PrimOp::Mul,
-        "eqInt" | "eqChar" => PrimOp::Eq,
+        // Two references are the same if they have the same address.
+        "eqInt" | "eqChar" | "sameIORef" => PrimOp::Eq,
         "neInt" | "neChar" => PrimOp::Ne,
         "ltInt" | "ltChar" => PrimOp::Lt,
         "leInt" | "leChar" => PrimOp::Le,
@@ -2470,8 +2476,41 @@ const HOST_IO: &[HostIo] = {
         ),
         host_io("argInto", "_hs_io_arg_into", "rt_arg_into", &[I, P, I]),
         host_io("envInto", "_hs_io_env_into", "rt_env_into", &[P, P, I]),
+        host_io("threadFork", THREAD_FORK, "rt_thread_fork", &[P]),
+        host_io("threadSelf", "_hs_io_thread_self", "rt_thread_self", &[]),
+        host_io("threadPark", "_hs_io_thread_park", "rt_thread_park", &[]),
+        host_io(
+            "threadUnpark",
+            "_hs_io_thread_unpark",
+            "rt_thread_unpark",
+            &[I],
+        ),
+        host_io("threadYield", "_hs_io_thread_yield", "rt_thread_yield", &[]),
+        host_io(
+            "threadDelay",
+            "_hs_io_thread_delay",
+            "rt_thread_delay",
+            &[I],
+        ),
     ]
 };
+
+/// The helper that starts a thread (ADR 0216).
+const THREAD_FORK: &str = "_hs_io_thread_fork";
+
+/// The function that `threads.c` calls to run the action of a thread. The action handles every
+/// exception itself (ADR 0216).
+fn thread_entry() -> FrontendFunc {
+    let run = call_closure(force(var("action")), vec![unit()]);
+    let mut f = simple_fn(
+        THREAD_ENTRY,
+        true,
+        p("action"),
+        let_in("_", force(run), int(0)),
+    );
+    f.ret_type = FrontendValType::Scalar;
+    f
+}
 
 /// The number of a host effect that the environment does not have.
 const RC_UNSUPPORTED: i64 = -3;
@@ -2480,8 +2519,14 @@ const RC_WRONG_WAY: i64 = -10;
 
 /// The body of the helper of `op` in a program whose handles do not change: none that opens or
 /// closes a handle needs a check of the host, and none that sets an encoding has another than
-/// `utf8` (ADR 0196).
-fn body_without_host(op: &str, reachable: &BTreeSet<String>) -> Option<E> {
+/// `utf8` (ADR 0196). A program that starts no thread, or that has `exports` and so becomes a
+/// library, is the only thread (ADR 0216).
+fn body_without_host(op: &str, reachable: &BTreeSet<String>, exports: bool) -> Option<E> {
+    if (exports || (op != "rt_thread_delay" && !reachable.contains(THREAD_FORK)))
+        && let Some(n) = thread_effect_without_threads(op)
+    {
+        return Some(int(n));
+    }
     let handle = || force(var("a0"));
     let is = |n: i64, e: E| prim(PrimOp::Eq, vec![e, int(n)]);
     match op {

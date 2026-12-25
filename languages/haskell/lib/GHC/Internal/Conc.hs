@@ -1,0 +1,275 @@
+{-# LANGUAGE BangPatterns #-}
+-- Threads and `MVar` (ADR 0216). One thread runs at a time, and another one gets the turn only
+-- when a host effect waits, or when a value is needed that another thread evaluates. So a function
+-- that reads an `IORef` and writes it back is not interrupted, as long as it does nothing of the
+-- two in between: what it writes is evaluated before it reads, or is a constructor of the values
+-- that it has.
+module GHC.Internal.Conc
+  ( ThreadId
+  , forkIO
+  , forkFinally
+  , myThreadId
+  , yield
+  , threadDelay
+  , MVar
+  , newMVar
+  , newEmptyMVar
+  , takeMVar
+  , putMVar
+  , readMVar
+  , tryTakeMVar
+  , tryPutMVar
+  , tryReadMVar
+  , isEmptyMVar
+  , BlockedIndefinitelyOnMVar (..)
+  ) where
+
+import Data.IORef
+import GHC.Internal.Exception
+import GHC.Internal.IOError (ioErrFromCode)
+
+-- Starts a thread that runs the action, and returns its number or a failure.
+prim'threadFork :: IO () -> IO Int
+prim'threadSelf :: IO Int
+-- Waits until another thread unparks this one. The result is negative when no thread can.
+prim'threadPark :: IO Int
+prim'threadUnpark :: Int -> IO Int
+prim'threadYield :: IO Int
+prim'threadDelay :: Int -> IO Int
+prim'sameIORef :: IORef a -> IORef a -> Bool
+prim'strPack :: String -> Prim'Str
+prim'strAppend :: Prim'Str -> Prim'Str -> Prim'Str
+prim'typeName :: TypeRep -> Prim'Str
+prim'packedLen :: Prim'Str -> Int
+prim'packedByte :: Prim'Str -> Int -> Int
+prim'hPutBytes :: Int -> Prim'Str -> Int -> IO Int
+
+-- Threads --------------------------------------------------------------------------------
+
+newtype ThreadId = Prim'ThreadId Int
+
+instance Eq ThreadId where
+  Prim'ThreadId a == Prim'ThreadId b = a == b
+
+instance Ord ThreadId where
+  compare (Prim'ThreadId a) (Prim'ThreadId b) = compare a b
+
+instance Show ThreadId where
+  showsPrec d (Prim'ThreadId n) = showString "ThreadId " . showsPrec d n
+
+data BlockedIndefinitelyOnMVar = BlockedIndefinitelyOnMVar
+
+instance Show BlockedIndefinitelyOnMVar where
+  showsPrec _ _ = showString "thread blocked indefinitely in an MVar operation"
+
+instance Exception BlockedIndefinitelyOnMVar
+
+forkIO :: IO () -> IO ThreadId
+forkIO action = do
+  n <- prim'threadFork (runThread action)
+  if n < 0 then ioError (ioErrFromCode "forkIO" Nothing n) else return (Prim'ThreadId n)
+
+-- An exception ends only its thread, with a message unless it is one of the two that tell a
+-- thread to end.
+runThread :: IO () -> IO ()
+runThread action = action `catch` \e -> case fromException e of
+  Just BlockedIndefinitelyOnMVar -> return ()
+  Nothing -> case fromException e of
+    Just ThreadKilled -> return ()
+    _ -> report e
+
+-- The message of `uncaughtException` in `GHC.Internal.Exception`, but for an exit code too. It is
+-- written again here, so that a program without threads stays as it is.
+report :: SomeException -> IO ()
+report (SomeException e) = do
+  message <- evaluate (prim'strPack (take 65536 (displayException e))) `catch` hidden
+  let line = foldr prim'strAppend (end message)
+        [prim'strPack "mimoid: uncaught exception ", prim'typeName (typeOf e), prim'strPack ": ", message]
+  _ <- prim'hPutBytes 2 line (prim'packedLen line)
+  return ()
+  where
+    hidden :: SomeException -> IO Prim'Str
+    hidden _ = return (prim'strPack "(exception while showing the message)")
+    end m = case prim'packedLen m of
+      n | n > 0 && prim'packedByte m (n - 1) == 10 -> prim'strPack ""
+      _ -> prim'strPack "\n"
+
+forkFinally :: IO a -> (Either SomeException a -> IO ()) -> IO ThreadId
+forkFinally action end = forkIO (try action >>= end)
+
+myThreadId :: IO ThreadId
+myThreadId = fmap Prim'ThreadId prim'threadSelf
+
+yield :: IO ()
+yield = prim'threadYield >> return ()
+
+threadDelay :: Int -> IO ()
+threadDelay us = do
+  rc <- prim'threadDelay us
+  if rc < 0 then ioError (ioErrFromCode "threadDelay" Nothing rc) else return ()
+
+-- MVar -----------------------------------------------------------------------------------
+
+newtype MVar a = Prim'MVar (IORef (State a))
+
+instance Eq (MVar a) where
+  Prim'MVar a == Prim'MVar b = prim'sameIORef a b
+
+data State a
+  -- The value, and the threads that wait to put another one.
+  = Full a !(Queue (Putter a))
+  -- The threads that wait to read, the newest first, and those that wait to take.
+  | Empty ![Taker a] !(Queue (Taker a))
+
+-- The number of the thread, its value, and whether the value is in the `MVar`.
+data Putter a = Putter !Int a !(IORef Bool)
+
+-- The number of the thread, and the value that it gets.
+data Taker a = Taker !Int !(IORef (Maybe a))
+
+-- The front, and the back in reverse.
+data Queue a = Queue ![a] ![a]
+
+noQueue :: Queue a
+noQueue = Queue [] []
+
+push :: Queue a -> a -> Queue a
+push (Queue front back) !x = Queue front (x : back)
+
+pop :: Queue a -> Maybe (a, Queue a)
+pop (Queue front back) = case front of
+  x : rest -> Just (x, Queue rest back)
+  [] -> case reverse back of
+    x : rest -> Just (x, Queue rest [])
+    [] -> Nothing
+
+-- A list without the elements that `p` holds for. It is evaluated to its end.
+without :: (a -> Bool) -> [a] -> [a]
+without p list = case list of
+  x : rest -> case without p rest of
+    !others -> if p x then others else x : others
+  [] -> []
+
+withoutQueue :: (a -> Bool) -> Queue a -> Queue a
+withoutQueue p (Queue front back) = Queue (without p front) (without p back)
+
+-- Writes a state that is evaluated first.
+set :: IORef (State a) -> State a -> IO ()
+set r !s = writeIORef r s
+
+wake :: Int -> IO ()
+wake n = prim'threadUnpark n >> return ()
+
+give :: a -> Taker a -> IO ()
+give x (Taker n slot) = writeIORef slot (Just x) >> wake n
+
+newMVar :: a -> IO (MVar a)
+newMVar x = new (Full x noQueue)
+
+newEmptyMVar :: IO (MVar a)
+newEmptyMVar = new (Empty [] noQueue)
+
+new :: State a -> IO (MVar a)
+new !s = fmap Prim'MVar (newIORef s)
+
+-- Parks the thread until `ready` gives a result. When no thread can give one, `leave` takes the
+-- thread out of the `MVar`.
+await :: IO (Maybe b) -> IO () -> IO b
+await ready leave = go 0
+  where
+    go rc = ready >>= \result -> case result of
+      Just x -> return x
+      Nothing
+        | rc < 0 -> leave >> throwIO BlockedIndefinitelyOnMVar
+        | otherwise -> prim'threadPark >>= go
+
+takeMVar :: MVar a -> IO a
+takeMVar m@(Prim'MVar r) = do
+  taken <- tryTakeMVar m
+  case taken of
+    Just x -> return x
+    Nothing -> do
+      t@(Taker _ slot) <- newTaker
+      s <- readIORef r
+      case s of
+        Empty readers takers -> set r (Empty readers (push takers t))
+        -- `newTaker` does not wait, so the `MVar` is still empty.
+        Full _ _ -> return ()
+      awaitValue r t slot
+
+readMVar :: MVar a -> IO a
+readMVar m@(Prim'MVar r) = do
+  found <- tryReadMVar m
+  case found of
+    Just x -> return x
+    Nothing -> do
+      t@(Taker _ slot) <- newTaker
+      s <- readIORef r
+      case s of
+        Empty readers takers -> set r (Empty (t : readers) takers)
+        Full _ _ -> return ()
+      awaitValue r t slot
+
+newTaker :: IO (Taker a)
+newTaker = do
+  me <- prim'threadSelf
+  slot <- newIORef Nothing
+  return $! Taker me slot
+
+awaitValue :: IORef (State a) -> Taker a -> IORef (Maybe a) -> IO a
+awaitValue r (Taker me _) slot = await (readIORef slot) (readIORef r >>= \s -> case s of
+  Empty readers takers -> set r (Empty (without mine readers) (withoutQueue mine takers))
+  Full _ _ -> return ())
+  where
+    mine (Taker n _) = n == me
+
+putMVar :: MVar a -> a -> IO ()
+putMVar m@(Prim'MVar r) x = do
+  done <- tryPutMVar m x
+  if done then return () else do
+    me <- prim'threadSelf
+    slot <- newIORef False
+    s <- readIORef r
+    case s of
+      Full y putters -> set r (Full y (push putters (Putter me x slot)))
+      Empty _ _ -> return ()
+    await (fmap (\ok -> if ok then Just () else Nothing) (readIORef slot)) (leave me)
+  where
+    leave me = readIORef r >>= \s -> case s of
+      Full y putters -> set r (Full y (withoutQueue (\(Putter n _ _) -> n == me) putters))
+      Empty _ _ -> return ()
+
+tryTakeMVar :: MVar a -> IO (Maybe a)
+tryTakeMVar (Prim'MVar r) = readIORef r >>= \s -> case s of
+  Empty _ _ -> return Nothing
+  Full x putters -> do
+    case pop putters of
+      Nothing -> set r (Empty [] noQueue)
+      Just (Putter n y slot, rest) -> do
+        set r (Full y rest)
+        writeIORef slot True
+        wake n
+    return (Just x)
+
+-- The value goes to all threads that wait to read, and then to the first one that waits to take.
+tryPutMVar :: MVar a -> a -> IO Bool
+tryPutMVar (Prim'MVar r) x = readIORef r >>= \s -> case s of
+  Full _ _ -> return False
+  Empty readers takers -> do
+    case pop takers of
+      Nothing -> set r (Full x noQueue) >> mapM_ (give x) (reverse readers)
+      Just (t, rest) -> do
+        set r (Empty [] rest)
+        mapM_ (give x) (reverse readers)
+        give x t
+    return True
+
+tryReadMVar :: MVar a -> IO (Maybe a)
+tryReadMVar (Prim'MVar r) = readIORef r >>= \s -> case s of
+  Full x _ -> return (Just x)
+  Empty _ _ -> return Nothing
+
+isEmptyMVar :: MVar a -> IO Bool
+isEmptyMVar (Prim'MVar r) = readIORef r >>= \s -> case s of
+  Full _ _ -> return False
+  Empty _ _ -> return True
