@@ -385,18 +385,6 @@ pub fn compile_pat_arms_or<'a>(
     join_expr(&fail_j, Vec::new(), fail_body, check)
 }
 
-/// [`compile_pat_arms_or`] with the value `0` when no arm matches: for the languages whose
-/// failures ADR 0308 does not raise yet.
-pub fn compile_pat_arms<'a>(
-    sv: &str,
-    arms: Vec<PatArm<'a>>,
-    env: &BTreeMap<String, String>,
-    scope: &BTreeSet<String>,
-    fresh: &mut Fresh,
-) -> FrontendExpr {
-    compile_pat_arms_or(sv, arms, int(0), env, scope, fresh)
-}
-
 #[allow(clippy::type_complexity)]
 fn compile_single_pat<'a>(
     sv: &str,

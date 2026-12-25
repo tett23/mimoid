@@ -362,7 +362,7 @@ mimoid に実装が無いことを知らせる組み込み `__unsupported` も�
 | `4` | ヒープの上限 |
 | `5` | ホスト効果の失敗 |
 | `6` | 正確な整数の、`2^32` ビットの限りの超過 |
-| `7` | パターン照合の失敗（`__match_fail`） |
+| `7` | パターン照合の失敗（`__match_fail`）。Idris 2 のどの節にも合わない照合を含む |
 | `8` | 仮定の失敗（`__assume_fail`） |
 | `9` | 捕まえない例外 |
 | `10` | 0 での除算 |
@@ -2507,6 +2507,9 @@ Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約�
 塊の中に置けるのは関数の型の宣言と定義と、コードを出さない宣言だけで、`data`、`record`、`interface`、実装などは下ろせない宣言として報告する。
 節の引数が宣言の型の明示の引数より少ない一つの節の定義（`sh = show`）は、残りの引数に右辺を適用する関数として下ろす。
 
+Idris 2 の、どの節にも合わない関数、`case`、パターンは、捕まえられない失敗 `7` で止まる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+`let` で束縛した名前を本体が使わなければ、その値を計算しない。
+
 Idris 2 の `Lazy t` と `Inf t` の値は、初めて使うときに一度だけ求める（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
 `Delay e` は求める前の値を作り、`Force x` とパターン `Delay p` は値を求める。入れ子の遅延の値は一段ずつ求める。
 書かない `Delay` と `Force` は、型の検査が補う。`Lazy t` を期待する所の `t` の式には `Delay` を、`t` を期待する所の `Lazy t` の値には `Force` を足し、どちらも `Lazy t` ならそのまま渡す。
@@ -2825,7 +2828,11 @@ Scala 3 のパターン `x: T` は、`T` がクラス、トレイト、`case cla
 Scala 3 の標準の例外は、埋め込んだクラスのインスタンスである。`catch` のどの `case` にも合わない例外は、投げなおす。
 捕まえられなかった例外は、`Exception in thread "main" <クラスの完全な名前>: <文面>` を標準エラー出力に書き、終了コード `1` で終わる。文面が `null` なら名前だけを書き、`toString` を定義した例外はその結果を書く。スタックトレースは書かない。
 標準の例外の完全な名前は、Scala と同じく `java.lang.RuntimeException`、`java.util.NoSuchElementException`、`scala.NotImplementedError` などである。
-トップレベルか `object` の `val` を初期化する間の、捕まえられなかった例外は、エラー `9`（`UncaughtException`）で終わる。
+トップレベルか `object` の `val` を初期化する間の、捕まえられなかった例外も、同じ形で書いて終わる。Scala が書く `java.lang.ExceptionInInitializerError` は付けない。
+どの `case` にも合わない `match` と関数、合わない `val` のパターンは、`scala.MatchError` を投げる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+`getMessage` は、Scala 3.5.0 と同じ `<値の文字列> (of class <クラスの名前>)` を、最初に読むときに作る。
+値の型かクラスの名前が分からなければ、読んだ所で `` cannot determine the type for `getMessage` `` を書き、失敗 `14` で止まる。
+クラスの名前が分からないのは、型引数の型の値、`Vector`、`Range`、引数の無い `enum` の `case`、名前の無いクラスと、照合の所に直接書いていない、`Int`、`Long`、`Double`、`Char`、`Boolean` だけの二つ組である。
 Scala 3 のフロントエンドは、下ろす前に全ての入力の型を推論し、演算、比較、表示を値の型で選ぶ（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 推論は、組、`case class` の欄、`List`、`Option`、パターンの変数、無名関数、型の引数を持つ関数の結果を通った値にも、型を付ける。推論が型を決められなくても、コンパイルのエラーにはしない。
 `Int` の `+`、`-`、`*`、`/`、`<<`、`>>>` と単項の `-` は、結果を 32 ビットに丸める。シフトの数は、`Int` なら下の 5 ビット、`Long` なら下の 6 ビットを使う。

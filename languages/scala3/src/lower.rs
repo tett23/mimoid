@@ -2,7 +2,7 @@
 
 use crate::classes::{
     ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta, ScalaValKind,
-    TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_IS, VT_UNCAUGHT,
+    TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_CLASS, VT_IS, VT_UNCAUGHT,
     collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name, is_throwable,
     library_exception, linearized_ancestors, parent_constr_apps, resolve_parent,
     resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set, vt_key_method,
@@ -19,7 +19,9 @@ use crate::typeck::{
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, PrimOp,
 };
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::ast_kit::{
+    Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
+};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::early_return::misplaced_return;
 use mimoid_lang_common::escape;
@@ -43,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use unmatched::Matched;
 
 mod cases;
 mod choose;
@@ -50,6 +53,7 @@ mod exceptions;
 mod format;
 mod numbers;
 mod returns;
+mod unmatched;
 
 use cases::Layout;
 use choose::TypeFunctions;
@@ -1792,6 +1796,20 @@ impl TypedExpr {
 type EnumMethodEntry = Vec<(String, String, u32, usize)>;
 type ValMetaEntry = (ScalaValKind, bool, bool, bool);
 type PlaceholderBinding = (String, Option<String>, Ty);
+
+/// What the clauses of `case` match.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clauses {
+    /// The exceptions of a `catch`.
+    Exceptions,
+    /// The values of a `match` or the arguments of a function. The flag tells that the program
+    /// writes a tuple there.
+    Values(bool),
+}
+
+fn is_tuple(e: &FrontendExpr) -> bool {
+    matches!(e, FrontendExpr::MakeCon { tag, .. } if *tag == TAG_TUPLE2)
+}
 
 /// A lexically enclosing module: a package (or `package a { ... }` block) or an `object`.
 #[derive(Debug, Clone)]
@@ -3848,10 +3866,17 @@ impl LowerCtx {
         if let Some(p2) = pd.child_rule("Pattern2") {
             let pat = self.lower_pattern2(p2)?;
             let names = patdef_bound_names(pd);
+            let ty = rhs.known_type();
+            let is_written_tuple = is_tuple(&rhs.expr);
+            let init = if names.is_empty() {
+                self.pattern_part(p2, &pat, None, rhs.expr, &ty, is_written_tuple)
+            } else {
+                rhs.expr
+            };
             let pat_sym = self.fresh.fresh("_mpat");
             let pat_init = format!("{pat_sym}{VAL_INIT_SUFFIX}");
             self.funcs
-                .push(simple_fn(&pat_init, false, Vec::new(), rhs.expr));
+                .push(simple_fn(&pat_init, false, Vec::new(), init));
             self.funcs.push(simple_fn(
                 &pat_sym,
                 false,
@@ -3860,31 +3885,48 @@ impl LowerCtx {
             ));
             for raw in names {
                 let sym = qualified_symbol(&self.module_path, &raw);
-                let sv = self.fresh.fresh("_mps");
-                let mut s2 = BTreeSet::new();
-                s2.insert(sv.clone());
-                let raw_c = raw.clone();
-                let arm: PatArm<'_> = (
-                    pat.clone(),
-                    None,
-                    Box::new(move |pat_env, _, _| {
-                        pat_env.get(&raw_c).map(var).unwrap_or_else(unit) // default: the pattern binds it
-                    }),
-                );
-                let extract =
-                    compile_pat_arms(&sv, vec![arm], &BTreeMap::new(), &s2, &mut self.fresh);
+                let value = app(&pat_sym, Vec::new());
+                let part = self.pattern_part(p2, &pat, Some(raw), value, &ty, is_written_tuple);
                 let init_sym = format!("{sym}{VAL_INIT_SUFFIX}");
-                self.funcs.push(simple_fn(
-                    &init_sym,
-                    false,
-                    Vec::new(),
-                    let_in(sv, app(&pat_sym, Vec::new()), extract),
-                ));
+                self.funcs
+                    .push(simple_fn(&init_sym, false, Vec::new(), part));
                 self.funcs
                     .push(simple_fn(sym, true, Vec::new(), app(init_sym, Vec::new())));
             }
         }
         Ok(())
+    }
+
+    /// What `name` stands for in `val pat = value`, or `()` for a pattern without names.
+    fn pattern_part(
+        &mut self,
+        node: &CstNode,
+        pat: &Pat,
+        name: Option<String>,
+        value: FrontendExpr,
+        ty: &Ty,
+        is_written_tuple: bool,
+    ) -> FrontendExpr {
+        let sv = self.fresh.fresh("_mps");
+        let scope = BTreeSet::from([sv.clone()]);
+        let arm: PatArm<'_> = (
+            pat.clone(),
+            None,
+            Box::new(move |pat_env, _, _| {
+                let part = name.and_then(|name| pat_env.get(&name).map(var));
+                part.unwrap_or_else(unit) // default: the pattern binds each name
+            }),
+        );
+        let matched = Matched {
+            var: &sv,
+            ty: ty.clone(),
+            is_written_tuple,
+            at: node,
+        };
+        let fail = self.match_error(&matched, &scope);
+        let none = BTreeMap::new();
+        let part = compile_pat_arms_or(&sv, vec![arm], fail, &none, &scope, &mut self.fresh);
+        let_in(sv, value, part)
     }
 
     fn lower_block_patdef(
@@ -4123,7 +4165,15 @@ impl LowerCtx {
                     sub.finish_arm(fr, expr_res, unit()) // default: after an error
                 }),
             );
-            let match_e = compile_pat_arms(&sv, vec![arm], &BTreeMap::new(), &s2, &mut self.fresh);
+            let matched = Matched {
+                var: &sv,
+                ty: rhs.known_type(),
+                is_written_tuple: is_tuple(&rhs.expr),
+                at: p2,
+            };
+            let fail = self.match_error(&matched, &s2);
+            let none = BTreeMap::new();
+            let match_e = compile_pat_arms_or(&sv, vec![arm], fail, &none, &s2, &mut self.fresh);
             self.drain_arms()?;
             return Ok(TypedExpr::scalar(let_in(sv, rhs.expr, match_e)));
         }
@@ -5220,6 +5270,7 @@ impl LowerCtx {
         }
 
         vt_entries.insert(VT_IS, self.is_method(lin));
+        vt_entries.insert(VT_CLASS, self.class_method(sym));
         let text = self.uncaught_method(sym, lin);
         for (key, method) in self.common_methods(sym, text.as_ref()) {
             vt_entries.entry(key).or_insert(method);
@@ -5391,10 +5442,9 @@ impl LowerCtx {
             let sv = self.fresh.fresh("_arg");
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
-            let arm = self.inside(Place::Closure, |ctx| ctx.build_case_arm(ec, false, env))?;
-            let empty_pat_env = BTreeMap::new();
-            let match_e = compile_pat_arms(&sv, vec![arm], &empty_pat_env, &s2, &mut self.fresh);
-            self.drain_arms()?;
+            let match_e = self.inside(Place::Closure, |ctx| {
+                ctx.lower_clauses(&sv, &[ec], Clauses::Values(false), env, &s2)
+            })?;
             return Ok(TypedExpr::func(
                 self.lift_closure(vec![sv], match_e, scope),
                 Ty::Undetermined,
@@ -6442,7 +6492,7 @@ impl LowerCtx {
             // `catch f`: a function that takes the exception.
             return Ok(self.reject_expr(cb)?.expr);
         }
-        self.lower_clauses(ex_v, &clauses, true, env, scope)
+        self.lower_clauses(ex_v, &clauses, Clauses::Exceptions, env, scope)
     }
 
     fn lower_infix_expr(
@@ -6510,7 +6560,8 @@ impl LowerCtx {
             let Some(cc) = match_cases(mc) else {
                 return self.reject_expr(mc);
             };
-            let match_expr = self.lower_match_cases(&sv, cc, env, &s2)?;
+            let is_written = is_tuple(&base.expr);
+            let match_expr = self.lower_match_cases(&sv, cc, is_written, env, &s2)?;
             base = TypedExpr::scalar(let_in(sv, base.expr, match_expr));
         }
 
@@ -6727,7 +6778,7 @@ impl LowerCtx {
                 let sv = self.fresh.fresh("_m");
                 let mut s2 = scope.clone();
                 s2.insert(sv.clone());
-                let me = self.lower_match_cases(&sv, cc, env, &s2)?;
+                let me = self.lower_match_cases(&sv, cc, is_tuple(&scrut), env, &s2)?;
                 cur = Some(TypedExpr::scalar(let_in(sv, scrut, me)));
                 i += 1;
                 continue;
@@ -6990,6 +7041,12 @@ impl LowerCtx {
                     && meta.emits_class_runtime()
                 {
                     let mut args = args;
+                    if csym == unmatched::MATCH_ERROR {
+                        let (Some(value), true) = (args.pop(), args.is_empty()) else {
+                            return self.reject_expr(nb);
+                        };
+                        return Ok(self.made_match_error(value, ca, scope));
+                    }
                     if self.is_library_exception(&csym) {
                         if args.is_empty() {
                             args.push(default_message(&csym));
@@ -8883,7 +8940,7 @@ impl LowerCtx {
         let mut s2 = scope.clone();
         s2.insert(sv.clone());
         let body = self.inside(Place::Closure, |ctx| {
-            ctx.lower_match_cases(&sv, cc, env, &s2)
+            ctx.lower_match_cases(&sv, cc, false, env, &s2)
         })?;
         // `{ case (a, b) => … }` as a function of two parameters.
         let (params, body) = match self.tuple_at(cc) {
@@ -8904,36 +8961,44 @@ impl LowerCtx {
         &mut self,
         sv: &str,
         cc: &CstNode,
+        is_written_tuple: bool,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let mut clauses = Vec::new();
         collect_list_nodes(cc, "CaseClause", "CaseMore", "CaseClauses", &mut clauses);
-        self.lower_clauses(sv, &clauses, false, env, scope)
+        let kind = Clauses::Values(is_written_tuple);
+        self.lower_clauses(sv, &clauses, kind, env, scope)
     }
 
     fn lower_clauses(
         &mut self,
         sv: &str,
         clauses: &[&CstNode],
-        catch: bool,
+        kind: Clauses,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let mut arms = Vec::with_capacity(clauses.len());
         for cl in clauses {
-            arms.push(self.build_case_arm(cl, catch, env)?);
+            arms.push(self.build_case_arm(cl, kind == Clauses::Exceptions, env)?);
         }
-        if catch {
-            let ex = sv.to_owned();
-            arms.push((
-                Pat::Wild, // default: an exception that no `case` matches goes on
-                None,
-                Box::new(move |_, _, _| throw_expr(var(ex))),
-            ));
-        }
+        let first = clauses.first().ok_or("no `case`")?;
+        let fail = match kind {
+            // An exception that no `case` matches goes on.
+            Clauses::Exceptions => throw_expr(var(sv)),
+            Clauses::Values(is_written_tuple) => {
+                let matched = Matched {
+                    var: sv,
+                    ty: self.matched_type(first),
+                    is_written_tuple,
+                    at: first,
+                };
+                self.match_error(&matched, scope)
+            }
+        };
         let empty_pat_env = BTreeMap::new();
-        let e = compile_pat_arms(sv, arms, &empty_pat_env, scope, &mut self.fresh);
+        let e = compile_pat_arms_or(sv, arms, fail, &empty_pat_env, scope, &mut self.fresh);
         self.drain_arms()?;
         Ok(e)
     }

@@ -438,7 +438,7 @@ pub fn library_exception(
 pub fn jvm_package(name: &str) -> &'static str {
     match name {
         "NoSuchElementException" => "java.util",
-        "NotImplementedError" => "scala",
+        "MatchError" | "NotImplementedError" => "scala",
         _ => "java.lang",
     }
 }
@@ -521,6 +521,8 @@ pub fn vt_key_super(class_sym: &str, method: &str) -> u32 {
 pub const VT_IS: u32 = 1;
 /// The method of every exception that gives its text in the message of a program that it ends.
 pub const VT_UNCAUGHT: u32 = 2;
+/// The method of every instance that gives the name of its class on the Java virtual machine.
+pub const VT_CLASS: u32 = 3;
 
 pub fn vt_call(
     inst: FrontendExpr,
@@ -738,8 +740,12 @@ pub fn finish_program(
         .first_mut()
         .and_then(|m| m.funcs.iter_mut().find(|f| f.name == "mimoid_entry"))
     {
-        let main_body = std::mem::replace(&mut entry.body, unit());
-        let mut body = main_body;
+        // An exception of an initializer is written like one of `main`.
+        let start = match &mut entry.body {
+            FrontendExpr::TryCatch { body, .. } => &mut **body,
+            body => body,
+        };
+        let mut body = std::mem::replace(start, unit());
 
         // Initialize eager `val`, `var`, and `object extends` singletons in dependency order.
         for (k, (sym, _)) in ordered_eager.iter().enumerate().rev() {
@@ -756,6 +762,8 @@ pub fn finish_program(
                 body,
             );
         }
+        *start = body;
+        let mut body = std::mem::replace(&mut entry.body, unit());
 
         // Install `TailResumptive` handlers for lazy vals (`None`/`Some(v)` cells).
         let base_lazy = ordered_eager.len();

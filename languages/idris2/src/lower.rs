@@ -4,14 +4,14 @@ use mimoid::frontend_ir::{
     CafDecl, CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, OriginId, PrimOp,
     RuntimeOrigin,
 };
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
+use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms_or};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, if_else,
-    int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
-    unit, var,
+    int, let_in, make_con, make_mimoid_entry, make_module, match_fail, prim, rt_println, simple_fn,
+    str_lit, unit, var,
 };
 use mimoid_lang_common::lazy_value;
 use mimoid_lang_common::names::{
@@ -1426,7 +1426,7 @@ impl LowerCtx {
             return self.lower_clause_rhs(clause.at, &frame, &env2, scope);
         }
 
-        // General multi-clause lowering via tuple + compile_pat_arms.
+        // General multi-clause lowering via tuple + compile_pat_arms_or.
         let (scrut_expr, sv, s2) = if pvars.len() == 1 {
             (var(&pvars[0]), pvars[0].clone(), scope.clone())
         } else {
@@ -1510,11 +1510,8 @@ impl LowerCtx {
             ));
         }
 
-        if clauses.iter().any(|(_, with_pats)| !with_pats.is_empty()) {
-            self.close_with(&mut arms);
-        }
         let empty = BTreeMap::new();
-        let compiled = compile_pat_arms(&sv, arms, &empty, &s2, &mut self.fresh);
+        let compiled = compile_pat_arms_or(&sv, arms, match_fail(), &empty, &s2, &mut self.fresh);
         if let Some(err) = err_slot.borrow_mut().take() {
             return Err(err);
         }
@@ -1796,7 +1793,7 @@ impl LowerCtx {
             let oe = env.clone();
             let alts = alternatives(binder);
             return self.lower_let_pat_cont(
-                (pat, lhs_e, &alts),
+                (pat, lhs_e, &alts, true),
                 rhs,
                 &oe,
                 scope,
@@ -3134,16 +3131,17 @@ impl LowerCtx {
             arms.push(self.case_arm(alt, env, &out)?);
         }
         let empty = BTreeMap::new();
-        let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        let res = compile_pat_arms_or(sv, arms, match_fail(), &empty, scope, &mut self.fresh);
         self.take_arms(&out)?;
         Ok(res)
     }
 
     /// Bind `pat`, at `at`, to `rhs` in what `cont` lowers. `alts` are the alternatives for the
-    /// values that `pat` does not take; each gives the result of the whole.
+    /// values that `pat` does not take; each gives the result of the whole. A
+    /// `let`, unlike `<-`, does not compute a value that nothing uses (ADR 0308).
     fn lower_let_pat_cont<F>(
         &mut self,
-        (pat, at, alts): (Pat, &CstNode, &[&CstNode]),
+        (pat, at, alts, is_let): (Pat, &CstNode, &[&CstNode], bool),
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
@@ -3161,6 +3159,9 @@ impl LowerCtx {
             Pat::Wild => {
                 let vn = self.fresh.fresh("_w");
                 let tail = cont(self, env, scope)?;
+                if is_let {
+                    return Ok(tail);
+                }
                 Ok(TypedExpr {
                     expr: let_in(vn, rhs.expr, tail.expr),
                     is_float: tail.is_float,
@@ -3180,6 +3181,13 @@ impl LowerCtx {
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
                 let tail = cont(self, &env2, &s2)?;
+                if is_let {
+                    let mut used = BTreeSet::new();
+                    collect_free_vars(&tail.expr, &BTreeSet::new(), &mut used);
+                    if !used.contains(&vn) {
+                        return Ok(tail);
+                    }
+                }
                 Ok(TypedExpr {
                     expr: let_in(vn, rhs.expr, tail.expr),
                     is_float: tail.is_float,
@@ -3235,9 +3243,10 @@ impl LowerCtx {
                 for alt in alts {
                     arms.push(self.case_arm(alt, env, &out)?);
                 }
-                self.close_arms(at, &mut arms)?;
+                self.check_arms(at, &arms)?;
                 let empty = BTreeMap::new();
-                let body = compile_pat_arms(&sv, arms, &empty, &s2, &mut self.fresh);
+                let body =
+                    compile_pat_arms_or(&sv, arms, match_fail(), &empty, &s2, &mut self.fresh);
                 self.take_arms(&out)?;
                 let (is_float, is_str) = *tail_flags.borrow();
                 Ok(TypedExpr {
@@ -3362,14 +3371,20 @@ impl LowerCtx {
                     sub.lower_do_acts(&refs, inner.as_ref(), env2, s2)
                 };
                 if monad.is_none() {
-                    return self.lower_let_pat_cont((pat, exprs[0], &alts), rhs, env, scope, tail);
+                    return self.lower_let_pat_cont(
+                        (pat, exprs[0], &alts, false),
+                        rhs,
+                        env,
+                        scope,
+                        tail,
+                    );
                 }
                 let vn = self.fresh.fresh("_do");
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
                 let value = TypedExpr::scalar(var(&vn));
                 let body =
-                    self.lower_let_pat_cont((pat, exprs[0], &alts), value, env, &s2, tail)?;
+                    self.lower_let_pat_cont((pat, exprs[0], &alts, false), value, env, &s2, tail)?;
                 return self.lower_bind(monad, vn, rhs, body, scope);
             }
             let vn = self.fresh.fresh("_do");
@@ -3450,7 +3465,7 @@ impl LowerCtx {
             let alts = alternatives(binder);
             let inner = monad.cloned();
             return self.lower_let_pat_cont(
-                (pat, lhs, &alts),
+                (pat, lhs, &alts, true),
                 rhs,
                 env,
                 scope,
@@ -3654,7 +3669,7 @@ impl LowerCtx {
         let te_owned = te.clone();
         Ok(self
             .lower_let_pat_cont(
-                (pat, &at, &[]),
+                (pat, &at, &[], false),
                 TypedExpr::scalar(var(&pv)),
                 env,
                 scope,

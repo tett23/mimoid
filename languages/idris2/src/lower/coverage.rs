@@ -2,8 +2,6 @@
 
 use super::tables::FnType;
 use super::{LowerCtx, is_stdlib_module};
-use mimoid::builtins::MATCH_FAIL_BUILTIN;
-use mimoid::frontend_ir::FrontendExpr;
 use mimoid_lang_common::ast_kit::{Pat, PatArm};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -196,17 +194,10 @@ impl LowerCtx {
             .unwrap_or(Cover::Unknown)
     }
 
-    /// Add the arm that stops the program where no arm takes the value. Outside a `partial`
-    /// definition, a value that is known to be left is the error that Idris gives, at `at`.
-    pub(super) fn close_arms(
-        &self,
-        at: &CstNode,
-        arms: &mut Vec<PatArm<'static>>,
-    ) -> Result<(), String> {
+    /// Outside a `partial` definition, a value that no arm takes is the error that Idris gives, at
+    /// `at`.
+    pub(super) fn check_arms(&self, at: &CstNode, arms: &[PatArm<'static>]) -> Result<(), String> {
         let cover = self.cover(arms.iter().map(|a| vec![a.0.clone()]).collect());
-        if cover == Cover::All {
-            return Ok(());
-        }
         if cover == Cover::Missing && !self.partial && !is_stdlib_module(&self.module_path) {
             return Err(format!(
                 "{}:{}: the pattern does not cover every value; add an alternative with `|`, or \
@@ -214,28 +205,6 @@ impl LowerCtx {
                 at.span.start.line, at.span.start.column
             ));
         }
-        arms.push(stop_arm());
         Ok(())
     }
-
-    /// Add the arm that stops the program where no clause of a `with` takes the values.
-    pub(super) fn close_with(&self, arms: &mut Vec<PatArm<'static>>) {
-        if self.cover(arms.iter().map(|a| vec![a.0.clone()]).collect()) != Cover::All {
-            arms.push(stop_arm());
-        }
-    }
-}
-
-fn stop_arm() -> PatArm<'static> {
-    (
-        Pat::Wild,
-        None,
-        Box::new(|_, _, _| {
-            // `Throw` keeps the failure when the result is not used.
-            FrontendExpr::Throw(Box::new(FrontendExpr::BuiltinCall {
-                name: MATCH_FAIL_BUILTIN.to_owned(),
-                args: Vec::new(),
-            }))
-        }),
-    )
 }

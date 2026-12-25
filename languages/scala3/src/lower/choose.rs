@@ -10,6 +10,7 @@ use crate::classes::{
 };
 use crate::runtime::{double_text, float_text, is_null, single, string_equals, string_text};
 use crate::typeck::decls::object_type;
+use crate::typeck::infer::place_of_matched;
 use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, is_integral, is_real, promoted};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::infer::{DataCase, Place, TypeTable, is_determined, place_of};
@@ -34,7 +35,7 @@ pub(super) enum Relation {
 }
 
 /// How the values of a type are compared and written.
-enum Shape {
+pub(super) enum Shape {
     Integer,
     Boolean,
     Char,
@@ -181,6 +182,12 @@ impl LowerCtx {
     pub(super) fn type_at(&self, node: &CstNode) -> Option<&Ty> {
         let table = self.type_table()?;
         table.get(place_of(node))
+    }
+
+    /// The type of the value that the clauses starting with `first` match.
+    pub(super) fn matched_type(&self, first: &CstNode) -> Ty {
+        let table = self.type_table();
+        (table.and_then(|t| t.get(place_of_matched(first)))).map_or(Ty::Undetermined, Ty::clone)
     }
 
     /// Whether the inference recorded the type of `place`.
@@ -440,7 +447,7 @@ impl LowerCtx {
 
     // ---- The values of a type ------------------------------------------------------
 
-    fn shape(&self, relation: Relation, ty: &Ty) -> Option<Shape> {
+    pub(super) fn shape(&self, relation: Relation, ty: &Ty) -> Option<Shape> {
         if matches!(ty, Ty::Pi { .. }) {
             return (relation == Relation::Equality).then_some(Shape::Identity);
         }
@@ -501,7 +508,7 @@ impl LowerCtx {
     }
 
     /// The `case class` or the `enum` of a constructor of the program.
-    fn owner(&self, case: &DataCase) -> Option<&ScalaClassMeta> {
+    pub(super) fn owner(&self, case: &DataCase) -> Option<&ScalaClassMeta> {
         self.class_metas.get(&case.symbol).or_else(|| {
             self.class_metas
                 .values()
@@ -566,7 +573,7 @@ impl LowerCtx {
         name
     }
 
-    fn alternative(
+    pub(super) fn alternative(
         &mut self,
         case: &DataCase,
         body: impl FnOnce(&mut Self, &[String]) -> FrontendExpr,
