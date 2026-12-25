@@ -1,0 +1,163 @@
+If {
+    cond: Prim {
+        op: Eq,
+        args: [
+            Var(
+                "Main__1f0__n_1",
+            ),
+            IntLit(
+                0,
+            ),
+        ],
+    },
+    then_br: Case {
+        scrutinee: Var(
+            "Main__1f0__r_0",
+        ),
+        alts: [
+            FrontendAlt {
+                tag: 72851845,
+                ctor_name: "Main__R",
+                bindings: [
+                    "Main__1f0__rf_2",
+                    "Main__1f0__rf_3",
+                ],
+                body: Var(
+                    "Main__1f0__rf_2",
+                ),
+            },
+        ],
+        default: None,
+    },
+    else_br: App {
+        func: "Main__go",
+        args: [
+            Let {
+                name: "Main__1f0__copied_11",
+                value: Var(
+                    "Main__1f0__r_0",
+                ),
+                body: Let {
+                    name: "Main__1f0__field_8",
+                    value: Prim {
+                        op: AShr,
+                        args: [
+                            Prim {
+                                op: Shl,
+                                args: [
+                                    Prim {
+                                        op: Add,
+                                        args: [
+                                            Case {
+                                                scrutinee: Var(
+                                                    "Main__1f0__r_0",
+                                                ),
+                                                alts: [
+                                                    FrontendAlt {
+                                                        tag: 72851845,
+                                                        ctor_name: "Main__R",
+                                                        bindings: [
+                                                            "Main__1f0__rf_4",
+                                                            "Main__1f0__rf_5",
+                                                        ],
+                                                        body: Var(
+                                                            "Main__1f0__rf_4",
+                                                        ),
+                                                    },
+                                                ],
+                                                default: None,
+                                            },
+                                            Case {
+                                                scrutinee: Var(
+                                                    "Main__1f0__r_0",
+                                                ),
+                                                alts: [
+                                                    FrontendAlt {
+                                                        tag: 72851845,
+                                                        ctor_name: "Main__R",
+                                                        bindings: [
+                                                            "Main__1f0__rf_6",
+                                                            "Main__1f0__rf_7",
+                                                        ],
+                                                        body: Var(
+                                                            "Main__1f0__rf_7",
+                                                        ),
+                                                    },
+                                                ],
+                                                default: None,
+                                            },
+                                        ],
+                                    },
+                                    IntLit(
+                                        32,
+                                    ),
+                                ],
+                            },
+                            IntLit(
+                                32,
+                            ),
+                        ],
+                    },
+                    body: Case {
+                        scrutinee: Var(
+                            "Main__1f0__copied_11",
+                        ),
+                        alts: [
+                            FrontendAlt {
+                                tag: 72851845,
+                                ctor_name: "Main__R",
+                                bindings: [
+                                    "Main__1f0__rf_9",
+                                    "Main__1f0__rf_10",
+                                ],
+                                body: MakeCon {
+                                    tag: 72851845,
+                                    ctor_name: "Main__R",
+                                    fields: [
+                                        Var(
+                                            "Main__1f0__field_8",
+                                        ),
+                                        Var(
+                                            "Main__1f0__rf_10",
+                                        ),
+                                    ],
+                                },
+                            },
+                        ],
+                        default: None,
+                    },
+                    purity: None,
+                },
+                purity: None,
+            },
+            Prim {
+                op: AShr,
+                args: [
+                    Prim {
+                        op: Shl,
+                        args: [
+                            Prim {
+                                op: Sub,
+                                args: [
+                                    Var(
+                                        "Main__1f0__n_1",
+                                    ),
+                                    IntLit(
+                                        1,
+                                    ),
+                                ],
+                            },
+                            IntLit(
+                                32,
+                            ),
+                        ],
+                    },
+                    IntLit(
+                        32,
+                    ),
+                ],
+            },
+        ],
+        is_tail: false,
+    },
+}
