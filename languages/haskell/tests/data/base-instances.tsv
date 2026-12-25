@@ -1645,7 +1645,7 @@ Read	Read SomeNat	excluded a type of the runtime, or one that mimoid does not ha
 Read	Read SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
 Read	Read SourceStrictness	pending 0221
 Read	Read SourceUnpackedness	pending 0221
-Read	Read Version	pending 0215
+Read	Read Version	have
 Read	Read Void	have
 Read	Read Word	have
 Read	Read Word16	have
@@ -1654,7 +1654,7 @@ Read	Read Word64	have
 Read	Read Word8	have
 Read	Read WordPtr	have
 Read	Read a => Read (And a)	pending 0197
-Read	Read a => Read (Complex a)	pending 0197
+Read	Read a => Read (Complex a)	have
 Read	Read a => Read (Const a b)	have
 Read	Read a => Read (Data.Monoid.First a)	have
 Read	Read a => Read (Data.Monoid.Last a)	have
@@ -1686,7 +1686,7 @@ Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Sum.Sum f g)	have
 Read1	Read a => Read1 ((,) a)	have
 Read1	Read a => Read1 (Const a)	have
 Read1	Read a => Read1 (Either a)	have
-Read1	Read1 Complex	pending 0197
+Read1	Read1 Complex	have
 Read1	Read1 Down	have
 Read1	Read1 Identity	have
 Read1	Read1 Maybe	have
