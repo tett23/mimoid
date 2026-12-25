@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{LIST, SEQ, UNIT, argument_of, core_of, is_plain};
+use crate::typeck::{LIST, SEQ, argument_of, core_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
@@ -27,11 +27,13 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod choose;
+mod computation;
 mod format;
 mod operators;
 mod single;
 
 use choose::TypeFunctions;
+use computation::{Body, Builder, has_comprehension, has_only_elements};
 pub(crate) use operators::{operator_name, prefix_name};
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
@@ -254,6 +256,9 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
         {
             out.insert(chunk);
         }
+    }
+    if has_comprehension(cst) {
+        out.insert("Builders");
     }
     if out.contains("Builders") {
         out.insert("Async");
@@ -2061,7 +2066,7 @@ impl LowerCtx {
                 } else if let Some(ba) = blk.child_rule("BlockAt") {
                     self.lower_lambda_with_pats(
                         &complex_pats,
-                        ba,
+                        &Body::Block(ba.clone()),
                         incomplete_match(),
                         &m_env,
                         &m_scope,
@@ -2508,7 +2513,8 @@ impl LowerCtx {
         let Some(ba) = blk.child_rule("BlockAt") else {
             return Err(unsupported_expression(blk));
         };
-        self.lower_lambda_with_pats(complex_pats, ba, incomplete_match(), env, scope)
+        let body = Body::Block(ba.clone());
+        self.lower_lambda_with_pats(complex_pats, &body, incomplete_match(), env, scope)
     }
 
     fn lower_top_binding(
@@ -2596,6 +2602,10 @@ impl LowerCtx {
 
         if let Some(la) = item.child_rule("LetAt") {
             let in_block = item.child_rule("BlockAt");
+            // The items after `let ... in block` are outside the scope of the names.
+            if in_block.is_some() && !rest.is_empty() {
+                return Err(unsupported_expression(item));
+            }
             return self.lower_let_at(
                 la,
                 env,
@@ -3025,8 +3035,25 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        match only_child_rule(node, "OrExpr") {
-            Some(e) if !node.has_token("..") => self.lower_or_expr(e, env, scope),
+        let bounds = node.child_rules("OrExpr");
+        let dots = node.children.iter().filter(|c| c.text == "..").count();
+        // `a ..` is a slice.
+        if dots >= bounds.len() {
+            return Err(unsupported_expression(node));
+        }
+        match bounds[..] {
+            [e] => self.lower_or_expr(e, env, scope),
+            [first, last] => {
+                let first = self.lower_or_expr(first, env, scope)?;
+                let last = self.lower_or_expr(last, env, scope)?;
+                self.range(node, first, None, last)
+            }
+            [first, step, last] => {
+                let first = self.lower_or_expr(first, env, scope)?;
+                let step = self.lower_or_expr(step, env, scope)?;
+                let last = self.lower_or_expr(last, env, scope)?;
+                self.range(node, first, Some(step), last)
+            }
             _ => Err(unsupported_expression(node)),
         }
     }
@@ -3417,7 +3444,7 @@ impl LowerCtx {
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
             let cs = me.child_rule("Clauses").unwrap();
-            let body = self.lower_clauses(&sv, cs, incomplete_match(), env, &s2)?;
+            let body = self.lower_clauses(&sv, cs, None, incomplete_match(), env, &s2)?;
             return Ok(TypedExpr::scalar(let_in(sv, scrut, body)));
         }
 
@@ -3430,7 +3457,7 @@ impl LowerCtx {
                 s2.insert(ex_v.clone());
                 // An exception that no clause takes goes on.
                 let again = throw_expr(var(&ex_v));
-                let handler_e = self.lower_clauses(&ex_v, cs, again, env, &s2)?;
+                let handler_e = self.lower_clauses(&ex_v, cs, None, again, env, &s2)?;
                 try_t.expr = try_catch(try_t.expr, ex_v, handler_e);
                 return Ok(try_t);
             }
@@ -3476,7 +3503,7 @@ impl LowerCtx {
                         // The loop skips the items that do not match.
                         let body_e = self.lower_lambda_with_pats(
                             &[(pv.clone(), other_pat)],
-                            body_ba,
+                            &Body::Block(body_ba.clone()),
                             unit(),
                             env,
                             scope,
@@ -3586,7 +3613,14 @@ impl LowerCtx {
             let body_e = if complex_pats.is_empty() {
                 self.lower_block_at(ba, &env2, &scope2)?.expr
             } else {
-                self.lower_lambda_with_pats(&complex_pats, ba, incomplete_match(), &env2, &scope2)?
+                let body = Body::Block(ba.clone());
+                self.lower_lambda_with_pats(
+                    &complex_pats,
+                    &body,
+                    incomplete_match(),
+                    &env2,
+                    &scope2,
+                )?
             };
             return Ok(TypedExpr::scalar(self.lift_closure(pvars, body_e, scope)));
         }
@@ -3631,18 +3665,17 @@ impl LowerCtx {
         }
     }
 
-    /// The body `ba` with the variables of `pats`, or `unmatched` when a value does not match its
-    /// pattern.
+    /// `body` with the variables of `pats`, or `unmatched` when a value does not match its pattern.
     fn lower_lambda_with_pats(
         &mut self,
         pats: &[(String, Pat)],
-        ba: &CstNode,
+        body: &Body,
         unmatched: FrontendExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let Some(((sv, pat), rest)) = pats.split_first() else {
-            return Ok(self.lower_block_at(ba, env, scope)?.expr);
+            return self.lower_body(body, env, scope);
         };
         let mut s2 = scope.clone();
         s2.insert(sv.clone());
@@ -3652,7 +3685,7 @@ impl LowerCtx {
         };
         let env_c = env.clone();
         let rest_owned: Vec<(String, Pat)> = rest.to_vec();
-        let ba_owned = ba.clone();
+        let body = body.clone();
         let unmatched_rest = unmatched.clone();
         let arm: PatArm<'_> = (
             pat.clone(),
@@ -3668,13 +3701,8 @@ impl LowerCtx {
                 }
                 let mut scope2 = s2.clone();
                 scope2.extend(p_scope.iter().cloned());
-                let res = sub.lower_lambda_with_pats(
-                    &rest_owned,
-                    &ba_owned,
-                    unmatched_rest,
-                    &env2,
-                    &scope2,
-                );
+                let res =
+                    sub.lower_lambda_with_pats(&rest_owned, &body, unmatched_rest, &env2, &scope2);
                 *fr = sub.fresh.clone();
                 match res {
                     Ok(e) => e,
@@ -3724,7 +3752,11 @@ impl LowerCtx {
             && bb.child_rule("RecordExprFieldsAt").is_none()
         {
             let builder_te = self.lower_app_head(ah, env, scope)?;
-            return self.lower_computation_expr(builder_te, bb, env, scope);
+            let items = bb
+                .child_rule("BlockAt")
+                .map(|b| b.child_rules("SeqItem"))
+                .unwrap_or_default();
+            return self.lower_computation(builder_te, ae, &items, env, scope);
         }
 
         let mut args = Vec::with_capacity(arg_nodes.len());
@@ -3744,413 +3776,6 @@ impl LowerCtx {
             callee.expr,
             args.into_iter().map(|a| a.expr).collect(),
         )))
-    }
-
-    fn lower_computation_expr(
-        &mut self,
-        builder_te: TypedExpr,
-        bb: &CstNode,
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<TypedExpr, String> {
-        let b_type = builder_te.type_name.clone();
-        let b_var = self.fresh.fresh("_ce_b");
-        let mut env2 = env.clone();
-        env2.insert(
-            b_var.clone(),
-            Binding::val_typed(b_var.clone(), false, false, false, b_type.clone()),
-        );
-        let mut scope2 = scope.clone();
-        scope2.insert(b_var.clone());
-
-        let items = bb
-            .child_rule("BlockAt")
-            .map(|ba| ba.child_rules("SeqItem"))
-            .unwrap_or_default();
-        let mut body = self.lower_ce_items(&b_var, b_type.as_deref(), &items, &env2, &scope2)?;
-        if self.has_builder_member(b_type.as_deref(), "Delay") {
-            let u = self.fresh.fresh("__unit");
-            let clo = self.lift_closure(vec![u], body, &scope2);
-            body = self.call_ce_member(&b_var, b_type.as_deref(), "Delay", vec![clo]);
-        }
-        if self.has_builder_member(b_type.as_deref(), "Run") {
-            body = self.call_ce_member(&b_var, b_type.as_deref(), "Run", vec![body]);
-        }
-        Ok(TypedExpr::scalar(let_in(b_var, builder_te.expr, body)))
-    }
-
-    fn has_builder_member(&self, b_type: Option<&str>, member: &str) -> bool {
-        let Some(bt) = b_type else {
-            return false;
-        };
-        let Some(ti) = self.lookup_type_info(bt) else {
-            return false;
-        };
-        ti.methods
-            .get(member)
-            .is_some_and(|(_, _, _, is_static)| !*is_static)
-    }
-
-    fn call_ce_member(
-        &mut self,
-        b_var: &str,
-        b_type: Option<&str>,
-        member: &str,
-        args: Vec<FrontendExpr>,
-    ) -> FrontendExpr {
-        if let Some(bt) = b_type
-            && let Some(ti) = self.lookup_type_info(bt)
-            && let Some((fn_sym, extra_arity, is_prop, is_static)) = ti.methods.get(member)
-            && !*is_static
-        {
-            if *is_prop {
-                return app(fn_sym, vec![var(b_var)]);
-            }
-            let packed = if *extra_arity == 1 && args.len() > 1 {
-                let (tag, cname) = tuple_ctor_for_len(args.len(), &mut self.ctors.borrow_mut());
-                vec![make_con(tag, cname, args)]
-            } else if *extra_arity == 1 && args.is_empty() {
-                vec![unit()]
-            } else {
-                args
-            };
-            let mut call_args = vec![var(b_var)];
-            call_args.extend(packed);
-            return app(fn_sym, call_args);
-        }
-        unit()
-    }
-
-    fn ce_wrap_rest(
-        &mut self,
-        b_var: &str,
-        b_type: Option<&str>,
-        first: FrontendExpr,
-        rest: &[&CstNode],
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<FrontendExpr, String> {
-        if rest.is_empty() {
-            return Ok(first);
-        }
-        let rest_e = self.lower_ce_items(b_var, b_type, rest, env, scope)?;
-        let rhs = if self.has_builder_member(b_type, "Delay") {
-            let u = self.fresh.fresh("__unit");
-            let clo = self.lift_closure(vec![u], rest_e, scope);
-            self.call_ce_member(b_var, b_type, "Delay", vec![clo])
-        } else {
-            rest_e
-        };
-        if self.has_builder_member(b_type, "Combine") {
-            Ok(self.call_ce_member(b_var, b_type, "Combine", vec![first, rhs]))
-        } else {
-            let tmp = self.fresh.fresh("_cseq");
-            Ok(let_in(tmp, first, rhs))
-        }
-    }
-
-    fn lower_ce_items(
-        &mut self,
-        b_var: &str,
-        b_type: Option<&str>,
-        items: &[&CstNode],
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<FrontendExpr, String> {
-        if items.is_empty() {
-            if self.has_builder_member(b_type, "Zero") {
-                return Ok(self.call_ce_member(b_var, b_type, "Zero", Vec::new()));
-            }
-            return Ok(unit());
-        }
-        let item = items[0];
-        let rest = &items[1..];
-
-        if let Some(la) = item.child_rule("LetAt") {
-            let is_bang = la.child_rule("LetKw").is_some_and(|kw| {
-                let t = kw.collect_text();
-                t.contains("let!") || t.contains("use!")
-            });
-            if is_bang {
-                let bindings = la.child_rules("Binding");
-                return self.lower_ce_bang_bindings(
-                    b_var,
-                    b_type,
-                    &bindings,
-                    rest,
-                    item.child_rule("BlockAt"),
-                    env,
-                    scope,
-                );
-            }
-            let in_block = item.child_rule("BlockAt");
-            let b_var_o = b_var.to_owned();
-            let b_type_o = b_type.map(str::to_owned);
-            let rest_owned: Vec<CstNode> = rest.iter().map(|&n| n.clone()).collect();
-            let in_owned = in_block.cloned();
-            return Ok(self
-                .lower_let_at(
-                    la,
-                    env,
-                    scope,
-                    Box::new(move |ctx, e, s| match in_owned {
-                        Some(ref ib) => {
-                            let inner_items = ib.child_rules("SeqItem");
-                            Ok(TypedExpr::scalar(ctx.lower_ce_items(
-                                &b_var_o,
-                                b_type_o.as_deref(),
-                                &inner_items,
-                                e,
-                                s,
-                            )?))
-                        }
-                        None => {
-                            let refs: Vec<&CstNode> = rest_owned.iter().collect();
-                            Ok(TypedExpr::scalar(ctx.lower_ce_items(
-                                &b_var_o,
-                                b_type_o.as_deref(),
-                                &refs,
-                                e,
-                                s,
-                            )?))
-                        }
-                    }),
-                )?
-                .expr);
-        }
-
-        if item.child_rule("TypedExpr").is_none() && item.child_rule("LetAt").is_none() {
-            if item.has_token("do!")
-                && let Some(ba) = item.child_rule("BlockAt")
-            {
-                let rhs = self.lower_block_at(ba, env, scope)?.expr;
-                let u = self.fresh.fresh("__unit");
-                let cont = self.lower_ce_items(b_var, b_type, rest, env, scope)?;
-                let clo = self.lift_closure(vec![u], cont, scope);
-                return Ok(self.call_ce_member(b_var, b_type, "Bind", vec![rhs, clo]));
-            }
-            if item.has_token("do")
-                && let Some(ba) = item.child_rule("BlockAt")
-            {
-                let head = self.lower_block_at(ba, env, scope)?.expr;
-                let tail = self.lower_ce_items(b_var, b_type, rest, env, scope)?;
-                let tmp = self.fresh.fresh("_cedo");
-                return Ok(let_in(tmp, head, tail));
-            }
-            if item.has_token("return") {
-                let first = self.call_ce_member(b_var, b_type, "Return", vec![unit()]);
-                return self.ce_wrap_rest(b_var, b_type, first, rest, env, scope);
-            }
-        }
-
-        if let Some(yk) = item.child_rule("YieldKw")
-            && let Some(te) = item.child_rule("TypedExpr")
-        {
-            let val = self.lower_typed_expr(te, env, scope)?.expr;
-            let kw = yk.collect_text();
-            let member = match kw.trim() {
-                "return" => "Return",
-                "return!" => "ReturnFrom",
-                "yield" => "Yield",
-                "yield!" => "YieldFrom",
-                _ => "Return",
-            };
-            let first = self.call_ce_member(b_var, b_type, member, vec![val]);
-            return self.ce_wrap_rest(b_var, b_type, first, rest, env, scope);
-        }
-
-        if let Some(te) = item.child_rule("TypedExpr") {
-            if let Some(ie) = te.find_first("IfExpr")
-                && ie.span == te.span
-            {
-                let bas = ie.child_rules("BlockAt");
-                let cond = self.lower_block_at(bas[0], env, scope)?.expr;
-                let then_items = bas[1].child_rules("SeqItem");
-                let then_e = self.lower_ce_items(b_var, b_type, &then_items, env, scope)?;
-                let mut else_e = if let Some(eb) = ie.child_rule("ElseBranch")
-                    && let Some(eba) = eb.child_rule("BlockAt")
-                {
-                    let eitems = eba.child_rules("SeqItem");
-                    self.lower_ce_items(b_var, b_type, &eitems, env, scope)?
-                } else if self.has_builder_member(b_type, "Zero") {
-                    self.call_ce_member(b_var, b_type, "Zero", Vec::new())
-                } else {
-                    unit()
-                };
-                for el in ie.child_rules("ElifBranch").into_iter().rev() {
-                    let ebas = el.child_rules("BlockAt");
-                    let ec = self.lower_block_at(ebas[0], env, scope)?.expr;
-                    let et_items = ebas[1].child_rules("SeqItem");
-                    let et = self.lower_ce_items(b_var, b_type, &et_items, env, scope)?;
-                    else_e = if_else(ec, et, else_e);
-                }
-                let first = if_else(cond, then_e, else_e);
-                return self.ce_wrap_rest(b_var, b_type, first, rest, env, scope);
-            }
-            if let Some(fe) = te.find_first("ForExpr")
-                && fe.span == te.span
-                && fe.child_rules("TypedExpr").is_empty()
-                && let Some(seq_ba) = fe.child_rule("BlockAt")
-                && let Some(fb) = fe.child_rule("ForBody")
-                && let Some(body_ba) = fb.child_rule("BlockAt")
-            {
-                let seq_e = self.lower_block_at(seq_ba, env, scope)?.expr;
-                let pat = fe
-                    .child_rule("Pattern")
-                    .map(|p| self.lower_pattern(p))
-                    .transpose()?
-                    .unwrap_or(Pat::Wild);
-                let body_items = body_ba.child_rules("SeqItem");
-                let (pv, body_e) = match pat {
-                    Pat::Var(raw) => {
-                        let pv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                        let mut env2 = env.clone();
-                        env2.insert(raw, Binding::val(pv.clone(), false, false, false));
-                        let mut scope2 = scope.clone();
-                        scope2.insert(pv.clone());
-                        (
-                            pv,
-                            self.lower_ce_items(b_var, b_type, &body_items, &env2, &scope2)?,
-                        )
-                    }
-                    Pat::Wild => {
-                        let pv = self.fresh.fresh("_ceit");
-                        let mut scope2 = scope.clone();
-                        scope2.insert(pv.clone());
-                        (
-                            pv,
-                            self.lower_ce_items(b_var, b_type, &body_items, env, &scope2)?,
-                        )
-                    }
-                    _ => {
-                        let node = fe.child_rule("Pattern").unwrap_or(fe);
-                        return Err(unsupported_pattern(node));
-                    }
-                };
-                let clo = self.lift_closure(vec![pv], body_e, scope);
-                let first = self.call_ce_member(b_var, b_type, "For", vec![seq_e, clo]);
-                return self.ce_wrap_rest(b_var, b_type, first, rest, env, scope);
-            }
-
-            let head = self.lower_typed_expr(te, env, scope)?.expr;
-            if rest.is_empty() {
-                return Ok(head);
-            }
-            let tmp = self.fresh.fresh("_ceseq");
-            let tail = self.lower_ce_items(b_var, b_type, rest, env, scope)?;
-            return Ok(let_in(tmp, head, tail));
-        }
-
-        self.lower_ce_items(b_var, b_type, rest, env, scope)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn lower_ce_bang_bindings(
-        &mut self,
-        b_var: &str,
-        b_type: Option<&str>,
-        bindings: &[&CstNode],
-        rest: &[&CstNode],
-        in_block: Option<&CstNode>,
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<FrontendExpr, String> {
-        let Some((&b, rest_bs)) = bindings.split_first() else {
-            return match in_block {
-                Some(ib) => {
-                    let inner = ib.child_rules("SeqItem");
-                    self.lower_ce_items(b_var, b_type, &inner, env, scope)
-                }
-                None => self.lower_ce_items(b_var, b_type, rest, env, scope),
-            };
-        };
-        let rhs = if let Some(blk) = b.child_rule("Block") {
-            self.lower_block(blk, env, scope)?.expr
-        } else {
-            unit()
-        };
-        let pat = b
-            .child_rule("HeadPattern")
-            .and_then(|hp| hp.child_rule("Pattern"))
-            .map(|p| self.lower_pattern(p))
-            .transpose()?
-            .unwrap_or(Pat::Wild);
-
-        let clo = match pat {
-            Pat::Var(raw) => {
-                let pv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                let mut env2 = env.clone();
-                env2.insert(raw, Binding::val(pv.clone(), false, false, false));
-                let mut scope2 = scope.clone();
-                scope2.insert(pv.clone());
-                let cont = self.lower_ce_bang_bindings(
-                    b_var, b_type, rest_bs, rest, in_block, &env2, &scope2,
-                )?;
-                self.lift_closure(vec![pv], cont, scope)
-            }
-            Pat::Wild => {
-                let pv = self.fresh.fresh("_");
-                let mut scope2 = scope.clone();
-                scope2.insert(pv.clone());
-                let cont = self
-                    .lower_ce_bang_bindings(b_var, b_type, rest_bs, rest, in_block, env, &scope2)?;
-                self.lift_closure(vec![pv], cont, scope)
-            }
-            other => {
-                let pv = self.fresh.fresh("_cep");
-                let mut scope2 = scope.clone();
-                scope2.insert(pv.clone());
-                let base = LowerCtx {
-                    entry_target: None,
-                    ..self.clone()
-                };
-                let b_var_o = b_var.to_owned();
-                let b_type_o = b_type.map(str::to_owned);
-                let rest_bs_o: Vec<CstNode> = rest_bs.iter().map(|&n| n.clone()).collect();
-                let rest_o: Vec<CstNode> = rest.iter().map(|&n| n.clone()).collect();
-                let in_o = in_block.cloned();
-                let env_o = env.clone();
-                let s2_o = scope2.clone();
-                let arm: PatArm<'_> = (
-                    other,
-                    None,
-                    Box::new(move |p_env, p_scope, fr| {
-                        let mut sub = LowerCtx {
-                            fresh: fr.clone(),
-                            ..base
-                        };
-                        let mut env2 = env_o.clone();
-                        for (k, v) in p_env {
-                            env2.insert(k.clone(), Binding::val(v.clone(), false, false, false));
-                        }
-                        let mut scope3 = s2_o.clone();
-                        scope3.extend(p_scope.iter().cloned());
-                        let rbs: Vec<&CstNode> = rest_bs_o.iter().collect();
-                        let rs: Vec<&CstNode> = rest_o.iter().collect();
-                        let res = sub.lower_ce_bang_bindings(
-                            &b_var_o,
-                            b_type_o.as_deref(),
-                            &rbs,
-                            &rs,
-                            in_o.as_ref(),
-                            &env2,
-                            &scope3,
-                        );
-                        *fr = sub.fresh.clone();
-                        match res {
-                            Ok(e) => e,
-                            Err(e) => {
-                                sub.record_error(e);
-                                unit()
-                            }
-                        }
-                    }),
-                );
-                let body = self.match_value(&pv, vec![arm], incomplete_match(), &scope2)?;
-                self.lift_closure(vec![pv], body, scope)
-            }
-        };
-        Ok(self.call_ce_member(b_var, b_type, "Bind", vec![rhs, clo]))
     }
 
     /// A call `path args`: a local function or closure, then a name resolved against the
@@ -4827,9 +4452,9 @@ impl LowerCtx {
         }
         if (ac.has_token("[|") || ac.has_token("["))
             && let Some(ba) = ac.child_rule("BlockAt")
-            && !self.has_only_elements(ba)
+            && !has_only_elements(ba)
         {
-            return Err(unsupported_expression(ac));
+            return self.lower_comprehension(ac, ba, env, scope);
         }
         if ac.has_token("[|") {
             let mut elems = Vec::new();
@@ -4975,21 +4600,6 @@ impl LowerCtx {
         Err(unsupported_expression(ac))
     }
 
-    /// Whether each item of the list or array between `[` and `]` is one element of it. Items
-    /// like `for`, `if` and `a .. b` have any number of elements, and an item of the type `unit`
-    /// next to others has none.
-    fn has_only_elements(&self, items: &CstNode) -> bool {
-        items.child_rules("SeqItem").into_iter().all(|item| {
-            let core = core_of(item);
-            let is_block = core.kind == "KeywordExpr"
-                && !["fun", "function"].iter().any(|word| core.has_token(word));
-            is_plain(item)
-                && !is_block
-                && !(core.kind == "RangeExpr" && core.has_token(".."))
-                && self.type_at(item) != Some(Ty::con(UNIT))
-        })
-    }
-
     fn lower_object_expr(
         &mut self,
         oe: &CstNode,
@@ -5088,7 +4698,14 @@ impl LowerCtx {
             let body_e = if complex_pats.is_empty() {
                 self.lower_block(blk, &env2, &scope2)?.expr
             } else if let Some(ba) = blk.child_rule("BlockAt") {
-                self.lower_lambda_with_pats(&complex_pats, ba, incomplete_match(), &env2, &scope2)?
+                let body = Body::Block(ba.clone());
+                self.lower_lambda_with_pats(
+                    &complex_pats,
+                    &body,
+                    incomplete_match(),
+                    &env2,
+                    &scope2,
+                )?
             } else {
                 return Err(unsupported_expression(blk));
             };
@@ -5216,6 +4833,7 @@ impl LowerCtx {
         &mut self,
         sv: &str,
         cs: &CstNode,
+        builder: Option<&Builder>,
         unmatched: FrontendExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
@@ -5258,7 +4876,7 @@ impl LowerCtx {
             let arms: Vec<PatArm<'static>> = g
                 .clauses
                 .into_iter()
-                .map(|(pat, cl)| self.clause_arm(pat, cl, env))
+                .map(|(pat, cl)| self.clause_arm(pat, cl, builder, env))
                 .collect();
             let out = self.match_value(&target, arms, rest, &s2)?;
             rest = match g.active {
@@ -5277,9 +4895,12 @@ impl LowerCtx {
         &self,
         pat: Pat,
         cl: &CstNode,
+        builder: Option<&Builder>,
         env: &BTreeMap<String, Binding>,
     ) -> PatArm<'static> {
-        let ba_cloned = cl.child_rule("BlockAt").cloned();
+        let block = cl.child_rule("BlockAt");
+        let body = block.map(|b| Body::of_block(b, builder));
+        let missing = unsupported_expression(cl);
         let guard_te = cl.child_rule("TypedExpr").cloned();
         let oe = env.clone();
         // Arm and guard bodies are lowered in callbacks that cannot return an error; an
@@ -5335,19 +4956,15 @@ impl LowerCtx {
                     ..base
                 };
                 let env2 = with_pattern_vars(oe, p_env);
-                let e = ba_cloned
-                    .as_ref()
-                    .map(|ba| {
-                        sub.lower_block_at(ba, &env2, p_scope)
-                            .map(|t| t.expr)
-                            .unwrap_or_else(|e| {
-                                sub.record_error(e);
-                                unit()
-                            })
-                    })
-                    .unwrap_or_else(unit);
+                let e = match &body {
+                    Some(body) => sub.lower_body(body, &env2, p_scope),
+                    None => Err(missing),
+                };
                 *fr = sub.fresh.clone();
-                e
+                e.unwrap_or_else(|e| {
+                    sub.record_error(e);
+                    unit()
+                })
             }),
         )
     }
