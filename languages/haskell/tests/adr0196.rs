@@ -761,10 +761,9 @@ fn adr0197_i11_standard_input_matches_ghc() {
         (input!("bad_char"), true),
     ];
     for ((src, stdin, stdout), succeeds) in programs {
-        let module = compile(src);
-        let mut runs = run_native(&module, stdin);
-        runs.push(("wasm32-wasip1", run_wasi(&module, stdin)));
-        for (kind, run) in runs {
+        let linked = run(&mut Linked::new(src).command(), stdin);
+        let wasi = run_wasi(&compile(src), stdin);
+        for (kind, run) in [("native", linked), ("wasm32-wasip1", wasi)] {
             assert_eq!(run.status.success(), succeeds, "{kind}: {run:?}\n{src}");
             assert_eq!(
                 String::from_utf8_lossy(&run.stdout),
