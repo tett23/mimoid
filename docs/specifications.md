@@ -744,8 +744,9 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
   結びつきは、その演算子を宣言したモジュールの、同じ名前の優先順位の宣言で決まる。`~` は `infix 4` である。
   公開と取り込みの一覧では、値の演算子と区別するために `type (+)` と書く。
 - `DataKinds`: 型の中の文字列、自然数、`'C`、`a ':> b` と、型の名前に当てはまらない構築子の名前を、引数を取れる型として扱う。同じ値は同じ型である。
-  `GHC.TypeLits` は `Symbol`、`KnownSymbol`、`symbolVal` だけを持つ。型の中の文字列は `KnownSymbol` を満たす。`KnownSymbol` のインスタンスは宣言できない。
-  型の中のリストと組（`'[a, b]` など）、自然数の値を取り出す `KnownNat`、型の上の計算は無い。
+  `GHC.TypeLits` の `KnownSymbol`、`KnownNat`、`KnownChar` は、`SSymbol s`、`SNat n`、`SChar c` を返すメソッドを一つずつ持ち、`symbolVal`、`natVal`、`charVal` がその値を取り出す（[ADR 0253](adr/0253-give-unsafe-coerce-a-defined-meaning.md)）。`SSymbol`、`SNat`、`SChar` は、`String`、`Natural`、`Char` の `newtype` である。
+  型の中の文字列は `KnownSymbol` を、自然数は `KnownNat` を満たす。型の中の文字は読めない。三つのクラスのインスタンスは宣言できない。
+  型の中のリストと組（`'[a, b]` など）と、型の上の計算は無い。
 - `OverloadedLists`: 式の `[a, b]` を `fromListN 2 [a, b]`、`[a ..]` などの列を `fromList [a ..]`、パターンの `[p, q]` を `(toList -> [p, q])` と読む。
   名前は、取り込みに関わらず `GHC.IsList` のものである。リストの内包表記と `:` は、いつもリストである。
   型が決まらないときは、リストとは決めずにエラーにする。
@@ -1015,7 +1016,28 @@ ASCII の文字は、表を読まずに答える。
 | `Data.List.NonEmpty`、`Data.Foldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Read`、`MonadFix`、`MonadZip`、`Eq1` などのインスタンスはまだ無い。`Foldable1` のインスタンスは、`NonEmpty`、2 個の組、`Identity`、`Down`、`Dual`、`Sum`、`Product`、`First`、`Last` にある。ほかの型のものと `Data.Bifoldable1` はまだ無い。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`System.Environment` が要る `getSearchPath` は、まだ無い（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
-| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
+| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型である。`unsafeCoerce` と、`GHC.Exts` の演算の一覧は、この表の後に書く。 |
+
+`unsafeCoerce` と `unsafeCoerce#` は、使う場所の前後の型で動きが決まる（[ADR 0253](adr/0253-give-unsafe-coerce-a-defined-meaning.md)）。
+型シノニムを開き、`newtype` を中身に置き換えてから、次の表を上から順に当てはめる。
+`Natural` は、GHC と同じく `newtype` として扱わない。
+
+| 前後の型 | 動き |
+| --- | --- |
+| どちらかが `Any`、型変数、解けない型族 | 型の分からない値にして渡す（組み込み `__reinterpret`）。元の型へ戻すと、元の値になる |
+| 同じ型構築子で、引数の値の表しかたも同じ | 値をそのまま返す |
+| `ByteArray#` と `MutableByteArray# s`、`Array#` と `MutableArray# s` | 値をそのまま返す |
+| どちらかが `()` | 型変数と同じ |
+| `Int`、`Int64`、`Word`、`Word64` の間 | ビットの列を変えない |
+| 上の四つと、`Integer`、`Natural` の間 | `Integer` と `Natural` からは下位の 64 ビットを取る。`Integer` へは `Int` として、`Natural` へは `Word` として読んだ値にする |
+| `Integer` と `Natural` の間 | 値をそのまま返す |
+| `C t => s` から `u -> s` | 引数を、クラス `C` のただ一つのメソッドにした辞書を渡す。`C` は上位のクラスを持たない |
+| 構築子の数と、フィールドの数と型が同じデータ型 | 同じ順の構築子に付け替える |
+| ほか | 使った場所の行と列を付けて、コンパイルの誤りにする |
+
+同じ型構築子の引数は、どちらかが型変数、`Any`、`()` なら合う。値に使わない引数、種が `Type` でない引数は比べない。
+`Int`、`Int64`、`Word`、`Word64` は互いに合い、`newtype` は中身で比べる。
+標準ライブラリのモジュールの中の使用は調べない。
 
 `GHC.Exts` のバイト列の読み書き `index…Array#`、`read…Array#`、`write…Array#` は、`Char`、`WideChar`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個の型にある（[ADR 0205](adr/0205-add-haskell-arrays.md)）。
 値は低いほうのバイトから並び、位置は要素の番号である。
@@ -1167,7 +1189,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 `FrontendCoreModule.cafs`（`CafDecl { func, origin }`）に挙げたトップレベルの 0 引数関数は CAF として、実行（ライブラリでは `__mimoid_reset_heap` の間）ごとに高々一度だけ評価する。検証は、引数を持つもの、本体の純粋さが `MutOrHostEffect` のもの（宣言が `ReadOnlyEffect` の外部の効果の呼び出しと `Throw` は許す）、存在しないもの、重複、範囲の外の出自を拒み、バイナリ形式はフラグ `MCORE_BIN_FLAG_CAFS_V2`（`0x0200`）の後ろに表を書く。mSSA は CAF ごとに `__mimoid_caf_<func>` の入口関数（サンク関数の ABI、`InlineHint::Never`）を作り、CAF 自身の入口のほかからの参照を `SsaInst::CafRef` と `Force` に下ろす。CAF への参照は非末尾再帰の CPS 変換の呼び出しグラフに数えない。セルは参照カウントが `i32::MAX` の不滅のサンクセル（32 バイト）で、`+12` の `result_traced` は `func` の型によらず `1` とする。単一スレッドの Wasm はセルを初期値つきの静的データに置く。ネイティブは `.data` のゼロのセルを、マルチスレッドの Wasm は能動的なデータセグメントの外（マルチスレッドの管理の領域の後ろでヒープの前）のゼロのセルを、最初の参照で初期化する（マルチスレッドでは `+0` の比較交換で初期化する者を一人に決め、タグを最後に原子的に公開し、ほかのスレッドはタグが立つまで待つ）。そのため、一つの共有メモリに後からインスタンスを作っても評価済みのセルは書き直されない。`__mimoid_reset_heap` は全てのセルを初期状態（単一スレッドの Wasm は初期値、そのほかはゼロ）に戻し、評価が例外で終わったセルは `UNFORCED` に戻って次の参照で評価し直す。評価中の CAF を同じスレッドが再び強制すると、`CafDecl.origin` を出自として報告する（[ADR 0162](adr/0162-caf-global-thunk-cells.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
-mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0、`__unsupported`/0）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`__unsupported` は、終端は同じだが、純粋さは `Throw` と同じ `MutOrHostEffect` とする。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
+mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0、`__unsupported`/0、`__reinterpret`/1）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`__unsupported` は、終端は同じだが、純粋さは `Throw` と同じ `MutOrHostEffect` とする。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
 ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown の実行形式と `Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
@@ -1445,7 +1467,7 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 - `N x` の表現は `x` の表現と同じで、構築子の適用は引数の値を求めない。関数として使う `N` は、恒等の関数である。
 - `N p` の照合は、同じ値と `p` の照合である。`N _` と `N x` は値を求めない。
 - フィールドの選択は値を求めて返す。レコードの更新は、新しいフィールドの値になる。`seq` は、中の値を求める。
-- `coerce` は値を変えないので、`newtype` と元の型の間、およびそれを引数に持つ同じ型の構築子の間で正しい。GHC と違い、型は `a -> b` で、`Coercible` の検査をしない。表現の違う型への `coerce` は、GHC では型の誤りになるが、mimoid では受け付け、誤った値になる。
+- `coerce` は値を変えない。`newtype` と元の型の間、およびそれを引数に持つ同じ型の構築子の間で使える。GHC と違い、型は `a -> b` で、`Coercible` の制約を持たない。使う場所の型で調べ、表しかたの違う型への `coerce` は誤りにする（[ADR 0253](adr/0253-give-unsafe-coerce-a-defined-meaning.md)）。型変数や、解けない型族が残る場所では、調べない。
 
 正格の `ByteString` の受け渡しは、入口で変わる（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。
 `HaskellCompileOutput` を返すライブラリの入口（`compile_program_with_options`、`compile_program_with_parser_and_options`、`compile_base_library_module_with_parser_and_options`）は、値を変換しない。フロントエンドには次を約束する。
