@@ -43,11 +43,13 @@ fn short(name: &str) -> &str {
 
 fn is_constructor(t: &Tables, name: &str) -> bool {
     let name = short(name);
-    matches!(name, "True" | "False" | "Z" | "S" | "Nothing" | "Just" | "Left" | "Right")
-        || t.ctor_types.keys().any(|sym| {
-            sym.strip_suffix(name)
-                .is_some_and(|rest| rest.is_empty() || rest.ends_with("__") || rest.ends_with('.'))
-        })
+    matches!(
+        name,
+        "True" | "False" | "Z" | "S" | "Nothing" | "Just" | "Left" | "Right"
+    ) || t.ctor_types.keys().any(|sym| {
+        sym.strip_suffix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with("__") || rest.ends_with('.'))
+    })
 }
 
 fn match_pattern(t: &Tables, pattern: &Ty, arg: &Ty, binds: &mut BTreeMap<String, Ty>) -> Match {
@@ -323,7 +325,9 @@ impl LowerCtx {
         }
         let next = match n.kind.as_str() {
             "ArgExpr" => n.child_rule("SimpleExpr"),
-            "TypeExpr" if n.child_rule("Binder").is_none() && n.child_rule("TypeExpr").is_none() => {
+            "TypeExpr"
+                if n.child_rule("Binder").is_none() && n.child_rule("TypeExpr").is_none() =>
+            {
                 n.child_rule("Expr")
             }
             "Expr" => n.child_rule("OpExpr"),
@@ -360,7 +364,11 @@ impl LowerCtx {
             },
             "Atom" => {
                 // A name in a pattern is no definition, so nothing unfolds.
-                let bound = n.child_rule("Name").map(clean_idr_name).into_iter().collect();
+                let bound = n
+                    .child_rule("Name")
+                    .map(clean_idr_name)
+                    .into_iter()
+                    .collect();
                 return self.read_type_with(n, t, &bound);
             }
             _ => None,
