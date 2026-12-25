@@ -1,5 +1,5 @@
-//! The operators of F#: the operations that the types of the operands choose, the operators that
-//! a program defines, and the errors for the others.
+//! The operators and the constants of F#: the operations that the types of the operands choose,
+//! the operators that a program defines, the values of the literals, and the errors for the others.
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_fsharp::lower::FRONTEND;
@@ -68,6 +68,51 @@ fn operators_on_values_of_an_undetermined_type_are_errors() {
     assert_error(
         "let inline f x y = x &&& y",
         "Main.fs:2:22: cannot determine the type for `&&&`",
+    );
+}
+
+/// The values follow the F# specification (3.8) and `lex.fsl` of the F# compiler.
+#[test]
+fn constants_have_the_value_of_their_type() {
+    let mods = compile(&[("Main.fs", include_str!("constants.fs"))]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, include_str!("constants.txt"));
+}
+
+#[test]
+fn constants_outside_their_type_are_errors() {
+    assert_error(
+        "let x = 2147483648",
+        "Main.fs:2:9: `2147483648` is outside the range of `int`",
+    );
+    assert_error(
+        "let f x = match x with 300uy -> 1 | _ -> 2",
+        "Main.fs:2:24: `300uy` is outside the range of `byte`",
+    );
+    assert_error(
+        "type E = A = 256uy",
+        "Main.fs:2:14: `256uy` is outside the range of `byte`",
+    );
+    assert_error("let x = 1.5m", "Main.fs:2:9: unsupported constant `1.5m`");
+}
+
+#[test]
+fn type_tests_without_a_known_result_are_errors() {
+    assert_error(
+        "let f (x: obj) = x :? string",
+        "Main.fs:2:23: unsupported type test `:? string`: \
+         the type of the value is not known at compile time",
+    );
+}
+
+#[test]
+fn redefined_lazy_operators_are_errors() {
+    assert_error(
+        "let (&&) a b = a\nlet f x = x && x",
+        "Main.fs:3:13: unsupported redefinition of the operator `&&`",
+    );
+    assert_error(
+        "let (||) a b = a\nlet f x = x || x",
+        "Main.fs:3:13: unsupported redefinition of the operator `||`",
     );
 }
 

@@ -1,7 +1,8 @@
 //! The parts of the CST of F# that the inference reads (ADR 0303).
 
-use super::{ARRAY, BOOL, CHAR, FLOAT, INT, STRING};
+use super::{ARRAY, BOOL, CHAR, STRING};
 use crate::lower::{find_first_token_kind, only_child_rule};
+use crate::number::Number;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 
@@ -42,7 +43,7 @@ pub(super) fn wrapped(n: &CstNode) -> Option<&CstNode> {
 }
 
 /// The innermost expression that `n` wraps, or `n`.
-pub(super) fn core_of(n: &CstNode) -> &CstNode {
+pub(crate) fn core_of(n: &CstNode) -> &CstNode {
     std::iter::successors(Some(n), |c| wrapped(c))
         .last()
         .unwrap_or(n)
@@ -115,39 +116,9 @@ pub(super) fn constant(text: &str) -> Ty {
     if t == "true" || t == "false" {
         return Ty::con(BOOL);
     }
-    let lower = t.to_ascii_lowercase();
-    let radix = lower.starts_with("0x") || lower.starts_with("0o") || lower.starts_with("0b");
-    let suffix = if lower.starts_with("0x") {
-        // The hexadecimal digits hide the suffixes that are digits, too.
-        t.trim_start_matches(|c: char| c.is_ascii_hexdigit() || c == 'x' || c == 'X' || c == '_')
-    } else {
-        t.trim_start_matches(|c: char| {
-            c.is_ascii_digit() || "._+-".contains(c) || (radix && "oObBx".contains(c))
-        })
-    };
-    let suffix = if radix {
-        suffix
-    } else {
-        suffix
-            .trim_start_matches(['e', 'E'])
-            .trim_start_matches(|c: char| c.is_ascii_digit() || "_+-".contains(c))
-    };
-    let real = !radix && (lower.contains('.') || lower.contains('e'));
-    match suffix {
-        "" if real => Ty::con(FLOAT),
-        "" | "l" => Ty::con(INT),
-        "f" | "F" | "lf" | "LF" => Ty::con(FLOAT),
-        "L" => Ty::con("int64"),
-        "y" => Ty::con("sbyte"),
-        "uy" => Ty::con("byte"),
-        "s" => Ty::con("int16"),
-        "us" => Ty::con("uint16"),
-        "u" | "ul" => Ty::con("uint32"),
-        "UL" | "uL" => Ty::con("uint64"),
-        "n" => Ty::con("nativeint"),
-        "un" => Ty::con("unativeint"),
-        _ => Ty::Undetermined,
-    }
+    Number::parse(t)
+        .and_then(|n| n.type_name())
+        .map_or(Ty::Undetermined, Ty::con)
 }
 
 /// The text of the string literal that `n` is, with its quotes.
