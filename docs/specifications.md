@@ -1689,6 +1689,7 @@ Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、下ろし方
 宣言の並びを走査する箇所は、届いた宣言を、下ろす宣言、コードを出さない宣言（型の別名、型の宣言、`import`、`open`、結合の宣言、処理系への指示、`data` のように構築子を登録するだけの宣言、本体の定義を持たない `class` など、Idris 2 の `failing` の塊）、下ろせない宣言に分け、ソースで最初の下ろせない宣言を `` <ファイル>:<行>:<列>: unsupported declaration `<規則の名前>` `` の形で報告する。
 このとき CLI は 1 で終わり、出力ファイルを作らない。
 CLI は、構文エラーなど `compile_source` が返す他のエラーにも `<ファイル>: ` を頭に付ける。
+F# のフロントエンドは、同じ名前空間かモジュールにある、名前が同じで型引数の数が違う二つの型（`Box` と `Box<'T>` など）を区別できないので、後の宣言の位置で `` unsupported type `Box`: another type has this name and other type parameters `` のエラーにする。二つの型が別のファイルにあるときも同じである。
 
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。

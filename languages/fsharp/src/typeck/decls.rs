@@ -286,6 +286,18 @@ impl Infer<'_> {
         } else {
             Some(self.names.module_path.child(&name).dotted())
         };
+        // A path stands for one type: a second one with another number of parameters is an error
+        // of the lowering.
+        if !extended
+            && path
+                .as_deref()
+                .and_then(|p| self.input_type(p))
+                .is_some_and(|d| d.params.len() != own.len())
+        {
+            let start = head.span.start;
+            self.table.same_names.push((start.line, start.column, name));
+            return None;
+        }
         let params = match path.as_deref().and_then(|p| self.type_def(p)) {
             Some(d) if extended => d.params.clone(),
             _ => own.clone(),
