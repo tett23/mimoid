@@ -1147,6 +1147,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Read.Version",
         include_str!("../lib/GHC/Internal/Read/Version.hs"),
     ),
+    (
+        "GHC.Internal.Read.Vector",
+        include_str!("../lib/GHC/Internal/Read/Vector.hs"),
+    ),
     ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
     (
         "GHC.Internal.IOError",
@@ -1788,6 +1792,7 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
     ("Data.Tree", "GHC.Internal.Read.Tree"),
+    ("Data.Vector", "GHC.Internal.Read.Vector"),
     ("Data.Version", "GHC.Internal.Read.Version"),
     ("GHC.Arr", "GHC.Internal.Read.Array"),
     ("System.Directory", "GHC.Internal.Read.Directory"),

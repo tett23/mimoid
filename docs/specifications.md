@@ -1155,7 +1155,7 @@ ASCII の文字は、表を読まずに答える。
 
 - `convert`、`toArray`、`fromArray`、`toArraySlice`、`unsafeFromArraySlice`。書くと、名前が無い誤りになる。
 - `create`、`createT`、`modify`、`freeze`、`thaw`、`copy`、`unsafeFreeze`、`unsafeThaw`、`unsafeCopy` と、`Data.Vector.Mutable`、`Data.Vector.Unboxed`、`Data.Vector.Strict`。
-- `Read`、`Read1`、`IsList`、`MonadFix`、`MonadZip`、`Eq1`、`Ord1`、`Show1`、`Data` のインスタンス。
+- `Data` のインスタンス。
 - `Data.Vector.Generic`、`Data.Vector.Storable`、`Data.Vector.Primitive`。
 
 `Read` は、`readsPrec`、`readList`、`readPrec`、`readListPrec` を、GHC と同じ互いの既定の実装で持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。

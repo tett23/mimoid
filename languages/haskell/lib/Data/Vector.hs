@@ -1,5 +1,5 @@
 -- Made by scripts/gen-vector.py from Data/Vector/vector.hs.in. Do not edit.
-{-# LANGUAGE BangPatterns, MagicHash, UnboxedTuples #-}
+{-# LANGUAGE BangPatterns, MagicHash, TypeFamilies, UnboxedTuples #-}
 -- `Data.Vector` with the names and the results of vector 0.13.2.0 (ADR 0206). The elements are
 -- not evaluated until they are used.
 module Data.Vector
@@ -31,7 +31,10 @@ module Data.Vector
 
 import qualified Control.Applicative as A
 import Control.Monad (MonadPlus (..), ap)
+import Control.Monad.Fix (MonadFix (..), fix)
+import Control.Monad.Zip (MonadZip (..))
 import qualified Data.Foldable as F
+import Data.Functor.Classes (Eq1 (..), Ord1 (..), Show1 (..))
 import GHC.Exts
   ( Array#
   , Int (..)
@@ -46,6 +49,7 @@ import GHC.Exts
   , writeArray#
   , (+#)
   )
+import qualified GHC.IsList as L
 import Prelude hiding
   ( all, and, any, break, concat, concatMap, drop, dropWhile, elem, enumFromThenTo, enumFromTo
   , filter, foldMap, foldl, foldl', foldl1, foldr, foldr1, head, init, last, length, map, mapM, mapM_
@@ -1116,6 +1120,12 @@ instance Monoid (Vector a) where
   mempty = empty
   mconcat = concat
 
+instance L.IsList (Vector a) where
+  type Item (Vector a) = a
+  fromList = fromList
+  fromListN = fromListN
+  toList = toList
+
 instance Functor Vector where
   fmap = map
   x <$ v = replicate (length v) x
@@ -1156,3 +1166,25 @@ instance A.Alternative Vector where
   (<|>) = (++)
 
 instance MonadPlus Vector
+
+instance MonadZip Vector where
+  mzip = zip
+  mzipWith = zipWith
+  munzip = unzip
+
+instance MonadFix Vector where
+  -- The first result gives the length. Each element is a knot of its own.
+  mfix f
+    | null v = empty
+    | otherwise = cons (head v) (generate (length v - 1) (\i -> fix (\a -> f a ! (i + 1))))
+    where
+      v = fix (f . head)
+
+instance Eq1 Vector where
+  liftEq = eqBy
+
+instance Ord1 Vector where
+  liftCompare = cmpBy
+
+instance Show1 Vector where
+  liftShowsPrec _ sl _ v = sl (toList v)
