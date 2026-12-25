@@ -168,7 +168,7 @@ mod tests {
             ("1.", "float"),
             ("1e5", "float"),
             ("1.5e-3", "float"),
-            ("1.5f", "float"),
+            ("1.5f", "float32"),
             ("1L", "int64"),
             ("1uy", "byte"),
             ("0x1FL", "int64"),

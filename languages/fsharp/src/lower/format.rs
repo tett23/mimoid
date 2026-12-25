@@ -1,6 +1,7 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
 use super::{LowerCtx, TAG_TUPLE2, TypedExpr};
+use crate::typeck::FLOAT32;
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
@@ -146,7 +147,7 @@ fn append(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
 
 impl LowerCtx {
     /// The name of the runtime function `part`, which `define` adds to the module once.
-    fn runtime(&mut self, part: &str, define: impl FnOnce(&mut Self, &str)) -> String {
+    pub(super) fn runtime(&mut self, part: &str, define: impl FnOnce(&mut Self, &str)) -> String {
         let name = self.gen_sym(&format!("_rt_{part}"));
         if self.runtime.borrow_mut().insert(name.clone()) {
             define(self, &name);
@@ -154,7 +155,7 @@ impl LowerCtx {
         name
     }
 
-    fn define(&self, name: &str, params: &[&str], body: FrontendExpr) {
+    pub(super) fn define(&self, name: &str, params: &[&str], body: FrontendExpr) {
         let params = params.iter().map(|p| (*p).to_owned()).collect();
         let function = simple_fn(name, false, params, body);
         self.funcs.borrow_mut().push(function);
@@ -173,13 +174,24 @@ impl LowerCtx {
     }
 
     /// `string` and `%O` of a value.
-    pub(super) fn string_of(&mut self, x: TypedExpr) -> FrontendExpr {
-        if x.is_string {
+    pub(super) fn string_of(&mut self, x: TypedExpr) -> Result<FrontendExpr, String> {
+        Ok(if x.is_string {
             x.expr
         } else if x.is_float {
+            self.check_shortest("string", &x)?;
             self.string_of_float(x.expr)
         } else {
             p1(P::IntToStr, x.expr)
+        })
+    }
+
+    /// An error when `x` is a `float32`: the shortest text that gives the number back is not that
+    /// of the `float` that holds it.
+    fn check_shortest(&self, operation: &str, x: &TypedExpr) -> Result<(), String> {
+        if self.is_single(operation, x)? {
+            Err(format!("unsupported `{operation}` of a `{FLOAT32}`"))
+        } else {
+            Ok(())
         }
     }
 
@@ -324,15 +336,24 @@ impl LowerCtx {
         x: TypedExpr,
         w: Option<FrontendExpr>,
         p: Option<FrontendExpr>,
-    ) -> FrontendExpr {
+    ) -> Result<FrontendExpr, String> {
         let is_float = matches!(to.kind, 'e' | 'E' | 'f' | 'F' | 'g' | 'G');
+        let is_shortest = match to.kind {
+            'g' | 'G' => matches!(to.precision, Count::Argument | Count::Literal(0)),
+            kind => !is_float && x.is_float && !matches!(kind, 's' | 'b' | 'c'),
+        };
+        if is_shortest {
+            self.check_shortest(&format!("%{}", to.kind), &x)?;
+        }
         let text = match to.kind {
             's' => x.expr,
             'c' => p1(P::CharToStr, x.expr),
             'b' => if_else(x.expr, str_lit("true"), str_lit("false")),
-            'O' | 'M' => self.string_of(x),
+            'O' | 'M' => self.string_of(x)?,
             // .NET ignores the width and the precision of a number in `%A`.
-            'A' if x.is_float => return self.format_float('A', x.expr, int(STRUCTURED_DIGITS)),
+            'A' if x.is_float => {
+                return Ok(self.format_float('A', x.expr, int(STRUCTURED_DIGITS)));
+            }
             'A' => return self.string_of(x),
             _ => {
                 let value = self.fresh.fresh("_value");
@@ -356,7 +377,7 @@ impl LowerCtx {
                     p1(P::IntToStr, v())
                 };
                 if w.is_none() && to.prefix.is_empty() {
-                    return let_in(value, d, text);
+                    return Ok(let_in(value, d, text));
                 }
                 let (width, shown) = (self.fresh.fresh("_width"), self.fresh.fresh("_text"));
                 let s = || var(&shown);
@@ -372,25 +393,25 @@ impl LowerCtx {
                 );
                 let field = if_else(finite, positive, self.text_field(var(&width), s(), to.left));
                 let field = let_in(value, d, let_in(shown, text, field));
-                return let_in(width, w.unwrap_or_else(|| int(0)), field);
+                return Ok(let_in(width, w.unwrap_or_else(|| int(0)), field));
             }
         };
-        match w {
+        Ok(match w {
             Some(w) => self.text_field(w, text, to.left),
             None => text,
-        }
+        })
     }
 
     /// The text of the call `sprintf args`, whose first argument is the format.
-    pub(super) fn format_args(&mut self, args: &[TypedExpr]) -> FrontendExpr {
+    pub(super) fn format_args(&mut self, args: &[TypedExpr]) -> Result<FrontendExpr, String> {
         let Some((first, rest)) = args.split_first() else {
-            return str_lit("");
+            return Ok(str_lit(""));
         };
         let FrontendExpr::StrLit(ref format) = first.expr else {
-            return first.expr.clone();
+            return Ok(first.expr.clone());
         };
         if rest.is_empty() && !format.contains("%%") {
-            return first.expr.clone();
+            return Ok(first.expr.clone());
         }
         let mut values = rest.iter().cloned();
         let mut parts = Vec::new();
@@ -413,12 +434,12 @@ impl LowerCtx {
                 Count::Argument => values.next().map(|p| p.expr),
             };
             if let Some(x) = values.next() {
-                parts.push(self.placeholder(&to, x, w, p));
+                parts.push(self.placeholder(&to, x, w, p)?);
             }
         }
-        parts
+        Ok(parts
             .into_iter()
             .reduce(append)
-            .unwrap_or_else(|| str_lit(""))
+            .unwrap_or_else(|| str_lit("")))
     }
 }
