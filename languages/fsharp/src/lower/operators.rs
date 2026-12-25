@@ -6,7 +6,7 @@ use super::choose::library;
 use super::integer::is_exact;
 use super::{
     Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, number, promote_if_needed,
-    sequence_mark, tuple_ctor_for_len,
+    tuple_ctor_for_len,
 };
 use crate::number::Number;
 use crate::typeck::{BIGINT, CHAR, FLOAT, FLOAT32, INT, STRING, core_of, integer_size, is_integer};
@@ -236,14 +236,16 @@ impl LowerCtx {
         }
         match op {
             "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
+                if let Some(e) = self.compare_null(op, &l, &r) {
+                    return Ok(e);
+                }
                 let known = [&l, &r].into_iter().filter_map(|e| e.ty.as_ref());
                 let undecided = known.into_iter().find(|ty| self.has_two_equalities(ty));
                 if let Some(ty) = undecided {
                     return Err(unsupported(op, ty));
                 }
                 let is_unknown = [&l, &r].iter().all(|e| e.ty.is_none() && !e.is_string);
-                let is_checked = !self.is_stdlib_unit && self.env.has_module(&sequence_mark());
-                let [l, r] = if is_unknown && is_checked {
+                let [l, r] = if is_unknown {
                     [l, r].map(|e| self.without_sequence(e))
                 } else {
                     [l, r]

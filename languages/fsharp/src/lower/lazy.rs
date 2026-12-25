@@ -40,7 +40,10 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<Option<(TypedExpr, usize)>, String> {
         match self.lazy_create(atomic, env) {
-            None => self.library_function(atomic, env),
+            None => match self.object_function_at(atomic, env)? {
+                None => self.library_function(atomic, env),
+                f => Ok(f),
+            },
             create => Ok(create),
         }
     }

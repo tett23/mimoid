@@ -1,13 +1,16 @@
 //! The types that the declarations of a file give (ADR 0303).
 
 use super::patterns::split_path;
-use super::{EXN, Expected, Infer, Kind, TypeDef, UNIT, names_of, tuple};
+use super::syntax::constant;
+use super::{EXN, Expected, INT, Infer, Kind, TypeDef, UNIT, names_of, tuple};
 use crate::lower::{
     ParsedMemberHead, binding_head, collect_type_member_defns, declared_key, exception_name,
     find_first_token_kind, getter_of, is_rec_module, nested_module, only_child_rule,
     parse_member_binding_head, plain_name, setter_of, type_parameter_names, type_parameters,
 };
-use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
+use mimoid_lang_common::infer::{
+    DataCase, DataType, Display, RuntimeKind, RuntimeType, Scheme, free_metas,
+};
 use mimoid_lang_common::names::ModulePath;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -338,6 +341,12 @@ impl Infer<'_> {
                     ..TypeDef::default()
                 },
             );
+            let kind = RuntimeKind::Class {
+                allows_null: self.allows_null || allows_null(td),
+            };
+            let name = self.names.runtime_name(&name);
+            let ty = RuntimeType { name, kind };
+            self.file.runtime_types.insert(p.clone(), ty);
         }
         Some(Declared {
             node: td,
@@ -386,8 +395,17 @@ impl Infer<'_> {
             cases.push(tr);
         }
         if cases.iter().any(|c| c.child_rule("SConst").is_some()) {
+            let is_int = cases.iter().all(|c| {
+                let value = c.child_rule("SConst").map(CstNode::collect_text);
+                value.is_some_and(|v| constant(&v) == Ty::con(INT))
+            });
+            self.runtime_kind(d, RuntimeKind::Enum { is_int });
             self.structure(d, Vec::new(), Kind::Enum);
         } else if !cases.is_empty() {
+            // The class of a value of another union is that of its case.
+            let is_shown =
+                cases.len() == 1 || cases.iter().all(|c| c.child_rule("UnionFields").is_none());
+            self.runtime_kind(d, RuntimeKind::Union { is_shown });
             let cases = cases
                 .into_iter()
                 .filter_map(|c| self.union_case(d, c))
@@ -413,7 +431,15 @@ impl Infer<'_> {
                 tag: r.tag,
                 fields: fields.clone(),
             });
+            self.runtime_kind(d, RuntimeKind::Record);
             self.structure(d, case.into_iter().collect(), Kind::Record(fields));
+        }
+    }
+
+    fn runtime_kind(&mut self, d: &Declared, kind: RuntimeKind) {
+        let path = d.path.as_ref();
+        if let Some(ty) = path.and_then(|p| self.file.runtime_types.get_mut(p)) {
+            ty.kind = kind;
         }
     }
 
@@ -845,6 +871,12 @@ impl Infer<'_> {
             }
         }
         self.share(&d.ctor);
+        // The bodies gave the types of the parameters, where each use has types of its own for the
+        // type parameters of the class.
+        let sym = self.names.top_sym(&d.name);
+        if let Some(scheme) = self.file.values.get_mut(&sym) {
+            scheme.ty = self.s.apply(&scheme.ty);
+        }
     }
 }
 

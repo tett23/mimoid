@@ -2692,10 +2692,21 @@ F# の `x :? T` と `x :?> T` は、次の場合だけ調べられる（[ADR 031
 | `exn` | `exn` か、`raise` に書ける型と `MatchFailureException` | 例外の型の名前と、その親 |
 | 入力が定義したクラス | `inherit` でつながるクラス | 値の構築子の印。親の値は、子を調べると偽になる |
 | `T` と同じ型 | `null` を値に持たないクラス | いつも真 |
+| `obj` | 引数まで決まった型。下の誤りの型を除く | `obj` の値が持つ型の名前。クラスと例外は、値の印 |
 
-ほかの場合は、値の型がコンパイルのときに決まらないので、`` unsupported type test `:? <型>` `` か `` unsupported cast `:?> <型>` `` で始まる、位置つきの誤りにする。`downcast` は常に誤りにする。
+ほかの場合は、値の型がコンパイルのときに決まらないので、`` unsupported type test `:? <型>` `` か `` unsupported cast `:?> <型>` `` で始まる、位置つきの誤りにする。`downcast` も、`obj` から決まった型への変換のほかは誤りにする。
 パターンの `:? T as y` は、`y` を `T` の値として束縛する。
 当たらない `:?>` は、例外 `System.InvalidCastException` を起こす。
+
+`box e`、`e :> obj`、`upcast e` と、`obj` を受け取る引数、欄、要素、代入に書いた値は、構築子 `_Object` の値になる。`_Object` は、.NET が型に付ける名前と、元の値を持つ。`int list` と `string list` は名前が違い、`Shape` と `Shape<'T>` も違う。
+`null`、`None`、`()` は、`obj` では `null` になる。`null` は、`:? int option` と `:? unit` に合い、ほかの型には合わない。
+`:?>` と `unbox` は、型が合わなければ `` Unable to cast object of type '<型>' to type '<型>'. `` の例外を、`null` を持たない型への `null` なら `NullReferenceException` を投げる。列挙型と `int` は、`:?` では別の型、`:?>` では互いに変換できる型である。
+`obj` の値について、次の所は推測せずに止めるか、誤りにする。
+
+- 型の決まらない値の `box x` は、型を持たない `_Object` を作る。クラスか例外の `:?` には答え、ほかの `:?` では `` <ファイル>:<行>:<列>: cannot determine the type of this value `` を出し、失敗 `14` で止まる。インターフェースの値も同じである。`seq<T>` の値は `:? seq<T>` に合い、リスト、配列、集合、文字列、ほかの `seq` への `:?` では止まる。
+- `obj` を持つ型の `=`、`<>`、`List.contains` などの比較は誤りにする。片方が `null` の `=` と `<>` は使える。
+- インターフェース、要素が `obj`、クラス、配列、`seq` のどれかである配列と `seq`、`inherit` でつながる型引数つきのクラスへの `:?` と `:?>` は誤りにする。
+- .NET が場合ごとの型の名前を文面に書く判別共用体と、関数の `:?>` が外れたときは、失敗 `14` で止まる。
 
 F# の `float32` は `float` で持ち、`+`、`-`、`*`、`/`、`%` と `float32` への変換のたびに、最も近い単精度の値へ丸める。ちょうど中間の値は偶数へ丸める。
 `float32` の定数は、10 進の桁から単精度へ一度だけ丸める。
@@ -2741,8 +2752,8 @@ F# の `seq` は、要素を読むときに、読んだ分だけ計算する（[
 `Seq.minBy`、`Seq.maxBy`、`Seq.average`、`Seq.countBy` は、まだ無い。
 `Seq` の関数が `seq` でない値を受け取れば、`cannot read this value as a sequence` を出し、失敗 `14` で止まる。
 `seq` を含む型の値の `%A`、`=`、`<>` と、`Seq.distinct` のように値を比べる関数は、誤りにする（段 2 で足す）。
-型の決まらない値の `=` は、値が `_Seq` か、`_Seq` を要素に持つリストなら、`` cannot compare a value of the type `seq` `` を出し、失敗 `14` で止まる。
-`_Seq` を作りうる入力 (`seq` か `Seq` の語、または波括弧と `..` を持つファイル) が一つもないプログラムには、この検査を入れない。
+型の決まらない値の `=` は、値が `_Seq` か、`_Seq` を要素に持つリストなら、`` cannot compare a value of the type `seq` `` を出し、失敗 `14` で止まる。`_Object` でも、`` cannot compare a value of the type `obj` `` を出して同じく止まる。
+`_Seq` を作りうる入力 (`seq` か `Seq` の語、または波括弧と `..` を持つファイル) も、`_Object` を作りうる入力 (`obj`、`Object`、`box` の語を持つファイル) も一つもないプログラムには、この検査を入れない。
 
 F# の `use x = e` は、その範囲の終わりで、`x` の `Dispose` を一度だけ呼ぶ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
 `System.IDisposable` を `interface ... with` で実装したクラス、その子のクラス、`{ new System.IDisposable with ... }` の値に使える。`null` には何もしない。

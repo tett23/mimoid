@@ -78,6 +78,11 @@ impl TypeTable {
             from,
             to,
         };
+        self.record_change_at(place, change);
+    }
+
+    /// Record the change of the value of the expression at `place`.
+    pub fn record_change_at(&mut self, place: Place, change: Change) {
         self.changes.insert(place, change);
     }
 
@@ -136,6 +141,10 @@ impl TypeTable {
         }
         for u in &mut self.undetermined {
             u.ty = s.apply(&u.ty);
+        }
+        for c in self.changes.values_mut() {
+            c.from = s.apply(&c.from);
+            c.to = s.apply(&c.to);
         }
         self
     }
@@ -311,6 +320,33 @@ pub struct Inference {
     pub classes: BTreeMap<String, (Vec<String>, Vec<Ty>)>,
     /// The path of the first input, which has the entry point.
     pub first_input: String,
+    /// The types that the inputs declare, for a frontend that tests the types of values.
+    pub runtime_types: BTreeMap<String, RuntimeType>,
+}
+
+/// A declared type as the runtime of the language sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeType {
+    /// The name that the runtime gives the type.
+    pub name: String,
+    pub kind: RuntimeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeKind {
+    /// A class or an interface.
+    Class {
+        allows_null: bool,
+    },
+    Record,
+    /// `is_shown` tells that a message names the type, and not the type of a case.
+    Union {
+        is_shown: bool,
+    },
+    /// `is_int` tells that the values are those of the integers of 32 bits.
+    Enum {
+        is_int: bool,
+    },
 }
 
 #[cfg(test)]

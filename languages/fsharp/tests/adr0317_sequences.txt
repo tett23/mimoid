@@ -1,0 +1,14 @@
+int 1
+ints 2
+ints 1
+ints 3
+strings 1
+strings 2
+chars 3
+chars 1
+other
+other
+ints 1
+ints 2
+7
+Unable to cast object of type 'System.Int32' to type 'System.Collections.Generic.IEnumerable`1[System.Int32]'.

@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain};
+use crate::typeck::{BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, whole_type_test};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
@@ -27,6 +27,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod assign;
+mod boxes;
 mod choose;
 mod classes;
 mod computation;
@@ -80,6 +81,7 @@ const TAG_DECLARED: u32 = 112;
 const TAG_DERIVED: u32 = 113;
 const TAG_DISPOSABLE: u32 = 114;
 const TAG_SEQ: u32 = 115;
+const TAG_OBJECT: u32 = 116;
 
 const FSHARP_CORE_SRC: &str = include_str!("../lib/FSharpCore.fs");
 
@@ -604,7 +606,8 @@ pub fn collect_interface(
         modules.push(ModuleEntry::new(sequence_mark(), Vec::new()));
     }
     if path != Path::new(FSCORE_PATH) {
-        let marks = iterate::number_marks(cst).into_iter();
+        let object = boxes::may_make_objects(cst).then(boxes::object_mark);
+        let marks = iterate::number_marks(cst).into_iter().chain(object);
         modules.extend(marks.map(|mark| ModuleEntry::new(mark, Vec::new())));
     }
     Ok(ModuleInterface {
@@ -3371,6 +3374,12 @@ impl LowerCtx {
                 }
                 ("HatExpr", _, _) => Some(self.lower_hat_expr(part, env, scope)?),
                 ("AppType", Some(x), _) if is_checked => Some(self.checked_cast(x, part)?),
+                ("AppType", Some(x), _)
+                    if self.type_at(part).as_ref().is_some_and(boxes::is_object) =>
+                {
+                    let ty = x.ty.clone().unwrap_or_else(|| self.type_before(node, part));
+                    Some(self.as_object(&ty, x.expr))
+                }
                 (_, x, _) => x,
             };
         }
@@ -3380,6 +3389,9 @@ impl LowerCtx {
     /// `x :?> T`. A value does not have its type at run time, so the cast is only done when `T`
     /// is the type that the inference gives `x`.
     fn checked_cast(&mut self, x: TypedExpr, target: &CstNode) -> Result<TypedExpr, String> {
+        if x.ty.as_ref().is_some_and(boxes::is_object) {
+            return self.cast_object(x.expr, target);
+        }
         match self.test_of(x.ty.as_ref(), target) {
             Some(Test::Always) => return Ok(x),
             Some(Test::Call(test)) => {
@@ -3574,6 +3586,9 @@ impl LowerCtx {
     /// `x :? T`. The test has a result when `x` is an exception or an instance of a class, or when
     /// `T`, a class whose values are not `null`, is the type that the inference gives `x`.
     fn type_test(&mut self, x: TypedExpr, target: &CstNode) -> Result<TypedExpr, String> {
+        if x.ty.as_ref().is_some_and(boxes::is_object) {
+            return self.test_object(x.expr, target);
+        }
         match self.test_of(x.ty.as_ref(), target) {
             None => Err(unsupported_type_test(target)),
             Some(Test::Always) => {
@@ -4396,7 +4411,13 @@ impl LowerCtx {
             return self.lower_atomic(at, env, scope);
         }
         if ah.has_token("downcast") {
-            return Err(error_at(ah, "unsupported cast `downcast`"));
+            let unsupported = || error_at(ah, "unsupported cast `downcast`");
+            let e = ah.child_rule("AppExpr").ok_or_else(unsupported)?;
+            let ty = self.type_at(ah).ok_or_else(unsupported)?;
+            let x = self.lower_app_expr(e, env, scope)?;
+            let is_object = x.ty.as_ref().is_some_and(boxes::is_object);
+            let x = is_object.then_some(x.expr).ok_or_else(unsupported)?;
+            return self.downcast_object(x, &ty, ah).ok_or_else(unsupported);
         }
         if ah.has_token("upcast")
             && let Some(e) = ah.child_rule("AppExpr")
@@ -4866,14 +4887,17 @@ impl LowerCtx {
             return self.lower_record(ac, bb, env, scope);
         }
         if let Some(c) = ac.child_rule("Const") {
-            return lower_const(c);
+            return match c.collect_text().trim() {
+                "null" => Ok(self.null_value(ac)),
+                _ => lower_const(c),
+            };
         }
         if let Some(ka) = ac.child_rule("KeywordAtom") {
             let txt = ka.collect_text();
             return Ok(match txt.trim() {
                 "true" => TypedExpr::scalar(bool_lit(true)),
                 "false" => TypedExpr::scalar(bool_lit(false)),
-                "null" => TypedExpr::scalar(int(0)),
+                "null" => self.null_value(ac),
                 // `base`, `global` and `_`
                 _ => return Err(unsupported_expression(ac)),
             });
@@ -5406,7 +5430,15 @@ impl LowerCtx {
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
-        let p = self.lower_pattern_or(pn.child_rule("PatternOr").unwrap())?;
+        let left = pn.child_rule("PatternOr").unwrap();
+        // `:? T as p` for an `obj`: the value that passes the test is in the object.
+        if let (Some(target), Some(inner)) = (whole_type_test(left), pn.child_rule("Pattern"))
+            && self.type_at(left).as_ref().is_some_and(boxes::is_object)
+        {
+            let inner = self.lower_pattern(inner)?;
+            return self.object_pattern(target, inner);
+        }
+        let p = self.lower_pattern_or(left)?;
         if let Some(sub_p) = pn.child_rule("Pattern") {
             return Ok(match self.lower_pattern(sub_p)? {
                 Pat::Var(name) => Pat::As(name, Box::new(p)),
@@ -5519,6 +5551,9 @@ impl LowerCtx {
     /// has a result only when every value of the type that the inference gives passes the test.
     fn type_test_pattern(&mut self, ap: &CstNode, target: &CstNode) -> Result<Pat, String> {
         let value = self.type_at(ap);
+        if value.as_ref().is_some_and(boxes::is_object) {
+            return self.object_pattern(target, Pat::Wild);
+        }
         self.test_pattern(value.as_ref(), target)
             .ok_or_else(|| unsupported_type_test(target))
     }
@@ -5575,6 +5610,9 @@ impl LowerCtx {
             if !rest.is_empty() || is_bytes {
                 return Err(unsupported_pattern(ap));
             }
+            if sc.collect_text().trim() == "null" {
+                return Ok(self.null_pattern(ap));
+            }
             return expr_to_literal(&lower_sconst(sc)?.expr)
                 .and_then(literal_pattern)
                 .ok_or_else(|| unsupported_pattern(ap));
@@ -5608,7 +5646,6 @@ impl LowerCtx {
             .as_str()
         {
             "_" | "()" => Ok(Pat::Wild),
-            "null" => Ok(Pat::Int(0)),
             // The patterns of records and of named fields, and `?x`
             _ => Err(unsupported_pattern(ap)),
         }

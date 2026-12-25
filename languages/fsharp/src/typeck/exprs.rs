@@ -5,15 +5,15 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OPTION,
-    REF, REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
+    OPTION, REF, REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer,
     is_lazy_create, of, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
     has_only_elements, is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
 };
-use mimoid_lang_common::infer::place_of;
+use mimoid_lang_common::infer::{Change, place_of};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -152,7 +152,7 @@ impl Infer<'_> {
             }
             "KeywordExpr" => self.keyword(n, expected),
             "AppExpr" => self.application(n, expected),
-            "AppHead" => self.app_head(n),
+            "AppHead" => self.app_head(n, expected),
             "Atomic" => self.atomic(n, expected),
             "AtomCore" => self.atom(n, expected),
             _ => self.undetermined(n, format!("the form `{}`", n.kind)),
@@ -505,6 +505,7 @@ impl Infer<'_> {
             probable.as_ref().map_or(Expected::Nothing, Expected::Hint),
         );
         let start = place_of(first).0;
+        let mut end = place_of(first).1;
         let mut left = Some(*first);
         for (i, (op, right)) in operators.iter().zip(rest).enumerate() {
             let expected = if i + 1 == rest.len() {
@@ -512,8 +513,13 @@ impl Infer<'_> {
             } else {
                 Expected::Nothing
             };
-            ty = self.infix(n, (ty, left), op.trim(), right, expected);
-            self.table.record((start, place_of(right).1), ty.clone());
+            ty = if op.trim() == "|>" && self.operator_definition("(|>)").is_none() {
+                self.pipe(n, (start, end), &ty, right, expected)
+            } else {
+                self.infix(n, (ty, left), op.trim(), right, expected)
+            };
+            end = place_of(right).1;
+            self.table.record((start, end), ty.clone());
             left = None;
         }
         ty
@@ -538,13 +544,6 @@ impl Infer<'_> {
                 self.want(r, &Ty::con(INT));
                 self.integer(n, op, &a);
                 a
-            }
-            "|>" => {
-                let result = self.s.fresh();
-                self.hint_result(&result, expected);
-                let probable = Ty::arrow(a.clone(), result);
-                let f = self.expr(r, Expected::Hint(&probable));
-                self.apply_type(n, &f, &[a])
             }
             "<|" => match self.s.shallow(&a) {
                 Ty::Pi { dom, cod, .. } => {
@@ -589,6 +588,37 @@ impl Infer<'_> {
                 }
             }
         }
+    }
+
+    /// The type of `x |> f` for the value `x` of the type `a` at `place`, which becomes an `obj`
+    /// where `f` takes one.
+    fn pipe(
+        &mut self,
+        n: &CstNode,
+        place: (usize, usize),
+        a: &Ty,
+        f: &CstNode,
+        expected: Expected,
+    ) -> Ty {
+        let result = self.s.fresh();
+        self.hint_result(&result, expected);
+        let probable = Ty::arrow(a.clone(), result);
+        let f = self.expr(f, Expected::Hint(&probable));
+        let object = Ty::con(OBJ);
+        let (param, from) = (self.parameter(&f), self.s.shallow(a));
+        let is_object = self.s.shallow(&param) == object;
+        if is_object && from != object && !matches!(from, Ty::Meta(_)) {
+            let start = &n.span.start;
+            let change = Change {
+                line: start.line,
+                column: start.column,
+                from,
+                to: object.clone(),
+            };
+            self.table.record_change_at(place, change);
+            self.table.record(place, object);
+        }
+        self.apply_type(n, &f, std::slice::from_ref(a))
     }
 
     /// The type of the parameter of a function of the type `f`.
@@ -1193,7 +1223,7 @@ impl Infer<'_> {
         })
     }
 
-    fn app_head(&mut self, n: &CstNode) -> Ty {
+    fn app_head(&mut self, n: &CstNode, expected: Expected) -> Ty {
         if let Some(new) = n.child_rule("NewExpr") {
             let ty = new
                 .child_rule("AppType")
@@ -1222,6 +1252,12 @@ impl Infer<'_> {
             of(LAZY, t)
         } else if n.has_token("assert") {
             Ty::con(UNIT)
+        } else if n.has_token("upcast") {
+            // The context converts the value.
+            t
+        } else if let Expected::Want(wanted) = expected {
+            // The lowering casts to the recorded type.
+            wanted.clone()
         } else {
             self.undetermined(n, "a cast".to_owned())
         }
@@ -1258,6 +1294,13 @@ impl Infer<'_> {
             let Some(scheme) = self.value(r.symbol()).cloned() else {
                 return Some(Ty::Undetermined);
             };
+            // The signature of the library does not write the type parameters.
+            if path == ["unbox"]
+                && !self.names.is_defined("unbox")
+                && let Some(result) = args.and_then(|(_, list)| list.find_first("Type"))
+            {
+                return Some(Ty::arrow(Ty::con(OBJ), self.annotation(result)));
+            }
             let written = self.written(r.symbol()).to_vec();
             let name = path.last().map_or("", String::as_str);
             return Some(self.instantiate(name, &scheme, &written, args));
@@ -1604,7 +1647,12 @@ impl Infer<'_> {
                     self.choose_by(hole, "an interpolated string", &t);
                 }
             }
-            return constant(&c.collect_text());
+            let text = c.collect_text();
+            return if text.trim() == "null" {
+                self.s.fresh()
+            } else {
+                constant(&text)
+            };
         }
         if let Some(k) = n.child_rule("KeywordAtom") {
             return match k.collect_text().trim() {
@@ -1685,6 +1733,13 @@ impl Infer<'_> {
         let item = self.s.fresh();
         let ty = of(con, item.clone());
         self.hint_result(&ty, expected);
+        // The items of an `obj list` become an `obj`.
+        if let Expected::Want(e) = expected
+            && let Some(wanted) = argument_of(&self.s.shallow(e), con)
+            && self.s.shallow(wanted) == Ty::con(OBJ)
+        {
+            self.same(n, &item, &Ty::con(OBJ));
+        }
         let items = n.child_rule("BlockAt");
         if let Some(b) = items.filter(|b| has_only_elements(b)) {
             for e in b.child_rules("SeqItem") {

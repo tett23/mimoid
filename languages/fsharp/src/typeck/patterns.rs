@@ -3,7 +3,7 @@
 use super::syntax::constant;
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ, OPTION, REF,
-    RESULT, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
+    RESULT, SEQ, STRING, Scheme, TESTED, UNIT, VALUE_OPTION, of, tuple,
 };
 use crate::lower::ActiveCase;
 use crate::lower::{
@@ -17,7 +17,7 @@ use mimoid_lang_common::types::Ty;
 use std::collections::BTreeMap;
 
 /// The type of the pattern `n` when the whole of it is `:? T`.
-fn whole_type_test(n: &CstNode) -> Option<&CstNode> {
+pub(crate) fn whole_type_test(n: &CstNode) -> Option<&CstNode> {
     [
         "PatternAnd",
         "PatternTuple",
@@ -430,6 +430,8 @@ impl Infer<'_> {
         if let Some(c) = n.child_rule("SConst") {
             if c.collect_text().trim() != "null" {
                 self.same(n, t, &constant(&c.collect_text()));
+            } else {
+                self.table.record(place_of(n), t.clone());
             }
             return;
         }
@@ -488,9 +490,8 @@ impl Infer<'_> {
             .head_con()
             .and_then(|c| self.type_def(c))
             .is_some_and(|d| matches!(d.kind, Kind::Class) && !d.allows_null);
-        if is_class {
-            self.table.record(place_of(target), ty);
-        }
+        let ty = if is_class { ty } else { of(TESTED, ty) };
+        self.table.record(place_of(target), ty);
     }
 
     /// Record the type `exn` of the handlers `:? exn`, which take every exception. An exception

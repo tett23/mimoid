@@ -1,13 +1,14 @@
 //! The operations that are chosen by the types that the inference found (ADR 0303).
 
+use super::boxes;
 use super::integer::{conversion, is_unsigned_64};
 use super::{
     LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3,
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LAZY, LIST, OPTION, REF, REF_TYPE, RESULT, SEQ,
-    STRING, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LAZY, LIST, OBJ, OPTION, REF, REF_TYPE, RESULT,
+    SEQ, STRING, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::exact;
@@ -85,10 +86,19 @@ fn and(cond: FrontendExpr, rest: FrontendExpr) -> FrontendExpr {
 impl LowerCtx {
     /// `e` with the type that the inference found for the expression at `place`. Where the
     /// type is not known, `e` keeps what the lowering knows about it.
-    pub(super) fn typed(&self, place: Place, e: TypedExpr) -> TypedExpr {
+    pub(super) fn typed(&mut self, place: Place, e: TypedExpr) -> TypedExpr {
         let Some(table) = self.env.inference.tables.get(self.input_index) else {
             return e;
         };
+        let change = table.change(place).map(|c| c.from.clone());
+        if let Some(from) = change.filter(|_| table.get(place).is_some_and(boxes::is_object)) {
+            return if e.ty.as_ref().is_some_and(boxes::is_object) {
+                e
+            } else {
+                let known = e.ty.clone().unwrap_or(from);
+                self.as_object(&known, e.expr)
+            };
+        }
         if table.is_converted(place) {
             let expr = promote_if_needed(e.expr, e.is_float, true);
             return TypedExpr::float(expr).of_type(&Ty::con(FLOAT));
@@ -420,7 +430,7 @@ impl LowerCtx {
         let mut seen = BTreeSet::new();
         let mut open = vec![ty.clone()];
         while let Some(t) = open.pop() {
-            if t == Ty::con(EXN) || t.head_con() == Some(SEQ) {
+            if t == Ty::con(EXN) || t == Ty::con(OBJ) || t.head_con() == Some(SEQ) {
                 return true;
             }
             if seen.contains(&t) || seen.len() >= MAX_COMPARED_TYPES {
