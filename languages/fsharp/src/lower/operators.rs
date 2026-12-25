@@ -163,7 +163,7 @@ impl LowerCtx {
 
     /// Call the function `name` that the inputs define. It may take fewer parameters than `args`
     /// and return a function.
-    fn call_operator(
+    pub(super) fn call_operator(
         &mut self,
         node: &CstNode,
         name: String,

@@ -483,10 +483,38 @@ module Operators =
     let __byteItem s i =
         if i < 0 || i >= __mimoid_str_len s then __outsideArray () else __mimoid_str_at s i
 
+    /// `a.[start..finish] <- b`, which writes nothing when it stops.
+    let __setSlice a start finish b =
+        let count = finish - start + 1
+        if count > 0 then
+            if start < 0 || start + count > __mimoid_array_len a then
+                __mimoid_throw "Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"
+            else if count > __mimoid_array_len b then
+                __mimoid_throw "Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray')"
+            else
+                // `a` and `b` may be one array, whose items move to higher indexes.
+                let rec go i =
+                    if i >= 0 then
+                        __mimoid_array_set a (start + i) (__mimoid_array_get b i)
+                        go (i - 1)
+                go (count - 1)
+
     let (|>) x f = f x
     let (<|) f x = f x
     let (>>) f g x = g (f x)
     let (<<) f g x = f (g x)
+
+[<AutoOpen>]
+module __Ref =
+    type Ref<'T> =
+        { mutable contents: 'T }
+        member r.Value
+            with get () = r.contents
+            and set v = r.contents <- v
+
+    let ref x = { contents = x }
+    let (!) r = r.contents
+    let (:=) r v = r.contents <- v
 
 module Option =
     let isSome opt =

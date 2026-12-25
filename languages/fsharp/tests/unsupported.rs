@@ -29,13 +29,8 @@ fn expressions_without_a_lowering_are_errors() {
         ("let f () = §{| X = 1 |}", "{| X = 1 |}"),
         ("let f () =\n  §yield 1\n  2", "yield 1"),
         ("let f g =\n  §use x = g ()\n  x", "use x = g ()"),
-        ("let f (r: int ref) = §r := 1", "r := 1"),
         ("let f (s: string) = s§.[1..]", ".[1..]"),
         ("let f (a: int[]) = a§.[^1]", ".[^1]"),
-        (
-            "type R = { mutable X: int }\nlet f (r: R) = §r.X <- 1",
-            "r.X <- 1",
-        ),
         (
             "type I =\n  abstract F: int -> int\n  abstract G: int -> int\n\
              let f () = { §new I with member _.F x = x }",
@@ -73,14 +68,10 @@ fn members_without_a_lowering_are_errors() {
             "a static `let` or `do`",
         ),
         (
-            "§member val X = 0 with get, set",
+            "§static member val X = 0 with get, set",
             "a property with its own storage",
         ),
         ("§abstract F: int -> int", "an abstract member of a class"),
-        (
-            "let mutable x = 0\n  §member _.X with get() = x and set v = x <- v",
-            "the `set` of a property",
-        ),
         (
             "§override _.Equals(other) = true",
             "a definition of equality",

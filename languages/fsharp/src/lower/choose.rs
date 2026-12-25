@@ -6,8 +6,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
-    argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, STRING, UNIT,
+    VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::exact;
@@ -354,6 +354,7 @@ impl LowerCtx {
                 case(TAG_OK, "Ok", &[ok]),
                 case(TAG_ERROR, "Error", &[error]),
             ]),
+            (REF, [item]) => Shape::Cases(vec![self.reference_case(item)?]),
             _ => {
                 let cases = self.env.inference.data.get(con)?.cases_for(&args)?;
                 // A type without constructors is an enumeration, whose values are integers.
@@ -497,6 +498,7 @@ impl LowerCtx {
             .register_fixed(symbol.clone(), *tag, fields.len());
         let bindings: Vec<String> = fields.iter().map(|_| self.fresh.fresh("_f")).collect();
         let body = body(self, &bindings);
+        let (bindings, body) = self.read_cells(symbol, bindings, body);
         FrontendAlt {
             tag: *tag,
             ctor_name: symbol.clone(),
@@ -658,6 +660,7 @@ impl TypedExpr {
         }
         let type_name = self.type_name.or_else(|| match head {
             Ty::Con(c) if c.contains('.') => Some(c.clone()),
+            Ty::Con(c) if c == REF => Some(REF_TYPE.to_owned()),
             _ => None,
         });
         Self {
