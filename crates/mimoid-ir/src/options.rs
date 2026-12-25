@@ -241,6 +241,41 @@ pub enum RtHostEffects {
     Wasi,
 }
 
+/// How a Wasm module evaluates programs that are deeper than the stack (ADR 0301).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WasmStackMode {
+    /// On the stack that the host gives.
+    #[default]
+    Host,
+    /// On the stack of the host, with frames moved to the heap when it gets deep.
+    Heap,
+}
+
+/// When `WasmStackMode::Heap` moves frames (ADR 0301).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WasmSuspendSettings {
+    /// The number of calls that wait for a result at which a function suspends.
+    pub limit: u32,
+    /// Exports the numbers of written frames and bytes.
+    pub count_frames: bool,
+}
+
+impl WasmSuspendSettings {
+    /// In a Web Worker of WebKit, a function with 60 live locals overflowed the stack with a
+    /// limit of 100 and ran with 75. The limit leaves more than twice the room.
+    pub const DEFAULT: Self = Self {
+        limit: 30,
+        count_frames: false,
+    };
+}
+
+impl Default for WasmSuspendSettings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Compilation options for `mimoid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileOptions {
@@ -272,6 +307,11 @@ pub struct CompileOptions {
     /// message to stderr and exits with `MIMOID_EXIT_RUNTIME_ERROR`. Off by default, because it
     /// ends the host process (ADR 0234).
     pub exit_on_runtime_failure: bool,
+    /// Where a single-threaded Wasm module keeps the frames of deep evaluation (ADR 0301).
+    pub wasm_stack: WasmStackMode,
+    /// When frames move to the heap (ADR 0301). For tests; programs keep the default.
+    #[doc(hidden)]
+    pub wasm_suspend: WasmSuspendSettings,
 }
 
 impl Default for CompileOptions {
@@ -294,6 +334,8 @@ impl Default for CompileOptions {
             cycle_settings: crate::cycle_rt::CycleSettings::default(),
             rt_host_effects: RtHostEffects::Import,
             exit_on_runtime_failure: false,
+            wasm_stack: WasmStackMode::Host,
+            wasm_suspend: WasmSuspendSettings::DEFAULT,
         }
     }
 }
@@ -338,6 +380,18 @@ impl CompileOptions {
     #[must_use]
     pub const fn counts_mutable_cells(&self) -> bool {
         self.cycle_settings.refs && self.reclaims_cycles()
+    }
+
+    /// Checks `wasm_stack` (ADR 0301): `Heap` needs a single-threaded Wasm target.
+    pub fn check_wasm_stack(&self) -> Result<(), String> {
+        if self.wasm_stack == WasmStackMode::Heap
+            && (self.target.is_native() || self.concurrency == ConcurrencyMode::MultiThread)
+        {
+            return Err(
+                "--wasm-stack heap needs a single-threaded Wasm target (ADR 0301)".to_owned(),
+            );
+        }
+        Ok(())
     }
 
     /// Checks `run_stack_bytes` (ADR 0182): `0`, or at least 2 MiB and a multiple of 64 KiB.

@@ -36,7 +36,8 @@ pub use mcore::{OptimizationStats, PrimOp, Purity};
 pub use mimoid_ir::{
     AbiCtorSig, AbiFuncSig, AbiManifest, CompileOptions, DEFAULT_HOST_IMPORT_MODULE,
     DEFAULT_RUN_STACK_BYTES, EmitKind, HostDispatchMode, MeteringMode, NativeCodeMetrics,
-    ResourceLimits, RtHostEffects, TailCallMode, TargetTriple, TrapMode,
+    ResourceLimits, RtHostEffects, TailCallMode, TargetTriple, TrapMode, WasmStackMode,
+    WasmSuspendSettings,
 };
 pub use mssa::ConcurrencyMode;
 pub use native::measure_aarch64_text_metrics;
@@ -488,6 +489,8 @@ fn compile_core_program_with_profile(
             "wasm32-wasip2 does not support StaticLib/SharedLib emit modes",
         ));
     }
+    opts.check_wasm_stack()
+        .map_err(|msg| CompileError::new(CompileErrorKind::Unsupported, msg))?;
     opts.check_run_stack_bytes()
         .and_then(|()| opts.check_exit_on_runtime_failure())
         .map_err(|msg| CompileError::new(CompileErrorKind::Validation, msg))?;
@@ -549,7 +552,11 @@ fn compile_core_program_with_profile(
                 .as_mut()
                 .map(|(_, t)| &mut t.analyze_local_allocs_us),
             || {
-                mssa::analyze_local_allocs(&mut ssa, &mut stats);
+                // A function that suspends returns before its cells in the fixed region die
+                // (ADR 0301).
+                if opts.wasm_stack == WasmStackMode::Host {
+                    mssa::analyze_local_allocs(&mut ssa, &mut stats);
+                }
                 mssa::elide_immediate_rc(&mut ssa);
             },
         );
@@ -574,8 +581,7 @@ fn compile_core_program_with_profile(
                 wasm::emit_wasm_with_imports(&ssa, opts, &abi, wasm_imports).map(|b| (b, None))
             }
             TargetTriple::Wasm32Wasip2 => {
-                component::emit_component_with_imports(&ssa, opts.tail_call_mode, wasm_imports)
-                    .map(|b| (b, None))
+                component::emit_component_with_options(&ssa, opts, wasm_imports).map(|b| (b, None))
             }
             TargetTriple::Aarch64AppleDarwin
             | TargetTriple::Aarch64UnknownLinuxGnu

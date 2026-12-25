@@ -4,7 +4,8 @@ use crate::cli::compile_to_host_native_exe;
 use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
-    CompileOptions, EmitKind, TargetTriple, compile_frontend_core, link_frontend_modules,
+    CompileOptions, EmitKind, TargetTriple, WasmStackMode, compile_frontend_core,
+    link_frontend_modules,
 };
 use std::fs;
 use std::io::Read;
@@ -221,6 +222,18 @@ fn run_wasm_and_native_outputs(
     })
 }
 
+/// The default options, with the frames of deep evaluation on the heap when the environment
+/// variable `MIMOID_TEST_WASM_SUSPEND_LIMIT` gives a limit (ADR 0301).
+#[must_use]
+pub fn wasm_stack_options() -> CompileOptions {
+    let mut options = CompileOptions::default();
+    if let Ok(limit) = std::env::var("MIMOID_TEST_WASM_SUSPEND_LIMIT") {
+        options.wasm_stack = WasmStackMode::Heap;
+        options.wasm_suspend.limit = limit.parse().expect("a number as the limit");
+    }
+    options
+}
+
 fn compile_and_run(
     mods: &[FrontendCoreModule],
     raw_bytes: bool,
@@ -243,7 +256,7 @@ fn compile_and_run(
             optimize: options.optimize,
             target: TargetTriple::Wasm32UnknownUnknown,
             emit: EmitKind::StaticLib,
-            ..CompileOptions::default()
+            ..wasm_stack_options()
         },
     )
     .expect("compile to wasm32-unknown-unknown");
@@ -444,7 +457,7 @@ fn run_wasip1(mods: &[FrontendCoreModule], entry: &str) -> std::process::Output 
     let options = CompileOptions {
         optimize: true,
         target: TargetTriple::Wasm32Wasip1,
-        ..CompileOptions::default()
+        ..wasm_stack_options()
     };
     let out = compile_frontend_core(&linked, &options).expect("compile to wasm32-wasip1");
     let thread = std::thread::current();

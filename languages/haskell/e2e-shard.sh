@@ -24,6 +24,8 @@ set -eu
 
 weights='
 adr0182::adr0182_i1_i2_i3_native_run_stack 124
+adr0301::adr0301_i4_no_frame_is_left 110
+adr0301::adr0301_i1_i2_deep_programs_match_ghc 100
 adr0184::adr0184_i8_unsupported_declarations_are_errors 100
 adr0223::adr0223_a1_other_programs_match_ghc_1 92
 adr0300::adr0300_i1_annotations_bring_type_variables_into_scope 90
