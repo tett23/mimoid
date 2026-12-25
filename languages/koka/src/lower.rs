@@ -2334,11 +2334,7 @@ impl LowerCtx {
                         env,
                     );
                 }
-                let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArraySet,
-                    vec![recv.expr, idx_untagged, rhs.expr],
-                )));
+                return self.stop_or_error(no_operation(op_node, ":="));
             }
         }
         self.stop_expression(lhs_pre)
