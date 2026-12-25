@@ -12,3 +12,4 @@
 | Haskell の `print 1` の mcor の大きさ | `main = print 1` の `--emit mcor` の出力の大きさ（バイト）。上限は、変更の前の 13690 の 1.01 倍 | <= | 13826 | `bin/haskell-print-mcor-bytes` | [ADR 0200 A4](adr/0200-add-nonempty-and-foldable1.md) |
 | `Data.Vector` の `map` と `foldl'` の命令数 | 1000 要素の列を作り、`map` し、`foldl'` することを 50 回繰り返す命令数の、リストに対する比（倍） | <= | 1.6 | `bin/adr0206-ratio list` | [ADR 0206 A4](adr/0206-add-haskell-data-vector.md) |
 | `Data.Time.Calendar` を使うプログラムのコンパイルの CPU 時間 | `main = print 1` に対する、CPU 時間の比（倍、5 回の中央値） | <= | 2 | `bin/adr0202-calendar-ratio` | [ADR 0202 A4](adr/0202-add-haskell-data-time-and-data-fixed.md) |
+| `Data.Binary` で書いて読み戻す命令数の伸び | 2,000 個の `(Int, Maybe Int)` に対する、20,000 個の命令数の比（倍）。100,000 個が 8 MB のスタックで終わらないと、計測が失敗する | <= | 12 | `bin/adr0207-ratio` | [ADR 0207 A5、A6](adr/0207-add-haskell-data-binary.md) |
