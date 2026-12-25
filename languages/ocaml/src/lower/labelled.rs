@@ -14,6 +14,7 @@ use mimoid_lang_common::ir::{call_closure, let_in, make_con, unit, var};
 use mimoid_lang_common::labels::{LabelType, ParamLabel, Space};
 use mimoid_lang_common::names::{ModuleEntry, ModulePath, NameKind};
 use mimoid_lang_common::peghs::{CstNode, Pos};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Env = BTreeMap<String, Binding>;
@@ -21,6 +22,8 @@ type Scope = BTreeSet<String>;
 
 /// More type names in a row than this are a cycle.
 const HOPS_MAX: usize = 32;
+/// A type that takes more steps than this is not worth knowing.
+const STEPS_MAX: usize = 4096;
 
 /// The types that the lowering of one file has read, one table for all copies of the context.
 #[derive(Default)]
@@ -50,6 +53,59 @@ impl LabelTable {
 struct Here<'a> {
     ctx: &'a LowerCtx,
     env: &'a Env,
+    /// How many calls of [`Names::settle`] are inside one another, and how many there were in the
+    /// outermost one. The functions of two files may call each other.
+    depth: Cell<usize>,
+    steps: Cell<usize>,
+}
+
+impl<'a> Here<'a> {
+    fn new(ctx: &'a LowerCtx, env: &'a Env) -> Self {
+        let (depth, steps) = (Cell::new(0), Cell::new(0));
+        Self {
+            ctx,
+            env,
+            depth,
+            steps,
+        }
+    }
+
+    fn follow(&self, ty: LabelType) -> LabelType {
+        let mut ty = ty;
+        for _ in 0..HOPS_MAX {
+            ty = match ty {
+                LabelType::Name {
+                    space,
+                    from,
+                    name,
+                    or,
+                } => match self.ctx.named(space, &from, &name) {
+                    Some(found) => found,
+                    None if self.ctx.is_collecting() => {
+                        return LabelType::Name {
+                            space,
+                            from,
+                            name,
+                            or,
+                        };
+                    }
+                    None => *or,
+                },
+                LabelType::Applied(f, args) => {
+                    let sig = Signature::of(&f, self);
+                    match sig.end {
+                        LabelType::Name { .. } | LabelType::Applied(..) => {
+                            return LabelType::Applied(f, args);
+                        }
+                        _ if sig.params.is_empty() => return LabelType::Unknown,
+                        _ => plan(&sig, &args, false).map_or(LabelType::Unknown, |p| p.result),
+                    }
+                }
+                known => return known,
+            };
+        }
+        LabelType::Unknown
+    }
 }
 
 impl Names for Here<'_> {
@@ -88,40 +144,18 @@ impl Names for Here<'_> {
     }
 
     fn settle(&self, ty: LabelType) -> LabelType {
-        let mut ty = ty;
-        for _ in 0..HOPS_MAX {
-            ty = match ty {
-                LabelType::Name {
-                    space,
-                    from,
-                    name,
-                    or,
-                } => match self.ctx.named(space, &from, &name) {
-                    Some(found) => found,
-                    None if self.ctx.is_collecting() => {
-                        return LabelType::Name {
-                            space,
-                            from,
-                            name,
-                            or,
-                        };
-                    }
-                    None => *or,
-                },
-                LabelType::Applied(f, args) => {
-                    let sig = Signature::of(&f, self);
-                    match sig.end {
-                        LabelType::Name { .. } | LabelType::Applied(..) => {
-                            return LabelType::Applied(f, args);
-                        }
-                        _ if sig.params.is_empty() => return LabelType::Unknown,
-                        _ => plan(&sig, &args, false).map_or(LabelType::Unknown, |p| p.result),
-                    }
-                }
-                known => return known,
-            };
+        let depth = self.depth.get();
+        if depth == 0 {
+            self.steps.set(0);
         }
-        LabelType::Unknown
+        self.steps.set(self.steps.get() + 1);
+        if depth >= HOPS_MAX || self.steps.get() > STEPS_MAX {
+            return LabelType::Unknown;
+        }
+        self.depth.set(depth + 1);
+        let settled = self.follow(ty);
+        self.depth.set(depth);
+        settled
     }
 }
 
@@ -198,13 +232,13 @@ impl LowerCtx {
 
     /// Read types where the local variables are `env`.
     pub(super) fn read_labels<T>(&self, env: &Env, read: impl FnOnce(&mut Reader<'_>) -> T) -> T {
-        let here = Here { ctx: self, env };
+        let here = Here::new(self, env);
         read(&mut Reader::new(&here))
     }
 
     fn signature(&self, ty: &LabelType) -> Signature {
         let env = &Env::new();
-        Signature::of(ty, &Here { ctx: self, env })
+        Signature::of(ty, &Here::new(self, env))
     }
 
     fn named(&self, space: Space, from: &[ModulePath], name: &str) -> Option<LabelType> {
@@ -673,7 +707,7 @@ impl LowerCtx {
             return Ok(t);
         }
         let name = function_name(node);
-        let dropped = match fit(&f, &place, &Here { ctx: self, env }) {
+        let dropped = match fit(&f, &place, &Here::new(self, env)) {
             Fit::Same => return Ok(t),
             Fit::WithoutOptional(dropped) => dropped,
             Fit::Lost => return self.lost(node.span.start, name.as_ref(), &f),
@@ -737,7 +771,7 @@ impl LowerCtx {
         env: &Env,
         scope: &Scope,
     ) -> Result<(TypedExpr, TypedExpr), String> {
-        let here = Here { ctx: self, env };
+        let here = Here::new(self, env);
         let name = format!("({op})");
         if matches!(op, "|>" | "@@") && !here.is_redefined(&name) {
             // `apply_operand` checks these.
