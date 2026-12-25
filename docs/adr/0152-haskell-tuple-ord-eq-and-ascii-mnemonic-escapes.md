@@ -1,6 +1,6 @@
 # ADR 0152: 4 要素以上タプルの `Eq` と `Ord` インスタンスおよび ASCII 制御名エスケープの追加
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
