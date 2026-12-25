@@ -1,6 +1,6 @@
 # ADR 0317: F# の範囲、内包、`use`、`**`、型の照合を下ろし、例外に型を持たせる
 
-Status: superseded-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0308-stop-when-no-pattern-matches.md"],"changes":[{"part":"`seq { a .. b }` がリストを作ること","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"replace"},{"part":"5 節の例外の型に `TypeInitializationException` を足すこと","by":["docs/adr/0325-run-fsharp-top-level-expressions-in-order.md"],"kind":"supplement"}]}
+Status: superseded-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0308-stop-when-no-pattern-matches.md"],"changes":[{"part":"`seq { a .. b }` がリストを作ること","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"replace"},{"part":"5 節の例外の型に `TypeInitializationException` を足すこと","by":["docs/adr/0325-run-fsharp-top-level-expressions-in-order.md"],"kind":"supplement"},{"part":"5 節の、ライブラリの例外の型と文面に、今は例外を投げない所を足すこと","by":["docs/adr/0329-stop-silent-differences-in-fsharp-ranges-and-signs.md"],"kind":"supplement"}]}
 
 ## 文脈
 

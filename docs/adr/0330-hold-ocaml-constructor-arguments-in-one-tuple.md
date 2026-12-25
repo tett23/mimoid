@@ -1,6 +1,6 @@
 # ADR 0330: 引数の数で迷う OCaml の構築子を、一つの形にそろえる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0311-share-ocaml-constructors-by-name.md"]}
 
 ## 文脈
 

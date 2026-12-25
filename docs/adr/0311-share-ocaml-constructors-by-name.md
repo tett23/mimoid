@@ -1,6 +1,6 @@
 # ADR 0311: OCaml の構築子とレコードを名前で同じものとみなし、型を調べずに正しく選ぶ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"1 節の、引数 n 個の形と組一つの形の両方があるときの決めかたと誤り（不変条件 I5 の `P (5, 1)` の行を含む）","by":["docs/adr/0330-hold-ocaml-constructor-arguments-in-one-tuple.md"],"kind":"replace"}]
 
 ## 文脈
 

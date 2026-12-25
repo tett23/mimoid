@@ -1,6 +1,6 @@
 # ADR 0329: F# の範囲の外の引数と、行の始めの符号を、.NET と同じに扱う
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0312-follow-each-languages-numbers-and-bounds.md","docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"]}
 
 ## 文脈
 
