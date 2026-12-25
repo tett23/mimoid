@@ -342,7 +342,7 @@ jobs:
             languages/ocaml/lib/stdlib
             languages/ocaml/lib/LICENSE
             languages/ocaml/lib/.fetched-rev
-          key: ${{ runner.os }}-ocaml-lib-5.5.2
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
       - name: Cache Emet stdlib
         if: matrix.lang == 'emet'
         uses: actions/cache@v4
@@ -681,7 +681,7 @@ jobs:
             languages/ocaml/lib/stdlib
             languages/ocaml/lib/LICENSE
             languages/ocaml/lib/.fetched-rev
-          key: ${{ runner.os }}-ocaml-lib-5.5.2
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
       - name: Fetch OCaml stdlib
         # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
         run: sh scripts/fetch-lang-libs.sh ocaml

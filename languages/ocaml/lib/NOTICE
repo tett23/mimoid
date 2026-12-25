@@ -30,8 +30,9 @@ runtime/floats.c (caml_hexstring_of_float) of the same commit. It is under the
 same license, with the copyright notices at its top.
 
 Generated: mimoid-ocaml also embeds languages/ocaml/src/stdlib_meta.bin, a table
-of the names, arities and externals of these modules. It is made from these
-sources and is under the same license.
+of the names, arities and externals of these modules, and of the labels in the
+types of their .mli files. It is made from these sources and is under the same
+license. The .mli files themselves are not embedded.
 
 The release archives hold all the sources that mimoid-ocaml embeds, including
 sys.ml and mimoid_printf.ml, in licenses/ocaml-stdlib/.

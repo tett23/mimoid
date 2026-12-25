@@ -5,6 +5,7 @@
 //! `compile_source` call, so that a reference resolves against the definitions of all inputs.
 
 use crate::infer::Inference;
+use crate::labels::LabelType;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -130,6 +131,8 @@ pub struct ModuleEntry {
     pub ret_types: BTreeMap<String, String>,
     /// Koka `pub import`: unresolved `includes` resolve by unique path-suffix match (ADR 0075).
     pub suffix_includes: bool,
+    /// OCaml: the labels of functions, by the keys of [`Space`](crate::labels::Space) (ADR 0314).
+    pub labels: BTreeMap<String, LabelType>,
 }
 
 impl ModuleEntry {
@@ -146,6 +149,7 @@ impl ModuleEntry {
             type_infos: BTreeMap::new(),
             ret_types: BTreeMap::new(),
             suffix_includes: false,
+            labels: BTreeMap::new(),
         }
     }
 }
@@ -229,6 +233,12 @@ impl NameEnv {
                     }
                 }
                 entry.suffix_includes |= m.suffix_includes;
+                for (k, ty) in &m.labels {
+                    let known = entry.labels.entry(k.clone()).or_insert(LabelType::Unknown);
+                    if *known == LabelType::Unknown {
+                        known.clone_from(ty);
+                    }
+                }
                 *sources += 1;
             }
         }
