@@ -731,6 +731,22 @@ fn unsupported_expression(node: &CstNode) -> String {
     )
 }
 
+/// The class of `C.this`.
+fn qualified_this(sr: &CstNode) -> Option<String> {
+    let text = sr.collect_text();
+    let class = text.trim().strip_suffix("this")?.trim_end();
+    Some(class.strip_suffix('.')?.trim_end().to_owned())
+}
+
+/// The name in the environment for the instance of a class. A class inside the methods of
+/// another captures it as it captures the locals.
+fn this_of(class_sym: &str) -> String {
+    format!(
+        "_this_of_{}",
+        class_sym.rsplit("__").next().unwrap_or(class_sym)
+    )
+}
+
 /// Error message for the left side of an assignment that the lowering does not know.
 fn unsupported_assign_target(node: &CstNode) -> String {
     format!(
@@ -3711,7 +3727,7 @@ impl LowerCtx {
 
     fn build_class_member_env(
         &self,
-        _class_sym: &str,
+        class_sym: &str,
         this_var: &str,
         self_alias: Option<&str>,
         lin: &[String],
@@ -3719,14 +3735,16 @@ impl LowerCtx {
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         scope.insert(this_var.to_owned());
-        env.insert(
-            "this".to_owned(),
-            Binding::Val {
-                var: this_var.to_owned(),
-                is_float: false,
-                is_array: false,
-            },
-        );
+        for name in ["this".to_owned(), this_of(class_sym)] {
+            env.insert(
+                name,
+                Binding::Val {
+                    var: this_var.to_owned(),
+                    is_float: false,
+                    is_array: false,
+                },
+            );
+        }
         if let Some(alias) = self_alias {
             env.insert(
                 alias.to_owned(),
@@ -3819,14 +3837,16 @@ impl LowerCtx {
             let mut scope = BTreeSet::new();
             scope.insert(this_v.clone());
             self.var_classes.insert(this_v.clone(), meta.symbol.clone());
-            env.insert(
-                "this".to_owned(),
-                Binding::Val {
-                    var: this_v.clone(),
-                    is_float: false,
-                    is_array: false,
-                },
-            );
+            for name in ["this".to_owned(), this_of(&meta.symbol)] {
+                env.insert(
+                    name,
+                    Binding::Val {
+                        var: this_v.clone(),
+                        is_float: false,
+                        is_array: false,
+                    },
+                );
+            }
             let mut fbinds = Vec::with_capacity(arity);
             for f in &meta.ctor_params {
                 let fv = self.fresh.fresh(&format!("_{}", clean_sym(&f.name)));
@@ -3921,14 +3941,16 @@ impl LowerCtx {
             let mut scope = BTreeSet::new();
             scope.insert(this_v.clone());
             self.var_classes.insert(this_v.clone(), enum_sym.clone());
-            env.insert(
-                "this".to_owned(),
-                Binding::Val {
-                    var: this_v.clone(),
-                    is_float: false,
-                    is_array: false,
-                },
-            );
+            for name in ["this".to_owned(), this_of(&enum_sym)] {
+                env.insert(
+                    name,
+                    Binding::Val {
+                        var: this_v.clone(),
+                        is_float: false,
+                        is_array: false,
+                    },
+                );
+            }
             let params_info = dd
                 .child_rule("DefParamClauses")
                 .map(extract_def_params)
@@ -4260,7 +4282,8 @@ impl LowerCtx {
             let (mut env, mut scope) =
                 self.build_class_member_env(&meta.symbol, &this_v, self_alias, lin);
             for (k, b) in extra_env {
-                env.insert(k.clone(), b.clone());
+                // A member hides a captured name.
+                env.entry(k.clone()).or_insert_with(|| b.clone());
             }
             self.var_classes.insert(this_v.clone(), meta.symbol.clone());
 
@@ -4492,7 +4515,8 @@ impl LowerCtx {
         let this_v = self.fresh.fresh("_this");
         let (mut env, scope) = self.build_class_member_env(&meta.symbol, &this_v, self_alias, lin);
         for (k, b) in extra_env {
-            env.insert(k.clone(), b.clone());
+            // A member hides a captured name.
+            env.entry(k.clone()).or_insert_with(|| b.clone());
         }
         self.var_classes.insert(this_v.clone(), meta.symbol.clone());
         let prev_cls = self.current_class.replace(meta.symbol.clone());
@@ -5193,25 +5217,8 @@ impl LowerCtx {
                 if has_kw(sr, "super") {
                     return Err(unsupported());
                 }
-                let text = sr.collect_text();
-                if let Some(owner) = text
-                    .trim()
-                    .strip_suffix("this")
-                    .and_then(|t| t.trim_end().strip_suffix('.'))
-                {
-                    // `C.this` is the instance of the class being lowered, or of an outer one.
-                    let (Some(this_v), Some(cls)) =
-                        (self.current_this.clone(), self.current_class.clone())
-                    else {
-                        return Err(unsupported());
-                    };
-                    if !init.is_empty() || cls.rsplit("__").next() != Some(owner.trim()) {
-                        return Err(unsupported());
-                    }
-                    let mut recv = TypedExpr::scalar(var(&this_v));
-                    recv.class_sym = Some(cls);
-                    return self.field_place(recv, field).ok_or_else(unsupported);
-                } else if let Some(base) = sr.child_rule("Id").map(node_id_text)
+                if qualified_this(sr).is_none()
+                    && let Some(base) = sr.child_rule("Id").map(node_id_text)
                     && !env.contains_key(&base)
                     && init
                         .iter()
@@ -5927,6 +5934,7 @@ impl LowerCtx {
                 );
                 cur = Some(TypedExpr::scalar(call));
             } else if sr.child_rule("ClassQualifier").is_none()
+                && qualified_this(sr).is_none()
                 && !has_kw(sr, "this")
                 && !has_kw(sr, "super")
                 && let Some(id) = sr.child_rule("Id").map(node_id_text)
@@ -6278,6 +6286,17 @@ impl LowerCtx {
         }
 
         if let Some(sr) = se0.child_rule("SimpleRef") {
+            if let Some(class) = qualified_this(sr) {
+                // `C.this`: the instance whose method runs, or one around it.
+                let Some(b) = env.get(&this_of(&class)) else {
+                    return Err(unsupported_expression(sr));
+                };
+                let mut this = self.eval_binding(b);
+                if this.class_sym.is_none() {
+                    this.class_sym = self.resolve_class_by_parts(&[class]);
+                }
+                return Ok(this);
+            }
             if has_kw(sr, "this") {
                 if let Some(ref this_v) = self.current_this {
                     return Ok(TypedExpr {
