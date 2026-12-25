@@ -1,0 +1,165 @@
+@@mutable-functions
+(8,False,True)
+[3,1,4,1,5,9,2,6][4,1,5][3,1,4,1,5,9,2][1,4,1,5,9,2,6][3,1][][3,1,4,1,5,9,2,6][2,6][3,1,4,1,5,9,2,6][]
+[3,1,4][1,5,9,2,6][3,1,4,1,5,9,2,6][]
+[1,4][3,1,4,1,5,9,2][1,4,1,5,9,2,6][3,1][9,2,6]
+(False,True,True,True)
+[3,1,4,100,5,9,2,6]
+0
+1
+2
+[7,7,7][100,100,100][0,2,4,6][0,1,4][50,2,4,6]
+[][][][]
+[0,2,4,6][9,2,4,6,1,2][2,4,3]
+[Nothing,Just 0,Just 6,Nothing]
+4
+3
+0
+40
+[-6,76,8,5]
+-6
+76
+8
+5
+(0,-6)
+(1,76)
+(2,8)
+(3,5)
+-6
+76
+8
+5
+(0,-6)
+(1,76)
+(2,8)
+(3,5)
+[5,8,76,-6]
+-83
+-6
+76
+8
+5
+-83
+-6
+76
+8
+5
+83
+[-6,76,8,5]
+-79
+5
+8
+76
+-6
+-79
+5
+8
+76
+-6
+83
+[(3,5),(2,8),(1,76),(0,-6)]
+-449
+(0,-6)
+(1,76)
+(2,8)
+(3,5)
+-449
+449
+[(0,-6),(1,76),(2,8),(3,5)]
+6
+(3,5)
+(2,8)
+(1,76)
+(0,-6)
+6
+-6
+[0,0,8,5]
+[0,0,0,8]
+[1,4,100,5,9,2,6,6]
+[1,4,100,1,4,100,5,9]
+[1,1,4,100,1,4,100,5]
+[1,4,4,100,1,4,100,5]
+[1,4,100,5,1,4,100,5]
+"xx"
+3
+@@permutations
+[[1,2,2,3],[1,2,3,2],[1,3,2,2],[2,1,2,3],[2,1,3,2],[2,2,1,3],[2,2,3,1],[2,3,1,2],[2,3,2,1],[3,1,2,2],[3,2,1,2],[3,2,2,1],[3,2,2,1]]
+[[3,2,1],[3,1,2],[2,3,1],[2,1,3],[1,3,2],[1,2,3],[1,2,3]]
+721
+[[3,2,1],[3,1,2],[2,3,1],[2,1,3],[1,3,2],[1,2,3],[1,2,3]]
+[[1,2,3],[1,3,2],[2,1,3],[2,3,1],[3,1,2],[3,2,1],[3,2,1]]
+([[],[]],[[1],[1]],[[2,1],[1,2],[1,2]])
+@@freeze-copies
+([1,2,3,4,5,6],[1,2,3,4,5,6],[2,30,4],[1,0,0,4,5,6])
+([2,9,6,8,10,12],[7,8,9,4,5,6])
+([100,3,2,4,5,6],[1,2,3,4,5,6])
+"aba"
+(Just "cc",Nothing)
+[[1],[2,2]]
+[-1,2,3,4,5,6]
+@@mutable-errors
+read: index out of bounds (3,3)
+read: index out of bounds (-1,3)
+write: index out of bounds (3,3)
+modify: index out of bounds (7,3)
+modifyM: index out of bounds (7,3)
+swap: index out of bounds (3,3)
+swap: index out of bounds (4,3)
+exchange: index out of bounds (5,3)
+slice: invalid slice (2,2,3)
+slice: invalid slice (1,9223372036854775807,3)
+slice: invalid slice (-1,1,3)
+init: invalid slice (0,-1,0)
+tail: invalid slice (1,-1,0)
+new: negative length -1
+grow: negative length -2
+copy: overlapping vectors
+copy: overlapping vectors
+move: length mismatch
+copy: length mismatch
+new element: Data.Vector.Mutable: uninitialised element. If you are trying to compact a vector, use the 'Data.Vector.force' function to remove uninitialised elements from the underlying array.
+written: no error
+cleared: Data.Vector.Mutable: uninitialised element. If you are trying to compact a vector, use the 'Data.Vector.force' function to remove uninitialised elements from the underlying array.
+@@mutable-laziness
+write: lazy
+modify: lazy
+set: lazy
+replicate: lazy
+generate: lazy
+exchange: lazy
+modifyM: lazy
+foldl: lazy
+foldl': error
+foldr: lazy
+foldr': error
+foldM: lazy
+foldM': error
+modify: lazy
+@@prim-monads
+1
+2
+((),12)
+(3,'l')
+4
+Left "e"
+Just 6
+7
+8
+((),[9])
+((),[10])
+((),[11])
+((),'s',[12])
+((),'s',[13])
+((),'s',[14])
+(15,"")
+16
+17
+18
+19
+20
+'c'
+'b'
+"qq"
+(1,2)
+'p'
+()

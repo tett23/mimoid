@@ -1,0 +1,199 @@
+@@mutable-functions
+import Prelude
+import qualified Data.Vector as V
+import qualified Data.Vector.Mutable as M
+main = do
+  m <- V.thaw (V.fromList [3, 1, 4, 1, 5, 9, 2, 6 :: Int]) :: IO (M.IOVector Int)
+  let look ss = mapM_ (\s -> V.freeze s >>= putStr . show) ss >> putStrLn ""
+  print (M.length m, M.null m, M.null (M.drop 8 m))
+  look [m, M.slice 2 3 m, M.init m, M.tail m, M.take 2 m, M.take (-1) m, M.take 99 m, M.drop 6 m, M.drop (-1) m, M.drop 99 m]
+  let (a, b) = M.splitAt 3 m
+      (c, d) = M.splitAt 99 m
+  look [a, b, c, d]
+  look [M.unsafeSlice 1 2 m, M.unsafeInit m, M.unsafeTail m, M.unsafeTake 2 m, M.unsafeDrop 5 m]
+  print (M.overlaps a b, M.overlaps a m, M.overlaps (M.slice 1 3 m) (M.slice 3 3 m), M.overlaps (M.slice 3 0 m) m)
+  M.write b 0 100
+  look [m]
+  r <- M.replicate 3 7
+  s <- M.replicateM 3 (M.read m 3)
+  t <- M.generate 4 (* 2)
+  u <- M.generateM 3 (\i -> print i >> return (i * i))
+  w <- M.clone t
+  M.write w 0 50
+  look [r, s, t, u, w]
+  sequence [M.replicate (-1) 7, M.replicateM (-1) (M.read m 0), M.generate (-1) id, M.generateM (-1) return] >>= look
+  g <- M.grow t 2
+  M.write g 4 1 >> M.write g 5 2 >> M.write g 0 9
+  h <- M.unsafeGrow (M.slice 1 2 t) 1
+  M.write h 2 3
+  look [t, g, h]
+  mapM (M.readMaybe t) [-1, 0, 3, 4] >>= print
+  M.modify t (+ 1) 1
+  M.modifyM t (\x -> print x >> return (x * 10)) 2
+  M.swap t 0 3
+  M.exchange t 1 77 >>= print
+  M.unsafeModify t negate 0
+  M.unsafeModifyM t (return . subtract 1) 1
+  M.unsafeSwap t 2 2
+  M.unsafeExchange t 3 5 >>= print
+  M.unsafeRead t 2 >>= print
+  M.unsafeWrite t 2 8
+  look [t]
+  M.mapM_ print t >> M.imapM_ (curry print) t
+  M.forM_ t print >> M.iforM_ t (curry print)
+  M.foldl (flip (:)) [] t >>= print
+  M.foldl' (-) 0 t >>= print
+  M.foldM (\x y -> print y >> return (x - y)) 0 t >>= print
+  M.foldM' (\x y -> print y >> return (x + y)) 0 t >>= print
+  M.foldr (:) [] t >>= print
+  M.foldr' (-) 0 t >>= print
+  M.foldrM (\y x -> print y >> return (y - x)) 0 t >>= print
+  M.foldrM' (\y x -> print y >> return (x + y)) 0 t >>= print
+  M.ifoldl (\x i y -> (i, y) : x) [] t >>= print
+  M.ifoldl' (\x i y -> x * i - y) 1 t >>= print
+  M.ifoldM (\x i y -> print (i, y) >> return (x * i - y)) 1 t >>= print
+  M.ifoldM' (\x i y -> return (x * i + y)) 1 t >>= print
+  M.ifoldr (\i y x -> (i, y) : x) [] t >>= print
+  M.ifoldr' (\i y x -> x * i - y) 1 t >>= print
+  M.ifoldrM (\i y x -> print (i, y) >> return (x * i - y)) 1 t >>= print
+  M.ifoldrM' (\i y x -> return (x * i + y)) 1 t >>= print
+  M.set (M.take 2 t) 0
+  look [t]
+  n <- M.new 4
+  M.copy n t
+  M.move (M.drop 1 n) (M.init n)
+  look [n]
+  M.move (M.init m) (M.tail m) >> look [m]
+  M.move (M.drop 3 m) (M.take 5 m) >> look [m]
+  M.move (M.drop 1 m) (M.take 7 m) >> look [m]
+  M.move (M.take 1 m) (M.slice 2 1 m) >> M.move (M.take 2 m) (M.slice 1 2 m) >> look [m]
+  M.unsafeCopy (M.take 3 m) (M.drop 5 m) >> M.unsafeMove (M.take 4 m) (M.drop 4 m) >> look [m]
+  M.unsafeNew 2 >>= \x -> M.set x 'x' >> V.freeze x >>= print
+  M.clear r >> print (M.length r)
+@@permutations
+import Control.Monad.ST
+import qualified Data.Vector as V
+import qualified Data.Vector.Mutable as M
+steps :: (forall s. M.MVector s Int -> ST s Bool) -> [Int] -> [[Int]]
+steps next xs = xs : case step xs of { (True, ys) -> steps next ys; (False, ys) -> [ys] }
+  where step ys = runST (V.thaw (V.fromList ys) >>= \m -> next m >>= \b -> V.freeze m >>= \v -> return (b, V.toList v))
+main = do
+  print (steps M.nextPermutation [1, 2, 2, 3])
+  print (steps M.prevPermutation [3, 2, 1])
+  print (length (steps M.nextPermutation [1 .. 6]))
+  print (steps (M.nextPermutationBy (\a b -> compare b a)) [3, 2, 1])
+  print (steps (M.prevPermutationBy (\a b -> compare b a)) [1, 2, 3])
+  print (steps M.nextPermutation [], steps M.nextPermutation [1], steps M.prevPermutation [2, 1])
+@@freeze-copies
+import Control.Monad.ST
+import qualified Data.Vector as V
+import qualified Data.Vector.Mutable as M
+main = do
+  let v = V.fromList [1 .. 6 :: Int]
+  m <- V.thaw v
+  f <- V.freeze m
+  M.write (M.slice 2 3 m) 0 30
+  g <- V.freeze (M.slice 1 3 m)
+  M.set (M.slice 1 2 m) 0
+  h <- V.freeze m
+  print (v, f, g, h)
+  t <- V.unsafeThaw (V.map (* 2) v)
+  M.write t 1 9
+  V.copy (M.take 3 m) (V.fromList [7, 8, 9])
+  V.unsafeCopy (M.drop 3 m) (V.fromList [4, 5, 6])
+  u <- V.unsafeFreeze t
+  V.unsafeFreeze m >>= \x -> print (u, x)
+  print (V.modify (\k -> M.write k 0 100 >> M.swap k 1 2) v, v)
+  print (V.create (M.replicate 3 'a' >>= \k -> M.write k 1 'b' >> return k))
+  print (V.createT (M.replicate 2 'c' >>= \k -> return (Just k)), V.createT (return Nothing) :: Maybe (V.Vector Int))
+  print (V.createT (M.replicate 1 (1 :: Int) >>= \a -> M.replicate 2 2 >>= \b -> return [a, b]))
+  print (runST (V.thaw v >>= \k -> M.write k 0 (-1) >> V.freeze k))
+@@mutable-errors
+import Control.Exception
+import qualified Data.Vector as V
+import qualified Data.Vector.Mutable as M
+t :: String -> IO a -> IO ()
+t n act = try act >>= putStrLn . ((n ++ ": ") ++) . either (\(ErrorCall s) -> head (lines s)) (const "no error")
+main = do
+  m <- V.thaw (V.fromList [1, 2, 3 :: Int])
+  t "read" (M.read m 3) >> t "read" (M.read m (-1)) >> t "write" (M.write m 3 0) >> t "modify" (M.modify m id 7)
+  t "modifyM" (M.modifyM m return 7) >> t "swap" (M.swap m 0 3) >> t "swap" (M.swap m 4 0) >> t "exchange" (M.exchange m 5 0)
+  t "slice" (evaluate (M.slice 2 2 m)) >> t "slice" (evaluate (M.slice 1 maxBound m)) >> t "slice" (evaluate (M.slice (-1) 1 m))
+  t "init" (evaluate (M.init (M.take 0 m))) >> t "tail" (evaluate (M.tail (M.take 0 m)))
+  t "new" (M.new (-1) :: IO (M.IOVector Int)) >> t "grow" (M.grow m (-2))
+  t "copy" (M.copy m (M.take 2 m)) >> t "copy" (M.copy (M.take 2 m) (M.drop 1 m)) >> t "move" (M.move m (M.take 2 m))
+  t "copy" (V.copy m (V.fromList [1]))
+  n <- M.new 1 :: IO (M.IOVector Int)
+  t "new element" (M.read n 0 >>= evaluate) >> M.write n 0 1 >> t "written" (M.read n 0 >>= evaluate)
+  M.clear n >> t "cleared" (M.read n 0 >>= evaluate)
+@@mutable-laziness
+import Control.Exception
+import qualified Data.Vector as V
+import qualified Data.Vector.Mutable as M
+t :: String -> IO a -> IO ()
+t n act = try (act >>= evaluate) >>= putStrLn . ((n ++ ": ") ++) . either (\(ErrorCall _) -> "error") (const "lazy")
+bad :: Int
+bad = error "bad"
+main = do
+  m <- M.replicate 3 (0 :: Int)
+  t "write" (M.write m 0 bad) >> t "modify" (M.modify m (const bad) 0) >> t "set" (M.set m bad) >> t "replicate" (M.replicate 2 bad)
+  t "generate" (M.generate 2 (const bad)) >> t "exchange" (M.exchange m 1 bad >> return ()) >> t "modifyM" (M.modifyM m (\_ -> return bad) 1)
+  M.set m 1
+  t "foldl" (M.foldl (\_ x -> if x == 1 then bad else 0) 0 m >> return ()) >> t "foldl'" (M.foldl' (\_ _ -> bad) 0 m >> return ())
+  t "foldr" (M.foldr (\_ _ -> bad) 0 m >> return ()) >> t "foldr'" (M.foldr' (\_ _ -> bad) 0 m >> return ())
+  t "foldM" (M.foldM (\_ _ -> return bad) 0 m >> return ()) >> t "foldM'" (M.foldM' (\_ _ -> return bad) 0 m >> return ())
+  t "modify" (evaluate (V.modify (\k -> M.write k 0 bad) (V.fromList [1, 2])) >> return ())
+@@prim-monads
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Control.Monad.Primitive
+import Control.Monad.ST
+import Control.Monad.Trans.Class
+import qualified Control.Monad.Trans.Accum as A
+import qualified Control.Monad.Trans.Cont as C
+import qualified Control.Monad.Trans.Except as E
+import qualified Control.Monad.Trans.Identity as I
+import qualified Control.Monad.Trans.Maybe as Y
+import qualified Control.Monad.Trans.RWS.CPS as RC
+import qualified Control.Monad.Trans.RWS.Lazy as RL
+import qualified Control.Monad.Trans.RWS.Strict as RS
+import qualified Control.Monad.Trans.Reader as R
+import qualified Control.Monad.Trans.Select as Q
+import qualified Control.Monad.Trans.State.Lazy as SL
+import qualified Control.Monad.Trans.State.Strict as SS
+import qualified Control.Monad.Trans.Writer.CPS as WC
+import qualified Control.Monad.Trans.Writer.Lazy as WL
+import qualified Control.Monad.Trans.Writer.Strict as WS
+import Data.IORef
+import qualified Data.Vector as V
+import qualified Data.Vector.Mutable as M
+bump :: PrimMonad m => M.MVector (PrimState m) Int -> m Int
+bump m = M.modify m (+ 1) 0 >> M.read m 0
+main = do
+  m <- M.replicate 1 0
+  bump m >>= print
+  SS.runStateT (bump m >>= \x -> SS.modify (+ x) >> lift (print x)) 10 >>= print
+  SL.runStateT (bump m) 'l' >>= print
+  R.runReaderT (bump m) () >>= print
+  E.runExceptT (bump m >> E.throwE "e" >> bump m) >>= print
+  Y.runMaybeT (bump m) >>= print
+  C.runContT (bump m) print
+  I.runIdentityT (bump m) >>= print
+  WL.runWriterT (bump m >>= \x -> WL.tell [x]) >>= print
+  WS.runWriterT (bump m >>= \x -> WS.tell [x]) >>= print
+  WC.runWriterT (bump m >>= \x -> WC.tell [x]) >>= print
+  RL.runRWST (bump m >>= \x -> RL.tell [x]) 'r' 's' >>= print
+  RS.runRWST (bump m >>= \x -> RS.tell [x]) 'r' 's' >>= print
+  RC.runRWST (bump m >>= \x -> RC.tell [x]) 'r' 's' >>= print
+  A.runAccumT (bump m) "w" >>= print
+  Q.runSelectT (bump m) (\x -> return (x * 2)) >>= print
+  stToPrim (bump m) >>= print
+  R.runReaderT (ioToPrim (bump m)) 'x' >>= print
+  stToIO (primToST (bump m :: IO Int)) >>= print
+  primToIO (primToPrim (I.IdentityT (bump m) :: I.IdentityT IO Int) :: ST RealWorld Int) >>= print
+  r <- newIORef 'a'
+  print (runST (unsafePrimToST (writeIORef r 'b' >> return 'c')))
+  (unsafePrimToPrim (readIORef r) :: IO Char) >>= print
+  unsafePrimToIO (M.replicate 2 'q' >>= V.freeze :: ST s (V.Vector Char)) >>= print
+  print (unsafeInlineST (return 1), unsafeInlineIO (return 2))
+  (primitive (\s -> (# s, 'p' #)) :: IO Char) >>= print
+  (primitive_ (\s -> s) :: IO ()) >>= print
