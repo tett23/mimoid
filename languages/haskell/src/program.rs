@@ -951,7 +951,79 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Tree", include_str!("../lib/Data/Tree.hs")),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
+    (
+        "Control.Monad.Primitive",
+        include_str!("../lib/Control/Monad/Primitive.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Accum",
+        include_str!("../lib/Control/Monad/Primitive/Accum.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Cont",
+        include_str!("../lib/Control/Monad/Primitive/Cont.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Except",
+        include_str!("../lib/Control/Monad/Primitive/Except.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Identity",
+        include_str!("../lib/Control/Monad/Primitive/Identity.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Maybe",
+        include_str!("../lib/Control/Monad/Primitive/Maybe.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Reader",
+        include_str!("../lib/Control/Monad/Primitive/Reader.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Select",
+        include_str!("../lib/Control/Monad/Primitive/Select.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.State",
+        include_str!("../lib/Control/Monad/Primitive/State.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.StrictState",
+        include_str!("../lib/Control/Monad/Primitive/StrictState.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.Writer",
+        include_str!("../lib/Control/Monad/Primitive/Writer.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.StrictWriter",
+        include_str!("../lib/Control/Monad/Primitive/StrictWriter.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.CPSWriter",
+        include_str!("../lib/Control/Monad/Primitive/CPSWriter.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.RWS",
+        include_str!("../lib/Control/Monad/Primitive/RWS.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.StrictRWS",
+        include_str!("../lib/Control/Monad/Primitive/StrictRWS.hs"),
+    ),
+    (
+        "Control.Monad.Primitive.CPSRWS",
+        include_str!("../lib/Control/Monad/Primitive/CPSRWS.hs"),
+    ),
     ("Data.Vector", include_str!("../lib/Data/Vector.hs")),
+    (
+        "Data.Vector.Internal.Boxed",
+        include_str!("../lib/Data/Vector/Internal/Boxed.hs"),
+    ),
+    (
+        "Data.Vector.Mutable",
+        include_str!("../lib/Data/Vector/Mutable.hs"),
+    ),
     ("Data.Version", include_str!("../lib/Data/Version.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
@@ -1803,6 +1875,61 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The instances of `PrimMonad` for the monad transformers (ADR 0206).
+const PRIMITIVE_INSTANCES: &[(&str, &str)] = &[
+    ("Control.Monad.Trans.Accum", "Control.Monad.Primitive.Accum"),
+    ("Control.Monad.Trans.Cont", "Control.Monad.Primitive.Cont"),
+    (
+        "Control.Monad.Trans.Except",
+        "Control.Monad.Primitive.Except",
+    ),
+    (
+        "Control.Monad.Trans.Identity",
+        "Control.Monad.Primitive.Identity",
+    ),
+    ("Control.Monad.Trans.Maybe", "Control.Monad.Primitive.Maybe"),
+    (
+        "Control.Monad.Trans.Reader",
+        "Control.Monad.Primitive.Reader",
+    ),
+    (
+        "Control.Monad.Trans.Select",
+        "Control.Monad.Primitive.Select",
+    ),
+    (
+        "Control.Monad.Trans.State.Lazy",
+        "Control.Monad.Primitive.State",
+    ),
+    (
+        "Control.Monad.Trans.State.Strict",
+        "Control.Monad.Primitive.StrictState",
+    ),
+    (
+        "Control.Monad.Trans.Writer.Lazy",
+        "Control.Monad.Primitive.Writer",
+    ),
+    (
+        "Control.Monad.Trans.Writer.Strict",
+        "Control.Monad.Primitive.StrictWriter",
+    ),
+    (
+        "Control.Monad.Trans.Writer.CPS",
+        "Control.Monad.Primitive.CPSWriter",
+    ),
+    (
+        "Control.Monad.Trans.RWS.Lazy",
+        "Control.Monad.Primitive.RWS",
+    ),
+    (
+        "Control.Monad.Trans.RWS.Strict",
+        "Control.Monad.Primitive.StrictRWS",
+    ),
+    (
+        "Control.Monad.Trans.RWS.CPS",
+        "Control.Monad.Primitive.CPSRWS",
+    ),
+];
+
 /// The class `Read` with its functions, and the instances that are not in the Prelude.
 pub(crate) const READ_MODULE: &str = "GHC.Read";
 
@@ -1848,6 +1975,7 @@ fn may_read(source: &str) -> bool {
 /// module of its type.
 const INSTANCE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
+    ("Control.Monad.Primitive", PRIMITIVE_INSTANCES),
     (READ_MODULE, READ_INSTANCES),
 ];
 

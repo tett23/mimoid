@@ -18,20 +18,30 @@ fn sections(file: &str) -> impl Iterator<Item = (&str, &str)> {
         .map(|s| s.split_once('\n').expect("a header and a body"))
 }
 
-/// Run programs of `boxed.txt` and compare their output with that of GHC.
-fn assert_boxed(names: &[&str]) {
-    let outputs = sections(include_str!("fixtures/vector/boxed.expected"));
+const BOXED: [&str; 2] = [
+    include_str!("fixtures/vector/boxed.txt"),
+    include_str!("fixtures/vector/boxed.expected"),
+];
+const MUTABLE: [&str; 2] = [
+    include_str!("fixtures/vector/mutable.txt"),
+    include_str!("fixtures/vector/mutable.expected"),
+];
+
+/// Run programs of `file` after `change`, and compare their output with that of GHC.
+fn assert_programs(file: [&str; 2], names: &[&str], change: impl Fn(&str) -> String) {
     let mut ran = 0;
-    for ((name, program), (output_name, output)) in
-        sections(include_str!("fixtures/vector/boxed.txt")).zip(outputs)
-    {
+    for ((name, program), (output_name, output)) in sections(file[0]).zip(sections(file[1])) {
         assert_eq!(name, output_name);
         if names.contains(&name) {
-            assert_output(program, output);
+            assert_output(&change(program), output);
             ran += 1;
         }
     }
     assert_eq!(ran, names.len());
+}
+
+fn assert_boxed(names: &[&str]) {
+    assert_programs(BOXED, names, str::to_owned);
 }
 
 fn compile_error(program: &str) -> String {
@@ -53,6 +63,15 @@ fn adr0206_i1_matches_vector() {
     ]);
 }
 
+#[test]
+fn adr0206_i1_mutable_vectors_match_vector() {
+    assert_programs(
+        MUTABLE,
+        &["mutable-functions", "permutations", "prim-monads"],
+        str::to_owned,
+    );
+}
+
 /// Every other function, at least once.
 #[test]
 fn adr0206_i1_all_functions_match_vector() {
@@ -68,6 +87,7 @@ fn adr0206_i1_functions_agree_with_lists() {
 #[test]
 fn adr0206_a2_public_names_have_the_types_of_vector() {
     assert_output(include_str!("fixtures/vector/names.hs"), "names\n");
+    assert_output(include_str!("fixtures/vector/other-names.hs"), "names\n");
 }
 
 /// The names that need `Data.Vector.Generic` or primitive are errors where they are used.
@@ -84,6 +104,7 @@ fn adr0206_i1_missing_names_are_errors() {
 #[test]
 fn adr0206_i2_laziness_of_each_module() {
     assert_boxed(&["boxed-is-lazy", "laziness"]);
+    assert_programs(MUTABLE, &["mutable-laziness"], str::to_owned);
 }
 
 /// A copy of the vector for each `drop` would write 80 GB.
@@ -102,9 +123,16 @@ main = do
     assert_e2e_in_limited_memory(&mods, "(990000,7,900000000,7000)\n");
 }
 
+/// `freeze` and `thaw` copy, and the `unsafe` functions share the array.
+#[test]
+fn adr0206_i4_freeze_copies() {
+    assert_programs(MUTABLE, &["freeze-copies"], str::to_owned);
+}
+
 #[test]
 fn adr0206_i5_error_messages() {
     assert_boxed(&["boxed-errors", "errors"]);
+    assert_programs(MUTABLE, &["mutable-errors"], str::to_owned);
 }
 
 #[test]
