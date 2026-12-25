@@ -6,7 +6,7 @@ use super::{
 };
 use crate::typeck::{
     ARRAY, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
-    argument_of, is_integer, tuple_items,
+    argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::infer::{Place, is_determined, place_of};
@@ -318,6 +318,18 @@ impl LowerCtx {
                 case(TAG_NIL, "Nil", &[]),
                 case(TAG_CONS, "_Cons", &[item, ty]),
             ]),
+            // The items of a set and the pairs of a map are lists in the order of the keys.
+            ("Set", [item]) => Shape::Cases(vec![
+                case(TAG_NIL, "Nil", &[]),
+                case(TAG_CONS, "_Cons", &[item, ty]),
+            ]),
+            ("Map", [key, value]) => {
+                let pair = tuple(vec![(*key).clone(), (*value).clone()]);
+                Shape::Cases(vec![
+                    case(TAG_NIL, "Nil", &[]),
+                    case(TAG_CONS, "_Cons", &[&pair, ty]),
+                ])
+            }
             (OPTION, [item]) => Shape::Cases(vec![
                 case(TAG_NONE, "None", &[]),
                 case(TAG_SOME, "Some", &[item]),
@@ -345,6 +357,15 @@ impl LowerCtx {
                 )
             }
         })
+    }
+
+    /// The tag, the symbol and the types of the items of a tuple type.
+    pub(super) fn tuple_case(&self, ty: &Ty) -> Option<(u32, String, Vec<Ty>)> {
+        tuple_items(ty)?;
+        match self.shape(ty)? {
+            Shape::Cases(cases) => cases.into_iter().next(),
+            _ => None,
+        }
     }
 
     /// Whether `ty` is an enumeration, whose values are integers.
