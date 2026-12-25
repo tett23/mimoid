@@ -2004,6 +2004,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%raise_with_backtrace" => |_, x| throw_expr(a(x, 0)),
         "caml_register_named_value" | "caml_record_backtrace" => |_, _| unit(),
         "caml_backtrace_status" => |_, _| bool_lit(false),
+        // `Fun.protect` asks for it when its function raises.
+        "caml_get_exception_raw_backtrace" => |_, _| p2(P::ArrayNew, int(0), int(0)),
 
         // Group 6: input and output (`runtime/io.c`): the host effect `rt_putstr` for the
         // standard output (ADR 0018), and `rt_hput_bytes` for the standard error (ADR 0279). A channel is its file descriptor.
