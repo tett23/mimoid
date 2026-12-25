@@ -824,12 +824,7 @@ impl Split<'_> {
         }
     }
 
-    fn within(
-        &mut self,
-        e: FrontendExpr,
-        frames: &[Frame],
-        frame: Frame,
-    ) -> Option<FrontendExpr> {
+    fn within(&mut self, e: FrontendExpr, frames: &[Frame], frame: Frame) -> Option<FrontendExpr> {
         let mut frames = frames.to_vec();
         frames.push(frame);
         self.before(e, &mut frames)
