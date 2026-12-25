@@ -1,0 +1,146 @@
+# Declarations of a `newtype`. The form is that of adr0202/programs.txt.
+=== wrong no field
+newtype N = N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype must have exactly one field, but it has 0
+=== wrong empty record
+newtype N = N {}
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype must have exactly one field, but it has 0
+=== wrong two arguments
+newtype N = N Int Int
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype must have exactly one field, but it has 2
+=== wrong two record fields
+newtype N = N {a :: Int, b :: Int}
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype must have exactly one field, but it has 2
+=== wrong two names in one field
+newtype N = N {a, b :: Int}
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype must have exactly one field, but it has 2
+=== wrong infix
+newtype N = Int `N` Int
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype must have exactly one field, but it has 2
+=== wrong strict argument
+newtype N = N !Int
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:15: the field of the constructor 'N' of a newtype cannot have a strictness annotation
+=== wrong strict record field
+newtype N = N {a :: !Int}
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:16: the field of the constructor 'N' of a newtype cannot have a strictness annotation
+=== wrong lazy argument
+{-# LANGUAGE StrictData #-}
+newtype N = N ~Int
+main :: IO ()
+main = print 1
+--- error
+A.hs:2:15: the field of the constructor 'N' of a newtype cannot have a strictness annotation
+=== wrong type variable
+newtype N = forall a. N a
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype cannot have type variables or a context of its own
+=== wrong context
+newtype N a = Show a => N a
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:15: the constructor 'N' of a newtype cannot have type variables or a context of its own
+=== wrong type variable and context
+newtype N = forall a. Show a => N a
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:13: the constructor 'N' of a newtype cannot have type variables or a context of its own
+=== wrong where form without fields
+newtype N where N :: N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:17: the constructor 'N' of a newtype must have exactly one field, but it has 0
+=== wrong where form with an empty record
+newtype N where N :: {} -> N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:17: the constructor 'N' of a newtype must have exactly one field, but it has 0
+=== wrong where form with two arguments
+newtype N where N :: Int -> Int -> N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:17: the constructor 'N' of a newtype must have exactly one field, but it has 2
+=== wrong where form with a strict argument
+newtype N where N :: !Int -> N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:22: the field of the constructor 'N' of a newtype cannot have a strictness annotation
+=== wrong where form with a type variable
+newtype N where N :: a -> N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:17: the constructor 'N' of a newtype cannot have type variables or a context of its own
+=== wrong where form with a context
+newtype N a where N :: Show a => a -> N a
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:19: the constructor 'N' of a newtype cannot have type variables or a context of its own
+=== wrong where form with two constructors
+newtype N where { N :: Int -> N; M :: Int -> N }
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:1: the newtype 'N' must have exactly one constructor, but it has 2
+=== wrong where form with two names
+newtype N where N, M :: Int -> N
+main :: IO ()
+main = print 1
+--- error
+A.hs:1:1: the newtype 'N' must have exactly one constructor, but it has 2
+=== right forms
+newtype A = A Int deriving Show
+newtype B = B {b :: Int} deriving Show
+newtype C a = (:+) a
+newtype D where D :: Int -> D
+newtype E a where E :: a -> E a
+newtype F a where F :: forall b. b -> F b
+newtype G where G :: {g :: Int} -> G
+newtype H = H (forall a. a -> a)
+main :: IO ()
+main = do
+  print (A 1, B 2)
+  case (:+) 'c' of (:+) c -> print c
+  case D 3 of D n -> print n
+  case (E 'e', F 'f') of (E e, F f) -> print (e, f)
+  print (g (G 4))
+  case H id of H i -> print (i 5, i 'h')
+--- output
+(A 1,B {b = 2})
+'c'
+3
+('e','f')
+4
+(5,'h')

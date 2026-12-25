@@ -4721,6 +4721,30 @@ fn gadt_params(name: &str, ctor: &str, arity: usize, r: &CstNode, shown: &Ty) ->
     Ok(args.iter().map(|a| text(a)).collect())
 }
 
+/// The constructor of a `newtype` has one field, without a strictness annotation.
+fn check_newtype_con(cd: &CstNode, cname: &str, arity: usize) -> R<()> {
+    if arity != 1 {
+        return Err(at_place(
+            place(cd),
+            &format!(
+                "the constructor '{cname}' of a newtype must have exactly one field, but it has {arity}"
+            ),
+        ));
+    }
+    let fields = ["FieldDecl", "ArgType"].map(|kind| cd.child_rules(kind));
+    let marked =
+        |f: &&&CstNode| f.child_rule("StrictMark").is_some() || f.child_rule("LazyMark").is_some();
+    match fields.iter().flatten().find(marked) {
+        Some(f) => Err(at_place(
+            place(f),
+            &format!(
+                "the field of the constructor '{cname}' of a newtype cannot have a strictness annotation"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Whether the pattern of a binding is `!p`.
 fn is_strict_binding(pb: &CstNode) -> bool {
     pb.child_rule("FunBindAt")
@@ -6881,6 +6905,16 @@ impl<'p> Infer<'p> {
                 ))
             }
         };
+        let is_newtype = dd.kind == "NewtypeDecl";
+        if is_newtype && siblings.len() != 1 {
+            return Err(at_place(
+                place(dd),
+                &format!(
+                    "the newtype '{name}' must have exactly one constructor, but it has {}",
+                    siblings.len()
+                ),
+            ));
+        }
         for cd in dd.child_rules("ConDef") {
             let cname = cd.child_rule("ConId").map(text).ok_or("bad constructor")?;
             let known = params.len() as u32;
@@ -6987,6 +7021,9 @@ impl<'p> Infer<'p> {
                 self.own_ctor_type_args.insert(name, order);
             }
             let arity = args.len();
+            if is_newtype {
+                check_newtype_con(cd, &cname, arity)?;
+            }
             let scheme = Scheme {
                 ngen: next.get(),
                 preds,
@@ -7005,14 +7042,17 @@ impl<'p> Infer<'p> {
                 scheme,
                 fields: fields.clone(),
                 strict_fields,
-                is_newtype: dd.kind == "NewtypeDecl",
+                is_newtype,
                 arity,
                 is_infix: cd.child_rule(INFIX_CON).is_some(),
                 siblings: siblings.clone(),
             });
             if ctor.is_newtype && ctor.is_existential() {
-                return Err(format!(
-                    "the constructor '{cname}' of a newtype cannot have type variables or a context of its own"
+                return Err(at_place(
+                    place(cd),
+                    &format!(
+                        "the constructor '{cname}' of a newtype cannot have type variables or a context of its own"
+                    ),
                 ));
             }
             for (i, (f, ft)) in fields.iter().zip(&args).enumerate() {
