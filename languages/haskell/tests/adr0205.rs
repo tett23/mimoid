@@ -112,6 +112,12 @@ fn adr0205_i2_boxed_elements_are_lazy() {
     assert_boxed(&["boxed-T2", "laziness"]);
 }
 
+/// These read an element through `(# e #)`, which does not evaluate it (ADR 0292).
+#[test]
+fn adr0205_i2_copied_elements_are_lazy() {
+    assert_boxed(&["copied-laziness"]);
+}
+
 #[test]
 fn adr0205_i3_errors_match_ghc() {
     assert_boxed(&["boxed-out-of-range"]);

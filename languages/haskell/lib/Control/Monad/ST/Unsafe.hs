@@ -12,12 +12,11 @@ module Control.Monad.ST.Unsafe
 
 import GHC.ST (ST (..), runST, unsafeInterleaveST)
 
-prim'runIO :: IO a -> a
-prim'seq :: a -> b -> b
+prim'unsafeCoerce :: a -> b
 
+-- An IO action is a function from the state token to the unevaluated result, as in `ST` (ADR 0292).
 unsafeIOToST :: IO a -> ST s a
-unsafeIOToST m = ST (\s -> let a = prim'runIO m in prim'seq a (# s, a #))
+unsafeIOToST m = ST (prim'unsafeCoerce m)
 
 unsafeSTToIO :: ST s a -> IO a
-unsafeSTToIO st = return () >>= \_ -> return (runST (prim'unsafeCoerce st))
-
+unsafeSTToIO (ST f) = prim'unsafeCoerce f
