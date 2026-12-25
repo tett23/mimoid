@@ -320,9 +320,8 @@ fn adr0318_i1_a1_unused_io_bodies_are_not_processed() {
         let has = |function: &str| {
             let modules = ["Prelude", "GHC__Internal__IO"];
             let is_function = |n: &str| {
-                modules
-                    .iter()
-                    .any(|m| n == format!("{m}__{}", function.replace('\'', "_p")))
+                let is_in = |m: &&str| n.starts_with(&format!("{m}__"));
+                modules.iter().any(is_in) && symbol_name(n) == function
             };
             names.iter().any(|n| is_function(n))
         };
