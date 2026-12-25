@@ -18,7 +18,7 @@ main = do
   terminateProcess sleeper
   _ <- waitForProcess sleeper
   -- The child closes its output long before it ends.
-  (_, Just early, _, ph) <- createProcess (proc "sh" ["-c", "exec >&-; sleep 100"]) { std_out = CreatePipe }
+  (_, Just early, _, ph) <- createProcess (proc "sh" ["-c", "exec >&-; exec sleep 100"]) { std_out = CreatePipe }
   hGetContents' early >>= print
   terminateProcess ph
   waitForProcess ph >>= print
