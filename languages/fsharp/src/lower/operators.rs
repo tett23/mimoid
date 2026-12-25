@@ -6,7 +6,7 @@ use super::choose::library;
 use super::integer::is_exact;
 use super::{
     Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, number, promote_if_needed,
-    tuple_ctor_for_len,
+    sequence_mark, tuple_ctor_for_len,
 };
 use crate::number::Number;
 use crate::typeck::{BIGINT, CHAR, FLOAT, FLOAT32, INT, STRING, core_of, integer_size, is_integer};
@@ -242,7 +242,8 @@ impl LowerCtx {
                     return Err(unsupported(op, ty));
                 }
                 let is_unknown = [&l, &r].iter().all(|e| e.ty.is_none() && !e.is_string);
-                let [l, r] = if is_unknown && !self.is_stdlib_unit {
+                let is_checked = !self.is_stdlib_unit && self.env.has_module(&sequence_mark());
+                let [l, r] = if is_unknown && is_checked {
                     [l, r].map(|e| self.without_sequence(e))
                 } else {
                     [l, r]
