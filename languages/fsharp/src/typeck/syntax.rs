@@ -181,7 +181,7 @@ mod tests {
             assert_eq!(constant(text), Ty::con(ty), "{text}");
         }
         assert_eq!(constant("1.5m"), Ty::Undetermined);
-        assert_eq!(constant("1I"), Ty::Undetermined);
+        assert_eq!(constant("1I"), Ty::Con("bigint".to_owned()));
     }
 
     #[test]
