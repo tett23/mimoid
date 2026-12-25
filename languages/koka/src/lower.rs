@@ -6,6 +6,7 @@ use mimoid::frontend_ir::{
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
+use mimoid_lang_common::early_return;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
@@ -1063,6 +1064,7 @@ impl LowerCtx {
                         }
                         None => self.stop_expression(vd)?.expr,
                     };
+                    let rhs = self.outside_function(rhs)?;
                     self.funcs.push(simple_fn(sym, true, Vec::new(), rhs));
                 }
                 Ok(())
@@ -1174,9 +1176,10 @@ impl LowerCtx {
             def_scope.insert(pv.clone());
             pvars.push(pv);
         }
-        let body = self.lower_expr(e, &def_env, &def_scope)?;
+        let body = self.lower_expr(e, &def_env, &def_scope)?.expr;
+        let body = self.outside_function(body)?;
         self.funcs
-            .push(simple_fn(default_symbol(sym, p), true, pvars, body.expr));
+            .push(simple_fn(default_symbol(sym, p), true, pvars, body));
         Ok(())
     }
 
@@ -1211,6 +1214,7 @@ impl LowerCtx {
             }
             None => self.stop_expression(vd)?.expr,
         };
+        let rhs = self.outside_function(rhs)?;
         self.funcs.push(simple_fn(
             sym,
             true,
@@ -1365,14 +1369,46 @@ impl LowerCtx {
         if let Some(be) = node.child_rule("BodyExpr")
             && let Some(ble) = be.child_rule("BlockExpr")
         {
-            if matches.is_empty() {
-                Ok(self.lower_block_expr(ble, env, scope)?.expr)
+            let body = if matches.is_empty() {
+                self.lower_block_expr(ble, env, scope)?.expr
             } else {
-                self.lower_matched_params(matches, ble, env, scope)
-            }
+                self.lower_matched_params(matches, ble, env, scope)?
+            };
+            self.function_body(body)
         } else {
             Ok(self.stop_expression(node)?.expr)
         }
+    }
+
+    /// The finished body of a function, whose `return`s it takes (ADR 0310). A block that is an
+    /// argument, the rest of the block after `with` and a handler clause are functions too.
+    fn function_body(&mut self, body: FrontendExpr) -> Result<FrontendExpr, String> {
+        match early_return::eliminate(body, &mut self.fresh) {
+            Ok(body) => Ok(body),
+            Err(error) => Ok(self.stop_or_error(error)?.expr),
+        }
+    }
+
+    /// An expression outside a function: a top-level `val`, or a default value.
+    fn outside_function(&mut self, expr: FrontendExpr) -> Result<FrontendExpr, String> {
+        match early_return::misplaced_return(&expr) {
+            None => Ok(expr),
+            Some(error) => Ok(self.stop_or_error(error)?.expr),
+        }
+    }
+
+    /// `return e`. Its value goes to the function, so what is around it gets no type from it.
+    fn lower_return(
+        &mut self,
+        re: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let Some(e) = re.child_rule("Expr") else {
+            return self.stop_expression(re);
+        };
+        let value = self.lower_expr(e, env, scope)?.expr;
+        Ok(TypedExpr::scalar(early_return::early_return(re, value)))
     }
 
     /// Match each `(param, pattern)` in turn, then lower `ble` with the pattern variables.
@@ -1704,10 +1740,8 @@ impl LowerCtx {
                 self.lower_with(ws, env, scope, |cx| cx.lower_block_expr(ble, env, scope))?
             } else if let Some(be) = es.child_rule("BasicExpr") {
                 self.lower_basic_expr(be, env, scope)?
-            } else if let Some(re) = es.child_rule("ReturnExpr")
-                && let Some(e) = re.child_rule("Expr")
-            {
-                self.lower_expr(e, env, scope)?
+            } else if let Some(re) = es.child_rule("ReturnExpr") {
+                self.lower_return(re, env, scope)?
             } else {
                 self.stop_expression(es)?
             };
@@ -1773,7 +1807,8 @@ impl LowerCtx {
             return self.stop_expression(ws);
         }
         self.register_with_ops(ws);
-        let body = body(self)?;
+        let mut body = body(self)?;
+        body.expr = self.function_body(body.expr)?;
         self.wrap_with_stat(ws, body, env, scope)
     }
 
@@ -1826,6 +1861,7 @@ impl LowerCtx {
                 let mut s2 = scope.clone();
                 s2.insert(rv.clone());
                 let re = self.lower_block_expr(ble, &env2, &s2)?.expr;
+                let re = self.function_body(re)?;
                 ret_opt = Some((rv, Box::new(re)));
                 continue;
             }
@@ -1867,6 +1903,7 @@ impl LowerCtx {
                 return self.stop_expression(hop);
             };
             let raw_body = self.lower_block_expr(ble, &env2, &s2)?.expr;
+            let raw_body = self.function_body(raw_body)?;
 
             if op_name.rsplit('/').next() == Some("throw-exn") {
                 exn_handler = Some((params.first().cloned(), raw_body));
@@ -1927,10 +1964,8 @@ impl LowerCtx {
         if let Some(lam) = node.child_rule("Lambda") {
             return self.lower_lambda(lam, env, scope);
         }
-        if let Some(re) = node.child_rule("ReturnExpr")
-            && let Some(e) = re.child_rule("Expr")
-        {
-            return self.lower_expr(e, env, scope);
+        if let Some(re) = node.child_rule("ReturnExpr") {
+            return self.lower_return(re, env, scope);
         }
         if let Some(be) = node.child_rule("BasicExpr") {
             return self.lower_basic_expr(be, env, scope);
@@ -1964,10 +1999,8 @@ impl LowerCtx {
             let cond = self
                 .lower_ntl_expr(ie.child_rule("NtlExpr").unwrap(), env, scope)?
                 .expr;
-            if let Some(re) = ie.child_rule("ReturnExpr")
-                && let Some(e) = re.child_rule("Expr")
-            {
-                let t = self.lower_expr(e, env, scope)?;
+            if let Some(re) = ie.child_rule("ReturnExpr") {
+                let t = self.lower_return(re, env, scope)?;
                 return Ok(TypedExpr {
                     expr: if_else(cond, t.expr, unit()), // checked: no `else`
                     ..t
@@ -2307,7 +2340,9 @@ impl LowerCtx {
             && suffixes[1].kind == "Block"
         {
             let cond = self.lower_block(suffixes[0], env, scope)?.expr;
+            let cond = self.function_body(cond)?;
             let body = self.lower_block(suffixes[1], env, scope)?.expr;
+            let body = self.function_body(body)?;
             return Ok(TypedExpr::scalar(while_loop(cond, body)));
         }
 
@@ -2412,6 +2447,7 @@ impl LowerCtx {
                 self.lower_lambda(l, env, scope)?
             } else {
                 let body = self.lower_block(l, env, scope)?.expr;
+                let body = self.function_body(body)?;
                 TypedExpr::scalar(self.lift_closure(Vec::new(), body, scope))
             });
         }

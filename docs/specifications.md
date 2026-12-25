@@ -2106,6 +2106,9 @@ Koka のフロントエンドは、下ろしかたの無い式、文、パター
 埋め込んだ Koka の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
 パターンは、その枝を調べる所で止まる。
 小数の定数のパターンは、等しい小数にだけ合う。
+Koka の `return e` は、最も内側の関数を `e` の値で終え、残りを動かさない（[ADR 0310](adr/0310-lower-early-returns-as-exits.md)）。
+無名関数、引数の `{ … }`、`while` の条件と本体、`with` の後の部分、ハンドラーの節も、それぞれ一つの関数である。
+関数の外の `return`（最上位の `val` の右辺と、引数の既定の値の中）は、`` <ファイル>:<行>:<列>: unsupported return in this position `` のエラーにする。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
 F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。
