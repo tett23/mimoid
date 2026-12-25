@@ -13,3 +13,5 @@
 | `Data.Vector` の `map` と `foldl'` の命令数 | 1000 要素の列を作り、`map` し、`foldl'` することを 50 回繰り返す命令数の、リストに対する比（倍） | <= | 1.6 | `bin/adr0206-ratio list` | [ADR 0206 A4](adr/0206-add-haskell-data-vector.md) |
 | `Data.Time.Calendar` を使うプログラムのコンパイルの CPU 時間 | `main = print 1` に対する、CPU 時間の比（倍、5 回の中央値） | <= | 2 | `bin/adr0202-calendar-ratio` | [ADR 0202 A4](adr/0202-add-haskell-data-time-and-data-fixed.md) |
 | `Data.Binary` で書いて読み戻す命令数の伸び | 2,000 個の `(Int, Maybe Int)` に対する、20,000 個の命令数の比（倍）。100,000 個が 8 MB のスタックで終わらないと、計測が失敗する | <= | 12 | `bin/adr0207-ratio` | [ADR 0207 A5、A6](adr/0207-add-haskell-data-binary.md) |
+| `Data.Array` を引く命令数 | `Array Int Int` を 22 万回引く命令数の、段 1 の前の作りを写した配列に対する比（倍）。上限は、段 1 の前の 454.2 百万の 1.15 倍を、写した配列の 393.8 百万で割った値 | <= | 1.32 | `bin/adr0205-ratio boxed` | [ADR 0205 A4](adr/0205-add-haskell-arrays.md) |
+| peg-hs の実行時のライブラリの命令数 | JSON を構文解析し、木を CBOR で書く命令数の、`UArray` だけを段 2 の前の作りの写しに替えたものに対する比（倍） | <= | 1.05 | `bin/adr0205-ratio peg-runtime` | [ADR 0205 A5](adr/0205-add-haskell-arrays.md) |
