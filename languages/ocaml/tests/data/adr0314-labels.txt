@@ -1,0 +1,484 @@
+ArrayLabels.length .
+ArrayLabels.get . .
+ArrayLabels.set . . .
+ArrayLabels.make . .
+ArrayLabels.create_float .
+ArrayLabels.init . ~f
+ArrayLabels.make_matrix ~dimx ~dimy .
+ArrayLabels.init_matrix ~dimx ~dimy ~f
+ArrayLabels.append . .
+ArrayLabels.concat .
+ArrayLabels.sub . ~pos ~len
+ArrayLabels.copy .
+ArrayLabels.fill . ~pos ~len .
+ArrayLabels.blit ~src ~src_pos ~dst ~dst_pos ~len
+ArrayLabels.to_list .
+ArrayLabels.of_list .
+ArrayLabels.equal ~eq . .
+ArrayLabels.compare ~cmp . .
+ArrayLabels.iter ~f .
+ArrayLabels.iteri ~f .
+ArrayLabels.map ~f .
+ArrayLabels.map_inplace ~f .
+ArrayLabels.mapi ~f .
+ArrayLabels.mapi_inplace ~f .
+ArrayLabels.fold_left ~f ~init .
+ArrayLabels.fold_left_map ~f ~init .
+ArrayLabels.fold_right ~f . ~init
+ArrayLabels.iter2 ~f . .
+ArrayLabels.map2 ~f . .
+ArrayLabels.for_all ~f .
+ArrayLabels.exists ~f .
+ArrayLabels.for_all2 ~f . .
+ArrayLabels.exists2 ~f . .
+ArrayLabels.mem . ~set
+ArrayLabels.memq . ~set
+ArrayLabels.find_opt ~f .
+ArrayLabels.find_index ~f .
+ArrayLabels.find_map ~f .
+ArrayLabels.find_mapi ~f .
+ArrayLabels.split .
+ArrayLabels.combine . .
+ArrayLabels.sort ~cmp .
+ArrayLabels.stable_sort ~cmp .
+ArrayLabels.stable_sort_sub ~cmp . ~pos ~len
+ArrayLabels.fast_sort ~cmp .
+ArrayLabels.shuffle ~rand .
+ArrayLabels.to_seq .
+ArrayLabels.to_seqi .
+ArrayLabels.of_seq .
+ArrayLabels.unsafe_get . .
+ArrayLabels.unsafe_set . . .
+BytesLabels.length .
+BytesLabels.get . .
+BytesLabels.set . . .
+BytesLabels.create .
+BytesLabels.make . .
+BytesLabels.init . ~f
+BytesLabels.empty
+BytesLabels.copy .
+BytesLabels.of_string .
+BytesLabels.to_string .
+BytesLabels.sub . ~pos ~len
+BytesLabels.sub_string . ~pos ~len
+BytesLabels.extend . ~left ~right
+BytesLabels.fill . ~pos ~len .
+BytesLabels.blit ~src ~src_pos ~dst ~dst_pos ~len
+BytesLabels.blit_string ~src ~src_pos ~dst ~dst_pos ~len
+BytesLabels.concat ~sep .
+BytesLabels.cat . .
+BytesLabels.iter ~f .
+BytesLabels.iteri ~f .
+BytesLabels.map ~f .
+BytesLabels.mapi ~f .
+BytesLabels.fold_left ~f ~init .
+BytesLabels.fold_right ~f . ~init
+BytesLabels.for_all ~f .
+BytesLabels.exists ~f .
+BytesLabels.trim .
+BytesLabels.escaped .
+BytesLabels.index . .
+BytesLabels.index_opt . .
+BytesLabels.rindex . .
+BytesLabels.rindex_opt . .
+BytesLabels.index_from . . .
+BytesLabels.index_from_opt . . .
+BytesLabels.rindex_from . . .
+BytesLabels.rindex_from_opt . . .
+BytesLabels.contains . .
+BytesLabels.contains_from . . .
+BytesLabels.rcontains_from . . .
+BytesLabels.uppercase_ascii .
+BytesLabels.lowercase_ascii .
+BytesLabels.capitalize_ascii .
+BytesLabels.uncapitalize_ascii .
+BytesLabels.compare . .
+BytesLabels.equal . .
+BytesLabels.starts_with ~prefix .
+BytesLabels.ends_with ~suffix .
+BytesLabels.unsafe_to_string .
+BytesLabels.unsafe_of_string .
+BytesLabels.split_on_char ~sep .
+BytesLabels.to_seq .
+BytesLabels.to_seqi .
+BytesLabels.of_seq .
+BytesLabels.get_utf_8_uchar . .
+BytesLabels.set_utf_8_uchar . . .
+BytesLabels.is_valid_utf_8 .
+BytesLabels.get_utf_16be_uchar . .
+BytesLabels.set_utf_16be_uchar . . .
+BytesLabels.is_valid_utf_16be .
+BytesLabels.get_utf_16le_uchar . .
+BytesLabels.set_utf_16le_uchar . . .
+BytesLabels.is_valid_utf_16le .
+BytesLabels.get_uint8 . .
+BytesLabels.get_int8 . .
+BytesLabels.get_uint16_ne . .
+BytesLabels.get_uint16_be . .
+BytesLabels.get_uint16_le . .
+BytesLabels.get_int16_ne . .
+BytesLabels.get_int16_be . .
+BytesLabels.get_int16_le . .
+BytesLabels.get_int32_ne . .
+BytesLabels.get_int32_be . .
+BytesLabels.get_int32_le . .
+BytesLabels.get_int64_ne . .
+BytesLabels.get_int64_be . .
+BytesLabels.get_int64_le . .
+BytesLabels.set_uint8 . . .
+BytesLabels.set_int8 . . .
+BytesLabels.set_uint16_ne . . .
+BytesLabels.set_uint16_be . . .
+BytesLabels.set_uint16_le . . .
+BytesLabels.set_int16_ne . . .
+BytesLabels.set_int16_be . . .
+BytesLabels.set_int16_le . . .
+BytesLabels.set_int32_ne . . .
+BytesLabels.set_int32_be . . .
+BytesLabels.set_int32_le . . .
+BytesLabels.set_int64_ne . . .
+BytesLabels.set_int64_be . . .
+BytesLabels.set_int64_le . . .
+BytesLabels.unsafe_get . .
+BytesLabels.unsafe_set . . .
+BytesLabels.unsafe_blit ~src ~src_pos ~dst ~dst_pos ~len
+BytesLabels.unsafe_blit_string ~src ~src_pos ~dst ~dst_pos ~len
+BytesLabels.unsafe_fill . ~pos ~len .
+BytesLabels.unsafe_escape .
+ListLabels.length .
+ListLabels.compare_lengths . .
+ListLabels.compare_length_with . ~len
+ListLabels.is_empty .
+ListLabels.cons . .
+ListLabels.singleton .
+ListLabels.hd .
+ListLabels.tl .
+ListLabels.nth . .
+ListLabels.nth_opt . .
+ListLabels.rev .
+ListLabels.init ~len ~f
+ListLabels.append . .
+ListLabels.rev_append . .
+ListLabels.concat .
+ListLabels.flatten .
+ListLabels.equal ~eq . .
+ListLabels.compare ~cmp . .
+ListLabels.iter ~f .
+ListLabels.iteri ~f .
+ListLabels.map ~f .
+ListLabels.mapi ~f .
+ListLabels.rev_map ~f .
+ListLabels.filter_map ~f .
+ListLabels.filter_mapi ~f .
+ListLabels.concat_map ~f .
+ListLabels.fold_left_map ~f ~init .
+ListLabels.fold_left ~f ~init .
+ListLabels.fold_right ~f . ~init
+ListLabels.iter2 ~f . .
+ListLabels.map2 ~f . .
+ListLabels.rev_map2 ~f . .
+ListLabels.fold_left2 ~f ~init . .
+ListLabels.fold_right2 ~f . . ~init
+ListLabels.for_all ~f .
+ListLabels.exists ~f .
+ListLabels.for_all2 ~f . .
+ListLabels.exists2 ~f . .
+ListLabels.mem . ~set
+ListLabels.memq . ~set
+ListLabels.find ~f .
+ListLabels.find_opt ~f .
+ListLabels.find_index ~f .
+ListLabels.find_map ~f .
+ListLabels.find_mapi ~f .
+ListLabels.filter ~f .
+ListLabels.find_all ~f .
+ListLabels.filteri ~f .
+ListLabels.take . .
+ListLabels.drop . .
+ListLabels.take_while ~f .
+ListLabels.drop_while ~f .
+ListLabels.partition ~f .
+ListLabels.partition_map ~f .
+ListLabels.assoc . .
+ListLabels.assoc_opt . .
+ListLabels.assq . .
+ListLabels.assq_opt . .
+ListLabels.mem_assoc . ~map
+ListLabels.mem_assq . ~map
+ListLabels.remove_assoc . .
+ListLabels.remove_assq . .
+ListLabels.split .
+ListLabels.split_map ~f .
+ListLabels.combine . .
+ListLabels.sort ~cmp .
+ListLabels.stable_sort ~cmp .
+ListLabels.fast_sort ~cmp .
+ListLabels.sort_uniq ~cmp .
+ListLabels.merge ~cmp . .
+ListLabels.to_seq .
+ListLabels.of_seq .
+StringLabels.make . .
+StringLabels.init . ~f
+StringLabels.empty
+StringLabels.length .
+StringLabels.get . .
+StringLabels.of_char .
+StringLabels.of_bytes .
+StringLabels.to_bytes .
+StringLabels.blit ~src ~src_pos ~dst ~dst_pos ~len
+StringLabels.concat ~sep .
+StringLabels.cat . .
+StringLabels.equal . .
+StringLabels.compare . .
+StringLabels.is_empty .
+StringLabels.starts_with ~prefix .
+StringLabels.ends_with ~suffix .
+StringLabels.includes ~affix .
+StringLabels.contains_from . . .
+StringLabels.rcontains_from . . .
+StringLabels.contains . .
+StringLabels.sub . ~pos ~len
+StringLabels.take_first . .
+StringLabels.take_last . .
+StringLabels.drop_first . .
+StringLabels.drop_last . .
+StringLabels.cut_first . .
+StringLabels.cut_last . .
+StringLabels.take_first_while . .
+StringLabels.take_last_while . .
+StringLabels.drop_first_while . .
+StringLabels.drop_last_while . .
+StringLabels.cut_first_while . .
+StringLabels.cut_last_while . .
+StringLabels.split_first ~sep .
+StringLabels.split_last ~sep .
+StringLabels.split_all ~sep ?drop .
+StringLabels.rsplit_all ~sep ?drop .
+StringLabels.split_on_char ~sep .
+StringLabels.map ~f .
+StringLabels.mapi ~f .
+StringLabels.fold_left ~f ~init .
+StringLabels.fold_right ~f . ~init
+StringLabels.for_all ~f .
+StringLabels.exists ~f .
+StringLabels.trim .
+StringLabels.escaped .
+StringLabels.uppercase_ascii .
+StringLabels.lowercase_ascii .
+StringLabels.capitalize_ascii .
+StringLabels.uncapitalize_ascii .
+StringLabels.iter ~f .
+StringLabels.iteri ~f .
+StringLabels.find_first_index . ?start .
+StringLabels.find_last_index . ?start .
+StringLabels.index_from . . .
+StringLabels.index_from_opt . . .
+StringLabels.rindex_from . . .
+StringLabels.rindex_from_opt . . .
+StringLabels.index . .
+StringLabels.index_opt . .
+StringLabels.rindex . .
+StringLabels.rindex_opt . .
+StringLabels.find_first ~sub ?start .
+StringLabels.find_last ~sub ?start .
+StringLabels.find_all ~sub ~f ?start . .
+StringLabels.rfind_all ~sub ~f ?start . .
+StringLabels.replace_first ~sub ~by ?start .
+StringLabels.replace_last ~sub ~by ?start .
+StringLabels.replace_all ~sub ~by ?start .
+StringLabels.to_seq .
+StringLabels.to_seqi .
+StringLabels.of_seq .
+StringLabels.get_utf_8_uchar . .
+StringLabels.is_valid_utf_8 .
+StringLabels.get_utf_16be_uchar . .
+StringLabels.is_valid_utf_16be .
+StringLabels.get_utf_16le_uchar . .
+StringLabels.is_valid_utf_16le .
+StringLabels.edit_distance ?limit . .
+StringLabels.spellcheck ?max_dist . .
+StringLabels.get_uint8 . .
+StringLabels.get_int8 . .
+StringLabels.get_uint16_ne . .
+StringLabels.get_uint16_be . .
+StringLabels.get_uint16_le . .
+StringLabels.get_int16_ne . .
+StringLabels.get_int16_be . .
+StringLabels.get_int16_le . .
+StringLabels.get_int32_ne . .
+StringLabels.hash .
+StringLabels.seeded_hash . .
+StringLabels.get_int32_be . .
+StringLabels.get_int32_le . .
+StringLabels.get_int64_ne . .
+StringLabels.get_int64_be . .
+StringLabels.get_int64_le . .
+StringLabels.unsafe_get . .
+StringLabels.unsafe_blit ~src ~src_pos ~dst ~dst_pos ~len
+MoreLabels.Hashtbl.create ?random .
+MoreLabels.Hashtbl.clear .
+MoreLabels.Hashtbl.reset .
+MoreLabels.Hashtbl.copy .
+MoreLabels.Hashtbl.add . ~key ~data
+MoreLabels.Hashtbl.find . .
+MoreLabels.Hashtbl.find_opt . .
+MoreLabels.Hashtbl.find_all . .
+MoreLabels.Hashtbl.mem . .
+MoreLabels.Hashtbl.remove . .
+MoreLabels.Hashtbl.find_and_remove . .
+MoreLabels.Hashtbl.replace . ~key ~data
+MoreLabels.Hashtbl.find_and_replace . ~key ~data
+MoreLabels.Hashtbl.iter ~f .
+MoreLabels.Hashtbl.filter_map_inplace ~f .
+MoreLabels.Hashtbl.fold ~f . ~init
+MoreLabels.Hashtbl.length .
+MoreLabels.Hashtbl.randomize .
+MoreLabels.Hashtbl.is_randomized .
+MoreLabels.Hashtbl.rebuild ?random .
+MoreLabels.Hashtbl.stats .
+MoreLabels.Hashtbl.to_seq .
+MoreLabels.Hashtbl.to_seq_keys .
+MoreLabels.Hashtbl.to_seq_values .
+MoreLabels.Hashtbl.add_seq . .
+MoreLabels.Hashtbl.replace_seq . .
+MoreLabels.Hashtbl.of_seq .
+MoreLabels.Hashtbl.hash .
+MoreLabels.Hashtbl.seeded_hash . .
+MoreLabels.Hashtbl.hash_param . . .
+MoreLabels.Hashtbl.seeded_hash_param . . . .
+MoreLabels.Hashtbl.Make.create .
+MoreLabels.Hashtbl.Make.clear .
+MoreLabels.Hashtbl.Make.reset .
+MoreLabels.Hashtbl.Make.copy .
+MoreLabels.Hashtbl.Make.add . ~key ~data
+MoreLabels.Hashtbl.Make.remove . .
+MoreLabels.Hashtbl.Make.find_and_remove . .
+MoreLabels.Hashtbl.Make.find . .
+MoreLabels.Hashtbl.Make.find_opt . .
+MoreLabels.Hashtbl.Make.find_all . .
+MoreLabels.Hashtbl.Make.replace . ~key ~data
+MoreLabels.Hashtbl.Make.find_and_replace . ~key ~data
+MoreLabels.Hashtbl.Make.mem . .
+MoreLabels.Hashtbl.Make.iter ~f .
+MoreLabels.Hashtbl.Make.filter_map_inplace ~f .
+MoreLabels.Hashtbl.Make.fold ~f . ~init
+MoreLabels.Hashtbl.Make.length .
+MoreLabels.Hashtbl.Make.stats .
+MoreLabels.Hashtbl.Make.to_seq .
+MoreLabels.Hashtbl.Make.to_seq_keys .
+MoreLabels.Hashtbl.Make.to_seq_values .
+MoreLabels.Hashtbl.Make.add_seq . .
+MoreLabels.Hashtbl.Make.replace_seq . .
+MoreLabels.Hashtbl.Make.of_seq .
+MoreLabels.Hashtbl.MakeSeeded.create ?random .
+MoreLabels.Hashtbl.MakeSeeded.clear .
+MoreLabels.Hashtbl.MakeSeeded.reset .
+MoreLabels.Hashtbl.MakeSeeded.copy .
+MoreLabels.Hashtbl.MakeSeeded.add . ~key ~data
+MoreLabels.Hashtbl.MakeSeeded.remove . .
+MoreLabels.Hashtbl.MakeSeeded.find_and_remove . .
+MoreLabels.Hashtbl.MakeSeeded.find . .
+MoreLabels.Hashtbl.MakeSeeded.find_opt . .
+MoreLabels.Hashtbl.MakeSeeded.find_all . .
+MoreLabels.Hashtbl.MakeSeeded.replace . ~key ~data
+MoreLabels.Hashtbl.MakeSeeded.find_and_replace . ~key ~data
+MoreLabels.Hashtbl.MakeSeeded.mem . .
+MoreLabels.Hashtbl.MakeSeeded.iter ~f .
+MoreLabels.Hashtbl.MakeSeeded.filter_map_inplace ~f .
+MoreLabels.Hashtbl.MakeSeeded.fold ~f . ~init
+MoreLabels.Hashtbl.MakeSeeded.length .
+MoreLabels.Hashtbl.MakeSeeded.stats .
+MoreLabels.Hashtbl.MakeSeeded.to_seq .
+MoreLabels.Hashtbl.MakeSeeded.to_seq_keys .
+MoreLabels.Hashtbl.MakeSeeded.to_seq_values .
+MoreLabels.Hashtbl.MakeSeeded.add_seq . .
+MoreLabels.Hashtbl.MakeSeeded.replace_seq . .
+MoreLabels.Hashtbl.MakeSeeded.of_seq .
+MoreLabels.Map.Make.empty
+MoreLabels.Map.Make.add ~key ~data .
+MoreLabels.Map.Make.add_to_list ~key ~data .
+MoreLabels.Map.Make.update ~key ~f .
+MoreLabels.Map.Make.singleton . .
+MoreLabels.Map.Make.remove . .
+MoreLabels.Map.Make.merge ~f . .
+MoreLabels.Map.Make.union ~f . .
+MoreLabels.Map.Make.cardinal .
+MoreLabels.Map.Make.bindings .
+MoreLabels.Map.Make.min_binding .
+MoreLabels.Map.Make.min_binding_opt .
+MoreLabels.Map.Make.max_binding .
+MoreLabels.Map.Make.max_binding_opt .
+MoreLabels.Map.Make.choose .
+MoreLabels.Map.Make.choose_opt .
+MoreLabels.Map.Make.find . .
+MoreLabels.Map.Make.find_opt . .
+MoreLabels.Map.Make.find_first ~f .
+MoreLabels.Map.Make.find_first_opt ~f .
+MoreLabels.Map.Make.find_last ~f .
+MoreLabels.Map.Make.find_last_opt ~f .
+MoreLabels.Map.Make.iter ~f .
+MoreLabels.Map.Make.fold ~f . ~init
+MoreLabels.Map.Make.map ~f .
+MoreLabels.Map.Make.mapi ~f .
+MoreLabels.Map.Make.filter ~f .
+MoreLabels.Map.Make.filter_map ~f .
+MoreLabels.Map.Make.partition ~f .
+MoreLabels.Map.Make.split . .
+MoreLabels.Map.Make.is_empty .
+MoreLabels.Map.Make.is_singleton .
+MoreLabels.Map.Make.mem . .
+MoreLabels.Map.Make.equal ~cmp . .
+MoreLabels.Map.Make.compare ~cmp . .
+MoreLabels.Map.Make.for_all ~f .
+MoreLabels.Map.Make.exists ~f .
+MoreLabels.Map.Make.to_list .
+MoreLabels.Map.Make.of_list .
+MoreLabels.Map.Make.to_seq .
+MoreLabels.Map.Make.to_rev_seq .
+MoreLabels.Map.Make.to_seq_from . .
+MoreLabels.Map.Make.add_seq . .
+MoreLabels.Map.Make.of_seq .
+MoreLabels.Set.Make.empty
+MoreLabels.Set.Make.add . .
+MoreLabels.Set.Make.singleton .
+MoreLabels.Set.Make.remove . .
+MoreLabels.Set.Make.union . .
+MoreLabels.Set.Make.inter . .
+MoreLabels.Set.Make.disjoint . .
+MoreLabels.Set.Make.diff . .
+MoreLabels.Set.Make.cardinal .
+MoreLabels.Set.Make.elements .
+MoreLabels.Set.Make.min_elt .
+MoreLabels.Set.Make.min_elt_opt .
+MoreLabels.Set.Make.max_elt .
+MoreLabels.Set.Make.max_elt_opt .
+MoreLabels.Set.Make.choose .
+MoreLabels.Set.Make.choose_opt .
+MoreLabels.Set.Make.find . .
+MoreLabels.Set.Make.find_opt . .
+MoreLabels.Set.Make.find_first ~f .
+MoreLabels.Set.Make.find_first_opt ~f .
+MoreLabels.Set.Make.find_last ~f .
+MoreLabels.Set.Make.find_last_opt ~f .
+MoreLabels.Set.Make.iter ~f .
+MoreLabels.Set.Make.fold ~f . ~init
+MoreLabels.Set.Make.map ~f .
+MoreLabels.Set.Make.filter ~f .
+MoreLabels.Set.Make.filter_map ~f .
+MoreLabels.Set.Make.partition ~f .
+MoreLabels.Set.Make.split . .
+MoreLabels.Set.Make.is_empty .
+MoreLabels.Set.Make.is_singleton .
+MoreLabels.Set.Make.mem . .
+MoreLabels.Set.Make.equal . .
+MoreLabels.Set.Make.compare . .
+MoreLabels.Set.Make.subset . .
+MoreLabels.Set.Make.for_all ~f .
+MoreLabels.Set.Make.exists ~f .
+MoreLabels.Set.Make.to_list .
+MoreLabels.Set.Make.of_list .
+MoreLabels.Set.Make.to_seq_from . .
+MoreLabels.Set.Make.to_seq .
+MoreLabels.Set.Make.to_rev_seq .
+MoreLabels.Set.Make.add_seq . .
+MoreLabels.Set.Make.of_seq .

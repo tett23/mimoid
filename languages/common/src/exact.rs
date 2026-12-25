@@ -5,7 +5,7 @@
 //! exactly when one operand is known to be exact, which `x + 0` with an exact zero literal makes
 //! so, with a fast path on two immediates (root ADR 0185).
 
-use crate::ir::{Fresh, bind, if_else, int, p1, p2, var};
+use crate::ir::{Fresh, bind, float_lit, if_else, int, p1, p2, var};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 
 /// The exact integer `v`.
@@ -175,6 +175,54 @@ pub fn shr(x: FrontendExpr, n: FrontendExpr) -> FrontendExpr {
 pub fn bit_length(x: FrontendExpr) -> FrontendExpr {
     builtin("bit_length", vec![x])
 }
+
+/// The decimal digits of `x`, with `-` for a negative number.
+#[must_use]
+pub fn show(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+    bind(f, x, |_, x| {
+        if_else(
+            is_small(x),
+            p1(P::IntToStr, raw(var(x))),
+            builtin("to_decimal", vec![var(x)]),
+        )
+    })
+}
+
+/// The exact integer of the 64-bit integer `n` without a sign.
+#[must_use]
+pub fn tag_unsigned(f: &mut Fresh, n: FrontendExpr) -> FrontendExpr {
+    bind(f, n, |f, n| {
+        let signed = tag(f, var(n));
+        let high = ex(P::Add, tag(f, var(n)), lit(1 << 64));
+        if_else(p2(P::Lt, var(n), int(0)), high, signed)
+    })
+}
+
+/// The exact integer of the finite `float64` `d`, rounded toward zero.
+#[must_use]
+pub fn truncate(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
+    bind(f, d, |f, d| {
+        bind(f, p1(P::FloatToBits, var(d)), |f, bits| {
+            // From `2^62` on, the number is its significand times a power of two.
+            let exponent = p2(
+                P::Sub,
+                p2(P::BitAnd, p2(P::LShr, var(bits), int(52)), int(0x7ff)),
+                int(1075),
+            );
+            let fraction = p2(P::BitAnd, var(bits), int((1 << 52) - 1));
+            let significand = tag_fit(p2(P::BitOr, fraction, int(1 << 52)));
+            let large = bind(f, shl(significand, exponent), |f, x| {
+                let minus = neg(f, var(x));
+                if_else(p2(P::Lt, var(bits), int(0)), minus, var(x))
+            });
+            let is_small = p2(P::FLt, p1(P::FAbs, var(d)), float_lit(TWO62));
+            if_else(is_small, tag_fit(p1(P::FloatToInt, var(d))), large)
+        })
+    })
+}
+
+/// `2^62` as a `float64`.
+const TWO62: f64 = 4_611_686_018_427_387_904.0;
 
 #[cfg(test)]
 mod tests {

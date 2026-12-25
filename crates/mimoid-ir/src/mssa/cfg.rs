@@ -1147,6 +1147,7 @@ pub(super) const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::ExactFailed => 76,
         PrimOp::FloatToBits => 77,
         PrimOp::BitsToFloat => 78,
+        PrimOp::ArrayUnshare => 79,
     }
 }
 

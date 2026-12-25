@@ -2,8 +2,9 @@
 //! constructors, `record`s, `interface`s and implementations, read from the declarations of
 //! this file and, through the name tables (ADR 0052), of the imported modules.
 
+use super::dependent::TypeFnClause;
 use super::{
-    LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module,
+    LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module, number,
     split_qualified,
 };
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind, qualified_symbol};
@@ -219,8 +220,9 @@ pub(super) fn parse_run_elab_derive(red: &CstNode) -> Option<DeriveSpec> {
     let first = args.first()?;
     let mut targets = Vec::new();
     for sl in first.find_all("StrLit") {
-        let s = extract_str_lit(sl).ok()?;
-        if !s.is_empty() {
+        if let Ok(s) = extract_str_lit(sl)
+            && !s.is_empty()
+        {
             targets.push(s);
         }
     }
@@ -286,6 +288,13 @@ pub(super) struct Tables {
     pub imported_types: BTreeMap<(ModulePath, String), String>,
     /// Imported interfaces: (module, name) -> qualified interface name.
     pub imported_ifaces: BTreeMap<(ModulePath, String), String>,
+    /// The functions of this file that return a type by several clauses, by qualified name.
+    pub type_fns: BTreeMap<String, Vec<TypeFnClause>>,
+    /// The declared types that apply a function of `type_fns`, with the applications kept, by the
+    /// symbol of the function they belong to.
+    pub dependent_types: BTreeMap<String, Ty>,
+    /// Whether reading a type keeps the applications of `type_fns`.
+    pub keep_type_fns: bool,
 }
 
 impl Tables {
@@ -1060,6 +1069,7 @@ impl LowerCtx {
                 }
             }
         }
+        self.read_type_fns(top_decls, &mut t);
         self.cur_ns = self.module_path.clone();
         // A declared type with binders gives the arity: its explicit arguments, not
         // its implicit ones (ADR 0057).
@@ -1842,7 +1852,7 @@ impl LowerCtx {
                 vec!["a"],
                 vec![(":::", vec![a(), Ty::app(Ty::con("List"), a())])],
             ),
-            ("Pair", vec!["a", "b"], vec![("MkPair", vec![a(), b()])]),
+            ("Pair", vec!["a", "b"], vec![("_Tuple2", vec![a(), b()])]),
             ("Unit", vec![], vec![("MkUnit", vec![])]),
             (
                 "Dec",
@@ -1951,7 +1961,72 @@ impl LowerCtx {
             Vec<Constraint>,
             Vec<BuiltinIfaceMethod<'a>>,
         );
+        let num = || {
+            vec![Constraint {
+                iface: "Num".to_owned(),
+                args: vec![ty()],
+            }]
+        };
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
+            (
+                "Interpolation",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![("interpolate", Ty::arrow(ty(), str_ty()), None)],
+            ),
+            (
+                "Num",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![
+                    ("+", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    ("*", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    ("fromInteger", Ty::arrow(Ty::con("Integer"), ty()), None),
+                ],
+            ),
+            (
+                "Neg",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![
+                    ("negate", Ty::arrow(ty(), ty()), None),
+                    ("-", Ty::arrows(vec![ty(), ty()], ty()), None),
+                ],
+            ),
+            (
+                "Abs",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![("abs", Ty::arrow(ty(), ty()), None)],
+            ),
+            (
+                "Fractional",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![
+                    ("/", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    (
+                        "recip",
+                        Ty::arrow(ty(), ty()),
+                        Some("__bd_Fractional_recip"),
+                    ),
+                ],
+            ),
+            (
+                "Integral",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![
+                    ("div", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    ("mod", Ty::arrows(vec![ty(), ty()], ty()), None),
+                ],
+            ),
             (
                 "FromString",
                 vec!["ty"],
@@ -2193,96 +2268,104 @@ impl LowerCtx {
             });
         }
 
-        let prims = [
-            "Int", "Integer", "Double", "String", "Char", "Bool", "Bits8", "Bits16", "Bits32",
-            "Bits64", "Nat", "Ordering",
-        ];
-        if let Some(eq_q) = self.lookup_iface("Eq", t)
-            && t.builtin_ifaces.contains(&eq_q)
-        {
-            for p in prims {
-                t.instances.push(Instance {
-                    iface: eq_q.clone(),
-                    head: vec![Ty::con(p)],
-                    context: Vec::new(),
-                    symbol: format!("__bi_Eq_{p}"),
-                    named: None,
-                });
+        // An implementation of `Monad` holds the other two, so they are there together.
+        let classes = ["Functor", "Applicative", "Monad"];
+        let builtin = classes.map(|class| {
+            self.lookup_iface(class, t)
+                .filter(|q| t.builtin_ifaces.contains(q))
+        });
+        for (class, q) in classes.into_iter().zip(builtin.iter().flatten()) {
+            if builtin.contains(&None) {
+                break;
             }
-            for ctr in ["List", "Maybe"] {
-                t.instances.push(Instance {
-                    iface: eq_q.clone(),
-                    head: vec![Ty::app(Ty::con(ctr), a())],
-                    context: vec![Constraint {
-                        iface: eq_q.clone(),
-                        args: vec![a()],
-                    }],
-                    symbol: format!("__bi_Eq_{ctr}"),
-                    named: None,
-                });
-            }
-        }
-        if let Some(ord_q) = self.lookup_iface("Ord", t)
-            && t.builtin_ifaces.contains(&ord_q)
-        {
-            for p in [
-                "Int", "Integer", "Double", "String", "Char", "Bool", "Nat", "Ordering",
+            for (name, head) in [
+                ("IO", Ty::con("IO")),
+                ("Maybe", Ty::con("Maybe")),
+                ("List", Ty::con("List")),
+                ("Either", Ty::app(Ty::con("Either"), a())),
             ] {
                 t.instances.push(Instance {
-                    iface: ord_q.clone(),
-                    head: vec![Ty::con(p)],
+                    iface: q.clone(),
+                    head: vec![head],
                     context: Vec::new(),
-                    symbol: format!("__bi_Ord_{p}"),
+                    symbol: format!("__bi_{class}_{name}"),
                     named: None,
                 });
             }
         }
-        if let Some(show_q) = self.lookup_iface("Show", t)
-            && t.builtin_ifaces.contains(&show_q)
-        {
-            for p in prims {
+
+        let prims = [
+            "Int", "Integer", "Double", "String", "Char", "Bool", "Int8", "Int16", "Int32",
+            "Int64", "Bits8", "Bits16", "Bits32", "Bits64", "Nat", "Ordering",
+        ];
+        if t.builtin_ifaces.contains("Interpolation") {
+            let imported = self
+                .imports
+                .stdlib
+                .contains("Data.Primitives.Interpolation");
+            let numbers = number::TYPES
+                .iter()
+                .filter(|name| imported && **name != "Double");
+            for name in numbers.chain(&["String"]) {
                 t.instances.push(Instance {
-                    iface: show_q.clone(),
-                    head: vec![Ty::con(p)],
+                    iface: "Interpolation".to_owned(),
+                    head: vec![Ty::con(name)],
                     context: Vec::new(),
-                    symbol: format!("__bi_Show_{p}"),
+                    symbol: format!("__bi_Interpolation_{name}"),
                     named: None,
                 });
             }
-            for ctr in ["List", "Maybe"] {
-                t.instances.push(Instance {
-                    iface: show_q.clone(),
-                    head: vec![Ty::app(Ty::con(ctr), a())],
-                    context: vec![Constraint {
-                        iface: show_q.clone(),
-                        args: vec![a()],
-                    }],
-                    symbol: format!("__bi_Show_{ctr}"),
-                    named: None,
-                });
+        }
+        // An implementation holds that of `Num`, so the interfaces are there together.
+        if number::CLASSES.iter().all(|c| {
+            self.lookup_iface(c, t)
+                .is_some_and(|q| t.builtin_ifaces.contains(&q))
+        }) {
+            let data_nat = self.imports.stdlib.contains("Data.Nat");
+            for class in number::CLASSES {
+                for name in number::TYPES {
+                    if number::implements(class, name, data_nat) {
+                        t.instances.push(Instance {
+                            iface: class.to_owned(),
+                            head: vec![Ty::con(name)],
+                            context: Vec::new(),
+                            symbol: format!("__bi_{class}_{name}"),
+                            named: None,
+                        });
+                    }
+                }
             }
-            for ctr in ["Pair", "Either"] {
+        }
+        for class in ["Eq", "Ord", "Show"] {
+            let Some(q) = self
+                .lookup_iface(class, t)
+                .filter(|q| t.builtin_ifaces.contains(q))
+            else {
+                continue;
+            };
+            let mut heads: Vec<(&str, Vec<Ty>)> = prims.iter().map(|p| (*p, vec![])).collect();
+            heads.extend([
+                ("Unit", vec![]),
+                ("List", vec![a()]),
+                ("Maybe", vec![a()]),
+                ("Pair", vec![a(), b()]),
+                ("Either", vec![a(), b()]),
+            ]);
+            for (name, params) in heads {
                 t.instances.push(Instance {
-                    iface: show_q.clone(),
-                    head: vec![Ty::apps(Ty::con(ctr), vec![a(), b()])],
-                    context: [a(), b()]
+                    iface: q.clone(),
+                    head: vec![Ty::apps(Ty::con(name), params.clone())],
+                    context: params
                         .into_iter()
-                        .map(|v| Constraint {
-                            iface: show_q.clone(),
-                            args: vec![v],
+                        .map(|p| Constraint {
+                            iface: q.clone(),
+                            args: vec![p],
                         })
                         .collect(),
-                    symbol: format!("__bi_Show_{ctr}"),
+                    symbol: format!("__bi_{class}_{name}"),
                     named: None,
                 });
             }
-            t.instances.push(Instance {
-                iface: show_q.clone(),
-                head: vec![Ty::con("Unit")],
-                context: Vec::new(),
-                symbol: "__bi_Show_Unit".to_owned(),
-                named: None,
-            });
         }
     }
 
@@ -2314,6 +2397,16 @@ impl LowerCtx {
     /// A type written in any expression node.
     pub(super) fn read_ty(&mut self, node: &CstNode, t: &Tables) -> Ty {
         self.read_node(node, t, 0)
+    }
+
+    /// A type written in any expression node, where the names of `bound` are variables.
+    pub(super) fn read_type_with(
+        &mut self,
+        node: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> Ty {
+        self.read_node_bound(node, t, 0, bound)
     }
 
     fn read_node(&mut self, node: &CstNode, t: &Tables, depth: usize) -> Ty {
@@ -2579,6 +2672,16 @@ impl LowerCtx {
                     .collect();
                 if let Some(nm) = simple_name(se) {
                     let raw = clean_idr_name(nm);
+                    if t.keep_type_fns
+                        && !bound.contains(&raw)
+                        && let Some(head) = self.type_fn_head(&raw, t)
+                    {
+                        let args = args
+                            .iter()
+                            .map(|a| self.read_node_bound(a, t, depth + 1, bound))
+                            .collect();
+                        return Ty::apps(head, args);
+                    }
                     if !bound.contains(&raw)
                         && let Some(def) = self.lookup_type_def(&raw, t)
                     {

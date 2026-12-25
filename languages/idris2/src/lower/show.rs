@@ -1,12 +1,10 @@
-//! The `show` of the primitive types, lists, pairs and `()`, as Idris 2 prints them, and `cast`
-//! between the primitive types.
+//! The `show` of the primitive types, lists, pairs and `()`, as Idris 2 prints them.
 
-use super::check::Prim;
-use super::{LowerCtx, TAG_CONS, TAG_NIL, TAG_TUPLE2, TAG_TUPLE3, TAG_TUPLE4, TypedExpr};
+use super::{LowerCtx, TAG_CONS, TAG_NIL, TAG_TUPLE2, TypedExpr};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ir::{
-    and, app, bind, bool_lit, call_closure, case_expr, float_lit, if_else, int, let_in, make_con,
-    p1, p2, prim, simple_fn, str_lit, var,
+    and, app, bind, bool_lit, call_closure, case_expr, float_lit, if_else, int, let_in, p1, p2,
+    prim, simple_fn, str_lit, var,
 };
 use mimoid_lang_common::shortest;
 
@@ -58,25 +56,6 @@ impl LowerCtx {
             self.show_double(x.expr)
         } else {
             p1(P::IntToStr, x.expr)
-        }
-    }
-
-    /// `cast` from the type `from` to the type `to`.
-    pub(super) fn lower_cast(
-        &mut self,
-        x: TypedExpr,
-        from: Option<Prim>,
-        to: Option<Prim>,
-    ) -> TypedExpr {
-        let integer = from == Some(Prim::Integer);
-        match to {
-            Some(Prim::Double) if x.is_float => x,
-            Some(Prim::Double) if integer => TypedExpr::float(p1(P::IntToFloat, x.expr)),
-            Some(Prim::String) if x.is_float => TypedExpr::text(self.show_double(x.expr)),
-            Some(Prim::String) if integer => TypedExpr::text(p1(P::IntToStr, x.expr)),
-            Some(Prim::String) => TypedExpr::text(x.expr),
-            _ if x.is_float => TypedExpr::scalar(p1(P::FloatToInt, x.expr)),
-            _ => x,
         }
     }
 
@@ -382,8 +361,7 @@ impl LowerCtx {
         app(name, vec![elem, var(x), str_lit("["), str_lit("")])
     }
 
-    /// `show` of the pair `x` with the `show` closures of its parts. A tuple literal of three
-    /// or four parts is one value, although its type is a pair of a pair.
+    /// `show` of the pair `x` with the `show` closures of its parts.
     pub(super) fn show_pair(
         &mut self,
         x: &str,
@@ -401,25 +379,7 @@ impl LowerCtx {
         };
         case_expr(
             var(x),
-            vec![
-                alt(TAG_TUPLE2, "_Tuple2", &["a", "b"], show(var("b"))),
-                alt(
-                    TAG_TUPLE3,
-                    "_Tuple3",
-                    &["a", "b", "c"],
-                    show(make_con(TAG_TUPLE2, "_Tuple2", vec![var("b"), var("c")])),
-                ),
-                alt(
-                    TAG_TUPLE4,
-                    "_Tuple4",
-                    &["a", "b", "c", "d"],
-                    show(make_con(
-                        TAG_TUPLE3,
-                        "_Tuple3",
-                        vec![var("b"), var("c"), var("d")],
-                    )),
-                ),
-            ],
+            vec![alt(TAG_TUPLE2, "_Tuple2", &["a", "b"], show(var("b")))],
             None,
         )
     }

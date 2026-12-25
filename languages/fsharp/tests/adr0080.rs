@@ -198,16 +198,23 @@ fn adr0080_i6_top_level_do_executes_and_bare_expr_still_errors() {
     let init_mod = r#"module InitMod
 
 do printfn "init"
+
+let mutable count = 1
 "#;
+    // The file with the entry point runs its `do` first, and another file does when one of its
+    // values is read (ADR 0316).
     let main = r#"module Main
+
+do printfn "start"
 
 [<EntryPoint>]
 let main _ =
     printfn "main"
+    printfn "%d" InitMod.count
     0
 "#;
     let mods = compile_all(&[("Main.fs", main), ("InitMod.fs", init_mod)]).expect("compile");
-    assert_e2e_wasm_and_native(&mods, "init\nmain\n");
+    assert_e2e_wasm_and_native(&mods, "start\nmain\ninit\n1\n");
 
     let bare = r#"module Bad
 

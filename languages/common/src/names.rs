@@ -5,6 +5,7 @@
 //! `compile_source` call, so that a reference resolves against the definitions of all inputs.
 
 use crate::infer::Inference;
+use crate::labels::LabelType;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -102,6 +103,10 @@ pub struct TypeMemberExport {
     pub vtable_sym: Option<String>,
     pub vtable_tag: Option<u32>,
     pub vtable_slots: Vec<String>,
+    /// The number of fields that a value of the type holds.
+    pub field_count: usize,
+    /// An assignment to a value of the type changes one place, and not the other copies.
+    pub is_struct: bool,
 }
 
 /// One module of an input file: its full path, the names it defines, the modules whose
@@ -126,6 +131,8 @@ pub struct ModuleEntry {
     pub ret_types: BTreeMap<String, String>,
     /// Koka `pub import`: unresolved `includes` resolve by unique path-suffix match (ADR 0075).
     pub suffix_includes: bool,
+    /// OCaml: the labels of functions, by the keys of [`Space`](crate::labels::Space) (ADR 0314).
+    pub labels: BTreeMap<String, LabelType>,
 }
 
 impl ModuleEntry {
@@ -142,6 +149,7 @@ impl ModuleEntry {
             type_infos: BTreeMap::new(),
             ret_types: BTreeMap::new(),
             suffix_includes: false,
+            labels: BTreeMap::new(),
         }
     }
 }
@@ -204,6 +212,8 @@ impl NameEnv {
                                 cur.ctor_sym.clone_from(&ti.ctor_sym);
                                 cur.ctor_tag = ti.ctor_tag;
                                 cur.ctor_arity = ti.ctor_arity;
+                                cur.field_count = ti.field_count;
+                                cur.is_struct = ti.is_struct;
                             }
                             cur.methods
                                 .extend(ti.methods.iter().map(|(mk, mv)| (mk.clone(), mv.clone())));
@@ -223,6 +233,12 @@ impl NameEnv {
                     }
                 }
                 entry.suffix_includes |= m.suffix_includes;
+                for (k, ty) in &m.labels {
+                    let known = entry.labels.entry(k.clone()).or_insert(LabelType::Unknown);
+                    if *known == LabelType::Unknown {
+                        known.clone_from(ty);
+                    }
+                }
                 *sources += 1;
             }
         }

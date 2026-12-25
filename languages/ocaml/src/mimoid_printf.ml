@@ -17,7 +17,8 @@
    (ADR 0256). [fix_padding], [fix_int_precision], [string_to_caml_string], [transform_int_alt],
    [format_caml_char] and [convert_float] are those of that file, with the string functions
    they need declared here, [escaped] is that of stdlib/bytes.ml, [char_escaped] is that of
-   stdlib/char.ml, and [convert_hex] follows runtime/floats.c. The conversions of a [float] to
+   stdlib/char.ml, and [convert_hex] follows runtime/floats.c. Changed on 2026-12-25: [read_int]
+   follows runtime/ints.c, and [read_float] and [read_hex] follow runtime/floats.c (ADR 0312). The conversions of a [float] to
    decimal digits, which OCaml leaves to the C [printf], were written for mimoid.
    The OCaml frontend of mimoid compares strings and constructors by identity with [=], and
    does not read ['\\b'], so this file avoids both. *)
@@ -35,10 +36,24 @@ external unsafe_chr : int -> char = "%identity"
 external array_make : int -> 'a -> 'a array = "caml_array_make"
 external array_get : 'a array -> int -> 'a = "%array_unsafe_get"
 external array_set : 'a array -> int -> 'a -> unit = "%array_unsafe_set"
-external format_int : string -> int -> string = "caml_format_int"
+(* The conversions of an integer of 64 bits. An [int] goes through [unsigned_int] first. *)
+external format_int : string -> int -> string = "caml_int64_format"
+external unsigned_int : int -> int = "%mimoid_unsigned_int"
 external bits_of_float : float -> int64 = "caml_int64_bits_of_float"
 external int64_shift_right : int64 -> int -> int64 = "%int64_lsr"
 external int64_to_int : int64 -> int = "%int64_to_int"
+external int64_of_int : int -> int64 = "%int64_of_int"
+external int64_neg : int64 -> int64 = "%int64_neg"
+external int64_add : int64 -> int64 -> int64 = "%int64_add"
+external int64_mul : int64 -> int64 -> int64 = "%int64_mul"
+external int64_shift_left : int64 -> int -> int64 = "%int64_lsl"
+external int64_compare : int64 -> int64 -> int = "caml_int_compare"
+external float_of_bits : int64 -> float = "caml_int64_float_of_bits"
+external float_of_integer : int -> float = "%floatofint"
+external float_mul : float -> float -> float = "%mulfloat"
+external float_neg : float -> float = "%negfloat"
+(* The number that the string writes, digits with a point or an exponent. *)
+external read_decimal : string -> float = "%mimoid_read_decimal"
 
 type padty = Left | Right | Zeros
 
@@ -194,9 +209,9 @@ let transform_int_alt s =
   done;
   unsafe_to_string buf
 
-(* Convert an integer to a string. [symb] is one of "duxXo", [sign] is what goes before a
+(* Convert an integer of 64 bits to a string. [symb] is one of "duxXo", [sign] is what goes before a
    number that is not negative: '+', ' ' or '-' for nothing. *)
-let convert_int symb sign alt n =
+let convert_int64 symb sign alt n =
   match symb with
   | 'd' ->
     let str = format_int "%d" n in
@@ -215,9 +230,13 @@ let convert_int symb sign alt n =
     let str = format_int "%o" n in
     if alt && n <> 0 then "0" ^ str else str
 
+(* The same for the 63 bits of an [int]. *)
+let convert_int symb sign alt n =
+  convert_int64 symb sign alt (if symb = 'd' then n else unsigned_int n)
+
 (* The same for the 32 bits of an [int32]. *)
 let convert_int32 symb sign alt n =
-  convert_int symb sign alt (if symb = 'd' then n else n land 0xffffffff)
+  convert_int64 symb sign alt (if symb = 'd' then n else n land 0xffffffff)
 
 (******************************************************************************)
 (* Decimal digits of a [float] *)
@@ -467,3 +486,183 @@ let format_float fmt x =
       else pad_right width str
     | _ -> bad () in
   if at 0 = '%' then flags 1 false false '-' else bad ()
+
+(******************************************************************************)
+(* The numbers that strings write *)
+
+(* The character at [i], or one that no number has. *)
+let char_at s i = if i < string_length s then string_get s i else '?'
+
+let digit_value c =
+  match c with
+  | '0'..'9' -> char_code c - 48
+  | 'a'..'f' -> char_code c - 87
+  | 'A'..'F' -> char_code c - 55
+  | _ -> 99
+
+(* [x > y] for the 64 bits without a sign. *)
+let is_above x y =
+  let flip n = int64_add n 0x8000_0000_0000_0000L in
+  int64_compare (flip x) (flip y) > 0
+
+(* The integer of [bits] bits, whose bits above them are those of the number without a sign
+   where the string has a prefix, or [Failure name]. *)
+let read_int s bits name =
+  let fail () = raise (Failure name) in
+  let len = string_length s in
+  let negative = char_at s 0 = '-' in
+  let start = if negative || char_at s 0 = '+' then 1 else 0 in
+  let prefix = if char_at s start = '0' then char_at s (start + 1) else '?' in
+  let base =
+    match prefix with
+    | 'x' | 'X' -> 16
+    | 'o' | 'O' -> 8
+    | 'b' | 'B' -> 2
+    | _ -> 10 in
+  let has_prefix = base <> 10 || prefix = 'u' || prefix = 'U' in
+  let start = if has_prefix then start + 2 else start in
+  (* The largest number that has room for one more digit. *)
+  let largest =
+    match base with
+    | 16 -> 0x0fff_ffff_ffff_ffffL
+    | 8 -> 0x1fff_ffff_ffff_ffffL
+    | 2 -> 0x7fff_ffff_ffff_ffffL
+    | _ -> 0x1999_9999_9999_9999L in
+  let rec go i n =
+    if i >= len then n
+    else
+      let c = string_get s i in
+      if c = '_' then go (i + 1) n
+      else begin
+        let d = digit_value c in
+        if d >= base || is_above n largest then fail ()
+        else begin
+          let digit = int64_of_int d in
+          let next = int64_add (int64_mul n (int64_of_int base)) digit in
+          if is_above digit next then fail () else go (i + 1) next
+        end
+      end in
+  if digit_value (char_at s start) >= base then fail ()
+  else begin
+    let n = go start 0L in
+    let half = int64_shift_left 1L (bits - 1) in
+    let last =
+      if has_prefix then int64_add (int64_add half half) (-1L)
+      else if negative then half
+      else int64_add half (-1L) in
+    if is_above n last then fail ()
+    else if negative then int64_neg n
+    else n
+  end
+
+let without_underscores s =
+  let len = string_length s in
+  let res = bytes_create len in
+  let n = ref 0 in
+  for i = 0 to len - 1 do
+    let c = string_get s i in
+    if c <> '_' then begin
+      bytes_set res !n c;
+      n := !n + 1
+    end
+  done;
+  string_sub (unsafe_to_string res) 0 !n
+
+let float_failure () = raise (Failure "float_of_string")
+
+(* [2 ^ n] for a normal number *)
+let power_of_two n = float_of_bits (int64_shift_left (int64_of_int (n + 1023)) 52)
+
+(* [x * 2 ^ e], rounded once, for [x] that is [0] or from [1] to [2 ^ 60] *)
+let rec scaled x e =
+  if e > 1023 then scaled_up (float_mul x (power_of_two 1023)) (e - 1023)
+  else if e >= -1022 then float_mul x (power_of_two e)
+  else if e < -1982 then float_mul x 0.0
+  else float_mul (float_mul x (power_of_two (-960))) (power_of_two (e + 960))
+
+and scaled_up x e = float_mul x (power_of_two (if e > 1023 then 1023 else e))
+
+(* The digits of an exponent from [i] to the end of [s]. A large one stays large. *)
+let read_exponent s i =
+  let len = string_length s in
+  let negative = char_at s i = '-' in
+  let i = if negative || char_at s i = '+' then i + 1 else i in
+  let rec go i n =
+    if i >= len then n
+    else begin
+      let d = digit_value (string_get s i) in
+      if d > 9 then float_failure ()
+      else go (i + 1) (if n > 100_000_000 then n else n * 10 + d)
+    end in
+  if i >= len then float_failure ()
+  else begin
+    let n = go i 0 in
+    if negative then - n else n
+  end
+
+(* A hexadecimal number from [i] to the end of [s]: the first 15 digits, whose last bit is set
+   when a digit after them is not zero, go to the nearest number. [point] is the number of the
+   digits before the point, or [-1]. *)
+let read_hex s i =
+  let len = string_length s in
+  let rec go i digits kept m dropped point =
+    let c = if i < len then string_get s i else 'p' in
+    if c = '.' then
+      if point >= 0 then float_failure () else go (i + 1) digits kept m dropped digits
+    else if c = 'p' || c = 'P' then begin
+      let e = if i < len then read_exponent s (i + 1) else 0 in
+      let e = if point >= 0 then e - 4 * (digits - point) else e in
+      if digits = 0 then float_failure () else scaled (float_of_integer m) (e + 4 * dropped)
+    end else begin
+      let d = digit_value c in
+      if d > 15 then float_failure ()
+      else if m = 0 && d = 0 then go (i + 1) (digits + 1) kept m dropped point
+      else if kept < 15 then go (i + 1) (digits + 1) (kept + 1) (m * 16 + d) dropped point
+      else go (i + 1) (digits + 1) kept (if d = 0 then m else m lor 1) (dropped + 1) point
+    end in
+  go i 0 0 0 0 (-1)
+
+(* A decimal number from [i] to the end of [s] *)
+let read_plain s i =
+  let len = string_length s in
+  let rec skip i = if digit_value (char_at s i) <= 9 then skip (i + 1) else i in
+  let whole = skip i in
+  let last = if char_at s whole = '.' then skip (whole + 1) else whole in
+  let digits = last - i - (if last > whole then 1 else 0) in
+  if digits = 0 then float_failure ()
+  else if last = len then read_decimal (string_sub s i (len - i) ^ "e0")
+  else
+    match string_get s last with
+    | 'e' | 'E' ->
+      let e = read_exponent s (last + 1) in
+      read_decimal (string_sub s i (last - i) ^ "e" ^ format_int "%d" e)
+    | _ -> float_failure ()
+
+let lower_case s i =
+  let len = string_length s - i in
+  let res = bytes_create len in
+  for k = 0 to len - 1 do
+    let c = string_get s (i + k) in
+    bytes_set res k
+      (match c with 'A'..'Z' -> unsafe_chr (char_code c + 32) | _ -> c)
+  done;
+  unsafe_to_string res
+
+let read_float s =
+  let s = without_underscores s in
+  let rec skip i =
+    match char_at s i with
+    | ' ' | '\t' | '\n' | '\011' | '\012' | '\r' -> skip (i + 1)
+    | _ -> i in
+  let i = skip 0 in
+  let negative = char_at s i = '-' in
+  let i = if negative || char_at s i = '+' then i + 1 else i in
+  let x =
+    match lower_case s i with
+    | "nan" -> float_of_bits 0x7ff8_0000_0000_0000L
+    | "inf" | "infinity" -> float_of_bits 0x7ff0_0000_0000_0000L
+    | _ ->
+      if char_at s i = '0' && (char_at s (i + 1) = 'x' || char_at s (i + 1) = 'X')
+      then read_hex s (i + 2)
+      else read_plain s i in
+  if negative then float_neg x else x

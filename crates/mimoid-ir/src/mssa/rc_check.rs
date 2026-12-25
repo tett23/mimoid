@@ -77,6 +77,10 @@ pub fn check_reuse_windows(program: &SsaProgram) -> Vec<String> {
                     op: PrimOp::ArrayNew,
                     ..
                 }
+                | SsaInst::UnOp {
+                    op: PrimOp::ArrayUnshare,
+                    ..
+                }
         )
     };
     let mut errors = Vec::new();

@@ -6,16 +6,18 @@
 //! here; the program stops instead.
 
 use super::choose::{Case, Relation};
+use super::integer::{is_exact, is_unsigned_64};
 use super::operators::undetermined;
 use super::{
     LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_VALUE_NONE,
     TAG_VALUE_SOME, TypedExpr,
 };
 use crate::typeck::{
-    ARRAY, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
-    argument_of, is_integer, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, STRING, UNIT,
+    VALUE_OPTION, argument_of, is_integer, tuple,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::Display;
 use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, if_else, int, let_in, make_con, p1, p2, simple_fn, str_lit,
@@ -96,6 +98,7 @@ fn dotnet_name(ty: &Ty) -> Option<String> {
         STRING => "String",
         FLOAT => "Double",
         FLOAT32 => "Single",
+        BIGINT => "Numerics.BigInteger",
         con => integer_names(con)?.1,
     };
     Some(format!("System.{name}"))
@@ -183,7 +186,7 @@ impl LowerCtx {
             (name.to_owned(), (tag, name.to_owned(), fields))
         };
         Some(match (con.as_str(), args.as_slice()) {
-            (UNIT | BOOL | CHAR | STRING | FLOAT, []) => Layout::Word,
+            (UNIT | BOOL | CHAR | STRING | FLOAT | BIGINT, []) => Layout::Word,
             (c, []) if is_integer(ty) && integer_names(c).is_some() => Layout::Word,
             (ARRAY, &[item]) => Layout::Array(item.clone()),
             (LIST, &[item]) => Layout::List(item.clone()),
@@ -201,6 +204,9 @@ impl LowerCtx {
                 case(TAG_OK, "Ok", &[ok]),
                 case(TAG_ERROR, "Error", &[error]),
             ]),
+            (REF, &[item]) => {
+                Layout::Record(self.reference_case(item)?, vec!["contents".to_owned()])
+            }
             _ => {
                 let data = self.env.inference.data.get(con)?;
                 let cases = data.cases_for(&args)?;
@@ -255,8 +261,13 @@ impl LowerCtx {
         match self.layout(ty).ok_or_else(unknown)? {
             Layout::Word => Ok(()),
             Layout::Array(_) => dotnet_name(ty).map(drop).ok_or_else(unknown),
-            // The library has no text for the values of `Result`.
-            _ if self.display(ty).has_own_text || ty.head_con() == Some(RESULT) => Err(unknown()),
+            // The library has no text for the values of `Result`, and `ToString` of a reference is
+            // the name of its type.
+            _ if self.display(ty).has_own_text
+                || [RESULT, REF].iter().any(|c| ty.head_con() == Some(c)) =>
+            {
+                Err(unknown())
+            }
             Layout::Union(_) if !is_option(ty) => self.check_layout(operation, true, ty),
             Layout::Record(..) => self.check_layout(operation, true, ty),
             layout => layout
@@ -271,6 +282,21 @@ impl LowerCtx {
             .borrow_mut()
             .register_fixed(symbol.clone(), *tag, fields.len());
         fields.iter().map(|_| self.fresh.fresh("_f")).collect()
+    }
+
+    fn shown_alternative(
+        &mut self,
+        (tag, ctor_name, _): Case,
+        bindings: Vec<String>,
+        body: FrontendExpr,
+    ) -> FrontendAlt {
+        let (bindings, body) = self.read_cells(&ctor_name, bindings, body);
+        FrontendAlt {
+            tag,
+            ctor_name,
+            bindings,
+            body,
+        }
     }
 
     /// `ToString` of `x`, whose type `check_plain` accepts.
@@ -294,7 +320,7 @@ impl LowerCtx {
                     text = append(text, self.plain(part, "", var(name)));
                 }
                 let body = append(text, str_lit(")"));
-                case_expr(x, vec![alternative(case, bindings, body)], None)
+                case_expr(x, vec![self.shown_alternative(case, bindings, body)], None)
             }
             Some(Layout::Union(cases)) if is_option(ty) => {
                 let is_value = ty.head_con() == Some(VALUE_OPTION);
@@ -313,7 +339,7 @@ impl LowerCtx {
                             }
                             _ => str_lit(if is_value { name.as_str() } else { null }),
                         };
-                        alternative(case, bindings, body)
+                        self.shown_alternative(case, bindings, body)
                     })
                     .collect();
                 case_expr(x, alts, None)
@@ -338,7 +364,7 @@ impl LowerCtx {
     fn plain_items(&mut self, first: &str, ty: &Ty, item: &Ty, xs: FrontendExpr) -> FrontendExpr {
         let f = self.type_function(Relation::Plain, ty, |ctx, name| {
             let [xs, text, left] = ["_xs", "_text", "_left"].map(|n| ctx.fresh.fresh(n));
-            let nil = alternative(
+            let nil = ctx.shown_alternative(
                 (TAG_NIL, "Nil".to_owned(), Vec::new()),
                 Vec::new(),
                 append(var(&text), str_lit("]")),
@@ -353,15 +379,18 @@ impl LowerCtx {
             let next = app(name, vec![var(&bindings[1]), longer, fewer]);
             let cut = append(var(&text), str_lit("; ... ]"));
             let body = if_else(is(0), cut, next);
-            let alts = vec![nil, alternative(cons, bindings, body)];
+            let alts = vec![nil, ctx.shown_alternative(cons, bindings, body)];
             let body = case_expr(var(&xs), alts, None);
             simple_fn(name, false, vec![xs, text, left], body)
         });
         app(f, vec![xs, str_lit(first), int(SHOWN_ITEMS)])
     }
 
-    fn integer(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
-        if !matches!(ty.head_con(), Some("uint64" | "unativeint")) {
+    pub(super) fn integer(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        if is_exact(ty) {
+            return exact::show(&mut self.fresh, x);
+        }
+        if !is_unsigned_64(ty) {
             return p1(P::IntToStr, x);
         }
         let name = self.runtime("unsigned", |ctx, name| {
@@ -465,7 +494,11 @@ impl LowerCtx {
         );
         let bindings = self.bindings(&pair);
         let body = body(self, &bindings[0], &bindings[1]);
-        case_expr(lines, vec![alternative(pair, bindings, body)], None)
+        case_expr(
+            lines,
+            vec![self.shown_alternative(pair, bindings, body)],
+            None,
+        )
     }
 
     /// `lines` with `s` after them.
@@ -568,7 +601,11 @@ impl LowerCtx {
             Some(Layout::Tuple(case)) => {
                 let bindings = self.bindings(&case);
                 let body = self.items(&case.2, &bindings, var(lines));
-                case_expr(var(x), vec![alternative(case, bindings, body)], None)
+                case_expr(
+                    var(x),
+                    vec![self.shown_alternative(case, bindings, body)],
+                    None,
+                )
             }
             Some(Layout::Record(case, names)) => {
                 let bindings = self.bindings(&case);
@@ -585,7 +622,11 @@ impl LowerCtx {
                 let of_start = self.with_lines(var(&start), |_, _, column| var(column));
                 let body = let_in(column, of_start, body);
                 let body = let_in(start, self.write(var(lines), str_lit("{ ")), body);
-                case_expr(var(x), vec![alternative(case, bindings, body)], None)
+                case_expr(
+                    var(x),
+                    vec![self.shown_alternative(case, bindings, body)],
+                    None,
+                )
             }
             Some(Layout::Union(cases)) => {
                 let alts = cases
@@ -593,7 +634,7 @@ impl LowerCtx {
                     .map(|(name, case)| {
                         let bindings = self.bindings(&case);
                         let body = self.case_body(&name, &case.2, &bindings, [n, lines]);
-                        alternative(case, bindings, body)
+                        self.shown_alternative(case, bindings, body)
                     })
                     .collect();
                 case_expr(var(x), alts, None)
@@ -614,7 +655,7 @@ impl LowerCtx {
         let is = |count| p2(P::Eq, var(n), int(count));
         let end = if_else(is(0), str_lit("[]"), str_lit("]"));
         let end = self.write(var(lines), end);
-        let nil = alternative((TAG_NIL, "Nil".to_owned(), Vec::new()), Vec::new(), end);
+        let nil = self.shown_alternative((TAG_NIL, "Nil".to_owned(), Vec::new()), Vec::new(), end);
         let cons = (TAG_CONS, "_Cons".to_owned(), vec![item.clone(), ty.clone()]);
         let bindings = self.bindings(&cons);
         let first = var(&bindings[0]);
@@ -633,7 +674,11 @@ impl LowerCtx {
         } else {
             next
         };
-        case_expr(var(x), vec![nil, alternative(cons, bindings, body)], None)
+        case_expr(
+            var(x),
+            vec![nil, self.shown_alternative(cons, bindings, body)],
+            None,
+        )
     }
 
     /// `(a, b)` for the values `xs` of the types `types`.
@@ -665,7 +710,7 @@ impl LowerCtx {
                 if is_nullable(ty) {
                     let none = (TAG_NONE, "None".to_owned(), Vec::new());
                     self.bindings(&none);
-                    let none = alternative(none, Vec::new(), null);
+                    let none = self.shown_alternative(none, Vec::new(), null);
                     case_expr(var(name), vec![none], Some(shown))
                 } else {
                     shown
@@ -674,7 +719,7 @@ impl LowerCtx {
             body = let_in(before, body, shown);
         }
         let body = self.write(body, str_lit(")"));
-        case_expr(x, vec![alternative(case, bindings, body)], None)
+        case_expr(x, vec![self.shown_alternative(case, bindings, body)], None)
     }
 
     /// The case `name` of a union with the fields `xs`.
@@ -708,17 +753,4 @@ impl LowerCtx {
 
 fn is_option(ty: &Ty) -> bool {
     matches!(ty.head_con(), Some(OPTION | VALUE_OPTION))
-}
-
-fn alternative(
-    (tag, ctor_name, _): Case,
-    bindings: Vec<String>,
-    body: FrontendExpr,
-) -> FrontendAlt {
-    FrontendAlt {
-        tag,
-        ctor_name,
-        bindings,
-        body,
-    }
 }

@@ -34,7 +34,7 @@ fn adr0081_i1_sys_constants_and_opaque_identity() {
     (Sys.opaque_identity 42)
     !Sys.interactive
     (Array.length Sys.argv)"#,
-        "false,64,64,Unix,true,false,false,Native,5.5.2,42,false,1\n",
+        "false,64,63,Unix,true,false,false,Native,5.5.2,42,false,1\n",
     );
 }
 

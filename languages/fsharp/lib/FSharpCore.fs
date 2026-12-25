@@ -19,9 +19,6 @@ module Operators =
     let max a b = if a > b then a else b
     let box x = x
     let unbox x = x
-    let char x = __mimoid_int_to_char x
-    let byte x = x
-    let int64 x = x
     let invalidArg _param msg = __mimoid_throw msg
     let invalidOp msg = __mimoid_throw msg
     let failwith msg = __mimoid_throw msg
@@ -291,57 +288,233 @@ module Operators =
                 if unit a = unit b then a - b else unit a - unit b
         go 0
 
-    /// `int s`: an integer with a sign and one of the prefixes `0x`, `0o` and `0b`.
-    let __parseInt s =
+    /// The bytes of the white space of Unicode that starts at the byte `i` of `s`, or 0
+    let __spaceAt s i =
         let n = __mimoid_str_len s
-        let fail () =
-            __mimoid_throw (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
-        let isSpace i =
-            let b = __mimoid_str_at s i
-            b = 32 || (b >= 9 && b <= 13)
-        let rec first i = if i < n && isSpace i then first (i + 1) else i
-        let rec last i = if i > 0 && isSpace (i - 1) then last (i - 1) else i
+        let at k = if i + k < n then __mimoid_str_at s (i + k) else 0
+        let b = at 0
+        if b = 32 || (b >= 9 && b <= 13) then 1
+        else if b = 194 && (at 1 = 133 || at 1 = 160) then 2
+        else if b = 225 && at 1 = 154 && at 2 = 128 then 3
+        else if b = 227 && at 1 = 128 && at 2 = 128 then 3
+        else if b = 226 && at 1 = 129 && at 2 = 159 then 3
+        else if b = 226 && at 1 = 128 then
+            let c = at 2
+            if (c >= 128 && c <= 138) || c = 168 || c = 169 || c = 175 then 3 else 0
+        else 0
+
+    /// `s.Trim()`
+    let __trim s =
+        let n = __mimoid_str_len s
+        let rec first i =
+            let k = if i < n then __spaceAt s i else 0
+            if k = 0 then i else first (i + k)
+        let rec last i =
+            if i >= 1 && __spaceAt s (i - 1) = 1 then last (i - 1)
+            else if i >= 2 && __spaceAt s (i - 2) = 2 then last (i - 2)
+            else if i >= 3 && __spaceAt s (i - 3) = 3 then last (i - 3)
+            else i
         let from = first 0
-        let until = last n
-        let sign = if from < until then __mimoid_str_at s from else 0
-        let digits = if sign = 45 || sign = 43 then from + 1 else from
+        if from >= n then "" else __mimoid_str_sub s from (last n - from)
+
+    /// `s.Replace("_", "")`
+    let __withoutUnderscores s =
+        let n = __mimoid_str_len s
+        let rec go i from acc =
+            if i >= n then __mimoid_str_concat acc (__mimoid_str_sub s from (n - from))
+            else if __mimoid_str_at s i = 95 then
+                go (i + 1) (i + 1) (__mimoid_str_concat acc (__mimoid_str_sub s from (i - from)))
+            else go (i + 1) from acc
+        go 0 0 ""
+
+    let __invalidFormat s =
+        __mimoid_throw (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
+
+    /// Whether the bytes of `s` from `i` are all zero, which .NET ignores after a number
+    let rec __isEnd s i = i >= __mimoid_str_len s || (__mimoid_str_at s i = 0 && __isEnd s (i + 1))
+
+    /// `int s` and the like for 32 bits, or 64 when `wide` holds. The value has a sign when
+    /// `signed` holds. A decimal number is in the range of the type, and the other radixes give the
+    /// bits of the number, which `-` negates.
+    let __parseInteger s signed wide =
+        let t = __withoutUnderscores (__trim s)
+        let n = __mimoid_str_len t
+        let outside name =
+            __mimoid_throw (__mimoid_str_concat "Value was either too large or too small for " name)
+        let own =
+            if wide then (if signed then "an Int64." else "a UInt64.")
+            else if signed then "an Int32."
+            else "a UInt32."
+        let negated = signed && n > 0 && __mimoid_str_at t 0 = 45
+        let start = if negated then 1 else 0
         let prefix =
-            if digits + 2 < until && __mimoid_str_at s digits = 48 then __mimoid_str_at s (digits + 1)
-            else 0
+            if start + 1 < n && __mimoid_str_at t start = 48 then __mimoid_str_at t (start + 1) else 0
         let radix =
             if prefix = 120 || prefix = 88 then 16
             else if prefix = 111 || prefix = 79 then 8
             else if prefix = 98 || prefix = 66 then 2
             else 10
-        let value b =
-            if b >= 48 && b <= 57 then b - 48
-            else if b >= 97 && b <= 102 then b - 87
-            else if b >= 65 && b <= 70 then b - 55
-            else 99
-        let limit = if radix = 10 then 2147483648L else 4294967295L
-        let rec go i acc =
-            if i >= until then acc
+        let from = if radix = 10 then start else start + 2
+        let value i =
+            if i >= n then 99
             else
-                let d = value (__mimoid_str_at s i)
-                if d >= radix then fail ()
-                else if acc * radix + d > limit then
-                    __mimoid_throw "Value was either too large or too small for an Int32."
-                else go (i + 1) (acc * radix + d)
-        let start = if radix = 10 then digits else digits + 2
-        if start >= until then fail ()
+                let b = __mimoid_str_at t i
+                if b >= 48 && b <= 57 then b - 48
+                else if b >= 97 && b <= 102 then b - 87
+                else if b >= 65 && b <= 70 then b - 55
+                else 99
+        // The number is `high * 2^32 + low`. `high` stays at a value past every range.
+        let limit = 4294967296L
+        let rec go i high low =
+            let d = value i
+            if d >= radix then (i, (high, low))
+            else
+                let l = low * radix + d
+                let h = high * radix + l / 4294967296L
+                go (i + 1) (if h >= limit then limit else h) (l % 4294967296L)
+        if from >= n then __mimoid_throw "Input string was not in a correct format."
         else
-            let v = go start 0
-            // The other radixes give the bits of the number.
-            let w = if v > 2147483647 && radix <> 10 then v - 4294967296L else v
-            if sign = 45 then 0 - w
-            else if w > 2147483647 then
-                __mimoid_throw "Value was either too large or too small for an Int32."
-            else w
+            let sign = if radix = 10 && not negated then __mimoid_str_at t from else 0
+            let digits =
+                if sign = 43 || sign = 45 then from + 1
+                else if radix < 10 && __mimoid_str_at t from = 43 then from + 1
+                else from
+            let read = go digits 0 0
+            let last = fst read
+            let high = fst (snd read)
+            let low = snd (snd read)
+            let bits = high * 4294967296L + low
+            if radix = 10 then
+                if last = digits || not (__isEnd t last) then __invalidFormat t
+                else if negated || sign = 45 then
+                    if not signed then (if high = 0 && low = 0 then 0 else outside own)
+                    else if wide then
+                        if high > 2147483648L || (high = 2147483648L && low > 0) then outside own
+                        else 0 - bits
+                    else if high > 0 || low > 2147483648L then outside own
+                    else 0 - low
+                else if wide then
+                    if high >= (if signed then 2147483648L else limit) then outside own else bits
+                else if high > 0 || (signed && low > 2147483647L) then outside own
+                else low
+            else
+                let widest = "a UInt64."
+                if radix = 16 then
+                    let text = __mimoid_str_sub t from (n - from)
+                    if last = from || not (__isEnd t last) then __invalidFormat text
+                    else if high >= limit then outside (if signed && not wide then widest else own)
+                    else ()
+                else if __mimoid_str_at t from = 45 then
+                    __mimoid_throw "String cannot contain a minus sign if the base is not 10."
+                else if last = digits then __mimoid_throw "Could not find any recognizable digits."
+                else if high >= limit then outside widest
+                else if last < n then
+                    __mimoid_throw "Additional non-parsable characters are at the end of the string."
+                else ()
+                if wide then (if negated then 0 - bits else bits)
+                else if high > 0 then outside "a UInt32."
+                else if not signed then low
+                else
+                    let v = if low > 2147483647L then low - limit else low
+                    // The negation of the smallest number is the number.
+                    if negated && v > -2147483648L then 0 - v else v
+
+    /// `char s`: the only UTF-16 code unit of `s`
+    let __parseChar s =
+        let n = __mimoid_str_len s
+        let b = if n > 0 then __mimoid_str_at s 0 else 255
+        let size = if b < 128 then 1 else if b < 224 then 2 else if b < 240 then 3 else 0
+        if n = 0 || size <> n then __mimoid_throw "String must be exactly one character long."
+        else __codePoint s 0
+
+    /// The number that `float s` reads, with an exponent, or one of `+inf.0`, `-inf.0` and `+nan.0`
+    let __floatText s =
+        let t = __withoutUnderscores s
+        let n = __mimoid_str_len t
+        let at i = if i < n then __mimoid_str_at t i else 0
+        let isDigit i = at i >= 48 && at i <= 57
+        let isSpace i = at i = 32 || (at i >= 9 && at i <= 13)
+        let isSign i = at i = 43 || at i = 45
+        let rec spaces i = if i < n && isSpace i then spaces (i + 1) else i
+        let rec digits i = if i < n && isDigit i then digits (i + 1) else i
+        let start = spaces 0
+        let whole = if isSign start then start + 1 else start
+        let point = digits whole
+        let fraction = if at point = 46 then digits (point + 1) else point
+        let count = if at point = 46 then fraction - whole - 1 else fraction - whole
+        let isE = at fraction = 101 || at fraction = 69
+        let power = if isE && isSign (fraction + 1) then fraction + 2 else fraction + 1
+        let hasExponent = isE && isDigit power
+        let last = if hasExponent then digits power else fraction
+        let is a b c =
+            let word = __trim t
+            let from = if __mimoid_str_len word > 0 && (__mimoid_str_at word 0 = 43 || __mimoid_str_at word 0 = 45) then 1 else 0
+            let k = __mimoid_str_len a
+            let rec go i =
+                if i >= k then true
+                else
+                    let x = __mimoid_str_at word (from + i)
+                    let y = __mimoid_str_at a i
+                    (x = y || (x >= 65 && x <= 90 && x + 32 = y)) && go (i + 1)
+            if __mimoid_str_len word = from + k && go 0 then
+                (if from = 1 && __mimoid_str_at word 0 = 45 then b else c)
+            else ""
+        if count > 0 && __isEnd t (spaces last) then
+            let number = __mimoid_str_sub t start (last - start)
+            if hasExponent then number else __mimoid_str_concat number "e0"
+        else
+            let infinite = is "infinity" "-inf.0" "+inf.0"
+            let nan = is "nan" "+nan.0" "+nan.0"
+            if __mimoid_str_len infinite > 0 then infinite
+            else if __mimoid_str_len nan > 0 then nan
+            else __invalidFormat t
+
+    let __outsideArray () = __mimoid_throw "Index was outside the bounds of the array."
+
+    /// `arr.[i]`
+    let __arrayItem arr i =
+        if i < 0 || i >= __mimoid_array_len arr then __outsideArray () else __mimoid_array_get arr i
+
+    /// `arr.[i] <- v`
+    let __setArrayItem arr i v =
+        if i < 0 || i >= __mimoid_array_len arr then __outsideArray () else __mimoid_array_set arr i v
+
+    /// `s.[i]`
+    let __byteItem s i =
+        if i < 0 || i >= __mimoid_str_len s then __outsideArray () else __mimoid_str_at s i
+
+    /// `a.[start..finish] <- b`, which writes nothing when it stops.
+    let __setSlice a start finish b =
+        let count = finish - start + 1
+        if count > 0 then
+            if start < 0 || start + count > __mimoid_array_len a then
+                __mimoid_throw "Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"
+            else if count > __mimoid_array_len b then
+                __mimoid_throw "Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray')"
+            else
+                // `a` and `b` may be one array, whose items move to higher indexes.
+                let rec go i =
+                    if i >= 0 then
+                        __mimoid_array_set a (start + i) (__mimoid_array_get b i)
+                        go (i - 1)
+                go (count - 1)
 
     let (|>) x f = f x
     let (<|) f x = f x
     let (>>) f g x = g (f x)
     let (<<) f g x = f (g x)
+
+[<AutoOpen>]
+module __Ref =
+    type Ref<'T> =
+        { mutable contents: 'T }
+        member r.Value
+            with get () = r.contents
+            and set v = r.contents <- v
+
+    let ref x = { contents = x }
+    let (!) r = r.contents
+    let (:=) r v = r.contents <- v
 
 module Option =
     let isSome opt =
@@ -728,8 +901,27 @@ module __CoreList =
     let replicate count x = init count (fun _ -> x)
     let rec item idx xs =
         match xs with
-        | [] -> __mimoid_throw "List.item: out of range"
+        | [] -> __mimoid_throw "The index was outside the range of elements in the list. (Parameter 'index')"
         | x :: tl -> if idx = 0 then x else item (idx - 1) tl
+    /// `xs.[idx]`
+    let __listItem xs idx =
+        let rec go i rest =
+            match rest with
+            | [] -> __mimoid_throw "The index was outside the range of elements in the list. (Parameter 'n')"
+            | x :: tl -> if i = 0 then x else go (i - 1) tl
+        if idx < 0 then __mimoid_throw "The input must be non-negative. (Parameter 'n')" else go idx xs
+    /// `Seq.item`
+    let __sequenceItem idx xs =
+        let text a n b = __mimoid_str_concat a (__mimoid_str_concat (__mimoid_int_to_str n) b)
+        let rec go i rest =
+            match rest with
+            | [] ->
+                let unit = if i = 0 then " element" else " elements"
+                let message = text "The input sequence has an insufficient number of elements.\nseq was short by " (i + 1) unit
+                __mimoid_throw (__mimoid_str_concat message " (Parameter 'index')")
+            | x :: tl -> if i = 0 then x else go (i - 1) tl
+        if idx < 0 then __mimoid_throw (text "The input must be non-negative.\nindex = " idx " (Parameter 'index')")
+        else go idx xs
     let rec tryItem idx xs =
         match xs with
         | [] -> None
@@ -947,8 +1139,8 @@ module Array =
     let empty = [||]
     let length arr = __mimoid_array_len arr
     let isEmpty arr = __mimoid_array_len arr = 0
-    let get arr i = __mimoid_array_get arr i
-    let set arr i v = __mimoid_array_set arr i v
+    let get arr i = __arrayItem arr i
+    let set arr i v = __setArrayItem arr i v
     let __count n =
         if n < 0 then
             __mimoid_throw (__mimoid_str_concat (__mimoid_str_concat "The input must be non-negative.\ncount = " (__mimoid_int_to_str n)) " (Parameter 'count')")
@@ -1064,7 +1256,7 @@ module Array =
                 __mimoid_array_set arr (start + i) v
                 go (i + 1)
         go 0
-    let item i arr = __mimoid_array_get arr i
+    let item i arr = __arrayItem arr i
     let tryItem i arr =
         if i >= 0 && i < __mimoid_array_len arr then Some (__mimoid_array_get arr i) else None
     let head arr =
@@ -1168,7 +1360,7 @@ module Seq =
     let sumBy proj s = __CoreList.sumBy proj s
     let min s = __CoreList.min s
     let max s = __CoreList.max s
-    let item i s = __CoreList.item i s
+    let item i s = __CoreList.__sequenceItem i s
     let tryItem i s = __CoreList.tryItem i s
     let delay f = f ()
     let cache s = s

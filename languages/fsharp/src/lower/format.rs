@@ -1,16 +1,18 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
+use super::integer::is_unsigned_64;
 use super::operators::undetermined;
 use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, error_at};
-use crate::typeck::{BOOL, CHAR, FLOAT, FLOAT32, INT};
+use crate::typeck::{BOOL, CHAR, FLOAT, FLOAT32, INT, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
-    app, bool_lit, float_lit, if_else, int, let_in, p1, p2, prim, simple_fn, str_lit, throw_expr,
-    var,
+    app, bind, bool_lit, float_lit, if_else, int, let_in, p1, p2, prim, rt_println, rt_putstr,
+    simple_fn, str_lit, throw_expr, unsupported as stop, var,
 };
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::width::wrap;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The notation of `string` and `%O`.
@@ -57,6 +59,9 @@ const STRUCTURED: Notation<'_> = Notation {
 const NEGATIVE_WIDTH: &str =
     "must be a non-negative value. (Parameter 'totalWidth')\nActual value was ";
 
+/// The functions that take a format.
+pub(super) const PRINTERS: [&str; 3] = ["printf", "printfn", "sprintf"];
+
 /// A width or a precision.
 enum Count {
     None,
@@ -98,7 +103,46 @@ fn read_count(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Count {
     count.map_or(Count::None, Count::Literal)
 }
 
-fn parse(format: &str) -> Vec<Piece> {
+/// The placeholder after a `%`, or `None` when F# refuses it (`CheckFormatStrings.fs` of the F#
+/// compiler).
+fn read_placeholder(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<Placeholder> {
+    let (mut left, mut zero, mut prefix) = (false, false, "");
+    while let Some(flag) = chars.next_if(|c| matches!(c, '-' | '0' | '+' | ' ')) {
+        let is_repeated = match flag {
+            '-' => std::mem::replace(&mut left, true),
+            '0' => std::mem::replace(&mut zero, true),
+            _ => !std::mem::replace(&mut prefix, if flag == '+' { "+" } else { " " }).is_empty(),
+        };
+        if is_repeated {
+            return None;
+        }
+    }
+    let width = read_count(chars);
+    let precision = if chars.next_if_eq(&'.').is_some() {
+        Some(read_count(chars)).filter(|count| !matches!(count, Count::None))?
+    } else {
+        Count::None
+    };
+    let has_precision = !matches!(precision, Count::None);
+    let kind = chars.next()?;
+    let is_valid = match kind {
+        'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'B' => !has_precision,
+        's' | 'b' | 'c' | 'O' | 'a' | 't' => !has_precision && !zero && prefix.is_empty(),
+        'A' => prefix != " ",
+        'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'M' | '%' => true,
+        _ => false,
+    };
+    is_valid.then_some(Placeholder {
+        left,
+        zero,
+        prefix,
+        width,
+        precision,
+        kind,
+    })
+}
+
+fn parse(format: &str) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut text = String::new();
     let mut chars = format.chars().peekable();
@@ -111,44 +155,31 @@ fn parse(format: &str) -> Vec<Piece> {
             text.push('%');
             continue;
         }
-        let (mut left, mut zero, mut prefix) = (false, false, "");
-        while let Some(flag) = chars.next_if(|c| matches!(c, '-' | '0' | '+' | ' ' | '#')) {
-            match flag {
-                '-' => left = true,
-                '0' => zero = true,
-                '+' => prefix = "+",
-                ' ' => prefix = " ",
-                _ => {}
-            }
-        }
-        let width = read_count(&mut chars);
-        let precision = if chars.next_if_eq(&'.').is_some() {
-            read_count(&mut chars)
-        } else {
-            Count::None
+        let rest: String = chars.clone().collect();
+        let placeholder = read_placeholder(&mut chars);
+        let shown = &rest[..rest.len() - chars.clone().map(char::len_utf8).sum::<usize>()];
+        let Some(placeholder) = placeholder else {
+            return Err(format!("invalid format `%{shown}`"));
         };
+        // `%M` writes a `decimal`, and `%-5%` is a `%` with a warning.
+        if matches!(placeholder.kind, 'a' | 't' | 'M' | '%') {
+            return Err(format!("unsupported format `%{shown}`"));
+        }
         if !text.is_empty() {
             pieces.push(Piece::Text(std::mem::take(&mut text)));
         }
-        pieces.push(Piece::Placeholder(Placeholder {
-            left,
-            zero,
-            prefix,
-            width,
-            precision,
-            kind: chars.next().unwrap_or('s'),
-        }));
+        pieces.push(Piece::Placeholder(placeholder));
     }
     if !text.is_empty() {
         pieces.push(Piece::Text(text));
     }
-    pieces
+    Ok(pieces)
 }
 
 /// The conversions of the arguments of `format`, where `*` is a width or a precision.
-fn arguments(format: &str) -> Vec<char> {
+fn arguments(format: &str) -> Result<Vec<char>, String> {
     let is_argument = |count: &Count| matches!(count, Count::Argument);
-    parse(format)
+    Ok(parse(format)?
         .into_iter()
         .filter_map(|piece| match piece {
             Piece::Placeholder(to) => Some(to),
@@ -162,7 +193,7 @@ fn arguments(format: &str) -> Vec<char> {
                 .chain([to.kind])
                 .collect::<Vec<_>>()
         })
-        .collect()
+        .collect())
 }
 
 /// The type of an argument of the conversion `kind`, or `None` when it takes values of every type.
@@ -172,7 +203,7 @@ fn argument_type(kind: char) -> Option<Ty> {
         's' => crate::typeck::STRING,
         'b' => BOOL,
         'c' => CHAR,
-        'A' | 'O' | 'M' => return None,
+        'A' | 'O' => return None,
         _ => INT,
     }))
 }
@@ -363,9 +394,81 @@ impl LowerCtx {
         app(name, vec![w])
     }
 
-    /// The value `x` as `to` writes it, with the width `w` and the precision `p`.
+    /// The digits of the integer `n` without a sign in the radix `2^shift`.
+    fn radix_text(&mut self, n: FrontendExpr, shift: i64, upper: bool) -> FrontendExpr {
+        let name = self.runtime("radix", |ctx, name| {
+            let digit = p2(P::Sub, p2(P::Shl, int(1), var("shift")), int(1));
+            let digit = p2(P::BitAnd, var("n"), digit);
+            let letter = p2(P::Add, var("letters"), var("digit"));
+            let code = if_else(
+                p2(P::Lt, var("digit"), int(10)),
+                p2(P::Add, int(i64::from(b'0')), var("digit")),
+                letter,
+            );
+            let last = p1(P::CharToStr, code);
+            let args = vec![var("rest"), var("shift"), var("letters")];
+            let more = append(app(name, args), last.clone());
+            let body = if_else(p2(P::Eq, var("rest"), int(0)), last, more);
+            let rest = p2(P::LShr, var("n"), var("shift"));
+            let body = let_in("digit", digit, let_in("rest", rest, body));
+            ctx.define(name, &["n", "shift", "letters"], body);
+        });
+        let ten = i64::from(if upper { b'A' } else { b'a' }) - 10;
+        app(name, vec![n, int(shift), int(ten)])
+    }
+
+    /// The value of the integer `x` that `%kind` writes, and whether it has no sign. The formats
+    /// of the bits of a negative number need the width of its type.
+    fn integer_value(
+        &mut self,
+        place: &str,
+        kind: char,
+        x: TypedExpr,
+    ) -> Result<(FrontendExpr, bool), String> {
+        let is_decimal = matches!(kind, 'd' | 'i');
+        let Some(ty) = &x.ty else {
+            if x.is_float || x.is_string || x.is_array {
+                return Err(format!(
+                    "unsupported `%{kind}` of a value that is no integer"
+                ));
+            }
+            if is_decimal || self.is_untyped() {
+                return Ok((x.expr, false));
+            }
+            let message = format!("{place}: {}", undetermined(&format!("%{kind}")));
+            let unknown = stop(&mut self.fresh, &message);
+            let value = bind(&mut self.fresh, x.expr, |_, n| {
+                if_else(p2(P::Lt, var(n), int(0)), unknown, var(n))
+            });
+            return Ok((value, true));
+        };
+        let Some((bits, _)) = self.integer_size(ty).filter(|_| is_integer(ty)) else {
+            return Err(format!("unsupported `%{kind}` of the type `{ty}`"));
+        };
+        Ok(if is_decimal {
+            let is_unsigned = is_unsigned_64(ty);
+            (x.expr, is_unsigned)
+        } else {
+            (wrap(bits, false, x.expr), true)
+        })
+    }
+
+    /// The text of the integer `n` that `%kind` writes, without a width.
+    fn integer_text(&mut self, kind: char, is_unsigned: bool, n: FrontendExpr) -> FrontendExpr {
+        match kind {
+            'x' | 'X' => self.radix_text(n, 4, kind == 'X'),
+            'o' => self.radix_text(n, 3, false),
+            'B' => self.radix_text(n, 1, false),
+            _ if is_unsigned => self.integer(&Ty::con("uint64"), n),
+            _ => p1(P::IntToStr, n),
+        }
+    }
+
+    /// The value `x` as `to` writes it, with the width `w` and the precision `p`. The program
+    /// says `place` when it stops.
     fn placeholder(
         &mut self,
+        place: &str,
         to: &Placeholder,
         x: TypedExpr,
         w: Option<FrontendExpr>,
@@ -374,7 +477,7 @@ impl LowerCtx {
         let is_float = matches!(to.kind, 'e' | 'E' | 'f' | 'F' | 'g' | 'G');
         let is_shortest = match to.kind {
             'g' | 'G' => matches!(to.precision, Count::Argument | Count::Literal(0)),
-            kind => !is_float && x.is_float && !matches!(kind, 's' | 'b' | 'c'),
+            kind => x.is_float && matches!(kind, 'A' | 'O'),
         };
         if is_shortest {
             self.check_shortest(&format!("%{}", to.kind), &x)?;
@@ -383,7 +486,7 @@ impl LowerCtx {
             's' => x.expr,
             'c' => p1(P::CharToStr, x.expr),
             'b' => if_else(x.expr, str_lit("true"), str_lit("false")),
-            'O' | 'M' => self.string_of(&format!("%{}", to.kind), "<null>", x)?,
+            'O' => self.string_of(&format!("%{}", to.kind), "<null>", x)?,
             // The width of `%A` is that of a line, and the precision is the number of parts.
             'A' => {
                 let is_default = !to.zero
@@ -395,7 +498,8 @@ impl LowerCtx {
                 let value = self.fresh.fresh("_value");
                 let v = || var(&value);
                 // Only a floating point number has the type of `%f`.
-                let (d, finite, positive) = if is_float || x.is_float {
+                let mut is_unsigned = false;
+                let (d, finite, positive) = if is_float {
                     let d = match x.expr {
                         FrontendExpr::IntLit(_) => p1(P::IntToFloat, x.expr),
                         d => d,
@@ -403,14 +507,19 @@ impl LowerCtx {
                     let finite = p2(P::FEq, p2(P::FSub, v(), v()), float_lit(0.0));
                     (d, finite, p2(P::FLe, float_lit(0.0), v()))
                 } else {
-                    (x.expr, bool_lit(true), p2(P::Le, int(0), v()))
+                    let (n, unsigned) = self.integer_value(place, to.kind, x)?;
+                    is_unsigned = unsigned;
+                    let positive = if unsigned {
+                        bool_lit(true)
+                    } else {
+                        p2(P::Le, int(0), v())
+                    };
+                    (n, bool_lit(true), positive)
                 };
                 let text = if is_float {
                     self.format_float(to.kind, v(), p.unwrap_or_else(|| int(6)))
-                } else if x.is_float {
-                    self.string_of_float(v())
                 } else {
-                    p1(P::IntToStr, v())
+                    self.integer_text(to.kind, is_unsigned, v())
                 };
                 if w.is_none() && to.prefix.is_empty() {
                     return Ok(let_in(value, d, text));
@@ -438,7 +547,32 @@ impl LowerCtx {
         })
     }
 
-    /// The function that the call `path args` gives when `path` is `printfn` or `sprintf` and
+    /// The call of `printf`, `printfn` or `sprintf` at `node` with all of its arguments, or `None`
+    /// for another name.
+    pub(super) fn format_call(
+        &mut self,
+        node: &CstNode,
+        name: &str,
+        args: &[TypedExpr],
+    ) -> Result<Option<TypedExpr>, String> {
+        if !PRINTERS.contains(&name) {
+            return Ok(None);
+        }
+        let place = format!(
+            "{}:{}:{}",
+            self.file, node.span.start.line, node.span.start.column
+        );
+        let text = self
+            .format_args(&place, args)
+            .map_err(|why| error_at(node, &why))?;
+        Ok(Some(match name {
+            "sprintf" => TypedExpr::string(text),
+            "printf" => TypedExpr::scalar(rt_putstr(text)),
+            _ => TypedExpr::scalar(rt_println(text, &mut self.fresh)),
+        }))
+    }
+
+    /// The function that the call `path args` gives when `path` is one of [`PRINTERS`] and
     /// `args` are not all of the arguments of the format. `ty` is the type of the function.
     pub(super) fn partial_format(
         &mut self,
@@ -459,10 +593,10 @@ impl LowerCtx {
         let FrontendExpr::StrLit(format) = &first.expr else {
             return Ok(None);
         };
-        if self.is_stdlib_unit || !["printfn", "sprintf"].contains(&name.as_str()) {
+        if self.is_stdlib_unit || !PRINTERS.contains(&name.as_str()) {
             return Ok(None);
         }
-        let kinds = arguments(format);
+        let kinds = arguments(format).map_err(|why| error_at(node, &why))?;
         let missing = kinds.get(given.len()..).unwrap_or_default();
         if missing.is_empty() {
             return Ok(None);
@@ -495,9 +629,7 @@ impl LowerCtx {
             values.push(TypedExpr::scalar(var(&param)).of_type(&ty));
             params.push(param);
         }
-        let shown = self
-            .lower_builtin_call(std::slice::from_ref(name), values)
-            .map_err(|why| error_at(node, &why))?;
+        let shown = self.builtin_call(node, std::slice::from_ref(name), values)?;
         let scope: BTreeSet<String> = bound.iter().map(|(name, _)| name.clone()).collect();
         let function = self.lift_closure(params, shown.expr, &scope);
         let function = bound
@@ -507,8 +639,9 @@ impl LowerCtx {
         Ok(Some(TypedExpr::scalar(function)))
     }
 
-    /// The text of the call `sprintf args`, whose first argument is the format.
-    pub(super) fn format_args(&mut self, args: &[TypedExpr]) -> Result<FrontendExpr, String> {
+    /// The text of the call `sprintf args`, whose first argument is the format. The program says
+    /// `place` when it stops.
+    fn format_args(&mut self, place: &str, args: &[TypedExpr]) -> Result<FrontendExpr, String> {
         let Some((first, rest)) = args.split_first() else {
             return Ok(str_lit(""));
         };
@@ -520,7 +653,7 @@ impl LowerCtx {
         };
         let mut values = rest.iter().cloned();
         let mut parts = Vec::new();
-        for piece in parse(format) {
+        for piece in parse(format)? {
             let to = match piece {
                 Piece::Text(text) => {
                     parts.push(str_lit(text));
@@ -541,7 +674,10 @@ impl LowerCtx {
             let Some(x) = values.next() else {
                 return Err("a format has fewer arguments than conversions".to_owned());
             };
-            parts.push(self.placeholder(&to, x, w, p)?);
+            parts.push(self.placeholder(place, &to, x, w, p)?);
+        }
+        if values.next().is_some() {
+            return Err("a format has more arguments than conversions".to_owned());
         }
         Ok(parts
             .into_iter()

@@ -3,20 +3,25 @@
 //! else is an error at the operator.
 
 use super::choose::library;
+use super::integer::is_exact;
 use super::{
     Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, number, promote_if_needed,
     tuple_ctor_for_len,
 };
 use crate::number::Number;
-use crate::typeck::{CHAR, FLOAT, FLOAT32, STRING, core_of, integer_size, is_integer};
+use crate::typeck::{BIGINT, CHAR, FLOAT, FLOAT32, INT, STRING, core_of, integer_size, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{app, call_closure, int, prim, unsupported as stop};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::width::wrap;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The operators that the embedded library defines. The lowering has their operations.
 const LIBRARY_OPERATORS: [&str; 4] = ["(|>)", "(<|)", "(>>)", "(<<)"];
+
+/// The operations whose type must be known when the program is compiled.
+const IS_ERROR: [&str; 7] = ["&&&", "|||", "^^^", "<<<", ">>>", "~~~", "**"];
 
 /// The name of the function that a prefix operator calls: `(~-)` for `-`, and `(!!)` for `!!`.
 pub(crate) fn prefix_name(op: &str) -> String {
@@ -80,7 +85,26 @@ impl LowerCtx {
         if env.contains_key(&name) || self.defines_operator(&name, op_n) {
             return self.call_operator(op_n, name, vec![l, r], env, scope);
         }
-        self.operate(op, l, r).map_err(|why| error_at(op_n, &why))
+        let is_unknown = self.is_undetermined(&[&l, &r]);
+        self.operate(op, l, r)
+            .or_else(|why| self.stop_at(op_n, op, is_unknown, &why))
+    }
+
+    /// The program that stops with the error `why` at `node`, when it is that the type for the
+    /// arithmetic `op` is not known (ADR 0303, 5), and otherwise the error.
+    pub(super) fn stop_at(
+        &mut self,
+        node: &CstNode,
+        op: &str,
+        is_unknown: bool,
+        why: &str,
+    ) -> Result<TypedExpr, String> {
+        let error = error_at(node, why);
+        if is_unknown && why == undetermined(op) && !IS_ERROR.contains(&op) {
+            let message = format!("{}:{error}", self.file);
+            return Ok(TypedExpr::scalar(stop(&mut self.fresh, &message)));
+        }
+        Err(error)
     }
 
     /// `-n` for a number literal right after the sign, which is one literal: `-128y` is in the
@@ -132,13 +156,14 @@ impl LowerCtx {
         if env.contains_key(&name) || self.defines_operator(&name, op_n) {
             return self.call_operator(op_n, name, vec![x], env, scope);
         }
+        let is_unknown = self.is_undetermined(&[&x]);
         self.operate_prefix(op, x)
-            .map_err(|why| error_at(op_n, &why))
+            .or_else(|why| self.stop_at(op_n, op, is_unknown, &why))
     }
 
     /// Call the function `name` that the inputs define. It may take fewer parameters than `args`
     /// and return a function.
-    fn call_operator(
+    pub(super) fn call_operator(
         &mut self,
         node: &CstNode,
         name: String,
@@ -238,7 +263,7 @@ impl LowerCtx {
                     };
                 }
                 let single = self.has_single_operands(op, &l, &r)?;
-                let e = self.arithmetic(l, op, r);
+                let e = self.arithmetic(l, op, r)?;
                 Ok(if single {
                     TypedExpr::float(self.round_to_single(e.expr))
                 } else {
@@ -246,6 +271,13 @@ impl LowerCtx {
                 })
             }
             "&&&" | "|||" | "^^^" | "<<<" | ">>>" => self.bit_operation(op, l, r),
+            "**" if [&l, &r].iter().any(|x| x.ty.as_ref().is_some_and(is_exact)) => {
+                let is_int = r.ty.as_ref() == Some(&Ty::con(INT));
+                match &l.ty {
+                    Some(ty) if is_exact(ty) && is_int => Ok(self.exact_power(l.expr, r.expr)),
+                    _ => Err(unsupported(op, &Ty::con(BIGINT))),
+                }
+            }
             "**" => {
                 if !l.is_float && !r.is_float {
                     let ty = l.ty.or(r.ty);
@@ -271,11 +303,11 @@ impl LowerCtx {
         match name.as_str() {
             "(~-)" => {
                 self.check_number("-", &x)?;
-                Ok(if x.is_float {
-                    TypedExpr::float(prim(PrimOp::FNeg, vec![x.expr]))
+                if x.is_float {
+                    Ok(TypedExpr::float(prim(PrimOp::FNeg, vec![x.expr])))
                 } else {
-                    TypedExpr::scalar(prim(PrimOp::Neg, vec![x.expr]))
-                })
+                    self.integer_negation(x)
+                }
             }
             "(~+)" => {
                 self.check_number("+", &x)?;
@@ -302,7 +334,9 @@ impl LowerCtx {
         };
         let is_one_of = |types: &[&str]| types.iter().any(|t| *ty == Ty::con(t));
         let is_text = is_one_of(&[STRING, CHAR]);
-        if is_one_of(&[FLOAT, FLOAT32]) || (op == "+" && is_text) || self.integer_size(ty).is_some()
+        if is_one_of(&[FLOAT, FLOAT32, BIGINT])
+            || (op == "+" && is_text)
+            || self.integer_size(ty).is_some()
         {
             Ok(())
         } else {
@@ -337,18 +371,7 @@ impl LowerCtx {
             "^^^" => prim(PrimOp::BitXor, vec![x, y]),
             ">>>" if signed => prim(PrimOp::AShr, vec![x, count(y)]),
             ">>>" => prim(PrimOp::LShr, vec![x, count(y)]),
-            _ => {
-                let shifted = prim(PrimOp::Shl, vec![x, count(y)]);
-                let unused = int(64 - i64::from(bits));
-                match (bits, signed) {
-                    (64, _) => shifted,
-                    (_, false) => prim(PrimOp::BitAnd, vec![shifted, int((1 << bits) - 1)]),
-                    (_, true) => {
-                        let high = prim(PrimOp::Shl, vec![shifted, unused.clone()]);
-                        prim(PrimOp::AShr, vec![high, unused])
-                    }
-                }
-            }
+            _ => wrap(bits, signed, prim(PrimOp::Shl, vec![x, count(y)])),
         };
         Ok(TypedExpr::scalar(e).of_type(&ty))
     }

@@ -1,14 +1,16 @@
 //! The operations that are chosen by the types that the inference found (ADR 0303).
 
+use super::integer::{conversion, is_unsigned_64};
 use super::{
     LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_TUPLE3,
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
-    argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, STRING, UNIT,
+    VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{Place, is_determined, place_of};
 use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, var,
@@ -42,6 +44,8 @@ pub(super) type Case = (u32, String, Vec<Ty>);
 enum Shape {
     Integer,
     Unsigned,
+    /// `bigint`
+    Exact,
     Float,
     Text,
     Array(Ty),
@@ -59,6 +63,15 @@ const MAX_COMPARED_TYPES: usize = 100;
 /// A function of the embedded library that only the lowering calls.
 pub(super) fn library(name: &str) -> String {
     qualified_symbol(&ModulePath::from_dotted("Operators"), name)
+}
+
+/// Whether the function `name` of one argument has an operation for each type of the argument.
+pub(super) fn is_chosen_by_argument(name: &str) -> bool {
+    conversion(name).is_some()
+        || [
+            "string", "float", "double", "float32", "single", "abs", "round",
+        ]
+        .contains(&name)
 }
 
 /// `cond && rest`
@@ -223,7 +236,7 @@ impl LowerCtx {
             (op, [l, r]) if !op.starts_with(|c: char| c.is_alphanumeric() || c == '_') => {
                 self.operate(op, l.clone(), r.clone()).ok()
             }
-            ("string" | "int" | "float" | "float32" | "single" | "abs" | "round", [_]) => {
+            (_, [_]) if is_chosen_by_argument(name) => {
                 Some(self.lower_builtin_call(&[name.to_owned()], values)?)
             }
             _ => None,
@@ -237,42 +250,30 @@ impl LowerCtx {
     }
 
     /// `l op r` for an arithmetic operator.
-    pub(super) fn arithmetic(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
+    pub(super) fn arithmetic(
+        &mut self,
+        l: TypedExpr,
+        op: &str,
+        r: TypedExpr,
+    ) -> Result<TypedExpr, String> {
         if op == "+" && (l.is_string || r.is_string) {
-            return TypedExpr::string(prim(PrimOp::Append, vec![l.expr, r.expr]));
+            let text = prim(PrimOp::Append, vec![l.expr, r.expr]);
+            return Ok(TypedExpr::string(text));
         }
-        let is_f = l.is_float || r.is_float;
+        if !l.is_float && !r.is_float {
+            return self.integer_arithmetic(op, l, r);
+        }
         let args = vec![
-            promote_if_needed(l.expr, l.is_float, is_f),
-            promote_if_needed(r.expr, r.is_float, is_f),
+            promote_if_needed(l.expr, l.is_float, true),
+            promote_if_needed(r.expr, r.is_float, true),
         ];
-        if op == "%" && is_f {
-            return TypedExpr::float(app(library("__remainder"), args));
-        }
-        let expr = prim(
-            match (op, is_f) {
-                ("-", true) => PrimOp::FSub,
-                ("*", true) => PrimOp::FMul,
-                ("/", true) => PrimOp::FDiv,
-                (_, true) => PrimOp::FAdd,
-                ("-", false) => PrimOp::Sub,
-                ("*", false) => PrimOp::Mul,
-                ("/", false) => PrimOp::Div,
-                ("%", false) => PrimOp::Mod,
-                (_, false) => PrimOp::Add,
-            },
-            args,
-        );
-        if is_f {
-            TypedExpr::float(expr)
-        } else {
-            TypedExpr::scalar(expr)
-        }
-    }
-
-    /// `int s` for a string.
-    pub(super) fn parse_int(&self, s: FrontendExpr) -> FrontendExpr {
-        app(library("__parseInt"), vec![s])
+        Ok(TypedExpr::float(match op {
+            "%" => app(library("__remainder"), args),
+            "-" => prim(PrimOp::FSub, args),
+            "*" => prim(PrimOp::FMul, args),
+            "/" => prim(PrimOp::FDiv, args),
+            _ => prim(PrimOp::FAdd, args),
+        }))
     }
 
     /// `round x`, which rounds a half to the even neighbor.
@@ -289,8 +290,7 @@ impl LowerCtx {
 
     fn shape(&self, ty: &Ty) -> Option<Shape> {
         if is_integer(ty) {
-            let unsigned = [Ty::con("uint64"), Ty::con("unativeint")].contains(ty);
-            return Some(if unsigned {
+            return Some(if is_unsigned_64(ty) {
                 Shape::Unsigned
             } else {
                 Shape::Integer
@@ -324,6 +324,7 @@ impl LowerCtx {
         Some(match (con.as_str(), args.as_slice()) {
             (FLOAT | FLOAT32, []) => Shape::Float,
             (STRING, []) => Shape::Text,
+            (BIGINT, []) => Shape::Exact,
             (BOOL | CHAR | UNIT, []) => Shape::Integer,
             (LIST, [item]) => Shape::Cases(vec![
                 case(TAG_NIL, "Nil", &[]),
@@ -353,6 +354,7 @@ impl LowerCtx {
                 case(TAG_OK, "Ok", &[ok]),
                 case(TAG_ERROR, "Error", &[error]),
             ]),
+            (REF, [item]) => Shape::Cases(vec![self.reference_case(item)?]),
             _ => {
                 let cases = self.env.inference.data.get(con)?.cases_for(&args)?;
                 // A type without constructors is an enumeration, whose values are integers.
@@ -441,8 +443,12 @@ impl LowerCtx {
 
     /// Whether `x` and `y` of the type `ty` are equal.
     fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+        let shape = self.shape(ty);
+        if matches!(shape, Some(Shape::Exact)) {
+            return exact::ex(PrimOp::Eq, x, y);
+        }
         let args = vec![x, y];
-        match self.shape(ty) {
+        match shape {
             Some(Shape::Float) => prim(PrimOp::FEq, args),
             Some(Shape::Text) => prim(PrimOp::StrEq, args),
             Some(Shape::Array(item)) => {
@@ -492,6 +498,7 @@ impl LowerCtx {
             .register_fixed(symbol.clone(), *tag, fields.len());
         let bindings: Vec<String> = fields.iter().map(|_| self.fresh.fresh("_f")).collect();
         let body = body(self, &bindings);
+        let (bindings, body) = self.read_cells(symbol, bindings, body);
         FrontendAlt {
             tag: *tag,
             ctor_name: symbol.clone(),
@@ -555,13 +562,20 @@ impl LowerCtx {
                 app(f, vec![total, x, y])
             }
             shape => {
+                let is_exact = matches!(shape, Some(Shape::Exact));
                 let less = if matches!(shape, Some(Shape::Unsigned)) {
                     PrimOp::ULt
                 } else {
                     PrimOp::Lt
                 };
                 let [a, b] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
-                let test = |op, l: &String, r: &String| prim(op, vec![var(l), var(r)]);
+                let test = |op, l: &String, r: &String| {
+                    if is_exact {
+                        exact::ex(op, var(l), var(r))
+                    } else {
+                        prim(op, vec![var(l), var(r)])
+                    }
+                };
                 let body = if_else(
                     test(less, &a, &b),
                     int(-1),
@@ -646,6 +660,7 @@ impl TypedExpr {
         }
         let type_name = self.type_name.or_else(|| match head {
             Ty::Con(c) if c.contains('.') => Some(c.clone()),
+            Ty::Con(c) if c == REF => Some(REF_TYPE.to_owned()),
             _ => None,
         });
         Self {

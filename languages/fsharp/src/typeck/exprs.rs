@@ -5,8 +5,9 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, SEQ, STRING,
-    Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, REF,
+    REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple,
+    tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, has_only_elements,
@@ -208,7 +209,7 @@ impl Infer<'_> {
         let t = self.expr(target, Expected::Nothing);
         if n.has_token(":=") {
             let item = self.s.fresh();
-            self.same(n, &t, &of("ref", item.clone()));
+            self.same(n, &t, &of(REF, item.clone()));
             self.first_want(value, &item);
         } else {
             self.first_want(value, &t);
@@ -315,7 +316,7 @@ impl Infer<'_> {
         let (a, b) = (self.s.shallow(l.0), self.s.shallow(r.0));
         let one_type = |t: &Ty| {
             is_integer(t)
-                || matches!(t, Ty::Con(c) if [FLOAT, FLOAT32, STRING, BOOL, CHAR].contains(&c.as_str()))
+                || matches!(t, Ty::Con(c) if [FLOAT, FLOAT32, STRING, BOOL, CHAR, BIGINT].contains(&c.as_str()))
         };
         match (&a, &b) {
             (Ty::Undetermined, t) if one_type(t) => {
@@ -425,6 +426,10 @@ impl Infer<'_> {
         }
         if op != "**" {
             return self.unknown_operator(n, op);
+        }
+        if self.s.shallow(&l) == Ty::con(BIGINT) {
+            self.same(n, &r, &Ty::con(INT));
+            return l;
         }
         let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
         if self.is_unsolved(&t) {
@@ -1149,7 +1154,10 @@ impl Infer<'_> {
             "string" => Ty::arrow(self.s.fresh(), con(STRING)),
             "int" | "int32" => Ty::arrow(self.s.fresh(), con(INT)),
             "int64" | "int16" | "sbyte" | "byte" | "uint16" | "uint32" | "uint64" | "nativeint"
-            | "unativeint" => Ty::arrow(self.s.fresh(), con(name)),
+            | "unativeint" | "bigint" => Ty::arrow(self.s.fresh(), con(name)),
+            "int8" => Ty::arrow(self.s.fresh(), con("sbyte")),
+            "uint8" => Ty::arrow(self.s.fresh(), con("byte")),
+            "uint" => Ty::arrow(self.s.fresh(), con("uint32")),
             "float" | "double" => Ty::arrow(self.s.fresh(), con(FLOAT)),
             "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT32)),
             "char" => Ty::arrow(self.s.fresh(), con(CHAR)),
@@ -1171,7 +1179,7 @@ impl Infer<'_> {
             "hash" | "sign" => Ty::arrow(self.s.fresh(), con(INT)),
             "ref" => {
                 let t = self.s.fresh();
-                Ty::arrow(t.clone(), of("ref", t))
+                Ty::arrow(t.clone(), of(REF, t))
             }
             "exit" => Ty::arrow(con(INT), self.s.fresh()),
             "abs" => {
@@ -1363,6 +1371,7 @@ impl Infer<'_> {
         }
         if let Some(index) = p.child_rule("IndexArgs") {
             let elems = index.child_rules("IndexElem");
+            let mut indexes = Vec::new();
             let mut slice = elems.len() != 1;
             for e in elems {
                 slice |= e.has_token("..") || e.has_token("*");
@@ -1372,10 +1381,17 @@ impl Infer<'_> {
                     .chain(e.child_rules("OrExpr"))
                 {
                     slice |= r.has_token("..");
-                    self.expr(r, Expected::Nothing);
+                    indexes.push(self.expr(r, Expected::Nothing));
                 }
             }
             let t = self.s.shallow(receiver);
+            if let Some(item) = self.member_type(&t, "Item") {
+                let index = match indexes.as_slice() {
+                    [index] => index.clone(),
+                    _ => tuple(indexes),
+                };
+                return self.apply_type(p, &item, &[index]);
+            }
             if slice {
                 return t;
             }
@@ -1443,7 +1459,7 @@ impl Infer<'_> {
             return m;
         }
         let collection = [LIST, ARRAY, "Set"].iter().find_map(|c| argument_of(&t, c));
-        let option = [OPTION, VALUE_OPTION, "ref", "Lazy"]
+        let option = [OPTION, VALUE_OPTION, REF, "Lazy"]
             .iter()
             .find_map(|c| argument_of(&t, c));
         match (name, collection, option) {
@@ -1492,7 +1508,8 @@ impl Infer<'_> {
     fn applied(&mut self, path: &str) -> Option<Ty> {
         let params = self.type_def(path)?.params.len();
         let args = (0..params).map(|_| self.s.fresh()).collect();
-        Some(Ty::apps(Ty::con(path), args))
+        let con = if path == REF_TYPE { REF } else { path };
+        Some(Ty::apps(Ty::con(con), args))
     }
 
     // Atoms ---------------------------------------------------------------------------

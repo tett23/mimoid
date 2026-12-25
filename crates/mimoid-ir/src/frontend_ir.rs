@@ -3079,7 +3079,9 @@ fn expr_has_ext_v2(root: &FrontendExpr) -> bool {
 fn expr_has_mut_exc_v2(root: &FrontendExpr) -> bool {
     expr_any(root, &|e| match e {
         FrontendExpr::While { .. } | FrontendExpr::Throw(_) | FrontendExpr::TryCatch { .. } => true,
-        FrontendExpr::Prim { op, .. } => (48..=58).contains(&prim_op_tag(*op)),
+        FrontendExpr::Prim { op, .. } => {
+            *op == PrimOp::ArrayUnshare || (48..=58).contains(&prim_op_tag(*op))
+        }
         _ => false,
     })
 }
@@ -3468,6 +3470,7 @@ const fn prim_op_tag(op: PrimOp) -> u8 {
         PrimOp::BytesFill => 65,
         PrimOp::FloatToBits => 66,
         PrimOp::BitsToFloat => 67,
+        PrimOp::ArrayUnshare => 68,
         PrimOp::UMulHi
         | PrimOp::ExactLen
         | PrimOp::ExactNeg
@@ -3548,7 +3551,7 @@ fn decode_prim_op(tag: u8, version: u16) -> Result<PrimOp, String> {
             58 => Ok(PrimOp::BytesSet),
             _ => unreachable!(),
         },
-        59..=67 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
+        59..=68 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
             59 => Ok(PrimOp::ExactIsSmall),
             60 => Ok(PrimOp::ExactSmallVal),
             61 => Ok(PrimOp::ExactFromSmall),
@@ -3558,6 +3561,7 @@ fn decode_prim_op(tag: u8, version: u16) -> Result<PrimOp, String> {
             65 => Ok(PrimOp::BytesFill),
             66 => Ok(PrimOp::FloatToBits),
             67 => Ok(PrimOp::BitsToFloat),
+            68 => Ok(PrimOp::ArrayUnshare),
             _ => unreachable!(),
         },
         _ => Err(format!("invalid PrimOp tag {tag}")),

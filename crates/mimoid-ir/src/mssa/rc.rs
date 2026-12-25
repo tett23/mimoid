@@ -366,6 +366,11 @@ pub(super) fn perceus_inst_consuming_args(
         SsaInst::StoreField { val, .. } => vec![*val],
         SsaInst::AllocThunk { captures, .. } => captures.clone(),
         SsaInst::ExcThrow { val } => vec![*val],
+        SsaInst::UnOp {
+            op: PrimOp::ArrayUnshare,
+            arg,
+            ..
+        } => vec![*arg],
         SsaInst::Call { func, args, .. } => {
             if let Some(borrowed) = func_borrowed.get(func.as_str()) {
                 args.iter()

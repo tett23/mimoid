@@ -12,12 +12,15 @@ use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
     SsaTerm, TAG_BIGINT, VReg, caf_entry_name, program_has_candidates, program_has_exceptions,
-    program_has_mut_ops,
+    program_has_mut_ops, program_unshares_arrays,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The runtime function of `ArrayUnshare` (root ADR 0316), only in programs that use it.
+pub(crate) const ARRAY_UNSHARE_SYM: &str = "__mimoid_array_unshare";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegLoc {
@@ -61,6 +64,7 @@ pub(crate) fn inst_defs_uses(
                     | PrimOp::IntToStr
                     | PrimOp::RefNew
                     | PrimOp::RefGet
+                    | PrimOp::ArrayUnshare
                     | PrimOp::BytesNew
                     | PrimOp::ExactNew
             );

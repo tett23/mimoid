@@ -1,11 +1,14 @@
 //! Class, trait, enum, and top-level `val`/`var`/`lazy val` metadata & runtime wiring (ADR 0070).
 
+use mimoid::builtins::UNSUPPORTED_BUILTIN;
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendHandler, HandlerKind, PrimOp};
 use mimoid_lang_common::ir::{
     app, case_expr, clean_sym, ctor_hash, handle_expr, let_in, make_con, perform, prim,
     resume_expr, unit, var,
 };
-use mimoid_lang_common::names::{ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol};
+use mimoid_lang_common::names::{
+    ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol, symbol_name,
+};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -343,16 +346,19 @@ pub fn env_val_metas(env: &NameEnv) -> BTreeMap<String, (ScalaValKind, bool, boo
 }
 
 pub fn parent_constr_apps(node: &CstNode) -> Vec<(&CstNode, Vec<String>)> {
-    let Some(tmpl) = node.child_rule("Template") else {
+    // `new A(1) with B { … }` has its parents without a template.
+    let parents = if node.kind == "NewBody" {
+        Some(node)
+    } else {
+        node.child_rule("Template")
+            .and_then(|t| t.child_rule("InheritClauses"))
+            .and_then(|i| i.child_rule("ConstrApps"))
+    };
+    let Some(parents) = parents else {
         return Vec::new();
     };
-    let Some(inh) = tmpl.child_rule("InheritClauses") else {
-        return Vec::new();
-    };
-    let Some(cas) = inh.child_rule("ConstrApps") else {
-        return Vec::new();
-    };
-    cas.child_rules("ConstrApp")
+    parents
+        .child_rules("ConstrApp")
         .into_iter()
         .filter_map(|ca| {
             let st1 = ca.child_rule("SimpleType1")?;
@@ -399,6 +405,51 @@ pub fn resolve_parent_symbol(
     None
 }
 
+/// The class of a parent reference, which can be a standard exception without an import. A class
+/// of another package with the same name may be the one that an import names.
+pub fn resolve_parent(
+    enclosing_mod: &ModulePath,
+    parts: &[String],
+    metas: &BTreeMap<String, ScalaClassMeta>,
+) -> Option<String> {
+    resolve_parent_symbol(enclosing_mod, parts, metas).or_else(|| {
+        let class = library_exception(parts, metas)?;
+        let imported = parts.len() == 1
+            && metas
+                .keys()
+                .any(|k| *k != class && symbol_name(k) == parts[0]);
+        (!imported).then_some(class)
+    })
+}
+
+/// The exception of the embedded library with the name `parts`: `RuntimeException`, or
+/// `java.lang.RuntimeException`.
+pub fn library_exception(
+    parts: &[String],
+    metas: &BTreeMap<String, ScalaClassMeta>,
+) -> Option<String> {
+    let (name, package) = parts.split_last()?;
+    let class = qualified_symbol(&ModulePath::from_dotted("scala"), name);
+    let named = package.is_empty() || package.join(".") == jvm_package(name);
+    (named && is_throwable(&class, metas)).then_some(class)
+}
+
+/// The package of a class of the embedded library that is an exception in Scala.
+pub fn jvm_package(name: &str) -> &'static str {
+    match name {
+        "NoSuchElementException" => "java.util",
+        "NotImplementedError" => "scala",
+        _ => "java.lang",
+    }
+}
+
+/// Whether the values of a class are exceptions.
+pub fn is_throwable(sym: &str, metas: &BTreeMap<String, ScalaClassMeta>) -> bool {
+    linearized_ancestors(sym, metas)
+        .iter()
+        .any(|c| c == "scala__Throwable" && metas.contains_key(c))
+}
+
 /// Scala class/trait linearization (C3 right-to-left precedence, most specific first).
 pub fn linearize_class(
     sym: &str,
@@ -414,7 +465,7 @@ pub fn linearize_class(
     let parent_syms: Vec<String> = meta
         .parent_refs
         .iter()
-        .filter_map(|parts| resolve_parent_symbol(&meta.module_path, parts, metas))
+        .filter_map(|parts| resolve_parent(&meta.module_path, parts, metas))
         .collect();
     let mut acc: Vec<String> = Vec::new();
     for (idx, psym) in parent_syms.iter().enumerate() {
@@ -465,11 +516,34 @@ pub fn vt_key_super(class_sym: &str, method: &str) -> u32 {
     ctor_hash(&format!("__super__{class_sym}__{method}"))
 }
 
+/// The method of every instance that tells whether its class is, or extends, the class with the
+/// hash given as the argument.
+pub const VT_IS: u32 = 1;
+/// The method of every exception that gives its text in the message of a program that it ends.
+pub const VT_UNCAUGHT: u32 = 2;
+
 pub fn vt_call(
     inst: FrontendExpr,
     key: u32,
     args: Vec<FrontendExpr>,
     extra_alts: Vec<mimoid::frontend_ir::FrontendAlt>,
+    fresh: &mut mimoid_lang_common::ir::Fresh,
+) -> FrontendExpr {
+    // Only a mistake of the lowering gives another value here.
+    let stop = FrontendExpr::BuiltinCall {
+        name: UNSUPPORTED_BUILTIN.to_owned(),
+        args: Vec::new(),
+    };
+    vt_call_or(inst, key, args, extra_alts, stop, fresh)
+}
+
+/// [`vt_call`] with `default` for a value that is neither an instance nor in `extra_alts`.
+pub fn vt_call_or(
+    inst: FrontendExpr,
+    key: u32,
+    args: Vec<FrontendExpr>,
+    extra_alts: Vec<mimoid::frontend_ir::FrontendAlt>,
+    default: FrontendExpr,
     fresh: &mut mimoid_lang_common::ir::Fresh,
 ) -> FrontendExpr {
     let iv = fresh.fresh("_inst");
@@ -493,7 +567,7 @@ pub fn vt_call(
         ),
     }];
     alts.extend(extra_alts);
-    let_in(&iv, inst, case_expr(var(&iv), alts, Some(unit())))
+    let_in(&iv, inst, case_expr(var(&iv), alts, Some(default)))
 }
 
 /// Extract bound variable identifiers from a `Pattern2` (for `val (a, b) = e` etc.).
@@ -554,6 +628,11 @@ pub fn finish_program(
     mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     let mut mods = crate::stdlib::link_reachable_stdlib(env, mods)?;
+    let mut refs = BTreeSet::new();
+    for f in mods.iter().flat_map(|m| &m.funcs) {
+        collect_expr_refs(&f.body, &mut refs);
+    }
+    mods.extend(crate::runtime::module(&refs));
     let full_env = crate::stdlib::merge_env(env);
     let val_metas = env_val_metas(&full_env);
     let class_metas = env_class_metas(&full_env);

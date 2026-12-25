@@ -1,9 +1,10 @@
 //! Shared pattern compilation, free-variable analysis, and Pratt/infix helpers
 //! used across the 6 language frontends in `languages/`.
 
+use crate::exact;
 use crate::ir::{
-    Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
-    prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
+    Fresh, app, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr,
+    let_in, prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,11 +234,11 @@ pub enum Pat {
         words: Vec<u64>,
     },
     Bool(bool),
+    /// A floating-point number, equal to the value as `FEq` compares.
+    Float(f64),
     Str(String),
     /// A string whose bytes are not UTF-8.
     Bytes(Vec<u8>),
-    /// A floating-point number, equal as IEEE 754 defines it: no value matches a `nan`.
-    Float(f64),
     /// An array with one element for each pattern.
     Array(Vec<Pat>),
     /// A pattern of an embedded library that the frontend cannot lower. The program writes the
@@ -248,6 +249,8 @@ pub enum Pat {
         tag: u32,
         args: Vec<Pat>,
     },
+    /// A natural number above zero, whose predecessor matches the pattern.
+    Succ(Box<Pat>),
     As(String, Box<Pat>),
     Or(Box<Pat>, Box<Pat>),
     /// A value that both patterns match.
@@ -258,6 +261,8 @@ pub enum Pat {
     Ref(Box<Pat>),
     /// Fields of a record whose type only its tag tells.
     Fields(Vec<FieldPat>),
+    /// The pattern, for a value that the function with this name gives `true` for.
+    Test(String, Box<Pat>),
 }
 
 /// A pattern for one field of a record: `alts` holds the field in each type the record may have.
@@ -446,18 +451,31 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Succ(inner) => {
+            let pred = fresh.fresh("_pred");
+            let matched = compile_single_pat(&pred, inner, env, scope, fresh, on_fail, cont);
+            if_else(
+                exact::ex(PrimOp::Gt, var(sv), exact::lit(0)),
+                let_in(
+                    &pred,
+                    exact::ex(PrimOp::Sub, var(sv), exact::lit(1)),
+                    matched,
+                ),
+                on_fail.clone(),
+            )
+        }
         Pat::Bool(b) => if_else(
             prim(PrimOp::Eq, vec![var(sv), bool_lit(*b)]),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
-        Pat::Str(s) => if_else(
-            prim(PrimOp::StrEq, vec![var(sv), str_lit(s.clone())]),
+        Pat::Float(v) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*v)]),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
-        Pat::Float(x) => if_else(
-            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
+        Pat::Str(s) => if_else(
+            prim(PrimOp::StrEq, vec![var(sv), str_lit(s.clone())]),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
@@ -495,6 +513,11 @@ fn compile_single_pat<'a>(
             let pats = [(**p1).clone(), (**p2).clone()];
             chain_field_pats(&values, &pats, env, scope, fresh, on_fail, cont)
         }
+        Pat::Test(test, inner) => if_else(
+            app(test, vec![var(sv)]),
+            compile_single_pat(sv, inner, env, scope, fresh, on_fail, cont),
+            on_fail.clone(),
+        ),
         Pat::Ref(inner) => {
             let v = fresh.fresh("_rv");
             let mut s2 = scope.clone();
@@ -638,8 +661,8 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             collect_pat_names(a, out);
             collect_pat_names(b, out);
         }
-        Pat::Or(a, _) => collect_pat_names(a, out),
-        Pat::Ref(a) => collect_pat_names(a, out),
+        Pat::Or(a, _) | Pat::Succ(a) => collect_pat_names(a, out),
+        Pat::Ref(a) | Pat::Test(_, a) => collect_pat_names(a, out),
         Pat::Fields(fields) => fields.iter().for_each(|f| collect_pat_names(&f.pat, out)),
         Pat::Wild
         | Pat::Int(_)

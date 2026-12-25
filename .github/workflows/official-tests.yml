@@ -76,7 +76,7 @@ jobs:
             languages/ocaml/lib/stdlib
             languages/ocaml/lib/LICENSE
             languages/ocaml/lib/.fetched-rev
-          key: ${{ runner.os }}-ocaml-lib-5.5.2
+          key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
       - name: Fetch language stdlib
         # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
         if: matrix.lang == 'koka' || matrix.lang == 'ocaml'

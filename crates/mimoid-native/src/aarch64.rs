@@ -16,7 +16,7 @@ use super::{
     RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
     collect_host_indices, host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots,
     plan_parallel_copies, program_has_exact_ops, program_has_exceptions, program_has_mut_ops,
-    program_has_str_ext_prims, small_int_imm_native,
+    program_has_str_ext_prims, program_unshares_arrays, small_int_imm_native,
 };
 use super::{
     DATA_OFF_BIG_HEAD, DATA_OFF_FORCE_CONT_SPARE, DATA_OFF_SPAN_ALL, DATA_OFF_SPAN_CACHE,
@@ -836,6 +836,7 @@ pub fn emit_aarch64_program_with_options(
         has_str_ext_prims,
         list_helpers,
         has_mut_ops,
+        program_unshares_arrays(program),
         has_exceptions,
         has_thunks,
         has_thunk_yield,
@@ -1089,6 +1090,7 @@ fn emit_rt_helpers<F>(
     has_str_ext_prims: bool,
     list_helpers: ListHelpers,
     has_mut_ops: bool,
+    unshares_arrays: bool,
     has_exceptions: bool,
     has_thunks: bool,
     has_thunk_yield: bool,
@@ -3260,14 +3262,21 @@ where
         emit_str_ext_arm_helpers(asm, symbols);
     }
     if has_mut_ops {
-        emit_mut_arm_helpers(asm, symbols, cycle.is_some_and(|(_, s)| s.refs));
+        let candidates = cycle.is_some_and(|(_, s)| s.refs);
+        emit_mut_arm_helpers(asm, symbols, is_mt, unshares_arrays, candidates);
     }
 
     Ok(())
 }
 
 /// With `candidates`, new cells take part in the cycle collection (ADR 0209).
-fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>, candidates: bool) {
+fn emit_mut_arm_helpers(
+    asm: &mut ArmAsm,
+    symbols: &mut Vec<NativeSymbol>,
+    is_mt: bool,
+    unshares: bool,
+    candidates: bool,
+) {
     // __mimoid_ref_new(init: x0) -> x0
     symbols.push(NativeSymbol {
         name: "__mimoid_ref_new".to_owned(),
@@ -3413,6 +3422,70 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>, candi
     asm.ldr_sp_off(22, 24);
     asm.ldp_fp_lr_post();
     asm.ret();
+
+    if unshares {
+        // __mimoid_array_unshare(arr: x0) -> x0
+        symbols.push(NativeSymbol {
+            name: crate::ARRAY_UNSHARE_SYM.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        let same = asm.new_label();
+        asm.cbz_label(0, same);
+        if is_mt {
+            asm.ldaxrw(T0, 0);
+        } else {
+            asm.ldrw_base(T0, 0, 0);
+        }
+        // The count of a candidate is 0x8000_0000 + n (ADR 0209).
+        asm.lsl_imm(T0, T0, 33);
+        asm.mov_imm64(T1, 1 << 33);
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Eq, same);
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(48);
+        asm.str_sp_off(19, 0);
+        asm.str_sp_off(20, 8);
+        asm.str_sp_off(21, 16);
+        asm.str_sp_off(22, 24);
+        asm.str_sp_off(23, 32);
+        asm.mov_reg(19, 0); // arr
+        asm.ldrw_base(20, 19, 8); // len
+        asm.mov_reg(0, 20);
+        asm.mov_imm64(1, 0);
+        asm.bl_sym("__mimoid_array_new");
+        asm.mov_reg(21, 0); // copy, or 0 without the memory
+        let au_done = asm.new_label();
+        asm.cbz_label(21, au_done);
+        asm.cbz_label(20, au_done);
+        asm.mov_imm64(22, 0);
+        let au_loop = asm.new_label();
+        asm.bind(au_loop);
+        asm.add_imm12(T0, 19, 16);
+        asm.lsl_imm(T1, 22, 3);
+        asm.add_reg(T0, T0, T1);
+        asm.ldr_base(23, T0, 0);
+        asm.mov_reg(0, 23);
+        asm.bl_sym("__mimoid_dup");
+        asm.lsl_imm(T1, 22, 3);
+        asm.add_reg(T1, 21, T1);
+        asm.str_base(23, T1, 16);
+        asm.add_imm12(22, 22, 1);
+        asm.cmp_reg(22, 20);
+        asm.b_cond_label(Cond::Cc, au_loop);
+        asm.bind(au_done);
+        asm.mov_reg(0, 19);
+        asm.bl_sym("__mimoid_drop");
+        asm.mov_reg(0, 21);
+        asm.ldr_sp_off(19, 0);
+        asm.ldr_sp_off(20, 8);
+        asm.ldr_sp_off(21, 16);
+        asm.ldr_sp_off(22, 24);
+        asm.ldr_sp_off(23, 32);
+        asm.ldp_fp_lr_post();
+        asm.bind(same);
+        asm.ret();
+    }
 
     // __mimoid_array_get(arr: x0, idx: x1) -> x0
     symbols.push(NativeSymbol {
@@ -6543,6 +6616,7 @@ where
                 | PrimOp::IntToStr
                 | PrimOp::RefNew
                 | PrimOp::RefGet
+                | PrimOp::ArrayUnshare
                 | PrimOp::BytesNew
                 | PrimOp::ExactNew => {
                     if ra != 0 {
@@ -6553,6 +6627,7 @@ where
                         PrimOp::IntToStr => "__mimoid_int_to_str",
                         PrimOp::RefNew => "__mimoid_ref_new",
                         PrimOp::RefGet => "__mimoid_ref_get",
+                        PrimOp::ArrayUnshare => crate::ARRAY_UNSHARE_SYM,
                         PrimOp::BytesNew => "__mimoid_bytes_new",
                         PrimOp::ExactNew => "__mimoid_box_new",
                         _ => unreachable!(),

@@ -21,7 +21,7 @@ fn assert_error(src: &str, want: &str) {
     assert!(err.contains(want), "want `{want}`, got: {err}");
 }
 
-const SH: &str = "interface Sh a where\n  sh : a -> String\n\nSh Int where\n  sh = show\n\n";
+const SH: &str = "interface Sh a where\n  sh : a -> String\n\nSh Integer where\n  sh = show\n\n";
 
 const SH_LIST: &str =
     "Sh a => Sh (List a) where\n  sh [] = \"\"\n  sh (x :: xs) = sh x ++ sh xs\n\n";
@@ -131,7 +131,7 @@ fn adr0057_i6_constrained_function_receives_the_dictionary() {
 fn adr0057_i6_default_method_and_parent_interface() {
     assert_prints(
         &format!(
-            "module Main\n\n{SH}interface Sh a => Desc a where\n  desc : a -> String\n  desc x = \"<\" ++ sh x ++ \">\"\n  tag : a -> String\n\nDesc Int where\n  tag _ = \"int\"\n\nboth : Desc a => a -> String\nboth x = desc x ++ tag x ++ sh x\n\nmain : IO ()\nmain = putStrLn (both 5)\n"
+            "module Main\n\n{SH}interface Sh a => Desc a where\n  desc : a -> String\n  desc x = \"<\" ++ sh x ++ \">\"\n  tag : a -> String\n\nDesc Integer where\n  tag _ = \"int\"\n\nboth : Desc a => a -> String\nboth x = desc x ++ tag x ++ sh x\n\nmain : IO ()\nmain = putStrLn (both 5)\n"
         ),
         "<5>int5\n",
     );
@@ -149,7 +149,7 @@ fn adr0057_i7_missing_implementation_is_an_error() {
 fn adr0057_i7_undetermined_type_of_a_projection_is_an_error() {
     assert_error(
         &format!(
-            "module Main\n\n{AB}Pick : Bool -> Type\nPick True = A\nPick False = B\n\nmk : (b : Bool) -> Pick b\nmk True = MkA \"x\"\nmk False = MkB \"y\" 1\n\nmain : IO ()\nmain = putStrLn (name (mk True))\n"
+            "module Main\n\n{AB}Pick : Bool -> Type\nPick True = A\nPick False = B\n\nmk : (b : Bool) -> Pick b\nmk True = MkA \"x\"\nmk False = MkB \"y\" 1\n\nnameOf : Bool -> String\nnameOf b = name (mk b)\n\nmain : IO ()\nmain = putStrLn (nameOf True)\n"
         ),
         "cannot determine the type for `name`",
     );
@@ -159,7 +159,7 @@ fn adr0057_i7_undetermined_type_of_a_projection_is_an_error() {
 fn adr0057_i8_named_implementation_is_used_only_when_named() {
     assert_prints(
         &format!(
-            "module Main\n\n{SH}[rev] Sh Int where\n  sh x = \"r\"\n\ng : Sh a => a -> String\ng x = sh x\n\nmain : IO ()\nmain = do\n  putStrLn (g @{{rev}} 1)\n  putStrLn (g 1)\n"
+            "module Main\n\n{SH}[rev] Sh Integer where\n  sh x = \"r\"\n\ng : Sh a => a -> String\ng x = sh x\n\nmain : IO ()\nmain = do\n  putStrLn (g @{{rev}} 1)\n  putStrLn (g 1)\n"
         ),
         "r\n1\n",
     );
@@ -167,7 +167,7 @@ fn adr0057_i8_named_implementation_is_used_only_when_named() {
 
 #[test]
 fn adr0057_i10_implementation_of_another_module_is_a_candidate() {
-    let lib = "module Lib\n\npublic export\ninterface Sh a where\n  sh : a -> String\n\npublic export\nSh Int where\n  sh x = show (x + 0)\n\npublic export\nrecord P where\n  constructor MkP\n  px : Int\n\nexport\ndescribe : Sh a => a -> String\ndescribe x = \"=\" ++ sh x\n";
+    let lib = "module Lib\n\npublic export\ninterface Sh a where\n  sh : a -> String\n\npublic export\nSh Integer where\n  sh x = show (x + 0)\n\npublic export\nrecord P where\n  constructor MkP\n  px : Int\n\nexport\ndescribe : Sh a => a -> String\ndescribe x = \"=\" ++ sh x\n";
     let main = "module Main\n\nimport Lib\n\nmain : IO ()\nmain = do\n  putStrLn (sh 1)\n  putStrLn (describe 2)\n  putStrLn (show (MkP 3).px)\n";
     let mods = compile_all(&[("Main.idr", main), ("Lib.idr", lib)]).expect("compile program");
     assert_e2e_wasm_and_native(&mods, "1\n=2\n3\n");
@@ -225,7 +225,7 @@ fn adr0057_implicit_binder_in_local_arg_and_mid_arrow_constraint() {
 #[test]
 fn adr0057_unevaluated_type_level_fn_and_gadt_pattern_no_false_mismatch() {
     assert_prints(
-        "module Main\n\ndata Nat = Z | S Nat\n\ndata EqP : a -> a -> Type where\n  ERefl : EqP x x\n\ncoe : (f : a -> Type) -> EqP i j -> f i -> f j\ncoe f ERefl x = x\n\ndata Box : Nat -> Type where\n  MkBox : Int -> Box n\n\ndoubleN : Nat -> Nat\ndoubleN Z = Z\ndoubleN (S k) = S (S (doubleN k))\n\nboxApp : (n : Nat) -> Box (doubleN n) -> Int\nboxApp Z (MkBox v) = v\nboxApp (S k) (MkBox v) = v\n\nmain : IO ()\nmain = do\n  let b : Box (doubleN Z) = MkBox 42\n  printLn (boxApp Z b)\n  printLn (coe (\\_ => Int) ERefl 42)\n",
+        "module Main\n\ndata Nat = Z | S Nat\n\ndata EqP : a -> a -> Type where\n  ERefl : EqP x x\n\ncoe : (f : a -> Type) -> EqP i j -> f i -> f j\ncoe f ERefl x = x\n\ndata Box : Nat -> Type where\n  MkBox : Int -> Box n\n\ndoubleN : Nat -> Nat\ndoubleN Z = Z\ndoubleN (S k) = S (S (doubleN k))\n\nboxApp : (n : Nat) -> Box (doubleN n) -> Int\nboxApp Z (MkBox v) = v\nboxApp (S k) (MkBox v) = v\n\nmain : IO ()\nmain = do\n  let b : Box (doubleN Z) = MkBox 42\n  printLn (boxApp Z b)\n  printLn (the Int (coe (\\_ => Int) ERefl (the Int 42)))\n",
         "42\n42\n",
     );
 }

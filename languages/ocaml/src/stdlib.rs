@@ -6,11 +6,12 @@
 //! module an input defines is taken from the input instead (`I4`). A library module is parsed
 //! once per process, when a program first needs it.
 
+use mimoid_lang_common::labels::{LabelType, ParamLabel, Space};
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
 };
 use mimoid_lang_common::peghs::CstNode;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -44,21 +45,16 @@ let pp_print_newline ppf () = pp_print_string ppf "\n"
 let pp_print_space ppf () = pp_print_string ppf " "
 let pp_force_newline ppf () = pp_print_string ppf "\n"
 
-let rec _pp_print_list_sep pp_sep pp_v ppf xs =
-  match xs with
-  | [] -> ()
-  | [v] -> pp_v ppf v
-  | v :: vs ->
-    pp_v ppf v;
-    pp_sep ppf ();
-    _pp_print_list_sep pp_sep pp_v ppf vs
-
-let rec pp_print_list pp_v ppf xs =
-  match xs with
-  | [] -> ()
-  | v :: vs ->
-    pp_v ppf v;
-    pp_print_list pp_v ppf vs
+let pp_print_list ?(pp_sep = fun _ () -> ()) pp_v ppf xs =
+  let rec go xs =
+    match xs with
+    | [] -> ()
+    | [v] -> pp_v ppf v
+    | v :: vs ->
+      pp_v ppf v;
+      pp_sep ppf ();
+      go vs in
+  go xs
 "#;
 
 /// The embedded modules: the module name and the source.
@@ -143,8 +139,19 @@ pub(crate) const STDLIB: &str = "Stdlib";
 /// and the primitives `PRINTF_PRIMITIVES` call its functions.
 pub(crate) const PRINTF: &str = "Mimoid_printf";
 
+/// The module whose modules are other ones, with labels in their signatures.
+pub(crate) const MORE_LABELS: &str = "MoreLabels";
+
 /// The primitives that call the functions of `PRINTF`.
-const PRINTF_PRIMITIVES: [&str; 2] = ["\"caml_format_float\"", "\"caml_hexstring_of_float\""];
+const PRINTF_PRIMITIVES: [&str; 7] = [
+    "\"caml_format_float\"",
+    "\"caml_hexstring_of_float\"",
+    "\"caml_int_of_string\"",
+    "\"caml_int32_of_string\"",
+    "\"caml_int64_of_string\"",
+    "\"caml_nativeint_of_string\"",
+    "\"caml_float_of_string\"",
+];
 
 /// The input index the names of library module `i` are generated with.
 pub(crate) fn input_index(i: usize) -> usize {
@@ -170,8 +177,9 @@ pub(crate) struct LibMeta {
 const STDLIB_META_BYTES: &[u8] = include_bytes!("stdlib_meta.bin");
 
 /// The number of the format of `stdlib_meta.bin`, at its start. Format 2 has the fields of
-/// records (ADR 0287).
-const META_FORMAT: u32 = 2;
+/// records (ADR 0287). Format 3 has the types that the `.mli` files declare, as far as labels need
+/// them (ADR 0314).
+const META_FORMAT: u32 = 3;
 
 fn read_u8(bytes: &[u8], pos: &mut usize) -> Option<u8> {
     let b = *bytes.get(*pos)?;
@@ -201,6 +209,65 @@ fn read_module_path(bytes: &[u8], pos: &mut usize) -> Option<ModulePath> {
         parts.push(read_str(bytes, pos)?);
     }
     Some(ModulePath(parts))
+}
+
+/// The types of the names of one module.
+fn read_labels(bytes: &[u8], pos: &mut usize) -> Option<BTreeMap<String, LabelType>> {
+    let count = read_u32(bytes, pos)?;
+    let entry = |_| Some((read_str(bytes, pos)?, read_label_type(bytes, pos)?));
+    (0..count).map(entry).collect()
+}
+
+fn read_label_type(bytes: &[u8], pos: &mut usize) -> Option<LabelType> {
+    Some(match read_u8(bytes, pos)? {
+        0 => LabelType::Unknown,
+        1 => LabelType::Var,
+        2 => LabelType::Data,
+        3 => {
+            let mut params = Vec::new();
+            for _ in 0..read_u32(bytes, pos)? {
+                params.push((read_label(bytes, pos)?, read_label_type(bytes, pos)?));
+            }
+            LabelType::Fn(params, Box::new(read_label_type(bytes, pos)?))
+        }
+        4 => {
+            let space = match read_u8(bytes, pos)? {
+                0 => Space::Value,
+                1 => Space::Symbol,
+                2 => Space::Type,
+                3 => Space::Field,
+                _ => return None,
+            };
+            let mut from = Vec::new();
+            for _ in 0..read_u32(bytes, pos)? {
+                from.push(read_module_path(bytes, pos)?);
+            }
+            LabelType::Name {
+                space,
+                from,
+                name: read_str(bytes, pos)?,
+                or: Box::new(read_label_type(bytes, pos)?),
+            }
+        }
+        5 => {
+            let function = Box::new(read_label_type(bytes, pos)?);
+            let mut args = Vec::new();
+            for _ in 0..read_u32(bytes, pos)? {
+                args.push(read_label(bytes, pos)?);
+            }
+            LabelType::Applied(function, args)
+        }
+        _ => return None,
+    })
+}
+
+fn read_label(bytes: &[u8], pos: &mut usize) -> Option<ParamLabel> {
+    Some(match read_u8(bytes, pos)? {
+        0 => ParamLabel::Plain,
+        1 => ParamLabel::Labelled(read_str(bytes, pos)?),
+        2 => ParamLabel::Optional(read_str(bytes, pos)?),
+        _ => return None,
+    })
 }
 
 fn decode_meta_table(bytes: &[u8]) -> Option<Vec<LibMeta>> {
@@ -260,6 +327,7 @@ fn decode_meta_table(bytes: &[u8]) -> Option<Vec<LibMeta>> {
             }
             let mut entry = ModuleEntry::new(path, names);
             entry.includes = includes;
+            entry.labels = read_labels(bytes, &mut pos)?;
             modules.push(entry);
         }
         let ext_count = read_u32(bytes, &mut pos)? as usize;
@@ -312,6 +380,13 @@ pub(crate) fn meta(i: usize) -> Result<LibMetaRef<'static>, String> {
         iface: &m.iface,
         externs: &m.externs,
     })
+}
+
+/// The types that the signature of the functor `path` of the library gives to its result.
+pub(crate) fn functor_labels(path: &ModulePath) -> Option<&'static BTreeMap<String, LabelType>> {
+    let top = meta_table()?.get(find_name(path.0.first()?)?)?;
+    let entry = top.iface.modules.iter().find(|m| m.path == *path)?;
+    Some(&entry.labels)
 }
 
 pub(crate) struct LibMetaRef<'a> {
@@ -597,19 +672,118 @@ mod tests {
         out.push(u8::from(n.public));
     }
 
+    fn put_labels(out: &mut Vec<u8>, labels: &BTreeMap<String, LabelType>) {
+        put(out, labels.len());
+        for (name, ty) in labels {
+            put_str(out, name);
+            put_label_type(out, ty);
+        }
+    }
+
+    fn put_label_type(out: &mut Vec<u8>, ty: &LabelType) {
+        match ty {
+            LabelType::Unknown => out.push(0),
+            LabelType::Var => out.push(1),
+            LabelType::Data => out.push(2),
+            LabelType::Fn(params, end) => {
+                out.push(3);
+                put(out, params.len());
+                for (label, ty) in params {
+                    put_label(out, label);
+                    put_label_type(out, ty);
+                }
+                put_label_type(out, end);
+            }
+            LabelType::Name {
+                space,
+                from,
+                name,
+                or,
+            } => {
+                out.push(4);
+                out.push(match space {
+                    Space::Value => 0,
+                    Space::Symbol => 1,
+                    Space::Type => 2,
+                    Space::Field => 3,
+                });
+                put(out, from.len());
+                from.iter().for_each(|m| put_path(out, m));
+                put_str(out, name);
+                put_label_type(out, or);
+            }
+            LabelType::Applied(function, args) => {
+                out.push(5);
+                put_label_type(out, function);
+                put(out, args.len());
+                args.iter().for_each(|l| put_label(out, l));
+            }
+        }
+    }
+
+    fn put_label(out: &mut Vec<u8>, label: &ParamLabel) {
+        match label {
+            ParamLabel::Plain => out.push(0),
+            ParamLabel::Labelled(name) => {
+                out.push(1);
+                put_str(out, name);
+            }
+            ParamLabel::Optional(name) => {
+                out.push(2);
+                put_str(out, name);
+            }
+        }
+    }
+
+    /// The modules of library module `i`, with the types of its `.mli`. The modules that do not
+    /// come from OCaml have none.
+    fn modules_with_signatures(i: usize) -> Vec<ModuleEntry> {
+        let m = module(i).expect("a library module");
+        let mut modules = m.iface.modules.clone();
+        if ["Format", PRINTF].contains(&EMBEDDED[i].0) {
+            return modules;
+        }
+        let file = format!("{}/lib/{}i", env!("CARGO_MANIFEST_DIR"), m.file);
+        let text = std::fs::read_to_string(&file)
+            .unwrap_or_else(|e| panic!("{file}: {e}: run scripts/fetch-lang-libs.sh"));
+        let signatures = crate::lower::signature_labels(&m.path, &text, input_index(i))
+            .unwrap_or_else(|e| panic!("{file}: {e}"));
+        for (path, labels) in signatures {
+            if let Some(entry) = modules.iter_mut().find(|e| e.path == path) {
+                entry.labels.extend(labels);
+            } else if path.0[0] == MORE_LABELS {
+                // An alias in the `.ml`, or a functor in one.
+                let alias = path.dotted();
+                let inner = ModulePath(path.0[1..].to_vec());
+                for n in modules.iter_mut().flat_map(|e| &mut e.names) {
+                    if matches!(n.kind, NameKind::Module) && n.symbol == inner.dotted() {
+                        n.symbol.clone_from(&alias);
+                    }
+                }
+                let mut entry = ModuleEntry::new(path, Vec::new());
+                entry.includes.push(inner);
+                entry.labels = labels;
+                modules.push(entry);
+            }
+        }
+        modules
+    }
+
     fn encode() -> Vec<u8> {
         let mut out = Vec::new();
         put(&mut out, META_FORMAT as usize);
         put(&mut out, EMBEDDED.len());
         for i in 0..EMBEDDED.len() {
             let m = module(i).expect("a library module");
-            put(&mut out, m.iface.modules.len());
-            for e in &m.iface.modules {
+            let modules = modules_with_signatures(i);
+            put(&mut out, modules.len());
+            for e in &modules {
                 put_path(&mut out, &e.path);
                 put(&mut out, e.names.len());
                 e.names.iter().for_each(|n| put_name(&mut out, n));
                 put(&mut out, e.includes.len());
                 e.includes.iter().for_each(|p| put_path(&mut out, p));
+                put_labels(&mut out, &e.labels);
             }
             put(&mut out, m.externs.len());
             for (sym, x) in &m.externs {
@@ -620,6 +794,33 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The table is written by `tests/data/adr0314-labels.py` with `ocamlc` 5.5.2.
+    #[test]
+    fn adr0314_a3_labels_are_those_of_the_signatures() {
+        let table = meta_table().expect("stdlib_meta.bin should decode");
+        for line in include_str!("../tests/data/adr0314-labels.txt").lines() {
+            let mut words = line.split(' ');
+            let path = words.next().unwrap();
+            let (module, name) = path.rsplit_once('.').unwrap();
+            let module = ModulePath::from_dotted(module);
+            let entries = &table[find_name(&module.0[0]).unwrap()].iface.modules;
+            let entry = entries.iter().find(|e| e.path == module).unwrap();
+            let got = match entry.labels.get(&Space::Value.key(name)) {
+                Some(LabelType::Fn(params, _)) => params.iter().map(|(l, _)| l.clone()).collect(),
+                Some(_) => Vec::new(),
+                None => panic!("{path} has no type"),
+            };
+            let want: Vec<ParamLabel> = words
+                .map(|w| match w.split_at(1) {
+                    ("~", name) => ParamLabel::Labelled(name.to_owned()),
+                    ("?", name) => ParamLabel::Optional(name.to_owned()),
+                    _ => ParamLabel::Plain,
+                })
+                .collect();
+            assert_eq!(got, want, "{path}");
+        }
     }
 
     /// `MIMOID_WRITE_STDLIB_META=1` writes the file again.

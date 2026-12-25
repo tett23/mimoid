@@ -31,7 +31,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) use syntax::{core_of, is_plain, yields};
+pub(crate) use syntax::{core_of, is_lambda, is_plain, is_value, yields};
 
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
@@ -41,11 +41,15 @@ pub(crate) const BOOL: &str = "bool";
 pub(crate) const CHAR: &str = "char";
 pub(crate) const UNIT: &str = "unit";
 pub(crate) const INT: &str = "int";
+pub(crate) const BIGINT: &str = "bigint";
 pub(crate) const LIST: &str = "list";
 pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";
 pub(crate) const VALUE_OPTION: &str = "voption";
 pub(crate) const RESULT: &str = "Result";
+/// The type of the values that `ref` makes, and its declaration in the library.
+pub(crate) const REF: &str = "ref";
+pub(crate) const REF_TYPE: &str = "__Ref.Ref";
 pub(crate) const SEQ: &str = "seq";
 const OBJ: &str = "obj";
 const EXN: &str = "exn";

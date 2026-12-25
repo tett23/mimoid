@@ -154,6 +154,7 @@ pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) 
                     | PrimOp::ArrayNew
                     | PrimOp::ArrayGet
                     | PrimOp::ArraySet
+                    | PrimOp::ArrayUnshare
                     | PrimOp::BytesNew
                     | PrimOp::BytesGet
                     | PrimOp::BytesSet

@@ -29,13 +29,8 @@ fn expressions_without_a_lowering_are_errors() {
         ("let f () = §{| X = 1 |}", "{| X = 1 |}"),
         ("let f () =\n  §yield 1\n  2", "yield 1"),
         ("let f g =\n  §use x = g ()\n  x", "use x = g ()"),
-        ("let f (r: int ref) = §r := 1", "r := 1"),
         ("let f (s: string) = s§.[1..]", ".[1..]"),
         ("let f (a: int[]) = a§.[^1]", ".[^1]"),
-        (
-            "type R = { mutable X: int }\nlet f (r: R) = §r.X <- 1",
-            "r.X <- 1",
-        ),
         (
             "type I =\n  abstract F: int -> int\n  abstract G: int -> int\n\
              let f () = { §new I with member _.F x = x }",
@@ -72,15 +67,7 @@ fn members_without_a_lowering_are_errors() {
             "§static let x = 1\n  member _.X = x",
             "a static `let` or `do`",
         ),
-        (
-            "§member val X = 0 with get, set",
-            "a property with its own storage",
-        ),
         ("§abstract F: int -> int", "an abstract member of a class"),
-        (
-            "let mutable x = 0\n  §member _.X with get() = x and set v = x <- v",
-            "the `set` of a property",
-        ),
         (
             "§override _.Equals(other) = true",
             "a definition of equality",
@@ -148,18 +135,15 @@ let f (x: A.Box) = x.A
 #[test]
 fn an_index_and_a_length_need_a_known_collection() {
     assert_error(
-        "let f (xs: int list) = xs§.[0]",
-        "unsupported index of a value that is not an array or a string",
+        "let f (xs: Map<int, int>) = xs§.[0]",
+        "unsupported index of a value that is not an array, a string or a list",
     );
 }
 
 #[test]
 fn a_conversion_to_float_without_a_lowering_is_an_error() {
-    for (line, ty) in [
-        ("let f () = §float \"1.5\"", "string"),
-        ("let f () = §float 1UL", "uint64"),
-    ] {
-        let expected = format!("unsupported operator `float` for the type `{ty}`");
-        assert_error(line, &expected);
-    }
+    assert_error(
+        "let f () = §float32 \"1.5\"",
+        "unsupported operator `float32` for the type `string`",
+    );
 }

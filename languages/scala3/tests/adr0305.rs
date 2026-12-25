@@ -3,7 +3,9 @@
 //! The expected lines are the output of Scala 3.5.0.
 
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::assert_e2e_without_and_with_optimization;
+use mimoid_lang_common::harness::{
+    assert_e2e_stops_after, assert_e2e_without_and_with_optimization, outputs_wasm_and_native,
+};
 use mimoid_scala3::lower::FRONTEND;
 use std::path::Path;
 
@@ -28,4 +30,126 @@ fn adr0305_i1_strings_booleans_and_characters_keep_their_type() {
         include_str!("adr0305/known.scala"),
         include_str!("adr0305/known.out"),
     );
+}
+
+#[test]
+fn adr0305_i1_the_library_orders_strings() {
+    check(
+        include_str!("adr0305/ordering.scala"),
+        include_str!("adr0305/ordering.out"),
+    );
+}
+
+/// The expected lines are the output of Scala 3.5.0 on Java 21.
+#[test]
+fn adr0305_i2_doubles_print_as_in_scala() {
+    check(
+        include_str!("adr0305/doubles.scala"),
+        include_str!("adr0305/doubles.out"),
+    );
+}
+
+#[test]
+fn adr0305_i5_typed_patterns_select_by_the_type() {
+    check(
+        include_str!("adr0305/typed.scala"),
+        include_str!("adr0305/typed.out"),
+    );
+}
+
+/// The first line that Scala 3.5.0 writes to the standard error, without the stack trace.
+#[test]
+fn adr0305_i5_an_uncaught_exception_ends_the_program_with_its_text() {
+    for (thrown, text) in UNCAUGHT {
+        let source = format!(
+            r#"package a.b
+class Top(m: String) extends Exception(m)
+case class Case(n: Int) extends Exception("case " + n)
+object Main {{
+  class In extends Error("in")
+  class Named extends Exception("m") {{ override def toString: String = "named" }}
+  def main(args: Array[String]): Unit = {{
+    println("start")
+    try {{ {thrown} }} catch {{ case e: IllegalArgumentException => println("wrong") }}
+    println("end")
+  }}
+}}
+"#
+        );
+        let source = [(Path::new("Main.scala"), source.as_str())];
+        let mods = compile_program(&FRONTEND, &source).expect(thrown);
+        for out in outputs_wasm_and_native(&mods) {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                stderr,
+                format!("Exception in thread \"main\" {text}\n"),
+                "{thrown}: {out:?}"
+            );
+            assert_eq!(out.stdout, b"start\n", "{thrown}");
+            assert_eq!(out.status.code(), Some(1), "{thrown}");
+        }
+    }
+}
+
+const UNCAUGHT: &[(&str, &str)] = &[
+    (
+        "throw new RuntimeException(\"abc\")",
+        "java.lang.RuntimeException: abc",
+    ),
+    (
+        "throw new NoSuchElementException(\"n\")",
+        "java.util.NoSuchElementException: n",
+    ),
+    ("throw new RuntimeException()", "java.lang.RuntimeException"),
+    (
+        "throw new RuntimeException(\"\")",
+        "java.lang.RuntimeException: ",
+    ),
+    ("throw new Top(\"t\")", "a.b.Top: t"),
+    ("throw Case(3)", "a.b.Case: case 3"),
+    ("throw new In", "a.b.Main$In: in"),
+    ("throw new Named", "named"),
+    ("throw new Exception(\"anon\") {}", "a.b.Main$$anon$1: anon"),
+    (
+        "???",
+        "scala.NotImplementedError: an implementation is missing",
+    ),
+    (
+        "assert(false)",
+        "java.lang.AssertionError: assertion failed",
+    ),
+];
+
+/// The program stops where it runs the form, and not before (section 6).
+#[test]
+fn adr0305_i4_unknown_members_and_forms_are_reported() {
+    for (body, message) in [
+        ("List(1, 2, 3).@@nope", "unsupported member `List.nope`"),
+        ("List(1, 2).@@nosuch(3)", "unsupported member `List.nosuch`"),
+        ("new Dog().@@bark", "unsupported member `Dog.bark`"),
+        ("new Dog().@@bark(1)", "unsupported member `Dog.bark`"),
+        ("size(List(1))", "cannot determine the type for `length`"),
+        ("new @@Unknown(1)", "unsupported class `Unknown`"),
+    ] {
+        let source = format!(
+            r#"class Dog
+object Main {{
+  def size[A](a: A): Int = a.@length
+  def main(args: Array[String]): Unit = {{
+    println("before")
+    try {{ {body}; println("after") }} catch {{ case e: Throwable => println("caught") }}
+  }}
+}}
+"#
+        );
+        let mark = if source.contains("@@") { "@@" } else { "@" };
+        let at = source.find(mark).expect("a marked place");
+        let line = source[..at].matches('\n').count() + 1;
+        let column = at - source[..at].rfind('\n').expect("a line before");
+        let source = source.replace('@', "");
+        let mods =
+            compile_program(&FRONTEND, &[(Path::new("Main.scala"), source.as_str())]).expect(body);
+        let expected = format!("before\nMain.scala:{line}:{column}: {message}\n");
+        assert_e2e_stops_after(&mods, &expected);
+    }
 }

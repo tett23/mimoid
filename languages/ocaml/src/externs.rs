@@ -9,12 +9,14 @@
 //! groups follow the order of the ADR.
 
 use crate::compare;
+use crate::numbers::{READ_DECIMAL, divide, operation, unsigned_int, wrap_int};
 use crate::stdlib::PRINTF;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
     Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
     make_con, prim, rt_putstr, str_lit, throw_expr, unit, var, while_loop,
 };
+use mimoid_lang_common::width;
 
 /// Builds the body of an `external` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
@@ -61,7 +63,7 @@ pub(crate) fn predef_exception(name: &str) -> Option<(String, u32, usize)> {
 }
 
 /// `raise (<name> <args>)` for a predefined exception.
-fn raise_predef(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+pub(crate) fn raise_predef(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
     throw_expr(make_con(ctor_hash(name), name, args))
 }
 
@@ -88,10 +90,6 @@ fn length_checked(name: &str, len: FrontendExpr, max: i64, body: FrontendExpr) -
 fn array_new_checked(name: &str, len: FrontendExpr, init: FrontendExpr) -> FrontendExpr {
     let new = p2(PrimOp::ArrayNew, len.clone(), init);
     length_checked(name, len, MAX_ARRAY_LENGTH, new)
-}
-
-fn failure(msg: &str) -> FrontendExpr {
-    raise_predef("Failure", vec![str_lit(msg)])
 }
 
 fn a(args: &[FrontendExpr], i: usize) -> FrontendExpr {
@@ -1274,16 +1272,6 @@ fn compare_with(x: FrontendExpr, y: FrontendExpr, lt: PrimOp, gt: PrimOp) -> Fro
     )
 }
 
-/// Integer division and remainder: `Division_by_zero` for a zero divisor (OCaml raises it
-/// where Wasm would trap).
-fn div_checked(x: FrontendExpr, y: FrontendExpr, op: PrimOp) -> FrontendExpr {
-    if_else(
-        p2(PrimOp::Eq, y.clone(), int(0)),
-        raise_predef("Division_by_zero", Vec::new()),
-        p2(op, x, y),
-    )
-}
-
 /// `x` reduced to the signed integers of `bits` bits (two's complement wrap around).
 fn wrap(x: FrontendExpr, bits: u32) -> FrontendExpr {
     let sh = int(i64::from(64 - bits));
@@ -1444,140 +1432,10 @@ pub(crate) fn compare_strings(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr
     })
 }
 
-/// `caml_int_of_string` (`runtime/ints.c` `parse_intnat`): an optional sign, an optional
-/// `0x`, `0o`, `0b` or `0u` prefix and digits with `_`; anything else is `Failure
-/// "int_of_string"`.
-fn int_of_string(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
-    let s = a(x, 0);
-    let fail = failure("int_of_string");
-    bind(f, p1(PrimOp::StrLen, s.clone()), |f, len| {
-        cell(f, int(0), |f, i| {
-            cell(f, int(1), |f, sign| {
-                cell(f, int(10), |f, base| {
-                    cell(f, int(0), |f, acc| {
-                        cell(f, int(0), |f, digits| {
-                            let byte = |k: FrontendExpr| p2(PrimOp::BytesGet, s.clone(), k);
-                            let at_i = byte(get(i));
-                            let sign_step = if_else(
-                                p2(PrimOp::Lt, get(i), var(len)),
-                                if_else(
-                                    p2(PrimOp::Eq, at_i.clone(), int(i64::from(b'-'))),
-                                    seq(
-                                        f,
-                                        vec![set(sign, int(-1))],
-                                        set(i, p2(PrimOp::Add, get(i), int(1))),
-                                    ),
-                                    if_else(
-                                        p2(PrimOp::Eq, at_i.clone(), int(i64::from(b'+'))),
-                                        set(i, p2(PrimOp::Add, get(i), int(1))),
-                                        unit(),
-                                    ),
-                                ),
-                                unit(),
-                            );
-                            let next = byte(p2(PrimOp::Add, get(i), int(1)));
-                            let prefix = |c: u8, b: i64| {
-                                (
-                                    or(
-                                        p2(PrimOp::Eq, next.clone(), int(i64::from(c))),
-                                        p2(
-                                            PrimOp::Eq,
-                                            next.clone(),
-                                            int(i64::from(c.to_ascii_uppercase())),
-                                        ),
-                                    ),
-                                    b,
-                                )
-                            };
-                            let prefixes = [
-                                prefix(b'x', 16),
-                                prefix(b'o', 8),
-                                prefix(b'b', 2),
-                                prefix(b'u', 10),
-                            ];
-                            let mut base_step = unit();
-                            for (cond, b) in prefixes.into_iter().rev() {
-                                let take = seq(
-                                    f,
-                                    vec![set(base, int(b))],
-                                    set(i, p2(PrimOp::Add, get(i), int(2))),
-                                );
-                                base_step = if_else(cond, take, base_step);
-                            }
-                            let base_step = if_else(
-                                if_else(
-                                    p2(PrimOp::Lt, p2(PrimOp::Add, get(i), int(1)), var(len)),
-                                    p2(PrimOp::Eq, at_i.clone(), int(i64::from(b'0'))),
-                                    bool_lit(false),
-                                ),
-                                base_step,
-                                unit(),
-                            );
-                            // The value of a digit, or 99 for a byte that is not one.
-                            let digit = bind(f, at_i, |_, c| {
-                                let c = var(c);
-                                let in_range = |lo: u8, hi: u8| {
-                                    if_else(
-                                        p2(PrimOp::Ge, c.clone(), int(i64::from(lo))),
-                                        p2(PrimOp::Le, c.clone(), int(i64::from(hi))),
-                                        bool_lit(false),
-                                    )
-                                };
-                                if_else(
-                                    in_range(b'0', b'9'),
-                                    p2(PrimOp::Sub, c.clone(), int(i64::from(b'0'))),
-                                    if_else(
-                                        in_range(b'a', b'f'),
-                                        p2(PrimOp::Sub, c.clone(), int(i64::from(b'a') - 10)),
-                                        if_else(
-                                            in_range(b'A', b'F'),
-                                            p2(PrimOp::Sub, c.clone(), int(i64::from(b'A') - 10)),
-                                            if_else(
-                                                p2(PrimOp::Eq, c, int(i64::from(b'_'))),
-                                                int(-1),
-                                                int(99),
-                                            ),
-                                        ),
-                                    ),
-                                )
-                            });
-                            let step = bind(f, digit, |f, d| {
-                                let inc = set(i, p2(PrimOp::Add, get(i), int(1)));
-                                let use_digit = if_else(
-                                    p2(PrimOp::Eq, var(d), int(-1)),
-                                    unit(),
-                                    if_else(
-                                        p2(PrimOp::Lt, var(d), get(base)),
-                                        seq(
-                                            f,
-                                            vec![set(
-                                                acc,
-                                                p2(
-                                                    PrimOp::Add,
-                                                    p2(PrimOp::Mul, get(acc), get(base)),
-                                                    var(d),
-                                                ),
-                                            )],
-                                            set(digits, p2(PrimOp::Add, get(digits), int(1))),
-                                        ),
-                                        fail.clone(),
-                                    ),
-                                );
-                                seq(f, vec![use_digit], inc)
-                            });
-                            let l = while_loop(p2(PrimOp::Lt, get(i), var(len)), step);
-                            let result = if_else(
-                                p2(PrimOp::Eq, get(digits), int(0)),
-                                fail.clone(),
-                                p2(PrimOp::Mul, get(sign), get(acc)),
-                            );
-                            seq(f, vec![sign_step, base_step, l], result)
-                        })
-                    })
-                })
-            })
-        })
-    })
+/// The integer of `bits` bits that the string `x` writes, not cut to the width, or the exception
+/// `Failure name`.
+fn read_int(x: FrontendExpr, bits: u32, name: &str) -> FrontendExpr {
+    printf_call("read_int", &[x, int(i64::from(bits)), str_lit(name)])
 }
 
 /// The digits of `n` read as an unsigned 64-bit number in base `base` (2 to 16).
@@ -1636,6 +1494,14 @@ fn format_int(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
             ),
         ),
     )
+}
+
+/// `format_int` for an integer of `bits` bits, which the conversions without a sign cut to them.
+fn format_narrow(f: &mut Fresh, x: &[FrontendExpr], bits: u32) -> FrontendExpr {
+    let is = |s: &str| p2(PrimOp::StrEq, a(x, 0), str_lit(s));
+    let unsigned = width::wrap(bits, false, a(x, 1));
+    let n = if_else(or(is("%d"), is("%i")), a(x, 1), unsigned);
+    bind(f, n, |f, n| format_int(f, &[a(x, 0), var(n)]))
 }
 
 /// A primitive that `src/mimoid_printf.ml` defines (ADR 0256).
@@ -1757,7 +1623,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         },
         "%atomic_fetch_add_loc" => |f, x| {
             bind(f, p1(P::RefGet, a(x, 0)), |f, old| {
-                let sum = p2(P::Add, var(old), a(x, 1));
+                let sum = wrap_int(p2(P::Add, var(old), a(x, 1)));
                 seq(f, vec![p2(P::RefSet, a(x, 0), sum)], var(old))
             })
         },
@@ -1766,14 +1632,14 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
             p2(
                 P::RefSet,
                 a(x, 0),
-                p2(P::Add, p1(P::RefGet, a(x, 0)), int(1)),
+                wrap_int(p2(P::Add, p1(P::RefGet, a(x, 0)), int(1))),
             )
         },
         "%decr" => |_, x| {
             p2(
                 P::RefSet,
                 a(x, 0),
-                p2(P::Sub, p1(P::RefGet, a(x, 0)), int(1)),
+                wrap_int(p2(P::Sub, p1(P::RefGet, a(x, 0)), int(1))),
             )
         },
         "%apply" => |_, x| call_closure(a(x, 0), vec![a(x, 1)]),
@@ -1793,19 +1659,19 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
             |f, x| compare::operator(f, ">=", a(x, 0), a(x, 1))
         }
         "%compare" | "caml_compare" => |_, x| compare::total(a(x, 0), a(x, 1)),
-        "%negint" => |_, x| p1(P::Neg, a(x, 0)),
-        "%succint" => |_, x| p2(P::Add, a(x, 0), int(1)),
-        "%predint" => |_, x| p2(P::Sub, a(x, 0), int(1)),
-        "%addint" => |_, x| p2(P::Add, a(x, 0), a(x, 1)),
-        "%subint" => |_, x| p2(P::Sub, a(x, 0), a(x, 1)),
-        "%mulint" => |_, x| p2(P::Mul, a(x, 0), a(x, 1)),
-        "%divint" => |_, x| div_checked(a(x, 0), a(x, 1), P::Div),
-        "%modint" => |_, x| div_checked(a(x, 0), a(x, 1), P::Mod),
+        "%negint" => |_, x| wrap_int(p1(P::Neg, a(x, 0))),
+        "%succint" => |f, x| operation(f, P::Add, a(x, 0), int(1)),
+        "%predint" => |f, x| operation(f, P::Sub, a(x, 0), int(1)),
+        "%addint" => |f, x| operation(f, P::Add, a(x, 0), a(x, 1)),
+        "%subint" => |f, x| operation(f, P::Sub, a(x, 0), a(x, 1)),
+        "%mulint" => |f, x| operation(f, P::Mul, a(x, 0), a(x, 1)),
+        "%divint" => |f, x| operation(f, P::Div, a(x, 0), a(x, 1)),
+        "%modint" => |f, x| operation(f, P::Mod, a(x, 0), a(x, 1)),
         "%andint" => |_, x| p2(P::BitAnd, a(x, 0), a(x, 1)),
         "%orint" => |_, x| p2(P::BitOr, a(x, 0), a(x, 1)),
         "%xorint" => |_, x| p2(P::BitXor, a(x, 0), a(x, 1)),
-        "%lslint" => |_, x| p2(P::Shl, a(x, 0), a(x, 1)),
-        "%lsrint" => |_, x| p2(P::LShr, a(x, 0), a(x, 1)),
+        "%lslint" => |f, x| operation(f, P::Shl, a(x, 0), a(x, 1)),
+        "%lsrint" => |f, x| operation(f, P::LShr, a(x, 0), a(x, 1)),
         "%asrint" => |_, x| p2(P::AShr, a(x, 0), a(x, 1)),
         "%loc_LOC" | "%loc_FILE" | "%loc_MODULE" | "%loc_FUNCTION" => {
             |_, x| loc_value(str_lit(""), x)
@@ -1824,8 +1690,12 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%bswap16" => |f, x| bswap_bytes(f, a(x, 0), 2),
         "%bswap_int32" => |f, x| bswap_bytes(f, a(x, 0), 4),
         "%bswap_int64" | "%bswap_native" => |f, x| bswap_bytes(f, a(x, 0), 8),
-        "caml_int_of_string" => int_of_string,
-        "caml_format_int" => format_int,
+        "caml_int_of_string" => |_, x| wrap_int(read_int(a(x, 0), 63, "int_of_string")),
+        "caml_format_int" => |f, x| format_narrow(f, x, 63),
+        // The bits of an `int`, for `src/mimoid_printf.ml`.
+        "%mimoid_unsigned_int" => |_, x| unsigned_int(a(x, 0)),
+        "%mimoid_read_decimal" => |f, x| pair_field(f, app(READ_DECIMAL, vec![a(x, 0)]), 1),
+        "caml_float_of_string" => |_, x| printf_call("read_float", x),
         "caml_format_float" => |_, x| printf_call("format_float", x),
         "caml_hexstring_of_float" => |_, x| printf_call("convert_hex", x),
         "caml_int_compare" => |_, x| compare_with(a(x, 0), a(x, 1), P::Lt, P::Gt),
@@ -1936,22 +1806,21 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         // `Nativeint`, `Float`; `runtime/ints.c`, `runtime/floats.c`). An `int64` and a
         // `nativeint` are the 64-bit integers of mimoid; an `int32` wraps at 32 bits.
         "%int64_of_int"
-        | "%int64_to_int"
         | "%int64_of_nativeint"
         | "%int64_to_nativeint"
         | "%int64_of_int32"
         | "%int32_to_int"
         | "%nativeint_of_int"
-        | "%nativeint_to_int"
         | "%nativeint_of_int32"
         | "%int32_of_nativeint" => |_, x| a(x, 0),
+        "%int64_to_int" | "%nativeint_to_int" => |_, x| wrap_int(a(x, 0)),
         "%int32_of_int" | "%int64_to_int32" | "%nativeint_to_int32" => |_, x| wrap(a(x, 0), 32),
         "%int64_neg" | "%nativeint_neg" => |_, x| p1(P::Neg, a(x, 0)),
         "%int64_add" | "%nativeint_add" => |_, x| p2(P::Add, a(x, 0), a(x, 1)),
         "%int64_sub" | "%nativeint_sub" => |_, x| p2(P::Sub, a(x, 0), a(x, 1)),
         "%int64_mul" | "%nativeint_mul" => |_, x| p2(P::Mul, a(x, 0), a(x, 1)),
-        "%int64_div" | "%nativeint_div" => |_, x| div_checked(a(x, 0), a(x, 1), P::Div),
-        "%int64_mod" | "%nativeint_mod" => |_, x| div_checked(a(x, 0), a(x, 1), P::Mod),
+        "%int64_div" | "%nativeint_div" => |f, x| divide(f, P::Div, a(x, 0), a(x, 1)),
+        "%int64_mod" | "%nativeint_mod" => |f, x| divide(f, P::Mod, a(x, 0), a(x, 1)),
         "%int64_and" | "%nativeint_and" => |_, x| p2(P::BitAnd, a(x, 0), a(x, 1)),
         "%int64_or" | "%nativeint_or" => |_, x| p2(P::BitOr, a(x, 0), a(x, 1)),
         "%int64_xor" | "%nativeint_xor" => |_, x| p2(P::BitXor, a(x, 0), a(x, 1)),
@@ -1962,8 +1831,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%int32_add" => |_, x| wrap(p2(P::Add, a(x, 0), a(x, 1)), 32),
         "%int32_sub" => |_, x| wrap(p2(P::Sub, a(x, 0), a(x, 1)), 32),
         "%int32_mul" => |_, x| wrap(p2(P::Mul, a(x, 0), a(x, 1)), 32),
-        "%int32_div" => |_, x| wrap(div_checked(a(x, 0), a(x, 1), P::Div), 32),
-        "%int32_mod" => |_, x| div_checked(a(x, 0), a(x, 1), P::Mod),
+        "%int32_div" => |f, x| wrap(divide(f, P::Div, a(x, 0), a(x, 1)), 32),
+        "%int32_mod" => |f, x| divide(f, P::Mod, a(x, 0), a(x, 1)),
         "%int32_and" => |_, x| p2(P::BitAnd, a(x, 0), a(x, 1)),
         "%int32_or" => |_, x| p2(P::BitOr, a(x, 0), a(x, 1)),
         "%int32_xor" => |_, x| p2(P::BitXor, a(x, 0), a(x, 1)),
@@ -1975,25 +1844,16 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
             )
         },
         "%int32_asr" => |_, x| p2(P::AShr, a(x, 0), a(x, 1)),
-        "caml_int64_of_string" | "caml_nativeint_of_string" => int_of_string,
-        "caml_int32_of_string" => |f, x| {
-            let parsed = int_of_string(f, x);
-            bind(f, parsed, |_, v| {
-                if_else(
-                    or(
-                        p2(P::Lt, var(v), int(-(1i64 << 31))),
-                        p2(P::Gt, var(v), int((1i64 << 32) - 1)),
-                    ),
-                    failure("Int32.of_string"),
-                    wrap(var(v), 32),
-                )
-            })
-        },
-        "caml_int64_format" | "caml_nativeint_format" | "caml_int32_format" => format_int,
+        "caml_int32_of_string" => |_, x| wrap(read_int(a(x, 0), 32, "Int32.of_string"), 32),
+        "caml_int64_of_string" => |_, x| read_int(a(x, 0), 64, "Int64.of_string"),
+        "caml_nativeint_of_string" => |_, x| read_int(a(x, 0), 64, "Nativeint.of_string"),
+        "caml_int64_format" | "caml_nativeint_format" => format_int,
+        "caml_int32_format" => |f, x| format_narrow(f, x, 32),
         "%floatofint" | "caml_int64_to_float" | "caml_int32_to_float" => {
             |_, x| p1(P::IntToFloat, a(x, 0))
         }
-        "%intoffloat" | "caml_int64_of_float" => |_, x| p1(P::FloatToInt, a(x, 0)),
+        "%intoffloat" => |_, x| wrap_int(p1(P::FloatToInt, a(x, 0))),
+        "caml_int64_of_float" => |_, x| p1(P::FloatToInt, a(x, 0)),
         "caml_int32_of_float" => |_, x| wrap(p1(P::FloatToInt, a(x, 0)), 32),
         "caml_int64_float_of_bits" => |_, x| p1(P::BitsToFloat, a(x, 0)),
         "caml_int64_bits_of_float" => |_, x| p1(P::FloatToBits, a(x, 0)),

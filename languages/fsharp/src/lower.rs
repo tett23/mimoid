@@ -1,18 +1,19 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{CHAR, LIST, SEQ, argument_of, core_of, is_plain};
+use crate::typeck::{BIGINT, LIST, SEQ, argument_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
 };
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
-    make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
-    try_catch, unit, var, while_loop,
+    make_con, make_mimoid_entry, make_module, prim, simple_fn, str_lit, throw_expr, try_catch,
+    unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, LiteralValue, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
@@ -26,20 +27,25 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod assign;
 mod choose;
 mod computation;
 mod format;
+mod integer;
 mod library;
 mod objects;
 mod operators;
 mod single;
 mod text;
+mod values;
 
+use assign::{RecordLayout, record_layouts};
 use choose::TypeFunctions;
 pub(crate) use computation::has_only_elements;
 use computation::{Body, Builder, has_comprehension};
 pub(crate) use objects::class_path;
 pub(crate) use operators::{operator_name, prefix_name};
+use values::TopValues;
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
 const FSHARP_TRIVIA: &[&str] = &["Ws", "LineComment", "BlockComment", "Directive"];
@@ -121,8 +127,9 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 pub(crate) const FSCORE_PATH: &str = "FSharpCore.fs";
 
 /// The modules of the embedded library.
-pub(crate) const CORE_CHUNKS: [&str; 14] = [
+pub(crate) const CORE_CHUNKS: [&str; 15] = [
     "Operators",
+    "__Ref",
     "Option",
     "ValueOption",
     "Result",
@@ -210,7 +217,13 @@ pub(crate) fn fsharp_core_chunk(
             .map(|(_, s)| s.as_str())
             .unwrap_or("");
         let cst = parse(src)?;
-        let iface = collect_interface(Path::new(FSCORE_PATH), &cst, usize::MAX)?;
+        let mut iface = collect_interface(Path::new(FSCORE_PATH), &cst, usize::MAX)?;
+        // The table of names finds a name by its place in the order.
+        for entry in &mut iface.modules {
+            entry
+                .names
+                .sort_by(|a, b| (&a.name, &a.symbol).cmp(&(&b.name, &b.symbol)));
+        }
         Ok((cst, iface))
     });
     match res {
@@ -262,6 +275,16 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
             out.insert(chunk);
         }
     }
+    let is_reference = |t: &str| {
+        ["ref", "contents", "Value"]
+            .iter()
+            .any(|w| contains_ident(t, w))
+            || t == ":="
+            || t.starts_with('!')
+    };
+    if tokens.iter().any(|(_, t)| is_reference(t)) {
+        out.insert("__Ref");
+    }
     if has_comprehension(cst) {
         out.insert("Builders");
     }
@@ -276,8 +299,8 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
     if tokens.iter().any(|(_, t)| *t == "for") {
         out.extend(["List", "Array", "String"]);
     }
-    // `xs.Length`
-    if tokens.iter().any(|(_, t)| *t == "Length") {
+    // `xs.Length` and `xs.[i]`
+    if tokens.iter().any(|(_, t)| *t == "Length") || !cst.find_all("IndexArgs").is_empty() {
         out.insert("__CoreList");
     }
     if ["List", "Array", "Seq", "String", "Map", "Set"]
@@ -423,26 +446,6 @@ pub fn compile_fsharp_library(
     user_env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    // Wire top-level `do` initializers in input order at the start of `mimoid_entry` (ADR 0080).
-    let init_syms: Vec<String> = mods
-        .iter()
-        .flat_map(|m| m.funcs.iter())
-        .filter(|f| f.name.starts_with("__mimoid_init_"))
-        .map(|f| f.name.clone())
-        .collect();
-    if !init_syms.is_empty() {
-        for m in &mut mods {
-            if let Some(entry_fn) = m.funcs.iter_mut().find(|f| f.name == "mimoid_entry") {
-                let mut wrapped = std::mem::replace(&mut entry_fn.body, unit());
-                for (i, isym) in init_syms.iter().enumerate().rev() {
-                    wrapped = let_in(format!("_do_init_{i}"), app(isym, Vec::new()), wrapped);
-                }
-                entry_fn.body = wrapped;
-                break;
-            }
-        }
-    }
-
     let mut existing_funcs: BTreeSet<String> = BTreeSet::new();
     let mut queue = Vec::new();
     for m in &mods {
@@ -623,8 +626,7 @@ fn collect_module(
                 tag: record.tag,
                 arity: record.fields.len(),
                 index,
-                // The lowering of F# does not ask whether a field is mutable.
-                mutable: false,
+                mutable: record.mutable[index],
                 decl,
             },
             public: !record.private,
@@ -678,22 +680,14 @@ pub fn compile_source(
         .first()
         .map_or_else(|| module_path_from_path(path), |s| s.path.clone());
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env));
+    ctx.file = path.display().to_string();
     ctx.lower_file(cst, &scopes, is_entry)?;
-    if !ctx.init_exprs.is_empty() {
-        let init_sym = format!("__mimoid_init_{input_index}");
-        let exprs = std::mem::take(&mut ctx.init_exprs);
-        let mut seq_e = unit();
-        for (idx, e) in exprs.into_iter().enumerate().rev() {
-            seq_e = let_in(format!("_top_do_{idx}"), e, seq_e);
-        }
-        ctx.funcs
-            .borrow_mut()
-            .push(simple_fn(init_sym, true, Vec::new(), seq_e));
-    }
     let ctors = ctx.ctors.borrow().clone();
     let mut funcs = ctx.funcs.take();
     funcs.append(&mut ctx.type_functions.borrow_mut().funcs);
-    Ok(make_module("fsharp", ctors, funcs))
+    let mut module = make_module("fsharp", ctors, funcs);
+    module.cafs = ctx.values.into_cafs();
+    Ok(module)
 }
 
 /// A top-level namespace or module of a file and its declarations (ADR 0056).
@@ -775,13 +769,17 @@ fn decls_of(node: &CstNode) -> Vec<&CstNode> {
 /// Whether the `Attributes` child of `node` has `[<name>]` (or `[<...name>]`,
 /// `[<nameAttribute>]`).
 fn has_attribute(node: &CstNode, name: &str) -> bool {
-    node.child_rule("Attributes").is_some_and(|attrs| {
-        attrs.find_all("Attribute").iter().any(|a| {
-            a.child_rule("LongIdentNoSp").is_some_and(|li| {
-                let text = li.collect_text();
-                let last = text.trim().rsplit('.').next().unwrap_or_default();
-                last == name || last.strip_suffix("Attribute") == Some(name)
-            })
+    node.child_rule("Attributes")
+        .is_some_and(|attrs| has_attribute_in(attrs, name))
+}
+
+/// Whether the node `attrs` of attributes has `name`.
+fn has_attribute_in(attrs: &CstNode, name: &str) -> bool {
+    attrs.find_all("Attribute").iter().any(|a| {
+        a.child_rule("LongIdentNoSp").is_some_and(|li| {
+            let text = li.collect_text();
+            let last = text.trim().rsplit('.').next().unwrap_or_default();
+            last == name || last.strip_suffix("Attribute") == Some(name)
         })
     })
 }
@@ -847,13 +845,19 @@ fn source_text(node: &CstNode) -> String {
     text
 }
 
-/// The error for an expression that has no lowering. The text of a long expression is cut.
-fn unsupported_expression(node: &CstNode) -> String {
+/// The text of `node` in an error. That of a long expression is cut.
+fn shown_text(node: &CstNode) -> String {
     let text = source_text(node);
     let mut chars = text.trim().chars();
     let shown: String = chars.by_ref().take(MAX_SHOWN).collect();
     let more = if chars.next().is_some() { "..." } else { "" };
-    error_at(node, &format!("unsupported expression `{shown}{more}`"))
+    shown + more
+}
+
+/// The error for an expression that has no lowering.
+fn unsupported_expression(node: &CstNode) -> String {
+    let why = format!("unsupported expression `{}`", shown_text(node));
+    error_at(node, &why)
 }
 
 fn unsupported_pattern(node: &CstNode) -> String {
@@ -999,6 +1003,9 @@ pub(crate) struct RecordDef {
     pub(crate) ctor: String,
     pub(crate) tag: u32,
     pub(crate) fields: Vec<String>,
+    /// Which of `fields` are `mutable`. Such a field holds a cell, except in a structure
+    /// (ADR 0316).
+    pub(crate) mutable: Vec<bool>,
     /// The type or its representation is `private`.
     private: bool,
 }
@@ -1010,12 +1017,34 @@ struct TypeMemberInfo {
     ctor_tag: Option<u32>,
     ctor_fields: Vec<(String, bool)>,
     ctor_arity: usize,
+    /// The number of fields of a value. `ctor_fields` has only those of a type of this file.
+    field_count: usize,
+    is_struct: bool,
     methods: BTreeMap<String, (String, usize, bool, bool)>,
     vtable_sym: Option<String>,
     vtable_tag: Option<u32>,
     vtable_slots: Vec<String>,
     is_interface: bool,
 }
+
+/// An item of a type definition that the constructor runs, in the order of the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CtorItem {
+    Let,
+    Do,
+    /// `member val N = e`
+    Property,
+}
+
+/// What the constructor does after its items.
+type CtorTail<'a> = Box<
+    dyn FnOnce(
+            &mut LowerCtx,
+            &BTreeMap<String, Binding>,
+            &BTreeSet<String>,
+        ) -> Result<TypedExpr, String>
+        + 'a,
+>;
 
 impl TypeMemberInfo {
     fn to_export(&self) -> TypeMemberExport {
@@ -1024,6 +1053,8 @@ impl TypeMemberInfo {
             ctor_sym: self.ctor_sym.clone(),
             ctor_tag: self.ctor_tag,
             ctor_arity: self.ctor_arity,
+            field_count: self.field_count,
+            is_struct: self.is_struct,
             methods: self.methods.clone(),
             vtable_sym: self.vtable_sym.clone(),
             vtable_tag: self.vtable_tag,
@@ -1038,6 +1069,8 @@ impl TypeMemberInfo {
             ctor_tag: e.ctor_tag,
             ctor_fields: Vec::new(),
             ctor_arity: e.ctor_arity,
+            field_count: e.field_count,
+            is_struct: e.is_struct,
             methods: e.methods.clone(),
             vtable_sym: e.vtable_sym.clone(),
             vtable_tag: e.vtable_tag,
@@ -1134,8 +1167,8 @@ pub(crate) struct LowerCtx {
     type_infos: BTreeMap<String, TypeMemberInfo>,
     /// Return type names of functions/values (`fn_sym -> type_name`) (ADR 0080).
     fn_ret_type: BTreeMap<String, String>,
-    /// Top-level `do <expr>` initializer expressions in source order (ADR 0080).
-    init_exprs: Vec<FrontendExpr>,
+    /// The values of this file that are computed once, and its `do` (ADR 0316).
+    values: TopValues,
     pub(crate) module_path: ModulePath,
     input_index: usize,
     /// Top-level functions and values of this module.
@@ -1145,6 +1178,8 @@ pub(crate) struct LowerCtx {
     operator_starts: BTreeMap<String, usize>,
     /// Names of this module that are not visible from other modules (`private`).
     private_names: BTreeSet<String>,
+    /// The records of all inputs with a `mutable` field, by the symbol of the constructor.
+    layouts: Rc<BTreeMap<String, RecordLayout>>,
     entry_target: Option<String>,
     /// Names of all inputs (ADR 0052).
     env: Rc<NameEnv>,
@@ -1153,6 +1188,8 @@ pub(crate) struct LowerCtx {
     pub(crate) opens: Vec<ModulePath>,
     /// True when compiling the embedded `FSharpCore.fs` library (enables `__mimoid_*` primitives).
     is_stdlib_unit: bool,
+    /// The path of the input, for the messages of a program that stops.
+    file: String,
     /// The first error raised while lowering a match arm or guard, whose callbacks cannot
     /// return one.
     error: Rc<RefCell<Option<String>>>,
@@ -1188,16 +1225,18 @@ impl LowerCtx {
             literals: BTreeMap::new(),
             type_infos: BTreeMap::new(),
             fn_ret_type: BTreeMap::new(),
-            init_exprs: Vec::new(),
+            values: TopValues::default(),
             module_path,
             input_index,
             module_fns: BTreeSet::new(),
             operator_starts: BTreeMap::new(),
             private_names: BTreeSet::new(),
+            layouts: Rc::new(record_layouts(&env)),
             entry_target: None,
             env,
             opens: Vec::new(),
             is_stdlib_unit: false,
+            file: String::new(),
             error: Rc::new(RefCell::new(None)),
         }
     }
@@ -1205,6 +1244,9 @@ impl LowerCtx {
     /// The symbol of a top-level definition of this module, or of the member `m` of a type
     /// `T`, whose name is `T.m` (ADR 0052).
     pub(crate) fn top_sym(&self, name: &str) -> String {
+        if let Some(value) = name.strip_suffix(values::SETTER) {
+            return values::setter_symbol(&self.top_sym(value));
+        }
         match name.split_once('.') {
             Some((ty, member)) if name.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
                 qualified_symbol(&self.module_path.child(ty), member)
@@ -1256,11 +1298,17 @@ impl LowerCtx {
         for scope in scopes {
             self.lower_module(scope.path.clone(), &scope.decls, is_entry)?;
         }
+        let init = self.define_init();
         if is_entry
-            && let Some(ref target) = self.entry_target
+            && let Some(target) = self.entry_target.clone()
             && !self.funcs.borrow().iter().any(|f| f.name == "mimoid_entry")
         {
-            self.funcs.borrow_mut().push(make_mimoid_entry(target));
+            // The file with the entry point is computed when the program starts.
+            let target = match init {
+                Some(init) => self.after_init(&init, &target),
+                None => target,
+            };
+            self.funcs.borrow_mut().push(make_mimoid_entry(&target));
         }
         Ok(())
     }
@@ -1356,7 +1404,7 @@ impl LowerCtx {
                         let e = self
                             .lower_block_at(ba, &BTreeMap::new(), &BTreeSet::new())?
                             .expr;
-                        self.init_exprs.push(e);
+                        self.run_once(e);
                     } else {
                         return Err(unsupported_declaration(item));
                     }
@@ -1374,8 +1422,9 @@ impl LowerCtx {
             let decl_literal = has_attribute(d, "Literal");
             if let Some(core) = d.child_rule("ModuleDeclCore") {
                 if let Some(tds) = core.child_rule("TypeDefns") {
-                    for td in tds.find_all("TypeDefn") {
-                        self.register_type_defn(td);
+                    let structures = structures(d, tds);
+                    for (td, is_struct) in tds.find_all("TypeDefn").into_iter().zip(structures) {
+                        self.register_type_defn(td, is_struct);
                     }
                 } else if let Some(ld) = core.child_rule("LetDecl")
                     && let Some(la) = ld.child_rule("LetAt")
@@ -1393,6 +1442,9 @@ impl LowerCtx {
                                 self.private_names.insert(fname.clone());
                             }
                             self.module_fns.insert(fname.clone());
+                            if params.is_empty() && b.has_token("mutable") {
+                                self.register_value_setter(&fname);
+                            }
                             let sym = self.top_sym(&fname);
                             if fname.starts_with('(') {
                                 let (start, end) = place_of(b);
@@ -1447,7 +1499,7 @@ impl LowerCtx {
         }
     }
 
-    fn register_type_defn(&mut self, td: &CstNode) {
+    fn register_type_defn(&mut self, td: &CstNode, is_struct: bool) {
         let Some(tname_n) = td.child_rule("TypeName") else {
             return;
         };
@@ -1517,9 +1569,11 @@ impl LowerCtx {
             {
                 is_enum_or_union_or_record = true;
                 let mut fnames = Vec::new();
+                let mut mutable = Vec::new();
                 for rf in rfa.child_rules("RecordField") {
                     if let Some(tok) = find_first_token_kind(rf, "IdentText") {
                         fnames.push(tok.text.clone());
+                        mutable.push(rf.has_token("mutable"));
                     }
                 }
                 let arity = fnames.len();
@@ -1540,6 +1594,7 @@ impl LowerCtx {
                     ctor: ctor.clone(),
                     tag,
                     fields: fnames,
+                    mutable,
                     private: repr_private,
                 });
                 let ti = self.type_infos.entry(tname.clone()).or_default();
@@ -1547,6 +1602,8 @@ impl LowerCtx {
                 ti.ctor_sym = Some(ctor);
                 ti.ctor_tag = Some(tag);
                 ti.ctor_fields = fields_mut;
+                ti.field_count = arity;
+                ti.is_struct = is_struct;
             }
         }
 
@@ -1631,6 +1688,10 @@ impl LowerCtx {
                         }
                     }
                 }
+                if let Some((name, has_set, _)) = md.child_rule("MemberCore").and_then(own_storage)
+                {
+                    fields.push((storage_name(&name), has_set));
+                }
             }
             let ctor_sym = self.top_sym(&tname);
             let ctor_tag = self
@@ -1639,7 +1700,9 @@ impl LowerCtx {
                 .get_or_register(&ctor_sym, fields.len());
             info.ctor_sym = Some(ctor_sym.clone());
             info.ctor_tag = Some(ctor_tag);
+            info.field_count = fields.len();
             info.ctor_fields = fields;
+            info.is_struct = is_struct;
             info.ctor_arity = ctor_arity;
             self.module_fns.insert(tname.clone());
             self.fn_arities.insert(ctor_sym.clone(), ctor_arity);
@@ -1660,6 +1723,9 @@ impl LowerCtx {
                 self.fn_arities.insert(fn_sym.clone(), total_arity);
                 info.methods
                     .insert(mname.clone(), (fn_sym.clone(), 0, true, is_static));
+                if has_setter(ap) {
+                    self.register_setter(&tname, &mname, 0, is_static, &mut info);
+                }
                 if is_static {
                     let qual_fn = format!("{tname}.{mname}");
                     self.module_fns.insert(qual_fn);
@@ -1675,6 +1741,13 @@ impl LowerCtx {
                 && let Some(parsed) = parse_member_binding_head(mb, mc.has_token("static"))
             {
                 let is_static = mc.has_token("static");
+                if let Some(set) = setter_of(mb) {
+                    let indexes = set.params.len().saturating_sub(1);
+                    self.register_setter(&tname, &parsed.mname, indexes, is_static, &mut info);
+                    if getter_of(mb).is_none() {
+                        continue;
+                    }
+                }
                 let fn_sym = self.top_sym(&format!("{tname}.{}", parsed.mname));
                 let total_arity = parsed.extra_arity + usize::from(!is_static);
                 self.fn_arities.insert(fn_sym.clone(), total_arity);
@@ -1853,17 +1926,21 @@ impl LowerCtx {
                 }
             }
 
-            let mut ctor_items: Vec<(bool, &CstNode)> = Vec::new();
+            let mut ctor_items: Vec<(CtorItem, &CstNode)> = Vec::new();
             for md in &member_defns {
                 if let Some(mc) = md.child_rule("MemberCore")
                     && !mc.has_token("static")
                 {
                     if let Some(la) = mc.child_rule("LetAt") {
-                        ctor_items.push((true, la));
+                        ctor_items.push((CtorItem::Let, la));
                     } else if mc.has_token("do")
                         && let Some(ba) = mc.child_rule("BlockAt")
                     {
-                        ctor_items.push((false, ba));
+                        ctor_items.push((CtorItem::Do, ba));
+                    } else if own_storage(mc).is_some()
+                        && let Some(property) = mc.child_rule("AutoProperty")
+                    {
+                        ctor_items.push((CtorItem::Property, property));
                     }
                 }
             }
@@ -1897,9 +1974,9 @@ impl LowerCtx {
                     entry_target: None,
                     ..self.clone()
                 };
-                let items_owned: Vec<(bool, CstNode)> = ctor_items
+                let items_owned: Vec<(CtorItem, CstNode)> = ctor_items
                     .iter()
-                    .map(|(is_let, n)| (*is_let, (*n).clone()))
+                    .map(|(kind, n)| (*kind, (*n).clone()))
                     .collect();
                 let c_env_c = c_env.clone();
                 let mut s2 = c_scope.clone();
@@ -1918,7 +1995,7 @@ impl LowerCtx {
                         }
                         let mut scope2 = s2.clone();
                         scope2.extend(p_scope.iter().cloned());
-                        let refs: Vec<(bool, &CstNode)> =
+                        let refs: Vec<(CtorItem, &CstNode)> =
                             items_owned.iter().map(|(is_l, n)| (*is_l, n)).collect();
                         let res = sub.lower_ctor_stmts(&refs, &env2, &scope2, Box::new(build_body));
                         *fr = sub.fresh.clone();
@@ -1950,181 +2027,203 @@ impl LowerCtx {
                 && let Some((fn_sym, _, _, _)) = info.methods.get(&tok.text)
                 && let Some(blk) = ap.child_rule("Block")
             {
-                let m_env = BTreeMap::new();
-                let mut m_scope = BTreeSet::new();
-                let mut pvars = Vec::new();
                 if !is_static {
-                    let sp = self.fresh.fresh("_this");
-                    m_scope.insert(sp.clone());
-                    pvars.push(sp);
+                    self.define_stored_property(&info, &tok.text, has_setter(ap));
+                    continue;
                 }
-                let body = self.lower_block(blk, &m_env, &m_scope)?.expr;
+                let body = self
+                    .lower_block(blk, &BTreeMap::new(), &BTreeSet::new())?
+                    .expr;
+                let setter = info.methods.get(&setter_name(&tok.text));
+                let setter = setter.filter(|_| has_setter(ap)).map(|(s, ..)| s.clone());
+                if self.is_computed_once(blk, setter.is_some()) {
+                    self.define_value(fn_sym, setter, body);
+                    continue;
+                }
                 self.funcs
                     .borrow_mut()
-                    .push(simple_fn(fn_sym, true, pvars, body));
+                    .push(simple_fn(fn_sym, true, Vec::new(), body));
                 continue;
             }
             if let Some(mb) = mc.child_rule("MemberBinding")
                 && let Some(parsed) = parse_member_binding_head(mb, is_static)
-                && let Some((fn_sym, _, _, _)) = info.methods.get(&parsed.mname)
             {
                 if parsed.mname.starts_with('(') && !operators.insert(parsed.mname.clone()) {
                     let why = format!("unsupported overloaded operator `{}`", parsed.mname);
                     return Err(error_at(mb, &why));
                 }
-                let body_blk = mb.child_rule("Block").or_else(|| {
-                    mb.child_rules("Accessor")
-                        .into_iter()
-                        .find(|a| {
-                            a.child_rule("HeadPattern")
-                                .is_some_and(|hp| hp.collect_text().trim().starts_with("get"))
-                        })
-                        .and_then(|a| a.child_rule("Block"))
-                });
-                let Some(blk) = body_blk else {
-                    continue;
-                };
-                let mut m_env = BTreeMap::new();
-                let mut m_scope = BTreeSet::new();
-                let mut pvars = Vec::new();
-                let mut self_var = None;
-                if !is_static {
-                    let sname = parsed.self_name.unwrap_or_else(|| "this".to_owned());
-                    let sp = self.fresh.fresh(&format!("_{}", clean_sym(&sname)));
-                    if sname != "_" {
-                        m_env.insert(
-                            sname,
-                            Binding::val_typed(
-                                sp.clone(),
-                                false,
-                                false,
-                                false,
-                                Some(info.type_name.clone()),
-                            ),
-                        );
-                    }
-                    m_scope.insert(sp.clone());
-                    pvars.push(sp.clone());
-                    self_var = Some(sp);
+                let property = mb.child_rule("Block").is_none();
+                let (get, set) = (getter_of(mb), setter_of(mb));
+                if property && get.is_none() && set.is_none() {
+                    return Err(unsupported_declaration(mb));
                 }
-
-                // Unpack class/struct instance fields from `this` so `let mutable` fields and
-                // primary constructor params are in scope inside methods and `type T with ...`.
-                let mut field_binds = Vec::new();
-                let unpack_fields = !is_static
-                    && !is_record
-                    && info.ctor_sym.is_some()
-                    && !info.ctor_fields.is_empty();
-                if unpack_fields {
-                    for (fname, is_mut) in &info.ctor_fields {
-                        let fv = self.fresh.fresh(&format!("_{}", clean_sym(fname)));
-                        if *is_mut {
-                            m_env.insert(
-                                fname.clone(),
-                                Binding::MutCell {
-                                    cell: fv.clone(),
-                                    is_float: false,
-                                    is_array: false,
-                                    is_string: false,
-                                    type_name: None,
-                                },
-                            );
-                        } else {
-                            m_env.insert(
-                                fname.clone(),
-                                Binding::val(fv.clone(), false, false, false),
-                            );
-                        }
-                        m_scope.insert(fv.clone());
-                        field_binds.push(fv);
-                    }
+                if let Some(set) = &set {
+                    let setter = info.methods.get(&setter_name(&parsed.mname));
+                    let Some((set_sym, ..)) = setter else {
+                        return Err(unsupported_declaration(mb));
+                    };
+                    let name = parsed.self_name.clone();
+                    self.lower_method(&info, set_sym, is_static, name, &set.params, set.block)?;
                 }
+                let block = mb.child_rule("Block").or(get.map(|get| get.block));
+                if let (Some(block), Some((fn_sym, ..))) = (block, info.methods.get(&parsed.mname))
+                {
+                    let name = parsed.self_name;
+                    self.lower_method(&info, fn_sym, is_static, name, &parsed.param_aps, block)?;
+                }
+            }
+        }
+        Ok(())
+    }
 
-                let param_aps = parsed.param_aps;
-                let mut complex_pats = Vec::new();
-                for ap in param_aps {
-                    let tr = ap.collect_text();
-                    let tr = tr.trim();
-                    if tr == "()" {
-                        let pv = self.fresh.fresh("__unit");
+    /// The function `fn_sym` of the method `blk` of the type `info` with the parameters `params`,
+    /// or that of an accessor of a property.
+    fn lower_method(
+        &mut self,
+        info: &TypeMemberInfo,
+        fn_sym: &str,
+        is_static: bool,
+        self_name: Option<String>,
+        params: &[&CstNode],
+        blk: &CstNode,
+    ) -> Result<(), String> {
+        let mut m_env = BTreeMap::new();
+        let mut m_scope = BTreeSet::new();
+        let mut pvars = Vec::new();
+        let mut self_var = None;
+        if !is_static {
+            let sname = self_name.unwrap_or_else(|| "this".to_owned());
+            let sp = self.fresh.fresh(&format!("_{}", clean_sym(&sname)));
+            if sname != "_" {
+                m_env.insert(
+                    sname,
+                    Binding::val_typed(
+                        sp.clone(),
+                        false,
+                        false,
+                        false,
+                        Some(info.type_name.clone()),
+                    ),
+                );
+            }
+            m_scope.insert(sp.clone());
+            pvars.push(sp.clone());
+            self_var = Some(sp);
+        }
+
+        // Unpack class/struct instance fields from `this` so `let mutable` fields and
+        // primary constructor params are in scope inside methods and `type T with ...`.
+        let mut field_binds = Vec::new();
+        let unpack_fields = !is_static
+            && !self
+                .records
+                .iter()
+                .any(|r| info.ctor_sym.as_ref() == Some(&r.ctor))
+            && info.ctor_sym.is_some()
+            && !info.ctor_fields.is_empty();
+        if unpack_fields {
+            for (fname, is_mut) in &info.ctor_fields {
+                let fv = self.fresh.fresh(&format!("_{}", clean_sym(fname)));
+                if *is_mut {
+                    m_env.insert(
+                        fname.clone(),
+                        Binding::MutCell {
+                            cell: fv.clone(),
+                            is_float: false,
+                            is_array: false,
+                            is_string: false,
+                            type_name: None,
+                        },
+                    );
+                } else {
+                    m_env.insert(fname.clone(), Binding::val(fv.clone(), false, false, false));
+                }
+                m_scope.insert(fv.clone());
+                field_binds.push(fv);
+            }
+        }
+
+        let mut complex_pats = Vec::new();
+        for ap in params {
+            let tr = ap.collect_text();
+            let tr = tr.trim();
+            if tr == "()" {
+                let pv = self.fresh.fresh("__unit");
+                m_scope.insert(pv.clone());
+                pvars.push(pv);
+            } else if tr == "_" {
+                let pv = self.fresh.fresh("_");
+                m_scope.insert(pv.clone());
+                pvars.push(pv);
+            } else if let Some((pname, is_flt, is_arr, is_str, ty_nm)) =
+                single_typed_param_pattern(ap)
+            {
+                let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+                m_env.insert(
+                    pname,
+                    Binding::val_typed(pv.clone(), is_flt, is_arr, is_str, ty_nm),
+                );
+                m_scope.insert(pv.clone());
+                pvars.push(pv);
+            } else {
+                match self.lower_atomic_pattern(ap)? {
+                    Pat::Var(raw) => {
+                        let pv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
+                        m_env.insert(raw, Binding::val(pv.clone(), false, false, false));
                         m_scope.insert(pv.clone());
                         pvars.push(pv);
-                    } else if tr == "_" {
+                    }
+                    Pat::Wild => {
                         let pv = self.fresh.fresh("_");
                         m_scope.insert(pv.clone());
                         pvars.push(pv);
-                    } else if let Some((pname, is_flt, is_arr, is_str, ty_nm)) =
-                        single_typed_param_pattern(ap)
-                    {
-                        let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                        m_env.insert(
-                            pname,
-                            Binding::val_typed(pv.clone(), is_flt, is_arr, is_str, ty_nm),
-                        );
+                    }
+                    other => {
+                        let pv = self.fresh.fresh("_mp");
                         m_scope.insert(pv.clone());
-                        pvars.push(pv);
-                    } else {
-                        match self.lower_atomic_pattern(ap)? {
-                            Pat::Var(raw) => {
-                                let pv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                                m_env.insert(raw, Binding::val(pv.clone(), false, false, false));
-                                m_scope.insert(pv.clone());
-                                pvars.push(pv);
-                            }
-                            Pat::Wild => {
-                                let pv = self.fresh.fresh("_");
-                                m_scope.insert(pv.clone());
-                                pvars.push(pv);
-                            }
-                            other => {
-                                let pv = self.fresh.fresh("_mp");
-                                m_scope.insert(pv.clone());
-                                pvars.push(pv.clone());
-                                complex_pats.push((pv, other));
-                            }
-                        }
+                        pvars.push(pv.clone());
+                        complex_pats.push((pv, other));
                     }
                 }
-
-                let inner_body = if complex_pats.is_empty() {
-                    self.lower_block(blk, &m_env, &m_scope)?.expr
-                } else if let Some(ba) = blk.child_rule("BlockAt") {
-                    self.lower_lambda_with_pats(
-                        &complex_pats,
-                        &Body::Block(ba.clone()),
-                        incomplete_match(),
-                        &m_env,
-                        &m_scope,
-                    )?
-                } else {
-                    return Err(unsupported_expression(blk));
-                };
-
-                let wrapped = if unpack_fields
-                    && let (Some(sp), Some(csym), Some(ctag)) =
-                        (&self_var, &info.ctor_sym, info.ctor_tag)
-                {
-                    self.ctors
-                        .borrow_mut()
-                        .register_fixed(csym.clone(), ctag, field_binds.len());
-                    case_expr(
-                        var(sp),
-                        vec![FrontendAlt {
-                            tag: ctag,
-                            ctor_name: csym.clone(),
-                            bindings: field_binds,
-                            body: inner_body,
-                        }],
-                        None,
-                    )
-                } else {
-                    inner_body
-                };
-                self.funcs
-                    .borrow_mut()
-                    .push(simple_fn(fn_sym, true, pvars, wrapped));
             }
         }
+
+        let inner_body = if complex_pats.is_empty() {
+            self.lower_block(blk, &m_env, &m_scope)?.expr
+        } else if let Some(ba) = blk.child_rule("BlockAt") {
+            self.lower_lambda_with_pats(
+                &complex_pats,
+                &Body::Block(ba.clone()),
+                incomplete_match(),
+                &m_env,
+                &m_scope,
+            )?
+        } else {
+            return Err(unsupported_expression(blk));
+        };
+
+        let wrapped = if unpack_fields
+            && let (Some(sp), Some(csym), Some(ctag)) = (&self_var, &info.ctor_sym, info.ctor_tag)
+        {
+            self.ctors
+                .borrow_mut()
+                .register_fixed(csym.clone(), ctag, field_binds.len());
+            case_expr(
+                var(sp),
+                vec![FrontendAlt {
+                    tag: ctag,
+                    ctor_name: csym.clone(),
+                    bindings: field_binds,
+                    body: inner_body,
+                }],
+                None,
+            )
+        } else {
+            inner_body
+        };
+        self.funcs
+            .borrow_mut()
+            .push(simple_fn(fn_sym, true, pvars, wrapped));
         Ok(())
     }
 
@@ -2156,6 +2255,15 @@ impl LowerCtx {
                     mc,
                     &format!("unsupported member of a type: {what}"),
                 ));
+            }
+            if let Some((name, ..)) = own_storage(mc)
+                && !info
+                    .ctor_fields
+                    .iter()
+                    .any(|(f, _)| *f == storage_name(&name))
+            {
+                let why = "unsupported member of a type: a property with its own storage";
+                return Err(error_at(mc, why));
             }
             // The operators have an error of their own.
             let name = member_name(mc).filter(|n| !n.starts_with('('));
@@ -2194,30 +2302,26 @@ impl LowerCtx {
     #[allow(clippy::type_complexity)]
     fn lower_ctor_stmts<'a>(
         &mut self,
-        items: &[(bool, &CstNode)],
+        items: &[(CtorItem, &CstNode)],
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
-        tail_fn: Box<
-            dyn FnOnce(
-                    &mut Self,
-                    &BTreeMap<String, Binding>,
-                    &BTreeSet<String>,
-                ) -> Result<TypedExpr, String>
-                + 'a,
-        >,
+        tail_fn: CtorTail<'a>,
     ) -> Result<TypedExpr, String> {
-        let Some(((is_let, node), rest)) = items.split_first() else {
+        let Some(((kind, node), rest)) = items.split_first() else {
             return tail_fn(self, env, scope);
         };
-        let rest_owned: Vec<(bool, CstNode)> =
+        if *kind == CtorItem::Property {
+            return self.lower_stored_property(node, rest, env, scope, tail_fn);
+        }
+        let rest_owned: Vec<(CtorItem, CstNode)> =
             rest.iter().map(|(l, n)| (*l, (*n).clone())).collect();
-        if *is_let {
+        if *kind == CtorItem::Let {
             self.lower_let_at(
                 node,
                 env,
                 scope,
                 Box::new(move |ctx, e, s| {
-                    let refs: Vec<(bool, &CstNode)> =
+                    let refs: Vec<(CtorItem, &CstNode)> =
                         rest_owned.iter().map(|(l, n)| (*l, n)).collect();
                     ctx.lower_ctor_stmts(&refs, e, s, tail_fn)
                 }),
@@ -2229,6 +2333,46 @@ impl LowerCtx {
             tail.expr = let_in(tmp, head.expr, tail.expr);
             Ok(tail)
         }
+    }
+
+    /// The value of `member val N = e` at `property`, computed once, and then the items `rest`.
+    fn lower_stored_property(
+        &mut self,
+        property: &CstNode,
+        rest: &[(CtorItem, &CstNode)],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        tail_fn: CtorTail<'_>,
+    ) -> Result<TypedExpr, String> {
+        let (Some(name), Some(block)) = (
+            find_first_token_kind(property, "IdentText"),
+            property.child_rule("Block"),
+        ) else {
+            return Err(unsupported_declaration(property));
+        };
+        let value = self.lower_block(block, env, scope)?.expr;
+        let stored = self
+            .fresh
+            .fresh(&format!("_{}", clean_sym(&storage_name(&name.text))));
+        let (value, binding) = if has_setter(property) {
+            let binding = Binding::MutCell {
+                cell: stored.clone(),
+                is_float: false,
+                is_array: false,
+                is_string: false,
+                type_name: None,
+            };
+            (prim(PrimOp::RefNew, vec![value]), binding)
+        } else {
+            (value, Binding::val(stored.clone(), false, false, false))
+        };
+        let mut env = env.clone();
+        env.insert(storage_name(&name.text), binding);
+        let mut scope = scope.clone();
+        scope.insert(stored.clone());
+        let mut tail = self.lower_ctor_stmts(rest, &env, &scope, tail_fn)?;
+        tail.expr = let_in(stored, value, tail.expr);
+        Ok(tail)
     }
 
     /// `open A.B`: push the module or namespace and then its `[<AutoOpen>]` modules (ADR
@@ -2561,6 +2705,17 @@ impl LowerCtx {
         let mut scope = BTreeSet::new();
         let (pvars, complex_pats) = self.prepare_fn_params(b, &mut env, &mut scope)?;
         let body = self.lower_fn_block(b, &complex_pats, &env, &scope)?;
+        let is_mutable = b.has_token("mutable");
+        if pvars.is_empty()
+            && !is_entry_pt
+            && binding_active_pattern(b).is_none()
+            && b.child_rule("Block")
+                .is_some_and(|block| self.is_computed_once(block, is_mutable))
+        {
+            let setter = is_mutable.then(|| values::setter_symbol(&sym));
+            self.define_value(&sym, setter, body);
+            return Ok(());
+        }
         if is_entry_pt {
             if pvars.is_empty() {
                 self.entry_target = Some(sym.clone());
@@ -2983,48 +3138,15 @@ impl LowerCtx {
         let lhs_te = ae
             .child_rule("TupleExpr")
             .ok_or("AssignExpr missing TupleExpr")?;
-        if let Some(rhs_ae) = ae.child_rule("AssignExpr") {
-            let rhs = self.lower_assign_expr(rhs_ae, env, scope)?;
-            // `r := x` sets the cell that `r` holds, and not `r`.
-            let assigned = if ae.has_token(":=") {
-                None
-            } else {
-                self.lower_assign_target(lhs_te, rhs, env, scope)?
-            };
-            return assigned.ok_or_else(|| unsupported_expression(ae));
+        let Some(value) = ae.child_rule("AssignExpr") else {
+            return self.lower_tuple_expr(lhs_te, env, scope);
+        };
+        if ae.has_token(":=") {
+            let target = self.lower_tuple_expr(lhs_te, env, scope)?;
+            let value = self.lower_assign_expr(value, env, scope)?;
+            return self.call_operator(ae, "(:=)".to_owned(), vec![target, value], env, scope);
         }
-        self.lower_tuple_expr(lhs_te, env, scope)
-    }
-
-    /// `x <- v` for a local variable and `a.[i] <- v` for an array, or `None` for another target.
-    fn lower_assign_target(
-        &mut self,
-        lhs_te: &CstNode,
-        rhs: TypedExpr,
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<Option<TypedExpr>, String> {
-        let target = core_of(lhs_te);
-        if target.kind == "AtomCore"
-            && let Some(name) = atomic_base_ident(target)
-            && let Some(Binding::MutCell { cell, .. }) = env.get(&name)
-        {
-            let args = vec![var(cell), rhs.expr];
-            return Ok(Some(TypedExpr::scalar(prim(PrimOp::RefSet, args))));
-        }
-        if target.kind == "Atomic"
-            && let Some(ac) = target.child_rule("AtomCore")
-            && let Some(index) = only_child_rule(target, "PostFix").and_then(single_index)
-        {
-            let array = self.lower_atom_core(ac, env, scope)?;
-            if !array.is_array {
-                return Ok(None);
-            }
-            let index = self.lower_range_expr(index, env, scope)?;
-            let args = vec![array.expr, index.expr, rhs.expr];
-            return Ok(Some(TypedExpr::scalar(prim(PrimOp::ArraySet, args))));
-        }
-        Ok(None)
+        self.lower_assignment(lhs_te, value, env, scope)
     }
 
     fn lower_tuple_expr_untyped(
@@ -3203,6 +3325,9 @@ impl LowerCtx {
                 if !zero_cmp && let Some(e) = self.compare_values(op, &l, &r) {
                     return TypedExpr::scalar(e);
                 }
+                let known = l.ty.as_ref().or(r.ty.as_ref());
+                let is_unsigned = known.is_some_and(integer::is_unsigned_64);
+                let is_exact = known.is_some_and(integer::is_exact);
                 let is_f = l.is_float || r.is_float;
                 let le = promote_if_needed(l.expr, l.is_float, is_f);
                 let re = promote_if_needed(r.expr, r.is_float, is_f);
@@ -3214,6 +3339,10 @@ impl LowerCtx {
                     (">", true) => PrimOp::FGt,
                     (">=", true) => PrimOp::FGe,
                     ("<>", false) | ("!=", false) => PrimOp::Ne,
+                    ("<", false) if is_unsigned => PrimOp::ULt,
+                    ("<=", false) if is_unsigned => PrimOp::ULe,
+                    (">", false) if is_unsigned => PrimOp::UGt,
+                    (">=", false) if is_unsigned => PrimOp::UGe,
                     ("<", false) => PrimOp::Lt,
                     ("<=", false) => PrimOp::Le,
                     (">", false) => PrimOp::Gt,
@@ -3221,7 +3350,11 @@ impl LowerCtx {
                     // `=`
                     _ => PrimOp::Eq,
                 };
-                TypedExpr::scalar(prim(prim_op, vec![le, re]))
+                TypedExpr::scalar(if is_exact {
+                    exact::ex(prim_op, le, re)
+                } else {
+                    prim(prim_op, vec![le, re])
+                })
             }
         }
     }
@@ -3894,9 +4027,7 @@ impl LowerCtx {
                 && self.lookup_own(raw).is_none()
                 && is_builtin_call(path, args.len())
             {
-                return self
-                    .lower_builtin_call(path, args)
-                    .map_err(|why| error_at(node, &why));
+                return self.builtin_call(node, path, args);
             }
         }
         if path.len() >= 2
@@ -3912,16 +4043,9 @@ impl LowerCtx {
             )));
         }
         if !self.is_stdlib_unit
-            && matches!(path, [m, f] if m == "Printf" && (f == "sprintf" || f == "printfn"))
+            && matches!(path, [m, f] if m == "Printf" && format::PRINTERS.contains(&f.as_str()))
         {
-            let short = if path[1] == "printfn" {
-                "printfn"
-            } else {
-                "sprintf"
-            };
-            return self
-                .lower_builtin_call(&[short.to_owned()], args)
-                .map_err(|why| error_at(node, &why));
+            return self.builtin_call(node, &path[1..], args);
         }
         if let [name] = path
             && let [l, r] = args.as_slice()
@@ -3943,9 +4067,7 @@ impl LowerCtx {
             return Ok(te);
         }
         if is_builtin_call(path, args.len()) {
-            return self
-                .lower_builtin_call(path, args)
-                .map_err(|why| error_at(node, &why));
+            return self.builtin_call(node, path, args);
         }
         Err(unresolved_at(node, &path.join(".")))
     }
@@ -4015,19 +4137,32 @@ impl LowerCtx {
         let_in(n, count, body)
     }
 
+    /// The call of the builtin `path` at `node`, which stops when it needs the type of a number
+    /// that is not known (ADR 0303, 5).
+    fn builtin_call(
+        &mut self,
+        node: &CstNode,
+        path: &[String],
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let name = path.join(".");
+        if let Some(e) = self.format_call(node, &name, &args)? {
+            return Ok(e);
+        }
+        let is_number = integer::conversion(&name).is_some()
+            || ["float", "double", "abs"].contains(&name.as_str());
+        let operands: Vec<&TypedExpr> = args.iter().collect();
+        let is_unknown = is_number && self.is_undetermined(&operands);
+        self.lower_builtin_call(path, args)
+            .or_else(|why| self.stop_at(node, &name, is_unknown, &why))
+    }
+
     fn lower_builtin_call(
         &mut self,
         path: &[String],
         args: Vec<TypedExpr>,
     ) -> Result<TypedExpr, String> {
         let joined = path.join(".");
-        if joined == "printfn" {
-            let msg = self.format_args(&args)?;
-            return Ok(TypedExpr::scalar(rt_println(msg, &mut self.fresh)));
-        }
-        if joined == "sprintf" {
-            return Ok(TypedExpr::string(self.format_args(&args)?));
-        }
         if joined == "string" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
             return Ok(TypedExpr::string(self.string_of("string", "", a)?));
@@ -4046,33 +4181,13 @@ impl LowerCtx {
                 vec![args.into_iter().next().unwrap().expr],
             )));
         }
-        if joined == "int" && args.len() == 1 {
-            let a = args.into_iter().next().unwrap();
-            return Ok(TypedExpr::scalar(if a.is_float {
-                prim(PrimOp::FloatToInt, vec![a.expr])
-            } else if a.is_string {
-                self.parse_int(a.expr)
-            } else {
-                a.expr
-            }));
+        if let Some(to) = integer::conversion(&joined)
+            && args.len() == 1
+        {
+            return self.convert(&joined, to, args.into_iter().next().unwrap());
         }
-        if joined == "float" && args.len() == 1 {
-            let a = args.into_iter().next().unwrap();
-            // The conversion of the machine takes an integer with a sign.
-            let converts = |ty: &Ty| {
-                let size = self.integer_size(ty);
-                a.is_float
-                    || *ty == Ty::con(CHAR)
-                    || size.is_some_and(|(bits, signed)| signed || bits < 64)
-            };
-            if let Some(ty) = a.ty.as_ref().filter(|ty| !converts(ty)) {
-                return Err(operators::unsupported("float", ty));
-            }
-            return Ok(TypedExpr::float(if a.is_float {
-                a.expr
-            } else {
-                prim(PrimOp::IntToFloat, vec![a.expr])
-            }));
+        if (joined == "float" || joined == "double") && args.len() == 1 {
+            return self.float_of(&joined, args.into_iter().next().unwrap());
         }
         if (joined == "float32" || joined == "single") && args.len() == 1 {
             return self.single_of(args.into_iter().next().unwrap());
@@ -4082,16 +4197,7 @@ impl LowerCtx {
             if a.is_float {
                 return Ok(TypedExpr::float(prim(PrimOp::FAbs, vec![a.expr])));
             }
-            let av = self.fresh.fresh("_abs");
-            return Ok(TypedExpr::scalar(let_in(
-                &av,
-                a.expr,
-                if_else(
-                    prim(PrimOp::Lt, vec![var(&av), int(0)]),
-                    prim(PrimOp::Neg, vec![var(&av)]),
-                    var(&av),
-                ),
-            )));
+            return self.integer_magnitude(a);
         }
         if joined == "round" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
@@ -4195,11 +4301,23 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        self.lower_atomic_to(at, &at.child_rules("PostFix"), env, scope)
+    }
+
+    /// The part of the expression `at` that ends with the last of `pfs`, its first postfixes.
+    fn lower_atomic_to(
+        &mut self,
+        at: &CstNode,
+        pfs: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         let ac = at.child_rule("AtomCore").ok_or("Atomic missing AtomCore")?;
-        let pfs = at.child_rules("PostFix");
         // The place of the expression that ends with a postfix.
         let place_to = |pf: &CstNode| (place_of(at).0, place_of(pf).1);
-        if let Some((f, taken)) = self.library_function(at, env)? {
+        if let Some((f, taken)) = self.library_function(at, env)?
+            && taken <= pfs.len()
+        {
             let mut result = f;
             for pf in &pfs[taken..] {
                 let e = self.apply_postfix(result, pf, env, scope)?;
@@ -4254,8 +4372,11 @@ impl LowerCtx {
                 }
                 return Ok(res);
             }
-            if rest.is_empty() && parts.len() >= 2 {
-                let place = place_of(at);
+            if rest.is_empty()
+                && parts.len() >= 2
+                && let Some(last) = pfs.last()
+            {
+                let place = place_to(last);
                 if let Some(e) = self.lookup_literal(&parts).and_then(literal_to_typed_expr) {
                     return Ok(self.typed(place, e));
                 }
@@ -4293,17 +4414,29 @@ impl LowerCtx {
             return Ok(recv);
         }
         if pf.child_rule("IndexArgs").is_some() {
+            if let Some(read) = self.lower_indexer(&recv, pf, env, scope)? {
+                return Ok(read);
+            }
             let index = single_index(pf).ok_or_else(|| unsupported_expression(pf))?;
-            let op = if recv.is_array {
-                PrimOp::ArrayGet
+            let is_list = |ty: &Ty| argument_of(ty, LIST).is_some();
+            let function = if recv.is_array {
+                Some("__arrayItem")
             } else if recv.is_string {
-                PrimOp::StrByteAt
+                Some("__byteItem")
+            } else if recv.ty.as_ref().is_some_and(is_list) {
+                None
             } else {
-                let why = "unsupported index of a value that is not an array or a string";
+                let why = "unsupported index of a value that is not an array, a string or a list";
                 return Err(error_at(pf, why));
             };
             let index = self.lower_range_expr(index, env, scope)?;
-            return Ok(TypedExpr::scalar(prim(op, vec![recv.expr, index.expr])));
+            return match function {
+                Some(function) => {
+                    let args = vec![recv.expr, index.expr];
+                    Ok(TypedExpr::scalar(app(choose::library(function), args)))
+                }
+                None => self.call_library(pf, ["__CoreList", "__listItem"], vec![recv, index]),
+            };
         }
         if let Some(dt) = pf.child_rule("DotTarget") {
             let prop = dot_target_name(dt);
@@ -4432,6 +4565,7 @@ impl LowerCtx {
             name: name.clone(),
             ctor: ctor.to_owned(),
             tag,
+            mutable: self.mutable_fields(ctor, names.len()),
             fields: names.into_values().collect(),
             private: false,
         };
@@ -4515,7 +4649,12 @@ impl LowerCtx {
             let mut alts = Vec::with_capacity(cands.len());
             for (cname, tag, arity, idx) in &cands {
                 let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_rf")).collect();
-                let body = var(&binds[*idx]);
+                let field = var(&binds[*idx]);
+                let body = if self.holds_cell(cname, *idx) {
+                    prim(PrimOp::RefGet, vec![field])
+                } else {
+                    field
+                };
                 alts.push(FrontendAlt {
                     tag: *tag,
                     ctor_name: cname.clone(),
@@ -4631,8 +4770,8 @@ impl LowerCtx {
             if let Some((sym, tag, arity)) = builtin_ctor(std::slice::from_ref(id)) {
                 return Ok(self.resolved_value(Resolved::Ctor { sym, tag, arity }));
             }
-            // The function `string` has an operation for each type.
-            return Err(if id == "string" {
+            // The functions like `string` have an operation for each type.
+            return Err(if choose::is_chosen_by_argument(id) {
                 error_at(ac, &operators::undetermined(id))
             } else {
                 unresolved_at(ac, id)
@@ -5243,6 +5382,9 @@ impl LowerCtx {
         if let Some(name) = operator_name(ap) {
             return Ok(Pat::Var(name));
         }
+        if let Some(fields) = ap.child_rule("FieldPatterns") {
+            return self.lower_field_patterns(ap, fields);
+        }
         if is_array_form(ap) {
             let items = ap
                 .child_rule("PatternList")
@@ -5508,10 +5650,9 @@ impl LowerCtx {
 /// names of the modules, ADR 0052).
 fn is_builtin_call(path: &[String], argc: usize) -> bool {
     match path.join(".").as_str() {
-        "printfn" | "sprintf" | "Array.zeroCreate" | "failwith" | "raise" => true,
-        "Array.length" | "int" | "float" | "float32" | "single" | "abs" | "round" | "fst"
-        | "snd" | "Some" | "string" => argc == 1,
-        _ => false,
+        "printf" | "printfn" | "sprintf" | "Array.zeroCreate" | "failwith" | "raise" => true,
+        "Array.length" | "fst" | "snd" | "Some" => argc == 1,
+        name => argc == 1 && choose::is_chosen_by_argument(name),
     }
 }
 
@@ -5580,6 +5721,10 @@ fn number(value: Value) -> TypedExpr {
     match value {
         Value::Integer(n) => TypedExpr::scalar(int(n)),
         Value::Real(x) => TypedExpr::float(float_lit(x)),
+        Value::Exact { negative, words } => {
+            let e = exact::lit_words(negative, words);
+            TypedExpr::scalar(e).of_type(&Ty::con(BIGINT))
+        }
     }
 }
 
@@ -5770,16 +5915,8 @@ fn unsupported_member(mc: &CstNode, is_interface: bool) -> Option<&'static str> 
     if !is_missing("CtorBody") {
         return Some("another constructor");
     }
-    if let Some(property) = mc.child_rule("AutoProperty") {
-        // The lowering computes the value at each use.
-        let is_constant = property
-            .child_rule("Block")
-            .and_then(eval_literal_block)
-            .is_some();
-        let is_set = property
-            .child_rule("AccessorSig")
-            .is_some_and(|a| a.collect_tokens().iter().any(|(_, t)| *t == "set"));
-        return (is_set || !is_constant).then_some("a property with its own storage");
+    if !is_missing("AutoProperty") {
+        return None;
     }
     if !is_missing("AbstractSig") {
         return (is_static || !is_interface).then_some("an abstract member of a class");
@@ -5788,12 +5925,12 @@ fn unsupported_member(mc: &CstNode, is_interface: bool) -> Option<&'static str> 
         let Some(head) = parse_member_binding_head(member, is_static) else {
             return Some("a member without a name");
         };
-        let is_get = |a: &CstNode| {
-            a.child_rule("HeadPattern")
-                .is_some_and(|p| p.collect_text().trim().starts_with("get"))
-        };
-        if !member.child_rules("Accessor").into_iter().all(is_get) {
-            return Some("the `set` of a property");
+        let accessors = member.child_rules("Accessor").len();
+        let get = usize::from(getter_of(member).is_some());
+        let set = setter_of(member);
+        let has_index = |s: &Accessor| s.params.len() == head.param_aps.len() + 1;
+        if get + usize::from(set.is_some()) != accessors || !set.iter().all(has_index) {
+            return Some("this form of the accessors of a property");
         }
         // The operator `=` compares the structure of the values.
         let is_override = mc
@@ -5835,6 +5972,86 @@ fn unnamed_ctor_param(pc: &CstNode) -> Option<&CstNode> {
     (params.collect_text().trim() != "()" && named + wild != count).then_some(params)
 }
 
+/// `get` or `set` of a property.
+pub(crate) struct Accessor<'a> {
+    pub(crate) params: Vec<&'a CstNode>,
+    pub(crate) block: &'a CstNode,
+}
+
+/// The accessor `name` of the member `mb`.
+fn accessor<'a>(mb: &'a CstNode, name: &str) -> Option<Accessor<'a>> {
+    mb.child_rules("Accessor").into_iter().find_map(|a| {
+        let head = a.child_rule("HeadPattern")?.find_first("PatternApp")?;
+        let (called, params) = match head.child_rule("PatternHead") {
+            Some(called) => (called, head.child_rules("AtomicPattern")),
+            None => (head.child_rule("AtomicPattern")?, Vec::new()),
+        };
+        (called.collect_text().trim() == name).then_some(())?;
+        let block = a.child_rule("Block")?;
+        Some(Accessor { params, block })
+    })
+}
+
+/// `get` of the member `mb`. The `()` of `get ()` is not a parameter.
+pub(crate) fn getter_of(mb: &CstNode) -> Option<Accessor<'_>> {
+    let mut get = accessor(mb, "get")?;
+    if let [only] = get.params[..]
+        && only.collect_text().trim() == "()"
+    {
+        get.params.clear();
+    }
+    Some(get)
+}
+
+/// `set` of the member `mb`, whose last parameter is the value.
+pub(crate) fn setter_of(mb: &CstNode) -> Option<Accessor<'_>> {
+    accessor(mb, "set")
+}
+
+/// The name of the method that sets the property `name`.
+fn setter_name(name: &str) -> String {
+    format!("set_{name}")
+}
+
+/// The name of the field with the value of `member val name`. No source can have this name.
+fn storage_name(name: &str) -> String {
+    format!("{name}@")
+}
+
+/// Whether the property `member val N = e with get, set` at `ap` has `set`.
+fn has_setter(ap: &CstNode) -> bool {
+    ap.child_rule("AccessorSig")
+        .is_some_and(|a| a.collect_tokens().iter().any(|(_, t)| *t == "set"))
+}
+
+/// The name of the property when `mc` is `member val` of an instance, whether it has `set`, and
+/// its value.
+fn own_storage(mc: &CstNode) -> Option<(String, bool, &CstNode)> {
+    let property = mc
+        .child_rule("AutoProperty")
+        .filter(|_| !mc.has_token("static"))?;
+    let name = find_first_token_kind(property, "IdentText")?.text.clone();
+    Some((name, has_setter(property), property.child_rule("Block")?))
+}
+
+/// For each type of the declaration `d`, whether it is `[<Struct>]`. An attribute before `type`
+/// is that of the first type.
+fn structures(d: &CstNode, tds: &CstNode) -> Vec<bool> {
+    let is_struct = |a: &CstNode| has_attribute_in(a, "Struct");
+    let mut before = d.child_rule("Attributes").is_some_and(is_struct);
+    let mut found = Vec::new();
+    let at = tds.child_rule("TypeDefnsAt").unwrap_or(tds);
+    for child in &at.children {
+        if child.kind == "Attributes" {
+            before |= is_struct(child);
+        } else if child.kind == "TypeDefn" {
+            found.push(before || has_attribute(child, "Struct"));
+            before = false;
+        }
+    }
+    found
+}
+
 pub(crate) struct ParsedMemberHead<'a> {
     pub(crate) self_name: Option<String>,
     pub(crate) mname: String,
@@ -5872,22 +6089,17 @@ pub(crate) fn parse_member_binding_head<'a>(
     } else {
         (None, raw_head)
     };
-    let is_prop = param_aps.is_empty() && mb.child_rule("Accessor").is_none();
-    let acc_aps: Vec<&CstNode> = if mb.child_rule("Block").is_none() {
-        mb.child_rules("Accessor")
-            .into_iter()
-            .find(|a| {
-                a.child_rule("HeadPattern")
-                    .is_some_and(|ahp| ahp.collect_text().trim().starts_with("get"))
-            })
-            .and_then(|a| a.child_rule("HeadPattern"))
-            .and_then(|ahp| ahp.find_first("PatternApp"))
-            .map(|pa| pa.child_rules("AtomicPattern"))
-            .unwrap_or_default()
-    } else {
+    // An index of a property is a parameter of both accessors.
+    let acc_aps: Vec<&CstNode> = if mb.child_rule("Block").is_some() {
         param_aps
+    } else if let Some(get) = getter_of(mb) {
+        get.params
+    } else {
+        let mut params = setter_of(mb).map(|set| set.params).unwrap_or_default();
+        params.pop();
+        params
     };
-    let is_prop = is_prop && acc_aps.is_empty();
+    let is_prop = acc_aps.is_empty();
     let extra_arity = acc_aps.len();
     Some(ParsedMemberHead {
         self_name,
@@ -6003,7 +6215,11 @@ fn collect_fsi_public_names(decls: &[&CstNode]) -> BTreeSet<String> {
                 out.insert(active_pattern_fn_name(&cases, partial));
             } else {
                 let name = operator_name(io);
-                out.insert(name.unwrap_or_else(|| io.collect_text().trim().to_owned()));
+                let name = name.unwrap_or_else(|| io.collect_text().trim().to_owned());
+                if vs.has_token("mutable") {
+                    out.insert(format!("{name}{}", values::SETTER));
+                }
+                out.insert(name);
             }
         } else if let Some(tds) = core.child_rule("TypeDefns") {
             for td in tds.find_all("TypeDefn") {

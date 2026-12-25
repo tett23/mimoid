@@ -1,11 +1,11 @@
 //! Shared E2E execution helper verifying both Wasm32 (`node`) and native host executables.
 
-use crate::cli::compile_to_host_native_exe;
+use crate::cli::compile_to_host_native_exe_with_options;
 use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
-    CompileOptions, EmitKind, TargetTriple, WasmStackMode, compile_frontend_core,
-    link_frontend_modules,
+    CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple, WasmStackMode,
+    compile_frontend_core, link_frontend_modules,
 };
 use std::fs;
 use std::io::Read;
@@ -15,18 +15,36 @@ use std::time::{Duration, Instant};
 
 static E2E_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// How to build a program, how long its wasm may run, and how much memory it may use.
+/// How to build a program, how long its wasm may run, and how much memory it may use: `memory_mib`
+/// limits the process, and `heap_bytes` the heap, which the program counts itself.
 #[derive(Clone, Copy)]
 struct RunOptions {
     optimize: bool,
     wasm_limit: Option<Duration>,
     memory_mib: Option<u64>,
+    heap_bytes: Option<u64>,
+}
+
+impl RunOptions {
+    fn limits(&self) -> ResourceLimits {
+        match self.heap_bytes {
+            None => ResourceLimits::default(),
+            // The limit of the heap needs the metering.
+            Some(_) => ResourceLimits {
+                metering: MeteringMode::Aggregated,
+                default_step_limit: 1 << 40,
+                heap_limit_bytes: self.heap_bytes,
+                ..ResourceLimits::default()
+            },
+        }
+    }
 }
 
 const OPTIMIZED: RunOptions = RunOptions {
     optimize: true,
     wasm_limit: None,
     memory_mib: None,
+    heap_bytes: None,
 };
 
 /// The memory of a program that asks for lengths that no value can have (ADR 0258).
@@ -34,6 +52,7 @@ const LIMITED: RunOptions = RunOptions {
     optimize: true,
     wasm_limit: Some(Duration::from_secs(60)),
     memory_mib: Some(1024),
+    heap_bytes: None,
 };
 
 /// Compile `mods` (linked in order with `mods[0]` holding `mimoid_entry`) to both
@@ -55,6 +74,7 @@ pub fn assert_e2e_without_and_with_optimization(
             optimize,
             wasm_limit: Some(Duration::from_secs(60)),
             memory_mib: None,
+            heap_bytes: None,
         };
         assert_stdout(mods, expected_stdout, options);
     }
@@ -126,6 +146,7 @@ pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str
             optimize,
             wasm_limit: Some(Duration::from_secs(60)),
             memory_mib: None,
+            heap_bytes: None,
         };
         let (wasm, native) = run_wasm_and_native_outputs(mods, false, options);
         for (target, out) in [("Wasm32", wasm), ("Native", native)] {
@@ -149,6 +170,24 @@ pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str
 /// Like [`assert_e2e_wasm_and_native`], with at most 1 GiB of memory (ADR 0258).
 pub fn assert_e2e_in_limited_memory(mods: &[FrontendCoreModule], expected_stdout: &str) {
     assert_stdout(mods, expected_stdout, LIMITED);
+}
+
+/// Run `mods` on Wasm32 and natively, without and with optimisation, with a heap of at most
+/// `heap_bytes`, and return how each ended.
+#[must_use]
+pub fn outputs_in_limited_heap(mods: &[FrontendCoreModule], heap_bytes: u64) -> Vec<Output> {
+    [false, true]
+        .into_iter()
+        .flat_map(|optimize| {
+            let options = RunOptions {
+                optimize,
+                wasm_limit: Some(Duration::from_secs(60)),
+                memory_mib: None,
+                heap_bytes: Some(heap_bytes),
+            };
+            <[Output; 2]>::from(run_wasm_and_native_outputs(mods, false, options))
+        })
+        .collect()
 }
 
 /// Assert that `mods`, with at most 1 GiB of memory, write exactly `expected_stdout` and then stop
@@ -263,6 +302,7 @@ fn compile_and_run(
             optimize: options.optimize,
             target: TargetTriple::Wasm32UnknownUnknown,
             emit: EmitKind::StaticLib,
+            limits: options.limits(),
             ..wasm_stack_options()
         },
     )
@@ -353,7 +393,13 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
         TargetTriple::X86_64UnknownLinuxGnu
     };
     let native_exe = tmp.join("native_bin");
-    compile_to_host_native_exe(&linked, native_target, options.optimize, &native_exe)
+    let native_options = CompileOptions {
+        optimize: options.optimize,
+        target: native_target,
+        limits: options.limits(),
+        ..CompileOptions::default()
+    };
+    compile_to_host_native_exe_with_options(&linked, &native_options, &native_exe)
         .expect("compile host native exe");
     let mut native = match options.memory_mib {
         Some(mib) => crate::memory_limit::command(&native_exe, mib),
