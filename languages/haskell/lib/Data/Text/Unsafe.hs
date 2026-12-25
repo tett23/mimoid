@@ -16,6 +16,7 @@ module Data.Text.Unsafe
   , dropWord8
   , unsafeDupablePerformIO
   , inlineInterleaveST
+  , inlinePerformIO
   ) where
 
 import Control.Monad.ST (ST)
@@ -27,6 +28,9 @@ import System.IO.Unsafe (unsafeDupablePerformIO)
 
 inlineInterleaveST :: ST s a -> ST s a
 inlineInterleaveST = unsafeInterleaveST
+
+inlinePerformIO :: IO a -> a
+inlinePerformIO = unsafeDupablePerformIO
 
 data Iter = Iter !Char !Int deriving (Show)
 
