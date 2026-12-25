@@ -36,6 +36,7 @@ mod coverage;
 mod dependent;
 mod desugar;
 mod dpair;
+mod erased;
 mod hole;
 mod number;
 mod quote;
@@ -180,24 +181,7 @@ fn grammar() -> Result<&'static PeghsGrammar, String> {
 
 pub(super) fn erased_implicit_env(ty: &mimoid_lang_common::types::Ty) -> BTreeMap<String, Binding> {
     let mut env = BTreeMap::new();
-    let mut cur = ty;
-    while let mimoid_lang_common::types::Ty::Pi {
-        implicit,
-        name,
-        cod,
-        ..
-    } = cur
-    {
-        if *implicit && let Some(n) = name {
-            env.entry(n.clone()).or_insert(Binding::Erased);
-        }
-        cur = cod;
-    }
-    let mut fvs = Vec::new();
-    ty.free_vars(&mut fvs);
-    for fv in fvs {
-        env.entry(fv).or_insert(Binding::Erased);
-    }
+    erased::bind_implicits(ty, &mut env);
     env
 }
 
@@ -439,7 +423,8 @@ pub(super) enum Binding {
         arity: usize,
         ret_float: bool,
     },
-    Erased,
+    /// A name that has no value at run time.
+    Erased(erased::Erased),
 }
 
 /// The number of the functions, the cached closures and the generated functions.
@@ -483,6 +468,19 @@ struct FnSig {
     param_is_float: Vec<bool>,
     ret_is_float: bool,
     is_grammar: bool,
+    /// The type of a local function.
+    ty: Option<mimoid_lang_common::types::Ty>,
+    /// Whether the function has the quantity 0.
+    zero: bool,
+}
+
+/// `env` with the implicit arguments of a local function.
+fn with_implicits(env: &BTreeMap<String, Binding>, sig: &FnSig) -> BTreeMap<String, Binding> {
+    let mut env = env.clone();
+    if let Some(ty) = &sig.ty {
+        erased::bind_implicits(ty, &mut env);
+    }
+    env
 }
 
 /// What the lowering of pattern arms generated beside their bodies.
@@ -578,6 +576,12 @@ struct LowerCtx {
     entry_target: Option<String>,
     /// The type tables of the program (ADR 0057).
     tables: Rc<tables::Tables>,
+    /// Whether the function that is lowered has the quantity 0.
+    zero_fn: bool,
+    /// The parameters of the function that is lowered that have no value.
+    erased_params: BTreeMap<String, erased::Kind>,
+    /// Which arguments of the local functions have no value.
+    local_zeros: BTreeMap<String, Vec<bool>>,
     /// What the type checker decided at nodes, by start offset (ADR 0057).
     decisions: Rc<check::Decisions>,
     /// Pattern-bound auto dictionary variable names per clause/arm start offset (ADR 0084).
@@ -647,6 +651,9 @@ impl LowerCtx {
             block_params: BTreeMap::new(),
             cur_blocks: Vec::new(),
             cafs: Vec::new(),
+            zero_fn: false,
+            erased_params: BTreeMap::new(),
+            local_zeros: BTreeMap::new(),
         }
     }
 
@@ -700,6 +707,9 @@ impl LowerCtx {
             block_params: self.block_params.clone(),
             cur_blocks: self.cur_blocks.clone(),
             cafs: Vec::new(),
+            zero_fn: self.zero_fn,
+            erased_params: self.erased_params.clone(),
+            local_zeros: self.local_zeros.clone(),
         }
     }
 
@@ -734,7 +744,8 @@ impl LowerCtx {
             } else if let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
-                let sig = parse_fn_sig(tyd.child_rule("TypeExpr"));
+                let mut sig = parse_fn_sig(tyd.child_rule("TypeExpr"));
+                sig.zero = erased::is_zero(lc);
                 let is_pub = lc
                     .find_all("VisOption")
                     .iter()
@@ -1290,6 +1301,19 @@ impl LowerCtx {
             scope.insert(pv.clone());
             pvars.push(pv);
         }
+        self.zero_fn = sig.zero;
+        self.local_zeros.clear();
+        self.erased_params.clear();
+        if let Some(f) = self.tables.clone().fn_types.get(&sym) {
+            self.erase_params(&pvars, &f.ty);
+        }
+        for (n, pv) in block_names.iter().zip(&pvars) {
+            if let Some(&kind) = self.erased_params.get(pv) {
+                let b = Binding::Erased(erased::Erased { kind, zero: true });
+                outer_env.insert(blocks::param_key(n), b.clone());
+                outer_env.insert(n.clone(), b);
+            }
+        }
 
         // One clause with fewer arguments than its declared type is applied to the rest
         // (`sh = show` for `sh : a -> String`, ADR 0062).
@@ -1328,6 +1352,7 @@ impl LowerCtx {
         };
         pvars.extend(extra);
         self.cur_blocks.clear();
+        self.zero_fn = false;
         let body = body?;
         self.in_grammar = prev_grammar;
 
@@ -1391,31 +1416,40 @@ impl LowerCtx {
     ) -> Result<FrontendExpr, String> {
         // Fast path: 1 clause where all args are plain variables / wildcards.
         let mut parsed_clauses = Vec::with_capacity(clauses.len());
+        let mut tested = Vec::new();
         for (clause, with_pats) in clauses {
-            let pats = self.with_clause_pats(clause, with_pats)?;
-            parsed_clauses.push((clause, pats, with_pats));
+            let mut pats = self.with_clause_pats(clause, with_pats)?;
+            self.drop_erased(&mut pats, pvars);
+            let (env, test) = self.with_implicit_names(clause.lhs, outer_env);
+            // An `impossible` clause matches no value.
+            let runs = clause.rhs().is_some_and(|rhs| {
+                rhs.child_rule("TypeExpr").is_some() || rhs.child_rule("WithStart").is_some()
+            });
+            if runs {
+                tested.push((test, parsed_clauses.len()));
+            }
+            parsed_clauses.push((clause, env, pats, with_pats));
         }
+        let tested: Vec<_> = tested
+            .into_iter()
+            .map(|(test, i)| (test, &parsed_clauses[i].2[..]))
+            .collect();
+        self.check_tested(&tested)?;
 
         if parsed_clauses.len() == 1
             && parsed_clauses[0]
-                .1
+                .2
                 .iter()
                 .all(|p| matches!(p, Pat::Var(_) | Pat::Wild))
         {
-            let mut env2 = outer_env.clone();
-            for (idx, (pat, pv)) in parsed_clauses[0].1.iter().zip(pvars.iter()).enumerate() {
+            let (clause, env, pats, with_pats) = &parsed_clauses[0];
+            let mut env2 = env.clone();
+            for (idx, (pat, pv)) in pats.iter().zip(pvars.iter()).enumerate() {
                 if let Pat::Var(raw) = pat {
                     let is_flt = param_is_float.get(idx).copied().unwrap_or(false);
-                    env2.insert(
-                        raw.clone(),
-                        Binding::Val {
-                            var: pv.clone(),
-                            is_float: is_flt,
-                        },
-                    );
+                    erased::bind(&mut env2, raw, pv, is_flt);
                 }
             }
-            let (clause, _, with_pats) = &parsed_clauses[0];
             let frame = with::Frame {
                 lhs: clause.lhs,
                 pats: with_pats,
@@ -1441,7 +1475,7 @@ impl LowerCtx {
         let arm_ctors = Rc::new(RefCell::new(Vec::new()));
         let err_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let mut arms: Vec<PatArm<'static>> = Vec::with_capacity(parsed_clauses.len());
-        for (clause, pats, with_pats) in parsed_clauses {
+        for (clause, clause_env, pats, with_pats) in parsed_clauses {
             let ca_off = clause.at.span.start.offset;
             let mut float_vars = BTreeSet::new();
             for (idx, p) in pats.iter().enumerate() {
@@ -1473,15 +1507,9 @@ impl LowerCtx {
                 None,
                 Box::new(move |p_env, p_scope, fr| {
                     sub.fresh = fr.clone();
-                    let mut env2 = oe.clone();
+                    let mut env2 = clause_env.clone();
                     for (k, v) in p_env {
-                        env2.insert(
-                            k.clone(),
-                            Binding::Val {
-                                var: v.clone(),
-                                is_float: float_vars.contains(k),
-                            },
-                        );
+                        erased::bind(&mut env2, k, v, float_vars.contains(k));
                     }
                     for dv in &arm_dicts {
                         if let Some(Binding::Val { var: bvar, .. }) = env2.get(dv) {
@@ -1581,7 +1609,7 @@ impl LowerCtx {
             if let Some(lc) = it.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
-                let sig = parse_fn_sig(tyd.child_rule("TypeExpr"));
+                let sig = self.local_sig(lc, tyd);
                 for nm in tyd.child_rules("Name") {
                     local_sigs.insert(clean_idr_name(nm), sig.clone());
                 }
@@ -1608,10 +1636,19 @@ impl LowerCtx {
                     }
                 }
                 let sig = local_sigs.get(&head).cloned().unwrap_or_default();
+                if sig.zero {
+                    env_after.insert(head, Binding::Erased(erased::Erased::ZERO));
+                    continue;
+                }
                 let sym = self.fresh.fresh(&clean_sym(&head));
                 let pvars: Vec<String> = (0..arity)
                     .map(|k| self.fresh.fresh(&format!("_{}_a{k}", clean_sym(&head))))
                     .collect();
+                if let Some(ty) = &sig.ty {
+                    self.erase_params(&pvars, ty);
+                    let zeros = erased::explicit(ty).iter().map(Option::is_some).collect();
+                    self.local_zeros.insert(sym.clone(), zeros);
+                }
                 let mut inner_scope = scope.clone();
                 for pv in &pvars {
                     inner_scope.insert(pv.clone());
@@ -1634,7 +1671,7 @@ impl LowerCtx {
                     &group,
                     &pvars,
                     &sig.param_is_float,
-                    &env_after,
+                    &with_implicits(&env_after, &sig),
                     &inner_scope,
                 )?;
                 let bound: BTreeSet<String> = pvars.iter().cloned().collect();
@@ -1659,7 +1696,7 @@ impl LowerCtx {
                         &group,
                         &pvars,
                         &sig.param_is_float,
-                        &env_after,
+                        &with_implicits(&env_after, &sig),
                         &inner_scope,
                     )?
                 };
@@ -1748,7 +1785,7 @@ impl LowerCtx {
                 && let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
-                let sig = parse_fn_sig(tyd.child_rule("TypeExpr"));
+                let sig = self.local_sig(lc, tyd);
                 for nm in tyd.child_rules("Name") {
                     local_sigs.insert(clean_idr_name(nm), sig.clone());
                 }
@@ -1773,6 +1810,11 @@ impl LowerCtx {
         if let Some(binder) = lb.child_rule("LetBinder") {
             let lhs_e = binder.child_rule("Expr").unwrap();
             let rhs_te = binder.child_rules("TypeExpr").into_iter().last().unwrap();
+            if erased::is_zero(binder) {
+                let mut env = env.clone();
+                erased::bind_zero(lhs_e, &mut env);
+                return self.lower_let_blocks_with_sigs(rest, local_sigs, tail_te, &env, scope);
+            }
             if let Some((head, arg_names)) = extract_let_fn_head(lhs_e) {
                 let mut env2 = self.lower_let_fn_binder(
                     &head,
@@ -1958,10 +2000,16 @@ impl LowerCtx {
                 lhs,
                 rhs,
             } => {
-                let l = self.lower_op_tree(lhs, env, scope)?;
-                let r = self.lower_op_tree(rhs, env, scope)?;
-                let l = self.operand_steps(lhs, l);
-                let r = self.operand_steps(rhs, r);
+                let [no_l, no_r] = self.operands_without_value(op_node, op, lhs, env);
+                let mut operand = |tree: &OpTree<'_>, erased: bool| {
+                    if erased {
+                        return Ok(TypedExpr::scalar(unit())); // ADR 0307: an erased argument
+                    }
+                    let e = self.lower_op_tree(tree, env, scope)?;
+                    Ok::<_, String>(self.operand_steps(tree, e))
+                };
+                let l = operand(lhs, no_l)?;
+                let r = operand(rhs, no_r)?;
                 self.combine_idr_op(l, op_node, op, r)
             }
         }
@@ -2380,7 +2428,7 @@ impl LowerCtx {
                         let res = self.resolve(sna, &fname, env)?;
                         slot_exprs.push(match res {
                             Resolved::Local(b) => {
-                                let value = self.eval_binding(&b);
+                                let value = self.eval_binding(sna, &b)?;
                                 self.with_steps(sna, value).expr
                             }
                             _ => return Err(unresolved_name(sna)),
@@ -2398,7 +2446,9 @@ impl LowerCtx {
                                     let tr = txt.trim();
                                     (!tr.is_empty() && !tr.contains(' ')).then(|| tr.to_owned())
                                 })
-                                .is_some_and(|n| env.contains_key(&n));
+                                .is_some_and(|n| {
+                                    matches!(env.get(&n), Some(b) if !matches!(b, Binding::Erased(_)))
+                                });
                             if is_local_var {
                                 slot_exprs.push(self.lower_cst_node(de, env, scope)?.expr);
                             } else {
@@ -2419,10 +2469,10 @@ impl LowerCtx {
                                     None => self.missing_dict(nm)?.expr,
                                 });
                             } else {
-                                slot_exprs.push(unit()); // ADR 0307: a proof
+                                slot_exprs.push(self.omitted_field(nm, &r, i)?.expr);
                             }
                         } else if r.field_metas[i].implicit {
-                            slot_exprs.push(unit()); // ADR 0307: an implicit field is not used
+                            slot_exprs.push(unit()); // ADR 0307: ADR 0084 gives it no value
                         } else {
                             let pv = self.fresh.fresh(&format!("_rp{i}"));
                             s2.insert(pv.clone());
@@ -2452,28 +2502,32 @@ impl LowerCtx {
                 call_closure(con, rest)
             }));
         }
-        // The first argument of the builtin `the` is a type: it is not lowered.
-        let type_arg = matches!(&head, Some((_, Resolved::Builtin(b))) if b == "the");
         // Erased arguments of a function are not lowered (ADR 0057).
         let mask = match &head {
-            Some((_, Resolved::Fn { sym, .. })) => self.erasure_mask(sym).unwrap_or_default(),
-            _ => Vec::new(),
+            Some((nm, f)) => self.arguments_without_value(nm, f),
+            None => Vec::new(),
         };
         // A function of the same `parameters` block takes the block parameters first
         // (ADR 0062).
         let mut args = match &head {
-            Some((_, Resolved::Fn { sym, .. })) => {
+            Some((nm, Resolved::Fn { sym, .. })) => {
                 let sym = sym.clone();
-                self.block_prefix_args(&sym, env)
+                self.block_prefix_args(nm, &sym, env)?
             }
             _ => Vec::new(),
         };
+        let given = arg_nodes.len();
         for an in arg_nodes {
             if let Some(ase) = an.child_rule("SimpleExpr") {
-                if (type_arg && args.is_empty()) || mask.get(args.len()).copied().unwrap_or(false) {
+                if mask.get(args.len()).copied().unwrap_or(false) {
                     args.push(TypedExpr::scalar(unit())); // ADR 0307: an erased argument
                 } else {
-                    args.push(self.lower_simple_expr(ase, env, scope)?);
+                    match self.lower_simple_expr(ase, env, scope) {
+                        Ok(arg) => args.push(arg),
+                        Err(error) => {
+                            return self.call_without_argument(head.as_ref(), given, error);
+                        }
+                    }
                 }
             } else if an.child_rule("BraceArgs").is_some() {
                 // Skip `{to=Int}` implicit/named brace args in calls like `cast {to=Int} x`.
@@ -2680,8 +2734,7 @@ impl LowerCtx {
             // The value of `IO`, `Fin` and the like is that of the argument, and the functions
             // from an empty type are never called.
             "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "believe_me"
-            | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity" | "irrelevantEq"
-            | "interpolate"
+            | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity" | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
@@ -2703,6 +2756,11 @@ impl LowerCtx {
                 } else {
                     call_closure(part, rest)
                 }));
+            }
+            // A value of an equality is `Refl`.
+            "irrelevantEq" if !args.is_empty() => {
+                let tag = self.ctors.get_or_register("Refl", 0);
+                return Some(TypedExpr::scalar(make_con(tag, "Refl", Vec::new())));
             }
             "cong" if args.len() >= 2 => {
                 return Some(args.into_iter().nth(1).unwrap());
@@ -2916,7 +2974,7 @@ impl LowerCtx {
                 var(v),
                 args.into_iter().map(|a| a.expr).collect(),
             ))),
-            Resolved::Local(Binding::Erased) => Ok(TypedExpr::scalar(unit())), // ADR 0307: an erased name
+            Resolved::Local(Binding::Erased(e)) => self.erased_value(nm, &clean_idr_name(nm), e),
             Resolved::Ctor { sym, .. } if self.is_nat_ctor(&sym) => {
                 let mut args = args.into_iter();
                 let n = args.next().expect("a constructor call has an argument");
@@ -3074,13 +3132,7 @@ impl LowerCtx {
                 sub.fresh = fr.clone();
                 let mut env2 = oe;
                 for (k, v) in p_env {
-                    env2.insert(
-                        k.clone(),
-                        Binding::Val {
-                            var: v.clone(),
-                            is_float: false,
-                        },
-                    );
+                    erased::bind(&mut env2, k, v, false);
                 }
                 for dv in &arm_dicts {
                     if let Some(Binding::Val { var: bvar, .. }) = env2.get(dv) {
@@ -3171,13 +3223,7 @@ impl LowerCtx {
             Pat::Var(raw) => {
                 let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
                 let mut env2 = env.clone();
-                env2.insert(
-                    raw,
-                    Binding::Val {
-                        var: vn.clone(),
-                        is_float: rhs.is_float,
-                    },
-                );
+                erased::bind(&mut env2, &raw, &vn, rhs.is_float);
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
                 let tail = cont(self, &env2, &s2)?;
@@ -3212,13 +3258,7 @@ impl LowerCtx {
                         sub.fresh = fr.clone();
                         let mut env2 = oe.clone();
                         for (k, v) in p_env {
-                            env2.insert(
-                                k.clone(),
-                                Binding::Val {
-                                    var: v.clone(),
-                                    is_float: false,
-                                },
-                            );
+                            erased::bind(&mut env2, k, v, false);
                         }
                         let res = if let Some(c) = cont_opt.take() {
                             match c(&mut sub, &env2, p_scope) {
@@ -3419,7 +3459,7 @@ impl LowerCtx {
                 && let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
-                let sig = parse_fn_sig(tyd.child_rule("TypeExpr"));
+                let sig = self.local_sig(lc, tyd);
                 for nm in tyd.child_rules("Name") {
                     local_sigs.insert(clean_idr_name(nm), sig.clone());
                 }
@@ -3445,6 +3485,12 @@ impl LowerCtx {
         if let Some(binder) = lb.child_rule("LetBinder") {
             let lhs = binder.child_rule("Expr").unwrap();
             let rhs_te = binder.child_rules("TypeExpr").into_iter().last().unwrap();
+            if erased::is_zero(binder) {
+                let mut env = env.clone();
+                erased::bind_zero(lhs, &mut env);
+                return self
+                    .lower_do_lets_with_sigs(rest_lbs, local_sigs, rest_acts, monad, &env, scope);
+            }
             if let Some((head, arg_names)) = extract_let_fn_head(lhs) {
                 let env2 = self.lower_let_fn_binder(
                     &head,
@@ -3611,17 +3657,14 @@ impl LowerCtx {
             let mut pat_wraps: Vec<(Pat, String, CstNode)> = Vec::new();
             for bi in bl.child_rules("BindItem") {
                 if let Some(se) = bi.child_rule("SimpleExpr") {
-                    let pat = self.lower_pat(se)?;
+                    let mut pat = self.lower_pat(se)?;
+                    if erased::is_zero(bi) {
+                        pat = erased::without_value(&pat, erased::Kind::Value);
+                    }
                     match pat {
                         Pat::Var(raw) => {
                             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                            env2.insert(
-                                raw,
-                                Binding::Val {
-                                    var: pv.clone(),
-                                    is_float: false,
-                                },
-                            );
+                            erased::bind(&mut env2, &raw, &pv, false);
                             s2.insert(pv.clone());
                             pvars.push(pv);
                         }
@@ -3801,7 +3844,7 @@ impl LowerCtx {
                 }
                 let resolved = self.resolve(nm, &raw, env)?;
                 if let Resolved::Local(b) = resolved {
-                    return Ok(self.eval_binding(&b));
+                    return self.eval_binding(nm, &b);
                 }
                 if let Resolved::Ctor {
                     sym: cname,
@@ -3837,7 +3880,7 @@ impl LowerCtx {
                 }
                 if let Resolved::Fn { sym, .. } = &resolved {
                     let sym = sym.clone();
-                    let prefix = self.block_prefix_args(&sym, env);
+                    let prefix = self.block_prefix_args(nm, &sym, env)?;
                     if !prefix.is_empty() {
                         return self.lower_idr_call(nm, resolved, prefix);
                     }
@@ -4161,11 +4204,15 @@ impl LowerCtx {
         rpat: Pat,
     ) -> Result<Pat, String> {
         if let Some((ctor, tag)) = self.resolve_pat_ctor(op_node, op)? {
-            return Ok(Pat::Con {
-                ctor,
-                tag,
-                args: vec![lpat, rpat],
-            });
+            let ty = self.tables.ctor_types.get(&ctor);
+            let kinds = ty.map(|f| erased::explicit(&f.ty)).unwrap_or_default();
+            let mut args = vec![lpat, rpat];
+            for (p, kind) in args.iter_mut().zip(kinds) {
+                if let Some(kind) = kind {
+                    *p = erased::without_value(p, kind);
+                }
+            }
+            return Ok(Pat::Con { ctor, tag, args });
         }
         match op {
             "::" => Ok(Pat::Con {
@@ -4289,10 +4336,24 @@ impl LowerCtx {
         {
             return self.lower_pat_record_ctor(ae.span.start.offset, &r, &arg_nodes);
         }
+        let ty = self.tables.ctor_types.get(&ctor).map(|f| f.ty.clone());
+        let kinds = ty.as_ref().map(erased::explicit).unwrap_or_default();
+        let implicits = erased_implicit_env_opt(ty.as_ref());
+        let mut names = Vec::new();
         let mut args = Vec::with_capacity(arg_nodes.len());
         for an in arg_nodes {
             if let Some(ase) = an.child_rule("SimpleExpr") {
-                args.push(self.lower_simple_pat(ase)?);
+                let p = self.lower_simple_pat(ase)?;
+                args.push(match kinds.get(args.len()).copied().flatten() {
+                    Some(kind) => erased::without_value(&p, kind),
+                    None => p,
+                });
+            } else if let Some(ba) = an.child_rule("BraceArgs") {
+                let (bound, tested) = Self::implicit_names(ba, &implicits);
+                names.extend(bound);
+                if let Some((at, name)) = tested {
+                    self.no_value(&at, &name)?;
+                }
             }
         }
         if self.is_nat_ctor(&ctor) {
@@ -4301,7 +4362,7 @@ impl LowerCtx {
             };
             return Ok(Pat::Succ(Box::new(inner)));
         }
-        Ok(Pat::Con { ctor, tag, args })
+        Ok(erased::with_names(names, Pat::Con { ctor, tag, args }))
     }
 
     /// Whether `sym` is `Z` or `S` of the `Nat` of the prelude, whose values are integers
@@ -4477,8 +4538,8 @@ impl LowerCtx {
         Err(unsupported_pattern(form(sre)))
     }
 
-    fn eval_binding(&mut self, b: &Binding) -> TypedExpr {
-        match b {
+    fn eval_binding(&mut self, nm: &CstNode, b: &Binding) -> Result<TypedExpr, String> {
+        Ok(match b {
             Binding::Val { var: v, is_float } => TypedExpr {
                 expr: var(v),
                 is_float: *is_float,
@@ -4500,8 +4561,8 @@ impl LowerCtx {
                     TypedExpr::scalar(self.eta_closure(sym, caps.clone(), *arity))
                 }
             }
-            Binding::Erased => TypedExpr::scalar(unit()), // ADR 0307: an erased name
-        }
+            Binding::Erased(e) => return self.erased_value(nm, &clean_idr_name(nm), *e),
+        })
     }
 
     fn eta_closure(&mut self, sym: &str, caps: Vec<String>, arity: usize) -> FrontendExpr {
@@ -5587,6 +5648,8 @@ fn parse_fn_sig(te: Option<&CstNode>) -> FnSig {
         param_is_float,
         ret_is_float,
         is_grammar,
+        ty: None,
+        zero: false,
     }
 }
 

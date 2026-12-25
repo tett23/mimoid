@@ -2297,8 +2297,7 @@ impl LowerCtx {
         tc.gadt_refined = false;
         let mut env = outer_env.clone();
         if let Some(ref t) = ty {
-            let mut fvs = Vec::new();
-            t.free_vars(&mut fvs);
+            let fvs = super::erased::auto_bound(t);
             tc.implicits.extend(fvs.iter().cloned());
             for fv in fvs {
                 env.entry(fv).or_insert(Local::Mono(Ty::Undetermined));
