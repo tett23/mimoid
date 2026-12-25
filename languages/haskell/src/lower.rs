@@ -4161,6 +4161,8 @@ impl Lw<'_> {
             .iter()
             .map(|x| self.dict_expr(x))
             .collect::<R<Vec<_>>>()?;
+        let inside = self.prog.inside_newtypes(d);
+        let d = inside.as_ref().unwrap_or(d);
         if let Dict::Inst { inst, args: dargs } = d {
             let ii = self.instance(*inst).clone();
             if let Some((_, _, alias)) = ii.methods.iter().find(|x| x.0 == m) {
@@ -4185,6 +4187,7 @@ impl Lw<'_> {
             let signed = ii.default_dicts.get(m);
             // With a context, the dictionary has the method applied to all that it needs.
             if let Some(default) = ci.default_of(m)
+                && ii.via.is_none()
                 && (signed.is_none() || dargs.is_empty())
             {
                 let sym = self.default_sym(class, m)?;
@@ -7351,6 +7354,7 @@ impl Lw<'_> {
             let known = |d: &mut Dict| *d = self.prog.known_dict(d, own);
             ii.supers.iter_mut().for_each(known);
             ii.default_dicts.values_mut().flatten().for_each(known);
+            ii.via.iter_mut().map(|v| &mut v.dict).for_each(known);
             version = Some(*i);
         }
         let ci = self.class(&ii.class)?.clone();
@@ -7373,7 +7377,10 @@ impl Lw<'_> {
         }
         for (mi, (m, ms)) in ci.methods.iter().enumerate() {
             let n_mctx = ms.preds.len();
-            let f = if ii.methods.iter().any(|x| x.0 == *m) {
+            let f = if let Some(v) = &ii.via {
+                let inside = self.dict_expr(&v.dict)?;
+                self.select(inside, &ii.class, ci.supers.len() + mi)?
+            } else if ii.methods.iter().any(|x| x.0 == *m) {
                 let (sym, ar) = self.method_function(idx, version, m)?;
                 if ar + n_mctx == 0 {
                     app(sym, ctx_vars.clone())

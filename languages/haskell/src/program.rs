@@ -6,6 +6,7 @@
 //! modules it imports.
 
 use crate::base_tree::library_tree;
+use crate::derive::standalone;
 use crate::extensions::{
     ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_source_for,
     syntax_error_hint,
@@ -940,6 +941,11 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
     ("GHC.Float", include_str!("../lib/GHC/Float.hs")),
+    ("GHC.Generics", include_str!("../lib/GHC/Generics.hs")),
+    (
+        "GHC.Internal.Read.Generics",
+        include_str!("../lib/GHC/Internal/Read/Generics.hs"),
+    ),
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
     ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
@@ -1161,7 +1167,7 @@ pub(crate) fn name_module_error(module: &str, path: Option<&Path>, e: &str) -> S
     }
 }
 
-fn module_name(root: &CstNode) -> String {
+pub(crate) fn module_name(root: &CstNode) -> String {
     root.child_rule("ModId")
         .map_or_else(|| "Main".to_owned(), |m| m.collect_text().trim().to_owned())
 }
@@ -1573,6 +1579,7 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Version", "GHC.Internal.Read.Version"),
     ("GHC.Arr", "GHC.Internal.Read.Array"),
     ("System.Directory", "GHC.Internal.Read.Directory"),
+    (GENERICS, "GHC.Internal.Read.Generics"),
     (
         "GHC.Internal.Data.Semigroup.Internal",
         "GHC.Internal.Read.Semigroup",
@@ -1581,6 +1588,9 @@ const READ_INSTANCES: &[(&str, &str)] = &[
 
 /// The class `Read` with its functions, and the instances that are not in the Prelude.
 pub(crate) const READ_MODULE: &str = "GHC.Read";
+
+/// The class `Generic` (ADR 0221).
+pub(crate) const GENERICS: &str = "GHC.Generics";
 
 /// What [`READ_MODULE`] exports, and what the derived instances of `Read` use.
 pub(crate) const READ_INTERNAL: &str = "GHC.Internal.Read";
@@ -1740,8 +1750,12 @@ fn load_transitive_library_imports(
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = library_tree(&m, ffi, &prepared.text, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::add_derived_instances(root, parse_fn)
-                .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = crate::derive::add_derived_instances(
+                root,
+                prepared.extensions.is_on("StrictData"),
+                parse_fn,
+            )
+            .map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
@@ -1796,8 +1810,12 @@ fn load_base_library_module(
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = library_tree(module_name, false, &prepared.text, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = crate::derive::add_derived_instances(root, parse_fn)
-        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let root = crate::derive::add_derived_instances(
+        root,
+        prepared.extensions.is_on("StrictData"),
+        parse_fn,
+    )
+    .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
     ext.insert(module_name.to_owned(), prepared.extensions);
     let inline_hints = collect_inline_pragmas(src);
@@ -1823,6 +1841,7 @@ fn load_base_library_module(
         })
         .collect();
     load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, &[], parse_fn)?;
+    add_standalone_instances(&mut loaded, &ext, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
         ext,
@@ -1860,8 +1879,12 @@ fn load_sources(
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
         crate::sugar::rewrite(&mut root, &prepared.extensions)
             .map_err(|e| with_source_path(&src.path, &e))?;
-        let root = crate::derive::add_derived_instances(root, parse_fn)
-            .map_err(|e| with_source_path(&src.path, &e))?;
+        let root = crate::derive::add_derived_instances(
+            root,
+            prepared.extensions.is_on("StrictData"),
+            parse_fn,
+        )
+        .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
             .file_stem()
@@ -1904,11 +1927,41 @@ fn load_sources(
         &options.packages,
         parse_fn,
     )?;
+    add_standalone_instances(&mut loaded, &ext, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
         ext,
         external_modules,
     })
+}
+
+/// Puts an instance in the place of each standalone `deriving`. The type can be in another
+/// module, so all of them are loaded (ADR 0221).
+fn add_standalone_instances(
+    loaded: &mut [Loaded],
+    ext: &BTreeMap<String, ExtensionSet>,
+    parse_fn: &mut ParseModuleFn<'_>,
+) -> Result<(), String> {
+    for i in 0..loaded.len() {
+        if !standalone::has_standalone(&loaded[i].root) {
+            continue;
+        }
+        let modules = loaded
+            .iter()
+            .map(|l| {
+                let module = standalone::Module {
+                    root: &l.root,
+                    strict_data: ext.get(&l.name).is_some_and(|e| e.is_on("StrictData")),
+                };
+                (l.name.as_str(), module)
+            })
+            .collect();
+        let l = &loaded[i];
+        let root = standalone::add_standalone_instances(&l.name, &modules, parse_fn)
+            .map_err(|e| l.name_error(&e))?;
+        loaded[i].root = root;
+    }
+    Ok(())
 }
 
 fn analyze_sources(
@@ -2001,12 +2054,7 @@ fn show_in_prelude(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names:
 }
 
 /// Makes `names` of `module` visible from `into`, if both are there.
-fn show_in(
-    ifaces: &mut BTreeMap<String, ModIface>,
-    module: &str,
-    names: &[&str],
-    into: &str,
-) {
+fn show_in(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names: &[&str], into: &str) {
     let values: Vec<Arc<ValInfo>> = names
         .iter()
         .filter_map(|n| ifaces.get(module)?.values.get(*n).cloned())
