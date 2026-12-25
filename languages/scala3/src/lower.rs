@@ -9888,7 +9888,7 @@ pub(crate) fn node_id_text(id: &CstNode) -> String {
         .to_owned()
 }
 
-fn stat_has_keyword(n: &CstNode, kw: &str) -> bool {
+pub(crate) fn stat_has_keyword(n: &CstNode, kw: &str) -> bool {
     if n.children.iter().any(|c| c.is_token && c.text == kw) || has_kw(n, kw) {
         return true;
     }

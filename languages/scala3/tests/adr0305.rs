@@ -94,6 +94,14 @@ fn adr0305_i1_the_branches_have_one_type() {
         include_str!("adr0305/branches.scala"),
         include_str!("adr0305/branches.out"),
     );
+    check(
+        include_str!("adr0305/numbers.scala"),
+        include_str!("adr0305/numbers.out"),
+    );
+    check(
+        include_str!("adr0305/constants.scala"),
+        include_str!("adr0305/constants.out"),
+    );
 }
 
 #[test]

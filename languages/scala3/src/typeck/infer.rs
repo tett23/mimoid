@@ -20,7 +20,7 @@ use mimoid_lang_common::infer::{
 use mimoid_lang_common::names::{NameEnv, qualified_symbol};
 use mimoid_lang_common::peghs::{CstNode, unsupported_expression};
 use mimoid_lang_common::types::{Subst, Ty, unify};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The bodies whose types are not written can need each other; each pass finds at least one.
@@ -63,6 +63,8 @@ pub(super) struct Infer {
     /// The written type of the result of the current `def`.
     pub result: Option<Ty>,
     table: TypeTable,
+    /// The keys of the values that are constants of the type `Int`.
+    pub constants: BTreeSet<String>,
     /// The number of the values that cannot get the form that their context needs.
     stops: usize,
     placeholders: BTreeMap<Place, Ty>,
@@ -100,6 +102,7 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
         frames: Vec::new(),
         result: None,
         table: TypeTable::default(),
+        constants: BTreeSet::new(),
         stops: 0,
         placeholders: BTreeMap::new(),
     };
@@ -337,44 +340,24 @@ fn is_lambda(item: &CstNode) -> bool {
             .is_some_and(|e| e.child_rule("FunParams").is_some())
 }
 
-/// The numeric type of an argument that is a literal.
-fn number_literal(item: &CstNode) -> Option<Ty> {
-    let text = item.collect_text();
-    let text = text.trim_matches(|c: char| c.is_whitespace() || c == ';');
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if !digits.starts_with(|c: char| c.is_ascii_digit() || c == '.')
-        || !digits
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
-        || item.find_all("InfixTail").len() + item.find_all("SimpleExprTail").len() > 0
-    {
-        return None;
+/// The tokens of `node`.
+fn tokens(node: &CstNode) -> Vec<&CstNode> {
+    if node.is_token {
+        return Some(node)
+            .filter(|n| !n.text.trim().is_empty())
+            .into_iter()
+            .collect();
     }
-    literal_type(item)
+    node.children.iter().flat_map(tokens).collect()
 }
 
-fn is_int_literal(item: &CstNode) -> bool {
-    number_literal(item) == Some(con("Int"))
-}
-
-/// Whether the results of the clauses are literals of the type `Int`.
-fn literals_of(clauses: &[&CstNode]) -> Vec<bool> {
-    let body = |c: &'_ CstNode| {
-        c.child_rule("CaseBody")
-            .or_else(|| c.child_rule("Body"))
-            .cloned()
-    };
-    let is_literal = |c: &&CstNode| body(c).is_some_and(|b| is_int_literal(&b));
-    clauses.iter().map(is_literal).collect()
-}
-
-/// The numeric type of the branches of the types `found`, whose `literals` of the type `Int` get
+/// The numeric type of the branches of the types `found`, whose `constants` of the type `Int` get
 /// the one type of the others: `if b then 1 else 2.0` is a `Double`.
-fn harmonized(found: &[Ty], literals: &[bool]) -> Option<Ty> {
-    let mut others = found.iter().zip(literals).filter(|(_, l)| !**l);
+fn harmonized(found: &[Ty], constants: &[bool]) -> Option<Ty> {
+    let mut others = found.iter().zip(constants).filter(|(_, l)| !**l);
     let (first, _) = others.next()?;
     let is_one = rank(first).is_some() && others.all(|(t, _)| t == first);
-    (is_one && literals.contains(&true) && *first != con("Int")).then(|| first.clone())
+    (is_one && constants.contains(&true) && *first != con("Int")).then(|| first.clone())
 }
 
 fn literal_type(lit: &CstNode) -> Option<Ty> {
@@ -1315,26 +1298,81 @@ impl Infer {
         if let Some(first) = clauses.first() {
             self.record(place_of_matched(first), value);
         }
-        self.branches(&literals_of(clauses), want, &mut |this, i, want| {
+        let constants = self.constants_of(clauses);
+        self.branches(&constants, want, &mut |this, i, want| {
             this.clause(clauses[i], value, want)
         })
     }
 
-    /// The type of the values of the branches that `run` infers, of which `literals` are literals
+    /// Whether the value of `node` is a constant of the type `Int`: a literal, an operation with
+    /// such constants, or a `final val` without a type.
+    pub(super) fn is_int_constant(&self, node: &CstNode) -> bool {
+        const OPERATORS: [&str; 13] = [
+            "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", ">>>", ";",
+        ];
+        const BRACKETS: [&str; 4] = ["(", ")", "{", "}"];
+        let all = tokens(node);
+        let is = |t: &CstNode, texts: &[&str]| texts.contains(&t.text.trim());
+        // A block has the value of its last expression.
+        if let Some(block) = node.find_all("Block").first() {
+            let inside = tokens(block);
+            let outside = all
+                .iter()
+                .filter(|t| !inside.iter().any(|i| std::ptr::eq(*i, **t)));
+            if outside
+                .into_iter()
+                .all(|t| is(t, &BRACKETS) || is(t, &[";"]))
+            {
+                let last = block_stats(block).last().copied();
+                return last.is_some_and(|stat| self.is_int_constant(stat));
+            }
+        }
+        let texts: Vec<&str> = all.iter().map(|t| t.text.trim()).collect();
+        if let [rest @ .., ".", "toInt"] = &texts[..]
+            && let ([_], Some(ty)) = (rest, literal_type(node))
+        {
+            return ty == con("Char");
+        }
+        let is_name = |t: &&str| t.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        if texts.iter().step_by(2).all(is_name)
+            && texts.iter().skip(1).step_by(2).all(|t| *t == ".")
+        {
+            let parts: Vec<String> = texts.iter().step_by(2).map(|t| (*t).to_owned()).collect();
+            return !parts.is_empty()
+                && matches!(self.path(&parts, node), (Callee::Sig(sig), used)
+                    if used == parts.len() && self.constants.contains(&sig.key));
+        }
+        let is_int = |t: &CstNode| literal_type(t) == Some(con("Int"));
+        let divides_by_zero = (texts.windows(2))
+            .any(|w| matches!(w[0], "/" | "%") && w[1].chars().all(|c| "0x_".contains(c)));
+        !divides_by_zero
+            && all.iter().any(|t| is_int(t))
+            && (all.iter()).all(|t| is_int(t) || is(t, &OPERATORS) || is(t, &BRACKETS))
+    }
+
+    fn constants_of(&self, clauses: &[&CstNode]) -> Vec<bool> {
+        let body = |c: &CstNode| {
+            (c.child_rule("CaseBody").or_else(|| c.child_rule("Body")))
+                .is_some_and(|b| self.is_int_constant(b))
+        };
+        clauses.iter().map(|c| body(c)).collect()
+    }
+
+    /// The type of the values of the branches that `run` infers, of which `constants` are constants
     /// of the type `Int`. The branches are inferred again if their values need another form.
     fn branches(
         &mut self,
-        literals: &[bool],
+        constants: &[bool],
         want: Option<&Ty>,
         run: &mut dyn FnMut(&mut Self, usize, Option<&Ty>) -> Ty,
     ) -> Ty {
         let counted = self.table.undetermined.len();
-        let found: Vec<Ty> = (0..literals.len()).map(|i| run(self, i, want)).collect();
+        let found: Vec<Ty> = (0..constants.len()).map(|i| run(self, i, want)).collect();
         let is_open = want.is_none_or(|w| *w == Ty::Undetermined);
         let is_free = is_open || want == Some(&con(FREE));
         let ty = found.iter().cloned();
         let ty = ty.fold(con("Nothing"), |a, b| self.common(a, b));
-        let wider = if let Some(number) = harmonized(&found, literals).filter(|_| is_open) {
+        let wider = if let Some(number) = harmonized(&found, constants).filter(|_| is_open) {
             number
         } else if !found.iter().any(|t| self.changes(t, &ty)) {
             return ty;
@@ -1345,7 +1383,7 @@ impl Infer {
         };
         let stops = self.stops;
         self.table.undetermined.truncate(counted);
-        for i in 0..literals.len() {
+        for i in 0..constants.len() {
             run(self, i, Some(&wider));
         }
         if self.stops == stops {
@@ -1353,7 +1391,7 @@ impl Infer {
         }
         // The elements of a value that is already made keep their form.
         self.table.undetermined.truncate(counted);
-        for i in 0..literals.len() {
+        for i in 0..constants.len() {
             run(self, i, want);
         }
         Ty::Undetermined
@@ -1446,10 +1484,10 @@ impl Infer {
                     .or_else(|| handler.child_rule("ExprCaseClause").map(|c| vec![c]))
                     .unwrap_or_default()
             });
-            let literal = bodies.first().is_some_and(|b| is_int_literal(b));
-            let literals = [&[literal][..], &literals_of(&cases)].concat();
+            let constant = bodies.first().is_some_and(|b| self.is_int_constant(b));
+            let constants = [&[constant][..], &self.constants_of(&cases)].concat();
             let ty = self.branches(
-                &literals,
+                &constants,
                 want,
                 &mut |this, i, want| match i.checked_sub(1) {
                     Some(i) => this.clause(cases[i], &con("scala__Throwable"), want),
@@ -1510,8 +1548,8 @@ impl Infer {
             return unit;
         };
         let both = [then, other.child_rule("Body")];
-        let literals = both.map(|b| b.is_some_and(is_int_literal));
-        self.branches(&literals, want, &mut |this, i, want| {
+        let constants = both.map(|b| b.is_some_and(|b| self.is_int_constant(b)));
+        self.branches(&constants, want, &mut |this, i, want| {
             both[i].map_or(Ty::Undetermined, |b| this.body(b, want))
         })
     }
@@ -1999,8 +2037,9 @@ impl Infer {
                     _ => "Array",
                 };
                 let wanted = element(list).filter(|w| *w != Ty::Undetermined);
-                let literals: Vec<bool> = items.iter().map(|i| is_int_literal(i)).collect();
-                let found = self.branches(&literals, wanted.as_ref(), &mut |this, i, want| {
+                let constants: Vec<bool> =
+                    (items.iter()).map(|i| self.is_int_constant(i)).collect();
+                let found = self.branches(&constants, wanted.as_ref(), &mut |this, i, want| {
                     this.argument(items[i], want)
                 });
                 return Ty::app(con(list), wanted.unwrap_or(found));
@@ -2142,7 +2181,7 @@ impl Infer {
                 let block = brace
                     .child_rule("BraceStats")
                     .and_then(|b| b.child_rule("Block"));
-                self.block(&block.map_or_else(Vec::new, block_stats), None)
+                self.block(&block.map_or_else(Vec::new, block_stats), Some(&con(FREE)))
             } else {
                 let text = escape.collect_text();
                 match text.trim().strip_prefix('$') {
