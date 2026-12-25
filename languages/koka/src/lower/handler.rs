@@ -879,7 +879,7 @@ impl Split<'_> {
     }
 }
 
-fn take(e: &mut FrontendExpr) -> FrontendExpr {
+pub(super) fn take(e: &mut FrontendExpr) -> FrontendExpr {
     std::mem::replace(e, FrontendExpr::UnitLit)
 }
 
