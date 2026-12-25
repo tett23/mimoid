@@ -489,6 +489,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies the names the lowering
     // generates with the module path and the input index (`Adr0051__1f0_`); the functions and
     // their order are unchanged. The entry sources are compiled with the files they use.
+    // The lowering puts `effc` into the clauses of its handler, so its functions have no names here.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
     let cases: [Case; 5] = [
         (
@@ -508,8 +509,6 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "Adr0051__1f0__lam_9",
-                "Adr0051__1f0__lam_14",
-                "Adr0051__1f0__lam_15",
                 "Adr0051__eff_test",
                 "Adr0051__1f0_main_entry",
                 "mimoid_entry",
@@ -583,19 +582,12 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "Adr0051__sqrt_newton",
                 "Adr0051__1f0_comp_36",
                 "Adr0051__1f0__eta_Adr0051__1f0_comp_36_42",
-                "Adr0051__1f0__lam_45",
-                "Adr0051__1f0__lam_47",
-                "Adr0051__1f0__lam_56",
-                "Adr0051__1f0__lam_59",
-                "Adr0051__1f0__lam_60",
                 "Adr0051__state_effect_prog",
-                "Adr0051__1f0_work_68",
-                "Adr0051__1f0__eta_Adr0051__1f0_work_68_74",
-                "Adr0051__1f0__lam_82",
-                "Adr0051__1f0__lam_83",
+                "Adr0051__1f0_work_67",
+                "Adr0051__1f0__eta_Adr0051__1f0_work_67_73",
                 "Adr0051__eff_acc",
                 "Adr0051__build_expr_bytes",
-                "Adr0051__1f0__lam_120",
+                "Adr0051__1f0__lam_119",
                 "Adr0051__1f0_main_entry",
                 "mimoid_entry",
             ],
