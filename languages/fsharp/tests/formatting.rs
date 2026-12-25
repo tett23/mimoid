@@ -41,8 +41,8 @@ fn a_value_whose_text_is_not_known_is_an_error() {
             "Main.fs:2:24: unsupported width, precision or `0` of `%A` for the type `list int`",
         ),
         (
-            "let f = sprintf \"%d\"",
-            "Main.fs:2:9: unsupported format without all of its arguments",
+            "let f () = ignore (sprintf \"%A\")",
+            "Main.fs:2:20: cannot determine the type for `%A`",
         ),
         (
             "type E = A = 1\nlet f (e: E) = string e",

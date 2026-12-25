@@ -52,4 +52,12 @@ let main _ =
   printfn "%A" (Some(Set.ofList [ [ 2 ]; [ 1 ] ]))
   printfn "%O" (Set.ofList [ [ 2 ]; [ 1 ] ])
   printfn "%s" (String.concat "," (List.map string [ true; false ]))
+  List.iter (printfn "%d") [ 1; 2 ]
+  3 |> printfn "%d"
+  Some 4 |> printfn "%A"
+  [ true; false ] |> List.map (sprintf "%A") |> String.concat "," |> printfn "%s"
+  List.iter (printfn "%s=%.1f" "x") [ 1.5 ]
+  let pair = sprintf "%d-%s"
+  printfn "%s" (pair 1 "a")
+  List.iter (printfn "%*d" 4) [ 7 ]
   0
