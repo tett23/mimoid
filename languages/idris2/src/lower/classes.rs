@@ -227,6 +227,22 @@ impl LowerCtx {
                     call_closure(bind, vec![var(&x), id_lam]),
                 )
             }
+            "__bd_Monad_bind" => {
+                // `x >>= f` is `join (map f x)`.
+                let layouts = ["Monad", "Applicative", "Functor"].map(|i| layout(&t, i));
+                let [Some(monad), Some(applicative), Some(functor)] = layouts else {
+                    let message = "`>>=` by `join` needs the `Functor` of the prelude";
+                    let stop = mimoid_lang_common::ir::unsupported(&mut self.fresh, message);
+                    self.funcs.push(simple_fn(dsym, true, vec![d, x, y], stop));
+                    return;
+                };
+                let up = dict_field(var(&d), &monad, 0, &mut self.fresh);
+                let up = dict_field(up, &applicative, 0, &mut self.fresh);
+                let map = dict_field(up, &functor, 0, &mut self.fresh);
+                let join = dict_field(var(&d), &monad, 2, &mut self.fresh);
+                let body = call_closure(join, vec![call_closure(map, vec![var(&y), var(&x)])]);
+                (vec![d, x, y], body)
+            }
             _ => (vec![d, x, y], unit()),
         };
         self.funcs.push(simple_fn(dsym, true, params, body));
@@ -248,6 +264,11 @@ impl LowerCtx {
             ));
             return;
         }
+        for class in ["Functor", "Applicative", "Monad"] {
+            if let Some(ty_name) = sym.strip_prefix(&format!("__bi_{class}_")) {
+                return self.emit_builtin_monad(class, ty_name, sym);
+            }
+        }
         if let Some(ty_name) = sym.strip_prefix("__bi_Eq_") {
             self.emit_builtin_eq_ord_show("Eq", ty_name, sym);
         } else if let Some(ty_name) = sym.strip_prefix("__bi_Ord_") {
@@ -255,6 +276,158 @@ impl LowerCtx {
         } else if let Some(ty_name) = sym.strip_prefix("__bi_Show_") {
             self.emit_builtin_eq_ord_show("Show", ty_name, sym);
         }
+    }
+
+    /// `x >>= \v => body` of a built-in monad, where `body` sees the names in `scope`.
+    fn builtin_bind(
+        &mut self,
+        ty_name: &str,
+        x: &str,
+        v: &str,
+        body: FrontendExpr,
+        scope: &[&str],
+    ) -> FrontendExpr {
+        let (empty, full) = match ty_name {
+            "IO" => return let_in(v, var(x), body),
+            "Maybe" => (("Nothing", Vec::new()), "Just"),
+            "Either" => {
+                let e = self.fresh.fresh("_e");
+                (("Left", vec![e]), "Right")
+            }
+            _ => {
+                let scope = scope.iter().map(|s| (*s).to_owned()).collect();
+                let f = self.lift_closure(vec![v.to_owned()], body, &scope);
+                return app(self.ensure_rt_list_bind(), vec![f, var(x)]);
+            }
+        };
+        let (none, fields) = empty;
+        let none_tag = self.ctors.get_or_register(none, fields.len());
+        let full_tag = self.ctors.get_or_register(full, 1);
+        case_expr(
+            var(x),
+            vec![
+                FrontendAlt {
+                    tag: none_tag,
+                    ctor_name: none.to_owned(),
+                    body: make_con(none_tag, none, fields.iter().map(var).collect()),
+                    bindings: fields,
+                },
+                FrontendAlt {
+                    tag: full_tag,
+                    ctor_name: full.to_owned(),
+                    bindings: vec![v.to_owned()],
+                    body,
+                },
+            ],
+            None,
+        )
+    }
+
+    /// `pure e` of a built-in monad.
+    fn builtin_pure(&mut self, ty_name: &str, e: FrontendExpr) -> FrontendExpr {
+        let (ctor, fields) = match ty_name {
+            "IO" => return e,
+            "Maybe" => ("Just", vec![e]),
+            "Either" => ("Right", vec![e]),
+            _ => {
+                let nil = self.ctors.get_or_register("Nil", 0);
+                ("Cons", vec![e, make_con(nil, "Nil", Vec::new())])
+            }
+        };
+        let tag = self.ctors.get_or_register(ctor, fields.len());
+        make_con(tag, ctor, fields)
+    }
+
+    /// The `Functor`, `Applicative` or `Monad` of `IO`, `Maybe`, `Either e` or `List`.
+    fn emit_builtin_monad(&mut self, class: &str, ty_name: &str, sym: &str) {
+        let t = self.tables.clone();
+        let Some(info) = t.ifaces.get(class).cloned() else {
+            return;
+        };
+        let mut fields = Vec::new();
+        for sup in &info.iface.supers {
+            fields.push(self.lower_dict_expr(&Dict::Instance {
+                symbol: format!("__bi_{}_{ty_name}", sup.iface),
+                args: Vec::new(),
+            }));
+        }
+        for (method, _) in &info.iface.methods {
+            let [f, x, g, v] = ["_f", "_x", "_g", "_v"].map(|n| self.fresh.fresh(n));
+            let call = |f: &str| call_closure(var(f), vec![var(&v)]);
+            let (params, body) = match method.as_str() {
+                "map" => {
+                    let e = self.builtin_pure(ty_name, call(&f));
+                    let body = self.builtin_bind(ty_name, &x, &v, e, &[&f]);
+                    (vec![f, x], body)
+                }
+                "pure" => {
+                    let body = self.builtin_pure(ty_name, var(&x));
+                    (vec![x], body)
+                }
+                "<*>" => {
+                    let e = self.builtin_pure(ty_name, call(&g));
+                    let inner = self.builtin_bind(ty_name, &x, &v, e, &[&g]);
+                    let body = self.builtin_bind(ty_name, &f, &g, inner, &[&x]);
+                    (vec![f, x], body)
+                }
+                ">>=" => {
+                    let body = self.builtin_bind(ty_name, &x, &v, call(&f), &[&f]);
+                    (vec![x, f], body)
+                }
+                _ => {
+                    let body = self.builtin_bind(ty_name, &x, &v, var(&v), &[]);
+                    (vec![x], body)
+                }
+            };
+            fields.push(self.lift_closure(params, body, &BTreeSet::new()));
+        }
+        self.funcs.push(simple_fn(
+            sym,
+            true,
+            Vec::new(),
+            make_con(info.tag, info.ctor_sym, fields),
+        ));
+    }
+
+    /// The function that joins the lists `f` gives for each element of a list.
+    fn ensure_rt_list_bind(&mut self) -> String {
+        let bind = self.gen_sym("_rt_list_bind");
+        if self.rt_emitted.borrow_mut().insert(bind.clone()) {
+            let onto = self.gen_sym("_rt_list_onto");
+            let nil = self.ctors.get_or_register("Nil", 0);
+            let cons = self.ctors.get_or_register("Cons", 2);
+            let on_list = |list: &str, empty, body| {
+                let alt = |tag, name: &str, bindings: &[&str], body| FrontendAlt {
+                    tag,
+                    ctor_name: name.to_owned(),
+                    bindings: bindings.iter().map(|b| (*b).to_owned()).collect(),
+                    body,
+                };
+                let alts = vec![
+                    alt(nil, "Nil", &[], empty),
+                    alt(cons, "Cons", &["_h", "_t"], body),
+                ];
+                case_expr(var(list), alts, None)
+            };
+            let first = call_closure(var("_f"), vec![var("_h")]);
+            let body = on_list(
+                "_xs",
+                make_con(nil, "Nil", Vec::new()),
+                app(&onto, vec![first, var("_f"), var("_t")]),
+            );
+            let params = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            self.funcs
+                .push(simple_fn(&bind, false, params(&["_f", "_xs"]), body));
+            let more = app(&onto, vec![var("_t"), var("_f"), var("_xs")]);
+            let body = on_list(
+                "_ys",
+                app(&bind, vec![var("_f"), var("_xs")]),
+                make_con(cons, "Cons", vec![var("_h"), more]),
+            );
+            self.funcs
+                .push(simple_fn(&onto, false, params(&["_ys", "_f", "_xs"]), body));
+        }
+        bind
     }
 
     fn emit_builtin_eq_ord_show(&mut self, iface: &str, ty_name: &str, sym: &str) {
@@ -499,7 +672,7 @@ impl LowerCtx {
     }
 
     /// The value of method `index` of `iface` from `dict`.
-    fn method_value(
+    pub(super) fn method_value(
         &mut self,
         iface: &str,
         index: usize,

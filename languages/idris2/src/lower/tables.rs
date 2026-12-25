@@ -2203,6 +2203,32 @@ impl LowerCtx {
             });
         }
 
+        // An implementation of `Monad` holds the other two, so they are there together.
+        let classes = ["Functor", "Applicative", "Monad"];
+        let builtin = classes.map(|class| {
+            self.lookup_iface(class, t)
+                .filter(|q| t.builtin_ifaces.contains(q))
+        });
+        for (class, q) in classes.into_iter().zip(builtin.iter().flatten()) {
+            if builtin.contains(&None) {
+                break;
+            }
+            for (name, head) in [
+                ("IO", Ty::con("IO")),
+                ("Maybe", Ty::con("Maybe")),
+                ("List", Ty::con("List")),
+                ("Either", Ty::app(Ty::con("Either"), a())),
+            ] {
+                t.instances.push(Instance {
+                    iface: q.clone(),
+                    head: vec![head],
+                    context: Vec::new(),
+                    symbol: format!("__bi_{class}_{name}"),
+                    named: None,
+                });
+            }
+        }
+
         let prims = [
             "Int", "Integer", "Double", "String", "Char", "Bool", "Bits8", "Bits16", "Bits32",
             "Bits64", "Nat", "Ordering",
