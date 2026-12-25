@@ -181,3 +181,247 @@ fn adr0307_i5_units_and_wildcards_are_unchanged() {
         "3\n",
     );
 }
+
+/// The names without a value at run time. Idris 2 passes the implicit arguments of another quantity
+/// than 0; here they have no value yet, and `()` would be a wrong one.
+#[test]
+fn adr0307_i1_a_name_without_a_value_is_an_error() {
+    let vect =
+        "data V : Nat -> Type where\n  N : V Z\n  C : {n : Nat} -> Integer -> V n -> V (S n)\n";
+    for (decls, body, error) in [
+        (
+            "f : {s : String} -> IO ()\nf = putStrLn s\n",
+            "f {s = \"a\"}",
+            "4:14: cannot determine the value of `s`",
+        ),
+        (
+            "f : {n : Nat} -> Nat\nf = n + 1\n",
+            "printLn (f {n = 4})",
+            "4:5: cannot determine the value of `n`",
+        ),
+        (
+            "f : {default 5 n : Nat} -> Nat -> Nat\nf m = n + m\n",
+            "printLn (f 1)",
+            "4:7: cannot determine the value of `n`",
+        ),
+        (
+            "f : {auto p : Integer} -> Integer -> Integer\nf m = p + m\n",
+            "printLn (f {p = 3} 1)",
+            "4:7: cannot determine the value of `p`",
+        ),
+        (
+            "f : {n : Nat} -> Nat\nf {n = Z} = 100\nf {n = S k} = 200\n",
+            "printLn (f {n = 4})",
+            "4:8: cannot determine the value of `n`",
+        ),
+        (
+            "partial\nf : {n : Nat} -> Nat\nf {n = Z} = 100\n",
+            "printLn (f {n = 4})",
+            "5:8: cannot determine the value of `n`",
+        ),
+        (
+            "f : (0 n : Nat) -> Nat\nf n = n\n",
+            "printLn (f 4)",
+            "4:7: cannot determine the value of `n`",
+        ),
+        (
+            "f : Nat -> Nat\nf k = let 0 m = k + 1 in m\n",
+            "printLn (f 4)",
+            "4:26: cannot determine the value of `m`",
+        ),
+        (
+            "data B : Type where\n  MkB : (0 n : Nat) -> Nat -> B\n\nf : B -> Nat\nf (MkB n _) = n\n",
+            "printLn (f (MkB 4 5))",
+            "7:15: cannot determine the value of `n`",
+        ),
+        (
+            &format!("{vect}\nf : V k -> Nat\nf N = 0\nf (C {{n}} _ _) = n\n"),
+            "printLn (f (C 1 N))",
+            "9:17: cannot determine the value of `n`",
+        ),
+        (
+            &format!("{vect}\nf : V k -> Nat\nf _ = k\n"),
+            "printLn (f N)",
+            "8:7: cannot determine the value of `k`",
+        ),
+        (
+            "size : Nat\nsize = 9\n\nf : List size -> Nat\nf _ = size\n",
+            "printLn (f [])",
+            "7:7: cannot determine the value of `size`",
+        ),
+        (
+            "interface I (f : Nat -> Type) where\n  sz : {n : Nat} -> f n -> Nat\n\ndata P : Nat -> Type where\n  MkP : P n\n\nI P where\n  sz {n} _ = n\n",
+            "printLn (sz {n = 3} MkP)",
+            "10:14: cannot determine the value of `n`",
+        ),
+        (
+            "record R where\n  constructor MkR\n  {auto k : Integer}\n  x : Integer\n\nf : (k : Integer) -> R\nf k = MkR 5\n",
+            "printLn (f 3).k",
+            "9:7: cannot determine the value of `k`",
+        ),
+        (
+            "f : Nat -> Nat\nf x = g {n = x}\n  where\n    g : {n : Nat} -> Nat\n    g = n\n",
+            "printLn (f 3)",
+            "7:9: cannot determine the value of `n`",
+        ),
+    ] {
+        let src = program(decls, &[body]);
+        assert_eq!(
+            error_of(&[(Path::new("Main.idr"), &src)]),
+            format!("Main.idr:{error}"),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn adr0307_i4_a_place_that_needs_no_value_takes_a_name_without_one() {
+    assert_e2e_wasm_and_native(
+        &compile(
+            r#"module Main
+
+data Sub : (a : Type) -> (p : a -> Type) -> Type where
+  Ele : (x : a) -> (0 prf : p x) -> Sub a p
+
+data Pos : Nat -> Type where
+  IsPos : Pos (S n)
+
+pred1 : (x : Nat) -> (0 prf : Pos x) -> Nat
+pred1 (S k) _ = k
+
+use : Sub Nat Pos -> Nat
+use (Ele x prf) = pred1 x prf
+
+keep : (0 n : Nat) -> Nat -> Nat
+keep n k = go n k
+  where
+    go : (0 m : Nat) -> Nat -> Nat
+    go m Z = 0
+    go m (S j) = S (go m j)
+
+again : (0 e : x = y) -> y = x
+again e = irrelevantEq (rev e)
+  where
+    rev : forall p, q . (0 _ : p = q) -> q = p
+    rev Refl = Refl
+
+data Vt : Nat -> Type where
+  Nl : Vt Z
+  Cn : Nat -> Vt n -> Vt (S n)
+
+hd : {n : Nat} -> Vt (S n) -> Nat
+hd {n = Z} (Cn x Nl) = x
+hd {n = S k} (Cn x (Cn y _)) = x + y
+
+total1 : {n : Nat} -> Vt n -> Nat
+total1 {n = Z} Nl = 0
+total1 {n = S _} (Cn x r) = x + total1 r
+
+0 sizeOf : {n : Nat} -> Vt n -> Nat
+sizeOf _ = n
+
+lt : (0 n : Nat) -> Nat
+lt n = let 0 m = S n
+           f : Nat -> Nat
+           f k = keep m k
+       in f $ 4
+
+wth : (0 n : Nat) -> Nat -> Nat
+wth n k with (k + 1)
+  wth n k | Z = 0
+  wth n k | S j = keep n j
+
+main : IO ()
+main = do
+  printLn (use (Ele 5 IsPos))
+  printLn (keep 9 3)
+  case again (Refl {x = 3}) of
+    Refl => putStrLn "refl"
+  printLn (hd (Cn 1 Nl))
+  printLn (hd (Cn 1 (Cn 2 Nl)))
+  printLn (total1 (Cn 1 (Cn 2 Nl)))
+  printLn (lt 1)
+  printLn (wth 1 6)
+  printLn $ keep 3 $ 2
+"#,
+        ),
+        "4\n3\nrefl\n1\n3\n3\n4\n6\n2\n",
+    );
+    assert_e2e_wasm_and_native(
+        &compile(
+            r#"module Main
+import Data.Vect
+
+app : Vect n a -> Vect m a -> Vect (n + m) a
+app [] ys = ys
+app (x :: xs) ys = x :: app xs ys
+
+parameters (0 k : Nat) (j : Nat)
+  addj : Nat -> Nat
+  addj x = x + j
+  twice : Nat -> Nat
+  twice x = addj (addj x)
+
+interface Box (f : Type -> Type) where
+  unbox : {0 a : Type} -> f a -> a
+  tag : (0 a : Type) -> (x : f a) -> String
+
+record Id a where
+  constructor MkId
+  val : a
+
+Box Id where
+  unbox (MkId x) = x
+  tag a x = "id"
+
+poly : {a : Type} -> List a -> Nat
+poly {a} xs = go xs
+  where
+    go : List a -> Nat
+    go [] = 0
+    go (_ :: ys) = S (go ys)
+
+same : {n : Nat} -> (n = 3) -> String
+same prf = "three"
+
+proof1 : {auto prf : x = y} -> (x = y)
+proof1 = prf
+
+data Ty = I | B
+data Ex : Ty -> Type where
+  Num : Nat -> Ex I
+  Boo : Bool -> Ex B
+  Iff : {t : Ty} -> Ex B -> Ex t -> Ex t -> Ex t
+
+size : Ex t -> Nat
+size (Num _) = 1
+size (Boo _) = 1
+size (Iff c a b) = size c + size a + size b
+
+main : IO ()
+main = do
+  printLn (twice 0 3 4)
+  printLn (the Integer (unbox (MkId 5)))
+  putStrLn (tag Integer (MkId 5))
+  printLn (poly [1, 2, 3])
+  putStrLn (same {n = 3} Refl)
+  case proof1 {x = 3} {y = 3} of
+    Refl => putStrLn "ok"
+  printLn (size (Iff (Boo True) (Num 1) (Num 2)))
+  let 0 z = 5
+  printLn (the Nat 7)
+"#,
+        ),
+        "10\n5\nid\n3\nthree\nok\n3\n7\n",
+    );
+}
+
+/// A name of the type that only has arguments there is not an implicit argument.
+#[test]
+fn adr0307_i4_a_function_in_a_type_is_the_function() {
+    assert_prints(
+        "size : List Integer -> Nat\nsize _ = 9\n\ndata V : Nat -> Type where\n  MkV : (n : Nat) -> V n\n\nf : (xs : List Integer) -> V (size xs) -> Nat\nf xs _ = size xs\n",
+        &["printLn (f [1] (MkV 9))"],
+        "9\n",
+    );
+}

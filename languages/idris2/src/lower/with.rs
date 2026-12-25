@@ -267,6 +267,14 @@ impl LowerCtx {
             .collect();
         let mut inner_scope = scope.clone();
         inner_scope.extend(params.iter().cloned());
+        let mut zeros = Vec::new();
+        for (outer, inner) in frame.params.iter().zip(&params) {
+            let kind = self.erased_params.get(outer).copied();
+            zeros.push(kind.is_some());
+            self.erased_params
+                .extend(kind.map(|kind| (inner.clone(), kind)));
+        }
+        self.local_zeros.insert(sym.clone(), zeros);
         let mut outer = frame.outer.clone();
         let mut proofs = Vec::new();
         for proof in problems.iter().filter_map(|p| proof_name(p)) {
@@ -362,10 +370,16 @@ impl LowerCtx {
         else {
             return Err(no_enclosing_with(ae, &head));
         };
+        let zeros = self.local_zeros.get(&sym).cloned().unwrap_or_default();
         let mut args = Vec::new();
         for a in ae.child_rules("ArgExpr") {
             if let Some(se) = a.child_rule("SimpleExpr") {
-                args.push(self.lower_simple_expr(se, env, scope)?.expr);
+                let zero = zeros.get(args.len()).copied().unwrap_or(false);
+                args.push(if zero {
+                    unit() // ADR 0307: an erased argument
+                } else {
+                    self.lower_simple_expr(se, env, scope)?.expr
+                });
             }
         }
         let explicit = arity - values.len();
