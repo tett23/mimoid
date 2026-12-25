@@ -36,6 +36,11 @@ struct Member<'a> {
     type_vars: BTreeMap<String, Ty>,
 }
 
+fn allows_null(n: &CstNode) -> bool {
+    n.child_rule("Attributes")
+        .is_some_and(|a| a.collect_text().contains("AllowNullLiteral"))
+}
+
 impl Infer<'_> {
     /// Infer the declarations of the module or namespace `path`.
     pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
@@ -53,6 +58,7 @@ impl Infer<'_> {
     }
 
     fn declaration(&mut self, d: &CstNode, item: &CstNode) {
+        self.allows_null = allows_null(d);
         match item.kind.as_str() {
             "OpenDecl" => {
                 self.opens_generic_collections |=
@@ -249,6 +255,7 @@ impl Infer<'_> {
                 p.clone(),
                 TypeDef {
                     params: params.clone(),
+                    allows_null: self.allows_null || allows_null(td),
                     ..TypeDef::default()
                 },
             );
