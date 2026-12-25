@@ -304,6 +304,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/Text.hs"),
     ),
     (
+        "Control.DeepSeq.Vector",
+        include_str!("../lib/Control/DeepSeq/Vector.hs"),
+    ),
+    (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
     ),
@@ -666,6 +670,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
+    ("Data.Vector", include_str!("../lib/Data/Vector.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
     ("Debug.Trace", include_str!("../lib/Debug/Trace.hs")),
@@ -1234,6 +1239,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Set.Internal", "Control.DeepSeq.Set"),
     ("Data.Text.Internal", "Control.DeepSeq.Text"),
     ("Data.Text.Internal.Lazy", "Control.DeepSeq.LazyText"),
+    ("Data.Vector", "Control.DeepSeq.Vector"),
     ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
 ];
 
