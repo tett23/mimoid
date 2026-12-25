@@ -133,10 +133,19 @@ fn adr0197_i10_trees_match_the_sources() {
         let file = std::fs::read(library_dir().join(name)).expect("a committed tree");
         assert!(file == *content, "{name} is out of date: run `{GEN}`");
     }
+}
+
+#[test]
+fn adr0197_i10_trees_decode_to_what_the_grammar_reads() {
+    let files = library_files().expect("the library should parse");
     let grammar = PeghsGrammar::load(HASKELL_GRAMMAR, None).expect("the grammar");
     for (module, source) in BASE_LIBRARY {
+        let plain = prepare_library(source, false).expect("CPP").text;
         for ffi in [false, true] {
             let text = prepare_library(source, ffi).expect("CPP").text;
+            if ffi && text == plain {
+                continue;
+            }
             let name = |suffix| format!("{}{suffix}.cst", module.replace('.', "/"));
             let file = files
                 .iter()
