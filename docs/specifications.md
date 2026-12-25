@@ -1874,7 +1874,7 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 
 | 変換 | 扱い |
 | --- | --- |
-| `%d`、`%i`、`%u`、`%x`、`%X`、`%o` と、`l`、`n`、`L` を付けたもの | 整数。`int` は 64 ビットなので、負の数を `%u`、`%x`、`%X`、`%o` で書いた結果は、63 ビットの OCaml と違う |
+| `%d`、`%i`、`%u`、`%x`、`%X`、`%o` と、`l`、`n`、`L` を付けたもの | 整数。負の数を `%u`、`%x`、`%X`、`%o` で書くと、型の幅（`int` は 63 ビット、`%l` は 32 ビット、ほかは 64 ビット）の符号の無い数になる |
 | `%f`、`%F`、`%e`、`%E`、`%g`、`%G`、`%h`、`%H` | 小数。正確な 10 進の値を求めて丸めるので、どのターゲットでも同じ結果になる。`nan` には符号を付けない |
 | `%s`、`%S`、`%c`、`%C`、`%b`、`%B` | 文字列、文字、真偽 |
 | `%a`、`%t` | `sprintf`、`ksprintf` では関数が返す文字列を入れ、出力先のある関数では、出力先を渡して順に呼ぶ |
@@ -2047,14 +2047,42 @@ OCaml のフロントエンドは、局所の `open` `M.( e )`、`M.[ e ]`、`M.
 文法は、`p as x :: z` を `(p as x) :: z` と読み、名前の無いラベルの引数 `~_:e` と `?_:e` を読む。
 下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
 
-OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 64`、`max_array_length = 2^54 - 1`、`max_string_length = 2^57 - 9`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)、[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
+OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 63`、`max_array_length = 2^54 - 1`、`max_string_length = 2^57 - 9`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)、[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
 `Bigarray`（`Genarray`、`Array0`、`Array1`、`Array2`、`Array3`）は 7 欄の構築子 `_Bigarray` で表し、`Char`、`Int8_signed`、`Int8_unsigned` はバイト列、その他は配列の欄を用いて `sub` と `slice` で同じバッキングストアを共有する。
 `%caml_ba_*`、`caml_ba_*`、`%caml_bigstring_{get,set}{16,32,64}`（`u` 版を含む）は、`languages/ocaml/src/externs.rs` の表で C レイアウトと Fortran レイアウトの添字変換、範囲検査（範囲外では `Invalid_argument`）、リトルエンディアン固定幅アクセスに下ろす。
 
 OCaml の 16 進の浮動小数点数リテラルは、範囲を超えて無限大や `0` になる値と `-0` を含めて、OCaml 5.5.2 と同じビット列になる（[ADR 0227](adr/0227-round-hexadecimal-float-literals-once.md)）。
 先頭の 0 を除いた 15 桁を集め、その先に 0 でない桁があれば最下位のビットを 1 にし、最も近い値に丸めてから `2^e` を掛ける。結果が非正規化数なら、もう一度最も近い値に丸める。
 OCaml のタプルパターン要素はコンマの直前に限り `p as x` を受理し、末尾要素の `as` はタプル全体の別名とする（[ADR 0082](adr/0082-ocaml-grammar-as-tuple-hex-ints-and-recursive-values.md)）。
-整数リテラルは `0x`、`0o`、`0b` の基数接頭辞と `l`、`L`、`n` の接尾辞を読み取り、`l` は 32 ビット符号拡張に、`L` と `n` および無接尾辞は 64 ビット 2 の補数に下ろす。
+整数のリテラルは、`0x`、`0o`、`0b` の接頭辞と、`l`、`L`、`n` の接尾辞を読む。
+型の幅は、接尾辞が無ければ 63 ビット、`l` は 32 ビット、`L` と `n` は 64 ビットである。
+十進のリテラルは、OCaml と同じく、符号の有無によらず `2^(幅 - 1)` までを読む。
+符号の無い `4611686018427387904`（`2^62`）は、`int` の最小値になる。
+接頭辞の付くリテラルは、幅に入る符号の無い数を読み、符号つきの値にする（`0x7fffffffffffffff` は `-1`）。
+範囲を超えるリテラルは、コンパイルの誤りにする。
+
+OCaml の数と添字は、次のとおりに扱う（[ADR 0312](adr/0312-follow-each-languages-numbers-and-bounds.md)）。
+
+| 式 | 結果 |
+| --- | --- |
+| `int` の `+`、`-`、`*`、`/`、`~-`、`lsl`、`lsr`、`succ`、`pred`、`incr`、`decr`、`Int64.to_int`、`Nativeint.to_int`、`int_of_float` | 63 ビットの符号つきの整数に切る。値は 64 ビットの整数で持つ |
+| `lsr` | 63 ビットの符号の無い数としてずらす |
+| `int`、`int32`、`int64`、`nativeint` の 0 での除算と剰余 | 例外 `Division_by_zero`。リテラルの `0` でない除数は調べない |
+| 配列、文字列、`Bytes` の範囲外の読み書き | 例外 `Invalid_argument "index out of bounds"`。`unsafe` の付く関数は調べない |
+| `int_of_string`、`Int32.of_string`、`Int64.of_string`、`Nativeint.of_string` | リテラルの書式に接頭辞 `0u` を足したものを読む。十進の正の数は型の最大値までとする。読めなければ例外 `Failure`（文面は関数の名前） |
+| `float_of_string` | 前の空白、`_`、十進と 16 進の小数、`nan`、`inf`、`infinity`（大文字も同じ）を読む。十進は、正確な値から一度だけ丸める。読めなければ例外 `Failure "float_of_string"` |
+
+OCaml の文字と文字列のリテラルの逃がしは、次のとおりに読む（[ADR 0313](adr/0313-read-every-string-escape-and-format.md)）。
+
+| 逃がし | 値 |
+| --- | --- |
+| `\\`、`\"`、`\'`、`\n`、`\t`、`\b`、`\r`、`\ ` | 一つの文字 |
+| `\DDD`、`\oOOO`、`\xHH` | その番号の一つのバイト。255 を超えればコンパイルの誤りにする |
+| `\u{…}` | 文字列では、その文字の UTF-8。桁は 6 桁までとし、文字でない番号と、文字のリテラルの中では、コンパイルの誤りにする |
+| 行の終わりの `\` | 改行と、次の行の始めの空白とタブを捨てる |
+| ほか（桁の足りない `\12` を含む） | 文字列では `\` と次の文字を残す。文字のリテラルでは、コンパイルの誤りにする |
+
+`{|…|}` の中は、逃がしを読まない。
 局所の `let rec` と関数と値が混在する `let rec ... and ...` は、全束縛名を先にスコープへ入れてから `CycleMode::Blackhole` の `LetRec` として下ろし、値束縛を欠落させない。
 
 OCaml のモジュール参照と `include` は、`module A = B` の多段連鎖と入れ子内の別名および `include (M : S)` のシグネチャ制約を剥がして元の定義モジュールまで辿る（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。

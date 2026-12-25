@@ -96,7 +96,8 @@ write_ocaml_sys_ml() {
 
 (* Changed for mimoid on 2026-12-16: generated from OCaml 5.5.2 stdlib/sys.ml.in, with fixed
    constants for the target and without the C primitives (ADR 0081). Changed on 2026-12-24:
-   the limits of the lengths are those of a 64-bit OCaml (ADR 0258). *)
+   the limits of the lengths are those of a 64-bit OCaml (ADR 0258). Changed on 2026-12-25:
+   an [int] has 63 bits (ADR 0312). *)
 
 let argv = [| "" |]
 let executable_name = ""
@@ -132,7 +133,7 @@ let win32 = false
 let cygwin = false
 let big_endian = false
 let word_size = 64
-let int_size = 64
+let int_size = 63
 let max_string_length = (1 lsl 57) - 9
 let max_array_length = (1 lsl 54) - 1
 let io_buffer_size = 65536

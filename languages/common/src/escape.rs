@@ -122,6 +122,12 @@ pub fn bytes(text: &str, latin1: bool) -> Vec<u8> {
     out
 }
 
+/// Whether `{`, hexadecimal digits and `}` follow.
+fn has_code_point(chars: &Input<'_>) -> bool {
+    let mut rest = chars.clone();
+    rest.next() == Some('{') && all_digits(&mut rest, 16).1 > 0 && rest.next() == Some('}')
+}
+
 /// The bytes of an OCaml literal (`parsing/lexer.mll`). In a file read as Latin-1 each character
 /// is one byte.
 ///
@@ -142,21 +148,28 @@ pub fn ocaml(inner: &str, latin1: bool) -> Result<Vec<u8>, String> {
             Some('t') => b'\t',
             Some('b') => 8,
             Some(c @ ('\\' | '"' | '\'' | ' ')) => c as u8,
-            Some(d) if d.is_ascii_digit() => {
-                let rest = digits(&mut chars, 10, 2, "ddd")?;
-                let n = d.to_digit(10).unwrap_or(0) * 100 + rest;
-                u8::try_from(n).map_err(|_| format!("{}: above 255", invalid(&format!("{n}"))))?
+            Some(d @ ('0'..='9' | 'o' | 'x')) => {
+                let mut rest = chars.clone();
+                let read = match d {
+                    'o' => digits(&mut rest, 8, 3, "o"),
+                    'x' => digits(&mut rest, 16, 2, "x"),
+                    _ => digits(&mut rest, 10, 2, "ddd").map(|n| u32::from(d as u8 - b'0') * 100 + n),
+                };
+                if let Ok(n) = read {
+                    chars = rest;
+                    let shown = if d == 'o' { format!("o{n:o}") } else { format!("{n}") };
+                    u8::try_from(n).map_err(|_| format!("{}: above 255", invalid(&shown)))?
+                } else {
+                    // Too few digits make an unknown escape.
+                    out.push(b'\\');
+                    d as u8
+                }
             }
-            Some('o') => {
-                let n = digits(&mut chars, 8, 3, "o")?;
-                u8::try_from(n)
-                    .map_err(|_| format!("{}: above 255", invalid(&format!("o{n:o}"))))?
-            }
-            Some('x') => digits(&mut chars, 16, 2, "x")? as u8,
-            Some('u') if chars.peek() == Some(&'{') => {
+            Some('u') if has_code_point(&chars) => {
                 chars.next();
                 let (n, count) = all_digits(&mut chars, 16);
-                let n = n.filter(|_| (1..=6).contains(&count) && chars.next() == Some('}'));
+                chars.next();
+                let n = n.filter(|_| count <= 6);
                 let n = scalar(n.ok_or_else(|| invalid("u{"))?, "u{")?;
                 let c = char::from_u32(n).unwrap_or_default();
                 out.extend(c.to_string().into_bytes());
@@ -389,6 +402,11 @@ mod tests {
         );
         assert_eq!(read("a\\\n \t b"), Ok(b"ab".to_vec()));
         assert_eq!(read(r"\q"), Ok(b"\\q".to_vec()));
+        // Too few digits, and braces without a number, are unknown escapes.
+        for text in [r"\0", r"\12", r"\1a2", r"\x9", r"\xg0", r"\o18", r"\u", r"\u{}", r"\u{4"] {
+            assert_eq!(read(text), Ok(text.as_bytes().to_vec()), "{text}");
+        }
+        assert!(read(r"\o400").is_err());
         assert_eq!(ocaml("é", true), Ok(vec![0xe9]));
         assert!(read(r"\256").is_err());
         assert!(read(r"\u{d800}").is_err());

@@ -11,6 +11,7 @@ use crate::externs;
 use crate::files;
 use crate::gate::{self, FormErrors};
 use crate::labels::{self, Vars};
+use crate::numbers;
 use crate::printf::{self, Conversion, ConversionKind, FormatPart, Padding, Precision, Side, Sign};
 use crate::stdlib;
 use mimoid::frontend_ir::{
@@ -640,6 +641,7 @@ pub fn compile_library(
     mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     let mut mods = add_library(csts, env, mods)?;
+    numbers::add_functions(&mut mods);
     compare::add_functions(&mut mods)?;
     files::add_init(sources, &mut mods)?;
     Ok(mods)
@@ -1420,7 +1422,7 @@ fn eval_optcomp_expr(node: &CstNode) -> Result<OptcompVal, String> {
             }
             if let Some(c) = node.child_rule("Constant") {
                 if let Some(tok) = find_first_token_kind(c, "IntLit") {
-                    let n = parse_ocaml_int_lit(&tok.text)?;
+                    let n = int_literal(tok, false)?;
                     return Ok(OptcompVal::Int(n));
                 }
                 return Err(optcomp_err(c));
@@ -4265,8 +4267,8 @@ impl LowerCtx {
             return Ok(match op.trim() {
                 "+." => TypedExpr::float(prim(PrimOp::FAdd, vec![lhs.expr, rhs.expr])),
                 "-." => TypedExpr::float(prim(PrimOp::FSub, vec![lhs.expr, rhs.expr])),
-                "+" => TypedExpr::scalar(prim(PrimOp::Add, vec![lhs.expr, rhs.expr])),
-                "-" => TypedExpr::scalar(prim(PrimOp::Sub, vec![lhs.expr, rhs.expr])),
+                "+" => self.int_operation(PrimOp::Add, lhs, rhs),
+                "-" => self.int_operation(PrimOp::Sub, lhs, rhs),
                 _ => match node.child_rule("Op2") {
                     Some(op) => self.lower_operator_call(op, lhs, rhs, env, scope)?,
                     None => lhs,
@@ -4299,9 +4301,9 @@ impl LowerCtx {
             return Ok(match op.trim() {
                 "*." => TypedExpr::float(prim(PrimOp::FMul, vec![lhs.expr, rhs.expr])),
                 "/." => TypedExpr::float(prim(PrimOp::FDiv, vec![lhs.expr, rhs.expr])),
-                "*" => TypedExpr::scalar(prim(PrimOp::Mul, vec![lhs.expr, rhs.expr])),
-                "/" => TypedExpr::scalar(prim(PrimOp::Div, vec![lhs.expr, rhs.expr])),
-                "mod" => TypedExpr::scalar(prim(PrimOp::Mod, vec![lhs.expr, rhs.expr])),
+                "*" => self.int_operation(PrimOp::Mul, lhs, rhs),
+                "/" => self.int_operation(PrimOp::Div, lhs, rhs),
+                "mod" => self.int_operation(PrimOp::Mod, lhs, rhs),
                 "land" => TypedExpr::scalar(prim(PrimOp::BitAnd, vec![lhs.expr, rhs.expr])),
                 "lor" => TypedExpr::scalar(prim(PrimOp::BitOr, vec![lhs.expr, rhs.expr])),
                 "lxor" => TypedExpr::scalar(prim(PrimOp::BitXor, vec![lhs.expr, rhs.expr])),
@@ -4312,6 +4314,10 @@ impl LowerCtx {
             });
         }
         Ok(rhs)
+    }
+
+    fn int_operation(&mut self, op: PrimOp, lhs: TypedExpr, rhs: TypedExpr) -> TypedExpr {
+        TypedExpr::scalar(numbers::operation(&mut self.fresh, op, lhs.expr, rhs.expr))
     }
 
     fn lower_pow_expr(
@@ -4333,16 +4339,10 @@ impl LowerCtx {
                 return Ok(call);
             }
             if op == "lsl" {
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::Shl,
-                    vec![lhs.expr, rhs.expr],
-                )));
+                return Ok(self.int_operation(PrimOp::Shl, lhs, rhs));
             }
             if op == "lsr" {
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::LShr,
-                    vec![lhs.expr, rhs.expr],
-                )));
+                return Ok(self.int_operation(PrimOp::LShr, lhs, rhs));
             }
             if op == "asr" {
                 return Ok(TypedExpr::scalar(prim(
@@ -4437,11 +4437,16 @@ impl LowerCtx {
                 return Ok(TypedExpr::float(prim(PrimOp::FNeg, vec![v.expr])));
             }
             if node.child_rule("Minus").is_some() {
-                return Ok(if v.is_float {
-                    TypedExpr::float(prim(PrimOp::FNeg, vec![v.expr]))
-                } else {
-                    TypedExpr::scalar(prim(PrimOp::Neg, vec![v.expr]))
-                });
+                if v.is_float {
+                    return Ok(TypedExpr::float(prim(PrimOp::FNeg, vec![v.expr])));
+                }
+                // The sign is part of the literal, also around parentheses.
+                if let FrontendExpr::IntLit(_) = v.expr
+                    && let Some(t) = find_first_token_kind(inner, "IntLit")
+                {
+                    return Ok(TypedExpr::scalar(int(int_literal(t, true)?)));
+                }
+                return Ok(TypedExpr::scalar(numbers::negate(v.expr)));
             }
             return Ok(v);
         }
@@ -4865,10 +4870,8 @@ impl LowerCtx {
                 ))));
             }
             "int_of_float" if args.len() == 1 => {
-                return Ok(Some(TypedExpr::scalar(prim(
-                    PrimOp::FloatToInt,
-                    vec![args[0].expr.clone()],
-                ))));
+                let whole = prim(PrimOp::FloatToInt, vec![args[0].expr.clone()]);
+                return Ok(Some(TypedExpr::scalar(numbers::wrap_int(whole))));
             }
             "float_of_int" if args.len() == 1 => {
                 return Ok(Some(TypedExpr::float(prim(
@@ -6925,14 +6928,8 @@ impl LowerCtx {
             && sc.child_rule("Constant").is_none()
             && let Some(t) = find_first_token_kind(sc, "IntLit")
         {
-            let n = parse_ocaml_int_lit(&t.text)?;
-            return Ok(Pat::Int(
-                if sc.collect_text().trim_start().starts_with('-') {
-                    n.wrapping_neg()
-                } else {
-                    n
-                },
-            ));
+            let negative = sc.collect_text().trim_start().starts_with('-');
+            return Ok(Pat::Int(int_literal(t, negative)?));
         }
         if let Some(mn) = sp.child_rule("ModuleName") {
             return Ok(Pat::Var(mn.collect_text().trim().to_owned()));
@@ -7586,7 +7583,11 @@ fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
         let code = match inner.strip_prefix('\\') {
             Some(_) => {
                 let bytes = escape::ocaml(inner, true).map_err(|e| escape::at(tok, &e))?;
-                bytes.first().map_or(0, |b| i64::from(*b))
+                match bytes[..] {
+                    [b] if !inner.starts_with("\\u") => i64::from(b),
+                    // OCaml keeps an unknown escape only in a string.
+                    _ => return Err(escape::at(tok, &format!("invalid escape `{inner}`"))),
+                }
             }
             // A line end in the source is one character.
             None if inner.ends_with('\n') => 10,
@@ -7599,10 +7600,15 @@ fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
         return Ok(TypedExpr::float(float_lit(v)));
     }
     if let Some(tok) = find_first_token_kind(c, "IntLit") {
-        let v = parse_ocaml_int_lit(&tok.text)?;
-        return Ok(TypedExpr::scalar(int(v)));
+        return Ok(TypedExpr::scalar(int(int_literal(tok, false)?)));
     }
-    Ok(TypedExpr::scalar(int(0)))
+    Err(escape::at(c, &format!("unsupported literal `{}`", c.kind)))
+}
+
+/// The value of an integer literal, after a minus sign when `negative`.
+fn int_literal(tok: &CstNode, negative: bool) -> Result<i64, String> {
+    let sign = if negative { "-" } else { "" };
+    numbers::literal(&format!("{sign}{}", tok.text.trim())).map_err(|e| escape::at(tok, &e))
 }
 
 fn static_text(inner: &str) -> Option<String> {
@@ -7652,54 +7658,6 @@ pub fn parse_ocaml_float_lit(raw: &str) -> Result<f64, String> {
     Ok(if neg { -v } else { v })
 }
 
-fn parse_ocaml_int_lit(raw: &str) -> Result<i64, String> {
-    let mut s = raw.trim();
-    let neg = if let Some(rest) = s.strip_prefix('-') {
-        s = rest;
-        true
-    } else if let Some(rest) = s.strip_prefix('+') {
-        s = rest;
-        false
-    } else {
-        false
-    };
-    let clean: String = s.chars().filter(|ch| *ch != '_').collect();
-    let (digits, suffix) = match clean.chars().last() {
-        Some(ch @ ('l' | 'L' | 'n')) => (&clean[..clean.len() - 1], Some(ch)),
-        Some(ch) if ch.is_ascii_alphabetic() && !matches!(ch, 'a'..='f' | 'A'..='F') => {
-            return Err(format!("bad OCaml int '{raw}'"));
-        }
-        _ => (clean.as_str(), None),
-    };
-    let (radix, body) = if let Some(rest) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        (16, rest)
-    } else if let Some(rest) = digits
-        .strip_prefix("0o")
-        .or_else(|| digits.strip_prefix("0O"))
-    {
-        (8, rest)
-    } else if let Some(rest) = digits
-        .strip_prefix("0b")
-        .or_else(|| digits.strip_prefix("0B"))
-    {
-        (2, rest)
-    } else {
-        (10, digits)
-    };
-    let mag =
-        u64::from_str_radix(body, radix).map_err(|e| format!("bad OCaml int '{raw}': {e}"))?;
-    let signed = if neg { mag.wrapping_neg() } else { mag } as i64;
-    let val = if suffix == Some('l') {
-        (signed as i32) as i64
-    } else {
-        signed
-    };
-    Ok(val)
-}
-
 pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     if n.is_token && n.kind == kind {
         return Some(n);
@@ -7746,11 +7704,11 @@ fn converted(conv: &Conversion, next: &mut impl FnMut() -> FrontendExpr) -> Fron
         ConversionKind::Int { symbol: 'd', .. } if conv.sign == Sign::Minus && !conv.alternate => {
             prim(PrimOp::IntToStr, vec![value])
         }
-        ConversionKind::Int { symbol: c, bits32 } => call(
-            if bits32 {
-                "convert_int32"
-            } else {
-                "convert_int"
+        ConversionKind::Int { symbol: c, bits } => call(
+            match bits {
+                32 => "convert_int32",
+                64 => "convert_int64",
+                _ => "convert_int",
             },
             vec![symbol(c), sign, bool_lit(conv.alternate), value],
         ),
