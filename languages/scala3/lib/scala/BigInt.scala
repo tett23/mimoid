@@ -32,7 +32,11 @@ package scala {
     def >(that: BigInt): Boolean = that < this
     def >=(that: BigInt): Boolean = !(this < that)
     def compare(that: BigInt): Int = if this < that then -1 else if that < this then 1 else 0
-    def equals(that: BigInt): Boolean = __mimoid_scala_exact_eq(raw, that.raw)
+    def isSame(that: BigInt): Boolean = __mimoid_scala_exact_eq(raw, that.raw)
+    override def equals(that: Any): Boolean = that match {
+      case n: BigInt => isSame(n)
+      case _ => false
+    }
     def negated: BigInt = new BigInt(__mimoid_scala_exact_neg(raw))
     def signum: Int = {
       val zero = __mimoid_scala_exact(0L)

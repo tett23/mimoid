@@ -454,15 +454,17 @@ pub fn match_fail() -> FrontendExpr {
 /// No handler of the program catches this (ADR 0259).
 #[must_use]
 pub fn unsupported(fresh: &mut Fresh, msg: &str) -> FrontendExpr {
+    unsupported_text(fresh, str_lit(format!("{msg}\n")))
+}
+
+/// [`unsupported`] with a line that the program computes.
+#[must_use]
+pub fn unsupported_text(fresh: &mut Fresh, line: FrontendExpr) -> FrontendExpr {
     let stop = FrontendExpr::BuiltinCall {
         name: UNSUPPORTED_BUILTIN.to_owned(),
         args: Vec::new(),
     };
-    let_in(
-        fresh.fresh("_unsupported"),
-        rt_putstr(str_lit(format!("{msg}\n"))),
-        stop,
-    )
+    let_in(fresh.fresh("_unsupported"), rt_putstr(line), stop)
 }
 
 /// Build the function of an unimplemented external declaration (ADR 0107): it stops the program

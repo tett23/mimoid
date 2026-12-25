@@ -32,10 +32,14 @@ pub(super) type TypeFunctions = Rc<RefCell<BTreeMap<(Relation, String), String>>
 pub(super) enum Relation {
     Equality,
     Text,
+    /// The values as an `Any`: what it holds beside the value.
+    Any,
 }
 
 /// How the values of a type are compared and written.
 pub(super) enum Shape {
+    /// An `Any`.
+    Any,
     Integer,
     Boolean,
     Char,
@@ -54,8 +58,8 @@ pub(super) enum Shape {
     Range,
     Data {
         cases: Vec<DataCase>,
-        /// The class if a value can also be an instance.
-        instances: Option<String>,
+        /// The classes that a value can be an instance of.
+        instances: Vec<String>,
     },
 }
 
@@ -63,7 +67,7 @@ pub(super) enum Shape {
 /// arguments has no end.
 const MAX_TYPES: usize = 100;
 
-fn concat(parts: impl IntoIterator<Item = FrontendExpr>) -> FrontendExpr {
+pub(super) fn concat(parts: impl IntoIterator<Item = FrontendExpr>) -> FrontendExpr {
     parts
         .into_iter()
         .reduce(|a, b| prim(PrimOp::Append, vec![a, b]))
@@ -102,7 +106,7 @@ fn class_of(name: &str) -> &str {
 fn defines(meta: &ScalaClassMeta, name: &str) -> bool {
     meta.methods
         .iter()
-        .any(|m| m.name == name && !m.is_abstract)
+        .any(|m| m.name == name && !m.is_abstract && (name != "equals" || m.takes_any))
 }
 
 impl TypedExpr {
@@ -128,10 +132,13 @@ impl TypedExpr {
 impl LowerCtx {
     /// `e` with the type that the inference found for the expression at `place`. Where the type
     /// is not known, `e` keeps what the lowering knows about it.
-    pub(super) fn typed(&self, place: Place, e: TypedExpr) -> TypedExpr {
+    pub(super) fn typed(&mut self, place: Place, e: TypedExpr) -> TypedExpr {
         let Some(table) = self.type_table() else {
             return e;
         };
+        if let Some(change) = table.change(place).cloned() {
+            return self.changed(e, &change);
+        }
         if table.is_converted(place) {
             if table.get(place) == Some(&con(BIG_INT)) {
                 return self.big_int(e);
@@ -159,14 +166,14 @@ impl LowerCtx {
         tables.get(index.unwrap_or(self.input_index))
     }
 
-    pub(super) fn typed_node(&self, node: &CstNode, e: TypedExpr) -> TypedExpr {
+    pub(super) fn typed_node(&mut self, node: &CstNode, e: TypedExpr) -> TypedExpr {
         self.typed(place_of(node), e)
     }
 
     /// `e` as the value of the first `count` names of a path that starts at `node`. The `ends` are
     /// the ends of the names.
     pub(super) fn typed_part(
-        &self,
+        &mut self,
         node: &CstNode,
         ends: &[usize],
         count: usize,
@@ -213,6 +220,12 @@ impl LowerCtx {
         let Some(head) = ty.head_con().filter(|h| *h != "Nothing") else {
             return e;
         };
+        if head == "Any" {
+            return TypedExpr {
+                full: ty.clone(),
+                ..TypedExpr::scalar(e.expr)
+            };
+        }
         // The lowering knows the form of the value.
         if e.is_float && !is_real(ty) || e.is_text() && head != "String" {
             return e;
@@ -279,6 +292,7 @@ impl LowerCtx {
             return Some(value);
         }
         let (l, r) = if matches!(op, "==" | "!=") {
+            let (l, r) = self.same_forms(l, r);
             self.same_collections(l, r)
         } else {
             (l, r)
@@ -294,7 +308,8 @@ impl LowerCtx {
             && matches!(
                 self.shape(Relation::Equality, &ty),
                 Some(
-                    Shape::List(_)
+                    Shape::Any
+                        | Shape::List(_)
                         | Shape::Vector(_)
                         | Shape::Range
                         | Shape::Data { .. }
@@ -394,6 +409,18 @@ impl LowerCtx {
     /// `a.equals(b)` for a value whose class can be compared, or `None`.
     pub(super) fn equals_method(&mut self, a: &TypedExpr, b: &TypedExpr) -> Option<TypedExpr> {
         let (x, y) = (a.known_type(), b.known_type());
+        // An `equals` for another type than `Any` is a method like any other.
+        let is_other = a.class_sym.as_deref().is_some_and(|class| {
+            let ancestors = linearized_ancestors(class, &self.class_metas);
+            let mut metas = ancestors.iter().filter_map(|c| self.class_metas.get(c));
+            metas.any(|m| m.methods.iter().any(|m| m.name == "equals" && !m.takes_any))
+        });
+        if is_other && y != con("Any") {
+            return None;
+        }
+        if [&x, &y].contains(&&con("Any")) {
+            return Some(self.any_equals(a.clone(), b.clone()));
+        }
         if [&x, &y].iter().any(|t| promoted(t, t).is_some()) {
             return None;
         }
@@ -462,11 +489,32 @@ impl LowerCtx {
         };
         let data = |cases| Shape::Data {
             cases,
-            instances: None,
+            instances: Vec::new(),
         };
         let (head, args) = ty.spine();
         let name = head.head_con()?;
         Some(match (name, &args[..]) {
+            ("Any", []) => Shape::Any,
+            ("|", [a, b]) => {
+                let (
+                    Shape::Data {
+                        mut cases,
+                        mut instances,
+                    },
+                    Shape::Data {
+                        cases: others,
+                        instances: more,
+                    },
+                ) = (self.shape(relation, a)?, self.shape(relation, b)?)
+                else {
+                    return None;
+                };
+                cases.extend(others);
+                cases.sort_by_key(|c| c.tag);
+                cases.dedup_by_key(|c| c.tag);
+                instances.extend(more);
+                Shape::Data { cases, instances }
+            }
             ("Boolean", []) => Shape::Boolean,
             ("Char", []) => Shape::Char,
             ("String", []) => Shape::Text,
@@ -501,7 +549,11 @@ impl LowerCtx {
                 let instances = !matches!(meta.kind, ClassKind::CaseClass | ClassKind::Enum);
                 Shape::Data {
                     cases,
-                    instances: instances.then(|| meta.symbol.clone()),
+                    instances: if instances {
+                        vec![meta.symbol.clone()]
+                    } else {
+                        Vec::new()
+                    },
                 }
             }
         })
@@ -528,7 +580,7 @@ impl LowerCtx {
     }
 
     /// Whether the values of `ty` and of the types inside it can be compared or written here.
-    fn is_known(&self, relation: Relation, ty: &Ty) -> bool {
+    pub(super) fn is_known(&self, relation: Relation, ty: &Ty) -> bool {
         let mut seen = BTreeSet::new();
         let mut open = vec![ty.clone()];
         while let Some(t) = open.pop() {
@@ -552,7 +604,7 @@ impl LowerCtx {
     }
 
     /// The function that compares or writes the values of `ty`, made on its first use.
-    fn type_function(
+    pub(super) fn type_function(
         &mut self,
         relation: Relation,
         ty: &Ty,
@@ -565,6 +617,7 @@ impl LowerCtx {
         let name = self.fresh.fresh(match relation {
             Relation::Equality => "_equal",
             Relation::Text => "_text",
+            Relation::Any => "_type",
         });
         // A type can contain itself, so the name is known before the function is made.
         self.type_functions.borrow_mut().insert(key, name.clone());
@@ -614,12 +667,16 @@ impl LowerCtx {
     }
 
     /// The text of `x`, whose type `ty` is known.
-    fn text_of(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+    pub(super) fn text_of(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
         let Some(shape) = self.shape(Relation::Text, ty) else {
             return self.stop(" cannot determine the type of a value");
         };
         match shape {
             Shape::Integer => prim(PrimOp::IntToStr, vec![x]),
+            Shape::Any => {
+                let f = self.type_function(Relation::Text, ty, |ctx, _| ctx.any_text());
+                app(f, vec![x])
+            }
             Shape::Boolean => if_else(x, str_lit("true"), str_lit("false")),
             Shape::Char => prim(PrimOp::CharToStr, vec![x]),
             Shape::Real => double_text(x),
@@ -647,7 +704,7 @@ impl LowerCtx {
             Shape::Range => app(format!("{RANGE}__toString"), vec![x]),
             Shape::Data { cases, instances } => {
                 let f = self.type_function(Relation::Text, ty, |ctx, _| {
-                    ctx.data_text(&cases, instances.is_some())
+                    ctx.data_text(&cases, !instances.is_empty())
                 });
                 app(f, vec![x])
             }
@@ -740,8 +797,12 @@ impl LowerCtx {
     }
 
     /// Whether `x` and `y` of the known type `ty` are equal.
-    fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    pub(super) fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
         let (cases, instances) = match self.shape(Relation::Equality, ty) {
+            Some(Shape::Any) => {
+                let f = self.type_function(Relation::Equality, ty, |ctx, _| ctx.any_equality());
+                return app(f, vec![x, y]);
+            }
             Some(Shape::Real | Shape::Single) => return prim(PrimOp::FEq, vec![x, y]),
             Some(Shape::Text) => return string_equals(x, y),
             Some(Shape::Data { cases, instances }) => (cases, instances),
@@ -762,20 +823,21 @@ impl LowerCtx {
                     case(TAG_NIL, "Nil", Vec::new()),
                     case(TAG_CONS, "_Cons", cons),
                 ];
-                (cases, None)
+                (cases, Vec::new())
             }
             _ => return prim(PrimOp::Eq, vec![x, y]),
         };
         let f = self.type_function(Relation::Equality, ty, |ctx, _| {
-            ctx.data_equality(&cases, instances.as_deref())
+            ctx.data_equality(ty, &cases, &instances)
         });
         app(f, vec![x, y])
     }
 
     fn data_equality(
         &mut self,
+        ty: &Ty,
         cases: &[DataCase],
-        instances: Option<&str>,
+        instances: &[String],
     ) -> (Vec<String>, FrontendExpr) {
         let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
         let mut alts = Vec::new();
@@ -783,7 +845,8 @@ impl LowerCtx {
             let own = self.own_function(case, Relation::Equality);
             alts.push(self.alternative(case, |ctx, xs| {
                 if let Some(f) = own {
-                    return app(f, vec![var(&x), var(&y)]);
+                    let other = ctx.boxed(ty, var(&y));
+                    return app(f, vec![var(&x), other]);
                 }
                 let same = ctx.alternative(case, |ctx, ys| {
                     let mut all = bool_lit(true);
@@ -796,19 +859,20 @@ impl LowerCtx {
             }));
         }
         let value = match instances {
-            None => case_expr(var(&x), alts, None),
-            Some(class) if self.has_own_equality(class) => {
+            [] => case_expr(var(&x), alts, None),
+            _ if instances.iter().any(|class| self.has_own_equality(class)) => {
+                let other = self.boxed(ty, var(&y));
                 let stop = self.stop(" cannot determine the type of a value");
                 vt_call_or(
                     var(&x),
                     vt_key_method("equals"),
-                    vec![var(&y)],
+                    vec![other],
                     alts,
                     stop,
                     &mut self.fresh,
                 )
             }
-            Some(_) => {
+            _ => {
                 alts.push(FrontendAlt {
                     tag: TAG_INST,
                     ctor_name: "_Inst".to_owned(),
@@ -863,7 +927,7 @@ impl LowerCtx {
         }
         if self.all_class_members.contains("equals") {
             let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
-            let same = prim(PrimOp::Eq, vec![var(&x), var(&y)]);
+            let same = self.is_the_same(&x, &y);
             let same = self.lift_closure(vec![x, y], same, &none);
             methods.push((vt_key_method("equals"), same));
         }
@@ -874,7 +938,7 @@ impl LowerCtx {
 fn method_of(relation: Relation) -> &'static str {
     match relation {
         Relation::Equality => "equals",
-        Relation::Text => "toString",
+        Relation::Text | Relation::Any => "toString",
     }
 }
 

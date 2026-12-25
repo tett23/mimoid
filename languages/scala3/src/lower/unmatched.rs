@@ -184,7 +184,7 @@ impl LowerCtx {
             };
             alts.push(self.alternative(case, |_, _| name));
         }
-        if instances.is_none() {
+        if instances.is_empty() {
             return case_expr(var(matched.var), alts, None);
         }
         let stop = self.stop(unknown);

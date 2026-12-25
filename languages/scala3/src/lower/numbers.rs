@@ -287,7 +287,7 @@ impl LowerCtx {
                 TypedExpr::boolean(method(op, self.big_int(l), self.big_int(r)))
             }
             "==" | "!=" => {
-                let same = method("equals", self.big_int(l), self.big_int(r));
+                let same = method("isSame", self.big_int(l), self.big_int(r));
                 TypedExpr::boolean(if op == "==" {
                     same
                 } else {

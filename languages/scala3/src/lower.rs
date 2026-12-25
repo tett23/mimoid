@@ -47,6 +47,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use unmatched::Matched;
 
+mod any;
 mod cases;
 mod choose;
 mod exceptions;
@@ -1387,6 +1388,20 @@ fn extract_cls_params_meta(cd: &CstNode) -> Vec<ClassFieldMeta> {
     out
 }
 
+/// Whether `dd` has one parameter, which is an `Any`.
+fn takes_any(dd: &CstNode) -> bool {
+    let types =
+        (dd.child_rule("DefParamClauses")).map_or_else(Vec::new, |c| c.find_all("ParamType"));
+    let [ty] = &types[..] else {
+        return false;
+    };
+    let ty = ty.collect_text();
+    matches!(
+        ty.trim().trim_start_matches("scala."),
+        "Any" | "AnyRef" | "Object" | "Matchable"
+    )
+}
+
 fn collect_template_members(
     tstats: &[&CstNode],
 ) -> (Vec<ClassFieldMeta>, Vec<ClassMethodMeta>, bool) {
@@ -1452,6 +1467,7 @@ fn collect_template_members(
                     ret_class: None,
                     param_lists,
                     ret_ty: ty_txt.trim().to_owned(),
+                    takes_any: takes_any(dd),
                 });
             }
         }
@@ -5427,6 +5443,16 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        let value = self.lower_body_value(body, env, scope)?;
+        Ok(self.changed_at(body, value))
+    }
+
+    fn lower_body_value(
+        &mut self,
+        body: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         if let Some(ib) = body.child_rule("IndentBlock")
             && let Some(blk) = ib.child_rule("Block")
         {
@@ -9082,11 +9108,11 @@ impl LowerCtx {
                         collect_list_nodes(blk, "BlockStat", "BlockMore", "Block", &mut all_stats);
                     }
                     if all_stats.is_empty() {
-                        Ok(unit()) // default: `case p =>`
+                        Ok(TypedExpr::scalar(unit())) // default: `case p =>`
                     } else {
                         sub.lower_block_stats(&all_stats, &env2, p_scope)
-                            .map(|t| t.expr)
                     }
+                    .map(|t| sub.changed_at(cb, t).expr)
                 } else if let Some(ref bn) = body_cloned {
                     sub.lower_body(bn, &env2, p_scope).map(|t| t.expr)
                 } else {
@@ -9168,6 +9194,11 @@ impl LowerCtx {
                 args: vec![lhs, cur],
             };
         }
+        if !ops.is_empty()
+            && let Some(ty) = self.unboxed_type(ip)
+        {
+            return Ok(self.unboxed_pattern(ip, &ty, cur));
+        }
         Ok(cur)
     }
 
@@ -9175,17 +9206,32 @@ impl LowerCtx {
         if sp.has_token("_") {
             return Ok(Pat::Wild); // default: `_`
         }
+        if let Some(ty) = self.unboxed_type(sp) {
+            if ty == Ty::Undetermined {
+                return self.reject_pattern(sp);
+            }
+            let inner = self.lower_plain_pattern(sp)?;
+            return Ok(self.unboxed_pattern(sp, &ty, inner));
+        }
+        self.lower_plain_pattern(sp)
+    }
+
+    fn lower_plain_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
         if let Some(lit) = sp.child_rule("Literal") {
             if lit.child_rule("InterpolatedString").is_some() {
                 return self.reject_pattern(lit);
             }
             let te = lower_literal(lit)?;
+            if let Some(ty) = self.compared_type(lit) {
+                return Ok(self.equal_pattern(&ty, te));
+            }
             return match &te.expr {
                 // An integer literal in a pattern for a `Double`.
                 FrontendExpr::IntLit(n) if self.is_converted(lit) => Ok(Pat::Float(*n as f64)),
                 FrontendExpr::IntLit(n) => Ok(Pat::Int(*n)),
                 FrontendExpr::BoolLit(b) => Ok(Pat::Bool(*b)),
-                FrontendExpr::StrLit(s) => Ok(Pat::Str(s.clone())),
+                // The value can be `null`.
+                FrontendExpr::StrLit(_) => Ok(self.string_pattern(te.expr)),
                 FrontendExpr::FloatLit(x) => Ok(Pat::Float(*x)),
                 _ => self.reject_pattern(lit),
             };

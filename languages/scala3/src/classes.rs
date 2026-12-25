@@ -111,6 +111,8 @@ pub struct ClassMethodMeta {
     pub param_lists: Vec<usize>,
     /// The text of the result type, empty when it is not written.
     pub ret_ty: String,
+    /// Whether the only parameter is an `Any`, like that of the `equals` that `==` calls.
+    pub takes_any: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -281,14 +283,15 @@ fn encode_methods(methods: &[ClassMethodMeta]) -> String {
             let pl: Vec<String> = m.param_lists.iter().map(usize::to_string).collect();
             let rc = m.ret_class.as_deref().unwrap_or("");
             format!(
-                "{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}",
                 m.name,
                 m.arity,
                 if m.is_abstract { '1' } else { '0' },
                 if m.ret_float { '1' } else { '0' },
                 rc,
                 pl.join(";"),
-                escape_type_text(&m.ret_ty)
+                escape_type_text(&m.ret_ty),
+                if m.takes_any { '1' } else { '0' }
             )
         })
         .collect::<Vec<_>>()
@@ -316,6 +319,7 @@ fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
                 ret_class: (!sp[4].is_empty()).then(|| sp[4].to_owned()),
                 param_lists,
                 ret_ty: sp.get(6).map(|t| unescape_type_text(t)).unwrap_or_default(),
+                takes_any: sp.get(7) == Some(&"1"),
             })
         })
         .collect()

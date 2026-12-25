@@ -2842,10 +2842,14 @@ Scala 3 の数と添字は、Java 21 で動く Scala 3.5.0 と同じ値と例外
 範囲の外の添字は、配列では `ArrayIndexOutOfBoundsException`、文字列の `charAt` と `substring` では `StringIndexOutOfBoundsException`、`List` では `IndexOutOfBoundsException` を投げる。要素への代入は、右辺を計算した後、書く前に添字を調べる。文字列の添字は UTF-8 のバイトで数える。
 文字列の `toByte`、`toShort`、`toInt`、`toLong` は、符号と、BMP の十進の数字だけを読む。`toDouble` は、前後の空白、末尾の `f` と `d`、`0x` の小数、`NaN`、`Infinity` も読む。読めない文字列は `NumberFormatException` を投げ、`toIntOption` などは `None` を返す。
 `BigInt` は埋め込みライブラリのクラスで、正確な整数を持つ。四則、`%`、`/%`、シフト、比較、`pow`、`mod`、`gcd`、`abs`、`min`、`max`、`signum`、`bitLength`、`toInt`、`toLong`、`toDouble` を持ち、`BigInt` が要る所にある整数は `BigInt` に変換する。
-`Double` が要る所にある整数の型の式は、`Double` に変換する。`List(1, 2.5)` のように数のリテラルだけの `List` は、一つでも小数があれば全てを小数にする。
+`Double` が要る所にある整数の型の式は、`Double` に変換する。`List(1, 2.5)` のような並びと、`if`、`match`、`try` の枝では、`Int` のリテラルを、ほかの全ての値に共通の一つの数の型にそろえる。`println(if b then 1 else 2.0)` のように `Any` を受ける所の枝は、そろえない。
 `case class`、`enum`、組、`List`、`Option` の `==` は、同じ構築子で欄が全て等しいときに真になる。`equals` を定義したクラスはその `equals` を使い、ほかのクラスと配列は同じものかどうかを調べる。
 `println`、`toString`、`s"…"`、文字列の `+` は、`P(1,a)`、`Some(a)`、`List(1, 2)`、`(1,a)`、`()`、`null` の形で書き、`toString` を定義したクラスはその結果を、例外は `<クラスの完全な名前>: <文面>` を、`case object` は名前を書く。`toString` を定義していないクラスのインスタンスを書く所では、`` unsupported member of `<クラス>` `` を書いて止まる。
-型の引数の型の値、`Any` の値、推論が型を決められなかった値は、今は整数として計算、比較、表示する。
+`Any`、`AnyVal`、`AnyRef`、`Matchable` の値は、値と型の情報の組にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。型の情報は、種類、型の名前、表示の関数、比較の関数を持つ。`null` は組にしない。
+合併型 `A | B` の値も、`Any` と同じ組にする。ただし、全ての候補がクラスのインスタンスなら、値が自分の型を持つので組にしない。枝や並びの要素の型が違い、共通の親の型が無ければ、`Any` として扱う。
+`Any` の値への `case x: T`、リテラル、構築子のパターンは、組の型の情報で選ぶ。`Any` の `==` は、両方が数か文字なら数の型をそろえて比べ、ほかは種類が同じときだけ中の値を比べる。
+`List[Int]` の値を `List[Any]` の所へ渡すように、作り終えた入れ物の要素や関数の引数と結果を `Any` に広げる所は、`` <ファイル>:<行>:<列>: unsupported conversion from `<型>` to `<型>` `` を書いて止まる。`Any` の `Some(1)` を `case Some(x)` で受ける所も同じである。
+型の引数の型の値と、推論が型を決められなかった値は、今は整数として計算、比較、表示する。
 両辺が文字列と分かる `<`、`<=`、`>`、`>=` は、UTF-16 の単位の番号を前から比べた順にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。片方だけが文字列と分かるときは、`` unsupported operator `<演算子>` `` のエラーにする。
 Scala 3 の値の呼び出し `v(i)` は、`v` の型で決める。配列は要素、文字列は文字、`apply` を持つクラスのインスタンスは `apply`、ほかは関数の呼び出しにする。
 Scala 3 の代入の左には、`var` の変数、`c.n`（クラスか `case class` の `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。

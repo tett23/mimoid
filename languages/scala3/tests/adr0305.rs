@@ -74,6 +74,74 @@ fn adr0305_i5_typed_patterns_select_by_the_type() {
     );
 }
 
+/// The values of `Any` and of the union types, and the literals that they are compared with.
+#[test]
+fn adr0305_i5_an_any_keeps_the_type_of_its_value() {
+    check(
+        include_str!("adr0305/any.scala"),
+        include_str!("adr0305/any.out"),
+    );
+    check(
+        include_str!("adr0305/unions.scala"),
+        include_str!("adr0305/unions.out"),
+    );
+}
+
+/// `if b then 1 else 2.0` is a `Double` only where the context does not need another type.
+#[test]
+fn adr0305_i1_the_branches_have_one_type() {
+    check(
+        include_str!("adr0305/branches.scala"),
+        include_str!("adr0305/branches.out"),
+    );
+}
+
+#[test]
+fn adr0305_i5_a_string_that_is_null_matches_no_literal() {
+    check(
+        include_str!("adr0305/null_strings.scala"),
+        include_str!("adr0305/null_strings.out"),
+    );
+}
+
+/// The elements of a collection and the results of a function keep their form (section 4).
+#[test]
+fn adr0305_i1_a_wider_element_type_stops_the_program() {
+    for (body, message) in [
+        (
+            "val xs = List(1, 2); all(@xs)",
+            "unsupported conversion from `List[Int]` to `List[Any]`",
+        ),
+        (
+            "val f = (x: Int) => x; call(@f)",
+            "unsupported conversion from `Int => Int` to `Int => Any`",
+        ),
+        (
+            "(Some(1): Any) match { case @Some(x) => println(x); case _ => () }",
+            "unsupported conversion from `Option[Int]` to `Option[Any]`",
+        ),
+    ] {
+        let source = format!(
+            r#"object Main {{
+  def all(xs: List[Any]): Unit = println(xs)
+  def call(f: Int => Any): Unit = println(f(1))
+  def main(args: Array[String]): Unit = {{
+    all(List(1, "a"))
+    {body}
+  }}
+}}
+"#
+        );
+        let at = source.find('@').expect("a marked place");
+        let column = at - source[..at].rfind('\n').expect("a line before");
+        let source = source.replace('@', "");
+        let mods =
+            compile_program(&FRONTEND, &[(Path::new("Main.scala"), source.as_str())]).expect(body);
+        let expected = format!("List(1, a)\nMain.scala:6:{column}: {message}\n");
+        assert_e2e_stops_after(&mods, &expected);
+    }
+}
+
 /// The first line that Scala 3.5.0 writes to the standard error, without the stack trace.
 #[test]
 fn adr0305_i5_an_uncaught_exception_ends_the_program_with_its_text() {

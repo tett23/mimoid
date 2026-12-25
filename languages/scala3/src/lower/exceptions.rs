@@ -69,16 +69,20 @@ impl LowerCtx {
         let class = self
             .resolve_class_by_parts(&parts)
             .or_else(|| self.library_exception(&parts))?;
-        let kind = self.class_metas.get(&class)?.kind;
-        let known = match kind {
-            ClassKind::Object => false,
-            ClassKind::CaseClass | ClassKind::Enum => !super::is_library_class(&class),
+        self.tells_type(&class).then_some(class)
+    }
+
+    /// Whether a value of `class` tells its class when the program runs.
+    pub(crate) fn tells_type(&self, class: &str) -> bool {
+        let kind = self.class_metas.get(class).map(|m| m.kind);
+        match kind {
+            None | Some(ClassKind::Object) => false,
+            Some(ClassKind::CaseClass | ClassKind::Enum) => !super::is_library_class(class),
             // `Any` and `Product` have values that are not instances.
-            ClassKind::Class | ClassKind::Trait => {
-                !class.starts_with("scala__") || is_throwable(&class, &self.class_metas)
+            Some(ClassKind::Class | ClassKind::Trait) => {
+                !class.starts_with("scala__") || is_throwable(class, &self.class_metas)
             }
-        };
-        known.then_some(class)
+        }
     }
 
     /// `x: T`, or `None` if the lowering cannot test for `T`.
@@ -87,6 +91,7 @@ impl LowerCtx {
         p1: &CstNode,
         ty: &CstNode,
     ) -> Result<Option<Pat>, String> {
+        let unboxed = self.unboxed_type(ty);
         let class = self.pattern_class(ty);
         let test = match self.type_at(ty) {
             Some(Ty::Con(test)) if [ALWAYS, NOT_NULL].contains(&test.as_str()) => {
@@ -94,7 +99,7 @@ impl LowerCtx {
             }
             _ => None,
         };
-        if class.is_none() && test.is_none() {
+        if class.is_none() && test.is_none() && unboxed.is_none() {
             return Ok(None);
         }
         let inner = if let Some(v) = p1.child_rule("PatVar") {
@@ -107,6 +112,9 @@ impl LowerCtx {
         } else {
             return Ok(None);
         };
+        if let Some(of) = unboxed {
+            return Ok(Some(self.unboxed_pattern(ty, &of, inner)));
+        }
         let value = self.fresh.fresh("_tv");
         let test = match class {
             Some(class) => self.instance_test(&value, &class),
@@ -134,7 +142,7 @@ impl LowerCtx {
     }
 
     /// Whether the variable `value` holds an instance of `class` or of a class that extends it.
-    fn instance_test(&mut self, value: &str, class: &str) -> FrontendExpr {
+    pub(super) fn instance_test(&mut self, value: &str, class: &str) -> FrontendExpr {
         let metas = self.class_metas.clone();
         let mut alts = Vec::new();
         for meta in metas.values() {
