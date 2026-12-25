@@ -267,19 +267,39 @@ done
 slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
 assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
 
-# ocaml-e2e: every test file, a new one too, runs in exactly one of the three jobs.
-mkdir -p "$tmp/ocaml/tests"
-cp "$repo_root/languages/ocaml/test-shard.sh" "$tmp/ocaml/"
-for f in "$repo_root"/languages/ocaml/tests/*.rs "$tmp/new_file.rs"; do
-  : > "$tmp/ocaml/tests/$(basename "$f")"
+# language-tests: every test file, a new one too, runs in exactly one of the jobs of its language.
+for list in "$repo_root"/languages/*/test-seconds.txt; do
+  lang=$(basename "$(dirname "$list")")
+  mkdir -p "$tmp/languages/$lang/tests"
+  cp "$list" "$tmp/languages/$lang/"
+  for f in "$repo_root/languages/$lang"/tests/*.rs "$tmp/new_file.rs"; do
+    : > "$tmp/languages/$lang/tests/$(basename "$f")"
+  done
+  : > "$tmp/language-selected"
+  jobs=$(MIMOID_LANGUAGES_DIR="$tmp/languages" sh "$ci_dir/language-tests.sh" --matrix "[\"$lang\"]" \
+    | grep -o '"job":[0-9]*' | cut -d: -f2)
+  for job in languages $jobs; do
+    MIMOID_LANGUAGES_DIR="$tmp/languages" sh "$ci_dir/language-tests.sh" "$lang" "$job" > "$tmp/language-job"
+    [ -s "$tmp/language-job" ] || { printf 'FAIL language-tests: no test files for %s %s\n' "$lang" "$job" >&2; exit 1; }
+    cat "$tmp/language-job" >> "$tmp/language-selected"
+  done
+  assert_eq "language-tests: each test file of $lang is in exactly one job" \
+    "$(for f in "$tmp/languages/$lang"/tests/*.rs; do basename "$f" .rs; done | LC_ALL=C sort)" \
+    "$(LC_ALL=C sort "$tmp/language-selected")"
+  assert_eq "language-tests: test-seconds.txt of $lang names only test files" "" \
+    "$(awk '$1 !~ /^@/ { print $1 }' "$list" | while read -r name; do
+      [ -f "$repo_root/languages/$lang/tests/$name.rs" ] || printf '%s ' "$name"
+    done)"
+  assert_fail "language-tests: a job number of $lang above the last is an error" \
+    sh "$ci_dir/language-tests.sh" "$lang" 99
 done
-for job in languages e2e-1 e2e-2; do
-  sh "$tmp/ocaml/test-shard.sh" "$job" > "$tmp/ocaml/$job"
-  [ -s "$tmp/ocaml/$job" ] || { printf 'FAIL ocaml-e2e: no test files for %s\n' "$job" >&2; exit 1; }
-done
-assert_eq "ocaml-e2e: each test file is in exactly one job" \
-  "$(for f in "$tmp"/ocaml/tests/*.rs; do basename "$f" .rs; done | LC_ALL=C sort)" \
-  "$(LC_ALL=C sort "$tmp/ocaml/languages" "$tmp/ocaml/e2e-1" "$tmp/ocaml/e2e-2")"
+assert_eq "language-tests: only the languages in the input have jobs" \
+  '[{"lang":"koka","job":1},{"lang":"koka","job":2}]' \
+  "$(sh "$ci_dir/language-tests.sh" --matrix '["common","haskell","koka","idris2"]')"
+assert_eq "language-tests: no jobs without a split language" "[]" \
+  "$(sh "$ci_dir/language-tests.sh" --matrix '["common","haskell","idris2","emet"]')"
+assert_fail "language-tests: a language without test-seconds.txt is an error" \
+  sh "$ci_dir/language-tests.sh" idris2 languages
 
 # haskell-e2e lanes: every test runs once, and a failure or a crash in any lane fails the job.
 mkdir -p "$tmp/e2e-exe"
