@@ -1,0 +1,44 @@
+name: Language check
+on: push
+permissions:
+  contents: read
+jobs:
+  lang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: ["koka", "common", "scala3"]
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Fetch the standard library
+        if: matrix.lang == 'koka' || matrix.lang == 'ocaml' || matrix.lang == 'emet'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Format and Clippy
+        if: ${{ !cancelled() }}
+        run: |
+          cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
+          cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: cargo +stable test --no-fail-fast --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
+      - name: Official smoke tests
+        if: ${{ !cancelled() && matrix.lang != 'common' && matrix.lang != 'emet' }}
+        run: |
+          sh scripts/fetch-lang-tests.sh "${{ matrix.lang }}"
+          sh scripts/run-official-tests.sh --mode smoke --lang "${{ matrix.lang }}" --timeout 60
