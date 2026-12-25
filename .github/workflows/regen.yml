@@ -1,0 +1,58 @@
+name: Regenerate
+on:
+  push:
+    branches: ['regen/**']
+permissions:
+  contents: read
+jobs:
+  regen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+      EXTRA: '--test adr0197 --test adr0200 --test adr0214 --test adr0283 --test adr0134'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Write the trees
+        working-directory: languages/haskell
+        run: cargo +stable run --example gen_base_trees
+      - name: Save the difference
+        run: |
+          git add -A languages/haskell/lib
+          git diff --cached --binary > regen.patch
+          ls -l regen.patch
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: regen
+          path: regen.patch
+      - name: Print the pinned values
+        working-directory: languages/haskell
+        continue-on-error: true
+        run: cargo +stable test --no-fail-fast --test adr0180 --test adr0221_constraints --test adr0197
+      - name: Print the pinned values of the root
+        continue-on-error: true
+        run: cargo +stable test --no-fail-fast --test symbol_interning_speed_adr0031
+      - name: Clippy
+        working-directory: languages/haskell
+        continue-on-error: true
+        run: cargo +stable clippy --all-targets -- -D warnings
+      - name: Extra tests
+        if: ${{ env.EXTRA != '' }}
+        working-directory: languages/haskell
+        continue-on-error: true
+        run: cargo +stable test --no-fail-fast $EXTRA
+      - name: Size of print 1
+        if: ${{ always() }}
+        continue-on-error: true
+        run: bash bin/haskell-print-mcor-bytes
