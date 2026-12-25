@@ -170,25 +170,6 @@ jobs:
       - name: Run tests
         # The differential matrix of root ADR 0174 runs in rc-balance.
         run: cargo +stable test --workspace --locked --all-targets -- --skip adr0174_i1_optimized
-      - name: Check Tier-1 targets
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          targets=(
-            x86_64-unknown-linux-gnu
-            x86_64-unknown-linux-musl
-            aarch64-unknown-linux-gnu
-            aarch64-apple-darwin
-            x86_64-pc-windows-gnu
-            x86_64-pc-windows-msvc
-            wasm32-unknown-unknown
-            wasm32-wasip1
-            wasm32-wasip2
-          )
-          rustup target add --toolchain stable "${targets[@]}"
-          for target in "${targets[@]}"; do
-            cargo +stable check --workspace --locked --all-targets --target "$target"
-          done
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
@@ -209,6 +190,40 @@ jobs:
           name: budget-results-rust-${{ matrix.os }}
           path: ${{ runner.temp }}/mimoid-budget-results
           if-no-files-found: ignore
+
+  # A job of its own keeps `rust` within the 300s CI budget.
+  targets:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Check Tier-1 targets
+        shell: bash
+        run: |
+          targets=(
+            x86_64-unknown-linux-gnu
+            x86_64-unknown-linux-musl
+            aarch64-unknown-linux-gnu
+            aarch64-apple-darwin
+            x86_64-pc-windows-gnu
+            x86_64-pc-windows-msvc
+            wasm32-unknown-unknown
+            wasm32-wasip1
+            wasm32-wasip2
+          )
+          rustup target add --toolchain stable "${targets[@]}"
+          for target in "${targets[@]}"; do
+            cargo +stable check --workspace --locked --all-targets --target "$target"
+          done
 
   rc-balance:
     needs: changes
@@ -716,7 +731,7 @@ jobs:
           if-no-files-found: ignore
 
   ci:
-    needs: [changes, rust, formal, languages, haskell-e2e, koka-e2e, ocaml-e2e]
+    needs: [changes, rust, targets, formal, languages, haskell-e2e, koka-e2e, ocaml-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -726,6 +741,6 @@ jobs:
           persist-credentials: false
       - name: Verify required job outcomes
         env:
-          GATE_NAMES: changes rust formal languages haskell-e2e koka-e2e ocaml-e2e
+          GATE_NAMES: changes rust targets formal languages haskell-e2e koka-e2e ocaml-e2e
           NEEDS: ${{ toJSON(needs) }}
         run: printf '%s\n' "$NEEDS" | sh scripts/ci/gate.sh
