@@ -145,6 +145,39 @@ fn adr0316_i9_unshared_vectors_are_not_copied() {
     }
 }
 
+/// `w` keeps the first vector, so the first assignment copies it. A second copy would need three
+/// vectors at once, and they are 2,400,000 bytes, so the heap has no space for them. The vector is
+/// long because Wasm has whole pages of memory, which hide the copies of 1,000 elements.
+#[test]
+fn adr0316_i9_assigning_every_element_copies_at_most_once() {
+    let outputs = |inside: &str| {
+        let source = format!(
+            r#"fun main()
+  println("start")
+  var v := vector(100000, 1)
+  val w = v
+  for(0, 99999) fn(i)
+    v[i] := i
+    {inside}
+  println(v[0] + v[500] + v[99999])
+  println(w[500])
+"#
+        );
+        outputs_in_limited_heap(&compile(&source).expect("compile"), 2_360_000)
+    };
+    for out in outputs("()") {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "start\n100499\n1\n");
+    }
+    for out in outputs("if i == 500 then { val u = v; v[0] := 1; println(u[0]) }") {
+        assert!(
+            !out.status.success(),
+            "the limit does not find a second copy"
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "start\n");
+    }
+}
+
 #[test]
 fn adr0316_i9_every_element_of_a_vector_is_assigned() {
     assert_prints(
