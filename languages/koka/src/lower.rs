@@ -4643,6 +4643,7 @@ pub fn compile_library(
                 f.is_pub = false;
             }
         }
+        retain_reachable(&mut out);
         return Ok(out);
     }
     finish_library(mods, states)
@@ -4688,6 +4689,28 @@ pub fn library_operators_without_plan() -> Result<(Vec<String>, usize), String> 
         }
     }
     Ok((missing, total))
+}
+
+/// Remove the functions that `mimoid_entry` does not reach. The handlers of the values are only
+/// around the entry, so a function that reads a value and is never called has no handler.
+fn retain_reachable(mods: &mut [FrontendCoreModule]) {
+    let bodies: BTreeMap<&str, &FrontendExpr> = mods
+        .iter()
+        .flat_map(|m| &m.funcs)
+        .map(|f| (f.name.as_str(), &f.body))
+        .collect();
+    let mut reached = BTreeSet::new();
+    let mut queue = vec!["mimoid_entry".to_owned()];
+    while let Some(name) = queue.pop() {
+        if let Some(body) = bodies.get(name.as_str())
+            && reached.insert(name)
+        {
+            collect_refs(body, &mut queue);
+        }
+    }
+    for m in mods {
+        m.funcs.retain(|f| reached.contains(&f.name));
+    }
 }
 
 fn finish_library(

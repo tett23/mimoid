@@ -1,7 +1,9 @@
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_koka::lower::{FRONTEND, collect_interface, compile_source, parse};
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::harness::{
+    assert_e2e_wasm_and_native, assert_e2e_without_and_with_optimization,
+};
 use mimoid_lang_common::names::NameEnv;
 use std::path::Path;
 
@@ -619,7 +621,7 @@ fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
 
 #[test]
 fn adr0052_i1_module_header_qualifies_public_functions() {
-    let lib = "module my/core/list\n\npub fun map-one(x : int) : int\n  x + 1\n\nfun hidden(x : int) : int\n  x\n";
+    let lib = "module my/core/list\n\npub fun map-one(x : int) : int\n  hidden(x) + 1\n\nfun hidden(x : int) : int\n  x\n";
     let mods = compile_all(&[
         (
             "main.kk",
@@ -1281,6 +1283,16 @@ fn adr0058_i5_unused_top_level_val_is_evaluated() {
         )],
         "y\nm\n",
     );
+}
+
+#[test]
+fn adr0058_i5_a_function_that_the_entry_does_not_reach_may_read_a_val() {
+    let mods = compile_all(&[(
+        "main.kk",
+        "val k = 10\nval unread = k + 1\n\nfun unused() k + 1\n\nfun unused-too() unused() + unread\n\nfun main()\n  println(\"a\")\n",
+    )])
+    .expect("compile program");
+    assert_e2e_without_and_with_optimization(&mods, "a\n");
 }
 
 #[test]
