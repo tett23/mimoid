@@ -395,6 +395,13 @@ jobs:
             done
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/koka/Cargo.toml" "${args[@]}"
+          elif [ "${{ matrix.lang }}" = "ocaml" ]; then
+            # Run the other test files in ocaml-e2e to stay within the 300s CI budget.
+            targets=$(sh languages/ocaml/test-shard.sh languages)
+            args=(--lib --bins)
+            for name in $targets; do args+=(--test "$name"); done
+            LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
+              cargo +stable test --manifest-path "languages/ocaml/Cargo.toml" "${args[@]}"
           else
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
@@ -621,8 +628,78 @@ jobs:
           path: ${{ runner.temp }}/mimoid-budget-results
           if-no-files-found: ignore
 
+  ocaml-e2e:
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.languages), 'ocaml')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
+    steps:
+      - name: Start CI timer
+        shell: bash
+        run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: project
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Cache OCaml stdlib
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2
+      - name: Fetch OCaml stdlib
+        # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
+        run: sh scripts/fetch-lang-libs.sh ocaml
+      - name: Run OCaml test files
+        shell: bash
+        run: |
+          targets=$(sh languages/ocaml/test-shard.sh e2e)
+          args=()
+          for name in $targets; do args+=(--test "$name"); done
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
+            cargo +stable test --manifest-path "languages/ocaml/Cargo.toml" "${args[@]}"
+      - name: Check out budget checker
+        id: budget_tool
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
+          path: .dotfiles
+          persist-credentials: false
+      - name: Check CI budget
+        if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        shell: bash
+        run: sh bin/check-ci-budget
+      - name: Upload CI budget results
+        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-ocaml-e2e-${{ matrix.os }}
+          path: ${{ runner.temp }}/mimoid-budget-results
+          if-no-files-found: ignore
+
   ci:
-    needs: [changes, rust, formal, languages, haskell-e2e, koka-e2e]
+    needs: [changes, rust, formal, languages, haskell-e2e, koka-e2e, ocaml-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -632,6 +709,6 @@ jobs:
           persist-credentials: false
       - name: Verify required job outcomes
         env:
-          GATE_NAMES: changes rust formal languages haskell-e2e koka-e2e
+          GATE_NAMES: changes rust formal languages haskell-e2e koka-e2e ocaml-e2e
           NEEDS: ${{ toJSON(needs) }}
         run: printf '%s\n' "$NEEDS" | sh scripts/ci/gate.sh
