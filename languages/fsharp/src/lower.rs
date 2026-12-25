@@ -1697,6 +1697,11 @@ impl LowerCtx {
         self.type_infos.insert(tname, info);
     }
 
+    /// Whether the module defines the constant `name` with the attribute `Literal`.
+    pub(crate) fn defines_literal(&self, name: &str) -> bool {
+        self.literals.contains_key(name)
+    }
+
     pub(crate) fn lookup_literal(&self, path: &[String]) -> Option<LiteralValue> {
         let joined = path.join(".");
         if let Some(v) = self.literals.get(&joined) {
@@ -3816,6 +3821,9 @@ impl LowerCtx {
                     let call = mimoid_lang_common::ir::call_closure(f.expr, args);
                     return Ok(TypedExpr::scalar(call));
                 }
+                if let Some(f) = self.partial_format(at, &path, &args, self.type_at(ae), env)? {
+                    return Ok(f);
+                }
                 return self.lower_fsharp_call(at, &path, args, env, scope);
             }
         }
@@ -4227,7 +4235,11 @@ impl LowerCtx {
                 } else {
                     Vec::new()
                 };
-                let res = self.lower_fsharp_call(ac, &parts, arg_t, env, scope)?;
+                let ty = self.type_at_place(place_to(paren));
+                let res = match self.partial_format(ac, &parts, &arg_t, ty, env)? {
+                    Some(f) => f,
+                    None => self.lower_fsharp_call(ac, &parts, arg_t, env, scope)?,
+                };
                 let mut res = self.typed(place_to(paren), res);
                 for pf in &rest[1..] {
                     let e = self.apply_postfix(res, pf, env, scope)?;
@@ -5787,8 +5799,10 @@ fn unsupported_member(mc: &CstNode, is_interface: bool) -> Option<&'static str> 
             return Some("the `set` of a property");
         }
         // The operator `=` compares the structure of the values.
-        return (mc.has_token("override") && head.mname == "Equals")
-            .then_some("a definition of equality");
+        let is_override = mc
+            .child_rule("MemberKw")
+            .is_some_and(|k| k.collect_text().trim() == "override");
+        return (is_override && head.mname == "Equals").then_some("a definition of equality");
     }
     if !is_missing("LetAt") || !is_missing("BlockAt") {
         return is_static.then_some("a static `let` or `do`");
