@@ -1,10 +1,12 @@
 //! The runtime functions that a program gets when it uses them (ADR 0305, 3).
 
-use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
+use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
-    CtorRegistry, Fresh, app, bool_lit, if_else, int, make_module, prim, simple_fn, str_lit, var,
+    CtorRegistry, Fresh, app, bool_lit, case_expr, if_else, int, make_module, prim, simple_fn,
+    str_lit, var,
 };
+use mimoid_lang_common::read_number;
 use std::collections::BTreeSet;
 
 /// The text of a `Double`, as `Double.toString` of Java 19 and later gives it.
@@ -28,6 +30,26 @@ const JAVA: Notation<'_> = Notation {
     nan: "NaN",
     infinity: "Infinity",
 };
+
+/// The functions of [`read_number`].
+const READ_NUMBER: &str = "scala__runtime__ReadNumber";
+
+/// The `Double` nearest to `n / d` for exact integers.
+pub(crate) fn ratio(n: FrontendExpr, d: FrontendExpr) -> FrontendExpr {
+    app(format!("{READ_NUMBER}__ratio"), vec![n, d])
+}
+
+/// The number in a string that `scala.runtime.Numbers` made, with an exponent.
+pub(crate) fn read_double(s: FrontendExpr, fresh: &mut Fresh) -> FrontendExpr {
+    let [kind, value] = ["_kind", "_value"].map(|n| fresh.fresh(n));
+    let pair = FrontendAlt {
+        tag: PAIR.0,
+        ctor_name: PAIR.1.to_owned(),
+        body: var(&value),
+        bindings: vec![kind, value],
+    };
+    case_expr(app(READ_NUMBER, vec![s]), vec![pair], None)
+}
 
 pub(crate) fn double_text(x: FrontendExpr) -> FrontendExpr {
     app(DOUBLE_TEXT, vec![x])
@@ -82,6 +104,10 @@ pub(crate) fn module(used: &BTreeSet<String>) -> Option<FrontendCoreModule> {
         // One digit is the nearest of the two-digit numbers: 4.9E-324, not 5.0E-324.
         let body = text.shortest("d", 2, &JAVA);
         funcs.push(simple_fn(DOUBLE_TEXT, false, vec!["d".to_owned()], body));
+    }
+    if used.iter().any(|f| f.starts_with(READ_NUMBER)) {
+        let mut fresh = Fresh::with_prefix(READ_NUMBER);
+        funcs.extend(read_number::functions(&mut fresh, READ_NUMBER, PAIR));
     }
     if used.contains(STRING_TEXT) {
         let body = if_else(is_null("s"), str_lit("null"), var("s"));

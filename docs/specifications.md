@@ -2532,6 +2532,12 @@ Scala 3 の標準の例外は、埋め込んだクラスのインスタンスで
 Scala 3 のフロントエンドは、下ろす前に全ての入力の型を推論し、演算、比較、表示を値の型で選ぶ（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 推論は、組、`case class` の欄、`List`、`Option`、パターンの変数、無名関数、型の引数を持つ関数の結果を通った値にも、型を付ける。推論が型を決められなくても、コンパイルのエラーにはしない。
 `Int` の `+`、`-`、`*`、`/`、`<<`、`>>>` と単項の `-` は、結果を 32 ビットに丸める。シフトの数は、`Int` なら下の 5 ビット、`Long` なら下の 6 ビットを使う。
+Scala 3 の数と添字は、Java 21 で動く Scala 3.5.0 と同じ値と例外になる（[ADR 0312](adr/0312-follow-each-languages-numbers-and-bounds.md)）。
+`toByte`、`toShort`、`toChar`、`toInt`、`toLong` は、値を型の幅に切る。小数は、範囲の外なら最大値か最小値に、`NaN` は `0` にし、32 ビットより狭い型へは `Int` にしてから切る。`Int.MaxValue`、`Double.NaN` などの定数も使える。
+整数の `/` と `%` は、除数が `0` なら例外 `ArithmeticException` を投げる。使わない値の計算も投げる。
+範囲の外の添字は、配列では `ArrayIndexOutOfBoundsException`、文字列の `charAt` と `substring` では `StringIndexOutOfBoundsException`、`List` では `IndexOutOfBoundsException` を投げる。要素への代入は、右辺を計算した後、書く前に添字を調べる。文字列の添字は UTF-8 のバイトで数える。
+文字列の `toByte`、`toShort`、`toInt`、`toLong` は、符号と、BMP の十進の数字だけを読む。`toDouble` は、前後の空白、末尾の `f` と `d`、`0x` の小数、`NaN`、`Infinity` も読む。読めない文字列は `NumberFormatException` を投げ、`toIntOption` などは `None` を返す。
+`BigInt` は埋め込みライブラリのクラスで、正確な整数を持つ。四則、`%`、`/%`、シフト、比較、`pow`、`mod`、`gcd`、`abs`、`min`、`max`、`signum`、`bitLength`、`toInt`、`toLong`、`toDouble` を持ち、`BigInt` が要る所にある整数は `BigInt` に変換する。
 `Double` が要る所にある整数の型の式は、`Double` に変換する。`List(1, 2.5)` のように数のリテラルだけの `List` は、一つでも小数があれば全てを小数にする。
 `case class`、`enum`、組、`List`、`Option` の `==` は、同じ構築子で欄が全て等しいときに真になる。`equals` を定義したクラスはその `equals` を使い、ほかのクラスと配列は同じものかどうかを調べる。
 `println`、`toString`、`s"…"`、文字列の `+` は、`P(1,a)`、`Some(a)`、`List(1, 2)`、`(1,a)`、`()`、`null` の形で書き、`toString` を定義したクラスはその結果を、例外は `<クラスの完全な名前>: <文面>` を、`case object` は名前を書く。`toString` を定義していないクラスのインスタンスを書く所では、`` unsupported member of `<クラス>` `` を書いて止まる。

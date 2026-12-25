@@ -1,0 +1,62 @@
+object Main {
+  def fails(body: () => Unit): Unit =
+    try { body(); println("no failure") } catch {
+      case e: ArithmeticException => println(e.getMessage)
+      case e: NumberFormatException => println("format " + e.getMessage)
+    }
+  def factorial(n: Int): BigInt = if n == 0 then 1 else factorial(n - 1) * n
+  def main(args: Array[String]): Unit = {
+    println(BigInt(2).pow(100))
+    val a = BigInt("1234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890")
+    println(a + 1)
+    println(a - a)
+    println(a * a)
+    println(a / 97)
+    println(a % 97)
+    println(-a / BigInt("1000000000000000000000"))
+    println(-a % BigInt("1000000000000000000000"))
+    println(BigInt(-7) / 2)
+    println(BigInt(-7) % 2)
+    println(BigInt(-7).mod(BigInt(2)))
+    println(BigInt(7) / -2)
+    println(BigInt(7) % -2)
+    println(factorial(30))
+    val b: BigInt = 5
+    println(b == 5)
+    println(b == BigInt(5))
+    println(b != BigInt(6))
+    println(b < 6)
+    println(a > b)
+    println(3 + b)
+    println(b.toInt + 1)
+    println(a.toInt)
+    println(a.toLong)
+    println(BigInt(2).pow(70).toDouble)
+    println(BigInt(1) << 80)
+    println((BigInt(1) << 80) >> 79)
+    println(BigInt(-5) >> 1)
+    println(-b)
+    println((-b).abs)
+    println(BigInt(12).gcd(BigInt(18)))
+    println(BigInt(Long.MaxValue) + 1)
+    println(a.signum)
+    println(BigInt(255).bitLength)
+    println(BigInt(-256).bitLength)
+    println(b.max(BigInt(9)))
+    println(s"b = $b")
+    println("b = " + b)
+    println(List(BigInt(1), BigInt(2)))
+    var c = BigInt(1)
+    c += 1
+    c *= 21
+    println(c)
+    println(BigInt("-12"))
+    fails(() => println(b / 0))
+    fails(() => println(b % 0))
+    fails(() => println(a / 0))
+    fails(() => println(b.pow(-1)))
+    fails(() => println(b.mod(BigInt(0))))
+    fails(() => println(BigInt("12x")))
+    fails(() => println(BigInt("")))
+  }
+}

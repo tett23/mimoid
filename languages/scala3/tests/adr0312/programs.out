@@ -1,0 +1,27 @@
+6
+4
+array
+array
+string
+index
+format
+arithmetic
+3
+222232244629420445529739893461909967206666939096499764990979600
+java.lang.NumberFormatException: For input string: "q"
+java.lang.ArithmeticException: / by zero
+java.lang.ArithmeticException: mine
+240
+-16
+-56
+y
+120
+23
+List(1, -1, 2147483647)
+List(2, 23)
+2.5
+3
+1
+true
+true
+big
