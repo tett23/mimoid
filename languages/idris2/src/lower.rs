@@ -2282,6 +2282,12 @@ impl LowerCtx {
                     vec![args[0].expr.clone()],
                 )));
             }
+            "writeIORef" if args.len() >= 2 => {
+                return Some(TypedExpr::scalar(prim(
+                    PrimOp::RefSet,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                )));
+            }
             "modifyIORef" if args.len() >= 2 => {
                 let rv = args[0].expr.clone();
                 let new_v = call_closure(
