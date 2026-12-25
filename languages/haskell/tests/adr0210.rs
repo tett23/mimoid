@@ -279,10 +279,7 @@ main = do
         .filter(|f| f.name.starts_with("Main__"))
         .collect();
     let text = format!("{own:?}").replace("GHC__Internal__IO__print", "Prelude__print");
-    assert_eq!(
-        (own.len(), fnv1a64(&text)),
-        (16, 5_820_324_106_014_454_934)
-    );
+    assert_eq!((own.len(), fnv1a64(&text)), (16, 5_820_324_106_014_454_934));
 }
 
 #[test]
