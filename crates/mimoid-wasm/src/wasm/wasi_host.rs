@@ -36,6 +36,8 @@ enum WasiHostFn {
     HandleSetEncoding,
     ArgInto,
     EnvInto,
+    /// Sleeps for a number of microseconds (ADR 0216).
+    ThreadDelay,
     /// Files are not supported: the function returns `RC_UNSUPPORTED`.
     Unsupported,
 }
@@ -53,6 +55,7 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
         "rt_handle_set_encoding" => (WasiHostFn::HandleSetEncoding, 2),
         "rt_arg_into" => (WasiHostFn::ArgInto, 3),
         "rt_env_into" => (WasiHostFn::EnvInto, 3),
+        "rt_thread_delay" => (WasiHostFn::ThreadDelay, 1),
         "rt_does_file_exist" | "rt_path_is_symlink" | "rt_file_size" => {
             (WasiHostFn::Unsupported, 1)
         }
@@ -65,7 +68,11 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
 /// The functions of WASI with their numbers of `i32` parameters, and the effects that use them.
 const WASI_IMPORTS: &[(&str, usize, &[WasiHostFn])] = &[
     ("fd_read", 4, &[WasiHostFn::HGetSomeInto, WasiHostFn::HWait]),
-    ("poll_oneoff", 4, &[WasiHostFn::HWait]),
+    (
+        "poll_oneoff",
+        4,
+        &[WasiHostFn::HWait, WasiHostFn::ThreadDelay],
+    ),
     ("args_sizes_get", 2, &[WasiHostFn::ArgInto]),
     ("args_get", 2, &[WasiHostFn::ArgInto]),
     ("environ_sizes_get", 2, &[WasiHostFn::EnvInto]),
@@ -190,6 +197,7 @@ impl WasiHostFns {
                 WasiHostFn::EnvInto => {
                     build_env_into(import("environ_sizes_get"), import("environ_get"), scratch)
                 }
+                WasiHostFn::ThreadDelay => build_thread_delay(import("poll_oneoff"), scratch),
                 WasiHostFn::Unsupported => {
                     let mut b = vec![0];
                     i64_const(&mut b, RC_UNSUPPORTED);
@@ -614,6 +622,43 @@ fn build_hwait(poll_oneoff: u32, fd_read: u32, state: i32) -> Vec<u8> {
         b.extend([0x36, 2, 0]);
     }
     i64_const(b, 1);
+    b.push(0x0B);
+    out
+}
+
+/// Sleeps for parameter 0 microseconds. A time of zero or less ends at once (ADR 0216).
+fn build_thread_delay(poll_oneoff: u32, state: i32) -> Vec<u8> {
+    /// Its nanoseconds fit into 64 bits.
+    const LONGEST: i64 = 9_000_000_000_000_000;
+    let mut out = vec![0];
+    let b = &mut out;
+    get(b, 0);
+    i64_const(b, 0);
+    b.push(0x57); // i64.le_s
+    return_if(b, 0);
+    // The subscription for the relative time of the monotonic clock that `rt_hwait` uses second.
+    let subscription = state + SUBSCRIPTIONS + 48;
+    i32_const(b, subscription);
+    i32_const(b, 1);
+    b.extend([0x36, 2, 16]);
+    i32_const(b, subscription);
+    get(b, 0);
+    i64_const(b, LONGEST);
+    get(b, 0);
+    i64_const(b, LONGEST);
+    b.extend([0x53, 0x1B]); // i64.lt_s, select
+    i64_const(b, 1000);
+    b.extend([0x7E, 0x37, 3, 24]); // i64.mul, i64.store
+    b.extend([0x03, BLOCKTYPE_EMPTY]); // loop
+    i32_const(b, subscription);
+    i32_const(b, state + EVENTS);
+    i32_const(b, 1);
+    i32_const(b, state + EVENT_COUNT);
+    b.push(0x10);
+    write_u32_leb(b, poll_oneoff);
+    i32_const(b, ERRNO_INTR);
+    b.extend([0x46, 0x0D, 0, 0x0B]); // i32.eq, br_if, end
+    i64_const(b, 0);
     b.push(0x0B);
     out
 }
