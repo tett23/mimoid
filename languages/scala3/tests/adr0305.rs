@@ -4,7 +4,7 @@
 
 use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::{
-    assert_e2e_without_and_with_optimization, outputs_wasm_and_native,
+    assert_e2e_stops_after, assert_e2e_without_and_with_optimization, outputs_wasm_and_native,
 };
 use mimoid_scala3::lower::FRONTEND;
 use std::path::Path;
@@ -119,3 +119,37 @@ const UNCAUGHT: &[(&str, &str)] = &[
         "java.lang.AssertionError: assertion failed",
     ),
 ];
+
+/// The program stops where it runs the form, and not before (section 6).
+#[test]
+fn adr0305_i4_unknown_members_and_forms_are_reported() {
+    for (body, message) in [
+        ("List(1, 2, 3).@@nope", "unsupported member `List.nope`"),
+        ("List(1, 2).@@nosuch(3)", "unsupported member `List.nosuch`"),
+        ("new Dog().@@bark", "unsupported member `Dog.bark`"),
+        ("new Dog().@@bark(1)", "unsupported member `Dog.bark`"),
+        ("size(List(1))", "cannot determine the type for `length`"),
+        ("new @@Unknown(1)", "unsupported class `Unknown`"),
+    ] {
+        let source = format!(
+            r#"class Dog
+object Main {{
+  def size[A](a: A): Int = a.@length
+  def main(args: Array[String]): Unit = {{
+    println("before")
+    try {{ {body}; println("after") }} catch {{ case e: Throwable => println("caught") }}
+  }}
+}}
+"#
+        );
+        let mark = if source.contains("@@") { "@@" } else { "@" };
+        let at = source.find(mark).expect("a marked place");
+        let line = source[..at].matches('\n').count() + 1;
+        let column = at - source[..at].rfind('\n').expect("a line before");
+        let source = source.replace('@', "");
+        let mods =
+            compile_program(&FRONTEND, &[(Path::new("Main.scala"), source.as_str())]).expect(body);
+        let expected = format!("before\nMain.scala:{line}:{column}: {message}\n");
+        assert_e2e_stops_after(&mods, &expected);
+    }
+}

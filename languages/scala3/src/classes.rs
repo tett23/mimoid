@@ -1,5 +1,6 @@
 //! Class, trait, enum, and top-level `val`/`var`/`lazy val` metadata & runtime wiring (ADR 0070).
 
+use mimoid::builtins::UNSUPPORTED_BUILTIN;
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendHandler, HandlerKind, PrimOp};
 use mimoid_lang_common::ir::{
     app, case_expr, clean_sym, ctor_hash, handle_expr, let_in, make_con, perform, prim,
@@ -528,7 +529,12 @@ pub fn vt_call(
     extra_alts: Vec<mimoid::frontend_ir::FrontendAlt>,
     fresh: &mut mimoid_lang_common::ir::Fresh,
 ) -> FrontendExpr {
-    vt_call_or(inst, key, args, extra_alts, unit(), fresh)
+    // Only a mistake of the lowering gives another value here.
+    let stop = FrontendExpr::BuiltinCall {
+        name: UNSUPPORTED_BUILTIN.to_owned(),
+        args: Vec::new(),
+    };
+    vt_call_or(inst, key, args, extra_alts, stop, fresh)
 }
 
 /// [`vt_call`] with `default` for a value that is neither an instance nor in `extra_alts`.
