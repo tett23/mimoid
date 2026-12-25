@@ -1,0 +1,30 @@
+object Main {
+  def show(d: Double): Unit = println(d)
+  def main(args: Array[String]): Unit = {
+    show(1.0E7)
+    show(9999999.0)
+    show(0.001)
+    show(1.0E-4)
+    show(9.999E-4)
+    show(1.0E23)
+    show(4.9E-324)
+    show(2.0E-323)
+    show(1.7976931348623157E308)
+    show(2.2250738585072014E-308)
+    show(0.0)
+    show(-0.0)
+    show(100.0)
+    show(-12.5)
+    show(0.1 + 0.2)
+    show(1.0 / 3.0)
+    show(123456.789)
+    show(1.2345678901E10)
+    show(0.0 / 0.0)
+    show(1.0 / 0.0)
+    show(-1.0 / 0.0)
+    val x = 1.5
+    println("b " + x)
+    println(s"x = $x, ${x * 2.0}")
+    println(x.toString)
+  }
+}

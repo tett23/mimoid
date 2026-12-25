@@ -2106,7 +2106,7 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、`for`、`def` の本体の終わりにない `return`、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、中置のメソッドの呼び出し（`5 max 7`）、小数の `%`、`Throwable` を受ける `catch` のほかの型の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
+今は、`for`、`def` の本体の終わりにない `return`、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、中置のメソッドの呼び出し（`5 max 7`）、小数の `%`、クラスでない型（`String`、`Int`、`Any`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
 知らないメンバーは、受け手の型が分かれば `` unsupported member `<型>.<名前>` ``、分からなければ `` cannot determine the type for `<名前>` `` のエラーにする。
 `length` も、文字列、配列、`List` のどれか分からなければ、このエラーにする。
 埋め込んだ Scala 3 の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
@@ -2270,6 +2270,13 @@ Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、
 `extension` と `implicit class` はレシーバに固有メソッドが無い場合にレシーバ型との単一化で展開し、`_` を直接含む式は出現順に引数へ束縛した無名関数または単一抽象メソッドトレイトの `_Inst` 実装へ変換する。
 
 Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ純粋 Scala 標準ライブラリ核（基底型、`scala.annotation`、`Predef`、`Option`、`Either`、`Try`、`List`、`scala.math`、`Ordering`、および文字列の順）と組み込み演算（`__mimoid_scala_*` および `java.lang.{Math, Integer, Long}` の純粋演算）により、標準定義を入力の再定義無しで解決する（[ADR 0072](adr/0072-scala3-standard-library-and-jdk-boundary.md)）。
+Scala 3 の小数の文字列は、Java 19 からの `Double.toString` と同じ形にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
+読み戻すと同じ値になる最短の桁を使い、一桁で足りるときは、二桁までで値に最も近いものを選ぶ。大きさが `0.001` 以上 `10000000` 未満なら `12.5`、ほかは `1.0E-4` の形にする。
+Scala 3 のパターン `x: T` は、`T` がクラス、トレイト、`case class`、`enum` なら、値が `T` か `T` を継ぐ型のときだけ合う。
+Scala 3 の標準の例外は、埋め込んだクラスのインスタンスである。`catch` のどの `case` にも合わない例外は、投げなおす。
+捕まえられなかった例外は、`Exception in thread "main" <クラスの完全な名前>: <文面>` を標準エラー出力に書き、終了コード `1` で終わる。文面が `null` なら名前だけを書き、`toString` を定義した例外はその結果を書く。スタックトレースは書かない。
+標準の例外の完全な名前は、Scala と同じく `java.lang.RuntimeException`、`java.util.NoSuchElementException`、`scala.NotImplementedError` などである。
+トップレベルか `object` の `val` を初期化する間の、捕まえられなかった例外は、エラー `9`（`UncaughtException`）で終わる。
 Scala 3 の `+`、`+=`、`==`、`!=`、`println`、`toString`、`s"…"` は、書いてある型か式の形から文字列、`Boolean`、`Char` と分かる値を、その型の値として扱う。
 型の分からない値（組、リスト、パターン、型を書いていない関数の結果を通ったもの）は、整数として扱う。
 両辺が文字列と分かる `<`、`<=`、`>`、`>=` は、UTF-16 の単位の番号を前から比べた順にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。片方だけが文字列と分かるときは、`` unsupported operator `<演算子>` `` のエラーにする。
