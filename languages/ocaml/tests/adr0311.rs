@@ -156,8 +156,14 @@ type 'a box = Q of 'a
 type 'a two = R of 'a * 'a
 let () = match Q (1, 2) with Q (x, y) -> p (x + y)
 let () = match R (1, 2) with R (x, y) -> p (x + y)
+type 'a res = Ok of 'a * int | Err of int
+module T = struct type ('a, 'b) t = Ok of 'a * 'b end
+let sum = function Ok (a, b) -> a + b | Err e -> e
+let () = p (sum (Ok (1, 2) : int res)); p (sum (Ok (2, 2) : (int res)))
+let () = match (Ok (3, 4) : (int, int) T.t) with T.Ok (a, b) -> p (a * b)
+let () = match (Ok (3, 4) : (int * int, string) result) with Ok (a, b) -> p (a - b) | Error _ -> ()
 "#,
-        "6 6 1 4 10 7 3 3 ",
+        "6 6 1 4 10 7 3 3 3 4 12 -1 ",
     );
     // An `int` is no tuple.
     assert_prints(
