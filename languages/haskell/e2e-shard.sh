@@ -17,12 +17,12 @@
 # adr0198, adr0199, adr0200, adr0202, adr0204, adr0205, adr0210, adr0212, adr0214, adr0221_solver,
 # adr0237, adr0267, adr0270, adr0283, adr0297 and main_type have the later time only. A test that
 # no run timed keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
+# The three adr0188_i6 rows share the time that they took as one test.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
 
 weights='
-adr0188::adr0188_i6_literals_beyond_the_range_are_errors 173
 adr0182::adr0182_i1_i2_i3_native_run_stack 124
 adr0184::adr0184_i8_unsupported_declarations_are_errors 100
 adr0223::adr0223_a1_other_programs_match_ghc_1 92
@@ -34,6 +34,9 @@ adr0173::adr0173_i8_types_are_distinct 65
 adr0223::adr0223_a1_lazy_programs_match_ghc_1 65
 adr0189::adr0189_i7_unsupported_syntax_is_an_error 61
 adr0226::adr0226_i3_invalid_export_lists_are_errors 60
+adr0188::adr0188_i6_literals_above_the_range_are_errors 58
+adr0188::adr0188_i6_literals_below_the_range_are_errors 58
+adr0188::adr0188_i6_literals_with_a_huge_exponent_are_errors 58
 adr0180::adr0180_i3_class_names_resolve_in_scope 59
 adr0223::adr0223_a1_lazy_programs_match_ghc_2 56
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
