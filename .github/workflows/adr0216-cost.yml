@@ -1,0 +1,46 @@
+# Temporary: A4 of ADR 0216. It compares the CPU time of programs without threads before
+# (0cb0b1d9) and after the change. Do not merge.
+name: ADR 0216 cost
+on:
+  push:
+    branches: ['measure/adr-0216-cost']
+permissions:
+  contents: read
+jobs:
+  cost:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      BASE: 0cb0b1d9
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Build both compilers
+        shell: bash
+        run: |
+          export LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179"
+          git worktree add "$RUNNER_TEMP/before" "$BASE"
+          for side in before after; do
+            root=$([ "$side" = before ] && echo "$RUNNER_TEMP/before" || echo "$PWD")
+            CARGO_TARGET_DIR="$RUNNER_TEMP/t-$side" \
+              cargo +stable build --release --manifest-path "$root/languages/haskell/Cargo.toml" --bin mimoid-hs
+          done
+      - name: Measure
+        shell: bash
+        run: |
+          python3 bench/adr0216/measure.py "$RUNNER_TEMP" | tee -a "$GITHUB_STEP_SUMMARY"
