@@ -8,7 +8,7 @@ use mimoid_hs::program::{
 use mimoid_hs::types::{Scheme, fun, funs, list, tcon};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
-use mimoid_lang_common::ir::{make_mimoid_entry, rt_putstr};
+use mimoid_lang_common::ir::{make_mimoid_entry, rt_putstr, rt_putstr_host_effect};
 
 fn hs_src(name: &str, code: &str) -> SourceText {
     SourceText::utf8(name, code)
@@ -273,6 +273,7 @@ takeRepeatOne n = take n (repeat 1)
 
     out.core.funcs.push(sum_list_fn);
     out.core.funcs.push(main_fn);
+    out.core.host_effects.push(rt_putstr_host_effect());
     out.core.funcs.push(make_mimoid_entry("_strict_main"));
 
     assert_e2e_wasm_and_native(&[out.core], "5\n");

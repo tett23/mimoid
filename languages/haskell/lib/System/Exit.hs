@@ -8,8 +8,8 @@ module System.Exit
   ) where
 
 import GHC.Internal.Exception
-
-prim'hPutStr :: Int -> String -> IO Int
+import GHC.Internal.Handle (stderr)
+import GHC.Internal.IO (hPutStrLn)
 
 exitWith :: ExitCode -> IO a
 exitWith code = case code of
@@ -24,5 +24,5 @@ exitSuccess = exitWith ExitSuccess
 
 die :: String -> IO a
 die message = do
-  _ <- prim'hPutStr 2 (message ++ "\n")
+  hPutStrLn stderr message
   exitFailure

@@ -31,9 +31,11 @@ module GHC.Internal.Exception
   , catch
   , try
   , evaluate
+  , Prim'Str
+  , unpackStr
   ) where
 
-import GHC.Internal.Handle (Handle)
+import GHC.Internal.Handle (Handle, handleNumber)
 
 -- Types at run time --------------------------------------------------------------------
 
@@ -76,6 +78,7 @@ showTypeRep d t = case spine t [] of
     spine (Prim'TyCon _ n) args = (unpackStr n, args)
     spine (Prim'TyApp f a) args = spine f (a : args)
 
+-- A literal string of a library in `prim'strPack` takes less code than as a list.
 unpackStr :: Prim'Str -> String
 unpackStr s = go 0
   where
@@ -281,8 +284,13 @@ data IOErrorType
   = AlreadyExistsError
   | DoesNotExistError
   | AlreadyInUseError
+  | FullError
+  | EOFError
+  | IllegalOperation
+  | InappropriateType
   | InvalidArgument
   | PermissionError
+  | ResourceVanished
   | UnsupportedOperation
   | UserError
 
@@ -291,10 +299,15 @@ tagIOErrorType e = case e of
   AlreadyExistsError -> 0
   DoesNotExistError -> 1
   AlreadyInUseError -> 2
-  InvalidArgument -> 3
-  PermissionError -> 4
-  UnsupportedOperation -> 5
-  _ -> 6
+  FullError -> 3
+  EOFError -> 4
+  IllegalOperation -> 5
+  InappropriateType -> 6
+  InvalidArgument -> 7
+  PermissionError -> 8
+  ResourceVanished -> 9
+  UnsupportedOperation -> 10
+  _ -> 11
 
 instance Eq IOErrorType where
   a == b = tagIOErrorType a == tagIOErrorType b
@@ -303,14 +316,19 @@ instance Ord IOErrorType where
   compare a b = compare (tagIOErrorType a) (tagIOErrorType b)
 
 instance Show IOErrorType where
-  showsPrec _ t = showString (case t of
-    AlreadyExistsError -> "already exists"
-    DoesNotExistError -> "does not exist"
-    AlreadyInUseError -> "resource busy"
-    InvalidArgument -> "invalid argument"
-    PermissionError -> "permission denied"
-    UnsupportedOperation -> "unsupported operation"
-    UserError -> "user error")
+  showsPrec _ t = showString (unpackStr (case t of
+    AlreadyExistsError -> prim'strPack "already exists"
+    DoesNotExistError -> prim'strPack "does not exist"
+    AlreadyInUseError -> prim'strPack "resource busy"
+    FullError -> prim'strPack "resource exhausted"
+    EOFError -> prim'strPack "end of file"
+    IllegalOperation -> prim'strPack "illegal operation"
+    InappropriateType -> prim'strPack "inappropriate type"
+    InvalidArgument -> prim'strPack "invalid argument"
+    PermissionError -> prim'strPack "permission denied"
+    ResourceVanished -> prim'strPack "resource vanished"
+    UnsupportedOperation -> prim'strPack "unsupported operation"
+    UserError -> prim'strPack "user error"))
 
 -- The kind, the function, the description, the handle and the file.
 data IOException = IOException IOErrorType String String (Maybe Handle) (Maybe FilePath)
@@ -386,15 +404,16 @@ underflowFailure = SomeException Underflow
 ratioZeroDenominatorFailure = SomeException RatioZeroDenominator
 
 -- The exit code of a program that ends with the exception. It writes the message of an
--- exception other than an exit code to the standard error. Every executable has this
--- function, so it uses little of the library: a match without a last alternative for all
--- values would keep the exception of a failed match.
+-- exception other than an exit code to the standard error. A reader of the standard output
+-- that ended first is no failure (ADR 0196). Every executable has this function, so it uses
+-- little of the library: a match without a last alternative for all values would keep the
+-- exception of a failed match.
 uncaughtException :: SomeException -> IO Int
 uncaughtException (SomeException e) = case cast e of
   Just code -> return (case code of
     ExitFailure n -> if n < 1 then 255 else if n > 255 then 255 else n
     _ -> 0)
-  _ -> do
+  _ -> if outputVanished (cast e) then return 0 else do
     message <- prim'catch (evaluate (prim'strPack (first 65536 (displayException e))))
       (\_ -> return (prim'strPack "(exception while showing the message)"))
     let line = prim'strAppend (prim'strPack "mimoid: uncaught exception ")
@@ -402,6 +421,10 @@ uncaughtException (SomeException e) = case cast e of
     _ <- prim'hPutBytes 2 line (prim'packedLen line)
     return 1
   where
+    outputVanished :: Maybe IOException -> Bool
+    outputVanished r = case r of
+      Just (IOException ResourceVanished _ _ (Just h) _) -> handleNumber h == 1
+      _ -> False
     first :: Int -> String -> String
     first n s = if n == 0 then "" else case s of
       c : r -> c : first (n - 1) r
