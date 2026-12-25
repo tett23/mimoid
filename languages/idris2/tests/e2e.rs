@@ -372,7 +372,17 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             OFFICIAL_MAIN_IDR,
             &[("LibAlg.idr", LIB_ALG_IDR)],
             true,
-            &["Main__1f0__lam_5", "Main__main", "mimoid_entry"],
+            &[
+                "Main__1f0__lam_5",
+                "Main__1f0__rt_double_digits",
+                "Main__1f0__rt_double_digits__scale",
+                "Main__1f0__rt_double_digits__digits",
+                "Main__1f0__rt_zeros",
+                "Main__1f0__rt_show_double",
+                "Main__1f0__rt_double_to_integer",
+                "Main__main",
+                "mimoid_entry",
+            ],
         ),
         (
             PARSER_IDR,

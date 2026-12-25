@@ -388,6 +388,45 @@ impl LowerCtx {
         value.subst_vars(&vars)
     }
 
+    /// The type `sig` of a function that applies type functions, where the arguments `args` that
+    /// are values without variables decide the applications.
+    pub(super) fn applied_type(&mut self, t: &Tables, sig: &Ty, args: &[&CstNode]) -> Ty {
+        fn go(
+            t: &Tables,
+            ty: &Ty,
+            mut values: std::vec::IntoIter<Ty>,
+            binds: &BTreeMap<String, Ty>,
+        ) -> Ty {
+            let Ty::Pi {
+                name,
+                implicit,
+                quantity,
+                dom,
+                cod,
+            } = ty
+            else {
+                return reduce(t, ty, binds, false);
+            };
+            let value = if *implicit { None } else { values.next() };
+            let mut inner = binds.clone();
+            if let Some(n) = name {
+                inner.remove(n);
+                if let Some(value) = value.filter(|v| !v.has_undetermined()) {
+                    inner.insert(n.clone(), value);
+                }
+            }
+            Ty::Pi {
+                name: name.clone(),
+                implicit: *implicit,
+                quantity: *quantity,
+                dom: Box::new(reduce(t, dom, binds, false)),
+                cod: Box::new(go(t, cod, values, &inner)),
+            }
+        }
+        let values: Vec<Ty> = args.iter().map(|a| self.pattern_value(a, t)).collect();
+        go(t, sig, values.into_iter(), &BTreeMap::new())
+    }
+
     /// Type the parameters of a clause by `sig`, a declared type that applies type functions, and
     /// return the type of the right side when the patterns decide it.
     pub(super) fn dependent_params(

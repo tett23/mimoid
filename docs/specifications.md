@@ -2064,17 +2064,32 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 名前を付けた実装（`[name]`）は `@{name}` で明示したときだけ使い、実装が定義しないメソッドには既定の実装を入れる。
 宣言した `interface` のメソッドは、同じ名前の組み込みの関数（`show`、`pure` など）より先に見つかる。
 ほかのモジュールの公開の `interface`、実装、`record`、関数の型も、名前の表で渡して解決に使う。
-プログラムが自ら宣言していないときは、`Prelude` の基本データ型（`Nat`、`Bool`、`Ordering`、`Maybe`、`Either`、`List`、`List1`、`Pair`、`Unit`、`Dec`、`Prec`）と基本 `interface`（`FromString`、`Eq`、`Ord`、`Show`、`Semigroup`、`Monoid`、`Functor`、`Applicative`、`Monad` など）およびプリミティブ既定実装を組み込みのテーブルへ登録する（[ADR 0085](adr/0085-idris2-fromstring-overloads-and-elab-derivation.md)）。
-検査で決まった型が `Double` の式は、組の要素、構築子の欄、関数の結果のどこから来ても、演算子を浮動小数点数の演算に下ろし、整数のリテラルを浮動小数点数の値にする。
+プログラムが自ら宣言していないときは、`Prelude` の基本データ型（`Nat`、`Bool`、`Ordering`、`Maybe`、`Either`、`List`、`List1`、`Pair`、`Unit`、`Dec`、`Prec`）と基本 `interface`（`FromString`、`Num`、`Neg`、`Abs`、`Fractional`、`Integral`、`Eq`、`Ord`、`Show`、`Semigroup`、`Monoid`、`Functor`、`Applicative`、`Monad` など）およびプリミティブ既定実装を組み込みのテーブルへ登録する（[ADR 0085](adr/0085-idris2-fromstring-overloads-and-elab-derivation.md)）。
+Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0312](adr/0312-follow-each-languages-numbers-and-bounds.md)）。
+
+- `Integer` と `Nat` は、上限の無い正確な整数である。
+- `Int` と `Int64` は 64 ビット、`Int8` から `Int32` と `Bits8` から `Bits64` は名前の幅の整数である。`+`、`-`、`*`、`negate`、`shiftL`、`cast` と、最小値を `-1` で割る `div` の結果は、型の幅と符号に切る。
+- `Bits64` の除算、比較、右シフト、`show` は、符号なしで計算する。
+
+型を書かない整数のリテラルの型は、Idris 2 と同じく `Integer` である。
+整数のリテラルは、式でもパターンでも、決まった型の値にする。`Double` では浮動小数点数、`Fin` では `FZ` と `FS`（1000 まで）、型の変数と利用者の型では `Num` の実装の `fromInteger` の結果になる。
+`Num` の実装が無い型のリテラルと、型の分からない値に渡して型が決まらないリテラルは、コンパイルの誤りにする。
+
+`Num`、`Neg`、`Abs`、`Fractional`、`Integral` は、組み込みのインターフェースである。
+組み込みの実装は `Int`、幅のある整数、`Integer`、`Nat`、`Double` にあり、`Nat` は `Num` だけ、`Double` は `Integral` のほかを持つ。
+`Integral Nat` は、`Data.Nat` を import したモジュールだけで使える。
+型の変数と利用者の型の計算は実装のメソッドを呼び、数の型の計算は直接下ろす。
+`minus` の結果と、`Nat` への `cast` の結果は、負なら 0 にする。
+`strIndex` の範囲外の添字と、無限大や `NaN` から整数への `cast` は、例外を投げて止まる。
 `print` と `printLn` は、引数の型の `Show` の実装を使い、`show` と同じ文字列を出す。
 組み込みの `Show` の文字列は Idris 2 0.8.0 に合わせ、`Double` は Chez Scheme の `number->string` の形（`4.5`、`1e-4`、`1e10`、`+inf.0`、`5e-324|1`）で、`String` と `Char` は引用符とエスケープを付けて出す。
 構築子の引数の中の負の数と、引数を持つ構築子は、括弧で囲む。
 四則演算、`div`、`mod`、`++`、比較、`abs`、`negate`、`cast`、`show`、`print`、`printLn`、`length` の動きは、検査で決まった型で選ぶ。
 `length` は、`List` の要素の数か、`String` の長さになる。
 型が決まらないときと、その型に実装が無いときは、整数とみなさず、行と列を付けてコンパイルの誤りにする。
-文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Int` ``、`` `cast` from `D` to `Int` is not supported `` である。
+文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Integer` ``、`` `cast` from `D` to `Int` is not supported `` である。
 ただし、式の形から浮動小数点数か文字列と分かる式は、その型の演算にする。
-`Num a` の制約を持つ関数の中の型の変数の計算も、`` `+` is not supported for the type variable `a` `` の誤りになる。
+`Num a` のような制約の無い型の変数の計算は、`` `+` is not supported for the type variable `a` `` の誤りになる。
 標準ライブラリの名前空間（`Data`、`Control`、`System` など）のモジュールの中では、これらの型の誤りでコンパイルを止めず、実行した所で、モジュールの名前を付けた同じ文面を標準出力に出して失敗 `14` で止まる（[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
 
 下ろしかたの無い式、演算子、パターンは、使わない関数の中でも、標準ライブラリの名前空間のモジュールの中でも、コンパイルの誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
@@ -2099,7 +2114,7 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 文字列から数への `cast` は、Idris 2 0.8.0 の Chez Scheme と同じく `string->number` の十進の書式で読み、数として読めない文字列は 0 にする。
 書式は、符号、整数、小数、指数、分数 `n/d`、`+inf.0`、`-inf.0`、`+nan.0` であり、前後の空白は許さない。
 整数へは 0 の方へ切り捨て、`Double` へは最も近い値に丸める。
-`Nat` への `cast` は、負の数を 0 にする。
+幅のある整数へは、`Double` と文字列からも、正確な整数にしてから幅で切る。
 
 `do` は、検査で決まったモナドの `>>=` で下ろす。
 `IO` と、`HasIO io` の `io` の `do` は、書いた順に動く文の列にする。
@@ -2114,7 +2129,7 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 添字を持つ型の値で、残る構築子が型から起こりえないかを決めていないときも、コンパイルを通し、当たらなければ失敗 `7` で止まる。
 
 `Prelude` の `Nat` の値は、0 以上の整数である。
-`Z` は 0、`S n` は `n` に 1 を足した値になり、数のリテラルや計算の結果と区別しない。
+`Z` は 0、`S n` は `n` に 1 を足した値になり、数のリテラルや計算の結果と区別しない。大きさの上限は無い。
 パターンの `Z` は 0 に、`S k` は 0 より大きい数に当たり、`k` はそれより 1 小さい数になる。
 
 三つ以上の要素の組は、Idris 2 の型のとおりに右へ入れ子にした二つ組である。

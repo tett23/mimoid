@@ -4,6 +4,7 @@ use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
+use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, if_else,
     int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
@@ -29,6 +30,7 @@ mod check;
 mod classes;
 mod coverage;
 mod dependent;
+mod number;
 mod show;
 mod strings;
 mod tables;
@@ -377,6 +379,8 @@ struct ImportScope {
     qualifiers: BTreeMap<String, ModulePath>,
     /// Qualifiers of skipped standard-library imports; `Q.f` falls back to the builtin `f`.
     stdlib_qualifiers: BTreeSet<String>,
+    /// The skipped standard-library modules.
+    stdlib: BTreeSet<String>,
 }
 
 /// What a name refers to (ADR 0052 resolution order).
@@ -724,6 +728,7 @@ impl LowerCtx {
                 }
             } else if is_stdlib_module(&imp.path) {
                 scope.stdlib_qualifiers.insert(qualifier);
+                scope.stdlib.insert(imp.path.dotted());
             } else {
                 return Err(unknown_module(imp.node, &imp.path.dotted()));
             }
@@ -1816,14 +1821,21 @@ impl LowerCtx {
             // The lowering is that of the parsers of `Text.Parser`.
             return Ok(self.stop(op_node, "unresolved name `<|>`"));
         }
-        let known = operand.is_some() || l.is_float || r.is_float || l.is_str || r.is_str;
-        if !known
-            && TYPED_OPS.contains(&op.trim_matches('`'))
-            && let Some(stop) = self.undecided(op_node, op)?
+        let ty = operand.or(if l.is_float || r.is_float {
+            Some(check::Prim::Double)
+        } else {
+            (l.is_str || r.is_str).then_some(check::Prim::String)
+        });
+        if number::OPERATORS.contains(&name) {
+            return self.lower_arithmetic(op_node, name, ty, l.expr, r.expr);
+        }
+        if ty.is_none()
+            && TYPED_OPS.contains(&name)
+            && let Some(stop) = self.undecided(op_node, name)?
         {
             return Ok(stop);
         }
-        Ok(self.combine_builtin_idr_op(l, op, r))
+        Ok(self.combine_builtin_idr_op(l, name, r, ty))
     }
 
     /// What `name` at `n`, whose meaning depends on the type of its operand, becomes when that
@@ -1910,46 +1922,13 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(f))
     }
 
-    /// The quotient or the remainder of the division whose remainder is not negative, the
-    /// `div` and `mod` of the integers.
-    fn euclidean(&mut self, quotient: bool, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-        let [xv, yv, r] = ["_x", "_y", "_r"].map(|n| self.fresh.fresh(n));
-        let of = |op, a: &str, b: FrontendExpr| prim(op, vec![var(a), b]);
-        let positive = of(PrimOp::Gt, &yv, int(0));
-        let (exact, below, above) = if quotient {
-            let q = of(PrimOp::Div, &xv, var(&yv));
-            (
-                q.clone(),
-                prim(PrimOp::Sub, vec![q.clone(), int(1)]),
-                prim(PrimOp::Add, vec![q, int(1)]),
-            )
-        } else {
-            (
-                var(&r),
-                of(PrimOp::Add, &r, var(&yv)),
-                of(PrimOp::Sub, &r, var(&yv)),
-            )
-        };
-        let body = if_else(
-            of(PrimOp::Lt, &r, int(0)),
-            if_else(positive, below, above),
-            exact,
-        );
-        let rem = of(PrimOp::Mod, &xv, var(&yv));
-        // Division by zero stops the program (ADR 0170), as the missing clause does in Idris.
-        let body = if_else(
-            of(PrimOp::Eq, &yv, int(0)),
-            // `Throw` keeps the failure when the result is not used.
-            FrontendExpr::Throw(Box::new(FrontendExpr::BuiltinCall {
-                name: "__division_by_zero".to_owned(),
-                args: Vec::new(),
-            })),
-            let_in(&r, rem, body),
-        );
-        let_in(&xv, x, let_in(&yv, y, body))
-    }
-
-    fn combine_builtin_idr_op(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
+    fn combine_builtin_idr_op(
+        &mut self,
+        l: TypedExpr,
+        op: &str,
+        r: TypedExpr,
+        ty: Option<check::Prim>,
+    ) -> TypedExpr {
         match op {
             "$" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
             "<|>" => {
@@ -1961,54 +1940,8 @@ impl LowerCtx {
             "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
             "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
             "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
-            "+" | "-" | "*" | "/" => {
-                let is_f = l.is_float || r.is_float;
-                let le = idr_promote_lit(l.expr, l.is_float, is_f);
-                let re = idr_promote_lit(r.expr, r.is_float, is_f);
-                let pop = match (op, is_f) {
-                    ("+", true) => PrimOp::FAdd,
-                    ("-", true) => PrimOp::FSub,
-                    ("*", true) => PrimOp::FMul,
-                    ("/", true) => PrimOp::FDiv,
-                    ("+", false) => PrimOp::Add,
-                    ("-", false) => PrimOp::Sub,
-                    ("*", false) => PrimOp::Mul,
-                    ("/", false) => PrimOp::Div,
-                    _ => unreachable!(),
-                };
-                TypedExpr {
-                    expr: prim(pop, vec![le, re]),
-                    is_float: is_f,
-                    is_str: false,
-                }
-            }
-            "div" | "`div`" => TypedExpr::scalar(self.euclidean(true, l.expr, r.expr)),
-            "mod" | "`mod`" => TypedExpr::scalar(self.euclidean(false, l.expr, r.expr)),
-            ".&." => TypedExpr::scalar(prim(PrimOp::BitAnd, vec![l.expr, r.expr])),
-            ".|." => TypedExpr::scalar(prim(PrimOp::BitOr, vec![l.expr, r.expr])),
-            "xor" | "`xor`" => TypedExpr::scalar(prim(PrimOp::BitXor, vec![l.expr, r.expr])),
-            "shiftL" | "`shiftL`" => TypedExpr::scalar(prim(PrimOp::Shl, vec![l.expr, r.expr])),
-            "shiftR" | "`shiftR`" => TypedExpr::scalar(prim(PrimOp::AShr, vec![l.expr, r.expr])),
             "==" | "/=" | "<" | "<=" | ">" | ">=" => {
-                let is_f = l.is_float || r.is_float;
-                let le = idr_promote_lit(l.expr, l.is_float, is_f);
-                let re = idr_promote_lit(r.expr, r.is_float, is_f);
-                let pop = match (op, is_f) {
-                    ("==", true) => PrimOp::FEq,
-                    ("/=", true) => PrimOp::FNe,
-                    ("<", true) => PrimOp::FLt,
-                    ("<=", true) => PrimOp::FLe,
-                    (">", true) => PrimOp::FGt,
-                    (">=", true) => PrimOp::FGe,
-                    ("==", false) => PrimOp::Eq,
-                    ("/=", false) => PrimOp::Ne,
-                    ("<", false) => PrimOp::Lt,
-                    ("<=", false) => PrimOp::Le,
-                    (">", false) => PrimOp::Gt,
-                    (">=", false) => PrimOp::Ge,
-                    _ => unreachable!(),
-                };
-                TypedExpr::scalar(prim(pop, vec![le, re]))
+                TypedExpr::scalar(self.compare(op, ty, l.expr, r.expr))
             }
             _ => unreachable!("every operator of `BUILTIN_OPS` has an arm"),
         }
@@ -2061,8 +1994,7 @@ impl LowerCtx {
             && let Some(e) = ae.child_rule("Expr")
             && iop.collect_text().trim() == "-"
         {
-            let v = self.lower_expr(e, env, scope)?;
-            return Ok(negated(v));
+            return self.lower_negation(iop, e, env, scope);
         }
         if let Some(le) = ae.child_rule("LazyExpr")
             && ["Lazy", "Inf"]
@@ -2325,32 +2257,7 @@ impl LowerCtx {
             }
             "sqrt" if !args.is_empty() => {
                 let a = args.into_iter().next().unwrap();
-                let fe = idr_promote_lit(a.expr, a.is_float, true);
-                return Some(TypedExpr::float(prim(PrimOp::FSqrt, vec![fe])));
-            }
-            "abs" if !args.is_empty() => {
-                let a = args.into_iter().next().unwrap();
-                if a.is_float {
-                    return Some(TypedExpr::float(prim(PrimOp::FAbs, vec![a.expr])));
-                }
-                let av = self.fresh.fresh("_abs");
-                return Some(TypedExpr::scalar(let_in(
-                    &av,
-                    a.expr,
-                    if_else(
-                        prim(PrimOp::Lt, vec![var(&av), int(0)]),
-                        prim(PrimOp::Neg, vec![var(&av)]),
-                        var(&av),
-                    ),
-                )));
-            }
-            "negate" if !args.is_empty() => {
-                let a = args.into_iter().next().unwrap();
-                return Some(if a.is_float {
-                    TypedExpr::float(prim(PrimOp::FNeg, vec![a.expr]))
-                } else {
-                    TypedExpr::scalar(prim(PrimOp::Neg, vec![a.expr]))
-                });
+                return Some(TypedExpr::float(prim(PrimOp::FSqrt, vec![a.expr])));
             }
             "not" if !args.is_empty() => {
                 let a = args.into_iter().next().unwrap();
@@ -2367,21 +2274,8 @@ impl LowerCtx {
                 )));
             }
             "strIndex" if args.len() >= 2 => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::StrByteAt,
-                    vec![args[0].expr.clone(), args[1].expr.clone()],
-                )));
-            }
-            "shiftL" | "shiftR" | "xor" | "div" | "mod" if args.len() >= 2 => {
-                return Some(self.combine_builtin_idr_op(args[0].clone(), raw, args[1].clone()));
-            }
-            "cast" if !args.is_empty() => {
-                let a = args.into_iter().next().unwrap();
-                return Some(TypedExpr::scalar(if a.is_float {
-                    prim(PrimOp::FloatToInt, vec![a.expr])
-                } else {
-                    a.expr
-                }));
+                let [s, i] = [0, 1].map(|i| args[i].expr.clone());
+                return Some(TypedExpr::scalar(self.char_at(s, i)));
             }
             "the" if args.len() >= 2 => {
                 return Some(args.into_iter().nth(1).unwrap());
@@ -2523,23 +2417,18 @@ impl LowerCtx {
             "cong" if args.len() >= 2 => {
                 return Some(args.into_iter().nth(1).unwrap());
             }
-            "prim__add_Integer" if args.len() >= 2 => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::Add,
-                    vec![args[0].expr.clone(), args[1].expr.clone()],
-                )));
+            "prim__add_Integer" | "prim__sub_Integer" | "prim__mul_Integer" if args.len() >= 2 => {
+                let op = match raw {
+                    "prim__add_Integer" => PrimOp::Add,
+                    "prim__sub_Integer" => PrimOp::Sub,
+                    _ => PrimOp::Mul,
+                };
+                let [x, y] = [0, 1].map(|i| args[i].expr.clone());
+                return Some(TypedExpr::scalar(exact::ex(op, x, y)));
             }
-            "prim__sub_Integer" if args.len() >= 2 => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::Sub,
-                    vec![args[0].expr.clone(), args[1].expr.clone()],
-                )));
-            }
-            "prim__mul_Integer" if args.len() >= 2 => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::Mul,
-                    vec![args[0].expr.clone(), args[1].expr.clone()],
-                )));
+            "minus" if args.len() == 2 => {
+                let [x, y] = [0, 1].map(|i| args[i].expr.clone());
+                return Some(TypedExpr::scalar(self.nat_minus(x, y)));
             }
             "prim__arraySet" if args.len() >= 3 => {
                 return Some(TypedExpr::scalar(prim(
@@ -2623,7 +2512,10 @@ impl LowerCtx {
     fn lower_length(&mut self, nm: &CstNode, arg: TypedExpr) -> Result<TypedExpr, String> {
         if self.decisions.is_list(nm) {
             let f = self.ensure_rt_length();
-            return Ok(TypedExpr::scalar(app(f, vec![arg.expr, int(0)])));
+            return Ok(TypedExpr::scalar(exact::tag_fit(app(
+                f,
+                vec![arg.expr, int(0)],
+            ))));
         }
         if self.decisions.operands(nm).0 != Some(check::Prim::String)
             && !arg.is_str
@@ -2631,7 +2523,10 @@ impl LowerCtx {
         {
             return Ok(stop);
         }
-        Ok(TypedExpr::scalar(prim(PrimOp::StrLen, vec![arg.expr])))
+        Ok(TypedExpr::scalar(exact::tag_fit(prim(
+            PrimOp::StrLen,
+            vec![arg.expr],
+        ))))
     }
 
     fn lower_idr_call(
@@ -2666,21 +2561,25 @@ impl LowerCtx {
                 Ok(self.lower_cast(with_prim(from, arg), from, to))
             }
             Resolved::Builtin(raw)
-                if matches!(raw.as_str(), "abs" | "negate" | "div" | "mod") && !args.is_empty() =>
+                if matches!(raw.as_str(), "abs" | "negate") && args.len() == 1 =>
             {
-                let (operand, _) = self.decisions.operands(nm);
-                let args: Vec<TypedExpr> =
-                    args.into_iter().map(|a| with_prim(operand, a)).collect();
-                if operand.is_none()
-                    && args.iter().all(|a| !a.is_float)
-                    && let Some(stop) = self.undecided(nm, &raw)?
-                {
-                    return Ok(stop);
-                }
-                match self.lower_builtin_call(&raw, args) {
-                    Some(e) => Ok(e),
-                    None => self.missing_name(nm, &raw),
-                }
+                let arg = args.into_iter().next().expect("the length is one");
+                self.lower_sign(nm, &raw, arg)
+            }
+            Resolved::Builtin(raw) if BUILTIN_OPS.contains(&raw.as_str()) && args.len() == 2 => {
+                let mut args = args.into_iter();
+                let mut arg = || args.next().expect("there are two");
+                let (l, r) = (arg(), arg());
+                self.combine_idr_op(l, nm, &raw, r)
+            }
+            Resolved::Builtin(raw)
+                if raw == "insert" && args.len() == 3 && !self.is_ordered_as_int(nm) =>
+            {
+                let message = self
+                    .decisions
+                    .unsupported(nm, "insert")
+                    .unwrap_or_else(|| "`insert` is not supported".to_owned());
+                self.refuse(nm, &message)
             }
             Resolved::Builtin(raw)
                 if matches!(raw.as_str(), "show" | "print" | "printLn")
@@ -3578,7 +3477,7 @@ impl LowerCtx {
         }
         if let Some(a) = sre.child_rule("Atom") {
             if let Some(c) = a.child_rule("Constant") {
-                return lower_idr_constant(c);
+                return self.lower_constant(c, false);
             }
             if let Some(nm) = a.child_rule("Name") {
                 if let Some(r) = self.lower_decided_name(nm, Vec::new()) {
@@ -3600,7 +3499,7 @@ impl LowerCtx {
                 {
                     if self.is_nat_ctor(&cname) {
                         if arity == 0 {
-                            return Ok(TypedExpr::scalar(int(0))); // ADR 0307: `Z`
+                            return Ok(TypedExpr::scalar(exact::lit(0)));
                         }
                         let n = self.fresh.fresh("_n");
                         let body = successor(var(&n));
@@ -3770,8 +3669,7 @@ impl LowerCtx {
             let mut op = iop.collect_text().trim().to_owned();
             // `(- e)` is a negation, not a section.
             if op == "-" {
-                let v = self.lower_expr(e, env, scope)?;
-                return Ok(negated(v));
+                return self.lower_negation(iop, e, env, scope);
             }
             if let Some(inner) = op.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
                 op = inner.trim().to_owned();
@@ -4047,9 +3945,10 @@ impl LowerCtx {
         let (Some(op), Some(e)) = (node.child_rule("IOperator"), node.child_rule("Expr")) else {
             return Ok(None);
         };
-        match self.lower_pat(e)? {
-            Pat::Int(n) if op.collect_text().trim() == "-" => Ok(Some(Pat::Int(-n))),
-            Pat::Float(v) if op.collect_text().trim() == "-" => Ok(Some(Pat::Float(-v))),
+        match number::whole_constant(e) {
+            Some(c) if op.collect_text().trim() == "-" => {
+                self.lower_constant_pat(c, true).map(Some)
+            }
             _ => Err(unsupported_pattern(node)),
         }
     }
@@ -4146,19 +4045,7 @@ impl LowerCtx {
                 if c.child_rule("PrimType").is_some() {
                     return Err(unsupported_pattern(form(c)));
                 }
-                let te = lower_idr_constant(c)?;
-                return match &te.expr {
-                    FrontendExpr::IntLit(n)
-                        if self.decisions.expr(c) == Some(check::Prim::Double) =>
-                    {
-                        Ok(Pat::Float(*n as f64))
-                    }
-                    FrontendExpr::FloatLit(v) => Ok(Pat::Float(*v)),
-                    FrontendExpr::IntLit(n) => Ok(Pat::Int(*n)),
-                    FrontendExpr::BoolLit(b) => Ok(Pat::Bool(*b)),
-                    FrontendExpr::StrLit(s) => Ok(Pat::Str(s.clone())),
-                    _ => Err(unsupported_pattern(c)),
-                };
+                return self.lower_constant_pat(c, false);
             }
             if let Some(nm) = a.child_rule("Name") {
                 let raw = clean_idr_name(nm);
@@ -4173,7 +4060,10 @@ impl LowerCtx {
                             return self.lower_pat_record_ctor(sre.span.start.offset, &r, &[]);
                         }
                         if self.is_nat_ctor(&ctor) {
-                            return Ok(Pat::Int(0));
+                            return Ok(Pat::BigInt {
+                                neg: false,
+                                words: vec![0],
+                            });
                         }
                         Pat::Con {
                             ctor,
@@ -4774,37 +4664,15 @@ impl LowerCtx {
 }
 
 fn successor(n: FrontendExpr) -> FrontendExpr {
-    match n {
-        FrontendExpr::IntLit(n) => int(n + 1),
-        n => prim(PrimOp::Add, vec![n, int(1)]),
-    }
+    exact::ex(PrimOp::Add, n, exact::lit(1))
 }
 
-fn negated(v: TypedExpr) -> TypedExpr {
-    if v.is_float {
-        TypedExpr::float(prim(PrimOp::FNeg, vec![v.expr]))
-    } else {
-        TypedExpr::scalar(prim(PrimOp::Neg, vec![v.expr]))
-    }
-}
-
-/// `e` as a value of the type `ty`. An integer literal of type `Double` is a float literal.
+/// `e` as a value of the type `ty`.
 fn with_prim(ty: Option<check::Prim>, e: TypedExpr) -> TypedExpr {
     match ty {
-        Some(check::Prim::Double) => TypedExpr::float(idr_promote_lit(e.expr, e.is_float, true)),
+        Some(check::Prim::Double) => TypedExpr::float(e.expr),
         Some(check::Prim::String) => TypedExpr::text(e.expr),
-        Some(check::Prim::Integer | check::Prim::Nat | check::Prim::Char) | None => e,
-    }
-}
-
-fn idr_promote_lit(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {
-    if want_flt && !is_flt {
-        match e {
-            FrontendExpr::IntLit(n) => float_lit(n as f64),
-            other => other,
-        }
-    } else {
-        e
+        _ => e,
     }
 }
 
@@ -5323,13 +5191,10 @@ fn lower_idr_constant(c: &CstNode) -> Result<TypedExpr, String> {
     }
     if let Some(tok) = find_token_kind(c, "NumberTok") {
         let s = tok.text.trim();
-        if s.contains('.') {
-            let v: f64 = s
-                .parse()
-                .map_err(|e| format!("bad Idris float '{s}': {e}"))?;
-            return Ok(TypedExpr::float(float_lit(v)));
-        }
-        return Ok(TypedExpr::scalar(int(parse_idr_int(s)?)));
+        let v: f64 = s
+            .parse()
+            .map_err(|e| format!("bad Idris float '{s}': {e}"))?;
+        return Ok(TypedExpr::float(float_lit(v)));
     }
     // A primitive type, which has no value at run time.
     Ok(TypedExpr::scalar(int(0))) // ADR 0307: a type
@@ -5371,7 +5236,9 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "id" | "void" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
         | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst"
         | "snd" => 1,
-        "the" | "const" | "cong" | "strIndex" => 2,
+        "abs" | "negate" => 1,
+        "the" | "const" | "cong" | "strIndex" | "minus" => 2,
+        op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,
         _ => return None,
     })

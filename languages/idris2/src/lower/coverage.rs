@@ -60,6 +60,19 @@ fn fixes_index(f: &FnType) -> bool {
         .all(|a| matches!(a, Ty::Var(v) if seen.insert(v.clone())))
 }
 
+/// The words of the number before that of `words`, which is not zero.
+fn predecessor(words: &[u64]) -> Vec<u64> {
+    let mut words = words.to_vec();
+    for w in &mut words {
+        let borrow = *w == 0;
+        *w = w.wrapping_sub(1);
+        if !borrow {
+            break;
+        }
+    }
+    words
+}
+
 impl LowerCtx {
     fn siblings(&self, ctor: &str) -> Option<Vec<Sibling>> {
         let t = &self.tables;
@@ -111,11 +124,18 @@ impl LowerCtx {
         }
         if rows.iter().any(|r| matches!(r[0], Pat::Succ(_))) {
             let zero = self.cover(split(&|p| {
-                (is_any(p) || matches!(p, Pat::Int(0))).then(Vec::new)
+                (is_any(p)
+                    || matches!(p, Pat::BigInt { words, .. } if words.iter().all(|w| *w == 0)))
+                .then(Vec::new)
             }));
             let above = self.cover(split(&|p| match p {
                 Pat::Succ(p) => Some(vec![(**p).clone()]),
-                Pat::Int(n) if *n > 0 => Some(vec![Pat::Int(n - 1)]),
+                Pat::BigInt { neg: false, words } if words.iter().any(|w| *w != 0) => {
+                    Some(vec![Pat::BigInt {
+                        neg: false,
+                        words: predecessor(words),
+                    }])
+                }
                 p if is_any(p) => Some(vec![Pat::Wild]),
                 _ => None,
             }));

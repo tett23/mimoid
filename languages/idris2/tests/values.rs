@@ -814,19 +814,19 @@ main = do
 fn what_has_no_lowering_for_its_type_is_an_error() {
     for (decls, body, expected) in [
         (
-            "twice : Num a => a -> a\ntwice x = x + x\n",
+            "twice : a -> a\ntwice x = x + x\n",
             "printLn (twice (the Double 1.5))",
             "4:13: `+` is not supported for the type variable `a`",
         ),
         (
             "",
             "printLn ([1, 2] ++ [3])",
-            "`++` is not supported for `List Int`",
+            "`++` is not supported for `List Integer`",
         ),
         (
             "",
             "printLn (length (Just 1))",
-            "5:17: `length` is not supported for `Maybe Int`",
+            "5:17: `length` is not supported for `Maybe Integer`",
         ),
         (
             "f : a -> Nat\nf x = length x\n",
@@ -868,7 +868,7 @@ fn division_by_zero_stops_the_program() {
 
 #[test]
 fn a_module_of_the_standard_namespaces_stops_where_the_type_is_not_known() {
-    let lib = "module Data.Lib\n\nexport\ntwice : Num a => a -> a\ntwice x = x + x\n\nexport\none : Int\none = 1\n";
+    let lib = "module Data.Lib\n\nexport\ntwice : a -> a\ntwice x = x + x\n\nexport\none : Int\none = 1\n";
     let main = |e: &str| {
         format!(
             "module Main\n\nimport Data.Lib\n\nmain : IO ()\nmain = do\n  printLn one\n  printLn ({e})\n"

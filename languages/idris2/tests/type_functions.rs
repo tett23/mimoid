@@ -119,3 +119,26 @@ fn an_undecided_type_stays_an_error() {
         "8:11",
     );
 }
+
+#[test]
+fn the_argument_decides_the_type_of_the_other_arguments_and_the_result() {
+    assert_prints(
+        &with_int_or_char(
+            r#"value : (b : Bool) -> IntOrChar b
+value True = 65
+value False = 'A'
+
+next : (b : Bool) -> IntOrChar b -> IntOrChar b
+next True i = i + 1
+next False c = c
+
+main : IO ()
+main = do
+  printLn (value True)
+  printLn (value False)
+  printLn (next True 9223372036854775807)
+"#,
+        ),
+        "65\n'A'\n-9223372036854775808\n",
+    );
+}
