@@ -918,7 +918,7 @@ impl<'a> Reader<'a> {
         let label = if let Some(l) = node.child_rule("ArgLabel") {
             match label_of(l) {
                 ParamLabel::Plain => {
-                    text_of(l, "Lid").map_or(ParamLabel::Plain, |name| ParamLabel::Labelled(name))
+                    text_of(l, "Lid").map_or(ParamLabel::Plain, ParamLabel::Labelled)
                 }
                 label => label,
             }
