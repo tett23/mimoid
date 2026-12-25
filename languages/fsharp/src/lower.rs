@@ -341,6 +341,21 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
     out
 }
 
+/// Whether the file may make a lazy sequence: it names `seq`, or writes a range in braces. `Seq`
+/// makes the others, and the library makes one only for these.
+fn may_make_sequences(cst: &CstNode) -> bool {
+    let tokens = cst.collect_tokens();
+    let has = |text: &str| tokens.iter().any(|(_, t)| t.contains(text));
+    let names_one = |t: &str| ["seq", "Seq"].iter().any(|w| contains_ident(t, w));
+    tokens.iter().any(|(_, t)| names_one(t)) || has("..") && has("{")
+}
+
+/// The module without names in the environment of a program with `may_make_sequences`. No name of
+/// a program has a space.
+pub(crate) fn sequence_mark() -> ModulePath {
+    ModulePath(vec!["lazy sequences".to_owned()])
+}
+
 pub(crate) fn with_fsharp_core_env_for_chunks<'a>(
     user_env: &NameEnv,
     chunks: impl IntoIterator<Item = &'a str>,
@@ -583,6 +598,9 @@ pub fn collect_interface(
             input_index,
             &mut modules,
         );
+    }
+    if path != Path::new(FSCORE_PATH) && may_make_sequences(cst) {
+        modules.push(ModuleEntry::new(sequence_mark(), Vec::new()));
     }
     Ok(ModuleInterface {
         input_index,
