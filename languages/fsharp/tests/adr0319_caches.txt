@@ -1,0 +1,5 @@
+twice: <1><2><1><2> 6
+delay: made d<1>1 d<1>1 
+cache: <1>1 <2><3>6 6
+cache raises: 1 !x1 1 !x2 
+cache use: +a +b 1 1 2 ~b ~a 1 2 

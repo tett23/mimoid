@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, EXN, LIST, SEQ, STRING, argument_of, is_plain};
+use crate::typeck::{BIGINT, EXN, LIST, STRING, argument_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
@@ -50,7 +50,7 @@ pub(crate) use computation::has_only_elements;
 use computation::{Body, Builder, has_comprehension, is_use};
 use exceptions::{MATCH_FAILURE, raise};
 pub(crate) use exceptions::{exception_name, exception_type};
-use iterate::{Range, range_of};
+use iterate::range_of;
 pub(crate) use objects::class_path;
 pub(crate) use operators::{operator_name, prefix_name};
 use scopes::{FileNames, Meaning, Usage};
@@ -78,6 +78,7 @@ const TAG_EXCEPTION: u32 = 111;
 const TAG_DECLARED: u32 = 112;
 const TAG_DERIVED: u32 = 113;
 const TAG_DISPOSABLE: u32 = 114;
+const TAG_SEQ: u32 = 115;
 
 const FSHARP_CORE_SRC: &str = include_str!("../lib/FSharpCore.fs");
 
@@ -144,7 +145,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 pub(crate) const FSCORE_PATH: &str = "FSharpCore.fs";
 
 /// The modules of the embedded library.
-pub(crate) const CORE_CHUNKS: [&str; 16] = [
+pub(crate) const CORE_CHUNKS: [&str; 17] = [
     "__Errors",
     "Operators",
     "__Ref",
@@ -152,6 +153,7 @@ pub(crate) const CORE_CHUNKS: [&str; 16] = [
     "ValueOption",
     "Result",
     "__CoreList",
+    "__Sequence",
     "List",
     "Array",
     "Seq",
@@ -159,6 +161,19 @@ pub(crate) const CORE_CHUNKS: [&str; 16] = [
     "Map",
     "Set",
     "Printf",
+    "Async",
+    "Builders",
+];
+
+/// The modules that call the functions of `__CoreList` and `__Sequence`.
+const COLLECTION_CHUNKS: [&str; 9] = [
+    "__Sequence",
+    "List",
+    "Array",
+    "Seq",
+    "String",
+    "Map",
+    "Set",
     "Async",
     "Builders",
 ];
@@ -308,7 +323,6 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
     }
     if out.contains("Builders") {
         out.insert("Async");
-        out.insert("__CoreList");
     }
     if tokens.iter().any(|(_, t)| t.contains('@')) {
         out.insert("List");
@@ -321,11 +335,8 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
     if tokens.iter().any(|(_, t)| *t == "Length") || !cst.find_all("IndexArgs").is_empty() {
         out.insert("__CoreList");
     }
-    if ["List", "Array", "Seq", "String", "Map", "Set"]
-        .iter()
-        .any(|c| out.contains(c))
-    {
-        out.insert("__CoreList");
+    if COLLECTION_CHUNKS.iter().any(|c| out.contains(c)) {
+        out.extend(["__CoreList", "__Sequence"]);
     }
     out
 }
@@ -483,13 +494,9 @@ pub fn compile_fsharp_library(
     }
     if needed_chunks.contains("Builders") {
         needed_chunks.insert("Async");
-        needed_chunks.insert("__CoreList");
     }
-    if ["List", "Array", "Seq", "String", "Map", "Set"]
-        .iter()
-        .any(|c| needed_chunks.contains(c))
-    {
-        needed_chunks.insert("__CoreList");
+    if COLLECTION_CHUNKS.iter().any(|c| needed_chunks.contains(c)) {
+        needed_chunks.extend(["__CoreList", "__Sequence"]);
     }
     if needed_chunks.is_empty() {
         return Ok(mods);
@@ -1302,6 +1309,7 @@ impl LowerCtx {
         ctors.register_fixed("_Declared", TAG_DECLARED, 3);
         ctors.register_fixed("_Derived", TAG_DERIVED, 2);
         ctors.register_fixed("_Disposable", TAG_DISPOSABLE, 1);
+        ctors.register_fixed("_Seq", TAG_SEQ, 1);
 
         Self {
             ctors: Rc::new(RefCell::new(ctors)),
@@ -2914,7 +2922,9 @@ impl LowerCtx {
             return Err(unsupported_expression(la));
         }
         if keywords.iter().any(|k| is_use(k)) {
-            return self.lower_use(la, env, scope, tail_fn);
+            return self.lower_use(la, env, scope, tail_fn, |ctx, body, dispose, _| {
+                Ok(ctx.finally(body, || dispose.clone()))
+            });
         }
 
         let bindings = la.child_rules("Binding");
@@ -3264,23 +3274,11 @@ impl LowerCtx {
         if dots >= bounds.len() {
             return Err(unsupported_expression(node));
         }
-        match bounds[..] {
-            [e] => self.lower_or_expr(e, env, scope),
-            [first, last] => {
-                let first = self.lower_or_expr(first, env, scope)?;
-                let last = self.lower_or_expr(last, env, scope)?;
-                let step = None;
-                self.range(node, Range { first, step, last })
-            }
-            [first, step, last] => {
-                let first = self.lower_or_expr(first, env, scope)?;
-                let step = self.lower_or_expr(step, env, scope)?;
-                let last = self.lower_or_expr(last, env, scope)?;
-                let step = Some(step);
-                self.range(node, Range { first, step, last })
-            }
-            _ => Err(unsupported_expression(node)),
+        if let [e] = bounds[..] {
+            return self.lower_or_expr(e, env, scope);
         }
+        let range = self.lower_range(node, env, scope)?;
+        self.sequence_of_range(node, range)
     }
 
     fn lower_or_expr(
@@ -3748,26 +3746,9 @@ impl LowerCtx {
                     .ok_or_else(|| unsupported_expression(fe))?;
                 // The operands come before the body, whose variables they do not see.
                 let range = range_of(over).filter(|_| !env.contains_key("seq"));
-                let bounds = range.map(|range| {
-                    let bounds = range.child_rules("OrExpr").into_iter();
-                    let bounds: Result<Vec<_>, _> =
-                        bounds.map(|e| self.lower_or_expr(e, env, scope)).collect();
-                    bounds
-                });
-                let range = match bounds.transpose()?.map(<[TypedExpr; 3]>::try_from) {
-                    None => None,
-                    Some(Ok([first, step, last])) => {
-                        let step = Some(step);
-                        Some(Range { first, step, last })
-                    }
-                    Some(Err(bounds)) => match <[TypedExpr; 2]>::try_from(bounds) {
-                        Ok([first, last]) => {
-                            let step = None;
-                            Some(Range { first, step, last })
-                        }
-                        Err(_) => return Err(unsupported_expression(over)),
-                    },
-                };
+                let range = range
+                    .map(|range| self.lower_range(range, env, scope))
+                    .transpose()?;
                 let seq_t = match range {
                     None => Some(self.lower_block_at(over, env, scope)?),
                     Some(_) => None,
@@ -3940,25 +3921,6 @@ impl LowerCtx {
             .library_item(path[0], path[1])
             .ok_or_else(|| unresolved_at(node, &path.join(".")))?;
         Ok(self.apply_resolved(f, args))
-    }
-
-    /// The items of the collection `e` at `node` as a list, which a sequence and a set already
-    /// are. The items of a map are not pairs in F#.
-    fn list_of(&mut self, node: &CstNode, e: TypedExpr) -> Result<TypedExpr, String> {
-        if e.is_array {
-            return self.call_library(node, ["__CoreList", "ofArray"], vec![e]);
-        }
-        if e.is_string {
-            return self.call_library(node, ["__CoreList", "__textItems"], vec![e]);
-        }
-        match self.type_head(node).as_deref() {
-            Some(LIST | SEQ | "Set") => Ok(e),
-            Some(other) => {
-                let why = format!("unsupported collection of the type `{other}`");
-                Err(error_at(node, &why))
-            }
-            None => self.items_by_kind(node, e.expr),
-        }
     }
 
     /// `body` with the variables of `pats`, or `unmatched` when a value does not match its pattern.
@@ -5764,6 +5726,9 @@ impl LowerCtx {
             let dispose = self.dispose(&resource, String::new());
             let e = let_in(resource, value.expr.clone(), dispose);
             return Some(TypedExpr::scalar(e));
+        }
+        if let Some(e) = self.lower_sequence_primitive(name, args) {
+            return Some(e);
         }
         let a = |i: usize| args.get(i).map(|t| t.expr.clone()).unwrap_or_else(unit);
         Some(match (name, args.len()) {

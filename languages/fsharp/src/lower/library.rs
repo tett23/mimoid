@@ -157,12 +157,19 @@ impl LowerCtx {
             }
             (
                 _,
-                "sortBy" | "sortByDescending" | "sortInPlaceBy" | "minBy" | "maxBy" | "distinctBy",
+                "sortBy" | "sortByDescending" | "sortInPlaceBy" | "minBy" | "maxBy" | "distinctBy"
+                | "groupBy",
             ) => params
                 .first()
                 .map(|projection| signature(projection).1.clone()),
             _ => None,
         };
+        if let Some(key) = key.as_ref().filter(|key| self.has_two_equalities(key)) {
+            return Err(unsupported(&called, key));
+        }
+        if name == "groupBy" && !key.as_ref().is_some_and(is_determined) {
+            return Err(undetermined(&called));
+        }
         // The library compares the values of a type variable as integers.
         let Some(key) = key.filter(|key| is_determined(key) && self.needs_comparison(key)) else {
             return Ok(None);
@@ -233,7 +240,7 @@ impl LowerCtx {
         };
         let step = self.lift_closure(vec![total, item], next, &BTreeSet::from([f.clone()]));
         let fold = match module {
-            "Array" => qualified_symbol(&ModulePath::from_dotted("Array"), "fold"),
+            "Array" | "Seq" => qualified_symbol(&ModulePath::from_dotted(module), "fold"),
             _ => shared("fold"),
         };
         let body = app(fold, vec![step, zero, var(&items)]);
@@ -320,7 +327,7 @@ impl LowerCtx {
                 let is_equal = self.operate("=", value(&x), value(&f)).ok()?.expr;
                 let test = self.lift_closure(vec![x], is_equal, &captured);
                 let exists = match module {
-                    "List" | "Seq" => shared("exists"),
+                    "List" => shared("exists"),
                     _ => own("exists"),
                 };
                 app(exists, vec![test, var(&items)])
@@ -336,10 +343,10 @@ impl LowerCtx {
                     .choose_order("compare", &projected(first), &projected(second))?
                     .expr;
                 let order = self.lift_closure(vec![x, y], order, &captured);
-                let sort = match (is_array, name.contains("InPlace")) {
-                    (true, true) => own("sortInPlaceWith"),
-                    (true, false) => own("sortWith"),
-                    (false, _) => shared("sortWith"),
+                let sort = match (module, name.contains("InPlace")) {
+                    ("Array", true) => own("sortInPlaceWith"),
+                    ("Array" | "Seq", false) => own("sortWith"),
+                    _ => shared("sortWith"),
                 };
                 app(sort, vec![order, var(&items)])
             }
@@ -348,12 +355,12 @@ impl LowerCtx {
                 let is_better = self.operate(op, value(&y), value(&x)).ok()?.expr;
                 let better = if_else(is_better, var(&y), var(&x));
                 let better = self.lift_closure(vec![x, y], better, &captured);
-                let reduce = if is_array {
-                    own("reduce")
-                } else {
-                    shared("reduce")
+                let (reduce, items) = match module {
+                    "Array" => (own("reduce"), filled()),
+                    "Seq" => (own("reduce"), var(&items)),
+                    _ => (shared("reduce"), filled()),
                 };
-                app(reduce, vec![better, filled()])
+                app(reduce, vec![better, items])
             }
             "minBy" | "maxBy" => {
                 let op = if name == "minBy" { "<" } else { ">" };
@@ -362,7 +369,7 @@ impl LowerCtx {
                 let args = vec![is_better, var(&f), of_list(filled())];
                 app(shared("__bestWith"), args)
             }
-            "distinct" | "distinctBy" => {
+            "distinct" | "distinctBy" | "groupBy" => {
                 let is_equal = self.operate("=", value(&x), value(&y)).ok()?.expr;
                 // A `nan` is one item, although it is not equal to itself.
                 let is_equal = if [Ty::con(FLOAT), Ty::con(FLOAT32)].contains(key) {
@@ -379,12 +386,23 @@ impl LowerCtx {
                     let same = self.fresh.fresh("_same");
                     self.lift_closure(vec![same.clone()], var(same), &captured)
                 };
-                let args = vec![is_equal, projection, of_list(var(&items))];
-                let list = app(shared("__distinctWith"), args);
-                if is_array {
-                    app(shared("toArray"), vec![list])
-                } else {
-                    list
+                match module {
+                    "Seq" if name == "groupBy" => {
+                        app(own("__groupWith"), vec![is_equal, projection, var(&items)])
+                    }
+                    "Seq" => app(
+                        own("__distinctWith"),
+                        vec![is_equal, projection, var(&items)],
+                    ),
+                    _ => {
+                        let args = vec![is_equal, projection, of_list(var(&items))];
+                        let list = app(shared("__distinctWith"), args);
+                        if is_array {
+                            app(shared("toArray"), vec![list])
+                        } else {
+                            list
+                        }
+                    }
                 }
             }
             _ => return None,
