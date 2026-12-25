@@ -64,7 +64,7 @@ use types::*;
 
 use crate::TailCallMode;
 use crate::TargetTriple;
-use crate::builtins::{CtorInfo, ValType};
+use crate::builtins::{CtorInfo, REINTERPRET_BUILTIN, ValType};
 use crate::mcore::{
     CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
 };
