@@ -1135,6 +1135,13 @@ module __Sequence =
             stop ()
             __mimoid_throw e
     let __both first second = try first () finally second ()
+    /// The set `s` as a sequence, which .NET writes and compares as a set
+    let __ofSet s = __mimoid_seq_set (fun () -> __listStep s)
+    /// `s` as a sequence. A list may be a map, or a set when the type of `s` is not known.
+    let __ofUnknown s =
+        if __mimoid_kind s = 1 then
+            __mimoid_seq_unknown (fun () -> __listStep (__mimoid_cast s))
+        else __mimoid_cast s
     /// Read no further than this step.
     let __cancel step =
         match step with
@@ -1166,6 +1173,21 @@ module __Sequence =
     let toList s =
         if __mimoid_kind s = 1 then __mimoid_cast s
         else __CoreList.rev (fold (fun acc x -> x :: acc) [] s)
+    /// `write` with each of the first `count` items and the result so far, and then `close` with
+    /// the number of the items, which is -1 when there are more. `fail` gives the result when
+    /// reading throws.
+    let __show count write close fail acc s =
+        let rec go n acc step =
+            match __settle step with
+            | Item (x, rest, stop) ->
+                if n = count then
+                    stop ()
+                    close (0 - 1) acc
+                else
+                    let next = __guard stop (fun () -> write n x acc)
+                    go (n + 1) next (rest ())
+            | _ -> close n acc
+        try go 0 acc (__open s) with e -> fail e
     /// The items of the lists that `f` gives.
     let __collectToList f s =
         __CoreList.rev (fold (fun acc x -> fold (fun acc y -> y :: acc) acc (f x)) [] s)
@@ -1391,7 +1413,7 @@ module Array =
             go 1 (__mimoid_array_get arr 0)
     let toList arr = __CoreList.ofArray arr
     let ofList xs = __CoreList.toArray xs
-    let toSeq arr = __mimoid_cast arr
+    let toSeq arr = __Sequence.delay (fun () -> arr)
     let ofSeq s = __CoreList.toArray (__Sequence.toList s)
     let filter pred arr = __CoreList.toArray (__CoreList.filter pred (__CoreList.ofArray arr))
     let choose f arr = __CoreList.toArray (__CoreList.choose f (__CoreList.ofArray arr))
@@ -1543,13 +1565,13 @@ module Array =
     let max arr = reduce (fun a x -> if x > a then x else a) arr
 
 module Seq =
-    let empty = __mimoid_seq (fun () -> __Sequence.__end ())
+    let empty = __mimoid_seq_empty (fun () -> __Sequence.__end ())
     let singleton x = __mimoid_seq (fun () -> __Sequence.__item x (fun () -> __Sequence.__end ()))
     let delay f = __Sequence.delay f
     let toList s = __Sequence.toList s
     let toArray s = __CoreList.toArray (__Sequence.toList s)
     let ofList xs = __mimoid_cast xs
-    let ofArray arr = __mimoid_cast arr
+    let ofArray arr = delay (fun () -> arr)
     let readonly s = delay (fun () -> s)
     let cast s = delay (fun () -> s)
 
@@ -1823,7 +1845,7 @@ module Seq =
                 if eq own k then (own, x :: items) :: tl else (own, items) :: add k x tl
         delay (fun () ->
             let groups = fold (fun groups x -> add (proj x) x groups) [] s
-            __CoreList.map (fun (k, items) -> (k, __CoreList.rev items)) groups)
+            __CoreList.map (fun (k, items) -> (k, delay (fun () -> __CoreList.rev items))) groups)
     let groupBy proj s = __groupWith (fun a b -> a = b) proj s
 
     let initInfinite f =
@@ -2108,7 +2130,7 @@ module Map =
     let tryPick f m = __CoreList.tryPick (fun (k, v) -> f k v) m
     let toList m = m
     let ofList cmp pairs = __CoreList.fold (fun acc (k, v) -> add cmp k v acc) [] pairs
-    let toSeq m = m
+    let toSeq m = __Sequence.delay (fun () -> m)
     let ofSeq cmp pairs = ofList cmp (__Sequence.toList pairs)
     let toArray m = __CoreList.toArray m
     let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
@@ -2160,7 +2182,7 @@ module Set =
         | x :: _ -> x
     let toList s = s
     let ofList cmp xs = __CoreList.fold (fun acc x -> add cmp x acc) [] xs
-    let toSeq s = s
+    let toSeq s = __Sequence.__ofSet s
     let ofSeq cmp xs = ofList cmp (__Sequence.toList xs)
     let toArray s = __CoreList.toArray s
     let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)

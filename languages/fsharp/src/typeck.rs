@@ -113,6 +113,13 @@ pub(crate) fn tuple_items(ty: &Ty) -> Option<Vec<&Ty>> {
     matches!(head, Ty::Con(c) if c.starts_with('*')).then_some(args)
 }
 
+/// Whether a value of the type `from` is remembered not to be a list where a `seq` is needed: a set
+/// or a map, which are lists here, or a value of an unknown type.
+pub(crate) fn changes_to_sequence(from: &Ty, to: &Ty) -> bool {
+    to.head_con() == Some(SEQ)
+        && (*from == Ty::Undetermined || matches!(from.head_con(), Some("Set" | "Map")))
+}
+
 /// The argument of the type constructor `con` with one parameter.
 pub(crate) fn argument_of<'a>(ty: &'a Ty, con: &str) -> Option<&'a Ty> {
     match ty {
@@ -421,6 +428,11 @@ impl<'a> Infer<'a> {
             self.table.record_change(place_of(node), node, a, w.clone());
             return w;
         }
+        if changes_to_sequence(&a, &w) {
+            self.is_subtype(node, &w, &a);
+            self.table.record_change(node, a, w.clone());
+            return w;
+        }
         if a == Ty::Undetermined || w == Ty::Undetermined {
             return a;
         }
@@ -508,6 +520,20 @@ impl<'a> Infer<'a> {
         written: &[Ty],
         args: Option<(&CstNode, &CstNode)>,
     ) -> Ty {
+        let count = |list: &CstNode| {
+            let list = list.child_rule("TypeArgList");
+            list.map_or(0, |a| a.child_rules("TypeArg").len())
+        };
+        // The signatures of the library do not write the type parameters.
+        let only = match scheme.vars.as_slice() {
+            [v] if args.is_some_and(|(_, list)| count(list) == 1) => Some(Ty::var(v)),
+            _ => None,
+        };
+        let written = if written.is_empty() {
+            only.as_slice()
+        } else {
+            written
+        };
         if written.is_empty() {
             return scheme.instantiate(&mut self.s);
         }

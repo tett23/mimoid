@@ -164,7 +164,15 @@ impl LowerCtx {
                 .map(|projection| signature(projection).1.clone()),
             _ => None,
         };
-        if let Some(key) = key.as_ref().filter(|key| self.has_two_equalities(key)) {
+        let is_equality = ["contains", "distinct", "distinctBy", "groupBy"].contains(&name);
+        let is_undecided = |key: &&Ty| {
+            if is_equality {
+                self.has_two_equalities(key)
+            } else {
+                self.has_no_order(key)
+            }
+        };
+        if let Some(key) = key.as_ref().filter(is_undecided) {
             return Err(unsupported(&called, key));
         }
         if name == "groupBy" && !key.as_ref().is_some_and(is_determined) {

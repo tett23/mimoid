@@ -6,8 +6,8 @@ use super::syntax::{
 };
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
-    OPTION, REF, REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer,
-    is_lazy_create, of, tuple, tuple_items,
+    OPTION, REF, REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of,
+    changes_to_sequence, is_integer, is_lazy_create, of, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
@@ -16,7 +16,7 @@ use crate::lower::{
 use mimoid_lang_common::infer::{Change, place_of};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
-use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::types::{Ty, unify};
 use std::collections::BTreeMap;
 
 /// Where the items of a comprehension go.
@@ -27,6 +27,9 @@ enum Sink {
     /// The members of a builder of the type.
     Builder(Ty),
 }
+
+/// The type of the builder `seq`
+const SEQ_BUILDER: &str = "Builders.SeqBuilder";
 
 const FORMATS: [&str; 7] = [
     "printfn",
@@ -606,17 +609,18 @@ impl Infer<'_> {
         let f = self.expr(f, Expected::Hint(&probable));
         let object = Ty::con(OBJ);
         let (param, from) = (self.parameter(&f), self.s.shallow(a));
-        let is_object = self.s.shallow(&param) == object;
-        if is_object && from != object && !matches!(from, Ty::Meta(_)) {
+        let param = self.s.shallow(&param);
+        let is_object = param == object && from != object && !matches!(from, Ty::Meta(_));
+        if is_object || changes_to_sequence(&from, &param) {
             let start = &n.span.start;
             let change = Change {
                 line: start.line,
                 column: start.column,
                 from,
-                to: object.clone(),
+                to: param.clone(),
             };
             self.table.record_change_at(place, change);
-            self.table.record(place, object);
+            self.table.record(place, param);
         }
         self.apply_type(n, &f, std::slice::from_ref(a))
     }
@@ -1041,6 +1045,30 @@ impl Infer<'_> {
             })
     }
 
+    /// Take `obj` and `seq` from the arguments of the type that the context needs: the items of an
+    /// `obj list` become an `obj`, and so does the `1` of `Some 1` for an `obj option`.
+    fn want_arguments(&mut self, result: &Ty, expected: Expected) {
+        let Expected::Want(wanted) = expected else {
+            return;
+        };
+        let mut open = vec![(result.clone(), wanted.clone())];
+        while let Some((r, w)) = open.pop() {
+            let (r, w) = (self.s.shallow(&r), self.s.shallow(&w));
+            let ((head, own), (wanted_head, wanted)) = (r.spine(), w.spine());
+            if head != wanted_head || own.len() != wanted.len() {
+                continue;
+            }
+            for (o, w) in own.into_iter().zip(wanted) {
+                let (o, w) = (self.s.shallow(o), self.s.shallow(w));
+                if !matches!(o, Ty::Meta(_)) {
+                    open.push((o, w));
+                } else if matches!(w.head_con(), Some(OBJ | SEQ)) {
+                    let _ = unify(&mut self.s, &o, &w);
+                }
+            }
+        }
+    }
+
     /// The type of `f` applied to the expressions `args`.
     fn apply(&mut self, node: &CstNode, f: &Ty, args: &[&CstNode], expected: Expected) -> Ty {
         let mut doms = Vec::with_capacity(args.len());
@@ -1062,6 +1090,7 @@ impl Infer<'_> {
             };
         }
         self.hint_result(&result, expected);
+        self.want_arguments(&result, expected);
         let mut failed = false;
         for (i, arg) in args.iter().enumerate() {
             match doms.get(i) {
@@ -1294,12 +1323,9 @@ impl Infer<'_> {
             let Some(scheme) = self.value(r.symbol()).cloned() else {
                 return Some(Ty::Undetermined);
             };
-            // The signature of the library does not write the type parameters.
-            if path == ["unbox"]
-                && !self.names.is_defined("unbox")
-                && let Some(result) = args.and_then(|(_, list)| list.find_first("Type"))
-            {
-                return Some(Ty::arrow(Ty::con(OBJ), self.annotation(result)));
+            if path == ["seq"] && scheme.ty == Ty::con(SEQ_BUILDER) {
+                let of_items = of(SEQ, self.s.fresh());
+                return Some(Ty::arrow(of_items.clone(), of_items));
             }
             let written = self.written(r.symbol()).to_vec();
             let name = path.last().map_or("", String::as_str);
@@ -1733,13 +1759,7 @@ impl Infer<'_> {
         let item = self.s.fresh();
         let ty = of(con, item.clone());
         self.hint_result(&ty, expected);
-        // The items of an `obj list` become an `obj`.
-        if let Expected::Want(e) = expected
-            && let Some(wanted) = argument_of(&self.s.shallow(e), con)
-            && self.s.shallow(wanted) == Ty::con(OBJ)
-        {
-            self.same(n, &item, &Ty::con(OBJ));
-        }
+        self.want_arguments(&ty, expected);
         let items = n.child_rule("BlockAt");
         if let Some(b) = items.filter(|b| has_only_elements(b)) {
             for e in b.child_rules("SeqItem") {
@@ -1896,12 +1916,17 @@ impl Infer<'_> {
     /// `builder { ... }`: the type that the members of the builder give (`seq` makes a
     /// sequence of its items).
     fn computation(&mut self, head: &CstNode, body: &CstNode) -> Ty {
-        let builder = self.expr(head, Expected::Nothing);
+        let mut builder = self.expr(head, Expected::Nothing);
+        // `seq` is a function too.
+        if head.collect_text().trim() == "seq" && matches!(builder, Ty::Pi { .. }) {
+            builder = Ty::con(SEQ_BUILDER);
+            self.record(head, &builder);
+        }
         let items = body
             .child_rule("BlockAt")
             .map(|b| b.child_rules("SeqItem"))
             .unwrap_or_default();
-        let is_seq = matches!(self.s.shallow(&builder), Ty::Con(c) if c == "Builders.SeqBuilder");
+        let is_seq = matches!(self.s.shallow(&builder), Ty::Con(c) if c == SEQ_BUILDER);
         if is_seq {
             let item = self.s.fresh();
             let sink = Sink::Items {
