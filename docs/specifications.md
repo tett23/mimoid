@@ -1809,6 +1809,11 @@ Koka の `mask` は、処理の無い効果（`div`、`ndet`、`console`、`allo
 `float64` の `%` は、NaN の並びを除いて、全ての値で C の `fmod` と同じ値を返す。
 型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
 `e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
+`local-var` 型の引数は、局所の `var` と同じに、セルとして読み書きする（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。
+構造体の値への呼び出し `s(k = 3)` は、`s` を一度だけ計算し、書いた欄だけが違う新しい値を作る。
+構築子が一つの型ごとに、値と全ての欄を受ける `<型>/@copy` を作り、省いた欄の既定の値を元の値の欄にする。
+`ref` の欄は、写しと元が同じ `ref` を指す。
+名前の無い引数での呼び出しは、エラー ``a value of type `<型>` is not a function`` にする。
 16 進の浮動小数点数リテラルは、有限の値なら Koka 3.2.9 と同じビット列になる（[ADR 0227](adr/0227-round-hexadecimal-float-literals-once.md)）。
 桁を集めた整数が `2^63` より小さければ最も近い値に丸め、`2^63` 以上なら 53 ビットより下を切り捨て、`2^e` を掛けた結果が非正規化数なら、もう一度最も近い値に丸める。
 `0x1.8` のように `p` は省ける。範囲を超える値は、エラーにせず無限大にする。
