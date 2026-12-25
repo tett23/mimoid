@@ -572,6 +572,8 @@ pub enum ResolvedDict {
     Call {
         symbol: String,
         is_val: bool,
+        /// The type arguments of the `given`.
+        types: BTreeMap<String, Ty>,
         args: Vec<ResolvedDict>,
     },
     NotGivenDummy,
@@ -722,11 +724,14 @@ pub fn resolve_implicit(
                 }
             }
             if ok {
+                let solved = |t: &Ty| infer::replace_metas(&s.apply(t), &Ty::Undetermined);
+                let types = vmap.iter().map(|(p, t)| (p.clone(), solved(t)));
                 tier_hits.push((
                     specificity_score(&cand.result_ty),
                     ResolvedDict::Call {
                         symbol: cand.symbol.clone(),
                         is_val: cand.is_val && cand.context.is_empty(),
+                        types: types.collect(),
                         args: premise_args,
                     },
                     cand.symbol.clone(),
