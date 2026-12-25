@@ -776,6 +776,41 @@ LT
 }
 
 #[test]
+fn length_follows_the_type_of_its_operand() {
+    assert_prints(
+        r####"module Main
+
+Ints : Type
+Ints = List Int
+
+count : List a -> Nat
+count xs = length xs
+
+size : String -> Nat
+size s = length s
+
+main : IO ()
+main = do
+  printLn (length (the (List Int) []))
+  printLn (length [1])
+  printLn (length [1, 2, 3])
+  printLn (length ["ab", "c", "", "d"])
+  printLn (length "")
+  printLn (length "a")
+  printLn (length "hello")
+  printLn (length (the Ints [4, 5, 6]))
+  printLn (count [True])
+  printLn (size "abcd")
+  printLn (length $ unpack "xyz")
+  printLn (map length [[1], [], [1, 2, 3]])
+  printLn (map length ["", "abc"])
+  printLn (length [1] + length "abc")
+"####,
+        "0\n1\n3\n4\n0\n1\n5\n3\n1\n4\n3\n[1, 0, 3]\n[0, 3]\n4\n",
+    );
+}
+
+#[test]
 fn what_has_no_lowering_for_its_type_is_an_error() {
     for (decls, body, expected) in [
         (
@@ -789,6 +824,16 @@ fn what_has_no_lowering_for_its_type_is_an_error() {
             "`++` is not supported for `List Int`",
         ),
         ("", "printLn (reverse [1, 2])", "unresolved name `reverse`"),
+        (
+            "",
+            "printLn (length (Just 1))",
+            "5:17: `length` is not supported for `Maybe Int`",
+        ),
+        (
+            "f : a -> Nat\nf x = length x\n",
+            "printLn (f 1)",
+            "4:7: `length` is not supported for the type variable `a`",
+        ),
         ("", "printLn (sum [1, 2])", "unresolved name `sum`"),
         (
             "",
