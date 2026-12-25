@@ -34,6 +34,10 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         include_str!("../lib/scala/Numbers.scala"),
     ),
     (
+        "scala/Format.scala",
+        include_str!("../lib/scala/Format.scala"),
+    ),
+    (
         "scala/StringOrder.scala",
         include_str!("../lib/scala/StringOrder.scala"),
     ),
