@@ -17,9 +17,11 @@ use crate::lower::{
     module_path_from_path, needed_fsharp_core_chunks_for_cst, parse,
     with_fsharp_core_env_for_chunks,
 };
+use decls::is_private;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataType, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined, place_of,
+    DataType, Display, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined,
+    place_of,
 };
 use mimoid_lang_common::names::{ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
@@ -206,6 +208,9 @@ struct Infer<'a> {
     opens_generic_collections: bool,
     /// Whether the current declaration has the attribute `AllowNullLiteral`.
     allows_null: bool,
+    /// What the attributes of the current declaration and the modules around it say about the
+    /// texts of the types in it.
+    display: Display,
 }
 
 impl<'a> Infer<'a> {
@@ -224,6 +229,7 @@ impl<'a> Infer<'a> {
             failures: 0,
             opens_generic_collections: false,
             allows_null: false,
+            display: Display::default(),
         }
     }
 
@@ -540,6 +546,7 @@ fn infer_file(
         LowerCtx::new(module, input_index, Rc::new(env.clone())),
         known,
     );
+    infer.display.is_private = cst.find_all("NamedModule").into_iter().any(is_private);
     for scope in &scopes {
         infer.module(scope.path.clone(), &scope.decls);
     }
@@ -620,7 +627,12 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
             continue;
         };
         for f in &library {
-            library_data.extend(f.data.iter().map(|(k, v)| (k.clone(), v.clone())));
+            // `ToString` of the types of the library is not that of the types of a program.
+            library_data.extend(f.data.iter().map(|(k, v)| {
+                let mut data = v.clone();
+                data.display.has_own_text = true;
+                (k.clone(), data)
+            }));
         }
         let known = Known {
             inputs: &inputs,
@@ -635,6 +647,18 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
     }
     let mut data = library_data;
     data.extend(inputs.data);
+    // A signature file may hide the constructors of a type.
+    for (src, modules) in sources.iter().zip(&paths) {
+        for module in modules.iter().filter(|_| is_signature(src)) {
+            let within = format!("{}.", module.dotted());
+            for (_, data) in data
+                .iter_mut()
+                .filter(|(path, _)| path.starts_with(&within))
+            {
+                data.display.is_private = true;
+            }
+        }
+    }
     Inference { tables, data }
 }
 
