@@ -1,5 +1,5 @@
 -- Made by scripts/gen-vector.py from Data/Vector/vector.hs.in. Do not edit.
-{-# LANGUAGE BangPatterns, MagicHash, TypeFamilies, UnboxedTuples #-}
+{-# LANGUAGE BangPatterns, FlexibleContexts, MagicHash, RankNTypes, TypeFamilies, UnboxedTuples #-}
 -- `Data.Vector` with the names and the results of vector 0.13.2.0 (ADR 0206). The elements are
 -- not evaluated until they are used.
 module Data.Vector
@@ -17,38 +17,30 @@ module Data.Vector
   zipWith3, zipWith4, zipWith5, zipWith6, izipWith, izipWith3, izipWith4, izipWith5,
   izipWith6, zip, zip3, zip4, zip5, zip6, zipWithM, izipWithM, zipWithM_, izipWithM_,
   unzip, unzip3, unzip4, unzip5, unzip6, filter, ifilter, filterM, uniq, mapMaybe,
-  imapMaybe, mapMaybeM, imapMaybeM, catMaybes, takeWhile, dropWhile, partition,
+  imapMaybe, mapMaybeM, imapMaybeM, takeWhile, dropWhile, partition,
   unstablePartition, partitionWith, span, break, spanR, breakR, groupBy, group, elem,
   notElem, find, findIndex, findIndexR, findIndices, elemIndex, elemIndices, foldl, foldl1,
   foldl', foldl1', foldr, foldr1, foldr', foldr1', ifoldl, ifoldl', ifoldr, ifoldr',
   foldMap, foldMap', all, any, and, or, sum, product, maximum, maximumBy, maximumOn,
   minimum, minimumBy, minimumOn, minIndex, minIndexBy, maxIndex, maxIndexBy, foldM, ifoldM,
   foldM', ifoldM', fold1M, fold1M', foldM_, ifoldM_, foldM'_, ifoldM'_, fold1M_, fold1M'_,
-  sequence, sequence_, prescanl, prescanl', postscanl, postscanl', scanl, scanl', scanl1,
+  prescanl, prescanl', postscanl, postscanl', scanl, scanl', scanl1,
   scanl1', iscanl, iscanl', prescanr, prescanr', postscanr, postscanr', scanr, scanr',
-  scanr1, scanr1', iscanr, iscanr', eqBy, cmpBy, toList, fromList, fromListN
+  scanr1, scanr1', iscanr, iscanr', eqBy, cmpBy, toList, fromList, fromListN,
+  create, createT, modify, freeze, thaw, copy, unsafeFreeze, unsafeThaw, unsafeCopy,
+  catMaybes, sequence, sequence_
   ) where
 
 import qualified Control.Applicative as A
 import Control.Monad (MonadPlus (..), ap)
 import Control.Monad.Fix (MonadFix (..), fix)
+import Control.Monad.Primitive (PrimMonad (..), RealWorld, primitive_)
+import Control.Monad.ST (ST, runST)
 import Control.Monad.Zip (MonadZip (..))
 import qualified Data.Foldable as F
 import Data.Functor.Classes (Eq1 (..), Ord1 (..), Show1 (..))
-import GHC.Exts
-  ( Array#
-  , Int (..)
-  , MutableArray#
-  , RealWorld
-  , State#
-  , copyArray#
-  , indexArray#
-  , newArray#
-  , realWorld#
-  , unsafeFreezeArray#
-  , writeArray#
-  , (+#)
-  )
+import Data.Vector.Internal.Boxed
+import GHC.Exts (State#, realWorld#)
 import qualified GHC.IsList as L
 import Prelude hiding
   ( all, and, any, break, concat, concatMap, drop, dropWhile, elem, enumFromThenTo, enumFromTo
@@ -63,42 +55,7 @@ infixl 9 !, !?
 infixr 5 ++
 infix 4 `elem`, `notElem`
 
--- Storage ---------------------------------------------------------------------------
--- Only this section knows how the elements are kept. The rest builds a vector by writing its
--- elements in a loop, without a list in between.
-
--- The offset of the first element, the length and the elements.
-data Vector a = Vector !Int !Int (Array# a)
-
-data MVector s a = MVector !Int !Int (MutableArray# s a)
-
--- The length must not be negative.
-newM :: Int -> State# s -> (# State# s, MVector s a #)
-newM n@(I# n#) s = case newArray# n# (error "Data.Vector: uninitialised element") s of
-  (# s1, a #) -> (# s1, MVector 0 n a #)
-
-writeM :: MVector s a -> Int -> a -> State# s -> State# s
-writeM (MVector (I# o) _ a) (I# i) x s = writeArray# a (o +# i) x s
-{-# INLINE writeM #-}
-
-freezeM :: MVector s a -> State# s -> (# State# s, Vector a #)
-freezeM (MVector o n a) s = case unsafeFreezeArray# a s of
-  (# s1, b #) -> (# s1, Vector o n b #)
-
--- Writes all elements of the vector from the index `i` of the mutable one.
-copyM :: MVector s a -> Int -> Vector a -> State# s -> State# s
-copyM (MVector (I# o) _ a) (I# i) (Vector (I# p) (I# n) b) s = copyArray# b p a (o +# i) n s
-
--- The element is taken now, but not evaluated.
-at :: Vector a -> Int -> (# a #)
-at (Vector (I# o) _ a) (I# i) = indexArray# a (o +# i)
-{-# INLINE at #-}
-
-length :: Vector a -> Int
-length (Vector _ n _) = n
-
-unsafeSlice :: Int -> Int -> Vector a -> Vector a
-unsafeSlice i n (Vector o _ a) = Vector (o + i) n a
+-- Loops that write a new vector, without a list in between ------------------------------------
 
 -- The vector of length `n` that `fill` writes.
 build :: Int -> (MVector RealWorld a -> State# RealWorld -> State# RealWorld) -> Vector a
@@ -1100,6 +1057,40 @@ fromListN n xs = buildMax n (fill 0 xs)
       | otherwise = case ys of
           y : r -> case writeM m i y s of s1 -> fill (i + 1) r m s1
           [] -> (# s, i #)
+
+-- Mutable vectors ----------------------------------------------------------------------------------------
+
+create :: (forall s. ST s (MVector s a)) -> Vector a
+create act = runST (act >>= unsafeFreeze)
+
+createT :: Traversable f => (forall s. ST s (f (MVector s a))) -> f (Vector a)
+createT act = runST (act >>= P.mapM unsafeFreeze)
+
+modify :: (forall s. MVector s a -> ST s ()) -> Vector a -> Vector a
+modify act v = runST (thaw v >>= \m -> act m >> unsafeFreeze m)
+
+freeze :: PrimMonad m => MVector (PrimState m) a -> m (Vector a)
+freeze m = primitive (\s -> case newM (lengthM m) s of
+  (# s1, c #) -> case moveM c m s1 of s2 -> freezeM c s2)
+
+thaw :: PrimMonad m => Vector a -> m (MVector (PrimState m) a)
+thaw v = primitive (\s -> case newM (length v) s of
+  (# s1, m #) -> case copyM m 0 v s1 of s2 -> (# s2, m #))
+
+copy :: PrimMonad m => MVector (PrimState m) a -> Vector a -> m ()
+copy m v
+  | lengthM m /= length v = error "length mismatch"
+  | otherwise = primitive_ (copyM m 0 v)
+
+-- The result shares the elements.
+unsafeFreeze :: PrimMonad m => MVector (PrimState m) a -> m (Vector a)
+unsafeFreeze m = primitive (freezeM m)
+
+unsafeThaw :: PrimMonad m => Vector a -> m (MVector (PrimState m) a)
+unsafeThaw v = primitive (thawM v)
+
+unsafeCopy :: PrimMonad m => MVector (PrimState m) a -> Vector a -> m ()
+unsafeCopy = copy
 
 -- Instances --------------------------------------------------------------------------------------------
 
