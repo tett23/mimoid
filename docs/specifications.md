@@ -637,11 +637,21 @@ GHC は関数の引数の中の関数の引数（`(a -> Int) -> Int`）に現れ
 | `-X<名前>` | `extensions` の、パスを省いた要素 | 渡した全てのソースに当てる |
 | `--extensions-for <パス>=<名前>[,<名前>...]` | `extensions` の、パスを書いた要素 | そのファイルか、そのディレクトリの下のファイルに当てる |
 | `-D<名前>[=<値>]` | `cpp_defines` | `CPP` を有効にした全てのソースで、CPP の名前を定義する。値を省くと `1` で、同じ名前は後のものを使う |
+| `--package <名前>=<版>` | `packages` | その名前と版の cabal のパッケージの、`Paths_<名前>` のモジュールを使えるようにする。繰り返して書ける |
 
 一つのソースには、当たる要素のうち、パスが最も長い一つだけを使う。
 パスは渡された文字列のまま、`.` を除いたコンポーネントごとに比べ、絶対パスと相対パスを直して比べることはしない。
 同じパスの要素が二つあると、エラーにする。
 標準のライブラリのモジュールは、自分のプラグマだけに従う。
+
+cabal が作るモジュール `Paths_<名前>` は、`--package` で渡した名前と版から、import されたときだけ作る（[ADR 0215](adr/0215-add-data-version-and-paths-modules.md)）。
+モジュールの名前では、パッケージの名前の `-` を `_` に替える。
+名前は、英字を一つは含む ASCII の英数字の並びを `-` でつないだもの、版は、9 桁までで余分な先頭の `0` の無い整数を `.` でつないだものとし、ほかの形と、同じ名前の重なりはエラーにする。
+同じ名前のモジュールを、渡したソースか `external_symbols` が持つときは、そちらを使う。
+公開する名前は、cabal の作るものと同じである。
+`getDataDir` など `get` で始まる関数は、`<名前>_datadir` などの環境変数の値を返す。
+cabal と違い、mimoid にはインストール先が無いので、環境変数が無いときは `isDoesNotExistError` の例外になる。
+パスの区切りは、どの対象でも `/` である。
 
 有効な拡張は、次の順に決める。
 
@@ -1002,6 +1012,7 @@ ASCII の文字は、表を読まずに答える。
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
 | `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
 | `Data.Complex` | base 4.20.2.0 のソースから作り、公開の名前を全て持つ（[ADR 0217](adr/0217-add-haskell-data-complex.md)）。式は GHC と同じで、三角関数や対数を通る値は、最後の桁が GHC と違うことがある。`Read`、`Read1`、`Data`、`Generic`、`Generic1` のインスタンスは無い。`NFData` のインスタンスは `Control.DeepSeq.Complex` にある。 |
+| `Data.Version` | base 4.20.2.0 のソースから作る（[ADR 0215](adr/0215-add-data-version-and-paths-modules.md)）。`parseVersion` と、`Read`、`Generic`、`IsList` のインスタンスは無い。 |
 | `Control.Category`、`Control.Arrow`、`Data.Bool`、`Data.Eq`、`Text.Show` | base 4.20 と同じ公開の名前を持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。`Arrow` は `Category` を上位のクラスに持つ。関数、`Kleisli`、`ArrowMonad` と、`Control.Applicative` の `WrappedMonad`、`WrappedArrow` は、base と同じインスタンスを持つ（[ADR 0214](adr/0214-add-the-remaining-base-instances-and-ghc-clock.md)）。`Generic`、`Generic1`、`Data` のインスタンスは無い。`Alternative IO` の `<\|>` は、`IOException` だけを捕まえて次の動作へ進む。`empty` は `user error (mzero)` を投げる。 |
 | `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
 | `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、中間表現のバイト列、開始の位置、長さの三つを評価済みで持つ構築子 `BytesSlice` で、作った後に書き換えない。`take`、`drop`、`splitAt`、`stripPrefix`、`break`、`split` などはバイト列を共有し、`copy` は使う部分だけの新しいバイト列を作る。長さが 0 の切り出しは、元のバイト列を残さない。`BytesSlice` と、書き込み先のバイト列の型 `Bytes` は、標準ライブラリだけが使える。`BS` のパターンは、開始の位置を足した番地と長さを見せる。`BS` の式は、管理された番地ではバイト列を共有し、C の番地では中身を写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用いる（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |

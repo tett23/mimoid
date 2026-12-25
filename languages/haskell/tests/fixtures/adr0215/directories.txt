@@ -1,0 +1,60 @@
+== /tmp/dd
+Version {versionBranch = [0,1,0,0], versionTags = []}
+0.1.0.0
+/b
+/l
+/y
+/tmp/dd
+/x
+/s
+/tmp/dd/d.txt
+/tmp/dd
+/tmp/dd/a/b.txt
+== /tmp/dd/
+Version {versionBranch = [0,1,0,0], versionTags = []}
+0.1.0.0
+/b
+/l
+/y
+/tmp/dd/
+/x
+/s
+/tmp/dd/d.txt
+/tmp/dd/
+/tmp/dd/a/b.txt
+== 
+Version {versionBranch = [0,1,0,0], versionTags = []}
+0.1.0.0
+/b
+/l
+/y
+
+/x
+/s
+d.txt
+
+a/b.txt
+== .
+Version {versionBranch = [0,1,0,0], versionTags = []}
+0.1.0.0
+/b
+/l
+/y
+.
+/x
+/s
+d.txt
+
+a/b.txt
+== /
+Version {versionBranch = [0,1,0,0], versionTags = []}
+0.1.0.0
+/b
+/l
+/y
+/
+/x
+/s
+/d.txt
+/
+/a/b.txt
