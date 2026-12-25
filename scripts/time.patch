@@ -1,0 +1,445 @@
+--- a/Data/Fixed.hs
++++ b/Data/Fixed.hs
+@@ -7,3 +7,2 @@
+ {-# LANGUAGE ScopedTypeVariables #-}
+-{-# LANGUAGE PolyKinds #-}
+ {-# LANGUAGE FlexibleInstances #-}
+@@ -27,7 +26,5 @@
+ 
+-import GHC.Internal.Data.Data
+-import GHC.Internal.TypeLits (KnownNat, natVal)
+-import GHC.Internal.Read
+-import GHC.Internal.Text.ParserCombinators.ReadPrec
+-import GHC.Internal.Text.Read.Lex
++import GHC.Read
++import Text.ParserCombinators.ReadPrec
++import Text.Read.Lex
+ import Data.Typeable
+@@ -48,25 +45,13 @@
+ 
+-newtype Fixed (a :: k) = MkFixed Integer
+-        deriving ( Eq
+-                 , Ord
+-                 )
++newtype Fixed a = MkFixed Integer
+ 
+-tyFixed :: DataType
+-tyFixed = mkDataType "Data.Fixed.Fixed" [conMkFixed]
++instance Eq (Fixed a) where
++    MkFixed a == MkFixed b = a == b
+ 
+-conMkFixed :: Constr
+-conMkFixed = mkConstr tyFixed "MkFixed" [] Prefix
++instance Ord (Fixed a) where
++    compare (MkFixed a) (MkFixed b) = compare a b
+ 
+-instance (Typeable k,Typeable a) => Data (Fixed (a :: k)) where
+-    gfoldl k z (MkFixed a) = k (z MkFixed) a
+-    gunfold k z _ = k (z MkFixed)
+-    dataTypeOf _ = tyFixed
+-    toConstr _ = conMkFixed
+-
+-class HasResolution (a :: k) where
++class HasResolution a where
+     resolution :: p a -> Integer
+ 
+-instance KnownNat n => HasResolution n where
+-    resolution _ = natVal (Proxy :: Proxy n)
+-
+ withType :: (Proxy a -> f a) -> f a
+--- a/Data/Time/Calendar/CalendarDiffDays.hs
++++ b/Data/Time/Calendar/CalendarDiffDays.hs
+@@ -11,3 +11,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ 
+@@ -19,6 +19,3 @@
+         ( Eq
+-        ,
+-          Data
+-        ,
+-          Typeable
++        , Typeable
+         )
+--- a/Data/Time/Calendar/Days.hs
++++ b/Data/Time/Calendar/Days.hs
+@@ -20,3 +20,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Ix
+@@ -26,3 +26,3 @@
+     }
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/Calendar/Month.hs
++++ b/Data/Time/Calendar/Month.hs
+@@ -17,3 +17,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -26,3 +26,3 @@
+ 
+-newtype Month = MkMonth Integer deriving (Eq, Ord, Data, Typeable)
++newtype Month = MkMonth Integer deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/Calendar/Quarter.hs
++++ b/Data/Time/Calendar/Quarter.hs
+@@ -20,3 +20,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -30,3 +30,3 @@
+ 
+-data QuarterOfYear = Q1 | Q2 | Q3 | Q4 deriving (Eq, Ord, Data, Typeable, Read, Show, Ix)
++data QuarterOfYear = Q1 | Q2 | Q3 | Q4 deriving (Eq, Ord, Typeable, Read, Show, Ix)
+ 
+@@ -54,3 +54,3 @@
+ 
+-newtype Quarter = MkQuarter Integer deriving (Eq, Ord, Data, Typeable)
++newtype Quarter = MkQuarter Integer deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/Calendar/Week.hs
++++ b/Data/Time/Calendar/Week.hs
+@@ -17,3 +17,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -30,3 +30,3 @@
+     | Sunday
+-    deriving (Eq, Show, Read, Data, Typeable, Ord, Ix)
++    deriving (Eq, Show, Read, Typeable, Ord, Ix)
+ 
+--- a/Data/Time/Clock.hs
++++ b/Data/Time/Clock.hs
+@@ -12,4 +12,2 @@
+     module Data.Time.Clock.Internal.UTCDiff,
+-    getCurrentTime,
+-    getTime_resolution,
+ ) where
+@@ -18,3 +16,2 @@
+ import Data.Time.Clock.Internal.NominalDiffTime
+-import Data.Time.Clock.Internal.SystemTime
+ import Data.Time.Clock.Internal.UTCDiff
+@@ -22,3 +19,2 @@
+ import Data.Time.Clock.Internal.UniversalTime
+-import Data.Time.Clock.POSIX
+ import Data.Time.Format.Parse ()
+--- a/Data/Time/Clock/Internal/AbsoluteTime.hs
++++ b/Data/Time/Clock/Internal/AbsoluteTime.hs
+@@ -15,3 +15,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Time.Calendar.Days
+@@ -21,3 +21,3 @@
+     = MkAbsoluteTime DiffTime
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/Clock/Internal/DiffTime.hs
++++ b/Data/Time/Clock/Internal/DiffTime.hs
+@@ -14,3 +14,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -22,3 +22,3 @@
+     = MkDiffTime Pico
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+@@ -80,6 +80 @@
+ diffTimeToPicoseconds (MkDiffTime (MkFixed x)) = x
+-
+-{-# RULES
+-"realToFrac/DiffTime->Pico" realToFrac = \(MkDiffTime ps) -> ps
+-"realToFrac/Pico->DiffTime" realToFrac = MkDiffTime
+-    #-}
+--- a/Data/Time/Clock/Internal/NominalDiffTime.hs
++++ b/Data/Time/Clock/Internal/NominalDiffTime.hs
+@@ -14,3 +14,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -22,3 +22,3 @@
+     = MkNominalDiffTime Pico
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+@@ -79,15 +79,2 @@
+ 
+-{-# RULES
+-"realToFrac/DiffTime->NominalDiffTime"
+-    realToFrac =
+-        \dt -> MkNominalDiffTime (realToFrac dt)
+-"realToFrac/NominalDiffTime->DiffTime"
+-    realToFrac =
+-        \(MkNominalDiffTime ps) -> realToFrac ps
+-"realToFrac/NominalDiffTime->Pico"
+-    realToFrac =
+-        \(MkNominalDiffTime ps) -> ps
+-"realToFrac/Pico->NominalDiffTime" realToFrac = MkNominalDiffTime
+-    #-}
+-
+ nominalDay :: NominalDiffTime
+--- a/Data/Time/Clock/Internal/SystemTime.hs
++++ b/Data/Time/Clock/Internal/SystemTime.hs
+@@ -8,5 +8,2 @@
+     SystemTime (..),
+-    getSystemTime,
+-    getTime_resolution,
+-    getTAISystemTime,
+ ) where
+@@ -14,10 +11,6 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Int (Int64)
+-import Data.Time.Clock.Internal.DiffTime
+ import Data.Word
+ 
+-import Data.Time.Clock.Internal.CTimeval
+-import Foreign.C.Types (CLong(..))
+-
+ data SystemTime = MkSystemTime
+@@ -26,3 +19,3 @@
+     }
+-    deriving (Eq, Ord, Show, Data, Typeable)
++    deriving (Eq, Ord, Show, Typeable)
+ 
+@@ -30,15 +23 @@
+     rnf a = a `seq` ()
+-
+-getSystemTime :: IO SystemTime
+-
+-getTime_resolution :: DiffTime
+-
+-getTAISystemTime :: Maybe (DiffTime, IO SystemTime)
+-
+-getSystemTime = do
+-    MkCTimeval (CLong s) (CLong us) <- getCTimeval
+-    return (MkSystemTime (fromIntegral s) (fromIntegral us * 1000))
+-
+-getTime_resolution = 1E-6
+-
+-getTAISystemTime = Nothing
+--- a/Data/Time/Clock/Internal/UniversalTime.hs
++++ b/Data/Time/Clock/Internal/UniversalTime.hs
+@@ -12,3 +12,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ 
+@@ -17,3 +17,3 @@
+     }
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/Clock/Internal/UTCTime.hs
++++ b/Data/Time/Clock/Internal/UTCTime.hs
+@@ -12,3 +12,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Time.Calendar.Days
+@@ -20,3 +20,3 @@
+     }
+-    deriving (Data, Typeable)
++    deriving (Typeable)
+ 
+--- a/Data/Time/Clock/POSIX.hs
++++ b/Data/Time/Clock/POSIX.hs
+@@ -11,4 +11,2 @@
+     utcTimeToPOSIXSeconds,
+-    getPOSIXTime,
+-    getCurrentTime,
+     systemToPOSIXTime,
+@@ -33,7 +31 @@
+ systemToPOSIXTime (MkSystemTime s ns) = (fromIntegral s) + (fromIntegral ns) * 1E-9
+-
+-getPOSIXTime :: IO POSIXTime
+-getPOSIXTime = fmap systemToPOSIXTime getSystemTime
+-
+-getCurrentTime :: IO UTCTime
+-getCurrentTime = systemToUTCTime `fmap` getSystemTime
+--- a/Data/Time/Clock/System.hs
++++ b/Data/Time/Clock/System.hs
+@@ -10,3 +10,2 @@
+     truncateSystemTimeLeapSecond,
+-    getSystemTime,
+     systemToUTCTime,
+--- a/Data/Time/Clock/TAI.hs
++++ b/Data/Time/Clock/TAI.hs
+@@ -14,3 +14,2 @@
+     taiToUTCTime,
+-    taiClock,
+ ) where
+@@ -22,4 +21,2 @@
+ import Data.Time.Clock.Internal.AbsoluteTime
+-import Data.Time.Clock.Internal.SystemTime
+-import Data.Time.Clock.System
+ import Data.Time.LocalTime
+@@ -59,4 +56 @@
+     in stable $ ModifiedJulianDay $ div' (diffAbsoluteTime abstime taiEpoch) 86400
+-
+-taiClock :: Maybe (DiffTime, IO AbsoluteTime)
+-taiClock = fmap (fmap (fmap systemToTAITime)) getTAISystemTime
+--- a/Data/Time/LocalTime.hs
++++ b/Data/Time/LocalTime.hs
+@@ -13,4 +13,2 @@
+     utc,
+-    getTimeZone,
+-    getCurrentTimeZone,
+     module Data.Time.LocalTime.Internal.TimeOfDay,
+--- a/Data/Time/LocalTime/Internal/CalendarDiffTime.hs
++++ b/Data/Time/LocalTime/Internal/CalendarDiffTime.hs
+@@ -11,3 +11,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -22,6 +22,3 @@
+         ( Eq
+-        ,
+-          Data
+-        ,
+-          Typeable
++        , Typeable
+         )
+--- a/Data/Time/LocalTime/Internal/LocalTime.hs
++++ b/Data/Time/LocalTime/Internal/LocalTime.hs
+@@ -19,3 +19,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Time.Calendar.Days
+@@ -33,3 +33,3 @@
+     }
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/LocalTime/Internal/TimeOfDay.hs
++++ b/Data/Time/LocalTime/Internal/TimeOfDay.hs
+@@ -24,3 +24,3 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Fixed
+@@ -36,3 +36,3 @@
+     }
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+--- a/Data/Time/LocalTime/Internal/TimeZone.hs
++++ b/Data/Time/LocalTime/Internal/TimeZone.hs
+@@ -4,3 +4,2 @@
+ 
+-{-# LANGUAGE ForeignFunctionInterface #-}
+ {-# LANGUAGE Safe #-}
+@@ -15,4 +14,2 @@
+     utc,
+-    getTimeZone,
+-    getCurrentTimeZone,
+ ) where
+@@ -20,9 +17,4 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Time.Calendar.Private
+-import Data.Time.Clock.Internal.UTCTime
+-import Data.Time.Clock.POSIX
+-import Data.Time.Clock.System
+-import Foreign
+-import Foreign.C
+ 
+@@ -33,3 +25,3 @@
+     }
+-    deriving (Eq, Ord, Data, Typeable)
++    deriving (Eq, Ord, Typeable)
+ 
+@@ -70,46 +62 @@
+ utc = TimeZone 0 False "UTC"
+-
+-{-# CFILES cbits/HsTime.c #-}
+-foreign import ccall unsafe "HsTime.h get_current_timezone_seconds"
+-    get_current_timezone_seconds ::
+-        CTime -> Ptr CInt -> Ptr CString -> IO CLong
+-
+-getTimeZoneCTime :: CTime -> IO TimeZone
+-getTimeZoneCTime ctime =
+-    with
+-        0
+-        ( \pdst ->
+-            with
+-                nullPtr
+-                ( \pcname -> do
+-                    secs <- get_current_timezone_seconds ctime pdst pcname
+-                    case secs of
+-                        0x80000000 -> fail "localtime_r failed"
+-                        _ -> do
+-                            dst <- peek pdst
+-                            cname <- peek pcname
+-                            name <- peekCString cname
+-                            return (TimeZone (div (fromIntegral secs) 60) (dst == 1) name)
+-                )
+-        )
+-
+-toCTime :: Int64 -> IO CTime
+-toCTime t = let
+-    tt = fromIntegral t
+-    t' = fromIntegral tt
+-    in if t' == t
+-        then return $ CTime tt
+-        else fail "Data.Time.LocalTime.Internal.TimeZone.toCTime: Overflow"
+-
+-getTimeZoneSystem :: SystemTime -> IO TimeZone
+-getTimeZoneSystem t = do
+-    ctime <- toCTime $ systemSeconds t
+-    getTimeZoneCTime ctime
+-
+-getTimeZone :: UTCTime -> IO TimeZone
+-getTimeZone t = do
+-    ctime <- toCTime $ floor $ utcTimeToPOSIXSeconds t
+-    getTimeZoneCTime ctime
+-
+-getCurrentTimeZone :: IO TimeZone
+-getCurrentTimeZone = getSystemTime >>= getTimeZoneSystem
+--- a/Data/Time/LocalTime/Internal/ZonedTime.hs
++++ b/Data/Time/LocalTime/Internal/ZonedTime.hs
+@@ -12,4 +12,2 @@
+     zonedTimeToUTC,
+-    getZonedTime,
+-    utcToLocalZonedTime,
+ ) where
+@@ -17,5 +15,4 @@
+ import Control.DeepSeq
+-import Data.Data
++import Data.Typeable (Typeable)
+ import Data.Time.Clock.Internal.UTCTime
+-import Data.Time.Clock.POSIX
+ import Data.Time.LocalTime.Internal.LocalTime
+@@ -27,3 +24,3 @@
+     }
+-    deriving (Data, Typeable)
++    deriving (Typeable)
+ 
+@@ -43,12 +40 @@
+     show t = show (utcToZonedTime utc t)
+-
+-getZonedTime :: IO ZonedTime
+-getZonedTime = do
+-    t <- getCurrentTime
+-    zone <- getTimeZone t
+-    return (utcToZonedTime zone t)
+-
+-utcToLocalZonedTime :: UTCTime -> IO ZonedTime
+-utcToLocalZonedTime t = do
+-    zone <- getTimeZone t
+-    return (utcToZonedTime zone t)

@@ -11,3 +11,4 @@
 | `B.drop 1` の繰り返しの伸び | 4 万バイトに対する、8 万バイトの CPU 時間の比（倍、5 回の中央値） | <= | 2.5 | `bin/adr0198-drop-ratio` | [ADR 0198 A4](adr/0198-complete-haskell-text-and-bytestring.md) |
 | Haskell の `print 1` の mcor の大きさ | `main = print 1` の `--emit mcor` の出力の大きさ（バイト）。上限は、変更の前の 13690 の 1.01 倍 | <= | 13826 | `bin/haskell-print-mcor-bytes` | [ADR 0200 A4](adr/0200-add-nonempty-and-foldable1.md) |
 | `Data.Vector` の `map` と `foldl'` の命令数 | 1000 要素の列を作り、`map` し、`foldl'` することを 50 回繰り返す命令数の、リストに対する比（倍） | <= | 1.6 | `bin/adr0206-ratio list` | [ADR 0206 A4](adr/0206-add-haskell-data-vector.md) |
+| `Data.Time.Calendar` を使うプログラムのコンパイルの CPU 時間 | `main = print 1` に対する、CPU 時間の比（倍、5 回の中央値） | <= | 2 | `bin/adr0202-calendar-ratio` | [ADR 0202 A4](adr/0202-add-haskell-data-time-and-data-fixed.md) |
