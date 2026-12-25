@@ -22,6 +22,7 @@ fn expressions_without_a_lowering_are_errors() {
     let cases = [
         ("let f () = §lazy 1", "lazy 1"),
         ("let f (x: bool) = §assert x", "assert x"),
+        ("let f () = §\"a\"B", "\"a\"B"),
         ("let f (x: int) = §fixed x", "fixed x"),
         ("let f x = §match! x with y -> y", "match! x with y -> y"),
         ("let f x = §<@ x @>", "<@ x @>"),
@@ -105,4 +106,15 @@ fn an_index_and_a_length_need_a_known_collection() {
         "let f (xs: int list) = xs§.[0]",
         "unsupported index of a value that is not an array or a string",
     );
+}
+
+#[test]
+fn a_conversion_to_float_without_a_lowering_is_an_error() {
+    for (line, ty) in [
+        ("let f () = §float \"1.5\"", "string"),
+        ("let f () = §float 1UL", "uint64"),
+    ] {
+        let expected = format!("unsupported operator `float` for the type `{ty}`");
+        assert_error(line, &expected);
+    }
 }

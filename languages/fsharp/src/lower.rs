@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{LIST, SEQ, argument_of, core_of, is_plain};
+use crate::typeck::{CHAR, LIST, SEQ, argument_of, core_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
@@ -4049,6 +4049,16 @@ impl LowerCtx {
         }
         if joined == "float" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
+            // The conversion of the machine takes an integer with a sign.
+            let converts = |ty: &Ty| {
+                let size = self.integer_size(ty);
+                a.is_float
+                    || *ty == Ty::con(CHAR)
+                    || size.is_some_and(|(bits, signed)| signed || bits < 64)
+            };
+            if let Some(ty) = a.ty.as_ref().filter(|ty| !converts(ty)) {
+                return Err(operators::unsupported("float", ty));
+            }
             return Ok(TypedExpr::float(if a.is_float {
                 a.expr
             } else {
@@ -5535,7 +5545,11 @@ fn lower_const(c: &CstNode) -> Result<TypedExpr, String> {
             .unwrap_or(0))));
     }
     if let Some(tok) = find_first_token_kind(c, "StringLit") {
-        let s = tok.text.strip_suffix('B').unwrap_or(&tok.text);
+        let s = tok.text.as_str();
+        // `"a"B` is an array of bytes.
+        if s.ends_with('B') {
+            return Err(unsupported_expression(c));
+        }
         let decoded = if let Some(inner) = s
             .strip_prefix("\"\"\"")
             .and_then(|x| x.strip_suffix("\"\"\""))
