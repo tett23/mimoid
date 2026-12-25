@@ -2,8 +2,8 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, REF, RESULT, SEQ,
-    STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, REF,
+    RESULT, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
 use crate::lower::{
     find_first_token_kind, is_array_form, is_list_form, is_unit_form, only_child_rule,

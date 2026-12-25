@@ -13,8 +13,8 @@ use super::{
     TAG_VALUE_SOME, TypedExpr,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, STRING, UNIT, VALUE_OPTION,
-    argument_of, is_integer, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, STRING, UNIT,
+    VALUE_OPTION, argument_of, is_integer, tuple,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::exact;
