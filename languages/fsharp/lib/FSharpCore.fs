@@ -787,6 +787,26 @@ module __CoreList =
                 let k = proj x
                 if contains k seen then go seen acc tl else go (k :: seen) (x :: acc) tl
         go [] [] xs
+    /// `distinctBy proj xs` where `eq` compares the keys. Only the lowering calls it.
+    let __distinctWith eq proj xs =
+        let rec go seen acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl ->
+                let k = proj x
+                if exists (fun y -> eq y k) seen then go seen acc tl else go (k :: seen) (x :: acc) tl
+        go [] [] xs
+    /// The first item of `xs` whose key is not worse than those after it, where `better a b` tells
+    /// whether the key `a` is better than the key `b`. Only the lowering calls it.
+    let __bestWith better proj xs =
+        match xs with
+        | [] -> __mimoid_throw "List.minBy: empty list"
+        | x :: tl ->
+            let (best, _) =
+                fold (fun (bx, bk) y ->
+                    let yk = proj y
+                    if better yk bk then (y, yk) else (bx, bk)) (x, proj x) tl
+            best
     let rec sortWith cmp xs =
         let rec insert x sorted =
             match sorted with

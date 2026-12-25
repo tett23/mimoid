@@ -266,6 +266,22 @@ impl<'a> Infer<'a> {
         t
     }
 
+    /// The default of a number in `wanted` is not its type when a part of the type `actual` of the
+    /// value is not known: the unknown part may be the number.
+    fn drop_defaults(&mut self, wanted: &Ty, actual: &Ty) {
+        if self.restricted.is_empty() {
+            return;
+        }
+        let s = &self.s;
+        let mut unknown = Vec::new();
+        free_metas(s, wanted, &mut unknown);
+        if unknown.is_empty() || !s.apply(actual).has_undetermined() {
+            return;
+        }
+        self.restricted
+            .retain(|(t, _)| !matches!(s.shallow(t), Ty::Meta(m) if unknown.contains(&m)));
+    }
+
     /// Unify two types. The types that do not unify stay as they are.
     fn same(&mut self, node: &CstNode, a: &Ty, b: &Ty) -> bool {
         let ok = unify(&mut self.s, a, b).is_ok();
@@ -337,6 +353,7 @@ impl<'a> Infer<'a> {
 
     /// The type of the expression `node` of the type `actual` where `wanted` is needed.
     fn convert(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> Ty {
+        self.drop_defaults(wanted, actual);
         let (w, a) = (self.s.shallow(wanted), self.s.shallow(actual));
         if a == Ty::Undetermined || w == Ty::Undetermined {
             return a;
