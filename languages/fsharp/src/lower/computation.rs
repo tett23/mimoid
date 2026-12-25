@@ -1,8 +1,8 @@
 //! Computation expressions: `builder { ... }` is calls of the members of the builder (F#
 //! specification, 6.3.10). A list or an array with items like `for` is a computation expression
-//! with the builder of `seq`.
+//! with a builder of lists, whose members compute the items at once.
 
-use super::iterate::Range;
+use super::iterate::{Range, range_of};
 use super::{
     Binding, LowerCtx, Pat, TypedExpr, error_at, incomplete_match, is_array_form, is_list_form,
     only_child_rule, tuple_ctor_for_len, unsupported_expression, with_caught,
@@ -32,8 +32,10 @@ pub(super) struct Builder {
 /// Where a builder is defined.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
-    /// The builder of `seq` in the embedded library, whose sequences are lists.
+    /// The builder of `seq`, whose items are computed when they are read.
     Sequence,
+    /// The builder of a list or an array.
+    List,
     /// Another builder of the embedded library.
     Library,
     Inputs,
@@ -108,11 +110,23 @@ impl LowerCtx {
         };
         let source = if is_library("SeqBuilder") {
             Source::Sequence
+        } else if is_library("__ListBuilder") {
+            Source::List
         } else if is_library("AsyncBuilder") {
             Source::Library
         } else {
             Source::Inputs
         };
+        // The operands of `seq { first .. last }` are computed when the sequence is made.
+        if source == Source::Sequence
+            && let [item] = items
+            && is_plain(item)
+            && let core = core_of(item)
+            && core.kind == "RangeExpr"
+            && core.has_token("..")
+        {
+            return self.lower_range_expr(core, env, scope);
+        }
         let mut b = Builder {
             var: self.fresh.fresh("_ce_b"),
             type_name: builder.type_name,
@@ -244,9 +258,8 @@ impl LowerCtx {
             return self.call_member(b, "Zero", Vec::new());
         };
         if let Some(la) = item.child_rule("LetAt") {
-            // A sequence of the library is computed at once, so its `use` is that of a block.
             let is_use = la.child_rules("LetKw").iter().any(|k| is_use(k));
-            if is_use && b.source != Source::Sequence {
+            if is_use && !matches!(b.source, Source::Sequence | Source::List) {
                 return Err(unsupported_expression(la));
             }
             let rest = match item.child_rule("BlockAt") {
@@ -261,6 +274,16 @@ impl LowerCtx {
                 return self.lower_bind(b, la, rest, env, scope);
             }
             let tail = Body::Items(b.clone(), rest);
+            if is_use && b.source == Source::Sequence {
+                let tail = |ctx: &mut Self, env: &_, scope: &_| {
+                    Ok(TypedExpr::scalar(ctx.lower_body(&tail, env, scope)?))
+                };
+                let e = self.lower_use(la, env, scope, tail, |ctx, body, dispose, scope| {
+                    let [body, dispose] = [body, dispose].map(|e| ctx.thunk(e, scope));
+                    ctx.call_member(b, "TryFinally", vec![body, dispose])
+                })?;
+                return Ok(e.expr);
+            }
             let e = self.lower_let_at(
                 la,
                 env,
@@ -301,8 +324,8 @@ impl LowerCtx {
         if let Some(keyword) = item.child_rule("YieldKw") {
             let keyword = keyword.collect_text();
             let mut value = self.lower_typed_expr(e, env, scope)?;
-            if keyword.trim() == "yield!" && b.source == Source::Sequence {
-                value = self.list_of(e, value)?;
+            if keyword.trim() == "yield!" && matches!(b.source, Source::Sequence | Source::List) {
+                value = self.collection(e, value)?;
             }
             let member = match keyword.trim() {
                 "return" => "Return",
@@ -324,14 +347,16 @@ impl LowerCtx {
             return self.combine(b, first, rest, env, scope);
         }
         let is_range = core.kind == "RangeExpr" && core.has_token("..");
-        if is_range && !(b.is_implicit && b.source == Source::Sequence) {
-            return Err(unsupported_expression(core));
-        }
-        let value = self.lower_typed_expr(e, env, scope)?.expr;
         if is_range {
-            let first = self.call_member(b, "YieldFrom", vec![value])?;
+            if !b.is_implicit || !matches!(b.source, Source::Sequence | Source::List) {
+                return Err(unsupported_expression(core));
+            }
+            let range = self.lower_range(core, env, scope)?;
+            let value = self.items_of(b, core, range)?;
+            let first = self.call_member(b, "YieldFrom", vec![value.expr])?;
             return self.combine(b, first, rest, env, scope);
         }
+        let value = self.lower_typed_expr(e, env, scope)?.expr;
         let is_statement = !b.is_implicit
             || self
                 .is_unit(e)
@@ -502,25 +527,37 @@ impl LowerCtx {
             Body::of_block(block, Some(b))
         };
         let over = if let Some(over) = node.child_rule("BlockAt") {
-            let value = self.lower_block_at(over, env, scope)?;
-            // The members of the library take a list. The type that a member of the inputs
-            // takes is not known here.
-            if b.source == Source::Inputs && (value.is_array || value.is_string) {
-                return Err(unsupported());
+            match range_of(over).filter(|_| !env.contains_key("seq")) {
+                Some(range) => {
+                    let operands = self.lower_range(range, env, scope)?;
+                    self.items_of(b, range, operands)?
+                }
+                None => {
+                    let value = self.lower_block_at(over, env, scope)?;
+                    self.collection(over, value)?
+                }
             }
-            self.list_of(over, value)?
         } else if let [first, last] = node.child_rules("TypedExpr")[..]
             && node.has_token("to")
         {
             let first = self.lower_typed_expr(first, env, scope)?;
             let last = self.lower_typed_expr(last, env, scope)?;
             let step = None;
-            self.range(node, Range { first, step, last })?
+            self.items_of(b, node, Range { first, step, last })?
         } else {
             return Err(unsupported());
         };
         let f = self.lower_function(pattern, &body, env, scope)?;
         self.call_member(b, "For", vec![over.expr, f])
+    }
+
+    /// The items of the range at `node`, which only the builder of a list needs at once.
+    fn items_of(&mut self, b: &Builder, node: &CstNode, range: Range) -> Result<TypedExpr, String> {
+        if b.source == Source::List {
+            self.range(node, range)
+        } else {
+            self.sequence_of_range(node, range)
+        }
     }
 
     /// `let! pattern = value` and the items `rest`.
@@ -554,7 +591,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let builder = self.call_library(node, ["Builders", "seq"], Vec::new())?;
+        let builder = self.call_library(node, ["Builders", "__list"], Vec::new())?;
         let items = items.child_rules("SeqItem");
         let list = self.lower_computation(builder, node, &items, env, scope)?;
         if !is_array_form(node) {
@@ -613,7 +650,7 @@ pub(crate) fn has_only_elements(items: &CstNode) -> bool {
     })
 }
 
-/// Whether `node` has a list or an array that is computed with the builder of `seq`.
+/// Whether `node` has a list or an array that is computed with a builder.
 pub(super) fn has_comprehension(node: &CstNode) -> bool {
     let is_list = node.kind == "AtomCore" && (is_list_form(node) || is_array_form(node));
     let items = node.child_rule("BlockAt").filter(|_| is_list);

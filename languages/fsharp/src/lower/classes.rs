@@ -423,7 +423,8 @@ impl LowerCtx {
         let_in(&result, guarded, let_in(done, last(), var(&result)))
     }
 
-    /// `use x = e` and the rest of its block, which `tail` lowers.
+    /// `use x = e` and the rest of its block, which `tail` lowers. `guard` makes the expression that
+    /// computes the rest and then disposes of the value with its second argument.
     pub(super) fn lower_use(
         &mut self,
         la: &CstNode,
@@ -434,6 +435,12 @@ impl LowerCtx {
             &BTreeMap<String, Binding>,
             &BTreeSet<String>,
         ) -> Result<TypedExpr, String>,
+        guard: impl FnOnce(
+            &mut Self,
+            FrontendExpr,
+            FrontendExpr,
+            &BTreeSet<String>,
+        ) -> Result<FrontendExpr, String>,
     ) -> Result<TypedExpr, String> {
         let [binding] = la.child_rules("Binding")[..] else {
             return Err(unsupported_expression(la));
@@ -465,7 +472,7 @@ impl LowerCtx {
         let mut body = tail(self, &env, &scope)?;
         let place = self.place_text(block);
         let dispose = self.dispose(&value, place);
-        let guarded = self.finally(body.expr, || dispose.clone());
+        let guarded = guard(self, body.expr, dispose, &scope)?;
         body.expr = let_in(value, resource.expr, guarded);
         Ok(body)
     }

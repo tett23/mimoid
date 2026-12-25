@@ -1,0 +1,31 @@
+map2 short long: a1 b1 [2] a end ~a b2 ~b 
+map2 long short: a1 b1 [2] a2 b end ~b ~a 
+map2 same: a1 b1 [2] a end ~a b end ~b 
+zip short long: a1 b1 [1] a end ~a b2 ~b 
+zip long short: a1 b1 [1] a2 b end ~b ~a 
+zip same: a1 b1 [1] a end ~a b end ~b 
+map2 stopped: a1 b1 [2] ~a ~b 
+zip stopped: a1 b1 [1] ~a ~b 
+map2 first fails: b1 [2] ~a ~b !a
+zip first fails: b1 [1] ~a ~b !a
+map2 function fails: a1 b1 [1] a2 b2 ~a ~b !f
+zip delayed: f0 f0 1
+map2 delayed: f0 f0 1
+truncate stops: a1 [1] ~a 
+takeWhile stops: a1 [1] a2 ~a 
+pairwise stops: a1 a2 ~a 1 
+windowed stops: a1 a2 ~a 2 
+chunks stop: a1 a2 ~a 2 
+scan stops: a1 ~a 1 
+scan at first: 0 
+skip stops: a1 a2 ~a 2 
+skipWhile stops: a1 a2 ~a 2 
+while stops: a1 [1] ~a 
+with stops: a1 [1] ~a 
+handler: [1] ~a h1 [1] h end ~h 
+distinct stops: a1 [1] a2 [2] ~a 
+sort reads: a1 a2 a end ~a [1] 
+groups read: a1 a2 a3 a end ~a 1 
+comprehension: a1 b1 b end ~b a2 b1 b end ~b a end ~a [2] [3] 
+loop in loop: a1 b1 [2] b end ~b a2 b1 [3] b end ~b a end ~a 
+async: a1 [1] a2 [2] a end ~a 

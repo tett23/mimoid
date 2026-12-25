@@ -2570,7 +2570,7 @@ F# のパターンは、整数、真偽、文字、文字列、浮動小数点�
 
 コンピュテーション式の中の `if`、`match`、`for` は、その本体も項の並びとして下ろす。`yield` の無い式では、`unit` でない値の式を `Yield` にする。型が決まらない式は誤りにする。
 項に要るメンバーがビルダーに無ければ、`` the builder has no member `<メンバー>` for this use `` の誤りにする。`while` は `While`、`try` は `TryWith` と `TryFinally` のメンバーを使う。`use` の項は `seq` と内包だけで使え、`match!`、`use!`、`and!` の項は誤りにする。
-`[ ... ]` と `[| ... |]` は、項が要素だけでなければ、`seq` のコンピュテーション式と同じに下ろす。`[for x in xs -> e]`、`[if c then yield e]`、`[yield! xs]` などがこれに当たる。項が要素だけのときは、`unit` の要素とほかの型の要素が混じれば誤りにする。
+`[ ... ]` と `[| ... |]` は、項が要素だけでなければ、`seq` のコンピュテーション式と同じ書きかたの項として下ろし、その場で全ての項を計算する。`[for x in xs -> e]`、`[if c then yield e]`、`[yield! xs]` などがこれに当たる。項が要素だけのときは、`unit` の要素とほかの型の要素が混じれば誤りにする。
 
 F# の範囲 `a .. b` と `a .. s .. b` は、整数、`char`、`float`、`float32` で使える（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
 端と間隔は、書いた順に一度ずつ計算する。`for i in a .. b do` はリストを作らずに数える。端が型の最大値や最小値でも、数はあふれない。
@@ -2580,6 +2580,28 @@ F# の範囲 `a .. b` と `a .. s .. b` は、整数、`char`、`float`、`float
 
 `for` は、範囲、リスト、配列、文字列、`seq` を読む。文字列は UTF-16 の単位で読む。
 値の型が推論で決まらなければ、実行のときに値の種類を見分ける。どれでもない値では、`` <ファイル>:<行>:<列>: cannot iterate over this value `` を出し、失敗 `14` で止まる。
+
+F# の `seq` は、要素を読むときに、読んだ分だけ計算する（[ADR 0319](adr/0319-delay-fsharp-sequences.md) の段 1 まで）。
+リスト、配列、文字列は、`seq` を受け取る所にそのまま渡す。配列は、読むときの中身になる。
+`seq { ... }` と `Seq` の関数の結果は、構築子 `_Seq` の値で、読み始める関数を一つ持つ。二度読めば、中の計算も二度起きる。
+読む側は、一度に一つの要素を受け取り、最後まで読むか、途中でやめるときに後始末の関数を一度呼ぶ。後始末は、内側の `use` と `finally` から順に動く。
+要素を読む所で例外が起きれば、読む側に例外が届く前に、中の後始末を終える。二つの `seq` を並べて読む `Seq.zip` と `Seq.map2` では、例外を投げた側を先に後始末する。
+`seq { a .. b }` は、端と間隔を式の所で一度計算し、要素は読むときに一つずつ作る。
+自分を最後に `yield!` で呼ぶ `seq` は、段の数によらず、スタックを積まない。
+
+| `Seq` の関数 | 動き |
+| --- | --- |
+| `map`、`filter`、`take`、`collect` など、`seq` を返す関数 | 結果を読むときに、要るだけ元を読む |
+| `init`、`initInfinite` | 要素を使うまで、要素の関数を呼ばない。`length` では呼ばない |
+| `sort`、`sortBy`、`sortWith`、`rev`、`groupBy` | 結果の初めの要素を読むときに、元を全て読む |
+| `head`、`exists`、`tryFind`、`item` など | 答えが決まれば、読むのをやめる |
+| `length`、`fold`、`sum`、`toList` など | その場で最後まで読む |
+| `cache` | 読んだ要素を覚える。元が例外を投げれば、覚えた要素を捨て、次は元を初めから読む |
+
+`Seq.minBy`、`Seq.maxBy`、`Seq.average`、`Seq.countBy` は、まだ無い。
+`Seq` の関数が `seq` でない値を受け取れば、`cannot read this value as a sequence` を出し、失敗 `14` で止まる。
+`seq` を含む型の値の `%A`、`=`、`<>` と、`Seq.distinct` のように値を比べる関数は、誤りにする（段 2 で足す）。
+型の決まらない値の `=` は、値が `_Seq` か、`_Seq` を要素に持つリストなら、`` cannot compare a value of the type `seq` `` を出し、失敗 `14` で止まる。
 
 F# の `use x = e` は、その範囲の終わりで、`x` の `Dispose` を一度だけ呼ぶ（[ADR 0317](adr/0317-lower-fsharp-ranges-use-and-type-tests.md)）。
 `System.IDisposable` を `interface ... with` で実装したクラス、その子のクラス、`{ new System.IDisposable with ... }` の値に使える。`null` には何もしない。
