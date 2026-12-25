@@ -84,6 +84,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
   - クロージャにする式がプログラムにある。クロージャの `Perform` は呼んだ場所の `Handle` に届く必要があり、証拠ベクトルは作った場所のものしか渡せない。
 
   バウンス表現の関数の中で、一つのクロージャの呼び出しに来る関数のうち一つでもバウンス表現なら、来る関数の全てをバウンス表現にそろえる。名前で直接呼ばれる関数と `pub` の関数は元の形も残し、バウンス表現の包み `<名前>__eff_clo` を作る。`Handle` の外でバウンス表現の関数を呼ぶ式は、`__eff_unwrap` で値を取り出す（[ADR 0232](adr/0232-run-nested-effect-handlers-correctly.md)）。
+  クロージャの呼び出しに来る関数は、作った場所から次の道で運ばれるものを全て数える: 関数とクロージャの呼び出しの引数、戻り値、`Perform` の引数から節へ、`Resume` の値から `Perform` へ、`Throw` の値から `TryCatch` へ。
   バウンス表現に下げる関数の `Join` は、本体が再開するなら `Jump` の場所に展開し、再開しないなら関数に持ち上げる。
   一つの経路で 2 回以上 `Resume` するマルチショット継続は構造化エラーを返す。`Join` の本体の `Resume` は、そこへの `Jump` の所で数える。
   外部ホスト呼び出しは `FrontendExpr::HostCall` および `CoreExpr::HostCall` として代数的エフェクト `Perform` から分離し、`Handle` 降下後に `mssa.rs` が `host_effects` 表の宣言（`Purity` は `ReadOnlyEffect` または `MutOrHostEffect` のみ許可）と照合して `SsaInst::HostCall` へ変換する一方、`mssa.rs` へ到達した `CoreExpr::Perform` は未捕捉エフェクトエラー（`CompileErrorKind::UnhandledEffect`）として拒否する（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。

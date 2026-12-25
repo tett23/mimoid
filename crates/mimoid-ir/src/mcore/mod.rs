@@ -383,6 +383,15 @@ mod tests {
             collect_call_edges_for_closures(&f.body, &program.syms, fn_syms, &mut edges);
             fn_calls[fid] = edges;
         }
+        let transfers: Vec<(usize, ClosureTransfers)> = program
+            .funcs
+            .iter()
+            .map(|f| {
+                let fid = fn_syms.get(&f.name).expect("interned").as_usize();
+                (fid, ClosureTransfers::of(&f.body, &program.syms, fn_syms))
+            })
+            .collect();
+        let mut channels: BTreeMap<ClosureChannel, BitSet> = BTreeMap::new();
 
         let mut tmp_set = BitSet::with_bits(n);
         loop {
@@ -423,6 +432,31 @@ mod tests {
                         changed |= env_closures[fid].union_with(&t_ret_union);
                         changed |= flow_closures[fid].union_with(&t_ret_union);
                     }
+                }
+            }
+            for (fid, t) in &transfers {
+                let can_return = program
+                    .funcs
+                    .iter()
+                    .find(|f| fn_syms.get(&f.name).is_some_and(|i| i.as_usize() == *fid))
+                    .is_some_and(|f| !is_scalar_non_closure_expr(&f.body));
+                for (c, args) in &t.sends {
+                    let sent = args.closures(&flow_closures[*fid]);
+                    changed |= channels.entry(c.clone()).or_default().union_with(&sent);
+                }
+                for c in &t.receives {
+                    if let Some(sent) = channels.get(c) {
+                        changed |= env_closures[*fid].union_with(sent);
+                        changed |= flow_closures[*fid].union_with(sent);
+                        if can_return {
+                            changed |= ret_closures[*fid].union_with(sent);
+                        }
+                    }
+                }
+                let passed = t.call_args.closures(&flow_closures[*fid]);
+                for tid in env_closures[*fid].clone().iter() {
+                    changed |= env_closures[tid].union_with(&passed);
+                    changed |= flow_closures[tid].union_with(&passed);
                 }
             }
             if !changed {
