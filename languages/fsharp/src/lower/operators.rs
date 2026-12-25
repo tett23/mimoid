@@ -4,10 +4,11 @@
 
 use super::choose::library;
 use super::{
-    Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, promote_if_needed,
+    Binding, LowerCtx, Resolved, TypedExpr, error_at, make_con, number, promote_if_needed,
     tuple_ctor_for_len,
 };
-use crate::typeck::{CHAR, FLOAT, INT, STRING, is_integer};
+use crate::number::Number;
+use crate::typeck::{CHAR, FLOAT, STRING, core_of, integer_size, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{app, call_closure, int, prim};
 use mimoid_lang_common::peghs::CstNode;
@@ -80,6 +81,41 @@ impl LowerCtx {
             return self.call_operator(op_n, name, vec![l, r], env, scope);
         }
         self.operate(op, l, r).map_err(|why| error_at(op_n, &why))
+    }
+
+    /// `-n` for a number literal right after the sign, which is one literal: `-128y` is in the
+    /// range of its type, and `128y` is not.
+    pub(super) fn negative_constant(
+        op_n: &CstNode,
+        operand: &CstNode,
+    ) -> Option<Result<TypedExpr, String>> {
+        let constant = core_of(operand).child_rule("Const")?;
+        let start = op_n.span.start.offset;
+        if op_n.collect_text().trim() != "-" || start + 1 != constant.span.start.offset {
+            return None;
+        }
+        let text = format!("-{}", constant.collect_text().trim());
+        let value = Number::parse(&text)?.value();
+        Some(value.map(number).map_err(|why| error_at(op_n, &why)))
+    }
+
+    /// The operators `&&` and `||` choose whether the right operand is evaluated, so a
+    /// definition of the inputs cannot take their place.
+    pub(super) fn check_not_redefined(
+        &self,
+        op_n: &CstNode,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<(), String> {
+        let text = op_n.collect_text();
+        let op = text.trim();
+        let name = format!("({op})");
+        if env.contains_key(&name) || self.defines_operator(&name, op_n) {
+            return Err(error_at(
+                op_n,
+                &format!("unsupported redefinition of the operator `{op}`"),
+            ));
+        }
+        Ok(())
     }
 
     /// `op x` for the prefix operator at `op_n`.
@@ -249,23 +285,12 @@ impl LowerCtx {
         }
     }
 
-    /// The number of bits of the integers of the type `ty`, and whether they have a sign. The
-    /// values of an enumeration are of the type `int`.
+    /// The number of bits of the integers of the type `ty`, and whether they have a sign.
     fn integer_size(&self, ty: &Ty) -> Option<(u32, bool)> {
         let Ty::Con(con) = ty else {
             return None;
         };
-        match con.as_str() {
-            "sbyte" => Some((8, true)),
-            "byte" => Some((8, false)),
-            "int16" => Some((16, true)),
-            "uint16" => Some((16, false)),
-            INT | "enum" => Some((32, true)),
-            "uint32" => Some((32, false)),
-            "int64" | "nativeint" => Some((64, true)),
-            "uint64" | "unativeint" => Some((64, false)),
-            _ => self.is_enumeration(ty).then_some((32, true)),
-        }
+        integer_size(con).or_else(|| self.is_enumeration(ty).then_some((32, true)))
     }
 
     /// `l op r` for an operator on the bits of integers. The values of a type are in its range,

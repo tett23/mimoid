@@ -469,10 +469,11 @@ impl Infer<'_> {
             return Some(Ty::con(&p));
         }
         Some(match value {
-            LiteralValue::Int(_) => match self.value(&self.names.top_sym(path.last()?)) {
-                Some(s) => s.ty.clone(),
-                None => Ty::con(INT),
-            },
+            LiteralValue::Int(_) => self
+                .names
+                .resolve_name(path)
+                .and_then(|r| Some(self.value(r.symbol())?.ty.clone()))
+                .unwrap_or_else(|| Ty::con(INT)),
             LiteralValue::Bool(_) => Ty::con(BOOL),
             LiteralValue::Str(_) => Ty::con(STRING),
         })

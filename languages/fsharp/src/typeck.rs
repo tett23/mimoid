@@ -29,6 +29,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+pub(crate) use syntax::core_of;
+
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
 pub(crate) const STRING: &str = "string";
@@ -64,6 +66,22 @@ pub(crate) fn is_integer(ty: &Ty) -> bool {
     matches!(ty, Ty::Con(c) if INTEGERS.contains(&c.as_str()))
 }
 
+/// The number of bits of the integer type with the name `con`, and whether it has a sign. The
+/// values of an enumeration are of the type `int`.
+pub(crate) fn integer_size(con: &str) -> Option<(u32, bool)> {
+    Some(match con {
+        "sbyte" => (8, true),
+        "byte" => (8, false),
+        "int16" => (16, true),
+        "uint16" => (16, false),
+        INT | "enum" => (32, true),
+        "uint32" => (32, false),
+        "int64" | "nativeint" => (64, true),
+        "uint64" | "unativeint" => (64, false),
+        _ => return None,
+    })
+}
+
 /// The type of tuples of `items`.
 pub(crate) fn tuple(items: Vec<Ty>) -> Ty {
     Ty::apps(Ty::con(&format!("*{}", items.len())), items)
@@ -96,6 +114,8 @@ struct TypeDef {
     /// arguments. An overloaded member has an undetermined type.
     members: BTreeMap<String, Scheme>,
     base: Option<Ty>,
+    /// The type has the attribute `AllowNullLiteral`.
+    allows_null: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -183,6 +203,8 @@ struct Infer<'a> {
     failures: usize,
     /// Whether `List` is the class of .NET, not the list of F#.
     opens_generic_collections: bool,
+    /// Whether the current declaration has the attribute `AllowNullLiteral`.
+    allows_null: bool,
 }
 
 impl<'a> Infer<'a> {
@@ -200,6 +222,7 @@ impl<'a> Infer<'a> {
             causes: Vec::new(),
             failures: 0,
             opens_generic_collections: false,
+            allows_null: false,
         }
     }
 
