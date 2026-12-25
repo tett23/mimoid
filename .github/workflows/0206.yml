@@ -1,0 +1,55 @@
+name: ADR 0206 probe
+on: push
+permissions:
+  contents: read
+jobs:
+  vector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Format and lint
+        if: ${{ !cancelled() }}
+        run: |
+          cargo +stable fmt --manifest-path languages/haskell/Cargo.toml -- --check
+          cargo +stable clippy --locked --manifest-path languages/haskell/Cargo.toml --test adr0206 -- -D warnings
+      - name: Tests of ADR 0206
+        if: ${{ !cancelled() }}
+        run: cargo +stable test --locked --no-fail-fast --manifest-path languages/haskell/Cargo.toml --test adr0206
+      - name: Differences in laziness, one line per function
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo +stable build --locked --manifest-path languages/haskell/Cargo.toml --bin mimoid-hs
+          B=$PWD/languages/haskell/target/debug/mimoid-hs
+          [ -x "$B" ] || B=$(find . -path '*debug/mimoid-hs' -type f | head -1)
+          F=languages/haskell/tests/fixtures/vector
+          for n in laziness boxed-is-lazy; do
+            mkdir -p "p/$n"
+            awk -v n="@@$n" '/^@@/ { on = ($0 == n); next } on' $F/boxed.txt > "p/$n/Main.hs"
+            awk -v n="@@$n" '/^@@/ { on = ($0 == n); next } on' $F/boxed.expected > "p/$n/expected"
+            "$B" "p/$n/Main.hs" -o "p/$n/main"
+            rc=0; timeout 60 "p/$n/main" > "p/$n/out" 2> "p/$n/err" || rc=$?; echo "RESULT $n rc=$rc"
+            head -3 "p/$n/err"
+            diff "p/$n/expected" "p/$n/out" || true
+          done
+      - name: A4 and A5, instructions
+        if: ${{ !cancelled() }}
+        run: |
+          echo "RESULT A4 $(sh bin/adr0206-ratio list 2>&1 | tail -2 | tr '\n' ' ')"
+          echo "RESULT A5 $(sh bin/adr0206-ratio index 2>&1 | tail -2 | tr '\n' ' ')"
