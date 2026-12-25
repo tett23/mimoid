@@ -24,8 +24,9 @@ fn insts(value: E) -> Vec<SsaInst> {
     );
     let core = lower_frontend_core(&module(vec![entry(body)])).expect("core");
     let (core, mut stats) = optimize_core_program_profiled(core, true, None);
-    let ssa = lower_to_ssa_with_options(&core, true, &mut stats, None, LowerToSsaOptions::default())
-        .expect("SSA");
+    let ssa =
+        lower_to_ssa_with_options(&core, true, &mut stats, None, LowerToSsaOptions::default())
+            .expect("SSA");
     ssa.funcs
         .iter()
         .flat_map(|f| &f.blocks)
