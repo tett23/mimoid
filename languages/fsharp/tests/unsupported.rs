@@ -67,10 +67,6 @@ fn members_without_a_lowering_are_errors() {
             "§static let x = 1\n  member _.X = x",
             "a static `let` or `do`",
         ),
-        (
-            "§static member val X = 0 with get, set",
-            "a property with its own storage",
-        ),
         ("§abstract F: int -> int", "an abstract member of a class"),
         (
             "§override _.Equals(other) = true",

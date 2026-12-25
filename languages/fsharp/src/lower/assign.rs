@@ -70,6 +70,11 @@ struct Slot {
 /// A place whose receivers and indexes are computed. They are variables.
 enum Place {
     Cell(String),
+    /// A value of a module, by the functions that read and write it.
+    Value {
+        get: String,
+        set: String,
+    },
     Element {
         array: String,
         index: String,
@@ -86,6 +91,17 @@ enum Place {
         receiver: String,
         func: String,
     },
+}
+
+/// The path `base.a.b` of names, unless one of `postfixes` is another postfix.
+fn static_path(base: String, postfixes: &[&CstNode]) -> Option<Vec<String>> {
+    let mut path = vec![base];
+    for postfix in postfixes {
+        if postfix.child_rule("TypeArgsAdj").is_none() {
+            path.push(dot_target_name(postfix.child_rule("DotTarget")?));
+        }
+    }
+    Some(path)
 }
 
 /// The variables that a place needs, in the order in which they are computed.
@@ -368,12 +384,9 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let at = core_of(target);
-        if at.kind == "AtomCore"
-            && let Some(name) = atomic_base_ident(at)
-            && let Some(cell) = self.variable_cell(&name, env)
-        {
+        if let Some(place) = self.named_place(at, &at.child_rules("PostFix"), env) {
             let value = self.lower_assign_expr(value, env, scope)?.expr;
-            let written = prim(PrimOp::RefSet, vec![cell, value]);
+            let written = self.write_place(target, &place, value);
             return Ok(TypedExpr::scalar(written));
         }
         let postfixes = at.child_rules("PostFix");
@@ -401,12 +414,32 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(let_all(computed, write)))
     }
 
-    /// The cell of the variable `name`.
-    fn variable_cell(&self, name: &str, env: &BTreeMap<String, Binding>) -> Option<FrontendExpr> {
-        match env.get(name) {
-            Some(Binding::MutCell { cell, .. }) => Some(var(cell)),
-            _ => None,
+    /// The place that the name of a variable is: a local one, or a value of a module when `at`
+    /// with `postfixes` is a path to it.
+    fn named_place(
+        &self,
+        at: &CstNode,
+        postfixes: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+    ) -> Option<Place> {
+        let core = if at.kind == "AtomCore" {
+            at
+        } else {
+            at.child_rule("AtomCore")?
+        };
+        let base = atomic_base_ident(core)?;
+        if let Some(local) = env.get(&base) {
+            return match local {
+                Binding::MutCell { cell, .. } if postfixes.is_empty() => {
+                    Some(Place::Cell(cell.clone()))
+                }
+                _ => None,
+            };
         }
+        let path = static_path(base, postfixes)?;
+        let get = self.resolve_name(&path)?.symbol().to_owned();
+        let set = self.value_setter(&path, &get)?;
+        Some(Place::Value { get, set })
     }
 
     /// The setter of the static property `T.P` that `at` is.
@@ -415,12 +448,7 @@ impl LowerCtx {
         if env.contains_key(&base) {
             return None;
         }
-        let mut path = vec![base];
-        for postfix in at.child_rules("PostFix") {
-            if postfix.child_rule("TypeArgsAdj").is_none() {
-                path.push(dot_target_name(postfix.child_rule("DotTarget")?));
-            }
-        }
+        let path = static_path(base, &at.child_rules("PostFix"))?;
         let (property, owner) = path.split_last()?;
         // A value of the module hides the type.
         if self
@@ -500,14 +528,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<Option<Place>, String> {
-        let base = at.child_rule("AtomCore").and_then(atomic_base_ident);
+        if let Some(place) = self.named_place(at, postfixes, env) {
+            return Ok(Some(place));
+        }
         let Some((last, before)) = postfixes.split_last() else {
-            let cell = base.and_then(|name| self.variable_cell(&name, env));
-            return Ok(cell.map(|cell| {
-                let name = self.fresh.fresh("_place");
-                computed.push((name.clone(), cell));
-                Place::Cell(name)
-            }));
+            return Ok(None);
         };
         if last.child_rule("DotTarget").is_some() {
             return self.field_place(at, postfixes, false, computed, env, scope);
@@ -641,6 +666,7 @@ impl LowerCtx {
     fn read_place(&mut self, place: &Place) -> FrontendExpr {
         match place {
             Place::Cell(cell) => prim(PrimOp::RefGet, vec![var(cell)]),
+            Place::Value { get, .. } => app(get, Vec::new()),
             Place::Element { array, index } => prim(PrimOp::ArrayGet, vec![var(array), var(index)]),
             Place::Property { receiver, .. } => var(receiver),
             Place::Field {
@@ -681,7 +707,7 @@ impl LowerCtx {
         }
     }
 
-    /// Write `value`, a variable, to `place`. The program stops where the type of a receiver has
+    /// Write `value` to `place`. It is a variable where `place` is a field. The program stops where the type of a receiver has
     /// no such place.
     fn write_place(
         &mut self,
@@ -691,6 +717,7 @@ impl LowerCtx {
     ) -> FrontendExpr {
         let (name, receiver, outer, targets) = match place {
             Place::Cell(cell) => return prim(PrimOp::RefSet, vec![var(cell), value]),
+            Place::Value { set, .. } => return app(set, vec![value]),
             Place::Element { array, index } => {
                 return prim(PrimOp::ArraySet, vec![var(array), var(index), value]);
             }

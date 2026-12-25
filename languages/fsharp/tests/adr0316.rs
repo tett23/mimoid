@@ -256,6 +256,118 @@ fn adr0316_i6_unknown_targets_are_errors() {
     assert_e2e_stops_after(&mods, "3\n11:3: `X` of this value cannot be assigned\n");
 }
 
+/// The file with the entry point is computed first, and the others when one of their values is
+/// first read or written. The order is that of .NET.
+#[test]
+fn adr0316_i7_top_level_values_run_once_per_file() {
+    let a = r#"module A
+
+let v =
+  printfn "A.v"
+  5
+
+module Inner =
+  let w =
+    printfn "A.w"
+    v + 1
+
+let mutable m =
+  printfn "A.m"
+  Inner.w
+
+let readV () = v
+
+let empty = []
+
+do printfn "A.do"
+"#;
+    let b = r#"module B
+
+let unused =
+  printfn "B.unused"
+  1
+
+let twice x = x * 2
+"#;
+    let main = r#"module Main
+
+type T() =
+  static member val Count = 1 with get, set
+
+type R = { mutable A: int }
+
+[<Struct>]
+type P = { mutable X: int }
+
+let r = { A = 1 }
+let items = [| 3; 4 |]
+let mutable n = 1
+let mutable p = { X = 1 }
+
+let first =
+  printfn "Main.first"
+  n + 1
+
+let add () =
+  n <- n + 1
+  r.A <- r.A + n
+  items.[0] <- 5
+
+[<EntryPoint>]
+let main _ =
+  printfn "main"
+  printfn "%d" (B.twice 4)
+  printfn "%b" (List.isEmpty A.empty)
+  printfn "before"
+  printfn "%d" (A.readV ())
+  printfn "%d %d" A.m A.v
+  A.m <- A.m + 10
+  printfn "%d" A.m
+  add ()
+  add ()
+  printfn "%d %d %d %d" n r.A items.[0] first
+  let q = p
+  p.X <- 7
+  printfn "%d %d" p.X q.X
+  T.Count <- T.Count + 4
+  printfn "%d" T.Count
+  0
+"#;
+    let expected = "Main.first\nmain\n8\ntrue\nbefore\nA.v\nA.w\nA.m\nA.do\n5\n6 5\n16\n\
+                    3 6 5 2\n7 1\n5\n";
+    for files in [
+        [("Main.fs", main), ("A.fs", a), ("B.fs", b)],
+        [("Main.fs", main), ("B.fs", b), ("A.fs", a)],
+    ] {
+        let mods = compile(&files).expect("compile");
+        assert_e2e_without_and_with_optimization(&mods, expected);
+    }
+}
+
+#[test]
+fn adr0316_i7_a_value_that_is_not_computed_stops() {
+    let source = r#"module rec Main
+
+let first = second () + 1
+let second () = later
+let later =
+  printfn "later"
+  1
+
+[<EntryPoint>]
+let main _ = first
+"#;
+    let mods = compile(&[("Main.fs", source)]).expect("compile");
+    assert_e2e_stops_after(
+        &mods,
+        "the value `Main__later` is used before it is computed\n",
+    );
+    assert_error(
+        "module Main\nlet x = [| 1 |]\nlet f () = §x <- x\n",
+        "unsupported assignment target `x`",
+    );
+}
+
 /// A slice that does not fit writes nothing.
 #[test]
 fn adr0316_a1_programs_print_as_in_the_reference() {
