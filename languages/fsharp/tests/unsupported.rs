@@ -101,6 +101,51 @@ fn members_without_a_lowering_are_errors() {
 }
 
 #[test]
+fn two_types_of_one_name_are_an_error() {
+    let expected = |name| {
+        format!("unsupported type `{name}`: another type has this name and other type parameters")
+    };
+    for source in [
+        "type Box = { A: int }\ntype §Box<'T> = { B: 'T }",
+        "type Box<'T> = { B: 'T }\ntype §Box<'T, 'U> = { C: 'T; D: 'U }",
+        "type Box<'T> = { B: 'T }\ntype §Box = Box<int>",
+        "type Box = { A: int }\nand §Box<'T>(x: 'T) =\n  member _.X = x",
+        // The base would be the type itself.
+        "type Box =\n  abstract A: int\ntype §Box<'T> =\n  inherit Box\n  abstract B: 'T\n\
+         let f (b: Box<int>) = b.A",
+    ] {
+        assert_error(source, &expected("Box"));
+    }
+    let inputs = [
+        (
+            Path::new("Main.fs"),
+            "namespace N\ntype Box<'T> = { B: 'T }\nmodule Main =\n  let f () = 1",
+        ),
+        (
+            Path::new("Other.fs"),
+            "namespace N\ntype Box = { A: int }\nmodule Other =\n  let f () = Main.f ()",
+        ),
+    ];
+    let error = compile_program(&FRONTEND, &inputs).expect_err("two types");
+    assert_eq!(error, format!("Other.fs:2:6: {}", expected("Box")));
+}
+
+#[test]
+fn types_of_one_name_in_two_modules_and_more_members_are_accepted() {
+    let source = "module Main
+module A =
+  type Box = { A: int }
+module B =
+  type Box<'T> = { B: 'T }
+  type Box<'T> with
+    member this.Get() = this.B
+let f (x: A.Box) = x.A
+let g (x: B.Box<int>) = x.Get()
+";
+    compile_program(&FRONTEND, &[(Path::new("Main.fs"), source)]).expect("two modules");
+}
+
+#[test]
 fn an_index_and_a_length_need_a_known_collection() {
     assert_error(
         "let f (xs: int list) = xs§.[0]",

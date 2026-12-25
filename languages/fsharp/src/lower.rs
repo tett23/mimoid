@@ -667,6 +667,11 @@ pub fn compile_source(
     if is_sig {
         return Ok(make_module("fsharp", CtorRegistry::new(), Vec::new()));
     }
+    let table = env.inference.tables.get(input_index);
+    if let Some((line, column, name)) = table.and_then(|t| t.same_names.first()) {
+        let why = "another type has this name and other type parameters";
+        return Err(format!("{line}:{column}: unsupported type `{name}`: {why}"));
+    }
     let chunks = needed_fsharp_core_chunks_for_cst(cst);
     let full_env = with_fsharp_core_env_for_chunks(env, chunks)?;
     let scopes = file_scopes(path, cst);
