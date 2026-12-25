@@ -1,4 +1,5 @@
--- System.IO (ADR 0069, ADR 0135, ADR 0140, ADR 0196).
+-- System.IO (ADR 0069, ADR 0135, ADR 0140, ADR 0196, ADR 0197). The compiler
+-- adds `readIO` and `readLn` for a program that reads values.
 module System.IO
   ( IO
   , Handle
@@ -8,6 +9,11 @@ module System.IO
   , putStr
   , putStrLn
   , print
+  , putChar
+  , getChar
+  , getLine
+  , getContents
+  , interact
   , hPutStr
   , hPutStrLn
   , FilePath
@@ -20,6 +26,9 @@ module System.IO
   , readFile
   , writeFile
   , appendFile
+  , hGetChar
+  , hGetLine
+  , hGetContents
   , hGetContents'
   , hWaitForInput
   , BufferMode (..)
