@@ -1344,9 +1344,23 @@ impl Infer<'_> {
             .find(|r| names.iter().all(|n| r.fields.iter().any(|f| f == n)))
             .map(|r| r.name.clone())?;
         let path = self.find_type(&[ctor])?;
-        let params = self.type_def(&path)?.params.len();
+        self.applied(&path)
+    }
+
+    /// The type of the record of another file that has exactly the fields `names`.
+    fn foreign_record(&mut self, qualifier: &[String], names: &[&str]) -> Option<Ty> {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let (module, record) = self
+            .names
+            .foreign_record(qualifier, &names.iter().collect())?;
+        self.applied(&module.child(&record.name).dotted())
+    }
+
+    /// The declared type `path`, with new types for its parameters.
+    fn applied(&mut self, path: &str) -> Option<Ty> {
+        let params = self.type_def(path)?.params.len();
         let args = (0..params).map(|_| self.s.fresh()).collect();
-        Some(Ty::apps(Ty::con(&path), args))
+        Some(Ty::apps(Ty::con(path), args))
     }
 
     // Atoms ---------------------------------------------------------------------------
@@ -1492,18 +1506,34 @@ impl Infer<'_> {
             Expected::Nothing => None,
         };
         let names: Vec<&str> = values.iter().map(|(f, _)| f.as_str()).collect();
+        // `M`, `T` or `M.T` of a field that is written `M.T.Name`
+        let qualifier = fields
+            .child_rules("RecordExprField")
+            .into_iter()
+            .filter_map(|f| {
+                let mut path = split_path(&f.child_rule("LongIdent")?.collect_text());
+                path.pop();
+                Some(path)
+            })
+            .rfind(|path| !path.is_empty())
+            .unwrap_or_default();
         let is_record = |s: &Self, t: &Ty| {
             t.head_con()
                 .and_then(|c| s.type_def(c))
                 .is_some_and(|d| matches!(d.kind, Kind::Record(_)))
         };
-        let ty = match copied.into_iter().chain(context).find(|t| {
+        let ty = match copied.iter().cloned().chain(context).find(|t| {
             let t = self.s.shallow(t);
             is_record(self, &t)
         }) {
             Some(t) => t,
             None => match self.record_with(&names) {
                 Some(t) => t,
+                None if copied.is_none()
+                    && let Some(t) = self.foreign_record(&qualifier, &names) =>
+                {
+                    t
+                }
                 None => self.undetermined(n, "a record without a declaration".to_owned()),
             },
         };
