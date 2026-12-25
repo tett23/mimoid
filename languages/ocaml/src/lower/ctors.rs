@@ -2,6 +2,9 @@
 //!
 //! Every type constructor with one name and number of arguments has one tag, and so has every
 //! record type with one set of fields: the tag says enough, whatever the type is.
+//!
+//! A name that `C (a, b)` leaves open, because `C` has two arguments in one type and may have one
+//! tuple in another, always holds a tuple (ADR 0330).
 
 use super::{
     ExceptionDef, LowerCtx, ModRef, RECORD_CTOR, TAG_CONS, TAG_NIL, TAG_NONE, TAG_SOME,
@@ -247,9 +250,115 @@ impl Variant {
 
 pub(super) type Variants = BTreeMap<String, Vec<Variant>>;
 
-/// Add the constructors that the keys of `entry` list.
-fn add_variants(entry: &ModuleEntry, is_library: bool, out: &mut Variants) {
-    let prefix = Space::Constructor.key("");
+/// The `type` declarations of a file, by name.
+struct Declarations<'a>(BTreeMap<String, Vec<&'a CstNode>>);
+
+impl<'a> Declarations<'a> {
+    fn read(cst: &'a CstNode) -> Self {
+        let mut out: BTreeMap<String, Vec<&CstNode>> = BTreeMap::new();
+        for td in cst.find_all("TypeDecls") {
+            for decl in [td].into_iter().chain(td.child_rules("AndTypeDecl")) {
+                if let Some(name) = decl.child_rule("Lid") {
+                    let name = name.collect_text().trim().to_owned();
+                    out.entry(name).or_default().push(decl);
+                }
+            }
+        }
+        Self(out)
+    }
+
+    /// What the type `ty` may be, from the declarations of the file only.
+    fn shape(&self, ty: &CstNode, hops: usize) -> LabelType {
+        if let Some(n) = tuple_len(ty) {
+            return LabelType::Tuple(n);
+        }
+        let Some(path) = named_type(ty) else {
+            let text = ty.collect_text();
+            let is_var = text.trim_start_matches([' ', '(']).starts_with('\'');
+            return if is_var {
+                LabelType::Var
+            } else {
+                LabelType::Data
+            };
+        };
+        let [name] = path.as_slice() else {
+            return LabelType::Unknown;
+        };
+        let Some(decls) = self.0.get(name).filter(|_| hops > 0) else {
+            return match name.as_str() {
+                "int" | "char" | "string" | "bytes" | "float" | "bool" | "unit" | "exn"
+                | "list" | "array" | "option" | "int32" | "int64" | "nativeint" => LabelType::Data,
+                _ => LabelType::Unknown,
+            };
+        };
+        let shapes: Vec<LabelType> = decls
+            .iter()
+            .map(|decl| {
+                let kind = decl
+                    .child_rule("TypeKind")
+                    .and_then(|k| k.child_rule("NonEmptyTypeKind"));
+                let Some(kind) = kind else {
+                    return LabelType::Unknown;
+                };
+                let has = |rule: &str| kind.child_rule(rule).is_some();
+                if has("ConstructorDecls") || has("LabelDecls") {
+                    return LabelType::Data;
+                }
+                let alias = kind.child_rule("CoreType");
+                alias.map_or(LabelType::Unknown, |t| self.shape(t, hops - 1))
+            })
+            .collect();
+        match shapes.as_slice() {
+            [one] => one.clone(),
+            all if all.iter().all(|s| *s == LabelType::Data) => LabelType::Data,
+            _ => LabelType::Unknown,
+        }
+    }
+}
+
+/// The keys of the constructors in `cst` that `modules`, which are those of the file, lack: a
+/// module in an expression has them (ADR 0330).
+pub(super) fn inner_variants(
+    cst: &CstNode,
+    module: &ModulePath,
+    modules: &[ModuleEntry],
+) -> BTreeMap<String, LabelType> {
+    let declarations = Declarations::read(cst);
+    let mut out = BTreeMap::new();
+    for (of, decls) in &declarations.0 {
+        let ctors = decls.iter().flat_map(|d| d.find_all("ConstructorDecl"));
+        for decl in ctors {
+            let Some(name) = constructor_name(decl) else {
+                continue;
+            };
+            let types = decl
+                .child_rule("GeneralizedArgs")
+                .and_then(|g| g.child_rule("ConstructorArguments"))
+                .map(|a| a.child_rules("AtomicType"));
+            let shape = match types.as_deref() {
+                Some([ty]) => declarations.shape(ty, HOPS_MAX),
+                _ => LabelType::Data,
+            };
+            let variant = Variant {
+                module: module.clone(),
+                of: of.clone(),
+                arity: super::constructor_decl_arity(decl),
+                shape,
+                seen: Seen::Input,
+            };
+            let key = variant.key(&name, Space::Constructor);
+            let is_known = modules.iter().any(|m| m.labels.contains_key(&key));
+            if !is_known || matches!(variant.shape, LabelType::Tuple(_)) {
+                out.insert(variant.key(&name, Space::Inner), variant.shape);
+            }
+        }
+    }
+    out
+}
+
+/// Add the constructors that the keys of `entry` in `space` list.
+fn add_variants(entry: &ModuleEntry, space: Space, is_library: bool, out: &mut Variants) {
+    let prefix = space.key("");
     for (key, shape) in &entry.labels {
         let Some(rest) = key.strip_prefix(&prefix) else {
             continue;
@@ -305,6 +414,7 @@ fn declared_records(entry: &ModuleEntry) -> BTreeSet<(String, u32)> {
 /// The names of the whole standard library.
 #[derive(Default)]
 struct Library {
+    env: NameEnv,
     exceptions: BTreeSet<Declared>,
     variants: Variants,
     cells: BTreeSet<String>,
@@ -341,19 +451,83 @@ fn library() -> &'static Library {
             for entry in &meta.iface.modules {
                 out.exceptions.extend(declared_exceptions(entry));
                 out.cells.extend(cells(entry).cloned());
+                out.env.modules.insert(entry.path.clone(), entry.clone());
                 let mut own = Variants::new();
-                add_variants(entry, true, &mut own);
+                add_variants(entry, Space::Constructor, true, &mut own);
                 for (symbol, tag) in keys_of(&own).chain(declared_records(entry)) {
                     out.modules.entry(tag).or_default().insert(i);
                     out.tags.push((tag, symbol));
                 }
                 for (name, all) in own {
+                    if all.iter().any(|v| v.arity > 1) {
+                        // It may hold a tuple.
+                        let (_, tag) = variant(&name, 1);
+                        out.modules.entry(tag).or_default().insert(i);
+                    }
                     out.variants.entry(name).or_default().extend(all);
                 }
             }
         }
         out
     })
+}
+
+/// Whether a value of the type `shape` may be a tuple of `n` parts. `named` finds the type that a
+/// name stands for.
+fn may_be_tuple(
+    shape: &LabelType,
+    n: usize,
+    named: &dyn Fn(Space, &ModulePath, &str) -> Option<LabelType>,
+) -> bool {
+    let mut shape = shape.clone();
+    for _ in 0..HOPS_MAX {
+        shape = match shape {
+            LabelType::Tuple(parts) => return parts == n,
+            LabelType::Data | LabelType::Fn(..) => return false,
+            LabelType::Name {
+                space,
+                from,
+                name,
+                or,
+            } => from
+                .iter()
+                .find_map(|m| named(Space::Shape, m, &name).or_else(|| named(space, m, &name)))
+                .unwrap_or(*or),
+            _ => return true,
+        };
+    }
+    true
+}
+
+/// The names and the numbers of arguments of the constructors in `inputs` and in the public types
+/// of the library that a constructor of the same name with one tuple may stand for.
+fn held_as_tuples(inputs: &NameEnv, variants: &[&Variants]) -> BTreeSet<(String, usize)> {
+    let library = library();
+    let named = |space: Space, m: &ModulePath, name: &str| {
+        let from = std::slice::from_ref(m);
+        inputs
+            .named_labels(space, from, name)
+            .or_else(|| library.env.named_labels(space, from, name))
+    };
+    let mut out = BTreeSet::new();
+    let names: BTreeSet<&String> = variants.iter().flat_map(|v| v.keys()).collect();
+    // `a :: b` and `[a]` make a list whatever the program declares.
+    for name in names.into_iter().filter(|n| *n != "::") {
+        let all: Vec<&Variant> = variants
+            .iter()
+            .filter_map(|v| v.get(name))
+            .flatten()
+            .filter(|v| v.seen != Seen::Hidden)
+            .collect();
+        let several: BTreeSet<usize> = all.iter().map(|v| v.arity).filter(|n| *n > 1).collect();
+        for n in several {
+            let mut ones = all.iter().filter(|v| v.arity == 1);
+            if ones.any(|v| may_be_tuple(&v.shape, n, &named)) {
+                out.insert((name.clone(), n));
+            }
+        }
+    }
+    out
 }
 
 /// The symbols and the tags of `variants`.
@@ -372,10 +546,12 @@ pub(crate) fn library_modules(tag: u32) -> impl Iterator<Item = usize> {
 #[derive(Default)]
 pub(super) struct Program {
     /// The type constructors that are the same as an exception, by the symbol of the exception.
-    shared: BTreeMap<String, (String, u32)>,
+    shared: BTreeMap<String, Ctor>,
     /// The tags of the exceptions in `shared`, and of those of the compiler.
     sharing: BTreeSet<u32>,
     variants: Variants,
+    /// The constructors with several arguments that hold them in one tuple (ADR 0330).
+    tuples: BTreeSet<(String, usize)>,
     /// The keys of the fields that hold a cell.
     cells: BTreeSet<String>,
     /// The symbol that has each tag.
@@ -397,15 +573,21 @@ impl Program {
         for (tag, symbol) in &library.tags {
             out.note(*tag, symbol);
         }
+        let mut inner = Variants::new();
         for entry in inputs.modules.values() {
-            add_variants(entry, false, &mut out.variants);
+            add_variants(entry, Space::Constructor, false, &mut out.variants);
+            add_variants(entry, Space::Inner, false, &mut inner);
             out.cells.extend(cells(entry).cloned());
             for (symbol, tag) in declared_records(entry) {
                 out.note(tag, &symbol);
             }
         }
-        for (symbol, tag) in keys_of(&out.variants) {
-            out.note(tag, &symbol);
+        out.tuples = held_as_tuples(inputs, &[&out.variants, &inner, &library.variants]);
+        for (name, all) in &out.variants {
+            for v in all {
+                let (symbol, tag, _) = out.held(name, v.arity);
+                out.note(tag, &symbol);
+            }
         }
         // A module of an input hides that of the library.
         let of_library: BTreeSet<Declared> = library
@@ -418,13 +600,14 @@ impl Program {
         let of_inputs: BTreeSet<Declared> = of_inputs.collect();
         let names_of_library: BTreeSet<(String, usize)> = of_library
             .iter()
-            .map(|e| (e.name.clone(), e.arity))
+            .map(|e| (e.name.clone(), out.held(&e.name, e.arity).2))
             .collect();
         let none = BTreeSet::new();
         for (group, taken) in [(&of_library, &none), (&of_inputs, &names_of_library)] {
             let mut alike: BTreeMap<(&str, usize), Vec<&Declared>> = BTreeMap::new();
             for e in group {
-                alike.entry((&e.name, e.arity)).or_default().push(e);
+                let arity = out.held(&e.name, e.arity).2;
+                alike.entry((&e.name, arity)).or_default().push(e);
             }
             for ((name, arity), found) in alike {
                 let (symbol, tag) = variant(name, arity);
@@ -432,7 +615,7 @@ impl Program {
                 if is_only && out.sharing.insert(tag) {
                     out.note(tag, &symbol);
                     let own = found[0].symbol.clone();
-                    out.shared.insert(own, (symbol, tag));
+                    out.shared.insert(own, (symbol, tag, arity));
                 } else {
                     for e in found {
                         out.note(ctor_hash(&e.symbol), &e.symbol);
@@ -457,9 +640,17 @@ impl Program {
         self.collision.borrow().clone()
     }
 
-    fn exception(&self, symbol: &str) -> (String, u32) {
+    /// The type constructor `name` that is written with `arity` arguments, as its values have it.
+    fn held(&self, name: &str, arity: usize) -> Ctor {
+        let is_tuple = self.tuples.contains(&(name.to_owned(), arity));
+        let arity = if is_tuple { 1 } else { arity };
+        let (symbol, tag) = variant(name, arity);
+        (symbol, tag, arity)
+    }
+
+    fn exception(&self, symbol: &str, arity: usize) -> Ctor {
         let shared = self.shared.get(symbol).cloned();
-        shared.unwrap_or_else(|| (symbol.to_owned(), ctor_hash(symbol)))
+        shared.unwrap_or_else(|| (symbol.to_owned(), ctor_hash(symbol), arity))
     }
 }
 
@@ -471,17 +662,16 @@ impl LowerCtx {
     /// The constructor of the exception `symbol`. While the names of a file are collected, the
     /// other files are not known, so it is that of the declaration.
     fn exception_ctor(&self, symbol: &str, arity: usize) -> Ctor {
-        let (symbol, tag) = if self.is_collecting() {
-            (symbol.to_owned(), ctor_hash(symbol))
+        if self.is_collecting() {
+            (symbol.to_owned(), ctor_hash(symbol), arity)
         } else {
-            self.program().exception(symbol)
-        };
-        (symbol, tag, arity)
+            self.program().exception(symbol, arity)
+        }
     }
 
     /// The symbol in the values of the exception that the declaration at `at` names `symbol`.
     pub(super) fn exception_symbol(&self, symbol: &str) -> String {
-        self.program().exception(symbol).0
+        self.program().exception(symbol, 0).0
     }
 
     /// Whether `field` of the record `ctor` holds a cell: it is `mutable` in some type.
@@ -493,14 +683,19 @@ impl LowerCtx {
         library().cells.contains(&key) || self.program().cells.contains(&key)
     }
 
-    /// Register a constructor of a type and return its symbol and tag.
-    pub(super) fn register_variant(&mut self, name: &str, arity: usize) -> (String, u32) {
-        let (symbol, tag) = variant(name, arity);
-        self.ctors.register_fixed(symbol.clone(), tag, arity);
-        if !self.is_collecting() {
-            self.program().note(tag, &symbol);
-        }
-        (symbol, tag)
+    /// Register a constructor of a type that is written with `arity` arguments, and return it as
+    /// its values have it.
+    pub(super) fn register_variant(&mut self, name: &str, arity: usize) -> Ctor {
+        let ctor = if self.is_collecting() {
+            let (symbol, tag) = variant(name, arity);
+            (symbol, tag, arity)
+        } else {
+            let ctor = self.program().held(name, arity);
+            self.program().note(ctor.1, &ctor.0);
+            ctor
+        };
+        self.ctors.register_fixed(ctor.0.clone(), ctor.1, ctor.2);
+        ctor
     }
 
     pub(super) fn register_record(&mut self, fields: &[String]) -> (String, u32) {
@@ -537,7 +732,7 @@ impl LowerCtx {
         local: bool,
     ) {
         let ctor = self.exception_ctor(&symbol, arity);
-        self.ctors.register_fixed(ctor.0.clone(), ctor.1, arity);
+        self.ctors.register_fixed(ctor.0.clone(), ctor.1, ctor.2);
         if !self.is_collecting() {
             self.program().note(ctor.1, &ctor.0);
         }
@@ -565,8 +760,9 @@ impl LowerCtx {
             .or_else(|| externs::predef_exception(target).map(|e| (e.0, e.2)))
     }
 
-    /// The latest exception that `path` names where this context is.
-    fn exception_named(&self, path: &[String]) -> Option<Ctor> {
+    /// The latest exception that `path` names where this context is, and the number of arguments
+    /// that it is written with.
+    fn exception_named(&self, path: &[String]) -> Option<(Ctor, usize)> {
         let (name, qual) = path.split_last()?;
         let of = |e: &ExceptionDef| (e.symbol.clone(), e.arity);
         let is_ctor = |k: &NameKind| matches!(k, NameKind::Constructor { .. });
@@ -595,9 +791,13 @@ impl LowerCtx {
                 ModRef::Input(m) => foreign(&m),
             }
         };
-        let predefined = || externs::predef_exception(name).filter(|_| qual.is_empty());
+        let predefined = || {
+            let e = externs::predef_exception(name).filter(|_| qual.is_empty())?;
+            let arity = e.2;
+            Some((e, arity))
+        };
         found
-            .map(|(symbol, arity)| self.exception_ctor(&symbol, arity))
+            .map(|(symbol, arity)| (self.exception_ctor(&symbol, arity), arity))
             .or_else(predefined)
     }
 
@@ -684,33 +884,7 @@ impl LowerCtx {
         out
     }
 
-    /// Whether a value of the type `shape` may be a tuple of `n` parts.
-    fn may_be_tuple(&self, shape: &LabelType, n: usize) -> bool {
-        let mut shape = shape.clone();
-        for _ in 0..HOPS_MAX {
-            shape = match shape {
-                LabelType::Tuple(parts) => return parts == n,
-                LabelType::Data | LabelType::Fn(..) => return false,
-                LabelType::Name {
-                    space,
-                    from,
-                    name,
-                    or,
-                } => from
-                    .iter()
-                    .find_map(|m| {
-                        let one = std::slice::from_ref(m);
-                        self.named(Space::Shape, one, &name)
-                            .or_else(|| self.named(space, one, &name))
-                    })
-                    .unwrap_or(*or),
-                _ => return true,
-            };
-        }
-        true
-    }
-
-    /// The numbers of arguments that the type constructor `name` may have here.
+    /// The numbers of arguments that the values of the type constructor `name` may have here.
     fn variants(
         &self,
         name: &str,
@@ -724,14 +898,19 @@ impl LowerCtx {
             if let Written::Tuple(n) = written
                 && arities.contains(&n)
             {
+                let named = |space: Space, m: &ModulePath, name: &str| {
+                    self.named(space, std::slice::from_ref(m), name)
+                };
                 let mut ones = all.iter().filter(|v| v.arity == 1);
-                if !ones.any(|v| self.may_be_tuple(&v.shape, n)) {
+                if !ones.any(|v| may_be_tuple(&v.shape, n, &named)) {
                     arities.remove(&1);
                 }
             }
             if !arities.is_empty() {
+                let held = arities.iter().map(|n| self.program().held(name, *n).2);
+                let held: BTreeSet<usize> = held.collect();
                 // The number that is written comes first.
-                return arities.into_iter().rev().collect();
+                return held.into_iter().rev().collect();
             }
         }
         Vec::new()
@@ -785,8 +964,9 @@ impl LowerCtx {
         let Some((name, qual)) = path.split_last() else {
             return (None, Vec::new());
         };
-        let exception = self.exception_named(path);
-        let fitting = exception.clone().filter(|e| written.fits(e.2));
+        let named = self.exception_named(path);
+        let fitting = named.clone().filter(|e| written.fits(e.1)).map(|e| e.0);
+        let exception = named.map(|e| e.0);
         let any = || {
             let module = if qual.is_empty() {
                 None
@@ -852,10 +1032,7 @@ impl LowerCtx {
         }
         match types.as_slice() {
             [] => Err(unresolved_name(cl)),
-            [arity] => {
-                let (symbol, tag) = self.register_variant(&name, *arity);
-                Ok((symbol, tag, *arity))
-            }
+            [arity] => Ok(self.register_variant(&name, *arity)),
             [arity, ..] => {
                 let at = cl.span.start;
                 let names: Vec<String> = ('a'..='z').take(*arity).map(String::from).collect();
@@ -873,6 +1050,7 @@ impl LowerCtx {
     /// The exception that `cl` names without its arguments.
     pub(super) fn extension(&self, cl: &CstNode) -> Result<Ctor, String> {
         self.exception_named(&written_path(cl))
+            .map(|e| e.0)
             .ok_or_else(|| unresolved_name(cl))
     }
 
@@ -888,10 +1066,7 @@ impl LowerCtx {
         let (exception, types) = self.candidates(&path, Written::of(arg), want);
         let mut out: Vec<Ctor> = types
             .iter()
-            .map(|n| {
-                let (symbol, tag) = self.register_variant(&name, *n);
-                (symbol, tag, *n)
-            })
+            .map(|n| self.register_variant(&name, *n))
             .collect();
         if let Some(e) = exception
             && out.iter().all(|c| c.1 != e.1)

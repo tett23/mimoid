@@ -60,6 +60,8 @@ pub enum Space {
     Constructor,
     /// The same for a constructor in the signature of a module of the standard library.
     Exposed,
+    /// The same for a constructor that a module in an expression may declare.
+    Inner,
     /// A type that may be a tuple.
     Shape,
     /// The constructor of a record, a `.`, and a field that is `mutable` in some type.
@@ -76,6 +78,7 @@ impl Space {
             Self::Field => 'f',
             Self::Constructor => 'c',
             Self::Exposed => 'e',
+            Self::Inner => 'i',
             Self::Shape => 's',
             Self::Cell => 'x',
         };
