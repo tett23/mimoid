@@ -5564,6 +5564,29 @@ fn emit_standalone_host_dispatch(
         asm.b_label(epilogue);
     };
 
+    // The numbers of ADR 0212, for the errors of `lstat`.
+    let emit_map_lstat_errno = |asm: &mut ArmAsm, epilogue: usize| {
+        // Expects positive errno in x0
+        let eloop = if is_darwin { 62 } else { 40 };
+        for (errno, rc) in [
+            (13, -2),  // EACCES
+            (1, -2),   // EPERM
+            (2, -1),   // ENOENT
+            (20, -14), // ENOTDIR
+            (enametoolong, -13),
+            (eloop, -13),
+        ] {
+            let next = asm.new_label();
+            asm.cmp_imm12(0, errno);
+            asm.b_cond_label(Cond::Ne, next);
+            asm.mov_imm64(0, i64::from(rc) as u64);
+            asm.b_label(epilogue);
+            asm.bind(next);
+        }
+        asm.mov_imm64(0, (-3i64) as u64);
+        asm.b_label(epilogue);
+    };
+
     let emit_map_fd_errno = |asm: &mut ArmAsm, epilogue: usize| {
         // Expects positive errno in x0
         let ret_closed = asm.new_label();
@@ -5743,17 +5766,17 @@ fn emit_standalone_host_dispatch(
             }
             "rt_path_is_symlink" => {
                 let ret_neg1 = asm.new_label();
-                let ret_neg3 = asm.new_label();
+                let ret_neg13 = asm.new_label();
                 let stat_ok = asm.new_label();
                 let ret_zero = asm.new_label();
                 asm.cmp_imm12(21, 1);
                 asm.b_cond_label(Cond::Lt, ret_neg1);
                 asm.ldr_base(T0, 20, 0);
-                emit_copy_path(asm, ret_neg1, ret_neg3);
+                emit_copy_path(asm, ret_neg1, ret_neg13);
                 emit_stat_call(asm, true, &mut need_import);
                 asm.cbz_label(0, stat_ok);
                 emit_get_errno(asm, &mut need_import);
-                emit_map_path_errno(asm, epilogue);
+                emit_map_lstat_errno(asm, epilogue);
                 asm.bind(stat_ok);
                 if is_darwin {
                     asm.ldrh_base(T0, REG_SP, stat_mode_off);
@@ -5773,8 +5796,8 @@ fn emit_standalone_host_dispatch(
                 asm.bind(ret_neg1);
                 asm.mov_imm64(0, (-1i64) as u64);
                 asm.b_label(epilogue);
-                asm.bind(ret_neg3);
-                asm.mov_imm64(0, (-3i64) as u64);
+                asm.bind(ret_neg13);
+                asm.mov_imm64(0, (-13i64) as u64);
                 asm.b_label(epilogue);
             }
             "rt_file_size" => {

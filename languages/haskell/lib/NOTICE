@@ -351,7 +351,7 @@ https://hackage.haskell.org/package/filepath-1.5.4.0
 Files: System/FilePath.hs from the file of the same name, and
 System/FilePath/Posix.hs and System/FilePath/Windows.hs, both from
 System/FilePath/Internal.hs. scripts/import-filepath.sh makes them. It runs the
-preprocessor, and leaves out the comments and getSearchPath
+preprocessor, and leaves out the comments
 (docs/adr/0212-complete-haskell-directory-and-filepath.md).
 
 License of filepath:

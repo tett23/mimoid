@@ -14,6 +14,7 @@ module System.FilePath.Windows
     searchPathSeparator, isSearchPathSeparator,
     extSeparator, isExtSeparator,
     splitSearchPath,
+    getSearchPath,
     splitExtension,
     takeExtension, replaceExtension, (-<.>), dropExtension, addExtension, hasExtension, (<.>),
     splitExtensions, dropExtensions, takeExtensions, replaceExtensions, isExtensionOf,
@@ -42,6 +43,7 @@ import qualified Prelude as P
 import Data.Maybe(fromMaybe, isJust)
 import qualified Data.List as L
 import Data.String (fromString)
+import System.Environment(getEnv)
 import Prelude (String, map, FilePath, Eq, IO, id, last, init, reverse, dropWhile, null, break, take, all, elem, any, span)
 import Data.Char(toLower, toUpper, isAsciiLower, isAsciiUpper)
 import Data.List(stripPrefix, isSuffixOf, uncons, dropWhileEnd)
@@ -84,6 +86,8 @@ splitSearchPath = f
         , (Just (i, l)) <- unsnoc t
         , l == _quotedbl -> [i]
         | otherwise -> [x]
+getSearchPath :: IO [FilePath]
+getSearchPath = fmap splitSearchPath (getEnv "PATH")
 splitExtension :: FilePath -> (String, String)
 splitExtension x
   | null nameDot = (x, mempty)
