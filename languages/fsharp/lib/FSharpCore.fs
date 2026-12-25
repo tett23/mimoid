@@ -44,6 +44,189 @@ module Operators =
             let r: float = go x
             if a < 0.0 || (a = 0.0 && 1.0 / a < 0.0) then -r else r
 
+    // The functions `__dd...` compute with the sum of two numbers, `(high, low)`.
+
+    // The parts have a type here, since the library is lowered without inference.
+    let __ddHigh (a, _) : float = a
+    let __ddLow (_, b) : float = b
+
+    let __ddSum (a: float) (b: float) =
+        let s: float = a + b
+        let t: float = s - a
+        (s, (a - (s - t)) + (b - t))
+
+    let __ddAdd a b =
+        let ah: float = __ddHigh a
+        let al: float = __ddLow a
+        let bh: float = __ddHigh b
+        let bl: float = __ddLow b
+        let s = __ddSum ah bh
+        let t = __ddSum al bl
+        let sh: float = __ddHigh s
+        let sl: float = __ddLow s
+        let th: float = __ddHigh t
+        let tl: float = __ddLow t
+        let u = __ddSum sh (sl + th)
+        let uh: float = __ddHigh u
+        let ul: float = __ddLow u
+        __ddSum uh (ul + tl)
+
+    let __ddMultiply a b =
+        let ah: float = __ddHigh a
+        let al: float = __ddLow a
+        let bh: float = __ddHigh b
+        let bl: float = __ddLow b
+        // The halves of the high parts, whose products are exact
+        let ta: float = 134217729.0 * ah
+        let a1: float = ta - (ta - ah)
+        let a2: float = ah - a1
+        let tb: float = 134217729.0 * bh
+        let b1: float = tb - (tb - bh)
+        let b2: float = bh - b1
+        let p: float = ah * bh
+        let e: float = ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+        __ddSum p (e + (ah * bl + al * bh))
+
+    let __ddDivide a b =
+        let bh: float = __ddHigh b
+        let ah: float = __ddHigh a
+        let q1: float = ah / bh
+        let r1 = __ddAdd a (__ddMultiply b (-q1, 0.0))
+        let r1h: float = __ddHigh r1
+        let q2: float = r1h / bh
+        let r2 = __ddAdd r1 (__ddMultiply b (-q2, 0.0))
+        let r2h: float = __ddHigh r2
+        let q3: float = r2h / bh
+        __ddAdd (__ddSum q1 q2) (q3, 0.0)
+
+    /// `x * 2^k`, rounded at each step. The steps are exact unless a result is subnormal.
+    let rec __scale (x: float) k : float =
+        if k >= 512 then __scale (x * 1.3407807929942597e154) (k - 512)
+        else if k >= 32 then __scale (x * 4294967296.0) (k - 32)
+        else if k > 0 then __scale (x * 2.0) (k - 1)
+        else if k <= -512 then __scale (x * 7.458340731200207e-155) (k + 512)
+        else if k <= -32 then __scale (x * 2.3283064365386963e-10) (k + 32)
+        else if k < 0 then __scale (x * 0.5) (k + 1)
+        else x
+
+    /// `(m, k)` with `x * 2^e = m * 2^k` and `m` from `sqrt 0.5` to `sqrt 2`, for a positive `x`
+    let rec __significand (x: float) e =
+        if x >= 6074001000.0 then __significand (x * 2.3283064365386963e-10) (e + 32)
+        else if x >= 1.4142135623730951 then __significand (x * 0.5) (e + 1)
+        else if x < 1.6e-10 then __significand (x * 4294967296.0) (e - 32)
+        else if x < 0.7071067811865476 then __significand (x * 2.0) (e - 1)
+        else (x, e)
+
+    /// The number nearest to `v * 2^k`, for a positive `v` near 1
+    let __ddRound v k : float =
+        let vh: float = __ddHigh v
+        let s = __significand vh 0
+        let h: float = __ddHigh s
+        let j = snd s
+        let vl: float = __ddLow v
+        let l: float = __scale vl (0 - j)
+        let e = k + j
+        let big: float = 4503599627370496.0
+        if e >= -1021 then __scale h e
+        else if e < -1090 then 0.0
+        else
+            // The multiple of the smallest positive number
+            let t: float = __scale h (e + 1074)
+            if t >= big then __scale h e
+            else
+                let u: float = __scale l (e + 1074)
+                let r: float = big + t
+                let n: float = r - big
+                let d: float = t - n
+                let m: float =
+                    if d = 0.5 && u > 0.0 then n + 1.0
+                    else if d = -0.5 && u < 0.0 then n - 1.0
+                    else n
+                m * 5e-324
+
+    /// The logarithm of `m` from `sqrt 0.5` to `sqrt 2`: the series of `2 * artanh s`
+    let __ddLog (m: float) =
+        let s = __ddDivide (m - 1.0, 0.0) (__ddSum m 1.0)
+        let z = __ddMultiply s s
+        let rec go n sum =
+            if n < 0 then sum
+            else
+                let d: float = float n
+                go (n - 2) (__ddAdd (__ddMultiply sum z) (__ddDivide (1.0, 0.0) (d, 0.0)))
+        __ddMultiply (go 45 (0.0, 0.0)) (__ddMultiply s (2.0, 0.0))
+
+    /// `(v, k)` with `exp p = v * 2^k`
+    let __ddExp p =
+        let ph: float = __ddHigh p
+        let q: float = ph * 1.4426950408889634
+        let k = if q >= 0.0 then int (q + 0.5) else int (q - 0.5)
+        let kf: float = float k
+        let r = __ddAdd p (__ddMultiply (0.6931471805599453, 2.3190468138462996e-17) (-kf, 0.0))
+        let t = __ddMultiply r (0.00390625, 0.0)
+        let rec series n sum =
+            if n = 0 then sum
+            else
+                let d: float = float n
+                series (n - 1) (__ddAdd (1.0, 0.0) (__ddMultiply sum (__ddDivide t (d, 0.0))))
+        let rec square n v = if n = 0 then v else square (n - 1) (__ddMultiply v v)
+        (square 8 (series 11 (1.0, 0.0)), k)
+
+    /// `x ** y` for a positive finite `x` other than 1 and a finite `y` other than 0
+    let __positivePower (x: float) (y: float) : float =
+        let s = __significand x 0
+        let m: float = __ddHigh s
+        let e = snd s
+        let ef: float = float e
+        let logm = __ddLog m
+        let logh: float = __ddHigh logm
+        let estimate: float = y * (ef * 0.6931471805599453 + logh)
+        if estimate > 720.0 then 1.0 / 0.0
+        else if estimate < -760.0 then 0.0
+        else
+            let a: float = if y < 0.0 then -y else y
+            let n = if a <= 2000.0 then int a else 0
+            let nf: float = float n
+            if nf = a && (a <= 64.0 || m = 1.0) then
+                // A product of the factors is exact as long as it fits in two numbers.
+                let rec go b n acc =
+                    if n = 0 then acc
+                    else
+                        let next = if n % 2 = 1 then __ddMultiply acc b else acc
+                        if n = 1 then next else go (__ddMultiply b b) (n / 2) next
+                let v = if m = 1.0 then (1.0, 0.0) else go (m, 0.0) n (1.0, 0.0)
+                if y < 0.0 then __ddRound (__ddDivide (1.0, 0.0) v) (0 - e * n)
+                else __ddRound v (e * n)
+            else
+                let logx = __ddAdd (__ddMultiply (ef, 0.0) (0.6931471805599453, 2.3190468138462996e-17)) logm
+                let r = __ddExp (__ddMultiply (y, 0.0) logx)
+                __ddRound (fst r) (snd r)
+
+    /// `x ** y`: the number nearest to the power, with the special values of IEEE 754
+    let __power (x: float) (y: float) : float =
+        let infinity: float = 1.0 / 0.0
+        let ax: float = if x < 0.0 then -x else x
+        let ay: float = if y < 0.0 then -y else y
+        // Every number from 2^53 on is an even integer.
+        let small = ay < 9007199254740992.0
+        let n = if small then int ay else 0
+        let nf: float = float n
+        let whole = not small || nf = ay
+        let odd = small && nf = ay && n % 2 = 1
+        let negative = x < 0.0 || (x = 0.0 && 1.0 / x < 0.0)
+        if y = 0.0 || x = 1.0 then 1.0
+        else if x <> x || y <> y then infinity - infinity
+        else if ay = infinity then
+            if ax = 1.0 then 1.0
+            else if (ax > 1.0) = (y > 0.0) then infinity
+            else 0.0
+        else
+            let r: float =
+                if ax = 0.0 || ax = infinity then (if (ax = 0.0) = (y > 0.0) then 0.0 else infinity)
+                else if negative && not whole then infinity - infinity
+                else if ax = 1.0 then 1.0
+                else __positivePower ax y
+            if negative && odd then -r else r
+
     /// `round x`: a half goes to the even neighbor.
     let __round (x: float) : float =
         if x <> x || x >= 4503599627370496.0 || x <= -4503599627370496.0 then x

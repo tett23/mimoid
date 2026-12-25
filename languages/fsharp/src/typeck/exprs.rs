@@ -8,7 +8,9 @@ use super::{
     ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, INT, Infer, Kind, LIST, OPTION, SEQ, STRING, Scheme,
     UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
-use crate::lower::{atomic_base_ident, atomic_simple_path, dot_target_name, is_fn_binding};
+use crate::lower::{
+    atomic_base_ident, atomic_simple_path, dot_target_name, is_fn_binding, prefix_name,
+};
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -231,16 +233,70 @@ impl Infer<'_> {
 
     // Operators -----------------------------------------------------------------------
 
-    /// The type of a symbolic function that the inputs define, applied to `l` and `r`.
-    fn defined_operator(&mut self, n: &CstNode, op: &str, l: &Ty, r: &Ty) -> Option<Ty> {
-        let f = self.path_type(&[format!("({op})")])?;
+    /// The type of the operator `name` when the inputs define it as a function that is in scope
+    /// at `n`.
+    fn operator_definition(&mut self, n: &CstNode, name: &str) -> Option<Ty> {
+        if let Some(scheme) = self.local(name).cloned() {
+            return Some(scheme.instantiate(&mut self.s));
+        }
+        if !self.names.defines_operator(name, n) {
+            return None;
+        }
+        self.path_type(&[name.to_owned()])
+    }
+
+    /// The type of `l op r` for the type `l` when the inputs define `op` as a function.
+    fn defined_infix(
+        &mut self,
+        n: &CstNode,
+        op: &str,
+        l: &Ty,
+        r: &CstNode,
+        expected: Expected,
+    ) -> Option<Ty> {
+        let f = self.operator_definition(n, &format!("({op})"))?;
+        let f = self.apply_type(n, &f, std::slice::from_ref(l));
+        Some(self.apply(n, &f, &[r], expected))
+    }
+
+    /// The type of the static member `name` that the type of an operand declares, applied to
+    /// the operands `args`.
+    fn member_operator(&mut self, n: &CstNode, name: &str, args: &[Ty]) -> Option<Ty> {
+        let f = args.iter().find_map(|t| {
+            let t = self.s.shallow(t);
+            self.member_type(&t, name)
+        })?;
+        let operands = match args {
+            [one] => one.clone(),
+            _ => tuple(args.to_vec()),
+        };
         let result = self.s.fresh();
-        let used = Ty::arrows(vec![l.clone(), r.clone()], result.clone());
-        Some(if self.same(n, &f, &used) {
+        Some(if self.same(n, &f, &Ty::arrow(operands, result.clone())) {
             result
         } else {
             Ty::Undetermined
         })
+    }
+
+    /// The type of the operands of an operator on the bits of integers.
+    fn bits(
+        &mut self,
+        n: &CstNode,
+        op: &str,
+        l: (&Ty, Option<&CstNode>),
+        r: (&Ty, Option<&CstNode>),
+    ) -> Ty {
+        let t = self.operands(n, l, r);
+        self.integer(n, op, &t);
+        t
+    }
+
+    /// Choose the operator `op` on integers by the type `t`.
+    fn integer(&mut self, n: &CstNode, op: &str, t: &Ty) {
+        if self.is_unsolved(t) {
+            self.restricted.push((t.clone(), INT));
+        }
+        self.choose_by(n, op, t);
     }
 
     /// The common type of the operands of an operator that takes two values of one type.
@@ -317,25 +373,31 @@ impl Infer<'_> {
         };
         let mut ty = self.expr(first, Expected::Nothing);
         let mut left = Some(*first);
+        let start = place_of(first).0;
         for (op, right) in n.child_rules(operator).into_iter().zip(rest) {
-            let r = self.expr(right, Expected::Nothing);
             let text = op.collect_text();
             let op = text.trim();
-            ty = match op {
-                "+" | "-" | "*" | "/" | "%" => {
+            ty = if let Some(t) = self.defined_infix(n, op, &ty, right, Expected::Nothing) {
+                t
+            } else {
+                let r = self.expr(right, Expected::Nothing);
+                if matches!(op, "+" | "-" | "*" | "/" | "%") {
                     let t = self.arithmetic_result(n, op, (&ty, left), (&r, Some(right)));
                     self.choose_by(n, op, &t);
                     t
+                } else {
+                    self.member_operator(n, &format!("({op})"), &[ty, r])
+                        .unwrap_or_else(|| self.unknown_operator(n, op))
                 }
-                "mod" | "land" | "lor" | "lxor" => self.operands(n, (&ty, left), (&r, Some(right))),
-                _ => match self.defined_operator(n, op, &ty, &r) {
-                    Some(t) => t,
-                    None => self.undetermined(n, format!("the operator `{op}`")),
-                },
             };
+            self.table.record((start, place_of(right).1), ty.clone());
             left = None;
         }
         ty
+    }
+
+    fn unknown_operator(&mut self, n: &CstNode, op: &str) -> Ty {
+        self.undetermined(n, format!("the operator `{op}`"))
     }
 
     fn power(&mut self, n: &CstNode) -> Ty {
@@ -346,41 +408,51 @@ impl Infer<'_> {
         ) else {
             return Ty::Undetermined;
         };
+        let text = op.collect_text();
+        let op = text.trim();
         let l = self.expr(base, Expected::Nothing);
-        let r = self.expr(exponent, Expected::Nothing);
-        if op.collect_text().trim() == "**" {
-            let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
-            if self.is_unsolved(&t) {
-                self.restricted.push((t.clone(), FLOAT));
-            }
-            t
-        } else {
-            l
+        if let Some(t) = self.defined_infix(n, op, &l, exponent, Expected::Nothing) {
+            return t;
         }
+        let r = self.expr(exponent, Expected::Nothing);
+        if let Some(t) = self.member_operator(n, &format!("({op})"), &[l.clone(), r.clone()]) {
+            return t;
+        }
+        if op != "**" {
+            return self.unknown_operator(n, op);
+        }
+        let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
+        if self.is_unsolved(&t) {
+            self.restricted.push((t.clone(), FLOAT));
+        }
+        self.choose_by(n, op, &t);
+        t
     }
 
     fn prefix(&mut self, n: &CstNode, op: &str, operand: &CstNode) -> Ty {
+        let name = prefix_name(op);
+        if let Some(f) = self.operator_definition(n, &name) {
+            return self.apply(n, &f, &[operand], Expected::Nothing);
+        }
         let t = self.expr(operand, Expected::Nothing);
-        match op {
-            "-" | "+" => {
+        if let Some(t) = self.member_operator(n, &name, std::slice::from_ref(&t)) {
+            return t;
+        }
+        match name.as_str() {
+            "(~-)" | "(~+)" => {
                 if self.is_unsolved(&t) {
                     self.restricted.push((t.clone(), INT));
                 }
-                if op == "-" {
+                if name == "(~-)" {
                     self.choose_by(n, "-", &t);
                 }
                 t
             }
-            "!" => {
-                let item = self.s.fresh();
-                // The lowering reads `!` of a boolean as `not`.
-                match self.s.shallow(&t) {
-                    Ty::Con(c) if c == BOOL => t,
-                    _ if self.same(n, &t, &of("ref", item.clone())) => item,
-                    _ => Ty::Undetermined,
-                }
+            "(~~~)" => {
+                self.integer(n, op, &t);
+                t
             }
-            _ => self.undetermined(n, format!("the operator `{op}`")),
+            _ => self.unknown_operator(n, op),
         }
     }
 
@@ -443,7 +515,15 @@ impl Infer<'_> {
         expected: Expected,
     ) -> Ty {
         let (a, left) = l;
+        if let Some(t) = self.defined_infix(n, op, &a, r, expected) {
+            return t;
+        }
         match op {
+            "<<<" | ">>>" => {
+                self.want(r, &Ty::con(INT));
+                self.integer(n, op, &a);
+                a
+            }
             "|>" => {
                 let result = self.s.fresh();
                 self.hint_result(&result, expected);
@@ -487,12 +567,10 @@ impl Infer<'_> {
                         self.choose_by(n, op, &t);
                         Ty::con(BOOL)
                     }
-                    "|||" | "&&&" => self.operands(n, (&a, None), (&b, None)),
-                    "<<<" | ">>>" => a,
-                    _ => match self.defined_operator(n, op, &a, &b) {
-                        Some(t) => t,
-                        None => self.undetermined(n, format!("the operator `{op}`")),
-                    },
+                    "|||" | "&&&" => self.bits(n, op, (&a, left), (&b, Some(r))),
+                    _ => self
+                        .member_operator(n, &format!("({op})"), &[a, b])
+                        .unwrap_or_else(|| self.unknown_operator(n, op)),
                 }
             }
         }
@@ -522,24 +600,24 @@ impl Infer<'_> {
             return Ty::Undetermined;
         };
         let text = op.collect_text();
-        match text.trim() {
-            "@" => {
-                let list = of(LIST, self.s.fresh());
-                self.hint_result(&list, expected);
-                self.want(l, &list);
-                self.want(r, &list);
-                list
-            }
-            op => {
-                let a = self.expr(l, Expected::Nothing);
-                let b = self.expr(r, Expected::Nothing);
-                match (op, self.defined_operator(n, op, &a, &b)) {
-                    (_, Some(t)) => t,
-                    ("^" | "^^^", None) => self.operands(n, (&a, Some(l)), (&b, Some(r))),
-                    _ => self.undetermined(n, format!("the operator `{op}`")),
-                }
-            }
+        let op = text.trim();
+        if op == "@" && self.operator_definition(n, "(@)").is_none() {
+            let list = of(LIST, self.s.fresh());
+            self.hint_result(&list, expected);
+            self.want(l, &list);
+            self.want(r, &list);
+            return list;
         }
+        let a = self.expr(l, Expected::Nothing);
+        if let Some(t) = self.defined_infix(n, op, &a, r, expected) {
+            return t;
+        }
+        let b = self.expr(r, Expected::Nothing);
+        if op == "^^^" {
+            return self.bits(n, op, (&a, Some(l)), (&b, Some(r)));
+        }
+        self.member_operator(n, &format!("({op})"), &[a, b])
+            .unwrap_or_else(|| self.unknown_operator(n, op))
     }
 
     // Keywords ------------------------------------------------------------------------
@@ -1427,7 +1505,8 @@ impl Infer<'_> {
 
     /// The type of an operator in parentheses.
     fn operator_function(&mut self, n: &CstNode, op: &str) -> Ty {
-        if let Some(t) = self.path_type(&[format!("({op})")]) {
+        let name = format!("({op})");
+        if let Some(t) = self.operator_definition(n, &name) {
             return t;
         }
         let binary = |t: Ty, r: Ty| Ty::arrows(vec![t.clone(), t], r);
@@ -1438,9 +1517,21 @@ impl Infer<'_> {
             }
             "=" | "<>" | "<" | "<=" | ">" | ">=" => binary(self.s.fresh(), Ty::con(BOOL)),
             "&&" | "||" => binary(Ty::con(BOOL), Ty::con(BOOL)),
-            "~-" | "~+" => {
+            "~-" | "~+" | "~~~" => {
                 let t = self.number(INT);
                 Ty::arrow(t.clone(), t)
+            }
+            "&&&" | "|||" | "^^^" => {
+                let t = self.number(INT);
+                binary(t.clone(), t)
+            }
+            "<<<" | ">>>" => {
+                let t = self.number(INT);
+                Ty::arrows(vec![t.clone(), Ty::con(INT)], t)
+            }
+            "**" => {
+                let t = self.number(FLOAT);
+                binary(t.clone(), t)
             }
             "@" => {
                 let list = of(LIST, self.s.fresh());
@@ -1451,7 +1542,11 @@ impl Infer<'_> {
                 let list = of(LIST, item.clone());
                 Ty::arrow(tuple(vec![item, list.clone()]), list)
             }
-            _ => self.undetermined(n, format!("the operator `{op}`")),
+            // The pipes and the compositions, which the library defines
+            _ => match self.path_type(&[name]) {
+                Some(t) => t,
+                None => self.unknown_operator(n, op),
+            },
         }
     }
 
