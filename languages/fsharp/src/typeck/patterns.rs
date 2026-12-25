@@ -5,7 +5,7 @@ use super::{
     ARRAY, BOOL, CHAR, EXN, FLOAT, INT, Infer, Kind, LIST, OBJ, OPTION, RESULT, SEQ, STRING,
     Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
-use crate::lower::find_first_token_kind;
+use crate::lower::{find_first_token_kind, operator_name};
 use mimoid_lang_common::names::{LiteralValue, ModulePath};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -429,7 +429,9 @@ impl Infer<'_> {
         if let Some(name) = n.child_rule("LongIdent") {
             return self.named_pattern(n, name.collect_text().trim(), t);
         }
-        if n.has_token("(") && n.children.iter().all(|c| c.is_token) {
+        if let Some(name) = operator_name(n) {
+            self.bind(&name, t);
+        } else if n.has_token("(") && n.children.iter().all(|c| c.is_token) {
             self.same(n, t, &Ty::con(UNIT));
         } else if let Some(name) = n.child_rule("IdentTok") {
             // `?x` is an optional argument.
