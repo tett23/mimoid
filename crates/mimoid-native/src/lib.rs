@@ -1592,6 +1592,40 @@ fn collect_cyclic_report_tables(
     }
 }
 
+/// The host effects that an executable without C does not have, with the functions of the Haskell
+/// library that use them (ADR 0196).
+const EFFECTS_WITH_C: &[(&str, &str)] = &[
+    (
+        "rt_hopen",
+        "openFile, openBinaryFile, withFile, withBinaryFile, writeFile or appendFile",
+    ),
+    (
+        "rt_hclose",
+        "hClose or a function that reads a handle to its end",
+    ),
+    ("rt_hcheck", "hFlush or hSetBuffering with other files"),
+    ("rt_hwait", "hWaitForInput"),
+    ("rt_handle_encoding", "hSetEncoding or hSetBinaryMode"),
+    ("rt_handle_set_encoding", "hSetEncoding or hSetBinaryMode"),
+    ("rt_arg_into", "getArgs or getProgName"),
+    ("rt_env_into", "lookupEnv or getEnv"),
+];
+
+/// Refuses an executable without C whose program needs an effect that only the C host has.
+fn check_standalone_host_effects(
+    host_indices: &BTreeMap<(Option<String>, String), usize>,
+) -> Result<(), LowerError> {
+    let missing = EFFECTS_WITH_C
+        .iter()
+        .find(|(op, _)| host_indices.contains_key(&(None, (*op).to_owned())));
+    match missing {
+        None => Ok(()),
+        Some((op, functions)) => Err(LowerError::new(format!(
+            "an executable that is not linked with C cannot use {functions} (host effect '{op}')"
+        ))),
+    }
+}
+
 pub fn emit_native(
     program: &SsaProgram,
     target: TargetTriple,
@@ -1653,9 +1687,12 @@ pub fn profile_native_object(obj: &NativeObject, target: TargetTriple) -> Native
             &mut categories.thunk
         } else if name.starts_with("__mimoid_") || name.starts_with("___mimoid_") {
             &mut categories.runtime_or_entry
-        } else if name.ends_with("__direct") {
+        } else if name.ends_with("__1direct") {
             &mut categories.direct_rec
-        } else if name.ends_with("__cps") || name.contains("__tramp_") {
+        } else if name.ends_with("__1cps")
+            || name.contains("__tramp_")
+            || name.contains("__1tramp_")
+        {
             &mut categories.cps_tramp
         } else {
             &mut categories.user

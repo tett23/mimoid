@@ -12,12 +12,14 @@ pub(crate) mod kinds;
 pub(crate) mod specialize;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
+use crate::definitions::{check_body, check_module, check_pattern_vars, check_scope};
 use crate::derive::DERIVED_CONTEXT;
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
 use crate::types::*;
 use fundeps::Stuck;
+use mimoid_lang_common::names::{derived_symbol, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -296,6 +298,16 @@ pub struct Occ {
     pub ty: Ty,
 }
 
+/// How a record update builds a constructor again (ADR 0275).
+#[derive(Clone, Debug)]
+pub struct CtorUpdate {
+    pub ctor: Arc<CtorInfo>,
+    /// The parameters for the dictionaries in the old value.
+    pub old_dicts: Vec<String>,
+    /// The dictionaries of the new value.
+    pub new_dicts: Vec<Dict>,
+}
+
 /// What a numeric literal becomes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LitTy {
@@ -366,6 +378,8 @@ pub struct TypeInfo {
     /// Record updates, by `RecordBraces` node, whose fields belong to a pattern synonym
     /// (ADR 0183).
     pub synonym_updates: HashMap<Key, SynonymUpdate>,
+    /// The constructors that each other record update accepts, by `RecordBraces` node (ADR 0275).
+    pub record_updates: HashMap<Key, Vec<CtorUpdate>>,
     /// The parameters for the dictionaries of each argument and field value whose quantified
     /// type has constraints (ADR 0183).
     pub quantified_args: HashMap<Key, Vec<String>>,
@@ -797,6 +811,9 @@ struct LocalGroup {
 
 type FieldOccRaw = (String, String, String, Resolved, Vec<usize>, Ty);
 
+/// A constructor, the parameters for its old dictionaries, and the evidence of the new ones.
+type CtorUpdateRaw = (Arc<CtorInfo>, Vec<String>, Vec<usize>);
+
 pub struct Infer<'p> {
     prog: &'p Program,
     module: String,
@@ -879,6 +896,7 @@ pub struct Infer<'p> {
     enum_raw: Vec<(Key, usize)>,
     cases_lambdas: BTreeSet<Key>,
     synonym_updates_raw: Vec<(Key, PatSynInfo, Vec<usize>, Vec<usize>)>,
+    record_updates_raw: Vec<(Key, Vec<CtorUpdateRaw>)>,
     do_raw: Vec<(Key, usize)>,
     do_fail_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
@@ -948,7 +966,7 @@ struct PatSynDecl {
     scheme: Scheme,
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
 impl<'p> Infer<'p> {
     fn fresh(&mut self) -> Ty {
@@ -1500,7 +1518,7 @@ impl<'p> Infer<'p> {
         f: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
         let givens = std::mem::take(&mut self.pattern_givens);
-        self.with_givens(&givens, |s| s.with_scope(mono_binds(binds), f))
+        self.with_givens(&givens, |s| s.with_scope(mono_binds(binds)?, f))
     }
 
     /// Infers `pats` and their scope with `f`. The type variables that the patterns bring into
@@ -1556,6 +1574,20 @@ impl<'p> Infer<'p> {
     /// The type of the constructor `c` in a pattern of `node`. Its own type variables are new,
     /// and its constraints become assumptions.
     fn open_ctor(&mut self, node: &CstNode, c: &CtorInfo) -> Ty {
+        let (ty, names, givens) = self.open_scheme(c);
+        if c.is_existential() {
+            self.opened_patterns += 1;
+        }
+        self.pattern_givens.extend(givens);
+        if !names.is_empty() {
+            self.pattern_dicts.insert(key(node), names);
+        }
+        ty
+    }
+
+    /// The type of a value that the constructor `c` built, and the parameters for its
+    /// dictionaries with what they give.
+    fn open_scheme(&mut self, c: &CtorInfo) -> (Ty, Vec<String>, Vec<Given>) {
         let known = c.scheme.ngen - c.hidden_vars;
         let vars: Vec<Ty> = (0..c.scheme.ngen)
             .map(|i| {
@@ -1568,24 +1600,19 @@ impl<'p> Infer<'p> {
             .collect();
         self.uses_forall |= c.scheme.ty.has_forall();
         let (ty, preds) = Self::instantiate_at(&c.scheme, &vars);
-        if c.is_existential() {
-            self.opened_patterns += 1;
-        }
         let mut names = Vec::new();
+        let mut givens = Vec::new();
         for pred in preds {
             self.fresh_dict += 1;
             let name = format!("_pdict{}", self.fresh_dict);
-            self.pattern_givens.push(Given {
+            givens.push(Given {
                 pred,
                 dict: Dict::Param(name.clone()),
                 last: false,
             });
             names.push(name);
         }
-        if !names.is_empty() {
-            self.pattern_dicts.insert(key(node), names);
-        }
-        ty
+        (ty, names, givens)
     }
 
     /// Opens a scope that binds `names`, each with a number of its own.
@@ -2221,6 +2248,20 @@ impl Infer<'_> {
         })
     }
 
+    /// Whether the code around `level` can still make an assumption of `scope` the constraint
+    /// `p`, which has no undecided variables: in `Gift k :: Gift a r`, the type of the
+    /// constructor gives `k` an assumption on a type that only the annotation decides.
+    fn waits_for_given(&self, scope: usize, p: &Pred, level: u32) -> bool {
+        self.may_be_given(scope, p)
+            && self.givens_of(scope).any(|g| {
+                g.pred.class == p.class
+                    && self
+                        .flexible_vars(&self.zonk_pred(&g.pred))
+                        .iter()
+                        .any(|v| self.levels[*v as usize] <= level)
+            })
+    }
+
     fn instances_of(&self, class: &str) -> impl Iterator<Item = usize> {
         self.class_instances
             .get(class)
@@ -2312,6 +2353,10 @@ impl Infer<'_> {
                         continue;
                     }
                     Ok(false) => None,
+                    Err(_) if flex.is_empty() && self.waits_for_given(w.scope, &p, level) => {
+                        self.wanted.push(Wanted { level, ..w });
+                        continue;
+                    }
                     Err(e) => Some(e),
                 };
                 stuck.push(Stuck {
@@ -2407,11 +2452,11 @@ impl Infer<'_> {
         if p.class == EQUAL {
             return self.solve_equality(w, p);
         }
-        if let Some(d) = kinds::known_symbol(p) {
-            self.evidence[w.id].ev = Some(Ev::Dict(d));
-            return Ok(true);
-        }
-        if let Some(d) = self.given_dict(w.scope, p, false) {
+        // As in GHC, an assumption on a literal comes before the dictionary of the literal.
+        if let Some(d) = self
+            .given_dict(w.scope, p, false)
+            .or_else(|| kinds::known_literal(p))
+        {
             self.evidence[w.id].ev = Some(Ev::Dict(d));
             return Ok(true);
         }
@@ -3786,6 +3831,79 @@ impl Infer<'_> {
         Ok(new_res)
     }
 
+    /// The constructors of one type that have all the fields `names` of an update. The fields are
+    /// in scope, but the constructors need not be.
+    fn ctors_with_fields(&self, fbs: &[&CstNode], names: &[String]) -> R<Vec<Arc<CtorInfo>>> {
+        let has_all = |c: &&Arc<CtorInfo>| names.iter().all(|n| c.fields.contains(n));
+        let in_scope = || self.scope.ctors.values().flatten();
+        let field = fbs[0].child_rule("QVarId").map(text).unwrap_or_default();
+        let module = self.lookup_value(&field).ok().map(|v| v.module.clone());
+        let first = in_scope()
+            .chain(self.prog.ctors.values())
+            .filter(has_all)
+            .find(|c| module.as_ref() == Some(&c.module))
+            // A field whose type hides a type variable is not a value.
+            .or_else(|| in_scope().find(has_all))
+            .ok_or_else(|| format!("no constructor has the field '{}'", names[0]))?;
+        let ctors = first.siblings.iter().filter_map(|name| {
+            let id = (first.module.clone(), name.clone());
+            let is_it = |c: &&Arc<CtorInfo>| (&c.module, &c.name) == (&id.0, &id.1);
+            self.prog.ctors.get(&id).or_else(|| in_scope().find(is_it))
+        });
+        Ok(ctors.filter(has_all).cloned().collect())
+    }
+
+    /// `e {f = v}` with a field of a constructor. Its type is that of the `case` expression which
+    /// builds each constructor with the fields again, so type arguments may change (ADR 0275).
+    fn ctor_update(
+        &mut self,
+        rb: &CstNode,
+        fbs: &[&CstNode],
+        names: &[String],
+        base: &Ty,
+    ) -> R<Ty> {
+        let accepted = self.ctors_with_fields(fbs, names)?;
+        let result = self.fresh();
+        let mut values: Vec<Ty> = Vec::new();
+        let mut updates = Vec::new();
+        for c in &accepted {
+            let outer = self.level;
+            self.level += u32::from(c.is_existential());
+            let (old, old_dicts, givens) = self.open_scheme(c);
+            let (old_args, old_result) = split_fun(&old, c.arity);
+            self.unify_at(&old_result, base, "a record update")?;
+            let (new, wanted) = self.instantiate(&c.scheme);
+            let (new_args, new_result) = split_fun(&new, c.arity);
+            self.unify_at(&new_result, &result, "a record update")?;
+            for ((f, old), new) in c.fields.iter().zip(&old_args).zip(&new_args) {
+                if !names.contains(f) {
+                    self.unify_at(new, old, &format!("the field '{f}'"))?;
+                }
+            }
+            let new_dicts = self.with_givens(&givens, |s| {
+                Ok(wanted.into_iter().map(|p| s.want(rb, p)).collect())
+            })?;
+            self.level = outer;
+            let at = |n: &String| c.fields.iter().position(|f| f == n);
+            let types: Vec<Ty> = (names.iter().filter_map(at))
+                .map(|i| new_args[i].clone())
+                .collect();
+            for ((n, t), value) in names.iter().zip(&types).zip(&values) {
+                self.unify_at(t, value, &format!("the field '{n}'"))?;
+            }
+            values = types;
+            updates.push((c.clone(), old_dicts, new_dicts));
+        }
+        for ((fb, n), t) in fbs.iter().zip(names).zip(&values) {
+            match fb.child_rule("Expr") {
+                Some(e) => self.field_value(|| key(e), t, n, |s| s.expr(e))?,
+                None => self.field_value(|| key(fb), t, n, |s| s.var_occ(fb, n))?,
+            }
+        }
+        self.record_updates_raw.push((key(rb), updates));
+        Ok(result)
+    }
+
     fn record_expr(&mut self, se: &CstNode, recs: &[&CstNode]) -> R<Ty> {
         let head = se.child_rule("QName").map(name_of);
         let (mut t, updates) = match head {
@@ -3881,36 +3999,14 @@ impl Infer<'_> {
                 return Err("record wildcard '..' is not allowed in record update".to_owned());
             }
             let names: Vec<String> = fbs.iter().map(|fb| field_name(fb)).collect();
-            let first = names.first().ok_or("empty record update")?;
+            if names.is_empty() {
+                return Err("empty record update".to_owned());
+            }
             if let Some(ps) = self.synonym_with_fields(&names) {
                 t = self.synonym_update(rb, &ps, &fbs, &names, &t)?;
                 continue;
             }
-            let ci = self
-                .scope
-                .ctors
-                .values()
-                .flatten()
-                .find(|c| names.iter().all(|n| c.fields.contains(n)))
-                .cloned()
-                .ok_or_else(|| format!("no constructor has the field '{first}'"))?;
-            let (ct, _) = self.instantiate(&ci.scheme);
-            let (args, res) = split_fun(&ct, ci.arity);
-            self.unify_at(&res, &t, "a record update")?;
-            for (fb, n) in fbs.iter().zip(&names) {
-                let idx = ci.fields.iter().position(|x| x == n).unwrap();
-                if ci.hides_field(idx) {
-                    return Err(format!(
-                        "the field '{n}' cannot be updated: its type has a type variable that '{}' hides",
-                        ci.name
-                    ));
-                }
-                match fb.child_rule("Expr") {
-                    Some(e) => self.field_value(|| key(e), &args[idx], n, |s| s.expr(e))?,
-                    None => self.field_value(|| key(fb), &args[idx], n, |s| s.var_occ(fb, n))?,
-                }
-            }
-            t = res;
+            t = self.ctor_update(rb, &fbs, &names, &t)?;
         }
         Ok(t)
     }
@@ -3954,7 +4050,7 @@ pub(crate) fn field_name(fb: &CstNode) -> String {
     base_of(&raw).to_owned()
 }
 
-fn split_fun(t: &Ty, n: usize) -> (Vec<Ty>, Ty) {
+pub(crate) fn split_fun(t: &Ty, n: usize) -> (Vec<Ty>, Ty) {
     let mut args = Vec::new();
     let mut cur = t.clone();
     for _ in 0..n {
@@ -3969,8 +4065,10 @@ fn split_fun(t: &Ty, n: usize) -> (Vec<Ty>, Ty) {
     (args, cur)
 }
 
-fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
-    binds
+/// The scope of the variables of one set of patterns, whose names must differ (ADR 0272).
+fn mono_binds(binds: Vec<(String, Ty)>) -> R<BTreeMap<String, LocalVar>> {
+    check_pattern_vars(binds.iter().map(|(n, _)| n))?;
+    Ok(binds
         .into_iter()
         .map(|(n, t)| {
             (
@@ -3983,7 +4081,7 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
                 },
             )
         })
-        .collect()
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -4251,7 +4349,7 @@ impl Infer<'_> {
         let f_ty = match &left {
             Some(vars) => {
                 let givens = self.pattern_givens.clone();
-                let binds = mono_binds(vars.clone());
+                let binds = mono_binds(vars.clone())?;
                 self.with_givens(&givens, |s| s.with_scope(binds, |s| s.expr(es[0])))
             }
             None => self.expr(es[0]),
@@ -4804,9 +4902,7 @@ fn synonyms_in_order<'a>(module: &str, decls: &[&'a CstNode]) -> R<Vec<(String, 
             .filter_map(|u| Some(u.strip_prefix(module)?.strip_prefix('.')?.to_owned()))
             .collect();
         used.extend(own);
-        if decl_of.insert(name.clone(), tsd).is_some() {
-            return Err(format!("type '{name}' is defined twice"));
-        }
+        decl_of.insert(name.clone(), tsd);
         names.push(name.clone());
         deps.insert(name, used);
     }
@@ -5063,6 +5159,7 @@ impl Infer<'_> {
         self.binds_types = outer;
         let (pt, binds) = pattern?;
         self.check_not_opened(opened, "a pattern binding")?;
+        check_pattern_vars(binds.iter().map(|(n, _)| n))?;
         self.pat_bind_raw
             .push((key(fb), binds.iter().map(|(_, t)| t.clone()).collect()));
         self.with_where(wc, |s| s.fun_rhs(rhs, &pt, "a pattern binding"))?;
@@ -5775,6 +5872,7 @@ impl Infer<'_> {
         decls: &[&CstNode],
         body: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
+        check_scope(decls)?;
         let g = group_decls(decls);
         let mut names: BTreeSet<String> = g.funs.into_iter().map(|(n, _)| n).collect();
         for pb in g.pats {
@@ -5803,7 +5901,7 @@ impl Infer<'_> {
 /// A parsed module of the program.
 pub struct ModSrc<'a> {
     pub name: String,
-    /// The module's symbol prefix (`clean_hs_sym` of the name).
+    /// The module's symbol prefix (ADR 0281).
     pub sym: String,
     pub root: &'a CstNode,
     pub is_lib: bool,
@@ -5875,7 +5973,7 @@ pub fn fn_symbol(m: &ModSrc, raw: &str, _exported: bool) -> String {
 }
 
 pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
-    crate::lower::clean_hs_sym(&format!("{mod_sym}__{raw}"))
+    format!("{mod_sym}__{}", symbol_part(raw))
 }
 
 enum ExportItemSpec {
@@ -6099,6 +6197,7 @@ impl<'p> Infer<'p> {
             foreign_types: BTreeMap::new(),
             cases_lambdas: BTreeSet::new(),
             synonym_updates_raw: Vec::new(),
+            record_updates_raw: Vec::new(),
             bundled: BTreeMap::new(),
             defers: false,
             is_lib: false,
@@ -6255,6 +6354,7 @@ pub fn infer_module(
             .or_default()
             .push(vi);
     }
+    check_module(&decls, m.extensions.is_on("DuplicateRecordFields"))?;
     let decl_info = inf.declare(m, &decls)?;
     let typeable_from = inf.prog.instances.len() + inf.new_instances.len();
     inf.declare_typeable(m, &decls);
@@ -6815,9 +6915,6 @@ impl<'p> Infer<'p> {
             }
         }
         for d in crate::ffi::import_decls(m.root)? {
-            if self.own_top.contains_key(&d.name) {
-                return Err(format!("'{}' is defined twice", d.name));
-            }
             let scheme = self.sig_scheme(d.ty)?;
             self.foreign_types.insert(d.name.clone(), scheme.ty.clone());
             let kind = ValKind::Fn {
@@ -7159,7 +7256,7 @@ impl<'p> Infer<'p> {
                 ));
             }
             let match_sym =
-                crate::lower::clean_hs_sym(&format!("{}__ps_match_{}", self.module_sym, name));
+                derived_symbol(&self.module_sym, &format!("match_{}", symbol_part(&name)));
             let builder_sym =
                 bidirectional.then(|| fn_symbol(m, &name, is_exported(m.root, &name)));
             let has_sig = sigs.contains_key(&name);
@@ -7254,6 +7351,7 @@ impl<'p> Infer<'p> {
         let rhs = self.patterns(|s| s.pat_expr(&d.pat_rhs));
         self.scoped_tvars = outer_types;
         let (rhs_ty, rhs_binds) = rhs?;
+        check_pattern_vars(rhs_binds.iter().map(|(n, _)| n))?;
         if self.opened_patterns > opened {
             return Err(format!(
                 "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"
@@ -7371,7 +7469,7 @@ impl<'p> Infer<'p> {
                 PatSynBuilder::Expr(params, body) => {
                     let (arg_tys, res_ty) = split_fun(t, params.len());
                     let binds = params.iter().cloned().zip(arg_tys).collect();
-                    let bt = s.with_scope(mono_binds(binds), |s| s.expr(body))?;
+                    let bt = s.with_scope(mono_binds(binds)?, |s| s.expr(body))?;
                     let what = format!("builder of pattern synonym '{name}'");
                     s.unify_at(&res_ty, &bt, &what)
                 }
@@ -7743,7 +7841,7 @@ impl<'p> Infer<'p> {
             check_no_default_sigs(&ba.child_rules("TopDecl"))?;
         }
         let class = self.lookup_class(&text(class_node))?;
-        if class == kinds::KNOWN_SYMBOL {
+        if kinds::KNOWN_CLASSES.contains(&class.as_str()) {
             return Err(at_place(
                 place(class_node),
                 &format!("the class '{class}' does not support user-specified instances"),
@@ -8001,6 +8099,7 @@ impl<'p> Infer<'p> {
         self.check_pat_syns()?;
         // Class default methods.
         for (class, cb) in &di.classes {
+            check_body(cb)?;
             if self.defers {
                 continue;
             }
@@ -8011,6 +8110,7 @@ impl<'p> Infer<'p> {
         }
         // Instance methods.
         for (idx, ib) in &di.instances {
+            check_body(ib)?;
             self.check_required_methods(*idx)?;
             self.check_superclasses(*idx, ib)?;
             if self.defers {
@@ -8559,6 +8659,20 @@ impl<'p> Infer<'p> {
                 },
             );
         }
+        for (k, updates) in std::mem::take(&mut self.record_updates_raw) {
+            let updates = updates.into_iter().map(|(ctor, old_dicts, ids)| {
+                Ok(CtorUpdate {
+                    old_dicts,
+                    new_dicts: ids
+                        .into_iter()
+                        .map(|i| self.finalize(i))
+                        .collect::<R<_>>()
+                        .map_err(|e| format!("{e} for an update of '{}'", ctor.name))?,
+                    ctor,
+                })
+            });
+            info.record_updates.insert(k, updates.collect::<R<_>>()?);
+        }
         Ok(())
     }
 
@@ -8718,7 +8832,14 @@ pub(crate) fn main_binder(td: &CstNode) -> Option<&CstNode> {
 
 /// Variables bound by a pattern binding's left-hand side.
 pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
-    fn go(n: &CstNode, out: &mut BTreeSet<String>) {
+    visit_pattern_vars(fb, &mut |name, _| {
+        out.insert(name);
+    });
+}
+
+/// Calls `out` with each variable of a pattern binding's left-hand side and its place.
+pub(crate) fn visit_pattern_vars<'a>(fb: &'a CstNode, out: &mut dyn FnMut(String, &'a CstNode)) {
+    fn go<'a>(n: &'a CstNode, out: &mut dyn FnMut(String, &'a CstNode)) {
         if n.is_token {
             return;
         }
@@ -8726,12 +8847,10 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
             "QName" => {
                 let s = name_of(n);
                 if !is_conname(&s) {
-                    out.insert(s);
+                    out(s, n);
                 }
             }
-            "VarId" => {
-                out.insert(text(n));
-            }
+            "VarId" => out(text(n), n),
             "ViewPat" => {
                 let es = n.child_rules("Expr");
                 if let Some(pat) = es.get(1) {
@@ -8743,11 +8862,12 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
                     if let Some(e) = fb.child_rule("Expr") {
                         go(e, out);
                     } else if let Some(qv) = fb.child_rule("QVarId") {
-                        out.insert(base_of(&text(qv)).to_owned());
+                        out(base_of(&text(qv)).to_owned(), qv);
                     }
                 }
             }
-            "InfixOp" => {}
+            // The variables of a type annotation are type variables.
+            "InfixOp" | "TypeExpr" => {}
             _ => {
                 for c in &n.children {
                     go(c, out);

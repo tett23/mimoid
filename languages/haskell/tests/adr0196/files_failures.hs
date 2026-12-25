@@ -1,0 +1,11 @@
+  writeFile "a.txt" "one"
+  report "missing" (openAndClose ReadMode "missing")
+  report "missing directory" (writeFile "missing/x" "")
+  report "empty name" (openAndClose ReadMode "")
+  report "directory to read" (openAndClose ReadMode ".")
+  report "directory to write" (openAndClose WriteMode ".")
+  report "file as a directory" (openAndClose ReadMode "a.txt/x")
+  report "locked" (openAndClose ReadMode "locked")
+  nul <- try (openAndClose ReadMode "a\0b") :: IO (Either IOException ())
+  putStrLn (either (const "exception") (const "ok") nul)
+  report "missing bytes" (BS.readFile "missing" >>= print)

@@ -1759,7 +1759,12 @@ impl FrontendCoreModule {
     /// Validates structural invariants and self-contained closure targets of a `FrontendCoreModule`.
     pub fn validate(&self) -> Result<(), String> {
         self.validate_structural()?;
-        let defined_funcs: BTreeSet<&str> = self.funcs.iter().map(|f| f.name.as_str()).collect();
+        let mut defined_funcs: BTreeSet<&str> = BTreeSet::new();
+        for f in &self.funcs {
+            if !defined_funcs.insert(&f.name) {
+                return Err(format!("func '{}' is defined twice", f.name));
+            }
+        }
         for f in &self.funcs {
             check_expr_closure_targets(&f.body, &defined_funcs)?;
         }

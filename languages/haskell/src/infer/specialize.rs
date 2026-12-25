@@ -7,6 +7,7 @@ use super::{
 };
 use crate::infer::{LitTy, ValKind};
 use crate::types::{Dict, Scheme, Ty, class_display, tuple};
+use mimoid_lang_common::names::derived_symbol;
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeMap;
 
@@ -37,7 +38,7 @@ impl Versions {
 
 /// The symbol of the version `i` of the function or the dictionary `sym`.
 pub(crate) fn version_symbol(sym: &str, i: usize) -> String {
-    format!("{sym}__spec{i}")
+    derived_symbol(sym, &format!("spec{i}"))
 }
 
 impl Program {
@@ -97,7 +98,7 @@ impl Program {
                     index: *index,
                 },
             },
-            Dict::Symbol(_) => d.clone(),
+            Dict::Symbol(_) | Dict::Natural(_) => d.clone(),
         }
     }
 }

@@ -10,7 +10,11 @@ module System.IO.Error
   , isAlreadyExistsError
   , isDoesNotExistError
   , isAlreadyInUseError
+  , isFullError
+  , isEOFError
+  , isIllegalOperation
   , isPermissionError
+  , isResourceVanishedError
   , isUserError
   , alreadyExistsErrorType
   , doesNotExistErrorType
@@ -22,11 +26,15 @@ import GHC.Internal.Handle (Handle)
 hasType :: IOErrorType -> IOError -> Bool
 hasType t (IOException u _ _ _ _) = t == u
 
-isAlreadyExistsError, isDoesNotExistError, isAlreadyInUseError, isPermissionError, isUserError :: IOError -> Bool
+isAlreadyExistsError, isDoesNotExistError, isAlreadyInUseError, isFullError, isEOFError, isIllegalOperation, isPermissionError, isResourceVanishedError, isUserError :: IOError -> Bool
 isAlreadyExistsError = hasType AlreadyExistsError
 isDoesNotExistError = hasType DoesNotExistError
 isAlreadyInUseError = hasType AlreadyInUseError
+isFullError = hasType FullError
+isEOFError = hasType EOFError
+isIllegalOperation = hasType IllegalOperation
 isPermissionError = hasType PermissionError
+isResourceVanishedError = hasType ResourceVanished
 isUserError = hasType UserError
 
 alreadyExistsErrorType, doesNotExistErrorType :: IOErrorType

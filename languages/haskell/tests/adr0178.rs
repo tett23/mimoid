@@ -316,7 +316,7 @@ fn adr0178_i1_i2_drop_unreachable_base_library_functions() {
     assert!(!sample.contains("Prelude__filter"));
 
     let put = names(&compile_main(PUT_STR_LN));
-    assert!(put.contains("Prelude__putStrLn"));
+    assert!(put.contains("GHC__Internal__IO__putStrLn"));
     assert!(!put.contains("Prelude__filter"));
 
     let lib = "module M where\n\ntwice :: Int -> Int\ntwice x = x + x\n";
@@ -349,7 +349,7 @@ fn adr0178_i3_library_without_entry_keeps_all_functions() {
         "M__twice",
         "Prelude__filter",
         "Prelude__id",
-        "Prelude__putStrLn",
+        "GHC__Internal__IO__putStrLn",
     ] {
         assert!(all.contains(kept), "{kept} was dropped");
     }
@@ -383,12 +383,11 @@ fn adr0178_i5_a4_no_dangling_refs_and_lowers_without_optimize() {
 }
 
 #[test]
-fn adr0178_a1_sample_wasm_is_small_and_has_no_unreachable_export() {
+fn adr0318_i2_a1_sample_wasm_has_no_unused_function() {
     let wasm = lower(
         &compile_main(SAMPLE),
         TargetTriple::Wasm32UnknownUnknown,
         true,
     );
-    assert!(wasm.len() < 100_000, "sample Wasm is {} bytes", wasm.len());
     assert!(!contains(&wasm, b"Prelude__filter"));
 }

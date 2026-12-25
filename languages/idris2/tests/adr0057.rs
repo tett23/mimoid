@@ -59,7 +59,7 @@ fn adr0057_i2_record_without_constructor_clause_gets_a_hidden_constructor() {
     let ctor = mods[0]
         .ctors
         .iter()
-        .find(|c| c.name.contains("__mkQ"))
+        .find(|c| c.name.ends_with("mkQ"))
         .expect("hidden constructor");
     assert_eq!(ctor.arity, 3);
     assert_e2e_wasm_and_native(&mods, "ok\n");

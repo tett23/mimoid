@@ -196,11 +196,11 @@ pub(super) fn rewrite_non_tail_recursion(
     let mut known_top_fns: BTreeSet<SymId> =
         program.funcs.iter().map(|f| syms.intern(&f.name)).collect();
     for &t in &joined_targets {
-        let cps_sym = syms.intern_owned(format!("{}__cps", syms.resolve(t)));
+        let cps_sym = syms.intern_owned(format!("{}__1cps", syms.resolve(t)));
         known_top_fns.insert(cps_sym);
     }
     for &t in &direct_targets {
-        let dir_sym = syms.intern_owned(format!("{}__direct", syms.resolve(t)));
+        let dir_sym = syms.intern_owned(format!("{}__1direct", syms.resolve(t)));
         known_top_fns.insert(dir_sym);
     }
 
@@ -209,7 +209,7 @@ pub(super) fn rewrite_non_tail_recursion(
         if !joined_targets.contains(&fid) {
             continue;
         }
-        let cps_name = format!("{name}__cps", name = func.name);
+        let cps_name = format!("{name}__1cps", name = func.name);
         let cps_sym = syms.intern(&cps_name);
         let k_var_name = format!("__tramp_k_{}", *fresh);
         let k_var = syms.intern(&k_var_name);
@@ -255,7 +255,7 @@ pub(super) fn rewrite_non_tail_recursion(
 
         let param_syms: Vec<SymId> = func.params.iter().map(|p| syms.intern(p)).collect();
         if let Some(raw_direct_body) = direct_bodies.remove(&fid) {
-            let direct_name = format!("{name}__direct", name = func.name);
+            let direct_name = format!("{name}__1direct", name = func.name);
             let direct_sym = syms.intern(&direct_name);
             let depth_var_name = format!("__depth_rem_{}", *fresh);
             let depth_var = syms.intern(&depth_var_name);
@@ -294,7 +294,7 @@ pub(super) fn rewrite_non_tail_recursion(
                 then_br: Box::new(fallback),
                 else_br: Box::new(direct),
             };
-            // `f__cps` returns a uniform value. Joining it with a raw direct result would box
+            // `f__1cps` returns a uniform value. Joining it with a raw direct result would box
             // every direct result, so each branch returns on its own (ADR 0235).
             let direct_body = if returns_raw {
                 choose(bind_result(fallback), bind_result(rewritten_direct))
@@ -368,7 +368,7 @@ pub(super) fn rewrite_calls_for_direct(
                 op: PrimOp::Sub,
                 args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
             });
-            let dir_sym = syms.intern_owned(format!("{}__direct", syms.resolve(func)));
+            let dir_sym = syms.intern_owned(format!("{}__1direct", syms.resolve(func)));
             CoreExpr::App {
                 func: dir_sym,
                 args,
@@ -1442,7 +1442,7 @@ pub(super) fn cps_transform_expr(
         {
             let mut cps_args = args;
             cps_args.push(CoreExpr::Var(k_var));
-            let cps_sym = syms.intern_owned(format!("{}__cps", syms.resolve(func)));
+            let cps_sym = syms.intern_owned(format!("{}__1cps", syms.resolve(func)));
             CoreExpr::App {
                 func: cps_sym,
                 args: cps_args,

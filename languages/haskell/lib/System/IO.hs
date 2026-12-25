@@ -7,28 +7,32 @@ module System.IO
   , stderr
   , putStr
   , putStrLn
+  , print
   , hPutStr
   , hPutStrLn
-  , print
   , FilePath
+  , IOMode (..)
+  , openFile
+  , openBinaryFile
+  , withFile
+  , withBinaryFile
+  , hClose
+  , readFile
+  , writeFile
+  , appendFile
+  , hGetContents'
+  , hWaitForInput
+  , BufferMode (..)
+  , hSetBuffering
+  , hFlush
+  , hSetBinaryMode
+  , hSetEncoding
   , TextEncoding
   , utf8
+  , char8
+  , mkTextEncoding
   ) where
 
-import Control.Exception (throwIO)
-import GHC.IO.Encoding (TextEncoding, utf8)
-import GHC.Internal.Handle (Handle, handleNumber, stderr, stdin, stdout)
-import GHC.Internal.IOError (ioErrFromCode)
-
-prim'hPutStr :: Int -> String -> IO Int
-
-hPutStr :: Handle -> String -> IO ()
-hPutStr h s = do
-  rc <- prim'hPutStr (handleNumber h) s
-  if rc < 0
-    then throwIO (ioErrFromCode "hPutStr" Nothing rc)
-    else return ()
-
--- One write: nothing of the line is written if the string fails.
-hPutStrLn :: Handle -> String -> IO ()
-hPutStrLn h s = hPutStr h (s ++ "\n")
+import GHC.IO.Encoding (TextEncoding, char8, mkTextEncoding, utf8)
+import GHC.Internal.Handle (Handle, stderr, stdin, stdout)
+import GHC.Internal.IO

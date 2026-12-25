@@ -100,6 +100,9 @@ module Data.ByteString
   , sort
   , copy
   , readFile
+  , writeFile
+  , getContents
+  , hGetContents
   , hGetSome
   , hPut
 #ifdef MIMOID_FFI
@@ -114,7 +117,7 @@ import Prelude hiding
   ( reverse, head, tail, last, init, map, concat, any, take, drop, splitAt, takeWhile
   , dropWhile, span, break, filter, all, concatMap, scanl, scanl1, scanr, scanr1, readFile
   , replicate, zip, zipWith, unzip, notElem, elem, foldl, foldl', foldl1, foldr, foldr1
-  , length, null, maximum, minimum
+  , length, null, maximum, minimum, writeFile
   )
 import qualified Prelude as P
 #ifdef MIMOID_FFI
@@ -125,15 +128,15 @@ import Data.ByteString.Internal
 import Data.ByteString.Lazy.Internal (fromStrict, toStrict)
 import qualified Data.List as List
 import Data.Word (Word8)
-import GHC.Internal.Handle (Handle, handleNumber)
-import GHC.Internal.IOError (ioErrFromCode)
+import GHC.Internal.Handle (Handle, handleNumber, stdin)
+import GHC.Internal.IO (IOMode (..), Prim'Bytes, hGetBytes, hPutBytes, readBytes, withBinaryFile)
+import GHC.Internal.IOError (handleError)
 
 prim'bytesNew :: Int -> IO Bytes
+prim'bytesLen :: Bytes -> Int
+prim'unsafeCoerce :: a -> b
 prim'word8ToInt :: Word8 -> Int
-prim'fileSize :: String -> IO Int
-prim'readFileInto :: String -> Bytes -> Int -> IO Int
 prim'hGetSomeInto :: Int -> Bytes -> Int -> IO Int
-prim'hPutBytes :: Int -> Bytes -> Int -> IO Int
 
 infixr 5 `cons`
 infixl 5 `snoc`
@@ -556,18 +559,21 @@ filled :: Bytes -> Int -> Int -> ByteString
 filled buf n got = if got < n then copy (BytesSlice buf 0 got) else BytesSlice buf 0 n
 
 readFile :: FilePath -> IO ByteString
-readFile path = do
-  size <- prim'fileSize path
-  if size < 0
-    then throwIO (ioErrFromCode "readFile" (Just path) size)
-    else if size == 0
-      then return empty
-      else do
-        buf <- prim'bytesNew size
-        got <- prim'readFileInto path buf size
-        if got < 0
-          then throwIO (ioErrFromCode "readFile" (Just path) got)
-          else return $! filled buf size got
+readFile path = fmap whole (readBytes "readFile" path)
+
+-- All the bytes that `GHC.Internal.IO` gives.
+whole :: Prim'Bytes -> ByteString
+whole b = let d = prim'unsafeCoerce b in BytesSlice d 0 (prim'bytesLen d)
+
+writeFile :: FilePath -> ByteString -> IO ()
+writeFile path bs = withBinaryFile path WriteMode (\h -> hPut h bs)
+
+-- The rest of the input. The handle is closed.
+hGetContents :: Handle -> IO ByteString
+hGetContents h = fmap whole (hGetBytes "hGetContents" h)
+
+getContents :: IO ByteString
+getContents = hGetContents stdin
 
 hGetSome :: Handle -> Int -> IO ByteString
 hGetSome h n =
@@ -577,7 +583,7 @@ hGetSome h n =
       buf <- prim'bytesNew n
       got <- prim'hGetSomeInto (handleNumber h) buf n
       if got < 0
-        then throwIO (ioErrFromCode "hGetSome" Nothing got)
+        then throwIO (handleError "hGetSome" h got)
         else if got == 0
           then return empty
           else return $! filled buf n got
@@ -586,8 +592,4 @@ hPut :: Handle -> ByteString -> IO ()
 hPut h bs@(BytesSlice b o len)
   | len == 0 = return ()
   | o /= 0 = hPut h (copy bs)
-  | otherwise = do
-      rc <- prim'hPutBytes (handleNumber h) b len
-      if rc < 0
-        then throwIO (ioErrFromCode "hPut" Nothing rc)
-        else return ()
+  | otherwise = hPutBytes "hPut" h (prim'unsafeCoerce b) len

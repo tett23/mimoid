@@ -8,6 +8,7 @@ use mimoid_hs::program::{
 };
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::names::symbol_name;
 
 const PUT_STR_LN: &str = "main :: IO ()\nmain = putStrLn \"a\"\n";
 
@@ -127,7 +128,11 @@ fn families() -> [SourceText; 2] {
     ]
 }
 
-fn bodies(source: &str, options: &HaskellCompileOptions, all: bool) -> (FrontendCoreModule, usize) {
+fn bodies(
+    source: &str,
+    options: &HaskellCompileOptions,
+    all: bool,
+) -> (FrontendCoreModule, Vec<String>) {
     bodies_of(&[SourceText::utf8("Main.hs", source)], options, all)
 }
 
@@ -135,10 +140,13 @@ fn bodies_of(
     files: &[SourceText],
     options: &HaskellCompileOptions,
     all: bool,
-) -> (FrontendCoreModule, usize) {
+) -> (FrontendCoreModule, Vec<String>) {
     let (output, bodies) = compile_with_bodies(files, options, all).expect("compile");
     (output.core, bodies)
 }
+
+/// The names of the functions that the lowering makes and numbers, without the first digit.
+const NUMBERED: [&str; 5] = ["__lam", "__loc", "__text", "__addr", "__dict"];
 
 /// The text of `items`, without their order and without the numbers in names.
 fn shape<T: std::fmt::Debug>(items: &[T]) -> Vec<String> {
@@ -148,8 +156,8 @@ fn shape<T: std::fmt::Debug>(items: &[T]) -> Vec<String> {
             let mut text = String::new();
             let mut skips = false;
             for c in format!("{item:?}").chars() {
-                skips =
-                    c.is_ascii_digit() && (skips || text.ends_with('_') || text.ends_with("__lam"));
+                skips = c.is_ascii_digit()
+                    && (skips || text.ends_with('_') || NUMBERED.iter().any(|n| text.ends_with(n)));
                 if !skips {
                     text.push(c);
                 }
@@ -235,9 +243,9 @@ fn adr0283_i1_bodies_with_type_families_are_the_same() {
     let options = HaskellCompileOptions::default();
     let files = families();
     assert_same_core_of("families", &files, &options);
-    let (output, n) = compile_with_bodies(&files, &options, false).expect("compile");
+    let (output, names) = compile_with_bodies(&files, &options, false).expect("compile");
     let (_, without) = bodies(PUT_STR_LN, &options, false);
-    assert!(n > without + 20, "{n}");
+    assert!(names.len() > without.len() + 20, "{}", names.len());
     assert_e2e_wasm_and_native(&[output.core], include_str!("fixtures/adr0283/UsesFam.out"));
 }
 
@@ -291,12 +299,41 @@ fn adr0283_i1_programs_run() {
 }
 
 #[test]
-fn adr0283_i2_unused_bodies_are_not_processed() {
+fn adr0318_i1_a1_unused_io_bodies_are_not_processed() {
     let options = HaskellCompileOptions::default();
-    let (_, n) = bodies(PUT_STR_LN, &options, false);
-    assert!((1..=10).contains(&n), "{n} functions of the base library");
-    let (_, more) = bodies(EXP, &options, false);
-    assert!(more > n, "{more}");
+    let read_file = "main :: IO ()\nmain = readFile \"a\" >>= putStr\n";
+    // This one shows that the names below are those of the front end.
+    let handles = "import System.IO\n\nmain :: IO ()\nmain = openFile \"a\" ReadMode >>= hGetContents' >>= putStr . filter (/= 'a')\n";
+    for (source, used, unused) in [
+        (
+            PUT_STR_LN,
+            &["putStrLn"][..],
+            &["filter", "openFile", "readFile", "hGetContents'"][..],
+        ),
+        (read_file, &["readFile"], &["openFile"]),
+        (
+            handles,
+            &["filter", "openFile", "hGetContents'"],
+            &["readFile"],
+        ),
+    ] {
+        let (_, names) = bodies(source, &options, false);
+        let has = |function: &str| {
+            let modules = ["Prelude", "GHC__Internal__IO"];
+            let is_function = |n: &str| {
+                let is_in = |m: &&str| n.starts_with(&format!("{m}__"));
+                modules.iter().any(is_in) && symbol_name(n) == function
+            };
+            names.iter().any(|n| is_function(n))
+        };
+        for function in used {
+            assert!(has(function), "{function} is not in {names:?}");
+        }
+        for function in unused {
+            assert!(!has(function), "{function} is in {names:?}");
+        }
+        println!("{} functions of the base library", names.len());
+    }
 }
 
 #[test]

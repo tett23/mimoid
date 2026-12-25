@@ -503,7 +503,7 @@ fn adr0101_i1_native_tail_calls_and_force_bounded_stack() {
     let bin = tail_and_thunk_module().to_binary_bytes();
 
     // Even with optimize: false, mark_tail_positions must recognize tail App and CallClosure
-    // so rewrite_non_tail_recursion creates zero __direct/__cps conversions.
+    // so rewrite_non_tail_recursion creates zero __1direct/__1cps conversions.
     if let Some(target) = host_native_target() {
         let noopt = compile_mcore_binary(
             &bin,
@@ -800,7 +800,7 @@ fn adr0101_i1_local_alloc_slot_reuse_and_direct_depth_limit() {
     let bin = non_tail_only_module().to_binary_bytes();
     let out = compile_mcore_binary(&bin, &CompileOptions::default()).expect("compile non-tail");
     assert!(
-        out.mcore_ir.contains("__direct") && out.mcore_ir.contains("64"),
+        out.mcore_ir.contains("__1direct") && out.mcore_ir.contains("64"),
         "expected DIRECT_DEPTH_LIMIT = 64 in mcore IR:\n{}",
         out.mcore_ir
     );

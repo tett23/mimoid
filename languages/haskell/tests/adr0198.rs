@@ -16,7 +16,7 @@ use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::{assert_e2e_wasm_and_native, assert_wasip1};
 use mimoid_lang_common::ir::{
     app, call_closure, case_expr, closure, ctor_hash, if_else, int, let_in, make_con, p1, p2,
-    rt_putstr, simple_fn, str_lit, try_catch, unit, var,
+    rt_putstr, rt_putstr_host_effect, simple_fn, str_lit, try_catch, unit, var,
 };
 use mimoid_lang_common::peghs::PeghsGrammar;
 
@@ -49,6 +49,8 @@ fn with_host(
         .rev()
         .fold(int(0), |rest, step| let_in("_step", step, rest));
     core.funcs.extend(funcs);
+    // `line` calls it. The module of a Haskell program only declares the effects that it uses.
+    core.host_effects.push(rt_putstr_host_effect());
     let mut entry = simple_fn("mimoid_entry", true, Vec::new(), body);
     entry.ret_type = mimoid::frontend_ir::FrontendValType::Scalar;
     core.funcs.push(entry);

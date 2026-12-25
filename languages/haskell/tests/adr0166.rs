@@ -10,7 +10,9 @@ use mimoid_hs::program::{
 use mimoid_hs::types::{Pred, Ty, list, tapp, tcon, tuple};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
-use mimoid_lang_common::ir::{if_else, int, make_mimoid_entry, rt_putstr, simple_fn, unit};
+use mimoid_lang_common::ir::{
+    if_else, int, make_mimoid_entry, rt_putstr, rt_putstr_host_effect, simple_fn, unit,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn compile(files: &[(&str, &str)]) -> HaskellCompileOutput {
@@ -59,7 +61,7 @@ fn dict_of(e: &FrontendExpr, env: &Env<'_>) -> HaskellDict {
 
 /// The symbol before the export wrappers rename the function.
 fn public_symbol(func: &str) -> String {
-    func.strip_suffix("__inner").unwrap_or(func).to_owned()
+    func.strip_suffix("__1inner").unwrap_or(func).to_owned()
 }
 
 fn open_lets<'a>(mut e: &'a FrontendExpr, env: &mut Env<'a>) -> &'a FrontendExpr {
@@ -82,7 +84,7 @@ fn open_lets<'a>(mut e: &'a FrontendExpr, env: &mut Env<'a>) -> &'a FrontendExpr
 
 /// The dictionary that `probe` passes to `callee` in the lowered module.
 fn dict_passed(core: &FrontendCoreModule, probe: &str, callee: &str) -> HaskellDict {
-    let name = format!("{probe}__inner");
+    let name = format!("{probe}__1inner");
     let f = core
         .funcs
         .iter()
@@ -329,6 +331,7 @@ fn assert_lines(core: &FrontendCoreModule, lines: Vec<FrontendExpr>, expected: &
     core.funcs
         .push(simple_fn("_ext_main".to_owned(), false, Vec::new(), body));
     core.funcs.push(make_mimoid_entry("_ext_main"));
+    core.host_effects.push(rt_putstr_host_effect());
     assert_e2e_wasm_and_native(&[core], expected);
 }
 

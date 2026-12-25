@@ -297,13 +297,13 @@ Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :*: g)	pend
 Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :+: g)	pending 0221
 Contravariant	(Functor f, Contravariant g) => Contravariant (Compose f g)	pending 0197
 Contravariant	(Functor f, Contravariant g) => Contravariant (f :.: g)	pending 0221
-Contravariant	Contravariant (Const a)	pending 0197
+Contravariant	Contravariant (Const a)	have
 Contravariant	Contravariant (K1 i c)	pending 0221
-Contravariant	Contravariant (Op a)	pending 0197
-Contravariant	Contravariant Comparison	pending 0197
-Contravariant	Contravariant Equivalence	pending 0197
-Contravariant	Contravariant Predicate	pending 0197
-Contravariant	Contravariant Proxy	pending 0197
+Contravariant	Contravariant (Op a)	have
+Contravariant	Contravariant Comparison	have
+Contravariant	Contravariant Equivalence	have
+Contravariant	Contravariant Predicate	have
+Contravariant	Contravariant Proxy	have
 Contravariant	Contravariant U1	pending 0221
 Contravariant	Contravariant V1	pending 0221
 Contravariant	Contravariant f => Contravariant (Alt f)	pending 0197
@@ -753,7 +753,7 @@ Floating	Floating Float	have
 Floating	Floating a => Floating (Const a b)	pending 0197
 Floating	Floating a => Floating (Down a)	pending 0197
 Floating	Floating a => Floating (Identity a)	pending 0197
-Floating	Floating a => Floating (Op a b)	pending 0197
+Floating	Floating a => Floating (Op a b)	have
 Floating	RealFloat a => Floating (Complex a)	excluded no module Data.Complex
 Foldable	(Foldable f, Foldable g) => Foldable (Compose f g)	pending 0197
 Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Product.Product f g)	pending 0197
@@ -831,7 +831,7 @@ Fractional	Fractional Float	have
 Fractional	Fractional a => Fractional (Const a b)	pending 0197
 Fractional	Fractional a => Fractional (Down a)	pending 0197
 Fractional	Fractional a => Fractional (Identity a)	pending 0197
-Fractional	Fractional a => Fractional (Op a b)	pending 0197
+Fractional	Fractional a => Fractional (Op a b)	have
 Fractional	HasResolution a => Fractional (Fixed a)	pending 0202
 Fractional	Integral a => Fractional (Ratio a)	pending 0188
 Fractional	RealFloat a => Fractional (Complex a)	excluded no module Data.Complex
@@ -1199,12 +1199,12 @@ Monoid	Bits a => Monoid (Xor a)	pending 0197
 Monoid	FiniteBits a => Monoid (And a)	pending 0197
 Monoid	FiniteBits a => Monoid (Iff a)	pending 0197
 Monoid	Monoid ()	have
-Monoid	Monoid (Comparison a)	pending 0197
+Monoid	Monoid (Comparison a)	have
 Monoid	Monoid (Data.Monoid.First a)	pending 0197
 Monoid	Monoid (Data.Monoid.Last a)	pending 0197
 Monoid	Monoid (Endo a)	have
-Monoid	Monoid (Equivalence a)	pending 0197
-Monoid	Monoid (Predicate a)	pending 0197
+Monoid	Monoid (Equivalence a)	have
+Monoid	Monoid (Predicate a)	have
 Monoid	Monoid (Proxy s)	have
 Monoid	Monoid (U1 p)	pending 0221
 Monoid	Monoid (f (g a)) => Monoid (Compose f g a)	pending 0197
@@ -1223,7 +1223,7 @@ Monoid	Monoid a => Monoid (Down a)	pending 0197
 Monoid	Monoid a => Monoid (Dual a)	have
 Monoid	Monoid a => Monoid (IO a)	have
 Monoid	Monoid a => Monoid (Identity a)	pending 0197
-Monoid	Monoid a => Monoid (Op a b)	pending 0197
+Monoid	Monoid a => Monoid (Op a b)	have
 Monoid	Monoid a => Monoid (STM a)	excluded a type of the runtime, or one that mimoid does not have
 Monoid	Monoid a => Monoid (Solo a)	pending 0214
 Monoid	Monoid b => Monoid (a -> b)	pending 0197
@@ -1310,7 +1310,7 @@ Num	Num a => Num (Data.Semigroup.Max a)	pending 0197
 Num	Num a => Num (Data.Semigroup.Min a)	pending 0197
 Num	Num a => Num (Down a)	pending 0197
 Num	Num a => Num (Identity a)	pending 0197
-Num	Num a => Num (Op a b)	pending 0197
+Num	Num a => Num (Op a b)	have
 Num	RealFloat a => Num (Complex a)	excluded no module Data.Complex
 Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	pending 0221
 Ord	(Ix i, Ord e) => Ord (Array i e)	pending 0205
@@ -1807,7 +1807,7 @@ Semigroup	Num a => Semigroup (Data.Monoid.Sum a)	have
 Semigroup	Ord a => Semigroup (Data.Semigroup.Max a)	pending 0197
 Semigroup	Ord a => Semigroup (Data.Semigroup.Min a)	pending 0197
 Semigroup	Semigroup ()	have
-Semigroup	Semigroup (Comparison a)	pending 0197
+Semigroup	Semigroup (Comparison a)	have
 Semigroup	Semigroup (Data.Foldable1.FromMaybe b)	excluded a type of the runtime, or one that mimoid does not have
 Semigroup	Semigroup (Data.Foldable1.NonEmptyDList a)	excluded a type of the runtime, or one that mimoid does not have
 Semigroup	Semigroup (Data.Monoid.First a)	have
@@ -1816,9 +1816,9 @@ Semigroup	Semigroup (Data.Semigroup.First a)	have
 Semigroup	Semigroup (Data.Semigroup.Last a)	have
 Semigroup	Semigroup (Either a b)	have
 Semigroup	Semigroup (Endo a)	have
-Semigroup	Semigroup (Equivalence a)	pending 0197
+Semigroup	Semigroup (Equivalence a)	have
 Semigroup	Semigroup (NonEmpty a)	pending 0200
-Semigroup	Semigroup (Predicate a)	pending 0197
+Semigroup	Semigroup (Predicate a)	have
 Semigroup	Semigroup (Proxy s)	have
 Semigroup	Semigroup (U1 p)	pending 0221
 Semigroup	Semigroup (V1 p)	pending 0221
@@ -1841,7 +1841,7 @@ Semigroup	Semigroup a => Semigroup (Dual a)	have
 Semigroup	Semigroup a => Semigroup (IO a)	have
 Semigroup	Semigroup a => Semigroup (Identity a)	pending 0197
 Semigroup	Semigroup a => Semigroup (Maybe a)	have
-Semigroup	Semigroup a => Semigroup (Op a b)	pending 0197
+Semigroup	Semigroup a => Semigroup (Op a b)	have
 Semigroup	Semigroup a => Semigroup (STM a)	excluded a type of the runtime, or one that mimoid does not have
 Semigroup	Semigroup a => Semigroup (Solo a)	pending 0214
 Semigroup	Semigroup b => Semigroup (a -> b)	pending 0197

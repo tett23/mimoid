@@ -7351,7 +7351,7 @@ fn analyze_with_uniform_closures(
             let Some(f) = program.funcs.iter().find(|f| f.name == name) else {
                 continue;
             };
-            let wrapper = format!("{name}__eff_clo");
+            let wrapper = format!("{name}__1eff_clo");
             let mut w = f.clone();
             w.name.clone_from(&wrapper);
             w.is_pub = false;

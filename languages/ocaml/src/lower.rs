@@ -24,8 +24,8 @@ use mimoid_lang_common::ir::{
     var, while_loop,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
-    qualified_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, derived_symbol,
+    generated_symbol, qualified_symbol,
 };
 use mimoid_lang_common::peghs::{
     CstNode, PeghsGrammar, unknown_module, unresolved_name, unsupported_declaration,
@@ -2199,7 +2199,7 @@ impl LowerCtx {
     /// The body of a function in the table of CAFs only calls another one: the table does not
     /// take a body that writes or calls the host itself (ADR 0162).
     fn push_caf(&mut self, sym: String, is_pub: bool, e: FrontendExpr) {
-        let hidden = format!("{sym}__once");
+        let hidden = derived_symbol(&sym, "once");
         self.funcs.push(simple_fn(&hidden, false, Vec::new(), e));
         self.funcs
             .push(simple_fn(&sym, is_pub, Vec::new(), app(hidden, Vec::new())));

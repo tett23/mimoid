@@ -45,11 +45,9 @@ use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
     host_call, if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_module, prim,
-    rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
-    rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect, rt_putstr,
-    rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
-    unescape_haskell_string, unit, var,
+    rt_host_effect, simple_fn, str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
 };
+use mimoid_lang_common::names::{derived_symbol, symbol, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
 #[cfg(feature = "peghs")]
 use mimoid_lang_common::peghs::PeghsGrammar;
@@ -62,6 +60,7 @@ use std::sync::Arc;
 #[cfg(feature = "peghs")]
 use std::sync::OnceLock;
 
+mod coerce;
 mod foreign;
 mod host;
 
@@ -276,20 +275,20 @@ enum LibFn<'a> {
 }
 
 /// Infers and lowers the functions of the modules with an environment that the others use, or
-/// that `named` has (ADR 0283). Returns how many there were.
+/// that `named` has (ADR 0283). Returns their names, in that order.
 fn lower_used(
     prog: &Program,
     mods: &[LowerModule],
     out: &mut Out,
     named: impl IntoIterator<Item = String>,
-) -> R<usize> {
+) -> R<Vec<String>> {
     let mut waiting: BTreeMap<String, (&LowerModule, LibFn)> = BTreeMap::new();
     for m in mods.iter().filter(|m| m.env.is_some()) {
         let functions = m.lower(prog, out, m.info, |lw| lw.library_functions(m.root))?;
         waiting.extend(functions.into_iter().map(|(sym, f)| (sym, (m, f))));
     }
     if waiting.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     // Where the functions of `out` are, up to `indexed`.
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
@@ -307,7 +306,7 @@ fn lower_used(
     for f in runtime_funcs() {
         collect_expr_refs(&f.body, &mut found);
     }
-    let mut lowered = 0;
+    let mut lowered = Vec::new();
     loop {
         for name in std::mem::take(&mut found) {
             if !seen.contains(&name) {
@@ -319,7 +318,7 @@ fn lower_used(
             return Ok(lowered);
         };
         if let Some((m, f)) = waiting.remove(&name) {
-            lowered += 1;
+            lowered.push(name.clone());
             lower_library_function(prog, m, out, &f)?;
         }
         for (i, f) in out.funcs.iter().enumerate().skip(indexed) {
@@ -436,7 +435,7 @@ pub fn lower_program_with_ffi(
     Ok((core, ffi))
 }
 
-/// [`lower_program_with_ffi`], and the number of the functions of the modules with an
+/// [`lower_program_with_ffi`], and the names of the functions of the modules with an
 /// environment that were lowered.
 pub(crate) fn lower_used_program(
     prog: &Program,
@@ -444,7 +443,11 @@ pub(crate) fn lower_used_program(
     exports: &[String],
     keep_all_instances: bool,
     for_host: bool,
-) -> R<(FrontendCoreModule, Option<crate::ffi::HaskellFfi>, usize)> {
+) -> R<(
+    FrontendCoreModule,
+    Option<crate::ffi::HaskellFfi>,
+    Vec<String>,
+)> {
     let mut out = Out {
         exact_names: Fresh::with_prefix("_int"),
         ..Out::default()
@@ -494,102 +497,16 @@ pub(crate) fn lower_used_program(
         }
     }
     out.funcs.extend(runtime_funcs());
-    if out.uses_does_file_exist {
-        out.funcs.push(simple_fn(
-            "_hs_io_does_file_exist",
-            false,
-            p("s,w"),
-            host_call(
-                None,
-                "rt_does_file_exist",
-                vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
-            ),
-        ));
-    }
-    if out.uses_path_is_symlink {
-        out.funcs.push(simple_fn(
-            "_hs_io_path_is_symlink",
-            false,
-            p("s,w"),
-            host_call(
-                None,
-                "rt_path_is_symlink",
-                vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
-            ),
-        ));
-    }
-    if out.uses_file_size {
-        out.funcs.push(simple_fn(
-            "_hs_io_file_size",
-            false,
-            p("s,w"),
-            host_call(
-                None,
-                "rt_file_size",
-                vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
-            ),
-        ));
-    }
-    if out.uses_read_file_into {
-        out.funcs.push(simple_fn(
-            "_hs_io_read_file_into",
-            false,
-            p("s,buf,n,w"),
-            host_call(
-                None,
-                "rt_read_file_into",
-                vec![
-                    app("_hs_list_to_str", vec![str_lit(""), var("s")]),
-                    force(var("buf")),
-                    force(var("n")),
-                ],
-            ),
-        ));
-    }
-    if out.uses_hget_some_into {
-        out.funcs.push(simple_fn(
-            "_hs_io_hget_some_into",
-            false,
-            p("fd,buf,n,w"),
-            host_call(
-                None,
-                "rt_hget_some_into",
-                vec![force(var("fd")), force(var("buf")), force(var("n"))],
-            ),
-        ));
-    }
-    if out.uses_hput_bytes {
-        out.funcs.push(simple_fn(
-            "_hs_io_hput_bytes",
-            false,
-            p("fd,buf,n,w"),
-            host_call(
-                None,
-                "rt_hput_bytes",
-                vec![force(var("fd")), force(var("buf")), force(var("n"))],
-            ),
-        ));
-        out.funcs.push(simple_fn(
-            "_hs_io_hput_str",
-            false,
-            p("fd,s,w"),
-            let_in(
-                "_str",
-                app("_hs_list_to_str", vec![str_lit(""), var("s")]),
-                app(
-                    "_hs_io_hput_bytes",
-                    vec![
-                        var("fd"),
-                        var("_str"),
-                        prim(PrimOp::StrLen, vec![var("_str")]),
-                        var("w"),
-                    ],
-                ),
-            ),
-        ));
+    for e in HOST_IO.iter().filter(|e| out.host_io.contains(e.helper)) {
+        let mut params: Vec<String> = (0..e.params.len()).map(|i| format!("a{i}")).collect();
+        let args = params.iter().map(|a| force(var(a))).collect();
+        params.push("w".to_owned());
+        let body = host_call(None, e.op, args);
+        out.funcs.push(simple_fn(e.helper, false, params, body));
     }
     let ctors = std::mem::take(&mut out.ctors);
     let mut core = make_module("haskell", ctors, std::mem::take(&mut out.funcs));
+    core.host_effects.clear();
     let entry_name = mods.iter().find(|m| m.is_entry).map(|m| m.name);
     // The modules whose exports a caller can use: those that it passed, and the entry, which is
     // a library module when that is what the caller compiles.
@@ -609,68 +526,23 @@ pub(crate) fn lower_used_program(
     )?;
     foreign::add_exports(&mut core, &mut out);
     let mut ffi = None;
-    let any_optional_io = out.uses_does_file_exist
-        || out.uses_path_is_symlink
-        || out.uses_file_size
-        || out.uses_read_file_into
-        || out.uses_hget_some_into
-        || out.uses_hput_bytes;
-    if any_optional_io || !out.foreign.is_empty() {
+    if !out.host_io.is_empty() || !out.foreign.is_empty() {
         let reachable = reachable_funcs(&core, &out.user_funcs, !exports.is_empty());
         ffi = std::mem::take(&mut out.foreign).finish(&mut core, &reachable);
-        type OptionalEffect = (
-            bool,
-            &'static str,
-            i64,
-            fn() -> mimoid::frontend_ir::FrontendHostEffect,
-        );
-        let optional_effects: [OptionalEffect; 6] = [
-            (
-                out.uses_does_file_exist,
-                "_hs_io_does_file_exist",
-                0,
-                rt_does_file_exist_host_effect,
-            ),
-            (
-                out.uses_path_is_symlink,
-                "_hs_io_path_is_symlink",
-                -3,
-                rt_path_is_symlink_host_effect,
-            ),
-            (
-                out.uses_file_size,
-                "_hs_io_file_size",
-                -3,
-                rt_file_size_host_effect,
-            ),
-            (
-                out.uses_read_file_into,
-                "_hs_io_read_file_into",
-                -3,
-                rt_read_file_into_host_effect,
-            ),
-            (
-                out.uses_hget_some_into,
-                "_hs_io_hget_some_into",
-                -3,
-                rt_hget_some_into_host_effect,
-            ),
-            (
-                out.uses_hput_bytes,
-                "_hs_io_hput_bytes",
-                -3,
-                rt_hput_bytes_host_effect,
-            ),
-        ];
-        for (used, fn_name, fallback, mk_effect) in optional_effects {
-            if used && reachable.contains(fn_name) {
-                core.host_effects.push(mk_effect());
-            } else if used {
-                // Keep a pure stub so unreachable library wrappers (e.g. Data.ByteString.readFile)
-                // still pass closure-target validation before dead-code elimination without emitting
-                // the host effect or Wasm import.
-                if let Some(f) = core.funcs.iter_mut().find(|f| f.name == fn_name) {
-                    f.body = E::IntLit(fallback);
+        for e in HOST_IO.iter().filter(|e| out.host_io.contains(e.helper)) {
+            // A function that is not reachable keeps a body without the effect, because its
+            // callers pass the closure-target validation before the dead-code elimination.
+            let body = if reachable.contains(e.helper) {
+                body_without_host(e.op, &reachable)
+            } else {
+                Some(E::IntLit(RC_UNSUPPORTED))
+            };
+            match body {
+                None => core.host_effects.push(rt_host_effect(e.op, e.params)),
+                Some(body) => {
+                    if let Some(f) = core.funcs.iter_mut().find(|f| f.name == e.helper) {
+                        f.body = body;
+                    }
                 }
             }
         }
@@ -786,10 +658,7 @@ fn declare_cafs(
         if core.caf_body_has_effects(f)? {
             // Haskell runs the effects of `unsafePerformIO` once, and the declaration only
             // allows them in a function that the body calls.
-            let hidden = std::iter::once(format!("{func}__effects"))
-                .chain((2..).map(|n| format!("{func}__effects_{n}")))
-                .find(|name| !index.contains_key(name))
-                .expect("the numbers do not end");
+            let hidden = derived_symbol(&func, "effects");
             let call = app(hidden.clone(), Vec::new());
             let body = std::mem::replace(&mut core.funcs[i].body, call);
             index.insert(hidden.clone(), core.funcs.len());
@@ -1105,7 +974,7 @@ fn apply_exports(
         let n_dicts = dict_count(&internal_sym);
 
         let callee_sym = if internal_sym == exp {
-            let inner_name = format!("{exp}__inner");
+            let inner_name = derived_symbol(&exp, "inner");
             core.funcs[idx].name = inner_name.clone();
             core.funcs[idx].is_pub = false;
             renames.insert(exp.clone(), inner_name.clone());
@@ -1264,18 +1133,8 @@ struct Out {
     strict_params: BTreeMap<String, BTreeSet<usize>>,
     /// Functions whose return type is unlifted (`Int#`, `Word#`, `Word32#`, `State#`, etc.).
     unlifted_ret_funcs: BTreeSet<String>,
-    /// Whether `System.Directory.doesFileExist` (`prim'doesFileExist`) was referenced (ADR 0137).
-    uses_does_file_exist: bool,
-    /// Whether `System.Directory.pathIsSymbolicLink` (`prim'pathIsSymbolicLink`) was referenced (ADR 0137).
-    uses_path_is_symlink: bool,
-    /// Whether `Data.ByteString.readFile` (`prim'fileSize`) was referenced (ADR 0140).
-    uses_file_size: bool,
-    /// Whether `Data.ByteString.readFile` (`prim'readFileInto`) was referenced (ADR 0140).
-    uses_read_file_into: bool,
-    /// Whether `Data.ByteString.hGetSome` (`prim'hGetSomeInto`) was referenced (ADR 0140).
-    uses_hget_some_into: bool,
-    /// Whether `Data.ByteString.hPut` (`prim'hPutBytes`) was referenced (ADR 0140).
-    uses_hput_bytes: bool,
+    /// The helpers of [`HOST_IO`] that the program refers to.
+    host_io: BTreeSet<&'static str>,
     /// The `foreign` declarations (ADR 0184).
     foreign: foreign::Foreign,
     /// Top-level function names emitted from non-library (user) modules.
@@ -1572,7 +1431,7 @@ fn is_pure_scalar_primop(op: PrimOp) -> bool {
 }
 
 fn strip_pap_suffix(sym: &str) -> &str {
-    if let Some((prefix, suffix)) = sym.rsplit_once("__pap")
+    if let Some((prefix, suffix)) = sym.rsplit_once("__1pap")
         && !suffix.is_empty()
         && suffix.bytes().all(|b| b.is_ascii_digit())
     {
@@ -1866,7 +1725,7 @@ fn exact_lit(i: &IntConst) -> R<E> {
 }
 
 /// The error `e` at the start of `node`.
-fn located(node: &CstNode, e: &str) -> String {
+pub(crate) fn located(node: &CstNode, e: &str) -> String {
     let start = &node.span.start;
     format!("{}:{}: {e}", start.line, start.column)
 }
@@ -2186,6 +2045,8 @@ enum Ctor {
     Boxed,
     Data {
         name: String,
+        /// Its symbol (ADR 0281).
+        sym: String,
         tag: u32,
         arity: usize,
         /// Which fields are evaluated first; empty when none is.
@@ -2217,6 +2078,7 @@ fn utuple_ctor(n: usize) -> Ctor {
     let name = format!("_UTuple{n}");
     Ctor::Data {
         tag: ctor_hash(&name),
+        sym: name.clone(),
         name,
         arity: n,
         strict_fields: Vec::new(),
@@ -2228,6 +2090,7 @@ fn usum_ctor(k: usize, i: usize) -> Ctor {
     let name = format!("_USum{k}_{i}");
     Ctor::Data {
         tag: ctor_hash(&name),
+        sym: name.clone(),
         name,
         arity: 1,
         strict_fields: Vec::new(),
@@ -2399,26 +2262,30 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "geInt" | "addDouble" | "subDouble" | "mulDouble" | "divDouble" | "eqDouble"
         | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble" | "eqChar" | "neChar"
         | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen" | "seq"
-        | "writeIORef" | "catch" | "hPutStr" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord"
-        | "rawRemWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger"
-        | "leInteger" | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger"
-        | "packedByte" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq"
-        | "strAppend" | "typeRep" => 2,
-        "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
-            3
-        }
+        | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt" | "shiftRInt"
+        | "lshrWord" | "ultWord" | "rawQuotInt" | "rawRemInt" | "rawQuotWord" | "rawRemWord"
+        | "addInteger" | "subInteger" | "mulInteger" | "eqInteger" | "ltInteger" | "leInteger"
+        | "quotInteger" | "remInteger" | "shiftLInteger" | "shiftRInteger" | "packedByte"
+        | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" | "typeEq" | "strAppend"
+        | "typeRep" => 2,
+        "bytesSet" | "bytesSetU32" | "arraySet" => 3,
         "raiseDivideByZero" | "raiseOverflow" | "raiseUnderflow" | "raiseRatioZeroDenominator" => 0,
-        "bytesFill" | "arrayCopyOne" => 4,
+        "bytesFill" | "arrayCopyOne" | "bytesPutChar" => 4,
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
         | "integerToDecimal" | "packedLen" | "negInt" | "negDouble" | "absDouble"
         | "sqrtDouble" | "intToDouble" | "truncDouble" | "doubleToFloat" | "floatToDouble"
-        | "doubleToBits" | "bitsToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "putStr"
-        | "error" | "raiseUserError" | "strPack" | "typeName" | "throw" | "newIORef"
-        | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce"
-        | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
-        _ => return fixed_prim(name).map(|(op, _)| op.arity()),
+        | "doubleToBits" | "bitsToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "error"
+        | "raiseUserError" | "strPack" | "typeName" | "throw" | "newIORef" | "readIORef"
+        | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" => 1,
+        _ => {
+            return fixed_prim(name).map(|(op, _)| op.arity()).or_else(|| {
+                HOST_IO
+                    .iter()
+                    .find(|e| e.prim == name)
+                    .map(|e| e.params.len())
+            });
+        }
     })
 }
 
@@ -2526,13 +2393,206 @@ fn fixed_unop(op: FixedOp, ty: FixedInt, a: E) -> E {
     }
 }
 
+/// An IO builtin that is one host effect. Its arguments are evaluated, and it returns the number
+/// of the effect.
+struct HostIo {
+    prim: &'static str,
+    helper: &'static str,
+    op: &'static str,
+    params: &'static [FrontendValType],
+}
+
+const fn host_io(
+    prim: &'static str,
+    helper: &'static str,
+    op: &'static str,
+    params: &'static [FrontendValType],
+) -> HostIo {
+    HostIo {
+        prim,
+        helper,
+        op,
+        params,
+    }
+}
+
+/// The host effects of the library, which a program declares only if it reaches them.
+const HOST_IO: &[HostIo] = {
+    const P: FrontendValType = FrontendValType::HeapPtr;
+    const I: FrontendValType = FrontendValType::Scalar;
+    &[
+        host_io(
+            "doesFileExist",
+            "_hs_io_does_file_exist",
+            "rt_does_file_exist",
+            &[P],
+        ),
+        host_io(
+            "pathIsSymbolicLink",
+            "_hs_io_path_is_symlink",
+            "rt_path_is_symlink",
+            &[P],
+        ),
+        host_io("fileSize", "_hs_io_file_size", "rt_file_size", &[P]),
+        host_io(
+            "readFileInto",
+            "_hs_io_read_file_into",
+            "rt_read_file_into",
+            &[P, P, I],
+        ),
+        host_io(
+            "hGetSomeInto",
+            "_hs_io_hget_some_into",
+            "rt_hget_some_into",
+            &[I, P, I],
+        ),
+        host_io(
+            "hPutBytes",
+            "_hs_io_hput_bytes",
+            "rt_hput_bytes",
+            &[I, P, I],
+        ),
+        host_io("hOpen", "_hs_io_hopen", "rt_hopen", &[P, I]),
+        host_io("hClose", "_hs_io_hclose", "rt_hclose", &[I]),
+        host_io("hCheck", "_hs_io_hcheck", "rt_hcheck", &[I, I]),
+        host_io("hWait", "_hs_io_hwait", "rt_hwait", &[I, I]),
+        host_io(
+            "handleEncoding",
+            "_hs_io_handle_encoding",
+            "rt_handle_encoding",
+            &[I],
+        ),
+        host_io(
+            "handleSetEncoding",
+            "_hs_io_handle_set_encoding",
+            "rt_handle_set_encoding",
+            &[I, I],
+        ),
+        host_io("argInto", "_hs_io_arg_into", "rt_arg_into", &[I, P, I]),
+        host_io("envInto", "_hs_io_env_into", "rt_env_into", &[P, P, I]),
+    ]
+};
+
+/// The number of a host effect that the environment does not have.
+const RC_UNSUPPORTED: i64 = -3;
+const RC_CLOSED: i64 = -9;
+const RC_WRONG_WAY: i64 = -10;
+
+/// The body of the helper of `op` in a program whose handles do not change: none that opens or
+/// closes a handle needs a check of the host, and none that sets an encoding has another than
+/// `utf8` (ADR 0196).
+fn body_without_host(op: &str, reachable: &BTreeSet<String>) -> Option<E> {
+    let handle = || force(var("a0"));
+    let is = |n: i64, e: E| prim(PrimOp::Eq, vec![e, int(n)]);
+    match op {
+        "rt_handle_encoding" if !reachable.contains("_hs_io_handle_set_encoding") => Some(int(0)),
+        "rt_hcheck"
+            if !reachable.contains("_hs_io_hopen") && !reachable.contains("_hs_io_hclose") =>
+        {
+            // The number of the way that the handle does not have.
+            let wrong = |n: i64| if_else(is(n, force(var("a1"))), int(RC_WRONG_WAY), int(0));
+            let output = if_else(
+                is(1, handle()),
+                wrong(0),
+                if_else(is(2, handle()), wrong(0), int(RC_CLOSED)),
+            );
+            Some(if_else(is(0, handle()), wrong(1), output))
+        }
+        _ => None,
+    }
+}
+
+/// Writes the character number `c` to the bytes `b` at `i` in the encoding `e` of a handle (ADR
+/// 0196: 0 is UTF-8, 1 is UTF-8 with escaped bytes, 2 is one byte). The result is the number of
+/// bytes, or 0 if the encoding does not have the character.
+fn put_char() -> E {
+    let op = |op: PrimOp, a: E, b: E| prim(op, vec![a, b]);
+    let below = |n: i64| op(PrimOp::Lt, var("n"), int(n));
+    let bits = |shift: i64| {
+        op(
+            PrimOp::BitAnd,
+            op(PrimOp::AShr, var("n"), int(shift)),
+            int(63),
+        )
+    };
+    let put = |back: i64, byte: E, rest: E| {
+        let place = op(PrimOp::Add, var("i"), int(back));
+        let_in(
+            "_u",
+            prim(PrimOp::BytesSet, vec![var("b"), place, byte]),
+            rest,
+        )
+    };
+    let more = |n: i64| op(PrimOp::Add, int(128), bits(n));
+    let lead = |lead: i64, shift: i64| {
+        op(
+            PrimOp::Add,
+            int(lead),
+            op(PrimOp::AShr, var("n"), int(shift)),
+        )
+    };
+    let is = |a: E, n: i64| op(PrimOp::Eq, a, int(n));
+    // U+D800 to U+DFFF are no characters; U+DC80 to U+DCFF stand for the bytes 0x80 to 0xFF.
+    let surrogate = if_else(
+        is(var("e"), 1),
+        if_else(
+            is(op(PrimOp::AShr, var("n"), int(7)), 0xDC80 >> 7),
+            int(1),
+            int(0),
+        ),
+        int(0),
+    );
+    let width = if_else(
+        below(128),
+        if_else(below(0), int(0), int(1)),
+        if_else(
+            is(var("e"), 2),
+            int(1),
+            if_else(
+                below(0x800),
+                int(2),
+                if_else(
+                    below(0x10000),
+                    if_else(
+                        is(op(PrimOp::AShr, var("n"), int(11)), 27),
+                        surrogate,
+                        int(3),
+                    ),
+                    if_else(below(0x110000), int(4), int(0)),
+                ),
+            ),
+        ),
+    );
+    let one = put(0, op(PrimOp::BitAnd, var("n"), int(255)), int(1));
+    let two = put(0, lead(192, 6), put(1, more(0), int(2)));
+    let three = put(0, lead(224, 12), put(1, more(6), put(2, more(0), int(3))));
+    let four = put(
+        0,
+        lead(240, 18),
+        put(1, more(12), put(2, more(6), put(3, more(0), int(4)))),
+    );
+    let width_is = |n: i64| is(var("k"), n);
+    let write = if_else(
+        width_is(1),
+        one,
+        if_else(
+            width_is(0),
+            int(0),
+            if_else(width_is(2), two, if_else(width_is(3), three, four)),
+        ),
+    );
+    ["b", "i", "e"].into_iter().rev().fold(
+        let_in("n", force(var("c")), let_in("k", width, write)),
+        |body, name| let_in(name, force(var(name)), body),
+    )
+}
+
 /// IO builtins: the helper that runs the action, given the arguments and the world.
 fn io_helper(name: &str) -> Option<&'static str> {
     Some(match name {
         "ioPure" => "_hs_io_pure",
         "ioBind" => "_hs_io_bind",
         "ioThen" => "_hs_io_then",
-        "putStr" => "_hs_io_putstr",
         "newIORef" => "_hs_io_newref",
         "readIORef" => "_hs_io_readref",
         "writeIORef" => "_hs_io_writeref",
@@ -2541,18 +2601,12 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "bytesNew" => "_hs_io_bytesnew",
         "bytesSet" => "_hs_io_bytesset",
         "bytesSetU32" => "_hs_io_bytessetu32",
+        "bytesPutChar" => "_hs_io_bytesputchar",
         "bytesFill" => "_hs_io_bytesfill",
         "bytesCopy" => "_hs_io_bytescopy",
         "arrayNew" => "_hs_io_arraynew",
         "arraySet" => "_hs_io_arrayset",
-        "doesFileExist" => "_hs_io_does_file_exist",
-        "pathIsSymbolicLink" => "_hs_io_path_is_symlink",
-        "fileSize" => "_hs_io_file_size",
-        "readFileInto" => "_hs_io_read_file_into",
-        "hGetSomeInto" => "_hs_io_hget_some_into",
-        "hPutBytes" => "_hs_io_hput_bytes",
-        "hPutStr" => "_hs_io_hput_str",
-        _ => return None,
+        _ => return HOST_IO.iter().find(|e| e.prim == name).map(|e| e.helper),
     })
 }
 
@@ -2618,16 +2672,6 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
             f.inline_hint = InlineHint::Always;
             f
         },
-        simple_fn(
-            "_hs_io_putstr",
-            false,
-            p("s,w"),
-            let_in(
-                "_u",
-                rt_putstr(app("_hs_list_to_str", vec![str_lit(""), var("s")])),
-                unit(),
-            ),
-        ),
         simple_fn(
             "_hs_list_to_str",
             false,
@@ -2765,6 +2809,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 unit(),
             ),
         ),
+        simple_fn("_hs_io_bytesputchar", false, p("b,i,e,c,w"), put_char()),
         simple_fn(
             "_hs_io_bytessetu32",
             false,
@@ -2966,7 +3011,7 @@ impl Lw<'_> {
 
     fn lifted_name(&mut self) -> String {
         self.out.counter += 1;
-        format!("{}__lam{}", self.msym, self.out.counter)
+        derived_symbol(self.msym, &format!("lam{}", self.out.counter))
     }
 
     fn push_fn(&mut self, name: String, params: Vec<String>, body: E) {
@@ -3184,7 +3229,7 @@ impl Lw<'_> {
     }
 
     fn pap_fn(&mut self, sym: &str, total: usize, k: usize) -> String {
-        let name = format!("{sym}__pap{k}");
+        let name = derived_symbol(sym, &format!("pap{k}"));
         if !self.out.made.insert(name.clone()) {
             return name;
         }
@@ -3259,8 +3304,10 @@ impl Lw<'_> {
     /// the clauses. Their names are in scope.
     fn lift_local_fns(&mut self, fns: &[LocalFnDecl]) -> R<()> {
         for d in fns {
+            self.out.counter += 1;
+            let kind = format!("loc{}_{}", self.out.counter, symbol_part(d.name));
             let f = LocalFn {
-                sym: format!("{}__{}", self.msym, d.ir),
+                sym: derived_symbol(self.msym, &kind),
                 captures: None,
                 dicts: d.dicts.clone(),
                 arity: d.dicts.len() + d.args,
@@ -3358,6 +3405,7 @@ impl Lw<'_> {
         Ok(Ctor::Data {
             tag,
             name: ir,
+            sym: symbol(module.split('.').chain([name])),
             arity: ci.slots(),
             strict_fields: vec![false; ci.scheme.preds.len()]
                 .into_iter()
@@ -3474,8 +3522,10 @@ impl Lw<'_> {
 
     /// A function that builds constructor `c` from its fields.
     fn ctor_fn(&mut self, c: &Ctor) -> String {
-        let (_, ir) = c.heap().unwrap_or((0, String::new()));
-        let name = clean_hs_sym(&format!("_hs_mk_{ir}"));
+        let name = match c {
+            Ctor::Data { sym, .. } => format!("_hs_mk_{sym}"),
+            _ => format!("_hs_mk_{}", c.heap().map_or(String::new(), |(_, ir)| ir)),
+        };
         if self.out.made.insert(name.clone()) {
             let params: Vec<String> = (0..c.arity()).map(|i| format!("f{i}")).collect();
             let body = self.build_con(c, params.iter().map(var).collect());
@@ -3544,14 +3594,8 @@ impl Lw<'_> {
             });
         }
         if let Some(h) = io_helper(name) {
-            match h {
-                "_hs_io_does_file_exist" => self.out.uses_does_file_exist = true,
-                "_hs_io_path_is_symlink" => self.out.uses_path_is_symlink = true,
-                "_hs_io_file_size" => self.out.uses_file_size = true,
-                "_hs_io_read_file_into" => self.out.uses_read_file_into = true,
-                "_hs_io_hget_some_into" => self.out.uses_hget_some_into = true,
-                "_hs_io_hput_bytes" | "_hs_io_hput_str" => self.out.uses_hput_bytes = true,
-                _ => {}
+            if let Some(e) = HOST_IO.iter().find(|e| e.helper == h) {
+                self.out.host_io.insert(e.helper);
             }
             let ar = prim_arity(name).unwrap_or(0);
             let mut binds = Vec::new();
@@ -3853,6 +3897,11 @@ impl Lw<'_> {
                 let name = dict_ctor_name(crate::infer::kinds::KNOWN_SYMBOL);
                 wrap(binds, con(ctor_hash(&name), name, vec![text]))
             }
+            Dict::Natural(digits) => {
+                let name = dict_ctor_name(crate::infer::kinds::KNOWN_NAT);
+                let value = exact_lit(&IntConst::parse(digits))?;
+                con(ctor_hash(&name), name, vec![value])
+            }
         })
     }
 
@@ -3872,7 +3921,7 @@ impl Lw<'_> {
         if let Some((_, sym)) = self.closed_rec_dicts.iter().find(|(d, _)| d == dict) {
             return Ok(app(sym.clone(), Vec::new()));
         }
-        let sym = format!("{}__dict_rec{}", self.msym, self.closed_rec_dicts.len());
+        let sym = derived_symbol(self.msym, &format!("dict{}", self.closed_rec_dicts.len()));
         self.closed_rec_dicts.push((dict.clone(), sym.clone()));
         self.rec_dicts
             .push((name.to_owned(), app(sym.clone(), Vec::new())));
@@ -4005,6 +4054,9 @@ impl Lw<'_> {
         if o.module == "GHC.Exts" && matches!(o.name.as_str(), "tagToEnum#" | "dataToTag#") {
             return self.enum_tag(&o, args).map_err(|e| located(n, &e));
         }
+        if let Some(e) = self.coercion(&o, &args).map_err(|e| located(n, &e))? {
+            return Ok(e);
+        }
         self.occ_apply_occ(&o, args)
     }
 
@@ -4117,20 +4169,6 @@ impl Lw<'_> {
                     } else {
                         if_else(force(first), E::BoolLit(true), second)
                     });
-                }
-                if o.module == "Unsafe.Coerce"
-                    && o.name == "unsafeCoerce"
-                    && matches!(args.first(), Some(E::BigIntLit { .. }))
-                {
-                    // A literal without a type of its own is an `Integer`, so `unsafeCoerce 0` gives
-                    // an exact literal to a use that may expect the raw bits of an `Int`. The
-                    // optimizer puts the literal into the raw operation, and the backend rejects
-                    // it with a panic ("SmallInt BinOp Add received raw arg"). A value that is
-                    // read from a mutable cell is not moved there.
-                    let mut args = args;
-                    let cell = prim(PrimOp::RefNew, vec![args.remove(0)]);
-                    let coerced = prim(PrimOp::RefGet, vec![cell]);
-                    return Ok(self.call_value(coerced, args));
                 }
                 if o.module == "Prelude"
                     && o.name == "fromIntegral"
@@ -4496,7 +4534,7 @@ impl Lw<'_> {
             return Ok(app(fn_name.clone(), Vec::new()));
         }
         let idx = self.out.text_lits.len();
-        let fn_name = format!("{}__text_lit_{idx}", self.msym);
+        let fn_name = derived_symbol(self.msym, &format!("text{idx}"));
         self.out.text_lits.insert(key, fn_name.clone());
         let text_ctor = self.ctor("Data.Text.Internal", "Text")?;
         let byte_len = s.len() as i64;
@@ -4519,7 +4557,7 @@ impl Lw<'_> {
         if let Some(fn_name) = self.out.addr_lits.get(&key) {
             return Ok(app(fn_name.clone(), Vec::new()));
         }
-        let fn_name = format!("{}__addr_lit_{}", self.msym, self.out.addr_lits.len());
+        let fn_name = derived_symbol(self.msym, &format!("addr{}", self.out.addr_lits.len()));
         self.out.addr_lits.insert(key, fn_name.clone());
         let len = int(bytes.len() as i64);
         let decoded = self.lib_call(
@@ -5123,44 +5161,25 @@ impl Lw<'_> {
         if let Some(ps) = self.info.synonym_updates.get(&key(rb)).cloned() {
             return Ok(wrap(binds, self.synonym_update(&ps, &s, &names, &vals)?));
         }
-        let has_all = |c: &CtorInfo| names.iter().all(|n| c.fields.contains(n));
-        let first = self
-            .prog
-            .ctors
-            .values()
-            .filter(|c| has_all(c))
-            .min_by_key(|c| c.module != self.module)
-            .cloned()
-            .ok_or_else(|| format!("no constructor has the fields {}", names.join(", ")))?;
+        let updates = self.info.record_updates.get(&key(rb)).cloned();
         let mut alts = Vec::new();
-        for sib in &first.siblings {
-            let Some(ci) = self
-                .prog
-                .ctors
-                .get(&(first.module.clone(), sib.clone()))
-                .cloned()
-            else {
-                continue;
-            };
-            if !has_all(&ci) {
-                continue;
-            }
-            let c = self.ctor(&ci.module, &ci.name)?;
+        for u in updates.ok_or("internal: a record update without constructors")? {
+            let c = self.ctor(&u.ctor.module, &u.ctor.name)?;
             if let Ctor::Identity | Ctor::Boxed = c
                 && let Some(new) = vals.first()
             {
                 return Ok(wrap(binds, new.clone()));
             }
             let (tag, ir) = c.heap().unwrap_or((0, String::new()));
-            let fs: Vec<String> = (0..ci.slots()).map(|i| format!("_rf{i}")).collect();
-            let (dicts, old_fields) = fs.split_at(ci.scheme.preds.len());
-            let mut new_fields: Vec<E> = dicts.iter().map(var).collect();
-            new_fields.extend(ci.fields.iter().zip(old_fields).map(|(f, v)| {
+            let old_fields: Vec<String> = (0..u.ctor.arity).map(|i| format!("_rf{i}")).collect();
+            let mut new_fields = self.dict_exprs(&u.new_dicts)?;
+            new_fields.extend(u.ctor.fields.iter().zip(&old_fields).map(|(f, v)| {
                 names
                     .iter()
                     .position(|n| n == f)
                     .map_or_else(|| var(v.clone()), |i| vals[i].clone())
             }));
+            let fs = [u.old_dicts, old_fields].concat();
             let built = self.build_con(&c, new_fields);
             alts.push(alt(tag, &ir, fs, built));
         }
@@ -7129,8 +7148,7 @@ impl Lw<'_> {
                         .chain(ctx.iter().cloned())
                         .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
                         .collect();
-                    // No method has a name that starts with a digit.
-                    let sym = format!("{}__{mi}dm", ii.sym);
+                    let sym = derived_symbol(&ii.sym, &format!("dm{mi}"));
                     let total = params.len();
                     self.push_fn(sym.clone(), params, body);
                     let mut own = vec![var(this.clone())];
@@ -7344,8 +7362,8 @@ mod tests {
         let cafs: Vec<&str> = core.cafs.iter().map(|c| c.func.as_str()).collect();
         assert_eq!(cafs, ["cell", "shown", "big"]);
         let exists = |name: &str| core.funcs.iter().any(|f| f.name == name);
-        assert!(exists("cell__effects") && exists("shown__effects"));
-        assert!(!exists("big__effects"));
+        assert!(exists("cell__1effects") && exists("shown__1effects"));
+        assert!(!exists("big__1effects"));
         assert_e2e_without_and_with_optimization(&[core], "E two\n");
     }
 }

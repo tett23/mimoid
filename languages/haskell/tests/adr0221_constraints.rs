@@ -44,8 +44,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 
 /// The expected values were of the solver before stage 1 (`eed9f81`). Root ADR 0185, ADR 0236, the
 /// loops of the list functions, the `IsList` instances of ADR 0183, ADR 0197, the messages of
-/// ADR 0297 and the `sconcat` of ADR 0200 changed them with the base library. They change with it:
-/// take them again, then, at the commit before and after the change of the solver.
+/// ADR 0297 and the `sconcat` of ADR 0200 changed them with the base library, and root ADR 0281 with
+/// the spelling of symbols. They change with both: take them again, then, at the commit before and after the change of the solver.
 #[test]
 fn adr0221_i11_single_parameter_output_is_unchanged() {
     let program = r##"module Main where
@@ -115,7 +115,7 @@ main = do
     );
     assert_eq!(
         shape(&out.core),
-        (445, 4_869_886_381_053_793_208, 14_599_591_222_508_820_301)
+        (480, 7_748_958_549_894_338_888, 1_802_615_752_145_559_621)
     );
 }
 

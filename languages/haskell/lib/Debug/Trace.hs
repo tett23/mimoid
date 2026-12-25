@@ -21,7 +21,11 @@ module Debug.Trace
 
 import System.IO.Unsafe (unsafePerformIO)
 
-prim'hPutStr :: Int -> String -> IO Int
+data Prim'Str
+
+prim'strPack :: String -> Prim'Str
+prim'packedLen :: Prim'Str -> Int
+prim'hPutBytes :: Int -> Prim'Str -> Int -> IO Int
 
 -- | Writes the line with one write, after the whole string is known. A failed write is
 -- ignored: tracing does not change the result of the program.
@@ -32,7 +36,8 @@ traceIO s = do
     then line "WARNING: previous trace message had null bytes"
     else return ()
   where
-    line t = prim'hPutStr 2 (t ++ "\n") >> return ()
+    line t = write (prim'strPack (t ++ "\n"))
+    write b = prim'hPutBytes 2 b (prim'packedLen b) >> return ()
     -- A loop, unlike 'elem': a long string does not use the stack.
     hasNull [] = False
     hasNull (c:cs) = if c == '\0' then True else hasNull cs

@@ -297,3 +297,314 @@ main :: IO ()
 main = print 1
 --- error
 SPECIALIZE
+=== i3 reader, except, maybe and identity
+import Control.Monad.Trans.Class
+import Control.Monad.Trans.Reader
+import Control.Monad.Trans.Except
+import Control.Monad.Trans.Maybe
+import Control.Monad.Trans.Identity
+main :: IO ()
+main = do
+  r <- runReaderT (do { x <- ask; y <- local (+1) (asks (*2)); lift (print x); return (x+y) }) (10::Int)
+  print r
+  e <- runExceptT (do { lift (putStrLn "a"); _ <- throwE "bad"; lift (putStrLn "b") } `catchE` (\m -> lift (putStrLn ("caught " ++ m)))) :: IO (Either String ())
+  print e
+  m <- runMaybeT (do { Just z <- lift (return (Nothing :: Maybe Int)); return z })
+  print m
+  i <- runIdentityT (lift (return 3) >>= \x -> return (x + 1 :: Int))
+  print i
+--- output
+10
+32
+a
+caught bad
+Right ()
+Nothing
+4
+=== i3 writer
+import Control.Monad.Trans.Class
+import qualified Control.Monad.Trans.Writer.Strict as WS
+import qualified Control.Monad.Trans.Writer.Lazy as WL
+import qualified Control.Monad.Trans.Writer.CPS as WC
+main :: IO ()
+main = do
+  (a, w) <- WS.runWriterT (do { WS.tell ["x"]; (_, l) <- WS.listen (WS.tell ["y","z"]); lift (print (length l)); return (1::Int) })
+  print (a, w)
+  print (WL.runWriter (WL.censor reverse (mapM (\x -> WL.tell [x] >> return (x*2)) [1..5::Int])))
+  print (WC.runWriter (mapM (\x -> WC.tell [x] >> return (x*2)) [1..5::Int]))
+  print (WC.runWriter (WC.listen (WC.censor (map negate) (WC.tell [1, 2 :: Int]) >> WC.tell [3])))
+  print (WS.runWriter (WS.listen (WS.censor (map negate) (WS.tell [1, 2 :: Int]) >> WS.tell [3])))
+  print (WC.runWriter (WC.listens sum (WC.tell [4, 5 :: Int] >> pure 'c')))
+  print (WS.execWriter (WS.mapWriter (\((), v) -> ('m', v ++ v)) (WS.tell "ab")))
+--- output
+2
+(1,["x","y","z"])
+([2,4,6,8,10],[5,4,3,2,1])
+([2,4,6,8,10],[1,2,3,4,5])
+(((),[-1,-2,3]),[-1,-2,3])
+(((),[-1,-2,3]),[-1,-2,3])
+(('c',9),[4,5])
+"abab"
+=== i3 cont, select and accum
+import Control.Monad.Trans.Class
+import Control.Monad.Trans.Cont
+import Control.Monad.Trans.Select
+import qualified Control.Monad.Trans.Accum as A
+main :: IO ()
+main = do
+  print (evalCont (callCC (\k -> do { _ <- k 5; return (6::Int) })))
+  runContT (mapM (\x -> ContT (\k -> k x >> k (x*10))) [1,2::Int]) print
+  print (evalCont (reset (do { x <- shift (\k -> return (k (k 2))); return (x*3::Int) })))
+  print (runSelect (select (\p -> if p True then True else False)) (\b -> b))
+  print (A.runAccum (A.add [1::Int] >> A.look) [0])
+  r <- evalContT (callCC (\exit -> do { lift (putStrLn "in"); _ <- exit "out"; lift (putStrLn "never"); return "end" }))
+  putStrLn r
+--- output
+5
+[1,2]
+[1,20]
+[10,2]
+[10,20]
+18
+True
+([0,1],[1])
+in
+out
+=== i3 rws
+import Control.Monad.Trans.Class
+import qualified Control.Monad.Trans.RWS.Strict as S
+import qualified Control.Monad.Trans.RWS.Lazy as L
+import qualified Control.Monad.Trans.RWS.CPS as C
+main :: IO ()
+main = do
+  r <- S.runRWST (do { e <- S.ask; S.modify (+e); S.tell [e]; s <- S.get; lift (print s); return (s*2) }) 3 (4::Int)
+  print r
+  print (L.runRWS (do { e <- L.ask; L.put e; L.tell [e]; L.gets (+1) }) 3 (4::Int))
+  print (C.runRWS (do { e <- C.ask; C.put e; C.tell [e]; C.gets (+1) }) 3 (4::Int))
+  print (S.evalRWS (S.listen (S.local (* 2) (S.asks show >>= S.tell)) >>= \(_, w) -> S.censor reverse (S.tell (w ++ "!"))) 21 ())
+--- output
+7
+(14,7,[3])
+(4,3,[3])
+(4,3,[3])
+((),"42!24")
+=== i3 backwards, lift, constant and reverse
+import Control.Applicative
+import Control.Applicative.Backwards
+import Control.Applicative.Lift
+import Data.Bifunctor
+import Data.Foldable1 (foldMap1)
+import Data.Functor.Constant
+import Data.Functor.Reverse
+import Data.List.NonEmpty (NonEmpty (..))
+main :: IO ()
+main = do
+  _ <- forwards (traverse (Backwards . print) [1,2,3::Int])
+  _ <- forwards (Backwards (putStr "x" >> pure (+ 1)) <*> Backwards (putStrLn "y" >> pure (2 :: Int)))
+  print (runErrors (pure 1 <* failure ["a"] <* failure ["b"] :: Errors [String] Int))
+  print (runErrors (pure 1 :: Errors [String] Int))
+  print (getConstant (traverse (\x -> Constant [x]) [1,2,3::Int]))
+  print (getConstant (bimap length not (Constant "abc")))
+  print (foldr (:) [] (Reverse [1,2,3::Int]))
+  _ <- traverse print (Reverse "ab")
+  print (foldMap1 (: []) (Reverse (1 :| [2, 3 :: Int])))
+--- output
+3
+2
+1
+y
+xLeft ["a","b"]
+Right 1
+[1,2,3]
+3
+[3,2,1]
+'b'
+'a'
+[3,2,1]
+=== i3 the state transformers
+import Control.Applicative
+import Control.Monad
+import Control.Monad.IO.Class
+import Control.Monad.Trans.Class
+import qualified Control.Monad.Trans.State.Lazy as L
+import Control.Monad.Trans.State.Strict
+f :: StateT Int (Either String) ()
+f = do { n <- get; if n > 3 then lift (Left "big") else modify' (+ 2) }
+count :: StateT Int IO ()
+count = do
+  n <- get
+  lift (print n)
+  modify' (+ 1)
+  m <- get
+  if m < 3 then count else liftIO (putStrLn "done")
+digit :: StateT String Maybe Char
+digit = do { (c : cs) <- get; if c >= '0' && c <= '9' then put cs >> return c else mzero }
+main :: IO ()
+main = do
+  print (runStateT f 1)
+  print (runStateT (f >> f >> f) 1)
+  runStateT count 0 >>= print
+  print (runStateT (some digit) "12a")
+  print (runStateT (many digit <* mzero <|> pure "none") "")
+  print (runState (mapM (\x -> state (\s -> (s + x, s + 1))) [1 .. 5]) (0 :: Int))
+  print (L.runState (mapM (\x -> L.state (\s -> (s + x, s + 1))) [1 .. 5]) (0 :: Int))
+  print (runState (withState (* 2) (gets show)) (4 :: Int))
+  print =<< execStateT (modifyM (\s -> s + 1 <$ print s)) (6 :: Int)
+--- output
+Right ((),3)
+Left "big"
+0
+1
+2
+done
+((),3)
+Just ("12","a")
+Just ("none","")
+([1,3,5,7,9],5)
+([1,3,5,7,9],5)
+("8",8)
+6
+7
+=== i3 except and maybe
+import Control.Applicative
+import Control.Monad.Trans.Except
+import Control.Monad.Trans.Maybe
+main :: IO ()
+main = do
+  print (runExcept (withExcept length (throwE "four" :: Except String ())))
+  print (runExcept (except (Left "a") <|> throwE "b" :: Except String Int))
+  print (runExcept (tryE (throwE 'x' :: Except Char Int)))
+  print (runExcept (handleE (\e -> pure (e + 1)) (throwE 1 :: Except Int Int) :: Except () Int))
+  runExceptT (finallyE (throwE "e" :: ExceptT String IO ()) (ExceptT (Right <$> putStrLn "last"))) >>= print
+  runMaybeT (hoistMaybe Nothing <|> pure 'j') >>= print
+  runMaybeT (exceptToMaybeT (throwE () :: ExceptT () IO Int)) >>= print
+  runExceptT (maybeToExceptT "none" (hoistMaybe (Nothing :: Maybe Int))) >>= print
+--- output
+Left 4
+Left "ab"
+Right (Left 'x')
+Right 2
+last
+Left "e"
+Just 'j'
+Nothing
+Left "none"
+=== i3 contravariant
+import Data.Functor.Contravariant
+import Data.Semigroup (stimes)
+main :: IO ()
+main = do
+  print (getPredicate (contramap length (Predicate even)) "ab")
+  print (getComparison (length >$< defaultComparison) "abc" "z")
+  print (getOp (contramap (+ 1) (Op (* 2))) (3 :: Int))
+  print (getPredicate (Predicate even <> Predicate (> 2) <> mempty) (4 :: Int))
+  print (getComparison (contramap fst defaultComparison <> contramap snd defaultComparison) (1 :: Int, 'b') (1, 'a'))
+  print (getEquivalence (comparisonEquivalence (defaultComparison >$$< abs)) (-1) (1 :: Int))
+  print (getEquivalence (defaultEquivalence <> Equivalence (\_ _ -> undefined)) 1 (2 :: Int))
+  print (getPredicate (stimes (2 :: Int) (Predicate even)) (3 :: Int))
+  print (getComparison (stimes (0 :: Int) defaultComparison) 'a' 'b')
+  print (getOp (stimes (3 :: Int) (Op show)) True)
+  print (getOp (Op show $< 'c') "unused")
+  print (getOp (Op length + 2 * Op (const 5)) "abc", getOp (Op id / 2) (3 :: Double))
+--- output
+True
+GT
+8
+True
+GT
+True
+False
+False
+EQ
+"TrueTrueTrue"
+"'c'"
+(13,1.5)
+=== i4 lazy and strict state
+import Control.Exception
+import qualified Control.Monad.Trans.State.Lazy as L
+import qualified Control.Monad.Trans.State.Strict as S
+trav :: Applicative f => (a -> f b) -> [a] -> f [b]
+trav f = foldr (\x ys -> fmap (:) (f x) <*> ys) (pure [])
+try1 :: Int -> IO ()
+try1 x = do
+  r <- try (evaluate x)
+  putStrLn (either (\e -> const "undefined" (e :: ErrorCall)) show r)
+main :: IO ()
+main = do
+  print (take 3 (L.evalState (trav (\x -> L.state (\s -> (s + x, s + 1))) [1 ..]) 0))
+  print (take 3 (L.evalState (mapM (\x -> L.state (\s -> (s * x, s + 1))) [1 ..]) 1))
+  try1 (fst (L.runState (L.state (const undefined) >> return 1) (0 :: Int)))
+  try1 (fst (S.runState (S.state (const undefined) >> return 1) (0 :: Int)))
+  try1 (fst (S.runState (S.put undefined >> return 2) (0 :: Int)))
+  try1 (fst (S.runState (S.put undefined >> S.modify' (+ 1) >> return 2) (0 :: Int)))
+  try1 (fst (S.runState (S.modify (+ undefined) >> return 3) (0 :: Int)))
+  try1 (fst (S.runState (return undefined >>= \_ -> return 4) (0 :: Int)))
+--- output
+[1,3,5]
+[1,4,9]
+1
+undefined
+2
+undefined
+3
+4
+=== i4 lazy and strict writer and rws
+import Control.Exception
+import qualified Control.Monad.Trans.RWS.Lazy as RL
+import qualified Control.Monad.Trans.RWS.Strict as RS
+import qualified Control.Monad.Trans.Writer.Lazy as L
+import qualified Control.Monad.Trans.Writer.Strict as S
+try1 :: Int -> IO ()
+try1 x = do
+  r <- try (evaluate x)
+  putStrLn (either (\e -> const "undefined" (e :: ErrorCall)) show r)
+main :: IO ()
+main = do
+  print (take 3 (L.execWriter (mapM (\x -> L.tell [x]) [1 :: Int ..])))
+  try1 (fst (L.runWriter (L.writer undefined >> L.writer (1, "a"))))
+  try1 (fst (S.runWriter (S.writer undefined >> S.writer (1, "a"))))
+  try1 (fst (RL.evalRWS (RL.rws (\_ _ -> undefined) >> RL.writer (1, "a")) () ()))
+  try1 (fst (RS.evalRWS (RS.rws (\_ _ -> undefined) >> RS.writer (1, "a")) () ()))
+--- output
+[1,2,3]
+1
+undefined
+1
+undefined
+=== i7 the versions for Identity agree with the definitions
+import Control.Exception
+import Control.Monad.Trans.State.Strict
+import Control.Monad.Trans.Writer.Strict
+import Data.Functor.Identity
+import Data.Monoid
+newtype I a = I { unI :: a }
+instance Functor I where { fmap f (I a) = I (f a) }
+instance Applicative I where { pure = I; I f <*> I a = I (f a) }
+instance Monad I where { I a >>= f = f a }
+prog :: Monad m => StateT Int m Int
+prog = do { n <- get; put (n * 2); modify (+ 1); modify' (+ 1); a <- gets show; b <- state (\s -> (s, s + 1)); pure (length a + b) }
+lazy1 :: Monad m => StateT Int m Int
+lazy1 = pure undefined >>= \_ -> put undefined >> pure 1
+bad :: Monad m => StateT Int m Int
+bad = state undefined >>= \_ -> pure 1
+sumW :: (Monoid w, Monad m) => (Int -> w) -> WriterT w m Int
+sumW f = do { tell (f 1); x <- fmap (+ 1) (pure 1); tell (f x); return x }
+try1 :: Int -> IO ()
+try1 x = do
+  r <- try (evaluate x)
+  putStrLn (either (\e -> const "undefined" (e :: ErrorCall)) show r)
+main :: IO ()
+main = do
+  print (runIdentity (runStateT prog 5), unI (runStateT prog 5))
+  try1 (fst (runState lazy1 0)) >> try1 (fst (unI (runStateT lazy1 0)))
+  try1 (fst (runState bad 0)) >> try1 (fst (unI (runStateT bad 0)))
+  print (runWriter (sumW Sum), unI (runWriterT (sumW Sum)))
+  print (runWriter (sumW (: [])), unI (runWriterT (sumW (: []))))
+--- output
+((14,13),(14,13))
+1
+1
+undefined
+undefined
+((2,Sum {getSum = 3}),(2,Sum {getSum = 3}))
+((2,[1,2]),(2,[1,2]))

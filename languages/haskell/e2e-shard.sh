@@ -17,7 +17,7 @@
 # adr0198, adr0199, adr0200, adr0202, adr0204, adr0205, adr0210, adr0212, adr0214, adr0221_solver,
 # adr0237, adr0267, adr0270, adr0283, adr0297 and main_type have the later time only. A test that
 # no run timed keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
+# The rows of adr0272, adr0196 (but i4), adr0201 and adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -46,7 +46,7 @@ adr0219::adr0219_i4_long_lists 53
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
 adr0183::adr0183_i1_nested_bang_patterns 48
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
-adr0301::adr0301_i4_no_frame_is_left 40
+adr0301::adr0301_i4_no_frame_is_left 62
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 39
 adr0221::adr0221_i1_programs_match_ghc 39
@@ -60,6 +60,7 @@ adr0257::adr0257_i2_a_tree_of_the_other_text_is_not_used 33
 adr0270::adr0270_i1_i2_synonyms_match_ghc 33
 adr0139::adr0139_i3_map_strict_reexports_and_new_functions 32
 adr0183::adr0183_a2_cases 32
+adr0201::adr0201_i3_matches_transformers 31
 main_type::programs_with_main_match_ghc 32
 adr0210::adr0210_i1_fundep_programs_match_ghc 31
 adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 30
@@ -74,6 +75,9 @@ adr0283::adr0283_i1_used_bodies_give_the_same_core 27
 adr0184::adr0184_a1_shared_library 25
 adr0178::adr0178_i1_i2_drop_unreachable_base_library_functions 24
 adr0179::adr0179_i1_i2_i4_exports_and_declared_constructors 24
+adr0196::adr0196_a4_programs_of_peg_hs 23
+adr0196::adr0196_i11_unused_host_effects_are_absent 18
+adr0196::adr0196_i11_an_executable_without_c_names_what_it_lacks 15
 adr0181::adr0181_i1_functions_return_the_nearest_double 24
 adr0196::adr0196_i4_output_before_a_failure_is_kept 24
 adr0166::adr0166_i2_every_given_module_follows_the_dictionary_convention 23
@@ -130,6 +134,7 @@ adr0181::adr0181_i4_casts_keep_the_bits 15
 adr0184::adr0184_i11_pointer_cells_are_shared_with_c 15
 adr0184::adr0184_i7_output_without_ffi_is_unchanged 15
 adr0198::adr0198_a1_programs_2 15
+adr0272::adr0272_i1_names_are_defined_once 16
 adr0207::adr0207_i1_do_without_monad 15
 adr0283::adr0283_i2_every_library_body_compiles 15
 '
