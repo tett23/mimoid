@@ -12,8 +12,8 @@ use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
-    make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
-    try_catch, unit, var, while_loop,
+    make_con, make_mimoid_entry, make_module, prim, simple_fn, str_lit, throw_expr, try_catch,
+    unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, LiteralValue, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
@@ -3926,16 +3926,9 @@ impl LowerCtx {
             )));
         }
         if !self.is_stdlib_unit
-            && matches!(path, [m, f] if m == "Printf" && (f == "sprintf" || f == "printfn"))
+            && matches!(path, [m, f] if m == "Printf" && format::PRINTERS.contains(&f.as_str()))
         {
-            let short = if path[1] == "printfn" {
-                "printfn"
-            } else {
-                "sprintf"
-            };
-            return self
-                .lower_builtin_call(&[short.to_owned()], args)
-                .map_err(|why| error_at(node, &why));
+            return self.builtin_call(node, &path[1..], args);
         }
         if let [name] = path
             && let [l, r] = args.as_slice()
@@ -4036,6 +4029,9 @@ impl LowerCtx {
         args: Vec<TypedExpr>,
     ) -> Result<TypedExpr, String> {
         let name = path.join(".");
+        if let Some(e) = self.format_call(node, &name, &args)? {
+            return Ok(e);
+        }
         let is_number = integer::conversion(&name).is_some()
             || ["float", "double", "abs"].contains(&name.as_str());
         let operands: Vec<&TypedExpr> = args.iter().collect();
@@ -4050,13 +4046,6 @@ impl LowerCtx {
         args: Vec<TypedExpr>,
     ) -> Result<TypedExpr, String> {
         let joined = path.join(".");
-        if joined == "printfn" {
-            let msg = self.format_args(&args)?;
-            return Ok(TypedExpr::scalar(rt_println(msg, &mut self.fresh)));
-        }
-        if joined == "sprintf" {
-            return Ok(TypedExpr::string(self.format_args(&args)?));
-        }
         if joined == "string" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
             return Ok(TypedExpr::string(self.string_of("string", "", a)?));
@@ -5517,7 +5506,7 @@ impl LowerCtx {
 /// names of the modules, ADR 0052).
 fn is_builtin_call(path: &[String], argc: usize) -> bool {
     match path.join(".").as_str() {
-        "printfn" | "sprintf" | "Array.zeroCreate" | "failwith" | "raise" => true,
+        "printf" | "printfn" | "sprintf" | "Array.zeroCreate" | "failwith" | "raise" => true,
         "Array.length" | "fst" | "snd" | "Some" => argc == 1,
         name => argc == 1 && choose::is_chosen_by_argument(name),
     }
