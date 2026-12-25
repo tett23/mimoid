@@ -47,7 +47,8 @@ use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
     host_call, if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_module, prim,
-    rt_host_effect, simple_fn, str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
+    rename_func_refs_map, rt_host_effect, simple_fn, str_lit, throw_expr, try_catch,
+    unescape_haskell_string, unit, var, visit_mut,
 };
 use mimoid_lang_common::names::{derived_symbol, symbol, symbol_part};
 use mimoid_lang_common::peghs::CstNode;
@@ -778,132 +779,6 @@ fn force_return(res: E, ret_ty: &Ty) -> E {
         return case_expr(force(res), vec![alt(tag, &name, fs, body)], None);
     }
     force(res)
-}
-
-fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
-    visit_mut(e, &mut |e| {
-        if let E::App { func, .. } | E::Closure { func, .. } = e
-            && let Some(new) = renames.get(func)
-        {
-            *func = new.clone();
-        }
-    });
-}
-
-/// Applies `f` to `e` and to every expression in it.
-fn visit_mut(e: &mut E, f: &mut dyn FnMut(&mut E)) {
-    f(e);
-    match e {
-        E::Var(_)
-        | E::IntLit(_)
-        | E::BoolLit(_)
-        | E::StrLit(_)
-        | E::HostOpaqueLit { .. }
-        | E::BigIntLit { .. }
-        | E::FloatLit(_)
-        | E::UnitLit
-        | E::Erased => {}
-        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
-            visit_mut(value, f);
-            visit_mut(body, f);
-        }
-        E::LetRec { bindings, body } => {
-            for b in bindings {
-                visit_mut(&mut b.value, f);
-            }
-            visit_mut(body, f);
-        }
-        E::Force(x) | E::Resume(x) | E::Throw(x) => visit_mut(x, f),
-        E::Join { body, cont, .. } => {
-            visit_mut(body, f);
-            visit_mut(cont, f);
-        }
-        E::Jump { args, .. } | E::Prim { args, .. } | E::BuiltinCall { args, .. } => {
-            for a in args {
-                visit_mut(a, f);
-            }
-        }
-        E::MakeCon { fields, .. } => {
-            for x in fields {
-                visit_mut(x, f);
-            }
-        }
-        E::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            visit_mut(scrutinee, f);
-            for a in alts {
-                visit_mut(&mut a.body, f);
-            }
-            if let Some(d) = default {
-                visit_mut(d, f);
-            }
-        }
-        E::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            visit_mut(cond, f);
-            visit_mut(then_br, f);
-            visit_mut(else_br, f);
-        }
-        E::App { args, .. } => {
-            for a in args {
-                visit_mut(a, f);
-            }
-        }
-        E::Closure { captures, .. } => {
-            for c in captures {
-                visit_mut(c, f);
-            }
-        }
-        E::CallClosure { closure, args, .. } => {
-            visit_mut(closure, f);
-            for a in args {
-                visit_mut(a, f);
-            }
-        }
-        E::HostCall { args, .. } | E::Perform { args, .. } => {
-            for a in args {
-                visit_mut(a, f);
-            }
-        }
-        E::Handle {
-            body,
-            handlers,
-            ret,
-        } => {
-            visit_mut(body, f);
-            for h in handlers {
-                visit_mut(&mut h.body, f);
-            }
-            if let Some((_, r)) = ret {
-                visit_mut(r, f);
-            }
-        }
-        E::Assume { body, .. } => visit_mut(body, f),
-        E::While { cond, body } => {
-            visit_mut(cond, f);
-            visit_mut(body, f);
-        }
-        E::TryCatch { body, handler, .. } => {
-            visit_mut(body, f);
-            visit_mut(handler, f);
-        }
-        E::RecordMake { fields } => {
-            for (_, v) in fields {
-                visit_mut(v, f);
-            }
-        }
-        E::RecordGet { record, .. } => visit_mut(record, f),
-        E::RecordSet { record, value, .. } => {
-            visit_mut(record, f);
-            visit_mut(value, f);
-        }
-    }
 }
 
 /// Adds the functions that a caller uses. Returns the new names of the functions whose names

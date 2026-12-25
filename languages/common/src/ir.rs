@@ -846,6 +846,137 @@ pub fn make_list_len_fn(
     )
 }
 
+/// Calls and closures in `e` of a function that `renames` has get its new name.
+pub fn rename_func_refs_map(e: &mut FrontendExpr, renames: &BTreeMap<String, String>) {
+    visit_mut(e, &mut |e| {
+        if let FrontendExpr::App { func, .. } | FrontendExpr::Closure { func, .. } = e
+            && let Some(new) = renames.get(func)
+        {
+            *func = new.clone();
+        }
+    });
+}
+
+/// Applies `f` to `e` and to every expression in it.
+pub fn visit_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut FrontendExpr)) {
+    f(e);
+    match e {
+        FrontendExpr::Var(_)
+        | FrontendExpr::IntLit(_)
+        | FrontendExpr::BoolLit(_)
+        | FrontendExpr::StrLit(_)
+        | FrontendExpr::HostOpaqueLit { .. }
+        | FrontendExpr::BigIntLit { .. }
+        | FrontendExpr::FloatLit(_)
+        | FrontendExpr::UnitLit
+        | FrontendExpr::Erased => {}
+        FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
+            visit_mut(value, f);
+            visit_mut(body, f);
+        }
+        FrontendExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                visit_mut(&mut b.value, f);
+            }
+            visit_mut(body, f);
+        }
+        FrontendExpr::Force(x) | FrontendExpr::Resume(x) | FrontendExpr::Throw(x) => {
+            visit_mut(x, f)
+        }
+        FrontendExpr::Join { body, cont, .. } => {
+            visit_mut(body, f);
+            visit_mut(cont, f);
+        }
+        FrontendExpr::Jump { args, .. }
+        | FrontendExpr::Prim { args, .. }
+        | FrontendExpr::BuiltinCall { args, .. } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::MakeCon { fields, .. } => {
+            for x in fields {
+                visit_mut(x, f);
+            }
+        }
+        FrontendExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            visit_mut(scrutinee, f);
+            for a in alts {
+                visit_mut(&mut a.body, f);
+            }
+            if let Some(d) = default {
+                visit_mut(d, f);
+            }
+        }
+        FrontendExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            visit_mut(cond, f);
+            visit_mut(then_br, f);
+            visit_mut(else_br, f);
+        }
+        FrontendExpr::App { args, .. } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::Closure { captures, .. } => {
+            for c in captures {
+                visit_mut(c, f);
+            }
+        }
+        FrontendExpr::CallClosure { closure, args, .. } => {
+            visit_mut(closure, f);
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::HostCall { args, .. } | FrontendExpr::Perform { args, .. } => {
+            for a in args {
+                visit_mut(a, f);
+            }
+        }
+        FrontendExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            visit_mut(body, f);
+            for h in handlers {
+                visit_mut(&mut h.body, f);
+            }
+            if let Some((_, r)) = ret {
+                visit_mut(r, f);
+            }
+        }
+        FrontendExpr::Assume { body, .. } => visit_mut(body, f),
+        FrontendExpr::While { cond, body } => {
+            visit_mut(cond, f);
+            visit_mut(body, f);
+        }
+        FrontendExpr::TryCatch { body, handler, .. } => {
+            visit_mut(body, f);
+            visit_mut(handler, f);
+        }
+        FrontendExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                visit_mut(v, f);
+            }
+        }
+        FrontendExpr::RecordGet { record, .. } => visit_mut(record, f),
+        FrontendExpr::RecordSet { record, value, .. } => {
+            visit_mut(record, f);
+            visit_mut(value, f);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -383,6 +383,30 @@ pub(super) struct Tables {
 }
 
 impl Tables {
+    /// Gives the types of imported modules in imported signatures their qualified names. A module's
+    /// interface is made before those of its imports are known, so it names their types as the
+    /// source does.
+    fn qualify_imported(&mut self) {
+        let mut names: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        for ((_, name), symbol) in &self.imported_types {
+            names
+                .entry(name)
+                .and_modify(|s| *s = s.filter(|s| s == symbol))
+                .or_insert(Some(symbol));
+        }
+        let signatures = self
+            .ctor_types
+            .values_mut()
+            .chain(self.fn_types.values_mut());
+        let fields = self.records.values_mut().flat_map(|r| &mut r.fields);
+        for ty in signatures
+            .map(|f| &mut f.ty)
+            .chain(fields.map(|(_, ty)| ty))
+        {
+            qualify(ty, &names);
+        }
+    }
+
     pub fn interfaces(&self) -> BTreeMap<String, Interface> {
         self.ifaces
             .iter()
@@ -1084,6 +1108,7 @@ impl LowerCtx {
             }
         }
         self.import_tables(&mut t);
+        t.qualify_imported();
         self.register_builtins(&mut t);
         // Type definitions, so that declared types can unfold them.
         for (i, (ns, td)) in top_decls.iter().enumerate() {
@@ -3131,6 +3156,23 @@ fn builtin_type_name(n: &str) -> String {
     match n {
         "Unit" => "Unit".to_owned(),
         other => other.to_owned(),
+    }
+}
+
+/// Puts the qualified name for each type of `names` in `ty`. The names that stand for more than one
+/// type have none.
+fn qualify(ty: &mut Ty, names: &BTreeMap<&str, Option<&str>>) {
+    match ty {
+        Ty::Con(c) => {
+            if let Some(Some(symbol)) = names.get(c.as_str()) {
+                (*symbol).clone_into(c);
+            }
+        }
+        Ty::App(a, b) | Ty::Pi { dom: a, cod: b, .. } => {
+            qualify(a, names);
+            qualify(b, names);
+        }
+        _ => {}
     }
 }
 

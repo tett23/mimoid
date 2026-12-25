@@ -328,6 +328,7 @@ pub fn compile_source(
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
     ctx.lower_program(cst, is_entry)?;
+    ctx.name_builtin_functions();
     let mut module = make_module("idris2", ctx.ctors, ctx.funcs);
     module.cafs = ctx
         .cafs
@@ -4156,6 +4157,23 @@ impl LowerCtx {
                 args: vec![lpat, rpat],
             }),
             _ => Err(unresolved_name(op_node)),
+        }
+    }
+
+    /// Give the implementations and the default methods of the prelude, which every module that uses
+    /// them has, the names of this module. Their bodies call functions of the module.
+    fn name_builtin_functions(&mut self) {
+        let names: BTreeMap<String, String> = self
+            .funcs
+            .iter()
+            .filter(|f| f.name.starts_with("__bi_") || f.name.starts_with("__bd_"))
+            .map(|f| (f.name.clone(), self.gen_sym(&f.name)))
+            .collect();
+        for f in &mut self.funcs {
+            if let Some(name) = names.get(&f.name) {
+                f.name = name.clone();
+            }
+            mimoid_lang_common::ir::rename_func_refs_map(&mut f.body, &names);
         }
     }
 
