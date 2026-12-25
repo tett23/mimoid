@@ -583,12 +583,93 @@ False
 }
 
 #[test]
+fn adr0323_i2_lazy_values_in_pairs_and_rewritten_forms() {
+    assert_e2e_without_and_with_optimization(
+        &compile(
+            r####"module Main
+
+orL : List (Lazy Bool) -> Bool
+orL [] = False
+orL (x :: xs) = x || orL xs
+
+pick : Nat -> Lazy Nat -> Lazy Nat -> Nat
+pick n a b with (n)
+  _ | Z = a
+  _ | S k = b
+
+partial
+boom : Nat -> Nat
+boom n = if n > 100 then 0 else prim__crash _ "boom"
+
+sel : (b : Bool ** Lazy Nat) -> Nat
+sel (True ** x) = x
+sel (False ** _) = 7
+
+sq : Lazy (Maybe Nat) -> Maybe Nat
+sq m = [| (+) m (Just 1) |]
+
+bang : Lazy (Maybe Nat) -> Maybe Nat
+bang m = do
+  let v = !m
+  pure (v * 2)
+
+laz : (b : Bool) -> (b : Bool ** Lazy Nat)
+laz b = (b ** case b of
+                True => 8
+                False => boom 1)
+
+nest : (a : Nat ** b : Lazy Nat ** Nat)
+nest = (1 ** boom 1 ** 3)
+
+third : (a : Nat ** b : Lazy Nat ** Nat) -> Nat
+third (a ** _ ** c) = a + c
+
+frc : Lazy Nat -> (n : Nat ** List Nat)
+frc x = (x ** [x])
+
+partial
+main : IO ()
+main = do
+  printLn (pick 0 5 (boom 1))
+  printLn (pick 3 (boom 1) 6)
+  printLn (sel (True ** 4))
+  printLn (sel (False ** boom 1))
+  printLn (sel (laz True))
+  printLn (sel (laz False))
+  printLn (third nest)
+  printLn (fst (frc 5))
+  printLn (sq (Just 3))
+  printLn (bang (Just 3))
+  printLn (orL [False, x > 3, True] )
+  printLn [ y | y <- [1..5], y > 2, y > 3 ]
+  printLn ((-3) `max` negate 4)
+ where x : Nat
+       x = 4
+"####,
+        ),
+        "5\n\
+         6\n\
+         4\n\
+         7\n\
+         8\n\
+         7\n\
+         4\n\
+         5\n\
+         Just 4\n\
+         Just 6\n\
+         True\n\
+         [4, 5]\n\
+         -3\n",
+    );
+}
+
+#[test]
 fn adr0323_i2_a_part_of_another_type_is_an_error() {
     for (ty, value, message) in [
         (
             "(n : Nat ** Bool)",
             "(1 ** 'c')",
-            "4:8: type mismatch: expected `Bool`, found `Char`",
+            "4:13: type mismatch: expected `Bool`, found `Char`",
         ),
         (
             "(n : Nat ** Bool)",
