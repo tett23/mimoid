@@ -193,13 +193,16 @@ fn sign(a: &str, b: &str, lt: PrimOp, gt: PrimOp, equal: FrontendExpr) -> Fronte
 struct UsedCtor {
     name: String,
     tag: u32,
+    /// The number of arguments in the registry of the modules.
+    declared: usize,
     /// `None` when two types of a module declare it with different numbers of arguments: they
     /// have one tag, so the fields of a value are not known.
     arity: Option<usize>,
     rank: i64,
 }
 
-/// The numbers of arguments of each constructor that `e` builds or names in a pattern, by tag.
+/// The constructors that `e` builds or names in a pattern, by tag, with the numbers of arguments
+/// they are built with. A pattern does not give a number: `C _` has one part for any number.
 fn used_ctors(e: &FrontendExpr, out: &mut BTreeMap<u32, BTreeSet<usize>>) {
     crate::lower::for_each_expr(e, &mut |e| match e {
         FrontendExpr::MakeCon { tag, fields, .. } => {
@@ -207,7 +210,7 @@ fn used_ctors(e: &FrontendExpr, out: &mut BTreeMap<u32, BTreeSet<usize>>) {
         }
         FrontendExpr::Case { alts, .. } => {
             for a in alts {
-                out.entry(a.tag).or_default().insert(a.bindings.len());
+                out.entry(a.tag).or_default();
             }
         }
         _ => {}
@@ -284,24 +287,29 @@ pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), St
     for f in mods.iter().flat_map(|m| &m.funcs) {
         used_ctors(&f.body, &mut used);
     }
-    let names: BTreeMap<u32, &str> = mods
-        .iter()
-        .flat_map(|m| &m.ctors)
-        .map(|c| (c.tag, c.name.as_str()))
+    let mut declared: BTreeMap<u32, (&str, usize)> = BTreeMap::new();
+    for c in mods.iter().flat_map(|m| &m.ctors) {
+        let entry = declared.entry(c.tag).or_insert((&c.name, c.arity));
+        entry.1 = entry.1.max(c.arity);
+    }
+    let used_names = used
+        .keys()
+        .filter_map(|t| Some(declared.get(t)?.0))
         .collect();
-    let used_names = used.keys().filter_map(|t| names.get(t).copied()).collect();
     types.extend(library_types(&used_names, &types)?);
     let positions = positions(&types);
     let ctors: Vec<UsedCtor> = used
         .iter()
         .filter_map(|(tag, arities)| {
-            let name = (*names.get(tag)?).to_owned();
-            let most = arities.last().copied()?;
+            let (name, declared) = *declared.get(tag)?;
+            // Nothing builds a constructor without a number, so any number will do.
+            let most = arities.last().copied().unwrap_or(declared);
             Some(UsedCtor {
-                rank: rank(&name, *tag, most, &positions),
-                name,
+                name: name.to_owned(),
                 tag: *tag,
-                arity: (arities.len() == 1).then_some(most),
+                declared,
+                arity: (arities.len() <= 1).then_some(most),
+                rank: rank(name, *tag, most, &positions),
             })
         })
         .collect();
@@ -315,7 +323,7 @@ fn comparison_module(ctors: &[UsedCtor], order: bool, identity: bool) -> Fronten
     let mut f = Fresh::with_prefix("Mimoid_compare__");
     let mut registry = CtorRegistry::new();
     for c in ctors {
-        registry.register_fixed(c.name.clone(), c.tag, c.arity.unwrap_or(0));
+        registry.register_fixed(c.name.clone(), c.tag, c.declared);
     }
     let mut funcs = Vec::new();
     if identity {
