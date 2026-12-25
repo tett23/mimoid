@@ -1889,7 +1889,8 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 `print` と `printLn` は、引数の型の `Show` の実装を使い、`show` と同じ文字列を出す。
 組み込みの `Show` の文字列は Idris 2 0.8.0 に合わせ、`Double` は Chez Scheme の `number->string` の形（`4.5`、`1e-4`、`1e10`、`+inf.0`、`5e-324|1`）で、`String` と `Char` は引用符とエスケープを付けて出す。
 構築子の引数の中の負の数と、引数を持つ構築子は、括弧で囲む。
-四則演算、`div`、`mod`、`++`、比較、`abs`、`negate`、`cast`、`show`、`print`、`printLn` の動きは、検査で決まった型で選ぶ。
+四則演算、`div`、`mod`、`++`、比較、`abs`、`negate`、`cast`、`show`、`print`、`printLn`、`length` の動きは、検査で決まった型で選ぶ。
+`length` は、`List` の要素の数か、`String` の長さになる。
 型が決まらないときと、その型に実装が無いときは、整数とみなさず、行と列を付けてコンパイルの誤りにする。
 文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Int` ``、`` `cast` from `D` to `Int` is not supported `` である。
 ただし、式の形から浮動小数点数か文字列と分かる式は、その型の演算にする。

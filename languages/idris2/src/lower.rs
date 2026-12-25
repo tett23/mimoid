@@ -2174,12 +2174,6 @@ impl LowerCtx {
                     bool_lit(true),
                 )));
             }
-            "length" if !args.is_empty() => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::StrLen,
-                    vec![args.into_iter().next().unwrap().expr],
-                )));
-            }
             "prim__strHead" if !args.is_empty() => {
                 return Some(TypedExpr::scalar(prim(
                     PrimOp::StrByteAt,
@@ -2434,6 +2428,21 @@ impl LowerCtx {
         None
     }
 
+    /// `length` at `nm`, of a `List` or of a `String` as the type of `arg` says.
+    fn lower_length(&mut self, nm: &CstNode, arg: TypedExpr) -> Result<TypedExpr, String> {
+        if self.decisions.is_list(nm) {
+            let f = self.ensure_rt_length();
+            return Ok(TypedExpr::scalar(app(f, vec![arg.expr, int(0)])));
+        }
+        if self.decisions.operands(nm).0 != Some(check::Prim::String)
+            && !arg.is_str
+            && let Some(stop) = self.undecided(nm, "length")?
+        {
+            return Ok(stop);
+        }
+        Ok(TypedExpr::scalar(prim(PrimOp::StrLen, vec![arg.expr])))
+    }
+
     fn lower_idr_call(
         &mut self,
         nm: &CstNode,
@@ -2475,6 +2484,10 @@ impl LowerCtx {
                 }
                 self.lower_builtin_call(&raw, args)
                     .ok_or_else(|| unresolved_name(nm))
+            }
+            Resolved::Builtin(raw) if raw == "length" && args.len() == 1 => {
+                let arg = args.into_iter().next().expect("the length is one");
+                self.lower_length(nm, arg)
             }
             Resolved::Builtin(raw) if UNIMPLEMENTED.contains(&raw.as_str()) => {
                 self.refuse(nm, &format!("unresolved name `{raw}`"))
@@ -3345,6 +3358,12 @@ impl LowerCtx {
                     let f = self.lift_closure(vec![x], body, &BTreeSet::new());
                     return Ok(TypedExpr::scalar(f));
                 }
+                if raw == "length" {
+                    let x = self.fresh.fresh("_x");
+                    let body = self.lower_length(nm, TypedExpr::scalar(var(&x)))?.expr;
+                    let f = self.lift_closure(vec![x], body, &BTreeSet::new());
+                    return Ok(TypedExpr::scalar(f));
+                }
                 if matches!(raw.as_str(), "print" | "printLn" | "show") {
                     if let Some(stop) = self.undecided(nm, &raw)? {
                         return Ok(stop);
@@ -4050,6 +4069,35 @@ impl LowerCtx {
                 vec!["_k".to_owned(), "_v".to_owned(), "_m".to_owned()],
                 body,
             ));
+        }
+        fnm
+    }
+
+    /// The number of the elements of a `List`, added to `_n`.
+    fn ensure_rt_length(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_length");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let more = prim(PrimOp::Add, vec![var("_n"), int(1)]);
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_n"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: app(&fnm, vec![var("_t"), more]),
+                    },
+                ],
+                None,
+            );
+            let params = vec!["_xs".to_owned(), "_n".to_owned()];
+            self.funcs.push(simple_fn(&fnm, false, params, body));
         }
         fnm
     }
