@@ -1,0 +1,42 @@
+@@strict-elements
+import Control.Exception
+import Data.Foldable (toList)
+import qualified Data.Vector as L
+import qualified Data.Vector.Mutable as LM
+import qualified Data.Vector.Strict as V
+import qualified Data.Vector.Strict.Mutable as M
+t :: String -> IO a -> IO ()
+t n act = try (act >>= evaluate) >>= putStrLn . ((n ++ ": ") ++) . either (\(ErrorCall _) -> "error") (const "lazy")
+bad :: Int
+bad = error "bad"
+main = do
+  m <- M.replicate 3 (0 :: Int)
+  t "write" (M.write m 0 bad) >> t "modify" (M.modify m (const bad) 0) >> t "set" (M.set m bad) >> t "replicate" (M.replicate 2 bad)
+  t "generate" (M.generate 2 (const bad)) >> t "exchange" (M.exchange m 1 bad >> return ()) >> t "modifyM" (M.modifyM m (\_ -> return bad) 1)
+  t "swap" (M.swap m 0 1) >> t "replicate 0" (M.replicate 0 bad)
+  t "fmap" (evaluate (fmap (const bad) (V.fromList [1, 2 :: Int])))
+  t "fromLazy" (evaluate (V.fromLazy (L.fromList [1, bad])))
+  t "toLazy" (evaluate (V.toLazy (V.fromList [1, 2 :: Int])))
+  t "inside" (evaluate (V.fromList [[bad]]))
+  t "traverse" (traverse (\_ -> return bad) (V.fromList [1, 2 :: Int]))
+  print (V.toLazy (V.fromList "abc"), V.fromLazy (L.fromList "abc"))
+  lazy <- L.thaw (L.fromList [1, 2, 3 :: Int])
+  strict <- M.fromLazy lazy
+  M.write strict 0 9 >> LM.write (M.toLazy strict) 1 8
+  L.freeze lazy >>= print
+  LM.write lazy 2 bad >> t "mutable fromLazy" (M.fromLazy lazy)
+  let v = V.fromList [3, 1, 2 :: Int]
+  print (toList v, sum v, maximum v, elem 2 v, v <> v, mempty :: V.Vector Int, compare v (V.fromList [3, 2]), read (show v) == v)
+  print ((,) <$> v <*> V.fromList "ab", v >>= V.replicate 2, V.create (M.replicate 2 'x'), V.modify (\k -> M.write k 1 0) v)
+@@strict-errors
+import Control.Exception
+import qualified Data.Vector.Strict as V
+import qualified Data.Vector.Strict.Mutable as M
+t :: String -> IO a -> IO ()
+t n act = try act >>= putStrLn . ((n ++ ": ") ++) . either (\(ErrorCall s) -> head (lines s)) (const "no error")
+main = do
+  let v = V.fromList [1, 2, 3 :: Int]
+  m <- V.thaw v
+  t "!" (evaluate (v V.! 5)) >> t "slice" (evaluate (V.slice 1 maxBound v)) >> t "head" (evaluate (V.head (V.empty :: V.Vector Int)))
+  t "maximum" (evaluate (V.maximum (V.empty :: V.Vector Int))) >> t "//" (evaluate (v V.// [(7, 1)]))
+  t "read" (M.read m 3) >> t "new" (M.new (-1) :: IO (M.IOVector Int)) >> t "copy" (V.copy m (V.fromList [1]))

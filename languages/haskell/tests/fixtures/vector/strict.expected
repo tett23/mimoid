@@ -1,0 +1,29 @@
+@@strict-elements
+write: error
+modify: error
+set: error
+replicate: error
+generate: error
+exchange: error
+modifyM: error
+swap: lazy
+replicate 0: error
+fmap: error
+fromLazy: error
+toLazy: lazy
+inside: lazy
+traverse: error
+("abc","abc")
+[9,8,3]
+mutable fromLazy: error
+([3,1,2],6,3,True,[3,1,2,3,1,2],[],LT,True)
+([(3,'a'),(3,'b'),(1,'a'),(1,'b'),(2,'a'),(2,'b')],[3,3,1,1,2,2],"xx",[3,0,2])
+@@strict-errors
+!: index out of bounds (5,3)
+slice: invalid slice (1,9223372036854775807,3)
+head: index out of bounds (0,0)
+maximum: empty stream
+//: index out of bounds (7,3)
+read: index out of bounds (3,3)
+new: negative length -1
+copy: length mismatch

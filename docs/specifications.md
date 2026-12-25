@@ -1084,7 +1084,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.Text.Read`、`Data.Text.Lazy.Read` | 数を読む。遅延の `decimal` は、text 2.1.3 と同じく、空でない入力が数字で始まらないとき、失敗ではなく 0 を返す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
 | `Data.Ix`、`GHC.Ix`、`Data.Array`、`GHC.Arr` | ghc-internal 9.1003.0 と array 0.5.8.0 のソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。公開の名前と、範囲の外の添字と与えていない要素の文面は、GHC 9.10.3 と同じである。`Ix` のインスタンスは、`Int`、`Integer`、`Natural`、`Word`、固定幅の整数、`Char`、`Bool`、`Ordering`、`GeneralCategory`、`()`、`Void`、`Proxy`、2 個から 15 個の組にある。`Solo` のインスタンスは、`Data.Ix` を読み込むプログラムだけが持つ。`Array` の `Read` のインスタンスは、`GHC.Internal.Read.Array` にある。 |
 | `Data.Array.Base`、`Data.Array.IArray`、`Data.Array.Unboxed`、`Data.Array.MArray`、`Data.Array.ST`、`Data.Array.IO`、`Data.Array.Unsafe`、`Data.Array.MArray.Safe`、`Data.Array.ST.Safe`、`Data.Array.IO.Safe`、`GHC.IOArray` | 上と同じ二つのソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`UArray`、`STUArray`、`IOUArray` の要素の型は、`Bool`、`Char`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個で、ほかの型はインスタンスが無い誤りになる。要素は、配列を作るときに求める。`UArray` の `Read` のインスタンスは、`GHC.Internal.Read.UArray` にある。`Ptr`、`FunPtr`、`StablePtr` の要素、`hGetArray`、`hPutArray`、遅延の `ST` のインスタンス、`Data.Array.Storable` は無い。`unsafeAt`、`unsafeRead`、`unsafeWrite` に範囲の外の位置を渡すと、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。`unsafeFreeze` と `unsafeThaw` は、GHC と違って、いつも配列を写す。`runSTArray` と `runSTUArray` は写さない。 |
-| `Data.Vector`、`Data.Vector.Mutable` | vector 0.13.2.0 と同じ名前と結果を持つ（[ADR 0206](adr/0206-add-haskell-data-vector.md)）。扱いは、この表の後に書く。 |
+| `Data.Vector`、`Data.Vector.Strict`、`Data.Vector.Unboxed` と、それぞれの `.Mutable` | vector 0.13.2.0 と同じ名前と結果を持つ（[ADR 0206](adr/0206-add-haskell-data-vector.md)）。扱いは、この表の後に書く。 |
 | `Control.Monad.Primitive` | primitive 0.9.1.0 と同じクラス `PrimMonad`、`PrimBase` などを持つ（[ADR 0206](adr/0206-add-haskell-data-vector.md)）。transformers のモナドのインスタンスは、`Control.Monad.Primitive.State` などの小さなモジュールにあり、両方の型のモジュールを読み込むプログラムだけが読み込む。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
@@ -1144,21 +1144,38 @@ ASCII の文字は、表を読まずに答える。
 - `0` での除算、最小値の `-1` での除算、64 以上のシフトは、GHC では結果が決まっていない。mimoid は止まらず、どのターゲットでも同じ値を返す（[ADR 0170](adr/0170-report-numeric-failures.md)）。
 - 凍らせた配列 `Array#` には、`indexArray#`、`sizeofArray#`、`unsafeFreezeArray#`、`unsafeThawArray#`、`copyArray#`、`cloneArray#`、`freezeArray#`、`thawArray#` があり、`MutableArray#` には `sameMutableArray#` もある（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`Array# a` は `MutableArray# RealWorld a` の別名で、GHC が型の誤りにする二つの混同は、mimoid では通る。`unsafeFreezeArray#` と `unsafeThawArray#` は写さず、同じ配列を返す。`freezeArray#`、`thawArray#`、`cloneArray#`、`copyArray#`、`copyMutableArray#` は、要素を求めずに写す。`indexArray#` と `readArray#` は、GHC と違い、結果の組を調べたときに要素も求める。`copyMutableArray#` は、同じ配列の重なる範囲も正しく写す。配列の外の結果は、GHC では決まっていない。mimoid では、`indexArray#` と写す演算は `ErrorCall` を投げ、`readArray#` は `0` のビット列を返し、`writeArray#` は何もしない。
 
-`Data.Vector` は、vector 0.13.2.0 の公開の名前と結果に合わせて、mimoid が自分で書いたモジュールである（[ADR 0206](adr/0206-add-haskell-data-vector.md)）。
-`scripts/gen-vector.py` が `lib/Data/Vector/vector.hs.in` と `mutable.hs.in` から作るので、作ったファイルは直接に変えない。
-`freeze` と `thaw` は写し、`unsafeFreeze` と `unsafeThaw` は同じ配列を返す。
-要素は、使うまで求めない（[ADR 0292](adr/0292-return-single-results-unevaluated.md)）。
+`Data.Vector`、`Data.Vector.Strict`、`Data.Vector.Unboxed` と、書き換えられる版の `Data.Vector.Mutable`、`Data.Vector.Strict.Mutable`、`Data.Vector.Unboxed.Mutable` は、vector 0.13.2.0 の公開の名前と結果に合わせて、mimoid が自分で書いたモジュールである（[ADR 0206](adr/0206-add-haskell-data-vector.md)）。
+`scripts/gen-vector.py` が、三つを `lib/Data/Vector/vector.hs.in` から、書き換えられる版の三つを `lib/Data/Vector/mutable.hs.in` から作るので、作ったファイルは直接に変えない。
+型と、要素を読み書きする関数は、`Data.Vector.Internal.Boxed`、`.Strict`、`.Unboxed` にある。
+
+要素を求める時期は、モジュールで違う。
+
+- `Data.Vector` と `Data.Vector.Mutable` は、要素を使うまで求めない（[ADR 0292](adr/0292-return-single-results-unevaluated.md)）。
+- `.Strict` は、要素を入れるときに、一番外側の構成子まで求める。
+- `.Unboxed` は、要素を入れるときに、組の中まで求める。
+
 `slice`、`take`、`drop`、`tail` などは、要素を写さず、元と同じ配列を指す。
+書き換えられる列の `slice` に書くと、元の列も変わる。
+`freeze` と `thaw` は写し、`unsafeFreeze` と `unsafeThaw` は同じ配列を返す。
 範囲の外の添字は `index out of bounds (5,3)`、範囲の外の `slice` は `invalid slice (2,3,3)`、空の列の `maximum` などは `empty stream` の `ErrorCall` になる。
 `unsafeIndex` などの範囲を調べない関数は、範囲の外の添字で止まるか、切り出す前の配列の別の要素を返す。
-`NFData` と `NFData1` のインスタンスは `Control.DeepSeq.Vector` にある。
+自分の要素を引く列（`let v = V.generate n (\i -> … v V.! j …)`）のメモリは、プログラムの終わりまで残る。
+`NFData` のインスタンスは `Control.DeepSeq.Vector`、`.StrictVector`、`.UnboxedVector` に、`Read` のインスタンスは `GHC.Internal.Read.Vector`、`.StrictVector`、`.UnboxedVector` にある。
+
+`Data.Vector.Unboxed` の要素の型は、クラス `Unbox` のインスタンスを持つ次の型に限る。
+
+- `Int`、`Word`、`Int8` から `Int64`、`Word8` から `Word64`、`Float`、`Double`、`Char` は、要素の幅のバイト列に置く。`Bool` は、1 要素を 1 バイトで置く。
+- `()` は、長さだけを持つ。
+- 2 個から 6 個の組、`Complex`、`Arg` は、成分ごとの列に分けて置く。`zip` と `unzip` は写さない。
+- `Identity`、`Down`、`Dual`、`Sum`、`Product`、`Min`、`Max`、`Data.Semigroup` の `First` と `Last`、`WrappedMonoid`、`All`、`Any`、`Const`、`Alt`、`Compose` は、中の型と同じに置く。
+
+利用者は、自分の型を `Unbox` のインスタンスにできない。`instance U.Unbox T` と `deriving newtype (U.Unbox)` は、`Data.Vector.Generic` が無いので書けないという誤りになる。
 
 次のものは無い。
 
-- `convert`、`toArray`、`fromArray`、`toArraySlice`、`unsafeFromArraySlice`。書くと、名前が無い誤りになる。
-- `Data.Vector.Unboxed`、`Data.Vector.Strict`。
+- `convert`、`toArray`、`fromArray`、`toArraySlice`、`unsafeFromArraySlice`、`toMutableArray`、`fromMutableArray`、`UnboxViaPrim`、`As`、`IsoUnbox`、`DoNotUnboxLazy` など。書くと、名前が無い誤りになる。
 - `Data` のインスタンス。
-- `Data.Vector.Generic`、`Data.Vector.Storable`、`Data.Vector.Primitive`。
+- `Data.Vector.Generic`、`Data.Vector.Storable`、`Data.Vector.Primitive`、`Data.Primitive` の仲間。
 
 `Read` は、`readsPrec`、`readList`、`readPrec`、`readListPrec` を、GHC と同じ互いの既定の実装で持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 後の二つは `Prelude` からは見えず、`Text.Read` か `GHC.Read` を import すると見える。
