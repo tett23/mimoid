@@ -937,10 +937,12 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Data.Semigroup.Internal",
         include_str!("../lib/GHC/Internal/Data/Semigroup/Internal.hs"),
     ),
+    ("GHC.Err", include_str!("../lib/GHC/Err.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
     ("GHC.Float", include_str!("../lib/GHC/Float.hs")),
+    ("GHC.Num", include_str!("../lib/GHC/Num.hs")),
     ("GHC.Generics", include_str!("../lib/GHC/Generics.hs")),
     (
         "GHC.Internal.Read.Generics",

@@ -1073,6 +1073,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.List.NonEmpty`、`Data.Foldable1`、`Data.Bifoldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Foldable1` のインスタンスは、`Generic` の表現の型を除き、base と同じ型にある。`NonEmpty` を返す `initsNE` と `tailsNE` は、`Data.Text`、`Data.Text.Lazy`、`Data.ByteString`、`Data.ByteString.Lazy` と、後の二つの `Char8` のモジュールにある。`Data.Graph` の `SCC` は、`NonEmpty` の代わりにリストを持つ。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `Text.Printf` | base 4.20.2.0 のソースから `scripts/import-base.sh` で作り、公開の名前とインスタンスを全て持つ（[ADR 0203](adr/0203-add-haskell-text-printf.md)）。書式の誤りは、base と同じ文面の `ErrorCall` を投げる。正格と遅延の `Text` の `PrintfArg` のインスタンスは、text と違い、`Data.Text` ではなくこのモジュールにある。`Text.Printf` を import しないプログラムは、このモジュールを読み込まない。 |
+| `GHC.Err`、`GHC.Num` | happy の生成物が取り込む名前だけを持つ。`GHC.Err` は `error`、`errorWithoutStackTrace`、`undefined`、`GHC.Num` は `Num(..)`、`subtract`、`quotRemInteger`、`Integer`、`Natural` である（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。 |
 | `GHC.Generics` | `Generic` と、`Rep` を作る型、`Generically` を持つ。`Generic1` の仲間と、箱に入れない値の `URec` の仲間は無い（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。 |
 | `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`getSearchPath` は、環境変数 `PATH` を分ける（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型である。`unsafeCoerce` と、`GHC.Exts` の演算の一覧は、この表の後に書く。 |
@@ -1769,6 +1770,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `"…"#` は、文字を 1 バイトずつ並べる。`'\xFF'` より大きい文字は、誤りにする。
 - `deriving Show` は、`Int#`、`Word#`、`Char#`、`Double#`、`Float#` と書いた引数を、`3#`、`3##`、`'a'#`、`1.0##`、`1.0#` の形で表示する。同じモジュールの型の別名を通した引数も、同じ形で表示する。取り込んだ別名を通した引数は、表示できない。
 - `{` で始めたブロックでは、続きの行の字下げを調べない。項目は `;` か `}` で終わり、`;` を書き忘れると構文の誤りになる。中に書いた波括弧の無いブロックは、字下げで区切る（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
+- alex 3.5.4.2 と happy 2.2 が作る Haskell のファイルを、書き換えずに読む。`alex -g` と `happy -agc` の形と、`alex` と `happy -a -g` の形の両方を試験で確かめている（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
 
 これらの構文は次のように下ろす。
 
