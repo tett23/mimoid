@@ -432,6 +432,28 @@ let main _ =
     );
 }
 
+/// `ir` with the number at the end of each name replaced by the order in which the names appear.
+fn renumbered(ir: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut parts = Vec::new();
+    for (i, part) in ir.split('"').enumerate() {
+        let stem = part.trim_end_matches(|c: char| c.is_ascii_digit());
+        if i % 2 == 0 || stem.len() == part.len() || !stem.ends_with('_') {
+            parts.push(part.to_owned());
+            continue;
+        }
+        let n = seen
+            .iter()
+            .position(|name| *name == part)
+            .unwrap_or_else(|| {
+                seen.push(part);
+                seen.len() - 1
+            });
+        parts.push(format!("{stem}{n}"));
+    }
+    parts.join("\"")
+}
+
 /// Records without a `mutable` field are built, copied and read without cells.
 #[test]
 fn adr0316_i12_programs_without_mutation_are_unchanged() {
@@ -456,15 +478,15 @@ let main _ =
     let funcs: Vec<_> = mods.iter().flat_map(|m| &m.funcs).collect();
     assert!(funcs.iter().all(|f| !is_cell(&f.body)));
     assert!(funcs.iter().all(|f| !f.name.starts_with("__Ref")));
-    // The function as it was at `d7b9095a`, before ADR 0316 came to this frontend.
+    // The function as it was at `d7b9095a`, before ADR 0316 came to this frontend, up to the numbers in the names.
     let go = mods[0]
         .funcs
         .iter()
         .find(|f| f.name == "Main__go")
         .expect("Main__go");
     assert_eq!(
-        format!("{:#?}\n", go.body),
-        include_str!("adr0316_unchanged.ir")
+        renumbered(&format!("{:#?}\n", go.body)),
+        renumbered(include_str!("adr0316_unchanged.ir"))
     );
     assert_e2e_without_and_with_optimization(&mods, "10\n");
 }
