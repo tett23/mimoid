@@ -420,7 +420,7 @@ impl LowerCtx {
                 continue;
             }
             let is_ctl = self.is_ctl(&self.op_label(&clause.name));
-            receives |= is_ctl && clause.sort != OpSort::Fun;
+            receives |= is_ctl;
             let (kind, body) = if stops {
                 (HandlerKind::TailResumptive, resume_expr(body))
             } else {
@@ -512,12 +512,13 @@ impl LowerCtx {
     ) -> Result<(HandlerKind, FrontendExpr), String> {
         let tail = HandlerKind::TailResumptive;
         if clause.sort == OpSort::Fun {
-            let value = if is_ctl {
-                self.exit(Exit::Resumed, vec![body])
-            } else {
-                body
-            };
-            return Ok((tail, resume_expr(value)));
+            if !is_ctl {
+                return Ok((tail, resume_expr(body)));
+            }
+            let value = self.exit(Exit::Resumed, vec![body]);
+            let x = self.fresh.fresh("_ex");
+            let raise = self.unwind(marker, Exit::Raise, var(&x));
+            return Ok((tail, resume_expr(try_catch(value, x, raise))));
         }
         let (last, every) = resumes_last(&body);
         if !is_ctl {
