@@ -475,7 +475,9 @@ let main _ =
             .iter()
             .any(|op| text.contains(&format!("{op:?}")))
     };
-    let funcs: Vec<_> = mods.iter().flat_map(|m| &m.funcs).collect();
+    // The functions that change strings to UTF-8 count bytes in cells (ADR 0321).
+    let funcs = mods.iter().flat_map(|m| &m.funcs);
+    let funcs: Vec<_> = funcs.filter(|f| !f.name.starts_with("__utf16_")).collect();
     assert!(funcs.iter().all(|f| !is_cell(&f.body)));
     assert!(funcs.iter().all(|f| !f.name.starts_with("__Ref")));
     // The function as it was at `d7b9095a`, before ADR 0316 came to this frontend, up to the numbers in the names.

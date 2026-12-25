@@ -20,6 +20,7 @@ use mimoid_lang_common::names::{
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
 use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::utf16;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -489,11 +490,25 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
     }
 }
 
-/// Compile missing `FSharp.Core` modules from embedded source and append reachable functions
-/// (ADR 0079).
+/// The character that .NET writes for a half of a surrogate pair without the other.
+pub(crate) const LONE_SURROGATE: char = char::REPLACEMENT_CHARACTER;
+
+/// Add what the program needs of `FSharp.Core`, and turn its strings into those of UTF-16 units
+/// (ADR 0321).
 pub fn compile_fsharp_library(
     _sources: &[mimoid_lang_common::cli::SourceText],
     _csts: &[CstNode],
+    user_env: &NameEnv,
+    mods: Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let mut mods = with_fsharp_core(user_env, mods)?;
+    utf16::convert(&mut mods, "fsharp", LONE_SURROGATE);
+    Ok(mods)
+}
+
+/// Compile missing `FSharp.Core` modules from embedded source and append reachable functions
+/// (ADR 0079).
+fn with_fsharp_core(
     user_env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
@@ -4547,6 +4562,23 @@ impl LowerCtx {
         Ok(cur)
     }
 
+    /// `s.[first..last]` of a string, where a bound may be left out.
+    fn text_slice(
+        &mut self,
+        s: TypedExpr,
+        (first, last): (Option<&CstNode>, Option<&CstNode>),
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let mut bound = |bound: Option<&CstNode>, open: i64| match bound {
+            Some(e) => Ok::<_, String>(self.lower_or_expr(e, env, scope)?.expr),
+            None => Ok(int(open)),
+        };
+        let args = vec![s.expr, bound(first, 0)?, bound(last, i64::from(i32::MAX))?];
+        let slice = app(choose::library("__textSlice"), args);
+        Ok(TypedExpr::string(slice).of_type(&Ty::con(STRING)))
+    }
+
     fn apply_postfix(
         &mut self,
         recv: TypedExpr,
@@ -4561,12 +4593,17 @@ impl LowerCtx {
             if let Some(read) = self.lower_indexer(&recv, pf, env, scope)? {
                 return Ok(read);
             }
+            if recv.is_string
+                && let Some(bounds) = slice_of(pf)
+            {
+                return self.text_slice(recv, bounds, env, scope);
+            }
             let index = single_index(pf).ok_or_else(|| unsupported_expression(pf))?;
             let is_list = |ty: &Ty| argument_of(ty, LIST).is_some();
             let function = if recv.is_array {
                 Some("__arrayItem")
             } else if recv.is_string {
-                Some("__byteItem")
+                Some("__unitItem")
             } else if recv.ty.as_ref().is_some_and(is_list) {
                 None
             } else {
@@ -6075,6 +6112,23 @@ fn pattern_names(n: &CstNode) -> Vec<String> {
 fn is_expression(item: &CstNode) -> bool {
     let mut inner = item.children.iter().filter(|c| !c.is_token);
     inner.next().is_some_and(|c| c.kind == "TypedExpr")
+}
+
+/// The bounds of `s.[first..last]`, `s.[first..]`, `s.[..last]` and `s.[*]`.
+fn slice_of(postfix: &CstNode) -> Option<(Option<&CstNode>, Option<&CstNode>)> {
+    let elem = only_child_rule(postfix.child_rule("IndexArgs")?, "IndexElem")?;
+    if elem.has_token("^") {
+        return None;
+    }
+    let Some(range) = elem.child_rule("RangeExpr") else {
+        return Some((None, elem.child_rule("OrExpr")));
+    };
+    let is_range = range.has_token("..") || elem.has_token("..");
+    match range.child_rules("OrExpr")[..] {
+        [first, last] if !elem.has_token("..") => Some((Some(first), Some(last))),
+        [first] if is_range => Some((Some(first), None)),
+        _ => None,
+    }
 }
 
 /// The index of `a.[i]`. Several indexes, a slice and an index from the end are not one index.
