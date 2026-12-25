@@ -940,6 +940,9 @@ pub fn emit_aarch64_program_with_options(
     let emit_standalone_host = emit_entry
         && !host_indices.is_empty()
         && opts.host_dispatch == HostDispatchMode::ContextTable;
+    if emit_standalone_host {
+        crate::check_standalone_host_effects(&host_indices)?;
+    }
     let standalone_darwin_imports = if emit_standalone_host {
         symbols.push(NativeSymbol {
             name: "__mimoid_standalone_host_dispatch".to_owned(),
@@ -5415,18 +5418,18 @@ fn emit_standalone_host_dispatch(
 
     let emit_map_fd_errno = |asm: &mut ArmAsm, epilogue: usize| {
         // Expects positive errno in x0
-        let ret_neg1 = asm.new_label();
+        let ret_closed = asm.new_label();
         let ret_neg2 = asm.new_label();
         asm.cmp_imm12(0, 9); // EBADF
-        asm.b_cond_label(Cond::Eq, ret_neg1);
+        asm.b_cond_label(Cond::Eq, ret_closed);
         asm.cmp_imm12(0, 13); // EACCES
         asm.b_cond_label(Cond::Eq, ret_neg2);
         asm.cmp_imm12(0, 1); // EPERM
         asm.b_cond_label(Cond::Eq, ret_neg2);
         asm.mov_imm64(0, (-3i64) as u64);
         asm.b_label(epilogue);
-        asm.bind(ret_neg1);
-        asm.mov_imm64(0, (-1i64) as u64);
+        asm.bind(ret_closed);
+        asm.mov_imm64(0, (-9i64) as u64);
         asm.b_label(epilogue);
         asm.bind(ret_neg2);
         asm.mov_imm64(0, (-2i64) as u64);
@@ -5733,12 +5736,13 @@ fn emit_standalone_host_dispatch(
             }
             "rt_hget_some_into" => {
                 let ret_neg1 = asm.new_label();
+                let ret_closed = asm.new_label();
                 let ret_zero = asm.new_label();
                 asm.cmp_imm12(21, 3);
                 asm.b_cond_label(Cond::Lt, ret_neg1);
                 asm.ldr_base(23, 20, 0); // fd
                 asm.cmp_imm12(23, 0);
-                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.b_cond_label(Cond::Lt, ret_closed);
                 asm.ldr_base(24, 20, 8); // buf_ptr
                 asm.cbz_label(24, ret_neg1);
                 asm.ldr_base(25, 20, 16); // max_len
@@ -5770,16 +5774,22 @@ fn emit_standalone_host_dispatch(
                 asm.bind(ret_neg1);
                 asm.mov_imm64(0, (-1i64) as u64);
                 asm.b_label(epilogue);
+                asm.bind(ret_closed);
+                asm.mov_imm64(0, (-9i64) as u64);
+                asm.b_label(epilogue);
             }
             "rt_hput_bytes" => {
                 let ret_neg1 = asm.new_label();
+                let ret_closed = asm.new_label();
+                let ret_wrong_way = asm.new_label();
                 let ret_neg3 = asm.new_label();
                 let ret_zero = asm.new_label();
                 asm.cmp_imm12(21, 3);
                 asm.b_cond_label(Cond::Lt, ret_neg1);
                 asm.ldr_base(23, 20, 0); // fd
                 asm.cmp_imm12(23, 0);
-                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.b_cond_label(Cond::Lt, ret_closed);
+                asm.b_cond_label(Cond::Eq, ret_wrong_way);
                 asm.ldr_base(24, 20, 8); // buf_ptr
                 asm.cbz_label(24, ret_neg1);
                 asm.ldr_base(25, 20, 16); // len
@@ -5820,6 +5830,12 @@ fn emit_standalone_host_dispatch(
                 asm.b_label(epilogue);
                 asm.bind(ret_neg3);
                 asm.mov_imm64(0, (-3i64) as u64);
+                asm.b_label(epilogue);
+                asm.bind(ret_closed);
+                asm.mov_imm64(0, (-9i64) as u64);
+                asm.b_label(epilogue);
+                asm.bind(ret_wrong_way);
+                asm.mov_imm64(0, (-10i64) as u64);
                 asm.b_label(epilogue);
             }
             _ => unreachable!(),

@@ -99,7 +99,6 @@ prim'chr :: Int -> Char
 prim'ioPure :: a -> IO a
 prim'ioBind :: IO a -> (a -> IO b) -> IO b
 prim'ioThen :: IO a -> IO b -> IO b
-prim'putStr :: String -> IO ()
 prim'error :: String -> a
 prim'raiseDivideByZero, prim'raiseOverflow, prim'raiseUnderflow, prim'raiseRatioZeroDenominator :: a
 prim'raiseUserError :: String -> a
@@ -158,12 +157,6 @@ prim'fromEnumError ty value =
     ( "Enum.fromEnum{" ++ ty ++ "}: value (" ++ value
         ++ ") is outside of Int's bounds (-9223372036854775808,9223372036854775807)"
     )
-
-putStr :: String -> IO ()
-putStr s = prim'putStr s
-
-putStrLn :: String -> IO ()
-putStrLn s = prim'putStr (s ++ "\n")
 
 (.) :: (b -> c) -> (a -> b) -> a -> c
 (.) f g = \x -> f (g x)
@@ -2395,8 +2388,6 @@ seq a b = prim'seq a b
 ($!) :: (a -> b) -> a -> b
 f $! x = prim'seq x (f x)
 
-print :: Show a => a -> IO ()
-print x = putStrLn (show x)
 
 shows :: Show a => a -> ShowS
 shows x = showsPrec 0 x

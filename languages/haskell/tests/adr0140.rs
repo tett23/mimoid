@@ -132,20 +132,8 @@ fn run_wasm_only(mods: &[FrontendCoreModule]) -> Vec<u8> {
         r#"import fs from 'node:fs';
 const bytes = fs.readFileSync({wasm_lit});
 let mem = null;
-const dec = new TextDecoder('utf-8');
-function readStr(ptrBig) {{
-  const p = Number(ptrBig & 0xffffffffn);
-  if (!p) return "";
-  const dv = new DataView(mem.buffer);
-  const len = dv.getUint32(p + 8, true);
-  return dec.decode(new Uint8Array(mem.buffer, p + 16, len));
-}}
 const imports = {{
   golem_host: {{
-    rt_putstr(sPtr) {{
-      process.stdout.write(readStr(sPtr));
-      return 0n;
-    }},
     rt_does_file_exist(_pPtr) {{
       return 0n;
     }},
@@ -159,11 +147,11 @@ const imports = {{
       return -3n;
     }},
     rt_hget_some_into(fdBig, _bPtr, _maxLen) {{
-      return Number(fdBig) === 0 ? 0n : -1n;
+      return Number(fdBig) === 0 ? 0n : -10n;
     }},
     rt_hput_bytes(fdBig, bPtr, lenBig) {{
       const fd = Number(fdBig);
-      if (fd !== 1 && fd !== 2) return -1n;
+      if (fd !== 1 && fd !== 2) return fd === 0 ? -10n : -9n;
       const len = Number(lenBig);
       if (len <= 0) return 0n;
       const p = Number(bPtr & 0xffffffffn);

@@ -156,7 +156,7 @@ main = do
     let (host_calls, performs, handles) = count_module_variants(&mods);
     assert!(
         host_calls >= 2,
-        "expected HostCall for rt_putstr and rt_does_file_exist, got {host_calls}"
+        "expected HostCall for rt_hput_bytes and rt_does_file_exist, got {host_calls}"
     );
     assert_eq!(performs, 0, "expected 0 FrontendExpr::Perform");
     assert_eq!(handles, 0, "expected 0 FrontendExpr::Handle");
