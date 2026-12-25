@@ -44,6 +44,7 @@ The following modules are those of base 4.20.2.0, with fewer comments and other 
   Control/Monad/Zip.hs
   Data/Bifoldable.hs
   Data/Bitraversable.hs
+  Data/Complex.hs
   Data/Functor/Classes.hs
   Data/Functor/Compose.hs
   Data/Functor/Product.hs

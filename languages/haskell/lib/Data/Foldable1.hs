@@ -15,6 +15,7 @@ module Data.Foldable1 (
 import Prelude hiding (foldl1, foldr1, head, last, maximum, minimum)
 
 import Control.Monad (foldM)
+import Data.Complex (Complex (..))
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Identity (Identity (..))
 import qualified Data.Functor.Product as Functor
@@ -203,6 +204,11 @@ instance Foldable1 Solo where
     maximum (MkSolo x) = x
     head (MkSolo x) = x
     last (MkSolo x) = x
+
+instance Foldable1 Complex where
+    foldMap1 f (x :+ y) = f x <> f y
+
+    toNonEmpty (x :+ y) = x :| y : []
 
 instance Foldable1 Identity where
     foldMap1 f (Identity x) = f x

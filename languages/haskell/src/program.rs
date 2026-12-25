@@ -268,6 +268,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/CTypes.hs"),
     ),
     (
+        "Control.DeepSeq.Complex",
+        include_str!("../lib/Control/DeepSeq/Complex.hs"),
+    ),
+    (
         "Control.DeepSeq.Graph",
         include_str!("../lib/Control/DeepSeq/Graph.hs"),
     ),
@@ -516,6 +520,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
+    ("Data.Complex", include_str!("../lib/Data/Complex.hs")),
     (
         "Data.Containers.ListUtils",
         include_str!("../lib/Data/Containers/ListUtils.hs"),
@@ -1251,6 +1256,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
         "Data.ByteString.Lazy.Internal",
         "Control.DeepSeq.LazyByteString",
     ),
+    ("Data.Complex", "Control.DeepSeq.Complex"),
     ("Data.Graph", "Control.DeepSeq.Graph"),
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),

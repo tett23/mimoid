@@ -24,6 +24,7 @@ module Data.Functor.Classes
   , showsBinary1
   ) where
 
+import Data.Complex (Complex ((:+)))
 import Data.Functor.Const (Const (..))
 import Data.Functor.Identity (Identity (..))
 import Data.Ord (Down (..))
@@ -274,6 +275,15 @@ instance Ord1 Down where
 
 instance Show1 Down where
     liftShowsPrec sp _ d (Down x) = showsUnaryWith sp "Down" d x
+
+instance Eq1 Complex where
+    liftEq eq (x :+ y) (u :+ v) = eq x u && eq y v
+
+instance Show1 Complex where
+    liftShowsPrec sp _ d (x :+ y) = showParen (d > complexPrec) $
+        sp (complexPrec+1) x . showString " :+ " . sp (complexPrec+1) y
+      where
+        complexPrec = 6
 
 readsData :: (String -> ReadS a) -> Int -> ReadS a
 readsData reader d =
