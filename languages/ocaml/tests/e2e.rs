@@ -366,9 +366,16 @@ fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
 
 fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
     let m = adr0051_compile(src, is_entry).expect("compile");
-    // `compile_library` takes out the function with the exceptions of the file (ADR 0279).
+    adr0051_names_of(&m)
+}
+
+/// The functions of `m` but those that `compile_library` takes out: the one with the exceptions
+/// of the file (ADR 0279) and the one with the constructors of its types (ADR 0286).
+fn adr0051_names_of(m: &FrontendCoreModule) -> Vec<String> {
     let names = m.funcs.iter().map(|f| f.name.clone());
-    names.filter(|n| !n.ends_with("_ending_facts")).collect()
+    names
+        .filter(|n| !n.ends_with("_ending_facts") && !n.ends_with(" ctor_order"))
+        .collect()
 }
 
 fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
@@ -601,7 +608,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             let mut inputs = vec![("adr0051.ml", src)];
             inputs.extend_from_slice(deps);
             let mods = compile_all(&inputs).expect("compile");
-            mods[0].funcs.iter().map(|f| f.name.clone()).collect()
+            adr0051_names_of(&mods[0])
         };
         assert_eq!(names, want);
     }
