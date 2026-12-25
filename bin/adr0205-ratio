@@ -1,0 +1,177 @@
+#!/bin/sh
+# Compare the instructions of Haskell's arrays with those of the arrays before ADR 0205.
+#   usage: adr0205-ratio boxed|peg-runtime
+# `boxed` looks 220,000 times into an `Array Int Int` (A4). `peg-runtime` parses JSON with the
+# runtime library of peg-hs and renders the tree as CBOR (A5). Both run once with the library's
+# arrays and once with `OldArray`, a copy of the arrays that the library had before, and the
+# script prints the ratio. Counts with callgrind on Linux and `time -l` on macOS.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-adr0205.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/before" "$dir/after"
+
+old_array() {
+  cat <<'HS'
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+module OldArray (Array, listArray, bounds, (!)) where
+
+import GHC.Exts (Array#, Int (I#), MutableArray#, RealWorld, State#, indexArray#, newArray#, unsafeFreezeArray#, writeArray#)
+import GHC.IO (IO (IO), unsafePerformIO)
+
+data Arr e = Arr (Array# e)
+
+data Array i e = Array Int Int (Arr e)
+
+listArray :: (Int, Int) -> [e] -> Array Int e
+listArray (lo, hi) xs =
+  let n = if hi < lo then 0 else hi - lo + 1
+      els = take n xs
+  in if length els < n
+       then error "OldArray.listArray: list too short"
+       else Array lo hi (unsafePerformIO (newFilled n els))
+
+newFilled :: Int -> [e] -> IO (Arr e)
+newFilled (I# n) els = IO (\s -> case newArray# n (error "OldArray: empty array") s of
+  (# s1, m #) -> case fill m 0 els s1 of
+    s2 -> case unsafeFreezeArray# m s2 of (# s3, a #) -> (# s3, Arr a #))
+
+fill :: MutableArray# RealWorld e -> Int -> [e] -> State# RealWorld -> State# RealWorld
+fill _ _ [] s = s
+fill m i@(I# j) (y : ys) s = y `seq` case writeArray# m j y s of s1 -> fill m (i + 1) ys s1
+
+bounds :: Array Int e -> (Int, Int)
+bounds (Array lo hi _) = (lo, hi)
+
+(!) :: Array Int e -> Int -> e
+(!) (Array lo hi (Arr a)) i =
+  if i < lo || i > hi
+    then error "OldArray.!: index out of range"
+    else case i - lo of I# j -> case indexArray# a j of (# x #) -> x
+
+infixl 9 !
+HS
+}
+
+boxed() { # <module of the array>
+  cat <<HS
+module Main where
+import $1
+
+table :: Array Int Int
+table = listArray (0, 999) [0 .. 999]
+
+go :: Int -> Int -> Int
+go 0 acc = acc
+go n acc = let a = acc + table ! (n \`mod\` 1000) in a \`seq\` go (n - 1) a
+
+main :: IO ()
+main = print (go 220000 0)
+HS
+}
+
+# Puts peg-hs's runtime library and a parser that peg-hs generated into $dir/after. The commit is
+# the one that scripts/fetch-libpeghs.sh pins. PEG_HS_SRC names a clone that has it.
+fetch_peg_runtime() {
+  rev=$(sed -n 's/^PEG_HS_REV="\([0-9a-f]\{40\}\)"$/\1/p' scripts/fetch-libpeghs.sh)
+  src=${PEG_HS_SRC:-}
+  if [ -z "$src" ]; then
+    src=$dir/peg-hs
+    git init -q "$src"
+    git -C "$src" fetch -q --depth 1 https://github.com/tett23/peg-hs.git "$rev"
+  fi
+  mkdir "$dir/src"
+  git -C "$src" archive "$rev" packages/peg-runtime/src conformance/bench/Conformance/Bench/JsonSyntax.hs |
+    tar -x -C "$dir/src"
+  # Cbor.Direct writes to handles through pointers. The program uses neither it nor its importers.
+  find "$dir/src" -name '*.hs' ! -path '*/Cbor/Direct.hs' ! -name Entry.hs ! -name Runtime.hs | while read -r path; do
+    cp "$path" "$dir/after/$(echo "${path#"$dir/src/"}" | tr / _)"
+  done
+}
+
+peg_main() {
+  cat <<'HS'
+module Main where
+
+import qualified Conformance.Bench.JsonSyntax as Json
+import qualified Data.ByteString as BS
+import qualified Data.Text as T
+import Peg.Runtime.Cbor (renderCbor)
+import Peg.Runtime.Json (parseResultJson)
+
+-- | A JSON document with one record on each line.
+document :: Int -> T.Text
+document n = T.pack ("[\n" ++ concatMap record [1 .. n] ++ "null\n]\n")
+  where
+    record i = "  {\"id\": " ++ show i ++ ", \"tags\": [\"a\", \"\\u3042\", true], \"next\": {\"v\": -1.5e3}},\n"
+
+main :: IO ()
+main = case Json.parseSyntax (document 20) of
+  Left _ -> putStrLn "syntax error"
+  Right root -> print (BS.length (renderCbor (parseResultJson Json.nameOfSyntaxKind root [] Nothing)))
+HS
+}
+
+case ${1:-} in
+  boxed)
+    boxed Data.Array > "$dir/after/Main.hs"
+    boxed OldArray > "$dir/before/Main.hs"
+    ;;
+  peg-runtime)
+    fetch_peg_runtime
+    peg_main > "$dir/after/Main.hs"
+    for path in "$dir"/after/*.hs; do
+      sed -e 's/^import Data\.Array\.Unboxed (UArray/import OldArray (Array/' \
+        -e 's/^import Data\.Array\.Unboxed/import OldArray/' \
+        -e 's/UArray/Array/g' "$path" > "$dir/before/$(basename "$path")"
+    done
+    if ! grep -q '^import OldArray' "$dir"/before/*.hs; then
+      echo "adr0205-ratio: peg-runtime does not import Data.Array.Unboxed" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "usage: adr0205-ratio boxed|peg-runtime" >&2
+    exit 2
+    ;;
+esac
+old_array > "$dir/before/OldArray.hs"
+
+count() {
+  if [ "$(uname)" = Darwin ]; then
+    /usr/bin/time -l "$1" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+  else
+    valgrind --tool=callgrind --callgrind-out-file=/dev/null "$1" 2>&1 >/dev/null |
+      awk '/Collected :/ { print $4 }'
+  fi
+}
+
+for side in before after; do
+  set -- "$dir/$side/Main.hs"
+  for path in "$dir/$side"/*.hs; do
+    [ "$path" = "$dir/$side/Main.hs" ] || set -- "$@" "$path"
+  done
+  cargo run --quiet --release --manifest-path languages/haskell/Cargo.toml --locked --bin mimoid-hs -- \
+    "$@" -XGHC2021 -o "$dir/$side/main" >&2
+done
+if [ "$("$dir/before/main")" != "$("$dir/after/main")" ]; then
+  echo "adr0205-ratio: the values differ" >&2
+  exit 1
+fi
+# The count of callgrind is the same in every run, and callgrind is slow.
+median() {
+  if [ "$(uname)" = Darwin ]; then
+    for _ in 1 2 3; do count "$1"; done | sort -n | sed -n 2p
+  else
+    count "$1"
+  fi
+}
+before=$(median "$dir/before/main")
+after=$(median "$dir/after/main")
+echo "$before -> $after" >&2
+awk -v before="$before" -v after="$after" 'BEGIN {
+  if (before + 0 <= 0 || after + 0 <= 0) exit 1
+  printf "%.3f\n", after / before
+}'
