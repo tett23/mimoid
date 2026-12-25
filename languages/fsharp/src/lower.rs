@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, EXN, LIST, STRING, argument_of, is_plain};
+use crate::typeck::{BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
@@ -34,6 +34,7 @@ mod exceptions;
 mod format;
 mod integer;
 mod iterate;
+mod lazy;
 mod library;
 mod objects;
 mod operators;
@@ -747,6 +748,7 @@ fn lower_source(
     funcs.append(&mut ctx.type_functions.borrow_mut().funcs);
     let mut module = make_module("fsharp", ctors, funcs);
     module.cafs = ctx.values.into_cafs();
+    lazy::add_origin(&mut module);
     if module.funcs.iter().any(|f| f.name == "mimoid_entry") {
         module.host_effects.push(exceptions::write_effect());
     }
@@ -4042,8 +4044,8 @@ impl LowerCtx {
 
         if let Some(at) = ah.child_rule("Atomic") {
             let head_path = self.simple_path(at);
-            if let Some(path) = head_path {
-                if let Some((f, _)) = self.library_function(at, env)? {
+            if let Some(path) = head_path.filter(|_| !self.is_force(at)) {
+                if let Some((f, _)) = self.known_function(at, env)? {
                     let args = args.into_iter().map(|a| a.expr).collect();
                     let call = mimoid_lang_common::ir::call_closure(f.expr, args);
                     return Ok(TypedExpr::scalar(call));
@@ -4400,7 +4402,13 @@ impl LowerCtx {
         if let Some(new) = ah.child_rule("NewExpr") {
             return self.lower_new(new, env, scope);
         }
-        // `lazy` and `assert`
+        if ah.has_token("lazy")
+            && let Some(e) = ah.child_rule("AppExpr")
+        {
+            let value = self.lower_app_expr(e, env, scope)?;
+            return Ok(self.lazy_value(value.expr));
+        }
+        // `assert`
         Err(unsupported_expression(ah))
     }
 
@@ -4424,7 +4432,7 @@ impl LowerCtx {
         let ac = at.child_rule("AtomCore").ok_or("Atomic missing AtomCore")?;
         // The place of the expression that ends with a postfix.
         let place_to = |pf: &CstNode| (place_of(at).0, place_of(pf).1);
-        if let Some((f, taken)) = self.library_function(at, env)?
+        if let Some((f, taken)) = self.known_function(at, env)?
             && taken <= pfs.len()
         {
             let mut result = f;
@@ -4690,6 +4698,9 @@ impl LowerCtx {
         prop: &str,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(member) = self.lazy_member(&recv, prop, scope) {
+            return Ok(member);
+        }
         if let Some(ref tname) = recv.type_name
             && let Some(ti) = self.owner_of(tname, prop)
         {
@@ -5473,6 +5484,9 @@ impl LowerCtx {
             if self.active_case(&raw).is_some() {
                 return Err(unsupported_active_pattern(ph, &raw));
             }
+            if let Some(pat) = self.lazy_pattern(&path, &arg_pats) {
+                return Ok(pat);
+            }
             let known = self.resolve_pattern_ctor(&path);
             if known.is_none()
                 && raw == "Failure"
@@ -5576,6 +5590,10 @@ impl LowerCtx {
             // A qualified name must be a constructor (ADR 0052); a plain one binds a variable.
             if path.len() > 1 || self.is_in_two_files(&path) {
                 return Err(self.unresolved(li, &path));
+            }
+            // `Lazy` without a pattern is `Lazy ()`, not a variable (ADR 0298).
+            if txt == LAZY {
+                return Err(unsupported_pattern(ap));
             }
             return Ok(Pat::Var(txt));
         }

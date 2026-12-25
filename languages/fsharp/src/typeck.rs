@@ -46,6 +46,15 @@ pub(crate) const LIST: &str = "list";
 pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";
 pub(crate) const VALUE_OPTION: &str = "voption";
+pub(crate) const LAZY: &str = "Lazy";
+
+/// Whether `path` is `Lazy.Create` of .NET.
+pub(crate) fn is_lazy_create(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq([LAZY, "Create"])
+}
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
 pub(crate) const REF: &str = "ref";
