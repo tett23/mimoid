@@ -75,7 +75,13 @@ impl LowerCtx {
             .cloned()
             .or_else(|| self.foreign_record(&qualifier, &names).map(|(_, r)| r))
             .filter(|_| names.len() == fields.len())
-            .ok_or_else(|| unsupported_expression(node))?;
+            .ok_or_else(|| {
+                let is_unknown = |f: &&Field| self.records_with_field(&f.name).is_empty();
+                match fields.iter().find(is_unknown) {
+                    Some(f) => unresolved_at(node, &f.name),
+                    None => unsupported_expression(node),
+                }
+            })?;
         Ok(self.make_record(record, fields))
     }
 

@@ -48,7 +48,7 @@ let main _ =
   printfn \"%s\" (List.sum \"mine\")
   0
 ";
-    let inputs = [(Path::new("List.fs"), list), (Path::new("Main.fs"), main)];
+    let inputs = [(Path::new("Main.fs"), main), (Path::new("List.fs"), list)];
     let mods = compile_program(&FRONTEND, &inputs).expect("compile");
     assert_e2e_wasm_and_native(&mods, "mine\n");
 }

@@ -2116,6 +2116,7 @@ F# の `{ r with X = v }` は、`r` を一度だけ計算し、`X` だけが違�
 `try ... finally` は、値が決まった後と、例外が外へ伝わる前に、`finally` の式を一度だけ計算する。
 
 `List`、`Array`、`Seq` の `sum` と `sumBy` は、要素の型の足し算を使う。整数の和が型の範囲を超えれば、例外 `Arithmetic operation resulted in an overflow.` を起こす。
+型が合わない二つの値の `+`、`-`、`*`、`/`、`%`（`"a" * 2` など）は、コンパイルは通し、計算するときに伝言を書いてプログラムを止める。
 型が決まらない `sum` は `` cannot determine the type for `List.sum` ``、64 ビットの符号なし整数などの `sum` は `` unsupported operator `List.sum` for the type `<型>` `` の誤りにする。
 `sort`、`sortBy`、`min`、`max`、`minBy`、`maxBy`、`contains`、`distinct`、`distinctBy` などは、要素かキーの型の比べかたを使う。型が決まらないときは、整数として比べる。
 
@@ -2173,7 +2174,7 @@ F# の `string` と `printfn`、`sprintf` は、浮動小数点数を .NET 8 の
 `string` と `%O` は読み戻すと同じ値になる最短の桁を、`%A` は有効数字 10 桁までを出す。
 `%f`、`%e`、`%g` とその大文字は、精度を指定でき、無ければ 6 桁である。桁への丸めは正確な値から行い、真ん中の値は偶数に丸める。
 書式の幅、`-`、`0`、`+`、空白の指定と、幅と精度を引数から取る `*` を使える。幅は UTF-16 の単位で数え、引数の幅が負なら例外を投げる。
-引数の足りない書式（`List.iter (printfn "%d")` など）と、リテラルでない書式は誤りにする。
+引数の足りない `printfn` と `sprintf` は、残りの引数を取る関数になる（`List.iter (printfn "%d") xs`、`x |> printfn "%d"`）。渡した引数は、関数を作るときに一度だけ計算する。リテラルでない書式は誤りにする。
 `float32` は `float` と同じ 64 ビットの値で計算し、その最短の桁を出す。
 文字列は共通の `languages/common/src/float_text.rs` が作り、指数の形や `.0` の有無は言語ごとに指定する。
 

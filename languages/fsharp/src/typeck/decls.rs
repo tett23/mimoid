@@ -117,6 +117,26 @@ impl Infer<'_> {
         }
     }
 
+    /// The name and the type of the constant that `b` defines with the attribute `Literal`. In a
+    /// pattern the name stands for the value of the constant.
+    fn literal_binding(&mut self, b: &CstNode) -> Option<(String, Ty)> {
+        let head = b.child_rule("HeadPattern")?;
+        let annotation = head
+            .find_first("PatternTyped")
+            .and_then(|p| p.child_rule("TypeWithConstraints"));
+        let name = find_first_token_kind(head, "IdentText")?.text.clone();
+        let is_variable = Self::pattern_variable(head).is_some() || annotation.is_some();
+        if !is_variable || !self.names.defines_literal(&name) {
+            return None;
+        }
+        let ty = match annotation {
+            Some(a) => self.annotation(a),
+            None => self.s.fresh(),
+        };
+        self.want(b.child_rule("Block")?, &ty);
+        Some((name, ty))
+    }
+
     /// Keep the types that a top-level definition shares with what follows it.
     fn define(&mut self, sym: String, scheme: Scheme) {
         self.share(&scheme.ty);
@@ -167,6 +187,11 @@ impl Infer<'_> {
             self.define(sym, scheme);
         }
         for b in bindings.into_iter().filter(|b| !is_fn_binding(b)) {
+            if let Some((name, ty)) = self.literal_binding(b) {
+                let sym = self.names.top_sym(&name);
+                self.define(sym, Scheme::mono(ty));
+                continue;
+            }
             for (name, scheme) in self.value_binding(b) {
                 let sym = self.names.top_sym(&name);
                 self.define(sym, scheme);
