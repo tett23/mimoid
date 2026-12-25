@@ -275,6 +275,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/Complex.hs"),
     ),
     (
+        "Control.DeepSeq.Fixed",
+        include_str!("../lib/Control/DeepSeq/Fixed.hs"),
+    ),
+    (
         "Control.DeepSeq.Graph",
         include_str!("../lib/Control/DeepSeq/Graph.hs"),
     ),
@@ -1537,6 +1541,7 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
         "Control.DeepSeq.LazyByteString",
     ),
     ("Data.Complex", "Control.DeepSeq.Complex"),
+    ("Data.Fixed", "Control.DeepSeq.Fixed"),
     ("Data.Graph", "Control.DeepSeq.Graph"),
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
@@ -1612,19 +1617,69 @@ fn may_read(source: &str) -> bool {
         .any(|word| NAMES.contains(&word) || PREFIXES.iter().any(|p| word.starts_with(p)))
 }
 
-/// The modules of [`DEEPSEQ_INSTANCES`] and [`READ_INSTANCES`] that go with the loaded modules.
+/// The modules of the classes that have modules of instances, and those modules, each after the
+/// module of its type.
+const INSTANCE_TABLES: &[(&str, &[(&str, &str)])] = &[
+    ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
+    (READ_MODULE, READ_INSTANCES),
+];
+
+/// The modules of [`INSTANCE_TABLES`] that go with the loaded modules.
 fn instance_modules(loaded: &[Loaded]) -> impl Iterator<Item = &'static str> {
     let has = |m: &str| loaded.iter().any(|l| l.name == m);
-    let tables = [
-        ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
-        (READ_MODULE, READ_INSTANCES),
-    ];
-    tables
-        .into_iter()
+    INSTANCE_TABLES
+        .iter()
         .filter(move |(class, _)| has(class))
-        .flat_map(|(_, table)| table)
+        .flat_map(|(_, table)| *table)
         .filter(move |(ty, _)| has(ty))
         .map(|(_, m)| *m)
+}
+
+/// The modules of instances that each library module needs before it. It can use an instance if
+/// its imports lead to both the class and the type. The modules that a module of instances
+/// itself imports come before that module, so they do not wait for it.
+fn library_instances(loaded: &[Loaded]) -> BTreeMap<&str, Vec<&'static str>> {
+    let imports: BTreeMap<&str, Vec<String>> = loaded
+        .iter()
+        .map(|l| (l.name.as_str(), imports_of(&l.root)))
+        .collect();
+    let reach = |start: &str| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(m) = stack.pop() {
+            for next in imports.get(m).into_iter().flatten() {
+                if seen.insert(next.as_str()) {
+                    stack.push(next);
+                }
+            }
+        }
+        seen
+    };
+    let present: Vec<_> = instance_modules(loaded).map(|m| (m, reach(m))).collect();
+    if present.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut out = BTreeMap::new();
+    for l in loaded.iter().filter(|l| l.is_lib()) {
+        let below = reach(&l.name);
+        let needed: Vec<&'static str> = INSTANCE_TABLES
+            .iter()
+            .filter(|(class, _)| below.contains(class))
+            .flat_map(|(_, table)| *table)
+            .filter(|(ty, instances)| {
+                below.contains(ty)
+                    && *instances != l.name
+                    && present
+                        .iter()
+                        .any(|(m, below)| m == instances && !below.contains(l.name.as_str()))
+            })
+            .map(|(_, instances)| *instances)
+            .collect();
+        if !needed.is_empty() {
+            out.insert(l.name.as_str(), needed);
+        }
+    }
+    out
 }
 
 fn load_transitive_library_imports(
@@ -2021,9 +2076,16 @@ fn topo_order(
     if index.contains_key(READ_MODULE) {
         instances.push(READ_MODULE);
     }
+    let library = library_instances(loaded);
     let modules: Vec<(&str, Vec<String>)> = loaded
         .iter()
-        .map(|l| (l.name.as_str(), dependencies(l, ext, &instances)))
+        .map(|l| {
+            let mut needed = dependencies(l, ext, &instances);
+            if let Some(more) = library.get(l.name.as_str()) {
+                needed.extend(more.iter().map(|m| (*m).to_owned()));
+            }
+            (l.name.as_str(), needed)
+        })
         .collect();
     let mut done = BTreeSet::new();
     let mut visiting = BTreeSet::new();

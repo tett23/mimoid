@@ -119,3 +119,108 @@ main = do
   print (length days, foldl' step 7 days)
 --- output
 (73414,510486171)
+=== deepseq-every-type
+import Control.DeepSeq
+import Control.Exception
+import Data.Fixed
+import Data.Ratio
+import Data.Time
+import Data.Time.Calendar.Month
+import Data.Time.Calendar.Quarter
+import Data.Time.Clock.System
+import Data.Time.Clock.TAI
+
+-- Whether the value has a weak head normal form, and whether it has a normal form.
+check :: NFData a => String -> a -> IO ()
+check name x = do
+  whnf <- ends (x `seq` ())
+  nf <- ends (rnf x)
+  putStrLn (name ++ " " ++ show whnf ++ " " ++ show nf)
+
+ends :: () -> IO Bool
+ends u = either no (const True) <$> try (evaluate u)
+  where
+    no :: SomeException -> Bool
+    no _ = False
+
+main :: IO ()
+main = do
+  let day = fromGregorian 2026 12 25
+      bad = error "inside"
+      time = TimeOfDay 1 2 3.5
+      zone = TimeZone 540 False "JST"
+      local = LocalTime day time
+  check "Day" day >> check "Day" (ModifiedJulianDay bad)
+  check "DayOfWeek" Friday
+  check "Month" (MkMonth 5) >> check "Month" (MkMonth bad)
+  check "QuarterOfYear" Q3
+  check "Quarter" (MkQuarter 5) >> check "Quarter" (MkQuarter bad)
+  check "CalendarDiffDays" (CalendarDiffDays 1 2) >> check "CalendarDiffDays" (CalendarDiffDays 1 bad)
+  check "DiffTime" (3.25 :: DiffTime) >> check "DiffTime" (picosecondsToDiffTime bad)
+  check "NominalDiffTime" nominalDay >> check "NominalDiffTime" (secondsToNominalDiffTime bad)
+  check "UTCTime" (UTCTime day 5) >> check "UTCTime" (UTCTime day bad) >> check "UTCTime" (UTCTime bad 5)
+  check "UniversalTime" (ModJulianDate (1 % 3)) >> check "UniversalTime" (ModJulianDate bad)
+  check "AbsoluteTime" taiEpoch >> check "AbsoluteTime" (addAbsoluteTime bad taiEpoch)
+  check "SystemTime" (MkSystemTime 1 2) >> check "SystemTime" (MkSystemTime 1 bad)
+  check "TimeOfDay" time >> check "TimeOfDay" (TimeOfDay 1 2 bad)
+  check "TimeZone" zone >> check "TimeZone" (TimeZone 540 False ('J' : bad))
+  check "LocalTime" local >> check "LocalTime" (LocalTime day time { todMin = bad })
+  check "CalendarDiffTime" (CalendarDiffTime 1 2) >> check "CalendarDiffTime" (CalendarDiffTime bad 2)
+  check "ZonedTime" (ZonedTime local zone) >> check "ZonedTime" (ZonedTime local zone { timeZoneName = bad })
+  check "Fixed" (1.5 :: Milli) >> check "Fixed" (MkFixed bad :: Milli)
+  check "Ratio" (1 % 3 :: Rational) >> check "Ratio" (Just bad :: Maybe Rational)
+--- output
+Day True True
+Day False False
+DayOfWeek True True
+Month True True
+Month False False
+QuarterOfYear True True
+Quarter True True
+Quarter False False
+CalendarDiffDays True True
+CalendarDiffDays True False
+DiffTime True True
+DiffTime False False
+NominalDiffTime True True
+NominalDiffTime False False
+UTCTime True True
+UTCTime True False
+UTCTime True False
+UniversalTime True True
+UniversalTime False False
+AbsoluteTime True True
+AbsoluteTime False False
+SystemTime True True
+SystemTime False False
+TimeOfDay True True
+TimeOfDay True False
+TimeZone True True
+TimeZone True False
+LocalTime True True
+LocalTime True False
+CalendarDiffTime True True
+CalendarDiffTime True False
+ZonedTime True True
+ZonedTime True False
+Fixed True True
+Fixed False False
+Ratio True True
+Ratio True False
+=== deepseq-after-fixed
+import Control.DeepSeq
+import Data.Fixed
+import Data.Time.Clock
+
+main :: IO ()
+main = do
+  let d = secondsToDiffTime 5 + 0.25 :: DiffTime
+  print (d `deepseq` d)
+  print (force (1.5 :: Milli))
+  print (rnf (nominalDay * 2))
+  print (rnf (UTCTime (toEnum 60000) d))
+--- output
+5.25s
+1.500
+()
+()
