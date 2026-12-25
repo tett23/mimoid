@@ -18,20 +18,13 @@ module GHC.Float
   , floatToDigits
   ) where
 
-import GHC.Word (Word32, Word64)
+import GHC.Internal.FloatBits (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble)
 import Numeric (floatToDigits)
 
 prim'floatToDouble :: Float -> Double
 prim'doubleToFloat :: Double -> Float
 prim'intToDouble :: Int -> Double
 prim'truncDouble :: Double -> Int
-prim'doubleToBits :: Double -> Int
-prim'bitsToDouble :: Int -> Double
-prim'andInt, prim'orInt, prim'shiftLInt, prim'lshrWord :: Int -> Int -> Int
-prim'narrowWord32 :: Int -> Word32
-prim'word32ToInt :: Word32 -> Int
-prim'narrowWord64 :: Int -> Word64
-prim'word64ToInt :: Word64 -> Int
 
 float2Double :: Float -> Double
 float2Double x = prim'floatToDouble x
@@ -50,37 +43,6 @@ int2Float n = toEnum n
 
 float2Int :: Float -> Int
 float2Int x = prim'truncDouble (prim'floatToDouble x)
-
-castWord64ToDouble :: Word64 -> Double
-castWord64ToDouble w = prim'bitsToDouble (prim'word64ToInt w)
-
-castDoubleToWord64 :: Double -> Word64
-castDoubleToWord64 x = prim'narrowWord64 (prim'doubleToBits x)
-
--- A Float is a Double that binary32 can represent (ADR 0169), so its bits are made from those
--- of the Double: the exponent has another bias, and a subnormal Float is a normal Double.
-castWord32ToFloat :: Word32 -> Float
-castWord32ToFloat w =
-  let !n = prim'word32ToInt w
-      !sign = prim'shiftLInt (prim'lshrWord n 31) 63
-      !e = prim'andInt (prim'lshrWord n 23) 255
-      !m = prim'andInt n 8388607
-      !size
-        | e == 0 = prim'doubleToBits (prim'intToDouble m * 1.401298464324817e-45)
-        | otherwise = prim'orInt (prim'shiftLInt (if e == 255 then 2047 else e + 896) 52) (prim'shiftLInt m 29)
-  in prim'doubleToFloat (prim'bitsToDouble (prim'orInt sign size))
-
-castFloatToWord32 :: Float -> Word32
-castFloatToWord32 x =
-  let !b = prim'doubleToBits (prim'floatToDouble x)
-      !sign = prim'shiftLInt (prim'lshrWord b 63) 31
-      !e = prim'andInt (prim'lshrWord b 52) 2047
-      !m = prim'lshrWord (prim'andInt b 4503599627370495) 29
-      !size
-        | e == 2047 = prim'orInt 2139095040 m
-        | e > 896 = prim'orInt (prim'shiftLInt (e - 896) 23) m
-        | otherwise = prim'truncDouble (abs (prim'floatToDouble x) * 7.1362384635298e44)
-  in prim'narrowWord32 (prim'orInt sign size)
 
 showSignedFloat :: RealFloat a => (a -> ShowS) -> Int -> a -> ShowS
 showSignedFloat showPos p x

@@ -222,7 +222,7 @@ module GHC.Exts
   , seq
   ) where
 
-import GHC.Float (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble)
+import GHC.Internal.FloatBits (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble)
 import GHC.IsList (IsList (..))
 import Data.Coerce (coerce)
 import Data.Ord (Down (..))
