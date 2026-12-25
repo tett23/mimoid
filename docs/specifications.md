@@ -2059,6 +2059,11 @@ Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、
 埋め込んだ Scala 3 の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
 `try … finally` は、本体と `catch` が値を返しても例外を投げても、後始末を 1 回実行してから、その値を返すか、例外を投げなおす。
 Scala 3 の小数の定数のパターンは、等しい小数にだけ合う。
+Koka のフロントエンドは、下ろしかたの無い式、文、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` か `` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
+今は、式の `handle` と `handler`、`with` の後のハンドラーでない式（`with try fn(e) …` や `with x <- e`）、操作の節を持たない `return` の節、`finally` と `initially` の節、`val x = e` の節、`val x = e in e`、関数になる位置のブロック（`({ … })`）、`ctx`、`hole`、`_` の式、`x` と `r` と `a[i]` のほかへの代入、`[…]` のパターン、欄の名前の付いたパターンが、これに当たる。
+埋め込んだ Koka の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
+パターンは、その枝を調べる所で止まる。
+小数の定数のパターンは、等しい小数にだけ合う。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
 F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。

@@ -1140,6 +1140,7 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         imports: Vec::new(),
         impure: Default::default(),
         has_main: false,
+        embedded: false,
     };
     let Ok(checked) = check_with(root, &scope, true, false) else {
         return Vec::new();
@@ -2271,7 +2272,10 @@ impl<'a> Checker<'a> {
 
     fn block_expr(&mut self, ble: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
         match ble.child_rule("Expr") {
-            Some(e) => self.expr(e, env, exp),
+            Some(e) => match e.child_rule("Block") {
+                Some(blk) => self.block(blk, env, exp),
+                None => self.expr(e, env, exp),
+            },
             None => unit_ty(),
         }
     }
@@ -2285,9 +2289,6 @@ impl<'a> Checker<'a> {
             self.block_expr(ble, env, None);
             return Ty::Undetermined;
         }
-        if let Some(blk) = node.child_rule("Block") {
-            return self.block(blk, env, exp);
-        }
         if let Some(lam) = node.child_rule("Lambda") {
             return self.lambda(lam, env);
         }
@@ -2300,7 +2301,8 @@ impl<'a> Checker<'a> {
         if let Some(be) = node.child_rule("BasicExpr") {
             return self.basic(be, env, exp);
         }
-        unit_ty()
+        // The lowering rejects the other forms (ADR 0307).
+        Ty::Undetermined
     }
 
     fn block(&mut self, blk: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
@@ -2427,7 +2429,7 @@ impl<'a> Checker<'a> {
             // The resumption of a clause, which the lowering matches by name.
             env2.insert("resume".to_owned(), Ty::Undetermined);
             env2.insert("resume-shallow".to_owned(), Ty::Undetermined);
-            if hop.has_token("return") {
+            if crate::lower::is_return_clause(hop) {
                 if let Some(p) = hop.child_rule("ParamId") {
                     env2.insert(p.collect_text().trim().to_owned(), Ty::Undetermined);
                 }
