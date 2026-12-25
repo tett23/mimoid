@@ -63,8 +63,8 @@ for the strict and the lazy Text, which are in text itself in GHC:
 
   Text/Printf.hs
 
-Data/Version.hs is GHC/Internal/Data/Version.hs of ghc-internal 9.1003.0 without parseVersion and
-the instances of Read, Generic and IsList (ADR 0215).
+Data/Version.hs is GHC/Internal/Data/Version.hs of ghc-internal 9.1003.0 without the instances of
+Generic and IsList (ADR 0215). The instance of Read is in GHC/Internal/Read/Version.hs.
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places

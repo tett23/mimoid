@@ -374,6 +374,18 @@ instance Show1 Complex where
       where
         complexPrec = 6
 
+instance Read1 Complex where
+    liftReadPrec rp _  = parens $ prec complexPrec $ do
+        x <- step rp
+        expectP (Symbol ":+")
+        y <- step rp
+        return (x :+ y)
+      where
+        complexPrec = 6
+
+    liftReadListPrec = liftReadListPrecDefault
+    liftReadList     = liftReadListDefault
+
 instance Read1 Maybe where
     liftReadPrec rp _ =
         parens (expectP (Ident "Nothing") *> pure Nothing)

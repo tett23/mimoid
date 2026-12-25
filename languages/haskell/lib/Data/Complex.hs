@@ -1,6 +1,6 @@
 {-# LANGUAGE DeriveTraversable #-}
--- Data.Complex (ADR 0217), from base 4.20.2.0. Read, Data, Generic and Generic1 have no instance
--- here.
+-- Data.Complex (ADR 0217), from base 4.20.2.0. The instance of Read is in
+-- GHC.Internal.Read.Complex. Data, Generic and Generic1 have no instance.
 module Data.Complex
   ( Complex ((:+))
   , realPart

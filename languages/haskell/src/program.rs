@@ -790,6 +790,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read/ByteString.hs"),
     ),
     (
+        "GHC.Internal.Read.Complex",
+        include_str!("../lib/GHC/Internal/Read/Complex.hs"),
+    ),
+    (
         "GHC.Internal.Read.DataSemigroup",
         include_str!("../lib/GHC/Internal/Read/DataSemigroup.hs"),
     ),
@@ -816,6 +820,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Read.Text",
         include_str!("../lib/GHC/Internal/Read/Text.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Version",
+        include_str!("../lib/GHC/Internal/Read/Version.hs"),
     ),
     ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
     (
@@ -1340,10 +1348,12 @@ const READ_INSTANCES: &[(&str, &str)] = &[
         "GHC.Internal.Read.LazyByteString",
     ),
     ("Data.ByteString.Short", "GHC.Internal.Read.ShortByteString"),
+    ("Data.Complex", "GHC.Internal.Read.Complex"),
     ("Data.Monoid", "GHC.Internal.Read.Monoid"),
     ("Data.Semigroup", "GHC.Internal.Read.DataSemigroup"),
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
+    ("Data.Version", "GHC.Internal.Read.Version"),
     (
         "GHC.Internal.Data.Semigroup.Internal",
         "GHC.Internal.Read.Semigroup",

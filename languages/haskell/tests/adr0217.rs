@@ -67,10 +67,10 @@ fn adr0217_i3_fields_are_strict() {
     matches(fixture!("strict"));
 }
 
-/// `read` follows with the `Read` instance (ADR 0197, step 4).
 #[test]
 fn adr0217_i4_show_and_read() {
     matches(fixture!("show"));
+    matches(fixture!("read"));
 }
 
 /// The other instances, with those in `Data.Functor.Classes`, `Data.Foldable1` and
