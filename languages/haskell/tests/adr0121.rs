@@ -26,19 +26,20 @@ fn adr0121_i2_builder_to_lazy_bytestring_100k_chunks_no_stack_overflow() {
     let src = r#"module Main where
 import qualified Data.ByteString.Builder as B
 import qualified Data.ByteString.Lazy as L
-import qualified Data.ByteString.Internal as BI
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Unsafe as BU
 import Data.List (foldl')
 import Data.Word (Word8)
 
 main :: IO ()
 main = do
   let builder = foldl' (\acc k -> acc <> B.word8 (fromIntegral (k `mod` 251))) mempty [1..100000]
-                  <> B.byteString (BI.fromBytes [1, 2, 3, 4])
+                  <> B.byteString (BS.pack [1, 2, 3, 4])
       lbs = B.toLazyByteString builder
       bs = L.toStrict lbs
-      len = BI.length bs
-      firstByte = BI.unsafeIndex bs 0
-      lastByte = BI.unsafeIndex bs (len - 1)
+      len = BS.length bs
+      firstByte = fromIntegral (BU.unsafeIndex bs 0)
+      lastByte = fromIntegral (BU.unsafeIndex bs (len - 1))
   print (len + firstByte + lastByte)
 "#;
     let core =

@@ -1,5 +1,4 @@
-The output of these programs is that of GHC 9.10.3 (ADR 0214). For GHC, byteArrayFromList was
-imported as fromList of GHC.Exts.
+The output of these programs is that of GHC 9.10.3 (ADR 0214).
 
 === semigroup maybe
 module Main where
@@ -270,9 +269,10 @@ Error in array index
 module Main where
 
 import Data.Array.Byte
+import GHC.IsList (fromList)
 
 b :: String -> ByteArray
-b = byteArrayFromList . map (toEnum . fromEnum)
+b = fromList . map (toEnum . fromEnum)
 
 main :: IO ()
 main = do

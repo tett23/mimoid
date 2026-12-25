@@ -18,6 +18,13 @@ module System.IO.Error
   , isUserError
   , alreadyExistsErrorType
   , doesNotExistErrorType
+  , alreadyInUseErrorType
+  , fullErrorType
+  , eofErrorType
+  , illegalOperationErrorType
+  , permissionErrorType
+  , userErrorType
+  , resourceVanishedErrorType
   ) where
 
 import GHC.Internal.Exception
@@ -49,3 +56,12 @@ catchIOError = catch
 
 tryIOError :: IO a -> IO (Either IOError a)
 tryIOError = try
+
+alreadyInUseErrorType, fullErrorType, eofErrorType, illegalOperationErrorType, permissionErrorType, userErrorType, resourceVanishedErrorType :: IOErrorType
+alreadyInUseErrorType = AlreadyInUseError
+fullErrorType = FullError
+eofErrorType = EOFError
+illegalOperationErrorType = IllegalOperation
+permissionErrorType = PermissionError
+userErrorType = UserError
+resourceVanishedErrorType = ResourceVanished

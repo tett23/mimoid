@@ -1699,8 +1699,8 @@ fn adr0101_i2_bytestring_builder_ten_thousand_chunks() {
 
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Builder as BB
-import qualified Data.ByteString.Internal as BI
 import qualified Data.ByteString.Lazy as BL
+import qualified Data.ByteString.Unsafe as BU
 import Data.List (foldl')
 
 chunkAt :: Int -> BB.Builder
@@ -1724,8 +1724,8 @@ summarize :: BL.ByteString -> (Int, Int, Int)
 summarize lbs =
   let bs = BL.toStrict lbs
       len = B.length bs
-      hd = if len == 0 then -1 else BI.unsafeIndex bs 0
-      tl = if len == 0 then -1 else BI.unsafeIndex bs (len - 1)
+      hd = if len == 0 then -1 else fromIntegral (BU.unsafeIndex bs 0)
+      tl = if len == 0 then -1 else fromIntegral (BU.unsafeIndex bs (len - 1))
   in (len, hd, tl)
 
 main :: IO ()

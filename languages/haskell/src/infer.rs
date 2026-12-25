@@ -6148,7 +6148,16 @@ struct SubSpec {
     names: Vec<String>,
 }
 
+/// The export list of a module. That of the Prelude is only for programs: see
+/// [`exports::prelude_library_only`].
 fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
+    if root.child_rule("ModId").map(text).as_deref() == Some("Prelude") {
+        return None;
+    }
+    listed_exports(root)
+}
+
+fn listed_exports(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
     let el = root.child_rule("ExportList")?;
     Some(
         el.child_rules("ExportItem")
@@ -6775,27 +6784,7 @@ impl<'p> Infer<'p> {
             .get(module)
             .cloned()
             .ok_or_else(|| format!("unknown module '{module}'"))?;
-        if module == "Prelude" && alias != Some("MimoidDerive") && !is_library(&self.module) {
-            // Names that GHC's Prelude does not export: those of `is_hidden_in_prelude` and the
-            // names of `Data.Ratio` (ADR 0188).
-            let of_ratio = ["%", "numerator", "denominator", "approxRational"];
-            iface
-                .values
-                .retain(|n, _| !is_hidden_in_prelude(n) && !of_ratio.contains(&n.as_str()));
-            iface
-                .ctors
-                .retain(|n, _| !is_hidden_in_prelude(n) && n != ":%");
-            iface
-                .types
-                .retain(|n, _| !is_hidden_in_prelude(n) && n != "Ratio");
-            iface.type_subs.remove("Ratio");
-            for class in ["Floating", "Read", "Semigroup"] {
-                if let Some(subs) = iface.type_subs.get_mut(class) {
-                    subs.retain(|n| !is_hidden_in_prelude(n));
-                }
-            }
-        }
-        if !self.is_lib {
+        if !self.is_lib && alias != Some("MimoidDerive") {
             iface.hide_library_only();
         }
         let q = alias.unwrap_or(module).to_owned();
@@ -9218,29 +9207,6 @@ fn prim_alias(fb: &CstNode) -> Option<String> {
     }
     let n = name_of(ses[0].child_rule("QName")?);
     n.starts_with("prim'").then_some(n)
-}
-
-/// Whether the Prelude of the base library defines `name`, but that of GHC does not export it:
-/// methods of `Floating` (ADR 0181), and `NonEmpty` for the method `sconcat` (ADR 0200).
-pub(crate) fn is_hidden_in_prelude(name: &str) -> bool {
-    matches!(
-        name,
-        "log1p"
-            | "expm1"
-            | "log1pexp"
-            | "log1mexp"
-            | "sconcat"
-            | "NonEmpty"
-            | ":|"
-            | "ReadP"
-            | "ReadPrec"
-            | "readPrec"
-            | "readListPrec"
-            | "readP_to_S"
-            | "readS_to_P"
-            | "readPrec_to_S"
-            | "readS_to_Prec"
-    ) || name.starts_with("Prim'")
 }
 
 fn is_library(m: &str) -> bool {

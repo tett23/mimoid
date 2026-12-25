@@ -162,12 +162,12 @@ fn adr0129_i4_public_ffi_entry_consumes_owned_bytes_arg() {
 
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
-import Data.ByteString.Internal (unsafeIndex)
+import Data.ByteString.Unsafe (unsafeIndex)
 
 bytesSumEntry :: ByteString -> Int
 bytesSumEntry bs =
   let n = BS.length bs
-  in if n == 0 then 0 else unsafeIndex bs 0 + n
+  in if n == 0 then 0 else fromIntegral (unsafeIndex bs 0) + n
 "#,
     );
 
@@ -233,7 +233,7 @@ fn adr0129_i6_a1_a2_repeated_e2e_parse_does_not_leak() {
 
 import qualified Data.ByteString as BS
 import Data.ByteString (ByteString)
-import Data.ByteString.Internal (unsafeIndex)
+import Data.ByteString.Unsafe (unsafeIndex)
 
 newtype P a = P (ByteString -> Int -> (Int, a))
 
@@ -246,7 +246,7 @@ parseLikeEntry bs =
       pAtom = P (\s pos ->
         if pos >= len then (pos, 0)
         else if unsafeIndex s pos == 40 then unP pParen s (pos + 1)
-        else (pos + 1, unsafeIndex s pos))
+        else (pos + 1, fromIntegral (unsafeIndex s pos)))
       pParen = P (\s pos ->
         let (p1, v1) = unP pAtom s pos
         in (p1, v1 + 1))

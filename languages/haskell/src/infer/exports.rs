@@ -2,12 +2,13 @@
 
 use super::{
     CtorInfo, Infer, ModIface, ModSrc, PatSynInfo, R, TypeEntity, ValInfo, ValKind, at_place,
-    export_set, is_class, is_library, name_of, place, same_val, split_fun, text, type_entity_id,
+    export_set, is_class, is_library, listed_exports, name_of, place, same_val, split_fun, text,
+    type_entity_id,
 };
 use super::{ExportItemSpec, SubSpec, is_conname};
 use crate::types::{base_of, split_qual};
 use mimoid_lang_common::peghs::CstNode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The scope that derived instances use. No source can name it.
@@ -55,8 +56,8 @@ fn builtin_ctor(module: &str, ty: &str) -> Option<&'static str> {
     }
 }
 
-/// The exports of a base library module that only the base library sees: the bytes under a
-/// `ByteString` and what works on them (ADR 0198).
+/// The exports of a base library module that only the base library sees, because GHC does not
+/// export them from that module (ADR 0197).
 fn library_only(module: &str) -> &'static [&'static str] {
     match module {
         "Data.ByteString.Internal" => &[
@@ -79,6 +80,10 @@ fn library_only(module: &str) -> &'static [&'static str] {
             "toHostBytes",
             "fromHostBytes",
             "fromForeign",
+            "fromBytes",
+            "toBytes",
+            "length",
+            "unsafeIndex",
         ],
         "Data.ByteString.Builder.Internal" => &[
             "BEmpty",
@@ -90,8 +95,10 @@ fn library_only(module: &str) -> &'static [&'static str] {
             "BBytes",
             "BAppend",
             "BStep",
+            "charUtf8",
+            "stringUtf8",
         ],
-        "Data.Text.Array" => &["arrayOfBytes", "bytesOfArray"],
+        "Data.Text.Array" => &["arrayOfBytes", "byteAt", "bytesOfArray"],
         "Data.Text.Encoding" => &[
             "decodeUtf8Pieces",
             "skipIncomplete",
@@ -100,10 +107,76 @@ fn library_only(module: &str) -> &'static [&'static str] {
             "UtfKind",
             "character",
         ],
-        "Data.Text.Internal" => &["lengthBytes", "packChunk", "unpackOnto"],
+        "Data.Text.Internal" => &[
+            "lengthBytes",
+            "packChunk",
+            "unpackOnto",
+            "concatTexts",
+            "decodeAt",
+            "encodeChar",
+            "fromUtf8Bytes",
+            "intercalateTexts",
+            "singleton",
+            "slice",
+            "unlinesTexts",
+            "utf8Bytes",
+        ],
         "Data.Text.Lazy.Builder" => &["number"],
+        "Control.Exception" => IO_ERROR_TYPE,
+        "System.IO.Error" => &IO_ERROR_TYPE[1..],
+        "Control.Monad.State.Strict" => &["mapM", "mapM_", "when"],
+        "Control.Monad.ST.Unsafe" => &["ST", "runST"],
+        "Data.Array.Byte" => &["byteArrayFromList", "indexByteArray", "sizeofByteArray"],
+        "Data.ByteString.Char8" => &["StrictByteString"],
+        "Data.ByteString.Lazy.Char8" => &["LazyByteString"],
+        "Foreign" | "Foreign.ForeignPtr" => &["unsafeForeignPtrToPtr"],
+        "GHC.Exts" => &[
+            "addrToInt#",
+            "emptySlots#",
+            "ffiUncaught#",
+            "prim'latin1Bytes",
+            "rawAddr#",
+        ],
+        "GHC.ForeignPtr" => &["FinalizedForeignPtr", "touchAddr#"],
+        "GHC.IO.Encoding" => &["Prim'TextEncoding"],
+        "Numeric" => &["intToDigit"],
         _ => &[],
     }
+}
+
+/// The type of `ioe_type` and its constructors, which GHC exports from `GHC.IO.Exception`.
+const IO_ERROR_TYPE: &[&str] = &[
+    "IOErrorType",
+    "AlreadyExistsError",
+    "AlreadyInUseError",
+    "DoesNotExistError",
+    "EOFError",
+    "FullError",
+    "IllegalOperation",
+    "InappropriateType",
+    "InvalidArgument",
+    "OtherError",
+    "PermissionError",
+    "ResourceVanished",
+    "UnsatisfiedConstraints",
+    "UnsupportedOperation",
+    "UserError",
+];
+
+/// The names of the Prelude that its export list does not have (ADR 0197).
+fn prelude_library_only(iface: &ModIface, root: &CstNode) -> BTreeSet<String> {
+    let mut public = BTreeSet::new();
+    for item in listed_exports(root).unwrap_or_default() {
+        if let ExportItemSpec::Entity(name, subs, _) = item {
+            public.insert(name);
+            public.extend(subs.into_iter().flat_map(|s| s.names));
+        }
+    }
+    let own = iface.values.keys().chain(iface.types.keys());
+    own.chain(iface.ctors.keys())
+        .filter(|n| !public.contains(*n))
+        .cloned()
+        .collect()
 }
 
 fn add_name(names: &mut Vec<String>, name: &str) {
@@ -705,6 +778,9 @@ impl Infer<'_> {
         };
         let Some(items) = export_set(m.root) else {
             self.export_own(&mut iface)?;
+            if m.is_lib && self.module == "Prelude" {
+                iface.library_only = prelude_library_only(&iface, m.root);
+            }
             return Ok(iface);
         };
         if m.is_lib {
@@ -714,7 +790,14 @@ impl Infer<'_> {
         let scope = self.in_scope();
         for item in items {
             match item {
-                ExportItemSpec::Module(target) => self.export_module(&target, &mut iface)?,
+                ExportItemSpec::Module(target) => {
+                    self.export_module(&target, &mut iface)?;
+                    if m.is_lib
+                        && let Some(i) = self.prog.ifaces.get(&target)
+                    {
+                        iface.library_only.extend(i.library_only.iter().cloned());
+                    }
+                }
                 ExportItemSpec::Pattern(n) => self.export_pattern(&n, &mut iface)?,
                 ExportItemSpec::Entity(n, subs, is_type) => {
                     self.export_entity(&scope, &n, is_type, subs, &mut iface)?;
