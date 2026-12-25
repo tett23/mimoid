@@ -1,3 +1,4 @@
+{-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 -- The Prelude of mimoid-hs (ADR 0049).
@@ -467,33 +468,79 @@ class Enum a where
 class Bounded a where
   minBound, maxBound :: a
 
-class Read a where
-  readsPrec :: Int -> String -> [(a, String)]
-  readList :: String -> [([a], String)]
-  readList s = readListDefault reads s
+-- The parsers of Text.ParserCombinators.ReadP and ReadPrec (ADR 0197). The types are here because
+-- the class needs them. The rest of the two is in their modules.
+data Prim'P a
+  = Prim'Get (Char -> Prim'P a)
+  | Prim'Look (String -> Prim'P a)
+  | Prim'Fail
+  | Prim'Result a (Prim'P a)
+  | Prim'Final (NonEmpty (a, String))
 
-reads :: Read a => String -> [(a, String)]
+newtype ReadP a = Prim'ReadP (forall b. (a -> Prim'P b) -> Prim'P b)
+
+newtype ReadPrec a = Prim'Prec (Int -> ReadP a)
+
+prim'final :: [(a, String)] -> Prim'P a
+prim'final [] = Prim'Fail
+prim'final (r : rs) = Prim'Final (r :| rs)
+
+prim'run :: Prim'P a -> ReadS a
+prim'run (Prim'Get f) (c : s) = prim'run (f c) s
+prim'run (Prim'Look f) s = prim'run (f s) s
+prim'run (Prim'Result x p) s = (x, s) : prim'run p s
+prim'run (Prim'Final (r :| rs)) _ = r : rs
+prim'run _ _ = []
+
+readP_to_S :: ReadP a -> ReadS a
+readP_to_S (Prim'ReadP f) = prim'run (f (\x -> Prim'Result x Prim'Fail))
+
+readS_to_P :: ReadS a -> ReadP a
+readS_to_P r =
+  Prim'ReadP (\k -> Prim'Look (\s -> prim'final [bs'' | (a, s') <- r s, bs'' <- prim'run (k a) s']))
+
+readPrec_to_S :: ReadPrec a -> (Int -> ReadS a)
+readPrec_to_S (Prim'Prec f) n = readP_to_S (f n)
+
+readS_to_Prec :: (Int -> ReadS a) -> ReadPrec a
+readS_to_Prec f = Prim'Prec (\n -> readS_to_P (f n))
+
+-- The default of `readList` reads what GHC's does, without the parsers.
+class Read a where
+  readsPrec :: Int -> ReadS a
+  readList :: ReadS [a]
+  readPrec :: ReadPrec a
+  readListPrec :: ReadPrec [a]
+  readsPrec = readPrec_to_S readPrec
+  readList = prim'readList (readsPrec 0)
+  readPrec = readS_to_Prec readsPrec
+  readListPrec = readS_to_Prec (\_ -> readList)
+
+reads :: Read a => ReadS a
 reads = readsPrec 0
 
 read :: Read a => String -> a
 read s = case [x | (x, rest) <- reads s, all isSpaceChar rest] of
-  (x:_) -> x
+  [x] -> x
   [] -> error "Prelude.read: no parse"
+  _ -> error "Prelude.read: ambiguous parse"
 
-readListDefault :: (String -> [(a, String)]) -> String -> [([a], String)]
-readListDefault r s = case dropWhile isSpaceChar s of
-  ('[':rest) -> case dropWhile isSpaceChar rest of
-    ']':rs -> [([], rs)]
-    str -> readElems r str
+-- The list may be in parentheses.
+prim'readList :: ReadS a -> ReadS [a]
+prim'readList r s = case dropWhile isSpaceChar s of
+  '[' : rest -> case dropWhile isSpaceChar rest of
+    ']' : rs -> [([], rs)]
+    str -> readElems str
+  '(' : rest ->
+    [(xs, more) | (xs, t) <- prim'readList r rest, ')' : more <- [dropWhile isSpaceChar t]]
   _ -> []
   where
-    readElems rd str =
+    readElems str =
       [ (x : xs, rs2)
-      | (x, rs1) <- rd str
-      , let rs1' = dropWhile isSpaceChar rs1
-      , (xs, rs2) <- case rs1' of
-          (',':more) -> readElems rd (dropWhile isSpaceChar more)
-          (']':more) -> [([], more)]
+      | (x, rs1) <- r str
+      , (xs, rs2) <- case dropWhile isSpaceChar rs1 of
+          ',' : more -> readElems more
+          ']' : more -> [([], more)]
           _ -> []
       ]
 
@@ -1658,13 +1705,6 @@ instance Bounded Char where
   minBound = prim'chr 0
   maxBound = prim'chr 1114111
 
-instance Read Char where
-  readsPrec _ ('\'':'\\':c:'\'':rs) =
-    let ch = case c of { 'n' -> '\n'; 't' -> '\t'; 'r' -> '\r'; '\\' -> '\\'; '\'' -> '\''; _ -> c }
-    in [(ch, rs)]
-  readsPrec _ ('\'':c:'\'':rs) = [(c, rs)]
-  readsPrec _ _ = []
-
 instance Show Char where
   showsPrec _ '\'' s = showString "'\\''" s
   showsPrec _ c s = '\'' : showLitChar c ('\'' : s)
@@ -1694,12 +1734,6 @@ instance Enum Bool where
 instance Bounded Bool where
   minBound = False
   maxBound = True
-
-instance Read Bool where
-  readsPrec _ s = case dropWhile isSpaceChar s of
-    ('T':'r':'u':'e':rs) -> [(True, rs)]
-    ('F':'a':'l':'s':'e':rs) -> [(False, rs)]
-    _ -> []
 
 instance Show Bool where
   showsPrec _ True = showString "True"
@@ -1801,9 +1835,6 @@ instance Ord a => Ord [a] where
 
 instance Show a => Show [a] where
   showsPrec _ xs = showList xs
-
-instance Read a => Read [a] where
-  readsPrec _ = readList
 
 instance Semigroup [a] where
   (<>) = (++)
@@ -2155,20 +2186,6 @@ instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9
 prim'showTuple :: [ShowS] -> ShowS
 prim'showTuple ss = showChar '(' . listFoldr1 "prim'showTuple" (\s r -> s . showChar ',' . r) ss . showChar ')'
 
-prim'readChar :: Char -> String -> [String]
-prim'readChar c s = case dropWhile isSpaceChar s of
-  x : rest | x == c -> [rest]
-  _ -> []
-
--- A value after the character c.
-prim'readAfter :: Read a => Char -> String -> [(a, String)]
-prim'readAfter c s = [r | rest <- prim'readChar c s, r <- reads (dropWhile isSpaceChar rest)]
-
--- A tuple may be in more parentheses.
-prim'readTuple :: (String -> [(a, String)]) -> String -> [(a, String)]
-prim'readTuple p s =
-  p s ++ [(x, u) | t <- prim'readChar '(' s, (x, t') <- prim'readTuple p t, u <- prim'readChar ')' t']
-
 instance (Show a1, Show a2, Show a3, Show a4) => Show (a1, a2, a3, a4) where
   showsPrec _ (a1, a2, a3, a4) = prim'showTuple [shows a1, shows a2, shows a3, shows a4]
 
@@ -2204,62 +2221,6 @@ instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8
 
 instance (Show a1, Show a2, Show a3, Show a4, Show a5, Show a6, Show a7, Show a8, Show a9, Show a10, Show a11, Show a12, Show a13, Show a14, Show a15) => Show (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
   showsPrec _ (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) = prim'showTuple [shows a1, shows a2, shows a3, shows a4, shows a5, shows a6, shows a7, shows a8, shows a9, shows a10, shows a11, shows a12, shows a13, shows a14, shows a15]
-
-instance (Read a1, Read a2) => Read (a1, a2) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, s <- prim'readChar ')' s2])
-
-instance (Read a1, Read a2, Read a3) => Read (a1, a2, a3) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, s <- prim'readChar ')' s3])
-
-instance (Read a1, Read a2, Read a3, Read a4) => Read (a1, a2, a3, a4) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, s <- prim'readChar ')' s4])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5) => Read (a1, a2, a3, a4, a5) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, s <- prim'readChar ')' s5])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6) => Read (a1, a2, a3, a4, a5, a6) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, s <- prim'readChar ')' s6])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7) => Read (a1, a2, a3, a4, a5, a6, a7) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, s <- prim'readChar ')' s7])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8) => Read (a1, a2, a3, a4, a5, a6, a7, a8) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, s <- prim'readChar ')' s8])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, s <- prim'readChar ')' s9])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, s <- prim'readChar ')' s10])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, s <- prim'readChar ')' s11])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, s <- prim'readChar ')' s12])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12, Read a13) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, (a13, s13) <- prim'readAfter ',' s12, s <- prim'readChar ')' s13])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12, Read a13, Read a14) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, (a13, s13) <- prim'readAfter ',' s12, (a14, s14) <- prim'readAfter ',' s13, s <- prim'readChar ')' s14])
-
-instance (Read a1, Read a2, Read a3, Read a4, Read a5, Read a6, Read a7, Read a8, Read a9, Read a10, Read a11, Read a12, Read a13, Read a14, Read a15) => Read (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
-  readsPrec _ = prim'readTuple (\s0 ->
-    [((a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15), s) | (a1, s1) <- prim'readAfter '(' s0, (a2, s2) <- prim'readAfter ',' s1, (a3, s3) <- prim'readAfter ',' s2, (a4, s4) <- prim'readAfter ',' s3, (a5, s5) <- prim'readAfter ',' s4, (a6, s6) <- prim'readAfter ',' s5, (a7, s7) <- prim'readAfter ',' s6, (a8, s8) <- prim'readAfter ',' s7, (a9, s9) <- prim'readAfter ',' s8, (a10, s10) <- prim'readAfter ',' s9, (a11, s11) <- prim'readAfter ',' s10, (a12, s12) <- prim'readAfter ',' s11, (a13, s13) <- prim'readAfter ',' s12, (a14, s14) <- prim'readAfter ',' s13, (a15, s15) <- prim'readAfter ',' s14, s <- prim'readChar ')' s15])
 
 instance (Bounded a1, Bounded a2) => Bounded (a1, a2) where
   minBound = (minBound, minBound)
@@ -2446,7 +2407,6 @@ seq a b = prim'seq a b
 
 ($!) :: (a -> b) -> a -> b
 f $! x = prim'seq x (f x)
-
 
 shows :: Show a => a -> ShowS
 shows x = showsPrec 0 x

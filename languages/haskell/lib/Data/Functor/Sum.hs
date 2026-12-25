@@ -2,6 +2,8 @@
 module Data.Functor.Sum (Sum (..)) where
 
 import Data.Functor.Classes
+import GHC.Internal.Base (Alternative ((<|>)))
+import GHC.Internal.Read (readListDefault, readListPrecDefault)
 
 data Sum f g a = InL (f a) | InR (g a)
 
@@ -26,6 +28,18 @@ instance (Ord (f a), Ord (g a)) => Ord (Sum f g a) where
 instance (Show (f a), Show (g a)) => Show (Sum f g a) where
   showsPrec d (InL x) = showsUnaryWith showsPrec "InL" d x
   showsPrec d (InR x) = showsUnaryWith showsPrec "InR" d x
+
+instance (Read (f a), Read (g a)) => Read (Sum f g a) where
+  readPrec = readData (readUnaryWith readPrec "InL" InL <|> readUnaryWith readPrec "InR" InR)
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read1 f, Read1 g) => Read1 (Sum f g) where
+    liftReadPrec rp rl = readData $
+         readUnaryWith (liftReadPrec rp rl) "InL" InL <|>
+         readUnaryWith (liftReadPrec rp rl) "InR" InR
+    liftReadListPrec = liftReadListPrecDefault
+    liftReadList     = liftReadListDefault
 
 instance (Eq1 f, Eq1 g) => Eq1 (Sum f g) where
     liftEq eq (InL x1) (InL x2) = liftEq eq x1 x2

@@ -581,3 +581,18 @@ Data.Array.Byte.byteArrayFromListN: list length less than specified size
 Data.Array.Byte.byteArrayFromListN: list length greater than specified size
 Data.Array.Byte.ByteArrayFromListN: specified size is negative
 Data.Array.Byte.byteArrayFromListN: list length greater than specified size
+=== values bytearray show
+{-# LANGUAGE OverloadedLists #-}
+module Main where
+
+import Data.Array.Byte (ByteArray)
+
+main :: IO ()
+main = do
+  print ([1, 2, 255] :: ByteArray)
+  print ([] :: ByteArray, Just ([16] :: ByteArray))
+  putStrLn (showsPrec 11 ([171, 9] :: ByteArray) "!")
+--- output
+[0x01, 0x02, 0xff]
+([],Just [0x10])
+[0xab, 0x09]!

@@ -6,6 +6,7 @@ import Control.Monad (MonadPlus (..))
 import Control.Monad.Fix (MonadFix (..))
 import Control.Monad.Zip (MonadZip (mzipWith))
 import Data.Functor.Classes
+import GHC.Internal.Read (readListDefault, readListPrecDefault)
 
 data Product f g a = Pair (f a) (g a)
 
@@ -26,6 +27,17 @@ instance (Ord (f a), Ord (g a)) => Ord (Product f g a) where
 
 instance (Show (f a), Show (g a)) => Show (Product f g a) where
   showsPrec d (Pair x y) = showsBinaryWith showsPrec showsPrec "Pair" d x y
+
+instance (Read (f a), Read (g a)) => Read (Product f g a) where
+  readPrec = readData (readBinaryWith readPrec readPrec "Pair" Pair)
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
+instance (Read1 f, Read1 g) => Read1 (Product f g) where
+    liftReadPrec rp rl = readData $
+        readBinaryWith (liftReadPrec rp rl) (liftReadPrec rp rl) "Pair" Pair
+    liftReadListPrec = liftReadListPrecDefault
+    liftReadList     = liftReadListDefault
 
 instance (Eq1 f, Eq1 g) => Eq1 (Product f g) where
     liftEq eq (Pair x1 y1) (Pair x2 y2) = liftEq eq x1 x2 && liftEq eq y1 y2

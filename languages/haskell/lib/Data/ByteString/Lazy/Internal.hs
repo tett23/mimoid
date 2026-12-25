@@ -50,9 +50,6 @@ instance Monoid ByteString where
 instance Show ByteString where
     showsPrec p ps r = showsPrec p (unpackChars ps) r
 
-instance Read ByteString where
-    readsPrec p str = [ (packChars x, y) | (x, y) <- readsPrec p str ]
-
 instance IsList ByteString where
   type Item ByteString = Word8
   fromList = packBytes

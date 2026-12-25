@@ -160,9 +160,6 @@ compareText (Chunk a as) (Chunk b bs) =
 instance Show Text where
     showsPrec p ps r = showsPrec p (unpack ps) r
 
-instance Read Text where
-    readsPrec p str = [(pack x,y) | (x,y) <- readsPrec p str]
-
 instance Semigroup Text where
     (<>) = append
     stimes n _ | n < 0 = error "Data.Text.Lazy.stimes: given number is negative!"

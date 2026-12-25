@@ -1,0 +1,499 @@
+Programs that read, with the output of GHC 9.10.3 (ADR 0197).
+
+=== round trip of derived types
+module Main where
+
+import qualified Data.Map as M
+
+infixr 5 :+:
+infixl 7 `Of`
+
+data T = A | B Int | C { x :: Int, y' :: Maybe T } | Int :+: T | Double `Of` [T] | (:*:) Int Char
+  deriving (Eq, Ord, Show, Read)
+
+data Op = (:->) { (<+>) :: Int, name :: String } | E
+  deriving (Eq, Show, Read)
+
+newtype W a = W { unW :: a } deriving (Eq, Show, Read)
+newtype N = N Int deriving (Eq, Show, Read)
+data Pair a b = Pair a b deriving (Eq, Show, Read)
+data One = One deriving (Eq, Show, Read)
+data Color = Red | Green | Blue deriving (Eq, Ord, Enum, Bounded, Show, Read)
+
+trip :: (Eq a, Show a, Read a) => a -> IO ()
+trip v = do
+  let s = show v
+  putStrLn (s ++ " " ++ show (read s == v, read ("  ( " ++ s ++ " ) ") == v, reads s == [(v, "")]))
+
+main :: IO ()
+main = do
+  mapM_ trip [A, B 1, B (-2), C 3 Nothing, C { x = -4, y' = Just (C 5 (Just A)) }]
+  mapM_ trip [1 :+: 2 :+: A, (-1) :+: B (-1), 1.5 `Of` [A, B 2], 3 :*: 'c', Of (-2.5e-3) []]
+  mapM_ trip [(:->) 1 "a\"b", (:->) (-1) "\1234\&5\SO\&H\DEL", E]
+  trip (W (Just (N (-3))))
+  trip (Pair (W One) [Red ..])
+  trip [Pair (Left 1) 'x', Pair (Right "r") '\'' :: Pair (Either Int String) Char]
+  trip (1 :: Int, 'a', "s", [()], LT, Just (2.5 :: Double), True)
+  trip [Just [Nothing, Just (-1 :: Integer)]]
+  trip (M.toList (M.fromList [(Red, One), (Blue, One)]))
+--- output
+A (True,True,True)
+B 1 (True,True,True)
+B (-2) (True,True,True)
+C {x = 3, y' = Nothing} (True,True,True)
+C {x = -4, y' = Just (C {x = 5, y' = Just A})} (True,True,True)
+1 :+: (2 :+: A) (True,True,True)
+-1 :+: B (-1) (True,True,True)
+1.5 `Of` [A,B 2] (True,True,True)
+(:*:) 3 'c' (True,True,True)
+(-2.5e-3) `Of` [] (True,True,True)
+(:->) {(<+>) = 1, name = "a\"b"} (True,True,True)
+(:->) {(<+>) = -1, name = "\1234\&5\SO\&H\DEL"} (True,True,True)
+E (True,True,True)
+W {unW = Just (N (-3))} (True,True,True)
+Pair (W {unW = One}) [Red,Green,Blue] (True,True,True)
+[Pair (Left 1) 'x',Pair (Right "r") '\''] (True,True,True)
+(1,'a',"s",[()],LT,Just 2.5,True) (True,True,True)
+[Just [Nothing,Just (-1)]] (True,True,True)
+[(Red,One),(Blue,One)] (True,True,True)
+=== read of derived types
+module Main where
+
+data T = A | AB | T1 Int | R { f :: Int, g :: T } | Int :% Int
+  deriving (Show, Read)
+data Void0 deriving Read
+data U = U deriving (Show, Read)
+newtype K a = K a deriving (Show, Read)
+
+one :: String -> IO ()
+one s = print (reads s :: [(T, String)])
+
+main :: IO ()
+main = do
+  mapM_ one ["A", "AB", "ABC", " A B", "(A)", "((A) )x", "(A", "T1 3", "T1 -3", "T1 (-3)", "T1(3)", "T1 3 4", "T1"]
+  mapM_ one ["R {f = 1, g = A}", "R{f=1,g=R{f=2,g=AB}} rest", "R { f = -1 , g = T1 2 }", "R {g = A, f = 1}", "R 1 A", "R {f = 1}"]
+  mapM_ one ["1 :% 2", "1:%2", "(1 :% 2)", "(-1) :% 2", "-1 :% 2", "1 % 2", "T1 1 :% 2"]
+  print (reads "K U" :: [(K U, String)], reads "K (K U)" :: [(K (K U), String)], reads "K K U" :: [(K (K U), String)])
+  print (readsPrec 10 "T1 3" :: [(T, String)], readsPrec 11 "T1 3" :: [(T, String)], readsPrec 11 "R {f = 1, g = A}" :: [(T, String)])
+  print (readsPrec 9 "1 :% 2" :: [(T, String)], readsPrec 10 "1 :% 2" :: [(T, String)], readsPrec 11 "A" :: [(T, String)])
+  print (length (reads "U" :: [(Void0, String)]))
+  print (read "[A,T1 2 , AB]" :: [T])
+--- output
+[(A,"")]
+[(AB,"")]
+[]
+[(A," B")]
+[(A,"")]
+[(A,"x")]
+[]
+[(T1 3,"")]
+[(T1 (-3),"")]
+[(T1 (-3),"")]
+[(T1 3,"")]
+[(T1 3," 4")]
+[]
+[(R {f = 1, g = A},"")]
+[(R {f = 1, g = R {f = 2, g = AB}}," rest")]
+[(R {f = -1, g = T1 2},"")]
+[]
+[]
+[]
+[(1 :% 2,"")]
+[(1 :% 2,"")]
+[(1 :% 2,"")]
+[((-1) :% 2,"")]
+[((-1) :% 2,"")]
+[]
+[(T1 1," :% 2")]
+([(K U,"")],[(K (K U),"")],[])
+([(T1 3,"")],[],[(R {f = 1, g = A},"")])
+([(1 :% 2,"")],[],[(A,"")])
+0
+[A,T1 2,AB]
+=== read of the base types
+module Main where
+
+import Control.Exception
+import Data.Char (GeneralCategory (..))
+import Data.Functor.Const
+import Data.Functor.Identity
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Ord (Down (..))
+import Data.Proxy
+import Data.Tuple (Solo (..))
+import Data.Void
+import System.Exit
+import System.IO
+
+r :: (Read a, Show a) => a -> String -> IO ()
+r v s = print (reads s `asTypeOf` [(v, "")])
+
+main :: IO ()
+main = do
+  mapM_ (r 'a') ["'x'", " ( 'x' ) y", "'\\n'", "'\\1234'", "'\\x41'", "'\\DEL'", "'\\^A'", "'\\SO'", "'''", "'\\''", "'ab'", "x"]
+  mapM_ (r "") ["\"abc\"d", "\"a\\\n   \\b\"", "\"\\SO\\&H\\1234\\&5\"", "['a','b']", " (\"q\")", "\"open"]
+  mapM_ (r True) ["True", "False,", "Truex", "(True)", "true", "True'"]
+  mapM_ (r LT) ["LT", " ( GT)", "EQU"]
+  mapM_ (r ()) ["()", "( ) x", "(())", "("]
+  mapM_ (r (Just 'a')) ["Nothing", "Just 'x'", "(Just ('x'))", "Just Nothing", "Justx"]
+  mapM_ (r (Left 1 :: Either Int Bool)) ["Left 1", "Right True", "Left -1", "Left (-1)"]
+  mapM_ (r (1 :: Int, 'c')) ["(1,'c')", " ( ( 2 , 'd' ) ) z", "(1,'c'", "(1 'c')"]
+  r (1 :: Int, 'c', True) "(1,'c',True)"
+  r (1 :: Int, 2 :: Int, 3 :: Int, 4 :: Int, 5 :: Int, 6 :: Int, 7 :: Int, 8 :: Int, 9 :: Int, 10 :: Int, 11 :: Int, 12 :: Int, 13 :: Int, 14 :: Int, 15 :: Int) "(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15) "
+  mapM_ (r [1 :: Int]) ["[]", "[ ]", "[1,2]", " [ 1 , 2 ] 3", "([1])", "[1,]", "[1 2]", "[,1]"]
+  mapM_ (r (1 :: Int)) ["1", " (1)", "((-1))", "- 1", "0x1F", "1.5", "1e2", "1x"]
+  mapM_ (r (1 :: Double)) ["1", "-1.5e2", "NaN", "Infinity", "(-Infinity)", ".5", "1."]
+  r (Identity 'a') "Identity 'b'"
+  r (Const 'a' :: Const Char Int) "(Const 'b')"
+  mapM_ (r (Down 'a')) ["Down 'b'", "Down {getDown = 'b'}"]
+  mapM_ (r ('a' :| "")) ["'a' :| \"bc\"", "('a':|[]) z"]
+  r (Proxy :: Proxy Int) "Proxy"
+  r (MkSolo 'a') "MkSolo 'b'"
+  print (length (reads "undefined" :: [(Void, String)]))
+  mapM_ (r Space) ["Space", "UppercaseLetter", "Upper"]
+  mapM_ (r ReadMode) ["ReadMode", "ReadWriteMode", "(AppendMode)"]
+  mapM_ (r NoBuffering) ["NoBuffering", "LineBuffering", "BlockBuffering (Just 3)", "BlockBuffering Nothing", "BlockBuffering Just 3"]
+  mapM_ (r ExitSuccess) ["ExitSuccess", "ExitFailure 3", "ExitFailure (-1)"]
+  let bad s = do
+        e <- try (evaluate (read s :: Int))
+        putStrLn (either (\(ErrorCall m) -> m) show e)
+  mapM_ bad ["", "1 2", " 3 ", "a"]
+--- output
+[('x',"")]
+[('x'," y")]
+[('\n',"")]
+[('\1234',"")]
+[('A',"")]
+[('\DEL',"")]
+[('\SOH',"")]
+[('\SO',"")]
+[]
+[('\'',"")]
+[]
+[]
+[("abc","d")]
+[("ab","")]
+[("\SO\&H\1234\&5","")]
+[("ab","")]
+[("q","")]
+[]
+[(True,"")]
+[(False,",")]
+[]
+[(True,"")]
+[]
+[]
+[(LT,"")]
+[(GT,"")]
+[]
+[((),"")]
+[(()," x")]
+[((),"")]
+[]
+[(Nothing,"")]
+[(Just 'x',"")]
+[(Just 'x',"")]
+[]
+[]
+[(Left 1,"")]
+[(Right True,"")]
+[(Left (-1),"")]
+[(Left (-1),"")]
+[((1,'c'),"")]
+[((2,'d')," z")]
+[]
+[]
+[((1,'c',True),"")]
+[((1,2,3,4,5,6,7,8,9,10,11,12,13,14,15)," ")]
+[([],"")]
+[([],"")]
+[([1,2],"")]
+[([1,2]," 3")]
+[([1],"")]
+[]
+[]
+[]
+[(1,"")]
+[(1,"")]
+[(-1,"")]
+[(-1,"")]
+[(31,"")]
+[]
+[]
+[(1,"x")]
+[(1.0,"")]
+[(-150.0,"")]
+[(NaN,"")]
+[(Infinity,"")]
+[(-Infinity,"")]
+[]
+[(1.0,".")]
+[(Identity 'b',"")]
+[(Const 'b',"")]
+[(Down 'b',"")]
+[]
+[('a' :| "bc","")]
+[('a' :| ""," z")]
+[(Proxy,"")]
+[(MkSolo 'b',"")]
+0
+[(Space,"")]
+[(UppercaseLetter,"")]
+[]
+[(ReadMode,"")]
+[(ReadWriteMode,"")]
+[(AppendMode,"")]
+[(NoBuffering,"")]
+[(LineBuffering,"")]
+[(BlockBuffering (Just 3),"")]
+[(BlockBuffering Nothing,"")]
+[]
+[(ExitSuccess,"")]
+[(ExitFailure 3,"")]
+[(ExitFailure (-1),"")]
+Prelude.read: no parse
+Prelude.read: no parse
+3
+Prelude.read: no parse
+=== read of the monoid types
+module Main where
+
+import Control.Applicative (ZipList (..))
+import Data.Functor.Compose
+import qualified Data.Functor.Product as P
+import qualified Data.Functor.Sum as S
+import Data.Monoid
+import qualified Data.Semigroup as G
+
+trip :: (Eq a, Show a, Read a) => a -> IO ()
+trip v = putStrLn (show v ++ " " ++ show (reads (show v) == [(v, "")]))
+
+main :: IO ()
+main = do
+  trip (Sum (-1 :: Int), Product 'a', Dual "d", All True, Any False)
+  trip (First (Just 'a'), Last (Nothing :: Maybe Int), Alt (Just 'x'), Ap "ap")
+  trip (G.Min 'a', G.Max 'b', G.First 'c', G.Last 'd', G.WrapMonoid "w")
+  trip (G.Arg 'a' (-1 :: Int))
+  trip (ZipList [1 :: Int, -2])
+  trip (Compose [Just 'a', Nothing])
+  trip [P.Pair (Just 'a') "b"]
+  trip [S.InL (Just 'a'), S.InR "b" :: S.Sum Maybe [] Char]
+--- output
+(Sum {getSum = -1},Product {getProduct = 'a'},Dual {getDual = "d"},All {getAll = True},Any {getAny = False}) True
+(First {getFirst = Just 'a'},Last {getLast = Nothing},Alt {getAlt = Just 'x'},Ap {getAp = "ap"}) True
+(Min {getMin = 'a'},Max {getMax = 'b'},First {getFirst = 'c'},Last {getLast = 'd'},WrapMonoid {unwrapMonoid = "w"}) True
+Arg 'a' (-1) True
+ZipList {getZipList = [1,-2]} True
+Compose [Just 'a',Nothing] True
+[Pair (Just 'a') "b"] True
+[InL (Just 'a'),InR "b"] True
+=== read with the classes of functors
+module Main where
+
+import Data.Functor.Classes
+import Data.Functor.Compose
+import Data.Functor.Const
+import Data.Functor.Identity
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Ord (Down (..))
+import Data.Proxy
+import Data.Tuple (Solo (..))
+import Text.Read (readPrec, readPrec_to_S)
+
+newtype Fix f = Fix (f (Fix f))
+
+instance Show1 f => Show (Fix f) where
+  showsPrec d (Fix a) = showParen (d > 10) (showString "Fix " . showsPrec1 11 a)
+
+instance Read1 f => Read (Fix f) where
+  readsPrec d = readParen (d > 10) (\s -> [(Fix a, u) | ("Fix", t) <- lex s, (a, u) <- readsPrec1 11 t])
+
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving Show
+
+instance Read a => Read (Tree a) where readsPrec = readsPrec1
+
+instance Read1 Tree where
+  liftReadsPrec rp rl d s =
+    [(Leaf, t) | ("Leaf", t) <- lex s]
+      ++ readParen (d > 10) (\q -> [(Node l a r, w) | ("Node", t) <- lex q, (l, u) <- go t, (a, v) <- rp 11 u, (r, w) <- go v]) s
+    where go = liftReadsPrec rp rl 11
+
+main :: IO ()
+main = do
+  print (readsPrec1 0 "Just 'a' z" :: [(Maybe Char, String)])
+  print (readsPrec1 0 "Nothing" :: [(Maybe Char, String)], readsPrec1 11 "Just 'a'" :: [(Maybe Char, String)])
+  print (readsPrec1 0 "\"abc\"" :: [(String, String)], readsPrec1 0 "[1,2]" :: [([Int], String)])
+  print (readsPrec1 0 "'a' :| \"b\"" :: [(NonEmpty Char, String)])
+  print (readsPrec1 0 "('a',1)" :: [((Char, Int), String)], readsPrec1 0 "(1,2,3)" :: [((Int, Int, Int), String)])
+  print (readsPrec1 0 "(1,2,3,'d')" :: [((Int, Int, Int, Char), String)])
+  print (readsPrec2 0 "Left 1" :: [(Either Int Char, String)], readsPrec2 0 "Right 'r'" :: [(Either Int Char, String)])
+  print (readsPrec2 0 "Const 1" :: [(Const Int Char, String)], readsPrec1 0 "Identity 1" :: [(Identity Int, String)])
+  print (readsPrec1 0 "Proxy" :: [(Proxy Int, String)], readsPrec1 0 "Down 1" :: [(Down Int, String)])
+  print (readsPrec1 0 "MkSolo 1" :: [(Solo Int, String)])
+  print (readsPrec1 0 "Compose [Just 1,Nothing]" :: [(Compose [] Maybe Int, String)])
+  print (readPrec_to_S readPrec1 0 "Just 2" :: [(Maybe Int, String)])
+  print (read "Fix (Just (Fix (Just (Fix Nothing))))" :: Fix Maybe)
+  print (fst (head (readsPrec1 0 "Node (Node Leaf 1 Leaf) 2 Leaf" :: [(Tree Int, String)])))
+  print (fst (head (liftReadList readsPrec readList "[Leaf,Node Leaf 'a' Leaf]" :: [([Tree Char], String)])))
+--- output
+[(Just 'a'," z")]
+([(Nothing,"")],[])
+([("abc","")],[([1,2],"")])
+[('a' :| "b","")]
+([(('a',1),"")],[((1,2,3),"")])
+[((1,2,3,'d'),"")]
+([(Left 1,"")],[(Right 'r',"")])
+([(Const 1,"")],[(Identity 1,"")])
+([(Proxy,"")],[(Down 1,"")])
+[(MkSolo 1,"")]
+[(Compose [Just 1,Nothing],"")]
+[(Just 2,"")]
+Fix (Just (Fix (Just (Fix Nothing))))
+Node (Node Leaf 1 Leaf) 2 Leaf
+[Leaf,Node Leaf 'a' Leaf]
+=== read by parsers
+module Main where
+
+import Data.Char
+import Text.ParserCombinators.ReadP
+
+data E = Num Integer | Bin Char E E deriving Show
+
+expr, term, factor :: ReadP E
+expr = chainl1 term (Bin <$> tok (satisfy (`elem` "+-")))
+term = chainl1 factor (Bin <$> tok (satisfy (`elem` "*/")))
+factor = (Num . read <$> tok (munch1 isDigit)) +++ between (tok (char '(')) (tok (char ')')) expr
+
+tok :: ReadP a -> ReadP a
+tok p = p <* skipSpaces
+
+run :: Show a => ReadP a -> String -> IO ()
+run p = print . readP_to_S p
+
+main :: IO ()
+main = do
+  run (expr <* eof) "1 + 2*(3-4) - 5"
+  run (many (char 'a')) "aab"
+  run (string "ab" <++ string "a") "abc"
+  run (string "ab" +++ string "a") "abc"
+  run (string "x" <++ string "a") "abc"
+  run (sepBy (munch1 isAlpha) (char ',')) "a,b"
+  run (sepBy1 (munch1 isAlpha) (char ',') <* eof) "a,bc,d"
+  run (gather (string "a" >> munch isDigit)) "a12b"
+  run (option 'z' (char 'a')) "ab"
+  run (count 2 get) "abc"
+  run (manyTill get (string "--")) "ab--c--"
+  run (endBy (munch1 isDigit) (char ';') <* eof) "1;2;"
+  run (chainr1 (Num . read <$> munch1 isDigit) (Bin <$> char '^')) "1^2"
+  run (skipMany1 (char ' ') >> look) "  x"
+  run (choice [string "one", string "two"]) "two"
+  run (readS_to_P (reads :: ReadS Int)) "12 x"
+  run (between (char '<') (char '>') (many1 (satisfy (/= '>')))) "<ab>"
+  run (optional (char 'a') >> pfail :: ReadP ()) "a"
+  run (many (satisfy isDigit) <* eof) (replicate 5 '7')
+--- output
+[(Bin '-' (Bin '+' (Num 1) (Bin '*' (Num 2) (Bin '-' (Num 3) (Num 4)))) (Num 5),"")]
+[("","aab"),("a","ab"),("aa","b")]
+[("ab","c")]
+[("a","bc"),("ab","c")]
+[("a","bc")]
+[([],"a,b"),(["a"],",b"),(["a","b"],"")]
+[(["a","bc","d"],"")]
+[(("a12","12"),"b")]
+[('z',"ab"),('a',"b")]
+[("ab","c")]
+[("ab","c--")]
+[(["1","2"],"")]
+[(Num 1,"^2"),(Bin '^' (Num 1) (Num 2),"")]
+[(" x"," x"),("x","x")]
+[("two","")]
+[(12," x")]
+[("ab","")]
+[]
+[("77777","")]
+=== read by precedence
+module Main where
+
+import Control.Applicative (Alternative (..))
+import Text.Read
+import qualified Text.Read.Lex as L
+
+data E = L Int | E :+ E | E :* E | Neg E deriving (Eq, Show)
+
+instance Read E where
+  readPrec = parens (prec 10 (do { Ident "L" <- lexP; L <$> step readPrec }) <|> prec 11 (do { Ident "Neg" <- lexP; Neg <$> step readPrec }))
+    +++ prec 6 (do { a <- step readPrec; Symbol "+" <- lexP; b <- step readPrec; return (a :+ b) })
+  readListPrec = readListPrecDefault
+
+newtype Old = Old Int deriving (Eq, Show)
+instance Read Old where readsPrec d s = [(Old (n + d), t) | (n, t) <- readsPrec d s]
+
+newtype New = New Int deriving (Eq, Show)
+instance Read New where readPrec = New <$> step (step readPrec)
+
+lexes :: String -> [Lexeme]
+lexes s = case readPrec_to_S lexP 0 s of
+  [(EOF, _)] -> [EOF]
+  [(l, t)] -> l : lexes t
+  _ -> []
+
+main :: IO ()
+main = do
+  print (readEither "1 2" :: Either String Int, readEither " 1 " :: Either String Int, readMaybe "x" :: Maybe Int)
+  print (readMaybe "L 1" :: Maybe E, readMaybe "(L 1 + L 2)" :: Maybe E, readMaybe "[L 1,Neg (L 2)]" :: Maybe [E])
+  print (read "[1,2]" :: [Old], readMaybe "3" :: Maybe Old, readPrec_to_S readPrec 4 "5 x" :: [(Old, String)])
+  print (read "[1, 2]" :: [New], reads "3 y" :: [(New, String)], readsPrec 9 "3" :: [(New, String)])
+  print (lexes "foo' Bar_1 12 0x1f 1.5e-3 'a' \"s\\n\" ( , ) >>= -> .. = _x `f`")
+  print (lex " hello world", lex "\"a b\" c", lex "", lex "0x1G", lex "<= 3", lex "'a'b", lex "1.5.2", lex "\"open")
+  print (readParen False reads "((1)) x" :: [(Int, String)], readParen True reads "1" :: [(Int, String)])
+  print (readPrec_to_S (get >> look) 0 "abc", readPrec_to_S (choice [pfail, return 'c']) 0 "")
+  print (readPrec_to_S (lift L.hsLex) 0 " ab+", [n | (Number n, "") <- readPrec_to_S lexP 0 "12.50e1"])
+  print [(L.numberToInteger n, L.numberToRational n, L.numberToFixed 2 n) | s <- ["12", "0b1", "1.25", "0x10"], (Number n, "") <- readPrec_to_S lexP 0 s]
+--- output
+(Left "Prelude.read: no parse",Right 1,Nothing)
+(Just (L 1),Nothing,Just [L 1,Neg (L 2)])
+([Old 1,Old 2],Just (Old 3),[(Old 9," x")])
+([New 1,New 2],[(New 3," y")],[(New 3,"")])
+[Ident "foo'",Ident "Bar_1",Number (MkDecimal [1,2] Nothing Nothing),Number (MkNumber 16 [1,15]),Number (MkDecimal [1] (Just [5]) (Just (-3))),Char 'a',String "s\n",Punc "(",Punc ",",Punc ")",Symbol ">>=",Punc "->",Punc "..",Punc "=",Ident "_x",Punc "`",Ident "f",Punc "`",EOF]
+([("hello"," world")],[("\"a b\""," c")],[("","")],[("0x1","G")],[("<="," 3")],[("'a'","b")],[("1.5",".2")],[])
+([(1," x"),(1," x"),(1," x")],[])
+([("bc","bc")],[('c',"")])
+([("ab","+")],[MkDecimal [1,2] (Just [5,0]) (Just 1)])
+[(Just 12,12 % 1,Just (12,0)),(Nothing,5 % 4,Just (1,25)),(Just 16,16 % 1,Just (16,0))]
+=== read of deriving newtype
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+module Main where
+
+newtype A = A Int deriving stock (Show) deriving newtype (Read)
+newtype B = B Char deriving stock (Show) deriving newtype (Read)
+newtype C a = C { unC :: a } deriving stock (Show, Read)
+
+main :: IO ()
+main = do
+  print (read "3" :: A, read "[1,2]" :: [A], reads "A 3" :: [(A, String)])
+  print (read "\"abc\"" :: [B])
+  print (read "C {unC = 1}" :: C Int, reads "C 1" :: [(C Int, String)])
+--- output
+(A 3,[A 1,A 2],[])
+[B 'a',B 'b',B 'c']
+(C {unC = 1},[])
+=== read of texts
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy as BL
+import qualified Data.ByteString.Short as BS
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+
+main :: IO ()
+main = do
+  print (read "\"abc\"" :: B.ByteString, read " (\"abc\")" :: BL.ByteString, read "\"abc\"" :: BS.ShortByteString)
+  print (read "\"a\\1234\"" :: T.Text, reads "\"b\" c" :: [(TL.Text, String)])
+  print (read "[\"a\",\"b\"]" :: [T.Text], read "Just \"c\"" :: Maybe T.Text)
+--- output
+("abc","abc","abc")
+("a\1234",[("b"," c")])
+(["a","b"],Just "c")
