@@ -937,6 +937,8 @@ pub(super) fn infer_vreg_types_impl(
     // rounds are those of a pass over all functions.
     let mut pending: BTreeSet<usize> = (0..program.funcs.len()).collect();
     let mut stale_calls: BTreeSet<usize> = (0..fn_count).collect();
+    // The functions that return a `HeapPtr` that is never a thunk.
+    let mut returns_evaluated = BitSet::with_bits(fn_count);
     let max_iters = program.funcs.len() * 2 + 4;
     for _ in 0..max_iters {
         let mut changed = false;
@@ -956,10 +958,11 @@ pub(super) fn infer_vreg_types_impl(
                 }
             }
             let input = func.vreg_types.clone();
-            infer_func_vreg_types(
+            let thunk_origins = infer_func_vreg_types(
                 func,
                 &fn_syms,
                 &func_ret_types,
+                &returns_evaluated,
                 use_ctor_layout.then_some(&ctor_layouts[fi]),
                 alloc_ctor_fields,
             );
@@ -970,8 +973,9 @@ pub(super) fn infer_vreg_types_impl(
                 stale_calls.extend(&flow.callees[fi]);
             }
 
+            let mut return_changed = false;
+            let reachable = &reachable_per_func[fi];
             if !func.is_pub && func.ret_type == ValType::Unknown {
-                let reachable = &reachable_per_func[fi];
                 let mut ret_acc: Option<ValType> = None;
                 for (bi, bb) in func.blocks.iter().enumerate() {
                     if !reachable[bi] {
@@ -1020,13 +1024,38 @@ pub(super) fn infer_vreg_types_impl(
                     && func_ret_types[fid] != inferred_ret
                 {
                     func_ret_types[fid] = inferred_ret;
-                    changed = true;
-                    for &reader in &flow.return_readers[fid] {
-                        if reader > fi {
-                            pending.insert(reader);
-                        } else {
-                            next_round.insert(reader);
+                    return_changed = true;
+                }
+            }
+            if func_ret_types[fid] == ValType::HeapPtr
+                && !returns_evaluated.contains(fid)
+                && func.blocks.iter().zip(reachable).all(|(bb, &reachable)| {
+                    !reachable
+                        || match &bb.term {
+                            SsaTerm::Return { val } => {
+                                thunk_origins.get(*val) == Some(&ValOrigin::NonTarget)
+                            }
+                            SsaTerm::TailCall { func: callee, .. } => {
+                                callee == &func.name
+                                    || fn_syms
+                                        .get(callee)
+                                        .is_some_and(|id| returns_evaluated.contains(id.as_usize()))
+                            }
+                            SsaTerm::TailApplyClosure { .. } => false,
+                            _ => true,
                         }
+                })
+            {
+                returns_evaluated.insert(fid);
+                return_changed = true;
+            }
+            if return_changed {
+                changed = true;
+                for &reader in &flow.return_readers[fid] {
+                    if reader > fi {
+                        pending.insert(reader);
+                    } else {
+                        next_round.insert(reader);
                     }
                 }
             }
@@ -1224,6 +1253,7 @@ impl TypeFlow {
 pub(super) enum ValOrigin {
     None,
     One(usize),
+    /// Not a thunk or a closure of a known function. For thunks: already evaluated.
     NonTarget,
     Mixed,
 }
@@ -1253,6 +1283,16 @@ pub(super) fn join_val_type(cur: Option<ValType>, incoming: Option<ValType>) -> 
     }
 }
 
+fn join_origin(origins: &mut [ValOrigin], reg: VReg, incoming: ValOrigin) -> bool {
+    let Some(slot) = origins.get_mut(reg) else {
+        return false;
+    };
+    let next = ValOrigin::join(*slot, incoming);
+    let changed = next != *slot;
+    *slot = next;
+    changed
+}
+
 pub(super) fn update_vreg_type(
     types: &mut [Option<ValType>],
     reg: VReg,
@@ -1270,13 +1310,16 @@ pub(super) fn update_vreg_type(
     }
 }
 
+/// Infers the types of the registers of `func`, and returns which thunk each may hold.
+/// `returns_evaluated` has the functions that never return a thunk.
 pub(super) fn infer_func_vreg_types(
     func: &mut SsaFunc,
     fn_syms: &SymTable,
     func_ret_types: &[ValType],
+    returns_evaluated: &BitSet,
     ctor_layout: Option<&CtorFieldLayoutMap>,
     alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
-) {
+) -> Vec<ValOrigin> {
     let n = func.num_vregs;
     let mut types: Vec<Option<ValType>> = vec![None; n];
     let mut thunk_origins: Vec<ValOrigin> = vec![ValOrigin::None; n];
@@ -1507,10 +1550,16 @@ pub(super) fn infer_func_vreg_types(
                                 | ValType::SmallInt),
                             ) => Some(ty),
                             Some(_) | None => match thunk_origins.get(*src).copied() {
-                                Some(ValOrigin::NonTarget) => Some(ValType::HeapPtr),
+                                // Forcing an evaluated value gives the value itself.
+                                Some(ValOrigin::NonTarget) => types.get(*src).copied().flatten(),
                                 Some(ValOrigin::One(fid)) => {
                                     let rt = func_ret_types[fid];
-                                    if is_raw_val_type(rt) {
+                                    // `Force` also evaluates a thunk that the thunk returns, and
+                                    // the type of that thunk says nothing about its value.
+                                    if is_raw_val_type(rt)
+                                        || (rt == ValType::HeapPtr
+                                            && !returns_evaluated.contains(fid))
+                                    {
                                         Some(ValType::Unknown)
                                     } else {
                                         Some(rt)
@@ -1520,6 +1569,7 @@ pub(super) fn infer_func_vreg_types(
                             },
                         };
                         changed |= update_vreg_type(&mut types, *dst, incoming);
+                        changed |= join_origin(&mut thunk_origins, *dst, ValOrigin::NonTarget);
                     }
                     SsaInst::Builtin { dst, name, args } => {
                         let ty = match name.as_str() {
@@ -1537,6 +1587,15 @@ pub(super) fn infer_func_vreg_types(
                             .get(callee)
                             .map_or(ValType::Unknown, |id| func_ret_types[id.as_usize()]);
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                        let evaluated = fn_syms
+                            .get(callee)
+                            .is_some_and(|id| returns_evaluated.contains(id.as_usize()));
+                        let origin = if evaluated {
+                            ValOrigin::NonTarget
+                        } else {
+                            ValOrigin::Mixed
+                        };
+                        changed |= join_origin(&mut thunk_origins, *dst, origin);
                     }
                     SsaInst::LoadField { dst, src, index } => {
                         let ty = if let Some(layout) = ctor_layout {
@@ -1777,6 +1836,7 @@ pub(super) fn infer_func_vreg_types(
         .into_iter()
         .map(|t| t.unwrap_or(ValType::Unknown))
         .collect();
+    thunk_origins
 }
 
 #[cfg(test)]
@@ -1840,5 +1900,116 @@ mod tests {
             assert_eq!(f.vreg_types[0], ValType::Scalar, "{}", f.name);
             assert_eq!(f.ret_type, ValType::Scalar, "{}", f.name);
         }
+    }
+
+    /// A function without parameters that is one block.
+    fn thunk_code(name: &str, insts: Vec<SsaInst>, val: VReg, num_vregs: usize) -> SsaFunc {
+        SsaFunc {
+            name: name.to_owned(),
+            is_pub: false,
+            params: Vec::new(),
+            borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            returns_bounce: false,
+            step_func: None,
+            blocks: vec![SsaBlock {
+                id: 0,
+                params: Vec::new(),
+                insts,
+                term: SsaTerm::Return { val },
+            }],
+            num_vregs,
+            vreg_types: vec![ValType::Unknown; num_vregs],
+            ret_type: ValType::Unknown,
+            purity: Purity::TotalPure,
+        }
+    }
+
+    /// The type of `Force` on a thunk of `outer`, whose code calls the function `result`.
+    fn forced_type(result: SsaFunc, rest: Vec<SsaFunc>) -> ValType {
+        let start = thunk_code(
+            "start",
+            vec![
+                SsaInst::AllocThunk {
+                    dst: 0,
+                    func: "outer".to_owned(),
+                    captures: Vec::new(),
+                    result_traced: true,
+                },
+                SsaInst::Force { dst: 1, src: 0 },
+            ],
+            1,
+            2,
+        );
+        let outer = thunk_code(
+            "outer",
+            vec![SsaInst::Call {
+                dst: 0,
+                func: result.name.clone(),
+                args: Vec::new(),
+            }],
+            0,
+            1,
+        );
+        let mut funcs = vec![start, outer, result];
+        funcs.extend(rest);
+        let mut program = SsaProgram {
+            closure_cycles: Default::default(),
+            funcs,
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+            reachable_ctors: None,
+            origins: Vec::new(),
+            thunk_origins: BTreeMap::new(),
+            cafs: Vec::new(),
+        };
+        // The second run starts with the return types that the first one found.
+        infer_vreg_types(&mut program, &mut OptimizationStats::default());
+        let first = program.funcs[0].vreg_types[1];
+        infer_vreg_types(&mut program, &mut OptimizationStats::default());
+        assert_eq!(program.funcs[0].vreg_types[1], first);
+        assert_eq!(program.funcs[1].ret_type, ValType::HeapPtr);
+        first
+    }
+
+    /// `Force` evaluates the thunk that a thunk returns, which can give an immediate value.
+    #[test]
+    fn forcing_a_thunk_that_returns_a_thunk_has_an_unknown_type() {
+        let returns_thunk = thunk_code(
+            "result",
+            vec![SsaInst::AllocThunk {
+                dst: 0,
+                func: "value".to_owned(),
+                captures: Vec::new(),
+                result_traced: true,
+            }],
+            0,
+            1,
+        );
+        let value = thunk_code(
+            "value",
+            vec![SsaInst::ConstTaggedInt {
+                dst: 0,
+                raw_bits: 195,
+            }],
+            0,
+            1,
+        );
+        assert_eq!(forced_type(returns_thunk, vec![value]), ValType::Unknown);
+    }
+
+    /// A thunk whose code returns an evaluated heap value keeps the type (ADR 0149).
+    #[test]
+    fn forcing_a_thunk_that_returns_a_string_gives_a_pointer() {
+        let returns_string = thunk_code(
+            "result",
+            vec![SsaInst::ConstStr {
+                dst: 0,
+                text: "a".to_owned(),
+            }],
+            0,
+            1,
+        );
+        assert_eq!(forced_type(returns_string, Vec::new()), ValType::HeapPtr);
     }
 }
