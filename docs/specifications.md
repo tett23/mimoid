@@ -30,6 +30,17 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 [src/frontend_ir.rs](../src/frontend_ir.rs) は、言語非依存の入力契約 `mcore-ir`（`FrontendCoreModule`）を決定論的バイナリ形式（マジック `b"MCOR"`、`version = 1` または `2`、`v1` は `flags = 0`、`v2` は `MCORE_BIN_FLAG_HOST_EFFECTS`、`MCORE_BIN_FLAG_BIGINT_LITS`、`MCORE_BIN_FLAG_LETREC`、`MCORE_BIN_FLAG_EXT_V2`、`MCORE_BIN_FLAG_MUT_EXC_V2`、および `MCORE_BIN_FLAG_UNIQUE_V2` の論理和、LEB128、ZigZag `i64`、重複排除 UTF-8 文字列テーブル、式ネスト深度上限 `4096`）または Rust クレート直接構築（`FrontendHostEffect`、`FrontendValType`、`FrontendRecBinding`、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を再エクスポート）として受理し、`validate` による前段検証および `erased_params` 非参照検証のうえ内部表現 `CoreProgram` へ変換する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)）。
 `v2` では `FrontendValType::HostOpaque`（タグ `4`）、`FrontendValType::Float64`（タグ `5`）、および `FrontendValType::Bytes`（タグ `6`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、65536 ワード上限（`MAX_EXACT_INT_WORDS = 65_536`、絶対値 `2^4194304` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、行多相レコード式 `FrontendExpr::RecordMake`（タグ `30`）、`RecordGet`（タグ `31`）、`RecordSet`（タグ `32`）、ホスト呼び出し式 `FrontendExpr::HostCall`（タグ `33`、`MCORE_BIN_FLAG_HOST_CALL_V2 = 0x0080`）、`FrontendFunc::unique_params`（`MCORE_BIN_FLAG_UNIQUE_V2 = 0x0020`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）、ならびに `SmallInt` 表現プリミティブ（`ExactIsSmall`、`ExactSmallVal`、`ExactFromSmall`、タグ `59..=61`、`MCORE_BIN_FLAG_BIGINT_LITS` を設定）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` と `unique_params` と `HostCall` を使わないモジュールを自動で `v1` として書き出す（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)、[ADR 0091](adr/0091-mcore-ir-records-erasure-and-uniqueness.md)、[ADR 0144](adr/0144-separate-host-call-from-algebraic-effects.md)）。
+`validate` は、直接の呼び出しと閉包の数も調べる（[ADR 0294](adr/0294-check-argument-counts-of-direct-calls.md)）。
+
+| 式 | 誤りになる条件 | 文面 |
+| --- | --- | --- |
+| `App` | 引数の数が、呼ぶ関数の引数の数と違う | `func '<呼ぶ側>' calls '<呼ぶ先>' with <数> argument(s), but it takes <数>` |
+| `Closure` | 捕まえる値の数が、指す関数の引数の数より多い | `func '<呼ぶ側>' captures <数> value(s) for '<呼ぶ先>', but it takes <数>` |
+
+消される引数（`erased_params`）も数に入れる。
+モジュールに無い関数への `App` と、`CallClosure` は調べない。
+`validate_structural` は、ほかのモジュールの関数の引数の数が分からないので、この二つを調べない。
+
 範囲外の添字の扱いは、全てのバックエンドで同じである。負の添字と長さ以上の添字に対し、読みは `ArrayGet` と `BytesGetU32` が `0`、`BytesGet` と `StrByteAt` が `-1` を返し、書きの `ArraySet`、`BytesSet`、`BytesSetU32` は何もしない。`BytesCopy` と `BytesFill` は、範囲の一部でも配列の外に出れば何も書かない。`BytesGetU32` と `BytesSetU32` の添字は 4 バイトの語の番号で、語の全体が配列に収まらなければ範囲外とする。`StrSlice` は、範囲を文字列の長さに丸める（[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）。
 
 新しい配列とバイト列の長さは、値の長さの欄と割り当ての引数で表せる範囲に限る（[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
