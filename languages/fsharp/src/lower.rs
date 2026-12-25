@@ -451,9 +451,10 @@ pub fn compile_fsharp_library(
     }
     let mut needed_chunks: BTreeSet<&'static str> = BTreeSet::new();
     for sym in &queue {
-        let prefix = sym.split("__").next().unwrap_or("");
         for chunk in CORE_CHUNKS {
-            if prefix == chunk {
+            // The name of the module `__CoreList` starts with the separator itself.
+            let rest = sym.strip_prefix(chunk);
+            if rest.is_some_and(|rest| rest.starts_with("__")) {
                 needed_chunks.insert(chunk);
             }
         }
