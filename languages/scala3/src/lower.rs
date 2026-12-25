@@ -931,6 +931,17 @@ fn value_in_parens(item: &CstNode) -> Result<&CstNode, &CstNode> {
         .ok_or(item)
 }
 
+/// The first named argument (`f(a = 1)`) of a call. The grammar reads it as an assignment.
+fn named_argument(args: &CstNode) -> Option<&CstNode> {
+    args.child_rules("ExprInParens").into_iter().find(|item| {
+        item.child_rule("Expr")
+            .and_then(|e| e.child_rule("Expr1"))
+            .is_some_and(|e| {
+                e.child_rule("PostfixExpr").is_some() && e.child_rule("Body").is_some()
+            })
+    })
+}
+
 /// The class of `C.this`.
 fn qualified_this(sr: &CstNode) -> Option<String> {
     let text = sr.collect_text();
@@ -3629,6 +3640,22 @@ impl LowerCtx {
             }
         }
         None
+    }
+
+    /// The exception of the embedded library that `parts` names without an import.
+    fn library_exception(&self, parts: &[String]) -> Option<String> {
+        let [name] = parts else {
+            return None;
+        };
+        let class = self.resolve_class_by_parts(&["scala".to_owned(), name.clone()])?;
+        self.is_library_exception(&class).then_some(class)
+    }
+
+    fn is_library_exception(&self, class: &str) -> bool {
+        class.starts_with("scala__")
+            && linearized_ancestors(class, &self.class_metas)
+                .iter()
+                .any(|c| c == "scala__Throwable")
     }
 
     fn resolve_type_class_sym(&self, ty_node: &CstNode) -> Option<String> {
@@ -6676,17 +6703,22 @@ impl LowerCtx {
                     .map(|p| p.trim().to_owned())
                     .filter(|s| !s.is_empty())
                     .collect();
-                if let Some(csym) = self.resolve_class_by_parts(&ty_parts)
+                if let Some(csym) = self
+                    .resolve_class_by_parts(&ty_parts)
+                    .or_else(|| self.library_exception(&ty_parts))
                     && let Some(meta) = self.class_metas.get(&csym)
                     && meta.emits_class_runtime()
                 {
-                    return Ok(TypedExpr::inst(
-                        app(
-                            format!("{csym}__new"),
-                            args.into_iter().map(|a| a.expr).collect(),
-                        ),
-                        csym,
-                    ));
+                    let mut args: Vec<_> = args.into_iter().map(|a| a.expr).collect();
+                    if self.is_library_exception(&csym) {
+                        if args.is_empty() {
+                            args.push(int(0)); // default: the message `null`
+                        } else if args.len() > 1 {
+                            // The cause.
+                            return self.reject_expr(nb);
+                        }
+                    }
+                    return Ok(TypedExpr::inst(app(format!("{csym}__new"), args), csym));
                 }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
                     return Ok(TypedExpr::inst(
@@ -8042,6 +8074,9 @@ impl LowerCtx {
         let Some(eip) = pa.child_rule("ExprsInParens") else {
             return Ok(Vec::new());
         };
+        if let Some(item) = named_argument(eip) {
+            return Ok(vec![self.reject_expr(item)?]);
+        }
         let mut out = Vec::new();
         for (idx, item) in eip.child_rules("ExprInParens").into_iter().enumerate() {
             let exp_ty = expected_tys.get(idx);
@@ -8214,6 +8249,9 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<Vec<TypedExpr>, String> {
         if let Some(eip) = pa.child_rule("ExprsInParens") {
+            if let Some(item) = named_argument(eip) {
+                return Ok(vec![self.reject_expr(item)?]);
+            }
             return self.extract_expr_in_parens_items(eip, env, scope);
         }
         Ok(Vec::new())
