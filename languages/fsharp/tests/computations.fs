@@ -37,6 +37,12 @@ let withStatement () =
     yield! [ 2; 3 ]
     yield 4 ]
 
+let implicitStatement () =
+  [ printfn "implicit"
+    7
+    printfn "again"
+    8 ]
+
 let half n =
   maybe {
     if n % 2 = 0 then
@@ -67,6 +73,7 @@ let main _ =
   show (withoutYield 1)
   show (withoutYield 5)
   show (withStatement ())
+  show (implicitStatement ())
   show [ for x in [| 4; 5 |] -> x ]
   show [ for c in "ab" -> int c ]
   show (List.ofSeq (seq { 1 .. 3 }))

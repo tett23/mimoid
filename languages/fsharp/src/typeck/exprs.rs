@@ -2008,6 +2008,27 @@ impl Infer<'_> {
         result
     }
 
+    /// An expression among items without `yield`: a statement when its type is `unit`, whatever
+    /// the type `item` of the items is, and an item otherwise.
+    fn implicit_item(&mut self, e: &CstNode, item: &Ty) {
+        let core = core_of(e);
+        let is_first = self.is_unsolved(item);
+        let expected = if is_first {
+            Expected::Nothing
+        } else {
+            Expected::Want(item)
+        };
+        let mut ty = self.core(core, expected);
+        if self.s.shallow(&ty) != Ty::con(UNIT) {
+            if is_first {
+                self.same(e, item, &ty);
+            } else {
+                ty = self.convert(core, item, &ty);
+            }
+        }
+        self.record(e, &ty);
+    }
+
     fn plain_item(&mut self, e: &CstNode, sink: &Sink) -> Ty {
         match sink {
             Sink::Items {
@@ -2021,7 +2042,7 @@ impl Infer<'_> {
                     let t = self.item_of(e, &t);
                     self.same(e, &item, &t);
                 } else {
-                    self.first_want(e, &item);
+                    self.implicit_item(e, &item);
                 }
                 Ty::con(UNIT)
             }
