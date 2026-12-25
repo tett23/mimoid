@@ -136,6 +136,7 @@ Perceus が数える型は、ヒープの構築子が解放するフィールド
 `SmallInt` の値は、末尾呼び出しを普通の呼び出しに開く理由にしない。
 公開でない関数への `TailCall` では、呼び出し先が `SmallInt` の引数の所有を受けとる。
 公開の関数は `SmallInt` の引数を借用し、クロージャはすべての引数を借用する。
+一つの呼び出しが、同じ値を借用の引数と所有の引数の両方に渡すときは、呼び出し元が `Dup` で参照を一つ残し、呼び出しの後に解放する（[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 これらを末尾で呼ぶときに渡した `SmallInt` は解放されず、63 ビットに収まらない値は、渡すたびに箱一つ分が漏れる（[ADR 0174](adr/0174-keep-local-constructor-fields-alive.md)）。
 
 局所の構築子（`is_local: true`）は、フィールドの所有を次のように扱う。

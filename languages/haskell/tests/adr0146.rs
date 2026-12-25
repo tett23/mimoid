@@ -602,3 +602,38 @@ main = do
     );
     assert_e2e_wasm_and_native(&mods, "0\n2.0\n3\n");
 }
+
+/// The loop replaces `j` and reads `i` after it, and the call passes one delayed value as both.
+const PASSED_TWICE: &str = r#"module Main where
+import Data.Bits ((.&.))
+import Data.IORef
+
+data It = It !Int
+
+rev :: Int -> Int -> It
+rev off i = revA off (off + i)
+
+revA :: Int -> Int -> It
+revA a i = go i
+  where
+    go j
+      | j .&. 7 /= a = go (j - 1)
+      | otherwise = It (j - i - 1)
+
+main :: IO ()
+main = do
+  r <- newIORef 3
+  o <- readIORef r
+  case rev o 9 of It n -> print n
+"#;
+
+#[test]
+fn adr0146_i1_i2_value_passed_twice_outlives_the_loop() {
+    assert_e2e_wasm_and_native(&compile_hs(PASSED_TWICE), "-2\n");
+}
+
+#[test]
+fn adr0146_i1_i2_value_passed_twice_outlives_the_native_loop() {
+    let mods = compile_hs(PASSED_TWICE);
+    run_native_exe_with_mode(&mods[0], ConcurrencyMode::SingleThread, "-2\n");
+}
