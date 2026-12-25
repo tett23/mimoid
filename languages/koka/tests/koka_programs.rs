@@ -19,3 +19,21 @@ fn arguments_are_computed_in_the_order_of_koka() {
         include_str!("koka_programs/order.out"),
     );
 }
+
+/// `kk_string_last_index_of1` (ADR 0058).
+#[test]
+fn find_last_finds_the_last_place() {
+    assert_prints(
+        include_str!("koka_programs/find-last.kk"),
+        include_str!("koka_programs/find-last.out"),
+    );
+}
+
+/// The functions of `std/os/path` that do not ask the system (ADR 0058).
+#[test]
+fn paths_are_taken_apart_and_combined() {
+    assert_prints(
+        include_str!("koka_programs/path.kk"),
+        include_str!("koka_programs/path.out"),
+    );
+}
