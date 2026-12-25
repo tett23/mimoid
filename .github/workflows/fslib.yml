@@ -1,0 +1,170 @@
+# Temporary: compile the 2,307 files of the twenty F# libraries (languages/fsharp/popular-libs.tsv,
+# pinned commits) with the compiler before (BASE) and after (the pushed commit) PR 287.
+# Push it on a branch fslib/**. Do not merge it.
+name: FSharp libraries before and after
+on:
+  push:
+    branches: ['fslib/**']
+permissions:
+  contents: read
+env:
+  BASE: 45a003ecdd0b7e488303588e330093b0d14d171a
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Build both compilers
+        shell: bash
+        run: |
+          export LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179"
+          out="$RUNNER_TEMP/out"; mkdir -p "$out/lib"
+          cp -L -R "$LIBPEGHS_DIR/lib/shared/." "$out/lib/"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          for v in base head; do
+            case $v in base) dir="$RUNNER_TEMP/base" ;; head) dir="$PWD" ;; esac
+            (cd "$dir/languages/fsharp" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$v" cargo +stable build --release --locked --bin mimoid-fsharp)
+            cp "$RUNNER_TEMP/target-$v/release/mimoid-fsharp" "$out/$v"
+          done
+      - name: Fetch the libraries
+        shell: bash
+        run: |
+          bash scripts/fetch-popular-libs.sh --mode full fsharp
+          lang=fsharp
+          eval "$(sed -n '/^list_lib_sources() {/,/^}/p' scripts/run-popular-libs.sh)"
+          cd languages/fsharp/.popular-libs
+          for d in *; do list_lib_sources "$PWD/$d" "${d/__//}" | sed "s|^|$d/|"; done > "$RUNNER_TEMP/out/files"
+          wc -l < "$RUNNER_TEMP/out/files"
+          test "$(wc -l < "$RUNNER_TEMP/out/files")" -ge 2307
+          tar cf "$RUNNER_TEMP/out/libs.tar" -T "$RUNNER_TEMP/out/files"
+          cd "$RUNNER_TEMP" && tar czf in.tgz out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: in
+          path: ${{ runner.temp }}/in.tgz
+          retention-days: 3
+
+  compile:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: in
+      - name: Compile each file alone
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          tar xzf in.tgz && mkdir libs && tar xf out/libs.tar -C libs
+          cat > run.py <<'PY'
+          import os, subprocess, tempfile, threading, time
+          from concurrent.futures import ThreadPoolExecutor
+          top = os.getcwd(); shard = os.environ['SHARD']
+          files = open('out/files').read().splitlines()[int(shard)::8]
+          env = dict(os.environ, LD_LIBRARY_PATH=top + '/out/lib')
+          lock = threading.Lock(); out = open(f'result-{shard}.tsv', 'w')
+          def one(f):
+              for v in ('base', 'head'):
+                  with tempfile.TemporaryDirectory() as d:
+                      t = time.time()
+                      try:
+                          # At most 6 GB of writable private memory for each compiler, three at a time.
+                          r = subprocess.run(['prlimit', '--data=6442450944', top + '/out/' + v, f, '--emit', 'mcor', '-o', d + '/o'],
+                                             cwd=top + '/libs', env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
+                          code, err = str(r.returncode), r.stderr.decode(errors='replace')
+                      except subprocess.TimeoutExpired:
+                          code, err = 'timeout', ''
+                      t = time.time() - t
+                  err = ' | '.join(l.strip() for l in err.replace('\t', ' ').splitlines() if l.strip())[:800]
+                  with lock:
+                      out.write('\t'.join([v, f, code, f'{t:.3f}', err]) + '\n'); out.flush()
+          with ThreadPoolExecutor(3) as p: list(p.map(one, files))
+          PY
+          chmod +x out/base out/head
+          python3 -I run.py
+          wc -l result-*.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: result-${{ matrix.shard }}
+          path: result-*.tsv
+
+  summary:
+    needs: compile
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - name: Compare
+        shell: bash
+        run: |
+          tar xzf in.tgz && mkdir libs && tar xf out/libs.tar -C libs
+          cat > sum.py <<'PY'
+          import collections, glob, re
+          C = collections.Counter
+          rows = {'base': {}, 'head': {}}
+          for p in glob.glob('result-*.tsv'):
+              for l in open(p):
+                  v, f, code, t, err = l.rstrip('\n').split('\t')
+                  rows[v][f] = (code, float(t), err)
+          b, h = rows['base'], rows['head']
+          both = [f for f in b if f in h]
+          for v in rows:
+              print('RESULT', v, 'files', len(rows[v]), 'codes', dict(C(r[0] for r in rows[v].values())), f'{sum(r[1] for r in rows[v].values()):.1f} s')
+          ok2 = [f for f in both if b[f][0] == h[f][0] == '0']
+          print('RESULT ok in both', len(ok2), f'base {sum(b[f][1] for f in ok2):.1f} s, head {sum(h[f][1] for f in ok2):.1f} s')
+          slow = sorted(both, key=lambda f: b[f][1] - h[f][1])[:10]
+          for f in slow: print('RESULT slower', f'{b[f][1]:.2f} -> {h[f][1]:.2f} s', f)
+          where = re.compile(r'^(?:fsharp: )?(\S.*?\.fs):(\d+):(\d+): ')
+          def text(e): return where.sub('', e)
+          def kind(e): return re.sub(r'\b\d+\b', 'N', re.sub(r'`[^`]*`|\'[^\']*\'', '`_`', text(e)))
+          def source(e):
+              m = where.match(e)
+              try: return open('libs/' + m[1], encoding='utf-8-sig').read().splitlines()[int(m[2]) - 1].strip()[:160]
+              except Exception: return ''
+          def show(title, fs, rs, limit):
+              print(f'RESULT == {title}: {len(fs)}')
+              for name, key in (('kind', kind), ('message', text)):
+                  c = C(key(rs[f][2])[:300] or rs[f][0] for f in fs)
+                  for k, n in c.most_common(limit):
+                      print(f'RESULT {name} {n}\t{k}')
+                      if name == 'message':
+                          for f in [f for f in fs if (key(rs[f][2])[:300] or rs[f][0]) == k][:3]:
+                              m = where.match(rs[f][2])
+                              print('RESULT     ', f + (f':{m[2]}:{m[3]}' if m else ''), '|', source(rs[f][2]))
+          lost = sorted(f for f in both if b[f][0] == '0' and h[f][0] != '0')
+          show('compiles only before', lost, h, 80)
+          show('compiles only after', sorted(f for f in both if b[f][0] != '0' and h[f][0] == '0'), b, 20)
+          show('fails in both with another message', sorted(f for f in both if b[f][0] != '0' != h[f][0] and b[f][2] != h[f][2]), h, 60)
+          show('stopped by a signal, a panic or the time after', sorted(f for f in h if h[f][0] not in ('0', '1')), h, 20)
+          PY
+          python3 -I sum.py | tee summary.txt
+          cat result-*.tsv > all.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: summary
+          path: |
+            summary.txt
+            all.tsv
