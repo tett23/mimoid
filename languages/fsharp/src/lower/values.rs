@@ -195,8 +195,12 @@ impl LowerCtx {
     }
 
     fn call_all(&self, functions: &[String], last: FrontendExpr) -> FrontendExpr {
-        functions.iter().enumerate().rev().fold(last, |rest, (i, f)| {
-            let_in(format!("_step_{i}"), app(f, Vec::new()), rest)
-        })
+        functions
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(last, |rest, (i, f)| {
+                let_in(format!("_step_{i}"), app(f, Vec::new()), rest)
+            })
     }
 }
