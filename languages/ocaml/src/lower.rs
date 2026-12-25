@@ -16,7 +16,7 @@ use crate::printf::{self, Conversion, ConversionKind, FormatPart, Padding, Preci
 use crate::stdlib;
 use mimoid::frontend_ir::{
     CafDecl, CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc,
-    FrontendHandler, FrontendRecBinding, HandlerKind, PrimOp,
+    FrontendHandler, FrontendRecBinding, HandlerKind, OriginId, PrimOp, RuntimeOrigin,
 };
 use mimoid_lang_common::ast_kit::{
     FieldPat, FieldRef, Pat, PatArm, collect_free_vars, compile_pat_arms_or, read_field,
@@ -27,11 +27,12 @@ use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
-    if_else, int, let_in, let_rec, make_con, make_module, perform, prim, resume_expr, rt_putstr,
-    simple_fn, str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit, unsupported,
-    var, while_loop,
+    if_else, int, let_in, make_con, make_module, perform, prim, resume_expr, rt_putstr, simple_fn,
+    str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
+    while_loop,
 };
 use mimoid_lang_common::labels::{LabelType, ParamLabel};
+use mimoid_lang_common::lazy_value::{self, RecValues};
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, derived_symbol,
     generated_symbol, qualified_symbol,
@@ -48,6 +49,11 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 const OCAML_GRAMMAR: &str = include_str!("../grammar/OCaml.hpeg");
 const OCAML_TRIVIA: &[&str] = &["Ws", "Comment", "LineDirective", "Shebang"];
+
+/// The thunk of a lazy value, whose module has [`LAZY_CYCLE_MESSAGE`] as its only origin.
+const LAZY_CYCLE: CycleMode = CycleMode::BlackholeAt(OriginId(0));
+const LAZY_CYCLE_MESSAGE: &str =
+    "ocaml: a lazy value needs its own value (CamlinternalLazy.Undefined)\n";
 
 const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
@@ -1249,6 +1255,7 @@ pub(crate) fn builtin_ctors() -> CtorRegistry {
         mimoid_lang_common::ir::ctor_hash("_Bigarray"),
         7,
     );
+    lazy_value::register(&mut ctors);
     ctors
 }
 
@@ -2419,6 +2426,23 @@ impl LowerCtx {
             .into_iter()
             .map(|func| CafDecl { func, origin: None })
             .collect();
+        let mut is_lazy = false;
+        for f in &m.funcs {
+            for_each_expr(&f.body, &mut |e| {
+                is_lazy |= match e {
+                    FrontendExpr::LetThunk { cycle_mode, .. } => *cycle_mode == LAZY_CYCLE,
+                    FrontendExpr::LetRec { bindings, .. } => {
+                        bindings.iter().any(|b| b.cycle_mode == LAZY_CYCLE)
+                    }
+                    _ => false,
+                };
+            });
+        }
+        if is_lazy {
+            m.origins = vec![RuntimeOrigin {
+                cyclic_message: LAZY_CYCLE_MESSAGE.to_owned(),
+            }];
+        }
         m
     }
 
@@ -3672,6 +3696,11 @@ impl LowerCtx {
             if let Some(sb) = sb
                 && count_strict_arity(sb) > 0
             {
+                if let Some(body) = self.lazy_function(&clean_val_ident(vi)) {
+                    self.funcs
+                        .push(simple_fn(sym, true, vec!["x".to_owned()], body));
+                    continue;
+                }
                 self.lower_top_function(b, sb, sym, is_rec)?;
                 continue;
             }
@@ -3711,6 +3740,25 @@ impl LowerCtx {
             self.push_value(sym, res.expr);
         }
         self.lower_cyclic_values(&cyclic)
+    }
+
+    /// The body of the function `name x` of the module `Lazy`. The source of the module reads and
+    /// writes the headers of values, so these functions are made here (ADR 0298).
+    fn lazy_function(&mut self, name: &str) -> Option<FrontendExpr> {
+        if !stdlib::is_library_index(self.input_index) || self.module_path.0 != ["Lazy"] {
+            return None;
+        }
+        let f = &mut self.fresh;
+        Some(match name {
+            "force_val" => lazy_value::force_keeping_errors(f, var("x")),
+            "from_fun" => {
+                let value = call_closure(var("x"), vec![unit()]);
+                lazy_value::delay_keeping_errors(f, LAZY_CYCLE, value)
+            }
+            "from_val" => lazy_value::from_value(var("x")),
+            "is_val" => lazy_value::is_known(f, var("x")),
+            _ => return None,
+        })
     }
 
     /// `let f x = e`, `let f = function ..` or `let f x = function ..`.
@@ -3778,15 +3826,15 @@ impl LowerCtx {
             vars.push(v);
         }
         let scope: BTreeSet<String> = vars.iter().cloned().collect();
-        let mut bindings = Vec::with_capacity(values.len());
+        let mut group = RecValues::new(vars.iter().cloned());
         for ((_, _, se), v) in values.iter().zip(&vars) {
             let rhs = self.lower_seq_expr(se, &env, &scope)?;
-            bindings.push((v.clone(), CycleMode::Blackhole, rhs.expr));
+            group.add(&mut self.fresh, v.clone(), rhs.expr);
         }
         let syms: Vec<String> = values.iter().map(|(_, sym, _)| sym.clone()).collect();
         let all = self.tuple_of(vars.iter().map(var).collect());
         if !syms.is_empty() {
-            self.push_values_from(syms, let_rec(bindings, all));
+            self.push_values_from(syms, group.around(all));
         }
         Ok(())
     }
@@ -4507,6 +4555,17 @@ impl LowerCtx {
         let las = node.child_rules("LabeledArg");
         if las.is_empty() {
             let text = node.collect_text();
+            if node.has_token("lazy")
+                && let Some(se) = node.child_rule("SimpleExpr")
+            {
+                let e = self.lower_simple_expr(se, env, scope)?;
+                let e = self.use_value(se, &LabelType::Unknown, e, env, scope)?.expr;
+                return Ok(TypedExpr::scalar(if is_constant(&e) || is_ready(se) {
+                    lazy_value::from_value(e)
+                } else {
+                    lazy_value::delay_keeping_errors(&mut self.fresh, LAZY_CYCLE, e)
+                }));
+            }
             if node.child_rule("ExtAttrs").is_some()
                 && text.trim_start().starts_with("assert")
                 && let Some(se) = node.child_rule("SimpleExpr")
@@ -5680,7 +5739,7 @@ impl LowerCtx {
         }
 
         if is_rec && !rec_val_vars.is_empty() {
-            let mut rec_bindings = Vec::with_capacity(rec_val_vars.len());
+            let mut group = RecValues::new(rec_val_vars.iter().map(|(_, v)| v.clone()));
             let mut extra_pat_defs = Vec::new();
             let rec_map: BTreeMap<usize, String> = rec_val_vars.into_iter().collect();
             for (idx, (_raw_opt, b)) in val_defs.iter().enumerate() {
@@ -5696,7 +5755,7 @@ impl LowerCtx {
                     None => TypedExpr::scalar(unit()),
                 };
                 if let Some(vn) = rec_map.get(&idx) {
-                    rec_bindings.push((vn.clone(), CycleMode::Blackhole, rhs.expr));
+                    group.add(&mut self.fresh, vn.clone(), rhs.expr);
                 } else {
                     extra_pat_defs.push((*b, rhs));
                 }
@@ -5714,7 +5773,7 @@ impl LowerCtx {
                 }
             };
             return Ok(TypedExpr {
-                expr: let_rec(rec_bindings, body.expr),
+                expr: group.around(body.expr),
                 is_float: body.is_float,
             });
         }
@@ -6798,7 +6857,12 @@ impl LowerCtx {
             });
         }
         if let Some(sp) = node.child_rule("SimplePattern") {
-            return self.lower_simple_pattern(sp);
+            let inner = self.lower_simple_pattern(sp)?;
+            return Ok(if node.has_token("lazy") {
+                Pat::Lazy(Box::new(inner))
+            } else {
+                inner
+            });
         }
         Ok(self.unknown_pat("pattern", node))
     }
@@ -7203,6 +7267,20 @@ impl LowerCtx {
         self.funcs
             .push(simple_fn(&lam_name, false, full_params, body));
         mimoid_lang_common::ir::closure(lam_name, caps.into_iter().map(var).collect())
+    }
+}
+
+/// Whether `e` of `lazy e` is a variable or a function: OCaml computes it at once, so
+/// `Lazy.is_val` is true.
+fn is_ready(e: &CstNode) -> bool {
+    match e.kind.as_str() {
+        "ValLongident" => true,
+        "OpenExpr" => e.has_token("fun") || e.has_token("function"),
+        _ => {
+            let is_paren = |c: &&CstNode| matches!(c.kind.as_str(), "LP" | "RP" | "Attribute");
+            let mut parts = e.children.iter().filter(|c| !is_paren(c));
+            parts.next().is_some_and(is_ready) && parts.next().is_none()
+        }
     }
 }
 
