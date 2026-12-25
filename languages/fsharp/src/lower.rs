@@ -712,6 +712,10 @@ fn lower_source(
         .map_or_else(|| module_path_from_path(path), |s| s.path.clone());
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env));
     ctx.file = path.display().to_string();
+    let table = ctx.env.inference.tables.get(input_index);
+    if let Some(error) = table.and_then(|table| table.errors.first()) {
+        return Err(error.clone());
+    }
     ctx.lower_file(cst, &scopes, is_entry)?;
     let ctors = ctx.ctors.borrow().clone();
     let mut funcs = ctx.funcs.take();
@@ -2673,16 +2677,7 @@ impl LowerCtx {
     ) -> Result<PreparedParams, String> {
         let mut pvars = Vec::new();
         let mut complex_pats = Vec::new();
-        let Some(p_app) = b
-            .child_rule("HeadPattern")
-            .and_then(|hp| hp.find_first("PatternApp"))
-        else {
-            return Ok((pvars, complex_pats));
-        };
-        if p_app.child_rule("PatternHead").is_none() {
-            return Ok((pvars, complex_pats));
-        }
-        for ap in p_app.child_rules("AtomicPattern") {
+        for ap in binding_head(b).map(|head| head.params).unwrap_or_default() {
             let txt = ap.collect_text();
             let tr = txt.trim();
             if tr == "()" {
@@ -2778,7 +2773,12 @@ impl LowerCtx {
         let (pvars, complex_pats) = self.prepare_fn_params(b, &mut env, &mut scope)?;
         let body = self.lower_fn_block(b, &complex_pats, &env, &scope)?;
         let is_mutable = b.has_token("mutable");
+        let is_generic = !written_type_params(b).is_empty();
+        if is_mutable && is_generic {
+            return Err(unsupported_declaration(b));
+        }
         if pvars.is_empty()
+            && !is_generic
             && !is_entry_pt
             && binding_active_pattern(b).is_none()
             && b.child_rule("Block")
@@ -2918,6 +2918,11 @@ impl LowerCtx {
         }
 
         let bindings = la.child_rules("Binding");
+        let is_generic = |b: &&&CstNode| !written_type_params(b).is_empty();
+        if let Some(b) = bindings.iter().find(is_generic) {
+            let why = "explicit type parameters are only allowed on the bindings of a module and on members";
+            return Err(error_at(b.child_rule("HeadPattern").unwrap_or(b), why));
+        }
         let mut fn_entries = Vec::new();
         let mut val_entries = Vec::new();
         for b in bindings {
@@ -5911,10 +5916,72 @@ pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'
 }
 
 pub(crate) fn is_fn_binding(b: &CstNode) -> bool {
-    b.child_rule("HeadPattern")
-        .and_then(|hp| hp.find_first("PatternApp"))
-        .and_then(|pa| pa.child_rule("PatternHead"))
-        .is_some()
+    binding_head(b).is_some_and(|head| !head.params.is_empty())
+}
+
+/// The names of the type parameters that the head of the binding `b` writes (ADR 0326).
+fn written_type_params(b: &CstNode) -> Vec<String> {
+    binding_head(b)
+        .map(|head| head.type_params)
+        .unwrap_or_default()
+}
+
+/// The head of a binding or a member.
+pub(crate) struct BindingHead<'a> {
+    /// The name of an operator is `(+)`, and that of a member is `this.Name`.
+    pub(crate) name: String,
+    /// The type parameters that the head writes, without `'` and `^` (ADR 0326).
+    pub(crate) type_params: Vec<String>,
+    pub(crate) params: Vec<&'a CstNode>,
+}
+
+/// The head of the binding or the member `b`, when it can define a function or one value.
+pub(crate) fn binding_head(b: &CstNode) -> Option<BindingHead<'_>> {
+    let app = b.child_rule("HeadPattern")?.find_first("PatternApp")?;
+    let text = |n: &CstNode| n.collect_text().trim().to_owned();
+    if let Some(called) = app.child_rule("PatternHead") {
+        let name = match active_pattern_cases(called) {
+            Some((cases, partial)) => active_pattern_fn_name(&cases, partial),
+            None => operator_name(called).unwrap_or_else(|| text(called)),
+        };
+        return Some(BindingHead {
+            name,
+            type_params: Vec::new(),
+            params: app.child_rules("AtomicPattern"),
+        });
+    }
+    if let Some(called) = app.child_rule("LongIdentNoSp") {
+        return Some(BindingHead {
+            name: text(called),
+            type_params: app
+                .child_rule("TypeArgsAdj")
+                .map(type_parameter_names)
+                .unwrap_or_default(),
+            params: app.child_rules("AtomicPattern"),
+        });
+    }
+    let atom = app.child_rule("AtomicPattern")?;
+    Some(BindingHead {
+        name: operator_name(atom).unwrap_or_else(|| text(atom)),
+        type_params: Vec::new(),
+        params: Vec::new(),
+    })
+}
+
+/// The names in the list `<'a, 'b when ...>` of type parameters.
+pub(crate) fn type_parameter_names(list: &CstNode) -> Vec<String> {
+    let args = list
+        .child_rule("TypeArgList")
+        .map(|args| args.child_rules("TypeArg"))
+        .unwrap_or_default();
+    args.into_iter()
+        .filter_map(|arg| arg.find_first("Typar"))
+        .map(|name| {
+            name.collect_text()
+                .trim_matches(['\'', '^', ' '])
+                .to_owned()
+        })
+        .collect()
 }
 
 /// Whether the pattern at the head of `b` is only the name `name`, with its parameters and the
@@ -5935,7 +6002,11 @@ pub(crate) fn has_plain_head(b: &CstNode, name: &str) -> bool {
         let atom = app.child_rule("AtomicPattern");
         atom.and_then(operator_name).is_some()
     };
-    is_annotated && (is_fn_binding(b) || bound.trim() == name || is_operator())
+    is_annotated
+        && (is_fn_binding(b)
+            || bound.trim() == name
+            || is_operator()
+            || !written_type_params(b).is_empty())
 }
 
 /// Whether `b` binds the variables of a pattern, and not one name or a function.
@@ -6246,6 +6317,8 @@ fn structures(d: &CstNode, tds: &CstNode) -> Vec<bool> {
 pub(crate) struct ParsedMemberHead<'a> {
     pub(crate) self_name: Option<String>,
     pub(crate) mname: String,
+    /// The type parameters that the head writes.
+    pub(crate) type_params: Vec<String>,
     pub(crate) param_aps: Vec<&'a CstNode>,
     extra_arity: usize,
     is_prop: bool,
@@ -6256,21 +6329,15 @@ pub(crate) fn parse_member_binding_head<'a>(
     mb: &'a CstNode,
     is_static: bool,
 ) -> Option<ParsedMemberHead<'a>> {
-    let hp = mb.child_rule("HeadPattern")?;
-    let p_typed = hp.find_first("PatternTyped")?;
+    let p_typed = mb.child_rule("HeadPattern")?.find_first("PatternTyped")?;
     let ret_type_name = p_typed
         .child_rule("TypeWithConstraints")
         .and_then(|twc| extract_named_type(&twc.collect_text()));
-    let p_app = hp.find_first("PatternApp")?;
-    let (raw_head, param_aps) = if let Some(ph) = p_app.child_rule("PatternHead") {
-        (
-            operator_name(ph).unwrap_or_else(|| ph.collect_text().trim().to_owned()),
-            p_app.child_rules("AtomicPattern"),
-        )
-    } else {
-        let ap = p_app.child_rule("AtomicPattern")?;
-        (ap.collect_text().trim().to_owned(), Vec::new())
-    };
+    let BindingHead {
+        name: raw_head,
+        type_params,
+        params: param_aps,
+    } = binding_head(mb)?;
     let (self_name, mname) = if !is_static {
         if let Some((s, m)) = raw_head.split_once('.') {
             (Some(s.trim().to_owned()), m.trim().to_owned())
@@ -6295,6 +6362,7 @@ pub(crate) fn parse_member_binding_head<'a>(
     Some(ParsedMemberHead {
         self_name,
         mname,
+        type_params,
         param_aps: acc_aps,
         extra_arity,
         is_prop,
@@ -6490,14 +6558,10 @@ pub(crate) fn parse_binding_head(
         .child_rule("TypeWithConstraints")
         .is_some_and(|twc| is_float_ty(&twc.collect_text()));
 
-    let p_app = hp.find_first("PatternApp")?;
-    if let Some(ph) = p_app.child_rule("PatternHead") {
-        let name = match active_pattern_cases(ph) {
-            Some((cases, partial)) => active_pattern_fn_name(&cases, partial),
-            None => operator_name(ph).unwrap_or_else(|| ph.collect_text().trim().to_owned()),
-        };
+    let head = binding_head(b)?;
+    if !head.params.is_empty() || !head.type_params.is_empty() {
         let mut params = Vec::new();
-        for ap in p_app.child_rules("AtomicPattern") {
+        for ap in head.params {
             let txt = ap.collect_text();
             let tr = txt.trim();
             if tr == "()" {
@@ -6512,10 +6576,11 @@ pub(crate) fn parse_binding_head(
                 params.push(("_".to_owned(), false, false, false));
             }
         }
-        return Some((name, params, ret_f, has_entry));
+        return Some((head.name, params, ret_f, has_entry));
     }
 
     // 0-arg top-level value binding like `let x = ...`
+    let p_app = hp.find_first("PatternApp")?;
     if let Some(ap) = p_app.child_rule("AtomicPattern")
         && let Some(name) =
             operator_name(ap).or_else(|| Some(find_first_token_kind(ap, "IdentText")?.text.clone()))

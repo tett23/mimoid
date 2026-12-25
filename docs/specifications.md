@@ -1785,6 +1785,13 @@ F# の値、関数、能動パターン、判別共用体の場合、入れ子�
 `List.map` のように修飾した名前では、見えるモジュールのうち同じ名前のものを後のものから順に見て、その名前を持つものを選ぶ。
 型の名前とレコードのフィールドの名前には、この順を使わない。
 
+F# のモジュールの束縛とメンバーは、名前の後に型引数を書ける（`let swap<'a, 'b> (x: 'a) (y: 'b) = ...`、`member _.Id<'T>(x: 'T) = ...`。[ADR 0326](adr/0326-read-explicit-type-parameters-in-fsharp.md)）。
+呼ぶ側に書いた型（`swap<int, string>`）は、書いた順に当て、`_` は推論に任せる。
+数が合わなければ `` `swap` takes 2 type arguments, but 1 is written `` のエラーにする。型引数を書かない定義に型を書いた呼び出しでは、書いた型を読み飛ばす。
+制約（`when` の後）は読み飛ばす。
+型引数を書いた値（`let made<'T> : 'T list = ...`）は、参照するたびに計算する。
+関数やクラスの中の `let` に型引数を書くと、`explicit type parameters are only allowed on the bindings of a module and on members` のエラーにする。
+
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
 Koka では標準ライブラリを除き、親ディレクトリを持つファイルで宣言した名前がファイルパスの末尾と一致してそれより短いとき、パス成分列を正規モジュールパスとして衝突を防ぎ、`import` と `pub import` の末尾一致では共通ディレクトリが最長の最寄り候補を選ぶ（[ADR 0075](adr/0075-koka-short-module-headers-and-path-resolution.md)）。
