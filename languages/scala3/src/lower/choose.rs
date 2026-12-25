@@ -10,7 +10,7 @@ use crate::classes::{
 };
 use crate::runtime::{double_text, is_null, string_equals, string_text};
 use crate::typeck::decls::object_type;
-use crate::typeck::infer::{BIG_INT, is_integral, is_real, promoted};
+use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, is_integral, is_real, promoted};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::infer::{DataCase, Place, TypeTable, is_determined, place_of};
 use mimoid_lang_common::ir::{
@@ -47,6 +47,8 @@ enum Shape {
     /// An array or a function, which is equal only to itself.
     Identity,
     List(Ty),
+    Vector(Ty),
+    Range,
     Data {
         cases: Vec<DataCase>,
         /// The class if a value can also be an instance.
@@ -264,6 +266,11 @@ impl LowerCtx {
         if let Some(value) = self.big_infix(&l, op, &r) {
             return Some(value);
         }
+        let (l, r) = if matches!(op, "==" | "!=") {
+            self.same_collections(l, r)
+        } else {
+            (l, r)
+        };
         let (a, b) = (l.known_type(), r.known_type());
         if op == "+" && (a == con("String") || b == con("String")) {
             let parts = [self.text(l), self.text(r)];
@@ -274,7 +281,13 @@ impl LowerCtx {
             && let Some(ty) = self.join(&a, &b)
             && matches!(
                 self.shape(Relation::Equality, &ty),
-                Some(Shape::List(_) | Shape::Data { .. } | Shape::Identity)
+                Some(
+                    Shape::List(_)
+                        | Shape::Vector(_)
+                        | Shape::Range
+                        | Shape::Data { .. }
+                        | Shape::Identity
+                )
             )
             && self.is_known(Relation::Equality, &ty)
         {
@@ -368,6 +381,31 @@ impl LowerCtx {
 
     /// The string that `toString` gives for a value. A value of an unknown type is still written
     /// as an integer.
+    /// The lists of two collections of different classes, which can have the same elements.
+    fn same_collections(&self, l: TypedExpr, r: TypedExpr) -> (TypedExpr, TypedExpr) {
+        let (a, b) = (l.known_type(), r.known_type());
+        let list = |t: &Ty| {
+            let is_list = matches!(t.head_con(), Some("List" | RANGE | VECTOR));
+            element_of(t).filter(|_| is_list)
+        };
+        let (Some(x), Some(y)) = (list(&a), list(&b)) else {
+            return (l, r);
+        };
+        if a.head_con() == b.head_con() {
+            return (l, r);
+        }
+        (self.list_from(l, &a, x), self.list_from(r, &b, y))
+    }
+
+    /// The list of the elements, which have the type `item`, of the collection `e`.
+    pub(super) fn list_from(&self, e: TypedExpr, ty: &Ty, item: Ty) -> TypedExpr {
+        let list = match ty.head_con() {
+            Some(class @ (RANGE | VECTOR)) => app(format!("{class}__toList"), vec![e.expr]),
+            _ => e.expr,
+        };
+        self.of_type(TypedExpr::scalar(list), &Ty::app(con("List"), item))
+    }
+
     pub(super) fn text(&mut self, e: TypedExpr) -> FrontendExpr {
         match self.known_text(&e) {
             Some(text) => text,
@@ -415,6 +453,8 @@ impl LowerCtx {
             ("Nothing", []) => Shape::Nothing,
             ("Array", [_]) if relation == Relation::Equality => Shape::Identity,
             ("List", [item]) => Shape::List((*item).clone()),
+            (VECTOR, [item]) => Shape::Vector((*item).clone()),
+            (RANGE, []) => Shape::Range,
             ("Option", [item]) => data(vec![
                 case(TAG_NONE, "None", &[]),
                 case(TAG_SOME, "Some", &[item]),
@@ -477,7 +517,7 @@ impl LowerCtx {
             }
             match self.shape(relation, &t) {
                 None => return false,
-                Some(Shape::List(item)) => open.push(item),
+                Some(Shape::List(item) | Shape::Vector(item)) => open.push(item),
                 Some(Shape::Data { cases, .. }) => {
                     open.extend(cases.into_iter().flat_map(|c| c.fields).map(|(_, t)| t));
                 }
@@ -572,6 +612,15 @@ impl LowerCtx {
                     self.type_function(Relation::Text, ty, |ctx, name| ctx.list_text(name, &item));
                 app(f, vec![str_lit("List("), x])
             }
+            Shape::Vector(item) => {
+                let list = Ty::app(con("List"), item.clone());
+                let f = self.type_function(Relation::Text, &list, |ctx, name| {
+                    ctx.list_text(name, &item)
+                });
+                let items = app(format!("{VECTOR}__toList"), vec![x]);
+                app(f, vec![str_lit("Vector("), items])
+            }
+            Shape::Range => app(format!("{RANGE}__toString"), vec![x]),
             Shape::Data { cases, instances } => {
                 let f = self.type_function(Relation::Text, ty, |ctx, _| {
                     ctx.data_text(&cases, instances.is_some())
@@ -672,6 +721,11 @@ impl LowerCtx {
             Some(Shape::Real) => return prim(PrimOp::FEq, vec![x, y]),
             Some(Shape::Text) => return string_equals(x, y),
             Some(Shape::Data { cases, instances }) => (cases, instances),
+            Some(Shape::Vector(item)) => {
+                let list = |e| app(format!("{VECTOR}__toList"), vec![e]);
+                return self.equal(&Ty::app(con("List"), item), list(x), list(y));
+            }
+            Some(Shape::Range) => return app(format!("{RANGE}__sameElements"), vec![x, y]),
             Some(Shape::List(item)) => {
                 let case = |tag, name: &str, fields: Vec<Ty>| DataCase {
                     name: name.to_owned(),

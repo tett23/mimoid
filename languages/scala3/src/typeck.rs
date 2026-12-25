@@ -770,6 +770,22 @@ fn pick_unique_tier(
     Ok(deduped.into_iter().next())
 }
 
+/// Whether all of `node` is `_`.
+pub(crate) fn is_underscore(node: &CstNode) -> bool {
+    let mut at = node;
+    while !at.is_token {
+        let mut parts = at.children.iter().filter(|c| match c.is_token {
+            true => !c.text.trim().is_empty(),
+            false => c.span.start.offset < c.span.end.offset,
+        });
+        match (parts.next(), parts.next()) {
+            (Some(only), None) => at = only,
+            _ => return false,
+        }
+    }
+    at.text.trim() == "_"
+}
+
 /// Collect direct placeholder `SimpleExpr0` spans (`(start_byte, end_byte)`) inside `node`
 /// without crossing into nested lambdas, blocks, or nested argument lists.
 pub fn collect_direct_placeholders(node: &CstNode, out: &mut Vec<(usize, usize)>) {
@@ -798,7 +814,9 @@ pub fn collect_direct_placeholders(node: &CstNode, out: &mut Vec<(usize, usize)>
         return;
     }
     for ch in &node.children {
-        if !ch.is_token {
+        // `(_ * 2)` in a larger expression is a function itself, and `(_)` is not.
+        let is_function = ch.kind == "Expr" && !is_underscore(ch);
+        if !ch.is_token && !is_function {
             collect_direct_placeholders(ch, out);
         }
     }

@@ -34,6 +34,10 @@ pub const EMBEDDED: &[(&str, &str)] = &[
         include_str!("../lib/scala/Numbers.scala"),
     ),
     (
+        "scala/Collections.scala",
+        include_str!("../lib/scala/Collections.scala"),
+    ),
+    (
         "scala/Format.scala",
         include_str!("../lib/scala/Format.scala"),
     ),
@@ -112,9 +116,14 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
                 }
             }
         } else if m.path == ModulePath::from_dotted("scala") {
-            for n in m.names.iter().filter(|n| n.name == "BigInt") {
+            for n in &m.names {
+                let other = match n.name.as_str() {
+                    "BigInt" => "scala.math",
+                    "Range" | "Vector" => "scala.collection.immutable",
+                    _ => continue,
+                };
                 extras
-                    .entry(ModulePath::from_dotted("scala.math"))
+                    .entry(ModulePath::from_dotted(other))
                     .or_default()
                     .push(n.clone());
             }
@@ -219,9 +228,8 @@ fn compile_all_embedded(env: &NameEnv) -> Result<Vec<FrontendCoreModule>, String
         ..env.clone()
     };
     let mut out = Vec::with_capacity(EMBEDDED.len());
-    for (i, (rel, src)) in EMBEDDED.iter().enumerate() {
-        let cst = parse(src).map_err(|e| format!("stdlib {rel}: {e}"))?;
-        let m = compile_source(Path::new(rel), &cst, STDLIB_INPUT_BASE + i, false, env)
+    for (i, ((rel, _), cst)) in EMBEDDED.iter().zip(&parsed_lib()?.csts).enumerate() {
+        let m = compile_source(Path::new(rel), cst, STDLIB_INPUT_BASE + i, false, env)
             .map_err(|e| format!("stdlib {rel}: {e}"))?;
         out.push(m);
     }
