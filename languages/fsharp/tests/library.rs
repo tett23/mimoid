@@ -29,8 +29,8 @@ fn an_operation_that_is_not_known_is_an_error() {
             "Main.fs:2:12: unsupported operator `List.sum` for the type `uint64`",
         ),
         (
-            "let f () = Set.ofList [ \"a\" ]",
-            "Main.fs:2:12: unsupported operator `Set.ofList` for the type `string`",
+            "let f x m = Map.containsKey x m",
+            "Main.fs:2:13: cannot determine the type for `Map.containsKey`",
         ),
     ] {
         let source = format!("module Main\n{line}\n");

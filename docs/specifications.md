@@ -2118,8 +2118,14 @@ F# の `{ r with X = v }` は、`r` を一度だけ計算し、`X` だけが違�
 `List`、`Array`、`Seq` の `sum` と `sumBy` は、要素の型の足し算を使う。整数の和が型の範囲を超えれば、例外 `Arithmetic operation resulted in an overflow.` を起こす。
 型が決まらない `sum` は `` cannot determine the type for `List.sum` ``、64 ビットの符号なし整数などの `sum` は `` unsupported operator `List.sum` for the type `<型>` `` の誤りにする。
 `sort`、`sortBy`、`min`、`max`、`minBy`、`maxBy`、`contains`、`distinct`、`distinctBy` などは、要素かキーの型の比べかたを使う。型が決まらないときは、整数として比べる。
-`Map` と `Set` のキーは、整数と文字列に限る。文字列のキーは、キーを渡す `add`、`remove`、`contains`、`containsKey`、`find`、`tryFind` だけが使える。ほかの型と関数の組は誤りにする。
-`Map` と `Set` の要素は、F# と違い、キーの順に並ばない。
+
+`Map` と `Set` は、`compare` の順に並べたリストで持つ。`toList`、`fold`、`iter`、`map`、`filter`、`keys` などは、キーの順に要素を渡す。
+同じキーを `Map` に入れると、後の値が残る。`Set` に等しい要素を入れても、元の集合のままである。
+キーを比べる関数（`add`、`find`、`ofList`、`union` など）は、キーの型の比べかたを使う。型が決まらなければ `` cannot determine the type for `Map.add` `` の誤りにし、整数とは見なさない。
+`Map` どうし、`Set` どうしの `=`、`<`、`compare` は、並べた要素を先頭から順に比べる。
+`string` と `%O` は先頭の 3 個まで、`%A` は 9 個までを書く。中に書けるのは、整数（64 ビットの符号なし整数を除く）、`float`、真偽、文字、文字列と、その組だけで、ほかの型は誤りにする。
+`%A` の結果が 80 バイトを超えるときは、.NET が改行を入れる所を決める方法が無いので、伝言を書いてプログラムを止める。
+`for` で `Map` の要素を取り出す式は誤りにする。
 
 下ろす方法の無い式は `` unsupported expression `<式>` ``、宣言は `unsupported declaration` などの、位置つきの誤りにし、ほかの値に置き換えない。
 `lazy`、`assert`、`fixed`、`match!`、`use`、引用（`<@ ... @>`）、匿名レコード、部分列（`xs.[1..]`）、バイト列（`"a"B`）などがこれに当たる。
@@ -2127,7 +2133,7 @@ F# の `{ r with X = v }` は、`r` を一度だけ計算し、`X` だけが違�
 
 比較の結果は .NET と同じである。文字列は UTF-16 の符号単位の順に並べ、`compare` は最初に異なる符号単位の差か、長さの差を返す。
 `nan` を含む値の `<` などは偽になり、`compare` は `nan` を含む値にも順を付ける。
-構造で比べるのは、型の全ての部分が決まる場合だけである。比べかたを自分で定める型（`[<CustomEquality>]` など）、クラス、関数、`seq`、`Map`、`Set` を含む値は、構造で比べない。
+構造で比べるのは、型の全ての部分が決まる場合だけである。比べかたを自分で定める型（`[<CustomEquality>]` など）、クラス、関数、`seq` を含む値は、構造で比べない。
 推論は型の誤りを報告しない。型が決まらない所は、リテラルや注釈から分かる浮動小数点数、配列、文字列のほかは、整数として扱う。
 環境変数 `MIMOID_FSHARP_UNDETERMINED` を設定すると、型が決まらない所と原因を標準エラー出力に書く。
 
