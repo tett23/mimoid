@@ -5,7 +5,7 @@ use super::{extract_type_params_and_bounds, parse_scala_type, parse_type_text};
 use crate::classes::{BY_NAME, ClassKind, parent_constr_apps};
 use crate::lower::{
     class_ctor, enum_cases, extension_methods_of, has_kw, is_by_name, node_id_text,
-    packaging_block, patdef_bound_names, template_self_alias, template_stats,
+    packaging_block, patdef_bound_names, stat_has_keyword, template_self_alias, template_stats,
     template_stats_from_body_container,
 };
 use mimoid_lang_common::ir::ctor_hash;
@@ -179,7 +179,12 @@ impl Infer {
         } else if let Some(def) = stat.child_rule("Def") {
             match def.child_rule("TmplDef") {
                 Some(tmpl) => self.template(tmpl),
-                None => self.definition(def, owner),
+                None => {
+                    self.definition(def, owner);
+                    if stat_has_keyword(stat, "final") {
+                        self.constant(def, owner);
+                    }
+                }
             }
         }
     }
@@ -202,6 +207,19 @@ impl Infer {
             && !self.collecting
         {
             self.given(given);
+        }
+    }
+
+    /// Note a `final val` without a type whose value is a constant.
+    fn constant(&mut self, def: &CstNode, owner: Option<&str>) {
+        let pd = def.child_rule("PatDef");
+        if let Some(pd) = pd.filter(|pd| pd.child_rule("Type").is_none())
+            && let Some(body) = pd.child_rule("Body")
+            && self.is_int_constant(body)
+        {
+            for name in patdef_bound_names(pd) {
+                self.changed |= self.constants.insert(self.key(owner, &name));
+            }
         }
     }
 
