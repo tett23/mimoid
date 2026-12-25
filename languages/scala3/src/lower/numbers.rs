@@ -1,0 +1,272 @@
+//! The numbers and the bounds of Scala (ADR 0312).
+
+use super::{LowerCtx, TypedExpr, bind_all};
+use crate::typeck::infer::{BIG_INT, is_integral};
+use mimoid::frontend_ir::{FrontendExpr, PrimOp};
+use mimoid_lang_common::exact;
+use mimoid_lang_common::ir::{app, float_lit, if_else, int, let_in, prim, var};
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::read_number::low_word;
+use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::width;
+
+/// The function `name` of the embedded library.
+fn library(name: &str) -> String {
+    qualified_symbol(&ModulePath::from_dotted("scala.runtime.Numbers"), name)
+}
+
+fn con(name: &str) -> Ty {
+    Ty::Con(name.to_owned())
+}
+
+/// The constants of the types of numbers.
+pub(super) fn constant(path: &str) -> Option<TypedExpr> {
+    let path = path.strip_prefix("scala.").unwrap_or(path);
+    let whole = |ty: &str, n: i64| {
+        let value = TypedExpr::scalar(int(n)).with_ty(con(ty));
+        Some(TypedExpr {
+            full: con(ty),
+            ..value
+        })
+    };
+    let real = |x: f64| Some(TypedExpr::float(float_lit(x)));
+    match path {
+        "Byte.MaxValue" => whole("Byte", i8::MAX.into()),
+        "Byte.MinValue" => whole("Byte", i8::MIN.into()),
+        "Short.MaxValue" => whole("Short", i16::MAX.into()),
+        "Short.MinValue" => whole("Short", i16::MIN.into()),
+        "Char.MaxValue" => whole("Char", u16::MAX.into()),
+        "Char.MinValue" => whole("Char", 0),
+        "Int.MaxValue" | "java.lang.Integer.MAX_VALUE" => whole("Int", i32::MAX.into()),
+        "Int.MinValue" | "java.lang.Integer.MIN_VALUE" => whole("Int", i32::MIN.into()),
+        "Long.MaxValue" | "java.lang.Long.MAX_VALUE" => whole("Long", i64::MAX),
+        "Long.MinValue" | "java.lang.Long.MIN_VALUE" => whole("Long", i64::MIN),
+        "Double.MaxValue" => real(f64::MAX),
+        "Double.MinValue" => real(f64::MIN),
+        "Double.MinPositiveValue" => real(f64::from_bits(1)),
+        "Double.NaN" => real(f64::NAN),
+        "Double.PositiveInfinity" => real(f64::INFINITY),
+        "Double.NegativeInfinity" => real(f64::NEG_INFINITY),
+        _ => None,
+    }
+}
+
+pub(crate) fn constant_type(path: &str) -> Option<Ty> {
+    constant(path).map(|e| e.known_type())
+}
+
+/// `e` as a value of the integer type `ty`.
+fn narrow(ty: &str, e: FrontendExpr) -> FrontendExpr {
+    let (bits, signed) = match ty {
+        "Byte" => (8, true),
+        "Short" => (16, true),
+        "Char" => (16, false),
+        "Int" => (32, true),
+        _ => return e,
+    };
+    width::wrap(bits, signed, e)
+}
+
+impl LowerCtx {
+    /// `e.toInt`, and the conversions to the other types of integers.
+    pub(super) fn integer_of(&mut self, e: TypedExpr, ty: &str) -> TypedExpr {
+        let value = if e.is_float && ty == "Long" {
+            // The core gives the nearest `Long`, and 0 for a `NaN`.
+            prim(PrimOp::FloatToInt, vec![e.expr])
+        } else if e.is_float {
+            let n = self.fresh.fresh("_n");
+            let bound = |op, limit: i32, rest| {
+                let limit = || int(limit.into());
+                if_else(prim(op, vec![var(&n), limit()]), limit(), rest)
+            };
+            let clamped = bound(PrimOp::Gt, i32::MAX, bound(PrimOp::Lt, i32::MIN, var(&n)));
+            let value = let_in(&n, prim(PrimOp::FloatToInt, vec![e.expr]), clamped);
+            if ty == "Int" {
+                value
+            } else {
+                narrow(ty, value)
+            }
+        } else {
+            let from = e.known_type();
+            let fits = match from.head_con().unwrap_or_default() {
+                own if own == ty => true,
+                "Byte" => matches!(ty, "Short" | "Int" | "Long"),
+                "Short" | "Char" => matches!(ty, "Int" | "Long"),
+                "Int" => ty == "Long",
+                // Another value of an unknown type is taken as an `Int` (ADR 0305).
+                "Long" => false,
+                _ => matches!(ty, "Int" | "Long"),
+            };
+            if fits { e.expr } else { narrow(ty, e.expr) }
+        };
+        TypedExpr::scalar(value).with_ty(con(ty))
+    }
+
+    /// `l / r` or `l % r` of integers, which `divide` computes.
+    pub(super) fn checked_division(
+        &mut self,
+        l: TypedExpr,
+        r: TypedExpr,
+        divide: impl FnOnce(TypedExpr, TypedExpr) -> Option<TypedExpr>,
+    ) -> Option<TypedExpr> {
+        if matches!(r.expr, FrontendExpr::IntLit(n) if n != 0) {
+            return divide(l, r);
+        }
+        let (x, y) = (self.fresh.fresh("_x"), self.fresh.fresh("_y"));
+        let lets = vec![(x.clone(), l.expr), (y.clone(), r.expr)];
+        let held = |v: &str, e: TypedExpr| TypedExpr { expr: var(v), ..e };
+        let l = held(&x, TypedExpr { expr: int(0), ..l }); // default: replaced at once
+        let r = held(&y, TypedExpr { expr: int(0), ..r }); // default: replaced at once
+        let value = divide(l, r)?;
+        // default: the divisor of the failure
+        let is_zero = prim(PrimOp::Eq, vec![var(&y), int(0)]);
+        let failure = app(library("divideByZero"), Vec::new());
+        Some(TypedExpr {
+            expr: bind_all(lets, if_else(is_zero, failure, value.expr)),
+            ..value
+        })
+    }
+
+    /// The access `op` of the element `index` of `whole`, after `lets`.
+    fn checked_access(
+        &mut self,
+        whole: FrontendExpr,
+        index: FrontendExpr,
+        size: PrimOp,
+        failure: &str,
+        access: impl FnOnce(FrontendExpr, FrontendExpr) -> FrontendExpr,
+    ) -> FrontendExpr {
+        let (x, i) = (self.fresh.fresh("_whole"), self.fresh.fresh("_index"));
+        let length = || prim(size, vec![var(&x)]);
+        // Without a sign, an index below 0 is above every length.
+        let inside = prim(PrimOp::ULt, vec![var(&i), length()]);
+        let failed = app(library(failure), vec![var(&i), length()]);
+        let body = if_else(inside, access(var(&x), var(&i)), failed);
+        let_in(&x, whole, let_in(&i, index, body))
+    }
+
+    pub(super) fn array_get(&mut self, array: FrontendExpr, index: FrontendExpr) -> FrontendExpr {
+        self.checked_access(array, index, PrimOp::ArrayLen, "noElement", |a, i| {
+            prim(PrimOp::ArrayGet, vec![a, i])
+        })
+    }
+
+    /// The index is looked at after `value` is computed, as in Java.
+    pub(super) fn array_set(
+        &mut self,
+        array: FrontendExpr,
+        index: FrontendExpr,
+        value: FrontendExpr,
+    ) -> FrontendExpr {
+        let v = self.fresh.fresh("_value");
+        let set = self.checked_access(array, index, PrimOp::ArrayLen, "noElement", |a, i| {
+            prim(PrimOp::ArraySet, vec![a, i, var(&v)])
+        });
+        let_in(&v, value, set)
+    }
+
+    pub(super) fn char_at(&mut self, s: FrontendExpr, index: FrontendExpr) -> FrontendExpr {
+        self.checked_access(s, index, PrimOp::StrLen, "noCharacter", |s, i| {
+            prim(PrimOp::StrByteAt, vec![s, i])
+        })
+    }
+
+    pub(super) fn substring(s: TypedExpr, args: Vec<FrontendExpr>) -> TypedExpr {
+        let name = if args.len() == 1 {
+            "substringFrom"
+        } else {
+            "substring"
+        };
+        let args = std::iter::once(s.expr).chain(args).collect();
+        TypedExpr::text(app(library(name), args))
+    }
+
+    /// `BigInt(e)`, or an integer where a `BigInt` is needed.
+    pub(super) fn big_int(&self, e: TypedExpr) -> TypedExpr {
+        if e.class_sym.as_deref() == Some(BIG_INT) {
+            return e;
+        }
+        let make = if e.is_text() { "readBigInt" } else { "bigInt" };
+        TypedExpr::inst(app(library(make), vec![e.expr]), BIG_INT)
+    }
+
+    /// `l op r` if one of them is a `BigInt`.
+    pub(super) fn big_infix(&self, l: &TypedExpr, op: &str, r: &TypedExpr) -> Option<TypedExpr> {
+        let is_big = |e: &TypedExpr| e.class_sym.as_deref() == Some(BIG_INT);
+        let fits = |e: &TypedExpr| is_big(e) || is_integral(&e.known_type());
+        if !(is_big(l) || is_big(r)) || !fits(l) || !fits(r) {
+            return None;
+        }
+        let method = |name: &str, l: TypedExpr, r: TypedExpr| {
+            app(format!("{BIG_INT}__{name}"), vec![l.expr, r.expr])
+        };
+        let (l, r) = (l.clone(), r.clone());
+        Some(match op {
+            "<<" | ">>" if is_big(&l) => TypedExpr::inst(method(op, l, r), BIG_INT),
+            "+" | "-" | "*" | "/" | "%" => {
+                TypedExpr::inst(method(op, self.big_int(l), self.big_int(r)), BIG_INT)
+            }
+            "<" | "<=" | ">" | ">=" => {
+                TypedExpr::boolean(method(op, self.big_int(l), self.big_int(r)))
+            }
+            "==" | "!=" => {
+                let same = method("equals", self.big_int(l), self.big_int(r));
+                TypedExpr::boolean(if op == "==" {
+                    same
+                } else {
+                    super::negate(same)
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    /// The functions that only the embedded library calls.
+    pub(super) fn number_builtin(&mut self, name: &str, args: &[TypedExpr]) -> Option<TypedExpr> {
+        let name = name.strip_prefix("__mimoid_scala_")?;
+        let mut args = args.iter().map(|a| a.expr.clone());
+        let mut next = || args.next();
+        let f = &mut self.fresh;
+        let float = |e| Some(TypedExpr::float(e));
+        if let Some(op) = name.strip_prefix("exact_") {
+            let x = next()?;
+            let y = next();
+            let value = match op {
+                "neg" => exact::neg(f, x),
+                "bits" => exact::bit_length(x),
+                "low" => low_word(f, x),
+                "text" => return Some(TypedExpr::text(exact::show(f, x))),
+                "add" => exact::add(f, x, y?),
+                "sub" => exact::sub(f, x, y?),
+                "mul" => exact::mul(f, x, y?),
+                "quot" => exact::quot(x, y?),
+                "rem" => exact::rem(x, y?),
+                "shl" => exact::shl(x, y?),
+                "shr" => exact::shr(x, y?),
+                "lt" => return Some(TypedExpr::boolean(exact::cmp(f, PrimOp::Lt, x, y?))),
+                "eq" => return Some(TypedExpr::boolean(exact::cmp(f, PrimOp::Eq, x, y?))),
+                _ => return None,
+            };
+            return Some(TypedExpr::scalar(value));
+        }
+        match name {
+            "exact" => {
+                let n = next()?;
+                Some(TypedExpr::scalar(exact::tag(f, n)))
+            }
+            "byte" => {
+                let byte = prim(PrimOp::StrByteAt, vec![next()?, next()?]);
+                Some(TypedExpr::scalar(byte).with_ty(con("Int")))
+            }
+            "slice" => {
+                let slice = prim(PrimOp::StrSlice, vec![next()?, next()?, next()?]);
+                Some(TypedExpr::text(slice))
+            }
+            "nan" => float(float_lit(f64::NAN)),
+            "infinity" => float(float_lit(f64::INFINITY)),
+            "ratio" => float(crate::runtime::ratio(next()?, next()?)),
+            "read" => float(crate::runtime::read_double(next()?, f)),
+            _ => None,
+        }
+    }
+}

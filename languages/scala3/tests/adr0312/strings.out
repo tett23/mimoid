@@ -1,0 +1,55 @@
+13
+12
+-2147483648
+12
+34
+9223372036854775807
+-9223372036854775808
+127
+-32768
+For input string: " 12"
+For input string: "0x1F"
+For input string: "2147483648"
+For input string: ""
+For input string: "-"
+For input string: "1_000"
+For input string: "9223372036854775808"
+Value out of range. Value:"128" Radix:10
+Value out of range. Value:"40000" Radix:10
+For input string: "x"
+Some(12)
+None
+None
+Some(2147483648)
+None
+Some(300)
+1.5
+1.5
+1.5
+1000.0
+5.0
+0.5
+-0.0
+3.0
+1.0
+-3.875
+2.0
+4.9E-324
+Infinity
+NaN
+Infinity
+-Infinity
+Infinity
+0.1
+1.2345678901234568E29
+4.9E-324
+empty String
+empty String
+For input string: "0x1F"
+For input string: "inf"
+For input string: "1e"
+For input string: "."
+For input string: "1.5 f"
+For input string: "1_0.5"
+Some(1.5)
+None

@@ -6,7 +6,7 @@ use mimoid_lang_common::names::{ExportedName, ModuleEntry, ModuleInterface, Modu
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub const EMBEDDED: &[(&str, &str)] = &[
     ("scala/Base.scala", include_str!("../lib/scala/Base.scala")),
@@ -25,6 +25,14 @@ pub const EMBEDDED: &[(&str, &str)] = &[
     ("scala/Try.scala", include_str!("../lib/scala/Try.scala")),
     ("scala/List.scala", include_str!("../lib/scala/List.scala")),
     ("scala/Math.scala", include_str!("../lib/scala/Math.scala")),
+    (
+        "scala/BigInt.scala",
+        include_str!("../lib/scala/BigInt.scala"),
+    ),
+    (
+        "scala/Numbers.scala",
+        include_str!("../lib/scala/Numbers.scala"),
+    ),
     (
         "scala/StringOrder.scala",
         include_str!("../lib/scala/StringOrder.scala"),
@@ -98,6 +106,13 @@ fn add_stdlib_aliases(iface: &mut ModuleInterface) {
                         .or_default()
                         .push(n.clone());
                 }
+            }
+        } else if m.path == ModulePath::from_dotted("scala") {
+            for n in m.names.iter().filter(|n| n.name == "BigInt") {
+                extras
+                    .entry(ModulePath::from_dotted("scala.math"))
+                    .or_default()
+                    .push(n.clone());
             }
         } else if m.path == ModulePath::from_dotted("scala.collection.immutable") {
             for n in &m.names {
@@ -195,6 +210,10 @@ pub fn merge_env(user_env: &NameEnv) -> NameEnv {
 }
 
 fn compile_all_embedded(env: &NameEnv) -> Result<Vec<FrontendCoreModule>, String> {
+    let env = &NameEnv {
+        inference: Arc::new(crate::typeck::infer::infer_library(env)),
+        ..env.clone()
+    };
     let mut out = Vec::with_capacity(EMBEDDED.len());
     for (i, (rel, src)) in EMBEDDED.iter().enumerate() {
         let cst = parse(src).map_err(|e| format!("stdlib {rel}: {e}"))?;

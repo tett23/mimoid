@@ -10,9 +10,9 @@ use crate::classes::{
 };
 use crate::runtime::{double_text, is_null, string_equals, string_text};
 use crate::typeck::decls::object_type;
-use crate::typeck::infer::{is_integral, is_real, promoted};
+use crate::typeck::infer::{BIG_INT, is_integral, is_real, promoted};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
-use mimoid_lang_common::infer::{DataCase, Place, is_determined, place_of};
+use mimoid_lang_common::infer::{DataCase, Place, TypeTable, is_determined, place_of};
 use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, str_lit, var,
 };
@@ -124,10 +124,13 @@ impl LowerCtx {
     /// `e` with the type that the inference found for the expression at `place`. Where the type
     /// is not known, `e` keeps what the lowering knows about it.
     pub(super) fn typed(&self, place: Place, e: TypedExpr) -> TypedExpr {
-        let Some(table) = self.env.inference.tables.get(self.input_index) else {
+        let Some(table) = self.type_table() else {
             return e;
         };
         if table.is_converted(place) {
+            if table.get(place) == Some(&con(BIG_INT)) {
+                return self.big_int(e);
+            }
             if e.is_float {
                 return e;
             }
@@ -138,6 +141,14 @@ impl LowerCtx {
             Some(ty) => self.of_type(e, ty),
             None => e,
         }
+    }
+
+    /// The types of the file. The files of the embedded library have an inference of their own.
+    fn type_table(&self) -> Option<&TypeTable> {
+        let base = crate::stdlib::STDLIB_INPUT_BASE;
+        let index = self.input_index.checked_sub(base);
+        let tables = &self.env.inference.tables;
+        tables.get(index.unwrap_or(self.input_index))
     }
 
     pub(super) fn typed_node(&self, node: &CstNode, e: TypedExpr) -> TypedExpr {
@@ -161,18 +172,18 @@ impl LowerCtx {
 
     /// The type of `node` that the inference recorded.
     pub(super) fn type_at(&self, node: &CstNode) -> Option<&Ty> {
-        let table = self.env.inference.tables.get(self.input_index)?;
+        let table = self.type_table()?;
         table.get(place_of(node))
     }
 
     /// Whether the inference recorded the type of `place`.
     pub(super) fn is_typed(&self, place: Place) -> bool {
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.type_table();
         table.is_some_and(|t| t.get(place).is_some())
     }
 
     pub(super) fn is_converted(&self, node: &CstNode) -> bool {
-        let table = self.env.inference.tables.get(self.input_index);
+        let table = self.type_table();
         table.is_some_and(|t| t.is_converted(place_of(node)))
     }
 
@@ -250,6 +261,9 @@ impl LowerCtx {
 
     /// `l op r` for the operators that are chosen by the types of both sides.
     pub(super) fn infix(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
+        if let Some(value) = self.big_infix(&l, op, &r) {
+            return Some(value);
+        }
         let (a, b) = (l.known_type(), r.known_type());
         if op == "+" && (a == con("String") || b == con("String")) {
             let parts = [self.text(l), self.text(r)];
@@ -287,9 +301,19 @@ impl LowerCtx {
             Some(_) if ["<<", ">>", ">>>"].contains(&op) => {
                 return self.shift(promoted(&a, &a)?, l, op, r);
             }
-            _ => return combine_infix(l, op, r),
+            _ => {
+                let is_division = matches!(op, "/" | "%") && !l.is_float && !r.is_float;
+                if is_division && !super::is_not_scalar(&l) && !super::is_not_scalar(&r) {
+                    return self.checked_division(l, r, |l, r| combine_infix(l, op, r));
+                }
+                return combine_infix(l, op, r);
+            }
         };
-        let mut value = combine_infix(l, op, r)?;
+        let mut value = if matches!(op, "/" | "%") {
+            self.checked_division(l, r, |l, r| combine_infix(l, op, r))?
+        } else {
+            combine_infix(l, op, r)?
+        };
         if ty == con("Int") && matches!(op, "+" | "-" | "*" | "/") {
             value.expr = wrap(value.expr);
         }
@@ -320,21 +344,15 @@ impl LowerCtx {
         if e.is_float {
             return TypedExpr::float(prim(PrimOp::FNeg, vec![e.expr]));
         }
+        if e.class_sym.as_deref() == Some(BIG_INT) {
+            return TypedExpr::inst(app(format!("{BIG_INT}__negated"), vec![e.expr]), BIG_INT);
+        }
         let ty = e.known_type();
         let value = prim(PrimOp::Neg, vec![e.expr]);
         match promoted(&ty, &ty) {
             Some(ty) if ty == con("Int") => self.of_type(TypedExpr::scalar(wrap(value)), &ty),
             Some(ty) => self.of_type(TypedExpr::scalar(value), &ty),
             None => TypedExpr::scalar(value),
-        }
-    }
-
-    /// `e.toInt`
-    pub(super) fn to_int(&self, e: TypedExpr) -> FrontendExpr {
-        if e.known_type() == con("Long") {
-            wrap(e.expr)
-        } else {
-            e.expr
         }
     }
 
