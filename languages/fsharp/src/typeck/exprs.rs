@@ -124,6 +124,17 @@ impl Infer<'_> {
                 if let Some(e) = n.child_rule("AddExpr") {
                     self.expr(e, Expected::Nothing);
                 }
+                // The lowering compares the type of the value with the recorded types.
+                for target in n.child_rules("AppType") {
+                    let ty = self.annotation(target);
+                    let is_class = ty
+                        .head_con()
+                        .and_then(|c| self.type_def(c))
+                        .is_some_and(|d| matches!(d.kind, Kind::Class) && !d.allows_null);
+                    if is_class {
+                        self.table.record(place_of(target), ty);
+                    }
+                }
                 Ty::con(BOOL)
             }
             "AddExpr" => self.arithmetic(n, "MulExpr", "AddOp"),

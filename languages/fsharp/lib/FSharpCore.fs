@@ -247,7 +247,7 @@ module Operators =
         else if x > y then 1
         else if x = y then 0
         else if total then (if y = y then -1 else if x = x then 1 else 0)
-        else -9223372036854775807 - 1
+        else -9223372036854775808L
 
     /// The code point that starts at the byte `i` of a string in UTF-8.
     let __codePoint s i =
@@ -319,7 +319,7 @@ module Operators =
             else if b >= 97 && b <= 102 then b - 87
             else if b >= 65 && b <= 70 then b - 55
             else 99
-        let limit = if radix = 10 then 2147483648 else 4294967295
+        let limit = if radix = 10 then 2147483648L else 4294967295L
         let rec go i acc =
             if i >= until then acc
             else
@@ -333,7 +333,7 @@ module Operators =
         else
             let v = go start 0
             // The other radixes give the bits of the number.
-            let w = if v > 2147483647 && radix <> 10 then v - 4294967296 else v
+            let w = if v > 2147483647 && radix <> 10 then v - 4294967296L else v
             if sign = 45 then 0 - w
             else if w > 2147483647 then
                 __mimoid_throw "Value was either too large or too small for an Int32."
