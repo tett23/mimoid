@@ -1,3 +1,4 @@
+mod compare;
 mod exit;
 mod externs;
 pub mod files;

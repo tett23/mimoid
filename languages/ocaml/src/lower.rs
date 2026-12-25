@@ -1,5 +1,6 @@
 //! CST -> `FrontendCoreModule` lowering for OCaml 5 via `libpeghs` (`OCaml.hpeg`).
 
+use crate::compare;
 use crate::exit;
 use crate::externs;
 use crate::files;
@@ -278,11 +279,12 @@ fn extern_fn(
     simple_fn(sym, true, params, body)
 }
 
-/// Defines a function that calls `f` with the name in each `App` and `Closure` of an expression.
-macro_rules! ref_walker {
-    ($name:ident, $expr:ty, $sym:ty, $iter:ident) => {
-        pub(crate) fn $name(e: $expr, f: &mut dyn FnMut($sym)) {
+/// Defines a function that calls `f` with an expression, then with each expression in it.
+macro_rules! expr_walker {
+    ($name:ident, $expr:ty, $iter:ident) => {
+        pub(crate) fn $name(e: $expr, f: &mut dyn FnMut($expr)) {
             use FrontendExpr as E;
+            f(e);
             match e {
                 E::Var(_)
                 | E::IntLit(_)
@@ -315,15 +317,9 @@ macro_rules! ref_walker {
                 | E::MakeCon { fields: args, .. }
                 | E::BuiltinCall { args, .. }
                 | E::HostCall { args, .. }
+                | E::App { args, .. }
+                | E::Closure { captures: args, .. }
                 | E::Perform { args, .. } => args.$iter().for_each(|a| $name(a, f)),
-                E::App { func, args, .. } => {
-                    f(func);
-                    args.$iter().for_each(|a| $name(a, f));
-                }
-                E::Closure { func, captures } => {
-                    f(func);
-                    captures.$iter().for_each(|a| $name(a, f));
-                }
                 E::CallClosure { closure, args, .. } => {
                     $name(closure, f);
                     args.$iter().for_each(|a| $name(a, f));
@@ -382,8 +378,26 @@ macro_rules! ref_walker {
         }
     };
 }
-ref_walker!(for_each_ref, &FrontendExpr, &String, iter);
-ref_walker!(for_each_ref_mut, &mut FrontendExpr, &mut String, iter_mut);
+expr_walker!(for_each_expr, &FrontendExpr, iter);
+expr_walker!(for_each_expr_mut, &mut FrontendExpr, iter_mut);
+
+/// Calls `f` with the name in each `App` and `Closure` of `e`.
+pub(crate) fn for_each_ref(e: &FrontendExpr, f: &mut dyn FnMut(&String)) {
+    for_each_expr(e, &mut |e| {
+        if let FrontendExpr::App { func, .. } | FrontendExpr::Closure { func, .. } = e {
+            f(func);
+        }
+    });
+}
+
+/// [`for_each_ref`], to change the names.
+pub(crate) fn for_each_ref_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut String)) {
+    for_each_expr_mut(e, &mut |e| {
+        if let FrontendExpr::App { func, .. } | FrontendExpr::Closure { func, .. } = e {
+            f(func);
+        }
+    });
+}
 
 /// The functions and values each `App` and `Closure` of `e` names.
 fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
@@ -484,6 +498,24 @@ fn lib_contexts(
         child.own_externs = BTreeMap::new();
         lib_contexts(file, &inner, body, child, ctxs, index);
     }
+}
+
+/// The constructors of each type of the library module `index`, in the order written (ADR 0286).
+pub(crate) fn library_types(index: usize) -> Result<Vec<String>, String> {
+    fn walk(path: &ModulePath, st: Option<&CstNode>, at: usize, out: &mut Vec<String>) {
+        let items = flat_items(st);
+        let mut ctx = LowerCtx::new(path.clone(), at, Rc::default());
+        ctx.register_items(&items);
+        out.extend(ctx.ctor_order.take().iter().map(|ctors| ctors.join(" ")));
+        for (name, body) in nested_structs(&items) {
+            walk(&path.child(&name), body, at, out);
+        }
+    }
+    let m = stdlib::module(index)?;
+    let (st, at) = (m.cst.child_rule("Structure"), stdlib::input_index(m.index));
+    let mut out = Vec::new();
+    walk(&m.path, st, at, &mut out);
+    Ok(out)
 }
 
 /// Add the library code the lowered inputs reach (ADR 0064): each definition of an embedded
@@ -600,6 +632,7 @@ pub fn compile_library(
     mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     let mut mods = add_library(csts, env, mods)?;
+    compare::add_functions(&mut mods)?;
     files::add_init(sources, &mut mods)?;
     Ok(mods)
 }
@@ -1821,6 +1854,9 @@ struct LowerCtx {
     parens: Option<(usize, Pos)>,
     /// The forms of the file that are not known, one set for all copies.
     forms: Rc<RefCell<FormErrors>>,
+    /// The constructors of each type that is not an exception, in the order written, one list
+    /// for all copies (ADR 0286).
+    ctor_order: Rc<RefCell<Vec<Vec<String>>>>,
 }
 
 /// One step of the top level of a file (ADR 0285).
@@ -1963,6 +1999,7 @@ impl LowerCtx {
             source: Rc::from(""),
             parens: None,
             forms: Rc::default(),
+            ctor_order: Rc::default(),
         }
     }
 
@@ -2284,7 +2321,18 @@ impl LowerCtx {
             .push(simple_fn(self.gen_sym(files::FILE_INIT), false, uses, body));
     }
 
-    fn into_module(self) -> FrontendCoreModule {
+    fn into_module(mut self) -> FrontendCoreModule {
+        let types: Vec<String> = self
+            .ctor_order
+            .take()
+            .iter()
+            .map(|ctors| ctors.join(" "))
+            .collect();
+        if !types.is_empty() {
+            // A space keeps the name apart from every name of a program.
+            let name = self.gen_sym(&format!(" {}", compare::CTOR_ORDER));
+            self.funcs.push(simple_fn(name, false, types, int(0)));
+        }
         let mut m = make_module("ocaml", self.ctors, self.funcs);
         m.cafs = self
             .cafs
@@ -2839,11 +2887,15 @@ impl LowerCtx {
             let manifest = netk
                 .child_rule("CoreType")
                 .and_then(|ct| self.manifest_module(&ct.collect_text()));
+            let mut order = Vec::new();
             for cd in cds.child_rules("ConstructorDecl") {
-                match &manifest {
+                order.extend(match &manifest {
                     Some(m) => self.register_manifest_ctor(m, cd),
                     None => self.register_constructor_decl(cd),
-                }
+                });
+            }
+            if !order.is_empty() {
+                self.ctor_order.borrow_mut().push(order);
             }
         } else if let Some(lds) = netk.child_rule("LabelDecls") {
             // A value of `ref` is a cell.
@@ -3103,28 +3155,26 @@ impl LowerCtx {
     }
 
     /// A constructor that a manifest type exports again: the constructor of `module`.
-    fn register_manifest_ctor(&mut self, module: &ModulePath, cd: &CstNode) {
-        let Some(ci) = cd.child_rule("ConstrIdent") else {
-            return;
-        };
-        let cname = ci.collect_text().trim().to_owned();
+    fn register_manifest_ctor(&mut self, module: &ModulePath, cd: &CstNode) -> Option<String> {
+        let cname = cd.child_rule("ConstrIdent")?.collect_text();
+        let cname = cname.trim().to_owned();
         if is_predefined_ctor(&cname) {
-            return;
+            return None;
         }
         let sym = qualified_symbol(module, &cname);
         let arity = constructor_decl_arity(cd);
         let tag = mimoid_lang_common::ir::ctor_hash(&sym);
         self.ctors.register_fixed(sym.clone(), tag, arity);
-        self.known_ctors.insert(cname, (sym, tag, arity));
+        self.known_ctors.insert(cname, (sym.clone(), tag, arity));
+        Some(sym)
     }
 
-    fn register_constructor_decl(&mut self, cd: &CstNode) {
-        let Some(ci) = cd.child_rule("ConstrIdent") else {
-            return;
-        };
-        let cname = ci.collect_text().trim().to_owned();
+    /// Register a constructor that this module declares, and return its symbol.
+    fn register_constructor_decl(&mut self, cd: &CstNode) -> Option<String> {
+        let cname = cd.child_rule("ConstrIdent")?.collect_text();
+        let cname = cname.trim().to_owned();
         if is_predefined_ctor(&cname) {
-            return;
+            return None;
         }
         let arity = constructor_decl_arity(cd);
         if let Some(lds) = cd
@@ -3135,7 +3185,9 @@ impl LowerCtx {
             let ctor = self.top_sym(&format!("{RECORD_CTOR}{cname}"));
             self.register_record_fields(ctor, lds, cd.span.start.offset);
         }
+        let sym = self.top_sym(&cname);
         self.register_ctor(cname, arity);
+        Some(sym)
     }
 
     /// Register a constructor of this module under its qualified symbol; the tag is the
@@ -3939,23 +3991,20 @@ impl LowerCtx {
             {
                 return self.lower_operator_call(op, lhs, rhs, env, scope);
             }
-            let is_f = lhs.is_float || rhs.is_float;
-            let prim_op = match (op_txt, is_f) {
-                ("=", true) | ("==", true) => PrimOp::FEq,
-                ("<>", true) | ("!=", true) => PrimOp::FNe,
-                ("<", true) => PrimOp::FLt,
-                ("<=", true) => PrimOp::FLe,
-                (">", true) => PrimOp::FGt,
-                (">=", true) => PrimOp::FGe,
-                ("=", false) | ("==", false) => PrimOp::Eq,
-                ("<>", false) | ("!=", false) => PrimOp::Ne,
-                ("<", false) => PrimOp::Lt,
-                ("<=", false) => PrimOp::Le,
-                (">", false) => PrimOp::Gt,
-                (">=", false) => PrimOp::Ge,
-                _ => PrimOp::Eq,
+            let float_op = match op_txt {
+                "=" | "==" => PrimOp::FEq,
+                "<>" | "!=" => PrimOp::FNe,
+                "<" => PrimOp::FLt,
+                "<=" => PrimOp::FLe,
+                ">" => PrimOp::FGt,
+                _ => PrimOp::FGe,
             };
-            return Ok(TypedExpr::scalar(prim(prim_op, vec![lhs.expr, rhs.expr])));
+            return Ok(TypedExpr::scalar(match op_txt {
+                _ if lhs.is_float || rhs.is_float => prim(float_op, vec![lhs.expr, rhs.expr]),
+                "==" => compare::same(lhs.expr, rhs.expr),
+                "!=" => compare::not_same(lhs.expr, rhs.expr),
+                _ => compare::operator(&mut self.fresh, op_txt, lhs.expr, rhs.expr),
+            }));
         }
         Ok(rhs)
     }
