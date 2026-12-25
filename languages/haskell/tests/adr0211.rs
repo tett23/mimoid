@@ -171,20 +171,25 @@ fn adr0211_i4_loaded_modules() {
     let map = "import qualified Data.Map as M";
     let size = "M.size (M.fromList [(1 :: Int, 'a')])";
     assert_eq!(loaded("", "1"), "");
-    assert_eq!(loaded(map, size), "Data.Map Data.Map.Internal");
+    assert_eq!(
+        loaded(map, size),
+        "Data.Map Data.Map.Internal Data.Map.Internal.Debug Data.Map.Lazy"
+    );
     // `Control.DeepSeq` does not load the containers. `ByteArray` loads `Data.ByteString`.
     assert_eq!(
         loaded("import Control.DeepSeq", "rnf 'a'"),
         "Control.DeepSeq Control.DeepSeq.ByteString Control.DeepSeq.Internal \
          Control.DeepSeq.LazyByteString"
     );
-    // `Data.Map.Internal` loads `Data.Set.Internal`.
+    // `Data.Map.Internal` loads `Data.Set.Internal`, and `Data.Complex` through
+    // `Data.Functor.Classes`.
     assert_eq!(
         loaded(
             &format!("{map}\nimport Control.DeepSeq"),
             "rnf (M.fromList [(1 :: Int, 'a')])"
         ),
-        "Control.DeepSeq Control.DeepSeq.ByteString Control.DeepSeq.Internal \
-         Control.DeepSeq.LazyByteString Control.DeepSeq.Map Control.DeepSeq.Set Data.Map Data.Map.Internal"
+        "Control.DeepSeq Control.DeepSeq.ByteString Control.DeepSeq.Complex \
+         Control.DeepSeq.Internal Control.DeepSeq.LazyByteString Control.DeepSeq.Map \
+         Control.DeepSeq.Set Data.Map Data.Map.Internal Data.Map.Internal.Debug Data.Map.Lazy"
     );
 }

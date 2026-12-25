@@ -66,13 +66,20 @@ for the strict and the lazy Text, which are in text itself in GHC:
 Data/Version.hs is GHC/Internal/Data/Version.hs of ghc-internal 9.1003.0 without the instances of
 Generic and IsList (ADR 0215). The instance of Read is in GHC/Internal/Read/Version.hs.
 
-The following modules follow the algorithms of containers 0.7, written again for mimoid
-(ADR 0199). The operations, the balance parameters, the texts of the errors and the places
-where values are evaluated are those of containers:
+The following modules are made from the sources of containers 0.7 by
+scripts/import-containers.sh (ADR 0199), which leaves out the documentation and applies
+scripts/containers.patch. The instances of NFData and Read are in Control/DeepSeq and
+GHC/Internal/Read, and those of Data and Lift are left out:
 
-  Data/Map/Internal.hs
-  Data/Map/Strict/Internal.hs
-  Data/Set/Internal.hs
+  Data/Containers/ListUtils.hs
+  Data/Graph.hs
+  Data/IntMap.hs, and the modules below Data/IntMap
+  Data/IntSet.hs, and the modules below Data/IntSet
+  Data/Map.hs, and the modules below Data/Map
+  Data/Sequence.hs, and the modules below Data/Sequence
+  Data/Set.hs, and the modules below Data/Set
+  Data/Tree.hs
+  Utils/Containers/Internal, all the modules
 
 The following modules are made from the sources of base 4.20.2.0 and ghc-internal 9.1003.0
 (ADR 0197), without the documentation, the rewrite rules and the unboxed counters. The types of the
@@ -177,8 +184,8 @@ Control/DeepSeq/CTypes.hs holds the instances of Foreign.C.Types, copied from
 Control/DeepSeq.hs of the package.
 
 The other modules in Control/DeepSeq/ hold the instances of NFData for the types
-of the containers, text and bytestring modules. Map.hs, Set.hs, IntSet.hs and
-Graph.hs follow containers 0.7.
+of the containers, text and bytestring modules. Map.hs, Set.hs, IntMap.hs,
+IntSet.hs, Sequence.hs, Tree.hs and Graph.hs are those of containers 0.7.
 
 License of deepseq:
 
