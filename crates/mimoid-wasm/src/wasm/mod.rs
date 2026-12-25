@@ -55,7 +55,9 @@ use mimoid_ir::mssa::{
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
-use mimoid_ir::{AbiManifest, CompileOptions, MeteringMode, RtHostEffects, TargetTriple, TrapMode, WasmStackMode};
+use mimoid_ir::{
+    AbiManifest, CompileOptions, MeteringMode, RtHostEffects, TargetTriple, TrapMode, WasmStackMode,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use suspend::{SuspendEnv, suspend_on_heap};
 use wasi_host::WasiHostFns;
