@@ -3763,6 +3763,7 @@ impl LowerCtx {
             };
         }
         let (env, scope) = (BTreeMap::new(), BTreeSet::new());
+        self.want_type_of_binding(b);
         let rhs = self.lower_seq_expr(se, &env, &scope)?;
         if no_match {
             self.push_effect(rhs.expr);
@@ -6277,18 +6278,25 @@ impl LowerCtx {
             values.insert(name, value);
             labels.push(label);
         }
+        let names: Vec<String> = labels.iter().filter_map(|l| l.last().cloned()).collect();
         if let Some(base) = rc.child_rule("SimpleExpr") {
             let base = self.lower_simple_expr(base, env, scope)?.expr;
             let recs = self.records_with(&labels);
-            return Ok(match recs.as_slice() {
-                [] => self.unknown_expr("record", sa),
-                [rec] => TypedExpr::scalar(self.copy_record(rec, base, &values)),
-                _ => TypedExpr::scalar(self.copy_one_of(&recs, base, values)),
-            });
+            if recs.is_empty() {
+                return Ok(self.unknown_expr("record", sa));
+            }
+            let base_v = self.fresh.fresh("_rb");
+            let mut lets = vec![(base_v.clone(), base)];
+            lets.extend(self.in_order_written(&names, &mut values));
+            let copy = match recs.as_slice() {
+                [rec] => self.copy_record(rec, var(base_v), &values),
+                _ => self.copy_one_of(&recs, var(base_v), values),
+            };
+            return Ok(TypedExpr::scalar(with_lets(lets, copy)));
         }
-        let names: Vec<String> = labels.iter().filter_map(|l| l.last().cloned()).collect();
         let rec = self.record_to_make(&labels);
         if let Some(rec) = rec {
+            let lets = self.in_order_written(&names, &mut values);
             let args = rec
                 .fields
                 .iter()
@@ -6296,7 +6304,8 @@ impl LowerCtx {
                 .zip(&rec.mutable)
                 .map(|(v, m)| if *m { prim(PrimOp::RefNew, vec![v]) } else { v })
                 .collect();
-            return Ok(TypedExpr::scalar(make_con(rec.tag, rec.ctor, args)));
+            let made = make_con(rec.tag, rec.ctor, args);
+            return Ok(TypedExpr::scalar(with_lets(lets, made)));
         }
         if names == ["contents"]
             && let Some(v) = values.remove("contents")
@@ -6312,6 +6321,29 @@ impl LowerCtx {
             ));
         }
         Ok(TypedExpr::scalar(unit()))
+    }
+
+    /// The values of the fields `names`, in the order written, when a record holds them in another
+    /// one: `values` gets the variables of the returned bindings.
+    fn in_order_written(
+        &mut self,
+        names: &[String],
+        values: &mut BTreeMap<String, FrontendExpr>,
+    ) -> Vec<(String, FrontendExpr)> {
+        let mut lets = Vec::new();
+        if names.is_sorted() {
+            return lets;
+        }
+        for name in names {
+            if let Some(value) = values.get_mut(name)
+                && !is_constant(value)
+                && !matches!(value, FrontendExpr::Var(_))
+            {
+                let v = self.fresh.fresh("_rv");
+                lets.push((v.clone(), std::mem::replace(value, var(v))));
+            }
+        }
+        lets
     }
 
     /// `{ base with .. }` for a record of the type `rec`.
@@ -7186,6 +7218,13 @@ fn is_ready(e: &CstNode) -> bool {
             parts.next().is_some_and(is_ready) && parts.next().is_none()
         }
     }
+}
+
+/// `body` after `lets`, which are computed in order.
+fn with_lets(lets: Vec<(String, FrontendExpr)>, body: FrontendExpr) -> FrontendExpr {
+    lets.into_iter()
+        .rev()
+        .fold(body, |body, (v, e)| let_in(v, e, body))
 }
 
 /// Whether building the value again gives the same value for no more work (ADR 0285).
