@@ -87,7 +87,7 @@ package scala.collection.immutable {
     }
     def head: A = xs match {
       case h :: _ => h
-      case Nil => throw "NoSuchElementException"
+      case Nil => throw new NoSuchElementException("head of empty list")
     }
     def headOption: Option[A] = xs match {
       case h :: _ => Some(h)
@@ -95,7 +95,7 @@ package scala.collection.immutable {
     }
     def tail: List[A] = xs match {
       case _ :: t => t
-      case Nil => throw "NoSuchElementException"
+      case Nil => throw new UnsupportedOperationException("tail of empty list")
     }
     def length: Int = listLength(xs, 0)
     def size: Int = listLength(xs, 0)
