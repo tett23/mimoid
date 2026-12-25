@@ -1,6 +1,6 @@
 use super::{CONCURRENT_CALL_MESSAGE, DATA_OFF_CALL_OWNER};
 use super::{
-    CYCLE_COLLECT_SYM, CYCLE_NEW_SYM, CYCLE_RESET_WORDS, CYCLE_STATE_SYM, CopyOp,
+    CYCLE_COLLECT_SYM, CYCLE_NEW_SYM, CYCLE_RESET_WORDS, CYCLE_STATE_SYM, CYCLE_UNLINK_SYM, CopyOp,
     CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_ERR_ORIGIN,
     DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_EXE_BINS, DATA_OFF_EXE_FIRST,
     DATA_OFF_EXE_LATE, DATA_OFF_FORCE_CONT_HEAD, DATA_OFF_FORCE_CONT_LEN,
@@ -31,7 +31,9 @@ use super::{
 };
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::cycle_rt::{CellRange, CycleSettings, collect_routine, new_candidate_routine};
+use mimoid_ir::cycle_rt::{
+    CellRange, CycleSettings, collect_routine, new_candidate_routine, unlink_candidate_routine,
+};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
@@ -746,7 +748,7 @@ pub fn emit_aarch64_program_with_options(
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
     let fn_lookup = NativeFuncLookup::from_program(program);
-    let mut rodata = RodataPool::collect(program, &fn_lookup);
+    let mut rodata = RodataPool::collect(program, &fn_lookup, opts.counts_mutable_cells());
     let mut asm = ArmAsm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -1590,6 +1592,10 @@ where
             is_global: false,
         });
         cycles::emit_routine(asm, &new_candidate_routine(&settings), state, os);
+        if settings.refs && has_mut_ops {
+            push_rt(symbols, CYCLE_UNLINK_SYM, asm.pos());
+            cycles::emit_routine(asm, &unlink_candidate_routine(), state, os);
+        }
         push_rt(symbols, CYCLE_COLLECT_SYM, asm.pos());
         cycles::emit_routine(
             asm,
@@ -1738,6 +1744,8 @@ where
         asm.ldr_base(T0, T0, DATA_OFF_EXE_LATE);
         asm.cbz_label(T0, drop_done);
     }
+    let reclaim = asm.new_label();
+    asm.bind(reclaim);
     emit_drop_reclaim_arm(asm, is_mt, has_mut_ops, cycle.map(|(_, settings)| settings));
     symbols.push(NativeSymbol {
         name: "__mimoid_free_cell".to_owned(),
@@ -1862,7 +1870,7 @@ where
     if let Some((candidate, settings)) = candidate {
         // Apart from the path of ordinary cells (ADR 0209 I5).
         asm.bind(candidate);
-        emit_candidate_dec_arm(asm, settings, drop_done);
+        emit_candidate_dec_arm(asm, settings, has_mut_ops, drop_done, reclaim);
         asm.b_label(drop_done);
     }
 
@@ -3249,13 +3257,14 @@ where
         emit_str_ext_arm_helpers(asm, symbols);
     }
     if has_mut_ops {
-        emit_mut_arm_helpers(asm, symbols);
+        emit_mut_arm_helpers(asm, symbols, cycle.is_some_and(|(_, s)| s.refs));
     }
 
     Ok(())
 }
 
-fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
+/// With `candidates`, new cells take part in the cycle collection (ADR 0209).
+fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>, candidates: bool) {
     // __mimoid_ref_new(init: x0) -> x0
     symbols.push(NativeSymbol {
         name: "__mimoid_ref_new".to_owned(),
@@ -3273,13 +3282,24 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.cbz_label(0, rn_ret);
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 0);
-    asm.mov_imm64(T0, u64::from(TAG_MUTREF));
+    // A candidate is an array of one element: that layout has room for its place in the list.
+    let [tag, len, mask] = if candidates {
+        [TAG_MUTARRAY, 1, 0]
+    } else {
+        [TAG_MUTREF, 0, 1]
+    };
+    asm.mov_imm64(T0, u64::from(tag));
     asm.strw_base(T0, 0, 4);
-    asm.mov_imm64(T0, 0);
+    asm.mov_imm64(T0, u64::from(len));
     asm.strw_base(T0, 0, 8);
-    asm.mov_imm64(T0, 1);
+    asm.mov_imm64(T0, u64::from(mask));
     asm.strw_base(T0, 0, 12);
     asm.str_base(19, 0, 16);
+    if candidates {
+        asm.mov_reg(19, 0);
+        asm.bl_sym(CYCLE_NEW_SYM);
+        asm.mov_reg(0, 19);
+    }
     asm.bind(rn_ret);
     asm.ldr_sp_off(19, 0);
     asm.ldp_fp_lr_post();
@@ -3379,6 +3399,10 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.b_cond_label(Cond::Cc, an_loop);
     asm.bind(an_done);
     asm.mov_reg(0, 21);
+    if candidates {
+        asm.bl_sym(CYCLE_NEW_SYM);
+        asm.mov_reg(0, 21);
+    }
     asm.bind(an_ret);
     asm.ldr_sp_off(19, 0);
     asm.ldr_sp_off(20, 8);
@@ -4147,7 +4171,13 @@ fn emit_update_heap_bounds_arm(asm: &mut ArmAsm) {
 /// Takes one from the count of the candidate in `x0`, whose count word is in `T0`, or jumps to
 /// `freed` when the word is 0. The candidate stays until the next collection, even at count 0
 /// (ADR 0209). Clobbers `T0`..`T2`.
-fn emit_candidate_dec_arm(asm: &mut ArmAsm, settings: CycleSettings, freed: usize) {
+fn emit_candidate_dec_arm(
+    asm: &mut ArmAsm,
+    settings: CycleSettings,
+    has_mut_ops: bool,
+    freed: usize,
+    reclaim: usize,
+) {
     asm.cbz_label(T0, freed);
     if settings.check {
         let counted = asm.new_label();
@@ -4159,12 +4189,35 @@ fn emit_candidate_dec_arm(asm: &mut ArmAsm, settings: CycleSettings, freed: usiz
     }
     asm.sub_imm12(T0, T0, 1);
     asm.strw_base(T0, 0, 0);
+    if settings.refs && has_mut_ops {
+        // The last reference to a mutable cell.
+        let stays = asm.new_label();
+        asm.lsl_imm(T0, T0, 33);
+        asm.cbnz_label(T0, stays);
+        asm.ldrw_base(T0, 0, 4);
+        asm.mov_imm64(T1, u64::from(TAG_MUTARRAY));
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Ne, stays);
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.str_sp_off(0, 0);
+        asm.bl_sym(CYCLE_UNLINK_SYM);
+        asm.ldr_sp_off(0, 0);
+        asm.ldp_fp_lr_post();
+        asm.b_label(reclaim);
+        asm.bind(stays);
+    }
 }
 
 /// Root ADR 0165 `dec_to_zero(x0)`: decrements the reference count of the heap cell in `x0`
 /// and leaves the cell in `x0` when the count reached zero, and `0` otherwise (not a heap
 /// pointer, `rc <= 0`, or immortal). Clobbers `T0`..`T2` and calls no function.
-fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool, cycle: Option<CycleSettings>) {
+fn emit_dec_to_zero_arm(
+    asm: &mut ArmAsm,
+    is_mt: bool,
+    has_mut_ops: bool,
+    cycle: Option<CycleSettings>,
+) {
     let zero = asm.new_label();
     let candidate = cycle.map(|settings| (asm.new_label(), settings));
     let done = asm.new_label();
@@ -4203,7 +4256,7 @@ fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool, cycle: Option<CycleSettin
     asm.b_label(done);
     if let Some((candidate, settings)) = candidate {
         asm.bind(candidate);
-        emit_candidate_dec_arm(asm, settings, zero);
+        emit_candidate_dec_arm(asm, settings, has_mut_ops, zero, done);
     }
     asm.bind(zero);
     asm.mov_imm64(0, 0);
@@ -4379,7 +4432,7 @@ fn emit_drop_reclaim_arm(
     asm.bind(is_ptr);
     emit_drop_slot_addr_arm(asm, B, BASE, I);
     asm.ldr_base(0, T0, 0);
-    emit_dec_to_zero_arm(asm, is_mt, cycle);
+    emit_dec_to_zero_arm(asm, is_mt, has_mut_ops, cycle);
     asm.cbz_label(0, next);
     asm.mov_reg(C, 0);
     emit_drop_shape_arm(asm, C, CBASE, CN, CMASK, has_mut_ops);
@@ -7058,6 +7111,14 @@ where
                         }
                         asm.cbz_label(T1, done);
                         asm.sub_imm12(T1, T1, 1);
+                        if env.opts.counts_mutable_cells() {
+                            // The helper frees a mutable cell at a count of 0.
+                            let counted = asm.new_label();
+                            asm.lsl_imm(T2, T1, 33);
+                            asm.cbnz_label(T2, counted);
+                            asm.b_label(do_free);
+                            asm.bind(counted);
+                        }
                         asm.strw_base(T1, rs, 0);
                         asm.b_label(done);
                     }

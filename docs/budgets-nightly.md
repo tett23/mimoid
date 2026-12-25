@@ -6,4 +6,5 @@
 | workloads.json Wasm サイズ | `benchmarks/workloads.json` の既定オプション Wasm 出力サイズ（バイト） | <= | 14000 | `bin/workloads-wasm-bytes` | [ADR 0029 A3](adr/0029-reachable-abi-manifest-ctors.md) |
 | 反復パース後のヒープ増加 | `adr0131_i3_repeated_parse_reclaims_heap_within_constant_bound` における反復 `__mimoid_drop` 後の `__mimoid_heap_in_use()` 増分（バイト、`0` は `in_use <= baseline` 検証通過） | <= | 0 | `bin/adr0131-heap-delta` | [ADR 0131 A2](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md) |
 | 循環を作らないプログラムの命令数 | 循環の回収が無い場合に対する、命令数の比（倍） | <= | 1.01 | `bin/adr0209-ratio plain` | [ADR 0209 A3](adr/0209-reclaim-cyclic-lazy-values.md) |
+| 書き換えられるセルを使う、循環しないプログラムの命令数 | セルを候補にしない場合に対する、命令数の比（倍） | <= | 1.03 | `bin/adr0209-ratio refs` | [ADR 0209 A5](adr/0209-reclaim-cyclic-lazy-values.md) |
 | 大きな生きた値を持つ循環のメモリ | 循環の回収が無い場合に対する、最大のメモリの比（倍） | <= | 1.6 | `bin/adr0209-ratio memory` | [ADR 0209 A7](adr/0209-reclaim-cyclic-lazy-values.md) |

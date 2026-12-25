@@ -1,8 +1,8 @@
 #!/bin/sh
 # Measure the cost of the cycle collection as a ratio to the output without it (ADR 0209).
-#   usage: adr0209-ratio cycles|plain|memory
-# `cycles` and `plain` count instructions (with callgrind on Linux), `memory` takes the largest
-# resident size.
+#   usage: adr0209-ratio cycles|plain|refs|memory
+# `cycles`, `plain` and `refs` count instructions (with callgrind on Linux), `memory` takes the
+# largest resident size. `refs` compares with the output that leaves mutable cells out.
 set -eu
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)

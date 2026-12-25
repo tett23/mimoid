@@ -1,7 +1,8 @@
 //! Prints how much the cycle collection costs, as the largest ratio to the output without it
-//! (ADR 0209 A2, A3, A7). `bin/adr0209-ratio` runs it for the nightly budgets.
+//! (ADR 0209 A2, A3, A5, A7). `bin/adr0209-ratio` runs it for the nightly budgets. `refs`
+//! compares with the output that leaves mutable cells out of the collection.
 //!
-//! usage: cycle_ratio cycles|plain|memory
+//! usage: cycle_ratio cycles|plain|refs|memory
 
 use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use mimoid_hs::program::compile_program_with_exports;
@@ -69,6 +70,35 @@ f k = ev k (d (mk 40))",
     100,
 )];
 
+/// Mutable cells that are not on a cycle.
+const REFS: [(&str, &str, u32); 1] = [(
+    "refs",
+    "cnt :: Int -> Int
+cnt n = runST (do { r <- newSTRef 0; go r n; readSTRef r })
+  where
+    go r 0 = return ()
+    go r k = do { modifySTRef' r (+ k); go r (k - 1) }
+
+loop :: Int -> Int -> Int
+loop 0 s = s
+loop k s = let t = s + cnt 20 in t `seq` loop (k - 1) t
+
+run :: Int -> Int
+run n = loop n 0 + unsafePerformIO (do
+  r <- newIORef [0 :: Int]
+  mapM_ (\\i -> modifyIORef r (\\xs -> i : take 5 xs)) [1 .. n]
+  xs <- readIORef r
+  return (sum xs))",
+    20_000,
+)];
+
+/// The imports of `REFS`.
+const IMPORTS: &str = "import Control.Monad.ST
+import Data.IORef
+import Data.STRef
+import System.IO.Unsafe (unsafePerformIO)
+";
+
 /// A small cycle that holds a large live list.
 const MEMORY: [(&str, &str, u32); 1] = [(
     "big",
@@ -99,10 +129,11 @@ fn target() -> TargetTriple {
     }
 }
 
-/// Links the program, without or with the collection.
-fn build(dir: &Path, name: &str, body: &str, times: u32, off: bool) -> String {
+/// Links the program, without or with the collection, or its part for mutable cells.
+fn build(dir: &Path, mode: &str, name: &str, body: &str, times: u32, off: bool) -> String {
     let rest = if body.contains("\nrun ::") { "" } else { LOOP };
-    let src = format!("module Main (run) where\n\n{body}\n{rest}");
+    let imports = if mode == "refs" { IMPORTS } else { "" };
+    let src = format!("module Main (run) where\n\n{imports}\n{body}\n{rest}");
     let mods =
         compile_program_with_exports(&[SourceText::utf8("Main.hs", src)], &["run".to_owned()])
             .expect("compile Haskell");
@@ -112,7 +143,11 @@ fn build(dir: &Path, name: &str, body: &str, times: u32, off: bool) -> String {
         run_stack_bytes: 0,
         ..CompileOptions::for_embedding()
     };
-    opts.cycle_settings.off = off;
+    if mode == "refs" {
+        opts.cycle_settings.refs = !off;
+    } else {
+        opts.cycle_settings.off = off;
+    }
     let lib = compile_frontend_core(&mods[0], &opts).expect("compile library");
     let name = format!("{name}-{off}");
     fs::write(dir.join(format!("{name}.a")), &lib.artifact).expect("write library");
@@ -187,15 +222,16 @@ fn main() {
     let programs: &[(&str, &str, u32)] = match mode.as_str() {
         "cycles" => &CYCLES,
         "plain" => &PLAIN,
+        "refs" => &REFS,
         "memory" => &MEMORY,
-        _ => panic!("usage: cycle_ratio cycles|plain|memory"),
+        _ => panic!("usage: cycle_ratio cycles|plain|refs|memory"),
     };
     let dir = std::env::temp_dir().join(format!("mimoid_cycle_ratio_{}", std::process::id()));
     fs::create_dir_all(&dir).expect("create temp dir");
     let mut worst = 0.0f64;
     for &(name, body, times) in programs {
         let [without, with] = [true, false].map(|off| {
-            let exe = build(&dir, name, body, times, off);
+            let exe = build(&dir, &mode, name, body, times, off);
             let runs: Vec<_> = (0..3).map(|_| run(&dir, &exe, mode != "memory")).collect();
             let least = |of: fn(&(String, f64, f64)) -> f64| {
                 runs.iter().map(of).fold(f64::INFINITY, f64::min)

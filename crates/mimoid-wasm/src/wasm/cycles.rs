@@ -20,6 +20,7 @@ pub(super) const CYCLE_DATA_BYTES: usize = CYCLE_STATE_BYTES + BLOCK_CLASSES * 4
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CycleFns {
     pub(super) new: u32,
+    pub(super) unlink: u32,
     pub(super) collect: u32,
     pub(super) blocks_new: u32,
     pub(super) blocks_free: u32,
@@ -71,7 +72,7 @@ fn i64c(b: &mut Vec<u8>, v: i64) {
     write_i64_leb(b, v);
 }
 
-fn call(b: &mut Vec<u8>, f: u32) {
+pub(super) fn call(b: &mut Vec<u8>, f: u32) {
     b.push(0x10);
     write_u32_leb(b, f);
 }

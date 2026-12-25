@@ -480,15 +480,26 @@ fn optimize_ssa_func(
     }
 }
 
-/// Whether some cell takes part in the cycle collection (ADR 0209).
+/// Whether some cell takes part in the cycle collection of an output that has one: a cell of a
+/// recursive binding, or, with `refs`, a mutable cell or array (ADR 0209).
 #[must_use]
-pub fn program_has_candidates(program: &SsaProgram) -> bool {
+pub fn program_has_candidates(program: &SsaProgram, refs: bool) -> bool {
     program
         .funcs
         .iter()
         .flat_map(|f| &f.blocks)
         .flat_map(|b| &b.insts)
-        .any(|i| matches!(i, SsaInst::MakeCyclic { .. }))
+        .any(|i| match i {
+            SsaInst::MakeCyclic { .. } => true,
+            SsaInst::UnOp {
+                op: PrimOp::RefNew, ..
+            }
+            | SsaInst::BinOp {
+                op: PrimOp::ArrayNew,
+                ..
+            } => refs,
+            _ => false,
+        })
 }
 
 /// Returns `true` if `program` contains any mutable reference, array, or byte-array ops.

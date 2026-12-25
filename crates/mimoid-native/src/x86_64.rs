@@ -1,6 +1,6 @@
 use super::{CONCURRENT_CALL_MESSAGE, DATA_OFF_CALL_OWNER};
 use super::{
-    CYCLE_COLLECT_SYM, CYCLE_NEW_SYM, CYCLE_RESET_WORDS, CYCLE_STATE_SYM, CopyOp,
+    CYCLE_COLLECT_SYM, CYCLE_NEW_SYM, CYCLE_RESET_WORDS, CYCLE_STATE_SYM, CYCLE_UNLINK_SYM, CopyOp,
     CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_ERR_ORIGIN,
     DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_EXE_BINS, DATA_OFF_EXE_FIRST,
     DATA_OFF_EXE_LATE, DATA_OFF_FORCE_CONT_HEAD, DATA_OFF_FORCE_CONT_LEN,
@@ -31,7 +31,9 @@ use super::{
 };
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::cycle_rt::{CellRange, CycleSettings, collect_routine, new_candidate_routine};
+use mimoid_ir::cycle_rt::{
+    CellRange, CycleSettings, collect_routine, new_candidate_routine, unlink_candidate_routine,
+};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
@@ -866,7 +868,7 @@ pub fn emit_x86_64_program_with_options(
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
     let fn_lookup = NativeFuncLookup::from_program(program);
-    let mut rodata = RodataPool::collect(program, &fn_lookup);
+    let mut rodata = RodataPool::collect(program, &fn_lookup, opts.counts_mutable_cells());
     let mut asm = X64Asm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -1862,6 +1864,10 @@ fn emit_rt_helpers(
             is_global: false,
         });
         cycles::emit_routine(asm, &new_candidate_routine(&settings), state, is_win);
+        if settings.refs && has_mut_ops {
+            push_rt(symbols, CYCLE_UNLINK_SYM, asm.pos());
+            cycles::emit_routine(asm, &unlink_candidate_routine(), state, is_win);
+        }
         push_rt(symbols, CYCLE_COLLECT_SYM, asm.pos());
         cycles::emit_routine(
             asm,
@@ -2011,6 +2017,8 @@ fn emit_rt_helpers(
         asm.test_rr(RAX, RAX);
         asm.jcc_label(Cc::E, drop_done);
     }
+    let reclaim = asm.new_label();
+    asm.bind(reclaim);
     if heap != HeapPlan::Never {
         emit_drop_reclaim_x64(
             asm,
@@ -2169,7 +2177,7 @@ fn emit_rt_helpers(
     if let Some((candidate, settings)) = candidate {
         // Apart from the path of ordinary cells (ADR 0209 I5).
         asm.bind(candidate);
-        emit_candidate_dec_x64(asm, settings, drop_done);
+        emit_candidate_dec_x64(asm, settings, has_mut_ops, is_win, drop_done, reclaim);
         asm.jmp_label(drop_done);
     }
 
@@ -3586,11 +3594,17 @@ fn emit_rt_helpers(
         emit_str_ext_x64_helpers(asm, symbols, is_win);
     }
     if has_mut_ops {
-        emit_mut_x64_helpers(asm, symbols, is_win);
+        emit_mut_x64_helpers(asm, symbols, is_win, cycle.is_some_and(|(_, s)| s.refs));
     }
 }
 
-fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_win: bool) {
+/// With `candidates`, new cells take part in the cycle collection (ADR 0209).
+fn emit_mut_x64_helpers(
+    asm: &mut X64Asm,
+    symbols: &mut Vec<NativeSymbol>,
+    is_win: bool,
+    candidates: bool,
+) {
     // __mimoid_ref_new(init: rdi) -> rax
     symbols.push(NativeSymbol {
         name: "__mimoid_ref_new".to_owned(),
@@ -3609,13 +3623,25 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
     asm.jcc_label(Cc::E, rn_ret);
     asm.mov_ri64(RCX, 1);
     asm.store_m32(RAX, 0, RCX);
-    asm.mov_ri64(RCX, i64::from(TAG_MUTREF));
+    // A candidate is an array of one element: that layout has room for its place in the list.
+    let [tag, len, mask] = if candidates {
+        [TAG_MUTARRAY, 1, 0]
+    } else {
+        [TAG_MUTREF, 0, 1]
+    };
+    asm.mov_ri64(RCX, i64::from(tag));
     asm.store_m32(RAX, 4, RCX);
-    asm.mov_ri64(RCX, 0);
+    asm.mov_ri64(RCX, i64::from(len));
     asm.store_m32(RAX, 8, RCX);
-    asm.mov_ri64(RCX, 1);
+    asm.mov_ri64(RCX, i64::from(mask));
     asm.store_m32(RAX, 12, RCX);
     asm.store_m64(RAX, 16, RBX);
+    if candidates {
+        asm.mov_rr(RBX, RAX);
+        asm.mov_rr(RDI, RAX);
+        asm.rt_call_sym(CYCLE_NEW_SYM, is_win);
+        asm.mov_rr(RAX, RBX);
+    }
     asm.bind(rn_ret);
     asm.load_m64(RBX, RBP, -8);
     asm.epilogue();
@@ -3718,6 +3744,10 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
     asm.cmp_rr(R14, RBX);
     asm.jcc_label(Cc::B, an_loop);
     asm.bind(an_done);
+    if candidates {
+        asm.mov_rr(RDI, R13);
+        asm.rt_call_sym(CYCLE_NEW_SYM, is_win);
+    }
     asm.mov_rr(RAX, R13);
     asm.bind(an_ret);
     asm.load_m64(RBX, RBP, -8);
@@ -3997,7 +4027,14 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
 /// Takes one from the count of the candidate in `rdi`, whose count word is in `rax`, or jumps
 /// to `freed` when the word is 0. The candidate stays until the next collection, even at count
 /// 0 (ADR 0209). Clobbers `rax`.
-fn emit_candidate_dec_x64(asm: &mut X64Asm, settings: CycleSettings, freed: usize) {
+fn emit_candidate_dec_x64(
+    asm: &mut X64Asm,
+    settings: CycleSettings,
+    has_mut_ops: bool,
+    is_win: bool,
+    freed: usize,
+    reclaim: usize,
+) {
     asm.test_rr(RAX, RAX);
     asm.jcc_label(Cc::E, freed);
     if settings.check {
@@ -4009,12 +4046,34 @@ fn emit_candidate_dec_x64(asm: &mut X64Asm, settings: CycleSettings, freed: usiz
     }
     asm.sub_ri32(RAX, 1);
     asm.store_m32(RDI, 0, RAX);
+    if settings.refs && has_mut_ops {
+        // The last reference to a mutable cell.
+        let stays = asm.new_label();
+        asm.cmp_ri32(RAX, i32::MIN);
+        asm.jcc_label(Cc::Ne, stays);
+        asm.load_m32z_to_64(RAX, RDI, 4);
+        asm.cmp_ri32(RAX, TAG_MUTARRAY as i32);
+        asm.jcc_label(Cc::Ne, stays);
+        asm.rt_prologue(16, is_win);
+        asm.store_m64(RBP, -8, RDI);
+        asm.rt_call_sym(CYCLE_UNLINK_SYM, is_win);
+        asm.load_m64(RDI, RBP, -8);
+        asm.epilogue();
+        asm.jmp_label(reclaim);
+        asm.bind(stays);
+    }
 }
 
 /// Root ADR 0165 `dec_to_zero(rdi)`: decrements the reference count of the heap cell in `rdi`
 /// and leaves the cell in `rdi` when the count reached zero, and `0` otherwise (not a heap
 /// pointer, `rc <= 0`, or immortal). Clobbers `rax` and `rcx` and calls no function.
-fn emit_dec_to_zero_x64(asm: &mut X64Asm, is_mt: bool, cycle: Option<CycleSettings>) {
+fn emit_dec_to_zero_x64(
+    asm: &mut X64Asm,
+    is_mt: bool,
+    has_mut_ops: bool,
+    is_win: bool,
+    cycle: Option<CycleSettings>,
+) {
     let zero = asm.new_label();
     let candidate = cycle.map(|settings| (asm.new_label(), settings));
     let done = asm.new_label();
@@ -4053,7 +4112,7 @@ fn emit_dec_to_zero_x64(asm: &mut X64Asm, is_mt: bool, cycle: Option<CycleSettin
     asm.jmp_label(done);
     if let Some((candidate, settings)) = candidate {
         asm.bind(candidate);
-        emit_candidate_dec_x64(asm, settings, zero);
+        emit_candidate_dec_x64(asm, settings, has_mut_ops, is_win, zero, done);
     }
     asm.bind(zero);
     asm.mov_ri64(RDI, 0);
@@ -4238,7 +4297,7 @@ fn emit_drop_reclaim_x64(
     asm.bind(is_ptr);
     emit_drop_slot_addr_x64(asm, B, BASE, I);
     asm.load_m64(RDI, RAX, 0);
-    emit_dec_to_zero_x64(asm, is_mt, cycle);
+    emit_dec_to_zero_x64(asm, is_mt, has_mut_ops, is_win, cycle);
     asm.test_rr(RDI, RDI);
     asm.jcc_label(Cc::E, next);
     asm.store_m64(RBP, C, RDI);

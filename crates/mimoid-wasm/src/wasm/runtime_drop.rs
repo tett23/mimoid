@@ -197,7 +197,7 @@ fn emit_dec_to_zero(
     b: &mut Vec<u8>,
     heap_init: i32,
     is_mt: bool,
-    cycle: Option<CycleSettings>,
+    cycle: Option<(CycleSettings, CycleFns)>,
     out: u32,
 ) {
     i32c(b, 0);
@@ -251,7 +251,7 @@ fn emit_dec_to_zero(
         tee(b, L_RC);
         i32c(b, 0);
         b.push(0x4C); // i32.le_s
-        if let Some(settings) = cycle {
+        if let Some((settings, fns)) = cycle {
             open(b, IF);
             get(b, L_RC);
             b.push(0x45); // i32.eqz
@@ -269,6 +269,24 @@ fn emit_dec_to_zero(
             i32c(b, 1);
             b.push(0x6B); // i32.sub
             store32(b, 0);
+            if settings.refs {
+                // The last reference to a mutable cell.
+                get(b, L_RC);
+                i32c(b, i32::MIN + 1);
+                b.push(0x46); // i32.eq
+                open(b, IF);
+                get(b, L_T);
+                load32(b, 4);
+                i32c(b, TAG_MUTARRAY);
+                b.push(0x46); // i32.eq
+                open(b, IF);
+                get(b, L_T);
+                b.push(0xAD); // i64.extend_i32_u
+                super::cycles::call(b, fns.unlink);
+                mov(b, out, L_T);
+                b.push(END);
+                b.push(END);
+            }
             br(b, 1);
             b.push(END);
         } else {
@@ -632,7 +650,7 @@ pub(super) fn build_rt_drop(
     freelist_base: i32,
     gl_heap_in_use: Option<u32>,
     mt_meta_base: Option<i32>,
-    cycle: Option<CycleSettings>,
+    cycle: Option<(CycleSettings, CycleFns)>,
 ) -> Vec<u8> {
     let is_mt = mt_meta_base.is_some();
     let free = |b: &mut Vec<u8>, cell: u32| {

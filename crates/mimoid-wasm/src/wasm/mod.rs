@@ -40,7 +40,9 @@ use crate::wasm_embed::{
 };
 pub use mimoid_ir::TailCallMode;
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::cycle_rt::{CellRange, CycleSettings, collect_routine, new_candidate_routine};
+use mimoid_ir::cycle_rt::{
+    CellRange, CycleSettings, collect_routine, new_candidate_routine, unlink_candidate_routine,
+};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
@@ -430,7 +432,7 @@ fn emit_wasm_with_flavor(
     });
     let has_mut_ops = program_has_mut_ops(program);
     let has_exceptions = program_has_exceptions(program);
-    let has_candidates = program_has_candidates(program);
+    let has_candidates = program_has_candidates(program, opts.counts_mutable_cells());
     if has_candidates && is_mt {
         return Err(LowerError::new("this output has no cycle collection"));
     }
@@ -604,6 +606,7 @@ fn emit_wasm_with_flavor(
         extra_rt.cycle = Some(CycleFns {
             collect: extra_rt.collect_cycles.expect("allocated with candidates"),
             new: alloc_extra(),
+            unlink: alloc_extra(),
             blocks_new: alloc_extra(),
             blocks_free: alloc_extra(),
             free_cell: alloc_extra(),
@@ -1132,6 +1135,7 @@ fn emit_wasm_with_flavor(
     }
     if extra_rt.cycle.is_some() {
         func_type_indices.push(ty_i64_to_void); // new
+        func_type_indices.push(ty_i64_to_void); // unlink
         func_type_indices.push(ty_i64_to_i64); // blocks_new
         let ty_i64_i64_to_void = intern_type(&mut types, vec![VALTYPE_I64, VALTYPE_I64], vec![]);
         func_type_indices.push(ty_i64_i64_to_void); // blocks_free
@@ -1598,7 +1602,7 @@ fn emit_wasm_with_flavor(
             freelist_base,
             gl_heap_in_use,
             mt_meta_opt,
-            cycle_settings,
+            cycle_settings.zip(extra_rt.cycle),
         ),
     ];
     if extra_rt.reset_heap.is_some() {
@@ -1691,10 +1695,14 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_str_slice(rt));
     }
     if extra_rt.ref_new.is_some() {
-        helpers.push(build_rt_ref_new(rt));
+        let new_candidate = extra_rt
+            .cycle
+            .filter(|_| opts.counts_mutable_cells())
+            .map(|c| c.new);
+        helpers.push(build_rt_ref_new(rt, new_candidate));
         helpers.push(build_rt_ref_get(rt));
         helpers.push(build_rt_ref_set(rt));
-        helpers.push(build_rt_array_new(rt));
+        helpers.push(build_rt_array_new(rt, new_candidate));
         helpers.push(build_rt_array_get(rt));
         helpers.push(build_rt_array_set(rt));
         helpers.push(build_rt_bytes_new(rt));
@@ -1747,6 +1755,10 @@ fn emit_wasm_with_flavor(
         ));
         helpers.push(cycles::build_routine(
             &new, 1, fns, rt.drop, in_use, cycle_base,
+        ));
+        let unlink = unlink_candidate_routine();
+        helpers.push(cycles::build_routine(
+            &unlink, 1, fns, rt.drop, in_use, cycle_base,
         ));
         helpers.push(cycles::build_blocks_new(cycle_base, metering_active));
         helpers.push(cycles::build_blocks_free(cycle_base));
