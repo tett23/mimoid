@@ -890,3 +890,12 @@ fn a_module_of_the_standard_namespaces_stops_where_the_type_is_not_known() {
         "1\nData.Lib: 5:13: `+` is not supported for the type variable `a`\n",
     );
 }
+
+/// Idris 2 0.8.0 (Chez Scheme) prints the same.
+#[test]
+fn a_minus_sign_takes_one_value() {
+    assert_prints(
+        "module Main\n\nmain : IO ()\nmain = printLn (-7 + 3, -7 `mod` 2)\n",
+        "(-4, 1)\n",
+    );
+}

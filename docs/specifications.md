@@ -2090,6 +2090,7 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Integer` ``、`` `cast` from `D` to `Int` is not supported `` である。
 ただし、式の形から浮動小数点数か文字列と分かる式は、その型の演算にする。
 `Num a` のような制約の無い型の変数の計算は、`` `+` is not supported for the type variable `a` `` の誤りになる。
+値の前の `-` は、すぐ後の値だけに掛かり、`-x + y` は `(-x) + y`、``-7 `mod` 2`` は ``(-7) `mod` 2`` である。
 標準ライブラリの名前空間（`Data`、`Control`、`System` など）のモジュールの中では、これらの型の誤りでコンパイルを止めず、実行した所で、モジュールの名前を付けた同じ文面を標準出力に出して失敗 `14` で止まる（[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
 
 下ろしかたの無い式、演算子、パターンは、使わない関数の中でも、標準ライブラリの名前空間のモジュールの中でも、コンパイルの誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
