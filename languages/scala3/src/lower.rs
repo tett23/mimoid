@@ -47,11 +47,13 @@ use std::sync::OnceLock;
 mod cases;
 mod choose;
 mod exceptions;
+mod format;
 mod numbers;
 mod returns;
 
 use cases::Layout;
 use choose::TypeFunctions;
+use format::Piece;
 use returns::{Place, Returns};
 
 const SCALA3_GRAMMAR: &str = include_str!("../grammar/Scala3.hpeg");
@@ -7138,7 +7140,7 @@ impl LowerCtx {
         };
         let last_tok_idx = content_nodes.iter().rposition(|n| n.is_token);
         let mut stripped_open = false;
-        let mut parts: Vec<FrontendExpr> = Vec::new();
+        let mut pieces: Vec<Piece<'_>> = Vec::new();
 
         for (idx, ch) in content_nodes.iter().enumerate() {
             if ch.kind == "IpEscape" {
@@ -7151,17 +7153,17 @@ impl LowerCtx {
                     } else {
                         return self.reject_expr(ch);
                     };
-                    parts.push(self.text(te));
+                    pieces.push(Piece::Value(te, ch));
                 } else {
                     let t = ch.collect_text();
                     if t == "$$" {
-                        parts.push(str_lit("$"));
+                        add_text(&mut pieces, "$", ch);
                     } else if t == "$\"" {
-                        parts.push(str_lit("\""));
+                        add_text(&mut pieces, "\"", ch);
                     } else if let Some(ident) = t.trim().strip_prefix('$') {
                         let te = self.lower_name_value(&[ident.to_owned()], &[], env, ch)?;
                         let te = self.typed_node(ch, te);
-                        parts.push(self.text(te));
+                        pieces.push(Piece::Value(te, ch));
                     } else {
                         return self.reject_expr(ch);
                     }
@@ -7183,11 +7185,21 @@ impl LowerCtx {
                             .and_then(escape::text)
                             .map_err(|e| escape::at(ch, &e))?
                     };
-                    parts.push(str_lit(txt));
+                    add_text(&mut pieces, &txt, ch);
                 }
             }
         }
 
+        let parts = if kind_name == "f" {
+            self.formatted(pieces)?
+        } else {
+            (pieces.into_iter())
+                .map(|piece| match piece {
+                    Piece::Text(text, _) => str_lit(text),
+                    Piece::Value(value, _) => self.text(value),
+                })
+                .collect()
+        };
         let mut iter = parts.into_iter();
         let combined = match iter.next() {
             Some(first) => iter.fold(first, |acc, p| prim(PrimOp::Append, vec![acc, p])),
@@ -9127,6 +9139,14 @@ pub(crate) fn scala_op_spec(op: &str) -> (u8, bool) {
 
 fn negate(e: FrontendExpr) -> FrontendExpr {
     if_else(e, bool_lit(false), bool_lit(true)) // default: `!`
+}
+
+/// Add `text` to the end of the pieces of an interpolated string.
+fn add_text<'a>(pieces: &mut Vec<Piece<'a>>, text: &str, node: &'a CstNode) {
+    match pieces.last_mut() {
+        Some(Piece::Text(last, _)) => last.push_str(text),
+        _ => pieces.push(Piece::Text(text.to_owned(), node)),
+    }
 }
 
 /// The call of a function value. One without parameters gets `()` (ADR 0316).
