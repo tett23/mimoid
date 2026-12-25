@@ -5,7 +5,9 @@
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_koka::lower::FRONTEND;
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::{assert_e2e_stops_after, assert_e2e_without_and_with_optimization};
+use mimoid_lang_common::harness::{
+    assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
+};
 use std::path::Path;
 
 fn compile(source: &str) -> Result<Vec<FrontendCoreModule>, String> {

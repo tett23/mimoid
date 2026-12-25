@@ -296,3 +296,26 @@ fun main()
         "3:13: type mismatch: expected `int`, found `string`",
     );
 }
+
+/// Named arguments are computed as they are written, not in the order of the parameters.
+#[test]
+fn adr0309_i1_named_arguments_are_computed_as_written() {
+    assert_prints(
+        r#"fun nz(n : int)
+  println(n); n
+fun f(a : int, b : int, c : int = 5) a * 100 + b * 10 + c
+struct pt
+  x : int
+  y : int
+fun main()
+  println(f(b = nz(1), a = nz(2)))
+  println(f(nz(3), c = nz(1), b = nz(2)))
+  val p = Pt(y = nz(4), x = nz(5))
+  println(p.x)
+  val g = fn(k : int, m : int) k - m
+  println(g(m = nz(6), k = nz(7)))
+  println(p(y = nz(8), x = nz(9)).y)
+"#,
+        "1\n2\n215\n3\n1\n2\n321\n4\n5\n5\n6\n7\n1\n8\n9\n8\n",
+    );
+}
