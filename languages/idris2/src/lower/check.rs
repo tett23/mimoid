@@ -8,6 +8,7 @@
 //! before; a decision that needs a type it could not determine is an error.
 
 use super::dependent::{clause_variable, refine, settled};
+use super::dpair::{dpair, open};
 use super::number;
 use super::strings::{StrPart, is_multi_line, str_lit_parts};
 use super::tables::{
@@ -283,6 +284,21 @@ enum Pending {
         fields: Vec<String>,
         arg: Ty,
     },
+    /// The value of the type `pair` is a dependent pair of values of the types `first` and
+    /// `second`.
+    DPair {
+        pos: (usize, usize),
+        pair: Ty,
+        first: Ty,
+        second: Ty,
+    },
+    /// The type `result` of the first or the second part of `arg`, a pair or a dependent pair.
+    Part {
+        key: usize,
+        first: bool,
+        arg: Ty,
+        result: Ty,
+    },
     Method {
         key: usize,
         pos: (usize, usize),
@@ -547,6 +563,10 @@ impl Tc {
     }
 
     fn unify_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
+        self.unify_pos(pos(node), expected, actual)
+    }
+
+    fn unify_pos(&mut self, at: (usize, usize), expected: &Ty, actual: &Ty) -> Result<(), String> {
         let e_norm = normalize_ty(&self.t, &self.s.apply(expected));
         let a_norm = normalize_ty(&self.t, &self.s.apply(actual));
         self.note_unknown(&e_norm, &a_norm);
@@ -575,7 +595,7 @@ impl Tc {
         }
         Err(format!(
             "{}:{}: type mismatch: expected `{}`, found `{}`",
-            node.span.start.line, node.span.start.column, e, a
+            at.0, at.1, e, a
         ))
     }
 
@@ -1239,13 +1259,19 @@ impl LowerCtx {
             let before = tc.pending.len();
             let pending = std::mem::take(&mut tc.pending);
             for p in pending {
-                let record = matches!(p, Pending::Field { .. } | Pending::Update { .. });
+                let record = p.is_structural();
                 if !record || !self.try_settle_record(tc, &p, false)? {
                     tc.pending.push(p);
                 }
             }
             if tc.pending.len() == before && !chosen && !tc.settle_lazy()? {
-                break;
+                // The type of a pair that nothing else decides comes from its parts.
+                let undecided = |p: &Pending| matches!(p, Pending::DPair { .. });
+                let Some(i) = tc.pending.iter().position(undecided) else {
+                    break;
+                };
+                let p = tc.pending.remove(i);
+                self.try_settle_record(tc, &p, true)?;
             }
         }
         decisions.methods.append(&mut tc.methods);
@@ -1264,7 +1290,7 @@ impl LowerCtx {
         improve_determining(tc)?;
         let pending = std::mem::take(&mut tc.pending);
         for p in &pending {
-            if matches!(p, Pending::Field { .. } | Pending::Update { .. }) {
+            if p.is_structural() {
                 self.try_settle_record(tc, p, true)?;
             }
         }
@@ -1484,7 +1510,10 @@ impl LowerCtx {
                         decisions.insert(key, Decision::Dicts(ds));
                     }
                 }
-                Pending::Field { .. } | Pending::Update { .. } => {}
+                Pending::Field { .. }
+                | Pending::Update { .. }
+                | Pending::DPair { .. }
+                | Pending::Part { .. } => {}
             }
         }
         tc.record_steps(decisions);
@@ -1852,6 +1881,20 @@ impl LowerCtx {
                 result,
                 extra_givens,
             } => {
+                if matches!(field.as_str(), "fst" | "snd")
+                    && !tc.t.records.contains_key("DPair")
+                    && let Some((a, b)) = dpair_types(tc, arg)
+                {
+                    let part = if field == "fst" { a } else { b };
+                    let _ = unify(&mut tc.s, result, &part);
+                    tc.decided.push((
+                        *key,
+                        Decision::Field {
+                            record: "DPair".to_owned(),
+                        },
+                    ));
+                    return Ok(true);
+                }
                 let has_postfix = !self.postfix_fn_candidates(&tc.t, field).is_empty();
                 let Some(rec) = choose_record(tc, arg, std::slice::from_ref(field), has_postfix)
                 else {
@@ -1899,8 +1942,107 @@ impl LowerCtx {
                 tc.decided.push((*key, Decision::Update { record: rec }));
                 Ok(true)
             }
-            _ => Ok(true),
+            Pending::DPair {
+                pos,
+                pair,
+                first,
+                second,
+            } => {
+                let (a, b) = match normalize_ty(&tc.t, &tc.s.apply(pair)).spine() {
+                    (Ty::Meta(_), _) if !last => return Ok(false),
+                    (Ty::Undetermined, _) => (Ty::Undetermined, Ty::Undetermined),
+                    _ => match dpair_types(tc, pair) {
+                        Some(parts) => parts,
+                        None => {
+                            let built = dpair(first.clone(), second.clone());
+                            tc.unify_pos(*pos, pair, &built)?;
+                            return Ok(true);
+                        }
+                    },
+                };
+                tc.unify_pos(*pos, &a, first)?;
+                tc.unify_pos(*pos, &b, second)?;
+                Ok(true)
+            }
+            Pending::Part {
+                key,
+                first,
+                arg,
+                result,
+            } => {
+                let found = normalize_ty(&tc.t, &tc.s.apply(arg));
+                let (part, record) = match found.spine() {
+                    (Ty::Meta(_), _) if !last => return Ok(false),
+                    (Ty::Undetermined, _) => (Ty::Undetermined, None),
+                    _ => match dpair_types(tc, arg) {
+                        Some((a, b)) => (if *first { a } else { b }, Some("DPair")),
+                        None => {
+                            let (a, b) = (tc.fresh(), tc.fresh());
+                            let pair = Ty::apps(Ty::con("Pair"), vec![a.clone(), b.clone()]);
+                            match unify(&mut tc.s, arg, &pair) {
+                                Ok(()) => (if *first { a } else { b }, Some("Pair")),
+                                Err(_) => (Ty::Undetermined, None),
+                            }
+                        }
+                    },
+                };
+                tc.note_unknown(result, &part);
+                let _ = unify(&mut tc.s, result, &part);
+                if let Some(record) = record {
+                    let record = record.to_owned();
+                    tc.decided.push((*key, Decision::Field { record }));
+                }
+                Ok(true)
+            }
+            Pending::Method { .. } | Pending::Supers { .. } | Pending::Call { .. } => Ok(true),
         }
+    }
+
+    /// Settle `p` now if the types that it needs are known.
+    fn settle_or_defer(&mut self, tc: &mut Tc, p: Pending) -> Result<(), String> {
+        if !self.try_settle_record(tc, &p, false)? {
+            tc.pending.push(p);
+        }
+        Ok(())
+    }
+
+    /// The type of the dependent pair of `a` and `b` at `n`.
+    fn tc_dpair(
+        &mut self,
+        tc: &mut Tc,
+        n: &CstNode,
+        [a, b]: [&CstNode; 2],
+        env: &Env,
+    ) -> Result<Ty, String> {
+        if b.kind != "ArgExpr" && self.is_dpair_type(a, |x| env.contains_key(x)) {
+            return Ok(Ty::con("Type"));
+        }
+        let first = self.tc_infer(tc, a, env)?;
+        let second = match self.dpair_parts(b) {
+            Some(parts) if b.kind == "NestedDPair" => self.tc_dpair(tc, b, parts, env)?,
+            _ => self.tc_infer(tc, b, env)?,
+        };
+        let pair = tc.fresh();
+        tc.pending.push(Pending::DPair {
+            pos: pos(n),
+            pair: pair.clone(),
+            first,
+            second,
+        });
+        Ok(pair)
+    }
+
+    /// The type of `fst` or `snd` at `nm` for an argument of the type `arg`.
+    fn tc_part(&mut self, tc: &mut Tc, nm: &CstNode, raw: &str, arg: Ty) -> Result<Ty, String> {
+        let result = tc.fresh();
+        let part = Pending::Part {
+            key: key(nm),
+            first: raw == "fst",
+            arg,
+            result: result.clone(),
+        };
+        self.settle_or_defer(tc, part)?;
+        Ok(result)
     }
 
     /// Unify `arg` with record `rec` (fresh parameters) and return the type of `field`.
@@ -2064,7 +2206,8 @@ impl LowerCtx {
             && let Some(lhs) = extract_clause_lhs(def, &self.fixities)
         {
             let t = tc.t.clone();
-            if let Some(ty) = self.dependent_params(&t, sig, &lhs.args, &mut env) {
+            let body = rhs.child_rule("TypeExpr");
+            if let Some(ty) = self.dependent_params(&t, sig, &lhs.args, body, &mut env) {
                 cur = ty;
             }
         }
@@ -2286,8 +2429,35 @@ impl LowerCtx {
 
     /// Bind the variables of a pattern, typed by `expected` where the pattern's
     /// constructors are known; otherwise `Undetermined`.
+    fn tc_dpair_pat(
+        &mut self,
+        tc: &mut Tc,
+        node: &CstNode,
+        [a, b]: [&CstNode; 2],
+        expected: &Ty,
+        env: &mut Env,
+    ) {
+        let (first, second) = (tc.fresh(), tc.fresh());
+        let p = Pending::DPair {
+            pos: pos(node),
+            pair: expected.clone(),
+            first: first.clone(),
+            second: second.clone(),
+        };
+        if self.settle_or_defer(tc, p).is_err() {
+            tc.gadt_refined = true;
+        }
+        self.tc_pat(tc, a, &first, env);
+        self.tc_pat(tc, b, &second, env);
+    }
+
     fn tc_pat(&mut self, tc: &mut Tc, node: &CstNode, expected: &Ty, env: &mut Env) {
         match node.kind.as_str() {
+            "NestedDPair" => {
+                if let Some(parts) = self.dpair_parts(node) {
+                    self.tc_dpair_pat(tc, node, parts, expected, env);
+                }
+            }
             "SimpleExpr" => match node.child_rule("SimplerExpr") {
                 Some(s) if node.child_rule("PostfixProj").is_none() => {
                     self.tc_pat(tc, s, expected, env);
@@ -2337,6 +2507,11 @@ impl LowerCtx {
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return bind_all(node, env);
                 };
+                if let Some(parts) = self.dpair_parts(node)
+                    && parts[0].kind == "ArgExpr"
+                {
+                    return self.tc_dpair_pat(tc, node, parts, expected, env);
+                }
                 let all_args = node.child_rules("ArgExpr");
                 if all_args.is_empty() {
                     return self.tc_pat(tc, se, expected, env);
@@ -2453,6 +2628,11 @@ impl LowerCtx {
                         negated(be).and_then(|n| split_prefix(be, n, &self.fixities))
                     {
                         return self.tc_pat_op_tree(tc, &tree, expected, env);
+                    }
+                    if be.has_token("**")
+                        && let Some(parts) = self.dpair_parts(be)
+                    {
+                        return self.tc_dpair_pat(tc, be, parts, expected, env);
                     }
                     let mut items: Vec<&CstNode> = be.child_rules("TypeExpr");
                     if let Some(net) = be
@@ -2967,6 +3147,11 @@ impl LowerCtx {
             .copied()
             .filter(|a| a.child_rule("SimpleExpr").is_some())
             .collect();
+        if let Some(parts) = self.dpair_parts(ae)
+            && parts[0].kind == "ArgExpr"
+        {
+            return self.tc_dpair(tc, ae, parts, env);
+        }
         if let Some(nm) = simple_name(se) {
             let raw = clean_idr_name(nm);
             if !env.contains_key(&raw) {
@@ -2999,7 +3184,6 @@ impl LowerCtx {
                     tc.operands.push((key(nm), from, to.clone()));
                     return self.tc_apply_rest(tc, to, &vals[1..], env);
                 }
-                // The argument may also be a dependent pair, whose parts stay without a type.
                 if matches!(raw.as_str(), "fst" | "snd")
                     && !vals.is_empty()
                     && matches!(
@@ -3009,13 +3193,7 @@ impl LowerCtx {
                 {
                     let arg = self.tc_infer(tc, vals[0], env)?;
                     let arg = tc.forced(vals[0], arg);
-                    let (a, b) = (tc.fresh(), tc.fresh());
-                    let pair = Ty::apps(Ty::con("Pair"), vec![a.clone(), b.clone()]);
-                    let part = match unify(&mut tc.s, &arg, &pair) {
-                        Ok(_) if raw == "fst" => a,
-                        Ok(_) => b,
-                        Err(_) => Ty::Undetermined,
-                    };
+                    let part = self.tc_part(tc, nm, &raw, arg)?;
                     return self.tc_apply_rest(tc, part, &vals[1..], env);
                 }
                 // The keys are compared as integers.
@@ -3458,6 +3636,14 @@ impl LowerCtx {
             if let Some(tree) = negated(be).and_then(|n| split_prefix(be, n, &self.fixities)) {
                 return self.tc_op_tree(tc, &tree, env);
             }
+            if be.child_rule("DPairType").is_some() {
+                return Ok(Ty::con("Type"));
+            }
+            if be.has_token("**")
+                && let Some(parts) = self.dpair_parts(be)
+            {
+                return self.tc_dpair(tc, be, parts, env);
+            }
             if let Some(e) = be.child_rule("Expr") {
                 let Some(op) = be.child_rule("IOperator") else {
                     self.tc_infer(tc, e, env)?;
@@ -3496,12 +3682,6 @@ impl LowerCtx {
                 let res = self.op_ty(tc, op, &sym, &l, &r, at)?;
                 tc.operands.push((key(op), l, res.clone()));
                 return Ok(Ty::arrow(r, res));
-            }
-            if be.has_token("**") {
-                for i in &items {
-                    self.tc_infer(tc, i, env)?;
-                }
-                return Ok(Ty::Undetermined);
             }
             let mut tys = Vec::new();
             let mut want = tc.wanted_value(sre).filter(|_| items.len() > 1);
@@ -3736,6 +3916,11 @@ impl LowerCtx {
                     Some(f) => self.inst_listy(tc, &sym, &f),
                     None => Ty::Undetermined,
                 }
+            }
+            Resolved::Builtin(b) if matches!(b.as_str(), "fst" | "snd") => {
+                let arg = tc.fresh();
+                let part = self.tc_part(tc, nm, &b, arg.clone())?;
+                Ty::arrow(arg, part)
             }
             Resolved::Builtin(b) => {
                 let mut ty = builtin_ty(tc, &b);
@@ -4136,11 +4321,6 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         ),
         "getBits8" => Ty::arrows(vec![Ty::Undetermined, int()], io(Ty::con("Bits8"))),
         "sqrt" => Ty::arrow(Ty::con("Double"), Ty::con("Double")),
-        "fst" | "snd" => {
-            let b2 = tc.fresh();
-            let part = if b == "fst" { a.clone() } else { b2.clone() };
-            Ty::arrow(Ty::apps(Ty::con("Pair"), vec![a, b2]), part)
-        }
         "cast" => {
             let to = tc.fresh();
             Ty::arrow(a, to)
@@ -4154,6 +4334,31 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             )
         }
         _ => Ty::Undetermined,
+    }
+}
+
+impl Pending {
+    /// Whether this decides types, and not only how the lowering reads them.
+    fn is_structural(&self) -> bool {
+        matches!(
+            self,
+            Pending::Field { .. }
+                | Pending::Update { .. }
+                | Pending::DPair { .. }
+                | Pending::Part { .. }
+        )
+    }
+}
+
+/// The types of the parts of `ty`, if it is known to be a dependent pair.
+fn dpair_types(tc: &Tc, ty: &Ty) -> Option<(Ty, Ty)> {
+    let ty = normalize_ty(&tc.t, &tc.s.apply(ty));
+    match ty.spine() {
+        (Ty::Con(c), args) if c == "DPair" => match args[..] {
+            [a, b] => Some((a.clone(), forget_applied(&open(b, &Ty::Undetermined)))),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
