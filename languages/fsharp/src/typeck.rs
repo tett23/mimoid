@@ -751,6 +751,24 @@ fn dependency_order(sources: &[SourceText], paths: &[Vec<ModulePath>]) -> Vec<us
 
 /// Infer the types of all inputs (ADR 0303).
 pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+    infer_program(sources, csts, env).0
+}
+
+/// The types of the values of the inputs by symbol. The type variables stay.
+pub(crate) fn value_types(
+    sources: &[SourceText],
+    csts: &[CstNode],
+    env: &NameEnv,
+) -> BTreeMap<String, Ty> {
+    let values = infer_program(sources, csts, env).1;
+    values.into_iter().map(|(sym, s)| (sym, s.ty)).collect()
+}
+
+fn infer_program(
+    sources: &[SourceText],
+    csts: &[CstNode],
+    env: &NameEnv,
+) -> (Inference, BTreeMap<String, Scheme>) {
     let is_signature = |s: &SourceText| s.path.extension().is_some_and(|e| e == "fsi");
     let mut tables = vec![TypeTable::default(); sources.len()];
     let mut inputs = FileTypes::default();
@@ -824,7 +842,7 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
         }
     }
     let first_input = sources.first().map(|s| s.path.display().to_string());
-    Inference {
+    let inference = Inference {
         tables,
         data,
         first_input: first_input.unwrap_or_default(),
@@ -832,7 +850,8 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
         needs: BTreeMap::new(),
         classes: BTreeMap::new(),
         runtime_types,
-    }
+    };
+    (inference, inputs.values)
 }
 
 /// Write the places whose type is not determined to the standard error when it is set.
