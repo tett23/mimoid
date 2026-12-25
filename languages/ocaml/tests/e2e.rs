@@ -1043,21 +1043,17 @@ fn adr0054_i1_unique_constructor_resolves_without_qualification() {
 }
 
 #[test]
-fn adr0054_i2_constructor_in_two_modules_is_ambiguous() {
-    let err = compile_all(&[
-        ("main.ml", "let () = print_int (A.get (Leaf 1))\n"),
-        ("b.ml", ADR0054_LEAF_B),
-        ("a.ml", ADR0054_LEAF_A),
-    ])
-    .expect_err("must be rejected");
-    assert!(
-        err.contains("main.ml:1:28: ambiguous constructor `Leaf`"),
-        "got: {err}"
-    );
-    let (a, b) = (err.find("`A`"), err.find("`B`"));
-    assert!(
-        a.is_some() && b.is_some() && a < b,
-        "candidates in name order: {err}"
+fn adr0054_i2_constructor_in_two_modules_is_one_value() {
+    // It was an error before ADR 0311.
+    let main =
+        "let () = print_int (A.get (Leaf 1)); print_int (B.get (Leaf 1)); print_newline ()\n";
+    assert_program_prints(
+        &[
+            ("main.ml", main),
+            ("b.ml", ADR0054_LEAF_B),
+            ("a.ml", ADR0054_LEAF_A),
+        ],
+        "1100\n",
     );
 }
 
@@ -1119,10 +1115,12 @@ fn adr0054_i5_order_of_non_entry_inputs_does_not_matter() {
     let b = ("b.ml", ADR0054_LEAF_B);
     assert_program_prints(&[main, a, b], "301\n");
     assert_program_prints(&[main, b, a], "301\n");
-    let amb = ("main.ml", "let () = print_int (A.get (Leaf 1))\n");
-    let e1 = compile_all(&[amb, ("a.ml", ADR0054_LEAF_A), b]).expect_err("ambiguous");
-    let e2 = compile_all(&[amb, b, ("a.ml", ADR0054_LEAF_A)]).expect_err("ambiguous");
-    assert_eq!(e1, e2);
+    let both = (
+        "main.ml",
+        "let () = print_int (A.get (Leaf 1)); print_newline ()\n",
+    );
+    assert_program_prints(&[both, ("a.ml", ADR0054_LEAF_A), b], "1\n");
+    assert_program_prints(&[both, b, ("a.ml", ADR0054_LEAF_A)], "1\n");
 }
 
 // ADR 0056: nested modules (`module M = struct .. end`) and `include`.
