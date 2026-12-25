@@ -29,11 +29,13 @@ use std::sync::OnceLock;
 mod choose;
 mod computation;
 mod format;
+mod objects;
 mod operators;
 mod single;
 
 use choose::TypeFunctions;
 use computation::{Body, Builder, has_comprehension, has_only_elements};
+pub(crate) use objects::class_path;
 pub(crate) use operators::{operator_name, prefix_name};
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
@@ -738,6 +740,16 @@ pub(crate) fn module_path_from_path(path: &Path) -> ModulePath {
         None => "Main".to_owned(),
     };
     ModulePath(vec![name])
+}
+
+/// `call` applied to the arguments `rest` that its own parameters leave, when it returns a
+/// function.
+fn apply_result(call: TypedExpr, rest: Vec<TypedExpr>) -> TypedExpr {
+    if rest.is_empty() {
+        return call;
+    }
+    let rest = rest.into_iter().map(|a| a.expr).collect();
+    TypedExpr::scalar(mimoid_lang_common::ir::call_closure(call.expr, rest))
 }
 
 /// `A.B` as a module path (ADR 0052).
@@ -3461,7 +3473,22 @@ impl LowerCtx {
                 try_t.expr = try_catch(try_t.expr, ex_v, handler_e);
                 return Ok(try_t);
             }
-            return Err(unsupported_expression(ke));
+            let Some(last) = bas.get(1) else {
+                return Err(unsupported_expression(ke));
+            };
+            // The block after `finally` runs after the value of `try` and before an exception
+            // goes on.
+            let last = self.lower_block_at(last, env, scope)?.expr;
+            let param = self.fresh.fresh("__unit");
+            let last = self.lift_closure(vec![param], last, scope);
+            let [finally, exn, result, done, failed] =
+                ["_finally", "_ex", "_result", "_done", "_failed"].map(|n| self.fresh.fresh(n));
+            let run = || mimoid_lang_common::ir::call_closure(var(&finally), vec![unit()]);
+            let handler = let_in(failed, run(), throw_expr(var(&exn)));
+            let guarded = try_catch(try_t.expr, exn.clone(), handler);
+            let after = let_in(&result, guarded, let_in(done, run(), var(&result)));
+            try_t.expr = let_in(&finally, last, after);
+            return Ok(try_t);
         }
 
         if ke.has_token("while") {
@@ -3625,7 +3652,22 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(self.lift_closure(pvars, body_e, scope)));
         }
 
-        // `function` and `fixed`
+        if ke.has_token("function")
+            && let Some(clauses) = ke.child_rule("Clauses")
+        {
+            let param = self.fresh.fresh("_m");
+            let mut inner = scope.clone();
+            inner.insert(param.clone());
+            let unmatched = incomplete_match();
+            let body = self.lower_clauses(&param, clauses, None, unmatched, env, &inner)?;
+            return Ok(TypedExpr::scalar(self.lift_closure(
+                vec![param],
+                body,
+                scope,
+            )));
+        }
+
+        // `fixed`
         Err(unsupported_expression(ke))
     }
 
@@ -3805,16 +3847,19 @@ impl LowerCtx {
                     let rem = arity - args.len();
                     return Ok(self.partial_apply(&sym, &caps, args, rem));
                 }
+                let mut args = args;
+                let rest = args.split_off(arity);
                 let mut call_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
                 call_args.extend(args.into_iter().map(|a| a.expr));
-                return Ok(TypedExpr {
+                let call = TypedExpr {
                     expr: app(sym, call_args),
                     is_float: ret_float,
                     is_array: false,
                     is_string: false,
                     type_name: None,
                     ty: None,
-                });
+                };
+                return Ok(apply_result(call, rest));
             }
             if let Some(b @ (Binding::Val { .. } | Binding::MutCell { .. })) = env.get(raw) {
                 let callee = self.eval_binding(b);
@@ -3917,14 +3962,21 @@ impl LowerCtx {
                     let rem = arity - args.len();
                     return self.partial_apply(&sym, &[], args, rem);
                 }
-                TypedExpr {
+                let mut args = args;
+                let mut rest = args.split_off(arity);
+                if !rest.is_empty() && self.is_class_constructor(&sym) {
+                    // `T()` of a class whose constructor has no parameters
+                    rest.clear();
+                }
+                let call = TypedExpr {
                     is_array: is_fsharp_core_array_ret(&sym),
                     is_string: is_fsharp_core_string_ret(&sym),
                     type_name: self.lookup_ret_type(&sym),
                     ty: None,
                     expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
                     is_float: ret_float,
-                }
+                };
+                apply_result(call, rest)
             }
         }
     }
@@ -4106,7 +4158,10 @@ impl LowerCtx {
         {
             return self.lower_app_expr(e, env, scope);
         }
-        // `new`, `lazy` and `assert`
+        if let Some(new) = ah.child_rule("NewExpr") {
+            return self.lower_new(new, env, scope);
+        }
+        // `lazy` and `assert`
         Err(unsupported_expression(ah))
     }
 
@@ -4151,7 +4206,7 @@ impl LowerCtx {
                     && let Some(ba) = pb.child_rule("BlockAt")
                 {
                     vec![self.lower_block_at(ba, env, scope)?]
-                } else if let Some(Resolved::Func { arity: 1, .. }) = self.resolve_name(&parts) {
+                } else if let Some(Resolved::Func { .. }) = self.resolve_name(&parts) {
                     vec![TypedExpr::scalar(unit())]
                 } else {
                     Vec::new()
@@ -4511,50 +4566,7 @@ impl LowerCtx {
             if let Some(oe) = bb.child_rule("ObjectExpr") {
                 return self.lower_object_expr(oe, env, scope);
             }
-            if bb.has_token("with") || bb.has_token("inherit") {
-                return Err(unsupported_expression(ac));
-            }
-            if let Some(rfs) = bb.child_rule("RecordExprFieldsAt") {
-                let mut field_vals = BTreeMap::new();
-                // `M`, `T` or `M.T` of a field that is written `M.T.Name`
-                let mut qual: Vec<String> = Vec::new();
-                for rf in rfs.child_rules("RecordExprField") {
-                    if let Some(li) = rf.child_rule("LongIdent")
-                        && let Some(va) = rf.child_rule("ValueAt")
-                    {
-                        let mut path = li.collect_text();
-                        path.retain(|c| !c.is_whitespace());
-                        if let Some((qualifier, name)) = path.rsplit_once('.') {
-                            qual = qualifier.split('.').map(ToOwned::to_owned).collect();
-                            path = name.to_owned();
-                        }
-                        let items = va.child_rules("SeqItem");
-                        let val = self.lower_seq_items(&items, env, scope)?;
-                        field_vals.insert(path, val.expr);
-                    } else {
-                        return Err(unsupported_expression(rf));
-                    }
-                }
-                let own = self.records.iter().find(|r| {
-                    r.fields.len() == field_vals.len()
-                        && r.fields.iter().all(|f| field_vals.contains_key(f))
-                        && qual.last().is_none_or(|q| *q == r.name)
-                });
-                let record = own.cloned().or_else(|| {
-                    let fields = field_vals.keys().collect();
-                    self.foreign_record(&qual, &fields).map(|(_, r)| r)
-                });
-                if let Some(rec) = record {
-                    let args: Vec<FrontendExpr> = rec
-                        .fields
-                        .iter()
-                        .map(|f| field_vals.remove(f).unwrap_or_else(unit))
-                        .collect();
-                    return Ok(TypedExpr::scalar(make_con(rec.tag, rec.ctor, args))
-                        .with_type_name(Some(rec.name)));
-                }
-            }
-            return Err(unsupported_expression(ac));
+            return self.lower_record(ac, bb, env, scope);
         }
         if let Some(c) = ac.child_rule("Const") {
             return lower_const(c);
