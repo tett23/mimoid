@@ -3,8 +3,8 @@
 use super::{
     Binding, LowerCtx, RecordDef, TypedExpr, error_at, unresolved_at, unsupported_expression,
 };
-use mimoid::frontend_ir::{FrontendAlt, FrontendExpr};
-use mimoid_lang_common::ir::{case_expr, let_in, make_con, unit, var};
+use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
+use mimoid_lang_common::ir::{case_expr, let_in, make_con, prim, unit, var};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,6 +102,11 @@ impl LowerCtx {
             let values = record.fields.iter().filter_map(value).collect();
             (values, bound)
         };
+        let values = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, value)| self.stored(&record.ctor, i, value))
+            .collect();
         let made = make_con(record.tag, record.ctor, values);
         TypedExpr::scalar(let_fields(bound, made)).with_type_name(Some(record.name))
     }
@@ -157,10 +162,22 @@ impl LowerCtx {
             };
             let bindings: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_rf")).collect();
             let mut values: Vec<FrontendExpr> = bindings.iter().map(var).collect();
+            let mut is_new = vec![false; *arity];
             let places = std::iter::once(*index).chain(places);
             for (place, (_, new, _)) in places.zip(&bound) {
                 values[place] = var(new);
+                is_new[place] = true;
             }
+            // The copy does not share the cells.
+            let values = values.into_iter().enumerate().map(|(i, value)| {
+                let value = if !is_new[i] && self.holds_cell(ctor, i) {
+                    prim(PrimOp::RefGet, vec![value])
+                } else {
+                    value
+                };
+                self.stored(ctor, i, value)
+            });
+            let values = values.collect();
             alts.push(FrontendAlt {
                 tag: *tag,
                 ctor_name: ctor.clone(),

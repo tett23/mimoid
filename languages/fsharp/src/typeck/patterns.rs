@@ -2,8 +2,8 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, RESULT,
-    SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, REF, RESULT, SEQ,
+    STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
 use crate::lower::{
     find_first_token_kind, is_array_form, is_list_form, is_unit_form, only_child_rule,
@@ -46,7 +46,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "option" | "Option" => (OPTION, 1),
         "voption" | "ValueOption" => (VALUE_OPTION, 1),
         "seq" | "IEnumerable" => (SEQ, 1),
-        "ref" => ("ref", 1),
+        "ref" => (REF, 1),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),

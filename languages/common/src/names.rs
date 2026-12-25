@@ -102,6 +102,10 @@ pub struct TypeMemberExport {
     pub vtable_sym: Option<String>,
     pub vtable_tag: Option<u32>,
     pub vtable_slots: Vec<String>,
+    /// The number of fields that a value of the type holds.
+    pub field_count: usize,
+    /// An assignment to a value of the type changes one place, and not the other copies.
+    pub is_struct: bool,
 }
 
 /// One module of an input file: its full path, the names it defines, the modules whose
