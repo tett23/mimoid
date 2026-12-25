@@ -34,6 +34,7 @@ mod check;
 mod classes;
 mod coverage;
 mod dependent;
+mod desugar;
 mod number;
 mod show;
 mod strings;
@@ -618,7 +619,7 @@ impl LowerCtx {
             tables: Rc::new(tables::Tables::default()),
             decisions: Rc::new(check::Decisions::default()),
             local_dicts: BTreeMap::new(),
-            fixities: BTreeMap::new(),
+            fixities: tables::FixityMap::default(),
             dict_params: Vec::new(),
             partial: false,
             decl_blocks: Rc::new(blocks::BlockMap::new()),
@@ -1048,6 +1049,7 @@ impl LowerCtx {
 
     fn lower_program(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
         self.resolve_imports(root)?;
+        let root = &self.desugared(root)?;
         let Some(blk) = root.child_rule("Block") else {
             return Ok(());
         };
@@ -1112,6 +1114,16 @@ impl LowerCtx {
             self.funcs.push(make_mimoid_entry(target));
         }
         Ok(())
+    }
+
+    /// The program without the forms that stand for others (ADR 0323).
+    fn desugared(&mut self, root: &CstNode) -> Result<CstNode, String> {
+        if let Some(blk) = root.child_rule("Block") {
+            let (top_decls, _) = collect_top_decls_with_blocks(blk, &self.module_path)?;
+            self.register_fixities(&top_decls);
+        }
+        let end = root.span.end.offset + 1;
+        Ok(desugar::desugar(root.clone(), end, &self.fixities))
     }
 
     /// Register a constructor of this module under its qualified symbol; the tag is the
@@ -1799,7 +1811,10 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         match tree {
             OpTree::Atom(n) => self.lower_cst_node(n, env, scope),
-            OpTree::Negate { op, operand, .. } => {
+            OpTree::Prefix { node, op, .. } if op.collect_text().trim() != "-" => {
+                Err(unsupported_expression(form(node)))
+            }
+            OpTree::Prefix { op, operand, .. } => {
                 if let Some(c) = negative_literal(operand) {
                     return self.lower_constant(c, true);
                 }
@@ -1825,7 +1840,7 @@ impl LowerCtx {
     /// `e`, the value of the operand `tree`, with the `Delay` or the `Force` of its place. The
     /// value of an atom has it already.
     fn operand_steps(&mut self, tree: &OpTree<'_>, e: TypedExpr) -> TypedExpr {
-        let (OpTree::Negate { op: at, .. } | OpTree::BinOp { op_node: at, .. }) = tree else {
+        let (OpTree::Prefix { op: at, .. } | OpTree::BinOp { op_node: at, .. }) = tree else {
             return e;
         };
         match self.decisions.implied(at) {
@@ -2092,7 +2107,7 @@ impl LowerCtx {
         if let Some(ife) = ae.child_rule("If") {
             return self.lower_if(ife, env, scope);
         }
-        if let Some(tree) = negated(ae).and_then(|n| split_negation(ae, n, &self.fixities)) {
+        if let Some(tree) = negated(ae).and_then(|n| split_prefix(ae, n, &self.fixities)) {
             return self.lower_op_tree(&tree, env, scope);
         }
         if let Some(le) = ae.child_rule("LazyExpr") {
@@ -3780,7 +3795,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         // `(- e)` is a negation, not a section.
-        if let Some(tree) = negated(be).and_then(|n| split_negation(be, n, &self.fixities)) {
+        if let Some(tree) = negated(be).and_then(|n| split_prefix(be, n, &self.fixities)) {
             return self.lower_op_tree(&tree, env, scope);
         }
         // Section `(+ rhs)`
@@ -3927,8 +3942,11 @@ impl LowerCtx {
     fn lower_pat_op_tree(&mut self, tree: &OpTree<'_>) -> Result<Pat, String> {
         match tree {
             OpTree::Atom(n) => self.lower_pat(n),
-            OpTree::Negate { node, operand, .. } => match operand.as_ref() {
-                OpTree::Atom(n) if let Some(c) = number::whole_constant(n) => {
+            OpTree::Prefix { node, op, operand } => match operand.as_ref() {
+                OpTree::Atom(n)
+                    if op.collect_text().trim() == "-"
+                        && let Some(c) = number::whole_constant(n) =>
+                {
                     self.lower_constant_pat(c, true)
                 }
                 _ => Err(unsupported_pattern(node)),
@@ -4075,7 +4093,7 @@ impl LowerCtx {
         if node.child_rule("IOperator").is_none() || node.child_rule("Expr").is_none() {
             return Ok(None);
         }
-        let tree = negated(node).and_then(|n| split_negation(node, n, &self.fixities));
+        let tree = negated(node).and_then(|n| split_prefix(node, n, &self.fixities));
         match tree {
             Some(tree) => self.lower_pat_op_tree(&tree).map(Some),
             None => Err(unsupported_pattern(node)),
@@ -4881,7 +4899,7 @@ fn check_top_decl(td: &CstNode) -> Result<(), String> {
         return Ok(());
     };
     match decl.kind.as_str() {
-        "Definition" if extract_clause_lhs(decl, &tables::FixityMap::new()).is_some() => Ok(()),
+        "Definition" if extract_clause_lhs(decl, &tables::FixityMap::default()).is_some() => Ok(()),
         "DataDecl" | "LocalClaim" | "Directive" | "FixDecl" | "FailDecls" | "BuiltinDecl"
         | "CgDirectiveDecl" | "TransformDecl" => Ok(()),
         "RunElabDecl" if tables::parse_run_elab_derive(decl).is_some() => Ok(()),
@@ -4922,8 +4940,9 @@ fn extract_let_fn_head(lhs_e: &CstNode) -> Option<(String, Vec<String>)> {
 
 pub(super) enum OpTree<'n> {
     Atom(&'n CstNode),
-    /// `- operand`, where `op` is the minus sign. `node` is the form that starts with it.
-    Negate {
+    /// `op operand` with a prefix operator, such as the minus sign. `node` is the form that starts
+    /// with it.
+    Prefix {
         node: &'n CstNode,
         op: &'n CstNode,
         operand: Box<OpTree<'n>>,
@@ -4936,18 +4955,27 @@ pub(super) enum OpTree<'n> {
     },
 }
 
-/// The precedence of the minus sign before a value, as [`tables::op_fixity`] counts it.
-const NEGATION: u8 = 11;
+/// The precedence of the prefix operator `op`, as [`tables::op_fixity`] counts it.
+fn prefix_fixity(fixities: &tables::FixityMap, op: &CstNode) -> u8 {
+    let op = op.collect_text();
+    let op = op.trim().trim_matches('`').trim();
+    fixities.prefix.get(op).map_or(11, |p| p.saturating_add(1))
+}
 
-/// A value of an operator chain, with the minus signs before it as `(node, op)`.
+/// A value of an operator chain, with the prefix operators before it as `(node, op)`.
 type SignedAtom<'n> = (Vec<(&'n CstNode, &'n CstNode)>, &'n CstNode);
 
-/// The parts of an operator chain. A sign stands before one value, so the grammar's `- (a + b)`
+/// The parts of an operator chain. A minus sign stands before one value, so the grammar's `- (a + b)`
 /// of `- a + b` is taken apart here.
 #[derive(Default)]
 struct OpChain<'n> {
     atoms: Vec<SignedAtom<'n>>,
     ops: Vec<(String, &'n CstNode)>,
+}
+
+/// The prefix operator that `node` starts with, and the expression after it.
+fn prefixed(node: &CstNode) -> Option<(&CstNode, &CstNode)> {
+    Some((node.child_rule("IOperator")?, node.child_rule("Expr")?))
 }
 
 /// The minus sign that `node` starts with, and the expression after it.
@@ -4972,7 +5000,7 @@ impl<'n> OpChain<'n> {
             return Some(());
         };
         let ae = oeb.child_rule("AppExpr")?;
-        match negated(ae) {
+        match prefixed(ae) {
             Some((op, inner)) => {
                 signs.push((ae, op));
                 self.push_expr(signs, inner)?;
@@ -5007,7 +5035,7 @@ impl<'n> OpChain<'n> {
 
     fn push_base(&mut self, oeb: &'n CstNode) -> Option<()> {
         let ae = oeb.child_rule("AppExpr")?;
-        match negated(ae) {
+        match prefixed(ae) {
             Some((op, inner)) => self.push_expr(vec![(ae, op)], inner)?,
             None => self.atoms.push((Vec::new(), ae)),
         }
@@ -5034,12 +5062,12 @@ struct OpFolder<'n, 'f> {
 }
 
 impl<'n> OpFolder<'n, '_> {
-    /// `atom` with its signs, each of which takes the operators that bind tighter than it.
+    /// `atom` with its prefix operators, each of which takes the operators that bind tighter.
     fn signed(&mut self, (signs, atom): SignedAtom<'n>) -> OpTree<'n> {
         let mut tree = OpTree::Atom(atom);
         for (node, op) in signs.into_iter().rev() {
-            let operand = self.infix(tree, NEGATION + 1);
-            tree = OpTree::Negate {
+            let operand = self.infix(tree, prefix_fixity(self.fixities, op) + 1);
+            tree = OpTree::Prefix {
                 node,
                 op,
                 operand: Box::new(operand),
@@ -5086,8 +5114,8 @@ pub(super) fn negative_literal<'n>(operand: &OpTree<'n>) -> Option<&'n CstNode> 
     }
 }
 
-/// The chain of `node`, a form that starts with the minus sign `op` before `e`.
-pub(super) fn split_negation<'n>(
+/// The chain of `node`, a form that starts with the prefix operator `op` before `e`.
+pub(super) fn split_prefix<'n>(
     node: &'n CstNode,
     (op, e): (&'n CstNode, &'n CstNode),
     fixities: &tables::FixityMap,
@@ -5126,7 +5154,7 @@ fn op_tree_to_clause_arg<'n>(tree: OpTree<'n>) -> Option<ClauseArg<'n>> {
     Some(match tree {
         OpTree::Atom(n) => ClauseArg::Node(n),
         // The node also holds the operators after the operand.
-        OpTree::Negate { node, operand, .. } => match *operand {
+        OpTree::Prefix { node, operand, .. } => match *operand {
             OpTree::Atom(n)
                 if negated(node)?.1.collect_text().trim() == n.collect_text().trim() =>
             {
@@ -5249,7 +5277,7 @@ fn op_tree_to_clause_lhs<'n>(tree: OpTree<'n>) -> Option<ClauseLhs<'n>> {
             head: op,
             args: vec![op_tree_to_clause_arg(*lhs)?, op_tree_to_clause_arg(*rhs)?],
         }),
-        OpTree::Negate { .. } => None,
+        OpTree::Prefix { .. } => None,
         OpTree::Atom(ae) => {
             let se = ae.child_rule("SimpleExpr")?;
             let mut args = Vec::new();
