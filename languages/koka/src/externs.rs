@@ -569,6 +569,76 @@ fn index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
     })
 }
 
+/// The parts of `s` between the places of `sep` as a vector, or its characters when `sep` is
+/// empty (`kk_string_splitv`).
+fn split(f: &mut Fresh, s: FrontendExpr, sep: FrontendExpr) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        bind(f, sep, |f, sep| {
+            bind(f, p1(PrimOp::StrLen, var(s)), |f, len| {
+                cell(f, int(1), |f, n| {
+                    let count = for_cuts(f, s, len, sep, |_, _, _| {
+                        set(n, p2(PrimOp::Add, get(n), int(1)))
+                    });
+                    let parts = p2(PrimOp::ArrayNew, get(n), str_lit(""));
+                    let fill = bind(f, parts, |f, v| {
+                        cell(f, int(0), |f, k| {
+                            cell(f, int(0), |f, last| {
+                                let part = |end: FrontendExpr| {
+                                    let start = get(last);
+                                    let size = p2(PrimOp::Sub, end, start.clone());
+                                    let part = prim(PrimOp::StrSlice, vec![var(s), start, size]);
+                                    prim(PrimOp::ArraySet, vec![var(v), get(k), part])
+                                };
+                                let lp = for_cuts(f, s, len, sep, |f, at, next| {
+                                    let end = set(last, next);
+                                    let write = vec![part(at), end];
+                                    seq(f, write, set(k, p2(PrimOp::Add, get(k), int(1))))
+                                });
+                                seq(f, vec![lp, part(var(len))], var(v))
+                            })
+                        })
+                    });
+                    seq(f, vec![count], fill)
+                })
+            })
+        })
+    })
+}
+
+/// Run `step` with the start and the end of each `sep` in `s`, from the left. An empty `sep` is
+/// between any two characters.
+fn for_cuts(
+    f: &mut Fresh,
+    s: &str,
+    len: &str,
+    sep: &str,
+    step: impl FnOnce(&mut Fresh, FrontendExpr, FrontendExpr) -> FrontendExpr,
+) -> FrontendExpr {
+    let size = || p1(PrimOp::StrLen, var(sep));
+    let empty = || p2(PrimOp::Eq, size(), int(0));
+    cell(f, int(0), |f, i| {
+        let found = matches_at(f, s, sep, get(i));
+        let starts_character = p2(
+            PrimOp::Ne,
+            p2(PrimOp::BitAnd, byte_at(s, get(i)), int(0xC0)),
+            int(0x80),
+        );
+        let between = and(p2(PrimOp::Gt, get(i), int(0)), starts_character);
+        let next = || p2(PrimOp::Add, get(i), size());
+        let cut = step(f, get(i), next());
+        let skip = if_else(empty(), p2(PrimOp::Add, get(i), int(1)), next());
+        let cut = seq(f, vec![cut], set(i, skip));
+        while_loop(
+            p2(PrimOp::Lt, get(i), var(len)),
+            if_else(
+                if_else(empty(), between, found),
+                cut,
+                set(i, p2(PrimOp::Add, get(i), int(1))),
+            ),
+        )
+    })
+}
+
 /// Lexicographic comparison of the bytes (`kk_string_cmp`): -1, 0 or 1.
 fn string_cmp(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     bind(f, x, |f, x| {
@@ -1328,6 +1398,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             })
         },
         "std/core/string/vector" => |f, x| string_to_vector(f, a(x, 0)),
+        "std/core/string/splitv" => |f, x| split(f, a(x, 0), a(x, 1)),
         "std/core/string/list" => |f, x| string_to_list(f, a(x, 0)),
         "std/core/string/listchar/string" => |f, x| list_to_string(f, a(x, 0)),
         "std/core/string/(==)" => |_, x| p2(P::StrEq, a(x, 0), a(x, 1)),

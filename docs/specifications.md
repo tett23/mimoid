@@ -1882,6 +1882,36 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろす。
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 
+Koka の `with e` は、同じ塊の残りを関数にし、`e` の最後の引数として渡す（[ADR 0327](adr/0327-read-remaining-koka-expression-forms.md)）。
+`e` が呼び出しなら、その引数に足す。`e` を囲む括弧は外して見る。
+ほかの式なら、`e` の値を、残りの関数だけを引数にして呼ぶ。
+`with x <- e` と `with x = e` では、残りの関数が `x` を受け取る。`x` に書けるのは、名前か `_` だけである（ほかは `` unsupported pattern in `with` ``）。
+残りの中の `return` は、残りの関数だけから抜ける。
+
+次の形は、右の形と同じ意味である。
+
+| 形 | 同じ意味の形 |
+| --- | --- |
+| `val p = e1 in e2` | `{ val p = e1; e2 }` を塊として計算した値 |
+| 式の位置の `{ … }`（`({ … })` など） | `fn() { … }` |
+| `[p1, …, pn]` のパターン | `Cons(p1, … Cons(pn, Nil))` |
+
+`ctx e` は、`e` の中の `hole` を穴として残した値を作る。
+穴までの道の横にある引数は、`ctx` を計算するときに、書いた順に一度だけ計算する。
+値は、穴に入れる値を受け取って、穴までの構築子を作るクロージャである。同じ `ctx` を何度使っても、前の結果は変わらない。
+穴は一つだけで、構築子（組とリストの式を含む）の引数の中だけに置ける。
+欄の順でない名前つきの引数や、既定値のある欄を持つ構築子の引数には置けない。
+どれも `` `ctx` needs exactly one `hole`, under constructors only `` のエラーにし、`ctx` の外の `hole` は `` `hole` outside `ctx` `` のエラーにする。
+
+構築子のパターンは、初めに名前の無い引数を前の欄から当て、次に名前の付いた引数（`Pt(a, z = c)`）を残りの欄に当てる。
+書かなかった欄は、どの値にも合う。
+
+| 誤り | 文面 |
+| --- | --- |
+| 残った欄に無い名前 | `` `Pt` has no field `q` left to match `` |
+| 同じ欄を二度書く | `` field `x` is matched more than once `` |
+| 引数が多い | `` `Pt` has 3 fields, but 4 patterns are written `` |
+
 ハンドラーは、`with`、`handle(action) { 節 }`、関数の値になる `handler { 節 }` の三つの形で書ける（[ADR 0328](adr/0328-run-koka-finalizers-when-an-operation-does-not-resume.md)）。
 `handler { 節 }` は、`action` を受け取り、`with handler { 節 }` の下で呼ぶ関数である。
 節は次の順に走る。
@@ -2430,7 +2460,7 @@ Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、
 `try … finally` は、本体と `catch` が値を返しても例外を投げても、後始末を 1 回実行してから、その値を返すか、例外を投げなおす。
 Scala 3 の小数の定数のパターンは、等しい小数にだけ合う。
 Koka のフロントエンドは、下ろしかたの無い式、文、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` か `` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、`with` の後のハンドラーでない式（`with try fn(e) …` や `with x <- e`）、名前つきのハンドラー、`val x = e in e`、関数になる位置のブロック（`({ … })`）、`ctx`、`hole`、`_` の式、`x` と `r` と `a[i]` のほかへの代入、`[…]` のパターン、欄の名前の付いたパターンが、これに当たる。
+今は、名前つきのハンドラー、`_` の式、`x` と `r` と `a[i]` のほかへの代入、欄の名前の付いた組のパターン（`(fst = a, b)`）が、これに当たる。
 埋め込んだ Koka の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
 パターンは、その枝を調べる所で止まる。
 小数の定数のパターンは、等しい小数にだけ合う。
