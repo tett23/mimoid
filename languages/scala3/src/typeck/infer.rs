@@ -121,6 +121,7 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
     Inference {
         tables,
         data: this.data(),
+        ..Inference::default()
     }
 }
 
