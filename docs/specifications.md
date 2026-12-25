@@ -2099,6 +2099,13 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
 `Printf.printf` と `Printf.sprintf` などの書式の関数は、名前で照合して下ろす。
 
+`match_with` と `try_with` のハンドラは、呼び出しの引数にレコードの式で書く。
+`retc` と `exnc` は、名前で書いた関数も含めて、OCaml 5.5.2 と同じ所で呼ぶ。`exnc` は、計算の例外だけを受け、節と `retc` の例外は受けない。
+`effc` は、関数の式で書く。場合分けは上から順に試し、定数のパターン、`when`、`Some` の前の式も書いたとおりに働く。
+場合分けに名指した操作のほかで、`effc` が `None` を返すほかの事をするものは、`effc` の式の位置の `unsupported expression` のエラーにする。
+続きは、中間表現に値として持たない（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
+`continue k v` は、`k` を受けた節の中に直に書いたものだけを下ろす。関数の値の中、ほかのハンドラの節の中、繰り返しの中のもの、一つの道筋で二度以上再開しうるもの、`k` を別の名前やデータから取り出したものは、`continue` の位置の `unsupported expression` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
+
 `Printf` と `Format` の書式は、OCaml 5.5.2 のコンパイラと同じ規則で読む（[ADR 0256](adr/0256-follow-ocaml-printf-formats.md)）。
 次の変換に、フラグ、幅、精度、`*` を、OCaml が許す組み合わせの全てで付けられ、結果は OCaml と同じ文字列になる。
 

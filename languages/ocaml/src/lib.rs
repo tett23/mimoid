@@ -1,4 +1,5 @@
 mod compare;
+mod effects;
 mod exit;
 mod externs;
 pub mod files;

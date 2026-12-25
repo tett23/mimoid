@@ -4,8 +4,11 @@ use crate::lower::{find_first_token_kind, split_exceptions};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeSet;
 
+/// The line and the column of a form, and the message.
+pub(crate) type FormError = (usize, usize, String);
+
 /// The errors of one file by position, in the order written.
-pub(crate) type FormErrors = BTreeSet<(usize, usize, String)>;
+pub(crate) type FormErrors = BTreeSet<FormError>;
 
 /// The most characters of the source that a message quotes.
 const QUOTE_MAX: usize = 60;
@@ -72,7 +75,7 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
 }
 
 /// `unsupported <form> `<source>``, at the start of `n`.
-pub(crate) fn form_error(form: &str, n: &CstNode) -> (usize, usize, String) {
+pub(crate) fn form_error(form: &str, n: &CstNode) -> FormError {
     let mut text = String::new();
     push_source(n, &mut None, &mut text);
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

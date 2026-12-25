@@ -8,6 +8,7 @@ pub(crate) use ctors::{again, library_modules, record, variant};
 pub(crate) use labelled::signature_labels;
 
 use crate::compare;
+use crate::effects;
 use crate::exit;
 use crate::externs;
 use crate::files;
@@ -18,7 +19,7 @@ use crate::printf::{self, Conversion, ConversionKind, FormatPart, Padding, Preci
 use crate::stdlib;
 use mimoid::frontend_ir::{
     CafDecl, CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc,
-    FrontendHandler, FrontendRecBinding, HandlerKind, OriginId, PrimOp, RuntimeOrigin,
+    FrontendHandler, FrontendRecBinding, OriginId, PrimOp, RuntimeOrigin,
 };
 use mimoid_lang_common::ast_kit::{
     FieldPat, FieldRef, Pat, PatArm, collect_free_vars, compile_pat_arms_or, read_field,
@@ -29,9 +30,9 @@ use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
-    handle_expr, if_else, int, let_in, make_con, make_module, perform, prim, resume_expr,
-    rt_putstr, simple_fn, str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit,
-    unsupported, var, while_loop,
+    handle_expr, if_else, int, let_in, make_con, make_module, perform, prim, rt_putstr, simple_fn,
+    str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
+    while_loop,
 };
 use mimoid_lang_common::labels::{LabelType, ParamLabel, Space};
 use mimoid_lang_common::lazy_value::{self, RecValues};
@@ -59,8 +60,11 @@ const LAZY_CYCLE_MESSAGE: &str =
 
 const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
-const TAG_NONE: u32 = 102;
-const TAG_SOME: u32 = 103;
+pub(crate) const TAG_NONE: u32 = 102;
+pub(crate) const TAG_SOME: u32 = 103;
+/// The ways in which a computation with a handler ends: with a value, or with an exception.
+const ENDED: u32 = 0x7e00;
+const RAISED: u32 = 0x7e01;
 const TAG_TUPLE2: u32 = 104;
 pub(crate) const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
@@ -1238,7 +1242,12 @@ pub fn compile_source_text(
     gate::unsupported_forms(cst, &mut |form, node| ctx.unknown_form(form, node));
     let known = ctx.forms.borrow().is_empty();
     let lowered = ctx.lower_implementation(cst);
-    let forms = ctx.forms.take();
+    let mut unresumed = Vec::new();
+    for f in &ctx.funcs {
+        effects::marks(&f.body, &mut unresumed);
+    }
+    let mut forms = ctx.forms.take();
+    forms.extend(unresumed);
     if !forms.is_empty() {
         return Err(gate::report(&forms, known, &ctx.file));
     }
@@ -4499,8 +4508,7 @@ impl LowerCtx {
         let fn_ty = self.read_labels(env, |r| r.expr(fn_se));
         let plan = self.plan_call(fn_se, &fn_ty, &arg_labels, &starts)?;
         let path = simple_expr_path(fn_se);
-        // `lower_builtin_call` reads the record of the handlers of an effect from its source,
-        // and reports its forms.
+        // `lower_builtin_call` lowers the record of the handlers of an effect.
         let handlers = path.as_ref().is_some_and(|path| {
             arg_nodes.len() == 3
                 && matches!(
@@ -4517,12 +4525,12 @@ impl LowerCtx {
         }
         let mut args = Vec::with_capacity(arg_nodes.len());
         for (i, an) in arg_nodes.iter().enumerate() {
-            let forms = (handlers && i == 2).then(|| self.forms.borrow().clone());
+            if handlers && i == 2 {
+                args.push(TypedExpr::scalar(unit()));
+                continue;
+            }
             let arg = self.lower_simple_expr(an, env, scope)?;
             args.push(self.use_value(an, &plan.args[i], arg, env, scope)?);
-            if let Some(forms) = forms {
-                self.forms.replace(forms);
-            }
         }
 
         if let Some(path) = path {
@@ -4617,6 +4625,11 @@ impl LowerCtx {
             });
         }
 
+        if joined == "continue" && args.len() == 2 {
+            let error = gate::form_error("expression", fn_node);
+            let [k, v] = [0, 1].map(|i| args[i].expr.clone());
+            return Ok(TypedExpr::scalar(effects::mark(k, v, error)));
+        }
         if let Some(res) = self.lower_builtin_call(&joined, arg_nodes, &args, env, scope)? {
             return Ok(res);
         }
@@ -4962,18 +4975,12 @@ impl LowerCtx {
                 let (eff_op, eff_args) = self.extract_performed_effect(arg_nodes[0], env, scope)?;
                 return Ok(Some(TypedExpr::scalar(perform(None, eff_op, eff_args))));
             }
-            "continue" if args.len() >= 2 => {
-                return Ok(Some(TypedExpr::scalar(resume_expr(args[1].expr.clone()))));
-            }
             "try_with" | "match_with" | "Effect.Deep.try_with" | "Effect.Deep.match_with"
                 if arg_nodes.len() == 3 =>
             {
                 let comp = call_closure(args[0].expr.clone(), vec![args[1].expr.clone()]);
-                let (handlers, ret_opt) =
-                    self.extract_effect_handler_record(arg_nodes[2], env, scope)?;
-                return Ok(Some(TypedExpr::scalar(handle_expr(
-                    comp, handlers, ret_opt,
-                ))));
+                let handle = self.lower_handler(comp, arg_nodes[2], env, scope)?;
+                return Ok(Some(TypedExpr::scalar(handle)));
             }
             _ => {}
         }
@@ -5007,123 +5014,101 @@ impl LowerCtx {
         Err(unresolved_name(inner))
     }
 
-    #[allow(clippy::type_complexity)]
-    fn extract_effect_handler_record(
+    /// The computation `comp` in the handler that the record `rec_se` describes.
+    fn lower_handler(
         &mut self,
+        mut comp: FrontendExpr,
         rec_se: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
-    ) -> Result<(Vec<FrontendHandler>, Option<(String, Box<FrontendExpr>)>), String> {
-        let Some(rc) = rec_se.find_first("RecordExprContent") else {
-            return Ok((Vec::new(), None));
+    ) -> Result<FrontendExpr, String> {
+        let record = unwrap_simple_parens_seq(rec_se);
+        let is_record = record.collect_text().trim_start().starts_with('{');
+        let fields = (record.find_first("RecordExprContent"))
+            .filter(|rc| is_record && rc.child_rule("SimpleExpr").is_none());
+        let Some(fields) = fields else {
+            return Ok(self.unknown_expr("expression", rec_se).expr);
         };
         let mut handlers = Vec::new();
-        let mut ret_opt = None;
-
-        for field in rc.child_rules("RecordExprField") {
-            let fname = field
-                .child_rule("LabelLongident")
-                .map(|l| l.collect_text().trim().to_owned())
-                .unwrap_or_default();
-            let Some(val_e) = field.child_rule("Expr") else {
-                continue;
+        let mut functions = Vec::new();
+        let (mut retc, mut exnc) = (None, None);
+        for field in fields.child_rules("RecordExprField") {
+            let (Some(label), Some(value)) =
+                (field.child_rule("LabelLongident"), field.child_rule("Expr"))
+            else {
+                return Ok(self.unknown_expr("expression", field).expr);
             };
-            if fname == "retc" {
-                // retc = (fun x -> x * 2)
-                if let Some(oe) = val_e.find_first("OpenExpr")
-                    && oe.has_token("fun")
-                    && let Some(fb) = oe.child_rule("FunBody")
-                    && let Some(se) = fb.child_rule("SeqExpr")
+            let label = label.collect_text();
+            let label = label.trim().rsplit('.').next().unwrap_or_default().trim();
+            if label == "exnc"
+                && let Some(name) = value.find_first("SimpleExpr")
+                && name.collect_text().trim() == value.collect_text().trim()
+                && let Some(path) = simple_expr_path(name)
+                && self.is_raise(&path, env)
+            {
+                continue;
+            }
+            for case in value.find_all("MatchCase") {
+                if label == "effc"
+                    && let Some(pattern) = case.child_rule("Pattern")
                 {
-                    let pnames = oe
-                        .child_rule("FunParams")
-                        .map(extract_fun_params)
-                        .unwrap_or_else(|| vec!["_r".to_owned()]);
-                    let rv = self.fresh.fresh(&format!("_{}", clean_sym(&pnames[0])));
-                    let mut env2 = env.clone();
-                    env2.insert(
-                        pnames[0].clone(),
-                        Binding::Val {
-                            var: rv.clone(),
-                            is_float: false,
-                        },
-                    );
-                    let mut s2 = scope.clone();
-                    s2.insert(rv.clone());
-                    let ret_e = self.lower_seq_expr(se, &env2, &s2)?.expr;
-                    ret_opt = Some((rv, Box::new(ret_e)));
-                }
-            } else if fname == "effc" {
-                // effc = fun (type a) (eff : a Effect.t) -> match eff with | Ctor [p] -> Some (fun k -> ...) | _ -> None
-                if let Some(mcs) = val_e.find_first("MatchCases") {
-                    for mc in mcs.child_rules("MatchCase") {
-                        let Some(pat_n) = mc.child_rule("Pattern") else {
-                            continue;
-                        };
-                        self.want_exceptions(pat_n);
-                        let pat = self.lower_pattern(pat_n)?;
-                        let Pat::Con { ctor, args, .. } = pat else {
-                            continue;
-                        };
-                        let Some(arm_seq) = mc.child_rule("SeqExpr") else {
-                            continue;
-                        };
-                        // Find inner `fun (k : ...) -> <handler_body>` inside `Some (...)`
-                        let Some(cont_fun_oe) = arm_seq.find_first("OpenExpr") else {
-                            continue;
-                        };
-                        let Some(fb) = cont_fun_oe.child_rule("FunBody") else {
-                            continue;
-                        };
-                        let Some(body_seq) = fb.child_rule("SeqExpr") else {
-                            continue;
-                        };
-                        let mut env2 = env.clone();
-                        let mut s2 = scope.clone();
-                        let mut params = Vec::new();
-                        for a in args {
-                            let pname = match a {
-                                Pat::Var(v) => v,
-                                _ => "_p".to_owned(),
-                            };
-                            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                            env2.insert(
-                                pname,
-                                Binding::Val {
-                                    var: pv.clone(),
-                                    is_float: false,
-                                },
-                            );
-                            s2.insert(pv.clone());
-                            params.push(pv);
-                        }
-                        // The continuation parameter `k` is local to the handler; `continue k v`
-                        // lowers to a resume of `v` and does not read `k`.
-                        for k in cont_fun_oe
-                            .child_rule("FunParams")
-                            .map(extract_fun_params)
-                            .unwrap_or_default()
-                        {
-                            env2.insert(
-                                k.clone(),
-                                Binding::Val {
-                                    var: clean_sym(&k),
-                                    is_float: false,
-                                },
-                            );
-                        }
-                        let h_body = self.lower_seq_expr(body_seq, &env2, &s2)?.expr;
-                        handlers.push(FrontendHandler {
-                            op: ctor,
-                            params,
-                            kind: HandlerKind::GeneralCont,
-                            body: h_body,
-                        });
-                    }
+                    self.want_exceptions(pattern);
                 }
             }
+            let start = self.funcs.len();
+            let lowered = self.lower_expr(value, env, scope)?.expr;
+            let mut made = effects::Functions::new(self.funcs.split_off(start));
+            if label == "effc" {
+                match made.clauses(&lowered, &mut self.fresh) {
+                    Some(clauses) => handlers = clauses,
+                    None => return Ok(self.unknown_expr("expression", value).expr),
+                }
+            } else {
+                let (body, param) = made.lambda(&lowered).unwrap_or_else(|| {
+                    let (f, x) = (self.fresh.fresh("_h"), self.fresh.fresh("_x"));
+                    functions.push((f.clone(), lowered));
+                    (call_closure(var(f), vec![var(&x)]), x)
+                });
+                let field = if label == "retc" {
+                    &mut retc
+                } else {
+                    &mut exnc
+                };
+                *field = Some((param, body));
+            }
+            let kept: BTreeSet<&str> = self.eta_cache.values().map(String::as_str).collect();
+            self.funcs.extend(made.rest(|name| kept.contains(name)));
         }
-        Ok((handlers, ret_opt))
+        let exnc = exnc.filter(|(x, body)| *body != throw_expr(var(x)));
+        let ret = if let Some((x, on_error)) = exnc {
+            // The handler of the exceptions is outside the computation, with `retc`.
+            let caught = self.fresh.fresh("_e");
+            comp = try_catch(
+                make_con(ENDED, "_Ended", vec![comp]),
+                &caught,
+                make_con(RAISED, "_Raised", vec![var(&caught)]),
+            );
+            let (v, on_value) = retc.unwrap_or_else(|| {
+                let v = self.fresh.fresh("_v");
+                (v.clone(), var(v))
+            });
+            let end = self.fresh.fresh("_r");
+            let alts = [
+                (ENDED, "_Ended", v, on_value),
+                (RAISED, "_Raised", x, on_error),
+            ]
+            .map(|(tag, ctor, x, body)| FrontendAlt {
+                tag,
+                ctor_name: ctor.to_owned(),
+                bindings: vec![x],
+                body,
+            });
+            Some((end.clone(), case_expr(var(end), alts.to_vec(), None)))
+        } else {
+            retc
+        };
+        let ret = ret.map(|(v, body)| (v, Box::new(body)));
+        Ok(with_lets(functions, handle_expr(comp, handlers, ret)))
     }
 
     fn lower_open_expr(
