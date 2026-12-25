@@ -19,6 +19,40 @@ fn adr0201_i2_monad_fail_only_for_failable_patterns() {
     check("i2 ");
 }
 
+/// The programs of the investigation, and more functions of each module.
+#[test]
+fn adr0201_i3_matches_transformers() {
+    check("i3 ");
+}
+
+#[test]
+fn adr0201_i4_lazy_and_strict_state() {
+    check("i4 ");
+}
+
+/// Every name of the modules has the type that GHC gives.
+#[test]
+fn adr0201_a2_names_have_the_types_of_ghc() {
+    let source = include_str!("fixtures/transformers/names.hs");
+    compile_program_with_options(
+        &[SourceText::utf8("A.hs", source)],
+        &HaskellCompileOptions::default(),
+    )
+    .expect("the names have the types");
+}
+
+/// A program that does not import the modules does not load them.
+#[test]
+fn adr0201_i8_no_change_without_transformers() {
+    let sources = [SourceText::utf8("A.hs", "main :: IO ()\nmain = print 1\n")];
+    let out = compile_program_with_options(&sources, &HaskellCompileOptions::default())
+        .expect("the program compiles");
+    let names = format!("{:?}", out.core);
+    for part in ["Trans", "Backwards", "Contravariant"] {
+        assert!(!names.contains(part), "{part}");
+    }
+}
+
 #[test]
 fn adr0201_i7_specialized_versions_agree() {
     check("i7 ");
