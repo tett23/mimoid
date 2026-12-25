@@ -2,7 +2,7 @@
 
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
-    Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix, resolve_group_captures,
+    Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
 };
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::infer::place_of;
@@ -2866,26 +2866,16 @@ impl LowerCtx {
         if ops.is_empty() {
             return Ok(first);
         }
-        let first = (first, place_of(items[0]));
-        let mut pairs = Vec::with_capacity(ops.len());
+        // The operators of this level, `|>`, `<|`, `>>` and `<<` included, have one precedence and
+        // associate to the left (F# specification, 4.4.2).
+        let start = place_of(items[0]).0;
+        let mut cur = first;
         for (op_n, rhs_n) in ops.into_iter().zip(items.into_iter().skip(1)) {
             let r = self.lower_hat_expr(rhs_n, env, scope)?;
-            pairs.push((op_n.collect_text().trim().to_owned(), (r, place_of(rhs_n))));
+            let e = self.combine_fs_compare(cur, op_n.collect_text().trim(), r);
+            cur = self.typed((start, place_of(rhs_n).1), e);
         }
-        let mut pos = 0;
-        let res = fold_infix(
-            first,
-            &pairs,
-            1,
-            &mut pos,
-            &compare_precedence,
-            &mut |(l, start), op, (r, end)| {
-                let place = (start.0, end.1);
-                let e = self.combine_fs_compare(l, op, r);
-                (self.typed(place, e), place)
-            },
-        );
-        Ok(res.0)
+        Ok(cur)
     }
 
     fn combine_fs_compare(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
@@ -2907,8 +2897,6 @@ impl LowerCtx {
                 collect_free_vars(&body, &BTreeSet::from([cv.clone()]), &mut fvs);
                 TypedExpr::scalar(self.lift_closure(vec![cv], body, &fvs))
             }
-            "||" | "or" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
-            "&&" | "&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
             _ => {
                 let zero_cmp = matches!(l.expr, FrontendExpr::IntLit(0))
                     || matches!(r.expr, FrontendExpr::IntLit(0));
@@ -5343,17 +5331,6 @@ fn is_builtin_call(path: &[String], argc: usize) -> bool {
 }
 
 /// The precedence of an operator of a `CompareExpr`, and whether it is right associative.
-pub(crate) fn compare_precedence(op: &str) -> (u8, bool) {
-    match op {
-        "|>" => (1, false),
-        "<|" => (1, true),
-        ">>" | "<<" => (2, false),
-        "||" | "or" => (3, false),
-        "&&" | "&" => (4, false),
-        _ => (5, false),
-    }
-}
-
 fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {
     if want_flt && !is_flt {
         prim(PrimOp::IntToFloat, vec![e])
