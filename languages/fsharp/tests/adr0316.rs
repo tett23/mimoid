@@ -456,5 +456,15 @@ let main _ =
     let funcs: Vec<_> = mods.iter().flat_map(|m| &m.funcs).collect();
     assert!(funcs.iter().all(|f| !is_cell(&f.body)));
     assert!(funcs.iter().all(|f| !f.name.starts_with("__Ref")));
+    // The function as it was at `d7b9095a`, before ADR 0316 came to this frontend.
+    let go = mods[0]
+        .funcs
+        .iter()
+        .find(|f| f.name == "Main__go")
+        .expect("Main__go");
+    assert_eq!(
+        format!("{:#?}\n", go.body),
+        include_str!("adr0316_unchanged.ir")
+    );
     assert_e2e_without_and_with_optimization(&mods, "10\n");
 }
