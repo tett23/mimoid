@@ -16,7 +16,7 @@ use super::{
     RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan, collect_host_indices,
     host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies,
     program_has_exact_ops, program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims,
-    small_int_imm_native,
+    program_unshares_arrays, small_int_imm_native,
 };
 use super::{
     DATA_OFF_BIG_HEAD, DATA_OFF_FORCE_CONT_SPARE, DATA_OFF_SPAN_ALL, DATA_OFF_SPAN_CACHE,
@@ -947,6 +947,7 @@ pub fn emit_x86_64_program_with_options(
         has_str_ext_prims,
         list_helpers,
         has_mut_ops,
+        program_unshares_arrays(program),
         has_exceptions,
         has_thunks,
         has_thunk_yield,
@@ -1216,6 +1217,7 @@ fn emit_rt_helpers(
     has_str_ext_prims: bool,
     list_helpers: ListHelpers,
     has_mut_ops: bool,
+    unshares_arrays: bool,
     has_exceptions: bool,
     has_thunks: bool,
     has_thunk_yield: bool,
@@ -3597,7 +3599,8 @@ fn emit_rt_helpers(
         emit_str_ext_x64_helpers(asm, symbols, is_win);
     }
     if has_mut_ops {
-        emit_mut_x64_helpers(asm, symbols, is_win, cycle.is_some_and(|(_, s)| s.refs));
+        let candidates = cycle.is_some_and(|(_, s)| s.refs);
+        emit_mut_x64_helpers(asm, symbols, is_win, unshares_arrays, candidates);
     }
 }
 
@@ -3606,6 +3609,7 @@ fn emit_mut_x64_helpers(
     asm: &mut X64Asm,
     symbols: &mut Vec<NativeSymbol>,
     is_win: bool,
+    unshares: bool,
     candidates: bool,
 ) {
     // __mimoid_ref_new(init: rdi) -> rax
@@ -3759,6 +3763,72 @@ fn emit_mut_x64_helpers(
     asm.load_m64(R14, RBP, -32);
     asm.epilogue();
     asm.rt_ret(is_win);
+
+    if unshares {
+        // __mimoid_array_unshare(arr: rdi) -> rax
+        symbols.push(NativeSymbol {
+            name: crate::ARRAY_UNSHARE_SYM.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.rt_enter(is_win);
+        let same = asm.new_label();
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::E, same);
+        asm.load_m32z_to_64(RAX, RDI, 0);
+        // The count of a candidate is 0x8000_0000 + n (ADR 0209).
+        asm.shl_ri(RAX, 33);
+        asm.mov_ri64(RCX, 1 << 33);
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::E, same);
+        asm.rt_prologue(48, is_win);
+        asm.store_m64(RBP, -8, RBX);
+        asm.store_m64(RBP, -16, R12);
+        asm.store_m64(RBP, -24, R13);
+        asm.store_m64(RBP, -32, R14);
+        asm.store_m64(RBP, -40, R15);
+        asm.mov_rr(RBX, RDI); // arr
+        asm.load_m32z_to_64(R12, RBX, 8); // len
+        asm.mov_rr(RDI, R12);
+        asm.mov_ri64(RSI, 0);
+        asm.rt_call_sym("__mimoid_array_new", is_win);
+        asm.mov_rr(R13, RAX); // copy, or 0 without the memory
+        let au_done = asm.new_label();
+        asm.test_rr(R13, R13);
+        asm.jcc_label(Cc::E, au_done);
+        asm.test_rr(R12, R12);
+        asm.jcc_label(Cc::E, au_done);
+        asm.mov_ri64(R14, 0);
+        let au_loop = asm.new_label();
+        asm.bind(au_loop);
+        asm.mov_rr(RCX, R14);
+        asm.shl_ri(RCX, 3);
+        asm.add_rr(RCX, RBX);
+        asm.load_m64(R15, RCX, 16);
+        asm.mov_rr(RDI, R15);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.mov_rr(RCX, R14);
+        asm.shl_ri(RCX, 3);
+        asm.add_rr(RCX, R13);
+        asm.store_m64(RCX, 16, R15);
+        asm.add_ri32(R14, 1);
+        asm.cmp_rr(R14, R12);
+        asm.jcc_label(Cc::B, au_loop);
+        asm.bind(au_done);
+        asm.mov_rr(RDI, RBX);
+        asm.rt_call_sym("__mimoid_drop", is_win);
+        asm.mov_rr(RAX, R13);
+        asm.load_m64(RBX, RBP, -8);
+        asm.load_m64(R12, RBP, -16);
+        asm.load_m64(R13, RBP, -24);
+        asm.load_m64(R14, RBP, -32);
+        asm.load_m64(R15, RBP, -40);
+        asm.epilogue();
+        asm.rt_ret(is_win);
+        asm.bind(same);
+        asm.mov_rr(RAX, RDI);
+        asm.rt_ret(is_win);
+    }
 
     // __mimoid_array_get(arr: rdi, idx: rsi) -> rax
     symbols.push(NativeSymbol {
@@ -7030,19 +7100,24 @@ where
                     asm.load_m32z_to_64(rd, ra, 8);
                     asm.bind(done);
                 }
-                PrimOp::RefNew | PrimOp::RefGet | PrimOp::BytesNew | PrimOp::ExactNew => {
+                PrimOp::RefNew
+                | PrimOp::RefGet
+                | PrimOp::ArrayUnshare
+                | PrimOp::BytesNew
+                | PrimOp::ExactNew => {
                     if ra != a0 {
                         asm.mov_rr(a0, ra);
                     }
                     let helper = match op {
                         PrimOp::RefNew => "__mimoid_ref_new",
                         PrimOp::RefGet => "__mimoid_ref_get",
+                        PrimOp::ArrayUnshare => crate::ARRAY_UNSHARE_SYM,
                         PrimOp::BytesNew => "__mimoid_bytes_new",
                         PrimOp::ExactNew => "__mimoid_box_new",
                         _ => unreachable!(),
                     };
                     asm.call_sym(helper);
-                    if matches!(op, PrimOp::RefNew | PrimOp::BytesNew) {
+                    if matches!(op, PrimOp::RefNew | PrimOp::ArrayUnshare | PrimOp::BytesNew) {
                         emit_err_check(asm);
                     }
                     store_loc(asm, dl, RAX, slot_disp);

@@ -494,7 +494,8 @@ pub fn program_has_candidates(program: &SsaProgram, refs: bool) -> bool {
         .any(|i| match i {
             SsaInst::MakeCyclic { .. } => true,
             SsaInst::UnOp {
-                op: PrimOp::RefNew, ..
+                op: PrimOp::RefNew | PrimOp::ArrayUnshare,
+                ..
             }
             | SsaInst::BinOp {
                 op: PrimOp::ArrayNew,
@@ -516,6 +517,7 @@ pub fn program_has_mut_ops(program: &SsaProgram) -> bool {
                         op: PrimOp::RefNew
                             | PrimOp::RefGet
                             | PrimOp::ArrayLen
+                            | PrimOp::ArrayUnshare
                             | PrimOp::BytesNew
                             | PrimOp::BytesLen,
                         ..
@@ -535,6 +537,25 @@ pub fn program_has_mut_ops(program: &SsaProgram) -> bool {
             })
         })
     })
+}
+
+/// Returns `true` if `program` contains `ArrayUnshare` (root ADR 0316).
+#[must_use]
+pub fn program_unshares_arrays(program: &SsaProgram) -> bool {
+    program
+        .funcs
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .any(|i| {
+            matches!(
+                i,
+                SsaInst::UnOp {
+                    op: PrimOp::ArrayUnshare,
+                    ..
+                }
+            )
+        })
 }
 
 /// Returns `true` if `program` contains any exception instructions.

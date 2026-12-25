@@ -729,6 +729,16 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                     b.push(0x10);
                     write_u32_leb(b, f);
                 }
+                PrimOp::ArrayUnshare => {
+                    let f = ctx
+                        .extra_rt
+                        .array_unshare
+                        .ok_or_else(|| LowerError::new("missing array_unshare helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
                 PrimOp::BytesNew => {
                     let f = ctx
                         .extra_rt

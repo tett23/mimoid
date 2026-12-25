@@ -19,6 +19,9 @@ use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The runtime function of `ArrayUnshare` (root ADR 0316), only in programs that use it.
+pub(crate) const ARRAY_UNSHARE_SYM: &str = "__mimoid_array_unshare";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegLoc {
     Reg(u8),
@@ -61,6 +64,7 @@ pub(crate) fn inst_defs_uses(
                     | PrimOp::IntToStr
                     | PrimOp::RefNew
                     | PrimOp::RefGet
+                    | PrimOp::ArrayUnshare
                     | PrimOp::BytesNew
                     | PrimOp::ExactNew
             );
