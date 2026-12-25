@@ -505,6 +505,18 @@ pub struct InstInfo {
     /// signature. The parameters are `_ctx0`, ... for the context of the instance, `_mctx0`, ...
     /// for that of the method, and `OWN_DICT` for the instance itself.
     pub default_dicts: BTreeMap<String, Vec<Dict>>,
+    /// Where the methods come from, if the instance is derived through a newtype. Then `methods`
+    /// is empty.
+    pub via: Option<ViaNewtype>,
+}
+
+/// The instance of the type inside a newtype, whose methods the newtype has too (ADR 0221).
+#[derive(Clone, Debug)]
+pub struct ViaNewtype {
+    /// The arguments of the class, with the type inside for the newtype.
+    pub heads: Vec<Ty>,
+    /// Its dictionary, with the parameters of `InstInfo::supers`.
+    pub dict: Dict,
 }
 
 /// `family args = result`, from `type instance` or an associated type. The types use

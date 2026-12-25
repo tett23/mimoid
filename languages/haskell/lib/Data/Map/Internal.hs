@@ -16,6 +16,7 @@ import qualified Data.Set.Internal as S
 
 infixl 9 !, !?, \\
 
+type role Map nominal representational
 data Map k a = Tip | Bin !Int !k a !(Map k a) !(Map k a)
 
 -- Query ---------------------------------------------------------------------------

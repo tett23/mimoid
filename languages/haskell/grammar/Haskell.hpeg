@@ -112,6 +112,7 @@ TopDecl <- ImportDecl(i)
          / FamilyInst(i)
          / DataFamily(i)
          / RoleAnnotation(i)
+         / StandaloneDeriv(i)
          / PatternSynDecl(i)
          / ClassDecl(i)
          / InstanceDecl(i)
@@ -291,7 +292,13 @@ PatternSynAt <- Kw<'pattern'> ConId
 PatternSynArgs <- LBrace (VarId (Comma VarId)*)? RBrace
                 / SimpleExpr(1)*
 
-Deriving <- Kw<'deriving'> DerivingStrategy? (LParen QConId (Comma QConId)* RParen / QConId)
+# A class can have arguments before the type (ADR 0221).
+Deriving <- Kw<'deriving'> DerivingStrategy?
+            (LParen (QConId TypeAtom* (Comma QConId TypeAtom*)*)? RParen / QConId)
+
+# `deriving instance Show a => Show (T a)` (ADR 0221).
+StandaloneDeriv(i :: Int) :: ()
+StandaloneDeriv <- Kw<'deriving'> DerivingStrategy? InstBody(i, i)
 
 DerivingStrategy <- Kw<'stock'> / Kw<'newtype'> / Kw<'anyclass'>
 
