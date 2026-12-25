@@ -219,7 +219,7 @@ EOF
 fetch_ocaml() {
   lib_dir="$repo_root/languages/ocaml/lib"
   stamp="$lib_dir/.fetched-rev"
-  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$OCAML_REV" ] && [ -f "$lib_dir/stdlib/stdlib.ml" ] && [ -f "$lib_dir/stdlib/sys.ml" ] && [ -f "$lib_dir/LICENSE" ]; then
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$OCAML_REV" ] && [ -f "$lib_dir/stdlib/stdlib.ml" ] && [ -f "$lib_dir/stdlib/sys.ml" ] && [ -f "$lib_dir/stdlib/sys.mli" ] && [ -f "$lib_dir/LICENSE" ]; then
     # sys.ml comes from this script, not from the commit, so an older one is replaced.
     work=$(mktemp -d "${TMPDIR:-/tmp}/fetch-ocaml-lib.XXXXXX")
     trap 'rm -rf "$work"' EXIT
@@ -253,12 +253,18 @@ fetch_ocaml() {
     stdlib/type.ml stdlib/uchar.ml stdlib/unit.ml stdlib/weak.ml
   "
 
-  fetch_commit_tree "$OCAML_REPO" "$OCAML_REV" "$work/src" LICENSE $ocaml_files
+  # The .mli of each module, for the labels of its functions (ADR 0314).
+  ocaml_interfaces="stdlib/sys.mli"
+  for f in $ocaml_files; do
+    ocaml_interfaces="$ocaml_interfaces ${f}i"
+  done
+
+  fetch_commit_tree "$OCAML_REPO" "$OCAML_REV" "$work/src" LICENSE $ocaml_files $ocaml_interfaces
 
   rm -rf "$lib_dir/stdlib" "$lib_dir/LICENSE" "$stamp"
   cp "$work/src/LICENSE" "$lib_dir/LICENSE"
   mkdir -p "$lib_dir/stdlib"
-  cp "$work/src/stdlib/"*.ml "$lib_dir/stdlib/"
+  cp "$work/src/stdlib/"*.ml "$work/src/stdlib/"*.mli "$lib_dir/stdlib/"
   write_ocaml_sys_ml "$lib_dir/stdlib/sys.ml"
   printf '%s\n' "$OCAML_REV" > "$stamp"
 

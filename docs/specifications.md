@@ -1970,11 +1970,35 @@ OCaml は、期待する型が分かるときはその型を選ぶので、フ�
 | 拡張 | `[%foo ...]`、`let%foo`、`match%foo`、`;%foo`（`[%atomic.loc e.f]` と `[%extension_constructor C]` を除く） |
 | 添字の演算子 | `e.%(i)` |
 | ラベル付きの組 | `(~x:1, ~y:2)`、`(~x, ..)` |
-| 名前だけのラベル引数 | `f ~a`、`f ?a`（`f ~a:e` は、書いた順に渡す） |
 | 文字でない範囲、小数、配列、`effect` のパターンと、`match` の腕のいちばん外でない `exception` のパターン | `1..5`、`1.5`、`[\|a; b\|]`、`effect E, k`、`Some (exception p)` |
 
 埋め込んだ標準ライブラリのソースは、この検査の対象にしない。
 残る形の数は、試験 `adr0277_i8_library_forms_are_listed` に固定する。
+
+関数の引数は、書いた順ではなく、ラベルで仮引数に合わせる（[ADR 0314](adr/0314-match-ocaml-arguments-by-label.md)）。
+`f ~a`、`f ?a`、`f ~(a : t)` は、`f ~a:a`、`f ?a:a`、`f ~a:(a : t)` と同じである。
+引数の値は、書いた順に一度ずつ求める。
+仮引数が残る適用は、残りを受け取る関数になり、渡した引数の値はその関数を作るときに求める。
+省略できる引数は、渡せば `Some`、省けば `None` として届き、`?(x = d)` の `d` は、省いたときだけ求める。
+`x |> f` と `f @@ x` は、`f x` として合わせる。
+
+ラベルの並びは、関数の定義、型の注釈、型の宣言、レコードのフィールド、`.mli` の `val` から読み、型は推論しない。
+標準ライブラリの並びは `.mli` のもので、`stdlib_meta.bin` に入れる。
+並びから決まらない次の形は、コンパイルの誤りにする。
+
+| 形 | 文面 |
+| --- | --- |
+| 並びの分からない関数に、ラベルのある引数を渡す | `` the labels of `f` are not known; write its type, as in `(f : a:int -> int)` `` |
+| 並びに無いラベルを渡す | `` `g` has no parameter labeled `c` `` |
+| 省略できない仮引数に `?a:e` を渡す | `` parameter `a` of `g` is not optional; write `~a` `` |
+| 結果が関数かもしれない関数に、ラベルを全て省いて引数を渡す | `` `g` may return a function; write the labels of its arguments `` |
+| 省略できる引数を持つ関数を、待つ並びの分からない所で値として使う | `` `f` has optional parameters; write `fun y -> f y` `` |
+| ラベルを持つ関数を、待つ並びの分からない所で値として使う | `` the labels of `g` are lost here; write `fun x y -> g ~a:x ~b:y` `` |
+| 違う並びを待つ所で値として使う | `` `g` takes `~b` where `~a` is expected `` |
+
+`List.map f l` の `f`、リストの要素、参照の中身は、待つ並びの分からない所である。
+注釈の無い仮引数 `h` は、`rec` の無い `let` の関数の中で、同じラベルの並びで呼ぶことだけに使えば、その並びを待つとみなす。
+待つ並びに省略できる引数が無ければ、省略できる引数を持つ関数は、それを省いて呼ぶ関数に直して渡す。
 
 埋め込んだソースの `external` は、宣言の最初の文字列（`"%identity"`、`"caml_create_bytes"` など）で `languages/ocaml/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 表は、表現の演算と整数、文字列とバイト列、配列、固定幅の整数と浮動小数点数、例外、入出力の順に並べる。
@@ -1993,7 +2017,7 @@ OCaml のコンパイラが定義する例外（`Not_found`、`Failure`、`Inval
 OCaml のフロントエンドは、局所の `open` `M.( e )`、`M.[ e ]`、`M.[| e |]`、`M.{ e }` を、`let open M in` の同じ式として下ろす。
 局所の `open` で開いたモジュールの名前は、今のモジュールの名前と、外で束縛した局所の名前を隠す。
 文法は、`p as x :: z` を `(p as x) :: z` と読み、名前の無いラベルの引数 `~_:e` と `?_:e` を読む。
-下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、ラベル付きの引数を位置の引数として受ける関数、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
+下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
 
 OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 64`、`max_array_length = 2^54 - 1`、`max_string_length = 2^57 - 9`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)、[ADR 0258](adr/0258-refuse-unrepresentable-array-lengths.md)）。
 `Bigarray`（`Genarray`、`Array0`、`Array1`、`Array2`、`Array3`）は 7 欄の構築子 `_Bigarray` で表し、`Char`、`Int8_signed`、`Int8_unsigned` はバイト列、その他は配列の欄を用いて `sub` と `slice` で同じバッキングストアを共有する。

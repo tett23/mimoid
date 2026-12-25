@@ -183,13 +183,6 @@ const FORMS: &[(&str, &str, &str)] = &[
         "1:11",
         "labeled tuple `~(a : int)`",
     ),
-    ("let f g a = g ~a", "1:15", "labeled argument `~a`"),
-    ("let f g a = g ?a", "1:15", "labeled argument `?a`"),
-    (
-        "let f g a = g ~(a : int)",
-        "1:15",
-        "labeled argument `~(a : int)`",
-    ),
     (
         "let f x = match x with 1 .. 5 -> 1",
         "1:24",
@@ -312,13 +305,12 @@ fn adr0277_i7_unsupported_forms_are_errors() {
     let long = "x + ".repeat(30);
     assert_eq!(
         error_of(&format!(
-            "let f x = lazy ({long}1)\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)\nlet h a = f ~a"
+            "let f x = lazy ({long}1)\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)"
         )),
         format!(
             "main.ml:1:11: unsupported lazy expression `lazy ({}`\n\
              main.ml:3:3: unsupported field access `x.zz`\n\
-             main.ml:4:5: unsupported float pattern `1.5`\n\
-             main.ml:5:13: unsupported labeled argument `~a`",
+             main.ml:4:5: unsupported float pattern `1.5`",
             &long[..54]
         )
     );
@@ -414,10 +406,10 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
         "LabeledArg",
         &[
             ("LabelTok Sp SimpleExpr", Yes),
-            ("Tilde LP Lid TypeConstraint RP", No("labeled argument")),
-            ("Tilde Lid", No("labeled argument")),
+            ("Tilde LP Lid TypeConstraint RP", Yes),
+            ("Tilde Lid", Yes),
             ("OptLabelTok Sp SimpleExpr", Yes),
-            ("Question Lid", No("labeled argument")),
+            ("Question Lid", Yes),
             ("SimpleExpr", Yes),
         ],
     ),
@@ -650,18 +642,10 @@ fn adr0277_i8_every_alternative_is_classified() {
 
 /// The forms left in the embedded standard library, by file.
 const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] = &[
-    ("buffer.ml", &[("labeled argument", 4)]),
     ("camlinternalFormatBasics.ml", &[("polymorphic variant", 2)]),
-    (
-        "camlinternalLazy.ml",
-        &[("labeled argument", 1), ("lazy expression", 1)],
-    ),
+    ("camlinternalLazy.ml", &[("lazy expression", 1)]),
     ("ephemeron.ml", &[("lazy expression", 1)]),
-    ("gc.ml", &[("labeled argument", 1)]),
     ("lazy.ml", &[("lazy expression", 2)]),
-    ("lexing.ml", &[("labeled argument", 1)]),
-    ("random.ml", &[("labeled argument", 29)]),
-    ("string.ml", &[("labeled argument", 52)]),
 ];
 
 #[test]
