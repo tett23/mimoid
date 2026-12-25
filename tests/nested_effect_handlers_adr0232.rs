@@ -1334,6 +1334,24 @@ fn closures_that_no_named_call_passes_on_return_their_values() {
             ),
         ),
         (
+            "an answer that is called outside the handler",
+            vec![
+                eight(),
+                FrontendFunc {
+                    ret_type: ValType::Unknown,
+                    ..func("ask", &["u"], perf("D.d", var("u")))
+                },
+            ],
+            call(
+                with(
+                    app("ask", vec![E::UnitLit]),
+                    "D.d",
+                    resume(clo("eight", vec![])),
+                ),
+                vec![E::UnitLit],
+            ),
+        ),
+        (
             "an exception",
             vec![eight(), func("fail", &["u"], throw(clo("eight", vec![])))],
             try_(app("fail", vec![E::UnitLit]), "n", run_n()),
