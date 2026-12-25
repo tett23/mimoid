@@ -1,0 +1,519 @@
+//! Computation expressions: `builder { ... }` is calls of the members of the builder (F#
+//! specification, 6.3.10). A list or an array with items like `for` is a computation expression
+//! with the builder of `seq`.
+
+use super::{
+    Binding, LowerCtx, Pat, TypedExpr, error_at, incomplete_match, only_child_rule, operators,
+    tuple_ctor_for_len, unsupported_expression,
+};
+use crate::typeck::{core_of, is_plain, yields};
+use mimoid::frontend_ir::FrontendExpr;
+use mimoid_lang_common::ir::{app, if_else, int, let_in, make_con, unit, var};
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
+use mimoid_lang_common::peghs::{CstNode, Pos};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The builder of a computation expression.
+#[derive(Clone)]
+pub(super) struct Builder {
+    /// The variable that holds the value of the builder.
+    var: String,
+    type_name: Option<String>,
+    /// The start of the computation expression.
+    at: Pos,
+    /// Whether an expression among the items that is not of the type `unit` is an item of the
+    /// result: the builder can yield, and no item has `yield`.
+    is_implicit: bool,
+    source: Source,
+}
+
+/// Where a builder is defined.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The builder of `seq` in the embedded library, whose sequences are lists.
+    Sequence,
+    /// Another builder of the embedded library.
+    Library,
+    Inputs,
+}
+
+/// What a function or a clause does with the variables of its pattern.
+#[derive(Clone)]
+pub(super) enum Body {
+    Block(CstNode),
+    /// The items of a computation expression.
+    Items(Builder, Vec<CstNode>),
+    /// `-> block` in a computation expression.
+    Yield(Builder, CstNode),
+}
+
+impl Body {
+    /// The body `block` of a clause or a branch, which has items in a computation expression.
+    pub(super) fn of_block(block: &CstNode, builder: Option<&Builder>) -> Self {
+        match builder {
+            Some(b) => Self::Items(b.clone(), owned(&block.child_rules("SeqItem"))),
+            None => Self::Block(block.clone()),
+        }
+    }
+}
+
+fn owned(items: &[&CstNode]) -> Vec<CstNode> {
+    items.iter().map(|&n| n.clone()).collect()
+}
+
+impl LowerCtx {
+    pub(super) fn lower_body(
+        &mut self,
+        body: &Body,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        match body {
+            Body::Block(block) => Ok(self.lower_block_at(block, env, scope)?.expr),
+            Body::Items(b, items) => {
+                let items: Vec<&CstNode> = items.iter().collect();
+                self.lower_items(b, &items, env, scope)
+            }
+            Body::Yield(b, block) => {
+                let value = self.lower_block_at(block, env, scope)?.expr;
+                self.call_member(b, "Yield", vec![value])
+            }
+        }
+    }
+
+    /// `builder { items }`. The computation expression is at `node`.
+    pub(super) fn lower_computation(
+        &mut self,
+        builder: TypedExpr,
+        node: &CstNode,
+        items: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let info = builder
+            .type_name
+            .as_deref()
+            .and_then(|name| self.lookup_type_info(name))
+            .ok_or_else(|| error_at(node, "cannot determine the type of the builder"))?;
+        let is_library = |name: &str| {
+            let symbol = qualified_symbol(&ModulePath::from_dotted("Builders"), name);
+            info.ctor_sym.as_ref() == Some(&symbol)
+        };
+        let source = if is_library("SeqBuilder") {
+            Source::Sequence
+        } else if is_library("AsyncBuilder") {
+            Source::Library
+        } else {
+            Source::Inputs
+        };
+        let mut b = Builder {
+            var: self.fresh.fresh("_ce_b"),
+            type_name: builder.type_name,
+            at: node.span.start,
+            is_implicit: false,
+            source,
+        };
+        b.is_implicit = ["Yield", "Combine", "Delay"]
+            .iter()
+            .all(|member| self.has_member(&b, member))
+            && !items.iter().any(|item| yields(item));
+        let mut scope = scope.clone();
+        scope.insert(b.var.clone());
+        let mut body = self.lower_items(&b, items, env, &scope)?;
+        if self.has_member(&b, "Delay") {
+            body = self.delay(&b, body, &scope)?;
+        }
+        if self.has_member(&b, "Run") {
+            body = self.call_member(&b, "Run", vec![body])?;
+        }
+        Ok(TypedExpr::scalar(let_in(b.var, builder.expr, body)))
+    }
+
+    /// The function and the number of parameters of a member of the builder.
+    fn member_of(&self, b: &Builder, member: &str) -> Option<(String, usize)> {
+        let info = self.lookup_type_info(b.type_name.as_deref()?)?;
+        let (symbol, params, is_property, is_static) = info.methods.get(member)?;
+        (!is_property && !is_static).then(|| (symbol.clone(), *params))
+    }
+
+    fn has_member(&self, b: &Builder, member: &str) -> bool {
+        self.member_of(b, member).is_some()
+    }
+
+    fn call_member(
+        &mut self,
+        b: &Builder,
+        member: &str,
+        args: Vec<FrontendExpr>,
+    ) -> Result<FrontendExpr, String> {
+        let args = match args.len() {
+            0 => vec![unit()],
+            1 => args,
+            // `member b.Bind(x, f)` takes a tuple, and `member b.Bind x f` does not.
+            n if self
+                .member_of(b, member)
+                .is_some_and(|(_, params)| params == 1) =>
+            {
+                let (tag, name) = tuple_ctor_for_len(n, &mut self.ctors.borrow_mut());
+                vec![make_con(tag, name, args)]
+            }
+            _ => args,
+        };
+        let (symbol, _) = self
+            .member_of(b, member)
+            .filter(|(_, params)| *params == args.len())
+            .ok_or_else(|| {
+                let (line, column) = (b.at.line, b.at.column);
+                format!("{line}:{column}: the builder has no member `{member}` for this use")
+            })?;
+        let args = std::iter::once(var(&b.var)).chain(args).collect();
+        Ok(app(symbol, args))
+    }
+
+    /// `builder.Delay(fun () -> body)`
+    fn delay(
+        &mut self,
+        b: &Builder,
+        body: FrontendExpr,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let param = self.fresh.fresh("__unit");
+        let f = self.lift_closure(vec![param], body, scope);
+        self.call_member(b, "Delay", vec![f])
+    }
+
+    /// `first` and then the items `rest`.
+    fn combine(
+        &mut self,
+        b: &Builder,
+        first: FrontendExpr,
+        rest: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        if rest.is_empty() {
+            return Ok(first);
+        }
+        let rest = self.lower_items(b, rest, env, scope)?;
+        let rest = self.delay(b, rest, scope)?;
+        self.call_member(b, "Combine", vec![first, rest])
+    }
+
+    /// `fun pattern -> body`. A value that the pattern does not take is an exception, also in
+    /// `for`, unlike in a loop outside a computation expression.
+    fn lower_function(
+        &mut self,
+        pattern: &CstNode,
+        body: &Body,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let param = self.fresh.fresh("_item");
+        let mut inner = scope.clone();
+        inner.insert(param.clone());
+        let body = match self.lower_pattern(pattern)? {
+            Pat::Var(name) => {
+                let mut env = env.clone();
+                env.insert(name, Binding::val(param.clone(), false, false, false));
+                self.lower_body(body, &env, &inner)?
+            }
+            Pat::Wild => self.lower_body(body, env, &inner)?,
+            other => {
+                let params = [(param.clone(), other)];
+                self.lower_lambda_with_pats(&params, body, incomplete_match(), env, &inner)?
+            }
+        };
+        Ok(self.lift_closure(vec![param], body, scope))
+    }
+
+    fn lower_items(
+        &mut self,
+        b: &Builder,
+        items: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let Some((&item, rest)) = items.split_first() else {
+            return self.call_member(b, "Zero", Vec::new());
+        };
+        if let Some(la) = item.child_rule("LetAt") {
+            let rest = match item.child_rule("BlockAt") {
+                Some(_) if !rest.is_empty() => return Err(unsupported_expression(item)),
+                Some(inner) => owned(&inner.child_rules("SeqItem")),
+                None => owned(rest),
+            };
+            let is_bang = la
+                .child_rule("LetKw")
+                .is_some_and(|k| k.collect_text().trim() == "let!");
+            if is_bang {
+                return self.lower_bind(b, la, rest, env, scope);
+            }
+            let tail = Body::Items(b.clone(), rest);
+            let e = self.lower_let_at(
+                la,
+                env,
+                scope,
+                Box::new(move |ctx, env, scope| {
+                    Ok(TypedExpr::scalar(ctx.lower_body(&tail, env, scope)?))
+                }),
+            )?;
+            return Ok(e.expr);
+        }
+        let block = item.child_rule("BlockAt");
+        if item.has_token("do!")
+            && let Some(block) = block
+        {
+            let value = self.lower_block_at(block, env, scope)?.expr;
+            let next = if rest.is_empty() && self.has_member(b, "Return") {
+                self.call_member(b, "Return", vec![unit()])?
+            } else {
+                self.lower_items(b, rest, env, scope)?
+            };
+            let param = self.fresh.fresh("__unit");
+            let f = self.lift_closure(vec![param], next, scope);
+            return self.call_member(b, "Bind", vec![value, f]);
+        }
+        if item.has_token("do")
+            && let Some(block) = block
+        {
+            let value = self.lower_block_at(block, env, scope)?.expr;
+            return self.after(b, value, rest, env, scope);
+        }
+        if item.has_token("return") {
+            let first = self.call_member(b, "Return", vec![unit()])?;
+            return self.combine(b, first, rest, env, scope);
+        }
+        let e = item
+            .child_rule("TypedExpr")
+            .ok_or_else(|| unsupported_expression(item))?;
+        if let Some(keyword) = item.child_rule("YieldKw") {
+            let keyword = keyword.collect_text();
+            let mut value = self.lower_typed_expr(e, env, scope)?;
+            if keyword.trim() == "yield!" && b.source == Source::Sequence {
+                value = self.list_of(e, value)?;
+            }
+            let member = match keyword.trim() {
+                "return" => "Return",
+                "return!" => "ReturnFrom",
+                "yield" => "Yield",
+                "yield!" => "YieldFrom",
+                _ => return Err(unsupported_expression(item)),
+            };
+            let first = self.call_member(b, member, vec![value.expr])?;
+            return self.combine(b, first, rest, env, scope);
+        }
+        if !is_plain(item) {
+            return Err(unsupported_expression(item));
+        }
+        let core = core_of(e);
+        if core.kind == "KeywordExpr"
+            && let Some(first) = self.lower_control(b, core, env, scope)?
+        {
+            return self.combine(b, first, rest, env, scope);
+        }
+        let is_range = core.kind == "RangeExpr" && core.has_token("..");
+        if is_range && !(b.is_implicit && b.source == Source::Sequence) {
+            return Err(unsupported_expression(core));
+        }
+        let value = self.lower_typed_expr(e, env, scope)?.expr;
+        if is_range {
+            let first = self.call_member(b, "YieldFrom", vec![value])?;
+            return self.combine(b, first, rest, env, scope);
+        }
+        let is_statement = !b.is_implicit
+            || self
+                .is_unit(e)
+                .ok_or_else(|| error_at(e, "cannot determine the type of the item"))?;
+        if is_statement {
+            return self.after(b, value, rest, env, scope);
+        }
+        let first = self.call_member(b, "Yield", vec![value])?;
+        self.combine(b, first, rest, env, scope)
+    }
+
+    /// The items `rest` after a statement with the value `value`.
+    fn after(
+        &mut self,
+        b: &Builder,
+        value: FrontendExpr,
+        rest: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let rest = self.lower_items(b, rest, env, scope)?;
+        Ok(let_in(self.fresh.fresh("_statement"), value, rest))
+    }
+
+    /// `if`, `match` or `for` among the items, whose blocks have items, too. `None` for an
+    /// expression without such blocks.
+    fn lower_control(
+        &mut self,
+        b: &Builder,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<Option<FrontendExpr>, String> {
+        if let Some(e) = node.child_rule("IfExpr") {
+            let otherwise = e.child_rule("ElseBranch");
+            let otherwise = match otherwise.and_then(|e| e.child_rule("BlockAt")) {
+                Some(block) => self.lower_body(&Body::of_block(block, Some(b)), env, scope)?,
+                None => self.call_member(b, "Zero", Vec::new())?,
+            };
+            let branches = std::iter::once(e).chain(e.child_rules("ElifBranch"));
+            let mut result = otherwise;
+            for branch in branches.rev() {
+                let [condition, block] = branch.child_rules("BlockAt")[..] else {
+                    return Err(unsupported_expression(branch));
+                };
+                let condition = self.lower_block_at(condition, env, scope)?.expr;
+                let block = self.lower_body(&Body::of_block(block, Some(b)), env, scope)?;
+                result = if_else(condition, block, result);
+            }
+            return Ok(Some(result));
+        }
+        if let Some(e) = node.child_rule("MatchExpr")
+            && !e.has_token("match!")
+            && let Some(block) = e.child_rule("BlockAt")
+            && let Some(clauses) = e.child_rule("Clauses")
+        {
+            let value = self.lower_block_at(block, env, scope)?.expr;
+            let target = self.fresh.fresh("_m");
+            let mut inner = scope.clone();
+            inner.insert(target.clone());
+            let unmatched = incomplete_match();
+            let body = self.lower_clauses(&target, clauses, Some(b), unmatched, env, &inner)?;
+            return Ok(Some(let_in(target, value, body)));
+        }
+        if let Some(e) = node.child_rule("ForExpr") {
+            return Ok(Some(self.lower_for_item(b, e, env, scope)?));
+        }
+        // `while`, `try` and `match!`
+        let has_no_items = ["fun", "function", "fixed"]
+            .iter()
+            .any(|k| node.has_token(k))
+            || node.child_rule("LetAt").is_some();
+        if has_no_items {
+            Ok(None)
+        } else {
+            Err(unsupported_expression(node))
+        }
+    }
+
+    fn lower_for_item(
+        &mut self,
+        b: &Builder,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let unsupported = || unsupported_expression(node);
+        let pattern = node.child_rule("Pattern").ok_or_else(unsupported)?;
+        let body = node.child_rule("ForBody").ok_or_else(unsupported)?;
+        let block = body.child_rule("BlockAt").ok_or_else(unsupported)?;
+        let body = if body.has_token("->") {
+            Body::Yield(b.clone(), block.clone())
+        } else {
+            Body::of_block(block, Some(b))
+        };
+        let over = if let Some(over) = node.child_rule("BlockAt") {
+            let value = self.lower_block_at(over, env, scope)?;
+            // The members of the library take a list. The type that a member of the inputs
+            // takes is not known here.
+            if b.source == Source::Inputs && (value.is_array || value.is_string) {
+                return Err(unsupported());
+            }
+            self.list_of(over, value)?
+        } else if let [first, last] = node.child_rules("TypedExpr")[..]
+            && node.has_token("to")
+        {
+            let first = self.lower_typed_expr(first, env, scope)?;
+            let last = self.lower_typed_expr(last, env, scope)?;
+            self.range(node, first, None, last)?
+        } else {
+            return Err(unsupported());
+        };
+        let f = self.lower_function(pattern, &body, env, scope)?;
+        self.call_member(b, "For", vec![over.expr, f])
+    }
+
+    /// `let! pattern = value` and the items `rest`.
+    fn lower_bind(
+        &mut self,
+        b: &Builder,
+        la: &CstNode,
+        rest: Vec<CstNode>,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let unsupported = || unsupported_expression(la);
+        // `and!` calls other members.
+        let binding = only_child_rule(la, "Binding").ok_or_else(unsupported)?;
+        let block = binding.child_rule("Block").ok_or_else(unsupported)?;
+        let pattern = binding
+            .child_rule("HeadPattern")
+            .and_then(|p| p.child_rule("Pattern"))
+            .ok_or_else(unsupported)?;
+        let value = self.lower_block(block, env, scope)?.expr;
+        let body = Body::Items(b.clone(), rest);
+        let f = self.lower_function(pattern, &body, env, scope)?;
+        self.call_member(b, "Bind", vec![value, f])
+    }
+
+    /// A list or an array at `node` whose items are not all one element.
+    pub(super) fn lower_comprehension(
+        &mut self,
+        node: &CstNode,
+        items: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let builder = self.call_library(node, ["Builders", "seq"], Vec::new())?;
+        let items = items.child_rules("SeqItem");
+        let list = self.lower_computation(builder, node, &items, env, scope)?;
+        if !node.has_token("[|") {
+            return Ok(list);
+        }
+        let array = self.call_library(node, ["__CoreList", "toArray"], vec![list])?;
+        Ok(TypedExpr::array(array.expr))
+    }
+
+    /// `first .. step .. last` as a list. The step is 1 without `step`.
+    pub(super) fn range(
+        &mut self,
+        node: &CstNode,
+        first: TypedExpr,
+        step: Option<TypedExpr>,
+        last: TypedExpr,
+    ) -> Result<TypedExpr, String> {
+        let ty = first.ty.as_ref().or(last.ty.as_ref());
+        let ty = ty.ok_or_else(|| error_at(node, &operators::undetermined("..")))?;
+        // The operations on the values are those of integers of 64 bits with a sign.
+        let is_supported = self
+            .integer_size(ty)
+            .is_some_and(|(bits, signed)| signed || bits < 64);
+        if !is_supported {
+            return Err(error_at(node, &operators::unsupported("..", ty)));
+        }
+        let step = step.unwrap_or_else(|| TypedExpr::scalar(int(1)));
+        self.call_library(node, ["__CoreList", "__range"], vec![first, step, last])
+    }
+}
+
+/// Whether each item of a list or an array is one element of it (F# specification, 6.3.13).
+pub(super) fn has_only_elements(items: &CstNode) -> bool {
+    items.child_rules("SeqItem").into_iter().all(|item| {
+        let core = core_of(item);
+        let is_lambda = ["fun", "function"].iter().any(|word| core.has_token(word));
+        is_plain(item)
+            && (core.kind != "KeywordExpr" || is_lambda)
+            && !(core.kind == "RangeExpr" && core.has_token(".."))
+    })
+}
+
+/// Whether `node` has a list or an array that is computed with the builder of `seq`.
+pub(super) fn has_comprehension(node: &CstNode) -> bool {
+    let is_list = node.kind == "AtomCore" && (node.has_token("[") || node.has_token("[|"));
+    let items = node.child_rule("BlockAt").filter(|_| is_list);
+    items.is_some_and(|items| !has_only_elements(items))
+        || node.children.iter().any(has_comprehension)
+}

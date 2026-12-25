@@ -618,6 +618,14 @@ module __CoreList =
         | [] -> acc
         | x :: rest -> fold f (f acc x) rest
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
+    /// `[first .. step .. last]`. Only the lowering calls it.
+    let __range first step last =
+        if step = 0 then __mimoid_throw "The step of a range cannot be zero. (Parameter 'step')"
+        else if (step > 0 && last < first) || (step < 0 && last > first) then []
+        else
+            let rec go i acc =
+                if i < 0 then acc else go (i - 1) (first + i * step :: acc)
+            go ((last - first) / step) []
     let map f xs =
         let rec go acc rest =
             match rest with
