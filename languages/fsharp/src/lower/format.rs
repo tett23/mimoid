@@ -1,16 +1,13 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
-use super::library::shared;
 use super::{LowerCtx, TAG_TUPLE2, TypedExpr};
-use crate::typeck::{BOOL, CHAR, FLOAT, FLOAT32, is_integer, tuple};
-use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
+use crate::typeck::FLOAT32;
+use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
-    app, bool_lit, case_expr, float_lit, if_else, int, let_in, p1, p2, prim, simple_fn, str_lit,
-    throw_expr, unsupported, var,
+    app, bool_lit, float_lit, if_else, int, let_in, p1, p2, prim, simple_fn, str_lit, throw_expr,
+    var,
 };
-use mimoid_lang_common::types::Ty;
-use std::collections::BTreeSet;
 
 /// The notation of `string` and `%O`.
 const STRING: Notation<'_> = Notation {
@@ -51,34 +48,6 @@ const STRUCTURED: Notation<'_> = Notation {
     infinity: "infinity",
     ..STRING
 };
-
-/// The characters of a line of `%A`.
-const STRUCTURED_WIDTH: i64 = 80;
-
-/// The suffix of an integer in `%A`, or `None` for a type whose values are not all written here.
-fn integer_suffix(con: &str) -> Option<&'static str> {
-    Some(match con {
-        "int" => "",
-        "int64" => "L",
-        "int16" => "s",
-        "sbyte" => "y",
-        "byte" => "uy",
-        "uint16" => "us",
-        "uint32" => "u",
-        "nativeint" => "n",
-        _ => return None,
-    })
-}
-
-/// Whether `ty` is a map or a set.
-fn is_keyed(ty: &Ty) -> bool {
-    matches!(ty.head_con(), Some("Map" | "Set"))
-}
-
-fn unsupported_text(is_structured: bool, ty: &Ty) -> String {
-    let operation = if is_structured { "%A" } else { "string" };
-    format!("unsupported `{operation}` of a map or a set with the type `{ty}` inside")
-}
 
 /// The middle of the message of the exception of a negative width.
 const NEGATIVE_WIDTH: &str =
@@ -204,159 +173,9 @@ impl LowerCtx {
         text(&name)
     }
 
-    /// `string` and `%O` of a value.
-    pub(super) fn string_of(&mut self, x: TypedExpr) -> Result<FrontendExpr, String> {
-        if let Some(ty) = x.ty.as_ref().filter(|ty| is_keyed(ty)) {
-            return self.collection_text(false, ty, x.expr.clone());
-        }
-        Ok(if x.is_string {
-            x.expr
-        } else if x.is_float {
-            self.check_shortest("string", &x)?;
-            self.string_of_float(x.expr)
-        } else {
-            p1(P::IntToStr, x.expr)
-        })
-    }
-
-    /// The text of a map or a set of the type `ty`: that of `%A` when `is_structured` is set, and
-    /// that of `string` and `%O` otherwise.
-    fn collection_text(
-        &mut self,
-        is_structured: bool,
-        ty: &Ty,
-        value: FrontendExpr,
-    ) -> Result<FrontendExpr, String> {
-        let (first, item) = match ty.spine().1[..] {
-            [key, value] => ("map [", tuple(vec![key.clone(), value.clone()])),
-            [item] => ("set [", item.clone()),
-            _ => return Err(unsupported_text(is_structured, ty)),
-        };
-        let x = self.fresh.fresh("_item");
-        let text = self.item_text(is_structured, &item, var(&x))?;
-        let show = self.lift_closure(vec![x], text, &BTreeSet::new());
-        let (count, last) = if is_structured {
-            (9, "...]")
-        } else {
-            (3, "... ]")
-        };
-        let args = vec![show, str_lit(first), str_lit(last), int(count), value];
-        let text = app(shared("__show"), args);
-        if !is_structured {
-            return Ok(text);
-        }
-        let shown = self.fresh.fresh("_text");
-        let fits = p2(P::Le, p1(P::StrLen, var(&shown)), int(STRUCTURED_WIDTH));
-        let message = "unsupported `%A` of a map or a set that needs more than one line";
-        let stop = unsupported(&mut self.fresh, message);
-        Ok(let_in(&shown, text, if_else(fits, var(&shown), stop)))
-    }
-
-    /// The text of a key or a value of the type `ty` in a map or a set.
-    fn item_text(
-        &mut self,
-        is_structured: bool,
-        ty: &Ty,
-        x: FrontendExpr,
-    ) -> Result<FrontendExpr, String> {
-        let append = |x, y| p2(P::Append, x, y);
-        let is = |con: &str| *ty == Ty::con(con);
-        if is(crate::typeck::STRING) {
-            return Ok(if is_structured {
-                append(append(str_lit("\""), x), str_lit("\""))
-            } else {
-                x
-            });
-        }
-        if is(FLOAT) {
-            return Ok(if is_structured {
-                self.format_float('A', x, int(STRUCTURED_DIGITS))
-            } else {
-                self.string_of_float(x)
-            });
-        }
-        if is(BOOL) {
-            let (yes, no) = if is_structured {
-                ("true", "false")
-            } else {
-                ("True", "False")
-            };
-            return Ok(if_else(x, str_lit(yes), str_lit(no)));
-        }
-        if is(CHAR) {
-            return Ok(if is_structured {
-                self.quoted_char(x)
-            } else {
-                p1(P::CharToStr, x)
-            });
-        }
-        if let Ty::Con(con) = ty
-            && is_integer(ty)
-            && let Some(suffix) = integer_suffix(con)
-        {
-            let text = p1(P::IntToStr, x);
-            return Ok(if is_structured && !suffix.is_empty() {
-                append(text, str_lit(suffix))
-            } else {
-                text
-            });
-        }
-        let (tag, symbol, types) = self
-            .tuple_case(ty)
-            .ok_or_else(|| unsupported_text(is_structured, ty))?;
-        self.ctors
-            .borrow_mut()
-            .register_fixed(symbol.clone(), tag, types.len());
-        let bindings: Vec<String> = types.iter().map(|_| self.fresh.fresh("_f")).collect();
-        let mut text = str_lit("(");
-        for (i, (item, name)) in types.iter().zip(&bindings).enumerate() {
-            let shown = self.item_text(is_structured, item, var(name))?;
-            let separator = if i == 0 { "" } else { ", " };
-            text = append(append(text, str_lit(separator)), shown);
-        }
-        let alt = FrontendAlt {
-            tag,
-            ctor_name: symbol,
-            bindings,
-            body: append(text, str_lit(")")),
-        };
-        Ok(case_expr(x, vec![alt], None))
-    }
-
-    /// `%A` of a character.
-    fn quoted_char(&mut self, c: FrontendExpr) -> FrontendExpr {
-        let name = self.runtime("quoted_char", |ctx, name| {
-            let append = |x, y| p2(P::Append, x, y);
-            let c = || var("c");
-            let is = |code| p2(P::Eq, c(), int(code));
-            let digit = |unit| p1(P::IntToStr, p2(P::Mod, p2(P::Div, c(), int(unit)), int(10)));
-            let code = append(
-                append(str_lit("\\"), digit(100)),
-                append(digit(10), digit(1)),
-            );
-            let is_control = if_else(
-                p2(P::Lt, c(), int(32)),
-                bool_lit(true),
-                if_else(
-                    p2(P::Lt, c(), int(127)),
-                    bool_lit(false),
-                    p2(P::Lt, c(), int(160)),
-                ),
-            );
-            let plain = if_else(is_control, code, p1(P::CharToStr, c()));
-            let escapes = [('\'', "\\'"), ('\\', "\\\\"), ('\u{8}', "\\b")];
-            let text = escapes.into_iter().fold(plain, |rest, (escaped, text)| {
-                if_else(is(i64::from(u32::from(escaped))), str_lit(text), rest)
-            });
-            let quoted = append(append(str_lit("'"), text), str_lit("'"));
-            ctx.define(name, &["c"], quoted);
-        });
-        app(name, vec![c])
-    }
-
     /// An error when `x` is a `float32`: the shortest text that gives the number back is not that
     /// of the `float` that holds it.
-    fn check_shortest(&self, operation: &str, x: &TypedExpr) -> Result<(), String> {
+    pub(super) fn check_shortest(&self, operation: &str, x: &TypedExpr) -> Result<(), String> {
         if self.is_single(operation, x)? {
             Err(format!("unsupported `{operation}` of a `{FLOAT32}`"))
         } else {
@@ -364,7 +183,12 @@ impl LowerCtx {
         }
     }
 
-    fn string_of_float(&mut self, d: FrontendExpr) -> FrontendExpr {
+    /// `%A` of a floating point number.
+    pub(super) fn structured_float(&mut self, x: FrontendExpr) -> FrontendExpr {
+        self.format_float('A', x, int(STRUCTURED_DIGITS))
+    }
+
+    pub(super) fn string_of_float(&mut self, d: FrontendExpr) -> FrontendExpr {
         let texts = self.float_text();
         let name = self.runtime("float_string", |ctx, name| {
             ctx.define(name, &["d"], texts.shortest("d", 0, &STRING));
@@ -403,7 +227,12 @@ impl LowerCtx {
     }
 
     /// `s` with the text `c` repeated `n` times after it.
-    fn repeated(&mut self, s: FrontendExpr, n: FrontendExpr, c: FrontendExpr) -> FrontendExpr {
+    pub(super) fn repeated(
+        &mut self,
+        s: FrontendExpr,
+        n: FrontendExpr,
+        c: FrontendExpr,
+    ) -> FrontendExpr {
         let name = self.runtime("repeated", |ctx, name| {
             let longer = append(var("s"), var("c"));
             let again = app(name, vec![longer, p2(P::Sub, var("n"), int(1)), var("c")]);
@@ -414,7 +243,7 @@ impl LowerCtx {
     }
 
     /// The length of `s` in UTF-16 code units, which .NET counts a width in.
-    fn text_length(&mut self, s: FrontendExpr) -> FrontendExpr {
+    pub(super) fn text_length(&mut self, s: FrontendExpr) -> FrontendExpr {
         let name = self.runtime("text_length", |ctx, name| {
             // A character has a unit for its first byte, and another when it has four bytes.
             let units = if_else(
@@ -518,16 +347,13 @@ impl LowerCtx {
             's' => x.expr,
             'c' => p1(P::CharToStr, x.expr),
             'b' => if_else(x.expr, str_lit("true"), str_lit("false")),
-            'O' | 'M' => self.string_of(x)?,
-            // .NET ignores the width and the precision of a number in `%A`.
-            'A' if x.is_float => {
-                return Ok(self.format_float('A', x.expr, int(STRUCTURED_DIGITS)));
-            }
+            'O' | 'M' => self.string_of(&format!("%{}", to.kind), "<null>", x)?,
+            // The width of `%A` is that of a line, and the precision is the number of parts.
             'A' => {
-                return match x.ty.as_ref().filter(|ty| is_keyed(ty)) {
-                    Some(ty) => self.collection_text(true, ty, x.expr.clone()),
-                    None => self.string_of(x),
-                };
+                let is_default = !to.zero
+                    && matches!(to.width, Count::None)
+                    && matches!(to.precision, Count::None);
+                return self.structured_text(x, to.prefix == "+", is_default);
             }
             _ => {
                 let value = self.fresh.fresh("_value");
@@ -582,11 +408,11 @@ impl LowerCtx {
             return Ok(str_lit(""));
         };
         let FrontendExpr::StrLit(ref format) = first.expr else {
-            return Ok(first.expr.clone());
+            if rest.is_empty() {
+                return Ok(first.expr.clone());
+            }
+            return Err("unsupported format that is not a literal".to_owned());
         };
-        if rest.is_empty() && !format.contains("%%") {
-            return Ok(first.expr.clone());
-        }
         let mut values = rest.iter().cloned();
         let mut parts = Vec::new();
         for piece in parse(format) {
@@ -607,9 +433,10 @@ impl LowerCtx {
                 Count::Literal(p) => Some(int(p)),
                 Count::Argument => values.next().map(|p| p.expr),
             };
-            if let Some(x) = values.next() {
-                parts.push(self.placeholder(&to, x, w, p)?);
-            }
+            let Some(x) = values.next() else {
+                return Err("unsupported format without all of its arguments".to_owned());
+            };
+            parts.push(self.placeholder(&to, x, w, p)?);
         }
         Ok(parts
             .into_iter()

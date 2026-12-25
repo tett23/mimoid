@@ -25,10 +25,6 @@ fn a_map_or_a_set_whose_operation_is_not_known_is_an_error() {
             "Main.fs:2:23: cannot determine the type for `Set.ofList`",
         ),
         (
-            "let f (s: Set<int list>) = printfn \"%A\" s",
-            "Main.fs:2:28: unsupported `%A` of a map or a set with the type `list int` inside",
-        ),
-        (
             "let f (m: Map<int, int>) = for x in m do printfn \"one\"",
             "Main.fs:2:37: unsupported collection of the type `Map`",
         ),

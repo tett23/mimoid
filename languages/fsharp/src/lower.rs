@@ -32,6 +32,7 @@ mod library;
 mod objects;
 mod operators;
 mod single;
+mod text;
 
 use choose::TypeFunctions;
 use computation::{Body, Builder, has_comprehension, has_only_elements};
@@ -4013,7 +4014,7 @@ impl LowerCtx {
         }
         if joined == "string" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
-            return Ok(TypedExpr::string(self.string_of(a)?));
+            return Ok(TypedExpr::string(self.string_of("string", "", a)?));
         }
         if joined == "Array.zeroCreate" {
             let n = args
@@ -4620,7 +4621,12 @@ impl LowerCtx {
             if let Some((sym, tag, arity)) = builtin_ctor(std::slice::from_ref(id)) {
                 return Ok(self.resolved_value(Resolved::Ctor { sym, tag, arity }));
             }
-            return Err(unresolved_at(ac, id));
+            // The function `string` has an operation for each type.
+            return Err(if id == "string" {
+                error_at(ac, &operators::undetermined(id))
+            } else {
+                unresolved_at(ac, id)
+            });
         }
         // Quotations, anonymous records, active pattern names and the like
         Err(unsupported_expression(ac))

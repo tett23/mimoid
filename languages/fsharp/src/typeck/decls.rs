@@ -6,7 +6,7 @@ use crate::lower::{
     ParsedMemberHead, collect_type_member_defns, find_first_token_kind, is_fn_binding,
     nested_module, parse_member_binding_head, short_type_name,
 };
-use mimoid_lang_common::infer::{DataCase, DataType, Scheme, free_metas};
+use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
 use mimoid_lang_common::names::ModulePath;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -41,6 +41,22 @@ fn allows_null(n: &CstNode) -> bool {
         .is_some_and(|a| a.collect_text().contains("AllowNullLiteral"))
 }
 
+/// Whether `n` has `private` or `internal`.
+pub(super) fn is_private(n: &CstNode) -> bool {
+    n.child_rule("Access")
+        .is_some_and(|a| a.collect_text().trim() != "public")
+}
+
+/// Whether an attribute of `n` changes the text of the values of a type.
+fn has_own_layout(n: &CstNode) -> bool {
+    n.child_rule("Attributes").is_some_and(|a| {
+        let text = a.collect_text();
+        ["StructuredFormatDisplay", "CompilationRepresentation"]
+            .iter()
+            .any(|w| text.contains(w))
+    })
+}
+
 impl Infer<'_> {
     /// Infer the declarations of the module or namespace `path`.
     pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
@@ -59,6 +75,7 @@ impl Infer<'_> {
 
     fn declaration(&mut self, d: &CstNode, item: &CstNode) {
         self.allows_null = allows_null(d);
+        self.display.has_own_layout = has_own_layout(d);
         match item.kind.as_str() {
             "OpenDecl" => {
                 self.opens_generic_collections |=
@@ -70,7 +87,11 @@ impl Infer<'_> {
             "ModuleDefn" => {
                 if let Some((name, inner, _)) = nested_module(d) {
                     let path = self.names.module_path.child(&name);
+                    let outer = self.display.is_private;
+                    let defined = item.child_rule("ModuleDefnAt");
+                    self.display.is_private |= defined.is_some_and(is_private);
                     self.module(path, &inner);
+                    self.display.is_private = outer;
                 }
             }
             "LetDecl" => {
@@ -340,6 +361,15 @@ impl Infer<'_> {
 
     /// Record how the values of the type of `d` are built.
     fn structure(&mut self, d: &Declared, cases: Vec<DataCase>, kind: Kind) {
+        let members = collect_type_member_defns(d.node);
+        let defines = |method: &str| {
+            members.iter().any(|m| {
+                m.find_first("MemberBinding").is_some_and(|b| {
+                    let text = b.collect_text();
+                    text.split('=').next().is_some_and(|h| h.contains(method))
+                })
+            })
+        };
         let compares_itself = d.node.child_rule("Attributes").is_some_and(|a| {
             let text = a.collect_text();
             [
@@ -351,19 +381,29 @@ impl Infer<'_> {
             ]
             .iter()
             .any(|w| text.contains(w))
-        }) || collect_type_member_defns(d.node).iter().any(|m| {
-            m.find_first("MemberBinding").is_some_and(|b| {
-                b.collect_text()
-                    .split('=')
-                    .next()
-                    .is_some_and(|h| h.contains(".Equals"))
-            })
-        });
+        }) || defines(".Equals");
+        let body = d
+            .node
+            .child_rule("TypeDefnRhs")
+            .and_then(|r| r.child_rule("TypeBodyAt"));
+        let display = Display {
+            is_record: matches!(kind, Kind::Record(_)),
+            is_private: self.display.is_private
+                || is_private(d.node)
+                || body.is_some_and(is_private),
+            has_own_text: defines(".ToString"),
+            has_own_layout: self.display.has_own_layout || has_own_layout(d.node),
+        };
         if let Some(path) = d.path.clone()
             && !compares_itself
         {
             let params = d.params.clone();
-            self.file.data.insert(path, DataType { params, cases });
+            let data = DataType {
+                params,
+                cases,
+                display,
+            };
+            self.file.data.insert(path, data);
         }
         if let Some(def) = self.definition(d) {
             def.kind = kind;
