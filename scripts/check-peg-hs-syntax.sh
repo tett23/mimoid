@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks ADR 0048 A1 and A2: mimoid-hs reads, without a syntax error, the module that
+# Checks ADR 0320 A1: mimoid-hs reads, without a syntax error, the module that
 # peg-hs generates from the Emet grammar and peg-runtime's Peg/Runtime/Internal.hs.
 #
 # usage: scripts/check-peg-hs-syntax.sh PEG_HS_REPO EMET_GRAMMAR [PEG_HS_BIN]
@@ -8,14 +8,14 @@
 #   EMET_GRAMMAR  Emet's grammar/Emet.hpeg
 #   PEG_HS_BIN    a peg-hs CLI built from $PEG_HS_REV (default: peg-hs on PATH)
 #
+# PEG_HS_REV is the commit that scripts/fetch-libpeghs.sh pins, unless the environment sets it.
+#
 # Failures of the lowering after parsing (ADR 0049's missing library) are reported but
 # do not fail the check.
 set -eu
 
-PEG_HS_REV=${PEG_HS_REV:-6643a4119444992d3e0ea0818041db06abeb0fe6}
-
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 fi
 peg_hs_repo=$1
@@ -27,6 +27,11 @@ repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-peg-hs-syntax.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+
+# shellcheck source=scripts/peg-hs-check-common.sh
+. "$script_dir/peg-hs-check-common.sh"
+read_peg_hs_rev
+check_peg_hs_bin
 
 cargo build --release --quiet --manifest-path "$repo_root/languages/haskell/Cargo.toml"
 mimoid_hs=$repo_root/languages/haskell/target/release/mimoid-hs

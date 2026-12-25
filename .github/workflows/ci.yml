@@ -42,6 +42,7 @@ jobs:
           sh scripts/test-release-assets.sh
           sh scripts/test-lang-libs.sh
           sh scripts/test-adr0151.sh
+          sh scripts/test-peg-hs-check.sh
       - name: Determine whether Rust build and tests are needed
         id: decide
         shell: bash
