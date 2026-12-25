@@ -269,6 +269,13 @@ impl LowerCtx {
         TypedExpr::float(app(library("__round"), vec![x]))
     }
 
+    /// Whether the machine does not compare the values of `ty` as integers. A type whose values
+    /// F# does not compare is not such a type.
+    pub(super) fn needs_comparison(&self, ty: &Ty) -> bool {
+        self.shape(ty)
+            .is_some_and(|shape| !matches!(shape, Shape::Integer))
+    }
+
     fn shape(&self, ty: &Ty) -> Option<Shape> {
         if is_integer(ty) {
             let unsigned = [Ty::con("uint64"), Ty::con("unativeint")].contains(ty);
