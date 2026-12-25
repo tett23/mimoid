@@ -2199,7 +2199,7 @@ F# の整数の計算と変換は、.NET 8 と同じ値になる（[ADR 0312](ad
 | `uint64` と `unativeint` の `/`、`%`、比較、文字列、`float` への変換 | 符号なしの 64 ビットの数として計算する |
 | 浮動小数点数から 32 ビット以上の整数 | 0 の側へ丸め、範囲の外は型の最大値か最小値、`nan` は 0 にする |
 | 浮動小数点数から 32 ビットより狭い整数と `char` | `int` にしてから、型の幅に切る |
-| 配列と文字列の範囲外の添字、`Array.get`、`Array.set`、`Array.item` | 例外 `Index was outside the bounds of the array.` |
+| 配列と文字列の範囲外の添字、`a.[i] <- v` と `a.[i].X <- v` の添字、`Array.get`、`Array.set`、`Array.item` | 例外 `Index was outside the bounds of the array.` |
 | リストの範囲外の添字、`List.item`、`Seq.item` | .NET の `ArgumentException` の文面の例外 |
 
 浮動小数点数の変換は、aarch64 の .NET 8 の結果に合わせる。

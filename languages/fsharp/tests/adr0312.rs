@@ -28,6 +28,13 @@ fn adr0312_i1_i3_integers_wrap_at_their_width_and_fail_as_in_dotnet() {
     assert_e2e_without_and_with_optimization(&modules, include_str!("adr0312_integers.txt"));
 }
 
+/// Writes through the places of ADR 0316 look at the index too.
+#[test]
+fn adr0312_i3_writes_outside_of_an_array_fail_as_in_dotnet() {
+    let modules = compile(include_str!("adr0312_writes.fs")).expect("compile F#");
+    assert_e2e_without_and_with_optimization(&modules, include_str!("adr0312_writes.txt"));
+}
+
 #[test]
 fn adr0312_i2_bigint_is_exact() {
     let modules = compile(include_str!("adr0312_bigint.fs")).expect("compile F#");
