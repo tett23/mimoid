@@ -1176,9 +1176,17 @@ pub(crate) fn takes_exact_ints(full: &str) -> bool {
     )
 }
 
-/// `finally(fin, action)` (`std/core/hnd`): `fin` runs once when `action` returns and once
-/// when it raises an exception, which is then raised again (ADR 0065 `I2`, `I3`).
+/// `finally(fin, action)` (`std/core/hnd`).
 fn finally(f: &mut Fresh, fin: FrontendExpr, action: FrontendExpr) -> FrontendExpr {
+    bind(f, action, |f, action| {
+        let body = call(&[var(action)], 0, Vec::new());
+        finally_around(f, fin, body)
+    })
+}
+
+/// The function `fin` runs once when `body` has a value and once when it raises an exception,
+/// which is then raised again (ADR 0065 `I2`, `I3`).
+pub(crate) fn finally_around(f: &mut Fresh, fin: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
     bind(f, fin, |f, fin| {
         let e = f.fresh("_fx");
         let on_exn = seq(
@@ -1186,7 +1194,7 @@ fn finally(f: &mut Fresh, fin: FrontendExpr, action: FrontendExpr) -> FrontendEx
             vec![call(&[var(fin)], 0, Vec::new())],
             throw_expr(var(&e)),
         );
-        let res = try_catch(call(&[action], 0, Vec::new()), e, on_exn);
+        let res = try_catch(body, e, on_exn);
         bind(f, res, |f, r| {
             seq(f, vec![call(&[var(fin)], 0, Vec::new())], var(r))
         })
