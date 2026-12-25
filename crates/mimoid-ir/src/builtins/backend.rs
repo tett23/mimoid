@@ -19,6 +19,7 @@ pub const BACKEND_BUILTINS: &[(&str, usize)] = &[
     ("__fixed_width_overflow", 0),
     ("__invalid_char", 0),
     ("__unsupported", 0),
+    ("__reinterpret", 1),
 ];
 
 /// Returns `true` when `(name, arity)` is listed in [`BACKEND_BUILTINS`].
@@ -50,3 +51,6 @@ pub const INVALID_CHAR_BUILTIN: &str = "__invalid_char";
 /// Builtin reached when the program needs something mimoid does not implement; stops the
 /// program even if its value is unused (root ADR 0259).
 pub const UNSUPPORTED_BUILTIN: &str = "__unsupported";
+/// Builtin that returns its argument as a value of unknown type. The optimizer moves nothing that
+/// it knows about the argument past it; the backend copies the value (root ADR 0253).
+pub const REINTERPRET_BUILTIN: &str = "__reinterpret";

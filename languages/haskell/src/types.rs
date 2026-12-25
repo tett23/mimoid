@@ -548,6 +548,8 @@ pub enum Dict {
     },
     /// The dictionary of `GHC.TypeLits.KnownSymbol` for a string in a type (ADR 0183).
     Symbol(Vec<u32>),
+    /// The dictionary of `GHC.TypeLits.KnownNat` for a number in a type, in decimal (ADR 0253).
+    Natural(String),
 }
 
 impl Dict {
@@ -562,7 +564,7 @@ impl Dict {
                 inner
             }
             Dict::Super { dict, .. } => dict.params(),
-            Dict::Symbol(_) => Vec::new(),
+            Dict::Symbol(_) | Dict::Natural(_) => Vec::new(),
         }
     }
 
@@ -578,7 +580,7 @@ impl Dict {
                 closed
             }
             Dict::Super { dict, .. } => dict.is_closed(bound),
-            Dict::Symbol(_) => true,
+            Dict::Symbol(_) | Dict::Natural(_) => true,
         }
     }
 }

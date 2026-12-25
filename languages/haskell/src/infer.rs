@@ -2434,7 +2434,7 @@ impl Infer<'_> {
         if p.class == EQUAL {
             return self.solve_equality(w, p);
         }
-        if let Some(d) = kinds::known_symbol(p) {
+        if let Some(d) = kinds::known_literal(p) {
             self.evidence[w.id].ev = Some(Ev::Dict(d));
             return Ok(true);
         }
@@ -4032,7 +4032,7 @@ pub(crate) fn field_name(fb: &CstNode) -> String {
     base_of(&raw).to_owned()
 }
 
-fn split_fun(t: &Ty, n: usize) -> (Vec<Ty>, Ty) {
+pub(crate) fn split_fun(t: &Ty, n: usize) -> (Vec<Ty>, Ty) {
     let mut args = Vec::new();
     let mut cur = t.clone();
     for _ in 0..n {
@@ -7823,7 +7823,7 @@ impl<'p> Infer<'p> {
             check_no_default_sigs(&ba.child_rules("TopDecl"))?;
         }
         let class = self.lookup_class(&text(class_node))?;
-        if class == kinds::KNOWN_SYMBOL {
+        if kinds::KNOWN_CLASSES.contains(&class.as_str()) {
             return Err(at_place(
                 place(class_node),
                 &format!("the class '{class}' does not support user-specified instances"),

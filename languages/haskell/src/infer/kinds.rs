@@ -11,6 +11,12 @@ use mimoid_lang_common::peghs::CstNode;
 
 /// The class of the strings in types. The solver makes its dictionaries.
 pub(crate) const KNOWN_SYMBOL: &str = "GHC.TypeLits.KnownSymbol";
+/// The class of the numbers in types. The solver makes its dictionaries, too.
+pub(crate) const KNOWN_NAT: &str = "GHC.TypeLits.KnownNat";
+/// The class of the characters in types.
+const KNOWN_CHAR: &str = "GHC.TypeLits.KnownChar";
+/// The classes that take no instances in the source.
+pub(super) const KNOWN_CLASSES: [&str; 3] = [KNOWN_SYMBOL, KNOWN_NAT, KNOWN_CHAR];
 
 /// The type constructor that the string `s` is in a type: the string as Haskell shows it.
 fn symbol_type(s: &[u32]) -> String {
@@ -35,13 +41,17 @@ fn symbol_type(s: &[u32]) -> String {
     out
 }
 
-/// The dictionary for the constraint `p` on a string in a type.
-pub(super) fn known_symbol(p: &Pred) -> Option<Dict> {
+/// The dictionary for the constraint `p` on a string or a number in a type.
+pub(super) fn known_literal(p: &Pred) -> Option<Dict> {
     match &p.args[..] {
         [Ty::Con(c)] if p.class == KNOWN_SYMBOL => {
             let inner = c.strip_prefix('"')?.strip_suffix('"')?;
             unescape_haskell_string(inner).ok().map(Dict::Symbol)
         }
+        [Ty::Con(c)] if p.class == KNOWN_NAT => c
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| Dict::Natural(c.clone())),
         _ => None,
     }
 }
@@ -276,7 +286,7 @@ mod tests {
         for s in ["", "a.b", "\"\\", "\u{e9}1", "\n\u{1f600}x"] {
             let s: Vec<u32> = s.chars().map(u32::from).collect();
             let p = Pred::new(KNOWN_SYMBOL, tcon(&symbol_type(&s)));
-            assert_eq!(known_symbol(&p), Some(Dict::Symbol(s)));
+            assert_eq!(known_literal(&p), Some(Dict::Symbol(s)));
         }
         assert_eq!(symbol_type(&[0xE9, 0x31]), "\"\\233\\&1\"");
     }

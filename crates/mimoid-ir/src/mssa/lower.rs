@@ -2,7 +2,7 @@ use super::*;
 use crate::builtins::{
     ASSUME_FAIL_BUILTIN, DIVISION_BY_ZERO_BUILTIN, FIXED_WIDTH_OVERFLOW_BUILTIN,
     INTEGER_OUT_OF_RANGE_BUILTIN, INVALID_CHAR_BUILTIN, MATCH_FAIL_BUILTIN,
-    NUMERIC_OVERFLOW_BUILTIN, UNSUPPORTED_BUILTIN, is_backend_builtin,
+    NUMERIC_OVERFLOW_BUILTIN, REINTERPRET_BUILTIN, UNSUPPORTED_BUILTIN, is_backend_builtin,
 };
 use crate::exact::{EXACT_PREFIX, HEAP_LIMIT_BUILTIN, exact_builtin};
 use crate::frontend_ir::MAX_EXACT_INT_WORDS;
@@ -942,6 +942,9 @@ pub(super) fn has_direct_throw_source<'a>(
     locals: &mut BTreeSet<&'a str>,
 ) -> bool {
     match expr {
+        CoreExpr::BuiltinCall { name, args } if syms.resolve(*name) == REINTERPRET_BUILTIN => args
+            .iter()
+            .any(|a| has_direct_throw_source(a, syms, name_to_idx, locals)),
         CoreExpr::Throw(_)
         | CoreExpr::Perform { .. }
         | CoreExpr::HostCall { .. }
@@ -2190,7 +2193,7 @@ pub(super) fn cleanup_dead_exc_checks(program: &mut SsaProgram) {
                 matches!(
                     i,
                     SsaInst::ExcThrow { .. } | SsaInst::HostCall { .. } | SsaInst::Builtin { .. }
-                )
+                ) && !matches!(i, SsaInst::Builtin { name, .. } if name == REINTERPRET_BUILTIN)
             })
         })
     });
@@ -3647,12 +3650,13 @@ pub(super) fn lower_val_expr(
                 arg_regs.push(lower_val_expr(b, a, env, None)?);
             }
             let dst = b.fresh_vreg();
+            let may_throw = name != REINTERPRET_BUILTIN;
             b.emit(SsaInst::Builtin {
                 dst,
                 name,
                 args: arg_regs,
             });
-            if b.in_checked_context {
+            if may_throw && b.in_checked_context {
                 emit_exc_unwind_check(b);
             }
             Ok(dst)

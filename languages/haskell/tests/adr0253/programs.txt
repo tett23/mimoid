@@ -1,0 +1,749 @@
+# Programs of ADR 0253 and what GHC 9.10.3 does with them. GHC gives no meaning to the ones that it does not run here: reject. The form is that of adr0221/programs.txt.
+=== any numbers
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import GHC.Exts (Any)
+import Data.Word
+{-# NOINLINE idd #-}
+idd :: Any -> Any
+idd x = x
+back :: a -> b
+back x = unsafeCoerce (idd (unsafeCoerce x))
+main = do
+  print (map back [minBound, -1, 0, 1, 2 ^ 62, maxBound :: Int] :: [Int])
+  print (map back [0, 2 ^ 63, maxBound :: Word] :: [Word])
+  print (map back [minBound, maxBound :: Word8] :: [Word8])
+  print (map back [-(2 ^ 70), 0, 5, 2 ^ 70 :: Integer] :: [Integer])
+  print (map back [-1.5, 0, 1 / 0 :: Double] :: [Double])
+  print (map back [2.5 :: Float] :: [Float])
+  print (map back "a\1234" :: String)
+  print (back True :: Bool, back () :: ())
+  print ((back (+ (1 :: Int)) :: Int -> Int) 4)
+--- output
+[-9223372036854775808,-1,0,1,4611686018427387904,9223372036854775807]
+[0,9223372036854775808,18446744073709551615]
+[0,255]
+[-1180591620717411303424,0,5,1180591620717411303424]
+[-1.5,0.0,Infinity]
+[2.5]
+"a\1234"
+(True,())
+5
+=== any structures
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import GHC.Exts (Any)
+import qualified Data.Map as M
+main = do
+  let xs = [unsafeCoerce (1 :: Int), unsafeCoerce "two", unsafeCoerce (Just 'c')] :: [Any]
+  print (unsafeCoerce (xs !! 0) :: Int)
+  putStrLn (unsafeCoerce (xs !! 1))
+  print (unsafeCoerce (xs !! 2) :: Maybe Char)
+  let m = M.fromList [("a", unsafeCoerce (3 :: Int)), ("b", unsafeCoerce 'x')] :: M.Map String Any
+  print (fmap (\v -> (unsafeCoerce v :: Int) + 1) (M.lookup "a" m))
+  print (fmap (\v -> unsafeCoerce v :: Char) (M.lookup "b" m))
+  print (sum (unsafeCoerce (map unsafeCoerce [1 :: Int, 2, 3] :: [Any]) :: [Int]))
+--- output
+1
+two
+Just 'c'
+Just 4
+Just 'x'
+6
+=== any hidden type
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+data Some = forall a. Some a
+data Tag a where { TInt :: Tag a; TStr :: Tag a }
+newtype Box f = Box (forall r. (forall a. f a -> r) -> r)
+get :: Some -> b
+get (Some a) = unsafeCoerce a
+main = do
+  print (get (Some (41 :: Int)) + (1 :: Int))
+  putStrLn (get (Some "s"))
+  let b = Box (\k -> k (Just (5 :: Int)))
+  case b of Box u -> print (u (\m -> unsafeCoerce m :: Maybe Int))
+--- output
+42
+s
+Just 5
+=== newtype and phantom
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Functor.Identity
+import Data.Proxy
+newtype N = N Int deriving Show
+newtype Wr a = Wr (a -> Int)
+data Ph a = Ph Int deriving Show
+newtype Comp f g a = Comp (f (g a))
+data T f = T (f Int)
+main = do
+  print (unsafeCoerce (N 4) + (1 :: Int))
+  print (unsafeCoerce (4 :: Int) :: N)
+  print (sum (unsafeCoerce [N 1, N 2] :: [Int]))
+  print (unsafeCoerce [1 :: Int, 2] :: [N])
+  print ((unsafeCoerce (Wr (length :: String -> Int)) :: String -> Int) "abc")
+  print (unsafeCoerce (Ph 3 :: Ph Int) :: Ph String)
+  print (unsafeCoerce (Just [Identity 'c']) :: Maybe String)
+  print (unsafeCoerce (Comp (Just "x")) :: Maybe String)
+  print ((unsafeCoerce (\(N n) -> [n]) :: Int -> [N]) 8)
+  print (unsafeCoerce (Proxy :: Proxy Int) :: Proxy Maybe)
+--- output
+5
+N 4
+3
+[N 1,N 2]
+3
+Ph 3
+Just "c"
+Just "x"
+[N 8]
+Proxy
+=== newtype that contains itself
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+newtype Fix f = Fix (f (Fix f))
+newtype Fox f = Fox (f (Fox f))
+main = do
+  print (unsafeCoerce (Fix (Just (Fix Nothing))) :: Maybe (Maybe ()))
+  case unsafeCoerce (Fix (Just (Fix Nothing))) :: Fox Maybe of
+    Fox (Just (Fox Nothing)) -> putStrLn "fox"
+    _ -> putStrLn "other"
+--- output
+Just Nothing
+fox
+=== newtype of io
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Control.Monad.ST
+newtype App a = App (IO a)
+main = do
+  unsafeCoerce (App (putStrLn "app")) :: IO ()
+  n <- unsafeCoerce (return 5 :: ST s Int) :: IO Int
+  print n
+--- output
+app
+5
+=== newtype by coerce
+import Data.Coerce
+import qualified Data.Map as M
+newtype N = N Int deriving Show
+data Ph a = Ph Int deriving Show
+main = do
+  print (coerce (N 4) + (1 :: Int))
+  print (coerce [1 :: Int, 2] :: [N])
+  print (map coerce [1 :: Int, 2] :: [N])
+  print (coerce (M.fromList [(1 :: Int, N 2)]) :: M.Map Int Int)
+  print ((coerce (\(N n) -> n + 1) :: Int -> N) 8)
+  print (coerce (Ph 3 :: Ph Int) :: Ph String)
+--- output
+5
+[N 1,N 2]
+[N 1,N 2]
+fromList [(1,2)]
+N 9
+Ph 3
+=== newtype same data
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+data P = P Int Int deriving Show
+data Q = Q Int Int deriving Show
+data A a = A1 | A2 a [a] deriving Show
+data B a = B1 | B2 a [a] deriving Show
+data C = C1 | C2 | C3 deriving Show
+data D = D1 | D2 | D3 deriving Show
+main = do
+  print (unsafeCoerce (P 1 2) :: Q)
+  print (map unsafeCoerce [A1, A2 'c' "de"] :: [B Char])
+  print (map unsafeCoerce [C1, C2, C3] :: [D])
+  print (map unsafeCoerce [False, True] :: [Yes])
+data Yes = No | Yes deriving Show
+--- output
+Q 1 2
+[B1,B2 'c' "de"]
+[D1,D2,D3]
+[No,Yes]
+=== integer known types
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Int
+import Data.Word
+import Numeric.Natural
+f x = unsafeCoerce x + 1
+main = do
+  print (let t = 0 in (unsafeCoerce t :: Int) + 1)
+  print (f 5 :: Int)
+  print ((unsafeCoerce (0 + 1) :: Int) + 1)
+  print ((unsafeCoerce $ 0 :: Int) + 1)
+  print (unsafeCoerce 0 :: Int)
+  print (map unsafeCoerce [maxBound :: Word, 7] :: [Int])
+  print (map unsafeCoerce [minBound, -1 :: Int64] :: [Word64])
+--- output
+1
+6
+2
+1
+0
+[-1,7]
+[9223372036854775808,18446744073709551615]
+=== dictionary
+{-# LANGUAGE FunctionalDependencies #-}
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Kind (Type)
+import Data.Proxy
+class Given a where given :: a
+newtype Gift a r = Gift (Given a => r)
+give :: forall a r. a -> (Given a => r) -> r
+give a k = unsafeCoerce (Gift k :: Gift a r) a
+class Reifies (s :: Type) a | s -> a where reflect :: proxy s -> a
+newtype Magic a r = Magic (forall (s :: Type). Reifies s a => Proxy s -> r)
+reify :: forall a r. a -> (forall (s :: Type). Reifies s a => Proxy s -> r) -> r
+reify a k = unsafeCoerce (Magic k :: Magic a r) (const a) Proxy
+main = do
+  print (give (5 :: Int) (given + (1 :: Int)))
+  putStrLn (give "x" (given ++ given))
+  print (reify (10 :: Int) (\p -> reflect p * 2))
+  print (reify "ab" (\p -> length (reflect p) + reify (3 :: Int) reflect))
+--- output
+6
+xx
+20
+5
+=== dictionary of literals
+{-# LANGUAGE DataKinds, AllowAmbiguousTypes, UndecidableInstances #-}
+import GHC.TypeLits
+import Data.Proxy
+import Unsafe.Coerce
+newtype MagicNat n r = MagicNat (KnownNat n => Proxy n -> r)
+newtype MagicSym n r = MagicSym (KnownSymbol n => Proxy n -> r)
+withNat :: forall n r. SNat n -> (KnownNat n => Proxy n -> r) -> r
+withNat s k = unsafeCoerce (MagicNat k :: MagicNat n r) s Proxy
+main = do
+  print (natVal (Proxy :: Proxy 5))
+  print (natVal (Proxy :: Proxy 36893488147419103232) + 1)
+  putStrLn (symbolVal (Proxy :: Proxy "sym"))
+  print (withNat (natSing :: SNat 7) (\p -> natVal p + 1))
+  print (withNat (unsafeCoerce (natSing :: SNat 7) :: SNat 8) natVal)
+--- output
+5
+36893488147419103233
+sym
+8
+7
+=== lazy
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+data P = P Int Int
+data Q = Q Int Int
+newtype N = N Int
+main = do
+  print (const 1 (unsafeCoerce undefined :: Int))
+  print (const 1 (unsafeCoerce (undefined :: Integer) :: Int))
+  print (length [unsafeCoerce (undefined :: P) :: Q, unsafeCoerce (undefined :: Bool)])
+  case unsafeCoerce (P undefined 2) of Q _ n -> print n
+  case unsafeCoerce (undefined :: Int) of N _ -> putStrLn "newtype"
+--- output
+1
+1
+2
+2
+newtype
+=== reject float to bits
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Word
+main = print (unsafeCoerce (1.5 :: Double) :: Word64)
+--- error
+4:14: unsafeCoerce from 'Double' to 'Word64' is not supported: the two types are represented differently (use GHC.Float.castDoubleToWord64)
+=== reject bits to float
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Word
+main = print (unsafeCoerce (1 :: Word64) :: Double)
+--- error
+unsafeCoerce from 'Word64' to 'Double' is not supported
+=== reject narrow
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Int
+main =
+  print (unsafeCoerce (1 :: Int8) :: Int)
+--- error
+5:10: unsafeCoerce from 'Int8' to 'Int' is not supported: the two types are represented differently
+=== reject list of integers
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+main = print (sum (unsafeCoerce [1 :: Integer] :: [Int]))
+--- error
+unsafeCoerce from '[Integer]' to '[Int]' is not supported
+=== reject function
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+main = print (unsafeCoerce ((+ 1) :: Int -> Int) :: Bool)
+--- error
+unsafeCoerce from 'Int -> Int' to 'Bool' is not supported
+=== reject coerce
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Unsafe.Coerce
+import Data.Coerce
+main = print (coerce (1 :: Integer) :: Int)
+--- error
+coerce from 'Integer' to 'Int' is not supported
+=== package aeson
+import Unsafe.Coerce
+import qualified Data.Map as M
+newtype Key = Key String deriving (Eq, Ord, Show)
+newtype Parser a = Parser (forall r. (String -> r) -> (a -> r) -> r)
+run :: Parser a -> Either String a
+run (Parser p) = p Left Right
+uc :: Parser (M.Map Key a) -> Parser (M.Map String a)
+uc = unsafeCoerce
+main = do
+  let m = M.fromList [(Key "b", 2 :: Int), (Key "a", 1)]
+  print (run (uc (Parser (\_ k -> k m))))
+  print (run (uc (Parser (\e _ -> e "no") :: Parser (M.Map Key Int))))
+--- output
+Right (fromList [("a",1),("b",2)])
+Left "no"
+=== package base-orphans
+import Unsafe.Coerce
+import Foreign.Ptr
+intPtr :: Int -> IntPtr
+intPtr = unsafeCoerce
+unIntPtr :: IntPtr -> Int
+unIntPtr = unsafeCoerce
+wordPtr :: Word -> WordPtr
+wordPtr = unsafeCoerce
+unWordPtr :: WordPtr -> Word
+unWordPtr = unsafeCoerce
+main = do
+  print (map intPtr [minBound, 5], map wordPtr [5, maxBound])
+  print (map unIntPtr [IntPtr (-7), IntPtr maxBound], unWordPtr (WordPtr maxBound) - 1)
+--- output
+([-9223372036854775808,5],[5,18446744073709551615])
+([-7,9223372036854775807],18446744073709551614)
+=== package vector
+import Unsafe.Coerce
+data V a = V Int [Int]
+data MV s a = MV Int s
+newtype Age = Age Int
+unsafeCoerceVector :: V a -> V b
+unsafeCoerceVector = unsafeCoerce
+unsafeCoerceMVector :: MV s a -> MV s b
+unsafeCoerceMVector = unsafeCoerce
+size :: V Age -> Int
+size (V n xs) = n + sum xs
+main = do
+  print (size (unsafeCoerceVector (V 3 [1, 2] :: V Int)))
+  case unsafeCoerceMVector (MV 4 'c' :: MV Char Int) :: MV Char Age of MV n c -> print (n, c)
+--- output
+6
+(4,'c')
+=== package semigroupoids
+import Unsafe.Coerce
+import Control.Applicative
+newtype WriterT w m a = WriterT { unW :: w -> m (a, w) }
+newtype RWST r w s m a = RWST { unR :: r -> s -> w -> m (a, s, w) }
+mkWriterT :: (w -> m (a, w)) -> WriterT w m a
+mkWriterT = unsafeCoerce
+unWriterT :: WriterT w m a -> w -> m (a, w)
+unWriterT = unsafeCoerce
+mkRWST :: (r -> s -> w -> m (a, s, w)) -> RWST r w s m a
+mkRWST = unsafeCoerce
+unRWST :: RWST r w s m a -> r -> s -> w -> m (a, s, w)
+unRWST = unsafeCoerce
+newtype Magic f = Magic { runMagic :: forall a. Applicative f => f a -> f [a] }
+newtype M1 f a = M1 (f a)
+instance Functor f => Functor (M1 f) where fmap g (M1 x) = M1 (fmap g x)
+instance Applicative f => Applicative (M1 f) where
+  pure = M1 . pure
+  M1 f <*> M1 x = M1 (f <*> x)
+class Twice f where twice :: Applicative f => f a -> f [a]
+instance Twice Maybe where twice x = (\a b -> [a, b]) <$> x <*> x
+instance Twice [] where twice x = (\a b -> [a, b]) <$> x <*> x
+instance Twice f => Twice (M1 f) where
+  twice = runMagic (unsafeCoerce (Magic twice :: Magic f))
+main = do
+  print (unWriterT (mkWriterT (\w -> Just ('a', w + 1))) (2 :: Int))
+  print (unW (mkWriterT (\w -> [('b', w)])) "w")
+  print (unRWST (mkRWST (\r s w -> Just (r, s + 1, w ++ "!"))) 'r' (1 :: Int) "w")
+  case twice (M1 (Just 'x')) of M1 r -> print r
+  case twice (M1 [1 :: Int, 2]) of M1 r -> print r
+--- output
+Just ('a',3)
+[('b',"w")]
+Just ('r',2,"w!")
+Just "xx"
+[[1,1],[1,2],[2,1],[2,2]]
+=== package transformers-compat
+import Unsafe.Coerce
+newtype Opt f a = Opt (f a)
+newtype Tag t a = Tag a
+co :: a -> b
+co = unsafeCoerce
+main = do
+  case co (Just 'c') :: Opt Maybe Char of Opt x -> print x
+  case co 'd' :: Tag Int Char of Tag x -> print x
+  print (co (Tag 9 :: Tag Bool Int) + (1 :: Int))
+--- output
+Just 'c'
+'d'
+10
+=== package unliftio
+import Unsafe.Coerce
+import Data.Functor.Identity
+infixr 9 #.
+(#.) :: (b -> c) -> (a -> b) -> (a -> c)
+(#.) _ = unsafeCoerce
+newtype First a = First (Maybe a) deriving Show
+main = do
+  print ((First #. (\n -> Just (n + 1 :: Int))) 4)
+  print (map (runIdentity #. (\n -> Identity (n * 2 :: Int))) [1, 2])
+--- output
+First (Just 5)
+[2,4]
+=== package some
+import Unsafe.Coerce
+import GHC.Exts (Any)
+data Tag a = TagInt | TagBool deriving Show
+newtype Some tag = UnsafeSome (tag Any)
+some1 :: tag a -> Some tag
+some1 x = UnsafeSome ((unsafeCoerce :: tag a -> tag Any) x)
+mkSome :: tag a -> Some tag
+mkSome = \x -> UnsafeSome (unsafeCoerce x)
+withSome :: Some tag -> (forall a. tag a -> b) -> b
+withSome (UnsafeSome thing) some = some (unsafeCoerce thing)
+foldSome :: (forall a. tag a -> b) -> Some tag -> b
+foldSome some (UnsafeSome thing) = some (unsafeCoerce thing)
+mapSome :: forall f g. (forall t. f t -> g t) -> Some f -> Some g
+mapSome f (UnsafeSome x) = UnsafeSome (unsafeCoerce f x)
+name :: Tag a -> String
+name TagInt = "int"
+name TagBool = "bool"
+main = do
+  putStrLn (withSome (some1 (TagBool :: Tag Bool)) name)
+  putStrLn (foldSome name (mkSome (TagInt :: Tag Int)))
+  print (withSome (mkSome (Just 'c')) length)
+  print (foldSome length (mapSome (\x -> maybe [] (\a -> [a, a]) x) (mkSome (Just (5 :: Int)))))
+--- output
+bool
+int
+1
+2
+=== package lsp-types
+{-# LANGUAGE DataKinds #-}
+import Unsafe.Coerce
+import GHC.Exts (Any)
+import qualified Data.Map as M
+data Method = Hover | Rename
+data Direction = Client | Both
+data SMethod (d :: Direction) (m :: Method) = SHover | SRename | SCustom String deriving Show
+data SomeClientMethod = forall m. SomeClientMethod (SMethod 'Client m)
+newtype Handler m = Handler (Int -> String)
+data SMethodMap v = SMethodMap (M.Map Int (v Any)) (M.Map String (v Any))
+toIx :: SMethod d m -> Int
+toIx SHover = 0
+toIx _ = 1
+insert :: SMethod d m -> v m -> SMethodMap v -> SMethodMap v
+insert (SCustom t) v (SMethodMap xs ys) = SMethodMap xs (M.insert t (unsafeCoerce v) ys)
+insert k v (SMethodMap xs ys) = SMethodMap (M.insert (toIx k) (unsafeCoerce v) xs) ys
+singleton :: SMethod d m -> v m -> SMethodMap v
+singleton (SCustom t) v = SMethodMap M.empty (M.singleton t (unsafeCoerce v))
+singleton k v = SMethodMap (M.singleton (toIx k) (unsafeCoerce v)) M.empty
+find :: SMethod d m -> SMethodMap v -> Maybe (v m)
+find (SCustom t) (SMethodMap _ ys) = unsafeCoerce (M.lookup t ys)
+find k (SMethodMap xs _) = unsafeCoerce (M.lookup (toIx k) xs)
+toClient :: SMethod 'Both m -> SomeClientMethod
+toClient s = SomeClientMethod $ unsafeCoerce s
+data Some f = forall a. Some (f a)
+newtype IxMap f = IxMap (M.Map Int (Some f))
+lookupIxMap :: Int -> IxMap f -> Maybe (f m)
+lookupIxMap i (IxMap m) = case M.lookup i m of
+  Just (Some v) -> Just $ unsafeCoerce v
+  Nothing -> Nothing
+pick :: Int -> IxMap f -> (Maybe (f m), IxMap f)
+pick i (IxMap m) = case M.updateLookupWithKey (\_ _ -> Nothing) i m of
+  (Nothing, m') -> (Nothing, IxMap m')
+  (Just (Some k), m') -> (Just (unsafeCoerce k), IxMap m')
+call :: Maybe (Handler m) -> String
+call = maybe "none" (\(Handler f) -> f 3)
+main = do
+  let hover = SHover :: SMethod 'Client 'Hover
+      rename = SRename :: SMethod 'Client 'Rename
+      custom = SCustom "c" :: SMethod 'Client 'Hover
+      m = insert custom (Handler (\n -> "custom" ++ show n)) (insert rename (Handler show) (singleton hover (Handler (concat . flip replicate "h"))))
+  mapM_ putStrLn [call (find hover m), call (find rename m), call (find custom m), call (find (SCustom "d" :: SMethod 'Client 'Hover) m)]
+  putStrLn (call (find custom (singleton custom (Handler (const "one")))))
+  case toClient SRename of SomeClientMethod s -> print s
+  let ix = IxMap (M.fromList [(1, Some (Just 'x')), (2, Some (Just True))])
+  print (lookupIxMap 1 ix :: Maybe (Maybe Char))
+  case pick 2 ix of (a, IxMap r) -> print (a :: Maybe (Maybe Bool), M.size r)
+--- output
+hhh
+3
+custom3
+none
+one
+SRename
+Just (Just 'x')
+(Just (Just True),1)
+=== package row-types
+{-# LANGUAGE DataKinds #-}
+import Unsafe.Coerce
+import qualified Data.Map as M
+data HideType where
+  HideType :: a -> HideType
+newtype Rec r = OR (M.Map String HideType)
+data Var r = OneOf String HideType
+data A
+data B
+get :: String -> Rec r -> a
+get l (OR m) = case m M.! l of HideType x -> unsafeCoerce x
+focusR :: Functor f => String -> (a -> f b) -> Rec r -> f (Rec s)
+focusR l f (OR m) = case m M.! l of
+  HideType x -> OR . flip (M.insert l) m . HideType <$> f (unsafeCoerce x)
+coerceRec :: Rec r1 -> Rec r2
+coerceRec = unsafeCoerce
+coerceVar :: Var r1 -> Var r2
+coerceVar = unsafeCoerce
+diversify :: Var r -> Var s
+diversify = unsafeCoerce
+extend :: Int -> Var r -> Var s
+extend _ = unsafeCoerce
+unSingleton :: Var r -> (String, a)
+unSingleton (OneOf l (HideType x)) = (l, unsafeCoerce x)
+trial :: Var r -> String -> Either (Var s) a
+trial (OneOf l (HideType x)) l' = if l == l' then Right (unsafeCoerce x) else Left (OneOf l (HideType x))
+unwrap :: String -> Var r -> Either a (Var s)
+unwrap l (OneOf l' (HideType x))
+  | l == l' = Left (unsafeCoerce x)
+  | otherwise = Right (OneOf l' (HideType x))
+class Native f where native :: f -> Var r
+instance Native Int where native n = OneOf "int" (HideType n)
+instance Native Bool where native b = OneOf "bool" (HideType b)
+instance (Native a, Native b) => Native (Either a b) where
+  native (Left x) = unsafeCoerce $ native @a x
+  native (Right y) = unsafeCoerce $ native @b y
+main = do
+  let r = OR (M.fromList [("a", HideType (1 :: Int)), ("b", HideType "two")]) :: Rec A
+  print (get "a" r + (1 :: Int))
+  putStrLn (get "b" (coerceRec r :: Rec B))
+  r' <- focusR "a" (\n -> do print (n :: Int); return (n > 0)) r
+  print (get "a" (r' :: Rec B) :: Bool)
+  let v = OneOf "x" (HideType 'c') :: Var A
+  print (unSingleton (coerceVar v :: Var B) :: (String, Char))
+  print (unSingleton (diversify (extend 1 v :: Var B) :: Var A) :: (String, Char))
+  print (either (const 'n') id (trial v "x"), either (const 'n') id (trial v "y"))
+  print (either id (const 'r') (unwrap "x" v), either id (const 'r') (unwrap "z" v))
+  print (unSingleton (native (Right (Left True) :: Either Int (Either Bool Int))) :: (String, Bool))
+--- output
+2
+two
+1
+True
+("x",'c')
+("x",'c')
+('c','n')
+('c','r')
+("bool",True)
+=== package constraints
+{-# LANGUAGE DataKinds, AllowAmbiguousTypes #-}
+import Unsafe.Coerce
+import GHC.TypeLits
+import Data.Proxy
+data N n = KnownNat n => N
+data S s = KnownSymbol s => S
+data C c = KnownChar c => C
+newtype MagicN n = MagicN (KnownNat n => N n)
+newtype MagicS n = MagicS (KnownSymbol n => S n)
+newtype MagicC n = MagicC (KnownChar n => C n)
+nat :: forall n. KnownNat n => Natural
+nat = fromInteger (natVal (Proxy @n))
+magicNNN :: forall n m o. (KnownNat n, KnownNat m) => (Natural -> Natural -> Natural) -> N o
+magicNNN f = unsafeCoerce (MagicN N :: MagicN o) (nat @n `f` nat @m)
+magicNN :: forall n o. KnownNat n => (Natural -> Natural) -> N o
+magicNN f = unsafeCoerce (MagicN N :: MagicN o) (f (nat @n))
+magicNSS :: forall n m o. (KnownNat n, KnownSymbol m) => (Int -> String -> String) -> S o
+magicNSS f = unsafeCoerce (MagicS S :: MagicS o) (fromIntegral (nat @n) `f` symbolVal (Proxy @m))
+magicSSS :: forall n m o. (KnownSymbol n, KnownSymbol m) => (String -> String -> String) -> S o
+magicSSS f = unsafeCoerce (MagicS S :: MagicS o) (symbolVal (Proxy @n) `f` symbolVal (Proxy @m))
+magicSN :: forall a n. KnownSymbol a => (String -> Int) -> N n
+magicSN f = unsafeCoerce (MagicN N :: MagicN n) (toInteger (f (symbolVal (Proxy @a))))
+magicCN :: forall a b. KnownNat a => N b
+magicCN = unsafeCoerce (MagicN N :: MagicN b) (fromIntegral @Int @Natural (fromEnum (toEnum (fromIntegral (nat @a)) :: Char)))
+magicNC :: forall n c. KnownNat n => (Int -> Char) -> C c
+magicNC f = unsafeCoerce (MagicC C :: MagicC c) (f (fromIntegral (natVal (Proxy @n))))
+unsafeSNat :: Natural -> SNat n
+unsafeSNat = unsafeCoerce
+unsafeSSymbol :: String -> SSymbol s
+unsafeSSymbol = unsafeCoerce
+unsafeSChar :: Char -> SChar c
+unsafeSChar = unsafeCoerce
+showN :: forall n. N n -> IO ()
+showN N = print (natVal (Proxy @n))
+showS' :: forall n. S n -> IO ()
+showS' S = putStrLn (symbolVal (Proxy @n))
+showC :: forall c. C c -> IO ()
+showC C = print (charVal (Proxy @c))
+main = do
+  showN (magicNNN @3 @4 (*))
+  showN (magicNNN @36893488147419103232 @1 (+))
+  showN (magicNN @5 (2 ^))
+  showS' (magicNSS @2 @"abc" take)
+  showS' (magicSSS @"ab" @"cd" (++))
+  showN (magicSN @"four" length)
+  showN (magicCN @65)
+  showC (magicNC @97 toEnum)
+  print (fromSNat (unsafeSNat 7), fromSSymbol (unsafeSSymbol "s"), fromSChar (unsafeSChar 'c'))
+--- output
+12
+36893488147419103233
+32
+ab
+abcd
+4
+65
+'a'
+(7,"s",'c')
+=== package reflection
+{-# LANGUAGE FunctionalDependencies, DataKinds #-}
+import Unsafe.Coerce
+import Data.Kind (Type)
+import Data.Proxy
+import GHC.TypeLits
+class Given a where given :: a
+newtype Gift a r = Gift (Given a => r)
+give :: forall a r. a -> (Given a => r) -> r
+give a k = unsafeCoerce (Gift k :: Gift a r) a
+class Reifies (s :: Type) a | s -> a where reflect :: proxy s -> a
+newtype Magic a r = Magic (forall (s :: Type). Reifies s a => Proxy s -> r)
+reify :: forall a r. a -> (forall (s :: Type). Reifies s a => Proxy s -> r) -> r
+reify a k = unsafeCoerce (Magic k :: Magic a r) (const a) Proxy
+newtype MagicNat r = MagicNat (forall (n :: Nat). KnownNat n => Proxy n -> r)
+reifyNat :: forall r. Integer -> (forall (n :: Nat). KnownNat n => Proxy n -> r) -> r
+reifyNat n k = unsafeCoerce (MagicNat k :: MagicNat r) (fromInteger n :: Natural) Proxy
+newtype MagicSymbol r = MagicSymbol (forall (n :: Symbol). KnownSymbol n => Proxy n -> r)
+reifySymbol :: forall r. String -> (forall (n :: Symbol). KnownSymbol n => Proxy n -> r) -> r
+reifySymbol n k = unsafeCoerce (MagicSymbol k :: MagicSymbol r) n Proxy
+main = do
+  print (give 'g' [given, 'h'])
+  print (reify (10 :: Int) (\p -> reflect p * 2))
+  print (reifyNat (2 ^ 65) natVal + reifyNat 3 natVal)
+  putStrLn (reifySymbol "sym" symbolVal)
+--- output
+"gh"
+20
+36893488147419103235
+sym
+=== package attoparsec basement memory mod random
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import GHC.Exts
+import Control.Monad.ST
+data Array = Array ByteArray#
+data MArray s = MArray (MutableByteArray# s)
+make :: Int -> Int -> Array
+make (I# n) (I# v) = case newByteArray# n realWorld# of
+  (# s, m #) -> case setByteArray# m 0# n v s of
+    s1 -> case thaw (unsafeCoerce# m) s1 of (# _, _ #) -> Array (unsafeCoerce# m)
+thaw :: ByteArray# -> State# s -> (# State# s, MArray s #)
+thaw a s = (# s, MArray (unsafeCoerce# a) #)
+at :: Array -> Int -> Int
+at (Array b) (I# i) = I# (word2Int# (word8ToWord# (indexWord8Array# b i)))
+poke :: Array -> Int -> Int -> IO ()
+poke (Array b) (I# i) (I# v) = case thaw b realWorld# of
+  (# s, MArray m #) -> case setByteArray# m i 1# v s of
+    s1 -> case thaw b s1 of (# _, _ #) -> return ()
+{-# NOINLINE poke #-}
+unsafePrimCast :: (State# s -> (# State# s, a #)) -> State# r -> (# State# r, a #)
+unsafePrimCast m = unsafeCoerce# m
+main = do
+  let a = make 4 7
+  print (map (at a) [0, 3])
+  case unsafePrimCast (\s -> (# s, 'p' #)) realWorld# of (# _, c #) -> print c
+--- output
+[7,7]
+'p'
+=== package primitive
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import GHC.Exts
+data Array = Array ByteArray#
+data MArray s = MArray (MutableByteArray# s)
+make :: Int -> Int -> Array
+make (I# n) (I# v) = case newByteArray# n realWorld# of
+  (# s, m #) -> case setByteArray# m 0# n v s of
+    s1 -> case thaw (unsafeCoerce# m) s1 of (# _, _ #) -> Array (unsafeCoerce# m)
+thaw :: ByteArray# -> State# s -> (# State# s, MArray s #)
+thaw a s = (# s, MArray (unsafeCoerce# a) #)
+at :: Array -> Int -> Int
+at (Array b) (I# i) = I# (word2Int# (word8ToWord# (indexWord8Array# b i)))
+poke :: Array -> Int -> Int -> IO ()
+poke (Array b) (I# i) (I# v) = case thaw b realWorld# of
+  (# s, MArray m #) -> case setByteArray# m i 1# v s of
+    s1 -> case thaw b s1 of (# _, _ #) -> return ()
+{-# NOINLINE poke #-}
+liberate# :: State# s -> State# r
+liberate# = unsafeCoerce#
+withState :: a -> State# s -> (State# s -> (# State# s, b #)) -> (# State# s, b #)
+withState x s0 f =
+  (unsafeCoerce# :: (# State# RealWorld, b #) -> (# State# s, b #))
+    ( real x
+      ((unsafeCoerce# :: State# s -> State# RealWorld) s0)
+      ((unsafeCoerce# :: (State# s -> (# State# s, b #)) -> (State# RealWorld -> (# State# RealWorld, b #))) f)
+    )
+real :: a -> State# RealWorld -> (State# RealWorld -> (# State# RealWorld, b #)) -> (# State# RealWorld, b #)
+real _ s f = f s
+set :: (State# s -> (# State# s, () #)) -> State# r -> State# r
+set io s = case unsafeCoerce# io s of (# s1, _ #) -> s1
+main = do
+  print (at (make 2 9) 1)
+  case withState 'x' realWorld# (\s -> (# s, "kept" #)) of (# _, r #) -> putStrLn r
+  case set (\s -> (# s, () #)) (liberate# realWorld#) of
+    s -> case withState () s (\t -> (# t, 5 :: Int #)) of (# _, n #) -> print n
+--- output
+9
+kept
+5
+=== package cborg primitive unordered-containers
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import GHC.Exts
+same :: a -> a -> Int#
+same _ _ = 1#
+{-# NOINLINE same #-}
+eq :: SmallMutableArray# s a -> SmallMutableArray# s b -> Bool
+eq xs ys = isTrue# (unsafeCoerce# same xs ys)
+units :: ByteArray# -> ByteArray# -> Bool
+units a b = isTrue# (same (unsafeCoerce# a :: ()) (unsafeCoerce# b :: ()))
+main = case newSmallArray# 2# 'c' realWorld# of
+  (# s, m #) -> case newByteArray# 1# s of
+    (# _, b #) -> print (eq m m, units (unsafeCoerce# b) (unsafeCoerce# b))
+--- output
+(True,True)
+=== package peg-hs
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import GHC.Exts
+import Unsafe.Coerce
+data Slot = Slot { entry :: Any, use :: Any -> Int }
+slot :: a -> (a -> Int) -> Slot
+slot a f = Slot { entry = unsafeCoerce a, use = \c -> f (unsafeCoerce c) }
+toAny :: a -> Any
+toAny = unsafeCoerce
+fromAny :: Any -> a
+fromAny = unsafeCoerce
+main = do
+  print (map (\s -> use s (entry s)) [slot (3 :: Int) (+ 1), slot "four" length, slot 'a' fromEnum])
+  print (fromAny (toAny (2.5 :: Double)) :: Double)
+  case newSmallArray# 3# (unsafeCoerce# ()) realWorld# of
+    (# s, m #) -> case writeSmallArray# m 1# (unsafeCoerce# "v") s of
+      s1 -> case writeSmallArray# m 2# (unsafeCoerce# (8 :: Int)) s1 of
+        s2 -> case writeSmallArray# m 0# (unsafeCoerce# ()) s2 of
+          s3 -> case readSmallArray# m 1# s3 of
+            (# s4, v #) -> case readSmallArray# m 2# s4 of
+              (# _, n #) -> do
+                putStrLn (unsafeCoerce# (v :: Any))
+                print (Just (unsafeCoerce# n) :: Maybe Int)
+--- output
+[4,4,97]
+2.5
+v
+Just 8

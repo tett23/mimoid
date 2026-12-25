@@ -993,6 +993,16 @@ pub fn insert_uniform_boxing_with_layouts(
                             );
                         }
                     }
+                    SsaInst::Builtin { dst, name, args } if name == REINTERPRET_BUILTIN => {
+                        // The types are inferred, so a copy no longer lets them through.
+                        let src = ensure_uniform_vreg(
+                            args[0],
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        inst = SsaInst::Copy { dst: *dst, src };
+                    }
                     SsaInst::Builtin { name, args, .. } => {
                         if name == "List.range" {
                             for arg in args.iter_mut() {
