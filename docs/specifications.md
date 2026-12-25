@@ -1037,9 +1037,10 @@ ASCII の文字は、表を読まずに答える。
 | `Control.Exception`、`System.Exit`、`System.IO.Error`、`Data.Typeable` | 例外の型と、投げる、捕まえる、後始末をする関数を置く（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。中身は `GHC.Internal.Exception` にある。 |
 | `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `MonadPlus` を持ち、`Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
 | `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `State# s -> (# State# s, a #)` の `newtype` で、`runST` はその動作を値が要る所で実行する。動作の結果は、使うまで求めない（[ADR 0292](adr/0292-return-single-results-unevaluated.md)）。`STRef` は `IORef` の `newtype` である。`stToIO` は、`Control.Monad.ST` と `GHC.IO` が公開する。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
-| `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 のソースから `scripts/import-containers.sh` で作る。公開の名前は containers と同じで、`Data.Map.Merge.Strict`、`Data.Map.Merge.Lazy`、`Data.Map.Internal`、`Data.Set.Internal` なども使える。重みで釣り合いを取る木（delta = 3、ratio = 2）である。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`Data`、`Lift` のインスタンスは無い。`RULES` は効かない（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
-| `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | 同じスクリプトで作る。鍵のビットで分ける木で、公開の名前は containers と同じである。`Data.IntMap.Merge.Strict` と `Data.IntMap.Merge.Lazy` もある。`Data.IntSet` は 64 ビットの組ごとに要素を持つ。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Data.Sequence`、`Data.Tree`、`Data.Graph` | 同じスクリプトで作る。公開の名前は containers と同じである。`Data.Sequence` のパターンシノニム `Empty`、`:<\|`、`:\|>` と、`Data.Graph` の `CyclicSCC` も使える。`Generic`、`Data`、`Lift` のインスタンスは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
 | `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
 | `Data.Binary`、`Data.Binary.Get`、`Data.Binary.Put`、`Data.Binary.Builder` | binary 0.8.9.3 のソースから作り、書くバイト列は GHC と同じである（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。扱いは、この表の後に書く。 |
@@ -1154,7 +1155,7 @@ ASCII の文字は、表を読まずに答える。
 
 `Control.DeepSeq.Internal` は、クラスと、関数と、`Prelude` の型のインスタンスを持ち、`Prelude` だけを読み込む。
 `Control.DeepSeq` は、`Control.DeepSeq.Internal` を再公開し、`Data.Int`、`Data.Word`、`Data.Array`、`Data.IORef` などの型のインスタンスを足す。
-`Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Graph` と、正格と遅延の `Text` と `ByteString`、`Vector` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
+`Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Tree`、`Data.Graph` と、正格と遅延の `Text` と `ByteString`、`Vector` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
 `Foreign.C.Types` の数の型のインスタンスは `Control.DeepSeq.CTypes` に、`Fixed` のインスタンスは `Control.DeepSeq.Fixed` にある。
 これらのモジュールは、型のモジュールと `Control.DeepSeq.Internal` の両方を読み込むプログラムだけが、import が無くても読み込む。
 基本ライブラリのモジュールの import が、クラスと型の両方に届くときは、そのインスタンスのモジュールを、使うモジュールより先に処理する。
@@ -1166,7 +1167,6 @@ ASCII の文字は、表を読まずに答える。
 - `NFData1` と `NFData2` は、上位のクラスを持たない。`NFData1 f` の制約だけから、`NFData (f a)` は導けない。
 - `Generic` を使う既定の定義が無い。`rnf` を定義しない `NFData` のインスタンスは、コンパイルのエラーになる。
 - 標準のライブラリに無い型（`Ratio`、`NonEmpty`、`MVar` など）のインスタンスは無い。`Array` のインスタンスは、添字が `Int` のものだけである。`FunPtr` のインスタンスは、`FunPtr` の型と同じく、C の関数を使うプログラムだけにある。
-- `Data.Sequence` の `rnf` は、要素を左から順に求める。containers の `Seq` は、両端の要素を中央の要素より先に求める。
 
 標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
 名前はコンマで区切って並べられる。

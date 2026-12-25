@@ -1,0 +1,42 @@
+-- Made from Data/Map/Merge/Strict.hs of containers 0.7 by
+-- scripts/import-containers.sh and scripts/containers.patch (ADR 0199). Do not edit.
+--
+-- Copyright   :  (c) David Feuer 2016
+-- License     :  BSD-style (see NOTICE)
+
+module Data.Map.Merge.Strict (
+      SimpleWhenMissing
+    , SimpleWhenMatched
+
+    , merge
+
+    , zipWithMaybeMatched
+    , zipWithMatched
+
+    , mapMaybeMissing
+    , dropMissing
+    , preserveMissing
+    , preserveMissing'
+    , mapMissing
+    , filterMissing
+
+    , WhenMissing
+    , WhenMatched
+
+    , mergeA
+
+    , zipWithMaybeAMatched
+    , zipWithAMatched
+
+    , traverseMaybeMissing
+    , traverseMissing
+    , filterAMissing
+
+    , mapWhenMissing
+    , mapWhenMatched
+
+    , runWhenMatched
+    , runWhenMissing
+    ) where
+
+import Data.Map.Strict.Internal
