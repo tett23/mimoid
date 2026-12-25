@@ -1,6 +1,6 @@
 # ADR 0116: Idris 2 標準ライブラリ全 150 ファイルのコンパイル 100% 化と E2E テスト修正
 
-Status: accepted
+Status: superseded [{"part":"不変条件 I6 と受けいれ条件 A2 を、通らないファイルの名簿が空になるまで、名簿で数える試験に替えること","by":["docs/adr/0323-lower-remaining-idris-forms.md"],"kind":"replace"}]
 
 ## 文脈
 

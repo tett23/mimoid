@@ -1,6 +1,6 @@
 # ADR 0080: F# の型定義、メンバー、オブジェクト式、コンピュテーション式、.fsi シグネチャおよび構文不足の下ろし
 
-Status: superseded [{"part":"最小の `seq` ビルダー","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"replace"}]
+Status: superseded [{"part":"最小の `seq` ビルダー","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"replace"},{"part":"型とメンバーを名前で引く表の鍵に、型引数の数を足すこと","by":["docs/adr/0324-tell-fsharp-types-apart-by-type-parameters.md"],"kind":"supplement"},{"part":"最上位の `do` を入口の始めに実行する部分と、`do` の無い式を誤りにする部分（I6 と、実装しないことの項目）","by":["docs/adr/0325-run-fsharp-top-level-expressions-in-order.md"],"kind":"replace"}]
 
 ## 文脈
 

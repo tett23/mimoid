@@ -1,6 +1,6 @@
 # ADR 0328: Koka のハンドラーの値と節を下ろし、再開しないときにも後始末を走らせる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
 
 ## 文脈
 

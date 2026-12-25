@@ -1,6 +1,6 @@
 # ADR 0324: F# の型を、名前と型引数の数で区別する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0303-infer-types-in-the-fsharp-frontend.md"]}
 
 ## 文脈
 

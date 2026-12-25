@@ -1,6 +1,6 @@
 # ADR 0307: 下ろしかたの無い式、演算子、パターンを、コンパイルの誤りにする
 
-Status: superseded-pending {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"],"changes":[{"part":"`for x in e do` を `List.iter` か `Array.iter` にすること（3 節）","by":["docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"],"kind":"replace"}]}
+Status: superseded-pending {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"],"changes":[{"part":"`for x in e do` を `List.iter` か `Array.iter` にすること（3 節）","by":["docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"],"kind":"replace"},{"part":"実装しないことの、Idris 2 の `[| … |]` と引用を下ろすこと","by":["docs/adr/0323-lower-remaining-idris-forms.md"],"kind":"supplement"},{"part":"Koka の下ろせない式とパターンのうち、`with e`、`ctx`、リストのパターンなど、残った形を下ろすこと","by":["docs/adr/0327-read-remaining-koka-expression-forms.md"],"kind":"supplement"},{"part":"Koka の下ろせない形のうち、ハンドラーの値と節を下ろすこと","by":["docs/adr/0328-run-koka-finalizers-when-an-operation-does-not-resume.md"],"kind":"supplement"}]}
 
 ## 文脈
 

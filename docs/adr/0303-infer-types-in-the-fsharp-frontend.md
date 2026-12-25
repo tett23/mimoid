@@ -1,6 +1,6 @@
 # ADR 0303: F# のフロントエンドで型を推論し、演算、比較、表示を型で選ぶ
 
-Status: superseded-pending [{"part":"型が分からない所を今の動きのままにすること（6 節の段 2）のうち、`for … in` の反復について","by":["docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"],"kind":"replace"},{"part":"型の分からない所の動きを残すこと（6 節）のうち、`_Seq` の値を段 2 でも止めること","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"supplement"}]
+Status: superseded-pending [{"part":"型が分からない所を今の動きのままにすること（6 節の段 2）のうち、`for … in` の反復について","by":["docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"],"kind":"replace"},{"part":"型の分からない所の動きを残すこと（6 節）のうち、`_Seq` の値を段 2 でも止めること","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"supplement"},{"part":"推論の型の表の鍵に、型引数の数を足すこと","by":["docs/adr/0324-tell-fsharp-types-apart-by-type-parameters.md"],"kind":"supplement"},{"part":"定義の型の推論で、書いた型引数を書いた順に使うこと","by":["docs/adr/0326-read-explicit-type-parameters-in-fsharp.md"],"kind":"supplement"}]
 
 ## 文脈
 

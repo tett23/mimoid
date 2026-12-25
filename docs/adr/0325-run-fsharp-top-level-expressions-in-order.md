@@ -1,6 +1,6 @@
 # ADR 0325: F# の最上位の式を書いた順に実行し、名前を書いた順に引く
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0316-assign-through-mutable-fields.md","docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"]}
 
 ## 文脈
 

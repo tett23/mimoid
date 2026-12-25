@@ -1,6 +1,6 @@
 # ADR 0326: F# の束縛とメンバーに書いた型引数を読む
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0303-infer-types-in-the-fsharp-frontend.md"]}
 
 ## 文脈
 

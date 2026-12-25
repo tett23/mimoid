@@ -1,6 +1,6 @@
 # ADR 0323: Idris 2 の、下ろしかたの無い形を正しく下ろし、それまでは通らないファイルを名簿で数える
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
 
 ## 文脈
 

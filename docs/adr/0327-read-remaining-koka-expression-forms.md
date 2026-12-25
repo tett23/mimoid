@@ -1,6 +1,6 @@
 # ADR 0327: Koka の `with e`、`ctx`、リストのパターンなど、残った形を下ろす
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
 
 ## 文脈
 
