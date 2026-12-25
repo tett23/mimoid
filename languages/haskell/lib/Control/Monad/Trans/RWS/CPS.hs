@@ -43,6 +43,7 @@ module Control.Monad.Trans.RWS.CPS (
 
 import Control.Applicative
 import Control.Monad
+import Control.Monad.Fix
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Class
 import Control.Monad.Signatures
@@ -169,6 +170,10 @@ instance (Functor m, MonadPlus m) => MonadPlus (RWST r w s m) where
     {-# INLINE mzero #-}
     mplus = (<|>)
     {-# INLINE mplus #-}
+
+instance (MonadFix m) => MonadFix (RWST r w s m) where
+    mfix f = RWST $ \ r s w -> mfix $ \ ~(a, _, _) -> unRWST (f a) r s w
+    {-# INLINE mfix #-}
 
 instance MonadTrans (RWST r w s) where
     lift m = RWST $ \ _ s w -> do

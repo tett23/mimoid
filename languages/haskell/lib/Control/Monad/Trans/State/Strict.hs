@@ -45,6 +45,8 @@ import Control.Monad
 
 import qualified Control.Monad.Fail as Fail
 
+import Control.Monad.Fix
+
 type State s = StateT s Identity
 
 state :: (Monad m)
@@ -142,6 +144,10 @@ instance (MonadPlus m) => MonadPlus (StateT s m) where
     {-# INLINE mzero #-}
     StateT m `mplus` StateT n = StateT $ \ s -> m s `mplus` n s
     {-# INLINE mplus #-}
+
+instance (MonadFix m) => MonadFix (StateT s m) where
+    mfix f = StateT $ \ s -> mfix $ \ ~(a, _) -> runStateT (f a) s
+    {-# INLINE mfix #-}
 
 instance MonadTrans (StateT s) where
     lift m = StateT $ \ s -> do

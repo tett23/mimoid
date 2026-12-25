@@ -25,6 +25,8 @@ module Control.Monad.Trans.Writer.Strict (
 
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Class
+import Data.Functor.Classes
+
 import Data.Functor.Contravariant
 
 import Data.Functor.Identity
@@ -34,7 +36,10 @@ import Control.Monad
 
 import qualified Control.Monad.Fail as Fail
 
+import Control.Monad.Fix
 import Control.Monad.Signatures
+
+import Control.Monad.Zip (MonadZip(mzipWith))
 
 import Data.Foldable
 import Data.Monoid
@@ -60,6 +65,36 @@ mapWriter f = mapWriterT (Identity . f . runIdentity)
 {-# INLINE mapWriter #-}
 
 newtype WriterT w m a = WriterT { runWriterT :: m (a, w) }
+
+instance (Eq w, Eq1 m) => Eq1 (WriterT w m) where
+    liftEq eq (WriterT m1) (WriterT m2) = liftEq (liftEq2 eq (==)) m1 m2
+    {-# INLINE liftEq #-}
+
+instance (Ord w, Ord1 m) => Ord1 (WriterT w m) where
+    liftCompare comp (WriterT m1) (WriterT m2) =
+        liftCompare (liftCompare2 comp compare) m1 m2
+    {-# INLINE liftCompare #-}
+
+instance (Read w, Read1 m) => Read1 (WriterT w m) where
+    liftReadsPrec rp rl = readsData $
+        readsUnaryWith (liftReadsPrec rp' rl') "WriterT" WriterT
+      where
+        rp' = liftReadsPrec2 rp rl readsPrec readList
+        rl' = liftReadList2 rp rl readsPrec readList
+
+instance (Show w, Show1 m) => Show1 (WriterT w m) where
+    liftShowsPrec sp sl d (WriterT m) =
+        showsUnaryWith (liftShowsPrec sp' sl') "WriterT" d m
+      where
+        sp' = liftShowsPrec2 sp sl showsPrec showList
+        sl' = liftShowList2 sp sl showsPrec showList
+
+instance (Eq w, Eq1 m, Eq a) => Eq (WriterT w m a) where (==) = eq1
+instance (Ord w, Ord1 m, Ord a) => Ord (WriterT w m a) where compare = compare1
+instance (Read w, Read1 m, Read a) => Read (WriterT w m a) where
+    readsPrec = readsPrec1
+instance (Show w, Show1 m, Show a) => Show (WriterT w m a) where
+    showsPrec = showsPrec1
 
 execWriterT :: (Monad m) => WriterT w m a -> m w
 execWriterT m = do
@@ -121,6 +156,10 @@ instance (Monoid w, MonadPlus m) => MonadPlus (WriterT w m) where
     m `mplus` n = WriterT $ runWriterT m `mplus` runWriterT n
     {-# INLINE mplus #-}
 
+instance (Monoid w, MonadFix m) => MonadFix (WriterT w m) where
+    mfix m = WriterT $ mfix $ \ ~(a, _) -> runWriterT (m a)
+    {-# INLINE mfix #-}
+
 instance (Monoid w) => MonadTrans (WriterT w) where
     lift m = WriterT $ do
         a <- m
@@ -130,6 +169,11 @@ instance (Monoid w) => MonadTrans (WriterT w) where
 instance (Monoid w, MonadIO m) => MonadIO (WriterT w m) where
     liftIO = lift . liftIO
     {-# INLINE liftIO #-}
+
+instance (Monoid w, MonadZip m) => MonadZip (WriterT w m) where
+    mzipWith f (WriterT x) (WriterT y) = WriterT $
+        mzipWith (\ (a, w) (b, w') -> (f a b, w `mappend` w')) x y
+    {-# INLINE mzipWith #-}
 
 instance Contravariant m => Contravariant (WriterT w m) where
     contramap f = mapWriterT $ contramap $ \ (a, w) -> (f a, w)

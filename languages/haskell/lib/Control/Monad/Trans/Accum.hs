@@ -41,6 +41,7 @@ import Control.Monad
 
 import qualified Control.Monad.Fail as Fail
 
+import Control.Monad.Fix
 import Control.Monad.Signatures
 
 type Accum w = AccumT w Identity
@@ -123,6 +124,10 @@ instance (Monoid w, Functor m, MonadPlus m) => MonadPlus (AccumT w m) where
     {-# INLINE mzero #-}
     m `mplus` n = AccumT $ \ w -> runAccumT m w `mplus` runAccumT n w
     {-# INLINE mplus #-}
+
+instance (Monoid w, Functor m, MonadFix m) => MonadFix (AccumT w m) where
+    mfix m = AccumT $ \ w -> mfix $ \ ~(a, _) -> runAccumT (m a) w
+    {-# INLINE mfix #-}
 
 instance (Monoid w) => MonadTrans (AccumT w) where
     lift m = AccumT $ const $ do

@@ -5,6 +5,9 @@ module Data.Void
   , vacuous
   ) where
 
+import GHC.Internal.Exception (Exception)
+import Prelude
+
 data Void
 
 instance Eq Void where
@@ -15,6 +18,9 @@ instance Ord Void where
 
 instance Show Void where
   showsPrec _ v = v `seq` showString "Void"
+
+-- From ghc-internal 9.1003.0 (ADR 0197).
+instance Exception Void
 
 instance Semigroup Void where
   a <> _ = a

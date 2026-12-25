@@ -66,6 +66,11 @@ fn adr0215_i1_data_version_matches_ghc() {
         &[],
         include_str!("fixtures/adr0215/read.txt"),
     );
+    matches(
+        &[("Main.hs", include_str!("fixtures/adr0215/instances.hs"))],
+        &[],
+        include_str!("fixtures/adr0215/instances.txt"),
+    );
 }
 
 /// `directories.txt` starts with the version of the package that cabal built.

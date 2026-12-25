@@ -289,13 +289,13 @@ Category	Category (->)	have
 Category	Category (:~:)	excluded proofs of type equality have no module
 Category	Category (:~~:)	excluded proofs of type equality have no module
 Category	Category Coercion	excluded proofs of type equality have no module
-Category	Category Op	pending 0197
+Category	Category Op	have
 Category	Monad m => Category (Kleisli m)	have
-Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Product.Product f g)	pending 0197
-Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Sum.Sum f g)	pending 0197
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Product.Product f g)	have
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Sum.Sum f g)	have
 Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :*: g)	have
 Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :+: g)	have
-Contravariant	(Functor f, Contravariant g) => Contravariant (Compose f g)	pending 0197
+Contravariant	(Functor f, Contravariant g) => Contravariant (Compose f g)	have
 Contravariant	(Functor f, Contravariant g) => Contravariant (f :.: g)	have
 Contravariant	Contravariant (Const a)	have
 Contravariant	Contravariant (K1 i c)	have
@@ -306,7 +306,7 @@ Contravariant	Contravariant Predicate	have
 Contravariant	Contravariant Proxy	have
 Contravariant	Contravariant U1	have
 Contravariant	Contravariant V1	have
-Contravariant	Contravariant f => Contravariant (Alt f)	pending 0197
+Contravariant	Contravariant f => Contravariant (Alt f)	have
 Contravariant	Contravariant f => Contravariant (M1 i c f)	have
 Contravariant	Contravariant f => Contravariant (Rec1 f)	have
 Enum	(Enum a, Bounded a, Eq a) => Enum (Down a)	have
@@ -416,7 +416,7 @@ Enum	Enum a => Enum (Ior a)	pending 0197
 Enum	Enum a => Enum (Solo a)	have
 Enum	Enum a => Enum (WrappedMonoid a)	have
 Enum	Enum a => Enum (Xor a)	pending 0197
-Enum	Integral a => Enum (Ratio a)	pending 0188
+Enum	Integral a => Enum (Ratio a)	have
 Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Product.Product f g a)	have
 Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Sum.Sum f g a)	have
 Eq	(Eq (f p), Eq (g p)) => Eq ((:*:) f g p)	have
@@ -622,7 +622,7 @@ Eq	Eq a => Eq (Iff a)	pending 0197
 Eq	Eq a => Eq (Ior a)	pending 0197
 Eq	Eq a => Eq (Maybe a)	have
 Eq	Eq a => Eq (NonEmpty a)	have
-Eq	Eq a => Eq (Ratio a)	pending 0188
+Eq	Eq a => Eq (Ratio a)	have
 Eq	Eq a => Eq (Solo a)	have
 Eq	Eq a => Eq (Xor a)	pending 0197
 Eq	Eq a => Eq (ZipList a)	have
@@ -680,7 +680,7 @@ Exception	Exception RecUpdError	pending 0190
 Exception	Exception SomeAsyncException	have
 Exception	Exception SomeException	have
 Exception	Exception Timeout	excluded a type of the runtime, or one that mimoid does not have
-Exception	Exception Void	pending 0197
+Exception	Exception Void	have
 Exception	Exception a => Exception (ExceptionWithContext a)	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception e => Exception (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
 ExceptionAnnotation	ExceptionAnnotation Backtraces	excluded a type of the runtime, or one that mimoid does not have
@@ -833,7 +833,7 @@ Fractional	Fractional a => Fractional (Down a)	have
 Fractional	Fractional a => Fractional (Identity a)	have
 Fractional	Fractional a => Fractional (Op a b)	have
 Fractional	HasResolution a => Fractional (Fixed a)	have
-Fractional	Integral a => Fractional (Ratio a)	pending 0188
+Fractional	Integral a => Fractional (Ratio a)	have
 Fractional	RealFloat a => Fractional (Complex a)	have
 Functor	(Functor f, Functor g) => Functor (Compose f g)	have
 Functor	(Functor f, Functor g) => Functor (Data.Functor.Product.Product f g)	have
@@ -903,8 +903,8 @@ Functor	Functor m => Functor (Kleisli m a)	have
 Functor	Monad m => Functor (WrappedMonad m)	have
 GHCiSandboxIO	GHCiSandboxIO IO	pending 0197
 GHCiSandboxIO	GHCiSandboxIO NoIO	excluded a type of the runtime, or one that mimoid does not have
-HPrintfType	(PrintfArg a, HPrintfType r) => HPrintfType (a -> r)	pending 0203
-HPrintfType	(a ~ ()) => HPrintfType (IO a)	pending 0203
+HPrintfType	(PrintfArg a, HPrintfType r) => HPrintfType (a -> r)	have
+HPrintfType	(a ~ ()) => HPrintfType (IO a)	have
 HasResolution	HasResolution E0	have
 HasResolution	HasResolution E1	have
 HasResolution	HasResolution E12	have
@@ -972,12 +972,12 @@ Integral	Integral Word8	have
 Integral	Integral WordPtr	have
 Integral	Integral a => Integral (Const a b)	have
 Integral	Integral a => Integral (Identity a)	have
-IsChar	IsChar Char	pending 0203
+IsChar	IsChar Char	have
 IsList	IsList (NonEmpty a)	have
 IsList	IsList (ZipList a)	have
 IsList	IsList ByteArray	have
 IsList	IsList CallStack	excluded CallStack holds no locations
-IsList	IsList Version	pending 0215
+IsList	IsList Version	have
 IsList	IsList [a]	have
 IsStatic	IsStatic StaticPtr	excluded a type of the runtime, or one that mimoid does not have
 IsString	(a ~ Char) => IsString [a]	have
@@ -1235,7 +1235,7 @@ Monoid	Num a => Monoid (Data.Monoid.Sum a)	have
 Monoid	Semigroup a => Monoid (Maybe a)	have
 Num	(Applicative f, Num a) => Num (Ap f a)	have
 Num	HasResolution a => Num (Fixed a)	have
-Num	Integral a => Num (Ratio a)	pending 0188
+Num	Integral a => Num (Ratio a)	have
 Num	Num (f (g a)) => Num (Compose f g a)	have
 Num	Num (f a) => Num (Alt f a)	have
 Num	Num CBlkCnt	excluded mimoid has no such C type
@@ -1333,7 +1333,7 @@ Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k
 Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m)	have
 Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
 Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n, Ord o) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
-Ord	Integral a => Ord (Ratio a)	pending 0188
+Ord	Integral a => Ord (Ratio a)	have
 Ord	Ord ()	have
 Ord	Ord (Coercion a b)	excluded proofs of type equality have no module
 Ord	Ord (ConstPtr a)	have
@@ -1506,25 +1506,25 @@ Ord2	Ord a => Ord2 ((,,) a)	have
 Ord2	Ord2 (,)	have
 Ord2	Ord2 Const	have
 Ord2	Ord2 Either	have
-PrintfArg	IsChar c => PrintfArg [c]	pending 0203
-PrintfArg	PrintfArg Char	pending 0203
-PrintfArg	PrintfArg Double	pending 0203
-PrintfArg	PrintfArg Float	pending 0203
-PrintfArg	PrintfArg Int	pending 0203
-PrintfArg	PrintfArg Int16	pending 0203
-PrintfArg	PrintfArg Int32	pending 0203
-PrintfArg	PrintfArg Int64	pending 0203
-PrintfArg	PrintfArg Int8	pending 0203
-PrintfArg	PrintfArg Integer	pending 0203
-PrintfArg	PrintfArg Natural	pending 0203
-PrintfArg	PrintfArg Word	pending 0203
-PrintfArg	PrintfArg Word16	pending 0203
-PrintfArg	PrintfArg Word32	pending 0203
-PrintfArg	PrintfArg Word64	pending 0203
-PrintfArg	PrintfArg Word8	pending 0203
-PrintfType	(PrintfArg a, PrintfType r) => PrintfType (a -> r)	pending 0203
-PrintfType	(a ~ ()) => PrintfType (IO a)	pending 0203
-PrintfType	IsChar c => PrintfType [c]	pending 0203
+PrintfArg	IsChar c => PrintfArg [c]	have
+PrintfArg	PrintfArg Char	have
+PrintfArg	PrintfArg Double	have
+PrintfArg	PrintfArg Float	have
+PrintfArg	PrintfArg Int	have
+PrintfArg	PrintfArg Int16	have
+PrintfArg	PrintfArg Int32	have
+PrintfArg	PrintfArg Int64	have
+PrintfArg	PrintfArg Int8	have
+PrintfArg	PrintfArg Integer	have
+PrintfArg	PrintfArg Natural	have
+PrintfArg	PrintfArg Word	have
+PrintfArg	PrintfArg Word16	have
+PrintfArg	PrintfArg Word32	have
+PrintfArg	PrintfArg Word64	have
+PrintfArg	PrintfArg Word8	have
+PrintfType	(PrintfArg a, PrintfType r) => PrintfType (a -> r)	have
+PrintfType	(a ~ ()) => PrintfType (IO a)	have
+PrintfType	IsChar c => PrintfType [c]	have
 RawIO	RawIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
 Read	(Integral a, Read a) => Read (Ratio a)	have
 Read	(Ix a, Read a, Read b) => Read (Array a b)	have
@@ -1700,7 +1700,7 @@ Read2	Read2 (,)	have
 Read2	Read2 Const	have
 Read2	Read2 Either	have
 Real	HasResolution a => Real (Fixed a)	have
-Real	Integral a => Real (Ratio a)	pending 0188
+Real	Integral a => Real (Ratio a)	have
 Real	Real (f (g a)) => Real (Compose f g a)	have
 Real	Real CBlkCnt	excluded mimoid has no such C type
 Real	Real CBlkSize	excluded mimoid has no such C type
@@ -1779,12 +1779,12 @@ RealFloat	RealFloat a => RealFloat (Const a b)	have
 RealFloat	RealFloat a => RealFloat (Down a)	have
 RealFloat	RealFloat a => RealFloat (Identity a)	have
 RealFrac	HasResolution a => RealFrac (Fixed a)	have
-RealFrac	Integral a => RealFrac (Ratio a)	pending 0188
+RealFrac	Integral a => RealFrac (Ratio a)	have
 RealFrac	RealFrac (f (g a)) => RealFrac (Compose f g a)	have
-RealFrac	RealFrac CDouble	pending 0188
-RealFrac	RealFrac CFloat	pending 0188
-RealFrac	RealFrac Double	pending 0188
-RealFrac	RealFrac Float	pending 0188
+RealFrac	RealFrac CDouble	have
+RealFrac	RealFrac CFloat	have
+RealFrac	RealFrac Double	have
+RealFrac	RealFrac Float	have
 RealFrac	RealFrac a => RealFrac (Const a b)	have
 RealFrac	RealFrac a => RealFrac (Down a)	have
 RealFrac	RealFrac a => RealFrac (Identity a)	have
@@ -2088,7 +2088,7 @@ Show	Show a => Show (Iff a)	pending 0197
 Show	Show a => Show (Ior a)	pending 0197
 Show	Show a => Show (Maybe a)	have
 Show	Show a => Show (NonEmpty a)	have
-Show	Show a => Show (Ratio a)	pending 0188
+Show	Show a => Show (Ratio a)	have
 Show	Show a => Show (Solo a)	have
 Show	Show a => Show (Xor a)	pending 0197
 Show	Show a => Show (ZipList a)	have

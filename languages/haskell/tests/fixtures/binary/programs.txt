@@ -374,3 +374,17 @@ WrappedMonoid [[0,0,0,0,0,0,0,1,120]]
 ([120,1],Arg 'x' True)
 NonEmpty [[0,0,0,0,0,0,0,1,120],[0,0,0,0,0,0,0,3,120,121,122]]
   (1,4007422650908822156,True,True,True)
+=== instances-tree
+import Data.Binary
+import qualified Data.ByteString.Lazy as L
+import Data.Tree
+main :: IO ()
+main = do
+  let t = Node 1 [Node 2 [], Node (-3) [Node 4 []]] :: Tree Int
+  print (L.unpack (encode t))
+  print (decode (encode t) == t)
+  print (decode (encode [fmap show t]) :: Forest String)
+--- output
+[0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,255,255,255,255,255,255,255,253,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,4,0,0,0,0,0,0,0,0]
+True
+[Node {rootLabel = "1", subForest = [Node {rootLabel = "2", subForest = []},Node {rootLabel = "-3", subForest = [Node {rootLabel = "4", subForest = []}]}]}]
