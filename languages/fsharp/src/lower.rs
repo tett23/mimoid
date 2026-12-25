@@ -4528,13 +4528,13 @@ impl LowerCtx {
         if ac.has_token("(*)") {
             return self.operator_value(ac, "*", env);
         }
-        if (ac.has_token("[|") || ac.has_token("["))
+        if (is_array_form(ac) || is_list_form(ac))
             && let Some(ba) = ac.child_rule("BlockAt")
             && !has_only_elements(ba)
         {
             return self.lower_comprehension(ac, ba, env, scope);
         }
-        if ac.has_token("[|") {
+        if is_array_form(ac) {
             let mut elems = Vec::new();
             if let Some(ba) = ac.child_rule("BlockAt") {
                 for item in ba.child_rules("SeqItem") {
@@ -4561,7 +4561,7 @@ impl LowerCtx {
                 body,
             )));
         }
-        if ac.has_token("[") || ac.collect_text().trim() == "[]" {
+        if is_list_form(ac) {
             let mut elems = Vec::new();
             if let Some(ba) = ac.child_rule("BlockAt") {
                 for item in ba.child_rules("SeqItem") {
@@ -4582,7 +4582,7 @@ impl LowerCtx {
         if let Some(ba) = inside {
             return self.lower_block_at(ba, env, scope);
         }
-        if matches!(ac.collect_text().trim(), "()" | "beginend") {
+        if is_unit_form(ac) || ac.has_token("begin") {
             return Ok(TypedExpr::scalar(unit()));
         }
         if let Some(bb) = ac.child_rule("BraceBody") {
@@ -5236,7 +5236,7 @@ impl LowerCtx {
         if let Some(name) = operator_name(ap) {
             return Ok(Pat::Var(name));
         }
-        if ap.has_token("[|") {
+        if is_array_form(ap) {
             let items = ap
                 .child_rule("PatternList")
                 .map(|l| l.child_rules("Pattern"))
@@ -5250,7 +5250,7 @@ impl LowerCtx {
         if let Some(inner) = ap.child_rule("AtomicPattern") {
             return self.lower_atomic_pattern(inner);
         }
-        if ap.has_token("[") || ap.collect_text().trim() == "[]" {
+        if is_list_form(ap) {
             let mut elem_pats = Vec::new();
             if let Some(pl) = ap.child_rule("PatternList") {
                 for p in pl.child_rules("Pattern") {
@@ -5597,6 +5597,22 @@ fn lower_sconst(sc: &CstNode) -> Result<TypedExpr, String> {
         Some(c) if c.span.start == sc.span.start => lower_const(c),
         _ => lower_const_text(&sc.collect_text()).map_err(|why| error_at(sc, &why)),
     }
+}
+
+/// Whether the expression or the pattern `n` is a list. Brackets with nothing between them, not
+/// even a space, are one token.
+pub(crate) fn is_list_form(n: &CstNode) -> bool {
+    n.has_token("[") || n.has_token("[]")
+}
+
+/// Whether the expression or the pattern `n` is an array.
+pub(crate) fn is_array_form(n: &CstNode) -> bool {
+    n.has_token("[|") || n.has_token("[||]")
+}
+
+/// Whether the expression or the pattern `n` is `()`.
+pub(crate) fn is_unit_form(n: &CstNode) -> bool {
+    n.collect_text().trim() == "()"
 }
 
 pub(crate) fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
