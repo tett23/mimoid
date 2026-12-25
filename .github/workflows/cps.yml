@@ -1,0 +1,69 @@
+name: Koka cps memory
+on: push
+permissions:
+  contents: read
+jobs:
+  lang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: ["koka"]
+    env:
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Fetch the standard library
+        if: matrix.lang == 'koka' || matrix.lang == 'ocaml' || matrix.lang == 'emet'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Probe
+        run: |
+          set +e
+          uname -m; free -m
+          cat > main.kk <<'EOF'
+          fun cps(k : (list<int>) -> div int, xs : list<int>) : div int
+            match xs
+              Nil -> k([])
+              Cons(x, r) -> cps(fn(a) k(Cons(x, a)), r)
+
+          fun hand(k : (list<int>) -> div int, xs : list<int>) : div int
+            k(xs.map(fn(x) x + 1))
+
+          fun loop(n : int, fs : list<((list<int>) -> div int, list<int>) -> div int>, acc : int) : div int
+            if n == 0 then acc
+            else
+              match fs
+                Cons(f, Cons(g, _)) ->
+                  val h = if n % 2 == 0 then f else g
+                  loop(n - 1, fs, acc + h(fn(a) a.length, [n, 2, 3]))
+                _ -> 0
+
+          fun main()
+            println(loop(1000, [cps, hand], 0))
+          EOF
+          (cd languages/koka && cargo +stable build --bins 2>&1 | tail -2)
+          ls languages/koka/target/debug
+          B=$(ls languages/koka/target/debug/mimoid-koka languages/koka/target/debug/koka 2>/dev/null | head -1)
+          $B --help | head -30
+          ulimit -v 6000000
+          for o in "" "-O"; do for t in "" "--target wasm32-unknown-unknown" "--emit mcor"; do
+            echo "== $o $t"; /usr/bin/time -v timeout 120 $B $o $t main.kk -o out.bin > o.txt 2> e.txt; echo "rc=$?"; tail -c 600 o.txt; grep -E "Maximum|Elapsed" e.txt; head -c 800 e.txt; ls -la out.bin; rm -f out.wasm
+            [ -z "$t" ] && { /usr/bin/time -v timeout 60 ./out.bin > r.txt 2> re.txt; echo "run rc=$?"; head -c 200 r.txt; grep -E "Maximum|Elapsed" re.txt; head -c 300 re.txt; }
+          done; done
+          cd languages/koka
+          ulimit -v 12000000
+          RUST_BACKTRACE=1 timeout 280 cargo +stable test --test adr0281 -- --nocapture a_function_named_cps 2>&1 | tail -60 & p=$!
+          for i in $(seq 25); do sleep 10; ps -eo rss,etimes,args --sort=-rss | head -4 | cut -c1-160; kill -0 $p 2>/dev/null || break; done
