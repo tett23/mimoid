@@ -38,6 +38,9 @@ use strings::{StrPart, extract_str_lit, str_lit_parts};
 const IDRIS2_GRAMMAR: &str = include_str!("../grammar/Idris2.hpeg");
 const IDRIS2_TRIVIA: &[&str] = &["Ws", "Comment", "DocCommentTok"];
 
+/// The symbol of a constructor and its tag.
+type CtorTag = (String, u32);
+
 const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
 const TAG_NOTHING: u32 = 102;
@@ -3559,10 +3562,14 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(cur));
         }
         if let Some(le) = plain_list(sre) {
-            let mut cur = make_con(TAG_NIL, "Nil", Vec::new());
+            let (nil, cons) = match self.list_ctors(sre) {
+                Ok(ctors) => ctors,
+                Err(message) => return self.refuse(sre, &message),
+            };
+            let mut cur = make_con(nil.1, nil.0, Vec::new());
             for e in le.child_rules("Expr").into_iter().rev() {
                 let v = self.lower_expr(e, env, scope)?.expr;
-                cur = make_con(TAG_CONS, "Cons", vec![v, cur]);
+                cur = make_con(cons.1, cons.0.clone(), vec![v, cur]);
             }
             return Ok(TypedExpr::scalar(cur));
         }
@@ -3727,6 +3734,18 @@ impl LowerCtx {
         Err(unsupported_expression(
             sre.child_rule("ListExpr").unwrap_or(form(sre)),
         ))
+    }
+
+    /// The constructors that the list literal `sre` stands for, or the error that its type has
+    /// none.
+    fn list_ctors(&self, sre: &CstNode) -> Result<(CtorTag, CtorTag), String> {
+        match self.decision(sre) {
+            Some(check::Decision::ListOf { nil, cons }) => Ok((nil, cons)),
+            Some(check::Decision::NoList(name)) => {
+                Err(format!("`{name}` has no `Nil` and `::` for a list literal"))
+            }
+            _ => Ok((("Nil".to_owned(), TAG_NIL), ("Cons".to_owned(), TAG_CONS))),
+        }
     }
 
     /// The constructors `Lin` and `:<`, as `at` sees them.
@@ -4098,16 +4117,22 @@ impl LowerCtx {
             return Ok(cur);
         }
         if let Some(le) = plain_list(sre) {
+            let (nil, cons) = self.list_ctors(sre).map_err(|message| {
+                format!(
+                    "{}:{}: {message}",
+                    sre.span.start.line, sre.span.start.column
+                )
+            })?;
             let mut cur = Pat::Con {
-                ctor: "Nil".to_owned(),
-                tag: TAG_NIL,
+                ctor: nil.0,
+                tag: nil.1,
                 args: Vec::new(),
             };
             for e in le.child_rules("Expr").into_iter().rev() {
                 let p = self.lower_pat(e)?;
                 cur = Pat::Con {
-                    ctor: "Cons".to_owned(),
-                    tag: TAG_CONS,
+                    ctor: cons.0.clone(),
+                    tag: cons.1,
                     args: vec![p, cur],
                 };
             }
