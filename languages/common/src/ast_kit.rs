@@ -2,8 +2,8 @@
 //! used across the 6 language frontends in `languages/`.
 
 use crate::ir::{
-    Fresh, bool_lit, case_expr, closure, if_else, int, join_expr, jump_expr, let_in, prim,
-    simple_fn, str_lit, str_of_bytes, var,
+    Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
+    prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,6 +236,13 @@ pub enum Pat {
     Str(String),
     /// A string whose bytes are not UTF-8.
     Bytes(Vec<u8>),
+    /// A floating-point number, equal as IEEE 754 defines it: no value matches a `nan`.
+    Float(f64),
+    /// An array with one element for each pattern.
+    Array(Vec<Pat>),
+    /// A pattern of an embedded library that the frontend cannot lower. The program writes the
+    /// text and stops where it tries the pattern (ADR 0307).
+    Unsupported(String),
     Con {
         ctor: String,
         tag: u32,
@@ -243,6 +250,8 @@ pub enum Pat {
     },
     As(String, Box<Pat>),
     Or(Box<Pat>, Box<Pat>),
+    /// A value that both patterns match.
+    And(Box<Pat>, Box<Pat>),
     /// The integers from the first to the second, both included.
     IntRange(i64, i64),
     /// The value that a mutable cell holds when the pattern is matched.
@@ -309,16 +318,18 @@ pub type PatArm<'a> = (
 );
 
 /// Compile sequential pattern match arms over variable `sv` with nested constructors, literals,
-/// guards, `As` bindings, and `Or` patterns using `Join` failure continuations.
-pub fn compile_pat_arms<'a>(
+/// guards, `As` bindings, and `Or` patterns using `Join` failure continuations. `on_fail` runs
+/// when no arm matches.
+pub fn compile_pat_arms_or<'a>(
     sv: &str,
     mut arms: Vec<PatArm<'a>>,
+    on_fail: FrontendExpr,
     env: &BTreeMap<String, String>,
     scope: &BTreeSet<String>,
     fresh: &mut Fresh,
 ) -> FrontendExpr {
     if arms.is_empty() {
-        return int(0);
+        return on_fail;
     }
     let (pat, guard_opt, body_fn) = arms.remove(0);
 
@@ -340,7 +351,7 @@ pub fn compile_pat_arms<'a>(
 
     let fail_j = fresh.fresh("_mfj");
     let fail_j_c = fail_j.clone();
-    let fail_body = compile_pat_arms(sv, arms, env, scope, fresh);
+    let fail_body = compile_pat_arms_or(sv, arms, on_fail, env, scope, fresh);
     let on_fail = jump_expr(&fail_j, Vec::new());
 
     let check = compile_single_pat(
@@ -362,6 +373,18 @@ pub fn compile_pat_arms<'a>(
     );
 
     join_expr(&fail_j, Vec::new(), fail_body, check)
+}
+
+/// [`compile_pat_arms_or`] with the value `0` when no arm matches: for the languages whose
+/// failures ADR 0308 does not raise yet.
+pub fn compile_pat_arms<'a>(
+    sv: &str,
+    arms: Vec<PatArm<'a>>,
+    env: &BTreeMap<String, String>,
+    scope: &BTreeSet<String>,
+    fresh: &mut Fresh,
+) -> FrontendExpr {
+    compile_pat_arms_or(sv, arms, int(0), env, scope, fresh)
 }
 
 #[allow(clippy::type_complexity)]
@@ -433,6 +456,12 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Float(x) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Unsupported(text) => unsupported(fresh, text),
         Pat::Bytes(bytes) => {
             let text = str_of_bytes(bytes.clone(), fresh);
             if_else(
@@ -440,6 +469,31 @@ fn compile_single_pat<'a>(
                 cont(env.clone(), scope.clone(), fresh),
                 on_fail.clone(),
             )
+        }
+        Pat::Array(items) => {
+            let binds: Vec<String> = items.iter().map(|_| fresh.fresh("_item")).collect();
+            let mut s2 = scope.clone();
+            s2.extend(binds.iter().cloned());
+            let body = chain_field_pats(&binds, items, env, &s2, fresh, on_fail, cont);
+            let body = binds
+                .into_iter()
+                .enumerate()
+                .rev()
+                .fold(body, |body, (i, item)| {
+                    let index = int(i as i64);
+                    let_in(item, prim(PrimOp::ArrayGet, vec![var(sv), index]), body)
+                });
+            let length = prim(PrimOp::ArrayLen, vec![var(sv)]);
+            if_else(
+                prim(PrimOp::Eq, vec![length, int(items.len() as i64)]),
+                body,
+                on_fail.clone(),
+            )
+        }
+        Pat::And(p1, p2) => {
+            let values = [sv.to_owned(), sv.to_owned()];
+            let pats = [(**p1).clone(), (**p2).clone()];
+            chain_field_pats(&values, &pats, env, scope, fresh, on_fail, cont)
         }
         Pat::Ref(inner) => {
             let v = fresh.fresh("_rv");
@@ -575,10 +629,14 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             }
             collect_pat_names(inner, out);
         }
-        Pat::Con { args, .. } => {
+        Pat::Con { args, .. } | Pat::Array(args) => {
             for a in args {
                 collect_pat_names(a, out);
             }
+        }
+        Pat::And(a, b) => {
+            collect_pat_names(a, out);
+            collect_pat_names(b, out);
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
         Pat::Ref(a) => collect_pat_names(a, out),
@@ -588,8 +646,10 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         | Pat::IntRange(..)
         | Pat::BigInt { .. }
         | Pat::Bool(_)
+        | Pat::Float(_)
         | Pat::Str(_)
-        | Pat::Bytes(_) => {}
+        | Pat::Bytes(_)
+        | Pat::Unsupported(_) => {}
     }
 }
 

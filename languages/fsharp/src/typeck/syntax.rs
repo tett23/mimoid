@@ -1,7 +1,8 @@
 //! The parts of the CST of F# that the inference reads (ADR 0303).
 
-use super::{ARRAY, BOOL, CHAR, FLOAT, INT, STRING};
-use crate::lower::{find_first_token_kind, only_child_rule};
+use super::{ARRAY, BOOL, CHAR, STRING};
+use crate::lower::{find_first_token_kind, is_array_form, is_list_form, only_child_rule};
+use crate::number::Number;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 
@@ -42,14 +43,14 @@ pub(super) fn wrapped(n: &CstNode) -> Option<&CstNode> {
 }
 
 /// The innermost expression that `n` wraps, or `n`.
-pub(super) fn core_of(n: &CstNode) -> &CstNode {
+pub(crate) fn core_of(n: &CstNode) -> &CstNode {
     std::iter::successors(Some(n), |c| wrapped(c))
         .last()
         .unwrap_or(n)
 }
 
 /// Whether an item of a block is only an expression.
-pub(super) fn is_plain(item: &CstNode) -> bool {
+pub(crate) fn is_plain(item: &CstNode) -> bool {
     item.child_rule("TypedExpr").is_some()
         && item.child_rule("YieldKw").is_none()
         && item.child_rule("Pattern").is_none()
@@ -86,14 +87,15 @@ pub(super) fn is_value(n: &CstNode) -> bool {
     }
 }
 
-/// Whether the items of a comprehension yield values with `yield` or `->`.
-pub(super) fn yields(n: &CstNode) -> bool {
+/// Whether the items of a comprehension yield values with `yield` or `->`. The items next to
+/// `yield!` may be values.
+pub(crate) fn yields(n: &CstNode) -> bool {
     match n.kind.as_str() {
-        "YieldKw" => true,
+        "YieldKw" => n.collect_text().trim() == "yield",
         "ForBody" if n.has_token("->") => true,
         // A nested comprehension or a function has its own `yield`.
         "BraceBody" => false,
-        "AtomCore" if n.has_token("[") || n.has_token("[|") => false,
+        "AtomCore" if is_list_form(n) || is_array_form(n) => false,
         _ => n.children.iter().any(yields),
     }
 }
@@ -115,39 +117,9 @@ pub(super) fn constant(text: &str) -> Ty {
     if t == "true" || t == "false" {
         return Ty::con(BOOL);
     }
-    let lower = t.to_ascii_lowercase();
-    let radix = lower.starts_with("0x") || lower.starts_with("0o") || lower.starts_with("0b");
-    let suffix = if lower.starts_with("0x") {
-        // The hexadecimal digits hide the suffixes that are digits, too.
-        t.trim_start_matches(|c: char| c.is_ascii_hexdigit() || c == 'x' || c == 'X' || c == '_')
-    } else {
-        t.trim_start_matches(|c: char| {
-            c.is_ascii_digit() || "._+-".contains(c) || (radix && "oObBx".contains(c))
-        })
-    };
-    let suffix = if radix {
-        suffix
-    } else {
-        suffix
-            .trim_start_matches(['e', 'E'])
-            .trim_start_matches(|c: char| c.is_ascii_digit() || "_+-".contains(c))
-    };
-    let real = !radix && (lower.contains('.') || lower.contains('e'));
-    match suffix {
-        "" if real => Ty::con(FLOAT),
-        "" | "l" => Ty::con(INT),
-        "f" | "F" | "lf" | "LF" => Ty::con(FLOAT),
-        "L" => Ty::con("int64"),
-        "y" => Ty::con("sbyte"),
-        "uy" => Ty::con("byte"),
-        "s" => Ty::con("int16"),
-        "us" => Ty::con("uint16"),
-        "u" | "ul" => Ty::con("uint32"),
-        "UL" | "uL" => Ty::con("uint64"),
-        "n" => Ty::con("nativeint"),
-        "un" => Ty::con("unativeint"),
-        _ => Ty::Undetermined,
-    }
+    Number::parse(t)
+        .and_then(|n| n.type_name())
+        .map_or(Ty::Undetermined, Ty::con)
 }
 
 /// The text of the string literal that `n` is, with its quotes.
@@ -197,7 +169,7 @@ mod tests {
             ("1.", "float"),
             ("1e5", "float"),
             ("1.5e-3", "float"),
-            ("1.5f", "float"),
+            ("1.5f", "float32"),
             ("1L", "int64"),
             ("1uy", "byte"),
             ("0x1FL", "int64"),

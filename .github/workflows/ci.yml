@@ -43,6 +43,8 @@ jobs:
           sh scripts/test-lang-libs.sh
           sh scripts/test-adr0151.sh
           sh scripts/test-peg-hs-check.sh
+          sh scripts/ci/check-frontend-defaults.sh
+          sh scripts/ci/check-frontend-fallbacks.sh
       - name: Determine whether Rust build and tests are needed
         id: decide
         shell: bash

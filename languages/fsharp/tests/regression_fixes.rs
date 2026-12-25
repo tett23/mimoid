@@ -107,3 +107,82 @@ let main argv =
     let mods = compile_all(&[("Main.fs", src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "6\n");
 }
+
+#[test]
+fn a_local_function_may_apply_itself_to_some_of_its_arguments() {
+    let src = "\
+module Main
+let f d =
+    let rec aux i u = if i >= d then u else (let g = aux (i + 1) in g (u + i))
+    aux 0
+
+[<EntryPoint>]
+let main argv =
+    printfn \"%d\" (f 4 10)
+    0
+";
+    let mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "16\n");
+}
+
+/// `precedence.txt` is what .NET SDK 8.0.428 prints for the program.
+#[test]
+fn operators_have_the_precedence_of_the_specification() {
+    let mods = compile_all(&[("Main.fs", include_str!("precedence.fs"))]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, include_str!("precedence.txt"));
+}
+
+#[test]
+fn records_of_other_files_are_made_and_read() {
+    let shapes = "module Shapes
+
+type Named = { Name: string; Size: int }
+type Secret = private { Key: int }
+let origin = { Name = \"o\"; Size = 7 }
+
+module Inner =
+  type Point = { X: int; Y: int }
+  type Vector = { Y: int; X: int }
+";
+    let main = "module Main
+open Shapes
+
+type Local = { Size: int }
+
+[<EntryPoint>]
+let main _ =
+  let s = { Size = 15; Name = \"a\" }
+  printfn \"%s %d\" s.Name s.Size
+  printfn \"%s %d\" origin.Name origin.Size
+  let l = { Size = 3 }
+  printfn \"%d\" l.Size
+  let p = { Inner.X = 1; Inner.Y = 2 }
+  printfn \"%d %d\" p.X p.Y
+  let q = { Inner.Point.X = 3; Inner.Point.Y = 4 }
+  printfn \"%d %d\" q.X q.Y
+  let t = { Shapes.Named.Name = \"b\"; Size = 5 }
+  printfn \"%s %d\" t.Name t.Size
+  0
+";
+    let expected = "a 15\no 7\n3\n1 2\n3 4\nb 5\n";
+    let mods = compile_all(&[("Main.fs", main), ("Shapes.fs", shapes)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+#[test]
+fn a_private_record_of_another_file_is_not_made() {
+    let shapes = "module Shapes
+
+type Secret = private { Key: int }
+";
+    let main = "module Main
+open Shapes
+
+[<EntryPoint>]
+let main _ =
+  let s = { Key = 1 }
+  0
+";
+    let error = compile_all(&[("Main.fs", main), ("Shapes.fs", shapes)]).expect_err("private");
+    assert_eq!(error, "Main.fs:6:11: unresolved name `Key`");
+}

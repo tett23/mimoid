@@ -211,7 +211,10 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
     // 15: App
     exprs.push(FrontendExpr::App {
         func: "helper".to_owned(),
-        args: vec![FrontendExpr::IntLit(5)],
+        args: vec![
+            FrontendExpr::IntLit(5),
+            FrontendExpr::StrLit(repeated_str.clone()),
+        ],
         is_tail: true,
     });
     // 16: BuiltinCall

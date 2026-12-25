@@ -1,5 +1,6 @@
 //! CST -> `FrontendCoreModule` lowering for OCaml 5 via `libpeghs` (`OCaml.hpeg`).
 
+use crate::compare;
 use crate::exit;
 use crate::externs;
 use crate::files;
@@ -11,7 +12,7 @@ use mimoid::frontend_ir::{
     FrontendHandler, FrontendRecBinding, HandlerKind, PrimOp,
 };
 use mimoid_lang_common::ast_kit::{
-    FieldPat, FieldRef, Pat, PatArm, collect_free_vars, compile_pat_arms, read_field,
+    FieldPat, FieldRef, Pat, PatArm, collect_free_vars, compile_pat_arms_or, read_field,
     resolve_group_captures,
 };
 use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
@@ -28,7 +29,7 @@ use mimoid_lang_common::names::{
     generated_symbol, qualified_symbol,
 };
 use mimoid_lang_common::peghs::{
-    CstNode, PeghsGrammar, unknown_module, unresolved_name, unsupported_declaration,
+    CstNode, PeghsGrammar, Pos, unknown_module, unresolved_name, unsupported_declaration,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,11 +279,12 @@ fn extern_fn(
     simple_fn(sym, true, params, body)
 }
 
-/// Defines a function that calls `f` with the name in each `App` and `Closure` of an expression.
-macro_rules! ref_walker {
-    ($name:ident, $expr:ty, $sym:ty, $iter:ident) => {
-        pub(crate) fn $name(e: $expr, f: &mut dyn FnMut($sym)) {
+/// Defines a function that calls `f` with an expression, then with each expression in it.
+macro_rules! expr_walker {
+    ($name:ident, $expr:ty, $iter:ident) => {
+        pub(crate) fn $name(e: $expr, f: &mut dyn FnMut($expr)) {
             use FrontendExpr as E;
+            f(e);
             match e {
                 E::Var(_)
                 | E::IntLit(_)
@@ -315,15 +317,9 @@ macro_rules! ref_walker {
                 | E::MakeCon { fields: args, .. }
                 | E::BuiltinCall { args, .. }
                 | E::HostCall { args, .. }
+                | E::App { args, .. }
+                | E::Closure { captures: args, .. }
                 | E::Perform { args, .. } => args.$iter().for_each(|a| $name(a, f)),
-                E::App { func, args, .. } => {
-                    f(func);
-                    args.$iter().for_each(|a| $name(a, f));
-                }
-                E::Closure { func, captures } => {
-                    f(func);
-                    captures.$iter().for_each(|a| $name(a, f));
-                }
                 E::CallClosure { closure, args, .. } => {
                     $name(closure, f);
                     args.$iter().for_each(|a| $name(a, f));
@@ -382,8 +378,26 @@ macro_rules! ref_walker {
         }
     };
 }
-ref_walker!(for_each_ref, &FrontendExpr, &String, iter);
-ref_walker!(for_each_ref_mut, &mut FrontendExpr, &mut String, iter_mut);
+expr_walker!(for_each_expr, &FrontendExpr, iter);
+expr_walker!(for_each_expr_mut, &mut FrontendExpr, iter_mut);
+
+/// Calls `f` with the name in each `App` and `Closure` of `e`.
+pub(crate) fn for_each_ref(e: &FrontendExpr, f: &mut dyn FnMut(&String)) {
+    for_each_expr(e, &mut |e| {
+        if let FrontendExpr::App { func, .. } | FrontendExpr::Closure { func, .. } = e {
+            f(func);
+        }
+    });
+}
+
+/// [`for_each_ref`], to change the names.
+pub(crate) fn for_each_ref_mut(e: &mut FrontendExpr, f: &mut dyn FnMut(&mut String)) {
+    for_each_expr_mut(e, &mut |e| {
+        if let FrontendExpr::App { func, .. } | FrontendExpr::Closure { func, .. } = e {
+            f(func);
+        }
+    });
+}
 
 /// The functions and values each `App` and `Closure` of `e` names.
 fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
@@ -484,6 +498,24 @@ fn lib_contexts(
         child.own_externs = BTreeMap::new();
         lib_contexts(file, &inner, body, child, ctxs, index);
     }
+}
+
+/// The constructors of each type of the library module `index`, in the order written (ADR 0286).
+pub(crate) fn library_types(index: usize) -> Result<Vec<String>, String> {
+    fn walk(path: &ModulePath, st: Option<&CstNode>, at: usize, out: &mut Vec<String>) {
+        let items = flat_items(st);
+        let mut ctx = LowerCtx::new(path.clone(), at, Rc::default());
+        ctx.register_items(&items);
+        out.extend(ctx.ctor_order.take().iter().map(|ctors| ctors.join(" ")));
+        for (name, body) in nested_structs(&items) {
+            walk(&path.child(&name), body, at, out);
+        }
+    }
+    let m = stdlib::module(index)?;
+    let (st, at) = (m.cst.child_rule("Structure"), stdlib::input_index(m.index));
+    let mut out = Vec::new();
+    walk(&m.path, st, at, &mut out);
+    Ok(out)
 }
 
 /// Add the library code the lowered inputs reach (ADR 0064): each definition of an embedded
@@ -600,6 +632,7 @@ pub fn compile_library(
     mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     let mut mods = add_library(csts, env, mods)?;
+    compare::add_functions(&mut mods)?;
     files::add_init(sources, &mut mods)?;
     Ok(mods)
 }
@@ -1119,6 +1152,7 @@ pub fn compile_source_text(
     ctx.lib_externs = Rc::new(lib_meta_extern_map(&lib));
     ctx.latin1 = src.encoding == SourceEncoding::Latin1;
     ctx.file = src.path.display().to_string();
+    ctx.source = Rc::from(src.text.as_str());
     gate::unsupported_forms(cst, &mut |form, node| ctx.unknown_form(form, node));
     let known = ctx.forms.borrow().is_empty();
     let lowered = ctx.lower_implementation(cst);
@@ -1425,7 +1459,19 @@ pub(crate) fn flat_items(st: Option<&CstNode>) -> Vec<&CstNode> {
     try_flat_items(st).unwrap_or_default()
 }
 
-type PatParamBindings = (Vec<String>, Vec<(String, Pat)>);
+type PatParamBindings = (Vec<String>, Vec<PatParam>);
+
+/// A parameter whose pattern is not a name: the variable, the pattern, and what runs when the
+/// argument does not match.
+type PatParam = (String, Pat, FrontendExpr);
+
+/// What runs when no case matches (ADR 0308).
+enum Unmatched {
+    /// The failure of a `match` or a `function`.
+    Fail(FrontendExpr),
+    /// The cases are those of a handler: the exception goes on.
+    Raise,
+}
 
 /// Unwrap `ModuleBindingBody` (no functor args), `IncludeStmt`, `OpenDecl`, `ModuleExpr`,
 /// `ModuleExprApp`, and `ParenModuleExpr` (stripping `: ModuleType` and attributes) into
@@ -1668,7 +1714,7 @@ enum Binding {
 #[derive(Default)]
 struct LocalFnHead {
     pvars: Vec<String>,
-    pat_params: Vec<(String, Pat)>,
+    pat_params: Vec<PatParam>,
     /// The argument that the cases of `function` match.
     match_arg: Option<String>,
     env: BTreeMap<String, Binding>,
@@ -1800,10 +1846,17 @@ struct LowerCtx {
     local_mod_vars: BTreeMap<String, String>,
     /// Top-level string / `format_of_string` constants: symbol -> literal value (ADR 0114).
     const_strs: BTreeMap<String, String>,
-    /// The name of the file, for `Assert_failure`.
+    /// The name of the file, for `Assert_failure` and `Match_failure`.
     file: String,
+    /// The text of the file, empty when it is not known.
+    source: Rc<str>,
+    /// The offset of an expression in parentheses, and the start of the outermost ones.
+    parens: Option<(usize, Pos)>,
     /// The forms of the file that are not known, one set for all copies.
     forms: Rc<RefCell<FormErrors>>,
+    /// The constructors of each type that is not an exception, in the order written, one list
+    /// for all copies (ADR 0286).
+    ctor_order: Rc<RefCell<Vec<Vec<String>>>>,
 }
 
 /// One step of the top level of a file (ADR 0285).
@@ -1943,8 +1996,39 @@ impl LowerCtx {
             local_mod_vars: BTreeMap::new(),
             const_strs: BTreeMap::new(),
             file: String::new(),
+            source: Rc::from(""),
+            parens: None,
             forms: Rc::default(),
+            ctor_order: Rc::default(),
         }
+    }
+
+    /// `raise (<exception> (file, line, column))`. The column is in bytes, from 0.
+    fn raise_at(&mut self, exception: &str, at: Pos) -> FrontendExpr {
+        let chars = at.column.saturating_sub(1);
+        let line = self.source.lines().nth(at.line.saturating_sub(1));
+        let column = match line {
+            // Latin-1 has one byte for each character.
+            Some(line) if !self.latin1 => line.chars().take(chars).map(char::len_utf8).sum(),
+            _ => chars,
+        };
+        let at = vec![str_lit(&self.file), int(at.line as i64), int(column as i64)];
+        let at = make_con(TAG_TUPLE3, "_Tuple3", at);
+        let (sym, tag, _) = externs::predef_exception(exception).unwrap();
+        self.ctors.register_fixed(sym.clone(), tag, 1);
+        throw_expr(make_con(tag, sym, vec![at]))
+    }
+
+    /// What runs when nothing matches: `Match_failure` with the position `at` (ADR 0308).
+    fn match_failure(&mut self, at: Pos) -> FrontendExpr {
+        self.raise_at("Match_failure", at)
+    }
+
+    /// The start of the expression `node`, with the parentheses around it.
+    fn start_of(&self, node: &CstNode) -> Pos {
+        self.parens
+            .filter(|(inner, _)| *inner == node.span.start.offset)
+            .map_or(node.span.start, |(_, outer)| outer)
     }
 
     /// Report a form that this lowering does not know (ADR 0277). The embedded standard library
@@ -2237,7 +2321,18 @@ impl LowerCtx {
             .push(simple_fn(self.gen_sym(files::FILE_INIT), false, uses, body));
     }
 
-    fn into_module(self) -> FrontendCoreModule {
+    fn into_module(mut self) -> FrontendCoreModule {
+        let types: Vec<String> = self
+            .ctor_order
+            .take()
+            .iter()
+            .map(|ctors| ctors.join(" "))
+            .collect();
+        if !types.is_empty() {
+            // A space keeps the name apart from every name of a program.
+            let name = format!("{} {}", self.gen_sym(""), compare::CTOR_ORDER);
+            self.funcs.push(simple_fn(name, false, types, int(0)));
+        }
         let mut m = make_module("ocaml", self.ctors, self.funcs);
         m.cafs = self
             .cafs
@@ -2792,11 +2887,15 @@ impl LowerCtx {
             let manifest = netk
                 .child_rule("CoreType")
                 .and_then(|ct| self.manifest_module(&ct.collect_text()));
+            let mut order = Vec::new();
             for cd in cds.child_rules("ConstructorDecl") {
-                match &manifest {
+                order.extend(match &manifest {
                     Some(m) => self.register_manifest_ctor(m, cd),
                     None => self.register_constructor_decl(cd),
-                }
+                });
+            }
+            if !order.is_empty() {
+                self.ctor_order.borrow_mut().push(order);
             }
         } else if let Some(lds) = netk.child_rule("LabelDecls") {
             // A value of `ref` is a cell.
@@ -3056,28 +3155,26 @@ impl LowerCtx {
     }
 
     /// A constructor that a manifest type exports again: the constructor of `module`.
-    fn register_manifest_ctor(&mut self, module: &ModulePath, cd: &CstNode) {
-        let Some(ci) = cd.child_rule("ConstrIdent") else {
-            return;
-        };
-        let cname = ci.collect_text().trim().to_owned();
+    fn register_manifest_ctor(&mut self, module: &ModulePath, cd: &CstNode) -> Option<String> {
+        let cname = cd.child_rule("ConstrIdent")?.collect_text();
+        let cname = cname.trim().to_owned();
         if is_predefined_ctor(&cname) {
-            return;
+            return None;
         }
         let sym = qualified_symbol(module, &cname);
         let arity = constructor_decl_arity(cd);
         let tag = mimoid_lang_common::ir::ctor_hash(&sym);
         self.ctors.register_fixed(sym.clone(), tag, arity);
-        self.known_ctors.insert(cname, (sym, tag, arity));
+        self.known_ctors.insert(cname, (sym.clone(), tag, arity));
+        Some(sym)
     }
 
-    fn register_constructor_decl(&mut self, cd: &CstNode) {
-        let Some(ci) = cd.child_rule("ConstrIdent") else {
-            return;
-        };
-        let cname = ci.collect_text().trim().to_owned();
+    /// Register a constructor that this module declares, and return its symbol.
+    fn register_constructor_decl(&mut self, cd: &CstNode) -> Option<String> {
+        let cname = cd.child_rule("ConstrIdent")?.collect_text();
+        let cname = cname.trim().to_owned();
         if is_predefined_ctor(&cname) {
-            return;
+            return None;
         }
         let arity = constructor_decl_arity(cd);
         if let Some(lds) = cd
@@ -3088,7 +3185,9 @@ impl LowerCtx {
             let ctor = self.top_sym(&format!("{RECORD_CTOR}{cname}"));
             self.register_record_fields(ctor, lds, cd.span.start.offset);
         }
+        let sym = self.top_sym(&cname);
         self.register_ctor(cname, arity);
+        Some(sym)
     }
 
     /// Register a constructor of this module under its qualified symbol; the tag is the
@@ -3481,12 +3580,12 @@ impl LowerCtx {
             Some(fp) => self.bind_fun_params(fp, &mut env, &mut scope)?,
             None => (Vec::new(), Vec::new()),
         };
-        if let Some(mc) = extract_function_match_cases(sb) {
+        if let Some((mc, at)) = extract_function_match_cases(sb) {
             let arg_v = self.fresh.fresh("_farg");
             scope.insert(arg_v.clone());
             pnames.push(arg_v.clone());
             let body = self.wrap_param_patterns(&pat_params, &env, &scope, |s, e2, s2| {
-                s.lower_match_cases(&arg_v, mc, e2, s2)
+                s.lower_match_cases(&arg_v, mc, at, e2, s2)
                     .map(TypedExpr::scalar)
             });
             self.local_mod_vars = saved_mod_vars;
@@ -3563,11 +3662,7 @@ impl LowerCtx {
             self.push_effect(rhs.expr);
             return Ok(());
         }
-        let pat = if pat_n.kind == "Pattern" {
-            self.lower_pattern(pat_n)?
-        } else {
-            self.lower_simple_pattern(pat_n)?
-        };
+        let pat = self.lower_binding_pattern(pat_n)?;
         let names = pattern_names(pat_n);
         let found = self.tuple_of(names.iter().map(|(name, _)| var(name)).collect());
         let sv = self.fresh.fresh("_lp");
@@ -3591,7 +3686,9 @@ impl LowerCtx {
             }),
         );
         let scope = BTreeSet::from([sv.clone()]);
-        let body = compile_pat_arms(&sv, vec![arm], &BTreeMap::new(), &scope, &mut self.fresh);
+        let fail = self.match_failure(pattern_start(pat_n));
+        let empty = BTreeMap::new();
+        let body = compile_pat_arms_or(&sv, vec![arm], fail, &empty, &scope, &mut self.fresh);
         let body = let_in(sv, rhs.expr, body);
         if names.is_empty() {
             self.push_effect(body);
@@ -3600,6 +3697,15 @@ impl LowerCtx {
             self.push_values_from(syms, body);
         }
         Ok(())
+    }
+
+    /// The pattern on the left side of a `let`.
+    fn lower_binding_pattern(&mut self, node: &CstNode) -> Result<Pat, String> {
+        if node.kind == "Pattern" {
+            self.lower_pattern(node)
+        } else {
+            self.lower_simple_pattern(node)
+        }
     }
 
     /// `e` alone, or the tuple of several.
@@ -3744,10 +3850,9 @@ impl LowerCtx {
                     let args = [arr, idx, rhs].map(TypedExpr::scalar).to_vec();
                     return self.lower_ocaml_call(node, &path, &[], args, env, scope);
                 }
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArraySet,
-                    vec![arr, idx, rhs],
-                )));
+                return Ok(TypedExpr::scalar(
+                    self.checked_access("%array_safe_set", vec![arr, idx, rhs]),
+                ));
             }
             if let Some(sd) = se.child_rule("SimpleDot")
                 && let Some(base_sd) = sd.child_rule("SimpleDot")
@@ -3886,23 +3991,20 @@ impl LowerCtx {
             {
                 return self.lower_operator_call(op, lhs, rhs, env, scope);
             }
-            let is_f = lhs.is_float || rhs.is_float;
-            let prim_op = match (op_txt, is_f) {
-                ("=", true) | ("==", true) => PrimOp::FEq,
-                ("<>", true) | ("!=", true) => PrimOp::FNe,
-                ("<", true) => PrimOp::FLt,
-                ("<=", true) => PrimOp::FLe,
-                (">", true) => PrimOp::FGt,
-                (">=", true) => PrimOp::FGe,
-                ("=", false) | ("==", false) => PrimOp::Eq,
-                ("<>", false) | ("!=", false) => PrimOp::Ne,
-                ("<", false) => PrimOp::Lt,
-                ("<=", false) => PrimOp::Le,
-                (">", false) => PrimOp::Gt,
-                (">=", false) => PrimOp::Ge,
-                _ => PrimOp::Eq,
+            let float_op = match op_txt {
+                "=" | "==" => PrimOp::FEq,
+                "<>" | "!=" => PrimOp::FNe,
+                "<" => PrimOp::FLt,
+                "<=" => PrimOp::FLe,
+                ">" => PrimOp::FGt,
+                _ => PrimOp::FGe,
             };
-            return Ok(TypedExpr::scalar(prim(prim_op, vec![lhs.expr, rhs.expr])));
+            return Ok(TypedExpr::scalar(match op_txt {
+                _ if lhs.is_float || rhs.is_float => prim(float_op, vec![lhs.expr, rhs.expr]),
+                "==" => compare::same(lhs.expr, rhs.expr),
+                "!=" => compare::not_same(lhs.expr, rhs.expr),
+                _ => compare::operator(&mut self.fresh, op_txt, lhs.expr, rhs.expr),
+            }));
         }
         Ok(rhs)
     }
@@ -4220,22 +4322,8 @@ impl LowerCtx {
                 && let Some(se) = node.child_rule("SimpleExpr")
             {
                 let cond = self.lower_simple_expr(se, env, scope)?.expr;
-                let at = make_con(
-                    TAG_TUPLE3,
-                    "_Tuple3",
-                    vec![
-                        str_lit(&self.file),
-                        int(node.span.start.line as i64),
-                        int(node.span.start.column as i64 - 1),
-                    ],
-                );
-                let (sym, tag, _) = externs::predef_exception("Assert_failure").unwrap();
-                self.ctors.register_fixed(sym.clone(), tag, 1);
-                return Ok(TypedExpr::scalar(if_else(
-                    cond,
-                    unit(),
-                    throw_expr(make_con(tag, sym, vec![at])),
-                )));
+                let fail = self.raise_at("Assert_failure", node.span.start);
+                return Ok(TypedExpr::scalar(if_else(cond, unit(), fail)));
             }
             if let Some(se) = node.child_rule("SimpleExpr") {
                 return self.lower_simple_expr(se, env, scope);
@@ -4898,7 +4986,7 @@ impl LowerCtx {
             let av = self.fresh.fresh("_farg");
             let mut s2 = scope.clone();
             s2.insert(av.clone());
-            let body = self.lower_match_cases(&av, mc, env, &s2)?;
+            let body = self.lower_match_cases(&av, mc, oe.span.start, env, &s2)?;
             return Ok(TypedExpr::scalar(self.lift_closure(vec![av], body, scope)));
         }
         if oe.has_token("fun")
@@ -4922,7 +5010,8 @@ impl LowerCtx {
                 scope2.insert(av.clone());
                 pvars.push(av.clone());
                 self.wrap_param_patterns(&pat_params, &env2, &scope2, |s, e3, s3| {
-                    s.lower_match_cases(&av, mc, e3, s3).map(TypedExpr::scalar)
+                    s.lower_match_cases(&av, mc, fb.span.start, e3, s3)
+                        .map(TypedExpr::scalar)
                 })
                 .map(|t| t.expr)
             } else {
@@ -4936,6 +5025,7 @@ impl LowerCtx {
             && let Some(se) = oe.child_rule("SeqExpr")
             && let Some(mc) = oe.child_rule("MatchCases")
         {
+            let at = self.start_of(oe);
             let scrut = self.lower_seq_expr(se, env, scope)?.expr;
             let sv = self.fresh.fresh("_m");
             let mut s2 = scope.clone();
@@ -4955,9 +5045,9 @@ impl LowerCtx {
                 let t = self.fresh.fresh("_t");
                 let ok = self.ctors.get_or_register("_Returned", 1);
                 let ng = self.ctors.get_or_register("_Raised", 1);
-                let on_value = self.lower_cases(&sv, values, None, env, &s2)?;
-                let again = Some(throw_expr(var(&ex)));
-                let on_exn = self.lower_cases(&ex, exns, again, env, &s2)?;
+                let fail = Unmatched::Fail(self.match_failure(at));
+                let on_value = self.lower_cases(&sv, values, fail, env, &s2)?;
+                let on_exn = self.lower_cases(&ex, exns, Unmatched::Raise, env, &s2)?;
                 let run = try_catch(
                     let_in(&t, scrut, make_con(ok, "_Returned", vec![var(&t)])),
                     &ex,
@@ -4979,7 +5069,7 @@ impl LowerCtx {
                     case_expr(var(&r), alts, None),
                 )));
             }
-            let body = self.lower_match_cases(&sv, mc, env, &s2)?;
+            let body = self.lower_match_cases(&sv, mc, at, env, &s2)?;
             return Ok(TypedExpr::scalar(let_in(sv, scrut, body)));
         }
         if oe.has_token("try")
@@ -4990,8 +5080,7 @@ impl LowerCtx {
             let ex_v = self.fresh.fresh("_ex");
             let mut s2 = scope.clone();
             s2.insert(ex_v.clone());
-            let again = Some(throw_expr(var(&ex_v)));
-            let handler_e = self.lower_cases(&ex_v, whole_cases(mc), again, env, &s2)?;
+            let handler_e = self.lower_cases(&ex_v, whole_cases(mc), Unmatched::Raise, env, &s2)?;
             return Ok(TypedExpr {
                 expr: try_catch(try_t.expr, ex_v, handler_e),
                 is_float: try_t.is_float,
@@ -5209,6 +5298,17 @@ impl LowerCtx {
                 bodies.push(b);
             }
         }
+        // OCaml reads `let p = e in b` as `match e with p -> b` when `p` has a constructor.
+        let has_attributes = lbn
+            .child_rules("Attrs")
+            .into_iter()
+            .chain(lbn.child_rules("PostAttrs"))
+            .any(|a| !a.children.is_empty());
+        let as_match = (!is_rec && bodies.len() == 1 && !has_attributes)
+            .then(|| binding_pattern(bodies[0]))
+            .flatten()
+            .filter(|p| has_constructor(p))
+            .map(|_| self.start_of(lbn));
         let mut env_after = env.clone();
         let mut scope_after = scope.clone();
 
@@ -5316,15 +5416,17 @@ impl LowerCtx {
                 }
                 head.mod_vars = self.local_mod_vars.clone();
                 let first_inner = self.funcs.len();
+                let etas = self.eta_cache.clone();
                 let body = self.lower_local_fn_body(sb, &head)?;
                 let inner_funcs = self.funcs.split_off(first_inner);
+                let etas = std::mem::replace(&mut self.eta_cache, etas);
                 self.local_mod_vars = saved_mod_vars;
                 let bound: BTreeSet<String> = head.pvars.iter().cloned().collect();
                 let mut fvs = BTreeSet::new();
                 collect_free_vars(&body, &bound, &mut fvs);
                 fvs.retain(|v| scope_after.contains(v) || markers.contains(v));
                 free.push(fvs);
-                first_pass.push((head, body, inner_funcs));
+                first_pass.push((head, body, inner_funcs, etas));
             }
             let group_caps = resolve_group_captures(&markers, &free);
             for (k, (raw, _, sym, _)) in group.iter().enumerate() {
@@ -5345,12 +5447,14 @@ impl LowerCtx {
                     }
                 }
             }
-            for (k, (head, first_body, inner_funcs)) in first_pass.into_iter().enumerate() {
+            for (k, (head, first_body, inner_funcs, etas)) in first_pass.into_iter().enumerate() {
                 let (_, sb, sym, _) = &group[k];
                 let relower =
                     !group_caps[k].is_empty() || free[k].iter().any(|v| markers.contains(v));
-                if alone || !relower {
+                // The functions of the first pass call this one without its captures.
+                if !relower {
                     self.funcs.extend(inner_funcs);
+                    self.eta_cache.extend(etas);
                 }
                 let body = if relower {
                     let saved_mod_vars =
@@ -5391,8 +5495,10 @@ impl LowerCtx {
                 self.lower_seq_expr(body_seq, &env_after, &scope_after)?
             } else {
                 let (b0, rhs0) = extra_pat_defs.remove(0);
-                if let Some(pat_n) = b0.child_rule("Pattern") {
-                    self.lower_pat_let_binding(pat_n, rhs0, body_seq, &env_after, &scope_after)?
+                if let Some(pat_n) = binding_pattern(b0) {
+                    let at = pattern_start(pat_n);
+                    let pats = [(pat_n, rhs0, at)];
+                    self.lower_pat_let_chain(&pats, body_seq, &env_after, &scope_after)?
                 } else {
                     self.lower_seq_expr(body_seq, &env_after, &scope_after)?
                 }
@@ -5405,10 +5511,11 @@ impl LowerCtx {
 
         if !non_rec_vals.is_empty() {
             let mut simple_wraps: Vec<(String, FrontendExpr)> = Vec::new();
-            let mut pat_bindings: Vec<(&CstNode, TypedExpr)> = Vec::new();
+            let mut pat_bindings: Vec<(&CstNode, TypedExpr, Pos)> = Vec::new();
             for (raw_opt, b, rhs) in non_rec_vals {
-                if let Some(pat_n) = b.child_rule("Pattern") {
-                    pat_bindings.push((pat_n, rhs));
+                if let Some(pat_n) = binding_pattern(b) {
+                    let at = as_match.unwrap_or_else(|| pattern_start(pat_n));
+                    pat_bindings.push((pat_n, rhs, at));
                 } else if let Some(raw) = raw_opt {
                     let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
                     env_after.insert(
@@ -5440,20 +5547,11 @@ impl LowerCtx {
         self.lower_seq_expr(body_seq, &env_after, &scope_after)
     }
 
-    fn lower_pat_let_binding(
-        &mut self,
-        pat_n: &CstNode,
-        rhs: TypedExpr,
-        body_seq: &CstNode,
-        env_after: &BTreeMap<String, Binding>,
-        scope_after: &BTreeSet<String>,
-    ) -> Result<TypedExpr, String> {
-        self.lower_pat_let_chain(&[(pat_n, rhs)], body_seq, env_after, scope_after)
-    }
-
+    /// Bind the patterns `pats` to their values, in the order written. The positions are those of
+    /// the failures.
     fn lower_pat_let_chain(
         &mut self,
-        pats: &[(&CstNode, TypedExpr)],
+        pats: &[(&CstNode, TypedExpr, Pos)],
         body_seq: &CstNode,
         env_after: &BTreeMap<String, Binding>,
         scope_after: &BTreeSet<String>,
@@ -5461,9 +5559,10 @@ impl LowerCtx {
         if pats.is_empty() {
             return self.lower_seq_expr(body_seq, env_after, scope_after);
         }
-        let (pat_n, rhs) = &pats[0];
+        let (pat_n, rhs, at) = &pats[0];
         let rest = &pats[1..];
-        let pat = self.lower_pattern(pat_n)?;
+        let pat = self.lower_binding_pattern(pat_n)?;
+        let fail = self.match_failure(*at);
         let sv = self.fresh.fresh("_lp");
         let mut next_scope = scope_after.clone();
         next_scope.insert(sv.clone());
@@ -5506,7 +5605,8 @@ impl LowerCtx {
             };
         let arm: PatArm<'_> = (pat, None, Box::new(body_fn));
         let empty = BTreeMap::new();
-        let compiled = compile_pat_arms(&sv, vec![arm], &empty, &next_scope, &mut self.fresh);
+        let compiled =
+            compile_pat_arms_or(&sv, vec![arm], fail, &empty, &next_scope, &mut self.fresh);
         self.merge_ctors(sub_ctors.into_inner());
         self.funcs.extend(sub_funcs.into_inner());
         if let Some(e) = err_slot.into_inner() {
@@ -5604,10 +5704,9 @@ impl LowerCtx {
                         let_in(&sv, base.expr, e),
                     )));
                 }
-                return Ok(TypedExpr::scalar(prim(
-                    PrimOp::ArrayGet,
-                    vec![base.expr, idx],
-                )));
+                return Ok(TypedExpr::scalar(
+                    self.checked_access("%array_safe_get", vec![base.expr, idx]),
+                ));
             }
             if let Some(ll) = sd.child_rule("LabelLongident") {
                 let label = label_path(ll);
@@ -5632,6 +5731,17 @@ impl LowerCtx {
             return self.lower_simple_atom(sa, env, scope);
         }
         Ok(self.unknown_expr("expression", sd))
+    }
+
+    /// The primitive `name` of `args`, which are computed in order before the index is checked.
+    fn checked_access(&mut self, name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+        let vars: Vec<String> = args.iter().map(|_| self.fresh.fresh("_aa")).collect();
+        let params: Vec<FrontendExpr> = vars.iter().map(var).collect();
+        let access = externs::lookup(name).expect("array primitive")(&mut self.fresh, &params);
+        vars.into_iter()
+            .zip(args)
+            .rev()
+            .fold(access, |body, (v, arg)| let_in(v, arg, body))
     }
 
     fn lower_bigarray_indices(
@@ -5846,6 +5956,11 @@ impl LowerCtx {
         }
         // (SeqExpr)
         if let Some(se) = sa.child_rule("SeqExpr") {
+            if let Some(inner) = in_parens(sa).map(|e| e.span.start.offset)
+                && self.parens.is_none_or(|(seen, _)| seen != inner)
+            {
+                self.parens = Some((inner, sa.span.start));
+            }
             return self.lower_seq_expr(se, env, scope);
         }
         // ()
@@ -6136,22 +6251,25 @@ impl LowerCtx {
         }
     }
 
+    /// The cases `mcs` of the `match` or the `function` at `at`.
     fn lower_match_cases(
         &mut self,
         sv: &str,
         mcs: &CstNode,
+        at: Pos,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
-        self.lower_cases(sv, whole_cases(mcs), None, env, scope)
+        let fail = self.match_failure(at);
+        self.lower_cases(sv, whole_cases(mcs), Unmatched::Fail(fail), env, scope)
     }
 
-    /// The arms of `cases`. `last` runs when none of them matches.
+    /// The arms of `cases`.
     fn lower_cases(
         &mut self,
         sv: &str,
         cases: Vec<Case<'_>>,
-        last: Option<FrontendExpr>,
+        unmatched: Unmatched,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
@@ -6161,11 +6279,12 @@ impl LowerCtx {
         // Constructors first registered inside an arm (e.g. from another module).
         let arm_ctors: Rc<RefCell<Vec<CtorEntry>>> = Rc::new(RefCell::new(Vec::new()));
         let mut arms: Vec<PatArm<'static>> = Vec::new();
-        if last.is_some()
+        let again = throw_expr(var(sv));
+        if matches!(unmatched, Unmatched::Raise)
             && let Some((ctor, tag, _)) = externs::predef_exception(externs::EXIT)
         {
             // No handler of the program sees `exit` (ADR 0279).
-            let again = throw_expr(var(sv));
+            let again = again.clone();
             let args = vec![Pat::Wild];
             let exit = Pat::Con { ctor, tag, args };
             arms.push((exit, None, Box::new(move |_, _, _| again)));
@@ -6298,11 +6417,12 @@ impl LowerCtx {
                 }),
             ));
         }
-        if let Some(e) = last {
-            arms.push((Pat::Wild, None, Box::new(move |_, _, _| e)));
-        }
+        let on_fail = match unmatched {
+            Unmatched::Fail(e) => e,
+            Unmatched::Raise => again,
+        };
         let empty = BTreeMap::new();
-        let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        let res = compile_pat_arms_or(sv, arms, on_fail, &empty, scope, &mut self.fresh);
         self.funcs.extend(arm_funcs.borrow_mut().drain(..));
         self.merge_ctors(arm_ctors.borrow_mut().drain(..));
         if let Some(e) = err_slot.borrow_mut().take() {
@@ -6646,7 +6766,8 @@ impl LowerCtx {
                 let pv = self.fresh.fresh("_p");
                 scope.insert(pv.clone());
                 pvars.push(pv.clone());
-                pat_params.push((pv, pat));
+                let fail = self.match_failure(p.span.start);
+                pat_params.push((pv, pat, fail));
             } else {
                 let name = direct_var.unwrap_or_else(|| param_name(spp));
                 let pv = self.fresh.fresh(&format!("_{}", clean_sym(&name)));
@@ -6675,9 +6796,9 @@ impl LowerCtx {
     ) -> Result<FrontendExpr, String> {
         self.wrap_param_patterns(&head.pat_params, &head.env, &head.scope, |s, env, scope| {
             if let Some(av) = &head.match_arg
-                && let Some(cases) = extract_function_match_cases(sb)
+                && let Some((cases, at)) = extract_function_match_cases(sb)
             {
-                s.lower_match_cases(av, cases, env, scope)
+                s.lower_match_cases(av, cases, at, env, scope)
                     .map(TypedExpr::scalar)
             } else if let Some(se) = sb
                 .child_rule("FunBody")
@@ -6694,7 +6815,7 @@ impl LowerCtx {
 
     fn wrap_param_patterns<F>(
         &mut self,
-        pats: &[(String, Pat)],
+        pats: &[PatParam],
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
         build: F,
@@ -6709,7 +6830,7 @@ impl LowerCtx {
         if pats.is_empty() {
             return build(self, env, scope);
         }
-        let (sv, pat) = (&pats[0].0, pats[0].1.clone());
+        let (sv, pat, fail) = pats[0].clone();
         let rest = &pats[1..];
         let err_slot: RefCell<Option<String>> = RefCell::new(None);
         let sub_ctors: RefCell<Vec<CtorEntry>> = RefCell::new(Vec::new());
@@ -6752,7 +6873,7 @@ impl LowerCtx {
             };
         let arm: PatArm<'_> = (pat, None, Box::new(body_fn));
         let empty = BTreeMap::new();
-        let compiled = compile_pat_arms(sv, vec![arm], &empty, scope, &mut self.fresh);
+        let compiled = compile_pat_arms_or(&sv, vec![arm], fail, &empty, scope, &mut self.fresh);
         self.merge_ctors(sub_ctors.into_inner());
         self.funcs.extend(sub_funcs.into_inner());
         if let Some(e) = err_slot.into_inner() {
@@ -6858,11 +6979,11 @@ fn let_binding_bodies(lbn: &CstNode) -> Vec<&CstNode> {
         .collect()
 }
 
-fn extract_function_match_cases(sb: &CstNode) -> Option<&CstNode> {
+fn extract_function_match_cases(sb: &CstNode) -> Option<(&CstNode, Pos)> {
     if let Some(fb) = sb.child_rule("FunBody")
         && let Some(mc) = fb.child_rule("MatchCases")
     {
-        return Some(mc);
+        return Some((mc, fb.span.start));
     }
     if let Some(se) = sb.child_rule("SeqExpr")
         && se.child_rule("SeqExpr").is_none()
@@ -6882,7 +7003,7 @@ fn extract_function_match_cases(sb: &CstNode) -> Option<&CstNode> {
         && let Some(oe) = ac.child_rule("OpenExpr")
         && oe.has_token("function")
     {
-        return oe.child_rule("MatchCases");
+        return Some((oe.child_rule("MatchCases")?, oe.span.start));
     }
     None
 }
@@ -6987,6 +7108,63 @@ fn param_name(spp: &CstNode) -> String {
     } else {
         wild()
     }
+}
+
+/// The pattern on the left side of a `let` that is not a name.
+fn binding_pattern(body: &CstNode) -> Option<&CstNode> {
+    body.child_rule("Pattern")
+        .or_else(|| body.child_rule("SimplePattern"))
+}
+
+/// Whether OCaml reads a part of the pattern `node` as a constructor, such as `Some`, `[]`, `::`
+/// and `()`.
+fn has_constructor(node: &CstNode) -> bool {
+    let is_constructor = match node.kind.as_str() {
+        "ConstrLongident" => true,
+        "ColonColon" | "LB" => true,
+        "SimplePattern" => {
+            node.child_rule("LP").is_some()
+                && node.child_rule("Pattern").is_none()
+                && !node.has_token("module")
+        }
+        "CoreType" | "Attribute" | "LabelLongident" | "ModLongident" => return false,
+        _ => false,
+    };
+    is_constructor || node.children.iter().any(has_constructor)
+}
+
+/// The only rule under `node`, when nothing but attributes stands next to it.
+fn only_rule(node: &CstNode) -> Option<&CstNode> {
+    let mut parts = node.children.iter().filter(|c| c.kind != "Attribute");
+    let only = parts.next().filter(|c| !c.is_token)?;
+    parts.next().is_none().then_some(only)
+}
+
+/// The start of the pattern `node`. OCaml leaves out the parentheses of `(p : t)`.
+fn pattern_start(node: &CstNode) -> Pos {
+    let inner = if node.kind == "SimplePattern" && node.child_rule("CoreType").is_some() {
+        node.child_rule("Pattern")
+    } else {
+        only_rule(node)
+    };
+    inner.map_or(node.span.start, pattern_start)
+}
+
+/// The expression with a keyword, such as `match`, that is all of what the parentheses or the
+/// `begin` and `end` of `atom` hold.
+fn in_parens(atom: &CstNode) -> Option<&CstNode> {
+    let has_only_parens = ["TypeConstraint", "ModLongident", "PrefixOpTok", "Bang"]
+        .iter()
+        .all(|other| atom.child_rule(other).is_none());
+    let content = atom.child_rule("SeqExpr").filter(|_| has_only_parens)?;
+    std::iter::successors(Some(content), |e| {
+        if e.kind == "SimpleAtom" {
+            e.child_rule("SeqExpr").and_then(|_| in_parens(e))
+        } else {
+            only_rule(e)
+        }
+    })
+    .find(|e| e.kind == "OpenExpr")
 }
 
 fn unwrap_simple_parens_seq(se: &CstNode) -> &CstNode {

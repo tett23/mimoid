@@ -20,13 +20,16 @@ use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, rt_println,
-    simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
+    simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol, symbol_name, symbol_part,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
+use mimoid_lang_common::peghs::{
+    CstNode, PeghsGrammar, unknown_module, unsupported_declaration, unsupported_expression,
+    unsupported_pattern,
+};
 use mimoid_lang_common::types::{Subst, Ty, unify};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,13 +141,22 @@ pub fn collect_interface(
 }
 
 pub fn compile_source(
-    _path: &Path,
+    path: &Path,
     cst: &CstNode,
     input_index: usize,
     is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
     let mut ctx = LowerCtx::new(input_index, Rc::new(env.clone()));
+    if input_index >= crate::stdlib::STDLIB_INPUT_BASE {
+        ctx.embedded = Some(path.to_string_lossy().into());
+    } else if let Some(param) = by_name_param(cst) {
+        // Its argument would run before the call, and once (ADR 0298 lowers it).
+        return Err(unsupported_expression(param));
+    }
+    let mut tail_returns = BTreeSet::new();
+    collect_tail_returns(cst, &mut tail_returns);
+    ctx.tail_returns = Rc::new(tail_returns);
     ctx.lower_compilation_unit(cst, is_entry)?;
     ctx.drain_arms()?;
     Ok(make_module("scala3", ctx.ctors, ctx.funcs))
@@ -724,11 +736,210 @@ fn strip_vars_and_metas(ty: &Ty) -> Ty {
     }
 }
 
-fn unsupported_expression(node: &CstNode) -> String {
+fn unsupported_operator(node: &CstNode, op: &str) -> String {
     format!(
-        "{}:{}: unsupported expression `{}`",
-        node.span.start.line, node.span.start.column, node.kind
+        "{}:{}: unsupported operator `{op}`",
+        node.span.start.line, node.span.start.column
     )
+}
+
+/// Whether a symbol of the grammar between the rules of `node` contains `text`. The parser
+/// joins neighbouring symbols to one token: `()`, `_:`, `.match`.
+fn has_symbol(node: &CstNode, text: &str) -> bool {
+    node.children
+        .iter()
+        .any(|c| c.is_token && c.text.contains(text))
+}
+
+/// The first parameter, in the source or in a type, that takes its argument by name.
+fn by_name_param(node: &CstNode) -> Option<&CstNode> {
+    if matches!(node.kind.as_str(), "ParamType" | "FunArgType")
+        && (has_symbol(node, "=>") || has_symbol(node, "\u{21D2}") || has_symbol(node, "->"))
+    {
+        return Some(node);
+    }
+    node.children.iter().find_map(by_name_param)
+}
+
+/// The starts of the `return`s that end the body of a `def` in `node` (ADR 0307): the value of
+/// such a `return` is the value of the body. ADR 0310 lowers the others.
+fn collect_tail_returns(node: &CstNode, out: &mut BTreeSet<usize>) {
+    if node.kind == "DefDef"
+        && let Some(body) = node.child_rule("Body")
+    {
+        tail_returns_of(body, out);
+    }
+    for c in &node.children {
+        collect_tail_returns(c, out);
+    }
+}
+
+/// Adds the starts of the `return`s in `node` whose value is the value of `node`.
+fn tail_returns_of(node: &CstNode, out: &mut BTreeSet<usize>) {
+    let mut next: Vec<&CstNode> = Vec::new();
+    match node.kind.as_str() {
+        "Body" => next.extend(
+            ["IndentBlock", "Expr"]
+                .iter()
+                .find_map(|k| node.child_rule(k)),
+        ),
+        "IndentBlock" | "BraceStats" => next.extend(node.child_rule("Block")),
+        "Block" => {
+            let mut stats = Vec::new();
+            collect_list_nodes(node, "BlockStat", "BlockMore", "Block", &mut stats);
+            next.extend(stats.last().and_then(|s| s.child_rule("Expr")));
+        }
+        "Expr" => next.extend(node.child_rule("Expr1")),
+        "CaseClauses" => {
+            collect_list_nodes(node, "CaseClause", "CaseMore", "CaseClauses", &mut next);
+        }
+        "CaseClause" => next.extend(node.child_rule("CaseBody")),
+        "CaseBody" => next.extend(
+            node.child_rule("Block")
+                .or_else(|| node.child_rule("IndentBlock")),
+        ),
+        "Expr1" if node.has_token("return") => {
+            out.insert(node.span.start.offset);
+        }
+        "Expr1" if node.has_token("try") => {
+            next.extend(node.child_rule("Body"));
+            if let Some(cb) = node
+                .child_rule("Catches")
+                .and_then(|c| c.child_rule("CatchBody"))
+            {
+                next.extend(
+                    cb.child_rule("BlockExpr")
+                        .or_else(|| cb.child_rule("IndentCases"))
+                        .and_then(|c| c.child_rule("CaseClauses")),
+                );
+                next.extend(
+                    cb.child_rule("ExprCaseClause")
+                        .and_then(|c| c.child_rule("Body")),
+                );
+            }
+        }
+        "Expr1" => {
+            if let Some(rest) = node
+                .child_rule("IfExpr")
+                .and_then(|i| i.child_rule("IfRest"))
+            {
+                let condition = usize::from(rest.child_rule("Expr").is_none());
+                next.extend(rest.child_rules("Body").into_iter().skip(condition));
+                next.extend(
+                    rest.child_rule("ElsePart")
+                        .and_then(|e| e.child_rule("Body")),
+                );
+            } else if node.child_rule("Body").is_none() {
+                next.extend(
+                    node.child_rule("PostfixExpr")
+                        .and_then(|p| p.child_rule("InfixExpr")),
+                );
+            }
+        }
+        "InfixExpr" => {
+            if let Some(m) = node.child_rules("MatchClause").last() {
+                next.extend(match_cases(m));
+            } else if node.child_rule("InfixTail").is_none() {
+                next.extend(
+                    node.child_rule("PrefixExpr")
+                        .filter(|p| p.child_rule("PrefixOperator").is_none())
+                        .and_then(|p| p.child_rule("SimpleExpr")),
+                );
+            }
+        }
+        "SimpleExpr" => next.extend(match node.child_rules("SimpleExprTail").last() {
+            Some(tail) => match_cases(tail),
+            None => node
+                .child_rule("SimpleExpr0")
+                .and_then(|s| s.child_rule("BlockExpr"))
+                .and_then(|b| b.child_rule("BraceBlock"))
+                .filter(|b| b.child_rule("LambdaStart").is_none())
+                .and_then(|b| b.child_rule("BraceStats")),
+        }),
+        _ => {}
+    }
+    for n in next {
+        tail_returns_of(n, out);
+    }
+}
+
+/// The library types without a class that carries their methods at run time.
+fn is_library_class(symbol: &str) -> bool {
+    matches!(
+        symbol,
+        "scala__collection__immutable__List" | "scala__Option"
+    )
+}
+
+/// The name of the type of a value in messages, if it is known.
+fn type_name(te: &TypedExpr) -> Option<String> {
+    if let Some(class) = &te.class_sym {
+        return Some(class.rsplit("__").next().unwrap_or(class).to_owned());
+    }
+    if te.is_fn {
+        return Some("Function".to_owned());
+    }
+    if let Some(head) = te.ty.head_con() {
+        return Some(head.to_owned());
+    }
+    let form = [
+        (te.is_str, "String"),
+        (te.is_float, "Double"),
+        (te.is_array, "Array"),
+    ];
+    form.iter()
+        .find(|(is, _)| *is)
+        .map(|(_, name)| (*name).to_owned())
+}
+
+/// The type of a value whose members are those of the library: an extension method, or a member
+/// that the lowering knows. No such value is an instance.
+fn library_type_name(te: &TypedExpr) -> Option<String> {
+    let name = type_name(te)?;
+    let known = match &te.class_sym {
+        Some(class) => is_library_class(class),
+        None => {
+            is_primitive_type(&Ty::Con(name.clone()))
+                || matches!(
+                    name.as_str(),
+                    "Array" | "List" | "Option" | "Function" | "StringBuilder"
+                )
+        }
+    };
+    known.then_some(name)
+}
+
+/// Whether a value is known not to be a number, a character or a boolean.
+fn is_not_scalar(te: &TypedExpr) -> bool {
+    te.class_sym.is_some()
+        || library_type_name(te).is_some_and(|n| n == "String" || !is_primitive_type(&Ty::Con(n)))
+}
+
+/// The value of the item of an argument list, or the item if a part of it would be lost: the
+/// name of a named argument, the `*` of a sequence of arguments, a postfix operator.
+fn value_in_parens(item: &CstNode) -> Result<&CstNode, &CstNode> {
+    if item.child_rule("Id").is_some() || has_symbol(item, "*") {
+        return Err(item);
+    }
+    if let Some(e) = item.child_rule("Expr") {
+        return Ok(e);
+    }
+    // `e: T`: a type does not change the value.
+    item.child_rule("PostfixExpr")
+        .filter(|pf| pf.child_rule("Id").is_none())
+        .and_then(|pf| pf.child_rule("InfixExpr"))
+        .ok_or(item)
+}
+
+/// The first named argument (`f(a = 1)`) of a call. The grammar reads it as an assignment.
+fn named_argument(args: &CstNode) -> Option<&CstNode> {
+    args.child_rules("ExprInParens").into_iter().find(|item| {
+        item.child_rule("Expr")
+            .and_then(|e| e.child_rule("Expr1"))
+            .is_some_and(|e| {
+                e.child_rule("PostfixExpr").is_some() && e.child_rule("Body").is_some()
+            })
+    })
 }
 
 /// The class of `C.this`.
@@ -736,6 +947,11 @@ fn qualified_this(sr: &CstNode) -> Option<String> {
     let text = sr.collect_text();
     let class = text.trim().strip_suffix("this")?.trim_end();
     Some(class.strip_suffix('.')?.trim_end().to_owned())
+}
+
+/// The key in the types of variables for a captured variable: the field `name` of `owner`.
+fn captured_ty_key(owner: &str, name: &str) -> String {
+    format!("{owner}.{name}")
 }
 
 /// The name in the environment for the instance of a class. A class inside the methods of
@@ -1692,6 +1908,11 @@ struct LowerCtx {
     /// Per-module counters synchronized with `collect_stats`/`collect_object`.
     given_counter: usize,
     ext_counter: usize,
+    /// The path of a source of the embedded library, where a form without a lowering stops the
+    /// program instead of the compilation (ADR 0307).
+    embedded: Option<Rc<str>>,
+    /// Where the `return`s start that end the body of their `def`, whose value they are.
+    tail_returns: Rc<BTreeSet<usize>>,
 }
 
 impl LowerCtx {
@@ -1792,6 +2013,8 @@ impl LowerCtx {
             user_symbols,
             given_counter: 0,
             ext_counter: 0,
+            embedded: None,
+            tail_returns: Rc::new(BTreeSet::new()),
         }
     }
 
@@ -1834,6 +2057,80 @@ impl LowerCtx {
             user_symbols: self.user_symbols.clone(),
             given_counter: self.given_counter,
             ext_counter: self.ext_counter,
+            embedded: self.embedded.clone(),
+            tail_returns: self.tail_returns.clone(),
+        }
+    }
+
+    /// A form without a lowering: the error `err`, and in the embedded library, whose unused
+    /// parts must not stop a compilation, code that writes it and stops (ADR 0307).
+    fn reject(&mut self, err: String) -> Result<TypedExpr, String> {
+        match &self.embedded {
+            None => Err(err),
+            Some(file) => {
+                let text = format!("{file}:{err}");
+                Ok(TypedExpr::scalar(unsupported(&mut self.fresh, &text)))
+            }
+        }
+    }
+
+    fn reject_expr(&mut self, node: &CstNode) -> Result<TypedExpr, String> {
+        self.reject(unsupported_expression(node))
+    }
+
+    /// Like [`Self::reject`]: the embedded library stops where it tries the pattern.
+    fn reject_pattern(&self, node: &CstNode) -> Result<Pat, String> {
+        let err = unsupported_pattern(node);
+        match &self.embedded {
+            None => Err(err),
+            Some(file) => Ok(Pat::Unsupported(format!("{file}:{err}"))),
+        }
+    }
+
+    fn reject_member(
+        &mut self,
+        recv: &TypedExpr,
+        name: &str,
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        let at = &node.span.start;
+        self.reject(match type_name(recv) {
+            Some(ty) => format!(
+                "{}:{}: unsupported member `{ty}.{name}`",
+                at.line, at.column
+            ),
+            None => format!(
+                "{}:{}: cannot determine the type for `{name}`",
+                at.line, at.column
+            ),
+        })
+    }
+
+    /// The written type of a variable, a field or a result if its members are those of the
+    /// library: `String`, `Array`, `List` and `Option`. The other types are not kept.
+    fn library_ty(&self, ty: Ty) -> Option<Ty> {
+        let head = ty.head_con()?;
+        let known = matches!(head, "String" | "Array")
+            || matches!(head, "List" | "Option")
+                && self
+                    .resolve_class_by_parts(&[head.to_owned()])
+                    .is_none_or(|c| is_library_class(&c));
+        known.then_some(ty)
+    }
+
+    /// Keep the written types of the parameters `vars` of a `def` (see [`Self::library_ty`]).
+    fn note_param_types(&mut self, dd: &CstNode, vars: &[String]) {
+        let Some(clauses) = dd.child_rule("DefParamClauses") else {
+            return;
+        };
+        for (param, var) in explicit_params(clauses).into_iter().zip(vars) {
+            if let Some(ty) = param
+                .child_rule("ParamType")
+                .map(|t| parse_scala_type(t, &self.current_type_params))
+                .and_then(|ty| self.library_ty(ty))
+            {
+                self.var_tys.insert(var.clone(), ty);
+            }
         }
     }
 
@@ -2567,7 +2864,7 @@ impl LowerCtx {
         if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
             let mut cur = self.value_of_resolved_checked(&n, node)?;
             for p in &parts[used..] {
-                cur = self.lower_property(cur, p);
+                cur = self.lower_property(cur, p, node)?;
             }
             return Ok(cur);
         }
@@ -2586,7 +2883,7 @@ impl LowerCtx {
                         obj_sym,
                     );
                     for p in &parts[k..] {
-                        cur = self.lower_property(cur, p);
+                        cur = self.lower_property(cur, p, node)?;
                     }
                     return Ok(cur);
                 }
@@ -2641,7 +2938,7 @@ impl LowerCtx {
                 wrap.clone(),
                 true,
                 Vec::new(),
-                app(symbol, vec![int(0); params]),
+                app(symbol, vec![int(0); params]), // default: the command line is not passed
             ));
             wrap
         };
@@ -2876,10 +3173,10 @@ impl LowerCtx {
             } else if let Some(b) = gi_n.child_rule("Body") {
                 self.lower_body(b, &env, &scope)?.expr
             } else {
-                unit()
+                self.reject_expr(gi_n)?.expr
             }
         } else {
-            unit()
+            self.reject_expr(gd)?.expr
         };
 
         self.local_implicits.truncate(saved_imps);
@@ -2939,6 +3236,7 @@ impl LowerCtx {
         let prev_metas = std::mem::replace(&mut self.class_metas, Rc::new(metas_owned));
         let lin = linearized_ancestors(&cls_sym, &self.class_metas);
 
+        self.note_captured_types(&cls_sym, outer_env);
         let extra_cap_env: Vec<(String, Binding)> = cap_names
             .iter()
             .map(|(raw, _, is_flt, is_arr)| {
@@ -2971,10 +3269,13 @@ impl LowerCtx {
                 &mut self.fresh,
             ));
         }
-        let ca_body = ca_stmts.into_iter().rev().fold(unit(), |acc, s| {
-            let tmp = self.fresh.fresh("_gca");
-            let_in(tmp, s, acc)
-        });
+        let ca_body = ca_stmts.into_iter().rev().fold(
+            unit(), /* default: the end of the statements */
+            |acc, s| {
+                let tmp = self.fresh.fresh("_gca");
+                let_in(tmp, s, acc)
+            },
+        );
         self.funcs.push(simple_fn(
             format!("{cls_sym}__ctor_args"),
             false,
@@ -3093,6 +3394,7 @@ impl LowerCtx {
                 .child_rule("DefParamClauses")
                 .map(|p| self.extract_def_param_classes(p))
                 .unwrap_or_default();
+            let mut explicit = Vec::new();
             for (i, (pname, is_flt, is_arr)) in params_info.into_iter().enumerate() {
                 let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
                 if let Some(Some(cs)) = param_classes.get(i) {
@@ -3107,12 +3409,14 @@ impl LowerCtx {
                     },
                 );
                 scope.insert(pv.clone());
-                pnames.push(pv);
+                pnames.push(pv.clone());
+                explicit.push(pv);
             }
+            self.note_param_types(dd, &explicit);
             let body = if let Some(b) = dd.child_rule("Body") {
                 self.lower_body(b, &env, &scope)?.expr
             } else {
-                unit()
+                self.reject_expr(dd)?.expr
             };
             self.local_implicits.truncate(saved_imps);
             self.current_type_params = saved_tps;
@@ -3212,7 +3516,7 @@ impl LowerCtx {
                     ty,
                 }
             }
-            ResolvedDict::NotGivenDummy => TypedExpr::scalar(unit()),
+            ResolvedDict::NotGivenDummy => TypedExpr::scalar(unit()), // default: `NotGiven` has no members
         }
     }
 
@@ -3249,7 +3553,7 @@ impl LowerCtx {
                 vec![var(&mid_v), int(vt_key_method(method_name) as i64)],
             ),
             mimoid_lang_common::ir::closure(&bridge_sym, vec![var(&cap_fn)]),
-            unit(),
+            unit(), // default: a member that the object does not have (ADR 0305)
         );
         let vt_clo = self.lift_closure(vec![mid_v], vt_body, &cscope);
         let_in(
@@ -3281,7 +3585,7 @@ impl LowerCtx {
     /// `new Array[T](len)`: a negative length throws `NegativeArraySizeException` (ADR 0258).
     fn lower_array_new(&mut self, len: FrontendExpr) -> FrontendExpr {
         if matches!(len, FrontendExpr::IntLit(n) if n >= 0) {
-            return prim(PrimOp::ArrayNew, vec![len, int(0)]);
+            return prim(PrimOp::ArrayNew, vec![len, int(0)]); // default: a zero element
         }
         let n = self.fresh.fresh("_len");
         let msg = prim(PrimOp::IntToStr, vec![var(&n)]);
@@ -3291,9 +3595,9 @@ impl LowerCtx {
             None => msg,
         };
         let body = if_else(
-            prim(PrimOp::Lt, vec![var(&n), int(0)]),
+            prim(PrimOp::Lt, vec![var(&n), int(0)]), // default: a length below 0
             throw_expr(exception),
-            prim(PrimOp::ArrayNew, vec![var(&n), int(0)]),
+            prim(PrimOp::ArrayNew, vec![var(&n), int(0)]), // default: a zero element
         );
         let_in(n, len, body)
     }
@@ -3334,6 +3638,22 @@ impl LowerCtx {
         None
     }
 
+    /// The exception of the embedded library that `parts` names without an import.
+    fn library_exception(&self, parts: &[String]) -> Option<String> {
+        let [name] = parts else {
+            return None;
+        };
+        let class = self.resolve_class_by_parts(&["scala".to_owned(), name.clone()])?;
+        self.is_library_exception(&class).then_some(class)
+    }
+
+    fn is_library_exception(&self, class: &str) -> bool {
+        class.starts_with("scala__")
+            && linearized_ancestors(class, &self.class_metas)
+                .iter()
+                .any(|c| c == "scala__Throwable")
+    }
+
     fn resolve_type_class_sym(&self, ty_node: &CstNode) -> Option<String> {
         let raw = ty_node.collect_text();
         let base = raw.split('[').next().unwrap_or(&raw).trim();
@@ -3365,17 +3685,37 @@ impl LowerCtx {
         out
     }
 
+    /// The right side of `val` or `var`. `var x: T = _` starts with the zero of `T`.
+    fn lower_initializer(
+        &mut self,
+        pd: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let Some(body) = pd.child_rule("Body") else {
+            return self.reject_expr(pd);
+        };
+        if body.collect_text().trim() != "_" {
+            return self.lower_body(body, env, scope);
+        }
+        let ty = pd
+            .child_rule("Type")
+            .map(|t| t.collect_text())
+            .unwrap_or_default();
+        Ok(match ty.trim() {
+            t if is_float_type_text(t) => TypedExpr::float(float_lit(0.0)),
+            "Boolean" => TypedExpr::boolean(bool_lit(false)), // default: `_`
+            _ => TypedExpr::scalar(int(0)),                   // default: `0` or `null`
+        })
+    }
+
     fn lower_module_patdef(
         &mut self,
         _stat: &CstNode,
         _def: &CstNode,
         pd: &CstNode,
     ) -> Result<(), String> {
-        let rhs = if let Some(b) = pd.child_rule("Body") {
-            self.lower_body(b, &BTreeMap::new(), &BTreeSet::new())?
-        } else {
-            TypedExpr::scalar(unit())
-        };
+        let rhs = self.lower_initializer(pd, &BTreeMap::new(), &BTreeSet::new())?;
         let mut is_flt = rhs.is_float;
         let mut ret_cls = rhs.class_sym.clone();
         if let Some(t) = pd.child_rule("Type") {
@@ -3456,7 +3796,7 @@ impl LowerCtx {
                     pat.clone(),
                     None,
                     Box::new(move |pat_env, _, _| {
-                        pat_env.get(&raw_c).map(var).unwrap_or_else(unit)
+                        pat_env.get(&raw_c).map(var).unwrap_or_else(unit) // default: the pattern binds it
                     }),
                 );
                 let extract =
@@ -3487,6 +3827,13 @@ impl LowerCtx {
         let is_var = stat_has_keyword(def, "var");
         let is_lazy = stat_has_keyword(stat, "lazy");
 
+        if is_lazy
+            && pd
+                .child_rule("Ids")
+                .is_none_or(|i| i.child_rules("Id").len() != 1)
+        {
+            return self.reject_expr(pd);
+        }
         if is_lazy && let Some(ids_n) = pd.child_rule("Ids") {
             let ids: Vec<String> = ids_n
                 .child_rules("Id")
@@ -3497,11 +3844,7 @@ impl LowerCtx {
                 let init_v = self.fresh.fresh("_lzp");
                 let mut init_scope = scope.clone();
                 init_scope.insert(init_v.clone());
-                let rhs = if let Some(b) = pd.child_rule("Body") {
-                    self.lower_body(b, env, &init_scope)?
-                } else {
-                    TypedExpr::scalar(unit())
-                };
+                let rhs = self.lower_initializer(pd, env, &init_scope)?;
                 let mut is_flt = rhs.is_float;
                 if let Some(t) = pd.child_rule("Type")
                     && is_float_type_text(&t.collect_text())
@@ -3510,6 +3853,12 @@ impl LowerCtx {
                 }
                 let init_clo = self.lift_closure(vec![init_v], rhs.expr, scope);
                 let cell = self.fresh.fresh(&format!("_lz_{}", clean_sym(raw)));
+                let ty = pd
+                    .child_rule("Type")
+                    .map_or(rhs.ty, |t| parse_scala_type(t, &self.current_type_params));
+                if let Some(ty) = self.library_ty(ty) {
+                    self.var_tys.insert(cell.clone(), ty);
+                }
                 let clo_var = self.fresh.fresh("_lzclo");
                 let mut env2 = env.clone();
                 let mut scope2 = scope.clone();
@@ -3547,11 +3896,7 @@ impl LowerCtx {
             }
         }
 
-        let rhs = if let Some(b) = pd.child_rule("Body") {
-            self.lower_body(b, env, scope)?
-        } else {
-            TypedExpr::scalar(unit())
-        };
+        let rhs = self.lower_initializer(pd, env, scope)?;
         let mut is_flt = rhs.is_float;
         let mut cls_sym = rhs.class_sym.clone();
         let mut val_ty = rhs.ty.clone();
@@ -3697,7 +4042,7 @@ impl LowerCtx {
                     let rest_refs: Vec<&CstNode> = rest_vec.iter().collect();
                     let res = sub.clone_and_lower_block(&rest_refs, &env2, pat_scope);
                     let expr_res = res.as_ref().map(|t| t.expr.clone()).map_err(|e| e.clone());
-                    sub.finish_arm(fr, expr_res, unit())
+                    sub.finish_arm(fr, expr_res, unit()) // default: after an error
                 }),
             );
             let match_e = compile_pat_arms(&sv, vec![arm], &BTreeMap::new(), &s2, &mut self.fresh);
@@ -3705,7 +4050,7 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(let_in(sv, rhs.expr, match_e)));
         }
 
-        self.lower_block_stats(rest, env, scope)
+        self.reject_expr(pd)
     }
 
     fn clone_and_lower_block(
@@ -3904,6 +4249,26 @@ impl LowerCtx {
         Ok(())
     }
 
+    /// Keep the types of the variables of `env` for the fields of `class` that capture them.
+    fn note_captured_types(&mut self, class: &str, env: &BTreeMap<String, Binding>) {
+        for (raw, b) in env {
+            let (v, prefix) = match b {
+                Binding::Val { var, .. } => (var, "_cap_"),
+                Binding::MutCell { cell, .. } => (cell, "_cap_mut_"),
+                _ => continue,
+            };
+            if let Some(ty) = self
+                .var_tys
+                .get(v)
+                .cloned()
+                .and_then(|ty| self.library_ty(ty))
+            {
+                let key = captured_ty_key(class, &format!("{prefix}{raw}"));
+                self.var_tys.insert(key, ty);
+            }
+        }
+    }
+
     fn lower_enum_decl(&mut self, ed: &CstNode) -> Result<(), String> {
         let Some(enum_name) = ed.child_rule("Id").map(node_id_text) else {
             return Ok(());
@@ -3965,6 +4330,7 @@ impl LowerCtx {
                 scope.insert(pv.clone());
                 pnames.push(pv);
             }
+            self.note_param_types(dd, &pnames[1..]);
             let prev_cls = self.current_class.replace(enum_sym.clone());
             let prev_this = self.current_this.replace(this_v);
             let body_e = self.lower_body(body_n, &env, &scope)?.expr;
@@ -4016,6 +4382,7 @@ impl LowerCtx {
         }
         let saved_imps = self.local_implicits.len();
         let saved_tps = self.push_def_type_params(dd);
+        self.note_param_types(dd, &pnames[1..]);
         for (iname, ity, i_flt, i_arr) in extract_def_implicit_params(dd) {
             let iv = self.fresh.fresh(&format!("_{}", clean_sym(&iname)));
             if let Some(hc) = ty_head_con(&ity)
@@ -4041,7 +4408,7 @@ impl LowerCtx {
         let body = if let Some(b) = dd.child_rule("Body") {
             self.lower_body(b, &env, &scope)?.expr
         } else {
-            unit()
+            self.reject_expr(dd)?.expr
         };
         self.local_implicits.truncate(saved_imps);
         self.current_type_params = saved_tps;
@@ -4061,7 +4428,7 @@ impl LowerCtx {
             format!("{}__body_init", meta.symbol),
             true,
             vec!["_this".to_owned()],
-            unit(),
+            unit(), // default: a module without a body to run
         ));
         let inst_expr = self.build_inst_expr(&meta.symbol, &lin, Vec::new(), &[]);
         let inst_sym = format!("{}{OBJ_INST_SUFFIX}", meta.symbol);
@@ -4150,6 +4517,7 @@ impl LowerCtx {
         let prev_metas = std::mem::replace(&mut self.class_metas, Rc::new(metas_owned));
         let lin = linearized_ancestors(&anon_sym, &self.class_metas);
 
+        self.note_captured_types(&anon_sym, outer_env);
         let mut extra_cap_env = Vec::new();
         for (raw, _, is_mut, is_flt, is_arr) in &cap_names {
             let field_key = if *is_mut {
@@ -4310,6 +4678,7 @@ impl LowerCtx {
             }
             let saved_imps = self.local_implicits.len();
             let saved_tps = self.push_def_type_params(dd);
+            self.note_param_types(dd, &pnames[1..]);
             for (iname, ity, i_flt, i_arr) in extract_def_implicit_params(dd) {
                 let iv = self.fresh.fresh(&format!("_{}", clean_sym(&iname)));
                 if let Some(hc) = ty_head_con(&ity)
@@ -4389,29 +4758,51 @@ impl LowerCtx {
                 && let Some(pmeta) = self.class_metas.get(&psym).cloned()
                 && pmeta.emits_class_runtime()
             {
-                let mut pargs = Vec::new();
-                if let Some(pa) = ca.child_rule("ParArgumentExprs") {
-                    pargs = self.extract_parens_exprs(pa, &env, &scope)?;
-                }
-                let expected = pmeta.ctor_params.len();
-                let mut call_args = vec![var(&this_v)];
-                call_args.extend(pargs.into_iter().take(expected).map(|a| a.expr));
-                while call_args.len() < 1 + expected {
-                    call_args.push(unit());
-                }
-                stmts.push(app(format!("{psym}__ctor_args"), call_args));
+                let call = self.parent_ctor_call(ca, &pmeta, &this_v, &env, &scope)?;
+                stmts.push(call);
             }
         }
         self.current_class = prev_cls;
         self.current_this = prev_this;
 
-        let body = stmts.into_iter().rev().fold(unit(), |acc, s| {
-            let tmp = self.fresh.fresh("_ca");
-            let_in(tmp, s, acc)
-        });
+        let body = stmts.into_iter().rev().fold(
+            unit(), /* default: the end of the statements */
+            |acc, s| {
+                let tmp = self.fresh.fresh("_ca");
+                let_in(tmp, s, acc)
+            },
+        );
         self.funcs
             .push(simple_fn(format!("{sym}__ctor_args"), true, pnames, body));
         Ok(())
+    }
+
+    /// The call that passes the arguments of `extends C(…)` to the constructor of the class.
+    fn parent_ctor_call(
+        &mut self,
+        ca: &CstNode,
+        parent: &ScalaClassMeta,
+        this_v: &str,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let lists = ca.child_rules("ParArgumentExprs");
+        let mut args = Vec::new();
+        for list in &lists {
+            args.extend(self.extract_parens_exprs(list, env, scope)?);
+        }
+        let expected = parent.ctor_params.len();
+        if args.is_empty() && expected == 1 && parent.symbol.starts_with("scala__") {
+            // default: an exception of the library without a message has the message `null`
+            args.push(TypedExpr::scalar(int(0))); // default: `null`
+        }
+        if args.len() != expected {
+            // A default or `using` argument, which the lowering does not add.
+            return Ok(self.reject_expr(ca)?.expr);
+        }
+        let mut call_args = vec![var(this_v)];
+        call_args.extend(args.into_iter().map(|a| a.expr));
+        Ok(app(format!("{}__ctor_args", parent.symbol), call_args))
     }
 
     fn lower_anon_ctor_args_fn(
@@ -4471,26 +4862,20 @@ impl LowerCtx {
                 && let Some(pmeta) = self.class_metas.get(&psym).cloned()
                 && pmeta.emits_class_runtime()
             {
-                let mut pargs = Vec::new();
-                if let Some(pa) = ca.child_rule("ParArgumentExprs") {
-                    pargs = self.extract_parens_exprs(pa, &env, &scope)?;
-                }
-                let expected = pmeta.ctor_params.len();
-                let mut call_args = vec![var(&this_v)];
-                call_args.extend(pargs.into_iter().take(expected).map(|a| a.expr));
-                while call_args.len() < 1 + expected {
-                    call_args.push(unit());
-                }
-                stmts.push(app(format!("{psym}__ctor_args"), call_args));
+                let call = self.parent_ctor_call(ca, &pmeta, &this_v, &env, &scope)?;
+                stmts.push(call);
             }
         }
         self.current_class = prev_cls;
         self.current_this = prev_this;
 
-        let body = stmts.into_iter().rev().fold(unit(), |acc, s| {
-            let tmp = self.fresh.fresh("_aca");
-            let_in(tmp, s, acc)
-        });
+        let body = stmts.into_iter().rev().fold(
+            unit(), /* default: the end of the statements */
+            |acc, s| {
+                let tmp = self.fresh.fresh("_aca");
+                let_in(tmp, s, acc)
+            },
+        );
         self.funcs.push(simple_fn(
             format!("{}__ctor_args", meta.symbol),
             false,
@@ -4521,18 +4906,25 @@ impl LowerCtx {
         let mut stmts = Vec::new();
         for ts in tstats {
             let Some(def) = ts.child_rule("Def") else {
+                if let Some(e) = ts.child_rule("Expr") {
+                    stmts.push(self.reject_expr(e)?.expr);
+                }
                 continue;
             };
             let Some(pd) = def.child_rule("PatDef") else {
                 continue;
             };
             let is_lazy = stat_has_keyword(ts, "lazy");
-            let Some(body_n) = pd.child_rule("Body") else {
+            if pd.child_rule("Body").is_none() {
+                continue; // An abstract field.
+            }
+            if pd.child_rule("Ids").is_none() {
+                stmts.push(self.reject_expr(pd)?.expr);
                 continue;
-            };
+            }
             if is_lazy {
                 for fname in patdef_bound_names(pd) {
-                    let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+                    let body_e = self.lower_initializer(pd, &env, &scope)?.expr;
                     self.funcs.push(simple_fn(
                         format!("{}__{VAL_INIT_SUFFIX}_{fname}", meta.symbol),
                         false,
@@ -4542,7 +4934,7 @@ impl LowerCtx {
                 }
                 continue;
             }
-            let rhs = self.lower_body(body_n, &env, &scope)?;
+            let rhs = self.lower_initializer(pd, &env, &scope)?;
             if let Some(ids_n) = pd.child_rule("Ids") {
                 let ids: Vec<String> = ids_n
                     .child_rules("Id")
@@ -4559,7 +4951,7 @@ impl LowerCtx {
                     ));
                 } else {
                     let rv = self.fresh.fresh("_fbi");
-                    let mut set_seq = unit();
+                    let mut set_seq = unit(); // default: the end of the statements
                     for raw in ids.into_iter().rev() {
                         let tmp = self.fresh.fresh("_fbs");
                         set_seq = let_in(
@@ -4581,10 +4973,13 @@ impl LowerCtx {
         self.current_class = prev_cls;
         self.current_this = prev_this;
 
-        let body = stmts.into_iter().rev().fold(unit(), |acc, s| {
-            let tmp = self.fresh.fresh("_bi");
-            let_in(tmp, s, acc)
-        });
+        let body = stmts.into_iter().rev().fold(
+            unit(), /* default: the end of the statements */
+            |acc, s| {
+                let tmp = self.fresh.fresh("_bi");
+                let_in(tmp, s, acc)
+            },
+        );
         self.funcs.push(simple_fn(
             format!("{}__body_init", meta.symbol),
             true,
@@ -4738,13 +5133,16 @@ impl LowerCtx {
             }
         }
 
-        let vt_body = vt_entries.into_iter().fold(unit(), |acc, (key, clo)| {
-            if_else(
-                prim(PrimOp::Eq, vec![var(&mid_v), int(key as i64)]),
-                clo,
-                acc,
-            )
-        });
+        let vt_body = vt_entries.into_iter().fold(
+            unit(), /* default: a member that the object does not have (ADR 0305) */
+            |acc, (key, clo)| {
+                if_else(
+                    prim(PrimOp::Eq, vec![var(&mid_v), int(key as i64)]),
+                    clo,
+                    acc,
+                )
+            },
+        );
         let vt_clo = self.lift_closure(vec![mid_v], vt_body, &cell_scope);
 
         let inst_v = self.fresh.fresh("_new_inst");
@@ -4785,7 +5183,7 @@ impl LowerCtx {
                 let init_val = if is_lazy {
                     make_con(TAG_NONE, "None", Vec::new())
                 } else {
-                    unit()
+                    unit() // default: the constructor stores the first value
                 };
                 let_in(cv, prim(PrimOp::RefNew, vec![init_val]), acc)
             })
@@ -4872,7 +5270,7 @@ impl LowerCtx {
         let body = if let Some(b) = dd.child_rule("Body") {
             self.lower_body(b, &env, &scope)?.expr
         } else {
-            unit()
+            self.reject_expr(dd)?.expr
         };
         self.local_implicits.truncate(saved_imps);
         self.current_type_params = saved_tps;
@@ -4900,7 +5298,7 @@ impl LowerCtx {
             let sv = self.fresh.fresh("_arg");
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
-            let arm = self.build_case_arm(ec, env)?;
+            let arm = self.build_case_arm(ec, false, env)?;
             let empty_pat_env = BTreeMap::new();
             let match_e = compile_pat_arms(&sv, vec![arm], &empty_pat_env, &s2, &mut self.fresh);
             self.drain_arms()?;
@@ -4909,7 +5307,7 @@ impl LowerCtx {
                 Ty::Undetermined,
             ));
         }
-        Ok(TypedExpr::scalar(unit()))
+        self.reject_expr(body)
     }
 
     fn lower_block(
@@ -4930,7 +5328,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         if stats.is_empty() {
-            return Ok(TypedExpr::scalar(unit()));
+            return Ok(TypedExpr::scalar(unit())); // default: a block that ends without a value
         }
         let stat = stats[0];
         let rest = &stats[1..];
@@ -4981,6 +5379,15 @@ impl LowerCtx {
                     raw_param_vars.push(pv);
                 }
 
+                self.note_param_types(dd, &raw_param_vars);
+                if let Some(ty) = dd
+                    .child_rule("Type")
+                    .map(|t| parse_scala_type(t, &self.current_type_params))
+                    .and_then(|ty| self.library_ty(ty))
+                {
+                    self.var_tys.insert(lifted_sym.clone(), ty);
+                }
+
                 // Collect captures without knowing self-caps yet: lower first with temporary empty caps,
                 // then rewrite self calls inside body once free vars are discovered!
                 let self_bind_tmp = Binding::LocalFn {
@@ -4990,11 +5397,10 @@ impl LowerCtx {
                 };
                 inner_env.insert(raw_name.clone(), self_bind_tmp);
 
-                let tmp_body = if let Some(b) = dd.child_rule("Body") {
-                    self.lower_body(b, &inner_env, &inner_scope)?.expr
-                } else {
-                    unit()
+                let Some(body_n) = dd.child_rule("Body") else {
+                    return self.reject_expr(dd);
                 };
+                let tmp_body = self.lower_body(body_n, &inner_env, &inner_scope)?.expr;
 
                 let mut body_bound = BTreeSet::new();
                 for pv in &raw_param_vars {
@@ -5016,11 +5422,7 @@ impl LowerCtx {
                             ret_float,
                         },
                     );
-                    if let Some(b) = dd.child_rule("Body") {
-                        self.lower_body(b, &inner_env, &inner_scope)?.expr
-                    } else {
-                        unit()
-                    }
+                    self.lower_body(body_n, &inner_env, &inner_scope)?.expr
                 };
 
                 let mut full_params = caps.clone();
@@ -5044,6 +5446,9 @@ impl LowerCtx {
                 );
                 return self.lower_block_stats(rest, &env2, scope);
             }
+            if def.child_rule("TypeDef").is_none() {
+                return self.reject_expr(decl_node(def));
+            }
             return self.lower_block_stats(rest, env, scope);
         }
 
@@ -5065,6 +5470,9 @@ impl LowerCtx {
             });
         }
 
+        if stat.child_rule("EndMarker").is_none() {
+            return self.reject_expr(decl_node(stat));
+        }
         self.lower_block_stats(rest, env, scope)
     }
 
@@ -5074,7 +5482,9 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        if let Some(fp) = node.child_rule("FunParams")
+        // A context function (`?=>`) takes its arguments from the givens, not from a call.
+        if !has_symbol(node, "?=>")
+            && let Some(fp) = node.child_rule("FunParams")
             && let Some(body) = node.child_rule("Body")
         {
             let mut env2 = env.clone();
@@ -5089,7 +5499,57 @@ impl LowerCtx {
         if let Some(e1) = node.child_rule("Expr1") {
             return self.lower_expr1(e1, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        self.reject_expr(node)
+    }
+
+    /// An `InfixExpr` in a `PostfixExpr`. A postfix operator is not lowered.
+    fn lower_postfix_expr(
+        &mut self,
+        pf: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        if let Some(op) = pf.child_rule("Id") {
+            return self.reject(unsupported_operator(op, &node_id_text(op)));
+        }
+        match pf.child_rule("InfixExpr") {
+            Some(inf) => self.lower_infix_expr(inf, env, scope),
+            None => self.reject_expr(pf),
+        }
+    }
+
+    /// `finally`: the closure `_fin` runs once, after the value or before the exception goes on.
+    fn lower_finally(
+        &mut self,
+        value: TypedExpr,
+        fin: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let param = self.fresh.fresh("_finp");
+        let mut inner = scope.clone();
+        inner.insert(param.clone());
+        let body = self.lower_body(fin, env, &inner)?.expr;
+        let clo = self.lift_closure(vec![param], body, scope);
+        let run = |v: &str| call_closure(var(v), vec![unit()]); // default: an unused argument
+        let fin_v = self.fresh.fresh("_fin");
+        let ex_v = self.fresh.fresh("_ex");
+        let val_v = self.fresh.fresh("_val");
+        let rethrow = let_in(
+            self.fresh.fresh("_seq"),
+            run(&fin_v),
+            throw_expr(var(&ex_v)),
+        );
+        let expr = let_in(
+            fin_v.clone(),
+            clo,
+            let_in(
+                val_v.clone(),
+                try_catch(value.expr, ex_v, rethrow),
+                let_in(self.fresh.fresh("_seq"), run(&fin_v), var(&val_v)),
+            ),
+        );
+        Ok(TypedExpr { expr, ..value })
     }
 
     fn lower_expr1(
@@ -5108,14 +5568,14 @@ impl LowerCtx {
         }
         if e1.has_token("try") {
             let bodies = e1.child_rules("Body");
-            let try_body = if let Some(b0) = bodies.first() {
-                self.lower_body(b0, env, scope)?
-            } else {
-                TypedExpr::scalar(unit())
+            let Some(b0) = bodies.first() else {
+                return self.reject_expr(e1);
             };
-            let after_catch = if let Some(ct) = e1.child_rule("Catches")
-                && let Some(cb) = ct.child_rule("CatchBody")
-            {
+            let try_body = self.lower_body(b0, env, scope)?;
+            let after_catch = if let Some(ct) = e1.child_rule("Catches") {
+                let Some(cb) = ct.child_rule("CatchBody") else {
+                    return self.reject_expr(ct);
+                };
                 let ex_v = self.fresh.fresh("_ex");
                 let mut s2 = scope.clone();
                 s2.insert(ex_v.clone());
@@ -5132,23 +5592,30 @@ impl LowerCtx {
             } else {
                 try_body
             };
-            return Ok(after_catch);
-        }
-        if e1.has_token("throw") {
-            let arg = if let Some(b) = e1.child_rule("Body") {
-                self.lower_body(b, env, scope)?.expr
-            } else {
-                int(1)
+            return match bodies.get(1) {
+                Some(fin) => self.lower_finally(after_catch, fin, env, scope),
+                None => Ok(after_catch),
             };
+        }
+        if e1.has_token("throw")
+            && let Some(b) = e1.child_rule("Body")
+        {
+            let arg = self.lower_body(b, env, scope)?.expr;
             return Ok(TypedExpr::scalar(throw_expr(arg)));
         }
         if e1.has_token("return") {
-            if let Some(b) = e1.child_rule("Body") {
-                return self.lower_body(b, env, scope);
+            // ADR 0310 lowers the `return`s that leave a `def` early.
+            if !self.tail_returns.contains(&e1.span.start.offset) {
+                return self.reject_expr(e1);
             }
-            return Ok(TypedExpr::scalar(unit()));
+            return match e1.child_rule("Body") {
+                Some(b) => self.lower_body(b, env, scope),
+                None => Ok(TypedExpr::scalar(unit())), // default: `return` gives `()`
+            };
         }
-        if let Some(pf) = e1.child_rule("PostfixExpr") {
+        if !e1.has_token("macro")
+            && let Some(pf) = e1.child_rule("PostfixExpr")
+        {
             // Assignment: PostfixExpr '=' Body
             if let Some(rhs_body) = e1.child_rule("Body") {
                 let rhs = self.lower_body(rhs_body, env, scope)?;
@@ -5167,11 +5634,13 @@ impl LowerCtx {
                 let value = promote_if_needed(rhs.expr, false, widen);
                 return self.store(place, value, target);
             }
-            if let Some(inf) = pf.child_rule("InfixExpr") {
-                return self.lower_infix_expr(inf, env, scope);
+            // A type or an annotation after `:` does not change the value; `_*` does.
+            if let Some(asc) = e1.child_rule("Ascription").filter(|a| has_symbol(a, "*")) {
+                return self.reject_expr(asc);
             }
+            return self.lower_postfix_expr(pf, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        self.reject_expr(e1)
     }
 
     /// The place named by the left side of an assignment (Scala 3 specification, 6.15 and
@@ -5243,7 +5712,7 @@ impl LowerCtx {
         if let Some(args_n) = last.child_rule("ArgumentExprs") {
             let recv = self.lower_simple_expr_tails(se0, init, env, scope)?;
             let args = self.extract_arg_exprs(args_n, env, scope)?;
-            return self.element_place(recv, args).ok_or_else(unsupported);
+            return self.element_place(recv, args, last).ok_or_else(unsupported);
         }
         Err(unsupported())
     }
@@ -5464,7 +5933,12 @@ impl LowerCtx {
     }
 
     /// `recv(args)`: an element of an array, or `update` of a class.
-    fn element_place(&mut self, recv: TypedExpr, args: Vec<TypedExpr>) -> Option<AssignPlace> {
+    fn element_place(
+        &mut self,
+        recv: TypedExpr,
+        args: Vec<TypedExpr>,
+        node: &CstNode,
+    ) -> Option<AssignPlace> {
         let is_class = recv.class_sym.is_some();
         // Only an array is written without `update`.
         let is_array = recv.is_array
@@ -5518,7 +5992,9 @@ impl LowerCtx {
             });
         }
         let ty = self.method_result(bound.class_sym.as_deref()?, "apply");
-        let read = self.lower_method_call(bound.clone(), "apply", args.clone());
+        let read = self
+            .lower_method_call(bound.clone(), "apply", args.clone(), node)
+            .ok()?;
         Some(AssignPlace {
             lets,
             current: self.with_field_ty(read.expr, ty),
@@ -5550,7 +6026,7 @@ impl LowerCtx {
                     return Err(unsupported_assign_target(target));
                 }
                 args.push(TypedExpr::scalar(value));
-                self.lower_method_call(recv, "update", args).expr
+                self.lower_method_call(recv, "update", args, target)?.expr
             }
         };
         Ok(TypedExpr::scalar(bind_all(place.lets, expr)))
@@ -5571,7 +6047,7 @@ impl LowerCtx {
             Err(err) => {
                 let recv = self.lower_prefix_expr(target, env, scope)?;
                 if self.has_member(&recv, op) {
-                    return Ok(self.lower_method_call(recv, op, vec![rhs]));
+                    return self.lower_method_call(recv, op, vec![rhs], target);
                 }
                 return Err(err);
             }
@@ -5582,7 +6058,7 @@ impl LowerCtx {
             mut current,
         } = place;
         if self.has_member(&current, op) {
-            let call = self.lower_method_call(current, op, vec![rhs]);
+            let call = self.lower_method_call(current, op, vec![rhs], target)?;
             return Ok(TypedExpr {
                 expr: bind_all(lets, call.expr),
                 ..call
@@ -5590,9 +6066,12 @@ impl LowerCtx {
         }
         let infix = &op[..op.len() - 1];
         let value = if self.has_member(&current, infix) {
-            self.lower_method_call(current, infix, vec![rhs]).expr
+            self.lower_method_call(current, infix, vec![rhs], target)?
+                .expr
         } else if infix == "::" {
-            combine_infix(rhs, infix, current).expr
+            combine_infix(rhs, infix, current)
+                .ok_or_else(|| unsupported_assign_target(target))?
+                .expr
         } else {
             let variable = !matches!(
                 to,
@@ -5637,12 +6116,14 @@ impl LowerCtx {
             if !known {
                 return Err(unsupported_assign_target(target));
             }
-            combine_infix(current, infix, rhs).expr
+            combine_infix(current, infix, rhs)
+                .ok_or_else(|| unsupported_assign_target(target))?
+                .expr
         };
         let place = AssignPlace {
             lets,
             to,
-            current: TypedExpr::scalar(unit()),
+            current: TypedExpr::scalar(unit()), // default: `store` does not read it
         };
         self.store(place, value, target)
     }
@@ -5671,7 +6152,7 @@ impl LowerCtx {
         } else if let Some(b0) = ifr.child_rule("Body") {
             self.lower_body(b0, env, scope)?.expr
         } else {
-            bool_lit(false)
+            return self.reject_expr(ifr);
         };
         let bodies = ifr.child_rules("Body");
         let then_b = if ifr.child_rule("Expr").is_some() {
@@ -5679,16 +6160,16 @@ impl LowerCtx {
         } else {
             bodies.get(1).copied()
         };
-        let then_t = match then_b {
-            Some(b) => self.lower_body(b, env, scope)?,
-            None => TypedExpr::scalar(unit()),
+        let Some(then_b) = then_b else {
+            return self.reject_expr(ifr);
         };
+        let then_t = self.lower_body(then_b, env, scope)?;
         let else_t = if let Some(ep) = ifr.child_rule("ElsePart")
             && let Some(eb) = ep.child_rule("Body")
         {
             self.lower_body(eb, env, scope)?
         } else {
-            TypedExpr::scalar(unit())
+            TypedExpr::scalar(unit()) // default: an `if` without `else` gives `()`
         };
         Ok(TypedExpr {
             is_str: then_t.is_text() || else_t.is_text(),
@@ -5716,7 +6197,7 @@ impl LowerCtx {
         } else if let Some(b0) = wr.child_rule("Body") {
             self.lower_body(b0, env, scope)?.expr
         } else {
-            bool_lit(false)
+            return self.reject_expr(wr);
         };
         let bodies = wr.child_rules("Body");
         let body_n = if wr.child_rule("Expr").is_some() {
@@ -5724,10 +6205,10 @@ impl LowerCtx {
         } else {
             bodies.get(1).copied()
         };
-        let body_e = match body_n {
-            Some(b) => self.lower_body(b, env, scope)?.expr,
-            None => unit(),
+        let Some(body_n) = body_n else {
+            return self.reject_expr(wr);
         };
+        let body_e = self.lower_body(body_n, env, scope)?.expr;
         Ok(TypedExpr::scalar(while_loop(cond, body_e)))
     }
 
@@ -5738,27 +6219,20 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
-        if let Some(be) = cb.child_rule("BlockExpr")
-            && let Some(cc) = be.child_rule("CaseClauses")
-        {
-            return self.lower_match_cases(ex_v, cc, env, scope);
+        let cases = cb
+            .child_rule("BlockExpr")
+            .or(cb.child_rule("IndentCases"))
+            .and_then(|c| c.child_rule("CaseClauses"));
+        let mut clauses = Vec::new();
+        if let Some(cc) = cases {
+            collect_list_nodes(cc, "CaseClause", "CaseMore", "CaseClauses", &mut clauses);
+        } else if let Some(ec) = cb.child_rule("ExprCaseClause") {
+            clauses.push(ec);
+        } else {
+            // `catch f`: a function that takes the exception.
+            return Ok(self.reject_expr(cb)?.expr);
         }
-        if let Some(ic) = cb.child_rule("IndentCases")
-            && let Some(cc) = ic.child_rule("CaseClauses")
-        {
-            return self.lower_match_cases(ex_v, cc, env, scope);
-        }
-        if let Some(ec) = cb.child_rule("ExprCaseClause") {
-            let arm = self.build_case_arm(ec, env)?;
-            let empty_pat_env = BTreeMap::new();
-            let e = compile_pat_arms(ex_v, vec![arm], &empty_pat_env, scope, &mut self.fresh);
-            self.drain_arms()?;
-            return Ok(e);
-        }
-        if let Some(b) = cb.child_rule("Body") {
-            return Ok(self.lower_body(b, env, scope)?.expr);
-        }
-        Ok(int(0))
+        self.lower_clauses(ex_v, &clauses, true, env, scope)
     }
 
     fn lower_infix_expr(
@@ -5768,22 +6242,23 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let Some(first_pre) = inf.child_rule("PrefixExpr") else {
-            return Ok(TypedExpr::scalar(unit()));
+            return self.reject_expr(inf);
         };
-        let mut rest: Vec<(String, TypedExpr)> = Vec::new();
+        // Each right operand carries the operator before it, for the messages.
+        let mut rest: Vec<(String, (TypedExpr, &CstNode))> = Vec::new();
         for tail in inf.child_rules("InfixTail") {
-            let op = tail
-                .child_rule("InfixOp")
-                .map(|n| n.collect_text().trim().to_owned())
-                .unwrap_or_default();
+            let Some(op_n) = tail.child_rule("InfixOp") else {
+                return self.reject_expr(tail);
+            };
+            let op = op_n.collect_text().trim().to_owned();
             let rhs = if let Some(pe) = tail.child_rule("PrefixExpr") {
                 self.lower_prefix_expr(pe, env, scope)?
             } else if let Some(ca) = tail.child_rule("ColonArgument") {
                 self.lower_colon_arg(ca, env, scope)?
             } else {
-                TypedExpr::scalar(unit())
+                return self.reject_expr(tail);
             };
-            rest.push((op, rhs));
+            rest.push((op, (rhs, op_n)));
         }
 
         // An assignment operator binds weaker than all others: `x += a + b` is `x += (a + b)`.
@@ -5795,10 +6270,7 @@ impl LowerCtx {
                 return Err(unsupported_assign_target(first_pre));
             }
             let (op, rhs) = rest.remove(0);
-            let mut pos = 0;
-            let rhs = fold_infix(rhs, &rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
-                combine_infix(l, op, r)
-            });
+            let rhs = self.fold_infix_ops(rhs, &rest)?;
             return self.lower_compound_assign(first_pre, &op, rhs, env, scope);
         }
 
@@ -5806,15 +6278,8 @@ impl LowerCtx {
         let mut base = if rest.is_empty() {
             first
         } else {
-            let mut pos = 0;
-            fold_infix(
-                first,
-                &rest,
-                1,
-                &mut pos,
-                &scala_op_spec,
-                &mut |l, op, r| combine_infix(l, op, r),
-            )
+            let at = rest[0].1.1;
+            self.fold_infix_ops((first, at), &rest)?
         };
 
         // Match clauses after infix expr (`e match ...`)
@@ -5822,20 +6287,34 @@ impl LowerCtx {
             let sv = self.fresh.fresh("_m");
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
-            let mut match_expr = int(0);
-            if let Some(mcs) = mc.child_rule("MatchCases") {
-                if let Some(cc) = mcs.child_rule("CaseClauses") {
-                    match_expr = self.lower_match_cases(&sv, cc, env, &s2)?;
-                } else if let Some(ic) = mcs.child_rule("IndentCases")
-                    && let Some(cc) = ic.child_rule("CaseClauses")
-                {
-                    match_expr = self.lower_match_cases(&sv, cc, env, &s2)?;
-                }
-            }
+            let Some(cc) = match_cases(mc) else {
+                return self.reject_expr(mc);
+            };
+            let match_expr = self.lower_match_cases(&sv, cc, env, &s2)?;
             base = TypedExpr::scalar(let_in(sv, base.expr, match_expr));
         }
 
         Ok(base)
+    }
+
+    /// The operators of `rest` applied to `first`, by their precedence.
+    fn fold_infix_ops(
+        &mut self,
+        first: (TypedExpr, &CstNode),
+        rest: &[(String, (TypedExpr, &CstNode))],
+    ) -> Result<TypedExpr, String> {
+        let mut err = None;
+        let mut pos = 0;
+        let (value, _) = fold_infix(first, rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
+            let value = combine_infix(l.0.clone(), op, r.0)
+                .map_or_else(|| self.reject(unsupported_operator(r.1, op)), Ok);
+            let value = value.unwrap_or_else(|e| {
+                err.get_or_insert(e);
+                l.0
+            });
+            (value, l.1)
+        });
+        err.map_or(Ok(value), Err)
     }
 
     fn lower_prefix_expr(
@@ -5845,11 +6324,14 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let Some(se) = pre.child_rule("SimpleExpr") else {
-            return Ok(TypedExpr::scalar(unit()));
+            return self.reject_expr(pre);
         };
         let inner = self.lower_simple_expr(se, env, scope)?;
         if let Some(po) = pre.child_rule("PrefixOperator") {
             let op = po.collect_text();
+            if is_not_scalar(&inner) || op.trim() == "~" && inner.is_float {
+                return self.reject(unsupported_operator(po, op.trim()));
+            }
             return Ok(match op.trim() {
                 "-" => {
                     if inner.is_float {
@@ -5858,9 +6340,10 @@ impl LowerCtx {
                         TypedExpr::scalar(prim(PrimOp::Neg, vec![inner.expr]))
                     }
                 }
-                "!" => TypedExpr::boolean(if_else(inner.expr, bool_lit(false), bool_lit(true))),
+                "!" => TypedExpr::boolean(if_else(inner.expr, bool_lit(false), bool_lit(true))), // default: `!`
                 "~" => TypedExpr::scalar(prim(PrimOp::BitNot, vec![inner.expr])),
-                _ => inner,
+                "+" => inner,
+                op => return self.reject(unsupported_operator(po, op)),
             });
         }
         Ok(inner)
@@ -5873,7 +6356,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let Some(se0) = se.child_rule("SimpleExpr0") else {
-            return Ok(TypedExpr::scalar(unit()));
+            return self.reject_expr(se);
         };
         self.lower_simple_expr_tails(se0, &se.child_rules("SimpleExprTail"), env, scope)
     }
@@ -5990,9 +6473,10 @@ impl LowerCtx {
 
         while i < tails.len() {
             let t = tails[i];
-            if t.has_token("match")
-                && let Some(mcs) = t.child_rule("MatchCases")
-            {
+            if let Some(mcs) = t.child_rule("MatchCases") {
+                let Some(cc) = match_cases(t) else {
+                    return self.reject_expr(mcs);
+                };
                 if let Some(parts) = base_name_parts.take() {
                     cur = Some(self.lower_name_value(&parts, env, se0)?);
                 }
@@ -6000,14 +6484,7 @@ impl LowerCtx {
                 let sv = self.fresh.fresh("_m");
                 let mut s2 = scope.clone();
                 s2.insert(sv.clone());
-                let mut me = int(0);
-                if let Some(cc) = mcs.child_rule("CaseClauses") {
-                    me = self.lower_match_cases(&sv, cc, env, &s2)?;
-                } else if let Some(ic) = mcs.child_rule("IndentCases")
-                    && let Some(cc) = ic.child_rule("CaseClauses")
-                {
-                    me = self.lower_match_cases(&sv, cc, env, &s2)?;
-                }
+                let me = self.lower_match_cases(&sv, cc, env, &s2)?;
                 cur = Some(TypedExpr::scalar(let_in(sv, scrut, me)));
                 i += 1;
                 continue;
@@ -6040,12 +6517,12 @@ impl LowerCtx {
                             break;
                         }
                     }
-                    cur = Some(self.lower_method_call(recv, &member, args));
+                    cur = Some(self.lower_method_call(recv, &member, args, id_n)?);
                     i = j;
                     continue;
                 }
                 // Property access (.length, ._1, .toInt, case class field, or 0-arg method/val)
-                cur = Some(self.lower_property(recv, &member));
+                cur = Some(self.lower_property(recv, &member, id_n)?);
                 i += 1;
                 continue;
             }
@@ -6126,25 +6603,30 @@ impl LowerCtx {
                     )?);
                 } else {
                     let callee = cur.take().ok_or("call missing callee")?;
-                    cur = Some(self.call_value(callee, args));
+                    cur = Some(self.call_value(callee, args, t)?);
                 }
                 i += 1;
                 continue;
             }
 
-            if t.child_rule("ExprTypeArgs").is_some() {
+            // Types are not values, and `f _` is the function `f`.
+            if t.child_rule("ExprTypeArgs").is_some()
+                || t.has_token("_") && base_name_parts.is_some() && i + 1 == tails.len()
+            {
                 i += 1;
                 continue;
             }
-
-            i += 1;
+            return self.reject_expr(t);
         }
 
         if let Some(parts) = base_name_parts {
             return self.lower_name_value(&parts, env, se0);
         }
 
-        Ok(cur.unwrap_or_else(|| TypedExpr::scalar(unit())))
+        match cur {
+            Some(value) => Ok(value),
+            None => self.reject_expr(se0),
+        }
     }
 
     fn lower_simple_expr0(
@@ -6173,6 +6655,12 @@ impl LowerCtx {
                 return self.lower_anon_new_body(nb, env, scope);
             }
             if let Some(ca) = nb.child_rule("ConstrApp") {
+                // `new A with B`, and a second list of arguments.
+                if nb.child_rules("ConstrApp").len() > 1
+                    || ca.child_rules("ParArgumentExprs").len() > 1
+                {
+                    return self.reject_expr(nb);
+                }
                 let ty_txt = ca
                     .child_rule("SimpleType1")
                     .map(|n| n.collect_text())
@@ -6182,12 +6670,16 @@ impl LowerCtx {
                 } else {
                     Vec::new()
                 };
-                if ty_txt.starts_with("Array") {
-                    let len = args
-                        .into_iter()
-                        .next()
-                        .map(|a| a.expr)
-                        .unwrap_or_else(|| int(0));
+                if ty_txt
+                    .split('[')
+                    .next()
+                    .is_some_and(|t| t.trim() == "Array")
+                {
+                    let mut args = args.into_iter();
+                    let (Some(len), None) = (args.next(), args.next()) else {
+                        return self.reject_expr(nb);
+                    };
+                    let len = len.expr;
                     let mut arr = TypedExpr::array(self.lower_array_new(len));
                     if ty_txt.trim().starts_with("Array[") {
                         arr.ty = crate::typeck::parse_type_text(&ty_txt, &self.current_type_params);
@@ -6202,17 +6694,22 @@ impl LowerCtx {
                     .map(|p| p.trim().to_owned())
                     .filter(|s| !s.is_empty())
                     .collect();
-                if let Some(csym) = self.resolve_class_by_parts(&ty_parts)
+                if let Some(csym) = self
+                    .resolve_class_by_parts(&ty_parts)
+                    .or_else(|| self.library_exception(&ty_parts))
                     && let Some(meta) = self.class_metas.get(&csym)
                     && meta.emits_class_runtime()
                 {
-                    return Ok(TypedExpr::inst(
-                        app(
-                            format!("{csym}__new"),
-                            args.into_iter().map(|a| a.expr).collect(),
-                        ),
-                        csym,
-                    ));
+                    let mut args: Vec<_> = args.into_iter().map(|a| a.expr).collect();
+                    if self.is_library_exception(&csym) {
+                        if args.is_empty() {
+                            args.push(int(0)); // default: the message `null`
+                        } else if args.len() > 1 {
+                            // The cause.
+                            return self.reject_expr(nb);
+                        }
+                    }
+                    return Ok(TypedExpr::inst(app(format!("{csym}__new"), args), csym));
                 }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
                     return Ok(TypedExpr::inst(
@@ -6235,19 +6732,20 @@ impl LowerCtx {
                         .next()
                         .map(|a| a.expr)
                         .unwrap_or_else(|| str_lit(""));
-                    return Ok(TypedExpr::scalar(prim(PrimOp::RefNew, vec![init_s])));
+                    return Ok(TypedExpr::scalar(prim(PrimOp::RefNew, vec![init_s]))
+                        .with_ty(Ty::Con("StringBuilder".to_owned())));
                 }
                 if let Some(err) = self.classify_stdlib_or_macro_err(&ty_parts, ca) {
                     return Err(err);
                 }
-                return Ok(TypedExpr::scalar(
-                    args.into_iter()
-                        .next()
-                        .map(|a| a.expr)
-                        .unwrap_or_else(|| int(1)),
+                return self.reject(format!(
+                    "{}:{}: unsupported class `{}`",
+                    ca.span.start.line,
+                    ca.span.start.column,
+                    ty_parts.join(".")
                 ));
             }
-            return Ok(TypedExpr::scalar(int(1)));
+            return self.reject_expr(nb);
         }
 
         if let Some(q) = se0.child_rule("Quoted") {
@@ -6263,17 +6761,20 @@ impl LowerCtx {
         }
 
         if let Some(lit) = se0.child_rule("Literal") {
+            if lit.child_rule("QuoteId").is_some() {
+                return self.reject_expr(lit);
+            }
             if let Some(ip) = lit.child_rule("InterpolatedString") {
                 return self.lower_interpolated_string(ip, env, scope);
             }
             return lower_literal(lit);
         }
 
-        if se0.has_token("(") {
+        if has_symbol(se0, "(") {
             if let Some(eip) = se0.child_rule("ExprsInParens") {
                 return self.lower_exprs_in_parens_value(eip, env, scope);
             }
-            return Ok(TypedExpr::scalar(unit()));
+            return Ok(TypedExpr::scalar(unit())); // default: `()`
         }
 
         if let Some(sr) = se0.child_rule("SimpleRef") {
@@ -6304,7 +6805,7 @@ impl LowerCtx {
                             .unwrap_or(Ty::Undetermined),
                     });
                 }
-                return Ok(TypedExpr::scalar(var("this")));
+                return self.reject_expr(sr);
             }
             if has_kw(sr, "super") {
                 if let Some(id_n) = sr.child_rules("Id").into_iter().last()
@@ -6320,7 +6821,7 @@ impl LowerCtx {
                         &mut self.fresh,
                     )));
                 }
-                return Ok(TypedExpr::scalar(var("super")));
+                return self.reject_expr(sr);
             }
             if let Some(id) = sr.child_rule("Id").map(node_id_text) {
                 if id == "Nil" {
@@ -6335,7 +6836,7 @@ impl LowerCtx {
             }
         }
 
-        Ok(TypedExpr::scalar(unit()))
+        self.reject_expr(se0)
     }
 
     fn lower_interpolated_string(
@@ -6352,6 +6853,10 @@ impl LowerCtx {
             } else {
                 content_nodes.push(ch);
             }
+        }
+        if !matches!(kind_name.as_str(), "s" | "f" | "raw") {
+            // An interpolator of the user is a method of `StringContext`.
+            return self.reject_expr(ip);
         }
         let is_raw = kind_name == "raw";
         let full_raw: String = content_nodes.iter().map(|n| n.collect_text()).collect();
@@ -6373,7 +6878,7 @@ impl LowerCtx {
                     {
                         self.lower_block(blk, env, scope)?
                     } else {
-                        TypedExpr::text(str_lit(""))
+                        return self.reject_expr(ch);
                     };
                     parts.push(to_text(te));
                 } else {
@@ -6385,6 +6890,8 @@ impl LowerCtx {
                     } else if let Some(ident) = t.trim().strip_prefix('$') {
                         let te = self.lower_name_value(&[ident.to_owned()], env, ch)?;
                         parts.push(to_text(te));
+                    } else {
+                        return self.reject_expr(ch);
                     }
                 }
             } else if ch.is_token {
@@ -6415,6 +6922,14 @@ impl LowerCtx {
             None => str_lit(""),
         };
         Ok(TypedExpr::text(combined))
+    }
+
+    /// The result type of a method of the class being lowered (see [`Self::library_ty`]).
+    fn own_method_ty(&self, name: &str) -> Ty {
+        self.current_class
+            .as_deref()
+            .and_then(|c| self.library_ty(self.method_result(c, name)))
+            .unwrap_or(Ty::Undetermined)
     }
 
     fn eval_binding(&mut self, b: &Binding) -> TypedExpr {
@@ -6475,7 +6990,7 @@ impl LowerCtx {
                             bindings: Vec::new(),
                             body: let_in(
                                 &vname,
-                                call_closure(var(init_clo), vec![unit()]),
+                                call_closure(var(init_clo), vec![unit()]), // default: an unused argument
                                 let_in(
                                     "_ls",
                                     prim(
@@ -6499,7 +7014,7 @@ impl LowerCtx {
                     is_str: false,
                     is_fn: false,
                     class_sym: None,
-                    ty: Ty::Undetermined,
+                    ty: self.var_tys.get(cell).cloned().unwrap_or(Ty::Undetermined),
                 }
             }
             Binding::InstanceField {
@@ -6525,8 +7040,13 @@ impl LowerCtx {
                         raw_get
                     }
                 } else {
-                    unit()
+                    unit() // default: a field is bound only where there is a `this`
                 };
+                let ty = self
+                    .var_tys
+                    .get(&captured_ty_key(owner, name))
+                    .cloned()
+                    .or_else(|| self.library_ty(self.field_type(owner, name)?));
                 TypedExpr {
                     expr,
                     is_float: *is_float,
@@ -6534,7 +7054,7 @@ impl LowerCtx {
                     is_str: *is_str,
                     is_fn: false,
                     class_sym: None,
-                    ty: Ty::Undetermined,
+                    ty: ty.unwrap_or(Ty::Undetermined),
                 }
             }
             Binding::InstanceMethod { name, ret_float } => {
@@ -6547,7 +7067,7 @@ impl LowerCtx {
                         &mut self.fresh,
                     )
                 } else {
-                    unit()
+                    unit() // default: a method is bound only where there is a `this`
                 };
                 TypedExpr {
                     expr,
@@ -6556,7 +7076,7 @@ impl LowerCtx {
                     is_str: false,
                     is_fn: false,
                     class_sym: None,
-                    ty: Ty::Undetermined,
+                    ty: self.own_method_ty(name),
                 }
             }
             Binding::LocalFn {
@@ -6572,7 +7092,7 @@ impl LowerCtx {
                         is_str: false,
                         is_fn: false,
                         class_sym: None,
-                        ty: Ty::Undetermined,
+                        ty: self.var_tys.get(sym).cloned().unwrap_or(Ty::Undetermined),
                     }
                 } else {
                     TypedExpr::func(
@@ -6690,17 +7210,22 @@ impl LowerCtx {
 
     /// `callee(args)` for a value: an element of an array, a character of a string, `apply` of
     /// a class, or the call of a function.
-    fn call_value(&mut self, callee: TypedExpr, args: Vec<TypedExpr>) -> TypedExpr {
+    fn call_value(
+        &mut self,
+        callee: TypedExpr,
+        args: Vec<TypedExpr>,
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
         if callee.is_array && args.len() == 1 {
             let elem = match &callee.ty {
                 Ty::App(_, t) => (**t).clone(),
                 _ => Ty::Undetermined,
             };
             let read = prim(PrimOp::ArrayGet, vec![callee.expr, args[0].expr.clone()]);
-            return self.with_known_ty(read, elem);
+            return Ok(self.with_known_ty(read, elem));
         }
         if callee.is_text() && args.len() == 1 {
-            return self.lower_method_call(callee, "charAt", args);
+            return self.lower_method_call(callee, "charAt", args, node);
         }
         let has_apply = callee.class_sym.as_ref().is_some_and(|c| {
             linearized_ancestors(c, &self.class_metas)
@@ -6709,12 +7234,16 @@ impl LowerCtx {
                 .any(|m| m.methods.iter().any(|d| d.name == "apply"))
         });
         if has_apply {
-            return self.lower_method_call(callee, "apply", args);
+            return self.lower_method_call(callee, "apply", args, node);
         }
-        TypedExpr::scalar(call_closure(
+        if is_not_scalar(&callee) && !callee.is_fn {
+            // `xs(i)` is `xs.apply(i)`: this value is no function.
+            return self.reject_member(&callee, "apply", node);
+        }
+        Ok(TypedExpr::scalar(call_closure(
             callee.expr,
             args.into_iter().map(|a| a.expr).collect(),
-        ))
+        )))
     }
 
     fn lower_path_call_with_using(
@@ -6744,7 +7273,7 @@ impl LowerCtx {
                         callee = typed;
                     }
                 }
-                return Ok(self.call_value(callee, args));
+                return self.call_value(callee, args, node);
             }
             if let Some(Binding::InstanceMethod { name, ret_float }) = env.get(raw)
                 && let Some(ref this_v) = self.current_this
@@ -6763,7 +7292,7 @@ impl LowerCtx {
                     is_str: false,
                     is_fn: false,
                     class_sym: None,
-                    ty: Ty::Undetermined,
+                    ty: self.own_method_ty(name),
                 });
             }
             if let Some(Binding::LocalFn {
@@ -6781,7 +7310,7 @@ impl LowerCtx {
                     is_str: false,
                     is_fn: false,
                     class_sym: None,
-                    ty: Ty::Undetermined,
+                    ty: self.var_tys.get(sym).cloned().unwrap_or(Ty::Undetermined),
                 });
             }
             if let Some(n) = self.resolve_name(raw, any_kind, node)? {
@@ -6794,9 +7323,9 @@ impl LowerCtx {
             // `M.v.p.m(args)`: member accesses on the value of `M.v`, then a method call.
             let mut recv = self.value_of_resolved_checked(&n, node)?;
             for p in &parts[used..parts.len() - 1] {
-                recv = self.lower_property(recv, p);
+                recv = self.lower_property(recv, p, node)?;
             }
-            return Ok(self.lower_method_call(recv, &parts[parts.len() - 1], args));
+            return self.lower_method_call(recv, &parts[parts.len() - 1], args, node);
         } else {
             // Check `Object.inheritedMethod(args)` for `object O extends T`
             for k in (1..parts.len()).rev() {
@@ -6811,9 +7340,9 @@ impl LowerCtx {
                             obj_sym,
                         );
                         for p in &parts[k..parts.len() - 1] {
-                            recv = self.lower_property(recv, p);
+                            recv = self.lower_property(recv, p, node)?;
                         }
-                        return Ok(self.lower_method_call(recv, &parts[parts.len() - 1], args));
+                        return self.lower_method_call(recv, &parts[parts.len() - 1], args, node);
                     }
                 }
             }
@@ -6918,7 +7447,7 @@ impl LowerCtx {
                     &av,
                     a.expr,
                     if_else(
-                        prim(PrimOp::Lt, vec![var(&av), int(0)]),
+                        prim(PrimOp::Lt, vec![var(&av), int(0)]), // default: a negative number
                         prim(PrimOp::Neg, vec![var(&av)]),
                         var(&av),
                     ),
@@ -7009,13 +7538,28 @@ impl LowerCtx {
         recv: TypedExpr,
         method: &str,
         args: Vec<TypedExpr>,
-    ) -> TypedExpr {
-        if method == "charAt" && args.len() == 1 && recv.class_sym.is_none() {
-            return TypedExpr::scalar(prim(
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        if args.is_empty()
+            && recv.class_sym.is_none()
+            && matches!(
+                method,
+                "length" | "toInt" | "toLong" | "toChar" | "toDouble" | "toString"
+            )
+        {
+            return self.lower_property(recv, method, node);
+        }
+        let library = library_type_name(&recv);
+        if method == "charAt"
+            && args.len() == 1
+            && recv.class_sym.is_none()
+            && library.as_deref().is_none_or(|t| t == "String")
+        {
+            return Ok(TypedExpr::scalar(prim(
                 PrimOp::StrByteAt,
                 vec![recv.expr, args[0].expr.clone()],
             ))
-            .with_ty(Ty::Con("Char".to_owned()));
+            .with_ty(Ty::Con("Char".to_owned())));
         }
         // `c.xs(i)` reads an element of the array in the field `xs`.
         if args.len() == 1
@@ -7025,17 +7569,23 @@ impl LowerCtx {
                 .and_then(|c| self.field_type(c, method))
             && head.head_con() == Some("Array")
         {
-            let array = self.lower_property(recv, method);
+            let array = self.lower_property(recv, method, node)?;
             let read = prim(PrimOp::ArrayGet, vec![array.expr, args[0].expr.clone()]);
-            return self.with_known_ty(read, (*elem).clone());
+            return Ok(self.with_known_ty(read, (*elem).clone()));
         }
         if method == "apply" && recv.is_array && args.len() == 1 {
-            return TypedExpr::scalar(prim(
+            return Ok(TypedExpr::scalar(prim(
                 PrimOp::ArrayGet,
                 vec![recv.expr, args[0].expr.clone()],
-            ));
+            )));
         }
         let arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+        if library.is_some() {
+            return match self.try_lower_extension_call(&recv, method, &arg_exprs) {
+                Some(call) => Ok(call),
+                None => self.reject_member(&recv, method, node),
+            };
+        }
         if let Some(ref csym) = recv.class_sym
             && let Some(meta) = self.class_metas.get(csym).cloned()
             && (meta.kind == ClassKind::Enum || meta.kind == ClassKind::CaseClass)
@@ -7046,13 +7596,16 @@ impl LowerCtx {
         {
             let mut call_args = vec![recv.expr];
             call_args.extend(arg_exprs);
-            return self.call_direct_member(&format!("{csym}__{method}"), call_args);
+            return Ok(self.call_direct_member(&format!("{csym}__{method}"), call_args));
         }
         let has_native_member = recv.class_sym.is_some() && self.all_class_members.contains(method);
         if recv.class_sym.is_some()
             && (has_native_member
                 || !self.has_matching_extension(&recv.ty, method, arg_exprs.len()))
         {
+            if self.lacks_member(&recv, method) {
+                return self.reject_member(&recv, method, node);
+            }
             let mut extra_alts = Vec::new();
             if let Some(ecands) = self.enum_by_method.get(method) {
                 for (esym, csym, tag, arity) in ecands {
@@ -7084,10 +7637,10 @@ impl LowerCtx {
                 extra_alts,
                 &mut self.fresh,
             );
-            return self.with_known_ty(call, ty);
+            return Ok(self.with_known_ty(call, ty));
         }
         if let Some(ext_te) = self.try_lower_extension_call(&recv, method, &arg_exprs) {
-            return ext_te;
+            return Ok(ext_te);
         }
         if self.all_class_members.contains(method) {
             let mut extra_alts = Vec::new();
@@ -7110,15 +7663,39 @@ impl LowerCtx {
                     });
                 }
             }
-            return TypedExpr::scalar(vt_call(
+            return Ok(TypedExpr::scalar(vt_call(
                 recv.expr,
                 vt_key_method(method),
                 arg_exprs,
                 extra_alts,
                 &mut self.fresh,
-            ));
+            )));
         }
-        TypedExpr::scalar(recv.expr)
+        self.reject_member(&recv, method, node)
+    }
+
+    /// Whether the class of `recv` is known not to have the member `name`. A trait and the
+    /// class being lowered can get it from a class that they are mixed into.
+    fn lacks_member(&self, recv: &TypedExpr, name: &str) -> bool {
+        let Some(class) = &recv.class_sym else {
+            return false;
+        };
+        if self.current_class.as_ref() == Some(class) {
+            return false;
+        }
+        let ancestors = linearized_ancestors(class, &self.class_metas);
+        let mut metas = ancestors.iter().map(|a| self.class_metas.get(a));
+        let own = self.class_metas.get(class).map(|m| m.kind);
+        !matches!(own, None | Some(ClassKind::Trait))
+            && !self.field_accessors.contains_key(name)
+            && metas.all(|m| {
+                m.is_some_and(|m| {
+                    m.parent_refs.iter().all(|p| {
+                        resolve_parent_symbol(&m.module_path, p, &self.class_metas).is_some()
+                    }) && field_of(m, name).is_none()
+                        && m.methods.iter().all(|d| d.name != name)
+                })
+            })
     }
 
     fn call_direct_member(&self, fn_sym: &str, call_args: Vec<FrontendExpr>) -> TypedExpr {
@@ -7238,30 +7815,59 @@ impl LowerCtx {
         None
     }
 
-    fn lower_property(&mut self, recv: TypedExpr, prop: &str) -> TypedExpr {
-        if prop == "length" && (recv.is_array || recv.is_text() || recv.class_sym.is_none()) {
-            return TypedExpr::scalar(if recv.is_array {
-                prim(PrimOp::ArrayLen, vec![recv.expr])
-            } else {
-                prim(PrimOp::StrLen, vec![recv.expr])
-            });
+    /// `recv.prop` without arguments. `node` is the place in messages.
+    fn lower_property(
+        &mut self,
+        recv: TypedExpr,
+        prop: &str,
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        let int_ty = || Ty::Con("Int".to_owned());
+        let library = library_type_name(&recv);
+        if prop == "length" {
+            if recv.is_array || library.as_deref() == Some("Array") {
+                let len = prim(PrimOp::ArrayLen, vec![recv.expr]);
+                return Ok(TypedExpr::scalar(len).with_ty(int_ty()));
+            }
+            if recv.is_text() {
+                let len = prim(PrimOp::StrLen, vec![recv.expr]);
+                return Ok(TypedExpr::scalar(len).with_ty(int_ty()));
+            }
+            if type_name(&recv).is_none() {
+                // A string, an array and a list have different lengths (ADR 0307).
+                return self.reject_member(&recv, prop, node);
+            }
         }
-        if prop == "toInt" && recv.class_sym.is_none() {
-            return TypedExpr::scalar(if recv.is_float {
+        // A value of an unknown type is still taken as an integer (ADR 0305).
+        let scalar = recv.class_sym.is_none() && !is_not_scalar(&recv);
+        if scalar && matches!(prop, "toInt" | "toLong" | "toChar") {
+            let value = if recv.is_float {
                 prim(PrimOp::FloatToInt, vec![recv.expr])
             } else {
                 recv.expr
-            });
+            };
+            let ty = match prop {
+                "toLong" => "Long",
+                "toChar" => "Char",
+                _ => "Int",
+            };
+            return Ok(TypedExpr::scalar(value).with_ty(Ty::Con(ty.to_owned())));
         }
-        if prop == "toDouble" && recv.class_sym.is_none() {
-            return TypedExpr::float(if recv.is_float {
+        if scalar && prop == "toDouble" {
+            return Ok(TypedExpr::float(if recv.is_float {
                 recv.expr
             } else {
                 prim(PrimOp::IntToFloat, vec![recv.expr])
-            });
+            }));
         }
-        if prop == "toString" && recv.class_sym.is_none() {
-            return TypedExpr::text(to_text(recv));
+        if prop == "toString" && (scalar || recv.is_text()) {
+            return Ok(TypedExpr::text(to_text(recv)));
+        }
+        if library.is_some() {
+            return match self.try_lower_extension_call(&recv, prop, &[]) {
+                Some(call) => Ok(call),
+                None => self.reject_member(&recv, prop, node),
+            };
         }
         // Tuple field access `._1` .. `._4`
         if let Some(rest) = prop.strip_prefix('_')
@@ -7286,7 +7892,7 @@ impl LowerCtx {
                     });
                 }
             }
-            return TypedExpr::scalar(case_expr(recv.expr, alts, None));
+            return Ok(TypedExpr::scalar(case_expr(recv.expr, alts, None)));
         }
         // Known static enum / case class method without parens (e.g. `E.A.code`)
         if let Some(ref csym) = recv.class_sym
@@ -7297,13 +7903,13 @@ impl LowerCtx {
                 .iter()
                 .any(|m| m.name == prop && !m.is_abstract)
         {
-            return self.call_direct_member(&format!("{csym}__{prop}"), vec![recv.expr]);
+            return Ok(self.call_direct_member(&format!("{csym}__{prop}"), vec![recv.expr]));
         }
         if recv.class_sym.is_none()
             && recv.ty != Ty::Undetermined
             && let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[])
         {
-            return ext_te;
+            return Ok(ext_te);
         }
         let mut extra_alts = Vec::new();
         // Case class field access
@@ -7341,6 +7947,9 @@ impl LowerCtx {
             && (self.all_class_members.contains(prop)
                 || !self.has_matching_extension(&recv.ty, prop, 0))
         {
+            if extra_alts.is_empty() && self.lacks_member(&recv, prop) {
+                return self.reject_member(&recv, prop, node);
+            }
             let ty = recv
                 .class_sym
                 .as_deref()
@@ -7352,31 +7961,31 @@ impl LowerCtx {
                 extra_alts,
                 &mut self.fresh,
             );
-            return self.with_known_ty(read, ty);
+            return Ok(self.with_known_ty(read, ty));
         }
         if !extra_alts.is_empty() {
             // The receiver of an unknown type may also be an instance of a class.
-            return TypedExpr::scalar(vt_call(
+            return Ok(TypedExpr::scalar(vt_call(
                 recv.expr,
                 vt_key_method(prop),
                 Vec::new(),
                 extra_alts,
                 &mut self.fresh,
-            ));
+            )));
         }
         if let Some(ext_te) = self.try_lower_extension_call(&recv, prop, &[]) {
-            return ext_te;
+            return Ok(ext_te);
         }
         if self.all_class_members.contains(prop) {
-            return TypedExpr::scalar(vt_call(
+            return Ok(TypedExpr::scalar(vt_call(
                 recv.expr,
                 vt_key_method(prop),
                 Vec::new(),
                 Vec::new(),
                 &mut self.fresh,
-            ));
+            )));
         }
-        TypedExpr::scalar(recv.expr)
+        self.reject_member(&recv, prop, node)
     }
 
     fn lower_exprs_in_parens_value(
@@ -7387,7 +7996,7 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let items = self.extract_expr_in_parens_items(eip, env, scope)?;
         match items.len() {
-            0 => Ok(TypedExpr::scalar(unit())),
+            0 => self.reject_expr(eip),
             1 => Ok(items.into_iter().next().unwrap()),
             n => {
                 let (tag, cname) = match n {
@@ -7456,17 +8065,15 @@ impl LowerCtx {
         let Some(eip) = pa.child_rule("ExprsInParens") else {
             return Ok(Vec::new());
         };
+        if let Some(item) = named_argument(eip) {
+            return Ok(vec![self.reject_expr(item)?]);
+        }
         let mut out = Vec::new();
         for (idx, item) in eip.child_rules("ExprInParens").into_iter().enumerate() {
             let exp_ty = expected_tys.get(idx);
-            let mut te = if let Some(e) = item.child_rule("Expr") {
-                self.lower_maybe_placeholder(e, exp_ty, env, scope)?
-            } else if let Some(pf) = item.child_rule("PostfixExpr")
-                && let Some(inf) = pf.child_rule("InfixExpr")
-            {
-                self.lower_maybe_placeholder(inf, exp_ty, env, scope)?
-            } else {
-                continue;
+            let mut te = match value_in_parens(item) {
+                Ok(value) => self.lower_maybe_placeholder(value, exp_ty, env, scope)?,
+                Err(item) => self.reject_expr(item)?,
             };
             if let Some(exp) = exp_ty {
                 te = self.maybe_wrap_sam(te, exp);
@@ -7520,7 +8127,7 @@ impl LowerCtx {
             return match node.kind.as_str() {
                 "Expr" => self.lower_expr(node, env, scope),
                 "InfixExpr" => self.lower_infix_expr(node, env, scope),
-                _ => Ok(TypedExpr::scalar(unit())),
+                _ => self.reject_expr(node),
             };
         }
         let param_tys = self.expected_lambda_param_tys(expected_ty);
@@ -7539,7 +8146,7 @@ impl LowerCtx {
         let res = match node.kind.as_str() {
             "Expr" => self.lower_expr(node, env, &scope2),
             "InfixExpr" => self.lower_infix_expr(node, env, &scope2),
-            _ => Ok(TypedExpr::scalar(unit())),
+            _ => self.reject_expr(node),
         };
         for span in inserted {
             self.placeholders.remove(&span);
@@ -7563,7 +8170,7 @@ impl LowerCtx {
             return self.lower_case_clauses_fn(cc, env, scope);
         }
         let Some(bb) = be.child_rule("BraceBlock") else {
-            return Ok(TypedExpr::scalar(unit()));
+            return self.reject_expr(be);
         };
         let blk = bb
             .child_rule("BraceStats")
@@ -7571,18 +8178,21 @@ impl LowerCtx {
         let Some(ls) = bb.child_rule("LambdaStart") else {
             return match blk {
                 Some(blk) => self.lower_block(blk, env, scope),
-                None => Ok(TypedExpr::scalar(unit())),
+                None => Ok(TypedExpr::scalar(unit())), // default: `{}`
             };
         };
         let Some(fp) = ls.child_rule("FunParams") else {
-            return Err(unsupported_expression(ls));
+            return self.reject_expr(ls);
         };
+        if has_symbol(ls, "?=>") {
+            return self.reject_expr(ls);
+        }
         let mut env2 = env.clone();
         let mut scope2 = scope.clone();
         let pvars = self.bind_fun_params(fp, &mut env2, &mut scope2);
         let body = match blk {
             Some(blk) => self.lower_block(blk, &env2, &scope2)?.expr,
-            None => unit(),
+            None => unit(), // default: `{ x => }`
         };
         Ok(TypedExpr::func(
             self.lift_closure(pvars, body, scope),
@@ -7630,6 +8240,9 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<Vec<TypedExpr>, String> {
         if let Some(eip) = pa.child_rule("ExprsInParens") {
+            if let Some(item) = named_argument(eip) {
+                return Ok(vec![self.reject_expr(item)?]);
+            }
             return self.extract_expr_in_parens_items(eip, env, scope);
         }
         Ok(Vec::new())
@@ -7643,13 +8256,11 @@ impl LowerCtx {
     ) -> Result<Vec<TypedExpr>, String> {
         let mut out = Vec::new();
         for item in eip.child_rules("ExprInParens") {
-            if let Some(e) = item.child_rule("Expr") {
-                out.push(self.lower_expr(e, env, scope)?);
-            } else if let Some(pf) = item.child_rule("PostfixExpr")
-                && let Some(inf) = pf.child_rule("InfixExpr")
-            {
-                out.push(self.lower_infix_expr(inf, env, scope)?);
-            }
+            out.push(match value_in_parens(item) {
+                Ok(e) if e.kind == "Expr" => self.lower_expr(e, env, scope)?,
+                Ok(inf) => self.lower_infix_expr(inf, env, scope)?,
+                Err(item) => self.reject_expr(item)?,
+            });
         }
         Ok(out)
     }
@@ -7660,8 +8271,8 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        if let Some(b) = ca.child_rule("Body") {
-            return self.lower_body(b, env, scope);
+        if ca.child_rule("LambdaStart").is_some() {
+            return self.reject_expr(ca);
         }
         if let Some(blk) = ca.child_rule("Block") {
             return self.lower_block(blk, env, scope);
@@ -7669,7 +8280,7 @@ impl LowerCtx {
         if let Some(cc) = ca.child_rule("CaseClauses") {
             return self.lower_case_clauses_fn(cc, env, scope);
         }
-        Ok(TypedExpr::scalar(unit()))
+        self.reject_expr(ca)
     }
 
     fn lower_case_clauses_fn(
@@ -7697,9 +8308,20 @@ impl LowerCtx {
     ) -> Result<FrontendExpr, String> {
         let mut clauses = Vec::new();
         collect_list_nodes(cc, "CaseClause", "CaseMore", "CaseClauses", &mut clauses);
+        self.lower_clauses(sv, &clauses, false, env, scope)
+    }
+
+    fn lower_clauses(
+        &mut self,
+        sv: &str,
+        clauses: &[&CstNode],
+        catch: bool,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
         let mut arms = Vec::with_capacity(clauses.len());
         for cl in clauses {
-            arms.push(self.build_case_arm(cl, env)?);
+            arms.push(self.build_case_arm(cl, catch, env)?);
         }
         let empty_pat_env = BTreeMap::new();
         let e = compile_pat_arms(sv, arms, &empty_pat_env, scope, &mut self.fresh);
@@ -7710,13 +8332,17 @@ impl LowerCtx {
     fn build_case_arm(
         &mut self,
         cl: &CstNode,
+        catch: bool,
         env: &BTreeMap<String, Binding>,
     ) -> Result<PatArm<'static>, String> {
-        let pat = if let Some(pn) = cl.child_rule("Pattern") {
-            self.lower_pattern(pn)?
-        } else {
-            Pat::Wild
+        let pat = match cl.child_rule("Pattern") {
+            Some(pn) => match all_exceptions_pattern(pn).filter(|_| catch) {
+                Some(pat) => pat,
+                None => self.lower_pattern(pn)?,
+            },
+            None => self.reject_pattern(cl)?,
         };
+        let clause = cl.clone();
         let cb_cloned = cl.child_rule("CaseBody").cloned();
         let body_cloned = cl.child_rule("Body").cloned();
         let outer_env = env.clone();
@@ -7725,7 +8351,6 @@ impl LowerCtx {
         let guard_node = cl
             .child_rule("Guard")
             .and_then(|g| g.child_rule("PostfixExpr"))
-            .and_then(|pf| pf.child_rule("InfixExpr"))
             .cloned();
 
         let guard_cb = guard_node.map(|gn| {
@@ -7740,8 +8365,8 @@ impl LowerCtx {
                         ..tmpl2
                     };
                     let env2 = with_pattern_vars(oe, p_env);
-                    let res = sub.lower_infix_expr(&gn, &env2, p_scope).map(|t| t.expr);
-                    sub.finish_arm(fr, res, bool_lit(false))
+                    let res = sub.lower_postfix_expr(&gn, &env2, p_scope).map(|t| t.expr);
+                    sub.finish_arm(fr, res, bool_lit(false)) // default: after an error
                 },
             )
                 as Box<
@@ -7773,7 +8398,7 @@ impl LowerCtx {
                         collect_list_nodes(blk, "BlockStat", "BlockMore", "Block", &mut all_stats);
                     }
                     if all_stats.is_empty() {
-                        Ok(unit())
+                        Ok(unit()) // default: `case p =>`
                     } else {
                         sub.lower_block_stats(&all_stats, &env2, p_scope)
                             .map(|t| t.expr)
@@ -7781,36 +8406,32 @@ impl LowerCtx {
                 } else if let Some(ref bn) = body_cloned {
                     sub.lower_body(bn, &env2, p_scope).map(|t| t.expr)
                 } else {
-                    Ok(unit())
+                    sub.reject_expr(&clause).map(|t| t.expr)
                 };
-                sub.finish_arm(fr, res, unit())
+                sub.finish_arm(fr, res, unit()) // default: after an error
             }),
         ))
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
-        let p1s = pn.child_rules("Pattern1");
-        let mut iter = p1s.into_iter().map(|p1| self.lower_pattern1(p1));
-        let first = iter.next().transpose()?.unwrap_or(Pat::Wild);
-        iter.try_fold(first, |acc, next| {
+        let mut alts = pn
+            .child_rules("Pattern1")
+            .into_iter()
+            .map(|p1| self.lower_pattern1(p1));
+        let Some(first) = alts.next() else {
+            return self.reject_pattern(pn);
+        };
+        alts.try_fold(first?, |acc, next| {
             Ok(Pat::Or(Box::new(acc), Box::new(next?)))
         })
     }
 
+    /// ADR 0305 lowers a pattern with a type, which must test the value.
     fn lower_pattern1(&mut self, p1: &CstNode) -> Result<Pat, String> {
-        if let Some(pv) = p1.child_rule("PatVar") {
-            let txt = pv.collect_text();
-            return Ok(if txt == "_" { Pat::Wild } else { Pat::Var(txt) });
+        match p1.child_rule("Pattern2") {
+            Some(p2) if p1.child_rule("RefinedType").is_none() => self.lower_pattern2(p2),
+            _ => self.reject_pattern(p1),
         }
-        if let Some(p2) = p1.child_rule("Pattern2") {
-            return self.lower_pattern2(p2);
-        }
-        if let Some(tok) = p1.child_rules("IntegerLiteral").into_iter().next()
-            && let Ok(v) = parse_int_text(&tok.text)
-        {
-            return Ok(Pat::Int(v));
-        }
-        Ok(Pat::Wild)
     }
 
     fn lower_pattern2(&mut self, p2: &CstNode) -> Result<Pat, String> {
@@ -7829,18 +8450,17 @@ impl LowerCtx {
     fn lower_infix_pattern(&mut self, ip: &CstNode) -> Result<Pat, String> {
         let sps = ip.child_rules("SimplePattern");
         let ops = ip.child_rules("InfixOp");
-        if ops.is_empty() {
-            return match sps.first() {
-                Some(sp) => self.lower_simple_pattern(sp),
-                None => Ok(Pat::Wild),
-            };
+        if sps.len() != ops.len() + 1 || ops.iter().any(|op| op.collect_text().trim() != "::") {
+            return self.reject_pattern(ip);
         }
         let mut pats: Vec<Pat> = sps
             .into_iter()
             .map(|sp| self.lower_simple_pattern(sp))
             .collect::<Result<Vec<_>, _>>()?;
         // Infix pattern like `q :: rest` (right-associative `::`)
-        let mut cur = pats.pop().unwrap_or(Pat::Wild);
+        let Some(mut cur) = pats.pop() else {
+            return self.reject_pattern(ip);
+        };
         while let Some(lhs) = pats.pop() {
             cur = Pat::Con {
                 ctor: "_Cons".to_owned(),
@@ -7852,25 +8472,31 @@ impl LowerCtx {
     }
 
     fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
-        if let Some(lit) = sp.child_rule("Literal") {
-            let te = lower_literal(lit)?;
-            return Ok(match &te.expr {
-                FrontendExpr::IntLit(n) => Pat::Int(*n),
-                FrontendExpr::BoolLit(b) => Pat::Bool(*b),
-                FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
-                _ => Pat::Wild,
-            });
+        if sp.has_token("_") {
+            return Ok(Pat::Wild); // default: `_`
         }
-        if sp.has_token("(") {
+        if let Some(lit) = sp.child_rule("Literal") {
+            if lit.child_rule("InterpolatedString").is_some() {
+                return self.reject_pattern(lit);
+            }
+            let te = lower_literal(lit)?;
+            return match &te.expr {
+                FrontendExpr::IntLit(n) => Ok(Pat::Int(*n)),
+                FrontendExpr::BoolLit(b) => Ok(Pat::Bool(*b)),
+                FrontendExpr::StrLit(s) => Ok(Pat::Str(s.clone())),
+                FrontendExpr::FloatLit(x) => Ok(Pat::Float(*x)),
+                _ => self.reject_pattern(lit),
+            };
+        }
+        if has_symbol(sp, "(") {
             if let Some(tps) = sp.child_rule("TuplePatterns") {
                 let items: Vec<Pat> = tps
                     .child_rules("TuplePattern")
                     .into_iter()
-                    .filter_map(|tp| tp.child_rule("Pattern"))
-                    .map(|p| self.lower_pattern(p))
+                    .map(|tp| self.lower_pattern_item(tp))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(match items.len() {
-                    0 => Pat::Wild,
+                    0 => return self.reject_pattern(tps),
                     1 => items.into_iter().next().unwrap(),
                     n => {
                         let (tag, cname) = match n {
@@ -7895,9 +8521,20 @@ impl LowerCtx {
                     }
                 });
             }
-            return Ok(Pat::Wild);
+            return Ok(Pat::Wild); // default: `()` is the only value of its type
         }
         if let Some(sp1) = sp.child_rule("SimplePattern1") {
+            // `` `x` `` compares with the value of `x`; `C.this` is no pattern.
+            if sp1.collect_text().contains('`')
+                || sp1
+                    .child_rule("SimpleRef")
+                    .is_none_or(|sr| has_kw(sr, "this") || has_kw(sr, "super"))
+                || sp1
+                    .child_rule("SimpleRef")
+                    .is_some_and(|sr| qualified_this(sr).is_some())
+            {
+                return self.reject_pattern(sp);
+            }
             let mut parts = Vec::new();
             if let Some(sr) = sp1.child_rule("SimpleRef")
                 && let Some(id) = sr.child_rule("Id")
@@ -7912,8 +8549,7 @@ impl LowerCtx {
             {
                 ps.child_rules("PatternItem")
                     .into_iter()
-                    .filter_map(|pi| pi.child_rule("Pattern"))
-                    .map(|p| self.lower_pattern(p))
+                    .map(|pi| self.lower_pattern_item(pi))
                     .collect::<Result<Vec<_>, _>>()?
             } else {
                 Vec::new()
@@ -7940,14 +8576,18 @@ impl LowerCtx {
                 }
             }
             // ADR 0052: a constructor pattern names a constructor in scope.
-            if let Some((cname, tag, _)) = self.resolve_ctor(&parts, sp1)? {
+            if let Some((cname, tag, arity)) = self.resolve_ctor(&parts, sp1)? {
+                if arg_pats.len() != arity {
+                    // `case P` without arguments compares with the object `P`.
+                    return self.reject_pattern(sp);
+                }
                 return Ok(Pat::Con {
                     ctor: cname,
                     tag,
                     args: arg_pats,
                 });
             }
-            if parts.len() == 1 && parts[0] == "Some" {
+            if parts.len() == 1 && parts[0] == "Some" && arg_pats.len() == 1 {
                 return Ok(Pat::Con {
                     ctor: "Some".to_owned(),
                     tag: TAG_SOME,
@@ -7956,7 +8596,16 @@ impl LowerCtx {
             }
             return Err(unresolved_at(sp1, &parts.join(".")));
         }
-        Ok(Pat::Wild)
+        self.reject_pattern(sp)
+    }
+
+    /// A pattern in a list. A named one (`a = p`) and the rest of the list (`xs*`) are not
+    /// lowered.
+    fn lower_pattern_item(&mut self, item: &CstNode) -> Result<Pat, String> {
+        match item.child_rule("Pattern") {
+            Some(p) if item.child_rule("Id").is_none() => self.lower_pattern(p),
+            _ => self.reject_pattern(item),
+        }
     }
 
     fn lift_closure(
@@ -8037,9 +8686,43 @@ fn to_text(te: TypedExpr) -> FrontendExpr {
     }
 }
 
-fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
-    match op {
-        "&&" => TypedExpr::boolean(if_else(l.expr, r.expr, bool_lit(false))),
+/// The comparison of integers with the name `op`, unless it is `==` or `!=`.
+fn order_op(op: &str) -> Option<PrimOp> {
+    Some(match op {
+        "<" => PrimOp::Lt,
+        "<=" => PrimOp::Le,
+        ">" => PrimOp::Gt,
+        ">=" => PrimOp::Ge,
+        _ => return None,
+    })
+}
+
+/// `l op r`, or `None` if no operator of the lowering does that to values of these types.
+fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
+    if l.is_text()
+        && r.is_text()
+        && let Some(prim_op) = order_op(op)
+    {
+        // default: `compare` gives 0 for equal strings
+        let zero = int(0);
+        let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+        let order = app(qualified_symbol(&module, "compare"), vec![l.expr, r.expr]);
+        return Some(TypedExpr::boolean(prim(prim_op, vec![order, zero])));
+    }
+    let numeric = match op {
+        "+" => !l.is_text() && !r.is_text(),
+        "&&" | "||" | "::" | "==" | "!=" => false,
+        _ => true,
+    };
+    if numeric && (is_not_scalar(&l) || is_not_scalar(&r)) {
+        return None;
+    }
+    // `%`, a shift or a bit operation of a `Double`.
+    if matches!(op, "%" | "&" | "|" | "^" | "<<" | ">>" | ">>>") && (l.is_float || r.is_float) {
+        return None;
+    }
+    Some(match op {
+        "&&" => TypedExpr::boolean(if_else(l.expr, r.expr, bool_lit(false))), // default: `&&`
         "||" => TypedExpr::boolean(if_else(l.expr, bool_lit(true), r.expr)),
         "::" => TypedExpr::scalar(make_con(TAG_CONS, "_Cons", vec![l.expr, r.expr]))
             .with_ty(Ty::app(Ty::Con("List".to_owned()), l.ty)),
@@ -8077,7 +8760,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
         }
         "!=" if l.is_text() && r.is_text() => TypedExpr::boolean(if_else(
             prim(PrimOp::StrEq, vec![l.expr, r.expr]),
-            bool_lit(false),
+            bool_lit(false), // default: `!=` of equal strings
             bool_lit(true),
         )),
         "==" | "!=" | "<" | "<=" | ">" | ">=" => {
@@ -8107,8 +8790,37 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
         "<<" => TypedExpr::scalar(prim(PrimOp::Shl, vec![l.expr, r.expr])),
         ">>" => TypedExpr::scalar(prim(PrimOp::AShr, vec![l.expr, r.expr])),
         ">>>" => TypedExpr::scalar(prim(PrimOp::LShr, vec![l.expr, r.expr])),
-        _ => TypedExpr::scalar(l.expr),
+        _ => return None,
+    })
+}
+
+/// The clauses of a `MatchClause` or of a `.match`.
+fn match_cases(node: &CstNode) -> Option<&CstNode> {
+    let cases = node.child_rule("MatchCases")?;
+    cases.child_rule("CaseClauses").or_else(|| {
+        cases
+            .child_rule("IndentCases")
+            .and_then(|i| i.child_rule("CaseClauses"))
+    })
+}
+
+/// `e: Throwable` or `_: Throwable` in a `catch`, which every exception matches.
+fn all_exceptions_pattern(pn: &CstNode) -> Option<Pat> {
+    let [p1] = pn.child_rules("Pattern1")[..] else {
+        return None;
+    };
+    let ty = p1.child_rule("RefinedType")?.collect_text();
+    if !matches!(
+        ty.trim(),
+        "Throwable" | "scala.Throwable" | "java.lang.Throwable"
+    ) {
+        return None;
     }
+    let name = p1.child_rule("PatVar")?.collect_text();
+    Some(match name.trim() {
+        "_" => Pat::Wild, // default: `_`
+        name => Pat::Var(name.to_owned()),
+    })
 }
 
 fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
@@ -8118,10 +8830,11 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
         return Ok(TypedExpr::scalar(bool_lit(true)).with_ty(Ty::Con("Boolean".to_owned())));
     }
     if trimmed == "false" {
+        // default: `false`
         return Ok(TypedExpr::scalar(bool_lit(false)).with_ty(Ty::Con("Boolean".to_owned())));
     }
     if trimmed == "null" {
-        return Ok(TypedExpr::scalar(int(0)));
+        return Ok(TypedExpr::scalar(int(0))); // default: `null`
     }
     if let Some(tok) = find_token_kind(lit, "FloatingPointLiteral") {
         let neg = trimmed.starts_with('-');
@@ -8169,7 +8882,7 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
         };
         return Ok(TypedExpr::text(str_lit(s)));
     }
-    Ok(TypedExpr::scalar(int(0)))
+    Err(unsupported_expression(lit))
 }
 
 fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
@@ -8343,28 +9056,29 @@ fn remaining_lists(lists: Option<&[usize]>, given: usize, arity: usize) -> Optio
     (rest.iter().sum::<usize>() + given == arity).then_some(rest)
 }
 
+/// The `Param`s of the lists that a call gives.
+fn explicit_params(dpc: &CstNode) -> Vec<&CstNode> {
+    dpc.child_rules("DefTermClause")
+        .into_iter()
+        .filter(|clause| !is_implicit_term_clause(clause))
+        .flat_map(|clause| clause.find_all("DefTermParam"))
+        .filter_map(|dp| dp.child_rule("Param"))
+        .filter(|p| p.child_rule("Id").is_some())
+        .collect()
+}
+
 fn extract_def_params(dpc: &CstNode) -> Vec<(String, bool, bool)> {
-    let mut out = Vec::new();
-    for clause in dpc.child_rules("DefTermClause") {
-        if is_implicit_term_clause(clause) {
-            continue;
-        }
-        for dp in clause.find_all("DefTermParam") {
-            if let Some(p) = dp.child_rule("Param")
-                && let Some(id) = p.child_rule("Id")
-            {
-                let name = node_id_text(id);
-                let ty_txt = p
-                    .child_rule("ParamType")
-                    .map(|pt| pt.collect_text())
-                    .unwrap_or_default();
-                let is_flt = is_float_type_text(&ty_txt);
-                let is_arr = ty_txt.contains("Array[");
-                out.push((name, is_flt, is_arr));
-            }
-        }
-    }
-    out
+    explicit_params(dpc)
+        .into_iter()
+        .filter_map(|p| {
+            let name = node_id_text(p.child_rule("Id")?);
+            let ty_txt = p
+                .child_rule("ParamType")
+                .map(|pt| pt.collect_text())
+                .unwrap_or_default();
+            Some((name, is_float_type_text(&ty_txt), ty_txt.contains("Array[")))
+        })
+        .collect()
 }
 
 /// The names of the parameters of a function literal, with the types they are given.
@@ -8376,7 +9090,7 @@ fn fun_params(fp: &CstNode) -> Vec<(String, Option<&CstNode>)> {
             .filter_map(|b| {
                 let name = match b.child_rule("Id") {
                     Some(id) => node_id_text(id),
-                    None if b.has_token("_") => "_".to_owned(),
+                    None if has_symbol(b, "_") => "_".to_owned(),
                     None => return None,
                 };
                 Some((name, b.child_rule("Type")))

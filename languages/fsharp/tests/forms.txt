@@ -1,0 +1,30 @@
+zero negative positive
+3 0
+4 20
+3
+one,other
+5 2
+6 7
+1 2
+copied
+Y
+X
+2 1
+Y
+X
+2 1
+b 1 1.5
+12
+14
+3.0
+0
+body
+finally
+1
+finally
+handler
+2
+10
+none none some
+true false
+0.0 0

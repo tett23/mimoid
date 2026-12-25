@@ -8,6 +8,7 @@
 //! `external` without an entry is an `unsupported external` where it is called (`I3`). The
 //! groups follow the order of the ADR.
 
+use crate::compare;
 use crate::stdlib::PRINTF;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
@@ -64,7 +65,7 @@ fn raise_predef(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
     throw_expr(make_con(ctor_hash(name), name, args))
 }
 
-fn invalid_arg(msg: &str) -> FrontendExpr {
+pub(crate) fn invalid_arg(msg: &str) -> FrontendExpr {
     raise_predef("Invalid_argument", vec![str_lit(msg)])
 }
 
@@ -173,7 +174,8 @@ fn checked_range(
     body: FrontendExpr,
 ) -> FrontendExpr {
     let oob = if width == 1 {
-        or(p2(PrimOp::Lt, i.clone(), int(0)), p2(PrimOp::Ge, i, len))
+        // A negative index is a large unsigned one.
+        p2(PrimOp::UGe, i, len)
     } else {
         or(
             p2(PrimOp::Lt, i.clone(), int(0)),
@@ -1407,7 +1409,7 @@ fn array_sub(
 }
 
 /// `caml_string_compare` (`runtime/str.c`): the byte-wise order, then the shorter first.
-fn compare_strings(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+pub(crate) fn compare_strings(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
     let (s, t) = (a(x, 0), a(x, 1));
     bind(f, p1(PrimOp::StrLen, s.clone()), |f, ls| {
         bind(f, p1(PrimOp::StrLen, t.clone()), |f, lt| {
@@ -1748,7 +1750,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%atomic_cas" | "%atomic_cas_loc" => |f, x| {
             let set = seq(f, vec![p2(P::RefSet, a(x, 0), a(x, 2))], bool_lit(true));
             if_else(
-                p2(P::Eq, p1(P::RefGet, a(x, 0)), a(x, 1)),
+                compare::same(p1(P::RefGet, a(x, 0)), a(x, 1)),
                 set,
                 bool_lit(false),
             )
@@ -1779,13 +1781,18 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%sequand" => |_, x| if_else(a(x, 0), a(x, 1), bool_lit(false)),
         "%sequor" => |_, x| if_else(a(x, 0), bool_lit(true), a(x, 1)),
         "%boolnot" => |_, x| not(a(x, 0)),
-        "%equal" | "%eq" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
-        "%notequal" | "%noteq" => |_, x| p2(P::Ne, a(x, 0), a(x, 1)),
-        "%lessthan" => |_, x| p2(P::Lt, a(x, 0), a(x, 1)),
-        "%greaterthan" => |_, x| p2(P::Gt, a(x, 0), a(x, 1)),
-        "%lessequal" => |_, x| p2(P::Le, a(x, 0), a(x, 1)),
-        "%greaterequal" => |_, x| p2(P::Ge, a(x, 0), a(x, 1)),
-        "%compare" => |_, x| compare_with(a(x, 0), a(x, 1), P::Lt, P::Gt),
+        // The comparisons (ADR 0286; `runtime/compare.c`).
+        "%eq" => |_, x| compare::same(a(x, 0), a(x, 1)),
+        "%noteq" => |_, x| compare::not_same(a(x, 0), a(x, 1)),
+        "%equal" | "caml_equal" => |f, x| compare::operator(f, "=", a(x, 0), a(x, 1)),
+        "%notequal" | "caml_notequal" => |f, x| compare::operator(f, "<>", a(x, 0), a(x, 1)),
+        "%lessthan" | "caml_lessthan" => |f, x| compare::operator(f, "<", a(x, 0), a(x, 1)),
+        "%greaterthan" | "caml_greaterthan" => |f, x| compare::operator(f, ">", a(x, 0), a(x, 1)),
+        "%lessequal" | "caml_lessequal" => |f, x| compare::operator(f, "<=", a(x, 0), a(x, 1)),
+        "%greaterequal" | "caml_greaterequal" => {
+            |f, x| compare::operator(f, ">=", a(x, 0), a(x, 1))
+        }
+        "%compare" | "caml_compare" => |_, x| compare::total(a(x, 0), a(x, 1)),
         "%negint" => |_, x| p1(P::Neg, a(x, 0)),
         "%succint" => |_, x| p2(P::Add, a(x, 0), int(1)),
         "%predint" => |_, x| p2(P::Sub, a(x, 0), int(1)),
@@ -2004,6 +2011,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%raise_with_backtrace" => |_, x| throw_expr(a(x, 0)),
         "caml_register_named_value" | "caml_record_backtrace" => |_, _| unit(),
         "caml_backtrace_status" => |_, _| bool_lit(false),
+        // `Fun.protect` asks for it when its function raises.
+        "caml_get_exception_raw_backtrace" => |_, _| p2(P::ArrayNew, int(0), int(0)),
 
         // Group 6: input and output (`runtime/io.c`): the host effect `rt_putstr` for the
         // standard output (ADR 0018), and `rt_hput_bytes` for the standard error (ADR 0279). A channel is its file descriptor.

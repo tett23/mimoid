@@ -1,12 +1,17 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
-use super::{LowerCtx, TAG_TUPLE2, TypedExpr};
+use super::operators::undetermined;
+use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, error_at};
+use crate::typeck::{BOOL, CHAR, FLOAT, FLOAT32, INT};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
     app, bool_lit, float_lit, if_else, int, let_in, p1, p2, prim, simple_fn, str_lit, throw_expr,
     var,
 };
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The notation of `string` and `%O`.
 const STRING: Notation<'_> = Notation {
@@ -140,13 +145,45 @@ fn parse(format: &str) -> Vec<Piece> {
     pieces
 }
 
+/// The conversions of the arguments of `format`, where `*` is a width or a precision.
+fn arguments(format: &str) -> Vec<char> {
+    let is_argument = |count: &Count| matches!(count, Count::Argument);
+    parse(format)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Placeholder(to) => Some(to),
+            Piece::Text(_) => None,
+        })
+        .flat_map(|to| {
+            let stars = [&to.width, &to.precision].map(|c| is_argument(c).then_some('*'));
+            stars
+                .into_iter()
+                .flatten()
+                .chain([to.kind])
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The type of an argument of the conversion `kind`, or `None` when it takes values of every type.
+fn argument_type(kind: char) -> Option<Ty> {
+    Some(Ty::con(match kind {
+        'e' | 'E' | 'f' | 'F' | 'g' | 'G' => FLOAT,
+        's' => crate::typeck::STRING,
+        'b' => BOOL,
+        'c' => CHAR,
+        'A' | 'O' | 'M' => return None,
+        _ => INT,
+    }))
+}
+
 fn append(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     p2(P::Append, x, y)
 }
 
 impl LowerCtx {
     /// The name of the runtime function `part`, which `define` adds to the module once.
-    fn runtime(&mut self, part: &str, define: impl FnOnce(&mut Self, &str)) -> String {
+    pub(super) fn runtime(&mut self, part: &str, define: impl FnOnce(&mut Self, &str)) -> String {
         let name = self.gen_sym(&format!("_rt_{part}"));
         if self.runtime.borrow_mut().insert(name.clone()) {
             define(self, &name);
@@ -154,7 +191,7 @@ impl LowerCtx {
         name
     }
 
-    fn define(&self, name: &str, params: &[&str], body: FrontendExpr) {
+    pub(super) fn define(&self, name: &str, params: &[&str], body: FrontendExpr) {
         let params = params.iter().map(|p| (*p).to_owned()).collect();
         let function = simple_fn(name, false, params, body);
         self.funcs.borrow_mut().push(function);
@@ -172,18 +209,22 @@ impl LowerCtx {
         text(&name)
     }
 
-    /// `string` and `%O` of a value.
-    pub(super) fn string_of(&mut self, x: TypedExpr) -> FrontendExpr {
-        if x.is_string {
-            x.expr
-        } else if x.is_float {
-            self.string_of_float(x.expr)
+    /// An error when `x` is a `float32`: the shortest text that gives the number back is not that
+    /// of the `float` that holds it.
+    pub(super) fn check_shortest(&self, operation: &str, x: &TypedExpr) -> Result<(), String> {
+        if self.is_single(operation, x)? {
+            Err(format!("unsupported `{operation}` of a `{FLOAT32}`"))
         } else {
-            p1(P::IntToStr, x.expr)
+            Ok(())
         }
     }
 
-    fn string_of_float(&mut self, d: FrontendExpr) -> FrontendExpr {
+    /// `%A` of a floating point number.
+    pub(super) fn structured_float(&mut self, x: FrontendExpr) -> FrontendExpr {
+        self.format_float('A', x, int(STRUCTURED_DIGITS))
+    }
+
+    pub(super) fn string_of_float(&mut self, d: FrontendExpr) -> FrontendExpr {
         let texts = self.float_text();
         let name = self.runtime("float_string", |ctx, name| {
             ctx.define(name, &["d"], texts.shortest("d", 0, &STRING));
@@ -222,7 +263,12 @@ impl LowerCtx {
     }
 
     /// `s` with the text `c` repeated `n` times after it.
-    fn repeated(&mut self, s: FrontendExpr, n: FrontendExpr, c: FrontendExpr) -> FrontendExpr {
+    pub(super) fn repeated(
+        &mut self,
+        s: FrontendExpr,
+        n: FrontendExpr,
+        c: FrontendExpr,
+    ) -> FrontendExpr {
         let name = self.runtime("repeated", |ctx, name| {
             let longer = append(var("s"), var("c"));
             let again = app(name, vec![longer, p2(P::Sub, var("n"), int(1)), var("c")]);
@@ -233,7 +279,7 @@ impl LowerCtx {
     }
 
     /// The length of `s` in UTF-16 code units, which .NET counts a width in.
-    fn text_length(&mut self, s: FrontendExpr) -> FrontendExpr {
+    pub(super) fn text_length(&mut self, s: FrontendExpr) -> FrontendExpr {
         let name = self.runtime("text_length", |ctx, name| {
             // A character has a unit for its first byte, and another when it has four bytes.
             let units = if_else(
@@ -324,16 +370,27 @@ impl LowerCtx {
         x: TypedExpr,
         w: Option<FrontendExpr>,
         p: Option<FrontendExpr>,
-    ) -> FrontendExpr {
+    ) -> Result<FrontendExpr, String> {
         let is_float = matches!(to.kind, 'e' | 'E' | 'f' | 'F' | 'g' | 'G');
+        let is_shortest = match to.kind {
+            'g' | 'G' => matches!(to.precision, Count::Argument | Count::Literal(0)),
+            kind => !is_float && x.is_float && !matches!(kind, 's' | 'b' | 'c'),
+        };
+        if is_shortest {
+            self.check_shortest(&format!("%{}", to.kind), &x)?;
+        }
         let text = match to.kind {
             's' => x.expr,
             'c' => p1(P::CharToStr, x.expr),
             'b' => if_else(x.expr, str_lit("true"), str_lit("false")),
-            'O' | 'M' => self.string_of(x),
-            // .NET ignores the width and the precision of a number in `%A`.
-            'A' if x.is_float => return self.format_float('A', x.expr, int(STRUCTURED_DIGITS)),
-            'A' => return self.string_of(x),
+            'O' | 'M' => self.string_of(&format!("%{}", to.kind), "<null>", x)?,
+            // The width of `%A` is that of a line, and the precision is the number of parts.
+            'A' => {
+                let is_default = !to.zero
+                    && matches!(to.width, Count::None)
+                    && matches!(to.precision, Count::None);
+                return self.structured_text(x, to.prefix == "+", is_default);
+            }
             _ => {
                 let value = self.fresh.fresh("_value");
                 let v = || var(&value);
@@ -356,7 +413,7 @@ impl LowerCtx {
                     p1(P::IntToStr, v())
                 };
                 if w.is_none() && to.prefix.is_empty() {
-                    return let_in(value, d, text);
+                    return Ok(let_in(value, d, text));
                 }
                 let (width, shown) = (self.fresh.fresh("_width"), self.fresh.fresh("_text"));
                 let s = || var(&shown);
@@ -372,26 +429,95 @@ impl LowerCtx {
                 );
                 let field = if_else(finite, positive, self.text_field(var(&width), s(), to.left));
                 let field = let_in(value, d, let_in(shown, text, field));
-                return let_in(width, w.unwrap_or_else(|| int(0)), field);
+                return Ok(let_in(width, w.unwrap_or_else(|| int(0)), field));
             }
         };
-        match w {
+        Ok(match w {
             Some(w) => self.text_field(w, text, to.left),
             None => text,
+        })
+    }
+
+    /// The function that the call `path args` gives when `path` is `printfn` or `sprintf` and
+    /// `args` are not all of the arguments of the format. `ty` is the type of the function.
+    pub(super) fn partial_format(
+        &mut self,
+        node: &CstNode,
+        path: &[String],
+        args: &[TypedExpr],
+        ty: Option<Ty>,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<Option<TypedExpr>, String> {
+        let name = match path {
+            [name] if !env.contains_key(name) && self.lookup_own(name).is_none() => name,
+            [module, name] if module == "Printf" && !env.contains_key(module) => name,
+            _ => return Ok(None),
+        };
+        let Some((first, given)) = args.split_first() else {
+            return Ok(None);
+        };
+        let FrontendExpr::StrLit(format) = &first.expr else {
+            return Ok(None);
+        };
+        if self.is_stdlib_unit || !["printfn", "sprintf"].contains(&name.as_str()) {
+            return Ok(None);
         }
+        let kinds = arguments(format);
+        let missing = kinds.get(given.len()..).unwrap_or_default();
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        // The arguments that are given are computed once, before the function is called.
+        let mut values = vec![first.clone()];
+        let mut bound = Vec::new();
+        for x in given {
+            let mut x = x.clone();
+            if !matches!(x.expr, FrontendExpr::IntLit(_)) {
+                let given = self.fresh.fresh("_given");
+                bound.push((given.clone(), std::mem::replace(&mut x.expr, var(given))));
+            }
+            values.push(x);
+        }
+        let mut params = Vec::new();
+        let mut rest = ty;
+        for &kind in missing {
+            let mut known = None;
+            if let Some(Ty::Pi { dom, cod, .. }) = rest {
+                known = Some(*dom);
+                rest = Some(*cod);
+            } else {
+                rest = None;
+            }
+            let ty = known
+                .or_else(|| argument_type(kind))
+                .ok_or_else(|| error_at(node, &undetermined(&format!("%{kind}"))))?;
+            let param = self.fresh.fresh("_shown");
+            values.push(TypedExpr::scalar(var(&param)).of_type(&ty));
+            params.push(param);
+        }
+        let shown = self
+            .lower_builtin_call(std::slice::from_ref(name), values)
+            .map_err(|why| error_at(node, &why))?;
+        let scope: BTreeSet<String> = bound.iter().map(|(name, _)| name.clone()).collect();
+        let function = self.lift_closure(params, shown.expr, &scope);
+        let function = bound
+            .into_iter()
+            .rev()
+            .fold(function, |body, (name, value)| let_in(name, value, body));
+        Ok(Some(TypedExpr::scalar(function)))
     }
 
     /// The text of the call `sprintf args`, whose first argument is the format.
-    pub(super) fn format_args(&mut self, args: &[TypedExpr]) -> FrontendExpr {
+    pub(super) fn format_args(&mut self, args: &[TypedExpr]) -> Result<FrontendExpr, String> {
         let Some((first, rest)) = args.split_first() else {
-            return str_lit("");
+            return Ok(str_lit(""));
         };
         let FrontendExpr::StrLit(ref format) = first.expr else {
-            return first.expr.clone();
+            if rest.is_empty() {
+                return Ok(first.expr.clone());
+            }
+            return Err("unsupported format that is not a literal".to_owned());
         };
-        if rest.is_empty() && !format.contains("%%") {
-            return first.expr.clone();
-        }
         let mut values = rest.iter().cloned();
         let mut parts = Vec::new();
         for piece in parse(format) {
@@ -412,13 +538,14 @@ impl LowerCtx {
                 Count::Literal(p) => Some(int(p)),
                 Count::Argument => values.next().map(|p| p.expr),
             };
-            if let Some(x) = values.next() {
-                parts.push(self.placeholder(&to, x, w, p));
-            }
+            let Some(x) = values.next() else {
+                return Err("a format has fewer arguments than conversions".to_owned());
+            };
+            parts.push(self.placeholder(&to, x, w, p)?);
         }
-        parts
+        Ok(parts
             .into_iter()
             .reduce(append)
-            .unwrap_or_else(|| str_lit(""))
+            .unwrap_or_else(|| str_lit("")))
     }
 }

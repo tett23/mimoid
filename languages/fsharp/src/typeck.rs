@@ -17,9 +17,11 @@ use crate::lower::{
     module_path_from_path, needed_fsharp_core_chunks_for_cst, parse,
     with_fsharp_core_env_for_chunks,
 };
+use decls::is_private;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataType, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined, place_of,
+    DataType, Display, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined,
+    place_of,
 };
 use mimoid_lang_common::names::{ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
@@ -29,8 +31,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+pub(crate) use syntax::{core_of, is_plain, yields};
+
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
+pub(crate) const FLOAT32: &str = "float32";
 pub(crate) const STRING: &str = "string";
 pub(crate) const BOOL: &str = "bool";
 pub(crate) const CHAR: &str = "char";
@@ -41,7 +46,7 @@ pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";
 pub(crate) const VALUE_OPTION: &str = "voption";
 pub(crate) const RESULT: &str = "Result";
-const SEQ: &str = "seq";
+pub(crate) const SEQ: &str = "seq";
 const OBJ: &str = "obj";
 const EXN: &str = "exn";
 
@@ -62,6 +67,22 @@ const INTEGERS: [&str; 11] = [
 
 pub(crate) fn is_integer(ty: &Ty) -> bool {
     matches!(ty, Ty::Con(c) if INTEGERS.contains(&c.as_str()))
+}
+
+/// The number of bits of the integer type with the name `con`, and whether it has a sign. The
+/// values of an enumeration are of the type `int`.
+pub(crate) fn integer_size(con: &str) -> Option<(u32, bool)> {
+    Some(match con {
+        "sbyte" => (8, true),
+        "byte" => (8, false),
+        "int16" => (16, true),
+        "uint16" => (16, false),
+        INT | "enum" => (32, true),
+        "uint32" => (32, false),
+        "int64" | "nativeint" => (64, true),
+        "uint64" | "unativeint" => (64, false),
+        _ => return None,
+    })
 }
 
 /// The type of tuples of `items`.
@@ -96,6 +117,8 @@ struct TypeDef {
     /// arguments. An overloaded member has an undetermined type.
     members: BTreeMap<String, Scheme>,
     base: Option<Ty>,
+    /// The type has the attribute `AllowNullLiteral`.
+    allows_null: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -183,6 +206,11 @@ struct Infer<'a> {
     failures: usize,
     /// Whether `List` is the class of .NET, not the list of F#.
     opens_generic_collections: bool,
+    /// Whether the current declaration has the attribute `AllowNullLiteral`.
+    allows_null: bool,
+    /// What the attributes of the current declaration and the modules around it say about the
+    /// texts of the types in it.
+    display: Display,
 }
 
 impl<'a> Infer<'a> {
@@ -200,6 +228,8 @@ impl<'a> Infer<'a> {
             causes: Vec::new(),
             failures: 0,
             opens_generic_collections: false,
+            allows_null: false,
+            display: Display::default(),
         }
     }
 
@@ -212,6 +242,12 @@ impl<'a> Infer<'a> {
             .types
             .get(path)
             .or_else(|| self.known.type_def(path))
+    }
+
+    /// The type `path` of this input or of another one, but not of the library.
+    fn input_type(&self, path: &str) -> Option<&TypeDef> {
+        let types = [&self.file.types, &self.known.inputs.types];
+        types.into_iter().find_map(|t| t.get(path))
     }
 
     fn local(&self, name: &str) -> Option<&Scheme> {
@@ -240,6 +276,22 @@ impl<'a> Infer<'a> {
         let t = self.s.fresh();
         self.restricted.push((t.clone(), default));
         t
+    }
+
+    /// The default of a number in `wanted` is not its type when a part of the type `actual` of the
+    /// value is not known: the unknown part may be the number.
+    fn drop_defaults(&mut self, wanted: &Ty, actual: &Ty) {
+        if self.restricted.is_empty() {
+            return;
+        }
+        let s = &self.s;
+        let mut unknown = Vec::new();
+        free_metas(s, wanted, &mut unknown);
+        if unknown.is_empty() || !s.apply(actual).has_undetermined() {
+            return;
+        }
+        self.restricted
+            .retain(|(t, _)| !matches!(s.shallow(t), Ty::Meta(m) if unknown.contains(&m)));
     }
 
     /// Unify two types. The types that do not unify stay as they are.
@@ -313,6 +365,7 @@ impl<'a> Infer<'a> {
 
     /// The type of the expression `node` of the type `actual` where `wanted` is needed.
     fn convert(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> Ty {
+        self.drop_defaults(wanted, actual);
         let (w, a) = (self.s.shallow(wanted), self.s.shallow(actual));
         if a == Ty::Undetermined || w == Ty::Undetermined {
             return a;
@@ -499,6 +552,7 @@ fn infer_file(
         LowerCtx::new(module, input_index, Rc::new(env.clone())),
         known,
     );
+    infer.display.is_private = cst.find_all("NamedModule").into_iter().any(is_private);
     for scope in &scopes {
         infer.module(scope.path.clone(), &scope.decls);
     }
@@ -579,7 +633,12 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
             continue;
         };
         for f in &library {
-            library_data.extend(f.data.iter().map(|(k, v)| (k.clone(), v.clone())));
+            // `ToString` of the types of the library is not that of the types of a program.
+            library_data.extend(f.data.iter().map(|(k, v)| {
+                let mut data = v.clone();
+                data.display.has_own_text = true;
+                (k.clone(), data)
+            }));
         }
         let known = Known {
             inputs: &inputs,
@@ -594,6 +653,18 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
     }
     let mut data = library_data;
     data.extend(inputs.data);
+    // A signature file may hide the constructors of a type.
+    for (src, modules) in sources.iter().zip(&paths) {
+        for module in modules.iter().filter(|_| is_signature(src)) {
+            let within = format!("{}.", module.dotted());
+            for (_, data) in data
+                .iter_mut()
+                .filter(|(path, _)| path.starts_with(&within))
+            {
+                data.display.is_private = true;
+            }
+        }
+    }
     Inference { tables, data }
 }
 

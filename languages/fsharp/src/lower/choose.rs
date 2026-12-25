@@ -5,8 +5,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BOOL, CHAR, FLOAT, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION, argument_of,
-    is_integer, tuple_items,
+    ARRAY, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
+    argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::infer::{Place, is_determined, place_of};
@@ -18,7 +18,7 @@ use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The functions that compare the values of one type, by the type.
+/// The functions that compare or write the values of one type, by the type.
 #[derive(Default)]
 pub(super) struct TypeFunctions {
     names: BTreeMap<(Relation, String), String>,
@@ -26,10 +26,17 @@ pub(super) struct TypeFunctions {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Relation {
+pub(super) enum Relation {
     Equality,
     Order,
+    /// `ToString`
+    Plain,
+    /// `%A`
+    Structured,
 }
+
+/// The tag, the symbol and the types of the fields of a constructor.
+pub(super) type Case = (u32, String, Vec<Ty>);
 
 /// How the values of a type are compared.
 enum Shape {
@@ -38,8 +45,8 @@ enum Shape {
     Float,
     Text,
     Array(Ty),
-    /// The tag, the symbol and the fields of each constructor in order.
-    Cases(Vec<(u32, String, Vec<Ty>)>),
+    /// The constructors in order.
+    Cases(Vec<Case>),
 }
 
 /// The result of an order when a `nan` makes two values unordered.
@@ -50,7 +57,7 @@ const UNORDERED: i64 = i64::MIN;
 const MAX_COMPARED_TYPES: usize = 100;
 
 /// A function of the embedded library that only the lowering calls.
-fn library(name: &str) -> String {
+pub(super) fn library(name: &str) -> String {
     qualified_symbol(&ModulePath::from_dotted("Operators"), name)
 }
 
@@ -81,9 +88,29 @@ impl LowerCtx {
 
     /// The type that the inference found for `node`, when every part of it is known.
     pub(super) fn type_at(&self, node: &CstNode) -> Option<Ty> {
+        self.type_at_place(place_of(node))
+    }
+
+    pub(super) fn type_at_place(&self, place: Place) -> Option<Ty> {
         let table = self.env.inference.tables.get(self.input_index)?;
-        let ty = table.get(place_of(node))?;
+        let ty = table.get(place)?;
         is_determined(ty).then(|| ty.clone())
+    }
+
+    /// The name of the type that the inference found for `node`, whose arguments may be unknown.
+    pub(super) fn type_head(&self, node: &CstNode) -> Option<String> {
+        let table = self.env.inference.tables.get(self.input_index)?;
+        table.get(place_of(node))?.head_con().map(str::to_owned)
+    }
+
+    /// Whether `node` is of the type `unit`, or `None` when its type is not known. A type
+    /// variable is not `unit`.
+    pub(super) fn is_unit(&self, node: &CstNode) -> Option<bool> {
+        let table = self.env.inference.tables.get(self.input_index)?;
+        match table.get(place_of(node))? {
+            Ty::Undetermined | Ty::Meta(_) => None,
+            ty => Some(*ty == Ty::con(UNIT)),
+        }
     }
 
     /// The type of the operands of an operation on two values of one type.
@@ -154,7 +181,7 @@ impl LowerCtx {
                 let chosen = self.combine_fs_compare(value(&x), op, value(&y)).expr;
                 let either = if_else(chosen, var(&x), var(&y));
                 // A `nan` is the smallest and the largest number.
-                let expr = if ty == Ty::con(FLOAT) {
+                let expr = if matches!(self.shape(&ty), Some(Shape::Float)) {
                     if_else(prim(PrimOp::FEq, vec![var(&x), var(&x)]), either, var(&x))
                 } else {
                     either
@@ -168,8 +195,12 @@ impl LowerCtx {
     }
 
     /// The function `name` as a value of the type `ty`: a closure that chooses the operation
-    /// by the types of the arguments.
-    pub(super) fn function_value(&mut self, name: &str, ty: &Ty) -> Option<TypedExpr> {
+    /// by the types of the arguments. `None` when no operation is chosen here.
+    pub(super) fn function_value(
+        &mut self,
+        name: &str,
+        ty: &Ty,
+    ) -> Result<Option<TypedExpr>, String> {
         let mut args = Vec::new();
         let mut rest = ty;
         while let Ty::Pi { dom, cod, .. } = rest {
@@ -181,21 +212,28 @@ impl LowerCtx {
             .map(|(v, t)| TypedExpr::scalar(var(v)).of_type(t))
             .collect();
         let body = match (name, values.as_slice()) {
-            ("compare" | "min" | "max", [l, r]) => self.choose_order(name, l, r)?.expr,
-            ("+" | "-" | "*" | "/" | "%", [l, r]) => {
-                self.arithmetic(l.clone(), name, r.clone()).expr
+            ("compare" | "min" | "max", [l, r]) => self.choose_order(name, l, r),
+            ("&&", [l, r]) => Some(TypedExpr::scalar(and(l.expr.clone(), r.expr.clone()))),
+            ("||", [l, r]) => {
+                let either = if_else(l.expr.clone(), bool_lit(true), r.expr.clone());
+                Some(TypedExpr::scalar(either))
             }
-            ("=" | "<>" | "<" | "<=" | ">" | ">=" | "&&" | "||", [l, r]) => {
-                self.combine_fs_compare(l.clone(), name, r.clone()).expr
+            ("@", [l, r]) => Some(self.inline_list_append(l.clone(), r.clone())),
+            ("~-" | "~+" | "~~~", [x]) => self.operate_prefix(name, x.clone()).ok(),
+            (op, [l, r]) if !op.starts_with(|c: char| c.is_alphanumeric() || c == '_') => {
+                self.operate(op, l.clone(), r.clone()).ok()
             }
-            ("string" | "int" | "float" | "abs" | "round", [_]) => {
-                self.lower_builtin_call(&[name.to_owned()], values).expr
+            ("string" | "int" | "float" | "float32" | "single" | "abs" | "round", [_]) => {
+                Some(self.lower_builtin_call(&[name.to_owned()], values)?)
             }
-            _ => return None,
+            _ => None,
+        };
+        let Some(TypedExpr { expr: body, .. }) = body else {
+            return Ok(None);
         };
         let params = args.into_iter().map(|(v, _)| v).collect();
         let closure = self.lift_closure(params, body, &BTreeSet::new());
-        Some(TypedExpr::scalar(closure).of_type(ty))
+        Ok(Some(TypedExpr::scalar(closure).of_type(ty)))
     }
 
     /// `l op r` for an arithmetic operator.
@@ -242,6 +280,13 @@ impl LowerCtx {
         TypedExpr::float(app(library("__round"), vec![x]))
     }
 
+    /// Whether the machine does not compare the values of `ty` as integers. A type whose values
+    /// F# does not compare is not such a type.
+    pub(super) fn needs_comparison(&self, ty: &Ty) -> bool {
+        self.shape(ty)
+            .is_some_and(|shape| !matches!(shape, Shape::Integer))
+    }
+
     fn shape(&self, ty: &Ty) -> Option<Shape> {
         if is_integer(ty) {
             let unsigned = [Ty::con("uint64"), Ty::con("unativeint")].contains(ty);
@@ -277,13 +322,25 @@ impl LowerCtx {
             return None;
         };
         Some(match (con.as_str(), args.as_slice()) {
-            (FLOAT, []) => Shape::Float,
+            (FLOAT | FLOAT32, []) => Shape::Float,
             (STRING, []) => Shape::Text,
             (BOOL | CHAR | UNIT, []) => Shape::Integer,
             (LIST, [item]) => Shape::Cases(vec![
                 case(TAG_NIL, "Nil", &[]),
                 case(TAG_CONS, "_Cons", &[item, ty]),
             ]),
+            // The items of a set and the pairs of a map are lists in the order of the keys.
+            ("Set", [item]) => Shape::Cases(vec![
+                case(TAG_NIL, "Nil", &[]),
+                case(TAG_CONS, "_Cons", &[item, ty]),
+            ]),
+            ("Map", [key, value]) => {
+                let pair = tuple(vec![(*key).clone(), (*value).clone()]);
+                Shape::Cases(vec![
+                    case(TAG_NIL, "Nil", &[]),
+                    case(TAG_CONS, "_Cons", &[&pair, ty]),
+                ])
+            }
             (OPTION, [item]) => Shape::Cases(vec![
                 case(TAG_NONE, "None", &[]),
                 case(TAG_SOME, "Some", &[item]),
@@ -313,6 +370,21 @@ impl LowerCtx {
         })
     }
 
+    /// The tag, the symbol and the types of the items of a tuple type.
+    pub(super) fn tuple_case(&self, ty: &Ty) -> Option<Case> {
+        tuple_items(ty)?;
+        match self.shape(ty)? {
+            Shape::Cases(cases) => cases.into_iter().next(),
+            _ => None,
+        }
+    }
+
+    /// Whether `ty` is an enumeration, whose values are integers.
+    pub(super) fn is_enumeration(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Con(c) if self.env.inference.data.contains_key(c))
+            && matches!(self.shape(ty), Some(Shape::Integer))
+    }
+
     /// Whether the values of `ty` and of the types inside it are compared here.
     fn is_comparable(&self, ty: &Ty) -> bool {
         let mut seen = BTreeSet::new();
@@ -337,8 +409,8 @@ impl LowerCtx {
         true
     }
 
-    /// The function that compares the values of `ty`, made on its first use.
-    fn type_function(
+    /// The function that compares or writes the values of `ty`, made on its first use.
+    pub(super) fn type_function(
         &mut self,
         relation: Relation,
         ty: &Ty,
@@ -354,6 +426,8 @@ impl LowerCtx {
             match relation {
                 Relation::Equality => "equal",
                 Relation::Order => "order",
+                Relation::Plain => "plain",
+                Relation::Structured => "structured",
             }
         ));
         self.type_functions
@@ -410,7 +484,7 @@ impl LowerCtx {
 
     fn alternative(
         &mut self,
-        (tag, symbol, fields): &(u32, String, Vec<Ty>),
+        (tag, symbol, fields): &Case,
         body: impl FnOnce(&mut Self, &[String]) -> FrontendExpr,
     ) -> FrontendAlt {
         self.ctors
@@ -426,7 +500,7 @@ impl LowerCtx {
         }
     }
 
-    fn case_equality(&mut self, name: &str, cases: &[(u32, String, Vec<Ty>)]) -> FrontendFunc {
+    fn case_equality(&mut self, name: &str, cases: &[Case]) -> FrontendFunc {
         let [x, y] = ["_x", "_y"].map(|n| self.fresh.fresh(n));
         let alts = cases
             .iter()
@@ -527,7 +601,7 @@ impl LowerCtx {
         simple_fn(name, false, vec![total, x, y, i], body)
     }
 
-    fn case_order(&mut self, name: &str, cases: &[(u32, String, Vec<Ty>)]) -> FrontendFunc {
+    fn case_order(&mut self, name: &str, cases: &[Case]) -> FrontendFunc {
         let [total, x, y] = ["_total", "_x", "_y"].map(|n| self.fresh.fresh(n));
         let alts = cases
             .iter()
@@ -576,7 +650,7 @@ impl TypedExpr {
         });
         Self {
             expr: self.expr,
-            is_float: *ty == Ty::con(FLOAT),
+            is_float: [FLOAT, FLOAT32].iter().any(|t| *ty == Ty::con(t)),
             is_array: argument_of(ty, ARRAY).is_some(),
             is_string: *ty == Ty::con(STRING),
             type_name,

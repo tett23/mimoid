@@ -22,7 +22,6 @@ module Operators =
     let char x = __mimoid_int_to_char x
     let byte x = x
     let int64 x = x
-    let string x = __mimoid_int_to_str x
     let invalidArg _param msg = __mimoid_throw msg
     let invalidOp msg = __mimoid_throw msg
     let failwith msg = __mimoid_throw msg
@@ -44,6 +43,189 @@ module Operators =
             let r: float = go x
             if a < 0.0 || (a = 0.0 && 1.0 / a < 0.0) then -r else r
 
+    // The functions `__dd...` compute with the sum of two numbers, `(high, low)`.
+
+    // The parts have a type here, since the library is lowered without inference.
+    let __ddHigh (a, _) : float = a
+    let __ddLow (_, b) : float = b
+
+    let __ddSum (a: float) (b: float) =
+        let s: float = a + b
+        let t: float = s - a
+        (s, (a - (s - t)) + (b - t))
+
+    let __ddAdd a b =
+        let ah: float = __ddHigh a
+        let al: float = __ddLow a
+        let bh: float = __ddHigh b
+        let bl: float = __ddLow b
+        let s = __ddSum ah bh
+        let t = __ddSum al bl
+        let sh: float = __ddHigh s
+        let sl: float = __ddLow s
+        let th: float = __ddHigh t
+        let tl: float = __ddLow t
+        let u = __ddSum sh (sl + th)
+        let uh: float = __ddHigh u
+        let ul: float = __ddLow u
+        __ddSum uh (ul + tl)
+
+    let __ddMultiply a b =
+        let ah: float = __ddHigh a
+        let al: float = __ddLow a
+        let bh: float = __ddHigh b
+        let bl: float = __ddLow b
+        // The halves of the high parts, whose products are exact
+        let ta: float = 134217729.0 * ah
+        let a1: float = ta - (ta - ah)
+        let a2: float = ah - a1
+        let tb: float = 134217729.0 * bh
+        let b1: float = tb - (tb - bh)
+        let b2: float = bh - b1
+        let p: float = ah * bh
+        let e: float = ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+        __ddSum p (e + (ah * bl + al * bh))
+
+    let __ddDivide a b =
+        let bh: float = __ddHigh b
+        let ah: float = __ddHigh a
+        let q1: float = ah / bh
+        let r1 = __ddAdd a (__ddMultiply b (-q1, 0.0))
+        let r1h: float = __ddHigh r1
+        let q2: float = r1h / bh
+        let r2 = __ddAdd r1 (__ddMultiply b (-q2, 0.0))
+        let r2h: float = __ddHigh r2
+        let q3: float = r2h / bh
+        __ddAdd (__ddSum q1 q2) (q3, 0.0)
+
+    /// `x * 2^k`, rounded at each step. The steps are exact unless a result is subnormal.
+    let rec __scale (x: float) k : float =
+        if k >= 512 then __scale (x * 1.3407807929942597e154) (k - 512)
+        else if k >= 32 then __scale (x * 4294967296.0) (k - 32)
+        else if k > 0 then __scale (x * 2.0) (k - 1)
+        else if k <= -512 then __scale (x * 7.458340731200207e-155) (k + 512)
+        else if k <= -32 then __scale (x * 2.3283064365386963e-10) (k + 32)
+        else if k < 0 then __scale (x * 0.5) (k + 1)
+        else x
+
+    /// `(m, k)` with `x * 2^e = m * 2^k` and `m` from `sqrt 0.5` to `sqrt 2`, for a positive `x`
+    let rec __significand (x: float) e =
+        if x >= 6074001000.0 then __significand (x * 2.3283064365386963e-10) (e + 32)
+        else if x >= 1.4142135623730951 then __significand (x * 0.5) (e + 1)
+        else if x < 1.6e-10 then __significand (x * 4294967296.0) (e - 32)
+        else if x < 0.7071067811865476 then __significand (x * 2.0) (e - 1)
+        else (x, e)
+
+    /// The number nearest to `v * 2^k`, for a positive `v` near 1
+    let __ddRound v k : float =
+        let vh: float = __ddHigh v
+        let s = __significand vh 0
+        let h: float = __ddHigh s
+        let j = snd s
+        let vl: float = __ddLow v
+        let l: float = __scale vl (0 - j)
+        let e = k + j
+        let big: float = 4503599627370496.0
+        if e >= -1021 then __scale h e
+        else if e < -1090 then 0.0
+        else
+            // The multiple of the smallest positive number
+            let t: float = __scale h (e + 1074)
+            if t >= big then __scale h e
+            else
+                let u: float = __scale l (e + 1074)
+                let r: float = big + t
+                let n: float = r - big
+                let d: float = t - n
+                let m: float =
+                    if d = 0.5 && u > 0.0 then n + 1.0
+                    else if d = -0.5 && u < 0.0 then n - 1.0
+                    else n
+                m * 5e-324
+
+    /// The logarithm of `m` from `sqrt 0.5` to `sqrt 2`: the series of `2 * artanh s`
+    let __ddLog (m: float) =
+        let s = __ddDivide (m - 1.0, 0.0) (__ddSum m 1.0)
+        let z = __ddMultiply s s
+        let rec go n sum =
+            if n < 0 then sum
+            else
+                let d: float = float n
+                go (n - 2) (__ddAdd (__ddMultiply sum z) (__ddDivide (1.0, 0.0) (d, 0.0)))
+        __ddMultiply (go 45 (0.0, 0.0)) (__ddMultiply s (2.0, 0.0))
+
+    /// `(v, k)` with `exp p = v * 2^k`
+    let __ddExp p =
+        let ph: float = __ddHigh p
+        let q: float = ph * 1.4426950408889634
+        let k = if q >= 0.0 then int (q + 0.5) else int (q - 0.5)
+        let kf: float = float k
+        let r = __ddAdd p (__ddMultiply (0.6931471805599453, 2.3190468138462996e-17) (-kf, 0.0))
+        let t = __ddMultiply r (0.00390625, 0.0)
+        let rec series n sum =
+            if n = 0 then sum
+            else
+                let d: float = float n
+                series (n - 1) (__ddAdd (1.0, 0.0) (__ddMultiply sum (__ddDivide t (d, 0.0))))
+        let rec square n v = if n = 0 then v else square (n - 1) (__ddMultiply v v)
+        (square 8 (series 11 (1.0, 0.0)), k)
+
+    /// `x ** y` for a positive finite `x` other than 1 and a finite `y` other than 0
+    let __positivePower (x: float) (y: float) : float =
+        let s = __significand x 0
+        let m: float = __ddHigh s
+        let e = snd s
+        let ef: float = float e
+        let logm = __ddLog m
+        let logh: float = __ddHigh logm
+        let estimate: float = y * (ef * 0.6931471805599453 + logh)
+        if estimate > 720.0 then 1.0 / 0.0
+        else if estimate < -760.0 then 0.0
+        else
+            let a: float = if y < 0.0 then -y else y
+            let n = if a <= 2000.0 then int a else 0
+            let nf: float = float n
+            if nf = a && (a <= 64.0 || m = 1.0) then
+                // A product of the factors is exact as long as it fits in two numbers.
+                let rec go b n acc =
+                    if n = 0 then acc
+                    else
+                        let next = if n % 2 = 1 then __ddMultiply acc b else acc
+                        if n = 1 then next else go (__ddMultiply b b) (n / 2) next
+                let v = if m = 1.0 then (1.0, 0.0) else go (m, 0.0) n (1.0, 0.0)
+                if y < 0.0 then __ddRound (__ddDivide (1.0, 0.0) v) (0 - e * n)
+                else __ddRound v (e * n)
+            else
+                let logx = __ddAdd (__ddMultiply (ef, 0.0) (0.6931471805599453, 2.3190468138462996e-17)) logm
+                let r = __ddExp (__ddMultiply (y, 0.0) logx)
+                __ddRound (fst r) (snd r)
+
+    /// `x ** y`: the number nearest to the power, with the special values of IEEE 754
+    let __power (x: float) (y: float) : float =
+        let infinity: float = 1.0 / 0.0
+        let ax: float = if x < 0.0 then -x else x
+        let ay: float = if y < 0.0 then -y else y
+        // Every number from 2^53 on is an even integer.
+        let small = ay < 9007199254740992.0
+        let n = if small then int ay else 0
+        let nf: float = float n
+        let whole = not small || nf = ay
+        let odd = small && nf = ay && n % 2 = 1
+        let negative = x < 0.0 || (x = 0.0 && 1.0 / x < 0.0)
+        if y = 0.0 || x = 1.0 then 1.0
+        else if x <> x || y <> y then infinity - infinity
+        else if ay = infinity then
+            if ax = 1.0 then 1.0
+            else if (ax > 1.0) = (y > 0.0) then infinity
+            else 0.0
+        else
+            let r: float =
+                if ax = 0.0 || ax = infinity then (if (ax = 0.0) = (y > 0.0) then 0.0 else infinity)
+                else if negative && not whole then infinity - infinity
+                else if ax = 1.0 then 1.0
+                else __positivePower ax y
+            if negative && odd then -r else r
+
     /// `round x`: a half goes to the even neighbor.
     let __round (x: float) : float =
         if x <> x || x >= 4503599627370496.0 || x <= -4503599627370496.0 then x
@@ -64,7 +246,7 @@ module Operators =
         else if x > y then 1
         else if x = y then 0
         else if total then (if y = y then -1 else if x = x then 1 else 0)
-        else -9223372036854775807 - 1
+        else -9223372036854775808L
 
     /// The code point that starts at the byte `i` of a string in UTF-8.
     let __codePoint s i =
@@ -136,7 +318,7 @@ module Operators =
             else if b >= 97 && b <= 102 then b - 87
             else if b >= 65 && b <= 70 then b - 55
             else 99
-        let limit = if radix = 10 then 2147483648 else 4294967295
+        let limit = if radix = 10 then 2147483648L else 4294967295L
         let rec go i acc =
             if i >= until then acc
             else
@@ -150,7 +332,7 @@ module Operators =
         else
             let v = go start 0
             // The other radixes give the bits of the number.
-            let w = if v > 2147483647 && radix <> 10 then v - 4294967296 else v
+            let w = if v > 2147483647 && radix <> 10 then v - 4294967296L else v
             if sign = 45 then 0 - w
             else if w > 2147483647 then
                 __mimoid_throw "Value was either too large or too small for an Int32."
@@ -435,6 +617,16 @@ module __CoreList =
         | [] -> acc
         | x :: rest -> fold f (f acc x) rest
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
+    /// The reverse of `before`, and then `after`.
+    let __onto before after = fold (fun acc x -> x :: acc) after before
+    /// `[first .. step .. last]`. Only the lowering calls it.
+    let __range first step last =
+        if step = 0 then __mimoid_throw "The step of a range cannot be zero. (Parameter 'step')"
+        else if (step > 0 && last < first) || (step < 0 && last > first) then []
+        else
+            let rec go i acc =
+                if i < 0 then acc else go (i - 1) (first + i * step :: acc)
+            go ((last - first) / step) []
     let map f xs =
         let rec go acc rest =
             match rest with
@@ -596,6 +788,26 @@ module __CoreList =
                 let k = proj x
                 if contains k seen then go seen acc tl else go (k :: seen) (x :: acc) tl
         go [] [] xs
+    /// `distinctBy proj xs` where `eq` compares the keys. Only the lowering calls it.
+    let __distinctWith eq proj xs =
+        let rec go seen acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl ->
+                let k = proj x
+                if exists (fun y -> eq y k) seen then go seen acc tl else go (k :: seen) (x :: acc) tl
+        go [] [] xs
+    /// The first item of `xs` whose key is not worse than those after it, where `better a b` tells
+    /// whether the key `a` is better than the key `b`. Only the lowering calls it.
+    let __bestWith better proj xs =
+        match xs with
+        | [] -> __mimoid_throw "List.minBy: empty list"
+        | x :: tl ->
+            let (best, _) =
+                fold (fun (bx, bk) y ->
+                    let yk = proj y
+                    if better yk bk then (y, yk) else (bx, bk)) (x, proj x) tl
+            best
     let rec sortWith cmp xs =
         let rec insert x sorted =
             match sorted with
@@ -1142,47 +1354,47 @@ module String =
         __CoreList.fold (fun acc c -> __mimoid_str_concat acc (__mimoid_char_to_str (__mimoid_char_to_int c))) "" chars
 
 module Map =
+    // The pairs of a key and a value in the order of the keys, each key once. The lowering gives
+    // the functions that compare keys the first argument `cmp`, which is `compare` for the type
+    // of the keys.
     let empty = []
     let isEmpty m = __CoreList.isEmpty m
-    let rec tryFind key m =
+    let rec tryFind cmp key m =
         match m with
         | [] -> None
-        | (k, v) :: tl -> if k = key then Some v else tryFind key tl
-    let rec __tryFindStr key m =
-        match m with
-        | [] -> None
-        | (k, v) :: tl -> if __mimoid_str_eq k key then Some v else __tryFindStr key tl
-    let find key m =
-        match tryFind key m with
+        | (k, v) :: tl ->
+            let c = cmp key k
+            if c = 0 then Some v else if c < 0 then None else tryFind cmp key tl
+    let find cmp key m =
+        match tryFind cmp key m with
         | Some v -> v
         | None -> __mimoid_throw "Map.find: key not found"
-    let __findStr key m =
-        match __tryFindStr key m with
-        | Some v -> v
-        | None -> __mimoid_throw "Map.find: key not found"
-    let containsKey key m =
-        match tryFind key m with
+    let containsKey cmp key m =
+        match tryFind cmp key m with
         | Some _ -> true
         | None -> false
-    let __containsKeyStr key m =
-        match __tryFindStr key m with
-        | Some _ -> true
-        | None -> false
-    let rec remove key m =
-        match m with
-        | [] -> []
-        | (k, v) :: tl -> if k = key then tl else (k, v) :: remove key tl
-    let rec __removeStr key m =
-        match m with
-        | [] -> []
-        | (k, v) :: tl -> if __mimoid_str_eq k key then tl else (k, v) :: __removeStr key tl
-    let add key value m = (key, value) :: remove key m
-    let __addStr key value m = (key, value) :: __removeStr key m
-    let change key f m =
-        let cur = tryFind key m
+    let remove cmp key m =
+        let rec go before rest =
+            match rest with
+            | [] -> m
+            | (k, v) :: tl ->
+                if cmp key k = 0 then __CoreList.__onto before tl else go ((k, v) :: before) tl
+        go [] m
+    let add cmp key value m =
+        let rec go before rest =
+            match rest with
+            | [] -> __CoreList.__onto before [(key, value)]
+            | (k, v) :: tl ->
+                let c = cmp key k
+                if c > 0 then go ((k, v) :: before) tl
+                else if c = 0 then __CoreList.__onto before ((key, value) :: tl)
+                else __CoreList.__onto before ((key, value) :: rest)
+        go [] m
+    let change cmp key f m =
+        let cur = tryFind cmp key m
         match f cur with
-        | Some v -> add key v m
-        | None -> remove key m
+        | Some v -> add cmp key v m
+        | None -> remove cmp key m
     let count m = __CoreList.length m
     let map f m = __CoreList.map (fun (k, v) -> (k, f k v)) m
     let filter pred m = __CoreList.filter (fun (k, v) -> pred k v) m
@@ -1192,48 +1404,63 @@ module Map =
     let forall pred m = __CoreList.forall (fun (k, v) -> pred k v) m
     let tryPick f m = __CoreList.tryPick (fun (k, v) -> f k v) m
     let toList m = m
-    let ofList pairs = __CoreList.fold (fun acc (k, v) -> add k v acc) [] pairs
+    let ofList cmp pairs = __CoreList.fold (fun acc (k, v) -> add cmp k v acc) [] pairs
     let toSeq m = m
-    let ofSeq pairs = ofList pairs
+    let ofSeq cmp pairs = ofList cmp pairs
     let toArray m = __CoreList.toArray m
-    let ofArray arr = ofList (__CoreList.ofArray arr)
+    let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
     let keys m = __CoreList.map (fun (k, _) -> k) m
     let values m = __CoreList.map (fun (_, v) -> v) m
 
 module Set =
+    // The items in order, each once. `cmp` is that of `Map`.
     let empty = []
     let isEmpty s = __CoreList.isEmpty s
     let singleton x = [x]
-    let contains x s = __CoreList.contains x s
-    let rec __containsStr x s =
+    let rec contains cmp x s =
         match s with
         | [] -> false
-        | y :: tl -> if __mimoid_str_eq y x then true else __containsStr x tl
-    let add x s = if contains x s then s else x :: s
-    let __addStr x s = if __containsStr x s then s else x :: s
-    let remove x s = __CoreList.filter (fun y -> y <> x) s
-    let __removeStr x s = __CoreList.filter (fun y -> if __mimoid_str_eq y x then false else true) s
-    let union a b = __CoreList.fold (fun acc x -> add x acc) b a
-    let unionMany sets = __CoreList.fold (fun acc s -> union acc s) [] sets
-    let intersect a b = __CoreList.filter (fun x -> contains x b) a
-    let difference a b = __CoreList.filter (fun x -> if contains x b then false else true) a
-    let isSubset a b = __CoreList.forall (fun x -> contains x b) a
-    let isSuperset a b = isSubset b a
+        | y :: tl ->
+            let c = cmp x y
+            if c = 0 then true else if c < 0 then false else contains cmp x tl
+    let add cmp x s =
+        let rec go before rest =
+            match rest with
+            | [] -> __CoreList.__onto before [x]
+            | y :: tl ->
+                let c = cmp x y
+                if c > 0 then go (y :: before) tl
+                else if c = 0 then s
+                else __CoreList.__onto before (x :: rest)
+        go [] s
+    let remove cmp x s = __CoreList.filter (fun y -> if cmp x y = 0 then false else true) s
+    let union cmp a b = __CoreList.fold (fun acc x -> add cmp x acc) a b
+    let unionMany cmp sets = __CoreList.fold (fun acc s -> union cmp acc s) [] sets
+    let intersect cmp a b = __CoreList.filter (fun x -> contains cmp x b) a
+    let difference cmp a b = __CoreList.filter (fun x -> if contains cmp x b then false else true) a
+    let isSubset cmp a b = __CoreList.forall (fun x -> contains cmp x b) a
+    let isSuperset cmp a b = isSubset cmp b a
     let count s = __CoreList.length s
-    let map f s = __CoreList.fold (fun acc x -> add (f x) acc) [] s
+    let map cmp f s = __CoreList.fold (fun acc x -> add cmp (f x) acc) [] s
     let filter pred s = __CoreList.filter pred s
     let fold f acc s = __CoreList.fold f acc s
     let iter f s = __CoreList.iter f s
     let exists pred s = __CoreList.exists pred s
     let forall pred s = __CoreList.forall pred s
-    let minElement s = __CoreList.min s
-    let maxElement s = __CoreList.max s
+    let minElement s =
+        match s with
+        | [] -> __mimoid_throw "Set.minElement: empty set"
+        | x :: _ -> x
+    let maxElement s =
+        match __CoreList.rev s with
+        | [] -> __mimoid_throw "Set.maxElement: empty set"
+        | x :: _ -> x
     let toList s = s
-    let ofList xs = __CoreList.fold (fun acc x -> add x acc) [] xs
+    let ofList cmp xs = __CoreList.fold (fun acc x -> add cmp x acc) [] xs
     let toSeq s = s
-    let ofSeq xs = ofList xs
+    let ofSeq cmp xs = ofList cmp xs
     let toArray s = __CoreList.toArray s
-    let ofArray arr = ofList (__CoreList.ofArray arr)
+    let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
 
 module Printf =
     let sprintf s = s

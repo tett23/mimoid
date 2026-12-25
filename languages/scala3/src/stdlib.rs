@@ -24,9 +24,13 @@ pub const EMBEDDED: &[(&str, &str)] = &[
     ("scala/Try.scala", include_str!("../lib/scala/Try.scala")),
     ("scala/List.scala", include_str!("../lib/scala/List.scala")),
     ("scala/Math.scala", include_str!("../lib/scala/Math.scala")),
+    (
+        "scala/StringOrder.scala",
+        include_str!("../lib/scala/StringOrder.scala"),
+    ),
 ];
 
-const STDLIB_INPUT_BASE: usize = 10_000;
+pub(crate) const STDLIB_INPUT_BASE: usize = 10_000;
 
 struct ParsedLib {
     ifaces: Vec<ModuleInterface>,

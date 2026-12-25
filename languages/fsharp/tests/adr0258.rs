@@ -44,7 +44,7 @@ let main _ =
 [<EntryPoint>]
 let main _ =
   printfn "start"
-  let n = 1152921504606846976
+  let n = 1152921504606846976L
   printfn "%d" (try Array.length (Array.zeroCreate n) with _ -> -100)
   0
 "#,

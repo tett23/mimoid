@@ -73,6 +73,35 @@ fn functions_without_captures_call_one_another() {
 }
 
 #[test]
+fn a_function_may_apply_itself_to_some_of_its_arguments() {
+    check(
+        "let f d = let rec aux i u = if i >= d then u else let g = aux (i + 1) in g (u + i) in aux 0\n\
+         let () = print_int (f 4 10)\n",
+        "16",
+    );
+    check(
+        "let f d n =\n\
+         \x20 let rec aux k i = if i >= n then [] else (i * k + d) :: List.concat_map (aux (k + 1)) [i + 1]\n\
+         \x20 in aux 1 0\n\
+         let () = List.iter print_int (f 1 3)\n",
+        "137",
+    );
+}
+
+#[test]
+fn functions_that_are_values_are_in_both_passes() {
+    check(
+        "let twice x = x * 2\n\
+         let f d n =\n\
+         \x20 let rec one n = if n = 0 then [d] else List.map twice (two (n - 1))\n\
+         \x20 and two n = if n = 0 then [d + 1] else List.map twice (one (n - 1)) in one n\n\
+         let g d n = let rec go n = if n = 0 then [d] else List.map twice (go (n - 1)) in go n\n\
+         let () = List.iter print_int (f 1 3 @ g 3 2 @ List.map twice [1])\n",
+        "16122",
+    );
+}
+
+#[test]
 fn list_sort_runs() {
     check(
         "let () = List.iter print_int (List.sort (fun a b -> a - b) [5; 3; 8; 1; 9; 2; 7])\n",

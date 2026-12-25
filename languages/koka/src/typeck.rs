@@ -909,6 +909,8 @@ struct Checker<'a> {
     s: Subst,
     plans: BTreeMap<Key, Plan>,
     fixed_int_ops: BTreeSet<Key>,
+    /// The results of the functions around the expression, and whether a `return` gave one.
+    results: Vec<(Ty, bool)>,
     error: Option<String>,
     /// Check the bodies of the declared functions too (only the types are wanted otherwise).
     bodies: bool,
@@ -1095,6 +1097,7 @@ pub(crate) fn check_with(
         s: Subst::new(),
         plans: BTreeMap::new(),
         fixed_int_ops: BTreeSet::new(),
+        results: Vec::new(),
         error: None,
         bodies,
         quiet: false,
@@ -1140,6 +1143,7 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         imports: Vec::new(),
         impure: Default::default(),
         has_main: false,
+        embedded: false,
     };
     let Ok(checked) = check_with(root, &scope, true, false) else {
         return Vec::new();
@@ -1534,7 +1538,7 @@ impl<'a> Checker<'a> {
                 Ty::Undetermined
             }
         };
-        let bt = self.block_expr(ble, &env, Some(&ret));
+        let bt = self.function_body(ret.clone(), |ck| ck.block_expr(ble, &env, Some(&ret)));
         let _ = unify(&mut self.s, &bt, &ret);
     }
 
@@ -2269,9 +2273,37 @@ impl<'a> Checker<'a> {
 
     // ---- expressions ---------------------------------------------------------------
 
+    /// Check the body of a function whose result is `ret`, which every `return` in it gives
+    /// (ADR 0310). The type is that of the end of the body, or `ret` when it ends in a `return`.
+    fn function_body(&mut self, ret: Ty, check: impl FnOnce(&mut Self) -> Ty) -> Ty {
+        self.results.push((ret, false));
+        let end = check(self);
+        match self.results.pop() {
+            Some((ret, true)) => self.join(end, ret),
+            _ => end,
+        }
+    }
+
+    fn return_expr(&mut self, re: &CstNode, env: &Env) -> Ty {
+        let ret = self.results.last_mut().map(|(ret, seen)| {
+            *seen = true;
+            ret.clone()
+        });
+        if let Some(e) = re.child_rule("Expr") {
+            let t = self.expr(e, env, ret.as_ref());
+            if let Some(ret) = ret {
+                self.unify_or_fail(&t, &ret);
+            }
+        }
+        Ty::Undetermined
+    }
+
     fn block_expr(&mut self, ble: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
         match ble.child_rule("Expr") {
-            Some(e) => self.expr(e, env, exp),
+            Some(e) => match e.child_rule("Block") {
+                Some(blk) => self.block(blk, env, exp),
+                None => self.expr(e, env, exp),
+            },
             None => unit_ty(),
         }
     }
@@ -2282,25 +2314,21 @@ impl<'a> Checker<'a> {
             && let Some(ble) = we.child_rule("BlockExpr")
         {
             self.with_stat(ws, env);
-            self.block_expr(ble, env, None);
+            let ret = self.s.fresh();
+            self.function_body(ret, |ck| ck.block_expr(ble, env, None));
             return Ty::Undetermined;
-        }
-        if let Some(blk) = node.child_rule("Block") {
-            return self.block(blk, env, exp);
         }
         if let Some(lam) = node.child_rule("Lambda") {
             return self.lambda(lam, env);
         }
-        if let Some(re) = node.child_rule("ReturnExpr")
-            && let Some(e) = re.child_rule("Expr")
-        {
-            self.expr(e, env, None);
-            return Ty::Undetermined;
+        if let Some(re) = node.child_rule("ReturnExpr") {
+            return self.return_expr(re, env);
         }
         if let Some(be) = node.child_rule("BasicExpr") {
             return self.basic(be, env, exp);
         }
-        unit_ty()
+        // The lowering rejects the other forms (ADR 0307).
+        Ty::Undetermined
     }
 
     fn block(&mut self, blk: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
@@ -2390,7 +2418,8 @@ impl<'a> Checker<'a> {
             }
             if let Some(ws) = ds.child_rule("WithStat") {
                 self.with_stat(ws, env);
-                self.stmts(rest, env, None);
+                let ret = self.s.fresh();
+                self.function_body(ret, |ck| ck.stmts(rest, env, None));
                 return Ty::Undetermined;
             }
         }
@@ -2400,15 +2429,13 @@ impl<'a> Checker<'a> {
                 && let Some(ble) = es.child_rule("BlockExpr")
             {
                 self.with_stat(ws, env);
-                self.block_expr(ble, env, None);
+                let ret = self.s.fresh();
+                self.function_body(ret, |ck| ck.block_expr(ble, env, None));
                 Ty::Undetermined
             } else if let Some(be) = es.child_rule("BasicExpr") {
                 self.basic(be, env, if last { exp } else { None })
-            } else if let Some(re) = es.child_rule("ReturnExpr")
-                && let Some(e) = re.child_rule("Expr")
-            {
-                self.expr(e, env, None);
-                Ty::Undetermined
+            } else if let Some(re) = es.child_rule("ReturnExpr") {
+                self.return_expr(re, env)
             } else {
                 unit_ty()
             };
@@ -2427,7 +2454,7 @@ impl<'a> Checker<'a> {
             // The resumption of a clause, which the lowering matches by name.
             env2.insert("resume".to_owned(), Ty::Undetermined);
             env2.insert("resume-shallow".to_owned(), Ty::Undetermined);
-            if hop.has_token("return") {
+            if crate::lower::is_return_clause(hop) {
                 if let Some(p) = hop.child_rule("ParamId") {
                     env2.insert(p.collect_text().trim().to_owned(), Ty::Undetermined);
                 }
@@ -2441,7 +2468,7 @@ impl<'a> Checker<'a> {
             if let Some(be) = hop.child_rule("BodyExpr")
                 && let Some(ble) = be.child_rule("BlockExpr")
             {
-                self.block_expr(ble, &env2, None);
+                self.function_body(Ty::Undetermined, |ck| ck.block_expr(ble, &env2, None));
             }
         }
     }
@@ -2470,7 +2497,7 @@ impl<'a> Checker<'a> {
         if let Some(be) = fd.child_rule("BodyExpr")
             && let Some(ble) = be.child_rule("BlockExpr")
         {
-            let bt = self.block_expr(ble, &env2, Some(&ret));
+            let bt = self.function_body(ret.clone(), |ck| ck.block_expr(ble, &env2, Some(&ret)));
             self.unify_or_fail(&bt, &ret);
         }
         fun_ty(ps, ret)
@@ -2500,7 +2527,10 @@ impl<'a> Checker<'a> {
             .child_rule("BodyExpr")
             .and_then(|be| be.child_rule("BlockExpr"))
         {
-            Some(ble) => self.block_expr(ble, &env2, None),
+            Some(ble) => {
+                let ret = self.s.fresh();
+                self.function_body(ret, |ck| ck.block_expr(ble, &env2, None))
+            }
             None => unit_ty(),
         };
         fun_ty(ps, ret)
@@ -2523,11 +2553,8 @@ impl<'a> Checker<'a> {
             if let Some(c) = ie.child_rule("NtlExpr") {
                 self.op_expr(c, true, env, None);
             }
-            if let Some(re) = ie.child_rule("ReturnExpr")
-                && let Some(e) = re.child_rule("Expr")
-            {
-                self.expr(e, env, None);
-                return Ty::Undetermined;
+            if let Some(re) = ie.child_rule("ReturnExpr") {
+                return self.return_expr(re, env);
             }
             let has_else = ie.child_rule("BlockExpr").is_some();
             let saved_err = self.error.clone();
@@ -3059,11 +3086,13 @@ impl<'a> Checker<'a> {
                             .child_rule("BodyExpr")
                             .and_then(|be| be.child_rule("BlockExpr"))
                         {
-                            Some(ble) => self.block_expr(ble, &env2, Some(&p.ret)),
+                            Some(ble) => self.function_body(p.ret.clone(), |ck| {
+                                ck.block_expr(ble, &env2, Some(&p.ret))
+                            }),
                             None => unit_ty(),
                         }
                     } else {
-                        self.block(node, &env2, Some(&p.ret))
+                        self.function_body(p.ret.clone(), |ck| ck.block(node, &env2, Some(&p.ret)))
                     };
                     self.unify_or_fail(&bt, &p.ret);
                 }
@@ -3111,8 +3140,10 @@ impl<'a> Checker<'a> {
             && suffixes[0].kind == "Block"
             && suffixes[1].kind == "Block"
         {
-            self.block(suffixes[0], env, None);
-            self.block(suffixes[1], env, None);
+            for block in &suffixes[..2] {
+                let ret = self.s.fresh();
+                self.function_body(ret, |ck| ck.block(block, env, None));
+            }
             return unit_ty();
         }
         let (lead, steps) = group_suffixes(&suffixes);
@@ -3275,7 +3306,7 @@ impl<'a> Checker<'a> {
                 if let Some(e) = ae.child_rule("Expr") {
                     let t = if let Some(b) = e.child_rule("Block") {
                         let ret = self.s.fresh();
-                        let bt = self.block(b, env, Some(&ret));
+                        let bt = self.function_body(ret.clone(), |ck| ck.block(b, env, Some(&ret)));
                         self.unify_or_fail(&bt, &ret);
                         fun_ty(Vec::new(), ret)
                     } else {
@@ -3297,7 +3328,8 @@ impl<'a> Checker<'a> {
         }
         if let Some(mask) = atom.child_rule("InjectExpr") {
             if let Some(b) = mask.child_rule("Block") {
-                return self.block(b, env, exp);
+                let ret = exp.cloned().unwrap_or_else(|| self.s.fresh());
+                return self.function_body(ret, |ck| ck.block(b, env, exp));
             }
             let Some(e) = mask.child_rule("Expr") else {
                 return Ty::Undetermined;

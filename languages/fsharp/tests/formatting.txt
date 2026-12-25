@@ -1,0 +1,47 @@
+true|'a'|"b"|()
+True|a|b|<null>
+[False|z|]
+1|2L|3uy|-4s
+18446744073709551615UL|18446744073709551615
+[ True|a     ]
+Some 1|None
+Some(1)|<null>|[]
+Some (Some -1)|Some (1, "x")
+[1; 2]|[]|[[1.5]; []]
+[1; 2; 3]|[a; b; c; ... ]|[]
+[Some(True); null]
+[|'a'; 'b'|]|[||]
+System.Int32[]|System.String[][]
+(1, true, 'c')|(1, True, c)|(, 2)
+Red|Green 3|Blue (4, "d")
+[Some (Green 3); None; Some Red]
+Green 3|Red
+{ X = 1
+  Y = 2.0 }
+[{ X = 1
+  Y = 2.0 }; { X = 1
+  Y = 2.0 }]
+p = Some { X = 1
+       Y = 2.0 }
+{ Name = "n"
+  Next = Some { Name = "m"
+                Next = None
+                Where = { X = 1
+                          Y = 2.0 } }
+  Where = { X = 1
+            Y = 2.0 } }
+{ Only = [1; 2] }
+Ok 1|Error "e"
+ValueSome 1|1|ValueNone
+map [(1, null); (2, Some 3)]
+Some (set [[1]; [2]])
+set [[1]; [2]]
+True,False
+1
+2
+3
+Some 4
+true,false
+x=1.5
+1-a
+   7

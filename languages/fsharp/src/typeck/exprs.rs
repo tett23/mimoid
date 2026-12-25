@@ -5,49 +5,18 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, INT, Infer, Kind, LIST, OPTION, SEQ, STRING, Scheme,
-    UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
+    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, SEQ, STRING,
+    Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
 use crate::lower::{
-    atomic_base_ident, atomic_simple_path, compare_precedence, dot_target_name, is_fn_binding,
+    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, has_only_elements,
+    is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
 };
-use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::BTreeMap;
-
-/// The operands and operators of a `CompareExpr` by precedence.
-#[derive(Clone)]
-enum Infix<'a> {
-    Operand(&'a CstNode),
-    Apply(Box<Infix<'a>>, String, Box<Infix<'a>>),
-}
-
-impl<'a> Infix<'a> {
-    fn first(&self) -> &'a CstNode {
-        match self {
-            Infix::Operand(n) => n,
-            Infix::Apply(l, ..) => l.first(),
-        }
-    }
-
-    /// The expression that the tree is, when it has no operator.
-    fn operand(&self) -> Option<&'a CstNode> {
-        match self {
-            Infix::Operand(n) => Some(n),
-            Infix::Apply(..) => None,
-        }
-    }
-
-    fn last(&self) -> &'a CstNode {
-        match self {
-            Infix::Operand(n) => n,
-            Infix::Apply(.., r) => r.last(),
-        }
-    }
-}
 
 /// Where the items of a comprehension go.
 #[derive(Clone)]
@@ -88,7 +57,7 @@ impl Infer<'_> {
         }
     }
 
-    fn want(&mut self, node: &CstNode, ty: &Ty) {
+    pub(super) fn want(&mut self, node: &CstNode, ty: &Ty) {
         self.expr(node, Expected::Want(ty));
     }
 
@@ -155,6 +124,10 @@ impl Infer<'_> {
             "TypeTestExpr" => {
                 if let Some(e) = n.child_rule("AddExpr") {
                     self.expr(e, Expected::Nothing);
+                }
+                // The lowering compares the type of the value with the recorded types.
+                for target in n.child_rules("AppType") {
+                    self.tested_type(target);
                 }
                 Ty::con(BOOL)
             }
@@ -265,16 +238,70 @@ impl Infer<'_> {
 
     // Operators -----------------------------------------------------------------------
 
-    /// The type of a symbolic function that the inputs define, applied to `l` and `r`.
-    fn defined_operator(&mut self, n: &CstNode, op: &str, l: &Ty, r: &Ty) -> Option<Ty> {
-        let f = self.path_type(&[format!("({op})")])?;
+    /// The type of the operator `name` when the inputs define it as a function that is in scope
+    /// at `n`.
+    fn operator_definition(&mut self, n: &CstNode, name: &str) -> Option<Ty> {
+        if let Some(scheme) = self.local(name).cloned() {
+            return Some(scheme.instantiate(&mut self.s));
+        }
+        if !self.names.defines_operator(name, n) {
+            return None;
+        }
+        self.path_type(&[name.to_owned()])
+    }
+
+    /// The type of `l op r` for the type `l` when the inputs define `op` as a function.
+    fn defined_infix(
+        &mut self,
+        n: &CstNode,
+        op: &str,
+        l: &Ty,
+        r: &CstNode,
+        expected: Expected,
+    ) -> Option<Ty> {
+        let f = self.operator_definition(n, &format!("({op})"))?;
+        let f = self.apply_type(n, &f, std::slice::from_ref(l));
+        Some(self.apply(n, &f, &[r], expected))
+    }
+
+    /// The type of the static member `name` that the type of an operand declares, applied to
+    /// the operands `args`.
+    fn member_operator(&mut self, n: &CstNode, name: &str, args: &[Ty]) -> Option<Ty> {
+        let f = args.iter().find_map(|t| {
+            let t = self.s.shallow(t);
+            self.member_type(&t, name)
+        })?;
+        let operands = match args {
+            [one] => one.clone(),
+            _ => tuple(args.to_vec()),
+        };
         let result = self.s.fresh();
-        let used = Ty::arrows(vec![l.clone(), r.clone()], result.clone());
-        Some(if self.same(n, &f, &used) {
+        Some(if self.same(n, &f, &Ty::arrow(operands, result.clone())) {
             result
         } else {
             Ty::Undetermined
         })
+    }
+
+    /// The type of the operands of an operator on the bits of integers.
+    fn bits(
+        &mut self,
+        n: &CstNode,
+        op: &str,
+        l: (&Ty, Option<&CstNode>),
+        r: (&Ty, Option<&CstNode>),
+    ) -> Ty {
+        let t = self.operands(n, l, r);
+        self.integer(n, op, &t);
+        t
+    }
+
+    /// Choose the operator `op` on integers by the type `t`.
+    fn integer(&mut self, n: &CstNode, op: &str, t: &Ty) {
+        if self.is_unsolved(t) {
+            self.restricted.push((t.clone(), INT));
+        }
+        self.choose_by(n, op, t);
     }
 
     /// The common type of the operands of an operator that takes two values of one type.
@@ -288,7 +315,7 @@ impl Infer<'_> {
         let (a, b) = (self.s.shallow(l.0), self.s.shallow(r.0));
         let one_type = |t: &Ty| {
             is_integer(t)
-                || matches!(t, Ty::Con(c) if [FLOAT, STRING, BOOL, CHAR].contains(&c.as_str()))
+                || matches!(t, Ty::Con(c) if [FLOAT, FLOAT32, STRING, BOOL, CHAR].contains(&c.as_str()))
         };
         match (&a, &b) {
             (Ty::Undetermined, t) if one_type(t) => {
@@ -351,25 +378,31 @@ impl Infer<'_> {
         };
         let mut ty = self.expr(first, Expected::Nothing);
         let mut left = Some(*first);
+        let start = place_of(first).0;
         for (op, right) in n.child_rules(operator).into_iter().zip(rest) {
-            let r = self.expr(right, Expected::Nothing);
             let text = op.collect_text();
             let op = text.trim();
-            ty = match op {
-                "+" | "-" | "*" | "/" | "%" => {
+            ty = if let Some(t) = self.defined_infix(n, op, &ty, right, Expected::Nothing) {
+                t
+            } else {
+                let r = self.expr(right, Expected::Nothing);
+                if matches!(op, "+" | "-" | "*" | "/" | "%") {
                     let t = self.arithmetic_result(n, op, (&ty, left), (&r, Some(right)));
                     self.choose_by(n, op, &t);
                     t
+                } else {
+                    self.member_operator(n, &format!("({op})"), &[ty, r])
+                        .unwrap_or_else(|| self.unknown_operator(n, op))
                 }
-                "mod" | "land" | "lor" | "lxor" => self.operands(n, (&ty, left), (&r, Some(right))),
-                _ => match self.defined_operator(n, op, &ty, &r) {
-                    Some(t) => t,
-                    None => self.undetermined(n, format!("the operator `{op}`")),
-                },
             };
+            self.table.record((start, place_of(right).1), ty.clone());
             left = None;
         }
         ty
+    }
+
+    fn unknown_operator(&mut self, n: &CstNode, op: &str) -> Ty {
+        self.undetermined(n, format!("the operator `{op}`"))
     }
 
     fn power(&mut self, n: &CstNode) -> Ty {
@@ -380,41 +413,51 @@ impl Infer<'_> {
         ) else {
             return Ty::Undetermined;
         };
+        let text = op.collect_text();
+        let op = text.trim();
         let l = self.expr(base, Expected::Nothing);
-        let r = self.expr(exponent, Expected::Nothing);
-        if op.collect_text().trim() == "**" {
-            let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
-            if self.is_unsolved(&t) {
-                self.restricted.push((t.clone(), FLOAT));
-            }
-            t
-        } else {
-            l
+        if let Some(t) = self.defined_infix(n, op, &l, exponent, Expected::Nothing) {
+            return t;
         }
+        let r = self.expr(exponent, Expected::Nothing);
+        if let Some(t) = self.member_operator(n, &format!("({op})"), &[l.clone(), r.clone()]) {
+            return t;
+        }
+        if op != "**" {
+            return self.unknown_operator(n, op);
+        }
+        let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
+        if self.is_unsolved(&t) {
+            self.restricted.push((t.clone(), FLOAT));
+        }
+        self.choose_by(n, op, &t);
+        t
     }
 
     fn prefix(&mut self, n: &CstNode, op: &str, operand: &CstNode) -> Ty {
+        let name = prefix_name(op);
+        if let Some(f) = self.operator_definition(n, &name) {
+            return self.apply(n, &f, &[operand], Expected::Nothing);
+        }
         let t = self.expr(operand, Expected::Nothing);
-        match op {
-            "-" | "+" => {
+        if let Some(t) = self.member_operator(n, &name, std::slice::from_ref(&t)) {
+            return t;
+        }
+        match name.as_str() {
+            "(~-)" | "(~+)" => {
                 if self.is_unsolved(&t) {
                     self.restricted.push((t.clone(), INT));
                 }
-                if op == "-" {
+                if name == "(~-)" {
                     self.choose_by(n, "-", &t);
                 }
                 t
             }
-            "!" => {
-                let item = self.s.fresh();
-                // The lowering reads `!` of a boolean as `not`.
-                match self.s.shallow(&t) {
-                    Ty::Con(c) if c == BOOL => t,
-                    _ if self.same(n, &t, &of("ref", item.clone())) => item,
-                    _ => Ty::Undetermined,
-                }
+            "(~~~)" => {
+                self.integer(n, op, &t);
+                t
             }
-            _ => self.undetermined(n, format!("the operator `{op}`")),
+            _ => self.unknown_operator(n, op),
         }
     }
 
@@ -422,12 +465,18 @@ impl Infer<'_> {
         let operands = n.child_rules("HatExpr");
         let operators = n.child_rules("CompareOp");
         let casts = n.child_rules("AppType");
-        if let Some(target) = casts.last() {
+        if !casts.is_empty() {
             for e in operands {
                 self.expr(e, Expected::Nothing);
             }
+            // The lowering compares the type of the value with the types of the casts.
+            let mut result = Ty::Undetermined;
+            for target in casts {
+                result = self.annotation(target);
+                self.table.record(place_of(target), result.clone());
+            }
             return if operators.is_empty() {
-                self.annotation(target)
+                result
             } else {
                 self.undetermined(n, "a cast inside operators".to_owned())
             };
@@ -435,105 +484,114 @@ impl Infer<'_> {
         let Some((first, rest)) = operands.split_first() else {
             return Ty::Undetermined;
         };
-        let rest: Vec<(String, Infix)> = operators
-            .iter()
-            .zip(rest)
-            .map(|(op, e)| (op.collect_text().trim().to_owned(), Infix::Operand(e)))
-            .collect();
-        let tree = fold_infix(
-            Infix::Operand(first),
-            &rest,
-            1,
-            &mut 0,
-            &compare_precedence,
-            &mut |l, op, r| Infix::Apply(Box::new(l), op.to_owned(), Box::new(r)),
-        );
-        self.infix(n, &tree, expected)
-    }
-
-    /// The type of a tree of operators, recorded at the place from its first to its last
-    /// operand.
-    fn infix(&mut self, n: &CstNode, tree: &Infix, expected: Expected) -> Ty {
-        let Infix::Apply(l, op, r) = tree else {
-            return self.expr(tree.first(), expected);
+        let operators: Vec<String> = operators.iter().map(|o| o.collect_text()).collect();
+        if rest.is_empty() {
+            return self.expr(first, expected);
+        }
+        // The first function of `f >> g` takes what the result takes.
+        let composed = operators.iter().all(|op| op.trim() == ">>");
+        let probable = match expected {
+            Expected::Hint(Ty::Pi { dom, .. }) | Expected::Want(Ty::Pi { dom, .. }) if composed => {
+                Some(Ty::arrow((**dom).clone(), self.s.fresh()))
+            }
+            _ => None,
         };
-        let ty = self.infix_apply(n, l, op, r, expected);
-        let place = (place_of(tree.first()).0, place_of(tree.last()).1);
-        self.table.record(place, ty.clone());
+        let mut ty = self.expr(
+            first,
+            probable.as_ref().map_or(Expected::Nothing, Expected::Hint),
+        );
+        let start = place_of(first).0;
+        let mut left = Some(*first);
+        for (i, (op, right)) in operators.iter().zip(rest).enumerate() {
+            let expected = if i + 1 == rest.len() {
+                expected
+            } else {
+                Expected::Nothing
+            };
+            ty = self.infix(n, (ty, left), op.trim(), right, expected);
+            self.table.record((start, place_of(right).1), ty.clone());
+            left = None;
+        }
         ty
     }
 
-    fn infix_apply(
+    /// The type of `l op r`, for the type `l.0` of the left operand. `l.1` is that operand when
+    /// it has no operator of this precedence.
+    fn infix(
         &mut self,
         n: &CstNode,
-        l: &Infix,
+        l: (Ty, Option<&CstNode>),
         op: &str,
-        r: &Infix,
+        r: &CstNode,
         expected: Expected,
     ) -> Ty {
+        let (a, left) = l;
+        if let Some(t) = self.defined_infix(n, op, &a, r, expected) {
+            return t;
+        }
         match op {
+            "<<<" | ">>>" => {
+                self.want(r, &Ty::con(INT));
+                self.integer(n, op, &a);
+                a
+            }
             "|>" => {
-                let arg = self.infix(n, l, Expected::Nothing);
                 let result = self.s.fresh();
                 self.hint_result(&result, expected);
-                let probable = Ty::arrow(arg.clone(), result);
-                let f = self.infix(n, r, Expected::Hint(&probable));
-                self.apply_type(n, &f, &[arg])
+                let probable = Ty::arrow(a.clone(), result);
+                let f = self.expr(r, Expected::Hint(&probable));
+                self.apply_type(n, &f, &[a])
             }
-            "<|" => {
-                let f = self.infix(n, l, Expected::Nothing);
-                match self.s.shallow(&f) {
-                    Ty::Pi { dom, cod, .. } => {
-                        self.hint_result(&cod, expected);
-                        self.infix(n, r, Expected::Want(&dom));
-                        *cod
-                    }
-                    f => {
-                        let arg = self.infix(n, r, Expected::Nothing);
-                        self.apply_type(n, &f, &[arg])
-                    }
+            "<|" => match self.s.shallow(&a) {
+                Ty::Pi { dom, cod, .. } => {
+                    self.hint_result(&cod, expected);
+                    self.expr(r, Expected::Want(&dom));
+                    *cod
                 }
-            }
-            ">>" | "<<" => {
-                let (first, second) = if op == ">>" { (l, r) } else { (r, l) };
-                let (a, b, c) = (self.s.fresh(), self.s.fresh(), self.s.fresh());
-                if let Expected::Hint(e) | Expected::Want(e) = expected {
-                    self.hint(&Ty::arrow(a.clone(), c.clone()), e);
+                f => {
+                    let arg = self.expr(r, Expected::Nothing);
+                    self.apply_type(n, &f, &[arg])
                 }
-                let f = self.infix(n, first, Expected::Hint(&Ty::arrow(a, b.clone())));
-                let middle = self.s.fresh();
-                let arg = match self.s.shallow(&f) {
-                    Ty::Pi { dom, .. } => *dom,
-                    _ => middle,
-                };
-                let b = self.apply_type(n, &f, std::slice::from_ref(&arg));
-                let g = self.infix(n, second, Expected::Hint(&Ty::arrow(b.clone(), c)));
-                let c = self.apply_type(n, &g, &[b]);
-                Ty::arrow(arg, c)
+            },
+            ">>" => {
+                let arg = self.parameter(&a);
+                let middle = self.apply_type(n, &a, std::slice::from_ref(&arg));
+                let probable = Ty::arrow(middle.clone(), self.s.fresh());
+                let g = self.expr(r, Expected::Hint(&probable));
+                let result = self.apply_type(n, &g, &[middle]);
+                Ty::arrow(arg, result)
             }
-            "||" | "or" | "&&" | "&" => {
-                let bool = Ty::con(BOOL);
-                self.infix(n, l, Expected::Want(&bool));
-                self.infix(n, r, Expected::Want(&bool));
-                bool
+            "<<" => {
+                let middle = self.parameter(&a);
+                let probable = Ty::arrow(self.s.fresh(), middle);
+                let f = self.expr(r, Expected::Hint(&probable));
+                let arg = self.parameter(&f);
+                let middle = self.apply_type(n, &f, std::slice::from_ref(&arg));
+                let result = self.apply_type(n, &a, &[middle]);
+                Ty::arrow(arg, result)
             }
             _ => {
-                let a = self.infix(n, l, Expected::Nothing);
-                let b = self.infix(n, r, Expected::Hint(&a));
+                let b = self.expr(r, Expected::Hint(&a));
                 match op {
                     "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
-                        let t = self.operands(n, (&a, l.operand()), (&b, r.operand()));
+                        let t = self.operands(n, (&a, left), (&b, Some(r)));
                         self.choose_by(n, op, &t);
                         Ty::con(BOOL)
                     }
-                    "|||" | "&&&" => self.operands(n, (&a, None), (&b, None)),
-                    "<<<" | ">>>" => a,
-                    _ => match self.defined_operator(n, op, &a, &b) {
-                        Some(t) => t,
-                        None => self.undetermined(n, format!("the operator `{op}`")),
-                    },
+                    "|||" | "&&&" => self.bits(n, op, (&a, left), (&b, Some(r))),
+                    _ => self
+                        .member_operator(n, &format!("({op})"), &[a, b])
+                        .unwrap_or_else(|| self.unknown_operator(n, op)),
                 }
             }
+        }
+    }
+
+    /// The type of the parameter of a function of the type `f`.
+    fn parameter(&mut self, f: &Ty) -> Ty {
+        match self.s.shallow(f) {
+            Ty::Pi { dom, .. } => *dom,
+            _ => self.s.fresh(),
         }
     }
 
@@ -553,24 +611,24 @@ impl Infer<'_> {
             return Ty::Undetermined;
         };
         let text = op.collect_text();
-        match text.trim() {
-            "@" => {
-                let list = of(LIST, self.s.fresh());
-                self.hint_result(&list, expected);
-                self.want(l, &list);
-                self.want(r, &list);
-                list
-            }
-            op => {
-                let a = self.expr(l, Expected::Nothing);
-                let b = self.expr(r, Expected::Nothing);
-                match (op, self.defined_operator(n, op, &a, &b)) {
-                    (_, Some(t)) => t,
-                    ("^" | "^^^", None) => self.operands(n, (&a, Some(l)), (&b, Some(r))),
-                    _ => self.undetermined(n, format!("the operator `{op}`")),
-                }
-            }
+        let op = text.trim();
+        if op == "@" && self.operator_definition(n, "(@)").is_none() {
+            let list = of(LIST, self.s.fresh());
+            self.hint_result(&list, expected);
+            self.want(l, &list);
+            self.want(r, &list);
+            return list;
         }
+        let a = self.expr(l, Expected::Nothing);
+        if let Some(t) = self.defined_infix(n, op, &a, r, expected) {
+            return t;
+        }
+        let b = self.expr(r, Expected::Nothing);
+        if op == "^^^" {
+            return self.bits(n, op, (&a, Some(l)), (&b, Some(r)));
+        }
+        self.member_operator(n, &format!("({op})"), &[a, b])
+            .unwrap_or_else(|| self.unknown_operator(n, op))
     }
 
     // Keywords ------------------------------------------------------------------------
@@ -641,6 +699,7 @@ impl Infer<'_> {
                 self.branch(body, expected, &mut joined);
             }
             if let Some(clauses) = e.child_rule("Clauses") {
+                self.handlers(clauses);
                 return self.clauses(clauses, &Ty::con(EXN), expected, joined);
             }
             if let Some(last) = blocks.get(1) {
@@ -926,6 +985,7 @@ impl Infer<'_> {
             .fold(f.clone(), |f, arg| match self.s.shallow(&f) {
                 Ty::Pi { dom, cod, .. } => {
                     let failures = self.failures;
+                    self.drop_defaults(&dom, arg);
                     let (d, a) = (self.s.shallow(&dom), self.s.shallow(arg));
                     // A conversion of a value without a place of its own is not recorded.
                     if !self.is_subtype(node, &d, &a) {
@@ -1090,11 +1150,13 @@ impl Infer<'_> {
             "int" | "int32" => Ty::arrow(self.s.fresh(), con(INT)),
             "int64" | "int16" | "sbyte" | "byte" | "uint16" | "uint32" | "uint64" | "nativeint"
             | "unativeint" => Ty::arrow(self.s.fresh(), con(name)),
-            "float" | "double" | "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT)),
+            "float" | "double" => Ty::arrow(self.s.fresh(), con(FLOAT)),
+            "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT32)),
             "char" => Ty::arrow(self.s.fresh(), con(CHAR)),
             "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
             | "tanh" | "exp" | "log" | "log10" | "ceil" | "floor" | "round" | "truncate" => {
-                Ty::arrow(con(FLOAT), con(FLOAT))
+                let t = self.number(FLOAT);
+                Ty::arrow(t.clone(), t)
             }
             "atan2" => Ty::arrows(vec![con(FLOAT), con(FLOAT)], con(FLOAT)),
             "nan" | "infinity" => con(FLOAT),
@@ -1129,8 +1191,20 @@ impl Infer<'_> {
             let ty = new
                 .child_rule("AppType")
                 .map_or(Ty::Undetermined, |t| self.annotation(t));
-            if let Some(arg) = new.child_rule("Atomic") {
+            let Some(arg) = new.child_rule("Atomic") else {
+                return ty;
+            };
+            let Some(f) = class_path(new).and_then(|path| self.path_type(&path)) else {
                 self.expr(arg, Expected::Nothing);
+                return ty;
+            };
+            // The argument has the types of the parameters of the constructor.
+            let made = self.apply(new, &f, &[arg], Expected::Hint(&ty));
+            if ty == Ty::Undetermined {
+                return made;
+            }
+            if made != Ty::Undetermined {
+                self.same(new, &made, &ty);
             }
             return ty;
         }
@@ -1159,6 +1233,11 @@ impl Infer<'_> {
         if let Some(t) = self.literal(path) {
             return Some(t);
         }
+        if let Some((module, name)) = self.names.library_name(path)
+            && let Some(t) = self.sum_type(module, &name)
+        {
+            return Some(t);
+        }
         if let Some(r) = self.names.resolve_name(path) {
             let scheme = self.value(r.symbol()).cloned();
             return Some(scheme.map_or(Ty::Undetermined, |s| s.instantiate(&mut self.s)));
@@ -1175,6 +1254,28 @@ impl Infer<'_> {
             .then(|| qualified_symbol(&ModulePath::from_dotted("Primitives"), name))?;
         let scheme = self.value(&sym).cloned()?;
         Some(scheme.instantiate(&mut self.s))
+    }
+
+    /// The type of `sum` and `sumBy`, which add numbers of any type.
+    fn sum_type(&mut self, module: &str, name: &str) -> Option<Ty> {
+        let collection = match module {
+            "List" => LIST,
+            "Array" => ARRAY,
+            "Seq" => SEQ,
+            _ => return None,
+        };
+        match name {
+            "sum" => {
+                let item = self.number(INT);
+                Some(Ty::arrow(of(collection, item.clone()), item))
+            }
+            "sumBy" => {
+                let (item, key) = (self.s.fresh(), self.number(INT));
+                let projection = Ty::arrow(item.clone(), key.clone());
+                Some(Ty::arrows(vec![projection, of(collection, item)], key))
+            }
+            _ => None,
+        }
     }
 
     fn atomic(&mut self, n: &CstNode, expected: Expected) -> Ty {
@@ -1375,15 +1476,29 @@ impl Infer<'_> {
             .find(|r| names.iter().all(|n| r.fields.iter().any(|f| f == n)))
             .map(|r| r.name.clone())?;
         let path = self.find_type(&[ctor])?;
-        let params = self.type_def(&path)?.params.len();
+        self.applied(&path)
+    }
+
+    /// The type of the record of another file that has exactly the fields `names`.
+    fn foreign_record(&mut self, qualifier: &[String], names: &[&str]) -> Option<Ty> {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let (module, record) = self
+            .names
+            .foreign_record(qualifier, &names.iter().collect())?;
+        self.applied(&module.child(&record.name).dotted())
+    }
+
+    /// The declared type `path`, with new types for its parameters.
+    fn applied(&mut self, path: &str) -> Option<Ty> {
+        let params = self.type_def(path)?.params.len();
         let args = (0..params).map(|_| self.s.fresh()).collect();
-        Some(Ty::apps(Ty::con(&path), args))
+        Some(Ty::apps(Ty::con(path), args))
     }
 
     // Atoms ---------------------------------------------------------------------------
 
     fn atom(&mut self, n: &CstNode, expected: Expected) -> Ty {
-        if n.has_token("[|") || n.has_token("[") {
+        if is_array_form(n) || is_list_form(n) {
             return self.collection(n, expected);
         }
         if let Some(body) = n.child_rule("ParenBody") {
@@ -1436,7 +1551,7 @@ impl Infer<'_> {
                 None => self.undetermined(n, format!("the name `{name}`")),
             };
         }
-        if n.has_token("(") && n.children.iter().all(|c| c.is_token) {
+        if is_unit_form(n) {
             return Ty::con(UNIT);
         }
         self.undetermined(n, "a form of an atom".to_owned())
@@ -1444,7 +1559,8 @@ impl Infer<'_> {
 
     /// The type of an operator in parentheses.
     fn operator_function(&mut self, n: &CstNode, op: &str) -> Ty {
-        if let Some(t) = self.path_type(&[format!("({op})")]) {
+        let name = format!("({op})");
+        if let Some(t) = self.operator_definition(n, &name) {
             return t;
         }
         let binary = |t: Ty, r: Ty| Ty::arrows(vec![t.clone(), t], r);
@@ -1455,9 +1571,21 @@ impl Infer<'_> {
             }
             "=" | "<>" | "<" | "<=" | ">" | ">=" => binary(self.s.fresh(), Ty::con(BOOL)),
             "&&" | "||" => binary(Ty::con(BOOL), Ty::con(BOOL)),
-            "~-" | "~+" => {
+            "~-" | "~+" | "~~~" => {
                 let t = self.number(INT);
                 Ty::arrow(t.clone(), t)
+            }
+            "&&&" | "|||" | "^^^" => {
+                let t = self.number(INT);
+                binary(t.clone(), t)
+            }
+            "<<<" | ">>>" => {
+                let t = self.number(INT);
+                Ty::arrows(vec![t.clone(), Ty::con(INT)], t)
+            }
+            "**" => {
+                let t = self.number(FLOAT);
+                binary(t.clone(), t)
             }
             "@" => {
                 let list = of(LIST, self.s.fresh());
@@ -1468,16 +1596,27 @@ impl Infer<'_> {
                 let list = of(LIST, item.clone());
                 Ty::arrow(tuple(vec![item, list.clone()]), list)
             }
-            _ => self.undetermined(n, format!("the operator `{op}`")),
+            // The pipes and the compositions, which the library defines
+            _ => match self.path_type(&[name]) {
+                Some(t) => t,
+                None => self.unknown_operator(n, op),
+            },
         }
     }
 
     fn collection(&mut self, n: &CstNode, expected: Expected) -> Ty {
-        let con = if n.has_token("[|") { ARRAY } else { LIST };
+        let con = if is_array_form(n) { ARRAY } else { LIST };
         let item = self.s.fresh();
         let ty = of(con, item.clone());
         self.hint_result(&ty, expected);
-        if let Some(b) = n.child_rule("BlockAt") {
+        let items = n.child_rule("BlockAt");
+        if let Some(b) = items.filter(|b| has_only_elements(b)) {
+            for e in b.child_rules("SeqItem") {
+                if let Some(e) = e.child_rule("TypedExpr") {
+                    self.element(e, &item);
+                }
+            }
+        } else if let Some(b) = items {
             let sink = Sink::Items {
                 item,
                 implicit: !yields(b),
@@ -1485,6 +1624,31 @@ impl Infer<'_> {
             self.comprehension(&b.child_rules("SeqItem"), &sink);
         }
         ty
+    }
+
+    /// An element of a list or an array whose elements have the type `item`. When only one of the
+    /// two is `unit`, the element keeps its own type, and the lowering reports it.
+    fn element(&mut self, e: &CstNode, item: &Ty) {
+        let core = core_of(e);
+        let is_first = self.is_unsolved(item);
+        let expected = if is_first {
+            Expected::Nothing
+        } else {
+            Expected::Want(item)
+        };
+        let mut ty = self.core(core, expected);
+        let (own, wanted) = (self.s.shallow(&ty), self.s.shallow(item));
+        let is_known = |t: &Ty| !matches!(t, Ty::Meta(_) | Ty::Undetermined);
+        let is_other = is_known(&own)
+            && is_known(&wanted)
+            && (own == Ty::con(UNIT)) != (wanted == Ty::con(UNIT))
+            && !self.accepts_subtypes(&wanted);
+        if is_first {
+            self.same(e, item, &ty);
+        } else if !is_other {
+            ty = self.convert(core, item, &ty);
+        }
+        self.record(e, &ty);
     }
 
     fn braces(&mut self, n: &CstNode, body: &CstNode, expected: Expected) -> Ty {
@@ -1523,18 +1687,34 @@ impl Infer<'_> {
             Expected::Nothing => None,
         };
         let names: Vec<&str> = values.iter().map(|(f, _)| f.as_str()).collect();
+        // `M`, `T` or `M.T` of a field that is written `M.T.Name`
+        let qualifier = fields
+            .child_rules("RecordExprField")
+            .into_iter()
+            .filter_map(|f| {
+                let mut path = split_path(&f.child_rule("LongIdent")?.collect_text());
+                path.pop();
+                Some(path)
+            })
+            .rfind(|path| !path.is_empty())
+            .unwrap_or_default();
         let is_record = |s: &Self, t: &Ty| {
             t.head_con()
                 .and_then(|c| s.type_def(c))
                 .is_some_and(|d| matches!(d.kind, Kind::Record(_)))
         };
-        let ty = match copied.into_iter().chain(context).find(|t| {
+        let ty = match copied.iter().cloned().chain(context).find(|t| {
             let t = self.s.shallow(t);
             is_record(self, &t)
         }) {
             Some(t) => t,
             None => match self.record_with(&names) {
                 Some(t) => t,
+                None if copied.is_none()
+                    && let Some(t) = self.foreign_record(&qualifier, &names) =>
+                {
+                    t
+                }
                 None => self.undetermined(n, "a record without a declaration".to_owned()),
             },
         };
@@ -1799,7 +1979,10 @@ impl Infer<'_> {
                 self.expr(last, nothing);
             }
             return match t.child_rule("Clauses") {
-                Some(c) => self.comprehension_clauses(core, c, &Ty::con(EXN), sink, result),
+                Some(c) => {
+                    self.handlers(c);
+                    self.comprehension_clauses(core, c, &Ty::con(EXN), sink, result)
+                }
                 None => result,
             };
         }
@@ -1857,6 +2040,27 @@ impl Infer<'_> {
         result
     }
 
+    /// An expression among items without `yield`: a statement when its type is `unit`, whatever
+    /// the type `item` of the items is, and an item otherwise.
+    fn implicit_item(&mut self, e: &CstNode, item: &Ty) {
+        let core = core_of(e);
+        let is_first = self.is_unsolved(item);
+        let expected = if is_first {
+            Expected::Nothing
+        } else {
+            Expected::Want(item)
+        };
+        let mut ty = self.core(core, expected);
+        if self.s.shallow(&ty) != Ty::con(UNIT) {
+            if is_first {
+                self.same(e, item, &ty);
+            } else {
+                ty = self.convert(core, item, &ty);
+            }
+        }
+        self.record(e, &ty);
+    }
+
     fn plain_item(&mut self, e: &CstNode, sink: &Sink) -> Ty {
         match sink {
             Sink::Items {
@@ -1870,7 +2074,7 @@ impl Infer<'_> {
                     let t = self.item_of(e, &t);
                     self.same(e, &item, &t);
                 } else {
-                    self.first_want(e, &item);
+                    self.implicit_item(e, &item);
                 }
                 Ty::con(UNIT)
             }
