@@ -575,6 +575,7 @@ fn functional() -> FrontendExpr {
 
 /// Stop the program: the types do not agree on the order of `a` and `b`.
 fn stop(f: &mut Fresh, a: &str, b: &str) -> FrontendExpr {
+    let (a, b) = (a.min(b), a.max(b));
     let text = format!("the order of `{a}` and `{b}` differs between types");
     unsupported(f, &text)
 }

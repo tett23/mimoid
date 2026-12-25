@@ -161,6 +161,15 @@ fn matched_in<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) {
     }
 }
 
+/// The part `(p : t)` that is all of the pattern `node`.
+fn typed_pattern(node: &CstNode) -> Option<&CstNode> {
+    let mut node = node;
+    while node.kind != "SimplePattern" || node.child_rule("CoreType").is_none() {
+        node = inside(node)?;
+    }
+    Some(node)
+}
+
 /// The type that the text of a type expression names, without its parameters.
 fn named_type(text: &str) -> Option<Vec<String>> {
     let mut depth = 0;
@@ -936,8 +945,9 @@ impl LowerCtx {
 
     /// The type that a `let` writes for its name or its pattern holds for its value.
     pub(super) fn want_type_of_binding(&self, b: &CstNode) {
-        let ty = b.child_rule("TypeConstraint").unwrap_or(b);
-        if let (Some(value), Some(ty)) = (b.child_rule("SeqExpr"), ty.child_rule("CoreType")) {
+        let pattern = b.child_rule("Pattern").and_then(typed_pattern);
+        let place = b.child_rule("TypeConstraint").or(pattern).unwrap_or(b);
+        if let (Some(value), Some(ty)) = (b.child_rule("SeqExpr"), place.child_rule("CoreType")) {
             self.want_type(value, ty);
         }
     }
