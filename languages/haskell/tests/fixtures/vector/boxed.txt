@@ -1,0 +1,202 @@
+@@boxed-basics
+import qualified Data.Vector as V
+main = do
+  let v = V.fromList [3, 1, 4, 1, 5 :: Int]
+  print (v, V.length v, v V.! 2, v V.!? 9)
+  print (V.map (* 2) v, V.imap (,) v, V.scanl (+) 0 v, V.scanl' (+) 0 v)
+  print (V.slice 1 3 v, V.take 2 v, V.drop 9 v, V.splitAt 2 v)
+  print (V.foldl' (-) 0 v, V.foldr (-) 0 v, V.sum v, V.maximum v, V.minIndex v)
+  print (V.zipWith (,) v (V.map even v), V.filter odd v, V.partition odd v)
+  print (v V.// [(0, 9)], V.reverse v, V.snoc v 7, V.cons 0 v, V.concat [v, v])
+@@boxed-is-lazy
+import qualified Data.Vector as V
+fib :: V.Vector Integer
+fib = V.generate 90 (\i -> if i < 2 then fromIntegral i else fib V.! (i - 1) + fib V.! (i - 2))
+main = print (V.length (V.map (\_ -> undefined :: Int) (V.fromList "abc")), V.fromList [undefined, 7 :: Int] V.! 1) >> print (fib V.! 89)
+@@boxed-errors
+import qualified Data.Vector as V
+import Control.Exception
+t :: Show a => a -> IO ()
+t x = (try (evaluate (length (show x))) :: IO (Either ErrorCall Int)) >>= either (\(ErrorCall s) -> putStrLn (head (lines s))) print
+main = do
+  let v = V.fromList [1, 2, 3 :: Int]
+  t (v V.! 5) >> t (V.head (V.empty :: V.Vector Int)) >> t (V.slice 2 3 v) >> t (V.maximum (V.empty :: V.Vector Int)) >> t (v V.// [(7, 1)])
+@@boxed-negative-sizes
+import qualified Data.Vector as V
+main = print (V.length (V.fromListN 5 [1, 2 :: Int]), V.generate (-1) id, V.replicate (-3) 'x', V.enumFromN (5 :: Int) 3, V.enumFromStepN (1 :: Int) 2 3)
+@@boxed-monadic
+import qualified Data.Vector as V
+main = do
+  v <- V.generateM 3 (\i -> print i >> return (i * 2))
+  V.mapM_ print v
+  print =<< V.foldM (\a x -> print a >> return (a + x)) 0 v
+  print (V.mapM (\x -> if x > 3 then Nothing else Just x) v, V.unfoldr (\n -> if n > 3 then Nothing else Just (n, n + 1)) 0, V.constructN 4 V.length)
+@@fold-variants
+import qualified Data.Vector as V
+main = do
+  let v = V.fromList [1 .. 5 :: Int]
+  print (V.ifoldl' (\a i x -> a + i * x) 0 v, V.ifoldr (\i x a -> (i, x) : a) [] v, V.foldl1' max v, V.foldr1 (-) v)
+  print (V.prescanl (+) 0 v, V.postscanl (+) 0 v, V.scanl1 (+) v, V.scanr (+) 0 v, V.scanr1 (+) v)
+  print (V.groupBy (\a b -> even a == even b) v, V.uniq (V.fromList "aabbc"), V.accum (+) v [(0, 5), (0, 1)], V.backpermute v (V.fromList [4, 0]))
+  print (V.span (< 3) v, V.findIndex (> 2) v, V.elem 3 v, V.all (> 0) v, V.mapMaybe (\x -> if odd x then Just (x * x) else Nothing) v)
+@@boxed-instances
+import qualified Data.Vector as V
+import Control.Applicative
+import Data.Foldable
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.Semigroup (sconcat)
+import Control.Monad
+main = do
+  let v = V.fromList [1, 2, 3 :: Int]
+  print (sum v, toList v, fmap show v, v <> v, mconcat [v, v], compare v (V.fromList [1, 3]), v == v)
+  traverse print v >>= print
+  print (do { x <- v ; if odd x then V.fromList [x, x * 10] else V.empty })
+  forM_ v print
+  print (sconcat (v :| [V.empty, v]), 7 <$ v, V.fromList [(+ 1), (* 2)] <*> v, pure 'x' :: V.Vector Char)
+  print (V.empty <|> v, mplus v v, (mzero :: V.Vector Int), liftA2 (,) v (V.fromList "ab"))
+  print (do { Just x <- V.fromList [Just 1, Nothing, Just (3 :: Int)] ; return x })
+  print (showsPrec 11 v "", show (V.fromList "abc"), Just (V.fromList [V.empty, v]))
+  print (compare v V.empty, v < V.fromList [1, 2, 3, 4], V.fromList [2] > v, v /= V.reverse v, max v (V.fromList [9]))
+  print (length v, null v, elem 3 v, maximum v, minimum v, product v, foldr1 (-) v, foldl1 (-) v)
+  print (foldMap (: []) v, foldl' (-) 0 v, foldr' (-) 0 v, foldl (-) 0 v, foldr (-) 0 v)
+  print (sequenceA (V.fromList [[1, 2], [3 :: Int]]), sequence (V.fromList [Just 1, Nothing :: Maybe Int]))
+@@functions
+import Data.Char (toUpper)
+import qualified Data.Vector as V
+main = do
+  let v = V.fromList [3, 1, 4, 1, 5, 9, 2, 6 :: Int]
+      w = V.fromList "hello"
+      e = V.empty :: V.Vector Int
+  print (V.null v, V.null e, V.head v, V.last v, V.unsafeHead v, V.unsafeLast v, V.unsafeIndex v 2)
+  print (V.indexM v 1 :: Maybe Int, V.headM v :: [Int], V.lastM v :: Maybe Int)
+  print (V.unsafeIndexM v 1 :: Maybe Int, V.unsafeHeadM v :: [Int], V.unsafeLastM v :: Maybe Int)
+  print (V.init v, V.tail v, V.take 3 v, V.take (-1) v, V.take 99 v, V.drop 3 v, V.drop (-1) v, V.drop 99 v)
+  print (V.splitAt 3 v, V.splitAt (-1) v, V.splitAt 99 v, V.uncons v, V.unsnoc v, V.uncons e, V.unsnoc e)
+  print (V.unsafeSlice 2 3 v, V.unsafeInit v, V.unsafeTail v, V.unsafeTake 2 v, V.unsafeDrop 2 v, V.slice 8 0 v)
+  print (V.singleton 'x', V.iterateN 5 (* 2) (1 :: Int), V.iterateN (-1) (* 2) (1 :: Int), V.replicate 3 'y')
+  print (V.unfoldr (\n -> if n > 5 then Nothing else Just (n, n + 2)) (0 :: Int))
+  print [V.unfoldrN k (\n -> if n > 5 then Nothing else Just (n, n + 2)) (0 :: Int) | k <- [-1, 0, 2, 9]]
+  print (V.unfoldrExactN 3 (\n -> (n, n * n)) (3 :: Int), V.unfoldrExactN (-1) (\n -> (n, n)) (0 :: Int))
+  print (V.constructN 5 (\u -> V.sum u + 1), V.constructrN 5 (\u -> V.foldl (\a x -> a * 2 + x) 1 u))
+  print (V.enumFromN (1 :: Int) 0, V.enumFromN (1.5 :: Double) 3, V.enumFromStepN (0.1 :: Double) 0.1 8, V.enumFromStepN 5 (-2 :: Int) 4)
+  print (V.enumFromTo 'a' 'e', V.enumFromTo 3 (1 :: Int), V.enumFromThenTo 1 3 (10 :: Int), V.enumFromTo 1.5 (4 :: Double))
+  print (V.cons 0 e, V.snoc e 0, v V.++ v, V.concat [v, e, v], V.concat [e], V.force (V.slice 1 2 v))
+  print (V.update v (V.fromList [(0, 7), (2, 8), (0, 9)]), V.update_ v (V.fromList [1, 2, 3]) (V.fromList [0, 0]))
+  print (V.unsafeUpd v [(1, 10)], V.unsafeUpdate v (V.fromList [(1, 10)]), V.unsafeUpdate_ v (V.fromList [1]) (V.fromList [10]))
+  print (V.accumulate (-) v (V.fromList [(0, 1), (0, 2)]), V.accumulate_ (-) v (V.fromList [1, 1]) (V.fromList [5, 6, 7]))
+  print (V.unsafeAccum (flip (:)) (V.replicate 2 "") [(0, 'a'), (1, 'b'), (0, 'c')])
+  print (V.unsafeAccumulate (+) v (V.fromList [(1, 1)]), V.unsafeAccumulate_ (+) v (V.fromList [2]) (V.fromList [2]))
+  print (V.unsafeBackpermute v (V.fromList [7, 7, 0]), V.indexed w, V.concatMap (\x -> V.replicate x x) (V.take 3 v))
+  print (V.zip v w, V.zip3 v w v, V.zip4 v w v w, V.zip5 v w v w v, V.zip6 v w v w v w)
+  print (V.zipWith3 (,,) v w v, V.zipWith4 (,,,) v w v w, V.zipWith5 (,,,,) v w v w v, V.zipWith6 (,,,,,) v w v w v w)
+  print (V.izipWith (,,) v w, V.izipWith3 (,,,) v w v, V.izipWith4 (,,,,) v w v w)
+  print (V.izipWith5 (,,,,,) v w v w v, V.izipWith6 (,,,,,,) v w v w v w)
+  print (V.unzip (V.zip v w), V.unzip3 (V.zip3 v w v), V.unzip4 (V.zip4 v w v w))
+  print (V.unzip5 (V.zip5 v w v w v), V.unzip6 (V.zip6 v w v w v w))
+  print (V.ifilter (\i x -> i > x) v, V.imapMaybe (\i x -> if i > x then Just (i, x) else Nothing) v)
+  print (V.catMaybes (V.fromList [Just 'a', Nothing, Just 'b']), V.takeWhile (< 5) v, V.dropWhile (< 5) v, V.dropWhile (< 99) v)
+  print (V.unstablePartition odd v, V.partitionWith (\x -> if odd x then Left x else Right (show x)) v)
+  print (V.break (> 3) v, V.break (> 99) v, V.spanR (> 1) v, V.breakR (> 5) v, V.breakR (> 99) v, V.group (V.fromList "mississippi"))
+  print (V.notElem 3 v, V.find (> 3) v, V.find (> 9) v, V.findIndexR (== 1) v, V.findIndices odd v, V.elemIndex 1 v, V.elemIndices 1 v)
+  print (V.foldl (-) 0 v, V.foldl1 (-) v, V.foldr' (-) 0 v, V.foldr1' (-) v, V.ifoldl (\a i x -> a * 2 + i * x) 0 v)
+  print (V.ifoldr' (\i x a -> i * x - a) 0 v, V.foldMap show v, V.foldMap' show v, V.product v)
+  print (V.any (> 8) v, V.all (> 8) v, V.and (V.map (> 0) v), V.or (V.map (> 9) v), V.and V.empty, V.or V.empty)
+  let p = V.fromList [(1, 'a'), (3, 'b'), (1, 'c'), (3, 'd' :: Char)] :: V.Vector (Int, Char)
+      byFst (a, _) (b, _) = compare a b
+  print (V.maximumBy byFst p, V.minimumBy byFst p, V.maximumOn fst p, V.minimumOn fst p)
+  print (V.maxIndexBy byFst p, V.minIndexBy byFst p, V.maxIndex v, V.minIndex v, V.minimum v)
+  print (V.prescanl' (-) 0 v, V.postscanl' (-) 0 v, V.scanl1' (-) v, V.iscanl (\i a x -> i + a - x) 0 v, V.iscanl' (\i a x -> i + a - x) 0 v)
+  print (V.prescanr (-) 0 v, V.prescanr' (-) 0 v, V.postscanr (-) 0 v, V.postscanr' (-) 0 v, V.scanr' (-) 0 v)
+  print (V.iscanr (\i x a -> i + x - a) 0 v, V.iscanr' (\i x a -> i + x - a) 0 v, V.scanr1' (-) v)
+  let o = V.singleton (7 :: Int)
+  print [f 1 u | u <- [e, o], f <- [V.prescanl (+), V.postscanl (+), V.scanl (+), V.prescanr (+), V.postscanr (+), V.scanr (+)]]
+  print [f (-) u | u <- [e, o], f <- [V.scanl1, V.scanl1', V.scanr1, V.scanr1']]
+  print (V.eqBy (\a b -> toUpper a == b) w (V.fromList "HELLO"), V.eqBy (==) v e, V.cmpBy (\a b -> compare b a) v (V.fromList [3, 2]))
+  print (V.toList v, V.fromListN 2 "abc", V.fromListN (-1) "abc", V.fromListN 2 (1 : 2 : undefined :: [Int]))
+@@monadic-functions
+import qualified Data.Vector as V
+say :: Show a => a -> IO a
+say x = print x >> return x
+main = do
+  let v = V.fromList [3, 1, 4 :: Int]
+  V.replicateM 2 (say 'r') >>= print
+  V.iterateNM 4 (say . (* 2)) 1 >>= print
+  V.iterateNM (-1) say 'x' >>= print
+  V.unfoldrM (\n -> say (if n > 2 then Nothing else Just (n, n + 1))) (0 :: Int) >>= print
+  V.unfoldrNM 2 (\n -> say (Just (n, n + 1))) (0 :: Int) >>= print
+  V.unfoldrExactNM 2 (\n -> say (n, n + 1)) (0 :: Int) >>= print
+  V.imapM (curry say) v >>= print
+  V.imapM_ (curry say) v
+  V.forM v say >>= print
+  V.forM_ v say
+  V.iforM v (curry say) >>= print
+  V.iforM_ v (curry say)
+  V.zipWithM (curry say) v (V.fromList "ab") >>= print
+  V.zipWithM_ (curry say) v (V.fromList "ab")
+  V.izipWithM (\i a b -> say (i, a, b)) v (V.fromList "ab") >>= print
+  V.izipWithM_ (\i a b -> say (i, a, b)) v (V.fromList "ab")
+  V.filterM (fmap odd . say) v >>= print
+  V.mapMaybeM (\x -> say x >> return (if odd x then Just x else Nothing)) v >>= print
+  V.imapMaybeM (\i x -> say (i, x) >> return (if odd x then Just i else Nothing)) v >>= print
+  V.ifoldM (\a i x -> say (a + i * x)) 0 v >>= print
+  V.foldM' (\a x -> say (a + x)) 0 v >>= print
+  V.ifoldM' (\a i x -> say (a + i * x)) 0 v >>= print
+  V.fold1M (\a x -> say (a - x)) v >>= print
+  V.fold1M' (\a x -> say (a - x)) v >>= print
+  V.foldM_ (\a x -> say (a + x)) 0 v
+  V.ifoldM_ (\a i x -> say (a + i * x)) 0 v
+  V.foldM'_ (\a x -> say (a + x)) 0 v
+  V.ifoldM'_ (\a i x -> say (a + i * x)) 0 v
+  V.fold1M_ (\a x -> say (a - x)) v
+  V.fold1M'_ (\a x -> say (a - x)) v
+  V.sequence (V.map say v) >>= print
+  V.sequence_ (V.map say v)
+  print (V.mapM (\x -> [x, x + 1]) v, V.generateM 3 (\i -> if i > 1 then Left i else Right i))
+@@laziness
+import Control.Exception
+import qualified Data.Vector as V
+-- Whether the length of a vector can be found without an error.
+t :: String -> V.Vector a -> IO ()
+t name v = do
+  r <- try (evaluate (V.length v)) :: IO (Either ErrorCall Int)
+  putStrLn (name ++ ": " ++ either (const "error") show r)
+main = do
+  let v = V.fromList [1, 2, 3 :: Int]
+      bad = error "e" :: Int
+      u = V.fromList [bad, 2]
+      f _ _ = bad
+  t "fromList" u >> t "singleton" (V.singleton bad) >> t "replicate" (V.replicate 2 bad) >> t "generate" (V.generate 2 (const bad))
+  t "map" (V.map (const bad) v) >> t "imap" (V.imap f v) >> t "zipWith" (V.zipWith f v v) >> t "zip" (V.zip u v)
+  t "cons" (V.cons bad v) >> t "snoc" (V.snoc v bad) >> t "iterateN" (V.iterateN 3 (const bad) 1) >> t "reverse" (V.reverse u)
+  t "constructN" (V.constructN 3 (const bad)) >> t "constructrN" (V.constructrN 3 (const bad))
+  t "unfoldrN" (V.unfoldrN 3 (\b -> Just (bad, b)) 'x') >> t "enumFromStepN" (V.enumFromStepN bad 1 2) >> t "enumFromStepN step" (V.enumFromStepN 1 bad 0)
+  t "update" (v V.// [(0, bad)]) >> t "accum" (V.accum f v [(0, 1)]) >> t "backpermute" (V.backpermute u (V.fromList [0])) >> t "backpermute index" (V.backpermute v u)
+  t "filter" (V.filter (const (error "p")) v) >> t "mapMaybe" (V.mapMaybe (\_ -> Just bad) v) >> t "uniq" (V.uniq u)
+  t "partition" (fst (V.partition odd u)) >> t "partitionWith" (fst (V.partitionWith (\_ -> Left bad :: Either Int Int) v))
+  t "prescanl" (V.prescanl f bad v) >> t "postscanl" (V.postscanl f bad v) >> t "scanl" (V.scanl f bad v) >> t "scanl1" (V.scanl1 f u) >> t "iscanl" (V.iscanl (const f) bad v)
+  t "prescanr" (V.prescanr f bad v) >> t "postscanr" (V.postscanr f bad v) >> t "scanr" (V.scanr f bad v) >> t "scanr1" (V.scanr1 f v) >> t "iscanr" (V.iscanr (const f) bad v)
+  t "prescanl'" (V.prescanl' f 0 v) >> t "prescanl' last" (V.prescanl' f 0 (V.singleton 1)) >> t "postscanl'" (V.postscanl' f 0 v) >> t "postscanl' start" (V.postscanl' f bad V.empty)
+  t "scanl'" (V.scanl' f 0 v) >> t "scanl' start" (V.scanl' f bad v) >> t "scanl1'" (V.scanl1' f v) >> t "iscanl'" (V.iscanl' (const f) 0 v)
+  t "prescanr'" (V.prescanr' f 0 v) >> t "postscanr'" (V.postscanr' f 0 v) >> t "scanr'" (V.scanr' f 0 v) >> t "scanr' start" (V.scanr' f bad v) >> t "scanr1'" (V.scanr1' f v) >> t "iscanr'" (V.iscanr' (const f) 0 v)
+  t "fmap" (fmap (const bad) v) >> t "<$" (bad <$ v) >> t "pure" (pure bad)
+  let s name x = (try (evaluate x) :: IO (Either ErrorCall Int)) >>= putStrLn . ((name ++ ": ") ++) . either (const "error") show
+      keep a _ = a
+  s "foldl" (V.foldl (\_ x -> x) 0 (V.cons bad v)) >> s "foldl'" (V.foldl' (\_ x -> x) 0 (V.cons bad v)) >> s "foldl' start" (V.foldl' (\_ x -> x) bad v)
+  s "foldr" (V.foldr keep 0 (V.snoc v bad)) >> s "foldr'" (V.foldr' keep 0 (V.snoc v bad)) >> s "foldr' start" (V.foldr' keep bad v)
+  s "foldl1" (V.foldl1 (\_ x -> x) u) >> s "foldl1'" (V.foldl1' (\_ x -> x) u) >> s "foldr1'" (V.foldr1' keep (V.snoc v bad))
+  s "maximumOn" (V.maximumOn (const 'x') u `seq` 0) >> s "maxIndexBy" (V.maxIndexBy (\_ _ -> EQ) u)
+  s "foldM'" (either id id (V.foldM' (\_ x -> Right x :: Either Int Int) 0 (V.cons bad v)))
+@@errors
+import Control.Exception
+import qualified Data.Vector as V
+t :: Show a => a -> IO ()
+t x = (try (evaluate (length (show x))) :: IO (Either ErrorCall Int)) >>= either (\(ErrorCall s) -> putStrLn (head (lines s))) print
+main = do
+  let v = V.fromList [1, 2, 3 :: Int]
+      e = V.empty :: V.Vector Int
+  t (v V.! (-1)) >> t (V.last e) >> t (V.init e) >> t (V.tail e) >> t (V.slice 1 maxBound v) >> t (V.slice (-1) 1 v) >> t (V.slice 0 (-1) v)
+  t (V.minimum e) >> t (V.foldl1 (+) e) >> t (V.foldr1 (+) e) >> t (V.foldl1' (+) e) >> t (V.foldr1' (+) e)
+  t (V.maxIndex e) >> t (V.minIndex e) >> t (V.maximumOn negate e) >> t (V.minimumBy compare e) >> t (V.fold1M (\a _ -> Just a) e)
+  t (V.accum (+) v [(3, 1)]) >> t (V.update v (V.fromList [(-1, 0)])) >> t (V.backpermute v (V.fromList [0, 3]))
+  t (V.indexM v 3 :: Maybe Int) >> t (V.headM e :: Maybe Int) >> t (V.constructN (-1) V.length) >> t (V.constructrN (-2) V.length)
+  t (v V.!? 3) >> t (v V.!? (-1))
