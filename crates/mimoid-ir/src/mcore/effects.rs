@@ -3153,7 +3153,7 @@ pub(super) fn rewrite_tr_evidence(
                     .filter(|&i| info.evidence_slots[i].is_tail_resumptive)
                     .filter(|_| {
                         !contains_any_perform(&h.body)
-                            && !expr_calls_any_in_bitset(
+                            && !expr_applies_any_in_bitset(
                                 &h.body,
                                 syms,
                                 &info.fn_syms,
@@ -3461,11 +3461,33 @@ pub(super) fn lift_tr_evidence_closure(
     }
 }
 
+/// Whether `root` calls one of `targets`, or makes a closure of one.
 pub(super) fn expr_calls_any_in_bitset(
     root: &CoreExpr,
     syms: &SymTable,
     fn_syms: &SymTable,
     targets: &BitSet,
+) -> bool {
+    expr_uses_any_in_bitset(root, syms, fn_syms, targets, true)
+}
+
+/// Whether `root` calls one of `targets` by name. A clause that only makes a closure of a bounce
+/// function gives a plain value: the closure.
+fn expr_applies_any_in_bitset(
+    root: &CoreExpr,
+    syms: &SymTable,
+    fn_syms: &SymTable,
+    targets: &BitSet,
+) -> bool {
+    expr_uses_any_in_bitset(root, syms, fn_syms, targets, false)
+}
+
+fn expr_uses_any_in_bitset(
+    root: &CoreExpr,
+    syms: &SymTable,
+    fn_syms: &SymTable,
+    targets: &BitSet,
+    closures: bool,
 ) -> bool {
     if targets.is_empty() {
         return false;
@@ -3482,7 +3504,8 @@ pub(super) fn expr_calls_any_in_bitset(
                 stack.extend(args);
             }
             CoreExpr::Closure { func, captures } => {
-                if let Some(id) = fn_syms.get(syms.resolve(*func))
+                if closures
+                    && let Some(id) = fn_syms.get(syms.resolve(*func))
                     && targets.contains(id.as_usize())
                 {
                     return true;
