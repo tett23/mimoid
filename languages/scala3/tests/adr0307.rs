@@ -1,0 +1,253 @@
+//! ADR 0307: an expression, operator or pattern that the frontend cannot lower is an error, and in
+//! the embedded library it stops the program where it runs.
+
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_lang_common::cli::compile_program;
+use mimoid_lang_common::harness::{
+    assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
+};
+use mimoid_lang_common::names::NameEnv;
+use mimoid_scala3::lower::{FRONTEND, collect_interface, compile_source, parse};
+use std::path::Path;
+
+fn compile(source: &str) -> Result<Vec<FrontendCoreModule>, String> {
+    compile_program(&FRONTEND, &[(Path::new("Main.scala"), source)])
+}
+
+fn prints(source: &str, expected: &str) {
+    assert_e2e_without_and_with_optimization(&compile(source).expect(source), expected);
+}
+
+/// The `body` of a function that is never called is rejected with `message` at its `@@`.
+fn rejects(body: &str, message: &str) {
+    let marked = format!(
+        "object Main:\n  def unused(x: Int): Int =\n    {body}\n    0\n  def main(args: Array[String]): Unit = println(1)\n"
+    );
+    let at = marked.find("@@").expect("a marked place");
+    let line = marked[..at].matches('\n').count() + 1;
+    let column = at - marked[..at].rfind('\n').expect("a line before");
+    let error = compile(&marked.replace("@@", "")).expect_err(body);
+    assert_eq!(
+        error,
+        format!("Main.scala:{line}:{column}: {message}"),
+        "{body}"
+    );
+}
+
+#[test]
+fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
+    for (body, rule) in [
+        ("@@for i <- 1 to 3 do println(i)", "Expr1"),
+        ("val y = @@for i <- 1 to 3 yield i", "Expr1"),
+        (
+            "def early(n: Int): Int = { if n > 0 then { @@return 1 }; 2 }",
+            "Expr1",
+        ),
+        ("def late(s: @@=> Int): Int = 1", "ParamType"),
+        (
+            "def g(a: Int): Int = a\n    println(g(@@a = 1))",
+            "ExprInParens",
+        ),
+    ] {
+        rejects(body, &format!("unsupported expression `{rule}`"));
+    }
+}
+
+#[test]
+fn adr0307_i1_an_operator_without_a_lowering_is_an_error() {
+    for (body, op) in [
+        ("println(5 @@max 7)", "max"),
+        ("println(1 + 5 @@plus 7)", "plus"),
+        ("println(1.5 @@% 2.0)", "%"),
+        ("println(@@~1.5)", "~"),
+        ("println(List(1) @@- 2)", "-"),
+    ] {
+        rejects(body, &format!("unsupported operator `{op}`"));
+    }
+}
+
+/// The receiver was the value of a member that the lowering does not know, and the length of
+/// a list was read as that of a string.
+#[test]
+fn adr0307_i1_a_member_without_a_lowering_is_an_error() {
+    for (body, message) in [
+        (
+            "val xs = List(1, 2, 3)\n    println(xs.@@nope)",
+            "unsupported member `List.nope`",
+        ),
+        (
+            "val xs = List(1, 2, 3)\n    println(xs.@@nope(1))",
+            "unsupported member `List.nope`",
+        ),
+        (
+            "def size[A](a: A): Int = a.@@length",
+            "cannot determine the type for `length`",
+        ),
+    ] {
+        rejects(body, message);
+    }
+}
+
+#[test]
+fn adr0307_i1_a_pattern_without_a_lowering_is_an_error() {
+    for (pattern, rule) in [
+        ("@@n: Int", "Pattern1"),
+        ("(@@n: Int)", "Pattern1"),
+        ("Some(@@n: Int)", "Pattern1"),
+        ("List(@@ns*)", "PatternItem"),
+        ("@@`x`", "SimplePattern"),
+        ("@@s\"a\"", "Literal"),
+    ] {
+        let body = format!("x match {{ case {pattern} => 1; case _ => 2 }}");
+        rejects(&body, &format!("unsupported pattern `{rule}`"));
+    }
+}
+
+/// `main` with the module `Lib`, which is compiled as a source of the embedded library.
+fn with_library(main: &str) -> Vec<FrontendCoreModule> {
+    const LIBRARY: &str = r#"package lib
+object Lib:
+  def next(x: Int): Int = x + 1
+  def loop(x: Int): Int =
+    for i <- 1 to 3 do println(i)
+    x
+  def typed(x: Int): Int = x match
+    case 1 => 7
+    case s: String => 8
+    case _ => 9
+"#;
+    // The indices of the embedded sources start at 10,000.
+    let inputs = [("Main.scala", main, 0), ("lib/Lib.scala", LIBRARY, 10_100)];
+    let parsed = inputs.map(|(path, source, index)| {
+        let cst = parse(source).expect(path);
+        (Path::new(path), cst, index)
+    });
+    let interfaces: Vec<_> = parsed
+        .iter()
+        .map(|(path, cst, index)| collect_interface(path, cst, *index).expect("interface"))
+        .collect();
+    let env = NameEnv::from_interfaces(&interfaces);
+    let modules = parsed
+        .iter()
+        .map(|(path, cst, index)| compile_source(path, cst, *index, *index == 0, &env))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("compile");
+    let finish = FRONTEND.compile_library.expect("the embedded library");
+    finish(&[], &[], &env, modules).expect("link")
+}
+
+#[test]
+fn adr0307_i2_unused_library_code_does_not_change_the_output() {
+    let program = with_library(
+        r#"import lib.Lib
+object Main:
+  def main(args: Array[String]): Unit =
+    println(Lib.next(1))
+    println(Lib.typed(1))
+"#,
+    );
+    assert_e2e_without_and_with_optimization(&program, "2\n7\n");
+}
+
+#[test]
+fn adr0307_i3_the_library_stops_where_it_runs() {
+    for (call, message) in [
+        ("loop(1)", "5:5: unsupported expression `Expr1`"),
+        ("typed(2)", "9:10: unsupported pattern `Pattern1`"),
+    ] {
+        let program = with_library(&format!(
+            r#"import lib.Lib
+object Main:
+  def main(args: Array[String]): Unit =
+    println("before")
+    val r = try Lib.{call} catch case e: Throwable => 0
+    println(r)
+"#
+        ));
+        assert_e2e_stops_after(&program, &format!("before\nlib/Lib.scala:{message}\n"));
+    }
+}
+
+#[test]
+fn adr0307_i4_a_float_pattern_matches_an_equal_float() {
+    prints(
+        r#"object Main:
+  def f(x: Double): Int = x match
+    case 1.5 => 1
+    case -2.5 => 2
+    case _ => 3
+  def main(args: Array[String]): Unit =
+    println(f(9.5))
+    println(f(1.5))
+    println(f(-2.5))
+"#,
+        "3\n1\n2\n",
+    );
+}
+
+#[test]
+fn adr0307_i4_finally_runs_once() {
+    prints(
+        r#"object Main:
+  def run(fail: Boolean): Int =
+    try
+      try
+        println("body")
+        if fail then throw new RuntimeException("boom")
+        1
+      finally println("cleanup")
+    catch case e: Throwable => 2
+  def replaced(): String =
+    try
+      try "value"
+      finally throw new RuntimeException("later")
+    catch case e: Throwable => "replaced"
+  def caught(): Int =
+    try throw new RuntimeException("boom")
+    catch case _: Throwable => 3
+    finally println("after catch")
+  def main(args: Array[String]): Unit =
+    println(run(false))
+    println(run(true))
+    println(replaced())
+    println(caught())
+"#,
+        "body\ncleanup\n1\nbody\ncleanup\n2\nreplaced\nafter catch\n3\n",
+    );
+}
+
+/// Each type has its own length.
+#[test]
+fn adr0307_i4_length_follows_the_type() {
+    prints(
+        r#"object Main:
+  def size(xs: List[Int]): Int = xs.length
+  def width(s: String): Int = s.length
+  def main(args: Array[String]): Unit =
+    println(List(1, 2, 3).length)
+    println(size(List(4, 5)))
+    println(width("abcd"))
+    println(new Array[Int](6).length)
+"#,
+        "3\n2\n4\n6\n",
+    );
+}
+
+#[test]
+fn adr0307_i5_unit_and_wildcards_are_kept() {
+    prints(
+        r#"object Main:
+  def nothing(): Unit = {}
+  def last(x: Int): Int = if x > 0 then return 1 else return 2
+  def main(args: Array[String]): Unit =
+    nothing()
+    val u = ()
+    u match { case _ => println("any") }
+    u match { case () => println("unit") }
+    1 match { case 2 => println("two"); case _ => }
+    println(last(1))
+    println(last(0))
+"#,
+        "any\nunit\n1\n2\n",
+    );
+}
