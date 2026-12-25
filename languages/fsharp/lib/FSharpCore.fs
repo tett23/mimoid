@@ -1,5 +1,42 @@
 namespace global
 
+/// The exceptions of the library. A module of the inputs with the name `Operators` replaces the
+/// embedded one, so they have a module of their own.
+[<AutoOpen>]
+module __Errors =
+    let __withNumber (msg: string) (n: int) (rest: string) =
+        __mimoid_str_concat msg (__mimoid_str_concat (__mimoid_int_to_str n) rest)
+    let __argument (param: string) (msg: string) =
+        let place = __mimoid_str_concat " (Parameter '" (__mimoid_str_concat param "')")
+        __mimoid_throw (__mimoid_str_concat msg place)
+    let __outOfRange (param: string) (msg: string) = __argument param msg
+    /// An argument of a method of .NET, whose message ends with the value `n`.
+    let __outOfRangeValue (param: string) (n: int) (rest: string) =
+        let head = __mimoid_str_concat param (__withNumber " ('" n rest)
+        let place = __mimoid_str_concat " (Parameter '" (__mimoid_str_concat param "')")
+        __mimoid_throw (__mimoid_str_concat head (__mimoid_str_concat place (__withNumber "\nActual value was " n ".")))
+    let __tooFewElements (msg: string) = __mimoid_throw msg
+    let __outsideArray () = __mimoid_throw "Index was outside the bounds of the array."
+    let __checkNonNegative (param: string) (n: int) =
+        if n < 0 then
+            let head = __mimoid_str_concat "The input must be non-negative.\n" param
+            __argument param (__mimoid_str_concat head (__withNumber " = " n ""))
+    let __checkPositive (param: string) (n: int) =
+        if n <= 0 then
+            let head = __mimoid_str_concat "The input must be positive.\n" param
+            __argument param (__mimoid_str_concat head (__withNumber " = " n ""))
+    /// `n` elements, as the messages of .NET write them.
+    let __elements (n: int) = __withNumber "" n (if n = 1 then " element" else " elements")
+    let __beyondArray (n: int) (size: int) =
+        let head = __withNumber "The index is outside the legal range.\ncount = " n ", array.Length = "
+        __outOfRange "count" (__withNumber head size "")
+    /// The exception for the lists `list1` and `list2`, of which `shorter` ends `n` items before
+    /// `longer`.
+    let __differentLengths (shorter: string) (n: int) (longer: string) =
+        let head = __mimoid_str_concat "The lists had different lengths.\n" shorter
+        let by = __mimoid_str_concat " is " (__mimoid_str_concat (__elements n) " shorter than ")
+        __argument shorter (__mimoid_str_concat head (__mimoid_str_concat by longer))
+
 [<AutoOpen>]
 module Operators =
     type Choice<'T1, 'T2> =
@@ -468,8 +505,6 @@ module Operators =
             if __mimoid_str_len infinite > 0 then infinite
             else if __mimoid_str_len nan > 0 then nan
             else __invalidFormat t
-
-    let __outsideArray () = __mimoid_throw "Index was outside the bounds of the array."
 
     /// `arr.[i]`
     let __arrayItem arr i =
@@ -1086,7 +1121,14 @@ module List =
     let append xs ys = __CoreList.append xs ys
     let map f xs = __CoreList.map f xs
     let mapi f xs = __CoreList.mapi f xs
-    let map2 f xs ys = __CoreList.map2 f xs ys
+    let map2 f xs ys =
+        let rec go acc xs ys =
+            match xs, ys with
+            | [], [] -> __CoreList.rev acc
+            | x :: xt, y :: yt -> go (f x y :: acc) xt yt
+            | [], _ -> __differentLengths "list1" (__CoreList.length ys) "list2"
+            | _ -> __differentLengths "list2" (__CoreList.length xs) "list1"
+        go [] xs ys
     let filter pred xs = __CoreList.filter pred xs
     let choose f xs = __CoreList.choose f xs
     let concat lists = __CoreList.concat lists
@@ -1103,15 +1145,40 @@ module List =
     let tryPick f xs = __CoreList.tryPick f xs
     let pick f xs = __CoreList.pick f xs
     let contains x xs = __CoreList.contains x xs
-    let init count f = __CoreList.init count f
-    let replicate count x = __CoreList.replicate count x
+    let init count f =
+        __checkNonNegative "count" count
+        __CoreList.init count f
+    let replicate count x =
+        if count < 0 then __argument "count" "The input must be non-negative."
+        else __CoreList.replicate count x
     let item idx xs = __CoreList.item idx xs
     let tryItem idx xs = __CoreList.tryItem idx xs
-    let take count xs = __CoreList.take count xs
+    let take count xs =
+        __checkNonNegative "count" count
+        let rec go n acc rest =
+            if n = 0 then __CoreList.rev acc
+            else
+                match rest with
+                | [] ->
+                    let head = "The input sequence has an insufficient number of elements.\nThe list was "
+                    let message = __mimoid_str_concat head (__elements n)
+                    __tooFewElements (__mimoid_str_concat message " shorter than the index")
+                | x :: tl -> go (n - 1) (x :: acc) tl
+        go count [] xs
     let truncate count xs = __CoreList.truncate count xs
-    let skip count xs = __CoreList.skip count xs
+    let skip count xs =
+        let rec go n rest =
+            if n <= 0 then rest
+            else
+                match rest with
+                | [] ->
+                    let head = "The index is outside the legal range.\ncount = "
+                    let message = __withNumber head count ", distance past the list = "
+                    __outOfRange "count" (__withNumber message n "")
+                | _ :: tl -> go (n - 1) tl
+        go count xs
     let indexed xs = __CoreList.indexed xs
-    let zip xs ys = __CoreList.zip xs ys
+    let zip xs ys = map2 (fun x y -> (x, y)) xs ys
     let unzip pairs = __CoreList.unzip pairs
     let partition pred xs = __CoreList.partition pred xs
     let distinct xs = __CoreList.distinct xs
@@ -1128,8 +1195,12 @@ module List =
     let minBy proj xs = __CoreList.minBy proj xs
     let maxBy proj xs = __CoreList.maxBy proj xs
     let pairwise xs = __CoreList.pairwise xs
-    let chunkBySize size xs = __CoreList.chunkBySize size xs
-    let windowed size xs = __CoreList.windowed size xs
+    let chunkBySize size xs =
+        __checkPositive "chunkSize" size
+        __CoreList.chunkBySize size xs
+    let windowed size xs =
+        __checkPositive "windowSize" size
+        __CoreList.windowed size xs
     let toArray xs = __CoreList.toArray xs
     let ofArray arr = __CoreList.ofArray arr
     let ofSeq s = s
@@ -1142,9 +1213,8 @@ module Array =
     let get arr i = __arrayItem arr i
     let set arr i v = __setArrayItem arr i v
     let __count n =
-        if n < 0 then
-            __mimoid_throw (__mimoid_str_concat (__mimoid_str_concat "The input must be non-negative.\ncount = " (__mimoid_int_to_str n)) " (Parameter 'count')")
-        else n
+        __checkNonNegative "count" n
+        n
     let zeroCreate n = __mimoid_array_new (__count n) 0
     let create n v = __mimoid_array_new (__count n) v
     let singleton x = [| x |]
@@ -1160,7 +1230,13 @@ module Array =
     let copy arr = __init (__mimoid_array_len arr) (fun i -> __mimoid_array_get arr i)
     let map f arr = __init (__mimoid_array_len arr) (fun i -> f (__mimoid_array_get arr i))
     let mapi f arr = __init (__mimoid_array_len arr) (fun i -> f i (__mimoid_array_get arr i))
-    let map2 f a b = __init (__mimoid_array_len a) (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
+    let map2 f a b =
+        let n = __mimoid_array_len a
+        let m = __mimoid_array_len b
+        if n <> m then
+            let head = __withNumber "The arrays have different lengths.\narray1.Length = " n ", array2.Length = "
+            __argument "array1" (__withNumber head m "")
+        __init n (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
     let iter f arr =
         let n = __mimoid_array_len arr
         let rec go i =
@@ -1243,19 +1319,47 @@ module Array =
         | Some v -> v
         | None -> __mimoid_throw "Array.pick: not found"
     let contains x arr = exists (fun y -> y = x) arr
-    let sub arr start count = init count (fun i -> __mimoid_array_get arr (start + i))
-    let blit src srcIdx dst dstIdx count =
+    let __sub arr start count = __init count (fun i -> __mimoid_array_get arr (start + i))
+    let sub arr start count =
+        let n = __mimoid_array_len arr
+        __checkNonNegative "startIndex" start
+        __checkNonNegative "count" count
+        if count > n - start then __beyondArray count n else __sub arr start count
+    let __blit src srcIdx dst dstIdx count =
         let rec go i =
             if i < count then
                 __mimoid_array_set dst (dstIdx + i) (__mimoid_array_get src (srcIdx + i))
                 go (i + 1)
-        go 0
+        // An array that is copied to a later place of itself is read from the end.
+        let rec back i =
+            if i >= 0 then
+                __mimoid_array_set dst (dstIdx + i) (__mimoid_array_get src (srcIdx + i))
+                back (i - 1)
+        if srcIdx < dstIdx then back (count - 1) else go 0
+    let blit src srcIdx dst dstIdx count =
+        let isNegative = "') must be greater than or equal to '0'."
+        let tooShort (kind: string) (param: string) (index: string) =
+            let head = __mimoid_str_concat kind " array was not long enough. Check the "
+            let rest = " index, length, and the array's lower bounds."
+            __argument param (__mimoid_str_concat head (__mimoid_str_concat index rest))
+        if count < 0 then __outOfRangeValue "length" count "') must be a non-negative value."
+        else if srcIdx < 0 then __outOfRangeValue "sourceIndex" srcIdx isNegative
+        else if dstIdx < 0 then __outOfRangeValue "destinationIndex" dstIdx isNegative
+        else if count > __mimoid_array_len src - srcIdx then tooShort "Source" "sourceArray" "source"
+        else if count > __mimoid_array_len dst - dstIdx then
+            tooShort "Destination" "destinationArray" "destination"
+        else __blit src srcIdx dst dstIdx count
     let fill arr start count v =
+        __checkNonNegative "targetIndex" start
+        __checkNonNegative "count" count
+        let room = __mimoid_array_len arr - start
+        let size = if count < room then count else room
         let rec go i =
-            if i < count then
+            if i < size then
                 __mimoid_array_set arr (start + i) v
                 go (i + 1)
         go 0
+        if count > 0 && count > room then __outsideArray ()
     let item i arr = __arrayItem arr i
     let tryItem i arr =
         if i >= 0 && i < __mimoid_array_len arr then Some (__mimoid_array_get arr i) else None
@@ -1268,12 +1372,19 @@ module Array =
     let tryLast arr =
         let n = __mimoid_array_len arr
         if n = 0 then None else Some (__mimoid_array_get arr (n - 1))
-    let take n arr = sub arr 0 n
-    let skip n arr = sub arr n (__mimoid_array_len arr - n)
+    let take n arr =
+        __checkNonNegative "count" n
+        if n > __mimoid_array_len arr then
+            __tooFewElements "The input sequence has an insufficient number of elements."
+        else __sub arr 0 n
+    let skip n arr =
+        let len = __mimoid_array_len arr
+        let from = if n < 0 then 0 else n
+        if from > len then __beyondArray n len else __sub arr from (len - from)
     let truncate n arr =
         let len = __mimoid_array_len arr
         let k = if n < len then n else len
-        sub arr 0 k
+        __sub arr 0 (if k < 0 then 0 else k)
     let indexed arr = mapi (fun i x -> (i, x)) arr
     let zip a b = map2 (fun x y -> (x, y)) a b
     let unzip arr =
@@ -1396,11 +1507,13 @@ module String =
                 else go (__mimoid_str_concat acc (__mimoid_str_concat sep x)) false tl
         go "" true strs
     let init count f =
+        __checkNonNegative "count" count
         let rec go i acc =
             if i >= count then acc
             else go (i + 1) (__mimoid_str_concat acc (f i))
         go 0 ""
     let replicate count s =
+        __checkNonNegative "count" count
         let rec go i acc =
             if i >= count then acc
             else go (i + 1) (__mimoid_str_concat acc s)
