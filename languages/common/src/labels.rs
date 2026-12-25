@@ -139,12 +139,7 @@ impl NameEnv {
 
     /// The type that [`LabelType::Name`] stands for, if one of the modules `from` has it.
     #[must_use]
-    pub fn named_labels(
-        &self,
-        space: Space,
-        from: &[ModulePath],
-        name: &str,
-    ) -> Option<LabelType> {
+    pub fn named_labels(&self, space: Space, from: &[ModulePath], name: &str) -> Option<LabelType> {
         from.iter().find_map(|m| {
             let m = self.unaliased(m)?;
             if space == Space::Value {

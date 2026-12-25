@@ -153,11 +153,17 @@ pub fn ocaml(inner: &str, latin1: bool) -> Result<Vec<u8>, String> {
                 let read = match d {
                     'o' => digits(&mut rest, 8, 3, "o"),
                     'x' => digits(&mut rest, 16, 2, "x"),
-                    _ => digits(&mut rest, 10, 2, "ddd").map(|n| u32::from(d as u8 - b'0') * 100 + n),
+                    _ => {
+                        digits(&mut rest, 10, 2, "ddd").map(|n| u32::from(d as u8 - b'0') * 100 + n)
+                    }
                 };
                 if let Ok(n) = read {
                     chars = rest;
-                    let shown = if d == 'o' { format!("o{n:o}") } else { format!("{n}") };
+                    let shown = if d == 'o' {
+                        format!("o{n:o}")
+                    } else {
+                        format!("{n}")
+                    };
                     u8::try_from(n).map_err(|_| format!("{}: above 255", invalid(&shown)))?
                 } else {
                     // Too few digits make an unknown escape.
@@ -403,7 +409,9 @@ mod tests {
         assert_eq!(read("a\\\n \t b"), Ok(b"ab".to_vec()));
         assert_eq!(read(r"\q"), Ok(b"\\q".to_vec()));
         // Too few digits, and braces without a number, are unknown escapes.
-        for text in [r"\0", r"\12", r"\1a2", r"\x9", r"\xg0", r"\o18", r"\u", r"\u{}", r"\u{4"] {
+        for text in [
+            r"\0", r"\12", r"\1a2", r"\x9", r"\xg0", r"\o18", r"\u", r"\u{}", r"\u{4",
+        ] {
             assert_eq!(read(text), Ok(text.as_bytes().to_vec()), "{text}");
         }
         assert!(read(r"\o400").is_err());
