@@ -8,7 +8,7 @@ package scala {
     def max(a: Int, b: Int): Int = if a >= b then a else b
     def signum(x: Int): Int = if x < 0 then -1 else if x > 0 then 1 else 0
     def sqrt(x: Double): Double = __mimoid_scala_sqrt(x)
-    def round(x: Double): Int = __mimoid_scala_round(x)
+    def round(x: Double): Long = __mimoid_scala_round(x)
     def ceil(x: Double): Double = __mimoid_scala_ceil(x)
     def floor(x: Double): Double = __mimoid_scala_floor(x)
   }

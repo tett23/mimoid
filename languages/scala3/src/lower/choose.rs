@@ -8,7 +8,7 @@ use crate::classes::{
     ClassKind, ScalaClassMeta, TAG_INST, is_throwable, linearized_ancestors, vt_call_or,
     vt_key_method,
 };
-use crate::runtime::{double_text, is_null, string_equals, string_text};
+use crate::runtime::{double_text, float_text, is_null, single, string_equals, string_text};
 use crate::typeck::decls::object_type;
 use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, is_integral, is_real, promoted};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
@@ -39,6 +39,8 @@ enum Shape {
     Boolean,
     Char,
     Real,
+    /// A `Float`.
+    Single,
     Text,
     Unit,
     Null,
@@ -136,6 +138,9 @@ impl LowerCtx {
             if e.is_float {
                 return e;
             }
+            if table.get(place) == Some(&con("Float")) {
+                return self.single_of(e);
+            }
             let expr = promote_if_needed(e.expr, false, true);
             return self.of_type(TypedExpr::float(expr), &con("Double"));
         }
@@ -146,7 +151,7 @@ impl LowerCtx {
     }
 
     /// The types of the file. The files of the embedded library have an inference of their own.
-    fn type_table(&self) -> Option<&TypeTable> {
+    pub(super) fn type_table(&self) -> Option<&TypeTable> {
         let base = crate::stdlib::STDLIB_INPUT_BASE;
         let index = self.input_index.checked_sub(base);
         let tables = &self.env.inference.tables;
@@ -308,6 +313,15 @@ impl LowerCtx {
             let expr = let_in(x, l.expr, let_in(y, r.expr, body));
             return Some(TypedExpr::boolean(expr));
         }
+        let (l, r) = self.as_singles(l, r);
+        if l.is_single() && r.is_single() {
+            let value = combine_infix(l, op, r)?;
+            return Some(if value.is_float {
+                TypedExpr::single(single(value.expr))
+            } else {
+                value
+            });
+        }
         let ty = match promoted(&a, &b).filter(is_integral) {
             Some(ty) if ["+", "-", "*", "/", "%", "&", "|", "^"].contains(&op) => ty,
             // The type of a shift is that of its left side.
@@ -355,7 +369,8 @@ impl LowerCtx {
     /// `-e`
     pub(super) fn negated(&self, e: TypedExpr) -> TypedExpr {
         if e.is_float {
-            return TypedExpr::float(prim(PrimOp::FNeg, vec![e.expr]));
+            let expr = prim(PrimOp::FNeg, vec![e.expr.clone()]);
+            return TypedExpr { expr, ..e };
         }
         if e.class_sym.as_deref() == Some(BIG_INT) {
             return TypedExpr::inst(app(format!("{BIG_INT}__negated"), vec![e.expr]), BIG_INT);
@@ -463,6 +478,7 @@ impl LowerCtx {
             ("_Tuple3", [_, _, _]) => data(vec![case(TAG_TUPLE3, name, &args)]),
             ("_Tuple4", [_, _, _, _]) => data(vec![case(TAG_TUPLE4, name, &args)]),
             _ if is_integral(ty) => Shape::Integer,
+            ("Float", []) => Shape::Single,
             _ if is_real(ty) => Shape::Real,
             _ => {
                 let meta = self.class_metas.get(class_of(name))?;
@@ -600,6 +616,7 @@ impl LowerCtx {
             Shape::Boolean => if_else(x, str_lit("true"), str_lit("false")),
             Shape::Char => prim(PrimOp::CharToStr, vec![x]),
             Shape::Real => double_text(x),
+            Shape::Single => float_text(x),
             Shape::Text => string_text(x),
             Shape::Unit => let_in(self.fresh.fresh("_u"), x, str_lit("()")),
             Shape::Null => let_in(self.fresh.fresh("_u"), x, str_lit("null")),
@@ -718,7 +735,7 @@ impl LowerCtx {
     /// Whether `x` and `y` of the known type `ty` are equal.
     fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
         let (cases, instances) = match self.shape(Relation::Equality, ty) {
-            Some(Shape::Real) => return prim(PrimOp::FEq, vec![x, y]),
+            Some(Shape::Real | Shape::Single) => return prim(PrimOp::FEq, vec![x, y]),
             Some(Shape::Text) => return string_equals(x, y),
             Some(Shape::Data { cases, instances }) => (cases, instances),
             Some(Shape::Vector(item)) => {

@@ -1,7 +1,8 @@
 //! The numbers and the bounds of Scala (ADR 0312).
 
 use super::{LowerCtx, TypedExpr, bind_all};
-use crate::typeck::infer::{BIG_INT, is_integral};
+use crate::runtime;
+use crate::typeck::infer::{BIG_INT, is_integral, promoted};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{app, float_lit, if_else, int, let_in, prim, var};
@@ -30,6 +31,7 @@ pub(super) fn constant(path: &str) -> Option<TypedExpr> {
         })
     };
     let real = |x: f64| Some(TypedExpr::float(float_lit(x)));
+    let single = |x: f32| Some(TypedExpr::single(float_lit(x.into())));
     match path {
         "Byte.MaxValue" => whole("Byte", i8::MAX.into()),
         "Byte.MinValue" => whole("Byte", i8::MIN.into()),
@@ -47,6 +49,12 @@ pub(super) fn constant(path: &str) -> Option<TypedExpr> {
         "Double.NaN" => real(f64::NAN),
         "Double.PositiveInfinity" => real(f64::INFINITY),
         "Double.NegativeInfinity" => real(f64::NEG_INFINITY),
+        "Float.MaxValue" => single(f32::MAX),
+        "Float.MinValue" => single(f32::MIN),
+        "Float.MinPositiveValue" => single(f32::from_bits(1)),
+        "Float.NaN" => single(f32::NAN),
+        "Float.PositiveInfinity" => single(f32::INFINITY),
+        "Float.NegativeInfinity" => single(f32::NEG_INFINITY),
         _ => None,
     }
 }
@@ -67,7 +75,41 @@ fn narrow(ty: &str, e: FrontendExpr) -> FrontendExpr {
     width::wrap(bits, signed, e)
 }
 
+impl TypedExpr {
+    /// A `Float`. A `Double` holds the value, and each operation rounds its result.
+    pub(super) fn single(e: FrontendExpr) -> Self {
+        Self {
+            full: con("Float"),
+            ..Self::float(e)
+        }
+    }
+
+    pub(super) fn is_single(&self) -> bool {
+        self.full == con("Float")
+    }
+}
+
 impl LowerCtx {
+    /// `e.toFloat`
+    pub(super) fn single_of(&self, e: TypedExpr) -> TypedExpr {
+        if e.is_single() {
+            e
+        } else if e.is_float {
+            TypedExpr::single(runtime::single(e.expr))
+        } else {
+            TypedExpr::single(runtime::integer_single(e.expr))
+        }
+    }
+
+    /// Two numbers that are both a `Float` if one is and the other is not a `Double`.
+    pub(super) fn as_singles(&self, l: TypedExpr, r: TypedExpr) -> (TypedExpr, TypedExpr) {
+        if promoted(&l.known_type(), &r.known_type()) == Some(con("Float")) {
+            (self.single_of(l), self.single_of(r))
+        } else {
+            (l, r)
+        }
+    }
+
     /// `e.toInt`, and the conversions to the other types of integers.
     pub(super) fn integer_of(&mut self, e: TypedExpr, ty: &str) -> TypedExpr {
         let value = if e.is_float && ty == "Long" {
@@ -100,6 +142,41 @@ impl LowerCtx {
             if fits { e.expr } else { narrow(ty, e.expr) }
         };
         TypedExpr::scalar(value).with_ty(con(ty))
+    }
+
+    /// `math.round(e)`: the nearest `Long`, and the upper one of two that are as near.
+    pub(super) fn rounded(&mut self, e: TypedExpr) -> TypedExpr {
+        let x = self.fresh.fresh("_x");
+        let n = self.fresh.fresh("_n");
+        let rest = self.fresh.fresh("_rest");
+        let whole = |x: &str| prim(PrimOp::FloatToInt, vec![var(x)]);
+        let step = |op, by: i64| prim(op, vec![var(&n), int(by)]);
+        let nearest = if_else(
+            prim(PrimOp::FGe, vec![var(&rest), float_lit(0.5)]),
+            step(PrimOp::Add, 1),
+            if_else(
+                prim(PrimOp::FLt, vec![var(&rest), float_lit(-0.5)]),
+                step(PrimOp::Sub, 1),
+                var(&n),
+            ),
+        );
+        let below = prim(PrimOp::IntToFloat, vec![var(&n)]);
+        let difference = prim(PrimOp::FSub, vec![var(&x), below]);
+        let small = let_in(&n, whole(&x), let_in(&rest, difference, nearest));
+        // A larger number is whole. The core gives the nearest `Long`, and 0 for a `NaN`.
+        let size = prim(PrimOp::FAbs, vec![var(&x)]);
+        let is_small = prim(PrimOp::FLt, vec![size, float_lit(2_f64.powi(52))]);
+        if e.is_single() {
+            // An `Int`. No `Float` is between two numbers and a half, unless it is below `2^23`.
+            let near = TypedExpr::float(prim(PrimOp::IntToFloat, vec![small]));
+            let held = |expr| TypedExpr::float(expr);
+            let near = self.integer_of(near, "Int");
+            let far = self.integer_of(held(var(&x)), "Int");
+            let value = let_in(&x, e.expr, if_else(is_small, near.expr, far.expr));
+            return TypedExpr::scalar(value).with_ty(con("Int"));
+        }
+        let value = let_in(&x, e.expr, if_else(is_small, small, whole(&x)));
+        TypedExpr::scalar(value).with_ty(con("Long"))
     }
 
     /// `l / r` or `l % r` of integers, which `divide` computes.

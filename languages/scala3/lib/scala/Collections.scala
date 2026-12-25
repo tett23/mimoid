@@ -208,6 +208,7 @@ package scala.runtime {
     def sumChar(xs: List[Char]): Char = xs.foldLeft(0)((a, x) => a + x).toChar
     def sumInt(xs: List[Int]): Int = xs.foldLeft(0)((a, x) => a + x)
     def sumLong(xs: List[Long]): Long = xs.foldLeft(0L)((a, x) => a + x)
+    def sumFloat(xs: List[Float]): Float = xs.foldLeft(0.0f)((a, x) => a + x)
     def sumDouble(xs: List[Double]): Double = xs.foldLeft(0.0)((a, x) => a + x)
     def sumBigInt(xs: List[BigInt]): BigInt =
       xs.foldLeft(scala.runtime.Numbers.bigInt(0L))((a, x) => a + x)

@@ -25,6 +25,7 @@ pub mod names;
 pub mod peghs;
 pub mod read_number;
 pub mod shortest;
+pub mod single;
 pub mod types;
 pub mod utf8;
 pub mod width;

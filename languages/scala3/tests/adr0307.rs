@@ -245,3 +245,18 @@ fn adr0307_i5_unit_and_wildcards_are_kept() {
         "any\nunit\n1\n2\n",
     );
 }
+
+/// A statement in the body of a `case class` or an `enum` would run for each value.
+#[test]
+fn adr0307_i1_a_statement_in_a_body_without_a_lowering_is_an_error() {
+    for source in [
+        "case class A(x: Int) {\n  println(x)\n}\n",
+        "case class A(x: Int) {\n  println(x)\n  def f: Int = x\n}\n",
+        "enum A {\n  println(1)\n  case B\n}\n",
+    ] {
+        let source =
+            format!("{source}object Main {{ def main(a: Array[String]): Unit = println(1) }}\n");
+        let error = compile(&source).expect_err(&source);
+        assert_eq!(error, "Main.scala:2:3: unsupported expression `Expr`");
+    }
+}

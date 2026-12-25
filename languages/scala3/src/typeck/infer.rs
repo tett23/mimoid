@@ -4,8 +4,8 @@
 //! expressions. It never reports an error: a type that it does not find is
 //! [`Ty::Undetermined`]. The names of the classes in the types are their symbols.
 
-use super::collect_direct_placeholders;
 use super::decls::{Decls, Sig, object_type};
+use super::{collect_direct_placeholders, is_underscore};
 use crate::classes::ClassKind;
 use crate::lower::{
     LowerCtx, any_kind, collect_list_nodes, find_token_kind, fun_params, has_kw, has_symbol,
@@ -218,6 +218,19 @@ fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
         Ty::Pi { dom, cod, .. } => Ty::arrow(replace_metas(dom, f), replace_metas(cod, f)),
         t => t.clone(),
     }
+}
+
+/// The place of the types that the function `node` gets, if its parameters are not these.
+pub(crate) fn parameters_of(node: &CstNode) -> Place {
+    (node.span.start.offset, node.span.start.offset)
+}
+
+fn has_tuple_pattern(clause: &CstNode) -> bool {
+    let mut pattern = clause.child_rule("Pattern");
+    for kind in ["Pattern1", "Pattern2", "InfixPattern", "SimplePattern"] {
+        pattern = pattern.and_then(|p| p.child_rule(kind));
+    }
+    pattern.is_some_and(|p| p.child_rule("TuplePatterns").is_some())
 }
 
 /// The parameters and the result of a function type.
@@ -884,28 +897,45 @@ impl Infer {
         if let Some((_, value)) = named_value(item) {
             return self.body(value, want);
         }
-        let Some(expr) = item.child_rule("Expr") else {
-            return Ty::Undetermined;
-        };
-        let mut places = Vec::new();
-        collect_direct_placeholders(expr, &mut places);
-        places.retain(|p| !self.placeholders.contains_key(p));
-        if places.is_empty() {
-            return self.expr(expr, want);
-        }
+        item.child_rule("Expr")
+            .map_or(Ty::Undetermined, |e| self.expr(e, want))
+    }
+
+    /// The type of `expr`, whose `_` at `places` are the parameters of a function.
+    fn section(&mut self, expr: &CstNode, places: &[Place], want: Option<&Ty>) -> Ty {
         let (mut params, ret) = want.map_or((Vec::new(), Ty::Undetermined), uncurry);
+        let items = self.untupled(expr, places.len(), &params);
+        let gets = items.as_ref().map(|_| params.clone());
+        params = items.unwrap_or(params);
         params.resize(places.len(), Ty::Undetermined);
         for (place, ty) in places.iter().zip(&params) {
             self.placeholders.insert(*place, ty.clone());
         }
         let found = self.expr(expr, Some(&ret));
-        for place in &places {
+        for place in places {
             self.placeholders.remove(place);
         }
-        Ty::arrows(params, if ret == con("Unit") { ret } else { found })
+        Ty::arrows(
+            gets.unwrap_or(params),
+            if ret == con("Unit") { ret } else { found },
+        )
     }
 
     // ---- Functions -----------------------------------------------------------------
+
+    /// The types of the elements of a tuple of `count`, if the function `node` with `count`
+    /// parameters is used where a function gets the tuple `wanted`.
+    fn untupled(&mut self, node: &CstNode, count: usize, wanted: &[Ty]) -> Option<Vec<Ty>> {
+        let [one] = wanted else {
+            return None;
+        };
+        let (head, items) = one.spine();
+        if count < 2 || items.len() != count || !head.head_con()?.starts_with("_Tuple") {
+            return None;
+        }
+        self.table.record(parameters_of(node), one.clone());
+        Some(items.into_iter().cloned().collect())
+    }
 
     /// The type of a function whose parameters `node` names and whose body `body` infers.
     fn function(
@@ -917,7 +947,11 @@ impl Infer {
         let (wanted, ret) = want.map_or((Vec::new(), Ty::Undetermined), uncurry);
         let mut locals = BTreeMap::new();
         let mut params = Vec::new();
-        for (i, (name, written)) in fun_params(node).into_iter().enumerate() {
+        let written = fun_params(node);
+        let items = self.untupled(node, written.len(), &wanted);
+        let gets = items.as_ref().map(|_| wanted.clone());
+        let wanted = items.unwrap_or(wanted);
+        for (i, (name, written)) in written.into_iter().enumerate() {
             let ty = match written {
                 Some(ty) => self.parse(ty),
                 None => wanted.get(i).cloned().unwrap_or(Ty::Undetermined),
@@ -928,6 +962,7 @@ impl Infer {
         self.frames.push(Frame::Locals(locals));
         let found = body(self, Some(&ret));
         self.frames.pop();
+        let params = gets.unwrap_or(params);
         Ty::arrows(params, if ret == con("Unit") { ret } else { found })
     }
 
@@ -942,6 +977,13 @@ impl Infer {
             1 => params[0].clone(),
             _ => tuple(params.clone()),
         };
+        // `A => B => C` has the same form as `(A, B) => C`, which only gets a tuple pattern.
+        if params.len() > 1
+            && let [first, ..] = clauses
+            && clauses.iter().any(|c| has_tuple_pattern(c))
+        {
+            self.table.record(parameters_of(first), value.clone());
+        }
         let found = self.clauses(clauses, &value, Some(&ret));
         Ty::arrows(params, if ret == con("Unit") { ret } else { found })
     }
@@ -1081,6 +1123,14 @@ impl Infer {
     // ---- Expressions ---------------------------------------------------------------
 
     pub(super) fn expr(&mut self, node: &CstNode, want: Option<&Ty>) -> Ty {
+        let mut places = Vec::new();
+        collect_direct_placeholders(node, &mut places);
+        places.retain(|p| !self.placeholders.contains_key(p));
+        if !places.is_empty() && !is_underscore(node) {
+            let ty = self.section(node, &places, want);
+            self.record(place_of(node), &ty);
+            return ty;
+        }
         let ty = if let (Some(params), Some(body)) =
             (node.child_rule("FunParams"), node.child_rule("Body"))
         {
@@ -1198,6 +1248,7 @@ impl Infer {
                 want.clone()
             }
             Some(want) if is_integral(&ty) && is_real(want) => {
+                self.record(place_of(node), want);
                 self.table.record_conversion(place_of(node));
                 want.clone()
             }
@@ -1638,7 +1689,7 @@ impl Infer {
                 .try_fold(first.clone(), |a, b| promoted(&a, b))
                 .filter(|t| rank(t).is_some())
                 .unwrap_or(Ty::Undetermined),
-            (_, "round", [_]) if of_math => con("Long"),
+            (_, "round", [x]) if of_math => con(if *x == con("Float") { "Int" } else { "Long" }),
             (_, "PI" | "E" | "Pi", []) if of_math => double,
             (_, _, [_]) if of_math && real => double,
             _ => crate::lower::constant_type(name).unwrap_or(Ty::Undetermined),
@@ -1809,6 +1860,7 @@ impl Infer {
     fn simple_pattern(&mut self, node: &CstNode, value: &Ty, vars: &mut Vec<(String, Ty)>) {
         if let Some(literal) = node.child_rule("Literal") {
             if is_real(value) && literal_type(literal).is_some_and(|t| is_integral(&t)) {
+                self.record(place_of(literal), value);
                 self.table.record_conversion(place_of(literal));
             }
             return;

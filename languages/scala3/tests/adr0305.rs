@@ -162,3 +162,21 @@ object Main {{
         assert_e2e_stops_after(&mods, &expected);
     }
 }
+
+/// A function with several parameters where a function gets one tuple, and the other way round.
+#[test]
+fn adr0305_i1_a_function_takes_the_elements_of_a_tuple() {
+    check(
+        include_str!("adr0305/parameters.scala"),
+        include_str!("adr0305/parameters.out"),
+    );
+}
+
+/// The operations, the conversions and the texts of `Float`.
+#[test]
+fn adr0305_i2_floats_have_single_precision() {
+    check(
+        include_str!("adr0305/floats.scala"),
+        include_str!("adr0305/floats.out"),
+    );
+}
