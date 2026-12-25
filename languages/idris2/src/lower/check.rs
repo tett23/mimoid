@@ -2241,7 +2241,13 @@ impl LowerCtx {
             };
             let res = tc.fresh();
             if let Some(b) = c.child_rule("Block") {
-                self.tc_case_alts(tc, &b.find_all("CaseAlt"), (&scrut, c.child_rule("Expr")), &res, env)?;
+                self.tc_case_alts(
+                    tc,
+                    &b.find_all("CaseAlt"),
+                    (&scrut, c.child_rule("Expr")),
+                    &res,
+                    env,
+                )?;
             }
             return Ok(res);
         }

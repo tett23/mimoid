@@ -198,7 +198,10 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
-    Ok(grammar()?.parse_cst(source, IDRIS2_TRIVIA)?.cst)
+    match grammar()?.parse_cst(source, IDRIS2_TRIVIA) {
+        Ok(out) => Ok(out.cst),
+        Err(e) => Err(strings::unclosed_string(source).unwrap_or(e)),
+    }
 }
 
 /// The module and names one file defines (ADR 0052). Functions are public when their type

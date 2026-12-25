@@ -88,6 +88,10 @@ fn strings_that_idris_refuses_are_errors() {
             "\"\"\"a\n    \"\"\"",
             "6:12: the text of `\"\"\"` starts on the next line",
         ),
+        (
+            "('\"', {- \"-}\" -} \"a\\{\"b\"}\", \"c)",
+            "6:40: the string has no closing quote on its line",
+        ),
     ] {
         let source =
             format!("module Main\n\nmain : IO ()\nmain = do\n  let s = \"b\"\n  putStrLn {text}\n");
