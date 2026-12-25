@@ -1090,6 +1090,9 @@ impl Infer {
     /// The type of the results of the clauses of a `match` or a `catch`.
     fn clauses(&mut self, clauses: &[&CstNode], value: &Ty, want: Option<&Ty>) -> Ty {
         let mut result = con("Nothing");
+        if let Some(first) = clauses.first() {
+            self.record(place_of_matched(first), value);
+        }
         for clause in clauses {
             let mut vars = Vec::new();
             if let Some(pattern) = clause.child_rule("Pattern") {
@@ -2008,6 +2011,13 @@ impl Infer {
         }
         data
     }
+}
+
+/// The place of the type of the value that the clauses starting with `first` match. No expression
+/// is there.
+pub(crate) fn place_of_matched(first: &CstNode) -> Place {
+    let start = first.span.start.offset;
+    (start, start)
 }
 
 /// What an unsolved type variable of a value of the type `ty` stands for: no value has its

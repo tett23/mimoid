@@ -4,7 +4,7 @@ use crate::number::{Number, Value};
 use crate::typeck::{BIGINT, EXN, LIST, STRING, argument_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
-    Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
+    Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
 };
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
@@ -3996,12 +3996,12 @@ impl LowerCtx {
     fn match_value(
         &mut self,
         sv: &str,
-        mut arms: Vec<PatArm<'_>>,
+        arms: Vec<PatArm<'_>>,
         unmatched: FrontendExpr,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
-        arms.push((Pat::Wild, None, Box::new(move |_, _, _| unmatched)));
-        let compiled = compile_pat_arms(sv, arms, &BTreeMap::new(), scope, &mut self.fresh);
+        let none = BTreeMap::new();
+        let compiled = compile_pat_arms_or(sv, arms, unmatched, &none, scope, &mut self.fresh);
         self.take_error()?;
         Ok(compiled)
     }

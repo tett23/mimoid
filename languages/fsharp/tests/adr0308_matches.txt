@@ -1,0 +1,16 @@
+ok: 1
+match: MatchFailure
+function: MatchFailure
+parameter: MatchFailure
+guard: MatchFailure
+let: MatchFailure
+lambda: MatchFailure
+list: MatchFailure
+unused: MatchFailure
+text: MatchFailure
+77
+5
+1
+3
+The match cases were incomplete
+fin

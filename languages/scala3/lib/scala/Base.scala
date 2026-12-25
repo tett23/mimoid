@@ -9,6 +9,10 @@ package scala {
   }
   class Exception(msg: String) extends Throwable(msg)
   class RuntimeException(msg: String) extends Exception(msg)
+  class MatchError(text: () => String) extends RuntimeException(null) {
+    private lazy val objString: String = text()
+    override def getMessage: String = objString
+  }
   class IllegalArgumentException(msg: String) extends RuntimeException(msg)
   class NoSuchElementException(msg: String) extends RuntimeException(msg)
   class NegativeArraySizeException(msg: String) extends RuntimeException(msg)

@@ -61,7 +61,7 @@ fn adr0086_i2_parse_cst_uses_cst_mode_and_rejects_empty_input() {
 #[test]
 fn ast_kit_compiles_nested_patterns_and_infix() {
     use mimoid::frontend_ir::PrimOp;
-    use mimoid_lang_common::ast_kit::{Pat, PatArm, compile_pat_arms, fold_infix};
+    use mimoid_lang_common::ast_kit::{Pat, PatArm, compile_pat_arms_or, fold_infix};
     use mimoid_lang_common::ir::{Fresh, int, make_con, prim, var};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -90,7 +90,7 @@ fn ast_kit_compiles_nested_patterns_and_infix() {
         ),
         (Pat::Wild, None, Box::new(|_, _, _| int(0))),
     ];
-    let expr = compile_pat_arms("_x", arms, &env, &scope, &mut fresh);
+    let expr = compile_pat_arms_or("_x", arms, int(0), &env, &scope, &mut fresh);
     let scrut = make_con(1, "Pair", vec![int(2), int(42)]);
     let _wrapped = mimoid_lang_common::ir::let_in("_x", scrut, expr);
 

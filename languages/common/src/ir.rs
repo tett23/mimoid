@@ -1,6 +1,6 @@
 //! Shared `FrontendCoreModule` builder utilities across the 6 language frontends.
 
-use mimoid::builtins::UNSUPPORTED_BUILTIN;
+use mimoid::builtins::{MATCH_FAIL_BUILTIN, UNSUPPORTED_BUILTIN};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     FrontendHandler, FrontendHostEffect, FrontendRecBinding, FrontendValType,
@@ -438,6 +438,16 @@ pub fn throw_expr(val: FrontendExpr) -> FrontendExpr {
 #[must_use]
 pub fn resume_expr(val: FrontendExpr) -> FrontendExpr {
     FrontendExpr::Resume(Box::new(val))
+}
+
+/// Stop the program, because no pattern matches (ADR 0308). No handler of the program catches this,
+/// and `Throw` keeps the failure when the result is not used.
+#[must_use]
+pub fn match_fail() -> FrontendExpr {
+    throw_expr(FrontendExpr::BuiltinCall {
+        name: MATCH_FAIL_BUILTIN.to_owned(),
+        args: Vec::new(),
+    })
 }
 
 /// Write `msg` and stop the program, because mimoid does not implement what the program needs.
