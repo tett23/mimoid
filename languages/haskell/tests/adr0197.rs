@@ -3,7 +3,7 @@
 //! The expected results are those of GHC 9.10.3.
 
 use mimoid_hs::base_tree::{decode, encode, library_files, read_or_parse};
-use mimoid_hs::extensions::prepare_library;
+use mimoid_hs::extensions::{LibraryForm, prepare_library};
 use mimoid_hs::lower::{HASKELL_GRAMMAR, HASKELL_TRIVIA, parse_module};
 use mimoid_hs::program::{
     BASE_LIBRARY, HaskellCompileOptions, analyze_program,
@@ -140,16 +140,18 @@ fn adr0197_i10_trees_decode_to_what_the_grammar_reads() {
     let files = library_files().expect("the library should parse");
     let grammar = PeghsGrammar::load(HASKELL_GRAMMAR, None).expect("the grammar");
     for (module, source) in BASE_LIBRARY {
-        let plain = prepare_library(source, false).expect("CPP").text;
-        for ffi in [false, true] {
-            let text = prepare_library(source, ffi).expect("CPP").text;
-            if ffi && text == plain {
+        let plain = prepare_library(source, LibraryForm::PLAIN)
+            .expect("CPP")
+            .text;
+        for form in LibraryForm::WITH_TREES {
+            let text = prepare_library(source, form).expect("CPP").text;
+            if form != LibraryForm::PLAIN && text == plain {
                 continue;
             }
             let name = |suffix| format!("{}{suffix}.cst", module.replace('.', "/"));
             let file = files
                 .iter()
-                .find(|(n, _)| ffi && *n == name(".ffi"))
+                .find(|(n, _)| *n == name(form.suffix()))
                 .or_else(|| files.iter().find(|(n, _)| *n == name("")));
             let (_, file) = file.expect("a tree of the module");
             let tree = decode(file, &text).unwrap_or_else(|| panic!("{module}: no tree"));
@@ -213,7 +215,9 @@ fn adr0197_i10_other_files_are_not_used() {
 fn adr0197_i10_given_parser_does_not_get_library_sources() {
     let library: BTreeSet<String> = BASE_LIBRARY
         .iter()
-        .flat_map(|(_, s)| [false, true].map(|ffi| prepare_library(s, ffi).expect("CPP").text))
+        .flat_map(|(_, s)| {
+            LibraryForm::WITH_TREES.map(|f| prepare_library(s, f).expect("CPP").text)
+        })
         .collect();
     let grammar = PeghsGrammar::load(HASKELL_GRAMMAR, None).expect("the grammar");
     let all = Rc::new(Cell::new(0));
@@ -235,6 +239,8 @@ fn adr0197_i10_given_parser_does_not_get_library_sources() {
     for src in [
         "import qualified Data.Map.Strict as M\nmain = print (M.toList (M.singleton 1 'a'))\n",
         "import Foreign.C.Types\nforeign import ccall \"abs\" c_abs :: CInt -> IO CInt\nmain = c_abs 1 >>= print\n",
+        // The forms of three modules at the same time.
+        include_str!("ffi/Forms.hs"),
     ] {
         let source = SourceText::utf8("Main.hs", src);
         compile_program_with_parser_and_options(&[source], &options, &parser)

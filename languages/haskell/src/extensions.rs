@@ -695,24 +695,68 @@ pub fn prepare_source_for(
     Ok(prepared)
 }
 
-/// [`prepare_source`] for a library module, which follows only its own pragmas. With `ffi`,
-/// CPP defines `MIMOID_FFI` in it (ADR 0184).
-pub fn prepare_library(source: &str, ffi: bool) -> Result<PreparedSource, String> {
-    let names: &[&str] = if ffi {
-        &[crate::ffi::FFI_CPP_NAME]
-    } else {
-        &[]
-    };
-    prepare_library_with(source, names)
-}
-
-/// [`prepare_library`] with the CPP names that the program needs.
-pub(crate) fn prepare_library_with(source: &str, names: &[&str]) -> Result<PreparedSource, String> {
-    let defines: Vec<_> = names
-        .iter()
-        .map(|n| ((*n).to_owned(), "1".to_owned()))
+/// [`prepare_source`] for a library module, which follows only its own pragmas. CPP defines
+/// the names of `form` in it.
+pub fn prepare_library(source: &str, form: LibraryForm) -> Result<PreparedSource, String> {
+    let defines: Vec<_> = form
+        .cpp_names()
+        .map(|name| (name.to_owned(), "1".to_owned()))
         .collect();
     prepare(source, None, Vec::new, &defines, None)
+}
+
+/// The names that CPP defines in the modules of the base library.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LibraryForm(u8);
+
+impl LibraryForm {
+    /// No name.
+    pub const PLAIN: Self = Self(0);
+    /// For the programs that call C (ADR 0184).
+    pub const FFI: Self = Self(1);
+    /// For the programs that load `GHC.Generics` (ADR 0210).
+    pub const GENERICS: Self = Self(2);
+    /// For the programs with `STM` (ADR 0251).
+    pub const STM: Self = Self(4);
+    /// The forms that a module can have a tree for: those with one name at most. No module
+    /// looks at two names, so the text of a module in another form is that of one of these.
+    pub const WITH_TREES: [Self; 4] = [Self::PLAIN, Self::FFI, Self::GENERICS, Self::STM];
+
+    /// The form with the names of both.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether the form has all the names of `other`.
+    #[must_use]
+    pub const fn has(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The names that are defined for the form.
+    pub fn cpp_names(self) -> impl Iterator<Item = &'static str> {
+        [
+            (Self::FFI, crate::ffi::FFI_CPP_NAME),
+            (Self::GENERICS, "MIMOID_GHC_GENERICS"),
+            (Self::STM, "MIMOID_STM"),
+        ]
+        .into_iter()
+        .filter(move |(form, _)| self.has(*form))
+        .map(|(_, name)| name)
+    }
+
+    /// What the name of the tree of a module in one of [`Self::WITH_TREES`] ends with, before
+    /// `.cst`.
+    #[must_use]
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::FFI => ".ffi",
+            Self::GENERICS => ".generics",
+            Self::STM => ".stm",
+            _ => "",
+        }
+    }
 }
 
 fn prepare(

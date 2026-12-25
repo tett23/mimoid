@@ -1,0 +1,5 @@
+[1,1,0,0,0,0,0,0,0,0,3]
+(True,U True (T 3))
+3
+Left thread blocked indefinitely in an STM transaction
+3

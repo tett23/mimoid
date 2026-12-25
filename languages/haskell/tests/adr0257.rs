@@ -3,7 +3,7 @@
 use mimoid::TargetTriple;
 use mimoid_hs::base_tree::{decode, encode, library_files, read_or_parse};
 use mimoid_hs::cpp::preprocess_with_defines;
-use mimoid_hs::extensions::{pragmas_enable_cpp, prepare_library};
+use mimoid_hs::extensions::{LibraryForm, pragmas_enable_cpp, prepare_library};
 use mimoid_hs::ffi::FFI_CPP_NAME;
 use mimoid_hs::lower::parse_module;
 use mimoid_hs::program::{BASE_LIBRARY, HaskellCompileOptions, compile_program_with_options};
@@ -14,24 +14,26 @@ use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn library_text(source: &str, ffi: bool) -> String {
-    prepare_library(source, ffi).expect("CPP").text
+fn library_text(source: &str, form: LibraryForm) -> String {
+    prepare_library(source, form).expect("CPP").text
 }
 
 /// The libraries follow no name that CPP defines for a target, and no name of the caller.
 #[test]
-fn adr0257_i1_trees_depend_on_ffi_only() {
+fn adr0257_i1_trees_depend_on_the_form_only() {
     for (module, source) in BASE_LIBRARY {
         if !pragmas_enable_cpp(source) {
             continue;
         }
-        for ffi in [false, true] {
-            let defines = [(FFI_CPP_NAME.to_owned(), "1".to_owned())];
-            let defines = if ffi { &defines[..] } else { &[] };
+        for form in LibraryForm::WITH_TREES {
+            let defines: Vec<_> = form
+                .cpp_names()
+                .map(|n| (n.to_owned(), "1".to_owned()))
+                .collect();
             for target in TargetTriple::all() {
-                let text = preprocess_with_defines(source, None, defines, target).expect("CPP");
+                let text = preprocess_with_defines(source, None, &defines, target).expect("CPP");
                 assert!(
-                    text == library_text(source, ffi),
+                    text == library_text(source, form),
                     "{module} depends on the target"
                 );
             }
@@ -57,33 +59,57 @@ fn adr0257_i1_trees_depend_on_ffi_only() {
 #[test]
 fn adr0257_i2_a_tree_of_the_other_text_is_not_used() {
     let files = library_files().expect("the library should parse");
-    let mut checked = 0;
+    let mut checked = BTreeSet::new();
     for (module, source) in BASE_LIBRARY {
-        let (plain, ffi) = (library_text(source, false), library_text(source, true));
-        if plain == ffi {
-            continue;
-        }
-        let file = |suffix: &str| {
-            let name = format!("{}{suffix}.cst", module.replace('.', "/"));
+        let file = |form: LibraryForm| {
+            let name = format!("{}{}.cst", module.replace('.', "/"), form.suffix());
             &files.iter().find(|(n, _)| *n == name).expect("a tree").1
         };
-        assert!(decode(file(""), &ffi).is_none(), "{module}");
-        assert!(decode(file(".ffi"), &plain).is_none(), "{module}");
-        assert!(decode(file(".ffi"), &ffi).is_some(), "{module}");
-        checked += 1;
+        let plain = library_text(source, LibraryForm::PLAIN);
+        for form in [LibraryForm::FFI, LibraryForm::GENERICS, LibraryForm::STM] {
+            let other = library_text(source, form);
+            if plain == other {
+                continue;
+            }
+            let plain_file = file(LibraryForm::PLAIN);
+            assert!(decode(plain_file, &other).is_none(), "{module}");
+            assert!(decode(file(form), &plain).is_none(), "{module}");
+            assert!(decode(file(form), &other).is_some(), "{module}");
+            checked.insert(form.suffix());
+        }
     }
-    assert!(checked > 0);
+    assert_eq!(checked, BTreeSet::from([".ffi", ".generics", ".stm"]));
+}
+
+/// A program can need more than one form at the same time, and then reads a tree of one name.
+#[test]
+fn adr0257_i4_no_module_looks_at_two_names() {
+    for (module, source) in BASE_LIBRARY {
+        if !pragmas_enable_cpp(source) {
+            continue;
+        }
+        let texts = LibraryForm::WITH_TREES.map(|f| library_text(source, f));
+        let (ffi, generics, stm) = (LibraryForm::FFI, LibraryForm::GENERICS, LibraryForm::STM);
+        for form in [
+            ffi.with(generics),
+            ffi.with(stm),
+            generics.with(stm),
+            ffi.with(generics).with(stm),
+        ] {
+            let text = library_text(source, form);
+            assert!(texts.contains(&text), "{module}, {form:?}");
+        }
+    }
 }
 
 /// The committed tree that a program reads for the module.
-fn committed(module: &str, ffi: bool) -> Vec<u8> {
+fn committed(module: &str, form: LibraryForm) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("lib")
         .join(module.replace('.', "/"));
-    let second = std::fs::read(path.with_extension("ffi.cst")).ok();
-    second
-        .filter(|_| ffi)
-        .unwrap_or_else(|| std::fs::read(path.with_extension("cst")).expect("a committed tree"))
+    std::fs::read(path.with_extension(format!("{}.cst", form.suffix()).trim_start_matches('.')))
+        .or_else(|_| std::fs::read(path.with_extension("cst")))
+        .expect("a committed tree")
 }
 
 /// `adr0197_i10_trees_match_the_sources` compares every tree as the grammar gives it. This one
@@ -91,18 +117,24 @@ fn committed(module: &str, ffi: bool) -> Vec<u8> {
 /// with two trees.
 #[test]
 fn adr0257_i3_reading_a_tree_gives_what_parsing_gives() {
-    for module in ["Control.Arrow", "Data.ByteString", "Foreign.Ptr"] {
+    for module in [
+        "Control.Arrow",
+        "Data.Binary.Class",
+        "Data.ByteString",
+        "Foreign.Ptr",
+        "GHC.Internal.Conc",
+    ] {
         let (_, source) = BASE_LIBRARY
             .iter()
             .find(|(m, _)| *m == module)
             .expect("a module");
-        for ffi in [false, true] {
-            let text = library_text(source, ffi);
-            let read = read_or_parse(&committed(module, ffi), &text, &mut |_| {
+        for form in LibraryForm::WITH_TREES {
+            let text = library_text(source, form);
+            let read = read_or_parse(&committed(module, form), &text, &mut |_| {
                 Err("the tree is not used".to_owned())
             });
             let parsed = parse_module(&text).expect("the text should parse");
-            assert!(read.expect("a tree") == parsed, "{module}, ffi: {ffi}");
+            assert!(read.expect("a tree") == parsed, "{module}, {form:?}");
         }
     }
 }
@@ -112,16 +144,20 @@ fn adr0257_i4_second_trees_exist_only_where_the_texts_differ() {
     let mut expected = BTreeSet::new();
     for (module, source) in BASE_LIBRARY {
         let path = module.replace('.', "/");
-        if library_text(source, false) != library_text(source, true) {
-            expected.insert(format!("{path}.ffi.cst"));
+        for form in LibraryForm::WITH_TREES {
+            if form == LibraryForm::PLAIN
+                || library_text(source, form) != library_text(source, LibraryForm::PLAIN)
+            {
+                expected.insert(format!("{path}{}.cst", form.suffix()));
+            }
         }
-        expected.insert(format!("{path}.cst"));
     }
     let files = library_files().expect("the library should parse");
     let names: BTreeSet<String> = files.into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, expected);
     assert!(!names.contains("Foreign/C/Types.ffi.cst"));
     assert!(names.contains("GHC/Exts.ffi.cst"));
+    assert!(names.contains("Data/Binary/Class.generics.cst"));
 }
 
 fn node(text: &str, start: usize, end: usize, children: Vec<CstNode>) -> CstNode {
@@ -199,9 +235,11 @@ fn adr0257_i5_nodes_of_every_shape_round_trip() {
 fn adr0257_a1_trees_are_at_most_five_times_the_sources() {
     let (mut trees, mut sources) = (0, 0);
     for (module, source) in BASE_LIBRARY {
-        trees += committed(module, false).len();
-        if library_text(source, false) != library_text(source, true) {
-            trees += committed(module, true).len();
+        let plain = library_text(source, LibraryForm::PLAIN);
+        for form in LibraryForm::WITH_TREES {
+            if form == LibraryForm::PLAIN || library_text(source, form) != plain {
+                trees += committed(module, form).len();
+            }
         }
         sources += source.len();
     }
@@ -223,12 +261,15 @@ fn adr0257_a2_reading_the_trees_is_faster_than_parsing() {
         };
         (0..3).map(time).min().expect("a time")
     };
-    for (module, ffi) in [("Data.Text", false), ("Foreign.C.Types", true)] {
+    for (module, form) in [
+        ("Data.Text", LibraryForm::PLAIN),
+        ("Foreign.C.Types", LibraryForm::FFI),
+    ] {
         let (_, source) = BASE_LIBRARY
             .iter()
             .find(|(m, _)| *m == module)
             .expect("a module");
-        let (text, file) = (library_text(source, ffi), committed(module, ffi));
+        let (text, file) = (library_text(source, form), committed(module, form));
         let read = fastest(&|| {
             let tree = read_or_parse(&file, &text, &mut |_| Err("not used".to_owned()));
             black_box(tree.expect("a tree"));

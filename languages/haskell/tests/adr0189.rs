@@ -2,7 +2,8 @@
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_hs::extensions::{
-    ALIASES, EDITIONS, EXTENSIONS, ExtensionSupport, HaskellExtensionScope, prepare_source,
+    ALIASES, EDITIONS, EXTENSIONS, ExtensionSupport, HaskellExtensionScope, LibraryForm,
+    prepare_library, prepare_source,
 };
 use mimoid_hs::program::{
     BASE_LIBRARY, HaskellCompileOptions, HaskellSubsetPolicy, compile_program_with_options,
@@ -525,7 +526,7 @@ fn adr0189_i8_defaults_are_unchanged() {
     assert_eq!(declared("TemplateHaskell, QuasiQuotes, GADTs, Safe"), plain);
     // Every module of the base library passes the checks of its own pragmas.
     for (name, src) in BASE_LIBRARY {
-        if let Err(e) = mimoid_hs::extensions::prepare_library(src, false) {
+        if let Err(e) = prepare_library(src, LibraryForm::PLAIN) {
             panic!("{name}: {e}");
         }
     }

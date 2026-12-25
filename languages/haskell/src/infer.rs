@@ -19,7 +19,7 @@ use crate::derive::{DERIVED_CONTEXT, STANDALONE, VIA_NEWTYPE, derived_classes, u
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
-use crate::program::{GENERICS, READ_INTERNAL};
+use crate::program::{BINARY_CLASS, GENERICS, READ_INTERNAL};
 use crate::types::*;
 use fundeps::Stuck;
 use mimoid_lang_common::names::{derived_symbol, symbol_part};
@@ -8565,7 +8565,11 @@ impl<'p> Infer<'p> {
         self.solve(outer, &[], &mut Vec::new(), false)?;
         let note = format!(" (needed by the default definition of '{method}')");
         self.note_failures(start, &note);
-        self.first_failure(Ok(()))?;
+        self.check_reductions()?;
+        // They have the same place, so the first one in the signature is reported.
+        if let Some((_, (place, e))) = self.failed.range(start..).next() {
+            return Err(at_place(*place, e));
+        }
         ids.iter().map(|i| self.finalize(*i)).collect()
     }
 
@@ -8581,9 +8585,21 @@ impl<'p> Infer<'p> {
             .iter()
             .find(|mn| inst.methods.iter().all(|(n, _, _)| n != *mn))
         {
-            return Err(format!(
-                "instance '{}' does not define '{mn}', which has no default definition",
-                display_constraint(&inst.class, &inst.heads)
+            let e = if inst.class == format!("{BINARY_CLASS}.Binary") {
+                format!(
+                    "no instance for '{}' (needed by the default definition of '{mn}'); import \
+                     GHC.Generics and add 'deriving Generic' to the type",
+                    display_constraint("Generic", &inst.heads)
+                )
+            } else {
+                format!(
+                    "instance '{}' does not define '{mn}', which has no default definition",
+                    display_constraint(&inst.class, &inst.heads)
+                )
+            };
+            return Err(at_place(
+                self.instance_places[idx - self.prog.instances.len()],
+                &e,
             ));
         }
         Ok(())

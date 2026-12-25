@@ -440,7 +440,8 @@ impl Infer<'_> {
             let right = parts_of(&at(&inst.heads, &dep.rhs));
             let liberal = self.decided_vars(&scheme(at(&inst.heads, &dep.lhs)));
             let liberal: BTreeSet<Ty> = liberal.into_iter().map(Ty::Gen).collect();
-            let undecidable = self.extensions.is_on("UndecidableInstances");
+            // GHC takes the instances derived through a newtype without the extension.
+            let undecidable = inst.via.is_some() || self.extensions.is_on("UndecidableInstances");
             let known = if undecidable { &liberal } else { &left };
             if let Some(v) = right.difference(known).next() {
                 let hint = if right.is_subset(&liberal) {

@@ -403,6 +403,25 @@ main = putStrLn (use (U [T 'a', U []])) >> putStrLn (p True (T ()) True)
     }
 }
 
+/// The bytes that `instance Binary T` writes are those of GHC.
+#[test]
+fn adr0210_binary_empty_instance_matches_ghc() {
+    ghc_programs::check(include_str!("fixtures/adr0210/binary.txt"), "binary ");
+}
+
+/// Only a program that loads `GHC.Generics` too loads `Data.Binary.Generic`.
+#[test]
+fn adr0210_i9_generic_binary_is_loaded_on_demand() {
+    let core = |import: &str| {
+        let source =
+            format!("import Data.Binary\n{import}main :: IO ()\nmain = print (encode 'a')\n");
+        format!("{:?}", compile(&source).core)
+    };
+    let class = "_Dict_Data.Binary.Generic.SumSize";
+    assert!(!core("").contains(class));
+    assert!(core("import GHC.Generics\n").contains(class));
+}
+
 /// `default m :: ...` has no meaning outside a class.
 #[test]
 fn adr0210_i1_default_signatures_belong_in_a_class() {

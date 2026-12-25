@@ -27,7 +27,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 lib=$root/languages/haskell/lib
 patch=$root/scripts/binary.patch
 files="Data/Binary.hs Data/Binary/Builder.hs Data/Binary/Class.hs Data/Binary/FloatCast.hs
-  Data/Binary/Get.hs Data/Binary/Get/Internal.hs Data/Binary/Put.hs"
+  Data/Binary/Generic.hs Data/Binary/Get.hs Data/Binary/Get/Internal.hs Data/Binary/Put.hs"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/import-binary.XXXXXX")
 trap 'rm -rf "$work"' EXIT

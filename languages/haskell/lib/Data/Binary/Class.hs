@@ -4,6 +4,8 @@
 -- Copyright   : Lennart Kolmodin
 -- License     :  BSD3 (see NOTICE)
 
+{-# LANGUAGE CPP #-}
+{-# LANGUAGE DefaultSignatures #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE PatternGuards #-}
@@ -12,6 +14,9 @@
 module Data.Binary.Class (
 
       Binary(..)
+
+    , GBinaryGet(..)
+    , GBinaryPut(..)
 
     ) where
 
@@ -55,6 +60,10 @@ import qualified Data.Ratio      as R
 
 import Data.Array.Unboxed
 
+#ifdef MIMOID_GHC_GENERICS
+import GHC.Generics
+
+#endif
 import Numeric.Natural
 
 import qualified Data.Fixed as Fixed
@@ -64,14 +73,30 @@ import qualified Data.Foldable as Fold
 
 import Data.Version (Version(..))
 
+class GBinaryPut f where
+    gput :: f t -> Put
+
+class GBinaryGet f where
+    gget :: Get (f t)
+
 class Binary t where
+#ifndef MIMOID_GHC_GENERICS
     {-# MIMOID_REQUIRED put, get #-}
+#endif
     put :: t -> Put
     get :: Get t
 
     putList :: [t] -> Put
     putList = defaultPutList
 
+#ifdef MIMOID_GHC_GENERICS
+    default put :: (Generic t, GBinaryPut (Rep t)) => t -> Put
+    put = gput . from
+
+    default get :: (Generic t, GBinaryGet (Rep t)) => Get t
+    get = to `fmap` gget
+
+#endif
 {-# INLINE defaultPutList #-}
 defaultPutList :: Binary a => [a] -> Put
 defaultPutList xs = put (length xs) <> mapM_ put xs

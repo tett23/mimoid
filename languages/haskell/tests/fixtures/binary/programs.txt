@@ -388,3 +388,16 @@ main = do
 [0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,255,255,255,255,255,255,255,253,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,4,0,0,0,0,0,0,0,0]
 True
 [Node {rootLabel = "1", subForest = [Node {rootLabel = "2", subForest = []},Node {rootLabel = "-3", subForest = [Node {rootLabel = "4", subForest = []}]}]}]
+
+=== instances-tree-chars
+import Data.Binary
+import qualified Data.ByteString.Lazy as L
+import Data.Tree
+main :: IO ()
+main = do
+  let t = Node 'a' [Node 'b' [], Node 'c' [Node 'd' []]]
+  print (L.unpack (encode t))
+  print (decode (encode t) == t)
+--- output
+[97,0,0,0,0,0,0,0,2,98,0,0,0,0,0,0,0,0,99,0,0,0,0,0,0,0,1,100,0,0,0,0,0,0,0,0]
+True

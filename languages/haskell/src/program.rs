@@ -8,7 +8,7 @@
 use crate::base_tree::library_tree;
 use crate::derive::standalone;
 use crate::extensions::{
-    ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_library_with,
+    ExtensionSet, HaskellExtensionScope, LibraryForm, check_scopes, prepare_library,
     prepare_source_for, syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
@@ -589,12 +589,20 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Binary.FloatCast",
         include_str!("../lib/Data/Binary/FloatCast.hs"),
     ),
+    (
+        "Data.Binary.Generic",
+        include_str!("../lib/Data/Binary/Generic.hs"),
+    ),
     ("Data.Binary.Get", include_str!("../lib/Data/Binary/Get.hs")),
     (
         "Data.Binary.Get.Internal",
         include_str!("../lib/Data/Binary/Get/Internal.hs"),
     ),
     ("Data.Binary.Put", include_str!("../lib/Data/Binary/Put.hs")),
+    (
+        "Data.Binary.Tree",
+        include_str!("../lib/Data/Binary/Tree.hs"),
+    ),
     ("Data.Fixed", include_str!("../lib/Data/Fixed.hs")),
     ("Data.Format", include_str!("../lib/Data/Format.hs")),
     ("Data.Time", include_str!("../lib/Data/Time.hs")),
@@ -2003,6 +2011,10 @@ pub(crate) const READ_MODULE: &str = "GHC.Read";
 /// The class `Generic` (ADR 0221).
 pub(crate) const GENERICS: &str = "GHC.Generics";
 
+/// The class `Binary`, whose defaults need `GHC.Generics`. It has them only in a program that
+/// loads that module: the types of the others have no instance of `Generic` (ADR 0210).
+pub(crate) const BINARY_CLASS: &str = "Data.Binary.Class";
+
 /// What [`READ_MODULE`] exports, and what the derived instances of `Read` use.
 pub(crate) const READ_INTERNAL: &str = "GHC.Internal.Read";
 
@@ -2041,10 +2053,16 @@ fn may_read(source: &str) -> bool {
 /// The modules of the classes that have modules of instances, and those modules, each after the
 /// module of its type.
 const INSTANCE_TABLES: &[(&str, &[(&str, &str)])] = &[
+    (
+        BINARY_CLASS,
+        &[
+            (GENERICS, "Data.Binary.Generic"),
+            ("Data.Tree", "Data.Binary.Tree"),
+        ],
+    ),
     ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
     ("Control.Monad.Primitive", PRIMITIVE_INSTANCES),
     (READ_MODULE, READ_INSTANCES),
-    ("Data.Binary.Class", &[("Data.Tree", "Data.Binary.Tree")]),
     (
         "Data.Functor.Contravariant",
         &[
@@ -2117,6 +2135,15 @@ fn library_instances(loaded: &[Loaded]) -> BTreeMap<&str, Vec<&'static str>> {
     out
 }
 
+/// The modules that give all the library modules a form when a program loads them, and the module
+/// whose text differs in that form. That module is read again if it was loaded before.
+const FORMS_OF_MODULES: &[(&str, LibraryForm, &str)] = &[
+    (GENERICS, LibraryForm::GENERICS, BINARY_CLASS),
+    // With `STM`, a thread that ends with `BlockedIndefinitelyOnSTM` writes nothing. A program
+    // without `STM` keeps the threads that do not know that exception (ADR 0251).
+    ("GHC.Internal.STM", LibraryForm::STM, "GHC.Internal.Conc"),
+];
+
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, ExtensionSet>,
@@ -2155,8 +2182,23 @@ fn load_transitive_library_imports(
     if ffi {
         queue.push(("GHC.Exts".to_owned(), 0));
     }
+    let mut form = if ffi {
+        LibraryForm::FFI
+    } else {
+        LibraryForm::PLAIN
+    };
     loop {
         let Some((m, importer)) = queue.pop() else {
+            for (module, name, user) in FORMS_OF_MODULES {
+                if form.has(*name) || loaded.iter().all(|l| l.name != *module) {
+                    continue;
+                }
+                form = form.with(*name);
+                if let Some(i) = loaded.iter().position(|l| l.name == *user) {
+                    (loaded[i], _) = load_library_module(user, form, parse_fn)?;
+                    queue.extend(imports_of(&loaded[i].root).into_iter().map(|m| (m, i)));
+                }
+            }
             queue.extend(
                 instance_modules(loaded)
                     .filter(|m| loaded.iter().all(|l| l.name != *m))
@@ -2170,39 +2212,23 @@ fn load_transitive_library_imports(
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
-        if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
-            let prepared = prepare_library(src, ffi)
-                .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = library_tree(&m, ffi, &prepared.text, parse_fn)
-                .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::add_derived_instances(
-                root,
-                prepared.extensions.is_on("StrictData"),
-                parse_fn,
-            )
-            .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            ext.insert(m.clone(), prepared.extensions);
-            let inline_hints = collect_inline_pragmas(src);
-            queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
-            let has_long_string = has_long_string(&root);
-            if has_long_string {
+        if BASE_LIBRARY.iter().any(|(n, _)| *n == m) {
+            let (module, extensions) = load_library_module(&m, form, parse_fn)?;
+            ext.insert(m, extensions);
+            queue.extend(
+                imports_of(&module.root)
+                    .into_iter()
+                    .map(|m| (m, loaded.len())),
+            );
+            if module.has_long_string {
                 queue.push((LITERAL_MODULE.to_owned(), loaded.len()));
             }
-            loaded.push(Loaded {
-                may_read: false,
-                name: m.clone(),
-                stem: m.clone(),
-                root,
-                path: None,
-                inline_hints,
-                required: collect_required_methods(src),
-                has_long_string,
-            });
+            loaded.push(module);
         } else if external_modules.contains(&m) {
             continue;
         } else if let Some(src) = paths_module(packages, &m) {
             let in_paths = |e: String| name_module_error(&m, None, &e);
-            let prepared = prepare_library(&src, false).map_err(in_paths)?;
+            let prepared = prepare_library(&src, LibraryForm::PLAIN).map_err(in_paths)?;
             let root = parse_fn(&prepared.text).map_err(in_paths)?;
             queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
             ext.insert(m.clone(), prepared.extensions);
@@ -2220,25 +2246,35 @@ fn load_transitive_library_imports(
             return Err(loaded[importer].name_error(&unknown_module(&m)));
         }
     }
-    use_stm_threads(loaded, parse_fn)
+    Ok(())
 }
 
-/// With `STM`, a thread that ends with `BlockedIndefinitelyOnSTM` writes nothing. A program
-/// without `STM` keeps the threads that do not know that exception (ADR 0251).
-fn use_stm_threads(loaded: &mut [Loaded], parse_fn: &mut ParseModuleFn<'_>) -> Result<(), String> {
-    if loaded.iter().all(|l| l.name != "GHC.Internal.STM") {
-        return Ok(());
-    }
-    let Some(threads) = loaded.iter_mut().find(|l| l.name == "GHC.Internal.Conc") else {
-        return Ok(());
+/// The module `name` of the base library in the form `form`, and its extensions.
+fn load_library_module(
+    name: &str,
+    form: LibraryForm,
+    parse_fn: &mut ParseModuleFn<'_>,
+) -> Result<(Loaded, ExtensionSet), String> {
+    let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == name) else {
+        return Err(format!("unknown base library module '{name}'"));
     };
-    let source = include_str!("../lib/GHC/Internal/Conc.hs");
-    let in_module = |e: String| format!("in the base library module GHC.Internal.Conc: {e}");
-    let prepared = prepare_library_with(source, &["MIMOID_STM"]).map_err(in_module)?;
-    let root = parse_fn(&prepared.text).map_err(in_module)?;
-    threads.root =
-        crate::derive::add_derived_instances(root, false, parse_fn).map_err(in_module)?;
-    Ok(())
+    let in_module = |e: String| format!("in the base library module {name}: {e}");
+    let prepared = prepare_library(src, form).map_err(in_module)?;
+    let root = library_tree(name, form, &prepared.text, parse_fn).map_err(in_module)?;
+    let strict_data = prepared.extensions.is_on("StrictData");
+    let root =
+        crate::derive::add_derived_instances(root, strict_data, parse_fn).map_err(in_module)?;
+    let module = Loaded {
+        may_read: false,
+        name: name.to_owned(),
+        stem: name.to_owned(),
+        has_long_string: has_long_string(&root),
+        root,
+        path: None,
+        inline_hints: collect_inline_pragmas(src),
+        required: collect_required_methods(&prepared.text),
+    };
+    Ok((module, prepared.extensions))
 }
 
 fn load_base_library_module(
@@ -2246,32 +2282,9 @@ fn load_base_library_module(
     options: &HaskellCompileOptions,
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<LoadedProgram, String> {
-    let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == module_name) else {
-        return Err(format!("unknown base library module '{module_name}'"));
-    };
-    let prepared = prepare_library(src, false)
-        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = library_tree(module_name, false, &prepared.text, parse_fn)
-        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = crate::derive::add_derived_instances(
-        root,
-        prepared.extensions.is_on("StrictData"),
-        parse_fn,
-    )
-    .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
-    ext.insert(module_name.to_owned(), prepared.extensions);
-    let inline_hints = collect_inline_pragmas(src);
-    let mut loaded = vec![Loaded {
-        may_read: false,
-        name: module_name.to_owned(),
-        stem: module_name.to_owned(),
-        has_long_string: has_long_string(&root),
-        root,
-        path: None,
-        inline_hints,
-        required: collect_required_methods(src),
-    }];
+    let (module, extensions) = load_library_module(module_name, LibraryForm::PLAIN, parse_fn)?;
+    let mut ext = BTreeMap::from([(module_name.to_owned(), extensions)]);
+    let mut loaded = vec![module];
     let external_modules: BTreeSet<String> = options
         .external_symbols
         .iter()

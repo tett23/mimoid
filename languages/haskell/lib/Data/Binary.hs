@@ -10,6 +10,9 @@ module Data.Binary (
 
       Binary(..)
 
+    , GBinaryGet(..)
+    , GBinaryPut(..)
+
     , Get
     , Put
 

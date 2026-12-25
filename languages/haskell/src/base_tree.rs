@@ -2,12 +2,13 @@
 //!
 //! `lib/M.cst` holds the tree of the text that CPP makes of `lib/M.hs`, as the grammar gives it:
 //! before it is normalized (ADR 0223) and its instances are derived. A module whose text differs
-//! with `MIMOID_FFI` (ADR 0184) also has `lib/M.ffi.cst` for that text. The compiler reads the
-//! tree instead of parsing the text, as long as everything that the tree depends on is still the
+//! with `MIMOID_FFI` (ADR 0184) also has `lib/M.ffi.cst` for that text, and one whose text differs
+//! with `MIMOID_GHC_GENERICS` (ADR 0210) or `MIMOID_STM` (ADR 0251) has `lib/M.generics.cst` or
+//! `lib/M.stm.cst`. The compiler reads the tree instead of parsing the text, as long as everything that the tree depends on is still the
 //! same; otherwise it parses the text, which is slower and gives the same result.
 //! `cargo run --example gen_base_trees` writes the files.
 
-use crate::extensions::prepare_library;
+use crate::extensions::{LibraryForm, prepare_library};
 use crate::lower::{HASKELL_GRAMMAR, parse_tree};
 use crate::normalize::normalize_tree;
 use crate::program::BASE_LIBRARY;
@@ -186,9 +187,8 @@ pub fn decode(file: &[u8], source: &str) -> Option<CstNode> {
 }
 
 /// The path below `lib` of the tree of `module`, without `.cst`.
-fn file_stem(module: &str, ffi: bool) -> String {
-    let suffix = if ffi { ".ffi" } else { "" };
-    format!("{}{suffix}", module.replace('.', "/"))
+fn file_stem(module: &str, form: LibraryForm) -> String {
+    format!("{}{}", module.replace('.', "/"), form.suffix())
 }
 
 fn embedded(stem: &str) -> Option<&'static [u8]> {
@@ -196,19 +196,20 @@ fn embedded(stem: &str) -> Option<&'static [u8]> {
     Some(TREES[i].1)
 }
 
-/// The tree of `text`, which CPP made of the library module `module`, with `MIMOID_FFI` if
-/// `ffi`. Without a tree of that text, `parse` makes it.
+/// The tree of `text`, the form `form` of the library module `module`. Without a tree of that
+/// text, `parse` makes it.
 pub(crate) fn library_tree(
     module: &str,
-    ffi: bool,
+    form: LibraryForm,
     text: &str,
     parse: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
-    let with_ffi = ffi.then(|| embedded(&file_stem(module, true))).flatten();
-    match with_ffi.or_else(|| embedded(&file_stem(module, false))) {
-        Some(file) => read_or_parse(file, text, parse),
-        None => parse(text),
-    }
+    let tree = LibraryForm::WITH_TREES
+        .into_iter()
+        .filter(|f| form.has(*f))
+        .filter_map(|f| embedded(&file_stem(module, f)))
+        .find_map(|file| decode(file, text));
+    tree.map_or_else(|| parse(text), prepare_tree)
 }
 
 /// The normalized tree of `text`: from `file` if that holds the tree of `text`, and else the one
@@ -221,9 +222,10 @@ pub fn read_or_parse(
     text: &str,
     parse: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
-    let Some(mut tree) = decode(file, text) else {
-        return parse(text);
-    };
+    decode(file, text).map_or_else(|| parse(text), prepare_tree)
+}
+
+fn prepare_tree(mut tree: CstNode) -> Result<CstNode, String> {
     crate::magic_hash::unmark(&mut tree);
     normalize_tree(&mut tree)?;
     Ok(tree)
@@ -237,13 +239,17 @@ pub fn library_files() -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     for (module, source) in BASE_LIBRARY {
         let in_module = |e: String| format!("in the base library module {module}: {e}");
-        let plain = prepare_library(source, false).map_err(in_module)?.text;
-        let ffi = prepare_library(source, true).map_err(in_module)?.text;
-        let texts = [(false, &plain), (true, &ffi)];
-        for (is_ffi, text) in &texts[..if plain == ffi { 1 } else { 2 }] {
-            let tree = parse_tree(text).map_err(in_module)?;
-            let file = encode(text, &tree).map_err(in_module)?;
-            out.push((format!("{}.cst", file_stem(module, *is_ffi)), file));
+        let plain = prepare_library(source, LibraryForm::PLAIN)
+            .map_err(in_module)?
+            .text;
+        for form in LibraryForm::WITH_TREES {
+            let text = prepare_library(source, form).map_err(in_module)?.text;
+            if form != LibraryForm::PLAIN && text == plain {
+                continue;
+            }
+            let tree = parse_tree(&text).map_err(in_module)?;
+            let file = encode(&text, &tree).map_err(in_module)?;
+            out.push((format!("{}.cst", file_stem(module, form)), file));
         }
     }
     Ok(out)

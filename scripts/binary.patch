@@ -1,29 +1,23 @@
 --- a/Data/Binary.hs
 +++ b/Data/Binary.hs
-@@ -12,5 +12,2 @@
- 
--    , GBinaryGet(..)
--    , GBinaryPut(..)
--
-     , Get
-@@ -38,5 +35,4 @@
+@@ -38,5 +38,4 @@
  import Data.Binary.Get
 -import Data.Binary.Generic ()
  
 -import qualified Data.ByteString as B ( hGet, length )
 +import qualified Data.ByteString as B ( hGetSome, hPut, length )
  import Data.ByteString.Lazy (ByteString)
-@@ -44,3 +40,3 @@
+@@ -44,3 +43,3 @@
  import qualified Data.ByteString.Lazy.Internal as L ( defaultChunkSize )
 -import System.IO ( withBinaryFile, IOMode(ReadMode) )
 +import System.IO ( withBinaryFile, IOMode(ReadMode, WriteMode) )
  
-@@ -59,3 +55,3 @@
+@@ -59,3 +58,3 @@
  encodeFile :: Binary a => FilePath -> a -> IO ()
 -encodeFile f v = L.writeFile f (encode v)
 +encodeFile f v = withBinaryFile f WriteMode $ \h -> mapM_ (B.hPut h) (L.toChunks (encode v))
  
-@@ -76,3 +72,3 @@
+@@ -76,3 +75,3 @@
      feed (Partial k) h = do
 -      chunk <- B.hGet h L.defaultChunkSize
 +      chunk <- B.hGetSome h L.defaultChunkSize
@@ -94,25 +88,20 @@
  {-# INLINE putStringUtf8 #-}
 --- a/Data/Binary/Class.hs
 +++ b/Data/Binary/Class.hs
-@@ -6,5 +6,3 @@
+@@ -6,5 +6,5 @@
  
 -{-# LANGUAGE CPP, FlexibleContexts #-}
--{-# LANGUAGE DefaultSignatures #-}
++{-# LANGUAGE CPP #-}
+ {-# LANGUAGE DefaultSignatures #-}
 -{-# LANGUAGE GADTs #-}
 +{-# LANGUAGE FlexibleContexts #-}
  {-# LANGUAGE ScopedTypeVariables #-}
-@@ -17,5 +15,2 @@
- 
--    , GBinaryGet(..)
--    , GBinaryPut(..)
--
-     ) where
-@@ -46,3 +41,3 @@
+@@ -46,3 +46,3 @@
  import qualified Data.ByteString.Lazy as L
 -import qualified Data.ByteString.Builder.Prim as Prim
 +import qualified Data.ByteString.Builder as Builder
  
-@@ -50,7 +45,2 @@
+@@ -50,7 +50,2 @@
  
 -import Type.Reflection
 -import Type.Reflection.Unsafe
@@ -120,96 +109,94 @@
 -import GHC.Exts (RuntimeRep(..), VecCount, VecElem)
 -
  import qualified Data.ByteString as B
-@@ -65,8 +55,4 @@
+@@ -65,8 +60,8 @@
  
 -import qualified Data.Tree as T
 -
  import Data.Array.Unboxed
  
--import GHC.Generics
--
++#ifdef MIMOID_GHC_GENERICS
+ import GHC.Generics
+ 
++#endif
  import Numeric.Natural
-@@ -78,13 +64,6 @@
+@@ -78,4 +73,2 @@
  
 -import GHC.Fingerprint
 -
  import Data.Version (Version(..))
- 
--class GBinaryPut f where
--    gput :: f t -> Put
--
--class GBinaryGet f where
--    gget :: Get (f t)
--
+@@ -89,2 +82,5 @@
  class Binary t where
++#ifndef MIMOID_GHC_GENERICS
 +    {-# MIMOID_REQUIRED put, get #-}
++#endif
      put :: t -> Put
-@@ -95,8 +74,2 @@
+@@ -95,2 +91,3 @@
  
--    default put :: (Generic t, GBinaryPut (Rep t)) => t -> Put
--    put = gput . from
--
--    default get :: (Generic t, GBinaryGet (Rep t)) => Get t
--    get = to `fmap` gget
--
++#ifdef MIMOID_GHC_GENERICS
+     default put :: (Generic t, GBinaryPut (Rep t)) => t -> Put
+@@ -101,2 +98,3 @@
+ 
++#endif
  {-# INLINE defaultPutList #-}
-@@ -135,3 +108,3 @@
+@@ -135,3 +133,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.word8 xs)
 +        <> putBuilder (foldMap Builder.word8 xs)
      get     = getWord8
-@@ -143,3 +116,3 @@
+@@ -143,3 +141,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.word16BE xs)
 +        <> putBuilder (foldMap Builder.word16BE xs)
      get     = getWord16be
-@@ -151,3 +124,3 @@
+@@ -151,3 +149,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.word32BE xs)
 +        <> putBuilder (foldMap Builder.word32BE xs)
      get     = getWord32be
-@@ -159,3 +132,3 @@
+@@ -159,3 +157,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.word64BE xs)
 +        <> putBuilder (foldMap Builder.word64BE xs)
      get     = getWord64be
-@@ -167,3 +140,3 @@
+@@ -167,3 +165,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.int8 xs)
 +        <> putBuilder (foldMap Builder.int8 xs)
      get     = getInt8
-@@ -175,3 +148,3 @@
+@@ -175,3 +173,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.int16BE xs)
 +        <> putBuilder (foldMap Builder.int16BE xs)
      get     = getInt16be
-@@ -183,3 +156,3 @@
+@@ -183,3 +181,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.int32BE xs)
 +        <> putBuilder (foldMap Builder.int32BE xs)
      get     = getInt32be
-@@ -191,3 +164,3 @@
+@@ -191,3 +189,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.int64BE xs)
 +        <> putBuilder (foldMap Builder.int64BE xs)
      get     = getInt64be
-@@ -199,3 +172,3 @@
+@@ -199,3 +197,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.word64BE (map fromIntegral xs))
 +        <> putBuilder (foldMap (Builder.word64BE . fromIntegral) xs)
      get     = liftM fromIntegral getWord64be
-@@ -207,3 +180,3 @@
+@@ -207,3 +205,3 @@
          put (length xs)
 -        <> putBuilder (Prim.primMapListFixed Prim.int64BE (map fromIntegral xs))
 +        <> putBuilder (foldMap (Builder.int64BE . fromIntegral) xs)
      get     = liftM fromIntegral getInt64be
-@@ -216,3 +189,3 @@
+@@ -216,3 +214,3 @@
      put n | n >= lo && n <= hi =
 -        putBuilder (Prim.primFixed (Prim.word8 Prim.>*< Prim.int32BE) (0, fromIntegral n))
 +        putBuilder (Builder.word8 0 <> Builder.int32BE (fromIntegral n))
       where
-@@ -275,16 +248,2 @@
- 
+@@ -274,16 +272,2 @@
+                     return $! roll bytes
+-
 -data MBA       = MBA {-# UNPACK #-} !(MutableByteArray# RealWorld)
 -
 -newByteArray :: Int# -> IO MBA
@@ -223,33 +210,32 @@
 -  (# s', BA arr' #) }
 -
 --}
--
- instance (Binary a,Integral a) => Binary (R.Ratio a) where
-@@ -479,6 +438,2 @@
+ 
+@@ -479,6 +463,2 @@
  
 -instance (Binary e) => Binary (T.Tree e) where
 -    put (T.Node r s) = put r <> put s
 -    get = liftM2 T.Node get get
 -
  instance (Binary i, Ix i, Binary e) => Binary (Array i e) where
-@@ -505,9 +460,2 @@
- 
+@@ -504,9 +484,2 @@
+         return (listArray bs xs)
+-
 -instance Binary Fingerprint where
 -    put (Fingerprint x1 x2) = put x1 <> put x2
 -    get = do
 -        x1 <- get
 -        x2 <- get
 -        return $! Fingerprint x1 x2
--
- instance Binary Version where
-@@ -564,6 +512,2 @@
  
+@@ -563,6 +536,2 @@
+   put = put . Semigroup.getLast
+-
 -instance Binary a => Binary (Semigroup.Option a) where
 -  get = fmap Semigroup.Option get
 -  put = put . Semigroup.getOption
--
- instance Binary m => Binary (Semigroup.WrappedMonoid m) where
-@@ -583,156 +527 @@
+ 
+@@ -583,156 +552 @@
    put = put . NE.toList
 -
 -instance Binary VecCount where

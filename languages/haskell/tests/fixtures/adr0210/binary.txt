@@ -1,0 +1,455 @@
+Programs with instances of `Binary` that take the defaults (ADR 0210 stage 3). The results are those
+of GHC 9.10.3 with binary 0.8.9.3; an error has the message of mimoid.
+
+=== binary defaults
+{-# LANGUAGE DeriveGeneric, StandaloneDeriving #-}
+module Main where
+import Data.Binary
+import qualified Data.ByteString.Lazy as L
+import qualified Data.Map as Map
+import GHC.Generics (Generic)
+
+data One = One deriving (Show, Eq, Generic)
+data Shape = Circle Double | Rect { w :: !Int, h :: Int } | Empty | Tag String [Bool]
+  deriving (Show, Eq, Generic)
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving (Show, Eq, Generic)
+newtype Age = Age { years :: Word16 } deriving (Show, Eq, Generic)
+data P a b = a :*+ b | Both { p1 :: a, p2 :: b, p3 :: (a, b) } deriving (Show, Eq, Generic)
+data Even = Z | E Odd deriving (Show, Eq)
+data Odd = O Even deriving (Show, Eq)
+deriving instance Generic Even
+deriving instance Generic Odd
+data Seven = A1 | A2 | A3 | A4 | A5 Char | A6 | A7 Integer deriving (Show, Eq, Generic)
+
+instance Binary One
+instance Binary Shape
+instance Binary a => Binary (Tree a)
+instance Binary Age
+instance (Binary a, Binary b) => Binary (P a b)
+instance Binary Even
+instance Binary Odd
+instance Binary Seven
+
+check :: (Show a, Eq a, Binary a) => a -> IO ()
+check x = do
+  let e = encode x
+  print (L.unpack e)
+  print (decode e == x, decode (encode [x, x]) == [x, x], L.length (encode (Just x)))
+
+bad :: [Word8] -> Either String Shape
+bad bytes = case decodeOrFail (L.pack bytes) of
+  Left (rest, at, e) -> Left (show (L.unpack rest) ++ " " ++ show at ++ " " ++ e)
+  Right (_, _, x) -> Right x
+
+main :: IO ()
+main = do
+  check One
+  mapM_ check [Circle 1.5, Rect 3 (-4), Empty, Tag "ab" [True, False]]
+  check (foldr (\x t -> Node Leaf x t) Leaf [1 :: Int, 2, 3])
+  check (Node (Node Leaf 'x' Leaf) 'y' Leaf)
+  check (Age 300)
+  check (True :*+ 'c')
+  check (Both 'a' (2 :: Word8) ('b', 3))
+  check (E (O (E (O Z))))
+  mapM_ check [A1, A2, A3, A4, A5 'q', A6, A7 (2 ^ (70 :: Int))]
+  check (Map.fromList [(1 :: Int, Empty), (2, Circle 0)])
+  print (map bad [[2], [4], [255, 1], [], [1, 0]])
+--- output
+[]
+(True,True,1)
+[0,1,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,24,255,255,255,255,255,255,255,204]
+(True,True,27)
+[1,0,0,0,0,0,0,0,3,255,255,255,255,255,255,255,252]
+(True,True,18)
+[2]
+(True,True,2)
+[3,0,0,0,0,0,0,0,2,97,98,0,0,0,0,0,0,0,2,1,0]
+(True,True,22)
+[1,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,2,1,0,0,0,0,0,0,0,0,3,0]
+(True,True,32)
+[1,1,0,120,0,121,0]
+(True,True,8)
+[1,44]
+(True,True,3)
+[0,1,99]
+(True,True,4)
+[1,97,2,98,3]
+(True,True,6)
+[1,1,0]
+(True,True,4)
+[0]
+(True,True,2)
+[1]
+(True,True,2)
+[2]
+(True,True,2)
+[3]
+(True,True,2)
+[4,113]
+(True,True,3)
+[5]
+(True,True,2)
+[6,1,1,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,64]
+(True,True,21)
+[0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,1,2,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+(True,True,40)
+[Right Empty,Left "[] 1 Unknown encoding for constructor",Left "[1] 1 Unknown encoding for constructor",Left "[] 0 not enough bytes",Left "[0] 1 not enough bytes"]
+
+=== binary names
+{-# LANGUAGE DeriveGeneric #-}
+import Data.Binary
+import Data.Binary.Get (runGet)
+import Data.Binary.Put (runPut)
+import qualified Data.ByteString.Lazy as L
+import GHC.Generics
+
+data T = A Int | B Bool Char | C deriving (Show, Generic)
+data U = UA Int | UB Bool Char | UC deriving (Show, Generic)
+data Half = Half Word8 Word8 deriving (Show, Generic)
+data Void1 deriving Generic
+
+instance Binary T
+instance Binary U where { put = gput . from ; get = to <$> gget }
+instance Binary Half where put (Half a b) = putWord8 b <> putWord8 a
+instance Binary Void1
+
+generic :: (Generic a, GBinaryPut (Rep a)) => a -> L.ByteString
+generic = runPut . gput . from
+
+main :: IO ()
+main = do
+  print (map encode [A 1, B True 'z', C] == map encode [UA 1, UB True 'z', UC])
+  print (decode (encode (B True 'z')) :: U)
+  print (encode (Half 1 2), decode (encode (Half 1 2)) :: Half)
+  print (generic (Half 1 2), generic (A 7))
+  print (to (runGet gget (L.pack [5, 6])) :: Half)
+--- output
+True
+UB True 'z'
+("\STX\SOH",Half 2 1)
+("\SOH\STX","\NUL\NUL\NUL\NUL\NUL\NUL\NUL\NUL\a")
+Half 5 6
+
+=== binary two bytes for the constructor
+{-# LANGUAGE DeriveGeneric #-}
+import Data.Binary
+import Data.Int (Int64)
+import qualified Data.ByteString.Lazy as L
+import GHC.Generics (Generic)
+data Big = K0
+  | K1
+  | K2
+  | K3
+  | K4
+  | K5
+  | K6
+  | K7
+  | K8
+  | K9
+  | K10
+  | K11
+  | K12
+  | K13
+  | K14
+  | K15
+  | K16
+  | K17
+  | K18
+  | K19
+  | K20
+  | K21
+  | K22
+  | K23
+  | K24
+  | K25
+  | K26
+  | K27
+  | K28
+  | K29
+  | K30
+  | K31
+  | K32
+  | K33
+  | K34
+  | K35
+  | K36
+  | K37
+  | K38
+  | K39
+  | K40
+  | K41
+  | K42
+  | K43
+  | K44
+  | K45
+  | K46
+  | K47
+  | K48
+  | K49
+  | K50
+  | K51
+  | K52
+  | K53
+  | K54
+  | K55
+  | K56
+  | K57
+  | K58
+  | K59
+  | K60
+  | K61
+  | K62
+  | K63
+  | K64
+  | K65
+  | K66
+  | K67
+  | K68
+  | K69
+  | K70
+  | K71
+  | K72
+  | K73
+  | K74
+  | K75
+  | K76
+  | K77
+  | K78
+  | K79
+  | K80
+  | K81
+  | K82
+  | K83
+  | K84
+  | K85
+  | K86
+  | K87
+  | K88
+  | K89
+  | K90
+  | K91
+  | K92
+  | K93
+  | K94
+  | K95
+  | K96
+  | K97
+  | K98
+  | K99
+  | K100
+  | K101
+  | K102
+  | K103
+  | K104
+  | K105
+  | K106
+  | K107
+  | K108
+  | K109
+  | K110
+  | K111
+  | K112
+  | K113
+  | K114
+  | K115
+  | K116
+  | K117
+  | K118
+  | K119
+  | K120
+  | K121
+  | K122
+  | K123
+  | K124
+  | K125
+  | K126
+  | K127
+  | K128
+  | K129
+  | K130
+  | K131
+  | K132
+  | K133
+  | K134
+  | K135
+  | K136
+  | K137
+  | K138
+  | K139
+  | K140
+  | K141
+  | K142
+  | K143
+  | K144
+  | K145
+  | K146
+  | K147
+  | K148
+  | K149
+  | K150
+  | K151
+  | K152
+  | K153
+  | K154
+  | K155
+  | K156
+  | K157
+  | K158
+  | K159
+  | K160
+  | K161
+  | K162
+  | K163
+  | K164
+  | K165
+  | K166
+  | K167
+  | K168
+  | K169
+  | K170
+  | K171
+  | K172
+  | K173
+  | K174
+  | K175
+  | K176
+  | K177
+  | K178
+  | K179
+  | K180
+  | K181
+  | K182
+  | K183
+  | K184
+  | K185
+  | K186
+  | K187
+  | K188
+  | K189
+  | K190
+  | K191
+  | K192
+  | K193
+  | K194
+  | K195
+  | K196
+  | K197
+  | K198
+  | K199
+  | K200
+  | K201
+  | K202
+  | K203
+  | K204
+  | K205
+  | K206
+  | K207
+  | K208
+  | K209
+  | K210
+  | K211
+  | K212
+  | K213
+  | K214
+  | K215
+  | K216
+  | K217
+  | K218
+  | K219
+  | K220
+  | K221
+  | K222
+  | K223
+  | K224
+  | K225
+  | K226
+  | K227
+  | K228
+  | K229
+  | K230
+  | K231
+  | K232
+  | K233
+  | K234
+  | K235
+  | K236
+  | K237
+  | K238
+  | K239
+  | K240
+  | K241
+  | K242
+  | K243
+  | K244
+  | K245
+  | K246
+  | K247
+  | K248
+  | K249
+  | K250
+  | K251
+  | K252
+  | K253
+  | K254
+  | K255
+  | K256
+  | Last Word8 deriving (Show, Generic)
+instance Binary Big
+main :: IO ()
+main = do
+  print (map (L.unpack . encode) [K0, K1, K128, K255, K256, Last 9])
+  print (map (decode . encode) [K0, K1, K128, K255, K256, Last 9] :: [Big])
+  print (either (\(_, n, e) -> (n, e)) (const (0, "")) (decodeOrFail (L.pack [1, 2]) :: Either (L.ByteString, Int64, String) (L.ByteString, Int64, Big)))
+--- output
+[[0,0],[0,1],[0,128],[0,255],[1,0],[1,1,9]]
+[K0,K1,K128,K255,K256,Last 9]
+(2,"Unknown encoding for constructor")
+
+=== binary Generic from another module
+module Main where
+import Data.Binary
+import qualified Data.ByteString.Lazy as L
+import T
+instance Binary T
+main :: IO ()
+main = print (L.unpack (encode (T 'a' [()])), decode (encode (T 'b' [])) :: T)
+--- file T.hs
+{-# LANGUAGE DeriveGeneric #-}
+module T where
+import GHC.Generics (Generic)
+data T = T Char [()] deriving (Show, Generic)
+--- output
+([97,0,0,0,0,0,0,0,1],T 'b' [])
+
+=== binary without Generic
+import Data.Binary
+data T = T
+instance Binary T
+main :: IO ()
+main = print (encode T)
+--- error
+3:10: no instance for 'Generic T' (needed by the default definition of 'put'); import GHC.Generics and add 'deriving Generic' to the type
+
+=== binary without deriving
+import Data.Binary
+import GHC.Generics (Generic)
+data T = T
+data U = U deriving Generic
+instance Binary U
+instance Binary T
+main :: IO ()
+main = print (encode T)
+--- error
+6:10: no instance for 'GHC.Generics.Generic T' (needed by the default definition of 'put')
+
+=== binary field without an instance
+{-# LANGUAGE DeriveGeneric #-}
+import Data.Binary
+import GHC.Generics (Generic)
+data F = F
+data T = T Int F deriving Generic
+instance Binary T
+main :: IO ()
+main = print (encode (T 1 F))
+--- error
+6:10: no instance for 'Data.Binary.Class.Binary F' (needed by the default definition of 'put')

@@ -52,6 +52,7 @@ fn adr0207_a2_names_have_the_types_of_ghc() {
     compile(include_str!("fixtures/binary/names.hs")).expect("the names have the types");
 }
 
+/// Without `Generic` for the type (ADR 0210).
 #[test]
 fn adr0207_i6_missing_methods_are_errors() {
     for (methods, missing) in [("", "put"), (" where { put _ = return () }", "get")] {
@@ -60,7 +61,10 @@ fn adr0207_i6_missing_methods_are_errors() {
              main :: IO ()\nmain = print (encode A)\n"
         ))
         .expect_err("a method is missing");
-        assert!(error.contains(missing), "{missing}: {error}");
+        let expected = format!(
+            "no instance for 'Generic T' (needed by the default definition of '{missing}')"
+        );
+        assert!(error.contains(&expected), "{error}");
     }
 }
 

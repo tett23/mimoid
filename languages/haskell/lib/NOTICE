@@ -450,11 +450,14 @@ binary 0.8.9.3
 
 https://hackage.haskell.org/package/binary-0.8.9.3
 
-Data/Binary.hs and the modules in Data/Binary/ are made from those of the package with the same
-names. scripts/import-binary.sh makes them. It runs the preprocessor as a compiler other than
-GHC, leaves out the comments, and applies scripts/binary.patch, which leaves out Generic, the
-instances for the internal types of GHC and the functions that read memory directly
-(docs/adr/0207-add-haskell-data-binary.md).
+Data/Binary/Tree.hs holds the instance of Data.Tree, copied from Data/Binary/Class.hs of the
+package. Data/Binary.hs and the other modules in Data/Binary/ are made from those of the package
+with the same names. scripts/import-binary.sh makes them. It runs the preprocessor as a compiler other than
+GHC, leaves out the comments, and applies scripts/binary.patch, which leaves out the instances
+for the internal types of GHC and the functions that read memory directly, and keeps the
+defaults that use Generic only for the programs that load GHC.Generics
+(docs/adr/0207-add-haskell-data-binary.md,
+docs/adr/0210-add-functional-dependencies-and-default-signatures.md).
 
 License of binary:
 

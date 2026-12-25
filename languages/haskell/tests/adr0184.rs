@@ -106,6 +106,15 @@ fn adr0184_i1_values_round_trip() {
     VALUES.assert_like_ghc([(0, 27)]);
 }
 
+/// The program calls C, has an instance of `Binary` through `Generic` and uses `STM`, and each of
+/// these changes the text of another library module.
+#[test]
+fn adr0184_i1_program_with_other_library_forms() {
+    let out = run("Forms", &[]);
+    assert_eq!(text(&out.stderr), "");
+    assert_eq!(text(&out.stdout), include_str!("ffi/Forms.out"));
+}
+
 #[test]
 fn adr0184_i2_io_calls_happen_in_order() {
     CALLS.assert_like_ghc([(0, 1)]);

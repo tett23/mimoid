@@ -887,7 +887,7 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 
 構文解析を省くため、標準のライブラリの構文木も、前もって作ってソースの隣に置き、バイナリに埋め込む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md)）。
 木は、CPP を通した後の文を構文解析したままの形で作る。構文の形を揃える処理（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）と、インスタンスを導く処理は、木を読んだ後に行う。
-`lib/M.hs` の木は `lib/M.cst` で、`MIMOID_FFI` を定義すると文が変わるモジュールは、そのときの木の `lib/M.ffi.cst` も持つ。
+`lib/M.hs` の木は `lib/M.cst` で、`MIMOID_FFI` を定義すると文が変わるモジュールは、そのときの木の `lib/M.ffi.cst` も持つ。同じく、`GHC.Generics` を読み込むプログラムのための `MIMOID_GHC_GENERICS` では `lib/M.generics.cst` を、`STM` を使うプログラムのための `MIMOID_STM` では `lib/M.stm.cst` を持つ。一つのプログラムが二つ以上の名前を定義してもよい。二つの名前で文が変わるモジュールは無いので、そのときも、一つの名前の木を読む。
 標準のライブラリは、対象の機種によって値が変わる CPP の名前を使わない。
 木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
 `languages/haskell/lib/`、文法、libpeghs の版のどれかを変えたら、`languages/haskell` で `cargo run --example gen_base_trees` を動かして木を作り直す。
@@ -1216,11 +1216,11 @@ binary 0.8.9.3 の `Data.Binary` と、その `Get`、`Put`、`Builder` のモ�
 `Get` の結果、読んだ位置、失敗の文面と、`Put` が作るバイト列は、GHC 9.10.3 の binary と同じである。
 塊の区切りは、同じとは限らない。
 
-`Binary` のインスタンスには、`put` と `get` の両方を書く。
-GHC と違って、`deriving Generic` をした型の、中身の無い `instance Binary T` は、誤りになる。
-代わりに、`put` で欄を順に書き、`get` で同じ順に読む。
-`Data.Binary.Generic` は無い。
+`Binary` の `put` と `get` には、GHC と同じく、`Generic` を使う既定の定義がある（[ADR 0210](adr/0210-add-functional-dependencies-and-default-signatures.md)）。
+型に `deriving Generic` があれば、中身の無い `instance Binary T` も、GHC と同じバイト列を書く。
 `Data.Tree` の `Tree` のインスタンスは `Data.Binary.Tree` にあり、`Data.Tree` も読み込むプログラムだけが読み込む。
+既定の定義と、それが使う `Data.Binary.Generic` は、プログラムのどれかのモジュールが `GHC.Generics` を読み込むときだけ読む。
+`GHC.Generics` を読み込まないプログラムで `put` か `get` を省くと、`no instance for 'Generic T' (needed by the default definition of 'put')` の誤りになる。
 
 次のものも無い。
 
@@ -1432,7 +1432,7 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 従属を持つクラスのインスタンスは、宣言の所で次の二つを調べる。
 
 - 左の引数を同じ型にでき、そのとき右の引数を同じ型にできないインスタンスが見えていれば、`functional dependency 'a -> b' of class 'Main.C' conflicts between instances` のエラーになる。見えるのは、同じモジュールと、直接か間接に import したモジュールのインスタンスである。import したものどうしは比べない。
-- 右の引数の型変数が左の引数から決まらなければ、`instance 'Main.C [a] b' does not determine 'b'` のエラーになる。`UndecidableInstances` があれば、インスタンスの文脈の従属をたどって決まるものも認める。
+- 右の引数の型変数が左の引数から決まらなければ、`instance 'Main.C [a] b' does not determine 'b'` のエラーになる。`UndecidableInstances` があるときと、`newtype` による導出で作ったインスタンスでは、インスタンスの文脈の従属をたどって決まるものも認める。
 
 クラスの宣言には、メソッドの既定の本体の型を `default p :: Show a => a -> String` のように書ける（[ADR 0210](adr/0210-add-functional-dependencies-and-default-signatures.md)）。
 注釈の型は、文脈を除けば、型変数の名前のほかはメソッドの型と同じでなければならない。注釈には既定の本体が要る。
