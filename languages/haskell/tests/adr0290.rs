@@ -18,7 +18,7 @@ const CASES: &[(&str, &str)] = &[
     ),
     (
         "module B where\ndata D = D deriving Data\nb = 1 :: Int\n",
-        "B.hs: deriving Data for 'D'",
+        "B.hs: deriving Data is not supported (ADR 0221)",
     ),
     // The order of the modules.
     (
