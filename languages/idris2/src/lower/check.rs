@@ -15,8 +15,8 @@ use super::tables::{
     simple_name, tuple_ty, ty_to_constraint,
 };
 use super::{
-    ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs, split_op_expr_base,
-    split_qualified,
+    ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs, negated,
+    negative_literal, split_negation, split_op_expr_base, split_qualified,
 };
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -2174,6 +2174,7 @@ impl LowerCtx {
     fn tc_pat_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, expected: &Ty, env: &mut Env) {
         match tree {
             OpTree::Atom(n) => self.tc_pat(tc, n, expected, env),
+            OpTree::Negate { operand, .. } => self.tc_pat_op_tree(tc, operand, expected, env),
             OpTree::BinOp {
                 op,
                 op_node,
@@ -2285,10 +2286,10 @@ impl LowerCtx {
                 }
             }
             "AppExpr" => {
-                if node.child_rule("IOperator").is_some()
-                    && let Some(e) = node.child_rule("Expr")
+                if let Some(tree) =
+                    negated(node).and_then(|n| split_negation(node, n, &self.fixities))
                 {
-                    return self.tc_pat(tc, e, expected, env);
+                    return self.tc_pat_op_tree(tc, &tree, expected, env);
                 }
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return bind_all(node, env);
@@ -2404,9 +2405,11 @@ impl LowerCtx {
                     return;
                 }
                 if let Some(be) = node.child_rule("BracketedExpr") {
-                    if let Some(e) = be.child_rule("Expr") {
-                        // `(-1)`
-                        return self.tc_pat(tc, e, expected, env);
+                    // `(-1)`
+                    if let Some(tree) =
+                        negated(be).and_then(|n| split_negation(be, n, &self.fixities))
+                    {
+                        return self.tc_pat_op_tree(tc, &tree, expected, env);
                     }
                     let mut items: Vec<&CstNode> = be.child_rules("TypeExpr");
                     if let Some(net) = be
@@ -2778,6 +2781,7 @@ impl LowerCtx {
     fn tc_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, env: &Env) -> Result<Ty, String> {
         match tree {
             OpTree::Atom(n) => self.tc_infer(tc, n, env),
+            OpTree::Negate { op, operand, .. } => self.tc_negation(tc, op, operand, env),
             OpTree::BinOp {
                 op,
                 op_node,
@@ -2830,10 +2834,8 @@ impl LowerCtx {
             }
             return Ok(res);
         }
-        if let Some(op) = ae.child_rule("IOperator")
-            && let Some(e) = ae.child_rule("Expr")
-        {
-            return self.tc_negation(tc, op, e, env);
+        if let Some(tree) = negated(ae).and_then(|n| split_negation(ae, n, &self.fixities)) {
+            return self.tc_op_tree(tc, &tree, env);
         }
         let Some(se) = ae.child_rule("SimpleExpr") else {
             return Ok(Ty::Undetermined);
@@ -3074,16 +3076,16 @@ impl LowerCtx {
         self.tc_apply_rest(tc, hty, &vals, env)
     }
 
-    /// `- e`, where `op` is the minus sign: `negate e`, or a negative literal.
+    /// `- operand`, where `op` is the minus sign: `negate operand`, or a negative literal.
     fn tc_negation(
         &mut self,
         tc: &mut Tc,
         op: &CstNode,
-        e: &CstNode,
+        operand: &OpTree<'_>,
         env: &Env,
     ) -> Result<Ty, String> {
-        let ty = self.tc_infer(tc, e, env)?;
-        if number::whole_literal(e).is_some() {
+        let ty = self.tc_op_tree(tc, operand, env)?;
+        if negative_literal(operand).is_some() {
             return Ok(ty);
         }
         tc.operands.push((key(op), ty.clone(), ty.clone()));
@@ -3310,16 +3312,16 @@ impl LowerCtx {
             return Ok(Ty::arrow(r, res));
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
+            // `(- e)` is a negation, not a section.
+            if let Some(tree) = negated(be).and_then(|n| split_negation(be, n, &self.fixities)) {
+                return self.tc_op_tree(tc, &tree, env);
+            }
             if let Some(e) = be.child_rule("Expr") {
                 let Some(op) = be.child_rule("IOperator") else {
                     self.tc_infer(tc, e, env)?;
                     return Ok(Ty::Undetermined);
                 };
                 let sym = op.collect_text().trim().to_owned();
-                // `(- e)` is a negation, not a section.
-                if sym == "-" {
-                    return self.tc_negation(tc, op, e, env);
-                }
                 let operand = self.tc_infer(tc, e, env)?;
                 let sym = sym.trim_matches('`').trim();
                 let l = tc.fresh();

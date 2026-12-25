@@ -1756,6 +1756,13 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         match tree {
             OpTree::Atom(n) => self.lower_cst_node(n, env, scope),
+            OpTree::Negate { op, operand, .. } => {
+                if let Some(c) = negative_literal(operand) {
+                    return self.lower_constant(c, true);
+                }
+                let x = self.lower_op_tree(operand, env, scope)?;
+                self.lower_sign(op, "negate", x)
+            }
             OpTree::BinOp {
                 op,
                 op_node,
@@ -1990,11 +1997,8 @@ impl LowerCtx {
         if let Some(ife) = ae.child_rule("If") {
             return self.lower_if(ife, env, scope);
         }
-        if let Some(iop) = ae.child_rule("IOperator")
-            && let Some(e) = ae.child_rule("Expr")
-            && iop.collect_text().trim() == "-"
-        {
-            return self.lower_negation(iop, e, env, scope);
+        if let Some(tree) = negated(ae).and_then(|n| split_negation(ae, n, &self.fixities)) {
+            return self.lower_op_tree(&tree, env, scope);
         }
         if let Some(le) = ae.child_rule("LazyExpr")
             && ["Lazy", "Inf"]
@@ -3665,15 +3669,15 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        // `(- e)` is a negation, not a section.
+        if let Some(tree) = negated(be).and_then(|n| split_negation(be, n, &self.fixities)) {
+            return self.lower_op_tree(&tree, env, scope);
+        }
         // Section `(+ rhs)`
         if let Some(iop) = be.child_rule("IOperator")
             && let Some(e) = be.child_rule("Expr")
         {
             let mut op = iop.collect_text().trim().to_owned();
-            // `(- e)` is a negation, not a section.
-            if op == "-" {
-                return self.lower_negation(iop, e, env, scope);
-            }
             if let Some(inner) = op.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
                 op = inner.trim().to_owned();
             }
@@ -3813,6 +3817,12 @@ impl LowerCtx {
     fn lower_pat_op_tree(&mut self, tree: &OpTree<'_>) -> Result<Pat, String> {
         match tree {
             OpTree::Atom(n) => self.lower_pat(n),
+            OpTree::Negate { node, operand, .. } => match operand.as_ref() {
+                OpTree::Atom(n) if let Some(c) = number::whole_constant(n) => {
+                    self.lower_constant_pat(c, true)
+                }
+                _ => Err(unsupported_pattern(node)),
+            },
             OpTree::BinOp {
                 op,
                 op_node,
@@ -3945,14 +3955,13 @@ impl LowerCtx {
 
     /// The pattern of a negative number, if `node` starts with an operator.
     fn lower_negative_pat(&mut self, node: &CstNode) -> Result<Option<Pat>, String> {
-        let (Some(op), Some(e)) = (node.child_rule("IOperator"), node.child_rule("Expr")) else {
+        if node.child_rule("IOperator").is_none() || node.child_rule("Expr").is_none() {
             return Ok(None);
-        };
-        match number::whole_constant(e) {
-            Some(c) if op.collect_text().trim() == "-" => {
-                self.lower_constant_pat(c, true).map(Some)
-            }
-            _ => Err(unsupported_pattern(node)),
+        }
+        let tree = negated(node).and_then(|n| split_negation(node, n, &self.fixities));
+        match tree {
+            Some(tree) => self.lower_pat_op_tree(&tree).map(Some),
+            None => Err(unsupported_pattern(node)),
         }
     }
 
@@ -4827,6 +4836,12 @@ fn extract_let_fn_head(lhs_e: &CstNode) -> Option<(String, Vec<String>)> {
 
 pub(super) enum OpTree<'n> {
     Atom(&'n CstNode),
+    /// `- operand`, where `op` is the minus sign. `node` is the form that starts with it.
+    Negate {
+        node: &'n CstNode,
+        op: &'n CstNode,
+        operand: Box<OpTree<'n>>,
+    },
     BinOp {
         op: String,
         op_node: &'n CstNode,
@@ -4835,20 +4850,62 @@ pub(super) enum OpTree<'n> {
     },
 }
 
-fn collect_op_tree_chain<'n>(
-    oeb: &'n CstNode,
-    atoms: &mut Vec<OpTree<'n>>,
-    ops: &mut Vec<(String, &'n CstNode)>,
-) -> Option<()> {
-    let ae = oeb.child_rule("AppExpr")?;
-    atoms.push(OpTree::Atom(ae));
-    if let Some(tail) = oeb.child_rule("OpTail") {
+/// The precedence of the minus sign before a value, as [`tables::op_fixity`] counts it.
+const NEGATION: u8 = 11;
+
+/// A value of an operator chain, with the minus signs before it as `(node, op)`.
+type SignedAtom<'n> = (Vec<(&'n CstNode, &'n CstNode)>, &'n CstNode);
+
+/// The parts of an operator chain. A sign stands before one value, so the grammar's `- (a + b)`
+/// of `- a + b` is taken apart here.
+#[derive(Default)]
+struct OpChain<'n> {
+    atoms: Vec<SignedAtom<'n>>,
+    ops: Vec<(String, &'n CstNode)>,
+}
+
+/// The minus sign that `node` starts with, and the expression after it.
+pub(super) fn negated(node: &CstNode) -> Option<(&CstNode, &CstNode)> {
+    let op = node.child_rule("IOperator")?;
+    (op.collect_text().trim() == "-")
+        .then(|| Some((op, node.child_rule("Expr")?)))
+        .flatten()
+}
+
+impl<'n> OpChain<'n> {
+    fn push_expr(
+        &mut self,
+        mut signs: Vec<(&'n CstNode, &'n CstNode)>,
+        e: &'n CstNode,
+    ) -> Option<()> {
+        let chain = e
+            .child_rule("OpExpr")
+            .and_then(|oe| oe.child_rule("OpExprBase"));
+        let Some(oeb) = chain else {
+            self.atoms.push((signs, e));
+            return Some(());
+        };
+        let ae = oeb.child_rule("AppExpr")?;
+        match negated(ae) {
+            Some((op, inner)) => {
+                signs.push((ae, op));
+                self.push_expr(signs, inner)?;
+            }
+            None => self.atoms.push((signs, ae)),
+        }
+        self.push_tail(oeb)
+    }
+
+    fn push_tail(&mut self, oeb: &'n CstNode) -> Option<()> {
+        let Some(tail) = oeb.child_rule("OpTail") else {
+            return Some(());
+        };
         if let Some(next_oeb) = tail.child_rule("OpExprBase") {
-            ops.push(("=".to_owned(), tail));
-            collect_op_tree_chain(next_oeb, atoms, ops)?;
+            self.ops.push(("=".to_owned(), tail));
+            self.push_base(next_oeb)?;
         } else if let Some(te) = tail.child_rule("TypeExpr") {
-            ops.push(("$".to_owned(), tail));
-            atoms.push(OpTree::Atom(te));
+            self.ops.push(("$".to_owned(), tail));
+            self.atoms.push((Vec::new(), te));
         } else if let Some(iop) = tail.child_rule("IOperator")
             && let Some(e) = tail.child_rule("Expr")
         {
@@ -4856,70 +4913,102 @@ fn collect_op_tree_chain<'n>(
             if let Some(inner) = op.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
                 op = inner.trim().to_owned();
             }
-            ops.push((op, iop));
-            if let Some(inner_oeb) = e
-                .child_rule("OpExpr")
-                .and_then(|oe| oe.child_rule("OpExprBase"))
-            {
-                collect_op_tree_chain(inner_oeb, atoms, ops)?;
-            } else {
-                atoms.push(OpTree::Atom(e));
-            }
+            self.ops.push((op, iop));
+            self.push_expr(Vec::new(), e)?;
         }
+        Some(())
     }
-    Some(())
+
+    fn push_base(&mut self, oeb: &'n CstNode) -> Option<()> {
+        let ae = oeb.child_rule("AppExpr")?;
+        match negated(ae) {
+            Some((op, inner)) => self.push_expr(vec![(ae, op)], inner)?,
+            None => self.atoms.push((Vec::new(), ae)),
+        }
+        self.push_tail(oeb)
+    }
+
+    fn fold(self, fixities: &tables::FixityMap) -> OpTree<'n> {
+        let mut atoms = self.atoms.into_iter();
+        let first = atoms.next().expect("a chain has a value");
+        let mut folder = OpFolder {
+            ops: self.ops.into_iter().peekable(),
+            atoms,
+            fixities,
+        };
+        let lhs = folder.signed(first);
+        folder.infix(lhs, 1)
+    }
 }
 
-fn fold_op_tree_rec<'n>(
-    mut lhs: OpTree<'n>,
-    ops: &[(String, &'n CstNode)],
-    atoms: &mut Vec<Option<OpTree<'n>>>,
-    pos: &mut usize,
-    min_prec: u8,
-    fixities: &tables::FixityMap,
-) -> OpTree<'n> {
-    while *pos < ops.len() {
-        let (prec, right_assoc) = tables::op_fixity(fixities, &ops[*pos].0);
-        if prec < min_prec {
-            break;
+struct OpFolder<'n, 'f> {
+    ops: std::iter::Peekable<std::vec::IntoIter<(String, &'n CstNode)>>,
+    atoms: std::vec::IntoIter<SignedAtom<'n>>,
+    fixities: &'f tables::FixityMap,
+}
+
+impl<'n> OpFolder<'n, '_> {
+    /// `atom` with its signs, each of which takes the operators that bind tighter than it.
+    fn signed(&mut self, (signs, atom): SignedAtom<'n>) -> OpTree<'n> {
+        let mut tree = OpTree::Atom(atom);
+        for (node, op) in signs.into_iter().rev() {
+            let operand = self.infix(tree, NEGATION + 1);
+            tree = OpTree::Negate {
+                node,
+                op,
+                operand: Box::new(operand),
+            };
         }
-        let op_idx = *pos;
-        let (op, op_node) = (ops[op_idx].0.clone(), ops[op_idx].1);
-        *pos += 1;
-        let mut rhs = atoms[op_idx].take().unwrap();
-        let next_min = if right_assoc { prec } else { prec + 1 };
-        rhs = fold_op_tree_rec(rhs, ops, atoms, pos, next_min, fixities);
-        lhs = OpTree::BinOp {
-            op,
-            op_node,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-        };
+        tree
     }
-    lhs
+
+    fn infix(&mut self, mut lhs: OpTree<'n>, min_prec: u8) -> OpTree<'n> {
+        while let Some((op, _)) = self.ops.peek() {
+            let (prec, right_assoc) = tables::op_fixity(self.fixities, op);
+            if prec < min_prec {
+                break;
+            }
+            let (op, op_node) = self.ops.next().expect("peeked");
+            let atom = self.atoms.next().expect("a value follows an operator");
+            let rhs = self.signed(atom);
+            let rhs = self.infix(rhs, if right_assoc { prec } else { prec + 1 });
+            lhs = OpTree::BinOp {
+                op,
+                op_node,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        lhs
+    }
 }
 
 pub(super) fn split_op_expr_base<'n>(
     oeb: &'n CstNode,
     fixities: &tables::FixityMap,
 ) -> Option<OpTree<'n>> {
-    let mut atoms = Vec::new();
-    let mut ops = Vec::new();
-    collect_op_tree_chain(oeb, &mut atoms, &mut ops)?;
-    let first = atoms.remove(0);
-    if ops.is_empty() {
-        return Some(first);
+    let mut chain = OpChain::default();
+    chain.push_base(oeb)?;
+    Some(chain.fold(fixities))
+}
+
+/// The integer that is the whole of the operand of a minus sign.
+pub(super) fn negative_literal<'n>(operand: &OpTree<'n>) -> Option<&'n CstNode> {
+    match operand {
+        OpTree::Atom(n) => number::whole_literal(n),
+        _ => None,
     }
-    let mut opt_atoms: Vec<Option<OpTree<'n>>> = atoms.into_iter().map(Some).collect();
-    let mut pos = 0;
-    Some(fold_op_tree_rec(
-        first,
-        &ops,
-        &mut opt_atoms,
-        &mut pos,
-        1,
-        fixities,
-    ))
+}
+
+/// The chain of `node`, a form that starts with the minus sign `op` before `e`.
+pub(super) fn split_negation<'n>(
+    node: &'n CstNode,
+    (op, e): (&'n CstNode, &'n CstNode),
+    fixities: &tables::FixityMap,
+) -> Option<OpTree<'n>> {
+    let mut chain = OpChain::default();
+    chain.push_expr(vec![(node, op)], e)?;
+    Some(chain.fold(fixities))
 }
 
 pub(super) enum ClauseArg<'n> {
@@ -4947,9 +5036,18 @@ impl<'n> ClauseLhs<'n> {
     }
 }
 
-fn op_tree_to_clause_arg<'n>(tree: OpTree<'n>) -> ClauseArg<'n> {
-    match tree {
+fn op_tree_to_clause_arg<'n>(tree: OpTree<'n>) -> Option<ClauseArg<'n>> {
+    Some(match tree {
         OpTree::Atom(n) => ClauseArg::Node(n),
+        // The node also holds the operators after the operand.
+        OpTree::Negate { node, operand, .. } => match *operand {
+            OpTree::Atom(n)
+                if negated(node)?.1.collect_text().trim() == n.collect_text().trim() =>
+            {
+                ClauseArg::Node(node)
+            }
+            _ => return None,
+        },
         OpTree::BinOp {
             op,
             op_node,
@@ -4958,10 +5056,10 @@ fn op_tree_to_clause_arg<'n>(tree: OpTree<'n>) -> ClauseArg<'n> {
         } => ClauseArg::Infix {
             op,
             op_node,
-            lhs: Box::new(op_tree_to_clause_arg(*lhs)),
-            rhs: Box::new(op_tree_to_clause_arg(*rhs)),
+            lhs: Box::new(op_tree_to_clause_arg(*lhs)?),
+            rhs: Box::new(op_tree_to_clause_arg(*rhs)?),
         },
-    }
+    })
 }
 
 fn unwrap_bracketed_infix<'n>(
@@ -4990,7 +5088,11 @@ fn unwrap_bracketed_infix<'n>(
             let OpTree::BinOp { op, lhs, rhs, .. } = split_op_expr_base(oeb, fixities)? else {
                 return None;
             };
-            return Some((op, op_tree_to_clause_arg(*lhs), op_tree_to_clause_arg(*rhs)));
+            return Some((
+                op,
+                op_tree_to_clause_arg(*lhs)?,
+                op_tree_to_clause_arg(*rhs)?,
+            ));
         }
         let ae = oeb.child_rule("AppExpr")?;
         if !ae.child_rules("ArgExpr").is_empty() {
@@ -5015,12 +5117,12 @@ pub(super) fn extract_clause_lhs_from_ca<'n>(
         };
         if op == "$" {
             let mut cl = op_tree_to_clause_lhs(*lhs)?;
-            cl.args.push(op_tree_to_clause_arg(*rhs));
+            cl.args.push(op_tree_to_clause_arg(*rhs)?);
             return Some(cl);
         }
         return Some(ClauseLhs {
             head: op,
-            args: vec![op_tree_to_clause_arg(*lhs), op_tree_to_clause_arg(*rhs)],
+            args: vec![op_tree_to_clause_arg(*lhs)?, op_tree_to_clause_arg(*rhs)?],
         });
     }
     let ae = oeb.child_rule("AppExpr")?;
@@ -5054,13 +5156,14 @@ fn op_tree_to_clause_lhs<'n>(tree: OpTree<'n>) -> Option<ClauseLhs<'n>> {
     match tree {
         OpTree::BinOp { op, lhs, rhs, .. } if op == "$" => {
             let mut cl = op_tree_to_clause_lhs(*lhs)?;
-            cl.args.push(op_tree_to_clause_arg(*rhs));
+            cl.args.push(op_tree_to_clause_arg(*rhs)?);
             Some(cl)
         }
         OpTree::BinOp { op, lhs, rhs, .. } => Some(ClauseLhs {
             head: op,
-            args: vec![op_tree_to_clause_arg(*lhs), op_tree_to_clause_arg(*rhs)],
+            args: vec![op_tree_to_clause_arg(*lhs)?, op_tree_to_clause_arg(*rhs)?],
         }),
+        OpTree::Negate { .. } => None,
         OpTree::Atom(ae) => {
             let se = ae.child_rule("SimpleExpr")?;
             let mut args = Vec::new();

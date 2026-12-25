@@ -6,8 +6,7 @@
 
 use super::check::{Amount, NumberAs, Prim};
 use super::{
-    Binding, LowerCtx, TAG_TUPLE2, TypedExpr, find_token_kind, lower_idr_constant,
-    unsupported_pattern,
+    LowerCtx, TAG_TUPLE2, TypedExpr, find_token_kind, lower_idr_constant, unsupported_pattern,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::ast_kit::Pat;
@@ -18,7 +17,6 @@ use mimoid_lang_common::ir::{
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Dict;
 use mimoid_lang_common::{exact, read_number, width};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The interfaces of the arithmetic, a parent before the interfaces that need it.
 pub(super) const CLASSES: [&str; 5] = ["Num", "Neg", "Abs", "Fractional", "Integral"];
@@ -256,21 +254,6 @@ impl LowerCtx {
             is_float: ty == Prim::Double,
             is_str: false,
         })
-    }
-
-    /// `- e`, where `op` is the minus sign.
-    pub(super) fn lower_negation(
-        &mut self,
-        op: &CstNode,
-        e: &CstNode,
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<TypedExpr, String> {
-        if let Some(c) = whole_literal(e) {
-            return self.lower_constant(c, true);
-        }
-        let x = self.lower_expr(e, env, scope)?;
-        self.lower_sign(op, "negate", x)
     }
 
     /// The constant `c`, negative when `neg`.
