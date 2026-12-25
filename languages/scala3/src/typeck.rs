@@ -10,6 +10,9 @@ pub const GIVEN_META_PREFIX: &str = "%given:";
 pub const EXT_META_PREFIX: &str = "%ext:";
 pub const SIG_META_PREFIX: &str = "%sig:";
 
+/// The separator in the hidden names of the interfaces. A type can have `|` in its name.
+const SEP: char = '\u{1f}';
+
 const MAX_IMPLICIT_DEPTH: usize = 16;
 
 #[derive(Debug, Clone)]
@@ -38,7 +41,7 @@ impl ImplicitCandidate {
         let tps = self.type_params.join(",");
         let ctx: Vec<String> = self.context.iter().map(Ty::encode).collect();
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}",
             self.symbol,
             self.module_path.0.join("."),
             self.name,
@@ -51,7 +54,7 @@ impl ImplicitCandidate {
     }
 
     pub fn decode(s: &str) -> Option<Self> {
-        let p: Vec<&str> = s.split('|').collect();
+        let p: Vec<&str> = s.split(SEP).collect();
         if p.len() < 8 {
             return None;
         }
@@ -108,7 +111,7 @@ impl ExtensionCandidate {
         let trail: Vec<String> = self.trailing_implicits.iter().map(Ty::encode).collect();
         let vals: Vec<String> = self.value_params.iter().map(Ty::encode).collect();
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}",
             self.method_name,
             self.target_symbol,
             self.module_path.0.join("."),
@@ -123,7 +126,7 @@ impl ExtensionCandidate {
     }
 
     pub fn decode(s: &str) -> Option<Self> {
-        let p: Vec<&str> = s.split('|').collect();
+        let p: Vec<&str> = s.split(SEP).collect();
         if p.len() < 10 {
             return None;
         }
@@ -175,7 +178,7 @@ impl DefSigMeta {
         let ep: Vec<String> = self.explicit_params.iter().map(Ty::encode).collect();
         let ip: Vec<String> = self.implicit_params.iter().map(Ty::encode).collect();
         format!(
-            "{}|{}|{}|{}|{}",
+            "{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}",
             self.symbol,
             self.type_params.join(","),
             ep.join(","),
@@ -185,7 +188,7 @@ impl DefSigMeta {
     }
 
     pub fn decode(s: &str) -> Option<Self> {
-        let p: Vec<&str> = s.split('|').collect();
+        let p: Vec<&str> = s.split(SEP).collect();
         if p.len() < 5 {
             return None;
         }

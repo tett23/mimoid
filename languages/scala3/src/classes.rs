@@ -1,12 +1,13 @@
 //! Class, trait, enum, and top-level `val`/`var`/`lazy val` metadata & runtime wiring (ADR 0070).
 
-use crate::double_text::DOUBLE_TEXT;
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendHandler, HandlerKind, PrimOp};
 use mimoid_lang_common::ir::{
     app, case_expr, clean_sym, ctor_hash, handle_expr, let_in, make_con, perform, prim,
     resume_expr, unit, var,
 };
-use mimoid_lang_common::names::{ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol};
+use mimoid_lang_common::names::{
+    ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol, symbol_name,
+};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -344,16 +345,19 @@ pub fn env_val_metas(env: &NameEnv) -> BTreeMap<String, (ScalaValKind, bool, boo
 }
 
 pub fn parent_constr_apps(node: &CstNode) -> Vec<(&CstNode, Vec<String>)> {
-    let Some(tmpl) = node.child_rule("Template") else {
+    // `new A(1) with B { … }` has its parents without a template.
+    let parents = if node.kind == "NewBody" {
+        Some(node)
+    } else {
+        node.child_rule("Template")
+            .and_then(|t| t.child_rule("InheritClauses"))
+            .and_then(|i| i.child_rule("ConstrApps"))
+    };
+    let Some(parents) = parents else {
         return Vec::new();
     };
-    let Some(inh) = tmpl.child_rule("InheritClauses") else {
-        return Vec::new();
-    };
-    let Some(cas) = inh.child_rule("ConstrApps") else {
-        return Vec::new();
-    };
-    cas.child_rules("ConstrApp")
+    parents
+        .child_rules("ConstrApp")
         .into_iter()
         .filter_map(|ca| {
             let st1 = ca.child_rule("SimpleType1")?;
@@ -412,7 +416,7 @@ pub fn resolve_parent(
         let imported = parts.len() == 1
             && metas
                 .keys()
-                .any(|k| *k != class && k.rsplit("__").next() == Some(parts[0].as_str()));
+                .any(|k| *k != class && symbol_name(k) == parts[0]);
         (!imported).then_some(class)
     })
 }
@@ -424,7 +428,7 @@ pub fn library_exception(
     metas: &BTreeMap<String, ScalaClassMeta>,
 ) -> Option<String> {
     let (name, package) = parts.split_last()?;
-    let class = format!("scala__{name}");
+    let class = qualified_symbol(&ModulePath::from_dotted("scala"), name);
     let named = package.is_empty() || package.join(".") == jvm_package(name);
     (named && is_throwable(&class, metas)).then_some(class)
 }
@@ -622,9 +626,7 @@ pub fn finish_program(
     for f in mods.iter().flat_map(|m| &m.funcs) {
         collect_expr_refs(&f.body, &mut refs);
     }
-    if refs.contains(DOUBLE_TEXT) {
-        mods.push(crate::double_text::module());
-    }
+    mods.extend(crate::runtime::module(&refs));
     let full_env = crate::stdlib::merge_env(env);
     let val_metas = env_val_metas(&full_env);
     let class_metas = env_class_metas(&full_env);
