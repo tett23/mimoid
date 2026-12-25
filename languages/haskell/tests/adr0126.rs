@@ -99,7 +99,7 @@ fn adr0126_i1_i4_static_text_literal_utf8() {
     let src = r#"{-# LANGUAGE OverloadedStrings #-}
 module Main where
 
-import qualified Data.ByteString.Internal as BI
+import qualified Data.ByteString as BS
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 
@@ -120,11 +120,11 @@ tEmoji = "あいう😀"
 
 main :: IO ()
 main = do
-  print (BI.toBytes (TE.encodeUtf8 tEmpty))
-  print (BI.toBytes (TE.encodeUtf8 tAscii))
-  print (BI.toBytes (TE.encodeUtf8 tAsciiAgain))
-  print (BI.toBytes (TE.encodeUtf8 tUnicode))
-  print (BI.toBytes (TE.encodeUtf8 tEmoji))
+  print (BS.unpack (TE.encodeUtf8 tEmpty))
+  print (BS.unpack (TE.encodeUtf8 tAscii))
+  print (BS.unpack (TE.encodeUtf8 tAsciiAgain))
+  print (BS.unpack (TE.encodeUtf8 tUnicode))
+  print (BS.unpack (TE.encodeUtf8 tEmoji))
 "#;
     let core =
         compile_source(Path::new("Main.hs"), src, false).expect("compile_source should succeed");
@@ -193,6 +193,7 @@ main = do
 fn adr0126_i2_copy_bytes_boundaries() {
     let src = r#"module Main where
 
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Internal as BI
 import Data.Word (Word8)
 import Foreign.Marshal.Utils (copyBytes)
@@ -205,25 +206,25 @@ copy d at (BI.BS (ForeignPtr p _) _) from n = copyBytes (d `plusPtr` at) (Ptr p 
 
 main :: IO ()
 main = do
-  let src = BI.fromBytes [10, 20, 30, 40, 50]
+  let src = BS.pack [10, 20, 30, 40, 50]
       dstZero = BI.unsafeCreate 5 (\d -> do
-        copy d 0 (BI.fromBytes [1, 2, 3, 4, 5]) 0 5
+        copy d 0 (BS.pack [1, 2, 3, 4, 5]) 0 5
         copy d 2 src 1 0)
-      dstFull = BI.unsafeCreate (BI.length src) (\d -> copy d 0 src 0 (BI.length src))
+      dstFull = BI.unsafeCreate (BS.length src) (\d -> copy d 0 src 0 (BS.length src))
       dstSlice = BI.unsafeCreate 6 (\d -> do
-        copy d 0 (BI.fromBytes [9, 9, 9, 9, 9, 9]) 0 6
+        copy d 0 (BS.pack [9, 9, 9, 9, 9, 9]) 0 6
         copy d 1 src 2 3)
       dstFwdOverlap = BI.unsafeCreate 6 (\d -> do
-        copy d 0 (BI.fromBytes [1, 2, 3, 4, 5, 6]) 0 6
+        copy d 0 (BS.pack [1, 2, 3, 4, 5, 6]) 0 6
         copyBytes d (d `plusPtr` 2) 4)
       dstBwdOverlap = BI.unsafeCreate 6 (\d -> do
-        copy d 0 (BI.fromBytes [1, 2, 3, 4, 5, 6]) 0 6
+        copy d 0 (BS.pack [1, 2, 3, 4, 5, 6]) 0 6
         copyBytes (d `plusPtr` 2) d 4)
-  print (BI.toBytes dstZero)
-  print (BI.toBytes dstFull)
-  print (BI.toBytes dstSlice)
-  print (BI.toBytes dstFwdOverlap)
-  print (BI.toBytes dstBwdOverlap)
+  print (BS.unpack dstZero)
+  print (BS.unpack dstFull)
+  print (BS.unpack dstSlice)
+  print (BS.unpack dstFwdOverlap)
+  print (BS.unpack dstBwdOverlap)
 "#;
     let core =
         compile_source(Path::new("Main.hs"), src, false).expect("compile_source should succeed");
@@ -243,7 +244,8 @@ fn adr0126_i3_builder_cbor_primitives() {
 module Main where
 
 import qualified Data.ByteString.Builder as B
-import qualified Data.ByteString.Internal as BI
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Unsafe as BU
 import qualified Data.ByteString.Lazy as L
 import Data.Text ()
 import qualified Data.Text.Encoding as TE
@@ -256,17 +258,17 @@ main = do
         <> B.word16BE 0x1234
         <> B.word32BE 0x89ABCDEF
         <> B.word64BE 0x0102030405060708
-        <> B.byteString (BI.fromBytes [])
+        <> B.byteString (BS.pack [])
         <> mempty
       -- Deep left-nested and right-nested trees that also exceed initial 256-byte capacity
       deepLeft = foldl' (\acc i -> acc <> B.word32BE (0x10000000 + i)) mempty [0..99]
       deepRight = foldr (\i acc -> B.word16BE (0x2000 + i) <> acc) mempty [0..199]
       bsLeft = L.toStrict (B.toLazyByteString deepLeft)
       bsRight = L.toStrict (B.toLazyByteString deepRight)
-  print (BI.toBytes (L.toStrict (B.toLazyByteString b1)))
-  print (BI.toBytes (L.toStrict (B.toLazyByteString b2)))
-  print [BI.length bsLeft, BI.unsafeIndex bsLeft 0, BI.unsafeIndex bsLeft 3, BI.unsafeIndex bsLeft 399]
-  print [BI.length bsRight, BI.unsafeIndex bsRight 0, BI.unsafeIndex bsRight 1, BI.unsafeIndex bsRight 399]
+  print (BS.unpack (L.toStrict (B.toLazyByteString b1)))
+  print (BS.unpack (L.toStrict (B.toLazyByteString b2)))
+  print (BS.length bsLeft : map (fromIntegral . BU.unsafeIndex bsLeft) [0, 3, 399])
+  print (BS.length bsRight : map (fromIntegral . BU.unsafeIndex bsRight) [0, 1, 399])
 "#;
     let core =
         compile_source(Path::new("Main.hs"), src, false).expect("compile_source should succeed");

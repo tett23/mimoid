@@ -64,7 +64,8 @@ import Data.Graph (SCC (..), flattenSCCs, stronglyConnComp)
 import qualified Data.Map as M
 import Data.Array (Array, bounds, elems, listArray, (!))
 import qualified Data.Array as A
-import Data.Array.Byte (ByteArray, byteArrayFromList, indexByteArray, sizeofByteArray)
+import Data.Array.Byte (ByteArray)
+import qualified GHC.IsList as L
 
 describeSCC :: SCC Int -> String
 describeSCC (AcyclicSCC v) = "A:" ++ show v
@@ -104,12 +105,12 @@ main = do
   print (bounds a1)
   print (a1 A.! 0)
 
-  let ba0 = byteArrayFromList []
-  let ba1 = byteArrayFromList [65, 66]
-  print (sizeofByteArray ba0)
-  print (sizeofByteArray ba1)
-  print (indexByteArray ba1 0)
-  print (indexByteArray ba1 1)
+  let ba0 = L.fromList [] :: ByteArray
+  let ba1 = L.fromList [65, 66] :: ByteArray
+  print (length (L.toList ba0))
+  print (length (L.toList ba1))
+  print (L.toList ba1 !! 0)
+  print (L.toList ba1 !! 1)
 "#;
     let mods = compile_hs(src);
     assert_e2e_wasm_and_native(

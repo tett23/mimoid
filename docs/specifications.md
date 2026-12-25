@@ -604,6 +604,8 @@ GHC は関数の引数の中の関数の引数（`(a -> Int) -> Int`）に現れ
 名前は型の検査で解決し、解決できない名前はコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 名前は、局所の束縛、そのモジュールの最上位の定義、取り込んだモジュールの公開の名前の順に探す。
 どれにも見つからない名前は、関数の呼び出し、値としての参照、演算子、バッククォートの中置のいずれで使っても `unknown function '<名前>'` のエラーになる。
+利用者のモジュールから見える基本ライブラリの名前は、GHC 9.10.3 の同じモジュールの公開の名前だけである（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
+ほかの名前は基本ライブラリのモジュールだけに見え、`Prelude` では `Prelude.hs` の公開の一覧が、ほかのモジュールでは `infer/exports.rs` の `library_only` が分ける。
 `M.noSuchFn` のような修飾した名前も同じ扱いで、別名 `M` が指すモジュールに公開の名前が無ければエラーになる。
 エラーのとき、`mimoid-hs` は 1 で終わり、実行ファイルも MCOR も書かない。
 
@@ -1708,7 +1710,7 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
 構築子で作った値は、バックエンドの欄の再利用（`DropReuse`）の対象から外す。バックエンドの参照の数は、サンクと変数で共有した値を数えないため、再利用すると共有した値を書き換える。
 例外の型、クラス、投げる関数は、モジュール `GHC.Internal.Exception` にある（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
-どのプログラムもこのモジュールを読み、`Control.Exception`、`System.IO.Error`、`System.Exit`、`Data.Typeable` が再公開する。`Prelude` からは `ioError` と `userError` だけが見える。`IOErrorType` には、ほかに、「Haskell の入出力」の節の失敗の種類がある。
+どのプログラムもこのモジュールを読み、`Control.Exception`、`System.IO.Error`、`System.Exit`、`Data.Typeable` が再公開する。`Prelude` からは `IOError`、`ioError`、`userError` だけが見える。`IOErrorType` の構築子は、GHC と同じく見えないので、`permissionErrorType` などの値を使う。`IOErrorType` には、ほかに、「Haskell の入出力」の節の失敗の種類がある。
 投げる値はいつも `SomeException` で、中の値と、その型の `Exception` の辞書を持つ。
 `fromException` は、中の値の型と求める型が等しいときだけ `Just` を返すので、`catch`、`try`、`handle` は、型の違う例外を同じ値のまま外側へ通す。
 型は、クラス `Typeable` の辞書で比べる。辞書は `TypeRep` で、構築子のモジュールと名前と、適用の木である。
@@ -1747,7 +1749,6 @@ GHC と違う所は次のとおりである。
 - `UserInterrupt` を捕まえないと、終了コードは `130` ではなく `1` になる。
 - `show` した `TypeRep` に、種の引数が出ない。`Proxy Int` は、GHC では `Proxy * Int` である。引数の足りない `->` も `->` と書く。
 - `Data.Typeable` の `eqT` は無い。型の等しさの値を作るのに `GADTs` が要るからである。
-- `IOErrorType` の構築子を、`Control.Exception` と `System.IO.Error` が公開する。
 
 最上位の値は、初めて使うときに一度だけ評価し、その値を使い続ける（[ADR 0220](adr/0220-evaluate-haskell-top-level-values-once.md)）。
 下ろしは、次の関数を `FrontendCoreModule.cafs` に挙げる。

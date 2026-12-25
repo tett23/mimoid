@@ -15,8 +15,8 @@ use crate::ffi::HaskellFfi;
 use crate::infer::families::map_equalities;
 use crate::infer::{ModIface, TYPEABLE, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{
-    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module,
-    is_hidden_in_prelude, main_binder, name_of, top_decls,
+    ModSrc, ModuleEnv, Program, fundeps::dependent_classes, imports_of, infer_module, main_binder,
+    name_of, top_decls,
 };
 use crate::lower::{
     EXCEPTION_MODULE, LITERAL_MODULE, has_long_string, parse_preprocessed,
@@ -2459,6 +2459,7 @@ fn analyze_loaded(
                 EXCEPTION_MODULE,
                 &["ioError", "userError"],
             );
+            show_type_in_prelude(&mut prog.ifaces, EXCEPTION_MODULE, "IOError");
         }
         if l.name == IO_MODULE {
             show_in_prelude(&mut prog.ifaces, IO_MODULE, PRELUDE_IO);
@@ -2494,6 +2495,14 @@ fn analyze_loaded(
 /// ADR 0196).
 fn show_in_prelude(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names: &[&str]) {
     show_in(ifaces, module, names, "Prelude");
+}
+
+/// Makes the type synonym `name` of `module` visible from the Prelude.
+fn show_type_in_prelude(ifaces: &mut BTreeMap<String, ModIface>, module: &str, name: &str) {
+    let synonym = ifaces.get(module).and_then(|i| i.types.get(name)).cloned();
+    if let (Some(synonym), Some(prelude)) = (synonym, ifaces.get_mut("Prelude")) {
+        prelude.types.insert(name.to_owned(), synonym);
+    }
 }
 
 /// Makes `names` of `module` visible from `into`, if both are there.
@@ -2797,7 +2806,6 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
     let data_types = iface
         .types
         .iter()
-        .filter(|(name, _)| module_name != "Prelude" || !is_hidden_in_prelude(name))
         .filter_map(|(name, entity)| match entity {
             TypeEntity::Data { qual, arity, ctors } => {
                 let is_newtype = ctors
@@ -2980,6 +2988,7 @@ fn compile_bodies(
 mod tests {
     use super::*;
     use crate::types::{Pred, Ty, list, tcon};
+    use std::sync::OnceLock;
 
     fn sig(class: &str, ngen: u32, head: Ty, context: Vec<Pred>, sym: &str) -> HaskellInstanceSig {
         HaskellInstanceSig {
@@ -3020,28 +3029,60 @@ mod tests {
         tcon("Prelude.Int")
     }
 
-    /// One program imports every module, so that each is compiled once.
+    /// The base library. One program imports every module, so that each is compiled once.
+    fn base_library() -> &'static Program {
+        static PROGRAM: OnceLock<Program> = OnceLock::new();
+        PROGRAM.get_or_init(|| {
+            let imports: String = BASE_LIBRARY
+                .iter()
+                .map(|(name, _)| format!("import qualified {name}\n"))
+                .collect();
+            let source = format!(
+                "module Main where\nimport Prelude\n{imports}main :: IO ()\nmain = pure ()\n"
+            );
+            let options = HaskellCompileOptions::default();
+            let files = [SourceText::utf8("Main.hs", source)];
+            with_compile_stack(move || {
+                let loaded = load_sources(&files, &options, &mut parse_preprocessed)?;
+                Ok(analyze_loaded(loaded, &options, false)?.0)
+            })
+            .expect("the base library")
+        })
+    }
+
+    /// `public_names.txt` has the exports of the modules of GHC 9.10.3, from its interface files:
+    /// a line for each module, with its name first.
+    #[test]
+    fn adr0197_i3_only_public_names_are_visible() {
+        let mut wrong = String::new();
+        for line in include_str!("../tests/fixtures/adr0197/public_names.txt").lines() {
+            let mut words = line.split(' ');
+            let module = words.next().expect("a module");
+            let public: BTreeSet<&str> = words.collect();
+            let mut iface = base_library().ifaces.get(module).expect(module).clone();
+            iface.hide_library_only();
+            let names = iface.values.keys().chain(iface.types.keys());
+            let extra: BTreeSet<&String> = names
+                .chain(iface.ctors.keys())
+                .chain(iface.pat_syns.keys())
+                .filter(|n| !public.contains(n.as_str()))
+                .collect();
+            if !extra.is_empty() {
+                wrong.push_str(&format!("{module}: {extra:?}\n"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong}");
+    }
+
     #[test]
     fn adr0179_a2_base_library_constructors_belong_to_their_types() {
-        let imports: String = BASE_LIBRARY
-            .iter()
-            .map(|(name, _)| format!("import qualified {name}\n"))
-            .collect();
-        let source =
-            format!("module Main where\nimport Prelude\n{imports}main :: IO ()\nmain = pure ()\n");
-        let options = HaskellCompileOptions::default();
-        let files = [SourceText::utf8("Main.hs", source)];
-        let prog = with_compile_stack(move || {
-            let loaded = load_sources(&files, &options, &mut parse_preprocessed)?;
-            Ok(analyze_loaded(loaded, &options, false)?.0)
-        })
-        .expect("the base library");
+        let prog = base_library();
         let mut hidden = Vec::new();
         for (module, _) in BASE_LIBRARY {
             let mut iface = prog.ifaces.get(*module).expect(module).clone();
             iface.hide_library_only();
             let exported = &iface.ctors;
-            for data in build_haskell_interface(&prog, module).data_types {
+            for data in build_haskell_interface(prog, module).data_types {
                 let place = format!("{module}: {}", data.qualified_name);
                 let names: Vec<&String> = data.constructors.iter().map(|c| &c.name).collect();
                 let expected: Vec<&String> = data

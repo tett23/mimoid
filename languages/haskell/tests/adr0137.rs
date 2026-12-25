@@ -201,14 +201,14 @@ module Main where
 
 import Control.Exception (IOException, try)
 import System.Directory (doesFileExist, pathIsSymbolicLink)
-import System.IO.Error (IOError, IOErrorType (..), ioError, isDoesNotExistError, isPermissionError, mkIOError)
+import System.IO.Error (IOError, ioError, isDoesNotExistError, isPermissionError, mkIOError, permissionErrorType)
 
 checkErr :: IOError -> Bool
 checkErr e = isPermissionError e || isDoesNotExistError e
 
 main :: IO ()
 main = do
-  let e = mkIOError PermissionError "denied" Nothing Nothing
+  let e = mkIOError permissionErrorType "denied" Nothing Nothing
   _ <- try (ioError e) :: IO (Either IOException ())
   _ <- doesFileExist ""
   _ <- try (pathIsSymbolicLink "") :: IO (Either IOException Bool)
@@ -342,14 +342,14 @@ fn adr0137_i4_io_error_predicates_and_wasm32_fallback() {
     let pure_src = r#"module Main where
 
 import Control.Exception (IOException, try)
-import System.IO.Error (IOError, IOErrorType (..), ioError, isDoesNotExistError, isPermissionError, mkIOError)
+import System.IO.Error (IOError, doesNotExistErrorType, illegalOperationErrorType, ioError, isDoesNotExistError, isPermissionError, mkIOError, permissionErrorType, userErrorType)
 
 main :: IO ()
 main = do
-  let ePerm = mkIOError PermissionError "denied" Nothing (Just "a.txt")
-  let eMiss = mkIOError DoesNotExistError "missing" Nothing (Just "b.txt")
-  let eUnsup = mkIOError UnsupportedOperation "unsupported" Nothing Nothing
-  let eUser = mkIOError UserError "user" Nothing Nothing
+  let ePerm = mkIOError permissionErrorType "denied" Nothing (Just "a.txt")
+  let eMiss = mkIOError doesNotExistErrorType "missing" Nothing (Just "b.txt")
+  let eUnsup = mkIOError illegalOperationErrorType "unsupported" Nothing Nothing
+  let eUser = mkIOError userErrorType "user" Nothing Nothing
   print (isPermissionError ePerm)
   print (isPermissionError eMiss)
   print (isPermissionError eUnsup)

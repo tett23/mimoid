@@ -59,13 +59,14 @@ fn adr0132_i2_addr_and_bytearray_primitives_match_cbor_encoding() {
 {-# LANGUAGE UnboxedTuples #-}
 module Main where
 
-import Data.Array.Byte (ByteArray (..), byteArrayFromList)
+import Data.Array.Byte (ByteArray (..))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Internal as BSI
 import qualified Data.ByteString.Unsafe as BSU
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Foreign as TF
+import qualified GHC.IsList as L
 import Data.Text.Internal (Text (..))
 import Data.Word (Word8)
 import Foreign.Marshal.Alloc (allocaBytes, free, mallocBytes, reallocBytes)
@@ -173,7 +174,7 @@ encodeSample txt bs =
 
 main :: IO ()
 main = do
-  let ba = byteArrayFromList [65, 66, 67]
+  let ba = L.fromList [65, 66, 67]
   let ByteArray ba# = ba
   let b0 = case ba# of x -> word2Int# (word8ToWord# (indexWord8Array# x 0#))
   print (I# b0)

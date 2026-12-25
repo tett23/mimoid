@@ -6,7 +6,61 @@
 -- A type signature without a binding declares a reserved builtin: its name starts with
 -- prim', and the lowering implements it with operations of the intermediate
 -- representation. Everything else is defined here in Haskell.
-module Prelude where
+-- A program sees only the names of this list, which is that of GHC. The other modules of the
+-- base library see everything here (ADR 0197). Some of the names are defined in modules that need
+-- the Prelude.
+module Prelude
+  ( Applicative ((*>), (<*), (<*>), liftA2, pure)
+  , Bool (False, True)
+  , Bounded (maxBound, minBound)
+  , Char
+  , Double
+  , Either (Left, Right)
+  , Enum (enumFrom, enumFromThen, enumFromThenTo, enumFromTo, fromEnum, pred, succ, toEnum)
+  , Eq ((/=), (==))
+  , FilePath
+  , Float
+  , Floating ((**), acos, acosh, asin, asinh, atan, atanh, cos, cosh, exp, log, logBase, pi, sin,
+      sinh, sqrt, tan, tanh)
+  , Foldable (elem, foldMap, foldl, foldl', foldl1, foldr, foldr1, length, maximum, minimum, null,
+      product, sum)
+  , Fractional ((/), fromRational, recip)
+  , Functor ((<$), fmap)
+  , IO
+  , IOError
+  , Int
+  , Integer
+  , Integral (div, divMod, mod, quot, quotRem, rem, toInteger)
+  , Maybe (Just, Nothing)
+  , Monad ((>>), (>>=), return)
+  , MonadFail (fail)
+  , Monoid (mappend, mconcat, mempty)
+  , Num ((*), (+), (-), abs, fromInteger, negate, signum)
+  , Ord ((<), (<=), (>), (>=), compare, max, min)
+  , Ordering (EQ, GT, LT)
+  , Rational
+  , Read (readList, readsPrec)
+  , ReadS
+  , Real (toRational)
+  , RealFloat (atan2, decodeFloat, encodeFloat, exponent, floatDigits, floatRadix, floatRange,
+      isDenormalized, isIEEE, isInfinite, isNaN, isNegativeZero, scaleFloat, significand)
+  , RealFrac (ceiling, floor, properFraction, round, truncate)
+  , Semigroup ((<>))
+  , Show (show, showList, showsPrec)
+  , ShowS
+  , String
+  , Traversable (mapM, sequence, sequenceA, traverse)
+  , Word
+  , (!!), ($), ($!), (&&), (++), (.), (<$>), (=<<), (^), (^^), all, and, any, appendFile,
+    asTypeOf, break, concat, concatMap, const, curry, cycle, drop, dropWhile, either, error,
+    errorWithoutStackTrace, even, filter, flip, fromIntegral, fst, gcd, getChar, getContents,
+    getLine, head, id, init, interact, ioError, iterate, last, lcm, lex, lines, lookup, map,
+    mapM_, maybe, not, notElem, odd, or, otherwise, print, putChar, putStr, putStrLn, read,
+    readFile, readIO, readLn, readParen, reads, realToFrac, repeat, replicate, reverse, scanl,
+    scanl1, scanr, scanr1, seq, sequence_, showChar, showParen, showString, shows, snd, span,
+    splitAt, subtract, tail, take, takeWhile, uncurry, undefined, unlines, until, unwords, unzip,
+    unzip3, userError, words, writeFile, zip, zip3, zipWith, zipWith3, (||)
+  ) where
 
 import qualified GHC.Prim
 
