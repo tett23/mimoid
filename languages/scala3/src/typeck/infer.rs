@@ -9,7 +9,7 @@ use super::decls::{Decls, Sig, object_type};
 use crate::classes::ClassKind;
 use crate::lower::{
     LowerCtx, any_kind, collect_list_nodes, find_token_kind, fun_params, has_kw, has_symbol,
-    is_assign_op, match_cases, node_id_text, qualified_this, scala_op_spec, top_stats,
+    is_assign_op, match_cases, named_value, node_id_text, qualified_this, scala_op_spec, top_stats,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::cli::SourceText;
@@ -783,6 +783,9 @@ impl Infer {
             let found = self.postfix(value, written.as_ref());
             return written.unwrap_or(found);
         }
+        if let Some((_, value)) = named_value(item) {
+            return self.body(value, want);
+        }
         let Some(expr) = item.child_rule("Expr") else {
             return Ty::Undetermined;
         };
@@ -1281,6 +1284,15 @@ impl Infer {
                 })
                 .take(expected)
                 .collect();
+            if let Callee::Sig(sig) = &callee
+                && sig.lists.is_empty()
+                && !lists.is_empty()
+                && i > 0
+            {
+                // The arguments are those of the value of the member.
+                let value = self.value_of(sig);
+                self.record((from, tails[i - 1].span.end.offset), &value);
+            }
             i += lists.len();
             let want = want.filter(|_| i >= tails.len());
             let mut ty = match &callee {
@@ -1298,6 +1310,14 @@ impl Infer {
             };
             i += 1;
             if let Some(name) = member_name(tail) {
+                let list = tails.get(i).and_then(|t| t.child_rule("ArgumentExprs"));
+                if name == "copy"
+                    && let Some(list) = list
+                    && let Some(sig) = self.copy_of(&ty, list)
+                {
+                    callee = Callee::Sig(sig);
+                    continue;
+                }
                 callee = match self.member(&ty, &name) {
                     Some(sig) => Callee::Sig(sig),
                     None => Callee::value(Ty::Undetermined),
@@ -1315,6 +1335,49 @@ impl Infer {
             }
             callee = Callee::value(ty);
         }
+    }
+
+    /// The `copy` of the `case class` `ty` with the arguments `list`: a type parameter that only
+    /// the fields of the arguments name can change.
+    fn copy_of(&self, ty: &Ty, list: &CstNode) -> Option<Sig> {
+        let (head, args) = ty.spine();
+        let class = self.decls.classes.get(head.head_con()?)?;
+        if class.kind != ClassKind::CaseClass || self.member(ty, "copy").is_some() {
+            return None;
+        }
+        let fields = &class.cases.first()?.fields;
+        let given: Vec<usize> = arguments(list)
+            .iter()
+            .enumerate()
+            .map(|(i, item)| match named_value(item) {
+                Some((name, _)) => fields.iter().position(|(f, _)| *f == name),
+                None => (i < fields.len()).then_some(i),
+            })
+            .collect::<Option<_>>()?;
+        let kept = |p: &String| {
+            let mut rest = fields
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !given.contains(i));
+            let mentions = |t: &Ty| t.subst_vars(&BTreeMap::from([(p.clone(), con("Unit"))])) != *t;
+            rest.any(|(_, (_, t))| mentions(t)) || !fields.iter().any(|(_, t)| mentions(t))
+        };
+        let mut map = arguments_of(&class.params, &args);
+        map.retain(|p, _| kept(p));
+        Some(Sig {
+            tparams: (class.params.iter())
+                .filter(|p| !map.contains_key(*p))
+                .cloned()
+                .collect(),
+            lists: vec![
+                given
+                    .iter()
+                    .map(|i| fields[*i].1.subst_vars(&map))
+                    .collect(),
+            ],
+            ret: Some(class.own_type(head.head_con()?).subst_vars(&map)),
+            ..Sig::default()
+        })
     }
 
     /// The functions that the lowering knows by their names.
