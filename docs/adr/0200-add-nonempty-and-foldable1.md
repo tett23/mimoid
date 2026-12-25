@@ -1,6 +1,6 @@
 # ADR 0200: Haskell の `NonEmpty`、`Data.List.NonEmpty`、`Data.Foldable1`、`sconcat` を足す
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"`Data.Semigroup` が `NonEmpty (..)` を公開する決定、`NonEmpty` を入れる `data_types` に `Data.Semigroup` を含めた部分、二つのモジュールの両方から import して曖昧にならないという境界の表の行","by":["docs/adr/0306-keep-nonempty-out-of-haskell-data-semigroup.md"],"kind":"replace"}]
 
 ## 文脈
 

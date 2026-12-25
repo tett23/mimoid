@@ -1,6 +1,6 @@
 # ADR 0085: Idris 2 の FromString 多相、%runElab による導出、および標準の基本型とインターフェースを下ろす
 
-Status: accepted
+Status: superseded [{"part":"実装しないことのうち、`FromInteger` の辞書の呼び出し","by":["docs/adr/0312-follow-each-languages-numbers-and-bounds.md"],"kind":"replace"}]
 
 ## 文脈
 

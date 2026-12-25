@@ -1,6 +1,6 @@
 # ADR 0283: Haskell の基本ライブラリは、使う関数の本体だけを型推論して下ろす
 
-Status: accepted
+Status: superseded [{"part":"試験 `adr0283_i2_unused_bodies_are_not_processed` のうち、10 個以下であること","by":["docs/adr/0318-record-the-cost-of-haskell-output.md"],"kind":"replace"}]
 
 ## 文脈
 

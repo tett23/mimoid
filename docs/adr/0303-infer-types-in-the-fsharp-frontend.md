@@ -1,6 +1,6 @@
 # ADR 0303: F# のフロントエンドで型を推論し、演算、比較、表示を型で選ぶ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"型が分からない所を今の動きのままにすること（6 節の段 2）のうち、`for … in` の反復について","by":["docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"],"kind":"replace"},{"part":"型の分からない所の動きを残すこと（6 節）のうち、`_Seq` の値を段 2 でも止めること","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"supplement"}]
 
 ## 文脈
 
@@ -74,7 +74,7 @@ let rec last xs = match xs with | [ x ] -> x | _ :: t -> last t | [] -> failwith
 | --- | --- | --- |
 | Koka 3 | ある（`languages/koka/src/typeck.rs`、3,637 行） | 同じ形のプログラムで、`koka` 3.2.9 と出力が一致した |
 | Idris 2 | ある（`languages/idris2/src/lower/check.rs`） | あった。検査の結果を下ろしに渡して直せる |
-| OCaml 5 | 無い | 比較にある。ADR 0286（起案中）が扱う。表示は書式で型が決まり、[ADR 0256](0256-follow-ocaml-printf-formats.md) が扱う |
+| OCaml 5 | 無い | 比較にある。[ADR 0286](0286-compare-ocaml-values-by-structure.md)（起案中）が扱う。表示は書式で型が決まり、[ADR 0256](0256-follow-ocaml-printf-formats.md) が扱う |
 
 型の項、単一化、制約の解決は、共通の `languages/common/src/types.rs` にある。
 Koka と Idris 2 は、これを使っている。

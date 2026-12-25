@@ -1,6 +1,6 @@
 # ADR 0287: ほかのファイルと入れ子のモジュールの OCaml のレコードを使えるようにする
 
-Status: accepted
+Status: superseded [{"part":"値の札で型を見分けること（2 節）と、見える型から選ぶこと（3 節）","by":["docs/adr/0311-share-ocaml-constructors-by-name.md"],"kind":"replace"}]
 
 ## 文脈
 

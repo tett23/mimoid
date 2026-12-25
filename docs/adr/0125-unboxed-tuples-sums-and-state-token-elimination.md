@@ -1,6 +1,6 @@
 # ADR 0125: State# 幽霊トークン消去と UnboxedTuples / UnboxedSums の非ボックス化
 
-Status: accepted
+Status: superseded [{"part":"「型とデータ構造」の `effective_arity == 1` のときの決まりのうち、値が一つの組について","by":["docs/adr/0292-return-single-results-unevaluated.md"],"kind":"replace"}]
 
 ## 文脈
 

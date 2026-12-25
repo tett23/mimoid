@@ -1,6 +1,6 @@
 # ADR 0048: Haskell のフロントエンドで、peg-hs が生成するパーサーと peg-runtime の構文を読む
 
-Status: accepted
+Status: superseded [{"part":"受けいれ条件 A1 と A2 の、確かめに使う peg-hs の版","by":["docs/adr/0320-check-haskell-against-the-pinned-peg-hs.md"],"kind":"replace"}]
 
 ## 文脈
 
