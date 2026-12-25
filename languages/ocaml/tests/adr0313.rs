@@ -35,6 +35,9 @@ fn adr0313_i2_invalid_escapes_are_rejected() {
     ] {
         let source = format!("let x =\n  {literal}\n");
         let error = compile(&source).expect_err(literal);
-        assert!(error.contains(&format!("2:3: {expected}")), "{literal}: {error}");
+        assert!(
+            error.contains(&format!("2:3: {expected}")),
+            "{literal}: {error}"
+        );
     }
 }
