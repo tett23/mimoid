@@ -279,6 +279,15 @@ fun main()
 "#,
         "2\ng\n3\n12\n6\na!\nb!\ng\n3\n[2,3]\n",
     );
+    assert_prints(
+        r#"import std/core/vector
+val empty = 7
+fun main()
+  val v : vector<int> = empty()
+  println(v.length + empty)
+"#,
+        "7\n",
+    );
     assert_error(
         r#"val f = fn(x : int) x + 1
 fun main()

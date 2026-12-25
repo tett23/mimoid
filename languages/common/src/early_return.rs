@@ -139,22 +139,7 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             Ok(())
         }
         _ => {
-            let mut lets = Vec::new();
-            if let Some(mut args) = operands(expr) {
-                let bound = args
-                    .iter()
-                    .rposition(|a| has_return(a))
-                    .map_or(0, |i| i + 1);
-                for arg in args.drain(..bound) {
-                    if !matches!(
-                        arg,
-                        E::Var(_) | E::IntLit(_) | E::BoolLit(_) | E::StrLit(_) | E::UnitLit
-                    ) {
-                        let v = fresh.fresh("_arg");
-                        lets.push((v.clone(), std::mem::replace(arg, var(v))));
-                    }
-                }
-            }
+            let lets = name_operands(expr, has_return, fresh);
             if let Some(error) = misplaced_return(expr) {
                 return Err(error);
             }
@@ -169,6 +154,30 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             leave(expr, next, fresh)
         }
     }
+}
+
+/// Put variables in place of the operands of a call up to the last one for which `found` holds,
+/// and return the variables with the operands, in the order in which they are computed.
+pub fn name_operands(
+    expr: &mut FrontendExpr,
+    found: impl Fn(&FrontendExpr) -> bool,
+    fresh: &mut Fresh,
+) -> Vec<(String, FrontendExpr)> {
+    use FrontendExpr as E;
+    let mut lets = Vec::new();
+    if let Some(mut args) = operands(expr) {
+        let bound = args.iter().rposition(|a| found(a)).map_or(0, |i| i + 1);
+        for arg in args.drain(..bound) {
+            if !matches!(
+                arg,
+                E::Var(_) | E::IntLit(_) | E::BoolLit(_) | E::StrLit(_) | E::UnitLit
+            ) {
+                let v = fresh.fresh("_arg");
+                lets.push((v.clone(), std::mem::replace(arg, var(v))));
+            }
+        }
+    }
+    lets
 }
 
 fn take(expr: &mut FrontendExpr) -> FrontendExpr {
@@ -218,12 +227,16 @@ fn ends_in_jump(expr: &FrontendExpr) -> bool {
     }
 }
 
-fn jumps_to(expr: &FrontendExpr, join: &str) -> bool {
+/// Whether `expr` jumps to `join`.
+#[must_use]
+pub fn jumps_to(expr: &FrontendExpr, join: &str) -> bool {
     matches!(expr, FrontendExpr::Jump { name, .. } if name == join)
         || children(expr).into_iter().any(|e| jumps_to(e, join))
 }
 
-fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
+/// The direct parts of `expr`.
+#[must_use]
+pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
     use FrontendExpr as E;
     match expr {
         E::Var(_)
@@ -276,6 +289,68 @@ fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
             .chain(ret.as_ref().map(|(_, r)| &**r))
             .collect(),
         E::RecordMake { fields } => fields.iter().map(|(_, e)| e).collect(),
+        E::RecordGet { record, .. } => vec![record],
+        E::RecordSet { record, value, .. } => vec![record, value],
+    }
+}
+
+/// [`children`], to rewrite them.
+#[must_use]
+pub fn children_mut(expr: &mut FrontendExpr) -> Vec<&mut FrontendExpr> {
+    use FrontendExpr as E;
+    match expr {
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BoolLit(_)
+        | E::StrLit(_)
+        | E::HostOpaqueLit { .. }
+        | E::BigIntLit { .. }
+        | E::FloatLit(_)
+        | E::UnitLit
+        | E::Erased => Vec::new(),
+        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => vec![value, body],
+        E::LetRec { bindings, body } => bindings
+            .iter_mut()
+            .map(|b| &mut *b.value)
+            .chain(std::iter::once(&mut **body))
+            .collect(),
+        E::Force(e) | E::Resume(e) | E::Throw(e) | E::Assume { body: e, .. } => vec![e],
+        E::Join { body, cont, .. } => vec![body, cont],
+        E::Jump { args, .. }
+        | E::Prim { args, .. }
+        | E::MakeCon { fields: args, .. }
+        | E::App { args, .. }
+        | E::BuiltinCall { args, .. }
+        | E::Closure { captures: args, .. }
+        | E::HostCall { args, .. }
+        | E::Perform { args, .. } => args.iter_mut().collect(),
+        E::CallClosure { closure, args, .. } => {
+            std::iter::once(&mut **closure).chain(args).collect()
+        }
+        E::If {
+            cond,
+            then_br,
+            else_br,
+        } => vec![cond, then_br, else_br],
+        E::Case {
+            scrutinee,
+            alts,
+            default,
+        } => std::iter::once(&mut **scrutinee)
+            .chain(alts.iter_mut().map(|a| &mut a.body))
+            .chain(default.as_deref_mut())
+            .collect(),
+        E::While { cond, body } => vec![cond, body],
+        E::TryCatch { body, handler, .. } => vec![body, handler],
+        E::Handle {
+            body,
+            handlers,
+            ret,
+        } => std::iter::once(&mut **body)
+            .chain(handlers.iter_mut().map(|h| &mut h.body))
+            .chain(ret.as_mut().map(|(_, r)| &mut **r))
+            .collect(),
+        E::RecordMake { fields } => fields.iter_mut().map(|(_, e)| e).collect(),
         E::RecordGet { record, .. } => vec![record],
         E::RecordSet { record, value, .. } => vec![record, value],
     }
