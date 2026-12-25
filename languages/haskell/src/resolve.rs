@@ -364,7 +364,7 @@ fn fresh(subst: &mut Vec<Option<Ty>>) -> Ty {
     Ty::Var(subst.len() as u32 - 1)
 }
 
-fn has_var(t: &Ty, v: u32) -> bool {
+pub(crate) fn has_var(t: &Ty, v: u32) -> bool {
     match t {
         Ty::Var(w) => *w == v,
         Ty::App(f, a) => has_var(f, v) || has_var(a, v),

@@ -7,7 +7,8 @@ use super::{
     Given, Infer, Place, R, TyConv, TypeEntity, Wanted, at_place, could_match, display_ty,
     forall_vars, has_gen, is_conname, match_heads, place, text,
 };
-use crate::types::{Dict, HaskellFamilyInstance, Pred, Scheme, Ty, base_of, tapps, tcon};
+use crate::resolve::has_var;
+use crate::types::{Dict, HaskellFamilyInstance, Pred, Scheme, Ty, base_of, tapp, tapps, tcon};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +17,10 @@ pub(crate) const EQUAL: &str = "~";
 
 /// How many reductions of a type family can be inside each other, as in `resolve_instance`.
 const MAX_REDUCTIONS: u32 = 200;
+
+/// How often [`Infer::bind_cycle`] can follow from itself. `a ~ [F a]` never ends if `F [x]` is
+/// `[F x]`.
+const MAX_CYCLES: u32 = 8;
 
 /// `type family F a b`, at the top level or in a class.
 #[derive(Clone, Debug)]
@@ -216,6 +221,45 @@ impl Infer<'_> {
             }
             Ty::Forall(q) => q.types().any(|t| self.occurs_outside_families(v, t)),
             _ => false,
+        }
+    }
+
+    /// Whether [`Infer::bind_cycle`] applies to `t`, which contains `v` only in type families.
+    pub(super) fn may_break_cycle(&self, v: u32, t: &Ty) -> bool {
+        let t = self.zonk(t);
+        self.family_app(&t).is_none()
+            && !matches!(t, Ty::Forall(_))
+            && self.cycle_vars.get(&v).is_none_or(|n| *n < MAX_CYCLES)
+    }
+
+    /// Makes `v` equal to `t`, which contains `v` only in type families, as GHC does. Each of
+    /// those becomes a new variable `w` that must be equal to it: `m ~ ST (PrimState m)` gives
+    /// `m := ST w` and `w ~ PrimState (ST w)`, which `PrimState (ST w) = w` solves.
+    pub(super) fn bind_cycle(&mut self, v: u32, t: &Ty) -> R<()> {
+        let mut families = Vec::new();
+        let t = self.cut_families(v, &self.zonk(t), &mut families);
+        self.bind(v, &t)?;
+        families
+            .into_iter()
+            .try_for_each(|(w, family)| self.unify_types(&w, &family))
+    }
+
+    fn cut_families(&mut self, v: u32, t: &Ty, families: &mut Vec<(Ty, Ty)>) -> Ty {
+        if self.family_app(t).is_some() && has_var(t, v) {
+            let w = self.fresh_at(self.levels[v as usize]);
+            if let Ty::Var(w) = w {
+                let before = self.cycle_vars.get(&v).copied().unwrap_or(0);
+                self.cycle_vars.insert(w, before + 1);
+            }
+            families.push((w.clone(), t.clone()));
+            return w;
+        }
+        match t {
+            Ty::App(f, a) => tapp(
+                self.cut_families(v, f, families),
+                self.cut_families(v, a, families),
+            ),
+            t => t.clone(),
         }
     }
 

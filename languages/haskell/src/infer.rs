@@ -877,6 +877,8 @@ pub struct Infer<'p> {
     expanded: BTreeSet<usize>,
     /// The equalities that `unify` could not decide.
     stuck: Vec<(Ty, Ty)>,
+    /// The variables that [`Infer::bind_cycle`] made, with how many of them came before.
+    cycle_vars: HashMap<u32, u32>,
     /// The place of the expression that is being inferred.
     here: Place,
     given_scope: usize,
@@ -1225,6 +1227,9 @@ impl<'p> Infer<'p> {
     fn bind(&mut self, v: u32, t: &Ty) -> R<()> {
         let adjusted = self.occurs_adjust(v, t);
         if matches!(&adjusted, Err(e) if e.is_empty()) && !self.occurs_outside_families(v, t) {
+            if self.may_break_cycle(v, t) {
+                return self.bind_cycle(v, t);
+            }
             self.stuck.push((Ty::Var(v), self.zonk(t)));
             return Ok(());
         }
@@ -6292,6 +6297,7 @@ impl<'p> Infer<'p> {
             has_class_equalities: prog.classes.values().any(|c| !c.equalities.is_empty()),
             expanded: BTreeSet::new(),
             stuck: Vec::new(),
+            cycle_vars: HashMap::new(),
             here: (0, 0),
             given_scope: 0,
             solved: BTreeMap::new(),
