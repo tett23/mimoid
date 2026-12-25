@@ -1,6 +1,6 @@
 # ADR 0202: Haskell の `Data.Time` と `Data.Fixed` を、time 1.12.2 と base のソースから作る
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

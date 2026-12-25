@@ -1032,6 +1032,8 @@ ASCII の文字は、表を読まずに答える。
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
 | `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
 | `Data.Complex` | base 4.20.2.0 のソースから作り、公開の名前を全て持つ（[ADR 0217](adr/0217-add-haskell-data-complex.md)）。式は GHC と同じで、三角関数や対数を通る値は、最後の桁が GHC と違うことがある。`Data`、`Generic`、`Generic1` のインスタンスは無い。`NFData` のインスタンスは `Control.DeepSeq.Complex` にある。 |
+| `Data.Fixed` | base 4.20.2.0 のソースから `scripts/import-time.sh` で作り、公開の名前を全て持つ（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。`Fixed` と `HasResolution` の引数の種は `Type` だけなので、`Fixed 1000` のように型の数で分解能を書くと、誤りになる。`Data` のインスタンスは無い。 |
+| `Data.Time`、`Data.Time.Calendar`、`Data.Time.Clock`、`Data.Time.LocalTime`、`Data.Time.Format` など | time 1.12.2 の 17 の公開のモジュールを、同じ名前で、そのソースから作る（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。時計と時間帯を読む関数は無い。扱いは、この表の後に書く。 |
 | `Data.Version` | base 4.20.2.0 のソースから作る（[ADR 0215](adr/0215-add-data-version-and-paths-modules.md)）。`Generic` と `IsList` のインスタンスは無い。 |
 | `Control.Category`、`Control.Arrow`、`Data.Bool`、`Data.Eq`、`Text.Show` | base 4.20 と同じ公開の名前を持つ（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。`Arrow` は `Category` を上位のクラスに持つ。関数、`Kleisli`、`ArrowMonad` と、`Control.Applicative` の `WrappedMonad`、`WrappedArrow` は、base と同じインスタンスを持つ（[ADR 0214](adr/0214-add-the-remaining-base-instances-and-ghc-clock.md)）。`Generic`、`Generic1`、`Data` のインスタンスは無い。`Alternative IO` の `<\|>` は、`IOException` だけを捕まえて次の動作へ進む。`empty` は `user error (mzero)` を投げる。 |
 | `Text.Read`、`GHC.Read`、`Text.Read.Lex`、`Text.ParserCombinators.ReadP`、`Text.ParserCombinators.ReadPrec` | base 4.20.2.0 と同じ公開の名前を持ち、ghc-internal 9.1003.0 のソースから作る（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。扱いは、この表の後に書く。 |
@@ -1153,6 +1155,18 @@ ASCII の文字は、表を読まずに答える。
 標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
 名前はコンマで区切って並べられる。
 利用者のソースに書いたこのプラグマは、読み飛ばす。
+
+time 1.12.2 の 17 の公開のモジュールは、`Data.Time`、`Data.Time.Calendar`、`Data.Time.Calendar.Easter`、`.Julian`、`.Month`、`.MonthDay`、`.OrdinalDate`、`.Quarter`、`.WeekDate`、`Data.Time.Clock`、`Data.Time.Clock.POSIX`、`.System`、`.TAI`、`Data.Time.Format`、`Data.Time.Format.ISO8601`、`.Internal`、`Data.Time.LocalTime` である（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。
+これらと `Data.Fixed` は、二つのパッケージのソースを前処理し、`scripts/time.patch` を当てて作る。
+`scripts/import-time.sh` がファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
+暦、書式、読み取り、`UTCTime` の計算の結果は、GHC 9.10.3 の time と同じである。
+次の名前は無く、使うと、名前が無い誤りになる。
+
+- 時計を読む `getCurrentTime`、`getPOSIXTime`、`getSystemTime`、`getTime_resolution`、`taiClock`
+- 時間帯を読む `getTimeZone`、`getCurrentTimeZone`、`getZonedTime`、`utcToLocalZonedTime`
+
+`Data` と `Lift` のインスタンスは無い。
+これらのモジュールは、ホストエフェクトを足さない。
 
 transformers 0.6.1.1 の 24 のモジュールは、そのソースを前処理し、`scripts/transformers.patch` を当てて作る（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。
 `scripts/import-transformers.sh` がファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
