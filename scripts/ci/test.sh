@@ -265,6 +265,20 @@ assert_eq "haskell-e2e shards: each test is in exactly one shard" "$(cat "$tmp/e
 slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
 assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
 
+# ocaml-e2e: every test file, a new one too, runs in exactly one of the two jobs.
+mkdir -p "$tmp/ocaml/tests"
+cp "$repo_root/languages/ocaml/test-shard.sh" "$tmp/ocaml/"
+for f in "$repo_root"/languages/ocaml/tests/*.rs "$tmp/new_file.rs"; do
+  : > "$tmp/ocaml/tests/$(basename "$f")"
+done
+for job in languages e2e; do
+  sh "$tmp/ocaml/test-shard.sh" "$job" > "$tmp/ocaml/$job"
+  [ -s "$tmp/ocaml/$job" ] || { printf 'FAIL ocaml-e2e: no test files for %s\n' "$job" >&2; exit 1; }
+done
+assert_eq "ocaml-e2e: each test file is in exactly one job" \
+  "$(for f in "$tmp"/ocaml/tests/*.rs; do basename "$f" .rs; done | LC_ALL=C sort)" \
+  "$(LC_ALL=C sort "$tmp/ocaml/languages" "$tmp/ocaml/e2e")"
+
 # haskell-e2e lanes: every test runs once, and a failure or a crash in any lane fails the job.
 mkdir -p "$tmp/e2e-exe"
 cat > "$tmp/e2e-exe/fake" <<'EOF'
