@@ -28,6 +28,8 @@
 %inline BRest
 %inline CasesEntries
 %inline CasesRest
+%inline AppArg
+%inline BlockExpr
 
 # Program ---------------------------------------------------------------------
 Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
@@ -398,12 +400,20 @@ NegTerm(i :: Int, p :: Int) :: ()
 NegTerm <- Sym<'-'>? AppExpr(i, p)
 
 AppExpr(i :: Int, p :: Int) :: ()
-AppExpr <- CaseExpr(i)
-         / DoExpr(i)
-         / LetExpr(i)
-         / IfExpr(i)
-         / LamExpr(i)
-         / SimpleExpr(p) (Cont(i) (TypeArg / SimpleExpr(p)))*
+AppExpr <- BlockExpr(i) (&{ p == 0 } Cont(i) AppArg(i, p))*
+         / SimpleExpr(p) (Cont(i) AppArg(i, p))*
+
+AppArg(i :: Int, p :: Int) :: ()
+AppArg <- TypeArg
+        / &{ p == 0 } BlockExpr(i)
+        / SimpleExpr(p)
+
+BlockExpr(i :: Int) :: ()
+BlockExpr <- CaseExpr(i)
+           / DoExpr(i)
+           / LetExpr(i)
+           / IfExpr(i)
+           / LamExpr(i)
 
 # White space before the `@` makes a type argument of it, not an as-pattern.
 TypeArg <- '@' !Ws !OpChar Sp TypeAtom

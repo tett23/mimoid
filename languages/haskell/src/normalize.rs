@@ -10,6 +10,7 @@
 //! - `a + b` in a type becomes `(+) a b`, and the head of a declaration of a type operator
 //!   becomes that of any other type (ADR 0183).
 //! - `data T :: Type -> Type` has a `TyParam` for the arrow (ADR 0183).
+//! - `f do x` becomes `f (do x)`, and `do {f} x` becomes `(do {f}) x` (ADR 0299).
 //! - A field named `(<+>)` becomes a `VarId` or `QVarId` like any other.
 
 use crate::infer::kinds::type_op_name;
@@ -40,6 +41,7 @@ pub(crate) fn normalize_tree(n: &mut CstNode) -> Result<(), String> {
         "AppExpr" => {
             check_tight(n, "LazyPat")?;
             check_type_args(n)?;
+            parenthesize_blocks(n);
         }
         "LamExpr" => {
             check_tight(n, "LazyPat")?;
@@ -337,6 +339,22 @@ fn operand(parts: &[CstNode]) -> CstNode {
         .collect();
     let expr = rule("Expr", vec![rule("OpExpr", terms)]);
     rule("SimpleExpr", vec![rule("BracketedExpr", vec![expr])])
+}
+
+/// Puts the blocks in an application in parentheses. A block alone stays as it is.
+fn parenthesize_blocks(app: &mut CstNode) {
+    if app.children.len() < 2 {
+        return;
+    }
+    for c in &mut app.children {
+        if matches!(
+            c.kind.as_str(),
+            "CaseExpr" | "DoExpr" | "LetExpr" | "IfExpr" | "LamExpr"
+        ) {
+            let block = std::mem::replace(c, rule("SimpleExpr", Vec::new()));
+            *c = operand(&[rule("AppExpr", vec![block])]);
+        }
+    }
 }
 
 /// Puts the constructors of the `where` form of a data type in `ConDef` nodes.

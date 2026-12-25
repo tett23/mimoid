@@ -78,7 +78,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ),
     ext("BangPatterns", Syntax),
     ext("BinaryLiterals", Syntax),
-    ext("BlockArguments", RejectUse),
+    ext("BlockArguments", Syntax),
     ext("CApiFFI", Syntax),
     ext("CPP", Semantic),
     ext("CUSKs", Syntax),
