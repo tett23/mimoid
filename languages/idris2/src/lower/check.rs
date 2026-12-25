@@ -16,7 +16,7 @@ use super::tables::{
 };
 use super::{
     ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs, negated,
-    negative_literal, split_negation, split_op_expr_base, split_qualified,
+    negative_literal, split_op_expr_base, split_prefix, split_qualified,
 };
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -160,6 +160,8 @@ pub(super) struct Decisions {
     literals: BTreeMap<usize, Result<NumberAs, String>>,
     /// The steps between a lazy value and its value that the program does not write.
     implied: BTreeMap<(usize, usize), lazy::Implied>,
+    /// The integer literals whose type is the `data Nat` that the prelude itself declares.
+    data_nats: BTreeSet<usize>,
 }
 
 impl Decisions {
@@ -177,6 +179,11 @@ impl Decisions {
 
     pub(super) fn implied(&self, n: &CstNode) -> Option<lazy::Implied> {
         self.implied_at(extent(n))
+    }
+
+    /// Whether the literal at `n` stands for `Z` and `S`.
+    pub(super) fn is_data_nat(&self, n: &CstNode) -> bool {
+        self.data_nats.contains(&key(n))
     }
 
     pub(super) fn amount(&self, n: &CstNode) -> Option<Amount> {
@@ -1576,6 +1583,15 @@ impl LowerCtx {
             {
                 return Err(format!("{}:{}: {message}", lit.pos.0, lit.pos.1));
             }
+            if let Ty::Con(c) = ty.spine().0
+                && super::is_stdlib_module(&self.module_path)
+                && tc.t.data_defs.get(c).is_some_and(|d| {
+                    let ctors: Vec<&str> = d.ctors.iter().map(|c| c.name.as_str()).collect();
+                    ctors == ["Z", "S"]
+                })
+            {
+                decisions.data_nats.insert(lit.key);
+            }
             decisions.literals.insert(lit.key, found);
         }
         Ok(())
@@ -2191,7 +2207,7 @@ impl LowerCtx {
     fn tc_pat_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, expected: &Ty, env: &mut Env) {
         match tree {
             OpTree::Atom(n) => self.tc_pat(tc, n, expected, env),
-            OpTree::Negate { operand, .. } => self.tc_pat_op_tree(tc, operand, expected, env),
+            OpTree::Prefix { operand, .. } => self.tc_pat_op_tree(tc, operand, expected, env),
             OpTree::BinOp {
                 op,
                 op_node,
@@ -2304,7 +2320,7 @@ impl LowerCtx {
             }
             "AppExpr" => {
                 if let Some(tree) =
-                    negated(node).and_then(|n| split_negation(node, n, &self.fixities))
+                    negated(node).and_then(|n| split_prefix(node, n, &self.fixities))
                 {
                     return self.tc_pat_op_tree(tc, &tree, expected, env);
                 }
@@ -2434,7 +2450,7 @@ impl LowerCtx {
                 if let Some(be) = node.child_rule("BracketedExpr") {
                     // `(-1)`
                     if let Some(tree) =
-                        negated(be).and_then(|n| split_negation(be, n, &self.fixities))
+                        negated(be).and_then(|n| split_prefix(be, n, &self.fixities))
                     {
                         return self.tc_pat_op_tree(tc, &tree, expected, env);
                     }
@@ -2760,6 +2776,11 @@ impl LowerCtx {
             };
             if let Some(se) = bi.child_rule("SimpleExpr") {
                 self.tc_pat(tc, se, &p, &mut env);
+                if let Some(annotation) = bi.child_rule("OpExpr") {
+                    let t = tc.t.clone();
+                    let ann = self.read_ty(annotation, &t);
+                    tc.unify_at(se, &ann, &p)?;
+                }
             }
             params.push(p);
         }
@@ -2832,7 +2853,8 @@ impl LowerCtx {
     fn tc_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, env: &Env) -> Result<Ty, String> {
         match tree {
             OpTree::Atom(n) => self.tc_infer(tc, n, env),
-            OpTree::Negate { op, operand, .. } => self.tc_negation(tc, op, operand, env),
+            OpTree::Prefix { op, .. } if op.collect_text().trim() != "-" => Ok(Ty::Undetermined),
+            OpTree::Prefix { op, operand, .. } => self.tc_negation(tc, op, operand, env),
             OpTree::BinOp {
                 op,
                 op_node,
@@ -2895,7 +2917,7 @@ impl LowerCtx {
             }
             return Ok(res);
         }
-        if let Some(tree) = negated(ae).and_then(|n| split_negation(ae, n, &self.fixities)) {
+        if let Some(tree) = negated(ae).and_then(|n| split_prefix(ae, n, &self.fixities)) {
             return self.tc_op_tree(tc, &tree, env);
         }
         let Some(se) = ae.child_rule("SimpleExpr") else {
@@ -3329,6 +3351,11 @@ impl LowerCtx {
             if !bind {
                 continue;
             }
+            if let Some(te) = act.child_rule("TypeExpr") {
+                let t = tc.t.clone();
+                let ann = self.read_ty(te, &t);
+                tc.unify_at(e, &ann, &elem)?;
+            }
             self.tc_case_alts(tc, &super::alternatives(act), (&elem, None), &result, &env)?;
             if let Some(dbn) = act.child_rule("DoBindName") {
                 let n = dbn.collect_text().trim().to_owned();
@@ -3428,7 +3455,7 @@ impl LowerCtx {
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
             // `(- e)` is a negation, not a section.
-            if let Some(tree) = negated(be).and_then(|n| split_negation(be, n, &self.fixities)) {
+            if let Some(tree) = negated(be).and_then(|n| split_prefix(be, n, &self.fixities)) {
                 return self.tc_op_tree(tc, &tree, env);
             }
             if let Some(e) = be.child_rule("Expr") {
