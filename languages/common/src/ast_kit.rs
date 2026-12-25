@@ -233,11 +233,11 @@ pub enum Pat {
         words: Vec<u64>,
     },
     Bool(bool),
+    /// A floating-point number, equal to the value as `FEq` compares.
+    Float(f64),
     Str(String),
     /// A string whose bytes are not UTF-8.
     Bytes(Vec<u8>),
-    /// A floating-point number, equal as IEEE 754 defines it: no value matches a `nan`.
-    Float(f64),
     /// An array with one element for each pattern.
     Array(Vec<Pat>),
     /// A pattern of an embedded library that the frontend cannot lower. The program writes the
@@ -464,13 +464,13 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
-        Pat::Str(s) => if_else(
-            prim(PrimOp::StrEq, vec![var(sv), str_lit(s.clone())]),
+        Pat::Float(v) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*v)]),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
-        Pat::Float(x) => if_else(
-            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
+        Pat::Str(s) => if_else(
+            prim(PrimOp::StrEq, vec![var(sv), str_lit(s.clone())]),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),

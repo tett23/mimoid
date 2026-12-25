@@ -323,3 +323,13 @@ done
 lane_tests='adr0999::a'
 code=0; run_lanes || code=$?
 assert_eq "haskell-e2e lanes: exit 1 without an executable" 1 "$code"
+
+# ADR 0307 A3: the frontends have no silent fallback, and the check finds one.
+sh "$ci_dir/check-lowering-fallbacks.sh"
+mkdir -p "$tmp/fallbacks/languages/idris2/src/lower"
+: > "$tmp/fallbacks/languages/idris2/src/lower/blocks.rs"
+: > "$tmp/fallbacks/languages/idris2/src/lower/classes.rs"
+echo '            _ => Ok(Pat::Wild), // ADR 0307: a test' > "$tmp/fallbacks/languages/idris2/src/lower.rs"
+sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"
+echo '            _ => Ok(Pat::Wild),' > "$tmp/fallbacks/languages/idris2/src/lower.rs"
+assert_fail "lowering fallbacks: an unmarked fallback" sh "$ci_dir/check-lowering-fallbacks.sh" "$tmp/fallbacks"

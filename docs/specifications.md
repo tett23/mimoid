@@ -2073,8 +2073,19 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 文面は `` cannot determine the type for `+` ``、`` `+` is not supported for `List Int` ``、`` `cast` from `D` to `Int` is not supported `` である。
 ただし、式の形から浮動小数点数か文字列と分かる式は、その型の演算にする。
 `Num a` の制約を持つ関数の中の型の変数の計算も、`` `+` is not supported for the type variable `a` `` の誤りになる。
-名前の決まらない演算子と、実装の無い標準の名前 (`reverse`、`sum`、`either` など) は `unresolved name` の誤りになり、`Double` の定数のパターンは誤りになる。
-標準ライブラリの名前空間（`Data`、`Control`、`System` など）のモジュールの中では、これらをコンパイルの誤りにせず、実行した所で、モジュールの名前を付けた同じ文面を標準出力に出して失敗 `14` で止まる（[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
+標準ライブラリの名前空間（`Data`、`Control`、`System` など）のモジュールの中では、これらの型の誤りでコンパイルを止めず、実行した所で、モジュールの名前を付けた同じ文面を標準出力に出して失敗 `14` で止まる（[ADR 0259](adr/0259-stop-on-unsupported-externals.md)）。
+
+下ろしかたの無い式、演算子、パターンは、使わない関数の中でも、標準ライブラリの名前空間のモジュールの中でも、コンパイルの誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
+文面は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` である。
+今は下ろせない主な形は、`[| … |]`、`!e`、範囲 `[a .. b]`、内包表記 `[e | …]`、`[> …]`、依存の組 `(a ** b)` の値、穴 `?h`、`%search`、引用、`f x | e`、本体の `with`、値としての `_` である。
+型だけを書く式は、実行時の値を持たないので、`()` と同じ値にする。
+実装の無い標準の名前（`reverse`、`sum`、`either`、`prim__` で始まる名前、`Text.Parser` の `Grammar` のほかの `<|>` など）は、コンパイルを通し、呼んだ所で `` <モジュール>: <行>:<列>: unresolved name `<名前>` `` を標準出力に出して失敗 `14` で止まる。
+関数の値として渡すだけなら止まらない。
+標準ライブラリの名前空間のモジュールの中では、解決できない名前を全て同じ扱いにする。
+利用者のモジュールの中の、標準のものでない名前は、`unresolved name` のコンパイルの誤りである。
+`id`、`const`、`the`、`believe_me` などの引数を返す名前は、引数が足りなければ関数の値になり、多ければ残りを結果に渡す。
+`Double` の定数のパターンは、負の数も含めて、値が等しいときに当たる。
+`[< a, b ]` は、式でもパターンでも `Lin :< a :< b` と同じである。
 `div` と `mod` は、余りが負にならない除算である。0 で割ると失敗 `10` で止まる（[ADR 0170](adr/0170-report-numeric-failures.md)）。
 組、`Either`、`()` の `==` と大小の比較は、要素の `Eq` と `Ord` の実装を使う。
 `cast` は、整数、`Double`、`Char`、`String` のあいだの変換を行う。
