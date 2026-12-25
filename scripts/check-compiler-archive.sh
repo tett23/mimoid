@@ -24,7 +24,7 @@ done
 for file in bin/mimoid.wasm LICENSE licenses/libpeghs.LICENSE licenses/peg-runtime.LICENSE \
   licenses/ocaml.LICENSE licenses/ocaml.NOTICE licenses/koka.LICENSE licenses/koka.NOTICE \
   licenses/fsharp.LICENSE licenses/fsharp.NOTICE licenses/scala3.LICENSE licenses/scala3.NOTICE \
-  licenses/ocaml-stdlib/stdlib.ml licenses/ocaml-stdlib/sys.ml licenses/mimoid-hs-base.NOTICE RUN-REQUIREMENTS.md BUILD-COMMIT; do
+  licenses/ocaml-stdlib/stdlib.ml licenses/ocaml-stdlib/sys.ml licenses/ocaml-stdlib/mimoid_printf.ml licenses/mimoid-hs-base.NOTICE RUN-REQUIREMENTS.md BUILD-COMMIT; do
   [ -s "$bundle/$file" ] || { echo "missing or empty in the archive: $file" >&2; exit 1; }
 done
 for tool in emet-parse mimoid mimoid-hs mimoid-scala3 mimoid-ocaml mimoid-fsharp mimoid-koka mimoid-idris2; do
@@ -111,16 +111,23 @@ for case_spec in hs:Main.hs scala3:Main.scala ocaml:Main.ml fsharp:Main.fs koka:
     const fs = require("node:fs");
     const module = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
     let mem;
-    const instance = new WebAssembly.Instance(module, {
-      golem_host: {
-        rt_putstr(ptr) {
-          const start = Number(ptr & 0xffffffffn);
-          const len = new DataView(mem.buffer).getUint32(start + 8, true);
-          process.stdout.write(new Uint8Array(mem.buffer, start + 16, len));
-          return 0n;
-        },
-      },
-    });
+    const imports = {};
+    for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+      (imports[from] ??= {})[name] = () => { throw new Error(`${from}.${name}`); };
+    }
+    imports.golem_host ??= {};
+    imports.golem_host.rt_putstr = (ptr) => {
+      const start = Number(ptr & 0xffffffffn);
+      const len = new DataView(mem.buffer).getUint32(start + 8, true);
+      process.stdout.write(new Uint8Array(mem.buffer, start + 16, len));
+      return 0n;
+    };
+    imports.golem_host.rt_hput_bytes = (fd, ptr, len) => {
+      const start = Number(ptr & 0xffffffffn) + 16;
+      fs.writeSync(Number(fd), new Uint8Array(mem.buffer, start, Number(len)));
+      return 0n;
+    };
+    const instance = new WebAssembly.Instance(module, imports);
     mem = instance.exports.memory;
     instance.exports.mimoid_entry();
   ' "$lang.wasm")

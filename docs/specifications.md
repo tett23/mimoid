@@ -1646,7 +1646,31 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 プログラムは、全てのモジュールが暗黙に `open` する `Stdlib` と、入力が名指すモジュールを、推移的に得る。
 入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
-`Printf.printf` と `Printf.sprintf` などの書式の関数は、今までどおり名前で照合して下ろす。
+`Printf.printf` と `Printf.sprintf` などの書式の関数は、名前で照合して下ろす。
+
+`Printf` と `Format` の書式は、OCaml 5.5.2 のコンパイラと同じ規則で読む（[ADR 0256](adr/0256-follow-ocaml-printf-formats.md)）。
+次の変換に、フラグ、幅、精度、`*` を、OCaml が許す組み合わせの全てで付けられ、結果は OCaml と同じ文字列になる。
+
+| 変換 | 扱い |
+| --- | --- |
+| `%d`、`%i`、`%u`、`%x`、`%X`、`%o` と、`l`、`n`、`L` を付けたもの | 整数。`int` は 64 ビットなので、負の数を `%u`、`%x`、`%X`、`%o` で書いた結果は、63 ビットの OCaml と違う |
+| `%f`、`%F`、`%e`、`%E`、`%g`、`%G`、`%h`、`%H` | 小数。正確な 10 進の値を求めて丸めるので、どのターゲットでも同じ結果になる。`nan` には符号を付けない |
+| `%s`、`%S`、`%c`、`%C`、`%b`、`%B` | 文字列、文字、真偽 |
+| `%a`、`%t` | `sprintf`、`ksprintf` では関数が返す文字列を入れ、出力先のある関数では、出力先を渡して順に呼ぶ |
+| `%%`、`%@`、`%!`、`%,` | `%`、`@`、何もしない、何もしない |
+
+値は、書いた順に一度だけ計算する。
+値が足りないときは、残りの値を受け取る関数を返し、多いときは、作った結果に残りの値を渡す。
+
+`Format` の書式では、`@.` と `@\n` を改行に、`@@` を `@` にし、`@?` は何も出さない。
+箱と折り返しの指示（`@[`、`@]`、`@,`、`@ `、`@;` など）、`%(…%)`、`%{…%}`、読み込み用の変換（`%[`、`%r`、`%_d` など）、`Format.asprintf` と `Format.kasprintf` の `%a` と `%t` は、作らない。
+これらを含む書式を実行すると、`` unsupported format `<変換>` in `<関数>` `` と書いて、捕まえられない失敗で止まる。
+OCaml が拒む書式は、`` <ファイル>:<行>:<列>: invalid format `<書式>` `` のコンパイルのエラーになる。
+実行の時に決まる書式も、コンパイルのエラーになる。
+
+幅、精度、小数の変換は、`camlinternalFormat.ml` の関数を写した `languages/ocaml/src/mimoid_printf.ml` にあり、使うプログラムだけに入る。
+`string_of_float` が使う `caml_format_float` と、`caml_hexstring_of_float` も、この関数で作る。
+
 同じモジュールで同じ名前を二度以上定義する最上位の `let` は、定義ごとに別の記号を持つ。
 
 OCaml の最上位の束縛と式は、書いた順に、一度ずつ実行する（[ADR 0285](adr/0285-run-ocaml-top-level-bindings-once.md)）。
@@ -1762,7 +1786,7 @@ OCaml のモジュール参照と `include` は、`module A = B` の多段連鎖
 ファンクタ定義 `module F (X : S) = ...`（多引数を含む）と適用 `module M = F(X)`、`include F(X)`、`F(struct ... end).v` は型制約を消去してコンパイル時に具象展開し、インラインレコード構築子 `C of { ... }` もレコードとして下ろす。
 C スタブを前提とするパッケージおよび `cppo` 未前処理ファイル（`IF_AT_LEAST`）は言語機能の欠落とは区別し、C スタブの `external` は引き続き `PrimitiveDecl` の未対応宣言として報告する。
 
-OCaml の `Format` モジュールは主要出力関数（`pp_print_string`、`pp_print_int`、`pp_print_float`、`pp_print_char`、`pp_print_bool`、`pp_print_newline`、`pp_print_space`、`pp_force_newline`、`pp_print_list`）、整形器（`std_formatter`、`err_formatter`、`str_formatter`、`flush_str_formatter`）、および静的書式文字列を受け取る `fprintf`、`printf`、`eprintf`、`sprintf`、`asprintf`、`ksprintf`、`kasprintf` を提供する（[ADR 0089](adr/0089-ocaml-format-stdlib-and-optcomp-boundary.md)）。動的書式文字列や `make_formatter` 等の未対応機能は呼び出し時にエラーとする。また `ppx_optcomp` の `[@@if ...]` 属性を OCaml `5.5.2`（`(5, 5, 2)`）の `ocaml_version` に対して静的に評価し、偽の項目をインタフェース収集と下ろしから除外し、未知の条件式はエラーとして報告する。
+OCaml の `Format` モジュールは主要出力関数（`pp_print_string`、`pp_print_int`、`pp_print_float`、`pp_print_char`、`pp_print_bool`、`pp_print_newline`、`pp_print_space`、`pp_force_newline`、`pp_print_list`）、整形器（`std_formatter`、`err_formatter`、`str_formatter`、`flush_str_formatter`）、および静的書式文字列を受け取る `fprintf`、`printf`、`eprintf`、`sprintf`、`asprintf`、`ksprintf`、`kasprintf` を提供する（[ADR 0089](adr/0089-ocaml-format-stdlib-and-optcomp-boundary.md)）。`pp_print_float` は、OCaml と同じく `string_of_float` の文字列を書く。動的書式文字列や `make_formatter` 等の未対応機能は呼び出し時にエラーとする。また `ppx_optcomp` の `[@@if ...]` 属性を OCaml `5.5.2`（`(5, 5, 2)`）の `ocaml_version` に対して静的に評価し、偽の項目をインタフェース収集と下ろしから除外し、未知の条件式はエラーとして報告する。
 
 Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実装のメソッド、既定のメソッドの本体を、宣言の型に照らして検査する（[ADR 0057](adr/0057-type-checking-for-idris2-records-and-interfaces.md)）。
 型の項、単一化、`interface` の実装の解決は、言語に依らない共通の部品（`languages/common/src/types.rs`）に置く。
@@ -1890,7 +1914,7 @@ GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向�
 macOS と Linux の各アーカイブには Emet の `emetc` と補助ファイル、および `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}` が含まれる。
 Windows の `.zip` アーカイブには、上流 `peg-hs` / `libpeghs` が Windows を支援するまでの移行措置として、`bin/mimoid.exe`、`bin/mimoid.wasm`、`LICENSE`、`BUILD-COMMIT`、および `RUN-REQUIREMENTS.md` を含める（`emet-parse.exe`・`emetc`・6 言語フロントエンドは未同梱、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md) の `Status` 参照）。
 macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runtime のライセンスに加えて、コンパイラが埋め込む標準ライブラリのソースの `<言語>.LICENSE` と `<言語>.NOTICE`（`ocaml`、`koka`、`fsharp`、`scala3`）、および `mimoid-hs-base.NOTICE` を入れる。
-`mimoid-ocaml` が埋め込む OCaml のソースは LGPL なので、mimoid のために変えた `sys.ml` を含めて、`licenses/ocaml-stdlib/` にソースのまま入れる。
+`mimoid-ocaml` が埋め込む OCaml のソースは LGPL なので、mimoid のために変えた `sys.ml` と、`camlinternalFormat.ml` から作った `mimoid_printf.ml` を含めて、`licenses/ocaml-stdlib/` にソースのまま入れる。
 どれかが無いか、取得した OCaml か Koka のソースが固定したコミットのものでなければ、`scripts/package-compilers.sh` は失敗する。
 各アーカイブはタグが指すコミットからビルドし、macOS と Linux は展開後に 7 言語のコンパイルで検証する。
 公開前に全 3 ホストのアーカイブと `SHA256SUMS`（3 行）を `scripts/stage-compiler-release.sh` および `scripts/attach-compiler-release.sh` で検証し、リリースの下書きへ添付する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。

@@ -22,15 +22,22 @@ Changed: sys.ml is not a copy. It was written for mimoid on 2026-12-16 from
 stdlib/sys.ml.in of the same commit, with fixed constants for the target and
 without the C primitives (docs/adr/0081). It is under the same license.
 
+Changed: languages/ocaml/src/mimoid_printf.ml is not a copy. It was written for
+mimoid on 2026-12-24 (docs/adr/0256) from functions of stdlib/camlinternalFormat.ml
+(fix_padding, fix_int_precision, transform_int_alt, string_to_caml_string,
+format_caml_char, convert_float), stdlib/bytes.ml and stdlib/char.ml (escaped) and
+runtime/floats.c (caml_hexstring_of_float) of the same commit. It is under the
+same license, with the copyright notices at its top.
+
 Generated: mimoid-ocaml also embeds languages/ocaml/src/stdlib_meta.bin, a table
 of the names, arities and externals of these modules. It is made from these
 sources and is under the same license.
 
 The release archives hold all the sources that mimoid-ocaml embeds, including
-sys.ml, in licenses/ocaml-stdlib/.
+sys.ml and mimoid_printf.ml, in licenses/ocaml-stdlib/.
 
 Not copied: printf.ml, format.ml, scanf.ml and camlinternalFormat.ml (the
-lowering keeps its name-matched Printf and Format functions, ADR 0064, and the
-grammar of mimoid does not parse camlinternalFormat.ml); effect.ml (the
+lowering keeps its name-matched Printf and Format functions, ADR 0064 and ADR
+0256, and the grammar of mimoid does not parse camlinternalFormat.ml); effect.ml (the
 lowering keeps its own lowering of effects); and the modules the selected
 libraries do not name.

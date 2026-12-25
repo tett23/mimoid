@@ -82,7 +82,7 @@ fn adr0089_i1_format_pp_functions_and_multi_file() {
 "#,
             ),
         ],
-        "s:10 3,false\n|",
+        "s:10 3.,false\n|",
     );
 
     run_ocaml_sources(

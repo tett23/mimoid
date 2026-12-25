@@ -37,7 +37,7 @@ let pp_print_string ppf s =
   | Err -> prerr_string s
 
 let pp_print_int ppf n = pp_print_string ppf (string_of_int n)
-let pp_print_float ppf f = pp_print_string ppf (string_of_int (int_of_float f))
+let pp_print_float ppf f = pp_print_string ppf (string_of_float f)
 let pp_print_char ppf c = pp_print_string ppf (String.make 1 c)
 let pp_print_bool ppf b = pp_print_string ppf (if b then "true" else "false")
 let pp_print_newline ppf () = pp_print_string ppf "\n"
@@ -105,6 +105,7 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("ListLabels", include_str!("../lib/stdlib/listLabels.ml")),
     ("Map", include_str!("../lib/stdlib/map.ml")),
     ("Marshal", include_str!("../lib/stdlib/marshal.ml")),
+    (PRINTF, include_str!("mimoid_printf.ml")),
     ("MoreLabels", include_str!("../lib/stdlib/moreLabels.ml")),
     ("Mutex", include_str!("../lib/stdlib/mutex.ml")),
     ("Nativeint", include_str!("../lib/stdlib/nativeint.ml")),
@@ -137,6 +138,13 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
 
 /// The module every module opens implicitly.
 pub(crate) const STDLIB: &str = "Stdlib";
+
+/// The conversions of the formats of `Printf` and `Format` (ADR 0256). The lowering of a format
+/// and the primitives `PRINTF_PRIMITIVES` call its functions.
+pub(crate) const PRINTF: &str = "Mimoid_printf";
+
+/// The primitives that call the functions of `PRINTF`.
+const PRINTF_PRIMITIVES: [&str; 2] = ["\"caml_format_float\"", "\"caml_hexstring_of_float\""];
 
 /// The input index the names of library module `i` are generated with.
 pub(crate) fn input_index(i: usize) -> usize {
@@ -427,6 +435,10 @@ pub(crate) fn scan_refs(src: &str) -> Vec<usize> {
         if let Some(k) = find_name(&name) {
             out.insert(k);
         }
+    }
+    // `Stdlib` declares one, so every program has the names of the module.
+    if PRINTF_PRIMITIVES.iter().any(|p| src.contains(p)) {
+        out.extend(find_name(PRINTF));
     }
     out.into_iter().collect()
 }
