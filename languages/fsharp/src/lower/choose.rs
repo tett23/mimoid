@@ -5,8 +5,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BOOL, CHAR, FLOAT, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION, argument_of,
-    is_integer, tuple_items,
+    ARRAY, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
+    argument_of, is_integer, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::infer::{Place, is_determined, place_of};
@@ -154,7 +154,7 @@ impl LowerCtx {
                 let chosen = self.combine_fs_compare(value(&x), op, value(&y)).expr;
                 let either = if_else(chosen, var(&x), var(&y));
                 // A `nan` is the smallest and the largest number.
-                let expr = if ty == Ty::con(FLOAT) {
+                let expr = if matches!(self.shape(&ty), Some(Shape::Float)) {
                     if_else(prim(PrimOp::FEq, vec![var(&x), var(&x)]), either, var(&x))
                 } else {
                     either
@@ -168,8 +168,12 @@ impl LowerCtx {
     }
 
     /// The function `name` as a value of the type `ty`: a closure that chooses the operation
-    /// by the types of the arguments.
-    pub(super) fn function_value(&mut self, name: &str, ty: &Ty) -> Option<TypedExpr> {
+    /// by the types of the arguments. `None` when no operation is chosen here.
+    pub(super) fn function_value(
+        &mut self,
+        name: &str,
+        ty: &Ty,
+    ) -> Result<Option<TypedExpr>, String> {
         let mut args = Vec::new();
         let mut rest = ty;
         while let Ty::Pi { dom, cod, .. } = rest {
@@ -181,22 +185,28 @@ impl LowerCtx {
             .map(|(v, t)| TypedExpr::scalar(var(v)).of_type(t))
             .collect();
         let body = match (name, values.as_slice()) {
-            ("compare" | "min" | "max", [l, r]) => self.choose_order(name, l, r)?.expr,
-            ("&&", [l, r]) => and(l.expr.clone(), r.expr.clone()),
-            ("||", [l, r]) => if_else(l.expr.clone(), bool_lit(true), r.expr.clone()),
-            ("@", [l, r]) => self.inline_list_append(l.clone(), r.clone()).expr,
-            ("~-" | "~+" | "~~~", [x]) => self.operate_prefix(name, x.clone()).ok()?.expr,
+            ("compare" | "min" | "max", [l, r]) => self.choose_order(name, l, r),
+            ("&&", [l, r]) => Some(TypedExpr::scalar(and(l.expr.clone(), r.expr.clone()))),
+            ("||", [l, r]) => {
+                let either = if_else(l.expr.clone(), bool_lit(true), r.expr.clone());
+                Some(TypedExpr::scalar(either))
+            }
+            ("@", [l, r]) => Some(self.inline_list_append(l.clone(), r.clone())),
+            ("~-" | "~+" | "~~~", [x]) => self.operate_prefix(name, x.clone()).ok(),
             (op, [l, r]) if !op.starts_with(|c: char| c.is_alphanumeric() || c == '_') => {
-                self.operate(op, l.clone(), r.clone()).ok()?.expr
+                self.operate(op, l.clone(), r.clone()).ok()
             }
-            ("string" | "int" | "float" | "abs" | "round", [_]) => {
-                self.lower_builtin_call(&[name.to_owned()], values).expr
+            ("string" | "int" | "float" | "float32" | "single" | "abs" | "round", [_]) => {
+                Some(self.lower_builtin_call(&[name.to_owned()], values)?)
             }
-            _ => return None,
+            _ => None,
+        };
+        let Some(TypedExpr { expr: body, .. }) = body else {
+            return Ok(None);
         };
         let params = args.into_iter().map(|(v, _)| v).collect();
         let closure = self.lift_closure(params, body, &BTreeSet::new());
-        Some(TypedExpr::scalar(closure).of_type(ty))
+        Ok(Some(TypedExpr::scalar(closure).of_type(ty)))
     }
 
     /// `l op r` for an arithmetic operator.
@@ -278,7 +288,7 @@ impl LowerCtx {
             return None;
         };
         Some(match (con.as_str(), args.as_slice()) {
-            (FLOAT, []) => Shape::Float,
+            (FLOAT | FLOAT32, []) => Shape::Float,
             (STRING, []) => Shape::Text,
             (BOOL | CHAR | UNIT, []) => Shape::Integer,
             (LIST, [item]) => Shape::Cases(vec![
@@ -583,7 +593,7 @@ impl TypedExpr {
         });
         Self {
             expr: self.expr,
-            is_float: *ty == Ty::con(FLOAT),
+            is_float: [FLOAT, FLOAT32].iter().any(|t| *ty == Ty::con(t)),
             is_array: argument_of(ty, ARRAY).is_some(),
             is_string: *ty == Ty::con(STRING),
             type_name,
