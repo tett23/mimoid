@@ -5,6 +5,7 @@ use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, REF,
     RESULT, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
+use crate::lower::ActiveCase;
 use crate::lower::{
     exception_type, find_first_token_kind, is_array_form, is_list_form, is_unit_form,
     only_child_rule, operator_name, type_key,
@@ -346,8 +347,8 @@ impl Infer<'_> {
             return;
         };
         let name = head.collect_text().trim().to_owned();
-        if self.names.active_cases.contains_key(&name) {
-            return self.active_pattern(n, &name, &args, t);
+        if let Some(case) = self.names.active_case(&name) {
+            return self.active_pattern(n, &name, &case, &args, t);
         }
         let Some(ctor) = self.constructor(&split_path(&name)) else {
             let unknown = self.undetermined(head, format!("the pattern `{name}`"));
@@ -371,8 +372,15 @@ impl Infer<'_> {
 
     /// The case `name` of an active pattern (ADR 0063): the function takes the arguments and
     /// the matched value, and returns the cases, or an option when the pattern is partial.
-    fn active_pattern(&mut self, n: &CstNode, name: &str, args: &[&CstNode], t: &Ty) {
-        let case = self.names.active_cases[name].clone();
+    fn active_pattern(
+        &mut self,
+        n: &CstNode,
+        name: &str,
+        case: &ActiveCase,
+        args: &[&CstNode],
+        t: &Ty,
+    ) {
+        let name = name.rsplit('.').next().unwrap_or(name).trim();
         let mut f = match self.value(&case.fn_sym).cloned() {
             Some(scheme) => scheme.instantiate(&mut self.s),
             None => Ty::Undetermined,
@@ -511,8 +519,8 @@ impl Infer<'_> {
     /// A name in a pattern: a literal, a constructor without fields, or a variable.
     fn named_pattern(&mut self, n: &CstNode, name: &str, t: &Ty) {
         let path = split_path(name);
-        if self.names.active_cases.contains_key(name) {
-            return self.active_pattern(n, name, &[], t);
+        if let Some(case) = self.names.active_case(name) {
+            return self.active_pattern(n, name, &case, &[], t);
         }
         if let Some(ty) = self.literal(&path) {
             self.same(n, t, &ty);
@@ -527,7 +535,7 @@ impl Infer<'_> {
 
     /// The type of the literal or the enumeration case `path`.
     pub(super) fn literal(&mut self, path: &[String]) -> Option<Ty> {
-        let value = self.names.lookup_literal(path)?;
+        let value = self.names.lookup_literal(path, true)?;
         if let Some((_, qualifier)) = path.split_last()
             && let Some(p) = self.find_type(qualifier)
             && self

@@ -194,7 +194,7 @@ let main _ =
 }
 
 #[test]
-fn adr0080_i6_top_level_do_executes_and_bare_expr_still_errors() {
+fn adr0080_i6_top_level_do_executes() {
     let init_mod = r#"module InitMod
 
 do printfn "init"
@@ -215,13 +215,6 @@ let main _ =
 "#;
     let mods = compile_all(&[("Main.fs", main), ("InitMod.fs", init_mod)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "start\nmain\ninit\n1\n");
-
-    let bare = r#"module Bad
-
-printfn "bare"
-"#;
-    let err = compile_all(&[("Bad.fs", bare)]).expect_err("bare expr must remain unsupported");
-    assert!(err.contains("unsupported declaration `SeqItem`"), "{err}");
 }
 
 #[test]

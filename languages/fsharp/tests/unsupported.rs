@@ -49,7 +49,7 @@ fn expressions_without_a_lowering_are_errors() {
 #[test]
 fn declarations_without_a_lowering_are_errors() {
     let cases = [
-        ("let §(a, b) = (1, 2)", "Binding"),
+        ("let §Some x = Some 1", "Binding"),
         ("let f n =\n  let rec §x = n\n  x", "Binding"),
         ("§open type System.Math", "OpenDecl"),
         ("exception E of int\n§exception F = E", "ExceptionDefn"),

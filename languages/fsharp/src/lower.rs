@@ -37,6 +37,7 @@ mod iterate;
 mod library;
 mod objects;
 mod operators;
+mod scopes;
 mod single;
 mod text;
 mod type_names;
@@ -52,6 +53,7 @@ pub(crate) use exceptions::{exception_name, exception_type};
 use iterate::{Range, range_of};
 pub(crate) use objects::class_path;
 pub(crate) use operators::{operator_name, prefix_name};
+use scopes::{FileNames, Meaning, Usage};
 use type_names::pattern_case;
 pub(crate) use type_names::{
     declared_key, plain_name, type_key, type_parameters, without_counts, written_key,
@@ -505,18 +507,21 @@ pub fn compile_fsharp_library(
             continue;
         };
         let scopes = file_scopes(Path::new(FSCORE_PATH), cst);
+        // The offsets of the names are those of one part of the library.
+        ctx.file_names = Rc::default();
+        ctx.declare_file(&scopes);
         for scope in &scopes {
             if scope.path.0.is_empty() {
                 for d in &scope.decls {
                     if let Some((name, inner, _)) = nested_module(d) {
                         let sub_path = scope.path.child(&name);
                         if !user_env.has_module(&sub_path) {
-                            ctx.lower_module(sub_path, &inner, false)?;
+                            ctx.lower_module(sub_path, &inner, false, false)?;
                         }
                     }
                 }
             } else if !user_env.has_module(&scope.path) {
-                ctx.lower_module(scope.path.clone(), &scope.decls, false)?;
+                ctx.lower_module(scope.path.clone(), &scope.decls, false, false)?;
             }
         }
     }
@@ -724,6 +729,7 @@ pub(crate) struct FileScope<'a> {
     pub(crate) path: ModulePath,
     pub(crate) decls: Vec<&'a CstNode>,
     auto_open: bool,
+    pub(crate) is_rec: bool,
     pub(crate) namespace_len: usize,
 }
 
@@ -748,6 +754,7 @@ pub(crate) fn file_scopes<'a>(path: &Path, root: &'a CstNode) -> Vec<FileScope<'
                         .unwrap_or_default(),
                     decls: decls_of(c),
                     auto_open: false,
+                    is_rec: c.has_token("rec"),
                     namespace_len: usize::MAX,
                 }),
                 "NamedModule" => Some(FileScope {
@@ -756,12 +763,14 @@ pub(crate) fn file_scopes<'a>(path: &Path, root: &'a CstNode) -> Vec<FileScope<'
                         .map_or_else(|| module_path_from_path(path), long_ident_path),
                     decls: decls_of(c),
                     auto_open: has_attribute(c, "AutoOpen"),
+                    is_rec: c.has_token("rec"),
                     namespace_len: 0,
                 }),
                 "ModuleDeclsAt" => Some(FileScope {
                     path: module_path_from_path(path),
                     decls: c.child_rules("ModuleDecl"),
                     auto_open: false,
+                    is_rec: false,
                     namespace_len: 0,
                 }),
                 _ => None,
@@ -852,6 +861,14 @@ pub(crate) fn nested_module(d: &CstNode) -> Option<(String, Vec<&CstNode>, bool)
             .and_then(|c| c.child_rule("SeqItem"))
             .is_some_and(|si| is_dotted_name(si.collect_text().trim())));
     (!abbreviation).then(|| (name, decls, has_attribute(d, "AutoOpen")))
+}
+
+/// Whether the nested module `d` has `rec`.
+pub(crate) fn is_rec_module(d: &CstNode) -> bool {
+    d.child_rule("ModuleDeclCore")
+        .and_then(|core| core.child_rule("ModuleDefn"))
+        .and_then(|m| m.child_rule("ModuleDefnAt"))
+        .is_some_and(|m| m.has_token("rec"))
 }
 
 /// `A.B.C`: identifiers joined by dots.
@@ -1198,7 +1215,7 @@ pub(crate) struct SavedNames {
     fns: BTreeSet<String>,
     ctors: BTreeMap<String, (String, u32, usize)>,
     private: BTreeSet<String>,
-    active: BTreeMap<String, ActiveCase>,
+    is_rec: bool,
     records: Vec<RecordDef>,
     accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
     literals: BTreeMap<String, LiteralValue>,
@@ -1219,9 +1236,8 @@ pub(crate) struct LowerCtx {
     fresh: Fresh,
     /// Constructors of this module: source name (`C` and `Type.C`) -> `(symbol, tag, arity)`
     pub(crate) known_ctors: BTreeMap<String, (String, u32, usize)>,
-    /// The cases of the modules of this file that several types have, or that a name stands for
-    /// after its declaration only: the place of each declaration and the case (ADR 0324).
-    declared_cases: BTreeMap<(ModulePath, String), Vec<(usize, Case)>>,
+    /// The names that the modules of this file declare, and where their scopes start (ADR 0325).
+    pub(crate) file_names: Rc<FileNames>,
     /// The end of the declaration that is read. The later ones are not in scope.
     pub(crate) here: usize,
     /// Record definitions indexed by record name + field accessors
@@ -1231,8 +1247,6 @@ pub(crate) struct LowerCtx {
     fn_ret_float: BTreeMap<String, bool>,
     /// Parameter count for known functions (excluding lifted closure captures)
     fn_arities: BTreeMap<String, usize>,
-    /// Active pattern cases of this module, by case name (ADR 0063).
-    pub(crate) active_cases: BTreeMap<String, ActiveCase>,
     /// Literal constant values (`enum` cases and `[<Literal>]`) of this module (ADR 0080).
     literals: BTreeMap<String, LiteralValue>,
     /// Type constructors, methods, properties, and interface vtables of this module (ADR 0080).
@@ -1247,9 +1261,6 @@ pub(crate) struct LowerCtx {
     input_index: usize,
     /// Top-level functions and values of this module.
     module_fns: BTreeSet<String>,
-    /// Where the scope of each operator of this file starts, by symbol: at its definition, or
-    /// after it without `rec`.
-    operator_starts: BTreeMap<String, usize>,
     /// Names of this module that are not visible from other modules (`private`).
     private_names: BTreeSet<String>,
     /// The records of all inputs with a `mutable` field, by the symbol of the constructor.
@@ -1295,13 +1306,12 @@ impl LowerCtx {
             type_functions: Rc::default(),
             fresh: Fresh::with_prefix(generated_symbol(&module_path, input_index, "")),
             known_ctors: BTreeMap::new(),
-            declared_cases: BTreeMap::new(),
+            file_names: Rc::default(),
             here: usize::MAX,
             records: Vec::new(),
             field_accessors: BTreeMap::new(),
             fn_ret_float: BTreeMap::new(),
             fn_arities: BTreeMap::new(),
-            active_cases: BTreeMap::new(),
             literals: BTreeMap::new(),
             type_infos: BTreeMap::new(),
             fn_ret_type: BTreeMap::new(),
@@ -1310,7 +1320,6 @@ impl LowerCtx {
             namespace_len: 0,
             input_index,
             module_fns: BTreeSet::new(),
-            operator_starts: BTreeMap::new(),
             private_names: BTreeSet::new(),
             layouts: Rc::new(record_layouts(&env)),
             entry_target: None,
@@ -1376,16 +1385,15 @@ impl LowerCtx {
         }) {
             return Err(unsupported_declaration(other));
         }
+        self.declare_file(scopes);
         for scope in scopes {
             self.namespace_len = scope.namespace_len;
-            self.lower_module(scope.path.clone(), &scope.decls, is_entry)?;
+            self.lower_module(scope.path.clone(), &scope.decls, scope.is_rec, is_entry)?;
         }
-        let init = self.define_init();
-        if is_entry
-            && let Some(target) = self.entry_target.clone()
-            && !self.funcs.borrow().iter().any(|f| f.name == "mimoid_entry")
-        {
-            let main = app(target, Vec::new());
+        let init = self.define_init(is_entry && self.entry_target.is_none());
+        if is_entry {
+            let target = self.entry_target.clone();
+            let main = target.map_or_else(|| int(0), |target| app(target, Vec::new()));
             // The file with the entry point is computed when the program starts.
             let main = match init {
                 Some(init) => let_in("_init", app(init, Vec::new()), main),
@@ -1402,9 +1410,10 @@ impl LowerCtx {
         &mut self,
         path: ModulePath,
         decls: &[&CstNode],
+        is_rec: bool,
         is_entry: bool,
     ) -> Result<(), String> {
-        let saved = self.enter_module(path, decls);
+        let saved = self.enter_module(path, decls, is_rec);
         let res = self.lower_decls(decls, is_entry);
         self.leave_module(saved);
         res
@@ -1413,13 +1422,19 @@ impl LowerCtx {
     /// Make the namespace or module `path` with `decls` the current one (ADR 0056). Its names,
     /// union cases and `open`s end with [`LowerCtx::leave_module`]; those of the enclosing
     /// modules stay visible through the name environment.
-    pub(crate) fn enter_module(&mut self, path: ModulePath, decls: &[&CstNode]) -> SavedNames {
+    pub(crate) fn enter_module(
+        &mut self,
+        path: ModulePath,
+        decls: &[&CstNode],
+        is_rec: bool,
+    ) -> SavedNames {
+        self.close_modules(&path);
         let saved = SavedNames {
             path: std::mem::replace(&mut self.module_path, path),
             fns: std::mem::take(&mut self.module_fns),
             ctors: std::mem::take(&mut self.known_ctors),
             private: std::mem::take(&mut self.private_names),
-            active: self.active_cases.clone(),
+            is_rec: self.set_rec(is_rec),
             records: self.records.clone(),
             accessors: self.field_accessors.clone(),
             literals: self.literals.clone(),
@@ -1436,7 +1451,7 @@ impl LowerCtx {
         self.module_fns = saved.fns;
         self.known_ctors = saved.ctors;
         self.private_names = saved.private;
-        self.active_cases = saved.active;
+        self.set_rec(saved.is_rec);
         self.records = saved.records;
         self.field_accessors = saved.accessors;
         self.literals = saved.literals;
@@ -1465,7 +1480,8 @@ impl LowerCtx {
                 "ModuleDefn" => match nested_module(d) {
                     Some((name, inner, _)) => {
                         let path = self.module_path.child(&name);
-                        self.lower_module(path, &inner, is_entry)?;
+                        let is_rec = self.is_rec() || is_rec_module(d);
+                        self.lower_module(path, &inner, is_rec, is_entry)?;
                     }
                     None => return Err(unsupported_declaration(item)),
                 },
@@ -1477,27 +1493,24 @@ impl LowerCtx {
                     if la.child_rules("LetKw").iter().any(|k| is_use(k)) {
                         return Err(unsupported_expression(la));
                     }
-                    let has_entry_attr = d
-                        .child_rule("Attributes")
-                        .is_some_and(|a| a.collect_text().contains("EntryPoint"));
+                    let has_entry_attr = has_attribute(d, "EntryPoint");
                     for b in la.child_rules("Binding") {
                         self.lower_top_binding(b, is_entry, has_entry_attr)?;
                     }
                 }
                 "ExceptionDefn" => self.lower_exception_defn(item)?,
                 "SeqItem" => {
-                    if item.child_rule("TypedExpr").is_none()
-                        && item.child_rule("LetAt").is_none()
-                        && item.has_token("do")
-                        && let Some(ba) = item.child_rule("BlockAt")
-                    {
-                        let e = self
-                            .lower_block_at(ba, &BTreeMap::new(), &BTreeSet::new())?
-                            .expr;
-                        self.run_once(e);
-                    } else {
-                        return Err(unsupported_declaration(item));
-                    }
+                    let (env, scope) = (BTreeMap::new(), BTreeSet::new());
+                    let block = item.child_rule("BlockAt");
+                    let effect = match (item.child_rule("LetAt"), block) {
+                        (None, Some(block)) if item.has_token("do") => {
+                            self.lower_block_at(block, &env, &scope)?
+                        }
+                        (Some(_), Some(_)) => self.lower_seq_items(&[item], &env, &scope)?,
+                        _ if is_expression(item) => self.lower_seq_items(&[item], &env, &scope)?,
+                        _ => return Err(unsupported_declaration(item)),
+                    };
+                    self.run_once(effect.expr);
                 }
                 _ => return Err(unsupported_declaration(item)),
             }
@@ -1521,14 +1534,21 @@ impl LowerCtx {
                 } else if let Some(ld) = core.child_rule("LetDecl")
                     && let Some(la) = ld.child_rule("LetAt")
                 {
+                    let is_recursive = la.has_token("rec");
                     for b in la.child_rules("Binding") {
-                        if let Some((fname, params, ret_f, _)) = parse_binding_head(b) {
+                        let (start, end) = place_of(b);
+                        let from = if is_recursive { start } else { end };
+                        if is_pattern_binding(b) {
+                            self.register_pattern(b, from);
+                        } else if let Some((fname, params, ret_f, _)) = parse_binding_head(b) {
+                            let mut literal = None;
                             if (decl_literal || has_attribute(b, "Literal"))
                                 && params.is_empty()
                                 && let Some(blk) = b.child_rule("Block")
                             {
                                 let lit = eval_literal_block(blk).unwrap_or(LiteralValue::Unknown);
-                                self.literals.insert(fname.clone(), lit);
+                                self.literals.insert(fname.clone(), lit.clone());
+                                literal = Some(lit);
                             }
                             if is_private(b) {
                                 self.private_names.insert(fname.clone());
@@ -1538,20 +1558,14 @@ impl LowerCtx {
                                 self.register_value_setter(&fname);
                             }
                             let sym = self.top_sym(&fname);
-                            if fname.starts_with('(') {
-                                let (start, end) = place_of(b);
-                                let start = if la.has_token("rec") { start } else { end };
-                                self.operator_starts.insert(sym.clone(), start);
-                            }
+                            self.declare(&fname, from, start, Meaning::Value(literal));
                             self.fn_ret_float.insert(sym.clone(), ret_f);
                             self.fn_arities.insert(sym.clone(), params.len());
                             if let Some(rty) = infer_binding_ret_type(b) {
                                 self.fn_ret_type.insert(sym.clone(), rty);
                             }
                             if binding_active_pattern(b).is_some() {
-                                self.register_active_pattern(b, sym, params.len());
-                            } else {
-                                self.active_cases.remove(&fname);
+                                self.register_active_pattern(b, from, sym, params.len());
                             }
                         }
                     }
@@ -1563,10 +1577,11 @@ impl LowerCtx {
     /// `let (|A|B|) x = ...` (ADR 0063): `A` and `B` are the constructors of a type of this
     /// definition, private to the module. A case takes one field when the body applies it
     /// to an argument. The cases of `let (|A|_|) x = ...` stand for `Some`.
-    fn register_active_pattern(&mut self, b: &CstNode, fn_sym: String, params: usize) {
+    fn register_active_pattern(&mut self, b: &CstNode, from: usize, fn_sym: String, params: usize) {
         let Some((cases, partial)) = binding_active_pattern(b) else {
             return;
         };
+        let (start, end) = place_of(b);
         for case in cases {
             let ctor = (!partial).then(|| {
                 let sym = self.top_sym(&case);
@@ -1575,18 +1590,18 @@ impl LowerCtx {
                         .is_some_and(|blk| applies_name(blk, &case)),
                 );
                 let tag = self.ctors.borrow_mut().get_or_register(&sym, arity);
-                self.declare_case(case.clone(), b.span.start.offset, (sym.clone(), tag, arity));
+                self.known_ctors
+                    .insert(case.clone(), (sym.clone(), tag, arity));
                 self.private_names.insert(case.clone());
                 (sym, tag, arity)
             });
-            self.active_cases.insert(
-                case,
-                ActiveCase {
-                    fn_sym: fn_sym.clone(),
-                    params,
-                    ctor,
-                },
-            );
+            let active = ActiveCase {
+                fn_sym: fn_sym.clone(),
+                params,
+                ctor,
+            };
+            let meaning = Meaning::Active { case: active, end };
+            self.declare(&case, from, start, meaning);
         }
     }
 
@@ -1624,8 +1639,10 @@ impl LowerCtx {
                             && let Some(sc) = uc.child_rule("SConst")
                             && let Some(lit) = eval_sconst_literal(sc)
                         {
-                            self.literals
-                                .insert(format!("{tname}.{}", cname_tok.text), lit);
+                            let name = format!("{tname}.{}", cname_tok.text);
+                            let place = uc.span.start.offset;
+                            self.declare(&name, start, place, Meaning::Constant(lit.clone()));
+                            self.literals.insert(name, lit);
                         }
                     }
                 } else {
@@ -1644,11 +1661,11 @@ impl LowerCtx {
                         let of_pattern = pattern_case(plain_name(&tname), &cname);
                         let names = [cname.clone(), format!("{tname}.{cname}"), of_pattern];
                         for name in names {
-                            self.active_cases.remove(&name);
                             if repr_private || is_private(uc) {
                                 self.private_names.insert(name.clone());
                             }
-                            self.declare_case(name, start, entry.clone());
+                            let place = uc.span.start.offset;
+                            self.declare_case(name, start, place, entry.clone());
                         }
                     }
                 }
@@ -1880,44 +1897,6 @@ impl LowerCtx {
     /// Whether the module defines the constant `name` with the attribute `Literal`.
     pub(crate) fn defines_literal(&self, name: &str) -> bool {
         self.literals.contains_key(name)
-    }
-
-    pub(crate) fn lookup_literal(&self, path: &[String]) -> Option<LiteralValue> {
-        let joined = path.join(".");
-        if let Some(v) = self.literals.get(&joined) {
-            return Some(v.clone());
-        }
-        if path.len() <= 2 {
-            for m in self
-                .module_path
-                .ancestors()
-                .chain(std::iter::once(ModulePath::default()))
-            {
-                if let Some(v) = self.env.lookup_literal(&m, &joined) {
-                    return Some(v.clone());
-                }
-                for a in self.auto_opened(&m) {
-                    if let Some(v) = self.env.lookup_literal(&a, &joined) {
-                        return Some(v.clone());
-                    }
-                }
-            }
-            for m in self.opens.iter().rev() {
-                if let Some(v) = self.env.lookup_literal(m, &joined) {
-                    return Some(v.clone());
-                }
-            }
-        }
-        for k in (1..path.len()).rev() {
-            let (qual, rest) = path.split_at(k);
-            if let Some(m) = self.resolve_module_ref(qual, false) {
-                let key = rest.join(".");
-                if let Some(v) = self.env.lookup_literal(&m, &key) {
-                    return Some(v.clone());
-                }
-            }
-        }
-        None
     }
 
     fn lookup_type_info(&self, name: &str) -> Option<TypeMemberInfo> {
@@ -2536,9 +2515,10 @@ impl LowerCtx {
         let path = long_ident_path(li);
         match self.resolve_module_ref(&path.0, true) {
             Some(p) => {
-                let auto = self.auto_opened(&p);
-                self.opens.push(p);
-                self.opens.extend(auto);
+                for module in self.with_auto_opened(p) {
+                    self.declare_open(module.clone());
+                    self.opens.push(module);
+                }
             }
             None if is_stdlib_module(&path.0) => {}
             None => return Err(unknown_module(decl, &path.dotted())),
@@ -2560,63 +2540,6 @@ impl LowerCtx {
             .into_iter()
             .flat_map(|c| std::iter::once(c.clone()).chain(self.auto_opened(c)))
             .collect()
-    }
-
-    /// Resolve a module qualifier `M` (of `M.x`, or of `open M` when `namespaces` is set, which
-    /// also accepts a namespace that holds modules among the inputs): a nested module searched
-    /// from this module outward (ADR 0056), the full path, then a path relative to an opened
-    /// module or namespace, latest `open` first, then a path relative to the namespace of this
-    /// module (ADR 0052).
-    pub(crate) fn resolve_module_ref(
-        &self,
-        qual: &[String],
-        namespaces: bool,
-    ) -> Option<ModulePath> {
-        if qual.is_empty() {
-            return None;
-        }
-        if let Some(p) = self.env.find_nested_module(&self.module_path, qual) {
-            return Some(p);
-        }
-        let known = |p: &ModulePath| {
-            self.env.has_module(p)
-                || *p == self.module_path
-                || (namespaces
-                    && self
-                        .env
-                        .modules
-                        .keys()
-                        .any(|k| k.0.len() > p.0.len() && k.0.starts_with(&p.0)))
-        };
-        let relative = |base: &ModulePath| {
-            let mut p = base.clone();
-            p.0.extend(qual.iter().cloned());
-            p
-        };
-        let stripped = match qual {
-            [a, b, c, rest @ ..]
-                if a == "Microsoft" && b == "FSharp" && (c == "Core" || c == "Collections") =>
-            {
-                Some(ModulePath(rest.to_vec()))
-            }
-            [a, b, rest @ ..] if a == "FSharp" && (b == "Core" || b == "Collections") => {
-                Some(ModulePath(rest.to_vec()))
-            }
-            _ => None,
-        };
-        std::iter::once(ModulePath(qual.to_vec()))
-            .chain(stripped)
-            .chain(self.opens.iter().rev().map(relative))
-            .chain(std::iter::once(relative(&self.namespace())))
-            .find(known)
-    }
-
-    /// Look `name` up in `module`: every name of this module, the public names of another.
-    fn lookup_in(&self, module: &ModulePath, name: &str) -> Option<Resolved> {
-        if *module == self.module_path {
-            return self.lookup_own(name);
-        }
-        self.exported(module, name, false)
     }
 
     /// The resolution of a name from the environment. A function of this file keeps the
@@ -2643,39 +2566,9 @@ impl LowerCtx {
         })
     }
 
-    /// A union case, function or value of this module, private ones included.
-    pub(crate) fn lookup_own(&self, name: &str) -> Option<Resolved> {
-        if self.known_ctors.contains_key(name)
-            && let Some((sym, tag, arity)) = self.case_here(&self.module_path, name)
-        {
-            return Some(Resolved::Ctor { sym, tag, arity });
-        }
-        if self.module_fns.contains(name) {
-            let sym = self.top_sym(name);
-            return Some(Resolved::Func {
-                arity: self.fn_arities.get(&sym).copied().unwrap_or(0),
-                ret_float: self.fn_ret_float.get(&sym).copied().unwrap_or(false),
-                sym,
-            });
-        }
-        None
-    }
-
-    /// The case `name` of `module` at the place that is read: that of the last type before it.
-    fn case_here(&self, module: &ModulePath, name: &str) -> Option<Case> {
-        let cases = self
-            .declared_cases
-            .get(&(module.clone(), name.to_owned()))?;
-        let before = cases.iter().rev().find(|(start, _)| *start < self.here);
-        Some(before.or(cases.last())?.1.clone())
-    }
-
-    fn declare_case(&mut self, name: String, start: usize, case: Case) {
-        let place = (self.module_path.clone(), name.clone());
-        let cases = self.declared_cases.entry(place).or_default();
-        if !cases.iter().any(|(s, c)| *s == start && *c == case) {
-            cases.push((start, case.clone()));
-        }
+    /// Declare the case `name` of a type or an exception, in scope after the offset `from`.
+    fn declare_case(&mut self, name: String, from: usize, start: usize, case: Case) {
+        self.declare(&name, from, start, Meaning::Case(case.clone()));
         self.known_ctors.insert(name, case);
     }
 
@@ -2690,9 +2583,6 @@ impl LowerCtx {
         if !matches!(found.kind, NameKind::Constructor { .. }) {
             return self.resolved_of(found);
         }
-        if let Some((sym, tag, arity)) = self.case_here(module, name) {
-            return Some(Resolved::Ctor { sym, tag, arity });
-        }
         let is_other = |n: &ExportedName| {
             n.name == name
                 && n.symbol != found.symbol
@@ -2703,62 +2593,16 @@ impl LowerCtx {
         (!names.iter().any(is_other)).then(|| self.resolved_of(found))?
     }
 
-    /// An unqualified name from the enclosing modules (ADR 0056 `I2`, `I6`): each module from
-    /// this one outward to the root, private names included, then the `[<AutoOpen>]` modules
-    /// inside it.
-    fn lookup_enclosing(&self, name: &str) -> Option<Resolved> {
-        self.module_path
-            .ancestors()
-            .chain(std::iter::once(ModulePath::default()))
-            .find_map(|m| {
-                self.exported(&m, name, true).or_else(|| {
-                    self.auto_opened(&m)
-                        .iter()
-                        .find_map(|a| self.lookup_in(a, name))
-                })
-            })
-    }
-
-    /// Resolve a reference that is not a local variable (ADR 0052). An unqualified name is
-    /// looked up in this module, then in the enclosing modules outward (ADR 0056), then in
-    /// the opened modules, latest first. A qualified name
-    /// `M.x` (or `M.Type.Case`) goes through the module `M`; the longest module qualifier is
-    /// tried first, and `Type.Case` without a module is looked up like an unqualified name.
-    /// Builtins are not resolved here. Foreign constructors are registered in this module.
+    /// Resolve a reference that is not a local variable, by the place that is read (ADR 0325).
     pub(crate) fn resolve_name(&self, path: &[String]) -> Option<Resolved> {
-        self.find_name(path)
-            .or_else(|| self.find_name(&self.with_type_key(path)?))
+        self.find_name(path, Usage::Expression)
+            .or_else(|| self.find_name(&self.with_type_key(path)?, Usage::Expression))
     }
 
-    /// Like [`LowerCtx::resolve_name`], where the types of `path` have their keys.
-    fn find_name(&self, path: &[String]) -> Option<Resolved> {
-        let found = (0..path.len()).rev().find_map(|k| {
-            let (qual, rest) = path.split_at(k);
-            let name = rest.join(".");
-            if qual.is_empty() {
-                self.lookup_own(&name)
-                    .or_else(|| self.lookup_enclosing(&name))
-                    .or_else(|| {
-                        self.opens
-                            .iter()
-                            .rev()
-                            .find_map(|m| self.lookup_in(m, &name))
-                    })
-            } else {
-                self.lookup_in(&self.resolve_module_ref(qual, false)?, &name)
-            }
-        })?;
-        if let Resolved::Ctor { sym, tag, arity } = &found {
-            self.ctors
-                .borrow_mut()
-                .register_fixed(sym.clone(), *tag, *arity);
-        }
-        Some(found)
-    }
-
-    /// Resolve a constructor in a pattern or expression, then builtin fixed-tag constructors.
+    /// Resolve a constructor in a pattern, then builtin fixed-tag constructors.
     pub(crate) fn resolve_ctor(&self, path: &[String]) -> Option<(String, u32, usize)> {
-        match self.resolve_name(path) {
+        let found = self.find_name(path, Usage::Pattern);
+        match found.or_else(|| self.find_name(&self.with_type_key(path)?, Usage::Pattern)) {
             Some(Resolved::Ctor { sym, tag, arity }) => Some((sym, tag, arity)),
             Some(Resolved::Func { .. }) => None,
             None => builtin_ctor(path),
@@ -2771,7 +2615,8 @@ impl LowerCtx {
         if let [module @ .., name, case] = path {
             let last = pattern_case(name, case);
             let path: Vec<String> = module.iter().cloned().chain([last]).collect();
-            if let Some(Resolved::Ctor { sym, tag, arity }) = self.find_name(&path) {
+            if let Some(Resolved::Ctor { sym, tag, arity }) = self.find_name(&path, Usage::Pattern)
+            {
                 return Some((sym, tag, arity));
             }
             if self.type_counts(module, name).len() > 1 {
@@ -2911,11 +2756,19 @@ impl LowerCtx {
         is_entry: bool,
         has_entry_attr: bool,
     ) -> Result<(), String> {
+        if is_pattern_binding(b) {
+            return self.define_pattern(b);
+        }
         let Some((fname, params, ret_f, is_attr_entry)) = parse_binding_head(b) else {
             return Err(unsupported_declaration(b));
         };
         self.check_binding_head(b, &fname)?;
-        let is_entry_pt = is_entry && (has_entry_attr || is_attr_entry || fname == "main");
+        let is_entry_pt = has_entry_attr || is_attr_entry;
+        if is_entry_pt && !is_entry {
+            let first = &self.env.inference.first_input;
+            let why = format!("the entry point must be in the first input, `{first}`");
+            return Err(error_at(b.child_rule("HeadPattern").unwrap_or(b), &why));
+        }
         let sym = self.top_sym(&fname);
         self.fn_ret_float.insert(sym.clone(), ret_f);
         self.fn_arities.insert(sym.clone(), params.len());
@@ -3605,8 +3458,8 @@ impl LowerCtx {
             let op = op_n.collect_text();
             let op = op.trim();
             let name = "(@)";
-            if op == "@" && !env.contains_key(name) && !self.defines_operator(name, op_n) {
-                if let Some(r) = self.resolve_name(&["List".to_owned(), "append".to_owned()]) {
+            if op == "@" && !env.contains_key(name) && !self.defines_operator(name) {
+                if let Some(r) = self.library_item("List", "append") {
                     return Ok(self.apply_resolved(r, vec![lhs, rhs]));
                 }
                 return Ok(self.inline_list_append(lhs, rhs));
@@ -4078,9 +3931,8 @@ impl LowerCtx {
         path: [&str; 2],
         args: Vec<TypedExpr>,
     ) -> Result<TypedExpr, String> {
-        let path = path.map(str::to_owned);
         let f = self
-            .resolve_name(&path)
+            .library_item(path[0], path[1])
             .ok_or_else(|| unresolved_at(node, &path.join(".")))?;
         Ok(self.apply_resolved(f, args))
     }
@@ -4273,10 +4125,7 @@ impl LowerCtx {
                     args.into_iter().map(|a| a.expr).collect(),
                 )));
             }
-            if !self.is_stdlib_unit
-                && self.lookup_own(raw).is_none()
-                && is_builtin_call(path, args.len())
-            {
+            if !self.is_stdlib_unit && !self.is_defined(raw) && is_builtin_call(path, args.len()) {
                 return self.builtin_call(node, path, args);
             }
         }
@@ -4299,7 +4148,7 @@ impl LowerCtx {
         }
         if let [name] = path
             && let [l, r] = args.as_slice()
-            && self.lookup_own(name).is_none()
+            && !self.is_defined(name)
             && let Some(e) = self.choose_order(name, l, r)
         {
             return Ok(e);
@@ -4646,7 +4495,10 @@ impl LowerCtx {
                 && let Some(last) = pfs.last()
             {
                 let place = place_to(last);
-                if let Some(e) = self.lookup_literal(&parts).and_then(literal_to_typed_expr) {
+                if let Some(e) = self
+                    .lookup_literal(&parts, false)
+                    .and_then(literal_to_typed_expr)
+                {
                     return Ok(self.typed(place, e));
                 }
                 if let Some(r) = self.resolve_name(&parts) {
@@ -5031,12 +4883,12 @@ impl LowerCtx {
                 return Ok(self.eval_binding(b));
             }
             if let Some(e) = self
-                .lookup_literal(std::slice::from_ref(id))
+                .lookup_literal(std::slice::from_ref(id), false)
                 .and_then(literal_to_typed_expr)
             {
                 return Ok(e);
             }
-            if self.lookup_own(id).is_none()
+            if !self.is_defined(id)
                 && let Some(ty) = self.type_at(ac)
                 && let Some(f) = self
                     .function_value(id, &ty)
@@ -5311,8 +5163,9 @@ impl LowerCtx {
         let mut groups: Vec<ClauseGroup> = Vec::new();
         for cl in ca.child_rules("Clause") {
             let (active, pat) = match self.clause_active_case(cl) {
-                Some((case, aps)) => {
-                    let (fn_sym, args, pat) = self.lower_active_clause(&case, &aps, cl, env)?;
+                Some((name, case, aps)) => {
+                    let (fn_sym, args, pat) =
+                        self.lower_active_clause(&name, case, &aps, cl, env)?;
                     (Some((fn_sym, args)), pat)
                 }
                 None => (None, self.lower_pattern(cl.child_rule("Pattern").unwrap())?),
@@ -5440,7 +5293,10 @@ impl LowerCtx {
 
     /// The case and the argument patterns of a clause whose whole pattern is a case of an
     /// active pattern of this module, such as `A`, `A x` or `Div 3 x` (ADR 0063).
-    fn clause_active_case<'a>(&self, cl: &'a CstNode) -> Option<(String, Vec<&'a CstNode>)> {
+    fn clause_active_case<'a>(
+        &self,
+        cl: &'a CstNode,
+    ) -> Option<(String, ActiveCase, Vec<&'a CstNode>)> {
         let pn = cl.child_rule("Pattern")?;
         if pn.child_rule("Pattern").is_some() {
             return None;
@@ -5472,22 +5328,22 @@ impl LowerCtx {
                 Vec::new(),
             ),
         };
-        self.active_cases.contains_key(&name).then_some((name, aps))
+        self.active_case(&name).map(|case| (name, case, aps))
     }
 
     /// The function, the arguments before the matched value, and the pattern of a clause
-    /// of the active pattern case `case` with the argument patterns `aps` (ADR 0063).
+    /// of the active pattern case `name` with the argument patterns `aps` (ADR 0063).
     fn lower_active_clause(
         &mut self,
-        case: &str,
+        name: &str,
+        ac: ActiveCase,
         aps: &[&CstNode],
         cl: &CstNode,
         env: &BTreeMap<String, Binding>,
     ) -> Result<(String, Vec<FrontendExpr>, Pat), String> {
-        let ac = self.active_cases[case].clone();
         let n_args = ac.params.saturating_sub(1);
         if aps.len() < n_args {
-            return Err(unsupported_active_pattern(cl, case));
+            return Err(unsupported_active_pattern(cl, name));
         }
         let (arg_pats, result_pats) = aps.split_at(n_args);
         let args = arg_pats
@@ -5518,7 +5374,7 @@ impl LowerCtx {
                 tag: TAG_SOME,
                 args: vec![pats.pop().unwrap_or(Pat::Wild)],
             },
-            None => return Err(unsupported_active_pattern(cl, case)),
+            None => return Err(unsupported_active_pattern(cl, name)),
         };
         Ok((ac.fn_sym, args, pat))
     }
@@ -5629,7 +5485,7 @@ impl LowerCtx {
             // ADR 0052: this module, opened modules, a module qualifier, then the builtin
             // `Some`; an unknown constructor is an error, not a guessed symbol.
             let path: Vec<String> = raw.split('.').map(|p| p.trim().to_owned()).collect();
-            if self.active_cases.contains_key(&raw) {
+            if self.active_case(&raw).is_some() {
                 return Err(unsupported_active_pattern(ph, &raw));
             }
             let known = self.resolve_pattern_ctor(&path);
@@ -5723,10 +5579,10 @@ impl LowerCtx {
         if let Some(li) = ap.child_rule("LongIdent") {
             let txt = li.collect_text().trim().to_owned();
             let path: Vec<String> = txt.split('.').map(|p| p.trim().to_owned()).collect();
-            if self.active_cases.contains_key(&txt) {
+            if self.active_case(&txt).is_some() {
                 return Err(unsupported_active_pattern(li, &txt));
             }
-            if let Some(lit) = self.lookup_literal(&path) {
+            if let Some(lit) = self.lookup_literal(&path, true) {
                 return literal_pattern(lit).ok_or_else(|| unsupported_pattern(ap));
             }
             if let Some((cname, tag, _)) = self.resolve_pattern_ctor(&path) {
@@ -6063,7 +5919,7 @@ pub(crate) fn is_fn_binding(b: &CstNode) -> bool {
 
 /// Whether the pattern at the head of `b` is only the name `name`, with its parameters and the
 /// type of the result if it has them.
-fn has_plain_head(b: &CstNode, name: &str) -> bool {
+pub(crate) fn has_plain_head(b: &CstNode, name: &str) -> bool {
     let Some(head) = b.child_rule("HeadPattern") else {
         return false;
     };
@@ -6080,6 +5936,27 @@ fn has_plain_head(b: &CstNode, name: &str) -> bool {
         atom.and_then(operator_name).is_some()
     };
     is_annotated && (is_fn_binding(b) || bound.trim() == name || is_operator())
+}
+
+/// Whether `b` binds the variables of a pattern, and not one name or a function.
+pub(crate) fn is_pattern_binding(b: &CstNode) -> bool {
+    !is_fn_binding(b) && !parse_binding_head(b).is_some_and(|(name, ..)| has_plain_head(b, &name))
+}
+
+/// The names of the pattern `n` that can be variables: those that are not applied.
+fn pattern_names(n: &CstNode) -> Vec<String> {
+    let own = (n.kind == "AtomicPattern")
+        .then(|| Some(n.child_rule("LongIdent")?.collect_text().trim().to_owned()))
+        .flatten()
+        .filter(|name| !name.contains('.'));
+    let inner = n.children.iter().flat_map(pattern_names);
+    own.into_iter().chain(inner).collect()
+}
+
+/// Whether `item` is an expression, and not a form that only a computation expression has.
+fn is_expression(item: &CstNode) -> bool {
+    let mut inner = item.children.iter().filter(|c| !c.is_token);
+    inner.next().is_some_and(|c| c.kind == "TypedExpr")
 }
 
 /// The index of `a.[i]`. Several indexes, a slice and an index from the end are not one index.
@@ -6606,9 +6483,7 @@ fn single_typed_param_pattern(ap: &CstNode) -> Option<(String, bool, bool, bool,
 pub(crate) fn parse_binding_head(
     b: &CstNode,
 ) -> Option<(String, Vec<(String, bool, bool, bool)>, bool, bool)> {
-    let has_entry = b
-        .child_rule("Attributes")
-        .is_some_and(|a| a.collect_text().contains("EntryPoint"));
+    let has_entry = has_attribute(b, "EntryPoint");
     let hp = b.child_rule("HeadPattern")?;
     let p_typed = hp.find_first("PatternTyped")?;
     let ret_f = p_typed
