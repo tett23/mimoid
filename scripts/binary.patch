@@ -1,0 +1,506 @@
+--- a/Data/Binary.hs
++++ b/Data/Binary.hs
+@@ -12,5 +12,2 @@
+ 
+-    , GBinaryGet(..)
+-    , GBinaryPut(..)
+-
+     , Get
+@@ -38,5 +35,4 @@
+ import Data.Binary.Get
+-import Data.Binary.Generic ()
+ 
+-import qualified Data.ByteString as B ( hGet, length )
++import qualified Data.ByteString as B ( hGetSome, hPut, length )
+ import Data.ByteString.Lazy (ByteString)
+@@ -44,3 +40,3 @@
+ import qualified Data.ByteString.Lazy.Internal as L ( defaultChunkSize )
+-import System.IO ( withBinaryFile, IOMode(ReadMode) )
++import System.IO ( withBinaryFile, IOMode(ReadMode, WriteMode) )
+ 
+@@ -59,3 +55,3 @@
+ encodeFile :: Binary a => FilePath -> a -> IO ()
+-encodeFile f v = L.writeFile f (encode v)
++encodeFile f v = withBinaryFile f WriteMode $ \h -> mapM_ (B.hPut h) (L.toChunks (encode v))
+ 
+@@ -76,3 +72,3 @@
+     feed (Partial k) h = do
+-      chunk <- B.hGet h L.defaultChunkSize
++      chunk <- B.hGetSome h L.defaultChunkSize
+       case B.length chunk of
+--- a/Data/Binary/Builder.hs
++++ b/Data/Binary/Builder.hs
+@@ -56,5 +56,3 @@
+ import qualified Data.ByteString.Builder as B
+-import qualified Data.ByteString.Builder.Prim as Prim
+ import Data.ByteString.Builder ( Builder, toLazyByteString )
+-import Data.ByteString.Builder.Extra ( flush )
+ import Data.Monoid
+@@ -68,2 +66,5 @@
+ 
++flush :: Builder
++flush = mempty
++
+ singleton :: Word8 -> Builder
+@@ -135,3 +136,3 @@
+ putWordhost :: Word -> Builder
+-putWordhost = Prim.primFixed Prim.wordHost
++putWordhost = B.word64LE . fromIntegral
+ {-# INLINE putWordhost #-}
+@@ -139,3 +140,3 @@
+ putWord16host :: Word16 -> Builder
+-putWord16host = Prim.primFixed Prim.word16Host
++putWord16host = B.word16LE
+ {-# INLINE putWord16host #-}
+@@ -143,3 +144,3 @@
+ putWord32host :: Word32 -> Builder
+-putWord32host = Prim.primFixed Prim.word32Host
++putWord32host = B.word32LE
+ {-# INLINE putWord32host #-}
+@@ -147,3 +148,3 @@
+ putWord64host :: Word64 -> Builder
+-putWord64host = Prim.primFixed Prim.word64Host
++putWord64host = B.word64LE
+ {-# INLINE putWord64host #-}
+@@ -151,3 +152,3 @@
+ putInthost :: Int -> Builder
+-putInthost = Prim.primFixed Prim.intHost
++putInthost = B.int64LE . fromIntegral
+ {-# INLINE putInthost #-}
+@@ -155,3 +156,3 @@
+ putInt16host :: Int16 -> Builder
+-putInt16host = Prim.primFixed Prim.int16Host
++putInt16host = B.int16LE
+ {-# INLINE putInt16host #-}
+@@ -159,3 +160,3 @@
+ putInt32host :: Int32 -> Builder
+-putInt32host = Prim.primFixed Prim.int32Host
++putInt32host = B.int32LE
+ {-# INLINE putInt32host #-}
+@@ -163,3 +164,3 @@
+ putInt64host :: Int64 -> Builder
+-putInt64host = Prim.primFixed Prim.int64Host
++putInt64host = B.int64LE
+ {-# INLINE putInt64host #-}
+@@ -167,3 +168,3 @@
+ putCharUtf8 :: Char -> Builder
+-putCharUtf8 = Prim.primBounded Prim.charUtf8
++putCharUtf8 = B.charUtf8
+ {-# INLINE putCharUtf8 #-}
+@@ -171,3 +172,3 @@
+ putStringUtf8 :: String -> Builder
+-putStringUtf8 = Prim.primMapListBounded Prim.charUtf8
++putStringUtf8 = B.stringUtf8
+ {-# INLINE putStringUtf8 #-}
+--- a/Data/Binary/Class.hs
++++ b/Data/Binary/Class.hs
+@@ -6,5 +6,3 @@
+ 
+-{-# LANGUAGE CPP, FlexibleContexts #-}
+-{-# LANGUAGE DefaultSignatures #-}
+-{-# LANGUAGE GADTs #-}
++{-# LANGUAGE FlexibleContexts #-}
+ {-# LANGUAGE ScopedTypeVariables #-}
+@@ -17,5 +15,2 @@
+ 
+-    , GBinaryGet(..)
+-    , GBinaryPut(..)
+-
+     ) where
+@@ -46,3 +41,3 @@
+ import qualified Data.ByteString.Lazy as L
+-import qualified Data.ByteString.Builder.Prim as Prim
++import qualified Data.ByteString.Builder as Builder
+ 
+@@ -50,7 +45,2 @@
+ 
+-import Type.Reflection
+-import Type.Reflection.Unsafe
+-import Data.Kind (Type)
+-import GHC.Exts (RuntimeRep(..), VecCount, VecElem)
+-
+ import qualified Data.ByteString as B
+@@ -65,8 +55,4 @@
+ 
+-import qualified Data.Tree as T
+-
+ import Data.Array.Unboxed
+ 
+-import GHC.Generics
+-
+ import Numeric.Natural
+@@ -78,13 +64,6 @@
+ 
+-import GHC.Fingerprint
+-
+ import Data.Version (Version(..))
+ 
+-class GBinaryPut f where
+-    gput :: f t -> Put
+-
+-class GBinaryGet f where
+-    gget :: Get (f t)
+-
+ class Binary t where
++    {-# MIMOID_REQUIRED put, get #-}
+     put :: t -> Put
+@@ -95,8 +74,2 @@
+ 
+-    default put :: (Generic t, GBinaryPut (Rep t)) => t -> Put
+-    put = gput . from
+-
+-    default get :: (Generic t, GBinaryGet (Rep t)) => Get t
+-    get = to `fmap` gget
+-
+ {-# INLINE defaultPutList #-}
+@@ -135,3 +108,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.word8 xs)
++        <> putBuilder (foldMap Builder.word8 xs)
+     get     = getWord8
+@@ -143,3 +116,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.word16BE xs)
++        <> putBuilder (foldMap Builder.word16BE xs)
+     get     = getWord16be
+@@ -151,3 +124,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.word32BE xs)
++        <> putBuilder (foldMap Builder.word32BE xs)
+     get     = getWord32be
+@@ -159,3 +132,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.word64BE xs)
++        <> putBuilder (foldMap Builder.word64BE xs)
+     get     = getWord64be
+@@ -167,3 +140,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.int8 xs)
++        <> putBuilder (foldMap Builder.int8 xs)
+     get     = getInt8
+@@ -175,3 +148,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.int16BE xs)
++        <> putBuilder (foldMap Builder.int16BE xs)
+     get     = getInt16be
+@@ -183,3 +156,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.int32BE xs)
++        <> putBuilder (foldMap Builder.int32BE xs)
+     get     = getInt32be
+@@ -191,3 +164,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.int64BE xs)
++        <> putBuilder (foldMap Builder.int64BE xs)
+     get     = getInt64be
+@@ -199,3 +172,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.word64BE (map fromIntegral xs))
++        <> putBuilder (foldMap (Builder.word64BE . fromIntegral) xs)
+     get     = liftM fromIntegral getWord64be
+@@ -207,3 +180,3 @@
+         put (length xs)
+-        <> putBuilder (Prim.primMapListFixed Prim.int64BE (map fromIntegral xs))
++        <> putBuilder (foldMap (Builder.int64BE . fromIntegral) xs)
+     get     = liftM fromIntegral getInt64be
+@@ -216,3 +189,3 @@
+     put n | n >= lo && n <= hi =
+-        putBuilder (Prim.primFixed (Prim.word8 Prim.>*< Prim.int32BE) (0, fromIntegral n))
++        putBuilder (Builder.word8 0 <> Builder.int32BE (fromIntegral n))
+      where
+@@ -275,16 +248,2 @@
+ 
+-data MBA       = MBA {-# UNPACK #-} !(MutableByteArray# RealWorld)
+-
+-newByteArray :: Int# -> IO MBA
+-newByteArray sz = IO $ \s ->
+-  case newPinnedByteArray# sz s of { (# s', arr #) ->
+-  (# s', MBA arr #) }
+-
+-freezeByteArray :: MutableByteArray# RealWorld -> IO ByteArray
+-freezeByteArray arr = IO $ \s ->
+-  case unsafeFreezeByteArray# arr s of { (# s', arr' #) ->
+-  (# s', BA arr' #) }
+-
+--}
+-
+ instance (Binary a,Integral a) => Binary (R.Ratio a) where
+@@ -479,6 +438,2 @@
+ 
+-instance (Binary e) => Binary (T.Tree e) where
+-    put (T.Node r s) = put r <> put s
+-    get = liftM2 T.Node get get
+-
+ instance (Binary i, Ix i, Binary e) => Binary (Array i e) where
+@@ -505,9 +460,2 @@
+ 
+-instance Binary Fingerprint where
+-    put (Fingerprint x1 x2) = put x1 <> put x2
+-    get = do
+-        x1 <- get
+-        x2 <- get
+-        return $! Fingerprint x1 x2
+-
+ instance Binary Version where
+@@ -564,6 +512,2 @@
+ 
+-instance Binary a => Binary (Semigroup.Option a) where
+-  get = fmap Semigroup.Option get
+-  put = put . Semigroup.getOption
+-
+ instance Binary m => Binary (Semigroup.WrappedMonoid m) where
+@@ -583,156 +527 @@
+   put = put . NE.toList
+-
+-instance Binary VecCount where
+-    put = putWord8 . fromIntegral . fromEnum
+-    get = toEnum . fromIntegral <$> getWord8
+-
+-instance Binary VecElem where
+-    put = putWord8 . fromIntegral . fromEnum
+-    get = toEnum . fromIntegral <$> getWord8
+-
+-instance Binary RuntimeRep where
+-    put (VecRep a b)    = putWord8 0 >> put a >> put b
+-    put (TupleRep reps) = putWord8 1 >> put reps
+-    put (SumRep reps)   = putWord8 2 >> put reps
+-
+-    put LiftedRep       = putWord8 3
+-    put UnliftedRep     = putWord8 4
+-
+-    put IntRep          = putWord8 5
+-    put WordRep         = putWord8 6
+-    put Int64Rep        = putWord8 7
+-    put Word64Rep       = putWord8 8
+-    put AddrRep         = putWord8 9
+-    put FloatRep        = putWord8 10
+-    put DoubleRep       = putWord8 11
+-
+-    get = do
+-        tag <- getWord8
+-        case tag of
+-          0  -> VecRep <$> get <*> get
+-          1  -> TupleRep <$> get
+-          2  -> SumRep <$> get
+-
+-          3  -> pure LiftedRep
+-          4  -> pure UnliftedRep
+-
+-          5  -> pure IntRep
+-          6  -> pure WordRep
+-          7  -> pure Int64Rep
+-          8  -> pure Word64Rep
+-          9  -> pure AddrRep
+-          10 -> pure FloatRep
+-          11 -> pure DoubleRep
+-
+-          _  -> fail "GHCi.TH.Binary.putRuntimeRep: invalid tag"
+-
+-instance Binary TyCon where
+-    put tc = do
+-        put (tyConPackage tc)
+-        put (tyConModule tc)
+-        put (tyConName tc)
+-        put (tyConKindArgs tc)
+-        put (tyConKindRep tc)
+-    get = mkTyCon <$> get <*> get <*> get <*> get <*> get
+-
+-instance Binary KindRep where
+-    put (KindRepTyConApp tc k) = putWord8 0 >> put tc >> put k
+-    put (KindRepVar bndr) = putWord8 1 >> put bndr
+-    put (KindRepApp a b) = putWord8 2 >> put a >> put b
+-    put (KindRepFun a b) = putWord8 3 >> put a >> put b
+-    put (KindRepTYPE r) = putWord8 4 >> put r
+-    put (KindRepTypeLit sort r) = putWord8 5 >> put sort >> put r
+-
+-    get = do
+-        tag <- getWord8
+-        case tag of
+-          0 -> KindRepTyConApp <$> get <*> get
+-          1 -> KindRepVar <$> get
+-          2 -> KindRepApp <$> get <*> get
+-          3 -> KindRepFun <$> get <*> get
+-          4 -> KindRepTYPE <$> get
+-          5 -> KindRepTypeLit <$> get <*> get
+-          _ -> fail "GHCi.TH.Binary.putKindRep: invalid tag"
+-
+-instance Binary TypeLitSort where
+-    put TypeLitSymbol = putWord8 0
+-    put TypeLitNat = putWord8 1
+-
+-    put TypeLitChar = putWord8 2
+-
+-    get = do
+-        tag <- getWord8
+-        case tag of
+-          0 -> pure TypeLitSymbol
+-          1 -> pure TypeLitNat
+-
+-          2 -> pure TypeLitChar
+-
+-          _ -> fail "GHCi.TH.Binary.putTypeLitSort: invalid tag"
+-
+-putTypeRep :: TypeRep a -> Put
+-putTypeRep rep
+-  | Just HRefl <- rep `eqTypeRep` (typeRep :: TypeRep Type)
+-  = put (0 :: Word8)
+-putTypeRep (Con' con ks) = do
+-    put (1 :: Word8)
+-    put con
+-    put ks
+-putTypeRep (App f x) = do
+-    put (2 :: Word8)
+-    putTypeRep f
+-    putTypeRep x
+-
+-putTypeRep (Fun arg res) = do
+-    put (3 :: Word8)
+-    putTypeRep arg
+-    putTypeRep res
+-
+-getSomeTypeRep :: Get SomeTypeRep
+-getSomeTypeRep = do
+-    tag <- get :: Get Word8
+-    case tag of
+-        0 -> return $ SomeTypeRep (typeRep :: TypeRep Type)
+-        1 -> do con <- get :: Get TyCon
+-                ks <- get :: Get [SomeTypeRep]
+-                return $ SomeTypeRep $ mkTrCon con ks
+-        2 -> do SomeTypeRep f <- getSomeTypeRep
+-                SomeTypeRep x <- getSomeTypeRep
+-                case typeRepKind f of
+-                  Fun arg res ->
+-                      case arg `eqTypeRep` typeRepKind x of
+-                        Just HRefl -> do
+-                            case typeRepKind res `eqTypeRep` (typeRep :: TypeRep Type) of
+-                                Just HRefl -> return $ SomeTypeRep $ mkTrApp f x
+-                                _ -> failure "Kind mismatch" []
+-                        _ -> failure "Kind mismatch"
+-                             [ "Found argument of kind:      " ++ show (typeRepKind x)
+-                             , "Where the constructor:       " ++ show f
+-                             , "Expects an argument of kind: " ++ show arg
+-                             ]
+-                  _ -> failure "Applied non-arrow type"
+-                       [ "Applied type: " ++ show f
+-                       , "To argument:  " ++ show x
+-                       ]
+-        _ -> failure "Invalid SomeTypeRep" []
+-  where
+-    failure description info =
+-        fail $ unlines $ [ "GHCi.TH.Binary.getSomeTypeRep: "++description ]
+-                      ++ map ("    "++) info
+-
+-instance Typeable a => Binary (TypeRep (a :: k)) where
+-    put = putTypeRep
+-    get = do
+-        SomeTypeRep rep <- getSomeTypeRep
+-        case rep `eqTypeRep` expected of
+-          Just HRefl -> pure rep
+-          Nothing    -> fail $ unlines
+-                        [ "GHCi.TH.Binary: Type mismatch"
+-                        , "    Deserialized type: " ++ show rep
+-                        , "    Expected type:     " ++ show expected
+-                        ]
+-     where expected = typeRep :: TypeRep a
+-
+-instance Binary SomeTypeRep where
+-    put (SomeTypeRep rep) = putTypeRep rep
+-    get = getSomeTypeRep
+--- a/Data/Binary/Get.hs
++++ b/Data/Binary/Get.hs
+@@ -80,3 +80,5 @@
+ 
+-import Foreign
++import Data.Bits
++import Data.Int
++import Data.Word
+ import qualified Data.ByteString as B
+@@ -202,6 +204,2 @@
+ 
+-getPtr :: Storable a => Int -> Get a
+-getPtr n = readNWith n peek
+-{-# INLINE getPtr #-}
+-
+ getWord8 :: Get Word8
+@@ -214,11 +212,2 @@
+ 
+-{-# RULES
+-"getWord8/readN" getWord8 = readN 1 B.unsafeHead
+-"getWord16be/readN" getWord16be = readN 2 word16be
+-"getWord16le/readN" getWord16le = readN 2 word16le
+-"getWord32be/readN" getWord32be = readN 4 word32be
+-"getWord32le/readN" getWord32le = readN 4 word32le
+-"getWord64be/readN" getWord64be = readN 8 word64be
+-"getWord64le/readN" getWord64le = readN 8 word64le #-}
+-
+ getWord16be :: Get Word16
+@@ -324,3 +313,3 @@
+ getWordhost :: Get Word
+-getWordhost = getPtr (sizeOf (undefined :: Word))
++getWordhost = fromIntegral <$> getWord64le
+ {-# INLINE getWordhost #-}
+@@ -328,3 +317,3 @@
+ getWord16host :: Get Word16
+-getWord16host = getPtr (sizeOf (undefined :: Word16))
++getWord16host = getWord16le
+ {-# INLINE getWord16host #-}
+@@ -332,3 +321,3 @@
+ getWord32host :: Get Word32
+-getWord32host = getPtr  (sizeOf (undefined :: Word32))
++getWord32host = getWord32le
+ {-# INLINE getWord32host #-}
+@@ -336,3 +325,3 @@
+ getWord64host   :: Get Word64
+-getWord64host = getPtr  (sizeOf (undefined :: Word64))
++getWord64host = getWord64le
+ {-# INLINE getWord64host #-}
+@@ -340,3 +329,3 @@
+ getInthost :: Get Int
+-getInthost = getPtr (sizeOf (undefined :: Int))
++getInthost = fromIntegral <$> getInt64le
+ {-# INLINE getInthost #-}
+@@ -344,3 +333,3 @@
+ getInt16host :: Get Int16
+-getInt16host = getPtr (sizeOf (undefined :: Int16))
++getInt16host = getInt16le
+ {-# INLINE getInt16host #-}
+@@ -348,3 +337,3 @@
+ getInt32host :: Get Int32
+-getInt32host = getPtr  (sizeOf (undefined :: Int32))
++getInt32host = getInt32le
+ {-# INLINE getInt32host #-}
+@@ -352,3 +341,3 @@
+ getInt64host   :: Get Int64
+-getInt64host = getPtr  (sizeOf (undefined :: Int64))
++getInt64host = getInt64le
+ {-# INLINE getInt64host #-}
+--- a/Data/Binary/Get/Internal.hs
++++ b/Data/Binary/Get/Internal.hs
+@@ -14,3 +14,2 @@
+     , readN
+-    , readNWith
+ 
+@@ -39,3 +38,3 @@
+ 
+-import Foreign
++import Data.Int (Int64)
+ import qualified Data.ByteString as B
+@@ -48,3 +47,2 @@
+ 
+-import Data.Binary.Internal ( accursedUnutterablePerformIO )
+ 
+@@ -305,7 +303,2 @@
+ {-# INLINE [0] readN #-}
+-
+-{-# RULES
+-
+-"readN/readN merge" forall n m f g.
+-  apG (readN n f) (readN m g) = readN (n+m) (\bs -> f bs $ g (B.unsafeDrop n bs)) #-}
+ 
+@@ -327,6 +320 @@
+   ks (B.unsafeDrop n inp) $! f inp
+-
+-readNWith :: Int -> (Ptr a -> IO a) -> Get a
+-readNWith n f = do
+-    readN n $ \s -> accursedUnutterablePerformIO $ B.unsafeUseAsCString s (f . castPtr)
+-{-# INLINE readNWith #-}

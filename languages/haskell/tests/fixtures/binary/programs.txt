@@ -1,0 +1,376 @@
+# Programs of ADR 0207 and what GHC 9.10.3 prints. The form is that of ../../adr0183/programs.txt.
+=== get
+import Data.Binary.Get
+import Data.Binary.Put
+import qualified Data.ByteString.Lazy as L
+import qualified Data.ByteString as S
+import Data.Word
+import Control.Applicative
+sh r = case r of { Left (rest, off, e) -> print ("L", L.unpack rest, off) >> putStrLn e ; Right (rest, off, a) -> print ("R", L.unpack rest, off) >> print a }
+chunks = L.fromChunks [S.pack [1, 2], S.pack [3], S.pack [4, 5, 6]]
+main = do
+  sh (runGetOrFail getWord32be chunks)
+  sh (runGetOrFail (getWord32be >> getWord32le) chunks)
+  sh (runGetOrFail (label "outer" (skip 2 >> label "inner" (fail "boom" :: Get Int))) chunks)
+  sh (runGetOrFail ((getWord8 >>= \a -> if a == 1 then empty else return a) <|> fmap (+ 100) getWord8) chunks)
+  sh (runGetOrFail (lookAhead (getByteString 4) >>= \a -> getWord8 >>= \b -> return (S.unpack a, b)) chunks)
+  sh (runGetOrFail (isolate 3 (getWord8 >> getWord16be)) chunks)
+  sh (runGetOrFail (isolate 3 getWord8) chunks)
+  sh (runGetOrFail (bytesRead >>= \a -> skip 3 >> bytesRead >>= \b -> isEmpty >>= \c -> return (a, b, c)) chunks)
+  sh (runGetOrFail (many getWord16le) chunks)
+  sh (runGetOrFail (fmap L.unpack getRemainingLazyByteString) chunks)
+  sh (runGetOrFail (fmap L.unpack (getLazyByteStringNul)) (L.pack [65, 66, 0, 67]))
+  case runGetIncremental getWord16be `pushChunk` S.pack [1] `pushChunk` S.pack [2, 9] of { Done r n a -> print (S.unpack r, n, a) ; Fail _ _ e -> putStrLn e ; Partial _ -> print "partial" }
+  print (L.length (runPut (mapM_ putWord64be [1 .. 1000])))
+--- output
+("R",[5,6],4)
+16909060
+("L",[5,6],4)
+not enough bytes
+("L",[3,4,5,6],2)
+boom
+inner
+outer
+("R",[2,3,4,5,6],1)
+101
+("R",[2,3,4,5,6],1)
+([1,2,3,4],1)
+("R",[4,5,6],3)
+515
+("L",[2,3,4,5,6],1)
+isolate: the decoder consumed 1 bytes which is less than the expected 3 bytes
+("R",[4,5,6],3)
+(0,3,False)
+("R",[],6)
+[513,1027,1541]
+("R",[],6)
+[1,2,3,4,5,6]
+("R",[67],3)
+[65,66]
+([9],2,258)
+8000
+=== instances-basic
+import Data.Binary
+import qualified Data.ByteString.Lazy as L
+import qualified Data.ByteString as S
+rt :: (Binary a, Show a) => a -> IO ()
+rt x = print (L.unpack (encode x)) >> print ((decode (encode x)) `asTypeOf` x)
+data T = A Int | B String [T] deriving Show
+instance Binary T where
+  put (A n) = put False >> put n
+  put (B s ts) = put True >> put s >> put ts
+  get = get >>= \b -> if b then B <$> get <*> get else A <$> get
+main = do
+  rt (-2 :: Int) >> rt True >> rt LT >> rt 'a' >> rt "h\955\8364\119070" >> rt [Just 1, Nothing :: Maybe Int]
+  rt (Left 3 :: Either Int Char) >> rt ((1 :: Int, 'x'), (), "q") >> rt (S.pack [1, 2, 3]) >> rt (B "x" [A 1, B "" []])
+  print (either (\(_, o, e) -> (o, e)) (\(_, o, a) -> (o, show (a :: [Int]))) (decodeOrFail (L.pack [0, 0, 0, 0, 0, 0, 0, 2, 1])))
+  print (either (\(_, o, e) -> (o, e)) (\(_, o, a) -> (o, show (a :: Bool))) (decodeOrFail (L.pack [7])))
+--- output
+[255,255,255,255,255,255,255,254]
+-2
+[1]
+True
+[0]
+LT
+[97]
+'a'
+[0,0,0,0,0,0,0,4,104,206,187,226,130,172,240,157,132,158]
+"h\955\8364\119070"
+[0,0,0,0,0,0,0,2,1,0,0,0,0,0,0,0,1,0]
+[Just 1,Nothing]
+[0,0,0,0,0,0,0,0,3]
+Left 3
+[0,0,0,0,0,0,0,1,120,0,0,0,0,0,0,0,1,113]
+((1,'x'),(),"q")
+[0,0,0,0,0,0,0,3,1,2,3]
+"\SOH\STX\ETX"
+[1,0,0,0,0,0,0,0,1,120,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+B "x" [A 1,B "" []]
+(8,"not enough bytes")
+(1,"Could not map value 7 to Bool")
+=== instances-widths
+import Data.Binary
+import Data.Int
+import qualified Data.ByteString.Lazy as L
+import qualified Data.Map as M
+import qualified Data.Set as S
+b :: Binary a => a -> [Word8]
+b = L.unpack . encode
+main = do
+  print (b (1 :: Word8), b (1 :: Word16), b (-1 :: Int32), b (maxBound :: Word64), b [1, 2 :: Word8])
+  print (b (5 :: Integer), b (2 ^ 70 :: Integer), b (-(2 ^ 70) :: Integer))
+  print (b (1.5 :: Double), b (0.1 :: Float))
+  print (b (M.fromList [('a', True)]), b (S.fromList "ba"))
+  print (decode (encode (2 ^ 100 :: Integer)) :: Integer, decode (encode (1.0e-3 :: Double)) :: Double)
+--- output
+([1],[0,1],[255,255,255,255],[255,255,255,255,255,255,255,255],[0,0,0,0,0,0,0,2,1,2])
+([0,0,0,0,5],[1,1,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,64],[1,255,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,64])
+([1,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,24,255,255,255,255,255,255,255,204],[0,0,204,204,205,255,255,255,255,255,255,255,229])
+([0,0,0,0,0,0,0,1,97,1],[0,0,0,0,0,0,0,2,97,98])
+(1267650600228229401496703205376,1.0e-3)
+=== put-float-bits
+import Data.Binary.Get
+import Data.Binary.Put
+import qualified Data.ByteString.Lazy as L
+main = print (L.unpack (runPut (putDoublebe 1.5 >> putFloatle (-2)))) >> print (runGet getDoublele (runPut (putDoublele 0.1)))
+--- output
+[63,248,0,0,0,0,0,0,0,0,0,192]
+0.1
+=== put-monad
+import Data.Binary.Put
+import qualified Data.ByteString.Lazy as L
+main = do
+  let (a, l) = runPutM (putWord8 1 >> flush >> return 'x')
+  print (a, L.unpack l, L.unpack (runPut (putCharUtf8 '\8364' <> putStringUtf8 "ab" <> mempty)))
+  print (length (L.toChunks (runPut (mapM_ putWord32be [1 .. 100]))))
+--- output
+('x',[1],[226,130,172,97,98])
+1
+=== instances-all
+-- The bytes of the boundary values and of pseudorandom values, for each type with an instance.
+module Main (main) where
+
+import Data.Array (Array, listArray)
+import Data.Array.Unboxed (UArray)
+import qualified Data.Array.Unboxed as U
+import Data.Binary
+import Data.Bits
+import qualified Data.ByteString as S
+import qualified Data.ByteString.Lazy as L
+import qualified Data.ByteString.Short as Short
+import Data.Char (chr)
+import Data.Complex (Complex (..))
+import Data.Fixed (Centi, Fixed (..), Pico)
+import Data.Functor.Identity (Identity (..))
+import Data.Int
+import qualified Data.IntMap as IM
+import qualified Data.IntSet as IS
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map as M
+import qualified Data.Monoid as Mo
+import Data.Ratio ((%))
+import qualified Data.Semigroup as Se
+import qualified Data.Sequence as Q
+import qualified Data.Set as Set
+import Data.Version (Version, makeVersion)
+import Numeric.Natural (Natural)
+
+next :: Word64 -> Word64
+next x0 =
+  let x1 = x0 `xor` (x0 `shiftL` 13)
+      x2 = x1 `xor` (x1 `shiftR` 7)
+   in x2 `xor` (x2 `shiftL` 17)
+
+randoms :: [Word64]
+randoms = take 40 (iterate next 88172645463325252)
+
+hash :: L.ByteString -> Word64
+hash = L.foldl' (\h b -> (h `xor` fromIntegral b) * 1099511628211) 14695981039346656037
+
+-- The bytes of short values, a hash of the others, and whether the values come back.
+sh :: (Binary a, Eq a) => String -> [a] -> [a] -> IO ()
+sh name edges others = do
+  putStrLn (name ++ " " ++ show (map (L.unpack . encode) edges))
+  putStrLn ("  " ++ show (length others, hash (encode others), all back edges, all back others, decode (encode others) == others))
+  where
+    back x = decode (encode x) == x
+
+int :: (Bounded a, Integral a, Binary a) => String -> [a] -> IO ()
+int name zero = sh name (zero ++ [minBound, maxBound, 1, maxBound `div` 3]) (map fromIntegral randoms)
+
+main :: IO ()
+main = do
+  sh "()" [()] []
+  sh "Bool" [False, True] (map odd randoms)
+  sh "Ordering" [LT, EQ, GT] []
+  int "Word8" [0 :: Word8]
+  int "Word16" [0 :: Word16]
+  int "Word32" [0 :: Word32]
+  int "Word64" [0 :: Word64]
+  int "Word" [0 :: Word]
+  int "Int8" [0, -1 :: Int8]
+  int "Int16" [0, -1 :: Int16]
+  int "Int32" [0, -1 :: Int32]
+  int "Int64" [0, -1 :: Int64]
+  int "Int" [0, -1 :: Int]
+  let integers = zipWith (\a b -> toInteger a * toInteger b * (if odd a then 1 else -1)) randoms (tail randoms)
+      ints = map fromIntegral randoms :: [Int]
+      doubles = map (\w -> fromIntegral (fromIntegral w :: Int64) / 1048576) randoms :: [Double]
+      chars = map (\w -> chr (fromIntegral (w `mod` 0xd800))) randoms
+  sh "Integer" [0, -1, 2 ^ 31 - 1, 2 ^ 31, -(2 ^ 31), -(2 ^ 31) - 1, 2 ^ 64, -(2 ^ 64), 2 ^ 200 + 1 :: Integer] integers
+  sh "Natural" [0, 2 ^ 64 - 1, 2 ^ 64, 2 ^ 130 :: Natural] (map (fromInteger . abs) integers)
+  sh "Fixed" [MkFixed 0, -1.25, 3.5 :: Centi] (map MkFixed integers)
+  sh "Pico" [0.000000000001 :: Pico] []
+  sh "Ratio" [0, -3 % 7, 5 :: Rational] (zipWith (\a b -> a % (abs b + 1)) integers (tail integers))
+  sh "Complex" [1.5 :+ (-2) :: Complex Double] (zipWith (:+) doubles (tail doubles))
+  sh "Double" [0, 1 / 0, -1 / 0, 5.0e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 0.1, -1.5 :: Double] doubles
+  print (map (L.unpack . encode) [-0.0 :: Double], isNaN (decode (encode (0 / 0 :: Double)) :: Double), isNegativeZero (decode (encode (-0.0 :: Double)) :: Double))
+  sh "Float" [0, 1 / 0, 1.0e-45, 3.4028235e38, 0.1, -1.5 :: Float] (map realToFrac doubles)
+  sh "Char" ['\0', '\x7f', '\x80', '\x7ff', '\x800', '\xffff', '\x10000', '\x10ffff'] chars
+  sh "String" ["", "a\955\8364\119070"] [chars]
+  sh "Maybe" [Nothing, Just 'x'] (map Just chars)
+  sh "Either" [Left 'x', Right True] (zipWith (\c w -> if odd w then Left c else Right (w > 9)) chars randoms)
+  sh "2" [(1 :: Word8, 'a')] []
+  sh "3" [(1 :: Word8, 'a', True)] []
+  sh "4" [(1 :: Word8, 'a', True, ())] []
+  sh "5" [(1 :: Word8, 'a', True, (), LT)] []
+  sh "6" [(1 :: Word8, 'a', True, (), LT, 2 :: Word16)] []
+  sh "7" [(1 :: Word8, 'a', True, (), LT, 2 :: Word16, 'b')] []
+  sh "8" [(1 :: Word8, 'a', True, (), LT, 2 :: Word16, 'b', "c")] []
+  sh "9" [(1 :: Word8, 'a', True, (), LT, 2 :: Word16, 'b', "c", False)] []
+  sh "10" [(1 :: Word8, 'a', True, (), LT, 2 :: Word16, 'b', "c", False, 'd')] []
+  sh "Identity" [Identity 'x'] []
+  let bytes = map fromIntegral randoms :: [Word8]
+  sh "ByteString" [S.empty, S.pack [1, 2]] [S.pack bytes]
+  sh "lazy ByteString" [L.empty, L.fromChunks [S.pack [1], S.pack [2, 3]]] [L.pack bytes]
+  sh "ShortByteString" [Short.empty, Short.pack [1, 2]] [Short.pack bytes]
+  sh "Set" [Set.empty, Set.fromList "cab"] [Set.fromList chars]
+  sh "Map" [M.empty, M.fromList [('b', 1 :: Word8), ('a', 2)]] [M.fromList (zip chars bytes)]
+  sh "IntSet" [IS.empty, IS.fromList [3, -1, 2]] [IS.fromList ints]
+  sh "IntMap" [IM.empty, IM.fromList [(3, 'a'), (-1, 'b')]] [IM.fromList (zip ints chars)]
+  sh "Seq" [Q.empty, Q.fromList "ab"] [Q.fromList chars]
+  sh "Array" [listArray (1, 0) [], listArray (0, 1) "ab" :: Array Int Char] [listArray (-3, 36) chars]
+  sh "UArray" [U.listArray (1, 0) [], U.listArray (0, 1) "ab" :: UArray Int Char] [U.listArray (-3, 36) chars]
+  sh "UArray Bool" [U.listArray ((0, 'a'), (1, 'b')) [True, False, False, True] :: UArray (Int, Char) Bool] []
+  sh "Version" [makeVersion [], makeVersion [1, 2, 3] :: Version] []
+  sh "Dual" [Mo.Dual 'x'] []
+  sh "All" [Mo.All True, Mo.All False] []
+  sh "Any" [Mo.Any True, Mo.Any False] []
+  sh "Sum" [Mo.Sum 'x'] []
+  sh "Product" [Mo.Product 'x'] []
+  sh "First" [Mo.First Nothing, Mo.First (Just 'x')] []
+  sh "Last" [Mo.Last Nothing, Mo.Last (Just 'x')] []
+  sh "Alt" [Mo.Alt Nothing, Mo.Alt (Just 'x')] []
+  sh "Min" [Se.Min 'x'] []
+  sh "Max" [Se.Max 'x'] []
+  sh "Semigroup.First" [Se.First 'x'] []
+  sh "Semigroup.Last" [Se.Last 'x'] []
+  sh "WrappedMonoid" [Se.WrapMonoid "x"] []
+  let arg = decode (encode (Se.Arg 'x' True)) :: Se.Arg Char Bool
+  print (L.unpack (encode arg), arg)
+  sh "NonEmpty" ['x' :| "", 'x' :| "yz"] ['x' :| chars]
+--- output
+() [[]]
+  (0,12161962213042174405,True,True,True)
+Bool [[0],[1]]
+  (40,4523966721116656953,True,True,True)
+Ordering [[0],[1],[2]]
+  (0,12161962213042174405,True,True,True)
+Word8 [[0],[0],[255],[1],[85]]
+  (40,13481694285623030169,True,True,True)
+Word16 [[0,0],[0,0],[255,255],[0,1],[85,85]]
+  (40,10604269417312736523,True,True,True)
+Word32 [[0,0,0,0],[0,0,0,0],[255,255,255,255],[0,0,0,1],[85,85,85,85]]
+  (40,5940451017783077036,True,True,True)
+Word64 [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0],[255,255,255,255,255,255,255,255],[0,0,0,0,0,0,0,1],[85,85,85,85,85,85,85,85]]
+  (40,8606436737625698159,True,True,True)
+Word [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0],[255,255,255,255,255,255,255,255],[0,0,0,0,0,0,0,1],[85,85,85,85,85,85,85,85]]
+  (40,8606436737625698159,True,True,True)
+Int8 [[0],[255],[128],[127],[1],[42]]
+  (40,13481694285623030169,True,True,True)
+Int16 [[0,0],[255,255],[128,0],[127,255],[0,1],[42,170]]
+  (40,10604269417312736523,True,True,True)
+Int32 [[0,0,0,0],[255,255,255,255],[128,0,0,0],[127,255,255,255],[0,0,0,1],[42,170,170,170]]
+  (40,5940451017783077036,True,True,True)
+Int64 [[0,0,0,0,0,0,0,0],[255,255,255,255,255,255,255,255],[128,0,0,0,0,0,0,0],[127,255,255,255,255,255,255,255],[0,0,0,0,0,0,0,1],[42,170,170,170,170,170,170,170]]
+  (40,8606436737625698159,True,True,True)
+Int [[0,0,0,0,0,0,0,0],[255,255,255,255,255,255,255,255],[128,0,0,0,0,0,0,0],[127,255,255,255,255,255,255,255],[0,0,0,0,0,0,0,1],[42,170,170,170,170,170,170,170]]
+  (40,8606436737625698159,True,True,True)
+Integer [[0,0,0,0,0],[0,255,255,255,255],[0,127,255,255,255],[1,1,0,0,0,0,0,0,0,4,0,0,0,128],[0,128,0,0,0],[1,255,0,0,0,0,0,0,0,4,1,0,0,128],[1,1,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,1],[1,255,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,1],[1,1,0,0,0,0,0,0,0,26,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]]
+  (39,7825672773053527952,True,True,True)
+Natural [[0,0,0,0,0,0,0,0,0],[0,255,255,255,255,255,255,255,255],[1,0,0,0,0,0,0,0,9,0,0,0,0,0,0,0,0,1],[1,0,0,0,0,0,0,0,17,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,4]]
+  (39,14870540209019073155,True,True,True)
+Fixed [[0,0,0,0,0],[0,255,255,255,131],[0,0,0,1,94]]
+  (39,7825672773053527952,True,True,True)
+Pico [[0,0,0,0,1]]
+  (0,12161962213042174405,True,True,True)
+Ratio [[0,0,0,0,0,0,0,0,0,1],[0,255,255,255,253,0,0,0,0,7],[0,0,0,0,5,0,0,0,0,1]]
+  (38,10792691774271523320,True,True,True)
+Complex [[1,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,24,255,255,255,255,255,255,255,204,1,255,0,0,0,0,0,0,0,7,0,0,0,0,0,0,16,255,255,255,255,255,255,255,205]]
+  (39,15051398213784195579,True,True,True)
+Double [[0,0,0,0,0,0,0,0,0,0,0,0,0],[1,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,16,0,0,0,0,0,0,3,204],[1,255,0,0,0,0,0,0,0,7,0,0,0,0,0,0,16,0,0,0,0,0,0,3,204],[1,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,16,255,255,255,255,255,255,251,154],[1,1,0,0,0,0,0,0,0,7,0,0,0,0,0,0,16,255,255,255,255,255,255,251,206],[1,1,0,0,0,0,0,0,0,7,255,255,255,255,255,255,31,0,0,0,0,0,0,3,203],[1,1,0,0,0,0,0,0,0,7,154,153,153,153,153,153,25,255,255,255,255,255,255,255,200],[1,255,0,0,0,0,0,0,0,7,0,0,0,0,0,0,24,255,255,255,255,255,255,255,204]]
+  (40,11837652838346888902,True,True,True)
+([[0,0,0,0,0,0,0,0,0,0,0,0,0]],False,False)
+Float [[0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,128,0,0,0,0,0,0,0,0,0,105],[0,0,128,0,0,255,255,255,255,255,255,255,84],[0,0,255,255,255,0,0,0,0,0,0,0,104],[0,0,204,204,205,255,255,255,255,255,255,255,229],[0,255,64,0,0,255,255,255,255,255,255,255,233]]
+  (40,3333401881416657214,True,True,True)
+Char [[0],[127],[194,128],[223,191],[224,160,128],[239,191,191],[240,144,128,128],[244,143,191,191]]
+  (40,13831305721753644330,True,True,True)
+String [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,4,97,206,187,226,130,172,240,157,132,158]]
+  (1,14010114383944391895,True,True,True)
+Maybe [[0],[1,120]]
+  (40,3926546103096531622,True,True,True)
+Either [[0,120],[1,1]]
+  (40,11929534800900052010,True,True,True)
+2 [[1,97]]
+  (0,12161962213042174405,True,True,True)
+3 [[1,97,1]]
+  (0,12161962213042174405,True,True,True)
+4 [[1,97,1]]
+  (0,12161962213042174405,True,True,True)
+5 [[1,97,1,0]]
+  (0,12161962213042174405,True,True,True)
+6 [[1,97,1,0,0,2]]
+  (0,12161962213042174405,True,True,True)
+7 [[1,97,1,0,0,2,98]]
+  (0,12161962213042174405,True,True,True)
+8 [[1,97,1,0,0,2,98,0,0,0,0,0,0,0,1,99]]
+  (0,12161962213042174405,True,True,True)
+9 [[1,97,1,0,0,2,98,0,0,0,0,0,0,0,1,99,0]]
+  (0,12161962213042174405,True,True,True)
+10 [[1,97,1,0,0,2,98,0,0,0,0,0,0,0,1,99,0,100]]
+  (0,12161962213042174405,True,True,True)
+Identity [[120]]
+  (0,12161962213042174405,True,True,True)
+ByteString [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,2,1,2]]
+  (1,14745807524850594434,True,True,True)
+lazy ByteString [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,3,1,2,3]]
+  (1,14745807524850594434,True,True,True)
+ShortByteString [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,2,1,2]]
+  (1,14745807524850594434,True,True,True)
+Set [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,3,97,98,99]]
+  (1,8440004711654205583,True,True,True)
+Map [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,2,97,2,98,1]]
+  (1,16081571432987247045,True,True,True)
+IntSet [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,3,255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,3]]
+  (1,10839965855192329444,True,True,True)
+IntMap [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,2,255,255,255,255,255,255,255,255,98,0,0,0,0,0,0,0,3,97]]
+  (1,5252397507695578489,True,True,True)
+Seq [[0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,2,97,98]]
+  (1,14010114383944391895,True,True,True)
+Array [[0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,2,97,98]]
+  (1,6678167641590289053,True,True,True)
+UArray [[0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,2,97,98]]
+  (1,6678167641590289053,True,True,True)
+UArray Bool [[0,0,0,0,0,0,0,0,97,0,0,0,0,0,0,0,1,98,0,0,0,0,0,0,0,4,1,0,0,1]]
+  (0,12161962213042174405,True,True,True)
+Version [[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0]]
+  (0,12161962213042174405,True,True,True)
+Dual [[120]]
+  (0,12161962213042174405,True,True,True)
+All [[1],[0]]
+  (0,12161962213042174405,True,True,True)
+Any [[1],[0]]
+  (0,12161962213042174405,True,True,True)
+Sum [[120]]
+  (0,12161962213042174405,True,True,True)
+Product [[120]]
+  (0,12161962213042174405,True,True,True)
+First [[0],[1,120]]
+  (0,12161962213042174405,True,True,True)
+Last [[0],[1,120]]
+  (0,12161962213042174405,True,True,True)
+Alt [[0],[1,120]]
+  (0,12161962213042174405,True,True,True)
+Min [[120]]
+  (0,12161962213042174405,True,True,True)
+Max [[120]]
+  (0,12161962213042174405,True,True,True)
+Semigroup.First [[120]]
+  (0,12161962213042174405,True,True,True)
+Semigroup.Last [[120]]
+  (0,12161962213042174405,True,True,True)
+WrappedMonoid [[0,0,0,0,0,0,0,1,120]]
+  (0,12161962213042174405,True,True,True)
+([120,1],Arg 'x' True)
+NonEmpty [[0,0,0,0,0,0,0,1,120],[0,0,0,0,0,0,0,3,120,121,122]]
+  (1,4007422650908822156,True,True,True)
