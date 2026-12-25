@@ -658,11 +658,11 @@ impl TypedExpr {
         if matches!(head, Ty::Meta(_) | Ty::Var(_) | Ty::Undetermined) {
             return self;
         }
-        let type_name = self.type_name.or_else(|| match head {
-            Ty::Con(c) if c.contains('.') => Some(c.clone()),
+        let type_name = match head {
+            Ty::Con(c) if c.contains(['.', '`']) => Some(c.clone()),
             Ty::Con(c) if c == REF => Some(REF_TYPE.to_owned()),
-            _ => None,
-        });
+            _ => self.type_name,
+        };
         Self {
             expr: self.expr,
             is_float: [FLOAT, FLOAT32].iter().any(|t| *ty == Ty::con(t)),

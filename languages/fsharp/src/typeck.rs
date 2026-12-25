@@ -49,7 +49,7 @@ pub(crate) const VALUE_OPTION: &str = "voption";
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
 pub(crate) const REF: &str = "ref";
-pub(crate) const REF_TYPE: &str = "__Ref.Ref";
+pub(crate) const REF_TYPE: &str = "__Ref.Ref`1";
 pub(crate) const SEQ: &str = "seq";
 const OBJ: &str = "obj";
 const EXN: &str = "exn";
@@ -246,12 +246,6 @@ impl<'a> Infer<'a> {
             .types
             .get(path)
             .or_else(|| self.known.type_def(path))
-    }
-
-    /// The type `path` of this input or of another one, but not of the library.
-    fn input_type(&self, path: &str) -> Option<&TypeDef> {
-        let types = [&self.file.types, &self.known.inputs.types];
-        types.into_iter().find_map(|t| t.get(path))
     }
 
     fn local(&self, name: &str) -> Option<&Scheme> {
