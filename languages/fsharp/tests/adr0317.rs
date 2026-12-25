@@ -56,6 +56,33 @@ fn adr0317_i1_ranges_have_the_elements_of_dotnet() {
     assert_error("", "printfn \"%A\" [1I .. 2I]", range);
 }
 
+/// The operands of these ranges have no type when the program is compiled.
+#[test]
+fn adr0317_i1_ranges_of_unknown_types_have_the_elements_of_dotnet() {
+    assert_prints(
+        include_str!("adr0317_unknown_ranges.fs"),
+        &[],
+        include_str!("adr0317_unknown_ranges.txt"),
+    );
+    // The order of `uint64`, the sums of `float32` and a large `bigint` are not those of the values
+    // that look the same.
+    for (first, second) in [
+        ("f 1UL 2UL |> List.length", "f -1 1 |> List.length"),
+        ("f 1 2 |> List.length", "f 1.5f 2.5f |> List.length"),
+        (
+            "f 1I 2I |> List.length",
+            "f 100000000000000000000I 100000000000000000001I |> List.length",
+        ),
+    ] {
+        let statements = format!("printfn \"%d\" ({first})\nprintfn \"%d\" ({second})");
+        let modules = compile(&program("let inline f a b = [a .. b]", &statements), &[]);
+        assert_e2e_stops_after(
+            &modules.expect("compile F#"),
+            "2\nMain.fs:2:21: cannot determine the type for `..`\n",
+        );
+    }
+}
+
 #[test]
 fn adr0317_i2_range_operands_are_evaluated_once_in_order() {
     let source = program(

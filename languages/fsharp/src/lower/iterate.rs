@@ -5,14 +5,14 @@
 use super::exceptions::{ARGUMENT, raise};
 use super::operators::{undetermined, unsupported};
 use super::{
-    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_SEQ, TypedExpr, case_expr, error_at,
+    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_SEQ, TypedExpr, case_expr, contains_ident, error_at,
     unsupported_expression,
 };
 use crate::typeck::{
     ARRAY, CHAR, FLOAT, FLOAT32, LIST, SEQ, STRING, core_of, inside_parens, is_plain,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
-use mimoid::mssa::TAG_MUTARRAY;
+use mimoid::mssa::{TAG_BOXED_F64, TAG_BOXED_I64, TAG_MUTARRAY};
 use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, float_lit, if_else, int, let_in, make_con, p1, p2, rt_putstr,
     str_lit, unit, unsupported as stop, var,
@@ -24,6 +24,40 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The tag of the header of a string.
 const TAG_STRING: u32 = 0x5354_5200;
+
+/// A module without names in the environment of a program that may have integers of 64 bits without
+/// a sign or values of the type `float32`, which look like those of the other number types. No
+/// name of a program has a space.
+fn mark(numbers: &str) -> ModulePath {
+    ModulePath(vec![format!("numbers of the type {numbers}")])
+}
+
+const UNSIGNED_64: &str = "uint64";
+
+/// What [`LowerCtx::number_kind`] gives.
+const INTEGER_KIND: i64 = 1;
+const FLOAT_KIND: i64 = 2;
+
+/// The marks of the file `cst`.
+pub(super) fn number_marks(cst: &CstNode) -> Vec<ModulePath> {
+    let tokens = cst.collect_tokens();
+    let may_have = |types: &[&str], suffixes: &[&str]| {
+        tokens.iter().any(|(_, t)| {
+            let t = t.trim_end();
+            let is_constant = t.contains(|c: char| c.is_ascii_digit());
+            types.iter().any(|w| contains_ident(t, w))
+                || is_constant && suffixes.iter().any(|s| t.ends_with(s))
+        })
+    };
+    let unsigned = ["uint64", "unativeint", "UInt64", "UIntPtr"];
+    let single = [FLOAT32, "single", "Single"];
+    let marks = [
+        (UNSIGNED_64, may_have(&unsigned, &["UL", "uL", "un"])),
+        (FLOAT32, may_have(&single, &["f", "F"])),
+    ];
+    let marks = marks.into_iter().filter(|(_, may_have)| *may_have);
+    marks.map(|(numbers, _)| mark(numbers)).collect()
+}
 
 /// The operands of a range. The step is `None` when it is not written.
 pub(super) struct Range {
@@ -133,22 +167,25 @@ pub(super) fn range_of(node: &CstNode) -> Option<&CstNode> {
 }
 
 impl LowerCtx {
-    fn items_of_range(&self, node: &CstNode, range: &Range) -> Result<Items, String> {
+    /// How the items of the range at `node` are computed, when the type of an operand is known.
+    fn items_of_range(&self, node: &CstNode, range: &Range) -> Result<Option<Items>, String> {
         let operands = [Some(&range.first), range.step.as_ref(), Some(&range.last)];
         let ty = operands.into_iter().flatten().find_map(|e| e.ty.as_ref());
-        let ty = ty.ok_or_else(|| error_at(node, &undetermined("..")))?;
+        let Some(ty) = ty else {
+            return Ok(None);
+        };
         if *ty == Ty::con(FLOAT) {
-            return Ok(Items::Float);
+            return Ok(Some(Items::Float));
         }
         if *ty == Ty::con(FLOAT32) {
-            return Ok(Items::Float32);
+            return Ok(Some(Items::Float32));
         }
         if *ty == Ty::con(CHAR) {
-            return Ok(Items::Signed);
+            return Ok(Some(Items::Signed));
         }
         match self.integer_size(ty) {
-            Some((64, false)) => Ok(Items::Unsigned),
-            Some(_) => Ok(Items::Signed),
+            Some((64, false)) => Ok(Some(Items::Unsigned)),
+            Some(_) => Ok(Some(Items::Signed)),
             None => Err(error_at(node, &unsupported("..", ty))),
         }
     }
@@ -206,7 +243,109 @@ impl LowerCtx {
         reader: Reader,
         f: FrontendExpr,
     ) -> Result<FrontendExpr, String> {
-        let items = self.items_of_range(node, &range)?;
+        match self.items_of_range(node, &range)? {
+            Some(items) => Ok(self.read_items(items, range, reader, f)),
+            None => Ok(self.read_unknown_range(node, range, reader, f)),
+        }
+    }
+
+    /// The range at `node` whose type is not known, by the headers of the operands. The program
+    /// stops where the headers do not tell which items .NET gives.
+    fn read_unknown_range(
+        &mut self,
+        node: &CstNode,
+        range: Range,
+        reader: Reader,
+        f: FrontendExpr,
+    ) -> FrontendExpr {
+        let kind = self.number_kind();
+        let operands = [Some(range.first), range.step, Some(range.last)];
+        let operands: Vec<Option<(String, FrontendExpr)>> = operands
+            .into_iter()
+            .map(|e| e.map(|e| (self.fresh.fresh("_operand"), e.expr)))
+            .collect();
+        let f_name = self.fresh.fresh("_f");
+        let every = |wanted: i64| {
+            operands
+                .iter()
+                .flatten()
+                .rev()
+                .fold(bool_lit(true), |rest, (x, _)| {
+                    let kind = app(&kind, vec![var(x)]);
+                    if_else(p2(P::Eq, kind, int(wanted)), rest, bool_lit(false))
+                })
+        };
+        let of = |i: usize| {
+            let operand = operands.get(i).and_then(Option::as_ref);
+            operand.map(|(x, _)| TypedExpr::scalar(var(x)))
+        };
+        let range = || {
+            Some(Range {
+                first: of(0)?,
+                step: of(1),
+                last: of(2)?,
+            })
+        };
+        let why = format!("{}{}", self.place_text(node), undetermined(".."));
+        let why = stop(&mut self.fresh, &why);
+        let mut by_kind = |wanted, items, other| match range() {
+            Some(range) => {
+                let range = self.read_items(items, range, reader, var(&f_name));
+                if_else(every(wanted), range, other)
+            }
+            None => other,
+        };
+        let floats = by_kind(FLOAT_KIND, Items::Float, why);
+        let body = by_kind(INTEGER_KIND, Items::Signed, floats);
+        let body = let_in(f_name.clone(), f, body);
+        operands
+            .into_iter()
+            .flatten()
+            .rev()
+            .fold(body, |body, (x, e)| let_in(x, e, body))
+    }
+
+    /// The function that tells the kind of a number whose type is not known: 1 is an integer whose
+    /// order does not depend on its type, 2 a `float`, and 0 another value. A `bigint` that is as
+    /// small as an immediate integer looks like one, and has the same items.
+    fn number_kind(&mut self) -> String {
+        self.runtime("number_kind", |ctx, name| {
+            let has = |numbers| ctx.env.modules.contains_key(&mark(numbers));
+            let integer = if has(UNSIGNED_64) {
+                if_else(p2(P::Le, int(0), var("x")), int(INTEGER_KIND), int(0))
+            } else {
+                int(INTEGER_KIND)
+            };
+            let float = int(if has(FLOAT32) { 0 } else { FLOAT_KIND });
+            let kinds = [
+                ("_Kind_BoxedInt", TAG_BOXED_I64, integer.clone()),
+                ("_Kind_BoxedFloat", TAG_BOXED_F64, float),
+            ];
+            let alts = kinds.map(|(ctor_name, tag, body)| {
+                ctx.ctors.borrow_mut().register_fixed(ctor_name, tag, 0);
+                FrontendAlt {
+                    tag,
+                    ctor_name: ctor_name.to_owned(),
+                    bindings: Vec::new(),
+                    body,
+                }
+            });
+            let body = if_else(
+                p1(P::ExactIsSmall, var("x")),
+                integer,
+                case_expr(var("x"), alts.to_vec(), Some(int(0))),
+            );
+            ctx.define(name, &["x"], body);
+        })
+    }
+
+    fn read_items(
+        &mut self,
+        items: Items,
+        range: Range,
+        reader: Reader,
+        f: FrontendExpr,
+    ) -> FrontendExpr {
         let is_float = matches!(items, Items::Float | Items::Float32);
         let one = if is_float { float_lit(1.0) } else { int(1) };
         let step = range.step.map_or(one, |step| step.expr);
@@ -217,7 +356,7 @@ impl LowerCtx {
             Items::Float32 => self.float_range(reader, true),
         };
         let args = vec![range.first.expr, step, range.last.expr, f];
-        Ok(app(function, args))
+        app(function, args)
     }
 
     /// The items of the range at `node` as a list.
