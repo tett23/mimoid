@@ -109,5 +109,14 @@ object Main {
         assert!(!text.contains(&format!("{op:?}")), "{text}");
     }
     assert!(main.iter().all(|f| !f.name.ends_with("make")), "{text}");
+    // The function as it was at `bf419a3d`, before ADR 0316 came to this frontend.
+    let go = main
+        .iter()
+        .find(|f| f.name == "Main__go")
+        .expect("Main__go");
+    assert_eq!(
+        format!("{:#?}\n", go.body),
+        include_str!("adr0316/unchanged.ir")
+    );
     assert_e2e_without_and_with_optimization(&mods, "10\n");
 }
