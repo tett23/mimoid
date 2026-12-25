@@ -614,7 +614,16 @@ pub fn insert_uniform_boxing_with_layouts(
                         let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
                         let arg_ty = vreg_types.get(*arg).copied().unwrap_or(ValType::Unknown);
                         match op {
-                            PrimOp::ExactIsSmall | PrimOp::ExactSmallVal => {}
+                            PrimOp::ExactIsSmall => {}
+                            // A raw value reaches this when the other branches throw (ADR 0308).
+                            PrimOp::ExactSmallVal => {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
                             PrimOp::ExactFromSmall => {
                                 *arg = ensure_raw_vreg(
                                     *arg,

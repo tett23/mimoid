@@ -1971,6 +1971,10 @@ Koka の `with e` は、同じ塊の残りを関数にし、`e` の最後の引�
 
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
 捕まえない例外は、`uncaught exception: <文面>` と改行を標準出力に書き、終了コード `1` で終わる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
+どの枝にも合わない `match` と、合わない `val` と引数のパターンは、`std/core/exn` の `error-pattern` と同じ例外を投げる。
+文面は `<モジュール>(<行>,<桁>): <定義の名前>: pattern match failure` で、桁は行の始めからのバイトの数で数え、二文字に足りなければ左に空白を置く。
+`lazy match` の桁は、`match` の桁である。
+定義の名前は、照合を囲む一番内側の `fun` か `val` の名前で、後に文が続く式の文の中では `_` になる。
 `int` は常に mimoid の正確な整数（`ExactInt`）である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^32` ビットを超える計算は失敗 `6` で止まる（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
 `int` の演算は、正確な整数の演算と `__exact_*` の組み込みに下ろす。
 加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果が限りの内なら、途中の計算で限りを超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
