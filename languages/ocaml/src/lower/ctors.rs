@@ -170,24 +170,25 @@ fn typed_pattern(node: &CstNode) -> Option<&CstNode> {
     Some(node)
 }
 
-/// The type that the text of a type expression names, without its parameters.
-fn named_type(text: &str) -> Option<Vec<String>> {
-    let mut depth = 0;
-    let mut start = 0;
-    for (at, c) in text.char_indices() {
-        match c {
-            '(' | '[' | '<' => depth += 1,
-            ')' | ']' | '>' => {
-                depth -= 1;
-                start = at + 1;
-            }
-            '*' if depth == 0 => return None,
-            '-' if depth == 0 && text[at..].starts_with("->") => return None,
-            _ => {}
-        }
+/// The name of the type that the type expression `node` writes, without its parameters: `M.t` of
+/// `(int, 'a) M.t`.
+fn named_type(node: &CstNode) -> Option<Vec<String>> {
+    if node.kind == "AtomicType"
+        && let Some(name) = node.child_rule("TypeLongident")
+    {
+        let text = name.collect_text();
+        return Some(text.split('.').map(|p| p.trim().to_owned()).collect());
     }
-    let name = text[start..].split_whitespace().last()?;
-    Some(name.split('.').map(|p| p.trim().to_owned()).collect())
+    let mut parts = node
+        .children
+        .iter()
+        .filter(|c| !c.is_token && !matches!(c.kind.as_str(), "LP" | "RP" | "Attribute"));
+    let part = parts.next()?;
+    // `->` and `*` are more parts.
+    if parts.next().is_some() {
+        return None;
+    }
+    named_type(part)
 }
 
 /// An exception, or a constructor that `+=` adds, that a module declares.
@@ -928,7 +929,7 @@ impl LowerCtx {
 
     /// The expression or the pattern `node` has the type that `ty` writes.
     pub(super) fn want_type(&self, node: &CstNode, ty: &CstNode) {
-        let Some(path) = named_type(&ty.collect_text()) else {
+        let Some(path) = named_type(ty) else {
             return;
         };
         let mut found: Vec<&CstNode> = made_in(node).into_iter().collect();
