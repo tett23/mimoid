@@ -35,7 +35,7 @@ fn owning_step(step: &SsaFunc, name: &str) -> SsaFunc {
 }
 
 pub(super) fn step_name(name: &str) -> String {
-    format!("{name}__tramp_step")
+    format!("{name}__1tramp_step")
 }
 
 pub fn lower_trampolines(
@@ -53,7 +53,7 @@ pub fn lower_trampolines(
     let mut participants = BitSet::with_bits(fn_count);
 
     for f in &program.funcs {
-        let mut is_seed = f.name.ends_with("__cps")
+        let mut is_seed = f.name.ends_with("__1cps")
             || f.name.starts_with("__tramp_k_")
             || program.closure_cycles.contains(&f.name)
             || program.closure_cycles.is_apply_trampoline(&f.name);

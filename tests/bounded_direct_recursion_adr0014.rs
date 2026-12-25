@@ -565,8 +565,8 @@ fn adr0014_i1_shallow_non_tail_and_tree_bench_zero_trampoline_allocs() {
     let bin = bounded_test_module().to_binary_bytes();
     let wasm_out =
         compile_mcore_binary(&bin, &CompileOptions::default()).expect("wasm compile succeeds");
-    assert!(wasm_out.mcore_ir.contains("__direct"));
-    assert!(wasm_out.mssa_ir.contains("__direct"));
+    assert!(wasm_out.mcore_ir.contains("__1direct"));
+    assert!(wasm_out.mssa_ir.contains("__1direct"));
 
     run_node_wasm_if_available(&wasm_out.wasm, "sum_non_tail(0n)", 0);
     run_node_wasm_if_available(&wasm_out.wasm, "tree_bench(0n)", 2);
@@ -771,9 +771,9 @@ fn adr0014_i3_tail_recursion_keeps_zero_cps_and_no_depth_counter() {
     assert_eq!(out.stats.cps_functions_converted, 0);
     assert_eq!(out.stats.trampolines_lowered, 0);
     assert!(out.stats.loops_lowered >= 1);
-    assert!(!out.mcore_ir.contains("__direct"));
+    assert!(!out.mcore_ir.contains("__1direct"));
     assert!(!out.mcore_ir.contains("__depth_rem"));
-    assert!(!out.mssa_ir.contains("__direct"));
+    assert!(!out.mssa_ir.contains("__1direct"));
     assert!(!out.mssa_ir.contains("__depth_rem"));
 
     run_node_wasm_if_available(&out.wasm, "sum_acc(100000n, 0n)", 5_000_050_000);

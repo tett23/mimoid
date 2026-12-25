@@ -1687,9 +1687,12 @@ pub fn profile_native_object(obj: &NativeObject, target: TargetTriple) -> Native
             &mut categories.thunk
         } else if name.starts_with("__mimoid_") || name.starts_with("___mimoid_") {
             &mut categories.runtime_or_entry
-        } else if name.ends_with("__direct") {
+        } else if name.ends_with("__1direct") {
             &mut categories.direct_rec
-        } else if name.ends_with("__cps") || name.contains("__tramp_") {
+        } else if name.ends_with("__1cps")
+            || name.contains("__tramp_")
+            || name.contains("__1tramp_")
+        {
             &mut categories.cps_tramp
         } else {
             &mut categories.user

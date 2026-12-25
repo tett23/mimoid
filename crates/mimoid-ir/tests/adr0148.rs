@@ -971,7 +971,7 @@ fn adr0148_a1_specialize_typeclasses_noop_without_instances() {
     let (opt, stats) = optimize_core_program(core_prog(syms, vec![constrained, helper]), true);
     assert_eq!(stats.dicts_eliminated, 0);
     assert!(
-        opt.funcs.iter().all(|f| !f.name.contains("__spec_Int")),
-        "__spec_Int must not be generated without instance methods"
+        opt.funcs.iter().all(|f| !f.name.contains("__1spec_Int")),
+        "__1spec_Int must not be generated without instance methods"
     );
 }

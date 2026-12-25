@@ -32,3 +32,31 @@ main = do
     let mods = compile_program(&FRONTEND, &[(Path::new("Main.idr"), src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, "2\n3\n1\n100\n");
 }
+
+/// The core names its own functions `f__1cps`, so a user function `cps` must stay an ordinary one.
+#[test]
+fn adr0281_i6_a_function_named_cps() {
+    let src = r#"module Main
+
+cps : (List Int -> Int) -> List Int -> Int
+cps k [] = k []
+cps k (x :: r) = cps (\a => k (x :: a)) r
+
+hand : (List Int -> Int) -> List Int -> Int
+hand k xs = k (map (+ 1) xs)
+
+len : List Int -> Int
+len [] = 0
+len (_ :: r) = 1 + len r
+
+loop : Int -> List ((List Int -> Int) -> List Int -> Int) -> Int -> Int
+loop 0 _ acc = acc
+loop n (f :: g :: r) acc = loop (n - 1) (g :: f :: r) (acc + f len [n, 2, 3])
+loop _ _ acc = acc
+
+main : IO ()
+main = putStrLn (show (loop 1000 [cps, hand] 0))
+"#;
+    let mods = compile_program(&FRONTEND, &[(Path::new("Main.idr"), src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "3000\n");
+}
