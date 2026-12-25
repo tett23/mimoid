@@ -1465,7 +1465,7 @@ fn a_function_value_gives_its_result_wherever_it_is_called() {
     assert_program_prints(
         &[(
             "calls.kk",
-            r#"struct box
+            r#"struct holder
   run : () -> int
 
 effect ask
@@ -1485,7 +1485,7 @@ fun handled() : int
   with ctl ask-fn() resume(fn() 8)
   use-ask()
 
-fun stored() : int
+fun stored() : div int
   val r = ref(fn() 1)
   r := (fn() 8)
   val f = !r
@@ -1500,7 +1500,7 @@ fun main()
   println(twice(fn() 3, fn(f) f() * 2))
   println([fn() 1, fn() 2].map(fn(f) f() * 10).sum)
   println(funs.map(fn(f) f()).sum)
-  val b = Box(fn() 8)
+  val b = Holder(fn() 8)
   println((b.run)() + 1)
   println(stored())
   println(handled())
