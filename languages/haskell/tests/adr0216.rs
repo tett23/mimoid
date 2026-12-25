@@ -1,4 +1,4 @@
-//! Root ADR 0216: threads of Haskell and `MVar`. The programs are in `adr0216/*.hs`, and
+//! Root ADR 0216: threads of Haskell, `MVar` and `System.Process`. The programs are in `adr0216/*.hs`, and
 //! `adr0216/*.out` is what they print with GHC 9.10.3.
 
 use mimoid::frontend_ir::FrontendCoreModule;
@@ -7,7 +7,7 @@ use mimoid::{
     link_frontend_modules,
 };
 use mimoid_hs::program::{compile_program, compile_program_with_exports};
-use mimoid_lang_common::cli::{compile_to_host_native_exe, remove_thread_effects};
+use mimoid_lang_common::cli::{compile_to_host_native_exe, remove_system_effects};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -123,6 +123,78 @@ fn assert_output(out: &Output, code: i32, stdout: &str, stderr: &str) {
     assert_eq!(out.status.code(), Some(code), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), stdout);
     assert_eq!(String::from_utf8_lossy(&out.stderr), stderr);
+}
+
+/// `ProcessBytes.hs` is that of peg-hs, without a change (A2).
+#[test]
+fn adr0216_i2_child_outputs_are_read_at_once() {
+    let mods = compile_program(&[
+        (
+            Path::new("Main.hs"),
+            include_str!("adr0216/output_bytes.hs"),
+        ),
+        (
+            Path::new("ProcessBytes.hs"),
+            include_str!("adr0216/ProcessBytes.hs"),
+        ),
+    ])
+    .expect("compile Haskell");
+    let dir = Dir::new();
+    let exe = native_exe(&link_frontend_modules(&mods).expect("link"), &dir);
+    let out = finish(start(&mut Command::new(exe)));
+    assert_output(&out, 0, include_str!("adr0216/output_bytes.out"), "");
+}
+
+#[test]
+fn adr0216_i7_exit_codes_are_remembered() {
+    let out = run(include_str!("adr0216/processes.hs"));
+    assert_output(&out, 0, include_str!("adr0216/processes.out"), "");
+}
+
+/// What `posix_spawnp` cannot do is an exception, and nothing is ignored.
+#[test]
+fn adr0216_i7_what_a_child_cannot_have_is_an_error() {
+    let fields = [
+        ("close_fds", "True"),
+        ("create_group", "True"),
+        ("delegate_ctlc", "True"),
+        ("new_session", "True"),
+        ("child_group", "Just 1"),
+        ("child_user", "Just 1"),
+    ];
+    let mut source = "module Main where\nimport Control.Exception\nimport System.IO\n\
+                      import System.Process\n\n\
+                      start :: CreateProcess -> IO ()\n\
+                      start cp = try (createProcess cp) >>= \\r -> case r of\n  \
+                      Left e -> print (e :: IOException)\n  Right _ -> putStrLn \"made\"\n\n\
+                      main :: IO ()\nmain = do\n"
+        .to_owned();
+    let mut expected = String::new();
+    for (field, value) in fields {
+        source.push_str(&format!(
+            "  start (proc \"true\" []) {{ {field} = {value} }}\n"
+        ));
+        expected.push_str(&format!(
+            "true: createProcess: unsupported operation ({field} is not supported)\n"
+        ));
+    }
+    source.push_str("  start (proc \"echo\" [\"a\\0b\"])\n");
+    expected
+        .push_str("echo: createProcess: invalid argument (a string has the character U+0000)\n");
+    // The streams change places, where GHC gives the same one to both.
+    source.push_str(
+        "  (_, _, _, ph) <- createProcess (proc \"sh\" [\"-c\", \"echo to-err; echo to-out >&2\"])\n    \
+         { std_out = UseHandle stderr, std_err = UseHandle stdout }\n  waitForProcess ph >>= print\n",
+    );
+    expected.push_str("to-out\nExitSuccess\n");
+    let out = run(&source);
+    assert_output(&out, 0, &expected, "to-err\n");
+}
+
+#[test]
+fn adr0216_i8_pipes_do_not_leak_to_other_children() {
+    let out = run(include_str!("adr0216/pipes.hs"));
+    assert_output(&out, 0, include_str!("adr0216/pipes.out"), "");
 }
 
 #[test]
@@ -272,9 +344,13 @@ fn adr0216_i9_i10_programs_without_threads_have_no_lock() {
     for (main, name) in [
         ("forkIO (return ()) >> return ()", "forkIO"),
         ("threadDelay 1", "threadDelay"),
+        ("getCurrentPid >>= print", "getCurrentPid"),
+        ("createPipe >>= print", "createPipe"),
+        ("spawnCommand \"true\" >> return ()", "createProcess"),
     ] {
         let module = compile(&format!(
-            "module Main where\nimport Control.Concurrent\n\nmain :: IO ()\nmain = {main}\n"
+            "module Main where\nimport Control.Concurrent\nimport System.Process\n\n\
+             main :: IO ()\nmain = {main}\n"
         ));
         let options = CompileOptions {
             target: native_target(),
@@ -303,7 +379,7 @@ fn wasip1(module: &FrontendCoreModule, emit: EmitKind, effects: RtHostEffects) -
 fn adr0216_i10_mvar_works_on_wasm() {
     let mut module = compile(include_str!("adr0216/alone.hs"));
     assert!(effects(&module).contains(&"rt_thread_fork"));
-    remove_thread_effects(&mut module, true);
+    remove_system_effects(&mut module, true);
     assert_eq!(thread_effects(&module), ["rt_thread_delay"]);
     let wasm = wasip1(&module, EmitKind::Exe, RtHostEffects::Wasi);
     assert!(has(&wasm, "poll_oneoff") && !has(&wasm, "rt_thread_"));
@@ -323,7 +399,10 @@ fn adr0216_i10_mvar_works_on_wasm() {
     node.arg("--no-warnings").arg(&runner).arg(&program);
     let begin = Instant::now();
     let out = finish(start(&mut node));
-    let expected = format!("2\n\"{BLOCKED}\"\nforkIO: unsupported operation\nFalse\n1\n");
+    let expected = format!(
+        "2\n\"{BLOCKED}\"\nforkIO: unsupported operation\n\
+         true: callProcess: posix_spawnp: unsupported operation\nFalse\n1\n"
+    );
     assert_output(&out, 0, &expected, "");
     // `threadDelay 30000`.
     assert!(begin.elapsed() >= Duration::from_millis(30));

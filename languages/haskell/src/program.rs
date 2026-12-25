@@ -772,6 +772,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Conc",
         include_str!("../lib/GHC/Internal/Conc.hs"),
     ),
+    (
+        "GHC.Internal.Posix",
+        include_str!("../lib/GHC/Internal/Posix.hs"),
+    ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (
         "GHC.Internal.Read",
@@ -829,6 +833,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "System.IO.Unsafe",
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
+    ("System.Process", include_str!("../lib/System/Process.hs")),
     ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
     ("Text.Read", include_str!("../lib/Text/Read.hs")),
     ("Text.Show", include_str!("../lib/Text/Show.hs")),
