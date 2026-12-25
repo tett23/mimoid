@@ -19,6 +19,8 @@ LIB = pathlib.Path(__file__).resolve().parent.parent / "languages/haskell/lib"
 TEMPLATES = {"vector.hs.in": "", "mutable.hs.in": ".Mutable"}
 MODULES = {
     "boxed": ("Data.Vector", "Data.Vector.Internal.Boxed"),
+    "strict": ("Data.Vector.Strict", "Data.Vector.Internal.Strict"),
+    "unboxed": ("Data.Vector.Unboxed", "Data.Vector.Internal.Unboxed"),
 }
 # The type of the elements: a variable or something in parentheses.
 ELEMENT = re.compile(r"(?:\bVector|\bMVector (?:s|RealWorld|\(PrimState m\))) (\w+|\([^()]*\))")

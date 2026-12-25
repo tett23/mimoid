@@ -26,6 +26,14 @@ const MUTABLE: [&str; 2] = [
     include_str!("fixtures/vector/mutable.txt"),
     include_str!("fixtures/vector/mutable.expected"),
 ];
+const STRICT: [&str; 2] = [
+    include_str!("fixtures/vector/strict.txt"),
+    include_str!("fixtures/vector/strict.expected"),
+];
+const UNBOXED: [&str; 2] = [
+    include_str!("fixtures/vector/unboxed.txt"),
+    include_str!("fixtures/vector/unboxed.expected"),
+];
 
 /// Run programs of `file` after `change`, and compare their output with that of GHC.
 fn assert_programs(file: [&str; 2], names: &[&str], change: impl Fn(&str) -> String) {
@@ -42,6 +50,17 @@ fn assert_programs(file: [&str; 2], names: &[&str], change: impl Fn(&str) -> Str
 
 fn assert_boxed(names: &[&str]) {
     assert_programs(BOXED, names, str::to_owned);
+}
+
+/// The program with `Data.Vector.<kind>` and `Data.Vector.<kind>.Mutable` for `Data.Vector` and
+/// `Data.Vector.Mutable`.
+fn with_kind(program: &str, kind: &str) -> String {
+    program
+        .replace(
+            "Data.Vector.Mutable",
+            &format!("Data.Vector.{kind}.Mutable"),
+        )
+        .replace("Data.Vector as", &format!("Data.Vector.{kind} as"))
 }
 
 fn compile_error(program: &str) -> String {
@@ -72,6 +91,24 @@ fn adr0206_i1_mutable_vectors_match_vector() {
     );
 }
 
+#[test]
+fn adr0206_i1_strict_vectors_match_vector() {
+    assert_programs(BOXED, &["functions", "monadic-functions"], |p| {
+        with_kind(p, "Strict")
+    });
+    assert_programs(MUTABLE, &["mutable-functions"], |p| with_kind(p, "Strict"));
+}
+
+#[test]
+fn adr0206_i1_unboxed_vectors_match_vector() {
+    assert_programs(
+        UNBOXED,
+        &["unboxed-functions", "unboxed-types", "unboxed-mutable"],
+        str::to_owned,
+    );
+    assert_programs(MUTABLE, &["mutable-functions"], |p| with_kind(p, "Unboxed"));
+}
+
 /// Every other function, at least once.
 #[test]
 fn adr0206_i1_all_functions_match_vector() {
@@ -81,7 +118,10 @@ fn adr0206_i1_all_functions_match_vector() {
 /// The program prints how many functions it checks, and then each difference.
 #[test]
 fn adr0206_i1_functions_agree_with_lists() {
-    assert_output(include_str!("fixtures/vector/lists.hs"), "61\n");
+    let program = include_str!("fixtures/vector/lists.hs");
+    assert_output(program, "61\n");
+    assert_output(&with_kind(program, "Strict"), "61\n");
+    assert_output(&with_kind(program, "Unboxed"), "61\n");
 }
 
 #[test]
@@ -101,10 +141,29 @@ fn adr0206_i1_missing_names_are_errors() {
     assert!(name.contains("V.convert"), "{name}");
 }
 
+/// An instance would need the type class of `Data.Vector.Generic`, so the error says so.
+#[test]
+fn adr0206_i1_users_cannot_write_unbox_instances() {
+    for decls in [
+        "newtype T = T Int\ninstance U.Unbox T\n",
+        "newtype T = T Int deriving newtype (U.Unbox)\n",
+    ] {
+        let error = compile_error(&format!(
+            "{{-# LANGUAGE DerivingStrategies #-}}\nimport qualified Data.Vector.Unboxed as U\n{decls}main :: IO ()\nmain = return ()\n"
+        ));
+        assert!(
+            error.contains("the class 'Unbox' does not support instances of the user"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn adr0206_i2_laziness_of_each_module() {
     assert_boxed(&["boxed-is-lazy", "laziness"]);
     assert_programs(MUTABLE, &["mutable-laziness"], str::to_owned);
+    assert_programs(STRICT, &["strict-elements"], str::to_owned);
+    assert_programs(UNBOXED, &["unboxed-strictness"], str::to_owned);
 }
 
 /// A copy of the vector for each `drop` would write 80 GB.
@@ -127,12 +186,16 @@ main = do
 #[test]
 fn adr0206_i4_freeze_copies() {
     assert_programs(MUTABLE, &["freeze-copies"], str::to_owned);
+    for kind in ["Strict", "Unboxed"] {
+        assert_programs(MUTABLE, &["freeze-copies"], |p| with_kind(p, kind));
+    }
 }
 
 #[test]
 fn adr0206_i5_error_messages() {
     assert_boxed(&["boxed-errors", "errors"]);
     assert_programs(MUTABLE, &["mutable-errors"], str::to_owned);
+    assert_programs(STRICT, &["strict-errors"], str::to_owned);
 }
 
 #[test]
@@ -168,11 +231,16 @@ fn adr0206_i1_rnf_evaluates_the_elements() {
     let program = r#"import Control.DeepSeq
 import Control.Exception
 import qualified Data.Vector as V
+import qualified Data.Vector.Strict as S
+import qualified Data.Vector.Unboxed as U
 main :: IO ()
 main = do
   print (rnf (V.fromList [1, 2 :: Int]))
+  print (rnf (U.fromList [1, 2 :: Int]), rnf (S.fromList "ab"))
   r <- try (evaluate (rnf (V.fromList [[1], [error "deep" :: Int]])))
   putStrLn (either (\(ErrorCall m) -> m) show r)
+  s <- try (evaluate (rnf (S.fromList [[1], [error "strict" :: Int]])))
+  putStrLn (either (\(ErrorCall m) -> m) show s)
 "#;
-    assert_output(program, "()\ndeep\n");
+    assert_output(program, "()\n((),())\ndeep\nstrict\n");
 }

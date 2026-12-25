@@ -320,6 +320,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/Tree.hs"),
     ),
     (
+        "Control.DeepSeq.StrictVector",
+        include_str!("../lib/Control/DeepSeq/StrictVector.hs"),
+    ),
+    (
+        "Control.DeepSeq.UnboxedVector",
+        include_str!("../lib/Control/DeepSeq/UnboxedVector.hs"),
+    ),
+    (
         "Control.DeepSeq.Vector",
         include_str!("../lib/Control/DeepSeq/Vector.hs"),
     ),
@@ -1021,8 +1029,32 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/Vector/Internal/Boxed.hs"),
     ),
     (
+        "Data.Vector.Internal.Strict",
+        include_str!("../lib/Data/Vector/Internal/Strict.hs"),
+    ),
+    (
+        "Data.Vector.Internal.Unboxed",
+        include_str!("../lib/Data/Vector/Internal/Unboxed.hs"),
+    ),
+    (
         "Data.Vector.Mutable",
         include_str!("../lib/Data/Vector/Mutable.hs"),
+    ),
+    (
+        "Data.Vector.Strict",
+        include_str!("../lib/Data/Vector/Strict.hs"),
+    ),
+    (
+        "Data.Vector.Strict.Mutable",
+        include_str!("../lib/Data/Vector/Strict/Mutable.hs"),
+    ),
+    (
+        "Data.Vector.Unboxed",
+        include_str!("../lib/Data/Vector/Unboxed.hs"),
+    ),
+    (
+        "Data.Vector.Unboxed.Mutable",
+        include_str!("../lib/Data/Vector/Unboxed/Mutable.hs"),
     ),
     ("Data.Version", include_str!("../lib/Data/Version.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
@@ -1222,6 +1254,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Read.Vector",
         include_str!("../lib/GHC/Internal/Read/Vector.hs"),
+    ),
+    (
+        "GHC.Internal.Read.StrictVector",
+        include_str!("../lib/GHC/Internal/Read/StrictVector.hs"),
+    ),
+    (
+        "GHC.Internal.Read.UnboxedVector",
+        include_str!("../lib/GHC/Internal/Read/UnboxedVector.hs"),
     ),
     ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
     (
@@ -1838,6 +1878,11 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Text.Internal", "Control.DeepSeq.Text"),
     ("Data.Text.Internal.Lazy", "Control.DeepSeq.LazyText"),
     ("Data.Vector", "Control.DeepSeq.Vector"),
+    (
+        "Data.Vector.Internal.Unboxed",
+        "Control.DeepSeq.UnboxedVector",
+    ),
+    ("Data.Vector.Strict", "Control.DeepSeq.StrictVector"),
     ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
 ];
 
@@ -1865,6 +1910,8 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
     ("Data.Tree", "GHC.Internal.Read.Tree"),
     ("Data.Vector", "GHC.Internal.Read.Vector"),
+    ("Data.Vector.Strict", "GHC.Internal.Read.StrictVector"),
+    ("Data.Vector.Unboxed", "GHC.Internal.Read.UnboxedVector"),
     ("Data.Version", "GHC.Internal.Read.Version"),
     ("GHC.Arr", "GHC.Internal.Read.Array"),
     ("System.Directory", "GHC.Internal.Read.Directory"),
