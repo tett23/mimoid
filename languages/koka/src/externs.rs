@@ -689,6 +689,211 @@ fn trim(f: &mut Fresh, s: FrontendExpr, left: bool) -> FrontendExpr {
     })
 }
 
+/// The value of the digit `b`, hexadecimal when `hex` is true, or `-1`.
+fn digit_value(b: &str, hex: FrontendExpr) -> FrontendExpr {
+    let within = |lo: u8, hi: u8, value: i64, other: FrontendExpr| {
+        if_else(
+            and(
+                p2(PrimOp::Ge, var(b), int(i64::from(lo))),
+                p2(PrimOp::Le, var(b), int(i64::from(hi))),
+            ),
+            p2(PrimOp::Sub, var(b), int(i64::from(lo) - value)),
+            other,
+        )
+    };
+    let letter = within(b'a', b'f', 10, within(b'A', b'F', 10, int(-1)));
+    within(b'0', b'9', 0, if_else(hex, letter, int(-1)))
+}
+
+/// `kk_integer_xparse` of Koka 3.2.9: a sign, then hexadecimal digits after `0x` or when `hex`
+/// is true, or decimal digits with a fraction and an exponent that make an integer. A `_`
+/// before a digit is skipped. `Nothing` for any other string (ADR 0312).
+fn parse_int(f: &mut Fresh, s: FrontendExpr, hex: FrontendExpr) -> FrontendExpr {
+    // What the loop reads next, how it ended, and an exponent whose next digit is too much:
+    // `kklib` takes no exponent above `10^18`.
+    const WHOLE: i64 = 0;
+    const FRACTION: i64 = 1;
+    const EXPONENT: i64 = 2;
+    const DONE: i64 = 3;
+    const ERROR: i64 = 4;
+    const MAX_EXPONENT: i64 = 100_000_000_000_000_000;
+    let is = |x: FrontendExpr, v: i64| p2(PrimOp::Eq, x, int(v));
+    let is_char = |x: &str, c: u8| p2(PrimOp::Eq, var(x), int(i64::from(c)));
+    let is_e = |x: &str| or(is_char(x, b'e'), is_char(x, b'E'));
+    let is_digit = |x: &str| p2(PrimOp::Ge, digit_value(x, bool_lit(false)), int(0));
+    let step = |c: &str, n: FrontendExpr| set(c, p2(PrimOp::Add, get(c), n));
+    // The byte `n` after `i`, or `-1` after the end.
+    let byte = |s: &str, i: &str, n: i64| {
+        let at = p2(PrimOp::Add, get(i), int(n));
+        if_else(
+            p2(PrimOp::Lt, at.clone(), p1(PrimOp::StrLen, var(s))),
+            byte_at(s, at),
+            int(-1),
+        )
+    };
+    let names = ["_i", "_hex", "_st", "_acc", "_zeros", "_frac", "_exp"].map(|n| f.fresh(n));
+    let [i, hexa, st, acc, zeros, frac, exp] = &names;
+    let (s0, c0, c1, c2, d) = (
+        f.fresh("_s"),
+        f.fresh("_c"),
+        f.fresh("_c"),
+        f.fresh("_c"),
+        f.fresh("_d"),
+    );
+    let next = || step(i, int(1));
+
+    let push = |f: &mut Fresh, scale: FrontendExpr| {
+        let scaled = exact::mul(f, get(acc), scale);
+        let digit = exact::tag(f, var(&d));
+        let sum = exact::add(f, scaled, digit);
+        set(acc, sum)
+    };
+    // The start of the exponent: `e`, and a `+` that may follow.
+    let to_exponent = |f: &mut Fresh| {
+        let skip = if_else(is_char(&c1, b'+'), int(2), int(1));
+        seq(f, vec![step(i, skip)], set(st, int(EXPONENT)))
+    };
+    let skipped = |hex: FrontendExpr| {
+        and(
+            is_char(&c0, b'_'),
+            p2(PrimOp::Ge, digit_value(&c1, hex), int(0)),
+        )
+    };
+    let end = || if_else(is(var(&c0), -1), set(st, int(DONE)), set(st, int(ERROR)));
+
+    let base = if_else(get(hexa), exact::lit(16), exact::lit(10));
+    let digit = push(f, base);
+    let ends_whole = and(
+        and(not(get(hexa)), or(is_char(&c0, b'.'), is_e(&c0))),
+        or(is_char(&c1, b'+'), is_digit(&c1)),
+    );
+    let exponent = to_exponent(f);
+    let fraction = seq(f, vec![next()], set(st, int(FRACTION)));
+    let whole = if_else(
+        p2(PrimOp::Ge, var(&d), int(0)),
+        seq(f, vec![digit], next()),
+        if_else(
+            skipped(get(hexa)),
+            next(),
+            if_else(
+                ends_whole,
+                if_else(is_char(&c0, b'.'), fraction, exponent),
+                end(),
+            ),
+        ),
+    );
+
+    // The zeros of the fraction count when another digit follows them.
+    let places = exact::tag(f, p2(PrimOp::Add, get(zeros), int(1)));
+    let scale = exact::mul_exp10(f, exact::lit(1), places);
+    let digit = push(f, scale);
+    let places = p2(PrimOp::Add, get(zeros), int(1));
+    let digit = seq(
+        f,
+        vec![digit, step(frac, places), set(zeros, int(0))],
+        next(),
+    );
+    let zero = seq(f, vec![step(zeros, int(1))], next());
+    let ends_fraction = and(
+        is_e(&c0),
+        or(is_digit(&c1), and(is_char(&c1, b'+'), is_digit(&c2))),
+    );
+    let exponent = to_exponent(f);
+    let fraction = if_else(
+        p2(PrimOp::Gt, var(&d), int(0)),
+        digit,
+        if_else(
+            is(var(&d), 0),
+            zero,
+            if_else(
+                skipped(bool_lit(false)),
+                next(),
+                if_else(ends_fraction, exponent, end()),
+            ),
+        ),
+    );
+
+    let larger = p2(PrimOp::Add, p2(PrimOp::Mul, get(exp), int(10)), var(&d));
+    let digit = seq(f, vec![set(exp, larger)], next());
+    let exponent = if_else(
+        p2(PrimOp::Ge, var(&d), int(0)),
+        if_else(
+            p2(PrimOp::Ge, get(exp), int(MAX_EXPONENT)),
+            set(st, int(ERROR)),
+            digit,
+        ),
+        end(),
+    );
+
+    let read = if_else(
+        is(get(st), WHOLE),
+        whole,
+        if_else(is(get(st), FRACTION), fraction, exponent),
+    );
+    let hex_digits = and(is(get(st), WHOLE), get(hexa));
+    let read = let_in(
+        c0.clone(),
+        byte(&s0, i, 0),
+        let_in(
+            c1.clone(),
+            byte(&s0, i, 1),
+            let_in(
+                c2.clone(),
+                byte(&s0, i, 2),
+                let_in(d.clone(), digit_value(&c0, hex_digits), read),
+            ),
+        ),
+    );
+    let lp = while_loop(p2(PrimOp::Lt, get(st), int(DONE)), read);
+
+    let result = bind(f, is(byte(&s0, i, 0), i64::from(b'-')), |f, neg| {
+        let sign = or(var(neg), is(byte(&s0, i, 0), i64::from(b'+')));
+        let sign = if_else(sign, next(), unit());
+        let prefix = and(
+            is(byte(&s0, i, 0), i64::from(b'0')),
+            or(
+                is(byte(&s0, i, 1), i64::from(b'x')),
+                is(byte(&s0, i, 1), i64::from(b'X')),
+            ),
+        );
+        let skip = seq(f, vec![set(hexa, bool_lit(true))], step(i, int(2)));
+        let prefix = if_else(prefix, skip, unit());
+        let first = bind(f, byte(&s0, i, 0), |_, c| {
+            let first = p2(PrimOp::Ge, digit_value(c, get(hexa)), int(0));
+            if_else(first, unit(), set(st, int(ERROR)))
+        });
+        let places = exact::tag(f, p2(PrimOp::Sub, get(exp), get(frac)));
+        let value = exact::mul_exp10(f, get(acc), places);
+        let value = bind(f, value, |f, v| {
+            let negated = exact::neg(f, var(v));
+            if_else(var(neg), negated, var(v))
+        });
+        let whole = and(is(get(st), DONE), p2(PrimOp::Ge, get(exp), get(frac)));
+        seq(
+            f,
+            vec![sign, prefix, first, lp],
+            if_else(whole, just(value), nothing()),
+        )
+    });
+    let inits = [
+        int(0),
+        hex,
+        int(WHOLE),
+        exact::lit(0),
+        int(0),
+        int(0),
+        int(0),
+    ];
+    let cells = names
+        .iter()
+        .zip(inits)
+        .rev()
+        .fold(result, |body, (name, init)| {
+            let_in(name.clone(), p1(PrimOp::RefNew, init), body)
+        });
+    let_in(s0, s, cells)
+}
+
 // ---- sslice -------------------------------------------------------------------------
 
 /// The `sslice` constructor of `std/core/sslice` (`Sslice(str, start, len)`, byte offsets).
@@ -1093,6 +1298,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/int/pow" => |f, x| exact::pow(f, a(x, 0), a(x, 1)),
         "std/core/int/is-exp10" => |f, x| exact::trailing_decimal_zeros(f, a(x, 0)),
         "std/core/int/count-digits" => |f, x| exact::count_digits(f, a(x, 0)),
+        "std/core/int/xparse" => |f, x| parse_int(f, a(x, 0), a(x, 1)),
         "std/core/int/mul-exp10" => |f, x| exact::mul_exp10(f, a(x, 0), a(x, 1)),
         "std/core/int/show" => |f, x| exact::show(f, a(x, 0)),
         "std/core/int/uint8" => |f, x| clamp(f, a(x, 0), int(0), int(255)),
