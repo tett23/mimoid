@@ -6630,6 +6630,9 @@ struct InstanceHead<'a> {
     equalities: &'a [(Ty, Ty)],
 }
 
+/// The class of the elements of `Data.Vector.Unboxed`.
+const UNBOX: &str = "Data.Vector.Internal.Unboxed.Unbox";
+
 /// The class of the types at run time (ADR 0190).
 pub(crate) const TYPEABLE: &str = "GHC.Internal.Exception.Typeable";
 
@@ -8052,6 +8055,14 @@ impl<'p> Infer<'p> {
             return Err(at_place(
                 place(class_node),
                 "the class 'Typeable' does not support instances of the user",
+            ));
+        }
+        if class == UNBOX && !is_library(&self.module) {
+            return Err(at_place(
+                place(class_node),
+                "the class 'Unbox' does not support instances of the user: they need the type \
+                 class of Data.Vector.Generic, which the library does not have (ADR 0206). Store \
+                 the fields of the type as a tuple, or use Data.Vector.Strict",
             ));
         }
         check_instance_forall(ib).map_err(|e| at_place(place(class_node), &e))?;

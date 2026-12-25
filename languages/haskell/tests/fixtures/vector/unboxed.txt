@@ -1,0 +1,121 @@
+@@unboxed-functions
+import Data.Char (toUpper)
+import qualified Data.Vector.Unboxed as V
+main = do
+  let v = V.fromList [3, 1, 4, 1, 5, 9, 2, 6 :: Int]
+      w = V.fromList "hello"
+      e = V.empty :: V.Vector Int
+  print (V.null v, V.null e, V.head v, V.last v, V.unsafeHead v, V.unsafeLast v, V.unsafeIndex v 2, v V.!? 9, v V.!? 0, v V.! 3)
+  print (V.indexM v 1 :: Maybe Int, V.headM v :: [Int], V.unsafeIndexM v 1 :: Maybe Int, V.unsafeLastM v :: Maybe Int)
+  print (V.init v, V.tail v, V.take 3 v, V.take (-1) v, V.drop 3 v, V.drop 99 v, V.splitAt 3 v, V.uncons v, V.unsnoc v, V.uncons e)
+  print (V.singleton 'x', V.iterateN 5 (* 2) (1 :: Int), V.replicate 3 'y', V.replicate (-3) 'y', V.generate 4 (* 3), V.generate (-1) id)
+  print (V.unfoldr (\n -> if n > 5 then Nothing else Just (n, n + 2)) (0 :: Int), V.unfoldrExactN 3 (\n -> (n, n * n)) (3 :: Int))
+  print (V.constructN 5 (\u -> V.sum u + 1 :: Int), V.constructrN 5 (\u -> V.foldl (\a x -> a * 2 + x) (1 :: Int) u))
+  print (V.enumFromN (1.5 :: Double) 3, V.enumFromStepN (0.1 :: Double) 0.1 8, V.enumFromTo 'a' 'e', V.enumFromThenTo 1 3 (10 :: Int))
+  print (V.cons 0 e, V.snoc e 0, v V.++ v, V.concat [v, e, v], V.force (V.slice 1 2 v))
+  print (v V.// [(0, 9)], V.update v (V.fromList [(0, 7), (2, 8), (0, 9)]), V.update_ v (V.fromList [1, 2, 3]) (V.fromList [0, 0]))
+  print (V.accum (-) v [(0, 1), (0, 1)], V.accumulate (+) v (V.fromList [(1, 5), (1, 6)]), V.accumulate_ (+) v (V.fromList [2]) (V.fromList [1]))
+  print (V.reverse v, V.backpermute v (V.fromList [2, 0, 2]), V.indexed w, V.map toUpper w, V.imap (,) w, V.concatMap (\x -> V.replicate x x) (V.take 3 v))
+  print (V.zipWith (,) v w, V.zip3 v w v, V.izipWith (\i x y -> (i, x, y)) v w, V.unzip (V.zip v w), V.unzip3 (V.zip3 v w v))
+  print (V.zip4 v w v w, V.zip5 v w v w v, V.zip6 v w v w v w, V.unzip4 (V.zip4 v w v w), V.unzip5 (V.zip5 v w v w v), V.unzip6 (V.zip6 v w v w v w))
+  print (V.filter odd v, V.ifilter (\i _ -> even i) v, V.uniq (V.fromList "aabbbca"), V.mapMaybe (\x -> if x > 3 then Just (x, 'c') else Nothing) v)
+  print (V.takeWhile (< 5) v, V.dropWhile (< 5) v, V.partition odd v, V.unstablePartition odd v, V.partitionWith (\x -> if odd x then Left x else Right 'e') v)
+  print (V.span (< 5) v, V.break (== 5) v, V.spanR (> 1) v, V.breakR (== 9) v, V.group (V.fromList "aabbbca"), V.groupBy (\a b -> even a == even b) v)
+  print (V.elem 9 v, V.notElem 9 v, V.find (> 4) v, V.findIndex (> 4) v, V.findIndexR (> 4) v, V.findIndices odd v, V.elemIndex 1 v, V.elemIndices 1 v)
+  print (V.foldl (-) 0 v, V.foldl1 (-) v, V.foldl' (-) 0 v, V.foldr (-) 0 v, V.foldr1 (-) v, V.foldr' (:) [] v, V.ifoldl (\a i x -> a + i * x) 0 v, V.ifoldr (\i x a -> i * x - a) 0 v)
+  print (V.foldMap show v, V.all (> 0) v, V.any (> 9) v, V.and (V.map (> 0) v), V.or (V.map (> 9) v), V.sum v, V.product v)
+  print (V.maximum v, V.maximumBy (\a b -> compare (a `mod` 5) (b `mod` 5)) v, V.maximumOn negate v, V.minimum v, V.minimumOn (`mod` 3) v, V.minIndex v, V.maxIndex v)
+  print (V.scanl (+) 0 v, V.scanl' (+) 0 v, V.scanl1 (+) v, V.prescanl (+) 0 v, V.postscanl' (+) 0 v, V.scanr (+) 0 v, V.scanr1 (+) v, V.iscanl (\i a x -> a + i * x) 0 v, V.prescanr (+) 0 v)
+  print (V.eqBy (\a b -> a == fromEnum b) v w, V.cmpBy compare v v, V.toList w, V.fromListN 3 v', V.fromListN 5 [1, 2 :: Int])
+  print (v == v, compare v e, v <> v, mconcat [v, v], mempty :: V.Vector (Int, Char), read "[(1,'a')]" :: V.Vector (Int, Char))
+  V.mapM (\x -> print x >> return (x, x > 3)) (V.take 3 v) >>= print
+  V.imapM_ (curry print) w >> V.forM_ w print
+  V.zipWithM (\a b -> print (a, b) >> return b) v w >>= print
+  V.filterM (\x -> print x >> return (odd x)) v >>= print
+  V.replicateM 2 (print 'r' >> return True) >>= print
+  V.foldM (\a x -> print a >> return (a + x)) 0 v >>= print
+  where v' = [7, 8, 9, 10 :: Int]
+@@unboxed-types
+import Data.Complex
+import Data.Functor.Compose
+import Data.Functor.Const
+import Data.Functor.Identity
+import Data.Int
+import Data.Monoid (Alt (..))
+import Data.Ord (Down (..))
+import Data.Semigroup
+import qualified Data.Vector.Unboxed as U
+import qualified Data.Vector.Unboxed.Mutable as M
+import Data.Word
+-- Writes, reads, copies and changes the elements.
+t :: (Show a, U.Unbox a) => [a] -> IO ()
+t xs = do
+  m <- U.thaw (U.fromList xs)
+  M.move (M.tail m) (M.init m)
+  M.write m 0 (last xs)
+  v <- U.freeze m
+  z <- M.new 1
+  M.write z 0 (head xs)
+  u <- U.unsafeFreeze z
+  print (U.fromList xs, v, U.reverse (U.tail v), U.fromList xs U.! 1, u U.++ v)
+main = do
+  t [minBound, 0, maxBound :: Int] >> t [minBound, -1, maxBound :: Int8] >> t [minBound, -1, maxBound :: Int16]
+  t [minBound, -1, maxBound :: Int32] >> t [minBound, -1, maxBound :: Int64] >> t [0, 1, maxBound :: Word] >> t [0, 1, maxBound :: Word8]
+  t [0, 1, maxBound :: Word16] >> t [0, 1, maxBound :: Word32] >> t [0, 1, maxBound :: Word64]
+  t [1.5, -0.0, 1 / 0 :: Float] >> t [0.1, -0.0, 1e300 :: Double] >> t ['a', '\1114111', '\0'] >> t [True, False, True] >> t [(), ()]
+  t [(1 :: Int, 'a'), (2, 'b')] >> t [(1 :: Int8, 'a', True), (2, 'b', False)] >> t [(1 :: Int, 'a', (), 2 :: Word8), (3, 'b', (), 4)]
+  t [(1 :: Int, 'a', 1.5 :: Double, True, 'z'), (2, 'b', 2.5, False, 'y')] >> t [(1 :: Int, 2 :: Int, 'c', 'd', True, 'f'), (3, 4, 'e', 'g', False, 'h')]
+  t [(1 :: Int, (True, 'a')), (2, (False, 'b'))] >> t [((1 :: Int, 2.5 :: Float), ('x', ((), True))), ((2, 3.5), ('y', ((), False)))]
+  t [1 :+ 2, 3 :+ (4 :: Double)] >> t [Arg 1 'a', Arg (2 :: Int) 'b'] >> t [Identity 'a', Identity 'b'] >> t [Down 'a', Down 'b'] >> t [Dual 'a', Dual 'b']
+  t [Sum 1, Sum (2 :: Int)] >> t [Product 1, Product (2 :: Int)] >> t [Min 'a', Min 'b'] >> t [Max 'a', Max 'b'] >> t [First 'a', First 'b'] >> t [Last 'a', Last 'b']
+  t [WrapMonoid 'x', WrapMonoid 'y'] >> t [All True, All False] >> t [Any True, Any False] >> t [Const 'a', Const 'b' :: Const Char Int]
+  t [Alt (Identity 'a'), Alt (Identity 'b')] >> t [Compose (Identity (Identity 'a')), Compose (Identity (Identity 'b'))]
+  M.new 2 >>= U.freeze >>= \v -> print (v :: U.Vector (Int, (Double, Bool)))
+@@unboxed-strictness
+import Control.Exception
+import qualified Data.Vector.Unboxed as U
+import qualified Data.Vector.Unboxed.Mutable as M
+t :: String -> IO a -> IO ()
+t n act = try (act >>= evaluate) >>= putStrLn . ((n ++ ": ") ++) . either (\(ErrorCall s) -> head (lines s)) (const "no error")
+main = do
+  let v = U.fromList [1, 2, 3 :: Int]
+  t "map" (evaluate (U.length (U.map (\_ -> error "e" :: Int) v)))
+  t "pair" (evaluate (U.fromList [(1 :: Int, error "second" :: Char)])) >> t "unit" (evaluate (U.fromList [error "unit" :: ()]))
+  m <- U.thaw v
+  t "write" (M.write m 0 (error "written")) >> t "modify" (M.modify m (const (error "modified")) 1) >> t "set" (M.set m (error "set"))
+  t "!" (evaluate (v U.! 5)) >> t "slice" (evaluate (U.slice 1 maxBound v)) >> t "head" (evaluate (U.head (U.empty :: U.Vector Int)))
+  t "maximum" (evaluate (U.maximum (U.empty :: U.Vector Int))) >> t "//" (evaluate (v U.// [(7, 1)]))
+  t "read" (M.read m 3) >> t "new" (M.new (-1) :: IO (M.IOVector Int)) >> t "copy" (U.copy m (U.fromList [1])) >> t "overlap" (M.copy (M.tail m) (M.init m))
+@@unboxed-mutable
+import qualified Data.Vector.Unboxed as U
+import qualified Data.Vector.Unboxed.Mutable as M
+main = do
+  a <- U.thaw (U.fromList [1, 2, 3, 4 :: Int])
+  b <- U.thaw (U.fromList "vwxyz")
+  let z = M.zip (M.drop 1 a) (M.drop 2 b)
+  U.freeze z >>= print
+  M.write z 0 (20, 'X') >> M.swap z 1 2
+  U.freeze a >>= print
+  U.freeze b >>= print
+  let (p, q) = M.unzip (M.tail z)
+  M.write p 0 50 >> M.write q 1 'Q'
+  U.freeze z >>= print
+  print (M.overlaps a p, M.overlaps b q, M.overlaps (M.take 1 a) p, M.overlaps z (M.zip a (M.take 1 b)), M.overlaps z z)
+  f <- U.freeze z
+  M.write z 0 (0, '0')
+  U.freeze a >>= \x -> print (f, x)
+  let six = M.zip6 a b a b a b
+      (c, d, e, g, h, i) = M.unzip6 (M.drop 1 six)
+  U.freeze six >>= print
+  U.freeze (M.zip3 c d e) >>= print
+  U.freeze (M.zip5 e g h i c) >>= print
+  let (j, k, l) = M.unzip3 (M.zip3 a b a)
+      (n, o, r, s) = M.unzip4 (M.zip4 a b a b)
+      (u, v, w, x, y) = M.unzip5 (M.zip5 a b a b a)
+  print (map M.length [j, l, n, r, u, w, y], map M.length [k, o, s, v, x])
+  M.write a 0 7 >> mapM_ (\t -> M.read t 0 >>= print) [j, l, n, r, u, w, y]
+  M.nextPermutation a >>= print >> U.freeze a >>= print
+  M.grow z 2 >>= U.freeze >>= print
+  M.foldr (:) [] z >>= print
+  print (U.modify (\t -> M.write t 0 (9, 'n')) f, U.create (M.replicate 2 (1.5 :: Double, True)), f)
+  print (U.createT (M.replicate 1 'c' >>= \t -> return (Just t)))
