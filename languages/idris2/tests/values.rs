@@ -841,12 +841,12 @@ fn what_has_no_lowering_for_its_type_is_an_error() {
         (
             "",
             "putStrLn \"\\{the Int 3}\"",
-            "`interpolate` is not supported for `Int`",
+            "no implementation of `Interpolation` for `Int`",
         ),
         (
             "f : a -> String\nf x = \"\\{x}\"\n",
             "putStrLn (f 1)",
-            "`interpolate` is not supported for the type variable `a`",
+            "no implementation of `Interpolation` for `a`",
         ),
         (
             "data D = MkD\n",

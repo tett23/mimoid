@@ -2150,9 +2150,11 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 `#"..."#` の中では、`\#` で始まるものだけをエスケープとして読む。
 `"""` で囲む複数行の文字列は、閉じる引用符の前の空白を各行から取り除く。
 字下げの足りない行と、引用符と同じ行の文字は、コンパイルの誤りにする。
-`\{e}` は、`String` の式 `e` の値をその場所に入れる。
-`e` の型が `String` でないときと、型が決まらないときは、上の演算と同じ誤りになる。
-利用者の `Interpolation` の実装は使わない。
+`\{e}` は、`e` の型の `Interpolation` の実装の `interpolate` が返す文字列を、その場所に入れる（[ADR 0322](adr/0322-choose-idris-interpolation-by-type.md)）。
+組み込みの実装は `String` にあり、`String` の値はそのまま使う。
+整数の型（`Int`、`Integer`、`Nat`、`Int8` から `Int64`、`Bits8` から `Bits64`）の実装は、`Data.Primitives.Interpolation` を import したときだけ使え、`show` と同じ文字列になる。
+利用者の実装、名前を付けた実装、`Interpolation a =>` の辞書も使う。
+実装が無いときは `` no implementation of `Interpolation` for `<型>` ``、型が決まらないときは `` cannot determine the type for `interpolate` `` の誤りにする。
 
 期待型が決まった式位置の文字列リテラルは `FromString` 実装の `fromString` を呼び出し、決まらない文字列リテラルは `String` として扱う。
 `%runElab` のうち `derive`、`deriveIndexed`、`deriveMutual`、`derivePattern` による標準インターフェースの導出は、対象型が存在する場合に実装と辞書を合成して下ろし、`%transform` はコードを出さずに読み飛ばす。

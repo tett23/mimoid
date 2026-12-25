@@ -199,6 +199,10 @@ impl Decisions {
             return None;
         }
         Some(match self.words.get(&key(n)) {
+            Some([Some(ty), _]) if name == "interpolate" => {
+                let ty = ty.trim_start_matches("the type variable ");
+                format!("no implementation of `Interpolation` for {ty}")
+            }
             Some([Some(from), Some(to)]) if name == "cast" => {
                 format!("`cast` from {from} to {to} is not supported")
             }
@@ -1512,6 +1516,8 @@ impl LowerCtx {
                     && con != "String"
                     && (Prim::named(&con).is_some() || con == "Bool")
             }
+            // The text of a `String` is itself.
+            "Interpolation" => con == "String",
             "Show" => {
                 matches!(Prim::named(&con), Some(Prim::Fixed { bits, signed }) if signed || bits < 64)
             }
@@ -3263,7 +3269,28 @@ impl LowerCtx {
             for part in str_lit_parts(sl)? {
                 if let StrPart::Value(at, e) = part {
                     let ty = self.tc_infer(tc, e, env)?;
-                    tc.operands.push((key(at), ty, string()));
+                    tc.operands.push((key(at), ty.clone(), string()));
+                    if let Some((iface, index)) =
+                        tc.t.methods
+                            .get("interpolate")
+                            .and_then(|ms| {
+                                ms.iter()
+                                    .find(|(i, _)| !tc.t.builtin_ifaces.contains(i))
+                                    .or_else(|| ms.first())
+                            })
+                            .cloned()
+                    {
+                        tc.pending.push(Pending::Method {
+                            key: key(at),
+                            pos: pos(at),
+                            name: "interpolate".to_owned(),
+                            iface,
+                            index,
+                            args: vec![ty],
+                            named: None,
+                            extra_givens: tc.extra_givens(),
+                        });
+                    }
                     values = true;
                 }
             }
