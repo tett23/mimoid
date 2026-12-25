@@ -139,8 +139,8 @@ module B =
   type Box<'T> = { B: 'T }
   type Box<'T> with
     member this.Get() = this.B
+  let g (x: Box<int>) = x.Get()
 let f (x: A.Box) = x.A
-let g (x: B.Box<int>) = x.Get()
 ";
     compile_program(&FRONTEND, &[(Path::new("Main.fs"), source)]).expect("two modules");
 }
