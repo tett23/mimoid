@@ -41,6 +41,7 @@ pub(crate) const BOOL: &str = "bool";
 pub(crate) const CHAR: &str = "char";
 pub(crate) const UNIT: &str = "unit";
 pub(crate) const INT: &str = "int";
+pub(crate) const BIGINT: &str = "bigint";
 pub(crate) const LIST: &str = "list";
 pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";

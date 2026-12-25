@@ -5,8 +5,8 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, SEQ, STRING,
-    Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, SEQ,
+    STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, has_only_elements,
@@ -315,7 +315,7 @@ impl Infer<'_> {
         let (a, b) = (self.s.shallow(l.0), self.s.shallow(r.0));
         let one_type = |t: &Ty| {
             is_integer(t)
-                || matches!(t, Ty::Con(c) if [FLOAT, FLOAT32, STRING, BOOL, CHAR].contains(&c.as_str()))
+                || matches!(t, Ty::Con(c) if [FLOAT, FLOAT32, STRING, BOOL, CHAR, BIGINT].contains(&c.as_str()))
         };
         match (&a, &b) {
             (Ty::Undetermined, t) if one_type(t) => {
@@ -425,6 +425,10 @@ impl Infer<'_> {
         }
         if op != "**" {
             return self.unknown_operator(n, op);
+        }
+        if self.s.shallow(&l) == Ty::con(BIGINT) {
+            self.same(n, &r, &Ty::con(INT));
+            return l;
         }
         let t = self.operands(n, (&l, Some(base)), (&r, Some(exponent)));
         if self.is_unsolved(&t) {
@@ -1149,7 +1153,10 @@ impl Infer<'_> {
             "string" => Ty::arrow(self.s.fresh(), con(STRING)),
             "int" | "int32" => Ty::arrow(self.s.fresh(), con(INT)),
             "int64" | "int16" | "sbyte" | "byte" | "uint16" | "uint32" | "uint64" | "nativeint"
-            | "unativeint" => Ty::arrow(self.s.fresh(), con(name)),
+            | "unativeint" | "bigint" => Ty::arrow(self.s.fresh(), con(name)),
+            "int8" => Ty::arrow(self.s.fresh(), con("sbyte")),
+            "uint8" => Ty::arrow(self.s.fresh(), con("byte")),
+            "uint" => Ty::arrow(self.s.fresh(), con("uint32")),
             "float" | "double" => Ty::arrow(self.s.fresh(), con(FLOAT)),
             "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT32)),
             "char" => Ty::arrow(self.s.fresh(), con(CHAR)),
