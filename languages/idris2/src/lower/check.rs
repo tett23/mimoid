@@ -304,6 +304,8 @@ enum Pending {
         value: Ty,
         first: Ty,
         second: Ty,
+        /// The parts of an expression, which can need a `Delay` or a `Force` (ADR 0298).
+        parts: Option<Box<[CstNode; 2]>>,
     },
     /// The type `result` of the first or the second part of `arg`, a pair or a dependent pair.
     Part {
@@ -2077,6 +2079,7 @@ impl LowerCtx {
                 value,
                 first,
                 second,
+                parts,
             } => {
                 let (a, b) = match normalize_ty(&tc.t, &tc.s.apply(pair)).spine() {
                     (Ty::Meta(_), _) if !last => return Ok(false),
@@ -2090,8 +2093,16 @@ impl LowerCtx {
                         }
                     },
                 };
-                tc.unify_pos(*pos, &a, first)?;
-                tc.unify_pos(*pos, &b, second)?;
+                match parts.as_deref() {
+                    Some([x, y]) => {
+                        tc.supply(x, &a, first)?;
+                        tc.supply(y, &b, second)?;
+                    }
+                    None => {
+                        tc.unify_pos(*pos, &a, first)?;
+                        tc.unify_pos(*pos, &b, second)?;
+                    }
+                }
                 Ok(true)
             }
             Pending::Part {
@@ -2147,6 +2158,12 @@ impl LowerCtx {
         if b.kind != "ArgExpr" && self.is_dpair_type(a, |x| env.contains_key(x)) {
             return Ok(Ty::con("Type"));
         }
+        if let Some(pair) = tc.wanted_value(n)
+            && let Some((x, y)) = dpair_types(tc, &pair, &Ty::Undetermined)
+        {
+            tc.want(a, &x);
+            tc.want(b, &y);
+        }
         let mut value = Ty::Undetermined;
         let first = match hole::hole_atom(a) {
             Some(atom) => {
@@ -2168,6 +2185,7 @@ impl LowerCtx {
             value,
             first,
             second,
+            parts: Some(Box::new([a.clone(), b.clone()])),
         });
         Ok(pair)
     }
@@ -2787,6 +2805,7 @@ impl LowerCtx {
             value,
             first: first.clone(),
             second: second.clone(),
+            parts: None,
         };
         if self.settle_or_defer(tc, p).is_err() {
             tc.gadt_refined = true;
