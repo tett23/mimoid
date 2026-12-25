@@ -2647,7 +2647,8 @@ impl LowerCtx {
         }
         let arg_aliases = self.bind_functor_args(node, target, def, args)?;
         if let Some(body) = struct_of(&def.body) {
-            let outside = std::mem::replace(&mut self.library_code, self.is_of_library(def));
+            let is_of_library = self.is_of_library(def);
+            let outside = std::mem::replace(&mut self.library_code, is_of_library);
             let res = self.lower_module_body_at(
                 target,
                 body,
@@ -4304,12 +4305,9 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let lhs_n = node.child_rule("UnaryExpr").unwrap();
         let lhs = self.lower_unary_expr(lhs_n, env, scope)?;
-        if let Some(rhs_n) = node.child_rule("PowExpr") {
+        if let (Some(rhs_n), Some(op_n)) = (node.child_rule("PowExpr"), node.child_rule("Op4")) {
             let rhs = self.lower_pow_expr(rhs_n, env, scope)?;
-            let op = node
-                .child_rule("Op4")
-                .map(|t| t.collect_text())
-                .unwrap_or_default();
+            let op = op_n.collect_text();
             let op = op.trim();
             let (lhs, rhs) = self.operands(op, (lhs_n, lhs), (rhs_n, rhs), env, scope)?;
             if let Some(call) =
@@ -4335,9 +4333,7 @@ impl LowerCtx {
                     vec![lhs.expr, rhs.expr],
                 )));
             }
-            if let Some(op) = node.child_rule("Op4") {
-                return self.lower_operator_call(op, lhs, rhs, env, scope);
-            }
+            return self.lower_operator_call(op_n, lhs, rhs, env, scope);
         }
         Ok(lhs)
     }

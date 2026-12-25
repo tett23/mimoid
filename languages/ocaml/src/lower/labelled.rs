@@ -804,6 +804,10 @@ impl LowerCtx {
     }
 }
 
+/// The labels of the values of one module, by their names.
+#[cfg(test)]
+type ModuleLabels = (ModulePath, BTreeMap<String, LabelType>);
+
 /// The types that the `.mli` `text` of the library module `top` declares: those of the values of
 /// each module in it, by the keys of [`Space::Value`]. A functor counts as the module of its
 /// result.
@@ -812,7 +816,7 @@ pub(crate) fn signature_labels(
     top: &ModulePath,
     text: &str,
     input_index: usize,
-) -> Result<Vec<(ModulePath, BTreeMap<String, LabelType>)>, String> {
+) -> Result<Vec<ModuleLabels>, String> {
     use mimoid_lang_common::peghs::PeghsGrammar;
     static GRAMMAR: std::sync::OnceLock<PeghsGrammar> = std::sync::OnceLock::new();
     let grammar = GRAMMAR.get_or_init(|| {
