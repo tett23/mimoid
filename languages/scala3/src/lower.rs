@@ -8686,8 +8686,29 @@ fn to_text(te: TypedExpr) -> FrontendExpr {
     }
 }
 
+/// The comparison of integers with the name `op`, unless it is `==` or `!=`.
+fn order_op(op: &str) -> Option<PrimOp> {
+    Some(match op {
+        "<" => PrimOp::Lt,
+        "<=" => PrimOp::Le,
+        ">" => PrimOp::Gt,
+        ">=" => PrimOp::Ge,
+        _ => return None,
+    })
+}
+
 /// `l op r`, or `None` if no operator of the lowering does that to values of these types.
 fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
+    if l.is_text()
+        && r.is_text()
+        && let Some(prim_op) = order_op(op)
+    {
+        // default: `compare` gives 0 for equal strings
+        let zero = int(0);
+        let module = ModulePath::from_dotted("scala.runtime.StringOrder");
+        let order = app(qualified_symbol(&module, "compare"), vec![l.expr, r.expr]);
+        return Some(TypedExpr::boolean(prim(prim_op, vec![order, zero])));
+    }
     let numeric = match op {
         "+" => !l.is_text() && !r.is_text(),
         "&&" | "||" | "::" | "==" | "!=" => false,
