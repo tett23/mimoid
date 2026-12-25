@@ -9,6 +9,7 @@ use crate::classes::{
     vt_key_setter, vt_key_super,
 };
 use crate::runtime::{double_text, equals_null, string_equals, string_text};
+use crate::typeck::infer::BIG_INT;
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
     env_def_sigs, env_ext_candidates, env_given_candidates, extract_type_params_and_bounds,
@@ -36,6 +37,7 @@ use mimoid_lang_common::peghs::{
     unsupported_pattern,
 };
 use mimoid_lang_common::types::{Subst, Ty, unify};
+pub(crate) use numbers::constant_type;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -45,6 +47,7 @@ use std::sync::OnceLock;
 mod cases;
 mod choose;
 mod exceptions;
+mod numbers;
 mod returns;
 
 use cases::Layout;
@@ -2867,11 +2870,20 @@ impl LowerCtx {
         match parts.join(".").as_str() {
             "java.lang.Math.PI" => return Ok(TypedExpr::float(float_lit(std::f64::consts::PI))),
             "java.lang.Math.E" => return Ok(TypedExpr::float(float_lit(std::f64::consts::E))),
-            "java.lang.Integer.MAX_VALUE" => return Ok(TypedExpr::scalar(int(i32::MAX as i64))),
-            "java.lang.Integer.MIN_VALUE" => return Ok(TypedExpr::scalar(int(i32::MIN as i64))),
-            "java.lang.Long.MAX_VALUE" => return Ok(TypedExpr::scalar(int(i64::MAX))),
-            "java.lang.Long.MIN_VALUE" => return Ok(TypedExpr::scalar(int(i64::MIN))),
             _ => {}
+        }
+        if self.resolve_module_ref(&parts[..1]).is_none() {
+            // `Char.MaxValue.toInt`
+            for used in (2..=parts.len()).rev() {
+                let Some(mut value) = numbers::constant(&parts[..used].join(".")) else {
+                    continue;
+                };
+                for (i, name) in parts.iter().enumerate().skip(used) {
+                    value = self.typed_part(node, ends, i, value);
+                    value = self.lower_property(value, name, node)?;
+                }
+                return Ok(value);
+            }
         }
         if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
             let mut cur = self.value_of_resolved_checked(&n, node)?;
@@ -3679,7 +3691,12 @@ impl LowerCtx {
                 _ => {}
             }
         }
-        None
+        // `BigInt` needs no import.
+        let is_big = matches!(
+            parts.join(".").as_str(),
+            "BigInt" | "scala.BigInt" | "scala.math.BigInt" | "math.BigInt"
+        );
+        (is_big && self.class_metas.contains_key(BIG_INT)).then(|| BIG_INT.to_owned())
     }
 
     /// The exception of the embedded library that `parts` names without an import.
@@ -6147,7 +6164,7 @@ impl LowerCtx {
                 _ => Ty::Undetermined,
             };
             let idx = args[0].expr.clone();
-            let read = prim(PrimOp::ArrayGet, vec![var(&rv), idx.clone()]);
+            let read = self.array_get(var(&rv), idx.clone());
             return Some(AssignPlace {
                 lets,
                 current: self.with_field_ty(read, elem),
@@ -6190,7 +6207,7 @@ impl LowerCtx {
             AssignTo::TopLevel(symbol) => {
                 perform(None, format!("{symbol}{VAL_SET_OP_SUFFIX}"), vec![value])
             }
-            AssignTo::Element(arr, idx) => prim(PrimOp::ArraySet, vec![arr, idx, value]),
+            AssignTo::Element(arr, idx) => self.array_set(arr, idx, value),
             AssignTo::Unknown => {
                 let stop = self.stop(&stop_at_unknown(target));
                 let_in(self.fresh.fresh("_seq"), value, stop)
@@ -6236,7 +6253,9 @@ impl LowerCtx {
             });
         }
         let infix = &op[..op.len() - 1];
-        let value = if self.has_member(&current, infix) {
+        let value = if let Some(value) = self.big_infix(&current, infix, &rhs) {
+            value.expr
+        } else if self.has_member(&current, infix) {
             self.lower_method_call(current, infix, vec![rhs], target)?
                 .expr
         } else if infix == "::" {
@@ -6524,7 +6543,8 @@ impl LowerCtx {
         let inner = self.lower_simple_expr(se, env, scope)?;
         if let Some(po) = pre.child_rule("PrefixOperator") {
             let op = po.collect_text();
-            if is_not_scalar(&inner) || op.trim() == "~" && inner.is_float {
+            let is_big = inner.class_sym.as_deref() == Some(BIG_INT) && op.trim() == "-";
+            if is_not_scalar(&inner) && !is_big || op.trim() == "~" && inner.is_float {
                 return self.reject(unsupported_operator(po, op.trim()));
             }
             return Ok(match op.trim() {
@@ -7479,7 +7499,7 @@ impl LowerCtx {
                 Ty::App(_, t) => (**t).clone(),
                 _ => Ty::Undetermined,
             };
-            let read = prim(PrimOp::ArrayGet, vec![callee.expr, args[0].expr.clone()]);
+            let read = self.array_get(callee.expr, args[0].expr.clone());
             return Ok(self.with_known_ty(read, elem));
         }
         if callee.is_text() && args.len() == 1 {
@@ -7492,6 +7512,12 @@ impl LowerCtx {
                 .any(|m| m.methods.iter().any(|d| d.name == "apply"))
         });
         if has_apply {
+            return self.lower_method_call(callee, "apply", args, node);
+        }
+        if is_not_scalar(&callee)
+            && !callee.is_fn
+            && self.has_extension(&callee, "apply", args.len())
+        {
             return self.lower_method_call(callee, "apply", args, node);
         }
         if is_not_scalar(&callee) && !callee.is_fn {
@@ -7512,6 +7538,12 @@ impl LowerCtx {
         has_explicit_using: bool,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
+        if n.symbol == format!("{BIG_INT}__new")
+            && let [_] = &args[..]
+            && let Some(arg) = args.first()
+        {
+            return Ok(self.big_int(arg.clone()));
+        }
         let is_val = self.val_metas.contains_key(&n.symbol);
         let is_value = matches!(n.kind, NameKind::Value | NameKind::Function { arity: 0 })
             && !has_explicit_using
@@ -7813,12 +7845,38 @@ impl LowerCtx {
                 );
                 Some(TypedExpr::scalar(e))
             }
+            "Array" | "scala.Array" => Some(self.array_of(args)),
             "Some" if args.len() == 1 => {
                 let a = args.into_iter().next()?;
                 let opt_ty = Ty::app(Ty::Con("Option".to_owned()), a.ty);
                 Some(TypedExpr::scalar(make_con(TAG_SOME, "Some", vec![a.expr])).with_ty(opt_ty))
             }
-            _ => None,
+            _ => self.number_builtin(joined, &args),
+        }
+    }
+
+    /// `Array(e, …)`
+    fn array_of(&mut self, args: Vec<TypedExpr>) -> TypedExpr {
+        let ty = args.first().map_or(Ty::Undetermined, |a| a.ty.clone());
+        let array = self.fresh.fresh("_array");
+        let length = int(args.len() as i64);
+        let mut lets = Vec::new();
+        let mut sets = Vec::new();
+        let fill = match args.first() {
+            Some(a) if a.is_float => float_lit(0.0),
+            _ => int(0), // default: replaced by the elements
+        };
+        for (i, a) in args.into_iter().enumerate() {
+            let v = self.fresh.fresh("_e");
+            let set = prim(PrimOp::ArraySet, vec![var(&array), int(i as i64), var(&v)]);
+            sets.push((self.fresh.fresh("_set"), set));
+            lets.push((v, a.expr));
+        }
+        lets.push((array.clone(), prim(PrimOp::ArrayNew, vec![length, fill])));
+        lets.extend(sets);
+        TypedExpr {
+            ty: Ty::app(Ty::Con("Array".to_owned()), ty),
+            ..TypedExpr::array(bind_all(lets, var(array)))
         }
     }
 
@@ -7833,7 +7891,14 @@ impl LowerCtx {
             && recv.class_sym.is_none()
             && matches!(
                 method,
-                "length" | "toInt" | "toLong" | "toChar" | "toDouble" | "toString"
+                "length"
+                    | "toByte"
+                    | "toShort"
+                    | "toInt"
+                    | "toLong"
+                    | "toChar"
+                    | "toDouble"
+                    | "toString"
             )
         {
             return self.lower_property(recv, method, node);
@@ -7853,11 +7918,12 @@ impl LowerCtx {
             && recv.class_sym.is_none()
             && library.as_deref().is_none_or(|t| t == "String")
         {
-            return Ok(TypedExpr::scalar(prim(
-                PrimOp::StrByteAt,
-                vec![recv.expr, args[0].expr.clone()],
-            ))
-            .with_ty(Ty::Con("Char".to_owned())));
+            let read = self.char_at(recv.expr, args[0].expr.clone());
+            return Ok(TypedExpr::scalar(read).with_ty(Ty::Con("Char".to_owned())));
+        }
+        if method == "substring" && recv.is_text() && matches!(args.len(), 1 | 2) {
+            let args = args.into_iter().map(|a| a.expr).collect();
+            return Ok(Self::substring(recv, args));
         }
         // `c.xs(i)` reads an element of the array in the field `xs`.
         if args.len() == 1
@@ -7868,14 +7934,12 @@ impl LowerCtx {
             && head.head_con() == Some("Array")
         {
             let array = self.lower_property(recv, method, node)?;
-            let read = prim(PrimOp::ArrayGet, vec![array.expr, args[0].expr.clone()]);
+            let read = self.array_get(array.expr, args[0].expr.clone());
             return Ok(self.with_known_ty(read, (*elem).clone()));
         }
         if method == "apply" && recv.is_array && args.len() == 1 {
-            return Ok(TypedExpr::scalar(prim(
-                PrimOp::ArrayGet,
-                vec![recv.expr, args[0].expr.clone()],
-            )));
+            let read = self.array_get(recv.expr, args[0].expr.clone());
+            return Ok(TypedExpr::scalar(read));
         }
         let arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
         if library.is_some() {
@@ -8172,20 +8236,8 @@ impl LowerCtx {
         }
         // A value of an unknown type is still taken as an integer (ADR 0305).
         let scalar = recv.class_sym.is_none() && !is_not_scalar(&recv);
-        if scalar && matches!(prop, "toInt" | "toLong" | "toChar") {
-            let value = if recv.is_float {
-                prim(PrimOp::FloatToInt, vec![recv.expr])
-            } else if prop == "toInt" {
-                self.to_int(recv)
-            } else {
-                recv.expr
-            };
-            let ty = match prop {
-                "toLong" => "Long",
-                "toChar" => "Char",
-                _ => "Int",
-            };
-            return Ok(TypedExpr::scalar(value).with_ty(Ty::Con(ty.to_owned())));
+        if scalar && let "toByte" | "toShort" | "toChar" | "toInt" | "toLong" = prop {
+            return Ok(self.integer_of(recv, &prop[2..]));
         }
         if scalar && prop == "toDouble" {
             return Ok(TypedExpr::float(if recv.is_float {
@@ -9071,6 +9123,10 @@ pub(crate) fn scala_op_spec(op: &str) -> (u8, bool) {
         1
     };
     (prec, right)
+}
+
+fn negate(e: FrontendExpr) -> FrontendExpr {
+    if_else(e, bool_lit(false), bool_lit(true)) // default: `!`
 }
 
 /// The call of a function value. One without parameters gets `()` (ADR 0316).

@@ -72,6 +72,11 @@ package scala.collection.immutable {
       case _ :: t => listDrop(t, n - 1)
     }
 
+  private def listApply[A](xs: List[A], n: Int, wanted: Int): A = xs match {
+    case h :: t => if n == 0 then h else listApply(t, n - 1, wanted)
+    case Nil => throw new IndexOutOfBoundsException("" + wanted)
+  }
+
   private def listFlatMap[A, B](xs: List[A], f: A => List[B]): List[B] = xs match {
     case Nil => Nil
     case h :: t => listAppend(f(h), listFlatMap(t, f))
@@ -118,6 +123,7 @@ package scala.collection.immutable {
     def forall(p: A => Boolean): Boolean = listForall(xs, p)
     def find(p: A => Boolean): Option[A] = listFind(xs, p)
     def contains(elem: A): Boolean = listContains(xs, elem)
+    def apply(n: Int): A = listApply(xs, n, n)
     def take(n: Int): List[A] = listTake(xs, n)
     def drop(n: Int): List[A] = listDrop(xs, n)
   }

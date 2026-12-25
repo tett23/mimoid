@@ -65,11 +65,27 @@ pub(crate) fn infer(_: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Infere
     let Some(library) = crate::stdlib::library_csts().filter(|_| !csts.is_empty()) else {
         return Inference::default();
     };
-    let env = Rc::new(crate::stdlib::merge_env(env));
+    infer_files(library, csts, 0, &Rc::new(crate::stdlib::merge_env(env)))
+}
+
+/// Infer the types of the embedded library, whose names `env` has.
+pub(crate) fn infer_library(env: &NameEnv) -> Inference {
+    crate::stdlib::library_csts().map_or_else(Inference::default, |library| {
+        let base = crate::stdlib::STDLIB_INPUT_BASE;
+        infer_files(&[], library, base, &Rc::new(env.clone()))
+    })
+}
+
+/// Infer the types of `csts`, whose indexes start at `base` and which use `library`.
+fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<NameEnv>) -> Inference {
     let context = |cst: &CstNode, index: usize| LowerCtx::for_names(index, env.clone(), cst);
-    let mut contexts: Vec<LowerCtx> = csts.iter().zip(0..).map(|(c, i)| context(c, i)).collect();
+    let mut contexts: Vec<LowerCtx> = csts
+        .iter()
+        .zip(base..)
+        .map(|(c, i)| context(c, i))
+        .collect();
     let mut this = Infer {
-        ctx: context(&csts[0], 0),
+        ctx: context(&csts[0], base),
         decls: Decls::default(),
         collecting: true,
         changed: false,
@@ -115,6 +131,9 @@ fn con(name: &str) -> Ty {
 pub(crate) fn tuple(items: Vec<Ty>) -> Ty {
     Ty::apps(Ty::Con(format!("_Tuple{}", items.len())), items)
 }
+
+/// The class of the integers without a bound.
+pub(crate) const BIG_INT: &str = "scala__BigInt";
 
 /// The order of the numeric types: a value is converted to the types with higher ranks.
 fn rank(ty: &Ty) -> Option<u8> {
@@ -525,7 +544,9 @@ impl Infer {
             (_, "equals") => return Some(Sig::function(vec![con("Any")], con("Boolean"))),
             ("String" | "Array", "length") => return value(con("Int")),
             ("String", "charAt") => return Some(Sig::function(vec![con("Int")], con("Char"))),
-            (_, "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat") if rank(ty).is_some() => {
+            (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
+                if rank(ty).is_some() =>
+            {
                 return value(con(&name[2..]));
             }
             _ => {}
@@ -604,6 +625,9 @@ impl Infer {
             }
         }
         let definition = |symbol: &str| match symbol.strip_prefix("scala__math__") {
+            _ if symbol.strip_prefix(BIG_INT) == Some("__new") => {
+                Callee::Builtin("BigInt".to_owned())
+            }
             Some(name) => Callee::Builtin(format!("math.{name}")),
             None => match self.decls.defs.get(symbol) {
                 Some(sig) => Callee::Sig(sig.clone()),
@@ -627,6 +651,11 @@ impl Infer {
                     }
                     return (Callee::value(Ty::Con(own)), used);
                 }
+            }
+        }
+        for used in 2..parts.len() {
+            if let Some(ty) = crate::lower::constant_type(&parts[..used].join(".")) {
+                return (Callee::value(ty), used);
             }
         }
         (Callee::Builtin(parts.join(".")), parts.len())
@@ -1094,6 +1123,11 @@ impl Infer {
     fn adapt(&mut self, node: &CstNode, ty: Ty, want: Option<&Ty>) -> Ty {
         self.record(place_of(node), &ty);
         match want {
+            Some(want) if is_integral(&ty) && *want == con(BIG_INT) => {
+                self.record(place_of(node), want);
+                self.table.record_conversion(place_of(node));
+                want.clone()
+            }
             Some(want) if is_integral(&ty) && is_real(want) => {
                 self.table.record_conversion(place_of(node));
                 want.clone()
@@ -1208,6 +1242,9 @@ impl Infer {
                 _ => Ty::Undetermined,
             };
         }
+        if is(r, BIG_INT) && is_integral(l) {
+            return self.binary(r, op, r);
+        }
         if is(l, "Boolean") && matches!(op, "&" | "|" | "^") {
             return con("Boolean");
         }
@@ -1229,6 +1266,7 @@ impl Infer {
                 self.operation(node, op.collect_text().trim(), &ty);
                 match op.collect_text().trim() {
                     "!" => con("Boolean"),
+                    "-" if ty == con(BIG_INT) => ty,
                     _ => promoted(&ty, &ty).unwrap_or(Ty::Undetermined),
                 }
             }
@@ -1284,10 +1322,21 @@ impl Infer {
                 })
                 .take(expected)
                 .collect();
+            // `e.getMessage()`: a member of Java takes `()`, though the embedded library declares it
+            // without parameters.
+            let java_member = match &callee {
+                Callee::Sig(sig) if sig.lists.is_empty() && i > 0 => Some(self.value_of(sig))
+                    .filter(|ty| {
+                        *ty == con("String")
+                            && lists.first().is_some_and(|l| arguments(l).is_empty())
+                    }),
+                _ => None,
+            };
             if let Callee::Sig(sig) = &callee
                 && sig.lists.is_empty()
                 && !lists.is_empty()
                 && i > 0
+                && java_member.is_none()
             {
                 // The arguments are those of the value of the member.
                 let value = self.value_of(sig);
@@ -1297,6 +1346,7 @@ impl Infer {
             let want = want.filter(|_| i >= tails.len());
             let mut ty = match &callee {
                 Callee::Sig(sig) if lists.is_empty() && targs.is_empty() => self.value_of(sig),
+                Callee::Sig(_) if java_member.is_some() => java_member.unwrap_or(Ty::Undetermined),
                 Callee::Sig(sig) => self.apply(&sig.clone(), &targs, &lists, want),
                 Callee::Builtin(name) => self.builtin(&name.clone(), start, &targs, &lists, want),
             };
@@ -1316,6 +1366,11 @@ impl Infer {
                     && let Some(sig) = self.copy_of(&ty, list)
                 {
                     callee = Callee::Sig(sig);
+                    continue;
+                }
+                if name == "substring" && ty == con("String") {
+                    let count = list.map_or(0, |l| arguments(l).len());
+                    callee = Callee::Sig(Sig::function(vec![con("Int"); count], con("String")));
                     continue;
                 }
                 callee = match self.member(&ty, &name) {
@@ -1408,8 +1463,15 @@ impl Infer {
                 let value = wanted.or_else(|| found.into_iter().next());
                 return Ty::app(con("Option"), value.unwrap_or(Ty::Undetermined));
             }
-            "List" => {
-                let mut wanted = element("List");
+            "BigInt" => {
+                for item in items {
+                    self.argument(item, None);
+                }
+                return con(BIG_INT);
+            }
+            "List" | "Array" | "scala.Array" => {
+                let list = if name == "List" { "List" } else { "Array" };
+                let mut wanted = element(list);
                 let literals: Option<Vec<Ty>> = items.iter().map(|i| number_literal(i)).collect();
                 if wanted.is_none() {
                     // `List(1, 2.5)` has only `Double`s, but only if all are literals.
@@ -1422,7 +1484,7 @@ impl Infer {
                     let found = self.argument(item, wanted.as_ref());
                     value = self.common(value, found);
                 }
-                return Ty::app(con("List"), wanted.unwrap_or(value));
+                return Ty::app(con(list), wanted.unwrap_or(value));
             }
             _ => {}
         }
@@ -1460,9 +1522,7 @@ impl Infer {
             (_, "round", [_]) if of_math => con("Long"),
             (_, "PI" | "E" | "Pi", []) if of_math => double,
             (_, _, [_]) if of_math && real => double,
-            ("java.lang.Integer.MAX_VALUE" | "java.lang.Integer.MIN_VALUE", ..) => con("Int"),
-            ("java.lang.Long.MAX_VALUE" | "java.lang.Long.MIN_VALUE", ..) => con("Long"),
-            _ => Ty::Undetermined,
+            _ => crate::lower::constant_type(name).unwrap_or(Ty::Undetermined),
         }
     }
 
