@@ -67,6 +67,10 @@ pub(crate) fn normalize_tree(n: &mut CstNode) -> Result<(), String> {
         "InstBody" => operator_head(n, "OpInstHead"),
         "TypeDecl" | "ClassBody" | "FamilyDecl" | "DataFamily" => operator_head(n, "OpHead"),
         "ConDef" => constructor(n),
+        "PatternSynAt" => pattern_synonym(n),
+        // `pattern (:<|)` and `pattern (M.:<|)`.
+        "ExportItem" => rename(n, "Operator", "QConId"),
+        "ImportItem" => rename(n, "Operator", "ConId"),
         "DataDecl" | "NewtypeDecl" => {
             operator_head(n, "OpHead");
             kind_parameters(n);
@@ -505,16 +509,7 @@ fn constructor(cd: &mut CstNode) {
     for c in std::mem::take(&mut node.children) {
         match c.kind.as_str() {
             "ConOp" => {
-                let mut name = rule(
-                    "ConId",
-                    c.children
-                        .iter()
-                        .filter(|c| c.kind != "Backtick")
-                        .cloned()
-                        .collect(),
-                );
-                name.span = c.span;
-                cd.children.push(name);
+                cd.children.push(infix_name(&c));
                 cd.children.push(rule(INFIX_CON, Vec::new()));
             }
             "ConArg" => args.push(con_arg(c)),
@@ -522,6 +517,28 @@ fn constructor(cd: &mut CstNode) {
         }
     }
     cd.children.extend(args);
+}
+
+/// The `ConId` of the operator, or of the name between backticks, in a `ConOp`.
+fn infix_name(op: &CstNode) -> CstNode {
+    let parts = op.children.iter().filter(|c| c.kind != "Backtick");
+    let mut name = rule("ConId", parts.cloned().collect());
+    name.span = op.span;
+    name
+}
+
+/// The name of a pattern synonym, whichever way it is written, becomes a `ConId` with its
+/// arguments after it (ADR 0199).
+fn pattern_synonym(n: &mut CstNode) {
+    rename(n, "ConSym", "ConId");
+    let Some(at) = n.children.iter().position(|c| c.kind == "PatternSynInfix") else {
+        return;
+    };
+    let infix = n.children.remove(at);
+    let args = infix.child_rules("SimpleExpr").into_iter().cloned();
+    let args = rule("PatternSynArgs", args.collect());
+    let name = infix.child_rule("ConOp").map(infix_name);
+    n.children.splice(at..at, name.into_iter().chain([args]));
 }
 
 /// `!T a` as the `ArgType` `!(T a)`.

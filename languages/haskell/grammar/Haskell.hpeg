@@ -37,7 +37,7 @@ Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
 ExportList <- LParen (ExportItem (Comma ExportItem)* Comma?)? RParen
 
 ExportItem <- Kw<'module'> ModId
-            / Kw<'pattern'> QConId
+            / Kw<'pattern'> (QConId / LParen Operator RParen)
             / Kw<'type'>? QName (LParen ((Sym<'..'> / ExportSub) (Comma (Sym<'..'> / ExportSub))*)? RParen)?
 
 ExportSub <- QVarId / QConId / LParen Operator RParen
@@ -141,7 +141,7 @@ Safety <- Kw<'safe'> / Kw<'unsafe'> / Kw<'interruptible'>
 
 ImportSpec <- Kw<'hiding'>? LParen (ImportItem (Comma ImportItem)* Comma?)? RParen
 
-ImportItem <- Kw<'pattern'> ConId
+ImportItem <- Kw<'pattern'> (ConId / LParen Operator RParen)
             / Kw<'type'>? Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*)? RParen)?
 
 ImportSub <- VarId / ConId / LParen Operator RParen
@@ -281,13 +281,16 @@ PatternSynDecl(i :: Int) :: ()
 PatternSynDecl <- PatternSynAt(i, i)
 
 PatternSynAt(col :: Int, i :: Int) :: ()
-PatternSynAt <- Kw<'pattern'> ConId
-                ( Sym<'::'> TypeExpr(i)
-                / PatternSynArgs
+PatternSynAt <- Kw<'pattern'>
+                ( (ConId / LParen ConSym RParen) Sym<'::'> TypeExpr(i)
+                / (PatternSynInfix / (ConId / LParen ConSym RParen) PatternSynArgs)
                   ( Sym<'='> Cont(i) Expr(i, 1)
                   / Sym<'<-'> Cont(i) Expr(i, 1) (&{ _col > col } WhereClause(col))?
                   )
                 ) AtEnd(i)
+
+# `x :<| xs`, or a name between backticks (ADR 0199).
+PatternSynInfix <- SimpleExpr(1) ConOp SimpleExpr(1)
 
 PatternSynArgs <- LBrace (VarId (Comma VarId)*)? RBrace
                 / SimpleExpr(1)*
