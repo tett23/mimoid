@@ -603,6 +603,10 @@ pub fn collect_interface(
     if path != Path::new(FSCORE_PATH) && may_make_sequences(cst) {
         modules.push(ModuleEntry::new(sequence_mark(), Vec::new()));
     }
+    if path != Path::new(FSCORE_PATH) {
+        let marks = iterate::number_marks(cst).into_iter();
+        modules.extend(marks.map(|mark| ModuleEntry::new(mark, Vec::new())));
+    }
     Ok(ModuleInterface {
         input_index,
         modules,
