@@ -1,6 +1,9 @@
 //! CST -> `FrontendCoreModule` lowering for Idris 2 via `libpeghs` (`Idris2.hpeg`).
 
-use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
+use mimoid::frontend_ir::{
+    CafDecl, CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, OriginId, PrimOp,
+    RuntimeOrigin,
+};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
@@ -10,6 +13,7 @@ use mimoid_lang_common::ir::{
     int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
     unit, var,
 };
+use mimoid_lang_common::lazy_value;
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
@@ -77,6 +81,11 @@ pub(super) fn is_stdlib_module(path: &ModulePath) -> bool {
         .first()
         .is_some_and(|m| STDLIB_NAMESPACES.contains(&m.as_str()))
 }
+
+/// What the thunk of a lazy value does when it needs its own value: the message of the first
+/// origin of the module.
+const LAZY_CYCLE: CycleMode = CycleMode::BlackholeAt(OriginId(0));
+const LAZY_CYCLE_MESSAGE: &str = "idris2: a lazy value needs its own value\n";
 
 /// The operators with a lowering of their own when no definition is in scope.
 const BUILTIN_OPS: &[&str] = &[
@@ -315,7 +324,18 @@ pub fn compile_source(
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
     ctx.lower_program(cst, is_entry)?;
-    Ok(make_module("idris2", ctx.ctors, ctx.funcs))
+    let mut module = make_module("idris2", ctx.ctors, ctx.funcs);
+    module.cafs = ctx
+        .cafs
+        .into_iter()
+        .map(|func| CafDecl { func, origin: None })
+        .collect();
+    if module.ctors.iter().any(|c| c.name == lazy_value::LAZY) {
+        module.origins = vec![RuntimeOrigin {
+            cyclic_message: LAZY_CYCLE_MESSAGE.to_owned(),
+        }];
+    }
+    Ok(module)
 }
 
 /// The module path of a file: its `module` header, else its file stem (ADR 0052).
@@ -561,6 +581,8 @@ struct LowerCtx {
     block_params: BTreeMap<usize, Vec<String>>,
     /// The `parameters` blocks of the definition being checked or lowered.
     cur_blocks: Vec<usize>,
+    /// The functions without arguments that give a lazy value, which is made once.
+    cafs: Vec<String>,
 }
 
 impl LowerCtx {
@@ -603,6 +625,7 @@ impl LowerCtx {
             fn_blocks: BTreeMap::new(),
             block_params: BTreeMap::new(),
             cur_blocks: Vec::new(),
+            cafs: Vec::new(),
         }
     }
 
@@ -636,6 +659,7 @@ impl LowerCtx {
             fn_blocks: self.fn_blocks.clone(),
             block_params: self.block_params.clone(),
             cur_blocks: self.cur_blocks.clone(),
+            cafs: Vec::new(),
         }
     }
 
@@ -1230,6 +1254,20 @@ impl LowerCtx {
                 params.push(pv);
             }
         }
+        let is_lazy = self
+            .tables
+            .fn_types
+            .get(&sym)
+            .is_some_and(|f| check::lazy::inside(&f.ty).is_some());
+        if is_lazy && params.is_empty() {
+            // The uses share one lazy value. The body of a function in the table of CAFs only
+            // calls another one (ADR 0162).
+            let once = mimoid_lang_common::names::derived_symbol(&sym, "once");
+            self.funcs.push(simple_fn(&once, false, params, body));
+            body = app(once, Vec::new());
+            self.cafs.push(sym.clone());
+            params = Vec::new();
+        }
         self.funcs.push(simple_fn(sym, true, params, body));
         Ok(())
     }
@@ -1513,7 +1551,8 @@ impl LowerCtx {
         }
         if let Some(b) = node.child_rule("Binder") {
             if let Some(lam) = b.child_rule("Lam") {
-                return self.lower_lam(lam, env, scope);
+                let f = self.lower_lam(lam, env, scope)?;
+                return Ok(self.with_steps(node, f));
             }
             // The other binders write a type, which has no value at run time.
             return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
@@ -1528,7 +1567,8 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         if let Some(l) = node.child_rule("Let") {
-            return self.lower_let(l, env, scope);
+            let e = self.lower_let(l, env, scope)?;
+            return Ok(self.with_steps(node, e));
         }
         if let Some(oe) = node.child_rule("OpExpr") {
             return self.lower_op_expr(oe, env, scope);
@@ -1537,7 +1577,8 @@ impl LowerCtx {
             && let Some(body) = r.child_rule("TypeExpr")
         {
             // The equality changes the type of the body, not its value.
-            return self.lower_type_expr(body, env, scope);
+            let e = self.lower_type_expr(body, env, scope)?;
+            return Ok(self.with_steps(node, e));
         }
         Err(unsupported_expression(form(node)))
     }
@@ -1724,7 +1765,8 @@ impl LowerCtx {
                 let Some(tree) = split_op_expr_base(node, &self.fixities) else {
                     return Err(unsupported_expression(node));
                 };
-                self.lower_op_tree(&tree, env, scope)
+                let e = self.lower_op_tree(&tree, env, scope)?;
+                Ok(self.with_steps(node, e))
             }
             "AppExpr" => self.lower_app_expr(node, env, scope),
             "SimpleExpr" => self.lower_simple_expr(node, env, scope),
@@ -1743,7 +1785,8 @@ impl LowerCtx {
             let Some(tree) = split_op_expr_base(oeb, &self.fixities) else {
                 return Err(unsupported_expression(oeb));
             };
-            return self.lower_op_tree(&tree, env, scope);
+            let e = self.lower_op_tree(&tree, env, scope)?;
+            return Ok(self.with_steps(oeb, e));
         }
         Err(unsupported_expression(form(oe)))
     }
@@ -1761,6 +1804,7 @@ impl LowerCtx {
                     return self.lower_constant(c, true);
                 }
                 let x = self.lower_op_tree(operand, env, scope)?;
+                let x = self.operand_steps(operand, x);
                 self.lower_sign(op, "negate", x)
             }
             OpTree::BinOp {
@@ -1771,9 +1815,54 @@ impl LowerCtx {
             } => {
                 let l = self.lower_op_tree(lhs, env, scope)?;
                 let r = self.lower_op_tree(rhs, env, scope)?;
+                let l = self.operand_steps(lhs, l);
+                let r = self.operand_steps(rhs, r);
                 self.combine_idr_op(l, op_node, op, r)
             }
         }
+    }
+
+    /// `e`, the value of the operand `tree`, with the `Delay` or the `Force` of its place. The
+    /// value of an atom has it already.
+    fn operand_steps(&mut self, tree: &OpTree<'_>, e: TypedExpr) -> TypedExpr {
+        let (OpTree::Negate { op: at, .. } | OpTree::BinOp { op_node: at, .. }) = tree else {
+            return e;
+        };
+        match self.decisions.implied(at) {
+            Some(step) => self.step(at, step, e),
+            None => e,
+        }
+    }
+
+    /// `e`, the value of `n`, with the `Delay` or the `Force` of its place (ADR 0298).
+    fn with_steps(&mut self, n: &CstNode, e: TypedExpr) -> TypedExpr {
+        match self.decisions.implied(n) {
+            Some(step) if std::ptr::eq(check::lazy::core(n), n) => self.step(n, step, e),
+            _ => e,
+        }
+    }
+
+    fn step(&mut self, n: &CstNode, step: check::lazy::Implied, e: TypedExpr) -> TypedExpr {
+        match step {
+            check::lazy::Implied::Delay => self.delay(e),
+            check::lazy::Implied::Force(ty) => {
+                let e = self.force(e);
+                with_prim(ty, e)
+            }
+            check::lazy::Implied::Unknown(name) => {
+                self.stop(n, &format!("cannot determine the type for `{name}`"))
+            }
+        }
+    }
+
+    fn delay(&mut self, e: TypedExpr) -> TypedExpr {
+        lazy_value::register_thunk(&mut self.ctors);
+        TypedExpr::scalar(lazy_value::delay(&mut self.fresh, LAZY_CYCLE, e.expr))
+    }
+
+    fn force(&mut self, e: TypedExpr) -> TypedExpr {
+        lazy_value::register_thunk(&mut self.ctors);
+        TypedExpr::scalar(lazy_value::force(&mut self.fresh, e.expr))
     }
 
     fn combine_idr_op(
@@ -1965,8 +2054,14 @@ impl LowerCtx {
     }
 
     /// `e`, the value of the node `n`, with the type the checker found.
-    fn with_type(&self, n: &CstNode, e: TypedExpr) -> TypedExpr {
-        with_prim(self.decisions.expr(n), e)
+    fn with_type(&mut self, n: &CstNode, e: TypedExpr) -> TypedExpr {
+        let core = check::lazy::core(n);
+        if !std::ptr::eq(core, n) && self.decisions.implied(core).is_some() {
+            // The type is that of the value before its step.
+            return e;
+        }
+        let e = with_prim(self.decisions.expr(n), e);
+        self.with_steps(n, e)
     }
 
     /// An application with `extra` arguments appended (ADR 0057: a method defined with
@@ -2000,13 +2095,20 @@ impl LowerCtx {
         if let Some(tree) = negated(ae).and_then(|n| split_negation(ae, n, &self.fixities)) {
             return self.lower_op_tree(&tree, env, scope);
         }
-        if let Some(le) = ae.child_rule("LazyExpr")
-            && ["Lazy", "Inf"]
-                .iter()
-                .any(|w| le.collect_text().trim().starts_with(w))
-        {
-            // A type, which has no value at run time.
-            return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+        if let Some(le) = ae.child_rule("LazyExpr") {
+            let word = lazy_word(le);
+            if matches!(word, "Lazy" | "Inf") {
+                // A type, which has no value at run time.
+                return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+            }
+            let e = le
+                .child_rule("SimpleExpr")
+                .ok_or(unsupported_expression(le))?;
+            let e = self.lower_simple_expr(e, env, scope)?;
+            return Ok(match word {
+                "Delay" => self.delay(e),
+                _ => self.force(e),
+            });
         }
 
         let Some(se) = ae.child_rule("SimpleExpr") else {
@@ -2020,6 +2122,18 @@ impl LowerCtx {
         }
         if arg_nodes.is_empty() && extra.is_empty() {
             return self.lower_simple_expr(se, env, scope);
+        }
+        // A lazy function.
+        if self.decisions.implied(check::lazy::core(se)).is_some() {
+            let f = self.lower_simple_expr(se, env, scope)?;
+            let mut args = Vec::new();
+            for an in &arg_nodes {
+                if let Some(ase) = an.child_rule("SimpleExpr") {
+                    args.push(self.lower_simple_expr(ase, env, scope)?.expr);
+                }
+            }
+            args.extend(extra.into_iter().map(|a| a.expr));
+            return Ok(TypedExpr::scalar(call_closure(f.expr, args)));
         }
         // `{ f := v } r` (ADR 0057).
         if se.child_rule("PostfixProj").is_none()
@@ -2101,7 +2215,10 @@ impl LowerCtx {
                         let fname = clean_idr_name(sna);
                         let res = self.resolve(sna, &fname, env)?;
                         slot_exprs.push(match res {
-                            Resolved::Local(b) => self.eval_binding(&b).expr,
+                            Resolved::Local(b) => {
+                                let value = self.eval_binding(&b);
+                                self.with_steps(sna, value).expr
+                            }
                             _ => return Err(unresolved_name(sna)),
                         });
                     }
@@ -2280,6 +2397,16 @@ impl LowerCtx {
             "strIndex" if args.len() >= 2 => {
                 let [s, i] = [0, 1].map(|i| args[i].expr.clone());
                 return Some(TypedExpr::scalar(self.char_at(s, i)));
+            }
+            "delay" if !args.is_empty() => {
+                // The argument is computed before the call.
+                let x = self.fresh.fresh("_x");
+                let value = args.into_iter().next().unwrap().expr;
+                let delayed = self.delay(TypedExpr::scalar(var(&x))).expr;
+                return Some(TypedExpr::scalar(let_in(x, value, delayed)));
+            }
+            "force" if !args.is_empty() => {
+                return Some(self.force(args.into_iter().next().unwrap()));
             }
             "the" if args.len() >= 2 => {
                 return Some(args.into_iter().nth(1).unwrap());
@@ -3401,7 +3528,8 @@ impl LowerCtx {
         if projs.is_empty() {
             return self.lower_simpler_expr(sre, env, scope);
         }
-        let mut cur = self.lower_simpler_expr(sre, env, scope)?;
+        let cur = self.lower_simpler_expr(sre, env, scope)?;
+        let mut cur = self.with_steps(sre, cur);
         for pp in projs {
             cur = self.lower_postfix_proj(pp, cur)?;
         }
@@ -3902,6 +4030,13 @@ impl LowerCtx {
     fn lower_pat_app(&mut self, ae: &CstNode) -> Result<Pat, String> {
         if let Some(p) = self.lower_negative_pat(ae)? {
             return Ok(p);
+        }
+        if let Some(le) = ae.child_rule("LazyExpr")
+            && lazy_word(le) == "Delay"
+            && let Some(p) = le.child_rule("SimpleExpr")
+        {
+            lazy_value::register_thunk(&mut self.ctors);
+            return Ok(Pat::Delay(Box::new(self.lower_simple_pat(p)?)));
         }
         let Some(se) = ae.child_rule("SimpleExpr") else {
             return Err(unsupported_pattern(form(ae)));
@@ -5323,6 +5458,15 @@ fn plain_list(sre: &CstNode) -> Option<&CstNode> {
     })
 }
 
+/// The word that a `LazyExpr` starts with.
+fn lazy_word(le: &CstNode) -> &'static str {
+    let text = le.collect_text();
+    ["Lazy", "Inf", "Delay", "Force"]
+        .into_iter()
+        .find(|w| text.trim_start().starts_with(w))
+        .unwrap_or_default()
+}
+
 /// The part of `(...)` that has no lowering: a dependent pair, a projection section or a tuple
 /// that leaves out an element.
 fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
@@ -5345,7 +5489,7 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "id" | "void" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
         | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst"
         | "snd" => 1,
-        "abs" | "negate" | "interpolate" => 1,
+        "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
         "the" | "const" | "cong" | "strIndex" | "minus" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,

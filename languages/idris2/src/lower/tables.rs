@@ -2662,6 +2662,12 @@ impl LowerCtx {
                 }
             }
             "AppExpr" => {
+                if let Some(le) = node.child_rule("LazyExpr")
+                    && matches!(super::lazy_word(le), "Lazy" | "Inf")
+                    && let Some(ty) = le.child_rule("SimpleExpr")
+                {
+                    return super::check::lazy::lazy(self.read_node_bound(ty, t, depth, bound));
+                }
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return Ty::Undetermined;
                 };

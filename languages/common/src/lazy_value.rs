@@ -24,6 +24,31 @@ pub fn register(ctors: &mut CtorRegistry) {
     }
 }
 
+/// Add the constructor of the lazy values that [`delay`] makes to `ctors`.
+pub fn register_thunk(ctors: &mut CtorRegistry) {
+    ctors.register_fixed(LAZY, ctor_hash(LAZY), 1);
+}
+
+/// A lazy value that computes `e` once, in a language without exceptions. It holds the thunk only.
+pub fn delay(f: &mut Fresh, cycle: CycleMode, e: FrontendExpr) -> FrontendExpr {
+    let thunk = f.fresh("_lt");
+    FrontendExpr::LetThunk {
+        name: thunk.clone(),
+        cycle_mode: cycle,
+        value: Box::new(e),
+        body: Box::new(con(LAZY, vec![var(&thunk)])),
+    }
+}
+
+/// The value of the lazy value `x` that [`delay`] made.
+pub fn force(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+    let thunk = f.fresh("_lt");
+    let value = FrontendExpr::Force(Box::new(var(&thunk)));
+    bind(f, x, |_, x| {
+        case_expr(var(x), vec![alt(LAZY, vec![thunk], value)], None)
+    })
+}
+
 fn con(name: &str, fields: Vec<FrontendExpr>) -> FrontendExpr {
     make_con(ctor_hash(name), name, fields)
 }

@@ -27,6 +27,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+pub(super) mod lazy;
+
+use lazy::{LazyState, Place, core, lazy, operand_place};
+
 /// The methods of `Num` and its relatives that the lowering computes for a known type.
 const ARITHMETIC: [&str; 8] = ["+", "-", "*", "/", "div", "mod", "negate", "abs"];
 
@@ -155,6 +159,8 @@ pub(super) struct Decisions {
     amounts: BTreeMap<usize, Amount>,
     /// The integer literals by their start, or why the literal stands for nothing.
     literals: BTreeMap<usize, Result<NumberAs, String>>,
+    /// The steps between a lazy value and its value that the program does not write.
+    implied: BTreeMap<(usize, usize), lazy::Implied>,
 }
 
 impl Decisions {
@@ -164,6 +170,14 @@ impl Decisions {
             let text = n.collect_text();
             Err(format!("cannot determine the type for `{}`", text.trim()))
         })
+    }
+
+    pub(super) fn implied_at(&self, at: (usize, usize)) -> Option<lazy::Implied> {
+        self.implied.get(&at).copied()
+    }
+
+    pub(super) fn implied(&self, n: &CstNode) -> Option<lazy::Implied> {
+        self.implied_at(extent(n))
     }
 
     pub(super) fn amount(&self, n: &CstNode) -> Option<Amount> {
@@ -347,6 +361,7 @@ struct Tc {
     t: Rc<Tables>,
     gadt_refined: bool,
     is_stdlib: bool,
+    lazy: LazyState,
 }
 
 impl Tc {
@@ -373,6 +388,7 @@ impl Tc {
             t,
             gadt_refined: false,
             is_stdlib,
+            lazy: LazyState::default(),
         }
     }
 
@@ -398,6 +414,7 @@ impl Tc {
             t: self.t.clone(),
             gadt_refined: false,
             is_stdlib: self.is_stdlib,
+            lazy: LazyState::default(),
         }
     }
 
@@ -507,7 +524,7 @@ impl Tc {
         let mut act = self.s.shallow(actual);
         if !matches!(exp, Ty::Pi { implicit: true, .. }) {
             act = self.skip_implicits(act);
-            return self.unify_at(node, expected, &act);
+            return self.supply(node, expected, &act);
         }
         if !matches!(act, Ty::Pi { implicit: true, .. }) {
             while let Ty::Pi {
@@ -518,7 +535,7 @@ impl Tc {
             {
                 exp = self.s.shallow(&cod);
             }
-            return self.unify_at(node, &exp, &act);
+            return self.supply(node, &exp, &act);
         }
         self.unify_at(node, expected, actual)
     }
@@ -1221,7 +1238,7 @@ impl LowerCtx {
                     tc.pending.push(p);
                 }
             }
-            if tc.pending.len() == before && !chosen {
+            if tc.pending.len() == before && !chosen && !tc.settle_lazy()? {
                 break;
             }
         }
@@ -1464,6 +1481,7 @@ impl LowerCtx {
                 Pending::Field { .. } | Pending::Update { .. } => {}
             }
         }
+        tc.record_steps(decisions);
         for (at, ty) in std::mem::take(&mut tc.exprs) {
             if let Some(p) = tc.prim(&ty) {
                 decisions.exprs.insert(at, p);
@@ -2291,6 +2309,16 @@ impl LowerCtx {
                 {
                     return self.tc_pat_op_tree(tc, &tree, expected, env);
                 }
+                if let Some(le) = node.child_rule("LazyExpr")
+                    && super::lazy_word(le) == "Delay"
+                    && let Some(p) = le.child_rule("SimpleExpr")
+                {
+                    let ty = tc.fresh();
+                    if unify(&mut tc.s, expected, &lazy(ty.clone())).is_err() {
+                        tc.gadt_refined = true;
+                    }
+                    return self.tc_pat(tc, p, &ty, env);
+                }
                 let Some(se) = node.child_rule("SimpleExpr") else {
                     return bind_all(node, env);
                 };
@@ -2542,6 +2570,7 @@ impl LowerCtx {
         expected: &Ty,
         env: &Env,
     ) -> Result<(), String> {
+        tc.want(node, expected);
         let actual = self.tc_infer(tc, node, env)?;
         tc.check_ty_at(node, expected, &actual)
     }
@@ -2602,7 +2631,7 @@ impl LowerCtx {
 
     fn tc_let(&mut self, tc: &mut Tc, l: &CstNode, env: &Env) -> Result<Ty, String> {
         let mut env = env.clone();
-        let result = tc.fresh();
+        let result = tc.wanted(l).unwrap_or_else(|| tc.fresh());
         if let Some(nb) = l.child_rule("NonEmptyBlock") {
             env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &result, &env)?;
         }
@@ -2688,10 +2717,14 @@ impl LowerCtx {
                     env.insert(head, local);
                     continue;
                 }
-                let rty = self.tc_infer(tc, rhs, &env)?;
-                if tes.len() > 1 {
-                    let ann = self.read_ty(tes[0], &t);
-                    tc.unify_at(rhs, &ann, &rty)?;
+                let ann = (tes.len() > 1).then(|| self.read_ty(tes[0], &t));
+                if let Some(ann) = &ann {
+                    tc.want(rhs, ann);
+                }
+                let mut rty = self.tc_infer(tc, rhs, &env)?;
+                if let Some(ann) = ann {
+                    tc.supply(rhs, &ann, &rty)?;
+                    rty = tc.wanted(core(rhs)).unwrap_or(rty);
                 }
                 self.tc_case_alts(tc, &super::alternatives(binder), (&rty, None), result, &env)?;
                 self.tc_pat(tc, lhs, &rty, &mut env);
@@ -2704,8 +2737,10 @@ impl LowerCtx {
 
     fn tc_lam(&mut self, tc: &mut Tc, lam: &CstNode, env: &Env) -> Result<Ty, String> {
         if let Some(nb) = lam.child_rule("NonEmptyBlock") {
-            let arg = tc.fresh();
-            let res = tc.fresh();
+            let (arg, res) = match tc.wanted_value(lam) {
+                Some(Ty::Pi { dom, cod, .. }) => (*dom, *cod),
+                _ => (tc.fresh(), tc.fresh()),
+            };
             self.tc_case_alts(tc, &nb.find_all("CaseAlt"), (&arg, None), &res, env)?;
             return Ok(Ty::arrow(arg, res));
         }
@@ -2714,14 +2749,28 @@ impl LowerCtx {
         };
         let mut env = env.clone();
         let mut params = Vec::new();
+        let mut want = tc.wanted_value(lam);
         for bi in bl.child_rules("BindItem") {
-            let p = tc.fresh();
+            let mut p = tc.fresh();
+            want = match want {
+                Some(Ty::Pi { dom, cod, .. }) => {
+                    p = *dom;
+                    Some(*cod)
+                }
+                _ => None,
+            };
             if let Some(se) = bi.child_rule("SimpleExpr") {
                 self.tc_pat(tc, se, &p, &mut env);
             }
             params.push(p);
         }
-        let body = self.tc_infer(tc, te, &env)?;
+        let body = match want {
+            Some(want) => {
+                self.tc_check(tc, te, &want, &env)?;
+                want
+            }
+            None => self.tc_infer(tc, te, &env)?,
+        };
         Ok(Ty::arrows(params, body))
     }
 
@@ -2775,6 +2824,9 @@ impl LowerCtx {
         let Some(tree) = split_op_expr_base(oeb, &self.fixities) else {
             return Ok(Ty::Undetermined);
         };
+        if let Some(want) = tc.wanted(oeb) {
+            tc.want_elements(&tree, &want);
+        }
         self.tc_op_tree(tc, &tree, env)
     }
 
@@ -2788,9 +2840,16 @@ impl LowerCtx {
                 lhs,
                 rhs,
             } => {
-                let lt = self.tc_op_tree(tc, lhs, env)?;
-                let rt = self.tc_op_tree(tc, rhs, env)?;
-                let res = self.op_ty(tc, op_node, op, &lt, &rt, op_node)?;
+                let mut lt = self.tc_op_tree(tc, lhs, env)?;
+                let mut rt = self.tc_op_tree(tc, rhs, env)?;
+                let at = [operand_place(lhs), operand_place(rhs)];
+                if op == "::" {
+                    lt = tc.element(op_node, lhs, lt)?;
+                } else if self.is_strict_op(tc, op_node, op) {
+                    lt = tc.forced_at(at[0], lt);
+                    rt = tc.forced_at(at[1], rt);
+                }
+                let res = self.op_ty(tc, op_node, op, &lt, &rt, at.map(Some))?;
                 tc.operands.push((key(op_node), lt, res.clone()));
                 Ok(res)
             }
@@ -2798,6 +2857,9 @@ impl LowerCtx {
     }
 
     fn tc_app_expr(&mut self, tc: &mut Tc, ae: &CstNode, env: &Env) -> Result<Ty, String> {
+        if let Some(le) = ae.child_rule("LazyExpr") {
+            return self.tc_lazy_expr(tc, ae, le, env);
+        }
         if let Some(c) = ae.child_rule("Case") {
             let scrut = match c.child_rule("Expr") {
                 Some(e) => {
@@ -2806,7 +2868,7 @@ impl LowerCtx {
                 }
                 None => Ty::Undetermined,
             };
-            let res = tc.fresh();
+            let res = tc.wanted(c).unwrap_or_else(|| tc.fresh());
             if let Some(b) = c.child_rule("Block") {
                 self.tc_case_alts(
                     tc,
@@ -2828,7 +2890,7 @@ impl LowerCtx {
             if let Some(c) = ife.child_rule("Expr") {
                 self.tc_check(tc, c, &bool_ty(), env)?;
             }
-            let res = tc.fresh();
+            let res = tc.wanted(ife).unwrap_or_else(|| tc.fresh());
             for te in ife.child_rules("TypeExpr") {
                 self.tc_check(tc, te, &res, env)?;
             }
@@ -2860,6 +2922,7 @@ impl LowerCtx {
                 return Ok(Ty::Undetermined);
             };
             let rty = self.tc_infer(tc, first, env)?;
+            let rty = tc.forced(first, rty);
             let res = self.tc_update(tc, rec, rty, env)?;
             return self.tc_apply_rest(tc, res, rest, env);
         }
@@ -2924,6 +2987,7 @@ impl LowerCtx {
                     )
                 {
                     let arg = self.tc_infer(tc, vals[0], env)?;
+                    let arg = tc.forced(vals[0], arg);
                     let (a, b) = (tc.fresh(), tc.fresh());
                     let pair = Ty::apps(Ty::con("Pair"), vec![a.clone(), b.clone()]);
                     let part = match unify(&mut tc.s, &arg, &pair) {
@@ -2967,6 +3031,7 @@ impl LowerCtx {
                     let map: BTreeMap<String, Ty> =
                         r.params.iter().map(|p| (p.clone(), tc.fresh())).collect();
                     let rty = r.ty().subst_vars(&map);
+                    tc.meet_wanted(ae, &rty, 0);
                     let mut constraints = Vec::new();
                     let mut named_dicts = Vec::new();
                     let mut missing_explicit = Vec::new();
@@ -3044,6 +3109,7 @@ impl LowerCtx {
                         return Ok(Ty::Undetermined);
                     };
                     let aty = self.tc_infer(tc, first, env)?;
+                    let aty = tc.forced(first, aty);
                     let fty = match rec {
                         Some(r) => {
                             tc.decided
@@ -3070,10 +3136,43 @@ impl LowerCtx {
                 let sig = self.applied_type(&t, &sig, &vals);
                 hty = tc.instantiate(&FnType::plain(sig)).0;
             }
+            hty = tc.forced(se, hty);
+            tc.meet_wanted(ae, &hty, vals.len());
             return self.tc_apply_rest(tc, hty, &vals, env);
         }
         let hty = self.tc_simple_expr(tc, se, env)?;
+        let hty = tc.forced(se, hty);
         self.tc_apply_rest(tc, hty, &vals, env)
+    }
+
+    /// `Delay e` and `Force e`. `Lazy t` and `Inf t` are types.
+    fn tc_lazy_expr(
+        &mut self,
+        tc: &mut Tc,
+        ae: &CstNode,
+        le: &CstNode,
+        env: &Env,
+    ) -> Result<Ty, String> {
+        let Some(e) = le.child_rule("SimpleExpr") else {
+            return Ok(Ty::Undetermined);
+        };
+        match super::lazy_word(le) {
+            "Delay" => {
+                let ty = tc.fresh();
+                if let Some(want) = tc.wanted(ae) {
+                    tc.unify_at(ae, &want, &lazy(ty.clone()))?;
+                }
+                self.tc_check(tc, e, &ty, env)?;
+                Ok(lazy(ty))
+            }
+            "Force" => {
+                let ty = self.tc_infer(tc, e, env)?;
+                let value = tc.fresh();
+                tc.unify_at(e, &lazy(value.clone()), &ty)?;
+                Ok(value)
+            }
+            _ => Ok(Ty::Undetermined),
+        }
     }
 
     /// `- operand`, where `op` is the minus sign: `negate operand`, or a negative literal.
@@ -3085,6 +3184,7 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<Ty, String> {
         let ty = self.tc_op_tree(tc, operand, env)?;
+        let ty = tc.forced_at(operand_place(operand), ty);
         if negative_literal(operand).is_some() {
             return Ok(ty);
         }
@@ -3129,6 +3229,7 @@ impl LowerCtx {
                 continue;
             }
             let (d, c) = tc.split_arrow(&fty);
+            tc.want(a, &d);
             let aty = self.tc_infer(tc, a, env)?;
             tc.check_ty_at(a, &d, &aty)?;
             fty = c;
@@ -3202,8 +3303,15 @@ impl LowerCtx {
             let Some(e) = exprs.last() else {
                 continue;
             };
-            let ty = self.tc_infer(tc, e, &env)?;
             let bind = act.has_token("<-");
+            if !bind
+                && i + 1 == acts.len()
+                && let Some(want) = tc.wanted_value(db)
+            {
+                tc.want(e, &want);
+            }
+            let ty = self.tc_infer(tc, e, &env)?;
+            let ty = tc.forced(e, ty);
             let mut elem = if !bind && i + 1 == acts.len() {
                 value.clone()
             } else {
@@ -3255,7 +3363,14 @@ impl LowerCtx {
     /// `e`, `e.f.g`.
     fn tc_simple_expr(&mut self, tc: &mut Tc, se: &CstNode, env: &Env) -> Result<Ty, String> {
         let mut ty = match se.child_rule("SimplerExpr") {
-            Some(s) => self.tc_simpler(tc, s, env)?,
+            Some(s) => {
+                let ty = self.tc_simpler(tc, s, env)?;
+                if se.child_rule("PostfixProj").is_some() {
+                    tc.forced(s, ty)
+                } else {
+                    ty
+                }
+            }
             None => Ty::Undetermined,
         };
         for pp in se.child_rules("PostfixProj") {
@@ -3271,6 +3386,7 @@ impl LowerCtx {
             for part in str_lit_parts(sl)? {
                 if let StrPart::Value(at, e) = part {
                     let ty = self.tc_infer(tc, e, env)?;
+                    let ty = tc.forced(e, ty);
                     tc.operands.push((key(at), ty.clone(), string()));
                     if let Some((iface, index)) =
                         tc.t.methods
@@ -3322,10 +3438,13 @@ impl LowerCtx {
                     return Ok(Ty::Undetermined);
                 };
                 let sym = op.collect_text().trim().to_owned();
-                let operand = self.tc_infer(tc, e, env)?;
+                let mut operand = self.tc_infer(tc, e, env)?;
                 let sym = sym.trim_matches('`').trim();
+                if self.is_strict_op(tc, op, sym) {
+                    operand = tc.forced(e, operand);
+                }
                 let l = tc.fresh();
-                let res = self.op_ty(tc, op, sym, &l, &operand, op)?;
+                let res = self.op_ty(tc, op, sym, &l, &operand, [None, Some(extent(core(e)))])?;
                 tc.operands.push((key(op), l.clone(), res.clone()));
                 return Ok(Ty::arrow(l, res));
             }
@@ -3341,10 +3460,14 @@ impl LowerCtx {
                 && let [item] = items[..]
             {
                 // `(x +)`
-                let l = self.tc_infer(tc, item, env)?;
+                let mut l = self.tc_infer(tc, item, env)?;
                 let r = tc.fresh();
                 let sym = op.collect_text().trim().trim_matches('`').trim().to_owned();
-                let res = self.op_ty(tc, op, &sym, &l, &r, op)?;
+                if self.is_strict_op(tc, op, &sym) {
+                    l = tc.forced(item, l);
+                }
+                let at = [Some(extent(core(item))), None];
+                let res = self.op_ty(tc, op, &sym, &l, &r, at)?;
                 tc.operands.push((key(op), l, res.clone()));
                 return Ok(Ty::arrow(r, res));
             }
@@ -3355,8 +3478,33 @@ impl LowerCtx {
                 return Ok(Ty::Undetermined);
             }
             let mut tys = Vec::new();
-            for i in &items {
-                tys.push(self.tc_infer(tc, i, env)?);
+            let mut want = tc.wanted_value(sre).filter(|_| items.len() > 1);
+            for (k, i) in items.iter().enumerate() {
+                let part = match want.take() {
+                    Some(rest) if k + 1 == items.len() => Some(rest),
+                    Some(pair) if last_name(&pair) == Some("Pair") => match pair.spine().1[..] {
+                        [a, b] => {
+                            want = Some(b.clone());
+                            Some(a.clone())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                tys.push(match part {
+                    Some(ty) => {
+                        self.tc_check(tc, i, &ty, env)?;
+                        ty
+                    }
+                    None => {
+                        let ty = self.tc_infer(tc, i, env)?;
+                        if items.len() > 1 {
+                            tc.forced(i, ty)
+                        } else {
+                            ty
+                        }
+                    }
+                });
             }
             return Ok(tuple_ty(tys));
         }
@@ -3368,7 +3516,10 @@ impl LowerCtx {
             return Ok(self.snoc_list(tc, le, elem));
         }
         if let Some(le) = sre.child_rule("ListExpr") {
-            let elem = tc.fresh();
+            let elem = match tc.wanted_value(sre) {
+                Some(Ty::App(_, elem)) => *elem,
+                _ => tc.fresh(),
+            };
             for e in le.child_rules("Expr") {
                 self.tc_check(tc, e, &elem, env)?;
             }
@@ -3610,12 +3761,16 @@ impl LowerCtx {
         op: &str,
         l: &Ty,
         r: &Ty,
-        rn: &CstNode,
+        at: [Option<Place>; 2],
     ) -> Result<Ty, String> {
+        let rn = op_node;
+        // The operand that a section leaves out has no place.
+        let supply = |tc: &mut Tc, i: usize, expected: &Ty, actual: &Ty| match at[i] {
+            Some(at) => tc.supply_at(rn, at, expected, actual),
+            None => tc.unify_at(rn, expected, actual),
+        };
         let is_str_append = op == "++"
-            && (tc.s.apply(l) == string()
-                || tc.s.apply(r) == string()
-                || (tc.is_str_meta(l) && tc.is_str_meta(r)));
+            && (tc.is_string(l) || tc.is_string(r) || (tc.is_str_meta(l) && tc.is_str_meta(r)));
         if !is_str_append && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new()) {
             match resolved {
                 Resolved::Ctor { sym, .. } => {
@@ -3623,8 +3778,8 @@ impl LowerCtx {
                         let ty = self.inst_listy(tc, &sym, &f);
                         let (d1, c1) = tc.split_arrow(&ty);
                         let (d2, res) = tc.split_arrow(&c1);
-                        tc.unify_at(rn, &d1, l)?;
-                        tc.unify_at(rn, &d2, r)?;
+                        supply(tc, 0, &d1, l)?;
+                        supply(tc, 1, &d2, r)?;
                         return Ok(res);
                     }
                 }
@@ -3645,8 +3800,8 @@ impl LowerCtx {
                         }
                         let (d1, c1) = tc.split_arrow(&ty);
                         let (d2, res) = tc.split_arrow(&c1);
-                        tc.unify_at(rn, &d1, l)?;
-                        tc.unify_at(rn, &d2, r)?;
+                        supply(tc, 0, &d1, l)?;
+                        supply(tc, 1, &d2, r)?;
                         return Ok(res);
                     }
                 }
@@ -3694,8 +3849,8 @@ impl LowerCtx {
             });
             let (d1, c1) = tc.split_arrow(&ty);
             let (d2, res) = tc.split_arrow(&c1);
-            tc.unify_at(rn, &d1, l)?;
-            tc.unify_at(rn, &d2, r)?;
+            supply(tc, 0, &d1, l)?;
+            supply(tc, 1, &d2, r)?;
             return Ok(res);
         }
         match op {
@@ -3731,12 +3886,12 @@ impl LowerCtx {
             }
             "::" => {
                 let lst = tc.listy(l.clone());
-                tc.unify_at(rn, &lst, r)?;
+                supply(tc, 1, &lst, r)?;
                 Ok(lst)
             }
             "$" => {
                 let (d, c) = tc.split_arrow(l);
-                tc.unify_at(rn, &d, r)?;
+                supply(tc, 1, &d, r)?;
                 Ok(c)
             }
             _ => Ok(Ty::Undetermined),
@@ -3868,6 +4023,8 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         "not" => Ty::arrow(bool_ty(), bool_ty()),
         "+" | "-" | "*" | "/" | "div" | "mod" => Ty::arrows(vec![a.clone(), a.clone()], a),
         "abs" | "negate" | "id" => Ty::arrow(a.clone(), a),
+        "delay" => Ty::arrow(a.clone(), lazy(a)),
+        "force" => Ty::arrow(lazy(a.clone()), a),
         // A `String` or a `List`, which the lowering tells apart by the operand.
         "length" => Ty::arrow(a, Ty::con("Nat")),
         "strIndex" => Ty::arrows(vec![string(), int()], Ty::con("Char")),
