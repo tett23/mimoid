@@ -213,6 +213,13 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
                 func(accessor_name(&c.type_name, &name), 1, accessor_public);
             }
         }
+        if !c.fields.is_empty() {
+            func(
+                accessor_name(&c.type_name, COPY_NAME),
+                c.fields.len() + 1,
+                c.public,
+            );
+        }
     }
     drop(func);
     for c in ctor_decls(root).iter().filter(|c| !c.single) {
@@ -987,12 +994,19 @@ impl LowerCtx {
                     self.lower_extern_def(&d.key, &d.sym, ed)?;
                     self.lower_extern_defaults(ed, &d.sym)?;
                 }
-                DefKind::Accessor { .. } | DefKind::Tester { .. } => {}
+                DefKind::Accessor { .. } | DefKind::Tester { .. } | DefKind::Copy { .. } => {}
             }
         }
         for d in top_defs(root, &module) {
-            if matches!(d.kind, DefKind::Accessor { .. }) {
-                self.lower_def(&d, &d.sym)?;
+            match d.kind {
+                DefKind::Accessor { .. } => self.lower_def(&d, &d.sym)?,
+                DefKind::Copy { fields, .. } => {
+                    self.lower_def(&d, &d.sym)?;
+                    for p in 1..=fields {
+                        self.lower_def(&d, &default_symbol(&d.sym, p))?;
+                    }
+                }
+                _ => {}
             }
         }
         for c in ctor_decls(root) {
@@ -1125,6 +1139,39 @@ impl LowerCtx {
                     Some(FrontendExpr::BoolLit(false)),
                 );
                 self.funcs.push(simple_fn(sym, true, vec![x], body));
+                Ok(())
+            }
+            DefKind::Copy { ctor, .. } => {
+                let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
+                    return Ok(());
+                };
+                let x = self.fresh.fresh("_this");
+                let fields: Vec<String> = (0..arity)
+                    .map(|i| self.fresh.fresh(&format!("_f{i}")))
+                    .collect();
+                let mut params = vec![x.clone()];
+                if sym == d.sym {
+                    params.extend(fields.iter().cloned());
+                    let body = make_con(tag, csym, fields.iter().map(var).collect());
+                    self.funcs.push(simple_fn(sym, true, params, body));
+                    return Ok(());
+                }
+                // The default of parameter `p`, field `p - 1`, gets the parameters before it.
+                let Some(p) = (1..=arity).find(|p| default_symbol(&d.sym, *p) == sym) else {
+                    return Ok(());
+                };
+                params.extend((1..p).map(|i| self.fresh.fresh(&format!("_p{i}"))));
+                let body = case_expr(
+                    var(&x),
+                    vec![FrontendAlt {
+                        tag,
+                        ctor_name: csym,
+                        body: var(&fields[p - 1]),
+                        bindings: fields,
+                    }],
+                    None,
+                );
+                self.funcs.push(simple_fn(sym, true, params, body));
                 Ok(())
             }
         }
@@ -2244,6 +2291,17 @@ impl LowerCtx {
                     vec![var(cell), rhs.expr],
                 )));
             }
+            if indexers.is_empty()
+                && let Some(ic) = atom.child_rule("IdCon")
+                && let Some(Plan::Deref) = self.plans.get(&typeck::key(ic))
+                && let Some(Binding::Val { var: cell, .. }) = env.get(ic.collect_text().trim())
+            {
+                // `x := v` of a parameter of the type `local-var` (ADR 0316).
+                return Ok(TypedExpr::scalar(prim(
+                    PrimOp::RefSet,
+                    vec![var(cell), rhs.expr],
+                )));
+            }
             if indexers.is_empty() {
                 // `r := v` of a reference value (`set`, ADR 0058).
                 let r = self.lower_atom(atom, env, scope)?;
@@ -2349,7 +2407,9 @@ impl LowerCtx {
         let (lead, steps) = group_suffixes(&suffixes);
         let ic = atom.child_rule("IdCon");
         let first_applier = steps.first().is_some_and(|s| s.node.kind == "Applier");
-        let direct_call = ic.is_some() && (!lead.is_empty() || first_applier);
+        let copy = |s: &CstNode| matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. }));
+        let direct_call =
+            ic.is_some() && (!lead.is_empty() || first_applier && !copy(steps[0].node));
         let skip = usize::from(direct_call && lead.is_empty());
         let mut cur = if direct_call && let Some(ic) = ic {
             let raw = ic.collect_text().trim().to_owned();
@@ -2405,6 +2465,12 @@ impl LowerCtx {
                 "Applier" => {
                     let mut args = self.extract_applier_args(s, env, scope)?;
                     args.extend(self.lower_trailing(&st.trailing, env, scope)?);
+                    // `s(k = 3)`: the copy of a structure (ADR 0316).
+                    if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
+                        args.insert(0, cur);
+                        cur = self.lower_koka_call(s, COPY_NAME, args, env)?;
+                        continue;
+                    }
                     cur = TypedExpr::scalar(call_clo(
                         cur.expr,
                         args.into_iter().map(|a| a.expr).collect(),
@@ -3892,6 +3958,10 @@ pub(crate) enum DefKind<'a> {
     Accessor { ctor: String, field: usize },
     /// Auto-generated predicate `is-<ctor>` of constructor `ctor` (ADR 0078).
     Tester { ctor: String },
+    /// The function `<type>/@copy` of the only constructor `ctor` of a type, which `s(k = 3)`
+    /// calls: the value, then every field, which defaults to the field of the value (Koka
+    /// `synCopyCon`, ADR 0316).
+    Copy { ctor: String, fields: usize },
 }
 
 /// A top-level function, `val`, `extern` or field accessor of a file.
@@ -3976,6 +4046,16 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
                 );
             }
         }
+        if !c.fields.is_empty() {
+            push(
+                accessor_name(&c.type_name, COPY_NAME),
+                DefKind::Copy {
+                    ctor: c.name.clone(),
+                    fields: c.fields.len(),
+                },
+                String::new(),
+            );
+        }
     }
     drop(push);
     for c in ctor_decls(root).iter().filter(|c| !c.single) {
@@ -3995,6 +4075,9 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
     }
     out
 }
+
+/// The name of the copy function of a type, without the type (ADR 0316).
+pub(crate) const COPY_NAME: &str = "@copy";
 
 /// Auto-generated predicate name `is-<to_var_name(ctor)>` (Koka `synTester`, ADR 0078).
 fn tester_name(ctor_name: &str) -> String {
@@ -4236,6 +4319,11 @@ pub fn compile_library(
                         .and_then(|et| et.child_rule("DeclParams"))
                         .map_or(0, |dp| dp.child_rules("DeclParam").len());
                     for p in 0..n {
+                        index.insert(default_symbol(&d.sym, p), (mi, di));
+                    }
+                }
+                DefKind::Copy { fields, .. } => {
+                    for p in 1..=fields {
                         index.insert(default_symbol(&d.sym, p), (mi, di));
                     }
                 }
@@ -4528,7 +4616,7 @@ pub(crate) fn val_is_pure(vd: &CstNode, defs: &[TopDef<'_>], seen: &mut BTreeSet
                     })
                 })),
                 DefKind::Val(v) => !seen.insert(d.sym.clone()) || val_is_pure(v, defs, seen),
-                DefKind::Accessor { .. } | DefKind::Tester { .. } => true,
+                DefKind::Accessor { .. } | DefKind::Tester { .. } | DefKind::Copy { .. } => true,
             })
     })
 }
