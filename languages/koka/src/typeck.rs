@@ -104,6 +104,8 @@ pub(crate) enum Plan {
     Apply { name: String, args: Vec<Arg> },
     /// `!r` of a reference or a local variable: read it (ADR 0058).
     Deref,
+    /// A call of the function that the `val` with this symbol has.
+    CallValue(String),
     /// A builtin operator on operands of this type: `int`, `float64`, `bool`, `char`, `string`
     /// or `ssize_t`. Any other type at the end of the check, and an operator without a plan,
     /// is an error (ADR 0225, ADR 0309).
@@ -2062,6 +2064,10 @@ impl<'a> Checker<'a> {
             }
             Found::Other => Ty::Undetermined,
             Found::Funcs(cands) => {
+                if let Some((sym, t)) = self.function_in_val(&cands) {
+                    self.plans.insert(key(node), Plan::CallValue(sym));
+                    return self.call_type(node, &t, &args);
+                }
                 if raw == "try" && args.len() == 2 {
                     let quiet = std::mem::replace(&mut self.quiet, true);
                     let saved_s = self.s.clone();
@@ -2090,6 +2096,24 @@ impl<'a> Checker<'a> {
                 self.select_call((node, raw), &cands, &args, expected, env, pending)
             }
         }
+    }
+
+    /// The `val` that a call of `cands` calls, with its type: that of the module before an
+    /// imported one, when no function is as near.
+    fn function_in_val(&mut self, cands: &[Cand]) -> Option<(String, Ty)> {
+        let local = cands.iter().any(|c| c.local);
+        let mut near = cands.iter().filter(|c| c.local == local);
+        let (c, None) = (near.next()?, near.next()) else {
+            return None;
+        };
+        if !c.is_val {
+            return None;
+        }
+        let t = match &c.ty {
+            Some(t) => instantiate(t, &mut self.s),
+            None => return Some((c.sym.clone(), Ty::Undetermined)),
+        };
+        Some((c.sym.clone(), split_fun(&t).map_or(t, |(_, value)| value)))
     }
 
     /// A call of a value of type `t`, whose arguments are those of `t` in their order.
