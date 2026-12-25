@@ -16,10 +16,7 @@ base/Data/String.idr
 base/Data/Vect.idr
 base/Data/Vect/Quantifiers.idr
 base/Data/Vect/Views.idr
-base/Deriving/Common.idr
 base/Deriving/Foldable.idr
 base/Deriving/Functor.idr
-base/Deriving/Show.idr
 base/Deriving/Traversable.idr
-base/Language/Reflection.idr
 base/Syntax/PreorderReasoning/Generic.idr

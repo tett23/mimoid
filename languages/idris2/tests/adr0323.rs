@@ -5,9 +5,9 @@ use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_idris2::lower::FRONTEND;
 use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::{
-    assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
+    assert_e2e_stops_after, assert_e2e_wasm_and_native, assert_e2e_without_and_with_optimization,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn compile(src: &str) -> Vec<FrontendCoreModule> {
     compile_program(&FRONTEND, &[(Path::new("Main.idr"), src)]).expect("compile")
@@ -1425,5 +1425,125 @@ fn adr0323_i4_a_value_that_nothing_decides_is_an_error() {
             compile_program(&FRONTEND, &[(Path::new("Main.idr"), &src)]).expect_err("an error");
         let want = format!("{at}: cannot determine the value of `{form}`");
         assert!(error.contains(&want), "{src}\n{error}");
+    }
+}
+
+/// The sources of `Language.Reflection.TT` and `TTImp`, whose constructors a quotation uses.
+fn reflection() -> Option<[(PathBuf, String); 2]> {
+    let dir = std::env::var_os("IDRIS2_LIBS_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join(".std-libs"),
+        PathBuf::from,
+    );
+    let read = |name: &str| {
+        let path = dir.join("base/Language/Reflection").join(name);
+        // Git on Windows may write CRLF.
+        let src = std::fs::read_to_string(&path).ok()?.replace("\r\n", "\n");
+        Some((path, src))
+    };
+    let files = read("TT.idr").zip(read("TTImp.idr"));
+    assert!(
+        files.is_some() || std::env::var_os("CI").is_none(),
+        "no standard library of Idris 2: run `sh scripts/fetch-lang-libs.sh idris2-std`"
+    );
+    files.map(|(a, b)| [a, b])
+}
+
+/// Runs `main` with the modules of reflection. `printer` tells whether it needs the module that
+/// writes every part of a term with its place in the source.
+fn assert_quotes(main: &str, printer: bool, expected: &str) {
+    let Some(files) = reflection() else {
+        return;
+    };
+    let text = |s: &str| s.replace("\r\n", "\n");
+    let main = text(main);
+    let print = text(include_str!("quotations/Printer.idr"));
+    let mut inputs = vec![(Path::new("Main.idr"), main.as_str())];
+    if printer {
+        inputs.push((Path::new("Printer.idr"), print.as_str()));
+    }
+    inputs.extend(files.iter().map(|(p, s)| (p.as_path(), s.as_str())));
+    let modules = compile_program(&FRONTEND, &inputs).expect("compile");
+    assert_e2e_wasm_and_native(&modules, &text(expected));
+}
+
+#[test]
+fn adr0323_i5_quoted_expressions_are_those_of_idris() {
+    assert_quotes(
+        include_str!("quotations/Expressions.idr"),
+        true,
+        include_str!("quotations/Expressions.expected"),
+    );
+}
+
+#[test]
+fn adr0323_i5_quoted_declarations_are_those_of_idris() {
+    assert_quotes(
+        include_str!("quotations/Declarations.idr"),
+        true,
+        include_str!("quotations/Declarations.expected"),
+    );
+}
+
+#[test]
+fn adr0323_i5_unquoted_values_take_their_places() {
+    assert_quotes(
+        r#"module Main
+
+import Language.Reflection.TT
+import Language.Reflection.TTImp
+
+data Own = Just Int | Nothing | UN | MkFC Int
+
+name : TTImp -> String
+name (ILam _ _ _ (Just (UN (Basic x))) _ (IVar _ (UN (Basic y)))) = x ++ y
+name (IPi _ _ _ Nothing _ _) = "pi"
+name (Implicit _ True) = "_"
+name _ = "other"
+
+twice : TTImp -> TTImp
+twice x = `(g ~x ~x)
+
+size : TTImp -> Int
+size (IVar _ _) = 1
+size (IApp _ a b) = size a + size b
+size _ = 100
+
+app : List TTImp -> TTImp
+app [] = `(nil)
+app (x :: xs) = `(cons ~x ~(app xs))
+
+main : IO ()
+main = do
+  putStrLn (name `(\x => y))
+  putStrLn (name `(a -> b))
+  putStrLn (name `(_))
+  printLn (size (twice (twice `(x))))
+  printLn (size (app [`(a), `(b), `(1)]))
+  printLn `{foo}
+  putStrLn "\{show `{(+)}}!"
+"#,
+        false,
+        "xy\npi\n_\n7\n107\nfoo\n+!\n",
+    );
+}
+
+#[test]
+fn adr0323_i5_a_form_that_cannot_be_quoted_is_an_error_at_its_place() {
+    for (quotation, place, form) in [
+        (r#"`(f "a\{x}")"#, "4:9", "StrLit"),
+        ("`(f (M.do { x }))", "4:10", "DoBlock"),
+        ("`(g (* a + b))", "4:10", "BracketedExpr"),
+        (
+            "`[ f : Int; f x with (x) { f x | y = 1 } ]",
+            "4:21",
+            "ParseRHS",
+        ),
+        ("`[ interface A where { x : Int } ]", "4:8", "IfaceDecl"),
+    ] {
+        let src = format!("module Main\n\nmain : IO ()\nq = {quotation}\n");
+        let error = compile_program(&FRONTEND, &[(Path::new("Main.idr"), src.as_str())])
+            .expect_err("a form that cannot be quoted");
+        let expected = format!("Main.idr:{place}: unsupported expression `{form} in a quotation`");
+        assert_eq!(error, expected, "{quotation}");
     }
 }

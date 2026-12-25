@@ -1,12 +1,18 @@
 //! Rewrites the forms that Idris 2 defines by other forms, before the types are checked
 //! (ADR 0323, section 1). The rules are those of `Idris.Desugar` of the compiler.
 
-use super::{OpTree, split_op_expr_base, split_prefix, tables};
+use super::{OpTree, parse, quote, split_op_expr_base, split_prefix, tables};
 use mimoid_lang_common::peghs::{CstNode, Span};
 
-/// The source with the rewritten forms. `end` is an offset after the source.
-pub(super) fn desugar(root: CstNode, end: usize, fixities: &tables::FixityMap) -> CstNode {
+/// The source of the module `module` with the rewritten forms. `end` is an offset after the source.
+pub(super) fn desugar(
+    root: CstNode,
+    module: &str,
+    end: usize,
+    fixities: &tables::FixityMap,
+) -> CstNode {
     let mut rewriter = Rewriter {
+        module,
         fixities,
         next: end,
         names: 0,
@@ -21,6 +27,7 @@ pub(super) fn desugar(root: CstNode, end: usize, fixities: &tables::FixityMap) -
 type Bang = (String, CstNode);
 
 struct Rewriter<'a> {
+    module: &'a str,
     fixities: &'a tables::FixityMap,
     /// The offset of the next node. The checker tells nodes apart by their offsets.
     next: usize,
@@ -569,7 +576,61 @@ impl Rewriter<'_> {
         self.simple(lam)
     }
 
+    /// The value of the quotation `n` (ADR 0323, section 5).
+    fn quotation(&mut self, n: &CstNode) -> Option<CstNode> {
+        let quotation = match quote::quotation(n, self.module, self.fixities)? {
+            Ok(q) => q,
+            Err(form) => return Some(self.not_quoted(&form)),
+        };
+        let values: Vec<(String, CstNode)> = quotation
+            .unquoted
+            .into_iter()
+            .map(|e| (self.fresh_name("unquoted"), self.node(e)))
+            .collect();
+        let Some(mut te) = parse(&format!("quotation = {}\n", quotation.text))
+            .ok()
+            .and_then(|root| root.find_first("ParseRHS")?.child_rule("TypeExpr").cloned())
+        else {
+            return Some(self.not_quoted(&quote::Refused::of(n)));
+        };
+        self.place(&mut te, &values);
+        Some(self.paren(te))
+    }
+
+    /// An expression that is reported as unsupported in the place of `form`.
+    fn not_quoted(&mut self, form: &quote::Refused) -> CstNode {
+        self.at = form.span;
+        let mut form = self.rule(&format!("{} in a quotation", form.kind), Vec::new());
+        form.span.start.offset = self.at.start.offset;
+        self.wrap(&["SimpleExpr", "SimplerExpr"], form)
+    }
+
+    /// Moves the parsed `n` to the current place, with the names and the values of `values` for
+    /// those of [`quote::unquoted`].
+    fn place(&mut self, n: &mut CstNode, values: &[(String, CstNode)]) {
+        n.span = self.at;
+        n.span.start.offset = self.next;
+        n.span.end.offset = self.next;
+        self.next += 1;
+        if n.is_token {
+            if let Some(i) = quote::unquoted_name(&n.text) {
+                values[i].0.clone_into(&mut n.text);
+            }
+        } else if n.kind == "SimplerExpr"
+            && let Some(i) = quote::unquoted_value(&n.collect_text())
+        {
+            *n = values[i].1.clone();
+        } else {
+            for c in &mut n.children {
+                self.place(c, values);
+            }
+        }
+    }
+
     fn simpler_expr(&mut self, mut n: CstNode) -> CstNode {
+        if let Some(value) = self.quotation(&n) {
+            return self.inside(n, value);
+        }
         if n.has_token("!")
             && let Some(se) = n.child_rule("SimpleExpr").cloned()
         {

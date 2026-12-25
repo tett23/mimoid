@@ -4778,6 +4778,7 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             Ty::arrow(a.clone(), Ty::app(f, a))
         }
         "not" => Ty::arrow(bool_ty(), bool_ty()),
+        "showParens" => Ty::arrows(vec![bool_ty(), string()], string()),
         "+" | "-" | "*" | "/" | "div" | "mod" => Ty::arrows(vec![a.clone(), a.clone()], a),
         "abs" | "negate" | "id" => Ty::arrow(a.clone(), a),
         "delay" => Ty::arrow(a.clone(), lazy(a)),

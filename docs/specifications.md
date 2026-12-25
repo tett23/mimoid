@@ -2356,7 +2356,7 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 
 下ろしかたの無い式、演算子、パターンは、使わない関数の中でも、標準ライブラリの名前空間のモジュールの中でも、コンパイルの誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
 文面は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` である。
-今は下ろせない主な形は、`[> …]`、穴 `?h`、引用である。
+今は下ろせない主な形は、`[> …]` と穴 `?h` である。
 型だけを書く式は、実行時の値を持たないので、`()` と同じ値にする。
 
 次の形は、型の検査の前に、Idris 2 と同じ規則で、ほかの式に書き換える（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
@@ -2409,7 +2409,32 @@ Idris 2 の整数の値は、検査で決まった型で形が決まる（[ADR 0
 暗黙の引数は、実行のときの値を持たないので、`_` と `%search` の値に選ばない。
 多重度 `0` の明示のフィールドを持つ `record` の構築子は、その引数を受け取り、値には入れない。
 
-下ろせない形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 25 はコンパイルできない。
+引用は、書いた式や宣言を、`Language.Reflection.TTImp` と `Language.Reflection.TT` の構築子で作った値にする。
+値を作るには、この二つのモジュールのソースを、入力に加える。
+
+| 形 | 値の型 |
+| --- | --- |
+| `` `(e) `` | `TTImp` |
+| `` `{n} `` | `Name` |
+| `` `[ds] `` | `List Decl` |
+
+- 値は、位置の `FC` を含めて、Idris 2 0.8.0 と同じである。
+- 式は、`if` を `case` に、`do` を `>>=` と `>>` に、演算子を関数の適用に書き換えた後の形になる。
+- パターンの変数と、宣言の型の自由な小文字の名前は、`IBindVar` になる。
+- `~e` は、`e` の値をその場所に入れる。
+- 宣言は、型の宣言、`with` の無い節、`data` を引用できる。
+
+次の形が引用の中にあれば、その位置で `` unsupported expression `<規則の名前> in a quotation` `` の誤りにする。
+
+- `with` の節と、`data` のほかの種類の宣言
+- 引用、`!e`、`[> …]`、補間のある文字列、`"""` の文字列
+- `N.do` と `N.[| … |]`
+- `(* a + b)` のように、演算子の結ぶ範囲が節の外へ出るもの
+
+`Name` の `show` は、名前空間の無い名前で動く。
+名前空間のある名前と `TTImp` の `show` は、実装の無い標準の名前（`reverse` など）を呼ぶ所で止まる。
+
+下ろせない形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 22 はコンパイルできない。
 その名簿は `languages/idris2/tests/unsupported-std-files.txt` にあり、コンパイルできないファイルの集まりが名簿と等しいことと、失敗の文面が下ろしかたの無い形の誤りだけであることを、試験が確かめる（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
 試験は、`sh scripts/fetch-lang-libs.sh idris2-std` が `languages/idris2/.std-libs` に取得したソースを読み、CI では、ソースが無ければ不合格になる。
 実装の無い標準の名前（`reverse`、`sum`、`either`、`prim__` で始まる名前、`Text.Parser` の `Grammar` のほかの `<|>` など）は、コンパイルを通し、呼んだ所で `` <モジュール>: <行>:<列>: unresolved name `<名前>` `` を標準出力に出して失敗 `14` で止まる。
