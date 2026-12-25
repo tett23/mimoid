@@ -98,7 +98,7 @@ impl Program {
                     index: *index,
                 },
             },
-            Dict::Symbol(_) => d.clone(),
+            Dict::Symbol(_) | Dict::Natural(_) => d.clone(),
         }
     }
 }
