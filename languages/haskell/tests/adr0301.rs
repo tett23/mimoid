@@ -24,6 +24,7 @@ const EXCEPTIONS: &str = include_str!("adr0301/exceptions.hs");
 const TYPES: &str = include_str!("adr0301/types.hs");
 const CELLS: &str = include_str!("adr0301/cells.hs");
 const CYCLES: &str = include_str!("adr0301/cycles.hs");
+const REFS: &str = include_str!("adr0301/refs.hs");
 const CLOSURES: &str = include_str!("adr0301/clo.hs");
 const STATE: &str = include_str!("adr0301/st.hs");
 const TAIL: &str = include_str!("adr0301/tail.hs");
@@ -204,18 +205,24 @@ fn adr0301_i1_frames_keep_every_value_type() {
 #[test]
 fn adr0301_i1_i4_local_cells_and_cycles() {
     assert_prints(CELLS, "240000\n(409,522)\n");
-    // The cycle collection starts every 1,000 cells, and checks the counts (ADR 0209).
-    let module = program(CYCLES);
+    // The cycle collection starts every 1,000 cells, and checks the counts (ADR 0209). It must
+    // keep what only a frame on the heap refers to.
     let script = "e.mimoid_entry(); e.__mimoid_collect_cycles(); say(e.__mimoid_heap_in_use());";
-    let output = |mut options: CompileOptions, big: bool| {
-        options.cycle_settings.min_made = 1000;
-        options.cycle_settings.check = true;
-        run(&emit(&module, &options), big, script)
-    };
-    let want = output(host(), true);
-    assert!(want.starts_with("135000\n1849760\n22197\n"), "{want}");
-    for options in [heap(), heap_at(1)] {
-        assert_eq!(output(options, false), want);
+    for (src, printed) in [
+        (CYCLES, "135000\n1849760\n22197\n"),
+        (REFS, "29400\n135000\n"),
+    ] {
+        let module = program(src);
+        let output = |mut options: CompileOptions, big: bool| {
+            options.cycle_settings.min_made = 1000;
+            options.cycle_settings.check = true;
+            run(&emit(&module, &options), big, script)
+        };
+        let want = output(host(), true);
+        assert!(want.starts_with(printed), "{want}");
+        for options in [heap(), heap_at(1)] {
+            assert_eq!(output(options, false), want);
+        }
     }
 }
 

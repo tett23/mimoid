@@ -252,16 +252,18 @@ shard_script="$repo_root/languages/haskell/e2e-shard.sh"
     "$repo_root"/languages/haskell/tests/*.rs
 } | LC_ALL=C sort > "$tmp/e2e-all"
 [ -s "$tmp/e2e-all" ] || { printf 'FAIL haskell-e2e shards: no tests found\n' >&2; exit 1; }
-: > "$tmp/e2e-selected"
-i=0
-while [ "$i" -lt 16 ]; do
-  sh "$shard_script" "$i" 16 < "$tmp/e2e-all" > "$tmp/e2e-$i"
-  [ -s "$tmp/e2e-$i" ] || { printf 'FAIL haskell-e2e shards: shard %s is empty\n' "$i" >&2; exit 1; }
-  cat "$tmp/e2e-$i" >> "$tmp/e2e-selected"
-  i=$((i + 1))
+for count in 18 22; do
+  : > "$tmp/e2e-selected"
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    sh "$shard_script" "$i" "$count" < "$tmp/e2e-all" > "$tmp/e2e-$i"
+    [ -s "$tmp/e2e-$i" ] || { printf 'FAIL haskell-e2e shards: shard %s of %s is empty\n' "$i" "$count" >&2; exit 1; }
+    cat "$tmp/e2e-$i" >> "$tmp/e2e-selected"
+    i=$((i + 1))
+  done
+  LC_ALL=C sort "$tmp/e2e-selected" > "$tmp/e2e-sorted"
+  assert_eq "haskell-e2e shards: each test is in exactly one of $count shards" "$(cat "$tmp/e2e-all")" "$(cat "$tmp/e2e-sorted")"
 done
-LC_ALL=C sort "$tmp/e2e-selected" > "$tmp/e2e-sorted"
-assert_eq "haskell-e2e shards: each test is in exactly one shard" "$(cat "$tmp/e2e-all")" "$(cat "$tmp/e2e-sorted")"
 slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
 assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
 

@@ -474,7 +474,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        # Ubuntu runners are slower here, and there are more of them, so the tests are split finer.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
+        exclude:
+          - { os: macos-15, shard: 18 }
+          - { os: macos-15, shard: 19 }
+          - { os: macos-15, shard: 20 }
+          - { os: macos-15, shard: 21 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -530,7 +536,7 @@ jobs:
                 | sed -n 's/: test$//p'
             )
           done
-          selected=$(printf '%s\n' "${items[@]}" | sh languages/haskell/e2e-shard.sh "${{ matrix.shard }}" 16)
+          selected=$(printf '%s\n' "${items[@]}" | sh languages/haskell/e2e-shard.sh "${{ matrix.shard }}" "${{ matrix.os == 'macos-15' && 18 || 22 }}")
           if [ -z "$selected" ]; then
             echo "error: empty haskell-e2e shard ${{ matrix.shard }}" >&2
             exit 1

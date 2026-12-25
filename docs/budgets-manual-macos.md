@@ -1,6 +1,6 @@
 # 手で計る macOS の予算
 
-命令数を Apple Silicon の macOS で数える予算である。GitHub Actions の macOS は仮想マシンで、命令数を数えられないため、CI では計らない。割り当てと解放の実装や、クロージャを通る末尾呼び出しの変換を変えたときに、実機で表の「計測のコマンド」を動かし、値を上限と比べて `docs/benchmarks/` に記録する。
+命令数を Apple Silicon の macOS で数える予算である。GitHub Actions の macOS は仮想マシンで、命令数を数えられないため、CI では計らない。割り当てと解放の実装、クロージャを通る末尾呼び出しの変換、Haskell の長い文字列の下ろしかたのどれかを変えたときに、実機で表の「計測のコマンド」を動かし、値を上限と比べて `docs/benchmarks/` に記録する。
 
 命令数を数えられない機械では、計測のコマンドが失敗する。計れないことを、予算を満たしたとは数えない。
 
@@ -20,3 +20,4 @@
 | 300 回の `maybe` のループの命令数 | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/short-loops.hs` を動かす Node.js の命令数の比（倍） | <= | 1.10 | `bin/adr0237-ratio short-loops` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
 | ループでない `maybe` の Wasm の大きさ | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/maybe.hs` の Wasm の大きさの比（倍） | <= | 1.01 | `bin/adr0237-ratio size` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
 | ループでない `maybe` のコンパイルの命令数 | クロージャを通る末尾呼び出しの変換を入れる直前の版に対する、`benchmarks/closure-cycles/maybe.hs` を Wasm にするコンパイルの命令数の比（倍） | <= | 1.15 | `bin/adr0237-ratio compile` | [ADR 0264 A3](adr/0264-stop-allocating-trampoline-cells.md) |
+| aarch64 macOS の Haskell の長い文字列を読む命令数 | 4000 字のリテラルを読む命令数の、入れ子の `Cons` の形に対する比（倍、5 回の最小値） | <= | 10 | `bin/haskell-string-cost` | [ADR 0219 A5](adr/0219-compile-long-haskell-literals.md) |

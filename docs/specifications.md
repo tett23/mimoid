@@ -1011,7 +1011,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.Array.Base`、`Data.Array.IArray`、`Data.Array.Unboxed`、`Data.Array.MArray`、`Data.Array.ST`、`Data.Array.IO`、`Data.Array.Unsafe`、`Data.Array.MArray.Safe`、`Data.Array.ST.Safe`、`Data.Array.IO.Safe`、`GHC.IOArray` | 上と同じ二つのソースから、`scripts/import-array.sh` が作る（[ADR 0205](adr/0205-add-haskell-arrays.md)）。`UArray`、`STUArray`、`IOUArray` の要素の型は、`Bool`、`Char`、`Int`、`Word`、`Float`、`Double`、`Int8` から `Int64`、`Word8` から `Word64` の 14 個で、ほかの型はインスタンスが無い誤りになる。要素は、配列を作るときに求める。`UArray` の `Read` のインスタンス、`Ptr`、`FunPtr`、`StablePtr` の要素、`hGetArray`、`hPutArray`、遅延の `ST` のインスタンス、`Data.Array.Storable` は無い。`unsafeAt`、`unsafeRead`、`unsafeWrite` に範囲の外の位置を渡すと、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。`unsafeFreeze` と `unsafeThaw` は、GHC と違って、いつも配列を写す。`runSTArray` と `runSTUArray` は写さない。 |
 | `Numeric.Natural`、`GHC.Num.Integer` | `Natural` の扱いは、この表の前に書いた。`GHC.Num.Integer` は、`Integer` と、2 を底とする対数を切り捨てる `integerLog2 :: Integer -> Word` だけを公開する。`integerLog2` は `0` 以下の値で `0` を返す。 |
 | `Data.Word`、`Data.Int`、`GHC.Word`、`GHC.Int` | `Word8`、`Word16`、`Word32`、`Word64`、`Word`、`Int8`、`Int16`、`Int32`、`Int64` は独立した型で、GHC と同じく型の幅で折り返す。扱いは、この表の前に書いた。 |
-| `Data.List.NonEmpty`、`Data.Foldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Read`、`MonadFix`、`MonadZip`、`Eq1` などのインスタンスはまだ無い。`Foldable1` のインスタンスは、`NonEmpty`、2 個の組、`Identity`、`Down`、`Dual`、`Sum`、`Product`、`First`、`Last` にある。ほかの型のものと `Data.Bifoldable1` はまだ無い。 |
+| `Data.List.NonEmpty`、`Data.Foldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Read`、`MonadFix`、`MonadZip`、`Eq1` などのインスタンスはまだ無い。`Foldable1` のインスタンスは、`NonEmpty`、2 個の組、`Identity`、`Down`、`Dual`、`Sum`、`Product`、`First`、`Last` にある。ほかの型のものと `Data.Bifoldable1` はまだ無い。`NonEmpty` を返す `initsNE` と `tailsNE` は、`Data.Text`、`Data.Text.Lazy`、`Data.ByteString`、`Data.ByteString.Lazy` と、後の二つの `Char8` のモジュールにある。`Data.Graph` の `SCC` は、`NonEmpty` の代わりにリストを持つ。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`System.Environment` が要る `getSearchPath` は、まだ無い（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。`GHC.Exts` の演算の一覧は、この表の後に書く。 |
@@ -1414,6 +1414,9 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 このとき、構築子の値を作るか読む呼び出し元は、セルを作らず、フィールドの値をそのまま使い、照合で値を求めない。
 
 `newtype` の構築子は、実行時の表現を持たない（[ADR 0186](adr/0186-erase-haskell-newtype-constructors.md)）。標準ライブラリの `newtype` も同じである。
+そのため、`newtype` の宣言は、フィールドがちょうど一つの構築子を、ちょうど一つ持たなければならない。
+その構築子は、自分の型変数、制約、フィールドの `!` と `~` を持てない。
+反する宣言は、`1:13: the constructor 'N' of a newtype must have exactly one field, but it has 0` のような、位置の付いたエラーになる。
 
 - `N x` の表現は `x` の表現と同じで、構築子の適用は引数の値を求めない。関数として使う `N` は、恒等の関数である。
 - `N p` の照合は、同じ値と `p` の照合である。`N _` と `N x` は値を求めない。
@@ -1467,6 +1470,14 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 標準のライブラリだけが使え、利用者のファイルでは注釈として読み飛ばす。
 
 文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `OverloadedStrings` を有効にしたモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
+文字列のリテラルと、型が `String` に決まる文字列のパターンの長さには、上限が無い。
+2048 字までの文字列は入れ子の `Cons` に、それより長い文字列はバイト列の定数にする。
+バイト列は UTF-8 で、サロゲートを含む文字列だけは、1 文字の番号を 7 ビットずつの 3 バイトにする。
+実行時には、`Mimoid.Literal` の `unpackLit` か `unpackLitWide` が、64 バイトまでの塊ごとに、読まれた所までを文字のリストに戻す。
+2048 字を超えるパターンは、`eqLit` が値と先頭から比べ、最初の違いで止まる。
+2048 字を超える文字列のあるモジュールは、`import` に書かなくても `Mimoid.Literal` に依存し、その名前は見えない。`Mimoid.Literal` には、2048 字を超える文字列を書かない（[ADR 0219](adr/0219-compile-long-haskell-literals.md)）。
+128 要素を超えるリストの式は、128 要素ずつの塊に分け、後ろの塊から順に遅延した束縛にする。
+中間表現の深さの上限のため、およそ 48 万個（計算）を超える要素のリストの式は、コンパイルの誤りになる（[ADR 0219](adr/0219-compile-long-haskell-literals.md)）。
 同じく `OverloadedStrings` を有効にしたモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
 値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。

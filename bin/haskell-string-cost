@@ -1,0 +1,82 @@
+#!/bin/sh
+# Print how many times the instructions of a nested `Cons` string the program needs to read a
+# 4000-character Haskell string literal (ADR 0219 A5). Runs on Apple Silicon only.
+#   usage: haskell-string-cost [--table] [<mimoid-hs>]
+#
+# `long` reads one literal of 4000 characters, which is a constant that the program unpacks.
+# `nested` reads two literals of 2000 characters, which are written as nested `Cons`. `none`
+# reads none, and its instructions are taken out of both. Each value is the fewest instructions
+# of five runs. --table prints the instructions per character.
+set -eu
+
+table=
+if [ "${1:-}" = --table ]; then
+  table=1
+  shift
+fi
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+if [ $# -gt 0 ]; then
+  compiler=$1
+else
+  cargo build --quiet --release --locked --manifest-path "$repo_root/languages/haskell/Cargo.toml" >&2
+  compiler=${CARGO_TARGET_DIR:-$repo_root/languages/haskell/target}/release/mimoid-hs
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+chars=4000
+rounds=1600
+
+letters() {
+  awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "%c", 97 + i % 26 }'
+}
+
+# The string depends on the argument, so that each round makes it again.
+program() {
+  cat <<END
+module Main where
+
+size :: Int -> Int
+size k = $1
+
+go :: Int -> Int -> Int
+go 0 acc = acc
+go k acc = let acc' = acc + size k in acc' \`seq\` go (k - 1) acc'
+
+main :: IO ()
+main = print (go $rounds 0)
+END
+}
+
+half=$(letters $((chars / 2)))
+program "if k < 0 then 0 else $chars" >"$tmp/none.hs"
+program "length (if k < 0 then [] else \"$half$half\")" >"$tmp/long.hs"
+program "length (if k < 0 then [] else \"$half\") + length (if k < 1 then [] else \"$half\")" \
+  >"$tmp/nested.hs"
+
+# Compile the program $1 and print its instructions.
+count() {
+  "$compiler" "$tmp/$1.hs" --emit exe --target aarch64-apple-darwin -o "$tmp/$1" >&2
+  for _ in 1 2 3 4 5; do
+    /usr/bin/time -l "$tmp/$1" >"$tmp/out" 2>"$tmp/time"
+    if [ "$(cat "$tmp/out")" != $((chars * rounds)) ]; then
+      echo "haskell-string-cost: $1 printed $(cat "$tmp/out")" >&2
+      exit 1
+    fi
+    awk '/instructions retired/ { print $1 }' "$tmp/time"
+  done | sort -n | awk 'NR == 1 { print } END { if (NR != 5) exit 1 }'
+}
+
+none=$(count none)
+long=$(count long)
+nested=$(count nested)
+awk -v none="$none" -v long="$long" -v nested="$nested" -v n=$((chars * rounds)) -v table="$table" '
+  BEGIN {
+    if (none == 0 || nested <= none) {
+      print "haskell-string-cost: not measured: this machine does not count instructions" > "/dev/stderr"
+      exit 1
+    }
+    if (table) printf "nested %.0f\nlong %.0f\n", (nested - none) / n, (long - none) / n
+    else printf "%.2f\n", (long - none) / (nested - none)
+  }'

@@ -49,6 +49,7 @@ module Data.ByteString.Char8
   , indexMaybe
   , init
   , inits
+  , initsNE
   , intercalate
   , intersperse
   , isInfixOf
@@ -99,6 +100,7 @@ module Data.ByteString.Char8
   , stripSuffix
   , tail
   , tails
+  , tailsNE
   , take
   , takeEnd
   , takeWhile
@@ -133,8 +135,8 @@ import Prelude hiding
 import qualified Prelude as P
 import Data.ByteString
   ( ByteString, StrictByteString, append, breakSubstring, concat, copy, drop, dropEnd
-  , empty, group, init, inits, intercalate, isInfixOf, isPrefixOf, isSuffixOf, length
-  , null, reverse, sort, splitAt, stripPrefix, stripSuffix, tail, tails, take, takeEnd
+  , empty, group, init, inits, initsNE, intercalate, isInfixOf, isPrefixOf, isSuffixOf, length
+  , null, reverse, sort, splitAt, stripPrefix, stripSuffix, tail, tails, tailsNE, take, takeEnd
   , transpose, hGetSome, hPut, readFile, fromStrict, toStrict
   )
 import qualified Data.ByteString as B

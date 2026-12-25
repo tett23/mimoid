@@ -53,6 +53,7 @@ module Data.ByteString.Lazy
   , indexMaybe
   , init
   , inits
+  , initsNE
   , intercalate
   , intersperse
   , isPrefixOf
@@ -88,6 +89,7 @@ module Data.ByteString.Lazy
   , stripSuffix
   , tail
   , tails
+  , tailsNE
   , take
   , takeEnd
   , takeWhile
@@ -711,16 +713,24 @@ unzip :: [(Word8,Word8)] -> (ByteString,ByteString)
 unzip ls = (pack (List.map fst ls), pack (List.map snd ls))
 
 inits :: ByteString -> [ByteString]
-inits = (Empty :) . inits' id
+inits bs = case initsNE bs of
+  x :| xs -> x : xs
+
+initsNE :: ByteString -> NonEmpty ByteString
+initsNE b0 = Empty :| inits' id b0
   where
     inits' _ Empty = []
     inits' f (Chunk c cs) =
       [f (Chunk (S.take n c) Empty) | n <- [1 .. S.length c]] ++ inits' (f . Chunk c) cs
 
 tails :: ByteString -> [ByteString]
-tails bs = bs : case uncons bs of
-  Nothing -> []
-  Just (_, rest) -> tails rest
+tails bs = case tailsNE bs of
+  x :| xs -> x : xs
+
+tailsNE :: ByteString -> NonEmpty ByteString
+tailsNE bs = case uncons bs of
+  Nothing -> Empty :| []
+  Just (_, rest) -> bs :| tails rest
 
 copy :: ByteString -> ByteString
 copy = foldrChunks (Chunk . S.copy) Empty

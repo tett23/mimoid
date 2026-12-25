@@ -25,6 +25,12 @@ fn adr0186_i1_seq_forces_the_field() {
     check("i1 ");
 }
 
+/// Other declarations have no field, or more than one, to be the value.
+#[test]
+fn adr0186_i1_a_newtype_has_one_constructor_with_one_field() {
+    ghc_programs::check(include_str!("adr0186/newtypes.txt"), "");
+}
+
 #[test]
 fn adr0186_i2_newtype_patterns_do_not_force() {
     check("i2 ");

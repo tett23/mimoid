@@ -1912,7 +1912,16 @@ fn emit_wasm_with_flavor(
             fuel_global: metering_active.then_some(GL_FUEL),
             collection: extra_rt
                 .cycle
-                .map(|c| vec![c.new, c.collect, c.blocks_new, c.blocks_free, c.free_cell])
+                .map(|c| {
+                    vec![
+                        c.new,
+                        c.unlink,
+                        c.collect,
+                        c.blocks_new,
+                        c.blocks_free,
+                        c.free_cell,
+                    ]
+                })
                 .unwrap_or_default(),
             settings: opts.wasm_suspend,
         };

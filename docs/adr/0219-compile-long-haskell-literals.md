@@ -1,6 +1,6 @@
 # ADR 0219: Haskell の長い文字列とリストのリテラルを、GHC と同じにコンパイルする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

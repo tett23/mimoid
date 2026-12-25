@@ -1656,6 +1656,34 @@ fn str_list(s: &[u32]) -> E {
     }
 }
 
+/// The characters of a string that are written as nested `Cons` at most (ADR 0219).
+const INLINE_STRING_CHARS: usize = 2048;
+/// The elements in one chunk of a list expression (ADR 0219).
+const LIST_CHUNK: usize = 128;
+/// The base library module that unpacks the strings of more than `INLINE_STRING_CHARS`.
+pub(crate) const LITERAL_MODULE: &str = "Mimoid.Literal";
+
+/// Whether a string literal below `n` has more than `INLINE_STRING_CHARS` characters. A
+/// primitive one (`"…"#`) does not count: it is a constant whatever its length is.
+pub(crate) fn has_long_string(n: &CstNode) -> bool {
+    if n.kind != "StrLit" {
+        return n.children.iter().any(has_long_string);
+    }
+    let raw = text(n);
+    raw.len() > INLINE_STRING_CHARS
+        && !raw.trim_end().ends_with('#')
+        && str_lit_text(n).is_ok_and(|s| s.len() > INLINE_STRING_CHARS)
+}
+
+/// The bytes that `unpackLitWide` reads: seven bits of the number of a character in each of
+/// three, the highest first. Each byte is ASCII, so surrogates fit into the constant.
+fn wide_text(s: &[u32]) -> String {
+    s.iter()
+        .flat_map(|&c| [c >> 14, c >> 7, c])
+        .map(|bits| char::from((bits & 0x7F) as u8))
+        .collect()
+}
+
 /// The kinds of the failures of a program (ADR 0190).
 #[derive(Clone, Copy, Debug)]
 enum Failure {
@@ -2252,6 +2280,8 @@ enum Pat {
     Num(NumLit, crate::infer::Key),
     /// An overloaded string literal pattern: its code points and the key of its `Literal` node.
     Str(Vec<u32>, crate::infer::Key),
+    /// A pattern of type `String` with more than `INLINE_STRING_CHARS` characters (ADR 0219).
+    LongStr(Vec<u32>),
     /// Erased `State#` pattern variables alongside the remaining inner pattern.
     ErasedStateVars(Vec<String>, Box<Pat>),
     /// View pattern `(expr -> pat)` (ADR 0136).
@@ -2300,7 +2330,8 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
         | Pat::Char(_)
         | Pat::UnboxedInt(_)
         | Pat::Num(_, _)
-        | Pat::Str(_, _) => {}
+        | Pat::Str(_, _)
+        | Pat::LongStr(_) => {}
     }
 }
 
@@ -4513,13 +4544,22 @@ impl Lw<'_> {
         if self.is_text_isstring_dict(is_string) {
             self.static_text_lit(s)
         } else {
-            self.method(
-                "Data.String.IsString",
-                "fromString",
-                is_string,
-                vec![str_list(s)],
-            )
+            let chars = self.string(s)?;
+            self.method("Data.String.IsString", "fromString", is_string, vec![chars])
         }
+    }
+
+    /// The `String` of the code points. A long one is a constant that the program unpacks while
+    /// it reads the list (ADR 0219).
+    fn string(&mut self, s: &[u32]) -> R<E> {
+        if s.len() <= INLINE_STRING_CHARS {
+            return Ok(str_list(s));
+        }
+        let (unpack, bytes) = match s.iter().map(|&c| char::from_u32(c)).collect() {
+            Some(utf8) => ("unpackLit", utf8),
+            None => ("unpackLitWide", wide_text(s)),
+        };
+        self.lib_call(LITERAL_MODULE, unpack, Vec::new(), vec![str_lit(bytes)])
     }
 
     fn num_lit(&mut self, n: NumLit, ty: &LitTy) -> R<E> {
@@ -4577,7 +4617,7 @@ impl Lw<'_> {
             {
                 return self.static_text_lit(&text_val);
             }
-            let chars = str_list(&text_val);
+            let chars = self.string(&text_val)?;
             return match self.info.lits.get(&key(lit)).cloned() {
                 Some(LitTy::Dict(d)) => {
                     self.method("Data.String.IsString", "fromString", &d, vec![chars])
@@ -4668,13 +4708,40 @@ impl Lw<'_> {
                 .ok_or("internal: no Enum dictionary for a sequence")?;
             return self.method("Prelude.Enum", name, &d, vals);
         }
+        Ok(self.list_of(vals))
+    }
+
+    /// The list of `vals`. Each chunk of a long one ends in a variable bound to the next chunk,
+    /// so that the depth does not grow with every element (ADR 0219).
+    fn list_of(&mut self, mut vals: Vec<E>) -> E {
+        let mut chunks = Vec::new();
+        let mut tail = nil();
+        while vals.len() > LIST_CHUNK {
+            let last = vals.split_off((vals.len() - 1) / LIST_CHUNK * LIST_CHUNK);
+            let chunk = self.list_chunk(last, tail);
+            // Even a chunk of constants gets a binding: inside the one in front, it would be deep.
+            let name = self.fresh("_t");
+            tail = var(&name);
+            chunks.push(Bind {
+                name,
+                value: force(chunk),
+                strict: false,
+                pure: false,
+            });
+        }
+        let first = self.list_chunk(vals, tail);
+        wrap(chunks, first)
+    }
+
+    /// The elements in front of `tail`, with their bindings around them.
+    fn list_chunk(&mut self, vals: Vec<E>, tail: E) -> E {
         let mut binds = Vec::new();
         let items: Vec<E> = vals
             .into_iter()
             .map(|v| self.delay(v, &mut binds))
             .collect();
-        let l = items.into_iter().rev().fold(nil(), |acc, x| cons(x, acc));
-        Ok(wrap(binds, l))
+        let l = items.into_iter().rev().fold(tail, |acc, x| cons(x, acc));
+        wrap(binds, l)
     }
 
     fn list_comp(&mut self, head: &CstNode, quals: &[&CstNode]) -> R<E> {
@@ -4865,6 +4932,7 @@ impl Lw<'_> {
             | Pat::Bang(_)
             | Pat::Con(..)
             | Pat::Char(_)
+            | Pat::LongStr(_)
             | Pat::UnboxedInt(_)
             | Pat::ErasedStateVars(..) => true,
         }
@@ -5553,7 +5621,11 @@ impl Lw<'_> {
             if self.info.str_lit_pats.contains_key(&k) {
                 return Ok(Pat::Str(text_val, k));
             }
-            return Ok(str_pat(&text_val));
+            return Ok(if text_val.len() > INLINE_STRING_CHARS {
+                Pat::LongStr(text_val)
+            } else {
+                str_pat(&text_val)
+            });
         }
         Err(format!("unsupported literal pattern '{}'", text(lit)))
     }
@@ -5814,6 +5886,12 @@ impl Lw<'_> {
                 let test = force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit_expr])?);
                 let yes = k(self)?;
                 Ok(if_else(test, yes, fail.clone()))
+            }
+            Pat::LongStr(s) => {
+                let lit = self.string(s)?;
+                let test = self.lib_call(LITERAL_MODULE, "eqLit", Vec::new(), vec![var(v), lit])?;
+                let yes = k(self)?;
+                Ok(if_else(force(test), yes, fail.clone()))
             }
         }
     }
@@ -6695,6 +6773,7 @@ impl Lw<'_> {
                     .ok_or("internal: no type for a string literal pattern")?;
                 self.str_lit_expr(s, &is_string)
             }
+            Pat::LongStr(s) => self.string(s),
             Pat::Wild
             | Pat::As(_, _)
             | Pat::Lazy(..)
