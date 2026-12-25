@@ -239,6 +239,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Control.Applicative",
         include_str!("../lib/Control/Applicative.hs"),
     ),
+    (
+        "Control.Applicative.Backwards",
+        include_str!("../lib/Control/Applicative/Backwards.hs"),
+    ),
+    (
+        "Control.Applicative.Lift",
+        include_str!("../lib/Control/Applicative/Lift.hs"),
+    ),
     ("Control.Arrow", include_str!("../lib/Control/Arrow.hs")),
     ("Control.DeepSeq", include_str!("../lib/Control/DeepSeq.hs")),
     (
@@ -313,6 +321,86 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.Monad.State.Strict",
         include_str!("../lib/Control/Monad/State/Strict.hs"),
+    ),
+    (
+        "Control.Monad.Signatures",
+        include_str!("../lib/Control/Monad/Signatures.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Accum",
+        include_str!("../lib/Control/Monad/Trans/Accum.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Class",
+        include_str!("../lib/Control/Monad/Trans/Class.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Cont",
+        include_str!("../lib/Control/Monad/Trans/Cont.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Except",
+        include_str!("../lib/Control/Monad/Trans/Except.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Identity",
+        include_str!("../lib/Control/Monad/Trans/Identity.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Maybe",
+        include_str!("../lib/Control/Monad/Trans/Maybe.hs"),
+    ),
+    (
+        "Control.Monad.Trans.RWS",
+        include_str!("../lib/Control/Monad/Trans/RWS.hs"),
+    ),
+    (
+        "Control.Monad.Trans.RWS.CPS",
+        include_str!("../lib/Control/Monad/Trans/RWS/CPS.hs"),
+    ),
+    (
+        "Control.Monad.Trans.RWS.Lazy",
+        include_str!("../lib/Control/Monad/Trans/RWS/Lazy.hs"),
+    ),
+    (
+        "Control.Monad.Trans.RWS.Strict",
+        include_str!("../lib/Control/Monad/Trans/RWS/Strict.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Reader",
+        include_str!("../lib/Control/Monad/Trans/Reader.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Select",
+        include_str!("../lib/Control/Monad/Trans/Select.hs"),
+    ),
+    (
+        "Control.Monad.Trans.State",
+        include_str!("../lib/Control/Monad/Trans/State.hs"),
+    ),
+    (
+        "Control.Monad.Trans.State.Lazy",
+        include_str!("../lib/Control/Monad/Trans/State/Lazy.hs"),
+    ),
+    (
+        "Control.Monad.Trans.State.Strict",
+        include_str!("../lib/Control/Monad/Trans/State/Strict.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Writer",
+        include_str!("../lib/Control/Monad/Trans/Writer.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Writer.CPS",
+        include_str!("../lib/Control/Monad/Trans/Writer/CPS.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Writer.Lazy",
+        include_str!("../lib/Control/Monad/Trans/Writer/Lazy.hs"),
+    ),
+    (
+        "Control.Monad.Trans.Writer.Strict",
+        include_str!("../lib/Control/Monad/Trans/Writer/Strict.hs"),
     ),
     ("Data.Array", include_str!("../lib/Data/Array.hs")),
     ("Data.Array.Base", include_str!("../lib/Data/Array/Base.hs")),
@@ -404,6 +492,18 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Data.Functor.Identity",
         include_str!("../lib/Data/Functor/Identity.hs"),
+    ),
+    (
+        "Data.Functor.Constant",
+        include_str!("../lib/Data/Functor/Constant.hs"),
+    ),
+    (
+        "Data.Functor.Contravariant",
+        include_str!("../lib/Data/Functor/Contravariant.hs"),
+    ),
+    (
+        "Data.Functor.Reverse",
+        include_str!("../lib/Data/Functor/Reverse.hs"),
     ),
     ("Data.Graph", include_str!("../lib/Data/Graph.hs")),
     ("Data.IORef", include_str!("../lib/Data/IORef.hs")),

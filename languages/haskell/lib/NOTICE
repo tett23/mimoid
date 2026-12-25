@@ -1,7 +1,7 @@
 The Haskell base library in this directory is written for mimoid (ADR 0049) and is under
 the license of mimoid, except the files made from the sources of GHC, array, deepseq,
-filepath, text and bytestring, and the Unicode tables, which this file lists. mimoid-hs
-embeds it in its executable.
+filepath, text, bytestring and transformers, and the Unicode tables, which this file lists.
+mimoid-hs embeds it in its executable.
 
 The following functions have the same form as those of base 4.20.2.0 and ghc-internal
 9.1003.0 (https://hackage.haskell.org/package/base-4.20.2.0) or of containers 0.7
@@ -27,6 +27,9 @@ The following modules are those of base 4.20.2.0, with fewer comments and other 
 
   Data/Foldable1.hs
   Data/List/NonEmpty.hs
+
+Data/Functor/Contravariant.hs is that of base 4.20.2.0 without the instances for types that
+mimoid does not have, and with written instances in place of derived ones (ADR 0201).
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places
@@ -217,6 +220,81 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+-----------------------------------------------------------------------------
+
+transformers 0.6.1.1
+====================
+
+https://hackage.haskell.org/package/transformers-0.6.1.1
+
+Files, each from the file of the package with the same name:
+
+  Control/Applicative/Backwards.hs
+  Control/Applicative/Lift.hs
+  Control/Monad/Signatures.hs
+  Control/Monad/Trans/Accum.hs
+  Control/Monad/Trans/Class.hs
+  Control/Monad/Trans/Cont.hs
+  Control/Monad/Trans/Except.hs
+  Control/Monad/Trans/Identity.hs
+  Control/Monad/Trans/Maybe.hs
+  Control/Monad/Trans/RWS.hs
+  Control/Monad/Trans/RWS/CPS.hs
+  Control/Monad/Trans/RWS/Lazy.hs
+  Control/Monad/Trans/RWS/Strict.hs
+  Control/Monad/Trans/Reader.hs
+  Control/Monad/Trans/Select.hs
+  Control/Monad/Trans/State.hs
+  Control/Monad/Trans/State/Lazy.hs
+  Control/Monad/Trans/State/Strict.hs
+  Control/Monad/Trans/Writer.hs
+  Control/Monad/Trans/Writer/CPS.hs
+  Control/Monad/Trans/Writer/Lazy.hs
+  Control/Monad/Trans/Writer/Strict.hs
+  Data/Functor/Constant.hs
+  Data/Functor/Reverse.hs
+
+scripts/import-transformers.sh makes them. It runs the preprocessor as for a compiler other
+than GHC, leaves out the comments, and applies scripts/transformers.patch, which leaves out the
+instances of MonadFix, MonadZip, Bifoldable, Bitraversable and the classes of
+Data.Functor.Classes, those that need them, and the instance Contravariant (ReaderT r m),
+writes <**> as its definition, and adds pragmas and functions for the versions with Identity
+(docs/adr/0201-add-haskell-monad-transformers.md).
+
+License of transformers:
+
+The Glasgow Haskell Compiler License
+
+Copyright 2004, The University Court of the University of Glasgow.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice,
+this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation
+and/or other materials provided with the distribution.
+
+- Neither name of the University nor the names of its contributors may be
+used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE UNIVERSITY COURT OF THE UNIVERSITY OF
+GLASGOW AND THE CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+UNIVERSITY COURT OF THE UNIVERSITY OF GLASGOW OR THE CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
 
 -----------------------------------------------------------------------------
 

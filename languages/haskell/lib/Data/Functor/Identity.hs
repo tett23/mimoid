@@ -8,10 +8,12 @@ instance Functor Identity where
   fmap f (Identity x) = Identity (f x)
 
 instance Applicative Identity where
+  {-# INLINE pure #-}
   pure = Identity
   Identity f <*> Identity x = Identity (f x)
 
 instance Monad Identity where
+  {-# INLINE (>>=) #-}
   Identity x >>= f = f x
 
 instance Foldable Identity where

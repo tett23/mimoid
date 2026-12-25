@@ -17,7 +17,7 @@
 # adr0198, adr0199, adr0200, adr0202, adr0204, adr0205, adr0210, adr0212, adr0214, adr0221_solver,
 # adr0237, adr0267, adr0270, adr0283, adr0297 and main_type have the later time only. A test that
 # no run timed keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
+# The rows of adr0201 and adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -56,6 +56,7 @@ adr0270::adr0270_i1_i2_synonyms_match_ghc 33
 adr0139::adr0139_i3_map_strict_reexports_and_new_functions 32
 adr0183::adr0183_a2_cases 32
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 32
+adr0201::adr0201_i3_matches_transformers 31
 main_type::programs_with_main_match_ghc 32
 adr0198::adr0198_a2_names_have_the_types_of_ghc 31
 adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 30
