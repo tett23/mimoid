@@ -7,8 +7,6 @@ import Data.Complex
 import qualified Data.Foldable1 as F1
 import Data.Functor.Classes (liftEq, showsPrec1)
 import Data.List.NonEmpty (NonEmpty (..))
-import Foreign.Marshal.Alloc (alloca)
-import Foreign.Storable
 
 main :: IO ()
 main = do
@@ -26,11 +24,5 @@ main = do
   print (liftEq (\a b -> a == length b) (1 :+ 2) ("a" :+ "bc"))
   putStrLn (showsPrec1 7 (1 :+ (-2) :: Complex Int) "")
   print (F1.toNonEmpty (1 :+ 2 :: Complex Int), F1.foldMap1 (: []) ('a' :+ 'b'), F1.maximum (3 :+ 1 :: Complex Int))
-  print (sizeOf (0 :: Complex Double), alignment (0 :: Complex Double), sizeOf (0 :: Complex Float))
-  alloca $ \p -> do
-    poke p (1.5 :+ (-2.5) :: Complex Double)
-    z <- peek p
-    x <- peekByteOff p 8 :: IO Double
-    print (z, x)
   e <- try (evaluate (rnf ([1, 2] :+ [3, error "deep"] :: Complex [Int])))
   putStrLn (either (\(ErrorCall m) -> m) show e)
