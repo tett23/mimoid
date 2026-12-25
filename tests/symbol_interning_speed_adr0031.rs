@@ -752,8 +752,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                     "f2197657e6ecb4e524a5f7641912528e67f21987b90fe818efaa64ea073b0570",
                 ),
                 mcore: (
-                    4048,
-                    "db1ed196d610f1e92a43d801271d3ed102e1e82252254a6044dd026d5e6a289c",
+                    4051,
+                    "9b1b8f60659f42762e385f9bce625ef9f947f82d67e62a7bfc60b79539f29e56",
                 ),
                 mssa: (
                     10603,
