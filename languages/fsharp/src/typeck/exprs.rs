@@ -57,7 +57,7 @@ impl Infer<'_> {
         }
     }
 
-    fn want(&mut self, node: &CstNode, ty: &Ty) {
+    pub(super) fn want(&mut self, node: &CstNode, ty: &Ty) {
         self.expr(node, Expected::Want(ty));
     }
 
