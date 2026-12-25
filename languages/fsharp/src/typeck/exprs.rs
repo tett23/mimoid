@@ -5,8 +5,8 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, INT, Infer, Kind, LIST, OPTION, SEQ, STRING, Scheme,
-    UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
+    ARRAY, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, SEQ, STRING,
+    Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, dot_target_name, is_fn_binding, prefix_name,
@@ -126,14 +126,7 @@ impl Infer<'_> {
                 }
                 // The lowering compares the type of the value with the recorded types.
                 for target in n.child_rules("AppType") {
-                    let ty = self.annotation(target);
-                    let is_class = ty
-                        .head_con()
-                        .and_then(|c| self.type_def(c))
-                        .is_some_and(|d| matches!(d.kind, Kind::Class) && !d.allows_null);
-                    if is_class {
-                        self.table.record(place_of(target), ty);
-                    }
+                    self.tested_type(target);
                 }
                 Ty::con(BOOL)
             }
@@ -321,7 +314,7 @@ impl Infer<'_> {
         let (a, b) = (self.s.shallow(l.0), self.s.shallow(r.0));
         let one_type = |t: &Ty| {
             is_integer(t)
-                || matches!(t, Ty::Con(c) if [FLOAT, STRING, BOOL, CHAR].contains(&c.as_str()))
+                || matches!(t, Ty::Con(c) if [FLOAT, FLOAT32, STRING, BOOL, CHAR].contains(&c.as_str()))
         };
         match (&a, &b) {
             (Ty::Undetermined, t) if one_type(t) => {
@@ -471,12 +464,18 @@ impl Infer<'_> {
         let operands = n.child_rules("HatExpr");
         let operators = n.child_rules("CompareOp");
         let casts = n.child_rules("AppType");
-        if let Some(target) = casts.last() {
+        if !casts.is_empty() {
             for e in operands {
                 self.expr(e, Expected::Nothing);
             }
+            // The lowering compares the type of the value with the types of the casts.
+            let mut result = Ty::Undetermined;
+            for target in casts {
+                result = self.annotation(target);
+                self.table.record(place_of(target), result.clone());
+            }
             return if operators.is_empty() {
-                self.annotation(target)
+                result
             } else {
                 self.undetermined(n, "a cast inside operators".to_owned())
             };
@@ -699,6 +698,7 @@ impl Infer<'_> {
                 self.branch(body, expected, &mut joined);
             }
             if let Some(clauses) = e.child_rule("Clauses") {
+                self.handlers(clauses);
                 return self.clauses(clauses, &Ty::con(EXN), expected, joined);
             }
             if let Some(last) = blocks.get(1) {
@@ -1148,11 +1148,13 @@ impl Infer<'_> {
             "int" | "int32" => Ty::arrow(self.s.fresh(), con(INT)),
             "int64" | "int16" | "sbyte" | "byte" | "uint16" | "uint32" | "uint64" | "nativeint"
             | "unativeint" => Ty::arrow(self.s.fresh(), con(name)),
-            "float" | "double" | "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT)),
+            "float" | "double" => Ty::arrow(self.s.fresh(), con(FLOAT)),
+            "float32" | "single" => Ty::arrow(self.s.fresh(), con(FLOAT32)),
             "char" => Ty::arrow(self.s.fresh(), con(CHAR)),
             "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
             | "tanh" | "exp" | "log" | "log10" | "ceil" | "floor" | "round" | "truncate" => {
-                Ty::arrow(con(FLOAT), con(FLOAT))
+                let t = self.number(FLOAT);
+                Ty::arrow(t.clone(), t)
             }
             "atan2" => Ty::arrows(vec![con(FLOAT), con(FLOAT)], con(FLOAT)),
             "nan" | "infinity" => con(FLOAT),
@@ -1904,7 +1906,10 @@ impl Infer<'_> {
                 self.expr(last, nothing);
             }
             return match t.child_rule("Clauses") {
-                Some(c) => self.comprehension_clauses(core, c, &Ty::con(EXN), sink, result),
+                Some(c) => {
+                    self.handlers(c);
+                    self.comprehension_clauses(core, c, &Ty::con(EXN), sink, result)
+                }
                 None => result,
             };
         }

@@ -84,6 +84,10 @@ pub enum LiteralValue {
     Int(i64),
     Bool(bool),
     Str(String),
+    /// The bits of a floating-point number.
+    Real(u64),
+    /// A literal whose value the front end does not compute.
+    Unknown,
 }
 
 /// Type constructor, members, and interface vtable layout exported by a module (ADR 0080).

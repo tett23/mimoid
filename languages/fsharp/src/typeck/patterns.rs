@@ -2,10 +2,11 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BOOL, CHAR, EXN, FLOAT, INT, Infer, Kind, LIST, OBJ, OPTION, RESULT, SEQ, STRING,
-    Scheme, UNIT, VALUE_OPTION, of, tuple,
+    ARRAY, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, RESULT, SEQ,
+    STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
-use crate::lower::{find_first_token_kind, operator_name};
+use crate::lower::{find_first_token_kind, only_child_rule, operator_name};
+use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{LiteralValue, ModulePath};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -28,7 +29,8 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "uint64" | "UInt64" => ("uint64", 0),
         "nativeint" => ("nativeint", 0),
         "unativeint" => ("unativeint", 0),
-        "float" | "double" | "Double" | "float32" | "single" | "Single" => (FLOAT, 0),
+        "float" | "double" | "Double" => (FLOAT, 0),
+        "float32" | "single" | "Single" => (FLOAT32, 0),
         "bool" | "Boolean" => (BOOL, 0),
         "char" | "Char" => (CHAR, 0),
         "string" | "String" => (STRING, 0),
@@ -384,6 +386,11 @@ impl Infer<'_> {
         if let Some(p) = n.child_rule("Pattern") {
             return self.pattern(p, t);
         }
+        if let Some(target) = n.child_rule("AppType") {
+            // The lowering compares the type of the value with the type of the test.
+            self.table.record(place_of(n), t.clone());
+            return self.tested_type(target);
+        }
         if let Some(p) = n.child_rule("AtomicPattern") {
             return self.pattern(p, t);
         }
@@ -440,6 +447,47 @@ impl Infer<'_> {
         }
     }
 
+    /// Record the type `target` of a test `:? T` when a value of the type `T` always passes the
+    /// test: `T` is a class, and `null` is not one of its values.
+    pub(super) fn tested_type(&mut self, target: &CstNode) {
+        let ty = self.annotation(target);
+        let is_class = ty
+            .head_con()
+            .and_then(|c| self.type_def(c))
+            .is_some_and(|d| matches!(d.kind, Kind::Class) && !d.allows_null);
+        if is_class {
+            self.table.record(place_of(target), ty);
+        }
+    }
+
+    /// Record the type `exn` of the handlers `:? exn`, which take every exception. An exception
+    /// that was raised is not `null`.
+    pub(super) fn handlers(&mut self, clauses: &CstNode) {
+        let whole = [
+            "Pattern",
+            "PatternOr",
+            "PatternAnd",
+            "PatternTuple",
+            "PatternTyped",
+            "PatternCons",
+            "PatternApp",
+            "AtomicPattern",
+            "AppType",
+        ];
+        for clause in clauses
+            .child_rule("ClausesAt")
+            .map(|c| c.child_rules("Clause"))
+            .unwrap_or_default()
+        {
+            if let Some(target) = whole.iter().try_fold(clause, |n, k| only_child_rule(n, k)) {
+                let ty = self.annotation(target);
+                if ty == Ty::con(EXN) {
+                    self.table.record(place_of(target), ty);
+                }
+            }
+        }
+    }
+
     /// A name in a pattern: a literal, a constructor without fields, or a variable.
     fn named_pattern(&mut self, n: &CstNode, name: &str, t: &Ty) {
         let path = split_path(name);
@@ -469,14 +517,18 @@ impl Infer<'_> {
             return Some(Ty::con(&p));
         }
         Some(match value {
-            LiteralValue::Int(_) => self
-                .names
-                .resolve_name(path)
-                .and_then(|r| Some(self.value(r.symbol())?.ty.clone()))
-                .unwrap_or_else(|| Ty::con(INT)),
+            LiteralValue::Int(_) => self.declared_type(path).unwrap_or_else(|| Ty::con(INT)),
+            LiteralValue::Real(_) => self.declared_type(path).unwrap_or_else(|| Ty::con(FLOAT)),
+            LiteralValue::Unknown => self.declared_type(path).unwrap_or(Ty::Undetermined),
             LiteralValue::Bool(_) => Ty::con(BOOL),
             LiteralValue::Str(_) => Ty::con(STRING),
         })
+    }
+
+    /// The type of the value that `path` names in a module.
+    fn declared_type(&self, path: &[String]) -> Option<Ty> {
+        let r = self.names.resolve_name(path)?;
+        Some(self.value(r.symbol())?.ty.clone())
     }
 
     /// The type of the constructor `path`: a function of its fields, or its value.

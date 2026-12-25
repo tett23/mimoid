@@ -1,6 +1,6 @@
 //! The number literals of F# (F# specification, 3.8, and `lex.fsl` of the F# compiler).
 
-use crate::typeck::{FLOAT, INT, integer_size};
+use crate::typeck::{FLOAT, FLOAT32, INT, integer_size};
 
 /// The text of a number literal, in parts.
 pub(crate) struct Number<'a> {
@@ -84,8 +84,9 @@ impl<'a> Number<'a> {
     pub(crate) fn type_name(&self) -> Option<&'static str> {
         Some(match self.suffix {
             "" if self.real => FLOAT,
-            "f" | "F" if self.radix == 10 => FLOAT,
-            "lf" | "LF" if self.radix != 10 => FLOAT,
+            "f" | "F" if self.radix == 10 => FLOAT32,
+            "lf" if self.radix != 10 => FLOAT32,
+            "LF" if self.radix != 10 => FLOAT,
             _ if self.real => return None,
             "" | "l" => INT,
             "y" => "sbyte",
@@ -106,15 +107,22 @@ impl<'a> Number<'a> {
             .type_name()
             .ok_or_else(|| format!("unsupported constant `{}`", self.text))?;
         let outside = || format!("`{}` is outside the range of `{ty}`", self.text);
-        if ty == FLOAT && self.radix == 10 {
-            let x: f64 = self.digits.parse().map_err(|_| outside())?;
+        let is_real = [FLOAT, FLOAT32].contains(&ty);
+        if is_real && self.radix == 10 {
+            // The digits are rounded once: a `float32` is not read as a `float` first.
+            let x = if ty == FLOAT32 {
+                self.digits.parse::<f32>().map(f64::from)
+            } else {
+                self.digits.parse::<f64>()
+            };
+            let x = x.map_err(|_| outside())?;
             return Ok(Value::Real(if self.negative { -x } else { x }));
         }
         // More digits than 128 bits hold are outside every range.
         let magnitude = u128::from_str_radix(&self.digits, self.radix).unwrap_or(u128::MAX);
-        if ty == FLOAT {
+        if is_real {
             // The bits of the number
-            let x = if self.suffix == "lf" {
+            let x = if ty == FLOAT32 {
                 f64::from(f32::from_bits(
                     u32::try_from(magnitude).map_err(|_| outside())?,
                 ))
@@ -197,6 +205,10 @@ mod tests {
             ("-2.5", -2.5),
             ("3f", 3.0),
             ("1.5F", 1.5),
+            ("0.1f", 0.100_000_001_490_116_12),
+            // Halfway between two numbers of 24 bits, and a little more
+            ("16777217f", 16_777_216.0),
+            ("16777217.000000001f", 16_777_218.0),
             ("0x3f800000lf", 1.0),
             ("0x3FF8000000000000LF", 1.5),
         ] {
@@ -217,7 +229,7 @@ mod tests {
             ("32768s", "int16"),
             ("9223372036854775808L", "int64"),
             ("18446744073709551616UL", "uint64"),
-            ("0x100000000lf", "float"),
+            ("0x100000000lf", "float32"),
             ("999999999999999999999999999999999999999999", "int"),
         ] {
             let error = format!("`{text}` is outside the range of `{ty}`");
