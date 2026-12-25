@@ -5352,7 +5352,7 @@ impl LowerCtx {
                 } else {
                     let value = prim(PrimOp::RefGet, vec![var(&cv)]);
                     let value = if f.is_by_name() {
-                        call_closure(value, vec![unit()])
+                        call_closure(value, vec![unit()]) // default: a by-name argument takes no value
                     } else {
                         value
                     };
@@ -7482,7 +7482,7 @@ impl LowerCtx {
                 is_array,
             } => TypedExpr {
                 expr: if self.by_name_vars.contains(v) {
-                    call_closure(var(v), vec![unit()])
+                    call_closure(var(v), vec![unit()]) // default: a by-name argument takes no value
                 } else {
                     var(v)
                 },
