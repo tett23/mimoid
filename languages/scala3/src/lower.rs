@@ -41,7 +41,10 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod choose;
 mod exceptions;
+
+use choose::TypeFunctions;
 
 const SCALA3_GRAMMAR: &str = include_str!("../grammar/Scala3.hpeg");
 const SCALA3_TRIVIA: &[&str] = &["Ws", "Comment", "Newline"];
@@ -120,7 +123,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
     },
     dump_cst,
     compile_library: Some(crate::classes::finish_program),
-    infer: None,
+    infer: Some(crate::typeck::infer::infer),
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
@@ -182,7 +185,7 @@ pub fn compile_source(
 }
 
 /// The `TopStat` nodes of a compilation unit.
-fn top_stats(root: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn top_stats(root: &CstNode) -> Vec<&CstNode> {
     let mut stats = Vec::new();
     for ch in &root.children {
         if ch.kind == "TopStats" {
@@ -194,7 +197,7 @@ fn top_stats(root: &CstNode) -> Vec<&CstNode> {
 
 /// The package of a file: the names of its `package` clauses without a body, joined. A file
 /// without one is in the root package.
-fn package_path(stats: &[&CstNode]) -> ModulePath {
+pub(crate) fn package_path(stats: &[&CstNode]) -> ModulePath {
     ModulePath(
         stats
             .iter()
@@ -207,7 +210,7 @@ fn package_path(stats: &[&CstNode]) -> ModulePath {
 }
 
 /// The `TemplateStat` nodes in the body of an `object`, `class` or `enum`.
-fn template_stats(node: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn template_stats(node: &CstNode) -> Vec<&CstNode> {
     let mut tstats = Vec::new();
     if let Some(tmpl) = node.child_rule("Template")
         && let Some(tb) = tmpl.child_rule("TemplateBody")
@@ -313,7 +316,7 @@ fn has_main_annotation(stat: &CstNode) -> bool {
 /// The full path and the top statements of a `package a.b { ... }` block inside `module`
 /// (ADR 0056): `module` plus `a.b`, plus the `package` clauses without a body at the top of
 /// the block. `None` for a `package` clause without a body.
-fn packaging_block<'a>(
+pub(crate) fn packaging_block<'a>(
     module: &ModulePath,
     pkg: &'a CstNode,
 ) -> Option<(ModulePath, Vec<&'a CstNode>)> {
@@ -764,7 +767,7 @@ fn unsupported_operator(node: &CstNode, op: &str) -> String {
 
 /// Whether a symbol of the grammar between the rules of `node` contains `text`. The parser
 /// joins neighbouring symbols to one token: `()`, `_:`, `.match`.
-fn has_symbol(node: &CstNode, text: &str) -> bool {
+pub(crate) fn has_symbol(node: &CstNode, text: &str) -> bool {
     node.children
         .iter()
         .any(|c| c.is_token && c.text.contains(text))
@@ -962,7 +965,7 @@ fn named_argument(args: &CstNode) -> Option<&CstNode> {
 }
 
 /// The class of `C.this`.
-fn qualified_this(sr: &CstNode) -> Option<String> {
+pub(crate) fn qualified_this(sr: &CstNode) -> Option<String> {
     let text = sr.collect_text();
     let class = text.trim().strip_suffix("this")?.trim_end();
     Some(class.strip_suffix('.')?.trim_end().to_owned())
@@ -991,7 +994,7 @@ fn unsupported_assign_target(node: &CstNode) -> String {
 
 /// `op=` of the Scala specification: it ends with `=`, does not start with it, and is not a
 /// comparison.
-fn is_assign_op(op: &str) -> bool {
+pub(crate) fn is_assign_op(op: &str) -> bool {
     op.ends_with('=') && !op.starts_with('=') && !matches!(op, "<=" | ">=" | "!=")
 }
 
@@ -1083,7 +1086,7 @@ fn ctor_export(name: String, symbol: String, arity: usize, public: bool) -> Expo
     }
 }
 
-fn patdef_bound_names(pd: &CstNode) -> Vec<String> {
+pub(crate) fn patdef_bound_names(pd: &CstNode) -> Vec<String> {
     if let Some(ids) = pd.child_rule("Ids") {
         return ids
             .child_rules("Id")
@@ -1351,7 +1354,7 @@ fn extract_def_implicit_params(dd: &CstNode) -> Vec<(String, Ty, bool, bool)> {
     out
 }
 
-fn extension_methods_of(ext: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn extension_methods_of(ext: &CstNode) -> Vec<&CstNode> {
     let mut out = Vec::new();
     let Some(em_root) = ext.child_rule("ExtMethods") else {
         return out;
@@ -1580,7 +1583,7 @@ fn build_enum_meta(
     }
 }
 
-fn template_self_alias(node: &CstNode) -> Option<String> {
+pub(crate) fn template_self_alias(node: &CstNode) -> Option<String> {
     let tmpl = node.child_rule("Template")?;
     let tb = tmpl.child_rule("TemplateBody")?;
     for ts in tb.child_rules("TemplateStats") {
@@ -1595,7 +1598,10 @@ fn template_self_alias(node: &CstNode) -> Option<String> {
 }
 
 /// The constructor of a `class`, `case class` or `trait`: `(symbol, name, field names)`.
-fn class_ctor(module: &ModulePath, cd: &CstNode) -> Option<(String, String, Vec<String>)> {
+pub(crate) fn class_ctor(
+    module: &ModulePath,
+    cd: &CstNode,
+) -> Option<(String, String, Vec<String>)> {
     let name = cd.child_rule("Id").map(node_id_text)?;
     let fields = cd
         .child_rule("ClassConstr")
@@ -1605,9 +1611,9 @@ fn class_ctor(module: &ModulePath, cd: &CstNode) -> Option<(String, String, Vec<
 }
 
 /// The module path of an `enum` and its cases: `(symbol, name, field names)`.
-type EnumCases = (ModulePath, Vec<(String, String, Vec<String>)>);
+pub(crate) type EnumCases = (ModulePath, Vec<(String, String, Vec<String>)>);
 
-fn enum_cases(module: &ModulePath, ed: &CstNode) -> Option<EnumCases> {
+pub(crate) fn enum_cases(module: &ModulePath, ed: &CstNode) -> Option<EnumCases> {
     let enum_name = ed.child_rule("Id").map(node_id_text)?;
     let path = module.child(&enum_name);
     let mut cases = Vec::new();
@@ -1635,7 +1641,7 @@ fn enum_cases(module: &ModulePath, ed: &CstNode) -> Option<EnumCases> {
 
 /// One imported name or module (ADR 0052).
 #[derive(Debug, Clone)]
-enum ImportItem {
+pub(crate) enum ImportItem {
     /// `import a.b.C` (`local` = `C`), `import a.b.{C as D}` (`local` = `D`): `name` in the
     /// module `member_of` (`a.b`), and the module `target` (`a.b.C`), whichever exist.
     Named {
@@ -1689,7 +1695,7 @@ fn unique_name(
     Ok(Some(first))
 }
 
-fn any_kind(_: &NameKind) -> bool {
+pub(crate) fn any_kind(_: &NameKind) -> bool {
     true
 }
 
@@ -1746,7 +1752,10 @@ struct TypedExpr {
     is_str: bool,
     is_fn: bool,
     class_sym: Option<String>,
+    /// The type with the names that the program writes.
     ty: Ty,
+    /// The type that the inference found, with the symbols of its classes (ADR 0305).
+    full: Ty,
 }
 
 impl TypedExpr {
@@ -1759,6 +1768,7 @@ impl TypedExpr {
             is_fn: false,
             class_sym: None,
             ty: Ty::Undetermined,
+            full: Ty::Undetermined,
         }
     }
 
@@ -1771,6 +1781,7 @@ impl TypedExpr {
             is_fn: false,
             class_sym: None,
             ty: Ty::Con("Double".to_owned()),
+            full: Ty::Undetermined,
         }
     }
 
@@ -1783,6 +1794,7 @@ impl TypedExpr {
             is_fn: false,
             class_sym: None,
             ty: Ty::Con("Array".to_owned()),
+            full: Ty::Undetermined,
         }
     }
 
@@ -1799,6 +1811,7 @@ impl TypedExpr {
             is_fn: false,
             class_sym: None,
             ty: Ty::Con("String".to_owned()),
+            full: Ty::Undetermined,
         }
     }
 
@@ -1813,6 +1826,7 @@ impl TypedExpr {
             is_fn: false,
             class_sym: Some(s),
             ty,
+            full: Ty::Undetermined,
         }
     }
 
@@ -1825,6 +1839,7 @@ impl TypedExpr {
             is_fn: true,
             class_sym: None,
             ty,
+            full: Ty::Undetermined,
         }
     }
 
@@ -1859,7 +1874,7 @@ struct EntryPoint {
     symbol: String,
 }
 
-struct LowerCtx {
+pub(crate) struct LowerCtx {
     ctors: CtorRegistry,
     funcs: Vec<FrontendFunc>,
     fresh: Fresh,
@@ -1871,16 +1886,16 @@ struct LowerCtx {
     entries: Vec<EntryPoint>,
     /// The names of all inputs (ADR 0052).
     env: Rc<NameEnv>,
-    input_index: usize,
+    pub(crate) input_index: usize,
     /// The module being lowered: the package, or the package plus an `object` name.
-    module_path: ModulePath,
+    pub(crate) module_path: ModulePath,
     /// The enclosing packages and objects, outermost first (ADR 0056).
     scopes: Vec<Scope>,
     /// The names this file defines in each of its modules (ADR 0052: the names of a package
     /// that this file defines come before imports; those of other files come after).
     file_names: BTreeMap<ModulePath, BTreeSet<String>>,
     /// The imports in scope, in source order.
-    imports: Vec<ImportItem>,
+    pub(crate) imports: Vec<ImportItem>,
     /// The name generators of the modules lowered so far, by module path.
     fresh_by_module: BTreeMap<ModulePath, Fresh>,
     arm: Rc<ArmState>,
@@ -1913,9 +1928,10 @@ struct LowerCtx {
     /// Active `using`/`implicit` bindings in the current function/block scope.
     local_implicits: Vec<(String, Ty)>,
     /// Type parameter names currently in scope (`def f[A]`, `given [A]`, `extension [A]`).
-    current_type_params: BTreeSet<String>,
+    pub(crate) current_type_params: BTreeSet<String>,
     /// Static `Ty` of local IR variables when known.
     var_tys: BTreeMap<String, Ty>,
+    type_functions: TypeFunctions,
     /// Active placeholder `_` spans `(start, end)` -> `(var_name, class_sym, ty)`.
     placeholders: BTreeMap<(usize, usize), PlaceholderBinding>,
     /// Named imports skipped as stdlib/JDK paths (e.g. `MessageDigest` -> `java.security.MessageDigest`).
@@ -2028,6 +2044,7 @@ impl LowerCtx {
             local_implicits: Vec::new(),
             current_type_params: BTreeSet::new(),
             var_tys: BTreeMap::new(),
+            type_functions: TypeFunctions::default(),
             placeholders: BTreeMap::new(),
             stdlib_named_imports: BTreeMap::new(),
             stdlib_wildcard_imports: Vec::new(),
@@ -2037,6 +2054,22 @@ impl LowerCtx {
             file: "".into(),
             embedded: false,
             tail_returns: Rc::new(BTreeSet::new()),
+        }
+    }
+
+    /// A context that resolves the names of the file `root`.
+    pub(crate) fn for_names(input_index: usize, env: Rc<NameEnv>, root: &CstNode) -> Self {
+        let mut ctx = Self::new(input_index, env);
+        ctx.name_file(root);
+        ctx
+    }
+
+    fn name_file(&mut self, root: &CstNode) {
+        for (path, names) in interface_modules(root) {
+            self.file_names
+                .entry(path)
+                .or_default()
+                .extend(names.into_iter().map(|n| n.name));
         }
     }
 
@@ -2073,6 +2106,7 @@ impl LowerCtx {
             local_implicits: self.local_implicits.clone(),
             current_type_params: self.current_type_params.clone(),
             var_tys: self.var_tys.clone(),
+            type_functions: self.type_functions.clone(),
             placeholders: self.placeholders.clone(),
             stdlib_named_imports: self.stdlib_named_imports.clone(),
             stdlib_wildcard_imports: self.stdlib_wildcard_imports.clone(),
@@ -2208,7 +2242,7 @@ impl LowerCtx {
 
     /// Enter the module `path` (a package or an `object`): switch to its name generator and
     /// open its scope. Returns the previous module.
-    fn enter_module(
+    pub(crate) fn enter_module(
         &mut self,
         path: ModulePath,
         package: bool,
@@ -2228,7 +2262,7 @@ impl LowerCtx {
         (prev_module, prev_fresh, prev_g, prev_e)
     }
 
-    fn leave_module(
+    pub(crate) fn leave_module(
         &mut self,
         (prev_module, prev_fresh, prev_g, prev_e): (ModulePath, Fresh, usize, usize),
     ) {
@@ -2246,12 +2280,7 @@ impl LowerCtx {
         let mut lists = env_param_lists(&self.env);
         collect_param_lists(&package, &stats, &mut lists);
         self.param_lists = Rc::new(lists);
-        for (path, names) in interface_modules(root) {
-            self.file_names
-                .entry(path)
-                .or_default()
-                .extend(names.into_iter().map(|n| n.name));
-        }
+        self.name_file(root);
         let outer = self.enter_module(package, true);
         self.lower_top_stats(&stats, is_entry)?;
         self.leave_module(outer);
@@ -2400,7 +2429,7 @@ impl LowerCtx {
     /// Bring the names of an `import` into scope (ADR 0052). An `import` of a module that is
     /// neither among the inputs nor in the standard library is an error; `export` is not
     /// handled.
-    fn push_import(&mut self, imp: &CstNode) -> Result<(), String> {
+    pub(crate) fn push_import(&mut self, imp: &CstNode) -> Result<(), String> {
         if imp.has_token("export") {
             return Ok(());
         }
@@ -2545,7 +2574,7 @@ impl LowerCtx {
     /// beats a wildcard one; two of the same strength that give different definitions are an
     /// error), then the other files of the enclosing packages, innermost first. Builtins are
     /// the caller's.
-    fn resolve_name(
+    pub(crate) fn resolve_name(
         &self,
         name: &str,
         want: fn(&NameKind) -> bool,
@@ -2614,7 +2643,7 @@ impl LowerCtx {
     /// the innermost outward (ADR 0056 `I3`), then (ADR 0052) a full module path, an imported
     /// module or its alias, and a module relative to a wildcard import. A module inside a
     /// `private` or `protected` object is found only from inside that object's parent.
-    fn resolve_module_ref(&self, parts: &[String]) -> Option<ModulePath> {
+    pub(crate) fn resolve_module_ref(&self, parts: &[String]) -> Option<ModulePath> {
         let has =
             |p: ModulePath| (self.env.has_module(&p) && self.module_accessible(&p)).then_some(p);
         match parts.split_first() {
@@ -2684,7 +2713,7 @@ impl LowerCtx {
     /// accesses on its value): the longest prefix that names a module, then the member in
     /// it. Private members are found only from the module itself and the modules inside
     /// it. Returns the definition and the number of parts it covers.
-    fn resolve_qualified(
+    pub(crate) fn resolve_qualified(
         &self,
         parts: &[String],
         want: fn(&NameKind) -> bool,
@@ -2794,6 +2823,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym,
                     ty,
+                    full: Ty::Undetermined,
                 })
             }
             _ => Ok(TypedExpr {
@@ -2805,6 +2835,7 @@ impl LowerCtx {
                 is_fn: false,
                 class_sym: ret_cs,
                 ty: out_ty,
+                full: Ty::Undetermined,
             }),
         }
     }
@@ -2865,6 +2896,7 @@ impl LowerCtx {
     fn lower_name_value(
         &mut self,
         parts: &[String],
+        ends: &[usize],
         env: &BTreeMap<String, Binding>,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
@@ -2905,7 +2937,8 @@ impl LowerCtx {
         }
         if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
             let mut cur = self.value_of_resolved_checked(&n, node)?;
-            for p in &parts[used..] {
+            for (i, p) in parts.iter().enumerate().skip(used) {
+                cur = self.typed_part(node, ends, i, cur);
                 cur = self.lower_property(cur, p, node)?;
             }
             return Ok(cur);
@@ -2924,7 +2957,8 @@ impl LowerCtx {
                         app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new()),
                         obj_sym,
                     );
-                    for p in &parts[k..] {
+                    for (i, p) in parts.iter().enumerate().skip(k) {
+                        cur = self.typed_part(node, ends, i, cur);
                         cur = self.lower_property(cur, p, node)?;
                     }
                     return Ok(cur);
@@ -3473,7 +3507,7 @@ impl LowerCtx {
         saved
     }
 
-    fn push_def_type_params(&mut self, dd: &CstNode) -> BTreeSet<String> {
+    pub(crate) fn push_def_type_params(&mut self, dd: &CstNode) -> BTreeSet<String> {
         let saved = self.current_type_params.clone();
         if let Some(dpc) = dd.child_rule("DefParamClauses")
             && let Some(tpc) = dpc.child_rule("DefTypeParamClause")
@@ -3541,6 +3575,7 @@ impl LowerCtx {
                 is_fn: false,
                 class_sym: self.var_classes.get(v).cloned(),
                 ty: self.var_tys.get(v).cloned().unwrap_or(Ty::Undetermined),
+                full: Ty::Undetermined,
             },
             ResolvedDict::Call {
                 symbol,
@@ -3572,6 +3607,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym: cs,
                     ty,
+                    full: Ty::Undetermined,
                 }
             }
             ResolvedDict::NotGivenDummy => TypedExpr::scalar(unit()), // default: `NotGiven` has no members
@@ -3647,9 +3683,15 @@ impl LowerCtx {
     }
 
     /// `new Array[T](len)`: a negative length throws `NegativeArraySizeException` (ADR 0258).
-    fn lower_array_new(&mut self, len: FrontendExpr) -> FrontendExpr {
+    fn lower_array_new(&mut self, len: FrontendExpr, elem: &Ty) -> FrontendExpr {
+        // default: the elements of a new array are zero, `false` or `null`
+        let zero = match elem.head_con() {
+            Some("Double" | "Float") => float_lit(0.0),
+            Some("Boolean") => bool_lit(false), // default: as above
+            _ => int(0),                        // default: as above
+        };
         if matches!(len, FrontendExpr::IntLit(n) if n >= 0) {
-            return prim(PrimOp::ArrayNew, vec![len, int(0)]); // default: a zero element
+            return prim(PrimOp::ArrayNew, vec![len, zero]);
         }
         let n = self.fresh.fresh("_len");
         let msg = prim(PrimOp::IntToStr, vec![var(&n)]);
@@ -3661,7 +3703,7 @@ impl LowerCtx {
         let body = if_else(
             prim(PrimOp::Lt, vec![var(&n), int(0)]), // default: a length below 0
             throw_expr(exception),
-            prim(PrimOp::ArrayNew, vec![var(&n), int(0)]), // default: a zero element
+            prim(PrimOp::ArrayNew, vec![var(&n), zero]),
         );
         let_in(n, len, body)
     }
@@ -3708,7 +3750,7 @@ impl LowerCtx {
     }
 
     /// The class that a parent reference names.
-    fn parent_class(&self, parts: &[String]) -> Option<String> {
+    pub(crate) fn parent_class(&self, parts: &[String]) -> Option<String> {
         self.resolve_class_by_parts(parts)
             .or_else(|| resolve_parent(&self.module_path, parts, &self.class_metas))
     }
@@ -3956,6 +3998,7 @@ impl LowerCtx {
                     is_fn: tail.is_fn,
                     class_sym: tail.class_sym,
                     ty: tail.ty,
+                    full: Ty::Undetermined,
                 });
             }
         }
@@ -4025,6 +4068,7 @@ impl LowerCtx {
                     is_fn: tail.is_fn,
                     class_sym: tail.class_sym,
                     ty: tail.ty,
+                    full: Ty::Undetermined,
                 });
             }
             if !ids.is_empty() {
@@ -4076,6 +4120,7 @@ impl LowerCtx {
                     is_fn: tail.is_fn,
                     class_sym: tail.class_sym,
                     ty: tail.ty,
+                    full: Ty::Undetermined,
                 });
             }
         }
@@ -5221,7 +5266,11 @@ impl LowerCtx {
         }
 
         vt_entries.insert(VT_IS, self.is_method(lin));
-        if let Some(text) = self.uncaught_method(sym, lin) {
+        let text = self.uncaught_method(sym, lin);
+        for (key, method) in self.common_methods(sym, text.as_ref()) {
+            vt_entries.entry(key).or_insert(method);
+        }
+        if let Some(text) = text {
             vt_entries.insert(VT_UNCAUGHT, text);
         }
 
@@ -5557,6 +5606,7 @@ impl LowerCtx {
                 is_fn: tail.is_fn,
                 class_sym: tail.class_sym,
                 ty: tail.ty,
+                full: Ty::Undetermined,
             });
         }
 
@@ -5567,6 +5617,16 @@ impl LowerCtx {
     }
 
     fn lower_expr(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let value = self.lower_expr_value(node, env, scope)?;
+        Ok(self.typed_node(node, value))
+    }
+
+    fn lower_expr_value(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -5603,7 +5663,10 @@ impl LowerCtx {
             return self.reject(unsupported_operator(op, &node_id_text(op)));
         }
         match pf.child_rule("InfixExpr") {
-            Some(inf) => self.lower_infix_expr(inf, env, scope),
+            Some(inf) => {
+                let value = self.lower_infix_expr(inf, env, scope)?;
+                Ok(self.typed_node(pf, value))
+            }
             None => self.reject_expr(pf),
         }
     }
@@ -5678,6 +5741,7 @@ impl LowerCtx {
                     is_fn: try_body.is_fn,
                     class_sym: try_body.class_sym,
                     ty: try_body.ty,
+                    full: Ty::Undetermined,
                 }
             } else {
                 try_body
@@ -5911,6 +5975,7 @@ impl LowerCtx {
                 self.resolve_class_by_parts(&[head])
             },
             ty,
+            full: Ty::Undetermined,
         }
     }
 
@@ -6158,11 +6223,8 @@ impl LowerCtx {
                 return Err(err);
             }
         };
-        let AssignPlace {
-            lets,
-            to,
-            mut current,
-        } = place;
+        let AssignPlace { lets, to, current } = place;
+        let mut current = self.typed_node(target, current);
         if self.has_member(&current, op) {
             let call = self.lower_method_call(current, op, vec![rhs], target)?;
             return Ok(TypedExpr {
@@ -6175,7 +6237,7 @@ impl LowerCtx {
             self.lower_method_call(current, infix, vec![rhs], target)?
                 .expr
         } else if infix == "::" {
-            combine_infix(rhs, infix, current)
+            self.infix(rhs, infix, current)
                 .ok_or_else(|| unsupported_assign_target(target))?
                 .expr
         } else {
@@ -6222,7 +6284,7 @@ impl LowerCtx {
             if !known {
                 return Err(unsupported_assign_target(target));
             }
-            combine_infix(current, infix, rhs)
+            self.infix(current, infix, rhs)
                 .ok_or_else(|| unsupported_assign_target(target))?
                 .expr
         };
@@ -6244,7 +6306,7 @@ impl LowerCtx {
         {
             return true;
         }
-        recv.ty != Ty::Undetermined && self.has_matching_extension(&recv.ty, name, 1)
+        recv.ty != Ty::Undetermined && self.has_extension(recv, name, 1)
     }
 
     fn lower_if_rest(
@@ -6289,6 +6351,7 @@ impl LowerCtx {
             } else {
                 else_t.ty
             },
+            full: Ty::Undetermined,
         })
     }
 
@@ -6342,6 +6405,16 @@ impl LowerCtx {
     }
 
     fn lower_infix_expr(
+        &mut self,
+        inf: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let value = self.lower_infix_expr_value(inf, env, scope)?;
+        Ok(self.typed_node(inf, value))
+    }
+
+    fn lower_infix_expr_value(
         &mut self,
         inf: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -6412,7 +6485,8 @@ impl LowerCtx {
         let mut err = None;
         let mut pos = 0;
         let (value, _) = fold_infix(first, rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
-            let value = combine_infix(l.0.clone(), op, r.0)
+            let value = self
+                .infix(l.0.clone(), op, r.0)
                 .map_or_else(|| self.reject(unsupported_operator(r.1, op)), Ok);
             let value = value.unwrap_or_else(|e| {
                 err.get_or_insert(e);
@@ -6429,6 +6503,16 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        let value = self.lower_prefix_expr_value(pre, env, scope)?;
+        Ok(self.typed_node(pre, value))
+    }
+
+    fn lower_prefix_expr_value(
+        &mut self,
+        pre: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         let Some(se) = pre.child_rule("SimpleExpr") else {
             return self.reject_expr(pre);
         };
@@ -6439,13 +6523,7 @@ impl LowerCtx {
                 return self.reject(unsupported_operator(po, op.trim()));
             }
             return Ok(match op.trim() {
-                "-" => {
-                    if inner.is_float {
-                        TypedExpr::float(prim(PrimOp::FNeg, vec![inner.expr]))
-                    } else {
-                        TypedExpr::scalar(prim(PrimOp::Neg, vec![inner.expr]))
-                    }
-                }
+                "-" => self.negated(inner),
                 "!" => TypedExpr::boolean(if_else(inner.expr, bool_lit(false), bool_lit(true))), // default: `!`
                 "~" => TypedExpr::scalar(prim(PrimOp::BitNot, vec![inner.expr])),
                 "+" => inner,
@@ -6475,8 +6553,22 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        let value = self.lower_simple_expr_value(se0, tails, env, scope)?;
+        let end = tails.last().unwrap_or(&se0).span.end.offset;
+        Ok(self.typed((se0.span.start.offset, end), value))
+    }
+
+    fn lower_simple_expr_value(
+        &mut self,
+        se0: &CstNode,
+        tails: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         // Resolve dotted paths cleanly before dispatching calls / field access.
         let mut base_name_parts: Option<Vec<String>> = None;
+        // The ends of the names in `base_name_parts`.
+        let mut ends = vec![se0.span.end.offset];
         if tails.is_empty() {
             return self.lower_simple_expr0(se0, env, scope);
         }
@@ -6579,12 +6671,14 @@ impl LowerCtx {
 
         while i < tails.len() {
             let t = tails[i];
+            let end = i.checked_sub(1).map_or(se0, |i| tails[i]).span.end.offset;
+            cur = cur.map(|c| self.typed((se0.span.start.offset, end), c));
             if let Some(mcs) = t.child_rule("MatchCases") {
                 let Some(cc) = match_cases(t) else {
                     return self.reject_expr(mcs);
                 };
                 if let Some(parts) = base_name_parts.take() {
-                    cur = Some(self.lower_name_value(&parts, env, se0)?);
+                    cur = Some(self.lower_name_value(&parts, &ends, env, se0)?);
                 }
                 let scrut = cur.take().ok_or("match tail on unresolved path")?.expr;
                 let sv = self.fresh.fresh("_m");
@@ -6602,6 +6696,7 @@ impl LowerCtx {
                 let member = node_id_text(id_n);
                 if let Some(parts) = &mut base_name_parts {
                     parts.push(member);
+                    ends.push(t.span.end.offset);
                     i += 1;
                     continue;
                 }
@@ -6689,6 +6784,7 @@ impl LowerCtx {
                         }
                         _ => self.lower_path_call_with_using(
                             &parts,
+                            &ends,
                             args,
                             has_explicit_using,
                             env,
@@ -6702,6 +6798,7 @@ impl LowerCtx {
                     let raw = node_id_text(id_n);
                     cur = Some(self.lower_path_call_with_using(
                         &[raw],
+                        &[],
                         args,
                         has_explicit_using,
                         env,
@@ -6726,7 +6823,7 @@ impl LowerCtx {
         }
 
         if let Some(parts) = base_name_parts {
-            return self.lower_name_value(&parts, env, se0);
+            return self.lower_name_value(&parts, &ends, env, se0);
         }
 
         match cur {
@@ -6754,6 +6851,7 @@ impl LowerCtx {
                 is_fn: false,
                 class_sym: cs,
                 ty,
+                full: Ty::Undetermined,
             });
         }
         if let Some(nb) = se0.child_rule("NewBody") {
@@ -6786,9 +6884,16 @@ impl LowerCtx {
                         return self.reject_expr(nb);
                     };
                     let len = len.expr;
-                    let mut arr = TypedExpr::array(self.lower_array_new(len));
-                    if ty_txt.trim().starts_with("Array[") {
-                        arr.ty = crate::typeck::parse_type_text(&ty_txt, &self.current_type_params);
+                    let written = ty_txt.trim().starts_with("Array[").then(|| {
+                        crate::typeck::parse_type_text(&ty_txt, &self.current_type_params)
+                    });
+                    let elem = match &written {
+                        Some(Ty::App(_, elem)) => (**elem).clone(),
+                        _ => Ty::Undetermined,
+                    };
+                    let mut arr = TypedExpr::array(self.lower_array_new(len, &elem));
+                    if let Some(ty) = written {
+                        arr.ty = ty;
                     }
                     return Ok(arr);
                 }
@@ -6911,6 +7016,7 @@ impl LowerCtx {
                             .get(this_v)
                             .cloned()
                             .unwrap_or(Ty::Undetermined),
+                        full: Ty::Undetermined,
                     });
                 }
                 return self.reject_expr(sr);
@@ -6941,7 +7047,7 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new()))
                         .with_ty(Ty::app(Ty::Con("Option".to_owned()), Ty::Undetermined)));
                 }
-                return self.lower_name_value(&[id], env, se0);
+                return self.lower_name_value(&[id], &[], env, se0);
             }
         }
 
@@ -6989,7 +7095,7 @@ impl LowerCtx {
                     } else {
                         return self.reject_expr(ch);
                     };
-                    parts.push(to_text(te));
+                    parts.push(self.text(te));
                 } else {
                     let t = ch.collect_text();
                     if t == "$$" {
@@ -6997,8 +7103,9 @@ impl LowerCtx {
                     } else if t == "$\"" {
                         parts.push(str_lit("\""));
                     } else if let Some(ident) = t.trim().strip_prefix('$') {
-                        let te = self.lower_name_value(&[ident.to_owned()], env, ch)?;
-                        parts.push(to_text(te));
+                        let te = self.lower_name_value(&[ident.to_owned()], &[], env, ch)?;
+                        let te = self.typed_node(ch, te);
+                        parts.push(self.text(te));
                     } else {
                         return self.reject_expr(ch);
                     }
@@ -7063,6 +7170,7 @@ impl LowerCtx {
                         Ty::Undetermined
                     }
                 }),
+                full: Ty::Undetermined,
             },
             Binding::MutCell {
                 cell,
@@ -7076,6 +7184,7 @@ impl LowerCtx {
                 is_fn: false,
                 class_sym: self.var_classes.get(cell).cloned(),
                 ty: self.var_tys.get(cell).cloned().unwrap_or(Ty::Undetermined),
+                full: Ty::Undetermined,
             },
             Binding::LazyVal {
                 cell,
@@ -7124,6 +7233,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym: None,
                     ty: self.var_tys.get(cell).cloned().unwrap_or(Ty::Undetermined),
+                    full: Ty::Undetermined,
                 }
             }
             Binding::InstanceField {
@@ -7164,6 +7274,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym: None,
                     ty: ty.unwrap_or(Ty::Undetermined),
+                    full: Ty::Undetermined,
                 }
             }
             Binding::InstanceMethod { name, ret_float } => {
@@ -7186,6 +7297,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym: None,
                     ty: self.own_method_ty(name),
+                    full: Ty::Undetermined,
                 }
             }
             Binding::LocalFn {
@@ -7202,6 +7314,7 @@ impl LowerCtx {
                         is_fn: false,
                         class_sym: None,
                         ty: self.var_tys.get(sym).cloned().unwrap_or(Ty::Undetermined),
+                        full: Ty::Undetermined,
                     }
                 } else {
                     TypedExpr::func(
@@ -7314,7 +7427,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
-        self.lower_path_call_with_using(parts, args, false, env, node)
+        self.lower_path_call_with_using(parts, &[], args, false, env, node)
     }
 
     /// `callee(args)` for a value: an element of an array, a character of a string, `apply` of
@@ -7358,6 +7471,7 @@ impl LowerCtx {
     fn lower_path_call_with_using(
         &mut self,
         parts: &[String],
+        ends: &[usize],
         args: Vec<TypedExpr>,
         has_explicit_using: bool,
         env: &BTreeMap<String, Binding>,
@@ -7402,6 +7516,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym: None,
                     ty: self.own_method_ty(name),
+                    full: Ty::Undetermined,
                 });
             }
             if let Some(Binding::LocalFn {
@@ -7420,6 +7535,7 @@ impl LowerCtx {
                     is_fn: false,
                     class_sym: None,
                     ty: self.var_tys.get(sym).cloned().unwrap_or(Ty::Undetermined),
+                    full: Ty::Undetermined,
                 });
             }
             if let Some(n) = self.resolve_name(raw, any_kind, node)? {
@@ -7431,8 +7547,11 @@ impl LowerCtx {
             }
             // `M.v.p.m(args)`: member accesses on the value of `M.v`, then a method call.
             let mut recv = self.value_of_resolved_checked(&n, node)?;
-            for p in &parts[used..parts.len() - 1] {
-                recv = self.lower_property(recv, p, node)?;
+            for (i, p) in parts.iter().enumerate().skip(used) {
+                recv = self.typed_part(node, ends, i, recv);
+                if i + 1 < parts.len() {
+                    recv = self.lower_property(recv, p, node)?;
+                }
             }
             return self.lower_method_call(recv, &parts[parts.len() - 1], args, node);
         } else {
@@ -7448,8 +7567,11 @@ impl LowerCtx {
                             app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new()),
                             obj_sym,
                         );
-                        for p in &parts[k..parts.len() - 1] {
-                            recv = self.lower_property(recv, p, node)?;
+                        for (i, p) in parts.iter().enumerate().skip(k) {
+                            recv = self.typed_part(node, ends, i, recv);
+                            if i + 1 < parts.len() {
+                                recv = self.lower_property(recv, p, node)?;
+                            }
                         }
                         return self.lower_method_call(recv, &parts[parts.len() - 1], args, node);
                     }
@@ -7474,7 +7596,8 @@ impl LowerCtx {
             | "Predef.println"
             | "scala.Console.println"
             | "scala.Predef.println" => {
-                let arg_e = args.into_iter().next().map_or_else(|| str_lit(""), to_text);
+                let arg = args.into_iter().next();
+                let arg_e = arg.map_or_else(|| str_lit(""), |a| self.text(a));
                 Some(TypedExpr::scalar(rt_println(arg_e, &mut self.fresh)))
             }
             "List" | "scala.List" | "scala.collection.immutable.List" => {
@@ -7658,8 +7781,14 @@ impl LowerCtx {
         {
             return self.lower_property(recv, method, node);
         }
-        if args.is_empty() && method == exceptions::GET_MESSAGE {
+        if args.is_empty() && matches!(method, exceptions::GET_MESSAGE | "toString") {
             return self.lower_property(recv, method, node);
+        }
+        if method == "equals"
+            && let [arg] = &args[..]
+            && let Some(same) = self.equals_method(&recv, arg)
+        {
+            return Ok(same);
         }
         let library = library_type_name(&recv);
         if method == "charAt"
@@ -7712,8 +7841,7 @@ impl LowerCtx {
         }
         let has_native_member = recv.class_sym.is_some() && self.all_class_members.contains(method);
         if recv.class_sym.is_some()
-            && (has_native_member
-                || !self.has_matching_extension(&recv.ty, method, arg_exprs.len()))
+            && (has_native_member || !self.has_extension(&recv, method, arg_exprs.len()))
         {
             if self.lacks_member(&recv, method) {
                 return self.unknown_member(&recv, method, node);
@@ -7835,7 +7963,14 @@ impl LowerCtx {
             is_fn: false,
             class_sym: out_cs,
             ty: out_ty,
+            full: Ty::Undetermined,
         }
+    }
+
+    fn has_extension(&self, recv: &TypedExpr, method: &str, arg_len: usize) -> bool {
+        self.receiver_types(recv)
+            .iter()
+            .any(|ty| self.has_matching_extension(ty, method, arg_len))
     }
 
     fn has_matching_extension(&self, recv_ty: &Ty, method: &str, arg_len: usize) -> bool {
@@ -7858,6 +7993,25 @@ impl LowerCtx {
         })
     }
 
+    /// The type of `recv`, and the classes that it extends, whose extension methods it has.
+    fn receiver_types(&self, recv: &TypedExpr) -> Vec<Ty> {
+        let mut types = vec![recv.ty.clone()];
+        if let Some(class) = recv.class_sym.as_deref().filter(|c| !is_library_class(c)) {
+            for ancestor in linearized_ancestors(class, &self.class_metas)
+                .iter()
+                .filter(|a| *a != class)
+            {
+                let params = self.env.inference.data.get(ancestor);
+                let params = params.map_or(0, |d| d.params.len());
+                types.push(Ty::apps(
+                    Ty::Con(symbol_name(ancestor)),
+                    vec![Ty::Undetermined; params],
+                ));
+            }
+        }
+        types
+    }
+
     fn try_lower_extension_call(
         &mut self,
         recv: &TypedExpr,
@@ -7874,14 +8028,18 @@ impl LowerCtx {
                 return None;
             }
         }
-        for cand in cands.iter() {
+        let recv_tys = self.receiver_types(recv);
+        for (recv_ty, cand) in recv_tys
+            .iter()
+            .flat_map(|t| cands.iter().map(move |c| (t, c)))
+        {
             if cand.method_name != method || cand.value_params.len() != arg_exprs.len() {
                 continue;
             }
             let mut s = Subst::new();
             let vmap = fresh_var_map(&cand.type_params, &mut s);
             let inst_recv = instantiate_ty(&cand.receiver_ty, &vmap);
-            if unify(&mut s, &inst_recv, &recv.ty).is_err() {
+            if unify(&mut s, &inst_recv, recv_ty).is_err() {
                 continue;
             }
             let dummy = CstNode {
@@ -7960,6 +8118,8 @@ impl LowerCtx {
         if scalar && matches!(prop, "toInt" | "toLong" | "toChar") {
             let value = if recv.is_float {
                 prim(PrimOp::FloatToInt, vec![recv.expr])
+            } else if prop == "toInt" {
+                self.to_int(recv)
             } else {
                 recv.expr
             };
@@ -7977,8 +8137,13 @@ impl LowerCtx {
                 prim(PrimOp::IntToFloat, vec![recv.expr])
             }));
         }
-        if prop == "toString" && (scalar || recv.is_text()) {
-            return Ok(TypedExpr::text(to_text(recv)));
+        if prop == "toString" {
+            if let Some(text) = self.known_text(&recv) {
+                return Ok(TypedExpr::text(text));
+            }
+            if scalar {
+                return Ok(TypedExpr::text(to_text(recv)));
+            }
         }
         if library.is_some() {
             return match self.try_lower_extension_call(&recv, prop, &[]) {
@@ -8065,8 +8230,7 @@ impl LowerCtx {
             }
         }
         if recv.class_sym.is_some()
-            && (self.all_class_members.contains(prop)
-                || !self.has_matching_extension(&recv.ty, prop, 0))
+            && (self.all_class_members.contains(prop) || !self.has_extension(&recv, prop, 0))
         {
             if extra_alts.is_empty() && self.lacks_member(&recv, prop) {
                 return self.unknown_member(&recv, prop, node);
@@ -8642,6 +8806,8 @@ impl LowerCtx {
             }
             let te = lower_literal(lit)?;
             return match &te.expr {
+                // An integer literal in a pattern for a `Double`.
+                FrontendExpr::IntLit(n) if self.is_converted(lit) => Ok(Pat::Float(*n as f64)),
                 FrontendExpr::IntLit(n) => Ok(Pat::Int(*n)),
                 FrontendExpr::BoolLit(b) => Ok(Pat::Bool(*b)),
                 FrontendExpr::StrLit(s) => Ok(Pat::Str(s.clone())),
@@ -8792,7 +8958,7 @@ impl LowerCtx {
     }
 }
 
-fn scala_op_spec(op: &str) -> (u8, bool) {
+pub(crate) fn scala_op_spec(op: &str) -> (u8, bool) {
     let right = op.ends_with(':');
     let prec = if op == "||" {
         2
@@ -8919,6 +9085,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
                 is_fn: false,
                 class_sym: None,
                 ty: Ty::Con(if is_f { "Double" } else { "Int" }.to_owned()),
+                full: Ty::Undetermined,
             }
         }
         "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
@@ -8960,7 +9127,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
 }
 
 /// The clauses of a `MatchClause` or of a `.match`.
-fn match_cases(node: &CstNode) -> Option<&CstNode> {
+pub(crate) fn match_cases(node: &CstNode) -> Option<&CstNode> {
     let cases = node.child_rule("MatchCases")?;
     cases.child_rule("CaseClauses").or_else(|| {
         cases
@@ -9060,7 +9227,7 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
     Err(unsupported_expression(lit))
 }
 
-fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
+pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     if n.is_token && n.kind == kind {
         return Some(n);
     }
@@ -9099,7 +9266,7 @@ fn is_float_type_text(ty: &str) -> bool {
     t == "Double" || t == "Float" || t == "scala.Double" || t == "scala.Float"
 }
 
-fn node_id_text(id: &CstNode) -> String {
+pub(crate) fn node_id_text(id: &CstNode) -> String {
     let t = id.collect_text();
     let trimmed = t.trim();
     trimmed
@@ -9140,7 +9307,7 @@ fn with_pattern_vars(
 
 /// Collect `Item` nodes from recursive PEG list rules like `TopStats <- TopStat TopMore*` / `Block <- BlockStat BlockMore*`.
 /// The declaration node to report: the first rule child that is not an annotation or modifier.
-fn has_kw(node: &CstNode, kw: &str) -> bool {
+pub(crate) fn has_kw(node: &CstNode, kw: &str) -> bool {
     node.children.iter().any(|c| {
         if c.is_token {
             let t = c.text.trim();
@@ -9161,7 +9328,7 @@ fn decl_node(node: &CstNode) -> &CstNode {
         .unwrap_or(node)
 }
 
-fn template_stats_from_body_container(node: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn template_stats_from_body_container(node: &CstNode) -> Vec<&CstNode> {
     let mut tstats = Vec::new();
     if let Some(tb) = node.child_rule("TemplateBody")
         && let Some(ts) = tb.child_rule("TemplateStats")
@@ -9177,7 +9344,7 @@ fn template_stats_from_body_container(node: &CstNode) -> Vec<&CstNode> {
     tstats
 }
 
-fn collect_list_nodes<'a>(
+pub(crate) fn collect_list_nodes<'a>(
     node: &'a CstNode,
     item_kind: &str,
     more_kind: &str,
@@ -9257,7 +9424,7 @@ fn extract_def_params(dpc: &CstNode) -> Vec<(String, bool, bool)> {
 }
 
 /// The names of the parameters of a function literal, with the types they are given.
-fn fun_params(fp: &CstNode) -> Vec<(String, Option<&CstNode>)> {
+pub(crate) fn fun_params(fp: &CstNode) -> Vec<(String, Option<&CstNode>)> {
     if let Some(bs) = fp.child_rule("Bindings") {
         return bs
             .find_all("Binding")

@@ -1,0 +1,94 @@
+a xy
+b true
+b q
+b 1.5
+P(1,2)
+-2147483648
+-2147483648
+-2147483648
+-6442450944
+2147483647
+2
+8589934592
+15
+15
+-4
+0
+true
+true
+true
+true
+true
+3
+1
+2
+1.0
+1.5
+List(1.0, 2.5)
+List(1.0, 2.0)
+9
+4
+List(p, q)
+List(p!, q!)
+List(p?, q?)
+true
+List()
+List()
+Some(p)
+None
+Some(P(3,4))
+(1,a)
+(1,c,2.0)
+()
+null
+Pair(k,List(Some(1), None))
+Unit0()
+<n>
+<m>
+true
+false
+true
+false
+Red
+Mix(1.0,Green)
+false
+true
+shown
+Node(Node(Leaf,1,Leaf),2,Node(Leaf,3,Leaf))
+true
+1.5
+pos
+1932053504
+Some(1.5)
+None
+4.5
+2
+3
+1.5
+pq
+java.lang.IllegalArgumentException: bad
+Failed: code 3
+code 3
+java.lang.RuntimeException: r
+two
+vw
+1
+List(1)
+two1
+two 2.5 P(5,6) true
+false
+true
+false
+3.5
+98
+a
+List(2.0, 0.6000000000000001)
+List(List(1), List())
+List(x1)
+1-2
+true
+false
+9000000001
+410065408
+List(9000000000)
+true
