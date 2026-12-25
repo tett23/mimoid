@@ -1,0 +1,59 @@
+("h\233llo, w\246rld \128512",14,"\128512 dlr\246w ,oll\233h")
+(("a\65533z","\65533","\65533a"),"a\65533")
+("\65533\65533",False,True)
+((Just ('h',"\233llo, w\246rld \128512"),Just ("h\233llo, w\246rld ",'\128512'),Nothing),Nothing)
+(('h','\128512',"\233llo, w\246rld \128512"),"h\233llo, w\246rld ")
+((GT,EQ,LT),"h\233llo, w\246rld \128512")
+((4,-14,0),19)
+("a, , b","a-b-c",["go","rr","ea","en","ng","e"])
+("h\233LLLLo, w\246rLLd \128512","h\233o, w\246rld \128512","ofoffoofoo")
+(("STRASSE FI","i\775a\963","strasse\963"),"Hello World It's 1St \453 Ab-cd")
+(("ab...","...ab","xxxHSxxx"),("xxxHSxx","HS"))
+(("\128512 dlr\246w ,oll\233h","\128512 dlr\246w ,oll\233h","h\233llo, w\246rld \128512"),"h\233llo, w\246rld \128512")
+(('\128512',' ',' '),('\128512',' '))
+(("ab","hh\233\233lllloo,,  ww\246\246rrlldd  \128512\128512",True),False)
+(("abcc","bccd","ccaa"),("ccb",""))
+((14,"i\234mmp-!x\247sme!\128513"),(14,"x\233xlx,xwxrxdx\128512"))
+(("ababab","",""),("abcde","ab"))
+(("h\233l","d \128512","lo, w\246rld \128512"),("h\233llo, w\246rl","",""),"h\233llo, w\246rld \128512")
+(("h\233llo, ","\246rld \128512","w\246rld \128512"),("h\233llo, w","a b  c"))
+(("a b  c","a b  c ","  a b  c"),(("h\233ll","o, w\246rld \128512"),("h\233llo, w\246rld \128512","")))
+((("h\233llo",", w\246rld \128512"),("h\233llo, w\246rld \128512",""),("h\233llo, w\246rl","d \128512")),(("","h\233llo, w\246rld \128512"),[("h\233","llo, w\246rld \128512"),("h\233l","lo, w\246rld \128512"),("h\233llo, w\246r","ld \128512")],[("a","/b/c/"),("a/b","/c/"),("a/b/c","/")]))
+((("h\233llo",", w\246rld \128512"),("h\233llo",", w\246rld \128512"),["aa","b","ccc"]),["aa","BB","c","D"])
+((["","a","a\233","a\233b"],["a\233b","\233b","b",""],["a","b","d","e"]),(["","X","X","X",""],["",""],[""]))
+((["","","bb","c",""],[""],["foo","bar","baz","1"]),([],[]))
+((["a","b","","c"],["a"],["a","b","c"]),("a\nb\n","a  b"))
+((True,True,True),True)
+((Just "\233llo, w\246rld \128512",Nothing,Just "h\233llo, w\246rld "),Nothing)
+((Just ("foo","bar","quux"),Nothing,Nothing),Nothing)
+(("h\233o, w\246rd \128512",Just '\233',Nothing),(True,("\233ow\246r\128512","hll, ld ")))
+(('\233',Just 7,Nothing),(3,2))
+(([('h','a'),('\233','b'),('l','c')],"x\233z\1000","1.5"),"'a'")
+((LT,True,"h\233llo, w\246rld \128512  a b  c "),("h\233llo, w\246rld \128512  a b  c x",""))
+(LT,LT,"h\233llo, w\246rld \128512")
+'a'
+'b'
+'a'
+'b'
+'c'
+'e'
+'d'
+'c'
+(2,("ab","cd"),("abc","de"))
+Data.Text.Internal.Fusion.Common.head: Empty stream
+Data.Text.last: empty input
+Data.Text.tail: empty input
+Data.Text.init: empty input
+Data.Text.Internal.Fusion.Common.foldl1: Internal error
+Data.Text.Internal.Fusion.Common.foldl1: Internal error
+Data.Text.Internal.Fusion.Common.foldr1: Internal error
+Data.Text.Internal.Fusion.Common.maximum: Internal error
+Data.Text.Internal.Fusion.Common.minimum: Internal error
+Data.Text.Internal.Fusion.Common.index: Index too large
+Data.Text.Internal.Fusion.Common.index: Negative index
+Data.Text.splitOn: empty input
+Data.Text.breakOn: empty input
+Data.Text.breakOn: empty input
+Data.Text.breakOnAll: empty input
+Data.Text.count: empty input
+Data.Text.replace: empty input

@@ -3,6 +3,6 @@
 module Control.DeepSeq.LazyText () where
 
 import Control.DeepSeq.Internal (NFData (rnf))
-import Data.Text.Lazy (Text, toStrict)
+import Data.Text.Internal.Lazy (Text, foldrChunks)
 
-instance NFData Text where rnf x = seq (toStrict x) ()
+instance NFData Text where rnf = foldrChunks (\_ rest -> rest) ()
