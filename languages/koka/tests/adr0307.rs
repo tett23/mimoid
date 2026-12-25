@@ -20,13 +20,8 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, at, rule) in [
         (
             "  val r = handle({ ask(1) })\n    ctl ask(n) resume(n)\n  println(r)\n",
-            "5:11",
-            "HandlerExpr",
-        ),
-        (
-            "  val h = handler\n    ctl ask(n) resume(n)\n  println(h(fn() ask(1)))\n",
-            "5:11",
-            "HandlerExpr",
+            "5:18",
+            "Block",
         ),
         (
             "  with handle({ ask(1) })\n    ctl ask(n) resume(n)\n  1\n",
@@ -45,16 +40,6 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
             "  with x <- [1, 2].foreach\n  println(x)\n",
             "5:3",
             "WithStat",
-        ),
-        (
-            "  with handler\n    return(x) x + 1\n    final ctl throw-exn(e) 0\n  1\n",
-            "5:3",
-            "WithStat",
-        ),
-        (
-            "  with handler\n    finally { println(\"end\") }\n    ctl ask(n) resume(n)\n  ask(1)\n",
-            "6:5",
-            "HandlerOpX",
         ),
     ] {
         let error = compile(&format!("{EFFECT}fun main()\n{body}")).expect_err(body);

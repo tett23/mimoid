@@ -1868,7 +1868,48 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `std/core/types` の `cctx` 関連 `extern`（`cctx/empty`、`cctx/(++.)`、`cctx/(++)`、`@cctx-create`、`@cctx-extend`、`@cctx-compose-extend` 等）は、破壊的再利用を行わない純粋な構成適用関数として組み込み表から下ろす（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 `std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろす。
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
-ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。
+
+ハンドラーは、`with`、`handle(action) { 節 }`、関数の値になる `handler { 節 }` の三つの形で書ける（[ADR 0328](adr/0328-run-koka-finalizers-when-an-operation-does-not-resume.md)）。
+`handler { 節 }` は、`action` を受け取り、`with handler { 節 }` の下で呼ぶ関数である。
+節は次の順に走る。
+
+| 順 | 走るもの | 例外を投げたとき |
+| --- | --- | --- |
+| 1 | `initially(0)` | `finally` は走らない |
+| 2 | `val` の節の右辺。書いた順に、操作を読む回数によらず一度だけ | `finally` が走る |
+| 3 | 本体 | `finally` が走る |
+| 4 | `return` の節 | `finally` が走る |
+| 5 | `finally` | 残りの外側の後始末の後に、その例外が外へ出る |
+
+操作の節が無いハンドラーも書ける。
+二つ目の `finally` か `initially` の節は、`` a handler has more than one `finally` clause `` の形のエラーにする。
+
+操作が再開せずに抜けるとき、操作の所からそのハンドラーまでの、途中の後始末（`finally` の関数と節）は、内から外へ一度ずつ走る。
+
+| 節 | 節の本体と後始末の順 |
+| --- | --- |
+| `final ctl` | 途中の後始末の後に、節の本体 |
+| 再開しない `ctl` の枝 | 節の本体の後に、途中の後始末 |
+| 再開する前に例外を投げた `ctl` の節 | 途中の後始末の後に、その例外が外へ出る |
+| 再開しない `raw ctl` の枝 | 途中の後始末は走らない |
+
+後始末が例外を投げると、残りの後始末の後にその例外が外へ出て、`final ctl` の節の本体は走らない。
+再開した先が抜けたときの値は、抜けた操作を扱うハンドラーの、最も内側の `resume` の値になる。
+`try` は、抜けることを捕まえない。
+`fun` の節が投げた例外は、操作の所を通らずにハンドラーの外へ出るので、途中の後始末と `try` は動かない。
+
+`ctl` か `final ctl` で宣言した操作は、値を包む構築子か、抜けることを表す `Unwind` を返し、操作の所が `Unwind` を例外として投げる。
+`Unwind` は、ハンドラーを置くたびに新しく作る印を持ち、同じ印のハンドラーが受け取る。
+印は、プログラムの入口が置くハンドラーが数える。
+
+次の節は、`<行>:<列>` の付いたエラーにする。
+
+- 関数の値（`fn`、局所の関数、引数の `{ … }`、`with` の後の部分）の中の `resume`。
+- 一つの枝で、`resume` の後にもう一度 `resume` を書いた `ctl` の節。
+- `fun` か `val` で宣言した操作の、`resume` で終わらない枝を持つ節と、`final ctl` の節。
+
+埋め込んだ標準のライブラリの節は、エラーにせず、走らせた所で同じ文面を書いて止まる（`std/text/parse` の `||` など）。
+
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
 捕まえない例外は、`uncaught exception: <文面>` と改行を標準出力に書き、終了コード `1` で終わる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
 `int` は常に mimoid の正確な整数（`ExactInt`）である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^32` ビットを超える計算は失敗 `6` で止まる（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
@@ -2376,7 +2417,7 @@ Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、
 `try … finally` は、本体と `catch` が値を返しても例外を投げても、後始末を 1 回実行してから、その値を返すか、例外を投げなおす。
 Scala 3 の小数の定数のパターンは、等しい小数にだけ合う。
 Koka のフロントエンドは、下ろしかたの無い式、文、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` か `` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、式の `handle` と `handler`、`with` の後のハンドラーでない式（`with try fn(e) …` や `with x <- e`）、操作の節を持たない `return` の節、`finally` と `initially` の節、`val x = e` の節、`val x = e in e`、関数になる位置のブロック（`({ … })`）、`ctx`、`hole`、`_` の式、`x` と `r` と `a[i]` のほかへの代入、`[…]` のパターン、欄の名前の付いたパターンが、これに当たる。
+今は、`with` の後のハンドラーでない式（`with try fn(e) …` や `with x <- e`）、名前つきのハンドラー、`val x = e in e`、関数になる位置のブロック（`({ … })`）、`ctx`、`hole`、`_` の式、`x` と `r` と `a[i]` のほかへの代入、`[…]` のパターン、欄の名前の付いたパターンが、これに当たる。
 埋め込んだ Koka の標準ライブラリの同じ形は、エラーにせず、実行した所で同じ文面を書いて `__unsupported` で止まる。
 パターンは、その枝を調べる所で止まる。
 小数の定数のパターンは、等しい小数にだけ合う。

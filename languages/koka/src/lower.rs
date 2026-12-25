@@ -35,6 +35,9 @@ use crate::stdlib::{self, LibModule};
 use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
 
+mod handler;
+pub(crate) use handler::{clause_block, handler_ops};
+
 const KOKA_GRAMMAR: &str = include_str!("../grammar/Koka.hpeg");
 const KOKA_TRIVIA: &[&str] = &[
     "Spaces",
@@ -261,8 +264,17 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
                     let name = id.collect_text().trim().to_owned();
+                    let symbol = qualified_symbol(module, &name);
+                    if handler::declares_ctl(od) {
+                        out.push(ExportedName {
+                            name: handler::ctl_name(&symbol),
+                            symbol: symbol.clone(),
+                            kind: NameKind::Value,
+                            public: true,
+                        });
+                    }
                     out.push(ExportedName {
-                        symbol: qualified_symbol(module, &name),
+                        symbol,
                         name,
                         kind: NameKind::Value,
                         public,
@@ -908,6 +920,10 @@ impl LowerCtx {
                     if let Some(id) = od.child_rule("Identifier") {
                         let name = id.collect_text().trim().to_owned();
                         let label = qualified_symbol(&module, &name);
+                        if handler::declares_ctl(od) {
+                            self.effect_ops
+                                .insert(handler::ctl_name(&label), label.clone());
+                        }
                         self.effect_ops.insert(name, label);
                     }
                 }
@@ -1000,7 +1016,7 @@ impl LowerCtx {
         };
         let mut entry = make_mimoid_entry(target);
         entry.body = try_catch(
-            let_in(&seq, app(target, Vec::new()), int(0)),
+            let_in(&seq, app(target, Vec::new()), int(0)), // checked: the exit code
             &x,
             case_expr(var(&x), vec![report], None),
         );
@@ -1845,142 +1861,10 @@ impl LowerCtx {
         self.register_with_ops(ws);
         let mut body = body(self)?;
         body.expr = self.function_body(body.expr)?;
-        self.wrap_with_stat(ws, body, env, scope)
-    }
-
-    fn wrap_with_stat(
-        &mut self,
-        ws: &CstNode,
-        body: TypedExpr,
-        env: &BTreeMap<String, Binding>,
-        scope: &BTreeSet<String>,
-    ) -> Result<TypedExpr, String> {
-        let Some(handler_n) = with_handler(ws) else {
-            return Ok(body);
-        };
-        // `finally` and `initially`.
-        if let Some(clause) = handler_n
-            .find_all("HandlerOpX")
-            .into_iter()
-            .find(|c| c.child_rule("HandlerOp").is_none())
-        {
-            return self.stop_expression(clause);
+        match with_handler(ws) {
+            Some(h) => self.handle(h, body, env, scope),
+            None => Ok(body),
         }
-        let ops = handler_n.find_all("HandlerOp");
-        // The exception clause and the variable its parameter (`exn`) is bound to (ADR 0065).
-        let mut exn_handler: Option<(Option<String>, FrontendExpr)> = None;
-        let mut eff_handlers = Vec::new();
-        let mut ret_opt = None;
-
-        for hop in ops {
-            if is_return_clause(hop) {
-                let Some(ble) = hop
-                    .child_rule("BodyExpr")
-                    .and_then(|be| be.child_rule("BlockExpr"))
-                else {
-                    return self.stop_expression(hop);
-                };
-                let raw = hop
-                    .child_rule("ParamId")
-                    .map(|p| p.collect_text().trim().to_owned())
-                    .unwrap_or_else(|| "_r".to_owned());
-                let rv = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                let mut env2 = env.clone();
-                env2.insert(
-                    raw,
-                    Binding::Val {
-                        var: rv.clone(),
-                        is_array: false,
-                    },
-                );
-                let mut s2 = scope.clone();
-                s2.insert(rv.clone());
-                let re = self.lower_block_expr(ble, &env2, &s2)?.expr;
-                let re = self.function_body(re)?;
-                ret_opt = Some((rv, Box::new(re)));
-                continue;
-            }
-            let Some(qi) = hop.child_rule("QIdentifier") else {
-                return self.stop_expression(hop);
-            };
-            let op_name = qi.collect_text().trim().to_owned();
-            let sort_txt = hop
-                .child_rule("OpSortClause")
-                .map(|s| s.collect_text())
-                .unwrap_or_default();
-            let mut env2 = env.clone();
-            let mut s2 = scope.clone();
-            let mut params = Vec::new();
-            if let Some(op_pars) = hop.child_rule("OpParams") {
-                for op in op_pars.child_rules("OpParam") {
-                    let pname = op
-                        .child_rule("ParamId")
-                        .map(|p| p.collect_text().trim().to_owned())
-                        .unwrap_or_else(|| "_p".to_owned());
-                    let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                    env2.insert(
-                        pname,
-                        Binding::Val {
-                            var: pv.clone(),
-                            is_array: false,
-                        },
-                    );
-                    s2.insert(pv.clone());
-                    params.push(pv);
-                }
-            }
-            // `val x = e` has no body.
-            let Some(ble) = hop
-                .child_rule("BodyExpr")
-                .and_then(|be| be.child_rule("BlockExpr"))
-            else {
-                return self.stop_expression(hop);
-            };
-            let raw_body = self.lower_block_expr(ble, &env2, &s2)?.expr;
-            let raw_body = self.function_body(raw_body)?;
-
-            if op_name.rsplit('/').next() == Some("throw-exn") {
-                exn_handler = Some((params.first().cloned(), raw_body));
-            } else if sort_txt.trim() == "fun" || sort_txt.trim().is_empty() {
-                eff_handlers.push(FrontendHandler {
-                    op: self.op_label(&op_name),
-                    params,
-                    kind: HandlerKind::TailResumptive,
-                    body: resume_expr(raw_body),
-                });
-            } else {
-                // `ctl` handler: check whether body contains `Resume`
-                let kind = if expr_has_resume(&raw_body) {
-                    if matches!(raw_body, FrontendExpr::Resume(_)) {
-                        HandlerKind::TailResumptive
-                    } else {
-                        HandlerKind::GeneralCont
-                    }
-                } else {
-                    HandlerKind::Abortive
-                };
-                eff_handlers.push(FrontendHandler {
-                    op: self.op_label(&op_name),
-                    params,
-                    kind,
-                    body: raw_body,
-                });
-            }
-        }
-
-        // Without an operation, `return` would need a handler that only maps the result.
-        if ret_opt.is_some() && eff_handlers.is_empty() {
-            return self.stop_expression(ws);
-        }
-        let mut res = body.expr;
-        if !eff_handlers.is_empty() {
-            res = handle_expr(res, eff_handlers, ret_opt);
-        }
-        if let Some((pv, eh)) = exn_handler {
-            let ex_v = pv.unwrap_or_else(|| self.fresh.fresh("_ex"));
-            res = try_catch(res, ex_v, eh);
-        }
-        Ok(TypedExpr { expr: res, ..body })
     }
 
     fn lower_expr(
@@ -2078,6 +1962,10 @@ impl LowerCtx {
 
         if let Some(lam) = be.child_rule("Lambda") {
             return self.lower_lambda(lam, env, scope);
+        }
+
+        if let Some(h) = be.child_rule("HandlerExpr") {
+            return self.handler_value(h, env, scope);
         }
 
         if let Some(me) = be.child_rule("MatchExpr") {
@@ -2671,11 +2559,8 @@ impl LowerCtx {
                 None => self.stop_expression(node),
             };
         }
-        Ok(TypedExpr::scalar(if self.scope.has_main {
-            perform(None, label, args.collect())
-        } else {
-            throw_expr(str_lit(format!("unhandled algebraic effect `{label}`")))
-        }))
+        let args = args.collect();
+        Ok(TypedExpr::scalar(self.operate(label.to_owned(), args)))
     }
 
     /// The value the type checker selected for an implicit parameter or a function name used
@@ -2962,15 +2847,7 @@ impl LowerCtx {
                 Resolved::Ctor { sym, tag, .. } => {
                     Ok(TypedExpr::scalar(make_con(tag, sym, Vec::new())))
                 }
-                Resolved::EffectOp(label) => {
-                    if !self.scope.has_main {
-                        Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
-                            "unhandled algebraic effect `{label}`"
-                        )))))
-                    } else {
-                        Ok(TypedExpr::scalar(perform(None, label, Vec::new())))
-                    }
-                }
+                Resolved::EffectOp(label) => Ok(TypedExpr::scalar(self.operate(label, Vec::new()))),
                 Resolved::Func { sym } => {
                     self.check_extern(ic, &sym)?;
                     let sym = self.maybe_tester_sym(&sym);
@@ -3573,33 +3450,6 @@ pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstN
     None
 }
 
-fn expr_has_resume(e: &FrontendExpr) -> bool {
-    match e {
-        FrontendExpr::Resume(_) => true,
-        FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
-            expr_has_resume(value) || expr_has_resume(body)
-        }
-        FrontendExpr::Force(inner) | FrontendExpr::Throw(inner) => expr_has_resume(inner),
-        FrontendExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => expr_has_resume(cond) || expr_has_resume(then_br) || expr_has_resume(else_br),
-        FrontendExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            expr_has_resume(scrutinee)
-                || alts.iter().any(|a| expr_has_resume(&a.body))
-                || default.as_deref().is_some_and(expr_has_resume)
-        }
-        FrontendExpr::Join { body, cont, .. } => expr_has_resume(body) || expr_has_resume(cont),
-        FrontendExpr::While { cond, body } => expr_has_resume(cond) || expr_has_resume(body),
-        _ => false,
-    }
-}
-
 /// A suffix of an application and the trailing lambdas after it (`f(x) { ... }`).
 pub(crate) struct Step<'a> {
     pub(crate) node: &'a CstNode,
@@ -3620,7 +3470,7 @@ pub(crate) fn with_handler(ws: &CstNode) -> Option<&CstNode> {
         .or_else(|| ws.child_rule("BasicExpr")?.child_rule("HandlerExpr"))?;
     (h.child_rule("NtlExpr").is_none()
         && !h.has_token("named")
-        && h.find_first("HandlerOp").is_some())
+        && (h.find_first("HandlerOp").is_some() || h.find_first("HandlerOpX").is_some()))
     .then_some(h)
 }
 
@@ -4383,7 +4233,10 @@ pub fn compile_library(
             }
         }
     }
-    if !vals.is_empty()
+    let markers = handler::uses_markers(
+        (mods.iter().flat_map(|m| &m.funcs)).chain(states.values().flat_map(|st| &st.ctx.funcs)),
+    );
+    if (markers || !vals.is_empty())
         && has_entry
         && let Some(entry) = mods
             .first_mut()
@@ -4419,6 +4272,9 @@ pub fn compile_library(
         }
         for c in cells.iter().rev() {
             body = let_in(c, prim(PrimOp::RefNew, vec![unit()]), body); // checked: the initializer sets it
+        }
+        if markers {
+            body = handler::with_markers(body);
         }
         entry.body = body;
         // The values are read under the handlers of the entry only: no function but the
