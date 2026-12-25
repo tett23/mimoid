@@ -1,6 +1,6 @@
 //! The number literals of F# (F# specification, 3.8, and `lex.fsl` of the F# compiler).
 
-use crate::typeck::{FLOAT, FLOAT32, INT, integer_size};
+use crate::typeck::{BIGINT, FLOAT, FLOAT32, INT, integer_size};
 
 /// The text of a number literal, in parts.
 pub(crate) struct Number<'a> {
@@ -19,6 +19,29 @@ pub(crate) struct Number<'a> {
 pub(crate) enum Value {
     Integer(i64),
     Real(f64),
+    /// The words of the magnitude of a `bigint`, the lowest first.
+    Exact {
+        negative: bool,
+        words: Vec<u64>,
+    },
+}
+
+/// The words of the number that decimal digits write, the lowest first.
+fn words(digits: &str) -> Vec<u64> {
+    digits.bytes().fold(Vec::new(), |words, digit| {
+        let (mut words, carry) = words.into_iter().fold(
+            (Vec::new(), u128::from(digit - b'0')),
+            |(mut done, carry), word: u64| {
+                let product = u128::from(word) * 10 + carry;
+                done.push(product as u64);
+                (done, product >> 64)
+            },
+        );
+        if carry != 0 {
+            words.push(carry as u64);
+        }
+        words
+    })
 }
 
 /// The digits at the start of `s`, and the rest. A `_` is between two digits.
@@ -80,7 +103,7 @@ impl<'a> Number<'a> {
     }
 
     /// The type that the suffix gives, or `None` for the literals that are not supported:
-    /// `decimal`, `bigint` and the suffixes that a program defines.
+    /// `decimal` and the suffixes that a program defines.
     pub(crate) fn type_name(&self) -> Option<&'static str> {
         Some(match self.suffix {
             "" if self.real => FLOAT,
@@ -98,6 +121,7 @@ impl<'a> Number<'a> {
             "uL" | "UL" => "uint64",
             "n" => "nativeint",
             "un" => "unativeint",
+            "I" if self.radix == 10 => BIGINT,
             _ => return None,
         })
     }
@@ -117,6 +141,12 @@ impl<'a> Number<'a> {
             };
             let x = x.map_err(|_| outside())?;
             return Ok(Value::Real(if self.negative { -x } else { x }));
+        }
+        if ty == BIGINT {
+            return Ok(Value::Exact {
+                negative: self.negative,
+                words: words(&self.digits),
+            });
         }
         // More digits than 128 bits hold are outside every range.
         let magnitude = u128::from_str_radix(&self.digits, self.radix).unwrap_or(u128::MAX);
@@ -196,6 +226,23 @@ mod tests {
     }
 
     #[test]
+    fn adr0312_i2_exact_integers_have_all_digits() {
+        for (text, negative, words) in [
+            ("0I", false, vec![]),
+            ("007I", false, vec![7]),
+            ("-18446744073709551615I", true, vec![u64::MAX]),
+            ("18_446_744_073_709_551_616I", false, vec![0, 1]),
+            (
+                "340282366920938463463374607431768211457I",
+                false,
+                vec![1, 0, 1],
+            ),
+        ] {
+            assert_eq!(read(text), Ok(Value::Exact { negative, words }), "{text}");
+        }
+    }
+
+    #[test]
     fn real_numbers_have_the_value_of_their_digits() {
         for (text, value) in [
             ("1.5", 1.5),
@@ -235,7 +282,7 @@ mod tests {
             let error = format!("`{text}` is outside the range of `{ty}`");
             assert_eq!(read(text), Err(error));
         }
-        for text in ["1.5m", "1I", "1.5L", "0x1Zz"] {
+        for text in ["1.5m", "0x1I", "1.5I", "1.5L", "0x1Zz"] {
             assert_eq!(read(text), Err(format!("unsupported constant `{text}`")));
         }
         for text in ["", "x", "1_", "0x_1", "0b2", "1 + 2"] {

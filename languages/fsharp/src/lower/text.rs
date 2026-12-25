@@ -6,16 +6,18 @@
 //! here; the program stops instead.
 
 use super::choose::{Case, Relation};
+use super::integer::{is_exact, is_unsigned_64};
 use super::operators::undetermined;
 use super::{
     LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_VALUE_NONE,
     TAG_VALUE_SOME, TypedExpr,
 };
 use crate::typeck::{
-    ARRAY, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
-    argument_of, is_integer, tuple,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, RESULT, STRING, UNIT,
+    VALUE_OPTION, argument_of, is_integer, tuple,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::Display;
 use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, if_else, int, let_in, make_con, p1, p2, simple_fn, str_lit,
@@ -96,6 +98,7 @@ fn dotnet_name(ty: &Ty) -> Option<String> {
         STRING => "String",
         FLOAT => "Double",
         FLOAT32 => "Single",
+        BIGINT => "Numerics.BigInteger",
         con => integer_names(con)?.1,
     };
     Some(format!("System.{name}"))
@@ -183,7 +186,7 @@ impl LowerCtx {
             (name.to_owned(), (tag, name.to_owned(), fields))
         };
         Some(match (con.as_str(), args.as_slice()) {
-            (UNIT | BOOL | CHAR | STRING | FLOAT, []) => Layout::Word,
+            (UNIT | BOOL | CHAR | STRING | FLOAT | BIGINT, []) => Layout::Word,
             (c, []) if is_integer(ty) && integer_names(c).is_some() => Layout::Word,
             (ARRAY, &[item]) => Layout::Array(item.clone()),
             (LIST, &[item]) => Layout::List(item.clone()),
@@ -360,8 +363,11 @@ impl LowerCtx {
         app(f, vec![xs, str_lit(first), int(SHOWN_ITEMS)])
     }
 
-    fn integer(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
-        if !matches!(ty.head_con(), Some("uint64" | "unativeint")) {
+    pub(super) fn integer(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        if is_exact(ty) {
+            return exact::show(&mut self.fresh, x);
+        }
+        if !is_unsigned_64(ty) {
             return p1(P::IntToStr, x);
         }
         let name = self.runtime("unsigned", |ctx, name| {

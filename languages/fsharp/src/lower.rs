@@ -1,13 +1,14 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{CHAR, LIST, SEQ, argument_of, core_of, is_plain};
+use crate::typeck::{BIGINT, LIST, SEQ, argument_of, core_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
 };
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
@@ -29,6 +30,7 @@ use std::sync::OnceLock;
 mod choose;
 mod computation;
 mod format;
+mod integer;
 mod library;
 mod objects;
 mod operators;
@@ -276,8 +278,8 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
     if tokens.iter().any(|(_, t)| *t == "for") {
         out.extend(["List", "Array", "String"]);
     }
-    // `xs.Length`
-    if tokens.iter().any(|(_, t)| *t == "Length") {
+    // `xs.Length` and `xs.[i]`
+    if tokens.iter().any(|(_, t)| *t == "Length") || !cst.find_all("IndexArgs").is_empty() {
         out.insert("__CoreList");
     }
     if ["List", "Array", "Seq", "String", "Map", "Set"]
@@ -678,6 +680,7 @@ pub fn compile_source(
         .first()
         .map_or_else(|| module_path_from_path(path), |s| s.path.clone());
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env));
+    ctx.file = path.display().to_string();
     ctx.lower_file(cst, &scopes, is_entry)?;
     if !ctx.init_exprs.is_empty() {
         let init_sym = format!("__mimoid_init_{input_index}");
@@ -1153,6 +1156,8 @@ pub(crate) struct LowerCtx {
     pub(crate) opens: Vec<ModulePath>,
     /// True when compiling the embedded `FSharpCore.fs` library (enables `__mimoid_*` primitives).
     is_stdlib_unit: bool,
+    /// The path of the input, for the messages of a program that stops.
+    file: String,
     /// The first error raised while lowering a match arm or guard, whose callbacks cannot
     /// return one.
     error: Rc<RefCell<Option<String>>>,
@@ -1198,6 +1203,7 @@ impl LowerCtx {
             env,
             opens: Vec::new(),
             is_stdlib_unit: false,
+            file: String::new(),
             error: Rc::new(RefCell::new(None)),
         }
     }
@@ -3203,6 +3209,9 @@ impl LowerCtx {
                 if !zero_cmp && let Some(e) = self.compare_values(op, &l, &r) {
                     return TypedExpr::scalar(e);
                 }
+                let known = l.ty.as_ref().or(r.ty.as_ref());
+                let is_unsigned = known.is_some_and(integer::is_unsigned_64);
+                let is_exact = known.is_some_and(integer::is_exact);
                 let is_f = l.is_float || r.is_float;
                 let le = promote_if_needed(l.expr, l.is_float, is_f);
                 let re = promote_if_needed(r.expr, r.is_float, is_f);
@@ -3214,6 +3223,10 @@ impl LowerCtx {
                     (">", true) => PrimOp::FGt,
                     (">=", true) => PrimOp::FGe,
                     ("<>", false) | ("!=", false) => PrimOp::Ne,
+                    ("<", false) if is_unsigned => PrimOp::ULt,
+                    ("<=", false) if is_unsigned => PrimOp::ULe,
+                    (">", false) if is_unsigned => PrimOp::UGt,
+                    (">=", false) if is_unsigned => PrimOp::UGe,
                     ("<", false) => PrimOp::Lt,
                     ("<=", false) => PrimOp::Le,
                     (">", false) => PrimOp::Gt,
@@ -3221,7 +3234,11 @@ impl LowerCtx {
                     // `=`
                     _ => PrimOp::Eq,
                 };
-                TypedExpr::scalar(prim(prim_op, vec![le, re]))
+                TypedExpr::scalar(if is_exact {
+                    exact::ex(prim_op, le, re)
+                } else {
+                    prim(prim_op, vec![le, re])
+                })
             }
         }
     }
@@ -3894,9 +3911,7 @@ impl LowerCtx {
                 && self.lookup_own(raw).is_none()
                 && is_builtin_call(path, args.len())
             {
-                return self
-                    .lower_builtin_call(path, args)
-                    .map_err(|why| error_at(node, &why));
+                return self.builtin_call(node, path, args);
             }
         }
         if path.len() >= 2
@@ -3943,9 +3958,7 @@ impl LowerCtx {
             return Ok(te);
         }
         if is_builtin_call(path, args.len()) {
-            return self
-                .lower_builtin_call(path, args)
-                .map_err(|why| error_at(node, &why));
+            return self.builtin_call(node, path, args);
         }
         Err(unresolved_at(node, &path.join(".")))
     }
@@ -4015,6 +4028,23 @@ impl LowerCtx {
         let_in(n, count, body)
     }
 
+    /// The call of the builtin `path` at `node`, which stops when it needs the type of a number
+    /// that is not known (ADR 0303, 5).
+    fn builtin_call(
+        &mut self,
+        node: &CstNode,
+        path: &[String],
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let name = path.join(".");
+        let is_number = integer::conversion(&name).is_some()
+            || ["float", "double", "abs"].contains(&name.as_str());
+        let operands: Vec<&TypedExpr> = args.iter().collect();
+        let is_unknown = is_number && self.is_undetermined(&operands);
+        self.lower_builtin_call(path, args)
+            .or_else(|why| self.stop_at(node, &name, is_unknown, &why))
+    }
+
     fn lower_builtin_call(
         &mut self,
         path: &[String],
@@ -4046,33 +4076,13 @@ impl LowerCtx {
                 vec![args.into_iter().next().unwrap().expr],
             )));
         }
-        if joined == "int" && args.len() == 1 {
-            let a = args.into_iter().next().unwrap();
-            return Ok(TypedExpr::scalar(if a.is_float {
-                prim(PrimOp::FloatToInt, vec![a.expr])
-            } else if a.is_string {
-                self.parse_int(a.expr)
-            } else {
-                a.expr
-            }));
+        if let Some(to) = integer::conversion(&joined)
+            && args.len() == 1
+        {
+            return self.convert(&joined, to, args.into_iter().next().unwrap());
         }
-        if joined == "float" && args.len() == 1 {
-            let a = args.into_iter().next().unwrap();
-            // The conversion of the machine takes an integer with a sign.
-            let converts = |ty: &Ty| {
-                let size = self.integer_size(ty);
-                a.is_float
-                    || *ty == Ty::con(CHAR)
-                    || size.is_some_and(|(bits, signed)| signed || bits < 64)
-            };
-            if let Some(ty) = a.ty.as_ref().filter(|ty| !converts(ty)) {
-                return Err(operators::unsupported("float", ty));
-            }
-            return Ok(TypedExpr::float(if a.is_float {
-                a.expr
-            } else {
-                prim(PrimOp::IntToFloat, vec![a.expr])
-            }));
+        if (joined == "float" || joined == "double") && args.len() == 1 {
+            return self.float_of(&joined, args.into_iter().next().unwrap());
         }
         if (joined == "float32" || joined == "single") && args.len() == 1 {
             return self.single_of(args.into_iter().next().unwrap());
@@ -4082,16 +4092,7 @@ impl LowerCtx {
             if a.is_float {
                 return Ok(TypedExpr::float(prim(PrimOp::FAbs, vec![a.expr])));
             }
-            let av = self.fresh.fresh("_abs");
-            return Ok(TypedExpr::scalar(let_in(
-                &av,
-                a.expr,
-                if_else(
-                    prim(PrimOp::Lt, vec![var(&av), int(0)]),
-                    prim(PrimOp::Neg, vec![var(&av)]),
-                    var(&av),
-                ),
-            )));
+            return self.integer_magnitude(a);
         }
         if joined == "round" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
@@ -4294,16 +4295,25 @@ impl LowerCtx {
         }
         if pf.child_rule("IndexArgs").is_some() {
             let index = single_index(pf).ok_or_else(|| unsupported_expression(pf))?;
-            let op = if recv.is_array {
-                PrimOp::ArrayGet
+            let is_list = |ty: &Ty| argument_of(ty, LIST).is_some();
+            let function = if recv.is_array {
+                Some("__arrayItem")
             } else if recv.is_string {
-                PrimOp::StrByteAt
+                Some("__byteItem")
+            } else if recv.ty.as_ref().is_some_and(is_list) {
+                None
             } else {
-                let why = "unsupported index of a value that is not an array or a string";
+                let why = "unsupported index of a value that is not an array, a string or a list";
                 return Err(error_at(pf, why));
             };
             let index = self.lower_range_expr(index, env, scope)?;
-            return Ok(TypedExpr::scalar(prim(op, vec![recv.expr, index.expr])));
+            return match function {
+                Some(function) => {
+                    let args = vec![recv.expr, index.expr];
+                    Ok(TypedExpr::scalar(app(choose::library(function), args)))
+                }
+                None => self.call_library(pf, ["__CoreList", "__listItem"], vec![recv, index]),
+            };
         }
         if let Some(dt) = pf.child_rule("DotTarget") {
             let prop = dot_target_name(dt);
@@ -4631,8 +4641,8 @@ impl LowerCtx {
             if let Some((sym, tag, arity)) = builtin_ctor(std::slice::from_ref(id)) {
                 return Ok(self.resolved_value(Resolved::Ctor { sym, tag, arity }));
             }
-            // The function `string` has an operation for each type.
-            return Err(if id == "string" {
+            // The functions like `string` have an operation for each type.
+            return Err(if choose::is_chosen_by_argument(id) {
                 error_at(ac, &operators::undetermined(id))
             } else {
                 unresolved_at(ac, id)
@@ -5509,9 +5519,8 @@ impl LowerCtx {
 fn is_builtin_call(path: &[String], argc: usize) -> bool {
     match path.join(".").as_str() {
         "printfn" | "sprintf" | "Array.zeroCreate" | "failwith" | "raise" => true,
-        "Array.length" | "int" | "float" | "float32" | "single" | "abs" | "round" | "fst"
-        | "snd" | "Some" | "string" => argc == 1,
-        _ => false,
+        "Array.length" | "fst" | "snd" | "Some" => argc == 1,
+        name => argc == 1 && choose::is_chosen_by_argument(name),
     }
 }
 
@@ -5580,6 +5589,10 @@ fn number(value: Value) -> TypedExpr {
     match value {
         Value::Integer(n) => TypedExpr::scalar(int(n)),
         Value::Real(x) => TypedExpr::float(float_lit(x)),
+        Value::Exact { negative, words } => {
+            let e = exact::lit_words(negative, words);
+            TypedExpr::scalar(e).of_type(&Ty::con(BIGINT))
+        }
     }
 }
 
