@@ -40,11 +40,64 @@ import GHC.Internal.IOError (handleError, ioErrFromCode)
 -- A byte string, as in `Data.ByteString`.
 data Prim'Bytes
 
+-- The compiler parses the code of a `deriving` at each run, so the instances of this module are
+-- written out, as in `GHC.Internal.Exception`. They do what the derived ones do.
+
 data IOMode = ReadMode | WriteMode | AppendMode | ReadWriteMode
-  deriving (Eq, Ord, Enum, Show)
+
+instance Eq IOMode where
+  a == b = fromEnum a == fromEnum b
+
+instance Ord IOMode where
+  compare a b = compare (fromEnum a) (fromEnum b)
+
+instance Enum IOMode where
+  fromEnum ReadMode = 0
+  fromEnum WriteMode = 1
+  fromEnum AppendMode = 2
+  fromEnum ReadWriteMode = 3
+  toEnum 0 = ReadMode
+  toEnum 1 = WriteMode
+  toEnum 2 = AppendMode
+  toEnum 3 = ReadWriteMode
+  toEnum n =
+    error ("toEnum{IOMode}: tag (" ++ show n ++ ") is outside of enumeration's range (0,3)")
+  enumFrom x = enumFromTo x ReadWriteMode
+  enumFromThen x y =
+    enumFromThenTo x y (if fromEnum y >= fromEnum x then ReadWriteMode else ReadMode)
+  succ ReadWriteMode = error "succ{IOMode}: tried to take `succ' of last tag in enumeration"
+  succ x = toEnum (fromEnum x + 1)
+  pred ReadMode = error "pred{IOMode}: tried to take `pred' of first tag in enumeration"
+  pred x = toEnum (fromEnum x - 1)
+
+instance Show IOMode where
+  showsPrec _ ReadMode = showString "ReadMode"
+  showsPrec _ WriteMode = showString "WriteMode"
+  showsPrec _ AppendMode = showString "AppendMode"
+  showsPrec _ ReadWriteMode = showString "ReadWriteMode"
 
 data BufferMode = NoBuffering | LineBuffering | BlockBuffering (Maybe Int)
-  deriving (Eq, Ord, Show)
+
+instance Eq BufferMode where
+  NoBuffering == NoBuffering = True
+  LineBuffering == LineBuffering = True
+  BlockBuffering a == BlockBuffering b = a == b
+  _ == _ = False
+
+instance Ord BufferMode where
+  compare (BlockBuffering a) (BlockBuffering b) = compare a b
+  compare a b = compare (number a) (number b)
+    where
+      number :: BufferMode -> Int
+      number NoBuffering = 0
+      number LineBuffering = 1
+      number (BlockBuffering _) = 2
+
+instance Show BufferMode where
+  showsPrec _ NoBuffering = showString "NoBuffering"
+  showsPrec _ LineBuffering = showString "LineBuffering"
+  showsPrec d (BlockBuffering size) =
+    showParen (d >= 11) (showString "BlockBuffering " . showsPrec 11 size)
 
 prim'strPack :: String -> Prim'Str
 prim'bytesNew :: Int -> IO Prim'Bytes
