@@ -8,21 +8,23 @@ use crate::classes::{
     resolve_parent_symbol, vt_call, vt_key_field_get, vt_key_field_set, vt_key_method,
     vt_key_setter, vt_key_super,
 };
-use crate::double_text::double_text;
+use crate::runtime::{double_text, equals_null, string_equals, string_text};
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
     env_def_sigs, env_ext_candidates, env_given_candidates, extract_type_params_and_bounds,
     fresh_var_map, instantiate_ty, normalize_con_name, parse_scala_type, resolve_implicit,
     ty_head_con,
 };
-use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
+use mimoid::frontend_ir::{
+    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, PrimOp,
+};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
-    if_else, int, let_in, make_con, make_module, perform, prim, rt_hput_bytes_host_effect,
-    rt_println, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var, while_loop,
+    if_else, int, let_in, make_con, make_module, perform, prim, rt_host_effect, rt_println,
+    simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -166,7 +168,14 @@ pub fn compile_source(
     let writes_uncaught = ctx.funcs.iter().any(|f| f.name == "mimoid_entry");
     let mut module = make_module("scala3", ctx.ctors, ctx.funcs);
     if writes_uncaught {
-        module.host_effects.push(rt_hput_bytes_host_effect());
+        let params = [
+            FrontendValType::Scalar,
+            FrontendValType::HeapPtr,
+            FrontendValType::Scalar,
+        ];
+        module
+            .host_effects
+            .push(rt_host_effect("rt_hput_bytes", &params));
     }
     Ok(module)
 }
@@ -3471,16 +3480,32 @@ impl LowerCtx {
                 _ => {}
             }
         }
-        resolve_implicit(
-            target_ty,
-            &self.local_implicits,
-            &current_scopes,
-            &imported_modules,
-            &self.given_cands,
-            &self.env,
-            node,
-            0,
-        )
+        let resolve = |imported: &[ModulePath]| {
+            resolve_implicit(
+                target_ty,
+                &self.local_implicits,
+                &current_scopes,
+                imported,
+                &self.given_cands,
+                &self.env,
+                node,
+                0,
+            )
+        };
+        resolve(&imported_modules).or_else(|err| {
+            // The instances of `Ordering` need no import: in Scala they are in its companion.
+            let of_library = ty_head_con(target_ty).is_some_and(|head| {
+                head == "Ordering"
+                    && self
+                        .resolve_class_by_parts(&[head.to_owned()])
+                        .is_none_or(|class| class == "scala__math__Ordering")
+            });
+            if !of_library {
+                return Err(err);
+            }
+            imported_modules.push(ModulePath::from_dotted("scala.math"));
+            resolve(&imported_modules).map_err(|_| err)
+        })
     }
 
     fn emit_resolved_dict(&mut self, dict: &ResolvedDict) -> TypedExpr {
@@ -4474,7 +4499,22 @@ impl LowerCtx {
             &self.fresh.fresh("_Anon"),
         );
         let parent_apps = parent_constr_apps(nb);
-        let parent_refs: Vec<Vec<String>> = parent_apps.iter().map(|(_, p)| p.clone()).collect();
+        // An import can name the parent here, so the class is found now.
+        let parent_refs: Vec<Vec<String>> = parent_apps
+            .iter()
+            .map(|(_, parts)| {
+                self.parent_class(parts)
+                    .and_then(|class| self.class_metas.get(&class))
+                    .map_or_else(
+                        || parts.clone(),
+                        |class| {
+                            let mut path = class.module_path.0.clone();
+                            path.push(symbol_name(&class.symbol));
+                            path
+                        },
+                    )
+            })
+            .collect();
         let tstats = template_stats_from_body_container(nb);
         let (body_fields, methods, has_body_defs) = collect_template_members(&tstats);
 
@@ -5884,6 +5924,22 @@ impl LowerCtx {
             .unwrap_or_else(|| self.method_result(sym, name))
     }
 
+    /// The written type of `super.name` in the class `sym`.
+    fn super_member_type(&self, sym: &str, name: &str) -> Ty {
+        linearized_ancestors(sym, &self.class_metas)
+            .iter()
+            .skip(1)
+            .filter_map(|s| self.class_metas.get(s))
+            .find_map(|m| {
+                field_of(m, name)
+                    .map(|f| &f.ty)
+                    .or_else(|| m.methods.iter().find(|d| d.name == name).map(|d| &d.ret_ty))
+            })
+            .map_or(Ty::Undetermined, |ty| {
+                crate::typeck::parse_type_text(ty, &BTreeSet::new())
+            })
+    }
+
     /// `expr` with the type `ty` if it is one that no type parameter can stand for.
     fn with_known_ty(&self, expr: FrontendExpr, ty: Ty) -> TypedExpr {
         let known = match &ty {
@@ -6434,7 +6490,7 @@ impl LowerCtx {
                     Vec::new(),
                     &mut self.fresh,
                 );
-                cur = Some(TypedExpr::scalar(call));
+                cur = Some(self.with_known_ty(call, self.super_member_type(cur_cls, &member)));
             } else if sr.child_rule("ClassQualifier").is_none()
                 && qualified_this(sr).is_none()
                 && !has_kw(sr, "this")
@@ -6842,13 +6898,14 @@ impl LowerCtx {
                     && let Some(ref this_v) = self.current_this.clone()
                 {
                     let member = node_id_text(id_n);
-                    return Ok(TypedExpr::scalar(vt_call(
+                    let call = vt_call(
                         var(this_v),
                         vt_key_super(cur_cls, &member),
                         Vec::new(),
                         Vec::new(),
                         &mut self.fresh,
-                    )));
+                    );
+                    return Ok(self.with_known_ty(call, self.super_member_type(cur_cls, &member)));
                 }
                 return self.reject_expr(sr);
             }
@@ -8742,7 +8799,7 @@ fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendE
 /// an integer.
 fn to_text(te: TypedExpr) -> FrontendExpr {
     if te.is_text() {
-        return te.expr;
+        return string_text(te.expr);
     }
     if te.is_float || te.ty == Ty::Con("Double".to_owned()) {
         return double_text(te.expr);
@@ -8750,6 +8807,7 @@ fn to_text(te: TypedExpr) -> FrontendExpr {
     match te.ty.head_con() {
         Some("Boolean") => if_else(te.expr, str_lit("true"), str_lit("false")),
         Some("Char") => prim(PrimOp::CharToStr, vec![te.expr]),
+        Some("Null") => str_lit("null"),
         _ => prim(PrimOp::IntToStr, vec![te.expr]),
     }
 }
@@ -8789,6 +8847,14 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
     if matches!(op, "%" | "&" | "|" | "^" | "<<" | ">>" | ">>>") && (l.is_float || r.is_float) {
         return None;
     }
+    let is_null = |x: &TypedExpr| x.ty == Ty::Con("Null".to_owned());
+    if matches!(op, "==" | "!=") && (is_null(&l) || is_null(&r)) {
+        let same = equals_null(if is_null(&l) { r.expr } else { l.expr });
+        return Some(TypedExpr::boolean(match op {
+            "==" => same,
+            _ => if_else(same, bool_lit(false), bool_lit(true)), // default: `!=`
+        }));
+    }
     Some(match op {
         "&&" => TypedExpr::boolean(if_else(l.expr, r.expr, bool_lit(false))), // default: `&&`
         "||" => TypedExpr::boolean(if_else(l.expr, bool_lit(true), r.expr)),
@@ -8823,11 +8889,9 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
             }
         }
         "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
-        "==" if l.is_text() && r.is_text() => {
-            TypedExpr::boolean(prim(PrimOp::StrEq, vec![l.expr, r.expr]))
-        }
+        "==" if l.is_text() && r.is_text() => TypedExpr::boolean(string_equals(l.expr, r.expr)),
         "!=" if l.is_text() && r.is_text() => TypedExpr::boolean(if_else(
-            prim(PrimOp::StrEq, vec![l.expr, r.expr]),
+            string_equals(l.expr, r.expr),
             bool_lit(false), // default: `!=` of equal strings
             bool_lit(true),
         )),
@@ -8877,7 +8941,7 @@ fn default_message(class: &str) -> TypedExpr {
     if class == "scala__NotImplementedError" {
         TypedExpr::text(str_lit("an implementation is missing"))
     } else {
-        TypedExpr::scalar(int(0)) // default: `null`
+        TypedExpr::scalar(int(0)).with_ty(Ty::Con("Null".to_owned())) // default: `null`
     }
 }
 
@@ -8911,7 +8975,8 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
         return Ok(TypedExpr::scalar(bool_lit(false)).with_ty(Ty::Con("Boolean".to_owned())));
     }
     if trimmed == "null" {
-        return Ok(TypedExpr::scalar(int(0))); // default: `null`
+        let null = TypedExpr::scalar(int(0)); // default: `null`
+        return Ok(null.with_ty(Ty::Con("Null".to_owned())));
     }
     if let Some(tok) = find_token_kind(lit, "FloatingPointLiteral") {
         let neg = trimmed.starts_with('-');

@@ -105,6 +105,16 @@ object Main {
     println(message(8))
     println(message(9))
     println(outer())
+    val quiet = new RuntimeException()
+    println(quiet.getMessage)
+    println("message " + quiet.getMessage)
+    println(s"${quiet.getMessage}!")
+    println(quiet.getMessage == null)
+    println(quiet.getMessage == "null")
+    println("null" != quiet.getMessage)
+    println(quiet.getMessage == new Exception().getMessage)
+    println(new Exception("").getMessage == null)
+    println(null != quiet.getMessage)
     try throw new RuntimeException("abc")
     catch { case e: RuntimeException => println(e.getMessage) }
   }
