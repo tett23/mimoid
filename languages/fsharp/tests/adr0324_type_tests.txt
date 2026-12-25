@@ -1,0 +1,16 @@
+Shape
+Shape<int>.Line 1 2
+Shape<string>.Line a 2
+Shape<int>.Dot
+other
+Box 1
+Box<int> 2
+Box<string> b
+other
+Cell 1
+Cell<int> 2
+Cell<string> c
+other
+true false
+false true
+Unable to cast object of type 'Box' to type 'Box`1[System.Int32]'.

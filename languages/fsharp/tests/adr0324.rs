@@ -39,6 +39,22 @@ fn adr0324_i1_members_and_cases_stay_apart() {
     );
 }
 
+#[test]
+fn adr0324_i1_type_tests_tell_the_types_apart() {
+    assert_runs(
+        &[("Main.fs", include_str!("adr0324_type_tests.fs"))],
+        include_str!("adr0324_type_tests.txt"),
+    );
+    assert_error(
+        "module Main
+type Shape = Dot
+type Shape<'T> = Line of 'T
+let f x = x :? §Shape
+",
+        "unsupported type test `:? Shape`: the type of the value is not known at compile time",
+    );
+}
+
 const ONE: &str = "namespace N
 
 type Box = { A: int } with
