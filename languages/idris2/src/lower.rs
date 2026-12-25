@@ -16,6 +16,7 @@ use mimoid_lang_common::names::{
 use mimoid_lang_common::peghs::{
     CstNode, PeghsGrammar, unknown_module, unresolved_name, unsupported_declaration,
 };
+use mimoid_lang_common::types::Dict;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -25,6 +26,7 @@ use std::sync::OnceLock;
 mod blocks;
 mod check;
 mod classes;
+mod coverage;
 mod dependent;
 mod show;
 mod strings;
@@ -442,6 +444,64 @@ struct FnSig {
     is_grammar: bool,
 }
 
+/// What the lowering of pattern arms generated beside their bodies.
+#[derive(Clone, Default)]
+struct ArmOutput {
+    funcs: Rc<RefCell<Vec<FrontendFunc>>>,
+    ctors: Rc<RefCell<Vec<CtorRegistry>>>,
+    err: Rc<RefCell<Option<String>>>,
+}
+
+/// The `>>=` that joins the actions of a `do` outside `IO`.
+#[derive(Clone)]
+struct DoMonad {
+    iface: String,
+    index: usize,
+    dict: Dict,
+}
+
+/// The alternatives `| pattern => e` of a bind or of a `let`.
+fn alternatives(n: &CstNode) -> Vec<&CstNode> {
+    n.child_rule("Block")
+        .map(|b| b.find_all("CaseAlt"))
+        .unwrap_or_default()
+}
+
+/// The names that are declared `partial`, and the starts of the other declarations that are.
+fn partial_decls(
+    top_decls: &[(ModulePath, &CstNode)],
+) -> (BTreeSet<(ModulePath, String)>, BTreeSet<usize>) {
+    let (mut names, mut at) = (BTreeSet::new(), BTreeSet::new());
+    let mut default = false;
+    for (ns, td) in top_decls {
+        if let Some(d) = td.child_rule("Directive") {
+            if let Some(o) = d.child_rule("TotalityOpt") {
+                default = o.has_token("partial");
+            }
+            continue;
+        }
+        let claim = td.child_rule("LocalClaim");
+        let own = claim.or_else(|| td.child_rule("ImplDecl")).and_then(|d| {
+            d.child_rules("VisOpt")
+                .iter()
+                .find_map(|v| v.child_rule("TotalityOpt"))
+                .map(|o| o.has_token("partial"))
+        });
+        if !own.unwrap_or(default) {
+            continue;
+        }
+        at.insert(td.span.start.offset);
+        if let Some(tys) = claim.and_then(|c| c.child_rule("TyDecls")) {
+            names.extend(
+                tys.child_rules("Name")
+                    .into_iter()
+                    .map(|n| (ns.clone(), clean_idr_name(n))),
+            );
+        }
+    }
+    (names, at)
+}
+
 #[derive(Clone)]
 struct LowerCtx {
     ctors: CtorRegistry,
@@ -479,6 +539,8 @@ struct LowerCtx {
     fixities: tables::FixityMap,
     /// The dictionary arguments of the function being lowered (ADR 0057).
     dict_params: Vec<String>,
+    /// Whether the definition being lowered is `partial`.
+    partial: bool,
     /// The `parameters` and `using` blocks around each declaration in one (ADR 0062).
     decl_blocks: Rc<blocks::BlockMap>,
     /// The `parameters` blocks of each function defined in one, outermost first, by symbol.
@@ -524,6 +586,7 @@ impl LowerCtx {
             local_dicts: BTreeMap::new(),
             fixities: BTreeMap::new(),
             dict_params: Vec::new(),
+            partial: false,
             decl_blocks: Rc::new(blocks::BlockMap::new()),
             fn_blocks: BTreeMap::new(),
             block_params: BTreeMap::new(),
@@ -556,6 +619,7 @@ impl LowerCtx {
             local_dicts: self.local_dicts.clone(),
             fixities: self.fixities.clone(),
             dict_params: self.dict_params.clone(),
+            partial: self.partial,
             decl_blocks: self.decl_blocks.clone(),
             fn_blocks: self.fn_blocks.clone(),
             block_params: self.block_params.clone(),
@@ -954,6 +1018,7 @@ impl LowerCtx {
         self.build_tables(&top_decls, true)?;
         let decisions = self.check_program(&top_decls)?;
         self.decisions = Rc::new(decisions);
+        let (partial_names, partial_at) = partial_decls(&top_decls);
 
         // Group consecutive Definition clauses sharing head name and namespace.
         let mut idx = 0;
@@ -979,11 +1044,13 @@ impl LowerCtx {
                     }
                 }
                 self.cur_ns = ns.clone();
+                self.partial = partial_names.contains(&(ns.clone(), head.clone()));
                 self.lower_top_fn_group(&head, &group, is_entry)?;
                 self.cur_ns = module.clone();
                 continue;
             }
             self.cur_ns = ns.clone();
+            self.partial = partial_at.contains(&td.span.start.offset);
             if let Some(rd) = td.child_rule("RecordDecl") {
                 self.lower_record_decl(ns, rd);
             } else if let Some(id) = td.child_rule("IfaceDecl") {
@@ -1514,10 +1581,17 @@ impl LowerCtx {
             let sigs_owned = local_sigs.clone();
             let tail_owned = tail_te.clone();
             let oe = env.clone();
-            return self.lower_let_pat_cont(pat, rhs, &oe, scope, move |sub, env2, s2| {
-                let rest_refs: Vec<&CstNode> = rest_owned.iter().collect();
-                sub.lower_let_blocks_with_sigs(&rest_refs, &sigs_owned, &tail_owned, env2, s2)
-            });
+            let alts = alternatives(binder);
+            return self.lower_let_pat_cont(
+                (pat, lhs_e, &alts),
+                rhs,
+                &oe,
+                scope,
+                move |sub, env2, s2| {
+                    let rest_refs: Vec<&CstNode> = rest_owned.iter().collect();
+                    sub.lower_let_blocks_with_sigs(&rest_refs, &sigs_owned, &tail_owned, env2, s2)
+                },
+            );
         }
         if lb.child_rule("TopDecl").is_some() {
             let env2 = self.lower_local_decls_block(lb, env, scope)?;
@@ -2616,6 +2690,78 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(let_in(sv, scrut, body)))
     }
 
+    /// The arm of the alternative `alt` of a `case`, of a `let` or of a bind.
+    fn case_arm(
+        &mut self,
+        alt: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        out: &ArmOutput,
+    ) -> Result<PatArm<'static>, String> {
+        let pat = self.lower_pat_node(alt.child_rule("OpExpr").unwrap())?;
+        let rhs_te = alt
+            .child_rule("CaseRHS")
+            .and_then(|r| r.child_rule("TypeExpr"))
+            .cloned();
+        let oe = env.clone();
+        let arm_dicts = self
+            .local_dicts
+            .get(&alt.span.start.offset)
+            .cloned()
+            .unwrap_or_default();
+        let mut sub = self.snapshot();
+        let out = out.clone();
+
+        Ok((
+            pat,
+            None,
+            Box::new(move |p_env, p_scope, fr| {
+                sub.fresh = fr.clone();
+                let mut env2 = oe;
+                for (k, v) in p_env {
+                    env2.insert(
+                        k.clone(),
+                        Binding::Val {
+                            var: v.clone(),
+                            is_float: false,
+                        },
+                    );
+                }
+                for dv in &arm_dicts {
+                    if let Some(Binding::Val { var: bvar, .. }) = env2.get(dv) {
+                        sub.dict_params.push(bvar.clone());
+                    }
+                }
+                let e = rhs_te
+                    .as_ref()
+                    .map(|te| {
+                        sub.lower_type_expr(te, &env2, p_scope)
+                            .map(|t| t.expr)
+                            .unwrap_or_else(|err| {
+                                out.err.borrow_mut().get_or_insert(err);
+                                unit()
+                            })
+                    })
+                    .unwrap_or_else(unit);
+                *fr = sub.fresh;
+                out.funcs.borrow_mut().extend(sub.funcs);
+                out.ctors.borrow_mut().push(sub.ctors);
+                e
+            }),
+        ))
+    }
+
+    /// Keep what the lowered arms generated.
+    fn take_arms(&mut self, out: &ArmOutput) -> Result<(), String> {
+        if let Some(err) = out.err.borrow_mut().take() {
+            return Err(err);
+        }
+        self.funcs.extend(out.funcs.borrow_mut().drain(..));
+        for c in out.ctors.borrow_mut().drain(..) {
+            self.merge_ctors(&c);
+        }
+        Ok(())
+    }
+
     fn lower_case_alts(
         &mut self,
         sv: &str,
@@ -2623,80 +2769,22 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
-        let arm_funcs = Rc::new(RefCell::new(Vec::new()));
-        let arm_ctors = Rc::new(RefCell::new(Vec::new()));
-        let err_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let out = ArmOutput::default();
         let mut arms: Vec<PatArm<'static>> = Vec::with_capacity(alts.len());
         for alt in alts {
-            let pat = self.lower_pat_node(alt.child_rule("OpExpr").unwrap())?;
-            let rhs_te = alt
-                .child_rule("CaseRHS")
-                .and_then(|r| r.child_rule("TypeExpr"))
-                .cloned();
-            let oe = env.clone();
-            let arm_dicts = self
-                .local_dicts
-                .get(&alt.span.start.offset)
-                .cloned()
-                .unwrap_or_default();
-            let mut sub = self.snapshot();
-            let af = arm_funcs.clone();
-            let ac = arm_ctors.clone();
-            let es = err_slot.clone();
-
-            arms.push((
-                pat,
-                None,
-                Box::new(move |p_env, p_scope, fr| {
-                    sub.fresh = fr.clone();
-                    let mut env2 = oe;
-                    for (k, v) in p_env {
-                        env2.insert(
-                            k.clone(),
-                            Binding::Val {
-                                var: v.clone(),
-                                is_float: false,
-                            },
-                        );
-                    }
-                    for dv in &arm_dicts {
-                        if let Some(Binding::Val { var: bvar, .. }) = env2.get(dv) {
-                            sub.dict_params.push(bvar.clone());
-                        }
-                    }
-                    let e = rhs_te
-                        .as_ref()
-                        .map(|te| {
-                            sub.lower_type_expr(te, &env2, p_scope)
-                                .map(|t| t.expr)
-                                .unwrap_or_else(|err| {
-                                    es.borrow_mut().get_or_insert(err);
-                                    unit()
-                                })
-                        })
-                        .unwrap_or_else(unit);
-                    *fr = sub.fresh;
-                    af.borrow_mut().extend(sub.funcs);
-                    ac.borrow_mut().push(sub.ctors);
-                    e
-                }),
-            ));
+            arms.push(self.case_arm(alt, env, &out)?);
         }
         let empty = BTreeMap::new();
         let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
-        if let Some(err) = err_slot.borrow_mut().take() {
-            return Err(err);
-        }
-        self.funcs.extend(arm_funcs.borrow_mut().drain(..));
-        for c in arm_ctors.borrow_mut().drain(..) {
-            self.merge_ctors(&c);
-        }
+        self.take_arms(&out)?;
         Ok(res)
     }
 
+    /// Bind `pat`, at `at`, to `rhs` in what `cont` lowers. `alts` are the alternatives for the
+    /// values that `pat` does not take; each gives the result of the whole.
     fn lower_let_pat_cont<F>(
         &mut self,
-        pat: Pat,
+        (pat, at, alts): (Pat, &CstNode, &[&CstNode]),
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
@@ -2745,16 +2833,12 @@ impl LowerCtx {
                 s2.insert(sv.clone());
                 let oe = env.clone();
                 let mut sub = self.snapshot();
-                let arm_funcs = Rc::new(RefCell::new(Vec::new()));
-                let arm_ctors = Rc::new(RefCell::new(Vec::new()));
-                let err_slot: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+                let out = ArmOutput::default();
                 let tail_flags = Rc::new(RefCell::new((false, false)));
-                let af = arm_funcs.clone();
-                let ac = arm_ctors.clone();
-                let es = err_slot.clone();
+                let arm_out = out.clone();
                 let tf = tail_flags.clone();
                 let mut cont_opt = Some(cont);
-                let arms: Vec<PatArm<'static>> = vec![(
+                let mut arms: Vec<PatArm<'static>> = vec![(
                     pat,
                     None,
                     Box::new(move |p_env, p_scope, fr| {
@@ -2776,7 +2860,7 @@ impl LowerCtx {
                                     t.expr
                                 }
                                 Err(err) => {
-                                    es.borrow_mut().get_or_insert(err);
+                                    arm_out.err.borrow_mut().get_or_insert(err);
                                     unit()
                                 }
                             }
@@ -2784,20 +2868,18 @@ impl LowerCtx {
                             unit()
                         };
                         *fr = sub.fresh;
-                        af.borrow_mut().extend(sub.funcs);
-                        ac.borrow_mut().push(sub.ctors);
+                        arm_out.funcs.borrow_mut().extend(sub.funcs);
+                        arm_out.ctors.borrow_mut().push(sub.ctors);
                         res
                     }),
                 )];
+                for alt in alts {
+                    arms.push(self.case_arm(alt, env, &out)?);
+                }
+                self.close_arms(at, &mut arms)?;
                 let empty = BTreeMap::new();
                 let body = compile_pat_arms(&sv, arms, &empty, &s2, &mut self.fresh);
-                if let Some(err) = err_slot.borrow_mut().take() {
-                    return Err(err);
-                }
-                self.funcs.extend(arm_funcs.borrow_mut().drain(..));
-                for c in arm_ctors.borrow_mut().drain(..) {
-                    self.merge_ctors(&c);
-                }
+                self.take_arms(&out)?;
                 let (is_float, is_str) = *tail_flags.borrow();
                 Ok(TypedExpr {
                     expr: let_in(sv, rhs.expr, body),
@@ -2827,12 +2909,48 @@ impl LowerCtx {
                 scope,
             )));
         }
-        self.lower_io_do(&acts, env, scope)
+        let monad = match self.decision(db) {
+            Some(check::Decision::Sequence) => None,
+            Some(check::Decision::Method { iface, index, dict }) => {
+                Some(DoMonad { iface, index, dict })
+            }
+            _ => {
+                return self.refuse(
+                    db,
+                    "cannot determine the monad of this `do`, or it has no `Monad` implementation",
+                );
+            }
+        };
+        self.lower_do_acts(&acts, monad.as_ref(), env, scope)
     }
 
-    fn lower_io_do(
+    /// `rhs` before `tail`, which sees its value as `vn`: a `let` in `IO`, `>>=` in `monad`.
+    fn lower_bind(
+        &mut self,
+        monad: Option<&DoMonad>,
+        vn: String,
+        rhs: TypedExpr,
+        tail: TypedExpr,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let Some(m) = monad else {
+            return Ok(TypedExpr {
+                expr: let_in(vn, rhs.expr, tail.expr),
+                is_float: tail.is_float,
+                is_str: tail.is_str,
+            });
+        };
+        let (bind, _) = self
+            .method_value(&m.iface, m.index, &m.dict)
+            .ok_or("no `>>=` in `Monad`")?;
+        let next = self.lift_closure(vec![vn], tail.expr, scope);
+        Ok(TypedExpr::scalar(call_closure(bind, vec![rhs.expr, next])))
+    }
+
+    fn lower_do_acts(
         &mut self,
         acts: &[&CstNode],
+        monad: Option<&DoMonad>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
@@ -2843,7 +2961,7 @@ impl LowerCtx {
         let rest = &acts[1..];
         if let Some(nb) = act.child_rule("NonEmptyBlock") {
             let lbs = nb.find_all("LetBlock");
-            return self.lower_io_let_in_do(&lbs, rest, env, scope);
+            return self.lower_do_lets(&lbs, rest, monad, env, scope);
         }
         if act.has_token("<-") {
             let exprs = act.child_rules("Expr");
@@ -2858,36 +2976,40 @@ impl LowerCtx {
                         bname,
                         Binding::Val {
                             var: vn.clone(),
-                            is_float: rhs.is_float,
+                            is_float: monad.is_none() && rhs.is_float,
                         },
                     );
                 }
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
-                let tail = self.lower_io_do(rest, &env2, &s2)?;
-                return Ok(TypedExpr {
-                    expr: let_in(vn, rhs.expr, tail.expr),
-                    is_float: tail.is_float,
-                    is_str: tail.is_str,
-                });
+                let tail = self.lower_do_acts(rest, monad, &env2, &s2)?;
+                return self.lower_bind(monad, vn, rhs, tail, scope);
             }
             if exprs.len() > 1 {
                 let pat = self.lower_pat(exprs[0])?;
                 let rest_owned: Vec<CstNode> = rest.iter().map(|n| (*n).clone()).collect();
-                return self.lower_let_pat_cont(pat, rhs, env, scope, move |sub, env2, s2| {
+                let alts = alternatives(act);
+                let inner = monad.cloned();
+                let tail = move |sub: &mut Self, env2: &_, s2: &_| {
                     let refs: Vec<&CstNode> = rest_owned.iter().collect();
-                    sub.lower_io_do(&refs, env2, s2)
-                });
+                    sub.lower_do_acts(&refs, inner.as_ref(), env2, s2)
+                };
+                if monad.is_none() {
+                    return self.lower_let_pat_cont((pat, exprs[0], &alts), rhs, env, scope, tail);
+                }
+                let vn = self.fresh.fresh("_do");
+                let mut s2 = scope.clone();
+                s2.insert(vn.clone());
+                let value = TypedExpr::scalar(var(&vn));
+                let body =
+                    self.lower_let_pat_cont((pat, exprs[0], &alts), value, env, &s2, tail)?;
+                return self.lower_bind(monad, vn, rhs, body, scope);
             }
             let vn = self.fresh.fresh("_do");
             let mut s2 = scope.clone();
             s2.insert(vn.clone());
-            let tail = self.lower_io_do(rest, env, &s2)?;
-            return Ok(TypedExpr {
-                expr: let_in(vn, rhs.expr, tail.expr),
-                is_float: tail.is_float,
-                is_str: tail.is_str,
-            });
+            let tail = self.lower_do_acts(rest, monad, env, &s2)?;
+            return self.lower_bind(monad, vn, rhs, tail, scope);
         }
         if let Some(e) = act.child_rule("Expr") {
             let head = self.lower_expr(e, env, scope)?;
@@ -2895,20 +3017,17 @@ impl LowerCtx {
                 return Ok(head);
             }
             let tmp = self.fresh.fresh("_seq");
-            let tail = self.lower_io_do(rest, env, scope)?;
-            return Ok(TypedExpr {
-                expr: let_in(tmp, head.expr, tail.expr),
-                is_float: tail.is_float,
-                is_str: tail.is_str,
-            });
+            let tail = self.lower_do_acts(rest, monad, env, scope)?;
+            return self.lower_bind(monad, tmp, head, tail, scope);
         }
-        self.lower_io_do(rest, env, scope)
+        self.lower_do_acts(rest, monad, env, scope)
     }
 
-    fn lower_io_let_in_do(
+    fn lower_do_lets(
         &mut self,
         lbs: &[&CstNode],
         rest_acts: &[&CstNode],
+        monad: Option<&DoMonad>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
@@ -2924,19 +3043,20 @@ impl LowerCtx {
                 }
             }
         }
-        self.lower_io_let_in_do_with_sigs(lbs, &local_sigs, rest_acts, env, scope)
+        self.lower_do_lets_with_sigs(lbs, &local_sigs, rest_acts, monad, env, scope)
     }
 
-    fn lower_io_let_in_do_with_sigs(
+    fn lower_do_lets_with_sigs(
         &mut self,
         lbs: &[&CstNode],
         local_sigs: &BTreeMap<String, FnSig>,
         rest_acts: &[&CstNode],
+        monad: Option<&DoMonad>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         if lbs.is_empty() {
-            return self.lower_io_do(rest_acts, env, scope);
+            return self.lower_do_acts(rest_acts, monad, env, scope);
         }
         let lb = lbs[0];
         let rest_lbs = &lbs[1..];
@@ -2953,25 +3073,40 @@ impl LowerCtx {
                     scope,
                 )?;
                 return self
-                    .lower_io_let_in_do_with_sigs(rest_lbs, local_sigs, rest_acts, &env2, scope);
+                    .lower_do_lets_with_sigs(rest_lbs, local_sigs, rest_acts, monad, &env2, scope);
             }
             let rhs = self.lower_type_expr(rhs_te, env, scope)?;
             let pat = self.lower_pat(lhs)?;
             let rest_lbs_owned: Vec<CstNode> = rest_lbs.iter().map(|n| (*n).clone()).collect();
             let sigs_owned = local_sigs.clone();
             let rest_acts_owned: Vec<CstNode> = rest_acts.iter().map(|n| (*n).clone()).collect();
-            return self.lower_let_pat_cont(pat, rhs, env, scope, move |sub, env2, s2| {
-                let lb_refs: Vec<&CstNode> = rest_lbs_owned.iter().collect();
-                let act_refs: Vec<&CstNode> = rest_acts_owned.iter().collect();
-                sub.lower_io_let_in_do_with_sigs(&lb_refs, &sigs_owned, &act_refs, env2, s2)
-            });
+            let alts = alternatives(binder);
+            let inner = monad.cloned();
+            return self.lower_let_pat_cont(
+                (pat, lhs, &alts),
+                rhs,
+                env,
+                scope,
+                move |sub, env2, s2| {
+                    let lb_refs: Vec<&CstNode> = rest_lbs_owned.iter().collect();
+                    let act_refs: Vec<&CstNode> = rest_acts_owned.iter().collect();
+                    sub.lower_do_lets_with_sigs(
+                        &lb_refs,
+                        &sigs_owned,
+                        &act_refs,
+                        inner.as_ref(),
+                        env2,
+                        s2,
+                    )
+                },
+            );
         }
         if lb.child_rule("TopDecl").is_some() {
             let env2 = self.lower_local_decls_block(lb, env, scope)?;
             return self
-                .lower_io_let_in_do_with_sigs(rest_lbs, local_sigs, rest_acts, &env2, scope);
+                .lower_do_lets_with_sigs(rest_lbs, local_sigs, rest_acts, monad, &env2, scope);
         }
-        self.lower_io_let_in_do_with_sigs(rest_lbs, local_sigs, rest_acts, env, scope)
+        self.lower_do_lets_with_sigs(rest_lbs, local_sigs, rest_acts, monad, env, scope)
     }
 
     fn lower_grammar_do(
@@ -2987,6 +3122,11 @@ impl LowerCtx {
         let act = acts[0];
         let rest = &acts[1..];
         if act.has_token("<-") {
+            if act.child_rule("DoBindName").is_none() {
+                return self
+                    .refuse(act, "a pattern in the `do` of a `Grammar` is not supported")
+                    .map(|t| t.expr);
+            }
             let rhs_e = act.child_rule("Expr").unwrap();
             let p_expr = self.lower_expr(rhs_e, env, scope)?.expr;
             let bname = act
@@ -3084,7 +3224,7 @@ impl LowerCtx {
             let mut env2 = env.clone();
             let mut s2 = scope.clone();
             let mut pvars = Vec::new();
-            let mut pat_wraps: Vec<(Pat, String)> = Vec::new();
+            let mut pat_wraps: Vec<(Pat, String, CstNode)> = Vec::new();
             for bi in bl.child_rules("BindItem") {
                 if let Some(se) = bi.child_rule("SimpleExpr") {
                     let pat = self.lower_pat(se)?;
@@ -3110,7 +3250,7 @@ impl LowerCtx {
                             let pv = self.fresh.fresh("_lp");
                             s2.insert(pv.clone());
                             pvars.push(pv.clone());
-                            pat_wraps.push((other, pv));
+                            pat_wraps.push((other, pv, se.clone()));
                         }
                     }
                 } else {
@@ -3131,7 +3271,7 @@ impl LowerCtx {
 
     fn lower_lam_pat_wraps(
         &mut self,
-        wraps: &[(Pat, String)],
+        wraps: &[(Pat, String, CstNode)],
         te: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
@@ -3139,12 +3279,12 @@ impl LowerCtx {
         if wraps.is_empty() {
             return Ok(self.lower_type_expr(te, env, scope)?.expr);
         }
-        let (pat, pv) = wraps[0].clone();
-        let rest: Vec<(Pat, String)> = wraps[1..].to_vec();
+        let (pat, pv, at) = wraps[0].clone();
+        let rest: Vec<(Pat, String, CstNode)> = wraps[1..].to_vec();
         let te_owned = te.clone();
         Ok(self
             .lower_let_pat_cont(
-                pat,
+                (pat, &at, &[]),
                 TypedExpr::scalar(var(&pv)),
                 env,
                 scope,
