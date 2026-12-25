@@ -1518,8 +1518,8 @@ fn an_assignment_to_an_unknown_target_is_an_error() {
         ("val v = 3", "Main.v += 1", "Main.v"),
         ("class C(val n: Int)", "val c = new C(1); c.n += 1", "c.n"),
         ("class C(val n: Int)", "val c = new C(1); c.n = 1", "c.n"),
-        ("case class P(var x: Int)", "val p = P(1); p.x += 1", "p.x"),
-        ("case class P(var x: Int)", "val p = P(1); p.x = 1", "p.x"),
+        ("case class P(x: Int)", "val p = P(1); p.x += 1", "p.x"),
+        ("case class P(x: Int)", "val p = P(1); p.x = 1", "p.x"),
         ("def f(): Int = 1", "f() += 1", "f()"),
         ("def f(): Int = 1", "f() = 1", "f()"),
         (
