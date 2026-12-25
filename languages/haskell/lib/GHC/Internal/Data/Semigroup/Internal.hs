@@ -14,6 +14,7 @@ module GHC.Internal.Data.Semigroup.Internal
 
 import Control.Applicative (Alternative (..))
 import Control.Monad (MonadPlus (..))
+import Prelude
 
 stimesIdempotent :: Integral b => b -> a -> a
 stimesIdempotent n x

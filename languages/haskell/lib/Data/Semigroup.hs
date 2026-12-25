@@ -27,6 +27,7 @@ import Data.Bifoldable (Bifoldable (..))
 import Data.Bifunctor (Bifunctor (..))
 import Data.Bitraversable (Bitraversable (..))
 import GHC.Internal.Data.Semigroup.Internal
+import Prelude
 
 cycle1 :: Semigroup m => m -> m
 cycle1 xs = xs'

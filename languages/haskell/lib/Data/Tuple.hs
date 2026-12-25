@@ -10,6 +10,8 @@ module Data.Tuple
   , swap
   ) where
 
+import Prelude
+
 swap :: (a, b) -> (b, a)
 swap (a, b) = (b, a)
 
