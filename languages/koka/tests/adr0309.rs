@@ -215,3 +215,46 @@ fun main()
         "2\n",
     );
 }
+
+/// The name of a function without parameters is the function, not its result.
+#[test]
+fn adr0309_i1_functions_without_parameters_as_operands() {
+    let lib = r#"module lib
+pub fun p() : console bool
+  println("p called")
+  True
+pub fun q() : console bool
+  println("q called")
+  False
+pub val v : bool = True
+pub fun num() : int
+  7
+"#;
+    let program = |main: &str| {
+        let main = format!("import lib\n{main}");
+        let sources = [(Path::new("main.kk"), &*main), (Path::new("lib.kk"), lib)];
+        compile_program(&FRONTEND, &sources)
+    };
+    let source = r#"fun (||)( a : () -> <console|e> bool, b : () -> <console|e> bool ) : <console|e> bool
+  println("user or")
+  if a() then b() else False
+fun (<+>)( a : () -> int, b : int ) : int
+  a() * 10 + b
+fun main()
+  val r = p || q
+  println(r)
+  println(num <+> 3)
+  val f = num
+  println(f() + 1)
+  println(v && v)
+"#;
+    assert_e2e_without_and_with_optimization(
+        &program(source).expect("compile"),
+        "user or\np called\nq called\nFalse\n73\n8\nTrue\n",
+    );
+    let error = program("fun main()\n  println(num + 1)\n").expect_err("error");
+    assert_eq!(
+        error,
+        "main.kk:3:15: no overload of `(+)` for `(() -> int, int) -> _`"
+    );
+}
