@@ -58,20 +58,9 @@ fn adr0307_i1_the_standard_namespaces_are_checked() {
 
 #[test]
 fn adr0307_i1_the_other_forms_are_errors() {
-    for (decls, expected) in [
-        (
-            "f : (Int, Int) -> Int\nf p = ?hole\n",
-            "4:7: unsupported expression `Atom`",
-        ),
-        (
-            "f : Int -> Int\nf n = %search\n",
-            "4:7: unsupported expression `Atom`",
-        ),
-    ] {
-        let src = program(decls, &["printLn 1"]);
-        let e = error_of(&[(Path::new("Main.idr"), &src)]);
-        assert_eq!(e, format!("Main.idr:{expected}"), "{decls}");
-    }
+    let src = program("f : (Int, Int) -> Int\nf p = ?hole\n", &["printLn 1"]);
+    let e = error_of(&[(Path::new("Main.idr"), &src)]);
+    assert_eq!(e, "Main.idr:4:7: unsupported expression `Atom`");
 }
 
 #[test]

@@ -36,6 +36,7 @@ mod coverage;
 mod dependent;
 mod desugar;
 mod dpair;
+mod hole;
 mod number;
 mod show;
 mod strings;
@@ -579,6 +580,9 @@ struct LowerCtx {
     decisions: Rc<check::Decisions>,
     /// Pattern-bound auto dictionary variable names per clause/arm start offset (ADR 0084).
     local_dicts: BTreeMap<usize, Vec<String>>,
+    /// Whether the pattern being read is an argument of a clause with patterns after `|`, which
+    /// decide what the applications of functions in it are.
+    values_after_bar: bool,
     /// Operator fixities `(precedence, right_assoc)` in scope (ADR 0084).
     fixities: tables::FixityMap,
     /// The dictionary arguments of the function being lowered (ADR 0057).
@@ -632,6 +636,7 @@ impl LowerCtx {
             tables: Rc::new(tables::Tables::default()),
             decisions: Rc::new(check::Decisions::default()),
             local_dicts: BTreeMap::new(),
+            values_after_bar: false,
             fixities: tables::FixityMap::default(),
             dict_params: Vec::new(),
             partial: false,
@@ -684,6 +689,7 @@ impl LowerCtx {
             tables: self.tables.clone(),
             decisions: self.decisions.clone(),
             local_dicts: self.local_dicts.clone(),
+            values_after_bar: self.values_after_bar,
             fixities: self.fixities.clone(),
             dict_params: self.dict_params.clone(),
             partial: self.partial,
@@ -2350,12 +2356,21 @@ impl LowerCtx {
             && let Some(rname) = self.tables.record_ctors.get(sym).cloned()
             && let Some(r) = self.tables.records.get(&rname).cloned()
         {
-            let (slots, extra_nodes) = tables::map_record_ctor_args(&r, &arg_nodes)?;
+            let tables::CtorArgs {
+                slots,
+                extra: extra_nodes,
+                missing,
+                ..
+            } = tables::map_record_ctor_args(&r, &arg_nodes)?;
+            let mut missing = missing.into_iter().peekable();
             let mut auto_dicts = self.decided_dicts(nm).into_iter();
             let mut slot_exprs = Vec::with_capacity(r.fields.len());
             let mut missing_params = Vec::new();
             let mut s2 = scope.clone();
             for (i, slot) in slots.into_iter().enumerate() {
+                while missing.next_if(|&before| before <= i).is_some() {
+                    missing_params.push(self.fresh.fresh("_erased"));
+                }
                 match slot {
                     Some(tables::RecArg::Expr(e)) => {
                         slot_exprs.push(self.lower_cst_node(e, env, scope)?.expr);
@@ -2417,6 +2432,7 @@ impl LowerCtx {
                     }
                 }
             }
+            missing_params.extend(missing.map(|_| self.fresh.fresh("_erased")));
             let con = make_con(tag, sym.clone(), slot_exprs);
             if !missing_params.is_empty() {
                 return Ok(TypedExpr::scalar(self.lift_closure(
@@ -2656,11 +2672,15 @@ impl LowerCtx {
             // The value of `IO`, `Fin` and the like is that of the argument, and the functions
             // from an empty type are never called.
             "primIO" | "unsafePerformIO" | "fromPrim" | "id" | "void" | "believe_me"
-            | "prim__believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-            | "irrelevantEq" | "interpolate"
+            | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity" | "irrelevantEq"
+            | "interpolate"
                 if !args.is_empty() =>
             {
                 return Some(args.into_iter().next().unwrap());
+            }
+            // The first two arguments are types.
+            "prim__believe_me" if args.len() >= 3 => {
+                return Some(args.into_iter().nth(2).unwrap());
             }
             "const" if args.len() >= 2 => {
                 return Some(args.into_iter().next().unwrap());
@@ -3781,7 +3801,8 @@ impl LowerCtx {
                     let ps: Vec<String> = (0..arity)
                         .map(|i| self.fresh.fresh(&format!("_ca{i}")))
                         .collect();
-                    let body = make_con(tag, cname, ps.iter().map(var).collect());
+                    let body = make_con(tag, cname.clone(), ps.iter().map(var).collect());
+                    let ps = self.with_erased_params(&cname, ps);
                     return Ok(TypedExpr::scalar(self.lift_closure(
                         ps,
                         body,
@@ -3892,6 +3913,9 @@ impl LowerCtx {
                     });
                 }
                 return self.missing_name(nm, &raw);
+            }
+            if hole::is_hole(a) {
+                return self.lower_hole(a, env);
             }
             if matches!(a.collect_text().trim(), "Type" | "%World" | "%MkWorld") {
                 // A type and the token of the world have no value at run time.
@@ -4040,6 +4064,12 @@ impl LowerCtx {
     }
 
     fn lower_pat(&mut self, node: &CstNode) -> Result<Pat, String> {
+        if self.values_after_bar
+            && matches!(node.kind.as_str(), "OpExpr" | "OpExprBase" | "AppExpr")
+            && self.is_forced(node)
+        {
+            return Ok(Pat::Wild); // ADR 0307: the patterns after `|` decide the value
+        }
         match node.kind.as_str() {
             "TypeExpr" | "Expr" => match node
                 .child_rule("OpExpr")
@@ -4129,13 +4159,33 @@ impl LowerCtx {
         }
     }
 
+    /// The parameters of the function that makes a value of the constructor `ctor`, where `params`
+    /// are those for the fields with a value.
+    fn with_erased_params(&mut self, ctor: &str, params: Vec<String>) -> Vec<String> {
+        let tables = self.tables.clone();
+        let record = tables.record_ctors.get(ctor);
+        let Some(r) = record.and_then(|r| tables.records.get(r)) else {
+            return params;
+        };
+        let mut before = r.erased_fields.iter().filter_map(|e| e.before).peekable();
+        let mut out = Vec::new();
+        for (i, p) in params.into_iter().enumerate() {
+            while before.next_if(|&n| n <= i).is_some() {
+                out.push(self.fresh.fresh("_erased"));
+            }
+            out.push(p);
+        }
+        out.extend(before.map(|_| self.fresh.fresh("_erased")));
+        out
+    }
+
     fn lower_pat_record_ctor(
         &mut self,
         pat_off: usize,
         r: &tables::RecordInfo,
         args: &[&CstNode],
     ) -> Result<Pat, String> {
-        let (slots, _) = tables::map_record_ctor_args(r, args)?;
+        let slots = tables::map_record_ctor_args(r, args)?.slots;
         let mut pat_args = Vec::with_capacity(r.fields.len());
         for (i, slot) in slots.into_iter().enumerate() {
             match slot {
