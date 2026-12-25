@@ -53,7 +53,7 @@ let main _ =
     finally printf "fin " }))
   line "nested" (fun () -> read (outer ()))
   line "nested take" (fun () -> read (Seq.take 1 (outer ())))
-  line "pipeline" (fun () -> read (outer () |> Seq.map (fun x -> x * 2) |> Seq.filter (fun x -> x > 0) |> Seq.take 1))
+  line "pipeline" (fun () -> outer () |> Seq.map (fun x -> x * 2) |> Seq.filter (fun x -> x > 0) |> Seq.take 1 |> read)
   line "map raises" (fun () -> read (Seq.map (fun x -> if x = 2 then failwith "map" else x) (u2 ())))
   line "filter raises" (fun () -> read (Seq.filter (fun x -> if x = 2 then failwith "filter" else true) (u2 ())))
   line "with" (fun () -> read (seq {
