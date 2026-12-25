@@ -138,7 +138,7 @@ fn has_type_fn(ty: &Ty) -> bool {
 /// `ty` with the variables of `binds` replaced and its applications of type functions reduced.
 /// An application that stays is kept with `keep`, and is undetermined without it. One below a
 /// function type is never kept, because the binders there could capture a variable.
-fn reduce(t: &Tables, ty: &Ty, binds: &BTreeMap<String, Ty>, keep: bool) -> Ty {
+pub(super) fn reduce(t: &Tables, ty: &Ty, binds: &BTreeMap<String, Ty>, keep: bool) -> Ty {
     match ty {
         Ty::Var(v) => binds.get(v).cloned().unwrap_or_else(|| ty.clone()),
         Ty::Con(_) | Ty::App(_, _) => {
@@ -423,8 +423,39 @@ impl LowerCtx {
                 cod: Box::new(go(t, cod, values, &inner)),
             }
         }
+        let sig = &self.dpair_args(t, sig, args);
         let values: Vec<Ty> = args.iter().map(|a| self.pattern_value(a, t)).collect();
         go(t, sig, values.into_iter(), &BTreeMap::new())
+    }
+
+    /// `sig`, where the pairs among `args` decide the types of their second parts.
+    fn dpair_args(&mut self, t: &Tables, sig: &Ty, args: &[&CstNode]) -> Ty {
+        let Ty::Pi {
+            name,
+            implicit,
+            quantity,
+            dom,
+            cod,
+        } = sig
+        else {
+            return sig.clone();
+        };
+        let mut dom = (**dom).clone();
+        let mut rest = args;
+        if !*implicit {
+            let Some((first, others)) = args.split_first() else {
+                return sig.clone();
+            };
+            dom = self.dpair_instance(t, &dom, first);
+            rest = others;
+        }
+        Ty::Pi {
+            name: name.clone(),
+            implicit: *implicit,
+            quantity: *quantity,
+            dom: Box::new(dom),
+            cod: Box::new(self.dpair_args(t, cod, rest)),
+        }
     }
 
     /// Type the parameters of a clause by `sig`, a declared type that applies type functions, and
@@ -434,6 +465,7 @@ impl LowerCtx {
         t: &Tables,
         sig: &Ty,
         args: &[ClauseArg<'_>],
+        rhs: Option<&CstNode>,
         env: &mut Env,
     ) -> Option<Ty> {
         // What the patterns give to the named parameters of `sig`.
@@ -475,6 +507,10 @@ impl LowerCtx {
                         value = Ty::Var(v);
                     } else {
                         value = self.pattern_value(n, t);
+                        if has_type_fn(dom) && self.dpair_parts(n).is_some() {
+                            let ty = self.dpair_instance(t, &instance(dom, &values), n);
+                            self.dpair_variables(&ty, n, env);
+                        }
                     }
                 }
             }
@@ -486,7 +522,11 @@ impl LowerCtx {
         if args.next().is_some() || !has_type_fn(cur) {
             return None;
         }
-        match settled(t, &instance(cur, &values)) {
+        let mut result = instance(cur, &values);
+        if let Some(rhs) = rhs {
+            result = self.dpair_instance(t, &result, rhs);
+        }
+        match settled(t, &result) {
             Ty::Undetermined => None,
             ty => Some(ty),
         }

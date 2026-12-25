@@ -35,6 +35,7 @@ mod classes;
 mod coverage;
 mod dependent;
 mod desugar;
+mod dpair;
 mod number;
 mod show;
 mod strings;
@@ -3815,9 +3816,8 @@ impl LowerCtx {
         }
         // Check `(<expr> <op>)` right section or `()`
         let tes = be.child_rules("TypeExpr");
-        if be.child_rule("DPairType").is_some() {
-            // A type, which has no value at run time.
-            return Ok(TypedExpr::scalar(unit())); // ADR 0307: a type
+        if let Some(pair) = self.lower_dpair(be, env, scope)? {
+            return Ok(pair);
         }
         if let Some(n) = unread_bracket(be) {
             return Err(unsupported_expression(n));
@@ -3984,7 +3984,7 @@ impl LowerCtx {
                 tag: TAG_CONS,
                 args: vec![lpat, rpat],
             }),
-            "," | "#" | "**" => Ok(self.build_tuple_pat(vec![lpat, rpat])),
+            "," | "#" => Ok(self.build_tuple_pat(vec![lpat, rpat])),
             // No value has a constructor that the inputs do not declare: the names that would
             // make one stop the program first.
             _ if is_stdlib_module(&self.module_path) => Ok(Pat::Con {
@@ -4122,6 +4122,9 @@ impl LowerCtx {
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
             if let Some(p) = self.lower_negative_pat(be)? {
+                return Ok(p);
+            }
+            if let Some(p) = self.lower_dpair_pat(be)? {
                 return Ok(p);
             }
             if let Some(n) = unread_bracket(be).or_else(|| be.child_rule("IOperator")) {
@@ -4332,15 +4335,24 @@ impl LowerCtx {
 
     /// The first or the second part of a pair.
     fn pair_part(&mut self, first: bool, pair: FrontendExpr) -> FrontendExpr {
+        // The checker did not say whether this is a pair or a dependent pair.
+        let dpair = self.ctors.get_or_register("MkDPair", 2);
+        let alts = vec![
+            self.part_alt(first, TAG_TUPLE2, "_Tuple2"),
+            self.part_alt(first, dpair, "MkDPair"),
+        ];
+        case_expr(pair, alts, None)
+    }
+
+    /// The part of `value`, which the constructor `ctor` made from two values.
+    fn part_alt(&mut self, first: bool, tag: u32, ctor: &str) -> mimoid::frontend_ir::FrontendAlt {
         let (a, b) = (self.fresh.fresh("_a"), self.fresh.fresh("_b"));
-        let part = var(if first { &a } else { &b });
-        let alt = mimoid::frontend_ir::FrontendAlt {
-            tag: TAG_TUPLE2,
-            ctor_name: "_Tuple2".to_owned(),
+        mimoid::frontend_ir::FrontendAlt {
+            tag,
+            ctor_name: ctor.to_owned(),
+            body: var(if first { &a } else { &b }),
             bindings: vec![a, b],
-            body: part,
-        };
-        case_expr(pair, vec![alt], None)
+        }
     }
 
     /// A tuple: `(a, b, c)` is the pair `(a, (b, c))`.

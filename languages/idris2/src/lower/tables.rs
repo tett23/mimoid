@@ -3,6 +3,7 @@
 //! this file and, through the name tables (ADR 0052), of the imported modules.
 
 use super::dependent::TypeFnClause;
+use super::dpair::{dpair, forget_families};
 use super::{
     LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module, number,
     split_qualified,
@@ -1892,7 +1893,7 @@ impl LowerCtx {
             (
                 "DPair",
                 vec!["a", "p"],
-                vec![("MkDPair", vec![a(), Ty::app(Ty::var("p"), a())])],
+                vec![("MkDPair", vec![a(), Ty::Undetermined])],
             ),
             (
                 "Exists",
@@ -2484,7 +2485,10 @@ impl LowerCtx {
         let mut constraints = Vec::new();
         let bound = BTreeSet::new();
         let ty = self.read_te(te, t, &mut Some(&mut constraints), 0, &bound);
-        FnType { ty, constraints }
+        FnType {
+            ty: forget_families(ty),
+            constraints,
+        }
     }
 
     /// A type written in any expression node.
@@ -2714,7 +2718,7 @@ impl LowerCtx {
         })
     }
 
-    fn read_node_bound(
+    pub(super) fn read_node_bound(
         &mut self,
         node: &CstNode,
         t: &Tables,
@@ -2821,6 +2825,12 @@ impl LowerCtx {
                         return Ty::apps(Ty::Con(format!("%fn:{raw}")), arg_tys);
                     }
                     let head = self.read_node_bound(se, t, depth, bound);
+                    if head == Ty::con("DPair")
+                        && let [_, p] = args[..]
+                    {
+                        let first = arg_tys.into_iter().next().unwrap_or(Ty::Undetermined);
+                        return dpair(first, self.read_family(p, t, depth, bound));
+                    }
                     return Ty::apps(head, arg_tys);
                 }
                 let head = self.read_node_bound(se, t, depth, bound);
@@ -2848,6 +2858,9 @@ impl LowerCtx {
                     return self.read_atom(a, t, depth, bound);
                 }
                 if let Some(be) = node.child_rule("BracketedExpr") {
+                    if be.has_token("**") || be.child_rule("DPairType").is_some() {
+                        return self.read_dpair(be, t, depth, bound);
+                    }
                     let mut tes: Vec<&CstNode> = be.child_rules("TypeExpr");
                     if let Some(net) = be
                         .child_rule("Tuple")
@@ -2856,8 +2869,7 @@ impl LowerCtx {
                     {
                         tes.extend(net.child_rules("TypeExpr"));
                     }
-                    if be.child_rule("IOperator").is_some() || be.child_rule("DPairType").is_some()
-                    {
+                    if be.child_rule("IOperator").is_some() {
                         return Ty::Undetermined;
                     }
                     let tys: Vec<Ty> = tes
@@ -2932,7 +2944,7 @@ impl LowerCtx {
         }
     }
 
-    fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<TypeDef> {
+    pub(super) fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<TypeDef> {
         if let Some((q, name)) = split_qualified(raw) {
             let m = self.qualifier_module(q)?;
             return t
@@ -2958,7 +2970,13 @@ impl LowerCtx {
 
     /// One step of unfolding: a one-clause definition whose result, with the arguments
     /// substituted, is a constructor application. Anything else is undetermined.
-    fn unfold_type_def(&mut self, def: &TypeDef, args: Vec<Ty>, t: &Tables, depth: usize) -> Ty {
+    pub(super) fn unfold_type_def(
+        &mut self,
+        def: &TypeDef,
+        args: Vec<Ty>,
+        t: &Tables,
+        depth: usize,
+    ) -> Ty {
         if args.len() != def.params.len() {
             return Ty::Undetermined;
         }
