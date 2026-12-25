@@ -228,6 +228,18 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let path = class_path(node).ok_or_else(|| unsupported_expression(node))?;
+        if let Some(name) = self.exception_named(&path) {
+            let args = match node.child_rule("Atomic") {
+                Some(arg) if !arg.child_rules("PostFix").is_empty() => {
+                    return Err(unsupported_expression(node));
+                }
+                Some(arg) if arg.collect_text().trim() != "()" => {
+                    vec![self.lower_atomic(arg, env, scope)?]
+                }
+                _ => Vec::new(),
+            };
+            return self.new_exception(node, name, args);
+        }
         let constructor = self
             .resolve_name(&path)
             .filter(|r| self.is_class_constructor(r.symbol()))

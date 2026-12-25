@@ -294,7 +294,7 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "namespace N\n\nexception Boom of int\n";
+const ADR0051_A2_SRC: &str = "namespace N\n\nexception Boom = Bang\n";
 
 #[test]
 fn adr0051_i1_namespace_is_reported() {
@@ -303,7 +303,7 @@ fn adr0051_i1_namespace_is_reported() {
 
 #[test]
 fn adr0051_i1_headerless_file_is_reported() {
-    adr0051_assert_unsupported("exception Boom of int\n", 1, 1, "ExceptionDefn");
+    adr0051_assert_unsupported("exception Boom = Bang\n", 1, 1, "ExceptionDefn");
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn adr0051_i1_nested_module_is_reported() {
 
 #[test]
 fn adr0051_i1_exception_is_reported() {
-    adr0051_assert_unsupported("module A\n\nexception Boom of int\n", 3, 1, "ExceptionDefn");
+    adr0051_assert_unsupported("module A\n\nexception Boom = Bang\n", 3, 1, "ExceptionDefn");
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn adr0051_i1_unreadable_binding_head_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "module A\n\nlet f x = x + 1\n\nexception Boom of int\n",
+        "module A\n\nlet f x = x + 1\n\nexception Boom = Bang\n",
         5,
         1,
         "ExceptionDefn",
@@ -451,13 +451,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "module A\n\nexception Boom of int\n\nmodule B =\n    let f x = x\n",
+        "module A\n\nexception Boom = Bang\n\nmodule B =\n    let f x = x\n",
         3,
         1,
         "ExceptionDefn",
     );
     adr0051_assert_unsupported(
-        "module A\n\nmodule B = List\n\nexception Boom of int\n",
+        "module A\n\nmodule B = List\n\nexception Boom = Bang\n",
         3,
         1,
         "ModuleDefn",

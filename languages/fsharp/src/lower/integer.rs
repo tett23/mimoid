@@ -2,21 +2,29 @@
 //! of numbers and from strings, and `bigint`. The messages are those of .NET 8.
 
 use super::choose::library;
+use super::exceptions::{self, raise};
 use super::operators::{undetermined, unsupported};
 use super::{LowerCtx, TAG_TUPLE2, TypedExpr, case_expr};
 use crate::typeck::{BIGINT, CHAR, FLOAT, INT, STRING, integer_size, is_integer};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::exact;
-use mimoid_lang_common::ir::{
-    app, bind, bool_lit, float_lit, if_else, int, p1, p2, str_lit, throw_expr, var,
-};
+use mimoid_lang_common::ir::{app, bind, bool_lit, float_lit, if_else, int, p1, p2, str_lit, var};
 use mimoid_lang_common::read_number;
 use mimoid_lang_common::types::Ty;
 use mimoid_lang_common::width::wrap;
 
-pub(super) const OVERFLOW: &str = "Arithmetic operation resulted in an overflow.";
-const DIVISION_BY_ZERO: &str = "Attempted to divide by zero.";
-const NO_NEGATION: &str = "Negating the minimum value of a twos complement number is invalid.";
+/// The type and the message of an exception of .NET.
+pub(super) type Failure = (&'static str, &'static str);
+
+pub(super) const OVERFLOW: Failure = (
+    exceptions::OVERFLOW,
+    "Arithmetic operation resulted in an overflow.",
+);
+const DIVISION_BY_ZERO: Failure = (exceptions::DIVIDE_BY_ZERO, "Attempted to divide by zero.");
+const NO_NEGATION: Failure = (
+    exceptions::OVERFLOW,
+    "Negating the minimum value of a twos complement number is invalid.",
+);
 
 const TWO63: f64 = 9_223_372_036_854_775_808.0;
 
@@ -51,9 +59,9 @@ pub(super) fn conversion(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The exception of .NET with the text `message`.
-pub(super) fn exception(message: &str) -> FrontendExpr {
-    throw_expr(str_lit(message))
+/// Raise the exception `failure` of .NET.
+pub(super) fn exception((name, message): Failure) -> FrontendExpr {
+    raise(name, str_lit(message))
 }
 
 /// The smallest and the largest value of the integers with fewer than 64 bits.
@@ -235,7 +243,10 @@ impl LowerCtx {
                 str_lit("."),
             ];
             let message = message.into_iter().reduce(|l, r| p2(P::Append, l, r));
-            let error = throw_expr(message.unwrap_or_else(|| str_lit("")));
+            let error = raise(
+                exceptions::OUT_OF_RANGE,
+                message.unwrap_or_else(|| str_lit("")),
+            );
             let power = exact::builtin("pow", vec![var(x), exact::tag(f, var(n))]);
             if_else(p2(P::Lt, var(n), int(0)), error, power)
         });
@@ -360,8 +371,14 @@ impl LowerCtx {
         x: FrontendExpr,
     ) -> FrontendExpr {
         let message = match to {
-            INT => "Value was either too large or too small for an Int32.",
-            "int64" => "Value was either too large or too small for an Int64.",
+            INT => (
+                exceptions::OVERFLOW,
+                "Value was either too large or too small for an Int32.",
+            ),
+            "int64" => (
+                exceptions::OVERFLOW,
+                "Value was either too large or too small for an Int64.",
+            ),
             _ => OVERFLOW,
         };
         let (low, high) = match (bits, signed) {
@@ -401,9 +418,16 @@ impl LowerCtx {
                 let is_nan = p2(P::FNe, var(d), var(d));
                 let magnitude = p1(P::FAbs, var(d));
                 let is_infinite = p2(P::FEq, magnitude, float_lit(f64::INFINITY));
-                let infinite = exception("BigInteger cannot represent infinity.");
+                let infinite = exception((
+                    exceptions::OVERFLOW,
+                    "BigInteger cannot represent infinity.",
+                ));
                 let whole = if_else(is_infinite, infinite, exact::truncate(f, var(d)));
-                if_else(is_nan, exception("The value is not a number."), whole)
+                if_else(
+                    is_nan,
+                    exception((exceptions::OVERFLOW, "The value is not a number.")),
+                    whole,
+                )
             }));
         }
         if !is_integer(from) {

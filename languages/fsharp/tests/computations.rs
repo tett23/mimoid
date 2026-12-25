@@ -43,16 +43,12 @@ fn items_without_a_lowering_are_errors() {
             "Main.fs:2:18: the type of the element is not the type of the elements before it",
         ),
         (
-            "let f () = [ while true do yield 1 ]",
-            "Main.fs:2:14: unsupported expression `while true do yield 1`",
-        ),
-        (
             "let f g = async { use! x = g in return x }",
             "Main.fs:2:19: unsupported expression `use! x = g`",
         ),
         (
-            "let f () = [ 1.0 .. 2.0 ]",
-            "Main.fs:2:14: unsupported operator `..` for the type `float`",
+            "let f () = [ 1I .. 2I ]",
+            "Main.fs:2:14: unsupported operator `..` for the type `bigint`",
         ),
     ] {
         let source = format!("module Main\n{line}\n");

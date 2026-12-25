@@ -1,0 +1,96 @@
+string->int: Format|The input string 'x' was not in a correct format.
+int ovf: Overflow|Value was either too large or too small for an Int32.
+float: Format|The input string 'x' was not in a correct format.
+char: Format|String must be exactly one character long.
+div0: DivideByZero|Attempted to divide by zero.
+minovf: Overflow|Arithmetic operation resulted in an overflow.
+idx: IndexOutOfRange|Index was outside the bounds of the array.
+Option.get: Argument|The option value was None (Parameter 'option')
+ValueOption.get: Argument|The option value was None (Parameter 'option')
+List.head: Argument|The input list was empty. (Parameter 'list')
+List.tail: Argument|The input list was empty. (Parameter 'list')
+List.last: Argument|The input list was empty. (Parameter 'list')
+List.map2 a: Argument|The lists had different lengths.
+list1 is 2 elements shorter than list2 (Parameter 'list1')
+List.map2 b: Argument|The lists had different lengths.
+list2 is 2 elements shorter than list1 (Parameter 'list2')
+List.reduce: Argument|The input list was empty. (Parameter 'list')
+List.find: KeyNotFound|An index satisfying the predicate was not found in the collection.
+List.pick: KeyNotFound|An index satisfying the predicate was not found in the collection.
+List.take: InvalidOperation|The input sequence has an insufficient number of elements.
+The list was 3 elements shorter than the index
+List.skip: ArgumentOutOfRange|The index is outside the legal range.
+count = 5, distance past the list = 3 (Parameter 'count')
+List.zip: Argument|The lists had different lengths.
+list1 is 1 element shorter than list2 (Parameter 'list1')
+List.zip b: Argument|The lists had different lengths.
+list2 is 2 elements shorter than list1 (Parameter 'list2')
+List.min: Argument|The input sequence was empty. (Parameter 'list')
+List.max: Argument|The input sequence was empty. (Parameter 'list')
+List.minBy: Argument|The input sequence was empty. (Parameter 'list')
+List.maxBy: Argument|The input sequence was empty. (Parameter 'list')
+List.item 5: Argument|The index was outside the range of elements in the list. (Parameter 'index')
+List.nth: Argument|The index was outside the range of elements in the list. (Parameter 'n')
+List.item -1: Argument|The index was outside the range of elements in the list. (Parameter 'index')
+l.[-1]: Argument|The input must be non-negative. (Parameter 'n')
+Array.create: Argument|The input must be non-negative.
+count = -1 (Parameter 'count')
+Array.zeroCreate: Argument|The input must be non-negative.
+count = -1 (Parameter 'count')
+Array.init: Argument|The input must be non-negative.
+count = -1 (Parameter 'count')
+Array.reduce: Argument|The input array was empty. (Parameter 'array')
+Array.find: KeyNotFound|An index satisfying the predicate was not found in the collection.
+Array.head: Argument|The input array was empty. (Parameter 'array')
+Array.last: Argument|The input array was empty. (Parameter 'array')
+Array.min: Argument|The input array was empty. (Parameter 'array')
+Array.max: Argument|The input array was empty. (Parameter 'array')
+Seq.head: Argument|The input sequence was empty. (Parameter 'source')
+Seq.last: Argument|The input sequence was empty. (Parameter 'source')
+Seq.reduce: Argument|The input sequence was empty. (Parameter 'source')
+Seq.find: KeyNotFound|An index satisfying the predicate was not found in the collection.
+Seq.pick: KeyNotFound|An index satisfying the predicate was not found in the collection.
+Seq.min: Argument|The input sequence was empty. (Parameter 'source')
+Seq.max: Argument|The input sequence was empty. (Parameter 'source')
+Seq.item: Argument|The input sequence has an insufficient number of elements.
+seq was short by 4 elements (Parameter 'index')
+Seq.item -1: Argument|The input must be non-negative.
+index = -1 (Parameter 'index')
+Seq.take: InvalidOperation|The input sequence has an insufficient number of elements.: tried to take 3 elements past the end of the seq. Use Seq.truncate to get 5 or less elements
+Seq.skip: InvalidOperation|tried to skip The input sequence has an insufficient number of elements. 3 past the end of the seq
+Map.find: KeyNotFound|The given key was not present in the dictionary.
+Set.min: Argument|Set contains no elements. (Parameter 's')
+Set.max: Argument|Set contains no elements. (Parameter 's')
+failwith: Failure a|a
+invalidArg: Argument|m (Parameter 'x')
+invalidOp: InvalidOperation|m
+match: MatchFailure|The match cases were incomplete
+E0: E0|E0
+E1: E1 4|E1 4
+E1-: E1 -4|E1 -4
+E2: E2 a 3|E2 ("a", 3)
+E3: E3 2|E3 ("a"b", [1; 2])
+E4: E4 c|E4 (1.0, 'c', true, Some "x")
+Failure: Failure f|f
+Exception(): Failure Exception of type 'System.Exception' was thrown.|Exception of type 'System.Exception' was thrown.
+Exception: Failure x|x
+Argument(): Argument|Value does not fall within the expected range.
+Argument: Argument|x
+Argument2: Argument|x (Parameter 'p')
+ArgumentNull(): ArgumentNull|Value cannot be null.
+ArgumentNull: ArgumentNull|Value cannot be null. (Parameter 'p')
+ArgumentNull2: ArgumentNull|m (Parameter 'p')
+ArgumentOut(): ArgumentOutOfRange|Specified argument was out of the range of valid values.
+ArgumentOut: ArgumentOutOfRange|Specified argument was out of the range of valid values. (Parameter 'p')
+ArgumentOut2: ArgumentOutOfRange|m (Parameter 'p')
+InvalidOp(): InvalidOperation|Operation is not valid due to the current state of the object.
+InvalidCast(): InvalidCast|Specified cast is not valid.
+KeyNotFound(): KeyNotFound|The given key was not present in the dictionary.
+Format(): Format|One of the identified items was in an invalid format.
+Overflow(): Overflow|Arithmetic operation resulted in an overflow.
+DivideByZero(): DivideByZero|Attempted to divide by zero.
+Arithmetic(): Arithmetic|Overflow or underflow in the arithmetic operation.
+IndexOutOfRange(): IndexOutOfRange|Index was outside the bounds of the array.
+NullReference(): NullReference|Object reference not set to an instance of an object.
+System(): System|System error.
+empty: Failure |

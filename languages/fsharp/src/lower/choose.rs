@@ -6,8 +6,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, STRING, UNIT,
-    VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, STRING,
+    UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::exact;
@@ -409,6 +409,27 @@ impl LowerCtx {
             seen.insert(t);
         }
         true
+    }
+
+    /// True when the values of `ty` hold an exception. .NET compares the exceptions of
+    /// `exception E of ...` by their fields and the others by their identity.
+    pub(super) fn holds_exception(&self, ty: &Ty) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![ty.clone()];
+        while let Some(t) = open.pop() {
+            if t == Ty::con(EXN) {
+                return true;
+            }
+            if seen.contains(&t) || seen.len() >= MAX_COMPARED_TYPES {
+                continue;
+            }
+            open.extend(t.spine().1.into_iter().cloned());
+            if let Some(Shape::Cases(cases)) = self.shape(&t) {
+                open.extend(cases.into_iter().flat_map(|(.., fields)| fields));
+            }
+            seen.insert(t);
+        }
+        false
     }
 
     /// The function that compares or writes the values of `ty`, made on its first use.

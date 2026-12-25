@@ -1,0 +1,6 @@
+plain 5
+plain plain
+other other
+5 9 1
+20 20
+Unable to cast object of type 'Command' to type 'Other'.
