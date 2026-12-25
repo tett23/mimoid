@@ -4,7 +4,7 @@
 
 use super::dependent::TypeFnClause;
 use super::{
-    LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module,
+    LowerCtx, clean_idr_name, extract_clause_lhs, extract_str_lit, is_stdlib_module, number,
     split_qualified,
 };
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind, qualified_symbol};
@@ -1961,7 +1961,65 @@ impl LowerCtx {
             Vec<Constraint>,
             Vec<BuiltinIfaceMethod<'a>>,
         );
+        let num = || {
+            vec![Constraint {
+                iface: "Num".to_owned(),
+                args: vec![ty()],
+            }]
+        };
         let builtin_ifaces: Vec<BuiltinIfaceDef<'_>> = vec![
+            (
+                "Num",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![
+                    ("+", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    ("*", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    ("fromInteger", Ty::arrow(Ty::con("Integer"), ty()), None),
+                ],
+            ),
+            (
+                "Neg",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![
+                    ("negate", Ty::arrow(ty(), ty()), None),
+                    ("-", Ty::arrows(vec![ty(), ty()], ty()), None),
+                ],
+            ),
+            (
+                "Abs",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![("abs", Ty::arrow(ty(), ty()), None)],
+            ),
+            (
+                "Fractional",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![
+                    ("/", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    (
+                        "recip",
+                        Ty::arrow(ty(), ty()),
+                        Some("__bd_Fractional_recip"),
+                    ),
+                ],
+            ),
+            (
+                "Integral",
+                vec!["ty"],
+                vec![],
+                num(),
+                vec![
+                    ("div", Ty::arrows(vec![ty(), ty()], ty()), None),
+                    ("mod", Ty::arrows(vec![ty(), ty()], ty()), None),
+                ],
+            ),
             (
                 "FromString",
                 vec!["ty"],
@@ -2230,9 +2288,29 @@ impl LowerCtx {
         }
 
         let prims = [
-            "Int", "Integer", "Double", "String", "Char", "Bool", "Bits8", "Bits16", "Bits32",
-            "Bits64", "Nat", "Ordering",
+            "Int", "Integer", "Double", "String", "Char", "Bool", "Int8", "Int16", "Int32",
+            "Int64", "Bits8", "Bits16", "Bits32", "Bits64", "Nat", "Ordering",
         ];
+        // An implementation holds that of `Num`, so the interfaces are there together.
+        if number::CLASSES.iter().all(|c| {
+            self.lookup_iface(c, t)
+                .is_some_and(|q| t.builtin_ifaces.contains(&q))
+        }) {
+            let data_nat = self.imports.stdlib.contains("Data.Nat");
+            for class in number::CLASSES {
+                for name in number::TYPES {
+                    if number::implements(class, name, data_nat) {
+                        t.instances.push(Instance {
+                            iface: class.to_owned(),
+                            head: vec![Ty::con(name)],
+                            context: Vec::new(),
+                            symbol: format!("__bi_{class}_{name}"),
+                            named: None,
+                        });
+                    }
+                }
+            }
+        }
         for class in ["Eq", "Ord", "Show"] {
             let Some(q) = self
                 .lookup_iface(class, t)

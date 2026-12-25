@@ -41,7 +41,7 @@ fn adr0084_i2_erased_fields_are_dropped_from_runtime_constructor() {
 #[test]
 fn adr0084_i3_auto_field_resolves_interface_dictionary_and_explicit_dict() {
     assert_prints(
-        "module Main\n\ninterface Sh a where\n  sh : a -> String\n\nSh Int where\n  sh x = show x\n\n[rev] Sh Int where\n  sh x = \"r:\" ++ show x\n\nrecord Box k where\n  constructor MkB\n  {auto shInst : Sh k}\n  val : k\n\nrender : Box k -> String\nrender (MkB @{d} v) = sh @{d} v\n\nrenderDefault : Box k -> String\nrenderDefault (MkB v) = sh v\n\nmain : IO ()\nmain = do\n  let b1 = MkB 7\n  let b2 = MkB @{rev} 9\n  putStrLn (render b1)\n  putStrLn (renderDefault b1)\n  putStrLn (render b2)\n",
+        "module Main\n\ninterface Sh a where\n  sh : a -> String\n\nSh Integer where\n  sh x = show x\n\n[rev] Sh Integer where\n  sh x = \"r:\" ++ show x\n\nrecord Box k where\n  constructor MkB\n  {auto shInst : Sh k}\n  val : k\n\nrender : Box k -> String\nrender (MkB @{d} v) = sh @{d} v\n\nrenderDefault : Box k -> String\nrenderDefault (MkB v) = sh v\n\nmain : IO ()\nmain = do\n  let b1 = MkB 7\n  let b2 = MkB @{rev} 9\n  putStrLn (render b1)\n  putStrLn (renderDefault b1)\n  putStrLn (render b2)\n",
         "7\n7\nr:9\n",
     );
 }

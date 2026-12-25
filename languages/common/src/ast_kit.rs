@@ -1,6 +1,7 @@
 //! Shared pattern compilation, free-variable analysis, and Pratt/infix helpers
 //! used across the 6 language frontends in `languages/`.
 
+use crate::exact;
 use crate::ir::{
     Fresh, app, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr,
     let_in, prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
@@ -454,8 +455,12 @@ fn compile_single_pat<'a>(
             let pred = fresh.fresh("_pred");
             let matched = compile_single_pat(&pred, inner, env, scope, fresh, on_fail, cont);
             if_else(
-                prim(PrimOp::Gt, vec![var(sv), int(0)]),
-                let_in(&pred, prim(PrimOp::Sub, vec![var(sv), int(1)]), matched),
+                exact::ex(PrimOp::Gt, var(sv), exact::lit(0)),
+                let_in(
+                    &pred,
+                    exact::ex(PrimOp::Sub, var(sv), exact::lit(1)),
+                    matched,
+                ),
                 on_fail.clone(),
             )
         }

@@ -8,6 +8,7 @@
 //! before; a decision that needs a type it could not determine is an error.
 
 use super::dependent::{clause_variable, refine, settled};
+use super::number;
 use super::strings::{StrPart, is_multi_line, str_lit_parts};
 use super::tables::{
     FnType, IfaceInfo, RecArg, Tables, impl_defs, impl_header, impl_symbol, map_record_ctor_args,
@@ -20,11 +21,44 @@ use super::{
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{
-    Constraint, Dict, ResolveError, Subst, Ty, resolve_in, resolve_named, unify,
+    Constraint, Dict, Literal, ResolveError, Subst, Ty, resolve_in, resolve_named, unify,
 };
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+
+/// The methods of `Num` and its relatives that the lowering computes for a known type.
+const ARITHMETIC: [&str; 8] = ["+", "-", "*", "/", "div", "mod", "negate", "abs"];
+
+const COMPARISONS: [&str; 6] = ["==", "/=", "<", "<=", ">", ">="];
+
+/// The built-in names that have a lowering and no type here.
+const UNTYPED: [&str; 24] = [
+    "prim__strHead",
+    "insert",
+    "primIO",
+    "unsafePerformIO",
+    "fromPrim",
+    "void",
+    "believe_me",
+    "prim__believe_me",
+    "weakenNeutral",
+    "uninhabited",
+    "absurd",
+    "absurdity",
+    "irrelevantEq",
+    "cong",
+    "prim__arraySet",
+    "terminal",
+    "many",
+    "parse",
+    "empty",
+    "the",
+    "isWindows",
+    "<|>",
+    "=",
+    "~=~",
+];
 
 /// Branch-local index refinement from GADT pattern matching (ADR 0116).
 #[derive(Clone, Debug, Default)]
@@ -67,10 +101,35 @@ pub(super) enum Decision {
 pub(super) enum Prim {
     Double,
     String,
-    /// `Int`, `Integer` and the fixed-width integers.
+    Char,
     Integer,
     Nat,
-    Char,
+    /// `Int` and the integers with their width in the name.
+    Fixed {
+        bits: u32,
+        signed: bool,
+    },
+}
+
+/// The type of the amount of a shift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Amount {
+    Number(Prim),
+    Fin,
+}
+
+/// What an integer literal stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum NumberAs {
+    Prim(Prim),
+    /// A `Fin` with the number of its `FS`.
+    Fin,
+    /// `fromInteger` of an implementation of `Num`.
+    Method {
+        iface: String,
+        index: usize,
+        dict: Dict,
+    },
 }
 
 /// What the lowering takes from the checker.
@@ -92,9 +151,25 @@ pub(super) struct Decisions {
     /// The names that are a method although a `namespace` of the file has a function of the same
     /// name, by their start.
     methods: BTreeSet<usize>,
+    /// The types of the amounts of the shifts, by the start of the name.
+    amounts: BTreeMap<usize, Amount>,
+    /// The integer literals by their start, or why the literal stands for nothing.
+    literals: BTreeMap<usize, Result<NumberAs, String>>,
 }
 
 impl Decisions {
+    /// What the integer literal at `n` stands for, or why it stands for nothing.
+    pub(super) fn literal(&self, n: &CstNode) -> Result<NumberAs, String> {
+        self.literals.get(&key(n)).cloned().unwrap_or_else(|| {
+            let text = n.collect_text();
+            Err(format!("cannot determine the type for `{}`", text.trim()))
+        })
+    }
+
+    pub(super) fn amount(&self, n: &CstNode) -> Option<Amount> {
+        self.amounts.get(&key(n)).copied()
+    }
+
     fn insert(&mut self, key: usize, d: Decision) {
         self.names.insert(key, d);
     }
@@ -233,6 +308,16 @@ struct Overload {
     extra_givens: Vec<(Constraint, Option<String>)>,
 }
 
+/// An integer literal.
+#[derive(Clone)]
+struct NumberLit {
+    key: usize,
+    pos: (usize, usize),
+    text: String,
+    ty: Ty,
+    extra_givens: Vec<(Constraint, Option<String>)>,
+}
+
 /// The state of checking one definition.
 struct Tc {
     overloads: Vec<Overload>,
@@ -244,7 +329,10 @@ struct Tc {
     given_names: Vec<Option<String>>,
     given_vars: Vec<String>,
     pending: Vec<Pending>,
-    lit_metas: Vec<u32>,
+    literals: Vec<NumberLit>,
+    /// The types that met a type that is not known. What they leave open stays unknown, too.
+    unknown: Vec<Ty>,
+    amounts: Vec<(usize, Ty)>,
     list_metas: Vec<u32>,
     /// The list literals and their types.
     list_lits: Vec<(usize, Ty)>,
@@ -267,7 +355,9 @@ impl Tc {
             givens,
             base_givens,
             pending: Vec::new(),
-            lit_metas: Vec::new(),
+            literals: Vec::new(),
+            unknown: Vec::new(),
+            amounts: Vec::new(),
             overloads: Vec::new(),
             methods: BTreeSet::new(),
             list_metas: Vec::new(),
@@ -290,7 +380,9 @@ impl Tc {
             given_names: Vec::new(),
             given_vars: Vec::new(),
             pending: Vec::new(),
-            lit_metas: Vec::new(),
+            literals: Vec::new(),
+            unknown: Vec::new(),
+            amounts: Vec::new(),
             overloads: Vec::new(),
             methods: BTreeSet::new(),
             list_metas: Vec::new(),
@@ -329,12 +421,59 @@ impl Tc {
         self.s.fresh()
     }
 
-    fn lit(&mut self) -> Ty {
-        let m = self.s.fresh();
-        if let Ty::Meta(x) = m {
-            self.lit_metas.push(x);
+    /// The type of the integer literal `node`, which is not known yet.
+    fn lit(&mut self, node: &CstNode) -> Ty {
+        let ty = self.s.fresh();
+        self.literals.push(NumberLit {
+            key: key(node),
+            pos: pos(node),
+            text: node.collect_text().trim().to_owned(),
+            ty: ty.clone(),
+            extra_givens: self.extra_givens(),
+        });
+        ty
+    }
+
+    /// Remember the parts of `a` that meet an unknown part of `b`, and the other way around.
+    fn note_unknown(&mut self, a: &Ty, b: &Ty) {
+        match (self.s.shallow(a), self.s.shallow(b)) {
+            (Ty::Undetermined, t) | (t, Ty::Undetermined) => {
+                if t.has_metas() {
+                    self.unknown.push(t);
+                }
+            }
+            (Ty::App(f, x), Ty::App(g, y)) => {
+                self.note_unknown(&f, &g);
+                self.note_unknown(&x, &y);
+            }
+            (
+                Ty::Pi { dom, cod, .. },
+                Ty::Pi {
+                    dom: dom2,
+                    cod: cod2,
+                    ..
+                },
+            ) => {
+                self.note_unknown(&dom, &dom2);
+                self.note_unknown(&cod, &cod2);
+            }
+            _ => {}
         }
-        m
+    }
+
+    /// Give the integer literals whose type nothing decides the type `Integer`, as in Idris 2.
+    fn default_literals(&mut self) {
+        let mut unknown = BTreeSet::new();
+        for ty in &self.unknown {
+            metas_of(&self.s.apply(ty), &mut unknown);
+        }
+        for lit in self.literals.clone() {
+            if let Ty::Meta(m) = self.s.shallow(&lit.ty)
+                && !unknown.contains(&m)
+            {
+                let _ = unify(&mut self.s, &Ty::Meta(m), &Ty::con("Integer"));
+            }
+        }
     }
 
     fn str_lit(&mut self, node: &CstNode) -> Ty {
@@ -383,6 +522,7 @@ impl Tc {
     fn unify_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
         let e_norm = normalize_ty(&self.t, &self.s.apply(expected));
         let a_norm = normalize_ty(&self.t, &self.s.apply(actual));
+        self.note_unknown(&e_norm, &a_norm);
         if unify(&mut self.s, &e_norm, &a_norm).is_ok() {
             return Ok(());
         }
@@ -417,19 +557,21 @@ impl Tc {
         let Ty::Con(c) = self.s.shallow(ty) else {
             return None;
         };
-        let prim = |c: &str| match c {
-            "Double" => Some(Prim::Double),
-            "String" => Some(Prim::String),
-            "Nat" => Some(Prim::Nat),
-            "Char" => Some(Prim::Char),
-            "Int" | "Integer" | "Int8" | "Int16" | "Int32" | "Int64" | "Bits8" | "Bits16"
-            | "Bits32" | "Bits64" => Some(Prim::Integer),
-            _ => None,
+        Prim::named(&self.con_name(&Ty::Con(c))?)
+    }
+
+    /// The name of the type `ty` when it is a type without arguments.
+    fn con_name(&self, ty: &Ty) -> Option<String> {
+        let Ty::Con(c) = self.s.shallow(ty) else {
+            return None;
         };
-        prim(&c).or_else(|| match normalize_ty(&self.t, &Ty::Con(c)) {
-            Ty::Con(c) => prim(&c),
+        if Prim::named(&c).is_some() {
+            return Some(c);
+        }
+        match normalize_ty(&self.t, &Ty::Con(c)) {
+            Ty::Con(c) => Some(c),
             _ => None,
-        })
+        }
     }
 
     /// Instantiate a declared type: its free variables and leading implicit binders become
@@ -697,6 +839,23 @@ fn drop_explicit(f: &FnType, k: usize) -> (FnType, Vec<String>) {
         },
         names,
     )
+}
+
+fn metas_of(ty: &Ty, out: &mut BTreeSet<u32>) {
+    match ty {
+        Ty::Meta(m) => {
+            out.insert(*m);
+        }
+        Ty::App(f, x) => {
+            metas_of(f, out);
+            metas_of(x, out);
+        }
+        Ty::Pi { dom, cod, .. } => {
+            metas_of(dom, out);
+            metas_of(cod, out);
+        }
+        _ => {}
+    }
 }
 
 fn pos(n: &CstNode) -> (usize, usize) {
@@ -1074,11 +1233,7 @@ impl LowerCtx {
                 let _ = unify(&mut tc.s, &Ty::Meta(m), &Ty::con("List"));
             }
         }
-        for m in tc.lit_metas.clone() {
-            if matches!(tc.s.shallow(&Ty::Meta(m)), Ty::Meta(_)) {
-                let _ = unify(&mut tc.s, &Ty::Meta(m), &int());
-            }
-        }
+        tc.default_literals();
         improve_determining(tc)?;
         let pending = std::mem::take(&mut tc.pending);
         for p in &pending {
@@ -1177,6 +1332,13 @@ impl LowerCtx {
                         decisions.insert(key, Decision::Sequence);
                         continue;
                     }
+                    if named.is_none()
+                        && tc.t.builtin_ifaces.contains(&iface)
+                        && self.is_direct(tc, &iface, &name, &c.args[0])
+                    {
+                        decisions.primitive.insert(key);
+                        continue;
+                    }
                     match self.tc_resolve(
                         tc,
                         &interfaces,
@@ -1187,46 +1349,15 @@ impl LowerCtx {
                         &extra_givens,
                     ) {
                         Ok(dict) => {
+                            // `pure` in `IO` and `map` of a list have their own lowering.
                             let is_prim_builtin = matches!(
                                 &dict,
-                                Dict::Instance { symbol, .. }
-                                    if matches!(
-                                        symbol.as_str(),
-                                        "__bi_Eq_Int"
-                                            | "__bi_Eq_Integer"
-                                            | "__bi_Eq_Double"
-                                            | "__bi_Eq_Char"
-                                            | "__bi_Eq_Bool"
-                                            | "__bi_Eq_Bits8"
-                                            | "__bi_Eq_Bits16"
-                                            | "__bi_Eq_Bits32"
-                                            | "__bi_Eq_Bits64"
-                                            | "__bi_Ord_Int"
-                                            | "__bi_Ord_Integer"
-                                            | "__bi_Ord_Double"
-                                            | "__bi_Ord_Char"
-                                            | "__bi_Ord_Bool"
-                                            | "__bi_Show_Int"
-                                            | "__bi_Show_Integer"
-                                            | "__bi_Show_Bits8"
-                                            | "__bi_Show_Bits16"
-                                            | "__bi_Show_Bits32"
-                                            | "__bi_Show_Bits64"
-                                    )
+                                Dict::Instance { symbol, .. } if matches!(
+                                    (symbol.as_str(), name.as_str()),
+                                    ("__bi_Applicative_IO", "pure") | ("__bi_Functor_List", "map")
+                                )
                             );
-                            // `compare`, `max` and `min` have no other lowering.
-                            let named = matches!(name.as_str(), "compare" | "max" | "min");
-                            // `pure` in `IO` and `map` of a list have their own lowering.
-                            let is_prim_builtin = is_prim_builtin
-                                || matches!(
-                                    &dict,
-                                    Dict::Instance { symbol, .. } if matches!(
-                                        (symbol.as_str(), name.as_str()),
-                                        ("__bi_Applicative_IO", "pure")
-                                            | ("__bi_Functor_List", "map")
-                                    )
-                                );
-                            if !is_prim_builtin || named {
+                            if !is_prim_builtin {
                                 decisions.insert(key, Decision::Method { iface, index, dict });
                             } else {
                                 decisions.primitive.insert(key);
@@ -1244,22 +1375,11 @@ impl LowerCtx {
                         }
                         Err(_)
                             if tc.t.builtin_ifaces.contains(&iface)
-                                && matches!(
+                                && (matches!(
                                     name.as_str(),
-                                    "show"
-                                        | "print"
-                                        | "printLn"
-                                        | "map"
-                                        | "pure"
-                                        | "<*>"
-                                        | ">>="
-                                        | "=="
-                                        | "/="
-                                        | "<"
-                                        | "<="
-                                        | ">"
-                                        | ">="
-                                ) => {}
+                                    "show" | "print" | "printLn" | "map" | "pure" | "<*>" | ">>="
+                                ) || COMPARISONS.contains(&name.as_str())
+                                    || ARITHMETIC.contains(&name.as_str())) => {}
                         Err(e) => {
                             if !super::is_stdlib_module(&self.module_path) {
                                 return Err(e);
@@ -1345,6 +1465,16 @@ impl LowerCtx {
                 decisions.exprs.insert(at, p);
             }
         }
+        self.decide_literals(tc, &interfaces, decisions)?;
+        for (at, ty) in std::mem::take(&mut tc.amounts) {
+            let amount = match tc.prim(&ty) {
+                Some(p) => Some(Amount::Number(p)),
+                None => (last_name(&tc.s.apply(&ty)) == Some("Fin")).then_some(Amount::Fin),
+            };
+            if let Some(amount) = amount {
+                decisions.amounts.insert(at, amount);
+            }
+        }
         for (at, l, r) in std::mem::take(&mut tc.operands) {
             decisions.operands.insert(at, (tc.prim(&l), tc.prim(&r)));
             let operand = normalize_ty(&tc.t, &tc.s.apply(&l));
@@ -1362,6 +1492,102 @@ impl LowerCtx {
             decisions.words.insert(at, words);
         }
         Ok(())
+    }
+
+    /// Whether the method `name` of the built-in interface `iface` is a primitive operation for
+    /// the type `ty`.
+    fn is_direct(&self, tc: &Tc, iface: &str, name: &str, ty: &Ty) -> bool {
+        let Some(con) = tc.con_name(ty) else {
+            return false;
+        };
+        match iface {
+            "Num" | "Neg" | "Abs" | "Fractional" | "Integral" => {
+                ARITHMETIC.contains(&name)
+                    && number::TYPES.contains(&con.as_str())
+                    && number::implements(iface, &con, self.imports.stdlib.contains("Data.Nat"))
+            }
+            // `compare`, `max` and `min` have no other lowering.
+            "Eq" | "Ord" => {
+                COMPARISONS.contains(&name)
+                    && con != "String"
+                    && (Prim::named(&con).is_some() || con == "Bool")
+            }
+            "Show" => {
+                matches!(Prim::named(&con), Some(Prim::Fixed { bits, signed }) if signed || bits < 64)
+            }
+            _ => false,
+        }
+    }
+
+    /// Decide what the integer literals stand for.
+    fn decide_literals(
+        &mut self,
+        tc: &mut Tc,
+        interfaces: &BTreeMap<String, mimoid_lang_common::types::Interface>,
+        decisions: &mut Decisions,
+    ) -> Result<(), String> {
+        for lit in std::mem::take(&mut tc.literals) {
+            let ty = normalize_ty(&tc.t, &tc.s.apply(&lit.ty));
+            let found = match (tc.prim(&ty), ty.spine()) {
+                (Some(Prim::String | Prim::Char), _) => {
+                    Err(format!("no implementation of `Num` for `{ty}`"))
+                }
+                (Some(p), _) => Ok(NumberAs::Prim(p)),
+                (None, (Ty::Con(c), args)) if c == "Fin" => match args[..] {
+                    [Ty::Lit(Literal::Int(n))]
+                        if lit.text.parse::<i64>().is_ok_and(|k| k >= *n) =>
+                    {
+                        Err(format!("`{}` is not a value of `{ty}`", lit.text))
+                    }
+                    _ => Ok(NumberAs::Fin),
+                },
+                (None, (Ty::Meta(_) | Ty::Undetermined, _)) => {
+                    Err(format!("cannot determine the type for `{}`", lit.text))
+                }
+                _ => self.literal_method(tc, interfaces, &ty, &lit),
+            };
+            // The lowering refuses a literal without a type, after it looked at the names.
+            if let Err(message) = &found
+                && !matches!(ty.spine().0, Ty::Meta(_) | Ty::Undetermined)
+                && !super::is_stdlib_module(&self.module_path)
+            {
+                return Err(format!("{}:{}: {message}", lit.pos.0, lit.pos.1));
+            }
+            decisions.literals.insert(lit.key, found);
+        }
+        Ok(())
+    }
+
+    /// `fromInteger` for the literal `lit` of the type `ty`.
+    fn literal_method(
+        &self,
+        tc: &Tc,
+        interfaces: &BTreeMap<String, mimoid_lang_common::types::Interface>,
+        ty: &Ty,
+        lit: &NumberLit,
+    ) -> Result<NumberAs, String> {
+        let none = || format!("no implementation of `Num` for `{ty}`");
+        let (iface, index) =
+            tc.t.methods
+                .get("fromInteger")
+                .and_then(|ms| ms.first())
+                .cloned()
+                .ok_or_else(none)?;
+        let c = Constraint {
+            iface: iface.clone(),
+            args: vec![ty.clone()],
+        };
+        self.tc_resolve(
+            tc,
+            interfaces,
+            &c,
+            None,
+            lit.pos,
+            "fromInteger",
+            &lit.extra_givens,
+        )
+        .map(|dict| NumberAs::Method { iface, index, dict })
+        .map_err(|_| none())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2128,8 +2354,6 @@ impl LowerCtx {
                 }
                 if let Some(a) = node.child_rule("Atom") {
                     if let Some(c) = a.child_rule("Constant") {
-                        // A number of type `Double` is matched as one (ADR 0307).
-                        tc.exprs.push((extent(c), expected.clone()));
                         let lt = constant_ty(tc, c);
                         if unify(&mut tc.s, expected, &lt).is_err() {
                             tc.gadt_refined = true;
@@ -2600,10 +2824,10 @@ impl LowerCtx {
             }
             return Ok(res);
         }
-        if ae.child_rule("IOperator").is_some()
+        if let Some(op) = ae.child_rule("IOperator")
             && let Some(e) = ae.child_rule("Expr")
         {
-            return self.tc_infer(tc, e, env);
+            return self.tc_negation(tc, op, e, env);
         }
         let Some(se) = ae.child_rule("SimpleExpr") else {
             return Ok(Ty::Undetermined);
@@ -2700,6 +2924,20 @@ impl LowerCtx {
                         Err(_) => Ty::Undetermined,
                     };
                     return self.tc_apply_rest(tc, part, &vals[1..], env);
+                }
+                // The keys are compared as integers.
+                if raw == "insert"
+                    && vals.len() == 3
+                    && matches!(
+                        self.resolve(nm, &raw, &BTreeMap::new()),
+                        Ok(Resolved::Builtin(_))
+                    )
+                {
+                    let k = self.tc_infer(tc, vals[0], env)?;
+                    self.tc_infer(tc, vals[1], env)?;
+                    let map = self.tc_infer(tc, vals[2], env)?;
+                    tc.operands.push((key(nm), k, map.clone()));
+                    return Ok(map);
                 }
                 if raw == "the"
                     && vals.len() >= 2
@@ -2809,11 +3047,55 @@ impl LowerCtx {
                     return self.tc_apply_rest(tc, fty, rest, env);
                 }
             }
-            let hty = self.tc_name(tc, nm, &raw, env, named)?;
+            let mut hty = self.tc_name(tc, nm, &raw, env, named)?;
+            // The arguments can decide the type functions that the declared type applies.
+            if !env.contains_key(&raw)
+                && let Ok(Resolved::Fn { sym, .. }) = self.resolve(nm, &raw, &BTreeMap::new())
+                && let Some(sig) = tc.t.dependent_types.get(&sym).cloned()
+                && tc
+                    .t
+                    .fn_types
+                    .get(&sym)
+                    .is_some_and(|f| f.constraints.is_empty())
+            {
+                let t = tc.t.clone();
+                let sig = self.applied_type(&t, &sig, &vals);
+                hty = tc.instantiate(&FnType::plain(sig)).0;
+            }
             return self.tc_apply_rest(tc, hty, &vals, env);
         }
         let hty = self.tc_simple_expr(tc, se, env)?;
         self.tc_apply_rest(tc, hty, &vals, env)
+    }
+
+    /// `- e`, where `op` is the minus sign: `negate e`, or a negative literal.
+    fn tc_negation(
+        &mut self,
+        tc: &mut Tc,
+        op: &CstNode,
+        e: &CstNode,
+        env: &Env,
+    ) -> Result<Ty, String> {
+        let ty = self.tc_infer(tc, e, env)?;
+        if number::whole_literal(e).is_some() {
+            return Ok(ty);
+        }
+        tc.operands.push((key(op), ty.clone(), ty.clone()));
+        if let Some(iface) = self.lookup_iface("Neg", &tc.t)
+            && tc.t.builtin_ifaces.contains(&iface)
+        {
+            tc.pending.push(Pending::Method {
+                key: key(op),
+                pos: pos(op),
+                name: "negate".to_owned(),
+                iface,
+                index: 0,
+                args: vec![ty.clone()],
+                named: None,
+                extra_givens: tc.extra_givens(),
+            });
+        }
+        Ok(ty)
     }
 
     fn tc_apply_rest(
@@ -3002,15 +3284,16 @@ impl LowerCtx {
         }
         if let Some(be) = sre.child_rule("BracketedExpr") {
             if let Some(e) = be.child_rule("Expr") {
-                let operand = self.tc_infer(tc, e, env)?;
                 let Some(op) = be.child_rule("IOperator") else {
+                    self.tc_infer(tc, e, env)?;
                     return Ok(Ty::Undetermined);
                 };
                 let sym = op.collect_text().trim().to_owned();
                 // `(- e)` is a negation, not a section.
                 if sym == "-" {
-                    return Ok(operand);
+                    return self.tc_negation(tc, op, e, env);
                 }
+                let operand = self.tc_infer(tc, e, env)?;
                 let sym = sym.trim_matches('`').trim();
                 let l = tc.fresh();
                 let res = self.op_ty(tc, op, sym, &l, &operand, op)?;
@@ -3194,6 +3477,10 @@ impl LowerCtx {
                 return Ok(Ty::Undetermined);
             };
             let (ty, args) = method_type(tc, &info, index);
+            if ARITHMETIC.contains(&raw) || COMPARISONS.contains(&raw) {
+                tc.operands
+                    .push((key(nm), args[0].clone(), args[0].clone()));
+            }
             tc.pending.push(Pending::Method {
                 key: key(nm),
                 pos: pos(nm),
@@ -3206,8 +3493,9 @@ impl LowerCtx {
             });
             return Ok(ty);
         }
+        // A name without a meaning is an error of the lowering, or stops the program.
         let Ok(r) = self.resolve(nm, raw, &BTreeMap::new()) else {
-            return Ok(Ty::Undetermined);
+            return Ok(tc.fresh());
         };
         Ok(match r {
             Resolved::Fn { sym, .. } => match tc.t.fn_types.get(&sym).cloned() {
@@ -3244,7 +3532,10 @@ impl LowerCtx {
                 }
             }
             Resolved::Builtin(b) => {
-                let ty = builtin_ty(tc, &b);
+                let mut ty = builtin_ty(tc, &b);
+                if matches!(ty, Ty::Undetermined) && !UNTYPED.contains(&b.as_str()) {
+                    ty = tc.fresh();
+                }
                 if matches!(b.as_str(), "printLn" | "print")
                     && let Some(iface) = self.lookup_iface("Show", &tc.t)
                     && let Some(index) = tc.t.ifaces[&iface]
@@ -3267,9 +3558,14 @@ impl LowerCtx {
                 }
                 if matches!(
                     b.as_str(),
-                    "cast" | "+" | "-" | "*" | "/" | "div" | "mod" | "abs" | "negate" | "length"
-                ) {
+                    "cast" | "length" | "xor" | ".&." | ".|." | "shiftL" | "shiftR"
+                ) || ARITHMETIC.contains(&b.as_str())
+                {
                     let (from, to) = tc.split_arrow(&ty);
+                    if matches!(b.as_str(), "shiftL" | "shiftR") {
+                        let (amount, _) = tc.split_arrow(&to);
+                        tc.amounts.push((key(nm), amount));
+                    }
                     tc.operands.push((key(nm), from, to));
                 }
                 ty
@@ -3328,10 +3624,8 @@ impl LowerCtx {
                 Resolved::Local(_) | Resolved::Builtin(_) => {}
             }
         }
-        if !matches!(
-            op,
-            "+" | "-" | "*" | "/" | "mod" | "div" | "++" | "&&" | "||" | "::" | "$"
-        ) && let Some(ms) = tc.t.methods.get(op).cloned()
+        if !matches!(op, "++" | "&&" | "||" | "::" | "$")
+            && let Some(ms) = tc.t.methods.get(op).cloned()
             && let Some((iface, index)) = ms
                 .iter()
                 .find(|(i, _)| !tc.t.builtin_ifaces.contains(i))
@@ -3339,7 +3633,8 @@ impl LowerCtx {
                 .cloned()
             && let Some(info) = tc.t.ifaces.get(&iface).cloned()
         {
-            if matches!(op, "==" | "/=" | "<" | "<=" | ">" | ">=") {
+            let arithmetic = ARITHMETIC.contains(&op) && tc.t.builtin_ifaces.contains(&iface);
+            if arithmetic || COMPARISONS.contains(&op) {
                 tc.unify_at(rn, l, r)?;
                 let mut args: Vec<Ty> = vec![l.clone()];
                 while args.len() < info.iface.params.len() {
@@ -3355,7 +3650,7 @@ impl LowerCtx {
                     named: None,
                     extra_givens: tc.extra_givens(),
                 });
-                return Ok(bool_ty());
+                return Ok(if arithmetic { l.clone() } else { bool_ty() });
             }
             let (ty, args) = method_type(tc, &info, index);
             tc.pending.push(Pending::Method {
@@ -3383,7 +3678,10 @@ impl LowerCtx {
                 tc.unify_at(rn, l, r)?;
                 Ok(l.clone())
             }
-            "shiftL" | "shiftR" => Ok(l.clone()),
+            "shiftL" | "shiftR" => {
+                tc.amounts.push((key(op_node), r.clone()));
+                Ok(l.clone())
+            }
             "." => {
                 let (b, c) = tc.split_arrow(l);
                 let (a, b2) = tc.split_arrow(r);
@@ -3477,7 +3775,7 @@ fn constant_ty(tc: &mut Tc, c: &CstNode) -> Ty {
         return Ty::con("Double");
     }
     if txt.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
-        return tc.lit();
+        return tc.lit(c);
     }
     Ty::Undetermined
 }
@@ -3493,6 +3791,11 @@ fn builtin_ctor_type(sym: &str) -> Option<FnType> {
         "Left" => Ty::arrow(a(), Ty::apps(Ty::con("Either"), vec![a(), b()])),
         "Right" => Ty::arrow(b(), Ty::apps(Ty::con("Either"), vec![a(), b()])),
         "True" | "False" => bool_ty(),
+        "MkBounds" => Ty::arrows(vec![int(); 4], Ty::con("Bounds")),
+        "MkBounded" => Ty::arrows(
+            vec![a(), bool_ty(), Ty::con("Bounds")],
+            Ty::app(Ty::con("WithBounds"), a()),
+        ),
         _ => return None,
     };
     Some(FnType::plain(ty))
@@ -3557,8 +3860,44 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
                 a,
             )
         }
-        "xor" => Ty::arrows(vec![a.clone(), a.clone()], a),
-        "shiftL" | "shiftR" => Ty::arrows(vec![a.clone(), Ty::Undetermined], a),
+        "xor" | ".&." | ".|." => Ty::arrows(vec![a.clone(), a.clone()], a),
+        "shiftL" | "shiftR" => {
+            let amount = tc.fresh();
+            Ty::arrows(vec![a.clone(), amount], a)
+        }
+        "prim__add_Integer" | "prim__sub_Integer" | "prim__mul_Integer" => {
+            let integer = || Ty::con("Integer");
+            Ty::arrows(vec![integer(), integer()], integer())
+        }
+        "minus" => {
+            let nat = || Ty::con("Nat");
+            Ty::arrows(vec![nat(), nat()], nat())
+        }
+        "newIORef" | "readIORef" | "modifyIORef" => {
+            let f = tc.fresh();
+            let of = |ty| Ty::app(f, ty);
+            let r = Ty::app(Ty::con("IORef"), a.clone());
+            match b {
+                "newIORef" => Ty::arrow(a, of(r)),
+                "readIORef" => Ty::arrow(r, of(a)),
+                _ => Ty::arrows(vec![r, Ty::arrow(a.clone(), a)], of(Ty::con("Unit"))),
+            }
+        }
+        "newArray" | "readArray" | "writeArray" => {
+            let f = tc.fresh();
+            let of = |ty| Ty::app(f, ty);
+            let array = Ty::app(Ty::con("IOArray"), a.clone());
+            match b {
+                "newArray" => Ty::arrow(int(), of(array)),
+                "readArray" => Ty::arrows(vec![array, int()], of(Ty::app(Ty::con("Maybe"), a))),
+                _ => Ty::arrows(vec![array, int(), a], of(bool_ty())),
+            }
+        }
+        "newBuffer" => {
+            let f = tc.fresh();
+            let buffer = Ty::app(Ty::con("Maybe"), Ty::con("Buffer"));
+            Ty::arrow(int(), Ty::app(f, buffer))
+        }
         "setBits8" => Ty::arrows(
             vec![Ty::Undetermined, int(), Ty::con("Bits8")],
             io(Ty::con("Unit")),

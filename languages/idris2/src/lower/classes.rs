@@ -1,7 +1,8 @@
 //! Lowering of `record`s, `interface`s and implementations, and of the expressions whose
 //! meaning the type checker decided (ADR 0057).
 
-use super::check::Decision;
+use super::check::{Decision, Prim};
+use super::number;
 use super::tables::{
     DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
     impl_header, impl_symbol, record_ctor_name, record_fields,
@@ -218,6 +219,16 @@ impl LowerCtx {
                     call_closure(sp, vec![make_con(open_tag, "Open", Vec::new()), var(&x)]),
                 )
             }
+            "__bd_Fractional_recip" => {
+                // `recip x` is `1 / x`.
+                let fractional = layout(&t, "Fractional").unwrap();
+                let num = layout(&t, "Num").unwrap();
+                let up = dict_field(var(&d), &fractional, 0, &mut self.fresh);
+                let from_integer = dict_field(up, &num, 2, &mut self.fresh);
+                let div = dict_field(var(&d), &fractional, 1, &mut self.fresh);
+                let one = call_closure(from_integer, vec![mimoid_lang_common::exact::lit(1)]);
+                (vec![d, x.clone()], call_closure(div, vec![one, var(&x)]))
+            }
             "__bd_Monad_join" => {
                 let l = layout(&t, "Monad").unwrap();
                 let bind = dict_field(var(&d), &l, 1, &mut self.fresh);
@@ -271,6 +282,11 @@ impl LowerCtx {
         for class in ["Functor", "Applicative", "Monad"] {
             if let Some(ty_name) = sym.strip_prefix(&format!("__bi_{class}_")) {
                 return self.emit_builtin_monad(class, ty_name, sym);
+            }
+        }
+        for class in number::CLASSES {
+            if let Some(ty_name) = sym.strip_prefix(&format!("__bi_{class}_")) {
+                return self.emit_builtin_number(class, ty_name, sym);
             }
         }
         if let Some(ty_name) = sym.strip_prefix("__bi_Eq_") {
@@ -439,9 +455,9 @@ impl LowerCtx {
         let Some(info) = t.ifaces.get(iface).cloned() else {
             return;
         };
-        let number = ty_name == "Nat" && self.is_nat_ctor("S");
+        let number = Prim::named(ty_name).filter(|p| *p != Prim::Nat || self.is_nat_ctor("S"));
         if ty_name != "Bool"
-            && !number
+            && number.is_none()
             && let Some(di) = t.data_defs.get(ty_name).cloned()
         {
             let ctx: Vec<Constraint> = di
@@ -463,45 +479,34 @@ impl LowerCtx {
             "Eq" => {
                 let x = self.fresh.fresh("_x");
                 let y = self.fresh.fresh("_y");
-                let (eq_op, ne_op) = match ty_name {
-                    "Double" => (PrimOp::FEq, PrimOp::FNe),
-                    "String" => {
-                        let eq_fn = format!("{sym}__eq");
-                        let ne_fn = format!("{sym}__ne");
-                        let eq_b = prim(PrimOp::StrEq, vec![var(&x), var(&y)]);
-                        let ne_b = if_else(
-                            prim(PrimOp::StrEq, vec![var(&x), var(&y)]),
-                            bool_lit(false),
-                            bool_lit(true),
-                        );
-                        self.funcs
-                            .push(simple_fn(&eq_fn, false, vec![x.clone(), y.clone()], eq_b));
-                        self.funcs.push(simple_fn(&ne_fn, false, vec![x, y], ne_b));
-                        let fields = vec![closure(eq_fn, vec![]), closure(ne_fn, vec![])];
-                        self.funcs.push(simple_fn(
-                            sym,
-                            true,
-                            dicts,
-                            make_con(info.tag, info.ctor_sym, fields),
-                        ));
-                        return;
-                    }
-                    _ => (PrimOp::Eq, PrimOp::Ne),
-                };
+                if ty_name == "String" {
+                    let eq_fn = format!("{sym}__eq");
+                    let ne_fn = format!("{sym}__ne");
+                    let eq_b = prim(PrimOp::StrEq, vec![var(&x), var(&y)]);
+                    let ne_b = if_else(
+                        prim(PrimOp::StrEq, vec![var(&x), var(&y)]),
+                        bool_lit(false),
+                        bool_lit(true),
+                    );
+                    self.funcs
+                        .push(simple_fn(&eq_fn, false, vec![x.clone(), y.clone()], eq_b));
+                    self.funcs.push(simple_fn(&ne_fn, false, vec![x, y], ne_b));
+                    let fields = vec![closure(eq_fn, vec![]), closure(ne_fn, vec![])];
+                    self.funcs.push(simple_fn(
+                        sym,
+                        true,
+                        dicts,
+                        make_con(info.tag, info.ctor_sym, fields),
+                    ));
+                    return;
+                }
                 let eq_fn = format!("{sym}__eq");
                 let ne_fn = format!("{sym}__ne");
-                self.funcs.push(simple_fn(
-                    &eq_fn,
-                    false,
-                    vec![x.clone(), y.clone()],
-                    prim(eq_op, vec![var(&x), var(&y)]),
-                ));
-                self.funcs.push(simple_fn(
-                    &ne_fn,
-                    false,
-                    vec![x.clone(), y.clone()],
-                    prim(ne_op, vec![var(&x), var(&y)]),
-                ));
+                for (f, op) in [(&eq_fn, "=="), (&ne_fn, "/=")] {
+                    let body = self.compare(op, number, var(&x), var(&y));
+                    self.funcs
+                        .push(simple_fn(f, false, vec![x.clone(), y.clone()], body));
+                }
                 self.funcs.push(simple_fn(
                     sym,
                     true,
@@ -517,10 +522,6 @@ impl LowerCtx {
                 let x = self.fresh.fresh("_x");
                 let y = self.fresh.fresh("_y");
                 let cmp_fn = format!("{sym}__compare");
-                let (eq_op, lt_op) = match ty_name {
-                    "Double" => (PrimOp::FEq, PrimOp::FLt),
-                    _ => (PrimOp::Eq, PrimOp::Lt),
-                };
                 let cmp_body = if ty_name == "String" {
                     let cmp_loop = "__bi_strcmp_loop";
                     if self.rt_emitted.borrow_mut().insert(cmp_loop.to_owned()) {
@@ -591,11 +592,13 @@ impl LowerCtx {
                         ],
                     )
                 } else {
+                    let less = self.compare("<", number, var(&x), var(&y));
+                    let equal = self.compare("==", number, var(&x), var(&y));
                     if_else(
-                        prim(lt_op, vec![var(&x), var(&y)]),
+                        less,
                         make_con(lt_tag, "LT", vec![]),
                         if_else(
-                            prim(eq_op, vec![var(&x), var(&y)]),
+                            equal,
                             make_con(eq_tag, "EQ", vec![]),
                             make_con(gt_tag, "GT", vec![]),
                         ),
@@ -648,7 +651,7 @@ impl LowerCtx {
                     "Char" => self.show_char(&x),
                     "Bool" => if_else(var(&x), str_lit("True"), str_lit("False")),
                     "Double" => self.show_double(var(&x)),
-                    _ => prim(PrimOp::IntToStr, vec![var(&x)]),
+                    _ => self.show_integer(number, var(&x)),
                 };
                 self.funcs
                     .push(simple_fn(&sh_fn, false, vec![x.clone()], sh_body));
