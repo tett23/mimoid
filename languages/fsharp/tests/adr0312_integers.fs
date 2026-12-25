@@ -47,7 +47,7 @@ let conversions () =
   printfn "%d %d" (int (char 65601)) (int (char -1))
   printfn "%d %d" (nativeint x) (unativeint x)
   let floats =
-    [ 300.0; -1.0; 3e10; -3e10; 1e30; -1e30; nan; infinity; 4294967295.0; 9.3e18; 1.8446744073709552e19
+    [ 300.0; -1.0; 3e10; -3e10; 1e30; -1e30; 0.0 / 0.0; 1.0 / 0.0; 4294967295.0; 9.3e18; 1.8446744073709552e19;
       -0.5; 65536.5; 2147483648.0; 9007199254740993.0 ]
   for d in floats do
     printfn "%d %d %d %d %d %d" (sbyte d) (byte d) (int16 d) (uint16 d) (int d) (uint32 d)
