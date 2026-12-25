@@ -4,6 +4,7 @@ module Data.Functor.Compose (Compose (..)) where
 import Control.Applicative
 import Data.Functor.Classes
 import Data.Monoid (All (..), Any (..), Product (..), Sum (..))
+import GHC.Internal.Read (ReadPrec, readListDefault, readListPrecDefault)
 import Prelude
 
 infixr 9 `Compose`
@@ -124,12 +125,29 @@ instance RealFloat (f (g a)) => RealFloat (Compose f g a) where
 instance Show (f (g a)) => Show (Compose f g a) where
   showsPrec d (Compose x) = showsUnaryWith showsPrec "Compose" d x
 
+instance Read (f (g a)) => Read (Compose f g a) where
+  readPrec = liftReadPrecCompose readPrec
+  readListPrec = readListPrecDefault
+  readList = readListDefault
+
 instance (Eq1 f, Eq1 g) => Eq1 (Compose f g) where
     liftEq eq (Compose x) (Compose y) = liftEq (liftEq eq) x y
 
 instance (Ord1 f, Ord1 g) => Ord1 (Compose f g) where
     liftCompare comp (Compose x) (Compose y) =
         liftCompare (liftCompare comp) x y
+
+instance (Read1 f, Read1 g) => Read1 (Compose f g) where
+    liftReadPrec rp rl =
+        liftReadPrecCompose (liftReadPrec rp' rl')
+      where
+        rp' = liftReadPrec     rp rl
+        rl' = liftReadListPrec rp rl
+    liftReadListPrec = liftReadListPrecDefault
+    liftReadList     = liftReadListDefault
+
+liftReadPrecCompose :: ReadPrec (f (g a)) -> ReadPrec (Compose f g a)
+liftReadPrecCompose rp = readData (readUnaryWith rp "Compose" Compose)
 
 instance (Show1 f, Show1 g) => Show1 (Compose f g) where
     liftShowsPrec sp sl =

@@ -782,6 +782,43 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read.hs"),
     ),
     (
+        "GHC.Internal.Read.Applicative",
+        include_str!("../lib/GHC/Internal/Read/Applicative.hs"),
+    ),
+    (
+        "GHC.Internal.Read.ByteString",
+        include_str!("../lib/GHC/Internal/Read/ByteString.hs"),
+    ),
+    (
+        "GHC.Internal.Read.DataSemigroup",
+        include_str!("../lib/GHC/Internal/Read/DataSemigroup.hs"),
+    ),
+    (
+        "GHC.Internal.Read.LazyByteString",
+        include_str!("../lib/GHC/Internal/Read/LazyByteString.hs"),
+    ),
+    (
+        "GHC.Internal.Read.LazyText",
+        include_str!("../lib/GHC/Internal/Read/LazyText.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Monoid",
+        include_str!("../lib/GHC/Internal/Read/Monoid.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Semigroup",
+        include_str!("../lib/GHC/Internal/Read/Semigroup.hs"),
+    ),
+    (
+        "GHC.Internal.Read.ShortByteString",
+        include_str!("../lib/GHC/Internal/Read/ShortByteString.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Text",
+        include_str!("../lib/GHC/Internal/Read/Text.hs"),
+    ),
+    ("GHC.Read", include_str!("../lib/GHC/Read.hs")),
+    (
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
     ),
@@ -835,7 +872,16 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("System.Process", include_str!("../lib/System/Process.hs")),
     ("Text.Printf", include_str!("../lib/Text/Printf.hs")),
+    (
+        "Text.ParserCombinators.ReadP",
+        include_str!("../lib/Text/ParserCombinators/ReadP.hs"),
+    ),
+    (
+        "Text.ParserCombinators.ReadPrec",
+        include_str!("../lib/Text/ParserCombinators/ReadPrec.hs"),
+    ),
     ("Text.Read", include_str!("../lib/Text/Read.hs")),
+    ("Text.Read.Lex", include_str!("../lib/Text/Read/Lex.hs")),
     ("Text.Show", include_str!("../lib/Text/Show.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
 ];
@@ -849,6 +895,8 @@ struct Loaded {
     inline_hints: BTreeMap<String, InlineHint>,
     /// The methods the `MIMOID_REQUIRED` pragmas of a base library module name.
     required: BTreeSet<String>,
+    /// Whether the module needs [`READ_MODULE`].
+    may_read: bool,
     /// Whether the module needs [`LITERAL_MODULE`].
     has_long_string: bool,
 }
@@ -1282,13 +1330,76 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Foreign.C.Types", "Control.DeepSeq.CTypes"),
 ];
 
-/// The modules of `DEEPSEQ_INSTANCES` that go with the loaded modules.
-fn deepseq_instances(loaded: &[Loaded]) -> impl Iterator<Item = &'static str> {
+/// The instances of `Read` for types that programs also use without reading them (ADR 0197). They
+/// come with [`READ_MODULE`].
+const READ_INSTANCES: &[(&str, &str)] = &[
+    ("Control.Applicative", "GHC.Internal.Read.Applicative"),
+    ("Data.ByteString.Internal", "GHC.Internal.Read.ByteString"),
+    (
+        "Data.ByteString.Lazy.Internal",
+        "GHC.Internal.Read.LazyByteString",
+    ),
+    ("Data.ByteString.Short", "GHC.Internal.Read.ShortByteString"),
+    ("Data.Monoid", "GHC.Internal.Read.Monoid"),
+    ("Data.Semigroup", "GHC.Internal.Read.DataSemigroup"),
+    ("Data.Text.Internal", "GHC.Internal.Read.Text"),
+    ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
+    (
+        "GHC.Internal.Data.Semigroup.Internal",
+        "GHC.Internal.Read.Semigroup",
+    ),
+];
+
+/// The class `Read` with its functions, and the instances that are not in the Prelude.
+pub(crate) const READ_MODULE: &str = "GHC.Read";
+
+/// What [`READ_MODULE`] exports, and what the derived instances of `Read` use.
+pub(crate) const READ_INTERNAL: &str = "GHC.Internal.Read";
+
+/// Whether the source of the caller may read a value. An instance of `Read` is only needed for a
+/// constraint, which comes from one of these names: in the module itself, or in a module of the
+/// caller that it imports. `Text.Read` and `GHC.Read` have `Read` in their own names. A program
+/// without them does not load the instances.
+fn may_read(source: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "Read",
+        "Read1",
+        "Read2",
+        "lex",
+        "read",
+        "readIO",
+        "readList",
+        "readLn",
+        "readParen",
+        "reads",
+    ];
+    // Those of the class, and of Data.Functor.Classes.
+    const PREFIXES: &[&str] = &[
+        "liftRead",
+        "readBinary",
+        "readPrec",
+        "readUnary",
+        "readsBinary",
+        "readsPrec",
+        "readsUnary",
+    ];
+    source
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'')
+        .any(|word| NAMES.contains(&word) || PREFIXES.iter().any(|p| word.starts_with(p)))
+}
+
+/// The modules of [`DEEPSEQ_INSTANCES`] and [`READ_INSTANCES`] that go with the loaded modules.
+fn instance_modules(loaded: &[Loaded]) -> impl Iterator<Item = &'static str> {
     let has = |m: &str| loaded.iter().any(|l| l.name == m);
-    let deepseq = has("Control.DeepSeq.Internal");
-    DEEPSEQ_INSTANCES
-        .iter()
-        .filter(move |(ty, _)| deepseq && has(ty))
+    let tables = [
+        ("Control.DeepSeq.Internal", DEEPSEQ_INSTANCES),
+        (READ_MODULE, READ_INSTANCES),
+    ];
+    tables
+        .into_iter()
+        .filter(move |(class, _)| has(class))
+        .flat_map(|(_, table)| table)
+        .filter(move |(ty, _)| has(ty))
         .map(|(_, m)| *m)
 }
 
@@ -1316,6 +1427,9 @@ fn load_transitive_library_imports(
     if ext.values().any(|e| e.is_on("OverloadedStrings")) {
         queue.push(("Data.String".to_owned(), 0));
     }
+    if let Some(i) = loaded.iter().position(|l| l.may_read) {
+        queue.push((READ_MODULE.to_owned(), i));
+    }
     queue.extend(
         ext.values()
             .flat_map(crate::sugar::implied_modules)
@@ -1330,7 +1444,7 @@ fn load_transitive_library_imports(
     loop {
         let Some((m, importer)) = queue.pop() else {
             queue.extend(
-                deepseq_instances(loaded)
+                instance_modules(loaded)
                     .filter(|m| loaded.iter().all(|l| l.name != *m))
                     .map(|m| (m.to_owned(), 0)),
             );
@@ -1357,6 +1471,7 @@ fn load_transitive_library_imports(
                 queue.push((LITERAL_MODULE.to_owned(), loaded.len()));
             }
             loaded.push(Loaded {
+                may_read: false,
                 name: m.clone(),
                 stem: m.clone(),
                 root,
@@ -1374,6 +1489,7 @@ fn load_transitive_library_imports(
             queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
             ext.insert(m.clone(), prepared.extensions);
             loaded.push(Loaded {
+                may_read: false,
                 name: m.clone(),
                 stem: m,
                 has_long_string: false,
@@ -1407,6 +1523,7 @@ fn load_base_library_module(
     ext.insert(module_name.to_owned(), prepared.extensions);
     let inline_hints = collect_inline_pragmas(src);
     let mut loaded = vec![Loaded {
+        may_read: false,
         name: module_name.to_owned(),
         stem: module_name.to_owned(),
         has_long_string: has_long_string(&root),
@@ -1480,6 +1597,7 @@ fn load_sources(
         ext.insert(name.clone(), prepared.extensions);
         let inline_hints = collect_inline_pragmas(&src.text);
         loaded.push(Loaded {
+            may_read: may_read(&prepared.text),
             name,
             stem,
             has_long_string: has_long_string(&root),
@@ -1570,6 +1688,9 @@ fn analyze_loaded(
         if l.name == IO_MODULE {
             show_in_prelude(&mut prog.ifaces, IO_MODULE, PRELUDE_IO);
         }
+        if l.name == READ_INTERNAL {
+            show_in_prelude(&mut prog.ifaces, READ_INTERNAL, &["lex", "readParen"]);
+        }
         mods.push(Analyzed {
             is_lib: l.is_lib(),
             name: l.name,
@@ -1630,7 +1751,7 @@ const BEFORE_IO: &[&str] = &["GHC.Internal.IOError", "GHC.IO.Encoding", IO_MODUL
 
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
 /// instances of `IsString`, which are visible whatever the module imports. So are the loaded
-/// `instances`. A long string uses the functions of [`LITERAL_MODULE`] (ADR 0219).
+/// `instances`, those of `Control.DeepSeq` and of `Read`. A long string uses the functions of [`LITERAL_MODULE`] (ADR 0219).
 fn dependencies(
     l: &Loaded,
     ext: &BTreeMap<String, ExtensionSet>,
@@ -1672,7 +1793,10 @@ fn topo_order(
         .enumerate()
         .map(|(i, l)| (l.name.as_str(), i))
         .collect();
-    let instances: Vec<&str> = deepseq_instances(loaded).collect();
+    let mut instances: Vec<&str> = instance_modules(loaded).collect();
+    if index.contains_key(READ_MODULE) {
+        instances.push(READ_MODULE);
+    }
     let modules: Vec<(&str, Vec<String>)> = loaded
         .iter()
         .map(|l| (l.name.as_str(), dependencies(l, ext, &instances)))

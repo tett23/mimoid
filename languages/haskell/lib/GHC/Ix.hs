@@ -188,8 +188,8 @@ instance Ix Word64 where
     unsafeIndex (m,_) i = fromIntegral (i - m)
     inRange (m,n) i     = m <= i && i <= n
 
--- In GHC.Internal.Unicode, GHC.Internal.IO.IOMode and GHC.Internal.Data.Proxy. Here the modules of the types do not
--- import this one.
+-- In GHC.Internal.Unicode, GHC.Internal.IO.IOMode and GHC.Internal.Data.Proxy. Here the
+-- modules of the types do not import this one.
 instance Ix GeneralCategory where
     range (m,n)         = [m..n]
     unsafeIndex (m,_) i = fromEnum i - fromEnum m

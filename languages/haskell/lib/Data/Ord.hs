@@ -22,23 +22,6 @@ newtype Down a = Down { getDown :: a }
 instance Show a => Show (Down a) where
   showsPrec d (Down x) = showParen (d > 10) (showString "Down " . showsPrec 11 x)
 
-instance Read a => Read (Down a) where
-  readsPrec d s0 =
-    [ (Down x, rest)
-    | d <= 10
-    , 'D' : 'o' : 'w' : 'n' : c : s1 <- [skipSpaces s0]
-    , c `elem` " \t\n\r([\"'"
-    , (x, rest) <- readsPrec 11 (skipSpaces (c : s1))
-    ]
-      ++ [ (x, rest)
-         | '(' : s1 <- [skipSpaces s0]
-         , (x, s2) <- readsPrec 0 s1
-         , ')' : rest <- [skipSpaces s2]
-         ]
-
-skipSpaces :: String -> String
-skipSpaces = dropWhile (`elem` " \t\n\r")
-
 instance Ord a => Ord (Down a) where
   compare (Down x) (Down y) = compare y x
   Down x < Down y = y < x

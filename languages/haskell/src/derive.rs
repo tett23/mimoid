@@ -1,4 +1,4 @@
-//! `deriving (Eq, Ord, Show)`: instance declarations generated as Haskell source and
+//! `deriving (Eq, Ord, Show, Read)`: instance declarations generated as Haskell source and
 //! appended to the module (ADR 0049).
 //!
 //! The generated code names the Prelude through the qualifier `MimoidDerive`, which the
@@ -361,6 +361,138 @@ fn derive_bounded(s: &DataShape) -> Result<String, String> {
     ))
 }
 
+/// The tokens of a constructor before its arguments, as expressions that expect them: an operator is
+/// in parentheses, and a name with hashes has a token for each.
+fn con_tokens(name: &str) -> Vec<String> {
+    let ident = |n: &str| format!("{P}expectP ({P}Ident \"{n}\")");
+    let symbol = |n: &str| format!("{P}expectP ({P}Symbol \"{}\")", n.replace('\\', "\\\\"));
+    let punc = |n: &str| format!("{P}expectP ({P}Punc \"{n}\")");
+    match operator(name) {
+        Some(op) => vec![punc("("), symbol(op), punc(")")],
+        None => match bare_name(name).strip_suffix('#') {
+            Some(n) => vec![ident(n), symbol("#")],
+            None => vec![ident(bare_name(name))],
+        },
+    }
+}
+
+/// `:+` of `(:+)`. A name that starts with a letter outside ASCII is in parentheses too.
+fn operator(name: &str) -> Option<&str> {
+    let op = name.strip_prefix('(')?.strip_suffix(')')?;
+    (!op.starts_with(|c: char| c.is_alphabetic() || c == '_')).then_some(op)
+}
+
+/// The name without the parentheses of [`prefix_name`].
+fn bare_name(name: &str) -> &str {
+    name.strip_prefix('(')
+        .and_then(|n| n.strip_suffix(')'))
+        .unwrap_or(name)
+}
+
+/// The instance of `Read`, as `GHC.Tc.Deriv.Generate` of GHC 9.10.3 writes it (ADR 0197). The
+/// inference brings the names of `GHC.Internal.Read` into scope for it.
+fn derive_read(s: &DataShape) -> Result<String, String> {
+    if s.hash_shows.iter().flatten().any(Option::is_some) {
+        return Err(format!(
+            "cannot derive Read for '{}': a field has an unboxed type",
+            s.name
+        ));
+    }
+    let nullary: Vec<&str> = s
+        .ctors
+        .iter()
+        .filter(|(_, n, _)| *n == 0)
+        .map(|(c, _, _)| c.as_str())
+        .collect();
+    let mut alternatives = Vec::new();
+    match nullary[..] {
+        [] => {}
+        [c] => alternatives.push(format!(
+            "{} {P}>> {P}return {c}",
+            con_tokens(c).join(&format!(" {P}>> "))
+        )),
+        _ => {
+            let names: Vec<String> = nullary
+                .iter()
+                .map(|c| {
+                    let name = bare_name(c).replace('\\', "\\\\");
+                    format!("(\"{name}\", {P}return {c})")
+                })
+                .collect();
+            alternatives.push(format!("{P}choose [{}]", names.join(", ")));
+        }
+    }
+    for ((c, n, fields), infix) in s.ctors.iter().zip(&s.infix) {
+        if *n == 0 {
+            continue;
+        }
+        let token = |t: &str| format!("{P}expectP ({P}Punc \"{t}\") {P}>> ");
+        let argument = |i: usize| format!("{P}step {P}readPrec {P}>>= \\a{i} -> ");
+        let prefix = || {
+            con_tokens(c)
+                .iter()
+                .map(|t| format!("{t} {P}>> "))
+                .collect::<String>()
+        };
+        let mut code = String::new();
+        let prec = if let Some(prec) = infix {
+            code.push_str(&argument(0));
+            if let Some(op) = operator(c) {
+                let op = op.replace('\\', "\\\\");
+                code.push_str(&format!("{P}expectP ({P}Symbol \"{op}\") {P}>> "));
+            } else {
+                code.push_str(&(token("`") + &prefix() + &token("`")));
+            }
+            code.push_str(&argument(1));
+            *prec
+        } else if fields.is_empty() {
+            code.push_str(&prefix());
+            (0..*n).for_each(|i| code.push_str(&argument(i)));
+            10
+        } else {
+            code.push_str(&(prefix() + &token("{")));
+            for (i, f) in fields.iter().enumerate() {
+                if i > 0 {
+                    code.push_str(&token(","));
+                }
+                let (read, name) = match (operator(f), f.strip_suffix('#')) {
+                    (Some(op), _) => ("readSymField", op.replace('\\', "\\\\")),
+                    (None, Some(name)) => ("readFieldHash", name.to_owned()),
+                    (None, None) => ("readField", bare_name(f).to_owned()),
+                };
+                code.push_str(&format!(
+                    "{P}{read} \"{name}\" ({P}reset {P}readPrec) {P}>>= \\a{i} -> "
+                ));
+            }
+            code.push_str(&token("}"));
+            11
+        };
+        let args: String = (0..*n).map(|i| format!(" a{i}")).collect();
+        code.push_str(&format!("{P}return ({c}{args})"));
+        alternatives.push(format!("{P}prec {prec} ({code})"));
+    }
+    let body = alternatives
+        .into_iter()
+        .rev()
+        .reduce(|rest, a| format!("({P}+++) ({a}) ({rest})"))
+        .unwrap_or_else(|| format!("{P}pfail"));
+    Ok(format!(
+        "{}  readPrec = {P}parens ({body})\n{READ_LISTS}",
+        head(s, "Read")
+    ))
+}
+
+const READ_LISTS: &str = "  readListPrec = MimoidDerive.readListPrecDefault\n  readList = MimoidDerive.readListDefault\n";
+
+/// The instance of `Read` for a newtype that reads as its field.
+fn derive_newtype_read(s: &DataShape) -> String {
+    let c = &s.ctors[0].0;
+    format!(
+        "{}  readPrec = {P}fmap {c} {P}readPrec\n  readListPrec = {P}fmap ({P}map {c}) {P}readListPrec\n  readList = {P}readListDefault\n",
+        head(s, "Read")
+    )
+}
+
 /// The instance of `Ix` for an enumeration or a type with one constructor, as in chapter 11 of
 /// the Haskell 2010 report. The inference brings the names of `Data.Ix` into scope for it.
 fn derive_ix(s: &DataShape, is_newtype: bool) -> Result<String, String> {
@@ -540,6 +672,8 @@ pub(crate) fn add_derived_instances(
                     "Eq" => derive_eq(&s),
                     "Ord" => derive_ord(&s, is_newtype),
                     "Show" => derive_show(&s),
+                    "Read" if strat.as_deref() == Some("newtype") => derive_newtype_read(&s),
+                    "Read" => derive_read(&s)?,
                     "Enum" => derive_enum(&s)?,
                     "Bounded" => derive_bounded(&s)?,
                     "Ix" => derive_ix(&s, is_newtype)?,

@@ -5,12 +5,12 @@ Alternative	(Alternative f, Applicative g) => Alternative (Compose f g)	have
 Alternative	(Alternative f, Applicative g) => Alternative (f :.: g)	pending 0221
 Alternative	(ArrowZero a, ArrowPlus a) => Alternative (WrappedArrow a b)	have
 Alternative	(Generic1 f, Alternative (Rep1 f)) => Alternative (Generically1 f)	pending 0221
-Alternative	Alternative GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Alternative	Alternative GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 Alternative	Alternative IO	have
 Alternative	Alternative Maybe	have
 Alternative	Alternative Proxy	have
-Alternative	Alternative ReadP	pending 0197
-Alternative	Alternative ReadPrec	pending 0197
+Alternative	Alternative ReadP	have
+Alternative	Alternative ReadPrec	have
 Alternative	Alternative STM	excluded a type of the runtime, or one that mimoid does not have
 Alternative	Alternative U1	pending 0221
 Alternative	Alternative ZipList	have
@@ -44,7 +44,7 @@ Applicative	Applicative Data.Semigroup.Max	have
 Applicative	Applicative Data.Semigroup.Min	have
 Applicative	Applicative Down	have
 Applicative	Applicative Dual	have
-Applicative	Applicative GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Applicative	Applicative GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 Applicative	Applicative IO	have
 Applicative	Applicative Identity	have
 Applicative	Applicative Maybe	have
@@ -52,8 +52,8 @@ Applicative	Applicative NoIO	excluded a type of the runtime, or one that mimoid 
 Applicative	Applicative NonEmpty	have
 Applicative	Applicative Par1	pending 0221
 Applicative	Applicative Proxy	have
-Applicative	Applicative ReadP	pending 0197
-Applicative	Applicative ReadPrec	pending 0197
+Applicative	Applicative ReadP	have
+Applicative	Applicative ReadPrec	have
 Applicative	Applicative STM	excluded a type of the runtime, or one that mimoid does not have
 Applicative	Applicative Solo	have
 Applicative	Applicative U1	pending 0221
@@ -572,13 +572,13 @@ Eq	Eq Int8	have
 Eq	Eq IntPtr	have
 Eq	Eq Integer	have
 Eq	Eq IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq Lexeme	pending 0197
+Eq	Eq Lexeme	have
 Eq	Eq MaskingState	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Module	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Natural	have
 Eq	Eq Newline	pending 0196
 Eq	Eq NewlineMode	pending 0196
-Eq	Eq Number	pending 0197
+Eq	Eq Number	have
 Eq	Eq Ordering	have
 Eq	Eq SeekMode	pending 0196
 Eq	Eq SomeChar	excluded a type of the runtime, or one that mimoid does not have
@@ -653,10 +653,10 @@ Eq2	Eq2 (,)	have
 Eq2	Eq2 Const	have
 Eq2	Eq2 Either	have
 Exception	Exception AllocationLimitExceeded	pending 0190
-Exception	Exception ArithException	pending 0190
+Exception	Exception ArithException	have
 Exception	Exception ArrayException	pending 0190
 Exception	Exception AssertionFailed	pending 0190
-Exception	Exception AsyncException	pending 0190
+Exception	Exception AsyncException	have
 Exception	Exception BlockedIndefinitelyOnMVar	have
 Exception	Exception BlockedIndefinitelyOnSTM	pending 0190
 Exception	Exception CompactionFailed	pending 0190
@@ -664,18 +664,18 @@ Exception	Exception Control.Exception.TypeError	pending 0190
 Exception	Exception Deadlock	pending 0190
 Exception	Exception Dynamic	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception ErrorCall	have
-Exception	Exception ExitCode	pending 0190
+Exception	Exception ExitCode	have
 Exception	Exception FileLockingNotSupported	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception FixIOException	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception GHC.Internal.IOPort.IOPortException	excluded a type of the runtime, or one that mimoid does not have
 Exception	Exception IOException	have
 Exception	Exception NestedAtomically	pending 0190
 Exception	Exception NoMatchingContinuationPrompt	pending 0190
-Exception	Exception NoMethodError	pending 0190
+Exception	Exception NoMethodError	have
 Exception	Exception NonTermination	pending 0190
-Exception	Exception PatternMatchFail	pending 0190
-Exception	Exception RecConError	pending 0190
-Exception	Exception RecSelError	pending 0190
+Exception	Exception PatternMatchFail	have
+Exception	Exception RecConError	have
+Exception	Exception RecSelError	have
 Exception	Exception RecUpdError	pending 0190
 Exception	Exception SomeAsyncException	have
 Exception	Exception SomeException	have
@@ -877,7 +877,7 @@ Functor	Functor Data.Semigroup.Max	have
 Functor	Functor Data.Semigroup.Min	have
 Functor	Functor Down	have
 Functor	Functor Dual	have
-Functor	Functor GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Functor	Functor GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 Functor	Functor Handler	have
 Functor	Functor IO	have
 Functor	Functor Identity	have
@@ -887,8 +887,8 @@ Functor	Functor NonEmpty	have
 Functor	Functor OptDescr	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor Par1	pending 0221
 Functor	Functor Proxy	have
-Functor	Functor ReadP	pending 0197
-Functor	Functor ReadPrec	pending 0197
+Functor	Functor ReadP	have
+Functor	Functor ReadPrec	have
 Functor	Functor STM	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor Solo	have
 Functor	Functor U1	pending 0221
@@ -973,12 +973,12 @@ Integral	Integral WordPtr	have
 Integral	Integral a => Integral (Const a b)	have
 Integral	Integral a => Integral (Identity a)	have
 IsChar	IsChar Char	pending 0203
-IsList	IsList (NonEmpty a)	pending 0200
+IsList	IsList (NonEmpty a)	have
 IsList	IsList (ZipList a)	have
 IsList	IsList ByteArray	have
 IsList	IsList CallStack	excluded CallStack holds no locations
 IsList	IsList Version	pending 0215
-IsList	IsList [a]	pending 0197
+IsList	IsList [a]	have
 IsStatic	IsStatic StaticPtr	excluded a type of the runtime, or one that mimoid does not have
 IsString	(a ~ Char) => IsString [a]	have
 IsString	IsString a => IsString (Const a b)	have
@@ -1089,7 +1089,7 @@ Monad	Monad Data.Semigroup.Max	have
 Monad	Monad Data.Semigroup.Min	have
 Monad	Monad Down	have
 Monad	Monad Dual	have
-Monad	Monad GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Monad	Monad GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 Monad	Monad IO	have
 Monad	Monad Identity	have
 Monad	Monad Maybe	have
@@ -1097,8 +1097,8 @@ Monad	Monad NoIO	excluded a type of the runtime, or one that mimoid does not hav
 Monad	Monad NonEmpty	have
 Monad	Monad Par1	pending 0221
 Monad	Monad Proxy	have
-Monad	Monad ReadP	pending 0197
-Monad	Monad ReadPrec	pending 0197
+Monad	Monad ReadP	have
+Monad	Monad ReadPrec	have
 Monad	Monad STM	excluded a type of the runtime, or one that mimoid does not have
 Monad	Monad Solo	have
 Monad	Monad U1	pending 0221
@@ -1110,11 +1110,11 @@ Monad	Monad f => Monad (Rec1 f)	pending 0221
 Monad	Monad m => Monad (Kleisli m a)	have
 Monad	Monad m => Monad (WrappedMonad m)	have
 Monad	Monoid a => Monad ((,) a)	have
-MonadFail	MonadFail GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+MonadFail	MonadFail GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 MonadFail	MonadFail IO	have
 MonadFail	MonadFail Maybe	have
-MonadFail	MonadFail ReadP	pending 0197
-MonadFail	MonadFail ReadPrec	pending 0197
+MonadFail	MonadFail ReadP	have
+MonadFail	MonadFail ReadPrec	have
 MonadFail	MonadFail []	have
 MonadFail	MonadFail f => MonadFail (Ap f)	have
 MonadFix	(MonadFix f, MonadFix g) => MonadFix (Data.Functor.Product.Product f g)	have
@@ -1149,12 +1149,12 @@ MonadIO	MonadIO IO	have
 MonadPlus	(ArrowApply a, ArrowPlus a) => MonadPlus (ArrowMonad a)	have
 MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (Data.Functor.Product.Product f g)	have
 MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (f :*: g)	pending 0221
-MonadPlus	MonadPlus GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+MonadPlus	MonadPlus GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 MonadPlus	MonadPlus IO	have
 MonadPlus	MonadPlus Maybe	have
 MonadPlus	MonadPlus Proxy	have
-MonadPlus	MonadPlus ReadP	pending 0197
-MonadPlus	MonadPlus ReadPrec	pending 0197
+MonadPlus	MonadPlus ReadP	have
+MonadPlus	MonadPlus ReadPrec	have
 MonadPlus	MonadPlus STM	excluded a type of the runtime, or one that mimoid does not have
 MonadPlus	MonadPlus U1	pending 0221
 MonadPlus	MonadPlus []	have
@@ -1526,46 +1526,46 @@ PrintfType	(PrintfArg a, PrintfType r) => PrintfType (a -> r)	pending 0203
 PrintfType	(a ~ ()) => PrintfType (IO a)	pending 0203
 PrintfType	IsChar c => PrintfType [c]	pending 0203
 RawIO	RawIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
-Read	(Integral a, Read a) => Read (Ratio a)	pending 0188
+Read	(Integral a, Read a) => Read (Ratio a)	have
 Read	(Ix a, Read a, Read b) => Read (Array a b)	pending 0205
-Read	(Read (f a), Read (g a)) => Read (Data.Functor.Product.Product f g a)	pending 0197
-Read	(Read (f a), Read (g a)) => Read (Data.Functor.Sum.Sum f g a)	pending 0197
+Read	(Read (f a), Read (g a)) => Read (Data.Functor.Product.Product f g a)	have
+Read	(Read (f a), Read (g a)) => Read (Data.Functor.Sum.Sum f g a)	have
 Read	(Read (f p), Read (g p)) => Read ((:*:) f g p)	pending 0221
 Read	(Read (f p), Read (g p)) => Read ((:+:) f g p)	pending 0221
-Read	(Read a, Read b) => Read (Arg a b)	pending 0197
-Read	(Read a, Read b) => Read (Either a b)	pending 0197
-Read	(Read a, Read b) => Read (a, b)	pending 0197
-Read	(Read a, Read b, Read c) => Read (a, b, c)	pending 0197
-Read	(Read a, Read b, Read c, Read d) => Read (a, b, c, d)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e) => Read (a, b, c, d, e)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f) => Read (a, b, c, d, e, f)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g) => Read (a, b, c, d, e, f, g)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h) => Read (a, b, c, d, e, f, g, h)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i) => Read (a, b, c, d, e, f, g, h, i)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j) => Read (a, b, c, d, e, f, g, h, i, j)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k) => Read (a, b, c, d, e, f, g, h, i, j, k)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l) => Read (a, b, c, d, e, f, g, h, i, j, k, l)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	pending 0197
-Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n, Read o) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	pending 0197
+Read	(Read a, Read b) => Read (Arg a b)	have
+Read	(Read a, Read b) => Read (Either a b)	have
+Read	(Read a, Read b) => Read (a, b)	have
+Read	(Read a, Read b, Read c) => Read (a, b, c)	have
+Read	(Read a, Read b, Read c, Read d) => Read (a, b, c, d)	have
+Read	(Read a, Read b, Read c, Read d, Read e) => Read (a, b, c, d, e)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f) => Read (a, b, c, d, e, f)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g) => Read (a, b, c, d, e, f, g)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h) => Read (a, b, c, d, e, f, g, h)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i) => Read (a, b, c, d, e, f, g, h, i)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j) => Read (a, b, c, d, e, f, g, h, i, j)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k) => Read (a, b, c, d, e, f, g, h, i, j, k)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l) => Read (a, b, c, d, e, f, g, h, i, j, k, l)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n, Read o) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
 Read	(a ~ b) => Read (a :~: b)	excluded proofs of type equality have no module
 Read	(a ~~ b) => Read (a :~~: b)	excluded proofs of type equality have no module
 Read	Coercible a b => Read (Coercion a b)	excluded proofs of type equality have no module
 Read	HasResolution a => Read (Fixed a)	pending 0202
-Read	Read ()	pending 0197
-Read	Read (Proxy t)	pending 0214
+Read	Read ()	have
+Read	Read (Proxy t)	have
 Read	Read (U1 p)	pending 0221
 Read	Read (V1 p)	pending 0221
-Read	Read (f (g a)) => Read (Compose f g a)	pending 0197
+Read	Read (f (g a)) => Read (Compose f g a)	have
 Read	Read (f (g p)) => Read ((:.:) f g p)	pending 0221
-Read	Read (f a) => Read (Alt f a)	pending 0197
-Read	Read (f a) => Read (Ap f a)	pending 0197
+Read	Read (f a) => Read (Alt f a)	have
+Read	Read (f a) => Read (Ap f a)	have
 Read	Read (f p) => Read (M1 i c f p)	pending 0221
 Read	Read (f p) => Read (Rec1 f p)	pending 0221
-Read	Read All	pending 0197
+Read	Read All	have
 Read	Read Associativity	pending 0221
 Read	Read Bool	have
-Read	Read BufferMode	pending 0214
+Read	Read BufferMode	have
 Read	Read ByteOrder	excluded a type of the runtime, or one that mimoid does not have
 Read	Read CBlkCnt	excluded mimoid has no such C type
 Read	Read CBlkSize	excluded mimoid has no such C type
@@ -1616,16 +1616,16 @@ Read	Read CUShort	have
 Read	Read CUid	excluded mimoid has no such C type
 Read	Read CWchar	have
 Read	Read Char	have
-Read	Read Data.Monoid.Any	pending 0197
+Read	Read Data.Monoid.Any	have
 Read	Read DecidedStrictness	pending 0221
 Read	Read Double	have
-Read	Read ExitCode	pending 0214
+Read	Read ExitCode	have
 Read	Read Fd	excluded mimoid has no such C type
 Read	Read Float	have
 Read	Read GCDetails	excluded a type of the runtime, or one that mimoid does not have
 Read	Read GHC.Generics.Fixity	pending 0221
-Read	Read GeneralCategory	pending 0214
-Read	Read IOMode	pending 0214
+Read	Read GeneralCategory	have
+Read	Read IOMode	have
 Read	Read Int	have
 Read	Read Int16	have
 Read	Read Int32	have
@@ -1633,11 +1633,11 @@ Read	Read Int64	have
 Read	Read Int8	have
 Read	Read IntPtr	have
 Read	Read Integer	have
-Read	Read Lexeme	pending 0197
+Read	Read Lexeme	have
 Read	Read Natural	have
 Read	Read Newline	pending 0196
 Read	Read NewlineMode	pending 0196
-Read	Read Ordering	pending 0197
+Read	Read Ordering	have
 Read	Read RTSStats	excluded a type of the runtime, or one that mimoid does not have
 Read	Read SeekMode	pending 0196
 Read	Read SomeChar	excluded a type of the runtime, or one that mimoid does not have
@@ -1646,7 +1646,7 @@ Read	Read SomeSymbol	excluded a type of the runtime, or one that mimoid does not
 Read	Read SourceStrictness	pending 0221
 Read	Read SourceUnpackedness	pending 0221
 Read	Read Version	pending 0215
-Read	Read Void	pending 0214
+Read	Read Void	have
 Read	Read Word	have
 Read	Read Word16	have
 Read	Read Word32	have
@@ -1655,50 +1655,50 @@ Read	Read Word8	have
 Read	Read WordPtr	have
 Read	Read a => Read (And a)	pending 0197
 Read	Read a => Read (Complex a)	pending 0197
-Read	Read a => Read (Const a b)	pending 0197
-Read	Read a => Read (Data.Monoid.First a)	pending 0197
-Read	Read a => Read (Data.Monoid.Last a)	pending 0197
-Read	Read a => Read (Data.Monoid.Product a)	pending 0197
-Read	Read a => Read (Data.Monoid.Sum a)	pending 0197
-Read	Read a => Read (Data.Semigroup.First a)	pending 0197
-Read	Read a => Read (Data.Semigroup.Last a)	pending 0197
-Read	Read a => Read (Data.Semigroup.Max a)	pending 0197
-Read	Read a => Read (Data.Semigroup.Min a)	pending 0197
-Read	Read a => Read (Down a)	pending 0197
-Read	Read a => Read (Dual a)	pending 0197
-Read	Read a => Read (Identity a)	pending 0197
+Read	Read a => Read (Const a b)	have
+Read	Read a => Read (Data.Monoid.First a)	have
+Read	Read a => Read (Data.Monoid.Last a)	have
+Read	Read a => Read (Data.Monoid.Product a)	have
+Read	Read a => Read (Data.Monoid.Sum a)	have
+Read	Read a => Read (Data.Semigroup.First a)	have
+Read	Read a => Read (Data.Semigroup.Last a)	have
+Read	Read a => Read (Data.Semigroup.Max a)	have
+Read	Read a => Read (Data.Semigroup.Min a)	have
+Read	Read a => Read (Down a)	have
+Read	Read a => Read (Dual a)	have
+Read	Read a => Read (Identity a)	have
 Read	Read a => Read (Iff a)	pending 0197
 Read	Read a => Read (Ior a)	pending 0197
-Read	Read a => Read (Maybe a)	pending 0197
-Read	Read a => Read (NonEmpty a)	pending 0200
-Read	Read a => Read (Solo a)	pending 0214
+Read	Read a => Read (Maybe a)	have
+Read	Read a => Read (NonEmpty a)	have
+Read	Read a => Read (Solo a)	have
 Read	Read a => Read (Xor a)	pending 0197
-Read	Read a => Read (ZipList a)	pending 0214
+Read	Read a => Read (ZipList a)	have
 Read	Read a => Read [a]	have
 Read	Read c => Read (K1 i c p)	pending 0221
-Read	Read m => Read (WrappedMonoid m)	pending 0197
+Read	Read m => Read (WrappedMonoid m)	have
 Read	Read p => Read (Par1 p)	pending 0221
-Read1	(Read a, Read b) => Read1 ((,,) a b)	pending 0214
-Read1	(Read a, Read b, Read c) => Read1 ((,,,) a b c)	pending 0214
-Read1	(Read1 f, Read1 g) => Read1 (Compose f g)	pending 0197
-Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Product.Product f g)	pending 0197
-Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Sum.Sum f g)	pending 0197
-Read1	Read a => Read1 ((,) a)	pending 0214
-Read1	Read a => Read1 (Const a)	pending 0197
-Read1	Read a => Read1 (Either a)	pending 0214
+Read1	(Read a, Read b) => Read1 ((,,) a b)	have
+Read1	(Read a, Read b, Read c) => Read1 ((,,,) a b c)	have
+Read1	(Read1 f, Read1 g) => Read1 (Compose f g)	have
+Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Product.Product f g)	have
+Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Sum.Sum f g)	have
+Read1	Read a => Read1 ((,) a)	have
+Read1	Read a => Read1 (Const a)	have
+Read1	Read a => Read1 (Either a)	have
 Read1	Read1 Complex	pending 0197
-Read1	Read1 Down	pending 0197
-Read1	Read1 Identity	pending 0197
-Read1	Read1 Maybe	pending 0214
-Read1	Read1 NonEmpty	pending 0200
-Read1	Read1 Proxy	pending 0214
-Read1	Read1 Solo	pending 0214
-Read1	Read1 []	pending 0214
-Read2	(Read a, Read b) => Read2 ((,,,) a b)	pending 0214
-Read2	Read a => Read2 ((,,) a)	pending 0214
-Read2	Read2 (,)	pending 0214
-Read2	Read2 Const	pending 0197
-Read2	Read2 Either	pending 0214
+Read1	Read1 Down	have
+Read1	Read1 Identity	have
+Read1	Read1 Maybe	have
+Read1	Read1 NonEmpty	have
+Read1	Read1 Proxy	have
+Read1	Read1 Solo	have
+Read1	Read1 []	have
+Read2	(Read a, Read b) => Read2 ((,,,) a b)	have
+Read2	Read a => Read2 ((,,) a)	have
+Read2	Read2 (,)	have
+Read2	Read2 Const	have
+Read2	Read2 Either	have
 Real	HasResolution a => Real (Fixed a)	pending 0202
 Real	Integral a => Real (Ratio a)	pending 0188
 Real	Real (f (g a)) => Real (Compose f g a)	have
@@ -1900,11 +1900,11 @@ Show	Show (f p) => Show (M1 i c f p)	pending 0221
 Show	Show (f p) => Show (Rec1 f p)	pending 0221
 Show	Show All	have
 Show	Show AllocationLimitExceeded	pending 0190
-Show	Show ArithException	pending 0190
+Show	Show ArithException	have
 Show	Show ArrayException	pending 0190
 Show	Show AssertionFailed	pending 0190
 Show	Show Associativity	pending 0221
-Show	Show AsyncException	pending 0190
+Show	Show AsyncException	have
 Show	Show BlockReason	excluded a type of the runtime, or one that mimoid does not have
 Show	Show BlockedIndefinitelyOnMVar	have
 Show	Show BlockedIndefinitelyOnSTM	pending 0190
@@ -1983,7 +1983,7 @@ Show	Show DoTrace	excluded a type of the runtime, or one that mimoid does not ha
 Show	Show Double	have
 Show	Show Dynamic	excluded a type of the runtime, or one that mimoid does not have
 Show	Show ErrorCall	have
-Show	Show ExitCode	pending 0190
+Show	Show ExitCode	have
 Show	Show Fd	excluded mimoid has no such C type
 Show	Show FileLockingNotSupported	excluded a type of the runtime, or one that mimoid does not have
 Show	Show Fingerprint	excluded a type of the runtime, or one that mimoid does not have
@@ -2017,7 +2017,7 @@ Show	Show Integer	have
 Show	Show IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
 Show	Show KindRep	excluded a type of the runtime, or one that mimoid does not have
 Show	Show Levity	excluded a type of the runtime, or one that mimoid does not have
-Show	Show Lexeme	pending 0197
+Show	Show Lexeme	have
 Show	Show MaskingState	excluded a type of the runtime, or one that mimoid does not have
 Show	Show MiscFlags	excluded a type of the runtime, or one that mimoid does not have
 Show	Show Module	excluded a type of the runtime, or one that mimoid does not have
@@ -2026,17 +2026,17 @@ Show	Show NestedAtomically	pending 0190
 Show	Show Newline	pending 0196
 Show	Show NewlineMode	pending 0196
 Show	Show NoMatchingContinuationPrompt	pending 0190
-Show	Show NoMethodError	pending 0190
+Show	Show NoMethodError	have
 Show	Show NonTermination	pending 0190
-Show	Show Number	pending 0197
+Show	Show Number	have
 Show	Show Ordering	have
 Show	Show ParFlags	excluded a type of the runtime, or one that mimoid does not have
-Show	Show PatternMatchFail	pending 0190
+Show	Show PatternMatchFail	have
 Show	Show ProfFlags	excluded a type of the runtime, or one that mimoid does not have
 Show	Show RTSFlags	excluded a type of the runtime, or one that mimoid does not have
 Show	Show RTSStats	excluded a type of the runtime, or one that mimoid does not have
-Show	Show RecConError	pending 0190
-Show	Show RecSelError	pending 0190
+Show	Show RecConError	have
+Show	Show RecSelError	have
 Show	Show RecUpdError	pending 0190
 Show	Show RuntimeRep	excluded a type of the runtime, or one that mimoid does not have
 Show	Show SeekMode	pending 0196

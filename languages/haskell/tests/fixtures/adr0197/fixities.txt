@@ -283,6 +283,7 @@ GHC.Prim >## infix 4
 GHC.Prim >=# infix 4
 GHC.Prim >=## infix 4
 GHC.Prim seq infixr 0
+GHC.Read
 GHC.ST
 GHC.Stack
 Numeric
@@ -304,6 +305,11 @@ System.FilePath.Windows </> infixr 5
 System.IO
 System.IO.Error
 System.IO.Unsafe
+Text.ParserCombinators.ReadP
+Text.ParserCombinators.ReadP +++ infixr 5
+Text.ParserCombinators.ReadP <++ infixr 5
+Text.ParserCombinators.ReadPrec
 Text.Read
+Text.Read.Lex
 Text.Show
 Unsafe.Coerce

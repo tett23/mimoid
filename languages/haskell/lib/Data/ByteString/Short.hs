@@ -119,9 +119,6 @@ instance Ord ShortByteString where
 instance Show ShortByteString where
   showsPrec d b = showsPrec d (fromShort b)
 
-instance Read ShortByteString where
-  readsPrec d s = [(toShort b, rest) | (b, rest) <- readsPrec d s]
-
 instance Semigroup ShortByteString where
   (<>) = append
   stimes n b = toShort (stimes n (fromShort b))
