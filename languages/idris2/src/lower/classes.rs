@@ -243,7 +243,11 @@ impl LowerCtx {
                 let body = call_closure(join, vec![call_closure(map, vec![var(&y), var(&x)])]);
                 (vec![d, x, y], body)
             }
-            _ => (vec![d, x, y], unit()),
+            _ => {
+                let message = format!("`{dsym}` has no implementation");
+                let stop = mimoid_lang_common::ir::unsupported(&mut self.fresh, &message);
+                (vec![d, x, y], stop)
+            }
         };
         self.funcs.push(simple_fn(dsym, true, params, body));
     }
@@ -830,13 +834,10 @@ impl LowerCtx {
             Some(Decision::PostfixFn { sym, dicts }) => {
                 Ok(self.lower_postfix_fn(&sym, &dicts, vec![base]))
             }
-            _ if super::is_stdlib_module(&self.module_path) => Ok(TypedExpr::scalar(unit())),
-            _ => Err(format!(
-                "{}:{}: cannot determine the type for `{}`",
-                pp.span.start.line,
-                pp.span.start.column,
-                field_name(pp)
-            )),
+            _ => self.refuse(
+                pp,
+                &format!("cannot determine the type for `{}`", field_name(pp)),
+            ),
         }
     }
 
@@ -849,18 +850,13 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let Some(Decision::Update { record }) = self.decision(rec) else {
-            if super::is_stdlib_module(&self.module_path) {
-                return Ok(target);
-            }
             let first = rec
                 .find_first("FieldUpdate")
                 .and_then(|f| f.child_rule("Name"))
                 .map(clean_idr_name)
                 .unwrap_or_default();
-            return Err(format!(
-                "{}:{}: cannot determine the type for `{first}`",
-                rec.span.start.line, rec.span.start.column
-            ));
+            let message = format!("cannot determine the type for `{first}`");
+            return Ok(self.refuse(rec, &message)?.expr);
         };
         let t = self.tables.clone();
         let r = t
@@ -1059,7 +1055,7 @@ impl LowerCtx {
         }
         let extra_args: Vec<TypedExpr> = extra.iter().map(|v| TypedExpr::scalar(var(v))).collect();
         let Some(te) = rhs.child_rule("TypeExpr") else {
-            return Ok(mimoid_lang_common::ir::unit());
+            return self.lower_parse_rhs(rhs, &env, scope);
         };
         if let Some(ae) = te
             .child_rule("Expr")
@@ -1226,7 +1222,7 @@ impl LowerCtx {
             };
             let d = resolve_in(&t.instances, &interfaces, context, &Subst::new(), &c)
                 .map(|dict| self.lower_dict_expr(&dict))
-                .unwrap_or_else(|_| unit());
+                .unwrap_or_else(|_| unit()); // ADR 0307: the checker reports a missing parent
             fields.push(d);
         }
         let dict_captures: Vec<FrontendExpr> = dicts.iter().map(var).collect();
@@ -1315,20 +1311,15 @@ impl LowerCtx {
                 }
                 _ => {
                     if k == 0 {
-                        fields.push(unit());
+                        fields.push(unit()); // ADR 0307: the value of `Generic` and `Meta`
                     } else {
                         let args: Vec<String> = (0..k)
                             .map(|j| self.fresh.fresh(&format!("_dm{j}")))
                             .collect();
                         let mut params = dicts.clone();
                         params.extend(args);
-                        let ret = if matches!(mname.as_str(), "hashWithSalt") {
-                            mimoid_lang_common::ir::int(0)
-                        } else if mname.as_str().contains("pretty") {
-                            str_lit(&di.name)
-                        } else {
-                            unit()
-                        };
+                        let message = format!("a derived `{mname}` is not supported");
+                        let ret = mimoid_lang_common::ir::unsupported(&mut self.fresh, &message);
                         self.funcs.push(simple_fn(&msym, false, params, ret));
                         fields.push(closure(msym, dict_captures.clone()));
                     }

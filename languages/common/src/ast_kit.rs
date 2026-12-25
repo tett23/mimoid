@@ -2,8 +2,8 @@
 //! used across the 6 language frontends in `languages/`.
 
 use crate::ir::{
-    Fresh, bool_lit, case_expr, closure, if_else, int, join_expr, jump_expr, let_in, prim,
-    simple_fn, str_lit, str_of_bytes, var,
+    Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
+    prim, simple_fn, str_lit, str_of_bytes, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,6 +233,8 @@ pub enum Pat {
         words: Vec<u64>,
     },
     Bool(bool),
+    /// A floating-point number, equal to the value as `FEq` compares.
+    Float(f64),
     Str(String),
     /// A string whose bytes are not UTF-8.
     Bytes(Vec<u8>),
@@ -439,6 +441,11 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Float(v) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*v)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
         Pat::Str(s) => if_else(
             prim(PrimOp::StrEq, vec![var(sv), str_lit(s.clone())]),
             cont(env.clone(), scope.clone(), fresh),
@@ -599,6 +606,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         | Pat::IntRange(..)
         | Pat::BigInt { .. }
         | Pat::Bool(_)
+        | Pat::Float(_)
         | Pat::Str(_)
         | Pat::Bytes(_) => {}
     }
