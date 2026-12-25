@@ -323,13 +323,12 @@ PrefixExpr <- PrefixOp PrefixExpr(m, im)
 
 # The operators. An operator is the longest run of operator characters
 OrOp <- '||' !OpChar Sp / K<'or'>
-      / '.'+ ('||' !OpChar / '|' !'|' !OpChar) Sp
 
 AndOp <- '&&' !OpChar Sp / '&' !OpChar Sp
-       / '.'+ ('&&' !OpChar / '&' !'&' !OpChar) Sp
 
+# `|>`, `>>` and `&&&` are of this level too (F# specification, 4.4.2), and so are `.||` and `.&&`
 CompareOp <- !ReservedOp ('!=' / '?' [=<>|&] / [=<>|&$]) OpChar* Sp
-           / !ReservedOp '.'+ ('!=' / [=<>|$]) OpChar* Sp
+           / !ReservedOp '.'+ ('!=' / [=<>|&$]) OpChar* Sp
 
 HatOp <- !ReservedOp [@^] OpChar* Sp
        / !ReservedOp '.'+ [@^] OpChar* Sp
@@ -343,7 +342,8 @@ MulOp <- !ReservedOp !'**' [*/%] OpChar* Sp
 
 PowOp <- '**' OpChar* Sp / '.'+ '**' OpChar* Sp / K<'lsl'> / K<'lsr'> / K<'asr'>
 
-ReservedOp <- ('|' / '&' / '||' / '&&' / '<-' / '->' / '@>' / '@@>' / '<@' / '<@@' / '*)') !OpChar
+# A longer operator is before its prefix, since a choice does not go back to a later alternative
+ReservedOp <- ('||' / '|' / '&&' / '&' / '<-' / '->' / '@>' / '@@>' / '<@@' / '<@' / '*)') !OpChar
             / '|' [\])}]
 
 PrefixOp <- '~' OpChar* Sp
