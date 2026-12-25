@@ -1,0 +1,102 @@
+# Temporary (not for main): what compiles before and after ADR 0307 in the Idris 2 frontend (A4).
+# Push it as .github/workflows/libs-0307-idris2.yml on top of impl/adr-0307-idris2.
+name: Idris 2 libraries before and after ADR 0307
+
+on: push
+
+permissions:
+  contents: read
+
+env:
+  BASE: c77e62d1
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Build both compilers
+        run: |
+          mkdir -p /tmp/cmp/before /tmp/cmp/after
+          git worktree add /tmp/before "$BASE"
+          export LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0
+          (cd /tmp/before && CARGO_TARGET_DIR=/tmp/target-before cargo build --locked --release --manifest-path languages/idris2/Cargo.toml)
+          CARGO_TARGET_DIR=/tmp/target-after cargo build --locked --release --manifest-path languages/idris2/Cargo.toml
+          # The scripts only count, so this stands in for each compiler and writes a line per call.
+          for side in before after; do
+            cat > "/tmp/cmp/$side/mimoid-idris2" <<EOF
+          #!/bin/bash
+          err=\$("/tmp/target-$side/release/mimoid-idris2" "\$@" 2>&1); st=\$?
+          printf '%s\t%s\t%s\n' "\$1" "\$st" "\$(printf '%s' "\$err" | tr '\n\t' '  ' | cut -c1-300)" >> /tmp/cmp/$side/calls.tsv
+          printf '%s\n' "\$err" >&2
+          exit \$st
+          EOF
+            chmod +x "/tmp/cmp/$side/mimoid-idris2"
+          done
+      - name: Fetch the programs
+        run: |
+          sh scripts/fetch-popular-libs.sh --mode full idris2
+          sh scripts/fetch-lang-tests.sh idris2
+      - name: Compile the libraries and the official tests
+        run: |
+          mkdir -p languages/idris2/target/release
+          for side in before after; do
+            MIMOID_COMPILER_BIN="/tmp/cmp/$side/mimoid-idris2" \
+              sh scripts/run-popular-libs.sh --lang idris2 --mode full --summary "/tmp/cmp/$side/libs.txt"
+            mv "/tmp/cmp/$side/calls.tsv" "/tmp/cmp/$side/libs.tsv"
+            cp "/tmp/cmp/$side/mimoid-idris2" languages/idris2/target/release/mimoid-idris2
+            sh scripts/run-official-tests.sh --mode full --lang idris2 --timeout 10 --summary "/tmp/cmp/$side/official.txt" || true
+            mv "/tmp/cmp/$side/calls.tsv" "/tmp/cmp/$side/official.tsv" || true
+          done
+      - name: Compare
+        if: always()
+        run: |
+          cd /tmp/cmp
+          for set in libs official; do
+            for side in before after; do
+              echo "== $set $side"
+              cat "$side/$set.txt" || true
+              LC_ALL=C sort -u "$side/$set.tsv" > "$side/$set.sorted"
+              awk -F'\t' '$2 == 0 { print $1 }' "$side/$set.sorted" | LC_ALL=C sort -u > "$side/$set.ok"
+              echo "compiled: $(wc -l < "$side/$set.ok")"
+            done
+            echo "== $set: new failures"
+            LC_ALL=C comm -23 "before/$set.ok" "after/$set.ok" > "$set.lost"
+            awk -F'\t' 'NR == FNR { lost[$1]; next } $1 in lost && $2 != 0' "$set.lost" "after/$set.sorted" | tee "$set-new-failures.tsv"
+            echo "== $set: newly compiled"
+            LC_ALL=C comm -13 "before/$set.ok" "after/$set.ok"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: idris2-before-after
+          path: /tmp/cmp
