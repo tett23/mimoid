@@ -211,11 +211,18 @@ fn run_wasm_and_native_outputs(
     raw_bytes: bool,
     options: RunOptions,
 ) -> (std::process::Output, std::process::Output) {
-    // The compiler recurses on deep expressions; give it the stack the CLI gives it.
+    on_compile_stack(|| compile_and_run(mods, raw_bytes, options))
+}
+
+/// Runs `f` on a thread with the stack the CLI gives the compiler, which recurses on deep
+/// expressions. Linking clones the expressions, one call per nested `Cons`, outside the thread
+/// `compile_frontend_core` starts: 2,048 of them, the most a Haskell string literal has (ADR
+/// 0219), need 4.6 MB in a debug build, and the thread of a test has 2 MB.
+fn on_compile_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 * 1024 * 1024)
-            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes, options))
+            .spawn_scoped(scope, f)
             .expect("spawn e2e thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -453,13 +460,15 @@ exports[process.argv[3]]();
 "#;
 
 fn run_wasip1(mods: &[FrontendCoreModule], entry: &str) -> std::process::Output {
-    let linked = link_frontend_modules(mods).expect("link");
     let options = CompileOptions {
         optimize: true,
         target: TargetTriple::Wasm32Wasip1,
         ..wasm_stack_options()
     };
-    let out = compile_frontend_core(&linked, &options).expect("compile to wasm32-wasip1");
+    let out = on_compile_stack(|| {
+        let linked = link_frontend_modules(mods).expect("link");
+        compile_frontend_core(&linked, &options).expect("compile to wasm32-wasip1")
+    });
     let thread = std::thread::current();
     let name = thread.name().unwrap_or("test").replace("::", "_");
     let dir = std::env::temp_dir().join(format!("mimoid_{name}_{}", std::process::id()));

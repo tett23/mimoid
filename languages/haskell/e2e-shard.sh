@@ -121,6 +121,10 @@ adr0198::adr0198_i5_lazy_chunks 15
 adr0207::adr0207_i1_do_without_monad 15
 adr0221_places::adr0221_a1_errors_name_the_place 15
 adr0283::adr0283_i2_every_library_body_compiles 15
+adr0219::adr0219_i4_long_lists 67
+adr0219::adr0219_i4_long_list_of_calls 54
+adr0219::adr0219_i4_elements_are_delayed 33
+adr0219::adr0219_i1_long_strings 15
 '
 
 # Prefixes of `<target>::<test>`.

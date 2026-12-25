@@ -18,7 +18,8 @@ use crate::infer::{
     is_hidden_in_prelude, main_binder, name_of, top_decls,
 };
 use crate::lower::{
-    EXCEPTION_MODULE, clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser,
+    EXCEPTION_MODULE, LITERAL_MODULE, clean_hs_sym, has_long_string, parse_preprocessed,
+    parse_preprocessed_with_parser,
 };
 use crate::resolve::{Resolver, Unresolved, is_closed};
 use crate::types::{FunDep, HaskellFamilyInstance, InstInfo, Overlap, Pred, Scheme, Ty, base_of};
@@ -614,6 +615,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.StaticPtr.Internal",
         include_str!("../lib/GHC/StaticPtr/Internal.hs"),
     ),
+    (LITERAL_MODULE, include_str!("../lib/Mimoid/Literal.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
     ("Numeric.Natural", include_str!("../lib/Numeric/Natural.hs")),
     (
@@ -649,6 +651,8 @@ struct Loaded {
     inline_hints: BTreeMap<String, InlineHint>,
     /// The methods the `MIMOID_REQUIRED` pragmas of a base library module name.
     required: BTreeSet<String>,
+    /// Whether the module needs [`LITERAL_MODULE`].
+    has_long_string: bool,
 }
 
 /// The methods named by `{-# MIMOID_REQUIRED put, get #-}` in the classes of a base library
@@ -1110,6 +1114,9 @@ fn load_transitive_library_imports(
             .flat_map(crate::sugar::implied_modules)
             .map(|m| (m.to_owned(), 0)),
     );
+    if let Some(i) = loaded.iter().position(|l| l.has_long_string) {
+        queue.push((LITERAL_MODULE.to_owned(), i));
+    }
     if ffi {
         queue.push(("GHC.Exts".to_owned(), 0));
     }
@@ -1138,6 +1145,10 @@ fn load_transitive_library_imports(
             ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
+            let has_long_string = has_long_string(&root);
+            if has_long_string {
+                queue.push((LITERAL_MODULE.to_owned(), loaded.len()));
+            }
             loaded.push(Loaded {
                 name: m.clone(),
                 stem: m.clone(),
@@ -1145,6 +1156,7 @@ fn load_transitive_library_imports(
                 path: None,
                 inline_hints,
                 required: collect_required_methods(src),
+                has_long_string,
             });
         } else if external_modules.contains(&m) {
             continue;
@@ -1175,6 +1187,7 @@ fn load_base_library_module(
     let mut loaded = vec![Loaded {
         name: module_name.to_owned(),
         stem: module_name.to_owned(),
+        has_long_string: has_long_string(&root),
         root,
         path: None,
         inline_hints,
@@ -1246,6 +1259,7 @@ fn load_sources(
         loaded.push(Loaded {
             name,
             stem,
+            has_long_string: has_long_string(&root),
             root,
             path: Some(src.path.clone()),
             inline_hints,
@@ -1363,7 +1377,7 @@ const BEFORE_EXCEPTIONS: &[&str] = &[
 
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
 /// instances of `IsString`, which are visible whatever the module imports. So are the loaded
-/// `instances`.
+/// `instances`. A long string uses the functions of [`LITERAL_MODULE`] (ADR 0219).
 fn dependencies(
     l: &Loaded,
     ext: &BTreeMap<String, ExtensionSet>,
@@ -1385,6 +1399,9 @@ fn dependencies(
     }
     if let Some(e) = ext.get(&l.name).filter(|_| !l.is_lib()) {
         out.extend(crate::sugar::implied_modules(e).map(str::to_owned));
+    }
+    if l.has_long_string {
+        out.push(LITERAL_MODULE.to_owned());
     }
     out
 }

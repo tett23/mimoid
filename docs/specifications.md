@@ -1470,6 +1470,14 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 標準のライブラリだけが使え、利用者のファイルでは注釈として読み飛ばす。
 
 文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `OverloadedStrings` を有効にしたモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
+文字列のリテラルと、型が `String` に決まる文字列のパターンの長さには、上限が無い。
+2048 字までの文字列は入れ子の `Cons` に、それより長い文字列はバイト列の定数にする。
+バイト列は UTF-8 で、サロゲートを含む文字列だけは、1 文字の番号を 7 ビットずつの 3 バイトにする。
+実行時には、`Mimoid.Literal` の `unpackLit` か `unpackLitWide` が、64 バイトまでの塊ごとに、読まれた所までを文字のリストに戻す。
+2048 字を超えるパターンは、`eqLit` が値と先頭から比べ、最初の違いで止まる。
+2048 字を超える文字列のあるモジュールは、`import` に書かなくても `Mimoid.Literal` に依存し、その名前は見えない。`Mimoid.Literal` には、2048 字を超える文字列を書かない（[ADR 0219](adr/0219-compile-long-haskell-literals.md)）。
+128 要素を超えるリストの式は、128 要素ずつの塊に分け、後ろの塊から順に遅延した束縛にする。
+中間表現の深さの上限のため、およそ 48 万個（計算）を超える要素のリストの式は、コンパイルの誤りになる（[ADR 0219](adr/0219-compile-long-haskell-literals.md)）。
 同じく `OverloadedStrings` を有効にしたモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
 値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
