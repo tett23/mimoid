@@ -15,10 +15,10 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    COPY_NAME, CtorDecl, DefKind, Scope, ambiguous_name, atom_literal, collect_stmt_seqs,
-    ctor_decls, ctor_symbol, field_name, find_token_kind, group_suffixes, included_modules,
-    is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest, split_qualified,
-    top_decls, top_defs, with_handler,
+    COPY_NAME, CtorDecl, DefKind, Scope, ambiguous_name, atom_literal, clause_block,
+    collect_stmt_seqs, ctor_decls, ctor_symbol, field_name, find_token_kind, group_suffixes,
+    handler_ops, included_modules, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec,
+    runs_the_rest, split_qualified, top_decls, top_defs, with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -2063,7 +2063,11 @@ impl<'a> Checker<'a> {
                 self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending)
             }
             Found::Other => Ty::Undetermined,
-            Found::Funcs(cands) => {
+            Found::Funcs(mut cands) => {
+                // A `val` of another type than a function hides no function that can be called.
+                if cands.iter().any(|c| !self.is_plain_val(c)) {
+                    cands.retain(|c| !self.is_plain_val(c));
+                }
                 if let Some((sym, t)) = self.function_in_val(&cands) {
                     self.plans.insert(key(node), Plan::CallValue(sym));
                     return self.call_type(node, &t, &args);
@@ -2096,6 +2100,15 @@ impl<'a> Checker<'a> {
                 self.select_call((node, raw), &cands, &args, expected, env, pending)
             }
         }
+    }
+
+    /// Whether `c` is a `val` with a type that is known not to be a function.
+    fn is_plain_val(&self, c: &Cand) -> bool {
+        let value = c.ty.as_ref().and_then(split_fun).map(|(_, value)| value);
+        c.is_val
+            && value.is_some_and(|t| {
+                split_fun(&t).is_none() && matches!(self.s.apply(&t), Ty::Con(..) | Ty::App(..))
+            })
     }
 
     /// The `val` that a call of `cands` calls, with its type: that of the module before an
@@ -2761,7 +2774,7 @@ impl<'a> Checker<'a> {
         body: impl FnOnce(&mut Self, Option<&Ty>) -> Ty,
     ) -> Ty {
         let handler = with_handler(ws);
-        let clauses = ws.find_all("HandlerOp");
+        let clauses = handler.map_or_else(|| ws.find_all("HandlerOp"), |h| handler_ops(h).0);
         let known = handler.is_some() || runs_the_rest(ws);
         let returns = clauses.iter().any(|hop| is_return_clause(hop));
         let exp = exp.filter(|_| known && !returns);
@@ -2774,15 +2787,55 @@ impl<'a> Checker<'a> {
             // The lowering rejects the other forms (ADR 0307).
             return if known { body_ty } else { Ty::Undetermined };
         }
-        let result = if returns {
+        match handler {
+            Some(h) => self.handler_result(h, &body_ty, env),
+            None => body_ty,
+        }
+    }
+
+    /// The type of the value of the handler `h` of a body of type `body`.
+    fn handler_result(&mut self, h: &CstNode, body: &Ty, env: &Env) -> Ty {
+        let (mut ops, others) = handler_ops(h);
+        // The type of `return` is that of the value of a `resume`.
+        ops.sort_by_key(|hop| !is_return_clause(hop));
+        let result = if ops.iter().any(|hop| is_return_clause(hop)) {
             self.s.fresh()
         } else {
-            body_ty.clone()
+            body.clone()
         };
-        for hop in clauses {
-            self.clause(hop, &body_ty, &result, env);
+        for x in others {
+            let mut env = env.clone();
+            if let Some(p) = x.child_rule("ParamId") {
+                env.insert(p.collect_text().trim().to_owned(), Ty::con("int"));
+            }
+            if let Some(ble) = clause_block(x) {
+                let ret = self.s.fresh();
+                self.function_body(result_position(ble), ret, |ck| {
+                    ck.block_expr(ble, &env, None)
+                });
+            }
+        }
+        for hop in ops {
+            self.clause(hop, body, &result, env);
         }
         result
+    }
+
+    /// `handler { clauses }`, a function of the action, and `handle(action) { clauses }`.
+    fn handler_value(&mut self, h: &CstNode, env: &Env) -> Ty {
+        let body = self.s.fresh();
+        let action = fun_ty(Vec::new(), body.clone());
+        let given = h.child_rule("NtlExpr");
+        if let Some(e) = given {
+            let t = self.op_expr(e, true, env, None);
+            self.unify_at(e.span.start, &action, &t);
+        }
+        let result = self.handler_result(h, &body, env);
+        if given.is_some() {
+            result
+        } else {
+            fun_ty(vec![action], result)
+        }
     }
 
     /// A clause of a handler of a body of type `body`, which gives a value of type `result`.
@@ -2793,6 +2846,11 @@ impl<'a> Checker<'a> {
         env2.insert("resume-shallow".to_owned(), Ty::Undetermined);
         let mut want = result.clone();
         if is_return_clause(hop) {
+            if let Some(ta) = hop.child_rule("TypeAnnotPar") {
+                let written = self.expand_ty_checked(&read_type(ta));
+                let written = instantiate(&written, &mut self.s);
+                self.unify_at(ta.span.start, body, &written);
+            }
             if let Some(p) = hop.child_rule("ParamId") {
                 env2.insert(p.collect_text().trim().to_owned(), body.clone());
             }
@@ -2840,12 +2898,7 @@ impl<'a> Checker<'a> {
                 env2.insert("resume-shallow".to_owned(), resume);
             }
         }
-        // The body of `val x = e` is not in a `BodyExpr`.
-        let ble = hop
-            .child_rule("BodyExpr")
-            .and_then(|be| be.child_rule("BlockExpr"))
-            .or_else(|| hop.child_rule("BlockExpr"));
-        if let Some(ble) = ble {
+        if let Some(ble) = clause_block(hop) {
             let at = result_position(ble);
             let exp = (!matches!(want, Ty::Undetermined)).then_some(&want);
             let t = self.function_body(at, want.clone(), |ck| ck.block_expr(ble, &env2, exp));
@@ -3012,6 +3065,9 @@ impl<'a> Checker<'a> {
         }
         if let Some(lam) = be.child_rule("Lambda") {
             return self.lambda(lam, env);
+        }
+        if let Some(h) = be.child_rule("HandlerExpr") {
+            return self.handler_value(h, env);
         }
         if let Some(me) = be.child_rule("MatchExpr") {
             let scrut = match me.child_rule("NtlExpr") {
