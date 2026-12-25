@@ -29,3 +29,11 @@ fn adr0305_i1_strings_booleans_and_characters_keep_their_type() {
         include_str!("adr0305/known.out"),
     );
 }
+
+#[test]
+fn adr0305_i1_the_library_orders_strings() {
+    check(
+        include_str!("adr0305/ordering.scala"),
+        include_str!("adr0305/ordering.out"),
+    );
+}

@@ -26,6 +26,6 @@ package scala.math {
 
   given Ordering[String] with {
     def compare(x: String, y: String): Int =
-      if x == y then 0 else -1
+      scala.runtime.StringOrder.compare(x, y)
   }
 }
