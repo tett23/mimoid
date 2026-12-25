@@ -94,6 +94,8 @@ pub struct ClassFieldMeta {
     pub is_array: bool,
     pub is_str: bool,
     pub has_init: bool,
+    /// The text of the type, empty when it is not known.
+    pub ty: String,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +106,8 @@ pub struct ClassMethodMeta {
     pub ret_float: bool,
     pub ret_class: Option<String>,
     pub param_lists: Vec<usize>,
+    /// The text of the result type, empty when it is not written.
+    pub ret_ty: String,
 }
 
 #[derive(Debug, Clone)]
@@ -209,19 +213,35 @@ impl ScalaClassMeta {
     }
 }
 
+/// The separators of the encoding can be part of a type.
+const TYPE_ESCAPES: [(&str, &str); 3] = [(",", "\u{1}"), ("|", "\u{2}"), (":", "\u{3}")];
+
+fn escape_type_text(ty: &str) -> String {
+    TYPE_ESCAPES
+        .iter()
+        .fold(ty.to_owned(), |t, (c, e)| t.replace(c, e))
+}
+
+fn unescape_type_text(ty: &str) -> String {
+    TYPE_ESCAPES
+        .iter()
+        .fold(ty.to_owned(), |t, (c, e)| t.replace(e, c))
+}
+
 fn encode_fields(fields: &[ClassFieldMeta]) -> String {
     fields
         .iter()
         .map(|f| {
             let b = |v: bool| if v { '1' } else { '0' };
             format!(
-                "{}:{}{}{}{}{}",
+                "{}:{}{}{}{}{}{}",
                 f.name,
                 b(f.is_var),
                 b(f.is_lazy),
                 b(f.is_float),
                 b(f.is_array),
                 b(f.has_init),
+                escape_type_text(&f.ty),
             )
         })
         .collect::<Vec<_>>()
@@ -243,8 +263,9 @@ fn decode_fields(s: &str) -> Vec<ClassFieldMeta> {
                 is_lazy: bytes[1] == b'1',
                 is_float: bytes[2] == b'1',
                 is_array: bytes[3] == b'1',
-                is_str: false,
+                is_str: flags.get(5..) == Some("String"),
                 has_init: bytes[4] == b'1',
+                ty: unescape_type_text(flags.get(5..).unwrap_or_default()),
             })
         })
         .collect()
@@ -257,13 +278,14 @@ fn encode_methods(methods: &[ClassMethodMeta]) -> String {
             let pl: Vec<String> = m.param_lists.iter().map(usize::to_string).collect();
             let rc = m.ret_class.as_deref().unwrap_or("");
             format!(
-                "{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}",
                 m.name,
                 m.arity,
                 if m.is_abstract { '1' } else { '0' },
                 if m.ret_float { '1' } else { '0' },
                 rc,
-                pl.join(";")
+                pl.join(";"),
+                escape_type_text(&m.ret_ty)
             )
         })
         .collect::<Vec<_>>()
@@ -290,6 +312,7 @@ fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
                 ret_float: sp[3] == "1",
                 ret_class: (!sp[4].is_empty()).then(|| sp[4].to_owned()),
                 param_lists,
+                ret_ty: sp.get(6).map(|t| unescape_type_text(t)).unwrap_or_default(),
             })
         })
         .collect()

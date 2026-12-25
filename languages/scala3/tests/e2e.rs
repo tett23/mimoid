@@ -1330,3 +1330,286 @@ fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
         "0\n1\n",
     );
 }
+
+/// Strings, booleans and characters keep their type through variables, parameters and results.
+/// The expected lines are the output of Scala 3.5.0.
+#[test]
+fn values_of_a_known_type_are_joined_compared_and_printed_by_it() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"object Main:
+  val top: String = "top"
+  def say(s: String): Unit = println("evaluated " + s)
+  def bang(s: String): String = s + "!"
+  def same(a: String, b: String): Unit = println(a == b)
+  def differ(a: String, b: String): Unit = println(a != b)
+  def flag(b: Boolean, c: Char): Unit = println("" + b + " " + c)
+  def later(s: => String): Unit = println("later " + s)
+  def main(args: Array[String]): Unit =
+    say("n")
+    println("a" + bang("xy"))
+    println(bang("p") + bang("q"))
+    val s = "xy"
+    var t: String = "z"
+    t = t + s
+    t += 1
+    println(t)
+    val half = (d: Double) => d < 2.5
+    println(if half(1.5) then "less" else "more")
+    println("top " + top)
+    val f = (u: String) => println("f " + u)
+    f("xy")
+    same("a" + "x", "ax")
+    same("ax", "bx")
+    differ("a" + "x", "ax")
+    flag(1 < 2, 'q')
+    println(!(s == t))
+    later("xy")
+"#,
+        )],
+        "evaluated n\naxy!\np!q!\nzxy1\nless\ntop top\nf xy\ntrue\nfalse\nfalse\ntrue q\ntrue\nlater xy\n",
+    );
+}
+
+/// The expected output is that of Scala 3.5.0.
+#[test]
+fn a_field_of_a_class_is_read_through_any_expression() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"class Ap(val n: Int)
+class Box(val a: Ap)
+case class CB(a: Ap)
+trait T { def n: Int }
+class Im(val n: Int) extends T
+class G[A](val v: A, val n: Int)
+object O { val g = new Ap(11); val gt: Ap = new Ap(12) }
+object Main {
+  val top = new Ap(1)
+  var tv = new Ap(2)
+  def pick(b: Boolean): Ap = if (b) new Ap(13) else new Ap(14)
+  def infer(k: Int) = new Ap(k)
+  def main(args: Array[String]): Unit = {
+    println("top " + top.n); println("tv " + tv.n)
+    println("O.g " + O.g.n); println("O.gt " + O.gt.n)
+    println("box " + new Box(new Ap(3)).a.n)
+    println("cb " + CB(new Ap(4)).a.n)
+    val t: T = new Im(5); println("trait " + t.n)
+    val g = new G("s", 6); println("generic " + g.n)
+    println("pick " + pick(true).n)
+    println("infer " + infer(15).n)
+    val c = if (args.length == 0) new Ap(7) else new Ap(8); println("if " + c.n)
+    val m = args.length match { case 0 => new Ap(9); case _ => new Ap(10) }; println("match " + m.n)
+    val f = (x: Ap) => x.n; println("lambda " + f(new Ap(16)))
+    val h = (k: Int) => new Ap(k); println("lamres " + h(17).n)
+    Some(new Ap(18)) match { case Some(x) => println("some " + x.n); case None => () }
+    val (p, q) = (new Ap(19), 1); println("tuple " + p.n)
+    lazy val z = new Ap(20); println("lazy " + z.n)
+    var w = new Ap(21); w = new Ap(22); println("var " + w.n)
+    val e: Any = new Ap(23); e match { case y: Ap => println("typed " + y.n); case _ => () }
+    val b = { val i = 24; new Ap(i) }; println("block " + b.n)
+  }
+}
+"#,
+        )],
+        "top 1\ntv 2\nO.g 11\nO.gt 12\nbox 3\ncb 4\ntrait 5\ngeneric 6\npick 13\ninfer 15\nif 7\nmatch 9\nlambda 16\nlamres 17\nsome 18\ntuple 19\nlazy 20\nvar 22\ntyped 23\nblock 24\n",
+    );
+}
+
+/// `l op= r` writes to a variable, a field, an element and a member of any receiver, and runs
+/// the receiver and the arguments once. The expected output is that of Scala 3.5.0.
+#[test]
+fn a_compound_assignment_writes_to_the_place_on_its_left() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"class Ap(val n: Int, var m: Int) {
+  var s = "a"; var d = 1.5; var t: Double = 2.0; var on = true
+  val xs = new Array[Int](3)
+  def mk(n: Int): Array[Int] = new Array[Int](n)
+  def bump(): Unit = { m += 1; this.m *= 3; s += "!"; d += 1 }
+}
+class Outer(val ap: Ap) { var inner: Ap = ap; def get(): Ap = { println("get"); ap } }
+class Grid(w: Int) {
+  private var cell = 0
+  def apply(x: Int, y: Int): Int = cell + y * w + x
+  def update(x: Int, y: Int, v: Int): Unit = { println(x * 10 + y); cell = v }
+}
+class Buf { var sum = 0; def +=(x: Int): Unit = { sum = sum + x } }
+class Vec(val x: Int) { def +(o: Vec): Vec = new Vec(x + o.x) }
+class Prop { private var h = 1; def p: Int = h; def p_=(v: Int): Unit = { println("set"); h = v } }
+object G { var c = 1; var s: String = "g"; def f(): Unit = { c += 4; c -= 1 } }
+object Main {
+  var top = 10
+  def id(a: Ap): Ap = { println("id"); a }
+  def ix(i: Int): Int = { println("ix"); i }
+  def rhs(i: Int): Int = { println("rhs"); i }
+  def main(args: Array[String]): Unit = {
+    val a = new Ap(4, 1)
+    a.m = 9
+    a.m += 1; println(a.m)
+    a.m -= 3; println(a.m)
+    a.m *= 2 + 3; println(a.m)
+    a.m /= 2; println(a.m)
+    a.m %= 7; println(a.m)
+    a.m <<= 4; println(a.m)
+    a.m >>= 1; println(a.m)
+    a.m |= 1; println(a.m)
+    a.m &= 13; println(a.m)
+    a.m ^= 5; println(a.m)
+    a.s += "b"; a.s += 1; println(a.s + "|")
+    a.d += 1; a.d *= 2; println((a.d + 0.0).toInt)
+    a.t += 0.5; a.t += 3; println((a.t * 10).toInt)
+    a.t = 4; println((a.t * 10).toInt); a.on &&= false; println(if (a.on) "on" else "off")
+    a.bump(); println(a.m)
+    val o = new Outer(a)
+    o.ap.m += 5; println(a.m)
+    o.get().m += rhs(1); println(a.m)
+    o.inner.m = 3; println(a.m)
+    id(a).m += rhs(2); println(a.m)
+    (if (a.n > 1) a else o.inner).m -= 1; println(a.m)
+    val arr = new Array[Int](3)
+    arr(1) = 5
+    arr(ix(1)) += rhs(2); arr(1) *= 3; println(arr(1))
+    a.xs(1) = 4; a.xs(1) += 2; println(a.xs(1)); println(a.mk(3).length)
+    val ds = new Array[Double](2)
+    ds(0) = 1.5
+    ds(0) += 1; println((ds(0) + 0.0).toInt)
+    val g = new Grid(3)
+    g(1, 2) = 4
+    g(ix(1), ix(2)) += rhs(3); println(g(1, 2))
+    val b = new Buf
+    b += 4; b += 5; println(b.sum)
+    var v = new Vec(1)
+    v += new Vec(6); println(v.x)
+    val p = new Prop
+    p.p = 5
+    p.p += 2; println(p.p)
+    G.c += 2; println(G.c)
+    G.f(); println(G.c)
+    G.s += "x"; println(G.s)
+    top += 1 * 2 + 3; println(top)
+    var n = 7
+    n %= 4; println(n)
+    n += 2 * n + 1; println(n)
+    var l = List(2)
+    l ::= 1; println(l.head)
+  }
+}
+"#,
+        )],
+        &[
+            "10 7 35 17 3 48 24 25 9 12 ab1| 5 55 40 off 39",
+            "44 get rhs 45 3 id rhs 5 4 ix rhs 21 6 3 2 12 ix",
+            "ix rhs 12 21 9 7 set set 7 3 6 gx 15 3 10",
+            "1",
+            "",
+        ]
+        .join(" ")
+        .replace(' ', "\n"),
+    );
+}
+
+/// An assignment that cannot be lowered is an error with its position, never a no-op.
+#[test]
+fn an_assignment_to_an_unknown_target_is_an_error() {
+    for (defs, stmts, target) in [
+        ("", "val v = 3; v += 1", "v"),
+        ("val v = 3", "Main.v += 1", "Main.v"),
+        ("class C(val n: Int)", "val c = new C(1); c.n += 1", "c.n"),
+        ("class C(val n: Int)", "val c = new C(1); c.n = 1", "c.n"),
+        ("case class P(var x: Int)", "val p = P(1); p.x += 1", "p.x"),
+        ("case class P(var x: Int)", "val p = P(1); p.x = 1", "p.x"),
+        ("def f(): Int = 1", "f() += 1", "f()"),
+        ("def f(): Int = 1", "f() = 1", "f()"),
+        (
+            "class C(var n: Boolean)",
+            "val c = new C(true); c.n ++= 1",
+            "c.n",
+        ),
+        (
+            "def g(): Int = 1\n  class C { var n = Main.g() }",
+            "val c = new C; c.n += 1",
+            "c.n",
+        ),
+        ("class C(val x: Int)", "var c = new C(1); c += 1", "c"),
+        ("", "var a = 1; var b = 2; a + b += 1", "a"),
+        (
+            "class C { var x = 1; def f(): Runnable = new Runnable { def run(): Unit = { C.this.x = 2 } } }\n  trait Runnable { def run(): Unit }",
+            "new C().f().run()",
+            "C.this.x",
+        ),
+    ] {
+        let src = format!(
+            "object Main:\n  {defs}\n  def main(args: Array[String]): Unit =\n    {stmts}\n"
+        );
+        let err = compile_one("Main.scala", &src, true).expect_err(stmts);
+        let wanted = format!(": unsupported assignment target `{target}`");
+        assert!(err.ends_with(&wanted), "{stmts}: {err}");
+        let line = if stmts.contains(target) {
+            defs.matches('\n').count() + 4
+        } else {
+            2
+        };
+        assert!(err.contains(&format!("{line}:")), "{stmts}: {err}");
+    }
+}
+
+/// `v(i)` for a value that is not a function. The expected output is that of Scala 3.5.0.
+#[test]
+fn a_value_is_applied_by_its_type() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"class Add(n: Int) { def apply(x: Int): Int = x + n }
+class Holder(val f: Int => Int, val add: Add) {
+  val cells = new Array[Int](2)
+  def run(): Int = { cells(1) = 5; cells(1) + f(1) + add(10) }
+}
+object Main {
+  def main(args: Array[String]): Unit = {
+    val add = new Add(3)
+    println(add(4))
+    val h = new Holder((x: Int) => x * 2, add)
+    println(h.run())
+    val ds = new Array[Double](1)
+    ds(0) = 2.5
+    println((ds(0) * 2).toInt)
+    var g = (x: Int) => x + 1
+    println(g(1))
+  }
+}
+"#,
+        )],
+        "7\n20\n5\n2\n",
+    );
+}
+
+/// The expected output is that of Scala 3.5.0.
+#[test]
+fn a_method_of_an_anonymous_class_writes_a_captured_variable() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"trait Run { def run(): Unit }
+object Main {
+  def main(args: Array[String]): Unit = {
+    var n = 10
+    var s = "a"
+    var d = 1.5
+    val step = 3
+    val r = new Run { def run(): Unit = { n += 1; n *= 2; n = n + 1; s += "b"; d *= 2; d += step } }
+    r.run(); println(n)
+    r.run(); println(n)
+    println(s + "|")
+    println((d * 2).toInt)
+    n = 1
+    r.run(); println(n)
+  }
+}
+"#,
+        )],
+        "23\n49\nabb|\n30\n5\n",
+    );
+}
