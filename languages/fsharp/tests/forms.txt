@@ -25,3 +25,6 @@ finally
 handler
 2
 10
+none none some
+true false
+0.0 0
