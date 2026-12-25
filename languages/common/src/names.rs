@@ -208,6 +208,8 @@ impl NameEnv {
                                 cur.ctor_sym.clone_from(&ti.ctor_sym);
                                 cur.ctor_tag = ti.ctor_tag;
                                 cur.ctor_arity = ti.ctor_arity;
+                                cur.field_count = ti.field_count;
+                                cur.is_struct = ti.is_struct;
                             }
                             cur.methods
                                 .extend(ti.methods.iter().map(|(mk, mv)| (mk.clone(), mv.clone())));
