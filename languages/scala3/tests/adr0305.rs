@@ -4,7 +4,7 @@
 
 use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::{
-    assert_e2e_stops_after, assert_e2e_without_and_with_optimization, outputs_wasm_and_native,
+    assert_e2e_ends_with, assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
 };
 use mimoid_scala3::lower::FRONTEND;
 use std::path::Path;
@@ -95,16 +95,8 @@ object Main {{
         );
         let source = [(Path::new("Main.scala"), source.as_str())];
         let mods = compile_program(&FRONTEND, &source).expect(thrown);
-        for out in outputs_wasm_and_native(&mods) {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert_eq!(
-                stderr,
-                format!("Exception in thread \"main\" {text}\n"),
-                "{thrown}: {out:?}"
-            );
-            assert_eq!(out.stdout, b"start\n", "{thrown}");
-            assert_eq!(out.status.code(), Some(1), "{thrown}");
-        }
+        let stderr = format!("Exception in thread \"main\" {text}\n");
+        assert_e2e_ends_with(&mods, "start\n", &stderr, 1);
     }
 }
 
