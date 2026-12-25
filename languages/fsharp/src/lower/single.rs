@@ -49,7 +49,7 @@ impl LowerCtx {
     }
 
     /// The `float32` nearest to the `float` `x`.
-    pub(super) fn to_single(&mut self, x: FrontendExpr) -> FrontendExpr {
+    pub(super) fn round_to_single(&mut self, x: FrontendExpr) -> FrontendExpr {
         let name = self.runtime("single", |ctx, name| {
             ctx.define(name, &["x"], nearest_single());
         });
@@ -63,7 +63,7 @@ impl LowerCtx {
             return Ok(if self.is_single(operation, &x)? {
                 x
             } else {
-                TypedExpr::float(self.to_single(x.expr))
+                TypedExpr::float(self.round_to_single(x.expr))
             });
         }
         let ty = x.ty.ok_or_else(|| undetermined(operation))?;
@@ -72,7 +72,7 @@ impl LowerCtx {
             return Err(unsupported(operation, &ty));
         }
         let x = p1(P::IntToFloat, x.expr);
-        Ok(TypedExpr::float(self.to_single(x)))
+        Ok(TypedExpr::float(self.round_to_single(x)))
     }
 }
 
