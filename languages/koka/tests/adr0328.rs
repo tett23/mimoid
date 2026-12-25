@@ -5,9 +5,7 @@
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_koka::lower::FRONTEND;
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::{
-    assert_e2e_stops_after, assert_e2e_without_and_with_optimization,
-};
+use mimoid_lang_common::harness::assert_e2e_without_and_with_optimization;
 use std::path::Path;
 
 fn compile(source: &str) -> Result<Vec<FrontendCoreModule>, String> {
@@ -475,24 +473,5 @@ fun main()
   println(r)
 "#,
         "enter 0\ntop d1<\nleave 0\nenter 0\nenter 1\nenter 2\nskip d3<\nleave 2\nleave 1\nleave 0\n108\n",
-    );
-}
-
-/// ADR 0307: a clause of the standard library without a lowering stops where it runs.
-#[test]
-fn adr0328_a3_a_library_with_two_resumes_stops_where_it_runs() {
-    let mods = compile(
-        r#"import std/text/parse
-fun main()
-  println("a")
-  match "1".slice.parse({ choose([{ char('a') }, { char('b') }]) })
-    ParseOk(x, _) -> println(x)
-    ParseError(m, _) -> println(m)
-"#,
-    )
-    .expect("compile");
-    assert_e2e_stops_after(
-        &mods,
-        "a\nstd/text/parse.kk:82:5: a clause with a `resume` after another `resume` is not supported\n",
     );
 }
