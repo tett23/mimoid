@@ -1,7 +1,19 @@
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE NoMonoLocalBinds #-}
 -- The representation of Text (ADR 0049), as in version 2 of the text package: UTF-8
 -- bytes in an array, with the offset of the first byte and the number of bytes.
 module Data.Text.Internal
   ( Text (..)
+  , StrictText
+  , text
+  , textP
+  , firstf
+  , mul
+  , mul32
+  , mul64
+  , showText
+  , singleton
+  , safe
   , empty
   , append
   , pack
@@ -12,17 +24,27 @@ module Data.Text.Internal
   , slice
   , concatTexts
   , unlinesTexts
+  , lengthBytes
+  , packChunk
+  , unpackOnto
   , intercalateTexts
   ) where
 
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString.Internal as B
+import Data.Int (Int32, Int64)
+import Data.String (IsString (..))
 import Data.Text.Array (Array, arrayOfBytes, byteAt, bytesOfArray)
+import GHC.IsList (IsList (..))
+
+infixl 7 `mul`, `mul32`, `mul64`
 
 prim'runIO :: IO a -> a
 prim'seq :: a -> b -> b
 
 data Text = Text Array Int Int
+
+type StrictText = Text
 
 empty :: Text
 empty = fromUtf8Bytes []
@@ -141,3 +163,103 @@ append a b = concatTexts [a, b]
 
 pack :: String -> Text
 pack s = fromUtf8Bytes (foldr encodeChar [] s)
+
+singleton :: Char -> Text
+singleton c = pack [c]
+
+-- A surrogate code point is not a character of a text.
+safe :: Char -> Char
+safe c = if prim'ord c >= 55296 && prim'ord c <= 57343 then prim'chr 65533 else c
+
+showText :: Text -> String
+showText (Text a off n) =
+  "Text " ++ show (utf8Bytes (Text a off n)) ++ " " ++ show off ++ " " ++ show n
+
+lengthBytes :: Text -> Int
+lengthBytes (Text _ _ n) = n
+
+-- The characters up to a text of `limit` bytes, and the rest. The text ends when 3 bytes or
+-- fewer would be left, as a buffer of `limit` bytes does in the text package.
+packChunk :: Int -> String -> (Text, String)
+packChunk limit = go 0 []
+  where
+    go i done cs = case cs of
+      c : rest
+        | i + 3 < limit ->
+            let c' = safe c
+                i' = i + utf8Size (prim'ord c')
+            in i' `prim'seq` go i' (c' : done) rest
+      _ -> (pack (reverse done), cs)
+
+utf8Size :: Int -> Int
+utf8Size n
+  | n < 128 = 1
+  | n < 2048 = 2
+  | n < 65536 = 3
+  | otherwise = 4
+
+unpackOnto :: Text -> String -> String
+unpackOnto (Text a off n) rest = go off
+  where
+    end = off + n
+    go i
+      | i >= end = rest
+      | otherwise = case decodeAt a i of (c, d) -> c : go (i + d)
+
+-- A text of no bytes does not keep the array.
+text, textP :: Array -> Int -> Int -> Text
+text a off n = if n == 0 then empty else Text a off n
+textP = text
+
+firstf :: (a -> c) -> Maybe (a, b) -> Maybe (c, b)
+firstf f = fmap (\(a, b) -> (f a, b))
+
+mul :: Int -> Int -> Int
+mul = within
+
+mul32 :: Int32 -> Int32 -> Int32
+mul32 = within
+
+mul64 :: Int64 -> Int64 -> Int64
+mul64 = within
+
+within :: (Integral a, Bounded a) => a -> a -> a
+within a b =
+  let p = toInteger a * toInteger b
+      r = fromInteger p `asTypeOf` a
+  in if toInteger r == p && r /= minBound then r else error "overflow"
+
+instance Eq Text where
+  a == b = lengthBytes a == lengthBytes b && utf8Bytes a == utf8Bytes b
+
+instance Ord Text where
+  compare a b = compare (utf8Bytes a) (utf8Bytes b)
+
+instance Show Text where
+  showsPrec d t = showsPrec d (unpacked t)
+
+instance Read Text where
+  readsPrec d s = [(pack x, rest) | (x, rest) <- readsPrec d s]
+
+instance Semigroup Text where
+  a <> b = concatTexts [a, b]
+  stimes n t
+    | n < 0 = error "Data.Text.stimes: given number is negative!"
+    | toInteger n > toInteger (maxBound :: Int) =
+        error "Data.Text.stimes: given number does not fit into an Int!"
+    | otherwise = concatTexts (replicate (fromIntegral n) t)
+
+instance Monoid Text where
+  mempty = empty
+  mconcat = concatTexts
+
+instance IsString Text where
+  fromString s = pack s
+
+instance IsList Text where
+  type Item Text = Char
+  fromList = pack
+  toList = unpacked
+
+unpacked :: Text -> String
+unpacked t = unpackOnto t ""

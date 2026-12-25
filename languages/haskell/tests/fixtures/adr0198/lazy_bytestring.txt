@@ -1,0 +1,41 @@
+("hello, world",["hel","lo, w","orld"],12)
+([32,64,128,256,512,1024,2048,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,2096],[2080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080],[32,64,128,256,512,1024,2048,4080,4080,4080,4080,4080,4080,4080,4080,3296])
+([100000],[3,2],[3,5,4,3,5,4])
+([1,3,5,4],[4,5,4],[3,5,4,1])
+([3,5,4],[4,5,3],[5,10,8])
+([32,64,128,256,512,1024,2048,4096,8192,16384,7265],[32,64,128,256,512,1024,2048,4096,8192,16384,32768,4496],[4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,4080,640])
+(("o, world",("hell","o, world"),"world"),"hello, ")
+(("hello, ","world","orld"),"hello, w")
+((("hello, ","world"),("hell","o, world"),("hello, w","orld")),("hello, worl","d"))
+((["he","","o, wor","d"],["hell",", w","rld"],["aa","bbb"]),["h","ello",","," world"])
+(["","a","ab"],["hello, world","ello, world","llo, world","lo, world","o, world",", world"," world","world","orld","rld","ld","d",""],"hello, world, x")
+((Just "o, world",Just "hello, w",True),True)
+((111,Nothing,Just 4),Just 8)
+(([2,3,10],Just 7,Just 9),3)
+(([(97,99),(98,100)],[196,198],"bdc"),["ad","b","c"])
+(27518284,[104,101,108,108,111,44,32,119,111,114,108,100])
+((119,32,119),32)
+((Just (104,"ello, world"),Just ("hello, worl",100),104),100)
+(("ello, world","hello, worl",True),"owor")
+((("owor","hell, ld"),Just 111,False),True)
+((12,"hello, world"),(12,"hello, world"))
+("!abc","ccc!","hheelllloo,,  wwoorrlldd")
+((True,GT,"hello, worldhello, world"),"hello, worlda")
+(GT,True,"hello, world")
+Data.ByteString.Lazy.head: empty ByteString
+Data.ByteString.Lazy.last: empty ByteString
+Data.ByteString.Lazy.tail: empty ByteString
+Data.ByteString.Lazy.maximum: empty ByteString
+Data.ByteString.Lazy.index: index too large: 38
+Data.ByteString.Lazy.index: negative index: -1
+Data.ByteString.Lazy.cycle: empty ByteString
+((["a","bc","","d"],["a","b","c"],"a\nb\n"),"a b")
+(Just (-12,"x"),Just (123456789012345678901," "),Nothing)
+([('a','c'),('b','d')],Just 7,("hello, ","world"))
+([97,98,97],12)
+(("ABCB",4,[66,67,68,67]),("ABCB","abc"))
+(("BCBA","AB","CB"),(["A","C",""],Just 1))
+((("AB","CB"),"BCB",Just (65,"BCB")),(Just ("ABC",66),66))
+(("ABCB-ABCB",LT,"ABCBABCB"),True)
+Data.ByteString.Short.head: empty ShortByteString
+Data.ByteString.Short.index: error in array index: 9 not in range [0..4]

@@ -1,41 +1,121 @@
 {-# LANGUAGE CPP #-}
--- Strict ByteStrings with Char8 (ISO-8859-1) operations (ADR 0135).
+-- Strict byte strings as characters from 0 to 255 (ADR 0135, ADR 0198). After
+-- Data.ByteString.Char8 of bytestring 0.12.2.0 (see NOTICE).
 module Data.ByteString.Char8
   ( ByteString
-  , empty
-  , null
-  , length
-  , pack
-  , unpack
-  , copy
-  , singleton
-  , cons
-  , snoc
-  , head
-  , tail
-  , take
-  , drop
-  , lines
-  , unlines
-  , words
-  , filter
-  , break
-  , span
-  , split
+  , StrictByteString
+  , (!?)
   , all
   , any
-  , map
-  , elem
-  , notElem
-  , stripPrefix
+  , append
+  , break
+  , breakEnd
   , breakSubstring
+  , concat
+  , concatMap
+  , cons
+  , copy
+  , count
+  , drop
+  , dropEnd
+  , dropSpace
+  , dropWhile
+  , dropWhileEnd
+  , elem
+  , elemIndex
+  , elemIndexEnd
+  , elemIndices
+  , empty
+  , filter
+  , find
+  , findIndex
+  , findIndexEnd
+  , findIndices
+  , foldl
+  , foldl'
+  , foldl1
+  , foldl1'
+  , foldr
+  , foldr'
+  , foldr1
+  , foldr1'
   , fromStrict
+  , group
+  , groupBy
   , hGetSome
   , hPut
+  , head
+  , index
+  , indexMaybe
+  , init
+  , inits
+  , intercalate
+  , intersperse
+  , isInfixOf
   , isPrefixOf
+  , isSuffixOf
+  , last
+  , length
+  , lines
+  , map
+  , mapAccumL
+  , mapAccumR
+  , maximum
+  , minimum
+  , notElem
+  , null
+  , pack
+  , packZipWith
+  , partition
   , readFile
+  , readInt
+  , readInt16
+  , readInt32
+  , readInt64
+  , readInt8
+  , readInteger
+  , readNatural
+  , readWord
+  , readWord16
+  , readWord32
+  , readWord64
+  , readWord8
+  , replicate
+  , reverse
+  , scanl
+  , scanl1
+  , scanr
+  , scanr1
+  , singleton
+  , snoc
+  , sort
+  , span
+  , spanEnd
+  , split
   , splitAt
+  , splitWith
+  , strip
+  , stripPrefix
+  , stripSuffix
+  , tail
+  , tails
+  , take
+  , takeEnd
+  , takeWhile
+  , takeWhileEnd
   , toStrict
+  , transpose
+  , uncons
+  , unfoldr
+  , unfoldrN
+  , unlines
+  , unpack
+  , unsnoc
+  , unwords
+  , unzip
+  , words
+  , zip
+  , zipWith
 #ifdef MIMOID_FFI
   , packCString
   , packCStringLen
@@ -44,136 +124,305 @@ module Data.ByteString.Char8
 #endif
   ) where
 
-import Data.ByteString.Lazy (fromStrict, toStrict)
-import Prelude hiding (splitAt, null, length, head, tail, take, drop, lines, unlines, words, filter, break, span, all, any, map, elem, notElem)
+import Prelude hiding
+  ( reverse, head, tail, last, init, map, concat, any, take, drop, splitAt, takeWhile
+  , dropWhile, span, break, filter, all, concatMap, scanl, scanl1, scanr, scanr1, readFile
+  , replicate, zip, zipWith, unzip, notElem, elem, foldl, foldl', foldl1, foldr, foldr1
+  , length, null, maximum, minimum, lines, unlines, words, unwords
+  )
 import qualified Prelude as P
-import Data.Bits ((.&.))
-import Data.ByteString (ByteString, breakSubstring, copy, hGetSome, hPut, isPrefixOf, readFile, splitAt, tail)
-import qualified Data.ByteString as BS
+import Data.ByteString
+  ( ByteString, StrictByteString, append, breakSubstring, concat, copy, drop, dropEnd
+  , empty, group, init, inits, intercalate, isInfixOf, isPrefixOf, isSuffixOf, length
+  , null, reverse, sort, splitAt, stripPrefix, stripSuffix, tail, tails, take, takeEnd
+  , transpose, hGetSome, hPut, readFile, fromStrict, toStrict
+  )
+import qualified Data.ByteString as B
 #ifdef MIMOID_FFI
 import Data.ByteString.CString (packCString, packCStringLen, useAsCString, useAsCStringLen)
 #endif
-import Data.ByteString.Internal (ByteString (..), Bytes, copySlice, createSlice, empty, fromBytes, pokeBytes, slice, toBytes, unsafeIndex)
-import qualified Data.ByteString.Internal as BSI
-import Data.Char (isSpace, ord)
+import Data.ByteString.Internal
+  ( c2w
+  , isSpaceWord8
+  , packChars
+  , readBounded
+  , readDigits
+  , unpackChars
+  , w2c
+  )
+import Data.Char (isSpace)
+import Data.Int (Int16, Int32, Int64, Int8)
+import Data.Word (Word16, Word32, Word64, Word8)
+import Numeric.Natural (Natural)
 
-prim'bytesGet :: Bytes -> Int -> Int
+infixl 9 !?
+
+singleton :: Char -> ByteString
+singleton = B.singleton . c2w
+
+pack :: String -> ByteString
+pack = packChars
+
+unpack :: ByteString -> [Char]
+unpack = unpackChars
 
 infixr 5 `cons`
 infixl 5 `snoc`
 
-null :: ByteString -> Bool
-null b = BSI.length b <= 0
-
-length :: ByteString -> Int
-length = BSI.length
-
-pack :: String -> ByteString
-pack s = fromBytes (P.map ord s)
-
-unpack :: ByteString -> String
-unpack b = P.map prim'chr (toBytes b)
-
-singleton :: Char -> ByteString
-singleton c = pack [c]
-
 cons :: Char -> ByteString -> ByteString
-cons c b =
-  let n = BSI.length b
-      w = ord c .&. 255
-  in createSlice (n + 1) (\d -> pokeBytes d 0 w >> copySlice d 1 b)
+cons = B.cons . c2w
 
 snoc :: ByteString -> Char -> ByteString
-snoc b c =
-  let n = BSI.length b
-      w = ord c .&. 255
-  in createSlice (n + 1) (\d -> copySlice d 0 b >> pokeBytes d n w)
+snoc p = B.snoc p . c2w
+
+uncons :: ByteString -> Maybe (Char, ByteString)
+uncons bs = case B.uncons bs of
+                  Nothing -> Nothing
+                  Just (w, bs') -> Just (w2c w, bs')
+
+unsnoc :: ByteString -> Maybe (ByteString, Char)
+unsnoc bs = case B.unsnoc bs of
+                  Nothing -> Nothing
+                  Just (bs', w) -> Just (bs', w2c w)
 
 head :: ByteString -> Char
-head b =
-  if null b
-    then error "Data.ByteString.Char8.head: empty ByteString"
-    else prim'chr (unsafeIndex b 0)
+head = w2c . B.head
 
-take :: Int -> ByteString -> ByteString
-take = BS.take
-
-drop :: Int -> ByteString -> ByteString
-drop = BS.drop
-
-lines :: ByteString -> [ByteString]
-lines b
-  | null b = []
-  | otherwise =
-      let (l, rest) = break (== '\n') b
-      in if null rest
-           then [l]
-           else l : lines (drop 1 rest)
-
-unlines :: [ByteString] -> ByteString
-unlines [] = empty
-unlines (x:xs) = fromBytes (toBytes x ++ [10] ++ toBytes (unlines xs))
-
-words :: ByteString -> [ByteString]
-words b = case dropWhileBytes isSpace b of
-  rest | null rest -> []
-       | otherwise ->
-           let (w, rest') = break isSpace rest
-           in w : words rest'
-
-dropWhileBytes :: (Char -> Bool) -> ByteString -> ByteString
-dropWhileBytes p b@(BytesSlice bytes o n) = go 0
-  where
-    go i
-      | i >= n = empty
-      | p (prim'chr (prim'bytesGet bytes (o + i))) = go (i + 1)
-      | otherwise = slice i (n - i) b
-
-filter :: (Char -> Bool) -> ByteString -> ByteString
-filter p b = fromBytes (P.filter (\w -> p (prim'chr w)) (toBytes b))
-
-break :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
-break p b@(BytesSlice bytes o n) = go 0
-  where
-    go i
-      | i >= n = (b, empty)
-      | p (prim'chr (prim'bytesGet bytes (o + i))) = (slice 0 i b, slice i (n - i) b)
-      | otherwise = go (i + 1)
-
-span :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
-span p = break (not . p)
-
-split :: Char -> ByteString -> [ByteString]
-split c b
-  | null b = []
-  | otherwise = splitLoop b
-  where
-    splitLoop cur =
-      let (h, t) = break (== c) cur
-      in if null t
-           then [h]
-           else h : splitLoop (drop 1 t)
-
-all :: (Char -> Bool) -> ByteString -> Bool
-all p (BytesSlice bytes o n) = go o
-  where
-    end = o + n
-    go i = i >= end || (p (prim'chr (prim'bytesGet bytes i)) && go (i + 1))
-
-any :: (Char -> Bool) -> ByteString -> Bool
-any p (BytesSlice bytes o n) = go o
-  where
-    end = o + n
-    go i = i < end && (p (prim'chr (prim'bytesGet bytes i)) || go (i + 1))
+last :: ByteString -> Char
+last = w2c . B.last
 
 map :: (Char -> Char) -> ByteString -> ByteString
-map f b = pack (P.map f (unpack b))
+map f = B.map (c2w . f . w2c)
+
+intersperse :: Char -> ByteString -> ByteString
+intersperse = B.intersperse . c2w
+
+foldl :: (a -> Char -> a) -> a -> ByteString -> a
+foldl f = B.foldl (\a c -> f a (w2c c))
+
+foldl' :: (a -> Char -> a) -> a -> ByteString -> a
+foldl' f = B.foldl' (\a c -> f a (w2c c))
+
+foldr :: (Char -> a -> a) -> a -> ByteString -> a
+foldr f = B.foldr (f . w2c)
+
+foldr' :: (Char -> a -> a) -> a -> ByteString -> a
+foldr' f = B.foldr' (f . w2c)
+
+foldl1 :: (Char -> Char -> Char) -> ByteString -> Char
+foldl1 f ps = w2c (B.foldl1 (\x y -> c2w (f (w2c x) (w2c y))) ps)
+
+foldl1' :: (Char -> Char -> Char) -> ByteString -> Char
+foldl1' f ps = w2c (B.foldl1' (\x y -> c2w (f (w2c x) (w2c y))) ps)
+
+foldr1 :: (Char -> Char -> Char) -> ByteString -> Char
+foldr1 f ps = w2c (B.foldr1 (\x y -> c2w (f (w2c x) (w2c y))) ps)
+
+foldr1' :: (Char -> Char -> Char) -> ByteString -> Char
+foldr1' f ps = w2c (B.foldr1' (\x y -> c2w (f (w2c x) (w2c y))) ps)
+
+concatMap :: (Char -> ByteString) -> ByteString -> ByteString
+concatMap f = B.concatMap (f . w2c)
+
+any :: (Char -> Bool) -> ByteString -> Bool
+any f = B.any (f . w2c)
+
+all :: (Char -> Bool) -> ByteString -> Bool
+all f = B.all (f . w2c)
+
+maximum :: ByteString -> Char
+maximum = w2c . B.maximum
+
+minimum :: ByteString -> Char
+minimum = w2c . B.minimum
+
+mapAccumL :: (acc -> Char -> (acc, Char)) -> acc -> ByteString -> (acc, ByteString)
+mapAccumL f = B.mapAccumL (\acc w -> case f acc (w2c w) of (acc', c) -> (acc', c2w c))
+
+mapAccumR :: (acc -> Char -> (acc, Char)) -> acc -> ByteString -> (acc, ByteString)
+mapAccumR f = B.mapAccumR (\acc w -> case f acc (w2c w) of (acc', c) -> (acc', c2w c))
+
+scanl :: (Char -> Char -> Char) -> Char -> ByteString -> ByteString
+scanl f z = B.scanl (\a b -> c2w (f (w2c a) (w2c b))) (c2w z)
+
+scanl1 :: (Char -> Char -> Char) -> ByteString -> ByteString
+scanl1 f = B.scanl1 (\a b -> c2w (f (w2c a) (w2c b)))
+
+scanr :: (Char -> Char -> Char) -> Char -> ByteString -> ByteString
+scanr f z = B.scanr (\a b -> c2w (f (w2c a) (w2c b))) (c2w z)
+
+scanr1 :: (Char -> Char -> Char) -> ByteString -> ByteString
+scanr1 f = B.scanr1 (\a b -> c2w (f (w2c a) (w2c b)))
+
+replicate :: Int -> Char -> ByteString
+replicate n = B.replicate n . c2w
+
+unfoldr :: (a -> Maybe (Char, a)) -> a -> ByteString
+unfoldr f = B.unfoldr (fmap k . f)
+    where k (i, j) = (c2w i, j)
+
+unfoldrN :: Int -> (a -> Maybe (Char, a)) -> a -> (ByteString, Maybe a)
+unfoldrN n f = B.unfoldrN n ((k `fmap`) . f)
+    where k (i,j) = (c2w i, j)
+
+takeWhile :: (Char -> Bool) -> ByteString -> ByteString
+takeWhile f = B.takeWhile (f . w2c)
+
+takeWhileEnd :: (Char -> Bool) -> ByteString -> ByteString
+takeWhileEnd f = B.takeWhileEnd (f . w2c)
+
+dropWhile :: (Char -> Bool) -> ByteString -> ByteString
+dropWhile f = B.dropWhile (f . w2c)
+
+dropWhileEnd :: (Char -> Bool) -> ByteString -> ByteString
+dropWhileEnd f = B.dropWhileEnd (f . w2c)
+
+break :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
+break f = B.break (f . w2c)
+
+span :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
+span f = B.span (f . w2c)
+
+spanEnd :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
+spanEnd f = B.spanEnd (f . w2c)
+
+breakEnd :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
+breakEnd f = B.breakEnd (f . w2c)
+
+split :: Char -> ByteString -> [ByteString]
+split = B.split . c2w
+
+splitWith :: (Char -> Bool) -> ByteString -> [ByteString]
+splitWith f = B.splitWith (f . w2c)
+
+groupBy :: (Char -> Char -> Bool) -> ByteString -> [ByteString]
+groupBy k = B.groupBy (\a b -> k (w2c a) (w2c b))
+
+index :: ByteString -> Int -> Char
+index = (w2c .) . B.index
+
+indexMaybe :: ByteString -> Int -> Maybe Char
+indexMaybe = (fmap w2c .) . B.indexMaybe
+
+(!?) :: ByteString -> Int -> Maybe Char
+(!?) = indexMaybe
+
+elemIndex :: Char -> ByteString -> Maybe Int
+elemIndex = B.elemIndex . c2w
+
+elemIndexEnd :: Char -> ByteString -> Maybe Int
+elemIndexEnd = B.elemIndexEnd . c2w
+
+elemIndices :: Char -> ByteString -> [Int]
+elemIndices = B.elemIndices . c2w
+
+findIndex :: (Char -> Bool) -> ByteString -> Maybe Int
+findIndex f = B.findIndex (f . w2c)
+
+findIndexEnd :: (Char -> Bool) -> ByteString -> Maybe Int
+findIndexEnd f = B.findIndexEnd (f . w2c)
+
+findIndices :: (Char -> Bool) -> ByteString -> [Int]
+findIndices f = B.findIndices (f . w2c)
+
+count :: Char -> ByteString -> Int
+count c = B.count (c2w c)
 
 elem :: Char -> ByteString -> Bool
-elem c = any (== c)
+elem    c = B.elem (c2w c)
 
 notElem :: Char -> ByteString -> Bool
-notElem c = all (/= c)
+notElem c = B.notElem (c2w c)
 
-stripPrefix :: ByteString -> ByteString -> Maybe ByteString
-stripPrefix = BS.stripPrefix
+filter :: (Char -> Bool) -> ByteString -> ByteString
+filter f = B.filter (f . w2c)
+
+partition :: (Char -> Bool) -> ByteString -> (ByteString, ByteString)
+partition f = B.partition (f . w2c)
+
+find :: (Char -> Bool) -> ByteString -> Maybe Char
+find f ps = w2c `fmap` B.find (f . w2c) ps
+
+zip :: ByteString -> ByteString -> [(Char,Char)]
+zip ps qs = case uncons ps of
+  Nothing         -> []
+  Just (psH, psT) -> case uncons qs of
+    Nothing         -> []
+    Just (qsH, qsT) -> (psH, qsH) : zip psT qsT
+
+zipWith :: (Char -> Char -> a) -> ByteString -> ByteString -> [a]
+zipWith f = B.zipWith ((. w2c) . f . w2c)
+
+packZipWith :: (Char -> Char -> Char) -> ByteString -> ByteString -> ByteString
+packZipWith f = B.packZipWith f'
+    where
+        f' c1 c2 = c2w $ f (w2c c1) (w2c c2)
+
+unzip :: [(Char,Char)] -> (ByteString,ByteString)
+unzip ls = (pack (P.map fst ls), pack (P.map snd ls))
+
+dropSpace :: ByteString -> ByteString
+dropSpace = dropWhile isSpace
+
+strip :: ByteString -> ByteString
+strip = dropWhile isSpace . dropWhileEnd isSpace
+
+lines :: ByteString -> [ByteString]
+lines ps
+    | null ps = []
+    | otherwise = case search ps of
+             Nothing -> [ps]
+             Just n  -> take n ps : lines (drop (n+1) ps)
+    where search = elemIndex '\n'
+
+unlines :: [ByteString] -> ByteString
+unlines bs = concat [part | b <- bs, part <- [b, newline]]
+  where
+    newline = singleton '\n'
+
+words :: ByteString -> [ByteString]
+words = P.filter (not . B.null) . B.splitWith isSpaceWord8
+
+unwords :: [ByteString] -> ByteString
+unwords = intercalate (singleton ' ')
+
+readInt :: ByteString -> Maybe (Int, ByteString)
+readInt = readBounded B.uncons
+
+readInt64 :: ByteString -> Maybe (Int64, ByteString)
+readInt64 = readBounded B.uncons
+
+readInt32 :: ByteString -> Maybe (Int32, ByteString)
+readInt32 = readBounded B.uncons
+
+readInt16 :: ByteString -> Maybe (Int16, ByteString)
+readInt16 = readBounded B.uncons
+
+readInt8 :: ByteString -> Maybe (Int8, ByteString)
+readInt8 = readBounded B.uncons
+
+readWord :: ByteString -> Maybe (Word, ByteString)
+readWord = readBounded B.uncons
+
+readWord64 :: ByteString -> Maybe (Word64, ByteString)
+readWord64 = readBounded B.uncons
+
+readWord32 :: ByteString -> Maybe (Word32, ByteString)
+readWord32 = readBounded B.uncons
+
+readWord16 :: ByteString -> Maybe (Word16, ByteString)
+readWord16 = readBounded B.uncons
+
+readWord8 :: ByteString -> Maybe (Word8, ByteString)
+readWord8 = readBounded B.uncons
+
+readInteger :: ByteString -> Maybe (Integer, ByteString)
+readInteger b = case B.uncons b of
+  Just (45, rest) -> onFirst negate (readDigits B.uncons rest)
+  Just (43, rest) -> readDigits B.uncons rest
+  _ -> readDigits B.uncons b
+  where
+    onFirst f = fmap (\(n, rest) -> (f n, rest))
+
+readNatural :: ByteString -> Maybe (Natural, ByteString)
+readNatural b = fmap (\(n, rest) -> (fromInteger n, rest)) (readDigits B.uncons b)

@@ -8,7 +8,13 @@ module Data.ByteString.Unsafe
   , unsafeTail
   , unsafeTake
   , unsafeDrop
+  , unsafeLast
+  , unsafeInit
+  , unsafePackAddressLen
+  , unsafePackCStringFinalizer
+  , unsafeFinalize
 #ifdef MIMOID_FFI
+  , unsafePackMallocCString
   , unsafeUseAsCString
   , unsafePackCString
 #endif
@@ -51,6 +57,12 @@ unsafeIndex bs i = prim'narrowWord8 (BSI.unsafeIndex bs i)
 unsafeHead :: BSI.ByteString -> Word8
 unsafeHead bs = unsafeIndex bs 0
 
+unsafeLast :: BSI.ByteString -> Word8
+unsafeLast bs = unsafeIndex bs (BSI.length bs - 1)
+
+unsafeInit :: BSI.ByteString -> BSI.ByteString
+unsafeInit bs = unsafeTake (BSI.length bs - 1) bs
+
 unsafeTail :: BSI.ByteString -> BSI.ByteString
 unsafeTail bs = unsafeDrop 1 bs
 
@@ -60,6 +72,18 @@ unsafeTake n bs = BS.take n bs
 unsafeDrop :: Int -> BSI.ByteString -> BSI.ByteString
 unsafeDrop n bs = BS.drop n bs
 
+unsafePackAddressLen :: Int -> Addr# -> IO BSI.ByteString
+unsafePackAddressLen n a = unsafePackCStringLen (Ptr a, n)
+
+-- The bytes are copied, so nothing uses the memory after this.
+unsafePackCStringFinalizer :: Ptr Word8 -> Int -> IO () -> IO BSI.ByteString
+unsafePackCStringFinalizer p n finalizer =
+  unsafePackCStringLen (castPtr p, n) >>= \b -> finalizer >> pure b
+
+-- The garbage collector has the bytes.
+unsafeFinalize :: BSI.ByteString -> IO ()
+unsafeFinalize _ = pure ()
+
 #ifdef MIMOID_FFI
 -- C memory is copied: a ByteString is always a byte array of Haskell (ADR 0184).
 unsafePackCStringLen :: CStringLen -> IO BSI.ByteString
@@ -67,6 +91,9 @@ unsafePackCStringLen = packCStringLen
 
 unsafePackCString :: CString -> IO BSI.ByteString
 unsafePackCString = packCString
+
+unsafePackMallocCString :: CString -> IO BSI.ByteString
+unsafePackMallocCString p = packCString p >>= \b -> free p >> pure b
 
 unsafePackMallocCStringLen :: CStringLen -> IO BSI.ByteString
 unsafePackMallocCStringLen (p, n) = do
