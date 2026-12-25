@@ -84,7 +84,7 @@ package scala.collection.immutable {
 
   object List {
     def empty[A]: List[A] = Nil
-    def fill[A](n: Int)(elem: A): List[A] =
+    def fill[A](n: Int)(elem: => A): List[A] =
       if n <= 0 then Nil else elem :: fill(n - 1)(elem)
   }
 

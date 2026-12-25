@@ -22,7 +22,7 @@ package scala {
       case Some(x) => x
       case None => throw new NoSuchElementException("None.get")
     }
-    def getOrElse[B >: A](default: B): B = opt match {
+    def getOrElse[B >: A](default: => B): B = opt match {
       case Some(x) => x
       case None => default
     }
@@ -38,7 +38,7 @@ package scala {
       case Some(x) => if p(x) then Some(x) else None
       case None => None
     }
-    def fold[B](ifEmpty: B)(f: A => B): B = opt match {
+    def fold[B](ifEmpty: => B)(f: A => B): B = opt match {
       case Some(x) => f(x)
       case None => ifEmpty
     }

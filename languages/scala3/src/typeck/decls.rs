@@ -2,16 +2,25 @@
 
 use super::infer::{Frame, Infer, Local};
 use super::{extract_type_params_and_bounds, parse_scala_type, parse_type_text};
-use crate::classes::{ClassKind, parent_constr_apps};
+use crate::classes::{BY_NAME, ClassKind, parent_constr_apps};
 use crate::lower::{
-    class_ctor, enum_cases, extension_methods_of, has_kw, node_id_text, packaging_block,
-    patdef_bound_names, template_self_alias, template_stats, template_stats_from_body_container,
+    class_ctor, enum_cases, extension_methods_of, has_kw, is_by_name, node_id_text,
+    packaging_block, patdef_bound_names, template_self_alias, template_stats,
+    template_stats_from_body_container,
 };
 use mimoid_lang_common::ir::ctor_hash;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The type of the values of a parameter of the type `ty`, and whether it is given by name.
+pub(super) fn by_name(ty: Ty) -> (Ty, bool) {
+    match ty {
+        Ty::App(head, value) if head.head_con() == Some(BY_NAME) => (*value, true),
+        ty => (ty, false),
+    }
+}
 
 /// The type of a definition: a function of its parameter lists, or a value without lists.
 #[derive(Debug, Clone, Default)]
@@ -42,6 +51,12 @@ impl Sig {
             ret: Some(ret),
             ..Self::default()
         }
+    }
+
+    /// Whether a parameter takes its argument by name.
+    pub fn has_by_name(&self) -> bool {
+        let mut params = self.lists.iter().flatten();
+        params.any(|t| by_name(t.clone()).1)
     }
 }
 
@@ -116,6 +131,8 @@ pub(super) struct Decls {
     /// The classes by symbol, and the objects by [`object_type`].
     pub classes: BTreeMap<String, Class>,
     pub extensions: Vec<Extension>,
+    /// The names of the functions with a parameter that takes its argument by name.
+    pub by_name: BTreeSet<String>,
     /// The types of the bodies whose definitions do not write them.
     pub results: BTreeMap<String, Ty>,
 }
@@ -226,6 +243,9 @@ impl Infer {
     }
 
     fn declare(&mut self, owner: Option<&str>, name: String, sig: Sig) {
+        if sig.has_by_name() {
+            self.decls.by_name.insert(name.clone());
+        }
         match owner {
             Some(class) => {
                 if let Some(class) = self.decls.classes.get_mut(class) {
@@ -246,7 +266,8 @@ impl Infer {
         }
     }
 
-    /// The name and the type of a `Param`.
+    /// The name and the type of a `Param`, whose type has [`BY_NAME`] around it if its argument is
+    /// given by name.
     fn param(&self, param: &CstNode) -> (String, Ty) {
         let name = param.child_rule("Id").map(node_id_text).unwrap_or_default();
         let ty = param.child_rule("ParamType").map_or(Ty::Undetermined, |t| {
@@ -257,6 +278,12 @@ impl Infer {
                 self.parse(t)
             }
         });
+        let is_named = param.child_rule("ParamType").is_some_and(is_by_name);
+        let ty = if is_named {
+            Ty::app(Ty::con(BY_NAME), ty)
+        } else {
+            ty
+        };
         (name, ty)
     }
 
@@ -318,7 +345,7 @@ impl Infer {
         let Some(body) = def.body else {
             return;
         };
-        let locals = def.params.into_iter().map(|(n, t)| (n, Local::Value(t)));
+        let locals = (def.params.into_iter()).map(|(n, t)| (n, Local::Value(by_name(t).0)));
         self.frames.push(Frame::Locals(locals.collect()));
         let outer = std::mem::replace(&mut self.result, def.sig.ret.clone());
         let ty = self.body(body, def.sig.ret.as_ref());
@@ -392,8 +419,12 @@ impl Infer {
             let mut class = Class::new(kind, params, self.parents(node));
             let own = class.own_type(&symbol);
             class.ctor = constructor(&class.params, &lists, own.clone());
+            if class.ctor.has_by_name() {
+                self.decls.by_name.insert(name.clone());
+            }
             for (field, ty) in lists.iter().flatten() {
-                class.add(field.clone(), Sig::value(String::new(), Some(ty.clone())));
+                let ty = by_name(ty.clone()).0;
+                class.add(field.clone(), Sig::value(String::new(), Some(ty)));
             }
             if kind == ClassKind::CaseClass {
                 self.decls.defs.insert(symbol.clone(), class.ctor.clone());
@@ -528,6 +559,9 @@ impl Infer {
                 let mut def = self.head(dd, self.local_key(dd));
                 if self.collecting {
                     def.sig.tparams.splice(0..0, tparams.iter().cloned());
+                    if def.sig.has_by_name() {
+                        self.decls.by_name.insert(name.clone());
+                    }
                     self.decls.extensions.push(Extension {
                         name,
                         receiver: ty.clone(),
