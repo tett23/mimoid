@@ -1,6 +1,6 @@
 # ADR 0157: 深いサンク強制連鎖と標準ライブラリ文字列連結のスタック消費削減
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

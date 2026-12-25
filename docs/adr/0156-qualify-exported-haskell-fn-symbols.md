@@ -1,6 +1,6 @@
 # ADR 0156: 公開 Haskell トップレベル関数シンボルのモジュール修飾と `apply_exports` の解決整合
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
