@@ -244,6 +244,12 @@ impl<'a> Infer<'a> {
             .or_else(|| self.known.type_def(path))
     }
 
+    /// The type `path` of this input or of another one, but not of the library.
+    fn input_type(&self, path: &str) -> Option<&TypeDef> {
+        let types = [&self.file.types, &self.known.inputs.types];
+        types.into_iter().find_map(|t| t.get(path))
+    }
+
     fn local(&self, name: &str) -> Option<&Scheme> {
         self.locals
             .iter()
