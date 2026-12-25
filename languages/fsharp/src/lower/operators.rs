@@ -240,7 +240,13 @@ impl LowerCtx {
                     return Ok(e);
                 }
                 let known = [&l, &r].into_iter().filter_map(|e| e.ty.as_ref());
-                let undecided = known.into_iter().find(|ty| self.has_two_equalities(ty));
+                let undecided = known.into_iter().find(|ty| {
+                    if matches!(op, "=" | "<>" | "!=") {
+                        self.has_two_equalities(ty)
+                    } else {
+                        self.has_no_order(ty)
+                    }
+                });
                 if let Some(ty) = undecided {
                     return Err(unsupported(op, ty));
                 }

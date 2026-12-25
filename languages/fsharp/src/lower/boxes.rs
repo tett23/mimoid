@@ -774,7 +774,7 @@ impl LowerCtx {
         Some(TypedExpr::scalar(app(cast, vec![x])).of_type(ty))
     }
 
-    /// The function `box` or `unbox` of the library at the start of `atomic`, and the number of
+    /// The function `box`, `unbox` or `seq` of the library at the start of `atomic`, and the number of
     /// postfixes that its name takes.
     pub(super) fn object_function_at(
         &mut self,
@@ -786,7 +786,7 @@ impl LowerCtx {
         let (Some(core), Some(name)) = (core, name) else {
             return Ok(None);
         };
-        let is_library = ["box", "unbox"].contains(&name.as_str())
+        let is_library = ["box", "unbox", "seq"].contains(&name.as_str())
             && !env.contains_key(&name)
             && !self.is_untyped()
             && self.resolve_name(std::slice::from_ref(&name)).is_some()
@@ -797,6 +797,10 @@ impl LowerCtx {
         let table = self.env.inference.tables.get(self.input_index);
         let ty = table.and_then(|t| t.get(place_of(core))).cloned();
         let ty = ty.unwrap_or(Ty::Undetermined);
+        // `seq` is the builder of `seq { ... }` too.
+        if name == "seq" && !matches!(ty, Ty::Pi { .. }) {
+            return Ok(None);
+        }
         let why = format!("unsupported `{name}` for the type `{ty}`");
         let f = self.object_primitive(&name, core, &ty);
         f.map(|f| Some((f, 0))).ok_or_else(|| error_at(core, &why))
@@ -815,7 +819,7 @@ impl LowerCtx {
         ty.cloned().unwrap_or(Ty::Undetermined)
     }
 
-    /// The function `box` or `unbox` at `node` for the type that the inference gives it there.
+    /// The function `box`, `unbox` or `seq` at `node` for the type that the inference gives it there.
     pub(super) fn object_primitive(
         &mut self,
         name: &str,
@@ -827,7 +831,9 @@ impl LowerCtx {
             _ => (Ty::Undetermined, Ty::Undetermined),
         };
         let x = self.fresh.fresh("_x");
-        let e = if name == "box" {
+        let e = if name == "seq" {
+            TypedExpr::scalar(var(&x)).of_type(&result)
+        } else if name == "box" {
             self.as_object(&param, var(&x))
         } else if is_object(&result) {
             TypedExpr::scalar(var(&x)).of_type(&result)

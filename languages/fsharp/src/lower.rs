@@ -349,7 +349,11 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
 fn may_make_sequences(cst: &CstNode) -> bool {
     let tokens = cst.collect_tokens();
     let has = |text: &str| tokens.iter().any(|(_, t)| t.contains(text));
-    let names_one = |t: &str| ["seq", "Seq"].iter().any(|w| contains_ident(t, w));
+    let names_one = |t: &str| {
+        ["seq", "Seq", "IEnumerable"]
+            .iter()
+            .any(|w| contains_ident(t, w))
+    };
     tokens.iter().any(|(_, t)| names_one(t)) || has("..") && has("{")
 }
 
@@ -1336,7 +1340,7 @@ impl LowerCtx {
         ctors.register_fixed("_Declared", TAG_DECLARED, 3);
         ctors.register_fixed("_Derived", TAG_DERIVED, 2);
         ctors.register_fixed("_Disposable", TAG_DISPOSABLE, 1);
-        ctors.register_fixed("_Seq", TAG_SEQ, 1);
+        ctors.register_fixed("_Seq", TAG_SEQ, 2);
 
         Self {
             ctors: Rc::new(RefCell::new(ctors)),
@@ -3380,6 +3384,7 @@ impl LowerCtx {
                     let ty = x.ty.clone().unwrap_or_else(|| self.type_before(node, part));
                     Some(self.as_object(&ty, x.expr))
                 }
+                ("AppType", Some(x), _) => Some(self.sequence_cast(x, node, part)),
                 (_, x, _) => x,
             };
         }
