@@ -237,11 +237,17 @@ impl LowerCtx {
         match op {
             "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
                 let known = [&l, &r].into_iter().filter_map(|e| e.ty.as_ref());
-                let exception = known.into_iter().find(|ty| self.holds_exception(ty));
-                match exception.map(|ty| unsupported(op, ty)) {
-                    Some(why) => Err(why),
-                    None => Ok(self.combine_fs_compare(l, op, r)),
+                let undecided = known.into_iter().find(|ty| self.has_two_equalities(ty));
+                if let Some(ty) = undecided {
+                    return Err(unsupported(op, ty));
                 }
+                let is_unknown = [&l, &r].iter().all(|e| e.ty.is_none() && !e.is_string);
+                let [l, r] = if is_unknown && !self.is_stdlib_unit {
+                    [l, r].map(|e| self.without_sequence(e))
+                } else {
+                    [l, r]
+                };
+                Ok(self.combine_fs_compare(l, op, r))
             }
             "|>" | "<|" | ">>" | "<<" => Ok(self.combine_fs_compare(l, op, r)),
             "+" | "-" | "*" | "/" | "%" => {

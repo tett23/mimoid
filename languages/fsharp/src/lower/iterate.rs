@@ -1,18 +1,26 @@
-//! The ranges `first .. step .. last`, and the values that a loop goes through (ADR 0317).
+//! The ranges `first .. step .. last` (ADR 0317), and the values that a loop goes through: a
+//! collection has the kind that its header tells, and a sequence that is computed as it is read
+//! is `_Seq` with the function that begins to read it (ADR 0319).
 
 use super::exceptions::{ARGUMENT, raise};
 use super::operators::{undetermined, unsupported};
-use super::{LowerCtx, TAG_CONS, TAG_NIL, TypedExpr, case_expr, error_at};
-use crate::typeck::{CHAR, FLOAT, FLOAT32, core_of, inside_parens, is_plain};
+use super::{
+    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_SEQ, TypedExpr, case_expr, error_at,
+    unsupported_expression,
+};
+use crate::typeck::{
+    ARRAY, CHAR, FLOAT, FLOAT32, LIST, SEQ, STRING, core_of, inside_parens, is_plain,
+};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid::mssa::TAG_MUTARRAY;
 use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, float_lit, if_else, int, let_in, make_con, p1, p2, rt_putstr,
     str_lit, unit, unsupported as stop, var,
 };
+use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The tag of the header of a string.
 const TAG_STRING: u32 = 0x5354_5200;
@@ -31,6 +39,70 @@ enum Items {
     Unsigned,
     Float,
     Float32,
+}
+
+/// Who reads the items of a range.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// The function `f`, which is called with each item.
+    Loop,
+    /// The reader of a sequence: the range is the function that begins to read it.
+    Sequence,
+}
+
+impl Reader {
+    fn part(self, name: &str) -> String {
+        match self {
+            Self::Loop => name.to_owned(),
+            Self::Sequence => format!("{name}_read"),
+        }
+    }
+
+    fn end(self) -> FrontendExpr {
+        match self {
+            Self::Loop => unit(),
+            Self::Sequence => sequence_function("__end", vec![unit()]),
+        }
+    }
+
+    /// Give the reader `item`, and then what `more` gives. `more` uses the variables `captured`.
+    fn give(
+        self,
+        ctx: &mut LowerCtx,
+        item: FrontendExpr,
+        more: FrontendExpr,
+        captured: &[&str],
+    ) -> FrontendExpr {
+        match self {
+            Self::Loop => let_in("_seen", call_closure(var("f"), vec![item]), more),
+            Self::Sequence => sequence_function("__item", vec![item, thunk(ctx, more, captured)]),
+        }
+    }
+
+    /// The items that `items` gives, from the first.
+    fn start(self, ctx: &mut LowerCtx, items: FrontendExpr, captured: &[&str]) -> FrontendExpr {
+        match self {
+            Self::Loop => items,
+            Self::Sequence => thunk(ctx, items, captured),
+        }
+    }
+}
+
+/// A call of a function of the library that reads sequences.
+fn sequence_function(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+    let module = ModulePath::from_dotted("__Sequence");
+    app(qualified_symbol(&module, name), args)
+}
+
+fn thunk(ctx: &mut LowerCtx, body: FrontendExpr, captured: &[&str]) -> FrontendExpr {
+    let captured = captured.iter().map(|&v| v.to_owned()).collect();
+    let param = ctx.fresh.fresh("__unit");
+    ctx.lift_closure(vec![param], body, &captured)
+}
+
+/// The sequence that `start` begins to read.
+fn sequence(start: FrontendExpr) -> FrontendExpr {
+    make_con(TAG_SEQ, "_Seq", vec![start])
 }
 
 fn error(message: &str) -> FrontendExpr {
@@ -81,13 +153,57 @@ impl LowerCtx {
         }
     }
 
-    /// Call the function `f` with each item of the range at `node`. The operands are computed
-    /// once and in the order in which they are written, and the number of items before the
-    /// first call, so no item leaves the type.
+    /// The operands of the range `node`
+    pub(super) fn lower_range(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<Range, String> {
+        let mut operands = Vec::new();
+        for e in node.child_rules("OrExpr") {
+            operands.push(self.lower_or_expr(e, env, scope)?);
+        }
+        let mut operands = operands.into_iter();
+        let (first, second) = (operands.next(), operands.next());
+        match (first, second, operands.next(), operands.next()) {
+            (Some(first), Some(last), None, None) => {
+                let step = None;
+                Ok(Range { first, step, last })
+            }
+            (Some(first), step, Some(last), None) => Ok(Range { first, step, last }),
+            _ => Err(unsupported_expression(node)),
+        }
+    }
+
+    /// Call the function `f` with each item of the range at `node`.
     pub(super) fn each_in_range(
         &mut self,
         node: &CstNode,
         range: Range,
+        f: FrontendExpr,
+    ) -> Result<FrontendExpr, String> {
+        self.read_range(node, range, Reader::Loop, f)
+    }
+
+    /// The range at `node` as a sequence, which computes an item when it is read. The operands
+    /// are computed here, as .NET does.
+    pub(super) fn sequence_of_range(
+        &mut self,
+        node: &CstNode,
+        range: Range,
+    ) -> Result<TypedExpr, String> {
+        let start = self.read_range(node, range, Reader::Sequence, unit())?;
+        Ok(TypedExpr::scalar(sequence(start)))
+    }
+
+    /// The operands are computed once and in the order in which they are written, and the number
+    /// of items before the first item, so no item leaves the type.
+    fn read_range(
+        &mut self,
+        node: &CstNode,
+        range: Range,
+        reader: Reader,
         f: FrontendExpr,
     ) -> Result<FrontendExpr, String> {
         let items = self.items_of_range(node, &range)?;
@@ -95,10 +211,10 @@ impl LowerCtx {
         let one = if is_float { float_lit(1.0) } else { int(1) };
         let step = range.step.map_or(one, |step| step.expr);
         let function = match items {
-            Items::Signed => self.integer_range(false),
-            Items::Unsigned => self.integer_range(true),
-            Items::Float => self.float_range(false),
-            Items::Float32 => self.float_range(true),
+            Items::Signed => self.integer_range(reader, false),
+            Items::Unsigned => self.integer_range(reader, true),
+            Items::Float => self.float_range(reader, false),
+            Items::Float32 => self.float_range(reader, true),
         };
         let args = vec![range.first.expr, step, range.last.expr, f];
         Ok(app(function, args))
@@ -120,18 +236,15 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(let_in(cell, empty, body)))
     }
 
-    fn integer_range(&mut self, is_unsigned: bool) -> String {
-        // `f x`, and then `left` times the next item.
-        let go = self.runtime("range_go", |ctx, name| {
+    fn integer_range(&mut self, reader: Reader, is_unsigned: bool) -> String {
+        // `x`, and then `left` times the next item.
+        let go = self.runtime(&reader.part("range_go"), |ctx, name| {
             let next = p2(P::Add, var("x"), var("step"));
             let left = p2(P::Sub, var("left"), int(1));
             let more = app(name, vec![var("f"), next, var("step"), left]);
             let is_last = p2(P::Eq, var("left"), int(0));
-            let body = let_in(
-                "_seen",
-                call_closure(var("f"), vec![var("x")]),
-                if_else(is_last, unit(), more),
-            );
+            let more = if_else(is_last, reader.end(), more);
+            let body = reader.give(ctx, var("x"), more, &["f", "x", "step", "left"]);
             ctx.define(name, &["f", "x", "step", "left"], body);
         });
         let part = if is_unsigned {
@@ -139,19 +252,22 @@ impl LowerCtx {
         } else {
             "range_signed"
         };
-        self.runtime(part, |ctx, name| {
+        self.runtime(&reader.part(part), |ctx, name| {
             let is_less = |x: &str, y: &str| {
                 let op = if is_unsigned { P::ULt } else { P::Lt };
                 p2(op, var(x), var(y))
             };
-            let items = |distance: FrontendExpr, step: FrontendExpr| {
+            let none = reader.start(ctx, reader.end(), &[]);
+            let mut items = |distance: FrontendExpr, step: FrontendExpr| {
                 let left = p2(P::UDiv, distance, step);
-                app(&go, vec![var("f"), var("first"), var("step"), left])
+                let items = app(&go, vec![var("f"), var("first"), var("step"), var("left")]);
+                let items = reader.start(ctx, items, &["f", "first", "step", "left"]);
+                let_in("left", left, items)
             };
             let distance = |x: &str, y: &str| p2(P::Sub, var(x), var(y));
             let up = if_else(
                 is_less("last", "first"),
-                unit(),
+                none.clone(),
                 items(distance("last", "first"), var("step")),
             );
             let body = if is_unsigned {
@@ -160,7 +276,7 @@ impl LowerCtx {
                 let size = p2(P::Sub, int(0), var("step"));
                 let down = if_else(
                     is_less("first", "last"),
-                    unit(),
+                    none,
                     items(distance("first", "last"), size),
                 );
                 if_else(p2(P::Lt, int(0), var("step")), up, down)
@@ -173,25 +289,28 @@ impl LowerCtx {
 
     /// .NET computes the items from their numbers when the distance is an exact number of steps
     /// that fits `int`, and adds the step to the item before otherwise.
-    fn float_range(&mut self, is_single: bool) -> String {
+    fn float_range(&mut self, reader: Reader, is_single: bool) -> String {
         let round = |x: FrontendExpr| {
             if is_single { p1(P::FRound32, x) } else { x }
         };
         let suffix = if is_single { "32" } else { "" };
-        let points = self.runtime(&format!("range_points{suffix}"), |ctx, name| {
-            let offset = p2(P::FMul, round(p1(P::IntToFloat, var("i"))), var("step"));
-            let item = round(p2(P::FAdd, var("first"), round(offset)));
-            let next = p2(P::Add, var("i"), int(1));
-            let more = app(
-                name,
-                vec![var("f"), var("first"), var("step"), next, var("n")],
-            );
-            let seen = call_closure(var("f"), vec![item]);
-            let is_done = p2(P::Lt, var("n"), var("i"));
-            let body = if_else(is_done, unit(), let_in("_seen", seen, more));
-            ctx.define(name, &["f", "first", "step", "i", "n"], body);
-        });
-        let sums = self.runtime(&format!("range_sums{suffix}"), |ctx, name| {
+        let points = self.runtime(
+            &reader.part(&format!("range_points{suffix}")),
+            |ctx, name| {
+                let offset = p2(P::FMul, round(p1(P::IntToFloat, var("i"))), var("step"));
+                let item = round(p2(P::FAdd, var("first"), round(offset)));
+                let next = p2(P::Add, var("i"), int(1));
+                let more = app(
+                    name,
+                    vec![var("f"), var("first"), var("step"), next, var("n")],
+                );
+                let params = ["f", "first", "step", "i", "n"];
+                let given = reader.give(ctx, item, more, &params);
+                let is_done = p2(P::Lt, var("n"), var("i"));
+                ctx.define(name, &params, if_else(is_done, reader.end(), given));
+            },
+        );
+        let sums = self.runtime(&reader.part(&format!("range_sums{suffix}")), |ctx, name| {
             let is_inside = if_else(
                 p2(P::FLt, float_lit(0.0), var("step")),
                 p2(P::FLe, var("next"), var("last")),
@@ -200,66 +319,75 @@ impl LowerCtx {
             let more = app(name, vec![var("f"), var("next"), var("step"), var("last")]);
             let rest = if_else(
                 p2(P::FEq, var("next"), var("x")),
-                unit(),
-                if_else(is_inside, more, unit()),
+                reader.end(),
+                if_else(is_inside, more, reader.end()),
             );
             let next = round(p2(P::FAdd, var("x"), var("step")));
-            let seen = call_closure(var("f"), vec![var("x")]);
-            let body = let_in("_seen", seen, let_in("next", next, rest));
-            ctx.define(name, &["f", "x", "step", "last"], body);
+            let params = ["f", "x", "step", "last"];
+            let body = reader.give(ctx, var("x"), let_in("next", next, rest), &params);
+            ctx.define(name, &params, body);
         });
-        self.runtime(&format!("range_float{suffix}"), |ctx, name| {
-            let is_nan = |x: &str| p2(P::FNe, var(x), var(x));
-            let sums = app(&sums, ["f", "first", "step", "last"].map(var).to_vec());
-            let toward = if_else(
-                p2(P::FLt, var("first"), var("last")),
-                p2(P::FLt, float_lit(0.0), var("step")),
-                p2(P::FLt, var("step"), float_lit(0.0)),
-            );
-            let only = call_closure(var("f"), vec![var("first")]);
-            let is_single_item = p2(P::FEq, var("first"), var("last"));
-            let added = if_else(is_single_item, only, if_else(toward, sums, unit()));
-            let checks = [
-                (
-                    p2(P::FEq, var("step"), float_lit(0.0)),
-                    "The step of a range cannot be zero. (Parameter 'step')",
-                ),
-                (
-                    is_nan("first"),
-                    "The start of a range cannot be NaN. (Parameter 'n')",
-                ),
-                (
-                    is_nan("step"),
-                    "The step of a range cannot be NaN. (Parameter 'step')",
-                ),
-                (
-                    is_nan("last"),
-                    "The end of a range cannot be NaN. (Parameter 'm')",
-                ),
-            ];
-            let added = checks
-                .into_iter()
-                .rev()
-                .fold(added, |rest, (is_wrong, why)| {
-                    if_else(is_wrong, error(why), rest)
-                });
-            let count = p1(P::FloatToInt, var("steps"));
-            let whole = p2(P::FEq, p1(P::IntToFloat, count.clone()), var("steps"));
-            let and = |x, y| if_else(x, y, bool_lit(false));
-            let fits = and(
-                p2(P::FLe, float_lit(-2_147_483_648.0), var("steps")),
-                p2(P::FLe, var("steps"), float_lit(2_147_483_647.0)),
-            );
-            let args = vec![var("f"), var("first"), var("step"), int(0), count];
-            let body = if_else(and(fits, whole), app(&points, args), added);
-            let distance = round(p2(P::FSub, var("last"), var("first")));
-            let steps = round(p2(P::FDiv, distance, var("step")));
-            ctx.define(
-                name,
-                &["first", "step", "last", "f"],
-                let_in("steps", steps, body),
-            );
-        })
+        self.runtime(
+            &reader.part(&format!("range_float{suffix}")),
+            |ctx, name| {
+                let is_nan = |x: &str| p2(P::FNe, var(x), var(x));
+                let params = ["f", "first", "step", "last"];
+                let sums = app(&sums, params.map(var).to_vec());
+                let sums = reader.start(ctx, sums, &params);
+                let toward = if_else(
+                    p2(P::FLt, var("first"), var("last")),
+                    p2(P::FLt, float_lit(0.0), var("step")),
+                    p2(P::FLt, var("step"), float_lit(0.0)),
+                );
+                let only = reader.give(ctx, var("first"), reader.end(), &[]);
+                let only = reader.start(ctx, only, &["f", "first"]);
+                let none = reader.start(ctx, reader.end(), &[]);
+                let is_single_item = p2(P::FEq, var("first"), var("last"));
+                let added = if_else(is_single_item, only, if_else(toward, sums, none));
+                let checks = [
+                    (
+                        p2(P::FEq, var("step"), float_lit(0.0)),
+                        "The step of a range cannot be zero. (Parameter 'step')",
+                    ),
+                    (
+                        is_nan("first"),
+                        "The start of a range cannot be NaN. (Parameter 'n')",
+                    ),
+                    (
+                        is_nan("step"),
+                        "The step of a range cannot be NaN. (Parameter 'step')",
+                    ),
+                    (
+                        is_nan("last"),
+                        "The end of a range cannot be NaN. (Parameter 'm')",
+                    ),
+                ];
+                let added = checks
+                    .into_iter()
+                    .rev()
+                    .fold(added, |rest, (is_wrong, why)| {
+                        if_else(is_wrong, error(why), rest)
+                    });
+                let count = p1(P::FloatToInt, var("steps"));
+                let whole = p2(P::FEq, p1(P::IntToFloat, count.clone()), var("steps"));
+                let and = |x, y| if_else(x, y, bool_lit(false));
+                let fits = and(
+                    p2(P::FLe, float_lit(-2_147_483_648.0), var("steps")),
+                    p2(P::FLe, var("steps"), float_lit(2_147_483_647.0)),
+                );
+                let args = vec![var("f"), var("first"), var("step"), int(0), var("n")];
+                let points = reader.start(ctx, app(&points, args), &["f", "first", "step", "n"]);
+                let points = let_in("n", count, points);
+                let body = if_else(and(fits, whole), points, added);
+                let distance = round(p2(P::FSub, var("last"), var("first")));
+                let steps = round(p2(P::FDiv, distance, var("step")));
+                ctx.define(
+                    name,
+                    &["first", "step", "last", "f"],
+                    let_in("steps", steps, body),
+                );
+            },
+        )
     }
 
     /// Call the function `f` with each item of the collection `e` at `node`.
@@ -269,54 +397,141 @@ impl LowerCtx {
         e: TypedExpr,
         f: FrontendExpr,
     ) -> Result<TypedExpr, String> {
-        let (module, items) = if e.is_array {
-            ("Array", e)
+        let module = if e.is_array {
+            "Array"
+        } else if matches!(self.type_head(node).as_deref(), Some(LIST | "Set")) {
+            "__CoreList"
         } else {
-            ("__CoreList", self.list_of(node, e)?)
+            "__Sequence"
         };
+        let items = self.collection(node, e)?;
         self.call_library(node, [module, "iter"], vec![TypedExpr::scalar(f), items])
     }
 
-    /// The items of a collection as a list, by the kind that the header of the value has. The
-    /// program stops when the value is no collection.
-    pub(super) fn items_by_kind(
-        &mut self,
-        node: &CstNode,
-        e: FrontendExpr,
-    ) -> Result<TypedExpr, String> {
-        let argument = || TypedExpr::scalar(var("x"));
-        let text = self.call_library(node, ["__CoreList", "__textItems"], vec![argument()])?;
-        let array = self.call_library(node, ["__CoreList", "ofArray"], vec![argument()])?;
-        let name = self.runtime("items", |ctx, name| {
+    /// The collection `e` at `node`, whose items a sequence can read. The program stops when the
+    /// value of an unknown type is no collection. The items of a map are not pairs in F#.
+    pub(super) fn collection(&mut self, node: &CstNode, e: TypedExpr) -> Result<TypedExpr, String> {
+        if e.is_array || e.is_string {
+            return Ok(e);
+        }
+        match self.type_head(node).as_deref() {
+            Some(LIST | SEQ | ARRAY | STRING | "Set") => Ok(e),
+            Some(other) => {
+                let why = format!("unsupported collection of the type `{other}`");
+                Err(error_at(node, &why))
+            }
+            None => {
+                let name = self.checked_collection();
+                let place = str_lit(self.place_text(node));
+                Ok(TypedExpr::scalar(app(name, vec![e.expr, place])))
+            }
+        }
+    }
+
+    /// The function that gives a collection back and stops at `place` for another value.
+    fn checked_collection(&mut self) -> String {
+        let kind = self.collection_kind();
+        self.runtime("collection", |ctx, name| {
+            let why = stop(&mut ctx.fresh, "cannot iterate over this value");
+            let why = let_in("_place", rt_putstr(var("place")), why);
+            let is_other = p2(P::Eq, app(&kind, vec![var("x")]), int(0));
+            ctx.define(name, &["x", "place"], if_else(is_other, why, var("x")));
+        })
+    }
+
+    /// The function that tells the kind of a collection by the header of the value: 1 is a list, 2
+    /// an array, 3 a string, 4 `_Seq`, and 0 another value.
+    fn collection_kind(&mut self) -> String {
+        self.runtime("kind", |ctx, name| {
             let kinds = [
-                ("Nil", TAG_NIL, 0, var("x")),
-                ("_Cons", TAG_CONS, 2, var("x")),
-                ("_Kind_String", TAG_STRING, 0, text.expr),
-                ("_Kind_Array", TAG_MUTARRAY, 0, array.expr),
+                ("Nil", TAG_NIL, 0, 1),
+                ("_Cons", TAG_CONS, 2, 1),
+                ("_Kind_Array", TAG_MUTARRAY, 0, 2),
+                ("_Kind_String", TAG_STRING, 0, 3),
+                ("_Seq", TAG_SEQ, 1, 4),
             ];
-            let alts = kinds.map(|(ctor_name, tag, arity, body)| {
+            let alts = kinds.map(|(ctor_name, tag, arity, kind)| {
                 let mut ctors = ctx.ctors.borrow_mut();
                 ctors.register_fixed(ctor_name, tag, arity);
                 FrontendAlt {
                     tag,
                     ctor_name: ctor_name.to_owned(),
                     bindings: (0..arity).map(|i| format!("_u{i}")).collect(),
-                    body,
+                    body: int(kind),
                 }
             });
-            let mut other = || {
-                let why = stop(&mut ctx.fresh, "cannot iterate over this value");
-                let_in("_place", rt_putstr(var("place")), why)
-            };
-            let (immediate, wrong) = (other(), other());
             let body = if_else(
                 p1(P::ExactIsSmall, var("x")),
-                immediate,
-                case_expr(var("x"), alts.to_vec(), Some(wrong)),
+                int(0),
+                case_expr(var("x"), alts.to_vec(), Some(int(0))),
             );
-            ctx.define(name, &["x", "place"], body);
+            ctx.define(name, &["x"], body);
+        })
+    }
+
+    /// The value `e` of an unknown type to compare. The program stops when the value is a sequence
+    /// or a list with one.
+    pub(super) fn without_sequence(&mut self, e: TypedExpr) -> TypedExpr {
+        let has_sequence = self.runtime("has_sequence", |ctx, name| {
+            let alt = |tag, ctor: &str, bindings: &[&str], body| FrontendAlt {
+                tag,
+                ctor_name: ctor.to_owned(),
+                bindings: bindings.iter().map(|&b| b.to_owned()).collect(),
+                body,
+            };
+            let of = |x: &str| app(name, vec![var(x)]);
+            let items = if_else(of("head"), bool_lit(true), of("tail"));
+            let alts = vec![
+                alt(TAG_SEQ, "_Seq", &["_start"], bool_lit(true)),
+                alt(TAG_CONS, "_Cons", &["head", "tail"], items),
+            ];
+            let body = if_else(
+                p1(P::ExactIsSmall, var("x")),
+                bool_lit(false),
+                case_expr(var("x"), alts, Some(bool_lit(false))),
+            );
+            ctx.define(name, &["x"], body);
         });
-        let place = str_lit(self.place_text(node));
-        Ok(TypedExpr::scalar(app(name, vec![e, place])))
+        let name = self.runtime("without_sequence", |ctx, name| {
+            let why = stop(&mut ctx.fresh, "cannot compare a value of the type `seq`");
+            let body = if_else(app(&has_sequence, vec![var("x")]), why, var("x"));
+            ctx.define(name, &["x"], body);
+        });
+        TypedExpr {
+            expr: app(name, vec![e.expr]),
+            ..e
+        }
+    }
+
+    /// The primitives of the embedded library that make and read sequences.
+    pub(super) fn lower_sequence_primitive(
+        &mut self,
+        name: &str,
+        args: &[TypedExpr],
+    ) -> Option<TypedExpr> {
+        let [arg] = args else {
+            return None;
+        };
+        let arg = arg.expr.clone();
+        let e = match name {
+            // The value with another type
+            "__mimoid_cast" => arg,
+            "__mimoid_kind" => app(self.collection_kind(), vec![arg]),
+            "__mimoid_seq" => sequence(arg),
+            "__mimoid_seq_start" => {
+                let start = self.fresh.fresh("_start");
+                let body = call_closure(var(&start), vec![unit()]);
+                let alt = FrontendAlt {
+                    tag: TAG_SEQ,
+                    ctor_name: "_Seq".to_owned(),
+                    bindings: vec![start],
+                    body,
+                };
+                case_expr(arg, vec![alt], None)
+            }
+            "__mimoid_no_sequence" => stop(&mut self.fresh, "cannot read this value as a sequence"),
+            _ => return None,
+        };
+        Some(TypedExpr::scalar(e))
     }
 }
