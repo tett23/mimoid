@@ -87,10 +87,11 @@ pub(super) fn is_value(n: &CstNode) -> bool {
     }
 }
 
-/// Whether the items of a comprehension yield values with `yield` or `->`.
-pub(super) fn yields(n: &CstNode) -> bool {
+/// Whether the items of a comprehension yield values with `yield` or `->`. The items next to
+/// `yield!` may be values.
+pub(crate) fn yields(n: &CstNode) -> bool {
     match n.kind.as_str() {
-        "YieldKw" => true,
+        "YieldKw" => n.collect_text().trim() == "yield",
         "ForBody" if n.has_token("->") => true,
         // A nested comprehension or a function has its own `yield`.
         "BraceBody" => false,

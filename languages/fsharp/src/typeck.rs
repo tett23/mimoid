@@ -29,7 +29,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) use syntax::{core_of, is_plain};
+pub(crate) use syntax::{core_of, is_plain, yields};
 
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
