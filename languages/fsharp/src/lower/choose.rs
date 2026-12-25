@@ -86,6 +86,12 @@ impl LowerCtx {
         is_determined(ty).then(|| ty.clone())
     }
 
+    /// The name of the type that the inference found for `node`, whose arguments may be unknown.
+    pub(super) fn type_head(&self, node: &CstNode) -> Option<String> {
+        let table = self.env.inference.tables.get(self.input_index)?;
+        table.get(place_of(node))?.head_con().map(str::to_owned)
+    }
+
     /// The type of the operands of an operation on two values of one type.
     fn operand_type(l: &TypedExpr, r: &TypedExpr) -> Option<Ty> {
         l.ty.clone().or_else(|| r.ty.clone())
