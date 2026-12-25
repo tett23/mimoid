@@ -1,6 +1,6 @@
 # ADR 0308: どの枝にも合わない照合で言語の例外を投げ、合わない例外は投げなおす
 
-Status: proposed {"depends":["docs/adr/0278-match-exceptions-in-ocaml.md","docs/adr/0279-write-ocaml-stderr-and-exit-codes.md"]}
+Status: accepted-pending {"depends":["docs/adr/0278-match-exceptions-in-ocaml.md","docs/adr/0279-write-ocaml-stderr-and-exit-codes.md"]}
 
 ## 文脈
 

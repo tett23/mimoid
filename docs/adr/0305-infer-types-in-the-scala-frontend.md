@@ -1,6 +1,6 @@
 # ADR 0305: Scala 3 のフロントエンドで型を推論し、演算、比較、表示、型の照合を型で選ぶ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

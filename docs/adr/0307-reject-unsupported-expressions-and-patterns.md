@@ -1,6 +1,6 @@
 # ADR 0307: 下ろしかたの無い式、演算子、パターンを、コンパイルの誤りにする
 
-Status: proposed {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"]}
+Status: accepted-pending {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"]}
 
 ## 文脈
 

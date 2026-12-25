@@ -1,6 +1,6 @@
 # ADR 0279: OCaml の標準エラー出力と `exit`、捕まえない例外の終わりかたを決める
 
-Status: accepted
+Status: superseded [{"part":"位置の組を持つ三つの例外の、引数の書きかた（3 節）","by":["docs/adr/0308-stop-when-no-pattern-matches.md"],"kind":"supplement"}]
 
 ## 文脈
 

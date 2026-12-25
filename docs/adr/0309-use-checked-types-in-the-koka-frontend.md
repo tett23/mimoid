@@ -1,6 +1,6 @@
 # ADR 0309: Koka の演算を型検査の結果から選び、型の不一致を誤りにする
 
-Status: proposed {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
+Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"]}
 
 ## 文脈
 

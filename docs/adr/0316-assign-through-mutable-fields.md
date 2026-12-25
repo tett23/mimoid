@@ -1,6 +1,6 @@
 # ADR 0316: F#、Scala 3、Koka、Idris 2 の書き換えを、別名からも見えるようにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

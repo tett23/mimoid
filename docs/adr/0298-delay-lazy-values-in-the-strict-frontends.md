@@ -1,6 +1,6 @@
 # ADR 0298: 正格な言語の遅延の値を、サンクとクロージャに下ろす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

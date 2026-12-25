@@ -1,6 +1,6 @@
 # ADR 0321: 文字列の長さと添字を、言語ごとの単位で数える
 
-Status: proposed {"depends":["docs/adr/0303-infer-types-in-the-fsharp-frontend.md","docs/adr/0305-infer-types-in-the-scala-frontend.md","docs/adr/0312-follow-each-languages-numbers-and-bounds.md","docs/adr/0313-read-every-string-escape-and-format.md"]}
+Status: accepted-pending {"depends":["docs/adr/0303-infer-types-in-the-fsharp-frontend.md","docs/adr/0305-infer-types-in-the-scala-frontend.md","docs/adr/0312-follow-each-languages-numbers-and-bounds.md","docs/adr/0313-read-every-string-escape-and-format.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0315: Scala 3 の `for` を反復として動かし、F# のレコードの一部を変える式で変更を残す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0080: F# の型定義、メンバー、オブジェクト式、コンピュテーション式、.fsi シグネチャおよび構文不足の下ろし
 
-Status: accepted
+Status: superseded [{"part":"最小の `seq` ビルダー","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"replace"}]
 
 ## 文脈
 

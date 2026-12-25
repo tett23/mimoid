@@ -1,6 +1,6 @@
 # ADR 0317: F# の範囲、内包、`use`、`**`、型の照合を下ろし、例外に型を持たせる
 
-Status: proposed {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0308-stop-when-no-pattern-matches.md"]}
+Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0308-stop-when-no-pattern-matches.md"]}
 
 ## 文脈
 

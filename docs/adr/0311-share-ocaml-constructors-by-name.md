@@ -1,6 +1,6 @@
 # ADR 0311: OCaml の構築子とレコードを名前で同じものとみなし、型を調べずに正しく選ぶ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

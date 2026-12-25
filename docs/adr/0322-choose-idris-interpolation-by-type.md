@@ -1,6 +1,6 @@
 # ADR 0322: Idris 2 の文字列に埋め込む値を `Interpolation` の実装で文字列にし、Scala 3 の知らない補間を止める
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0305-infer-types-in-the-scala-frontend.md","docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0313-read-every-string-escape-and-format.md"]}
 
 ## 文脈
 

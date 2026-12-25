@@ -1,6 +1,6 @@
 # ADR 0319: F# の `seq` を、要素を読むたびに計算する
 
-Status: proposed {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"]}
+Status: accepted-pending {"depends":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md","docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"]}
 
 ## 文脈
 

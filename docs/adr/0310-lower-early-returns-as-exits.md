@@ -1,6 +1,6 @@
 # ADR 0310: Koka と Scala の早い `return` を、関数からの脱出として下げる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

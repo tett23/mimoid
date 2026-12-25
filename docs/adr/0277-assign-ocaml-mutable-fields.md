@@ -1,6 +1,6 @@
 # ADR 0277: OCaml の可変フィールドへの代入を実行し、下ろせない構文を誤りにする
 
-Status: superseded [{"part":"ほかのファイルのフィールドへの代入を誤りにする部分","by":["docs/adr/0287-use-ocaml-records-from-other-files.md"],"kind":"replace"},{"part":"名前だけのラベルを誤りにすること","by":["docs/adr/0314-match-ocaml-arguments-by-label.md"],"kind":"replace"}]
+Status: superseded [{"part":"ほかのファイルのフィールドへの代入を誤りにする部分","by":["docs/adr/0287-use-ocaml-records-from-other-files.md"],"kind":"replace"},{"part":"名前だけのラベルを誤りにすること","by":["docs/adr/0314-match-ocaml-arguments-by-label.md"],"kind":"replace"},{"part":"標準ライブラリの下ろせない形をそのまま残すこと（7 節）と、小数のパターンを誤りにすること（6 節）","by":["docs/adr/0307-reject-unsupported-expressions-and-patterns.md"],"kind":"replace"},{"part":"一致する腕の無い `match` で `Match_failure` を投げること（8 節で別に決めるとしていた）","by":["docs/adr/0308-stop-when-no-pattern-matches.md"],"kind":"supplement"}]
 
 ## 文脈
 

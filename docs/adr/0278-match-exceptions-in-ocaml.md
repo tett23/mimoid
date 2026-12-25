@@ -1,6 +1,6 @@
 # ADR 0278: OCaml の `match … with exception …` を動かし、合わない例外を投げ直す
 
-Status: accepted
+Status: superseded [{"part":"`compile_pat_arms` を変えないこと（5 節）","by":["docs/adr/0308-stop-when-no-pattern-matches.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0286: OCaml の値を構造で比べ、配列の添字の範囲を調べる
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"構築子の順位と `ctor_order`（2 節）を、二つの記号の組ごとの順にすること","by":["docs/adr/0311-share-ocaml-constructors-by-name.md"],"kind":"supplement"}]
 
 ## 文脈
 

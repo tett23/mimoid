@@ -1,6 +1,6 @@
 # ADR 0079: F# の標準ライブラリ FSharp.Core の組み込みと .NET 依存境界
 
-Status: accepted
+Status: superseded [{"part":"`Seq` の関数をリストで作ること","by":["docs/adr/0319-delay-fsharp-sequences.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0313: 文字列の逃がしと書式を、言語ごとの決まりのとおりに全て読む
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

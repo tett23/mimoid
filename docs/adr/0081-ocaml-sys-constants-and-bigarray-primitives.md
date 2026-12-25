@@ -1,6 +1,6 @@
 # ADR 0081: OCaml の Sys 定数モジュールと Bigarray プリミティブを下ろす
 
-Status: superseded [{"part":"`max_string_length` と `max_array_length` の値","by":["docs/adr/0258-refuse-unrepresentable-array-lengths.md"],"kind":"replace"}]
+Status: superseded [{"part":"`max_string_length` と `max_array_length` の値","by":["docs/adr/0258-refuse-unrepresentable-array-lengths.md"],"kind":"replace"},{"part":"`Sys.int_size` の値","by":["docs/adr/0312-follow-each-languages-numbers-and-bounds.md"],"kind":"replace"}]
 
 ## 文脈
 
