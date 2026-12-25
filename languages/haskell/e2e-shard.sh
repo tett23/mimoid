@@ -46,7 +46,7 @@ adr0219::adr0219_i4_long_lists 53
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
 adr0183::adr0183_i1_nested_bang_patterns 48
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
-adr0301::adr0301_i4_no_frame_is_left 40
+adr0301::adr0301_i4_no_frame_is_left 62
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 39
 adr0221::adr0221_i1_programs_match_ghc 39
