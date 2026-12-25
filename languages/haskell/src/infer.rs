@@ -5,19 +5,21 @@
 //! records, for the lowering, how every name is resolved and which dictionaries its
 //! class predicates need.
 
+mod constraints;
 mod exports;
 pub(crate) mod families;
 pub(crate) mod fundeps;
 pub(crate) mod kinds;
+pub(crate) mod roles;
 pub(crate) mod specialize;
 
 use self::families::{EQUAL, FamilyInfo, Rule, equality, map_equalities, split_equalities};
 use crate::definitions::{check_body, check_module, check_pattern_vars, check_scope};
-use crate::derive::DERIVED_CONTEXT;
+use crate::derive::{DERIVED_CONTEXT, STANDALONE, VIA_NEWTYPE, derived_classes, uses_newtype};
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
-use crate::program::READ_INTERNAL;
+use crate::program::{GENERICS, READ_INTERNAL};
 use crate::types::*;
 use fundeps::Stuck;
 use mimoid_lang_common::names::{derived_symbol, symbol_part};
@@ -289,6 +291,8 @@ pub struct Program {
     /// The type families of every module, by qualified name, and their instances.
     pub families: BTreeMap<String, FamilyInfo>,
     pub family_instances: BTreeMap<String, Vec<HaskellFamilyInstance>>,
+    /// The roles that annotations give the parameters of types, by qualified name (ADR 0221).
+    pub roles: BTreeMap<String, Vec<roles::Role>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -426,6 +430,7 @@ impl Program {
         let inst = &self.instances[i];
         let class = &self.classes[&inst.class];
         inst.context.is_empty()
+            && inst.via.is_none()
             && !inst.methods.iter().any(|(n, ..)| n == m)
             && class.default_of(m).is_some_and(|d| d.arity == 0)
             && class
@@ -762,13 +767,13 @@ struct Wanted {
 }
 
 /// A line and a column of the source.
-type Place = (usize, usize);
+pub(crate) type Place = (usize, usize);
 
-fn place(n: &CstNode) -> Place {
+pub(crate) fn place(n: &CstNode) -> Place {
     (n.span.start.line, n.span.start.column)
 }
 
-fn at_place((line, column): Place, e: &str) -> String {
+pub(crate) fn at_place((line, column): Place, e: &str) -> String {
     format!("{line}:{column}: {e}")
 }
 
@@ -862,6 +867,8 @@ pub struct Infer<'p> {
     has_assumed_vars: bool,
     families: BTreeMap<String, FamilyInfo>,
     own_family_instances: Vec<HaskellFamilyInstance>,
+    /// The names of the constructors that the module declares.
+    own_ctors: BTreeSet<String>,
     /// How many type families are being reduced inside each other.
     reductions: std::cell::Cell<u32>,
     /// Whether some class has an equality.
@@ -964,6 +971,8 @@ pub struct Infer<'p> {
     /// The number of parameters of the classes of this module, also of those not yet in
     /// `new_classes`: a signature may use a class that is declared below.
     own_class_params: BTreeMap<String, usize>,
+    /// See [`Program::roles`].
+    own_roles: BTreeMap<String, Vec<roles::Role>>,
     imported_quals: BTreeSet<String>,
     pat_syn_decls: Vec<PatSynDecl>,
     own_pat_syns: Vec<PatSynInfo>,
@@ -1856,11 +1865,8 @@ impl TyConv<'_, '_> {
         {
             return Ok(Vec::new());
         }
-        let class = self.inf.lookup_class(&raw_class)?;
         let written: Vec<String> = atoms.iter().map(|a| text(a)).collect();
-        self.inf
-            .check_class_args(first, &class, args.len(), &written.join(" "))?;
-        Ok(vec![Pred { class, args }])
+        self.named_constraints(first, &raw_class, args, &written.join(" "))
     }
 
     fn context(&mut self, ctx: &CstNode) -> R<Vec<Pred>> {
@@ -1893,7 +1899,10 @@ impl TyConv<'_, '_> {
         };
         let args = args
             .iter()
-            .map(|a| self.type_atom(a))
+            .map(|a| match self.class_argument(a)? {
+                Some(t) => Ok(t),
+                None => self.type_atom(a),
+            })
             .collect::<R<Vec<_>>>()?;
         self.no_quantified(&args)?;
         if let Some(q) = first.child_rule("QConId") {
@@ -1913,6 +1922,7 @@ impl TyConv<'_, '_> {
         match self.inf.lookup_type(raw)? {
             TypeEntity::Data { qual, .. } => Ok(tapps(Ty::Con(qual), args)),
             TypeEntity::Synonym { params, rhs, .. } => {
+                constraints::check_type_synonym(raw, &rhs)?;
                 if args.len() < params {
                     return Err(format!("type synonym '{raw}' needs {params} arguments"));
                 }
@@ -5148,15 +5158,36 @@ fn simple_equation(fb: &CstNode) -> Option<(Vec<String>, CstNode)> {
 
 /// Whether a declaration derives the class, whatever its qualifier.
 fn derives(decls: &[&CstNode], class: &str) -> bool {
-    decls
+    let clauses = decls
         .iter()
         .filter_map(|td| {
             td.child_rule("DataDecl")
                 .or_else(|| td.child_rule("NewtypeDecl"))
         })
         .flat_map(|dd| dd.child_rules("Deriving"))
-        .flat_map(|dv| dv.child_rules("QConId"))
+        .flat_map(|dv| dv.child_rules("QConId"));
+    let standalone = standalone_instances(decls).filter_map(|ib| ib.child_rule("QConId"));
+    clauses
+        .chain(standalone)
         .any(|c| base_of(&text(c)) == class)
+}
+
+/// The bodies of the instances from a standalone `deriving` (ADR 0221).
+fn standalone_instances<'a>(decls: &[&'a CstNode]) -> impl Iterator<Item = &'a CstNode> {
+    decls
+        .iter()
+        .filter_map(|td| td.child_rule("InstanceDecl")?.child_rule("InstBody"))
+        .filter(|ib| ib.child_rule(STANDALONE).is_some())
+}
+
+/// The least number of a type parameter in the type.
+fn first_gen(t: &Ty) -> u32 {
+    match t {
+        Ty::Gen(i) => *i,
+        Ty::App(f, a) => first_gen(f).min(first_gen(a)),
+        Ty::Forall(q) => q.types().map(first_gen).min().unwrap_or(u32::MAX),
+        Ty::Con(_) | Ty::Var(_) | Ty::Bound(..) => u32::MAX,
+    }
 }
 
 impl Infer<'_> {
@@ -6226,6 +6257,7 @@ impl<'p> Infer<'p> {
             has_assumed_vars: false,
             families: prog.families.clone(),
             own_family_instances: Vec::new(),
+            own_ctors: BTreeSet::new(),
             reductions: std::cell::Cell::new(0),
             has_class_equalities: prog.classes.values().any(|c| !c.equalities.is_empty()),
             expanded: BTreeSet::new(),
@@ -6285,6 +6317,7 @@ impl<'p> Infer<'p> {
             imports: Vec::new(),
             unchecked_ctors: Vec::new(),
             own_class_params: BTreeMap::new(),
+            own_roles: BTreeMap::new(),
             imported_quals: BTreeSet::new(),
             pat_syn_decls: Vec::new(),
             own_pat_syns: Vec::new(),
@@ -6474,6 +6507,7 @@ pub fn infer_module(
     let new_versions = std::mem::take(&mut inf.new_versions);
     let ctor_type_args = std::mem::take(&mut inf.own_ctor_type_args);
     let unsigned = std::mem::take(&mut inf.own_unsigned);
+    let roles = std::mem::take(&mut inf.own_roles);
     let imports = std::mem::take(&mut inf.imports);
     let families = std::mem::take(&mut inf.families);
     let family_instances = std::mem::take(&mut inf.own_family_instances);
@@ -6485,6 +6519,7 @@ pub fn infer_module(
     }
     prog.ctor_type_args.extend(ctor_type_args);
     prog.unsigned.extend(unsigned);
+    prog.roles.extend(roles);
     prog.classes.extend(new_classes);
     prog.instances.extend(new_instances);
     prog.versions.extend(new_versions);
@@ -6599,7 +6634,11 @@ impl<'p> Infer<'p> {
         if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).
             self.import_one("Prelude", true, Some("MimoidDerive"), None)?;
-            for (class, module) in [("Ix", "GHC.Ix"), ("Read", READ_INTERNAL)] {
+            for (class, module) in [
+                ("Ix", "GHC.Ix"),
+                ("Read", READ_INTERNAL),
+                ("Generic", GENERICS),
+            ] {
                 if derives(decls, class) && self.prog.ifaces.contains_key(module) {
                     self.import_one(module, true, Some("MimoidDerive"), None)?;
                 }
@@ -6886,6 +6925,7 @@ impl<'p> Infer<'p> {
                     .iter()
                     .filter_map(|cd| cd.child_rule("ConId").map(text))
                     .collect();
+                self.own_ctors.extend(ctors.iter().cloned());
                 let qual = format!("{}.{name}", self.module);
                 let data = TypeEntity::Data {
                     qual: qual.clone(),
@@ -6922,7 +6962,7 @@ impl<'p> Infer<'p> {
                 .enumerate()
                 .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
                 .collect();
-            let (_, rhs) = TyConv {
+            let mut conv = TyConv {
                 inf: self,
                 depth: 0,
                 marks: 0,
@@ -6930,12 +6970,16 @@ impl<'p> Infer<'p> {
                 vars,
                 allow_new: false,
                 next: Box::new(|| tcon("?")),
-            }
-            .type_expr(te)?;
+            };
+            let (params, rhs) = match conv.constraint_synonym(te, params.len())? {
+                Some(constraints) => constraints,
+                None => (params.len(), conv.type_expr(te)?.1),
+            };
+            drop(conv);
             let qual = format!("{}.{name}", self.module);
             let synonym = TypeEntity::Synonym {
                 qual: qual.clone(),
-                params: params.len(),
+                params,
                 rhs,
             };
             self.scope.add_type(qual, synonym.clone());
@@ -6948,13 +6992,9 @@ impl<'p> Infer<'p> {
         }
         // Pattern synonyms (ADR 0136).
         self.declare_pat_syns(m, decls)?;
-        // Role annotations: check the target type is declared.
         for td in decls {
-            if let Some(ra) = td.child_rule("RoleAnnotation")
-                && let Some(cid) = ra.child_rule("ConId").map(text)
-                && !self.scope.types.contains_key(&cid)
-            {
-                return Err(format!("role annotation for unknown type '{cid}'"));
+            if let Some(ra) = td.child_rule("RoleAnnotation") {
+                self.declare_roles(ra)?;
             }
         }
         // Classes.
@@ -7654,6 +7694,12 @@ impl<'p> Infer<'p> {
     /// `crate::derive` makes the instances of the Prelude classes by their unqualified names.
     /// Here the names must be in scope and mean those classes.
     fn check_deriving(&self, decls: &[&CstNode]) -> R<()> {
+        for ib in standalone_instances(decls).filter(|ib| ib.child_rule(VIA_NEWTYPE).is_none()) {
+            let class = ib.child_rule("QConId").ok_or("bad instance")?;
+            let shown: Vec<String> = ib.child_rules("TypeAtom").into_iter().map(text).collect();
+            self.check_derived_class(class, &shown.join(" "))
+                .map_err(|e| at_place(place(ib), &e))?;
+        }
         for td in decls {
             let Some(dd) = td
                 .child_rule("DataDecl")
@@ -7661,26 +7707,39 @@ impl<'p> Infer<'p> {
             else {
                 continue;
             };
-            for c in dd
-                .child_rules("Deriving")
-                .iter()
-                .flat_map(|dv| dv.child_rules("QConId"))
-            {
-                let raw = text(c);
-                let class = self.lookup_class(&raw)?;
-                if class != format!("Prelude.{}", base_of(&raw))
-                    && class != "GHC.Ix.Ix"
-                    && class != TYPEABLE
-                {
-                    return Err(format!(
-                        "deriving {} for '{}' is not supported (ADR 0049)",
-                        class_display(&class),
-                        dd.child_rule("ConId").map(text).unwrap_or_default()
-                    ));
-                }
+            let is_newtype = dd.kind == "NewtypeDecl";
+            let classes = dd.child_rules("Deriving").into_iter().flat_map(|dv| {
+                let strategy = dv.child_rule("DerivingStrategy").map(text);
+                derived_classes(dv)
+                    .into_iter()
+                    .map(|(c, _)| c)
+                    .filter(move |c| {
+                        !(is_newtype && uses_newtype(base_of(&text(c)), strategy.as_deref()))
+                    })
+            });
+            for c in classes {
+                let name = dd.child_rule("ConId").map(text).unwrap_or_default();
+                self.check_derived_class(c, &name)?;
             }
         }
         Ok(())
+    }
+
+    /// The derived instance of `of` for the class that `c` names is one that `crate::derive` makes.
+    fn check_derived_class(&self, c: &CstNode, of: &str) -> R<()> {
+        let raw = text(c);
+        let class = self.lookup_class(&raw)?;
+        if class == format!("Prelude.{}", base_of(&raw))
+            || class == "GHC.Ix.Ix"
+            || class == format!("{GENERICS}.Generic")
+            || class == TYPEABLE
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "deriving {} for '{of}' is not supported (ADR 0049)",
+            class_display(&class)
+        ))
     }
 
     fn declare_class(&mut self, m: &ModSrc, cb: &CstNode) -> R<String> {
@@ -7932,6 +7991,7 @@ impl<'p> Infer<'p> {
             methods: Vec::new(),
             default_dicts: BTreeMap::new(),
             supers: Vec::new(),
+            via: None,
         });
     }
 
@@ -7968,18 +8028,47 @@ impl<'p> Infer<'p> {
                 Ty::Gen(v)
             }),
         };
-        let heads = atoms
+        let mut heads = atoms
             .iter()
             .map(|a| conv.type_atom(a))
             .collect::<R<Vec<_>>>()?;
         let context = ib
             .child_rule("Context")
             .or_else(|| ib.child_rule(DERIVED_CONTEXT));
-        let context = match context {
+        let mut context = match context {
             Some(c) => conv.context(c)?,
             None => Vec::new(),
         };
         drop(conv);
+        let via = match ib.child_rule(VIA_NEWTYPE) {
+            Some(_) => {
+                let params = self.class_info(&class)?.params as usize;
+                if heads.len() != params {
+                    let what = format!("instance {}", display_constraint(&class, &heads));
+                    self.check_class_args(class_node, &class, heads.len(), &what)?;
+                }
+                let derives_context = ib.child_rule(DERIVED_CONTEXT).is_some();
+                let (own, inside) = self
+                    .newtype_heads(&class, heads, derives_context)
+                    .map_err(|e| at_place(place(class_node), &e))?;
+                heads = own;
+                if derives_context {
+                    context.push(Pred {
+                        class: class.clone(),
+                        args: inside.clone(),
+                    });
+                    let supers = self.class_info(&class)?.supers.iter();
+                    context.extend(
+                        supers.map(|p| p.map(|t| t.map_gen(&|i| heads[i as usize].clone()))),
+                    );
+                }
+                Some(ViaNewtype {
+                    heads: inside,
+                    dict: Dict::Param(String::new()),
+                })
+            }
+            None => None,
+        };
         let (context, equalities) = split_equalities(context);
         self.check_equalities(class_node, &equalities)?;
         self.check_no_family(&heads, "an instance")
@@ -8048,6 +8137,7 @@ impl<'p> Infer<'p> {
             methods,
             supers: Vec::new(),
             default_dicts: BTreeMap::new(),
+            via,
         };
         let here = place(ib.child_rule("Context").unwrap_or(class_node));
         self.check_instance_fundeps(&inst, here)?;
@@ -8089,10 +8179,12 @@ impl<'p> Infer<'p> {
                         at_place(place(node), &format!("{e} in a derived instance"))
                     })?;
                 }
-                let context: Vec<Pred> = context
+                let context = self.without_superclasses(context)?;
+                let mut context: Vec<Pred> = context
                     .iter()
                     .map(|p| p.map(|t| gen_over(t, 0, order)))
                     .collect();
+                context.sort_by_key(|p| p.args.iter().map(first_gen).min());
                 let known = &mut self.new_instances[*id - old].context;
                 if *known != context {
                     *known = context;
@@ -8104,6 +8196,27 @@ impl<'p> Infer<'p> {
             }
         }
         Err("the contexts of the derived instances never stop growing".to_owned())
+    }
+
+    /// The constraints of `context` that are not superclasses of others.
+    fn without_superclasses(&self, context: Vec<Pred>) -> R<Vec<Pred>> {
+        let mut implied: Vec<Pred> = Vec::new();
+        for p in &context {
+            let mut todo = vec![p.clone()];
+            while let Some(p) = todo.pop() {
+                for s in &self.class_info(&p.class)?.supers {
+                    let s = s.map(|t| t.map_gen(&|i| p.args[i as usize].clone()));
+                    if !implied.contains(&s) {
+                        implied.push(s.clone());
+                        todo.push(s);
+                    }
+                }
+            }
+        }
+        Ok(context
+            .into_iter()
+            .filter(|p| !implied.contains(p))
+            .collect())
     }
 
     /// Adds to `out` the constraints on type variables that `p` needs.
@@ -8417,6 +8530,9 @@ impl<'p> Infer<'p> {
     /// The instance `idx` defines the methods that have no default (`MIMOID_REQUIRED`).
     fn check_required_methods(&self, idx: usize) -> R<()> {
         let inst = self.instance(idx);
+        if inst.via.is_some() {
+            return Ok(());
+        }
         let ci = self.class_info(&inst.class)?;
         if let Some(mn) = ci
             .required
@@ -8469,10 +8585,20 @@ impl<'p> Infer<'p> {
             for (a, b) in map_equalities(&ci.equalities, at) {
                 s.want(head, equality(a, b));
             }
+            let inside = inst.via.iter().map(|v| Pred {
+                class: inst.class.clone(),
+                args: v
+                    .heads
+                    .iter()
+                    .map(|t| t.map_gen(&|i| skolems[i as usize].clone()))
+                    .collect(),
+            });
             Ok(ci
                 .supers
                 .iter()
-                .map(|p| s.want(head, p.map(|t| t.map_gen(&|i| heads[i as usize].clone()))))
+                .map(|p| p.map(|t| t.map_gen(&|i| heads[i as usize].clone())))
+                .chain(inside)
+                .map(|p| s.want(head, p))
                 .collect())
         })?;
         self.level = outer;
@@ -8486,15 +8612,27 @@ impl<'p> Infer<'p> {
             ),
         );
         self.first_failure(Ok(()))?;
-        let supers = super_ids
+        let mut supers = super_ids
             .iter()
             .map(|i| self.finalize(*i))
             .collect::<R<Vec<_>>>()?;
+        let inside = supers.split_off(ci.supers.len()).pop();
+        if let Some(v) = &inst.via {
+            let types = inst.heads.last().zip(v.heads.last());
+            let (own, inside) = types.ok_or("internal: an instance without a type")?;
+            self.check_newtype_methods(&ci, own, inside)
+                .map_err(|e| at_place(place(head), &e))?;
+        }
         let n = self.prog.instances.len();
         if idx >= n {
-            self.new_instances[idx - n].supers = supers;
+            let new = &mut self.new_instances[idx - n];
+            new.supers = supers;
+            if let (Some(v), Some(dict)) = (&mut new.via, inside) {
+                v.dict = dict;
+            }
             for d in &ci.defaults {
                 if let Some(signature) = &d.signature
+                    && inst.via.is_none()
                     && !inst.methods.iter().any(|(n, ..)| *n == d.method)
                 {
                     let at = InstanceHead {
