@@ -2,14 +2,15 @@
 //! collection has the kind that its header tells, and a sequence that is computed as it is read
 //! is `_Seq` with the function that begins to read it (ADR 0319).
 
+use super::boxes::{FIELDS, OBJECT, object_mark};
 use super::exceptions::{ARGUMENT, raise};
 use super::operators::{undetermined, unsupported};
 use super::{
-    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_SEQ, TypedExpr, case_expr, contains_ident, error_at,
-    unsupported_expression,
+    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_OBJECT, TAG_SEQ, TypedExpr, case_expr,
+    contains_ident, error_at, sequence_mark, unsupported_expression,
 };
 use crate::typeck::{
-    ARRAY, CHAR, FLOAT, FLOAT32, LIST, SEQ, STRING, core_of, inside_parens, is_plain,
+    ARRAY, CHAR, FLOAT, FLOAT32, LIST, OBJ, SEQ, STRING, core_of, inside_parens, is_plain,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid::mssa::{TAG_BOXED_F64, TAG_BOXED_I64, TAG_MUTARRAY};
@@ -608,21 +609,44 @@ impl LowerCtx {
         })
     }
 
-    /// The value `e` of an unknown type to compare. The program stops when the value is a sequence
-    /// or a list with one.
+    /// The value `e` of an unknown type to compare. The program stops when the value is a sequence,
+    /// an `obj`, or a list with one. A program that makes none of them is not checked.
     pub(super) fn without_sequence(&mut self, e: TypedExpr) -> TypedExpr {
-        let has_sequence = self.runtime("has_sequence", |ctx, name| {
-            let alt = |tag, ctor: &str, bindings: &[&str], body| FrontendAlt {
+        let objects = (TAG_OBJECT, OBJECT, FIELDS.len());
+        let kinds = [
+            (sequence_mark(), "sequence", SEQ, (TAG_SEQ, "_Seq", 1)),
+            (object_mark(), "object", OBJ, objects),
+        ];
+        kinds
+            .into_iter()
+            .filter(|_| !self.is_stdlib_unit)
+            .filter(|(mark, ..)| self.env.has_module(mark))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .fold(e, |e, (_, part, ty, ctor)| self.without(e, part, ty, ctor))
+    }
+
+    fn without(
+        &mut self,
+        e: TypedExpr,
+        part: &str,
+        ty: &str,
+        (tag, ctor, arity): (u32, &str, usize),
+    ) -> TypedExpr {
+        let has_one = self.runtime(&format!("has_{part}"), |ctx, name| {
+            let alt = |tag, ctor: &str, bindings: Vec<String>, body| FrontendAlt {
                 tag,
                 ctor_name: ctor.to_owned(),
-                bindings: bindings.iter().map(|&b| b.to_owned()).collect(),
+                bindings,
                 body,
             };
+            let ignored = (0..arity).map(|i| format!("_u{i}")).collect();
+            let cell = vec!["head".to_owned(), "tail".to_owned()];
             let of = |x: &str| app(name, vec![var(x)]);
             let items = if_else(of("head"), bool_lit(true), of("tail"));
             let alts = vec![
-                alt(TAG_SEQ, "_Seq", &["_start"], bool_lit(true)),
-                alt(TAG_CONS, "_Cons", &["head", "tail"], items),
+                alt(tag, ctor, ignored, bool_lit(true)),
+                alt(TAG_CONS, "_Cons", cell, items),
             ];
             let body = if_else(
                 p1(P::ExactIsSmall, var("x")),
@@ -631,9 +655,10 @@ impl LowerCtx {
             );
             ctx.define(name, &["x"], body);
         });
-        let name = self.runtime("without_sequence", |ctx, name| {
-            let why = stop(&mut ctx.fresh, "cannot compare a value of the type `seq`");
-            let body = if_else(app(&has_sequence, vec![var("x")]), why, var("x"));
+        let name = self.runtime(&format!("without_{part}"), |ctx, name| {
+            let why = format!("cannot compare a value of the type `{ty}`");
+            let why = stop(&mut ctx.fresh, &why);
+            let body = if_else(app(&has_one, vec![var("x")]), why, var("x"));
             ctx.define(name, &["x"], body);
         });
         TypedExpr {

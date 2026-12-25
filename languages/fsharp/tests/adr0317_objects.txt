@@ -1,0 +1,44 @@
+["int 1"; "b"]
+["int 1"; "a"; "?"]
+int 1
+q
+int 4
+z x
+null
+int 5
+big
+5 s
+int 3
+int 1 null
+int 1 t
+int 9
+false true false true
+true true
+b
+GC<int> 1 GC<string> g N
+null int[] 1
+objs 3
+true false
+int 3
+int2 3
+int as string: Unable to cast object of type 'System.Int32' to type 'System.String'.
+downcast d
+upcast u
+enum as int 1
+enum as int64: Unable to cast object of type 'E' to type 'System.Int64'.
+int as enum 1
+null as int: Object reference not set to an instance of an object.
+null as option null
+string list: Unable to cast object of type 'Microsoft.FSharp.Collections.FSharpList`1[System.String]' to type 'Microsoft.FSharp.Collections.FSharpList`1[System.Int32]'.
+One: Unable to cast object of type 'One' to type 'System.String'.
+S2: Unable to cast object of type 'S2' to type 'System.String'.
+C: Unable to cast object of type 'C' to type 'System.String'.
+int as C: Unable to cast object of type 'System.Int32' to type 'C'.
+C as C 1
+tuple8: Unable to cast object of type 'System.Tuple`8[System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,System.Tuple`1[System.Int32]]' to type 'System.String'.
+failure: Unable to cast object of type 'System.Exception' to type 'System.String'.
+voption: Unable to cast object of type 'Microsoft.FSharp.Core.FSharpValueOption`1[System.Int32]' to type 'System.String'.
+[1; 2]
+["int 1"; "int 2"]
+3
+21

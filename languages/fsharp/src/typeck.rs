@@ -20,12 +20,13 @@ use crate::lower::{
 use decls::is_private;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataType, Display, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined,
-    place_of,
+    DataType, Display, Inference, RuntimeType, Scheme, TypeTable, UndeterminedPlace, free_metas,
+    is_determined, place_of,
 };
 use mimoid_lang_common::names::{ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Subst, Ty, unify};
+pub(crate) use patterns::whole_type_test;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -60,7 +61,10 @@ pub(crate) const RESULT: &str = "Result";
 pub(crate) const REF: &str = "ref";
 pub(crate) const REF_TYPE: &str = "__Ref.Ref`1";
 pub(crate) const SEQ: &str = "seq";
-const OBJ: &str = "obj";
+pub(crate) const OBJ: &str = "obj";
+/// The type `T` of a test `:? T` is recorded as an argument of this constructor, unless every value
+/// of a class `T` passes the test.
+pub(crate) const TESTED: &str = "_Tested";
 pub(crate) const EXN: &str = "exn";
 
 /// The integer types: values of all of them are machine integers.
@@ -176,6 +180,7 @@ struct FileTypes {
     written: BTreeMap<String, Vec<Ty>>,
     types: BTreeMap<String, TypeDef>,
     data: BTreeMap<String, DataType>,
+    runtime_types: BTreeMap<String, RuntimeType>,
 }
 
 impl FileTypes {
@@ -184,6 +189,7 @@ impl FileTypes {
         self.written.extend(other.written);
         self.types.extend(other.types);
         self.data.extend(other.data);
+        self.runtime_types.extend(other.runtime_types);
     }
 }
 
@@ -411,6 +417,10 @@ impl<'a> Infer<'a> {
     fn convert(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> Ty {
         self.drop_defaults(wanted, actual);
         let (w, a) = (self.s.shallow(wanted), self.s.shallow(actual));
+        if w == Ty::con(OBJ) && a != w && !matches!(a, Ty::Meta(_)) {
+            self.table.record_change(place_of(node), node, a, w.clone());
+            return w;
+        }
         if a == Ty::Undetermined || w == Ty::Undetermined {
             return a;
         }
@@ -774,6 +784,7 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
     }
     let mut data = library_data;
     data.extend(inputs.data);
+    let runtime_types = inputs.runtime_types;
     // A signature file may hide the constructors of a type.
     for (src, modules) in sources.iter().zip(&paths) {
         for module in modules.iter().filter(|_| is_signature(src)) {
@@ -794,6 +805,7 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
         // No function of F# takes its type parameters at run time.
         needs: BTreeMap::new(),
         classes: BTreeMap::new(),
+        runtime_types,
     }
 }
 
