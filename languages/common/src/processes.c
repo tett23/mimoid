@@ -88,8 +88,9 @@ static char **p_next_list(struct bytes *b, const char *count) {
     return list;
 }
 
-/* Starts a program. `streams` holds descriptors above 2, P_INHERIT or P_CLOSED. The ones of
-   `pipes` are closed in the child. */
+/* Starts a program. `streams` holds descriptors, P_INHERIT or P_CLOSED. The streams get theirs one
+   after another, as in the process package of GHC: with descriptor 2 as stream 1 and descriptor 1
+   as stream 2, both are descriptor 2. The ones of `pipes` are closed in the child. */
 static int p_start(pid_t *pid, const int streams[3], const int pipes[3], const char *dir, char **args, char **env) {
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
@@ -101,6 +102,7 @@ static int p_start(pid_t *pid, const int streams[3], const int pipes[3], const c
         return error;
     }
     for (int i = 0; i < 3 && error == 0; i++) {
+        if (streams[i] == i) continue;
         if (streams[i] >= 0) error = posix_spawn_file_actions_adddup2(&actions, streams[i], i);
         else if (streams[i] == P_CLOSED && fcntl(i, F_GETFD) >= 0) error = posix_spawn_file_actions_addclose(&actions, i);
     }
@@ -146,9 +148,7 @@ static int64_t p_spawn(const int64_t *argv) {
         if (spec[i] >= 0) {
             const struct handle *h = h_find(spec[i], EITHER, &rc);
             if (h == NULL) break;
-            /* A copy, because the child can use descriptor 2 for its stream 1. */
-            streams[i] = owned[i] = fcntl(h->fd, F_DUPFD_CLOEXEC, 3);
-            if (owned[i] < 0) error = errno;
+            streams[i] = h->fd;
         } else if (spec[i] == P_PIPE) {
             int ends[2];
             error = p_open_pipe(ends);
