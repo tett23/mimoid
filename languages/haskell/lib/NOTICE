@@ -12,8 +12,9 @@ kept here:
                          prim'log1pexp, prim'log1mexp
   Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat,
                          showIntAtBase, showSigned
-  Control/Applicative.hs WrappedMonad, WrappedArrow
-  Control/Arrow.hs       the classes and functions
+  Control/Applicative.hs WrappedMonad, WrappedArrow and their instances
+  Control/Arrow.hs, GHC/Internal/Control/Arrow.hs
+                         the classes, functions and instances
   Control/Category.hs    the class and functions
   Control/Monad.hs       forever, guard, join, liftM2 to liftM5, mapAndUnzipM, mfilter, >=>, <=<,
                          <$!>

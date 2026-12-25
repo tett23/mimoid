@@ -55,6 +55,10 @@ Control.Arrow >>^ infixr 1
 Control.Arrow ^<< infixr 1
 Control.Arrow ^>> infixr 1
 Control.Arrow ||| infixr 2
+Control.Category
+Control.Category . infixr 9
+Control.Category <<< infixr 1
+Control.Category >>> infixr 1
 Control.Exception
 Control.Monad
 Control.Monad <$ infixl 4
@@ -93,6 +97,9 @@ Data.Bits shift infixl 8
 Data.Bits shiftL infixl 8
 Data.Bits shiftR infixl 8
 Data.Bits xor infixl 6
+Data.Bool
+Data.Bool && infixr 3
+Data.Bool || infixr 2
 Data.ByteString
 Data.ByteString cons infixr 5
 Data.ByteString snoc infixl 5
@@ -110,6 +117,9 @@ Data.ByteString.Unsafe
 Data.Char
 Data.Coerce
 Data.Either
+Data.Eq
+Data.Eq /= infix 4
+Data.Eq == infix 4
 Data.Foldable
 Data.Foldable elem infix 4
 Data.Foldable notElem infix 4
@@ -295,4 +305,5 @@ System.IO
 System.IO.Error
 System.IO.Unsafe
 Text.Read
+Text.Show
 Unsafe.Coerce

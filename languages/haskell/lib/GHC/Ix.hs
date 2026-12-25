@@ -11,6 +11,7 @@ import Data.Proxy (Proxy (..))
 import Data.Void (Void, absurd)
 import GHC.Exts (Int (..), isTrue#, (<=#))
 import GHC.Int (Int16, Int32, Int64, Int8)
+import GHC.Internal.IO (IOMode)
 import GHC.Word (Word16, Word32, Word64, Word8)
 import Numeric.Natural (Natural)
 
@@ -187,9 +188,16 @@ instance Ix Word64 where
     unsafeIndex (m,_) i = fromIntegral (i - m)
     inRange (m,n) i     = m <= i && i <= n
 
--- In GHC.Internal.Unicode and GHC.Internal.Data.Proxy. Here the modules of the types do not
+-- In GHC.Internal.Unicode, GHC.Internal.IO.IOMode and GHC.Internal.Data.Proxy. Here the modules of the types do not
 -- import this one.
 instance Ix GeneralCategory where
+    range (m,n)         = [m..n]
+    unsafeIndex (m,_) i = fromEnum i - fromEnum m
+    index b i | inRange b i = unsafeIndex b i
+              | otherwise   = hopelessIndexError
+    inRange (m,n) i     = m <= i && i <= n
+
+instance Ix IOMode where
     range (m,n)         = [m..n]
     unsafeIndex (m,_) i = fromEnum i - fromEnum m
     index b i | inRange b i = unsafeIndex b i
