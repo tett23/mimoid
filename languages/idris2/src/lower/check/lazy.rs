@@ -27,7 +27,7 @@ pub(in crate::lower) enum Implied {
     Unknown(&'static str),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Step {
     Delay,
     Force(Ty),
@@ -35,7 +35,7 @@ enum Step {
 }
 
 /// A place whose types do not tell yet whether it needs a step.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Open {
     node: CstNode,
     at: Place,
@@ -44,7 +44,7 @@ struct Open {
     gadt_refined: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct LazyState {
     wants: BTreeMap<Place, Ty>,
     open: Vec<Open>,

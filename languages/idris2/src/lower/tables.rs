@@ -1446,8 +1446,16 @@ impl LowerCtx {
         if let Some(gd) = body.child_rule("GadtData") {
             let mut params = Vec::new();
             let mut ctors = Vec::new();
+            // `data View : List a -> Type` has the argument `a`, which its types do not show.
+            let mut hidden = Vec::new();
+            if let Some(kind) = gd.child_rule("TypeExpr") {
+                self.read_fn_type(Some(kind), t).ty.free_vars(&mut hidden);
+            }
             for cd in gd.find_all("ConDecl") {
-                let fty = self.read_fn_type(cd.child_rule("TypeExpr"), t);
+                let mut fty = self.read_fn_type(cd.child_rule("TypeExpr"), t);
+                if !hidden.is_empty() {
+                    fty.ty = mark_hidden(&fty.ty);
+                }
                 let (arg_tys, res_ty) = explicit_doms_and_result(&fty.ty);
                 if params.is_empty()
                     && let (_, spine_args) = res_ty.spine()
@@ -2999,6 +3007,24 @@ impl LowerCtx {
             _ => Ty::Undetermined,
         }
     }
+}
+
+/// The start of the name of a type variable of a constructor that its result does not show.
+pub(super) const HIDDEN_VAR: &str = "%hidden:";
+
+/// The type of a constructor, where the type variables that the result does not show have
+/// `HIDDEN_VAR` in their name: nothing tells the type that such a variable stands for.
+fn mark_hidden(ty: &Ty) -> Ty {
+    let mut vars = Vec::new();
+    ty.free_vars(&mut vars);
+    let mut shown = Vec::new();
+    explicit_doms_and_result(ty).1.free_vars(&mut shown);
+    let map = vars
+        .into_iter()
+        .filter(|v| !shown.contains(v))
+        .map(|v| (v.clone(), Ty::Var(format!("{HIDDEN_VAR}{v}"))))
+        .collect();
+    ty.subst_vars(&map)
 }
 
 /// `A.B` + `T` -> `A.B.T`.
