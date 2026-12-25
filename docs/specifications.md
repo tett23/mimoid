@@ -2090,6 +2090,10 @@ Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約�
 塊の中に置けるのは関数の型の宣言と定義と、コードを出さない宣言だけで、`data`、`record`、`interface`、実装などは下ろせない宣言として報告する。
 節の引数が宣言の型の明示の引数より少ない一つの節の定義（`sh = show`）は、残りの引数に右辺を適用する関数として下ろす。
 
+Idris 2 の `Data.IOArray` の配列は、要素を `Maybe` で持つ（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。
+`newArray` は `Nothing` で埋め、`readArray` は書いていない要素と範囲の外で `Nothing` を返し、`writeArray` は書いたかどうかの `Bool` を返す。
+`Data.IORef` の `newIORef`、`readIORef`、`writeIORef`、`modifyIORef` は、中間表現の参照のセルを作り、読み、書く。
+
 決定の引数（`| a`）を持つ Idris 2 の `interface` は、ほかの `interface` と同じく辞書の型に下ろす（[ADR 0062](adr/0062-idris2-parameters-blocks-and-determining-parameters.md)）。
 その制約は、決定の引数の位置の型だけで実装を選び、ほかの引数の型を選んだ実装の頭から単一化で決める。
 使う定義の宣言の制約に、決定の引数の位置の型が同じものがあれば、実装より先にその制約の辞書を選ぶ。
