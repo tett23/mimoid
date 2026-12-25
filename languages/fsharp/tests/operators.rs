@@ -1,5 +1,6 @@
-//! The operators and the constants of F#: the operations that the types of the operands choose,
-//! the operators that a program defines, the values of the literals, and the errors for the others.
+//! The operators, the constants and the patterns of F#: the operations that the types of the
+//! operands choose, the operators that a program defines, the values of the literals, the values
+//! that a pattern takes, and the errors for the others.
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_fsharp::lower::FRONTEND;
@@ -101,6 +102,84 @@ fn type_tests_without_a_known_result_are_errors() {
         "let f (x: obj) = x :? string",
         "Main.fs:2:23: unsupported type test `:? string`: \
          the type of the value is not known at compile time",
+    );
+}
+
+/// The values follow the F# specification (7 and 6.9.21) and the message of
+/// `MatchFailureException` in FSharp.Core.
+#[test]
+fn patterns_take_the_values_of_the_specification() {
+    let mods = compile(&[("Main.fs", include_str!("patterns.fs"))]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, include_str!("patterns.txt"));
+}
+
+#[test]
+fn patterns_that_are_not_matched_are_errors() {
+    assert_error(
+        "type R = { X: int }\nlet f r = match r with { X = 1 } -> 1 | _ -> 2",
+        "Main.fs:3:24: unsupported pattern `{X=1}`",
+    );
+    assert_error(
+        "[<Literal>]\nlet A = 1 + 2\nlet f x = match x with A -> 1 | _ -> 2",
+        "Main.fs:4:24: unsupported pattern `A`",
+    );
+    assert_error(
+        "let f x = match x with \"a\"B -> 1 | _ -> 2",
+        "Main.fs:2:24: unsupported pattern `\"a\"B`",
+    );
+}
+
+#[test]
+fn type_test_patterns_without_a_known_result_are_errors() {
+    assert_error(
+        "let f (x: obj) = match x with :? string -> 1 | _ -> 2",
+        "Main.fs:2:34: unsupported type test `:? string`: \
+         the type of the value is not known at compile time",
+    );
+    assert_error(
+        "let f () = try 1 with :? ArgumentException -> 2",
+        "Main.fs:2:26: unsupported type test `:? ArgumentException`: \
+         the type of the value is not known at compile time",
+    );
+}
+
+#[test]
+fn casts_to_a_type_that_is_not_known_are_errors() {
+    assert_error(
+        "let f (x: obj) = x :?> string",
+        "Main.fs:2:24: unsupported cast `:?> string`: \
+         the type of the value is not known to be the same at compile time",
+    );
+    assert_error(
+        "let f (x: obj) : string = downcast x",
+        "Main.fs:2:27: unsupported cast `downcast`",
+    );
+}
+
+/// The values are those of IEEE 754 for numbers of 32 bits.
+#[test]
+fn float32_operations_round_to_32_bits() {
+    let mods = compile(&[("Main.fs", include_str!("float32.fs"))]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, include_str!("float32.txt"));
+}
+
+#[test]
+fn unsupported_float32_operations_are_errors() {
+    assert_error(
+        "let f (x: float32) = x ** 2.0f",
+        "Main.fs:2:24: unsupported operator `**` for the type `float32`",
+    );
+    assert_error(
+        "let f (x: int64) = float32 x",
+        "Main.fs:2:20: unsupported operator `float32` for the type `int64`",
+    );
+    assert_error(
+        "let f (x: float32) = string x",
+        "Main.fs:2:22: unsupported `string` of a `float32`",
+    );
+    assert_error(
+        "let f (x: float32) = printfn \"%A\" x",
+        "Main.fs:2:22: unsupported `%A` of a `float32`",
     );
 }
 

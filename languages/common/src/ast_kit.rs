@@ -2,8 +2,8 @@
 //! used across the 6 language frontends in `languages/`.
 
 use crate::ir::{
-    Fresh, bool_lit, case_expr, closure, if_else, int, join_expr, jump_expr, let_in, prim,
-    simple_fn, str_lit, str_of_bytes, var,
+    Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
+    prim, simple_fn, str_lit, str_of_bytes, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,6 +236,10 @@ pub enum Pat {
     Str(String),
     /// A string whose bytes are not UTF-8.
     Bytes(Vec<u8>),
+    /// A floating-point number, equal as IEEE 754 defines it: no value matches a `nan`.
+    Float(f64),
+    /// An array with one element for each pattern.
+    Array(Vec<Pat>),
     Con {
         ctor: String,
         tag: u32,
@@ -243,6 +247,8 @@ pub enum Pat {
     },
     As(String, Box<Pat>),
     Or(Box<Pat>, Box<Pat>),
+    /// A value that both patterns match.
+    And(Box<Pat>, Box<Pat>),
     /// The integers from the first to the second, both included.
     IntRange(i64, i64),
     /// The value that a mutable cell holds when the pattern is matched.
@@ -441,6 +447,36 @@ fn compile_single_pat<'a>(
                 on_fail.clone(),
             )
         }
+        Pat::Float(x) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Array(items) => {
+            let binds: Vec<String> = items.iter().map(|_| fresh.fresh("_item")).collect();
+            let mut s2 = scope.clone();
+            s2.extend(binds.iter().cloned());
+            let body = chain_field_pats(&binds, items, env, &s2, fresh, on_fail, cont);
+            let body = binds
+                .into_iter()
+                .enumerate()
+                .rev()
+                .fold(body, |body, (i, item)| {
+                    let index = int(i as i64);
+                    let_in(item, prim(PrimOp::ArrayGet, vec![var(sv), index]), body)
+                });
+            let length = prim(PrimOp::ArrayLen, vec![var(sv)]);
+            if_else(
+                prim(PrimOp::Eq, vec![length, int(items.len() as i64)]),
+                body,
+                on_fail.clone(),
+            )
+        }
+        Pat::And(p1, p2) => {
+            let values = [sv.to_owned(), sv.to_owned()];
+            let pats = [(**p1).clone(), (**p2).clone()];
+            chain_field_pats(&values, &pats, env, scope, fresh, on_fail, cont)
+        }
         Pat::Ref(inner) => {
             let v = fresh.fresh("_rv");
             let mut s2 = scope.clone();
@@ -575,10 +611,14 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             }
             collect_pat_names(inner, out);
         }
-        Pat::Con { args, .. } => {
+        Pat::Con { args, .. } | Pat::Array(args) => {
             for a in args {
                 collect_pat_names(a, out);
             }
+        }
+        Pat::And(a, b) => {
+            collect_pat_names(a, out);
+            collect_pat_names(b, out);
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
         Pat::Ref(a) => collect_pat_names(a, out),
@@ -588,6 +628,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         | Pat::IntRange(..)
         | Pat::BigInt { .. }
         | Pat::Bool(_)
+        | Pat::Float(_)
         | Pat::Str(_)
         | Pat::Bytes(_) => {}
     }
