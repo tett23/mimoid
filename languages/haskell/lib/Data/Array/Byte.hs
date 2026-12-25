@@ -51,10 +51,15 @@ instance Eq ByteArray where
         | otherwise = False
 
 instance Show ByteArray where
-  showsPrec d ba =
-    let n = sizeofByteArray ba
-        toList i = if i >= n then [] else indexByteArray ba i : toList (i + 1)
-     in showParen (d > 10) (showString "byteArrayFromList " . shows (toList 0))
+  showsPrec _ ba = showString "[" . go 0
+    where
+      n = sizeofByteArray ba
+      go i
+        | i >= n = showChar ']'
+        | otherwise = showString (if i == 0 then "0x" else ", 0x") . showByte (fromIntegral (indexByteArray ba i)) . go (i + 1)
+      showByte :: Int -> ShowS
+      showByte w = showChar (digit (w `quot` 16)) . showChar (digit (w `rem` 16))
+      digit d = "0123456789abcdef" !! d
 
 -- GHC compares the sizes first, and the bytes only when they are equal.
 instance Ord ByteArray where

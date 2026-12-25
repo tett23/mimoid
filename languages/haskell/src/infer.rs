@@ -17,6 +17,7 @@ use crate::derive::DERIVED_CONTEXT;
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::normalize::INFIX_CON;
+use crate::program::READ_INTERNAL;
 use crate::types::*;
 use fundeps::Stuck;
 use mimoid_lang_common::names::{derived_symbol, symbol_part};
@@ -5145,8 +5146,8 @@ fn simple_equation(fb: &CstNode) -> Option<(Vec<String>, CstNode)> {
     Some((vars, fba.child_rule("FunRhs")?.child_rule("Expr")?.clone()))
 }
 
-/// Whether a declaration has `deriving Ix`.
-fn derives_ix(decls: &[&CstNode]) -> bool {
+/// Whether a declaration derives the class, whatever its qualifier.
+fn derives(decls: &[&CstNode], class: &str) -> bool {
     decls
         .iter()
         .filter_map(|td| {
@@ -5155,7 +5156,7 @@ fn derives_ix(decls: &[&CstNode]) -> bool {
         })
         .flat_map(|dd| dd.child_rules("Deriving"))
         .flat_map(|dv| dv.child_rules("QConId"))
-        .any(|c| base_of(&text(c)) == "Ix")
+        .any(|c| base_of(&text(c)) == class)
 }
 
 impl Infer<'_> {
@@ -6598,8 +6599,10 @@ impl<'p> Infer<'p> {
         if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).
             self.import_one("Prelude", true, Some("MimoidDerive"), None)?;
-            if derives_ix(decls) && self.prog.ifaces.contains_key("GHC.Ix") {
-                self.import_one("GHC.Ix", true, Some("MimoidDerive"), None)?;
+            for (class, module) in [("Ix", "GHC.Ix"), ("Read", READ_INTERNAL)] {
+                if derives(decls, class) && self.prog.ifaces.contains_key(module) {
+                    self.import_one(module, true, Some("MimoidDerive"), None)?;
+                }
             }
             let implied: Vec<&str> = crate::sugar::implied_modules(&self.extensions).collect();
             for module in implied {
@@ -6703,7 +6706,7 @@ impl<'p> Infer<'p> {
                 .types
                 .retain(|n, _| !is_hidden_in_prelude(n) && n != "Ratio");
             iface.type_subs.remove("Ratio");
-            for class in ["Floating", "Semigroup"] {
+            for class in ["Floating", "Read", "Semigroup"] {
                 if let Some(subs) = iface.type_subs.get_mut(class) {
                     subs.retain(|n| !is_hidden_in_prelude(n));
                 }
@@ -9021,8 +9024,22 @@ fn prim_alias(fb: &CstNode) -> Option<String> {
 pub(crate) fn is_hidden_in_prelude(name: &str) -> bool {
     matches!(
         name,
-        "log1p" | "expm1" | "log1pexp" | "log1mexp" | "sconcat" | "NonEmpty" | ":|"
-    )
+        "log1p"
+            | "expm1"
+            | "log1pexp"
+            | "log1mexp"
+            | "sconcat"
+            | "NonEmpty"
+            | ":|"
+            | "ReadP"
+            | "ReadPrec"
+            | "readPrec"
+            | "readListPrec"
+            | "readP_to_S"
+            | "readS_to_P"
+            | "readPrec_to_S"
+            | "readS_to_Prec"
+    ) || name.starts_with("Prim'")
 }
 
 fn is_library(m: &str) -> bool {

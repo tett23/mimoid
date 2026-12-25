@@ -238,9 +238,6 @@ instance Ord Text where
 instance Show Text where
   showsPrec d t = showsPrec d (unpacked t)
 
-instance Read Text where
-  readsPrec d s = [(pack x, rest) | (x, rest) <- readsPrec d s]
-
 instance Semigroup Text where
   a <> b = concatTexts [a, b]
   stimes n t

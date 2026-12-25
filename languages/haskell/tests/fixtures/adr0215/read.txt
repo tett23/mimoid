@@ -1,0 +1,12 @@
+[(Version {versionBranch = [1], versionTags = []},".2-x"),(Version {versionBranch = [1,2], versionTags = []},"-x"),(Version {versionBranch = [1,2], versionTags = ["x"]},"")]
+[(Version {versionBranch = [1], versionTags = []},"")]
+[(Version {versionBranch = [1], versionTags = []},".10.3"),(Version {versionBranch = [1,10], versionTags = []},".3"),(Version {versionBranch = [1,10,3], versionTags = []},"")]
+[(Version {versionBranch = [0], versionTags = []},".1-a-b2 z"),(Version {versionBranch = [0,1], versionTags = []},"-a-b2 z"),(Version {versionBranch = [0,1], versionTags = ["a"]},"-b2 z"),(Version {versionBranch = [0,1], versionTags = ["a","b2"]}," z")]
+[]
+[]
+[(Version {versionBranch = [1], versionTags = []},".")]
+[Version {versionBranch = [1,2], versionTags = ["x"]}]
+Version {versionBranch = [1,2], versionTags = ["x"]}
+[(Version {versionBranch = [], versionTags = []}," y")]
+0
+True

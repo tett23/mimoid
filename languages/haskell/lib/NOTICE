@@ -63,8 +63,8 @@ for the strict and the lazy Text, which are in text itself in GHC:
 
   Text/Printf.hs
 
-Data/Version.hs is GHC/Internal/Data/Version.hs of ghc-internal 9.1003.0 without parseVersion and
-the instances of Read, Generic and IsList (ADR 0215).
+Data/Version.hs is GHC/Internal/Data/Version.hs of ghc-internal 9.1003.0 without the instances of
+Generic and IsList (ADR 0215). The instance of Read is in GHC/Internal/Read/Version.hs.
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
 (ADR 0199). The operations, the balance parameters, the texts of the errors and the places
@@ -74,12 +74,22 @@ where values are evaluated are those of containers:
   Data/Map/Strict/Internal.hs
   Data/Set/Internal.hs
 
+The following modules are made from the sources of base 4.20.2.0 and ghc-internal 9.1003.0
+(ADR 0197), without the documentation, the rewrite rules and the unboxed counters. The types of the
+two parsers, their conversions and the class Read are in Prelude.hs. The derived instances are
+written out:
+
+  Text/ParserCombinators/ReadP.hs, Text/ParserCombinators/ReadPrec.hs, Text/Read.hs,
+  Text/Read/Lex.hs       from the files of GHC/Internal/Text with the same names
+  GHC/Internal/Read.hs, GHC/Read.hs
+                         from GHC/Internal/Read.hs
+
 The following modules are made from the sources of ghc-internal 9.1003.0
 (https://hackage.haskell.org/package/ghc-internal-9.1003.0) and array 0.5.8.0
 (https://hackage.haskell.org/package/array-0.5.8.0) by scripts/import-array.sh (ADR 0205).
 The script leaves out the documentation, the notes and the rewrite rules, and applies
 scripts/array.patch, which changes the imports, leaves out the instance for Solo and adds
-the instances for Array, for the integers of fixed width, GeneralCategory and Proxy that are in
+the instances for Array, for the integers of fixed width, GeneralCategory, IOMode and Proxy that are in
 other modules of ghc-internal:
 
   GHC/Ix.hs              from GHC/Internal/Ix.hs

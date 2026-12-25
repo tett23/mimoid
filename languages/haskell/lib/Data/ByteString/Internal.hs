@@ -287,9 +287,6 @@ instance Ord ByteString where
 instance Show ByteString where
   showsPrec d b = showsPrec d (unpackChars b)
 
-instance Read ByteString where
-  readsPrec d s = [(packChars x, y) | (x, y) <- readsPrec d s]
-
 instance Semigroup ByteString where
   a@(BytesSlice _ _ la) <> b@(BytesSlice _ _ lb)
     | la == 0 = b

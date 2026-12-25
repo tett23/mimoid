@@ -12,7 +12,7 @@ const INSTANCES: &str = include_str!("data/base-instances.tsv");
 
 /// The modules that the names in the list come from. GHC writes a name with its module when
 /// two public modules define it differently, so each is also imported qualified.
-const MODULES: [&str; 48] = [
+const MODULES: [&str; 51] = [
     "Control.Applicative",
     "Control.Arrow",
     "Control.Category",
@@ -61,6 +61,9 @@ const MODULES: [&str; 48] = [
     "Numeric.Natural",
     "System.Exit",
     "System.IO",
+    "Text.ParserCombinators.ReadP",
+    "Text.Read",
+    "Text.Read.Lex",
 ];
 
 /// Compiles a function for each `have` line that needs its instance. The error names the

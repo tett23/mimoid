@@ -1,6 +1,6 @@
 # ADR 0217: Haskell の `Data.Complex` を、base のソースから作る
 
-Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0181-match-ghc-floating-point-functions.md","docs/adr/0197-complete-the-general-haskell-modules.md","docs/adr/0223-read-the-rest-of-haskell-2010-patterns.md"]}
+Status: accepted {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0181-match-ghc-floating-point-functions.md","docs/adr/0197-complete-the-general-haskell-modules.md","docs/adr/0223-read-the-rest-of-haskell-2010-patterns.md"]}
 
 ## 文脈
 
