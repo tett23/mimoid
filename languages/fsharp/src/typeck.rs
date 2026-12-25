@@ -29,7 +29,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) use syntax::core_of;
+pub(crate) use syntax::{core_of, is_plain};
 
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
@@ -44,7 +44,7 @@ pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";
 pub(crate) const VALUE_OPTION: &str = "voption";
 pub(crate) const RESULT: &str = "Result";
-const SEQ: &str = "seq";
+pub(crate) const SEQ: &str = "seq";
 const OBJ: &str = "obj";
 const EXN: &str = "exn";
 
