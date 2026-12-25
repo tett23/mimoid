@@ -1,4 +1,5 @@
--- Mutable references in IO (ADR 0049, ADR 0069).
+-- Mutable references in IO (ADR 0049, ADR 0069). Another thread can run while a value is
+-- evaluated, so the atomic functions evaluate nothing between the read and the write (ADR 0216).
 module Data.IORef
   ( IORef
   , newIORef
@@ -41,5 +42,6 @@ atomicModifyIORef r f = do
 atomicModifyIORef' :: IORef a -> (a -> (a, b)) -> IO b
 atomicModifyIORef' r f = do
   a <- readIORef r
-  case f a of
-    (a', b) -> prim'seq a' (writeIORef r a' >> return b)
+  let p = case f a of q@(a', _) -> prim'seq a' q
+  writeIORef r (fst p)
+  case p of (_, b) -> prim'seq b (return b)
