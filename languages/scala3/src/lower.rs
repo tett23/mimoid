@@ -2,11 +2,13 @@
 
 use crate::classes::{
     ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta, ScalaValKind,
-    TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, collect_pattern_vars,
-    env_class_metas, env_val_metas, field_cell_name, linearized_ancestors, parent_constr_apps,
+    TAG_INST, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX, VT_IS, VT_UNCAUGHT,
+    collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name, is_throwable,
+    library_exception, linearized_ancestors, parent_constr_apps, resolve_parent,
     resolve_parent_symbol, vt_call, vt_key_field_get, vt_key_field_set, vt_key_method,
     vt_key_setter, vt_key_super,
 };
+use crate::double_text::double_text;
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
     env_def_sigs, env_ext_candidates, env_given_candidates, extract_type_params_and_bounds,
@@ -19,8 +21,8 @@ use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::escape;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
-    if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, rt_println,
-    simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var, while_loop,
+    if_else, int, let_in, make_con, make_module, perform, prim, rt_hput_bytes_host_effect,
+    rt_println, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -36,6 +38,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
+
+mod exceptions;
 
 const SCALA3_GRAMMAR: &str = include_str!("../grammar/Scala3.hpeg");
 const SCALA3_TRIVIA: &[&str] = &["Ws", "Comment", "Newline"];
@@ -159,7 +163,12 @@ pub fn compile_source(
     ctx.tail_returns = Rc::new(tail_returns);
     ctx.lower_compilation_unit(cst, is_entry)?;
     ctx.drain_arms()?;
-    Ok(make_module("scala3", ctx.ctors, ctx.funcs))
+    let writes_uncaught = ctx.funcs.iter().any(|f| f.name == "mimoid_entry");
+    let mut module = make_module("scala3", ctx.ctors, ctx.funcs);
+    if writes_uncaught {
+        module.host_effects.push(rt_hput_bytes_host_effect());
+    }
+    Ok(module)
 }
 
 /// The `TopStat` nodes of a compilation unit.
@@ -2219,7 +2228,8 @@ impl LowerCtx {
                 [] => {}
                 [entry] => {
                     let target = entry.symbol.clone();
-                    self.funcs.push(make_mimoid_entry(&target));
+                    let entry = self.entry(&target);
+                    self.funcs.push(entry);
                 }
                 entries => {
                     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
@@ -3547,13 +3557,18 @@ impl LowerCtx {
         let cap_fn = self.fresh.fresh("_scfn");
         let mut cscope = BTreeSet::new();
         cscope.insert(cap_fn.clone());
+        let is_method = self.is_method(&linearized_ancestors(&meta.symbol, &self.class_metas));
         let vt_body = if_else(
             prim(
                 PrimOp::Eq,
                 vec![var(&mid_v), int(vt_key_method(method_name) as i64)],
             ),
             mimoid_lang_common::ir::closure(&bridge_sym, vec![var(&cap_fn)]),
-            unit(), // default: a member that the object does not have (ADR 0305)
+            if_else(
+                prim(PrimOp::Eq, vec![var(&mid_v), int(i64::from(VT_IS))]),
+                is_method,
+                unit(), // default: a member that the object does not have (ADR 0305)
+            ),
         );
         let vt_clo = self.lift_closure(vec![mid_v], vt_body, &cscope);
         let_in(
@@ -3640,18 +3655,17 @@ impl LowerCtx {
 
     /// The exception of the embedded library that `parts` names without an import.
     fn library_exception(&self, parts: &[String]) -> Option<String> {
-        let [name] = parts else {
-            return None;
-        };
-        let class = self.resolve_class_by_parts(&["scala".to_owned(), name.clone()])?;
-        self.is_library_exception(&class).then_some(class)
+        library_exception(parts, &self.class_metas)
+    }
+
+    /// The class that a parent reference names.
+    fn parent_class(&self, parts: &[String]) -> Option<String> {
+        self.resolve_class_by_parts(parts)
+            .or_else(|| resolve_parent(&self.module_path, parts, &self.class_metas))
     }
 
     fn is_library_exception(&self, class: &str) -> bool {
-        class.starts_with("scala__")
-            && linearized_ancestors(class, &self.class_metas)
-                .iter()
-                .any(|c| c == "scala__Throwable")
+        class.starts_with("scala__") && is_throwable(class, &self.class_metas)
     }
 
     fn resolve_type_class_sym(&self, ty_node: &CstNode) -> Option<String> {
@@ -3663,6 +3677,7 @@ impl LowerCtx {
             .filter(|s| !s.is_empty())
             .collect();
         self.resolve_class_by_parts(&parts)
+            .or_else(|| self.library_exception(&parts))
     }
 
     fn extract_def_param_classes(&self, dpc: &CstNode) -> Vec<Option<String>> {
@@ -4137,6 +4152,9 @@ impl LowerCtx {
         };
         if meta.kind == ClassKind::CaseClass && meta.has_body_defs {
             self.lower_case_class_methods(&meta, cd)?;
+        }
+        if meta.kind == ClassKind::CaseClass {
+            self.lower_throwable_case_class(&meta, cd)?;
         }
         if !meta.emits_class_runtime() {
             return Ok(());
@@ -4754,11 +4772,13 @@ impl LowerCtx {
         let prev_cls = self.current_class.replace(sym.to_owned());
         let prev_this = self.current_this.replace(this_v.clone());
         for (ca, parts) in parent_constr_apps(node) {
-            if let Some(psym) = self.resolve_class_by_parts(&parts)
+            if let Some(psym) = self.parent_class(&parts)
                 && let Some(pmeta) = self.class_metas.get(&psym).cloned()
                 && pmeta.emits_class_runtime()
             {
-                let call = self.parent_ctor_call(ca, &pmeta, &this_v, &env, &scope)?;
+                let func = format!("{psym}__ctor_args");
+                let this = vec![var(&this_v)];
+                let call = self.parent_ctor_call(ca, &pmeta, func, this, &env, &scope)?;
                 stmts.push(call);
             }
         }
@@ -4777,12 +4797,13 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// The call that passes the arguments of `extends C(…)` to the constructor of the class.
+    /// The call of `func` with `first` and the arguments of `extends C(…)`.
     fn parent_ctor_call(
         &mut self,
         ca: &CstNode,
         parent: &ScalaClassMeta,
-        this_v: &str,
+        func: String,
+        first: Vec<FrontendExpr>,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
@@ -4792,17 +4813,17 @@ impl LowerCtx {
             args.extend(self.extract_parens_exprs(list, env, scope)?);
         }
         let expected = parent.ctor_params.len();
-        if args.is_empty() && expected == 1 && parent.symbol.starts_with("scala__") {
-            // default: an exception of the library without a message has the message `null`
-            args.push(TypedExpr::scalar(int(0))); // default: `null`
+        let exception = self.is_library_exception(&parent.symbol);
+        if args.is_empty() && exception {
+            args.push(default_message(&parent.symbol));
         }
-        if args.len() != expected {
-            // A default or `using` argument, which the lowering does not add.
+        if args.len() != expected || exception && args[0].class_sym.is_some() {
+            // A default or `using` argument, which the lowering does not add, or the cause.
             return Ok(self.reject_expr(ca)?.expr);
         }
-        let mut call_args = vec![var(this_v)];
+        let mut call_args = first;
         call_args.extend(args.into_iter().map(|a| a.expr));
-        Ok(app(format!("{}__ctor_args", parent.symbol), call_args))
+        Ok(app(func, call_args))
     }
 
     fn lower_anon_ctor_args_fn(
@@ -4858,11 +4879,13 @@ impl LowerCtx {
         let prev_cls = self.current_class.replace(meta.symbol.clone());
         let prev_this = self.current_this.replace(this_v.clone());
         for (ca, parts) in parent_constr_apps(nb) {
-            if let Some(psym) = self.resolve_class_by_parts(&parts)
+            if let Some(psym) = self.parent_class(&parts)
                 && let Some(pmeta) = self.class_metas.get(&psym).cloned()
                 && pmeta.emits_class_runtime()
             {
-                let call = self.parent_ctor_call(ca, &pmeta, &this_v, &env, &scope)?;
+                let func = format!("{psym}__ctor_args");
+                let this = vec![var(&this_v)];
+                let call = self.parent_ctor_call(ca, &pmeta, func, this, &env, &scope)?;
                 stmts.push(call);
             }
         }
@@ -5131,6 +5154,11 @@ impl LowerCtx {
                     );
                 }
             }
+        }
+
+        vt_entries.insert(VT_IS, self.is_method(lin));
+        if let Some(text) = self.uncaught_method(sym, lin) {
+            vt_entries.insert(VT_UNCAUGHT, text);
         }
 
         let vt_body = vt_entries.into_iter().fold(
@@ -6700,15 +6728,16 @@ impl LowerCtx {
                     && let Some(meta) = self.class_metas.get(&csym)
                     && meta.emits_class_runtime()
                 {
-                    let mut args: Vec<_> = args.into_iter().map(|a| a.expr).collect();
+                    let mut args = args;
                     if self.is_library_exception(&csym) {
                         if args.is_empty() {
-                            args.push(int(0)); // default: the message `null`
-                        } else if args.len() > 1 {
+                            args.push(default_message(&csym));
+                        } else if args.len() > 1 || args[0].class_sym.is_some() {
                             // The cause.
                             return self.reject_expr(nb);
                         }
                     }
+                    let args = args.into_iter().map(|a| a.expr).collect();
                     return Ok(TypedExpr::inst(app(format!("{csym}__new"), args), csym));
                 }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
@@ -7549,6 +7578,9 @@ impl LowerCtx {
         {
             return self.lower_property(recv, method, node);
         }
+        if args.is_empty() && method == exceptions::GET_MESSAGE {
+            return self.lower_property(recv, method, node);
+        }
         let library = library_type_name(&recv);
         if method == "charAt"
             && args.len() == 1
@@ -7690,9 +7722,10 @@ impl LowerCtx {
             && !self.field_accessors.contains_key(name)
             && metas.all(|m| {
                 m.is_some_and(|m| {
-                    m.parent_refs.iter().all(|p| {
-                        resolve_parent_symbol(&m.module_path, p, &self.class_metas).is_some()
-                    }) && field_of(m, name).is_none()
+                    m.parent_refs
+                        .iter()
+                        .all(|p| resolve_parent(&m.module_path, p, &self.class_metas).is_some())
+                        && field_of(m, name).is_none()
                         && m.methods.iter().all(|d| d.name != name)
                 })
             })
@@ -7911,7 +7944,11 @@ impl LowerCtx {
         {
             return Ok(ext_te);
         }
-        let mut extra_alts = Vec::new();
+        let mut extra_alts = if prop == exceptions::GET_MESSAGE {
+            self.message_alts()
+        } else {
+            Vec::new()
+        };
         // Case class field access
         if let Some(cands) = self.field_accessors.get(prop) {
             for (cname, tag, arity, idx) in cands {
@@ -8323,6 +8360,14 @@ impl LowerCtx {
         for cl in clauses {
             arms.push(self.build_case_arm(cl, catch, env)?);
         }
+        if catch {
+            let ex = sv.to_owned();
+            arms.push((
+                Pat::Wild, // default: an exception that no `case` matches goes on
+                None,
+                Box::new(move |_, _, _| throw_expr(var(ex))),
+            ));
+        }
         let empty_pat_env = BTreeMap::new();
         let e = compile_pat_arms(sv, arms, &empty_pat_env, scope, &mut self.fresh);
         self.drain_arms()?;
@@ -8342,6 +8387,13 @@ impl LowerCtx {
             },
             None => self.reject_pattern(cl)?,
         };
+        let mut classes = Vec::new();
+        if let Some(pn) = cl.child_rule("Pattern") {
+            self.typed_pattern_vars(pn, &mut classes);
+        }
+        if catch && let Pat::Var(name) = &pat {
+            classes.push((name.clone(), "scala__Throwable".to_owned()));
+        }
         let clause = cl.clone();
         let cb_cloned = cl.child_rule("CaseBody").cloned();
         let body_cloned = cl.child_rule("Body").cloned();
@@ -8355,6 +8407,7 @@ impl LowerCtx {
 
         let guard_cb = guard_node.map(|gn| {
             let oe = outer_env.clone();
+            let classes = classes.clone();
             let tmpl2 = tmpl.snapshot();
             Box::new(
                 move |p_env: &BTreeMap<String, String>,
@@ -8365,6 +8418,7 @@ impl LowerCtx {
                         ..tmpl2
                     };
                     let env2 = with_pattern_vars(oe, p_env);
+                    sub.note_pattern_classes(&classes, p_env);
                     let res = sub.lower_postfix_expr(&gn, &env2, p_scope).map(|t| t.expr);
                     sub.finish_arm(fr, res, bool_lit(false)) // default: after an error
                 },
@@ -8387,6 +8441,7 @@ impl LowerCtx {
                     ..tmpl
                 };
                 let env2 = with_pattern_vars(outer_env, p_env);
+                sub.note_pattern_classes(&classes, p_env);
                 let res = if let Some(ref cb) = cb_cloned {
                     let mut all_stats = Vec::new();
                     if let Some(ib) = cb.child_rule("IndentBlock")
@@ -8426,11 +8481,27 @@ impl LowerCtx {
         })
     }
 
-    /// ADR 0305 lowers a pattern with a type, which must test the value.
+    fn note_pattern_classes(
+        &mut self,
+        classes: &[(String, String)],
+        vars: &BTreeMap<String, String>,
+    ) {
+        for (name, class) in classes {
+            if let Some(v) = vars.get(name) {
+                self.var_classes.insert(v.clone(), class.clone());
+            }
+        }
+    }
+
     fn lower_pattern1(&mut self, p1: &CstNode) -> Result<Pat, String> {
-        match p1.child_rule("Pattern2") {
-            Some(p2) if p1.child_rule("RefinedType").is_none() => self.lower_pattern2(p2),
-            _ => self.reject_pattern(p1),
+        let pat = match (p1.child_rule("RefinedType"), p1.child_rule("Pattern2")) {
+            (Some(ty), _) => self.lower_typed_pattern(p1, ty)?,
+            (None, Some(p2)) => Some(self.lower_pattern2(p2)?),
+            (None, None) => None,
+        };
+        match pat {
+            Some(pat) => Ok(pat),
+            None => self.reject_pattern(p1),
         }
     }
 
@@ -8674,10 +8745,7 @@ fn to_text(te: TypedExpr) -> FrontendExpr {
         return te.expr;
     }
     if te.is_float || te.ty == Ty::Con("Double".to_owned()) {
-        return prim(
-            PrimOp::IntToStr,
-            vec![prim(PrimOp::FloatToInt, vec![te.expr])],
-        );
+        return double_text(te.expr);
     }
     match te.ty.head_con() {
         Some("Boolean") => if_else(te.expr, str_lit("true"), str_lit("false")),
@@ -8802,6 +8870,15 @@ fn match_cases(node: &CstNode) -> Option<&CstNode> {
             .child_rule("IndentCases")
             .and_then(|i| i.child_rule("CaseClauses"))
     })
+}
+
+/// The message of an exception of the library that is made without arguments.
+fn default_message(class: &str) -> TypedExpr {
+    if class == "scala__NotImplementedError" {
+        TypedExpr::text(str_lit("an implementation is missing"))
+    } else {
+        TypedExpr::scalar(int(0)) // default: `null`
+    }
 }
 
 /// `e: Throwable` or `_: Throwable` in a `catch`, which every exception matches.

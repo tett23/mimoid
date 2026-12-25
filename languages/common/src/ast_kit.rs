@@ -2,8 +2,8 @@
 //! used across the 6 language frontends in `languages/`.
 
 use crate::ir::{
-    Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
-    prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
+    Fresh, app, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr,
+    let_in, prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -258,6 +258,8 @@ pub enum Pat {
     Ref(Box<Pat>),
     /// Fields of a record whose type only its tag tells.
     Fields(Vec<FieldPat>),
+    /// The pattern, for a value that the function with this name gives `true` for.
+    Test(String, Box<Pat>),
 }
 
 /// A pattern for one field of a record: `alts` holds the field in each type the record may have.
@@ -495,6 +497,11 @@ fn compile_single_pat<'a>(
             let pats = [(**p1).clone(), (**p2).clone()];
             chain_field_pats(&values, &pats, env, scope, fresh, on_fail, cont)
         }
+        Pat::Test(test, inner) => if_else(
+            app(test, vec![var(sv)]),
+            compile_single_pat(sv, inner, env, scope, fresh, on_fail, cont),
+            on_fail.clone(),
+        ),
         Pat::Ref(inner) => {
             let v = fresh.fresh("_rv");
             let mut s2 = scope.clone();
@@ -639,7 +646,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             collect_pat_names(b, out);
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
-        Pat::Ref(a) => collect_pat_names(a, out),
+        Pat::Ref(a) | Pat::Test(_, a) => collect_pat_names(a, out),
         Pat::Fields(fields) => fields.iter().for_each(|f| collect_pat_names(&f.pat, out)),
         Pat::Wild
         | Pat::Int(_)

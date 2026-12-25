@@ -8,7 +8,7 @@ HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 ROOT=${1:-$HERE/../..}
 
 STATUS=0
-for f in languages/scala3/src/lower.rs; do
+for f in languages/scala3/src/lower.rs languages/scala3/src/lower/exceptions.rs; do
   awk -v file="$f" '
     /(^|[^_[:alnum:]])(unit\(\)|int\((0|1)\)|bool_lit\(false\)|Pat::Wild([^_[:alnum:]]|$)|unwrap_or_else\(unit\))/ {
       if ($0 !~ /default: / && before !~ /default: /) {
