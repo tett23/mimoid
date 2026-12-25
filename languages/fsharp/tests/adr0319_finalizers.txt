@@ -1,0 +1,25 @@
+all: +a +b 1 2 ~b ~a 
+take 1: +a +b 1 ~b ~a 
+body: +a +b ~b ~a !body
+iter: +a +b ~b ~a !body
+fold: +a +b ~b ~a !body
+exists: fin true
+head: fin 1
+raise in try: 1 fin !boom
+nested: +o +a +b 1 2 ~b ~a 3 ~o 
+nested take: +o +a +b 1 ~b ~a ~o 
+pipeline: +o +a +b 2 ~b ~a ~o 
+map raises: +a +b 1 ~b ~a !map
+filter raises: +a +b 1 ~b ~a !filter
+with: 1 9 
+with none: 1 !boom
+inside: +d ~d 1 
+for of use: +a +b +c1 1 ~c1 +c2 2 ~c2 ~b ~a 
+for take: +a +b 1 fin ~b ~a 
+body raises: +a +b 1 ~b ~a !two
+collect: +a +b 1 fin ~b ~a 
+zip: +a +b 2 ~b ~a fin 
+append: 1 2 fin +a +b 1 ~b ~a 
+bad: +a 1 ~b ~a !dispose b
+bad take: +a 1 ~b ~a !dispose b
+bad body: ~b !dispose b

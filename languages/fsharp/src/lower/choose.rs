@@ -6,8 +6,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, STRING,
-    UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, SEQ,
+    STRING, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::exact;
@@ -411,13 +411,14 @@ impl LowerCtx {
         true
     }
 
-    /// True when the values of `ty` hold an exception. .NET compares the exceptions of
-    /// `exception E of ...` by their fields and the others by their identity.
-    pub(super) fn holds_exception(&self, ty: &Ty) -> bool {
+    /// True when the values of `ty` hold an exception or a sequence. .NET compares the exceptions
+    /// of `exception E of ...` by their fields and the others by their identity, and a sequence
+    /// by its items when it is a list, an array or a string.
+    pub(super) fn has_two_equalities(&self, ty: &Ty) -> bool {
         let mut seen = BTreeSet::new();
         let mut open = vec![ty.clone()];
         while let Some(t) = open.pop() {
-            if t == Ty::con(EXN) {
+            if t == Ty::con(EXN) || t.head_con() == Some(SEQ) {
                 return true;
             }
             if seen.contains(&t) || seen.len() >= MAX_COMPARED_TYPES {

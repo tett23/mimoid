@@ -1,0 +1,70 @@
+made: made
+head: <1> 1
+twice: <1><2><1><2> 6
+take sum: <1><2> 3
+map filter: <1>m1 f2 <2>m2 f4 [4]<3>m3 f6 [6]
+take: <1>[1]<2>[2]
+take 0: 
+truncate: <1>[1]<2>[2]<1>[1]<2>[2]
+takeWhile: <1>[1]<2>
+skipWhile: <1><2><3>[3]<4>[4]
+skip: <1><2><3>[3]<4>[4]<1>[1]
+collect: <1><1>[1]<2><1>[1]<2>[2]
+collect list: <1>[1][10]<2>[2][20]
+concat: <1>[1]<2>[2]<1>[1]
+zip: <1><1>[1 1]<2><2>[2 2]<3>
+zip b: <1><1>[1 1]<2><2>[2 2]<3>
+map2: <1><1>[1]<2><2>[4]<3>
+mapi: <1>[0]<2>[2]<3>[6]
+choose: <1>[5]<2><3>[15]
+indexed: <1>[0 1]<2>[1 2]
+scan: [0]<1>s1[1]<2>s2[3]<3>s3[6]
+append: <1>[1]<1>[1]<2>[2]
+pairwise: <1><2>[1 2]<3>[2 3]
+windowed: <1><2>[1 2]<3>[2 3]
+chunks: <1><2>[2]<3>[1]
+distinct: <1>[1]<2>[2]<1><2><3>[3]
+distinctBy: <1>[1]<2>[2]<3><4>
+sortBy: made <1><2><3>[3][2][1]
+sort: made <1><2>[1][2]
+sortWith: made <1><2>[2][1]
+rev: made <1><2><3>[3][2][1]
+groupBy: made <1><2><3>1=[1][3]0=[2]
+isEmpty: <1> false true
+item: <1><2> 2
+tryItem: <1><2> 2
+exists: <1><2> true
+forall: <1><2> false
+contains: <1><2> true
+find: <1><2> 2
+tryFind: <1><2> 2
+pick: <1><2> 7
+tryPick: <1><2> 7
+tryHead: <1> 1
+last: <1><2><3><1><2> 3 2
+length: <1><2><3> 3
+min max: <1><2><3><1><2><3> 1 3
+sumBy: <1>b<2>b<3>b 12
+fold: <1>f<2>f<3>f 6
+foldBack: <1><2><3>fff -6
+reduce: <1><2>r<3>r 6
+iter: <1>i1<2>i2<1>i01<2>i12
+toList: <1><2><1><2> 2 2
+init: f0[0]f1[1]f2[2]
+init length: 3
+initInfinite: f0[0]f1[1]f2[2]
+init skip: f2 2
+init lazy: 2 f0[0]f1[1]
+unfold: u1[1]u2[2]
+unfold all: u1[1]u2[2]u3
+replicate: [7][7][7]
+singleton: [4]
+delay: made d<1>[1]d<1>[1]
+range: [1][2][5][3][1]
+range operands: abcmade [1][2][1][2]
+range step: [0.5][1.0][1.5]
+nested: made start [1]then [2]<1>[1]<2>[2]end 
+while: c[1]c[2]c
+list: <1>b<2>b[1; 2]
+list yield!: <1><2>b[1; 2; 9]
+array: <1><2>[|1; 2|]

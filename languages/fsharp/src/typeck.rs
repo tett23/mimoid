@@ -626,11 +626,12 @@ fn chunk_types(name: &str) -> Option<&'static FileTypes> {
         let needs: &[&str] = match name {
             "__Errors" => &[],
             "Operators" => &["__Errors"],
-            "Builders" => &["__Errors", "Operators", "__CoreList", "Async"],
-            "__CoreList" | "Option" | "ValueOption" | "Result" | "Async" | "Printf" => {
+            "__CoreList" | "Option" | "ValueOption" | "Result" | "Printf" => {
                 &["__Errors", "Operators"]
             }
-            _ => &["__Errors", "Operators", "__CoreList"],
+            "__Sequence" => &["__Errors", "Operators", "__CoreList"],
+            "Builders" => &["__Errors", "Operators", "__CoreList", "__Sequence", "Async"],
+            _ => &["__Errors", "Operators", "__CoreList", "__Sequence"],
         };
         let library: Vec<&'static FileTypes> = std::iter::once(signatures())
             .chain(needs.iter().filter_map(|n| chunk_types(n)))

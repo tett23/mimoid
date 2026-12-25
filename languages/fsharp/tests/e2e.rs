@@ -381,7 +381,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
     // Recorded before ADR 0051 was implemented. ADR 0052 qualifies the names the lowering
     // generates with the module path and the input index (`FsOfficial__1f0_`); the functions
     // and their order are unchanged. The entry source FS_MAIN is compiled with the files it
-    // uses.
+    // uses. No types are inferred here, so ADR 0319 checks that `=` compares no sequence.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
     let cases: [Case; 4] = [
         (
@@ -389,9 +389,11 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[],
             true,
             &[
+                "FsOfficial__1f0__rt_has_sequence",
+                "FsOfficial__1f0__rt_without_sequence",
                 "FsOfficial__tak",
-                "FsOfficial__1f0_isSafe_4",
-                "FsOfficial__1f0_search_16",
+                "FsOfficial__1f0_isSafe_5",
+                "FsOfficial__1f0_search_17",
                 "FsOfficial__queensCount",
                 "FsOfficial__sieveSum",
                 "FsOfficial__newtonSqrt",
@@ -408,6 +410,8 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[
                 "FsLib__makeBlack",
                 "FsLib__balance",
+                "FsLib__1f0__rt_has_sequence",
+                "FsLib__1f0__rt_without_sequence",
                 "FsLib__ins",
                 "FsLib__insert",
                 "FsLib__lookup",
@@ -420,6 +424,8 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[],
             false,
             &[
+                "FsParser__1f0__rt_has_sequence",
+                "FsParser__1f0__rt_without_sequence",
                 "FsParser__skipWs",
                 "FsParser__parseNat",
                 "FsParser__parseFactor",
