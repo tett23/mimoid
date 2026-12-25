@@ -5,10 +5,11 @@ module Data.Functor
   , (<$>)
   , ($>)
   , (<&>)
+  , unzip
   , void
   ) where
 
-import Prelude (Functor (..), (<$), (<$>), flip)
+import Prelude (Functor (..), (<$), (<$>), flip, fst, snd)
 
 infixl 4 $>
 infixl 1 <&>
@@ -21,3 +22,6 @@ infixl 1 <&>
 
 void :: Functor f => f a -> f ()
 void x = () <$ x
+
+unzip :: Functor f => f (a, b) -> (f a, f b)
+unzip xs = (fst <$> xs, snd <$> xs)

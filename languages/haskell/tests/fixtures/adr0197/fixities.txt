@@ -119,6 +119,7 @@ Data.Functor $> infixl 4
 Data.Functor <$ infixl 4
 Data.Functor <$> infixl 4
 Data.Functor <&> infixl 1
+Data.Functor.Const
 Data.Functor.Identity
 Data.Graph
 Data.IORef

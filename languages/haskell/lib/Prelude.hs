@@ -2361,6 +2361,65 @@ instance Monad IO where
   (>>) = prim'ioThen
   return = prim'ioPure
 
+-- Functions from `r` (ADR 0197).
+instance Functor ((->) r) where
+  fmap f g = \x -> f (g x)
+
+instance Applicative ((->) r) where
+  pure x = \_ -> x
+  f <*> g = \x -> f x (g x)
+  liftA2 q f g = \x -> q (f x) (g x)
+
+instance Monad ((->) r) where
+  f >>= k = \r -> k (f r) r
+
+instance Semigroup b => Semigroup (a -> b) where
+  f <> g = \x -> f x <> g x
+  stimes n f = \e -> stimes n (f e)
+
+instance Monoid b => Monoid (a -> b) where
+  mempty = \_ -> mempty
+  mconcat fs = \x -> mconcat (map (\f -> f x) fs)
+
+instance Functor ((,,) a1 a2) where
+  fmap f (x1, x2, y) = (x1, x2, f y)
+
+instance Functor ((,,,) a1 a2 a3) where
+  fmap f (x1, x2, x3, y) = (x1, x2, x3, f y)
+
+instance Functor ((,,,,) a1 a2 a3 a4) where
+  fmap f (x1, x2, x3, x4, y) = (x1, x2, x3, x4, f y)
+
+instance Functor ((,,,,,) a1 a2 a3 a4 a5) where
+  fmap f (x1, x2, x3, x4, x5, y) = (x1, x2, x3, x4, x5, f y)
+
+instance Functor ((,,,,,,) a1 a2 a3 a4 a5 a6) where
+  fmap f (x1, x2, x3, x4, x5, x6, y) = (x1, x2, x3, x4, x5, x6, f y)
+
+instance Monoid a1 => Applicative ((,) a1) where
+  pure x = (mempty, x)
+  (x1, f) <*> (y1, x) = (x1 <> y1, f x)
+  liftA2 f (x1, x) (y1, y) = (x1 <> y1, f x y)
+
+instance Monoid a1 => Monad ((,) a1) where
+  (x1, a) >>= k = case k a of (y1, b) -> (x1 <> y1, b)
+
+instance (Monoid a1, Monoid a2) => Applicative ((,,) a1 a2) where
+  pure x = (mempty, mempty, x)
+  (x1, x2, f) <*> (y1, y2, x) = (x1 <> y1, x2 <> y2, f x)
+  liftA2 f (x1, x2, x) (y1, y2, y) = (x1 <> y1, x2 <> y2, f x y)
+
+instance (Monoid a1, Monoid a2) => Monad ((,,) a1 a2) where
+  (x1, x2, a) >>= k = case k a of (y1, y2, b) -> (x1 <> y1, x2 <> y2, b)
+
+instance (Monoid a1, Monoid a2, Monoid a3) => Applicative ((,,,) a1 a2 a3) where
+  pure x = (mempty, mempty, mempty, x)
+  (x1, x2, x3, f) <*> (y1, y2, y3, x) = (x1 <> y1, x2 <> y2, x3 <> y3, f x)
+  liftA2 f (x1, x2, x3, x) (y1, y2, y3, y) = (x1 <> y1, x2 <> y2, x3 <> y3, f x y)
+
+instance (Monoid a1, Monoid a2, Monoid a3) => Monad ((,,,) a1 a2 a3) where
+  (x1, x2, x3, a) >>= k = case k a of (y1, y2, y3, b) -> (x1 <> y1, x2 <> y2, x3 <> y3, b)
+
 instance Semigroup a => Semigroup (IO a) where
   a <> b = a >>= \x -> b >>= \y -> return (x <> y)
 

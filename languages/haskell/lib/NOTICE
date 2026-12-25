@@ -19,6 +19,8 @@ kept here:
   Data/Bifunctor.hs      the instances for tuples
   Data/Proxy.hs          the instances of Proxy
   Data/Void.hs           the instance of Semigroup
+  Data/Functor/Identity.hs, Data/Functor/Const.hs, Data/Ord.hs, Data/Tuple.hs
+                         the instances
   Control/Applicative.hs the Alternative instance of ZipList
   Foreign/C/Error.hs     throwErrnoIfRetry
 

@@ -492,6 +492,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Function", include_str!("../lib/Data/Function.hs")),
     ("Data.Functor", include_str!("../lib/Data/Functor.hs")),
     (
+        "Data.Functor.Const",
+        include_str!("../lib/Data/Functor/Const.hs"),
+    ),
+    (
         "Data.Functor.Identity",
         include_str!("../lib/Data/Functor/Identity.hs"),
     ),
