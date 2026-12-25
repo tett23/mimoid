@@ -229,7 +229,7 @@ impl LowerCtx {
                 let single = self.has_single_operands(op, &l, &r)?;
                 let e = self.arithmetic(l, op, r);
                 Ok(if single {
-                    TypedExpr::float(self.to_single(e.expr))
+                    TypedExpr::float(self.round_to_single(e.expr))
                 } else {
                     e
                 })
