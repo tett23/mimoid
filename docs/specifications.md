@@ -2105,6 +2105,25 @@ F# のパターンは、整数、真偽、文字、文字列、浮動小数点�
 レコード（`{ X = p }`）、名前つきのフィールド（`C(x = p)`）、バイト列（`"a"B`）、`?x`、値を計算しない `[<Literal>]`（`1 + 2` など）のパターンは、`` unsupported pattern `<パターン>` `` の位置つきの誤りにする。
 どの節にも当たらない `match` と、当たらない束縛や引数は、例外 `The match cases were incomplete` を起こす。`try ... with` のどの節にも当たらない例外は、そのまま外へ伝える。`for` は、当たらない要素を飛ばす。
 
+コンピュテーション式の中の `if`、`match`、`for` は、その本体も項の並びとして下ろす。`yield` の無い式では、`unit` でない値の式を `Yield` にする。型が決まらない式は誤りにする。
+項に要るメンバーがビルダーに無ければ、`` the builder has no member `<メンバー>` for this use `` の誤りにする。`while`、`try`、`match!`、`use`、`use!`、`and!` の項は誤りにする。
+`[ ... ]` と `[| ... |]` は、項が要素だけでなければ、`seq` のコンピュテーション式と同じに下ろす。`[for x in xs -> e]`、`[if c then yield e]`、`[yield! xs]` などがこれに当たる。
+`a .. b` と `a .. s .. b` は整数だけで使える。`s` が 0 なら例外を起こす。
+
+F# の `{ r with X = v }` は、`r` を一度だけ計算し、`X` だけが違う新しいレコードを作る。レコードのフィールドの値は、書いた順に計算する。フィールドの中のフィールドを変える `{ r with A.B = v }` は誤りにする。
+`new T(...)` は、入力が定義したクラス `T` の `T(...)` と同じである。
+`try ... finally` は、値が決まった後と、例外が外へ伝わる前に、`finally` の式を一度だけ計算する。
+
+`List`、`Array`、`Seq` の `sum` と `sumBy` は、要素の型の足し算を使う。整数の和が型の範囲を超えれば、例外 `Arithmetic operation resulted in an overflow.` を起こす。
+型が決まらない `sum` は `` cannot determine the type for `List.sum` ``、64 ビットの符号なし整数などの `sum` は `` unsupported operator `List.sum` for the type `<型>` `` の誤りにする。
+`sort`、`sortBy`、`min`、`max`、`minBy`、`maxBy`、`contains`、`distinct`、`distinctBy` などは、要素かキーの型の比べかたを使う。型が決まらないときは、整数として比べる。
+`Map` と `Set` のキーは、整数と文字列に限る。文字列のキーは、キーを渡す `add`、`remove`、`contains`、`containsKey`、`find`、`tryFind` だけが使える。ほかの型と関数の組は誤りにする。
+`Map` と `Set` の要素は、F# と違い、キーの順に並ばない。
+
+下ろす方法の無い式は `` unsupported expression `<式>` ``、宣言は `unsupported declaration` などの、位置つきの誤りにし、ほかの値に置き換えない。
+`lazy`、`assert`、`fixed`、`match!`、`use`、引用（`<@ ... @>`）、匿名レコード、部分列（`xs.[1..]`）、バイト列（`"a"B`）などがこれに当たる。
+`float` は、文字列と 64 ビットの符号なし整数に対しては誤りにする。
+
 比較の結果は .NET と同じである。文字列は UTF-16 の符号単位の順に並べ、`compare` は最初に異なる符号単位の差か、長さの差を返す。
 `nan` を含む値の `<` などは偽になり、`compare` は `nan` を含む値にも順を付ける。
 構造で比べるのは、型の全ての部分が決まる場合だけである。比べかたを自分で定める型（`[<CustomEquality>]` など）、クラス、関数、`seq`、`Map`、`Set` を含む値は、構造で比べない。
@@ -2115,7 +2134,7 @@ F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子
 列挙型と `[<Literal>]` の整数、浮動小数点数、真偽値、文字、文字列定数は、式とパターンの双方で定数の値に展開する。
 クラスと構造体は、主構築子からフィールド束縛、`do` の式、メンバーの閉包を詰めた表現を作り、インスタンスメンバー、静的メンバー、プロパティ、同じモジュールの型拡張を下ろす。
 オブジェクト式はメソッド名を閉包と並べた仮想テーブルの表現に下ろし、`.fsi` シグネチャファイルは同じモジュールの公開名だけを残して構築子タグの重複を防ぐ。
-コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`Using`、`For`、`While`、`TryWith`、`TryFinally` の呼び出しへ変換し、入口を持つプログラムでは最上位の `do` を入力順に初期化する。
+コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`For` の呼び出しへ変換し、入口を持つプログラムでは最上位の `do` を入力順に初期化する。
 `FSharp.hpeg` の括弧内改行演算子は、中置演算の列制約だけを緩め、引数の列制約と項の区切り制約を保つことで構文木の互換性と解析速度を維持する。
 
 Scala 3 のフロントエンドは、`class`、`abstract class`、`sealed class`、`trait`、無名クラス、`object` の継承、最上位と各本体の `val` / `var` / `lazy val` とパターン分解の `PatDef`、および本体に `def` を持つ `enum` を下ろす（[ADR 0070](adr/0070-scala3-classes-traits-and-patdef-lowering.md)）。
