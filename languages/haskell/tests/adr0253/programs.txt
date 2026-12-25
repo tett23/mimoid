@@ -240,7 +240,7 @@ newtype N = N Int
 main = do
   print (const 1 (unsafeCoerce undefined :: Int))
   print (const 1 (unsafeCoerce (undefined :: Integer) :: Int))
-  print (length [unsafeCoerce (undefined :: P) :: Q, unsafeCoerce (undefined :: Bool)])
+  print (length [unsafeCoerce (undefined :: P) :: Q, unsafeCoerce (undefined :: P)])
   case unsafeCoerce (P undefined 2) of Q _ n -> print n
   case unsafeCoerce (undefined :: Int) of N _ -> putStrLn "newtype"
 --- output
@@ -255,7 +255,7 @@ import Unsafe.Coerce
 import Data.Word
 main = print (unsafeCoerce (1.5 :: Double) :: Word64)
 --- error
-4:14: unsafeCoerce from 'Double' to 'Word64' is not supported: the two types are represented differently (use GHC.Float.castDoubleToWord64)
+4:15: unsafeCoerce from 'Double' to 'Word64' is not supported: the two types are represented differently (use GHC.Float.castDoubleToWord64)
 === reject bits to float
 {-# LANGUAGE MagicHash, UnboxedTuples #-}
 import Unsafe.Coerce
@@ -308,7 +308,10 @@ Right (fromList [("a",1),("b",2)])
 Left "no"
 === package base-orphans
 import Unsafe.Coerce
-import Foreign.Ptr
+newtype IntPtr = IntPtr Int
+newtype WordPtr = WordPtr Word
+instance Show IntPtr where show (IntPtr n) = show n
+instance Show WordPtr where show (WordPtr n) = show n
 intPtr :: Int -> IntPtr
 intPtr = unsafeCoerce
 unIntPtr :: IntPtr -> Int
@@ -438,7 +441,11 @@ import GHC.Exts (Any)
 import qualified Data.Map as M
 data Method = Hover | Rename
 data Direction = Client | Both
-data SMethod (d :: Direction) (m :: Method) = SHover | SRename | SCustom String deriving Show
+data SMethod (d :: Direction) (m :: Method) = SHover | SRename | SCustom String
+instance Show (SMethod d m) where
+  show SHover = "SHover"
+  show SRename = "SRename"
+  show (SCustom s) = "SCustom " ++ show s
 data SomeClientMethod = forall m. SomeClientMethod (SMethod 'Client m)
 newtype Handler m = Handler (Int -> String)
 data SMethodMap v = SMethodMap (M.Map Int (v Any)) (M.Map String (v Any))
