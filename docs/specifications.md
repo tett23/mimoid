@@ -1142,8 +1142,10 @@ ASCII の文字は、表を読まずに答える。
 `Control.DeepSeq.Internal` は、クラスと、関数と、`Prelude` の型のインスタンスを持ち、`Prelude` だけを読み込む。
 `Control.DeepSeq` は、`Control.DeepSeq.Internal` を再公開し、`Data.Int`、`Data.Word`、`Data.Array`、`Data.IORef` などの型のインスタンスを足す。
 `Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Graph` と、正格と遅延の `Text` と `ByteString`、`Vector` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
-`Foreign.C.Types` の数の型のインスタンスは、`Control.DeepSeq.CTypes` にある。
+`Foreign.C.Types` の数の型のインスタンスは `Control.DeepSeq.CTypes` に、`Fixed` のインスタンスは `Control.DeepSeq.Fixed` にある。
 これらのモジュールは、型のモジュールと `Control.DeepSeq.Internal` の両方を読み込むプログラムだけが、import が無くても読み込む。
+基本ライブラリのモジュールの import が、クラスと型の両方に届くときは、そのインスタンスのモジュールを、使うモジュールより先に処理する。
+`Read` のインスタンスだけのモジュールも、同じ順に処理する。
 `NFData` を使わないプログラムは、`Data.Map` などを使っても、これらを読み込まない。
 
 元のパッケージとの違いは次のとおりである。

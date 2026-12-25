@@ -961,7 +961,7 @@
 -module Control.DeepSeq (
 +module Control.DeepSeq.Internal (
    -- * 'NFData' class
-@@ -92,99 +73,4 @@
+@@ -92,98 +73,4 @@
  
 -import Control.Applicative
 -import Control.Concurrent (MVar, ThreadId)
@@ -1020,8 +1020,7 @@
 -data One
 -
 -data family RnfArgs arity a
-+import Prelude
- 
+-
 -data instance RnfArgs Zero a = RnfArgs0
 -
 -newtype instance RnfArgs One a = RnfArgs1 (a -> ())
@@ -1060,15 +1059,16 @@
 -
 -instance (NFData1 f, GNFData One g) => GNFData One (f :.: g) where
 -  grnf args = liftRnf (grnf args) . unComp1
--
- infixr 0 $!!
-@@ -355,4 +241,3 @@
++import Prelude (Ratio, denominator, numerator)
++import Prelude
+ 
+@@ -355,4 +242,3 @@
    rnf :: a -> ()
 -  default rnf :: (Generic a, GNFData Zero (Rep a)) => a -> ()
 -  rnf = grnf RnfArgs0 . from
 +  {-# MIMOID_REQUIRED rnf #-}
  
-@@ -360,6 +245,4 @@
+@@ -360,6 +246,4 @@
  --
 --- In `deepseq-1.5.0.0` this class was updated to include superclasses.
 ---
@@ -1076,12 +1076,12 @@
 -class (forall a. NFData a => NFData (f a)) => NFData1 f where
 +class NFData1 f where
    -- | 'liftRnf' should reduce its argument to normal form (that is, fully
-@@ -370,4 +253,2 @@
+@@ -370,4 +254,2 @@
    liftRnf :: (a -> ()) -> f a -> ()
 -  default liftRnf :: (Generic1 f, GNFData One (Rep1 f)) => (a -> ()) -> f a -> ()
 -  liftRnf r = grnf (RnfArgs1 r) . from1
  
-@@ -381,6 +262,4 @@
+@@ -381,6 +263,4 @@
  --
 --- In `deepseq-1.5.0.0` this class was updated to include superclasses.
 ---
@@ -1089,7 +1089,7 @@
 -class (forall a. NFData a => NFData1 (p a)) => NFData2 p where
 +class NFData2 p where
    -- | 'liftRnf2' should reduce its argument to normal form (that
-@@ -417,68 +296,2 @@
+@@ -417,68 +297,2 @@
  
 -instance NFData Int8 where rnf = rwhnf
 -
@@ -1158,16 +1158,13 @@
 -instance NFData1 Fixed where liftRnf _ = rwhnf
 -
  -- | This instance is for convenience and consistency with 'seq'.
-@@ -489,48 +302,2 @@
+@@ -489,4 +303,2 @@
  
 --- Rational and complex numbers.
 -
---- | Available on @base >=4.9@
----
---- @since 1.4.3.0
--instance NFData1 Ratio where
--  liftRnf r x = r (numerator x) `seq` r (denominator x)
--
+ -- | Available on @base >=4.9@
+@@ -497,34 +309,2 @@
+ 
 --- | @since 1.4.3.0
 -instance (NFData1 f, NFData1 g) => NFData1 (Compose f g) where
 -  liftRnf r = liftRnf (liftRnf r) . getCompose
@@ -1200,21 +1197,21 @@
 -instance (NFData (f a), NFData (g a)) => NFData (Functor.Product f g a) where
 -  rnf (Functor.Pair fa ga) = rnf fa `seq` rnf ga
 -
--instance NFData a => NFData (Ratio a) where
--  rnf x = rnf (numerator x, denominator x)
--
+ instance NFData a => NFData (Ratio a) where
+@@ -532,5 +312,2 @@
+ 
 -instance (NFData a) => NFData (Complex a) where
 -  rnf (x :+ y) = rnf x `seq` rnf y `seq` ()
 -
  instance NFData a => NFData (Maybe a) where rnf = rnf1
-@@ -552,6 +319,2 @@
+@@ -552,6 +329,2 @@
  
 --- | @since 1.3.0.0
 -instance NFData Data.Version.Version where
 -  rnf (Data.Version.Version branch tags) = rnf branch `seq` rnf tags
 -
  instance NFData a => NFData [a] where rnf = rnf1
-@@ -563,379 +326,2 @@
+@@ -563,379 +336,2 @@
  
 --- | @since 1.4.0.0
 -instance NFData a => NFData (ZipList a) where rnf = rnf1
@@ -1594,7 +1591,7 @@
 -#endif
 -
  instance (NFData a, NFData b) => NFData (a, b) where rnf = rnf2
-@@ -1096,14 +482 @@
+@@ -1096,14 +492 @@
      rnf x1 `seq` rnf x2 `seq` rnf x3 `seq` rnf x4 `seq` rnf x5 `seq` rnf x6 `seq` rnf x7 `seq` r x8 `seq` r' x9
 -
 -----------------------------------------------------------------------------
