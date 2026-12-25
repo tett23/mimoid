@@ -309,16 +309,18 @@ pub type PatArm<'a> = (
 );
 
 /// Compile sequential pattern match arms over variable `sv` with nested constructors, literals,
-/// guards, `As` bindings, and `Or` patterns using `Join` failure continuations.
-pub fn compile_pat_arms<'a>(
+/// guards, `As` bindings, and `Or` patterns using `Join` failure continuations. `on_fail` runs
+/// when no arm matches.
+pub fn compile_pat_arms_or<'a>(
     sv: &str,
     mut arms: Vec<PatArm<'a>>,
+    on_fail: FrontendExpr,
     env: &BTreeMap<String, String>,
     scope: &BTreeSet<String>,
     fresh: &mut Fresh,
 ) -> FrontendExpr {
     if arms.is_empty() {
-        return int(0);
+        return on_fail;
     }
     let (pat, guard_opt, body_fn) = arms.remove(0);
 
@@ -340,7 +342,7 @@ pub fn compile_pat_arms<'a>(
 
     let fail_j = fresh.fresh("_mfj");
     let fail_j_c = fail_j.clone();
-    let fail_body = compile_pat_arms(sv, arms, env, scope, fresh);
+    let fail_body = compile_pat_arms_or(sv, arms, on_fail, env, scope, fresh);
     let on_fail = jump_expr(&fail_j, Vec::new());
 
     let check = compile_single_pat(
@@ -362,6 +364,18 @@ pub fn compile_pat_arms<'a>(
     );
 
     join_expr(&fail_j, Vec::new(), fail_body, check)
+}
+
+/// [`compile_pat_arms_or`] with the value `0` when no arm matches: for the languages whose
+/// failures ADR 0308 does not raise yet.
+pub fn compile_pat_arms<'a>(
+    sv: &str,
+    arms: Vec<PatArm<'a>>,
+    env: &BTreeMap<String, String>,
+    scope: &BTreeSet<String>,
+    fresh: &mut Fresh,
+) -> FrontendExpr {
+    compile_pat_arms_or(sv, arms, int(0), env, scope, fresh)
 }
 
 #[allow(clippy::type_complexity)]
