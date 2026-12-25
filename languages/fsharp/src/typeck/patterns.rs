@@ -2,7 +2,7 @@
 
 use super::syntax::constant;
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, REF,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ, OPTION, REF,
     RESULT, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
 use crate::lower::ActiveCase;
@@ -63,6 +63,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "voption" | "ValueOption" => (VALUE_OPTION, 1),
         "seq" | "IEnumerable" => (SEQ, 1),
         "ref" => (REF, 1),
+        "Lazy" => (LAZY, 1),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),
@@ -350,7 +351,11 @@ impl Infer<'_> {
         if let Some(case) = self.names.active_case(&name) {
             return self.active_pattern(n, &name, &case, &args, t);
         }
-        let Some(ctor) = self.constructor(&split_path(&name)) else {
+        let ctor = self.constructor(&split_path(&name)).or_else(|| {
+            let item = self.s.fresh();
+            (name == LAZY).then(|| Ty::arrow(item.clone(), of(LAZY, item)))
+        });
+        let Some(ctor) = ctor else {
             let unknown = self.undetermined(head, format!("the pattern `{name}`"));
             return args.into_iter().for_each(|p| self.pattern(p, &unknown));
         };

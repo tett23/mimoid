@@ -6,7 +6,7 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, promote_if_needed,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LIST, OPTION, REF, REF_TYPE, RESULT, SEQ,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, LAZY, LIST, OPTION, REF, REF_TYPE, RESULT, SEQ,
     STRING, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
@@ -326,6 +326,8 @@ impl LowerCtx {
             (STRING, []) => Shape::Text,
             (BIGINT, []) => Shape::Exact,
             (BOOL | CHAR | UNIT, []) => Shape::Integer,
+            // Two lazy values are equal when they are the same one.
+            (LAZY, [_]) => Shape::Integer,
             (LIST, [item]) => Shape::Cases(vec![
                 case(TAG_NIL, "Nil", &[]),
                 case(TAG_CONS, "_Cons", &[item, ty]),
