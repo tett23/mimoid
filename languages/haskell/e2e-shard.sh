@@ -22,6 +22,7 @@
 # Rows that took longer in the CI run of 2fa9327 on 2026-12-25 have that time. The rows of
 # adr0197_i10 are that time, divided when the test was.
 # The rows of adr0199 (but i2_i3) and adr0198_i9_frontend are estimates from a run of whole files.
+# The rows of adr0210_binary and adr0221_a1_survey are estimates from macOS.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -74,10 +75,13 @@ adr0203::adr0203_i1_matches_base 46
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 124
+adr0221::adr0221_a1_survey_matches_ghc 40
+adr0221::adr0221_a1_survey_errors_match_ghc 40
 adr0221::adr0221_i1_programs_match_ghc 39
 adr0223::adr0223_a4_infix_programs_match_ghc_2 39
 adr0198::adr0198_a2_names_have_the_types_of_ghc 60
 adr0300::adr0300_i1_annotations_bring_type_variables_into_scope 38
+adr0210::adr0210_binary_empty_instance_matches_ghc 60
 adr0214::adr0214_i1_values_match_ghc 36
 adr0230::adr0230_i1_order_of_synonyms_has_no_meaning 35
 adr0267::adr0267_i3_exported_values_match_ghc 35
