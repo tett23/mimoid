@@ -5,6 +5,7 @@ use crate::classes::{
     ClassKind, VT_IS, VT_UNCAUGHT, is_throwable, jvm_package, linearized_ancestors,
     parent_constr_apps, vt_call, vt_call_or, vt_key_method,
 };
+use crate::runtime::is_null;
 use crate::typeck::parse_type_text;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::Pat;
@@ -12,7 +13,7 @@ use mimoid_lang_common::ir::{
     app, bool_lit, case_expr, clean_sym, ctor_hash, host_call, if_else, int, let_in, make_con,
     make_mimoid_entry, prim, simple_fn, str_lit, throw_expr, try_catch, var,
 };
-use mimoid_lang_common::names::{NameKind, qualified_symbol};
+use mimoid_lang_common::names::{NameKind, derived_symbol, qualified_symbol, symbol_name};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -214,9 +215,7 @@ impl LowerCtx {
         let name = self.jvm_name(sym);
         let m = self.fresh.fresh("_m");
         let text = prim(PrimOp::Append, vec![str_lit(format!("{name}: ")), var(&m)]);
-        // `null` is an integer, and a string is not.
-        let is_null = prim(PrimOp::ExactIsSmall, vec![var(&m)]);
-        let_in(&m, message, if_else(is_null, str_lit(name), text))
+        let_in(&m, message, if_else(is_null(&m), str_lit(name), text))
     }
 
     /// The name of a class of the module being lowered on the Java virtual machine.
@@ -228,8 +227,9 @@ impl LowerCtx {
         }
         let simple = sym
             .strip_prefix(&qualified_symbol(&self.module_path, ""))
-            .filter(|name| !name.contains("_Anon"))
-            .unwrap_or("$anon$1");
+            // The symbol of an anonymous class is derived (ADR 0281).
+            .filter(|part| !part.starts_with('1'))
+            .map_or_else(|| "$anon$1".to_owned(), symbol_name);
         let mut name = String::new();
         for scope in &self.scopes {
             if scope.package {
@@ -242,7 +242,7 @@ impl LowerCtx {
                 name.push('$');
             }
         }
-        name + simple
+        name + &simple
     }
 
     /// The functions that give the message and the text of a `case class` that is an exception.
@@ -315,7 +315,7 @@ impl LowerCtx {
             self.exception_text(&meta.symbol, message)
         };
         self.funcs.push(simple_fn(
-            format!("{}__uncaught", meta.symbol),
+            derived_symbol(&meta.symbol, "uncaught"),
             true,
             vec![this],
             text,
@@ -360,7 +360,7 @@ impl LowerCtx {
             var("_uncaught"),
             VT_UNCAUGHT,
             Vec::new(),
-            self.case_class_exceptions(|m| format!("{}__uncaught", m.symbol)),
+            self.case_class_exceptions(|m| derived_symbol(&m.symbol, "uncaught")),
             throw_expr(var("_uncaught")),
             &mut self.fresh,
         );
@@ -402,6 +402,6 @@ fn message_function(meta: &ScalaClassMeta) -> String {
     if concrete_method(meta, GET_MESSAGE) {
         format!("{}__{GET_MESSAGE}", meta.symbol)
     } else {
-        format!("{}__exception_message", meta.symbol)
+        derived_symbol(&meta.symbol, "message")
     }
 }
