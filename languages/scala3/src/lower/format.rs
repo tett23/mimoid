@@ -204,7 +204,9 @@ impl LowerCtx {
         };
         let ty = value.known_type();
         let name = ty.head_con().unwrap_or_default().to_owned();
-        let is_unknown = ty == Ty::Undetermined && !super::is_not_scalar(&value);
+        // A format fits no type parameter: the program is wrong in Scala.
+        let is_unknown =
+            matches!(ty, Ty::Undetermined | Ty::Var(_)) && !super::is_not_scalar(&value);
         let is_big = value.class_sym.as_deref() == Some(BIG_INT);
         let mismatch = || Err(escape::at(node, &invalid(written)));
         let undetermined = format!("cannot determine the type for `%{conversion}`");

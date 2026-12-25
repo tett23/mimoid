@@ -22,6 +22,7 @@ use mimoid_lang_common::peghs::{CstNode, unsupported_expression};
 use mimoid_lang_common::types::{Subst, Ty, unify};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// The bodies whose types are not written can need each other; each pass finds at least one.
 const MAX_PASSES: usize = 20;
@@ -48,7 +49,25 @@ pub(super) enum Local {
 pub(super) enum Frame {
     Locals(BTreeMap<String, Local>),
     /// The members of the class or the object with this name in [`Decls::classes`].
-    Class(String),
+    Class(Ty),
+}
+
+/// The type parameters that each function needs, with their places in its list.
+type Needs = BTreeMap<String, BTreeSet<(usize, String)>>;
+
+/// A definition with type parameters.
+pub(super) enum Owner {
+    /// A function with the symbol `key`.
+    Def {
+        key: String,
+        params: Vec<String>,
+        /// The method that a class can override, by this one or with it.
+        overridden: Option<String>,
+    },
+    /// A class whose instances keep the types that `key`, the function that makes them, gets.
+    Class { key: String, params: Vec<String> },
+    /// A `case class` or an `enum`, whose methods get the types.
+    Data { params: Vec<String> },
 }
 
 pub(super) struct Infer {
@@ -65,6 +84,13 @@ pub(super) struct Infer {
     table: TypeTable,
     /// The keys of the values that are constants of the type `Int`.
     pub constants: BTreeSet<String>,
+    /// The definitions around the expression, outermost first.
+    pub owners: Vec<Owner>,
+    is_library: bool,
+    /// The type parameters that each definition needs when it runs (ADR 0305, 4).
+    needs: Needs,
+    /// The type arguments that the last [`Self::apply`] found.
+    solved: BTreeMap<String, Ty>,
     /// The number of the values that cannot get the form that their context needs.
     stops: usize,
     placeholders: BTreeMap<Place, Ty>,
@@ -75,19 +101,36 @@ pub(crate) fn infer(_: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Infere
     let Some(library) = crate::stdlib::library_csts().filter(|_| !csts.is_empty()) else {
         return Inference::default();
     };
-    infer_files(library, csts, 0, &Rc::new(crate::stdlib::merge_env(env)))
+    let env = Rc::new(crate::stdlib::merge_env(env));
+    infer_files(library, csts, 0, &env, library_needs())
 }
 
 /// Infer the types of the embedded library, whose names `env` has.
 pub(crate) fn infer_library(env: &NameEnv) -> Inference {
     crate::stdlib::library_csts().map_or_else(Inference::default, |library| {
         let base = crate::stdlib::STDLIB_INPUT_BASE;
-        infer_files(&[], library, base, &Rc::new(env.clone()))
+        infer_files(&[], library, base, &Rc::new(env.clone()), BTreeMap::new())
     })
 }
 
+/// The types that the functions of the embedded library need.
+fn library_needs() -> Needs {
+    static NEEDS: OnceLock<BTreeMap<String, Vec<String>>> = OnceLock::new();
+    let needs =
+        NEEDS.get_or_init(|| infer_library(&crate::stdlib::merge_env(&NameEnv::default())).needs);
+    let sets = needs.iter();
+    sets.map(|(f, params)| (f.clone(), params.iter().cloned().enumerate().collect()))
+        .collect()
+}
+
 /// Infer the types of `csts`, whose indexes start at `base` and which use `library`.
-fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<NameEnv>) -> Inference {
+fn infer_files(
+    library: &[CstNode],
+    csts: &[CstNode],
+    base: usize,
+    env: &Rc<NameEnv>,
+    needs: Needs,
+) -> Inference {
     let context = |cst: &CstNode, index: usize| LowerCtx::for_names(index, env.clone(), cst);
     let mut contexts: Vec<LowerCtx> = csts
         .iter()
@@ -103,6 +146,10 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
         result: None,
         table: TypeTable::default(),
         constants: BTreeSet::new(),
+        owners: Vec::new(),
+        is_library: library.is_empty() && base > 0,
+        needs,
+        solved: BTreeMap::new(),
         stops: 0,
         placeholders: BTreeMap::new(),
     };
@@ -126,6 +173,7 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
             std::mem::swap(&mut this.ctx, ctx);
             tables.push(std::mem::take(&mut this.table));
         }
+        this.need_types_of_parents();
         if !this.changed {
             break;
         }
@@ -133,6 +181,17 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
     Inference {
         tables,
         data: this.data(),
+        needs: (this.needs.into_iter())
+            .map(|(f, params)| {
+                (
+                    f.replace('#', "__"),
+                    params.into_iter().map(|(_, p)| p).collect(),
+                )
+            })
+            .collect(),
+        classes: (this.decls.classes.into_iter())
+            .map(|(name, class)| (name, (class.params, class.parents)))
+            .collect(),
         ..Inference::default()
     }
 }
@@ -223,13 +282,18 @@ fn builtin_type(name: &str) -> Option<&'static str> {
 }
 
 /// `ty` with `f` for its metavariables.
-fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
+pub(super) fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
     match ty {
         Ty::Meta(_) => f.clone(),
         Ty::App(h, a) => Ty::app(replace_metas(h, f), replace_metas(a, f)),
         Ty::Pi { dom, cod, .. } => Ty::arrow(replace_metas(dom, f), replace_metas(cod, f)),
         t => t.clone(),
     }
+}
+
+/// The symbol of the function that makes the instances of a class.
+pub(crate) fn maker_of(class: &str) -> String {
+    format!("{class}__new")
 }
 
 /// The place of the types that the function `node` gets, if its parameters are not these.
@@ -307,12 +371,11 @@ fn any_flat_map(sig: Sig) -> Sig {
         _ => Ty::Undetermined,
     };
     Sig {
-        key: String::new(),
         tparams: vec!["R".to_owned()],
-        lower: Vec::new(),
         lists: vec![vec![Ty::arrows(vec![element], given.clone())]],
         has_default: false,
         ret: Some(given),
+        ..Sig::default()
     }
 }
 
@@ -407,7 +470,7 @@ impl Infer {
         self.ctx.leave_module(outer);
     }
 
-    fn record(&mut self, place: Place, ty: &Ty) {
+    pub(super) fn record(&mut self, place: Place, ty: &Ty) {
         self.table.record(place, ty.clone());
     }
 
@@ -437,8 +500,159 @@ impl Infer {
         sig.lists.is_empty() && self.value_of(sig) == Ty::Undetermined
     }
 
+    // ---- The types that a program needs when it runs -------------------------------
+
+    /// Record that the definitions around the expression need the type parameters in `ty`.
+    fn need(&mut self, ty: &Ty) {
+        let mut vars = Vec::new();
+        ty.free_vars(&mut vars);
+        for var in vars {
+            // The method of a `case class` that is around the expression.
+            let mut method = None;
+            let mut found = None;
+            for owner in self.owners.iter().rev() {
+                let params = match owner {
+                    Owner::Def { params, .. }
+                    | Owner::Class { params, .. }
+                    | Owner::Data { params } => params,
+                };
+                let place = params.iter().position(|p| *p == var);
+                if let Some(place) = place {
+                    found = match owner {
+                        Owner::Def {
+                            key,
+                            params,
+                            overridden: Some(overridden),
+                        } => {
+                            let all = params.iter().cloned().enumerate();
+                            let all = all.map(|(place, var)| (key.clone(), place, var)).collect();
+                            Some((all, Some(overridden.clone())))
+                        }
+                        Owner::Def { key, .. } | Owner::Class { key, .. } => {
+                            Some((vec![(key.clone(), place, var.clone())], None))
+                        }
+                        Owner::Data { .. } => {
+                            method.map(|key| (vec![(key, place, var.clone())], None))
+                        }
+                    };
+                    break;
+                }
+                if let Owner::Def { key, .. } = owner {
+                    method = Some(key.clone());
+                }
+            }
+            let (own, overridden) = found.unwrap_or_default();
+            for (key, place, var) in own {
+                self.needs_type(key, place, var);
+            }
+            if let Some(key) = overridden {
+                self.need_all(&key);
+            }
+        }
+    }
+
+    fn needs_type(&mut self, key: String, place: usize, var: String) {
+        // The embedded library is compiled without the program.
+        if self.is_library || !key.starts_with("scala__") {
+            self.changed |= self.needs.entry(key).or_default().insert((place, var));
+        }
+    }
+
+    /// A method that a class can override gets all its types, as do those that it overrides.
+    fn need_all(&mut self, key: &str) {
+        let Some((class, name)) = key.split_once('#') else {
+            return;
+        };
+        let Some(own) = self.decls.classes.get(class).map(|c| c.own_type(class)) else {
+            return;
+        };
+        let count = |sig: &Sig| sig.tparams.len();
+        let size = self.own_member(&own, name).as_ref().map(count);
+        for ty in std::iter::once(own.clone()).chain(self.ancestors(&own)) {
+            if let Some(sig) = self.own_member(&ty, name)
+                && Some(count(&sig)) == size
+            {
+                for (place, var) in sig.tparams.into_iter().enumerate() {
+                    self.needs_type(sig.key.clone(), place, var);
+                }
+            }
+        }
+    }
+
+    /// A class needs the types that those need which it extends.
+    fn need_types_of_parents(&mut self) {
+        let mut found = Vec::new();
+        for (name, class) in &self.decls.classes {
+            for parent in self.ancestors(&class.own_type(name)) {
+                self.needed_arguments(&parent, |ty| {
+                    let mut vars = Vec::new();
+                    ty.free_vars(&mut vars);
+                    for (place, param) in class.params.iter().enumerate() {
+                        if vars.contains(param) {
+                            found.push((maker_of(name), place, param.clone()));
+                        }
+                    }
+                });
+            }
+        }
+        for (key, place, var) in found {
+            self.needs_type(key, place, var);
+        }
+    }
+
+    /// Give the arguments of the instance type `ty` that its class needs to `use_it`.
+    fn needed_arguments(&self, ty: &Ty, mut use_it: impl FnMut(&Ty)) {
+        let (head, args) = ty.spine();
+        let Some(name) = head.head_con() else {
+            return;
+        };
+        let (Some(class), Some(needs)) = (
+            self.decls.classes.get(name),
+            self.needs.get(&maker_of(name)),
+        ) else {
+            return;
+        };
+        for (param, arg) in class.params.iter().zip(args) {
+            if needs.iter().any(|(_, p)| p == param) {
+                use_it(arg);
+            }
+        }
+    }
+
+    /// The types that an instance of `ty` keeps.
+    pub(super) fn need_instance(&mut self, ty: &Ty) {
+        let mut needed = Vec::new();
+        for ty in std::iter::once(ty.clone()).chain(self.ancestors(ty)) {
+            self.needed_arguments(&ty, |ty| needed.push(ty.clone()));
+        }
+        for ty in needed {
+            self.need(&ty);
+        }
+    }
+
+    /// Record a call of `sig` by the name `name`, which ends at `end`, with the type arguments that
+    /// were found last.
+    fn called(&mut self, end: usize, name: &str, sig: &Sig) {
+        let mut types = sig.known.clone();
+        types.extend(std::mem::take(&mut self.solved));
+        if types.is_empty() {
+            return;
+        }
+        let params = self.needs.get(&sig.key).into_iter().flatten();
+        let mut needed: Vec<Ty> = params.filter_map(|(_, p)| types.get(p)).cloned().collect();
+        if sig.takes_givens {
+            // A `given` can need the types that it is chosen by.
+            needed.extend(types.values().cloned());
+        }
+        for ty in needed {
+            self.need(&ty);
+        }
+        self.table.record_call(end, name, types);
+    }
+
     /// Count an operation that is chosen by the type `ty`.
     fn operation(&mut self, node: &CstNode, operation: &str, ty: &Ty) {
+        self.need(ty);
         if !is_determined(ty) {
             self.table.undetermined.push(UndeterminedPlace {
                 line: node.span.start.line,
@@ -624,6 +838,8 @@ impl Infer {
         match (from, to) {
             (Ty::Con(n), _) if ["Nothing", "Null"].contains(&n.as_str()) => false,
             (_, Ty::Con(n)) if n == "Any" => from != to,
+            // The value of a type parameter that was compared with other types.
+            (Ty::Con(n), Ty::Var(_)) if n == "Any" => true,
             (Ty::Undetermined, _) | (_, Ty::Undetermined) => false,
             (
                 Ty::Pi { dom, cod, .. },
@@ -707,7 +923,10 @@ impl Infer {
                 map.remove(own);
             }
             Sig {
-                key: String::new(),
+                key: sig.key.clone(),
+                is_virtual: sig.is_virtual,
+                takes_givens: sig.takes_givens,
+                known: map.clone(),
                 tparams: sig.tparams.clone(),
                 lower: sig
                     .lower
@@ -779,7 +998,10 @@ impl Infer {
                 let rest = unsolved(ty);
                 let solve = |t: &Ty| replace_metas(&s.apply(&t.subst_vars(&map)), &rest);
                 Some(Sig {
-                    key: String::new(),
+                    key: e.sig.key.clone(),
+                    is_virtual: false,
+                    takes_givens: e.sig.takes_givens,
+                    known: map.iter().map(|(p, t)| (p.clone(), solve(t))).collect(),
                     tparams: e
                         .sig
                         .tparams
@@ -818,8 +1040,7 @@ impl Infer {
                     None => {}
                 },
                 Frame::Class(class) => {
-                    let own = self.decls.classes.get(class).map(|c| c.own_type(class));
-                    if let Some(sig) = own.and_then(|ty| self.class_member(&ty, &parts[0])) {
+                    if let Some(sig) = self.class_member(class, &parts[0]) {
                         return (Callee::Sig(sig), 1);
                     }
                 }
@@ -976,6 +1197,16 @@ impl Infer {
             let unknown = map.keys().map(|p| (p.clone(), Ty::Undetermined)).collect();
             self.result_of(sig).subst_vars(&unknown)
         };
+        let rest = if determined {
+            con("Nothing")
+        } else {
+            Ty::Undetermined
+        };
+        let solution = |t: &Ty| match fits && fits_plain {
+            true => replace_metas(&s.apply(t), &rest),
+            false => Ty::Undetermined,
+        };
+        let solved = map.iter().map(|(p, t)| (p.clone(), solution(t))).collect();
         if lists.len() < sig.lists.len() {
             let rest: Vec<(Ty, bool)> = sig.lists[lists.len()..]
                 .iter()
@@ -995,6 +1226,7 @@ impl Infer {
         if !rest.is_empty() {
             result = self.apply_value(&result, rest, want);
         }
+        self.solved = solved;
         result
     }
 
@@ -1028,6 +1260,42 @@ impl Infer {
             return Ty::Undetermined;
         };
         self.apply(&sig, &[], lists, want)
+    }
+
+    /// The type of the definition `sig` that is used without arguments. The function that the
+    /// context wants gives its type arguments.
+    fn function_value(&mut self, sig: &Sig, targs: &[Ty], want: Option<&Ty>) -> Ty {
+        let mut s = Subst::new();
+        let map: BTreeMap<String, Ty> =
+            sig.tparams.iter().map(|p| (p.clone(), s.fresh())).collect();
+        if targs.len() == sig.tparams.len() {
+            for (param, arg) in sig.tparams.iter().zip(targs) {
+                // An error of the program.
+                let _ = unify(&mut s, &map[param], arg);
+            }
+        }
+        let own: Vec<Ty> = (sig.lists.iter().flatten())
+            .map(|t| by_name(t.clone()).0.subst_vars(&map))
+            .collect();
+        let ret = self.result_of(sig).subst_vars(&map);
+        if let Some((params, result)) = want.map(uncurry)
+            && !own.is_empty()
+            && params.len() == own.len()
+        {
+            for (param, own) in params.iter().zip(&own) {
+                let mut trial = s.clone();
+                if is_determined(param) && unify(&mut trial, own, param).is_ok() {
+                    s = trial;
+                }
+            }
+            let mut trial = s.clone();
+            if is_determined(&result) && unify(&mut trial, &ret, &result).is_ok() {
+                s = trial;
+            }
+        }
+        let solution = |t: &Ty| replace_metas(&s.apply(t), &Ty::Undetermined);
+        self.solved = map.iter().map(|(p, t)| (p.clone(), solution(t))).collect();
+        solution(&Ty::arrows(own, ret))
     }
 
     /// The type of `new ty(lists…)`.
@@ -1559,9 +1827,12 @@ impl Infer {
     fn widen(&mut self, node: &CstNode, ty: Ty, want: Option<&Ty>) -> Ty {
         match want {
             Some(want) if self.changes(&ty, want) => {
+                self.need(&ty);
+                self.need(want);
                 self.record(place_of(node), want);
                 self.stops += usize::from(*want != con("Any"));
-                self.table.record_change(node, ty, want.clone());
+                self.table
+                    .record_change(place_of(node), node, ty, want.clone());
                 want.clone()
             }
             _ => ty,
@@ -1613,7 +1884,7 @@ impl Infer {
         };
         // The elements of `a :: b :: xs` get the type of the list that the context needs.
         let list = want
-            .filter(|w| w.head_con() == Some("List") && matches.is_empty())
+            .filter(|w| w.head_con() == Some("List") && is_determined(w) && matches.is_empty())
             .filter(|_| tails.iter().all(|t| operator(t) == "::"));
         let element = list.and_then(|l| l.spine().1.first().copied());
         if matches.is_empty() && !tails.is_empty() && tails.iter().all(|t| is_name(&operator(t))) {
@@ -1637,6 +1908,22 @@ impl Infer {
                 Ty::Undetermined
             };
             rest.push((operator(tail), (operand, i)));
+        }
+        if list.is_none()
+            && matches.is_empty()
+            && rest.iter().all(|(op, _)| op == "::")
+            && let Some((_, (last, _))) = rest.last()
+            && let Some(item) = element_of(last).filter(|_| last.head_con() == Some("List"))
+        {
+            // The elements before the list need the form of its elements.
+            let before =
+                || std::iter::once(&value).chain(rest.iter().rev().skip(1).map(|r| &r.1.0));
+            let all = before()
+                .cloned()
+                .fold(item.clone(), |a, b| self.common(a, b));
+            if all == con("Any") && before().chain([&item]).any(|t| self.changes(t, &all)) {
+                return self.infix(node, Some(&Ty::app(con("List"), all)));
+            }
         }
         if let ([tail], [(op, (r, _))]) = (&tails[..], &mut rest[..])
             && matches!(op.as_str(), "==" | "!=")
@@ -1694,9 +1981,37 @@ impl Infer {
         }
         for clause in matches {
             let cases = match_cases(clause).map_or_else(Vec::new, case_clauses);
+            if tails.is_empty() {
+                result = self.told_apart(place_of(first), first, result, &cases);
+            }
             result = self.clauses(&cases, &result, want);
         }
         result
+    }
+
+    /// The type of the value at `place` for the patterns of `clauses`: a value of a type parameter
+    /// tells its type to patterns for other types.
+    fn told_apart(&mut self, place: Place, node: &CstNode, ty: Ty, clauses: &[&CstNode]) -> Ty {
+        let tests = |c: &&CstNode| {
+            c.child_rule("Pattern").is_some_and(|p| {
+                [
+                    "RefinedType",
+                    "Literal",
+                    "ArgumentPatterns",
+                    "TuplePatterns",
+                ]
+                .iter()
+                .any(|kind| !p.find_all(kind).is_empty())
+            })
+        };
+        if !matches!(ty, Ty::Var(_)) || !clauses.iter().any(tests) {
+            return ty;
+        }
+        let any = con("Any");
+        self.need(&ty);
+        self.record(place, &any);
+        self.table.record_change(place, node, ty, any.clone());
+        any
     }
 
     /// The type of an operand whose context needs the type `want`.
@@ -1728,7 +2043,13 @@ impl Infer {
                     let found = self.apply(&any_flat_map(sig), &[], &[operand], None);
                     flat_mapped(class, &found)
                 }
-                Some(sig) => self.apply(&sig, &[], &[operand], None),
+                Some(sig) => {
+                    let ty = self.apply(&sig, &[], &[operand], None);
+                    if let Some(node) = tail.child_rule("InfixOp") {
+                        self.called(node.span.end.offset, op, &sig);
+                    }
+                    ty
+                }
                 None => {
                     self.argument(operand, None);
                     if matches!(op, "eq" | "ne") {
@@ -1812,6 +2133,8 @@ impl Infer {
         let mut i = 0;
         // The class that the called `flatMap` makes.
         let mut flat_map = None;
+        // The name of the callee.
+        let mut called = String::new();
         let mut callee = if let Some(name) = plain_name(start) {
             let mut parts = vec![name];
             parts.extend(tails.iter().map_while(|t| member_name(t)));
@@ -1823,6 +2146,7 @@ impl Infer {
             {
                 self.unknown_callee(&parts[used - 1], argument_lists(&tails[i..]));
             }
+            called.clone_from(&parts[i]);
             callee
         } else {
             let last = tails.is_empty();
@@ -1830,6 +2154,10 @@ impl Infer {
             Callee::value(ty)
         };
         loop {
+            let name_end = match i {
+                0 => start.span.end.offset,
+                _ => tails[i - 1].span.end.offset,
+            };
             let mut targs = Vec::new();
             while let Some(args) = tails.get(i).and_then(|t| t.child_rule("ExprTypeArgs")) {
                 targs.extend(
@@ -1878,12 +2206,12 @@ impl Infer {
             i += lists.len();
             let want = want.filter(|_| i >= tails.len());
             let mut ty = match &callee {
-                Callee::Sig(sig) if lists.is_empty() && targs.is_empty() => {
-                    let ty = self.value_of(sig);
+                Callee::Sig(sig) if lists.is_empty() => {
+                    let sig = sig.clone();
                     if sig.has_by_name() {
                         self.unsupported(node);
                     }
-                    ty
+                    self.function_value(&sig, &targs, want)
                 }
                 Callee::Sig(_) if java_member.is_some() => java_member.unwrap_or(Ty::Undetermined),
                 Callee::Sig(sig) => self.apply(&sig.clone(), &targs, &lists, want),
@@ -1898,6 +2226,11 @@ impl Infer {
                     ty
                 }
             };
+            if let Callee::Sig(sig) = &callee
+                && flat_map.is_none()
+            {
+                self.called(name_end, &called, &sig.clone());
+            }
             if let Some(class) = flat_map.take() {
                 ty = flat_mapped(class, &ty);
             }
@@ -1911,6 +2244,10 @@ impl Infer {
             };
             i += 1;
             if let Some(name) = member_name(tail) {
+                called.clone_from(&name);
+                if ["toString", "equals", "hashCode"].contains(&name.as_str()) {
+                    self.need(&ty);
+                }
                 let list = tails.get(i).and_then(|t| t.child_rule("ArgumentExprs"));
                 if name == "copy"
                     && let Some(list) = list
@@ -1940,6 +2277,7 @@ impl Infer {
             }
             if tail.child_rule("MatchCases").is_some() {
                 let cases = match_cases(tail).map_or_else(Vec::new, case_clauses);
+                ty = self.told_apart((from, end), start, ty, &cases);
                 ty = self.clauses(&cases, &ty, want);
             } else {
                 let lists = argument_lists(&tails[i - 1..]).take(self.apply_lists(&ty));
@@ -2042,7 +2380,8 @@ impl Infer {
                 let found = self.branches(&constants, wanted.as_ref(), &mut |this, i, want| {
                     this.argument(items[i], want)
                 });
-                return Ty::app(con(list), wanted.unwrap_or(found));
+                let item = wanted.filter(is_determined).unwrap_or(found);
+                return Ty::app(con(list), item);
             }
             _ => {}
         }
@@ -2097,9 +2436,8 @@ impl Infer {
         });
         let wanted = name.map(|n| self.class_type(n));
         for class in classes {
-            if wanted.as_ref().is_none_or(|w| *w == con(class)) {
-                let own = self.decls.classes.get(class).map(|c| c.own_type(class));
-                return own.unwrap_or(Ty::Undetermined);
+            if (wanted.as_ref()).is_none_or(|w| w.head_con() == class.head_con()) {
+                return class.clone();
             }
         }
         Ty::Undetermined
@@ -2117,6 +2455,9 @@ impl Infer {
                 .map_or(Ty::Undetermined, |t| self.parse(t));
             let lists = app.map_or_else(Vec::new, |a| a.child_rules("ParArgumentExprs"));
             let ty = self.construct(&ty, &lists, want);
+            self.need_instance(&ty);
+            // The place of the braces that a class can have.
+            self.record(parameters_of(new), &ty);
             if new.child_rule("TemplateBody").is_some() {
                 self.instance_body(&ty, new);
             }

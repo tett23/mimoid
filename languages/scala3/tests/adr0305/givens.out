@@ -1,0 +1,12 @@
+Some(a)
+2Some(a)
+s!2s
+Some(a)2a!2Some(a)
+d1.5!21.5
+(1.5,z)d1.52z!2(1.5,z)
+List(p, q)ppqq!2List(p, q)
+22.5
+2List(1.5)
+(List(a),2.5)List(a)aa22.5!2(List(a),2.5)
+(Some(n),List(n))Some(n)2n2List(n)!2(Some(n),List(n))
+(Some(2.5),List(2.5))Some(2.5)22.52List(2.5)!2(Some(2.5),List(2.5))
