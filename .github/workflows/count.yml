@@ -1,0 +1,425 @@
+# Temporary. Counts for the A3 criteria of ADR 0309, 0310, 0312, 0313, 0315, 0316 and 0323-0328.
+# Push it on a branch of its own on top of 164c5f5f, and do not merge it.
+name: Count libraries
+
+on:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Puts libpeghs in the cache once, so that the other jobs only restore it.
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore libpeghs
+        id: libpeghs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - name: Set up Haskell for libpeghs source build
+        if: steps.libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Fetch libpeghs
+        if: steps.libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+          sh scripts/fetch-libpeghs.sh
+      - name: Save libpeghs
+        if: steps.libpeghs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+
+  # ADR 0316 A3. 165abeac/1e07d56d and d7b9095a/15c8375f are 986c8aef/43b98a02 and
+  # 1ac7d700^/1ac7d700 after the rebase: the same patches, in the history of the head.
+  assignments:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lang: koka, versions: '165abeac 1e07d56d 164c5f5f', sizes: '1 1000 100000' }
+          - { lang: fsharp, versions: 'd7b9095a 15c8375f 164c5f5f', sizes: '0 1000000' }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore libpeghs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Build the compilers
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+          VERSIONS: ${{ matrix.versions }}
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          rustup toolchain install stable --profile minimal
+          mkdir -p "$RUNNER_TEMP/bins"
+          src="$RUNNER_TEMP/src"
+          git worktree add --detach "$src" HEAD
+          for v in $VERSIONS; do
+            git -C "$src" checkout --quiet --detach "$v"
+            case "$LANGUAGE" in
+              koka|ocaml) (cd "$src" && sh scripts/fetch-lang-libs.sh "$LANGUAGE") ;;
+            esac
+            cargo +stable build --release --locked --manifest-path "$src/languages/$LANGUAGE/Cargo.toml" --bin "mimoid-$LANGUAGE"
+            cp "$CARGO_TARGET_DIR/release/mimoid-$LANGUAGE" "$RUNNER_TEMP/bins/$v"
+          done
+      - name: Install valgrind to count instructions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind
+      - name: Measure the assignments
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+          VERSIONS: ${{ matrix.versions }}
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          cd "$out"
+          uname -a > machine.txt
+          lscpu >> machine.txt
+          printf 'version\tsize\tstatus\toutput\tinstructions\tseconds of 21 runs\n' > table.tsv
+          for n in $SIZES; do
+            if [ "$LANGUAGE" = koka ]; then
+              file="fill$n.kk"
+              printf '%s\n' \
+                'fun main()' \
+                "  var v := vector($n, 0)" \
+                "  for(0, $((n - 1))) fn(i)" \
+                '    v[i] := i' \
+                "  println(v[$((n - 1))])" > "$file"
+            else
+              file="write$n.fs"
+              printf '%s\n' \
+                'module Main' '' \
+                'type R = { mutable A: int; B: int }' '' \
+                'let rec go (r: R) n =' \
+                '  if n = 0 then r.A' \
+                '  else' \
+                '    r.A <- n' \
+                '    go r (n - 1)' '' \
+                '[<EntryPoint>]' \
+                'let main _ =' \
+                "  printfn \"%d\" (go { A = 0; B = 2 } $n)" \
+                '  0' > "$file"
+            fi
+            for v in $VERSIONS; do
+              exe="$RUNNER_TEMP/program-$v-$n"
+              if ! timeout 120 "$RUNNER_TEMP/bins/$v" "$file" -o "$exe" > compile.log 2>&1; then
+                printf '%s\t%s\tnot compiled: %s\t\t\t\n' "$v" "$n" "$(head -c 600 compile.log | tr '\t\n' '  ')" >> table.tsv
+                continue
+              fi
+              rc=0
+              text=$(timeout 120 "$exe" 2>&1) || rc=$?
+              refs=$(timeout 1200 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "$exe" 2>&1 > /dev/null |
+                awk '/I +refs:/ { gsub(",", "", $NF); print $NF }') || refs=failed
+              seconds=''
+              TIMEFORMAT=%R
+              for _ in $(seq 21); do
+                t=$( { time timeout 120 "$exe" > /dev/null 2>&1; } 2>&1 ) || true
+                seconds="$seconds $t"
+              done
+              printf '%s\t%s\texit %s\t%s\t%s\t%s\n' "$v" "$n" "$rc" "$(printf '%s' "$text" | head -c 200 | tr '\t\n' '  ')" "$refs" "$seconds" >> table.tsv
+            done
+          done
+          rm -f compile.log
+          cat table.tsv
+      - name: Upload the tables
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: assignments-${{ matrix.lang }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 14
+
+  # ADR 0325 A3: which official tests compile, and which end with exit code 0.
+  official:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [b7020277, af5d4f1e, 164c5f5f]
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore libpeghs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Build the compilers
+        env:
+          LANGUAGE: fsharp
+          VERSIONS: ${{ matrix.version }}
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          rustup toolchain install stable --profile minimal
+          mkdir -p "$RUNNER_TEMP/bins"
+          src="$RUNNER_TEMP/src"
+          git worktree add --detach "$src" HEAD
+          for v in $VERSIONS; do
+            git -C "$src" checkout --quiet --detach "$v"
+            case "$LANGUAGE" in
+              koka|ocaml) (cd "$src" && sh scripts/fetch-lang-libs.sh "$LANGUAGE") ;;
+            esac
+            cargo +stable build --release --locked --manifest-path "$src/languages/$LANGUAGE/Cargo.toml" --bin "mimoid-$LANGUAGE"
+            cp "$CARGO_TARGET_DIR/release/mimoid-$LANGUAGE" "$RUNNER_TEMP/bins/$v"
+          done
+      - name: Fetch the official tests
+        run: sh scripts/fetch-lang-tests.sh fsharp
+      - name: Compile and run each test
+        timeout-minutes: 120
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          export OUT="$RUNNER_TEMP/out" BIN="$RUNNER_TEMP/bins/$VERSION" TESTS="$PWD/languages/fsharp/.official-tests"
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/one.sh" <<'EOF'
+          #!/bin/bash
+          # Writes: test, exit code of the compiler, exit code of the program, first lines of the error.
+          dir=$(mktemp -d "$RUNNER_TEMP/test.XXXXXX")
+          cd "$dir"
+          run=-
+          timeout -k 1 10 "$BIN" "$TESTS/$1" -o "$dir/program" > /dev/null 2> "$dir/err" < /dev/null
+          compile=$?
+          if [ "$compile" -eq 0 ]; then
+            timeout -k 1 10 "$dir/program" > /dev/null 2> "$dir/err" < /dev/null
+            run=$?
+          fi
+          text=$(head -n 3 "$dir/err" | sed "s|$TESTS/||g" | head -c 600 | tr '\t\r\n' '   ')
+          printf '%s\t%s\t%s\t%s\n' "$1" "$compile" "$run" "$text" >> "$OUT/official.$2.tsv"
+          rm -rf "$dir"
+          exit 0
+          EOF
+          (cd "$TESTS" && find . -type f \( -name '*.fs' -o -name '*.fsx' \)) | sed 's|^\./||' | LC_ALL=C sort > "$RUNNER_TEMP/tests"
+          for slot in 0 1 2 3; do
+            awk -v s="$slot" 'NR % 4 == s' "$RUNNER_TEMP/tests" |
+              tr '\n' '\0' | xargs -0 -I{} bash "$RUNNER_TEMP/one.sh" {} "$slot" &
+          done
+          wait
+          cat "$OUT"/official.?.tsv | LC_ALL=C sort > "$OUT/official-$VERSION.tsv"
+          rm "$OUT"/official.?.tsv
+          awk -F'\t' '{ n++; if ($2 == 0) c++; if ($3 == "0") z++ } END { printf "tests=%d compiled=%d exit0=%d\n", n, c, z }' "$OUT/official-$VERSION.tsv" |
+            tee "$OUT/summary.txt" "$GITHUB_STEP_SUMMARY"
+      - name: Upload the tables
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: official-fsharp-${{ matrix.version }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 14
+
+  # The libraries of popular-libs.tsv, one file at a time, with scripts/run-popular-libs.sh.
+  libraries:
+    needs: [prepare, assignments, official]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { lang: koka, versions: 'c992f0bb 9f0f6891 c391423c 6ff671ec 1e07d56d 9b2793a1', shard: 0, shards: 1 }
+          - { lang: koka, versions: '3d374096 455508b8 a4c2528d d053d067 555c3be3 46a1b15a', shard: 0, shards: 1 }
+          - { lang: koka, versions: 'adcbf735 e5776cb5 2e500d74 75c08080 164c5f5f', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: 'b4dae6d4', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: '4d7b4966', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: '7f326445', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: 'adcbf735', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: '527a4650', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: '6b206ee0', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: '04885207', shard: 0, shards: 1 }
+          - { lang: fsharp, versions: '164c5f5f', shard: 0, shards: 1 }
+          - { lang: ocaml, versions: 'b0c281e7', shard: 0, shards: 1 }
+          - { lang: ocaml, versions: 'b197a927', shard: 0, shards: 1 }
+          - { lang: ocaml, versions: '164c5f5f', shard: 0, shards: 1 }
+          - { lang: idris2, versions: 'e5e3fb4b b07b2242 793a1d8e', shard: 0, shards: 1 }
+          - { lang: idris2, versions: '0e344f48 735f1c10 b432a5d9', shard: 0, shards: 1 }
+          - { lang: idris2, versions: 'daf56706 72931cb4 4a5d07be', shard: 0, shards: 1 }
+          - { lang: idris2, versions: '725e1779 f4276410 164c5f5f', shard: 0, shards: 1 }
+          - { lang: scala3, versions: '5abdb630', shard: 0, shards: 3 }
+          - { lang: scala3, versions: '5abdb630', shard: 1, shards: 3 }
+          - { lang: scala3, versions: '5abdb630', shard: 2, shards: 3 }
+          - { lang: scala3, versions: 'bf419a3d', shard: 0, shards: 3 }
+          - { lang: scala3, versions: 'bf419a3d', shard: 1, shards: 3 }
+          - { lang: scala3, versions: 'bf419a3d', shard: 2, shards: 3 }
+          - { lang: scala3, versions: '77d1a2d8', shard: 0, shards: 3 }
+          - { lang: scala3, versions: '77d1a2d8', shard: 1, shards: 3 }
+          - { lang: scala3, versions: '77d1a2d8', shard: 2, shards: 3 }
+          - { lang: scala3, versions: '6bf69d9f', shard: 0, shards: 3 }
+          - { lang: scala3, versions: '6bf69d9f', shard: 1, shards: 3 }
+          - { lang: scala3, versions: '6bf69d9f', shard: 2, shards: 3 }
+          - { lang: scala3, versions: '51acdeac', shard: 0, shards: 3 }
+          - { lang: scala3, versions: '51acdeac', shard: 1, shards: 3 }
+          - { lang: scala3, versions: '51acdeac', shard: 2, shards: 3 }
+          - { lang: scala3, versions: 'f0e7465a', shard: 0, shards: 3 }
+          - { lang: scala3, versions: 'f0e7465a', shard: 1, shards: 3 }
+          - { lang: scala3, versions: 'f0e7465a', shard: 2, shards: 3 }
+          - { lang: scala3, versions: '164c5f5f', shard: 0, shards: 3 }
+          - { lang: scala3, versions: '164c5f5f', shard: 1, shards: 3 }
+          - { lang: scala3, versions: '164c5f5f', shard: 2, shards: 3 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore libpeghs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+          fail-on-cache-miss: true
+      - name: Build the compilers
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+          VERSIONS: ${{ matrix.versions }}
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+          CARGO_INCREMENTAL: '0'
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          rustup toolchain install stable --profile minimal
+          mkdir -p "$RUNNER_TEMP/bins"
+          src="$RUNNER_TEMP/src"
+          git worktree add --detach "$src" HEAD
+          for v in $VERSIONS; do
+            git -C "$src" checkout --quiet --detach "$v"
+            case "$LANGUAGE" in
+              koka|ocaml) (cd "$src" && sh scripts/fetch-lang-libs.sh "$LANGUAGE") ;;
+            esac
+            cargo +stable build --release --locked --manifest-path "$src/languages/$LANGUAGE/Cargo.toml" --bin "mimoid-$LANGUAGE"
+            cp "$CARGO_TARGET_DIR/release/mimoid-$LANGUAGE" "$RUNNER_TEMP/bins/$v"
+          done
+      - name: Fetch the libraries of this shard
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.shards }}
+        run: |
+          # Four processes for each shard, each with its own list. Whole repositories go to the
+          # list with the fewest files.
+          manifest="$PWD/languages/$LANGUAGE/popular-libs.tsv"
+          for p in 0 1 2 3; do
+            mkdir -p "$RUNNER_TEMP/part$p/languages/$LANGUAGE"
+            { head -n 1 "$manifest"
+              tail -n +2 "$manifest" | LC_ALL=C sort -t "$(printf '\t')" -k5,5nr -k1,1 |
+                awk -F'\t' -v lists="$((SHARDS * 4))" -v mine="$((SHARD * 4 + p))" '
+                  { best = 0
+                    for (i = 1; i < lists; i++) if (load[i] + 0 < load[best] + 0) best = i
+                    load[best] += $5
+                    if (best == mine) print }'
+            } > "$RUNNER_TEMP/part$p/languages/$LANGUAGE/popular-libs.tsv"
+            for try in 1 2 3; do
+              if MIMOID_REPO_ROOT="$RUNNER_TEMP/part$p" sh scripts/fetch-popular-libs.sh --mode full "$LANGUAGE"; then break; fi
+              if [ "$try" -eq 3 ]; then exit 1; fi
+              sleep 30
+            done
+          done
+          if [ "$LANGUAGE" = idris2 ]; then sh scripts/fetch-lang-libs.sh idris2-std; fi
+      - name: Compile each file
+        timeout-minutes: 125
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+          VERSIONS: ${{ matrix.versions }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          # run-popular-libs.sh only counts. This stands for the compiler and also writes the
+          # result of each file: a line at the start, and one at the end unless time runs out.
+          cat > "$RUNNER_TEMP/compiler.sh" <<'EOF'
+          #!/bin/bash
+          name=${1#"$BASE"/}
+          printf 'start\t%s\n' "$name" >> "$LOG"
+          "$BIN" "$@" > /dev/null 2> "$LOG.err"
+          rc=$?
+          text=$(head -n 3 "$LOG.err" | sed "s|$BASE/||g" | head -c 600 | tr '\t\r\n' '   ')
+          printf 'end\t%s\t%s\t%s\n' "$name" "$rc" "$text" >> "$LOG"
+          exit "$rc"
+          EOF
+          chmod +x "$RUNNER_TEMP/compiler.sh"
+          # Writes: file, ok / error / crash / timeout, exit code, first lines of the error.
+          table() {
+            awk -F'\t' -v OFS='\t' '
+              $1 == "start" { seen[$2] = 1; next }
+              $1 == "end" { done[$2] = 1; print $2, ($3 == 0 ? "ok" : $3 >= 101 ? "crash" : "error"), $3, $4 }
+              END { for (f in seen) if (!(f in done)) print f, "timeout", "", "" }' "$@" | LC_ALL=C sort
+          }
+          for v in $VERSIONS; do
+            export BIN="$RUNNER_TEMP/bins/$v"
+            pids=()
+            for p in 0 1 2 3; do
+              root="$RUNNER_TEMP/part$p"
+              : > "$RUNNER_TEMP/log$p"
+              BASE="$root/languages/$LANGUAGE/.popular-libs" LOG="$RUNNER_TEMP/log$p" \
+                MIMOID_REPO_ROOT="$root" MIMOID_COMPILER_BIN="$RUNNER_TEMP/compiler.sh" \
+                sh scripts/run-popular-libs.sh --lang "$LANGUAGE" --mode full --timeout 10 \
+                --summary "$out/$LANGUAGE-$v-$SHARD.part$p.txt" &
+              pids+=("$!")
+            done
+            for pid in "${pids[@]}"; do wait "$pid"; done
+            table "$RUNNER_TEMP"/log[0-3] > "$out/$LANGUAGE-$v-$SHARD.tsv"
+            if [ "$LANGUAGE" = idris2 ]; then
+              export BASE="$PWD/languages/idris2/.std-libs"
+              rm -f "$RUNNER_TEMP"/std[0-3]*
+              for p in 0 1 2 3; do
+                find "$BASE" -name '*.idr' | LC_ALL=C sort | awk -v p="$p" 'NR % 4 == p' |
+                  while IFS= read -r f; do
+                    LOG="$RUNNER_TEMP/std$p" timeout 60 "$RUNNER_TEMP/compiler.sh" "$f" --emit mcor -o "$RUNNER_TEMP/std$p.mcor" < /dev/null || true
+                  done &
+              done
+              wait
+              table "$RUNNER_TEMP"/std[0-3] > "$out/idris2-std-$v.tsv"
+            fi
+          done
+          for t in "$out"/*.tsv; do
+            awk -F'\t' -v name="$(basename "$t" .tsv)" '{ n[$2]++ } END { printf "%s total=%d ok=%d error=%d crash=%d timeout=%d\n", name, NR, n["ok"], n["error"], n["crash"], n["timeout"] }' "$t"
+          done | tee "$out/summary-$LANGUAGE-$SHARD.txt" "$GITHUB_STEP_SUMMARY"
+      - name: Upload the tables
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libraries-${{ matrix.lang }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 14
