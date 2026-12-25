@@ -50,6 +50,7 @@ printf '%s\n' "$koka_rev" > "$tmp/repo/languages/koka/lib/.fetched-rev"
 mkdir -p "$tmp/repo/languages/ocaml/lib/stdlib"
 : > "$tmp/repo/languages/ocaml/lib/stdlib/stdlib.ml"
 : > "$tmp/repo/languages/ocaml/lib/stdlib/sys.ml"
+: > "$tmp/repo/languages/ocaml/lib/stdlib/sys.mli"
 : > "$tmp/repo/languages/ocaml/lib/LICENSE"
 printf '%s\n' "$ocaml_rev" > "$tmp/repo/languages/ocaml/lib/.fetched-rev"
 
