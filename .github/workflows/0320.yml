@@ -1,0 +1,61 @@
+# Temporary: the acceptance conditions A1 and A2 of ADR 0320, on the branch impl/adr-0320.
+# Push it on a branch adr0320/** that starts from impl/adr-0320. Do not merge it.
+name: ADR 0320 A1 A2
+
+on:
+  push:
+    branches: ['adr0320/**']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf time
+      - uses: actions/cache@v4
+        id: libpeghs
+        with:
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
+      - if: steps.libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Build the pinned peg-hs CLI, and get the grammar of Emet
+        run: |
+          rev=$(sed -n 's/^PEG_HS_REV="\([0-9a-f]\{40\}\)"$/\1/p' scripts/fetch-libpeghs.sh)
+          git clone --quiet https://github.com/tett23/peg-hs "$RUNNER_TEMP/peg-hs"
+          git -C "$RUNNER_TEMP/peg-hs" checkout --quiet "$rev"
+          mkdir "$RUNNER_TEMP/bin"
+          (cd "$RUNNER_TEMP/peg-hs" && cabal install peg-cli:exe:peg-hs \
+            --installdir="$RUNNER_TEMP/bin" --install-method=copy)
+          curl -fsSL -o "$RUNNER_TEMP/Emet.hpeg" \
+            https://raw.githubusercontent.com/tett23/emet/563af19a5ddf7a1ac23e29b64144242d47765272/grammar/Emet.hpeg
+      - name: Build mimoid-hs
+        run: cargo +stable build --release --locked --manifest-path languages/haskell/Cargo.toml
+      - name: A2, the modules of peg-runtime
+        run: >-
+          /usr/bin/time -v sh scripts/check-peg-runtime-mcor.sh
+          "$RUNNER_TEMP/peg-hs" "$RUNNER_TEMP/Emet.hpeg" "$RUNNER_TEMP/bin/peg-hs"
+      - name: A1, the syntax
+        if: ${{ !cancelled() }}
+        run: >-
+          /usr/bin/time -v sh scripts/check-peg-hs-syntax.sh
+          "$RUNNER_TEMP/peg-hs" "$RUNNER_TEMP/Emet.hpeg" "$RUNNER_TEMP/bin/peg-hs"
