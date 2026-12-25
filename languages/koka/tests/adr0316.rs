@@ -86,7 +86,7 @@ fn adr0316_a1_a_structure_is_not_called() {
             "struct pt {{ x : int; y : int }}\n\nfun main()\n  val s = Pt(1, 2)\n  println({call}.x)\n"
         )
     };
-    let error = "a value of type `pt` is not a function";
+    let error = "5:13: type mismatch: expected `pt`, found `int`";
     assert_error(&program("s(7, 8)"), error);
     assert_error(&program("s(z = 1)"), "no overload of `@copy`");
 }

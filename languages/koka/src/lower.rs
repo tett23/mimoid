@@ -466,76 +466,50 @@ pub fn compile_source(
         embedded: false,
     });
     let checked = typeck::check(cst, &scope, false)?;
-    let mut ctx = LowerCtx::new(
-        scope,
-        fresh,
-        Rc::new(checked.plans),
-        Rc::new(checked.fixed_int_ops),
-    );
+    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
     ctx.lower_program(cst, is_entry)?;
     Ok(make_module("koka", ctx.ctors, ctx.funcs))
 }
 
 #[derive(Debug, Clone)]
 enum Binding {
-    Val {
-        var: String,
-        is_float: bool,
-        is_array: bool,
-    },
-    MutCell {
-        cell: String,
-        is_float: bool,
-        is_array: bool,
-    },
-    LocalFn {
-        sym: String,
-        caps: Vec<String>,
-        ret_float: bool,
-    },
+    Val { var: String, is_array: bool },
+    MutCell { cell: String, is_array: bool },
+    LocalFn(LocalFn),
+}
+
+/// A function defined in a block, lifted to a top-level function of its captures and then its
+/// parameters.
+#[derive(Debug, Clone)]
+struct LocalFn {
+    sym: String,
+    caps: Vec<String>,
+    arity: usize,
+    /// The captures of the function that computes each default value (ADR 0309).
+    defaults: Rc<BTreeMap<usize, Vec<String>>>,
 }
 
 #[derive(Debug, Clone)]
 struct TypedExpr {
     expr: FrontendExpr,
-    is_float: bool,
     is_array: bool,
     is_str: bool,
-    elem_float: bool,
-    is_fixed_int: bool,
 }
 
 impl TypedExpr {
     fn scalar(expr: FrontendExpr) -> Self {
         Self {
             expr,
-            is_float: false,
             is_array: false,
             is_str: false,
-            elem_float: false,
-            is_fixed_int: false,
-        }
-    }
-
-    fn float(expr: FrontendExpr) -> Self {
-        Self {
-            expr,
-            is_float: true,
-            is_array: false,
-            is_str: false,
-            elem_float: false,
-            is_fixed_int: false,
         }
     }
 
     fn text(expr: FrontendExpr) -> Self {
         Self {
             expr,
-            is_float: false,
             is_array: false,
             is_str: true,
-            elem_float: false,
-            is_fixed_int: false,
         }
     }
 }
@@ -546,7 +520,6 @@ enum Resolved {
     Local(Binding),
     Func {
         sym: String,
-        ret_float: bool,
     },
     Ctor {
         sym: String,
@@ -582,7 +555,6 @@ fn exported_to_resolved(n: &ExportedName) -> Option<Resolved> {
     match n.kind {
         NameKind::Function { .. } => Some(Resolved::Func {
             sym: n.symbol.clone(),
-            ret_float: false,
         }),
         NameKind::Constructor { tag, arity } => Some(Resolved::Ctor {
             sym: n.symbol.clone(),
@@ -619,12 +591,10 @@ struct SubCtx {
     ctors: CtorRegistry,
     known_ctors: BTreeMap<String, (String, u32, usize)>,
     effect_ops: BTreeMap<String, String>,
-    mod_fns: BTreeMap<String, (String, bool)>,
-    float_elem_vars: BTreeSet<String>,
+    mod_fns: BTreeMap<String, String>,
     tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
-    fixed_int_ops: Rc<BTreeSet<typeck::Key>>,
 }
 
 impl SubCtx {
@@ -636,12 +606,10 @@ impl SubCtx {
             known_ctors: self.known_ctors,
             effect_ops: self.effect_ops,
             mod_fns: self.mod_fns,
-            float_elem_vars: self.float_elem_vars,
             tester_helpers: self.tester_helpers,
             cctx_emitted: false,
             scope: self.scope,
             plans: self.plans,
-            fixed_int_ops: self.fixed_int_ops,
             entry_target: None,
         }
     }
@@ -673,25 +641,18 @@ struct LowerCtx {
     known_ctors: BTreeMap<String, (String, u32, usize)>,
     /// `name -> label` for effect operations declared in this file or named by a handler.
     effect_ops: BTreeMap<String, String>,
-    /// `name -> (sym, ret_float)` for functions declared in this file.
-    mod_fns: BTreeMap<String, (String, bool)>,
-    float_elem_vars: BTreeSet<String>,
+    /// `name -> sym` for functions declared in this file.
+    mod_fns: BTreeMap<String, String>,
     tester_helpers: BTreeMap<String, String>,
     cctx_emitted: bool,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
-    fixed_int_ops: Rc<BTreeSet<typeck::Key>>,
     entry_target: Option<String>,
 }
 
 impl LowerCtx {
-    fn new(
-        scope: Rc<Scope>,
-        fresh: Fresh,
-        plans: Rc<BTreeMap<typeck::Key, Plan>>,
-        fixed_int_ops: Rc<BTreeSet<typeck::Key>>,
-    ) -> Self {
+    fn new(scope: Rc<Scope>, fresh: Fresh, plans: Rc<BTreeMap<typeck::Key, Plan>>) -> Self {
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("Cons", TAG_CONS, 2);
@@ -709,12 +670,10 @@ impl LowerCtx {
             known_ctors: BTreeMap::new(),
             effect_ops: BTreeMap::new(),
             mod_fns: BTreeMap::new(),
-            float_elem_vars: BTreeSet::new(),
             tester_helpers: BTreeMap::new(),
             cctx_emitted: false,
             scope,
             plans,
-            fixed_int_ops,
             entry_target: None,
         }
     }
@@ -726,11 +685,9 @@ impl LowerCtx {
             known_ctors: self.known_ctors.clone(),
             effect_ops: self.effect_ops.clone(),
             mod_fns: self.mod_fns.clone(),
-            float_elem_vars: self.float_elem_vars.clone(),
             tester_helpers: self.tester_helpers.clone(),
             scope: self.scope.clone(),
             plans: self.plans.clone(),
-            fixed_int_ops: self.fixed_int_ops.clone(),
         }
     }
 
@@ -836,11 +793,8 @@ impl LowerCtx {
 
     /// A definition of this file, or of another file with the same module header.
     fn same_module(&self, raw: &str) -> Option<Resolved> {
-        if let Some((sym, ret_float)) = self.mod_fns.get(raw) {
-            return Some(Resolved::Func {
-                sym: sym.clone(),
-                ret_float: *ret_float,
-            });
+        if let Some(sym) = self.mod_fns.get(raw) {
+            return Some(Resolved::Func { sym: sym.clone() });
         }
         if let Some((sym, tag, arity)) = self.known_ctors.get(raw) {
             return Some(Resolved::Ctor {
@@ -960,10 +914,7 @@ impl LowerCtx {
             }
         }
         for d in top_defs(root, &module) {
-            let ret_f = d.ret_float();
-            self.mod_fns
-                .entry(d.raw.clone())
-                .or_insert((d.sym.clone(), ret_f));
+            self.mod_fns.entry(d.raw.clone()).or_insert(d.sym.clone());
         }
     }
 
@@ -1055,7 +1006,13 @@ impl LowerCtx {
                     .unwrap_or_default();
                 for p in 0..params.len() {
                     if default_symbol(&d.sym, p) == sym {
-                        self.lower_fun_default(&params, p, &d.sym)?;
+                        self.lower_fun_default(
+                            &params,
+                            p,
+                            &d.sym,
+                            &BTreeMap::new(),
+                            &BTreeSet::new(),
+                        )?;
                     }
                 }
                 Ok(())
@@ -1094,7 +1051,13 @@ impl LowerCtx {
                     .unwrap_or_default();
                 for p in 0..params.len() {
                     if default_symbol(&d.sym, p) == sym {
-                        self.lower_fun_default(&params, p, &d.sym)?;
+                        self.lower_fun_default(
+                            &params,
+                            p,
+                            &d.sym,
+                            &BTreeMap::new(),
+                            &BTreeSet::new(),
+                        )?;
                     }
                 }
                 Ok(())
@@ -1185,30 +1148,32 @@ impl LowerCtx {
             .map(|p| p.child_rules("Parameter"))
             .unwrap_or_default();
         for p in 0..params.len() {
-            self.lower_fun_default(&params, p, sym)?;
+            self.lower_fun_default(&params, p, sym, &BTreeMap::new(), &BTreeSet::new())?;
         }
         Ok(())
     }
 
-    /// Lower the `DefaultExpr` of function parameter `p` with preceding parameters `0..p` in
-    /// scope so dependent defaults (such as `rows = mslice.rows - top`) work cleanly.
+    /// Lower the `DefaultExpr` of function parameter `p`, and give its captures from `scope`. The
+    /// parameters before `p` are in scope, so that `rows = mslice.rows - top` works.
     fn lower_fun_default(
         &mut self,
         params: &[&CstNode],
         p: usize,
         sym: &str,
-    ) -> Result<(), String> {
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<Option<Vec<String>>, String> {
         let Some(de) = params[p].find_first("DefaultExpr") else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(e) = de.child_rule("Expr") else {
-            return Ok(());
+            return Ok(None);
         };
-        let mut def_env = BTreeMap::new();
-        let mut def_scope = BTreeSet::new();
+        let mut def_env = env.clone();
+        let mut def_scope = scope.clone();
         let mut pvars = Vec::with_capacity(p);
         for par in &params[..p] {
-            let (pname, is_flt, is_arr, implicit) = extract_koka_param(par);
+            let (pname, is_arr, implicit) = extract_koka_param(par);
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
             bind_param(
                 &mut def_env,
@@ -1216,7 +1181,6 @@ impl LowerCtx {
                 implicit,
                 Binding::Val {
                     var: pv.clone(),
-                    is_float: is_flt,
                     is_array: is_arr,
                 },
             );
@@ -1225,9 +1189,15 @@ impl LowerCtx {
         }
         let body = self.lower_expr(e, &def_env, &def_scope)?.expr;
         let body = self.outside_function(body)?;
+        let bound: BTreeSet<String> = pvars.iter().cloned().collect();
+        let mut free = BTreeSet::new();
+        collect_free_vars(&body, &bound, &mut free);
+        let caps: Vec<String> = free.into_iter().filter(|v| scope.contains(v)).collect();
+        let mut full = caps.clone();
+        full.extend(pvars);
         self.funcs
-            .push(simple_fn(default_symbol(sym, p), true, pvars, body));
-        Ok(())
+            .push(simple_fn(default_symbol(sym, p), true, full, body));
+        Ok(Some(caps))
     }
 
     /// The functions that compute the default values of the parameters of `ed` (ADR 0115).
@@ -1238,7 +1208,7 @@ impl LowerCtx {
             .map(|dp| dp.child_rules("DeclParam"))
             .unwrap_or_default();
         for p in 0..params.len() {
-            self.lower_fun_default(&params, p, sym)?;
+            self.lower_fun_default(&params, p, sym, &BTreeMap::new(), &BTreeSet::new())?;
         }
         Ok(())
     }
@@ -1246,7 +1216,7 @@ impl LowerCtx {
     /// Lower any `DefaultExpr` in `params` as `default_symbol(sym, p)` (ADR 0058, ADR 0076, ADR 0115).
     fn lower_field_defaults(&mut self, params: &[&CstNode], sym: &str) -> Result<(), String> {
         for p in 0..params.len() {
-            self.lower_fun_default(params, p, sym)?;
+            self.lower_fun_default(params, p, sym, &BTreeMap::new(), &BTreeSet::new())?;
         }
         Ok(())
     }
@@ -1384,7 +1354,7 @@ impl LowerCtx {
             .unwrap_or_default();
         let mut pvars = Vec::with_capacity(params_info.len());
         let mut matches = Vec::new();
-        for (k, (pname, is_flt, is_arr, implicit)) in params_info.into_iter().enumerate() {
+        for (k, (pname, is_arr, implicit)) in params_info.into_iter().enumerate() {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
             if let Some(Some(pa)) = param_pats.get(k) {
                 matches.push((pv.clone(), self.lower_pat_atom(pa)?));
@@ -1395,7 +1365,7 @@ impl LowerCtx {
                     implicit,
                     Binding::Val {
                         var: pv.clone(),
-                        is_float: is_flt,
+
                         is_array: is_arr,
                     },
                 );
@@ -1488,7 +1458,6 @@ impl LowerCtx {
                         k.clone(),
                         Binding::Val {
                             var: v.clone(),
-                            is_float: false,
                             is_array: false,
                         },
                     );
@@ -1592,22 +1561,31 @@ impl LowerCtx {
                     {
                         let raw = qi.collect_text().trim().to_owned();
                         let sym = self.fresh.fresh(&clean_sym(&raw));
-                        let ret_f = fd
+                        let params = fd
                             .child_rule("FunDef")
-                            .and_then(|d| d.child_rule("AnnotRes"))
-                            .is_some_and(|ar| ar.collect_text().contains("float"));
-                        env_after.insert(
-                            raw.clone(),
-                            Binding::LocalFn {
-                                sym: sym.clone(),
-                                caps: Vec::new(),
-                                ret_float: ret_f,
-                            },
-                        );
-                        placeholders.push((raw, fd, sym, ret_f));
+                            .and_then(|d| d.child_rule("Parameters"))
+                            .map(|p| p.child_rules("Parameter"))
+                            .unwrap_or_default();
+                        // A default value sees the names before the function.
+                        let mut defaults = BTreeMap::new();
+                        for p in 0..params.len() {
+                            if let Some(caps) =
+                                self.lower_fun_default(&params, p, &sym, env, scope)?
+                            {
+                                defaults.insert(p, caps);
+                            }
+                        }
+                        let f = LocalFn {
+                            sym,
+                            caps: Vec::new(),
+                            arity: params.len(),
+                            defaults: Rc::new(defaults),
+                        };
+                        env_after.insert(raw.clone(), Binding::LocalFn(f.clone()));
+                        placeholders.push((raw, fd, f));
                     }
                 }
-                for (raw, fd, sym, ret_f) in placeholders {
+                for (raw, fd, mut f) in placeholders {
                     let mut inner_env = env_after.clone();
                     let mut inner_scope = scope.clone();
                     let prep = self.prepare_koka_params(fd, &mut inner_env, &mut inner_scope)?;
@@ -1623,28 +1601,15 @@ impl LowerCtx {
                     let final_body = if caps.is_empty() {
                         tmp_body
                     } else {
-                        env_after.insert(
-                            raw.clone(),
-                            Binding::LocalFn {
-                                sym: sym.clone(),
-                                caps: caps.clone(),
-                                ret_float: ret_f,
-                            },
-                        );
-                        inner_env.insert(
-                            raw,
-                            Binding::LocalFn {
-                                sym: sym.clone(),
-                                caps: caps.clone(),
-                                ret_float: ret_f,
-                            },
-                        );
+                        f.caps = caps.clone();
+                        env_after.insert(raw.clone(), Binding::LocalFn(f.clone()));
+                        inner_env.insert(raw, Binding::LocalFn(f.clone()));
                         self.lower_body_with_params(fd, &matches, &inner_env, &inner_scope)?
                     };
                     let mut full_params = caps.clone();
                     full_params.extend(raw_pvars);
                     self.funcs
-                        .push(simple_fn(sym, false, full_params, final_body));
+                        .push(simple_fn(f.sym, false, full_params, final_body));
                 }
                 return self.lower_stmt_list(rest, &env_after, scope);
             }
@@ -1660,15 +1625,11 @@ impl LowerCtx {
                     match pat {
                         Pat::Var(raw) => {
                             let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                            if rhs.elem_float {
-                                self.float_elem_vars.insert(vn.clone());
-                            }
                             let mut env2 = env.clone();
                             env2.insert(
                                 raw,
                                 Binding::Val {
                                     var: vn.clone(),
-                                    is_float: rhs.is_float,
                                     is_array: rhs.is_array,
                                 },
                             );
@@ -1712,7 +1673,6 @@ impl LowerCtx {
                                             k.clone(),
                                             Binding::Val {
                                                 var: v.clone(),
-                                                is_float: false,
                                                 is_array: false,
                                             },
                                         );
@@ -1754,15 +1714,11 @@ impl LowerCtx {
                     self.stop_expression(vd)?
                 };
                 let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
-                if rhs.elem_float {
-                    self.float_elem_vars.insert(vn.clone());
-                }
                 let mut env2 = env.clone();
                 env2.insert(
                     raw,
                     Binding::MutCell {
                         cell: vn.clone(),
-                        is_float: rhs.is_float,
                         is_array: rhs.is_array,
                     },
                 );
@@ -1901,7 +1857,6 @@ impl LowerCtx {
                     raw,
                     Binding::Val {
                         var: rv.clone(),
-                        is_float: false,
                         is_array: false,
                     },
                 );
@@ -1934,7 +1889,6 @@ impl LowerCtx {
                         pname,
                         Binding::Val {
                             var: pv.clone(),
-                            is_float: false,
                             is_array: false,
                         },
                     );
@@ -2078,20 +2032,14 @@ impl LowerCtx {
                 };
                 else_t = TypedExpr {
                     expr: if_else(ec, et.expr, else_t.expr),
-                    is_float: et.is_float || else_t.is_float,
                     is_array: et.is_array || else_t.is_array,
                     is_str: et.is_str || else_t.is_str,
-                    elem_float: et.elem_float || else_t.elem_float,
-                    is_fixed_int: et.is_fixed_int || else_t.is_fixed_int,
                 };
             }
             return Ok(TypedExpr {
                 expr: if_else(cond, then_t.expr, else_t.expr),
-                is_float: then_t.is_float || else_t.is_float,
                 is_array: then_t.is_array || else_t.is_array,
                 is_str: then_t.is_str || else_t.is_str,
-                elem_float: then_t.elem_float || else_t.elem_float,
-                is_fixed_int: then_t.is_fixed_int || else_t.is_fixed_int,
             });
         }
 
@@ -2201,9 +2149,8 @@ impl LowerCtx {
         err.map_or(Ok(out), Err)
     }
 
-    /// A binary operator: the overload the type checker selected (`int64`, ADR 0058), the
-    /// operation of mimoid on `float64`, `bool`, `char` and `string`, or otherwise the exact
-    /// operation on `int` of `std/core/int` (ADR 0065).
+    /// A binary operator: the overload the type checker selected (`int64`, ADR 0058), or the
+    /// operation of mimoid on the builtin type the checker determined (ADR 0309).
     fn combine_op(
         &mut self,
         node: &CstNode,
@@ -2213,52 +2160,20 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         err: &mut Option<String>,
     ) -> TypedExpr {
-        let raw = |l: TypedExpr, r: TypedExpr, err: &mut Option<String>| {
-            combine_koka_op(l, op, r).unwrap_or_else(|| {
-                err.get_or_insert_with(|| no_operation(node, op));
-                TypedExpr::scalar(unit()) // checked: `err` reports the operator
-            })
+        let res = match self.plans.get(&typeck::key(node)).cloned() {
+            Some(Plan::Call { .. } | Plan::Apply { .. } | Plan::Value(ImplicitVal::Local(_))) => {
+                self.lower_koka_call(node, &format!("({op})"), vec![l, r], env)
+            }
+            Some(Plan::RawOp(Ty::Con(ty))) => match combine_koka_op(&ty, op, l, r) {
+                Some(e) => Ok(e),
+                None => self.stop_or_error(no_operation(node, op)),
+            },
+            _ => self.stop_or_error(no_operation(node, op)),
         };
-        match self.plans.get(&typeck::key(node)).cloned() {
-            Some(Plan::Call { .. }) | Some(Plan::Value(ImplicitVal::Local(_))) => {
-                match self.lower_koka_call(node, &format!("({op})"), vec![l.clone(), r], env) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        err.get_or_insert(e);
-                        l
-                    }
-                }
-            }
-            Some(Plan::RawOp) => raw(l, r, err),
-            _ if l.is_float || r.is_float => raw(l, r, err),
-            _ if l.is_fixed_int
-                || r.is_fixed_int
-                || self.fixed_int_ops.contains(&typeck::key(node)) =>
-            {
-                err.get_or_insert_with(|| {
-                    format!(
-                        "{}:{}: missing plan for fixed-width integer operator `{op}`",
-                        node.span.start.line, node.span.start.column
-                    )
-                });
-                l
-            }
-            _ => {
-                let name = match op {
-                    "+" => "int-add",
-                    "-" => "int-sub",
-                    "*" => "(*)",
-                    "==" => "(==)",
-                    "!=" => "(!=)",
-                    "<" => "(<)",
-                    "<=" => "(<=)",
-                    ">" => "(>)",
-                    ">=" => "(>=)",
-                    _ => return raw(l, r, err),
-                };
-                int_op(name, l.expr, r.expr)
-            }
-        }
+        res.unwrap_or_else(|e| {
+            err.get_or_insert(e);
+            TypedExpr::scalar(unit()) // checked: `err` reports the operator
+        })
     }
 
     fn lower_assign(
@@ -2355,14 +2270,14 @@ impl LowerCtx {
                 // `!r` reads a reference (ADR 0058).
                 Some(Plan::Deref) => TypedExpr::scalar(prim(PrimOp::RefGet, vec![cur.expr])),
                 // `!b` of a `bool`.
-                Some(Plan::RawOp) => {
+                Some(Plan::RawOp(_)) => {
                     TypedExpr::scalar(if_else(cur.expr, bool_lit(false), bool_lit(true)))
                 }
                 // The definition the type checker selected (ADR 0225).
-                Some(Plan::Call { .. } | Plan::Value(ImplicitVal::Local(_))) => {
-                    self.lower_koka_call(po, &format!("({op})"), vec![cur], env)?
-                }
-                _ => return Err(no_operation(po, &op)),
+                Some(
+                    Plan::Call { .. } | Plan::Apply { .. } | Plan::Value(ImplicitVal::Local(_)),
+                ) => self.lower_koka_call(po, &format!("({op})"), vec![cur], env)?,
+                _ => self.stop_or_error(no_operation(po, &op))?,
             };
         }
         Ok(cur)
@@ -2440,7 +2355,6 @@ impl LowerCtx {
                         // The index is an `int`: an exact integer (ADR 0065).
                         let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
                         let is_arr = cur.is_array;
-                        let elem_flt = cur.elem_float;
                         cur = TypedExpr {
                             expr: prim(
                                 if is_arr {
@@ -2450,11 +2364,8 @@ impl LowerCtx {
                                 },
                                 vec![cur.expr, idx_untagged],
                             ),
-                            is_float: elem_flt,
                             is_array: false,
                             is_str: false,
-                            elem_float: false,
-                            is_fixed_int: false,
                         };
                     }
                 }
@@ -2523,7 +2434,7 @@ impl LowerCtx {
         plan_args: &[Arg],
         args: Vec<TypedExpr>,
         env: &BTreeMap<String, Binding>,
-        pass_prev: bool,
+        defaults: &BTreeMap<usize, Vec<String>>,
     ) -> Result<BuiltCallArgs, String> {
         let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
         let mut out = Vec::with_capacity(plan_args.len());
@@ -2536,26 +2447,23 @@ impl LowerCtx {
                     .ok_or_else(|| unsupported_expression(node))?,
                 Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
                 Arg::Default(p) => {
-                    let prev = if pass_prev {
-                        let mut prev_args = Vec::with_capacity(*p);
-                        for slot in &mut out {
-                            if !matches!(
-                                slot,
-                                FrontendExpr::Var(_)
-                                    | FrontendExpr::IntLit(_)
-                                    | FrontendExpr::BoolLit(_)
-                                    | FrontendExpr::UnitLit
-                            ) {
-                                let tmp = self.fresh.fresh("_da");
-                                let rhs = std::mem::replace(slot, var(&tmp));
-                                lets.push((tmp, rhs));
-                            }
-                            prev_args.push(slot.clone());
+                    // The captures of the default value, and the arguments before it.
+                    let mut prev: Vec<FrontendExpr> =
+                        defaults.get(p).into_iter().flatten().map(var).collect();
+                    for slot in &mut out {
+                        if !matches!(
+                            slot,
+                            FrontendExpr::Var(_)
+                                | FrontendExpr::IntLit(_)
+                                | FrontendExpr::BoolLit(_)
+                                | FrontendExpr::UnitLit
+                        ) {
+                            let tmp = self.fresh.fresh("_da");
+                            let rhs = std::mem::replace(slot, var(&tmp));
+                            lets.push((tmp, rhs));
                         }
-                        prev_args
-                    } else {
-                        Vec::new()
-                    };
+                        prev.push(slot.clone());
+                    }
                     app(default_symbol(sym, *p), prev)
                 }
             };
@@ -2589,8 +2497,14 @@ impl LowerCtx {
                 sym: ctor_sym, tag, ..
             }) = self.resolve(node, raw, env)
             {
-                let built =
-                    self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env, true)?;
+                let built = self.build_plan_call_args(
+                    node,
+                    &ctor_sym,
+                    &plan_args,
+                    args,
+                    env,
+                    &BTreeMap::new(),
+                )?;
                 return Ok(TypedExpr::scalar(Self::wrap_lets(
                     built.lets,
                     make_con(tag, ctor_sym, built.out),
@@ -2598,34 +2512,57 @@ impl LowerCtx {
             }
             self.check_extern(node, &sym)?;
             let sym = self.maybe_tester_sym(&sym);
-            let built = self.build_plan_call_args(node, &sym, &plan_args, args, env, true)?;
-            let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
+            let built =
+                self.build_plan_call_args(node, &sym, &plan_args, args, env, &BTreeMap::new())?;
             return Ok(typed_by(
                 Self::wrap_lets(built.lets, app(sym, built.out)),
                 &ret,
-                fallback_float,
             ));
+        }
+        if let Some(Plan::Apply {
+            name,
+            args: plan_args,
+        }) = self.plans.get(&typeck::key(node)).cloned()
+        {
+            let (sym, caps, defaults) = match env.get(&name) {
+                Some(Binding::LocalFn(f)) => (f.sym.clone(), f.caps.clone(), f.defaults.clone()),
+                Some(b) => {
+                    let callee = self.eval_binding(&b.clone()).expr;
+                    let none = BTreeMap::new();
+                    let built =
+                        self.build_plan_call_args(node, &name, &plan_args, args, env, &none)?;
+                    let call = call_clo(callee, built.out);
+                    return Ok(TypedExpr::scalar(Self::wrap_lets(built.lets, call)));
+                }
+                None => {
+                    let Ok(Resolved::EffectOp(label)) = self.resolve(node, raw, env) else {
+                        return Err(unresolved_name(node));
+                    };
+                    let none = BTreeMap::new();
+                    let built =
+                        self.build_plan_call_args(node, &name, &plan_args, args, env, &none)?;
+                    let args = built.out.into_iter().map(TypedExpr::scalar).collect();
+                    let call = self.perform_operation(node, &label, args)?;
+                    return Ok(TypedExpr::scalar(Self::wrap_lets(built.lets, call.expr)));
+                }
+            };
+            let built = self.build_plan_call_args(node, &sym, &plan_args, args, env, &defaults)?;
+            let mut full: Vec<FrontendExpr> = caps.iter().map(var).collect();
+            full.extend(built.out);
+            return Ok(TypedExpr::scalar(Self::wrap_lets(
+                built.lets,
+                app(sym, full),
+            )));
         }
         if let Some(Plan::Value(ImplicitVal::Local(name))) =
             self.plans.get(&typeck::key(node)).cloned()
             && let Some(b) = env.get(&name)
         {
             return Ok(match b {
-                Binding::LocalFn {
-                    sym,
-                    caps,
-                    ret_float,
-                } => {
+                Binding::LocalFn(LocalFn { sym, caps, .. }) => {
                     let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
                     full_args.extend(args.into_iter().map(|a| a.expr));
-                    TypedExpr {
-                        expr: app(sym, full_args),
-                        is_float: *ret_float,
-                        is_array: false,
-                        is_str: false,
-                        elem_float: false,
-                        is_fixed_int: false,
-                    }
+                    TypedExpr::scalar(app(sym, full_args))
                 }
                 _ => TypedExpr::scalar(call_clo(self.eval_binding(b).expr, arg_exprs(args))),
             });
@@ -2650,61 +2587,57 @@ impl LowerCtx {
             }
         };
         Ok(match resolved {
-            Resolved::Local(Binding::LocalFn {
-                sym,
-                caps,
-                ret_float,
-            }) => {
+            Resolved::Local(Binding::LocalFn(LocalFn { sym, caps, .. })) => {
                 let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
                 full_args.extend(args.into_iter().map(|a| a.expr));
-                TypedExpr {
-                    expr: app(sym, full_args),
-                    is_float: ret_float,
-                    is_array: false,
-                    is_str: false,
-                    elem_float: false,
-                    is_fixed_int: false,
-                }
+                TypedExpr::scalar(app(sym, full_args))
             }
             Resolved::Local(b) => {
-                TypedExpr::scalar(call_clo(self.eval_binding(&b).expr, arg_exprs(args)))
+                let mut callee = self.eval_binding(&b).expr;
+                // The function in a parameter of the type `local-var` (ADR 0309).
+                if matches!(b, Binding::Val { .. })
+                    && matches!(self.plans.get(&typeck::key(node)), Some(Plan::Deref))
+                {
+                    callee = prim(PrimOp::RefGet, vec![callee]);
+                }
+                TypedExpr::scalar(call_clo(callee, arg_exprs(args)))
             }
-            Resolved::Func { sym, ret_float } => {
+            Resolved::Func { sym } => {
                 self.check_extern(node, &sym)?;
                 let sym = self.maybe_tester_sym(&sym);
-                TypedExpr {
-                    expr: app(sym, arg_exprs(args)),
-                    is_float: ret_float,
-                    is_array: false,
-                    is_str: false,
-                    elem_float: false,
-                    is_fixed_int: false,
-                }
+                TypedExpr::scalar(app(sym, arg_exprs(args)))
             }
             Resolved::Ctor { sym, tag, .. } => {
                 TypedExpr::scalar(make_con(tag, sym, arg_exprs(args)))
             }
             // `throw-exn` of `std/core/exn` raises a mimoid exception, which the `final ctl
             // throw-exn` handlers catch (ADR 0058).
-            Resolved::EffectOp(label) if label == exn_label() => {
-                match arg_exprs(args).into_iter().next() {
-                    Some(exn) => TypedExpr::scalar(throw_expr(exn)),
-                    None => self.stop_expression(node)?,
-                }
-            }
-            Resolved::EffectOp(label) => {
-                if !self.scope.has_main {
-                    TypedExpr::scalar(throw_expr(str_lit(format!(
-                        "unhandled algebraic effect `{label}`"
-                    ))))
-                } else {
-                    TypedExpr::scalar(perform(None, label, arg_exprs(args)))
-                }
-            }
+            Resolved::EffectOp(label) => self.perform_operation(node, &label, args)?,
             Resolved::Builtin(name) => self
                 .lower_builtin_call(&name, args)
                 .ok_or_else(|| unresolved_name(node))?,
         })
+    }
+
+    /// A call of the effect operation `label`.
+    fn perform_operation(
+        &mut self,
+        node: &CstNode,
+        label: &str,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let mut args = args.into_iter().map(|a| a.expr);
+        if label == exn_label() {
+            return match args.next() {
+                Some(exn) => Ok(TypedExpr::scalar(throw_expr(exn))),
+                None => self.stop_expression(node),
+            };
+        }
+        Ok(TypedExpr::scalar(if self.scope.has_main {
+            perform(None, label, args.collect())
+        } else {
+            throw_expr(str_lit(format!("unhandled algebraic effect `{label}`")))
+        }))
     }
 
     /// The value the type checker selected for an implicit parameter or a function name used
@@ -2721,12 +2654,16 @@ impl LowerCtx {
             ImplicitVal::Local(name) => match env.get(name) {
                 Some(Binding::Val { var: v, .. }) => Ok(var(v)),
                 Some(Binding::MutCell { cell, .. }) => Ok(prim(PrimOp::RefGet, vec![var(cell)])),
-                Some(Binding::LocalFn { sym, caps, .. }) => Ok(mimoid_lang_common::ir::closure(
-                    sym,
-                    caps.iter().map(var).collect(),
-                )),
+                Some(Binding::LocalFn(f)) => Ok(self.local_fn_value(f)),
                 None => Err(unresolved_name(node)),
             },
+            ImplicitVal::LocalFn { name, arity, args } => {
+                let Some(Binding::LocalFn(f)) = env.get(name) else {
+                    return Err(unresolved_name(node));
+                };
+                let f = f.clone();
+                self.wrap_function(node, &f, *arity, args, env)
+            }
             ImplicitVal::Global {
                 sym,
                 arity,
@@ -2756,36 +2693,82 @@ impl LowerCtx {
                 if direct && *arity > 0 {
                     return Ok(mimoid_lang_common::ir::closure(sym, Vec::new()));
                 }
-                let params: Vec<String> = (0..*arity)
-                    .map(|i| self.fresh.fresh(&format!("_ip{i}")))
-                    .collect();
-                let mut caps = Vec::new();
-                let mut cap_vals = Vec::new();
-                let mut call_args = Vec::with_capacity(args.len());
-                for a in args {
-                    match a {
-                        Arg::Given(i) => call_args.push(var(&params[*i])),
-                        Arg::Implicit(iv) => {
-                            let c = self.fresh.fresh("_ic");
-                            cap_vals.push(self.lower_implicit(node, iv, env)?);
-                            call_args.push(var(&c));
-                            caps.push(c);
-                        }
-                        Arg::Default(_) => call_args
-                            .push(app(default_symbol(sym, call_args.len()), call_args.clone())),
-                    }
-                }
-                let wrapper = self.fresh.fresh("_imp");
-                let mut full = caps;
-                if params.is_empty() {
-                    full.push(self.fresh.fresh("_unit"));
-                }
-                full.extend(params);
-                self.funcs
-                    .push(simple_fn(&wrapper, false, full, app(sym, call_args)));
-                Ok(mimoid_lang_common::ir::closure(wrapper, cap_vals))
+                let f = LocalFn {
+                    sym: sym.clone(),
+                    caps: Vec::new(),
+                    arity: args.len(),
+                    defaults: Rc::default(),
+                };
+                self.wrap_function(node, &f, *arity, args, env)
             }
         }
+    }
+
+    /// A closure of `arity` parameters that calls `f` with `args`; the implicit arguments are
+    /// captured.
+    fn wrap_function(
+        &mut self,
+        node: &CstNode,
+        f: &LocalFn,
+        arity: usize,
+        args: &[Arg],
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<FrontendExpr, String> {
+        let params: Vec<String> = (0..arity)
+            .map(|i| self.fresh.fresh(&format!("_ip{i}")))
+            .collect();
+        // The captures of `f` and of its default values keep their names.
+        let mut caps = f.caps.clone();
+        for c in f.defaults.values().flatten() {
+            if !caps.contains(c) {
+                caps.push(c.clone());
+            }
+        }
+        let mut cap_vals: Vec<FrontendExpr> = caps.iter().map(var).collect();
+        let mut call_args: Vec<FrontendExpr> = Vec::with_capacity(args.len());
+        for (p, a) in args.iter().enumerate() {
+            match a {
+                Arg::Given(i) => call_args.push(var(&params[*i])),
+                Arg::Implicit(iv) => {
+                    let c = self.fresh.fresh("_ic");
+                    cap_vals.push(self.lower_implicit(node, iv, env)?);
+                    call_args.push(var(&c));
+                    caps.push(c);
+                }
+                Arg::Default(_) => {
+                    let mut prev: Vec<FrontendExpr> =
+                        f.defaults.get(&p).into_iter().flatten().map(var).collect();
+                    prev.extend(call_args.iter().cloned());
+                    call_args.push(app(default_symbol(&f.sym, p), prev));
+                }
+            }
+        }
+        let wrapper = self.fresh.fresh("_imp");
+        let mut full = caps;
+        // A function of no parameters takes a unit argument (see `call_clo`).
+        if params.is_empty() {
+            full.push(self.fresh.fresh("_unit"));
+        }
+        full.extend(params);
+        let mut all: Vec<FrontendExpr> = f.caps.iter().map(var).collect();
+        all.extend(call_args);
+        self.funcs
+            .push(simple_fn(&wrapper, false, full, app(&f.sym, all)));
+        Ok(mimoid_lang_common::ir::closure(wrapper, cap_vals))
+    }
+
+    /// A local function used as a value: a closure of its captures.
+    fn local_fn_value(&mut self, f: &LocalFn) -> FrontendExpr {
+        let caps = |f: &LocalFn| f.caps.iter().map(var).collect();
+        if f.arity > 0 {
+            return mimoid_lang_common::ir::closure(&f.sym, caps(f));
+        }
+        let wrapper = self.fresh.fresh("_imp");
+        let mut full = f.caps.clone();
+        full.push(self.fresh.fresh("_unit"));
+        self.funcs
+            .push(simple_fn(&wrapper, false, full, app(&f.sym, caps(f))));
+        mimoid_lang_common::ir::closure(wrapper, caps(f))
     }
 
     /// The functions the lowering matches by name; `None` when the arity does not match.
@@ -2920,7 +2903,7 @@ impl LowerCtx {
                         });
                     }
                 }
-                Some(Plan::RawOp) | None => {}
+                Some(Plan::RawOp(_) | Plan::Apply { .. }) | None => {}
             }
             let resolved = match self.resolve(ic, &raw, env) {
                 Ok(r) => r,
@@ -2950,17 +2933,10 @@ impl LowerCtx {
                         Ok(TypedExpr::scalar(perform(None, label, Vec::new())))
                     }
                 }
-                Resolved::Func { sym, ret_float } => {
+                Resolved::Func { sym } => {
                     self.check_extern(ic, &sym)?;
                     let sym = self.maybe_tester_sym(&sym);
-                    Ok(TypedExpr {
-                        expr: app(sym, Vec::new()),
-                        is_float: ret_float,
-                        is_array: false,
-                        is_str: false,
-                        elem_float: false,
-                        is_fixed_int: false,
-                    })
+                    Ok(TypedExpr::scalar(app(sym, Vec::new())))
                 }
                 // A builtin function is matched only where it is called.
                 Resolved::Builtin(_) => Err(unresolved_name(ic)),
@@ -2970,53 +2946,19 @@ impl LowerCtx {
         self.stop_expression(atom)
     }
 
-    fn eval_binding(&self, b: &Binding) -> TypedExpr {
+    fn eval_binding(&mut self, b: &Binding) -> TypedExpr {
         match b {
-            Binding::Val {
-                var: v,
-                is_float,
-                is_array,
-            } => TypedExpr {
+            Binding::Val { var: v, is_array } => TypedExpr {
                 expr: var(v),
-                is_float: *is_float,
                 is_array: *is_array,
                 is_str: false,
-                elem_float: self.float_elem_vars.contains(v),
-                is_fixed_int: false,
             },
-            Binding::MutCell {
-                cell,
-                is_float,
-                is_array,
-            } => TypedExpr {
+            Binding::MutCell { cell, is_array } => TypedExpr {
                 expr: prim(PrimOp::RefGet, vec![var(cell)]),
-                is_float: *is_float,
                 is_array: *is_array,
                 is_str: false,
-                elem_float: self.float_elem_vars.contains(cell),
-                is_fixed_int: false,
             },
-            Binding::LocalFn {
-                sym,
-                caps,
-                ret_float,
-            } => {
-                if caps.is_empty() {
-                    TypedExpr {
-                        expr: app(sym, Vec::new()),
-                        is_float: *ret_float,
-                        is_array: false,
-                        is_str: false,
-                        elem_float: false,
-                        is_fixed_int: false,
-                    }
-                } else {
-                    TypedExpr::scalar(mimoid_lang_common::ir::closure(
-                        sym,
-                        caps.iter().map(var).collect(),
-                    ))
-                }
-            }
+            Binding::LocalFn(f) => TypedExpr::scalar(self.local_fn_value(f)),
         }
     }
 
@@ -3041,7 +2983,6 @@ impl LowerCtx {
                     k.clone(),
                     Binding::Val {
                         var: v.clone(),
-                        is_float: false,
                         is_array: false,
                     },
                 );
@@ -3302,25 +3243,13 @@ impl LowerCtx {
 }
 
 /// The result of a call whose type the checker inferred (ADR 0061).
-fn typed_by(expr: FrontendExpr, ret: &Ty, fallback_float: bool) -> TypedExpr {
+fn typed_by(expr: FrontendExpr, ret: &Ty) -> TypedExpr {
     let (head, args) = ret.spine();
     let con = |t: &Ty, c: &str| matches!(t, Ty::Con(x) if x == c);
-    let is_vector = con(head, "vector") && args.len() == 1;
     TypedExpr {
         expr,
-        is_float: fallback_float || con(ret, "float64"),
-        is_array: is_vector,
+        is_array: con(head, "vector") && args.len() == 1,
         is_str: con(ret, "string"),
-        elem_float: is_vector && con(args[0], "float64"),
-        is_fixed_int: matches!(head, Ty::Con(c) if matches!(c.as_str(), "int64" | "int32" | "ssize_t")),
-    }
-}
-
-fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {
-    if want_flt && !is_flt {
-        prim(PrimOp::IntToFloat, vec![e])
-    } else {
-        e
     }
 }
 
@@ -3332,60 +3261,67 @@ fn no_operation(node: &CstNode, op: &str) -> String {
     )
 }
 
-/// The operation of mimoid for `op` on raw values, or `None` if there is none.
-fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
-    Some(match op {
-        "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
-        "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
-        "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
-        "+" | "-" | "*" | "/" => {
-            let is_f = l.is_float || r.is_float;
-            let le = promote_if_needed(l.expr, l.is_float, is_f);
-            let re = promote_if_needed(r.expr, r.is_float, is_f);
-            let pop = match (op, is_f) {
-                ("+", true) => PrimOp::FAdd,
-                ("-", true) => PrimOp::FSub,
-                ("*", true) => PrimOp::FMul,
-                ("/", true) => PrimOp::FDiv,
-                ("+", false) => PrimOp::Add,
-                ("-", false) => PrimOp::Sub,
-                ("*", false) => PrimOp::Mul,
-                ("/", false) => return Some(int_op("(/)", le, re)),
-                _ => unreachable!(),
+/// The operation of mimoid for `op` on two operands of the builtin type `ty`, or `None` if
+/// there is none (ADR 0309).
+fn combine_koka_op(ty: &str, op: &str, l: TypedExpr, r: TypedExpr) -> Option<TypedExpr> {
+    let raw = |op: PrimOp, l: TypedExpr, r: TypedExpr| {
+        Some(TypedExpr::scalar(prim(op, vec![l.expr, r.expr])))
+    };
+    match (ty, op) {
+        ("bool", "&&") => Some(TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false)))),
+        ("bool", "||") => Some(TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr))),
+        ("string", "++") => Some(TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr]))),
+        // An exact integer (ADR 0065).
+        ("int", _) => {
+            let name = match op {
+                "+" => "int-add",
+                "-" => "int-sub",
+                "*" => "(*)",
+                "/" => "(/)",
+                "%" => "(%)",
+                "==" => "(==)",
+                "!=" => "(!=)",
+                "<" => "(<)",
+                "<=" => "(<=)",
+                ">" => "(>)",
+                ">=" => "(>=)",
+                _ => return None,
             };
-            TypedExpr {
-                expr: prim(pop, vec![le, re]),
-                is_float: is_f,
-                is_array: false,
-                is_str: false,
-                elem_float: false,
-                is_fixed_int: l.is_fixed_int || r.is_fixed_int,
-            }
+            Some(int_op(name, l.expr, r.expr))
         }
-        "%" if !(l.is_float || r.is_float) => int_op("(%)", l.expr, r.expr),
-        "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-            let is_f = l.is_float || r.is_float;
-            let le = promote_if_needed(l.expr, l.is_float, is_f);
-            let re = promote_if_needed(r.expr, r.is_float, is_f);
-            let pop = match (op, is_f) {
-                ("==", true) => PrimOp::FEq,
-                ("!=", true) => PrimOp::FNe,
-                ("<", true) => PrimOp::FLt,
-                ("<=", true) => PrimOp::FLe,
-                (">", true) => PrimOp::FGt,
-                (">=", true) => PrimOp::FGe,
-                ("==", false) => PrimOp::Eq,
-                ("!=", false) => PrimOp::Ne,
-                ("<", false) => PrimOp::Lt,
-                ("<=", false) => PrimOp::Le,
-                (">", false) => PrimOp::Gt,
-                (">=", false) => PrimOp::Ge,
-                _ => unreachable!(),
+        ("float64", _) => {
+            let op = match op {
+                "+" => PrimOp::FAdd,
+                "-" => PrimOp::FSub,
+                "*" => PrimOp::FMul,
+                "/" => PrimOp::FDiv,
+                "==" => PrimOp::FEq,
+                "!=" => PrimOp::FNe,
+                "<" => PrimOp::FLt,
+                "<=" => PrimOp::FLe,
+                ">" => PrimOp::FGt,
+                ">=" => PrimOp::FGe,
+                _ => return None,
             };
-            TypedExpr::scalar(prim(pop, vec![le, re]))
+            raw(op, l, r)
         }
-        _ => return None,
-    })
+        ("char" | "ssize_t", "+") => raw(PrimOp::Add, l, r),
+        ("char" | "ssize_t", "-") => raw(PrimOp::Sub, l, r),
+        ("ssize_t", "*") => raw(PrimOp::Mul, l, r),
+        ("bool" | "char" | "ssize_t", _) => {
+            let op = match op {
+                "==" => PrimOp::Eq,
+                "!=" => PrimOp::Ne,
+                "<" => PrimOp::Lt,
+                "<=" => PrimOp::Le,
+                ">" => PrimOp::Gt,
+                ">=" => PrimOp::Ge,
+                _ => return None,
+            };
+            raw(op, l, r)
+        }
+        _ => None,
+    }
 }
 
 /// A hexadecimal floating point literal without `_`, as Koka 3.2.9 rounds it: an integer of
@@ -3438,7 +3374,7 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
                 .parse()
                 .map_err(|e| format!("bad Koka float '{}': {e}", tok.text))?
         };
-        return Ok(TypedExpr::float(float_lit(v)));
+        return Ok(TypedExpr::scalar(float_lit(v)));
     }
     if let Some(tok) = find_token_kind(lit, "IntLit") {
         let clean: String = tok.text.chars().filter(|c| *c != '_').collect();
@@ -3504,9 +3440,8 @@ pub(crate) fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode
     }
 }
 
-/// The parameters of a definition: name, whether declared `float64`, whether declared a
-/// `vector`, and whether implicit (`?name`, bound as `name` and `?name`, ADR 0061).
-fn extract_koka_param(p: &CstNode) -> (String, bool, bool, bool) {
+/// The parameters of a definition: name, whether declared a `vector`, and whether implicit (`?name`, bound as `name` and `?name`, ADR 0061).
+fn extract_koka_param(p: &CstNode) -> (String, bool, bool) {
     if p.kind == "ConBinder" || p.kind == "DeclParam" {
         let name = field_name(p).unwrap_or_else(|| "_".to_owned());
         let ty = p
@@ -3516,7 +3451,7 @@ fn extract_koka_param(p: &CstNode) -> (String, bool, bool, bool) {
             .unwrap_or_default();
         let implicit = name.starts_with('?');
         let clean = name.trim_start_matches('?').to_owned();
-        return (clean, ty.contains("float"), ty.contains("vector"), implicit);
+        return (clean, ty.contains("vector"), implicit);
     }
     let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
         let name = pn
@@ -3534,10 +3469,10 @@ fn extract_koka_param(p: &CstNode) -> (String, bool, bool, bool) {
         ("_".to_owned(), false, None)
     };
     let ty = annot.map(|t| t.collect_text()).unwrap_or_default();
-    (name, ty.contains("float"), ty.contains("vector"), implicit)
+    (name, ty.contains("vector"), implicit)
 }
 
-fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool, bool)> {
+fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool)> {
     params
         .child_rules("Parameter")
         .into_iter()
@@ -3637,7 +3572,7 @@ pub(crate) struct Step<'a> {
 /// The handler of a `with`: `with ctl op() e`, `with handler …` or `with override …`. A handler
 /// that a name is bound to (`with h = named handler …`) is not one: its operations go through
 /// the name.
-fn with_handler(ws: &CstNode) -> Option<&CstNode> {
+pub(crate) fn with_handler(ws: &CstNode) -> Option<&CstNode> {
     if ws.child_rule("WithBinder").is_some() {
         return None;
     }
@@ -3659,7 +3594,7 @@ pub(crate) fn is_return_clause(hop: &CstNode) -> bool {
 
 /// Whether `with e` runs the rest of the block and does nothing else: `mask` of effects that
 /// nothing handles, and `pretend-no-div`, which only changes the type.
-fn runs_the_rest(ws: &CstNode) -> bool {
+pub(crate) fn runs_the_rest(ws: &CstNode) -> bool {
     let Some(be) = ws.child_rule("BasicExpr") else {
         return false;
     };
@@ -3839,7 +3774,8 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                 fields: fields(sd),
                 public: type_pub,
                 type_name,
-                type_params: binders(sd),
+                // Not the binders of a field `f : forall<a> a`.
+                type_params: sd.child_rule("TBinders").map(binders).unwrap_or_default(),
                 type_pub,
                 single: true,
                 alias,
@@ -3966,14 +3902,6 @@ pub(crate) struct TopDef<'a> {
     pub(crate) key: String,
     pub(crate) sym: String,
     pub(crate) kind: DefKind<'a>,
-    /// The text of the declared result type.
-    annot: String,
-}
-
-impl TopDef<'_> {
-    fn ret_float(&self) -> bool {
-        self.annot.contains("float")
-    }
 }
 
 /// The top-level definitions of a file: functions, `val`s and `extern`s in declaration order,
@@ -3981,14 +3909,13 @@ impl TopDef<'_> {
 pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef<'a>> {
     let mut syms = SymGen::default();
     let mut out = Vec::new();
-    let mut push = |raw: String, kind: DefKind<'a>, annot: String| {
+    let mut push = |raw: String, kind: DefKind<'a>| {
         let (key, sym) = syms.sym(module, &raw);
         out.push(TopDef {
             raw,
             key,
             sym,
             kind,
-            annot,
         });
     };
     for td in top_decls(root) {
@@ -3996,49 +3923,28 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
             if let Some(fd) = pd.child_rule("FunDecl")
                 && let Some(qi) = fd.child_rule("QIdentifier")
             {
-                let annot = fd
-                    .child_rule("FunDef")
-                    .and_then(|d| d.child_rule("AnnotRes"))
-                    .map(|a| a.collect_text())
-                    .unwrap_or_default();
-                push(qi.collect_text().trim().to_owned(), DefKind::Fun(fd), annot);
+                push(qi.collect_text().trim().to_owned(), DefKind::Fun(fd));
             } else if let Some(vd) = pd.child_rule("ValDecl")
                 && let Some(b) = vd.child_rule("Binder")
                 && let Some(qi) = b.child_rule("QIdentifier")
             {
-                let annot = b
-                    .child_rule("TypeAnnot")
-                    .map(|a| a.collect_text())
-                    .unwrap_or_default();
-                push(qi.collect_text().trim().to_owned(), DefKind::Val(vd), annot);
+                push(qi.collect_text().trim().to_owned(), DefKind::Val(vd));
             }
         } else if let Some(ed) = td.child_rule("ExternDecl")
             && let Some(qi) = ed.child_rule("QIdentifier")
         {
-            let annot = ed
-                .child_rule("ExternType")
-                .and_then(|et| et.child_rule("TResult"))
-                .map(|r| r.collect_text())
-                .unwrap_or_default();
-            push(
-                qi.collect_text().trim().to_owned(),
-                DefKind::Extern(ed),
-                annot,
-            );
+            push(qi.collect_text().trim().to_owned(), DefKind::Extern(ed));
         }
     }
     for c in ctor_decls(root).iter().filter(|c| c.single) {
         for (i, f) in c.fields.iter().enumerate() {
             if let Some(name) = field_name(f) {
-                let annot = f.collect_text();
-                let annot = annot.rsplit(':').next().unwrap_or("").to_owned();
                 push(
                     accessor_name(&c.type_name, &name),
                     DefKind::Accessor {
                         ctor: c.name.clone(),
                         field: i,
                     },
-                    annot,
                 );
             }
         }
@@ -4049,7 +3955,6 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
                     ctor: c.name.clone(),
                     fields: c.fields.len(),
                 },
-                String::new(),
             );
         }
     }
@@ -4065,7 +3970,6 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
                 kind: DefKind::Tester {
                     ctor: c.name.clone(),
                 },
-                annot: "bool".to_owned(),
             });
         }
     }
@@ -4367,12 +4271,7 @@ pub fn compile_library(
         });
         let checked = typeck::check(&m.cst, &scope, true)?;
         let fresh = Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
-        let mut ctx = LowerCtx::new(
-            scope,
-            fresh,
-            Rc::new(checked.plans),
-            Rc::new(checked.fixed_int_ops),
-        );
+        let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
         ctx.register_program(&m.cst);
         states.insert(mi, LibState { module: m, ctx });
         Ok(())
@@ -4388,7 +4287,7 @@ pub fn compile_library(
             let (csym, _) = ctor_symbol(&lib[mi].path, &c.name);
             let before = st.ctx.funcs.len();
             st.ctx
-                .lower_fun_default(&c.fields, p, &csym)
+                .lower_fun_default(&c.fields, p, &csym, &BTreeMap::new(), &BTreeSet::new())
                 .map_err(|e| format!("{}.kk: {e}", st.module.path.0.join("/")))?;
             for f in &st.ctx.funcs[before..] {
                 collect_refs(&f.body, &mut queue);
@@ -4644,12 +4543,7 @@ mod tests {
             has_main: true,
             embedded: true,
         });
-        let mut ctx = LowerCtx::new(
-            scope,
-            Fresh::with_prefix("test"),
-            Rc::new(BTreeMap::new()),
-            Rc::new(BTreeSet::new()),
-        );
+        let mut ctx = LowerCtx::new(scope, Fresh::with_prefix("test"), Rc::new(BTreeMap::new()));
         ctx.lower_program(&cst, false).expect("lower");
         format!("{:?}", ctx.funcs)
     }
@@ -4677,7 +4571,7 @@ mod tests {
     }
 
     #[test]
-    fn combine_op_rejects_fixed_int_without_plan() {
+    fn combine_op_rejects_an_operator_without_plan() {
         let scope = Rc::new(Scope {
             module: ModulePath::from_dotted("main"),
             env: Default::default(),
@@ -4686,12 +4580,7 @@ mod tests {
             has_main: false,
             embedded: false,
         });
-        let mut ctx = LowerCtx::new(
-            scope,
-            Fresh::with_prefix("test"),
-            Rc::new(BTreeMap::new()),
-            Rc::new(BTreeSet::new()),
-        );
+        let mut ctx = LowerCtx::new(scope, Fresh::with_prefix("test"), Rc::new(BTreeMap::new()));
         let node = CstNode {
             kind: "OpExpr".to_owned(),
             label: None,
@@ -4711,15 +4600,13 @@ mod tests {
             text: String::new(),
             children: Vec::new(),
         };
-        let mut l = TypedExpr::scalar(int(1));
-        l.is_fixed_int = true;
-        let mut r = TypedExpr::scalar(int(2));
-        r.is_fixed_int = true;
+        let l = TypedExpr::scalar(int(1));
+        let r = TypedExpr::scalar(int(2));
         let mut err = None;
         let _ = ctx.combine_op(&node, "==", l, r, &BTreeMap::new(), &mut err);
-        let msg = err.expect("fixed-width integer op without Plan must error");
+        let msg = err.expect("an operator without a plan must be an error");
         assert!(
-            msg.contains("missing plan for fixed-width integer operator `==`"),
+            msg.contains("3:7: no operation for operator =="),
             "unexpected error: {msg}"
         );
     }
