@@ -1,0 +1,92 @@
+-2147483648 2147483647 -2 -2147483648
+1410065408 1
+-128 127 1 -128 -128
+0
+0 255 1 44
+-32768 32767 32765 -32768 -32768
+0 65535 1
+0 4294967295 1 2147483647
+-9223372036854775808 9223372036854775807 9223372036854775805 -9223372036854775808
+1 18446744073709551615 1
+1844674407370955161 5 1 9223372036854775807
+true false true false
+18446744073709551615 1 true
+195 1
+1 1 1 -2147483648
+-608822565
+581859883
+44 44 -27680 37856
+4294967295 18446744073709551615 -1
+-1 -1 97
+44 44 300 4294967295
+65 65535
+300 300
+44 44 300 300 300 300
+300 300 300 300 300
+-1 255 -1 65535 -1 0
+-1 0 -1 0 65535
+-1 255 -1 65535 2147483647 4294967295
+30000000000 30000000000 30000000000 30000000000 65535
+0 0 0 0 -2147483648 0
+-30000000000 0 -30000000000 0 0
+-1 255 -1 65535 2147483647 4294967295
+9223372036854775807 18446744073709551615 9223372036854775807 18446744073709551615 65535
+0 0 0 0 -2147483648 0
+-9223372036854775808 0 -9223372036854775808 0 0
+0 0 0 0 0 0
+0 0 0 0 0
+-1 255 -1 65535 2147483647 4294967295
+9223372036854775807 18446744073709551615 9223372036854775807 18446744073709551615 65535
+-1 255 -1 65535 2147483647 4294967295
+4294967295 4294967295 4294967295 4294967295 65535
+-1 255 -1 65535 2147483647 4294967295
+9223372036854775807 9300000000000000000 9223372036854775807 9300000000000000000 65535
+-1 255 -1 65535 2147483647 4294967295
+9223372036854775807 18446744073709551615 9223372036854775807 18446744073709551615 65535
+0 0 0 0 0 0
+0 0 0 0 0
+0 0 0 0 65536 65536
+65536 65536 65536 65536 0
+-1 255 -1 65535 2147483647 2147483648
+2147483648 2147483648 2147483648 2147483648 65535
+-1 255 -1 65535 2147483647 4294967295
+9007199254740992 9007199254740992 9007199254740992 9007199254740992 65535
+2 44
+1.8446744073709552E+19 1.8446744073709552E+19
+1.844674407370955E+19 97 9.223372036854776E+18
+[1uy; 0uy; 255uy]
+[1L; -2L]
+7 / 0: Attempted to divide by zero.
+7 % 0: Attempted to divide by zero.
+7uy / 0: Attempted to divide by zero.
+7UL % 0: Attempted to divide by zero.
+int / -1: Arithmetic operation resulted in an overflow.
+int % -1: Arithmetic operation resulted in an overflow.
+int / literal: Arithmetic operation resulted in an overflow.
+int64 / -1: Arithmetic operation resulted in an overflow.
+int64 % -1: Arithmetic operation resulted in an overflow.
+abs int: Negating the minimum value of a twos complement number is invalid.
+abs sbyte: Negating the minimum value of a twos complement number is invalid.
+abs int64: Negating the minimum value of a twos complement number is invalid.
+unused: Attempted to divide by zero.
+-3 -3 -1 1
+2 2 99
+array 2: Index was outside the bounds of the array.
+array -1: Index was outside the bounds of the array.
+empty: Index was outside the bounds of the array.
+string 3: Index was outside the bounds of the array.
+string -1: Index was outside the bounds of the array.
+list 2: The index was outside the range of elements in the list. (Parameter 'n')
+list -1: The input must be non-negative. (Parameter 'n')
+Array.get: Index was outside the bounds of the array.
+Array.item: Index was outside the bounds of the array.
+Array.set: Index was outside the bounds of the array.
+List.item: The index was outside the range of elements in the list. (Parameter 'index')
+List.item -1: The index was outside the range of elements in the list. (Parameter 'index')
+Seq.item: The input sequence has an insufficient number of elements.
+seq was short by 4 elements (Parameter 'index')
+Seq.item 2: The input sequence has an insufficient number of elements.
+seq was short by 1 element (Parameter 'index')
+Seq.item -1: The input must be non-negative.
+index = -1 (Parameter 'index')
+9

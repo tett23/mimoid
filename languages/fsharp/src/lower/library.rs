@@ -2,16 +2,16 @@
 //! `List.sort`. The embedded library adds and compares integers of the machine, so the operation
 //! for another type is chosen here, by the type that the inference found for the function.
 
+use super::integer::{OVERFLOW, exception, is_exact};
 use super::operators::{undetermined, unsupported};
 use super::{
     Binding, LowerCtx, TypedExpr, atomic_base_ident, dot_target_name, error_at, fsharp_core_chunk,
 };
-use crate::typeck::{ARRAY, FLOAT, FLOAT32, LIST, SEQ, argument_of, is_integer};
+use crate::typeck::{ARRAY, BIGINT, FLOAT, FLOAT32, LIST, SEQ, argument_of, is_integer};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
+use mimoid_lang_common::exact;
 use mimoid_lang_common::infer::{is_determined, place_of};
-use mimoid_lang_common::ir::{
-    app, bool_lit, call_closure, if_else, int, let_in, prim, str_lit, throw_expr, var,
-};
+use mimoid_lang_common::ir::{app, bool_lit, call_closure, if_else, int, let_in, prim, var};
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -226,6 +226,8 @@ impl LowerCtx {
         let is_float = [Ty::con(FLOAT), Ty::con(FLOAT32)].contains(ty);
         let zero = if is_float {
             FrontendExpr::FloatLit(0.0)
+        } else if is_exact(ty) {
+            exact::lit(0)
         } else {
             int(0)
         };
@@ -256,7 +258,7 @@ impl LowerCtx {
         total: FrontendExpr,
         value: FrontendExpr,
     ) -> Result<FrontendExpr, String> {
-        if [Ty::con(FLOAT), Ty::con(FLOAT32)].contains(ty) {
+        if [Ty::con(FLOAT), Ty::con(FLOAT32), Ty::con(BIGINT)].contains(ty) {
             let [l, r] = [total, value].map(|e| TypedExpr::scalar(e).of_type(ty));
             return Ok(self.operate("+", l, r)?.expr);
         }
@@ -281,7 +283,7 @@ impl LowerCtx {
             let is_high = prim(PrimOp::Gt, vec![var(&sum), int(high)]);
             if_else(is_low, bool_lit(true), is_high)
         };
-        let overflow = throw_expr(str_lit("Arithmetic operation resulted in an overflow."));
+        let overflow = exception(OVERFLOW);
         let checked = if_else(is_outside, overflow, var(&sum));
         let added = prim(PrimOp::Add, vec![total, var(&x)]);
         Ok(let_in(&x, value, let_in(&sum, added, checked)))

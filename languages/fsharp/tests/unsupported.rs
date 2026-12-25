@@ -148,8 +148,8 @@ let f (x: A.Box) = x.A
 #[test]
 fn an_index_and_a_length_need_a_known_collection() {
     assert_error(
-        "let f (xs: int list) = xs§.[0]",
-        "unsupported index of a value that is not an array or a string",
+        "let f (xs: Map<int, int>) = xs§.[0]",
+        "unsupported index of a value that is not an array, a string or a list",
     );
 }
 

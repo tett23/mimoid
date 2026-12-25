@@ -1,0 +1,832 @@
+sbyte [12]: 12
+byte [12]: 12
+int16 [12]: 12
+uint16 [12]: 12
+int [12]: 12
+uint32 [12]: 12
+int64 [12]: 12
+uint64 [12]: 12
+nativeint [12]: 12
+unativeint [12]: 12
+sbyte [ 12 ]: 12
+byte [ 12 ]: 12
+int16 [ 12 ]: 12
+uint16 [ 12 ]: 12
+int [ 12 ]: 12
+uint32 [ 12 ]: 12
+int64 [ 12 ]: 12
+uint64 [ 12 ]: 12
+nativeint [ 12 ]: 12
+unativeint [ 12 ]: 12
+sbyte [0x1F]: 31
+byte [0x1F]: 31
+int16 [0x1F]: 31
+uint16 [0x1F]: 31
+int [0x1F]: 31
+uint32 [0x1F]: 31
+int64 [0x1F]: 31
+uint64 [0x1F]: 31
+nativeint [0x1F]: 31
+unativeint [0x1F]: 31
+sbyte [0X1f]: 31
+byte [0X1f]: 31
+int16 [0X1f]: 31
+uint16 [0X1f]: 31
+int [0X1f]: 31
+uint32 [0X1f]: 31
+int64 [0X1f]: 31
+uint64 [0X1f]: 31
+nativeint [0X1f]: 31
+unativeint [0X1f]: 31
+sbyte [-0x1F]: -31
+byte [-0x1F]: The input string '-0x1F' was not in a correct format.
+int16 [-0x1F]: -31
+uint16 [-0x1F]: The input string '-0x1F' was not in a correct format.
+int [-0x1F]: -31
+uint32 [-0x1F]: The input string '-0x1F' was not in a correct format.
+int64 [-0x1F]: -31
+uint64 [-0x1F]: The input string '-0x1F' was not in a correct format.
+nativeint [-0x1F]: -31
+unativeint [-0x1F]: Arithmetic operation resulted in an overflow.
+sbyte [0b101]: 5
+byte [0b101]: 5
+int16 [0b101]: 5
+uint16 [0b101]: 5
+int [0b101]: 5
+uint32 [0b101]: 5
+int64 [0b101]: 5
+uint64 [0b101]: 5
+nativeint [0b101]: 5
+unativeint [0b101]: 5
+sbyte [0o17]: 15
+byte [0o17]: 15
+int16 [0o17]: 15
+uint16 [0o17]: 15
+int [0o17]: 15
+uint32 [0o17]: 15
+int64 [0o17]: 15
+uint64 [0o17]: 15
+nativeint [0o17]: 15
+unativeint [0o17]: 15
+sbyte [12abc]: The input string '12abc' was not in a correct format.
+byte [12abc]: The input string '12abc' was not in a correct format.
+int16 [12abc]: The input string '12abc' was not in a correct format.
+uint16 [12abc]: The input string '12abc' was not in a correct format.
+int [12abc]: The input string '12abc' was not in a correct format.
+uint32 [12abc]: The input string '12abc' was not in a correct format.
+int64 [12abc]: The input string '12abc' was not in a correct format.
+uint64 [12abc]: The input string '12abc' was not in a correct format.
+nativeint [12abc]: The input string '12abc' was not in a correct format.
+unativeint [12abc]: The input string '12abc' was not in a correct format.
+sbyte [2147483647]: Arithmetic operation resulted in an overflow.
+byte [2147483647]: Arithmetic operation resulted in an overflow.
+int16 [2147483647]: Arithmetic operation resulted in an overflow.
+uint16 [2147483647]: Arithmetic operation resulted in an overflow.
+int [2147483647]: 2147483647
+uint32 [2147483647]: 2147483647
+int64 [2147483647]: 2147483647
+uint64 [2147483647]: 2147483647
+nativeint [2147483647]: 2147483647
+unativeint [2147483647]: 2147483647
+sbyte [2147483648]: Value was either too large or too small for an Int32.
+byte [2147483648]: Arithmetic operation resulted in an overflow.
+int16 [2147483648]: Value was either too large or too small for an Int32.
+uint16 [2147483648]: Arithmetic operation resulted in an overflow.
+int [2147483648]: Value was either too large or too small for an Int32.
+uint32 [2147483648]: 2147483648
+int64 [2147483648]: 2147483648
+uint64 [2147483648]: 2147483648
+nativeint [2147483648]: 2147483648
+unativeint [2147483648]: 2147483648
+sbyte [-2147483648]: Arithmetic operation resulted in an overflow.
+byte [-2147483648]: Value was either too large or too small for a UInt32.
+int16 [-2147483648]: Arithmetic operation resulted in an overflow.
+uint16 [-2147483648]: Value was either too large or too small for a UInt32.
+int [-2147483648]: -2147483648
+uint32 [-2147483648]: Value was either too large or too small for a UInt32.
+int64 [-2147483648]: -2147483648
+uint64 [-2147483648]: Value was either too large or too small for a UInt64.
+nativeint [-2147483648]: -2147483648
+unativeint [-2147483648]: Arithmetic operation resulted in an overflow.
+sbyte [-2147483649]: Value was either too large or too small for an Int32.
+byte [-2147483649]: Value was either too large or too small for a UInt32.
+int16 [-2147483649]: Value was either too large or too small for an Int32.
+uint16 [-2147483649]: Value was either too large or too small for a UInt32.
+int [-2147483649]: Value was either too large or too small for an Int32.
+uint32 [-2147483649]: Value was either too large or too small for a UInt32.
+int64 [-2147483649]: -2147483649
+uint64 [-2147483649]: Value was either too large or too small for a UInt64.
+nativeint [-2147483649]: -2147483649
+unativeint [-2147483649]: Arithmetic operation resulted in an overflow.
+sbyte []: Input string was not in a correct format.
+byte []: Input string was not in a correct format.
+int16 []: Input string was not in a correct format.
+uint16 []: Input string was not in a correct format.
+int []: Input string was not in a correct format.
+uint32 []: Input string was not in a correct format.
+int64 []: Input string was not in a correct format.
+uint64 []: Input string was not in a correct format.
+nativeint []: Input string was not in a correct format.
+unativeint []: Input string was not in a correct format.
+sbyte [-]: Input string was not in a correct format.
+byte [-]: The input string '-' was not in a correct format.
+int16 [-]: Input string was not in a correct format.
+uint16 [-]: The input string '-' was not in a correct format.
+int [-]: Input string was not in a correct format.
+uint32 [-]: The input string '-' was not in a correct format.
+int64 [-]: Input string was not in a correct format.
+uint64 [-]: The input string '-' was not in a correct format.
+nativeint [-]: Input string was not in a correct format.
+unativeint [-]: Input string was not in a correct format.
+sbyte [+5]: 5
+byte [+5]: 5
+int16 [+5]: 5
+uint16 [+5]: 5
+int [+5]: 5
+uint32 [+5]: 5
+int64 [+5]: 5
+uint64 [+5]: 5
+nativeint [+5]: 5
+unativeint [+5]: 5
+sbyte [+0x5]: The input string '+0x5' was not in a correct format.
+byte [+0x5]: The input string '+0x5' was not in a correct format.
+int16 [+0x5]: The input string '+0x5' was not in a correct format.
+uint16 [+0x5]: The input string '+0x5' was not in a correct format.
+int [+0x5]: The input string '+0x5' was not in a correct format.
+uint32 [+0x5]: The input string '+0x5' was not in a correct format.
+int64 [+0x5]: The input string '+0x5' was not in a correct format.
+uint64 [+0x5]: The input string '+0x5' was not in a correct format.
+nativeint [+0x5]: The input string '+0x5' was not in a correct format.
+unativeint [+0x5]: The input string '+0x5' was not in a correct format.
+sbyte [0x]: Input string was not in a correct format.
+byte [0x]: Input string was not in a correct format.
+int16 [0x]: Input string was not in a correct format.
+uint16 [0x]: Input string was not in a correct format.
+int [0x]: Input string was not in a correct format.
+uint32 [0x]: Input string was not in a correct format.
+int64 [0x]: Input string was not in a correct format.
+uint64 [0x]: Input string was not in a correct format.
+nativeint [0x]: Input string was not in a correct format.
+unativeint [0x]: Input string was not in a correct format.
+sbyte [0xZ]: The input string 'Z' was not in a correct format.
+byte [0xZ]: The input string 'Z' was not in a correct format.
+int16 [0xZ]: The input string 'Z' was not in a correct format.
+uint16 [0xZ]: The input string 'Z' was not in a correct format.
+int [0xZ]: The input string 'Z' was not in a correct format.
+uint32 [0xZ]: The input string 'Z' was not in a correct format.
+int64 [0xZ]: The input string 'Z' was not in a correct format.
+uint64 [0xZ]: The input string 'Z' was not in a correct format.
+nativeint [0xZ]: The input string 'Z' was not in a correct format.
+unativeint [0xZ]: The input string 'Z' was not in a correct format.
+sbyte [0b2]: Could not find any recognizable digits.
+byte [0b2]: Could not find any recognizable digits.
+int16 [0b2]: Could not find any recognizable digits.
+uint16 [0b2]: Could not find any recognizable digits.
+int [0b2]: Could not find any recognizable digits.
+uint32 [0b2]: Could not find any recognizable digits.
+int64 [0b2]: Could not find any recognizable digits.
+uint64 [0b2]: Could not find any recognizable digits.
+nativeint [0b2]: Could not find any recognizable digits.
+unativeint [0b2]: Could not find any recognizable digits.
+sbyte [0o8]: Could not find any recognizable digits.
+byte [0o8]: Could not find any recognizable digits.
+int16 [0o8]: Could not find any recognizable digits.
+uint16 [0o8]: Could not find any recognizable digits.
+int [0o8]: Could not find any recognizable digits.
+uint32 [0o8]: Could not find any recognizable digits.
+int64 [0o8]: Could not find any recognizable digits.
+uint64 [0o8]: Could not find any recognizable digits.
+nativeint [0o8]: Could not find any recognizable digits.
+unativeint [0o8]: Could not find any recognizable digits.
+sbyte [0b]: Input string was not in a correct format.
+byte [0b]: Input string was not in a correct format.
+int16 [0b]: Input string was not in a correct format.
+uint16 [0b]: Input string was not in a correct format.
+int [0b]: Input string was not in a correct format.
+uint32 [0b]: Input string was not in a correct format.
+int64 [0b]: Input string was not in a correct format.
+uint64 [0b]: Input string was not in a correct format.
+nativeint [0b]: Input string was not in a correct format.
+unativeint [0b]: Input string was not in a correct format.
+sbyte [0xFFFFFFFF]: -1
+byte [0xFFFFFFFF]: Arithmetic operation resulted in an overflow.
+int16 [0xFFFFFFFF]: -1
+uint16 [0xFFFFFFFF]: Arithmetic operation resulted in an overflow.
+int [0xFFFFFFFF]: -1
+uint32 [0xFFFFFFFF]: 4294967295
+int64 [0xFFFFFFFF]: 4294967295
+uint64 [0xFFFFFFFF]: 4294967295
+nativeint [0xFFFFFFFF]: 4294967295
+unativeint [0xFFFFFFFF]: 4294967295
+sbyte [0x100000000]: Value was either too large or too small for a UInt32.
+byte [0x100000000]: Value was either too large or too small for a UInt32.
+int16 [0x100000000]: Value was either too large or too small for a UInt32.
+uint16 [0x100000000]: Value was either too large or too small for a UInt32.
+int [0x100000000]: Value was either too large or too small for a UInt32.
+uint32 [0x100000000]: Value was either too large or too small for a UInt32.
+int64 [0x100000000]: 4294967296
+uint64 [0x100000000]: 4294967296
+nativeint [0x100000000]: 4294967296
+unativeint [0x100000000]: 4294967296
+sbyte [1_000]: Arithmetic operation resulted in an overflow.
+byte [1_000]: Arithmetic operation resulted in an overflow.
+int16 [1_000]: 1000
+uint16 [1_000]: 1000
+int [1_000]: 1000
+uint32 [1_000]: 1000
+int64 [1_000]: 1000
+uint64 [1_000]: 1000
+nativeint [1_000]: 1000
+unativeint [1_000]: 1000
+sbyte [_1_]: 1
+byte [_1_]: 1
+int16 [_1_]: 1
+uint16 [_1_]: 1
+int [_1_]: 1
+uint32 [_1_]: 1
+int64 [_1_]: 1
+uint64 [_1_]: 1
+nativeint [_1_]: 1
+unativeint [_1_]: 1
+sbyte [- 5]: The input string '- 5' was not in a correct format.
+byte [- 5]: The input string '- 5' was not in a correct format.
+int16 [- 5]: The input string '- 5' was not in a correct format.
+uint16 [- 5]: The input string '- 5' was not in a correct format.
+int [- 5]: The input string '- 5' was not in a correct format.
+uint32 [- 5]: The input string '- 5' was not in a correct format.
+int64 [- 5]: The input string '- 5' was not in a correct format.
+uint64 [- 5]: The input string '- 5' was not in a correct format.
+nativeint [- 5]: The input string '- 5' was not in a correct format.
+unativeint [- 5]: The input string '- 5' was not in a correct format.
+sbyte [1 2]: The input string '1 2' was not in a correct format.
+byte [1 2]: The input string '1 2' was not in a correct format.
+int16 [1 2]: The input string '1 2' was not in a correct format.
+uint16 [1 2]: The input string '1 2' was not in a correct format.
+int [1 2]: The input string '1 2' was not in a correct format.
+uint32 [1 2]: The input string '1 2' was not in a correct format.
+int64 [1 2]: The input string '1 2' was not in a correct format.
+uint64 [1 2]: The input string '1 2' was not in a correct format.
+nativeint [1 2]: The input string '1 2' was not in a correct format.
+unativeint [1 2]: The input string '1 2' was not in a correct format.
+sbyte [99999999999999999999]: Value was either too large or too small for an Int32.
+byte [99999999999999999999]: Value was either too large or too small for a UInt32.
+int16 [99999999999999999999]: Value was either too large or too small for an Int32.
+uint16 [99999999999999999999]: Value was either too large or too small for a UInt32.
+int [99999999999999999999]: Value was either too large or too small for an Int32.
+uint32 [99999999999999999999]: Value was either too large or too small for a UInt32.
+int64 [99999999999999999999]: Value was either too large or too small for an Int64.
+uint64 [99999999999999999999]: Value was either too large or too small for a UInt64.
+nativeint [99999999999999999999]: Value was either too large or too small for an Int64.
+unativeint [99999999999999999999]: Value was either too large or too small for an Int64.
+sbyte [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+byte [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+int16 [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+uint16 [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+int [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+uint32 [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+int64 [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+uint64 [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+nativeint [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+unativeint [99999999999999999999x]: The input string '99999999999999999999x' was not in a correct format.
+sbyte [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt64.
+byte [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+int16 [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt64.
+uint16 [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+int [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt64.
+uint32 [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+int64 [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for an Int64.
+uint64 [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt64.
+nativeint [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for an Int64.
+unativeint [0xFFFFFFFFFFFFFFFFF]: Value was either too large or too small for an Int64.
+sbyte [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+byte [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+int16 [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+uint16 [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+int [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+uint32 [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+int64 [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+uint64 [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+nativeint [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+unativeint [0x12345678901234567Z]: The input string '12345678901234567Z' was not in a correct format.
+sbyte [-0]: 0
+byte [-0]: 0
+int16 [-0]: 0
+uint16 [-0]: 0
+int [-0]: 0
+uint32 [-0]: 0
+int64 [-0]: 0
+uint64 [-0]: 0
+nativeint [-0]: 0
+unativeint [-0]: 0
+sbyte [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+byte [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+int16 [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+uint16 [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+int [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+uint32 [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+int64 [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+uint64 [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+nativeint [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+unativeint [0b11111111111111111111111111111111111111111111111111111111111111111]: Value was either too large or too small for a UInt64.
+sbyte [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+byte [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+int16 [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+uint16 [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+int [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+uint32 [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+int64 [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+uint64 [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+nativeint [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+unativeint [0o7777777777777777777777777]: Value was either too large or too small for a UInt64.
+sbyte [	7
+]: 7
+byte [	7
+]: 7
+int16 [	7
+]: 7
+uint16 [	7
+]: 7
+int [	7
+]: 7
+uint32 [	7
+]: 7
+int64 [	7
+]: 7
+uint64 [	7
+]: 7
+nativeint [	7
+]: 7
+unativeint [	7
+]: 7
+sbyte [--5]: The input string '--5' was not in a correct format.
+byte [--5]: The input string '--5' was not in a correct format.
+int16 [--5]: The input string '--5' was not in a correct format.
+uint16 [--5]: The input string '--5' was not in a correct format.
+int [--5]: The input string '--5' was not in a correct format.
+uint32 [--5]: The input string '--5' was not in a correct format.
+int64 [--5]: The input string '--5' was not in a correct format.
+uint64 [--5]: The input string '--5' was not in a correct format.
+nativeint [--5]: The input string '--5' was not in a correct format.
+unativeint [--5]: The input string '--5' was not in a correct format.
+sbyte [0b ]: Input string was not in a correct format.
+byte [0b ]: Input string was not in a correct format.
+int16 [0b ]: Input string was not in a correct format.
+uint16 [0b ]: Input string was not in a correct format.
+int [0b ]: Input string was not in a correct format.
+uint32 [0b ]: Input string was not in a correct format.
+int64 [0b ]: Input string was not in a correct format.
+uint64 [0b ]: Input string was not in a correct format.
+nativeint [0b ]: Input string was not in a correct format.
+unativeint [0b ]: Input string was not in a correct format.
+sbyte [00012]: 12
+byte [00012]: 12
+int16 [00012]: 12
+uint16 [00012]: 12
+int [00012]: 12
+uint32 [00012]: 12
+int64 [00012]: 12
+uint64 [00012]: 12
+nativeint [00012]: 12
+unativeint [00012]: 12
+sbyte [ 12　]: 12
+byte [ 12　]: 12
+int16 [ 12　]: 12
+uint16 [ 12　]: 12
+int [ 12　]: 12
+uint32 [ 12　]: 12
+int64 [ 12　]: 12
+uint64 [ 12　]: 12
+nativeint [ 12　]: 12
+unativeint [ 12　]: 12
+sbyte [-0x80000000]: Arithmetic operation resulted in an overflow.
+byte [-0x80000000]: The input string '-0x80000000' was not in a correct format.
+int16 [-0x80000000]: Arithmetic operation resulted in an overflow.
+uint16 [-0x80000000]: The input string '-0x80000000' was not in a correct format.
+int [-0x80000000]: -2147483648
+uint32 [-0x80000000]: The input string '-0x80000000' was not in a correct format.
+int64 [-0x80000000]: -2147483648
+uint64 [-0x80000000]: The input string '-0x80000000' was not in a correct format.
+nativeint [-0x80000000]: -2147483648
+unativeint [-0x80000000]: Arithmetic operation resulted in an overflow.
+sbyte [0x80000000]: Arithmetic operation resulted in an overflow.
+byte [0x80000000]: Arithmetic operation resulted in an overflow.
+int16 [0x80000000]: Arithmetic operation resulted in an overflow.
+uint16 [0x80000000]: Arithmetic operation resulted in an overflow.
+int [0x80000000]: -2147483648
+uint32 [0x80000000]: 2147483648
+int64 [0x80000000]: 2147483648
+uint64 [0x80000000]: 2147483648
+nativeint [0x80000000]: 2147483648
+unativeint [0x80000000]: 2147483648
+sbyte [255]: Arithmetic operation resulted in an overflow.
+byte [255]: 255
+int16 [255]: 255
+uint16 [255]: 255
+int [255]: 255
+uint32 [255]: 255
+int64 [255]: 255
+uint64 [255]: 255
+nativeint [255]: 255
+unativeint [255]: 255
+sbyte [256]: Arithmetic operation resulted in an overflow.
+byte [256]: Arithmetic operation resulted in an overflow.
+int16 [256]: 256
+uint16 [256]: 256
+int [256]: 256
+uint32 [256]: 256
+int64 [256]: 256
+uint64 [256]: 256
+nativeint [256]: 256
+unativeint [256]: 256
+sbyte [-1]: -1
+byte [-1]: Value was either too large or too small for a UInt32.
+int16 [-1]: -1
+uint16 [-1]: Value was either too large or too small for a UInt32.
+int [-1]: -1
+uint32 [-1]: Value was either too large or too small for a UInt32.
+int64 [-1]: -1
+uint64 [-1]: Value was either too large or too small for a UInt64.
+nativeint [-1]: -1
+unativeint [-1]: Arithmetic operation resulted in an overflow.
+sbyte [127]: 127
+byte [127]: 127
+int16 [127]: 127
+uint16 [127]: 127
+int [127]: 127
+uint32 [127]: 127
+int64 [127]: 127
+uint64 [127]: 127
+nativeint [127]: 127
+unativeint [127]: 127
+sbyte [128]: Arithmetic operation resulted in an overflow.
+byte [128]: 128
+int16 [128]: 128
+uint16 [128]: 128
+int [128]: 128
+uint32 [128]: 128
+int64 [128]: 128
+uint64 [128]: 128
+nativeint [128]: 128
+unativeint [128]: 128
+sbyte [-128]: -128
+byte [-128]: Value was either too large or too small for a UInt32.
+int16 [-128]: -128
+uint16 [-128]: Value was either too large or too small for a UInt32.
+int [-128]: -128
+uint32 [-128]: Value was either too large or too small for a UInt32.
+int64 [-128]: -128
+uint64 [-128]: Value was either too large or too small for a UInt64.
+nativeint [-128]: -128
+unativeint [-128]: Arithmetic operation resulted in an overflow.
+sbyte [-129]: Arithmetic operation resulted in an overflow.
+byte [-129]: Value was either too large or too small for a UInt32.
+int16 [-129]: -129
+uint16 [-129]: Value was either too large or too small for a UInt32.
+int [-129]: -129
+uint32 [-129]: Value was either too large or too small for a UInt32.
+int64 [-129]: -129
+uint64 [-129]: Value was either too large or too small for a UInt64.
+nativeint [-129]: -129
+unativeint [-129]: Arithmetic operation resulted in an overflow.
+sbyte [0xFF]: Arithmetic operation resulted in an overflow.
+byte [0xFF]: 255
+int16 [0xFF]: 255
+uint16 [0xFF]: 255
+int [0xFF]: 255
+uint32 [0xFF]: 255
+int64 [0xFF]: 255
+uint64 [0xFF]: 255
+nativeint [0xFF]: 255
+unativeint [0xFF]: 255
+sbyte [0x80]: Arithmetic operation resulted in an overflow.
+byte [0x80]: 128
+int16 [0x80]: 128
+uint16 [0x80]: 128
+int [0x80]: 128
+uint32 [0x80]: 128
+int64 [0x80]: 128
+uint64 [0x80]: 128
+nativeint [0x80]: 128
+unativeint [0x80]: 128
+sbyte [32768]: Arithmetic operation resulted in an overflow.
+byte [32768]: Arithmetic operation resulted in an overflow.
+int16 [32768]: Arithmetic operation resulted in an overflow.
+uint16 [32768]: 32768
+int [32768]: 32768
+uint32 [32768]: 32768
+int64 [32768]: 32768
+uint64 [32768]: 32768
+nativeint [32768]: 32768
+unativeint [32768]: 32768
+sbyte [65535]: Arithmetic operation resulted in an overflow.
+byte [65535]: Arithmetic operation resulted in an overflow.
+int16 [65535]: Arithmetic operation resulted in an overflow.
+uint16 [65535]: 65535
+int [65535]: 65535
+uint32 [65535]: 65535
+int64 [65535]: 65535
+uint64 [65535]: 65535
+nativeint [65535]: 65535
+unativeint [65535]: 65535
+sbyte [65536]: Arithmetic operation resulted in an overflow.
+byte [65536]: Arithmetic operation resulted in an overflow.
+int16 [65536]: Arithmetic operation resulted in an overflow.
+uint16 [65536]: Arithmetic operation resulted in an overflow.
+int [65536]: 65536
+uint32 [65536]: 65536
+int64 [65536]: 65536
+uint64 [65536]: 65536
+nativeint [65536]: 65536
+unativeint [65536]: 65536
+sbyte [4294967295]: Value was either too large or too small for an Int32.
+byte [4294967295]: Arithmetic operation resulted in an overflow.
+int16 [4294967295]: Value was either too large or too small for an Int32.
+uint16 [4294967295]: Arithmetic operation resulted in an overflow.
+int [4294967295]: Value was either too large or too small for an Int32.
+uint32 [4294967295]: 4294967295
+int64 [4294967295]: 4294967295
+uint64 [4294967295]: 4294967295
+nativeint [4294967295]: 4294967295
+unativeint [4294967295]: 4294967295
+sbyte [4294967296]: Value was either too large or too small for an Int32.
+byte [4294967296]: Value was either too large or too small for a UInt32.
+int16 [4294967296]: Value was either too large or too small for an Int32.
+uint16 [4294967296]: Value was either too large or too small for a UInt32.
+int [4294967296]: Value was either too large or too small for an Int32.
+uint32 [4294967296]: Value was either too large or too small for a UInt32.
+int64 [4294967296]: 4294967296
+uint64 [4294967296]: 4294967296
+nativeint [4294967296]: 4294967296
+unativeint [4294967296]: 4294967296
+sbyte [9223372036854775807]: Value was either too large or too small for an Int32.
+byte [9223372036854775807]: Value was either too large or too small for a UInt32.
+int16 [9223372036854775807]: Value was either too large or too small for an Int32.
+uint16 [9223372036854775807]: Value was either too large or too small for a UInt32.
+int [9223372036854775807]: Value was either too large or too small for an Int32.
+uint32 [9223372036854775807]: Value was either too large or too small for a UInt32.
+int64 [9223372036854775807]: 9223372036854775807
+uint64 [9223372036854775807]: 9223372036854775807
+nativeint [9223372036854775807]: 9223372036854775807
+unativeint [9223372036854775807]: 9223372036854775807
+sbyte [9223372036854775808]: Value was either too large or too small for an Int32.
+byte [9223372036854775808]: Value was either too large or too small for a UInt32.
+int16 [9223372036854775808]: Value was either too large or too small for an Int32.
+uint16 [9223372036854775808]: Value was either too large or too small for a UInt32.
+int [9223372036854775808]: Value was either too large or too small for an Int32.
+uint32 [9223372036854775808]: Value was either too large or too small for a UInt32.
+int64 [9223372036854775808]: Value was either too large or too small for an Int64.
+uint64 [9223372036854775808]: 9223372036854775808
+nativeint [9223372036854775808]: Value was either too large or too small for an Int64.
+unativeint [9223372036854775808]: Value was either too large or too small for an Int64.
+sbyte [-9223372036854775808]: Value was either too large or too small for an Int32.
+byte [-9223372036854775808]: Value was either too large or too small for a UInt32.
+int16 [-9223372036854775808]: Value was either too large or too small for an Int32.
+uint16 [-9223372036854775808]: Value was either too large or too small for a UInt32.
+int [-9223372036854775808]: Value was either too large or too small for an Int32.
+uint32 [-9223372036854775808]: Value was either too large or too small for a UInt32.
+int64 [-9223372036854775808]: -9223372036854775808
+uint64 [-9223372036854775808]: Value was either too large or too small for a UInt64.
+nativeint [-9223372036854775808]: -9223372036854775808
+unativeint [-9223372036854775808]: Arithmetic operation resulted in an overflow.
+sbyte [-9223372036854775809]: Value was either too large or too small for an Int32.
+byte [-9223372036854775809]: Value was either too large or too small for a UInt32.
+int16 [-9223372036854775809]: Value was either too large or too small for an Int32.
+uint16 [-9223372036854775809]: Value was either too large or too small for a UInt32.
+int [-9223372036854775809]: Value was either too large or too small for an Int32.
+uint32 [-9223372036854775809]: Value was either too large or too small for a UInt32.
+int64 [-9223372036854775809]: Value was either too large or too small for an Int64.
+uint64 [-9223372036854775809]: Value was either too large or too small for a UInt64.
+nativeint [-9223372036854775809]: Value was either too large or too small for an Int64.
+unativeint [-9223372036854775809]: Value was either too large or too small for an Int64.
+sbyte [18446744073709551615]: Value was either too large or too small for an Int32.
+byte [18446744073709551615]: Value was either too large or too small for a UInt32.
+int16 [18446744073709551615]: Value was either too large or too small for an Int32.
+uint16 [18446744073709551615]: Value was either too large or too small for a UInt32.
+int [18446744073709551615]: Value was either too large or too small for an Int32.
+uint32 [18446744073709551615]: Value was either too large or too small for a UInt32.
+int64 [18446744073709551615]: Value was either too large or too small for an Int64.
+uint64 [18446744073709551615]: 18446744073709551615
+nativeint [18446744073709551615]: Value was either too large or too small for an Int64.
+unativeint [18446744073709551615]: Value was either too large or too small for an Int64.
+sbyte [18446744073709551616]: Value was either too large or too small for an Int32.
+byte [18446744073709551616]: Value was either too large or too small for a UInt32.
+int16 [18446744073709551616]: Value was either too large or too small for an Int32.
+uint16 [18446744073709551616]: Value was either too large or too small for a UInt32.
+int [18446744073709551616]: Value was either too large or too small for an Int32.
+uint32 [18446744073709551616]: Value was either too large or too small for a UInt32.
+int64 [18446744073709551616]: Value was either too large or too small for an Int64.
+uint64 [18446744073709551616]: Value was either too large or too small for a UInt64.
+nativeint [18446744073709551616]: Value was either too large or too small for an Int64.
+unativeint [18446744073709551616]: Value was either too large or too small for an Int64.
+sbyte [0xFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+byte [0xFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+int16 [0xFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+uint16 [0xFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+int [0xFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+uint32 [0xFFFFFFFFFFFFFFFF]: Value was either too large or too small for a UInt32.
+int64 [0xFFFFFFFFFFFFFFFF]: -1
+uint64 [0xFFFFFFFFFFFFFFFF]: 18446744073709551615
+nativeint [0xFFFFFFFFFFFFFFFF]: -1
+unativeint [0xFFFFFFFFFFFFFFFF]: Arithmetic operation resulted in an overflow.
+sbyte [0b1012]: Additional non-parsable characters are at the end of the string.
+byte [0b1012]: Additional non-parsable characters are at the end of the string.
+int16 [0b1012]: Additional non-parsable characters are at the end of the string.
+uint16 [0b1012]: Additional non-parsable characters are at the end of the string.
+int [0b1012]: Additional non-parsable characters are at the end of the string.
+uint32 [0b1012]: Additional non-parsable characters are at the end of the string.
+int64 [0b1012]: Additional non-parsable characters are at the end of the string.
+uint64 [0b1012]: Additional non-parsable characters are at the end of the string.
+nativeint [0b1012]: Additional non-parsable characters are at the end of the string.
+unativeint [0b1012]: Additional non-parsable characters are at the end of the string.
+sbyte [-0b11]: -3
+byte [-0b11]: The input string '-0b11' was not in a correct format.
+int16 [-0b11]: -3
+uint16 [-0b11]: The input string '-0b11' was not in a correct format.
+int [-0b11]: -3
+uint32 [-0b11]: The input string '-0b11' was not in a correct format.
+int64 [-0b11]: -3
+uint64 [-0b11]: The input string '-0b11' was not in a correct format.
+nativeint [-0b11]: -3
+unativeint [-0b11]: Arithmetic operation resulted in an overflow.
+sbyte [-0o7]: -7
+byte [-0o7]: The input string '-0o7' was not in a correct format.
+int16 [-0o7]: -7
+uint16 [-0o7]: The input string '-0o7' was not in a correct format.
+int [-0o7]: -7
+uint32 [-0o7]: The input string '-0o7' was not in a correct format.
+int64 [-0o7]: -7
+uint64 [-0o7]: The input string '-0o7' was not in a correct format.
+nativeint [-0o7]: -7
+unativeint [-0o7]: Arithmetic operation resulted in an overflow.
+sbyte [0b-1]: String cannot contain a minus sign if the base is not 10.
+byte [0b-1]: String cannot contain a minus sign if the base is not 10.
+int16 [0b-1]: String cannot contain a minus sign if the base is not 10.
+uint16 [0b-1]: String cannot contain a minus sign if the base is not 10.
+int [0b-1]: String cannot contain a minus sign if the base is not 10.
+uint32 [0b-1]: String cannot contain a minus sign if the base is not 10.
+int64 [0b-1]: String cannot contain a minus sign if the base is not 10.
+uint64 [0b-1]: String cannot contain a minus sign if the base is not 10.
+nativeint [0b-1]: String cannot contain a minus sign if the base is not 10.
+unativeint [0b-1]: String cannot contain a minus sign if the base is not 10.
+sbyte [0x-1]: The input string '-1' was not in a correct format.
+byte [0x-1]: The input string '-1' was not in a correct format.
+int16 [0x-1]: The input string '-1' was not in a correct format.
+uint16 [0x-1]: The input string '-1' was not in a correct format.
+int [0x-1]: The input string '-1' was not in a correct format.
+uint32 [0x-1]: The input string '-1' was not in a correct format.
+int64 [0x-1]: The input string '-1' was not in a correct format.
+uint64 [0x-1]: The input string '-1' was not in a correct format.
+nativeint [0x-1]: The input string '-1' was not in a correct format.
+unativeint [0x-1]: The input string '-1' was not in a correct format.
+sbyte [0b+1]: 1
+byte [0b+1]: 1
+int16 [0b+1]: 1
+uint16 [0b+1]: 1
+int [0b+1]: 1
+uint32 [0b+1]: 1
+int64 [0b+1]: 1
+uint64 [0b+1]: 1
+nativeint [0b+1]: 1
+unativeint [0b+1]: 1
+sbyte [0b1111 1]: Additional non-parsable characters are at the end of the string.
+byte [0b1111 1]: Additional non-parsable characters are at the end of the string.
+int16 [0b1111 1]: Additional non-parsable characters are at the end of the string.
+uint16 [0b1111 1]: Additional non-parsable characters are at the end of the string.
+int [0b1111 1]: Additional non-parsable characters are at the end of the string.
+uint32 [0b1111 1]: Additional non-parsable characters are at the end of the string.
+int64 [0b1111 1]: Additional non-parsable characters are at the end of the string.
+uint64 [0b1111 1]: Additional non-parsable characters are at the end of the string.
+nativeint [0b1111 1]: Additional non-parsable characters are at the end of the string.
+unativeint [0b1111 1]: Additional non-parsable characters are at the end of the string.
+sbyte [0x 1]: The input string ' 1' was not in a correct format.
+byte [0x 1]: The input string ' 1' was not in a correct format.
+int16 [0x 1]: The input string ' 1' was not in a correct format.
+uint16 [0x 1]: The input string ' 1' was not in a correct format.
+int [0x 1]: The input string ' 1' was not in a correct format.
+uint32 [0x 1]: The input string ' 1' was not in a correct format.
+int64 [0x 1]: The input string ' 1' was not in a correct format.
+uint64 [0x 1]: The input string ' 1' was not in a correct format.
+nativeint [0x 1]: The input string ' 1' was not in a correct format.
+unativeint [0x 1]: The input string ' 1' was not in a correct format.
+sbyte [0x1 ]: 1
+byte [0x1 ]: 1
+int16 [0x1 ]: 1
+uint16 [0x1 ]: 1
+int [0x1 ]: 1
+uint32 [0x1 ]: 1
+int64 [0x1 ]: 1
+uint64 [0x1 ]: 1
+nativeint [0x1 ]: 1
+unativeint [0x1 ]: 1
+sbyte [+]: The input string '+' was not in a correct format.
+byte [+]: The input string '+' was not in a correct format.
+int16 [+]: The input string '+' was not in a correct format.
+uint16 [+]: The input string '+' was not in a correct format.
+int [+]: The input string '+' was not in a correct format.
+uint32 [+]: The input string '+' was not in a correct format.
+int64 [+]: The input string '+' was not in a correct format.
+uint64 [+]: The input string '+' was not in a correct format.
+nativeint [+]: The input string '+' was not in a correct format.
+unativeint [+]: The input string '+' was not in a correct format.
+sbyte [_]: Input string was not in a correct format.
+byte [_]: Input string was not in a correct format.
+int16 [_]: Input string was not in a correct format.
+uint16 [_]: Input string was not in a correct format.
+int [_]: Input string was not in a correct format.
+uint32 [_]: Input string was not in a correct format.
+int64 [_]: Input string was not in a correct format.
+uint64 [_]: Input string was not in a correct format.
+nativeint [_]: Input string was not in a correct format.
+unativeint [_]: Input string was not in a correct format.
+sbyte [0_x1]: 1
+byte [0_x1]: 1
+int16 [0_x1]: 1
+uint16 [0_x1]: 1
+int [0_x1]: 1
+uint32 [0_x1]: 1
+int64 [0_x1]: 1
+uint64 [0_x1]: 1
+nativeint [0_x1]: 1
+unativeint [0_x1]: 1
+sbyte [1  ]: 1
+byte [1  ]: 1
+int16 [1  ]: 1
+uint16 [1  ]: 1
+int [1  ]: 1
+uint32 [1  ]: 1
+int64 [1  ]: 1
+uint64 [1  ]: 1
+nativeint [1  ]: 1
+unativeint [1  ]: 1
+sbyte [1 2]: The input string '1 2' was not in a correct format.
+byte [1 2]: The input string '1 2' was not in a correct format.
+int16 [1 2]: The input string '1 2' was not in a correct format.
+uint16 [1 2]: The input string '1 2' was not in a correct format.
+int [1 2]: The input string '1 2' was not in a correct format.
+uint32 [1 2]: The input string '1 2' was not in a correct format.
+int64 [1 2]: The input string '1 2' was not in a correct format.
+uint64 [1 2]: The input string '1 2' was not in a correct format.
+nativeint [1 2]: The input string '1 2' was not in a correct format.
+unativeint [1 2]: The input string '1 2' was not in a correct format.
+float [1.5]: 1.5
+float [ 1.5 ]: 1.5
+float [1.]: 1
+float [.5]: 0.5
+float [.]: The input string '.' was not in a correct format.
+float []: The input string '' was not in a correct format.
+float [1e5]: 100000
+float [1e]: The input string '1e' was not in a correct format.
+float [1e+]: The input string '1e+' was not in a correct format.
+float [1E-3]: 0.001
+float [1e400]: Infinity
+float [-1e400]: -Infinity
+float [1e-400]: 0
+float [-1e-400]: -0
+float [nan]: NaN
+float [NaN]: NaN
+float [+NaN]: NaN
+float [-NaN]: NaN
+float [Infinity]: Infinity
+float [-infinity]: -Infinity
+float [+Infinity]: Infinity
+float [inf]: The input string 'inf' was not in a correct format.
+float [1,000]: The input string '1,000' was not in a correct format.
+float [1_0.5]: 10.5
+float [0x10]: The input string '0x10' was not in a correct format.
+float [1.5f]: The input string '1.5f' was not in a correct format.
+float [1e99999999999999999999]: Infinity
+float [0e99999999999999999999]: 0
+float [1e-99999999999999999999]: 0
+float [9007199254740993]: 9007199254740992
+float [2.4703282292062328e-324]: 5E-324
+float [2.4703282292062327e-324]: 0
+float [1.7976931348623159e308]: Infinity
+float [1.7976931348623157e308]: 1.7976931348623157E+308
+float [-0]: -0
+float [+1.5]: 1.5
+float [- 1]: The input string '- 1' was not in a correct format.
+float [1 5]: The input string '1 5' was not in a correct format.
+float [12]: 12
+float [	1
+]: 1
+float [∞]: The input string '∞' was not in a correct format.
+float [0.1]: 0.1
+float [123456789012345678901234567890]: 1.2345678901234568E+29
+float [_]: The input string '' was not in a correct format.
+float [ 1]: The input string ' 1' was not in a correct format.
+float [1.5e3.2]: The input string '1.5e3.2' was not in a correct format.
+float [8.5e+02]: 850
+float [NaN ]: NaN
+float [1 ]: 1
+float [+]: The input string '+' was not in a correct format.
+float [e5]: The input string 'e5' was not in a correct format.
+float [1.e2]: 100
+float [2.2250738585072011e-308]: 2.225073858507201E-308
+char [a]: 97
+char []: String must be exactly one character long.
+char [ab]: String must be exactly one character long.
+char [é]: 233
+char [￿]: 65535
+char [😀]: String must be exactly one character long.
+true true
+[1; 2]
