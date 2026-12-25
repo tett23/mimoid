@@ -2790,7 +2790,8 @@ impl LowerCtx {
                 let (b, _, ret_f, sym, _) = &group[k];
                 let relower =
                     !group_caps[k].is_empty() || free[k].iter().any(|v| markers.contains(v));
-                if alone || !relower {
+                // The functions of the first pass call this one without its captures.
+                if !relower {
                     self.funcs.borrow_mut().extend(inner_funcs);
                 }
                 let body = if relower {

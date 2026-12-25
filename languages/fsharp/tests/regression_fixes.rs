@@ -108,6 +108,23 @@ let main argv =
     assert_e2e_wasm_and_native(&mods, "6\n");
 }
 
+#[test]
+fn a_local_function_may_apply_itself_to_some_of_its_arguments() {
+    let src = "\
+module Main
+let f d =
+    let rec aux i u = if i >= d then u else (let g = aux (i + 1) in g (u + i))
+    aux 0
+
+[<EntryPoint>]
+let main argv =
+    printfn \"%d\" (f 4 10)
+    0
+";
+    let mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "16\n");
+}
+
 /// `precedence.txt` is what .NET SDK 8.0.428 prints for the program.
 #[test]
 fn operators_have_the_precedence_of_the_specification() {

@@ -5416,15 +5416,17 @@ impl LowerCtx {
                 }
                 head.mod_vars = self.local_mod_vars.clone();
                 let first_inner = self.funcs.len();
+                let etas = self.eta_cache.clone();
                 let body = self.lower_local_fn_body(sb, &head)?;
                 let inner_funcs = self.funcs.split_off(first_inner);
+                let etas = std::mem::replace(&mut self.eta_cache, etas);
                 self.local_mod_vars = saved_mod_vars;
                 let bound: BTreeSet<String> = head.pvars.iter().cloned().collect();
                 let mut fvs = BTreeSet::new();
                 collect_free_vars(&body, &bound, &mut fvs);
                 fvs.retain(|v| scope_after.contains(v) || markers.contains(v));
                 free.push(fvs);
-                first_pass.push((head, body, inner_funcs));
+                first_pass.push((head, body, inner_funcs, etas));
             }
             let group_caps = resolve_group_captures(&markers, &free);
             for (k, (raw, _, sym, _)) in group.iter().enumerate() {
@@ -5445,12 +5447,14 @@ impl LowerCtx {
                     }
                 }
             }
-            for (k, (head, first_body, inner_funcs)) in first_pass.into_iter().enumerate() {
+            for (k, (head, first_body, inner_funcs, etas)) in first_pass.into_iter().enumerate() {
                 let (_, sb, sym, _) = &group[k];
                 let relower =
                     !group_caps[k].is_empty() || free[k].iter().any(|v| markers.contains(v));
-                if alone || !relower {
+                // The functions of the first pass call this one without its captures.
+                if !relower {
                     self.funcs.extend(inner_funcs);
+                    self.eta_cache.extend(etas);
                 }
                 let body = if relower {
                     let saved_mod_vars =
