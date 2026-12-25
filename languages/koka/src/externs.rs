@@ -867,6 +867,31 @@ fn vector_new(f: &mut Fresh, len: FrontendExpr, init: FrontendExpr) -> FrontendE
     })
 }
 
+/// `kk_ref_vector_assign_borrow`: writes `x` at `i` of the vector in the variable `cell`, which
+/// is copied first when something else refers to it. The variable gives up its reference while
+/// the vector is taken, so that a vector of this variable alone is not copied (ADR 0316).
+fn assign_element(
+    f: &mut Fresh,
+    cell: FrontendExpr,
+    i: FrontendExpr,
+    x: FrontendExpr,
+) -> FrontendExpr {
+    bind(f, cell, |f, cell| {
+        bind(f, i, |f, i| {
+            bind(f, x, |f, x| {
+                bind(f, get(cell), |f, shared| {
+                    let own = p1(PrimOp::ArrayUnshare, var(shared));
+                    let own = bind(f, own, |f, own| {
+                        let write = prim(PrimOp::ArraySet, vec![var(own), var(i), var(x)]);
+                        seq(f, vec![write], set(cell, var(own)))
+                    });
+                    seq(f, vec![set(cell, unit())], own)
+                })
+            })
+        })
+    })
+}
+
 /// The elements of list `l` as a vector (`kk_list_to_vector`).
 fn list_to_vector(f: &mut Fresh, l: FrontendExpr) -> FrontendExpr {
     bind(f, l, |f, l| {
@@ -1225,7 +1250,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             |_, x| prim(P::ArraySet, vec![a(x, 0), a(x, 1), a(x, 2)])
         }
         "std/core/vector/unsafe-assign/@index" => {
-            |_, x| prim(P::ArraySet, vec![p1(P::RefGet, a(x, 0)), a(x, 1), a(x, 2)])
+            |f, x| assign_element(f, a(x, 0), a(x, 1), a(x, 2))
         }
         "std/core/vector/unsafe-vector" | "std/core/vector/@unsafe-vector" => {
             |f, x| vector_new(f, a(x, 0), unit())

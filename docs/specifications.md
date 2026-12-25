@@ -1809,6 +1809,8 @@ Koka の `mask` は、処理の無い効果（`div`、`ndet`、`console`、`allo
 `float64` の `%` は、NaN の並びを除いて、全ての値で C の `fmod` と同じ値を返す。
 型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
 `e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
+局所の `var` のベクトルへの代入 `v[i] := e` は、添字と `e` を計算し、範囲を確かめた後に、ベクトルを変数から取り出し、`ArrayUnshare` を当てて書き、変数に戻す（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。
+ほかから見えるベクトルは変わらず、その変数だけが指すベクトルは写さない。
 `local-var` 型の引数は、局所の `var` と同じに、セルとして読み書きする（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。
 構造体の値への呼び出し `s(k = 3)` は、`s` を一度だけ計算し、書いた欄だけが違う新しい値を作る。
 構築子が一つの型ごとに、値と全ての欄を受ける `<型>/@copy` を作り、省いた欄の既定の値を元の値の欄にする。
