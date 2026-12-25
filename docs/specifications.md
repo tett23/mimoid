@@ -2718,7 +2718,6 @@ GHC と違う所は次のとおりである。
 
 - `callProcess`、`callCommand`、`system`、`rawSystem` の間に Ctrl-C を押すと、親も終わる。
 - 引数、環境変数、パスの途中に `U+0000` があると、`invalid argument` の例外になる。
-- `std_out` に `stderr` を、`std_err` に `stdout` を渡すと、二つが入れ替わる。GHC 9.10.3 では、両方が標準エラー出力になる。
 - `interruptProcessGroupOf` と `createPipeFd` は無い。
 
 ## リリース用コンパイラの配布

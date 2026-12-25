@@ -181,14 +181,14 @@ fn adr0216_i7_what_a_child_cannot_have_is_an_error() {
     source.push_str("  start (proc \"echo\" [\"a\\0b\"])\n");
     expected
         .push_str("echo: createProcess: invalid argument (a string has the character U+0000)\n");
-    // The streams change places, where GHC gives the same one to both.
+    // The streams are set one after another, so both are the standard error.
     source.push_str(
         "  (_, _, _, ph) <- createProcess (proc \"sh\" [\"-c\", \"echo to-err; echo to-out >&2\"])\n    \
          { std_out = UseHandle stderr, std_err = UseHandle stdout }\n  waitForProcess ph >>= print\n",
     );
-    expected.push_str("to-out\nExitSuccess\n");
+    expected.push_str("ExitSuccess\n");
     let out = run(&source);
-    assert_output(&out, 0, &expected, "to-err\n");
+    assert_output(&out, 0, &expected, "to-err\nto-out\n");
 }
 
 #[test]
