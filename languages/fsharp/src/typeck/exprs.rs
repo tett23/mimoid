@@ -9,8 +9,8 @@ use super::{
     Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
 use crate::lower::{
-    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, is_array_form,
-    is_fn_binding, is_list_form, is_unit_form, prefix_name,
+    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, has_only_elements,
+    is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -1609,7 +1609,14 @@ impl Infer<'_> {
         let item = self.s.fresh();
         let ty = of(con, item.clone());
         self.hint_result(&ty, expected);
-        if let Some(b) = n.child_rule("BlockAt") {
+        let items = n.child_rule("BlockAt");
+        if let Some(b) = items.filter(|b| has_only_elements(b)) {
+            for e in b.child_rules("SeqItem") {
+                if let Some(e) = e.child_rule("TypedExpr") {
+                    self.element(e, &item);
+                }
+            }
+        } else if let Some(b) = items {
             let sink = Sink::Items {
                 item,
                 implicit: !yields(b),
@@ -1617,6 +1624,31 @@ impl Infer<'_> {
             self.comprehension(&b.child_rules("SeqItem"), &sink);
         }
         ty
+    }
+
+    /// An element of a list or an array whose elements have the type `item`. When only one of the
+    /// two is `unit`, the element keeps its own type, and the lowering reports it.
+    fn element(&mut self, e: &CstNode, item: &Ty) {
+        let core = core_of(e);
+        let is_first = self.is_unsolved(item);
+        let expected = if is_first {
+            Expected::Nothing
+        } else {
+            Expected::Want(item)
+        };
+        let mut ty = self.core(core, expected);
+        let (own, wanted) = (self.s.shallow(&ty), self.s.shallow(item));
+        let is_known = |t: &Ty| !matches!(t, Ty::Meta(_) | Ty::Undetermined);
+        let is_other = is_known(&own)
+            && is_known(&wanted)
+            && (own == Ty::con(UNIT)) != (wanted == Ty::con(UNIT))
+            && !self.accepts_subtypes(&wanted);
+        if is_first {
+            self.same(e, item, &ty);
+        } else if !is_other {
+            ty = self.convert(core, item, &ty);
+        }
+        self.record(e, &ty);
     }
 
     fn braces(&mut self, n: &CstNode, body: &CstNode, expected: Expected) -> Ty {
