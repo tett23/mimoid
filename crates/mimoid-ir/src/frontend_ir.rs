@@ -3481,6 +3481,7 @@ const fn prim_op_tag(op: PrimOp) -> u8 {
         | PrimOp::ExactToStr
         | PrimOp::ExactIsNull
         | PrimOp::ExactFailed => panic!("an operation of the exact-integer library has no tag"),
+        PrimOp::ClosureArity => panic!("an operation of the lowering of effects has no tag"),
     }
 }
 
