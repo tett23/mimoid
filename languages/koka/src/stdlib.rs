@@ -363,6 +363,7 @@ impl<'a> BinReader<'a> {
                 type_infos: BTreeMap::<String, TypeMemberExport>::new(),
                 ret_types: BTreeMap::new(),
                 suffix_includes,
+                labels: BTreeMap::new(),
             });
         }
         Some(ModuleInterface {

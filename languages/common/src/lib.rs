@@ -18,6 +18,7 @@ pub mod ir;
 /// Test support shared with the root workspace.
 #[doc(hidden)]
 #[path = "../../../tests/support/memory_limit.rs"]
+pub mod labels;
 pub mod memory_limit;
 pub mod names;
 pub mod peghs;

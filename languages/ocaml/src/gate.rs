@@ -46,7 +46,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
             Some("polymorphic variant")
         }
         "OpenExpr" if has(n, "LetOpTok") => Some("binding operator"),
-        "LabeledArg" if !has(n, "SimpleExpr") => Some("labeled argument"),
         "SimpleExpr" if has(n, "Hash") => Some("method call"),
         "SimpleDot" if has(n, "DotOpTok") => Some("index operator"),
         "SimpleAtom"
