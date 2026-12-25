@@ -504,13 +504,13 @@ impl LowerCtx {
         let args = vec![var(name), var(index_name), value];
         let has_one = single_index(last).is_some();
         let write = if is_array && has_one {
-            prim(PrimOp::ArraySet, args)
+            app(library("__setArrayItem"), args)
         } else if let Some((sym, 2)) = setter {
             app(sym, args)
         } else if !is_unknown || !has_one {
             return Err(unsupported_target(target));
         } else if self.setters("Item").is_empty() {
-            prim(PrimOp::ArraySet, args)
+            app(library("__setArrayItem"), args)
         } else {
             // The value may be an array or an object, and only its type tells which.
             let why = error_at(target, "cannot determine the type for `.[]`");
@@ -667,7 +667,9 @@ impl LowerCtx {
         match place {
             Place::Cell(cell) => prim(PrimOp::RefGet, vec![var(cell)]),
             Place::Value { get, .. } => app(get, Vec::new()),
-            Place::Element { array, index } => prim(PrimOp::ArrayGet, vec![var(array), var(index)]),
+            Place::Element { array, index } => {
+                app(library("__arrayItem"), vec![var(array), var(index)])
+            }
             Place::Property { receiver, .. } => var(receiver),
             Place::Field {
                 name,
@@ -707,8 +709,8 @@ impl LowerCtx {
         }
     }
 
-    /// Write `value` to `place`. It is a variable where `place` is a field. The program stops where the type of a receiver has
-    /// no such place.
+    /// Write `value` to `place`. It is a variable where `place` is a field. The program stops
+    /// where the type of a receiver has no such place.
     fn write_place(
         &mut self,
         target: &CstNode,
@@ -719,7 +721,10 @@ impl LowerCtx {
             Place::Cell(cell) => return prim(PrimOp::RefSet, vec![var(cell), value]),
             Place::Value { set, .. } => return app(set, vec![value]),
             Place::Element { array, index } => {
-                return prim(PrimOp::ArraySet, vec![var(array), var(index), value]);
+                return app(
+                    library("__setArrayItem"),
+                    vec![var(array), var(index), value],
+                );
             }
             Place::Property { receiver, func } => return app(func, vec![var(receiver), value]),
             Place::Field {
