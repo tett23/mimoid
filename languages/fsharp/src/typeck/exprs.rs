@@ -5,9 +5,9 @@ use super::syntax::{
     constant, conversions, core_of, is_lambda, is_plain, is_value, string_literal, wrapped, yields,
 };
 use super::{
-    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OPTION, REF,
-    REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple,
-    tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OPTION,
+    REF, REF_TYPE, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, argument_of, is_integer,
+    is_lazy_create, of, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
@@ -1219,7 +1219,7 @@ impl Infer<'_> {
             .child_rule("AppExpr")
             .map_or(Ty::Undetermined, |e| self.expr(e, Expected::Nothing));
         if n.has_token("lazy") {
-            of("Lazy", t)
+            of(LAZY, t)
         } else if n.has_token("assert") {
             Ty::con(UNIT)
         } else {
@@ -1347,6 +1347,21 @@ impl Infer<'_> {
         let dots = names.iter().enumerate();
         let dots = dots.filter(|(_, p)| p.child_rule("DotTarget").is_some());
         let taken: Vec<usize> = std::iter::once(0).chain(dots.map(|(i, _)| i + 1)).collect();
+        if let Some(end) = (1..=path.len()).find(|&end| is_lazy_create(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let mut args = names[..after].iter();
+            let item = match args.find_map(|p| p.child_rule("TypeArgsAdj")?.find_first("Type")) {
+                Some(t) => self.annotation(t),
+                None => self.s.fresh(),
+            };
+            let make = Ty::arrow(Ty::con(UNIT), item.clone());
+            let t = Ty::arrow(make, of(LAZY, item));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
         // `string(x)` and `sprintf("%d")(x)`
         let after = *taken.last().unwrap_or(&0);
         if let Some(call) = postfixes.get(after)
@@ -1498,7 +1513,7 @@ impl Infer<'_> {
             return m;
         }
         let collection = [LIST, ARRAY, "Set"].iter().find_map(|c| argument_of(&t, c));
-        let option = [OPTION, VALUE_OPTION, REF, "Lazy"]
+        let option = [OPTION, VALUE_OPTION, REF, LAZY]
             .iter()
             .find_map(|c| argument_of(&t, c));
         match (name, collection, option) {
@@ -1508,6 +1523,10 @@ impl Infer<'_> {
             ("Tail", Some(_), _) => t.clone(),
             ("IsEmpty", Some(_), _) | ("IsSome" | "IsNone", _, Some(_)) => Ty::con(BOOL),
             ("Value" | "contents", _, Some(item)) => item.clone(),
+            ("Force", _, Some(item)) if t.head_con() == Some(LAZY) => {
+                Ty::arrow(Ty::con(UNIT), item.clone())
+            }
+            ("IsValueCreated", ..) if t.head_con() == Some(LAZY) => Ty::con(BOOL),
             ("Message", ..) if t == Ty::con(EXN) => Ty::con(STRING),
             ("ToString", ..) => Ty::arrow(Ty::con(UNIT), Ty::con(STRING)),
             _ if self.is_unsolved(&t) => self.undetermined(

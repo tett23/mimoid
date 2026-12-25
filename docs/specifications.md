@@ -2605,6 +2605,14 @@ F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要�
 レコード式（`{ Name = ... }`）は、このファイル、外側のモジュール、`open` したモジュールの順に、同じフィールドの組を持つレコード型を探す。フィールドは `M.Name`、`T.Name`、`M.T.Name` とも書ける。
 ほかのファイルのレコードのフィールドは、`open` していなくても `x.Name` で読める。`private` のレコードは、ほかのモジュールからは作ることも読むこともできない。
 
+F# の `lazy e` と `Lazy<T>.Create f` は、初めて使うときに一度だけ求める値を作る（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
+使うのは `x.Value`、`x.Force()`、パターン `Lazy p` で、入れ子の遅延の値は一段ずつ求める。
+求める途中で例外が起きると、使うたびに同じ例外を投げ、`e` は求めなおさない。
+`x.IsValueCreated` は、値を求め終えたときだけ真になる。
+`=` は、遅延の値を求めず、同じ一つの値かどうかで比べる。
+求める途中で自分の値を求めると、`fsharp: a lazy value needs its own value (System.InvalidOperationException)` と標準エラーに書いて、終了コード `70` で止まる。.NET の例外と違い、`try` では受けられない。
+`Lazy<T>` の構築子、`let rec x = lazy ...` のような値の再帰、`string` と `%A` への遅延の値は、コンパイルのエラーにする。
+
 F# のフロントエンドは、下ろす前に全ての入力の型を推論し、演算、比較、変換を値の型で選ぶ（[ADR 0303](adr/0303-infer-types-in-the-fsharp-frontend.md)）。
 推論は、共通の型の部品（`languages/common/src/types.rs`、`infer.rs`）の上に `languages/fsharp/src/typeck.rs` で行い、式の位置から型を引く表を作る。
 型を推論で選ぶ所は、次のとおりである。
