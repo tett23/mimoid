@@ -1,0 +1,7 @@
+(True,False,True)
+True
+array (-1,1) [(-1,0.5),(0,-2.0),(1,Infinity)]
+(True,True,False,True)
+Just (array (0,1) [(0,1),(1,2)])
+Nothing
+'c'
