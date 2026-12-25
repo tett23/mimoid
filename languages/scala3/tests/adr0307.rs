@@ -48,6 +48,11 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
             "def g(a: Int): Int = a\n    println(g(@@a = 1))",
             "ExprInParens",
         ),
+        (
+            "def g(a: Int): Int = a\n    var a = 0\n    println(g(@@a = 1))",
+            "ExprInParens",
+        ),
+        ("throw new @@RuntimeException(\"a\", null)", "NewBody"),
     ] {
         rejects(body, &format!("unsupported expression `{rule}`"));
     }
@@ -213,6 +218,25 @@ fn adr0307_i4_finally_runs_once() {
     println(caught())
 "#,
         "body\ncleanup\n1\nbody\ncleanup\n2\nreplaced\nafter catch\n3\n",
+    );
+}
+
+/// `new` of an exception of the library made its message instead of the exception.
+#[test]
+fn adr0307_i4_an_exception_of_the_library_is_an_instance() {
+    prints(
+        r#"object Main:
+  def message(n: Int): String =
+    try
+      if n > 0 then throw new RuntimeException("boom")
+      throw new IllegalArgumentException("bad")
+    catch case e: Throwable => e.getMessage
+  def main(args: Array[String]): Unit =
+    println(message(1))
+    println(message(0))
+    println(new Exception("made").getMessage)
+"#,
+        "boom\nbad\nmade\n",
     );
 }
 
