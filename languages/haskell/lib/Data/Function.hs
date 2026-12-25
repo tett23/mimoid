@@ -8,9 +8,10 @@ module Data.Function
   , fix
   , on
   , (&)
+  , applyWhen
   ) where
 
-import Prelude (id, const, (.), ($), flip)
+import Prelude (Bool (..), id, const, (.), ($), flip)
 
 infixl 0 `on`
 infixl 1 &
@@ -23,3 +24,7 @@ on op f x y = op (f x) (f y)
 
 (&) :: a -> (a -> b) -> b
 x & f = f x
+
+applyWhen :: Bool -> (a -> a) -> a -> a
+applyWhen True f x = f x
+applyWhen False _ x = x

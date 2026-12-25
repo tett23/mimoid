@@ -1,0 +1,14 @@
+[('a',1,True,'x'),('b',2,False,'y')]
+[('a',1,True,'x',()),('b',2,False,'y',())]
+[('a',1,True,'x',(),'p'),('b',2,False,'y',(),'q')]
+[('a',1,True,'x',(),'p',2.5),('b',2,False,'y',(),'q',3.0)]
+[9,18]
+["abcde"]
+["abcdef"]
+["abcdefg","ABCDEFG"]
+[]
+([1,2],"ab",[True,False],["x","y"])
+([1,2],"ab",[True,False],["x","y"],[(),()])
+([1,2],"ab",[True,False],["x","y"],[(),()],"pq")
+([1,2],"ab",[True,False],["x","y"],[(),()],"pq",[LT,GT])
+[1,2,3]
