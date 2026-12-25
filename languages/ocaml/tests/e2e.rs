@@ -748,7 +748,7 @@ fn adr0052_i2_same_named_constructors_with_different_arity_are_distinguished() {
 }
 
 #[test]
-fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
+fn adr0052_i2_constructor_tags_differ_by_arity_and_builtins_are_fixed() {
     let mods = compile_all(&[
         ("main.ml", "let () = print_int (A.get (A.make 1))\n"),
         ("a.ml", ADR0052_CTOR_A),
@@ -761,8 +761,16 @@ fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
             .find(|c| c.name == name)
             .map(|c| (c.tag, c.arity))
     };
-    let a = ctor(&mods[1], "A__T").expect("A__T");
-    let b = ctor(&mods[2], "B__T").expect("B__T");
+    // The symbol is the name and the number of arguments since ADR 0311.
+    let of_name = |m: &FrontendCoreModule, arity| {
+        let found = m
+            .ctors
+            .iter()
+            .find(|c| c.name.starts_with("T") && c.arity == arity);
+        found.map(|c| (c.tag, c.arity))
+    };
+    let a = of_name(&mods[1], 1).expect("T with one argument");
+    let b = of_name(&mods[2], 2).expect("T with two arguments");
     assert_eq!(a.1, 1);
     assert_eq!(b.1, 2);
     assert_ne!(a.0, b.0);
