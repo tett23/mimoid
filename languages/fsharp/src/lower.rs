@@ -588,7 +588,23 @@ fn collect_module(
             },
             public: !ctx.private_names.contains(name),
         });
-    let names = functions.chain(ctors).collect();
+    let fields = ctx.records.iter().enumerate().flat_map(|(decl, record)| {
+        let names = record.fields.iter().enumerate();
+        names.map(move |(index, name)| ExportedName {
+            name: name.clone(),
+            symbol: record.ctor.clone(),
+            kind: NameKind::Field {
+                tag: record.tag,
+                arity: record.fields.len(),
+                index,
+                // The lowering of F# does not ask whether a field is mutable.
+                mutable: false,
+                decl,
+            },
+            public: !record.private,
+        })
+    });
+    let names = functions.chain(ctors).chain(fields).collect();
     let type_infos: BTreeMap<String, TypeMemberExport> = ctx
         .type_infos
         .iter()
@@ -895,6 +911,8 @@ pub(crate) struct RecordDef {
     pub(crate) ctor: String,
     pub(crate) tag: u32,
     pub(crate) fields: Vec<String>,
+    /// The type or its representation is `private`.
+    private: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1425,6 +1443,7 @@ impl LowerCtx {
                     ctor: ctor.clone(),
                     tag,
                     fields: fnames,
+                    private: repr_private,
                 });
                 let ti = self.type_infos.entry(tname.clone()).or_default();
                 ti.type_name = tname.clone();
@@ -4276,6 +4295,120 @@ impl LowerCtx {
         Err(unresolved_at(pf, pf.collect_text().trim()))
     }
 
+    /// The constructor, the tag, the number of fields and the index of the field for each record
+    /// type with a field `name`: those of this file, then the public ones of the other modules.
+    fn records_with_field(&self, name: &str) -> Vec<(String, u32, usize, usize)> {
+        let mut found = self.field_accessors.get(name).cloned().unwrap_or_default();
+        for (_, n) in self.env.fields_named(name) {
+            if let NameKind::Field {
+                tag, arity, index, ..
+            } = n.kind
+                && found.iter().all(|(ctor, ..)| *ctor != n.symbol)
+            {
+                let ctor = n.symbol.clone();
+                self.ctors
+                    .borrow_mut()
+                    .register_fixed(ctor.clone(), tag, arity);
+                found.push((ctor, tag, arity, index));
+            }
+        }
+        found
+    }
+
+    /// The record type with exactly `fields` that an expression `{ Name = ... }` makes when this
+    /// file does not define it, and its module: that of the enclosing modules, then of the opened modules, latest
+    /// first. `qual` is the module, the type or both that qualify a field.
+    pub(crate) fn foreign_record(
+        &self,
+        qual: &[String],
+        fields: &BTreeSet<&String>,
+    ) -> Option<(ModulePath, RecordDef)> {
+        let in_scope = |type_name: Option<&String>| {
+            let enclosing = self
+                .module_path
+                .ancestors()
+                .chain(std::iter::once(ModulePath::default()));
+            enclosing
+                .flat_map(|m| {
+                    let opened = self.auto_opened(&m);
+                    std::iter::once((m, true)).chain(opened.into_iter().map(|a| (a, false)))
+                })
+                .chain(self.opens.iter().rev().map(|m| (m.clone(), false)))
+                .find_map(|(m, enclosing)| self.record_of(&m, enclosing, type_name, fields))
+        };
+        let in_module = |path: &[String], type_name: Option<&String>| {
+            self.record_of(
+                &self.resolve_module_ref(path, false)?,
+                false,
+                type_name,
+                fields,
+            )
+        };
+        let (module, record) = match qual {
+            [] => in_scope(None),
+            [name] => in_module(qual, None).or_else(|| in_scope(Some(name))),
+            [module @ .., name] => in_module(qual, None).or_else(|| in_module(module, Some(name))),
+        }?;
+        self.ctors.borrow_mut().register_fixed(
+            record.ctor.clone(),
+            record.tag,
+            record.fields.len(),
+        );
+        Some((module, record))
+    }
+
+    /// The last record type of `module` with exactly `fields`, and with the name `type_name` when
+    /// it is given. The private types count only when `private` is set.
+    fn record_of(
+        &self,
+        module: &ModulePath,
+        private: bool,
+        type_name: Option<&String>,
+        fields: &BTreeSet<&String>,
+    ) -> Option<(ModulePath, RecordDef)> {
+        let entry = self.env.modules.get(module)?;
+        // The records by their constructors: the declaration, the tag and the fields by index
+        let mut records: BTreeMap<&str, (usize, u32, BTreeMap<usize, String>)> = BTreeMap::new();
+        for n in &entry.names {
+            if let NameKind::Field {
+                tag,
+                arity,
+                index,
+                decl,
+                ..
+            } = n.kind
+                && arity == fields.len()
+                && (private || n.public)
+                && fields.contains(&n.name)
+            {
+                let (_, _, names) = records
+                    .entry(&n.symbol)
+                    .or_insert_with(|| (decl, tag, BTreeMap::new()));
+                names.insert(index, n.name.clone());
+            }
+        }
+        let name_of = |ctor: &str| {
+            let mut types = entry.type_infos.iter();
+            types
+                .find(|(_, t)| t.ctor_sym.as_deref() == Some(ctor))
+                .map(|(name, _)| name)
+        };
+        let (ctor, name, (_, tag, names)) = records
+            .into_iter()
+            .filter(|(_, (_, _, names))| names.len() == fields.len())
+            .filter_map(|(ctor, record)| Some((ctor, name_of(ctor)?, record)))
+            .filter(|(_, name, _)| type_name.is_none_or(|t| t == *name))
+            .max_by_key(|(_, _, (decl, ..))| *decl)?;
+        let record = RecordDef {
+            name: name.clone(),
+            ctor: ctor.to_owned(),
+            tag,
+            fields: names.into_values().collect(),
+            private: false,
+        };
+        Some((module.clone(), record))
+    }
+
     fn resolve_dot_member(
         &mut self,
         node: &CstNode,
@@ -4336,9 +4469,10 @@ impl LowerCtx {
                 prim(PrimOp::StrLen, vec![recv.expr])
             }));
         }
-        if let Some(cands) = self.field_accessors.get(prop) {
+        let cands = self.records_with_field(prop);
+        if !cands.is_empty() {
             let mut alts = Vec::with_capacity(cands.len());
-            for (cname, tag, arity, idx) in cands {
+            for (cname, tag, arity, idx) in &cands {
                 let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_rf")).collect();
                 let body = var(&binds[*idx]);
                 alts.push(FrontendAlt {
@@ -4420,28 +4554,44 @@ impl LowerCtx {
             }
             if let Some(rfs) = bb.child_rule("RecordExprFieldsAt") {
                 let mut field_vals = BTreeMap::new();
+                // `M`, `T` or `M.T` of a field that is written `M.T.Name`
+                let mut qual: Vec<String> = Vec::new();
                 for rf in rfs.child_rules("RecordExprField") {
                     if let Some(li) = rf.child_rule("LongIdent")
                         && let Some(va) = rf.child_rule("ValueAt")
                     {
-                        let fnm = li.collect_text().trim().to_owned();
+                        let mut path = li.collect_text();
+                        path.retain(|c| !c.is_whitespace());
+                        if let Some((qualifier, name)) = path.rsplit_once('.') {
+                            qual = qualifier.split('.').map(ToOwned::to_owned).collect();
+                            path = name.to_owned();
+                        }
                         let items = va.child_rules("SeqItem");
                         let val = self.lower_seq_items(&items, env, scope)?;
-                        field_vals.insert(fnm, val.expr);
+                        field_vals.insert(path, val.expr);
                     }
                 }
-                for rec in &self.records {
-                    if rec.fields.len() == field_vals.len()
-                        && rec.fields.iter().all(|f| field_vals.contains_key(f))
-                    {
-                        let args: Vec<FrontendExpr> = rec
-                            .fields
-                            .iter()
-                            .map(|f| field_vals.get(f).cloned().unwrap_or_else(unit))
-                            .collect();
-                        return Ok(TypedExpr::scalar(make_con(rec.tag, rec.ctor.clone(), args))
-                            .with_type_name(Some(rec.name.clone())));
-                    }
+                let own = self.records.iter().find(|r| {
+                    r.fields.len() == field_vals.len()
+                        && r.fields.iter().all(|f| field_vals.contains_key(f))
+                        && qual.last().is_none_or(|q| *q == r.name)
+                });
+                let record = own.cloned().or_else(|| {
+                    // `{ r with ... }` does not name every field of its type.
+                    let whole = !bb.has_token("with");
+                    let fields = field_vals.keys().collect();
+                    whole
+                        .then(|| self.foreign_record(&qual, &fields))?
+                        .map(|(_, r)| r)
+                });
+                if let Some(rec) = record {
+                    let args: Vec<FrontendExpr> = rec
+                        .fields
+                        .iter()
+                        .map(|f| field_vals.remove(f).unwrap_or_else(unit))
+                        .collect();
+                    return Ok(TypedExpr::scalar(make_con(rec.tag, rec.ctor, args))
+                        .with_type_name(Some(rec.name)));
                 }
             }
         }
