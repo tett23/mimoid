@@ -2058,6 +2058,8 @@ F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要�
 入力に同じ名前のモジュールがあれば入力を優先し、埋め込んだソースに無い `System.*`、`Microsoft.*`、`FSharp.*` と未実装の `STDLIB_MODULES` の `open` だけを読み飛ばす。
 標準ライブラリの内部プリミティブ（`__mimoid_*`）は埋め込んだ `FSharpCore.fs` からのみ呼ぶことができ、利用者のコードから呼ぶと `unresolved name` のエラーにする。
 後置のドットアクセス（`x.Member`）は、既知の型メンバー、レコードフィールド、`.Length`、構築子、`Option` と `ValueOption` の `.IsSome` や `.IsNone` や `.Value` 以外は、解決できないメンバーとして `` unresolved name `<名前>` `` を報告し、`.NET` 基本クラスライブラリを黙って通さない。
+レコード式（`{ Name = ... }`）は、このファイル、外側のモジュール、`open` したモジュールの順に、同じフィールドの組を持つレコード型を探す。フィールドは `M.Name`、`T.Name`、`M.T.Name` とも書ける。
+ほかのファイルのレコードのフィールドは、`open` していなくても `x.Name` で読める。`private` のレコードは、ほかのモジュールからは作ることも読むこともできない。
 
 F# のフロントエンドは、下ろす前に全ての入力の型を推論し、演算、比較、変換を値の型で選ぶ（[ADR 0303](adr/0303-infer-types-in-the-fsharp-frontend.md)）。
 推論は、共通の型の部品（`languages/common/src/types.rs`、`infer.rs`）の上に `languages/fsharp/src/typeck.rs` で行い、式の位置から型を引く表を作る。
