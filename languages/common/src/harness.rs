@@ -167,6 +167,34 @@ pub fn assert_e2e_stops_after(mods: &[FrontendCoreModule], expected_stdout: &str
     }
 }
 
+/// Assert that `mods` write exactly `expected_stdout` and `expected_stderr` and then end with
+/// `status`, on Wasm32 and natively, without and with optimisation.
+pub fn assert_e2e_ends_with(
+    mods: &[FrontendCoreModule],
+    expected_stdout: &str,
+    expected_stderr: &str,
+    status: i32,
+) {
+    for optimize in [false, true] {
+        let options = RunOptions {
+            optimize,
+            wasm_limit: Some(Duration::from_secs(60)),
+            memory_mib: None,
+            heap_bytes: None,
+        };
+        let (wasm, native) = run_wasm_and_native_outputs(mods, false, options);
+        for (target, out) in [("Wasm32", wasm), ("Native", native)] {
+            let ended = (
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                out.status.code(),
+            );
+            let expected = (expected_stdout.into(), expected_stderr.into(), Some(status));
+            assert_eq!(ended, expected, "{target} optimize={optimize}");
+        }
+    }
+}
+
 /// Like [`assert_e2e_wasm_and_native`], with at most 1 GiB of memory (ADR 0258).
 pub fn assert_e2e_in_limited_memory(mods: &[FrontendCoreModule], expected_stdout: &str) {
     assert_stdout(mods, expected_stdout, LIMITED);
