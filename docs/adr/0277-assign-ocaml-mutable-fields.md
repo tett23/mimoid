@@ -1,6 +1,6 @@
 # ADR 0277: OCaml の可変フィールドへの代入を実行し、下ろせない構文を誤りにする
 
-Status: superseded [{"part":"ほかのファイルのフィールドへの代入を誤りにする部分","by":["docs/adr/0287-use-ocaml-records-from-other-files.md"],"kind":"replace"}]
+Status: superseded [{"part":"ほかのファイルのフィールドへの代入を誤りにする部分","by":["docs/adr/0287-use-ocaml-records-from-other-files.md"],"kind":"replace"},{"part":"名前だけのラベルを誤りにすること","by":["docs/adr/0314-match-ocaml-arguments-by-label.md"],"kind":"replace"}]
 
 ## 文脈
 

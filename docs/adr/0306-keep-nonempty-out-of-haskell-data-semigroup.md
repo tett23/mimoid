@@ -1,6 +1,6 @@
 # ADR 0306: Haskell の `Data.Semigroup` から `NonEmpty (..)` を公開しない
 
-Status: proposed {"depends":["docs/adr/0200-add-nonempty-and-foldable1.md"]}
+Status: accepted-pending {"depends":["docs/adr/0200-add-nonempty-and-foldable1.md"]}
 
 ## 文脈
 

@@ -74,7 +74,7 @@ let rec last xs = match xs with | [ x ] -> x | _ :: t -> last t | [] -> failwith
 | --- | --- | --- |
 | Koka 3 | ある（`languages/koka/src/typeck.rs`、3,637 行） | 同じ形のプログラムで、`koka` 3.2.9 と出力が一致した |
 | Idris 2 | ある（`languages/idris2/src/lower/check.rs`） | あった。検査の結果を下ろしに渡して直せる |
-| OCaml 5 | 無い | 比較にある。ADR 0286（起案中）が扱う。表示は書式で型が決まり、[ADR 0256](0256-follow-ocaml-printf-formats.md) が扱う |
+| OCaml 5 | 無い | 比較にある。[ADR 0286](0286-compare-ocaml-values-by-structure.md)（起案中）が扱う。表示は書式で型が決まり、[ADR 0256](0256-follow-ocaml-printf-formats.md) が扱う |
 
 型の項、単一化、制約の解決は、共通の `languages/common/src/types.rs` にある。
 Koka と Idris 2 は、これを使っている。

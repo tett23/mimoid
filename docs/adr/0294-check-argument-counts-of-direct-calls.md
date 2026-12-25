@@ -1,6 +1,6 @@
 # ADR 0294: 中間表現の検証で、直接の呼び出しの引数の数を調べる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

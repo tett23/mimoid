@@ -1,6 +1,6 @@
 # ADR 0288: Haskell のビューパターンを括弧なしでも読み、`let` と `where` での名前の範囲を GHC と合わせる
 
-Status: proposed {"depends":["docs/adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md","docs/adr/0270-pass-dictionaries-to-haskell-pattern-synonyms.md"]}
+Status: accepted-pending {"depends":["docs/adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md","docs/adr/0270-pass-dictionaries-to-haskell-pattern-synonyms.md"]}
 
 ## 文脈
 

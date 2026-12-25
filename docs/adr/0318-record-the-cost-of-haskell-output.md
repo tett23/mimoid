@@ -1,6 +1,6 @@
 # ADR 0318: Haskell の出力の大きさと速さを、合否の条件から記録に変える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

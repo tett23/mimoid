@@ -1,6 +1,6 @@
 # ADR 0272: Haskell で、同じ名前の二重の定義を誤りにする
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"Mcor の検証に、直接の呼び出しの引数の数の検査を足すこと","by":["docs/adr/0294-check-argument-counts-of-direct-calls.md"],"kind":"supplement"}]
 
 ## 文脈
 

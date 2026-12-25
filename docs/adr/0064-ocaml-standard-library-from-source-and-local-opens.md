@@ -1,6 +1,6 @@
 # ADR 0064: OCaml の標準のライブラリを OCaml のソースから下ろし、`external` を mimoid の組み込みの演算に置き換え、局所の `open` を下ろす
 
-Status: superseded [{"part":"`Printf` と `Format` の書式の関数を、名前の照合で下ろす決定に、書式の読みかたと変換を足すこと","by":["docs/adr/0256-follow-ocaml-printf-formats.md"],"kind":"supplement"},{"part":"`external` の表に、可変フィールドを扱う `%atomic_*_loc` を足すこと","by":["docs/adr/0277-assign-ocaml-mutable-fields.md"],"kind":"supplement"}]
+Status: superseded [{"part":"`Printf` と `Format` の書式の関数を、名前の照合で下ろす決定に、書式の読みかたと変換を足すこと","by":["docs/adr/0256-follow-ocaml-printf-formats.md"],"kind":"supplement"},{"part":"`external` の表に、可変フィールドを扱う `%atomic_*_loc` を足すこと","by":["docs/adr/0277-assign-ocaml-mutable-fields.md"],"kind":"supplement"},{"part":"`external` の表のうち、比較の演算の中身","by":["docs/adr/0286-compare-ocaml-values-by-structure.md"],"kind":"replace"},{"part":"標準ライブラリのソースに、`.mli` も取り込むこと","by":["docs/adr/0314-match-ocaml-arguments-by-label.md"],"kind":"supplement"}]
 
 ## 文脈
 

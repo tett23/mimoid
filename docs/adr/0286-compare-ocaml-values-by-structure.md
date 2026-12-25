@@ -1,6 +1,6 @@
 # ADR 0286: OCaml の値を構造で比べ、配列の添字の範囲を調べる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0314: OCaml の引数を、書いた順ではなくラベルで仮引数に合わせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

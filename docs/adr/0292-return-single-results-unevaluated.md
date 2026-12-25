@@ -1,6 +1,6 @@
 # ADR 0292: 値が一つの非ボックスの組を、中身を求めずに返す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
