@@ -28,6 +28,7 @@ pub(super) const FORMAT: &str = "System.FormatException";
 pub(super) const INVALID_CAST: &str = "System.InvalidCastException";
 pub(super) const MATCH_FAILURE: &str = "Microsoft.FSharp.Core.MatchFailureException";
 pub(super) const OVERFLOW: &str = "System.OverflowException";
+pub(super) const TYPE_INITIALIZATION: &str = "System.TypeInitializationException";
 
 /// The types that the program can name or raise: the name, the base, and the message without
 /// arguments.
@@ -93,6 +94,11 @@ const TYPES: &[(&str, &str, &str)] = &[
         "System.Collections.Generic.KeyNotFoundException",
         "System.SystemException",
         "The given key was not present in the dictionary.",
+    ),
+    (
+        TYPE_INITIALIZATION,
+        "System.SystemException",
+        "A type initializer threw an exception.",
     ),
     (MATCH_FAILURE, ROOT, "The match cases were incomplete"),
 ];
@@ -208,7 +214,7 @@ pub(super) fn write_effect() -> FrontendHostEffect {
     rt_host_effect("rt_hput_bytes", &params)
 }
 
-/// `mimoid_entry`: run `body`. An exception that nothing takes ends the program like .NET, which
+/// `mimoid_entry`: run `body`, whose value is the exit code. An exception that nothing takes ends the program like .NET, which
 /// writes the type and the message, and stops with the code of `SIGABRT`.
 pub(super) fn entry(name: &str, body: FrontendExpr) -> FrontendFunc {
     let append = |x, y| p2(P::Append, x, y);
@@ -226,7 +232,7 @@ pub(super) fn entry(name: &str, body: FrontendExpr) -> FrontendFunc {
         message(var("_uncaught")),
         let_in("_text", append(head, shown), let_in("_w", write, int(134))),
     );
-    let body = try_catch(let_in("_entry_res", body, int(0)), "_uncaught", ending);
+    let body = try_catch(body, "_uncaught", ending);
     let mut entry = simple_fn(name, true, Vec::new(), body);
     entry.ret_type = FrontendValType::Scalar;
     entry
@@ -270,6 +276,10 @@ impl LowerCtx {
             let why = format!("unsupported arguments of the constructor of `{name}`");
             error_at(node, &why)
         };
+        // Its constructor takes the name of a type and another exception.
+        if name == TYPE_INITIALIZATION {
+            return Err(unsupported());
+        }
         let default = TYPES
             .iter()
             .find(|(n, ..)| *n == name)
@@ -373,8 +383,8 @@ impl LowerCtx {
         if super::is_private(ed) {
             self.private_names.insert(name.clone());
         }
-        self.active_cases.remove(&name);
-        self.declare_case(name, ed.span.start.offset, (sym, tag, arity));
+        let start = ed.span.start.offset;
+        self.declare_case(name, start, start, (sym, tag, arity));
     }
 
     /// The declared exception of the function `symbol` for `args`: its fields, or one tuple of

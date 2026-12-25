@@ -584,7 +584,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<Option<TypedExpr>, String> {
         let name = match path {
-            [name] if !env.contains_key(name) && self.lookup_own(name).is_none() => name,
+            [name] if !env.contains_key(name) && !self.is_defined(name) => name,
             [module, name] if module == "Printf" && !env.contains_key(module) => name,
             _ => return Ok(None),
         };
