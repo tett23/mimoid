@@ -4,6 +4,7 @@ set -eu
 # Count #[ignore] attributes across workspace and language crate Rust sources/tests.
 count=$(
   find crates src tests languages/*/src languages/*/tests -type f -name '*.rs' 2>/dev/null \
-    | xargs awk '/^[[:space:]]*#\[ignore([[:space:]]*(\(|=|\]))/ { n++ } END { print n + 0 }'
+    | xargs awk '/^[[:space:]]*#\[ignore([[:space:]]*(\(|=|\]))/ { n++ } END { print n + 0 }' \
+    | awk '{ n += $1 } END { print n + 0 }' # xargs runs awk more than once for a long list
 )
-printf '%s\n' "${count:-0}"
+printf '%s\n' "$count"
