@@ -1,6 +1,6 @@
 # ADR 0196: Haskell の `Handle` への入出力を、その `Handle` のファイルで行う
 
-Status: superseded-pending [{"part":"失敗の番号に `-12` を、`Handle` の表に「使用中」の印を足し、`hClose` を待たせること","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"},{"part":"受けいれ条件 A6 のうち、1 文字の `putStr` が 10% を超えて遅くならないこと","by":["docs/adr/0318-record-the-cost-of-haskell-output.md"],"kind":"replace"}]
+Status: superseded [{"part":"失敗の番号に `-12` を、`Handle` の表に「使用中」の印を足し、`hClose` を待たせること","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"},{"part":"受けいれ条件 A6 のうち、1 文字の `putStr` が 10% を超えて遅くならないこと","by":["docs/adr/0318-record-the-cost-of-haskell-output.md"],"kind":"replace"}]
 
 ## 文脈
 

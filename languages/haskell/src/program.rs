@@ -589,6 +589,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Handle",
         include_str!("../lib/GHC/Internal/Handle.hs"),
     ),
+    ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (
         "GHC.Internal.IOError",
         include_str!("../lib/GHC/Internal/IOError.hs"),
@@ -619,6 +620,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "System.Directory",
         include_str!("../lib/System/Directory.hs"),
+    ),
+    (
+        "System.Environment",
+        include_str!("../lib/System/Environment.hs"),
     ),
     ("System.Exit", include_str!("../lib/System/Exit.hs")),
     ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
@@ -1096,8 +1101,10 @@ fn load_transitive_library_imports(
         .enumerate()
         .flat_map(|(i, l)| imports_of(&l.root).into_iter().map(move |m| (m, i)))
         .collect();
-    // The failures of a program throw the exceptions of this module (ADR 0190).
+    // The failures of a program throw the exceptions of one module (ADR 0190), and the other
+    // has the output of the Prelude (ADR 0196).
     queue.push((EXCEPTION_MODULE.to_owned(), 0));
+    queue.push((IO_MODULE.to_owned(), 0));
     let ffi = loaded
         .iter()
         .any(|l| crate::ffi::has_foreign_decls(&l.root))
@@ -1317,7 +1324,14 @@ fn analyze_loaded(
             inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
         }
         if l.name == EXCEPTION_MODULE {
-            export_io_errors(&mut prog.ifaces);
+            show_in_prelude(
+                &mut prog.ifaces,
+                EXCEPTION_MODULE,
+                &["ioError", "userError"],
+            );
+        }
+        if l.name == IO_MODULE {
+            show_in_prelude(&mut prog.ifaces, IO_MODULE, PRELUDE_IO);
         }
         mods.push(Analyzed {
             is_lib: l.is_lib(),
@@ -1339,12 +1353,12 @@ fn analyze_loaded(
     Ok((prog, mods))
 }
 
-/// Makes the names of `GHC.Internal.Exception` that the Prelude of GHC has visible from the
-/// Prelude, which the module itself uses (ADR 0190).
-fn export_io_errors(ifaces: &mut BTreeMap<String, ModIface>) {
-    let values: Vec<Arc<ValInfo>> = ["ioError", "userError"]
+/// Makes `names` of `module` visible from the Prelude, which the module itself uses (ADR 0190,
+/// ADR 0196).
+fn show_in_prelude(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names: &[&str]) {
+    let values: Vec<Arc<ValInfo>> = names
         .iter()
-        .filter_map(|n| ifaces.get(EXCEPTION_MODULE)?.values.get(*n).cloned())
+        .filter_map(|n| ifaces.get(module)?.values.get(*n).cloned())
         .collect();
     if let Some(prelude) = ifaces.get_mut("Prelude") {
         prelude
@@ -1353,6 +1367,19 @@ fn export_io_errors(ifaces: &mut BTreeMap<String, ModIface>) {
     }
 }
 
+/// Input and output, with exceptions for the failures (ADR 0196).
+const IO_MODULE: &str = "GHC.Internal.IO";
+
+/// The functions of the Prelude that [`IO_MODULE`] has.
+const PRELUDE_IO: &[&str] = &[
+    "putStr",
+    "putStrLn",
+    "print",
+    "readFile",
+    "writeFile",
+    "appendFile",
+];
+
 /// The modules that `GHC.Internal.Exception` needs. Every other module comes after it.
 const BEFORE_EXCEPTIONS: &[&str] = &[
     "GHC.Prim",
@@ -1360,6 +1387,9 @@ const BEFORE_EXCEPTIONS: &[&str] = &[
     "GHC.Internal.Handle",
     EXCEPTION_MODULE,
 ];
+
+/// The modules that [`IO_MODULE`] needs in addition. Every other module comes after it.
+const BEFORE_IO: &[&str] = &["GHC.Internal.IOError", "GHC.IO.Encoding", IO_MODULE];
 
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
 /// instances of `IsString`, which are visible whatever the module imports. So are the loaded
@@ -1370,8 +1400,11 @@ fn dependencies(
     instances: &[&str],
 ) -> Vec<String> {
     let mut out = imports_of(&l.root);
-    if !BEFORE_EXCEPTIONS.contains(&l.name.as_str()) {
+    let name = l.name.as_str();
+    if BEFORE_IO.contains(&name) {
         out.push(EXCEPTION_MODULE.to_owned());
+    } else if !BEFORE_EXCEPTIONS.contains(&name) {
+        out.push(IO_MODULE.to_owned());
     }
     if !l.is_lib() {
         out.extend(instances.iter().map(|m| (*m).to_owned()));
@@ -1707,15 +1740,15 @@ fn has_main(root: &CstNode) -> bool {
         || module_name(root) == "Main" && exports_main()
 }
 
-/// For the tests of ADR 0283: compiles with every body of the base library if `all`, and also
-/// returns the number of the functions of the base library that were made at their first use.
+/// For the tests of ADR 0283 and ADR 0318: compiles with every body of the base library if
+/// `all`, and also returns the names of its functions that were made at their first use.
 /// The files after the first count as modules of the base library.
 #[doc(hidden)]
 pub fn compile_with_bodies<I: ToSourceText>(
     files: &[I],
     options: &HaskellCompileOptions,
     all: bool,
-) -> Result<(HaskellCompileOutput, usize), String> {
+) -> Result<(HaskellCompileOutput, Vec<String>), String> {
     let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
     with_compile_stack(|| {
         let mut lp = load_sources(&sources, options, &mut parse_preprocessed)?;
@@ -1732,7 +1765,7 @@ fn compile_bodies(
     exports: &[String],
     only_used: bool,
     for_host: bool,
-) -> Result<(HaskellCompileOutput, usize), String> {
+) -> Result<(HaskellCompileOutput, Vec<String>), String> {
     let (prog, mods) = analyze_loaded(lp, options, only_used)?;
     let entry_name = mods
         .iter()

@@ -372,7 +372,7 @@ fn emit_wasm_with_flavor(
     };
     let wasi_import_count: u32 = match flavor {
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => 0,
-        WasmFlavor::WasiP1 => 2 + u32::from(wasi_host.reads()),
+        WasmFlavor::WasiP1 => 2 + wasi_host.wasi_imports().len() as u32,
         WasmFlavor::ComponentCore => 3,
     };
     let mut host_import_indices: BTreeMap<(String, String), u32> = BTreeMap::new();
@@ -933,7 +933,7 @@ fn emit_wasm_with_flavor(
     let wasi_host_scratch = if wasi_host.len() > 0 {
         static_data.resize(static_data.len().next_multiple_of(8), 0);
         let addr = DATA_BASE + static_data.len() as i32;
-        static_data.extend_from_slice(&[0u8; 16]);
+        static_data.resize(static_data.len() + wasi_host.scratch_bytes(), 0);
         addr
     } else {
         0
@@ -1210,6 +1210,15 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(intern_type(&mut types, params, vec![VALTYPE_I64]));
     }
 
+    let wasi_host_imports: Vec<(&str, u32)> = wasi_host
+        .wasi_imports()
+        .into_iter()
+        .map(|(name, params)| {
+            let ty = intern_type(&mut types, vec![VALTYPE_I32; params], vec![VALTYPE_I32]);
+            (name, ty)
+        })
+        .collect();
+
     // Section 1: Type
     let mut sec_type = Vec::new();
     write_u32_leb(&mut sec_type, types.len() as u32);
@@ -1244,13 +1253,8 @@ fn emit_wasm_with_flavor(
                     "proc_exit",
                     ty_i32_to_void,
                 );
-                if wasi_host.reads() {
-                    write_import_func(
-                        &mut sec_imp,
-                        "wasi_snapshot_preview1",
-                        "fd_read",
-                        ty_fd_write,
-                    );
+                for &(name, ty) in &wasi_host_imports {
+                    write_import_func(&mut sec_imp, "wasi_snapshot_preview1", name, ty);
                 }
             }
             WasmFlavor::ComponentCore => {

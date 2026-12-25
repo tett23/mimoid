@@ -10,7 +10,9 @@ use mimoid_hs::program::{
 use mimoid_hs::types::{Pred, Ty, list, tapp, tcon, tuple};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
-use mimoid_lang_common::ir::{if_else, int, make_mimoid_entry, rt_putstr, simple_fn, unit};
+use mimoid_lang_common::ir::{
+    if_else, int, make_mimoid_entry, rt_putstr, rt_putstr_host_effect, simple_fn, unit,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn compile(files: &[(&str, &str)]) -> HaskellCompileOutput {
@@ -329,6 +331,7 @@ fn assert_lines(core: &FrontendCoreModule, lines: Vec<FrontendExpr>, expected: &
     core.funcs
         .push(simple_fn("_ext_main".to_owned(), false, Vec::new(), body));
     core.funcs.push(make_mimoid_entry("_ext_main"));
+    core.host_effects.push(rt_putstr_host_effect());
     assert_e2e_wasm_and_native(&[core], expected);
 }
 

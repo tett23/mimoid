@@ -114,104 +114,18 @@ pub fn rt_putstr_host_effect() -> FrontendHostEffect {
     }
 }
 
-/// Optional `golem_host.rt_does_file_exist` declaration for `System.Directory.doesFileExist` (ADR 0137).
+/// The declaration of the optional effect `golem_host.<op>` of the Haskell library (ADR 0137,
+/// ADR 0140, ADR 0196). It returns a `Scalar`: a negative number is a failure.
 #[must_use]
-pub fn rt_does_file_exist_host_effect() -> FrontendHostEffect {
+pub fn rt_host_effect(op: &str, params: &[FrontendValType]) -> FrontendHostEffect {
     FrontendHostEffect {
         eff: None,
-        op: "rt_does_file_exist".to_owned(),
-        params: vec![FrontendValType::HeapPtr],
+        op: op.to_owned(),
+        params: params.to_vec(),
         ret: FrontendValType::Scalar,
         purity: Purity::MutOrHostEffect,
         import_module: Some("golem_host".to_owned()),
-        import_name: Some("rt_does_file_exist".to_owned()),
-        metered: false,
-    }
-}
-
-/// Optional `golem_host.rt_path_is_symlink` declaration for `System.Directory.pathIsSymbolicLink` (ADR 0137).
-#[must_use]
-pub fn rt_path_is_symlink_host_effect() -> FrontendHostEffect {
-    FrontendHostEffect {
-        eff: None,
-        op: "rt_path_is_symlink".to_owned(),
-        params: vec![FrontendValType::HeapPtr],
-        ret: FrontendValType::Scalar,
-        purity: Purity::MutOrHostEffect,
-        import_module: Some("golem_host".to_owned()),
-        import_name: Some("rt_path_is_symlink".to_owned()),
-        metered: false,
-    }
-}
-
-/// Optional `golem_host.rt_file_size` declaration for `Data.ByteString.readFile` (ADR 0140).
-#[must_use]
-pub fn rt_file_size_host_effect() -> FrontendHostEffect {
-    FrontendHostEffect {
-        eff: None,
-        op: "rt_file_size".to_owned(),
-        params: vec![FrontendValType::HeapPtr],
-        ret: FrontendValType::Scalar,
-        purity: Purity::MutOrHostEffect,
-        import_module: Some("golem_host".to_owned()),
-        import_name: Some("rt_file_size".to_owned()),
-        metered: false,
-    }
-}
-
-/// Optional `golem_host.rt_read_file_into` declaration for `Data.ByteString.readFile` (ADR 0140).
-#[must_use]
-pub fn rt_read_file_into_host_effect() -> FrontendHostEffect {
-    FrontendHostEffect {
-        eff: None,
-        op: "rt_read_file_into".to_owned(),
-        params: vec![
-            FrontendValType::HeapPtr,
-            FrontendValType::HeapPtr,
-            FrontendValType::Scalar,
-        ],
-        ret: FrontendValType::Scalar,
-        purity: Purity::MutOrHostEffect,
-        import_module: Some("golem_host".to_owned()),
-        import_name: Some("rt_read_file_into".to_owned()),
-        metered: false,
-    }
-}
-
-/// Optional `golem_host.rt_hget_some_into` declaration for `Data.ByteString.hGetSome` (ADR 0140).
-#[must_use]
-pub fn rt_hget_some_into_host_effect() -> FrontendHostEffect {
-    FrontendHostEffect {
-        eff: None,
-        op: "rt_hget_some_into".to_owned(),
-        params: vec![
-            FrontendValType::Scalar,
-            FrontendValType::HeapPtr,
-            FrontendValType::Scalar,
-        ],
-        ret: FrontendValType::Scalar,
-        purity: Purity::MutOrHostEffect,
-        import_module: Some("golem_host".to_owned()),
-        import_name: Some("rt_hget_some_into".to_owned()),
-        metered: false,
-    }
-}
-
-/// Optional `golem_host.rt_hput_bytes` declaration for `Data.ByteString.hPut` (ADR 0140).
-#[must_use]
-pub fn rt_hput_bytes_host_effect() -> FrontendHostEffect {
-    FrontendHostEffect {
-        eff: None,
-        op: "rt_hput_bytes".to_owned(),
-        params: vec![
-            FrontendValType::Scalar,
-            FrontendValType::HeapPtr,
-            FrontendValType::Scalar,
-        ],
-        ret: FrontendValType::Scalar,
-        purity: Purity::MutOrHostEffect,
-        import_module: Some("golem_host".to_owned()),
-        import_name: Some("rt_hput_bytes".to_owned()),
+        import_name: Some(op.to_owned()),
         metered: false,
     }
 }

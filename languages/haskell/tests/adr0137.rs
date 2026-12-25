@@ -119,18 +119,12 @@ fn run_wasm_only(mods: &[FrontendCoreModule]) -> String {
         r#"import fs from 'node:fs';
 const bytes = fs.readFileSync({wasm_lit});
 let mem = null;
-const dec = new TextDecoder('utf-8');
-function readStr(ptrBig) {{
-  const p = Number(ptrBig & 0xffffffffn);
-  if (!p) return "";
-  const dv = new DataView(mem.buffer);
-  const len = dv.getUint32(p + 8, true);
-  return dec.decode(new Uint8Array(mem.buffer, p + 16, len));
-}}
 const imports = {{
   golem_host: {{
-    rt_putstr(sPtr) {{
-      process.stdout.write(readStr(sPtr));
+    rt_hput_bytes(fdBig, bPtr, lenBig) {{
+      const p = Number(bPtr & 0xffffffffn);
+      const chunk = new Uint8Array(mem.buffer, p + 16, Number(lenBig));
+      (Number(fdBig) === 1 ? process.stdout : process.stderr).write(chunk);
       return 0n;
     }},
     rt_does_file_exist(_pPtr) {{
@@ -138,9 +132,6 @@ const imports = {{
     }},
     rt_path_is_symlink(_pPtr) {{
       return -3n;
-    }},
-    rt_hput_bytes(_fd, _bPtr, _len) {{
-      return -1n;
     }}
   }}
 }};
@@ -233,9 +224,7 @@ fn adr0137_i2_host_effects_emitted_only_when_used() {
         "module Main where\nmain :: IO ()\nmain = putStrLn \"ok\"\n",
     ));
     let plain_ops: Vec<&str> = plain.host_effects.iter().map(|h| h.op.as_str()).collect();
-    // The handler of a program with `main` writes uncaught exceptions with rt_hput_bytes
-    // (ADR 0190).
-    assert_eq!(plain_ops, vec!["rt_putstr", "rt_hput_bytes"]);
+    assert_eq!(plain_ops, vec!["rt_hput_bytes"]);
 
     let exist_only = link_mods(&compile_hs(
         "module Main where\nimport System.Directory (doesFileExist)\nmain :: IO ()\nmain = doesFileExist \"\" >>= print\n",
@@ -245,10 +234,7 @@ fn adr0137_i2_host_effects_emitted_only_when_used() {
         .iter()
         .map(|h| h.op.as_str())
         .collect();
-    assert_eq!(
-        exist_ops,
-        vec!["rt_putstr", "rt_does_file_exist", "rt_hput_bytes"]
-    );
+    assert_eq!(exist_ops, vec!["rt_does_file_exist", "rt_hput_bytes"]);
 
     let sym_only = link_mods(&compile_hs(
         "module Main where\nimport System.Directory (pathIsSymbolicLink)\nimport Control.Exception (IOException, try)\nmain :: IO ()\nmain = (try (pathIsSymbolicLink \"\") :: IO (Either IOException Bool)) >>= \\r -> case r of { Left _ -> putStrLn \"L\"; Right b -> print b }\n",
@@ -258,10 +244,7 @@ fn adr0137_i2_host_effects_emitted_only_when_used() {
         .iter()
         .map(|h| h.op.as_str())
         .collect();
-    assert_eq!(
-        sym_ops,
-        vec!["rt_putstr", "rt_path_is_symlink", "rt_hput_bytes"]
-    );
+    assert_eq!(sym_ops, vec!["rt_path_is_symlink", "rt_hput_bytes"]);
 }
 
 #[cfg(unix)]

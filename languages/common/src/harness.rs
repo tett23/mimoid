@@ -301,11 +301,11 @@ const imports = {{
       return -3n;
     }},
     rt_hget_some_into(fdBig, _bPtr, _maxLen) {{
-      return Number(fdBig) === 0 ? 0n : -1n;
+      return Number(fdBig) === 0 ? 0n : -10n;
     }},
     rt_hput_bytes(fdBig, bPtr, lenBig) {{
       const fd = Number(fdBig);
-      if (fd !== 1 && fd !== 2) return -1n;
+      if (fd !== 1 && fd !== 2) return fd === 0 ? -10n : -9n;
       const len = Number(lenBig);
       if (len <= 0) return 0n;
       const p = Number(bPtr & 0xffffffffn);
@@ -700,10 +700,10 @@ if (isMainThread && STACK_MB > 0) {
         new Uint8Array(mem.buffer, b + 16, n).set(data.subarray(0, n));
         return BigInt(n);
       },
-      rt_hget_some_into(fdBig, _bPtr, _maxLen) { return Number(fdBig) === 0 ? 0n : -1n; },
+      rt_hget_some_into(fdBig, _bPtr, _maxLen) { return Number(fdBig) === 0 ? 0n : -10n; },
       rt_hput_bytes(fdBig, bPtr, lenBig) {
         const fd = Number(fdBig);
-        if (fd !== 1 && fd !== 2) return -1n;
+        if (fd !== 1 && fd !== 2) return fd === 0 ? -10n : -9n;
         const chunk = strBytes(bPtr).slice(0, Math.max(0, Number(lenBig)));
         if (fd === 1) process.stdout.write(chunk); else process.stderr.write(chunk);
         return 0n;

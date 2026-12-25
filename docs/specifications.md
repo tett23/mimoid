@@ -419,7 +419,7 @@ Windows の実行形式は領域を使い直さないので、途中の領域も
 | `--target` | 既定（`--emit auto` / `exe`）の出力形式 | `--emit obj` / `staticlib` / `sharedlib` の出力形式 | 実行時 ABI とランタイム境界 |
 | --- | --- | --- | --- |
 | `wasm32-unknown-unknown` | コア Wasm モジュール（`.wasm`） | `_start` 無しライブラリ `.wasm` と `"mimoid.abi.v1"` | 線形メモリ RC（`2^30` バイトまでの 30 サイズクラスフリーリスト＋8B 前置ヘッダ）、`return_call`、ホスト import、燃料計量 ABI（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)） |
-| `wasm32-wasip1` | WASI Preview 1 コア Wasm（`.wasm`） | `StaticLib` と `SharedLib` で WASI と `_start` 除外 `.wasm` | `wasi_snapshot_preview1`（`fd_write`, `proc_exit`。`RtHostEffects::Wasi` で標準入力を読むときは `fd_read` も）と `_start`（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)） |
+| `wasm32-wasip1` | WASI Preview 1 コア Wasm（`.wasm`） | `StaticLib` と `SharedLib` で WASI と `_start` 除外 `.wasm` | `wasi_snapshot_preview1`（`fd_write`, `proc_exit`。`RtHostEffects::Wasi` では、使うホスト効果に要る `fd_read`、`poll_oneoff`、`args_get`、`environ_get` なども）と `_start`（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)） |
 | `wasm32-wasip2` | WebAssembly Component Model（`.wasm`） | （`StaticLib` / `SharedLib` / `Obj` は未対応） | `\0asm\x0d\x00\x01\x00`、`wasi:cli/stdout@0.2.0` と `wasi:cli/run@0.2.0`（[ADR 0003](adr/0003-tier1-build-targets.md)） |
 | `aarch64-apple-darwin` | アドホック署名付き Mach-O 64bit `MH_EXECUTE` | `MH_OBJECT`（`.o`）、`ar`（`.a`）、`MH_DYLIB`（`.dylib`） | ARM64（`csel`, `b`）、`LC_DYLD_CHAINED_FIXUPS`（動的 `__DATA_CONST`/`__DATA` セグメントサイズと複数ページ対応）、SHA-256 `LC_CODE_SIGNATURE`、ホストディスパッチ（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0155](adr/0155-macho-data-segment-align-and-large-module-stack.md)） |
 | `aarch64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_AARCH64`） | `ET_REL`（`.o`）、`ar`（`.a`）、`ET_DYN`（`.so`） | ARM64（`csel`, `b`）、Linux `svc #0` システムコール、ホストディスパッチ（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)） |
@@ -830,7 +830,7 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0197_i10_trees_match_the_sources` が失敗する。
 
 下ろしは、利用者のモジュールと、それらが取り込む標準のライブラリのモジュールを、一つのモジュールにまとめて下ろす。
-定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、配列、バイト列、例外、`rt_putstr`）で実装する。
+定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、配列、バイト列、例外、「Haskell の入出力」の節のホスト効果）で実装する。
 `prim'` で始まらない名前に定義が無いと、標準のライブラリの中でもエラーになる。
 `Prelude` の `&&` と `||` は、引数が二つそろった所では、関数の呼び出しでなく分岐に下ろす（[ADR 0295](adr/0295-lower-haskell-boolean-operators-to-branches.md)）。
 `a && b` は `if a then b else False`、`a || b` は `if a then True else b` と同じである。
@@ -997,7 +997,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
 | `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、中間表現のバイト列、開始の位置、長さの三つを評価済みで持つ構築子 `BytesSlice` で、作った後に書き換えない。`take`、`drop`、`splitAt`、`stripPrefix`、`break`、`split` などはバイト列を共有し、`copy` は使う部分だけの新しいバイト列を作る。長さが 0 の切り出しは、元のバイト列を残さない。`BytesSlice` と、書き込み先のバイト列の型 `Bytes` は、標準ライブラリだけが使える。`BS` のパターンは、開始の位置を足した番地と長さを見せる。`BS` の式は、管理された番地ではバイト列を共有し、C の番地では中身を写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用いる（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
-| `System.IO`、`Data.Text.IO`、`Data.ByteString.Builder` の `hPutBuilder` | `Handle` は番号と名前の組で、`0`、`1`、`2` が `stdin`、`stdout`、`stderr` である。番号で等しさを決め、`show` は `{handle: <stdout>}` の形にする。構築子は公開しない。`hPutStr`、`hPutStrLn`、`hPutBuilder` は、その `Handle` のファイルへ `rt_hput_bytes` で書き、失敗を `IOException` にする。`putStr`、`putStrLn`、`print` は `rt_putstr` で標準出力へ書く。書くバイトをためないので、どの関数を混ぜても書いた順に並び、失敗で止まる前に書いたバイトは失われない。GHC と違い、`BlockBuffering` でも、書いた直後にファイルに現れる。1 回に書く文字列を求める途中で例外が起きたら、その文字列は書かない。ファイルを開く関数、閉じる関数、バッファと符号を変える関数は無い（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
+| `System.IO`、`System.Environment`、`Data.Text.IO`、`Data.ByteString` と `Data.ByteString.Builder` の入出力 | 「Haskell の入出力」の節に書く（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
 | `Debug.Trace` | GHC 9.10.3 と同じ 17 個の名前を公開する（[ADR 0291](adr/0291-add-haskell-debug-trace.md)）。`trace` とその仲間は、文字列を終わりまで求めてから、標準エラー出力（番号 `2`）へ、文字列と改行を一度の `rt_hput_bytes` で、UTF-8 で書く。サロゲートと `\0` は捨て、`\0` を捨てたときは警告の行を続ける。書くことの失敗は無視して値を返す。書く回数と順は GHC の `-O0` と同じで、最適化と出力の対象で変わらない。`traceStack` は経路を書かず、`traceEvent` や `traceMarker` は文字列を求めるだけで、何も書かない。 |
 | `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`。開始の位置を持たない）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。`toUpper`、`toLower`、`toCaseFold`、`toTitle` は、Unicode 16.0.0 の表で、一つの文字を三つまでの文字に変える。表は `scripts/gen-haskell-unicode.py` が作る。部分関数の例外の文面は、text 2.1.3 と同じである。`encodeUtf8` は `Text` のバイト列を共有する。`decodeUtf8'` は、入力がバイト列の全体なら共有し、一部なら使う部分だけを写す（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
 | `Data.ByteString.Lazy`、`Data.ByteString.Lazy.Internal`、`Data.ByteString.Lazy.Char8` | 遅延の `ByteString` は、空でない正格の `ByteString` の並びで、`Empty` と `Chunk` の二つの構築子を持つ。続きは、要るまで評価しない。塊の大きさは、bytestring 0.12.2.0 と同じである。`defaultChunkSize` は 32,752 バイト、`smallChunkSize` は 4,080 バイトである（[ADR 0198](adr/0198-complete-haskell-text-and-bytestring.md)）。 |
@@ -1167,7 +1167,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 `FrontendCoreModule.cafs`（`CafDecl { func, origin }`）に挙げたトップレベルの 0 引数関数は CAF として、実行（ライブラリでは `__mimoid_reset_heap` の間）ごとに高々一度だけ評価する。検証は、引数を持つもの、本体の純粋さが `MutOrHostEffect` のもの（宣言が `ReadOnlyEffect` の外部の効果の呼び出しと `Throw` は許す）、存在しないもの、重複、範囲の外の出自を拒み、バイナリ形式はフラグ `MCORE_BIN_FLAG_CAFS_V2`（`0x0200`）の後ろに表を書く。mSSA は CAF ごとに `__mimoid_caf_<func>` の入口関数（サンク関数の ABI、`InlineHint::Never`）を作り、CAF 自身の入口のほかからの参照を `SsaInst::CafRef` と `Force` に下ろす。CAF への参照は非末尾再帰の CPS 変換の呼び出しグラフに数えない。セルは参照カウントが `i32::MAX` の不滅のサンクセル（32 バイト）で、`+12` の `result_traced` は `func` の型によらず `1` とする。単一スレッドの Wasm はセルを初期値つきの静的データに置く。ネイティブは `.data` のゼロのセルを、マルチスレッドの Wasm は能動的なデータセグメントの外（マルチスレッドの管理の領域の後ろでヒープの前）のゼロのセルを、最初の参照で初期化する（マルチスレッドでは `+0` の比較交換で初期化する者を一人に決め、タグを最後に原子的に公開し、ほかのスレッドはタグが立つまで待つ）。そのため、一つの共有メモリに後からインスタンスを作っても評価済みのセルは書き直されない。`__mimoid_reset_heap` は全てのセルを初期状態（単一スレッドの Wasm は初期値、そのほかはゼロ）に戻し、評価が例外で終わったセルは `UNFORCED` に戻って次の参照で評価し直す。評価中の CAF を同じスレッドが再び強制すると、`CafDecl.origin` を出自として報告する（[ADR 0162](adr/0162-caf-global-thunk-cells.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0、`__unsupported`/0）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`__unsupported` は、終端は同じだが、純粋さは `Throw` と同じ `MutOrHostEffect` とする。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
-ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
+ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。`rt_hopen` など「Haskell の入出力」の節の残りのホスト効果に届くプログラムは、ビルドの誤りにし、文面に使えない関数の名前を入れる（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown の実行形式と `Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
 実行形式の入口は、引数の無い `mimoid_entry` があればそれを、無ければ引数の無い `main` を一度だけ呼ぶ。`mimoid_entry` の値は書かず、終了コードにする。wasm32-wasip2 の `run` は、この値が `0` でなければ失敗を返す。`main` の値は標準出力に書く。`mimoid_entry` は 6 言語のフロントエンドが作る（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
@@ -1200,7 +1200,7 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 | 値 | 動作 |
 | --- | --- |
 | `Import`（既定） | `golem_host` から読み込む |
-| `Wasi` | モジュールの中の関数に置き換える。`rt_putstr` と `rt_hput_bytes` は `fd_write` で書き、`rt_hget_some_into` は `fd_read` で読む。ファイルを調べる、読むものは `-3` を返す。使わない WASI の関数は読み込まない |
+| `Wasi` | モジュールの中の関数に置き換える。`rt_putstr` と `rt_hput_bytes` は `fd_write` で書き、`rt_hget_some_into` は `fd_read` で読む。`rt_hwait` は `poll_oneoff` と `fd_read`、`rt_arg_into` は `args_get`、`rt_env_into` は `environ_get` を使う。`rt_hclose`、`rt_hcheck`、`rt_handle_encoding`、`rt_handle_set_encoding` は、線形メモリの表だけを変える。ファイルを開く、調べる、読むものは `-3` を返す。使わない WASI の関数は読み込まない |
 
 `mimoid-hs` は、`--target wasm32-wasip1 --emit exe` のときだけ `Wasi` を使う。そのため、この実行形式は WASI の実行環境だけで動く（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
 
@@ -1472,7 +1472,7 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
 構築子で作った値は、バックエンドの欄の再利用（`DropReuse`）の対象から外す。バックエンドの参照の数は、サンクと変数で共有した値を数えないため、再利用すると共有した値を書き換える。
 例外の型、クラス、投げる関数は、モジュール `GHC.Internal.Exception` にある（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
-どのプログラムもこのモジュールを読み、`Control.Exception`、`System.IO.Error`、`System.Exit`、`Data.Typeable` が再公開する。`Prelude` からは `ioError` と `userError` だけが見える。
+どのプログラムもこのモジュールを読み、`Control.Exception`、`System.IO.Error`、`System.Exit`、`Data.Typeable` が再公開する。`Prelude` からは `ioError` と `userError` だけが見える。`IOErrorType` には、ほかに、「Haskell の入出力」の節の失敗の種類がある。
 投げる値はいつも `SomeException` で、中の値と、その型の `Exception` の辞書を持つ。
 `fromException` は、中の値の型と求める型が等しいときだけ `Just` を返すので、`catch`、`try`、`handle` は、型の違う例外を同じ値のまま外側へ通す。
 型は、クラス `Typeable` の辞書で比べる。辞書は `TypeRep` で、構築子のモジュールと名前と、適用の木である。
@@ -1499,6 +1499,7 @@ CLI と、`compile_program`、`compile_program_to_output`、`compile_program_wit
 | --- | --- | --- |
 | `ExitSuccess` | 書かない | `0` |
 | `ExitFailure n` | 書かない | `n` が `1` から `255` なら `n`、ほかは `255` |
+| 標準出力へ書いたときの `resource vanished` の `IOException` | 書かない | `0` |
 | ほか | `mimoid: uncaught exception <型>: <文面>` | `1` |
 
 `<型>` は `Main.E` のようにモジュールの名前を付け、型の適用は `Main.P (Prelude.Int)` の形で書く。`<文面>` は `displayException` の結果の初めの 65536 文字である。
@@ -2002,6 +2003,82 @@ F# の `string` と `printfn`、`sprintf` は、浮動小数点数を .NET 8 の
 書式の幅、`-`、`0`、`+`、空白の指定と、幅と精度を引数から取る `*` を使える。幅は UTF-16 の単位で数え、引数の幅が負なら例外を投げる。`%A` は幅と精度を使わない。
 `float32` は `float` と同じ 64 ビットの値で計算し、その最短の桁を出す。
 文字列は共通の `languages/common/src/float_text.rs` が作り、指数の形や `.0` の有無は言語ごとに指定する。
+
+### Haskell の入出力
+
+`System.IO`、`System.Environment`、`Data.Text.IO`、`Data.ByteString` の入出力は、モジュール `GHC.Internal.IO` の上に書く（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
+どのプログラムもこのモジュールを読み、`Prelude` の `putStr`、`putStrLn`、`print`、`readFile`、`writeFile`、`appendFile` はここにある。
+
+`Handle` は番号と名前の組で、`0`、`1`、`2` が `stdin`、`stdout`、`stderr` である。
+開いたファイルには `3` から順に番号を付け、一度使った番号は使わない。
+番号で等しさを決め、`show` は `{handle: <stdout>}` の形にする。構築子は公開しない。
+開いているか、どの符号かという状態は、ホストの表に置く。
+
+| 関数 | 動作 |
+| --- | --- |
+| `putStr`、`putStrLn`、`print`、`hPutStr`、`hPutStrLn`、`Data.Text.IO` の同じ名前の関数 | 文字列を `Handle` の符号でバイト列にし、`rt_hput_bytes` で書く。2047 文字ごとに区切って書く |
+| `Data.ByteString` の `hPut`、`Data.ByteString.Builder` の `hPutBuilder` | バイト列をそのまま書く |
+| `openFile`、`withFile`、`openBinaryFile`、`withBinaryFile`、`hClose` | モードは `ReadMode`、`WriteMode`、`AppendMode`、`ReadWriteMode`。同じファイルを書く `Handle` は一つだけ開ける。装置と i ノードの番号で調べ、`WriteMode` でファイルを空にするのは、その後にする。`hClose` は何度呼んでもよい |
+| `Data.ByteString` の `hGetContents` と `getContents`、`Data.Text.IO` の `hGetContents`、`hGetContents'` | 終わりまで読んでから返し、`Handle` を閉じる |
+| `Data.ByteString` の `hGetSome` | 読めるだけのバイトを返す。入力の終わりでは空になる |
+| `hWaitForInput` | 読めるまで待つ。入力の終わりなら `end of file` の例外にする |
+| `readFile`、`Data.Text.IO` の `readFile`、`Data.ByteString` の `readFile` | `Handle` を使わずに、終わりまで読んでから返す。前の二つは `utf8` で文字に変える |
+| `writeFile`、`appendFile`、`Data.Text.IO` の同じ名前の関数、`Data.ByteString` の `writeFile` | `withFile` の上に書く |
+| `hFlush`、`hSetBuffering` | `Handle` が使えるかだけを確かめる |
+| `hSetEncoding`、`hSetBinaryMode`、`mkTextEncoding`、`utf8`、`char8` | 符号を変える。`mkTextEncoding` は `UTF-8` と `UTF-8//ROUNDTRIP` だけを受け付ける |
+| `getArgs`、`getProgName`、`lookupEnv`、`getEnv` | `getProgName` は、最初の引数の、最後の `/` より後ろである |
+
+書くバイトをためないので、どの関数を混ぜても書いた順に並び、失敗で止まる前に書いたバイトは失われない。
+区切りの文字を求める途中で例外が起きたら、その区切りは書かない。
+符号にできない文字があったら、その前までを書いて例外にする。
+
+初めの符号は、ロケールによらず `utf8` である。
+ファイルの名前、引数、環境変数は、いつも `UTF-8//ROUNDTRIP` で変換する。
+
+| 符号 | 読むとき | 書くとき |
+| --- | --- | --- |
+| `utf8` | 不正なバイトは例外 | サロゲートと範囲の外の番号は例外 |
+| `UTF-8//ROUNDTRIP` | 不正なバイト `b` は `U+DC00 + b` | `U+DC80` から `U+DCFF` は 1 バイト。ほかのサロゲートと範囲の外の番号は例外 |
+| `char8` と、`hSetBinaryMode h True` | バイトをそのまま文字にする | 下位 8 ビットを書く |
+
+ホスト効果は、失敗を負の番号で返し、ライブラリがそれを `IOException` にする。
+
+| 番号 | 意味 | 種類の `show` |
+| --- | --- | --- |
+| `-1` | 無い | `does not exist` |
+| `-2` | 許可が無い | `permission denied` |
+| `-3` | ほか、またはその環境で使えない | `unsupported operation` |
+| `-4` | 既にある | `already exists` |
+| `-5` | 使用中 | `resource busy` |
+| `-6` | 空きが無い | `resource exhausted` |
+| `-7` | ディレクトリである、またはパスの途中がディレクトリでない | `inappropriate type` |
+| `-8` | 読む側がいない | `resource vanished` |
+| `-9` | 閉じている、または無い `Handle` である | `illegal operation` |
+| `-10` | 読むだけ、または書くだけの `Handle` である | `illegal operation` |
+| `-11` | 入力の終わり | `end of file` |
+
+不正なバイトと、符号にできない文字の種類は `invalid argument`、知らない符号の名前の種類は `does not exist` である。
+
+使える範囲は、出力の形で違う。
+
+| 出力 | 使えるもの |
+| --- | --- |
+| C をリンクした macOS と Linux の実行形式（`mimoid-hs` の既定） | 全て。`SIGPIPE` を無視し、`-8` で受ける |
+| C を使わない実行形式 | 標準の三つの `Handle` への読み書き、`hFlush`、`hSetBuffering`、`readFile` の三つ。ほかに届くプログラムはビルドの誤りになる |
+| `Wasi` の wasm32-wasip1 | ファイルのほかの全て。ファイルを開く、読むと `unsupported operation` の例外になる |
+| `golem_host` から読み込む wasm | ホストが渡すもの |
+| Windows | 標準出力と標準エラー出力への書き込みだけ。動かして確かめていない |
+
+`rt_hopen`、`rt_hclose`、`rt_hcheck`、`rt_hwait`、`rt_handle_encoding`、`rt_handle_set_encoding`、`rt_arg_into`、`rt_env_into` は、届くプログラムだけが宣言する。
+`hSetEncoding` と `hSetBinaryMode` に届かないプログラムは、符号をホストに問い合わせない。
+開く関数と閉じる関数に届かないプログラムは、`hFlush` と `hSetBuffering` を番号だけで確かめる。
+
+GHC と違う所は次のとおりである。
+
+- `BlockBuffering` でも、書いた直後にファイルに現れる。標準出力が閉じているときは、`putStrLn` を呼んだときに例外になる。
+- `Prelude` の `readFile` は遅延しない。不正なバイトの例外は、呼んだときに起きる。
+- `readFile` の三つの関数は、書くために開いているファイルも読める。
+- `String` を遅延して読む `getContents`、`interact`、`hGetContents` と、`getLine`、`hGetLine`、`isEOF`、`hSeek` などは無い。
 
 ## リリース用コンパイラの配布
 
