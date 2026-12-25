@@ -50,7 +50,7 @@ pub(crate) fn core_of(n: &CstNode) -> &CstNode {
 }
 
 /// Whether an item of a block is only an expression.
-pub(super) fn is_plain(item: &CstNode) -> bool {
+pub(crate) fn is_plain(item: &CstNode) -> bool {
     item.child_rule("TypedExpr").is_some()
         && item.child_rule("YieldKw").is_none()
         && item.child_rule("Pattern").is_none()
