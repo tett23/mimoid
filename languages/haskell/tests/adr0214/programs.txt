@@ -312,3 +312,272 @@ True False False True False
 (1,[1,0],[1,0])
 (False,True)
 an error
+=== io alternative
+module Main where
+
+import Control.Applicative
+import Control.Exception
+import Control.Monad
+import System.IO.Error
+
+main :: IO ()
+main = do
+  (ioError (userError "a") <|> pure 1) >>= (print :: Int -> IO ())
+  (pure 2 <|> ioError (userError "b")) >>= (print :: Int -> IO ())
+  r <- try (evaluate (div 1 0) <|> pure 5) :: IO (Either ArithException Int)
+  print r
+  s <- try (throwIO (ErrorCall "c") <|> pure 6) :: IO (Either ErrorCall Int)
+  print s
+  t <- try empty :: IO (Either IOException ())
+  print t
+  print (either isUserError (const False) t)
+  u <- try (ioError (userError "first") <|> ioError (userError "second")) :: IO (Either IOException ())
+  print u
+  v <- try mzero :: IO (Either IOException ())
+  print v
+  mplus mzero (putStrLn "mplus")
+  msum [mzero, putStrLn "msum", putStrLn "no"]
+  optional (ioError (userError "d") :: IO Int) >>= print
+  optional (pure 'x') >>= print
+  w <- try (guard False) :: IO (Either IOException ())
+  print w
+--- output
+1
+2
+Left divide by zero
+Left c
+Left user error (mzero)
+True
+Left user error (second)
+Left user error (mzero)
+mplus
+msum
+Nothing
+Just 'x'
+Left user error (mzero)
+=== values kleisli
+module Main where
+
+import Control.Applicative
+import Control.Arrow
+import qualified Control.Category as C
+import Control.Monad
+
+half :: Kleisli Maybe Int Int
+half = Kleisli (\n -> if even n then Just (div n 2) else Nothing)
+
+pair :: Kleisli [] Int Int
+pair = Kleisli (\n -> [n, n + 10])
+
+say :: String -> Kleisli IO a a
+say s = Kleisli (\x -> putStrLn s >> return x)
+
+main :: IO ()
+main = do
+  print (map (runKleisli (half >>> half)) [8, 6, 3], runKleisli (C.id C.. half) 4)
+  print (runKleisli (first pair) (1, 'a'), runKleisli (second pair) ('a', 1))
+  print (runKleisli (pair *** pair) (1, 2), runKleisli (pair &&& arr negate) 3)
+  print (fmap fst (runKleisli (first half) (2, undefined :: Int)))
+  print (runKleisli (left pair) (Left 1 :: Either Int Char), runKleisli (left pair) (Right 'r' :: Either Int Char))
+  print (runKleisli (right pair) (Left 'l' :: Either Char Int), runKleisli (right pair) (Right 1 :: Either Char Int))
+  print (runKleisli (pair +++ half') (Left 1 :: Either Int Int), runKleisli (pair ||| half') (Right 8 :: Either Int Int))
+  print (runKleisli app (pair, 5), runKleisli (leftApp pair) (Left 1 :: Either Int Char))
+  print (runKleisli (zeroArrow :: Kleisli [] Int Int) 1, runKleisli (pair <+> arr negate) 1)
+  print (runKleisli (fmap show pair) 1, runKleisli ((,) <$> pair <*> arr (* 2)) 1)
+  print (runKleisli (pair *> arr (+ 1)) 1, runKleisli (pair <* pair) 1, runKleisli (pure 'p' :: Kleisli Maybe Int Char) 1)
+  print (runKleisli (half <|> arr negate) 3, runKleisli (empty :: Kleisli Maybe Int Int) 3)
+  print (runKleisli (pair >>= \a -> arr (\r -> (a, r))) 1)
+  print (runKleisli (mplus half mzero) 2, runKleisli (mzero :: Kleisli [] Int Int) 2)
+  r <- runKleisli (say "one" >>> say "two" >>> arr (+ 1)) (1 :: Int)
+  print r
+  q <- runKleisli (say "left" *** say "right") ('x', 'y')
+  print q
+  print (fmap (take 4) (runKleisli (loop (Kleisli (\(n, xs) -> Just (xs, n : map (+ n) xs)))) (3 :: Int)))
+  where
+    half' = Kleisli (\n -> [div n 2]) :: Kleisli [] Int Int
+--- output
+([Just 2,Nothing,Nothing],Just 2)
+([(1,'a'),(11,'a')],[('a',1),('a',11)])
+([(1,2),(1,12),(11,2),(11,12)],[(3,-3),(13,-3)])
+Just 1
+([Left 1,Left 11],[Right 'r'])
+([Left 'l'],[Right 1,Right 11])
+([Left 1,Left 11],[4])
+([5,15],[Left 1,Left 11])
+([],[1,11,-1])
+(["1","11"],[(1,2),(11,2)])
+([2,2],[1,1,11,11],Just 'p')
+(Just (-3),Nothing)
+[(1,1),(11,1)]
+(Just 1,[])
+one
+two
+2
+left
+right
+('x','y')
+Just [3,6,9,12]
+=== values arrows of functions
+module Main where
+
+import Control.Arrow
+
+main :: IO ()
+main = do
+  print (left (+ 1) (Left 1 :: Either Int Char), left (+ (1 :: Int)) (Right 'r' :: Either Int Char))
+  print (right (+ 1) (Right 1 :: Either Char Int), right (+ (1 :: Int)) (Left 'l' :: Either Char Int))
+  print (((+ 1) +++ not) (Left 1 :: Either Int Bool), ((+ (1 :: Int)) +++ not) (Right True))
+  print ((show ||| id) (Left 1 :: Either Int String), ((show :: Int -> String) ||| id) (Right "s"))
+  print (app ((+ 1), 2 :: Int), leftApp (+ 1) (Left 1 :: Either Int Char))
+  print (take 5 (loop (\(n, xs) -> (xs, n : map (* 2) xs)) (1 :: Int)))
+  print (loop (\(b, f) -> (f b, \n -> if n <= 1 then 1 else n * f (n - 1))) (10 :: Integer))
+--- output
+(Left 2,Right 'r')
+(Right 2,Left 'l')
+(Left 2,Right False)
+("1","s")
+(3,Left 2)
+[1,2,4,8,16]
+3628800
+=== values arrow monad
+module Main where
+
+import Control.Applicative
+import Control.Arrow
+import Control.Monad
+
+run :: ArrowMonad (Kleisli m) a -> m a
+run (ArrowMonad f) = runKleisli f ()
+
+list :: [a] -> ArrowMonad (Kleisli []) a
+list xs = ArrowMonad (Kleisli (const xs))
+
+value :: ArrowMonad (->) a -> a
+value (ArrowMonad f) = f ()
+
+main :: IO ()
+main = do
+  print (run (fmap (+ 1) (list [1, 2 :: Int])), run (pure 'p' :: ArrowMonad (Kleisli Maybe) Char))
+  print (run ((,) <$> list "ab" <*> list [1, 2 :: Int]))
+  print (run (list [1, 2, 3 :: Int] >>= \x -> list (replicate x x)))
+  print (run (list "a" <|> list "b"), run (empty <|> list "c"), run (mplus (list "d") mzero))
+  print (run (do { x <- list [1 .. 6 :: Int]; guard (even x); return (x * x) }))
+  print (value (do { x <- pure 3; y <- fmap (+ 1) (pure x); return (x * y :: Int) }))
+--- output
+([2,3],Just 'p')
+[('a',1),('a',2),('b',1),('b',2)]
+[1,2,2,3,3,3]
+("ab","c","d")
+[4,16,36]
+12
+=== values wrapped
+module Main where
+
+import Control.Applicative
+import Control.Arrow
+import Control.Monad
+
+main :: IO ()
+main = do
+  print (unwrapMonad (fmap (+ 1) (WrapMonad [1, 2 :: Int])), unwrapMonad (pure 'p' :: WrappedMonad Maybe Char))
+  print (unwrapMonad ((,) <$> WrapMonad "ab" <*> WrapMonad [1, 2 :: Int]))
+  print (unwrapMonad (liftA2 (-) (WrapMonad (Just 5)) (WrapMonad (Just (3 :: Int)))))
+  print (unwrapMonad (WrapMonad (Just 1) <|> WrapMonad (Just (2 :: Int))), unwrapMonad (empty :: WrappedMonad [] Int))
+  print (unwrapMonad (WrapMonad [1, 2] >>= \x -> WrapMonad [x, x * (10 :: Int)]))
+  x <- unwrapMonad (WrapMonad (putStrLn "first") *> WrapMonad (putStrLn "second") *> pure 'v')
+  print x
+  print (unwrapArrow (fmap show (WrapArrow (+ 1))) (1 :: Int), unwrapArrow (pure 'q' :: WrappedArrow (->) Int Char) 0)
+  print (unwrapArrow ((,) <$> WrapArrow (+ 1) <*> WrapArrow (* 2)) (5 :: Int))
+  let two = WrapArrow (Kleisli (\n -> [n, n + 1])) :: WrappedArrow (Kleisli []) Int Int
+  print (runKleisli (unwrapArrow (two <|> fmap negate two)) 1, runKleisli (unwrapArrow (empty <|> two)) 1)
+--- output
+([2,3],Just 'p')
+[('a',1),('a',2),('b',1),('b',2)]
+Just 2
+(Just 1,[])
+[1,10,2,20]
+first
+second
+'v'
+("2",'q')
+(6,10)
+([1,2,-1,-2],[1,2])
+=== values exceptions and modes
+module Main where
+
+import Control.Exception
+import Control.Monad
+import Data.Ix
+import Data.List (sort)
+import Data.Proxy
+import System.Exit
+import System.IO
+
+main :: IO ()
+main = do
+  print (sort [DivideByZero, Overflow, RatioZeroDenominator, Denormal, LossOfPrecision, Underflow])
+  print (DivideByZero == DivideByZero, DivideByZero == Overflow, compare Overflow Underflow)
+  print (sort [UserInterrupt, ThreadKilled, HeapOverflow, StackOverflow], StackOverflow == HeapOverflow)
+  print (sort [ExitFailure 3, ExitSuccess, ExitFailure (-1)], ExitFailure 1 == ExitFailure 1, ExitSuccess == ExitFailure 0)
+  print (compare (ErrorCall "a") (ErrorCall "b"), ErrorCall "a" == ErrorCall "a")
+  print (sort [BlockBuffering (Just 2), LineBuffering, BlockBuffering Nothing, NoBuffering])
+  print (BlockBuffering (Just 1) == BlockBuffering Nothing, LineBuffering == LineBuffering, Just (BlockBuffering (Just (-1))))
+  print ([minimum [ReadWriteMode, AppendMode] ..], fromEnum AppendMode, toEnum 1 :: IOMode)
+  print ([ReadMode ..], [ReadMode, AppendMode ..], [ReadWriteMode, AppendMode ..], succ ReadMode, pred ReadWriteMode)
+  print (range (WriteMode, ReadWriteMode), index (WriteMode, ReadWriteMode) AppendMode, inRange (ReadMode, WriteMode) AppendMode)
+  print (rangeSize (ReadMode, ReadWriteMode), rangeSize (ReadWriteMode, ReadMode))
+  r <- try (evaluate (index (ReadMode, WriteMode) AppendMode)) :: IO (Either ErrorCall Int)
+  print r
+  print (mplus Proxy (mzero :: Proxy Int), mplus Nothing (Just 'm'), mplus "a" "b")
+--- output
+[arithmetic overflow,arithmetic underflow,loss of precision,divide by zero,denormal,Ratio has zero denominator]
+(True,False,LT)
+([stack overflow,heap overflow,thread killed,user interrupt],False)
+([ExitSuccess,ExitFailure (-1),ExitFailure 3],True,False)
+(LT,True)
+[NoBuffering,LineBuffering,BlockBuffering Nothing,BlockBuffering (Just 2)]
+(False,True,Just (BlockBuffering (Just (-1))))
+([AppendMode,ReadWriteMode],2,WriteMode)
+([ReadMode,WriteMode,AppendMode,ReadWriteMode],[ReadMode,AppendMode],[ReadWriteMode,AppendMode,WriteMode,ReadMode],WriteMode,AppendMode)
+([WriteMode,AppendMode,ReadWriteMode],1,False)
+(4,0)
+Left Error in array index
+(Proxy,Just 'm',"ab")
+=== values handlers and lists
+{-# LANGUAGE OverloadedLists #-}
+{-# LANGUAGE TypeFamilies #-}
+module Main where
+
+import Control.Applicative (ZipList (..))
+import Control.Exception
+import Data.Array.Byte (ByteArray)
+import GHC.Exts (IsList (..))
+
+handlers :: [Handler Int]
+handlers = [Handler (\e -> return (length (show (e :: ArithException)))), Handler (\(ErrorCall s) -> return (length s))]
+
+main :: IO ()
+main = do
+  a <- evaluate (div 1 (0 :: Int)) `catches` handlers
+  b <- fmap show (evaluate (error "four" :: Int)) `catches` map (fmap (\n -> "caught " ++ show n)) handlers
+  print a
+  putStrLn b
+  print ([1, 2, 3] :: ZipList Int, toList (ZipList "zip"), fromListN 2 "ab" :: ZipList Char)
+  print (toList ([1, 2, 255] :: ByteArray), toList (fromList [7, 8] :: ByteArray), toList ([] :: ByteArray))
+  failing (fromListN 3 [1, 2])
+  failing (fromListN 1 [1, 2])
+  failing (fromListN (-1) [])
+  failing (fromListN 1 [1, 2, undefined])
+  where
+    failing b = do
+      r <- try (evaluate (length (toList (b :: ByteArray))))
+      putStrLn (either (\(ErrorCall s) -> s) show r)
+--- output
+14
+caught 4
+(ZipList {getZipList = [1,2,3]},"zip",ZipList {getZipList = "ab"})
+([1,2,255],[7,8],[])
+Data.Array.Byte.byteArrayFromListN: list length less than specified size
+Data.Array.Byte.byteArrayFromListN: list length greater than specified size
+Data.Array.Byte.ByteArrayFromListN: specified size is negative
+Data.Array.Byte.byteArrayFromListN: list length greater than specified size

@@ -717,6 +717,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Arr", include_str!("../lib/GHC/Arr.hs")),
     ("GHC.IOArray", include_str!("../lib/GHC/IOArray.hs")),
     (
+        "GHC.Internal.Base",
+        include_str!("../lib/GHC/Internal/Base.hs"),
+    ),
+    (
+        "GHC.Internal.Control.Arrow",
+        include_str!("../lib/GHC/Internal/Control/Arrow.hs"),
+    ),
+    (
         "GHC.Internal.Data.Semigroup.Internal",
         include_str!("../lib/GHC/Internal/Data/Semigroup/Internal.hs"),
     ),

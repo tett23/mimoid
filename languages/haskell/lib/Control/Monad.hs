@@ -41,20 +41,11 @@ module Control.Monad
 
 import Control.Applicative (Alternative (..), asum)
 import Data.Traversable (forM)
+import GHC.Internal.Base (MonadPlus (..))
 import Prelude
 
 infixr 1 >=>, <=<
 infixl 4 <$!>
-
-class (Alternative m, Monad m) => MonadPlus m where
-  mzero :: m a
-  mzero = empty
-  mplus :: m a -> m a -> m a
-  mplus = (<|>)
-
-instance MonadPlus Maybe
-
-instance MonadPlus []
 
 msum :: (Foldable t, MonadPlus m) => t (m a) -> m a
 msum = asum
