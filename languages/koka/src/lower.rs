@@ -12,7 +12,7 @@ use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
+    rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
 use mimoid_lang_common::names::{
@@ -969,9 +969,42 @@ impl LowerCtx {
             && let Some(ref target) = self.entry_target
             && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
         {
-            self.funcs.push(make_mimoid_entry(target));
+            let entry = self.entry(&target.clone());
+            self.funcs.push(entry);
         }
         Ok(())
+    }
+
+    /// The entry of a program: it runs `target`, and writes an exception that nothing catches
+    /// as Koka does, with the exit code 1 (ADR 0308).
+    fn entry(&mut self, target: &str) -> FrontendFunc {
+        let [x, message, info, seq] =
+            ["_uncaught", "_message", "_info", "_seq"].map(|n| self.fresh.fresh(n));
+        let exn = ModulePath::from_dotted("std/core/exn");
+        let (ctor_name, tag) = ctor_symbol(&exn, "Exception");
+        self.ctors.register_fixed(ctor_name.clone(), tag, 2);
+        let line = [
+            str_lit("uncaught exception: "),
+            var(&message),
+            str_lit("\n"),
+        ];
+        let write = line
+            .into_iter()
+            .rev()
+            .fold(int(1), |rest, s| let_in(&seq, rt_putstr(s), rest));
+        let report = FrontendAlt {
+            tag,
+            ctor_name,
+            bindings: vec![message, info],
+            body: write,
+        };
+        let mut entry = make_mimoid_entry(target);
+        entry.body = try_catch(
+            let_in(&seq, app(target, Vec::new()), int(0)),
+            &x,
+            case_expr(var(&x), vec![report], None),
+        );
+        entry
     }
 
     /// Lower the definition `d` of a library module as the function `sym`: the definition, a

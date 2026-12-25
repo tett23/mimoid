@@ -1870,6 +1870,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
+捕まえない例外は、`uncaught exception: <文面>` と改行を標準出力に書き、終了コード `1` で終わる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
 `int` は常に mimoid の正確な整数（`ExactInt`）である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^32` ビットを超える計算は失敗 `6` で止まる（[ADR 0185](adr/0185-remove-the-4096-bit-limit-of-exact-integers.md)）。
 `int` の演算は、正確な整数の演算と `__exact_*` の組み込みに下ろす。
 加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果が限りの内なら、途中の計算で限りを超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
