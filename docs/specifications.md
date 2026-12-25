@@ -2365,7 +2365,7 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Scala 3 のフロントエンドは、下ろしかたの無い式、演算子、パターンを、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` のエラーにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
-今は、`for`、`def` の本体の終わりにない `return`、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、中置のメソッドの呼び出し（`5 max 7`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
+今は、`for`、`inline` の付いた `match`、`?=>` の関数、名前渡しの引数、名前付きの引数、`xs*` の引数、`catch f`、`new A with B`、`s` と `f` と `raw` のほかの補間、塊の中のクラスと `extension`、クラスの本体の式の文とパターンの `val`、足りない親の構築子の引数、中置のメソッドの呼び出し（`5 max 7`）、小数の `%`、値の型と同じだと推論で分からない、クラスでない型（`Any` の値への `String`、`Int`、`List[Int]` など）の付いたパターン、`::` のほかの中置のパターン、名前の付いたパターン、`` `x` `` のパターンが、これに当たる。
 知らないメンバーは、受け手の型が分かれば `` unsupported member `<型>.<名前>` ``、分からなければ `` cannot determine the type for `<名前>` `` を、場所と共に標準出力に書いて、`__unsupported` で止まるコードにする。知らないクラスの `new` は、同じく `` unsupported class `<名前>` `` で止まる（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。
 `length` も、文字列、配列、`List` のどれか分からなければ、このコードにする。
 埋め込んだ Scala 3 の標準ライブラリにある下ろしかたの無い形も、エラーにせず、実行した所で同じ文面を書いて止まる。
@@ -2379,6 +2379,11 @@ Koka のフロントエンドは、下ろしかたの無い式、文、パター
 Koka の `return e` は、最も内側の関数を `e` の値で終え、残りを動かさない（[ADR 0310](adr/0310-lower-early-returns-as-exits.md)）。
 無名関数、引数の `{ … }`、`while` の条件と本体、`with` の後の部分、ハンドラーの節も、それぞれ一つの関数である。
 関数の外の `return`（最上位の `val` の右辺と、引数の既定の値の中）は、`` <ファイル>:<行>:<列>: unsupported return in this position `` のエラーにする。
+Scala 3 の `return e` は、最も内側の `def` を `e` の値で終え、残りを動かさない。
+`while` と `try` の中からも抜け、`finally` は先に 1 回だけ動く。その `finally` が例外を投げれば、`return` は取り消される。
+無名関数と `lazy val` の中の `return` は、専用の値を投げて、それを作った呼び出しの `def` を終える。利用者の `catch` のうち、`Throwable` と型の無い `case` だけが、この値を捕まえて `return` を取り消す。`def` が終わった後なら、捕まえられない例外 `scala.runtime.NonLocalReturnControl` になる。
+`def` の外と `finally` の中の `return` は、Koka と同じ文面のエラーにする。
+`return` の値は、同じ行か、字下げした次の行に書く。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
 F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。

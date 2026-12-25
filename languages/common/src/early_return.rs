@@ -40,9 +40,11 @@ pub fn misplaced_return(expr: &FrontendExpr) -> Option<String> {
     }
 }
 
-fn has_mark(expr: &FrontendExpr) -> bool {
+/// Whether `expr` has a mark that [`eliminate`] removes.
+#[must_use]
+pub fn has_return(expr: &FrontendExpr) -> bool {
     matches!(expr, FrontendExpr::BuiltinCall { name, .. } if name == MARK)
-        || children(expr).into_iter().any(has_mark)
+        || children(expr).into_iter().any(has_return)
 }
 
 /// Remove the marks of the body of a function. A body without one is returned as it is.
@@ -66,7 +68,7 @@ enum Next {
 /// function.
 fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), String> {
     use FrontendExpr as E;
-    if !has_mark(expr) {
+    if !has_return(expr) {
         // A jump in `expr` may go to a join point around it, which passes its own value on.
         match next {
             Next::Result => return Ok(()),
@@ -86,7 +88,7 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
         }
         E::Let {
             name, value, body, ..
-        } if has_mark(value) => {
+        } if has_return(value) => {
             let join = fresh.fresh("_after");
             leave(value, &Next::Join(join.clone()), fresh)?;
             let cont = take(value);
@@ -100,15 +102,15 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             Ok(())
         }
         E::Let { body, .. } => leave(body, next, fresh),
-        E::LetThunk { value, body, .. } if !has_mark(value) => leave(body, next, fresh),
-        E::LetRec { bindings, body } if !bindings.iter().any(|b| has_mark(&b.value)) => {
+        E::LetThunk { value, body, .. } if !has_return(value) => leave(body, next, fresh),
+        E::LetRec { bindings, body } if !bindings.iter().any(|b| has_return(&b.value)) => {
             leave(body, next, fresh)
         }
         E::Join { body, cont, .. } => {
             leave(body, next, fresh)?;
             leave(cont, next, fresh)
         }
-        E::If { cond, .. } if has_mark(cond) => {
+        E::If { cond, .. } if has_return(cond) => {
             let v = fresh.fresh("_cond");
             let value = std::mem::replace(&mut **cond, var(&v));
             *expr = let_in(v, value, take(expr));
@@ -120,7 +122,7 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
             leave(then_br, next, fresh)?;
             leave(else_br, next, fresh)
         }
-        E::Case { scrutinee, .. } if has_mark(scrutinee) => {
+        E::Case { scrutinee, .. } if has_return(scrutinee) => {
             let v = fresh.fresh("_scrut");
             let value = std::mem::replace(&mut **scrutinee, var(&v));
             *expr = let_in(v, value, take(expr));
@@ -139,7 +141,10 @@ fn leave(expr: &mut FrontendExpr, next: &Next, fresh: &mut Fresh) -> Result<(), 
         _ => {
             let mut lets = Vec::new();
             if let Some(mut args) = operands(expr) {
-                let bound = args.iter().rposition(|a| has_mark(a)).map_or(0, |i| i + 1);
+                let bound = args
+                    .iter()
+                    .rposition(|a| has_return(a))
+                    .map_or(0, |i| i + 1);
                 for arg in args.drain(..bound) {
                     if !matches!(
                         arg,
@@ -303,7 +308,7 @@ mod tests {
     fn assert_runs(body: FrontendExpr, expected: &str) {
         let mut fresh = Fresh::with_prefix("t");
         let body = eliminate(body, &mut fresh).expect("eliminate");
-        assert!(!has_mark(&body), "{body:?}");
+        assert!(!has_return(&body), "{body:?}");
         let show = |n| rt_putstr(prim(PrimOp::IntToStr, vec![app("f", vec![int(n)])]));
         let entry = let_in(
             "_1",

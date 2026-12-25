@@ -524,7 +524,7 @@ Expr1 <- IfExpr(n)
       / K<'while'> WhileRest(n)
       / K<'try'> Body(n) (W(n) K<'catch'> Catches(n))? (W(n) K<'finally'> Body(n))?
       / K<'throw'> Body(n)
-      / K<'return'> (Body(n) / !Sp)?
+      / K<'return'> (!(Nl &{ _col < n }) Body(n))?  # 値は、同じ行か、字下げした次の行にある
       / ForExpr(n)
       / K<'inline'> W(n) InfixExpr(n)
       / K<'macro'> W(n) PostfixExpr(n)
