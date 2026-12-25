@@ -47,6 +47,9 @@ pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";
 pub(crate) const VALUE_OPTION: &str = "voption";
 pub(crate) const RESULT: &str = "Result";
+/// The type of the values that `ref` makes, and its declaration in the library.
+pub(crate) const REF: &str = "ref";
+pub(crate) const REF_TYPE: &str = "__Ref.Ref";
 pub(crate) const SEQ: &str = "seq";
 const OBJ: &str = "obj";
 const EXN: &str = "exn";

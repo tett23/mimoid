@@ -3,8 +3,8 @@
 use super::patterns::split_path;
 use super::{Expected, Infer, Kind, TypeDef, UNIT, tuple};
 use crate::lower::{
-    ParsedMemberHead, collect_type_member_defns, find_first_token_kind, is_fn_binding,
-    nested_module, parse_member_binding_head, short_type_name,
+    ParsedMemberHead, collect_type_member_defns, find_first_token_kind, getter_of, is_fn_binding,
+    nested_module, parse_member_binding_head, setter_of, short_type_name,
 };
 use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
 use mimoid_lang_common::names::ModulePath;
@@ -663,43 +663,50 @@ impl Infer<'_> {
             self.pattern(p, &dom);
             rest = cod;
         }
-        let blocks: Vec<&CstNode> = match b.child_rule("Block") {
-            Some(b) => vec![b],
-            None => {
-                for a in b.child_rules("Accessor") {
-                    self.accessor(a);
-                }
-                Vec::new()
-            }
-        };
-        for body in blocks {
-            match self.s.shallow(&rest) {
-                Ty::Meta(m) => {
-                    let t = self.expr(body, Expected::Nothing);
-                    self.same(body, &Ty::Meta(m), &t);
-                }
-                t => {
-                    self.expr(body, Expected::Want(&t));
-                }
-            }
+        if let Some(body) = b.child_rule("Block") {
+            self.result_body(body, &rest);
+        } else if let Some(get) = getter_of(b) {
+            self.result_body(get.block, &rest);
         }
+        self.locals.truncate(mark);
+        // `set i v = ...`, where the head has the types of the indexes and of the value
+        let Some(set) = setter_of(b) else {
+            return;
+        };
+        if let Some(name) = &head.self_name {
+            self.locals.push((name.clone(), Scheme::mono(this.clone())));
+        }
+        let (value, indexes) = match set.params.split_last() {
+            Some((value, indexes)) => (Some(value), indexes),
+            None => (None, &[][..]),
+        };
+        let mut rest = self.s.shallow(ty);
+        for p in indexes {
+            let (dom, cod) = match rest {
+                Ty::Pi { dom, cod, .. } => (*dom, self.s.shallow(&cod)),
+                _ => (Ty::Undetermined, Ty::Undetermined),
+            };
+            self.pattern(p, &dom);
+            rest = cod;
+        }
+        if let Some(value) = value {
+            self.pattern(value, &rest);
+        }
+        self.expr(set.block, Expected::Nothing);
         self.locals.truncate(mark);
     }
 
-    /// `get () = ...` and `set v = ...`
-    fn accessor(&mut self, a: &CstNode) {
-        let mark = self.locals.len();
-        for p in a
-            .child_rule("HeadPattern")
-            .and_then(|h| h.find_first("PatternApp"))
-            .map(|p| p.child_rules("AtomicPattern"))
-            .unwrap_or_default()
-        {
-            let t = self.s.fresh();
-            self.pattern(p, &t);
+    /// Check the body of a function whose result is `ty`.
+    fn result_body(&mut self, body: &CstNode, ty: &Ty) {
+        match self.s.shallow(ty) {
+            Ty::Meta(m) => {
+                let t = self.expr(body, Expected::Nothing);
+                self.same(body, &Ty::Meta(m), &t);
+            }
+            t => {
+                self.expr(body, Expected::Want(&t));
+            }
         }
-        self.body(a.child_rule("Block"), None);
-        self.locals.truncate(mark);
     }
 
     /// Check the members of an implementation of `interface` in a value of the type `this`.

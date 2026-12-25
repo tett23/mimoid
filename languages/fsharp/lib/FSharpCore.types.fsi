@@ -11,6 +11,11 @@ module Operators =
     val failwith : string -> 'a
     val raise : exn -> 'a
 
+module __Ref =
+    val ref : 'a -> 'a ref
+    val (!) : 'a ref -> 'a
+    val (:=) : 'a ref -> 'a -> unit
+
 module Primitives =
     val __mimoid_array_len : 'a array -> int
     val __mimoid_array_get : 'a array -> int -> 'a
