@@ -791,6 +791,9 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
         tables,
         data,
         first_input: first_input.unwrap_or_default(),
+        // No function of F# takes its type parameters at run time.
+        needs: BTreeMap::new(),
+        classes: BTreeMap::new(),
     }
 }
 

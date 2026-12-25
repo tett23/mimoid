@@ -87,6 +87,35 @@ fn adr0305_i5_an_any_keeps_the_type_of_its_value() {
     );
 }
 
+/// The functions and the instances get the types of their type parameters.
+#[test]
+fn adr0305_i1_type_parameters_have_a_type_when_the_program_runs() {
+    check(
+        include_str!("adr0305/type_params.scala"),
+        include_str!("adr0305/type_params.out"),
+    );
+    check(
+        include_str!("adr0305/kept_types.scala"),
+        include_str!("adr0305/kept_types.out"),
+    );
+    check(
+        include_str!("adr0305/type_calls.scala"),
+        include_str!("adr0305/type_calls.out"),
+    );
+    check(
+        include_str!("adr0305/type_classes.scala"),
+        include_str!("adr0305/type_classes.out"),
+    );
+    check(
+        include_str!("adr0305/givens.scala"),
+        include_str!("adr0305/givens.out"),
+    );
+    check(
+        include_str!("adr0305/by_name.scala"),
+        include_str!("adr0305/by_name.out"),
+    );
+}
+
 /// `if b then 1 else 2.0` is a `Double` only where the context does not need another type.
 #[test]
 fn adr0305_i1_the_branches_have_one_type() {

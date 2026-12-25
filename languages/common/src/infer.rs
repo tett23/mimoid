@@ -27,6 +27,8 @@ pub struct TypeTable {
     /// The expressions whose value gets another form.
     changes: HashMap<Place, Change>,
     by_name: HashMap<Place, bool>,
+    /// The type arguments of the calls, by the end and the name of the function.
+    calls: HashMap<(usize, String), BTreeMap<String, Ty>>,
     /// The operations that are chosen by type, whose type the inference did not determine.
     pub undetermined: Vec<UndeterminedPlace>,
     /// The errors that a frontend reports instead of lowering the file: `<line>:<column>: <why>`.
@@ -66,8 +68,9 @@ impl TypeTable {
         self.conversions.insert(place);
     }
 
-    /// Record that the value of `node` changes its form from that of `from` to that of `to`.
-    pub fn record_change(&mut self, node: &CstNode, from: Ty, to: Ty) {
+    /// Record that the value of the expression at `place`, which starts at `node`, changes its form
+    /// from that of `from` to that of `to`.
+    pub fn record_change(&mut self, place: Place, node: &CstNode, from: Ty, to: Ty) {
         let start = &node.span.start;
         let change = Change {
             line: start.line,
@@ -75,7 +78,7 @@ impl TypeTable {
             from,
             to,
         };
-        self.changes.insert(place_of(node), change);
+        self.changes.insert(place, change);
     }
 
     /// Forget the conversion and the change of the expression at `place`, which is inferred again.
@@ -100,6 +103,17 @@ impl TypeTable {
     #[must_use]
     pub fn by_name(&self, place: Place) -> Option<bool> {
         self.by_name.get(&place).copied()
+    }
+
+    /// Record the type arguments of a call of the function `name`, which ends at `end`.
+    pub fn record_call(&mut self, end: usize, name: &str, types: BTreeMap<String, Ty>) {
+        self.calls.insert((end, name.to_owned()), types);
+    }
+
+    /// The type arguments of the call of the function `name`, which ends at `end`.
+    #[must_use]
+    pub fn call(&self, end: usize, name: &str) -> Option<&BTreeMap<String, Ty>> {
+        self.calls.get(&(end, name.to_owned()))
     }
 
     /// The type of the expression at `place`, when the table has one.
@@ -291,6 +305,10 @@ pub struct Inference {
     pub tables: Vec<TypeTable>,
     /// The types whose values are compared and shown by their structure.
     pub data: BTreeMap<String, DataType>,
+    /// The type parameters of each function whose types the function needs when it runs.
+    pub needs: BTreeMap<String, Vec<String>>,
+    /// The type parameters of each class, and the types that it extends.
+    pub classes: BTreeMap<String, (Vec<String>, Vec<Ty>)>,
     /// The path of the first input, which has the entry point.
     pub first_input: String,
 }
