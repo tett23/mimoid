@@ -1,6 +1,6 @@
 # ADR 0307: 下ろしかたの無い式、演算子、パターンを、コンパイルの誤りにする
 
-Status: accepted-pending {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"]}
+Status: superseded-pending {"depends":["docs/adr/0277-assign-ocaml-mutable-fields.md"],"changes":[{"part":"`for x in e do` を `List.iter` か `Array.iter` にすること（3 節）","by":["docs/adr/0317-lower-fsharp-ranges-use-and-type-tests.md"],"kind":"replace"}]}
 
 ## 文脈
 

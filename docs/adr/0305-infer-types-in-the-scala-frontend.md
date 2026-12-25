@@ -1,6 +1,6 @@
 # ADR 0305: Scala 3 のフロントエンドで型を推論し、演算、比較、表示、型の照合を型で選ぶ
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"標準の例外の完全な名前のうち、`MatchError` を `scala.` で始めること（5 節）","by":["docs/adr/0308-stop-when-no-pattern-matches.md"],"kind":"supplement"}]
 
 ## 文脈
 
