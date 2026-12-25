@@ -527,10 +527,6 @@ fn sections(text: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// The programs that need `read` for strings, which ADR 0197 adds to `Prelude` and which is not
-/// there yet.
-const NEEDS_ADR_0197: &[&str] = &["text ord and read"];
-
 /// Runs every fourth program of the ADR. `-- exits with 1` after a program means that GHC
 /// stops with an exception and writes nothing.
 fn programs(quarter: usize) {
@@ -540,9 +536,6 @@ fn programs(quarter: usize) {
     .unwrap();
     for program in text.split("@@").skip(1).skip(quarter).step_by(4) {
         let (name, rest) = program.split_once('\n').unwrap();
-        if NEEDS_ADR_0197.contains(&name) {
-            continue;
-        }
         println!("{name}");
         if let Some((program, _)) = rest.split_once("\n-- exits with 1\n") {
             let out = output_of(&name.replace(' ', "_"), program);

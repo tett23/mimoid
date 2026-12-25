@@ -125,3 +125,20 @@ fn adr0199_a2_types_match_ghc() {
     }
     assert_eq!(modules, 14);
 }
+
+/// A program that does not import the modules with these tables does not load them.
+#[test]
+fn adr0199_i6_no_change_without_containers() {
+    for module in compile("A.hs", "main :: IO ()\nmain = print 1\n") {
+        let names = format!("{module:?}");
+        for part in [
+            "Data.Map",
+            "Data.Set",
+            "Data.IntMap",
+            "Data.IntSet",
+            "Data.Sequence",
+        ] {
+            assert!(!names.contains(part), "{part}");
+        }
+    }
+}

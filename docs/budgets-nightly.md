@@ -5,6 +5,7 @@
 | AArch64 workloads mem_insns | `benchmarks/workloads.json` に対する AArch64 `.text` のメモリアクセス命令数（本） | <= | 1160 | `bin/aarch64-mem-insns` | [ADR 0007 A1](adr/0007-native-linear-scan-regalloc.md), [ADR 0015 I4](adr/0015-known-closure-and-constructor-unboxing.md), [ADR 0021 A2](adr/0021-mutable-arrays-loops-and-exceptions.md) |
 | workloads.json Wasm サイズ | `benchmarks/workloads.json` の既定オプション Wasm 出力サイズ（バイト） | <= | 14000 | `bin/workloads-wasm-bytes` | [ADR 0029 A3](adr/0029-reachable-abi-manifest-ctors.md) |
 | 反復パース後のヒープ増加 | `adr0131_i3_repeated_parse_reclaims_heap_within_constant_bound` における反復 `__mimoid_drop` 後の `__mimoid_heap_in_use()` 増分（バイト、`0` は `in_use <= baseline` 検証通過） | <= | 0 | `bin/adr0131-heap-delta` | [ADR 0131 A2](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md) |
+| peg-hs の構文解析を繰り返したヒープの増加 | peg-hs が作った JSON のパーサーを 20 回動かし、結果を `__mimoid_drop` で落として循環を回収した後の、`__mimoid_heap_in_use()` の最初の回からの増分の最大（バイト） | <= | 0 | `bin/adr0186-heap-delta` | [ADR 0186 A4](adr/0186-erase-haskell-newtype-constructors.md) |
 | 循環を作らないプログラムの命令数 | 循環の回収が無い場合に対する、命令数の比（倍） | <= | 1.01 | `bin/adr0209-ratio plain` | [ADR 0209 A3](adr/0209-reclaim-cyclic-lazy-values.md) |
 | 書き換えられるセルを使う、循環しないプログラムの命令数 | セルを候補にしない場合に対する、命令数の比（倍） | <= | 1.03 | `bin/adr0209-ratio refs` | [ADR 0209 A5](adr/0209-reclaim-cyclic-lazy-values.md) |
 | 大きな生きた値を持つ循環のメモリ | 循環の回収が無い場合に対する、最大のメモリの比（倍） | <= | 1.6 | `bin/adr0209-ratio memory` | [ADR 0209 A7](adr/0209-reclaim-cyclic-lazy-values.md) |
