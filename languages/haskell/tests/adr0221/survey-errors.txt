@@ -1,0 +1,315 @@
+The programs of the survey of ADR 0221 that mimoid rejects, with a part of its message. GHC 9.10.3
+rejects them too, except those of features that the ADR leaves out: DeriveDataTypeable,
+DeriveLift, generic1, constraint var headed, and equality pattern outer variable annotated.
+
+=== ConstraintKinds param
+import Data.Kind (Constraint, Type)
+type Both c d a = (c a, d a)
+f :: Both Show Eq a => a -> a -> String
+f x y = if x == y then show x else ""
+main = putStrLn (f 'a' 'a')
+--- error
+class 'Show' used as a type
+
+=== DeriveDataTypeable
+import Data.Data (Data, Typeable)
+data T = A Int | B deriving (Data, Typeable, Show)
+main = print (A 1)
+--- error
+deriving Data is not supported (ADR 0221)
+
+=== DeriveLift
+import Language.Haskell.TH.Syntax (Lift)
+data T = A Int deriving (Lift, Show)
+main = print (A 1)
+--- error
+deriving Lift needs TemplateHaskell, which is not supported (ADR 0221)
+
+=== FlexibleInstances deferred
+class C a where
+  c :: a -> String
+instance C (Maybe Int) where
+  c _ = "mi"
+main = putStrLn (let x = Nothing in c x ++ show (x == Just (1 :: Int)))
+--- error
+ambiguous type variable: cannot choose an instance for
+
+=== MR restricted rejects two types
+main = let (+++) = (+) in print (1 +++ (2 :: Int), 1.5 +++ (2.5 :: Double))
+--- error
+type mismatch: expected 'Int', found 'Double' in operator '+++'
+
+=== default Show only is ambiguous
+main = putStrLn (show (read "1"))
+--- error
+ambiguous type variable: cannot choose an instance for 'Show, Read'
+
+=== default with user class is ambiguous
+class C a where
+  c :: a -> String
+instance C Integer where
+  c _ = "i"
+main = putStrLn (c 3)
+--- error
+ambiguous type variable: cannot choose an instance for 'Main.C, Num'
+
+=== ambiguous signature
+class C a where
+  c :: Int
+main = print 1
+--- error
+ambiguous type variable: the type of 'c' does not decide the types in 'Main.C a'
+
+=== ambiguous sig fn
+f :: Show a => Int
+f = 1
+main = print f
+--- error
+ambiguous type variable: the type of 'f' does not decide the types in 'Show a'
+
+=== overlap incoherent wait
+class C a where
+  c :: a -> String
+instance {-# OVERLAPPABLE #-} C [a] where
+  c _ = "list"
+instance C [Char] where
+  c _ = "str"
+f :: [a] -> String
+f = c
+main = putStrLn (f "x")
+--- error
+overlapping instances for
+
+=== overlap none at ambiguous use
+class C a where
+  c :: a -> String
+instance C [a] where
+  c _ = "list"
+instance C [Char] where
+  c _ = "str"
+main = putStrLn (c "a")
+--- error
+overlapping instances for 'Main.C String': Main.C [a], Main.C String
+
+=== multi ambiguous
+class Conv a b where
+  conv :: a -> b
+instance Conv Int String where
+  conv = show
+main = print (length (conv (3 :: Int)))
+--- error
+ambiguous type variable: cannot choose an instance for
+
+=== multi default numeric
+class Conv a b where
+  conv :: a -> b -> String
+instance Conv Int Bool where
+  conv a b = show (a, b)
+main = putStrLn (conv 3 True)
+--- error
+ambiguous type variable: cannot choose an instance for
+
+=== derive no instance field
+data N = N
+data T = T N deriving (Show)
+main = print (T N)
+--- error
+no instance for 'Show N' (in 'Show T.showsPrec')
+
+=== MonoLocalBinds with TypeFamilies
+{-# LANGUAGE TypeFamilies #-}
+f :: Int -> (Int, Double)
+f z = (g 1, g 2.5) where g y = if z > 0 then y + y else y
+main = print (f 1)
+--- error
+type mismatch: expected 'Double', found 'Int' in the body of 'f' (in 'f')
+
+=== default printf like class
+class P a where
+  p :: a -> String
+instance P Double where
+  p = show
+main = putStrLn (p (1 / 2))
+--- error
+ambiguous type variable: cannot choose an instance for 'Main.P, Num, Num, Fractional'
+
+=== generic1
+import GHC.Generics
+data T a = T a [a] deriving (Generic1)
+main = print (case from1 (T 1 [2]) of M1 (M1 (M1 (Par1 a) :*: M1 (Rec1 b))) -> (a, b))
+--- error
+deriving Generic1 is not supported (ADR 0221)
+
+=== constraint tuple nested and unit
+import Data.Kind
+type Z a = ()
+type W a = (Show a, (Eq a, Ord a))
+f :: (Z a, W a) => a -> a -> String
+f x y = show (max x y)
+main = putStrLn (f 1 2)
+--- error
+the type synonym 'Z' is not a constraint
+
+=== constraint var headed
+import Data.Kind
+data Some (c :: Type -> Constraint) = forall a. c a => Some a
+g :: Some Show -> String
+g (Some a) = show a
+main = putStrLn (g (Some 1))
+--- error
+the constraint 'c a' has the type variable 'c' as its class
+
+=== default empty
+default ()
+main = print 3
+--- error
+ambiguous type variable: no default for 'Show, Num'
+
+=== printf literal
+import Text.Printf
+main = printf "%d\n" 3 :: IO ()
+--- error
+ambiguous type variable: cannot choose an instance for 'Text.Printf.PrintfArg, Num'
+
+=== newtype deriving Traversable
+{-# LANGUAGE DerivingStrategies #-}
+newtype P a = P (Maybe a) deriving stock (Functor, Foldable)
+deriving newtype instance Traversable P
+main = print 1
+--- error
+cannot derive 'Traversable' for 'P' through its newtype: the type of 'traverse' uses 't' in a nominal role
+
+=== newtype deriving nominal role
+{-# LANGUAGE DerivingStrategies, RoleAnnotations #-}
+type role K nominal
+data K a = K
+class C a where
+  c :: a -> K a
+instance C Int where
+  c _ = K
+newtype N = N Int deriving newtype (C)
+main = print 1
+--- error
+cannot derive 'Main.C' for 'N' through its newtype: the type of 'c' uses 'a' in a nominal role
+
+=== superclass cycle
+class D a => C a
+class C a => D a
+main = print 1
+--- error
+superclass cycle for class 'Main.C'
+
+=== binary malformed
+main = print 0b2
+--- error
+unknown function 'b2'
+
+=== derive context concrete argument
+data G f = G (f Int) deriving (Show)
+main = print (G (Just 1))
+--- error
+no instance for
+
+=== derive Fix without standalone
+newtype Fix f = Fix (f (Fix f)) deriving (Show)
+main = print (Fix (Just (Fix Nothing)))
+--- error
+no instance for
+
+=== outside function does not see it
+class C a where
+  c :: a -> String
+instance C [a] where
+  c _ = "list"
+instance {-# OVERLAPPING #-} C [Char] where
+  c _ = "str"
+f :: [a] -> String
+f x = c x
+main = putStrLn (f [True])
+--- error
+overlapping instances for
+
+=== MonoLocalBinds restricted top name
+{-# LANGUAGE MonoLocalBinds #-}
+n = 3
+k :: ((Integer, Bool), (Integer, Char))
+k = let h x = (n + 1, x) in (h True, h 'a')
+main = print k
+--- error
+type mismatch: expected 'Bool', found 'Char' in the argument ''a'' (in 'k')
+
+=== equality pattern outer variable
+{-# LANGUAGE GADTs #-}
+data T b where
+  MkT :: (b ~ Int) => T b
+f t = case t of MkT -> True
+main = print (f (MkT :: T Int))
+--- error
+the equality 'a ~ Int' of constructor MkT refines its result type, which needs GADTs; GADTs is not supported (ADR 0183)
+
+=== equality pattern outer variable annotated
+{-# LANGUAGE GADTs #-}
+data T b where
+  MkT :: (b ~ Int) => T b
+f :: T b -> Bool
+f t = case t of MkT -> True
+main = print (f (MkT :: T Int))
+--- error
+the equality 'a ~ Int' of constructor MkT refines its result type, which needs GADTs; GADTs is not supported (ADR 0183)
+
+=== restricted group is whole
+main = print (let { f = g; g x = if x > 10 then x else f (x + 1) } in (g (1 :: Int), g (2.5 :: Double)))
+--- error
+type mismatch: expected 'Int', found 'Double' in the argument '(2.5::Double)'
+
+=== overlap unmarked specific first
+class C a where
+  c :: a -> String
+instance C [Int] where
+  c _ = "ints"
+instance C [a] where
+  c _ = "list"
+main = putStrLn (c [1 :: Int])
+--- error
+overlapping instances for 'Main.C [Int]': Main.C [Int], Main.C [a]
+
+=== ambiguous family signature
+{-# LANGUAGE TypeFamilies #-}
+type family F a
+type instance F Int = Bool
+f :: F a -> Int
+f _ = 1
+main = print (f True)
+--- error
+ambiguous type variable: the type of 'f' does not decide the types in 'F a'
+
+=== user class with literal and bool
+class V a b where
+  v :: a -> b -> Int
+instance V Integer Bool where
+  v _ _ = 1
+main = print (v 1 True)
+--- error
+ambiguous type variable: cannot choose an instance for
+
+=== depth limit small
+{-# LANGUAGE UndecidableInstances #-}
+{-# OPTIONS_GHC -freduction-depth=20 #-}
+class C a where
+  c :: a -> Int
+instance C (a, a) => C a where
+  c _ = 1
+main = print (c 'a')
+--- error
+solving 'Main.C Char' needs too large a type
+
+=== class equality pattern outer variable
+class (b ~ Int) => D b where
+  d :: b -> Int
+instance D Int where
+  d = (+ 1)
+data T b = D b => MkT b
+f t = case t of MkT _ -> True
+main = print (f (MkT (1 :: Int)))
+--- error
+could not decide whether

@@ -93,6 +93,48 @@ pub fn check(text: &str, prefix: &str) {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// Compares all the programs of `text` with GHC, on wasm and natively, but compiles them only
+/// once: each becomes a module, and one program runs their `main` after each other. They all have
+/// an output, and none depends on the name of its module.
+#[allow(dead_code)]
+pub fn check_together(text: &str) {
+    let programs = programs(text, "");
+    let mut sources = Vec::new();
+    let (mut imports, mut runs) = (String::new(), String::new());
+    for (i, p) in programs.iter().enumerate() {
+        let (pragmas, body): (Vec<&str>, Vec<&str>) = p
+            .source
+            .lines()
+            .partition(|l| l.starts_with("{-# LANGUAGE"));
+        let (pragmas, body) = (pragmas.join("\n"), body.join("\n"));
+        let source = format!("{pragmas}\nmodule P{i} (main) where\n{body}\n");
+        sources.push(SourceText::utf8(format!("P{i}.hs"), source));
+        let _ = writeln!(imports, "import qualified P{i}");
+        let _ = writeln!(runs, "  putStrLn \"=== {}\"\n  () <$ P{i}.main", p.name);
+    }
+    let main = format!("module Main where\n{imports}main :: IO ()\nmain = do\n{runs}");
+    sources.insert(0, SourceText::utf8("Main.hs", main));
+    let out = compile_program_with_options(&sources, &HaskellCompileOptions::default())
+        .expect("the programs should compile");
+    let (wasm, native) = run_wasm_and_native(&[out.core], false);
+    let mut wrong = String::new();
+    for (target, got) in [("wasm", wasm), ("native", native)] {
+        let got = format!("\n{}", String::from_utf8_lossy(&got));
+        let mut parts = got.split("\n=== ").skip(1);
+        for p in &programs {
+            let Expected::Output(want) = &p.expected else {
+                panic!("{} has no output", p.name);
+            };
+            let part = parts.next().unwrap_or_default();
+            let got = part.strip_prefix(&format!("{}\n", p.name)).unwrap_or(part);
+            if got.trim_end_matches('\n') != want.trim_end_matches('\n') {
+                let _ = writeln!(wrong, "{} ({target}): {got:?}, not {want:?}", p.name);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// Compares the program `tests/<file>` with the output of GHC, natively. The library for C
 /// does not work on wasm (ADR 0184).
 #[allow(dead_code)]

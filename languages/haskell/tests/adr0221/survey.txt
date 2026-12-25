@@ -1,0 +1,1194 @@
+The programs of the survey of ADR 0221 that GHC 9.10.3 accepts, with its output. The test compiles
+them together, so none of them shows the name of its module.
+
+=== BangPatterns top
+f :: Int -> Int -> Int
+f !x y = y
+main = print (f 1 2)
+--- output
+2
+
+=== BinaryLiterals
+main = print (0b1011 + 0B1 :: Int)
+--- output
+12
+
+=== ConstrainedClassMethods
+class C a where
+  m :: Eq a => a -> a -> Bool
+instance C Int where
+  m = (==)
+main = print (m (1 :: Int) 1)
+--- output
+True
+
+=== ConstraintKinds synonym
+import Data.Kind (Constraint, Type)
+type SE a = (Show a, Eq a)
+f :: SE a => a -> a -> String
+f x y = if x == y then show x else ""
+main = putStrLn (f 'a' 'a')
+--- output
+'a'
+
+=== Typeable cast
+import Data.Typeable (cast, typeOf)
+main = print (cast (1 :: Int) :: Maybe Int, typeOf 'a')
+--- output
+(Just 1,Char)
+
+=== DeriveFunctor
+data T a = T a [a] deriving (Functor, Show)
+main = print (fmap (+ 1) (T 1 [2 :: Int]))
+--- output
+T 2 [3]
+
+=== DeriveFoldable
+data T a = T a [a] deriving (Foldable)
+main = print (sum (T 1 [2 :: Int]))
+--- output
+3
+
+=== DeriveTraversable
+data T a = T a [a] deriving (Show, Functor, Foldable, Traversable)
+main = print (traverse Just (T 1 [2 :: Int]))
+--- output
+Just (T 1 [2])
+
+=== DeriveGeneric decl
+import GHC.Generics (Generic)
+data T = A Int | B deriving (Generic, Show)
+main = print (A 1)
+--- output
+A 1
+
+=== DeriveGeneric use
+import GHC.Generics
+data T = A Int | B deriving (Generic)
+main = print (case from (A 1) of { M1 (L1 (M1 (M1 (K1 n)))) -> n; _ -> 0 })
+--- output
+1
+
+=== DoAndIfThenElse
+main = do
+  if True
+    then putStrLn "a"
+    else putStrLn "b"
+  if False
+  then putStrLn "a"
+  else putStrLn "b"
+--- output
+a
+b
+
+=== EmptyCase
+import Data.Void
+f :: Void -> Int
+f x = case x of {}
+main = print 1
+--- output
+1
+
+=== EmptyDataDecls
+data T
+f :: T -> Int
+f _ = 1
+main = print (f undefined)
+--- output
+1
+
+=== EmptyDataDeriving
+data T deriving (Eq, Ord, Show)
+main = print ([] :: [T])
+--- output
+[]
+
+=== ExistentialQuantification
+data S = forall a. Show a => S a
+main = print [case s of S x -> show x | s <- [S 1, S 'a']]
+--- output
+["1","'a'"]
+
+=== ExplicitForAll
+f :: forall a. a -> a
+f x = x
+main = print (f 1)
+--- output
+1
+
+=== FieldSelectors
+data R = R { fa :: Int }
+main = print (fa (R 3))
+--- output
+3
+
+=== FlexibleContexts fn
+f :: Show [a] => a -> String
+f x = show [x]
+main = putStrLn (f 'a')
+--- output
+"a"
+
+=== FlexibleContexts class var app
+g :: (Monad m, Show (m a)) => m a -> String
+g x = show x
+main = putStrLn (g (Just 1))
+--- output
+Just 1
+
+=== FlexibleInstances concrete
+class C a where
+  c :: a -> String
+instance C [Char] where
+  c = id
+instance C (Maybe Int) where
+  c _ = "mi"
+instance C (Maybe Bool) where
+  c _ = "mb"
+main = putStrLn (c "x" ++ c (Just (1 :: Int)) ++ c (Just True))
+--- output
+xmimb
+
+=== FlexibleInstances repeated var
+class C a where
+  c :: a -> String
+instance Show a => C (a, a) where
+  c (x, y) = show x
+main = putStrLn (c (1 :: Int, 2 :: Int))
+--- output
+1
+
+=== FlexibleInstances fn
+class C a where
+  c :: a -> String
+instance C (Int -> Int) where
+  c f = show (f 1)
+main = putStrLn (c ((+ 1) :: Int -> Int))
+--- output
+2
+
+=== GADTSyntax
+data T a where
+  A :: a -> T a
+  B :: T a
+f :: T a -> Int
+f (A _) = 1
+f B = 2
+main = print (f (A 'a'))
+--- output
+1
+
+=== GeneralisedNewtypeDeriving Num
+newtype N = N Int deriving (Eq, Show, Num)
+main = print (N 1 + 2)
+--- output
+N 3
+
+=== GeneralisedNewtypeDeriving Monad
+newtype P a = P (Maybe a) deriving (Functor, Applicative, Monad, Show)
+main = print (P (Just 1) >>= \x -> P (Just (x + 1)))
+--- output
+P (Just 2)
+
+=== HexFloatLiterals
+{-# LANGUAGE HexFloatLiterals #-}
+main = print (0x1.8p1 :: Double)
+--- output
+3.0
+
+=== ImportQualifiedPost
+import Data.Char qualified as C
+main = print (C.toUpper 'a')
+--- output
+'A'
+
+=== InstanceSigs
+data T = T
+instance Show T where
+  show :: T -> String
+  show _ = "T"
+main = print T
+--- output
+T
+
+=== KindSignatures
+import Data.Kind (Type)
+data P (f :: Type -> Type) a = P (f a)
+main = print (case P (Just 1) of P (Just x) -> x; _ -> 0)
+--- output
+1
+
+=== KindSignatures in type
+import Data.Kind (Type)
+f :: (a :: Type) -> a
+f x = x
+main = print (f 1)
+--- output
+1
+
+=== MonomorphismRestriction
+main = let n = 3 in print (n + 1 :: Int, n :: Int)
+--- output
+(4,3)
+
+=== MultiParamTypeClasses
+class Conv a b where
+  conv :: a -> b
+instance Conv Int String where
+  conv = show
+instance Conv Int Bool where
+  conv = (> 0)
+main = print (conv (3 :: Int) :: String, conv (3 :: Int) :: Bool)
+--- output
+("3",True)
+
+=== MultiParamTypeClasses fundep
+{-# LANGUAGE FunctionalDependencies #-}
+class Coll c e | c -> e where
+  ins :: e -> c -> c
+instance Coll [a] a where
+  ins = (:)
+main = print (ins 'a' "b")
+--- output
+"ab"
+
+=== NullaryTypeClass
+class N where
+  n :: Int
+instance N where
+  n = 3
+main = print n
+--- output
+3
+
+=== NamedWildCards
+{-# LANGUAGE NamedWildCards, PartialTypeSignatures #-}
+f :: _a -> _a
+f x = x
+main = print (f 1)
+--- output
+1
+
+=== NumericUnderscores
+main = print (1_000_000 :: Int, 0x_ff :: Int, 1_0.5 :: Double)
+--- output
+(1000000,255,10.5)
+
+=== PatternGuards
+f x | Just y <- x, y > 1 = y
+    | otherwise = 0
+main = print (f (Just 2))
+--- output
+2
+
+=== PolyKinds
+data Proxy t = Proxy
+f :: Proxy Maybe -> Proxy Int -> Int
+f _ _ = 1
+main = print (f Proxy Proxy)
+--- output
+1
+
+=== PolyKinds sig
+import Data.Kind (Type)
+data Px (t :: k) = Px
+main = print (case (Px :: Px Maybe) of Px -> 1)
+--- output
+1
+
+=== PostfixOperators
+(!) :: Int -> Int
+(!) n = product [1 .. n]
+main = print ((3 !))
+--- output
+6
+
+=== RankNTypes
+f :: (forall a. a -> a) -> (Int, Char)
+f g = (g 1, g 'a')
+main = print (f id)
+--- output
+(1,'a')
+
+=== RelaxedPolyRec
+data N a = Z a | S (N (a, a))
+d :: N a -> Int
+d (Z _) = 0
+d (S n) = 1 + d n
+main = print (d (S (Z (1, 2))))
+--- output
+1
+
+=== ScopedTypeVariables
+f :: forall a. Show a => [a] -> String
+f xs = g xs where
+  g :: [a] -> String
+  g = concatMap show
+main = putStrLn (f [1, 2])
+--- output
+12
+
+=== ScopedTypeVariables pat
+f = \(x :: Int) -> x + 1
+main = print (f 1)
+--- output
+2
+
+=== StandaloneDeriving
+data T = A | B Int
+deriving instance Show T
+deriving instance Eq T
+main = print (B 1, A == A)
+--- output
+(B 1,True)
+
+=== StandaloneDeriving cxt
+newtype F f a = F (f a)
+deriving instance Show (f a) => Show (F f a)
+main = print (F (Just 1))
+--- output
+F (Just 1)
+
+=== StandaloneKindSignatures
+import Data.Kind (Type)
+type P :: (Type -> Type) -> Type -> Type
+data P f a = P (f a)
+main = print (case P [1] of P x -> length x)
+--- output
+1
+
+=== StarIsType
+data P (f :: * -> *) a = P (f a)
+main = print (case P [1] of P x -> length x)
+--- output
+1
+
+=== TraditionalRecordSyntax
+data R = R { fa, fb :: Int } deriving Show
+main = print ((R 1 2) { fb = 3 })
+--- output
+R {fa = 1, fb = 3}
+
+=== TupleSections
+main = print (map (,True) [1], (,'a',) 1 2)
+--- output
+([(1,True)],(1,'a',2))
+
+=== TypeApplications
+main = print (read @Int "3", maxBound @Int)
+--- output
+(3,9223372036854775807)
+
+=== TypeOperators
+data a :+: b = L a | R b
+type a + b = Either a b
+f :: Int :+: Char -> Int + Char
+f (L x) = Left x
+f (R y) = Right y
+main = print (f (L 1))
+--- output
+Left 1
+
+=== TypeOperators eq
+f :: (a ~ Int) => a -> a
+f x = x + 1
+main = print (f 1)
+--- output
+2
+
+=== TypeSynonymInstances
+class C a where
+  c :: a -> String
+type S = Maybe Int
+instance C S where
+  c _ = "s"
+main = putStrLn (c (Just (1 :: Int)))
+--- output
+s
+
+=== superclass flexible
+class Show (f Int) => K f where
+  k :: f Int
+instance K Maybe where
+  k = Just 1
+h :: K f => f Int -> String
+h = show
+main = putStrLn (h (k :: Maybe Int))
+--- output
+Just 1
+
+=== polymorphic methods
+class Mon m where
+  bind :: m a -> (a -> m b) -> m b
+instance Mon Maybe where
+  bind (Just x) f = f x
+  bind Nothing _ = Nothing
+main = print (bind (Just 1) (\x -> Just [x]))
+--- output
+Just [1]
+
+=== DefaultSignatures-none class default
+class D a where
+  d :: a -> String
+  d _ = "def"
+instance D Int
+main = putStrLn (d (1 :: Int))
+--- output
+def
+
+=== DatatypeContexts
+{-# LANGUAGE Haskell2010 #-}
+{-# LANGUAGE DatatypeContexts #-}
+data Eq a => T a = T a
+main :: IO ()
+main = print (case T 'a' of T c -> c)
+--- output
+'a'
+
+=== FlexibleContexts superinst
+newtype F f a = F (f a)
+instance Show (f a) => Show (F f a) where
+  show (F x) = show x
+main = print (F (Just 1))
+--- output
+Just 1
+
+=== FlexibleInstances overlap specific
+class C a where
+  c :: a -> String
+instance {-# OVERLAPPABLE #-} C [a] where
+  c _ = "list"
+instance C [Char] where
+  c _ = "str"
+main = putStrLn (c "a" ++ c [True])
+--- output
+strlist
+
+=== default (Show a) method kind Type->Type class ctx
+class Functor f => Box f where
+  un :: f a -> a
+data I a = I a
+instance Functor I where
+  fmap f (I a) = I (f a)
+instance Box I where
+  un (I a) = a
+main = print (un (fmap (+ 1) (I 1)))
+--- output
+2
+
+=== NamedFieldPuns
+data R = R { fa, fb :: Int }
+f R{fa, fb} = fa + fb
+g fa fb = R{fa, fb}
+main = print (f (g 1 2))
+--- output
+3
+
+=== FlexibleInstances deferred lambda
+class C a where
+  c :: a -> String
+instance C [Char] where
+  c = id
+main = putStrLn ((\x -> let r = c [x] in if x == 'a' then r else "") 'a')
+--- output
+a
+
+=== superclass nonvar dictionary
+class C a where
+  c :: a -> String
+instance C (Maybe Int) where
+  c _ = "right"
+instance C [a] where
+  c _ = "list"
+newtype W a = W a
+class C [a] => K a where
+  k :: a -> String
+  k x = c [x]
+instance K Int
+main = putStrLn (k (1 :: Int))
+--- output
+list
+
+=== multi-param method uses both
+class Conv a b where
+  conv :: a -> b
+instance Conv Int String where
+  conv = show
+main = putStrLn (conv (3 :: Int))
+--- output
+3
+
+=== deriving phantom context
+data P a = P Int deriving (Show, Eq)
+data N = N
+main = print (P 1 :: P N)
+--- output
+P 1
+
+=== DeepSubsumption
+{-# LANGUAGE Haskell2010, RankNTypes #-}
+f :: Int -> (forall a. a -> a)
+f _ x = x
+g :: (Int -> Bool -> Bool) -> Bool
+g h = h 1 True
+main :: IO ()
+main = print (g f)
+--- output
+True
+
+=== IsString list var
+{-# LANGUAGE OverloadedStrings #-}
+import Data.String
+f :: String -> Maybe (Int, String)
+f s = case span (== '1') s of
+  ("", _) -> Nothing
+  (a, b) -> Just (length a, b)
+main = print (f "11b", length ("abc" <> ['d']))
+--- output
+(Just (2,"b"),4)
+
+=== ListTuplePuns
+f :: [] Int -> (,) Int Int
+f xs = (sum xs, 1)
+main = print (f [1])
+--- output
+(1,1)
+
+=== let overloaded function
+main = let f x = x + 1 in print (f (1 :: Int), f (2.5 :: Double))
+--- output
+(2,3.5)
+
+=== where overloaded function
+g :: Int -> Double -> (Int, Double)
+g a b = (d a, d b) where d x = x * 2
+main = print (g 1 2.5)
+--- output
+(2,5.0)
+
+=== let function deferred to outer type
+f x = let g y = (x == x, y) in (g 'a', g True, x)
+main = print (f (1 :: Int))
+--- output
+((True,'a'),(True,True),1)
+
+=== let nested given
+h :: Show a => a -> String
+h x = let s y = show x ++ show y in s 'a' ++ s True
+main = putStrLn (h 1)
+--- output
+1'a'1True
+
+=== MR restricted let shared
+main = let n = 3 in print (n + 1.5)
+--- output
+4.5
+
+=== MR top used later as Double
+n = 3
+main = print (n + 1.5)
+--- output
+4.5
+
+=== MR top default Integer
+n = 3
+main = print n
+--- output
+3
+
+=== MR pattern binding
+(a, b) = (1, 2)
+main = print (a + 1.5, b)
+--- output
+(2.5,2)
+
+=== MR unconstrained part generalizes
+main = let p = [] in print (length (p :: [Int]), length (p :: [Bool]))
+--- output
+(0,0)
+
+=== NoMonomorphismRestriction
+{-# LANGUAGE NoMonomorphismRestriction #-}
+plus = (+)
+main = print (plus 1 (2 :: Int), plus 1.5 (2.5 :: Double))
+--- output
+(3,4.0)
+
+=== mutual recursion overloaded
+ev n = n == 0 || od (n - 1)
+od n = n /= 0 && ev (n - 1)
+main = print (ev (4 :: Int), od (3 :: Integer))
+--- output
+(True,True)
+
+=== default Integer then Double
+main = print (2 ^ 10, 1 / 4, truncateIt 2)
+truncateIt x = x * 1.5
+--- output
+(1024,0.25,3.0)
+
+=== default user class with sig
+class C a where
+  c :: a -> String
+instance C Int where
+  c _ = "i"
+main = putStrLn (c (3 :: Int))
+--- output
+i
+
+=== default declaration
+default (Double)
+main = print 3
+--- output
+3.0
+
+=== default Foldable
+main = print (length [], null [])
+--- output
+(0,True)
+
+=== default constraint on app
+main = print (show (fmap (+ 1) (Just 1)))
+--- output
+"Just 2"
+
+=== instance resolved by later statement
+class C a where
+  c :: a -> String
+instance C [Char] where
+  c = id
+instance C [Bool] where
+  c _ = "bools"
+main = do
+  let r x = c [x]
+  putStrLn (r 'a')
+  putStrLn (r True)
+--- output
+a
+bools
+
+=== inferred flexible context top
+class C a where
+  c :: a -> String
+instance C [Char] where
+  c = id
+r x = c [x]
+main = putStrLn (r 'a')
+--- output
+a
+
+=== given vs instance
+f :: Show [a] => a -> String
+f x = show [x]
+main = putStrLn (f 'a')
+--- output
+"a"
+
+=== given preferred over instance rigid
+f :: Eq (Maybe a) => a -> Bool
+f x = Just x == Just x
+main = print (f 1)
+--- output
+True
+
+=== overlap defer let
+class C a where
+  c :: a -> String
+instance {-# OVERLAPPABLE #-} C [a] where
+  c _ = "list"
+instance C [Char] where
+  c _ = "str"
+main = putStrLn ((\x -> let r = c [x] in if x == 'a' then r else "") 'a')
+--- output
+str
+
+=== overlapping pragma
+class C a where
+  c :: a -> String
+instance C [a] where
+  c _ = "list"
+instance {-# OVERLAPPING #-} C [Char] where
+  c _ = "str"
+main = putStrLn (c "a" ++ c [True])
+--- output
+strlist
+
+=== overlap none at use
+class C a where
+  c :: a -> String
+instance C [a] where
+  c _ = "list"
+instance C [Char] where
+  c _ = "str"
+main = putStrLn (c [True])
+--- output
+list
+
+=== tilde instance context
+class C a where
+  c :: a -> String
+instance (a ~ Char) => C [a] where
+  c = id
+main = putStrLn ((\x -> c [x]) 'a')
+--- output
+a
+
+=== tilde instance improves
+import Data.String
+newtype S a = S [a]
+instance (a ~ Char) => IsString (S a) where
+  fromString = S
+un (S x) = x
+main = print (length (un (fromString "abc")))
+--- output
+3
+
+=== multi superclass
+class (Show a, Show b) => P a b where
+  p :: a -> b -> String
+  p a b = show a ++ show b
+instance P Int Bool
+f :: P a b => a -> b -> String
+f a b = show a ++ p a b
+main = putStrLn (f (1 :: Int) True)
+--- output
+11True
+
+=== multi method order TypeApplications
+{-# LANGUAGE AllowAmbiguousTypes #-}
+class Conv a b where
+  conv :: a -> b
+instance Conv Int String where
+  conv = show
+main = putStrLn (conv @Int @String 3)
+--- output
+3
+
+=== constraint kind class arg
+import Data.Kind
+type C2 a b = (Show a, Show b)
+f :: C2 a b => a -> b -> String
+f a b = show a ++ show b
+data D (c :: Type -> Constraint) = D
+main = putStrLn (f 1 'a')
+--- output
+1'a'
+
+=== standalone specific
+data T a = T a
+deriving instance Show (T Int)
+main = print (T (1 :: Int))
+--- output
+T 1
+
+=== generic metadata
+import GHC.Generics
+data T = A { fld :: Int } | B Char deriving (Generic)
+main = print (datatypeName (from (B 'a')), case from (A 1) of { M1 (L1 c@(M1 (M1 _))) -> (conName c, conIsRecord c); M1 (R1 c) -> (conName c, False) })
+--- output
+("T",("A",True))
+
+=== generic fields
+import GHC.Generics
+data T = A { fld :: Int, g :: Bool } deriving (Generic)
+main = print (case from (A 1 True) of M1 (M1 (a :*: b)) -> (selName a, selName b))
+--- output
+("fld","g")
+
+=== generic sum shape
+import GHC.Generics
+data T = A | B | C | D | E deriving (Generic)
+sh :: Rep T x -> String
+sh (M1 r) = case r of { L1 (L1 _) -> "LL"; L1 (R1 _) -> "LR"; R1 (L1 _) -> "RL"; R1 (R1 (L1 _)) -> "RRL"; R1 (R1 (R1 _)) -> "RRR" }
+main = print (map (sh . from) [A, B, C, D, E], (to (from C) :: T) `seq` ())
+--- output
+(["LL","LR","RL","RRL","RRR"],())
+
+=== generic default
+{-# LANGUAGE DefaultSignatures #-}
+import GHC.Generics
+class Enc a where
+  enc :: a -> String
+  default enc :: (Generic a, GEnc (Rep a)) => a -> String
+  enc = genc . from
+class GEnc f where
+  genc :: f p -> String
+instance GEnc U1 where
+  genc _ = "u"
+instance (GEnc a, GEnc b) => GEnc (a :*: b) where
+  genc (a :*: b) = genc a ++ "," ++ genc b
+instance (GEnc a, GEnc b) => GEnc (a :+: b) where
+  genc (L1 a) = 'L' : genc a
+  genc (R1 a) = 'R' : genc a
+instance GEnc a => GEnc (M1 i c a) where
+  genc (M1 a) = genc a
+instance Enc a => GEnc (K1 i a) where
+  genc (K1 a) = enc a
+instance Enc Int where
+  enc = show
+data T = A Int Int | B deriving (Generic)
+instance Enc T
+main = putStrLn (enc (A 1 2) ++ enc B)
+--- output
+L1,2Ru
+
+=== postfix op section partial
+main = print ((subtract 1 `id`) 3)
+--- output
+2
+
+=== star type operator
+{-# LANGUAGE NoStarIsType #-}
+import Data.Kind (Type)
+type a * b = (a, b)
+f :: Int * Bool -> Int
+f (a, _) = a
+main = print (f (1, True))
+--- output
+1
+
+=== derive context field app
+data T f a = T (Maybe a) [f] deriving (Show)
+main = print (T (Just 1) "ab")
+--- output
+T (Just 1) "ab"
+
+=== derive recursive nested
+data R a = R a [R a] deriving (Eq, Show)
+main = print (R 1 [R 2 []])
+--- output
+R 1 [R 2 []]
+
+=== newtype deriving MonadTrans stack
+import Control.Monad.State.Strict
+newtype P a = P (State Int a) deriving (Functor, Applicative, Monad)
+run (P m) = runState m
+main = print (run (P (put 3) >> P get) 0)
+--- output
+(3,3)
+
+=== flexible superclass concrete
+class C a where
+  c :: a -> String
+instance C [a] where
+  c _ = "list"
+class C [a] => K a where
+  k :: a -> String
+  k x = c [x]
+instance K Int
+main = putStrLn (k (1 :: Int))
+--- output
+list
+
+=== derive residual higher kinded
+data F f a = F (f a) deriving (Show)
+main = print (F (Just 1))
+--- output
+F (Just 1)
+
+=== derive residual functor
+data F f a = F (f a) deriving (Functor)
+main = case fmap (+ 1) (F (Just 1)) of F m -> print m
+--- output
+Just 2
+
+=== MonoLocalBinds closed
+{-# LANGUAGE TypeFamilies #-}
+f :: Int -> (Int, Double)
+f z = (g 1, g 2.5) where g y = y + y
+main = print (f 1)
+--- output
+(2,5.0)
+
+=== multi generic product shape
+import GHC.Generics
+data T = T Int Int Int Int Int deriving (Generic)
+main = print (case from (T 1 2 3 4 5) of M1 (M1 ((M1 (K1 a) :*: M1 (K1 b)) :*: (M1 (K1 c) :*: (M1 (K1 d) :*: M1 (K1 e))))) -> [a, b, c, d, e])
+--- output
+[1,2,3,4,5]
+
+=== generic empty and newtype
+import GHC.Generics
+data V deriving (Generic)
+newtype N = N Int deriving (Generic)
+main = print (isNewtype (from (N 1)), (to (from (N 3)) :: N) `seq` ())
+--- output
+(True,())
+
+=== multi flexible instance choose by result
+class Conv a b where
+  conv :: a -> b
+instance Conv Int String where
+  conv = show
+instance Conv Int Int where
+  conv = (+ 1)
+main = putStrLn (let r = conv (3 :: Int) in r)
+--- output
+3
+
+=== inferred context local exported sig
+pairUp x y = (x == y, show x)
+main = print (pairUp 1 1, pairUp 'a' 'b')
+--- output
+((True,"1"),(False,"'a'"))
+
+=== local overloaded with outer dict
+f :: (Num a, Show a) => a -> [String]
+f n = [g 1, g n] where g k = show (k + n)
+main = print (f (2 :: Int))
+--- output
+["3","4"]
+
+=== local overloaded recursion
+main = let sm n = if n == 0 then 0 else n + sm (n - 1) in print (sm (3 :: Int), sm (3 :: Double))
+--- output
+(6,6.0)
+
+=== let polymorphic constrained operator section
+main = let tw f = f . f; inc = (+ 1) in print (tw inc 1, tw not True)
+--- output
+(3,True)
+
+=== binary negative and big
+main = print (-0b11 :: Int, 0b1_0000 :: Int)
+--- output
+(-3,16)
+
+=== hexfloat variants
+{-# LANGUAGE HexFloatLiterals #-}
+main = print (0x0.1 :: Double, 0xF.FFp-4 :: Double, 0x1p10 :: Double)
+--- output
+(6.25e-2,0.999755859375,1024.0)
+
+=== postfix undefined
+main = (undefined `seq`) `seq` putStrLn "ok"
+--- output
+ok
+
+=== constraint partial class synonym
+type S = Show
+f :: S a => a -> String
+f = show
+main = putStrLn (f 1)
+--- output
+1
+
+=== class kind sig parameter
+import Data.Kind
+class F (f :: Type -> Type) where
+  e :: f a
+instance F Maybe where
+  e = Nothing
+main = print (e :: Maybe Int)
+--- output
+Nothing
+
+=== standalone kind sig class
+import Data.Kind
+type F :: (Type -> Type) -> Constraint
+class F f where
+  e :: f a
+instance F Maybe where
+  e = Nothing
+main = print (e :: Maybe Int)
+--- output
+Nothing
+
+=== allow ambiguous signature
+{-# LANGUAGE AllowAmbiguousTypes #-}
+f :: Show a => Int
+f = 3
+main = print (f @Int)
+--- output
+3
+
+=== overlap none reversed order
+class C a where
+  c :: a -> String
+instance C [Char] where
+  c _ = "str"
+instance C [a] where
+  c _ = "list"
+main = putStrLn (c [True])
+--- output
+list
+
+=== overlap incoherent two
+class C a where
+  c :: a -> String
+instance {-# INCOHERENT #-} C (a, Int) where
+  c _ = "left"
+instance {-# INCOHERENT #-} C (Int, a) where
+  c _ = "right"
+main = putStrLn (c (1 :: Int, 2 :: Int))
+--- output
+left
+
+=== constraint synonym empty with kind
+import Data.Kind
+type Z a = (() :: Constraint)
+f :: Z a => a -> Int
+f _ = 1
+main = print (f 'a')
+--- output
+1
+
+=== cyclic dictionary Fix
+{-# LANGUAGE UndecidableInstances #-}
+newtype Fix f = Fix (f (Fix f))
+deriving instance Show (f (Fix f)) => Show (Fix f)
+main = print (Fix (Just (Fix Nothing)))
+--- output
+Fix (Just (Fix Nothing))
+
+=== cyclic dictionary two classes
+{-# LANGUAGE UndecidableInstances #-}
+class A a where
+  a :: a -> Int
+class B a where
+  b :: a -> Int
+instance B Int => A Int where
+  a _ = 3
+instance A Int => B Int where
+  b x = a x
+main = print (b (1 :: Int))
+--- output
+3
+
+=== cyclic dictionary Fix Eq and Ord
+{-# LANGUAGE UndecidableInstances #-}
+newtype Fix f = Fix (f (Fix f))
+deriving instance Eq (f (Fix f)) => Eq (Fix f)
+deriving instance (Ord (f (Fix f)), Eq (f (Fix f))) => Ord (Fix f)
+main = print (Fix [Fix [], Fix [Fix []]] < Fix [Fix [Fix []]], Fix (Just (Fix Nothing)) == Fix Nothing)
+--- output
+(True,False)
+
+=== cyclic dictionary inside function
+{-# LANGUAGE UndecidableInstances #-}
+newtype Fix f = Fix (f (Fix f))
+data L a r = N | C a r deriving (Show)
+instance Show (f (Fix f)) => Show (Fix f) where
+  showsPrec d (Fix x) = showsPrec d x
+f :: Show a => a -> String
+f x = show (Fix (C x (Fix N)))
+main = putStrLn (f 'a') >> putStrLn (f True)
+--- output
+C 'a' N
+C True N
+
+=== cyclic superclass dictionary
+{-# LANGUAGE UndecidableInstances #-}
+class S a where
+  s :: a -> Int
+class S a => K a where
+  k :: a -> Int
+instance K a => S [a] where
+  s _ = 1
+instance S [a] => S (Maybe a) where
+  s _ = 2
+instance S (Maybe Int) => K Int where
+  k _ = 4
+instance S Int where
+  s _ = 5
+main = print (s (Just (1 :: Int)), k (1 :: Int))
+--- output
+(2,4)
+
+=== derive context nested variables
+data H f g a = H (f (g a)) deriving (Show)
+main = print (H (Just [1]))
+--- output
+H (Just [1])
+
+=== instance method sees itself
+class C a where
+  c :: a -> String
+  d :: a -> String
+instance {-# OVERLAPPABLE #-} C [a] where
+  c _ = "list"
+  d x = c x
+instance {-# OVERLAPPING #-} C [Char] where
+  c _ = "str"
+  d _ = "dstr"
+main = putStrLn (d [True])
+--- output
+list
+
+=== MonoLocalBinds annotated free variable
+{-# LANGUAGE MonoLocalBinds #-}
+k :: Int -> ((Int, Bool), (Int, Char))
+k y = let { g :: Int -> Int; g z = z + y; h x = (g 1, x) } in (h True, h 'a')
+main = print (k 2)
+--- output
+((3,True),(3,'a'))
+
+=== constraint in expression annotation
+main = print ((read :: Read a => String -> a) "1" :: Int)
+--- output
+1
+
+=== default IsString type
+{-# LANGUAGE OverloadedStrings #-}
+import Data.String
+newtype T = T String deriving (Show)
+instance IsString T where
+  fromString = T
+default (T)
+main = print "x"
+--- output
+T "x"
+
+=== superclass equality
+{-# LANGUAGE TypeFamilies #-}
+class (b ~ Int) => D b where
+  d :: b -> Int
+instance D Int where
+  d = (+ 1)
+f :: D b => b -> Int
+f x = x + d x
+main = print (f 2)
+--- output
+5
+
+=== knot two way simulation
+data D = D { m :: Int -> Int, sup :: D }
+f1 :: D -> D
+f1 o = D { m = \n -> if n == 0 then 0 else m o (n - 1), sup = o }
+f2 :: D -> D
+f2 o = D { m = \n -> if n == 0 then 1 else m o (n - 1), sup = o }
+main = let { a = f1 b; b = f2 a } in print (m a 10, m (sup a) 10, m a 200001)
+--- output
+(0,1,1)
+
+=== class equality on hidden variable
+class (b ~ Int) => D b where
+  d :: b -> Int
+instance D Int where
+  d = (+ 1)
+data T = forall b. D b => MkT b
+f t = case t of MkT _ -> True
+main = print (f (MkT (1 :: Int)))
+--- output
+True
+
+=== class equality pattern outer variable annotated
+class (b ~ Int) => D b where
+  d :: b -> Int
+instance D Int where
+  d = (+ 1)
+data T b = D b => MkT b
+f :: T b -> Bool
+f t = case t of MkT _ -> True
+main = print (f (MkT (1 :: Int)))
+--- output
+True
+
+=== signature equality in body
+f :: (b ~ Int) => b -> Bool
+f t = let g x = x == t in g 3
+h :: (b ~ Int) => b -> (Int, Bool)
+h t = (\y -> (y, True)) t
+main = print (f 3, h 4)
+--- output
+(True,(4,True))

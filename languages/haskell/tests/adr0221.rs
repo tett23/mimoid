@@ -11,6 +11,18 @@ fn adr0221_i1_programs_match_ghc() {
     ghc_programs::check(include_str!("adr0221/programs.txt"), "");
 }
 
+/// The programs of the survey that GHC accepts, but the one that calls C (`adr0184.rs` does).
+#[test]
+fn adr0221_a1_survey_matches_ghc() {
+    ghc_programs::check_together(include_str!("adr0221/survey.txt"));
+}
+
+/// The programs of the survey that mimoid rejects.
+#[test]
+fn adr0221_a1_survey_errors_match_ghc() {
+    ghc_programs::check(include_str!("adr0221/survey-errors.txt"), "");
+}
+
 const DERIVING: &str = include_str!("adr0221/deriving.txt");
 
 /// The contexts of derived instances, standalone `deriving`, and `deriving` for a newtype.
