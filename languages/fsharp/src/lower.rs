@@ -25,8 +25,10 @@ use std::sync::OnceLock;
 
 mod choose;
 mod format;
+mod operators;
 
 use choose::TypeFunctions;
+pub(crate) use operators::{operator_name, prefix_name};
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
 const FSHARP_TRIVIA: &[&str] = &["Ws", "LineComment", "BlockComment", "Directive"];
@@ -784,10 +786,11 @@ fn is_private(node: &CstNode) -> bool {
 /// `peghs::unresolved_name`, but with the name given, for references whose node holds more
 /// than the name (a call head followed by its parenthesized argument).
 fn unresolved_at(node: &CstNode, name: &str) -> String {
-    format!(
-        "{}:{}: unresolved name `{name}`",
-        node.span.start.line, node.span.start.column
-    )
+    error_at(node, &format!("unresolved name `{name}`"))
+}
+
+fn error_at(node: &CstNode, why: &str) -> String {
+    format!("{}:{}: {why}", node.span.start.line, node.span.start.column)
 }
 
 #[derive(Debug, Clone)]
@@ -1051,6 +1054,9 @@ pub(crate) struct LowerCtx {
     input_index: usize,
     /// Top-level functions and values of this module.
     module_fns: BTreeSet<String>,
+    /// Where the scope of each operator of this file starts, by symbol: at its definition, or
+    /// after it without `rec`.
+    operator_starts: BTreeMap<String, usize>,
     /// Names of this module that are not visible from other modules (`private`).
     private_names: BTreeSet<String>,
     entry_target: Option<String>,
@@ -1100,6 +1106,7 @@ impl LowerCtx {
             module_path,
             input_index,
             module_fns: BTreeSet::new(),
+            operator_starts: BTreeMap::new(),
             private_names: BTreeSet::new(),
             entry_target: None,
             env,
@@ -1111,7 +1118,13 @@ impl LowerCtx {
 
     /// The symbol of a top-level definition of this module (ADR 0052).
     pub(crate) fn top_sym(&self, name: &str) -> String {
-        qualified_symbol(&self.module_path, name)
+        // `(+.)`, `(+/)` and `(+-)` have different symbols.
+        let (path, op) = name.split_at(name.find('(').unwrap_or(name.len()));
+        let op = op
+            .replace('.', "_dot")
+            .replace('/', "_slash")
+            .replace('-', "_minus");
+        qualified_symbol(&self.module_path, &format!("{path}{op}"))
     }
 
     /// The symbol of a name the lowering generates (ADR 0052).
@@ -1295,6 +1308,11 @@ impl LowerCtx {
                             }
                             self.module_fns.insert(fname.clone());
                             let sym = self.top_sym(&fname);
+                            if fname.starts_with('(') {
+                                let (start, end) = place_of(b);
+                                let start = if la.has_token("rec") { start } else { end };
+                                self.operator_starts.insert(sym.clone(), start);
+                            }
                             self.fn_ret_float.insert(sym.clone(), ret_f);
                             self.fn_arities.insert(sym.clone(), params.len());
                             if let Some(rty) = infer_binding_ret_type(b) {
@@ -1829,6 +1847,7 @@ impl LowerCtx {
         }
 
         // Emit each member function and auto-property.
+        let mut operators = BTreeSet::new();
         for md in &member_defns {
             let Some(mc) = md.child_rule("MemberCore") else {
                 continue;
@@ -1857,6 +1876,10 @@ impl LowerCtx {
                 && let Some(parsed) = parse_member_binding_head(mb, is_static)
                 && let Some((fn_sym, _, _, _)) = info.methods.get(&parsed.mname)
             {
+                if parsed.mname.starts_with('(') && !operators.insert(parsed.mname.clone()) {
+                    let why = format!("unsupported overloaded operator `{}`", parsed.mname);
+                    return Err(error_at(mb, &why));
+                }
                 let body_blk = mb.child_rule("Block").or_else(|| {
                     mb.child_rules("Accessor")
                         .into_iter()
@@ -2512,8 +2535,15 @@ impl LowerCtx {
             let markers: Vec<String> = group.iter().filter_map(|g| g.4.clone()).collect();
             let mut first_pass = Vec::with_capacity(group.len());
             let mut free = Vec::with_capacity(group.len());
-            for (b, ..) in &group {
+            for (b, fname, ..) in &group {
                 let mut inner_env = env_after.clone();
+                // Without `rec`, the body of `let (+) a b = ...` calls the `+` before it.
+                if fname.starts_with('(') && !la.has_token("rec") {
+                    match env.get(fname) {
+                        Some(before) => inner_env.insert(fname.clone(), before.clone()),
+                        None => inner_env.remove(fname),
+                    };
+                }
                 let mut inner_scope = scope_after.clone();
                 inner_scope.extend(markers.iter().cloned());
                 let (pvars, complex_pats) =
@@ -2891,12 +2921,13 @@ impl LowerCtx {
         let mut cur = first;
         for (op_n, rhs_n) in ops.into_iter().zip(items.into_iter().skip(1)) {
             let r = self.lower_hat_expr(rhs_n, env, scope)?;
-            let e = self.combine_fs_compare(cur, op_n.collect_text().trim(), r);
+            let e = self.binary_operator(op_n, cur, r, env, scope)?;
             cur = self.typed((start, place_of(rhs_n).1), e);
         }
         Ok(cur)
     }
 
+    /// `l op r` for a pipe, a composition or a comparison. The callers pass no other operator.
     fn combine_fs_compare(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
         match op {
             "|>" => TypedExpr::scalar(mimoid_lang_common::ir::call_closure(r.expr, vec![l.expr])),
@@ -2940,12 +2971,12 @@ impl LowerCtx {
                     ("<=", true) => PrimOp::FLe,
                     (">", true) => PrimOp::FGt,
                     (">=", true) => PrimOp::FGe,
-                    ("=", false) => PrimOp::Eq,
                     ("<>", false) | ("!=", false) => PrimOp::Ne,
                     ("<", false) => PrimOp::Lt,
                     ("<=", false) => PrimOp::Le,
                     (">", false) => PrimOp::Gt,
                     (">=", false) => PrimOp::Ge,
+                    // `=`
                     _ => PrimOp::Eq,
                 };
                 TypedExpr::scalar(prim(prim_op, vec![le, re]))
@@ -2969,16 +3000,14 @@ impl LowerCtx {
             let rhs = self.lower_hat_expr(rhs_n, env, scope)?;
             let op = op_n.collect_text();
             let op = op.trim();
-            if op == "@" {
+            let name = "(@)";
+            if op == "@" && !env.contains_key(name) && !self.defines_operator(name, op_n) {
                 if let Some(r) = self.resolve_name(&["List".to_owned(), "append".to_owned()]) {
                     return Ok(self.apply_resolved(r, vec![lhs, rhs]));
                 }
                 return Ok(self.inline_list_append(lhs, rhs));
             }
-            if let Some(r) = self.resolve_name(&[format!("({op})")]) {
-                return Ok(self.apply_resolved(r, vec![lhs, rhs]));
-            }
-            return Err(unresolved_at(op_n, op));
+            return self.binary_operator(op_n, lhs, rhs, env, scope);
         }
         Ok(lhs)
     }
@@ -3062,12 +3091,12 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let items = node.child_rules("MulExpr");
         let ops = node.child_rules("AddOp");
+        let start = place_of(items[0]).0;
         let mut cur = self.lower_mul_expr(items[0], env, scope)?;
         for (op_n, rhs_n) in ops.into_iter().zip(items.into_iter().skip(1)) {
             let r = self.lower_mul_expr(rhs_n, env, scope)?;
-            let op_txt = op_n.collect_text();
-            let op = op_txt.trim();
-            cur = self.arithmetic(cur, op, r);
+            let e = self.binary_operator(op_n, cur, r, env, scope)?;
+            cur = self.typed((start, place_of(rhs_n).1), e);
         }
         Ok(cur)
     }
@@ -3080,19 +3109,17 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let items = node.child_rules("PowExpr");
         let ops = node.child_rules("MulOp");
+        let start = place_of(items[0]).0;
         let mut cur = self.lower_pow_expr(items[0], env, scope)?;
         for (op_n, rhs_n) in ops.into_iter().zip(items.into_iter().skip(1)) {
             let r = self.lower_pow_expr(rhs_n, env, scope)?;
-            let op_txt = op_n.collect_text();
-            let op = op_txt.trim();
-            // The other operators of this precedence are read as `*`.
-            let op = if matches!(op, "/" | "%") { op } else { "*" };
-            cur = self.arithmetic(cur, op, r);
+            let e = self.binary_operator(op_n, cur, r, env, scope)?;
+            cur = self.typed((start, place_of(rhs_n).1), e);
         }
         Ok(cur)
     }
 
-    fn lower_pow_expr(
+    fn lower_pow_expr_untyped(
         &mut self,
         node: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -3101,7 +3128,13 @@ impl LowerCtx {
         let pe = node
             .child_rule("PrefixExpr")
             .ok_or("PowExpr missing PrefixExpr")?;
-        self.lower_prefix_expr(pe, env, scope)
+        let base = self.lower_prefix_expr(pe, env, scope)?;
+        let (Some(op_n), Some(exponent)) = (node.child_rule("PowOp"), node.child_rule("PowExpr"))
+        else {
+            return Ok(base);
+        };
+        let exponent = self.lower_pow_expr(exponent, env, scope)?;
+        self.binary_operator(op_n, base, exponent, env, scope)
     }
 
     fn lower_prefix_expr_untyped(
@@ -3110,27 +3143,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        if let Some(po) = node.child_rule("PrefixOp")
+        if let Some(op_n) = node.child_rule("PrefixOp")
             && let Some(inner) = node.child_rule("PrefixExpr")
         {
-            let rhs = self.lower_prefix_expr(inner, env, scope)?;
-            let op_txt = po.collect_text();
-            let op = op_txt.trim();
-            if op == "-" {
-                return Ok(if rhs.is_float {
-                    TypedExpr::float(prim(PrimOp::FNeg, vec![rhs.expr]))
-                } else {
-                    TypedExpr::scalar(prim(PrimOp::Neg, vec![rhs.expr]))
-                });
-            }
-            if op == "not" || op == "!" {
-                return Ok(TypedExpr::scalar(if_else(
-                    rhs.expr,
-                    bool_lit(false),
-                    bool_lit(true),
-                )));
-            }
-            return Ok(rhs);
+            let operand = self.lower_prefix_expr(inner, env, scope)?;
+            return self.prefix_operator(op_n, operand, env, scope);
         }
         if let Some(ke) = node.child_rule("KeywordExpr") {
             return self.lower_keyword_expr(ke, env, scope);
@@ -4138,14 +4155,8 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let inner = self.lower_atomic(an.child_rule("Atomic").unwrap(), env, scope)?;
-        if let Some(apo) = an.child_rule("AdjacentPrefixOp")
-            && apo.collect_text().trim() == "-"
-        {
-            return Ok(if inner.is_float {
-                TypedExpr::float(prim(PrimOp::FNeg, vec![inner.expr]))
-            } else {
-                TypedExpr::scalar(prim(PrimOp::Neg, vec![inner.expr]))
-            });
+        if let Some(op_n) = an.child_rule("AdjacentPrefixOp") {
+            return self.prefix_operator(op_n, inner, env, scope);
         }
         Ok(inner)
     }
@@ -4486,6 +4497,12 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(op) = ac.child_rule("OpName") {
+            return self.operator_value(ac, op.collect_text().trim(), env);
+        }
+        if ac.has_token("(*)") {
+            return self.operator_value(ac, "*", env);
+        }
         if ac.has_token("[|") {
             let mut elems = Vec::new();
             if let Some(ba) = ac.child_rule("BlockAt") {
@@ -4531,12 +4548,6 @@ impl LowerCtx {
                 return self.lower_block_at(ba, env, scope);
             }
             return Ok(TypedExpr::scalar(unit()));
-        }
-        if let Some(op) = ac.child_rule("OpName")
-            && let Some(ty) = self.type_at(ac)
-            && let Some(f) = self.function_value(op.collect_text().trim(), &ty)
-        {
-            return Ok(f);
         }
         if ac.has_token("(") && ac.child_rule("ParenBody").is_none() {
             return Ok(TypedExpr::scalar(unit()));
@@ -5208,6 +5219,9 @@ impl LowerCtx {
     }
 
     fn lower_atomic_pattern(&mut self, ap: &CstNode) -> Result<Pat, String> {
+        if let Some(name) = operator_name(ap) {
+            return Ok(Pat::Var(name));
+        }
         if ap.has_token("[|") {
             return Ok(Pat::Wild);
         }
@@ -5327,6 +5341,7 @@ typed_lowering! {
     lower_cons_expr => lower_cons_expr_untyped,
     lower_add_expr => lower_add_expr_untyped,
     lower_mul_expr => lower_mul_expr_untyped,
+    lower_pow_expr => lower_pow_expr_untyped,
     lower_prefix_expr => lower_prefix_expr_untyped,
     lower_keyword_expr => lower_keyword_expr_untyped,
     lower_app_expr => lower_app_expr_untyped,
@@ -5480,7 +5495,6 @@ fn is_builtin_call(path: &[String], argc: usize) -> bool {
     }
 }
 
-/// The precedence of an operator of a `CompareExpr`, and whether it is right associative.
 fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {
     if want_flt && !is_flt {
         prim(PrimOp::IntToFloat, vec![e])
@@ -5733,7 +5747,7 @@ pub(crate) fn parse_member_binding_head<'a>(
     let p_app = hp.find_first("PatternApp")?;
     let (raw_head, param_aps) = if let Some(ph) = p_app.child_rule("PatternHead") {
         (
-            ph.collect_text().trim().to_owned(),
+            operator_name(ph).unwrap_or_else(|| ph.collect_text().trim().to_owned()),
             p_app.child_rules("AtomicPattern"),
         )
     } else {
@@ -5879,7 +5893,8 @@ fn collect_fsi_public_names(decls: &[&CstNode]) -> BTreeSet<String> {
             if let Some((cases, partial)) = active_pattern_cases(io) {
                 out.insert(active_pattern_fn_name(&cases, partial));
             } else {
-                out.insert(io.collect_text().trim().to_owned());
+                let name = operator_name(io);
+                out.insert(name.unwrap_or_else(|| io.collect_text().trim().to_owned()));
             }
         } else if let Some(tds) = core.child_rule("TypeDefns") {
             for td in tds.find_all("TypeDefn") {
@@ -5965,7 +5980,7 @@ pub(crate) fn parse_binding_head(
     if let Some(ph) = p_app.child_rule("PatternHead") {
         let name = match active_pattern_cases(ph) {
             Some((cases, partial)) => active_pattern_fn_name(&cases, partial),
-            None => ph.collect_text().trim().to_owned(),
+            None => operator_name(ph).unwrap_or_else(|| ph.collect_text().trim().to_owned()),
         };
         let mut params = Vec::new();
         for ap in p_app.child_rules("AtomicPattern") {
@@ -5988,9 +6003,10 @@ pub(crate) fn parse_binding_head(
 
     // 0-arg top-level value binding like `let x = ...`
     if let Some(ap) = p_app.child_rule("AtomicPattern")
-        && let Some(tok) = find_first_token_kind(ap, "IdentText")
+        && let Some(name) =
+            operator_name(ap).or_else(|| Some(find_first_token_kind(ap, "IdentText")?.text.clone()))
     {
-        return Some((tok.text.clone(), Vec::new(), ret_f, has_entry));
+        return Some((name, Vec::new(), ret_f, has_entry));
     }
     None
 }
