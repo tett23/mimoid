@@ -2360,6 +2360,19 @@ impl LowerCtx {
         let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
         let mut out = Vec::with_capacity(plan_args.len());
         let mut lets = Vec::new();
+        // Named arguments in another order than that of the parameters are computed as written.
+        let order: Vec<usize> = (plan_args.iter())
+            .filter_map(|a| match a {
+                Arg::Given(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        if !order.is_sorted() {
+            for slot in given.iter_mut().flatten() {
+                let v = self.fresh.fresh("_named");
+                lets.push((v.clone(), std::mem::replace(slot, var(v))));
+            }
+        }
         for a in plan_args {
             let expr = match a {
                 Arg::Given(i) => given
