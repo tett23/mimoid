@@ -17,6 +17,7 @@ module Control.Monad
   , replicateM
   , replicateM_
   , filterM
+  , guard
   , forever
   , zipWithM
   , zipWithM_
@@ -44,6 +45,10 @@ instance MonadPlus []
 
 msum :: (Foldable t, MonadPlus m) => t (m a) -> m a
 msum = asum
+
+guard :: Alternative f => Bool -> f ()
+guard True = pure ()
+guard False = empty
 
 when :: Applicative f => Bool -> f () -> f ()
 when b m = if b then m else pure ()
