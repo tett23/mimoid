@@ -64,11 +64,14 @@ fn adr0199_i3_list_utils() {
     );
 }
 
-#[test]
-fn adr0199_a1_programs_match_ghc() {
+/// How many tests share the programs, so that no CI job has all of them.
+const PARTS: usize = 4;
+
+fn programs_match_ghc(part: usize) {
     let programs = sections(include_str!("fixtures/containers/programs.txt"));
     let results = sections(include_str!("fixtures/containers/programs.expected"));
-    for ((name, src), (header, expected)) in programs.zip(results) {
+    let pairs = programs.zip(results).skip(part).step_by(PARTS);
+    for ((name, src), (header, expected)) in pairs {
         let (result_name, code) = header.split_once('|').expect("a name and an exit code");
         assert_eq!(name, result_name);
         if code == "0" {
@@ -77,6 +80,26 @@ fn adr0199_a1_programs_match_ghc() {
             assert_e2e_wasm_and_native_traps(&compile(name, src), "");
         }
     }
+}
+
+#[test]
+fn adr0199_a1_programs_match_ghc_1() {
+    programs_match_ghc(0);
+}
+
+#[test]
+fn adr0199_a1_programs_match_ghc_2() {
+    programs_match_ghc(1);
+}
+
+#[test]
+fn adr0199_a1_programs_match_ghc_3() {
+    programs_match_ghc(2);
+}
+
+#[test]
+fn adr0199_a1_programs_match_ghc_4() {
+    programs_match_ghc(3);
 }
 
 #[test]

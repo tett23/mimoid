@@ -60,7 +60,10 @@ adr0226::adr0226_i3_invalid_export_lists_are_errors 60
 adr0180::adr0180_i3_class_names_resolve_in_scope 59
 adr0188::adr0188_i6_literals_with_a_huge_exponent_are_errors 58
 adr0223::adr0223_a1_lazy_programs_match_ghc_2 56
-adr0199::adr0199_a1_programs_match_ghc 150
+adr0199::adr0199_a1_programs_match_ghc_1 60
+adr0199::adr0199_a1_programs_match_ghc_2 60
+adr0199::adr0199_a1_programs_match_ghc_3 60
+adr0199::adr0199_a1_programs_match_ghc_4 60
 adr0199::adr0199_i3_modules_match_ghc 60
 adr0199::adr0199_a2_types_match_ghc 50
 adr0219::adr0219_i4_long_list_of_calls 55
