@@ -947,6 +947,9 @@ impl LowerCtx {
         if let Some(b) = env.get(raw) {
             return Ok(Resolved::Local(b.clone()));
         }
+        if self.decisions.is_method(node) {
+            return Ok(Resolved::Builtin(raw.to_owned()));
+        }
         let own = self.own_name(node, raw, |ctx, m| {
             let r = ctx.module_name(m, raw)?;
             let sym = match &r {

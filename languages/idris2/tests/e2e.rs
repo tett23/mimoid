@@ -1346,20 +1346,12 @@ fn adr0116_i6_a2_idris2_stdlib_150_files_compile() {
     }
     // All of them compiled while a form without a lowering silently became `()` (`with`,
     // `(x ** y)`, `!e` and others). ADR 0307 makes those forms errors in every module.
-    // `Control.App` fails for another reason: its `do` in `IO` uses the overloaded `pure` of the
-    // prelude, which is resolved to that of its namespace `App1`.
     let (unsupported, other): (Vec<String>, Vec<String>) = failures.into_iter().partition(|e| {
         e.contains(": unsupported expression `") || e.contains(": unsupported pattern `")
     });
+    assert!(other.is_empty(), "{}", other.join("\n"));
     assert!(
-        other
-            .iter()
-            .all(|e| e.contains("Control/App.idr: 375:26: type mismatch")),
-        "{}",
-        other.join("\n")
-    );
-    assert!(
-        unsupported.len() <= 65,
+        unsupported.len() <= 66,
         "{} files have a form without a lowering:\n{}",
         unsupported.len(),
         unsupported.join("\n")

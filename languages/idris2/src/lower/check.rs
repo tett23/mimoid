@@ -10,8 +10,8 @@
 use super::dependent::{clause_variable, refine, settled};
 use super::strings::{StrPart, is_multi_line, str_lit_parts};
 use super::tables::{
-    FnType, RecArg, Tables, impl_defs, impl_header, impl_symbol, map_record_ctor_args, simple_name,
-    tuple_ty, ty_to_constraint,
+    FnType, IfaceInfo, RecArg, Tables, impl_defs, impl_header, impl_symbol, map_record_ctor_args,
+    simple_name, tuple_ty, ty_to_constraint,
 };
 use super::{
     ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs, split_op_expr_base,
@@ -89,6 +89,9 @@ pub(super) struct Decisions {
     primitive: BTreeSet<usize>,
     /// The names whose operand is a `List`, by their start.
     lists: BTreeSet<usize>,
+    /// The names that are a method although a `namespace` of the file has a function of the same
+    /// name, by their start.
+    methods: BTreeSet<usize>,
 }
 
 impl Decisions {
@@ -98,6 +101,11 @@ impl Decisions {
 
     pub(super) fn name(&self, n: &CstNode) -> Option<&Decision> {
         self.names.get(&key(n))
+    }
+
+    /// Whether the name at `n` is a method and not the function that its `namespace` declares.
+    pub(super) fn is_method(&self, n: &CstNode) -> bool {
+        self.methods.contains(&key(n))
     }
 
     /// Whether the operand of the function named at `n` is a `List`.
@@ -129,6 +137,20 @@ impl Decisions {
     pub(super) fn operands(&self, n: &CstNode) -> (Option<Prim>, Option<Prim>) {
         self.operands.get(&key(n)).copied().unwrap_or_default()
     }
+}
+
+/// The type of the method `index` of the interface `info` with fresh arguments for the
+/// parameters of the interface, and these arguments.
+fn method_type(tc: &mut Tc, info: &IfaceInfo, index: usize) -> (Ty, Vec<Ty>) {
+    let map: BTreeMap<String, Ty> = info
+        .iface
+        .params
+        .iter()
+        .map(|p| (p.clone(), tc.fresh()))
+        .collect();
+    let args = info.iface.params.iter().map(|p| map[p].clone()).collect();
+    let mty = info.iface.methods[index].1.subst_vars(&map);
+    (tc.instantiate(&FnType::plain(mty)).0, args)
 }
 
 fn extent(n: &CstNode) -> (usize, usize) {
@@ -195,8 +217,27 @@ type StrLitMeta = (
     Vec<(Constraint, Option<String>)>,
 );
 
+/// A name that is both a function of another `namespace` of the file and a method: the type of
+/// the use chooses one of them, as in Idris 2.
+#[derive(Clone)]
+struct Overload {
+    key: usize,
+    pos: (usize, usize),
+    name: String,
+    ty: Ty,
+    /// The function.
+    sym: String,
+    /// The method: its interface and its index there.
+    method: (String, usize),
+    named: Vec<Option<String>>,
+    extra_givens: Vec<(Constraint, Option<String>)>,
+}
+
 /// The state of checking one definition.
 struct Tc {
+    overloads: Vec<Overload>,
+    /// The overloaded names that are the method, by their start.
+    methods: BTreeSet<usize>,
     s: Subst,
     givens: Vec<Constraint>,
     base_givens: usize,
@@ -227,6 +268,8 @@ impl Tc {
             base_givens,
             pending: Vec::new(),
             lit_metas: Vec::new(),
+            overloads: Vec::new(),
+            methods: BTreeSet::new(),
             list_metas: Vec::new(),
             list_lits: Vec::new(),
             str_lit_metas: Vec::new(),
@@ -248,6 +291,8 @@ impl Tc {
             given_vars: Vec::new(),
             pending: Vec::new(),
             lit_metas: Vec::new(),
+            overloads: Vec::new(),
+            methods: BTreeSet::new(),
             list_metas: Vec::new(),
             list_lits: Vec::new(),
             str_lit_metas: Vec::new(),
@@ -899,10 +944,112 @@ impl LowerCtx {
         Ok(())
     }
 
+    /// Choose the overloaded names of which only one meaning fits the types known so far.
+    /// Whether one was chosen.
+    fn settle_overloads(&mut self, tc: &mut Tc) -> Result<bool, String> {
+        let mut chosen = false;
+        for o in std::mem::take(&mut tc.overloads) {
+            let f = tc.t.fn_types.get(&o.sym).cloned();
+            let info = tc.t.ifaces.get(&o.method.0).cloned();
+            let (Some(f), Some(info)) = (f, info) else {
+                continue;
+            };
+            let fits = |tc: &mut Tc, ty: &Ty| {
+                let before = tc.s.clone();
+                let fits = unify(&mut tc.s, &o.ty, ty).is_ok();
+                if !fits {
+                    tc.s = before;
+                }
+                fits
+            };
+            let before = tc.s.clone();
+            let (method, args) = method_type(tc, &info, o.method.1);
+            let mut as_method = fits(tc, &method);
+            let args_now: Vec<Ty> = args.iter().map(|a| tc.s.apply(a)).collect();
+            if as_method && !args_now.iter().any(Ty::has_metas) {
+                // A type without an implementation is not the one of the method.
+                let c = Constraint {
+                    iface: o.method.0.clone(),
+                    args: args_now,
+                };
+                let interfaces = tc.t.interfaces();
+                as_method = self
+                    .tc_resolve(tc, &interfaces, &c, None, o.pos, &o.name, &o.extra_givens)
+                    .is_ok();
+            }
+            let with_method = std::mem::replace(&mut tc.s, before.clone());
+            let (function, constraints) = tc.instantiate(&f);
+            let as_function = fits(tc, &function);
+            match (as_method, as_function) {
+                (true, false) => {
+                    tc.s = with_method;
+                    tc.methods.insert(o.key);
+                    tc.pending.push(Pending::Method {
+                        key: o.key,
+                        pos: o.pos,
+                        name: o.name,
+                        iface: o.method.0,
+                        index: o.method.1,
+                        args,
+                        named: o.named.into_iter().next().flatten(),
+                        extra_givens: o.extra_givens,
+                    });
+                    chosen = true;
+                }
+                (false, true) => {
+                    if !constraints.is_empty() {
+                        tc.pending.push(Pending::Call {
+                            key: o.key,
+                            pos: o.pos,
+                            name: o.name,
+                            constraints,
+                            named: o.named,
+                            extra_givens: o.extra_givens,
+                        });
+                    }
+                    chosen = true;
+                }
+                (true, true) => {
+                    tc.s = before;
+                    tc.overloads.push(o);
+                }
+                (false, false) => {
+                    tc.s = before;
+                    return Err(format!(
+                        "{}:{}: no meaning of `{}` has the type `{}`",
+                        o.pos.0,
+                        o.pos.1,
+                        o.name,
+                        tc.s.apply(&o.ty)
+                    ));
+                }
+            }
+        }
+        Ok(chosen)
+    }
+
+    /// The function `raw` of a `namespace` of this file that does not enclose the current one.
+    fn function_of_another_namespace(&self, nm: &CstNode, raw: &str) -> Option<String> {
+        let found: Vec<&ModulePath> = self
+            .file_modules
+            .iter()
+            .filter(|m| self.mod_fns.contains_key(&((*m).clone(), raw.to_owned())))
+            .collect();
+        if found.len() != 1 || self.cur_ns.ancestors().any(|a| a == *found[0]) {
+            return None;
+        }
+        match self.module_name(found[0], raw) {
+            Some(Resolved::Fn { sym, .. }) if self.shared_params(&sym).is_empty() => Some(sym),
+            _ => None,
+        }
+        .filter(|_| nm.kind == "Name")
+    }
+
     /// Settle the pending decisions of one definition: default literal and list types,
     /// choose records, then resolve the constraints.
     fn tc_finish(&mut self, tc: &mut Tc, decisions: &mut Decisions) -> Result<(), String> {
         loop {
+            let chosen = self.settle_overloads(tc)?;
             let before = tc.pending.len();
             let pending = std::mem::take(&mut tc.pending);
             for p in pending {
@@ -911,9 +1058,16 @@ impl LowerCtx {
                     tc.pending.push(p);
                 }
             }
-            if tc.pending.len() == before {
+            if tc.pending.len() == before && !chosen {
                 break;
             }
+        }
+        decisions.methods.append(&mut tc.methods);
+        if let Some(o) = tc.overloads.first() {
+            return Err(format!(
+                "{}:{}: ambiguous name `{}` (a method of `{}` and a function of a `namespace`)",
+                o.pos.0, o.pos.1, o.name, o.method.0
+            ));
         }
         for m in tc.list_metas.clone() {
             if matches!(tc.s.shallow(&Ty::Meta(m)), Ty::Meta(_)) {
@@ -2996,6 +3150,25 @@ impl LowerCtx {
                 Local::Poly(f) => tc.instantiate(&f).0,
             });
         }
+        if split_qualified(raw).is_none()
+            && let Some(sym) = self.function_of_another_namespace(nm, raw)
+            && tc.t.fn_types.contains_key(&sym)
+            && let Some(method) = tc.t.methods.get(raw).and_then(|ms| ms.first()).cloned()
+            && tc.t.ifaces.contains_key(&method.0)
+        {
+            let ty = tc.fresh();
+            tc.overloads.push(Overload {
+                key: key(nm),
+                pos: pos(nm),
+                name: raw.to_owned(),
+                ty: ty.clone(),
+                sym,
+                method,
+                named,
+                extra_givens: tc.extra_givens(),
+            });
+            return Ok(ty);
+        }
         let has_user_fn = self
             .file_modules
             .iter()
@@ -3020,15 +3193,7 @@ impl LowerCtx {
             let Some(info) = tc.t.ifaces.get(&iface).cloned() else {
                 return Ok(Ty::Undetermined);
             };
-            let map: BTreeMap<String, Ty> = info
-                .iface
-                .params
-                .iter()
-                .map(|p| (p.clone(), tc.fresh()))
-                .collect();
-            let args: Vec<Ty> = info.iface.params.iter().map(|p| map[p].clone()).collect();
-            let mty = info.iface.methods[index].1.subst_vars(&map);
-            let (ty, _) = tc.instantiate(&FnType::plain(mty));
+            let (ty, args) = method_type(tc, &info, index);
             tc.pending.push(Pending::Method {
                 key: key(nm),
                 pos: pos(nm),
@@ -3192,15 +3357,7 @@ impl LowerCtx {
                 });
                 return Ok(bool_ty());
             }
-            let map: BTreeMap<String, Ty> = info
-                .iface
-                .params
-                .iter()
-                .map(|p| (p.clone(), tc.fresh()))
-                .collect();
-            let args: Vec<Ty> = info.iface.params.iter().map(|p| map[p].clone()).collect();
-            let mty = info.iface.methods[index].1.subst_vars(&map);
-            let (ty, _) = tc.instantiate(&FnType::plain(mty));
+            let (ty, args) = method_type(tc, &info, index);
             tc.pending.push(Pending::Method {
                 key: key(op_node),
                 pos: pos(op_node),
