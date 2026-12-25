@@ -234,6 +234,22 @@ fun main()
 }
 
 #[test]
+fn adr0328_i3_a_fun_clause_of_a_ctl_operation_throws() {
+    assert_prints(
+        r#"effect ask
+  ctl ask(n : int) : int
+fun main()
+  val r =
+    try(fn(e) { println("outer " ++ e.message); 0 })
+      with fun ask(n) { throw("from clause") }
+      finally({ println("fin") }) { ask(1) + 1 }
+  println(r)
+"#,
+        "fin\nouter from clause\n0\n",
+    );
+}
+
+#[test]
 fn adr0328_i5_an_exit_returns_to_the_innermost_resume() {
     assert_prints(
         r#"effect flip
