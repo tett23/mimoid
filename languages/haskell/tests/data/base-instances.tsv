@@ -90,13 +90,13 @@ Bifoldable	Bifoldable (K1 i)	pending 0221
 Bifoldable	Bifoldable Arg	have
 Bifoldable	Bifoldable Const	have
 Bifoldable	Bifoldable Either	have
-Bifoldable1	Bifoldable1 ((,,) x)	pending 0214
-Bifoldable1	Bifoldable1 ((,,,) x y)	pending 0214
-Bifoldable1	Bifoldable1 ((,,,,) x y z)	pending 0214
-Bifoldable1	Bifoldable1 (,)	pending 0214
-Bifoldable1	Bifoldable1 Arg	pending 0200
-Bifoldable1	Bifoldable1 Const	pending 0200
-Bifoldable1	Bifoldable1 Either	pending 0214
+Bifoldable1	Bifoldable1 ((,,) x)	have
+Bifoldable1	Bifoldable1 ((,,,) x y)	have
+Bifoldable1	Bifoldable1 ((,,,,) x y z)	have
+Bifoldable1	Bifoldable1 (,)	have
+Bifoldable1	Bifoldable1 Arg	have
+Bifoldable1	Bifoldable1 Const	have
+Bifoldable1	Bifoldable1 Either	have
 Bifunctor	Bifunctor ((,,) x1)	have
 Bifunctor	Bifunctor ((,,,) x1 x2)	have
 Bifunctor	Bifunctor ((,,,,) x1 x2 x3)	have
@@ -798,29 +798,29 @@ Foldable	Foldable f => Foldable (Alt f)	have
 Foldable	Foldable f => Foldable (Ap f)	have
 Foldable	Foldable f => Foldable (M1 i c f)	pending 0221
 Foldable	Foldable f => Foldable (Rec1 f)	pending 0221
-Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Compose f g)	pending 0200
-Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Product.Product f g)	pending 0200
-Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Sum.Sum f g)	pending 0200
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Compose f g)	have
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Product.Product f g)	have
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Sum.Sum f g)	have
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :*: g)	pending 0221
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :+: g)	pending 0221
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :.: g)	pending 0221
-Foldable1	Foldable1 ((,) a)	pending 0197
+Foldable1	Foldable1 ((,) a)	have
 Foldable1	Foldable1 Complex	excluded no module Data.Complex
-Foldable1	Foldable1 Data.Monoid.Product	pending 0200
-Foldable1	Foldable1 Data.Monoid.Sum	pending 0200
-Foldable1	Foldable1 Data.Semigroup.First	pending 0200
-Foldable1	Foldable1 Data.Semigroup.Last	pending 0200
-Foldable1	Foldable1 Data.Semigroup.Max	pending 0200
-Foldable1	Foldable1 Data.Semigroup.Min	pending 0200
-Foldable1	Foldable1 Down	pending 0200
-Foldable1	Foldable1 Dual	pending 0200
-Foldable1	Foldable1 Identity	pending 0200
-Foldable1	Foldable1 NonEmpty	pending 0200
+Foldable1	Foldable1 Data.Monoid.Product	have
+Foldable1	Foldable1 Data.Monoid.Sum	have
+Foldable1	Foldable1 Data.Semigroup.First	have
+Foldable1	Foldable1 Data.Semigroup.Last	have
+Foldable1	Foldable1 Data.Semigroup.Max	have
+Foldable1	Foldable1 Data.Semigroup.Min	have
+Foldable1	Foldable1 Down	have
+Foldable1	Foldable1 Dual	have
+Foldable1	Foldable1 Identity	have
+Foldable1	Foldable1 NonEmpty	have
 Foldable1	Foldable1 Par1	pending 0221
-Foldable1	Foldable1 Solo	pending 0214
+Foldable1	Foldable1 Solo	have
 Foldable1	Foldable1 V1	pending 0221
-Foldable1	Foldable1 f => Foldable1 (Alt f)	pending 0200
-Foldable1	Foldable1 f => Foldable1 (Ap f)	pending 0200
+Foldable1	Foldable1 f => Foldable1 (Alt f)	have
+Foldable1	Foldable1 f => Foldable1 (Ap f)	have
 Foldable1	Foldable1 f => Foldable1 (M1 i c f)	pending 0221
 Foldable1	Foldable1 f => Foldable1 (Rec1 f)	pending 0221
 Fractional	Fractional (f (g a)) => Fractional (Compose f g a)	have

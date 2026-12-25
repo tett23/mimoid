@@ -75,6 +75,7 @@ Data.Array
 Data.Array.Byte
 Data.Array.Unboxed
 Data.Bifoldable
+Data.Bifoldable1
 Data.Bifunctor
 Data.Bitraversable
 Data.Bits

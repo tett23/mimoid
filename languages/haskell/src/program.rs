@@ -450,6 +450,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/Array/Unsafe.hs"),
     ),
     ("Data.Bifoldable", include_str!("../lib/Data/Bifoldable.hs")),
+    (
+        "Data.Bifoldable1",
+        include_str!("../lib/Data/Bifoldable1.hs"),
+    ),
     ("Data.Bifunctor", include_str!("../lib/Data/Bifunctor.hs")),
     (
         "Data.Bitraversable",

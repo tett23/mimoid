@@ -37,6 +37,7 @@ The following modules are those of base 4.20.2.0, with fewer comments and other 
   Data/Functor/Compose.hs
   Data/Functor/Product.hs
   Data/Functor/Sum.hs
+  Data/Bifoldable1.hs
   Data/Foldable1.hs
   Data/List/NonEmpty.hs
 
