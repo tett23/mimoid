@@ -434,3 +434,34 @@ main = do
         "hello\nyou\nnobody\n",
     );
 }
+
+#[test]
+fn a_function_of_a_namespace_does_not_hide_a_method() {
+    assert_prints(
+        r#"module Main
+
+data Box a = MkBox a
+
+namespace Inner
+  export
+  pure : a -> Box a
+  pure x = MkBox x
+
+unbox : Box a -> a
+unbox (MkBox x) = x
+
+later : IO () -> IO ()
+later act = act
+
+main : IO ()
+main = do
+  x <- pure (unbox (the (Box Int) (pure 5)))
+  printLn x
+  later (do printLn (unbox (pure 6))
+            pure ())
+  y <- the (IO Int) (pure 7)
+  printLn y
+"#,
+        "5\n6\n7\n",
+    );
+}

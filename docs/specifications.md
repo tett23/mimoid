@@ -1855,6 +1855,8 @@ F# の `namespace` も `module` の見出しも無いファイルは、ファイ
 修飾した参照 `N.f` の `N` は、今いるモジュールから外側へ順に入れ子のモジュールを探してから、上の順で探す。
 入れ子の中の `open` と `import` は、その入れ子の終わりまで効く。
 Idris 2 の同じファイルの二つの `namespace` が同じ名前を定義し、修飾せずに使うと `ambiguous name` のエラーになる。
+Idris 2 の同じファイルの、使う場所を囲まない一つの `namespace` の関数が、`interface` のメソッドと同じ名前を持つときは、使う場所の型と実装の有無で一つに決める。
+一つに決まらなければ、`ambiguous name` のエラーになる。
 F# の `[<AutoOpen>]` を付けた `module` は、外の `namespace` か `module` を `open` すると一緒に `open` され、同じ名前空間のほかのファイルからは `open` せずに使える。
 OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M` の公開の名前を今のモジュールの名前として `M` の記号のまま持ち込み、`include struct ... end` は中の定義を今のモジュールに直接書いたものとして下ろす。
 OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
