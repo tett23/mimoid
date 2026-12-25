@@ -98,6 +98,11 @@ impl ClosureCycles {
         (self.copies.get(origin)?.closure == name).then_some(origin)
     }
 
+    /// The ordinary entry of the closure code `name`, which takes its place once the steps exist.
+    pub(super) fn entry(&self, name: &str) -> Option<&str> {
+        self.closures.get(name)?.entry.as_deref()
+    }
+
     /// The function a closure wrapper of `func` calls. A wrapper on a cycle hands its arguments
     /// over.
     pub(super) fn wrapper_target<'a>(&'a self, func: &'a str) -> &'a str {
