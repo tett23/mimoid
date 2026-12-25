@@ -1231,6 +1231,15 @@ impl Infer<'_> {
 
     /// The type of the definition that `path` names outside the local variables.
     fn path_type(&mut self, path: &[String]) -> Option<Ty> {
+        self.path_type_with(path, None)
+    }
+
+    /// Like [`Infer::path_type`], for the expression and its type arguments.
+    fn path_type_with(
+        &mut self,
+        path: &[String],
+        args: Option<(&CstNode, &CstNode)>,
+    ) -> Option<Ty> {
         if let [name] = path
             && !self.names.is_defined(name)
             && let Some(t) = self.builtin(path)
@@ -1246,8 +1255,12 @@ impl Infer<'_> {
             return Some(t);
         }
         if let Some(r) = self.names.resolve_name(path) {
-            let scheme = self.value(r.symbol()).cloned();
-            return Some(scheme.map_or(Ty::Undetermined, |s| s.instantiate(&mut self.s)));
+            let Some(scheme) = self.value(r.symbol()).cloned() else {
+                return Some(Ty::Undetermined);
+            };
+            let written = self.written(r.symbol()).to_vec();
+            let name = path.last().map_or("", String::as_str);
+            return Some(self.instantiate(name, &scheme, &written, args));
         }
         if let Some(t) = self.constructor(path) {
             return Some(t);
@@ -1348,8 +1361,12 @@ impl Infer<'_> {
             return (t, &postfixes[after + 1..]);
         }
         for k in (1..=path.len()).rev() {
-            if let Some(t) = self.path_type(&path[..k]) {
-                let end = taken[k - 1];
+            let end = taken[k - 1];
+            let list = |p: &'n CstNode| p.child_rule("TypeArgsAdj");
+            let own = end.checked_sub(1).and_then(|i| postfixes.get(i));
+            let own = own.and_then(|p| list(p.child_rule("DotTarget")?));
+            let args = own.or_else(|| postfixes.get(end).and_then(|p| list(p)));
+            if let Some(t) = self.path_type_with(&path[..k], args.map(|args| (n, args))) {
                 if t == Ty::Undetermined {
                     self.undetermined(core, format!("the type of `{}`", path[..k].join(".")));
                 }
@@ -1370,7 +1387,14 @@ impl Infer<'_> {
             return receiver.clone();
         }
         if let Some(target) = p.child_rule("DotTarget") {
-            return self.field(p, receiver, &dot_target_name(target));
+            let name = dot_target_name(target);
+            if let Some(args) = target.child_rule("TypeArgsAdj") {
+                let t = self.s.shallow(receiver);
+                if let Some(t) = self.member_type_with(&t, &name, Some((p, args))) {
+                    return t;
+                }
+            }
+            return self.field(p, receiver, &name);
         }
         if let Some(index) = p.child_rule("IndexArgs") {
             let elems = index.child_rules("IndexElem");
@@ -1417,6 +1441,16 @@ impl Infer<'_> {
 
     /// The type of the member `name` that the declaration of `t` gives.
     pub(super) fn member_type(&mut self, t: &Ty, name: &str) -> Option<Ty> {
+        self.member_type_with(t, name, None)
+    }
+
+    /// Like [`Infer::member_type`], for the expression and the type arguments of the member.
+    fn member_type_with(
+        &mut self,
+        t: &Ty,
+        name: &str,
+        type_args: Option<(&CstNode, &CstNode)>,
+    ) -> Option<Ty> {
         let (head, args) = t.spine();
         let Ty::Con(con) = head else {
             return None;
@@ -1432,10 +1466,11 @@ impl Infer<'_> {
                 Some(s) => s.clone(),
                 None => {
                     let base = def.base.clone()?;
-                    return self.member_type(&base, name);
+                    return self.member_type_with(&base, name, type_args);
                 }
             },
         };
+        let written = def.written.get(name).cloned().unwrap_or_default();
         let params: BTreeMap<String, Ty> = def
             .params
             .iter()
@@ -1450,7 +1485,8 @@ impl Infer<'_> {
                 .collect(),
             ty: scheme.ty.subst_vars(&params),
         };
-        Some(scheme.instantiate(&mut self.s))
+        let written: Vec<Ty> = written.iter().map(|t| t.subst_vars(&params)).collect();
+        Some(self.instantiate(name, &scheme, &written, type_args))
     }
 
     pub(super) fn member(&mut self, node: &CstNode, t: &Ty, name: &str) -> Ty {
