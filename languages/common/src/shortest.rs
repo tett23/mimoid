@@ -11,7 +11,16 @@ use crate::ir::{
     Fresh, and, app, bind, float_lit, if_else, int, let_in, make_con, p1, p2, simple_fn, str_lit,
     var,
 };
+use crate::single::EXTRA_BITS;
 use mimoid::frontend_ir::{FrontendExpr, FrontendFunc, PrimOp as P};
+
+/// The format of the numbers. A `float64` holds the values of both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Precision {
+    #[default]
+    Double,
+    Single,
+}
 
 /// `2^52`, the least significand of a normal `float64`.
 const HIDDEN: i64 = 1 << 52;
@@ -50,19 +59,49 @@ fn pow(b: i128, n: FrontendExpr) -> FrontendExpr {
 /// `|d| = 0.d1d2...dn * 10^k`, and the 64-bit integer `k`.
 #[must_use]
 pub fn functions(f: &mut Fresh, name: &str, pair: (u32, &str)) -> Vec<FrontendFunc> {
+    functions_of(f, name, pair, Precision::Double)
+}
+
+/// [`functions`] for the digits that read back as a value of `precision`.
+#[must_use]
+pub fn functions_of(
+    f: &mut Fresh,
+    name: &str,
+    pair: (u32, &str),
+    precision: Precision,
+) -> Vec<FrontendFunc> {
     let (scale, digits) = (format!("{name}__scale"), format!("{name}__digits"));
     let params = |ps: &[&str]| ps.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
     // `|d| = r / s`, with half the gaps to the next and the previous value `mp / s` and `mm / s`.
     let entry = {
-        let e = p2(P::Sub, biased_exponent("d"), int(1075));
-        let e = if_else(p2(P::Lt, e.clone(), int(-1074)), int(-1074), e);
-        let m = significand(f, "d");
+        // The bits that the significand of a `float64` has more, and the least exponent.
+        let (extra, least) = match precision {
+            Precision::Double => (0, -1074),
+            Precision::Single => (i64::from(EXTRA_BITS), -149),
+        };
+        let hidden = HIDDEN >> extra;
+        let e = p2(P::Sub, biased_exponent("d"), int(1075 - extra));
+        let e = if_else(p2(P::Lt, e.clone(), int(least)), int(least), e);
+        let m = match precision {
+            Precision::Double => significand(f, "d"),
+            // The unit of the significand is the last bit, and `2^-149` for a subnormal value.
+            Precision::Single => {
+                let least_normal = float_lit(f64::from(f32::MIN_POSITIVE));
+                let size = || p1(P::FAbs, var("d"));
+                let units = p2(P::FMul, size(), float_lit(2_f64.powi(149)));
+                if_else(
+                    p2(P::FLt, size(), least_normal),
+                    p1(P::FloatToInt, units),
+                    p2(P::AShr, significand(f, "d"), int(extra)),
+                )
+            }
+        };
         bind(f, m, |f, m| {
             bind(f, e, |f, e| {
                 // The gap below a power of two is half the gap above it.
                 let uneven = and(
-                    p2(P::Eq, var(m), int(HIDDEN)),
-                    p2(P::Gt, var(e), int(-1074)),
+                    p2(P::Eq, var(m), int(hidden)),
+                    p2(P::Gt, var(e), int(least)),
                 );
                 let unit = if_else(uneven, int(2), int(1));
                 bind(f, unit, |f, u| {

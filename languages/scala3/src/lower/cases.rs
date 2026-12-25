@@ -131,6 +131,19 @@ impl LowerCtx {
         }
     }
 
+    /// A statement in the body of a `case class` or an `enum` runs for each new value, which
+    /// nothing here does.
+    pub(super) fn reject_body_statements(&mut self, decl: &CstNode) -> Result<(), String> {
+        for stat in template_stats(decl) {
+            if stat.child_rule("Def").is_none()
+                && let Some(e) = stat.child_rule("Expr")
+            {
+                self.reject_expr(e)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The function that makes a value whose fields change. The fields of the body are set in the
     /// written order after the value exists, as in Scala, so that they can use its methods.
     pub(super) fn lower_maker(
@@ -139,7 +152,7 @@ impl LowerCtx {
         cd: &CstNode,
     ) -> Result<(), String> {
         let Some(layout) = self.cell_layout(&meta.symbol) else {
-            return Ok(());
+            return self.reject_body_statements(cd);
         };
         let this = self.fresh.fresh("_this");
         let mut env = BTreeMap::new();

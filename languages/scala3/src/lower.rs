@@ -8,8 +8,8 @@ use crate::classes::{
     resolve_parent_symbol, vt_call, vt_call_or, vt_key_field_get, vt_key_field_set, vt_key_method,
     vt_key_setter, vt_key_super,
 };
-use crate::runtime::{double_text, equals_null, string_equals, string_text};
-use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, flat_map_class};
+use crate::runtime::{double_text, equals_null, float_text, string_equals, string_text};
+use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, flat_map_class, parameters_of};
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
     env_def_sigs, env_ext_candidates, env_given_candidates, extract_type_params_and_bounds,
@@ -2797,7 +2797,11 @@ impl LowerCtx {
             NameKind::Constructor { arity: 0, .. }
             | NameKind::Function { arity: 0 }
             | NameKind::Value => self.apply_resolved_checked(n, Vec::new(), false, Some(node)),
-            _ => Ok(TypedExpr::scalar(var(n.symbol.clone()))),
+            // A closure, and not a variable, so that the effects of the function are found.
+            _ => Ok(TypedExpr::scalar(FrontendExpr::Closure {
+                func: n.symbol.clone(),
+                captures: Vec::new(),
+            })),
         }
     }
 
@@ -4333,6 +4337,7 @@ impl LowerCtx {
             return Ok(());
         };
         let enum_sym = qualified_symbol(&self.module_path, &enum_name);
+        self.reject_body_statements(ed)?;
         let tstats = template_stats(ed);
         let has_methods = tstats.iter().any(|ts| {
             ts.child_rule("Def")
@@ -5571,7 +5576,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let value = self.lower_expr_value(node, env, scope)?;
+        let value = if self.free_placeholders(node).is_empty() {
+            self.lower_expr_value(node, env, scope)?
+        } else {
+            self.lower_maybe_placeholder(node, None, env, scope)?
+        };
         Ok(self.typed_node(node, value))
     }
 
@@ -5592,6 +5601,7 @@ impl LowerCtx {
             let body_e = self
                 .inside(Place::Closure, |ctx| ctx.lower_body(body, &env2, &scope2))?
                 .expr;
+            let (pvars, body_e) = self.untupled(fp, pvars, body_e);
             return Ok(TypedExpr::func(
                 self.lift_closure(pvars, body_e, scope),
                 Ty::Undetermined,
@@ -7803,6 +7813,7 @@ impl LowerCtx {
                 let mut it = args.into_iter();
                 let a = it.next()?;
                 let b = it.next()?;
+                let (a, b) = self.as_singles(a, b);
                 let is_f = a.is_float || b.is_float;
                 let va = self.fresh.fresh("_mxa");
                 let vb = self.fresh.fresh("_mxb");
@@ -7828,6 +7839,7 @@ impl LowerCtx {
                 let mut it = args.into_iter();
                 let a = it.next()?;
                 let b = it.next()?;
+                let (a, b) = self.as_singles(a, b);
                 let is_f = a.is_float || b.is_float;
                 let va = self.fresh.fresh("_mna");
                 let vb = self.fresh.fresh("_mnb");
@@ -7851,23 +7863,7 @@ impl LowerCtx {
             }
             "__mimoid_scala_round" | "scala.math.round" | "math.round" | "java.lang.Math.round" => {
                 let a = args.into_iter().next()?;
-                let rv = self.fresh.fresh("_rnd");
-                let e = let_in(
-                    &rv,
-                    a.expr,
-                    if_else(
-                        prim(PrimOp::FGe, vec![var(&rv), float_lit(0.0)]),
-                        prim(
-                            PrimOp::FloatToInt,
-                            vec![prim(PrimOp::FAdd, vec![var(&rv), float_lit(0.5)])],
-                        ),
-                        prim(
-                            PrimOp::FloatToInt,
-                            vec![prim(PrimOp::FSub, vec![var(&rv), float_lit(0.5)])],
-                        ),
-                    ),
-                );
-                Some(TypedExpr::scalar(e))
+                Some(self.rounded(a))
             }
             "Array" | "scala.Array" => Some(self.array_of(args)),
             "Vector" | "scala.Vector" => {
@@ -7988,8 +7984,7 @@ impl LowerCtx {
         }
         let item = element_of(&ty).unwrap_or(Ty::Undetermined);
         let name = match item.head_con() {
-            Some(name @ ("Byte" | "Short" | "Char" | "Int" | "Long" | "Double")) => name,
-            Some("Float") => "Double",
+            Some(name @ ("Byte" | "Short" | "Char" | "Int" | "Long" | "Float" | "Double")) => name,
             Some(BIG_INT) => "BigInt",
             _ => {
                 let start = &node.span.start;
@@ -8031,6 +8026,7 @@ impl LowerCtx {
                     | "toLong"
                     | "toChar"
                     | "toDouble"
+                    | "toFloat"
                     | "toString"
             )
         {
@@ -8377,6 +8373,9 @@ impl LowerCtx {
         if scalar && let "toByte" | "toShort" | "toChar" | "toInt" | "toLong" = prop {
             return Ok(self.integer_of(recv, &prop[2..]));
         }
+        if scalar && prop == "toFloat" {
+            return Ok(self.single_of(recv));
+        }
         if scalar && prop == "toDouble" {
             return Ok(TypedExpr::float(if recv.is_float {
                 recv.expr
@@ -8545,26 +8544,9 @@ impl LowerCtx {
         match items.len() {
             0 => self.reject_expr(eip),
             1 => Ok(items.into_iter().next().unwrap()),
-            n => {
-                let (tag, cname) = match n {
-                    2 => (TAG_TUPLE2, "_Tuple2"),
-                    3 => (TAG_TUPLE3, "_Tuple3"),
-                    4 => (TAG_TUPLE4, "_Tuple4"),
-                    other => {
-                        let name = format!("_Tuple{other}");
-                        let tag = self.ctors.get_or_register(&name, other);
-                        return Ok(TypedExpr::scalar(make_con(
-                            tag,
-                            name,
-                            items.into_iter().map(|i| i.expr).collect(),
-                        )));
-                    }
-                };
-                Ok(TypedExpr::scalar(make_con(
-                    tag,
-                    cname,
-                    items.into_iter().map(|i| i.expr).collect(),
-                )))
+            _ => {
+                let items = items.into_iter().map(|i| i.expr).collect();
+                Ok(TypedExpr::scalar(self.tuple(items)))
             }
         }
     }
@@ -8662,6 +8644,16 @@ impl LowerCtx {
         params
     }
 
+    /// The `_` that make `node` a function.
+    fn free_placeholders(&self, node: &CstNode) -> Vec<(usize, usize)> {
+        let mut spans = Vec::new();
+        if !is_underscore(node) {
+            collect_direct_placeholders(node, &mut spans);
+            spans.retain(|s| !self.placeholders.contains_key(s));
+        }
+        spans
+    }
+
     fn lower_maybe_placeholder(
         &mut self,
         node: &CstNode,
@@ -8669,9 +8661,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let mut spans = Vec::new();
-        collect_direct_placeholders(node, &mut spans);
-        spans.retain(|s| !self.placeholders.contains_key(s));
+        let spans = self.free_placeholders(node);
         if spans.is_empty() {
             return match node.kind.as_str() {
                 "Expr" => self.lower_expr(node, env, scope),
@@ -8702,9 +8692,9 @@ impl LowerCtx {
         for span in inserted {
             self.placeholders.remove(&span);
         }
-        let body = res?;
+        let (ph_vars, body) = self.untupled(node, ph_vars, res?.expr);
         Ok(TypedExpr::func(
-            self.lift_closure(ph_vars, body.expr, scope),
+            self.lift_closure(ph_vars, body, scope),
             Ty::Undetermined,
         ))
     }
@@ -8748,10 +8738,56 @@ impl LowerCtx {
             }
             None => unit(), // default: `{ x => }`
         };
+        let (pvars, body) = self.untupled(fp, pvars, body);
         Ok(TypedExpr::func(
             self.lift_closure(pvars, body, scope),
             Ty::Undetermined,
         ))
+    }
+
+    /// The number of the elements of the tuple that the inference found for the parameters of the
+    /// function `node`, if the function is written with other ones.
+    fn tuple_at(&self, node: &CstNode) -> Option<usize> {
+        let ty = self.type_table()?.get(parameters_of(node))?;
+        Some(ty.spine().1.len())
+    }
+
+    /// The parameters and the body of a function that gets one tuple with the values of `params`,
+    /// if the inference found that for `node`.
+    fn untupled(
+        &mut self,
+        node: &CstNode,
+        params: Vec<String>,
+        body: FrontendExpr,
+    ) -> (Vec<String>, FrontendExpr) {
+        if self.tuple_at(node) != Some(params.len()) {
+            return (params, body);
+        }
+        let whole = self.fresh.fresh("_tuple");
+        let (tag, ctor_name) = self.tuple_con(params.len());
+        let alt = FrontendAlt {
+            tag,
+            ctor_name,
+            bindings: params,
+            body,
+        };
+        (vec![whole.clone()], case_expr(var(whole), vec![alt], None))
+    }
+
+    fn tuple_con(&mut self, count: usize) -> (u32, String) {
+        let name = format!("_Tuple{count}");
+        let tag = match count {
+            2 => TAG_TUPLE2,
+            3 => TAG_TUPLE3,
+            4 => TAG_TUPLE4,
+            _ => self.ctors.get_or_register(&name, count),
+        };
+        (tag, name)
+    }
+
+    fn tuple(&mut self, items: Vec<FrontendExpr>) -> FrontendExpr {
+        let (tag, name) = self.tuple_con(items.len());
+        make_con(tag, name, items)
     }
 
     /// Bind the parameters of a function literal to fresh variables of the types they are given.
@@ -8811,8 +8847,7 @@ impl LowerCtx {
         let mut out = Vec::new();
         for item in eip.child_rules("ExprInParens") {
             out.push(match value_in_parens(item) {
-                Ok(e) if e.kind == "Expr" && is_underscore(e) => self.lower_expr(e, env, scope)?,
-                Ok(e) if e.kind == "Expr" => self.lower_maybe_placeholder(e, None, env, scope)?,
+                Ok(e) if e.kind == "Expr" => self.lower_expr(e, env, scope)?,
                 Ok(inf) => self.lower_infix_expr(inf, env, scope)?,
                 Err(item) => self.reject_expr(item)?,
             });
@@ -8850,8 +8885,17 @@ impl LowerCtx {
         let body = self.inside(Place::Closure, |ctx| {
             ctx.lower_match_cases(&sv, cc, env, &s2)
         })?;
+        // `{ case (a, b) => … }` as a function of two parameters.
+        let (params, body) = match self.tuple_at(cc) {
+            Some(count) => {
+                let params: Vec<_> = (0..count).map(|_| self.fresh.fresh("_param")).collect();
+                let whole = self.tuple(params.iter().map(var).collect());
+                (params, let_in(sv, whole, body))
+            }
+            None => (vec![sv], body),
+        };
         Ok(TypedExpr::func(
-            self.lift_closure(vec![sv], body, scope),
+            self.lift_closure(params, body, scope),
             Ty::Undetermined,
         ))
     }
@@ -9310,6 +9354,9 @@ fn to_text(te: TypedExpr) -> FrontendExpr {
     if te.is_text() {
         return string_text(te.expr);
     }
+    if te.is_single() {
+        return float_text(te.expr);
+    }
     if te.is_float || te.ty == Ty::Con("Double".to_owned()) {
         return double_text(te.expr);
     }
@@ -9498,6 +9545,13 @@ fn lower_literal(lit: &CstNode) -> Result<TypedExpr, String> {
         let v: f64 = clean
             .parse()
             .map_err(|e| format!("invalid float literal '{trimmed}': {e}"))?;
+        if tok.text.ends_with(['f', 'F']) {
+            let v: f32 = clean
+                .parse()
+                .map_err(|e| format!("invalid float literal '{trimmed}': {e}"))?;
+            let v = f64::from(if neg { -v } else { v });
+            return Ok(TypedExpr::single(float_lit(v)));
+        }
         return Ok(TypedExpr::float(float_lit(if neg { -v } else { v })));
     }
     if let Some(tok) = find_token_kind(lit, "IntegerLiteral") {

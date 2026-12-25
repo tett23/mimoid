@@ -203,3 +203,13 @@ object Main {
 "#;
     assert_prints(&[("Main.scala", src)], "42\n");
 }
+
+/// `_` as an argument belongs to the call around it, and `_` in a larger argument to the argument.
+#[test]
+fn adr0071_i5_the_nearest_expression_around_a_placeholder_is_the_function() {
+    let source = include_str!("adr0071/sections.scala");
+    assert_prints(
+        &[("Main.scala", source)],
+        include_str!("adr0071/sections.out"),
+    );
+}
