@@ -437,10 +437,13 @@ fn adr0198_i3_slice_bounds() {
     same_everywhere(&mods, &fixture("slices.txt"));
 }
 
-/// The compiler recurses on deep expressions; this gives it the stack that the CLI gives it.
+/// The compiler recurses on deep expressions; this gives it the stack that the CLI gives it. The
+/// thread keeps the name of the test, because the harness names its directories after it.
 fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let name = std::thread::current().name().unwrap_or("test").to_owned();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
+            .name(name)
             .stack_size(512 * 1024 * 1024)
             .spawn_scoped(scope, f)
             .expect("spawn")
