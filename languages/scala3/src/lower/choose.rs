@@ -165,6 +165,12 @@ impl LowerCtx {
         table.get(place_of(node))
     }
 
+    /// Whether the inference recorded the type of `place`.
+    pub(super) fn is_typed(&self, place: Place) -> bool {
+        let table = self.env.inference.tables.get(self.input_index);
+        table.is_some_and(|t| t.get(place).is_some())
+    }
+
     pub(super) fn is_converted(&self, node: &CstNode) -> bool {
         let table = self.env.inference.tables.get(self.input_index);
         table.is_some_and(|t| t.is_converted(place_of(node)))
@@ -491,6 +497,16 @@ impl LowerCtx {
         case: &DataCase,
         body: impl FnOnce(&mut Self, &[String]) -> FrontendExpr,
     ) -> FrontendAlt {
+        if let Some(layout) = self.cell_layout(&case.symbol) {
+            return self.layout_alt(&layout, |ctx, held| {
+                let fields: Vec<String> =
+                    case.fields.iter().map(|_| ctx.fresh.fresh("_f")).collect();
+                let lets = (fields.iter().enumerate())
+                    .map(|(i, f)| (f.clone(), layout.read(i, &held[i])))
+                    .collect();
+                super::bind_all(lets, body(ctx, &fields))
+            });
+        }
         self.ctors
             .register_fixed(&case.symbol, case.tag, case.fields.len());
         let bindings: Vec<String> = case.fields.iter().map(|_| self.fresh.fresh("_f")).collect();

@@ -2550,9 +2550,13 @@ Scala 3 のフロントエンドは、下ろす前に全ての入力の型を推
 型の引数の型の値、`Any` の値、推論が型を決められなかった値は、今は整数として計算、比較、表示する。
 両辺が文字列と分かる `<`、`<=`、`>`、`>=` は、UTF-16 の単位の番号を前から比べた順にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。片方だけが文字列と分かるときは、`` unsupported operator `<演算子>` `` のエラーにする。
 Scala 3 の値の呼び出し `v(i)` は、`v` の型で決める。配列は要素、文字列は文字、`apply` を持つクラスのインスタンスは `apply`、ほかは関数の呼び出しにする。
-Scala 3 の代入の左には、`var` の変数、`c.n`（クラスの `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
+Scala 3 の代入の左には、`var` の変数、`c.n`（クラスか `case class` の `var` か `n_=`）、`a(i)`（配列か、`update` を持つクラス）を書け、受け手はどの式でもよい。
+受け手、引数、右辺を、この順に一度ずつ計算する。受け手が配列か `update` を持つクラスか分からない `e(i) = v` は、`` cannot determine the type for `update` `` を書いて止まる。
+`case class` の `var` の引数と、本体の `val` と `var` は、参照のセルに置く（[ADR 0316](adr/0316-assign-through-mutable-fields.md)）。本体の欄は構築子の引数の欄の後に続く隠した欄で、パターン、`==`、表示は、これを見ない。パターンが束縛した `var` の値は、照合した時の値である。
+`e.copy(y = 3)` は、`e` と引数を書いた順に一度ずつ計算し、同じ型の新しい値を作る。元の値とは欄を共有せず、本体の初めの値の式をもう一度計算する。利用者が `copy` を定義していれば、それを呼ぶ。
+引数の無い関数の値 `() => e` は、使わない引数を一つ持つクロージャにし、呼び出しは `()` を渡す。
 `l op= r` は、`l` が `op=` を持てばその呼び出しに、持たなければ `l = l op r` にし、受け手と引数を一度だけ、`r` より先に計算する。
-ほかの左の形、`val`、`case class` の `var`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
+ほかの左の形、`val`、演算を決めるための型が分からない欄と要素への `op=` は、`` unsupported assignment target `<式>` `` のエラーにする。
 `C.this` は、`C` のメソッドの中と、その中の無名クラスの中で、`C` のインスタンスを表す。ほかの所では `` unsupported expression `SimpleRef` `` のエラーにする。
 `scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
 補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
