@@ -372,12 +372,12 @@ jobs:
         run: |
           if [ -z "$RUST_TEST_THREADS" ]; then unset RUST_TEST_THREADS; fi
           if [ "${{ matrix.lang }}" = "haskell" ]; then
-            # Run adr0124+ (adr012[4-9]*, adr013*-adr019*, adr02*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
+            # Run adr0124+ (adr012[4-9]*, adr013*-adr019*, adr02*, adr03*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
             args=(--lib --bins)
             for f in languages/haskell/tests/*.rs; do
               name=$(basename "$f" .rs)
               case "$name" in
-                e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*) continue ;;
+                e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) continue ;;
               esac
               args+=(--test "$name")
             done
@@ -507,7 +507,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*) args+=(--test "$name") ;;
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) args+=(--test "$name") ;;
             esac
           done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
@@ -519,7 +519,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*) ;;
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) ;;
               *) continue ;;
             esac
             while IFS= read -r t; do

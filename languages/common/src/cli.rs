@@ -5,8 +5,8 @@ use crate::names::{ModuleInterface, NameEnv};
 use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
-    CompileOptions, EmitKind, HostDispatchMode, RtHostEffects, TargetTriple, compile_frontend_core,
-    link_frontend_modules,
+    CompileOptions, EmitKind, HostDispatchMode, RtHostEffects, TargetTriple, WasmStackMode,
+    compile_frontend_core, link_frontend_modules,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -967,6 +967,11 @@ where
     )
 }
 
+const WASM_STACK_HELP: &str = "  \
+  --wasm-stack <host|heap>              deep evaluation on Wasm: use the stack of the host
+                                        (default), or move suspended frames to the heap
+";
+
 fn run_inner_with_flags<O, F, D>(
     lang: &str,
     flags: &LanguageFlags<O>,
@@ -981,8 +986,9 @@ where
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--export <symbol>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt]"
+            "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--export <symbol>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt] [--wasm-stack <host|heap>]"
         );
+        eprint!("{WASM_STACK_HELP}");
         eprint!("{}", flags.help);
         return if args.is_empty() {
             Err("no input files".to_owned())
@@ -1001,6 +1007,7 @@ where
     let mut dump_mcore = false;
     let mut dump_mssa = false;
     let mut show_stats = false;
+    let mut wasm_stack = WasmStackMode::Host;
     let mut options = O::default();
 
     let mut i = 0;
@@ -1034,6 +1041,15 @@ where
                 let sym = args.get(i).ok_or("missing symbol after --export")?;
                 exports.push(sym.clone());
             }
+            "--wasm-stack" => {
+                i += 1;
+                wasm_stack = match args.get(i).map(String::as_str) {
+                    Some("host") => WasmStackMode::Host,
+                    Some("heap") => WasmStackMode::Heap,
+                    Some(other) => return Err(format!("unknown --wasm-stack '{other}'")),
+                    None => return Err("missing host or heap after --wasm-stack".to_owned()),
+                };
+            }
             "--no-opt" => optimize = false,
             "--dump-cst" => dump_cst = true,
             "--dump-mcore" => dump_mcore = true,
@@ -1052,6 +1068,12 @@ where
         return Err("missing input source file(s)".to_owned());
     }
     (flags.set_target)(&mut options, target);
+    CompileOptions {
+        target,
+        wasm_stack,
+        ..CompileOptions::default()
+    }
+    .check_wasm_stack()?;
 
     // Each file is read once, so a Latin-1 file is warned about once (ADR 0059).
     let mut warned: Vec<&Path> = Vec::new();
@@ -1168,6 +1190,7 @@ where
             } else {
                 RtHostEffects::Import
             },
+            wasm_stack,
             ..CompileOptions::default()
         },
     )

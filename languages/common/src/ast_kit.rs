@@ -3,7 +3,7 @@
 
 use crate::ir::{
     Fresh, bool_lit, case_expr, closure, if_else, int, join_expr, jump_expr, let_in, prim,
-    simple_fn, str_lit, var,
+    simple_fn, str_lit, str_of_bytes, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,6 +234,8 @@ pub enum Pat {
     },
     Bool(bool),
     Str(String),
+    /// A string whose bytes are not UTF-8.
+    Bytes(Vec<u8>),
     Con {
         ctor: String,
         tag: u32,
@@ -431,6 +433,14 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Bytes(bytes) => {
+            let text = str_of_bytes(bytes.clone(), fresh);
+            if_else(
+                prim(PrimOp::StrEq, vec![var(sv), text]),
+                cont(env.clone(), scope.clone(), fresh),
+                on_fail.clone(),
+            )
+        }
         Pat::Ref(inner) => {
             let v = fresh.fresh("_rv");
             let mut s2 = scope.clone();
@@ -578,7 +588,8 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         | Pat::IntRange(..)
         | Pat::BigInt { .. }
         | Pat::Bool(_)
-        | Pat::Str(_) => {}
+        | Pat::Str(_)
+        | Pat::Bytes(_) => {}
     }
 }
 

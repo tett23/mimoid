@@ -15,12 +15,13 @@ use mimoid_lang_common::ast_kit::{
     resolve_group_captures,
 };
 use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
+use mimoid_lang_common::escape;
 use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
     if_else, int, let_in, let_rec, make_con, make_module, perform, prim, resume_expr, rt_putstr,
-    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit,
-    unsupported, var, while_loop,
+    simple_fn, str_lit, str_of_bytes, stub_extern_func, throw_expr, try_catch, unit, unsupported,
+    var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -1982,42 +1983,6 @@ impl LowerCtx {
                 self.ctors.register_fixed(name, tag, arity);
             }
         }
-    }
-
-    /// In a file read as Latin-1, a string literal with characters from U+0080 to U+00FF
-    /// is the original bytes (ADR 0059): it is built as a byte string, since a `StrLit`
-    /// holds UTF-8. Character literals already have the code of their byte.
-    fn latin1_literal_bytes(&mut self, te: TypedExpr) -> TypedExpr {
-        let FrontendExpr::StrLit(ref s) = te.expr else {
-            return te;
-        };
-        if !self.latin1 || s.is_ascii() {
-            return te;
-        }
-        let bytes: Vec<u8> = s
-            .chars()
-            .flat_map(|ch| match u8::try_from(u32::from(ch)) {
-                Ok(b) => vec![b],
-                Err(_) => ch.to_string().into_bytes(),
-            })
-            .collect();
-        let buf = self.fresh.fresh("_lb");
-        let body = bytes
-            .iter()
-            .enumerate()
-            .rev()
-            .fold(var(&buf), |body, (i, b)| {
-                let set = prim(
-                    PrimOp::BytesSet,
-                    vec![var(&buf), int(i as i64), int(i64::from(*b))],
-                );
-                let_in(self.fresh.fresh("_lbs"), set, body)
-            });
-        TypedExpr::scalar(let_in(
-            buf,
-            prim(PrimOp::BytesNew, vec![int(bytes.len() as i64)]),
-            body,
-        ))
     }
 
     /// The symbol of a top-level definition of this module (ADR 0052).
@@ -5889,8 +5854,10 @@ impl LowerCtx {
         }
         // Constant
         if let Some(c) = sa.child_rule("Constant") {
-            let te = lower_constant(c)?;
-            return Ok(self.latin1_literal_bytes(te));
+            if let Some(bytes) = string_constant(c, self.latin1)? {
+                return Ok(TypedExpr::scalar(str_of_bytes(bytes, &mut self.fresh)));
+            }
+            return lower_constant(c);
         }
         // ConstrLongident (0-arg ctor like [], (), Empty, None, Rbset_ml.Empty, true, false)
         if let Some(cl) = sa.child_rule("ConstrLongident") {
@@ -6581,11 +6548,14 @@ impl LowerCtx {
         if let Some(sc) = sp.child_rule("SignedConstant")
             && let Some(c) = sc.child_rule("Constant")
         {
+            if let Some(bytes) = string_constant(c, self.latin1)? {
+                let text = String::from_utf8(bytes);
+                return Ok(text.map_or_else(|e| Pat::Bytes(e.into_bytes()), Pat::Str));
+            }
             let te = lower_constant(c)?;
             return Ok(match &te.expr {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
-                FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
                 _ => self.unknown_pat("pattern", sp),
             });
         }
@@ -7101,37 +7071,46 @@ fn label_path(label: &CstNode) -> Vec<String> {
     text.split('.').map(|p| p.trim().to_owned()).collect()
 }
 
-fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
+/// The bytes of a string constant. In a file read as Latin-1, a character from U+0080 to U+00FF
+/// is the original byte (ADR 0059).
+fn string_constant(c: &CstNode, latin1: bool) -> Result<Option<Vec<u8>>, String> {
     if c.children.iter().any(|t| t.kind == "QuotedStringTok") {
         let t = c.collect_text();
         let t = t.trim();
         let bar = t.find('|').unwrap_or(0);
-        return Ok(TypedExpr::scalar(str_lit(&t[bar + 1..t.len() - bar - 1])));
+        let text = &t[bar + 1..t.len() - bar - 1];
+        return Ok(Some(escape::bytes(text, latin1)));
     }
+    let Some(tok) = find_first_token_kind(c, "StringLit") else {
+        return Ok(None);
+    };
+    let inner = tok
+        .text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(&tok.text);
+    escape::ocaml(inner, latin1)
+        .map(Some)
+        .map_err(|e| escape::at(tok, &e))
+}
+
+fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
     if let Some(tok) = find_first_token_kind(c, "CharLit") {
         let inner = tok
             .text
             .strip_prefix('\'')
             .and_then(|s| s.strip_suffix('\''))
             .unwrap_or("");
-        let code = if inner == "\\000" {
-            0
-        } else {
-            unescape_string(inner)
-                .chars()
-                .next()
-                .map(|ch| ch as i64)
-                .unwrap_or(0)
+        let code = match inner.strip_prefix('\\') {
+            Some(_) => {
+                let bytes = escape::ocaml(inner, true).map_err(|e| escape::at(tok, &e))?;
+                bytes.first().map_or(0, |b| i64::from(*b))
+            }
+            // A line end in the source is one character.
+            None if inner.ends_with('\n') => 10,
+            None => inner.chars().next().map_or(0, |ch| ch as i64),
         };
         return Ok(TypedExpr::scalar(int(code)));
-    }
-    if let Some(tok) = find_first_token_kind(c, "StringLit") {
-        let inner = tok
-            .text
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .unwrap_or(&tok.text);
-        return Ok(TypedExpr::scalar(str_lit(unescape_string(inner))));
     }
     if let Some(tok) = find_first_token_kind(c, "FloatLit") {
         let v = parse_ocaml_float_lit(&tok.text)?;
@@ -7144,17 +7123,21 @@ fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
     Ok(TypedExpr::scalar(int(0)))
 }
 
+fn static_text(inner: &str) -> Option<String> {
+    String::from_utf8(escape::ocaml(inner, false).ok()?).ok()
+}
+
 fn extract_static_format_rhs(se: &CstNode) -> Option<String> {
     let txt = se.collect_text();
     let trimmed = txt.trim();
     if let Some(rest) = trimmed.strip_prefix("format_of_string") {
         let rest = rest.trim();
         if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
-            return Some(unescape_string(&rest[1..rest.len() - 1]));
+            return static_text(&rest[1..rest.len() - 1]);
         }
     }
     if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-        return Some(unescape_string(&trimmed[1..trimmed.len() - 1]));
+        return static_text(&trimmed[1..trimmed.len() - 1]);
     }
     None
 }

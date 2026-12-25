@@ -859,6 +859,8 @@ pub struct Infer<'p> {
     local_fixities: Fixities,
     op_fixities: HashMap<Key, Fixity>,
     scoped_tvars: BTreeMap<String, Ty>,
+    /// Whether the annotations of the patterns bring new type variables into scope.
+    binds_types: bool,
     /// The type arguments that the next name takes, and `None` for `@_`.
     type_args: Vec<TypeArg>,
     own_ctor_type_args: BTreeMap<(String, String), Vec<u32>>,
@@ -1502,13 +1504,18 @@ impl<'p> Infer<'p> {
     }
 
     /// Infers `pats` and their scope with `f`. The type variables that the patterns bring into
-    /// scope must not be in a type from outside (ADR 0183).
+    /// scope must not be in a type from outside (ADR 0183). The names of the type variables in the
+    /// annotations of `pats` are in scope up to the end of `f` (ADR 0300).
     fn with_patterns<T>(&mut self, pats: &[&CstNode], f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let outer_givens = std::mem::take(&mut self.pattern_givens);
+        let outer_types = self.scoped_tvars.clone();
+        let outer_binds = std::mem::replace(&mut self.binds_types, true);
         let outer = self.level;
         self.level += u32::from(self.may_open(pats));
         let r = f(self);
         self.level = outer;
+        self.scoped_tvars = outer_types;
+        self.binds_types = outer_binds;
         self.pattern_givens = outer_givens;
         r
     }
@@ -2266,7 +2273,20 @@ impl Infer<'_> {
         params: &mut Vec<(Pred, String)>,
         allow_params: bool,
     ) -> R<()> {
-        let mut quantify = quantify.to_vec();
+        self.solve_or_defer(level, Some(quantify), params, allow_params)
+    }
+
+    /// `solve`, or without `quantify`, defers every constraint that has undecided variables:
+    /// the binding is not generalized, so the code around it can still decide them.
+    fn solve_or_defer(
+        &mut self,
+        level: u32,
+        quantify: Option<&[u32]>,
+        params: &mut Vec<(Pred, String)>,
+        allow_params: bool,
+    ) -> R<()> {
+        let defers = quantify.is_none();
+        let mut quantify = quantify.unwrap_or_default().to_vec();
         loop {
             let (now, keep): (Vec<Wanted>, Vec<Wanted>) =
                 self.wanted.drain(..).partition(|w| w.level > level);
@@ -2330,7 +2350,7 @@ impl Infer<'_> {
                 // could decide.
                 let allow_params =
                     allow_params && (p.class != EQUAL || self.closed_level(w.scope).is_none());
-                let generalized = flex.iter().any(|v| quantify.contains(v));
+                let generalized = flex.iter().any(|v| defers || quantify.contains(v));
                 if generalized && allow_params && !self.has_inner_rigid(&p, level) {
                     for v in flex {
                         if self.levels[v as usize] > level && !quantify.contains(&v) {
@@ -2699,9 +2719,15 @@ impl Infer<'_> {
 
     /// Converts an annotation type: its variables are fresh unification variables.
     fn convert_free(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
+        let (preds, t, _) = self.convert_with_vars(te)?;
+        Ok((preds, t))
+    }
+
+    /// [`Self::convert_free`], also with the type variables of the annotation and of the scope.
+    fn convert_with_vars(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty, BTreeMap<String, Ty>)> {
         let n = self.subst.len();
         let mut pending: Vec<u32> = Vec::new();
-        let (preds, t) = {
+        let (preds, t, mut vars) = {
             let counter = std::cell::Cell::new(n as u32);
             let pend = std::cell::RefCell::new(&mut pending);
             let mut conv = TyConv {
@@ -2718,8 +2744,12 @@ impl Infer<'_> {
                     Ty::Var(v)
                 }),
             };
-            conv.type_expr(te)?
+            let (preds, t) = conv.type_expr(te)?;
+            (preds, t, conv.vars)
         };
+        for v in te.child_rule("Forall").map(forall_vars).unwrap_or_default() {
+            vars.remove(&v);
+        }
         for _ in &pending {
             self.fresh();
         }
@@ -2728,7 +2758,7 @@ impl Infer<'_> {
         for (a, b) in equalities {
             self.unify_at(&a, &b, "a type annotation")?;
         }
-        Ok((preds, t))
+        Ok((preds, t, vars))
     }
 
     fn op_expr(&mut self, oe: &CstNode) -> R<Ty> {
@@ -4024,7 +4054,21 @@ impl Infer<'_> {
         let oe = e.child_rule("OpExpr").ok_or("bad pattern")?;
         let (t, b) = self.pat_op(oe)?;
         if let Some(te) = e.child_rule("TypeExpr") {
-            let (_, ann) = self.convert_free(te)?;
+            let (_, ann, vars) = self.convert_with_vars(te)?;
+            // The new variables are in scope up to the end of `with_patterns`.
+            let new: Vec<_> = vars
+                .into_iter()
+                .filter(|(v, _)| !self.scoped_tvars.contains_key(v))
+                .collect();
+            if let Some((v, _)) = new.first()
+                && !self.binds_types
+            {
+                return Err(at_place(
+                    place(te),
+                    &format!("a pattern binding cannot bring the type variable '{v}' into scope"),
+                ));
+            }
+            self.scoped_tvars.extend(new);
             self.unify_at(&ann, &t, "a pattern type annotation")?;
         }
         Ok((t, b))
@@ -4990,7 +5034,10 @@ impl Infer<'_> {
         let rhs = fba.child_rule("FunRhs").ok_or("bad binding")?;
         let wc = fba.child_rule("WhereClause");
         let opened = self.opened_patterns;
-        let (pt, binds) = self.lhs_pattern(lhs)?;
+        let outer = std::mem::replace(&mut self.binds_types, false);
+        let pattern = self.lhs_pattern(lhs);
+        self.binds_types = outer;
+        let (pt, binds) = pattern?;
         self.check_not_opened(opened, "a pattern binding")?;
         self.pat_bind_raw
             .push((key(fb), binds.iter().map(|(_, t)| t.clone()).collect()));
@@ -5489,7 +5536,12 @@ impl Infer<'_> {
             .filter(|v| generalize && self.levels[*v as usize] > outer && !self.rigid[*v as usize])
             .collect();
         let mut params = Vec::new();
-        self.solve(outer, &quant, &mut params, allow_params)?;
+        self.solve_or_defer(
+            outer,
+            generalize.then_some(quant.as_slice()),
+            &mut params,
+            allow_params,
+        )?;
         if top {
             self.first_failure(Ok(()))?;
         }
@@ -5978,6 +6030,7 @@ impl<'p> Infer<'p> {
             local_fixities: Fixities::new(),
             op_fixities: HashMap::new(),
             scoped_tvars: BTreeMap::new(),
+            binds_types: true,
             type_args: Vec::new(),
             own_ctor_type_args: BTreeMap::new(),
             own_unsigned: BTreeSet::new(),
@@ -7157,7 +7210,10 @@ impl<'p> Infer<'p> {
         let name = &d.name;
         let (arg_tys, res_ty) = split_fun(ty, d.params.len());
         let opened = self.opened_patterns;
-        let (rhs_ty, rhs_binds) = self.patterns(|s| s.pat_expr(&d.pat_rhs))?;
+        let outer_types = self.scoped_tvars.clone();
+        let rhs = self.patterns(|s| s.pat_expr(&d.pat_rhs));
+        self.scoped_tvars = outer_types;
+        let (rhs_ty, rhs_binds) = rhs?;
         if self.opened_patterns > opened {
             return Err(format!(
                 "unsupported: pattern synonym '{name}' for a constructor with type variables or a context of its own"

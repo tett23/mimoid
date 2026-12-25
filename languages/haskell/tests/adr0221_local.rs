@@ -217,6 +217,115 @@ main = do
     );
 }
 
+/// The code around a binding that is not generalized decides its types, also when they have
+/// constraints.
+#[test]
+fn adr0221_i4_mono_local_binds_wait_for_the_types_of_the_uses() {
+    assert_prints(
+        r#"{-# LANGUAGE MonoLocalBinds #-}
+{-# LANGUAGE FunctionalDependencies #-}
+module Main where
+
+limit :: Int -> Maybe Integer -> Maybe Int
+limit k v = v >>= finish
+  where
+    finish n = if n > toInteger k then Nothing else Just (fromInteger n)
+
+inPattern :: Int -> Maybe Integer -> Maybe Int
+inPattern k (Just v) = finish v
+  where
+    finish n = if n > toInteger k then Nothing else Just (fromInteger n)
+inPattern _ Nothing = Nothing
+
+-- The constraints of `inner` are decided two levels outside.
+nested :: Int -> Integer -> Double
+nested k v = outer v
+  where
+    outer n = inner n
+      where
+        inner m = if m > toInteger k then 0 else fromInteger (m + n)
+
+mutual :: Int -> Integer -> (Double, Double)
+mutual k v = (up v, down v)
+  where
+    up n = if n > toInteger k then fromInteger n else down (n + 1)
+    down n = if n < 0 then 0.5 else up (n + 1)
+
+class Convert a b | a -> b where
+  convert :: a -> b
+instance Convert Int Double where
+  convert n = fromIntegral n / 2
+
+-- The type in the middle is in no type of `half`; the argument decides it.
+half :: Bool -> Int -> String
+half b n = shown n
+  where
+    shown x = if b then show (convert x + 1) else ""
+
+-- Nothing decides the type, so it is the default one.
+defaulted :: Int -> String
+defaulted k = shown 3
+  where
+    shown n = show (n * 2) ++ show k
+
+-- The use comes in a later binding of the same scope.
+later :: Int -> Double
+later k = total
+  where
+    scale n = if k > 0 then n * 2 else n
+    total = scale (0.25 :: Double)
+
+main :: IO ()
+main = do
+  print (limit 3 (Just 2), limit 3 (Just 4))
+  print (inPattern 3 (Just 2))
+  print (nested 3 2)
+  print (mutual 3 1)
+  putStrLn (half True 5)
+  putStrLn (defaulted 1)
+  print (later 1)
+"#,
+        r#"(Just 2,Nothing)
+Just 2
+4.0
+(5.0,4.0)
+3.5
+61
+0.5
+"#,
+    );
+}
+
+#[test]
+fn adr0221_i4_extensions_that_imply_mono_local_binds() {
+    let program = |extensions: &str| {
+        format!(
+            "{{-# LANGUAGE {extensions} #-}}
+module Main where
+f :: Int -> ((Int, Int), (Int, Char))
+f x = let g y = (x, y) in (g 1, g 'a')
+main :: IO ()
+main = print (f 1)
+"
+        )
+    };
+    for on in [
+        "MonoLocalBinds",
+        "GADTs",
+        "TypeFamilies",
+        "TypeFamilyDependencies",
+        "LinearTypes",
+        "GHC2024",
+        "NoMonoLocalBinds, GADTs",
+        "GADTs, NoGADTs",
+    ] {
+        assert_error(&program(on), "type mismatch");
+    }
+    for off in ["GADTSyntax", "GADTs, NoMonoLocalBinds"] {
+        assert!(try_compile(&program(off)).is_ok(), "{off}");
+    }
+}
+
 #[test]
 fn adr0221_i6_default_declaration() {
     assert_prints(

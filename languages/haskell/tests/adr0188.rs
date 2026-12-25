@@ -124,17 +124,12 @@ fn adr0188_i6_fractional_literals_are_exact() {
     fixture!("Literals");
 }
 
-#[test]
-fn adr0188_i6_literals_beyond_the_range_are_errors() {
-    for (ty, literal, is_ok) in [
-        ("Double", "1e1000000000", true),
-        ("Float", "1e-1000000000", true),
-        ("Double", "1e99999999999999999999", true),
-        ("Rational", "1e1000000000", false),
-        ("Rational", "1e-1000000000", false),
-        ("Rational", "1e99999999999999999999", false),
-        ("Rational", "0e1000000000", true),
-    ] {
+/// Compile each literal as an expression and as a pattern. A literal that is not `is_ok` is an error.
+///
+/// Each error takes long, so the tests below hold one kind of error each, and CI can run them in
+/// different shards.
+fn check_literals_beyond_the_range(cases: &[(&str, &str, bool)]) {
+    for &(ty, literal, is_ok) in cases {
         for source in [
             format!(
                 "module Main where\nmain :: IO ()\nmain = print ({literal} == ({literal} :: {ty}))\n"
@@ -153,6 +148,31 @@ fn adr0188_i6_literals_beyond_the_range_are_errors() {
             }
         }
     }
+}
+
+#[test]
+fn adr0188_i6_literals_above_the_range_are_errors() {
+    check_literals_beyond_the_range(&[
+        ("Double", "1e1000000000", true),
+        ("Rational", "1e1000000000", false),
+    ]);
+}
+
+#[test]
+fn adr0188_i6_literals_below_the_range_are_errors() {
+    check_literals_beyond_the_range(&[
+        ("Float", "1e-1000000000", true),
+        ("Rational", "1e-1000000000", false),
+        ("Rational", "0e1000000000", true),
+    ]);
+}
+
+#[test]
+fn adr0188_i6_literals_with_a_huge_exponent_are_errors() {
+    check_literals_beyond_the_range(&[
+        ("Double", "1e99999999999999999999", true),
+        ("Rational", "1e99999999999999999999", false),
+    ]);
 }
 
 #[test]

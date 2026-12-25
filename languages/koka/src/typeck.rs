@@ -15,9 +15,9 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    CtorDecl, DefKind, Scope, ambiguous_name, collect_stmt_seqs, ctor_decls, ctor_symbol,
-    field_name, find_token_kind, group_suffixes, included_modules, is_stdlib_module, op_key,
-    op_of_key, op_prec, split_qualified, top_decls, top_defs,
+    CtorDecl, DefKind, Scope, ambiguous_name, atom_literal, collect_stmt_seqs, ctor_decls,
+    ctor_symbol, field_name, find_token_kind, group_suffixes, included_modules, is_stdlib_module,
+    op_key, op_of_key, op_prec, split_qualified, top_decls, top_defs,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -802,7 +802,9 @@ fn literal_type(lit: &CstNode) -> Ty {
         Ty::con("int")
     } else if find_token_kind(lit, "CharLit").is_some() {
         Ty::con("char")
-    } else if find_token_kind(lit, "StringLit").is_some() {
+    } else if find_token_kind(lit, "StringLit").is_some()
+        || find_token_kind(lit, "RawStringLit").is_some()
+    {
         Ty::con("string")
     } else {
         Ty::Undetermined
@@ -3248,7 +3250,7 @@ impl<'a> Checker<'a> {
     }
 
     fn atom(&mut self, atom: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
-        if let Some(lit) = atom.child_rule("Literal") {
+        if let Some(lit) = atom_literal(atom) {
             return literal_type(lit);
         }
         if let Some(te) = atom.child_rule("TupleExpr") {

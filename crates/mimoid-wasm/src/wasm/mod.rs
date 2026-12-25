@@ -4,6 +4,7 @@ mod entry;
 mod inspect;
 mod runtime_drop;
 mod runtime_emit;
+mod suspend;
 mod wasi_host;
 
 use codegen::{WasmEmitEnv, WasmFuncLookup, WasmFuncMeta, build_ssa_func_body};
@@ -22,7 +23,7 @@ use runtime_emit::{
 };
 
 use crate::wasm_embed::{
-    DEFAULT_CYCLIC_MESSAGE, FREELIST_BINS, FREELIST_TABLE_BYTES, GL_ERROR, HostImportSpec,
+    DEFAULT_CYCLIC_MESSAGE, FREELIST_BINS, FREELIST_TABLE_BYTES, GL_ERROR, GL_FUEL, HostImportSpec,
     LibExitGlobals, OnAllocFailure, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES, WasmCafCell,
     WasmCyclicExe, WasmCyclicReport, WasmRuntimeFailExe, append_before_end, build_lib_exit_wrapper,
     build_rt_alloc_impl, build_rt_alloc_mt, build_rt_box_opaque, build_rt_consume_fuel,
@@ -54,8 +55,11 @@ use mimoid_ir::mssa::{
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
-use mimoid_ir::{AbiManifest, CompileOptions, MeteringMode, RtHostEffects, TargetTriple, TrapMode};
+use mimoid_ir::{
+    AbiManifest, CompileOptions, MeteringMode, RtHostEffects, TargetTriple, TrapMode, WasmStackMode,
+};
 use std::collections::{BTreeMap, BTreeSet};
+use suspend::{SuspendEnv, suspend_on_heap};
 use wasi_host::WasiHostFns;
 
 pub(crate) const VALTYPE_I32: u8 = 0x7F;
@@ -239,17 +243,23 @@ pub fn emit_wasm_for_component(
     program: &SsaProgram,
     tail_mode: TailCallMode,
 ) -> Result<(Vec<u8>, u32), LowerError> {
-    emit_component_core_with_imports(program, tail_mode, None)
+    let opts = CompileOptions {
+        tail_call_mode: tail_mode,
+        ..CompileOptions::default()
+    };
+    emit_component_core_with_imports(program, &opts, None)
 }
 
 pub(crate) fn emit_component_core_with_imports(
     program: &SsaProgram,
-    tail_mode: TailCallMode,
+    opts: &CompileOptions,
     host_imports: Option<WasmHostImportCollection>,
 ) -> Result<(Vec<u8>, u32), LowerError> {
     let opts = CompileOptions {
-        tail_call_mode: tail_mode,
+        tail_call_mode: opts.tail_call_mode,
         target: TargetTriple::Wasm32Wasip2,
+        wasm_stack: opts.wasm_stack,
+        wasm_suspend: opts.wasm_suspend,
         ..CompileOptions::default()
     };
     emit_wasm_with_flavor(
@@ -1894,6 +1904,21 @@ fn emit_wasm_with_flavor(
         emit_section(&mut out, 0, &sec_custom);
     }
 
+    if opts.wasm_stack == WasmStackMode::Heap {
+        opts.check_wasm_stack().map_err(LowerError::new)?;
+        let env = SuspendEnv {
+            alloc: rt.alloc,
+            drop: rt.drop,
+            fuel_global: metering_active.then_some(GL_FUEL),
+            collection: extra_rt
+                .cycle
+                .map(|c| vec![c.new, c.collect, c.blocks_new, c.blocks_free, c.free_cell])
+                .unwrap_or_default(),
+            settings: opts.wasm_suspend,
+        };
+        out = suspend_on_heap(&out, &env)
+            .map_err(|e| LowerError::new(format!("--wasm-stack heap: {e} (ADR 0301)")))?;
+    }
     Ok((out, min_pages))
 }
 

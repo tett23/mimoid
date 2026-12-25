@@ -1,6 +1,6 @@
 # ADR 0300: Haskell のパターンの型注釈で、型変数を束ねる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

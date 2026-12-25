@@ -1,6 +1,7 @@
 use crate::wasm::{
     self, TailCallMode, WasmHostImportCollection, emit_section, write_str, write_u32_leb,
 };
+use mimoid_ir::CompileOptions;
 use mimoid_ir::mcore::LowerError;
 use mimoid_ir::mssa::SsaProgram;
 
@@ -17,8 +18,22 @@ pub fn emit_component_with_imports(
     tail_mode: TailCallMode,
     host_imports: Option<WasmHostImportCollection>,
 ) -> Result<Vec<u8>, LowerError> {
+    let opts = CompileOptions {
+        tail_call_mode: tail_mode,
+        ..CompileOptions::default()
+    };
+    emit_component_with_options(program, &opts, host_imports)
+}
+
+/// Emits a component. Of `opts`, only the tail calls and the place of the frames of deep
+/// evaluation (ADR 0301) are used.
+pub fn emit_component_with_options(
+    program: &SsaProgram,
+    opts: &CompileOptions,
+    host_imports: Option<WasmHostImportCollection>,
+) -> Result<Vec<u8>, LowerError> {
     let (core_wasm, min_pages) =
-        wasm::emit_component_core_with_imports(program, tail_mode, host_imports)?;
+        wasm::emit_component_core_with_imports(program, opts, host_imports)?;
     let mem_module = build_memory_provider_module(min_pages);
 
     let mut out = Vec::new();

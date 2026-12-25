@@ -1,0 +1,613 @@
+The programs that ADR 0300 compares with GHC 9.10.3 and GHC2021. The name starts with the
+invariant that the program is for.
+
+=== i1 alt scope
+module Main (main) where
+main :: IO ()
+main = print (case 'a' of { (x :: b) | x == 'b' -> [x]; y -> let { h :: b -> b; h z = z } in [h y, 'c'] })
+--- output
+"ac"
+=== i1 asclist
+module Main (main) where
+f z@(x :: b, _ :: c) = let { h :: (b, c) -> b; h (p, _) = p } in (h z, x)
+main :: IO ()
+main = print (f ('a', True))
+--- output
+('a','a')
+=== i1 case
+module Main (main) where
+main :: IO ()
+main = print (case "ab" of { (xs :: [b]) -> let { h :: b -> [b]; h x = x : xs } in map h xs })
+--- output
+["aab","bab"]
+=== i1 case alts
+module Main (main) where
+main :: IO ()
+main = print (case Just 'a' of { Just (x :: b) -> let { h :: b -> [b]; h y = [x, y] } in h x; (_ :: c) -> [] })
+--- output
+"aa"
+=== i1 cases
+module Main (main) where
+main :: IO ()
+main = print (either (\(x :: b) -> length [x]) (\(y :: b) -> length [y, y]) (Left 1 :: Either Int Bool))
+--- output
+1
+=== i1 class ctx
+module Main (main) where
+f :: (Show a, Num a) => a -> String
+f (x :: b) = let { h :: Show c => c -> b -> String; h y z = show y ++ show (z + x) } in h True x
+main :: IO ()
+main = putStrLn (f (1 :: Int))
+--- output
+True2
+=== i3 concrete
+module Main (main) where
+f :: Int -> [Int]
+f (x :: b) = let { h :: b -> [b]; h y = [x, y + 1] } in h x
+main :: IO ()
+main = print (f 1)
+--- output
+[1,2]
+=== i3 concrete ctor
+module Main (main) where
+f :: Maybe Int -> Int
+f (m :: t a) = maybe 0 (\(x :: a) -> x) m
+main :: IO ()
+main = print (f (Just 3))
+--- output
+3
+=== i3 concrete lam
+module Main (main) where
+main :: IO ()
+main = print ((\(x :: b) -> (x + 1 :: b)) (2 :: Int))
+--- output
+3
+=== i1 constraint
+module Main (main) where
+f (x :: b) = let { h :: b -> String; h y = show y } in h x
+main :: IO ()
+main = putStrLn (f 'a')
+--- output
+'a'
+=== i1 constraint sig
+module Main (main) where
+f :: Show a => a -> String
+f (x :: b) = let { h :: b -> String; h y = show (y, x) } in h x
+main :: IO ()
+main = putStrLn (f 'a')
+--- output
+('a','a')
+=== i1 do
+module Main (main) where
+main :: IO ()
+main = do { (xs :: [b]) <- pure "ab"; let { h :: b -> [b]; h x = x : xs }; print (map h xs) }
+--- output
+["aab","bab"]
+=== i1 do after
+module Main (main) where
+main :: IO ()
+main = do { (x :: b) <- pure 'a'; y <- pure (x :: b); (z :: [b]) <- pure [y]; print z }
+--- output
+"a"
+=== i1 equation scope
+module Main (main) where
+f (x :: b) True = [x]
+f x False = let { h :: b -> b; h y = y } in [h x]
+main :: IO ()
+main = print (f 'a' False)
+--- output
+"a"
+=== i1 existential
+module Main (main) where
+data T = forall a. Show a => MkT [a]
+f :: T -> String
+f (MkT (xs :: [b])) = let { h :: b -> String; h y = show y } in concatMap h xs
+main :: IO ()
+main = putStrLn (f (MkT [1 :: Int, 2]))
+--- output
+12
+=== i1 existential named
+module Main (main) where
+data T = forall a. Show a => MkT a (a -> Int)
+f :: T -> Int
+f (MkT (x :: b) g) = let { h :: b -> Int; h y = g y + 1 } in h x
+main :: IO ()
+main = print (f (MkT 'a' fromEnum))
+--- output
+98
+=== i1 exprann
+module Main (main) where
+f :: Bounded a => a -> [a]
+f (x :: b) = [x, minBound :: b]
+main :: IO ()
+main = print (f True)
+--- output
+[True,False]
+=== i1 family
+{-# LANGUAGE TypeFamilies #-}
+module Main (main) where
+type family F a
+type instance F Int = Char
+f :: F Int -> String
+f (x :: b) = let { h :: b -> b; h y = y } in [h x]
+main :: IO ()
+main = putStrLn (f 'a')
+--- output
+a
+=== i1 foldl shape
+{-# LANGUAGE ScopedTypeVariables #-}
+module Main (main) where
+import qualified Data.Map as Map
+import Data.Map (Map)
+data Fold a b = forall x. Fold (x -> a -> x) x (x -> b)
+fold :: Fold a b -> [a] -> b
+fold (Fold s i e) = e . foldl s i
+byKey :: forall k a b. Ord k => Fold a b -> Fold (k, a) (Map k b)
+byKey f = case f of
+  Fold (step0 :: x -> a -> x) (ini0 :: x) (end0 :: x -> b) ->
+    let
+      step :: Map k x -> (k, a) -> Map k x
+      step mp (k, a) = Map.alter add k mp where
+        add Nothing = Just (step0 ini0 a)
+        add (Just old) = Just (step0 old a)
+      ini :: Map k x
+      ini = Map.empty
+      end :: Map k x -> Map k b
+      end = fmap end0
+    in Fold step ini end
+main :: IO ()
+main = print (fold (byKey (Fold (+) 0 id)) [("a", 1 :: Int), ("b", 2), ("b", 20), ("a", 10)])
+--- output
+fromList [("a",11),("b",22)]
+=== i1 forall leak
+{-# LANGUAGE RankNTypes #-}
+module Main (main) where
+g :: (forall x. x -> x) -> Char -> Char
+g (k :: forall x. x -> x) y = let { h :: x -> x; h z = z } in h (k y)
+main :: IO ()
+main = print (g id 'a')
+--- output
+'a'
+=== i1 fun
+module Main (main) where
+f (xs :: [b]) = let { h :: b -> [b]; h x = x : xs } in map h xs
+main :: IO ()
+main = print (f "ab")
+--- output
+["aab","bab"]
+=== i1 fun sig
+module Main (main) where
+f :: [a] -> [[a]]
+f (xs :: [b]) = let { h :: b -> [b]; h x = x : xs } in map h xs
+main :: IO ()
+main = print (f "ab")
+--- output
+["aab","bab"]
+=== i1 gadt ctx
+{-# LANGUAGE Haskell2010, ScopedTypeVariables #-}
+module Main (main) where
+f (xs :: [b]) = map h xs where { h :: b -> [b]; h x = x : xs }
+main :: IO ()
+main = print (f "ab")
+--- output
+["aab","bab"]
+=== i3 gen local
+module Main (main) where
+f (x :: b) = let { k y = let { h :: b -> b; h z = z } in (h x, y) } in (k True, k 'c')
+main :: IO ()
+main = print (f 'a')
+--- output
+(('a',True),('a','c'))
+=== i3 generalize
+module Main (main) where
+f (x :: b) = let { h :: b -> b; h y = y } in h x
+main :: IO ()
+main = print (f 'a', f True)
+--- output
+('a',True)
+=== i1 guard
+module Main (main) where
+g :: Maybe a -> Int
+g m | Just (x :: b) <- m, let { h :: b -> [b]; h y = [x, y] } = length (h x)
+    | otherwise = 0
+main :: IO ()
+main = print (g (Just True))
+--- output
+2
+=== i1 guard scope
+module Main (main) where
+f x | Just (y :: b) <- x, False = [y]
+    | otherwise = let { h :: b -> b; h z = z } in maybe [] (\y -> [h y]) x
+main :: IO ()
+main = print (f (Just 'a'))
+--- output
+"a"
+=== i1 hktyvar
+module Main (main) where
+f (m :: t b) = let { h :: t b -> t b; h y = y } in h m
+main :: IO ()
+main = print (f (Just 'a'))
+--- output
+Just 'a'
+=== i1 infix
+module Main (main) where
+(xs :: [b]) |> n = let { h :: b -> [b]; h x = replicate n x } in map h xs
+main :: IO ()
+main = print ("ab" |> 2)
+--- output
+["aa","bb"]
+=== i2 inscope
+module Main (main) where
+f :: forall b. [b] -> [[b]]
+f (xs :: [b]) = let { h :: b -> [b]; h x = x : xs } in map h xs
+main :: IO ()
+main = print (f "ab")
+--- output
+["aab","bab"]
+=== i2 inscope bad
+module Main (main) where
+f :: forall b. b -> Int -> b
+f x (n :: b) = x
+main :: IO ()
+main = print (f 'a' 1)
+--- error
+type mismatch
+=== i2 inscope inner
+module Main (main) where
+f (x :: b) = (\(y :: b) -> [x, y]) x
+main :: IO ()
+main = print (f 'a')
+--- output
+"aa"
+=== i2 inscope inner bad
+module Main (main) where
+f (x :: b) = (\(y :: b) -> y) True
+main :: IO ()
+main = print (f 'a')
+--- error
+type mismatch
+=== i1 instance
+module Main (main) where
+class C f where { m :: f s -> [a] -> [a] }
+instance C Maybe where { m _ (xs :: [b]) = let { h :: b -> b; h x = head (x : xs) } in map h xs }
+main :: IO ()
+main = print (m (Just ()) "ab")
+--- output
+"ab"
+=== i2 instance head
+module Main (main) where
+class C a where { m :: a -> Int -> String }
+instance Show a => C [a] where { m (xs :: [b]) n = let { h :: b -> String; h y = show y } in concatMap h (take n xs) }
+main :: IO ()
+main = putStrLn (m [True, False] 1)
+--- output
+True
+=== i1 lambda
+module Main (main) where
+main :: IO ()
+main = print ((\(xs :: [b]) -> let { h :: b -> [b]; h x = x : xs } in map h xs) "ab")
+--- output
+["aab","bab"]
+=== i1 lambda two
+module Main (main) where
+main :: IO ()
+main = print ((\(x :: b) (y :: c) -> let { h :: c -> b -> (b, c); h p q = (q, p) } in h y x) 'a' True)
+--- output
+('a',True)
+=== i1 lamcase
+{-# LANGUAGE LambdaCase #-}
+module Main (main) where
+main :: IO ()
+main = print ((\case { (x :: b) -> let { h :: b -> [b]; h y = [x, y] } in h x }) 'a')
+--- output
+"aa"
+=== i3 late type
+module Main (main) where
+f (m :: t) = let { h :: t -> t; h y = y } in h m + 1
+main :: IO ()
+main = print (f 2)
+--- output
+3
+=== i3 late type show
+module Main (main) where
+main :: IO ()
+main = print ((\(m :: t) -> let { h :: t -> String; h y = show y } in h m) (2 :: Int))
+--- output
+"2"
+=== i2 later arg
+module Main (main) where
+f (x :: b) (y :: b) = [x, y]
+main :: IO ()
+main = print (f 'a' 'b')
+--- output
+"ab"
+=== i2 later arg bad
+module Main (main) where
+f (x :: b) (y :: b) = (x, y)
+main :: IO ()
+main = print (f 'a' True)
+--- error
+type mismatch
+=== i1 listcomp
+module Main (main) where
+main :: IO ()
+main = print [ h x | (x :: b) <- "ab", let { h :: b -> [b]; h y = [x, y] } ]
+--- output
+["aa","bb"]
+=== i1 local infer
+module Main (main) where
+f (x :: b) = let { k y = (x, y :: b) } in k x
+main :: IO ()
+main = print (f 'a')
+--- output
+('a','a')
+=== i2 local unify bad
+module Main (main) where
+f (x :: b) = let { h :: b -> b; h y = y } in h True
+main :: IO ()
+main = print (f 'a')
+--- error
+type mismatch
+=== i1 mdo let
+module Main (main) where
+main :: IO ()
+main = do { let { f (x :: b) = let { h :: b -> [b]; h y = [x, y] } in h x }; print (f 'a'); print (f True) }
+--- output
+"aa"
+[True,True]
+=== i1 noext sig
+{-# LANGUAGE Haskell2010, ExplicitForAll #-}
+module Main (main) where
+f :: forall b. b -> b
+f x = let { h :: b -> b; h y = y } in h x
+main :: IO ()
+main = print (f 'a')
+--- output
+'a'
+=== i1 noscoped local
+module Main (main) where
+f xs = let { h :: b -> b; h x = x } in map h xs
+main :: IO ()
+main = print (f "ab")
+--- output
+"ab"
+=== i4 patbind
+module Main (main) where
+(p :: b) = 'a'
+main :: IO ()
+main = print p
+--- error
+a pattern binding cannot bring the type variable 'b' into scope
+=== i4 patbind inscope
+module Main (main) where
+f (x :: b) = let { (p, _ :: b) = (x, x) } in p
+main :: IO ()
+main = print (f 'a')
+--- output
+'a'
+=== i4 patbind lambda
+module Main (main) where
+(p, _) = ((\(x :: b) -> let { h :: b -> [b]; h y = [x, y] } in h x) 'a', ())
+main :: IO ()
+main = print p
+--- output
+"aa"
+=== i4 patbind let
+module Main (main) where
+main :: IO ()
+main = let { (p :: b) = 'a' } in print p
+--- error
+a pattern binding cannot bring the type variable 'b' into scope
+=== i4 patbind mono
+module Main (main) where
+(p :: Char) = 'a'
+main :: IO ()
+main = print p
+--- output
+'a'
+=== i4 patbind nested
+module Main (main) where
+main :: IO ()
+main = let { (p, (q :: b)) = (True, 'a') } in print (p, q)
+--- error
+a pattern binding cannot bring the type variable 'b' into scope
+=== i4 patbind strict
+module Main (main) where
+main :: IO ()
+main = let { !(p :: b) = 'a' } in print p
+--- error
+a pattern binding cannot bring the type variable 'b' into scope
+=== i4 patbind view
+{-# LANGUAGE ViewPatterns #-}
+module Main (main) where
+main :: IO ()
+main = let { ((\(x :: b) -> [x]) -> p) = 'a' } in print p
+--- output
+"a"
+=== i1 patsyn
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main) where
+pattern P :: a -> Maybe a
+pattern P x = Just x
+f (P (x :: b)) = let { h :: b -> [b]; h y = [y, x] } in h x
+f _ = []
+main :: IO ()
+main = print (f (Just 'a'))
+--- output
+"aa"
+=== i1 patsyn def
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main) where
+pattern P x <- (x :: Maybe b)
+main :: IO ()
+main = print (case Just 'a' of { P y -> y })
+--- output
+Just 'a'
+=== i1 patsyn def2
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main) where
+pattern P x = Just (x :: b)
+main :: IO ()
+main = print (case Just 'a' of { P y -> y; _ -> 'b' })
+--- output
+'a'
+=== i1 poly rec
+module Main (main) where
+f :: Show a => Int -> a -> String
+f 0 (x :: b) = show x
+f n (x :: b) = let { g :: [b] -> String; g = f (n - 1) } in g [x]
+main :: IO ()
+main = putStrLn (f 2 'a')
+--- output
+["a"]
+=== i1 result bind
+module Main (main) where
+f xs :: [b] = let { h :: b -> b; h x = x } in map h xs
+main :: IO ()
+main = print (f "ab")
+--- error
+syntax error
+=== i1 result case
+module Main (main) where
+f :: a -> [a]
+f x = case [x] of { ys :: [b] -> let { h :: b -> b; h z = z } in map h ys }
+main :: IO ()
+main = print (f 'a')
+--- error
+syntax error
+=== i1 result lam
+module Main (main) where
+main :: IO ()
+main = print ((\(x :: b) -> ([x, x] :: [b])) 'a')
+--- output
+"aa"
+=== i1 scope alt
+module Main (main) where
+f :: Either a c -> Int
+f (Left (x :: b)) = 1
+f (Right (y :: b)) = 2
+main :: IO ()
+main = print (f (Left 'a' :: Either Char Bool))
+--- output
+1
+=== i1 scope out
+module Main (main) where
+f (x :: b) = x
+g :: b -> b
+g y = y
+main :: IO ()
+main = print (f 'a', g True)
+--- output
+('a',True)
+=== i2 shadow forall
+module Main (main) where
+f (x :: b) = let { k :: forall b. b -> b; k (y :: b) = y } in (k x, k True)
+main :: IO ()
+main = print (f 'a')
+--- output
+('a',True)
+=== i1 strictlazy
+module Main (main) where
+f ~(x :: b) !(y :: c) = let { h :: b -> c -> (b, c); h p q = (p, q) } in h x y
+main :: IO ()
+main = print (f 'a' True)
+--- output
+('a',True)
+=== i3 two names
+module Main (main) where
+f :: a -> a -> [a]
+f (x :: b) (y :: c) = let { h :: b -> c; h z = z } in [h x, y]
+main :: IO ()
+main = print (f 'a' 'b')
+--- output
+"ab"
+=== i1 typeapp
+module Main (main) where
+f :: forall a. (Bounded a, Show a) => a -> String
+f (_ :: b) = show (maxBound @b)
+main :: IO ()
+main = putStrLn (f True)
+--- output
+True
+=== i1 view
+{-# LANGUAGE ViewPatterns #-}
+module Main (main) where
+f (reverse -> (xs :: [b])) = let { h :: b -> [b]; h x = x : xs } in map h xs
+main :: IO ()
+main = print (f "ab")
+--- output
+["bba","aba"]
+=== i2 view right bad
+{-# LANGUAGE ViewPatterns #-}
+module Main (main) where
+f (x :: b) ((\(z :: b) -> z) -> True) = x
+f x _ = x
+main :: IO ()
+main = print (f 'a' True)
+--- error
+type mismatch
+=== i1 where
+module Main (main) where
+f (xs :: [b]) = map h xs where { h :: b -> [b]; h x = x : xs }
+main :: IO ()
+main = print (f "ab")
+--- output
+["aab","bab"]
+=== i1 wild
+module Main (main) where
+f (x :: _) = x
+main :: IO ()
+main = print (f 'a')
+--- error
+'_' can only stand for a type in a type argument
+=== i2 instance bad
+module Main (main) where
+class C c where m :: c -> Int -> c
+instance C [a] where m xs (n :: a) = xs
+main :: IO ()
+main = putStrLn (m "ab" 1)
+--- error
+type mismatch
+=== i1 syn arg
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main) where
+pattern Two :: a -> a -> (a, a)
+pattern Two x y = (x, y)
+main :: IO ()
+main = print ((\(Two (x :: b) y) -> let { h :: b -> [b]; h z = [z, x, y] } in h x) ('a', 'b'))
+--- output
+"aab"
+=== i2 syn bad
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main) where
+pattern R x y <- ((x :: b), (y :: b))
+main :: IO ()
+main = case ('a', True) of R c d -> print (c, d)
+--- error
+type mismatch
+=== i1 syn two
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main) where
+pattern P :: Int -> Int
+pattern P x = (x :: b)
+pattern Q :: Char -> Char
+pattern Q x = (x :: b)
+pattern R x y <- ((x :: b), (y :: b))
+f :: Int -> Int
+f (P n) = n + 1
+g :: Char -> Char
+g (Q c) = c
+main :: IO ()
+main = print (f 1, g 'a') >> (case ('a', 'b') of R c d -> print [c, d])
+--- output
+(2,'a')
+"ab"
+=== i1 two eqs
+module Main (main) where
+f :: Int -> a -> a
+f 0 (x :: b) = x
+f _ y = let { h :: b -> b; h z = z } in if h True then h y else y
+main :: IO ()
+main = print (f 1 'a', f 0 'b')
+--- output
+('a','b')
