@@ -7,7 +7,7 @@ use super::{
 };
 use crate::lower::{
     find_first_token_kind, is_array_form, is_list_form, is_unit_form, only_child_rule,
-    operator_name,
+    operator_name, type_key,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{LiteralValue, ModulePath};
@@ -69,7 +69,7 @@ impl Infer<'_> {
             .collect()
     }
 
-    /// The path of the declared type that `parts` names.
+    /// The path of the declared type that `parts` names, which end with its key (ADR 0324).
     pub(super) fn find_type(&self, parts: &[String]) -> Option<String> {
         let (name, qualifier) = parts.split_last()?;
         let modules = if qualifier.is_empty() {
@@ -91,19 +91,15 @@ impl Infer<'_> {
         let Some(name) = parts.last() else {
             return Ty::Undetermined;
         };
-        if let Some(path) = self.find_type(parts) {
+        let mut key = parts.to_vec();
+        if let Some(last) = key.last_mut() {
+            *last = type_key(name, args.len());
+        }
+        if let Some(path) = self.find_type(&key) {
             let (params, kind) = self
                 .type_def(&path)
                 .map(|d| (d.params.clone(), d.kind.clone()))
                 .unwrap_or_default();
-            let args = if args.is_empty() {
-                params.iter().map(|_| self.s.fresh()).collect()
-            } else {
-                args
-            };
-            if args.len() != params.len() {
-                return self.undetermined(node, format!("the arguments of the type `{name}`"));
-            }
             return match kind {
                 Kind::Abbreviation(t) => {
                     t.subst_vars(&params.into_iter().zip(args).collect::<BTreeMap<_, _>>())
@@ -537,7 +533,7 @@ impl Infer<'_> {
 
     /// The type of the constructor `path`: a function of its fields, or its value.
     pub(super) fn constructor(&mut self, path: &[String]) -> Option<Ty> {
-        let (sym, ..) = self.names.resolve_ctor(path)?;
+        let (sym, ..) = self.names.resolve_pattern_ctor(path)?;
         if let Some(scheme) = self.value(&sym).cloned() {
             return Some(scheme.instantiate(&mut self.s));
         }

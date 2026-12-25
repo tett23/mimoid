@@ -1320,17 +1320,15 @@ impl Infer<'_> {
         n: &CstNode,
         expected: Expected,
     ) -> (Ty, &'n [&'n CstNode]) {
-        let mut path = vec![base];
+        let is_name = |p: &&&CstNode| {
+            p.child_rule("DotTarget").is_some() || p.child_rule("TypeArgsAdj").is_some()
+        };
+        let names = &postfixes[..postfixes.iter().take_while(is_name).count()];
+        let path = self.names.path_of_names(base, names);
         // The number of postfixes that each prefix of the path takes.
-        let mut taken = vec![0];
-        for (i, p) in postfixes.iter().enumerate() {
-            if let Some(t) = p.child_rule("DotTarget") {
-                path.push(dot_target_name(t));
-                taken.push(i + 1);
-            } else if p.child_rule("TypeArgsAdj").is_none() {
-                break;
-            }
-        }
+        let dots = names.iter().enumerate();
+        let dots = dots.filter(|(_, p)| p.child_rule("DotTarget").is_some());
+        let taken: Vec<usize> = std::iter::once(0).chain(dots.map(|(i, _)| i + 1)).collect();
         // `string(x)` and `sprintf("%d")(x)`
         let after = *taken.last().unwrap_or(&0);
         if let Some(call) = postfixes.get(after)
@@ -1489,6 +1487,7 @@ impl Infer<'_> {
             .records
             .iter()
             .rev()
+            .filter(|r| r.start < self.names.here)
             .find(|r| names.iter().all(|n| r.fields.iter().any(|f| f == n)))
             .map(|r| r.name.clone())?;
         let path = self.find_type(&[ctor])?;
