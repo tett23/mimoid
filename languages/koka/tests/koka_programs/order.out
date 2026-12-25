@@ -1,0 +1,16 @@
+a db dc | 1 2 3
+c a db | 1 2 30
+a b dc | 1 20 3
+a c db | 1 2 30
+b a dc | 1 20 3
+1 2 d c | 1 2 3 4
+1 2 d c | 1 2 3 4
+1 2 d c | 1 2 3 4
+b a d c | 1 2 3 4
+1 2 3 | 1 2 3 4
+1 c Pdb | 1 7 3
+b a Pdc | 1 2 8
+c a Pdb | 1 7 3
+1 b c | 1 2 30
+a b dc | 1 2 3
+b a dc | 1 2 3
