@@ -1,6 +1,6 @@
 # ADR 0320: Haskell の確かめに使う peg-hs の版を libpeghs の固定に合わせる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

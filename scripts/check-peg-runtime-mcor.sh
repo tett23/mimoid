@@ -1,7 +1,6 @@
 #!/bin/sh
-# Checks ADR 0049 A2: `mimoid-hs --emit mcor` exits with 0 on all the modules of
-# peg-runtime's src, without the functions that write to files and standard output,
-# together with the module that peg-hs generates from the Emet grammar.
+# Checks ADR 0320 A2: `mimoid-hs --emit mcor` exits with 0 on all the modules of
+# peg-runtime's src, together with the module that peg-hs generates from the Emet grammar.
 #
 # usage: scripts/check-peg-runtime-mcor.sh PEG_HS_REPO EMET_GRAMMAR [PEG_HS_BIN]
 #
@@ -9,14 +8,11 @@
 #   EMET_GRAMMAR  Emet's grammar/Emet.hpeg
 #   PEG_HS_BIN    a peg-hs CLI built from $PEG_HS_REV (default: peg-hs on PATH)
 #
-# The only function of peg-runtime that writes to a file or standard output is
-# hPutCbor of Peg/Runtime/Cbor.hs (with its import of System.IO); the check removes it.
+# PEG_HS_REV is the commit that scripts/fetch-libpeghs.sh pins, unless the environment sets it.
 set -eu
 
-PEG_HS_REV=${PEG_HS_REV:-6643a4119444992d3e0ea0818041db06abeb0fe6}
-
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 fi
 peg_hs_repo=$1
@@ -28,6 +24,11 @@ repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-peg-runtime-mcor.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+
+# shellcheck source=scripts/peg-hs-check-common.sh
+. "$script_dir/peg-hs-check-common.sh"
+read_peg_hs_rev
+check_peg_hs_bin
 
 cargo build --release --quiet --manifest-path "$repo_root/languages/haskell/Cargo.toml"
 mimoid_hs=$repo_root/languages/haskell/target/release/mimoid-hs
@@ -42,15 +43,6 @@ for path in $modules; do
   git -C "$peg_hs_repo" show "$PEG_HS_REV:$path" >"$out"
   inputs="$inputs $out"
 done
-
-cbor=$work/Peg_Runtime_Cbor.hs
-sed -e '/^  , hPutCbor$/d' -e '/^import System\.IO (Handle)$/d' -e '/^hPutCbor /d' \
-  "$cbor" >"$cbor.tmp"
-mv "$cbor.tmp" "$cbor"
-if grep -q 'hPutCbor\|System\.IO' "$cbor"; then
-  echo "FAIL: Cbor.hs still writes to a handle; the version of peg-runtime differs" >&2
-  exit 1
-fi
 
 # shellcheck disable=SC2086 # the inputs are paths without spaces under $work
 if "$mimoid_hs" $inputs --emit mcor -o "$work/out.mcor" >"$work/log" 2>&1; then
