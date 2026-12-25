@@ -5,7 +5,10 @@ use super::{
     ARRAY, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LIST, OBJ, OPTION, RESULT, SEQ,
     STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
-use crate::lower::{find_first_token_kind, only_child_rule, operator_name};
+use crate::lower::{
+    find_first_token_kind, is_array_form, is_list_form, is_unit_form, only_child_rule,
+    operator_name,
+};
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{LiteralValue, ModulePath};
 use mimoid_lang_common::peghs::CstNode;
@@ -420,9 +423,9 @@ impl Infer<'_> {
             }
             return;
         }
-        if n.has_token("[") || n.has_token("[|") {
+        if is_list_form(n) || is_array_form(n) {
             let item = self.s.fresh();
-            let con = if n.has_token("[") { LIST } else { ARRAY };
+            let con = if is_list_form(n) { LIST } else { ARRAY };
             self.same(n, t, &of(con, item.clone()));
             for p in n
                 .child_rule("PatternList")
@@ -438,7 +441,7 @@ impl Infer<'_> {
         }
         if let Some(name) = operator_name(n) {
             self.bind(&name, t);
-        } else if n.has_token("(") && n.children.iter().all(|c| c.is_token) {
+        } else if is_unit_form(n) {
             self.same(n, t, &Ty::con(UNIT));
         } else if let Some(name) = n.child_rule("IdentTok") {
             // `?x` is an optional argument.

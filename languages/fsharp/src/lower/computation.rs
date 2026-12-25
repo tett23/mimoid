@@ -3,8 +3,8 @@
 //! with the builder of `seq`.
 
 use super::{
-    Binding, LowerCtx, Pat, TypedExpr, error_at, incomplete_match, only_child_rule, operators,
-    tuple_ctor_for_len, unsupported_expression,
+    Binding, LowerCtx, Pat, TypedExpr, error_at, incomplete_match, is_array_form, is_list_form,
+    only_child_rule, operators, tuple_ctor_for_len, unsupported_expression,
 };
 use crate::typeck::{core_of, is_plain, yields};
 use mimoid::frontend_ir::FrontendExpr;
@@ -470,7 +470,7 @@ impl LowerCtx {
         let builder = self.call_library(node, ["Builders", "seq"], Vec::new())?;
         let items = items.child_rules("SeqItem");
         let list = self.lower_computation(builder, node, &items, env, scope)?;
-        if !node.has_token("[|") {
+        if !is_array_form(node) {
             return Ok(list);
         }
         let array = self.call_library(node, ["__CoreList", "toArray"], vec![list])?;
@@ -512,7 +512,7 @@ pub(super) fn has_only_elements(items: &CstNode) -> bool {
 
 /// Whether `node` has a list or an array that is computed with the builder of `seq`.
 pub(super) fn has_comprehension(node: &CstNode) -> bool {
-    let is_list = node.kind == "AtomCore" && (node.has_token("[") || node.has_token("[|"));
+    let is_list = node.kind == "AtomCore" && (is_list_form(node) || is_array_form(node));
     let items = node.child_rule("BlockAt").filter(|_| is_list);
     items.is_some_and(|items| !has_only_elements(items))
         || node.children.iter().any(has_comprehension)
