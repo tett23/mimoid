@@ -40,6 +40,7 @@ pub use llir::{
 pub use locals::{share_locals, undefined_reads};
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
+use ownership::separate_closure_entries;
 pub use rc_check::{
     RcBalance, check_rc_balance, check_rc_balance_without_immediates, check_reuse_windows,
 };
@@ -397,6 +398,7 @@ pub fn lower_to_ssa_with_options(
                 stats,
             );
             finish_cycle_funcs(&mut program);
+            separate_closure_entries(&mut program);
             Ok::<_, LowerError>(analysis)
         },
     )?;

@@ -19,6 +19,7 @@ pub fn analyze_ownership_and_borrowing(
         .filter(|f| is_trampoline_candidate_func(f, &program.closure_cycles))
         .map(|f| f.name.clone())
         .collect();
+    let given = tail_callees_given_values(program, &pub_fns, &trampoline_candidates);
     let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
     let mut thunk_abi_targets: BTreeSet<String> = BTreeSet::new();
     for func in &program.funcs {
@@ -29,7 +30,9 @@ pub fn analyze_ownership_and_borrowing(
                     | SsaInst::MakeBounceClosure { func: target, .. } => {
                         indirect_targets.insert(target.clone());
                         // Its entry forwards borrowed arguments to the original (ADR 0237).
-                        if let Some(origin) = program.closure_cycles.forwarded_origin(target) {
+                        if let Some(origin) = program.closure_cycles.forwarded_origin(target)
+                            && !given.contains(origin)
+                        {
                             indirect_targets.insert(origin.to_owned());
                         }
                     }
@@ -87,26 +90,7 @@ pub fn analyze_ownership_and_borrowing(
         .enumerate()
         .map(|(i, f)| (f.name.as_str(), i))
         .collect();
-    let tail_calls: Vec<Vec<usize>> = program
-        .funcs
-        .iter()
-        .map(|f| {
-            f.blocks
-                .iter()
-                .filter_map(|bb| match &bb.term {
-                    SsaTerm::TailCall { func, .. } => index.get(func.as_str()).copied(),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
-    // The callee of a tail call reaches the caller iff both are in one component.
-    let mut component = vec![0; program.funcs.len()];
-    for (id, members) in tarjan_sccs(&tail_calls).into_iter().enumerate() {
-        for f in members {
-            component[f] = id;
-        }
-    }
+    let component = tail_call_components(&program.funcs, &index);
 
     let mut positions = BorrowedPositions::new(&program.funcs);
     for (fi, func) in program.funcs.iter().enumerate() {
@@ -185,6 +169,122 @@ pub fn analyze_ownership_and_borrowing(
             )
         })
         .collect()
+}
+
+/// The functions that some tail call must give its arguments to: the caller has no frame left to
+/// release them in.
+fn tail_callees_given_values(
+    program: &SsaProgram,
+    pub_fns: &BTreeSet<String>,
+    trampoline_candidates: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let index: BTreeMap<&str, usize> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    let component = tail_call_components(&program.funcs, &index);
+    let mut given = BTreeSet::new();
+    for (fi, func) in program.funcs.iter().enumerate() {
+        for bb in &func.blocks {
+            let SsaTerm::TailCall { func: callee, args } = &bb.term else {
+                continue;
+            };
+            let callee = callee.as_str();
+            // The trampoline has its own rules for these.
+            if pub_fns.contains(callee) || trampoline_candidates.contains(callee) {
+                continue;
+            }
+            let stays = trampoline_candidates.contains(&func.name)
+                || index
+                    .get(callee)
+                    .is_some_and(|&c| component[c] == component[fi]);
+            let managed = |a: &VReg| {
+                let ty = func.vreg_types.get(*a).copied();
+                ty.is_some_and(is_rc_managed_type)
+            };
+            if stays && args.iter().any(managed) {
+                given.insert(callee.to_owned());
+            }
+        }
+    }
+    given
+}
+
+/// Gives every function that is both the code of a closure and in `tail_callees_given_values` an
+/// entry of its own for the closure.
+///
+/// The code of a closure borrows its arguments, and such a function has to own them. The entry
+/// borrows them and calls the function.
+pub(super) fn separate_closure_entries(program: &mut SsaProgram) {
+    let pub_fns: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| f.is_pub && f.name != "main")
+        .map(|f| f.name.clone())
+        .collect();
+    let trampoline_candidates: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| is_trampoline_candidate_func(f, &program.closure_cycles))
+        .map(|f| f.name.clone())
+        .collect();
+    let given = tail_callees_given_values(program, &pub_fns, &trampoline_candidates);
+    if given.is_empty() {
+        return;
+    }
+    let mut names: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
+    let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    for f in &mut program.funcs {
+        for inst in f.blocks.iter_mut().flat_map(|bb| &mut bb.insts) {
+            if let SsaInst::MakeClosure { func, .. } | SsaInst::MakeBounceClosure { func, .. } =
+                inst
+                && given.contains(func.as_str())
+            {
+                let entry = entries
+                    .entry(func.clone())
+                    .or_insert_with(|| fresh_name(&mut names, &format!("{func}__entry")));
+                func.clone_from(entry);
+            }
+        }
+    }
+    for (target, entry) in entries {
+        let Some(f) = program.funcs.iter().find(|f| f.name == target) else {
+            continue;
+        };
+        let types: Vec<ValType> = f
+            .params
+            .iter()
+            .map(|&p| f.vreg_types.get(p).copied().unwrap_or(ValType::Unknown))
+            .collect();
+        let wrapper = build_closure_wrapper(entry, &target, &types, f.ret_type, f.purity);
+        program.funcs.push(wrapper);
+    }
+}
+
+/// The component of each function in the graph of the tail calls. The callee of a tail call
+/// reaches the caller iff both are in one component.
+fn tail_call_components(funcs: &[SsaFunc], index: &BTreeMap<&str, usize>) -> Vec<usize> {
+    let tail_calls: Vec<Vec<usize>> = funcs
+        .iter()
+        .map(|f| {
+            f.blocks
+                .iter()
+                .filter_map(|bb| match &bb.term {
+                    SsaTerm::TailCall { func, .. } => index.get(func.as_str()).copied(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut component = vec![0; funcs.len()];
+    for (id, members) in tarjan_sccs(&tail_calls).into_iter().enumerate() {
+        for f in members {
+            component[f] = id;
+        }
+    }
+    component
 }
 
 /// A parameter: the index of the function and the position.
@@ -390,5 +490,40 @@ mod tests {
             args: vec![0, 5],
         };
         assert_eq!(borrowed(funcs), vec![BTreeSet::from([0]); 4]);
+    }
+
+    #[test]
+    fn code_of_a_closure_in_a_ring_owns_what_it_is_given() {
+        let mut funcs = chain(2, true);
+        // `f1` gives `f0` a new value, and `f0` is also the code of a closure.
+        funcs[1].blocks[0].insts.push(SsaInst::AllocCon {
+            dst: 5,
+            tag: 0,
+            fields: Vec::new(),
+            is_local: false,
+        });
+        funcs[1].blocks[0].term = SsaTerm::TailCall {
+            func: "f0".to_owned(),
+            args: vec![0, 5],
+        };
+        let make = SsaInst::MakeClosure {
+            dst: 5,
+            func: "f0".to_owned(),
+            captures: Vec::new(),
+        };
+        funcs.push(func(
+            "g".to_owned(),
+            1,
+            vec![make],
+            SsaTerm::Return { val: 5 },
+        ));
+        let mut program = program(funcs);
+        separate_closure_entries(&mut program);
+        let made = &program.funcs[2].blocks[0].insts[0];
+        assert!(matches!(made, SsaInst::MakeClosure { func, .. } if func == "f0__entry"));
+        let summary = analyze_ownership_and_borrowing(&mut program);
+        assert_eq!(summary["f0"].borrowed_params, BTreeSet::from([0]));
+        assert_eq!(summary["f1"].borrowed_params, BTreeSet::from([0]));
+        assert_eq!(summary["f0__entry"].borrowed_params, BTreeSet::from([0, 1]));
     }
 }
