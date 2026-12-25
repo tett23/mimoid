@@ -3,7 +3,7 @@
 
 use crate::ir::{
     Fresh, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr, let_in,
-    prim, simple_fn, str_lit, str_of_bytes, var,
+    prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -240,6 +240,9 @@ pub enum Pat {
     Float(f64),
     /// An array with one element for each pattern.
     Array(Vec<Pat>),
+    /// A pattern of an embedded library that the frontend cannot lower. The program writes the
+    /// text and stops where it tries the pattern (ADR 0307).
+    Unsupported(String),
     Con {
         ctor: String,
         tag: u32,
@@ -439,6 +442,12 @@ fn compile_single_pat<'a>(
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
+        Pat::Float(x) => if_else(
+            prim(PrimOp::FEq, vec![var(sv), float_lit(*x)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Unsupported(text) => unsupported(fresh, text),
         Pat::Bytes(bytes) => {
             let text = str_of_bytes(bytes.clone(), fresh);
             if_else(
@@ -630,7 +639,8 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
         | Pat::Bool(_)
         | Pat::Float(_)
         | Pat::Str(_)
-        | Pat::Bytes(_) => {}
+        | Pat::Bytes(_)
+        | Pat::Unsupported(_) => {}
     }
 }
 
