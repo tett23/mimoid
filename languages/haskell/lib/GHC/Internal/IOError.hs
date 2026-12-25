@@ -34,6 +34,9 @@ kindOf rc = case negate rc of
   9 -> IllegalOperation
   10 -> IllegalOperation
   11 -> EOFError
+  12 -> UnsatisfiedConstraints
+  13 -> InvalidArgument
+  14 -> InappropriateType
   _ -> UnsupportedOperation
 
 -- The kind tells the rest.

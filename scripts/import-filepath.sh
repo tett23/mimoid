@@ -43,8 +43,7 @@ fi
 tar -xzf "$work/filepath.tar.gz" -C "$work"
 
 # Prints the module that the preprocessor makes from the file $1 of the package. It leaves out
-# the comments that take whole lines, the blank lines next to them, and getSearchPath, which
-# needs System.Environment.
+# the comments that take whole lines and the blank lines next to them.
 convert() {
   cat <<EOF
 -- Made from $2 of filepath $version by
@@ -60,8 +59,7 @@ EOF
     block { if (/-\}/) block = 0; next }
     /^[ \t]*--+([^!#$%&*+.\/<=>?@\\^|~:-]|$)/ || /^[ \t]*-- *\|/ { next }
     /^\{-# LANGUAGE (CPP|Safe) #-\}/ { next }
-    /^import System\.Environment/ || /^getSearchPath/ || /^    getSearchPath,$/ { next }
-    { sub(/ getSearchPath,$/, ""); sub(/[ \t]+$/, "") }
+    { sub(/[ \t]+$/, "") }
     /^$/ { blank = 1; next }
     { if (blank) print ""; blank = 0; print }
   ' "$work/preprocessed"

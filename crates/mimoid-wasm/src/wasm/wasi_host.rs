@@ -56,11 +56,14 @@ fn wasi_host_fn(name: &str) -> Option<(WasiHostFn, usize)> {
         "rt_arg_into" => (WasiHostFn::ArgInto, 3),
         "rt_env_into" => (WasiHostFn::EnvInto, 3),
         "rt_thread_delay" => (WasiHostFn::ThreadDelay, 1),
-        "rt_does_file_exist" | "rt_path_is_symlink" | "rt_file_size" => {
-            (WasiHostFn::Unsupported, 1)
+        "rt_does_file_exist" | "rt_path_is_symlink" | "rt_file_size" | "rt_path_unlink"
+        | "rt_path_rmdir" | "rt_chdir" => (WasiHostFn::Unsupported, 1),
+        "rt_hopen" | "rt_path_access" | "rt_path_mkdir" | "rt_path_rename" | "rt_path_chmod"
+        | "rt_path_symlink" | "rt_path_copy" | "rt_cwd_into" | "rt_home_into" => {
+            (WasiHostFn::Unsupported, 2)
         }
-        "rt_hopen" => (WasiHostFn::Unsupported, 2),
-        "rt_read_file_into" => (WasiHostFn::Unsupported, 3),
+        "rt_read_file_into" | "rt_path_stat" | "rt_dir_into" | "rt_readlink_into"
+        | "rt_realpath_into" => (WasiHostFn::Unsupported, 3),
         _ => return None,
     })
 }

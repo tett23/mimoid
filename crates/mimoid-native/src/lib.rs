@@ -1657,6 +1657,30 @@ const EFFECTS_WITH_C: &[(&str, &str)] = &[
     ("rt_proc_signal", "terminateProcess"),
     ("rt_pipe", "createPipe"),
     ("rt_getpid", "getCurrentPid"),
+    (
+        "rt_path_stat",
+        "doesDirectoryExist, doesPathExist or another function that reads the state of a path",
+    ),
+    ("rt_path_access", "getPermissions"),
+    ("rt_path_mkdir", "createDirectory"),
+    ("rt_path_unlink", "removeFile"),
+    ("rt_path_rmdir", "removeDirectory"),
+    (
+        "rt_path_rename",
+        "renamePath, renameFile or renameDirectory",
+    ),
+    ("rt_path_chmod", "setPermissions"),
+    ("rt_path_symlink", "createFileLink or createDirectoryLink"),
+    ("rt_path_copy", "copyFile"),
+    ("rt_dir_into", "listDirectory or getDirectoryContents"),
+    (
+        "rt_readlink_into",
+        "getSymbolicLinkTarget or canonicalizePath",
+    ),
+    ("rt_realpath_into", "canonicalizePath"),
+    ("rt_cwd_into", "getCurrentDirectory or makeAbsolute"),
+    ("rt_chdir", "setCurrentDirectory"),
+    ("rt_home_into", "getHomeDirectory"),
 ];
 
 /// Refuses an executable without C whose program needs an effect that only the C host has.

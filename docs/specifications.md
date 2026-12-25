@@ -1043,7 +1043,7 @@ ASCII の文字は、表を読まずに答える。
 | `Data.List.NonEmpty`、`Data.Foldable1`、`Data.Bifoldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Foldable1` のインスタンスは、`Generic` の表現の型を除き、base と同じ型にある。`NonEmpty` を返す `initsNE` と `tailsNE` は、`Data.Text`、`Data.Text.Lazy`、`Data.ByteString`、`Data.ByteString.Lazy` と、後の二つの `Char8` のモジュールにある。`Data.Graph` の `SCC` は、`NonEmpty` の代わりにリストを持つ。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `Text.Printf` | base 4.20.2.0 のソースから `scripts/import-base.sh` で作り、公開の名前とインスタンスを全て持つ（[ADR 0203](adr/0203-add-haskell-text-printf.md)）。書式の誤りは、base と同じ文面の `ErrorCall` を投げる。正格と遅延の `Text` の `PrintfArg` のインスタンスは、text と違い、`Data.Text` ではなくこのモジュールにある。`Text.Printf` を import しないプログラムは、このモジュールを読み込まない。 |
-| `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`System.Environment` が要る `getSearchPath` は、まだ無い（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
+| `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`getSearchPath` は、環境変数 `PATH` を分ける（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型である。`unsafeCoerce` と、`GHC.Exts` の演算の一覧は、この表の後に書く。 |
 
 `unsafeCoerce` と `unsafeCoerce#` は、使う場所の前後の型で動きが決まる（[ADR 0253](adr/0253-give-unsafe-coerce-a-defined-meaning.md)）。
@@ -1259,7 +1259,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 `FrontendCoreModule.cafs`（`CafDecl { func, origin }`）に挙げたトップレベルの 0 引数関数は CAF として、実行（ライブラリでは `__mimoid_reset_heap` の間）ごとに高々一度だけ評価する。検証は、引数を持つもの、本体の純粋さが `MutOrHostEffect` のもの（宣言が `ReadOnlyEffect` の外部の効果の呼び出しと `Throw` は許す）、存在しないもの、重複、範囲の外の出自を拒み、バイナリ形式はフラグ `MCORE_BIN_FLAG_CAFS_V2`（`0x0200`）の後ろに表を書く。mSSA は CAF ごとに `__mimoid_caf_<func>` の入口関数（サンク関数の ABI、`InlineHint::Never`）を作り、CAF 自身の入口のほかからの参照を `SsaInst::CafRef` と `Force` に下ろす。CAF への参照は非末尾再帰の CPS 変換の呼び出しグラフに数えない。セルは参照カウントが `i32::MAX` の不滅のサンクセル（32 バイト）で、`+12` の `result_traced` は `func` の型によらず `1` とする。単一スレッドの Wasm はセルを初期値つきの静的データに置く。ネイティブは `.data` のゼロのセルを、マルチスレッドの Wasm は能動的なデータセグメントの外（マルチスレッドの管理の領域の後ろでヒープの前）のゼロのセルを、最初の参照で初期化する（マルチスレッドでは `+0` の比較交換で初期化する者を一人に決め、タグを最後に原子的に公開し、ほかのスレッドはタグが立つまで待つ）。そのため、一つの共有メモリに後からインスタンスを作っても評価済みのセルは書き直されない。`__mimoid_reset_heap` は全てのセルを初期状態（単一スレッドの Wasm は初期値、そのほかはゼロ）に戻し、評価が例外で終わったセルは `UNFORCED` に戻って次の参照で評価し直す。評価中の CAF を同じスレッドが再び強制すると、`CafDecl.origin` を出自として報告する（[ADR 0162](adr/0162-caf-global-thunk-cells.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0、`__invalid_char`/0、`__unsupported`/0、`__reinterpret`/1）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みと `__invalid_char` も同じ形で下ろす（「数の計算と失敗」の節）。`__unsupported` は、終端は同じだが、純粋さは `Throw` と同じ `MutOrHostEffect` とする。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
-ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。`rt_hopen` など「Haskell の入出力」の節の残りのホスト効果と、`rt_thread_fork`、`rt_thread_delay`、「Haskell の子プロセス」の節のホスト効果に届くプログラムは、ビルドの誤りにし、文面に使えない関数の名前を入れる（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
+ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。`rt_hopen` など「Haskell の入出力」の節の残りのホスト効果と、`rt_thread_fork`、`rt_thread_delay`、「Haskell の子プロセス」の節と「Haskell のディレクトリ」の節のホスト効果に届くプログラムは、ビルドの誤りにし、文面に使えない関数の名前を入れる（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown の実行形式と `Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
 実行形式の入口は、引数の無い `mimoid_entry` があればそれを、無ければ引数の無い `main` を一度だけ呼ぶ。`mimoid_entry` の値は書かず、終了コードにする。wasm32-wasip2 の `run` は、この値が `0` でなければ失敗を返す。`main` の値は標準出力に書く。`mimoid_entry` は 6 言語のフロントエンドが作る（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。
@@ -2221,7 +2221,10 @@ F# の `string` と `printfn`、`sprintf` は、浮動小数点数を .NET 8 の
 | `-9` | 閉じている、または無い `Handle` である | `illegal operation` |
 | `-10` | 読むだけ、または書くだけの `Handle` である | `illegal operation` |
 | `-11` | 入力の終わり | `end of file` |
-| `-12` | 子プロセスがまだ動いている | 例外にしない |
+| `-12` | 空でない | `unsatisfied constraints` |
+| `-13` | 引数が正しくない、名前が長すぎる、またはリンクが循環している | `invalid argument` |
+| `-14` | ディレクトリでない | `inappropriate type` |
+| `-15` | 子プロセスがまだ動いている | 例外にしない |
 
 不正なバイトと、符号にできない文字の種類は `invalid argument`、知らない符号の名前の種類は `does not exist` である。
 
@@ -2245,6 +2248,53 @@ GHC と違う所は次のとおりである。
 - `Prelude` の `readFile` は遅延しない。不正なバイトの例外は、呼んだときに起きる。
 - `readFile` の三つの関数は、書くために開いているファイルも読める。
 - `String` を遅延して読む `getContents`、`interact`、`hGetContents` と、`getLine`、`hGetLine`、`isEOF`、`hSeek` などは無い。
+
+### Haskell のディレクトリ
+
+`System.Directory` は、directory 1.3.8.5 と同じ手順を、`languages/haskell/lib/System/Directory.hs` に書いたものである（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。
+`doesFileExist` と `pathIsSymbolicLink`（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）のほか、次の関数と型を持つ。
+
+| 種類 | 名前 |
+| --- | --- |
+| 調べる | `doesDirectoryExist`、`doesPathExist`、`getFileSize`、`getSymbolicLinkTarget`、`listDirectory`、`getDirectoryContents` |
+| 作る、消す | `createDirectory`、`createDirectoryIfMissing`、`createFileLink`、`createDirectoryLink`、`removeFile`、`removeDirectory`、`removeDirectoryLink`、`removeDirectoryRecursive`、`removePathForcibly` |
+| 名前を変える、写す | `renamePath`、`renameFile`、`renameDirectory`、`copyFile`、`copyPermissions` |
+| パス | `canonicalizePath`、`makeAbsolute`、`makeRelativeToCurrentDirectory`、`getCurrentDirectory`、`setCurrentDirectory`、`withCurrentDirectory` |
+| 探す | `findExecutable`、`findExecutables`、`findExecutablesInDirectories`、`findFile`、`findFiles`、`findFileWith`、`findFilesWith`、`exeExtension` |
+| 決まった場所 | `getHomeDirectory`、`getTemporaryDirectory`、`getAppUserDataDirectory`、`getUserDocumentsDirectory`、`getXdgDirectory`、`getXdgDirectoryList`、`XdgDirectory`、`XdgDirectoryList` |
+| 許可 | `Permissions`、`getPermissions`、`setPermissions` と、欄を読む、変える関数 |
+
+`System.Posix.Directory` は `createDirectory` だけを、`System.Posix.Types` は `CMode` と `FileMode` だけを持つ。
+`CMode` は、どの OS でも `Word32` を包む。
+
+ホスト効果は `languages/common/src/paths.c` にあり、OS の一つの操作だけを行う。条件を分ける処理は Haskell の側にある。
+失敗の番号は「Haskell の入出力」の節の表のとおりである。
+
+| ホスト効果 | 動作 |
+| --- | --- |
+| `rt_path_stat` | パスの種類（`1` ファイル、`2` ディレクトリ、`3` リンク）、大きさ、モードのどれかを返す |
+| `rt_path_access` | 読む、書く、動かす許可を調べる |
+| `rt_path_mkdir`、`rt_path_unlink`、`rt_path_rmdir`、`rt_path_rename`、`rt_path_chmod`、`rt_path_symlink`、`rt_chdir` | 同じ名前の OS の関数を呼ぶ |
+| `rt_path_copy` | 先と同じディレクトリに一時的なファイルを作り、書き終えてから名前を変える。先での失敗は番号から `100` を、先の親での失敗は `200` を引いて返す |
+| `rt_dir_into`、`rt_readlink_into`、`rt_realpath_into`、`rt_cwd_into`、`rt_home_into` | 結果のバイト列が入るだけの場所があれば書き、要る長さを返す |
+
+NUL を含むパスでは、ホストを呼ばずに `invalid argument` の失敗とする。
+UTF-8 でない名前は「Haskell の入出力」の節の `UTF-8//ROUNDTRIP` で文字にするので、`listDirectory` が返した名前でそのファイルを開ける。
+
+| 出力 | 動作 |
+| --- | --- |
+| C をリンクした macOS と Linux の実行形式とライブラリ | 動く |
+| C を使わない実行形式 | `doesFileExist` と `pathIsSymbolicLink` だけが動き、ほかはビルドの誤りになる |
+| `Wasi` の wasm32-wasip1、Windows | ホスト効果が `-3` を返す。`doesDirectoryExist` と `doesPathExist` は `False`、失敗を例外にする関数は `unsupported operation` の例外になる |
+| `golem_host` から読み込む wasm | ホストが渡すもの |
+
+GHC と違う所は次のとおりである。
+
+- `doesFileExist` は、普通のファイルでだけ `True` を返す。GHC は、ディレクトリでなければ `/dev/null` のような装置でも `True` を返す。
+- 環境変数 `HOME` と `TMPDIR` が空のとき、`getHomeDirectory` は利用者の一覧にある場所を、`getTemporaryDirectory` は `/tmp` を返す。GHC は空の文字列を返す。
+- 名前を変える関数とリンクを作る関数の例外は、元のパスかリンクのパスを持つ。GHC の例外はパスを持たない。
+- 例外の場所は、呼んだ関数の名前だけである。文面に OS の説明は入らない。
+- 時刻を扱う関数、`copyFileWithMetadata`、`System.Directory.OsPath` は無い。
 
 ### Haskell のスレッド
 

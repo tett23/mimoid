@@ -6134,6 +6134,28 @@ fn emit_standalone_host_dispatch(
         asm.jmp_label(epilogue);
     };
 
+    // The numbers of ADR 0212, for the errors of `lstat`.
+    let emit_map_lstat_errno = |asm: &mut X64Asm, epilogue: usize| {
+        // Expects positive errno in RAX
+        for (errno, rc) in [
+            (13, -2),  // EACCES
+            (1, -2),   // EPERM
+            (2, -1),   // ENOENT
+            (20, -14), // ENOTDIR
+            (36, -13), // ENAMETOOLONG (Linux)
+            (40, -13), // ELOOP (Linux)
+        ] {
+            let next = asm.new_label();
+            asm.cmp_ri32(RAX, errno);
+            asm.jcc_label(Cc::Ne, next);
+            asm.mov_ri64(RAX, rc);
+            asm.jmp_label(epilogue);
+            asm.bind(next);
+        }
+        asm.mov_ri64(RAX, -3);
+        asm.jmp_label(epilogue);
+    };
+
     let emit_map_fd_errno = |asm: &mut X64Asm, epilogue: usize| {
         // Expects positive errno in RAX
         let ret_closed = asm.new_label();
@@ -6267,13 +6289,13 @@ fn emit_standalone_host_dispatch(
             }
             "rt_path_is_symlink" => {
                 let ret_neg1 = asm.new_label();
-                let ret_neg3 = asm.new_label();
+                let ret_neg13 = asm.new_label();
                 let ret_zero = asm.new_label();
                 let stat_ok = asm.new_label();
                 asm.cmp_ri32(R14, 1);
                 asm.jcc_label(Cc::L, ret_neg1);
                 asm.load_m64(RAX, R13, 0);
-                emit_copy_path(asm, ret_neg1, ret_neg3);
+                emit_copy_path(asm, ret_neg1, ret_neg13);
                 asm.mov_ri64(RDI, -100); // AT_FDCWD
                 asm.lea_m64(RSI, RBP, PATH_BUF_DISP);
                 asm.lea_m64(RDX, RBP, STAT_DISP);
@@ -6283,7 +6305,7 @@ fn emit_standalone_host_dispatch(
                 asm.test_rr(RAX, RAX);
                 asm.jcc_label(Cc::E, stat_ok);
                 asm.neg_r(RAX);
-                emit_map_path_errno(asm, epilogue);
+                emit_map_lstat_errno(asm, epilogue);
                 asm.bind(stat_ok);
                 asm.load_m32z_to_64(RAX, RBP, STAT_MODE_DISP);
                 asm.mov_ri64(RDX, 0xF000);
@@ -6298,8 +6320,8 @@ fn emit_standalone_host_dispatch(
                 asm.bind(ret_neg1);
                 asm.mov_ri64(RAX, -1);
                 asm.jmp_label(epilogue);
-                asm.bind(ret_neg3);
-                asm.mov_ri64(RAX, -3);
+                asm.bind(ret_neg13);
+                asm.mov_ri64(RAX, -13);
                 asm.jmp_label(epilogue);
             }
             "rt_file_size" => {

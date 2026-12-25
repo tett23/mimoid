@@ -2538,6 +2538,46 @@ const HOST_IO: &[HostIo] = {
         ),
         host_io("pipe", "_hs_io_pipe", "rt_pipe", &[P]),
         host_io("getPid", "_hs_io_getpid", "rt_getpid", &[]),
+        host_io("pathStat", "_hs_io_path_stat", "rt_path_stat", &[P, I, I]),
+        host_io(
+            "pathAccess",
+            "_hs_io_path_access",
+            "rt_path_access",
+            &[P, I],
+        ),
+        host_io("pathMkdir", "_hs_io_path_mkdir", "rt_path_mkdir", &[P, I]),
+        host_io("pathUnlink", "_hs_io_path_unlink", "rt_path_unlink", &[P]),
+        host_io("pathRmdir", "_hs_io_path_rmdir", "rt_path_rmdir", &[P]),
+        host_io(
+            "pathRename",
+            "_hs_io_path_rename",
+            "rt_path_rename",
+            &[P, P],
+        ),
+        host_io("pathChmod", "_hs_io_path_chmod", "rt_path_chmod", &[P, I]),
+        host_io(
+            "pathSymlink",
+            "_hs_io_path_symlink",
+            "rt_path_symlink",
+            &[P, P],
+        ),
+        host_io("pathCopy", "_hs_io_path_copy", "rt_path_copy", &[P, P]),
+        host_io("dirInto", "_hs_io_dir_into", "rt_dir_into", &[P, P, I]),
+        host_io(
+            "readlinkInto",
+            "_hs_io_readlink_into",
+            "rt_readlink_into",
+            &[P, P, I],
+        ),
+        host_io(
+            "realpathInto",
+            "_hs_io_realpath_into",
+            "rt_realpath_into",
+            &[P, P, I],
+        ),
+        host_io("cwdInto", "_hs_io_cwd_into", "rt_cwd_into", &[P, I]),
+        host_io("chdir", "_hs_io_chdir", "rt_chdir", &[P]),
+        host_io("homeInto", "_hs_io_home_into", "rt_home_into", &[P, I]),
     ]
 };
 

@@ -776,6 +776,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Posix",
         include_str!("../lib/GHC/Internal/Posix.hs"),
     ),
+    (
+        "GHC.Internal.Path",
+        include_str!("../lib/GHC/Internal/Path.hs"),
+    ),
     ("GHC.Internal.IO", include_str!("../lib/GHC/Internal/IO.hs")),
     (
         "GHC.Internal.Read",
@@ -796,6 +800,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Read.DataSemigroup",
         include_str!("../lib/GHC/Internal/Read/DataSemigroup.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Directory",
+        include_str!("../lib/GHC/Internal/Read/Directory.hs"),
     ),
     (
         "GHC.Internal.Read.LazyByteString",
@@ -857,6 +865,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "System.Directory",
         include_str!("../lib/System/Directory.hs"),
+    ),
+    (
+        "System.Posix.Types",
+        include_str!("../lib/System/Posix/Types.hs"),
+    ),
+    (
+        "System.Posix.Directory",
+        include_str!("../lib/System/Posix/Directory.hs"),
     ),
     (
         "System.Environment",
@@ -1354,6 +1370,7 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
     ("Data.Version", "GHC.Internal.Read.Version"),
+    ("System.Directory", "GHC.Internal.Read.Directory"),
     (
         "GHC.Internal.Data.Semigroup.Internal",
         "GHC.Internal.Read.Semigroup",
