@@ -10,8 +10,8 @@ use crate::exact::{self, Want};
 use crate::fshow;
 use mimoid::frontend_ir::{FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ir::{
-    Fresh, bool_lit, call_closure, closure, float_lit, if_else, int, let_in, make_con, prim,
-    rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
+    Fresh, bool_lit, call_closure, closure, float_lit, host_call, if_else, int, let_in, make_con,
+    prim, rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
 pub(crate) use mimoid_lang_common::ir::{and, bind, cell, get, p1, p2, seq, set};
@@ -1629,12 +1629,37 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         }
         "std/os/path/partsep" => |_, _| str_lit("/"),
         "std/os/path/pathsep" => |_, _| str_lit(":"),
+        // Group 6: `std/os/path` through the host effect `rt_env_into` (ADR 0018, ADR 0196):
+        // `kk_os_home_dir` and `kk_os_temp_dir`.
+        "std/os/path/xhomedir" => |f, _| first_variable(f, &["HOME"], "."),
+        "std/os/path/xtempdir" => |f, _| first_variable(f, &["TMPDIR", "TMP", "TEMP"], "/tmp"),
         // Group 6: `std/core/console` through the host effect `rt_putstr` (ADR 0018).
         "std/core/console/xprintsln" => |f, x| rt_println(a(x, 0), f),
         "std/core/console/xprints" => |_, x| rt_putstr(a(x, 0)),
         _ => return None,
     };
     Some(b)
+}
+
+/// Whether an entry of the table uses the host effect `rt_env_into`.
+pub(crate) fn reads_environment(full: &str) -> bool {
+    matches!(full, "std/os/path/xhomedir" | "std/os/path/xtempdir")
+}
+
+/// The value of the first of the environment variables `names` that is set, or `default`.
+fn first_variable(f: &mut Fresh, names: &[&str], default: &str) -> FrontendExpr {
+    let Some((name, rest)) = names.split_first() else {
+        return str_lit(default);
+    };
+    // The effect returns the length of the value, and copies the value if it fits.
+    let read = |buffer, size| host_call(None, "rt_env_into", vec![str_lit(*name), buffer, size]);
+    let otherwise = first_variable(f, rest, default);
+    bind(f, read(p1(PrimOp::BytesNew, int(0)), int(0)), |f, len| {
+        let value = bind(f, p1(PrimOp::BytesNew, var(len)), |f, buffer| {
+            bind(f, read(var(buffer), var(len)), |_, _| var(buffer))
+        });
+        if_else(p2(PrimOp::Lt, var(len), int(0)), otherwise, value)
+    })
 }
 
 /// Pure closure helpers for `std/core/types` constructor contexts (`cctx<a,b>`, ADR 0090).
