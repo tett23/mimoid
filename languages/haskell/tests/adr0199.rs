@@ -1,8 +1,5 @@
 //! ADR 0199: `Data.Map`, `Data.Set`, `Data.IntMap` and `Data.IntSet` work as those of
 //! containers 0.7. The files in `fixtures/containers` hold the output of GHC 9.10.3 with `-O0`.
-//!
-//! The modules are written for mimoid until the ones of containers can be imported, so that
-//! `PENDING` lists the programs of the ADR that need the rest.
 
 mod ghc_programs;
 
@@ -12,17 +9,6 @@ use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::{
     assert_e2e_wasm_and_native, assert_e2e_wasm_and_native_traps, assert_wasip1,
 };
-
-/// `Data.Map.Merge.Strict`, `Read`, and the modules of the steps 2 and 4.
-const PENDING: [&str; 7] = [
-    "map alterF and merge",
-    "seq functions",
-    "seq patterns",
-    "seq monad and zip",
-    "tree",
-    "graph",
-    "map read",
-];
 
 fn compile(name: &str, src: &str) -> Vec<FrontendCoreModule> {
     compile_program(&[SourceText::utf8("Main.hs", src)]).unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -82,22 +68,37 @@ fn adr0199_i3_list_utils() {
 fn adr0199_a1_programs_match_ghc() {
     let programs = sections(include_str!("fixtures/containers/programs.txt"));
     let results = sections(include_str!("fixtures/containers/programs.expected"));
-    let mut pending = Vec::new();
     for ((name, src), (header, expected)) in programs.zip(results) {
         let (result_name, code) = header.split_once('|').expect("a name and an exit code");
         assert_eq!(name, result_name);
-        if PENDING.contains(&name) {
-            pending.push(name);
-        } else if code == "0" {
+        if code == "0" {
             assert_output(name, src, expected);
         } else {
             assert_e2e_wasm_and_native_traps(&compile(name, src), "");
         }
     }
-    assert_eq!(pending, PENDING);
 }
 
 #[test]
 fn adr0199_i7_operator_pattern_synonyms() {
-    ghc_programs::check(include_str!("fixtures/containers/operators.txt"), "operator");
+    let programs = include_str!("fixtures/containers/operators.txt");
+    ghc_programs::check(programs, "operator");
+    ghc_programs::check(programs, "derived order");
+}
+
+/// The instances, the modules and the functions that the other programs do not use.
+#[test]
+fn adr0199_i3_modules_match_ghc() {
+    ghc_programs::check(include_str!("fixtures/containers/modules.txt"), "modules");
+}
+
+/// Every public function has the type that GHC gives to it.
+#[test]
+fn adr0199_a2_types_match_ghc() {
+    let mut modules = 0;
+    for (name, src) in sections(include_str!("fixtures/containers/types.txt")) {
+        compile(name, src);
+        modules += 1;
+    }
+    assert_eq!(modules, 14);
 }

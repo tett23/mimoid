@@ -268,7 +268,8 @@ fn derive_ord(s: &DataShape, is_newtype: bool) -> String {
             } else {
                 format!("({c}{})", " _".repeat(*n))
             };
-            out.push_str(&format!("      mimoidConIndex {wild} = {i}\n"));
+            // The type does not depend on the `default` of the module.
+            out.push_str(&format!("      mimoidConIndex {wild} = ({i} :: {P}Int)\n"));
         }
     }
     out

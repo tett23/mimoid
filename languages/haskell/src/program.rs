@@ -316,6 +316,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/DeepSeq/Text.hs"),
     ),
     (
+        "Control.DeepSeq.Tree",
+        include_str!("../lib/Control/DeepSeq/Tree.hs"),
+    ),
+    (
         "Control.DeepSeq.Vector",
         include_str!("../lib/Control/DeepSeq/Vector.hs"),
     ),
@@ -775,8 +779,20 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/IntMap/Lazy.hs"),
     ),
     (
+        "Data.IntMap.Merge.Lazy",
+        include_str!("../lib/Data/IntMap/Merge/Lazy.hs"),
+    ),
+    (
+        "Data.IntMap.Merge.Strict",
+        include_str!("../lib/Data/IntMap/Merge/Strict.hs"),
+    ),
+    (
         "Data.IntMap.Strict",
         include_str!("../lib/Data/IntMap/Strict.hs"),
+    ),
+    (
+        "Data.IntMap.Strict.Internal",
+        include_str!("../lib/Data/IntMap/Strict/Internal.hs"),
     ),
     ("Data.IntSet", include_str!("../lib/Data/IntSet.hs")),
     (
@@ -795,7 +811,19 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Map.Internal",
         include_str!("../lib/Data/Map/Internal.hs"),
     ),
+    (
+        "Data.Map.Internal.Debug",
+        include_str!("../lib/Data/Map/Internal/Debug.hs"),
+    ),
     ("Data.Map.Lazy", include_str!("../lib/Data/Map/Lazy.hs")),
+    (
+        "Data.Map.Merge.Lazy",
+        include_str!("../lib/Data/Map/Merge/Lazy.hs"),
+    ),
+    (
+        "Data.Map.Merge.Strict",
+        include_str!("../lib/Data/Map/Merge/Strict.hs"),
+    ),
     ("Data.Map.Strict", include_str!("../lib/Data/Map/Strict.hs")),
     (
         "Data.Map.Strict.Internal",
@@ -809,6 +837,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
     ("Data.Semigroup", include_str!("../lib/Data/Semigroup.hs")),
     ("Data.Sequence", include_str!("../lib/Data/Sequence.hs")),
+    (
+        "Data.Sequence.Internal",
+        include_str!("../lib/Data/Sequence/Internal.hs"),
+    ),
+    (
+        "Data.Sequence.Internal.Sorting",
+        include_str!("../lib/Data/Sequence/Internal/Sorting.hs"),
+    ),
     ("Data.Set", include_str!("../lib/Data/Set.hs")),
     (
         "Data.Set.Internal",
@@ -876,6 +912,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Traversable",
         include_str!("../lib/Data/Traversable.hs"),
     ),
+    ("Data.Tree", include_str!("../lib/Data/Tree.hs")),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
     ("Data.Vector", include_str!("../lib/Data/Vector.hs")),
@@ -947,6 +984,18 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "GHC.Internal.Read.Generics",
         include_str!("../lib/GHC/Internal/Read/Generics.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Graph",
+        include_str!("../lib/GHC/Internal/Read/Graph.hs"),
+    ),
+    (
+        "GHC.Internal.Read.IntMap",
+        include_str!("../lib/GHC/Internal/Read/IntMap.hs"),
+    ),
+    (
+        "GHC.Internal.Read.IntSet",
+        include_str!("../lib/GHC/Internal/Read/IntSet.hs"),
     ),
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
     ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
@@ -1021,6 +1070,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read/LazyText.hs"),
     ),
     (
+        "GHC.Internal.Read.Map",
+        include_str!("../lib/GHC/Internal/Read/Map.hs"),
+    ),
+    (
         "GHC.Internal.Read.Monoid",
         include_str!("../lib/GHC/Internal/Read/Monoid.hs"),
     ),
@@ -1029,12 +1082,24 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read/Semigroup.hs"),
     ),
     (
+        "GHC.Internal.Read.Sequence",
+        include_str!("../lib/GHC/Internal/Read/Sequence.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Set",
+        include_str!("../lib/GHC/Internal/Read/Set.hs"),
+    ),
+    (
         "GHC.Internal.Read.ShortByteString",
         include_str!("../lib/GHC/Internal/Read/ShortByteString.hs"),
     ),
     (
         "GHC.Internal.Read.Text",
         include_str!("../lib/GHC/Internal/Read/Text.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Tree",
+        include_str!("../lib/GHC/Internal/Read/Tree.hs"),
     ),
     (
         "GHC.Internal.Read.Version",
@@ -1115,6 +1180,38 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Text.Read.Lex", include_str!("../lib/Text/Read/Lex.hs")),
     ("Text.Show", include_str!("../lib/Text/Show.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
+    (
+        "Utils.Containers.Internal.BitQueue",
+        include_str!("../lib/Utils/Containers/Internal/BitQueue.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.BitUtil",
+        include_str!("../lib/Utils/Containers/Internal/BitUtil.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.Coercions",
+        include_str!("../lib/Utils/Containers/Internal/Coercions.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.Prelude",
+        include_str!("../lib/Utils/Containers/Internal/Prelude.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.PtrEquality",
+        include_str!("../lib/Utils/Containers/Internal/PtrEquality.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.State",
+        include_str!("../lib/Utils/Containers/Internal/State.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.StrictMaybe",
+        include_str!("../lib/Utils/Containers/Internal/StrictMaybe.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.StrictPair",
+        include_str!("../lib/Utils/Containers/Internal/StrictPair.hs"),
+    ),
 ];
 
 struct Loaded {
@@ -1554,8 +1651,9 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
     ("Data.Map.Internal", "Control.DeepSeq.Map"),
-    ("Data.Sequence", "Control.DeepSeq.Sequence"),
+    ("Data.Sequence.Internal", "Control.DeepSeq.Sequence"),
     ("Data.Set.Internal", "Control.DeepSeq.Set"),
+    ("Data.Tree", "Control.DeepSeq.Tree"),
     ("Data.Text.Internal", "Control.DeepSeq.Text"),
     ("Data.Text.Internal.Lazy", "Control.DeepSeq.LazyText"),
     ("Data.Vector", "Control.DeepSeq.Vector"),
@@ -1574,10 +1672,17 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ),
     ("Data.ByteString.Short", "GHC.Internal.Read.ShortByteString"),
     ("Data.Complex", "GHC.Internal.Read.Complex"),
+    ("Data.Graph", "GHC.Internal.Read.Graph"),
+    ("Data.IntMap.Internal", "GHC.Internal.Read.IntMap"),
+    ("Data.IntSet.Internal", "GHC.Internal.Read.IntSet"),
+    ("Data.Map.Internal", "GHC.Internal.Read.Map"),
     ("Data.Monoid", "GHC.Internal.Read.Monoid"),
     ("Data.Semigroup", "GHC.Internal.Read.DataSemigroup"),
+    ("Data.Sequence.Internal", "GHC.Internal.Read.Sequence"),
+    ("Data.Set.Internal", "GHC.Internal.Read.Set"),
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
+    ("Data.Tree", "GHC.Internal.Read.Tree"),
     ("Data.Version", "GHC.Internal.Read.Version"),
     ("GHC.Arr", "GHC.Internal.Read.Array"),
     ("System.Directory", "GHC.Internal.Read.Directory"),

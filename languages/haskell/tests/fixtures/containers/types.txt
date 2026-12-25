@@ -1,0 +1,1683 @@
+@@Data.Containers.ListUtils
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Containers.ListUtils as X
+v0 :: [Int] -> [Int]
+v0 = X.nubInt
+v1 :: forall a. (a -> Int) -> [a] -> [a]
+v1 = X.nubIntOn
+v2 :: forall a. Ord a => [a] -> [a]
+v2 = X.nubOrd
+v3 :: forall b a. Ord b => (a -> b) -> [a] -> [a]
+v3 = X.nubOrdOn
+main :: IO ()
+main = print 1
+@@Data.Graph
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Graph as X
+import qualified Data.Graph
+import qualified Data.Tree
+import qualified Data.Array
+v0 :: Data.Graph.Graph -> [Data.Tree.Tree [Data.Graph.Vertex]]
+v0 = X.bcc
+v1 :: Data.Graph.Bounds -> [Data.Graph.Edge] -> Data.Graph.Graph
+v1 = X.buildG
+v2 :: Data.Graph.Graph -> [Data.Tree.Tree Data.Graph.Vertex]
+v2 = X.components
+v3 :: Data.Graph.Graph -> [Data.Tree.Tree Data.Graph.Vertex]
+v3 = X.dff
+v4 :: Data.Graph.Graph -> [Data.Graph.Vertex] -> [Data.Tree.Tree Data.Graph.Vertex]
+v4 = X.dfs
+v5 :: Data.Graph.Graph -> [Data.Graph.Edge]
+v5 = X.edges
+v6 :: forall vertex. Data.Graph.SCC vertex -> [vertex]
+v6 = X.flattenSCC
+v7 :: forall a. [Data.Graph.SCC a] -> [a]
+v7 = X.flattenSCCs
+v8 :: forall key node. Ord key => [(node, key, [key])] -> (Data.Graph.Graph, Data.Graph.Vertex -> (node, key, [key]), key -> Maybe Data.Graph.Vertex)
+v8 = X.graphFromEdges
+v9 :: forall key node. Ord key => [(node, key, [key])] -> (Data.Graph.Graph, Data.Graph.Vertex -> (node, key, [key]))
+v9 = X.graphFromEdges'
+v10 :: Data.Graph.Graph -> Data.Array.Array Data.Graph.Vertex Int
+v10 = X.indegree
+v11 :: Data.Graph.Graph -> Data.Array.Array Data.Graph.Vertex Int
+v11 = X.outdegree
+v12 :: Data.Graph.Graph -> Data.Graph.Vertex -> Data.Graph.Vertex -> Bool
+v12 = X.path
+v13 :: Data.Graph.Graph -> Data.Graph.Vertex -> [Data.Graph.Vertex]
+v13 = X.reachable
+v14 :: Data.Graph.Graph -> [Data.Graph.Vertex]
+v14 = X.reverseTopSort
+v15 :: Data.Graph.Graph -> [Data.Tree.Tree Data.Graph.Vertex]
+v15 = X.scc
+v16 :: forall key node. Ord key => [(node, key, [key])] -> [Data.Graph.SCC node]
+v16 = X.stronglyConnComp
+v17 :: forall key node. Ord key => [(node, key, [key])] -> [Data.Graph.SCC (node, key, [key])]
+v17 = X.stronglyConnCompR
+v18 :: Data.Graph.Graph -> [Data.Graph.Vertex]
+v18 = X.topSort
+v19 :: Data.Graph.Graph -> Data.Graph.Graph
+v19 = X.transposeG
+v20 :: Data.Graph.Graph -> [Data.Graph.Vertex]
+v20 = X.vertices
+main :: IO ()
+main = print 1
+@@Data.IntMap
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.IntMap as X
+import qualified Data.IntMap.Internal
+import qualified Data.IntSet.Internal
+v0 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.Key -> a
+v0 = (X.!)
+v1 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.Key -> Maybe a
+v1 = (X.!?)
+v2 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v2 = (X.\\)
+v3 :: forall a. (a -> a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v3 = X.adjust
+v4 :: forall a. (Data.IntSet.Internal.Key -> a -> a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v4 = X.adjustWithKey
+v5 :: forall a. (Maybe a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v5 = X.alter
+v6 :: forall (f :: * -> *) a. Functor f => (Maybe a -> f (Maybe a)) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> f (Data.IntMap.Internal.IntMap a)
+v6 = X.alterF
+v7 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v7 = X.assocs
+v8 :: forall c. Data.IntMap.Internal.IntMap c -> Data.IntMap.Internal.IntMap Int -> Data.IntMap.Internal.IntMap c
+v8 = X.compose
+v9 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v9 = X.delete
+v10 :: forall a. Data.IntMap.Internal.IntMap a -> ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v10 = X.deleteFindMax
+v11 :: forall a. Data.IntMap.Internal.IntMap a -> ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v11 = X.deleteFindMin
+v12 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v12 = X.deleteMax
+v13 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v13 = X.deleteMin
+v14 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v14 = X.difference
+v15 :: forall a b. (a -> b -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v15 = X.differenceWith
+v16 :: forall a b. (Data.IntSet.Internal.Key -> a -> b -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v16 = X.differenceWithKey
+v17 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Bool
+v17 = X.disjoint
+v18 :: forall a. (Data.IntSet.Internal.Key -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v18 = X.dropWhileAntitone
+v19 :: forall a. Data.IntMap.Internal.IntMap a -> [a]
+v19 = X.elems
+v20 :: forall a. Data.IntMap.Internal.IntMap a
+v20 = X.empty
+v21 :: forall a. (a -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v21 = X.filter
+v22 :: forall a. (Data.IntSet.Internal.Key -> a -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v22 = X.filterWithKey
+v23 :: forall a. Data.IntMap.Internal.IntMap a -> (Data.IntSet.Internal.Key, a)
+v23 = X.findMax
+v24 :: forall a. Data.IntMap.Internal.IntMap a -> (Data.IntSet.Internal.Key, a)
+v24 = X.findMin
+v25 :: forall a. a -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> a
+v25 = X.findWithDefault
+v26 :: forall m a. Monoid m => (Data.IntSet.Internal.Key -> a -> m) -> Data.IntMap.Internal.IntMap a -> m
+v26 = X.foldMapWithKey
+v27 :: forall a b. (a -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v27 = X.foldl
+v28 :: forall a b. (a -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v28 = X.foldl'
+v29 :: forall a b. (a -> Data.IntSet.Internal.Key -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v29 = X.foldlWithKey
+v30 :: forall a b. (a -> Data.IntSet.Internal.Key -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v30 = X.foldlWithKey'
+v31 :: forall a b. (a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v31 = X.foldr
+v32 :: forall a b. (a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v32 = X.foldr'
+v33 :: forall a b. (Data.IntSet.Internal.Key -> a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v33 = X.foldrWithKey
+v34 :: forall a b. (Data.IntSet.Internal.Key -> a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v34 = X.foldrWithKey'
+v35 :: forall a. [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v35 = X.fromAscList
+v36 :: forall a. (a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v36 = X.fromAscListWith
+v37 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v37 = X.fromAscListWithKey
+v38 :: forall a. [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v38 = X.fromDistinctAscList
+v39 :: forall a. [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v39 = X.fromList
+v40 :: forall a. (a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v40 = X.fromListWith
+v41 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v41 = X.fromListWithKey
+v42 :: forall a. (Data.IntSet.Internal.Key -> a) -> Data.IntSet.Internal.IntSet -> Data.IntMap.Internal.IntMap a
+v42 = X.fromSet
+v43 :: forall a. Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v43 = X.insert
+v44 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> (Maybe a, Data.IntMap.Internal.IntMap a)
+v44 = X.insertLookupWithKey
+v45 :: forall a. (a -> a -> a) -> Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v45 = X.insertWith
+v46 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v46 = X.insertWithKey
+v47 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v47 = X.intersection
+v48 :: forall a b c. (a -> b -> c) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v48 = X.intersectionWith
+v49 :: forall a b c. (Data.IntSet.Internal.Key -> a -> b -> c) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v49 = X.intersectionWithKey
+v50 :: forall a. Eq a => Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Bool
+v50 = X.isProperSubmapOf
+v51 :: forall a b. (a -> b -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Bool
+v51 = X.isProperSubmapOfBy
+v52 :: forall a. Eq a => Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Bool
+v52 = X.isSubmapOf
+v53 :: forall a b. (a -> b -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Bool
+v53 = X.isSubmapOfBy
+v54 :: forall a. Data.IntMap.Internal.IntMap a -> [Data.IntSet.Internal.Key]
+v54 = X.keys
+v55 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.IntSet
+v55 = X.keysSet
+v56 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe a
+v56 = X.lookup
+v57 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v57 = X.lookupGE
+v58 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v58 = X.lookupGT
+v59 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v59 = X.lookupLE
+v60 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v60 = X.lookupLT
+v61 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v61 = X.lookupMax
+v62 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v62 = X.lookupMin
+v63 :: forall a b. (a -> b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v63 = X.map
+v64 :: forall a b c. (a -> b -> (a, c)) -> a -> Data.IntMap.Internal.IntMap b -> (a, Data.IntMap.Internal.IntMap c)
+v64 = X.mapAccum
+v65 :: forall a b c. (a -> Data.IntSet.Internal.Key -> b -> (a, c)) -> a -> Data.IntMap.Internal.IntMap b -> (a, Data.IntMap.Internal.IntMap c)
+v65 = X.mapAccumRWithKey
+v66 :: forall a b c. (a -> Data.IntSet.Internal.Key -> b -> (a, c)) -> a -> Data.IntMap.Internal.IntMap b -> (a, Data.IntMap.Internal.IntMap c)
+v66 = X.mapAccumWithKey
+v67 :: forall a b c. (a -> Either b c) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap b, Data.IntMap.Internal.IntMap c)
+v67 = X.mapEither
+v68 :: forall a b c. (Data.IntSet.Internal.Key -> a -> Either b c) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap b, Data.IntMap.Internal.IntMap c)
+v68 = X.mapEitherWithKey
+v69 :: forall a. (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v69 = X.mapKeys
+v70 :: forall a. (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v70 = X.mapKeysMonotonic
+v71 :: forall a. (a -> a -> a) -> (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v71 = X.mapKeysWith
+v72 :: forall a b. (a -> Maybe b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v72 = X.mapMaybe
+v73 :: forall a b. (Data.IntSet.Internal.Key -> a -> Maybe b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v73 = X.mapMaybeWithKey
+v74 :: forall a b. (Data.IntSet.Internal.Key -> a -> b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v74 = X.mapWithKey
+v75 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (a, Data.IntMap.Internal.IntMap a)
+v75 = X.maxView
+v76 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v76 = X.maxViewWithKey
+v77 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Bool
+v77 = X.member
+v78 :: forall a b c. (Data.IntSet.Internal.Key -> a -> b -> Maybe c) -> (Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap c) -> (Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v78 = X.mergeWithKey
+v79 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (a, Data.IntMap.Internal.IntMap a)
+v79 = X.minView
+v80 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v80 = X.minViewWithKey
+v81 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Bool
+v81 = X.notMember
+v82 :: forall a. Data.IntMap.Internal.IntMap a -> Bool
+v82 = X.null
+v83 :: forall a. (a -> Bool) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v83 = X.partition
+v84 :: forall a. (Data.IntSet.Internal.Key -> a -> Bool) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v84 = X.partitionWithKey
+v85 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.IntSet -> Data.IntMap.Internal.IntMap a
+v85 = X.restrictKeys
+v86 :: forall a. Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a
+v86 = X.singleton
+v87 :: forall a. Data.IntMap.Internal.IntMap a -> Int
+v87 = X.size
+v88 :: forall a. (Data.IntSet.Internal.Key -> Bool) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v88 = X.spanAntitone
+v89 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v89 = X.split
+v90 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Maybe a, Data.IntMap.Internal.IntMap a)
+v90 = X.splitLookup
+v91 :: forall a. Data.IntMap.Internal.IntMap a -> [Data.IntMap.Internal.IntMap a]
+v91 = X.splitRoot
+v92 :: forall a. (Data.IntSet.Internal.Key -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v92 = X.takeWhileAntitone
+v93 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v93 = X.toAscList
+v94 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v94 = X.toDescList
+v95 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v95 = X.toList
+v96 :: forall (f :: * -> *) a b. Applicative f => (Data.IntSet.Internal.Key -> a -> f (Maybe b)) -> Data.IntMap.Internal.IntMap a -> f (Data.IntMap.Internal.IntMap b)
+v96 = X.traverseMaybeWithKey
+v97 :: forall (t :: * -> *) a b. Applicative t => (Data.IntSet.Internal.Key -> a -> t b) -> Data.IntMap.Internal.IntMap a -> t (Data.IntMap.Internal.IntMap b)
+v97 = X.traverseWithKey
+v98 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v98 = X.union
+v99 :: forall a. (a -> a -> a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v99 = X.unionWith
+v100 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v100 = X.unionWithKey
+v101 :: forall (f :: * -> *) a. Foldable f => f (Data.IntMap.Internal.IntMap a) -> Data.IntMap.Internal.IntMap a
+v101 = X.unions
+v102 :: forall (f :: * -> *) a. Foldable f => (a -> a -> a) -> f (Data.IntMap.Internal.IntMap a) -> Data.IntMap.Internal.IntMap a
+v102 = X.unionsWith
+v103 :: forall a. (a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v103 = X.update
+v104 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> (Maybe a, Data.IntMap.Internal.IntMap a)
+v104 = X.updateLookupWithKey
+v105 :: forall a. (a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v105 = X.updateMax
+v106 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v106 = X.updateMaxWithKey
+v107 :: forall a. (a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v107 = X.updateMin
+v108 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v108 = X.updateMinWithKey
+v109 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v109 = X.updateWithKey
+v110 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.IntSet -> Data.IntMap.Internal.IntMap a
+v110 = X.withoutKeys
+main :: IO ()
+main = print 1
+@@Data.IntMap.Merge.Lazy
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.IntMap.Merge.Lazy as X
+import qualified Data.IntMap.Internal
+import qualified Data.IntSet.Internal
+v0 :: forall b a (f :: * -> *) y z. (b -> a) -> Data.IntMap.Internal.WhenMatched f a y z -> Data.IntMap.Internal.WhenMatched f b y z
+v0 = X.contramapFirstWhenMatched
+v1 :: forall b a (f :: * -> *) x z. (b -> a) -> Data.IntMap.Internal.WhenMatched f x a z -> Data.IntMap.Internal.WhenMatched f x b z
+v1 = X.contramapSecondWhenMatched
+v2 :: forall (f :: * -> *) x y. Applicative f => Data.IntMap.Internal.WhenMissing f x y
+v2 = X.dropMissing
+v3 :: forall (f :: * -> *) x. Applicative f => (Data.IntSet.Internal.Key -> x -> f Bool) -> Data.IntMap.Internal.WhenMissing f x x
+v3 = X.filterAMissing
+v4 :: forall (f :: * -> *) x. Applicative f => (Data.IntSet.Internal.Key -> x -> Bool) -> Data.IntMap.Internal.WhenMissing f x x
+v4 = X.filterMissing
+v5 :: forall b a (f :: * -> *) x. (b -> a) -> Data.IntMap.Internal.WhenMissing f a x -> Data.IntMap.Internal.WhenMissing f b x
+v5 = X.lmapWhenMissing
+v6 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> Maybe y) -> Data.IntMap.Internal.WhenMissing f x y
+v6 = X.mapMaybeMissing
+v7 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> y) -> Data.IntMap.Internal.WhenMissing f x y
+v7 = X.mapMissing
+v8 :: forall (f :: * -> *) a b x y. Functor f => (a -> b) -> Data.IntMap.Internal.WhenMatched f x y a -> Data.IntMap.Internal.WhenMatched f x y b
+v8 = X.mapWhenMatched
+v9 :: forall (f :: * -> *) a b x. (Applicative f, Monad f) => (a -> b) -> Data.IntMap.Internal.WhenMissing f x a -> Data.IntMap.Internal.WhenMissing f x b
+v9 = X.mapWhenMissing
+v10 :: forall a c b. Data.IntMap.Internal.SimpleWhenMissing a c -> Data.IntMap.Internal.SimpleWhenMissing b c -> Data.IntMap.Internal.SimpleWhenMatched a b c -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v10 = X.merge
+v11 :: forall (f :: * -> *) a c b. Applicative f => Data.IntMap.Internal.WhenMissing f a c -> Data.IntMap.Internal.WhenMissing f b c -> Data.IntMap.Internal.WhenMatched f a b c -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> f (Data.IntMap.Internal.IntMap c)
+v11 = X.mergeA
+v12 :: forall (f :: * -> *) x. Applicative f => Data.IntMap.Internal.WhenMissing f x x
+v12 = X.preserveMissing
+v13 :: forall (f :: * -> *) x y z. Data.IntMap.Internal.WhenMatched f x y z -> Data.IntSet.Internal.Key -> x -> y -> f (Maybe z)
+v13 = X.runWhenMatched
+v14 :: forall (f :: * -> *) x y. Data.IntMap.Internal.WhenMissing f x y -> Data.IntSet.Internal.Key -> x -> f (Maybe y)
+v14 = X.runWhenMissing
+v15 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> f (Maybe y)) -> Data.IntMap.Internal.WhenMissing f x y
+v15 = X.traverseMaybeMissing
+v16 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> f y) -> Data.IntMap.Internal.WhenMissing f x y
+v16 = X.traverseMissing
+v17 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> f z) -> Data.IntMap.Internal.WhenMatched f x y z
+v17 = X.zipWithAMatched
+v18 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> z) -> Data.IntMap.Internal.WhenMatched f x y z
+v18 = X.zipWithMatched
+v19 :: forall x y (f :: * -> *) z. (Data.IntSet.Internal.Key -> x -> y -> f (Maybe z)) -> Data.IntMap.Internal.WhenMatched f x y z
+v19 = X.zipWithMaybeAMatched
+v20 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> Maybe z) -> Data.IntMap.Internal.WhenMatched f x y z
+v20 = X.zipWithMaybeMatched
+main :: IO ()
+main = print 1
+@@Data.IntMap.Merge.Strict
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.IntMap.Merge.Strict as X
+import qualified Data.IntMap.Internal
+import qualified Data.IntSet.Internal
+v0 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> Maybe y) -> Data.IntMap.Internal.WhenMissing f x y
+v0 = X.mapMaybeMissing
+v1 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> y) -> Data.IntMap.Internal.WhenMissing f x y
+v1 = X.mapMissing
+v2 :: forall (f :: * -> *) a b x y. Functor f => (a -> b) -> Data.IntMap.Internal.WhenMatched f x y a -> Data.IntMap.Internal.WhenMatched f x y b
+v2 = X.mapWhenMatched
+v3 :: forall (f :: * -> *) a b x. Functor f => (a -> b) -> Data.IntMap.Internal.WhenMissing f x a -> Data.IntMap.Internal.WhenMissing f x b
+v3 = X.mapWhenMissing
+v4 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> f (Maybe y)) -> Data.IntMap.Internal.WhenMissing f x y
+v4 = X.traverseMaybeMissing
+v5 :: forall (f :: * -> *) x y. Applicative f => (Data.IntSet.Internal.Key -> x -> f y) -> Data.IntMap.Internal.WhenMissing f x y
+v5 = X.traverseMissing
+v6 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> f z) -> Data.IntMap.Internal.WhenMatched f x y z
+v6 = X.zipWithAMatched
+v7 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> z) -> Data.IntMap.Internal.WhenMatched f x y z
+v7 = X.zipWithMatched
+v8 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> f (Maybe z)) -> Data.IntMap.Internal.WhenMatched f x y z
+v8 = X.zipWithMaybeAMatched
+v9 :: forall (f :: * -> *) x y z. Applicative f => (Data.IntSet.Internal.Key -> x -> y -> Maybe z) -> Data.IntMap.Internal.WhenMatched f x y z
+v9 = X.zipWithMaybeMatched
+v10 :: forall (f :: * -> *) x y. Applicative f => Data.IntMap.Internal.WhenMissing f x y
+v10 = X.dropMissing
+v11 :: forall (f :: * -> *) x. Applicative f => (Data.IntSet.Internal.Key -> x -> f Bool) -> Data.IntMap.Internal.WhenMissing f x x
+v11 = X.filterAMissing
+v12 :: forall (f :: * -> *) x. Applicative f => (Data.IntSet.Internal.Key -> x -> Bool) -> Data.IntMap.Internal.WhenMissing f x x
+v12 = X.filterMissing
+v13 :: forall a c b. Data.IntMap.Internal.SimpleWhenMissing a c -> Data.IntMap.Internal.SimpleWhenMissing b c -> Data.IntMap.Internal.SimpleWhenMatched a b c -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v13 = X.merge
+v14 :: forall (f :: * -> *) a c b. Applicative f => Data.IntMap.Internal.WhenMissing f a c -> Data.IntMap.Internal.WhenMissing f b c -> Data.IntMap.Internal.WhenMatched f a b c -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> f (Data.IntMap.Internal.IntMap c)
+v14 = X.mergeA
+v15 :: forall (f :: * -> *) x. Applicative f => Data.IntMap.Internal.WhenMissing f x x
+v15 = X.preserveMissing
+v16 :: forall (f :: * -> *) x y z. Data.IntMap.Internal.WhenMatched f x y z -> Data.IntSet.Internal.Key -> x -> y -> f (Maybe z)
+v16 = X.runWhenMatched
+v17 :: forall (f :: * -> *) x y. Data.IntMap.Internal.WhenMissing f x y -> Data.IntSet.Internal.Key -> x -> f (Maybe y)
+v17 = X.runWhenMissing
+main :: IO ()
+main = print 1
+@@Data.IntMap.Strict
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.IntMap.Strict as X
+import qualified Data.IntMap.Internal
+import qualified Data.IntSet.Internal
+v0 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.Key -> a
+v0 = (X.!)
+v1 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.Key -> Maybe a
+v1 = (X.!?)
+v2 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v2 = (X.\\)
+v3 :: forall a. (a -> a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v3 = X.adjust
+v4 :: forall a. (Data.IntSet.Internal.Key -> a -> a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v4 = X.adjustWithKey
+v5 :: forall a. (Maybe a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v5 = X.alter
+v6 :: forall (f :: * -> *) a. Functor f => (Maybe a -> f (Maybe a)) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> f (Data.IntMap.Internal.IntMap a)
+v6 = X.alterF
+v7 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v7 = X.assocs
+v8 :: forall c. Data.IntMap.Internal.IntMap c -> Data.IntMap.Internal.IntMap Int -> Data.IntMap.Internal.IntMap c
+v8 = X.compose
+v9 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v9 = X.delete
+v10 :: forall a. Data.IntMap.Internal.IntMap a -> ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v10 = X.deleteFindMax
+v11 :: forall a. Data.IntMap.Internal.IntMap a -> ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v11 = X.deleteFindMin
+v12 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v12 = X.deleteMax
+v13 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v13 = X.deleteMin
+v14 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v14 = X.difference
+v15 :: forall a b. (a -> b -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v15 = X.differenceWith
+v16 :: forall a b. (Data.IntSet.Internal.Key -> a -> b -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v16 = X.differenceWithKey
+v17 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Bool
+v17 = X.disjoint
+v18 :: forall a. (Data.IntSet.Internal.Key -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v18 = X.dropWhileAntitone
+v19 :: forall a. Data.IntMap.Internal.IntMap a -> [a]
+v19 = X.elems
+v20 :: forall a. Data.IntMap.Internal.IntMap a
+v20 = X.empty
+v21 :: forall a. (a -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v21 = X.filter
+v22 :: forall a. (Data.IntSet.Internal.Key -> a -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v22 = X.filterWithKey
+v23 :: forall a. Data.IntMap.Internal.IntMap a -> (Data.IntSet.Internal.Key, a)
+v23 = X.findMax
+v24 :: forall a. Data.IntMap.Internal.IntMap a -> (Data.IntSet.Internal.Key, a)
+v24 = X.findMin
+v25 :: forall a. a -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> a
+v25 = X.findWithDefault
+v26 :: forall m a. Monoid m => (Data.IntSet.Internal.Key -> a -> m) -> Data.IntMap.Internal.IntMap a -> m
+v26 = X.foldMapWithKey
+v27 :: forall a b. (a -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v27 = X.foldl
+v28 :: forall a b. (a -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v28 = X.foldl'
+v29 :: forall a b. (a -> Data.IntSet.Internal.Key -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v29 = X.foldlWithKey
+v30 :: forall a b. (a -> Data.IntSet.Internal.Key -> b -> a) -> a -> Data.IntMap.Internal.IntMap b -> a
+v30 = X.foldlWithKey'
+v31 :: forall a b. (a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v31 = X.foldr
+v32 :: forall a b. (a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v32 = X.foldr'
+v33 :: forall a b. (Data.IntSet.Internal.Key -> a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v33 = X.foldrWithKey
+v34 :: forall a b. (Data.IntSet.Internal.Key -> a -> b -> b) -> b -> Data.IntMap.Internal.IntMap a -> b
+v34 = X.foldrWithKey'
+v35 :: forall a. [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v35 = X.fromAscList
+v36 :: forall a. (a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v36 = X.fromAscListWith
+v37 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v37 = X.fromAscListWithKey
+v38 :: forall a. [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v38 = X.fromDistinctAscList
+v39 :: forall a. [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v39 = X.fromList
+v40 :: forall a. (a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v40 = X.fromListWith
+v41 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> [(Data.IntSet.Internal.Key, a)] -> Data.IntMap.Internal.IntMap a
+v41 = X.fromListWithKey
+v42 :: forall a. (Data.IntSet.Internal.Key -> a) -> Data.IntSet.Internal.IntSet -> Data.IntMap.Internal.IntMap a
+v42 = X.fromSet
+v43 :: forall a. Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v43 = X.insert
+v44 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> (Maybe a, Data.IntMap.Internal.IntMap a)
+v44 = X.insertLookupWithKey
+v45 :: forall a. (a -> a -> a) -> Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v45 = X.insertWith
+v46 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v46 = X.insertWithKey
+v47 :: forall a b. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap a
+v47 = X.intersection
+v48 :: forall a b c. (a -> b -> c) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v48 = X.intersectionWith
+v49 :: forall a b c. (Data.IntSet.Internal.Key -> a -> b -> c) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v49 = X.intersectionWithKey
+v50 :: forall a. Eq a => Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Bool
+v50 = X.isProperSubmapOf
+v51 :: forall a b. (a -> b -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Bool
+v51 = X.isProperSubmapOfBy
+v52 :: forall a. Eq a => Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Bool
+v52 = X.isSubmapOf
+v53 :: forall a b. (a -> b -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Bool
+v53 = X.isSubmapOfBy
+v54 :: forall a. Data.IntMap.Internal.IntMap a -> [Data.IntSet.Internal.Key]
+v54 = X.keys
+v55 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.IntSet
+v55 = X.keysSet
+v56 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe a
+v56 = X.lookup
+v57 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v57 = X.lookupGE
+v58 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v58 = X.lookupGT
+v59 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v59 = X.lookupLE
+v60 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v60 = X.lookupLT
+v61 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v61 = X.lookupMax
+v62 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (Data.IntSet.Internal.Key, a)
+v62 = X.lookupMin
+v63 :: forall a b. (a -> b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v63 = X.map
+v64 :: forall a b c. (a -> b -> (a, c)) -> a -> Data.IntMap.Internal.IntMap b -> (a, Data.IntMap.Internal.IntMap c)
+v64 = X.mapAccum
+v65 :: forall a b c. (a -> Data.IntSet.Internal.Key -> b -> (a, c)) -> a -> Data.IntMap.Internal.IntMap b -> (a, Data.IntMap.Internal.IntMap c)
+v65 = X.mapAccumRWithKey
+v66 :: forall a b c. (a -> Data.IntSet.Internal.Key -> b -> (a, c)) -> a -> Data.IntMap.Internal.IntMap b -> (a, Data.IntMap.Internal.IntMap c)
+v66 = X.mapAccumWithKey
+v67 :: forall a b c. (a -> Either b c) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap b, Data.IntMap.Internal.IntMap c)
+v67 = X.mapEither
+v68 :: forall a b c. (Data.IntSet.Internal.Key -> a -> Either b c) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap b, Data.IntMap.Internal.IntMap c)
+v68 = X.mapEitherWithKey
+v69 :: forall a. (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v69 = X.mapKeys
+v70 :: forall a. (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v70 = X.mapKeysMonotonic
+v71 :: forall a. (a -> a -> a) -> (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v71 = X.mapKeysWith
+v72 :: forall a b. (a -> Maybe b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v72 = X.mapMaybe
+v73 :: forall a b. (Data.IntSet.Internal.Key -> a -> Maybe b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v73 = X.mapMaybeWithKey
+v74 :: forall a b. (Data.IntSet.Internal.Key -> a -> b) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b
+v74 = X.mapWithKey
+v75 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (a, Data.IntMap.Internal.IntMap a)
+v75 = X.maxView
+v76 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v76 = X.maxViewWithKey
+v77 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Bool
+v77 = X.member
+v78 :: forall a b c. (Data.IntSet.Internal.Key -> a -> b -> Maybe c) -> (Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap c) -> (Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap b -> Data.IntMap.Internal.IntMap c
+v78 = X.mergeWithKey
+v79 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe (a, Data.IntMap.Internal.IntMap a)
+v79 = X.minView
+v80 :: forall a. Data.IntMap.Internal.IntMap a -> Maybe ((Data.IntSet.Internal.Key, a), Data.IntMap.Internal.IntMap a)
+v80 = X.minViewWithKey
+v81 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Bool
+v81 = X.notMember
+v82 :: forall a. Data.IntMap.Internal.IntMap a -> Bool
+v82 = X.null
+v83 :: forall a. (a -> Bool) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v83 = X.partition
+v84 :: forall a. (Data.IntSet.Internal.Key -> a -> Bool) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v84 = X.partitionWithKey
+v85 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.IntSet -> Data.IntMap.Internal.IntMap a
+v85 = X.restrictKeys
+v86 :: forall a. Data.IntSet.Internal.Key -> a -> Data.IntMap.Internal.IntMap a
+v86 = X.singleton
+v87 :: forall a. Data.IntMap.Internal.IntMap a -> Int
+v87 = X.size
+v88 :: forall a. (Data.IntSet.Internal.Key -> Bool) -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v88 = X.spanAntitone
+v89 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Data.IntMap.Internal.IntMap a)
+v89 = X.split
+v90 :: forall a. Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> (Data.IntMap.Internal.IntMap a, Maybe a, Data.IntMap.Internal.IntMap a)
+v90 = X.splitLookup
+v91 :: forall a. Data.IntMap.Internal.IntMap a -> [Data.IntMap.Internal.IntMap a]
+v91 = X.splitRoot
+v92 :: forall a. (Data.IntSet.Internal.Key -> Bool) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v92 = X.takeWhileAntitone
+v93 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v93 = X.toAscList
+v94 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v94 = X.toDescList
+v95 :: forall a. Data.IntMap.Internal.IntMap a -> [(Data.IntSet.Internal.Key, a)]
+v95 = X.toList
+v96 :: forall (f :: * -> *) a b. Applicative f => (Data.IntSet.Internal.Key -> a -> f (Maybe b)) -> Data.IntMap.Internal.IntMap a -> f (Data.IntMap.Internal.IntMap b)
+v96 = X.traverseMaybeWithKey
+v97 :: forall (t :: * -> *) a b. Applicative t => (Data.IntSet.Internal.Key -> a -> t b) -> Data.IntMap.Internal.IntMap a -> t (Data.IntMap.Internal.IntMap b)
+v97 = X.traverseWithKey
+v98 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v98 = X.union
+v99 :: forall a. (a -> a -> a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v99 = X.unionWith
+v100 :: forall a. (Data.IntSet.Internal.Key -> a -> a -> a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v100 = X.unionWithKey
+v101 :: forall (f :: * -> *) a. Foldable f => f (Data.IntMap.Internal.IntMap a) -> Data.IntMap.Internal.IntMap a
+v101 = X.unions
+v102 :: forall (f :: * -> *) a. Foldable f => (a -> a -> a) -> f (Data.IntMap.Internal.IntMap a) -> Data.IntMap.Internal.IntMap a
+v102 = X.unionsWith
+v103 :: forall a. (a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v103 = X.update
+v104 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> (Maybe a, Data.IntMap.Internal.IntMap a)
+v104 = X.updateLookupWithKey
+v105 :: forall a. (a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v105 = X.updateMax
+v106 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v106 = X.updateMaxWithKey
+v107 :: forall a. (a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v107 = X.updateMin
+v108 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v108 = X.updateMinWithKey
+v109 :: forall a. (Data.IntSet.Internal.Key -> a -> Maybe a) -> Data.IntSet.Internal.Key -> Data.IntMap.Internal.IntMap a -> Data.IntMap.Internal.IntMap a
+v109 = X.updateWithKey
+v110 :: forall a. Data.IntMap.Internal.IntMap a -> Data.IntSet.Internal.IntSet -> Data.IntMap.Internal.IntMap a
+v110 = X.withoutKeys
+main :: IO ()
+main = print 1
+@@Data.IntSet
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.IntSet as X
+import qualified Data.IntSet.Internal
+v0 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v0 = (X.\\)
+v1 :: forall (f :: * -> *). Functor f => (Bool -> f Bool) -> Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> f Data.IntSet.Internal.IntSet
+v1 = X.alterF
+v2 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v2 = X.delete
+v3 :: Data.IntSet.Internal.IntSet -> (Data.IntSet.Internal.Key, Data.IntSet.Internal.IntSet)
+v3 = X.deleteFindMax
+v4 :: Data.IntSet.Internal.IntSet -> (Data.IntSet.Internal.Key, Data.IntSet.Internal.IntSet)
+v4 = X.deleteFindMin
+v5 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v5 = X.deleteMax
+v6 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v6 = X.deleteMin
+v7 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v7 = X.difference
+v8 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Bool
+v8 = X.disjoint
+v9 :: (Data.IntSet.Internal.Key -> Bool) -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v9 = X.dropWhileAntitone
+v10 :: Data.IntSet.Internal.IntSet -> [Data.IntSet.Internal.Key]
+v10 = X.elems
+v11 :: Data.IntSet.Internal.IntSet
+v11 = X.empty
+v12 :: (Data.IntSet.Internal.Key -> Bool) -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v12 = X.filter
+v13 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.Key
+v13 = X.findMax
+v14 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.Key
+v14 = X.findMin
+v15 :: forall b. (Data.IntSet.Internal.Key -> b -> b) -> b -> Data.IntSet.Internal.IntSet -> b
+v15 = X.fold
+v16 :: forall a. (a -> Data.IntSet.Internal.Key -> a) -> a -> Data.IntSet.Internal.IntSet -> a
+v16 = X.foldl
+v17 :: forall a. (a -> Data.IntSet.Internal.Key -> a) -> a -> Data.IntSet.Internal.IntSet -> a
+v17 = X.foldl'
+v18 :: forall b. (Data.IntSet.Internal.Key -> b -> b) -> b -> Data.IntSet.Internal.IntSet -> b
+v18 = X.foldr
+v19 :: forall b. (Data.IntSet.Internal.Key -> b -> b) -> b -> Data.IntSet.Internal.IntSet -> b
+v19 = X.foldr'
+v20 :: [Data.IntSet.Internal.Key] -> Data.IntSet.Internal.IntSet
+v20 = X.fromAscList
+v21 :: [Data.IntSet.Internal.Key] -> Data.IntSet.Internal.IntSet
+v21 = X.fromDistinctAscList
+v22 :: [Data.IntSet.Internal.Key] -> Data.IntSet.Internal.IntSet
+v22 = X.fromList
+v23 :: (Data.IntSet.Internal.Key, Data.IntSet.Internal.Key) -> Data.IntSet.Internal.IntSet
+v23 = X.fromRange
+v24 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v24 = X.insert
+v25 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v25 = X.intersection
+v26 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Bool
+v26 = X.isProperSubsetOf
+v27 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Bool
+v27 = X.isSubsetOf
+v28 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Maybe Data.IntSet.Internal.Key
+v28 = X.lookupGE
+v29 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Maybe Data.IntSet.Internal.Key
+v29 = X.lookupGT
+v30 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Maybe Data.IntSet.Internal.Key
+v30 = X.lookupLE
+v31 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Maybe Data.IntSet.Internal.Key
+v31 = X.lookupLT
+v32 :: (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v32 = X.map
+v33 :: (Data.IntSet.Internal.Key -> Data.IntSet.Internal.Key) -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v33 = X.mapMonotonic
+v34 :: Data.IntSet.Internal.IntSet -> Maybe (Data.IntSet.Internal.Key, Data.IntSet.Internal.IntSet)
+v34 = X.maxView
+v35 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Bool
+v35 = X.member
+v36 :: Data.IntSet.Internal.IntSet -> Maybe (Data.IntSet.Internal.Key, Data.IntSet.Internal.IntSet)
+v36 = X.minView
+v37 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> Bool
+v37 = X.notMember
+v38 :: Data.IntSet.Internal.IntSet -> Bool
+v38 = X.null
+v39 :: (Data.IntSet.Internal.Key -> Bool) -> Data.IntSet.Internal.IntSet -> (Data.IntSet.Internal.IntSet, Data.IntSet.Internal.IntSet)
+v39 = X.partition
+v40 :: Data.IntSet.Internal.IntSet -> String
+v40 = X.showTree
+v41 :: Bool -> Bool -> Data.IntSet.Internal.IntSet -> String
+v41 = X.showTreeWith
+v42 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet
+v42 = X.singleton
+v43 :: Data.IntSet.Internal.IntSet -> Int
+v43 = X.size
+v44 :: (Data.IntSet.Internal.Key -> Bool) -> Data.IntSet.Internal.IntSet -> (Data.IntSet.Internal.IntSet, Data.IntSet.Internal.IntSet)
+v44 = X.spanAntitone
+v45 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> (Data.IntSet.Internal.IntSet, Data.IntSet.Internal.IntSet)
+v45 = X.split
+v46 :: Data.IntSet.Internal.Key -> Data.IntSet.Internal.IntSet -> (Data.IntSet.Internal.IntSet, Bool, Data.IntSet.Internal.IntSet)
+v46 = X.splitMember
+v47 :: Data.IntSet.Internal.IntSet -> [Data.IntSet.Internal.IntSet]
+v47 = X.splitRoot
+v48 :: (Data.IntSet.Internal.Key -> Bool) -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v48 = X.takeWhileAntitone
+v49 :: Data.IntSet.Internal.IntSet -> [Data.IntSet.Internal.Key]
+v49 = X.toAscList
+v50 :: Data.IntSet.Internal.IntSet -> [Data.IntSet.Internal.Key]
+v50 = X.toDescList
+v51 :: Data.IntSet.Internal.IntSet -> [Data.IntSet.Internal.Key]
+v51 = X.toList
+v52 :: Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v52 = X.union
+v53 :: forall (f :: * -> *). Foldable f => f Data.IntSet.Internal.IntSet -> Data.IntSet.Internal.IntSet
+v53 = X.unions
+main :: IO ()
+main = print 1
+@@Data.Map
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Map as X
+import qualified Data.Map.Internal
+import qualified Data.Semigroup
+import qualified Data.Set.Internal
+v0 :: forall k a. Ord k => Data.Map.Internal.Map k a -> k -> a
+v0 = (X.!)
+v1 :: forall k a. Ord k => Data.Map.Internal.Map k a -> k -> Maybe a
+v1 = (X.!?)
+v2 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v2 = (X.\\)
+v3 :: forall k a. Ord k => (a -> a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v3 = X.adjust
+v4 :: forall k a. Ord k => (k -> a -> a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v4 = X.adjustWithKey
+v5 :: forall k a. Ord k => (Maybe a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v5 = X.alter
+v6 :: forall (f :: * -> *) k a. (Functor f, Ord k) => (Maybe a -> f (Maybe a)) -> k -> Data.Map.Internal.Map k a -> f (Data.Map.Internal.Map k a)
+v6 = X.alterF
+v7 :: forall k a. Data.Map.Internal.Map k a -> Data.Set.Internal.Set (Data.Semigroup.Arg k a)
+v7 = X.argSet
+v8 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v8 = X.assocs
+v9 :: forall b c a. Ord b => Data.Map.Internal.Map b c -> Data.Map.Internal.Map a b -> Data.Map.Internal.Map a c
+v9 = X.compose
+v10 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v10 = X.delete
+v11 :: forall k a. Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v11 = X.deleteAt
+v12 :: forall k a. Data.Map.Internal.Map k a -> ((k, a), Data.Map.Internal.Map k a)
+v12 = X.deleteFindMax
+v13 :: forall k a. Data.Map.Internal.Map k a -> ((k, a), Data.Map.Internal.Map k a)
+v13 = X.deleteFindMin
+v14 :: forall k a. Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v14 = X.deleteMax
+v15 :: forall k a. Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v15 = X.deleteMin
+v16 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v16 = X.difference
+v17 :: forall k a b. Ord k => (a -> b -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v17 = X.differenceWith
+v18 :: forall k a b. Ord k => (k -> a -> b -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v18 = X.differenceWithKey
+v19 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Bool
+v19 = X.disjoint
+v20 :: forall k a. Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v20 = X.drop
+v21 :: forall k a. (k -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v21 = X.dropWhileAntitone
+v22 :: forall k a. Int -> Data.Map.Internal.Map k a -> (k, a)
+v22 = X.elemAt
+v23 :: forall k a. Data.Map.Internal.Map k a -> [a]
+v23 = X.elems
+v24 :: forall k a. Data.Map.Internal.Map k a
+v24 = X.empty
+v25 :: forall a k. (a -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v25 = X.filter
+v26 :: forall k a. (k -> a -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v26 = X.filterWithKey
+v27 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Int
+v27 = X.findIndex
+v28 :: forall k a. Data.Map.Internal.Map k a -> (k, a)
+v28 = X.findMax
+v29 :: forall k a. Data.Map.Internal.Map k a -> (k, a)
+v29 = X.findMin
+v30 :: forall k a. Ord k => a -> k -> Data.Map.Internal.Map k a -> a
+v30 = X.findWithDefault
+v31 :: forall m k a. Monoid m => (k -> a -> m) -> Data.Map.Internal.Map k a -> m
+v31 = X.foldMapWithKey
+v32 :: forall a b k. (a -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v32 = X.foldl
+v33 :: forall a b k. (a -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v33 = X.foldl'
+v34 :: forall a k b. (a -> k -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v34 = X.foldlWithKey
+v35 :: forall a k b. (a -> k -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v35 = X.foldlWithKey'
+v36 :: forall a b k. (a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v36 = X.foldr
+v37 :: forall a b k. (a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v37 = X.foldr'
+v38 :: forall k a b. (k -> a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v38 = X.foldrWithKey
+v39 :: forall k a b. (k -> a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v39 = X.foldrWithKey'
+v40 :: forall k a. Data.Set.Internal.Set (Data.Semigroup.Arg k a) -> Data.Map.Internal.Map k a
+v40 = X.fromArgSet
+v41 :: forall k a. Eq k => [(k, a)] -> Data.Map.Internal.Map k a
+v41 = X.fromAscList
+v42 :: forall k a. Eq k => (a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v42 = X.fromAscListWith
+v43 :: forall k a. Eq k => (k -> a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v43 = X.fromAscListWithKey
+v44 :: forall k a. Eq k => [(k, a)] -> Data.Map.Internal.Map k a
+v44 = X.fromDescList
+v45 :: forall k a. Eq k => (a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v45 = X.fromDescListWith
+v46 :: forall k a. Eq k => (k -> a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v46 = X.fromDescListWithKey
+v47 :: forall k a. [(k, a)] -> Data.Map.Internal.Map k a
+v47 = X.fromDistinctAscList
+v48 :: forall k a. [(k, a)] -> Data.Map.Internal.Map k a
+v48 = X.fromDistinctDescList
+v49 :: forall k a. Ord k => [(k, a)] -> Data.Map.Internal.Map k a
+v49 = X.fromList
+v50 :: forall k a. Ord k => (a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v50 = X.fromListWith
+v51 :: forall k a. Ord k => (k -> a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v51 = X.fromListWithKey
+v52 :: forall k a. (k -> a) -> Data.Set.Internal.Set k -> Data.Map.Internal.Map k a
+v52 = X.fromSet
+v53 :: forall k a. Ord k => k -> a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v53 = X.insert
+v54 :: forall k a. Ord k => (k -> a -> a -> a) -> k -> a -> Data.Map.Internal.Map k a -> (Maybe a, Data.Map.Internal.Map k a)
+v54 = X.insertLookupWithKey
+v55 :: forall k a. Ord k => (a -> a -> a) -> k -> a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v55 = X.insertWith
+v56 :: forall k a. Ord k => (k -> a -> a -> a) -> k -> a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v56 = X.insertWithKey
+v57 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v57 = X.intersection
+v58 :: forall k a b c. Ord k => (a -> b -> c) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v58 = X.intersectionWith
+v59 :: forall k a b c. Ord k => (k -> a -> b -> c) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v59 = X.intersectionWithKey
+v60 :: forall k a. (Ord k, Eq a) => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Bool
+v60 = X.isProperSubmapOf
+v61 :: forall k a b. Ord k => (a -> b -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Bool
+v61 = X.isProperSubmapOfBy
+v62 :: forall k a. (Ord k, Eq a) => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Bool
+v62 = X.isSubmapOf
+v63 :: forall k a b. Ord k => (a -> b -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Bool
+v63 = X.isSubmapOfBy
+v64 :: forall k a. Data.Map.Internal.Map k a -> [k]
+v64 = X.keys
+v65 :: forall k a. Data.Map.Internal.Map k a -> Data.Set.Internal.Set k
+v65 = X.keysSet
+v66 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Maybe a
+v66 = X.lookup
+v67 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v67 = X.lookupGE
+v68 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v68 = X.lookupGT
+v69 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Maybe Int
+v69 = X.lookupIndex
+v70 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v70 = X.lookupLE
+v71 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v71 = X.lookupLT
+v72 :: forall k a. Data.Map.Internal.Map k a -> Maybe (k, a)
+v72 = X.lookupMax
+v73 :: forall k a. Data.Map.Internal.Map k a -> Maybe (k, a)
+v73 = X.lookupMin
+v74 :: forall a b k. (a -> b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v74 = X.map
+v75 :: forall a b c k. (a -> b -> (a, c)) -> a -> Data.Map.Internal.Map k b -> (a, Data.Map.Internal.Map k c)
+v75 = X.mapAccum
+v76 :: forall a k b c. (a -> k -> b -> (a, c)) -> a -> Data.Map.Internal.Map k b -> (a, Data.Map.Internal.Map k c)
+v76 = X.mapAccumRWithKey
+v77 :: forall a k b c. (a -> k -> b -> (a, c)) -> a -> Data.Map.Internal.Map k b -> (a, Data.Map.Internal.Map k c)
+v77 = X.mapAccumWithKey
+v78 :: forall a b c k. (a -> Either b c) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k b, Data.Map.Internal.Map k c)
+v78 = X.mapEither
+v79 :: forall k a b c. (k -> a -> Either b c) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k b, Data.Map.Internal.Map k c)
+v79 = X.mapEitherWithKey
+v80 :: forall k2 k1 a. Ord k2 => (k1 -> k2) -> Data.Map.Internal.Map k1 a -> Data.Map.Internal.Map k2 a
+v80 = X.mapKeys
+v81 :: forall k1 k2 a. (k1 -> k2) -> Data.Map.Internal.Map k1 a -> Data.Map.Internal.Map k2 a
+v81 = X.mapKeysMonotonic
+v82 :: forall k2 a k1. Ord k2 => (a -> a -> a) -> (k1 -> k2) -> Data.Map.Internal.Map k1 a -> Data.Map.Internal.Map k2 a
+v82 = X.mapKeysWith
+v83 :: forall a b k. (a -> Maybe b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v83 = X.mapMaybe
+v84 :: forall k a b. (k -> a -> Maybe b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v84 = X.mapMaybeWithKey
+v85 :: forall k a b. (k -> a -> b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v85 = X.mapWithKey
+v86 :: forall k a. Data.Map.Internal.Map k a -> Maybe (a, Data.Map.Internal.Map k a)
+v86 = X.maxView
+v87 :: forall k a. Data.Map.Internal.Map k a -> Maybe ((k, a), Data.Map.Internal.Map k a)
+v87 = X.maxViewWithKey
+v88 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Bool
+v88 = X.member
+v89 :: forall k a b c. Ord k => (k -> a -> b -> Maybe c) -> (Data.Map.Internal.Map k a -> Data.Map.Internal.Map k c) -> (Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v89 = X.mergeWithKey
+v90 :: forall k a. Data.Map.Internal.Map k a -> Maybe (a, Data.Map.Internal.Map k a)
+v90 = X.minView
+v91 :: forall k a. Data.Map.Internal.Map k a -> Maybe ((k, a), Data.Map.Internal.Map k a)
+v91 = X.minViewWithKey
+v92 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Bool
+v92 = X.notMember
+v93 :: forall k a. Data.Map.Internal.Map k a -> Bool
+v93 = X.null
+v94 :: forall a k. (a -> Bool) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v94 = X.partition
+v95 :: forall k a. (k -> a -> Bool) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v95 = X.partitionWithKey
+v96 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Data.Set.Internal.Set k -> Data.Map.Internal.Map k a
+v96 = X.restrictKeys
+v97 :: forall k a. k -> a -> Data.Map.Internal.Map k a
+v97 = X.singleton
+v98 :: forall k a. Data.Map.Internal.Map k a -> Int
+v98 = X.size
+v99 :: forall k a. (k -> Bool) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v99 = X.spanAntitone
+v100 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v100 = X.split
+v101 :: forall k a. Int -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v101 = X.splitAt
+v102 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Maybe a, Data.Map.Internal.Map k a)
+v102 = X.splitLookup
+v103 :: forall k b. Data.Map.Internal.Map k b -> [Data.Map.Internal.Map k b]
+v103 = X.splitRoot
+v104 :: forall k a. Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v104 = X.take
+v105 :: forall k a. (k -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v105 = X.takeWhileAntitone
+v106 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v106 = X.toAscList
+v107 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v107 = X.toDescList
+v108 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v108 = X.toList
+v109 :: forall (f :: * -> *) k a b. Applicative f => (k -> a -> f (Maybe b)) -> Data.Map.Internal.Map k a -> f (Data.Map.Internal.Map k b)
+v109 = X.traverseMaybeWithKey
+v110 :: forall (t :: * -> *) k a b. Applicative t => (k -> a -> t b) -> Data.Map.Internal.Map k a -> t (Data.Map.Internal.Map k b)
+v110 = X.traverseWithKey
+v111 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v111 = X.union
+v112 :: forall k a. Ord k => (a -> a -> a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v112 = X.unionWith
+v113 :: forall k a. Ord k => (k -> a -> a -> a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v113 = X.unionWithKey
+v114 :: forall (f :: * -> *) k a. (Foldable f, Ord k) => f (Data.Map.Internal.Map k a) -> Data.Map.Internal.Map k a
+v114 = X.unions
+v115 :: forall (f :: * -> *) k a. (Foldable f, Ord k) => (a -> a -> a) -> f (Data.Map.Internal.Map k a) -> Data.Map.Internal.Map k a
+v115 = X.unionsWith
+v116 :: forall k a. Ord k => (a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v116 = X.update
+v117 :: forall k a. (k -> a -> Maybe a) -> Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v117 = X.updateAt
+v118 :: forall k a. Ord k => (k -> a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> (Maybe a, Data.Map.Internal.Map k a)
+v118 = X.updateLookupWithKey
+v119 :: forall a k. (a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v119 = X.updateMax
+v120 :: forall k a. (k -> a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v120 = X.updateMaxWithKey
+v121 :: forall a k. (a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v121 = X.updateMin
+v122 :: forall k a. (k -> a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v122 = X.updateMinWithKey
+v123 :: forall k a. Ord k => (k -> a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v123 = X.updateWithKey
+v124 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Bool
+v124 = X.valid
+v125 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Data.Set.Internal.Set k -> Data.Map.Internal.Map k a
+v125 = X.withoutKeys
+main :: IO ()
+main = print 1
+@@Data.Map.Merge.Lazy
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Map.Merge.Lazy as X
+import qualified Data.Map.Internal
+v0 :: forall b a (f :: * -> *) k y z. (b -> a) -> Data.Map.Internal.WhenMatched f k a y z -> Data.Map.Internal.WhenMatched f k b y z
+v0 = X.contramapFirstWhenMatched
+v1 :: forall b a (f :: * -> *) k x z. (b -> a) -> Data.Map.Internal.WhenMatched f k x a z -> Data.Map.Internal.WhenMatched f k x b z
+v1 = X.contramapSecondWhenMatched
+v2 :: forall (f :: * -> *) k x y. Applicative f => Data.Map.Internal.WhenMissing f k x y
+v2 = X.dropMissing
+v3 :: forall (f :: * -> *) k x. Applicative f => (k -> x -> f Bool) -> Data.Map.Internal.WhenMissing f k x x
+v3 = X.filterAMissing
+v4 :: forall (f :: * -> *) k x. Applicative f => (k -> x -> Bool) -> Data.Map.Internal.WhenMissing f k x x
+v4 = X.filterMissing
+v5 :: forall b a (f :: * -> *) k x. (b -> a) -> Data.Map.Internal.WhenMissing f k a x -> Data.Map.Internal.WhenMissing f k b x
+v5 = X.lmapWhenMissing
+v6 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> Maybe y) -> Data.Map.Internal.WhenMissing f k x y
+v6 = X.mapMaybeMissing
+v7 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> y) -> Data.Map.Internal.WhenMissing f k x y
+v7 = X.mapMissing
+v8 :: forall (f :: * -> *) a b k x y. Functor f => (a -> b) -> Data.Map.Internal.WhenMatched f k x y a -> Data.Map.Internal.WhenMatched f k x y b
+v8 = X.mapWhenMatched
+v9 :: forall (f :: * -> *) a b k x. (Applicative f, Monad f) => (a -> b) -> Data.Map.Internal.WhenMissing f k x a -> Data.Map.Internal.WhenMissing f k x b
+v9 = X.mapWhenMissing
+v10 :: forall k a c b. Ord k => Data.Map.Internal.SimpleWhenMissing k a c -> Data.Map.Internal.SimpleWhenMissing k b c -> Data.Map.Internal.SimpleWhenMatched k a b c -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v10 = X.merge
+v11 :: forall (f :: * -> *) k a c b. (Applicative f, Ord k) => Data.Map.Internal.WhenMissing f k a c -> Data.Map.Internal.WhenMissing f k b c -> Data.Map.Internal.WhenMatched f k a b c -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> f (Data.Map.Internal.Map k c)
+v11 = X.mergeA
+v12 :: forall (f :: * -> *) k x. Applicative f => Data.Map.Internal.WhenMissing f k x x
+v12 = X.preserveMissing
+v13 :: forall (f :: * -> *) k x y z. Data.Map.Internal.WhenMatched f k x y z -> k -> x -> y -> f (Maybe z)
+v13 = X.runWhenMatched
+v14 :: forall (f :: * -> *) k x y. Data.Map.Internal.WhenMissing f k x y -> k -> x -> f (Maybe y)
+v14 = X.runWhenMissing
+v15 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> f (Maybe y)) -> Data.Map.Internal.WhenMissing f k x y
+v15 = X.traverseMaybeMissing
+v16 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> f y) -> Data.Map.Internal.WhenMissing f k x y
+v16 = X.traverseMissing
+v17 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> f z) -> Data.Map.Internal.WhenMatched f k x y z
+v17 = X.zipWithAMatched
+v18 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> z) -> Data.Map.Internal.WhenMatched f k x y z
+v18 = X.zipWithMatched
+v19 :: forall k x y (f :: * -> *) z. (k -> x -> y -> f (Maybe z)) -> Data.Map.Internal.WhenMatched f k x y z
+v19 = X.zipWithMaybeAMatched
+v20 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> Maybe z) -> Data.Map.Internal.WhenMatched f k x y z
+v20 = X.zipWithMaybeMatched
+main :: IO ()
+main = print 1
+@@Data.Map.Merge.Strict
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Map.Merge.Strict as X
+import qualified Data.Map.Internal
+v0 :: forall (f :: * -> *) k x y. Applicative f => Data.Map.Internal.WhenMissing f k x y
+v0 = X.dropMissing
+v1 :: forall (f :: * -> *) k x. Applicative f => (k -> x -> f Bool) -> Data.Map.Internal.WhenMissing f k x x
+v1 = X.filterAMissing
+v2 :: forall (f :: * -> *) k x. Applicative f => (k -> x -> Bool) -> Data.Map.Internal.WhenMissing f k x x
+v2 = X.filterMissing
+v3 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> Maybe y) -> Data.Map.Internal.WhenMissing f k x y
+v3 = X.mapMaybeMissing
+v4 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> y) -> Data.Map.Internal.WhenMissing f k x y
+v4 = X.mapMissing
+v5 :: forall (f :: * -> *) a b k x y. Functor f => (a -> b) -> Data.Map.Internal.WhenMatched f k x y a -> Data.Map.Internal.WhenMatched f k x y b
+v5 = X.mapWhenMatched
+v6 :: forall (f :: * -> *) a b k x. Functor f => (a -> b) -> Data.Map.Internal.WhenMissing f k x a -> Data.Map.Internal.WhenMissing f k x b
+v6 = X.mapWhenMissing
+v7 :: forall k a c b. Ord k => Data.Map.Internal.SimpleWhenMissing k a c -> Data.Map.Internal.SimpleWhenMissing k b c -> Data.Map.Internal.SimpleWhenMatched k a b c -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v7 = X.merge
+v8 :: forall (f :: * -> *) k a c b. (Applicative f, Ord k) => Data.Map.Internal.WhenMissing f k a c -> Data.Map.Internal.WhenMissing f k b c -> Data.Map.Internal.WhenMatched f k a b c -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> f (Data.Map.Internal.Map k c)
+v8 = X.mergeA
+v9 :: forall (f :: * -> *) k x. Applicative f => Data.Map.Internal.WhenMissing f k x x
+v9 = X.preserveMissing
+v10 :: forall (f :: * -> *) k x. Applicative f => Data.Map.Internal.WhenMissing f k x x
+v10 = X.preserveMissing'
+v11 :: forall (f :: * -> *) k x y z. Data.Map.Internal.WhenMatched f k x y z -> k -> x -> y -> f (Maybe z)
+v11 = X.runWhenMatched
+v12 :: forall (f :: * -> *) k x y. Data.Map.Internal.WhenMissing f k x y -> k -> x -> f (Maybe y)
+v12 = X.runWhenMissing
+v13 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> f (Maybe y)) -> Data.Map.Internal.WhenMissing f k x y
+v13 = X.traverseMaybeMissing
+v14 :: forall (f :: * -> *) k x y. Applicative f => (k -> x -> f y) -> Data.Map.Internal.WhenMissing f k x y
+v14 = X.traverseMissing
+v15 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> f z) -> Data.Map.Internal.WhenMatched f k x y z
+v15 = X.zipWithAMatched
+v16 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> z) -> Data.Map.Internal.WhenMatched f k x y z
+v16 = X.zipWithMatched
+v17 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> f (Maybe z)) -> Data.Map.Internal.WhenMatched f k x y z
+v17 = X.zipWithMaybeAMatched
+v18 :: forall (f :: * -> *) k x y z. Applicative f => (k -> x -> y -> Maybe z) -> Data.Map.Internal.WhenMatched f k x y z
+v18 = X.zipWithMaybeMatched
+main :: IO ()
+main = print 1
+@@Data.Map.Strict
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Map.Strict as X
+import qualified Data.Map.Internal
+import qualified Data.Semigroup
+import qualified Data.Set.Internal
+v0 :: forall k a. Ord k => Data.Map.Internal.Map k a -> k -> a
+v0 = (X.!)
+v1 :: forall k a. Ord k => Data.Map.Internal.Map k a -> k -> Maybe a
+v1 = (X.!?)
+v2 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v2 = (X.\\)
+v3 :: forall k a. Ord k => (a -> a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v3 = X.adjust
+v4 :: forall k a. Ord k => (k -> a -> a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v4 = X.adjustWithKey
+v5 :: forall k a. Ord k => (Maybe a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v5 = X.alter
+v6 :: forall (f :: * -> *) k a. (Functor f, Ord k) => (Maybe a -> f (Maybe a)) -> k -> Data.Map.Internal.Map k a -> f (Data.Map.Internal.Map k a)
+v6 = X.alterF
+v7 :: forall k a. Data.Map.Internal.Map k a -> Data.Set.Internal.Set (Data.Semigroup.Arg k a)
+v7 = X.argSet
+v8 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v8 = X.assocs
+v9 :: forall b c a. Ord b => Data.Map.Internal.Map b c -> Data.Map.Internal.Map a b -> Data.Map.Internal.Map a c
+v9 = X.compose
+v10 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v10 = X.delete
+v11 :: forall k a. Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v11 = X.deleteAt
+v12 :: forall k a. Data.Map.Internal.Map k a -> ((k, a), Data.Map.Internal.Map k a)
+v12 = X.deleteFindMax
+v13 :: forall k a. Data.Map.Internal.Map k a -> ((k, a), Data.Map.Internal.Map k a)
+v13 = X.deleteFindMin
+v14 :: forall k a. Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v14 = X.deleteMax
+v15 :: forall k a. Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v15 = X.deleteMin
+v16 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v16 = X.difference
+v17 :: forall k a b. Ord k => (a -> b -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v17 = X.differenceWith
+v18 :: forall k a b. Ord k => (k -> a -> b -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v18 = X.differenceWithKey
+v19 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Bool
+v19 = X.disjoint
+v20 :: forall k a. Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v20 = X.drop
+v21 :: forall k a. (k -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v21 = X.dropWhileAntitone
+v22 :: forall k a. Int -> Data.Map.Internal.Map k a -> (k, a)
+v22 = X.elemAt
+v23 :: forall k a. Data.Map.Internal.Map k a -> [a]
+v23 = X.elems
+v24 :: forall k a. Data.Map.Internal.Map k a
+v24 = X.empty
+v25 :: forall a k. (a -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v25 = X.filter
+v26 :: forall k a. (k -> a -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v26 = X.filterWithKey
+v27 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Int
+v27 = X.findIndex
+v28 :: forall k a. Data.Map.Internal.Map k a -> (k, a)
+v28 = X.findMax
+v29 :: forall k a. Data.Map.Internal.Map k a -> (k, a)
+v29 = X.findMin
+v30 :: forall k a. Ord k => a -> k -> Data.Map.Internal.Map k a -> a
+v30 = X.findWithDefault
+v31 :: forall m k a. Monoid m => (k -> a -> m) -> Data.Map.Internal.Map k a -> m
+v31 = X.foldMapWithKey
+v32 :: forall a b k. (a -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v32 = X.foldl
+v33 :: forall a b k. (a -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v33 = X.foldl'
+v34 :: forall a k b. (a -> k -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v34 = X.foldlWithKey
+v35 :: forall a k b. (a -> k -> b -> a) -> a -> Data.Map.Internal.Map k b -> a
+v35 = X.foldlWithKey'
+v36 :: forall a b k. (a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v36 = X.foldr
+v37 :: forall a b k. (a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v37 = X.foldr'
+v38 :: forall k a b. (k -> a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v38 = X.foldrWithKey
+v39 :: forall k a b. (k -> a -> b -> b) -> b -> Data.Map.Internal.Map k a -> b
+v39 = X.foldrWithKey'
+v40 :: forall k a. Data.Set.Internal.Set (Data.Semigroup.Arg k a) -> Data.Map.Internal.Map k a
+v40 = X.fromArgSet
+v41 :: forall k a. Eq k => [(k, a)] -> Data.Map.Internal.Map k a
+v41 = X.fromAscList
+v42 :: forall k a. Eq k => (a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v42 = X.fromAscListWith
+v43 :: forall k a. Eq k => (k -> a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v43 = X.fromAscListWithKey
+v44 :: forall k a. Eq k => [(k, a)] -> Data.Map.Internal.Map k a
+v44 = X.fromDescList
+v45 :: forall k a. Eq k => (a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v45 = X.fromDescListWith
+v46 :: forall k a. Eq k => (k -> a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v46 = X.fromDescListWithKey
+v47 :: forall k a. [(k, a)] -> Data.Map.Internal.Map k a
+v47 = X.fromDistinctAscList
+v48 :: forall k a. [(k, a)] -> Data.Map.Internal.Map k a
+v48 = X.fromDistinctDescList
+v49 :: forall k a. Ord k => [(k, a)] -> Data.Map.Internal.Map k a
+v49 = X.fromList
+v50 :: forall k a. Ord k => (a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v50 = X.fromListWith
+v51 :: forall k a. Ord k => (k -> a -> a -> a) -> [(k, a)] -> Data.Map.Internal.Map k a
+v51 = X.fromListWithKey
+v52 :: forall k a. (k -> a) -> Data.Set.Internal.Set k -> Data.Map.Internal.Map k a
+v52 = X.fromSet
+v53 :: forall k a. Ord k => k -> a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v53 = X.insert
+v54 :: forall k a. Ord k => (k -> a -> a -> a) -> k -> a -> Data.Map.Internal.Map k a -> (Maybe a, Data.Map.Internal.Map k a)
+v54 = X.insertLookupWithKey
+v55 :: forall k a. Ord k => (a -> a -> a) -> k -> a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v55 = X.insertWith
+v56 :: forall k a. Ord k => (k -> a -> a -> a) -> k -> a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v56 = X.insertWithKey
+v57 :: forall k a b. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k a
+v57 = X.intersection
+v58 :: forall k a b c. Ord k => (a -> b -> c) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v58 = X.intersectionWith
+v59 :: forall k a b c. Ord k => (k -> a -> b -> c) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v59 = X.intersectionWithKey
+v60 :: forall k a. (Ord k, Eq a) => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Bool
+v60 = X.isProperSubmapOf
+v61 :: forall k a b. Ord k => (a -> b -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Bool
+v61 = X.isProperSubmapOfBy
+v62 :: forall k a. (Ord k, Eq a) => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Bool
+v62 = X.isSubmapOf
+v63 :: forall k a b. Ord k => (a -> b -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Bool
+v63 = X.isSubmapOfBy
+v64 :: forall k a. Data.Map.Internal.Map k a -> [k]
+v64 = X.keys
+v65 :: forall k a. Data.Map.Internal.Map k a -> Data.Set.Internal.Set k
+v65 = X.keysSet
+v66 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Maybe a
+v66 = X.lookup
+v67 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v67 = X.lookupGE
+v68 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v68 = X.lookupGT
+v69 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Maybe Int
+v69 = X.lookupIndex
+v70 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v70 = X.lookupLE
+v71 :: forall k v. Ord k => k -> Data.Map.Internal.Map k v -> Maybe (k, v)
+v71 = X.lookupLT
+v72 :: forall k a. Data.Map.Internal.Map k a -> Maybe (k, a)
+v72 = X.lookupMax
+v73 :: forall k a. Data.Map.Internal.Map k a -> Maybe (k, a)
+v73 = X.lookupMin
+v74 :: forall a b k. (a -> b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v74 = X.map
+v75 :: forall a b c k. (a -> b -> (a, c)) -> a -> Data.Map.Internal.Map k b -> (a, Data.Map.Internal.Map k c)
+v75 = X.mapAccum
+v76 :: forall a k b c. (a -> k -> b -> (a, c)) -> a -> Data.Map.Internal.Map k b -> (a, Data.Map.Internal.Map k c)
+v76 = X.mapAccumRWithKey
+v77 :: forall a k b c. (a -> k -> b -> (a, c)) -> a -> Data.Map.Internal.Map k b -> (a, Data.Map.Internal.Map k c)
+v77 = X.mapAccumWithKey
+v78 :: forall a b c k. (a -> Either b c) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k b, Data.Map.Internal.Map k c)
+v78 = X.mapEither
+v79 :: forall k a b c. (k -> a -> Either b c) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k b, Data.Map.Internal.Map k c)
+v79 = X.mapEitherWithKey
+v80 :: forall k2 k1 a. Ord k2 => (k1 -> k2) -> Data.Map.Internal.Map k1 a -> Data.Map.Internal.Map k2 a
+v80 = X.mapKeys
+v81 :: forall k1 k2 a. (k1 -> k2) -> Data.Map.Internal.Map k1 a -> Data.Map.Internal.Map k2 a
+v81 = X.mapKeysMonotonic
+v82 :: forall k2 a k1. Ord k2 => (a -> a -> a) -> (k1 -> k2) -> Data.Map.Internal.Map k1 a -> Data.Map.Internal.Map k2 a
+v82 = X.mapKeysWith
+v83 :: forall a b k. (a -> Maybe b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v83 = X.mapMaybe
+v84 :: forall k a b. (k -> a -> Maybe b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v84 = X.mapMaybeWithKey
+v85 :: forall k a b. (k -> a -> b) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b
+v85 = X.mapWithKey
+v86 :: forall k a. Data.Map.Internal.Map k a -> Maybe (a, Data.Map.Internal.Map k a)
+v86 = X.maxView
+v87 :: forall k a. Data.Map.Internal.Map k a -> Maybe ((k, a), Data.Map.Internal.Map k a)
+v87 = X.maxViewWithKey
+v88 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Bool
+v88 = X.member
+v89 :: forall k a b c. Ord k => (k -> a -> b -> Maybe c) -> (Data.Map.Internal.Map k a -> Data.Map.Internal.Map k c) -> (Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k b -> Data.Map.Internal.Map k c
+v89 = X.mergeWithKey
+v90 :: forall k a. Data.Map.Internal.Map k a -> Maybe (a, Data.Map.Internal.Map k a)
+v90 = X.minView
+v91 :: forall k a. Data.Map.Internal.Map k a -> Maybe ((k, a), Data.Map.Internal.Map k a)
+v91 = X.minViewWithKey
+v92 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> Bool
+v92 = X.notMember
+v93 :: forall k a. Data.Map.Internal.Map k a -> Bool
+v93 = X.null
+v94 :: forall a k. (a -> Bool) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v94 = X.partition
+v95 :: forall k a. (k -> a -> Bool) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v95 = X.partitionWithKey
+v96 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Data.Set.Internal.Set k -> Data.Map.Internal.Map k a
+v96 = X.restrictKeys
+v97 :: forall k a. k -> a -> Data.Map.Internal.Map k a
+v97 = X.singleton
+v98 :: forall k a. Data.Map.Internal.Map k a -> Int
+v98 = X.size
+v99 :: forall k a. (k -> Bool) -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v99 = X.spanAntitone
+v100 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v100 = X.split
+v101 :: forall k a. Int -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Data.Map.Internal.Map k a)
+v101 = X.splitAt
+v102 :: forall k a. Ord k => k -> Data.Map.Internal.Map k a -> (Data.Map.Internal.Map k a, Maybe a, Data.Map.Internal.Map k a)
+v102 = X.splitLookup
+v103 :: forall k b. Data.Map.Internal.Map k b -> [Data.Map.Internal.Map k b]
+v103 = X.splitRoot
+v104 :: forall k a. Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v104 = X.take
+v105 :: forall k a. (k -> Bool) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v105 = X.takeWhileAntitone
+v106 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v106 = X.toAscList
+v107 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v107 = X.toDescList
+v108 :: forall k a. Data.Map.Internal.Map k a -> [(k, a)]
+v108 = X.toList
+v109 :: forall (f :: * -> *) k a b. Applicative f => (k -> a -> f (Maybe b)) -> Data.Map.Internal.Map k a -> f (Data.Map.Internal.Map k b)
+v109 = X.traverseMaybeWithKey
+v110 :: forall (t :: * -> *) k a b. Applicative t => (k -> a -> t b) -> Data.Map.Internal.Map k a -> t (Data.Map.Internal.Map k b)
+v110 = X.traverseWithKey
+v111 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v111 = X.union
+v112 :: forall k a. Ord k => (a -> a -> a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v112 = X.unionWith
+v113 :: forall k a. Ord k => (k -> a -> a -> a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v113 = X.unionWithKey
+v114 :: forall (f :: * -> *) k a. (Foldable f, Ord k) => f (Data.Map.Internal.Map k a) -> Data.Map.Internal.Map k a
+v114 = X.unions
+v115 :: forall (f :: * -> *) k a. (Foldable f, Ord k) => (a -> a -> a) -> f (Data.Map.Internal.Map k a) -> Data.Map.Internal.Map k a
+v115 = X.unionsWith
+v116 :: forall k a. Ord k => (a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v116 = X.update
+v117 :: forall k a. (k -> a -> Maybe a) -> Int -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v117 = X.updateAt
+v118 :: forall k a. Ord k => (k -> a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> (Maybe a, Data.Map.Internal.Map k a)
+v118 = X.updateLookupWithKey
+v119 :: forall a k. (a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v119 = X.updateMax
+v120 :: forall k a. (k -> a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v120 = X.updateMaxWithKey
+v121 :: forall a k. (a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v121 = X.updateMin
+v122 :: forall k a. (k -> a -> Maybe a) -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v122 = X.updateMinWithKey
+v123 :: forall k a. Ord k => (k -> a -> Maybe a) -> k -> Data.Map.Internal.Map k a -> Data.Map.Internal.Map k a
+v123 = X.updateWithKey
+v124 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Bool
+v124 = X.valid
+v125 :: forall k a. Ord k => Data.Map.Internal.Map k a -> Data.Set.Internal.Set k -> Data.Map.Internal.Map k a
+v125 = X.withoutKeys
+main :: IO ()
+main = print 1
+@@Data.Sequence
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Sequence as X
+import qualified Data.Sequence.Internal
+import qualified Data.Array
+import qualified Data.Ix
+v0 :: forall a. Data.Sequence.Internal.Seq a -> Int -> Maybe a
+v0 = (X.!?)
+v1 :: forall a. a -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v1 = (X.<|)
+v2 :: forall a. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v2 = (X.><)
+v3 :: forall a. (a -> a) -> Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v3 = X.adjust
+v4 :: forall a. (a -> a) -> Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v4 = X.adjust'
+v5 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq a)
+v5 = X.breakl
+v6 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq a)
+v6 = X.breakr
+v7 :: forall a. Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq (Data.Sequence.Internal.Seq a)
+v7 = X.chunksOf
+v8 :: forall a. Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v8 = X.cycleTaking
+v9 :: forall a. Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v9 = X.deleteAt
+v10 :: forall a. Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v10 = X.drop
+v11 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v11 = X.dropWhileL
+v12 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v12 = X.dropWhileR
+v13 :: forall a. Eq a => a -> Data.Sequence.Internal.Seq a -> Maybe Int
+v13 = X.elemIndexL
+v14 :: forall a. Eq a => a -> Data.Sequence.Internal.Seq a -> Maybe Int
+v14 = X.elemIndexR
+v15 :: forall a. Eq a => a -> Data.Sequence.Internal.Seq a -> [Int]
+v15 = X.elemIndicesL
+v16 :: forall a. Eq a => a -> Data.Sequence.Internal.Seq a -> [Int]
+v16 = X.elemIndicesR
+v17 :: forall a. Data.Sequence.Internal.Seq a
+v17 = X.empty
+v18 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v18 = X.filter
+v19 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Maybe Int
+v19 = X.findIndexL
+v20 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Maybe Int
+v20 = X.findIndexR
+v21 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> [Int]
+v21 = X.findIndicesL
+v22 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> [Int]
+v22 = X.findIndicesR
+v23 :: forall m a. Monoid m => (Int -> a -> m) -> Data.Sequence.Internal.Seq a -> m
+v23 = X.foldMapWithIndex
+v24 :: forall b a. (b -> Int -> a -> b) -> b -> Data.Sequence.Internal.Seq a -> b
+v24 = X.foldlWithIndex
+v25 :: forall a b. (Int -> a -> b -> b) -> b -> Data.Sequence.Internal.Seq a -> b
+v25 = X.foldrWithIndex
+v26 :: forall i a. Data.Ix.Ix i => Data.Array.Array i a -> Data.Sequence.Internal.Seq a
+v26 = X.fromArray
+v27 :: forall a. Int -> (Int -> a) -> Data.Sequence.Internal.Seq a
+v27 = X.fromFunction
+v28 :: forall a. [a] -> Data.Sequence.Internal.Seq a
+v28 = X.fromList
+v29 :: forall a. Data.Sequence.Internal.Seq a -> Int -> a
+v29 = X.index
+v30 :: forall a. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq (Data.Sequence.Internal.Seq a)
+v30 = X.inits
+v31 :: forall a. Int -> a -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v31 = X.insertAt
+v32 :: forall a. a -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v32 = X.intersperse
+v33 :: forall a. Int -> (a -> a) -> a -> Data.Sequence.Internal.Seq a
+v33 = X.iterateN
+v34 :: forall a. Data.Sequence.Internal.Seq a -> Int
+v34 = X.length
+v35 :: forall a. Int -> Data.Sequence.Internal.Seq a -> Maybe a
+v35 = X.lookup
+v36 :: forall a b. (Int -> a -> b) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b
+v36 = X.mapWithIndex
+v37 :: forall a. Data.Sequence.Internal.Seq a -> Bool
+v37 = X.null
+v38 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq a)
+v38 = X.partition
+v39 :: forall a. Int -> a -> Data.Sequence.Internal.Seq a
+v39 = X.replicate
+v40 :: forall (f :: * -> *) a. Applicative f => Int -> f a -> f (Data.Sequence.Internal.Seq a)
+v40 = X.replicateA
+v41 :: forall (m :: * -> *) a. Applicative m => Int -> m a -> m (Data.Sequence.Internal.Seq a)
+v41 = X.replicateM
+v42 :: forall a. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v42 = X.reverse
+v43 :: forall a b. (a -> b -> a) -> a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq a
+v43 = X.scanl
+v44 :: forall a. (a -> a -> a) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v44 = X.scanl1
+v45 :: forall a b. (a -> b -> b) -> b -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b
+v45 = X.scanr
+v46 :: forall a. (a -> a -> a) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v46 = X.scanr1
+v47 :: forall a. a -> Data.Sequence.Internal.Seq a
+v47 = X.singleton
+v48 :: forall a. Ord a => Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v48 = X.sort
+v49 :: forall a. (a -> a -> Ordering) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v49 = X.sortBy
+v50 :: forall b a. Ord b => (a -> b) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v50 = X.sortOn
+v51 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq a)
+v51 = X.spanl
+v52 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq a)
+v52 = X.spanr
+v53 :: forall a. Int -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq a)
+v53 = X.splitAt
+v54 :: forall a. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq (Data.Sequence.Internal.Seq a)
+v54 = X.tails
+v55 :: forall a. Int -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v55 = X.take
+v56 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v56 = X.takeWhileL
+v57 :: forall a. (a -> Bool) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v57 = X.takeWhileR
+v58 :: forall (f :: * -> *) a b. Applicative f => (Int -> a -> f b) -> Data.Sequence.Internal.Seq a -> f (Data.Sequence.Internal.Seq b)
+v58 = X.traverseWithIndex
+v59 :: forall b a. (b -> Maybe (b, a)) -> b -> Data.Sequence.Internal.Seq a
+v59 = X.unfoldl
+v60 :: forall b a. (b -> Maybe (a, b)) -> b -> Data.Sequence.Internal.Seq a
+v60 = X.unfoldr
+v61 :: forall a. Ord a => Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v61 = X.unstableSort
+v62 :: forall a. (a -> a -> Ordering) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v62 = X.unstableSortBy
+v63 :: forall b a. Ord b => (a -> b) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v63 = X.unstableSortOn
+v64 :: forall a b. Data.Sequence.Internal.Seq (a, b) -> (Data.Sequence.Internal.Seq a, Data.Sequence.Internal.Seq b)
+v64 = X.unzip
+v65 :: forall a b c. (a -> (b, c)) -> Data.Sequence.Internal.Seq a -> (Data.Sequence.Internal.Seq b, Data.Sequence.Internal.Seq c)
+v65 = X.unzipWith
+v66 :: forall a. Int -> a -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq a
+v66 = X.update
+v67 :: forall a. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.ViewL a
+v67 = X.viewl
+v68 :: forall a. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.ViewR a
+v68 = X.viewr
+v69 :: forall a b. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq (a, b)
+v69 = X.zip
+v70 :: forall a b c. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq c -> Data.Sequence.Internal.Seq (a, b, c)
+v70 = X.zip3
+v71 :: forall a b c d. Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq c -> Data.Sequence.Internal.Seq d -> Data.Sequence.Internal.Seq (a, b, c, d)
+v71 = X.zip4
+v72 :: forall a b c. (a -> b -> c) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq c
+v72 = X.zipWith
+v73 :: forall a b c d. (a -> b -> c -> d) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq c -> Data.Sequence.Internal.Seq d
+v73 = X.zipWith3
+v74 :: forall a b c d e. (a -> b -> c -> d -> e) -> Data.Sequence.Internal.Seq a -> Data.Sequence.Internal.Seq b -> Data.Sequence.Internal.Seq c -> Data.Sequence.Internal.Seq d -> Data.Sequence.Internal.Seq e
+v74 = X.zipWith4
+v75 :: forall a. Data.Sequence.Internal.Seq a -> a -> Data.Sequence.Internal.Seq a
+v75 = (X.|>)
+main :: IO ()
+main = print 1
+@@Data.Set
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Set as X
+import qualified Data.Set.Internal
+v0 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v0 = (X.\\)
+v1 :: forall a (f :: * -> *). (Ord a, Functor f) => (Bool -> f Bool) -> a -> Data.Set.Internal.Set a -> f (Data.Set.Internal.Set a)
+v1 = X.alterF
+v2 :: forall a b. Data.Set.Internal.Set a -> Data.Set.Internal.Set b -> Data.Set.Internal.Set (a, b)
+v2 = X.cartesianProduct
+v3 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v3 = X.delete
+v4 :: forall a. Int -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v4 = X.deleteAt
+v5 :: forall a. Data.Set.Internal.Set a -> (a, Data.Set.Internal.Set a)
+v5 = X.deleteFindMax
+v6 :: forall a. Data.Set.Internal.Set a -> (a, Data.Set.Internal.Set a)
+v6 = X.deleteFindMin
+v7 :: forall a. Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v7 = X.deleteMax
+v8 :: forall a. Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v8 = X.deleteMin
+v9 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v9 = X.difference
+v10 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Bool
+v10 = X.disjoint
+v11 :: forall a b. Data.Set.Internal.Set a -> Data.Set.Internal.Set b -> Data.Set.Internal.Set (Either a b)
+v11 = X.disjointUnion
+v12 :: forall a. Int -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v12 = X.drop
+v13 :: forall a. (a -> Bool) -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v13 = X.dropWhileAntitone
+v14 :: forall a. Int -> Data.Set.Internal.Set a -> a
+v14 = X.elemAt
+v15 :: forall a. Data.Set.Internal.Set a -> [a]
+v15 = X.elems
+v16 :: forall a. Data.Set.Internal.Set a
+v16 = X.empty
+v17 :: forall a. (a -> Bool) -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v17 = X.filter
+v18 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Int
+v18 = X.findIndex
+v19 :: forall a. Data.Set.Internal.Set a -> a
+v19 = X.findMax
+v20 :: forall a. Data.Set.Internal.Set a -> a
+v20 = X.findMin
+v21 :: forall a b. (a -> b -> b) -> b -> Data.Set.Internal.Set a -> b
+v21 = X.fold
+v22 :: forall a b. (a -> b -> a) -> a -> Data.Set.Internal.Set b -> a
+v22 = X.foldl
+v23 :: forall a b. (a -> b -> a) -> a -> Data.Set.Internal.Set b -> a
+v23 = X.foldl'
+v24 :: forall a b. (a -> b -> b) -> b -> Data.Set.Internal.Set a -> b
+v24 = X.foldr
+v25 :: forall a b. (a -> b -> b) -> b -> Data.Set.Internal.Set a -> b
+v25 = X.foldr'
+v26 :: forall a. Eq a => [a] -> Data.Set.Internal.Set a
+v26 = X.fromAscList
+v27 :: forall a. Eq a => [a] -> Data.Set.Internal.Set a
+v27 = X.fromDescList
+v28 :: forall a. [a] -> Data.Set.Internal.Set a
+v28 = X.fromDistinctAscList
+v29 :: forall a. [a] -> Data.Set.Internal.Set a
+v29 = X.fromDistinctDescList
+v30 :: forall a. Ord a => [a] -> Data.Set.Internal.Set a
+v30 = X.fromList
+v31 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v31 = X.insert
+v32 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v32 = X.intersection
+v33 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Bool
+v33 = X.isProperSubsetOf
+v34 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Bool
+v34 = X.isSubsetOf
+v35 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Maybe a
+v35 = X.lookupGE
+v36 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Maybe a
+v36 = X.lookupGT
+v37 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Maybe Int
+v37 = X.lookupIndex
+v38 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Maybe a
+v38 = X.lookupLE
+v39 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Maybe a
+v39 = X.lookupLT
+v40 :: forall a. Data.Set.Internal.Set a -> Maybe a
+v40 = X.lookupMax
+v41 :: forall a. Data.Set.Internal.Set a -> Maybe a
+v41 = X.lookupMin
+v42 :: forall b a. Ord b => (a -> b) -> Data.Set.Internal.Set a -> Data.Set.Internal.Set b
+v42 = X.map
+v43 :: forall a b. (a -> b) -> Data.Set.Internal.Set a -> Data.Set.Internal.Set b
+v43 = X.mapMonotonic
+v44 :: forall a. Data.Set.Internal.Set a -> Maybe (a, Data.Set.Internal.Set a)
+v44 = X.maxView
+v45 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Bool
+v45 = X.member
+v46 :: forall a. Data.Set.Internal.Set a -> Maybe (a, Data.Set.Internal.Set a)
+v46 = X.minView
+v47 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> Bool
+v47 = X.notMember
+v48 :: forall a. Data.Set.Internal.Set a -> Bool
+v48 = X.null
+v49 :: forall a. (a -> Bool) -> Data.Set.Internal.Set a -> (Data.Set.Internal.Set a, Data.Set.Internal.Set a)
+v49 = X.partition
+v50 :: forall a. Data.Set.Internal.Set a -> Data.Set.Internal.Set (Data.Set.Internal.Set a)
+v50 = X.powerSet
+v51 :: forall a. Show a => Data.Set.Internal.Set a -> String
+v51 = X.showTree
+v52 :: forall a. Show a => Bool -> Bool -> Data.Set.Internal.Set a -> String
+v52 = X.showTreeWith
+v53 :: forall a. a -> Data.Set.Internal.Set a
+v53 = X.singleton
+v54 :: forall a. Data.Set.Internal.Set a -> Int
+v54 = X.size
+v55 :: forall a. (a -> Bool) -> Data.Set.Internal.Set a -> (Data.Set.Internal.Set a, Data.Set.Internal.Set a)
+v55 = X.spanAntitone
+v56 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> (Data.Set.Internal.Set a, Data.Set.Internal.Set a)
+v56 = X.split
+v57 :: forall a. Int -> Data.Set.Internal.Set a -> (Data.Set.Internal.Set a, Data.Set.Internal.Set a)
+v57 = X.splitAt
+v58 :: forall a. Ord a => a -> Data.Set.Internal.Set a -> (Data.Set.Internal.Set a, Bool, Data.Set.Internal.Set a)
+v58 = X.splitMember
+v59 :: forall a. Data.Set.Internal.Set a -> [Data.Set.Internal.Set a]
+v59 = X.splitRoot
+v60 :: forall a. Int -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v60 = X.take
+v61 :: forall a. (a -> Bool) -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v61 = X.takeWhileAntitone
+v62 :: forall a. Data.Set.Internal.Set a -> [a]
+v62 = X.toAscList
+v63 :: forall a. Data.Set.Internal.Set a -> [a]
+v63 = X.toDescList
+v64 :: forall a. Data.Set.Internal.Set a -> [a]
+v64 = X.toList
+v65 :: forall a. Ord a => Data.Set.Internal.Set a -> Data.Set.Internal.Set a -> Data.Set.Internal.Set a
+v65 = X.union
+v66 :: forall (f :: * -> *) a. (Foldable f, Ord a) => f (Data.Set.Internal.Set a) -> Data.Set.Internal.Set a
+v66 = X.unions
+v67 :: forall a. Ord a => Data.Set.Internal.Set a -> Bool
+v67 = X.valid
+main :: IO ()
+main = print 1
+@@Data.Tree
+{-# LANGUAGE RankNTypes #-}
+module Main where
+import qualified Data.Tree as X
+import qualified Data.Tree
+v0 :: [Data.Tree.Tree String] -> String
+v0 = X.drawForest
+v1 :: Data.Tree.Tree String -> String
+v1 = X.drawTree
+v2 :: forall a. Data.Tree.Tree a -> [a]
+v2 = X.flatten
+v3 :: forall a b. (a -> [b] -> b) -> Data.Tree.Tree a -> b
+v3 = X.foldTree
+v4 :: forall a. Data.Tree.Tree a -> [[a]]
+v4 = X.levels
+v5 :: forall b a. (b -> (a, [b])) -> [b] -> [Data.Tree.Tree a]
+v5 = X.unfoldForest
+v6 :: forall (m :: * -> *) b a. Monad m => (b -> m (a, [b])) -> [b] -> m [Data.Tree.Tree a]
+v6 = X.unfoldForestM
+v7 :: forall (m :: * -> *) b a. Monad m => (b -> m (a, [b])) -> [b] -> m [Data.Tree.Tree a]
+v7 = X.unfoldForestM_BF
+v8 :: forall b a. (b -> (a, [b])) -> b -> Data.Tree.Tree a
+v8 = X.unfoldTree
+v9 :: forall (m :: * -> *) b a. Monad m => (b -> m (a, [b])) -> b -> m (Data.Tree.Tree a)
+v9 = X.unfoldTreeM
+v10 :: forall (m :: * -> *) b a. Monad m => (b -> m (a, [b])) -> b -> m (Data.Tree.Tree a)
+v10 = X.unfoldTreeM_BF
+main :: IO ()
+main = print 1

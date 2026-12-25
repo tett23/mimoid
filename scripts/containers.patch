@@ -1,0 +1,427 @@
+--- a/Data/Graph.hs
++++ b/Data/Graph.hs
+@@ -38,2 +38,3 @@
+     , SCC(..
++      , CyclicSCC
+ 
+@@ -63,3 +64,2 @@
+ 
+-import Control.DeepSeq (NFData(rnf))
+ import Data.Maybe
+@@ -81,3 +81,2 @@
+            , Show
+-           , Read
+            )
+@@ -98,8 +97,2 @@
+   liftShowsPrec sp sl d (NECyclicSCC vs) = showsUnaryWith (liftShowsPrec sp sl) "NECyclicSCC" d vs
+-instance Read1 SCC where
+-  liftReadsPrec rp rl = readsData $
+-    readsUnaryWith rp "AcyclicSCC" AcyclicSCC <>
+-    readsUnaryWith (liftReadsPrec rp rl) "NECyclicSCC" NECyclicSCC <>
+-    readsUnaryWith (const rl) "CyclicSCC" CyclicSCC
+-
+ instance F.Foldable SCC where
+@@ -117,6 +110,2 @@
+ 
+-instance NFData a => NFData (SCC a) where
+-    rnf (AcyclicSCC v) = rnf v
+-    rnf (NECyclicSCC vs) = rnf vs
+-
+ instance Functor SCC where
+--- a/Data/IntMap/Internal.hs
++++ b/Data/IntMap/Internal.hs
+@@ -199,2 +199,3 @@
+ 
++import qualified GHC.IsList as IsList
+ import Data.Functor.Identity (Identity (..))
+@@ -205,3 +206,2 @@
+ 
+-import Control.DeepSeq (NFData(rnf))
+ import Data.Bits
+@@ -243,4 +243,2 @@
+ 
+-deriving instance Lift a => Lift (IntMap a)
+-
+ bitmapOf :: Int -> IntSetBitMap
+@@ -333,7 +331,2 @@
+     {-# INLINE traverse #-}
+-
+-instance NFData a => NFData (IntMap a) where
+-    rnf Nil = ()
+-    rnf (Tip _ v) = rnf v
+-    rnf (Bin _ _ l r) = rnf l `seq` rnf r
+ 
+@@ -1886,17 +1879,3 @@
+         sl' = liftShowList sp sl
+-
+-instance (Read e) => Read (IntMap e) where
+-
+-  readsPrec p = readParen (p > 10) $ \ r -> do
+-    ("fromList",s) <- lex r
+-    (xs,t) <- reads s
+-    return (fromList xs,t)
+ 
+-instance Read1 IntMap where
+-    liftReadsPrec rp rl = readsData $
+-        readsUnaryWith (liftReadsPrec rp' rl') "fromList" fromList
+-      where
+-        rp' = liftReadsPrec rp rl
+-        rl' = liftReadList rp rl
+-
+ link :: Prefix -> IntMap a -> Prefix -> IntMap a -> IntMap a
+@@ -2029 +2008,6 @@
+ withEmpty bars = "   ":bars
++
++instance IsList.IsList (IntMap a) where
++  type Item (IntMap a) = (Key, a)
++  fromList = fromList
++  toList = toList
+--- a/Data/IntSet/Internal.hs
++++ b/Data/IntSet/Internal.hs
+@@ -90,4 +90,4 @@
+ 
++import qualified GHC.IsList as IsList
+ import Control.Applicative (Const(..))
+-import Control.DeepSeq (NFData(rnf))
+ import Data.Bits
+@@ -869,11 +869,2 @@
+ 
+-instance Read IntSet where
+-
+-  readsPrec p = readParen (p > 10) $ \ r -> do
+-    ("fromList",s) <- lex r
+-    (xs,t) <- reads s
+-    return (fromList xs,t)
+-
+-instance NFData IntSet where rnf x = seq x ()
+-
+ showTree :: IntSet -> String
+@@ -1038,50 +1029,63 @@
+ 
+-lowestBitSet n0 =
+-    let (n1,b1) = if n0 .&. 0xFFFFFFFF /= 0 then (n0,0)  else (n0 `shiftRL` 32, 32)
+-        (n2,b2) = if n1 .&. 0xFFFF /= 0     then (n1,b1) else (n1 `shiftRL` 16, 16+b1)
+-        (n3,b3) = if n2 .&. 0xFF /= 0       then (n2,b2) else (n2 `shiftRL` 8,  8+b2)
+-        (n4,b4) = if n3 .&. 0xF /= 0        then (n3,b3) else (n3 `shiftRL` 4,  4+b3)
+-        (n5,b5) = if n4 .&. 0x3 /= 0        then (n4,b4) else (n4 `shiftRL` 2,  2+b4)
+-        b6      = if n5 .&. 0x1 /= 0        then     b5  else                   1+b5
+-    in b6
+-
+-highestBitSet n0 =
+-    let (n1,b1) = if n0 .&. 0xFFFFFFFF00000000 /= 0 then (n0 `shiftRL` 32, 32)    else (n0,0)
+-        (n2,b2) = if n1 .&. 0xFFFF0000 /= 0         then (n1 `shiftRL` 16, 16+b1) else (n1,b1)
+-        (n3,b3) = if n2 .&. 0xFF00 /= 0             then (n2 `shiftRL` 8,  8+b2)  else (n2,b2)
+-        (n4,b4) = if n3 .&. 0xF0 /= 0               then (n3 `shiftRL` 4,  4+b3)  else (n3,b3)
+-        (n5,b5) = if n4 .&. 0xC /= 0                then (n4 `shiftRL` 2,  2+b4)  else (n4,b4)
+-        b6      = if n5 .&. 0x2 /= 0                then                   1+b5   else     b5
+-    in b6
++indexOfTheOnlyBit :: Nat -> Int
++{-# INLINE indexOfTheOnlyBit #-}
++indexOfTheOnlyBit bitmask = countTrailingZeros bitmask
+ 
+-foldlBits prefix f z bm = let lb = lowestBitSet bm
+-                          in  go (prefix+lb) z (bm `shiftRL` lb)
+-  where go !_ acc 0 = acc
+-        go bi acc n | n `testBit` 0 = go (bi + 1) (f acc bi) (n `shiftRL` 1)
+-                    | otherwise     = go (bi + 1)    acc     (n `shiftRL` 1)
++lowestBitSet x = countTrailingZeros x
+ 
+-foldl'Bits prefix f z bm = let lb = lowestBitSet bm
+-                           in  go (prefix+lb) z (bm `shiftRL` lb)
+-  where go !_ !acc 0 = acc
+-        go bi acc n | n `testBit` 0 = go (bi + 1) (f acc bi) (n `shiftRL` 1)
+-                    | otherwise     = go (bi + 1)    acc     (n `shiftRL` 1)
++highestBitSet x = 64 - 1 - countLeadingZeros x
+ 
+-foldrBits prefix f z bm = let lb = lowestBitSet bm
+-                          in  go (prefix+lb) (bm `shiftRL` lb)
+-  where go !_ 0 = z
+-        go bi n | n `testBit` 0 = f bi (go (bi + 1) (n `shiftRL` 1))
+-                | otherwise     =       go (bi + 1) (n `shiftRL` 1)
++lowestBitMask :: Nat -> Nat
++lowestBitMask x = x .&. negate x
++{-# INLINE lowestBitMask #-}
+ 
+-foldr'Bits prefix f z bm = let lb = lowestBitSet bm
+-                           in  go (prefix+lb) (bm `shiftRL` lb)
+-  where
+-        go !_ 0 = z
+-        go bi n | n `testBit` 0 = f bi $! go (bi + 1) (n `shiftRL` 1)
+-                | otherwise     =         go (bi + 1) (n `shiftRL` 1)
++revNat :: Nat -> Nat
++revNat x1 = case ((x1 `shiftRL` 1) .&. 0x5555555555555555) .|. ((x1 .&. 0x5555555555555555) `shiftLL` 1) of
++              x2 -> case ((x2 `shiftRL` 2) .&. 0x3333333333333333) .|. ((x2 .&. 0x3333333333333333) `shiftLL` 2) of
++                 x3 -> case ((x3 `shiftRL` 4) .&. 0x0F0F0F0F0F0F0F0F) .|. ((x3 .&. 0x0F0F0F0F0F0F0F0F) `shiftLL` 4) of
++                   x4 -> case ((x4 `shiftRL` 8) .&. 0x00FF00FF00FF00FF) .|. ((x4 .&. 0x00FF00FF00FF00FF) `shiftLL` 8) of
++                     x5 -> case ((x5 `shiftRL` 16) .&. 0x0000FFFF0000FFFF) .|. ((x5 .&. 0x0000FFFF0000FFFF) `shiftLL` 16) of
++                       x6 -> ( x6 `shiftRL` 32             ) .|. ( x6               `shiftLL` 32);
+ 
+-takeWhileAntitoneBits prefix predicate = foldl'Bits prefix f 0
+-  where
+-    f acc bi | predicate bi = acc .|. bitmapOf bi
+-             | otherwise    = acc
++foldlBits prefix f z bitmap = go bitmap z
++  where go 0 acc = acc
++        go bm acc = go (bm `xor` bitmask) ((f acc) $! (prefix+bi))
++          where
++            !bitmask = lowestBitMask bm
++            !bi = indexOfTheOnlyBit bitmask
+ 
++foldl'Bits prefix f z bitmap = go bitmap z
++  where go 0 acc = acc
++        go bm !acc = go (bm `xor` bitmask) ((f acc) $! (prefix+bi))
++          where !bitmask = lowestBitMask bm
++                !bi = indexOfTheOnlyBit bitmask
++
++foldrBits prefix f z bitmap = go (revNat bitmap) z
++  where go 0 acc = acc
++        go bm acc = go (bm `xor` bitmask) ((f $! (prefix+(64-1)-bi)) acc)
++          where !bitmask = lowestBitMask bm
++                !bi = indexOfTheOnlyBit bitmask
++
++foldr'Bits prefix f z bitmap = go (revNat bitmap) z
++  where go 0 acc = acc
++        go bm !acc = go (bm `xor` bitmask) ((f $! (prefix+(64-1)-bi)) acc)
++          where !bitmask = lowestBitMask bm
++                !bi = indexOfTheOnlyBit bitmask
++
++takeWhileAntitoneBits prefix predicate bitmap =
++  let next d h (n',b') =
++        if n' .&. h /= 0 && (predicate $! prefix+b'+d) then (n' `shiftRL` d, b'+d) else (n',b')
++      {-# INLINE next #-}
++      (_,b) = next 1  0x2 $
++              next 2  0xC $
++              next 4  0xF0 $
++              next 8  0xFF00 $
++              next 16 0xFFFF0000 $
++              next 32 0xFFFFFFFF00000000 $
++              (bitmap,0)
++      m = if b /= 0 || (bitmap .&. 0x1 /= 0 && predicate prefix)
++          then ((2 `shiftLL` b) - 1)
++          else ((1 `shiftLL` b) - 1)
++  in bitmap .&. m
++
+ splitRoot :: IntSet -> [IntSet]
+@@ -1092 +1096,6 @@
+ {-# INLINE splitRoot #-}
++
++instance IsList.IsList IntSet where
++  type Item IntSet = Key
++  fromList = fromList
++  toList = toList
+--- a/Data/Map/Internal.hs
++++ b/Data/Map/Internal.hs
+@@ -218,2 +218,4 @@
+ 
++import qualified Control.Category as Category
++import qualified GHC.IsList as IsList
+ import Data.Functor.Identity (Identity (..))
+@@ -225,3 +227,2 @@
+ import Control.Applicative (Const (..))
+-import Control.DeepSeq (NFData(rnf))
+ import Data.Bits (shiftL, shiftR)
+@@ -256,2 +257,4 @@
+ 
++type role Map nominal representational
++
+ instance (Ord k) => Monoid (Map k v) where
+@@ -1935,9 +1938,2 @@
+     liftShowsPrec = liftShowsPrec2 showsPrec showList
+-
+-instance (Ord k, Read k) => Read1 (Map k) where
+-    liftReadsPrec rp rl = readsData $
+-        readsUnaryWith (liftReadsPrec rp' rl') "fromList" fromList
+-      where
+-        rp' = liftReadsPrec rp rl
+-        rl' = liftReadList rp rl
+ 
+@@ -2017,14 +2013,3 @@
+   {-# INLINE bifoldMap #-}
+-
+-instance (NFData k, NFData a) => NFData (Map k a) where
+-    rnf Tip = ()
+-    rnf (Bin _ kx x l r) = rnf kx `seq` rnf x `seq` rnf l `seq` rnf r
+ 
+-instance (Ord k, Read k, Read e) => Read (Map k e) where
+-
+-  readsPrec p = readParen (p > 10) $ \ r -> do
+-    ("fromList",s) <- lex r
+-    (xs,t) <- reads s
+-    return (fromList xs,t)
+-
+ instance (Show k, Show a) => Show (Map k a) where
+@@ -2039 +2024,6 @@
+ {-# INLINE splitRoot #-}
++
++instance Ord k => IsList.IsList (Map k a) where
++  type Item (Map k a) = (k, a)
++  fromList = fromList
++  toList = toList
+--- a/Data/Map/Lazy.hs
++++ b/Data/Map/Lazy.hs
+@@ -163,3 +163,2 @@
+ import Data.Map.Internal
+-import Data.Map.Internal.DeprecatedShowTree (showTree, showTreeWith)
+ import Data.Map.Internal.Debug (valid)
+--- a/Data/Map/Strict/Internal.hs
++++ b/Data/Map/Strict/Internal.hs
+@@ -226,3 +226,2 @@
+   , atKeyImpl
+-  , atKeyPlain
+   , balance
+--- a/Data/Sequence/Internal.hs
++++ b/Data/Sequence/Internal.hs
+@@ -108,2 +108,5 @@
+ 
++import qualified Data.List
++import Data.String (IsString (..))
++import qualified GHC.IsList as IsList
+ import Utils.Containers.Internal.Prelude hiding (
+@@ -121,3 +124,2 @@
+ import qualified Control.Applicative as Applicative
+-import Control.DeepSeq (NFData(rnf))
+ import Control.Monad (MonadPlus(..))
+@@ -312,5 +314,2 @@
+         traverseNodeN f t = traverse f t
+-
+-instance NFData a => NFData (Seq a) where
+-    rnf (Seq xs) = rnf xs
+ 
+@@ -587,16 +586,3 @@
+     liftCompare cmp xs ys = liftCompare cmp (toList xs) (toList ys)
+-
+-instance Read a => Read (Seq a) where
+ 
+-    readsPrec p = readParen (p > 10) $ \ r -> do
+-        ("fromList",s) <- lex r
+-        (xs,t) <- reads s
+-        return (fromList xs,t)
+-
+-instance Read1 Seq where
+-  liftReadsPrec _rp readLst p = readParen (p > 10) $ \r -> do
+-    ("fromList",s) <- lex r
+-    (xs,t) <- readLst s
+-    pure (fromList xs, t)
+-
+ instance Monoid (Seq a) where
+@@ -760,7 +746,2 @@
+             (traverse f sf)
+-
+-instance NFData a => NFData (FingerTree a) where
+-    rnf EmptyT = ()
+-    rnf (Single x) = rnf x
+-    rnf (Deep _ pr m sf) = rnf pr `seq` rnf sf `seq` rnf m
+ 
+@@ -846,8 +827,2 @@
+ 
+-instance NFData a => NFData (Digit a) where
+-    rnf (One a) = rnf a
+-    rnf (Two a b) = rnf a `seq` rnf b
+-    rnf (Three a b c) = rnf a `seq` rnf b `seq` rnf c
+-    rnf (Four a b c d) = rnf a `seq` rnf b `seq` rnf c `seq` rnf d
+-
+ instance Sized a => Sized (Digit a) where
+@@ -908,6 +883,2 @@
+ 
+-instance NFData a => NFData (Node a) where
+-    rnf (Node2 _ a b) = rnf a `seq` rnf b
+-    rnf (Node3 _ a b c) = rnf a `seq` rnf b `seq` rnf c
+-
+ instance Sized (Node a) where
+@@ -947,5 +918,2 @@
+ 
+-instance NFData a => NFData (Elem a) where
+-    rnf (Elem x) = rnf x
+-
+ {-# SPECIALIZE applicativeTree :: Int -> Int -> State s a -> State s (FingerTree a) #-}
+@@ -1557,3 +1525,3 @@
+     | a :< Seq a
+-    deriving (Eq, Ord, Show, Read)
++    deriving (Eq, Ord, Show)
+ 
+@@ -1608,3 +1576,3 @@
+     | Seq a :> a
+-    deriving (Eq, Ord, Show, Read)
++    deriving (Eq, Ord, Show)
+ 
+@@ -3530 +3498,9 @@
+     ht []     = error "fromList2: short list"
++
++instance IsList.IsList (Seq a) where
++  type Item (Seq a) = a
++  fromList = fromList
++  toList = foldr (:) []
++
++instance a ~ Char => IsString (Seq a) where
++  fromString = fromList
+--- a/Data/Set/Internal.hs
++++ b/Data/Set/Internal.hs
+@@ -103,2 +103,3 @@
+ 
++import qualified GHC.IsList as IsList
+ import Utils.Containers.Internal.Prelude hiding
+@@ -116,3 +117,2 @@
+ import qualified Data.Foldable as Foldable
+-import Control.DeepSeq (NFData(rnf))
+ 
+@@ -131,3 +131,3 @@
+ 
+-deriving instance Lift a => Lift (Set a)
++type role Set nominal
+ 
+@@ -669,13 +669,2 @@
+         showsUnaryWith (liftShowsPrec sp sl) "fromList" d (toList m)
+-
+-instance (Read a, Ord a) => Read (Set a) where
+-
+-  readsPrec p = readParen (p > 10) $ \ r -> do
+-    ("fromList",s) <- lex r
+-    (xs,t) <- reads s
+-    return (fromList xs,t)
+-
+-instance NFData a => NFData (Set a) where
+-    rnf Tip           = ()
+-    rnf (Bin _ y l r) = rnf y `seq` rnf l `seq` rnf r
+ 
+@@ -1048 +1037,6 @@
+                             _                -> Nothing
++
++instance Ord a => IsList.IsList (Set a) where
++  type Item (Set a) = a
++  fromList = fromList
++  toList = toList
+--- a/Data/Tree.hs
++++ b/Data/Tree.hs
+@@ -38,3 +38,2 @@
+             ViewL(..), ViewR(..), viewl, viewr)
+-import Control.DeepSeq (NFData(rnf))
+ 
+@@ -54,3 +53,3 @@
+ 
+-  deriving (Eq, Ord, Read, Show)
++  deriving (Eq, Ord, Show)
+ 
+@@ -74,17 +73,2 @@
+ 
+-instance Read1 Tree where
+-  liftReadsPrec rd rdl p = readParen (p > 10) $
+-    \s -> do
+-      ("Node", s1) <- lex s
+-      ("{", s2) <- lex s1
+-      ("rootLabel", s3) <- lex s2
+-      ("=", s4) <- lex s3
+-      (a, s5) <- rd 0 s4
+-      (",", s6) <- lex s5
+-      ("subForest", s7) <- lex s6
+-      ("=", s8) <- lex s7
+-      (fr, s9) <- liftReadList rd rdl s8
+-      ("}", s10) <- lex s9
+-      pure (Node a fr, s10)
+-
+ instance Functor Tree where
+@@ -213,5 +197,2 @@
+ 
+-instance NFData a => NFData (Tree a) where
+-    rnf (Node x ts) = rnf x `seq` rnf ts
+-
+ instance MonadZip Tree where
