@@ -1969,6 +1969,10 @@ fn analyze_loaded(
         }
         if l.name == READ_INTERNAL {
             show_in_prelude(&mut prog.ifaces, READ_INTERNAL, &["lex", "readParen"]);
+            show_in_prelude(&mut prog.ifaces, READ_INTERNAL, READ_IO);
+        }
+        if l.name == READ_INTERNAL || l.name == SYSTEM_IO {
+            show_in(&mut prog.ifaces, READ_INTERNAL, READ_IO, SYSTEM_IO);
         }
         mods.push(Analyzed {
             is_lib: l.is_lib(),
@@ -1993,12 +1997,22 @@ fn analyze_loaded(
 /// Makes `names` of `module` visible from the Prelude, which the module itself uses (ADR 0190,
 /// ADR 0196).
 fn show_in_prelude(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names: &[&str]) {
+    show_in(ifaces, module, names, "Prelude");
+}
+
+/// Makes `names` of `module` visible from `into`, if both are there.
+fn show_in(
+    ifaces: &mut BTreeMap<String, ModIface>,
+    module: &str,
+    names: &[&str],
+    into: &str,
+) {
     let values: Vec<Arc<ValInfo>> = names
         .iter()
         .filter_map(|n| ifaces.get(module)?.values.get(*n).cloned())
         .collect();
-    if let Some(prelude) = ifaces.get_mut("Prelude") {
-        prelude
+    if let Some(iface) = ifaces.get_mut(into) {
+        iface
             .values
             .extend(values.into_iter().map(|v| (v.name.clone(), v)));
     }
@@ -2015,7 +2029,18 @@ const PRELUDE_IO: &[&str] = &[
     "readFile",
     "writeFile",
     "appendFile",
+    "putChar",
+    "getChar",
+    "getLine",
+    "getContents",
+    "interact",
 ];
+
+const SYSTEM_IO: &str = "System.IO";
+
+/// The functions of [`READ_INTERNAL`] that the Prelude and [`SYSTEM_IO`] export. A program that
+/// reads no value does not load them (ADR 0197).
+const READ_IO: &[&str] = &["readIO", "readLn"];
 
 /// The modules that `GHC.Internal.Exception` needs. Every other module comes after it.
 const BEFORE_EXCEPTIONS: &[&str] = &[

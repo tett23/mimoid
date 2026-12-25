@@ -20,6 +20,8 @@ module GHC.Internal.Read
   , readFieldHash
   , readSymField
   , readParen
+  , readIO
+  , readLn
     -- For the derived instances, and for the modules below this one.
   , L.Lexeme (..)
   , ReadPrec
@@ -40,12 +42,22 @@ import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
 import Data.Tuple (Solo (..))
 import Data.Void (Void)
-import GHC.Internal.Exception (ExitCode (..))
-import GHC.Internal.IO (BufferMode (..), IOMode (..))
+import GHC.Internal.Exception (ExitCode (..), ioError, userError)
+import GHC.Internal.IO (BufferMode (..), IOMode (..), getLine)
 import Prelude hiding (lex, readParen)
 import qualified Text.ParserCombinators.ReadP as P
 import Text.ParserCombinators.ReadPrec
 import qualified Text.Read.Lex as L
+
+-- | The value that the whole string gives. Fails in `IO` if there is not one.
+readIO :: Read a => String -> IO a
+readIO s = case [x | (x, t) <- reads s, ("", "") <- lex t] of
+  [x] -> return x
+  [] -> ioError (userError "Prelude.readIO: no parse")
+  _ -> ioError (userError "Prelude.readIO: ambiguous parse")
+
+readLn :: Read a => IO a
+readLn = getLine >>= readIO
 
 appPrec :: Int
 appPrec = 10

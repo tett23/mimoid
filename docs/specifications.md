@@ -2646,6 +2646,10 @@ F# の `string`、`%O`、`%A` は、値の型を使って文字列を作る。�
 | `openFile`、`withFile`、`openBinaryFile`、`withBinaryFile`、`hClose` | モードは `ReadMode`、`WriteMode`、`AppendMode`、`ReadWriteMode`。同じファイルを書く `Handle` は一つだけ開ける。装置と i ノードの番号で調べ、`WriteMode` でファイルを空にするのは、その後にする。`hClose` は何度呼んでもよい |
 | `Data.ByteString` の `hGetContents` と `getContents`、`Data.Text.IO` の `hGetContents`、`hGetContents'` | 終わりまで読んでから返し、`Handle` を閉じる |
 | `Data.ByteString` の `hGetSome` | 読めるだけのバイトを返す。入力の終わりでは空になる |
+| `getChar`、`getLine`、`hGetChar`、`hGetLine` | 1 バイトずつ読み、後のバイトを `Data.ByteString` の読み取りに残す（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。入力の終わりなら `end of file` の例外にする |
+| `getContents`、`interact`、`hGetContents` | 求められたときに、4,096 バイトまでを読む。後でほかの関数がその `Handle` を読むと `illegal operation (handle is semi-closed)` の例外にし、終わりまで読むと閉じる |
+| `readIO`、`readLn` | 値を一つ読む。読めなければ `user error (Prelude.readIO: no parse)` の例外にする。`Read` の値を読むプログラムだけに読み込む |
+| `putChar` | `putStr` を 1 文字で呼ぶ |
 | `hWaitForInput` | 読めるまで待つ。入力の終わりなら `end of file` の例外にする |
 | `readFile`、`Data.Text.IO` の `readFile`、`Data.ByteString` の `readFile` | `Handle` を使わずに、終わりまで読んでから返す。前の二つは `utf8` で文字に変える |
 | `writeFile`、`appendFile`、`Data.Text.IO` の同じ名前の関数、`Data.ByteString` の `writeFile` | `withFile` の上に書く |
@@ -2707,7 +2711,9 @@ GHC と違う所は次のとおりである。
 - `BlockBuffering` でも、書いた直後にファイルに現れる。標準出力が閉じているときは、`putStrLn` を呼んだときに例外になる。
 - `Prelude` の `readFile` は遅延しない。不正なバイトの例外は、呼んだときに起きる。
 - `readFile` の三つの関数は、書くために開いているファイルも読める。
-- `String` を遅延して読む `getContents`、`interact`、`hGetContents` と、`getLine`、`hGetLine`、`isEOF`、`hSeek` などは無い。
+- `isEOF`、`hSeek` などは無い。
+- `hGetChar` と `hGetLine` は、不正なバイトの例外を投げる前に、その文字か行を読み終えている。GHC は読む前の位置に残す。
+- `interact` の出力は、2047 文字ごとに書く。
 
 ### Haskell のディレクトリ
 

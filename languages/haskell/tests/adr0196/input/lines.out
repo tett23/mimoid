@@ -1,0 +1,20 @@
+getLine: "h\233llo"
+getChar: 'x'
+getChar: '\12354'
+hGetSome: "!!!"
+empty line: ""
+readLn: 42
+readLn: [Just 1.5,Nothing]
+no parse: user error (Prelude.readIO: no parse)
+two values: user error (Prelude.readIO: no parse)
+readIO: 7
+long: 1000
+lazy getLine: <stdin>: hGetLine: illegal operation (handle is semi-closed)
+lazy getChar: <stdin>: hGetChar: illegal operation (handle is semi-closed)
+lazy getContents: <stdin>: hGetContents: illegal operation (handle is semi-closed)
+lazy hGetContents': <stdin>: hGetContents': illegal operation (handle is semi-closed)
+あ
+(15003,185340311)
+いうend
+closed: <stdin>: hGetLine: illegal operation (handle is closed)
+closed: <stdin>: hGetContents: illegal operation (handle is closed)
