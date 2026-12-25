@@ -10,8 +10,8 @@ use super::{
     tuple_items,
 };
 use crate::lower::{
-    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, has_only_elements,
-    is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
+    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
+    has_only_elements, is_array_form, is_fn_binding, is_list_form, is_unit_form, prefix_name,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -1252,6 +1252,12 @@ impl Infer<'_> {
         }
         if let Some(t) = self.constructor(path) {
             return Some(t);
+        }
+        if path == ["reraise"] {
+            return Some(Ty::arrow(Ty::con(UNIT), self.s.fresh()));
+        }
+        if exception_type(path).is_some() {
+            return Some(Ty::arrow(self.s.fresh(), Ty::con(EXN)));
         }
         // The embedded library is written over primitives.
         let [name] = path else {

@@ -6,17 +6,30 @@ namespace global
 module __Errors =
     let __withNumber (msg: string) (n: int) (rest: string) =
         __mimoid_str_concat msg (__mimoid_str_concat (__mimoid_int_to_str n) rest)
-    let __argument (param: string) (msg: string) =
-        let place = __mimoid_str_concat " (Parameter '" (__mimoid_str_concat param "')")
-        __mimoid_throw (__mimoid_str_concat msg place)
-    let __outOfRange (param: string) (msg: string) = __argument param msg
+    let __withParameter (msg: string) (param: string) =
+        if __mimoid_str_len param = 0 then msg
+        else __mimoid_str_concat msg (__mimoid_str_concat " (Parameter '" (__mimoid_str_concat param "')"))
+    let __argument param msg =
+        __mimoid_throw (__mimoid_exn "System.ArgumentException" (__withParameter msg param))
+    let __invalidOperation msg = __mimoid_throw (__mimoid_exn "System.InvalidOperationException" msg)
+    let __outOfRange param msg =
+        __mimoid_throw (__mimoid_exn "System.ArgumentOutOfRangeException" (__withParameter msg param))
     /// An argument of a method of .NET, whose message ends with the value `n`.
     let __outOfRangeValue (param: string) (n: int) (rest: string) =
         let head = __mimoid_str_concat param (__withNumber " ('" n rest)
-        let place = __mimoid_str_concat " (Parameter '" (__mimoid_str_concat param "')")
-        __mimoid_throw (__mimoid_str_concat head (__mimoid_str_concat place (__withNumber "\nActual value was " n ".")))
-    let __tooFewElements (msg: string) = __mimoid_throw msg
-    let __outsideArray () = __mimoid_throw "Index was outside the bounds of the array."
+        let message = __mimoid_str_concat (__withParameter head param) (__withNumber "\nActual value was " n ".")
+        __mimoid_throw (__mimoid_exn "System.ArgumentOutOfRangeException" message)
+    let __outsideArray () =
+        __mimoid_throw (__mimoid_exn "System.IndexOutOfRangeException" "Index was outside the bounds of the array.")
+    let __overflow msg = __mimoid_throw (__mimoid_exn "System.OverflowException" msg)
+    let __formatError msg = __mimoid_throw (__mimoid_exn "System.FormatException" msg)
+    let __keyNotFound msg =
+        __mimoid_throw (__mimoid_exn "System.Collections.Generic.KeyNotFoundException" msg)
+    let __notFound () =
+        __keyNotFound "An index satisfying the predicate was not found in the collection."
+    let __emptyList () = __argument "list" "The input list was empty."
+    let __emptyArray () = __argument "array" "The input array was empty."
+    let __emptySequence param = __argument param "The input sequence was empty."
     let __checkNonNegative (param: string) (n: int) =
         if n < 0 then
             let head = __mimoid_str_concat "The input must be non-negative.\n" param
@@ -56,10 +69,12 @@ module Operators =
     let max a b = if a > b then a else b
     let box x = x
     let unbox x = x
-    let invalidArg _param msg = __mimoid_throw msg
-    let invalidOp msg = __mimoid_throw msg
-    let failwith msg = __mimoid_throw msg
+    let invalidArg param msg = __argument param msg
+    let invalidOp msg = __invalidOperation msg
+    let failwith msg = __mimoid_throw (__mimoid_exn "System.Exception" msg)
     let raise exn = __mimoid_throw exn
+    let using resource action =
+        try action resource finally __mimoid_dispose resource
     // The functions below are called only by the lowering, where the types of the operands
     // choose them (ADR 0303).
 
@@ -365,7 +380,7 @@ module Operators =
         go 0 0 ""
 
     let __invalidFormat s =
-        __mimoid_throw (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
+        __formatError (__mimoid_str_concat "The input string '" (__mimoid_str_concat s "' was not in a correct format."))
 
     /// Whether the bytes of `s` from `i` are all zero, which .NET ignores after a number
     let rec __isEnd s i = i >= __mimoid_str_len s || (__mimoid_str_at s i = 0 && __isEnd s (i + 1))
@@ -377,7 +392,7 @@ module Operators =
         let t = __withoutUnderscores (__trim s)
         let n = __mimoid_str_len t
         let outside name =
-            __mimoid_throw (__mimoid_str_concat "Value was either too large or too small for " name)
+            __overflow (__mimoid_str_concat "Value was either too large or too small for " name)
         let own =
             if wide then (if signed then "an Int64." else "a UInt64.")
             else if signed then "an Int32."
@@ -409,7 +424,7 @@ module Operators =
                 let l = low * radix + d
                 let h = high * radix + l / 4294967296L
                 go (i + 1) (if h >= limit then limit else h) (l % 4294967296L)
-        if from >= n then __mimoid_throw "Input string was not in a correct format."
+        if from >= n then __formatError "Input string was not in a correct format."
         else
             let sign = if radix = 10 && not negated then __mimoid_str_at t from else 0
             let digits =
@@ -442,11 +457,11 @@ module Operators =
                     else if high >= limit then outside (if signed && not wide then widest else own)
                     else ()
                 else if __mimoid_str_at t from = 45 then
-                    __mimoid_throw "String cannot contain a minus sign if the base is not 10."
-                else if last = digits then __mimoid_throw "Could not find any recognizable digits."
+                    __argument "" "String cannot contain a minus sign if the base is not 10."
+                else if last = digits then __formatError "Could not find any recognizable digits."
                 else if high >= limit then outside widest
                 else if last < n then
-                    __mimoid_throw "Additional non-parsable characters are at the end of the string."
+                    __formatError "Additional non-parsable characters are at the end of the string."
                 else ()
                 if wide then (if negated then 0 - bits else bits)
                 else if high > 0 then outside "a UInt32."
@@ -461,7 +476,7 @@ module Operators =
         let n = __mimoid_str_len s
         let b = if n > 0 then __mimoid_str_at s 0 else 255
         let size = if b < 128 then 1 else if b < 224 then 2 else if b < 240 then 3 else 0
-        if n = 0 || size <> n then __mimoid_throw "String must be exactly one character long."
+        if n = 0 || size <> n then __formatError "String must be exactly one character long."
         else __codePoint s 0
 
     /// The number that `float s` reads, with an exponent, or one of `+inf.0`, `-inf.0` and `+nan.0`
@@ -523,9 +538,9 @@ module Operators =
         let count = finish - start + 1
         if count > 0 then
             if start < 0 || start + count > __mimoid_array_len a then
-                __mimoid_throw "Destination array was not long enough. Check the destination index, length, and the array's lower bounds. (Parameter 'destinationArray')"
+                __argument "destinationArray" "Destination array was not long enough. Check the destination index, length, and the array's lower bounds."
             else if count > __mimoid_array_len b then
-                __mimoid_throw "Source array was not long enough. Check the source index, length, and the array's lower bounds. (Parameter 'sourceArray')"
+                __argument "sourceArray" "Source array was not long enough. Check the source index, length, and the array's lower bounds."
             else
                 // `a` and `b` may be one array, whose items move to higher indexes.
                 let rec go i =
@@ -563,7 +578,7 @@ module Option =
     let get opt =
         match opt with
         | Some v -> v
-        | None -> __mimoid_throw "Option.Value was None"
+        | None -> __argument "option" "The option value was None"
     let map f opt =
         match opt with
         | Some v -> Some (f v)
@@ -654,7 +669,7 @@ module ValueOption =
     let get opt =
         match opt with
         | ValueSome v -> v
-        | ValueNone -> __mimoid_throw "ValueOption.Value was ValueNone"
+        | ValueNone -> __argument "option" "The option value was None"
     let map f opt =
         match opt with
         | ValueSome v -> ValueSome (f v)
@@ -791,11 +806,11 @@ module __CoreList =
     let head xs =
         match xs with
         | x :: _ -> x
-        | [] -> __mimoid_throw "List.head: empty list"
+        | [] -> __emptyList ()
     let tail xs =
         match xs with
         | _ :: rest -> rest
-        | [] -> __mimoid_throw "List.tail: empty list"
+        | [] -> __emptyList ()
     let tryHead xs =
         match xs with
         | x :: _ -> Some x
@@ -804,7 +819,7 @@ module __CoreList =
         match xs with
         | [x] -> x
         | _ :: rest -> last rest
-        | [] -> __mimoid_throw "List.last: empty list"
+        | [] -> __emptyList ()
     let rec tryLast xs =
         match xs with
         | [x] -> Some x
@@ -827,14 +842,17 @@ module __CoreList =
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
     /// The reverse of `before`, and then `after`.
     let __onto before after = fold (fun acc x -> x :: acc) after before
-    /// `[first .. step .. last]`. Only the lowering calls it.
-    let __range first step last =
-        if step = 0 then __mimoid_throw "The step of a range cannot be zero. (Parameter 'step')"
-        else if (step > 0 && last < first) || (step < 0 && last > first) then []
-        else
-            let rec go i acc =
-                if i < 0 then acc else go (i - 1) (first + i * step :: acc)
-            go ((last - first) / step) []
+    /// The UTF-16 code units of a string. Only the lowering calls it.
+    let __textItems (s: string) =
+        let rec go i acc =
+            if i >= __mimoid_str_len s then rev acc
+            else
+                let c = __codePoint s i
+                if c < 128 then go (i + 1) (c :: acc)
+                else if c < 2048 then go (i + 2) (c :: acc)
+                else if c < 65536 then go (i + 3) (c :: acc)
+                else go (i + 4) (56320 + c % 1024 :: 55232 + c / 1024 :: acc)
+        go 0 []
     let map f xs =
         let rec go acc rest =
             match rest with
@@ -851,7 +869,8 @@ module __CoreList =
         match xs, ys with
         | [], [] -> []
         | x :: xt, y :: yt -> f x y :: map2 f xt yt
-        | _ -> __mimoid_throw "List.map2: different lengths"
+        | [], _ -> __differentLengths "list1" (length ys) "list2"
+        | _ -> __differentLengths "list2" (length xs) "list1"
     let filter pred xs =
         let rec go acc rest =
             match rest with
@@ -877,7 +896,7 @@ module __CoreList =
     let foldBack f xs acc = fold (fun a x -> f x a) acc (rev xs)
     let reduce f xs =
         match xs with
-        | [] -> __mimoid_throw "List.reduce: empty list"
+        | [] -> __emptyList ()
         | x :: tl -> fold f x tl
     let scan f state xs =
         let rec go s acc rest =
@@ -916,7 +935,7 @@ module __CoreList =
     let find pred xs =
         match tryFind pred xs with
         | Some x -> x
-        | None -> __mimoid_throw "List.find: not found"
+        | None -> __notFound ()
     let rec tryPick f xs =
         match xs with
         | [] -> None
@@ -927,7 +946,7 @@ module __CoreList =
     let pick f xs =
         match tryPick f xs with
         | Some v -> v
-        | None -> __mimoid_throw "List.pick: not found"
+        | None -> __notFound ()
     let contains x xs = exists (fun y -> y = x) xs
     let init count f =
         let rec go i acc =
@@ -936,26 +955,24 @@ module __CoreList =
     let replicate count x = init count (fun _ -> x)
     let rec item idx xs =
         match xs with
-        | [] -> __mimoid_throw "The index was outside the range of elements in the list. (Parameter 'index')"
+        | [] -> __argument "index" "The index was outside the range of elements in the list."
         | x :: tl -> if idx = 0 then x else item (idx - 1) tl
     /// `xs.[idx]`
     let __listItem xs idx =
         let rec go i rest =
             match rest with
-            | [] -> __mimoid_throw "The index was outside the range of elements in the list. (Parameter 'n')"
+            | [] -> __argument "n" "The index was outside the range of elements in the list."
             | x :: tl -> if i = 0 then x else go (i - 1) tl
-        if idx < 0 then __mimoid_throw "The input must be non-negative. (Parameter 'n')" else go idx xs
+        if idx < 0 then __argument "n" "The input must be non-negative." else go idx xs
     /// `Seq.item`
     let __sequenceItem idx xs =
-        let text a n b = __mimoid_str_concat a (__mimoid_str_concat (__mimoid_int_to_str n) b)
         let rec go i rest =
             match rest with
             | [] ->
-                let unit = if i = 0 then " element" else " elements"
-                let message = text "The input sequence has an insufficient number of elements.\nseq was short by " (i + 1) unit
-                __mimoid_throw (__mimoid_str_concat message " (Parameter 'index')")
+                let head = "The input sequence has an insufficient number of elements.\nseq was short by "
+                __argument "index" (__mimoid_str_concat head (__elements (i + 1)))
             | x :: tl -> if i = 0 then x else go (i - 1) tl
-        if idx < 0 then __mimoid_throw (text "The input must be non-negative.\nindex = " idx " (Parameter 'index')")
+        if idx < 0 then __argument "index" (__mimoid_str_concat "The input must be non-negative.\nindex = " (__mimoid_int_to_str idx))
         else go idx xs
     let rec tryItem idx xs =
         match xs with
@@ -966,7 +983,10 @@ module __CoreList =
             if n <= 0 then rev acc
             else
                 match rest with
-                | [] -> __mimoid_throw "List.take: insufficient elements"
+                | [] ->
+                    let head = "The input sequence has an insufficient number of elements.\nThe list was "
+                    let message = __mimoid_str_concat head (__elements n)
+                    __invalidOperation (__mimoid_str_concat message " shorter than the index")
                 | x :: tl -> go (n - 1) (x :: acc) tl
         go count [] xs
     let truncate count xs =
@@ -977,18 +997,25 @@ module __CoreList =
                 | [] -> rev acc
                 | x :: tl -> go (n - 1) (x :: acc) tl
         go count [] xs
-    let rec skip count xs =
-        if count <= 0 then xs
-        else
-            match xs with
-            | [] -> __mimoid_throw "List.skip: insufficient elements"
-            | _ :: tl -> skip (count - 1) tl
+    let skip count xs =
+        let rec go n rest =
+            if n <= 0 then rest
+            else
+                match rest with
+                | [] ->
+                    let given = __mimoid_str_concat "count = " (__mimoid_int_to_str count)
+                    let past = __mimoid_str_concat ", distance past the list = " (__mimoid_int_to_str n)
+                    let numbers = __mimoid_str_concat given past
+                    __outOfRange "count" (__mimoid_str_concat "The index is outside the legal range.\n" numbers)
+                | _ :: tl -> go (n - 1) tl
+        go count xs
     let indexed xs = mapi (fun i x -> (i, x)) xs
     let rec zip xs ys =
         match xs, ys with
         | [], [] -> []
         | x :: xt, y :: yt -> (x, y) :: zip xt yt
-        | _ -> __mimoid_throw "List.zip: different lengths"
+        | [], _ -> __differentLengths "list1" (length ys) "list2"
+        | _ -> __differentLengths "list2" (length xs) "list1"
     let unzip pairs =
         let rec go a b rest =
             match rest with
@@ -1028,7 +1055,7 @@ module __CoreList =
     /// whether the key `a` is better than the key `b`. Only the lowering calls it.
     let __bestWith better proj xs =
         match xs with
-        | [] -> __mimoid_throw "List.minBy: empty list"
+        | [] -> __emptySequence "list"
         | x :: tl ->
             let (best, _) =
                 fold (fun (bx, bk) y ->
@@ -1055,11 +1082,13 @@ module __CoreList =
             if ka > kb then -1 else if ka < kb then 1 else 0) xs
     let sum xs = fold (fun a x -> a + x) 0 xs
     let sumBy proj xs = fold (fun a x -> a + proj x) 0 xs
-    let min xs = reduce (fun a x -> if x < a then x else a) xs
-    let max xs = reduce (fun a x -> if x > a then x else a) xs
+    /// `xs`, which has at least one item.
+    let __filled param xs = if isEmpty xs then __emptySequence param else xs
+    let min xs = reduce (fun a x -> if x < a then x else a) (__filled "list" xs)
+    let max xs = reduce (fun a x -> if x > a then x else a) (__filled "list" xs)
     let minBy proj xs =
         match xs with
-        | [] -> __mimoid_throw "List.minBy: empty list"
+        | [] -> __emptySequence "list"
         | x :: tl ->
             let (best, _) =
                 fold (fun (bx, bk) y ->
@@ -1068,7 +1097,7 @@ module __CoreList =
             best
     let maxBy proj xs =
         match xs with
-        | [] -> __mimoid_throw "List.maxBy: empty list"
+        | [] -> __emptySequence "list"
         | x :: tl ->
             let (best, _) =
                 fold (fun (bx, bk) y ->
@@ -1107,6 +1136,7 @@ module __CoreList =
         go (len - 1) []
 
 module List =
+    let __filled xs = __CoreList.__filled "list" xs
     let empty = []
     let isEmpty xs = __CoreList.isEmpty xs
     let singleton x = __CoreList.singleton x
@@ -1162,7 +1192,7 @@ module List =
                 | [] ->
                     let head = "The input sequence has an insufficient number of elements.\nThe list was "
                     let message = __mimoid_str_concat head (__elements n)
-                    __tooFewElements (__mimoid_str_concat message " shorter than the index")
+                    __invalidOperation (__mimoid_str_concat message " shorter than the index")
                 | x :: tl -> go (n - 1) (x :: acc) tl
         go count [] xs
     let truncate count xs = __CoreList.truncate count xs
@@ -1209,6 +1239,7 @@ module List =
 module Array =
     let empty = [||]
     let length arr = __mimoid_array_len arr
+    let __filled arr = if __mimoid_array_len arr = 0 then __emptyArray () else arr
     let isEmpty arr = __mimoid_array_len arr = 0
     let get arr i = __arrayItem arr i
     let set arr i v = __setArrayItem arr i v
@@ -1262,7 +1293,7 @@ module Array =
         go (__mimoid_array_len arr - 1) acc
     let reduce f arr =
         let n = __mimoid_array_len arr
-        if n = 0 then __mimoid_throw "Array.reduce: empty array"
+        if n = 0 then __emptyArray ()
         else
             let rec go i a =
                 if i >= n then a else go (i + 1) (f a (__mimoid_array_get arr i))
@@ -1304,7 +1335,7 @@ module Array =
     let find pred arr =
         match tryFind pred arr with
         | Some x -> x
-        | None -> __mimoid_throw "Array.find: not found"
+        | None -> __notFound ()
     let tryPick f arr =
         let n = __mimoid_array_len arr
         let rec go i =
@@ -1317,7 +1348,7 @@ module Array =
     let pick f arr =
         match tryPick f arr with
         | Some v -> v
-        | None -> __mimoid_throw "Array.pick: not found"
+        | None -> __notFound ()
     let contains x arr = exists (fun y -> y = x) arr
     let __sub arr start count = __init count (fun i -> __mimoid_array_get arr (start + i))
     let sub arr start count =
@@ -1364,18 +1395,18 @@ module Array =
     let tryItem i arr =
         if i >= 0 && i < __mimoid_array_len arr then Some (__mimoid_array_get arr i) else None
     let head arr =
-        if __mimoid_array_len arr = 0 then __mimoid_throw "Array.head: empty" else __mimoid_array_get arr 0
+        if __mimoid_array_len arr = 0 then __emptyArray () else __mimoid_array_get arr 0
     let tryHead arr = tryItem 0 arr
     let last arr =
         let n = __mimoid_array_len arr
-        if n = 0 then __mimoid_throw "Array.last: empty" else __mimoid_array_get arr (n - 1)
+        if n = 0 then __emptyArray () else __mimoid_array_get arr (n - 1)
     let tryLast arr =
         let n = __mimoid_array_len arr
         if n = 0 then None else Some (__mimoid_array_get arr (n - 1))
     let take n arr =
         __checkNonNegative "count" n
         if n > __mimoid_array_len arr then
-            __tooFewElements "The input sequence has an insufficient number of elements."
+            __invalidOperation "The input sequence has an insufficient number of elements."
         else __sub arr 0 n
     let skip n arr =
         let len = __mimoid_array_len arr
@@ -1424,9 +1455,10 @@ module Seq =
     let empty = []
     let isEmpty s = __CoreList.isEmpty s
     let singleton x = [x]
-    let head s = __CoreList.head s
+    let __filled s = __CoreList.__filled "source" s
+    let head s = __CoreList.head (__filled s)
     let tryHead s = __CoreList.tryHead s
-    let last s = __CoreList.last s
+    let last s = __CoreList.last (__filled s)
     let tryLast s = __CoreList.tryLast s
     let length s = __CoreList.length s
     let rev s = __CoreList.rev s
@@ -1440,7 +1472,7 @@ module Seq =
     let choose f s = __CoreList.choose f s
     let fold f acc s = __CoreList.fold f acc s
     let foldBack f s acc = __CoreList.foldBack f s acc
-    let reduce f s = __CoreList.reduce f s
+    let reduce f s = __CoreList.reduce f (__filled s)
     let scan f state s = __CoreList.scan f state s
     let iter f s = __CoreList.iter f s
     let iteri f s = __CoreList.iteri f s
@@ -1457,8 +1489,29 @@ module Seq =
     let toList s = s
     let ofArray arr = __CoreList.ofArray arr
     let toArray s = __CoreList.toArray s
-    let take n s = __CoreList.take n s
-    let skip n s = __CoreList.skip n s
+    let take n s =
+        let rec go left acc rest =
+            if left <= 0 then __CoreList.rev acc
+            else
+                match rest with
+                | [] ->
+                    let head = "The input sequence has an insufficient number of elements.: tried to take "
+                    let head = __mimoid_str_concat head (__elements left)
+                    let found = __mimoid_str_concat " past the end of the seq. Use Seq.truncate to get " (__mimoid_int_to_str n)
+                    __invalidOperation (__mimoid_str_concat head (__mimoid_str_concat found " or less elements"))
+                | x :: tl -> go (left - 1) (x :: acc) tl
+        go n [] s
+    let skip n s =
+        let rec go left rest =
+            if left <= 0 then rest
+            else
+                match rest with
+                | [] ->
+                    let head = "tried to skip The input sequence has an insufficient number of elements. "
+                    let past = __mimoid_str_concat (__mimoid_int_to_str left) " past the end of the seq"
+                    __invalidOperation (__mimoid_str_concat head past)
+                | _ :: tl -> go (left - 1) tl
+        go n s
     let truncate n s = __CoreList.truncate n s
     let indexed s = __CoreList.indexed s
     let zip a b = __CoreList.zip a b
@@ -1469,8 +1522,8 @@ module Seq =
     let sortWith cmp s = __CoreList.sortWith cmp s
     let sum s = __CoreList.sum s
     let sumBy proj s = __CoreList.sumBy proj s
-    let min s = __CoreList.min s
-    let max s = __CoreList.max s
+    let min s = __CoreList.min (__filled s)
+    let max s = __CoreList.max (__filled s)
     let item i s = __CoreList.__sequenceItem i s
     let tryItem i s = __CoreList.tryItem i s
     let delay f = f ()
@@ -1673,7 +1726,7 @@ module Map =
     let find cmp key m =
         match tryFind cmp key m with
         | Some v -> v
-        | None -> __mimoid_throw "Map.find: key not found"
+        | None -> __keyNotFound "The given key was not present in the dictionary."
     let containsKey cmp key m =
         match tryFind cmp key m with
         | Some _ -> true
@@ -1754,11 +1807,11 @@ module Set =
     let forall pred s = __CoreList.forall pred s
     let minElement s =
         match s with
-        | [] -> __mimoid_throw "Set.minElement: empty set"
+        | [] -> __argument "s" "Set contains no elements."
         | x :: _ -> x
     let maxElement s =
         match __CoreList.rev s with
-        | [] -> __mimoid_throw "Set.maxElement: empty set"
+        | [] -> __argument "s" "Set contains no elements."
         | x :: _ -> x
     let toList s = s
     let ofList cmp xs = __CoreList.fold (fun acc x -> add cmp x acc) [] xs
@@ -1800,6 +1853,10 @@ module Builders =
                 if guard () then go (__CoreList.append acc (body ()))
                 else acc
             go []
+        member _.TryFinally(body, last) =
+            try body () finally last ()
+        member _.TryWith(body, handler) =
+            try body () with e -> handler e
         member _.Run(xs) = xs
 
     type AsyncBuilder() =

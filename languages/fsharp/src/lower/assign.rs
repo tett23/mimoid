@@ -288,7 +288,8 @@ impl LowerCtx {
                 field
             }
         });
-        let body = case_expr(var(&this), vec![read], None);
+        let part = self.part_of_class(info, &this);
+        let body = case_expr(part, vec![read], None);
         let get = simple_fn(get, true, vec![this], body);
         self.funcs.borrow_mut().push(get);
         if let Some((set, ..)) = info.methods.get(&setter_name(name))
@@ -296,7 +297,8 @@ impl LowerCtx {
         {
             let [this, value] = ["_this", "_value"].map(|n| self.fresh.fresh(n));
             let write = self.in_slot(&slot, |cell| prim(PrimOp::RefSet, vec![cell, var(&value)]));
-            let body = case_expr(var(&this), vec![write], None);
+            let part = self.part_of_class(info, &this);
+            let body = case_expr(part, vec![write], None);
             let set = simple_fn(set, true, vec![this, value], body);
             self.funcs.borrow_mut().push(set);
         }
@@ -342,9 +344,9 @@ impl LowerCtx {
         Ok(Some(make_con(tag, name, values)))
     }
 
-    /// The method `name` of the type of `receiver`, when the type is known and has it.
+    /// The method `name` of the type of `receiver` or of its bases, when the type is known.
     fn method_of(&self, receiver: &TypedExpr, name: &str) -> Option<(String, usize)> {
-        let info = self.lookup_type_info(receiver.type_name.as_deref()?)?;
+        let info = self.owner_of(receiver.type_name.as_deref()?, name)?;
         let (sym, arity, _, is_static) = info.methods.get(name)?;
         (!is_static).then(|| (sym.clone(), *arity))
     }

@@ -10,6 +10,7 @@ module Operators =
     val invalidOp : string -> 'a
     val failwith : string -> 'a
     val raise : exn -> 'a
+    val using : 'a -> ('a -> 'b) -> 'b
 
 module __Ref =
     val ref : 'a -> 'a ref
@@ -31,6 +32,8 @@ module Primitives =
     val __mimoid_str_len : string -> int
     val __mimoid_str_sub : string -> int -> int -> string
     val __mimoid_throw : 'a -> 'b
+    val __mimoid_exn : string -> string -> exn
+    val __mimoid_dispose : 'a -> unit
     val __mimoid_ref_new : 'a -> 'a ref
     val __mimoid_ref_get : 'a ref -> 'a
     val __mimoid_ref_set : 'a ref -> 'a -> unit

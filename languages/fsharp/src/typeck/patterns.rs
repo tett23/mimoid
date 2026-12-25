@@ -6,14 +6,29 @@ use super::{
     RESULT, SEQ, STRING, Scheme, UNIT, VALUE_OPTION, of, tuple,
 };
 use crate::lower::{
-    find_first_token_kind, is_array_form, is_list_form, is_unit_form, only_child_rule,
-    operator_name, type_key,
+    exception_type, find_first_token_kind, is_array_form, is_list_form, is_unit_form,
+    only_child_rule, operator_name, type_key,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{LiteralValue, ModulePath};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
 use std::collections::BTreeMap;
+
+/// The type of the pattern `n` when the whole of it is `:? T`.
+fn whole_type_test(n: &CstNode) -> Option<&CstNode> {
+    [
+        "PatternAnd",
+        "PatternTuple",
+        "PatternTyped",
+        "PatternCons",
+        "PatternApp",
+        "AtomicPattern",
+        "AppType",
+    ]
+    .iter()
+    .try_fold(n, |n, k| only_child_rule(n, k))
+}
 
 pub(super) fn split_path(text: &str) -> Vec<String> {
     text.split('.').map(|p| p.trim().to_owned()).collect()
@@ -117,6 +132,7 @@ impl Infer<'_> {
                 Ty::apps(Ty::con(con), (0..n).map(|_| self.s.fresh()).collect())
             }
             Some((con, n)) if args.len() == n => Ty::apps(Ty::con(con), args),
+            _ if exception_type(parts).is_some() => Ty::con(EXN),
             _ => self.undetermined(node, format!("the type `{}`", parts.join("."))),
         }
     }
@@ -235,11 +251,15 @@ impl Infer<'_> {
                 }
             }
             "Pattern" => {
-                if let Some(p) = n.child_rule("PatternOr") {
+                let left = n.child_rule("PatternOr");
+                if let Some(p) = left {
                     self.pattern(p, t);
                 }
                 if let Some(p) = n.child_rule("Pattern") {
-                    self.pattern(p, t);
+                    // The value that passes the test `:? T` is a `T`.
+                    let tested = left.and_then(whole_type_test).map(|t| self.annotation(t));
+                    let tested = tested.filter(|t| *t != Ty::Undetermined);
+                    self.pattern(p, tested.as_ref().unwrap_or(t));
                 }
             }
             "PatternOr" => self.alternatives(n, t),
@@ -533,7 +553,9 @@ impl Infer<'_> {
 
     /// The type of the constructor `path`: a function of its fields, or its value.
     pub(super) fn constructor(&mut self, path: &[String]) -> Option<Ty> {
-        let (sym, ..) = self.names.resolve_pattern_ctor(path)?;
+        let Some((sym, ..)) = self.names.resolve_pattern_ctor(path) else {
+            return (path == ["Failure"]).then(|| Ty::arrow(Ty::con(STRING), Ty::con(EXN)));
+        };
         if let Some(scheme) = self.value(&sym).cloned() {
             return Some(scheme.instantiate(&mut self.s));
         }

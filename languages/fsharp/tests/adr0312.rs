@@ -12,7 +12,7 @@ use mimoid_lang_common::harness::{
 };
 use std::path::Path;
 
-const ERRORS: &str = "module Errors\nlet message e = e\n";
+const ERRORS: &str = "module Errors\nlet message (e: exn) = e.Message\n";
 
 fn compile(main: &str) -> Result<Vec<FrontendCoreModule>, String> {
     let files = [
