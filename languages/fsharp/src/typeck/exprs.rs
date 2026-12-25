@@ -9,7 +9,7 @@ use super::{
     Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
 use crate::lower::{
-    atomic_base_ident, atomic_simple_path, dot_target_name, is_fn_binding, prefix_name,
+    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, is_fn_binding, prefix_name,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -1189,8 +1189,20 @@ impl Infer<'_> {
             let ty = new
                 .child_rule("AppType")
                 .map_or(Ty::Undetermined, |t| self.annotation(t));
-            if let Some(arg) = new.child_rule("Atomic") {
+            let Some(arg) = new.child_rule("Atomic") else {
+                return ty;
+            };
+            let Some(f) = class_path(new).and_then(|path| self.path_type(&path)) else {
                 self.expr(arg, Expected::Nothing);
+                return ty;
+            };
+            // The argument has the types of the parameters of the constructor.
+            let made = self.apply(new, &f, &[arg], Expected::Hint(&ty));
+            if ty == Ty::Undetermined {
+                return made;
+            }
+            if made != Ty::Undetermined {
+                self.same(new, &made, &ty);
             }
             return ty;
         }
