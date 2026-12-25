@@ -184,7 +184,7 @@ fn adr0264_i2_borrowed_arguments_are_released() {
         program
             .funcs
             .iter()
-            .any(|f| f.name == "ping__tramp_step__own"),
+            .any(|f| f.name == "ping__1tramp_step__own"),
         "{program}"
     );
     check("the same pair", same, &[(0, 3), (3, 3), (LONG, 3)]);

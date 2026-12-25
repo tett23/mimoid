@@ -255,7 +255,7 @@ fn adr0235_i1_join_points_use_constant_stack() {
 }
 
 /// `sum d k = if d == 0 then base else sum (d - 1) k + sum 0 k`, returning `ret`. With `direct`
-/// false, one operand goes through the closure `k` outside tail position, so no `__direct`
+/// false, one operand goes through the closure `k` outside tail position, so no `__1direct`
 /// version is made.
 fn sum_calls(ret: mimoid::ValType, base: E, direct: bool) -> FrontendFunc {
     let op = if ret == Float64 {
@@ -324,7 +324,7 @@ fn adr0235_i1_i2_i3_functions_without_a_direct_version() {
                 equal(ret, sum_of(var("d")), literal(ret, DEPTH + 1)),
             ),
         ]);
-        assert!(!has_func(&m, "sum__direct"));
+        assert!(!has_func(&m, "sum__1direct"));
         check(&m, "ok", DEPTH, 1);
     }
 }
@@ -334,7 +334,7 @@ fn is_zero_opaque() -> E {
     prim(PrimOp::Eq, vec![call("opaque", vec![var("d")]), int(0)])
 }
 
-/// Always throws. The other branch keeps the result type of `sum__cps` from being inferred.
+/// Always throws. The other branch keeps the result type of `sum__1cps` from being inferred.
 fn throw_or(value: E) -> E {
     if_(
         is_zero_opaque(),
@@ -356,7 +356,7 @@ fn caught(ret: mimoid::ValType) -> FrontendFunc {
     )
 }
 
-/// The bottom of the recursion throws. The exception leaves `f__cps` as a uniform zero, which
+/// The bottom of the recursion throws. The exception leaves `f__1cps` as a uniform zero, which
 /// must not be read as a boxed `Float64`.
 #[test]
 fn adr0235_i4_exceptions_leave_the_recursion() {
@@ -367,7 +367,7 @@ fn adr0235_i4_exceptions_leave_the_recursion() {
                     sum_calls(ret, throw_or(literal(ret, 1)), direct),
                     caught(ret),
                 ]);
-                assert_eq!(has_func(&m, "sum__direct"), direct);
+                assert_eq!(has_func(&m, "sum__1direct"), direct);
                 // The heap is not checked: a thrown exception can leave the continuation behind.
                 check_value(&m, "caught", depth, 42);
             }
@@ -375,7 +375,7 @@ fn adr0235_i4_exceptions_leave_the_recursion() {
     }
 }
 
-/// Without a branch that returns a value, the result type of `sum__cps` is inferred from the
+/// Without a branch that returns a value, the result type of `sum__1cps` is inferred from the
 /// zero that stands in for the exception.
 #[test]
 fn adr0235_i1_i4_recursion_that_always_throws() {
@@ -395,7 +395,7 @@ fn has_func(m: &FrontendCoreModule, name: &str) -> bool {
     counted_ssa(m, true).funcs.iter().any(|f| f.name == name)
 }
 
-/// Shallow recursion stays on raw values: only the result of `f__cps` is converted.
+/// Shallow recursion stays on raw values: only the result of `f__1cps` is converted.
 #[test]
 fn adr0235_i5_direct_recursion_does_not_box() {
     for ret in [Scalar, Float64] {
@@ -403,7 +403,7 @@ fn adr0235_i5_direct_recursion_does_not_box() {
             let entry = scalar_func("ok", "d", equal(ret, sum_of(var("d")), literal(ret, 4)));
             let m = module(vec![sum_calls(ret, literal(ret, 1), true), entry]);
             let ssa = counted_ssa(&m, optimize);
-            let direct = ssa_func(&ssa, "sum__direct");
+            let direct = ssa_func(&ssa, "sum__1direct");
             let boxes = insts(direct)
                 .filter(|i| matches!(i, SsaInst::BoxInt { .. } | SsaInst::BoxF64 { .. }))
                 .count();

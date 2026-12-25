@@ -124,3 +124,22 @@ main = do
     assert_eq!(count("Main__cabs__1ffi"), 1);
     assert_eq!(count("Main__0cabs_u_uffi"), 1);
 }
+
+/// The core names its own functions `f__1cps`, so a user function `cps` must stay an ordinary one.
+#[test]
+fn adr0281_i1_a_function_named_cps() {
+    let src = r#"module Main where
+cps :: ([Int] -> Int) -> [Int] -> Int
+cps k [] = k []
+cps k (x : r) = cps (\a -> k (x : a)) r
+hand :: ([Int] -> Int) -> [Int] -> Int
+hand k xs = k (map (+ 1) xs)
+loop :: Int -> [([Int] -> Int) -> [Int] -> Int] -> Int -> Int
+loop 0 _ acc = acc
+loop n fs acc = acc `seq` loop (n - 1) fs (acc + (fs !! (n `mod` 2)) length [n, 2, 3])
+main :: IO ()
+main = print (loop 1000 [cps, hand] 0)
+"#;
+    let mods = compile(&[("Main.hs", src)]);
+    assert_e2e_wasm_and_native(&mods, "3000\n");
+}

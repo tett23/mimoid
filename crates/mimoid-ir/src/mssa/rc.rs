@@ -58,7 +58,7 @@ pub(super) fn compute_reused_in_block(func: &SsaFunc) -> Vec<BTreeSet<VReg>> {
 /// and `TailApplyClosure` with RC-managed inputs, into non-tail calls + `Return` so
 /// the caller can drop the owned values after the call completes.
 pub(super) fn is_trampoline_candidate_func(func: &SsaFunc, cycles: &ClosureCycles) -> bool {
-    func.name.ends_with("__cps")
+    func.name.ends_with("__1cps")
         || func.name.starts_with("__tramp_k_")
         || cycles.contains(&func.name)
 }
