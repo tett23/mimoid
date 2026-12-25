@@ -10,15 +10,13 @@ fn compile(source: &str) -> Vec<FrontendCoreModule> {
     compile_program(&FRONTEND, &[(Path::new("Main.scala"), source)]).expect("compile Scala")
 }
 
-/// `case e: NegativeArraySizeException` matched every exception. It is an error until ADR 0305
-/// tests the class (ADR 0307), so `size` catches `Throwable`.
 #[test]
 fn adr0258_i5_negative_and_huge_lengths() {
     let caught = compile(
         r#"object Main:
   def size(n: Int): Int =
     try new Array[Int](n).length
-    catch case e: Throwable => -100
+    catch case e: NegativeArraySizeException => -100
 
   def message(n: Int): String =
     try

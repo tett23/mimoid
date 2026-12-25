@@ -1371,8 +1371,7 @@ fn values_of_a_known_type_are_joined_compared_and_printed_by_it() {
     );
 }
 
-/// The expected output is that of Scala 3.5.0. A pattern with a type, which matched every value,
-/// is an error until ADR 0305 (ADR 0307).
+/// The expected output is that of Scala 3.5.0.
 #[test]
 fn a_field_of_a_class_is_read_through_any_expression() {
     assert_program_prints(
@@ -1407,12 +1406,13 @@ object Main {
     val (p, q) = (new Ap(19), 1); println("tuple " + p.n)
     lazy val z = new Ap(20); println("lazy " + z.n)
     var w = new Ap(21); w = new Ap(22); println("var " + w.n)
+    val e: Any = new Ap(23); e match { case y: Ap => println("typed " + y.n); case _ => () }
     val b = { val i = 24; new Ap(i) }; println("block " + b.n)
   }
 }
 "#,
         )],
-        "top 1\ntv 2\nO.g 11\nO.gt 12\nbox 3\ncb 4\ntrait 5\ngeneric 6\npick 13\ninfer 15\nif 7\nmatch 9\nlambda 16\nlamres 17\nsome 18\ntuple 19\nlazy 20\nvar 22\nblock 24\n",
+        "top 1\ntv 2\nO.g 11\nO.gt 12\nbox 3\ncb 4\ntrait 5\ngeneric 6\npick 13\ninfer 15\nif 7\nmatch 9\nlambda 16\nlamres 17\nsome 18\ntuple 19\nlazy 20\nvar 22\ntyped 23\nblock 24\n",
     );
 }
 
