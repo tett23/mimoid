@@ -3,6 +3,7 @@ use mimoid_idris2::lower::{FRONTEND, collect_interface, compile_source, parse};
 use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 use mimoid_lang_common::names::NameEnv;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Compile `(file name, source)` inputs as one program; the first is the entry.
@@ -1303,57 +1304,104 @@ fromJust (Just x) ItIsJust = x
     compile_one("Main.idr", src, false).expect("GADT index refinement in case branch");
 }
 
+/// The directory with `prelude` and `base` of the standard library of Idris 2, which
+/// `sh scripts/fetch-lang-libs.sh idris2-std` writes. CI fails without it (ADR 0323).
+fn idris2_std_dir() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("IDRIS2_LIBS_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join(".std-libs"),
+        std::path::PathBuf::from,
+    );
+    if dir.join("prelude").is_dir() && dir.join("base").is_dir() {
+        return Some(dir);
+    }
+    let missing = format!(
+        "no standard library of Idris 2 in {}: run `sh scripts/fetch-lang-libs.sh idris2-std`",
+        dir.display()
+    );
+    assert!(std::env::var_os("CI").is_none(), "{missing}");
+    eprintln!("skipping: {missing}");
+    None
+}
+
+/// The files whose forms have no lowering yet are those of the roster, no more and no less, and
+/// each of them fails for such a form alone (ADR 0323 I6). When the roster is empty, all the 150
+/// files compile again as ADR 0116 requires.
 #[test]
 fn adr0116_i6_a2_idris2_stdlib_150_files_compile() {
-    let idris2_libs = std::env::var_os("IDRIS2_LIBS_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(
-                "/Users/tett23/repositories/src/github.com/idris-lang/Idris2/libs",
-            )
-        });
-    if !idris2_libs.join("prelude").exists() || !idris2_libs.join("base").exists() {
-        eprintln!(
-            "skipping adr0116_i6_a2_idris2_stdlib_150_files_compile: missing Idris2 stdlib dir {} (set IDRIS2_LIBS_DIR)",
-            idris2_libs.display()
-        );
+    const ROSTER: &str = include_str!("unsupported-std-files.txt");
+    /// The errors for a form that has no lowering (ADR 0307, 0323).
+    const FORMS: [&str; 6] = [
+        ": unsupported expression `",
+        ": unsupported pattern `",
+        ": unsupported operator `",
+        ": unsupported literal `",
+        ": cannot determine the value of `_`",
+        ": cannot determine the value of `%search`",
+    ];
+    let Some(root) = idris2_std_dir() else {
         return;
-    }
+    };
     let mut files = Vec::new();
-    for sub in ["prelude", "base"] {
-        let root = idris2_libs.join(sub);
-        let mut stack = vec![root];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("read_dir") {
-                let path = entry.expect("dir entry").path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("idr") {
-                    files.push(path);
-                }
+    let mut stack = vec![root.join("prelude"), root.join("base")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read_dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "idr") {
+                files.push(path);
             }
         }
     }
     files.sort();
     assert_eq!(files.len(), 150, "expected 150 Idris2 stdlib files");
-    let mut failures = Vec::new();
-    for path in &files {
-        let src = std::fs::read_to_string(path).expect("read idr");
-        let name = path.to_string_lossy();
-        if let Err(err) = compile_one(&name, &src, false) {
-            failures.push(format!("{}: {}", path.display(), err));
-        }
-    }
-    // All of them compiled while a form without a lowering silently became `()` (`with`,
-    // `(x ** y)`, `!e` and others). ADR 0307 makes those forms errors in every module.
-    let (unsupported, other): (Vec<String>, Vec<String>) = failures.into_iter().partition(|e| {
-        e.contains(": unsupported expression `") || e.contains(": unsupported pattern `")
+    let compile = |path: &std::path::PathBuf| {
+        // Git on Windows may write CRLF.
+        let src = std::fs::read_to_string(path)
+            .expect("read idr")
+            .replace("\r\n", "\n");
+        let name = path
+            .strip_prefix(&root)
+            .expect("inside the library")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let error = compile_one(&name, &src, false).err()?;
+        Some((name, error))
+    };
+    // In a debug build, one thread needs two minutes for all the files.
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let failures: Vec<(String, String)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|first| {
+                let files = files.iter().skip(first).step_by(threads);
+                scope.spawn(|| files.filter_map(&compile).collect::<Vec<_>>())
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("compile a part of the library"))
+            .collect()
     });
-    assert!(other.is_empty(), "{}", other.join("\n"));
+    let other: Vec<String> = failures
+        .iter()
+        .filter(|(_, error)| !FORMS.iter().any(|form| error.contains(form)))
+        .map(|(name, error)| format!("{name}: {error}"))
+        .collect();
+    let failed: BTreeSet<String> = failures.into_iter().map(|(name, _)| name).collect();
     assert!(
-        unsupported.len() <= 66,
-        "{} files have a form without a lowering:\n{}",
-        unsupported.len(),
-        unsupported.join("\n")
+        other.is_empty(),
+        "errors that are not a form without a lowering:\n{}",
+        other.join("\n")
+    );
+    let roster: BTreeSet<String> = ROSTER.lines().map(str::to_string).collect();
+    let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+        a.difference(b).cloned().collect::<Vec<_>>().join("\n")
+    };
+    assert!(
+        failed == roster,
+        "files that fail but are not in tests/unsupported-std-files.txt:\n{}\n\
+         files that compile, to remove from tests/unsupported-std-files.txt:\n{}",
+        list(&failed, &roster),
+        list(&roster, &failed)
     );
 }

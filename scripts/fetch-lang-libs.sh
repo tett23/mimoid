@@ -11,6 +11,10 @@ OCAML_REV="c7b6787eb4c2b4a89e2c190e7ffdfa25082d1a6d"
 EMET_REPO="tett23/emet"
 EMET_REV="8df6521ce41642405f58c0b283e2ea4774ae4651"
 
+# Only the tests read the library of Idris 2 (ADR 0323), so a build does not fetch it.
+IDRIS2_REPO="idris-lang/Idris2"
+IDRIS2_REV="cecc1d5d9dfda1c976385da7a61c38da631f7b18"
+
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
@@ -312,6 +316,32 @@ fetch_emet() {
   echo "Fetched emet stdlib ($EMET_REV) into $lib_dir"
 }
 
+fetch_idris2_std() {
+  lib_dir="$repo_root/languages/idris2/.std-libs"
+  stamp="$lib_dir/.fetched-rev"
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$IDRIS2_REV" ] && [ -d "$lib_dir/prelude" ] && [ -d "$lib_dir/base" ]; then
+    echo "idris2 stdlib $IDRIS2_REV already present at $lib_dir"
+    return 0
+  fi
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/fetch-idris2-lib.XXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work/src"
+
+  fetch_commit_tree "$IDRIS2_REPO" "$IDRIS2_REV" "$work/src" LICENSE libs/prelude libs/base
+
+  rm -rf "$lib_dir"
+  mkdir -p "$lib_dir"
+  cp "$work/src/LICENSE" "$lib_dir/LICENSE"
+  cp -R "$work/src/libs/prelude" "$lib_dir/prelude"
+  cp -R "$work/src/libs/base" "$lib_dir/base"
+  printf '%s\n' "$IDRIS2_REV" > "$stamp"
+
+  rm -rf "$work"
+  trap - EXIT
+  echo "Fetched idris2 stdlib ($IDRIS2_REV) into $lib_dir"
+}
+
 targets="koka ocaml emet"
 if [ "$#" -gt 0 ]; then
   targets="$*"
@@ -322,6 +352,7 @@ for target in $targets; do
     koka) fetch_koka ;;
     ocaml) fetch_ocaml ;;
     emet) fetch_emet ;;
+    idris2-std) fetch_idris2_std ;;
     common|haskell|scala3|fsharp|idris2) ;;
     *)
       echo "error: unknown language target '$target'" >&2

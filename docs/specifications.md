@@ -2110,6 +2110,9 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 文面は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` ``、`` unsupported operator `<演算子>` ``、`` unsupported pattern `<規則の名前>` `` である。
 今は下ろせない主な形は、`[| … |]`、`!e`、範囲 `[a .. b]`、内包表記 `[e | …]`、`[> …]`、依存の組 `(a ** b)` の値、穴 `?h`、`%search`、引用、`f x | e`、本体の `with`、値としての `_` である。
 型だけを書く式は、実行時の値を持たないので、`()` と同じ値にする。
+この形を使うため、標準ライブラリ（`cecc1d5d` の `libs/prelude` と `libs/base`）の 150 ファイルのうち 66 はコンパイルできない。
+その名簿は `languages/idris2/tests/unsupported-std-files.txt` にあり、コンパイルできないファイルの集まりが名簿と等しいことと、失敗の文面が下ろしかたの無い形の誤りだけであることを、試験が確かめる（[ADR 0323](adr/0323-lower-remaining-idris-forms.md)）。
+試験は、`sh scripts/fetch-lang-libs.sh idris2-std` が `languages/idris2/.std-libs` に取得したソースを読み、CI では、ソースが無ければ不合格になる。
 実装の無い標準の名前（`reverse`、`sum`、`either`、`prim__` で始まる名前、`Text.Parser` の `Grammar` のほかの `<|>` など）は、コンパイルを通し、呼んだ所で `` <モジュール>: <行>:<列>: unresolved name `<名前>` `` を標準出力に出して失敗 `14` で止まる。
 関数の値として渡すだけなら止まらない。
 標準ライブラリの名前空間のモジュールの中では、解決できない名前を全て同じ扱いにする。
