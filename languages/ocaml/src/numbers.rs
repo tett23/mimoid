@@ -4,9 +4,7 @@
 
 use crate::externs::raise_predef;
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, PrimOp};
-use mimoid_lang_common::ir::{
-    CtorRegistry, Fresh, if_else, int, let_in, make_module, p1, p2, var,
-};
+use mimoid_lang_common::ir::{CtorRegistry, Fresh, if_else, int, let_in, make_module, p1, p2, var};
 use mimoid_lang_common::read_number;
 use mimoid_lang_common::width::wrap;
 
@@ -27,12 +25,7 @@ pub(crate) fn unsigned_int(x: FrontendExpr) -> FrontendExpr {
 }
 
 /// `x / y` or `x mod y`, or `Division_by_zero`. `x` is computed before `y`.
-pub(crate) fn divide(
-    f: &mut Fresh,
-    op: PrimOp,
-    x: FrontendExpr,
-    y: FrontendExpr,
-) -> FrontendExpr {
+pub(crate) fn divide(f: &mut Fresh, op: PrimOp, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     if matches!(y, FrontendExpr::IntLit(n) if n != 0) {
         return p2(op, x, y);
     }
@@ -90,7 +83,11 @@ pub(crate) fn literal(raw: &str) -> Result<i64, String> {
         Some('l') => (32, "int32"),
         Some('L') => (64, "int64"),
         Some('n') => (64, "nativeint"),
-        Some(c) => return Err(format!("unknown modifier `{c}` of the literal `{magnitude}`")),
+        Some(c) => {
+            return Err(format!(
+                "unknown modifier `{c}` of the literal `{magnitude}`"
+            ));
+        }
     };
     let digits = &text[..text.len() - usize::from(suffix.is_some())];
     let (radix, digits) = match digits.get(..2).map(str::to_ascii_lowercase).as_deref() {

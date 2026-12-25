@@ -12,11 +12,11 @@ use crate::compare;
 use crate::numbers::{READ_DECIMAL, divide, operation, unsigned_int, wrap_int};
 use crate::stdlib::PRINTF;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
-use mimoid_lang_common::width;
 use mimoid_lang_common::ir::{
     Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
     make_con, prim, rt_putstr, str_lit, throw_expr, unit, var, while_loop,
 };
+use mimoid_lang_common::width;
 
 /// Builds the body of an `external` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
