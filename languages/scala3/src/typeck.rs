@@ -1,6 +1,9 @@
 //! Bidirectional type parsing, unification, `given`/`using`/`implicit` search,
 //! `extension`/`implicit class` resolution, placeholder `_`, and SAM conversion (ADR 0071).
 
+pub(crate) mod decls;
+pub(crate) mod infer;
+
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Quantity, Subst, Ty, unify};

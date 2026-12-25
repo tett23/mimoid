@@ -40,6 +40,23 @@ fn adr0305_i1_the_library_orders_strings() {
     );
 }
 
+#[test]
+fn adr0305_i1_values_keep_their_type_through_generic_positions() {
+    check(
+        include_str!("adr0305/inferred.scala"),
+        include_str!("adr0305/inferred.out"),
+    );
+}
+
+/// The types of the branches and of the elements differ, and functions need each other's result.
+#[test]
+fn adr0305_i6_a_failed_unification_does_not_reject_the_program() {
+    check(
+        include_str!("adr0305/unified.scala"),
+        include_str!("adr0305/unified.out"),
+    );
+}
+
 /// The expected lines are the output of Scala 3.5.0 on Java 21.
 #[test]
 fn adr0305_i2_doubles_print_as_in_scala() {

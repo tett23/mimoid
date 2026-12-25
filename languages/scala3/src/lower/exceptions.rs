@@ -6,6 +6,7 @@ use crate::classes::{
     parent_constr_apps, vt_call, vt_call_or, vt_key_method,
 };
 use crate::runtime::is_null;
+use crate::typeck::infer::{ALWAYS, NOT_NULL};
 use crate::typeck::parse_type_text;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::Pat;
@@ -15,6 +16,7 @@ use mimoid_lang_common::ir::{
 };
 use mimoid_lang_common::names::{NameKind, derived_symbol, qualified_symbol, symbol_name};
 use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The method of the standard exceptions that gives their message.
@@ -85,9 +87,16 @@ impl LowerCtx {
         p1: &CstNode,
         ty: &CstNode,
     ) -> Result<Option<Pat>, String> {
-        let Some(class) = self.pattern_class(ty) else {
-            return Ok(None);
+        let class = self.pattern_class(ty);
+        let test = match self.type_at(ty) {
+            Some(Ty::Con(test)) if [ALWAYS, NOT_NULL].contains(&test.as_str()) => {
+                Some(test.clone())
+            }
+            _ => None,
         };
+        if class.is_none() && test.is_none() {
+            return Ok(None);
+        }
         let inner = if let Some(v) = p1.child_rule("PatVar") {
             match v.collect_text().trim() {
                 "_" => Pat::Wild, // default: `_`
@@ -99,7 +108,12 @@ impl LowerCtx {
             return Ok(None);
         };
         let value = self.fresh.fresh("_tv");
-        let test = self.instance_test(&value, &class);
+        let test = match class {
+            Some(class) => self.instance_test(&value, &class),
+            None if test.as_deref() == Some(ALWAYS) => return Ok(Some(inner)),
+            // The type of the value is the one of the pattern, which `null` does not match.
+            None => if_else(is_null(&value), bool_lit(false), bool_lit(true)), // default: `null`
+        };
         let name = self.fresh.fresh("_is");
         self.funcs.push(simple_fn(&name, false, vec![value], test));
         Ok(Some(Pat::Test(name, Box::new(inner))))
