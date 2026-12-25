@@ -6405,7 +6405,7 @@ pub fn infer_module(
         module_sym: m.sym.clone(),
         extensions: m.extensions.clone(),
         class_instances,
-        defaults: vec![tcon("Prelude.Integer"), tcon("Prelude.Double")],
+        defaults: standard_defaults(),
         ..ModuleEnv::default()
     };
     let mut inf = Infer::new(prog, env);
@@ -6607,6 +6607,11 @@ fn same_method_type(params: u32, a: &Ty, b: &Ty) -> bool {
         match_head(a, b, &mut sub)
     };
     renames(a, b) && renames(b, a)
+}
+
+/// The types of a module without a `default` declaration.
+fn standard_defaults() -> Vec<Ty> {
+    vec![tcon("Prelude.Integer"), tcon("Prelude.Double")]
 }
 
 /// Where an instance is and what holds there, for the defaults of its methods.
@@ -8816,14 +8821,24 @@ impl<'p> Infer<'p> {
             self.instance_signature(mn, te, &scheme, inst.ngen, &mut vars)?;
         }
         let vars: Vec<(String, Ty)> = vars.into_iter().collect();
-        self.check_sig_scoped(
+        // The `default` of the module does not apply to a derived method.
+        let class = ib.child_rule("QConId").map(text);
+        let is_derived = ib.child_rule(STANDALONE).is_some()
+            || class.is_some_and(|c| c.starts_with(crate::derive::P));
+        let own_defaults =
+            is_derived.then(|| std::mem::replace(&mut self.defaults, standard_defaults()));
+        let checked = self.check_sig_scoped(
             &what,
             &scheme,
             &all_params,
             &vars,
             Some((&own, &own_dict)),
             &|st, t| st.clauses(cl, t),
-        )
+        );
+        if let Some(defaults) = own_defaults {
+            self.defaults = defaults;
+        }
+        checked
     }
 
     /// What the lowering needs about the bodies that were inferred.
