@@ -101,10 +101,14 @@ module Data.ByteString
   , copy
   , readFile
   , writeFile
+  , appendFile
   , getContents
   , hGetContents
   , hGetSome
   , hPut
+  , hPutStr
+  , putStr
+  , interact
 #ifdef MIMOID_FFI
   , packCString
   , packCStringLen
@@ -118,6 +122,7 @@ import Prelude hiding
   , dropWhile, span, break, filter, all, concatMap, scanl, scanl1, scanr, scanr1, readFile
   , replicate, zip, zipWith, unzip, notElem, elem, foldl, foldl', foldl1, foldr, foldr1
   , length, null, maximum, minimum, writeFile
+  , appendFile, getContents, interact, putStr
   )
 import qualified Prelude as P
 #ifdef MIMOID_FFI
@@ -128,7 +133,7 @@ import Data.ByteString.Internal
 import Data.ByteString.Lazy.Internal (fromStrict, toStrict)
 import qualified Data.List as List
 import Data.Word (Word8)
-import GHC.Internal.Handle (Handle, handleNumber, stdin)
+import GHC.Internal.Handle (Handle, handleNumber, stdin, stdout)
 import GHC.Internal.IO (IOMode (..), Prim'Bytes, ensureNotLazy, hGetBytes, hPutBytes, readBytes, withBinaryFile)
 import GHC.Internal.IOError (handleError)
 
@@ -568,6 +573,9 @@ whole b = let d = prim'unsafeCoerce b in BytesSlice d 0 (prim'bytesLen d)
 writeFile :: FilePath -> ByteString -> IO ()
 writeFile path bs = withBinaryFile path WriteMode (\h -> hPut h bs)
 
+appendFile :: FilePath -> ByteString -> IO ()
+appendFile path bs = withBinaryFile path AppendMode (\h -> hPut h bs)
+
 -- The rest of the input. The handle is closed.
 hGetContents :: Handle -> IO ByteString
 hGetContents h = fmap whole (hGetBytes "hGetContents" h)
@@ -594,3 +602,12 @@ hPut h bs@(BytesSlice b o len)
   | len == 0 = return ()
   | o /= 0 = hPut h (copy bs)
   | otherwise = hPutBytes "hPut" h (prim'unsafeCoerce b) len
+
+hPutStr :: Handle -> ByteString -> IO ()
+hPutStr = hPut
+
+putStr :: ByteString -> IO ()
+putStr = hPut stdout
+
+interact :: (ByteString -> ByteString) -> IO ()
+interact f = getContents >>= putStr . f

@@ -8,12 +8,16 @@ module Data.Text.IO
   , writeFile
   , appendFile
   , hGetContents
+  , getContents
+  , interact
+  , hGetLine
+  , getLine
   ) where
 
-import Prelude (FilePath, IO, fmap)
+import Prelude (FilePath, IO, fmap, (.), (>>=))
 import Data.Text (Text)
 import qualified Data.Text as T
-import System.IO (Handle)
+import System.IO (Handle, stdin)
 import qualified System.IO as IO
 
 putStr :: Text -> IO ()
@@ -39,3 +43,15 @@ appendFile path t = IO.appendFile path (T.unpack t)
 
 hGetContents :: Handle -> IO Text
 hGetContents h = fmap T.pack (IO.hGetContents' h)
+
+getContents :: IO Text
+getContents = hGetContents stdin
+
+interact :: (Text -> Text) -> IO ()
+interact f = getContents >>= putStr . f
+
+hGetLine :: Handle -> IO Text
+hGetLine h = fmap T.pack (IO.hGetLine h)
+
+getLine :: IO Text
+getLine = hGetLine stdin
