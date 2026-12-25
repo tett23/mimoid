@@ -618,6 +618,19 @@ module __CoreList =
         | [] -> acc
         | x :: rest -> fold f (f acc x) rest
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
+    /// The reverse of `before`, and then `after`.
+    let __onto before after = fold (fun acc x -> x :: acc) after before
+    /// `first`, the texts of the first `count` items with `; ` between them, and `]`. `last` takes
+    /// the place of the other items. Only the lowering calls it.
+    let __show show first last count xs =
+        let rec go acc separator left rest =
+            match rest with
+            | [] -> __mimoid_str_concat acc "]"
+            | x :: tl ->
+                let head = __mimoid_str_concat acc separator
+                if left = 0 then __mimoid_str_concat head last
+                else go (__mimoid_str_concat head (show x)) "; " (left - 1) tl
+        go first "" count xs
     /// `[first .. step .. last]`. Only the lowering calls it.
     let __range first step last =
         if step = 0 then __mimoid_throw "The step of a range cannot be zero. (Parameter 'step')"
@@ -1353,47 +1366,47 @@ module String =
         __CoreList.fold (fun acc c -> __mimoid_str_concat acc (__mimoid_char_to_str (__mimoid_char_to_int c))) "" chars
 
 module Map =
+    // The pairs of a key and a value in the order of the keys, each key once. The lowering gives
+    // the functions that compare keys the first argument `cmp`, which is `compare` for the type
+    // of the keys.
     let empty = []
     let isEmpty m = __CoreList.isEmpty m
-    let rec tryFind key m =
+    let rec tryFind cmp key m =
         match m with
         | [] -> None
-        | (k, v) :: tl -> if k = key then Some v else tryFind key tl
-    let rec __tryFindStr key m =
-        match m with
-        | [] -> None
-        | (k, v) :: tl -> if __mimoid_str_eq k key then Some v else __tryFindStr key tl
-    let find key m =
-        match tryFind key m with
+        | (k, v) :: tl ->
+            let c = cmp key k
+            if c = 0 then Some v else if c < 0 then None else tryFind cmp key tl
+    let find cmp key m =
+        match tryFind cmp key m with
         | Some v -> v
         | None -> __mimoid_throw "Map.find: key not found"
-    let __findStr key m =
-        match __tryFindStr key m with
-        | Some v -> v
-        | None -> __mimoid_throw "Map.find: key not found"
-    let containsKey key m =
-        match tryFind key m with
+    let containsKey cmp key m =
+        match tryFind cmp key m with
         | Some _ -> true
         | None -> false
-    let __containsKeyStr key m =
-        match __tryFindStr key m with
-        | Some _ -> true
-        | None -> false
-    let rec remove key m =
-        match m with
-        | [] -> []
-        | (k, v) :: tl -> if k = key then tl else (k, v) :: remove key tl
-    let rec __removeStr key m =
-        match m with
-        | [] -> []
-        | (k, v) :: tl -> if __mimoid_str_eq k key then tl else (k, v) :: __removeStr key tl
-    let add key value m = (key, value) :: remove key m
-    let __addStr key value m = (key, value) :: __removeStr key m
-    let change key f m =
-        let cur = tryFind key m
+    let remove cmp key m =
+        let rec go before rest =
+            match rest with
+            | [] -> m
+            | (k, v) :: tl ->
+                if cmp key k = 0 then __CoreList.__onto before tl else go ((k, v) :: before) tl
+        go [] m
+    let add cmp key value m =
+        let rec go before rest =
+            match rest with
+            | [] -> __CoreList.__onto before [(key, value)]
+            | (k, v) :: tl ->
+                let c = cmp key k
+                if c > 0 then go ((k, v) :: before) tl
+                else if c = 0 then __CoreList.__onto before ((key, value) :: tl)
+                else __CoreList.__onto before ((key, value) :: rest)
+        go [] m
+    let change cmp key f m =
+        let cur = tryFind cmp key m
         match f cur with
-        | Some v -> add key v m
-        | None -> remove key m
+        | Some v -> add cmp key v m
+        | None -> remove cmp key m
     let count m = __CoreList.length m
     let map f m = __CoreList.map (fun (k, v) -> (k, f k v)) m
     let filter pred m = __CoreList.filter (fun (k, v) -> pred k v) m
@@ -1403,48 +1416,63 @@ module Map =
     let forall pred m = __CoreList.forall (fun (k, v) -> pred k v) m
     let tryPick f m = __CoreList.tryPick (fun (k, v) -> f k v) m
     let toList m = m
-    let ofList pairs = __CoreList.fold (fun acc (k, v) -> add k v acc) [] pairs
+    let ofList cmp pairs = __CoreList.fold (fun acc (k, v) -> add cmp k v acc) [] pairs
     let toSeq m = m
-    let ofSeq pairs = ofList pairs
+    let ofSeq cmp pairs = ofList cmp pairs
     let toArray m = __CoreList.toArray m
-    let ofArray arr = ofList (__CoreList.ofArray arr)
+    let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
     let keys m = __CoreList.map (fun (k, _) -> k) m
     let values m = __CoreList.map (fun (_, v) -> v) m
 
 module Set =
+    // The items in order, each once. `cmp` is that of `Map`.
     let empty = []
     let isEmpty s = __CoreList.isEmpty s
     let singleton x = [x]
-    let contains x s = __CoreList.contains x s
-    let rec __containsStr x s =
+    let rec contains cmp x s =
         match s with
         | [] -> false
-        | y :: tl -> if __mimoid_str_eq y x then true else __containsStr x tl
-    let add x s = if contains x s then s else x :: s
-    let __addStr x s = if __containsStr x s then s else x :: s
-    let remove x s = __CoreList.filter (fun y -> y <> x) s
-    let __removeStr x s = __CoreList.filter (fun y -> if __mimoid_str_eq y x then false else true) s
-    let union a b = __CoreList.fold (fun acc x -> add x acc) b a
-    let unionMany sets = __CoreList.fold (fun acc s -> union acc s) [] sets
-    let intersect a b = __CoreList.filter (fun x -> contains x b) a
-    let difference a b = __CoreList.filter (fun x -> if contains x b then false else true) a
-    let isSubset a b = __CoreList.forall (fun x -> contains x b) a
-    let isSuperset a b = isSubset b a
+        | y :: tl ->
+            let c = cmp x y
+            if c = 0 then true else if c < 0 then false else contains cmp x tl
+    let add cmp x s =
+        let rec go before rest =
+            match rest with
+            | [] -> __CoreList.__onto before [x]
+            | y :: tl ->
+                let c = cmp x y
+                if c > 0 then go (y :: before) tl
+                else if c = 0 then s
+                else __CoreList.__onto before (x :: rest)
+        go [] s
+    let remove cmp x s = __CoreList.filter (fun y -> if cmp x y = 0 then false else true) s
+    let union cmp a b = __CoreList.fold (fun acc x -> add cmp x acc) a b
+    let unionMany cmp sets = __CoreList.fold (fun acc s -> union cmp acc s) [] sets
+    let intersect cmp a b = __CoreList.filter (fun x -> contains cmp x b) a
+    let difference cmp a b = __CoreList.filter (fun x -> if contains cmp x b then false else true) a
+    let isSubset cmp a b = __CoreList.forall (fun x -> contains cmp x b) a
+    let isSuperset cmp a b = isSubset cmp b a
     let count s = __CoreList.length s
-    let map f s = __CoreList.fold (fun acc x -> add (f x) acc) [] s
+    let map cmp f s = __CoreList.fold (fun acc x -> add cmp (f x) acc) [] s
     let filter pred s = __CoreList.filter pred s
     let fold f acc s = __CoreList.fold f acc s
     let iter f s = __CoreList.iter f s
     let exists pred s = __CoreList.exists pred s
     let forall pred s = __CoreList.forall pred s
-    let minElement s = __CoreList.min s
-    let maxElement s = __CoreList.max s
+    let minElement s =
+        match s with
+        | [] -> __mimoid_throw "Set.minElement: empty set"
+        | x :: _ -> x
+    let maxElement s =
+        match __CoreList.rev s with
+        | [] -> __mimoid_throw "Set.maxElement: empty set"
+        | x :: _ -> x
     let toList s = s
-    let ofList xs = __CoreList.fold (fun acc x -> add x acc) [] xs
+    let ofList cmp xs = __CoreList.fold (fun acc x -> add cmp x acc) [] xs
     let toSeq s = s
-    let ofSeq xs = ofList xs
+    let ofSeq cmp xs = ofList cmp xs
     let toArray s = __CoreList.toArray s
-    let ofArray arr = ofList (__CoreList.ofArray arr)
+    let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
 
 module Printf =
     let sprintf s = s
