@@ -2,9 +2,7 @@
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_lang_common::cli::{SourceText, compile_program};
-use mimoid_lang_common::harness::{
-    assert_e2e_stops_after, assert_e2e_without_and_with_optimization, assert_wasip1,
-};
+use mimoid_lang_common::harness::{assert_e2e_without_and_with_optimization, assert_wasip1};
 use mimoid_ocaml::lower::FRONTEND;
 use std::cmp::Ordering;
 use std::fmt::Write;
@@ -355,18 +353,15 @@ fn adr0286_i4_the_order_does_not_depend_on_the_file_of_the_type() {
 }
 
 #[test]
-fn adr0286_i4_a_constructor_with_two_arities_stops_the_program() {
+fn adr0286_i4_a_constructor_with_two_arities() {
     let types = "type a = A of int\nlet one : a = A 1\ntype b = A of int * int\n\
         let show : a -> int = function A x -> x\n\
         let one = show one\nlet two = A (1, 2)\nlet () = print_int one\n";
-    // Only a comparison of such a value stops the program.
+    // They are two constructors since ADR 0311.
     let other = format!("{types}let () = print_string (if [2] = [2] then \"t\" else \"f\")\n");
     assert_modules_print(&compile(&other), "1t");
     let order = format!("{types}let () = print_string (if two < A (1, 3) then \"t\" else \"f\")\n");
-    assert_e2e_stops_after(
-        &compile(&order),
-        "1compare: types of a module declare `A` with different numbers of arguments\n",
-    );
+    assert_modules_print(&compile(&order), "1t");
 }
 
 #[test]

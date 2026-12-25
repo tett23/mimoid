@@ -1770,6 +1770,7 @@ Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
 Koka では標準ライブラリを除き、親ディレクトリを持つファイルで宣言した名前がファイルパスの末尾と一致してそれより短いとき、パス成分列を正規モジュールパスとして衝突を防ぎ、`import` と `pub import` の末尾一致では共通ディレクトリが最長の最寄り候補を選ぶ（[ADR 0075](adr/0075-koka-short-module-headers-and-path-resolution.md)）。
 関数と構築子の記号はモジュールの名前で修飾し、ラムダなど下ろしが作る名前は `<モジュール>__1f<入力の番号>_<名前>` の形にする。
+ただし、OCaml の型の構築子とレコードの記号は、モジュールの名前を含まない（[ADR 0311](adr/0311-share-ocaml-constructors-by-name.md)）。
 
 六つの言語のフロントエンドは、違う名前から、いつも違う記号を作る（[ADR 0281](adr/0281-give-every-source-name-its-own-symbol.md)）。
 記号は、`.` か `/` で区切ったモジュールの名前の部品と、定義の名前を、順に `__` でつないだものである。
@@ -1899,9 +1900,33 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 入口を持たないプログラムでは、`val` を読むたびに右辺を評価し、右辺が純粋でない `val` を読む式は `` <行>:<列>: unsupported expression `<名前>` `` のエラーになる。
 右辺が純粋とは、`fn`、ハンドラー、`with`、`var`、局所の関数を含まず、右辺の名前が全て、構築子、`True`、`False`、または同じモジュールの定義のうち効果の無い（`total` の）結果の型を宣言した関数か `extern`、同じく純粋な `val` であることである。
 
-OCaml のフロントエンドは、修飾も `open` も無い構築子が上の順で見つからないとき、全ての入力のモジュールに同じ名前の公開の構築子が一つだけあれば、その構築子に解決する（[ADR 0054](adr/0054-ocaml-constructors-from-other-modules-without-qualification.md)）。
-二つ以上あれば `` ambiguous constructor `<名前>` `` のエラーにし、候補のモジュールを名前の順に添える。
-この段は、関数と値の名前、レコードのフィールドには使わない。
+OCaml の型の構築子は、名前と引数の数で決まり、どの型のものでも同じ値になる（[ADR 0311](adr/0311-share-ocaml-constructors-by-name.md)）。
+そのため、型が違う同じ名前の構築子を選び分けることは無く、構築子が `open` されていなくてもよい（[ADR 0054](adr/0054-ocaml-constructors-from-other-modules-without-qualification.md)）。
+入力の型と、標準ライブラリの公開の型のどれにも無い名前は、`` unresolved name `<名前>` `` のエラーになる。
+修飾した名前 `M.C` は、`M` の型だけを探す。
+引数の数は、書いた形で決める。
+
+| 書いた形 | 引数の数 |
+| --- | --- |
+| `C` | 0 |
+| `C e`（`e` は組の形でない） | 1 |
+| `C (e1, …, en)` | `n` 個の `C` があれば `n`、引数一つの `C` だけがあれば 1 |
+| パターン `C _` | 1 以上のどの数にも合う |
+
+引数 `n` 個（`n` は 2 以上）の `C` と、`n` 個の組を受けうる引数一つの `C` の両方が、入力と標準ライブラリの公開の型にあるときは、`n` 個の `C` も、`n` 個の組一つを引数に持つ値になる（[ADR 0330](adr/0330-hold-ocaml-constructor-arguments-in-one-tuple.md)）。
+どちらの `C` も同じ値になるので、`C (e1, …, en)` と、パターンの `C (p1, …, pn)` に、修飾した名前も注釈も要らない。
+標準ライブラリの側の `C` と、型の構築子と値を共有する例外も、同じ形になる。
+式の中のモジュールの型も、入力の型に数える。
+この形は、プログラムの全ての入力を見て決まる。リストの `::` は、この形にしない。
+
+OCaml の例外と、`type t += X` で足した構築子は、宣言ごとに違うものである。
+式の `C` が、見える例外と型の構築子の両方に当たれば、修飾した名前か注釈で決め、`raise`、`raise_notrace`、`Printexc.raise_with_backtrace` の引数では例外を選ぶ。
+どれでも決まらなければ、`` `C` is both an exception and a constructor; write its type, as in `(C : exn)` `` のエラーになる。
+同じ名前と引数の数の例外がほかに無い例外は、型の構築子と値が同じなので、選ばなくてよく、エラーにもならない。標準ライブラリの `Exit` と `Not_found` も、これに当たる。
+`try` の腕と `exception` のパターンは例外だけに、ほかのパターンは例外と型の構築子の両方に合う。
+型の構築子と値が同じ例外が、見える例外とは別にあるときは、ほかのパターンも同じエラーになる。
+
+OCaml の違う構築子、レコード、例外の名前のハッシュが同じになれば、`` `<名前>` and `<名前>` have the same tag; rename one `` のエラーになる。
 
 OCaml、F#、Idris 2、Scala 3 のフロントエンドは、入れ子のモジュールと名前空間を下ろす（[ADR 0056](adr/0056-nested-modules-and-namespaces-in-language-frontends.md)）。
 下ろす形は、OCaml の `module M = struct ... end` と `module M : S = struct ... end`、F# の `namespace`（一つのファイルに複数、`namespace rec`、`namespace global`）と入れ子の `module M =`、Idris 2 の `namespace N`、Scala 3 の `object` の中の `object` と `package a { ... }` である。
@@ -1975,14 +2000,15 @@ OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f 
 `{ e with ... }` は可変フィールドのセルを作り直し、パターンは読んだ時点の値に合わせる。
 `ref` の値はセルそのものであり、`r.contents` は `!r` と同じである。
 `mutable` でないフィールドへの代入は `` unsupported assignment `...` `` の誤りになる。
-フィールドの読み書き、`{ e with ... }`、レコードのパターンは、そのフィールドを全て持つプログラムの全ての型（ほかのファイル、入れ子のモジュール、標準ライブラリを含む）を候補にし、値のタグで型を見分ける（[ADR 0287](adr/0287-use-ocaml-records-from-other-files.md)）。
+フィールドの読み書き、`{ e with ... }`、レコードのパターンは、そのフィールドを全て持つプログラムの全ての型（ほかのファイル、入れ子のモジュール、標準ライブラリを含む）を候補にし、値のタグでフィールドの組を見分ける（[ADR 0287](adr/0287-use-ocaml-records-from-other-files.md)）。
+レコードの値は、フィールドを名前の順に持つ（[ADR 0311](adr/0311-share-ocaml-constructors-by-name.md)）。フィールドの組が同じ型の値は、宣言の順が違っても同じである。
+同じ組の型のどれかで `mutable` のフィールドは、その組の全ての型で、欄に参照のセルを持つ。
+`contents` だけを持つレコードの値は、`ref` と同じセルである。
 修飾した名前 `M.f` は、候補を `M` の型に絞る。
 入力に `m.mli` があり、レコードの型を `type t` とだけ書いていれば、`M` の外からはその型のフィールドが見えない。入れ子のモジュールのシグネチャは、フィールドを隠さない。
 候補が無ければ、誤りになる。
-レコードを作る式 `{ a = 1; c = 2 }` は、見える型のうち、フィールドの組が全て一致し、最も後に見えるようになったものの値を作る。
-見える型は、その式より前の宣言と `open` による。
+レコードを作る式 `{ a = 1; c = 2 }` は、フィールドの組が全て一致する型が、入力か標準ライブラリに一つでもあれば、その値を作る。型が `open` されていなくてもよい。
 一致する型が無ければ、`` no record type has exactly the fields `a`, `d` `` の誤りになる。
-OCaml は、期待する型が分かるときはその型を選ぶので、フィールドの組が同じ型が二つ見えるときは、結果が違うことがある。
 `assert e` は、`e` が偽なら `Assert_failure (ファイル, 行, 桁)` を投げる。
 どの腕にも合わない `match` と `function`、合わない `let` と引数のパターンは、`Match_failure (ファイル, 行, 桁)` を投げる（[ADR 0308](adr/0308-stop-when-no-pattern-matches.md)）。
 桁は、行の始めからのバイト数である。
@@ -2010,11 +2036,27 @@ OCaml は、期待する型が分かるときはその型を選ぶので、フ�
 構築子は、引数の無いもの、引数のあるものの順で、それぞれの中では型の宣言の順であり、同じ構築子なら引数を左から比べる。
 関数に着くと `Invalid_argument "compare: functional value"` を投げる。`compare` は、同じ値どうしなら中を見ずに `0` を返す。
 違う例外の順は、札（名前のハッシュ）の順である。OCaml では作られた順に付く番号で決まるので、この順に頼るプログラムの結果は違うことがある。
-一つのモジュールが、同じ名前の構築子を、引数の数の違う二つの型に宣言し、両方を使うときは、その構築子の順を求めたところで、捕まえられない失敗で止まる。
-同じ数で宣言したときは、後の型の順を使う。
+求め終えた遅延の値は中の値で比べる。求めていない遅延の値と、求めた結果が例外だった遅延の値に着くと、求めずに、関数と同じ例外を投げる。
+レコードは、宣言の順にフィールドを比べる。
+同じ名前の二つの構築子か、同じ組のフィールドの順が、型によって違うときは、その二つの順を求めたところで、`` the order of `M` and `N` differs between types `` と書いて、捕まえられない失敗で止まる（[ADR 0311](adr/0311-share-ocaml-constructors-by-name.md)）。
+違うフィールドが一つだけのレコードは、止めずに比べる。
+`=` と `<>` は止まらない。ただし、フィールドの順が型によって違い、値の違うフィールドと、関数を含むフィールドの両方があるレコードでは、同じ文面で止まる。
 `a == b` は、即値かアドレスが同じときと、同じ引数の無い構築子のときに真になる。小数と分かる値は、数として比べる。
 比較の関数は、リンクするプログラムが作るか、パターンに書く構築子だけを扱い、比較を使わないプログラムには入らない。
 `--export` で公開した関数に C から小数を渡すときは、ヘッダーに小数の札を持つ値にする。印の無いビットの並びは、整数と見分けられない。
+
+`lazy e` は、`e` を初めて使うときに一度だけ求める値を作る（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
+`e` が定数、変数、関数なら、`Lazy.from_val e` と同じく、すぐに求めた値になる。
+使うのは `Lazy.force`、`Lazy.force_val`、パターン `lazy p` で、入れ子の遅延の値は一段ずつ求める。
+`e` が例外で終わると、使うたびに同じ例外を投げ、`e` は求めなおさない。
+`Lazy.is_val` は、値を求め終えたときだけ真になる。
+標準ライブラリの `Lazy` のうち、`force`、`force_val`、`from_fun`、`from_val`、`is_val` は、埋め込みのソースの代わりに、フロントエンドが下ろす。
+`let rec` の値は、`lazy` の中で互いを使える。
+OCaml との違いは、次の三つである。
+
+- 求める途中で自分の値を求めると、`Lazy.Undefined` を投げずに、`ocaml: a lazy value needs its own value (CamlinternalLazy.Undefined)` と標準エラーに書いて止まる。終了コードは `70` で、`try` では受けられない。
+- OCaml は、`lazy (1, 2)` のような小さな組や構築子も、すぐに求めた値にする。ここでは使うときに求めるので、`Lazy.is_val` の結果が違う。
+- 求め終えた値と求めていない値を `=` で比べると、OCaml は偽を返すことがある。ここでは `Invalid_argument "compare: functional value"` を投げる。
 
 パターン `'a'..'z'` は、両端を含む文字の範囲に合い、`'z'..'a'` も同じ範囲である。
 `match e with ... | exception p -> ...` の例外の腕は、`e` が投げた例外だけを受け、腕の本体と `when` の条件が投げた例外は受けない（[ADR 0278](adr/0278-match-exceptions-in-ocaml.md)）。
@@ -2751,7 +2793,7 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)、および [ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md) に基づき、`.github/workflows/` の 8 ワークフローで構成する。
 
 - `docs.yml`: `adr` ジョブによる `adr-guard v0.18.0` の検査（[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
-- `ci.yml`: `changes`、`rust`、`formal`（`formal/**` と `lean-toolchain` 変更時のみ起動）、`languages`、`haskell-e2e`、`koka-e2e`、`ocaml-e2e` の各ジョブと `ci` ゲート。OCaml の試験ファイルは、`languages/ocaml/test-shard.sh` が `languages` と `ocaml-e2e` のどちらか一方に割り当てる。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
+- `ci.yml`: `changes`、`rust`、`targets`（対応するターゲットごとの `cargo check`）、`formal`（`formal/**` と `lean-toolchain` 変更時のみ起動）、`languages`、`haskell-e2e`、`koka-e2e`、`ocaml-e2e` の各ジョブと `ci` ゲート。OCaml の試験ファイルは、`languages/ocaml/test-shard.sh` が `languages` と、二つの `ocaml-e2e` のどれか一つに割り当てる。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
 - `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`formal-nightly`（Lean 4 と TLC 2.19）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。実機でしか数えられない macOS の命令数の予算（[docs/budgets-manual-macos.md](budgets-manual-macos.md)）は、CI では計らず、手で計る。
 - `official-tests.yml`: 週次および手動実行による 6 言語公式テストスイートの全量実行。
 - `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。

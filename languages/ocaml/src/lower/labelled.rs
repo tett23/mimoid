@@ -1,6 +1,7 @@
 //! The labels of the functions of one file: what each name takes, how a call passes its arguments,
 //! and where a function with labels may go (ADR 0314).
 
+use super::ctors::{Seen, Variant, Variants, constructor_name};
 use super::{
     Binding, LowerCtx, ModRef, TAG_NONE, TAG_SOME, TypedExpr, clean_val_ident, let_names,
     name_offset,
@@ -33,6 +34,26 @@ pub(super) struct LabelTable {
     /// By the keys of [`Space::Symbol`] and [`Space::Field`].
     entries: BTreeMap<String, LabelType>,
     types: BTreeMap<(ModulePath, String), LabelType>,
+    /// The types that may be a tuple: [`LabelType::Tuple`], or `Unknown` when the declaration does
+    /// not say (ADR 0311).
+    shapes: BTreeMap<(ModulePath, String), LabelType>,
+    pub(super) variants: Variants,
+}
+
+/// The number of parts of the type `node` when it is written as a tuple.
+fn tuple_len(node: &CstNode) -> Option<usize> {
+    let mut node = node;
+    loop {
+        if node.kind == "ProperTupleType" {
+            return Some(1 + node.child_rules("TupleTypeElem").len());
+        }
+        let mut parts = node.children.iter().filter(|c| !c.is_token);
+        let inner = parts.find(|c| !matches!(c.kind.as_str(), "LP" | "RP" | "Attribute"))?;
+        if parts.any(|c| !matches!(c.kind.as_str(), "LP" | "RP" | "Attribute")) {
+            return None;
+        }
+        node = inner;
+    }
 }
 
 impl LabelTable {
@@ -221,12 +242,12 @@ fn label_text(label: &ParamLabel) -> String {
 
 impl LowerCtx {
     /// Whether this context only collects the names of a file: other files are not known yet.
-    fn is_collecting(&self) -> bool {
+    pub(super) fn is_collecting(&self) -> bool {
         self.env.modules.is_empty()
     }
 
     /// Whether the code is from the standard library, which is compiled with `-nolabels`.
-    fn ignores_labels(&self) -> bool {
+    pub(super) fn ignores_labels(&self) -> bool {
         self.library_code || stdlib::is_library_index(self.input_index)
     }
 
@@ -241,7 +262,7 @@ impl LowerCtx {
         Signature::of(ty, &Here::new(self, env))
     }
 
-    fn named(&self, space: Space, from: &[ModulePath], name: &str) -> Option<LabelType> {
+    pub(super) fn named(&self, space: Space, from: &[ModulePath], name: &str) -> Option<LabelType> {
         let table = self.labels.borrow();
         if space == Space::Symbol {
             let own = table.entries.get(&space.key(name));
@@ -249,7 +270,11 @@ impl LowerCtx {
         }
         from.iter().find_map(|m| {
             let key = (m.clone(), name.to_owned());
-            let own = table.types.get(&key).filter(|_| space == Space::Type);
+            let own = match space {
+                Space::Type => table.types.get(&key),
+                Space::Shape => table.shapes.get(&key),
+                _ => None,
+            };
             own.cloned()
                 .or_else(|| self.env.named_labels(space, std::slice::from_ref(m), name))
         })
@@ -357,7 +382,7 @@ impl LowerCtx {
         out
     }
 
-    fn type_named(&self, path: &[String]) -> LabelType {
+    pub(super) fn type_named(&self, path: &[String]) -> LabelType {
         let Some((name, qual)) = path.split_last() else {
             return LabelType::Unknown;
         };
@@ -387,9 +412,9 @@ impl LowerCtx {
         };
         let records = self.record_types(&[label.to_vec()]);
         let mut types = records.iter().map(|r| {
-            let key = Space::Field.key(&format!("{}.{name}", r.ctor));
+            let key = Space::Field.key(&format!("{}.{name}", r.decl));
             let own = self.labels.borrow().entries.get(&key).cloned();
-            own.or_else(|| self.env.field_labels(&r.ctor, name).cloned())
+            own.or_else(|| self.env.field_labels(&r.decl, name).cloned())
                 .unwrap_or(LabelType::Unknown)
         });
         let first = types.next().unwrap_or(LabelType::Unknown);
@@ -476,15 +501,29 @@ impl LowerCtx {
                 }
             });
             let name = name.collect_text().trim().to_owned();
+            let own = self.variants_of(&name, part("ConstructorDecls"));
+            let shape = match (kind, alias.map(tuple_len)) {
+                (_, Some(Some(n))) => Some(LabelType::Tuple(n)),
+                (Some(k), _) if k.child_rule("DotDot").is_none() => None,
+                _ => Some(LabelType::Unknown),
+            };
             let mut table = self.labels.borrow_mut();
-            table.add_type(&self.module_path, name, ty);
+            table.add_type(&self.module_path, name.clone(), ty);
+            if let Some(shape) = shape {
+                let key = (self.module_path.clone(), name);
+                table.shapes.insert(key, shape);
+            }
+            for (ctor, variant) in own {
+                table.variants.entry(ctor).or_default().push(variant);
+            }
             drop(table);
             let fields = fields.map(|f| f.child_rules("LabelDecl"));
             let fields = fields.unwrap_or_default();
-            let labels: Vec<String> = fields
+            let mut labels: Vec<String> = fields
                 .iter()
                 .filter_map(|f| Some(f.child_rule("Lid")?.collect_text().trim().to_owned()))
                 .collect();
+            labels.sort();
             let at = td.span.start.offset;
             let here = |r: &&super::RecordDef| r.at == at && r.home == self.module_path;
             let Some(record) = self
@@ -503,11 +542,57 @@ impl LowerCtx {
                     continue;
                 };
                 let ty = self.read_labels(&Env::new(), |r| r.type_of(ty));
-                let key = format!("{}.{}", record.ctor, label.collect_text().trim());
+                let key = format!("{}.{}", record.decl, label.collect_text().trim());
                 let mut table = self.labels.borrow_mut();
                 table.entries.insert(Space::Field.key(&key), ty);
             }
         }
+    }
+
+    /// The constructors `decls` of the type `of`.
+    pub(super) fn variants_of(&self, of: &str, decls: Option<&CstNode>) -> Vec<(String, Variant)> {
+        let decls = decls.map(|d| d.child_rules("ConstructorDecl"));
+        let read = |decl: &CstNode| {
+            let args = decl
+                .child_rule("GeneralizedArgs")
+                .and_then(|g| g.child_rule("ConstructorArguments"));
+            let types = args.map(|a| a.child_rules("AtomicType"));
+            let shape = match types.as_deref() {
+                Some([ty]) => tuple_len(ty).map_or_else(
+                    || self.read_labels(&Env::new(), |r| r.type_of(ty)),
+                    LabelType::Tuple,
+                ),
+                _ => LabelType::Data,
+            };
+            let variant = Variant {
+                module: self.module_path.clone(),
+                of: of.to_owned(),
+                arity: super::constructor_decl_arity(decl),
+                shape,
+                seen: if self.ignores_labels() {
+                    Seen::Hidden
+                } else {
+                    Seen::Input
+                },
+            };
+            Some((constructor_name(decl)?, variant))
+        };
+        decls.into_iter().flatten().filter_map(read).collect()
+    }
+
+    /// The constructors and the shapes of the types of `module`, for its entry.
+    fn shape_entries(&self, module: &ModulePath) -> BTreeMap<String, LabelType> {
+        let table = self.labels.borrow();
+        let mut out = BTreeMap::new();
+        for (name, all) in &table.variants {
+            for v in all.iter().filter(|v| v.module == *module) {
+                out.insert(v.key(name, Space::Constructor), v.shape.clone());
+            }
+        }
+        for ((_, name), shape) in table.shapes.iter().filter(|((m, _), _)| m == module) {
+            out.insert(Space::Shape.key(name), shape.clone());
+        }
+        out
     }
 
     /// The types that the entry of this module holds for other modules. `declared` are those of
@@ -523,7 +608,11 @@ impl LowerCtx {
             .into_iter()
             .map(|(name, ty)| (Space::Value.key(&name), ty));
         let entries = table.entries.clone().into_iter();
-        entries.chain(own_types).chain(declared).collect()
+        entries
+            .chain(own_types)
+            .chain(self.shape_entries(&self.module_path))
+            .chain(declared)
+            .collect()
     }
 
     /// The types for the entry of a module in an expression, or of the result of a functor.
@@ -540,6 +629,7 @@ impl LowerCtx {
         values
             .map(|(k, ty)| (k.clone(), ty.clone()))
             .chain(types.map(|((_, name), ty)| (Space::Type.key(name), ty.clone())))
+            .chain(self.shape_entries(&entry.path))
             .collect()
     }
 
@@ -882,6 +972,19 @@ fn read_signature(
     let items: Vec<&CstNode> = items.collect();
     let mut labels = BTreeMap::new();
     for item in &items {
+        for types in item.child_rules("TypeDecls") {
+            for decl in [types].into_iter().chain(types.child_rules("AndTypeDecl")) {
+                let decls = decl
+                    .child_rule("TypeKind")
+                    .and_then(|k| k.child_rule("NonEmptyTypeKind"))
+                    .and_then(|k| k.child_rule("ConstructorDecls"));
+                let of = decl.child_rule("Lid").map(CstNode::collect_text);
+                let of = of.unwrap_or_default();
+                for (name, v) in ctx.variants_of(of.trim(), decls) {
+                    labels.insert(v.key(&name, Space::Exposed), LabelType::Unknown);
+                }
+            }
+        }
         let value = item.child_rule("ValueDescription");
         if let Some(value) = value.or_else(|| item.child_rule("PrimitiveDecl"))
             && let (Some(name), Some(ty)) = (

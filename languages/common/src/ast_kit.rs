@@ -6,6 +6,7 @@ use crate::ir::{
     Fresh, app, bool_lit, case_expr, closure, float_lit, if_else, int, join_expr, jump_expr,
     let_in, prim, simple_fn, str_lit, str_of_bytes, unsupported, var,
 };
+use crate::lazy_value::force_keeping_errors;
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -259,6 +260,8 @@ pub enum Pat {
     IntRange(i64, i64),
     /// The value that a mutable cell holds when the pattern is matched.
     Ref(Box<Pat>),
+    /// The value of a lazy value, which is computed when the pattern is matched (ADR 0298).
+    Lazy(Box<Pat>),
     /// Fields of a record whose type only its tag tells.
     Fields(Vec<FieldPat>),
     /// The pattern, for a value that the function with this name gives `true` for.
@@ -525,6 +528,14 @@ fn compile_single_pat<'a>(
             let body = compile_single_pat(&v, inner, env, &s2, fresh, on_fail, cont);
             let_in(v, prim(PrimOp::RefGet, vec![var(sv)]), body)
         }
+        Pat::Lazy(inner) => {
+            let v = fresh.fresh("_rv");
+            let mut s2 = scope.clone();
+            s2.insert(v.clone());
+            let value = force_keeping_errors(fresh, var(sv));
+            let body = compile_single_pat(&v, inner, env, &s2, fresh, on_fail, cont);
+            let_in(v, value, body)
+        }
         Pat::Fields(fields) => {
             let binds: Vec<String> = fields.iter().map(|_| fresh.fresh("_fv")).collect();
             let reads: Vec<FrontendExpr> = fields
@@ -662,7 +673,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             collect_pat_names(b, out);
         }
         Pat::Or(a, _) | Pat::Succ(a) => collect_pat_names(a, out),
-        Pat::Ref(a) | Pat::Test(_, a) => collect_pat_names(a, out),
+        Pat::Ref(a) | Pat::Lazy(a) | Pat::Test(_, a) => collect_pat_names(a, out),
         Pat::Fields(fields) => fields.iter().for_each(|f| collect_pat_names(&f.pat, out)),
         Pat::Wild
         | Pat::Int(_)

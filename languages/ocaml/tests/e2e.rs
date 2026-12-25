@@ -539,35 +539,35 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "Adr0051__or_else",
                 "Adr0051__satisfy",
                 "Adr0051__skip_spaces",
-                "Adr0051__1f0__eta_Adr0051__skip_spaces_88",
-                "Adr0051__1f0__lam_95",
-                "Adr0051__1f0__lam_96",
+                "Adr0051__1f0__eta_Adr0051__skip_spaces_90",
+                "Adr0051__1f0__lam_97",
+                "Adr0051__1f0__lam_98",
                 "Adr0051__token_char",
-                "Adr0051__1f0_digits_100",
-                "Adr0051__1f0__lam_121",
+                "Adr0051__1f0_digits_102",
+                "Adr0051__1f0__lam_123",
                 "Adr0051__parse_nat",
-                "Adr0051__1f0__eta_Adr0051__parse_term_137",
-                "Adr0051__1f0__lam_141",
-                "Adr0051__1f0__eta_Adr0051__parse_term_145",
-                "Adr0051__1f0__lam_149",
-                "Adr0051__1f0_tail_123",
-                "Adr0051__1f0__eta_Adr0051__parse_term_150",
-                "Adr0051__1f0__eta_Adr0051__1f0_tail_123_152",
+                "Adr0051__1f0__eta_Adr0051__parse_term_140",
+                "Adr0051__1f0__lam_144",
+                "Adr0051__1f0__eta_Adr0051__parse_term_149",
+                "Adr0051__1f0__lam_153",
+                "Adr0051__1f0_tail_125",
+                "Adr0051__1f0__eta_Adr0051__parse_term_154",
+                "Adr0051__1f0__eta_Adr0051__1f0_tail_125_156",
                 "Adr0051__parse_expr",
-                "Adr0051__1f0__eta_Adr0051__parse_factor_166",
-                "Adr0051__1f0__lam_170",
-                "Adr0051__1f0_tail_156",
                 "Adr0051__1f0__eta_Adr0051__parse_factor_171",
-                "Adr0051__1f0__eta_Adr0051__1f0_tail_156_173",
+                "Adr0051__1f0__lam_175",
+                "Adr0051__1f0_tail_160",
+                "Adr0051__1f0__eta_Adr0051__parse_factor_176",
+                "Adr0051__1f0__eta_Adr0051__1f0_tail_160_178",
                 "Adr0051__parse_term",
-                "Adr0051__1f0__eta_Adr0051__parse_nat_177",
-                "Adr0051__1f0__pap_Adr0051__token_char_180",
-                "Adr0051__1f0__eta_Adr0051__parse_expr_185",
-                "Adr0051__1f0__pap_Adr0051__token_char_189",
-                "Adr0051__1f0__lam_193",
-                "Adr0051__1f0__lam_194",
-                "Adr0051__1f0__lam_195",
-                "Adr0051__1f0__lam_196",
+                "Adr0051__1f0__eta_Adr0051__parse_nat_182",
+                "Adr0051__1f0__pap_Adr0051__token_char_185",
+                "Adr0051__1f0__eta_Adr0051__parse_expr_190",
+                "Adr0051__1f0__pap_Adr0051__token_char_194",
+                "Adr0051__1f0__lam_198",
+                "Adr0051__1f0__lam_199",
+                "Adr0051__1f0__lam_200",
+                "Adr0051__1f0__lam_201",
                 "Adr0051__parse_factor",
             ],
         ),
@@ -748,7 +748,7 @@ fn adr0052_i2_same_named_constructors_with_different_arity_are_distinguished() {
 }
 
 #[test]
-fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
+fn adr0052_i2_constructor_tags_differ_by_arity_and_builtins_are_fixed() {
     let mods = compile_all(&[
         ("main.ml", "let () = print_int (A.get (A.make 1))\n"),
         ("a.ml", ADR0052_CTOR_A),
@@ -761,8 +761,16 @@ fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
             .find(|c| c.name == name)
             .map(|c| (c.tag, c.arity))
     };
-    let a = ctor(&mods[1], "A__T").expect("A__T");
-    let b = ctor(&mods[2], "B__T").expect("B__T");
+    // The symbol is the name and the number of arguments since ADR 0311.
+    let of_name = |m: &FrontendCoreModule, arity| {
+        let found = m
+            .ctors
+            .iter()
+            .find(|c| c.name.starts_with("T") && c.arity == arity);
+        found.map(|c| (c.tag, c.arity))
+    };
+    let a = of_name(&mods[1], 1).expect("T with one argument");
+    let b = of_name(&mods[2], 2).expect("T with two arguments");
     assert_eq!(a.1, 1);
     assert_eq!(b.1, 2);
     assert_ne!(a.0, b.0);
@@ -1043,21 +1051,17 @@ fn adr0054_i1_unique_constructor_resolves_without_qualification() {
 }
 
 #[test]
-fn adr0054_i2_constructor_in_two_modules_is_ambiguous() {
-    let err = compile_all(&[
-        ("main.ml", "let () = print_int (A.get (Leaf 1))\n"),
-        ("b.ml", ADR0054_LEAF_B),
-        ("a.ml", ADR0054_LEAF_A),
-    ])
-    .expect_err("must be rejected");
-    assert!(
-        err.contains("main.ml:1:28: ambiguous constructor `Leaf`"),
-        "got: {err}"
-    );
-    let (a, b) = (err.find("`A`"), err.find("`B`"));
-    assert!(
-        a.is_some() && b.is_some() && a < b,
-        "candidates in name order: {err}"
+fn adr0054_i2_constructor_in_two_modules_is_one_value() {
+    // It was an error before ADR 0311.
+    let main =
+        "let () = print_int (A.get (Leaf 1)); print_int (B.get (Leaf 1)); print_newline ()\n";
+    assert_program_prints(
+        &[
+            ("main.ml", main),
+            ("b.ml", ADR0054_LEAF_B),
+            ("a.ml", ADR0054_LEAF_A),
+        ],
+        "1100\n",
     );
 }
 
@@ -1119,10 +1123,12 @@ fn adr0054_i5_order_of_non_entry_inputs_does_not_matter() {
     let b = ("b.ml", ADR0054_LEAF_B);
     assert_program_prints(&[main, a, b], "301\n");
     assert_program_prints(&[main, b, a], "301\n");
-    let amb = ("main.ml", "let () = print_int (A.get (Leaf 1))\n");
-    let e1 = compile_all(&[amb, ("a.ml", ADR0054_LEAF_A), b]).expect_err("ambiguous");
-    let e2 = compile_all(&[amb, b, ("a.ml", ADR0054_LEAF_A)]).expect_err("ambiguous");
-    assert_eq!(e1, e2);
+    let both = (
+        "main.ml",
+        "let () = print_int (A.get (Leaf 1)); print_newline ()\n",
+    );
+    assert_program_prints(&[both, ("a.ml", ADR0054_LEAF_A), b], "1\n");
+    assert_program_prints(&[both, b, ("a.ml", ADR0054_LEAF_A)], "1\n");
 }
 
 // ADR 0056: nested modules (`module M = struct .. end`) and `include`.

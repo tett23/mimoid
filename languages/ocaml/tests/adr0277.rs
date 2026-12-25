@@ -131,7 +131,6 @@ fn adr0277_i6_bad_assignments_are_errors() {
 
 /// A program for each form that is an error, the position, and the form.
 const FORMS: &[(&str, &str, &str)] = &[
-    ("let f () = lazy 4", "1:12", "lazy expression `lazy 4`"),
     (
         "let f () = let* a = 1 in a",
         "1:12",
@@ -219,11 +218,6 @@ const FORMS: &[(&str, &str, &str)] = &[
         "effect pattern `effect E, k`",
     ),
     (
-        "let f x = match x with lazy y -> y",
-        "1:24",
-        "lazy pattern `lazy y`",
-    ),
-    (
         "let f x = match x with (~a, ..) -> a",
         "1:25",
         "partial tuple pattern `~a, ..`",
@@ -305,13 +299,13 @@ fn adr0277_i7_unsupported_forms_are_errors() {
     let long = "x + ".repeat(30);
     assert_eq!(
         error_of(&format!(
-            "let f x = lazy ({long}1)\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)"
+            "let f x = `A ({long}1)\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)"
         )),
         format!(
-            "main.ml:1:11: unsupported lazy expression `lazy ({}`\n\
+            "main.ml:1:11: unsupported polymorphic variant ``A ({}`\n\
              main.ml:3:3: unsupported field access `x.zz`\n\
              main.ml:4:5: unsupported float pattern `1.5`",
-            &long[..54]
+            &long[..56]
         )
     );
     assert_prints(
@@ -368,7 +362,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
         &[
             ("OpenExpr", Yes),
             ("K<'assert'> ExtAttrs SimpleExpr", Yes),
-            ("K<'lazy'> ExtAttrs SimpleExpr", No("lazy expression")),
+            ("K<'lazy'> ExtAttrs SimpleExpr", Yes),
             ("ConstrLongident SimpleExpr", Yes),
             ("Tag SimpleExpr", No("polymorphic variant")),
             ("SimpleExpr LabeledArg+", Yes),
@@ -534,7 +528,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
             ("ConstrLongident LP K<'type'> Lid+ RP SimplePattern", Yes),
             ("ConstrLongident PatGen", Yes),
             ("Tag PatGen", No("polymorphic variant")),
-            ("K<'lazy'> ExtAttrs SimplePattern", No("lazy pattern")),
+            ("K<'lazy'> ExtAttrs SimplePattern", Yes),
             ("K<'exception'> ExtAttrs PatGen", Yes),
             (
                 "K<'effect'> PatGen Comma SimplePattern",
@@ -641,12 +635,8 @@ fn adr0277_i8_every_alternative_is_classified() {
 }
 
 /// The forms left in the embedded standard library, by file.
-const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] = &[
-    ("camlinternalFormatBasics.ml", &[("polymorphic variant", 2)]),
-    ("camlinternalLazy.ml", &[("lazy expression", 1)]),
-    ("ephemeron.ml", &[("lazy expression", 1)]),
-    ("lazy.ml", &[("lazy expression", 2)]),
-];
+const LIBRARY_FORMS: &[(&str, &[(&str, usize)])] =
+    &[("camlinternalFormatBasics.ml", &[("polymorphic variant", 2)])];
 
 #[test]
 fn adr0277_i8_library_forms_are_listed() {

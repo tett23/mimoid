@@ -178,8 +178,9 @@ const STDLIB_META_BYTES: &[u8] = include_bytes!("stdlib_meta.bin");
 
 /// The number of the format of `stdlib_meta.bin`, at its start. Format 2 has the fields of
 /// records (ADR 0287). Format 3 has the types that the `.mli` files declare, as far as labels need
-/// them (ADR 0314).
-const META_FORMAT: u32 = 3;
+/// them (ADR 0314). Format 4 has the constructors of types, and the fields of records in the order
+/// of their names (ADR 0311).
+const META_FORMAT: u32 = 4;
 
 fn read_u8(bytes: &[u8], pos: &mut usize) -> Option<u8> {
     let b = *bytes.get(*pos)?;
@@ -257,6 +258,7 @@ fn read_label_type(bytes: &[u8], pos: &mut usize) -> Option<LabelType> {
             }
             LabelType::Applied(function, args)
         }
+        6 => LabelType::Tuple(read_u32(bytes, pos)? as usize),
         _ => return None,
     })
 }
@@ -685,6 +687,10 @@ mod tests {
             LabelType::Unknown => out.push(0),
             LabelType::Var => out.push(1),
             LabelType::Data => out.push(2),
+            LabelType::Tuple(n) => {
+                out.push(6);
+                put(out, *n);
+            }
             LabelType::Fn(params, end) => {
                 out.push(3);
                 put(out, params.len());
@@ -705,7 +711,7 @@ mod tests {
                     Space::Value => 0,
                     Space::Symbol => 1,
                     Space::Type => 2,
-                    Space::Field => 3,
+                    _ => 3,
                 });
                 put(out, from.len());
                 from.iter().for_each(|m| put_path(out, m));
@@ -741,6 +747,16 @@ mod tests {
         let m = module(i).expect("a library module");
         let mut modules = m.iface.modules.clone();
         if ["Format", PRINTF].contains(&EMBEDDED[i].0) {
+            // They have no signature, so every type is for the program.
+            for labels in modules.iter_mut().map(|e| &mut e.labels) {
+                let constructor = Space::Constructor.key("");
+                let names: Vec<String> = labels
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(&constructor))
+                    .map(|name| Space::Exposed.key(name))
+                    .collect();
+                labels.extend(names.into_iter().map(|k| (k, LabelType::Unknown)));
+            }
             return modules;
         }
         let file = format!("{}/lib/{}i", env!("CARGO_MANIFEST_DIR"), m.file);

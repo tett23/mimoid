@@ -16,7 +16,7 @@ use mimoid_lang_common::ir::{
     Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
     make_con, prim, rt_putstr, str_lit, throw_expr, unit, var, while_loop,
 };
-use mimoid_lang_common::width;
+use mimoid_lang_common::{lazy_value, width};
 
 /// Builds the body of an `external` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
@@ -312,12 +312,14 @@ fn ba_and(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     if_else(x, y, bool_lit(false))
 }
 
-fn is_ba_con(scrutinee: FrontendExpr, sym: &str) -> FrontendExpr {
+/// Whether `scrutinee` is the constructor `name`, which has no arguments, of `Bigarray`.
+fn is_ba_con(scrutinee: FrontendExpr, name: &str) -> FrontendExpr {
+    let (ctor_name, tag) = crate::lower::variant(name, 0);
     case_expr(
         scrutinee,
         vec![FrontendAlt {
-            tag: ctor_hash(sym),
-            ctor_name: sym.to_owned(),
+            tag,
+            ctor_name,
             bindings: Vec::new(),
             body: bool_lit(true),
         }],
@@ -326,15 +328,15 @@ fn is_ba_con(scrutinee: FrontendExpr, sym: &str) -> FrontendExpr {
 }
 
 fn is_ba_fortran(layout: &str) -> FrontendExpr {
-    is_ba_con(var(layout), "Bigarray__Fortran_layout")
+    is_ba_con(var(layout), "Fortran_layout")
 }
 
 fn is_ba_byte_kind(kind: &str) -> FrontendExpr {
     or(
-        is_ba_con(var(kind), "Bigarray__Char"),
+        is_ba_con(var(kind), "Char"),
         or(
-            is_ba_con(var(kind), "Bigarray__Int8_signed"),
-            is_ba_con(var(kind), "Bigarray__Int8_unsigned"),
+            is_ba_con(var(kind), "Int8_signed"),
+            is_ba_con(var(kind), "Int8_unsigned"),
         ),
     )
 }
@@ -482,10 +484,10 @@ fn ba_create(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
                                         p1(PrimOp::BytesNew, int(0)),
                                     );
                                     let is_flt = or(
-                                        is_ba_con(var(kind), "Bigarray__Float32"),
+                                        is_ba_con(var(kind), "Float32"),
                                         or(
-                                            is_ba_con(var(kind), "Bigarray__Float64"),
-                                            is_ba_con(var(kind), "Bigarray__Float16"),
+                                            is_ba_con(var(kind), "Float64"),
+                                            is_ba_con(var(kind), "Float16"),
                                         ),
                                     );
                                     let arr_init = if_else(
@@ -529,7 +531,7 @@ fn ba_read_linear(f: &mut Fresh, ba: &BaFields<'_>, lin: FrontendExpr) -> Fronte
             p2(PrimOp::BytesGet, var(ba.bytes_data), var(idx)),
             |_, b| {
                 if_else(
-                    is_ba_con(var(ba.kind), "Bigarray__Int8_signed"),
+                    is_ba_con(var(ba.kind), "Int8_signed"),
                     wrap(var(b), 8),
                     var(b),
                 )
@@ -1601,6 +1603,9 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         // Group 1: the representation (`%identity`, `%field0`, references), the integers,
         // the characters and the booleans (`lambda/translprim.ml`; `runtime/ints.c`).
         "%identity" | "%opaque" | "%obj_magic" | "%int_as_pointer" => |_, x| a(x, 0),
+        // `Lazy` (ADR 0298). Its functions are in `LowerCtx::lazy_function`.
+        "%lazy_force" => |f, x| lazy_value::force_keeping_errors(f, a(x, 0)),
+        "caml_lazy_make_forward" => |_, x| lazy_value::from_value(a(x, 0)),
         "%ignore" => |f, x| seq(f, vec![a(x, 0)], unit()),
         "%raise" | "%raise_notrace" | "%reraise" => |_, x| throw_expr(a(x, 0)),
         "caml_sys_exit" => |_, x| raise_predef(EXIT, vec![a(x, 0)]),
@@ -1866,8 +1871,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "caml_sqrt_float" => |_, x| p1(P::FSqrt, a(x, 0)),
 
         // Group 5: exceptions and `Printexc` (`runtime/backtrace.c`, `runtime/callback.c`).
-        // A backtrace is never recorded; `Lazy` and `Obj` beyond `%identity` are not in
-        // the table.
+        // A backtrace is never recorded; `Obj` beyond `%identity` is not in the table.
         "%raise_with_backtrace" => |_, x| throw_expr(a(x, 0)),
         "caml_register_named_value" | "caml_record_backtrace" => |_, _| unit(),
         "caml_backtrace_status" => |_, _| bool_lit(false),

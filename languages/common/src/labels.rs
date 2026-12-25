@@ -29,6 +29,8 @@ pub enum LabelType {
     Var,
     /// Not a function.
     Data,
+    /// A tuple of this many parts, where only that matters: the types of values have `Data`.
+    Tuple(usize),
     /// A function: its parameters, and the type of its result, which may be a function too. The
     /// type of an optional parameter is that of the value inside the `option`.
     Fn(Vec<(ParamLabel, LabelType)>, Box<LabelType>),
@@ -53,6 +55,17 @@ pub enum Space {
     Type,
     /// The symbol of a record type, a `.`, and a field.
     Field,
+    /// A constructor, its type and the number of its arguments, apart by spaces. The value is the
+    /// type of the only argument.
+    Constructor,
+    /// The same for a constructor in the signature of a module of the standard library.
+    Exposed,
+    /// The same for a constructor that a module in an expression may declare.
+    Inner,
+    /// A type that may be a tuple.
+    Shape,
+    /// The constructor of a record, a `.`, and a field that is `mutable` in some type.
+    Cell,
 }
 
 impl Space {
@@ -63,6 +76,11 @@ impl Space {
             Self::Symbol => 'v',
             Self::Type => 't',
             Self::Field => 'f',
+            Self::Constructor => 'c',
+            Self::Exposed => 'e',
+            Self::Inner => 'i',
+            Self::Shape => 's',
+            Self::Cell => 'x',
         };
         format!("{space} {name}")
     }
@@ -88,7 +106,8 @@ impl NameEnv {
     }
 
     /// The module that `path` names, through the aliases of other modules.
-    fn unaliased(&self, path: &ModulePath) -> Option<ModulePath> {
+    #[must_use]
+    pub fn unaliased(&self, path: &ModulePath) -> Option<ModulePath> {
         let mut cur = path.clone();
         for _ in 0..HOPS_MAX {
             if self.has_module(&cur) {
