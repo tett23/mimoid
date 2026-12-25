@@ -308,6 +308,7 @@ fn any_flat_map(sig: Sig) -> Sig {
         tparams: vec!["R".to_owned()],
         lower: Vec::new(),
         lists: vec![vec![Ty::arrows(vec![element], given.clone())]],
+        has_default: false,
         ret: Some(given),
     }
 }
@@ -428,7 +429,7 @@ impl Infer {
     }
 
     /// Report a form that has no lowering.
-    fn unsupported(&mut self, node: &CstNode) {
+    pub(super) fn unsupported(&mut self, node: &CstNode) {
         self.table.errors.push(unsupported_expression(node));
     }
 
@@ -440,6 +441,12 @@ impl Infer {
                 self.table.record_by_name(place_of(item), false);
             }
         }
+    }
+
+    /// Whether a call of `sig` may leave out arguments, whose defaults the lowering does not add.
+    fn has_default(&self, sig: &Sig) -> bool {
+        let method = sig.key.split_once('#').map(|(_, name)| name);
+        sig.has_default || method.is_some_and(|name| self.decls.with_default.contains(name))
     }
 
     /// Whether the value of `sig` is one whose type is not known.
@@ -729,6 +736,7 @@ impl Infer {
                     .iter()
                     .map(|l| l.iter().map(|t| t.subst_vars(&map)).collect())
                     .collect(),
+                has_default: self.has_default(sig),
                 ret: Some(self.result_of(sig).subst_vars(&map)),
             }
         })
@@ -808,6 +816,7 @@ impl Infer {
                         .iter()
                         .map(|l| l.iter().map(solve).collect())
                         .collect(),
+                    has_default: e.sig.has_default,
                     ret: Some(solve(&self.result_of(&e.sig))),
                 })
             })
@@ -938,6 +947,9 @@ impl Infer {
         let mut determined = true;
         for (params, list) in sig.lists.iter().zip(lists) {
             let items = arguments(list);
+            if items.len() < params.len() && self.has_default(sig) {
+                self.unsupported(list);
+            }
             let mut found = vec![Ty::Undetermined; items.len()];
             fits_plain &= items.len() == params.len();
             for lambdas in [false, true] {

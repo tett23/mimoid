@@ -32,6 +32,8 @@ pub(super) struct Sig {
     pub lower: Vec<(String, Ty)>,
     /// The parameter lists that a call gives.
     pub lists: Vec<Vec<Ty>>,
+    /// Whether a parameter has a default argument.
+    pub has_default: bool,
     /// The written type of the result.
     pub ret: Option<Ty>,
 }
@@ -133,6 +135,8 @@ pub(super) struct Decls {
     pub extensions: Vec<Extension>,
     /// The names of the functions with a parameter that takes its argument by name.
     pub by_name: BTreeSet<String>,
+    /// The names of the methods with a default argument, which a method that overrides one has too.
+    pub with_default: BTreeSet<String>,
     /// The types of the bodies whose definitions do not write them.
     pub results: BTreeMap<String, Ty>,
 }
@@ -243,6 +247,9 @@ impl Infer {
     }
 
     fn declare(&mut self, owner: Option<&str>, name: String, sig: Sig) {
+        if owner.is_some() && sig.has_default {
+            self.decls.with_default.insert(name.clone());
+        }
         if sig.has_by_name() {
             self.decls.by_name.insert(name.clone());
         }
@@ -292,6 +299,7 @@ impl Infer {
         let mut sig = Sig {
             key,
             ret: dd.child_rule("Type").map(|t| self.parse(t)),
+            has_default: dd.child_rule("DefParamClauses").is_some_and(has_default),
             ..Sig::default()
         };
         let mut params = Vec::new();
@@ -419,6 +427,7 @@ impl Infer {
             let mut class = Class::new(kind, params, self.parents(node));
             let own = class.own_type(&symbol);
             class.ctor = constructor(&class.params, &lists, own.clone());
+            class.ctor.has_default = constr.is_some_and(has_default);
             if class.ctor.has_by_name() {
                 self.decls.by_name.insert(name.clone());
             }
@@ -478,6 +487,7 @@ impl Infer {
                 .and_then(|c| c.child_rule("SimpleType1"))
                 .map(|t| self.parse(t));
             let mut ctor = constructor(params, &lists, parent.unwrap_or_else(|| own.clone()));
+            ctor.has_default = constr.is_some_and(has_default);
             if lists.is_empty() {
                 ctor.lists.clear();
             }
@@ -503,9 +513,19 @@ impl Infer {
     fn parent_arguments(&mut self, node: &CstNode) {
         for (app, _) in parent_constr_apps(node) {
             let lists = app.child_rules("ParArgumentExprs");
-            if let Some(ty) = app.child_rule("SimpleType1").filter(|_| !lists.is_empty()) {
-                let ty = self.parse(ty);
+            let Some(ty) = app.child_rule("SimpleType1").map(|ty| self.parse(ty)) else {
+                continue;
+            };
+            if !lists.is_empty() {
                 self.construct(&ty, &lists, None);
+            } else if let Some(name) = ty.head_con()
+                && self
+                    .decls
+                    .classes
+                    .get(name)
+                    .is_some_and(|c| c.ctor.has_default)
+            {
+                self.unsupported(app);
             }
         }
     }
@@ -664,6 +684,12 @@ impl Infer {
     }
 }
 
+/// Whether a parameter in the lists of `node` has a default argument.
+fn has_default(node: &CstNode) -> bool {
+    let mut params = node.find_all("Param").into_iter();
+    params.any(|p| p.child_rule("Expr").is_some())
+}
+
 fn constructor(params: &[String], lists: &[Vec<(String, Ty)>], ret: Ty) -> Sig {
     let mut lists: Vec<Vec<Ty>> = lists
         .iter()
@@ -677,6 +703,7 @@ fn constructor(params: &[String], lists: &[Vec<(String, Ty)>], ret: Ty) -> Sig {
         tparams: params.to_vec(),
         lower: Vec::new(),
         lists,
+        has_default: false,
         ret: Some(ret),
     }
 }
