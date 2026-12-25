@@ -42,10 +42,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod cases;
 mod choose;
 mod exceptions;
 mod returns;
 
+use cases::Layout;
 use choose::TypeFunctions;
 use returns::{Place, Returns};
 
@@ -865,6 +867,15 @@ fn named_argument(args: &CstNode) -> Option<&CstNode> {
     })
 }
 
+/// The name and the value of the named argument `item`.
+pub(crate) fn named_value(item: &CstNode) -> Option<(String, &CstNode)> {
+    let e = item.child_rule("Expr")?.child_rule("Expr1")?;
+    let body = e.child_rule("Body")?;
+    let name = e.child_rule("PostfixExpr")?.collect_text();
+    let name = name.trim().trim_matches('`').to_owned();
+    Some((name, body))
+}
+
 /// The class of `C.this`.
 pub(crate) fn qualified_this(sr: &CstNode) -> Option<String> {
     let text = sr.collect_text();
@@ -890,6 +901,15 @@ fn unsupported_assign_target(node: &CstNode) -> String {
         node.span.start.line,
         node.span.start.column,
         node.collect_text().trim()
+    )
+}
+
+/// The text of the code for `e(i) = v` whose meaning the type of `e` decides.
+fn stop_at_unknown(node: &CstNode) -> String {
+    let at = &node.span.start;
+    format!(
+        "{}:{}: cannot determine the type for `update`",
+        at.line, at.column
     )
 }
 
@@ -954,17 +974,23 @@ fn field_type_text(ty_txt: &str, body: Option<&CstNode>) -> String {
         .unwrap_or_default()
 }
 
+/// The constructor, its tag and the number of its fields, the index of the field, and whether the
+/// field holds a `Ref`.
+type FieldAccessor = (String, u32, usize, usize, bool);
+
 /// The place that an assignment writes to.
 enum AssignTo {
     /// A `Ref`.
     Cell(FrontendExpr),
-    /// The `var` field, or the `name_=` method, of an instance.
-    Field(FrontendExpr, String),
+    /// The `var` field, or the `name_=` method, of an instance or of one of the `case class`es.
+    Field(FrontendExpr, String, Vec<Layout>),
     /// The `var` of a file or of an `object`.
     TopLevel(String),
     Element(FrontendExpr, FrontendExpr),
     /// `update` of an instance, with the arguments before the value.
     Update(TypedExpr, Vec<TypedExpr>),
+    /// An element of a value that can be an array or an instance: the program stops there.
+    Unknown,
 }
 
 struct AssignPlace {
@@ -1780,7 +1806,7 @@ pub(crate) struct LowerCtx {
     funcs: Vec<FrontendFunc>,
     fresh: Fresh,
     /// `case class` field metadata: field_name -> list of `(ctor_symbol, tag, arity, index)`.
-    field_accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
+    field_accessors: BTreeMap<String, Vec<FieldAccessor>>,
     /// Function return types (`sym -> is_float`) known in this file.
     fn_ret_float: BTreeMap<String, bool>,
     /// The functions of the first source that can start the program, in source order (ADR 0284).
@@ -2317,13 +2343,23 @@ impl LowerCtx {
         let Some((symbol, _, fields)) = class_ctor(&self.module_path, cd) else {
             return;
         };
+        let layout = self.class_metas.get(&symbol).and_then(cases::layout);
+        let fields: Vec<(String, bool)> = match layout {
+            Some(l) => (l.fields.into_iter())
+                .map(|(f, cell)| (f.name, cell))
+                .collect(),
+            None => fields.into_iter().map(|f| (f, false)).collect(),
+        };
         let arity = fields.len();
         let tag = self.ctors.get_or_register(&symbol, arity);
-        for (idx, fname) in fields.into_iter().enumerate() {
-            self.field_accessors
-                .entry(fname)
-                .or_default()
-                .push((symbol.clone(), tag, arity, idx));
+        for (idx, (fname, cell)) in fields.into_iter().enumerate() {
+            self.field_accessors.entry(fname).or_default().push((
+                symbol.clone(),
+                tag,
+                arity,
+                idx,
+                cell,
+            ));
         }
     }
 
@@ -2642,7 +2678,8 @@ impl LowerCtx {
         };
         Ok(found.and_then(|n| match n.kind {
             NameKind::Constructor { tag, arity } => {
-                self.ctors.get_or_register(&n.symbol, arity);
+                let fields = self.con_arity(&n.symbol, arity);
+                self.ctors.get_or_register(&n.symbol, fields);
                 Some((n.symbol, tag, arity))
             }
             _ => None,
@@ -2703,8 +2740,8 @@ impl LowerCtx {
         let arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
         match n.kind {
             NameKind::Constructor { tag, arity } => {
-                self.ctors
-                    .get_or_register(&n.symbol, arg_exprs.len().max(arity));
+                let fields = self.con_arity(&n.symbol, arg_exprs.len().max(arity));
+                self.ctors.get_or_register(&n.symbol, fields);
                 let owner_meta = self.class_metas.values().find(|m| {
                     m.symbol == n.symbol || m.enum_cases.iter().any(|(cs, _, _)| cs == &n.symbol)
                 });
@@ -2717,7 +2754,7 @@ impl LowerCtx {
                     Ty::Con(n.name.clone())
                 };
                 Ok(TypedExpr {
-                    expr: make_con(tag, n.symbol.clone(), arg_exprs),
+                    expr: self.construct(&n.symbol, tag, arg_exprs),
                     is_float: false,
                     is_array: false,
                     is_str: false,
@@ -3535,7 +3572,7 @@ impl LowerCtx {
             &bridge_sym,
             false,
             bridge_params,
-            call_closure(var(&fn_var), call_args),
+            call_function(var(&fn_var), call_args),
         ));
 
         let mid_v = self.fresh.fresh("_smid");
@@ -4139,6 +4176,7 @@ impl LowerCtx {
             self.lower_case_class_methods(&meta, cd)?;
         }
         if meta.kind == ClassKind::CaseClass {
+            self.lower_maker(&meta, cd)?;
             self.lower_throwable_case_class(&meta, cd)?;
         }
         if !meta.emits_class_runtime() {
@@ -4159,7 +4197,7 @@ impl LowerCtx {
             .get(&meta.symbol)
             .map(|(t, _)| *t)
             .unwrap_or_else(|| ctor_hash(&meta.symbol));
-        let arity = meta.ctor_params.len();
+        let fields = cases::layout(meta).map_or_else(Vec::new, |l| l.fields);
         for ts in template_stats(cd) {
             let Some(def) = ts.child_rule("Def") else {
                 continue;
@@ -4191,18 +4229,12 @@ impl LowerCtx {
                     },
                 );
             }
-            let mut fbinds = Vec::with_capacity(arity);
-            for f in &meta.ctor_params {
+            let mut fbinds = Vec::with_capacity(fields.len());
+            for (f, cell) in &fields {
                 let fv = self.fresh.fresh(&format!("_{}", clean_sym(&f.name)));
                 scope.insert(fv.clone());
-                env.insert(
-                    f.name.clone(),
-                    Binding::Val {
-                        var: fv.clone(),
-                        is_float: f.is_float,
-                        is_array: f.is_array,
-                    },
-                );
+                let binding = self.field_binding(f, *cell, &fv);
+                env.insert(f.name.clone(), binding);
                 fbinds.push(fv);
             }
             let params_info = dd
@@ -5767,11 +5799,18 @@ impl LowerCtx {
                 }
             }
             let recv = self.lower_simple_expr_tails(se0, init, env, scope)?;
-            return self.field_place(recv, field).ok_or_else(unsupported);
+            return self.field_place(recv, field, last)?.ok_or_else(unsupported);
         }
 
         if let Some(args_n) = last.child_rule("ArgumentExprs") {
             let recv = self.lower_simple_expr_tails(se0, init, env, scope)?;
+            let is_function = match &recv.expr {
+                FrontendExpr::Var(v) => !scope.contains(v),
+                e => matches!(e, FrontendExpr::Closure { .. }),
+            };
+            if is_function {
+                return Err(unsupported());
+            }
             let args = self.extract_arg_exprs(args_n, env, scope)?;
             return self.element_place(recv, args, last).ok_or_else(unsupported);
         }
@@ -5849,7 +5888,7 @@ impl LowerCtx {
                     current = self.with_field_ty(current.expr, ty);
                 }
                 Ok(Some(place(
-                    AssignTo::Field(var(&this_v), name.clone()),
+                    AssignTo::Field(var(&this_v), name.clone(), Vec::new()),
                     current,
                 )))
             }
@@ -5862,7 +5901,7 @@ impl LowerCtx {
                 };
                 let mut recv = TypedExpr::scalar(var(&this_v));
                 recv.class_sym = Some(cls);
-                Ok(self.field_place(recv, name.clone()))
+                self.field_place(recv, name.clone(), node)
             }
             _ => Ok(None),
         }
@@ -5958,8 +5997,44 @@ impl LowerCtx {
             .unwrap_or(Ty::Undetermined)
     }
 
-    /// `recv.field`. A `case class` value has no cell for a `var`, so it is not a place yet.
-    fn field_place(&mut self, recv: TypedExpr, field: String) -> Option<AssignPlace> {
+    /// `recv.field`.
+    fn field_place(
+        &mut self,
+        recv: TypedExpr,
+        field: String,
+        node: &CstNode,
+    ) -> Result<Option<AssignPlace>, String> {
+        let known = recv.class_sym.as_deref();
+        let cases = self.assignable_cases(known, &field);
+        if cases.is_empty() {
+            return Ok(self.instance_place(recv, field));
+        }
+        let rv = self.fresh.fresh("_recv");
+        let bound = TypedExpr {
+            expr: var(&rv),
+            ..recv
+        };
+        let mut current = self.lower_property(bound, &field, node)?;
+        if !is_primitive_type(&current.ty) {
+            let mut types = cases.iter().filter_map(|l| {
+                let (f, _) = l.fields.iter().find(|(f, _)| f.name == field)?;
+                Some(crate::typeck::parse_type_text(&f.ty, &BTreeSet::new()))
+            });
+            if let Some(ty) = types.next()
+                && types.all(|t| t == ty)
+            {
+                current = self.with_field_ty(current.expr, ty);
+            }
+        }
+        Ok(Some(AssignPlace {
+            current,
+            to: AssignTo::Field(var(&rv), field, cases),
+            lets: vec![(rv, recv.expr)],
+        }))
+    }
+
+    /// `recv.field` of an instance of a class.
+    fn instance_place(&mut self, recv: TypedExpr, field: String) -> Option<AssignPlace> {
         let has_cells = |m: &ScalaClassMeta| matches!(m.kind, ClassKind::Class | ClassKind::Trait);
         let ty = match recv
             .class_sym
@@ -6005,7 +6080,7 @@ impl LowerCtx {
         );
         Some(AssignPlace {
             current: self.with_field_ty(read, ty),
-            to: AssignTo::Field(var(&rv), field),
+            to: AssignTo::Field(var(&rv), field, Vec::new()),
             lets: vec![(rv, recv.expr)],
         })
     }
@@ -6035,7 +6110,10 @@ impl LowerCtx {
                     })
                 })
         });
-        if !(is_array && args.len() == 1 || updated.is_some()) {
+        let known =
+            is_class || is_not_scalar(&recv) || recv.is_float || is_primitive_type(&recv.ty);
+        let unknown = !is_array && !known;
+        if !(is_array && args.len() == 1 || updated.is_some() || unknown) {
             return None;
         }
         let rv = self.fresh.fresh("_recv");
@@ -6056,6 +6134,13 @@ impl LowerCtx {
             expr: var(&rv),
             ..recv
         };
+        if unknown {
+            return Some(AssignPlace {
+                lets,
+                current: TypedExpr::scalar(self.stop(&stop_at_unknown(node))),
+                to: AssignTo::Unknown,
+            });
+        }
         if is_array && !is_class {
             let elem = match &bound.ty {
                 Ty::App(_, t) => (**t).clone(),
@@ -6088,17 +6173,28 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         let expr = match place.to {
             AssignTo::Cell(cell) => prim(PrimOp::RefSet, vec![cell, value]),
-            AssignTo::Field(recv, name) => vt_call(
+            AssignTo::Field(recv, name, cases) if cases.is_empty() => vt_call(
                 recv,
                 vt_key_setter(&name),
                 vec![value],
                 Vec::new(),
                 &mut self.fresh,
             ),
+            AssignTo::Field(recv, name, cases) => {
+                let v = self.fresh.fresh("_value");
+                let alts = self.set_alts(&cases, &name, &v);
+                let key = vt_key_setter(&name);
+                let set = vt_call(recv, key, vec![var(&v)], alts, &mut self.fresh);
+                let_in(v, value, set)
+            }
             AssignTo::TopLevel(symbol) => {
                 perform(None, format!("{symbol}{VAL_SET_OP_SUFFIX}"), vec![value])
             }
             AssignTo::Element(arr, idx) => prim(PrimOp::ArraySet, vec![arr, idx, value]),
+            AssignTo::Unknown => {
+                let stop = self.stop(&stop_at_unknown(target));
+                let_in(self.fresh.fresh("_seq"), value, stop)
+            }
             AssignTo::Update(recv, mut args) => {
                 if recv.class_sym.is_none() {
                     return Err(unsupported_assign_target(target));
@@ -6615,6 +6711,24 @@ impl LowerCtx {
                 while j < tails.len() && tails[j].child_rule("ExprTypeArgs").is_some() {
                     j += 1;
                 }
+                if member == "copy"
+                    && let Some(list) = tails.get(j).and_then(|t| t.child_rule("ArgumentExprs"))
+                    && let Some(copy) = self.lower_copy(&recv, list, env, scope)?
+                {
+                    cur = Some(copy);
+                    i = j + 1;
+                    continue;
+                }
+                let place = (se0.span.start.offset, t.span.end.offset);
+                if j == i + 1
+                    && (tails.get(j)).is_some_and(|t| t.child_rule("ArgumentExprs").is_some())
+                    && self.is_typed(place)
+                {
+                    // The member has no parameters: the arguments are those of its value.
+                    cur = Some(self.lower_property(recv, &member, id_n)?);
+                    i = j;
+                    continue;
+                }
                 if j < tails.len() && tails[j].child_rule("ArgumentExprs").is_some() {
                     let mut args = Vec::new();
                     while j < tails.len() {
@@ -6638,6 +6752,23 @@ impl LowerCtx {
             }
 
             if let Some(args_n) = t.child_rule("ArgumentExprs") {
+                if let Some([path @ .., last]) = base_name_parts.as_deref()
+                    && last == "copy"
+                    && !path.is_empty()
+                    && self
+                        .resolve_qualified(&[path, &["copy".to_owned()]].concat(), any_kind)
+                        .is_none_or(|(_, used)| used <= path.len())
+                {
+                    let path = path.to_vec();
+                    let recv = self.lower_name_value(&path, &ends, env, se0)?;
+                    let recv = self.typed_part(se0, &ends, path.len(), recv);
+                    if let Some(copy) = self.lower_copy(&recv, args_n, env, scope)? {
+                        cur = Some(copy);
+                        base_name_parts = None;
+                        i += 1;
+                        continue;
+                    }
+                }
                 let exp_tys = if let Some(ref parts) = base_name_parts {
                     self.expected_param_tys_for_parts(parts, se0)
                 } else if let Some(se0_sr) = se0.child_rule("SimpleRef")
@@ -6834,11 +6965,7 @@ impl LowerCtx {
                 }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
                     return Ok(TypedExpr::inst(
-                        make_con(
-                            tag,
-                            cname.clone(),
-                            args.into_iter().map(|a| a.expr).collect(),
-                        ),
+                        self.construct(&cname, tag, args.into_iter().map(|a| a.expr).collect()),
                         cname,
                     ));
                 }
@@ -7371,10 +7498,31 @@ impl LowerCtx {
             // `xs(i)` is `xs.apply(i)`: this value is no function.
             return self.unknown_member(&callee, "apply", node);
         }
-        Ok(TypedExpr::scalar(call_closure(
-            callee.expr,
-            args.into_iter().map(|a| a.expr).collect(),
-        )))
+        let args = args.into_iter().map(|a| a.expr).collect();
+        Ok(TypedExpr::scalar(call_function(callee.expr, args)))
+    }
+
+    /// The call of `n`, or of the value of `n` if `n` takes no arguments itself.
+    fn call_resolved(
+        &mut self,
+        n: &ExportedName,
+        parts: &[String],
+        ends: &[usize],
+        args: Vec<TypedExpr>,
+        has_explicit_using: bool,
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        let is_val = self.val_metas.contains_key(&n.symbol);
+        let is_value = matches!(n.kind, NameKind::Value | NameKind::Function { arity: 0 })
+            && !has_explicit_using
+            && (is_val || !args.is_empty())
+            && (self.def_sigs.get(&n.symbol)).is_none_or(|s| s.implicit_params.is_empty());
+        if !is_value {
+            return self.apply_resolved_checked(n, args, has_explicit_using, Some(node));
+        }
+        let callee = self.value_of_resolved_checked(n, node)?;
+        let callee = self.typed_part(node, ends, parts.len(), callee);
+        self.call_value(callee, args, node)
     }
 
     fn lower_path_call_with_using(
@@ -7448,11 +7596,11 @@ impl LowerCtx {
                 });
             }
             if let Some(n) = self.resolve_name(raw, any_kind, node)? {
-                return self.apply_resolved_checked(&n, args, has_explicit_using, Some(node));
+                return self.call_resolved(&n, parts, ends, args, has_explicit_using, node);
             }
         } else if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
             if used == parts.len() {
-                return self.apply_resolved_checked(&n, args, has_explicit_using, Some(node));
+                return self.call_resolved(&n, parts, ends, args, has_explicit_using, node);
             }
             // `M.v.p.m(args)`: member accesses on the value of `M.v`, then a method call.
             let mut recv = self.value_of_resolved_checked(&n, node)?;
@@ -8109,9 +8257,12 @@ impl LowerCtx {
         };
         // Case class field access
         if let Some(cands) = self.field_accessors.get(prop) {
-            for (cname, tag, arity, idx) in cands {
+            for (cname, tag, arity, idx, cell) in cands {
                 let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_cf")).collect();
-                let body = var(&binds[*idx]);
+                let mut body = var(&binds[*idx]);
+                if *cell {
+                    body = prim(PrimOp::RefGet, vec![body]);
+                }
                 extra_alts.push(FrontendAlt {
                     tag: *tag,
                     ctor_name: cname.clone(),
@@ -8119,6 +8270,12 @@ impl LowerCtx {
                     body,
                 });
             }
+        }
+        if let Some(class) = &recv.class_sym
+            && extra_alts.iter().all(|a| a.ctor_name != *class)
+            && let Some(alt) = self.read_alt(class, prop)
+        {
+            extra_alts.push(alt);
         }
         // Enum methods when receiver static type is not tracked
         if let Some(ecands) = self.enum_by_method.get(prop) {
@@ -8824,10 +8981,20 @@ impl LowerCtx {
                     // `case P` without arguments compares with the object `P`.
                     return self.reject_pattern(sp);
                 }
+                let mut args = arg_pats;
+                if let Some(layout) = self.cell_layout(&cname) {
+                    args.resize(layout.fields.len(), Pat::Wild); // default: the fields of the body
+                    for (arg, (_, cell)) in args.iter_mut().zip(&layout.fields) {
+                        if *cell {
+                            let value = std::mem::replace(arg, Pat::Wild); // default: replaced at once
+                            *arg = Pat::Ref(Box::new(value));
+                        }
+                    }
+                }
                 return Ok(Pat::Con {
                     ctor: cname,
                     tag,
-                    args: arg_pats,
+                    args,
                 });
             }
             if parts.len() == 1 && parts[0] == "Some" && arg_pats.len() == 1 {
@@ -8853,10 +9020,14 @@ impl LowerCtx {
 
     fn lift_closure(
         &mut self,
-        params: Vec<String>,
+        mut params: Vec<String>,
         body: FrontendExpr,
         outer_scope: &BTreeSet<String>,
     ) -> FrontendExpr {
+        if params.is_empty() {
+            // `() => e` takes the argument that `call_function` gives (ADR 0316).
+            params.push(self.fresh.fresh("_unit"));
+        }
         let mut bound: BTreeSet<String> = params.iter().cloned().collect();
         let _ = &mut bound;
         let mut fvs = BTreeSet::new();
@@ -8900,6 +9071,14 @@ pub(crate) fn scala_op_spec(op: &str) -> (u8, bool) {
         1
     };
     (prec, right)
+}
+
+/// The call of a function value. One without parameters gets `()` (ADR 0316).
+fn call_function(f: FrontendExpr, mut args: Vec<FrontendExpr>) -> FrontendExpr {
+    if args.is_empty() {
+        args.push(unit()); // default: an unused argument
+    }
+    call_closure(f, args)
 }
 
 fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {

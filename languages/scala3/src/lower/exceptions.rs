@@ -1,6 +1,6 @@
 //! Exceptions and patterns with a class (ADR 0305, 3 and 5).
 
-use super::{Binding, LowerCtx, ScalaClassMeta};
+use super::{LowerCtx, ScalaClassMeta};
 use crate::classes::{
     ClassKind, VT_IS, VT_UNCAUGHT, is_throwable, jvm_package, linearized_ancestors,
     parent_constr_apps, vt_call, vt_call_or, vt_key_method,
@@ -182,6 +182,7 @@ impl LowerCtx {
                 _ => None,
             })
             .unwrap_or_else(|| (ctor_hash(&meta.symbol), meta.ctor_params.len()));
+        let shape = (shape.0, self.con_arity(&meta.symbol, shape.1));
         self.ctors.register_fixed(&meta.symbol, shape.0, shape.1);
         shape
     }
@@ -275,20 +276,14 @@ impl LowerCtx {
             let mut env = BTreeMap::new();
             let mut scope = BTreeSet::from([this.clone()]);
             let mut bindings = Vec::with_capacity(arity);
-            for f in &meta.ctor_params {
+            for (f, cell) in super::cases::layout(meta).map_or_else(Vec::new, |l| l.fields) {
                 let field = self.fresh.fresh(&format!("_{}", clean_sym(&f.name)));
                 scope.insert(field.clone());
                 if let Some(ty) = self.library_ty(parse_type_text(&f.ty, &BTreeSet::new())) {
                     self.var_tys.insert(field.clone(), ty);
                 }
-                env.insert(
-                    f.name.clone(),
-                    Binding::Val {
-                        var: field.clone(),
-                        is_float: f.is_float,
-                        is_array: f.is_array,
-                    },
-                );
+                let binding = self.field_binding(&f, cell, &field);
+                env.insert(f.name, binding);
                 bindings.push(field);
             }
             let mut message = None;
