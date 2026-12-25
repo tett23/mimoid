@@ -58,6 +58,7 @@ const MODULES: [&str; 52] = [
     "Foreign",
     "Foreign.C.ConstPtr",
     "Foreign.C.Types",
+    "GHC.Generics",
     "GHC.IsList",
     "Numeric.Natural",
     "System.Exit",

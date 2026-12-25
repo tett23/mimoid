@@ -6,17 +6,25 @@
 //! imports.
 
 mod functor;
+mod generic;
+pub(crate) mod standalone;
 
 pub(crate) use functor::DERIVED_CONTEXT;
 
 use crate::infer::declared_fixities;
 use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use crate::normalize::INFIX_CON;
-use crate::types::Fixity;
-use mimoid_lang_common::peghs::{CstNode, Pos};
+use crate::types::{Fixity, base_of};
+use mimoid_lang_common::peghs::{CstNode, Pos, Span};
 use std::collections::{BTreeMap, BTreeSet};
 
 const P: &str = "MimoidDerive.";
+
+/// Marks the body of an instance from a standalone `deriving` (ADR 0221).
+pub(crate) const STANDALONE: &str = "StandaloneDeriving";
+
+/// Marks the body of an instance that has the methods of the type inside the newtype (ADR 0221).
+pub(crate) const VIA_NEWTYPE: &str = "ViaNewtype";
 
 struct DataShape {
     name: String,
@@ -28,12 +36,14 @@ struct DataShape {
     infix: Vec<Option<u8>>,
     /// For the fields of each constructor, the function that shows a field of an unboxed type.
     hash_shows: Vec<Vec<Option<&'static str>>>,
+    /// The types of the fields, for the context of an instance of a type with parameters.
+    field_types: Vec<String>,
 }
 
 /// The function of the Prelude that shows a value of the type constructor `con`, if that is
 /// unboxed (ADR 0204).
 fn hash_show(con: &str) -> Option<&'static str> {
-    Some(match crate::types::base_of(con) {
+    Some(match base_of(con) {
         "Int#" => "prim'showsIntHash",
         "Word#" => "prim'showsWordHash",
         "Char#" => "prim'showsCharHash",
@@ -63,7 +73,7 @@ fn shape(
     synonyms: &functor::Synonyms<'_>,
 ) -> Option<DataShape> {
     let name = prefix_name(dd.child_rule("ConId")?);
-    let params = dd
+    let params: Vec<String> = dd
         .child_rules("TyParam")
         .iter()
         .filter_map(|p| p.child_rule("VarId").map(text))
@@ -105,8 +115,11 @@ fn shape(
                 .collect()
         })
         .collect();
+    let mut field_types = functor::field_sources(dd, &params, synonyms);
+    field_types.retain(|t| hash_show(t).is_none());
     Some(DataShape {
         name,
+        field_types,
         params,
         ctors,
         infix,
@@ -135,18 +148,35 @@ fn is_existential(cd: &CstNode) -> bool {
     cd.child_rule("Context").is_some() || all != known
 }
 
-fn head(s: &DataShape, class: &str) -> String {
-    let ctx: Vec<String> = s.params.iter().map(|p| format!("{P}{class} {p}")).collect();
-    let ty = if s.params.is_empty() {
+/// The type with its parameters.
+fn applied(s: &DataShape) -> String {
+    if s.params.is_empty() {
         s.name.clone()
     } else {
         format!("({} {})", s.name, s.params.join(" "))
-    };
-    if ctx.is_empty() {
-        format!("instance {P}{class} {ty} where\n")
-    } else {
-        format!("instance ({}) => {P}{class} {ty} where\n", ctx.join(", "))
     }
+}
+
+/// The first line of an instance. Its context has a constraint for each field and those of the
+/// superclasses, which the inference simplifies (ADR 0221). An instance for a type without
+/// parameters has no context: a field without an instance is an error in the methods.
+fn head(s: &DataShape, class: &str) -> String {
+    let ty = applied(s);
+    if s.params.is_empty() {
+        return format!("instance {P}{class} {ty} where\n");
+    }
+    let superclass = match class {
+        "Ord" => Some("Eq"),
+        "Ix" => Some("Ord"),
+        _ => None,
+    };
+    let fields = s.field_types.iter().map(|t| format!("{P}{class} {t}"));
+    let supers = superclass.map(|c| format!("{P}{c} {ty}"));
+    let context: Vec<String> = fields.chain(supers).collect();
+    format!(
+        "instance ({}) => {P}{class} {ty} where\n",
+        context.join(", ")
+    )
 }
 
 fn pat(c: &str, n: usize, v: &str) -> String {
@@ -301,11 +331,7 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
             s.name
         ));
     }
-    let ty = if s.params.is_empty() {
-        s.name.clone()
-    } else {
-        format!("({} {})", s.name, s.params.join(" "))
-    };
+    let ty = applied(s);
     let mut out = format!("instance {P}Enum {ty} where\n");
     for (i, (c, _, _)) in s.ctors.iter().enumerate() {
         out.push_str(&format!("  fromEnum {c} = {i}\n"));
@@ -349,11 +375,7 @@ fn derive_bounded(s: &DataShape) -> Result<String, String> {
             s.name
         ));
     }
-    let ty = if s.params.is_empty() {
-        s.name.clone()
-    } else {
-        format!("({} {})", s.name, s.params.join(" "))
-    };
+    let ty = applied(s);
     let first = &s.ctors.first().unwrap().0;
     let last = &s.ctors.last().unwrap().0;
     Ok(format!(
@@ -484,15 +506,6 @@ fn derive_read(s: &DataShape) -> Result<String, String> {
 
 const READ_LISTS: &str = "  readListPrec = MimoidDerive.readListPrecDefault\n  readList = MimoidDerive.readListDefault\n";
 
-/// The instance of `Read` for a newtype that reads as its field.
-fn derive_newtype_read(s: &DataShape) -> String {
-    let c = &s.ctors[0].0;
-    format!(
-        "{}  readPrec = {P}fmap {c} {P}readPrec\n  readListPrec = {P}fmap ({P}map {c}) {P}readListPrec\n  readList = {P}readListDefault\n",
-        head(s, "Read")
-    )
-}
-
 /// The instance of `Ix` for an enumeration or a type with one constructor, as in chapter 11 of
 /// the Haskell 2010 report. The inference brings the names of `Data.Ix` into scope for it.
 fn derive_ix(s: &DataShape, is_newtype: bool) -> Result<String, String> {
@@ -555,14 +568,121 @@ fn derive_ix(s: &DataShape, is_newtype: bool) -> Result<String, String> {
     Ok(out)
 }
 
-/// Names the context of an instance from [`functor::derive`], which is not simple yet.
+/// How an instance is derived.
+enum Derived {
+    /// The source of the instance.
+    Code(String),
+    /// The methods are those of the type inside the newtype.
+    Newtype,
+    Nothing,
+}
+
+/// What the generators read from the declaration of a type.
+struct Stock<'a> {
+    dd: &'a CstNode,
+    shape: &'a DataShape,
+    synonyms: &'a functor::Synonyms<'a>,
+    fixities: &'a BTreeMap<String, Fixity>,
+    /// The module that declares the type.
+    module: &'a str,
+    /// Whether the module has `StrictData`.
+    strict_data: bool,
+    /// The arguments of the type in the head of a standalone declaration.
+    args: Option<Vec<String>>,
+}
+
+/// Whether `deriving` with `strategy` takes the methods of the class `class`, an unqualified
+/// name, from the type inside a newtype. The classes of which GHC does the same in another way
+/// have code of their own.
+pub(crate) fn uses_newtype(class: &str, strategy: Option<&str>) -> bool {
+    const OWN_CODE: &[&str] = &[
+        "Data",
+        "Foldable",
+        "Functor",
+        "Generic",
+        "Generic1",
+        "Lift",
+        "Read",
+        "Show",
+        "Traversable",
+        "Typeable",
+    ];
+    match strategy {
+        Some(s) => s == "newtype",
+        None => !OWN_CODE.contains(&class),
+    }
+}
+
+/// The instance of the class `class`, an unqualified name.
+fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived, String> {
+    let s = t.shape;
+    let is_newtype = t.dd.kind == "NewtypeDecl";
+    match strategy {
+        Some("anyclass") => {
+            return Err(format!(
+                "deriving anyclass for '{}' is not supported",
+                s.name
+            ));
+        }
+        Some("newtype") if !is_newtype => {
+            return Err(format!(
+                "deriving newtype is only valid on newtype ('{}')",
+                s.name
+            ));
+        }
+        _ => {}
+    }
+    match class {
+        "Lift" => {
+            return Err(
+                "deriving Lift needs TemplateHaskell, which is not supported (ADR 0221)".to_owned(),
+            );
+        }
+        "Data" | "Generic1" => {
+            return Err(format!("deriving {class} is not supported (ADR 0221)"));
+        }
+        _ => {}
+    }
+    if is_newtype && uses_newtype(class, strategy) {
+        return Ok(Derived::Newtype);
+    }
+    Ok(Derived::Code(match class {
+        "Eq" => derive_eq(s),
+        "Ord" => derive_ord(s, is_newtype),
+        "Show" => derive_show(s),
+        "Read" => derive_read(s)?,
+        "Enum" => derive_enum(s)?,
+        "Bounded" => derive_bounded(s)?,
+        "Ix" => derive_ix(s, is_newtype)?,
+        "Functor" | "Foldable" | "Traversable" => functor::derive(class, t.dd, s, t.synonyms)?,
+        "Generic" => generic::derive(t)?,
+        // Every type has the instance (ADR 0190).
+        "Typeable" => return Ok(Derived::Nothing),
+        other => {
+            return Err(format!(
+                "deriving {other} for '{}' is not supported (ADR 0049)",
+                s.name
+            ));
+        }
+    }))
+}
+
+/// A node without text, which marks the node that it is in.
+fn rule_node(kind: &str, span: Span) -> CstNode {
+    CstNode {
+        is_token: false,
+        kind: kind.to_owned(),
+        label: None,
+        text: String::new(),
+        span,
+        children: Vec::new(),
+    }
+}
+
+/// Names the context of a derived instance, which is not simple yet.
 fn mark_context(d: &mut CstNode) {
     for body in d.children.iter_mut().flat_map(|c| &mut c.children) {
-        let class = body.child_rule("QConId").map(text).unwrap_or_default();
-        if !matches!(
-            class.strip_prefix(P),
-            Some("Functor" | "Foldable" | "Traversable")
-        ) {
+        if body.child_rule("QConId").is_none() {
             continue;
         }
         for c in body.children.iter_mut().filter(|c| !c.is_token) {
@@ -571,6 +691,30 @@ fn mark_context(d: &mut CstNode) {
             }
         }
     }
+}
+
+/// Marks the body of the instance `d` with [`VIA_NEWTYPE`]. The inference finds its context.
+fn mark_newtype(d: &mut CstNode) {
+    for body in d.children.iter_mut().flat_map(|c| &mut c.children) {
+        if body.kind == "InstBody" {
+            for marker in [DERIVED_CONTEXT, VIA_NEWTYPE] {
+                body.children.push(rule_node(marker, body.span));
+            }
+        }
+    }
+}
+
+/// The classes of a `deriving` clause, each with its arguments before the type.
+pub(crate) fn derived_classes(dv: &CstNode) -> Vec<(&CstNode, Vec<&CstNode>)> {
+    let mut out: Vec<(&CstNode, Vec<&CstNode>)> = Vec::new();
+    for c in dv.children.iter().filter(|c| !c.is_token) {
+        match (c.kind.as_str(), out.last_mut()) {
+            ("QConId", _) => out.push((c, Vec::new())),
+            ("TypeAtom", Some((_, args))) => args.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Errors in the generated `n` are reported at `at`. The offsets, which tell the nodes apart,
@@ -613,20 +757,24 @@ pub fn derived_instances_with(
     root: &CstNode,
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
-    add_derived_instances(root.clone(), parse_fn)
+    add_derived_instances(root.clone(), false, parse_fn)
 }
 
 /// [`derived_instances_with`] without a copy of the module.
 pub(crate) fn add_derived_instances(
     mut root: CstNode,
+    strict_data: bool,
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
     let decls = crate::infer::top_decls(&root);
-    let fixities = declared_fixities(&decls).into_iter().collect();
+    let fixities: BTreeMap<String, Fixity> = declared_fixities(&decls).into_iter().collect();
+    let module = crate::program::module_name(&root);
     let synonyms = functor::synonyms(&decls);
     let mut src = String::new();
     // The first line of the code of each class, with the place of the class in the source.
     let mut places: Vec<(usize, Pos)> = Vec::new();
+    // The indexes in `places` of the instances with the methods of the type inside a newtype.
+    let mut via_newtype = BTreeSet::new();
     for td in decls {
         let Some(dd) = td
             .child_rule("DataDecl")
@@ -634,7 +782,6 @@ pub(crate) fn add_derived_instances(
         else {
             continue;
         };
-        let is_newtype = td.child_rule("NewtypeDecl").is_some();
         let dvs = dd.child_rules("Deriving");
         if dvs.is_empty() {
             continue;
@@ -651,52 +798,31 @@ pub(crate) fn add_derived_instances(
                 cd.child_rule("ConId").map(text).unwrap_or_default()
             ));
         }
+        let stock = Stock {
+            dd,
+            shape: &s,
+            synonyms: &synonyms,
+            fixities: &fixities,
+            module: &module,
+            strict_data,
+            args: None,
+        };
         for dv in dvs {
-            let strat = dv.child_rule("DerivingStrategy").map(text);
-            if strat.as_deref() == Some("anyclass") {
-                return Err(format!(
-                    "deriving anyclass for '{}' is not supported",
-                    s.name
-                ));
-            }
-            if strat.as_deref() == Some("newtype") && !is_newtype {
-                return Err(format!(
-                    "deriving newtype is only valid on newtype ('{}')",
-                    s.name
-                ));
-            }
-            for c in dv.child_rules("QConId") {
+            let strategy = dv.child_rule("DerivingStrategy").map(text);
+            for (c, args) in derived_classes(dv) {
                 let class = text(c);
-                let class = crate::types::base_of(&class).to_owned();
-                let code = match class.as_str() {
-                    "Eq" => derive_eq(&s),
-                    "Ord" => derive_ord(&s, is_newtype),
-                    "Show" => derive_show(&s),
-                    "Read" if strat.as_deref() == Some("newtype") => derive_newtype_read(&s),
-                    "Read" => derive_read(&s)?,
-                    "Enum" => derive_enum(&s)?,
-                    "Bounded" => derive_bounded(&s)?,
-                    "Ix" => derive_ix(&s, is_newtype)?,
-                    "Functor" | "Foldable" | "Traversable"
-                        if strat.as_deref() == Some("newtype") =>
-                    {
-                        return Err(format!(
-                            "deriving newtype {class} for '{}' is not supported (ADR 0183)",
-                            s.name
-                        ));
+                let code = match derive(base_of(&class), strategy.as_deref(), &stock)? {
+                    Derived::Code(code) => code,
+                    Derived::Newtype => {
+                        via_newtype.insert(places.len());
+                        let args: String = args.iter().map(|a| format!(" {}", text(a))).collect();
+                        format!("instance {class}{args} {}\n", applied(&s))
                     }
-                    "Functor" | "Foldable" | "Traversable" => {
-                        functor::derive(&class, dd, &s, &synonyms)?
-                    }
-                    // Every type has the instance (ADR 0190).
-                    "Typeable" => continue,
-                    other => {
-                        return Err(format!(
-                            "deriving {other} for '{}' is not supported (ADR 0049)",
-                            s.name
-                        ));
-                    }
+                    Derived::Nothing => continue,
                 };
+                if !args.is_empty() && !via_newtype.contains(&places.len()) {
+                    return Err(format!("the class '{class}' has only one argument"));
+                }
                 places.push((src.lines().count() + 1, c.span.start));
                 src.push_str(&code);
             }
@@ -722,11 +848,14 @@ pub(crate) fn add_derived_instances(
                 .cloned()
                 .map(|mut d| {
                     let line = d.span.start.line;
-                    let class = places.iter().rev().find(|(first, _)| *first <= line);
-                    if let Some((_, at)) = class {
-                        place_at(&mut d, *at);
+                    let class = places.iter().rposition(|(first, _)| *first <= line);
+                    if let Some(i) = class {
+                        place_at(&mut d, places[i].1);
                     }
                     mark_context(&mut d);
+                    if class.is_some_and(|i| via_newtype.contains(&i)) {
+                        mark_newtype(&mut d);
+                    }
                     d
                 })
                 .collect()

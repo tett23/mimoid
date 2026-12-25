@@ -9,6 +9,7 @@ import qualified Prelude as P
 
 infixl 9 \\
 
+type role Set nominal
 data Set a = Tip | Bin !Int !a !(Set a) !(Set a)
 
 -- Query ---------------------------------------------------------------------------

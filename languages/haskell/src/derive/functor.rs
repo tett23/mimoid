@@ -192,12 +192,18 @@ impl Field {
 
     /// The type as an argument in the source.
     fn source(&self) -> String {
+        self.source_at(&|_| None)
+    }
+
+    /// The same with the source that `at` gives for a variable.
+    fn source_at(&self, at: &dyn Fn(&str) -> Option<String>) -> String {
         match self {
-            Field::Var(n) | Field::Con(n) => n.clone(),
-            Field::App(a, b) => format!("({} {})", a.source(), b.source()),
-            Field::Fun(a, b) => format!("({} -> {})", a.source(), b.source()),
+            Field::Var(n) => at(n).unwrap_or_else(|| n.clone()),
+            Field::Con(n) => n.clone(),
+            Field::App(a, b) => format!("({} {})", a.source_at(at), b.source_at(at)),
+            Field::Fun(a, b) => format!("({} -> {})", a.source_at(at), b.source_at(at)),
             Field::Tuple(ts) => {
-                let ts: Vec<String> = ts.iter().map(Field::source).collect();
+                let ts: Vec<String> = ts.iter().map(|t| t.source_at(at)).collect();
                 format!("({})", ts.join(", "))
             }
             Field::Other(_) => "_".to_owned(),
@@ -409,6 +415,75 @@ impl Deriving<'_> {
     }
 }
 
+/// The types of the fields of the constructor `cd`, with the names `params` for the parameters.
+fn field_types(cd: &CstNode, params: &[String], synonyms: &Synonyms<'_>) -> Vec<Field> {
+    // The result of a constructor in the `where` form can name the parameters otherwise.
+    let vars = cd
+        .child_rule("GadtResult")
+        .and_then(|r| r.child_rule("TypeApp"));
+    let vars = vars
+        .map(|ta| ta.child_rules("TypeAtom"))
+        .unwrap_or_default()
+        .iter()
+        .skip(1)
+        .map(|a| text(a))
+        .zip(params.iter().cloned().map(Field::Var))
+        .collect();
+    let reader = Reader {
+        synonyms,
+        vars,
+        depth: 0,
+    };
+    let mut types: Vec<Field> = cd
+        .child_rules("ArgType")
+        .iter()
+        .filter_map(|a| a.child_rule("TypeAtom"))
+        .map(|a| reader.atom(a))
+        .collect();
+    for fd in cd.child_rules("FieldDecl") {
+        if let Some(t) = fd.child_rule("TypeExpr") {
+            types.extend(fd.child_rules("VarId").iter().map(|_| reader.expr(t)));
+        }
+    }
+    types
+}
+
+/// The types of the fields of `cd` as arguments in the source, with the source `args` for the
+/// parameters `params`. Nothing if one is not taken apart.
+pub(super) fn field_types_at(
+    cd: &CstNode,
+    params: &[String],
+    args: &[String],
+    synonyms: &Synonyms<'_>,
+) -> Option<Vec<String>> {
+    let known: BTreeMap<&String, &String> = params.iter().zip(args).collect();
+    let at = |v: &str| known.get(&v.to_owned()).map(|a| (*a).clone());
+    let types = field_types(cd, params, synonyms);
+    types
+        .iter()
+        .map(|t| (!has_other(t)).then(|| t.source_at(&at)))
+        .collect()
+}
+
+/// The types of the fields of the data type `dd` as arguments in the source, each once. A type
+/// that is not taken apart is not there: the code that uses the field reports it.
+pub(super) fn field_sources(
+    dd: &CstNode,
+    params: &[String],
+    synonyms: &Synonyms<'_>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for cd in dd.child_rules("ConDef") {
+        for t in field_types(cd, params, synonyms) {
+            let source = t.source();
+            if !has_other(&t) && !out.contains(&source) {
+                out.push(source);
+            }
+        }
+    }
+    out
+}
+
 fn has_other(t: &Field) -> bool {
     match t {
         Field::Var(_) | Field::Con(_) => false,
@@ -444,33 +519,7 @@ pub(super) fn derive(
     let mut body = String::new();
     let mut ctors = Vec::new();
     for (cd, (c, ..)) in dd.child_rules("ConDef").into_iter().zip(&s.ctors) {
-        // The result of a constructor in the `where` form can name the parameters otherwise.
-        let vars = cd
-            .child_rule("GadtResult")
-            .and_then(|r| r.child_rule("TypeApp"));
-        let vars = vars
-            .map(|ta| ta.child_rules("TypeAtom"))
-            .unwrap_or_default()
-            .iter()
-            .skip(1)
-            .map(|a| text(a))
-            .zip(s.params.iter().cloned().map(Field::Var))
-            .collect();
-        let reader = Reader {
-            synonyms,
-            vars,
-            depth: 0,
-        };
-        let mut types: Vec<Field> = cd
-            .child_rules("ArgType")
-            .iter()
-            .filter_map(|a| a.child_rule("TypeAtom"))
-            .map(|a| reader.atom(a))
-            .collect();
-        for fd in cd.child_rules("FieldDecl") {
-            let t = fd.child_rule("TypeExpr").ok_or("bad field")?;
-            types.extend(fd.child_rules("VarId").iter().map(|_| reader.expr(t)));
-        }
+        let types = field_types(cd, &s.params, synonyms);
         let places = types
             .iter()
             .map(|t| d.place(t))

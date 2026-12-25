@@ -1,10 +1,10 @@
 # Instances of base 4.20.2.0 (GHC 9.10.3), by scripts/list-base-instances.py (ADR 0214)
 Alternative	(Alternative f, Alternative g) => Alternative (Data.Functor.Product.Product f g)	have
-Alternative	(Alternative f, Alternative g) => Alternative (f :*: g)	pending 0221
+Alternative	(Alternative f, Alternative g) => Alternative (f :*: g)	have
 Alternative	(Alternative f, Applicative g) => Alternative (Compose f g)	have
-Alternative	(Alternative f, Applicative g) => Alternative (f :.: g)	pending 0221
+Alternative	(Alternative f, Applicative g) => Alternative (f :.: g)	have
 Alternative	(ArrowZero a, ArrowPlus a) => Alternative (WrappedArrow a b)	have
-Alternative	(Generic1 f, Alternative (Rep1 f)) => Alternative (Generically1 f)	pending 0221
+Alternative	(Generic1 f, Alternative (Rep1 f)) => Alternative (Generically1 f)	excluded mimoid does not derive Generic1
 Alternative	Alternative GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 Alternative	Alternative IO	have
 Alternative	Alternative Maybe	have
@@ -12,21 +12,21 @@ Alternative	Alternative Proxy	have
 Alternative	Alternative ReadP	have
 Alternative	Alternative ReadPrec	have
 Alternative	Alternative STM	excluded a type of the runtime, or one that mimoid does not have
-Alternative	Alternative U1	pending 0221
+Alternative	Alternative U1	have
 Alternative	Alternative ZipList	have
 Alternative	Alternative []	have
 Alternative	Alternative f => Alternative (Alt f)	have
 Alternative	Alternative f => Alternative (Ap f)	have
-Alternative	Alternative f => Alternative (M1 i c f)	pending 0221
-Alternative	Alternative f => Alternative (Rec1 f)	pending 0221
+Alternative	Alternative f => Alternative (M1 i c f)	have
+Alternative	Alternative f => Alternative (Rec1 f)	have
 Alternative	Alternative m => Alternative (Kleisli m a)	have
 Alternative	ArrowPlus a => Alternative (ArrowMonad a)	have
 Alternative	MonadPlus m => Alternative (WrappedMonad m)	have
 Applicative	(Applicative f, Applicative g) => Applicative (Compose f g)	have
 Applicative	(Applicative f, Applicative g) => Applicative (Data.Functor.Product.Product f g)	have
-Applicative	(Applicative f, Applicative g) => Applicative (f :*: g)	pending 0221
-Applicative	(Applicative f, Applicative g) => Applicative (f :.: g)	pending 0221
-Applicative	(Generic1 f, Applicative (Rep1 f)) => Applicative (Generically1 f)	pending 0221
+Applicative	(Applicative f, Applicative g) => Applicative (f :*: g)	have
+Applicative	(Applicative f, Applicative g) => Applicative (f :.: g)	have
+Applicative	(Generic1 f, Applicative (Rep1 f)) => Applicative (Generically1 f)	excluded mimoid does not derive Generic1
 Applicative	(Monoid a, Monoid b) => Applicative ((,,) a b)	have
 Applicative	(Monoid a, Monoid b, Monoid c) => Applicative ((,,,) a b c)	have
 Applicative	Applicative ((->) r)	have
@@ -50,25 +50,25 @@ Applicative	Applicative Identity	have
 Applicative	Applicative Maybe	have
 Applicative	Applicative NoIO	excluded a type of the runtime, or one that mimoid does not have
 Applicative	Applicative NonEmpty	have
-Applicative	Applicative Par1	pending 0221
+Applicative	Applicative Par1	have
 Applicative	Applicative Proxy	have
 Applicative	Applicative ReadP	have
 Applicative	Applicative ReadPrec	have
 Applicative	Applicative STM	excluded a type of the runtime, or one that mimoid does not have
 Applicative	Applicative Solo	have
-Applicative	Applicative U1	pending 0221
+Applicative	Applicative U1	have
 Applicative	Applicative ZipList	have
 Applicative	Applicative []	have
 Applicative	Applicative f => Applicative (Alt f)	have
 Applicative	Applicative f => Applicative (Ap f)	have
-Applicative	Applicative f => Applicative (M1 i c f)	pending 0221
-Applicative	Applicative f => Applicative (Rec1 f)	pending 0221
+Applicative	Applicative f => Applicative (M1 i c f)	have
+Applicative	Applicative f => Applicative (Rec1 f)	have
 Applicative	Applicative m => Applicative (Kleisli m a)	have
 Applicative	Arrow a => Applicative (ArrowMonad a)	have
 Applicative	Arrow a => Applicative (WrappedArrow a b)	have
 Applicative	Monad m => Applicative (WrappedMonad m)	have
 Applicative	Monoid a => Applicative ((,) a)	have
-Applicative	Monoid c => Applicative (K1 i c)	pending 0221
+Applicative	Monoid c => Applicative (K1 i c)	have
 Applicative	Monoid m => Applicative (Const m)	have
 Arrow	Arrow (->)	have
 Arrow	Monad m => Arrow (Kleisli m)	have
@@ -86,7 +86,7 @@ Bifoldable	Bifoldable ((,,,,) x y z)	have
 Bifoldable	Bifoldable ((,,,,,) x y z w)	have
 Bifoldable	Bifoldable ((,,,,,,) x y z w v)	have
 Bifoldable	Bifoldable (,)	have
-Bifoldable	Bifoldable (K1 i)	pending 0221
+Bifoldable	Bifoldable (K1 i)	have
 Bifoldable	Bifoldable Arg	have
 Bifoldable	Bifoldable Const	have
 Bifoldable	Bifoldable Either	have
@@ -103,7 +103,7 @@ Bifunctor	Bifunctor ((,,,,) x1 x2 x3)	have
 Bifunctor	Bifunctor ((,,,,,) x1 x2 x3 x4)	have
 Bifunctor	Bifunctor ((,,,,,,) x1 x2 x3 x4 x5)	have
 Bifunctor	Bifunctor (,)	have
-Bifunctor	Bifunctor (K1 i)	pending 0221
+Bifunctor	Bifunctor (K1 i)	have
 Bifunctor	Bifunctor Arg	have
 Bifunctor	Bifunctor Const	have
 Bifunctor	Bifunctor Either	have
@@ -113,7 +113,7 @@ Bitraversable	Bitraversable ((,,,,) x y z)	have
 Bitraversable	Bitraversable ((,,,,,) x y z w)	have
 Bitraversable	Bitraversable ((,,,,,,) x y z w v)	have
 Bitraversable	Bitraversable (,)	have
-Bitraversable	Bitraversable (K1 i)	pending 0221
+Bitraversable	Bitraversable (K1 i)	have
 Bitraversable	Bitraversable Arg	have
 Bitraversable	Bitraversable Const	have
 Bitraversable	Bitraversable Either	have
@@ -201,7 +201,7 @@ Bounded	Bounded ()	have
 Bounded	Bounded (Proxy t)	have
 Bounded	Bounded (f (g a)) => Bounded (Compose f g a)	have
 Bounded	Bounded All	have
-Bounded	Bounded Associativity	pending 0221
+Bounded	Bounded Associativity	have
 Bounded	Bounded Bool	have
 Bounded	Bounded ByteOrder	excluded a type of the runtime, or one that mimoid does not have
 Bounded	Bounded CBlkCnt	excluded mimoid has no such C type
@@ -246,7 +246,7 @@ Bounded	Bounded CUid	excluded mimoid has no such C type
 Bounded	Bounded CWchar	have
 Bounded	Bounded Char	have
 Bounded	Bounded Data.Monoid.Any	have
-Bounded	Bounded DecidedStrictness	pending 0221
+Bounded	Bounded DecidedStrictness	have
 Bounded	Bounded Fd	excluded mimoid has no such C type
 Bounded	Bounded GeneralCategory	have
 Bounded	Bounded Int	have
@@ -257,8 +257,8 @@ Bounded	Bounded Int8	have
 Bounded	Bounded IntPtr	have
 Bounded	Bounded Levity	excluded a type of the runtime, or one that mimoid does not have
 Bounded	Bounded Ordering	have
-Bounded	Bounded SourceStrictness	pending 0221
-Bounded	Bounded SourceUnpackedness	pending 0221
+Bounded	Bounded SourceStrictness	have
+Bounded	Bounded SourceUnpackedness	have
 Bounded	Bounded VecCount	excluded a type of the runtime, or one that mimoid does not have
 Bounded	Bounded VecElem	excluded a type of the runtime, or one that mimoid does not have
 Bounded	Bounded Word	have
@@ -293,22 +293,22 @@ Category	Category Op	pending 0197
 Category	Monad m => Category (Kleisli m)	have
 Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Product.Product f g)	pending 0197
 Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Sum.Sum f g)	pending 0197
-Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :*: g)	pending 0221
-Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :+: g)	pending 0221
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :*: g)	have
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :+: g)	have
 Contravariant	(Functor f, Contravariant g) => Contravariant (Compose f g)	pending 0197
-Contravariant	(Functor f, Contravariant g) => Contravariant (f :.: g)	pending 0221
+Contravariant	(Functor f, Contravariant g) => Contravariant (f :.: g)	have
 Contravariant	Contravariant (Const a)	have
-Contravariant	Contravariant (K1 i c)	pending 0221
+Contravariant	Contravariant (K1 i c)	have
 Contravariant	Contravariant (Op a)	have
 Contravariant	Contravariant Comparison	have
 Contravariant	Contravariant Equivalence	have
 Contravariant	Contravariant Predicate	have
 Contravariant	Contravariant Proxy	have
-Contravariant	Contravariant U1	pending 0221
-Contravariant	Contravariant V1	pending 0221
+Contravariant	Contravariant U1	have
+Contravariant	Contravariant V1	have
 Contravariant	Contravariant f => Contravariant (Alt f)	pending 0197
-Contravariant	Contravariant f => Contravariant (M1 i c f)	pending 0221
-Contravariant	Contravariant f => Contravariant (Rec1 f)	pending 0221
+Contravariant	Contravariant f => Contravariant (M1 i c f)	have
+Contravariant	Contravariant f => Contravariant (Rec1 f)	have
 Enum	(Enum a, Bounded a, Eq a) => Enum (Down a)	have
 Enum	(a ~ b) => Enum (a :~: b)	excluded proofs of type equality have no module
 Enum	(a ~~ b) => Enum (a :~~: b)	excluded proofs of type equality have no module
@@ -319,7 +319,7 @@ Enum	Enum (Proxy s)	have
 Enum	Enum (f (g a)) => Enum (Compose f g a)	have
 Enum	Enum (f a) => Enum (Alt f a)	have
 Enum	Enum (f a) => Enum (Ap f a)	have
-Enum	Enum Associativity	pending 0221
+Enum	Enum Associativity	have
 Enum	Enum Bool	have
 Enum	Enum ByteOrder	excluded a type of the runtime, or one that mimoid does not have
 Enum	Enum CBlkCnt	excluded mimoid has no such C type
@@ -371,7 +371,7 @@ Enum	Enum CUShort	have
 Enum	Enum CUid	excluded mimoid has no such C type
 Enum	Enum CWchar	have
 Enum	Enum Char	have
-Enum	Enum DecidedStrictness	pending 0221
+Enum	Enum DecidedStrictness	have
 Enum	Enum DoCostCentres	excluded a type of the runtime, or one that mimoid does not have
 Enum	Enum DoHeapProfile	excluded a type of the runtime, or one that mimoid does not have
 Enum	Enum DoTrace	excluded a type of the runtime, or one that mimoid does not have
@@ -394,8 +394,8 @@ Enum	Enum Levity	excluded a type of the runtime, or one that mimoid does not hav
 Enum	Enum Natural	have
 Enum	Enum Ordering	have
 Enum	Enum SeekMode	pending 0196
-Enum	Enum SourceStrictness	pending 0221
-Enum	Enum SourceUnpackedness	pending 0221
+Enum	Enum SourceStrictness	have
+Enum	Enum SourceUnpackedness	have
 Enum	Enum VecCount	excluded a type of the runtime, or one that mimoid does not have
 Enum	Enum VecElem	excluded a type of the runtime, or one that mimoid does not have
 Enum	Enum Word	have
@@ -419,8 +419,8 @@ Enum	Enum a => Enum (Xor a)	pending 0197
 Enum	Integral a => Enum (Ratio a)	pending 0188
 Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Product.Product f g a)	have
 Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Sum.Sum f g a)	have
-Eq	(Eq (f p), Eq (g p)) => Eq ((:*:) f g p)	pending 0221
-Eq	(Eq (f p), Eq (g p)) => Eq ((:+:) f g p)	pending 0221
+Eq	(Eq (f p), Eq (g p)) => Eq ((:*:) f g p)	have
+Eq	(Eq (f p), Eq (g p)) => Eq ((:+:) f g p)	have
 Eq	(Eq a, Eq b) => Eq (Either a b)	have
 Eq	(Eq a, Eq b) => Eq (a, b)	have
 Eq	(Eq a, Eq b, Eq c) => Eq (a, b, c)	have
@@ -436,7 +436,7 @@ Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l) => E
 Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m)	have
 Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
 Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n, Eq o) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
-Eq	(Generic1 f, Eq (Rep1 f a)) => Eq (Generically1 f a)	pending 0221
+Eq	(Generic1 f, Eq (Rep1 f a)) => Eq (Generically1 f a)	excluded mimoid does not derive Generic1
 Eq	(Ix i, Eq e) => Eq (Array i e)	have
 Eq	Eq ()	have
 Eq	Eq (Chan a)	excluded a type of the runtime, or one that mimoid does not have
@@ -462,26 +462,26 @@ Eq	Eq (StableName a)	excluded a type of the runtime, or one that mimoid does not
 Eq	Eq (StablePtr a)	have
 Eq	Eq (TVar a)	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq (Type.Reflection.TypeRep a)	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq (U1 p)	pending 0221
-Eq	Eq (URec (Ptr ()) p)	pending 0221
-Eq	Eq (URec Char p)	pending 0221
-Eq	Eq (URec Double p)	pending 0221
-Eq	Eq (URec Float p)	pending 0221
-Eq	Eq (URec Int p)	pending 0221
-Eq	Eq (URec Word p)	pending 0221
-Eq	Eq (V1 p)	pending 0221
+Eq	Eq (U1 p)	have
+Eq	Eq (URec (Ptr ()) p)	excluded values without a box have no Generic
+Eq	Eq (URec Char p)	excluded values without a box have no Generic
+Eq	Eq (URec Double p)	excluded values without a box have no Generic
+Eq	Eq (URec Float p)	excluded values without a box have no Generic
+Eq	Eq (URec Int p)	excluded values without a box have no Generic
+Eq	Eq (URec Word p)	excluded values without a box have no Generic
+Eq	Eq (V1 p)	have
 Eq	Eq (a :~: b)	excluded proofs of type equality have no module
 Eq	Eq (a :~~: b)	excluded proofs of type equality have no module
 Eq	Eq (f (g a)) => Eq (Compose f g a)	have
-Eq	Eq (f (g p)) => Eq ((:.:) f g p)	pending 0221
+Eq	Eq (f (g p)) => Eq ((:.:) f g p)	have
 Eq	Eq (f a) => Eq (Alt f a)	have
 Eq	Eq (f a) => Eq (Ap f a)	have
-Eq	Eq (f p) => Eq (M1 i c f p)	pending 0221
-Eq	Eq (f p) => Eq (Rec1 f p)	pending 0221
+Eq	Eq (f p) => Eq (M1 i c f p)	have
+Eq	Eq (f p) => Eq (Rec1 f p)	have
 Eq	Eq All	have
 Eq	Eq ArithException	have
 Eq	Eq ArrayException	pending 0190
-Eq	Eq Associativity	pending 0221
+Eq	Eq Associativity	have
 Eq	Eq AsyncException	have
 Eq	Eq BigNat	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq BlockReason	excluded a type of the runtime, or one that mimoid does not have
@@ -545,7 +545,7 @@ Eq	Eq ConstrRep	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Data.Data.Fixity	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Data.Monoid.Any	have
 Eq	Eq DataRep	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq DecidedStrictness	pending 0221
+Eq	Eq DecidedStrictness	have
 Eq	Eq Double	have
 Eq	Eq Errno	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq ErrorCall	have
@@ -554,7 +554,7 @@ Eq	Eq Fd	excluded mimoid has no such C type
 Eq	Eq Fingerprint	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq Float	have
 Eq	Eq GHC.Exception.SrcLoc	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq GHC.Generics.Fixity	pending 0221
+Eq	Eq GHC.Generics.Fixity	have
 Eq	Eq GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq GeneralCategory	have
 Eq	Eq Handle	have
@@ -585,8 +585,8 @@ Eq	Eq SomeChar	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq SomeNat	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
-Eq	Eq SourceStrictness	pending 0221
-Eq	Eq SourceUnpackedness	pending 0221
+Eq	Eq SourceStrictness	have
+Eq	Eq SourceUnpackedness	have
 Eq	Eq SpecConstrAnnotation	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq StackEntry	excluded a type of the runtime, or one that mimoid does not have
 Eq	Eq ThreadId	have
@@ -627,15 +627,15 @@ Eq	Eq a => Eq (Solo a)	have
 Eq	Eq a => Eq (Xor a)	pending 0197
 Eq	Eq a => Eq (ZipList a)	have
 Eq	Eq a => Eq [a]	have
-Eq	Eq c => Eq (K1 i c p)	pending 0221
+Eq	Eq c => Eq (K1 i c p)	have
 Eq	Eq m => Eq (WrappedMonoid m)	have
-Eq	Eq p => Eq (Par1 p)	pending 0221
+Eq	Eq p => Eq (Par1 p)	have
 Eq1	(Eq a, Eq b) => Eq1 ((,,) a b)	have
 Eq1	(Eq a, Eq b, Eq c) => Eq1 ((,,,) a b c)	have
 Eq1	(Eq1 f, Eq1 g) => Eq1 (Compose f g)	have
 Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Product.Product f g)	have
 Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Sum.Sum f g)	have
-Eq1	(Generic1 f, Eq1 (Rep1 f)) => Eq1 (Generically1 f)	pending 0221
+Eq1	(Generic1 f, Eq1 (Rep1 f)) => Eq1 (Generically1 f)	excluded mimoid does not derive Generic1
 Eq1	Eq a => Eq1 ((,) a)	have
 Eq1	Eq a => Eq1 (Const a)	have
 Eq1	Eq a => Eq1 (Either a)	have
@@ -758,15 +758,15 @@ Floating	RealFloat a => Floating (Complex a)	have
 Foldable	(Foldable f, Foldable g) => Foldable (Compose f g)	have
 Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Product.Product f g)	have
 Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Sum.Sum f g)	have
-Foldable	(Foldable f, Foldable g) => Foldable (f :*: g)	pending 0221
-Foldable	(Foldable f, Foldable g) => Foldable (f :+: g)	pending 0221
-Foldable	(Foldable f, Foldable g) => Foldable (f :.: g)	pending 0221
+Foldable	(Foldable f, Foldable g) => Foldable (f :*: g)	have
+Foldable	(Foldable f, Foldable g) => Foldable (f :+: g)	have
+Foldable	(Foldable f, Foldable g) => Foldable (f :.: g)	have
 Foldable	Foldable ((,) a)	have
 Foldable	Foldable (Arg a)	have
 Foldable	Foldable (Array i)	have
 Foldable	Foldable (Const m)	have
 Foldable	Foldable (Either a)	have
-Foldable	Foldable (K1 i c)	pending 0221
+Foldable	Foldable (K1 i c)	have
 Foldable	Foldable Complex	have
 Foldable	Foldable Data.Monoid.First	have
 Foldable	Foldable Data.Monoid.Last	have
@@ -781,29 +781,29 @@ Foldable	Foldable Dual	have
 Foldable	Foldable Identity	have
 Foldable	Foldable Maybe	have
 Foldable	Foldable NonEmpty	have
-Foldable	Foldable Par1	pending 0221
+Foldable	Foldable Par1	have
 Foldable	Foldable Proxy	have
 Foldable	Foldable Solo	have
-Foldable	Foldable U1	pending 0221
-Foldable	Foldable UAddr	pending 0221
-Foldable	Foldable UChar	pending 0221
-Foldable	Foldable UDouble	pending 0221
-Foldable	Foldable UFloat	pending 0221
-Foldable	Foldable UInt	pending 0221
-Foldable	Foldable UWord	pending 0221
-Foldable	Foldable V1	pending 0221
+Foldable	Foldable U1	have
+Foldable	Foldable UAddr	excluded values without a box have no Generic
+Foldable	Foldable UChar	excluded values without a box have no Generic
+Foldable	Foldable UDouble	excluded values without a box have no Generic
+Foldable	Foldable UFloat	excluded values without a box have no Generic
+Foldable	Foldable UInt	excluded values without a box have no Generic
+Foldable	Foldable UWord	excluded values without a box have no Generic
+Foldable	Foldable V1	have
 Foldable	Foldable ZipList	have
 Foldable	Foldable []	have
 Foldable	Foldable f => Foldable (Alt f)	have
 Foldable	Foldable f => Foldable (Ap f)	have
-Foldable	Foldable f => Foldable (M1 i c f)	pending 0221
-Foldable	Foldable f => Foldable (Rec1 f)	pending 0221
+Foldable	Foldable f => Foldable (M1 i c f)	have
+Foldable	Foldable f => Foldable (Rec1 f)	have
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Compose f g)	have
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Product.Product f g)	have
 Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Sum.Sum f g)	have
-Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :*: g)	pending 0221
-Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :+: g)	pending 0221
-Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :.: g)	pending 0221
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :*: g)	have
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :+: g)	have
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :.: g)	have
 Foldable1	Foldable1 ((,) a)	have
 Foldable1	Foldable1 Complex	have
 Foldable1	Foldable1 Data.Monoid.Product	have
@@ -816,13 +816,13 @@ Foldable1	Foldable1 Down	have
 Foldable1	Foldable1 Dual	have
 Foldable1	Foldable1 Identity	have
 Foldable1	Foldable1 NonEmpty	have
-Foldable1	Foldable1 Par1	pending 0221
+Foldable1	Foldable1 Par1	have
 Foldable1	Foldable1 Solo	have
-Foldable1	Foldable1 V1	pending 0221
+Foldable1	Foldable1 V1	have
 Foldable1	Foldable1 f => Foldable1 (Alt f)	have
 Foldable1	Foldable1 f => Foldable1 (Ap f)	have
-Foldable1	Foldable1 f => Foldable1 (M1 i c f)	pending 0221
-Foldable1	Foldable1 f => Foldable1 (Rec1 f)	pending 0221
+Foldable1	Foldable1 f => Foldable1 (M1 i c f)	have
+Foldable1	Foldable1 f => Foldable1 (Rec1 f)	have
 Fractional	Fractional (f (g a)) => Fractional (Compose f g a)	have
 Fractional	Fractional CDouble	have
 Fractional	Fractional CFloat	have
@@ -838,10 +838,10 @@ Fractional	RealFloat a => Fractional (Complex a)	have
 Functor	(Functor f, Functor g) => Functor (Compose f g)	have
 Functor	(Functor f, Functor g) => Functor (Data.Functor.Product.Product f g)	have
 Functor	(Functor f, Functor g) => Functor (Data.Functor.Sum.Sum f g)	have
-Functor	(Functor f, Functor g) => Functor (f :*: g)	pending 0221
-Functor	(Functor f, Functor g) => Functor (f :+: g)	pending 0221
-Functor	(Functor f, Functor g) => Functor (f :.: g)	pending 0221
-Functor	(Generic1 f, Functor (Rep1 f)) => Functor (Generically1 f)	pending 0221
+Functor	(Functor f, Functor g) => Functor (f :*: g)	have
+Functor	(Functor f, Functor g) => Functor (f :+: g)	have
+Functor	(Functor f, Functor g) => Functor (f :.: g)	have
+Functor	(Generic1 f, Functor (Rep1 f)) => Functor (Generically1 f)	excluded mimoid does not derive Generic1
 Functor	Arrow a => Functor (ArrowMonad a)	have
 Functor	Arrow a => Functor (WrappedArrow a b)	have
 Functor	Functor ((,) a)	have
@@ -857,13 +857,13 @@ Functor	Functor (Const m)	have
 Functor	Functor (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor (Control.Monad.ST.ST s)	have
 Functor	Functor (Either a)	have
-Functor	Functor (K1 i c)	pending 0221
-Functor	Functor (URec (Ptr ()))	pending 0221
-Functor	Functor (URec Char)	pending 0221
-Functor	Functor (URec Double)	pending 0221
-Functor	Functor (URec Float)	pending 0221
-Functor	Functor (URec Int)	pending 0221
-Functor	Functor (URec Word)	pending 0221
+Functor	Functor (K1 i c)	have
+Functor	Functor (URec (Ptr ()))	excluded values without a box have no Generic
+Functor	Functor (URec Char)	excluded values without a box have no Generic
+Functor	Functor (URec Double)	excluded values without a box have no Generic
+Functor	Functor (URec Float)	excluded values without a box have no Generic
+Functor	Functor (URec Int)	excluded values without a box have no Generic
+Functor	Functor (URec Word)	excluded values without a box have no Generic
 Functor	Functor ArgDescr	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor ArgOrder	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor Complex	have
@@ -885,20 +885,20 @@ Functor	Functor Maybe	have
 Functor	Functor NoIO	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor NonEmpty	have
 Functor	Functor OptDescr	excluded a type of the runtime, or one that mimoid does not have
-Functor	Functor Par1	pending 0221
+Functor	Functor Par1	have
 Functor	Functor Proxy	have
 Functor	Functor ReadP	have
 Functor	Functor ReadPrec	have
 Functor	Functor STM	excluded a type of the runtime, or one that mimoid does not have
 Functor	Functor Solo	have
-Functor	Functor U1	pending 0221
-Functor	Functor V1	pending 0221
+Functor	Functor U1	have
+Functor	Functor V1	have
 Functor	Functor ZipList	have
 Functor	Functor []	have
 Functor	Functor f => Functor (Alt f)	have
 Functor	Functor f => Functor (Ap f)	have
-Functor	Functor f => Functor (M1 i c f)	pending 0221
-Functor	Functor f => Functor (Rec1 f)	pending 0221
+Functor	Functor f => Functor (M1 i c f)	have
+Functor	Functor f => Functor (Rec1 f)	have
 Functor	Functor m => Functor (Kleisli m a)	have
 Functor	Monad m => Functor (WrappedMonad m)	have
 GHCiSandboxIO	GHCiSandboxIO IO	pending 0197
@@ -999,7 +999,7 @@ Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB,
 Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB, Ix aC, Ix aD, Ix aE, Ix aF) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA, aB, aC, aD, aE, aF)	have
 Ix	Ix ()	have
 Ix	Ix (Proxy s)	have
-Ix	Ix Associativity	pending 0221
+Ix	Ix Associativity	have
 Ix	Ix Bool	have
 Ix	Ix CBlkCnt	excluded mimoid has no such C type
 Ix	Ix CBlkSize	excluded mimoid has no such C type
@@ -1042,7 +1042,7 @@ Ix	Ix CUShort	have
 Ix	Ix CUid	excluded mimoid has no such C type
 Ix	Ix CWchar	have
 Ix	Ix Char	have
-Ix	Ix DecidedStrictness	pending 0221
+Ix	Ix DecidedStrictness	have
 Ix	Ix Fd	excluded mimoid has no such C type
 Ix	Ix GeneralCategory	have
 Ix	Ix IOMode	have
@@ -1056,8 +1056,8 @@ Ix	Ix Integer	have
 Ix	Ix Natural	have
 Ix	Ix Ordering	have
 Ix	Ix SeekMode	pending 0196
-Ix	Ix SourceStrictness	pending 0221
-Ix	Ix SourceUnpackedness	pending 0221
+Ix	Ix SourceStrictness	have
+Ix	Ix SourceUnpackedness	have
 Ix	Ix Void	have
 Ix	Ix Word	have
 Ix	Ix Word16	have
@@ -1070,7 +1070,7 @@ Ix	Ix a => Ix (Down a)	have
 Ix	Ix a => Ix (Identity a)	have
 Ix	Ix a => Ix (Solo a)	have
 Monad	(Monad f, Monad g) => Monad (Data.Functor.Product.Product f g)	have
-Monad	(Monad f, Monad g) => Monad (f :*: g)	pending 0221
+Monad	(Monad f, Monad g) => Monad (f :*: g)	have
 Monad	(Monoid a, Monoid b) => Monad ((,,) a b)	have
 Monad	(Monoid a, Monoid b, Monoid c) => Monad ((,,,) a b c)	have
 Monad	ArrowApply a => Monad (ArrowMonad a)	have
@@ -1095,18 +1095,18 @@ Monad	Monad Identity	have
 Monad	Monad Maybe	have
 Monad	Monad NoIO	excluded a type of the runtime, or one that mimoid does not have
 Monad	Monad NonEmpty	have
-Monad	Monad Par1	pending 0221
+Monad	Monad Par1	have
 Monad	Monad Proxy	have
 Monad	Monad ReadP	have
 Monad	Monad ReadPrec	have
 Monad	Monad STM	excluded a type of the runtime, or one that mimoid does not have
 Monad	Monad Solo	have
-Monad	Monad U1	pending 0221
+Monad	Monad U1	have
 Monad	Monad []	have
 Monad	Monad f => Monad (Alt f)	have
 Monad	Monad f => Monad (Ap f)	have
-Monad	Monad f => Monad (M1 i c f)	pending 0221
-Monad	Monad f => Monad (Rec1 f)	pending 0221
+Monad	Monad f => Monad (M1 i c f)	have
+Monad	Monad f => Monad (Rec1 f)	have
 Monad	Monad m => Monad (Kleisli m a)	have
 Monad	Monad m => Monad (WrappedMonad m)	have
 Monad	Monoid a => Monad ((,) a)	have
@@ -1118,7 +1118,7 @@ MonadFail	MonadFail ReadPrec	have
 MonadFail	MonadFail []	have
 MonadFail	MonadFail f => MonadFail (Ap f)	have
 MonadFix	(MonadFix f, MonadFix g) => MonadFix (Data.Functor.Product.Product f g)	have
-MonadFix	(MonadFix f, MonadFix g) => MonadFix (f :*: g)	pending 0221
+MonadFix	(MonadFix f, MonadFix g) => MonadFix (f :*: g)	have
 MonadFix	MonadFix ((->) r)	have
 MonadFix	MonadFix (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
 MonadFix	MonadFix (Control.Monad.ST.ST s)	have
@@ -1138,17 +1138,17 @@ MonadFix	MonadFix IO	have
 MonadFix	MonadFix Identity	have
 MonadFix	MonadFix Maybe	have
 MonadFix	MonadFix NonEmpty	have
-MonadFix	MonadFix Par1	pending 0221
+MonadFix	MonadFix Par1	have
 MonadFix	MonadFix Solo	have
 MonadFix	MonadFix []	have
 MonadFix	MonadFix f => MonadFix (Alt f)	have
 MonadFix	MonadFix f => MonadFix (Ap f)	have
-MonadFix	MonadFix f => MonadFix (M1 i c f)	pending 0221
-MonadFix	MonadFix f => MonadFix (Rec1 f)	pending 0221
+MonadFix	MonadFix f => MonadFix (M1 i c f)	have
+MonadFix	MonadFix f => MonadFix (Rec1 f)	have
 MonadIO	MonadIO IO	have
 MonadPlus	(ArrowApply a, ArrowPlus a) => MonadPlus (ArrowMonad a)	have
 MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (Data.Functor.Product.Product f g)	have
-MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (f :*: g)	pending 0221
+MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (f :*: g)	have
 MonadPlus	MonadPlus GHC.Internal.Text.ParserCombinators.ReadP.P	excluded no public module has the type
 MonadPlus	MonadPlus IO	have
 MonadPlus	MonadPlus Maybe	have
@@ -1156,15 +1156,15 @@ MonadPlus	MonadPlus Proxy	have
 MonadPlus	MonadPlus ReadP	have
 MonadPlus	MonadPlus ReadPrec	have
 MonadPlus	MonadPlus STM	excluded a type of the runtime, or one that mimoid does not have
-MonadPlus	MonadPlus U1	pending 0221
+MonadPlus	MonadPlus U1	have
 MonadPlus	MonadPlus []	have
 MonadPlus	MonadPlus f => MonadPlus (Alt f)	have
 MonadPlus	MonadPlus f => MonadPlus (Ap f)	have
-MonadPlus	MonadPlus f => MonadPlus (M1 i c f)	pending 0221
-MonadPlus	MonadPlus f => MonadPlus (Rec1 f)	pending 0221
+MonadPlus	MonadPlus f => MonadPlus (M1 i c f)	have
+MonadPlus	MonadPlus f => MonadPlus (Rec1 f)	have
 MonadPlus	MonadPlus m => MonadPlus (Kleisli m a)	have
 MonadZip	(MonadZip f, MonadZip g) => MonadZip (Data.Functor.Product.Product f g)	have
-MonadZip	(MonadZip f, MonadZip g) => MonadZip (f :*: g)	pending 0221
+MonadZip	(MonadZip f, MonadZip g) => MonadZip (f :*: g)	have
 MonadZip	MonadZip Complex	have
 MonadZip	MonadZip Data.Monoid.First	have
 MonadZip	MonadZip Data.Monoid.Last	have
@@ -1175,18 +1175,18 @@ MonadZip	MonadZip Dual	have
 MonadZip	MonadZip Identity	have
 MonadZip	MonadZip Maybe	have
 MonadZip	MonadZip NonEmpty	have
-MonadZip	MonadZip Par1	pending 0221
+MonadZip	MonadZip Par1	have
 MonadZip	MonadZip Proxy	have
 MonadZip	MonadZip Solo	have
-MonadZip	MonadZip U1	pending 0221
+MonadZip	MonadZip U1	have
 MonadZip	MonadZip []	have
 MonadZip	MonadZip f => MonadZip (Alt f)	have
-MonadZip	MonadZip f => MonadZip (M1 i c f)	pending 0221
-MonadZip	MonadZip f => MonadZip (Rec1 f)	pending 0221
+MonadZip	MonadZip f => MonadZip (M1 i c f)	have
+MonadZip	MonadZip f => MonadZip (Rec1 f)	have
 Monoid	(Applicative f, Monoid a) => Monoid (Ap f a)	have
-Monoid	(Generic a, Monoid (Rep a ())) => Monoid (Generically a)	pending 0221
+Monoid	(Generic a, Monoid (Rep a ())) => Monoid (Generically a)	have
 Monoid	(Monoid (f a), Monoid (g a)) => Monoid (Data.Functor.Product.Product f g a)	have
-Monoid	(Monoid (f p), Monoid (g p)) => Monoid ((:*:) f g p)	pending 0221
+Monoid	(Monoid (f p), Monoid (g p)) => Monoid ((:*:) f g p)	have
 Monoid	(Monoid a, Monoid b) => Monoid (a, b)	have
 Monoid	(Monoid a, Monoid b, Monoid c) => Monoid (a, b, c)	have
 Monoid	(Monoid a, Monoid b, Monoid c, Monoid d) => Monoid (a, b, c, d)	have
@@ -1206,11 +1206,11 @@ Monoid	Monoid (Endo a)	have
 Monoid	Monoid (Equivalence a)	have
 Monoid	Monoid (Predicate a)	have
 Monoid	Monoid (Proxy s)	have
-Monoid	Monoid (U1 p)	pending 0221
+Monoid	Monoid (U1 p)	have
 Monoid	Monoid (f (g a)) => Monoid (Compose f g a)	have
-Monoid	Monoid (f (g p)) => Monoid ((:.:) f g p)	pending 0221
-Monoid	Monoid (f p) => Monoid (M1 i c f p)	pending 0221
-Monoid	Monoid (f p) => Monoid (Rec1 f p)	pending 0221
+Monoid	Monoid (f (g p)) => Monoid ((:.:) f g p)	have
+Monoid	Monoid (f p) => Monoid (M1 i c f p)	have
+Monoid	Monoid (f p) => Monoid (Rec1 f p)	have
 Monoid	Monoid All	have
 Monoid	Monoid ByteArray	have
 Monoid	Monoid Data.Monoid.Any	have
@@ -1227,9 +1227,9 @@ Monoid	Monoid a => Monoid (Op a b)	have
 Monoid	Monoid a => Monoid (STM a)	excluded a type of the runtime, or one that mimoid does not have
 Monoid	Monoid a => Monoid (Solo a)	have
 Monoid	Monoid b => Monoid (a -> b)	have
-Monoid	Monoid c => Monoid (K1 i c p)	pending 0221
+Monoid	Monoid c => Monoid (K1 i c p)	have
 Monoid	Monoid m => Monoid (WrappedMonoid m)	have
-Monoid	Monoid p => Monoid (Par1 p)	pending 0221
+Monoid	Monoid p => Monoid (Par1 p)	have
 Monoid	Num a => Monoid (Data.Monoid.Product a)	have
 Monoid	Num a => Monoid (Data.Monoid.Sum a)	have
 Monoid	Semigroup a => Monoid (Maybe a)	have
@@ -1312,12 +1312,12 @@ Num	Num a => Num (Down a)	have
 Num	Num a => Num (Identity a)	have
 Num	Num a => Num (Op a b)	have
 Num	RealFloat a => Num (Complex a)	have
-Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	pending 0221
+Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	excluded mimoid does not derive Generic1
 Ord	(Ix i, Ord e) => Ord (Array i e)	have
 Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Product.Product f g a)	have
 Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Sum.Sum f g a)	have
-Ord	(Ord (f p), Ord (g p)) => Ord ((:*:) f g p)	pending 0221
-Ord	(Ord (f p), Ord (g p)) => Ord ((:+:) f g p)	pending 0221
+Ord	(Ord (f p), Ord (g p)) => Ord ((:*:) f g p)	have
+Ord	(Ord (f p), Ord (g p)) => Ord ((:+:) f g p)	have
 Ord	(Ord a, Ord b) => Ord (Either a b)	have
 Ord	(Ord a, Ord b) => Ord (a, b)	have
 Ord	(Ord a, Ord b, Ord c) => Ord (a, b, c)	have
@@ -1346,26 +1346,26 @@ Ord	Ord (SChar c)	excluded a type of the runtime, or one that mimoid does not ha
 Ord	Ord (SNat n)	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord (SSymbol s)	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord (Type.Reflection.TypeRep a)	excluded a type of the runtime, or one that mimoid does not have
-Ord	Ord (U1 p)	pending 0221
-Ord	Ord (URec (Ptr ()) p)	pending 0221
-Ord	Ord (URec Char p)	pending 0221
-Ord	Ord (URec Double p)	pending 0221
-Ord	Ord (URec Float p)	pending 0221
-Ord	Ord (URec Int p)	pending 0221
-Ord	Ord (URec Word p)	pending 0221
-Ord	Ord (V1 p)	pending 0221
+Ord	Ord (U1 p)	have
+Ord	Ord (URec (Ptr ()) p)	excluded values without a box have no Generic
+Ord	Ord (URec Char p)	excluded values without a box have no Generic
+Ord	Ord (URec Double p)	excluded values without a box have no Generic
+Ord	Ord (URec Float p)	excluded values without a box have no Generic
+Ord	Ord (URec Int p)	excluded values without a box have no Generic
+Ord	Ord (URec Word p)	excluded values without a box have no Generic
+Ord	Ord (V1 p)	have
 Ord	Ord (a :~: b)	excluded proofs of type equality have no module
 Ord	Ord (a :~~: b)	excluded proofs of type equality have no module
 Ord	Ord (f (g a)) => Ord (Compose f g a)	have
-Ord	Ord (f (g p)) => Ord ((:.:) f g p)	pending 0221
+Ord	Ord (f (g p)) => Ord ((:.:) f g p)	have
 Ord	Ord (f a) => Ord (Alt f a)	have
 Ord	Ord (f a) => Ord (Ap f a)	have
-Ord	Ord (f p) => Ord (M1 i c f p)	pending 0221
-Ord	Ord (f p) => Ord (Rec1 f p)	pending 0221
+Ord	Ord (f p) => Ord (M1 i c f p)	have
+Ord	Ord (f p) => Ord (Rec1 f p)	have
 Ord	Ord All	have
 Ord	Ord ArithException	have
 Ord	Ord ArrayException	pending 0190
-Ord	Ord Associativity	pending 0221
+Ord	Ord Associativity	have
 Ord	Ord AsyncException	have
 Ord	Ord BigNat	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord BlockReason	excluded a type of the runtime, or one that mimoid does not have
@@ -1423,14 +1423,14 @@ Ord	Ord CUid	excluded mimoid has no such C type
 Ord	Ord CWchar	have
 Ord	Ord Char	have
 Ord	Ord Data.Monoid.Any	have
-Ord	Ord DecidedStrictness	pending 0221
+Ord	Ord DecidedStrictness	have
 Ord	Ord Double	have
 Ord	Ord ErrorCall	have
 Ord	Ord ExitCode	have
 Ord	Ord Fd	excluded mimoid has no such C type
 Ord	Ord Fingerprint	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord Float	have
-Ord	Ord GHC.Generics.Fixity	pending 0221
+Ord	Ord GHC.Generics.Fixity	have
 Ord	Ord GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord GeneralCategory	have
 Ord	Ord IOMode	have
@@ -1450,8 +1450,8 @@ Ord	Ord SomeChar	excluded a type of the runtime, or one that mimoid does not hav
 Ord	Ord SomeNat	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
-Ord	Ord SourceStrictness	pending 0221
-Ord	Ord SourceUnpackedness	pending 0221
+Ord	Ord SourceStrictness	have
+Ord	Ord SourceUnpackedness	have
 Ord	Ord ThreadId	have
 Ord	Ord ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
 Ord	Ord TyCon	excluded a type of the runtime, or one that mimoid does not have
@@ -1482,10 +1482,10 @@ Ord	Ord a => Ord (NonEmpty a)	have
 Ord	Ord a => Ord (Solo a)	have
 Ord	Ord a => Ord (ZipList a)	have
 Ord	Ord a => Ord [a]	have
-Ord	Ord c => Ord (K1 i c p)	pending 0221
+Ord	Ord c => Ord (K1 i c p)	have
 Ord	Ord m => Ord (WrappedMonoid m)	have
-Ord	Ord p => Ord (Par1 p)	pending 0221
-Ord1	(Generic1 f, Ord1 (Rep1 f)) => Ord1 (Generically1 f)	pending 0221
+Ord	Ord p => Ord (Par1 p)	have
+Ord1	(Generic1 f, Ord1 (Rep1 f)) => Ord1 (Generically1 f)	excluded mimoid does not derive Generic1
 Ord1	(Ord a, Ord b) => Ord1 ((,,) a b)	have
 Ord1	(Ord a, Ord b, Ord c) => Ord1 ((,,,) a b c)	have
 Ord1	(Ord1 f, Ord1 g) => Ord1 (Compose f g)	have
@@ -1530,8 +1530,8 @@ Read	(Integral a, Read a) => Read (Ratio a)	have
 Read	(Ix a, Read a, Read b) => Read (Array a b)	have
 Read	(Read (f a), Read (g a)) => Read (Data.Functor.Product.Product f g a)	have
 Read	(Read (f a), Read (g a)) => Read (Data.Functor.Sum.Sum f g a)	have
-Read	(Read (f p), Read (g p)) => Read ((:*:) f g p)	pending 0221
-Read	(Read (f p), Read (g p)) => Read ((:+:) f g p)	pending 0221
+Read	(Read (f p), Read (g p)) => Read ((:*:) f g p)	have
+Read	(Read (f p), Read (g p)) => Read ((:+:) f g p)	have
 Read	(Read a, Read b) => Read (Arg a b)	have
 Read	(Read a, Read b) => Read (Either a b)	have
 Read	(Read a, Read b) => Read (a, b)	have
@@ -1554,16 +1554,16 @@ Read	Coercible a b => Read (Coercion a b)	excluded proofs of type equality have 
 Read	HasResolution a => Read (Fixed a)	have
 Read	Read ()	have
 Read	Read (Proxy t)	have
-Read	Read (U1 p)	pending 0221
-Read	Read (V1 p)	pending 0221
+Read	Read (U1 p)	have
+Read	Read (V1 p)	have
 Read	Read (f (g a)) => Read (Compose f g a)	have
-Read	Read (f (g p)) => Read ((:.:) f g p)	pending 0221
+Read	Read (f (g p)) => Read ((:.:) f g p)	have
 Read	Read (f a) => Read (Alt f a)	have
 Read	Read (f a) => Read (Ap f a)	have
-Read	Read (f p) => Read (M1 i c f p)	pending 0221
-Read	Read (f p) => Read (Rec1 f p)	pending 0221
+Read	Read (f p) => Read (M1 i c f p)	have
+Read	Read (f p) => Read (Rec1 f p)	have
 Read	Read All	have
-Read	Read Associativity	pending 0221
+Read	Read Associativity	have
 Read	Read Bool	have
 Read	Read BufferMode	have
 Read	Read ByteOrder	excluded a type of the runtime, or one that mimoid does not have
@@ -1617,13 +1617,13 @@ Read	Read CUid	excluded mimoid has no such C type
 Read	Read CWchar	have
 Read	Read Char	have
 Read	Read Data.Monoid.Any	have
-Read	Read DecidedStrictness	pending 0221
+Read	Read DecidedStrictness	have
 Read	Read Double	have
 Read	Read ExitCode	have
 Read	Read Fd	excluded mimoid has no such C type
 Read	Read Float	have
 Read	Read GCDetails	excluded a type of the runtime, or one that mimoid does not have
-Read	Read GHC.Generics.Fixity	pending 0221
+Read	Read GHC.Generics.Fixity	have
 Read	Read GeneralCategory	have
 Read	Read IOMode	have
 Read	Read Int	have
@@ -1643,8 +1643,8 @@ Read	Read SeekMode	pending 0196
 Read	Read SomeChar	excluded a type of the runtime, or one that mimoid does not have
 Read	Read SomeNat	excluded a type of the runtime, or one that mimoid does not have
 Read	Read SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
-Read	Read SourceStrictness	pending 0221
-Read	Read SourceUnpackedness	pending 0221
+Read	Read SourceStrictness	have
+Read	Read SourceUnpackedness	have
 Read	Read Version	have
 Read	Read Void	have
 Read	Read Word	have
@@ -1675,9 +1675,9 @@ Read	Read a => Read (Solo a)	have
 Read	Read a => Read (Xor a)	pending 0197
 Read	Read a => Read (ZipList a)	have
 Read	Read a => Read [a]	have
-Read	Read c => Read (K1 i c p)	pending 0221
+Read	Read c => Read (K1 i c p)	have
 Read	Read m => Read (WrappedMonoid m)	have
-Read	Read p => Read (Par1 p)	pending 0221
+Read	Read p => Read (Par1 p)	have
 Read1	(Read a, Read b) => Read1 ((,,) a b)	have
 Read1	(Read a, Read b, Read c) => Read1 ((,,,) a b c)	have
 Read1	(Read1 f, Read1 g) => Read1 (Compose f g)	have
@@ -1789,9 +1789,9 @@ RealFrac	RealFrac a => RealFrac (Const a b)	have
 RealFrac	RealFrac a => RealFrac (Down a)	have
 RealFrac	RealFrac a => RealFrac (Identity a)	have
 Semigroup	(Applicative f, Semigroup a) => Semigroup (Ap f a)	have
-Semigroup	(Generic a, Semigroup (Rep a ())) => Semigroup (Generically a)	pending 0221
+Semigroup	(Generic a, Semigroup (Rep a ())) => Semigroup (Generically a)	have
 Semigroup	(Semigroup (f a), Semigroup (g a)) => Semigroup (Data.Functor.Product.Product f g a)	have
-Semigroup	(Semigroup (f p), Semigroup (g p)) => Semigroup ((:*:) f g p)	pending 0221
+Semigroup	(Semigroup (f p), Semigroup (g p)) => Semigroup ((:*:) f g p)	have
 Semigroup	(Semigroup a, Semigroup b) => Semigroup (a, b)	have
 Semigroup	(Semigroup a, Semigroup b, Semigroup c) => Semigroup (a, b, c)	have
 Semigroup	(Semigroup a, Semigroup b, Semigroup c, Semigroup d) => Semigroup (a, b, c, d)	have
@@ -1820,12 +1820,12 @@ Semigroup	Semigroup (Equivalence a)	have
 Semigroup	Semigroup (NonEmpty a)	have
 Semigroup	Semigroup (Predicate a)	have
 Semigroup	Semigroup (Proxy s)	have
-Semigroup	Semigroup (U1 p)	pending 0221
-Semigroup	Semigroup (V1 p)	pending 0221
+Semigroup	Semigroup (U1 p)	have
+Semigroup	Semigroup (V1 p)	have
 Semigroup	Semigroup (f (g a)) => Semigroup (Compose f g a)	have
-Semigroup	Semigroup (f (g p)) => Semigroup ((:.:) f g p)	pending 0221
-Semigroup	Semigroup (f p) => Semigroup (M1 i c f p)	pending 0221
-Semigroup	Semigroup (f p) => Semigroup (Rec1 f p)	pending 0221
+Semigroup	Semigroup (f (g p)) => Semigroup ((:.:) f g p)	have
+Semigroup	Semigroup (f p) => Semigroup (M1 i c f p)	have
+Semigroup	Semigroup (f p) => Semigroup (Rec1 f p)	have
 Semigroup	Semigroup All	have
 Semigroup	Semigroup ByteArray	have
 Semigroup	Semigroup Data.Monoid.Any	have
@@ -1845,13 +1845,13 @@ Semigroup	Semigroup a => Semigroup (Op a b)	have
 Semigroup	Semigroup a => Semigroup (STM a)	excluded a type of the runtime, or one that mimoid does not have
 Semigroup	Semigroup a => Semigroup (Solo a)	have
 Semigroup	Semigroup b => Semigroup (a -> b)	have
-Semigroup	Semigroup c => Semigroup (K1 i c p)	pending 0221
-Semigroup	Semigroup p => Semigroup (Par1 p)	pending 0221
+Semigroup	Semigroup c => Semigroup (K1 i c p)	have
+Semigroup	Semigroup p => Semigroup (Par1 p)	have
 Show	(Ix a, Show a, Show b) => Show (Array a b)	have
 Show	(Show (f a), Show (g a)) => Show (Data.Functor.Product.Product f g a)	have
 Show	(Show (f a), Show (g a)) => Show (Data.Functor.Sum.Sum f g a)	have
-Show	(Show (f p), Show (g p)) => Show ((:*:) f g p)	pending 0221
-Show	(Show (f p), Show (g p)) => Show ((:+:) f g p)	pending 0221
+Show	(Show (f p), Show (g p)) => Show ((:*:) f g p)	have
+Show	(Show (f p), Show (g p)) => Show ((:+:) f g p)	have
 Show	(Show a, Show b) => Show (Arg a b)	have
 Show	(Show a, Show b) => Show (Either a b)	have
 Show	(Show a, Show b) => Show (a, b)	have
@@ -1882,28 +1882,28 @@ Show	Show (SChar c)	excluded a type of the runtime, or one that mimoid does not 
 Show	Show (SNat n)	excluded a type of the runtime, or one that mimoid does not have
 Show	Show (SSymbol s)	excluded a type of the runtime, or one that mimoid does not have
 Show	Show (Type.Reflection.TypeRep a)	excluded a type of the runtime, or one that mimoid does not have
-Show	Show (U1 p)	pending 0221
-Show	Show (URec Char p)	pending 0221
-Show	Show (URec Double p)	pending 0221
-Show	Show (URec Float p)	pending 0221
-Show	Show (URec Int p)	pending 0221
-Show	Show (URec Word p)	pending 0221
-Show	Show (V1 p)	pending 0221
+Show	Show (U1 p)	have
+Show	Show (URec Char p)	excluded values without a box have no Generic
+Show	Show (URec Double p)	excluded values without a box have no Generic
+Show	Show (URec Float p)	excluded values without a box have no Generic
+Show	Show (URec Int p)	excluded values without a box have no Generic
+Show	Show (URec Word p)	excluded values without a box have no Generic
+Show	Show (V1 p)	have
 Show	Show (a -> b)	excluded Text.Show.Functions only
 Show	Show (a :~: b)	excluded proofs of type equality have no module
 Show	Show (a :~~: b)	excluded proofs of type equality have no module
 Show	Show (f (g a)) => Show (Compose f g a)	have
-Show	Show (f (g p)) => Show ((:.:) f g p)	pending 0221
+Show	Show (f (g p)) => Show ((:.:) f g p)	have
 Show	Show (f a) => Show (Alt f a)	have
 Show	Show (f a) => Show (Ap f a)	have
-Show	Show (f p) => Show (M1 i c f p)	pending 0221
-Show	Show (f p) => Show (Rec1 f p)	pending 0221
+Show	Show (f p) => Show (M1 i c f p)	have
+Show	Show (f p) => Show (Rec1 f p)	have
 Show	Show All	have
 Show	Show AllocationLimitExceeded	pending 0190
 Show	Show ArithException	have
 Show	Show ArrayException	pending 0190
 Show	Show AssertionFailed	pending 0190
-Show	Show Associativity	pending 0221
+Show	Show Associativity	have
 Show	Show AsyncException	have
 Show	Show BlockReason	excluded a type of the runtime, or one that mimoid does not have
 Show	Show BlockedIndefinitelyOnMVar	have
@@ -1976,7 +1976,7 @@ Show	Show DataRep	excluded a type of the runtime, or one that mimoid does not ha
 Show	Show DataType	excluded a type of the runtime, or one that mimoid does not have
 Show	Show Deadlock	pending 0190
 Show	Show DebugFlags	excluded a type of the runtime, or one that mimoid does not have
-Show	Show DecidedStrictness	pending 0221
+Show	Show DecidedStrictness	have
 Show	Show DoCostCentres	excluded a type of the runtime, or one that mimoid does not have
 Show	Show DoHeapProfile	excluded a type of the runtime, or one that mimoid does not have
 Show	Show DoTrace	excluded a type of the runtime, or one that mimoid does not have
@@ -1993,7 +1993,7 @@ Show	Show FractionalExponentBase	excluded a type of the runtime, or one that mim
 Show	Show GCDetails	excluded a type of the runtime, or one that mimoid does not have
 Show	Show GCFlags	excluded a type of the runtime, or one that mimoid does not have
 Show	Show GHC.Exception.SrcLoc	excluded a type of the runtime, or one that mimoid does not have
-Show	Show GHC.Generics.Fixity	pending 0221
+Show	Show GHC.Generics.Fixity	have
 Show	Show GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
 Show	Show GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
 Show	Show GHC.Internal.IOPort.IOPortException	excluded a type of the runtime, or one that mimoid does not have
@@ -2046,8 +2046,8 @@ Show	Show SomeException	have
 Show	Show SomeNat	excluded a type of the runtime, or one that mimoid does not have
 Show	Show SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
 Show	Show SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
-Show	Show SourceStrictness	pending 0221
-Show	Show SourceUnpackedness	pending 0221
+Show	Show SourceStrictness	have
+Show	Show SourceUnpackedness	have
 Show	Show StackEntry	excluded a type of the runtime, or one that mimoid does not have
 Show	Show StaticPtrInfo	excluded a type of the runtime, or one that mimoid does not have
 Show	Show TextEncoding	have
@@ -2093,10 +2093,10 @@ Show	Show a => Show (Solo a)	have
 Show	Show a => Show (Xor a)	pending 0197
 Show	Show a => Show (ZipList a)	have
 Show	Show a => Show [a]	have
-Show	Show c => Show (K1 i c p)	pending 0221
+Show	Show c => Show (K1 i c p)	have
 Show	Show e => Show (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
 Show	Show m => Show (WrappedMonoid m)	have
-Show	Show p => Show (Par1 p)	pending 0221
+Show	Show p => Show (Par1 p)	have
 Show1	(Show a, Show b) => Show1 ((,,) a b)	have
 Show1	(Show a, Show b, Show c) => Show1 ((,,,) a b c)	have
 Show1	(Show1 f, Show1 g) => Show1 (Compose f g)	have
@@ -2211,15 +2211,15 @@ TestEquality	TestEquality f => TestEquality (Compose f g)	excluded proofs of typ
 Traversable	(Traversable f, Traversable g) => Traversable (Compose f g)	have
 Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Product.Product f g)	have
 Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Sum.Sum f g)	have
-Traversable	(Traversable f, Traversable g) => Traversable (f :*: g)	pending 0221
-Traversable	(Traversable f, Traversable g) => Traversable (f :+: g)	pending 0221
-Traversable	(Traversable f, Traversable g) => Traversable (f :.: g)	pending 0221
+Traversable	(Traversable f, Traversable g) => Traversable (f :*: g)	have
+Traversable	(Traversable f, Traversable g) => Traversable (f :+: g)	have
+Traversable	(Traversable f, Traversable g) => Traversable (f :.: g)	have
 Traversable	Ix i => Traversable (Array i)	have
 Traversable	Traversable ((,) a)	have
 Traversable	Traversable (Arg a)	have
 Traversable	Traversable (Const m)	have
 Traversable	Traversable (Either a)	have
-Traversable	Traversable (K1 i c)	pending 0221
+Traversable	Traversable (K1 i c)	have
 Traversable	Traversable Complex	have
 Traversable	Traversable Data.Monoid.First	have
 Traversable	Traversable Data.Monoid.Last	have
@@ -2234,20 +2234,20 @@ Traversable	Traversable Dual	have
 Traversable	Traversable Identity	have
 Traversable	Traversable Maybe	have
 Traversable	Traversable NonEmpty	have
-Traversable	Traversable Par1	pending 0221
+Traversable	Traversable Par1	have
 Traversable	Traversable Proxy	have
 Traversable	Traversable Solo	have
-Traversable	Traversable U1	pending 0221
-Traversable	Traversable UAddr	pending 0221
-Traversable	Traversable UChar	pending 0221
-Traversable	Traversable UDouble	pending 0221
-Traversable	Traversable UFloat	pending 0221
-Traversable	Traversable UInt	pending 0221
-Traversable	Traversable UWord	pending 0221
-Traversable	Traversable V1	pending 0221
+Traversable	Traversable U1	have
+Traversable	Traversable UAddr	excluded values without a box have no Generic
+Traversable	Traversable UChar	excluded values without a box have no Generic
+Traversable	Traversable UDouble	excluded values without a box have no Generic
+Traversable	Traversable UFloat	excluded values without a box have no Generic
+Traversable	Traversable UInt	excluded values without a box have no Generic
+Traversable	Traversable UWord	excluded values without a box have no Generic
+Traversable	Traversable V1	have
 Traversable	Traversable ZipList	have
 Traversable	Traversable []	have
 Traversable	Traversable f => Traversable (Alt f)	have
 Traversable	Traversable f => Traversable (Ap f)	have
-Traversable	Traversable f => Traversable (M1 i c f)	pending 0221
-Traversable	Traversable f => Traversable (Rec1 f)	pending 0221
+Traversable	Traversable f => Traversable (M1 i c f)	have
+Traversable	Traversable f => Traversable (Rec1 f)	have
