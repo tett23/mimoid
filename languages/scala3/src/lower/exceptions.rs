@@ -370,11 +370,13 @@ impl LowerCtx {
     /// error, and the exit code is 1.
     pub(super) fn entry(&mut self, target: &str) -> FrontendFunc {
         let mut entry = make_mimoid_entry(target);
+        let mut others = self.case_class_exceptions(|m| derived_symbol(&m.symbol, "uncaught"));
+        others.push(self.uncaught_leave());
         let text = vt_call_or(
             var("_uncaught"),
             VT_UNCAUGHT,
             Vec::new(),
-            self.case_class_exceptions(|m| derived_symbol(&m.symbol, "uncaught")),
+            others,
             throw_expr(var("_uncaught")),
             &mut self.fresh,
         );

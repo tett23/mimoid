@@ -39,10 +39,6 @@ fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, rule) in [
         ("@@for i <- 1 to 3 do println(i)", "Expr1"),
         ("val y = @@for i <- 1 to 3 yield i", "Expr1"),
-        (
-            "def early(n: Int): Int = { if n > 0 then { @@return 1 }; 2 }",
-            "Expr1",
-        ),
         ("def late(s: @@=> Int): Int = 1", "ParamType"),
         (
             "def g(a: Int): Int = a\n    println(g(@@a = 1))",
