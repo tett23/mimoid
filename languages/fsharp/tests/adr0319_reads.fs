@@ -17,8 +17,10 @@ let main _ =
   line "twice" (fun () -> let s = src 2 in printf " %d" (Seq.sum s + Seq.sum s))
   line "take sum" (fun () -> printf " %d" (Seq.sum (Seq.take 2 (src 3))))
   line "map filter" (fun () ->
-    let doubled = src 3 |> Seq.map (fun x -> printf "m%d " x; x * 2)
-    read (Seq.filter (fun x -> printf "f%d " x; x > 2) doubled))
+    src 3
+    |> Seq.map (fun x -> printf "m%d " x; x * 2)
+    |> Seq.filter (fun x -> printf "f%d " x; x > 2)
+    |> read)
   line "take" (fun () -> read (Seq.take 2 (src 5)))
   line "take 0" (fun () -> read (Seq.take 0 (src 5)))
   line "truncate" (fun () -> read (Seq.truncate 2 (src 5)); read (Seq.truncate 5 (src 2)); read (Seq.truncate -1 (src 2)))

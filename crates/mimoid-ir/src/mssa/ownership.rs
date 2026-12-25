@@ -7,19 +7,8 @@ use super::*;
 pub fn analyze_ownership_and_borrowing(
     program: &mut SsaProgram,
 ) -> BTreeMap<String, OwnershipSummary> {
-    let pub_fns: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| f.is_pub && f.name != "main")
-        .map(|f| f.name.clone())
-        .collect();
-    let trampoline_candidates: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| is_trampoline_candidate_func(f, &program.closure_cycles))
-        .map(|f| f.name.clone())
-        .collect();
-    let given = tail_callees_given_values(program, &pub_fns, &trampoline_candidates);
+    let tail_calls = TailCalls::new(program);
+    let given = tail_callees_given_values(program, &tail_calls);
     let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
     let mut thunk_abi_targets: BTreeSet<String> = BTreeSet::new();
     for func in &program.funcs {
@@ -90,12 +79,11 @@ pub fn analyze_ownership_and_borrowing(
         .enumerate()
         .map(|(i, f)| (f.name.as_str(), i))
         .collect();
-    let component = tail_call_components(&program.funcs, &index);
 
     let mut positions = BorrowedPositions::new(&program.funcs);
     for (fi, func) in program.funcs.iter().enumerate() {
         if !indirect_targets.contains(&func.name)
-            && !pub_fns.contains(&func.name)
+            && !is_exported(func)
             && !thunk_abi_targets.contains(&func.name)
         {
             for &pi in &func.borrowed_params {
@@ -118,21 +106,10 @@ pub fn analyze_ownership_and_borrowing(
             if indirect_targets.contains(callee.as_str()) {
                 continue;
             }
-            let will_expand = !pub_fns.contains(callee.as_str())
-                && !trampoline_candidates.contains(func.name.as_str())
-                && !trampoline_candidates.contains(callee.as_str())
-                && component[ci] != component[fi];
-            // `SmallInt` arguments never expand the call, and an exported function
-            // keeps borrowing them so that C callers see no early release.
-            let callee_pub = pub_fns.contains(callee.as_str());
             for (idx, &a) in args.iter().enumerate() {
                 let ty = func.vreg_types.get(a).copied();
-                let transfers = if ty == Some(ValType::SmallInt) {
-                    !callee_pub
-                } else {
-                    !will_expand
-                };
-                if transfers && ty.is_some_and(is_rc_managed_type) && !immortal.contains(&a) {
+                let gives = ty.is_some_and(|ty| tail_calls.give(fi, ci, ty));
+                if gives && !immortal.contains(&a) {
                     match func.params.iter().position(|&p| p == a) {
                         Some(pi) => positions.remove_after((ci, idx), (fi, pi)),
                         None => positions.remove((ci, idx)),
@@ -171,41 +148,78 @@ pub fn analyze_ownership_and_borrowing(
         .collect()
 }
 
-/// The functions that some tail call must give its arguments to: the caller has no frame left to
-/// release them in.
-fn tail_callees_given_values(
-    program: &SsaProgram,
-    pub_fns: &BTreeSet<String>,
-    trampoline_candidates: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let index: BTreeMap<&str, usize> = program
-        .funcs
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.name.as_str(), i))
-        .collect();
-    let component = tail_call_components(&program.funcs, &index);
-    let mut given = BTreeSet::new();
-    for (fi, func) in program.funcs.iter().enumerate() {
-        for bb in &func.blocks {
-            let SsaTerm::TailCall { func: callee, args } = &bb.term else {
-                continue;
-            };
-            let callee = callee.as_str();
-            // The trampoline has its own rules for these.
-            if pub_fns.contains(callee) || trampoline_candidates.contains(callee) {
-                continue;
+fn is_exported(func: &SsaFunc) -> bool {
+    func.is_pub && func.name != "main"
+}
+
+/// What the tail calls of a program do with the arguments that the caller owns (ADR 0146).
+///
+/// The borrowed parameters and the entries of closures both follow from this: a function that is
+/// given a value owns it, and the code of a closure borrows its arguments, so one function cannot
+/// be both.
+struct TailCalls {
+    index: BTreeMap<String, usize>,
+    component: Vec<usize>,
+    exported: Vec<bool>,
+    trampolined: Vec<bool>,
+}
+
+impl TailCalls {
+    fn new(program: &SsaProgram) -> Self {
+        let funcs = &program.funcs;
+        let names = funcs.iter().enumerate();
+        let index: BTreeMap<&str, usize> = names.map(|(i, f)| (f.name.as_str(), i)).collect();
+        let is_trampolined = |f| is_trampoline_candidate_func(f, &program.closure_cycles);
+        Self {
+            component: tail_call_components(funcs, &index),
+            exported: funcs.iter().map(is_exported).collect(),
+            trampolined: funcs.iter().map(is_trampolined).collect(),
+            index: index
+                .into_iter()
+                .map(|(name, i)| (name.to_owned(), i))
+                .collect(),
+        }
+    }
+
+    /// Whether `expand_non_transferring_tail_calls` may make a call, `Drop`, and `Return` of the
+    /// tail call. Otherwise the caller cannot release anything after it.
+    fn may_expand(&self, caller: usize, callee: usize) -> bool {
+        !self.exported[callee]
+            && !self.trampolined[caller]
+            && !self.trampolined[callee]
+            && self.component[callee] != self.component[caller]
+    }
+
+    /// Whether the callee gets the reference of an owned argument of type `ty`. A `SmallInt`
+    /// never expands the call, and an exported function keeps borrowing it so that C callers see
+    /// no early release.
+    fn give(&self, caller: usize, callee: usize, ty: ValType) -> bool {
+        is_rc_managed_type(ty)
+            && if ty == ValType::SmallInt {
+                !self.exported[callee]
+            } else {
+                !self.may_expand(caller, callee)
             }
-            let stays = trampoline_candidates.contains(&func.name)
-                || index
-                    .get(callee)
-                    .is_some_and(|&c| component[c] == component[fi]);
-            let managed = |a: &VReg| {
-                let ty = func.vreg_types.get(*a).copied();
-                ty.is_some_and(is_rc_managed_type)
+    }
+}
+
+/// The functions that some tail call gives an argument to while it leaves the frame of the caller.
+fn tail_callees_given_values(program: &SsaProgram, tail_calls: &TailCalls) -> BTreeSet<String> {
+    let mut given = BTreeSet::new();
+    for (caller, func) in program.funcs.iter().enumerate() {
+        for bb in &func.blocks {
+            let SsaTerm::TailCall { func: name, args } = &bb.term else {
+                continue;
             };
-            if stays && args.iter().any(managed) {
-                given.insert(callee.to_owned());
+            let Some(&callee) = tail_calls.index.get(name) else {
+                continue;
+            };
+            let is_given = |a: &VReg| {
+                let ty = func.vreg_types.get(*a).copied();
+                ty.is_some_and(|ty| tail_calls.give(caller, callee, ty))
+            };
+            if !tail_calls.may_expand(caller, callee) && args.iter().any(is_given) {
+                given.insert(name.clone());
             }
         }
     }
@@ -218,19 +232,7 @@ fn tail_callees_given_values(
 /// The code of a closure borrows its arguments, and such a function has to own them. The entry
 /// borrows them and calls the function.
 pub(super) fn separate_closure_entries(program: &mut SsaProgram) {
-    let pub_fns: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| f.is_pub && f.name != "main")
-        .map(|f| f.name.clone())
-        .collect();
-    let trampoline_candidates: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| is_trampoline_candidate_func(f, &program.closure_cycles))
-        .map(|f| f.name.clone())
-        .collect();
-    let given = tail_callees_given_values(program, &pub_fns, &trampoline_candidates);
+    let given = tail_callees_given_values(program, &TailCalls::new(program));
     if given.is_empty() {
         return;
     }
