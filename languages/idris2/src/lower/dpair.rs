@@ -5,7 +5,7 @@
 //! only in the names are equal.
 
 use super::check::{Env, Local};
-use super::dependent::{clause_variable, reduce};
+use super::dependent::{clause_variable, reduce, typed_local};
 use super::tables::{Tables, simple_name};
 use super::{LowerCtx, Pat, Resolved, TypedExpr, clean_idr_name, make_con, unit};
 use mimoid_lang_common::peghs::CstNode;
@@ -312,9 +312,9 @@ impl LowerCtx {
                 self.dpair_variables(b, y, env);
             }
         } else if let Some(v) = clause_variable(n)
-            && let Some(Local::Mono(_)) = env.get(&v)
+            && let Some((_, shown)) = typed_local(env, &v)
         {
-            env.insert(v, Local::Dependent(ty.clone()));
+            env.insert(v, Local::Dependent(ty.clone(), shown));
         }
     }
 

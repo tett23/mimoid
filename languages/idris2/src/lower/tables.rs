@@ -37,6 +37,15 @@ pub(super) struct RecordFieldMeta {
     pub auto: bool,
 }
 
+/// A field of a `record` with the quantity 0, which has no value at run time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ErasedField {
+    pub name: String,
+    /// The number of the fields with a value before it, if it is an explicit argument of the
+    /// constructor.
+    pub before: Option<usize>,
+}
+
 /// A `record`: a single-constructor data type with one projection per field.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RecordInfo {
@@ -47,7 +56,7 @@ pub(super) struct RecordInfo {
     pub tag: u32,
     pub fields: Vec<(String, Ty)>,
     pub field_metas: Vec<RecordFieldMeta>,
-    pub erased_fields: Vec<String>,
+    pub erased_fields: Vec<ErasedField>,
     pub proj_syms: Vec<String>,
 }
 
@@ -71,13 +80,46 @@ pub(super) enum RecArg<'n> {
     Dict(&'n CstNode),
 }
 
+/// The arguments of the constructor of a record.
+pub(super) struct CtorArgs<'n> {
+    /// For each field with a value.
+    pub slots: Vec<Option<RecArg<'n>>>,
+    /// The arguments after those of the constructor.
+    pub extra: Vec<&'n CstNode>,
+    /// The arguments for the erased fields.
+    pub erased: Vec<&'n CstNode>,
+    /// The `before` of the explicit erased fields without an argument.
+    pub missing: Vec<usize>,
+}
+
+impl RecordInfo {
+    /// `map`, which gives the types for the parameters, with new ones for the erased fields that
+    /// the types of the other fields mention.
+    pub fn with_erased(
+        &self,
+        mut map: BTreeMap<String, Ty>,
+        mut fresh: impl FnMut() -> Ty,
+    ) -> BTreeMap<String, Ty> {
+        for e in &self.erased_fields {
+            map.insert(e.name.clone(), fresh());
+        }
+        map
+    }
+}
+
 /// Align positional, named (`{ f = e }`, `{ f }`), and auto-dictionary (`@{ d }`) constructor
-/// arguments against `r`'s non-erased fields, returning `(slots, extra_trailing_args)`.
+/// arguments against the fields of `r`.
 pub(super) fn map_record_ctor_args<'n>(
     r: &RecordInfo,
     args: &[&'n CstNode],
-) -> Result<(Vec<Option<RecArg<'n>>>, Vec<&'n CstNode>), String> {
+) -> Result<CtorArgs<'n>, String> {
     let n = r.fields.len();
+    let mut erased = Vec::new();
+    let mut missing: Vec<&ErasedField> = r
+        .erased_fields
+        .iter()
+        .filter(|e| e.before.is_some())
+        .collect();
     let mut slots: Vec<Option<RecArg<'n>>> = vec![None; n];
     let mut extra: Vec<&'n CstNode> = Vec::new();
     for &arg in args {
@@ -101,7 +143,10 @@ pub(super) fn map_record_ctor_args<'n>(
                         Some(te) => RecArg::Expr(te),
                         None => RecArg::Shorthand(sna),
                     });
-                } else if r.erased_fields.contains(&fname) || r.params.contains(&fname) {
+                } else if r.erased_fields.iter().any(|e| e.name == fname)
+                    || r.params.contains(&fname)
+                {
+                    missing.retain(|e| e.name != fname);
                     // Erased field or type parameter named at call/pattern site.
                 } else {
                     return Err(format!(
@@ -113,14 +158,25 @@ pub(super) fn map_record_ctor_args<'n>(
             continue;
         }
         if let Some(se) = arg.child_rule("SimpleExpr") {
-            if let Some(pos) = (0..n).find(|&i| slots[i].is_none() && !r.field_metas[i].implicit) {
+            let pos = (0..n).find(|&i| slots[i].is_none() && !r.field_metas[i].implicit);
+            if let Some(e) = missing.first()
+                && e.before <= pos.or(Some(n))
+            {
+                missing.remove(0);
+                erased.push(se);
+            } else if let Some(pos) = pos {
                 slots[pos] = Some(RecArg::Expr(se));
             } else {
                 extra.push(se);
             }
         }
     }
-    Ok((slots, extra))
+    Ok(CtorArgs {
+        slots,
+        extra,
+        erased,
+        missing: missing.iter().filter_map(|e| e.before).collect(),
+    })
 }
 
 /// An `interface` and the constructor of its dictionaries. `defaults[i]` is the symbol of
@@ -540,7 +596,10 @@ fn enc_record(r: &RecordInfo) -> String {
             }
             .to_owned()
         })),
-        enc_list(r.erased_fields.iter().cloned()),
+        enc_list(r.erased_fields.iter().map(|e| {
+            let before = e.before.map(|n| n.to_string()).unwrap_or_default();
+            format!("{}{GS}{before}", e.name)
+        })),
     ]
     .join(&US.to_string())
 }
@@ -582,10 +641,16 @@ fn dec_record(s: &str) -> Option<RecordInfo> {
             },
         })
         .collect();
-    let erased_fields: Vec<String> = dec_list(erased)
+    let erased_fields: Vec<ErasedField> = dec_list(erased)
         .into_iter()
-        .map(ToOwned::to_owned)
-        .collect();
+        .map(|e| {
+            let (name, before) = e.split_once(GS)?;
+            Some(ErasedField {
+                name: name.to_owned(),
+                before: before.parse().ok(),
+            })
+        })
+        .collect::<Option<_>>()?;
     Some(RecordInfo {
         name: (*name).to_owned(),
         param_implicits,
@@ -1529,7 +1594,10 @@ impl LowerCtx {
             bound.insert(f.name.clone());
             all_typed.push((f.name.clone(), f.implicit, f.auto, f.erased, fty.clone()));
             if f.erased {
-                erased_fields.push(f.name);
+                erased_fields.push(ErasedField {
+                    name: f.name,
+                    before: (!f.implicit).then_some(fields.len()),
+                });
             } else {
                 fields.push((f.name, fty));
                 field_metas.push(RecordFieldMeta {
@@ -1906,7 +1974,10 @@ impl LowerCtx {
             (
                 "Exists",
                 vec!["p"],
-                vec![("Evidence", vec![a(), Ty::app(Ty::var("p"), a())])],
+                vec![(
+                    "Evidence",
+                    vec![Ty::Undetermined, Ty::app(Ty::var("p"), a())],
+                )],
             ),
             (
                 "Fin",
@@ -2758,7 +2829,8 @@ impl LowerCtx {
                     (Some(op), Some(e)) => {
                         let op = op.collect_text().trim().to_owned();
                         if op == "=" {
-                            return Ty::Undetermined;
+                            // Nothing compares the sides.
+                            return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
                         }
                         let rhs = self.read_node_bound(e, t, depth, bound);
                         Ty::apps(Ty::Con(op), vec![lhs, rhs])

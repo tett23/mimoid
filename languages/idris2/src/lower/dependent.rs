@@ -234,7 +234,7 @@ pub(super) fn refine(t: &Tables, env: &mut Env, name: &str, value: &Ty) {
     }
     let binds = BTreeMap::from([(name.to_owned(), value.clone())]);
     for local in env.values_mut() {
-        if let Local::Dependent(ty) = local
+        if let Local::Dependent(ty, _) = local
             && has_type_fn(ty)
         {
             *ty = reduce(t, ty, &binds, true);
@@ -403,6 +403,13 @@ impl LowerCtx {
         }
     }
 
+    /// What a pattern shows of the value it matches, in the types that mention the value. The
+    /// variables of the pattern stand for themselves.
+    pub(super) fn pattern_index(&mut self, n: &CstNode, t: &Tables) -> Ty {
+        self.pattern_type(n, t)
+            .subst_vars(&BTreeMap::from([("_".to_owned(), Ty::Undetermined)]))
+    }
+
     /// The value a pattern gives to what it matches. What its variables hold is undetermined.
     pub(super) fn pattern_value(&mut self, n: &CstNode, t: &Tables) -> Ty {
         let value = self.pattern_type(n, t);
@@ -545,14 +552,14 @@ impl LowerCtx {
                 };
                 if let ClauseArg::Node(n) = arg {
                     if let Some(v) = clause_variable(n)
-                        && let Some(Local::Mono(ty)) = env.get(&v).cloned()
+                        && let Some((ty, shown)) = typed_local(env, &v)
                     {
                         let ty = if has_type_fn(dom) {
                             instance(dom, &values)
                         } else {
                             ty
                         };
-                        env.insert(v.clone(), Local::Dependent(ty));
+                        env.insert(v.clone(), Local::Dependent(ty, shown));
                         value = Ty::Var(v);
                     } else {
                         value = self.pattern_value(n, t);
@@ -579,6 +586,15 @@ impl LowerCtx {
             Ty::Undetermined => None,
             ty => Some(ty),
         }
+    }
+}
+
+/// The type of the variable `x`, and the variable that stands for its value in the types.
+pub(super) fn typed_local(env: &Env, x: &str) -> Option<(Ty, Option<String>)> {
+    match env.get(x)? {
+        Local::Mono(ty) => Some((ty.clone(), None)),
+        Local::Dependent(ty, shown) => Some((ty.clone(), shown.clone())),
+        Local::Poly(_) => None,
     }
 }
 
