@@ -112,3 +112,34 @@ fn adr0319_i6_other_values_stop_the_program() {
         assert_eq!(error, format!("Main.fs:{expected}"));
     }
 }
+
+/// `=` of an unknown type looks for sequences only in programs that may make one, in any input.
+#[test]
+fn adr0319_i6_only_programs_with_sequences_look_for_them() {
+    /// `each { for … }` gives the range itself.
+    const EACH: &str = "type Each() =\n    member _.Yield(x) = x\n    member _.For(xs, f) = xs\nlet each = Each()\n";
+    let same = "module Same\nlet same a b = a = b\n";
+    let compile_with = |value: &str| {
+        let main = format!(
+            "module Main\n{EACH}[<EntryPoint>]\nlet main _ =\n    printfn \"%b\" (Same.same {value})\n    0\n"
+        );
+        let inputs = [(Path::new("Main.fs"), &*main), (Path::new("Same.fs"), same)];
+        compile_program(&FRONTEND, &inputs).expect(value)
+    };
+    let looks = |modules: &[FrontendCoreModule]| {
+        let mut funcs = modules.iter().flat_map(|m| &m.funcs);
+        funcs.any(|f| f.name.contains("without_sequence"))
+    };
+    let numbers = compile_with("1 1");
+    assert!(!looks(&numbers));
+    assert_e2e_without_and_with_optimization(&numbers, "true\n");
+    for value in [
+        "(seq { yield 1 }) (seq { yield 1 })",
+        "(Seq.map id [1]) (Seq.map id [1])",
+        "(each { for x in 1 .. 2 do yield x }) 0",
+    ] {
+        let modules = compile_with(value);
+        assert!(looks(&modules), "{value}");
+        assert_e2e_stops_after(&modules, "cannot compare a value of the type `seq`\n");
+    }
+}
