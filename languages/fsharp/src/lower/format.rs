@@ -1,13 +1,17 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
-use super::{LowerCtx, TAG_TUPLE2, TypedExpr};
-use crate::typeck::FLOAT32;
+use super::operators::undetermined;
+use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, error_at};
+use crate::typeck::{BOOL, CHAR, FLOAT, FLOAT32, INT};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 use mimoid_lang_common::float_text::{FloatText, Notation};
 use mimoid_lang_common::ir::{
     app, bool_lit, float_lit, if_else, int, let_in, p1, p2, prim, simple_fn, str_lit, throw_expr,
     var,
 };
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The notation of `string` and `%O`.
 const STRING: Notation<'_> = Notation {
@@ -139,6 +143,38 @@ fn parse(format: &str) -> Vec<Piece> {
         pieces.push(Piece::Text(text));
     }
     pieces
+}
+
+/// The conversions of the arguments of `format`, where `*` is a width or a precision.
+fn arguments(format: &str) -> Vec<char> {
+    let is_argument = |count: &Count| matches!(count, Count::Argument);
+    parse(format)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Placeholder(to) => Some(to),
+            Piece::Text(_) => None,
+        })
+        .flat_map(|to| {
+            let stars = [&to.width, &to.precision].map(|c| is_argument(c).then_some('*'));
+            stars
+                .into_iter()
+                .flatten()
+                .chain([to.kind])
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The type of an argument of the conversion `kind`, or `None` when it takes values of every type.
+fn argument_type(kind: char) -> Option<Ty> {
+    Some(Ty::con(match kind {
+        'e' | 'E' | 'f' | 'F' | 'g' | 'G' => FLOAT,
+        's' => crate::typeck::STRING,
+        'b' => BOOL,
+        'c' => CHAR,
+        'A' | 'O' | 'M' => return None,
+        _ => INT,
+    }))
 }
 
 fn append(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
@@ -402,6 +438,75 @@ impl LowerCtx {
         })
     }
 
+    /// The function that the call `path args` gives when `path` is `printfn` or `sprintf` and
+    /// `args` are not all of the arguments of the format. `ty` is the type of the function.
+    pub(super) fn partial_format(
+        &mut self,
+        node: &CstNode,
+        path: &[String],
+        args: &[TypedExpr],
+        ty: Option<Ty>,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<Option<TypedExpr>, String> {
+        let name = match path {
+            [name] if !env.contains_key(name) && self.lookup_own(name).is_none() => name,
+            [module, name] if module == "Printf" && !env.contains_key(module) => name,
+            _ => return Ok(None),
+        };
+        let Some((first, given)) = args.split_first() else {
+            return Ok(None);
+        };
+        let FrontendExpr::StrLit(format) = &first.expr else {
+            return Ok(None);
+        };
+        if self.is_stdlib_unit || !["printfn", "sprintf"].contains(&name.as_str()) {
+            return Ok(None);
+        }
+        let kinds = arguments(format);
+        let missing = kinds.get(given.len()..).unwrap_or_default();
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        // The arguments that are given are computed once, before the function is called.
+        let mut values = vec![first.clone()];
+        let mut bound = Vec::new();
+        for x in given {
+            let mut x = x.clone();
+            if !matches!(x.expr, FrontendExpr::IntLit(_)) {
+                let given = self.fresh.fresh("_given");
+                bound.push((given.clone(), std::mem::replace(&mut x.expr, var(given))));
+            }
+            values.push(x);
+        }
+        let mut params = Vec::new();
+        let mut rest = ty;
+        for &kind in missing {
+            let mut known = None;
+            if let Some(Ty::Pi { dom, cod, .. }) = rest {
+                known = Some(*dom);
+                rest = Some(*cod);
+            } else {
+                rest = None;
+            }
+            let ty = known
+                .or_else(|| argument_type(kind))
+                .ok_or_else(|| error_at(node, &undetermined(&format!("%{kind}"))))?;
+            let param = self.fresh.fresh("_shown");
+            values.push(TypedExpr::scalar(var(&param)).of_type(&ty));
+            params.push(param);
+        }
+        let shown = self
+            .lower_builtin_call(std::slice::from_ref(name), values)
+            .map_err(|why| error_at(node, &why))?;
+        let scope: BTreeSet<String> = bound.iter().map(|(name, _)| name.clone()).collect();
+        let function = self.lift_closure(params, shown.expr, &scope);
+        let function = bound
+            .into_iter()
+            .rev()
+            .fold(function, |body, (name, value)| let_in(name, value, body));
+        Ok(Some(TypedExpr::scalar(function)))
+    }
+
     /// The text of the call `sprintf args`, whose first argument is the format.
     pub(super) fn format_args(&mut self, args: &[TypedExpr]) -> Result<FrontendExpr, String> {
         let Some((first, rest)) = args.split_first() else {
@@ -434,7 +539,7 @@ impl LowerCtx {
                 Count::Argument => values.next().map(|p| p.expr),
             };
             let Some(x) = values.next() else {
-                return Err("unsupported format without all of its arguments".to_owned());
+                return Err("a format has fewer arguments than conversions".to_owned());
             };
             parts.push(self.placeholder(&to, x, w, p)?);
         }
