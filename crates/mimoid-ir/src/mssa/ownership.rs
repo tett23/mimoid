@@ -373,6 +373,11 @@ fn add_escapes(
                 SsaInst::StoreField { val, .. } | SsaInst::ExcThrow { val } => {
                     aliases.contains(val)
                 }
+                SsaInst::UnOp {
+                    op: crate::mcore::PrimOp::ArrayUnshare,
+                    arg,
+                    ..
+                } => aliases.contains(arg),
                 SsaInst::Call { func, args, .. } => {
                     pass(func, args);
                     false

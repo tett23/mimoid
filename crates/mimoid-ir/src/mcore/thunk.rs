@@ -411,6 +411,7 @@ pub(super) fn expr_may_effect_or_force(expr: &CoreExpr) -> bool {
                     | PrimOp::ArrayNew
                     | PrimOp::ArrayGet
                     | PrimOp::ArraySet
+                    | PrimOp::ArrayUnshare
                     | PrimOp::BytesNew
                     | PrimOp::BytesGet
                     | PrimOp::BytesSet

@@ -124,6 +124,9 @@ pub enum PrimOp {
     ArrayLen,
     ArrayGet,
     ArraySet,
+    /// Takes a reference to an array and gives one to an array with the same elements that nothing
+    /// else refers to: the same array, or a copy when it is shared (root ADR 0316).
+    ArrayUnshare,
     BytesNew,
     BytesLen,
     BytesGet,
@@ -887,7 +890,8 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
             | PrimOp::IntToStr
             | PrimOp::StrSlice
             | PrimOp::RefNew
-            | PrimOp::ArrayNew => ValType::HeapPtr,
+            | PrimOp::ArrayNew
+            | PrimOp::ArrayUnshare => ValType::HeapPtr,
             PrimOp::BytesNew => ValType::Bytes,
             PrimOp::RefGet | PrimOp::ArrayGet => ValType::Unknown,
             PrimOp::FAdd

@@ -60,7 +60,11 @@ pub(super) fn compute_escaped_vregs_into(
                 SsaInst::StoreField { val, .. } => {
                     escaped_out.insert(*val);
                 }
-                SsaInst::UnOp { op, arg, .. } if *op == PrimOp::RefNew => {
+                SsaInst::UnOp {
+                    op: PrimOp::RefNew | PrimOp::ArrayUnshare,
+                    arg,
+                    ..
+                } => {
                     escaped_out.insert(*arg);
                 }
                 SsaInst::BinOp { op, lhs, rhs, .. } => match op {
