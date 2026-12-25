@@ -2678,7 +2678,8 @@ impl<'a> Checker<'a> {
         if let Some(oe) = be.child_rule("OpExpr") {
             return self.op_expr(oe, false, env, exp);
         }
-        unit_ty()
+        // The lowering rejects the other forms (ADR 0307).
+        Ty::Undetermined
     }
 
     fn op_expr(&mut self, node: &CstNode, is_ntl: bool, env: &Env, exp: Option<&Ty>) -> Ty {
