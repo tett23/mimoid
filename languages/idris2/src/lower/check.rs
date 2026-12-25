@@ -37,8 +37,7 @@ const ARITHMETIC: [&str; 8] = ["+", "-", "*", "/", "div", "mod", "negate", "abs"
 const COMPARISONS: [&str; 6] = ["==", "/=", "<", "<=", ">", ">="];
 
 /// The built-in names that have a lowering and no type here.
-const UNTYPED: [&str; 24] = [
-    "prim__strHead",
+const UNTYPED: [&str; 23] = [
     "insert",
     "primIO",
     "unsafePerformIO",
@@ -3738,7 +3737,16 @@ impl LowerCtx {
                 }
                 if matches!(
                     b.as_str(),
-                    "cast" | "length" | "xor" | ".&." | ".|." | "shiftL" | "shiftR"
+                    "cast"
+                        | "length"
+                        | "reverse"
+                        | "toUpper"
+                        | "toLower"
+                        | "xor"
+                        | ".&."
+                        | ".|."
+                        | "shiftL"
+                        | "shiftR"
                 ) || ARITHMETIC.contains(&b.as_str())
                 {
                     let (from, to) = tc.split_arrow(&ty);
@@ -4028,7 +4036,18 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         // A `String` or a `List`, which the lowering tells apart by the operand.
         "length" => Ty::arrow(a, Ty::con("Nat")),
         "strIndex" => Ty::arrows(vec![string(), int()], Ty::con("Char")),
-        "unpack" => Ty::arrow(string(), Ty::app(Ty::con("List"), Ty::con("Char"))),
+        "prim__strLength" => Ty::arrow(string(), int()),
+        "prim__strHead" | "strHead" => Ty::arrow(string(), Ty::con("Char")),
+        "strTail" => Ty::arrow(string(), string()),
+        "strCons" => Ty::arrows(vec![Ty::con("Char"), string()], string()),
+        "strSubstr" => Ty::arrows(vec![int(), int(), string()], string()),
+        "substr" => Ty::arrows(vec![Ty::con("Nat"), Ty::con("Nat"), string()], string()),
+        "unpack" | "fastUnpack" => Ty::arrow(string(), Ty::app(Ty::con("List"), Ty::con("Char"))),
+        "pack" | "fastPack" => Ty::arrow(Ty::app(Ty::con("List"), Ty::con("Char")), string()),
+        "singleton" => Ty::arrow(Ty::con("Char"), string()),
+        "chr" => Ty::arrow(int(), Ty::con("Char")),
+        // The lowering tells the functions for the types apart by the operand.
+        "reverse" | "toUpper" | "toLower" => Ty::arrow(a.clone(), a),
         "isSpace" | "isDigit" => Ty::arrow(Ty::con("Char"), bool_ty()),
         "ord" => Ty::arrow(Ty::con("Char"), int()),
         "const" => {

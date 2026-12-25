@@ -38,6 +38,7 @@ mod number;
 mod show;
 mod strings;
 mod tables;
+mod text;
 
 use strings::{StrPart, extract_str_lit, str_lit_parts};
 
@@ -103,7 +104,6 @@ const UNIMPLEMENTED: &[&str] = &[
     "compare",
     "either",
     "sum",
-    "reverse",
     "decToMaybe",
     "shift",
     "modeStr",
@@ -2388,16 +2388,6 @@ impl LowerCtx {
                     bool_lit(true),
                 )));
             }
-            "prim__strHead" if !args.is_empty() => {
-                return Some(TypedExpr::scalar(prim(
-                    PrimOp::StrByteAt,
-                    vec![args.into_iter().next().unwrap().expr, int(0)],
-                )));
-            }
-            "strIndex" if args.len() >= 2 => {
-                let [s, i] = [0, 1].map(|i| args[i].expr.clone());
-                return Some(TypedExpr::scalar(self.char_at(s, i)));
-            }
             "delay" if !args.is_empty() => {
                 // The argument is computed before the call.
                 let x = self.fresh.fresh("_x");
@@ -2428,7 +2418,6 @@ impl LowerCtx {
                 }
                 return Some(val);
             }
-            "ord" if !args.is_empty() => return Some(args.into_iter().next().unwrap()),
             "isSpace" if !args.is_empty() => {
                 let c = args.into_iter().next().unwrap().expr;
                 let cv = self.fresh.fresh("_ch");
@@ -2461,13 +2450,6 @@ impl LowerCtx {
                         prim(PrimOp::Le, vec![var(&cv), int(57)]),
                         bool_lit(false),
                     ),
-                )));
-            }
-            "unpack" if !args.is_empty() => {
-                let ufn = self.ensure_rt_unpack();
-                return Some(TypedExpr::scalar(app(
-                    ufn,
-                    vec![args.into_iter().next().unwrap().expr, int(0)],
                 )));
             }
             "map" if args.len() == 2 => {
@@ -2654,10 +2636,7 @@ impl LowerCtx {
         {
             return Ok(stop);
         }
-        Ok(TypedExpr::scalar(exact::tag_fit(prim(
-            PrimOp::StrLen,
-            vec![arg.expr],
-        ))))
+        Ok(TypedExpr::scalar(exact::tag_fit(self.count(arg.expr))))
     }
 
     fn lower_idr_call(
@@ -2727,6 +2706,9 @@ impl LowerCtx {
             Resolved::Builtin(raw) if raw == "length" && args.len() == 1 => {
                 let arg = args.into_iter().next().expect("the length is one");
                 self.lower_length(nm, arg)
+            }
+            Resolved::Builtin(raw) if text::arity(&raw) == Some(args.len()) => {
+                self.text_call(nm, &raw, args)
             }
             Resolved::Builtin(raw) => match self.lower_builtin_call(&raw, args) {
                 Some(e) => Ok(e),
@@ -4384,37 +4366,6 @@ impl LowerCtx {
         mimoid_lang_common::ir::closure(lam_name, caps.into_iter().map(var).collect())
     }
 
-    fn ensure_rt_unpack(&mut self) -> String {
-        let fnm = self.gen_sym("_rt_unpack");
-        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
-            let body = if_else(
-                prim(
-                    PrimOp::Ge,
-                    vec![var("_i"), prim(PrimOp::StrLen, vec![var("_s")])],
-                ),
-                make_con(TAG_NIL, "Nil", Vec::new()),
-                make_con(
-                    TAG_CONS,
-                    "Cons",
-                    vec![
-                        prim(PrimOp::StrByteAt, vec![var("_s"), var("_i")]),
-                        app(
-                            &fnm,
-                            vec![var("_s"), prim(PrimOp::Add, vec![var("_i"), int(1)])],
-                        ),
-                    ],
-                ),
-            );
-            self.funcs.push(simple_fn(
-                &fnm,
-                false,
-                vec!["_s".to_owned(), "_i".to_owned()],
-                body,
-            ));
-        }
-        fnm
-    }
-
     fn ensure_rt_map(&mut self) -> String {
         let fnm = self.gen_sym("_rt_map");
         if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
@@ -5485,15 +5436,14 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
 /// The number of arguments of a name of the prelude whose lowering is the same for every type.
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
-        "putStrLn" | "putStr" | "sqrt" | "not" | "ord" | "isSpace" | "isDigit" | "unpack"
-        | "id" | "void" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
-        | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst"
-        | "snd" => 1,
+        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void"
+        | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
+        | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fst" | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
-        "the" | "const" | "cong" | "strIndex" | "minus" => 2,
+        "the" | "const" | "cong" | "minus" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" => 3,
-        _ => return None,
+        _ => return text::arity(raw),
     })
 }
 

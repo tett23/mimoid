@@ -421,7 +421,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "Main__1f0__lam_139",
                 "Main__pAdd",
                 "Main__1f0__rt_unpack",
-                "Main__1f0__lam_142",
+                "Main__1f0__lam_144",
                 "Main__1f0__rt_map",
                 "Main__main",
                 "mimoid_entry",
