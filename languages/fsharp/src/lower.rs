@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, LIST, SEQ, argument_of, core_of, is_plain};
+use crate::typeck::{BIGINT, LIST, SEQ, argument_of, is_plain};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms, resolve_group_captures,
@@ -37,6 +37,7 @@ mod objects;
 mod operators;
 mod single;
 mod text;
+mod values;
 
 use assign::{RecordLayout, record_layouts};
 use choose::TypeFunctions;
@@ -44,6 +45,7 @@ pub(crate) use computation::has_only_elements;
 use computation::{Body, Builder, has_comprehension};
 pub(crate) use objects::class_path;
 pub(crate) use operators::{operator_name, prefix_name};
+use values::TopValues;
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
 const FSHARP_TRIVIA: &[&str] = &["Ws", "LineComment", "BlockComment", "Directive"];
@@ -438,26 +440,6 @@ pub fn compile_fsharp_library(
     user_env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    // Wire top-level `do` initializers in input order at the start of `mimoid_entry` (ADR 0080).
-    let init_syms: Vec<String> = mods
-        .iter()
-        .flat_map(|m| m.funcs.iter())
-        .filter(|f| f.name.starts_with("__mimoid_init_"))
-        .map(|f| f.name.clone())
-        .collect();
-    if !init_syms.is_empty() {
-        for m in &mut mods {
-            if let Some(entry_fn) = m.funcs.iter_mut().find(|f| f.name == "mimoid_entry") {
-                let mut wrapped = std::mem::replace(&mut entry_fn.body, unit());
-                for (i, isym) in init_syms.iter().enumerate().rev() {
-                    wrapped = let_in(format!("_do_init_{i}"), app(isym, Vec::new()), wrapped);
-                }
-                entry_fn.body = wrapped;
-                break;
-            }
-        }
-    }
-
     let mut existing_funcs: BTreeSet<String> = BTreeSet::new();
     let mut queue = Vec::new();
     for m in &mods {
@@ -694,21 +676,12 @@ pub fn compile_source(
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(full_env));
     ctx.file = path.display().to_string();
     ctx.lower_file(cst, &scopes, is_entry)?;
-    if !ctx.init_exprs.is_empty() {
-        let init_sym = format!("__mimoid_init_{input_index}");
-        let exprs = std::mem::take(&mut ctx.init_exprs);
-        let mut seq_e = unit();
-        for (idx, e) in exprs.into_iter().enumerate().rev() {
-            seq_e = let_in(format!("_top_do_{idx}"), e, seq_e);
-        }
-        ctx.funcs
-            .borrow_mut()
-            .push(simple_fn(init_sym, true, Vec::new(), seq_e));
-    }
     let ctors = ctx.ctors.borrow().clone();
     let mut funcs = ctx.funcs.take();
     funcs.append(&mut ctx.type_functions.borrow_mut().funcs);
-    Ok(make_module("fsharp", ctors, funcs))
+    let mut module = make_module("fsharp", ctors, funcs);
+    module.cafs = ctx.values.into_cafs();
+    Ok(module)
 }
 
 /// A top-level namespace or module of a file and its declarations (ADR 0056).
@@ -1188,8 +1161,8 @@ pub(crate) struct LowerCtx {
     type_infos: BTreeMap<String, TypeMemberInfo>,
     /// Return type names of functions/values (`fn_sym -> type_name`) (ADR 0080).
     fn_ret_type: BTreeMap<String, String>,
-    /// Top-level `do <expr>` initializer expressions in source order (ADR 0080).
-    init_exprs: Vec<FrontendExpr>,
+    /// The values of this file that are computed once, and its `do` (ADR 0316).
+    values: TopValues,
     pub(crate) module_path: ModulePath,
     input_index: usize,
     /// Top-level functions and values of this module.
@@ -1246,7 +1219,7 @@ impl LowerCtx {
             literals: BTreeMap::new(),
             type_infos: BTreeMap::new(),
             fn_ret_type: BTreeMap::new(),
-            init_exprs: Vec::new(),
+            values: TopValues::default(),
             module_path,
             input_index,
             module_fns: BTreeSet::new(),
@@ -1265,6 +1238,9 @@ impl LowerCtx {
     /// The symbol of a top-level definition of this module, or of the member `m` of a type
     /// `T`, whose name is `T.m` (ADR 0052).
     pub(crate) fn top_sym(&self, name: &str) -> String {
+        if let Some(value) = name.strip_suffix(values::SETTER) {
+            return values::setter_symbol(&self.top_sym(value));
+        }
         match name.split_once('.') {
             Some((ty, member)) if name.starts_with(|c: char| c == '_' || c.is_alphabetic()) => {
                 qualified_symbol(&self.module_path.child(ty), member)
@@ -1316,11 +1292,17 @@ impl LowerCtx {
         for scope in scopes {
             self.lower_module(scope.path.clone(), &scope.decls, is_entry)?;
         }
+        let init = self.define_init();
         if is_entry
-            && let Some(ref target) = self.entry_target
+            && let Some(target) = self.entry_target.clone()
             && !self.funcs.borrow().iter().any(|f| f.name == "mimoid_entry")
         {
-            self.funcs.borrow_mut().push(make_mimoid_entry(target));
+            // The file with the entry point is computed when the program starts.
+            let target = match init {
+                Some(init) => self.after_init(&init, &target),
+                None => target,
+            };
+            self.funcs.borrow_mut().push(make_mimoid_entry(&target));
         }
         Ok(())
     }
@@ -1416,7 +1398,7 @@ impl LowerCtx {
                         let e = self
                             .lower_block_at(ba, &BTreeMap::new(), &BTreeSet::new())?
                             .expr;
-                        self.init_exprs.push(e);
+                        self.run_once(e);
                     } else {
                         return Err(unsupported_declaration(item));
                     }
@@ -1454,6 +1436,9 @@ impl LowerCtx {
                                 self.private_names.insert(fname.clone());
                             }
                             self.module_fns.insert(fname.clone());
+                            if params.is_empty() && b.has_token("mutable") {
+                                self.register_value_setter(&fname);
+                            }
                             let sym = self.top_sym(&fname);
                             if fname.starts_with('(') {
                                 let (start, end) = place_of(b);
@@ -2043,6 +2028,12 @@ impl LowerCtx {
                 let body = self
                     .lower_block(blk, &BTreeMap::new(), &BTreeSet::new())?
                     .expr;
+                let setter = info.methods.get(&setter_name(&tok.text));
+                let setter = setter.filter(|_| has_setter(ap)).map(|(s, ..)| s.clone());
+                if self.is_computed_once(blk, setter.is_some()) {
+                    self.define_value(fn_sym, setter, body);
+                    continue;
+                }
                 self.funcs
                     .borrow_mut()
                     .push(simple_fn(fn_sym, true, Vec::new(), body));
@@ -2708,6 +2699,17 @@ impl LowerCtx {
         let mut scope = BTreeSet::new();
         let (pvars, complex_pats) = self.prepare_fn_params(b, &mut env, &mut scope)?;
         let body = self.lower_fn_block(b, &complex_pats, &env, &scope)?;
+        let is_mutable = b.has_token("mutable");
+        if pvars.is_empty()
+            && !is_entry_pt
+            && binding_active_pattern(b).is_none()
+            && b.child_rule("Block")
+                .is_some_and(|block| self.is_computed_once(block, is_mutable))
+        {
+            let setter = is_mutable.then(|| values::setter_symbol(&sym));
+            self.define_value(&sym, setter, body);
+            return Ok(());
+        }
         if is_entry_pt {
             if pvars.is_empty() {
                 self.entry_target = Some(sym.clone());
@@ -5906,14 +5908,8 @@ fn unsupported_member(mc: &CstNode, is_interface: bool) -> Option<&'static str> 
     if !is_missing("CtorBody") {
         return Some("another constructor");
     }
-    if let Some(property) = mc.child_rule("AutoProperty") {
-        // The lowering computes the value of a static property at each use.
-        let is_constant = property
-            .child_rule("Block")
-            .and_then(eval_literal_block)
-            .is_some();
-        let is_unsupported = is_static && (has_setter(property) || !is_constant);
-        return is_unsupported.then_some("a property with its own storage");
+    if !is_missing("AutoProperty") {
+        return None;
     }
     if !is_missing("AbstractSig") {
         return (is_static || !is_interface).then_some("an abstract member of a class");
@@ -6212,7 +6208,11 @@ fn collect_fsi_public_names(decls: &[&CstNode]) -> BTreeSet<String> {
                 out.insert(active_pattern_fn_name(&cases, partial));
             } else {
                 let name = operator_name(io);
-                out.insert(name.unwrap_or_else(|| io.collect_text().trim().to_owned()));
+                let name = name.unwrap_or_else(|| io.collect_text().trim().to_owned());
+                if vs.has_token("mutable") {
+                    out.insert(format!("{name}{}", values::SETTER));
+                }
+                out.insert(name);
             }
         } else if let Some(tds) = core.child_rule("TypeDefns") {
             for td in tds.find_all("TypeDefn") {

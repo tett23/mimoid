@@ -57,7 +57,7 @@ pub(crate) fn is_plain(item: &CstNode) -> bool {
 }
 
 /// Whether `n` is a lambda, whose body is checked on its own.
-pub(super) fn is_lambda(n: &CstNode) -> bool {
+pub(crate) fn is_lambda(n: &CstNode) -> bool {
     let core = inside_parens(n);
     core.kind == "KeywordExpr" && (core.has_token("fun") || core.has_token("function"))
 }
@@ -76,7 +76,7 @@ pub(super) fn inside_parens(n: &CstNode) -> &CstNode {
 
 /// Whether a value of the expression `n` can be used at several types (the value
 /// restriction).
-pub(super) fn is_value(n: &CstNode) -> bool {
+pub(crate) fn is_value(n: &CstNode) -> bool {
     let core = inside_parens(n);
     match core.kind.as_str() {
         "KeywordExpr" => core.has_token("fun") || core.has_token("function"),
