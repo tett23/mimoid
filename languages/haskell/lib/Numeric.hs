@@ -26,7 +26,7 @@ module Numeric
   , showSigned
   ) where
 
-import Data.Char (digitToInt, intToDigit, isDigit, isHexDigit, isOctDigit)
+import Data.Char (digitToInt, intToDigit, isDigit, isHexDigit, isOctDigit, isSpace)
 import GHC.Internal.Read (lex)
 
 -- The digits of a number that is not negative, in the base.
