@@ -37,6 +37,15 @@ fn adr0200_i1_foldable1_matches_ghc() {
     );
 }
 
+/// `initsNE` and `tailsNE` of text and bytestring, at their types in GHC.
+#[test]
+fn adr0200_i1_text_and_bytestring_match_ghc() {
+    matches(
+        include_str!("fixtures/nonempty/text.hs"),
+        include_str!("fixtures/nonempty/text.txt"),
+    );
+}
+
 /// Every name of the modules has the type that GHC gives.
 #[test]
 fn adr0200_a2_names_have_the_types_of_ghc() {
