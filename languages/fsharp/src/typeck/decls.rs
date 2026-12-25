@@ -1,11 +1,11 @@
 //! The types that the declarations of a file give (ADR 0303).
 
 use super::patterns::split_path;
-use super::{Expected, Infer, Kind, TypeDef, UNIT, tuple};
+use super::{EXN, Expected, Infer, Kind, TypeDef, UNIT, tuple};
 use crate::lower::{
-    ParsedMemberHead, collect_type_member_defns, declared_key, find_first_token_kind, getter_of,
-    is_fn_binding, nested_module, parse_member_binding_head, plain_name, setter_of,
-    type_parameters,
+    ParsedMemberHead, collect_type_member_defns, declared_key, exception_name,
+    find_first_token_kind, getter_of, is_fn_binding, nested_module, parse_member_binding_head,
+    plain_name, setter_of, type_parameters,
 };
 use mimoid_lang_common::infer::{DataCase, DataType, Display, Scheme, free_metas};
 use mimoid_lang_common::names::ModulePath;
@@ -58,6 +58,18 @@ fn has_own_layout(n: &CstNode) -> bool {
     })
 }
 
+/// The type of a union case with the fields `fields` of a value of the type `whole`.
+fn case_type(fields: &[(String, Ty)], whole: &Ty) -> Ty {
+    match fields {
+        [] => whole.clone(),
+        [(_, one)] => Ty::arrow(one.clone(), whole.clone()),
+        _ => {
+            let types = fields.iter().map(|(_, t)| t.clone()).collect();
+            Ty::arrow(tuple(types), whole.clone())
+        }
+    }
+}
+
 impl Infer<'_> {
     /// Infer the declarations of the module or namespace `path`.
     pub(super) fn module(&mut self, path: ModulePath, decls: &[&CstNode]) {
@@ -96,6 +108,7 @@ impl Infer<'_> {
                     self.display.is_private = outer;
                 }
             }
+            "ExceptionDefn" => self.exception(item),
             "LetDecl" => {
                 if let Some(la) = item.child_rule("LetAt") {
                     self.top_level_let(la);
@@ -430,15 +443,36 @@ impl Infer<'_> {
         }
     }
 
-    fn union_case(&mut self, d: &Declared, c: &CstNode) -> Option<DataCase> {
-        let name = find_first_token_kind(c, "IdentText")?.text.clone();
-        let (symbol, tag, _) = self
-            .names
-            .known_ctors
-            .get(&format!("{}.{name}", d.name))
-            .cloned()?;
-        let fields: Vec<(String, Ty)> = c
-            .child_rule("UnionFields")
+    /// `exception E of ...`: the message shows the fields like the case `E` of a union.
+    fn exception(&mut self, ed: &CstNode) {
+        let Some(name) = find_first_token_kind(ed, "IdentText").map(|t| t.text.clone()) else {
+            return;
+        };
+        let Some((symbol, tag, _)) = self.names.known_ctors.get(&name).cloned() else {
+            return;
+        };
+        let fields = self.case_fields(ed);
+        let ty = case_type(&fields, &Ty::con(EXN));
+        let vars = Vec::new();
+        self.file.values.insert(symbol.clone(), Scheme { vars, ty });
+        let path = self.names.module_path.child(&exception_name(&name));
+        let case = DataCase {
+            name,
+            symbol,
+            tag,
+            fields,
+        };
+        let data = DataType {
+            params: Vec::new(),
+            cases: vec![case],
+            display: Display::default(),
+        };
+        self.file.data.insert(path.dotted(), data);
+    }
+
+    /// The names and the types of the fields of the union case `c`.
+    fn case_fields(&mut self, c: &CstNode) -> Vec<(String, Ty)> {
+        c.child_rule("UnionFields")
             .map(|f| f.child_rules("UnionField"))
             .unwrap_or_default()
             .into_iter()
@@ -452,13 +486,20 @@ impl Infer<'_> {
                     .map_or(Ty::Undetermined, |t| self.annotation(t));
                 (name, ty)
             })
-            .collect();
-        let types: Vec<Ty> = fields.iter().map(|(_, t)| t.clone()).collect();
-        let ty = match (types.as_slice(), c.child_rule("Type")) {
-            (_, Some(_)) => Ty::Undetermined,
-            ([], None) => d.this.clone(),
-            ([one], None) => Ty::arrow(one.clone(), d.this.clone()),
-            _ => Ty::arrow(tuple(types), d.this.clone()),
+            .collect()
+    }
+
+    fn union_case(&mut self, d: &Declared, c: &CstNode) -> Option<DataCase> {
+        let name = find_first_token_kind(c, "IdentText")?.text.clone();
+        let (symbol, tag, _) = self
+            .names
+            .known_ctors
+            .get(&format!("{}.{name}", d.name))
+            .cloned()?;
+        let fields = self.case_fields(c);
+        let ty = match c.child_rule("Type") {
+            Some(_) => Ty::Undetermined,
+            None => case_type(&fields, &d.this),
         };
         let vars = d.params.clone();
         self.file.values.insert(symbol.clone(), Scheme { vars, ty });

@@ -245,9 +245,15 @@ impl LowerCtx {
             return Ok(e);
         }
         match op {
-            "|>" | "<|" | ">>" | "<<" | "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
-                Ok(self.combine_fs_compare(l, op, r))
+            "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => {
+                let known = [&l, &r].into_iter().filter_map(|e| e.ty.as_ref());
+                let exception = known.into_iter().find(|ty| self.holds_exception(ty));
+                match exception.map(|ty| unsupported(op, ty)) {
+                    Some(why) => Err(why),
+                    None => Ok(self.combine_fs_compare(l, op, r)),
+                }
             }
+            "|>" | "<|" | ">>" | "<<" => Ok(self.combine_fs_compare(l, op, r)),
             "+" | "-" | "*" | "/" | "%" => {
                 let checked = self
                     .check_number(op, &l)

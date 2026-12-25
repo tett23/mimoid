@@ -22,7 +22,7 @@ let message (n: int) : string =
   try
     let a = Array.zeroCreate n
     "none"
-  with e -> e
+  with e -> e.Message
 
 [<EntryPoint>]
 let main _ =

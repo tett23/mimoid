@@ -31,7 +31,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-pub(crate) use syntax::{core_of, is_lambda, is_plain, is_value, yields};
+pub(crate) use syntax::{core_of, inside_parens, is_lambda, is_plain, is_value, yields};
 
 /// The names of the types that the inference knows without a declaration.
 pub(crate) const FLOAT: &str = "float";
@@ -52,7 +52,7 @@ pub(crate) const REF: &str = "ref";
 pub(crate) const REF_TYPE: &str = "__Ref.Ref`1";
 pub(crate) const SEQ: &str = "seq";
 const OBJ: &str = "obj";
-const EXN: &str = "exn";
+pub(crate) const EXN: &str = "exn";
 
 /// The integer types: values of all of them are machine integers.
 const INTEGERS: [&str; 11] = [

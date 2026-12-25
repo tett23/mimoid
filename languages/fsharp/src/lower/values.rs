@@ -186,14 +186,6 @@ impl LowerCtx {
         Some(init)
     }
 
-    /// A function that calls `init` and then `target`.
-    pub(super) fn after_init(&mut self, init: &str, target: &str) -> String {
-        let name = format!("{init}_entry");
-        let body = self.call_all(&[init.to_owned()], app(target, Vec::new()));
-        self.define_function(&name, true, Vec::new(), body);
-        name
-    }
-
     fn call_all(&self, functions: &[String], last: FrontendExpr) -> FrontendExpr {
         functions
             .iter()

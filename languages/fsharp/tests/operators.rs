@@ -137,8 +137,8 @@ fn type_test_patterns_without_a_known_result_are_errors() {
          the type of the value is not known at compile time",
     );
     assert_error(
-        "let f () = try 1 with :? ArgumentException -> 2",
-        "Main.fs:2:26: unsupported type test `:? ArgumentException`: \
+        "let f () = try 1 with :? System.IO.IOException -> 2",
+        "Main.fs:2:26: unsupported type test `:? System.IO.IOException`: \
          the type of the value is not known at compile time",
     );
 }
