@@ -306,6 +306,16 @@ fn adr0197_a1_tuples_and_names() {
     );
 }
 
+/// Functions and tuples as functors, and the instances of `Solo`, `Identity`, `Const` and `Down`.
+#[test]
+fn adr0197_a1_wrappers() {
+    assert_matches_ghc(
+        "wrappers",
+        include_str!("fixtures/adr0197/wrappers.hs"),
+        include_str!("fixtures/adr0197/wrappers.txt"),
+    );
+}
+
 /// The functions of `Numeric` on integers.
 #[test]
 fn adr0197_a1_numeric() {

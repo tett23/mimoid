@@ -12,7 +12,7 @@ const INSTANCES: &str = include_str!("data/base-instances.tsv");
 
 /// The modules that the names in the list come from. GHC writes a name with its module when
 /// two public modules define it differently, so each is also imported qualified.
-const MODULES: [&str; 27] = [
+const MODULES: [&str; 30] = [
     "Control.Applicative",
     "Control.Arrow",
     "Control.Exception",
@@ -23,16 +23,19 @@ const MODULES: [&str; 27] = [
     "Data.Bifunctor",
     "Data.Bits",
     "Data.Char",
+    "Data.Functor.Const",
     "Data.Functor.Identity",
     "Data.Int",
     "Data.IORef",
     "Data.Ix",
+    "Data.List.NonEmpty",
     "Data.Monoid",
     "Data.Ord",
     "Data.Proxy",
     "Data.Ratio",
     "Data.Semigroup",
     "Data.String",
+    "Data.Tuple",
     "Data.Void",
     "Data.Word",
     "Foreign",
