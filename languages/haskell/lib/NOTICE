@@ -29,8 +29,14 @@ kept here:
 The following modules are those of base 4.20.2.0, with fewer comments and other imports
 (ADR 0197, ADR 0200):
 
+  Control/Monad/Fix.hs
+  Control/Monad/Zip.hs
   Data/Bifoldable.hs
   Data/Bitraversable.hs
+  Data/Functor/Classes.hs
+  Data/Functor/Compose.hs
+  Data/Functor/Product.hs
+  Data/Functor/Sum.hs
   Data/Foldable1.hs
   Data/List/NonEmpty.hs
 

@@ -326,6 +326,16 @@ fn adr0197_a1_monoids() {
     );
 }
 
+/// Fixed points, zips, the lifted classes, and compositions, products and sums of functors.
+#[test]
+fn adr0197_a1_functors() {
+    assert_matches_ghc(
+        "functors",
+        include_str!("fixtures/adr0197/functors.hs"),
+        include_str!("fixtures/adr0197/functors.txt"),
+    );
+}
+
 /// The functions of `Numeric` on integers.
 #[test]
 fn adr0197_a1_numeric() {

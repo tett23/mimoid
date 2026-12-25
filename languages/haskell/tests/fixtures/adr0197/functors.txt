@@ -1,0 +1,27 @@
+([1,1,1,1,1],Just [1,1,1,1],[[1,1,1],[2,2,2]])
+(Right [1,1,1],[7,7,7],Just "ab")
+([1,1,1],[1,1,1],[1,1,1])
+([1,1],[1,1],[1,1],Just [1,1],Just [1,1])
+once
+[1,2,4,8,16]
+aaaa
+([1,1,1,1],2)
+cyclic evaluation in fixIO
+<<loop>>
+([(1,'a'),(2,'b')],Just 3,([1,2],"ab"),(1,'a') :| [(2,'b')],(1 :| [],'a' :| ""))
+(Identity (1,'a'),(MkSolo 1,MkSolo 'a'),Sum {getSum = 3},First {getFirst = Nothing},Alt {getAlt = [(1,'a'),(2,'b')]},Proxy,Down (1,2))
+(True,True,LT,GT,False,LT)
+(Just (-1))[Just 1](1 :| [2])(1,"a")(Left 1)
+(1,2)(1,2,3)(1,'b',3,4)(Const 1)(Identity 1)(Down 1)(MkSolo 1)Proxy
+(In (Just (In (Just (In Nothing)))),True,GT,In (Compose [Just (In (Compose []))]))
+(Node Leaf 1 (Node Leaf (-2) Leaf))
+(GT,LT,GT,False)
+([(Just 5," x")],"(F 1)","G 1 (-1)")
+(Compose [Just 1,Nothing,Just 3],Just (Compose (Just [1])),Compose [Just 2,Nothing,Just 4],4,2,True,3,True,[1,3])
+(Compose [Just 1],Compose [Just 2,Just 3,Nothing,Nothing],Compose (Just [(1,'a'),(1,'b'),(2,'a'),(2,'b')]),[Compose (Just [1,2]),Compose (Just [1,12]),Compose (Just [11,2]),Compose (Just [11,12])])
+(True,GT,True,Compose [Just 1,Nothing],Compose [Just 1],Compose (Identity (Identity False)),Compose (Identity (Identity 3)))
+([Just (Just 1),Just Nothing],True,EQ)
+(Pair [1,2] (Just 3),Just (Pair (Just (-1)) [2]),Pair [2,3] (Just 4),6,[1,2,3],Just (Pair [2,4] (Just 6)),True,GT,True,True)
+(Pair [2,3] (Just 3),Pair [1,1,2,2] (Just 4),Pair [1,2] (Just 2),Pair [1,2,1,2] (Just 3),Pair "cd" "ab",Pair [] [],Pair [1] (Just 1))
+(Pair [(1,1),(2,2)] (Just (3,3)),Pair (Just [1,1]) (Just [2,2]),True,EQ)
+(InL [1,2],Just (InR (Just 3)),InL [2,3],3,2,Just (InR (Just 3)),False,LT,GT,False,True,True,LT,InL [0,0])
