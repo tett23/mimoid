@@ -6,9 +6,8 @@ use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_koka::lower::FRONTEND;
 use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::{
-    assert_e2e_in_limited_memory, assert_e2e_without_and_with_optimization,
+    assert_e2e_without_and_with_optimization, outputs_in_limited_heap,
 };
-use std::panic::catch_unwind;
 use std::path::Path;
 
 fn compile(source: &str) -> Result<Vec<FrontendCoreModule>, String> {
@@ -119,27 +118,31 @@ fun main()
     );
 }
 
-/// A vector of 640 MB and its copy do not fit in the 1 GiB of the test.
+/// The vector takes 800 kB: it fits in the heap of the test, and with its copy it does not.
 #[test]
 fn adr0316_i9_unshared_vectors_are_not_copied() {
-    let program = |before: &str, after: &str| {
+    let outputs = |before: &str, after: &str| {
         let source = format!(
             r#"fun main()
   println("start")
-  var v := vector(80000000, 1)
+  var v := vector(100000, 1)
   {before}
   v[0] := 2
-  v[79999999] := 3
-  println(v[0] + v[1] + v[79999999])
+  v[99999] := 3
+  println(v[0] + v[1] + v[99999])
   {after}
 "#
         );
-        compile(&source).expect("compile")
+        outputs_in_limited_heap(&compile(&source).expect("compile"), 3 << 19)
     };
-    assert_e2e_in_limited_memory(&program("()", "()"), "start\n6\n");
-    let shared = program("val w = v", "println(w[0])");
-    let copied = catch_unwind(|| assert_e2e_in_limited_memory(&shared, "start\n6\n1\n"));
-    assert!(copied.is_err(), "the limit does not find a copy");
+    for out in outputs("()", "()") {
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "start\n6\n");
+    }
+    for out in outputs("val w = v", "println(w[0])") {
+        assert!(!out.status.success(), "the limit does not find a copy");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "start\n");
+    }
 }
 
 #[test]
