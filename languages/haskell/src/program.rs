@@ -299,6 +299,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Monad/Fail.hs"),
     ),
     (
+        "Control.Monad.Fix",
+        include_str!("../lib/Control/Monad/Fix.hs"),
+    ),
+    (
         "Control.Monad.IO.Class",
         include_str!("../lib/Control/Monad/IO/Class.hs"),
     ),
@@ -313,6 +317,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.Monad.State.Strict",
         include_str!("../lib/Control/Monad/State/Strict.hs"),
+    ),
+    (
+        "Control.Monad.Zip",
+        include_str!("../lib/Control/Monad/Zip.hs"),
     ),
     ("Data.Array", include_str!("../lib/Data/Array.hs")),
     ("Data.Array.Base", include_str!("../lib/Data/Array/Base.hs")),
@@ -407,12 +415,28 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Function", include_str!("../lib/Data/Function.hs")),
     ("Data.Functor", include_str!("../lib/Data/Functor.hs")),
     (
+        "Data.Functor.Classes",
+        include_str!("../lib/Data/Functor/Classes.hs"),
+    ),
+    (
+        "Data.Functor.Compose",
+        include_str!("../lib/Data/Functor/Compose.hs"),
+    ),
+    (
         "Data.Functor.Const",
         include_str!("../lib/Data/Functor/Const.hs"),
     ),
     (
         "Data.Functor.Identity",
         include_str!("../lib/Data/Functor/Identity.hs"),
+    ),
+    (
+        "Data.Functor.Product",
+        include_str!("../lib/Data/Functor/Product.hs"),
+    ),
+    (
+        "Data.Functor.Sum",
+        include_str!("../lib/Data/Functor/Sum.hs"),
     ),
     ("Data.Graph", include_str!("../lib/Data/Graph.hs")),
     ("Data.IORef", include_str!("../lib/Data/IORef.hs")),

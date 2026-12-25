@@ -1,7 +1,7 @@
 # Instances of base 4.20.2.0 (GHC 9.10.3), by scripts/list-base-instances.py (ADR 0214)
-Alternative	(Alternative f, Alternative g) => Alternative (Data.Functor.Product.Product f g)	pending 0197
+Alternative	(Alternative f, Alternative g) => Alternative (Data.Functor.Product.Product f g)	have
 Alternative	(Alternative f, Alternative g) => Alternative (f :*: g)	pending 0221
-Alternative	(Alternative f, Applicative g) => Alternative (Compose f g)	pending 0197
+Alternative	(Alternative f, Applicative g) => Alternative (Compose f g)	have
 Alternative	(Alternative f, Applicative g) => Alternative (f :.: g)	pending 0221
 Alternative	(ArrowZero a, ArrowPlus a) => Alternative (WrappedArrow a b)	pending 0214
 Alternative	(Generic1 f, Alternative (Rep1 f)) => Alternative (Generically1 f)	pending 0221
@@ -22,8 +22,8 @@ Alternative	Alternative f => Alternative (Rec1 f)	pending 0221
 Alternative	Alternative m => Alternative (Kleisli m a)	pending 0214
 Alternative	ArrowPlus a => Alternative (ArrowMonad a)	pending 0214
 Alternative	MonadPlus m => Alternative (WrappedMonad m)	pending 0214
-Applicative	(Applicative f, Applicative g) => Applicative (Compose f g)	pending 0197
-Applicative	(Applicative f, Applicative g) => Applicative (Data.Functor.Product.Product f g)	pending 0197
+Applicative	(Applicative f, Applicative g) => Applicative (Compose f g)	have
+Applicative	(Applicative f, Applicative g) => Applicative (Data.Functor.Product.Product f g)	have
 Applicative	(Applicative f, Applicative g) => Applicative (f :*: g)	pending 0221
 Applicative	(Applicative f, Applicative g) => Applicative (f :.: g)	pending 0221
 Applicative	(Generic1 f, Applicative (Rep1 f)) => Applicative (Generically1 f)	pending 0221
@@ -199,7 +199,7 @@ Bounded	(a ~ b) => Bounded (a :~: b)	excluded proofs of type equality have no mo
 Bounded	(a ~~ b) => Bounded (a :~~: b)	excluded proofs of type equality have no module
 Bounded	Bounded ()	have
 Bounded	Bounded (Proxy t)	have
-Bounded	Bounded (f (g a)) => Bounded (Compose f g a)	pending 0197
+Bounded	Bounded (f (g a)) => Bounded (Compose f g a)	have
 Bounded	Bounded All	have
 Bounded	Bounded Associativity	pending 0221
 Bounded	Bounded Bool	have
@@ -316,7 +316,7 @@ Enum	Coercible a b => Enum (Coercion a b)	excluded proofs of type equality have 
 Enum	Enum ()	have
 Enum	Enum (Fixed a)	pending 0202
 Enum	Enum (Proxy s)	have
-Enum	Enum (f (g a)) => Enum (Compose f g a)	pending 0197
+Enum	Enum (f (g a)) => Enum (Compose f g a)	have
 Enum	Enum (f a) => Enum (Alt f a)	have
 Enum	Enum (f a) => Enum (Ap f a)	have
 Enum	Enum Associativity	pending 0221
@@ -417,8 +417,8 @@ Enum	Enum a => Enum (Solo a)	have
 Enum	Enum a => Enum (WrappedMonoid a)	have
 Enum	Enum a => Enum (Xor a)	pending 0197
 Enum	Integral a => Enum (Ratio a)	pending 0188
-Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Product.Product f g a)	pending 0197
-Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Sum.Sum f g a)	pending 0197
+Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Product.Product f g a)	have
+Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Sum.Sum f g a)	have
 Eq	(Eq (f p), Eq (g p)) => Eq ((:*:) f g p)	pending 0221
 Eq	(Eq (f p), Eq (g p)) => Eq ((:+:) f g p)	pending 0221
 Eq	(Eq a, Eq b) => Eq (Either a b)	have
@@ -472,7 +472,7 @@ Eq	Eq (URec Word p)	pending 0221
 Eq	Eq (V1 p)	pending 0221
 Eq	Eq (a :~: b)	excluded proofs of type equality have no module
 Eq	Eq (a :~~: b)	excluded proofs of type equality have no module
-Eq	Eq (f (g a)) => Eq (Compose f g a)	pending 0197
+Eq	Eq (f (g a)) => Eq (Compose f g a)	have
 Eq	Eq (f (g p)) => Eq ((:.:) f g p)	pending 0221
 Eq	Eq (f a) => Eq (Alt f a)	have
 Eq	Eq (f a) => Eq (Ap f a)	have
@@ -630,28 +630,28 @@ Eq	Eq a => Eq [a]	have
 Eq	Eq c => Eq (K1 i c p)	pending 0221
 Eq	Eq m => Eq (WrappedMonoid m)	have
 Eq	Eq p => Eq (Par1 p)	pending 0221
-Eq1	(Eq a, Eq b) => Eq1 ((,,) a b)	pending 0214
-Eq1	(Eq a, Eq b, Eq c) => Eq1 ((,,,) a b c)	pending 0214
-Eq1	(Eq1 f, Eq1 g) => Eq1 (Compose f g)	pending 0197
-Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Product.Product f g)	pending 0197
-Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Sum.Sum f g)	pending 0197
+Eq1	(Eq a, Eq b) => Eq1 ((,,) a b)	have
+Eq1	(Eq a, Eq b, Eq c) => Eq1 ((,,,) a b c)	have
+Eq1	(Eq1 f, Eq1 g) => Eq1 (Compose f g)	have
+Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Product.Product f g)	have
+Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Sum.Sum f g)	have
 Eq1	(Generic1 f, Eq1 (Rep1 f)) => Eq1 (Generically1 f)	pending 0221
-Eq1	Eq a => Eq1 ((,) a)	pending 0214
-Eq1	Eq a => Eq1 (Const a)	pending 0197
-Eq1	Eq a => Eq1 (Either a)	pending 0214
+Eq1	Eq a => Eq1 ((,) a)	have
+Eq1	Eq a => Eq1 (Const a)	have
+Eq1	Eq a => Eq1 (Either a)	have
 Eq1	Eq1 Complex	excluded no module Data.Complex
-Eq1	Eq1 Down	pending 0197
-Eq1	Eq1 Identity	pending 0197
-Eq1	Eq1 Maybe	pending 0214
-Eq1	Eq1 NonEmpty	pending 0200
-Eq1	Eq1 Proxy	pending 0214
-Eq1	Eq1 Solo	pending 0214
-Eq1	Eq1 []	pending 0214
-Eq2	(Eq a, Eq b) => Eq2 ((,,,) a b)	pending 0214
-Eq2	Eq a => Eq2 ((,,) a)	pending 0214
-Eq2	Eq2 (,)	pending 0214
-Eq2	Eq2 Const	pending 0197
-Eq2	Eq2 Either	pending 0214
+Eq1	Eq1 Down	have
+Eq1	Eq1 Identity	have
+Eq1	Eq1 Maybe	have
+Eq1	Eq1 NonEmpty	have
+Eq1	Eq1 Proxy	have
+Eq1	Eq1 Solo	have
+Eq1	Eq1 []	have
+Eq2	(Eq a, Eq b) => Eq2 ((,,,) a b)	have
+Eq2	Eq a => Eq2 ((,,) a)	have
+Eq2	Eq2 (,)	have
+Eq2	Eq2 Const	have
+Eq2	Eq2 Either	have
 Exception	Exception AllocationLimitExceeded	pending 0190
 Exception	Exception ArithException	pending 0190
 Exception	Exception ArrayException	pending 0190
@@ -745,7 +745,7 @@ FiniteBits	FiniteBits a => FiniteBits (Identity a)	have
 FiniteBits	FiniteBits a => FiniteBits (Iff a)	pending 0197
 FiniteBits	FiniteBits a => FiniteBits (Ior a)	pending 0197
 FiniteBits	FiniteBits a => FiniteBits (Xor a)	pending 0197
-Floating	Floating (f (g a)) => Floating (Compose f g a)	pending 0197
+Floating	Floating (f (g a)) => Floating (Compose f g a)	have
 Floating	Floating CDouble	have
 Floating	Floating CFloat	have
 Floating	Floating Double	have
@@ -755,9 +755,9 @@ Floating	Floating a => Floating (Down a)	have
 Floating	Floating a => Floating (Identity a)	have
 Floating	Floating a => Floating (Op a b)	pending 0197
 Floating	RealFloat a => Floating (Complex a)	excluded no module Data.Complex
-Foldable	(Foldable f, Foldable g) => Foldable (Compose f g)	pending 0197
-Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Product.Product f g)	pending 0197
-Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Sum.Sum f g)	pending 0197
+Foldable	(Foldable f, Foldable g) => Foldable (Compose f g)	have
+Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Product.Product f g)	have
+Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Sum.Sum f g)	have
 Foldable	(Foldable f, Foldable g) => Foldable (f :*: g)	pending 0221
 Foldable	(Foldable f, Foldable g) => Foldable (f :+: g)	pending 0221
 Foldable	(Foldable f, Foldable g) => Foldable (f :.: g)	pending 0221
@@ -823,7 +823,7 @@ Foldable1	Foldable1 f => Foldable1 (Alt f)	pending 0200
 Foldable1	Foldable1 f => Foldable1 (Ap f)	pending 0200
 Foldable1	Foldable1 f => Foldable1 (M1 i c f)	pending 0221
 Foldable1	Foldable1 f => Foldable1 (Rec1 f)	pending 0221
-Fractional	Fractional (f (g a)) => Fractional (Compose f g a)	pending 0197
+Fractional	Fractional (f (g a)) => Fractional (Compose f g a)	have
 Fractional	Fractional CDouble	have
 Fractional	Fractional CFloat	have
 Fractional	Fractional Double	have
@@ -835,9 +835,9 @@ Fractional	Fractional a => Fractional (Op a b)	pending 0197
 Fractional	HasResolution a => Fractional (Fixed a)	pending 0202
 Fractional	Integral a => Fractional (Ratio a)	pending 0188
 Fractional	RealFloat a => Fractional (Complex a)	excluded no module Data.Complex
-Functor	(Functor f, Functor g) => Functor (Compose f g)	pending 0197
-Functor	(Functor f, Functor g) => Functor (Data.Functor.Product.Product f g)	pending 0197
-Functor	(Functor f, Functor g) => Functor (Data.Functor.Sum.Sum f g)	pending 0197
+Functor	(Functor f, Functor g) => Functor (Compose f g)	have
+Functor	(Functor f, Functor g) => Functor (Data.Functor.Product.Product f g)	have
+Functor	(Functor f, Functor g) => Functor (Data.Functor.Sum.Sum f g)	have
 Functor	(Functor f, Functor g) => Functor (f :*: g)	pending 0221
 Functor	(Functor f, Functor g) => Functor (f :+: g)	pending 0221
 Functor	(Functor f, Functor g) => Functor (f :.: g)	pending 0221
@@ -914,7 +914,7 @@ HasResolution	HasResolution E6	pending 0202
 HasResolution	HasResolution E9	pending 0202
 HasResolution	KnownNat n => HasResolution n	pending 0202
 IODevice	IODevice GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
-Integral	Integral (f (g a)) => Integral (Compose f g a)	pending 0197
+Integral	Integral (f (g a)) => Integral (Compose f g a)	have
 Integral	Integral CBlkCnt	excluded mimoid has no such C type
 Integral	Integral CBlkSize	excluded mimoid has no such C type
 Integral	Integral CBool	have
@@ -1069,7 +1069,7 @@ Ix	Ix a => Ix (Const a b)	have
 Ix	Ix a => Ix (Down a)	have
 Ix	Ix a => Ix (Identity a)	have
 Ix	Ix a => Ix (Solo a)	have
-Monad	(Monad f, Monad g) => Monad (Data.Functor.Product.Product f g)	pending 0197
+Monad	(Monad f, Monad g) => Monad (Data.Functor.Product.Product f g)	have
 Monad	(Monad f, Monad g) => Monad (f :*: g)	pending 0221
 Monad	(Monoid a, Monoid b) => Monad ((,,) a b)	have
 Monad	(Monoid a, Monoid b, Monoid c) => Monad ((,,,) a b c)	have
@@ -1117,37 +1117,37 @@ MonadFail	MonadFail ReadP	pending 0197
 MonadFail	MonadFail ReadPrec	pending 0197
 MonadFail	MonadFail []	have
 MonadFail	MonadFail f => MonadFail (Ap f)	have
-MonadFix	(MonadFix f, MonadFix g) => MonadFix (Data.Functor.Product.Product f g)	pending 0197
+MonadFix	(MonadFix f, MonadFix g) => MonadFix (Data.Functor.Product.Product f g)	have
 MonadFix	(MonadFix f, MonadFix g) => MonadFix (f :*: g)	pending 0221
-MonadFix	MonadFix ((->) r)	pending 0197
+MonadFix	MonadFix ((->) r)	have
 MonadFix	MonadFix (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
-MonadFix	MonadFix (Control.Monad.ST.ST s)	pending 0214
-MonadFix	MonadFix (Either e)	pending 0214
+MonadFix	MonadFix (Control.Monad.ST.ST s)	have
+MonadFix	MonadFix (Either e)	have
 MonadFix	MonadFix Complex	excluded no module Data.Complex
-MonadFix	MonadFix Data.Monoid.First	pending 0197
-MonadFix	MonadFix Data.Monoid.Last	pending 0197
-MonadFix	MonadFix Data.Monoid.Product	pending 0197
-MonadFix	MonadFix Data.Monoid.Sum	pending 0197
-MonadFix	MonadFix Data.Semigroup.First	pending 0197
-MonadFix	MonadFix Data.Semigroup.Last	pending 0197
-MonadFix	MonadFix Data.Semigroup.Max	pending 0197
-MonadFix	MonadFix Data.Semigroup.Min	pending 0197
-MonadFix	MonadFix Down	pending 0197
-MonadFix	MonadFix Dual	pending 0197
-MonadFix	MonadFix IO	pending 0214
-MonadFix	MonadFix Identity	pending 0197
-MonadFix	MonadFix Maybe	pending 0214
-MonadFix	MonadFix NonEmpty	pending 0200
+MonadFix	MonadFix Data.Monoid.First	have
+MonadFix	MonadFix Data.Monoid.Last	have
+MonadFix	MonadFix Data.Monoid.Product	have
+MonadFix	MonadFix Data.Monoid.Sum	have
+MonadFix	MonadFix Data.Semigroup.First	have
+MonadFix	MonadFix Data.Semigroup.Last	have
+MonadFix	MonadFix Data.Semigroup.Max	have
+MonadFix	MonadFix Data.Semigroup.Min	have
+MonadFix	MonadFix Down	have
+MonadFix	MonadFix Dual	have
+MonadFix	MonadFix IO	have
+MonadFix	MonadFix Identity	have
+MonadFix	MonadFix Maybe	have
+MonadFix	MonadFix NonEmpty	have
 MonadFix	MonadFix Par1	pending 0221
-MonadFix	MonadFix Solo	pending 0214
-MonadFix	MonadFix []	pending 0214
-MonadFix	MonadFix f => MonadFix (Alt f)	pending 0197
-MonadFix	MonadFix f => MonadFix (Ap f)	pending 0197
+MonadFix	MonadFix Solo	have
+MonadFix	MonadFix []	have
+MonadFix	MonadFix f => MonadFix (Alt f)	have
+MonadFix	MonadFix f => MonadFix (Ap f)	have
 MonadFix	MonadFix f => MonadFix (M1 i c f)	pending 0221
 MonadFix	MonadFix f => MonadFix (Rec1 f)	pending 0221
 MonadIO	MonadIO IO	have
 MonadPlus	(ArrowApply a, ArrowPlus a) => MonadPlus (ArrowMonad a)	pending 0214
-MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (Data.Functor.Product.Product f g)	pending 0197
+MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (Data.Functor.Product.Product f g)	have
 MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (f :*: g)	pending 0221
 MonadPlus	MonadPlus GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
 MonadPlus	MonadPlus IO	pending 0214
@@ -1163,29 +1163,29 @@ MonadPlus	MonadPlus f => MonadPlus (Ap f)	have
 MonadPlus	MonadPlus f => MonadPlus (M1 i c f)	pending 0221
 MonadPlus	MonadPlus f => MonadPlus (Rec1 f)	pending 0221
 MonadPlus	MonadPlus m => MonadPlus (Kleisli m a)	pending 0214
-MonadZip	(MonadZip f, MonadZip g) => MonadZip (Data.Functor.Product.Product f g)	pending 0197
+MonadZip	(MonadZip f, MonadZip g) => MonadZip (Data.Functor.Product.Product f g)	have
 MonadZip	(MonadZip f, MonadZip g) => MonadZip (f :*: g)	pending 0221
 MonadZip	MonadZip Complex	excluded no module Data.Complex
-MonadZip	MonadZip Data.Monoid.First	pending 0197
-MonadZip	MonadZip Data.Monoid.Last	pending 0197
-MonadZip	MonadZip Data.Monoid.Product	pending 0197
-MonadZip	MonadZip Data.Monoid.Sum	pending 0197
-MonadZip	MonadZip Down	pending 0197
-MonadZip	MonadZip Dual	pending 0197
-MonadZip	MonadZip Identity	pending 0197
-MonadZip	MonadZip Maybe	pending 0214
-MonadZip	MonadZip NonEmpty	pending 0200
+MonadZip	MonadZip Data.Monoid.First	have
+MonadZip	MonadZip Data.Monoid.Last	have
+MonadZip	MonadZip Data.Monoid.Product	have
+MonadZip	MonadZip Data.Monoid.Sum	have
+MonadZip	MonadZip Down	have
+MonadZip	MonadZip Dual	have
+MonadZip	MonadZip Identity	have
+MonadZip	MonadZip Maybe	have
+MonadZip	MonadZip NonEmpty	have
 MonadZip	MonadZip Par1	pending 0221
-MonadZip	MonadZip Proxy	pending 0214
-MonadZip	MonadZip Solo	pending 0214
+MonadZip	MonadZip Proxy	have
+MonadZip	MonadZip Solo	have
 MonadZip	MonadZip U1	pending 0221
-MonadZip	MonadZip []	pending 0214
-MonadZip	MonadZip f => MonadZip (Alt f)	pending 0197
+MonadZip	MonadZip []	have
+MonadZip	MonadZip f => MonadZip (Alt f)	have
 MonadZip	MonadZip f => MonadZip (M1 i c f)	pending 0221
 MonadZip	MonadZip f => MonadZip (Rec1 f)	pending 0221
 Monoid	(Applicative f, Monoid a) => Monoid (Ap f a)	have
 Monoid	(Generic a, Monoid (Rep a ())) => Monoid (Generically a)	pending 0221
-Monoid	(Monoid (f a), Monoid (g a)) => Monoid (Data.Functor.Product.Product f g a)	pending 0197
+Monoid	(Monoid (f a), Monoid (g a)) => Monoid (Data.Functor.Product.Product f g a)	have
 Monoid	(Monoid (f p), Monoid (g p)) => Monoid ((:*:) f g p)	pending 0221
 Monoid	(Monoid a, Monoid b) => Monoid (a, b)	have
 Monoid	(Monoid a, Monoid b, Monoid c) => Monoid (a, b, c)	have
@@ -1207,7 +1207,7 @@ Monoid	Monoid (Equivalence a)	pending 0197
 Monoid	Monoid (Predicate a)	pending 0197
 Monoid	Monoid (Proxy s)	have
 Monoid	Monoid (U1 p)	pending 0221
-Monoid	Monoid (f (g a)) => Monoid (Compose f g a)	pending 0197
+Monoid	Monoid (f (g a)) => Monoid (Compose f g a)	have
 Monoid	Monoid (f (g p)) => Monoid ((:.:) f g p)	pending 0221
 Monoid	Monoid (f p) => Monoid (M1 i c f p)	pending 0221
 Monoid	Monoid (f p) => Monoid (Rec1 f p)	pending 0221
@@ -1236,7 +1236,7 @@ Monoid	Semigroup a => Monoid (Maybe a)	have
 Num	(Applicative f, Num a) => Num (Ap f a)	have
 Num	HasResolution a => Num (Fixed a)	pending 0202
 Num	Integral a => Num (Ratio a)	pending 0188
-Num	Num (f (g a)) => Num (Compose f g a)	pending 0197
+Num	Num (f (g a)) => Num (Compose f g a)	have
 Num	Num (f a) => Num (Alt f a)	have
 Num	Num CBlkCnt	excluded mimoid has no such C type
 Num	Num CBlkSize	excluded mimoid has no such C type
@@ -1314,8 +1314,8 @@ Num	Num a => Num (Op a b)	pending 0197
 Num	RealFloat a => Num (Complex a)	excluded no module Data.Complex
 Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	pending 0221
 Ord	(Ix i, Ord e) => Ord (Array i e)	pending 0205
-Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Product.Product f g a)	pending 0197
-Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Sum.Sum f g a)	pending 0197
+Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Product.Product f g a)	have
+Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Sum.Sum f g a)	have
 Ord	(Ord (f p), Ord (g p)) => Ord ((:*:) f g p)	pending 0221
 Ord	(Ord (f p), Ord (g p)) => Ord ((:+:) f g p)	pending 0221
 Ord	(Ord a, Ord b) => Ord (Either a b)	have
@@ -1356,7 +1356,7 @@ Ord	Ord (URec Word p)	pending 0221
 Ord	Ord (V1 p)	pending 0221
 Ord	Ord (a :~: b)	excluded proofs of type equality have no module
 Ord	Ord (a :~~: b)	excluded proofs of type equality have no module
-Ord	Ord (f (g a)) => Ord (Compose f g a)	pending 0197
+Ord	Ord (f (g a)) => Ord (Compose f g a)	have
 Ord	Ord (f (g p)) => Ord ((:.:) f g p)	pending 0221
 Ord	Ord (f a) => Ord (Alt f a)	have
 Ord	Ord (f a) => Ord (Ap f a)	have
@@ -1486,26 +1486,26 @@ Ord	Ord c => Ord (K1 i c p)	pending 0221
 Ord	Ord m => Ord (WrappedMonoid m)	have
 Ord	Ord p => Ord (Par1 p)	pending 0221
 Ord1	(Generic1 f, Ord1 (Rep1 f)) => Ord1 (Generically1 f)	pending 0221
-Ord1	(Ord a, Ord b) => Ord1 ((,,) a b)	pending 0214
-Ord1	(Ord a, Ord b, Ord c) => Ord1 ((,,,) a b c)	pending 0214
-Ord1	(Ord1 f, Ord1 g) => Ord1 (Compose f g)	pending 0197
-Ord1	(Ord1 f, Ord1 g) => Ord1 (Data.Functor.Product.Product f g)	pending 0197
-Ord1	(Ord1 f, Ord1 g) => Ord1 (Data.Functor.Sum.Sum f g)	pending 0197
-Ord1	Ord a => Ord1 ((,) a)	pending 0214
-Ord1	Ord a => Ord1 (Const a)	pending 0197
-Ord1	Ord a => Ord1 (Either a)	pending 0214
-Ord1	Ord1 Down	pending 0197
-Ord1	Ord1 Identity	pending 0197
-Ord1	Ord1 Maybe	pending 0214
-Ord1	Ord1 NonEmpty	pending 0200
-Ord1	Ord1 Proxy	pending 0214
-Ord1	Ord1 Solo	pending 0214
-Ord1	Ord1 []	pending 0214
-Ord2	(Ord a, Ord b) => Ord2 ((,,,) a b)	pending 0214
-Ord2	Ord a => Ord2 ((,,) a)	pending 0214
-Ord2	Ord2 (,)	pending 0214
-Ord2	Ord2 Const	pending 0197
-Ord2	Ord2 Either	pending 0214
+Ord1	(Ord a, Ord b) => Ord1 ((,,) a b)	have
+Ord1	(Ord a, Ord b, Ord c) => Ord1 ((,,,) a b c)	have
+Ord1	(Ord1 f, Ord1 g) => Ord1 (Compose f g)	have
+Ord1	(Ord1 f, Ord1 g) => Ord1 (Data.Functor.Product.Product f g)	have
+Ord1	(Ord1 f, Ord1 g) => Ord1 (Data.Functor.Sum.Sum f g)	have
+Ord1	Ord a => Ord1 ((,) a)	have
+Ord1	Ord a => Ord1 (Const a)	have
+Ord1	Ord a => Ord1 (Either a)	have
+Ord1	Ord1 Down	have
+Ord1	Ord1 Identity	have
+Ord1	Ord1 Maybe	have
+Ord1	Ord1 NonEmpty	have
+Ord1	Ord1 Proxy	have
+Ord1	Ord1 Solo	have
+Ord1	Ord1 []	have
+Ord2	(Ord a, Ord b) => Ord2 ((,,,) a b)	have
+Ord2	Ord a => Ord2 ((,,) a)	have
+Ord2	Ord2 (,)	have
+Ord2	Ord2 Const	have
+Ord2	Ord2 Either	have
 PrintfArg	IsChar c => PrintfArg [c]	pending 0203
 PrintfArg	PrintfArg Char	pending 0203
 PrintfArg	PrintfArg Double	pending 0203
@@ -1701,7 +1701,7 @@ Read2	Read2 Const	pending 0197
 Read2	Read2 Either	pending 0214
 Real	HasResolution a => Real (Fixed a)	pending 0202
 Real	Integral a => Real (Ratio a)	pending 0188
-Real	Real (f (g a)) => Real (Compose f g a)	pending 0197
+Real	Real (f (g a)) => Real (Compose f g a)	have
 Real	Real CBlkCnt	excluded mimoid has no such C type
 Real	Real CBlkSize	excluded mimoid has no such C type
 Real	Real CBool	have
@@ -1770,7 +1770,7 @@ Real	Real WordPtr	have
 Real	Real a => Real (Const a b)	have
 Real	Real a => Real (Down a)	have
 Real	Real a => Real (Identity a)	have
-RealFloat	RealFloat (f (g a)) => RealFloat (Compose f g a)	pending 0197
+RealFloat	RealFloat (f (g a)) => RealFloat (Compose f g a)	have
 RealFloat	RealFloat CDouble	have
 RealFloat	RealFloat CFloat	have
 RealFloat	RealFloat Double	have
@@ -1780,7 +1780,7 @@ RealFloat	RealFloat a => RealFloat (Down a)	have
 RealFloat	RealFloat a => RealFloat (Identity a)	have
 RealFrac	HasResolution a => RealFrac (Fixed a)	pending 0202
 RealFrac	Integral a => RealFrac (Ratio a)	pending 0188
-RealFrac	RealFrac (f (g a)) => RealFrac (Compose f g a)	pending 0197
+RealFrac	RealFrac (f (g a)) => RealFrac (Compose f g a)	have
 RealFrac	RealFrac CDouble	pending 0188
 RealFrac	RealFrac CFloat	pending 0188
 RealFrac	RealFrac Double	pending 0188
@@ -1790,7 +1790,7 @@ RealFrac	RealFrac a => RealFrac (Down a)	have
 RealFrac	RealFrac a => RealFrac (Identity a)	have
 Semigroup	(Applicative f, Semigroup a) => Semigroup (Ap f a)	have
 Semigroup	(Generic a, Semigroup (Rep a ())) => Semigroup (Generically a)	pending 0221
-Semigroup	(Semigroup (f a), Semigroup (g a)) => Semigroup (Data.Functor.Product.Product f g a)	pending 0197
+Semigroup	(Semigroup (f a), Semigroup (g a)) => Semigroup (Data.Functor.Product.Product f g a)	have
 Semigroup	(Semigroup (f p), Semigroup (g p)) => Semigroup ((:*:) f g p)	pending 0221
 Semigroup	(Semigroup a, Semigroup b) => Semigroup (a, b)	have
 Semigroup	(Semigroup a, Semigroup b, Semigroup c) => Semigroup (a, b, c)	have
@@ -1822,7 +1822,7 @@ Semigroup	Semigroup (Predicate a)	pending 0197
 Semigroup	Semigroup (Proxy s)	have
 Semigroup	Semigroup (U1 p)	pending 0221
 Semigroup	Semigroup (V1 p)	pending 0221
-Semigroup	Semigroup (f (g a)) => Semigroup (Compose f g a)	pending 0197
+Semigroup	Semigroup (f (g a)) => Semigroup (Compose f g a)	have
 Semigroup	Semigroup (f (g p)) => Semigroup ((:.:) f g p)	pending 0221
 Semigroup	Semigroup (f p) => Semigroup (M1 i c f p)	pending 0221
 Semigroup	Semigroup (f p) => Semigroup (Rec1 f p)	pending 0221
@@ -1848,8 +1848,8 @@ Semigroup	Semigroup b => Semigroup (a -> b)	have
 Semigroup	Semigroup c => Semigroup (K1 i c p)	pending 0221
 Semigroup	Semigroup p => Semigroup (Par1 p)	pending 0221
 Show	(Ix a, Show a, Show b) => Show (Array a b)	pending 0205
-Show	(Show (f a), Show (g a)) => Show (Data.Functor.Product.Product f g a)	pending 0197
-Show	(Show (f a), Show (g a)) => Show (Data.Functor.Sum.Sum f g a)	pending 0197
+Show	(Show (f a), Show (g a)) => Show (Data.Functor.Product.Product f g a)	have
+Show	(Show (f a), Show (g a)) => Show (Data.Functor.Sum.Sum f g a)	have
 Show	(Show (f p), Show (g p)) => Show ((:*:) f g p)	pending 0221
 Show	(Show (f p), Show (g p)) => Show ((:+:) f g p)	pending 0221
 Show	(Show a, Show b) => Show (Arg a b)	have
@@ -1892,7 +1892,7 @@ Show	Show (V1 p)	pending 0221
 Show	Show (a -> b)	excluded Text.Show.Functions only
 Show	Show (a :~: b)	excluded proofs of type equality have no module
 Show	Show (a :~~: b)	excluded proofs of type equality have no module
-Show	Show (f (g a)) => Show (Compose f g a)	pending 0197
+Show	Show (f (g a)) => Show (Compose f g a)	have
 Show	Show (f (g p)) => Show ((:.:) f g p)	pending 0221
 Show	Show (f a) => Show (Alt f a)	have
 Show	Show (f a) => Show (Ap f a)	have
@@ -2097,27 +2097,27 @@ Show	Show c => Show (K1 i c p)	pending 0221
 Show	Show e => Show (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
 Show	Show m => Show (WrappedMonoid m)	have
 Show	Show p => Show (Par1 p)	pending 0221
-Show1	(Show a, Show b) => Show1 ((,,) a b)	pending 0214
-Show1	(Show a, Show b, Show c) => Show1 ((,,,) a b c)	pending 0214
-Show1	(Show1 f, Show1 g) => Show1 (Compose f g)	pending 0197
-Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Product.Product f g)	pending 0197
-Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Sum.Sum f g)	pending 0197
-Show1	Show a => Show1 ((,) a)	pending 0214
-Show1	Show a => Show1 (Const a)	pending 0197
-Show1	Show a => Show1 (Either a)	pending 0214
+Show1	(Show a, Show b) => Show1 ((,,) a b)	have
+Show1	(Show a, Show b, Show c) => Show1 ((,,,) a b c)	have
+Show1	(Show1 f, Show1 g) => Show1 (Compose f g)	have
+Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Product.Product f g)	have
+Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Sum.Sum f g)	have
+Show1	Show a => Show1 ((,) a)	have
+Show1	Show a => Show1 (Const a)	have
+Show1	Show a => Show1 (Either a)	have
 Show1	Show1 Complex	excluded no module Data.Complex
-Show1	Show1 Down	pending 0197
-Show1	Show1 Identity	pending 0197
-Show1	Show1 Maybe	pending 0214
-Show1	Show1 NonEmpty	pending 0200
-Show1	Show1 Proxy	pending 0214
-Show1	Show1 Solo	pending 0214
-Show1	Show1 []	pending 0214
-Show2	(Show a, Show b) => Show2 ((,,,) a b)	pending 0214
-Show2	Show a => Show2 ((,,) a)	pending 0214
-Show2	Show2 (,)	pending 0214
-Show2	Show2 Const	pending 0197
-Show2	Show2 Either	pending 0214
+Show1	Show1 Down	have
+Show1	Show1 Identity	have
+Show1	Show1 Maybe	have
+Show1	Show1 NonEmpty	have
+Show1	Show1 Proxy	have
+Show1	Show1 Solo	have
+Show1	Show1 []	have
+Show2	(Show a, Show b) => Show2 ((,,,) a b)	have
+Show2	Show a => Show2 ((,,) a)	have
+Show2	Show2 (,)	have
+Show2	Show2 Const	have
+Show2	Show2 Either	have
 Storable	(Storable a, Integral a) => Storable (Ratio a)	have
 Storable	Storable ()	have
 Storable	Storable (ConstPtr a)	have
@@ -2208,9 +2208,9 @@ TestEquality	TestEquality SNat	excluded proofs of type equality have no module
 TestEquality	TestEquality SSymbol	excluded proofs of type equality have no module
 TestEquality	TestEquality Type.Reflection.TypeRep	excluded proofs of type equality have no module
 TestEquality	TestEquality f => TestEquality (Compose f g)	excluded proofs of type equality have no module
-Traversable	(Traversable f, Traversable g) => Traversable (Compose f g)	pending 0197
-Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Product.Product f g)	pending 0197
-Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Sum.Sum f g)	pending 0197
+Traversable	(Traversable f, Traversable g) => Traversable (Compose f g)	have
+Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Product.Product f g)	have
+Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Sum.Sum f g)	have
 Traversable	(Traversable f, Traversable g) => Traversable (f :*: g)	pending 0221
 Traversable	(Traversable f, Traversable g) => Traversable (f :+: g)	pending 0221
 Traversable	(Traversable f, Traversable g) => Traversable (f :.: g)	pending 0221
