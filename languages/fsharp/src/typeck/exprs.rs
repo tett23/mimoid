@@ -9,7 +9,8 @@ use super::{
     Scheme, UNIT, VALUE_OPTION, argument_of, is_integer, of, tuple, tuple_items,
 };
 use crate::lower::{
-    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, is_fn_binding, prefix_name,
+    atomic_base_ident, atomic_simple_path, class_path, dot_target_name, is_array_form,
+    is_fn_binding, is_list_form, is_unit_form, prefix_name,
 };
 use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
@@ -1497,7 +1498,7 @@ impl Infer<'_> {
     // Atoms ---------------------------------------------------------------------------
 
     fn atom(&mut self, n: &CstNode, expected: Expected) -> Ty {
-        if n.has_token("[|") || n.has_token("[") {
+        if is_array_form(n) || is_list_form(n) {
             return self.collection(n, expected);
         }
         if let Some(body) = n.child_rule("ParenBody") {
@@ -1550,7 +1551,7 @@ impl Infer<'_> {
                 None => self.undetermined(n, format!("the name `{name}`")),
             };
         }
-        if n.has_token("(") && n.children.iter().all(|c| c.is_token) {
+        if is_unit_form(n) {
             return Ty::con(UNIT);
         }
         self.undetermined(n, "a form of an atom".to_owned())
@@ -1604,7 +1605,7 @@ impl Infer<'_> {
     }
 
     fn collection(&mut self, n: &CstNode, expected: Expected) -> Ty {
-        let con = if n.has_token("[|") { ARRAY } else { LIST };
+        let con = if is_array_form(n) { ARRAY } else { LIST };
         let item = self.s.fresh();
         let ty = of(con, item.clone());
         self.hint_result(&ty, expected);

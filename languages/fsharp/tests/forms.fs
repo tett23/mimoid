@@ -47,6 +47,16 @@ let guarded fails =
     printfn "handler"
     2
 
+let sizeOf (xs: int[]) =
+  match xs with
+  | [||] -> "none"
+  | _ -> "some"
+
+let isEmpty xs =
+  match xs with
+  | [] -> true
+  | _ -> false
+
 let counted () =
   let mutable n = 0
   try
@@ -81,4 +91,9 @@ let main _ =
   printfn "%d" (guarded false)
   printfn "%d" (guarded true)
   printfn "%d" (counted ())
+  printfn "%s %s %s" (sizeOf [||]) (sizeOf [| |]) (sizeOf [| 1 |])
+  printfn "%b %b" (isEmpty []) (isEmpty [ 1 ])
+  let none: float list = []
+  printfn "%.1f %d" (List.sum none) (Array.length [||])
+  begin end
   0

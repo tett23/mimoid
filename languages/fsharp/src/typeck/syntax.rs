@@ -1,7 +1,7 @@
 //! The parts of the CST of F# that the inference reads (ADR 0303).
 
 use super::{ARRAY, BOOL, CHAR, STRING};
-use crate::lower::{find_first_token_kind, only_child_rule};
+use crate::lower::{find_first_token_kind, is_array_form, is_list_form, only_child_rule};
 use crate::number::Number;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
@@ -95,7 +95,7 @@ pub(crate) fn yields(n: &CstNode) -> bool {
         "ForBody" if n.has_token("->") => true,
         // A nested comprehension or a function has its own `yield`.
         "BraceBody" => false,
-        "AtomCore" if n.has_token("[") || n.has_token("[|") => false,
+        "AtomCore" if is_list_form(n) || is_array_form(n) => false,
         _ => n.children.iter().any(yields),
     }
 }

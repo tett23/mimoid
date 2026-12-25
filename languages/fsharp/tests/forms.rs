@@ -35,3 +35,11 @@ let f c = { c with A.B = 1 }
     let expected = "Main.fs:4:11: unsupported expression `{ c with A.B = 1 }`";
     assert_eq!(error, expected);
 }
+
+#[test]
+fn braces_with_nothing_inside_are_an_error() {
+    for body in ["{ }", "{}"] {
+        let error = compile(&format!("module Main\nlet f () = {body}\n")).expect_err(body);
+        assert!(error.starts_with("Main.fs:2:"), "{error}");
+    }
+}
