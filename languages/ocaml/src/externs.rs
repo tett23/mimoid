@@ -16,7 +16,7 @@ use mimoid_lang_common::ir::{
     Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
     make_con, prim, rt_putstr, str_lit, throw_expr, unit, var, while_loop,
 };
-use mimoid_lang_common::width;
+use mimoid_lang_common::{lazy_value, width};
 
 /// Builds the body of an `external` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
@@ -1601,6 +1601,9 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         // Group 1: the representation (`%identity`, `%field0`, references), the integers,
         // the characters and the booleans (`lambda/translprim.ml`; `runtime/ints.c`).
         "%identity" | "%opaque" | "%obj_magic" | "%int_as_pointer" => |_, x| a(x, 0),
+        // `Lazy` (ADR 0298). Its functions are in `LowerCtx::lazy_function`.
+        "%lazy_force" => |f, x| lazy_value::force_keeping_errors(f, a(x, 0)),
+        "caml_lazy_make_forward" => |_, x| lazy_value::from_value(a(x, 0)),
         "%ignore" => |f, x| seq(f, vec![a(x, 0)], unit()),
         "%raise" | "%raise_notrace" | "%reraise" => |_, x| throw_expr(a(x, 0)),
         "caml_sys_exit" => |_, x| raise_predef(EXIT, vec![a(x, 0)]),
@@ -1866,8 +1869,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "caml_sqrt_float" => |_, x| p1(P::FSqrt, a(x, 0)),
 
         // Group 5: exceptions and `Printexc` (`runtime/backtrace.c`, `runtime/callback.c`).
-        // A backtrace is never recorded; `Lazy` and `Obj` beyond `%identity` are not in
-        // the table.
+        // A backtrace is never recorded; `Obj` beyond `%identity` is not in the table.
         "%raise_with_backtrace" => |_, x| throw_expr(a(x, 0)),
         "caml_register_named_value" | "caml_record_backtrace" => |_, _| unit(),
         "caml_backtrace_status" => |_, _| bool_lit(false),

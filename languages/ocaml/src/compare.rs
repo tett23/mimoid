@@ -11,6 +11,7 @@ use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, if_else, int, let_in, make_module, p1, p2, prim,
     simple_fn, unsupported, var,
 };
+use mimoid_lang_common::lazy_value::{self, LAZY};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The total order: `-1`, `0` or `1`.
@@ -325,6 +326,7 @@ fn comparison_module(ctors: &[UsedCtor], order: bool, identity: bool) -> Fronten
     for c in ctors {
         registry.register_fixed(c.name.clone(), c.tag, c.declared);
     }
+    lazy_value::register(&mut registry);
     let mut funcs = Vec::new();
     if identity {
         // The constructors without arguments, numbered.
@@ -432,8 +434,9 @@ fn push_order(
 
     // Two values that are not immediate: the fields of two values of the same constructor, from
     // left to right. The last one is a tail call, so a long list does not use the stack.
-    let same_ctor = ctors
+    let mut same_ctor: Vec<FrontendAlt> = ctors
         .iter()
+        .filter(|c| c.name != LAZY)
         .filter_map(|c| {
             let arity = c.arity.filter(|n| *n > 0)?;
             let xs: Vec<String> = (0..arity).map(|_| f.fresh("_x")).collect();
@@ -452,6 +455,19 @@ fn push_order(
             Some(alt(c.tag, &c.name, xs, inner))
         })
         .collect();
+    // Two lazy values are compared by their values, and are not computed for it (ADR 0298).
+    if let Some(c) = ctors.iter().find(|c| c.name == LAZY) {
+        let known = if_else(
+            lazy_value::is_known(f, var("a")),
+            lazy_value::is_known(f, var("b")),
+            bool_lit(false),
+        );
+        let value = |f: &mut Fresh, x: &str| lazy_value::force_keeping_errors(f, var(x));
+        let values = app(name, vec![value(f, "a"), value(f, "b")]);
+        let parts = (0..c.declared).map(|_| f.fresh("_u")).collect();
+        let body = if_else(known, values, functional());
+        same_ctor.push(alt(c.tag, &c.name, parts, body));
+    }
     funcs.push(simple_fn(
         &fields,
         true,

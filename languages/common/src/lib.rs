@@ -16,6 +16,7 @@ pub mod hex_float;
 pub mod infer;
 pub mod ir;
 pub mod labels;
+pub mod lazy_value;
 /// Test support shared with the root workspace.
 #[doc(hidden)]
 #[path = "../../../tests/support/memory_limit.rs"]
