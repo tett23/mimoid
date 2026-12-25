@@ -76,6 +76,10 @@ pub fn optimize_core_program_profiled(
                 .map(|t| &mut t.lower_algebraic_effects_us),
             || lower_algebraic_effects(&mut program, &mut fresh, &mut stats),
         );
+        // A front end can leave a function that nothing calls and that resumes outside a handler.
+        if program.funcs.iter().any(|f| count_resumes(&f.body) > 0) {
+            prune_unreachable_funcs(&mut program);
+        }
     }
     lower_records(&mut program, &mut fresh);
     break_cyclic_closure_letrecs(&mut program);
