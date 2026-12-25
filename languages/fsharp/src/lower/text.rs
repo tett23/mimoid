@@ -1,0 +1,724 @@
+//! The texts of values that depend on their types: `string`, `%O` and `%A` (ADR 0303).
+//!
+//! `string` and `%O` call `ToString` of .NET. `%A` lays a value out in lines, as `sformat.fs` of
+//! FSharp.Core does: a field of a record has its own line, and every other line break is there
+//! because the line would be longer than 80 characters. No line breaks of the second kind are made
+//! here; the program stops instead.
+
+use super::choose::{Case, Relation};
+use super::operators::undetermined;
+use super::{
+    LowerCtx, TAG_CONS, TAG_ERROR, TAG_NIL, TAG_NONE, TAG_OK, TAG_SOME, TAG_TUPLE2, TAG_VALUE_NONE,
+    TAG_VALUE_SOME, TypedExpr,
+};
+use crate::typeck::{
+    ARRAY, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, RESULT, STRING, UNIT, VALUE_OPTION,
+    argument_of, is_integer, tuple,
+};
+use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
+use mimoid_lang_common::infer::Display;
+use mimoid_lang_common::ir::{
+    app, bool_lit, case_expr, if_else, int, let_in, make_con, p1, p2, simple_fn, str_lit,
+    unsupported, var,
+};
+use mimoid_lang_common::types::Ty;
+use std::collections::BTreeSet;
+
+/// The characters of a line of `%A`.
+const LINE_WIDTH: i64 = 80;
+
+/// `%A` writes `...` for what follows 10000 parts of a value. Every part has a character.
+const MAX_LENGTH: i64 = 10_000;
+
+/// The items of a map or a set that `%A` writes, and those of a collection that `string` writes.
+const SHOWN_KEYED: i64 = 9;
+const SHOWN_ITEMS: i64 = 3;
+
+/// The number of types that one text may need. A type that contains itself with ever larger
+/// arguments has no end.
+const MAX_SHOWN_TYPES: usize = 100;
+
+/// How the values of a type are written.
+enum Layout {
+    /// A text without parts.
+    Word,
+    Array(Ty),
+    List(Ty),
+    /// A map or a set: its name and the type of its items, which are in a list.
+    Keyed(&'static str, Ty),
+    Tuple(Case),
+    /// The constructor and the names of the fields.
+    Record(Case, Vec<String>),
+    /// The names and the constructors.
+    Union(Vec<(String, Case)>),
+}
+
+impl Layout {
+    /// The types of the parts of a value.
+    fn parts(self) -> Vec<Ty> {
+        match self {
+            Self::Word => Vec::new(),
+            Self::Array(item) | Self::List(item) | Self::Keyed(_, item) => vec![item],
+            Self::Tuple((.., fields)) | Self::Record((.., fields), _) => fields,
+            Self::Union(cases) => cases.into_iter().flat_map(|(_, (.., f))| f).collect(),
+        }
+    }
+}
+
+/// The suffix of an integer in `%A` and the name of its type in .NET.
+fn integer_names(con: &str) -> Option<(&'static str, &'static str)> {
+    Some(match con {
+        "int" => ("", "Int32"),
+        "int64" => ("L", "Int64"),
+        "int16" => ("s", "Int16"),
+        "sbyte" => ("y", "SByte"),
+        "byte" => ("uy", "Byte"),
+        "uint16" => ("us", "UInt16"),
+        "uint32" => ("u", "UInt32"),
+        "uint64" => ("UL", "UInt64"),
+        "nativeint" => ("n", "IntPtr"),
+        "unativeint" => ("un", "UIntPtr"),
+        _ => return None,
+    })
+}
+
+/// The name that .NET gives the type `ty`, or `None` for a type whose name is not known here.
+fn dotnet_name(ty: &Ty) -> Option<String> {
+    if let Some(item) = argument_of(ty, ARRAY) {
+        return dotnet_name(item).map(|name| format!("{name}[]"));
+    }
+    let Ty::Con(con) = ty else {
+        return None;
+    };
+    let name = match con.as_str() {
+        BOOL => "Boolean",
+        CHAR => "Char",
+        STRING => "String",
+        FLOAT => "Double",
+        FLOAT32 => "Single",
+        con => integer_names(con)?.1,
+    };
+    Some(format!("System.{name}"))
+}
+
+/// Whether a value of `ty` may be `null` in .NET.
+fn is_nullable(ty: &Ty) -> bool {
+    *ty == Ty::con(UNIT) || argument_of(ty, OPTION).is_some()
+}
+
+fn unsupported_text(operation: &str, ty: &Ty) -> String {
+    format!("unsupported `{operation}` of the type `{ty}`")
+}
+
+fn append(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    p2(P::Append, x, y)
+}
+
+/// `value`, and then `text`.
+fn after(value: FrontendExpr, name: String, text: &str) -> FrontendExpr {
+    let_in(name, value, str_lit(text))
+}
+
+impl LowerCtx {
+    /// The type of `x`, which `operation` needs.
+    fn shown_type(operation: &str, x: &TypedExpr) -> Result<Ty, String> {
+        match &x.ty {
+            Some(ty) => Ok(ty.clone()),
+            None if x.is_string => Ok(Ty::con(STRING)),
+            None => Err(undetermined(operation)),
+        }
+    }
+
+    /// `string x` or `%O` of `x`, where `null` is the text of a value that is `null` in .NET.
+    pub(super) fn string_of(
+        &mut self,
+        operation: &str,
+        null: &str,
+        x: TypedExpr,
+    ) -> Result<FrontendExpr, String> {
+        if x.is_float {
+            self.check_shortest(operation, &x)?;
+        }
+        let ty = Self::shown_type(operation, &x)?;
+        self.check_plain(operation, &ty)?;
+        Ok(self.plain(&ty, null, x.expr))
+    }
+
+    /// `%A` of `x`, or `%+A`, which reads the types that are private too. `is_default` says that
+    /// the format changes neither the width of a line nor the number of parts.
+    pub(super) fn structured_text(
+        &mut self,
+        x: TypedExpr,
+        reads_private: bool,
+        is_default: bool,
+    ) -> Result<FrontendExpr, String> {
+        if x.is_float {
+            self.check_shortest("%A", &x)?;
+        }
+        let ty = Self::shown_type("%A", &x)?;
+        self.check_layout("%A", reads_private, &ty)?;
+        if !is_default && !matches!(self.layout(&ty), Some(Layout::Word)) {
+            return Err(format!(
+                "unsupported width, precision or `0` of `%A` for the type `{ty}`"
+            ));
+        }
+        Ok(self.lines(&ty, x.expr))
+    }
+
+    fn display(&self, ty: &Ty) -> Display {
+        let data = ty.head_con().and_then(|c| self.env.inference.data.get(c));
+        data.map(|d| d.display).unwrap_or_default()
+    }
+
+    fn layout(&self, ty: &Ty) -> Option<Layout> {
+        if let Some(case) = self.tuple_case(ty) {
+            return Some(Layout::Tuple(case));
+        }
+        let (head, args) = ty.spine();
+        let Ty::Con(con) = head else {
+            return None;
+        };
+        let case = |tag: u32, name: &str, fields: &[&Ty]| {
+            let fields = fields.iter().map(|&t| t.clone()).collect();
+            (name.to_owned(), (tag, name.to_owned(), fields))
+        };
+        Some(match (con.as_str(), args.as_slice()) {
+            (UNIT | BOOL | CHAR | STRING | FLOAT, []) => Layout::Word,
+            (c, []) if is_integer(ty) && integer_names(c).is_some() => Layout::Word,
+            (ARRAY, &[item]) => Layout::Array(item.clone()),
+            (LIST, &[item]) => Layout::List(item.clone()),
+            ("Set", &[item]) => Layout::Keyed("set", item.clone()),
+            ("Map", &[key, value]) => Layout::Keyed("map", tuple(vec![key.clone(), value.clone()])),
+            (OPTION, &[item]) => Layout::Union(vec![
+                case(TAG_NONE, "None", &[]),
+                case(TAG_SOME, "Some", &[item]),
+            ]),
+            (VALUE_OPTION, &[item]) => Layout::Union(vec![
+                case(TAG_VALUE_NONE, "ValueNone", &[]),
+                case(TAG_VALUE_SOME, "ValueSome", &[item]),
+            ]),
+            (RESULT, &[ok, error]) => Layout::Union(vec![
+                case(TAG_OK, "Ok", &[ok]),
+                case(TAG_ERROR, "Error", &[error]),
+            ]),
+            _ => {
+                let data = self.env.inference.data.get(con)?;
+                let cases = data.cases_for(&args)?;
+                let plain = |name: &str| name.trim_matches('`').to_owned();
+                let mut cases = cases.into_iter().map(|c| {
+                    let (names, types): (Vec<String>, Vec<Ty>) =
+                        c.fields.into_iter().map(|(n, t)| (plain(&n), t)).unzip();
+                    (plain(&c.name), names, (c.tag, c.symbol, types))
+                });
+                if data.display.is_record {
+                    let (_, names, case) = cases.next()?;
+                    return Some(Layout::Record(case, names));
+                }
+                let cases: Vec<_> = cases.map(|(name, _, case)| (name, case)).collect();
+                // A type without constructors is an enumeration.
+                if cases.is_empty() {
+                    return None;
+                }
+                Layout::Union(cases)
+            }
+        })
+    }
+
+    /// An error when `%A` of a value of the type `ty` needs a type whose layout is not known.
+    fn check_layout(&self, operation: &str, reads_private: bool, ty: &Ty) -> Result<(), String> {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![ty.clone()];
+        while let Some(t) = open.pop() {
+            if seen.contains(&t) {
+                continue;
+            }
+            let display = self.display(&t);
+            let is_known = seen.len() < MAX_SHOWN_TYPES
+                && !display.has_own_layout
+                && (reads_private || !display.is_private);
+            let layout = self.layout(&t).filter(|layout| {
+                // .NET raises an exception for a `null` in a set.
+                is_known && !matches!(layout, Layout::Keyed("set", item) if is_nullable(item))
+            });
+            let parts = layout
+                .ok_or_else(|| unsupported_text(operation, &t))?
+                .parts();
+            open.extend(parts);
+            seen.insert(t);
+        }
+        Ok(())
+    }
+
+    /// An error when `ToString` of a value of the type `ty` is not known.
+    fn check_plain(&self, operation: &str, ty: &Ty) -> Result<(), String> {
+        let unknown = || unsupported_text(operation, ty);
+        match self.layout(ty).ok_or_else(unknown)? {
+            Layout::Word => Ok(()),
+            Layout::Array(_) => dotnet_name(ty).map(drop).ok_or_else(unknown),
+            // The library has no text for the values of `Result`.
+            _ if self.display(ty).has_own_text || ty.head_con() == Some(RESULT) => Err(unknown()),
+            Layout::Union(_) if !is_option(ty) => self.check_layout(operation, true, ty),
+            Layout::Record(..) => self.check_layout(operation, true, ty),
+            layout => layout
+                .parts()
+                .iter()
+                .try_for_each(|part| self.check_plain(operation, part)),
+        }
+    }
+
+    fn bindings(&mut self, (tag, symbol, fields): &Case) -> Vec<String> {
+        self.ctors
+            .borrow_mut()
+            .register_fixed(symbol.clone(), *tag, fields.len());
+        fields.iter().map(|_| self.fresh.fresh("_f")).collect()
+    }
+
+    /// `ToString` of `x`, whose type `check_plain` accepts.
+    fn plain(&mut self, ty: &Ty, null: &str, x: FrontendExpr) -> FrontendExpr {
+        match self.layout(ty) {
+            Some(Layout::Word) => self.plain_word(ty, null, x),
+            Some(Layout::Array(_)) => {
+                let name = dotnet_name(ty).unwrap_or_default();
+                after(x, self.fresh.fresh("_array"), &name)
+            }
+            Some(Layout::List(item)) => self.plain_items("[", ty, &item, x),
+            Some(Layout::Keyed(word, item)) => self.plain_items(&format!("{word} ["), ty, &item, x),
+            Some(Layout::Tuple(case)) => {
+                let bindings = self.bindings(&case);
+                let mut text = str_lit("(");
+                for (i, (part, name)) in case.2.iter().zip(&bindings).enumerate() {
+                    if i > 0 {
+                        text = append(text, str_lit(", "));
+                    }
+                    // `Tuple.ToString` writes nothing for `null`.
+                    text = append(text, self.plain(part, "", var(name)));
+                }
+                let body = append(text, str_lit(")"));
+                case_expr(x, vec![alternative(case, bindings, body)], None)
+            }
+            Some(Layout::Union(cases)) if is_option(ty) => {
+                let is_value = ty.head_con() == Some(VALUE_OPTION);
+                let alts = cases
+                    .into_iter()
+                    .map(|(name, case)| {
+                        let bindings = self.bindings(&case);
+                        let body = match (case.2.first(), bindings.first()) {
+                            (Some(item), Some(binding)) => {
+                                let text = self.plain(item, "null", var(binding));
+                                if is_value {
+                                    text
+                                } else {
+                                    append(append(str_lit("Some("), text), str_lit(")"))
+                                }
+                            }
+                            _ => str_lit(if is_value { name.as_str() } else { null }),
+                        };
+                        alternative(case, bindings, body)
+                    })
+                    .collect();
+                case_expr(x, alts, None)
+            }
+            // `ToString` of a record and of a union is `%+A`.
+            _ => self.lines(ty, x),
+        }
+    }
+
+    fn plain_word(&mut self, ty: &Ty, null: &str, x: FrontendExpr) -> FrontendExpr {
+        match ty.head_con() {
+            Some(UNIT) => after(x, self.fresh.fresh("_unit"), null),
+            Some(BOOL) => if_else(x, str_lit("True"), str_lit("False")),
+            Some(CHAR) => p1(P::CharToStr, x),
+            Some(STRING) => x,
+            Some(FLOAT) => self.string_of_float(x),
+            _ => self.integer(ty, x),
+        }
+    }
+
+    /// The first items of the list `xs` after `first`. `ty` is the type of the collection.
+    fn plain_items(&mut self, first: &str, ty: &Ty, item: &Ty, xs: FrontendExpr) -> FrontendExpr {
+        let f = self.type_function(Relation::Plain, ty, |ctx, name| {
+            let [xs, text, left] = ["_xs", "_text", "_left"].map(|n| ctx.fresh.fresh(n));
+            let nil = alternative(
+                (TAG_NIL, "Nil".to_owned(), Vec::new()),
+                Vec::new(),
+                append(var(&text), str_lit("]")),
+            );
+            let cons = (TAG_CONS, "_Cons".to_owned(), vec![item.clone(), ty.clone()]);
+            let bindings = ctx.bindings(&cons);
+            let is = |n| p2(P::Eq, var(&left), int(n));
+            let separator = if_else(is(SHOWN_ITEMS), str_lit(""), str_lit("; "));
+            let shown = ctx.plain(item, "null", var(&bindings[0]));
+            let longer = append(append(var(&text), separator), shown);
+            let fewer = p2(P::Sub, var(&left), int(1));
+            let next = app(name, vec![var(&bindings[1]), longer, fewer]);
+            let cut = append(var(&text), str_lit("; ... ]"));
+            let body = if_else(is(0), cut, next);
+            let alts = vec![nil, alternative(cons, bindings, body)];
+            let body = case_expr(var(&xs), alts, None);
+            simple_fn(name, false, vec![xs, text, left], body)
+        });
+        app(f, vec![xs, str_lit(first), int(SHOWN_ITEMS)])
+    }
+
+    fn integer(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        if !matches!(ty.head_con(), Some("uint64" | "unativeint")) {
+            return p1(P::IntToStr, x);
+        }
+        let name = self.runtime("unsigned", |ctx, name| {
+            // The machine writes integers with a sign.
+            let digits = |op| p1(P::IntToStr, p2(op, var("n"), int(10)));
+            let all = append(digits(P::UDiv), digits(P::UMod));
+            let is_large = p2(P::Lt, var("n"), int(0));
+            let body = if_else(is_large, all, p1(P::IntToStr, var("n")));
+            ctx.define(name, &["n"], body);
+        });
+        app(name, vec![x])
+    }
+
+    /// `%A` of a value of the type `ty`, whose layout is [`Layout::Word`].
+    fn word(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        match ty.head_con() {
+            Some(UNIT) => after(x, self.fresh.fresh("_unit"), "()"),
+            Some(BOOL) => if_else(x, str_lit("true"), str_lit("false")),
+            Some(CHAR) => self.quoted_char(x),
+            Some(STRING) => append(append(str_lit("\""), x), str_lit("\"")),
+            Some(FLOAT) => self.structured_float(x),
+            con => {
+                let suffix = con.and_then(integer_names).map_or("", |(suffix, _)| suffix);
+                let text = self.integer(ty, x);
+                if suffix.is_empty() {
+                    text
+                } else {
+                    append(text, str_lit(suffix))
+                }
+            }
+        }
+    }
+
+    /// `%A` of a character.
+    fn quoted_char(&mut self, c: FrontendExpr) -> FrontendExpr {
+        let name = self.runtime("quoted_char", |ctx, name| {
+            let c = || var("c");
+            let is = |code| p2(P::Eq, c(), int(code));
+            let digit = |unit| p1(P::IntToStr, p2(P::Mod, p2(P::Div, c(), int(unit)), int(10)));
+            let code = append(
+                append(str_lit("\\"), digit(100)),
+                append(digit(10), digit(1)),
+            );
+            let is_control = if_else(
+                p2(P::Lt, c(), int(32)),
+                bool_lit(true),
+                if_else(
+                    p2(P::Lt, c(), int(127)),
+                    bool_lit(false),
+                    p2(P::Lt, c(), int(160)),
+                ),
+            );
+            let plain = if_else(is_control, code, p1(P::CharToStr, c()));
+            let escapes = [('\'', "\\'"), ('\\', "\\\\"), ('\u{8}', "\\b")];
+            let text = escapes.into_iter().fold(plain, |rest, (escaped, text)| {
+                if_else(is(i64::from(u32::from(escaped))), str_lit(text), rest)
+            });
+            let quoted = append(append(str_lit("'"), text), str_lit("'"));
+            ctx.define(name, &["c"], quoted);
+        });
+        app(name, vec![c])
+    }
+
+    // The lines of `%A` ---------------------------------------------------------------
+    //
+    // The functions below take the text so far and the column of its end, which are a pair, and
+    // give the pair after a value. FSharp.Core counts a line break inside a string as a character
+    // of the line, so the column cannot be read from the text.
+
+    /// `%A` of `x`, whose type `check_layout` accepts.
+    fn lines(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        // A line without a place for a break has any width.
+        if matches!(self.layout(ty), Some(Layout::Word)) {
+            return self.word(ty, x);
+        }
+        let start = make_con(TAG_TUPLE2, "_Tuple2", vec![str_lit(""), int(0)]);
+        let value = self.fresh.fresh("_value");
+        let lines = self.value(ty, false, var(&value), start);
+        let name = self.runtime("lines", |ctx, name| {
+            let message = "unsupported `%A` of a value with too many parts";
+            let stop = unsupported(&mut ctx.fresh, message);
+            let body = ctx.with_lines(var("lines"), |_, text, _| {
+                let fits = p2(P::Le, p1(P::StrLen, var(text)), int(MAX_LENGTH));
+                if_else(fits, var(text), stop)
+            });
+            ctx.define(name, &["lines"], body);
+        });
+        let_in(value, x, app(name, vec![lines]))
+    }
+
+    /// `body` with the names of the text and the column of `lines`.
+    fn with_lines(
+        &mut self,
+        lines: FrontendExpr,
+        body: impl FnOnce(&mut Self, &str, &str) -> FrontendExpr,
+    ) -> FrontendExpr {
+        let pair = (
+            TAG_TUPLE2,
+            "_Tuple2".to_owned(),
+            vec![Ty::con(STRING), Ty::con(INT)],
+        );
+        let bindings = self.bindings(&pair);
+        let body = body(self, &bindings[0], &bindings[1]);
+        case_expr(lines, vec![alternative(pair, bindings, body)], None)
+    }
+
+    /// `lines` with `s` after them.
+    fn write(&mut self, lines: FrontendExpr, s: FrontendExpr) -> FrontendExpr {
+        let name = self.runtime("write", |ctx, name| {
+            let message =
+                "unsupported `%A` of a value that needs a line of more than 80 characters";
+            let stop = unsupported(&mut ctx.fresh, message);
+            let body = ctx.with_lines(var("lines"), |ctx, text, column| {
+                let end = p2(P::Add, var(column), ctx.text_length(var("s")));
+                let longer = vec![append(var(text), var("s")), var("end")];
+                let fits = p2(P::Le, var("end"), int(LINE_WIDTH));
+                let longer = make_con(TAG_TUPLE2, "_Tuple2", longer);
+                let_in("end", end, if_else(fits, longer, stop))
+            });
+            ctx.define(name, &["lines", "s"], body);
+        });
+        app(name, vec![lines, s])
+    }
+
+    /// `lines` with a new line that starts at `column`.
+    fn new_line(&mut self, lines: FrontendExpr, column: FrontendExpr) -> FrontendExpr {
+        let name = self.runtime("new_line", |ctx, name| {
+            let body = ctx.with_lines(var("lines"), |ctx, text, _| {
+                let line = append(var(text), str_lit("\n"));
+                let text = ctx.repeated(line, var("column"), str_lit(" "));
+                make_con(TAG_TUPLE2, "_Tuple2", vec![text, var("column")])
+            });
+            ctx.define(name, &["lines", "column"], body);
+        });
+        app(name, vec![lines, column])
+    }
+
+    /// `lines` with the value `x` after them. `is_argument` says that `x` is the only field of a
+    /// constructor.
+    fn value(
+        &mut self,
+        ty: &Ty,
+        is_argument: bool,
+        x: FrontendExpr,
+        lines: FrontendExpr,
+    ) -> FrontendExpr {
+        match self.layout(ty) {
+            None => unsupported(&mut self.fresh, &unsupported_text("%A", ty)),
+            Some(Layout::Word) => {
+                let word = self.word(ty, x);
+                self.write(lines, word)
+            }
+            Some(Layout::Keyed(word, _)) => {
+                let (open, close) = if is_argument { ("(", ")") } else { ("", "") };
+                let lines = self.write(lines, str_lit(format!("{open}{word} ")));
+                let f = self.value_function(ty);
+                let lines = app(f, vec![x, int(0), lines]);
+                if close.is_empty() {
+                    lines
+                } else {
+                    self.write(lines, str_lit(close))
+                }
+            }
+            Some(layout) => {
+                let is_argument = is_argument && matches!(layout, Layout::Union(_));
+                let f = self.value_function(ty);
+                app(f, vec![x, int(i64::from(is_argument)), lines])
+            }
+        }
+    }
+
+    /// The function of a value of the type `ty`, a number and the lines before the value. The
+    /// number is 1 for the only field of a constructor, or the number of the items of a collection
+    /// that the lines have.
+    fn value_function(&mut self, ty: &Ty) -> String {
+        self.type_function(Relation::Structured, ty, |ctx, name| {
+            let [x, n, lines] = ["_x", "_n", "_lines"].map(|v| ctx.fresh.fresh(v));
+            let body = ctx.value_body(name, ty, [&x, &n, &lines]);
+            simple_fn(name, false, vec![x, n, lines], body)
+        })
+    }
+
+    fn value_body(&mut self, name: &str, ty: &Ty, [x, n, lines]: [&str; 3]) -> FrontendExpr {
+        let is = |count| p2(P::Eq, var(n), int(count));
+        let next = p2(P::Add, var(n), int(1));
+        match self.layout(ty) {
+            None | Some(Layout::Word) => unsupported(&mut self.fresh, &unsupported_text("%A", ty)),
+            Some(Layout::Array(item)) => {
+                let end = if_else(is(0), str_lit("[||]"), str_lit("|]"));
+                let end = self.write(var(lines), end);
+                let open = if_else(is(0), str_lit("[|"), str_lit("; "));
+                let shown = self.write(var(lines), open);
+                let first = self.fresh.fresh("_item");
+                let shown = self.value(&item, false, var(&first), shown);
+                let rest = let_in(
+                    first,
+                    p2(P::ArrayGet, var(x), var(n)),
+                    app(name, vec![var(x), next, shown]),
+                );
+                if_else(p2(P::Eq, var(n), p1(P::ArrayLen, var(x))), end, rest)
+            }
+            Some(Layout::List(item)) => self.list_body(name, ty, &item, [x, n, lines], false),
+            Some(Layout::Keyed(_, item)) => self.list_body(name, ty, &item, [x, n, lines], true),
+            Some(Layout::Tuple(case)) => {
+                let bindings = self.bindings(&case);
+                let body = self.items(&case.2, &bindings, var(lines));
+                case_expr(var(x), vec![alternative(case, bindings, body)], None)
+            }
+            Some(Layout::Record(case, names)) => {
+                let bindings = self.bindings(&case);
+                let [start, column] = ["_start", "_column"].map(|v| self.fresh.fresh(v));
+                let mut body = var(&start);
+                for (i, field) in names.iter().enumerate() {
+                    if i > 0 {
+                        body = self.new_line(body, var(&column));
+                    }
+                    body = self.write(body, str_lit(format!("{field} = ")));
+                    body = self.value(&case.2[i], false, var(&bindings[i]), body);
+                }
+                let body = self.write(body, str_lit(" }"));
+                let of_start = self.with_lines(var(&start), |_, _, column| var(column));
+                let body = let_in(column, of_start, body);
+                let body = let_in(start, self.write(var(lines), str_lit("{ ")), body);
+                case_expr(var(x), vec![alternative(case, bindings, body)], None)
+            }
+            Some(Layout::Union(cases)) => {
+                let alts = cases
+                    .into_iter()
+                    .map(|(name, case)| {
+                        let bindings = self.bindings(&case);
+                        let body = self.case_body(&name, &case.2, &bindings, [n, lines]);
+                        alternative(case, bindings, body)
+                    })
+                    .collect();
+                case_expr(var(x), alts, None)
+            }
+        }
+    }
+
+    /// The function of the items of a list, or of a map or a set when `is_keyed` holds. The caller
+    /// writes the name of a map or a set.
+    fn list_body(
+        &mut self,
+        name: &str,
+        ty: &Ty,
+        item: &Ty,
+        [x, n, lines]: [&str; 3],
+        is_keyed: bool,
+    ) -> FrontendExpr {
+        let is = |count| p2(P::Eq, var(n), int(count));
+        let end = if_else(is(0), str_lit("[]"), str_lit("]"));
+        let end = self.write(var(lines), end);
+        let nil = alternative((TAG_NIL, "Nil".to_owned(), Vec::new()), Vec::new(), end);
+        let cons = (TAG_CONS, "_Cons".to_owned(), vec![item.clone(), ty.clone()]);
+        let bindings = self.bindings(&cons);
+        let first = var(&bindings[0]);
+        let open = if_else(is(0), str_lit("["), str_lit("; "));
+        let shown = self.write(var(lines), open);
+        let shown = if ty.head_con() == Some("Map") {
+            self.pair(item, first, shown)
+        } else {
+            self.value(item, false, first, shown)
+        };
+        let next = p2(P::Add, var(n), int(1));
+        let next = app(name, vec![var(&bindings[1]), next, shown]);
+        let body = if is_keyed {
+            let cut = self.write(var(lines), str_lit("; ...]"));
+            if_else(is(SHOWN_KEYED), cut, next)
+        } else {
+            next
+        };
+        case_expr(var(x), vec![nil, alternative(cons, bindings, body)], None)
+    }
+
+    /// `(a, b)` for the values `xs` of the types `types`.
+    fn items(&mut self, types: &[Ty], xs: &[String], lines: FrontendExpr) -> FrontendExpr {
+        let mut result = lines;
+        for (i, (ty, x)) in types.iter().zip(xs).enumerate() {
+            result = self.write(result, str_lit(if i == 0 { "(" } else { ", " }));
+            result = self.value(ty, false, var(x), result);
+        }
+        self.write(result, str_lit(")"))
+    }
+
+    /// An item of a map. FSharp.Core forgets the types of the key and of the value, so it writes
+    /// `null` for `None` and `()`.
+    fn pair(&mut self, ty: &Ty, x: FrontendExpr, lines: FrontendExpr) -> FrontendExpr {
+        let Some(Layout::Tuple(case)) = self.layout(ty) else {
+            return self.value(ty, false, x, lines);
+        };
+        let bindings = self.bindings(&case);
+        let mut body = lines;
+        for (i, (ty, name)) in case.2.iter().zip(&bindings).enumerate() {
+            body = self.write(body, str_lit(if i == 0 { "(" } else { ", " }));
+            let before = self.fresh.fresh("_before");
+            let null = self.write(var(&before), str_lit("null"));
+            let shown = if *ty == Ty::con(UNIT) {
+                null
+            } else {
+                let shown = self.value(ty, false, var(name), var(&before));
+                if is_nullable(ty) {
+                    let none = (TAG_NONE, "None".to_owned(), Vec::new());
+                    self.bindings(&none);
+                    let none = alternative(none, Vec::new(), null);
+                    case_expr(var(name), vec![none], Some(shown))
+                } else {
+                    shown
+                }
+            };
+            body = let_in(before, body, shown);
+        }
+        let body = self.write(body, str_lit(")"));
+        case_expr(x, vec![alternative(case, bindings, body)], None)
+    }
+
+    /// The case `name` of a union with the fields `xs`.
+    fn case_body(
+        &mut self,
+        name: &str,
+        types: &[Ty],
+        xs: &[String],
+        [is_argument, lines]: [&str; 2],
+    ) -> FrontendExpr {
+        if types.is_empty() {
+            return self.write(var(lines), str_lit(name));
+        }
+        let is_argument = || p2(P::Eq, var(is_argument), int(1));
+        let open = if_else(
+            is_argument(),
+            str_lit(format!("({name} ")),
+            str_lit(format!("{name} ")),
+        );
+        let opened = self.write(var(lines), open);
+        let shown = match (types, xs) {
+            ([ty], [x]) => self.value(ty, true, var(x), opened),
+            _ => self.items(types, xs, opened),
+        };
+        let whole = self.fresh.fresh("_whole");
+        let closed = self.write(var(&whole), str_lit(")"));
+        let body = if_else(is_argument(), closed, var(&whole));
+        let_in(whole, shown, body)
+    }
+}
+
+fn is_option(ty: &Ty) -> bool {
+    matches!(ty.head_con(), Some(OPTION | VALUE_OPTION))
+}
+
+fn alternative(
+    (tag, ctor_name, _): Case,
+    bindings: Vec<String>,
+    body: FrontendExpr,
+) -> FrontendAlt {
+    FrontendAlt {
+        tag,
+        ctor_name,
+        bindings,
+        body,
+    }
+}
