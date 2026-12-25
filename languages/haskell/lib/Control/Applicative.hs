@@ -3,6 +3,8 @@ module Control.Applicative
   ( Applicative (..)
   , Alternative (..)
   , Const (..)
+  , WrappedMonad (..)
+  , WrappedArrow (..)
   , ZipList (..)
   , (<$>)
   , (<$)
@@ -80,3 +82,8 @@ optional v = Just <$> v <|> pure Nothing
 
 asum :: (Foldable t, Alternative f) => t (f a) -> f a
 asum = foldr (<|>) empty
+
+-- The instances of the two are not here yet (ADR 0214).
+newtype WrappedMonad m a = WrapMonad { unwrapMonad :: m a }
+
+newtype WrappedArrow a b c = WrapArrow { unwrapArrow :: a b c }

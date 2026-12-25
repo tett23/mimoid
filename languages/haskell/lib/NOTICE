@@ -8,13 +8,23 @@ The following functions have the same form as those of base 4.20.2.0 and ghc-int
 (https://hackage.haskell.org/package/containers-0.7), so the license of those packages is
 kept here:
 
-  Prelude.hs             power, powerTimes, showListWith, zip3, prim'floatToDigits, prim'atan2,
+  Prelude.hs             power, powerTimes, showListWith, unzip3, zip3, prim'floatToDigits, prim'atan2,
                          prim'log1pexp, prim'log1mexp
   Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat,
                          showIntAtBase, showSigned
-  Control/Monad.hs       forever
+  Control/Applicative.hs WrappedMonad, WrappedArrow
+  Control/Arrow.hs       the classes and functions
+  Control/Category.hs    the class and functions
+  Control/Monad.hs       forever, guard, join, liftM2 to liftM5, mapAndUnzipM, mfilter, >=>, <=<,
+                         <$!>
+  Data/Bool.hs           bool
+  Data/Foldable.hs       foldrM, foldlM
+  Data/Function.hs       applyWhen
   Data/List.hs           dropWhileEnd, groupBy, isSuffixOf, iterate', permutations, scanl',
-                         stripPrefix, subsequences
+                         stripPrefix, subsequences, mapAccumL, mapAccumR, nubBy, the functions
+                         from delete to unionBy, the generic functions, unsnoc, and the zips and
+                         unzips of four lists and more
+  Data/Traversable.hs    mapAccumM, forAccumM, fmapDefault, foldMapDefault
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
   Data/Bifunctor.hs      the instances for tuples
   Data/Proxy.hs          the instances of Proxy

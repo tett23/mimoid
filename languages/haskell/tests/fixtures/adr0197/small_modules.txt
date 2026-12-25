@@ -1,0 +1,9 @@
+('t','f','f')
+["no","yes"]
+False
+(True,False,True)
+[<1>,<2>,<3>][]!
+Just (P 5)
+(([1,2],"ab",[True,False]),([()],[()],["x"]))
+[1,2,3]
+(Just 'm',2)

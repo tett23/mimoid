@@ -250,6 +250,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Control/Applicative/Lift.hs"),
     ),
     ("Control.Arrow", include_str!("../lib/Control/Arrow.hs")),
+    (
+        "Control.Category",
+        include_str!("../lib/Control/Category.hs"),
+    ),
     ("Control.DeepSeq", include_str!("../lib/Control/DeepSeq.hs")),
     (
         "Control.DeepSeq.Internal",
@@ -460,6 +464,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/Bitraversable.hs"),
     ),
     ("Data.Bits", include_str!("../lib/Data/Bits.hs")),
+    ("Data.Bool", include_str!("../lib/Data/Bool.hs")),
     ("Data.ByteString", include_str!("../lib/Data/ByteString.hs")),
     (
         "Data.ByteString.Builder",
@@ -504,6 +509,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/Containers/ListUtils.hs"),
     ),
     ("Data.Either", include_str!("../lib/Data/Either.hs")),
+    ("Data.Eq", include_str!("../lib/Data/Eq.hs")),
     ("Data.Foldable", include_str!("../lib/Data/Foldable.hs")),
     ("Data.Foldable1", include_str!("../lib/Data/Foldable1.hs")),
     ("Data.Function", include_str!("../lib/Data/Function.hs")),
@@ -790,6 +796,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
     ("Text.Read", include_str!("../lib/Text/Read.hs")),
+    ("Text.Show", include_str!("../lib/Text/Show.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
 ];
 

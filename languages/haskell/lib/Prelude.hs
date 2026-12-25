@@ -2666,6 +2666,9 @@ zip3 :: [a] -> [b] -> [c] -> [(a, b, c)]
 zip3 (a:as) (b:bs) (c:cs) = (a, b, c) : zip3 as bs cs
 zip3 _ _ _ = []
 
+unzip3 :: [(a, b, c)] -> ([a], [b], [c])
+unzip3 = foldr (\(a, b, c) ~(as, bs, cs) -> (a : as, b : bs, c : cs)) ([], [], [])
+
 zipWith3 :: (a -> b -> c -> d) -> [a] -> [b] -> [c] -> [d]
 zipWith3 f (a:as) (b:bs) (c:cs) = f a b c : zipWith3 f as bs cs
 zipWith3 _ _ _ _ = []

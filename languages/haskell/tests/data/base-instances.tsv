@@ -285,7 +285,7 @@ Bounded	Bounded a => Bounded (Xor a)	pending 0197
 Bounded	Bounded m => Bounded (WrappedMonoid m)	have
 Bounded	Coercible a b => Bounded (Coercion a b)	excluded proofs of type equality have no module
 BufferedIO	BufferedIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
-Category	Category (->)	pending 0214
+Category	Category (->)	have
 Category	Category (:~:)	excluded proofs of type equality have no module
 Category	Category (:~~:)	excluded proofs of type equality have no module
 Category	Category Coercion	excluded proofs of type equality have no module

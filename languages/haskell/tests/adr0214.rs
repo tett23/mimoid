@@ -15,6 +15,7 @@ const INSTANCES: &str = include_str!("data/base-instances.tsv");
 const MODULES: [&str; 42] = [
     "Control.Applicative",
     "Control.Arrow",
+    "Control.Category",
     "Control.Exception",
     "Control.Monad",
     "Control.Monad.Fix",

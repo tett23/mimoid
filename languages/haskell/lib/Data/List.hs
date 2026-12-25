@@ -23,6 +23,7 @@ module Data.List
   , takeWhile
   , dropWhile
   , unzip
+  , unzip3
   , inits
   , mapAccumL
   , (!!)
