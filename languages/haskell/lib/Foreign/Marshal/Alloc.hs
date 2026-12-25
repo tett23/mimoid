@@ -1,7 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE CPP #-}
--- Foreign.Marshal.Alloc (ADR 0132).
+-- Foreign.Marshal.Alloc (ADR 0132, ADR 0184).
 #ifdef MIMOID_FFI
 module Foreign.Marshal.Alloc
   ( malloc
@@ -17,7 +17,7 @@ module Foreign.Marshal.Alloc
   , finalizerFree
   ) where
 
-import Foreign.Ptr (FunPtr, Ptr (..), nullFunPtr)
+import Foreign.Ptr (FunPtr, Ptr (..), castPtr)
 import Foreign.Storable (Storable (..))
 import GHC.Exts
   ( Addr# (..)
@@ -47,7 +47,7 @@ allocAddr (I# n) = IO $ \s0 ->
 
 foreign import ccall unsafe "mimoid_ffi_malloc" mallocBytes :: Int -> IO (Ptr a)
 foreign import ccall unsafe "mimoid_ffi_calloc" callocBytes :: Int -> IO (Ptr a)
-foreign import ccall unsafe "mimoid_ffi_realloc" reallocBytes :: Ptr a -> Int -> IO (Ptr b)
+foreign import ccall unsafe "mimoid_ffi_realloc" reallocBytes :: Ptr a -> Int -> IO (Ptr a)
 foreign import ccall unsafe "mimoid_ffi_free" c_free :: Ptr a -> IO ()
 foreign import ccall unsafe "mimoid_ffi_free_function" c_freeFunction :: IO (FunPtr (Ptr a -> IO ()))
 foreign import ccall unsafe "mimoid_ffi_touch" touch :: Ptr a -> IO ()
@@ -67,42 +67,23 @@ free (Ptr (Addr# bs slots off)) =
 
 finalizerFree :: FunPtr (Ptr a -> IO ())
 finalizerFree = prim'runIO c_freeFunction
-
-malloc :: Storable a => IO (Ptr a)
-malloc = mallocFor undefined
-
-mallocFor :: Storable a => a -> IO (Ptr a)
-mallocFor x = mallocBytes (sizeOf x)
-
-calloc :: Storable a => IO (Ptr a)
-calloc = callocFor undefined
-
-callocFor :: Storable a => a -> IO (Ptr a)
-callocFor x = callocBytes (sizeOf x)
-
-realloc :: Storable b => Ptr a -> IO (Ptr b)
-realloc = reallocFor undefined
-
-reallocFor :: Storable b => b -> Ptr a -> IO (Ptr b)
-reallocFor x p = reallocBytes p (sizeOf x)
-
-alloca :: Storable a => (Ptr a -> IO b) -> IO b
-alloca = allocaFor undefined
-
-allocaFor :: Storable a => a -> (Ptr a -> IO b) -> IO b
-allocaFor x = allocaBytes (sizeOf x)
-
-allocaBytesAligned :: Int -> Int -> (Ptr a -> IO b) -> IO b
-allocaBytesAligned n _ = allocaBytes n
 #else
 module Foreign.Marshal.Alloc
-  ( mallocBytes
+  ( malloc
+  , mallocBytes
+  , calloc
+  , callocBytes
+  , realloc
   , reallocBytes
+  , alloca
   , allocaBytes
+  , allocaBytesAligned
   , free
   ) where
 
-import Foreign.Ptr (Ptr (..))
+import Data.Word (Word8)
+import Foreign.Ptr (Ptr (..), castPtr)
+import Foreign.Storable (Storable (..))
 import GHC.Exts
   ( Addr# (..)
   , Int (..)
@@ -131,7 +112,13 @@ allocAddr (I# n) = IO $ \s0 ->
 mallocBytes :: Int -> IO (Ptr a)
 mallocBytes n = allocAddr (if n <= 0 then 0 else n)
 
-reallocBytes :: Ptr a -> Int -> IO (Ptr b)
+callocBytes :: Int -> IO (Ptr a)
+callocBytes n = mallocBytes n >>= \p -> zeroFrom p 0
+  where
+    zeroFrom p i =
+      if i >= n then pure p else pokeByteOff (castPtr p) i (0 :: Word8) >> zeroFrom p (i + 1)
+
+reallocBytes :: Ptr a -> Int -> IO (Ptr a)
 reallocBytes (Ptr (Addr# oldBs _ oldOff)) newLen = do
   let n = if newLen <= 0 then 0 else newLen
   Ptr (Addr# newBs newSlots _) <- allocAddr n
@@ -156,3 +143,30 @@ allocaBytes n f = do
 free :: Ptr a -> IO ()
 free _ = pure ()
 #endif
+
+malloc :: Storable a => IO (Ptr a)
+malloc = mallocFor undefined
+
+mallocFor :: Storable a => a -> IO (Ptr a)
+mallocFor x = mallocBytes (sizeOf x)
+
+calloc :: Storable a => IO (Ptr a)
+calloc = callocFor undefined
+
+callocFor :: Storable a => a -> IO (Ptr a)
+callocFor x = callocBytes (sizeOf x)
+
+realloc :: Storable b => Ptr a -> IO (Ptr b)
+realloc = reallocFor undefined
+
+reallocFor :: Storable b => b -> Ptr a -> IO (Ptr b)
+reallocFor x p = reallocBytes (castPtr p) (sizeOf x)
+
+alloca :: Storable a => (Ptr a -> IO b) -> IO b
+alloca = allocaFor undefined
+
+allocaFor :: Storable a => a -> (Ptr a -> IO b) -> IO b
+allocaFor x = allocaBytes (sizeOf x)
+
+allocaBytesAligned :: Int -> Int -> (Ptr a -> IO b) -> IO b
+allocaBytesAligned n _ = allocaBytes n

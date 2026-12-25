@@ -838,8 +838,21 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 `ForeignPtr` の `==`、`compare`、`show` は、その番地のものである。
 
 標準のライブラリは、C を使わない形と、C と `Ptr` を共有する形の二つを持つ。
-利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
-`alloca`、`malloc`、`FunPtr` など、`Foreign.Ptr`、`Foreign.Storable`、`Foreign.Marshal.Alloc`、`Foreign.Marshal.Utils` の一部の名前は、このときだけ使える。
+利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むか、次の表の名前を使うと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
+
+次の名前は、後の形のときだけある。
+モジュールを取り込み、その名前をソースに書くと、後の形になる。
+
+| モジュール | 名前 |
+| --- | --- |
+| `Foreign.Ptr` | `FunPtr`、`nullFunPtr`、`castFunPtr`、`castFunPtrToPtr`、`castPtrToFunPtr`、`IntPtr`、`WordPtr`、`ptrToIntPtr`、`intPtrToPtr`、`ptrToWordPtr`、`wordPtrToPtr`、`alignPtr` |
+| `Foreign.Marshal.Alloc` | `finalizerFree` |
+| `Foreign.Marshal.Utils` | `maybeWith`、`maybePeek` |
+| `Data.ByteString`、`Data.ByteString.Char8`、`Data.ByteString.Short` | `packCString`、`packCStringLen`、`useAsCString`、`useAsCStringLen` |
+| `Data.ByteString.Unsafe` | `unsafePackCString`、`unsafePackMallocCString`、`unsafeUseAsCString` |
+
+`Ptr` の `Eq`、`Ord`、`Show` のインスタンスも、後の形のときだけある。
+インスタンスを使うだけでは、後の形にならない。
 生成する C は、使われる関数の分だけである。
 後の形の `Ptr` は、バイト列の長さが 0 なら C の番地を、それ以外なら管理されたバイト列の中の位置を表す。
 
@@ -2660,11 +2673,13 @@ F# の `string`、`%O`、`%A` は、値の型を使って文字列を作る。�
 | 関数 | 動作 |
 | --- | --- |
 | `putStr`、`putStrLn`、`print`、`hPutStr`、`hPutStrLn`、`Data.Text.IO` の同じ名前の関数 | 文字列を `Handle` の符号でバイト列にし、`rt_hput_bytes` で書く。2047 文字ごとに区切って書く |
-| `Data.ByteString` の `hPut`、`Data.ByteString.Builder` の `hPutBuilder` | バイト列をそのまま書く |
+| `Data.ByteString` の `hPut`、`hPutStr`、`putStr`、`Data.ByteString.Builder` の `hPutBuilder` | バイト列をそのまま書く |
+| `Data.ByteString.Char8` と `Data.ByteString.Lazy.Char8` の `hPutStrLn`、`putStrLn` | バイト列と改行を書く。正格のバイト列が 1024 バイトより短ければ、改行と一緒に一度で書く |
+| `Data.ByteString.Lazy` の `readFile`、`hGetContents`、`getContents`、`interact` | 塊が要るときに、32,752 バイトまで読む。入力の終わりで `Handle` を閉じる |
 | `openFile`、`withFile`、`openBinaryFile`、`withBinaryFile`、`hClose` | モードは `ReadMode`、`WriteMode`、`AppendMode`、`ReadWriteMode`。同じファイルを書く `Handle` は一つだけ開ける。装置と i ノードの番号で調べ、`WriteMode` でファイルを空にするのは、その後にする。`hClose` は何度呼んでもよい |
-| `Data.ByteString` の `hGetContents` と `getContents`、`Data.Text.IO` の `hGetContents`、`hGetContents'` | 終わりまで読んでから返し、`Handle` を閉じる |
+| `Data.ByteString` と `Data.Text.IO` の `hGetContents` と `getContents`、`hGetContents'` | 終わりまで読んでから返し、`Handle` を閉じる |
 | `Data.ByteString` の `hGetSome` | 読めるだけのバイトを返す。入力の終わりでは空になる |
-| `getChar`、`getLine`、`hGetChar`、`hGetLine` | 1 バイトずつ読み、後のバイトを `Data.ByteString` の読み取りに残す（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。入力の終わりなら `end of file` の例外にする |
+| `getChar`、`getLine`、`hGetChar`、`hGetLine`、`Data.Text.IO` の `getLine` と `hGetLine` | 1 バイトずつ読み、後のバイトを `Data.ByteString` の読み取りに残す（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。入力の終わりなら `end of file` の例外にする |
 | `getContents`、`interact`、`hGetContents` | 求められたときに、4,096 バイトまでを読む。後でほかの関数がその `Handle` を読むと `illegal operation (handle is semi-closed)` の例外にし、終わりまで読むと閉じる |
 | `readIO`、`readLn` | 値を一つ読む。読めなければ `user error (Prelude.readIO: no parse)` の例外にする。`Read` の値を読むプログラムだけに読み込む |
 | `putChar` | `putStr` を 1 文字で呼ぶ |

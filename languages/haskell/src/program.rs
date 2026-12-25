@@ -1636,6 +1636,69 @@ const FFI_LIBRARY: &[&str] = &[
     "GHC.Foreign",
 ];
 
+/// The names that library modules have only with `MIMOID_FFI`. A module that imports one of the
+/// modules and says one of its names has the same effect as an import of `FFI_LIBRARY`.
+const FFI_NAMES: &[(&str, &[&str])] = &[
+    ("Data.ByteString", FFI_BYTES),
+    ("Data.ByteString.Char8", FFI_BYTES),
+    ("Data.ByteString.Short", FFI_BYTES),
+    (
+        "Data.ByteString.Unsafe",
+        &[
+            "unsafePackCString",
+            "unsafePackMallocCString",
+            "unsafeUseAsCString",
+        ],
+    ),
+    ("Foreign.Marshal.Alloc", &["finalizerFree"]),
+    ("Foreign.Marshal.Utils", &["maybePeek", "maybeWith"]),
+    (
+        "Foreign.Ptr",
+        &[
+            "FunPtr",
+            "IntPtr",
+            "WordPtr",
+            "alignPtr",
+            "castFunPtr",
+            "castFunPtrToPtr",
+            "castPtrToFunPtr",
+            "intPtrToPtr",
+            "nullFunPtr",
+            "ptrToIntPtr",
+            "ptrToWordPtr",
+            "wordPtrToPtr",
+        ],
+    ),
+];
+
+const FFI_BYTES: &[&str] = &[
+    "packCString",
+    "packCStringLen",
+    "useAsCString",
+    "useAsCStringLen",
+];
+
+/// Whether the module says a name of [`FFI_NAMES`], with or without a qualifier.
+fn says_ffi_name(root: &CstNode) -> bool {
+    fn says(n: &CstNode, names: &[&str]) -> bool {
+        if n.children.is_empty() {
+            return n
+                .text
+                .split_whitespace()
+                .any(|t| names.contains(&t.rsplit('.').next().unwrap_or(t)));
+        }
+        n.children.iter().any(|c| says(c, names))
+    }
+    let imports = imports_of(root);
+    let names: Vec<&str> = FFI_NAMES
+        .iter()
+        .filter(|(module, _)| imports.iter().any(|m| m == module))
+        .flat_map(|(_, names)| *names)
+        .copied()
+        .collect();
+    !names.is_empty() && says(root, &names)
+}
+
 /// The modules that hold only the `NFData` instances for the types of a module, each after that
 /// module. A program loads one when it loads both that module and `Control.DeepSeq.Internal`, so
 /// the programs that do not name `NFData` pay nothing for them (ADR 0211).
@@ -1818,7 +1881,7 @@ fn load_transitive_library_imports(
     queue.push((IO_MODULE.to_owned(), 0));
     let ffi = loaded
         .iter()
-        .any(|l| crate::ffi::has_foreign_decls(&l.root))
+        .any(|l| crate::ffi::has_foreign_decls(&l.root) || says_ffi_name(&l.root))
         || queue.iter().any(|(m, _)| FFI_LIBRARY.contains(&m.as_str()));
     if ext.values().any(|e| e.is_on("OverloadedStrings")) {
         queue.push(("Data.String".to_owned(), 0));

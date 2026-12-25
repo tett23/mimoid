@@ -234,6 +234,8 @@ import GHC.Exts
   , writeWord8OffAddr#
   )
 import GHC.IO (IO (..))
+import GHC.Internal.FloatBits
+  (castDoubleToWord64, castFloatToWord32, castWord32ToFloat, castWord64ToDouble)
 
 class Storable a where
   sizeOf :: a -> Int
@@ -339,6 +341,30 @@ instance Storable (Ptr a) where
   poke (Ptr a) (Ptr r) = IO (\s0 -> (# writeAddrOffAddr# a 0# r s0, () #))
   peekByteOff p off = peek (plusPtr p off)
   pokeByteOff p off x = poke (plusPtr p off) x
+
+instance Storable Char where
+  sizeOf _ = 4
+  alignment _ = 4
+  peek p = readBytes 4 p >>= \n -> return (toEnum n)
+  poke p c = writeBytes 4 p (fromEnum c)
+
+instance Storable Bool where
+  sizeOf _ = 4
+  alignment _ = 4
+  peek p = readBytes 4 p >>= \n -> return (n /= 0)
+  poke p b = writeBytes 4 p (if b then 1 else 0)
+
+instance Storable Double where
+  sizeOf _ = 8
+  alignment _ = 8
+  peek p = fmap castWord64ToDouble (peek (castPtr p))
+  poke p x = poke (castPtr p) (castDoubleToWord64 x)
+
+instance Storable Float where
+  sizeOf _ = 4
+  alignment _ = 4
+  peek p = fmap castWord32ToFloat (peek (castPtr p))
+  poke p x = poke (castPtr p) (castFloatToWord32 x)
 
 instance Storable () where
   sizeOf _ = 0
