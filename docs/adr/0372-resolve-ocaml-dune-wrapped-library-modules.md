@@ -1,6 +1,6 @@
 # ADR 0372: 固定した Dune ライブラリのモジュール所有元と別名を解決する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

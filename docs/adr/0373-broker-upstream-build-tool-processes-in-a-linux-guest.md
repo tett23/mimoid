@@ -1,6 +1,6 @@
 # ADR 0373: Linux ゲスト内のブローカーで上流ビルドツールの子プロセスを起動する
 
-Status: proposed {"depends":["docs/adr/0358-build-upstream-test-dependency-graphs.md","docs/adr/0370-enforce-child-invocation-approvals.md"]}
+Status: accepted-pending {"depends":["docs/adr/0358-build-upstream-test-dependency-graphs.md","docs/adr/0370-enforce-child-invocation-approvals.md"]}
 
 ## 文脈
 

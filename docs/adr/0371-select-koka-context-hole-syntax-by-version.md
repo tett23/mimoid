@@ -1,6 +1,6 @@
 # ADR 0371: Koka の `_` によるコンテキストの穴を処理系の版で選ぶ
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
