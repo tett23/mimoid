@@ -384,6 +384,20 @@ Template Haskell の採択前検証では、GHC の AST から束縛された `E
 
 OCaml の固定 PPX を静的調査した。ppx_expect のランタイムは OCaml の `caml` ABI と `dup2` を使い、ppx_inline_test のランナーは C の `am_testing` と終了処理に依存する。PPX で生成したソースを Mimoid に渡す段階に加え、ランタイム境界と結果収集を検証する必要がある。今回の PATH では Dune と OCaml コンパイラを確認できず、Bonsai の展開と実行は未確認である。 [ppx_expect の C スタブ](https://github.com/janestreet/ppx_expect/blob/49b86d5ac2e11602b2464b9970e569f32c877d9b/runtime/ppx_expect_runtime_stubs.c#L54-L85) · [ppx_inline_test のランナー](https://github.com/janestreet/ppx_inline_test/blob/b0cfd25c/src/dune#L12-L19)。
 
+## 採択後の閉包検証と子ステージ実行
+
+[ADR 0368](../adr/0368-freeze-complete-upstream-test-closures.md) の検証器では、参照処理系と Mimoid の準備済みマニフェストを独立に読み、固定入力とロックのダイジェスト、両経路のテスト選択、共有入力を照合した。作業ディレクトリを変える対照では結果が一致し、引数順の変更や入力の変更は識別できた。全 120 行を `account-closures` で照合した報告は `.wip/work/upstream-adrs-0368-0370/closure-matrix.tsv` に置いた。この表には両経路の固定マニフェストが添付されていないため、閉包確定として数えた行は 0 件だった。
+
+[ADR 0370](../adr/0370-enforce-child-invocation-approvals.md) の信頼ホスト経路は、固定した親承認にある ID とダイジェストで子承認を確かめ、引数や環境を起動前に照合する。固定版 Parsec の参照テスト `issue127` は承認済みの子ステージで `Right ()` を返した。同じ実行物に余分な引数を渡す対照では、出力を生成する前に拒否された。Mimoid 側の同じ固定版入力は `Text/Parsec/Pos.hs` の `deriving Data` で停止した。動的に子を選ぶ上流ビルドおよび `posix_spawn` を必要とするビルドは起動できていない。
+
+Scala 3 の多重定義では、トップレベルと `object` の候補および Boolean 抽出子を再確認した。自作の二つの標本は Scala 3.5.0 と Mimoid で同じ出力だった。一般の複数引数リスト、型辞書付き候補、Boolean 以外の抽出子の組み合わせは未確認である。[ADR 0359](../adr/0359-distinguish-scala-overloads-and-lower-arraycopy.md)。
+
+Koka では検査対象の既存 4 スイートが計 28 件通過した。固定版 parsing のビルド診断とは別に、作業用コピーの `ctx _` と `ctx Cons(l, _)` を `hole` 表記に置き換えた対照を調べた。第 98 行の `map` の診断は消え、第 225 行の `find` の二候補の曖昧さで停止した。この対照は固定版の実行結果に含めていない。[ADR 0327](../adr/0327-read-remaining-koka-expression-forms.md) は `ctx` で `hole` を使う構文を定め、穴のない `ctx Cons(1, _)` を拒否する。
+
+固定した Haskell の捕捉 fixture では、別途用意した期待計画と台帳のダイジェストを `admit-splices` で照合し、検証済みの展開ソースを Mimoid のネイティブ実行形式にしたところ `42` を得た。台帳を 1 バイト以上変えた対照は SHA-256 不一致で拒否され、検証出力のディレクトリは作られなかった。これは事前生成済みソースを受け入れる経路である。[ADR 0365](../adr/0365-prepare-explicit-haskell-splice-expansions.md)。
+
+OCaml では、OCaml 5.4.1、Dune 3.21.1、ppx_expect 0.17.3、ppx_inline_test 0.17.1 を固定した参照環境で、小さな fixture の PPX 展開を確認した。展開物は 10,450 バイトで、元の選択に含まれる三つの試験位置と生成後の登録位置が一致した。Dune のランナーは意図して設けた `expected` と `actual` の不一致一件だけを報告した。Mimoid は展開物の 21 行目で `Ppx_expect_runtime.Current_file.set` の呼び出しに必要なラベルを解決できなかった。C の捕捉操作は別の試験で確認し、Mimoid が生成した二つのネイティブ実行形式の標準出力・標準エラーを順に捕捉すると位置は 3、6 バイトで、内容は `outerr` だった。この試験では PPX ランナーを同一プロセスに接続していない。 [展開と参照実行の検証](../../scripts/upstream/fixtures/ocaml-expect/check-dune.sh) · [捕捉境界の検証](../../scripts/upstream/fixtures/ocaml-expect/check-boundaries.sh)。
+
 ## 参考文献
 
 - Mimoid、[ADR 0133](../adr/0133-twenty-popular-libraries-and-sampling-ci.md)。全件の選定とビルド検査の定義。2026-12-26 参照。
