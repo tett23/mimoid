@@ -1,6 +1,6 @@
 # ADR 0361: 制約つきの Haskell の構築子で `deriving Typeable` を受け付ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0366: F# のソースで定義したインターフェースの継承を扱う
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

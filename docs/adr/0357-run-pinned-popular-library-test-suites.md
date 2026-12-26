@@ -1,6 +1,6 @@
 # ADR 0357: 固定した人気ライブラリの上流テストを実行して集計する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

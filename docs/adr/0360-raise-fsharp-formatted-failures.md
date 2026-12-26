@@ -1,6 +1,6 @@
 # ADR 0360: F# の failwithf を書式付きの例外として下ろす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

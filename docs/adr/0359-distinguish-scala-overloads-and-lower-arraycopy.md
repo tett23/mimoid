@@ -1,6 +1,6 @@
 # ADR 0359: Scala 3 の多重定義を区別し、補助コンストラクタと配列コピーを下ろす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

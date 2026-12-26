@@ -1,6 +1,6 @@
 # ADR 0367: 固定した OCaml PPX でインライン試験を展開する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
