@@ -4168,7 +4168,7 @@ impl LowerCtx {
             )));
         }
         if !self.is_stdlib_unit
-            && matches!(path, [m, f] if m == "Printf" && format::PRINTERS.contains(&f.as_str()))
+            && matches!(path, [m, f] if m == "Printf" && f != "failwithf" && format::PRINTERS.contains(&f.as_str()))
         {
             return self.builtin_call(node, &path[1..], args);
         }
@@ -4181,6 +4181,9 @@ impl LowerCtx {
         }
         if let Some(r) = self.resolve_name(path) {
             return Ok(self.apply_resolved(r, args));
+        }
+        if !self.is_stdlib_unit && qualified_failwithf(path) {
+            return self.builtin_call(node, &path[path.len() - 1..], args);
         }
         if let Some((sym, tag, arity)) = builtin_ctor(path) {
             return Ok(self.apply_resolved(Resolved::Ctor { sym, tag, arity }, args));
@@ -5884,11 +5887,22 @@ impl LowerCtx {
 /// names of the modules, ADR 0052).
 fn is_builtin_call(path: &[String], argc: usize) -> bool {
     match path.join(".").as_str() {
-        "printf" | "printfn" | "sprintf" | "Array.zeroCreate" => true,
+        "printf" | "printfn" | "sprintf" | "failwithf" | "Array.zeroCreate" => true,
         "failwith" | "raise" => argc == 1,
         "Array.length" | "fst" | "snd" | "Some" => argc == 1,
         name => argc == 1 && choose::is_chosen_by_argument(name),
     }
+}
+
+pub(crate) fn qualified_failwithf(path: &[String]) -> bool {
+    let [qualifier @ .., name] = path else {
+        return false;
+    };
+    name == "failwithf"
+        && (matches!(qualifier, [m] if m == "Printf" || m == "ExtraTopLevelOperators")
+            || matches!(qualifier, [vendor, lang, core, module]
+                if vendor == "Microsoft" && lang == "FSharp" && core == "Core"
+                    && (module == "Printf" || module == "ExtraTopLevelOperators")))
 }
 
 fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {

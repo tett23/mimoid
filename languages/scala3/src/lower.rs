@@ -8039,6 +8039,9 @@ impl LowerCtx {
             }
         }
         let joined = parts.join(".");
+        if matches!(joined.as_str(), "System.arraycopy" | "java.lang.System.arraycopy") {
+            return self.array_copy(node, args);
+        }
         if let Some(te) = self.lower_builtin_call(&joined, args) {
             return Ok(te);
         }

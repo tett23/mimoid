@@ -3025,6 +3025,10 @@ impl LowerCtx {
                         rem,
                     )));
                 }
+                if a_exprs.len() > arity {
+                    let rest = a_exprs.split_off(arity);
+                    return Ok(TypedExpr::scalar(call_closure(app(sym, a_exprs), rest)));
+                }
                 Ok(TypedExpr {
                     expr: app(sym, a_exprs),
                     is_float: ret_float,

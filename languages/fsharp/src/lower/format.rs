@@ -1,6 +1,6 @@
 //! `string` and the formats of `printf`, as .NET 8 writes them (ADR 0303).
 
-use super::exceptions::{OUT_OF_RANGE, raise};
+use super::exceptions::{OUT_OF_RANGE, ROOT, raise};
 use super::integer::is_unsigned_64;
 use super::operators::undetermined;
 use super::{Binding, LowerCtx, TAG_TUPLE2, TypedExpr, error_at};
@@ -61,7 +61,7 @@ const NEGATIVE_WIDTH: &str =
     "must be a non-negative value. (Parameter 'totalWidth')\nActual value was ";
 
 /// The functions that take a format.
-pub(super) const PRINTERS: [&str; 3] = ["printf", "printfn", "sprintf"];
+pub(super) const PRINTERS: [&str; 4] = ["printf", "printfn", "sprintf", "failwithf"];
 
 /// A width or a precision.
 enum Count {
@@ -529,8 +529,8 @@ impl LowerCtx {
         })
     }
 
-    /// The call of `printf`, `printfn` or `sprintf` at `node` with all of its arguments, or `None`
-    /// for another name.
+    /// The call of a formatting builtin at `node` with all of its arguments, or `None` for another
+    /// name.
     pub(super) fn format_call(
         &mut self,
         node: &CstNode,
@@ -549,6 +549,7 @@ impl LowerCtx {
             .map_err(|why| error_at(node, &why))?;
         Ok(Some(match name {
             "sprintf" => TypedExpr::string(text),
+            "failwithf" => TypedExpr::scalar(raise(ROOT, text)),
             "printf" => TypedExpr::scalar(rt_putstr(text)),
             _ => TypedExpr::scalar(rt_println(text, &mut self.fresh)),
         }))
@@ -566,7 +567,10 @@ impl LowerCtx {
     ) -> Result<Option<TypedExpr>, String> {
         let name = match path {
             [name] if !env.contains_key(name) && !self.is_defined(name) => name,
-            [module, name] if module == "Printf" && !env.contains_key(module) => name,
+            [module, name] if module == "Printf" && name != "failwithf" && !env.contains_key(module) => name,
+            _ if super::qualified_failwithf(path) && self.resolve_name(path).is_none() => {
+                &path[path.len() - 1]
+            }
             _ => return Ok(None),
         };
         let Some((first, given)) = args.split_first() else {

@@ -484,7 +484,7 @@ pub fn compile_source(
     let checked = typeck::check(cst, &scope, false)?;
     let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), cst);
     ctx.lower_program(cst, is_entry)?;
-    Ok(make_module("koka", ctx.ctors, ctx.funcs))
+    Ok(finish_module(ctx))
 }
 
 #[derive(Debug, Clone)]
@@ -4747,21 +4747,23 @@ fn finish_library(
     mut mods: Vec<FrontendCoreModule>,
     states: BTreeMap<usize, LibState>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    for (_, st) in states {
-        let mut module = make_module("koka", st.ctx.ctors, st.ctx.funcs);
-        if st.ctx.reads_environment {
-            let params = [
-                FrontendValType::HeapPtr,
-                FrontendValType::HeapPtr,
-                FrontendValType::Scalar,
-            ];
-            module
-                .host_effects
-                .push(rt_host_effect("rt_env_into", &params));
-        }
-        mods.push(module);
-    }
+    mods.extend(states.into_values().map(|state| finish_module(state.ctx)));
     Ok(mods)
+}
+
+fn finish_module(ctx: LowerCtx) -> FrontendCoreModule {
+    let mut module = make_module("koka", ctx.ctors, ctx.funcs);
+    if ctx.reads_environment {
+        let params = [
+            FrontendValType::HeapPtr,
+            FrontendValType::HeapPtr,
+            FrontendValType::Scalar,
+        ];
+        module
+            .host_effects
+            .push(rt_host_effect("rt_env_into", &params));
+    }
+    module
 }
 
 /// Call a closure. A closure of no parameters takes one unit argument, because mimoid makes

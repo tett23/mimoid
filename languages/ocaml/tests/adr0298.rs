@@ -146,8 +146,8 @@ let () = let y = 1 in
 fn adr0298_i6_unknown_lazy_forms_are_errors() {
     for (source, expected) in [
         (
-            "let f () = lazy `A\n",
-            "unsupported polymorphic variant ``A`",
+            "let f () = lazy (new c)\n",
+            "unsupported object `new c`",
         ),
         (
             "let f x = match x with lazy 1.5 -> 1 | _ -> 2\n",

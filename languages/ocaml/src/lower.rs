@@ -4449,6 +4449,14 @@ impl LowerCtx {
         if let Some(oe) = node.child_rule("OpenExpr") {
             return self.lower_open_expr(oe, env, scope);
         }
+        if let Some(label) = node.child_rule("Tag")
+            && let Some(arg) = node.child_rule("SimpleExpr")
+        {
+            let value = self.lower_simple_expr(arg, env, scope)?;
+            let value = self.use_value(arg, &LabelType::Unknown, value, env, scope)?;
+            let (name, tag) = self.variant_constructor(label, 1);
+            return Ok(TypedExpr::scalar(make_con(tag, name, vec![value.expr])));
+        }
         if let Some(cl) = node.child_rule("ConstrLongident")
             && let Some(arg_se) = node.child_rule("SimpleExpr")
         {
@@ -6051,6 +6059,10 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(label) = sa.child_rule("Tag") {
+            let (name, tag) = self.variant_constructor(label, 0);
+            return Ok(TypedExpr::scalar(make_con(tag, name, Vec::new())));
+        }
         if let Some(op) = sa.children.iter().find(|c| c.kind == "PrefixOpTok")
             && let Some(inner) = sa.child_rule("SimpleAtom")
         {
@@ -6770,7 +6782,26 @@ impl LowerCtx {
         Ok(pg)
     }
 
+    /// The same OCaml label and payload arity denote one constructor across modules.
+    fn variant_constructor(&mut self, label: &CstNode, arity: usize) -> (String, u32) {
+        let label = label.collect_text();
+        let label = label.trim().trim_start_matches('`').trim_start();
+        let name = format!("_0PolyVariant_{arity}_{label}");
+        let tag = self.ctors.get_or_register(&name, arity);
+        (name, tag)
+    }
+
     fn lower_pat_gen(&mut self, node: &CstNode) -> Result<Pat, String> {
+        if let Some(label) = node.child_rule("Tag")
+            && let Some(arg) = node.child_rule("PatGen")
+        {
+            let (ctor, tag) = self.variant_constructor(label, 1);
+            return Ok(Pat::Con {
+                ctor,
+                tag,
+                args: vec![self.lower_pat_gen(arg)?],
+            });
+        }
         if let Some(cl) = node.child_rule("ConstrLongident") {
             let arg = node.child_rule("PatGen");
             let arg = arg.or_else(|| node.child_rule("SimplePattern"));
@@ -6815,6 +6846,14 @@ impl LowerCtx {
     }
 
     fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
+        if let Some(label) = sp.child_rule("Tag") {
+            let (ctor, tag) = self.variant_constructor(label, 0);
+            return Ok(Pat::Con {
+                ctor,
+                tag,
+                args: Vec::new(),
+            });
+        }
         let raw = sp.collect_text();
         let trimmed = raw.trim();
         if trimmed == "()" || trimmed == "_" {

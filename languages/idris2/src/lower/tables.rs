@@ -1189,13 +1189,35 @@ impl LowerCtx {
         }
         self.read_type_fns(top_decls, &mut t);
         self.cur_ns = self.module_path.clone();
-        // A declared type with binders gives the arity: its explicit arguments, not
-        // its implicit ones (ADR 0057).
+        // The written Pi spine may end in a type alias that denotes a function.
+        // The first defining clause also fixes how many explicit arguments are lowered.
+        let mut clause_arities = BTreeMap::new();
+        for (module, declaration) in top_decls {
+            if let Some(definition) = declaration.child_rule("Definition")
+                && let Some(lhs) = extract_clause_lhs(definition, &t.fixities)
+            {
+                let arity = lhs.explicit_arity();
+                clause_arities
+                    .entry((module.clone(), lhs.head))
+                    .or_insert(arity);
+            }
+        }
         for (key, (sym, arity, _)) in self.mod_fns.iter_mut() {
+            let clause_arity = clause_arities.get(key).map_or(0, |clause| {
+                let block_arity = self
+                    .fn_blocks
+                    .get(sym)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|block| self.block_params.get(block))
+                    .map(Vec::len)
+                    .sum::<usize>();
+                block_arity + clause
+            });
             if let Some(f) = t.fn_types.get(sym.as_str())
                 && let Some(mask) = super::classes::erasure_mask_of(&f.ty)
             {
-                *arity = mask.len();
+                *arity = mask.len().max(clause_arity);
                 let mut floats = Vec::new();
                 let mut cur = &f.ty;
                 while let Ty::Pi {
@@ -1210,6 +1232,8 @@ impl LowerCtx {
                 if let Some(sig) = self.fn_sigs.get_mut(key) {
                     sig.param_is_float = floats;
                 }
+            } else {
+                *arity = (*arity).max(clause_arity);
             }
         }
         self.tables = std::rc::Rc::new(t);

@@ -1141,7 +1141,12 @@ impl Infer<'_> {
     ) -> Option<Ty> {
         let name = match path {
             [name] if !self.names.is_defined(name) => name.as_str(),
-            [module, name] if module == "Printf" => name.as_str(),
+            [module, name] if module == "Printf" && name != "failwithf" => name.as_str(),
+            _ if crate::lower::qualified_failwithf(path)
+                && self.names.resolve_name(path).is_none() =>
+            {
+                "failwithf"
+            }
             _ => return None,
         };
         if FORMATS.contains(&name) {
