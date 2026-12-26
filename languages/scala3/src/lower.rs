@@ -19,7 +19,7 @@ use crate::typeck::{
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, PrimOp,
 };
-use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms_or};
+use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::early_return::misplaced_return;
 use mimoid_lang_common::escape;
@@ -6709,13 +6709,15 @@ impl LowerCtx {
                 return Err(unsupported_assign_target(first_pre));
             }
             let (op, _, rhs) = &rest[0];
-            let rhs = self.lower_infix_operand(rhs, env, scope)?;
-            let rhs = self.lower_infix_ops(rhs, &mut &rest[1..], 1, env, scope)?;
+            let rhs = self.lower_infix_chain(&rest[1..], env, scope, |ctx| {
+                ctx.lower_infix_operand(rhs, env, scope)
+            })?;
             return self.lower_compound_assign(first_pre, op, rhs, env, scope);
         }
 
-        let first = self.lower_prefix_expr(first_pre, env, scope)?;
-        let mut base = self.lower_infix_ops(first, &mut rest.as_slice(), 1, env, scope)?;
+        let mut base = self.lower_infix_chain(&rest, env, scope, |ctx| {
+            ctx.lower_prefix_expr(first_pre, env, scope)
+        })?;
 
         // Match clauses after infix expr (`e match ...`)
         for mc in inf.child_rules("MatchClause") {
@@ -6731,6 +6733,53 @@ impl LowerCtx {
         }
 
         Ok(base)
+    }
+
+    fn lower_infix_chain(
+        &mut self,
+        rest: &[(String, &CstNode, &CstNode)],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        lower_first: impl FnOnce(&mut Self) -> Result<TypedExpr, String>,
+    ) -> Result<TypedExpr, String> {
+        if rest
+            .iter()
+            .any(|(_, at, _)| self.by_name_argument(at) == Some(true))
+        {
+            let first = lower_first(self)?;
+            let mut remaining = rest;
+            return self.lower_infix_ops(first, &mut remaining, 1, env, scope);
+        }
+        // Strict operands keep their lowering order, including the generated IR names (ADR 0316).
+        let lowered: Vec<_> = rest
+            .iter()
+            .map(|(op, at, rhs)| {
+                let rhs = self.lower_infix_operand(rhs, env, scope)?;
+                Ok((op.clone(), (rhs, *at)))
+            })
+            .collect::<Result<_, String>>()?;
+        let first = lower_first(self)?;
+        let Some((_, (_, at))) = lowered.first() else {
+            return Ok(first);
+        };
+        let mut error = None;
+        let mut pos = 0;
+        let (value, _) = fold_infix(
+            (first, *at),
+            &lowered,
+            1,
+            &mut pos,
+            &scala_op_spec,
+            &mut |(lhs, at), op, (rhs, op_at)| {
+                let value = self.lower_strict_infix_op(&lhs, op, rhs, op_at, scope);
+                let value = value.unwrap_or_else(|err| {
+                    error.get_or_insert(err);
+                    lhs
+                });
+                (value, at)
+            },
+        );
+        error.map_or(Ok(value), Err)
     }
 
     fn lower_infix_operand(
@@ -6773,16 +6822,25 @@ impl LowerCtx {
                 self.infix_method(lhs, op, arg, at)?
             } else {
                 let rhs = lower_rhs(self)?;
-                match self.infix(lhs.clone(), op, rhs.clone()) {
-                    Some(value) => value,
-                    None => {
-                        let arg = self.lower_argument(at, scope, |_| Ok(rhs))?;
-                        self.infix_method(lhs, op, arg, at)?
-                    }
-                }
+                self.lower_strict_infix_op(&lhs, op, rhs, at, scope)?
             };
         }
         Ok(lhs)
+    }
+
+    fn lower_strict_infix_op(
+        &mut self,
+        lhs: &TypedExpr,
+        op: &str,
+        rhs: TypedExpr,
+        at: &CstNode,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        if let Some(value) = self.infix(lhs.clone(), op, rhs.clone()) {
+            return Ok(value);
+        }
+        let arg = self.lower_argument(at, scope, |_| Ok(rhs))?;
+        self.infix_method(lhs.clone(), op, arg, at)
     }
 
     fn lower_prefix_expr(
