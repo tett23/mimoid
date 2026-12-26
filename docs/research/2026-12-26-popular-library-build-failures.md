@@ -352,6 +352,38 @@ OCaml の多相バリアント、Scala 3 の配列コピー、Koka のホスト�
 
 Template Haskell では GHC 9.14.1 の `runMetaHook` で式・宣言の AST を取得した。名前捕捉の検証例では AST が新しい束縛とトップレベルの `Main.base` を区別したが、GHC の pretty printer が修飾を落とした。単純なテキスト化の結果は GHC と Mimoid の双方で `102` となった。手で修飾を復元すると双方で `42` になった。自動の往復で名前の同一性を維持する方法が残っている。
 
+## ビルド定義の全件再調査と隔離後の再試行
+
+6 言語の実行対象 120 本から固定キャッシュを照合し、候補のビルド定義を読み直した。1 本でも静的アダプターに受理された定義があれば「抽出あり」に数えた。候補があって条件などを確定できなかった場合と、探索条件に合う定義が見つからなかった場合を区別した。
+
+| 言語 | 抽出あり | アダプター拒否 | 対応候補なし |
+| --- | ---: | ---: | ---: |
+| Haskell | 1 | 12 | 7 |
+| Scala 3 | 1 | 18 | 1 |
+| OCaml | 7 | 11 | 2 |
+| F# | 4 | 16 | 0 |
+| Koka | 15 | 0 | 5 |
+| Idris 2 | 14 | 5 | 1 |
+| **合計** | **42** | **62** | **16** |
+
+集計には `scripts/run-upstream-tests.sh discover SOURCE_ROOT NEW_LOG_DIR` を使った。全行と各定義の出力は `.wip/work/upstream-rerun-0357-0367/adapter-matrix.tsv` と `adapter-logs/` に保存した。Haskell はルートの Cabal スイート、Scala 3 はルートの sbt JVM 構成、OCaml はテストディレクトリの Dune、F# は .NET 10 のテストプロジェクト、Koka はテスト名を含むソース、Idris 2 はルートの ipkg を探索した。ファイル名とビルド構文に基づく探索なので、この結果からスイートの総数やテストの有無は確定できない。
+
+固定サンプルでは、Cats の JVM テストのプロジェクト辺と `BuildInfo` の生成宣言、OCaml Containers の `t` の依存と `cpp.exe` 前処理、FsToolkit.ErrorHandling の `net10.0` と順序付きソース、Koka parsing の `tokens/range` とサブモジュール・Alex の宣言、Idris SOP のライブラリ依存を抽出した。sbt の動的設定、Dune の前処理結果、外部 NuGet・opam パッケージ、Koka の gitlink 内容、Idris の外部パッケージまで固定した閉包は未確定である。拒否された Scala 3 の 18 本は対象の JVM crossProject 定義を認識できなかった。OCaml の 11 本では単一 `test` の形式を認識できず、F# の 16 本では MSBuild の条件またはメタデータに未対応のものがあった。Idris 2 の 5 本では未対応の ipkg フィールドがあった。
+
+隔離を更新したホストでは、承認済みの子・孫の起動と未承認の孫の拒否を確認した。親が先に終了した場合とタイムアウトの双方でプロセスグループ全体を停止した。この構成は子の実行ファイルへの許可を検証する。子ごとの引数は照合しない。`posix_spawn` を拒否するため、その起動方式を使うツールの実行には対応していない。
+
+Parsec の `parsec-issue127` を新しい隔離で再試行した。GHC の参照実行は終了コード 0 で `Right ()`、Mimoid のビルドは終了コード 1 で `src/Text/Parsec/Pos.hs` の `deriving Data` を拒否した。両処理系の照合が完了したライブラリは 0 本である。実行を開始できなかった行は静的診断の段階として記録した。
+
+FsToolkit.ErrorHandling の固定テストプロジェクトが宣言したフレームワークは `net10.0` と `net11.0` だった。見つかった .NET SDK は 6.0.403 と 8.0.428 で、固定定義に対応する SDK ではなかった。8.0.428 の FSI では、ソース定義インターフェースのクラス実装とダイヤモンド継承の自作 fixture がそれぞれ `7 3` と `5` を返し、Mimoid でも一致した。F# の対象テストは 3 件、関連の既存テストは 8 件が通過した。
+
+Scala 3 では、複数ファイルにまたがるクラスメソッドの多重定義、補助コンストラクタの二段委譲、配列コピーの対象テスト 3 件が通過した。トップレベルとオブジェクトの一般の多重定義、パターン抽出構文の全範囲は検証していない。
+
+Koka の `std/core.kk` では、例外ハンドラの明示型注釈を本体の型環境に反映すると、`show` の誤った呼び出しが解消し、終了コード 0 で 69,574 バイトのオブジェクトを生成した。固定版 parsing の `ast-parser.kk:98:200` では、`(h ++. Nil).map(show)` が依然として七候補の曖昧エラーになる。これは `std/core.kk` の呼び出しアリティとは別の残件である。
+
+Template Haskell の採択前検証では、GHC の AST から束縛された `Exact` に新しい名前を割り当て、`Orig Main.base` の修飾を保持して再出力した。捕捉と `reify` の両方の例で、元の GHC、展開後 GHC、Mimoid のネイティブ・Wasm がすべて `42` を返した。宣言境界を外した対照は GHC が終了コード 1 で拒否した。任意の splice と固定版 QuickCheck の展開は未確認である。 [ADR 0365](../adr/0365-prepare-explicit-haskell-splice-expansions.md) · [再現スクリプト](../../scripts/upstream/fixtures/th/replay.sh)。
+
+OCaml の固定 PPX を静的調査した。ppx_expect のランタイムは OCaml の `caml` ABI と `dup2` を使い、ppx_inline_test のランナーは C の `am_testing` と終了処理に依存する。PPX で生成したソースを Mimoid に渡す段階に加え、ランタイム境界と結果収集を検証する必要がある。今回の PATH では Dune と OCaml コンパイラを確認できず、Bonsai の展開と実行は未確認である。 [ppx_expect の C スタブ](https://github.com/janestreet/ppx_expect/blob/49b86d5ac2e11602b2464b9970e569f32c877d9b/runtime/ppx_expect_runtime_stubs.c#L54-L85) · [ppx_inline_test のランナー](https://github.com/janestreet/ppx_inline_test/blob/b0cfd25c/src/dune#L12-L19)。
+
 ## 参考文献
 
 - Mimoid、[ADR 0133](../adr/0133-twenty-popular-libraries-and-sampling-ci.md)。全件の選定とビルド検査の定義。2026-12-26 参照。
