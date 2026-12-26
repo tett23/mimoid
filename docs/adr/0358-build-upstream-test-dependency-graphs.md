@@ -1,6 +1,6 @@
 # ADR 0358: 上流テストの依存グラフを固定し、ソースを mimoid に渡す
 
-Status: proposed {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md"]}
+Status: accepted-pending {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md"]}
 
 ## 文脈
 

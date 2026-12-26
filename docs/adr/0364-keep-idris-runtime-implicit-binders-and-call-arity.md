@@ -1,6 +1,6 @@
 # ADR 0364: Idris 2 の関数値と直接呼び出しのアリティをそろえる
 
-Status: proposed {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md","docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
+Status: accepted-pending {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md","docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0363: Koka の呼び出し計画とホストエフェクト宣言を MCOR に保持する
 
-Status: proposed {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md","docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
+Status: accepted-pending {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md","docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
 
 ## 文脈
 

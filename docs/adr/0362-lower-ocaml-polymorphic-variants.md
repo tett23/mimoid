@@ -1,6 +1,6 @@
 # ADR 0362: OCaml の多相バリアントを構築し、ラベルで分岐する
 
-Status: proposed {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md","docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
+Status: accepted-pending {"depends":["docs/adr/0357-run-pinned-popular-library-test-suites.md","docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
 
 ## 文脈
 
