@@ -1,73 +1,13 @@
--- Maps from Int keys with lazy values (ADR 0199): re-exports Data.IntMap.Internal.
-module Data.IntMap
-  ( IntMap
-  , (!)
-  , (!?)
-  , (\\)
-  , findMin
-  , findMax
-  , empty
-  , unions
-  , keysSet
-  , size
-  , null
-  , lookup
-  , findWithDefault
-  , member
-  , notMember
-  , lookupLT
-  , lookupGT
-  , lookupLE
-  , lookupGE
-  , delete
-  , union
-  , difference
-  , intersection
-  , foldr
-  , foldl
-  , foldr'
-  , foldl'
-  , foldrWithKey
-  , foldlWithKey
-  , foldrWithKey'
-  , foldlWithKey'
-  , toList
-  , toAscList
-  , toDescList
-  , assocs
-  , elems
-  , keys
-  , filter
-  , filterWithKey
-  , partition
-  , split
-  , lookupMin
-  , lookupMax
-  , deleteMin
-  , deleteMax
-  , minViewWithKey
-  , maxViewWithKey
-  , minView
-  , maxView
-  , singleton
-  , insert
-  , insertWith
-  , insertWithKey
-  , adjust
-  , update
-  , alter
-  , unionWith
-  , intersectionWith
-  , map
-  , mapWithKey
-  , mapMaybe
-  , fromList
-  , fromListWith
-  , fromAscList
-  , fromDistinctAscList
-  , unionsWith
-  , fromSet
-  ) where
+-- Made from Data/IntMap.hs of containers 0.7 by
+-- scripts/import-containers.sh and scripts/containers.patch (ADR 0199). Do not edit.
+--
+-- Copyright   :  (c) Daan Leijen 2002
+--                (c) Andriy Palamarchuk 2008
+-- License     :  BSD-style (see NOTICE)
 
-import Prelude hiding (filter, foldl, foldl', foldr, lookup, map, null, toList)
-import Data.IntMap.Internal
+module Data.IntMap
+    ( module Data.IntMap.Lazy
+
+    ) where
+
+import Data.IntMap.Lazy

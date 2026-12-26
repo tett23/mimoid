@@ -1,0 +1,9 @@
+[TLet,TVar "x1",TSym '=',TInt 20,TIn,TSym '-',TSym '(',TVar "x1",TSym '/',TInt 3,TSym ')']
+Bin '-' (Bin '+' (Lit 1) (Bin '*' (Lit 2) (Lit 3))) (Lit 4)
+Let "x" (Lit 5) (Let "y" (Bin '*' (Var "x") (Var "x")) (Bin '+' (Bin '/' (Bin '-' (Var "y") (Var "x")) (Lit 2)) (Neg (Var "x"))))
+Let "a'" (Lit 2) (Bin '*' (Var "a'") (Bin '+' (Var "a'") (Lit 1)))
+3
+5
+6
+201
+parse error before [TSym '*']

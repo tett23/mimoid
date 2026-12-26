@@ -1,108 +1,13 @@
--- Finite maps with lazy values (ADR 0199): re-exports Data.Map.Internal.
-module Data.Map
-  ( Map
-  , size
-  , null
-  , lookup
-  , findWithDefault
-  , member
-  , notMember
-  , (!)
-  , (!?)
-  , lookupLT
-  , lookupGT
-  , lookupLE
-  , lookupGE
-  , empty
-  , singleton
-  , insert
-  , insertWith
-  , insertWithKey
-  , insertLookupWithKey
-  , delete
-  , adjust
-  , adjustWithKey
-  , update
-  , updateWithKey
-  , updateLookupWithKey
-  , alter
-  , alterF
-  , union
-  , unions
-  , unionWith
-  , unionWithKey
-  , unionsWith
-  , difference
-  , (\\)
-  , differenceWith
-  , withoutKeys
-  , restrictKeys
-  , intersection
-  , intersectionWith
-  , intersectionWithKey
-  , mergeWithKey
-  , isSubmapOf
-  , isSubmapOfBy
-  , map
-  , mapWithKey
-  , traverseWithKey
-  , mapKeys
-  , mapKeysWith
-  , foldr
-  , foldl
-  , foldr'
-  , foldl'
-  , foldrWithKey
-  , foldlWithKey
-  , foldrWithKey'
-  , foldlWithKey'
-  , foldMapWithKey
-  , toAscList
-  , toDescList
-  , toList
-  , assocs
-  , elems
-  , keys
-  , keysSet
-  , fromSet
-  , fromList
-  , fromListWith
-  , fromListWithKey
-  , fromAscList
-  , fromAscListWith
-  , fromAscListWithKey
-  , fromDistinctAscList
-  , filter
-  , filterWithKey
-  , partition
-  , partitionWithKey
-  , mapMaybe
-  , mapMaybeWithKey
-  , mapEither
-  , mapEitherWithKey
-  , takeWhileAntitone
-  , dropWhileAntitone
-  , spanAntitone
-  , split
-  , splitLookup
-  , elemAt
-  , lookupIndex
-  , findIndex
-  , take
-  , drop
-  , splitAt
-  , lookupMin
-  , lookupMax
-  , findMin
-  , findMax
-  , deleteMin
-  , deleteMax
-  , minViewWithKey
-  , maxViewWithKey
-  , minView
-  , maxView
-  , valid
-  ) where
+-- Made from Data/Map.hs of containers 0.7 by
+-- scripts/import-containers.sh and scripts/containers.patch (ADR 0199). Do not edit.
+--
+-- Copyright   :  (c) Daan Leijen 2002
+--                (c) Andriy Palamarchuk 2008
+-- License     :  BSD-style (see NOTICE)
 
-import Prelude hiding (drop, filter, foldl, foldl', foldr, lookup, map, null, splitAt, take, toList)
-import Data.Map.Internal
+module Data.Map
+    ( module Data.Map.Lazy
+
+    ) where
+
+import Data.Map.Lazy

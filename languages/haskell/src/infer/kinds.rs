@@ -144,6 +144,14 @@ impl TyConv<'_, '_> {
         .map(Some)
     }
 
+    /// The operator that the type application `ta` applies last, or nothing if it has none.
+    pub(super) fn last_operator(&self, ta: &CstNode) -> R<Option<String>> {
+        Ok(match self.type_tree(ta)? {
+            Some(TypeTree::Op(op, ..)) => Some(op),
+            _ => None,
+        })
+    }
+
     /// The fixity of the type operator `op`: that of the declaration for its name in the module
     /// of the type.
     fn type_fixity(&self, op: &str) -> Fixity {
@@ -157,8 +165,8 @@ impl TyConv<'_, '_> {
                 | TypeEntity::Class { qual }
                 | TypeEntity::Family { qual, .. },
             ) => qual,
-            Err(_) => match self.inf.lookup_ctor(op.trim_start_matches('\'')) {
-                Ok(c) => format!("{}.{}", c.module, c.name),
+            Err(_) => match self.constructor(op.trim_start_matches('\'')) {
+                Ok((module, name)) => format!("{module}.{name}"),
                 Err(_) => return (9, Assoc::Left),
             },
         };
@@ -251,8 +259,18 @@ impl TyConv<'_, '_> {
 
     /// The constructor `raw` as a type.
     pub(super) fn promoted(&self, raw: &str) -> R<Ty> {
+        let (module, name) = self.constructor(raw)?;
+        Ok(tcon(&format!("{module}.'{name}")))
+    }
+
+    /// The module and the name of the constructor `raw`. Synonyms and families are read before
+    /// `lookup_ctor` knows the constructors of the module.
+    fn constructor(&self, raw: &str) -> R<(String, String)> {
+        if self.inf.own_ctors.contains(raw) {
+            return Ok((self.inf.module.clone(), raw.to_owned()));
+        }
         let c = self.inf.lookup_ctor(raw)?;
-        Ok(tcon(&format!("{}.'{}", c.module, c.name)))
+        Ok((c.module.clone(), c.name.clone()))
     }
 }
 

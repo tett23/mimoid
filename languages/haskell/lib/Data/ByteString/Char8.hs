@@ -42,8 +42,16 @@ module Data.ByteString.Char8
   , fromStrict
   , group
   , groupBy
+  , appendFile
+  , getContents
+  , hGetContents
   , hGetSome
   , hPut
+  , hPutStr
+  , hPutStrLn
+  , interact
+  , putStr
+  , putStrLn
   , head
   , index
   , indexMaybe
@@ -69,6 +77,7 @@ module Data.ByteString.Char8
   , packZipWith
   , partition
   , readFile
+  , writeFile
   , readInt
   , readInt16
   , readInt32
@@ -131,6 +140,7 @@ import Prelude hiding
   , dropWhile, span, break, filter, all, concatMap, scanl, scanl1, scanr, scanr1, readFile
   , replicate, zip, zipWith, unzip, notElem, elem, foldl, foldl', foldl1, foldr, foldr1
   , length, null, maximum, minimum, lines, unlines, words, unwords
+  , appendFile, getContents, interact, putStr, putStrLn, writeFile
   )
 import qualified Prelude as P
 import Data.ByteString
@@ -138,6 +148,7 @@ import Data.ByteString
   , empty, group, init, inits, initsNE, intercalate, isInfixOf, isPrefixOf, isSuffixOf, length
   , null, reverse, sort, splitAt, stripPrefix, stripSuffix, tail, tails, tailsNE, take, takeEnd
   , transpose, hGetSome, hPut, readFile, fromStrict, toStrict
+  , appendFile, getContents, hGetContents, hPutStr, interact, putStr, writeFile
   )
 import qualified Data.ByteString as B
 #ifdef MIMOID_FFI
@@ -155,6 +166,7 @@ import Data.ByteString.Internal
 import Data.Char (isSpace)
 import Data.Int (Int16, Int32, Int64, Int8)
 import Data.Word (Word16, Word32, Word64, Word8)
+import GHC.Internal.Handle (Handle, stdout)
 import Numeric.Natural (Natural)
 
 infixl 9 !?
@@ -428,3 +440,12 @@ readInteger b = case B.uncons b of
 
 readNatural :: ByteString -> Maybe (Natural, ByteString)
 readNatural b = fmap (\(n, rest) -> (fromInteger n, rest)) (readDigits B.uncons b)
+
+-- A short line is one write.
+hPutStrLn :: Handle -> ByteString -> IO ()
+hPutStrLn h b
+  | length b < 1024 = hPut h (B.snoc b 10)
+  | otherwise = hPut h b >> hPut h (B.singleton 10)
+
+putStrLn :: ByteString -> IO ()
+putStrLn = hPutStrLn stdout

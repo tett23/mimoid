@@ -104,6 +104,14 @@ module Data.ByteString.Lazy
   , unzip
   , zip
   , zipWith
+  , appendFile
+  , getContents
+  , hGetContents
+  , hPutStr
+  , interact
+  , putStr
+  , readFile
+  , writeFile
   ) where
 
 import Prelude hiding
@@ -111,6 +119,7 @@ import Prelude hiding
   , dropWhile, span, break, filter, all, concatMap, scanl, scanl1, scanr, scanr1
   , replicate, zip, zipWith, unzip, notElem, elem, foldl, foldl', foldl1, foldr, foldr1
   , length, null, maximum, minimum, repeat, cycle, iterate
+  , appendFile, getContents, interact, putStr, readFile, writeFile
   )
 import Control.Monad (mplus)
 import qualified Data.ByteString as P (ByteString)
@@ -121,7 +130,9 @@ import qualified Data.ByteString.Unsafe as S
 import Data.Int (Int64)
 import qualified Data.List as List
 import Data.Word (Word8)
-import GHC.Internal.Handle (Handle)
+import GHC.Internal.Handle (Handle, stdin, stdout)
+import GHC.Internal.IO (IOMode (..), hClose, openBinaryFile, withBinaryFile)
+import System.IO.Unsafe (unsafePerformIO)
 
 infixl 9 !?
 
@@ -737,6 +748,38 @@ copy = foldrChunks (Chunk . S.copy) Empty
 
 hPut :: Handle -> ByteString -> IO ()
 hPut h = foldrChunks (\c rest -> S.hPut h c >> rest) (return ())
+
+hPutStr :: Handle -> ByteString -> IO ()
+hPutStr = hPut
+
+putStr :: ByteString -> IO ()
+putStr = hPut stdout
+
+writeFile :: FilePath -> ByteString -> IO ()
+writeFile path b = withBinaryFile path WriteMode (\h -> hPut h b)
+
+appendFile :: FilePath -> ByteString -> IO ()
+appendFile path b = withBinaryFile path AppendMode (\h -> hPut h b)
+
+-- Reads a chunk when it is needed. The end of the input closes the handle.
+hGetContents :: Handle -> IO ByteString
+hGetContents h = return (unsafePerformIO (chunksFrom h))
+
+chunksFrom :: Handle -> IO ByteString
+chunksFrom h = do
+  c <- S.hGetSome h defaultChunkSize
+  if S.null c
+    then hClose h >> return Empty
+    else return (Chunk c (unsafePerformIO (chunksFrom h)))
+
+getContents :: IO ByteString
+getContents = hGetContents stdin
+
+readFile :: FilePath -> IO ByteString
+readFile path = openBinaryFile path ReadMode >>= hGetContents
+
+interact :: (ByteString -> ByteString) -> IO ()
+interact f = getContents >>= putStr . f
 
 errorEmptyList :: String -> a
 errorEmptyList fun = moduleError fun "empty ByteString"

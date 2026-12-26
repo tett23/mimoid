@@ -1,0 +1,806 @@
+Programs of ADR 0221 about `deriving`, `ConstraintKinds` and `GHC.Generics`. The results are those
+of GHC 9.10.3; the text after `--- error` is a part of the message of mimoid.
+
+=== context phantom
+data N = N
+data P a = P Int deriving (Show, Eq, Ord)
+newtype Q a = Q Int deriving (Show, Read, Eq, Ord, Bounded)
+main = do
+  print (P 1 :: P N)
+  print (P 1 < (P 2 :: P N), P 1 == (P 1 :: P N), maximum [P 3, P 4 :: P N])
+  print (read "Q 5" :: Q N)
+  print (minBound == (Q minBound :: Q N))
+--- output
+P 1
+(True,True,P 4)
+Q 5
+True
+
+=== context recursive
+data R a = R a [R a] deriving (Show, Eq, Ord, Read)
+data Nest a = Nil | Cons a (Nest (a, a)) deriving (Show, Eq)
+data A a = A a (B a) | AN deriving (Show, Eq, Ord)
+data B a = B [a] (A a) deriving (Show, Eq, Ord)
+main = do
+  print (R 1 [R 2 [], R 3 []])
+  print (read "R 1 [R 2 []]" :: R Int)
+  print (Cons 1 (Cons (2, 3) Nil))
+  print (A 'x' (B "yz" AN) < A 'x' (B "yz" (A 'q' (B "" AN))))
+--- output
+R 1 [R 2 [],R 3 []]
+R 1 [R 2 []]
+Cons 1 (Cons (2,3) Nil)
+False
+
+=== context higher kinded
+data H f g a = H (f a) (g a) deriving (Show, Eq, Ord)
+data F f a = F (f (Maybe a)) | E a
+newtype C f g a = C (f (g a)) deriving (Show, Eq)
+main = do
+  print (H (Just 1) [2])
+  print (H (Just 1) [2] < H (Just 1) [3])
+  print (C [Just 'a'])
+--- output
+H (Just 1) [2]
+True
+C [Just 'a']
+
+=== context arguments of a constructor
+import qualified Data.Map as M
+data T k v = T (M.Map k [v]) deriving (Show, Eq, Ord)
+data U a = U { f :: Either a Int, g :: (a, Bool) } deriving (Show, Read, Eq, Ord)
+main = do
+  print (T (M.fromList [(1, "a")]))
+  print (U (Left 'a') ('b', True))
+  print (read "U {f = Left 'a', g = ('b',True)}" :: U Char)
+--- output
+T (fromList [(1,"a")])
+U {f = Left 'a', g = ('b',True)}
+U {f = Left 'a', g = ('b',True)}
+
+=== context own equality
+data P a = P Int deriving Ord
+instance Eq (P a) where
+  P a == P b = a == b
+data N = N
+main = print (compare (P 1) (P 2 :: P N))
+--- output
+LT
+
+=== context field with a constructor error
+data G f = G (f Int) deriving Show
+main = print 1
+--- error
+1:31: no instance for 'Show (
+
+=== context fix error
+newtype Fix f = Fix (f (Fix f)) deriving Show
+main = print 1
+--- error
+1:42: no instance for 'Show (
+
+=== context field without instance error
+data N = N
+data T a = T a N deriving Show
+main = print 1
+--- error
+2:27: no instance for 'Show N' in a derived instance
+
+=== standalone plain
+{-# LANGUAGE DerivingStrategies #-}
+data T a = A | B a (T a) | Int :+: a | R { x, y :: a }
+infixr 5 :+:
+deriving instance Show a => Show (T a)
+deriving instance Eq a => Eq (T a)
+deriving stock instance Ord a => Ord (T a)
+deriving instance Read a => Read (T a)
+deriving instance Functor T
+deriving instance Foldable T
+deriving instance Traversable T
+data E = E1 | E2 | E3
+deriving instance Show E
+deriving instance Eq E
+deriving instance Ord E
+deriving instance Enum E
+deriving instance Bounded E
+main = do
+  let ts = [A, B 1 (B 2 A), 3 :+: 4, R 5 6]
+  print ts
+  print (read (show ts) == ts)
+  print (maximum ts)
+  print (map (fmap (+ 1)) ts, map sum ts)
+  print =<< traverse (traverse (\v -> v * 2 <$ print v)) ts
+  print [minBound .. maxBound :: E]
+--- output
+[A,B 1 (B 2 A),3 :+: 4,R {x = 5, y = 6}]
+True
+R {x = 5, y = 6}
+([A,B 2 (B 3 A),3 :+: 5,R {x = 6, y = 7}],[0,3,4,11])
+1
+2
+4
+5
+6
+[A,B 2 (B 4 A),3 :+: 8,R {x = 10, y = 12}]
+[E1,E2,E3]
+
+=== standalone fix
+{-# LANGUAGE UndecidableInstances #-}
+newtype Fix f = Fix (f (Fix f))
+deriving instance Show (f (Fix f)) => Show (Fix f)
+deriving instance Eq (f (Fix f)) => Eq (Fix f)
+data L a r = N | C a r deriving (Show, Eq)
+main = do
+  print (Fix (C 1 (Fix (C 2 (Fix N)))))
+  print (Fix (C 1 (Fix N)) == Fix (C 1 (Fix N)))
+--- output
+Fix (C 1 (Fix (C 2 (Fix N))))
+True
+
+=== standalone given argument
+data T a = T a a
+deriving instance Show (T Int)
+instance Show (T Bool) where show _ = "bools"
+main = print (T 1 2 :: T Int) >> print (T True False)
+--- output
+T 1 2
+bools
+
+=== standalone existential
+{-# LANGUAGE ExistentialQuantification #-}
+data S = forall a. (Show a) => S a Int | Z
+deriving instance Show S
+main = print [S 'a' 1, S (Just 2) 3, Z]
+--- output
+[S 'a' 1,S (Just 2) 3,Z]
+
+=== standalone newtype
+{-# LANGUAGE DerivingStrategies #-}
+newtype Age = Age Int
+deriving newtype instance Num Age
+deriving newtype instance Eq Age
+deriving stock instance Show Age
+newtype W a = W [a]
+deriving newtype instance Show a => Show (W a)
+deriving instance Semigroup (W a)
+main = print (Age 1 + 2 * 3) >> print (Age 1 == 1) >> print (W [1] <> W [2])
+--- output
+Age 7
+True
+[1,2]
+
+=== standalone missing context error
+data T a = T a
+deriving instance Show (T a)
+main = print 1
+--- error
+2:1: could not deduce 'Show 
+
+=== standalone methods error
+data T = T
+deriving instance Show T where
+  show _ = "x"
+main = print 1
+--- error
+2:1: a standalone 'deriving' has no methods
+
+=== standalone unknown type error
+deriving instance Show U
+main = print 1
+--- error
+1:1: 'U' is not a data type or a newtype in scope
+
+=== newtype numbers
+{-# LANGUAGE DerivingStrategies #-}
+newtype Age = Age Int deriving (Show, Read, Eq, Ord, Num, Enum, Real, Integral, Bounded)
+newtype D = D Double deriving newtype (Show, Read, Eq, Ord, Num, Fractional, Floating)
+main = do
+  print (sum [Age 1 .. 5], toInteger (Age 7 `div` 2), fromIntegral (Age 9) + 0.5)
+  print (Age 3, [minBound == Age minBound])
+  print (D 1.5 / 2, sqrt (D 4), read "2.5" + D 1)
+--- output
+(Age 15,3,9.5)
+(Age 3,[True])
+(0.75,2.0,3.5)
+
+=== newtype monad
+{-# LANGUAGE FunctionalDependencies, DerivingStrategies #-}
+import Control.Applicative
+newtype StateT s m a = StateT { runStateT :: s -> m (a, s) }
+instance Functor m => Functor (StateT s m) where fmap f (StateT g) = StateT (fmap (\(a, s) -> (f a, s)) . g)
+instance Monad m => Applicative (StateT s m) where { pure a = StateT (\s -> pure (a, s)); StateT f <*> StateT g = StateT (\s -> f s >>= \(h, s1) -> g s1 >>= \(a, s2) -> pure (h a, s2)) }
+instance (Monad m, Alternative m) => Alternative (StateT s m) where { empty = StateT (const empty); StateT f <|> StateT g = StateT (\s -> f s <|> g s) }
+instance Monad m => Monad (StateT s m) where StateT f >>= g = StateT (\s -> f s >>= \(a, s1) -> runStateT (g a) s1)
+class Monad m => MonadState s m | m -> s where { get :: m s; get = state (\s -> (s, s)); put :: s -> m (); put s = state (const ((), s)); state :: (s -> (a, s)) -> m a }
+instance Monad m => MonadState s (StateT s m) where state f = StateT (pure . f)
+newtype Identity a = Identity { runIdentity :: a } deriving stock Functor
+instance Applicative Identity where { pure = Identity; Identity f <*> Identity a = Identity (f a) }
+instance Monad Identity where Identity a >>= f = f a
+type State s = StateT s Identity
+runState m = runIdentity . runStateT m
+modify f = state (\s -> ((), f s))
+newtype P a = P (StateT String Maybe a) deriving (Functor, Applicative, Alternative, Monad)
+item = P (do { s <- get; case s of { [] -> empty; c : r -> put r >> pure c } })
+run (P m) = runStateT m
+newtype App s a = App { unApp :: State s a } deriving (Functor, Applicative, Monad, MonadState s)
+tick = modify (+ 1) >> get
+main = do
+  print (run (many item) "abc")
+  print (run (liftA2 (,) item item <|> pure ('x', 'y')) "a")
+  print (runState (unApp (tick >> tick)) 5)
+--- output
+Just ("abc","")
+Just (('x','y'),"a")
+(7,7)
+
+=== newtype own class
+class Pretty a where
+  pretty :: a -> String
+  pretty _ = "?"
+  prettyList :: [a] -> String
+  prettyList = concatMap pretty
+  both :: a -> (a -> Maybe a) -> (String, Maybe a)
+  both x f = (pretty x, f x)
+instance Pretty Int where
+  pretty n = "<" ++ show n ++ ">"
+newtype N = N Int deriving (Show, Pretty)
+newtype M a = M a deriving (Pretty)
+instance Pretty Bool
+main = do
+  putStrLn (pretty (N 1) ++ prettyList [N 2, N 3])
+  print (both (N 4) Just)
+  putStrLn (pretty (M (N 5)) ++ pretty (M True))
+--- output
+<1><2><3>
+("<4>",Just (N 4))
+<5>?
+
+=== newtype own superclass
+{-# LANGUAGE DerivingStrategies #-}
+newtype N = N Int deriving newtype Ord
+instance Eq N where _ == _ = True
+same :: Ord a => a -> a -> (Bool, Ordering)
+same a b = (a == b, compare a b)
+main = print (same (N 1) (N 2))
+--- output
+(True,LT)
+
+=== newtype monoid
+{-# LANGUAGE DerivingStrategies #-}
+import Data.Monoid
+newtype S = S (Sum Int) deriving (Show, Semigroup, Monoid)
+newtype E a = E (Endo a) deriving newtype (Semigroup, Monoid)
+main = print (mconcat [S (Sum 1), S (Sum 2)]) >> print (case mconcat [E (Endo (+ 1)), E (Endo (* 2))] of E f -> appEndo f 5)
+--- output
+S (Sum {getSum = 3})
+11
+
+=== newtype show strategy
+{-# LANGUAGE DerivingStrategies #-}
+newtype N = N Int deriving stock (Show) deriving newtype (Eq, Ord)
+newtype M = M Int deriving newtype (Show, Read)
+main = print (N 1) >> print (M 2) >> print (read "3" :: M)
+--- output
+N 1
+2
+3
+
+=== newtype no instance error
+data B = B
+newtype N = N B deriving Num
+main = print 1
+--- error
+2:26: no instance for 'Num B' in a derived instance
+
+=== newtype not eta error
+newtype S s a = S (s -> (a, s)) deriving (Functor, Applicative)
+main = print 1
+--- error
+1:52: cannot derive 'Applicative' for 'S' through its newtype: the type of its field does not end with the last type parameter
+
+=== newtype traversable error
+{-# LANGUAGE DerivingStrategies #-}
+newtype L a = L [a] deriving newtype (Functor, Foldable, Traversable)
+main = print 1
+--- error
+2:58: cannot derive 'Traversable' for 'L' through its newtype: the type of 'traverse' uses 't' in a nominal role
+
+=== newtype missing superclass error
+newtype N = N Int deriving (Num, Integral)
+main = print 1
+--- error
+1:34: no instance for 'Ord N' in a derived instance
+
+=== newtype nominal error
+import qualified Data.Map as M
+class K a where keys :: M.Map a Int -> [a]
+instance K Int where keys = M.keys
+newtype N = N Int deriving (Eq, Ord, K)
+main = print 1
+--- error
+4:38: cannot derive 'Main.K' for 'N' through its newtype: the type of 'keys' uses 'a' in a nominal role
+
+=== newtype role annotation error
+{-# LANGUAGE RoleAnnotations #-}
+type role T nominal
+data T a = T a
+class K a where k :: T a -> Int
+instance K Int where k (T n) = n
+newtype N = N Int deriving (K)
+main = print 1
+--- error
+6:29: cannot derive 'Main.K' for 'N' through its newtype: the type of 'k' uses 'a' in a nominal role
+
+=== context empty clause and type
+data T = T deriving ()
+data V deriving (Show, Eq, Ord, Read)
+main = print ([] :: [V]) >> print ([] == ([] :: [V])) >> print (reads "x" :: [(V, String)])
+--- output
+[]
+True
+[]
+
+=== standalone unsupported class error
+class C a where c :: a -> Int
+data T = T
+deriving instance C T
+main = print 1
+--- error
+3:1: deriving C for 'T' is not supported (ADR 0049)
+
+=== standalone other module
+{-# LANGUAGE DerivingStrategies #-}
+import Data.Functor.Identity
+import qualified Data.Map as M
+newtype K = K { k :: Int }
+deriving instance Eq K
+deriving instance Ord K
+deriving instance Read K
+deriving instance Show K
+deriving newtype instance Num K
+main = print (M.fromList [(read "K {k = 3}" + 1, 'a'), (K 1, 'b')])
+--- output
+fromList [(K {k = 1},'b'),(K {k = 4},'a')]
+
+=== constraint synonyms
+{-# LANGUAGE UndecidableInstances #-}
+import Data.Kind
+type SE a = (Show a, Eq a)
+type S = Show
+type Z a = (() :: Constraint)
+type Nested a = (SE a, (Ord a, Num a))
+type Conv = Convert Int
+class Convert a b where convert :: a -> b
+instance Convert Int String where convert = show
+type M m a = (Monad m, S a)
+f :: SE a => a -> a -> String
+f a b = show a ++ show (a == b)
+g :: S a => a -> String
+g = show
+h :: Z a => a -> a
+h x = x
+k :: Nested a => a -> a -> String
+k a b = f a b ++ show (a + b < b)
+c :: Conv b => Int -> b
+c = convert
+m :: M m a => a -> m String
+m = return . show
+class SE a => K a where kk :: a -> String
+instance K Int where kk n = f n n
+data D (c :: Type -> Constraint) = D
+name :: D Show -> String
+name _ = "D"
+t :: (S a, SE b) => a -> b -> String
+t a b = g a ++ f b b
+main = do
+  putStrLn (f 1 2 ++ g 'a' ++ h "x" ++ k 1 2 ++ c 5 ++ kk (3 :: Int) ++ name D ++ t 1 'b')
+  m True >>= putStrLn
+--- output
+1False'a'x1FalseFalse53TrueD1'b'True
+True
+
+=== constraint equality synonym
+type I a = (a ~ Int)
+f :: I a => a -> Int
+f x = x + 1
+main = print (f 2)
+--- output
+3
+
+=== constraint promoted constructors of the module
+{-# LANGUAGE DataKinds, TypeFamilies #-}
+data Switch = OnS | OffS
+type A = 'OnS
+type family Not (a :: Switch) :: Switch
+type instance Not 'OnS = 'OffS
+type instance Not 'OffS = 'OnS
+class Known (a :: Switch) where known :: P a -> String
+data P (a :: Switch) = P
+instance Known 'OnS where known _ = "on"
+instance Known 'OffS where known _ = "off"
+main = putStrLn (known (P :: P A)) >> putStrLn (known (P :: P (Not A)))
+--- output
+on
+off
+
+=== constraint variable error
+f :: c a => a -> a
+f x = x
+main = print 1
+--- error
+1:6: the constraint 'c a' has the type variable 'c' as its class
+
+=== constraint synonym as a type error
+type S = Show
+f :: S -> Int
+f _ = 1
+main = print 1
+--- error
+the constraint synonym 'S' is not a type
+
+=== constraint type synonym as a constraint error
+type T a = Maybe a
+f :: T a => a -> Int
+f _ = 1
+main = print 1
+--- error
+2:6: the type synonym 'T' is not a constraint
+
+=== constraint class as a type error
+f :: Show -> Int
+f _ = 1
+main = print 1
+--- error
+class 'Show' used as a type
+
+=== constraint synonym arguments error
+type P a b = (Show a, Show b)
+f :: P a => a -> Int
+f _ = 1
+main = print 1
+--- error
+2:6: the constraint synonym 'P' takes 2 arguments, but 'P a' gives 1
+
+=== constraint synonym standalone deriving
+type S a = (Show a, Eq a)
+data T a = T a
+deriving instance S a => Show (T a)
+main = print (T 1)
+--- output
+T 1
+
+=== constraint field error
+data T = T Show
+main = print 1
+--- error
+class 'Show' used as a type
+
+=== constraint field with an argument error
+data T = T (Show Int)
+main = print 1
+--- error
+class 'Show' used as a type
+
+=== standalone own class error
+{-# LANGUAGE DerivingStrategies #-}
+import Prelude hiding (Show)
+class Show a where s :: a -> Int
+data T = T
+deriving stock instance Show T
+main = print 1
+--- error
+5:16: deriving Main.Show for 'T' is not supported (ADR 0049)
+
+=== newtype own class of the same name with newtype
+{-# LANGUAGE DerivingStrategies #-}
+import Prelude hiding (Show)
+import qualified Prelude as P
+class Show a where s :: a -> Int
+instance Show Int where s = (+ 1)
+newtype T = T Int deriving newtype Show deriving stock P.Show
+main = print (s (T 1)) >> print (T 2)
+--- output
+2
+T 2
+
+=== generic basic
+{-# LANGUAGE DeriveGeneric #-}
+module Main where
+import GHC.Generics
+data T a = A | B a Int | C { x :: !a, y :: [a] } | a :+ Bool | D deriving (Generic, Show)
+infixr 4 :+
+newtype N = N { unN :: Int } deriving (Generic, Show)
+data V deriving Generic
+data P = P Int Int Int Int Int deriving (Show, Generic)
+
+class Describe f where describe :: f p -> String
+instance Describe V1 where describe _ = "void"
+instance Describe U1 where describe _ = "-"
+instance (Describe f, Describe g) => Describe (f :+: g) where
+  describe (L1 a) = "L(" ++ describe a ++ ")"
+  describe (R1 a) = "R(" ++ describe a ++ ")"
+instance (Describe f, Describe g) => Describe (f :*: g) where
+  describe (a :*: b) = "[" ++ describe a ++ "|" ++ describe b ++ "]"
+instance (Datatype d, Describe f) => Describe (D1 d f) where
+  describe m@(M1 a) = show (datatypeName m, moduleName m, packageName m, isNewtype m) ++ describe a
+instance (Constructor c, Describe f) => Describe (C1 c f) where
+  describe m@(M1 a) = show (conName m, conFixity m, conIsRecord m, prec (conFixity m)) ++ describe a
+instance (Selector s, Describe f) => Describe (S1 s f) where
+  describe m@(M1 a) = show (selName m, selSourceUnpackedness m, selSourceStrictness m, selDecidedStrictness m) ++ describe a
+instance Show c => Describe (K1 i c) where describe (K1 c) = show c
+
+main :: IO ()
+main = do
+  let ts = [A, B 'a' 1, C 'b' "c", 'd' :+ True, D]
+  mapM_ (putStrLn . describe . from) ts
+  print (map (to . from) ts :: [T Char])
+  putStrLn (describe (from (N 3)))
+  putStrLn (describe (from (P 1 2 3 4 5)))
+  print (from (P 1 2 3 4 5))
+  print (to (from (P 1 2 3 4 5)) :: P)
+--- output
+("T","Main","main",False)L(L(("A",Prefix,False,10)-))
+("T","Main","main",False)L(R(("B",Prefix,False,10)[("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)'a'|("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)1]))
+("T","Main","main",False)R(L(("C",Prefix,True,10)[("x",NoSourceUnpackedness,SourceStrict,DecidedStrict)'b'|("y",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)"c"]))
+("T","Main","main",False)R(R(L((":+",Infix RightAssociative 4,False,4)[("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)'d'|("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)True])))
+("T","Main","main",False)R(R(R(("D",Prefix,False,10)-)))
+[A,B 'a' 1,C {x = 'b', y = "c"},'d' :+ True,D]
+("N","Main","main",True)("N",Prefix,True,10)("unN",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)3
+("P","Main","main",False)("P",Prefix,False,10)[[("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)1|("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)2]|[("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)3|[("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)4|("",NoSourceUnpackedness,NoSourceStrictness,DecidedLazy)5]]]
+M1 {unM1 = M1 {unM1 = (M1 {unM1 = K1 {unK1 = 1}} :*: M1 {unM1 = K1 {unK1 = 2}}) :*: (M1 {unM1 = K1 {unK1 = 3}} :*: (M1 {unM1 = K1 {unK1 = 4}} :*: M1 {unM1 = K1 {unK1 = 5}}))}}
+P 1 2 3 4 5
+
+=== generic default signature
+{-# LANGUAGE DeriveGeneric, DefaultSignatures, FlexibleContexts, TypeOperators #-}
+import GHC.Generics
+class Encode a where
+  encode :: a -> [Int]
+  default encode :: (Generic a, GEncode (Rep a)) => a -> [Int]
+  encode = gencode . from
+class GEncode f where gencode :: f p -> [Int]
+instance GEncode U1 where gencode _ = []
+instance (GEncode f, GEncode g) => GEncode (f :+: g) where
+  gencode (L1 a) = 0 : gencode a
+  gencode (R1 a) = 1 : gencode a
+instance (GEncode f, GEncode g) => GEncode (f :*: g) where gencode (a :*: b) = gencode a ++ gencode b
+instance GEncode f => GEncode (M1 i c f) where gencode (M1 a) = gencode a
+instance Encode c => GEncode (K1 i c) where gencode (K1 c) = encode c
+instance Encode Int where encode n = [n]
+data Tree a = Leaf | Node (Tree a) a (Tree a) deriving Generic
+instance Encode a => Encode (Tree a)
+instance Encode a => Encode (Maybe a)
+instance (Encode a, Encode b) => Encode (a, b)
+instance Encode a => Encode [a]
+main = do
+  print (encode (Node Leaf (5 :: Int) (Node Leaf 6 Leaf)))
+  print (encode [(Just (1 :: Int), 2 :: Int), (Nothing, 3)] :: [Int])
+--- output
+[1,0,5,1,0,6,0]
+[1,1,1,2,1,0,3,0]
+
+=== generic library
+{-# LANGUAGE DataKinds #-}
+import GHC.Generics
+import Data.Monoid
+data Rec = Rec { total :: Sum Int, names :: [String] } deriving (Show, Generic)
+instance Semigroup Rec where a <> b = case Generically a <> Generically b of Generically r -> r
+instance Monoid Rec where mempty = case mempty of Generically r -> r
+main = do
+  print (mconcat [Rec 1 ["a"], Rec 2 ["b"]])
+  print (from [1, 2], from (Just 'a'), from ())
+  print (from (1, 'a', "b"), from (Left 1 :: Either Int Bool), from LT)
+  print (U1 == (U1 :: U1 Int), Par1 3 < Par1 4, L1 (Par1 1) == (R1 (Par1 1) :: (Par1 :+: Par1) Int))
+  print (fmap (+ 1) (Comp1 [Just 1] :*: Rec1 [2]), sum (Comp1 [Just 1] :*: Rec1 [2]))
+  print (read "M1 {unM1 = K1 {unK1 = 3}}" :: M1 S ('MetaSel 'Nothing 'NoSourceUnpackedness 'NoSourceStrictness 'DecidedLazy) (K1 R Int) ())
+  print [minBound .. maxBound :: Associativity]
+--- output
+Rec {total = Sum {getSum = 3}, names = ["a","b"]}
+(M1 {unM1 = R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}} :*: M1 {unM1 = K1 {unK1 = [2]}}})},M1 {unM1 = R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 'a'}}})},M1 {unM1 = M1 {unM1 = U1}})
+(M1 {unM1 = M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}} :*: (M1 {unM1 = K1 {unK1 = 'a'}} :*: M1 {unM1 = K1 {unK1 = "b"}})}},M1 {unM1 = L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}})},M1 {unM1 = L1 (M1 {unM1 = U1})})
+(True,True,False)
+(Comp1 {unComp1 = [Just 2]} :*: Rec1 {unRec1 = [3]},3)
+M1 {unM1 = K1 {unK1 = 3}}
+[LeftAssociative,RightAssociative,NotAssociative]
+
+=== generic names of the library
+import GHC.Generics
+d x = let r = from x in print (datatypeName r, moduleName r, isNewtype r)
+main = d (Just 1) >> d (Left 1 :: Either Int Int) >> d True >> d LT >> d [1] >> d () >> d (1,2) >> d (1,2,3,4,5,6,7)
+--- output
+("Maybe","GHC.Internal.Maybe",False)
+("Either","GHC.Internal.Data.Either",False)
+("Bool","GHC.Types",False)
+("Ordering","GHC.Types",False)
+("List","GHC.Types",False)
+("Unit","GHC.Tuple",False)
+("Tuple2","GHC.Tuple",False)
+("Tuple7","GHC.Tuple",False)
+
+=== generic standalone
+import GHC.Generics
+data T a b = T a (Maybe b) | U
+deriving instance Generic (T x y)
+deriving instance Show (T Int Bool)
+data Q a = Q a
+deriving instance Generic (Q Int)
+main = print (from (T 1 (Just True) :: T Int Bool)) >> print (to (from (U :: T Int Bool)) :: T Int Bool) >> print (from (Q (1 :: Int)))
+--- output
+M1 {unM1 = L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}} :*: M1 {unM1 = K1 {unK1 = Just True}}})}
+U
+M1 {unM1 = M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}}}
+
+=== generic strict data
+{-# LANGUAGE StrictData #-}
+import GHC.Generics
+data T = T Int ~Int !Int deriving Generic
+class F f where f :: f p -> [DecidedStrictness]
+instance (F f, F g) => F (f :*: g) where f (a :*: b) = f a ++ f b
+instance F f => F (D1 c f) where f (M1 a) = f a
+instance F f => F (C1 c f) where f (M1 a) = f a
+instance Selector c => F (S1 c f) where f m = [selDecidedStrictness m]
+main = print (f (from (T 1 2 3)))
+--- output
+[DecidedStrict,DecidedLazy,DecidedStrict]
+
+=== generic existential error
+data T = forall a. T a deriving Generic
+main = print 1
+--- error
+cannot derive an instance for 'T': the constructor 'T' has type variables or a context of its own
+
+=== generic sizes
+{-# LANGUAGE FlexibleContexts, UndecidableInstances #-}
+import GHC.Generics
+data C0 deriving (Generic, Show)
+data C1 = K1_0 deriving (Generic, Show, Eq)
+data C2 = K2_0 | K2_1 Int deriving (Generic, Show, Eq)
+data C3 = K3_0 | K3_1 Int | K3_2 deriving (Generic, Show, Eq)
+data C4 = K4_0 | K4_1 Int | K4_2 | K4_3 Int deriving (Generic, Show, Eq)
+data C5 = K5_0 | K5_1 Int | K5_2 | K5_3 Int | K5_4 deriving (Generic, Show, Eq)
+data C6 = K6_0 | K6_1 Int | K6_2 | K6_3 Int | K6_4 | K6_5 Int deriving (Generic, Show, Eq)
+data C7 = K7_0 | K7_1 Int | K7_2 | K7_3 Int | K7_4 | K7_5 Int | K7_6 deriving (Generic, Show, Eq)
+data C8 = K8_0 | K8_1 Int | K8_2 | K8_3 Int | K8_4 | K8_5 Int | K8_6 | K8_7 Int deriving (Generic, Show, Eq)
+data C9 = K9_0 | K9_1 Int | K9_2 | K9_3 Int | K9_4 | K9_5 Int | K9_6 | K9_7 Int | K9_8 deriving (Generic, Show, Eq)
+data F0 = F0 deriving (Generic, Show, Eq)
+data F1 = F1 Int deriving (Generic, Show, Eq)
+data F2 = F2 Int Int deriving (Generic, Show, Eq)
+data F3 = F3 Int Int Int deriving (Generic, Show, Eq)
+data F4 = F4 Int Int Int Int deriving (Generic, Show, Eq)
+data F5 = F5 Int Int Int Int Int deriving (Generic, Show, Eq)
+data F6 = F6 Int Int Int Int Int Int deriving (Generic, Show, Eq)
+data F7 = F7 Int Int Int Int Int Int Int deriving (Generic, Show, Eq)
+data F8 = F8 Int Int Int Int Int Int Int Int deriving (Generic, Show, Eq)
+data F9 = F9 Int Int Int Int Int Int Int Int Int deriving (Generic, Show, Eq)
+check :: forall a. (Generic a, Eq a, Show (Rep a ())) => a -> IO ()
+check a = print (to (from a) == a) >> print (from a :: Rep a ())
+main = do
+  check K1_0
+  check K2_0 >> check (K2_1 1)
+  check K3_0 >> check (K3_1 1) >> check K3_2
+  check K4_0 >> check (K4_1 1) >> check K4_2 >> check (K4_3 3)
+  check K5_0 >> check (K5_1 1) >> check K5_2 >> check (K5_3 3) >> check K5_4
+  check K6_0 >> check (K6_1 1) >> check K6_2 >> check (K6_3 3) >> check K6_4 >> check (K6_5 5)
+  check K7_0 >> check (K7_1 1) >> check K7_2 >> check (K7_3 3) >> check K7_4 >> check (K7_5 5) >> check K7_6
+  check K8_0 >> check (K8_1 1) >> check K8_2 >> check (K8_3 3) >> check K8_4 >> check (K8_5 5) >> check K8_6 >> check (K8_7 7)
+  check K9_0 >> check (K9_1 1) >> check K9_2 >> check (K9_3 3) >> check K9_4 >> check (K9_5 5) >> check K9_6 >> check (K9_7 7) >> check K9_8
+  check (F0)
+  check (F1 0)
+  check (F2 0 1)
+  check (F3 0 1 2)
+  check (F4 0 1 2 3)
+  check (F5 0 1 2 3 4)
+  check (F6 0 1 2 3 4 5)
+  check (F7 0 1 2 3 4 5 6)
+  check (F8 0 1 2 3 4 5 6 7)
+  check (F9 0 1 2 3 4 5 6 7 8)
+--- output
+True
+M1 {unM1 = M1 {unM1 = U1}}
+True
+M1 {unM1 = L1 (M1 {unM1 = U1})}
+True
+M1 {unM1 = R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}})}
+True
+M1 {unM1 = L1 (M1 {unM1 = U1})}
+True
+M1 {unM1 = R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}}))}
+True
+M1 {unM1 = R1 (R1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = L1 (L1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = L1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}}))}
+True
+M1 {unM1 = R1 (L1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = R1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 3}}}))}
+True
+M1 {unM1 = L1 (L1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = L1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}}))}
+True
+M1 {unM1 = R1 (L1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = R1 (R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 3}}})))}
+True
+M1 {unM1 = R1 (R1 (R1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = L1 (L1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = L1 (R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}})))}
+True
+M1 {unM1 = L1 (R1 (R1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 3}}}))}
+True
+M1 {unM1 = R1 (R1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (R1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 5}}})))}
+True
+M1 {unM1 = L1 (L1 (M1 {unM1 = U1}))}
+True
+M1 {unM1 = L1 (R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}})))}
+True
+M1 {unM1 = L1 (R1 (R1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (L1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 3}}})))}
+True
+M1 {unM1 = R1 (L1 (R1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 5}}})))}
+True
+M1 {unM1 = R1 (R1 (R1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = L1 (L1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = L1 (L1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}})))}
+True
+M1 {unM1 = L1 (R1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = L1 (R1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 3}}})))}
+True
+M1 {unM1 = R1 (L1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (L1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 5}}})))}
+True
+M1 {unM1 = R1 (R1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (R1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 7}}})))}
+True
+M1 {unM1 = L1 (L1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = L1 (L1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}}})))}
+True
+M1 {unM1 = L1 (R1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = L1 (R1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 3}}})))}
+True
+M1 {unM1 = R1 (L1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (L1 (R1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 5}}})))}
+True
+M1 {unM1 = R1 (R1 (L1 (M1 {unM1 = U1})))}
+True
+M1 {unM1 = R1 (R1 (R1 (L1 (M1 {unM1 = M1 {unM1 = K1 {unK1 = 7}}}))))}
+True
+M1 {unM1 = R1 (R1 (R1 (R1 (M1 {unM1 = U1}))))}
+True
+M1 {unM1 = M1 {unM1 = U1}}
+True
+M1 {unM1 = M1 {unM1 = M1 {unM1 = K1 {unK1 = 0}}}}
+True
+M1 {unM1 = M1 {unM1 = M1 {unM1 = K1 {unK1 = 0}} :*: M1 {unM1 = K1 {unK1 = 1}}}}
+True
+M1 {unM1 = M1 {unM1 = M1 {unM1 = K1 {unK1 = 0}} :*: (M1 {unM1 = K1 {unK1 = 1}} :*: M1 {unM1 = K1 {unK1 = 2}})}}
+True
+M1 {unM1 = M1 {unM1 = (M1 {unM1 = K1 {unK1 = 0}} :*: M1 {unM1 = K1 {unK1 = 1}}) :*: (M1 {unM1 = K1 {unK1 = 2}} :*: M1 {unM1 = K1 {unK1 = 3}})}}
+True
+M1 {unM1 = M1 {unM1 = (M1 {unM1 = K1 {unK1 = 0}} :*: M1 {unM1 = K1 {unK1 = 1}}) :*: (M1 {unM1 = K1 {unK1 = 2}} :*: (M1 {unM1 = K1 {unK1 = 3}} :*: M1 {unM1 = K1 {unK1 = 4}}))}}
+True
+M1 {unM1 = M1 {unM1 = (M1 {unM1 = K1 {unK1 = 0}} :*: (M1 {unM1 = K1 {unK1 = 1}} :*: M1 {unM1 = K1 {unK1 = 2}})) :*: (M1 {unM1 = K1 {unK1 = 3}} :*: (M1 {unM1 = K1 {unK1 = 4}} :*: M1 {unM1 = K1 {unK1 = 5}}))}}
+True
+M1 {unM1 = M1 {unM1 = (M1 {unM1 = K1 {unK1 = 0}} :*: (M1 {unM1 = K1 {unK1 = 1}} :*: M1 {unM1 = K1 {unK1 = 2}})) :*: ((M1 {unM1 = K1 {unK1 = 3}} :*: M1 {unM1 = K1 {unK1 = 4}}) :*: (M1 {unM1 = K1 {unK1 = 5}} :*: M1 {unM1 = K1 {unK1 = 6}}))}}
+True
+M1 {unM1 = M1 {unM1 = ((M1 {unM1 = K1 {unK1 = 0}} :*: M1 {unM1 = K1 {unK1 = 1}}) :*: (M1 {unM1 = K1 {unK1 = 2}} :*: M1 {unM1 = K1 {unK1 = 3}})) :*: ((M1 {unM1 = K1 {unK1 = 4}} :*: M1 {unM1 = K1 {unK1 = 5}}) :*: (M1 {unM1 = K1 {unK1 = 6}} :*: M1 {unM1 = K1 {unK1 = 7}}))}}
+True
+M1 {unM1 = M1 {unM1 = ((M1 {unM1 = K1 {unK1 = 0}} :*: M1 {unM1 = K1 {unK1 = 1}}) :*: (M1 {unM1 = K1 {unK1 = 2}} :*: M1 {unM1 = K1 {unK1 = 3}})) :*: ((M1 {unM1 = K1 {unK1 = 4}} :*: M1 {unM1 = K1 {unK1 = 5}}) :*: (M1 {unM1 = K1 {unK1 = 6}} :*: (M1 {unM1 = K1 {unK1 = 7}} :*: M1 {unM1 = K1 {unK1 = 8}})))}}

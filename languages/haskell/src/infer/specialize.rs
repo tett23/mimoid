@@ -103,8 +103,31 @@ impl Program {
     }
 }
 
+impl Program {
+    /// The dictionary that has the methods of `d`, if that is of an instance through a newtype.
+    /// A newtype that only contains itself has none.
+    pub(crate) fn inside_newtypes(&self, d: &Dict) -> Option<Dict> {
+        const MOST: usize = 100;
+        let step = |d: &Dict| match d {
+            Dict::Inst { inst, args } => {
+                let via = self.instances[*inst].via.as_ref()?;
+                Some(self.known_dict(&via.dict, &context_dicts(args)))
+            }
+            _ => None,
+        };
+        let mut last = step(d)?;
+        for _ in 0..MOST {
+            match step(&last) {
+                Some(d) => last = d,
+                None => return Some(last),
+            }
+        }
+        None
+    }
+}
+
 /// The dictionaries `args` by the names of the parameters for the context of an instance.
-fn context_dicts(args: &[Dict]) -> BTreeMap<String, Dict> {
+pub(crate) fn context_dicts(args: &[Dict]) -> BTreeMap<String, Dict> {
     let named = |(i, d): (usize, &Dict)| (format!("_ctx{i}"), d.clone());
     args.iter().enumerate().map(named).collect()
 }

@@ -573,17 +573,25 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
-`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。`Functor`、`Foldable`、`Traversable` も導出できる。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
+`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。`Functor`、`Foldable`、`Traversable`、`Generic` も導出できる。`data` のほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、`newtype` の方法を使わないときは、利用者が宣言した同じ名前のクラスを受けいれない。
 `Read` は、GHC 9.10.3 の導くインスタンスと同じ形で、普通の構築子、レコード、中置の構築子を読む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
-`#` の付く型の引数があるとエラーになる。`deriving newtype Read` は、中の型と同じ形で読む。
+`#` の付く型の引数があるとエラーになる。
 `Functor`、`Foldable`、`Traversable` は、型の最後の型引数についてのインスタンスを導出する（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
 最後の型引数は、フィールドの型そのもの、組の成分、ほかの型の最後の引数、関数の結果に現れてよい。同じモジュールの型の別名は、展開してから調べる。
 取り込んだ別名で引数のあるものに最後の型引数を渡したフィールドは、展開できないので、エラーになる。
 関数の引数と、ほかの型の最後でない引数に現れるフィールドは、エラーになる。`Foldable` と `Traversable` では、最後の型引数が現れる関数の型もエラーになる。
 `Foldable` は `foldr`、`foldMap`、`null` を、フィールドの並びの順に作る。
 インスタンスの文脈は、フィールドの型から求める（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。
-最後の型引数を渡す型の全てに同じクラスの制約を求め、インスタンスで簡単にし、型変数だけの制約（`Functor f`）を文脈に残す。互いに再帰する型では、文脈が変わらなくなるまで繰り返す。
-構築子を含む制約が残ると、`deriving` の所の `no instance` のエラーになる。
+フィールドの型の全てに同じクラスの制約を求め、インスタンスで簡単にし、型変数とその適用だけの制約（`Show a`、`Show (f a)`）を文脈に残す。`Functor`、`Foldable`、`Traversable` では、最後の型引数を渡す型の全てに求める。互いに再帰する型では、文脈が変わらなくなるまで繰り返す。
+フィールドに現れない型引数には、制約を付けない。ほかの制約の上位のクラスの制約は、文脈から省く。
+型の構築子を含む制約（`Show (f Int)`）が残ると、`deriving` の所の `no instance` のエラーになる。
+`deriving instance 文脈 => C T` は、書いた文脈をそのまま使う。`deriving stock instance` と `deriving newtype instance` も読む。型はほかのモジュールのものでもよく、`T Int` のように引数を決めてもよい。構築子が全てスコープに無ければエラーになる。
+`newtype` の `deriving` は、`Read`、`Show`、`Functor`、`Foldable`、`Traversable`、`Generic` のほかのクラスで、中の型のインスタンスのメソッドをそのまま使う。`deriving newtype` と書けば、`Generic` のほかのどのクラスでもそうする。上位のクラスの辞書は、`newtype` のインスタンスから作る。
+多引数のクラスは、`deriving (MonadState s)` のように、最後の引数を除いて書く。`Monad` のように型の構築子を取るクラスでは、フィールドの型の最後の型引数を外す。外せなければエラーになる。
+メソッドの型の中で、クラスの最後の型変数が、型変数を頭に持つ型の適用、型族の適用、役割が `nominal` の引数に現れると、エラーになる（`Traversable` など）。役割は、GHC と同じ規則でフィールドの型から求め、`type role` の宣言に従う。関連型を持つクラスもエラーになる。
+`deriving Generic` は、`GHC.Generics` の `Rep` を、和と積をそれぞれ半分に分け、余りを右に置いて作る。`packageName` は、いつも `main` を返す。`UNPACK` のプラグマは読まないので、`selSourceUnpackedness` はいつも `NoSourceUnpackedness` である。
+`Maybe`、`Either`、`Bool`、`Ordering`、リスト、`()`、7 個までの組は、`Generic` のインスタンスを持つ。
+`deriving Lift`、`deriving Data`、`deriving Generic1` は、名前を挙げたエラーになる。
 GHC は関数の引数の中の関数の引数（`(a -> Int) -> Int`）に現れる型引数を `Functor` で受けいれるが、mimoid はエラーにする。
 関数の引数、構築子とレコードのフィールドの型には、`(forall a. Show a => a -> String)` のような量化した型を書ける（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
 渡す式は、その型で検査する。`forall` の変数を特定の型に決める式と、変数が範囲の外の型に出る式は誤りにする。
@@ -704,8 +712,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | 扱い | 拡張 |
 | --- | --- |
 | 有効か無効かで、同じソースの意味を変える | `AllowAmbiguousTypes`、`CPP`、`MonoLocalBinds`、`MonomorphismRestriction`、`OverloadedLists`、`OverloadedStrings`、`StarIsType`、`StaticPointers`、`Strict`、`StrictData`、`UndecidableInstances` |
-| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`BlockArguments`、`CApiFFI`、`ConstrainedClassMethods`、`CUSKs`、`DataKinds`、`DatatypeContexts`、`DeepSubsumption`、`DefaultSignatures`、`DeriveFoldable`、`DeriveFunctor`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`StandaloneKindSignatures`、`TraditionalRecordSyntax`、`TupleSections`、`TypeApplications`、`TypeFamilies`、`TypeInType`、`TypeOperators`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
-| 宣言は受け付け、使うとエラーにする | `Arrows`、`ConstraintKinds`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveGeneric`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeData`、`TypeFamilyDependencies`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`BinaryLiterals`、`BlockArguments`、`CApiFFI`、`ConstrainedClassMethods`、`ConstraintKinds`、`CUSKs`、`DataKinds`、`DatatypeContexts`、`DeepSubsumption`、`DefaultSignatures`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveTraversable`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExistentialQuantification`、`ExplicitForAll`、`ExplicitNamespaces`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`GeneralizedNewtypeDeriving`、`HexFloatLiterals`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`InterruptibleFFI`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MultiParamTypeClasses`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`NullaryTypeClasses`、`NumericUnderscores`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`PostfixOperators`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`StandaloneDeriving`、`StandaloneKindSignatures`、`TraditionalRecordSyntax`、`TupleSections`、`TypeApplications`、`TypeFamilies`、`TypeInType`、`TypeOperators`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `Arrows`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveLift`、`DerivingVia`、`ExtendedLiterals`、`GADTs`、`GHCForeignImportPrim`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`LiberalTypeSynonyms`、`LinearTypes`、`NPlusKPatterns`、`NamedWildCards`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeData`、`TypeFamilyDependencies`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
 | 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout` |
 
 有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
@@ -725,6 +733,8 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 - `StrictData`: `data` の全てのフィールドに `!` があるものとして扱う。`~T` のフィールドは遅延のままにし、`newtype` には効かない。
   `StrictData` が無効なソースの `~T` はエラーにする。
 - `CPP`: `darwin_HOST_OS`、`linux_HOST_OS`、`mingw32_HOST_OS`、`wasi_HOST_OS` と、`aarch64_HOST_ARCH`、`x86_64_HOST_ARCH`、`wasm32_HOST_ARCH` を、出力の対象から決めて定義する。
+  コメントの中の行は、`#` で始まっても指令として読まない。プラグマ（`{-# … #-}`）はコメントではないので、中の指令とマクロを、GHC と同じく処理する（[ADR 0068](adr/0068-haskell-cpp-and-library-syntax.md)）。
+  `#include` で読んだファイルは、C のコメント（`/* … */`）を除いてから処理する。
   対象は `--target`、API では `HaskellCompileOptions` の `target` で渡し、省くとコンパイラを動かす環境とする。
   `Int` などの大きさの定義は、wasm でも 64 ビットの値である。
   `__LINE__` は行の番号に、`__FILE__` は渡されたパスの文字列リテラルに置き換える。
@@ -759,6 +769,7 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
   パターンの型注釈の、範囲に無い型変数は、その注釈より右のパターンと、パターンの変数が見える所の全てで、推論で決まる一つの型を表す（[ADR 0300](adr/0300-bind-type-variables-in-haskell-pattern-annotations.md)）。この拡張の指定に関わらず同じである。
   パターンの束縛 `p = e` の左辺では、範囲に無い型変数は誤りになる。
   クラスの既定のメソッドの本体では、クラスの型変数と、メソッドの型の先頭の `forall` の型変数を使える。
+  インスタンスの頭には `instance forall a. C (T a)` のように `forall` を書ける。頭と文脈の型変数を全て並べなければ、範囲に無いという誤りになる。
   インスタンスのメソッドの本体では、インスタンスの頭の型変数と、インスタンスの中に書いたそのメソッドの型注釈（`InstanceSigs`）の `forall` の型変数を使える。
   クラスに書いたメソッドの型の `forall` の型変数は、GHC と同じく、インスタンスの本体では使えない。
   インスタンスの中の型注釈が、クラスのメソッドの型より狭いときはエラーにする。
@@ -789,6 +800,7 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
   GHC と違い、`t` に `Typeable` を求めない。
   `GHC.StaticPtr` は `StaticPtr`、`deRefStaticPtr`、`StaticKey`、`staticKey`、`StaticPtrInfo`、`staticPtrInfo`、`IsStatic` を公開する。`unsafeLookupStaticPtr` と `staticPtrKeys` は無い。
   `staticKey` は `static` の位置ごとに違う値で、GHC の値とは違う。
+- 型の別名は、制約（`type S = Show`）と制約の組（`type SE a = (Show a, Eq a)`、入れ子でもよい）を表してよい（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。`(() :: Constraint)` は、制約が無いことを表す。別名は、制約を読むときに展開する。クラスは、`D Show` のように型の引数にも書ける。型変数を頭に持つ制約（`c a =>`）は、エラーになる。
 - 等しさの制約 `t1 ~ t2` は、型注釈、クラスの宣言の上位の制約、インスタンスの文脈に書ける（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。`TypeOperators` や `TypeFamilies` の指定は要らない。
   呼ぶ側では二つの型が等しいことを求め、関数の本体では、型変数か型族の適用を、もう片方の型に置き換えて使う。
   `instance (a ~ Char) => C [a]` は、`C [t]` に当てはめた後に `t` を `Char` と決める。
@@ -828,8 +840,21 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 `ForeignPtr` の `==`、`compare`、`show` は、その番地のものである。
 
 標準のライブラリは、C を使わない形と、C と `Ptr` を共有する形の二つを持つ。
-利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
-`alloca`、`malloc`、`FunPtr` など、`Foreign.Ptr`、`Foreign.Storable`、`Foreign.Marshal.Alloc`、`Foreign.Marshal.Utils` の一部の名前は、このときだけ使える。
+利用者のソースに `foreign` の宣言が一つでもあるか、利用者のソースが `Foreign`、`Foreign.C.*`、`Foreign.ForeignPtr`、`Foreign.StablePtr`、`Foreign.Marshal.Array`、`GHC.Foreign` のどれかを取り込むか、次の表の名前を使うと、CPP の `MIMOID_FFI` を定義して後の形を使い、ほかは前の形を使う。
+
+次の名前は、後の形のときだけある。
+モジュールを取り込み、その名前をソースに書くと、後の形になる。
+
+| モジュール | 名前 |
+| --- | --- |
+| `Foreign.Ptr` | `FunPtr`、`nullFunPtr`、`castFunPtr`、`castFunPtrToPtr`、`castPtrToFunPtr`、`IntPtr`、`WordPtr`、`ptrToIntPtr`、`intPtrToPtr`、`ptrToWordPtr`、`wordPtrToPtr`、`alignPtr` |
+| `Foreign.Marshal.Alloc` | `finalizerFree` |
+| `Foreign.Marshal.Utils` | `maybeWith`、`maybePeek` |
+| `Data.ByteString`、`Data.ByteString.Char8`、`Data.ByteString.Short` | `packCString`、`packCStringLen`、`useAsCString`、`useAsCStringLen` |
+| `Data.ByteString.Unsafe` | `unsafePackCString`、`unsafePackMallocCString`、`unsafeUseAsCString` |
+
+`Ptr` の `Eq`、`Ord`、`Show` のインスタンスも、後の形のときだけある。
+インスタンスを使うだけでは、後の形にならない。
 生成する C は、使われる関数の分だけである。
 後の形の `Ptr` は、バイト列の長さが 0 なら C の番地を、それ以外なら管理されたバイト列の中の位置を表す。
 
@@ -1028,9 +1053,10 @@ ASCII の文字は、表を読まずに答える。
 | `Control.Exception`、`System.Exit`、`System.IO.Error`、`Data.Typeable` | 例外の型と、投げる、捕まえる、後始末をする関数を置く（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。中身は `GHC.Internal.Exception` にある。 |
 | `Control.Monad`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `MonadPlus` を持ち、`Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
 | `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `State# s -> (# State# s, a #)` の `newtype` で、`runST` はその動作を値が要る所で実行する。動作の結果は、使うまで求めない（[ADR 0292](adr/0292-return-single-results-unevaluated.md)）。`STRef` は `IORef` の `newtype` である。`stToIO` は、`Control.Monad.ST` と `GHC.IO` が公開する。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
-| `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 のソースから `scripts/import-containers.sh` で作る。公開の名前は containers と同じで、`Data.Map.Merge.Strict`、`Data.Map.Merge.Lazy`、`Data.Map.Internal`、`Data.Set.Internal` なども使える。重みで釣り合いを取る木（delta = 3、ratio = 2）である。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`Data`、`Lift` のインスタンスは無い。`RULES` は効かない（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
-| `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | 同じスクリプトで作る。鍵のビットで分ける木で、公開の名前は containers と同じである。`Data.IntMap.Merge.Strict` と `Data.IntMap.Merge.Lazy` もある。`Data.IntSet` は 64 ビットの組ごとに要素を持つ。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Data.Sequence`、`Data.Tree`、`Data.Graph` | 同じスクリプトで作る。公開の名前は containers と同じである。`Data.Sequence` のパターンシノニム `Empty`、`:<\|`、`:\|>` と、`Data.Graph` の `CyclicSCC` も使える。`Generic`、`Data`、`Lift` のインスタンスは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Control.Applicative.Backwards`、`Control.Applicative.Lift`、`Control.Monad.Signatures`、`Control.Monad.Trans.*`、`Data.Functor.Constant`、`Data.Functor.Reverse` | transformers 0.6.1.1 の 24 のモジュールを、同じ名前で、そのソースから作る。扱いは、この表の後に書く（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。 |
 | `Data.Functor.Contravariant` | base 4.20 と同じ公開の名前を持つ（[ADR 0201](adr/0201-add-haskell-monad-transformers.md)）。`Alt`、`Sum`、`Product`、`Compose`、`GHC.Generics` の型と、`Category` のインスタンスは無い。 |
 | `Data.Binary`、`Data.Binary.Get`、`Data.Binary.Put`、`Data.Binary.Builder` | binary 0.8.9.3 のソースから作り、書くバイト列は GHC と同じである（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。扱いは、この表の後に書く。 |
@@ -1066,6 +1092,8 @@ ASCII の文字は、表を読まずに答える。
 | `Data.List.NonEmpty`、`Data.Foldable1`、`Data.Bifoldable1` | base 4.20.2.0 の公開の名前を全て持つ（[ADR 0200](adr/0200-add-nonempty-and-foldable1.md)）。`NonEmpty` は `Prelude` のソースにあるが、`Data.List.NonEmpty` を import したときだけ見え、emet には `Prelude` の型として見せない。`Foldable1` のインスタンスは、`Generic` の表現の型を除き、base と同じ型にある。`NonEmpty` を返す `initsNE` と `tailsNE` は、`Data.Text`、`Data.Text.Lazy`、`Data.ByteString`、`Data.ByteString.Lazy` と、後の二つの `Char8` のモジュールにある。`Data.Graph` の `SCC` は、`NonEmpty` の代わりにリストを持つ。 |
 | `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`groupBy`、`inits`、`tails`、`subsequences`、`permutations`、`zipWith3` は、結果を要る分だけ作る。`iterate'` と `scanl'` は、値を求めてからリストに入れる。`Data.Bits` の演算は型クラス `Bits` と `FiniteBits` のメソッドで、`Bits` のインスタンスは `Int`、`Integer`、`Natural` と 9 個の固定幅の型に、`FiniteBits` のインスタンスは `Int` と 9 個の固定幅の型にある。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `Text.Printf` | base 4.20.2.0 のソースから `scripts/import-base.sh` で作り、公開の名前とインスタンスを全て持つ（[ADR 0203](adr/0203-add-haskell-text-printf.md)）。書式の誤りは、base と同じ文面の `ErrorCall` を投げる。正格と遅延の `Text` の `PrintfArg` のインスタンスは、text と違い、`Data.Text` ではなくこのモジュールにある。`Text.Printf` を import しないプログラムは、このモジュールを読み込まない。 |
+| `GHC.Err`、`GHC.Num` | happy の生成物が取り込む名前だけを持つ。`GHC.Err` は `error`、`errorWithoutStackTrace`、`undefined`、`GHC.Num` は `Num(..)`、`subtract`、`quotRemInteger`、`Integer`、`Natural` である（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。 |
+| `GHC.Generics` | `Generic` と、`Rep` を作る型、`Generically` を持つ。`Generic1` の仲間と、箱に入れない値の `URec` の仲間は無い（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。 |
 | `System.FilePath`、`System.FilePath.Posix`、`System.FilePath.Windows` | filepath 1.5.4.0 のソースから `scripts/import-filepath.sh` で作り、公開の関数は GHC と同じ値を返す。`System.FilePath` は、どの対象でも POSIX の規則の `System.FilePath.Posix` を再公開する。`getSearchPath` は、環境変数 `PATH` を分ける（[ADR 0212](adr/0212-complete-haskell-directory-and-filepath.md)）。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型である。`unsafeCoerce` と、`GHC.Exts` の演算の一覧は、この表の後に書く。 |
 
@@ -1143,7 +1171,7 @@ ASCII の文字は、表を読まずに答える。
 
 `Control.DeepSeq.Internal` は、クラスと、関数と、`Prelude` の型のインスタンスを持ち、`Prelude` だけを読み込む。
 `Control.DeepSeq` は、`Control.DeepSeq.Internal` を再公開し、`Data.Int`、`Data.Word`、`Data.Array`、`Data.IORef` などの型のインスタンスを足す。
-`Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Graph` と、正格と遅延の `Text` と `ByteString`、`Vector` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
+`Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Tree`、`Data.Graph` と、正格と遅延の `Text` と `ByteString`、`Vector` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
 `Foreign.C.Types` の数の型のインスタンスは `Control.DeepSeq.CTypes` に、`Fixed` のインスタンスは `Control.DeepSeq.Fixed` にある。
 これらのモジュールは、型のモジュールと `Control.DeepSeq.Internal` の両方を読み込むプログラムだけが、import が無くても読み込む。
 基本ライブラリのモジュールの import が、クラスと型の両方に届くときは、そのインスタンスのモジュールを、使うモジュールより先に処理する。
@@ -1155,7 +1183,6 @@ ASCII の文字は、表を読まずに答える。
 - `NFData1` と `NFData2` は、上位のクラスを持たない。`NFData1 f` の制約だけから、`NFData (f a)` は導けない。
 - `Generic` を使う既定の定義が無い。`rnf` を定義しない `NFData` のインスタンスは、コンパイルのエラーになる。
 - 標準のライブラリに無い型（`Ratio`、`NonEmpty`、`MVar` など）のインスタンスは無い。`Array` のインスタンスは、添字が `Int` のものだけである。`FunPtr` のインスタンスは、`FunPtr` の型と同じく、C の関数を使うプログラムだけにある。
-- `Data.Sequence` の `rnf` は、要素を左から順に求める。containers の `Seq` は、両端の要素を中央の要素より先に求める。
 
 標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
 名前はコンマで区切って並べられる。
@@ -1218,6 +1245,9 @@ GHC 9.10.3 の base が公開する型のインスタンスの一覧は、`langu
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`State#` を除いた欄が一つで、それが持ち上げられた型か同じ種類の組である非ボックスの組を、セルに入れず、中身を求めずに返すこと（[ADR 0292](adr/0292-return-single-results-unevaluated.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
+パターンシノニムの名前には、`:<|` のような演算子も使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。
+注釈は `pattern (:<|) :: …`、定義は `pattern x :<| xs <- …` か `pattern (:<|) x xs <- …`、逆向きの定義は `where` の中の `x :<| xs = …` と書く。文字の名前も、バッククォートで挟めば中置で定義できる。
+公開と import の一覧には、`pattern (:<|)` か、型に付けて `Seq (.., (:<|))` と書く。優先順位は、`infixr` などの宣言に従う。
 ビューパターンは、リストの要素、レコードのフィールドの `=` の右、非ボックスの組と和の要素、別のビューパターンの `->` の右では、括弧なしでも書ける（[ADR 0288](adr/0288-scope-view-patterns-in-bindings.md)）。
 ラムダの引数、`case` の選択肢、`<-` の左には、括弧が要る。
 ビューパターンの式では、一緒に照合するパターンのうち、左に書いたものが束縛した変数を使える。
@@ -1457,7 +1487,7 @@ C を使う Haskell の実行形式は、C から呼ばれる関数があるの�
 標準のクラスは、GHC 9.10.3 の `GHC.Builtin.Names` の `standardClassKeys` のうち `random` パッケージのものを除いたものである。
 それ以外は `ambiguous type variable: cannot choose an instance for 'Main.C, Num'` のようなエラーになる。
 
-`default` の宣言は一つのモジュールに一つだけ書け、`default ()` は既定の型を無くす。数のクラスのインスタンスが無い型は `the default type 'Bool' is not an instance of 'Num'` のエラーになる。
+`default` の宣言は一つのモジュールに一つだけ書け、`default ()` は既定の型を無くす。導出したインスタンスの本体には、宣言は効かない。数のクラスのインスタンスが無い型は `the default type 'Bool' is not an instance of 'Num'` のエラーになる。
 型注釈とクラスのメソッドの制約に、型から決まらない型変数があれば、`ambiguous type variable: the type of 'f' does not decide the types in 'Show a'` の形のエラーになる。インスタンスの文脈に、頭から決まらない型変数があるときも同じである。`AllowAmbiguousTypes` で外せる。
 
 制約、上位のクラス、インスタンスの頭、`deriving` に書いた名前は、型と同じスコープから引く。修飾した名前（`instance M.Pretty Char`）も書ける。
@@ -1762,6 +1792,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `"…"#` は、文字を 1 バイトずつ並べる。`'\xFF'` より大きい文字は、誤りにする。
 - `deriving Show` は、`Int#`、`Word#`、`Char#`、`Double#`、`Float#` と書いた引数を、`3#`、`3##`、`'a'#`、`1.0##`、`1.0#` の形で表示する。同じモジュールの型の別名を通した引数も、同じ形で表示する。取り込んだ別名を通した引数は、表示できない。
 - `{` で始めたブロックでは、続きの行の字下げを調べない。項目は `;` か `}` で終わり、`;` を書き忘れると構文の誤りになる。中に書いた波括弧の無いブロックは、字下げで区切る（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
+- alex 3.5.4.2 と happy 2.2 が作る Haskell のファイルを、書き換えずに読む。`alex -g` と `happy -agc` の形と、`alex` と `happy -a -g` の形の両方を試験で確かめている（[ADR 0204](adr/0204-compile-alex-and-happy-output.md)）。
 
 これらの構文は次のように下ろす。
 
@@ -3062,10 +3093,16 @@ F# の `string`、`%O`、`%A` は、値の型を使って文字列を作る。�
 | 関数 | 動作 |
 | --- | --- |
 | `putStr`、`putStrLn`、`print`、`hPutStr`、`hPutStrLn`、`Data.Text.IO` の同じ名前の関数 | 文字列を `Handle` の符号でバイト列にし、`rt_hput_bytes` で書く。2047 文字ごとに区切って書く |
-| `Data.ByteString` の `hPut`、`Data.ByteString.Builder` の `hPutBuilder` | バイト列をそのまま書く |
+| `Data.ByteString` の `hPut`、`hPutStr`、`putStr`、`Data.ByteString.Builder` の `hPutBuilder` | バイト列をそのまま書く |
+| `Data.ByteString.Char8` と `Data.ByteString.Lazy.Char8` の `hPutStrLn`、`putStrLn` | バイト列と改行を書く。正格のバイト列が 1024 バイトより短ければ、改行と一緒に一度で書く |
+| `Data.ByteString.Lazy` の `readFile`、`hGetContents`、`getContents`、`interact` | 塊が要るときに、32,752 バイトまで読む。入力の終わりで `Handle` を閉じる |
 | `openFile`、`withFile`、`openBinaryFile`、`withBinaryFile`、`hClose` | モードは `ReadMode`、`WriteMode`、`AppendMode`、`ReadWriteMode`。同じファイルを書く `Handle` は一つだけ開ける。装置と i ノードの番号で調べ、`WriteMode` でファイルを空にするのは、その後にする。`hClose` は何度呼んでもよい |
-| `Data.ByteString` の `hGetContents` と `getContents`、`Data.Text.IO` の `hGetContents`、`hGetContents'` | 終わりまで読んでから返し、`Handle` を閉じる |
+| `Data.ByteString` と `Data.Text.IO` の `hGetContents` と `getContents`、`hGetContents'` | 終わりまで読んでから返し、`Handle` を閉じる |
 | `Data.ByteString` の `hGetSome` | 読めるだけのバイトを返す。入力の終わりでは空になる |
+| `getChar`、`getLine`、`hGetChar`、`hGetLine`、`Data.Text.IO` の `getLine` と `hGetLine` | 1 バイトずつ読み、後のバイトを `Data.ByteString` の読み取りに残す（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。入力の終わりなら `end of file` の例外にする |
+| `getContents`、`interact`、`hGetContents` | 求められたときに、4,096 バイトまでを読む。後でほかの関数がその `Handle` を読むと `illegal operation (handle is semi-closed)` の例外にし、終わりまで読むと閉じる |
+| `readIO`、`readLn` | 値を一つ読む。読めなければ `user error (Prelude.readIO: no parse)` の例外にする。`Read` の値を読むプログラムだけに読み込む |
+| `putChar` | `putStr` を 1 文字で呼ぶ |
 | `hWaitForInput` | 読めるまで待つ。入力の終わりなら `end of file` の例外にする |
 | `readFile`、`Data.Text.IO` の `readFile`、`Data.ByteString` の `readFile` | `Handle` を使わずに、終わりまで読んでから返す。前の二つは `utf8` で文字に変える |
 | `writeFile`、`appendFile`、`Data.Text.IO` の同じ名前の関数、`Data.ByteString` の `writeFile` | `withFile` の上に書く |
@@ -3127,7 +3164,9 @@ GHC と違う所は次のとおりである。
 - `BlockBuffering` でも、書いた直後にファイルに現れる。標準出力が閉じているときは、`putStrLn` を呼んだときに例外になる。
 - `Prelude` の `readFile` は遅延しない。不正なバイトの例外は、呼んだときに起きる。
 - `readFile` の三つの関数は、書くために開いているファイルも読める。
-- `String` を遅延して読む `getContents`、`interact`、`hGetContents` と、`getLine`、`hGetLine`、`isEOF`、`hSeek` などは無い。
+- `isEOF`、`hSeek` などは無い。
+- `hGetChar` と `hGetLine` は、不正なバイトの例外を投げる前に、その文字か行を読み終えている。GHC は読む前の位置に残す。
+- `interact` の出力は、2047 文字ごとに書く。
 
 ### Haskell のディレクトリ
 

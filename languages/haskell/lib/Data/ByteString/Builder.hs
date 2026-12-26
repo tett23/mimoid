@@ -4,6 +4,7 @@ module Data.ByteString.Builder
   ( Builder
   , toLazyByteString
   , hPutBuilder
+  , writeFile
   , byteString
   , lazyByteString
   , shortByteString
@@ -70,6 +71,7 @@ module Data.ByteString.Builder
   , lazyByteStringHex
   ) where
 
+import Prelude hiding (writeFile)
 import qualified Data.ByteString as B
 import Data.ByteString.Builder.Internal
 import qualified Data.ByteString.Lazy as L
@@ -88,6 +90,9 @@ prim'word64ToInt :: Word64 -> Int
 
 hPutBuilder :: Handle -> Builder -> IO ()
 hPutBuilder h b = L.hPut h (toLazyByteString b)
+
+writeFile :: FilePath -> Builder -> IO ()
+writeFile path b = L.writeFile path (toLazyByteString b)
 
 lazyByteString :: L.ByteString -> Builder
 lazyByteString = foldrChunks (\b rest -> byteString b <> rest) mempty
