@@ -5,6 +5,7 @@
 //! inference brings into scope in every module, so that it works whatever the module
 //! imports.
 
+mod data;
 mod functor;
 mod generic;
 pub(crate) mod standalone;
@@ -639,7 +640,7 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
                 "deriving Lift needs TemplateHaskell, which is not supported (ADR 0221)".to_owned(),
             );
         }
-        "Data" | "Generic1" => {
+        "Generic1" => {
             return Err(format!("deriving {class} is not supported (ADR 0221)"));
         }
         _ => {}
@@ -657,6 +658,7 @@ fn derive(class: &str, strategy: Option<&str>, t: &Stock<'_>) -> Result<Derived,
         "Ix" => derive_ix(s, is_newtype)?,
         "Functor" | "Foldable" | "Traversable" => functor::derive(class, t.dd, s, t.synonyms)?,
         "Generic" => generic::derive(t)?,
+        "Data" => data::derive(t)?,
         // Every type has the instance (ADR 0190).
         "Typeable" => return Ok(Derived::Nothing),
         other => {

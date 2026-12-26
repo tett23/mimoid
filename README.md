@@ -80,6 +80,8 @@ Haskell type classes are told apart by the module that declares them, so two mod
 
 Haskell character and string literals accept every number from `0` to `0x10FFFF`, including surrogates, as GHC does. A `Text` literal replaces a surrogate with `U+FFFD`, and a primitive string literal (`"…"#`) with a character above `0xFF` fails the build. See [ADR 0213](docs/adr/0213-keep-surrogates-in-haskell-literals.md).
 
+Haskell supports stock `Data` derivation for the constructor shapes used by the initial `Data.Data` implementation. The supported reflection and traversal behavior is documented in the [specification](docs/specifications.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.

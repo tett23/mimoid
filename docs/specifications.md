@@ -573,7 +573,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
-`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。`Functor`、`Foldable`、`Traversable`、`Generic` も導出できる。`data` のほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、`newtype` の方法を使わないときは、利用者が宣言した同じ名前のクラスを受けいれない。
+`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。`Bounded` は、構築子が一つで引数がある型でも導出でき、`minBound` と `maxBound` は、全ての引数がそれぞれ `minBound` と `maxBound` の値である（[ADR 0261](adr/0261-derive-bounded-for-single-constructor-haskell-types.md)）。`Data.Ix` の `Ix` は、どの構築子にも引数が無い型と、構築子が一つだけの型で導出できる（[ADR 0202](adr/0202-add-haskell-data-time-and-data-fixed.md)）。ほかの型ではエラーになる。`Functor`、`Foldable`、`Traversable`、`Generic`、`Data` も導出できる。`data` のほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、`newtype` の方法を使わないときは、利用者が宣言した同じ名前のクラスを受けいれない。
 `Read` は、GHC 9.10.3 の導くインスタンスと同じ形で、普通の構築子、レコード、中置の構築子を読む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)）。
 `#` の付く型の引数があるとエラーになる。
 `Functor`、`Foldable`、`Traversable` は、型の最後の型引数についてのインスタンスを導出する（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
@@ -591,7 +591,9 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 メソッドの型の中で、クラスの最後の型変数が、型変数を頭に持つ型の適用、型族の適用、役割が `nominal` の引数に現れると、エラーになる（`Traversable` など）。役割は、GHC と同じ規則でフィールドの型から求め、`type role` の宣言に従う。関連型を持つクラスもエラーになる。
 `deriving Generic` は、`GHC.Generics` の `Rep` を、和と積をそれぞれ半分に分け、余りを右に置いて作る。`packageName` は、いつも `main` を返す。`UNPACK` のプラグマは読まないので、`selSourceUnpackedness` はいつも `NoSourceUnpackedness` である。
 `Maybe`、`Either`、`Bool`、`Ordering`、リスト、`()`、7 個までの組は、`Generic` のインスタンスを持つ。
-`deriving Lift`、`deriving Data`、`deriving Generic1` は、名前を挙げたエラーになる。
+`deriving Lift` と `deriving Generic1` は、名前を挙げたエラーになる。
+
+`Data.Data` の `Data` は、対応する構築子のある型で stock の添付導出と単独導出を扱う。導出した `gfoldl` と `gunfold` は宣言のフィールド順と構築子番号を使う。`toConstr` と `dataTypeOf` は構築子と型のメタデータを返す。`gmapMp` と `gmapMo` はフィールド順で変換候補を列挙する。標準インスタンスの先行実装は `Int`、`Char`、リストを含む。[ADR 0341](adr/0341-support-the-haskell-extensions-that-golem-packages-need.md)。
 GHC は関数の引数の中の関数の引数（`(a -> Int) -> Int`）に現れる型引数を `Functor` で受けいれるが、mimoid はエラーにする。
 関数の引数、構築子とレコードのフィールドの型には、`(forall a. Show a => a -> String)` のような量化した型を書ける（[ADR 0183](adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md)）。
 渡す式は、その型で検査する。`forall` の変数を特定の型に決める式と、変数が範囲の外の型に出る式は誤りにする。
