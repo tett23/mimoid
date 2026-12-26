@@ -1,6 +1,10 @@
 class Box(v: => Any) { def get: Any = v }
 trait Sh { def m(x: => Any): String }
 class A extends Sh { def m(x: => Any): String = "A" + x }
+class Symbolic {
+  def ??(x: => Any): String = x.toString
+  def =?(x: => Any): String = x.toString
+}
 object Main {
   def show(x: => Any): String = x match
     case i: Int => "int " + i
@@ -25,5 +29,8 @@ object Main {
     println((None: Option[Any]).getOrElse(3)); println((Some(2): Option[Any]).getOrElse("n"))
     println(Some(1).fold("none": Any)(x => x))
     println(show(if k > 0 then 1 else "s"))
+    println(new Symbolic() ?? 1)
+    println(new Symbolic() ?? { if k > 0 then 2 else "s" })
+    println(new Symbolic() =? 1 + 2)
   }
 }

@@ -22,7 +22,7 @@ fn typed(symbol: &str) -> String {
 }
 
 /// The types that a function gets, by the names of the type parameters.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct TypeParams(Vec<String>);
 
 impl TypeParams {
@@ -128,6 +128,26 @@ impl LowerCtx {
         body: FrontendExpr,
     ) -> FrontendFunc {
         self.with_types_at(0, symbol, is_public, types, params, body)
+    }
+
+    /// The static entry of an object method. Its implementation takes the instance first.
+    pub(super) fn forward_object_method(
+        &mut self,
+        symbol: String,
+        implementation: &str,
+        instance: FrontendExpr,
+        types: TypeParams,
+        params: Vec<String>,
+    ) -> FrontendFunc {
+        let mut args = vec![instance];
+        args.extend(types.0.iter().map(var));
+        args.extend(params.iter().map(var));
+        let implementation = if types.count() == 0 {
+            implementation.to_owned()
+        } else {
+            typed(implementation)
+        };
+        self.with_types(symbol, true, types, params, app(implementation, args))
     }
 
     /// The types come after the first `at` parameters.

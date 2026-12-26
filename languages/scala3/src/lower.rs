@@ -3164,25 +3164,21 @@ impl LowerCtx {
                 .is_some_and(|n| node_id_text(n) == "main");
             if has_parents && !is_main {
                 // Emit both `O__m__impl(this_inst, params...)` for vtable dispatch and static `O__m(params...)`.
-                let f_impl = self.lower_object_method_impl(&obj_sym, dd)?;
                 let mname = dd.child_rule("Id").map(node_id_text).unwrap_or_default();
                 let static_sym = qualified_symbol(&self.module_path, &mname);
+                let (f_impl, types) = self.lower_object_method_impl(&obj_sym, &static_sym, dd)?;
                 let impl_sym = f_impl.name.clone();
                 let pnames: Vec<String> = (1..f_impl.params.len())
                     .map(|k| self.fresh.fresh(&format!("_oa{k}")))
                     .collect();
-                let mut call_args = vec![app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new())];
-                call_args.extend(pnames.iter().map(var));
                 self.funcs.push(f_impl);
                 if is_entry {
                     self.add_entry_point(ts, dd, &static_sym, pnames.len(), true)?;
                 }
-                self.funcs.push(simple_fn(
-                    static_sym,
-                    true,
-                    pnames,
-                    app(impl_sym, call_args),
-                ));
+                let instance = app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new());
+                let forwarder =
+                    self.forward_object_method(static_sym, &impl_sym, instance, types, pnames);
+                self.funcs.push(forwarder);
                 continue;
             }
             let f = self.lower_top_def(dd, &BTreeMap::new(), &BTreeSet::new())?;
@@ -4569,8 +4565,9 @@ impl LowerCtx {
     fn lower_object_method_impl(
         &mut self,
         obj_sym: &str,
+        static_sym: &str,
         dd: &CstNode,
-    ) -> Result<FrontendFunc, String> {
+    ) -> Result<(FrontendFunc, types::TypeParams), String> {
         let name = dd
             .child_rule("Id")
             .map(node_id_text)
@@ -4624,6 +4621,8 @@ impl LowerCtx {
         }
         let prev_cls = self.current_class.replace(obj_sym.to_owned());
         let prev_this = self.current_this.replace(this_v);
+        self.type_keys.insert(sym.clone(), static_sym.to_owned());
+        let types = self.bind_types(&sym, &type_params_of(dd), &mut env, &mut scope);
         let body = if let Some(b) = dd.child_rule("Body") {
             self.lower_def_body(b, &env, &scope)?
         } else {
@@ -4633,7 +4632,10 @@ impl LowerCtx {
         self.current_type_params = saved_tps;
         self.current_class = prev_cls;
         self.current_this = prev_this;
-        Ok(simple_fn(sym, true, pnames, body))
+        Ok((
+            self.method_with_types(sym, types.clone(), pnames, body),
+            types,
+        ))
     }
 
     fn lower_object_instance(
@@ -6764,7 +6766,10 @@ impl LowerCtx {
                 ctx.lower_infix_ops(first, rest, next_prec, env, scope)
             };
             lhs = if self.by_name_argument(at) == Some(true) {
-                let arg = self.lower_argument(at, scope, lower_rhs)?;
+                let arg = self.lower_argument(at, scope, |ctx| {
+                    let rhs = lower_rhs(ctx)?;
+                    Ok(ctx.typed_node(at, rhs))
+                })?;
                 self.infix_method(lhs, op, arg, at)?
             } else {
                 let rhs = lower_rhs(self)?;

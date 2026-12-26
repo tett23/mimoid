@@ -20,6 +20,8 @@ class Cache[K, V] {
   def find(k: K): Option[V] = { def go(xs: List[(K, V)]): Option[V] = xs match { case Nil => None; case (a, b) :: t => if a == k then Some(b) else go(t) }; go(m) }
   def dump: String = "" + m
 }
+trait ShowMethod { def show[A](a: A): String }
+object ShowObject extends ShowMethod { def show[A](a: A): String = "" + a }
 object Main {
   def run[A](f: () => A): String = "" + f()
   def main(args: Array[String]): Unit = {
@@ -31,5 +33,7 @@ object Main {
     println(run(() => "r")); println(run(() => 1.5)); println(run(() => List("z")))
     var r: Any = 1; r = "two"; println(r); r = 2.5; println(r)
     val fs: List[Any => String] = List((x: Any) => "f" + x); println(fs.map(f => f("q")))
+    println(ShowObject.show(1)); println(ShowObject.show("s"))
+    val poly: ShowMethod = ShowObject; println(poly.show(List(1, 2)))
   }
 }

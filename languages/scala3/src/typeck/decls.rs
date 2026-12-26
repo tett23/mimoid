@@ -245,7 +245,11 @@ impl Infer {
                 self.declare(owner, name, sig);
             } else {
                 let is_virtual = self.is_virtual(owner);
-                let overridden = is_virtual.then(|| key.clone());
+                let overridden = if is_virtual {
+                    Some(key.clone())
+                } else {
+                    self.object_method_family(&name)
+                };
                 self.def_body(dd, key, is_virtual, overridden);
             }
             return;

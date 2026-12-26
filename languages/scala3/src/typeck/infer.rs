@@ -558,6 +558,25 @@ impl Infer {
         }
     }
 
+    /// The virtual method family of an object method that implements a parent method.
+    pub(super) fn object_method_family(&self, name: &str) -> Option<String> {
+        let Some(Frame::Class(ty)) = self.frames.last() else {
+            return None;
+        };
+        let owner = ty.spine().0.head_con()?;
+        let class = self.decls.classes.get(owner)?;
+        if class.kind != ClassKind::Object || class.parents.is_empty() {
+            return None;
+        }
+        let count = self.own_member(ty, name)?.tparams.len();
+        (count != 0
+            && self.ancestors(ty).iter().any(|parent| {
+                self.own_member(parent, name)
+                    .is_some_and(|sig| sig.tparams.len() == count)
+            }))
+        .then(|| format!("{owner}#{name}"))
+    }
+
     /// A method that a class can override gets all its types, as do those that it overrides.
     fn need_all(&mut self, key: &str) {
         let Some((class, name)) = key.split_once('#') else {
@@ -1907,12 +1926,12 @@ impl Infer {
             } else {
                 Ty::Undetermined
             };
-            rest.push((operator(tail), (operand, i)));
+            rest.push((operator(tail), (operand, i, true)));
         }
         if list.is_none()
             && matches.is_empty()
             && rest.iter().all(|(op, _)| op == "::")
-            && let Some((_, (last, _))) = rest.last()
+            && let Some((_, (last, _, _))) = rest.last()
             && let Some(item) = element_of(last).filter(|_| last.head_con() == Some("List"))
         {
             // The elements before the list need the form of its elements.
@@ -1925,7 +1944,7 @@ impl Infer {
                 return self.infix(node, Some(&Ty::app(con("List"), all)));
             }
         }
-        if let ([tail], [(op, (r, _))]) = (&tails[..], &mut rest[..])
+        if let ([tail], [(op, (r, _, _))]) = (&tails[..], &mut rest[..])
             && matches!(op.as_str(), "==" | "!=")
             && let Some(operand) = tail.child_rule("PrefixExpr")
         {
@@ -1940,28 +1959,31 @@ impl Infer {
         let first_op = assigns.then(|| rest.remove(0));
         let start = first_op
             .as_ref()
-            .map_or_else(|| (value.clone(), 0), |(_, start)| start.clone());
+            .map_or_else(|| (value.clone(), 0, true), |(_, start)| start.clone());
         let mut pos = 0;
         let mut operations = Vec::new();
         // The place of the operators whose argument is given by name.
         let mut named = Vec::new();
-        let (mut result, _) = fold_infix(
+        let (mut result, _, _) = fold_infix(
             start,
             &rest,
             1,
             &mut pos,
             &scala_op_spec,
-            &mut |(l, at), op, (r, i)| {
-                operations.push((op.to_owned(), l.clone(), r.clone()));
+            &mut |(l, at, _), op, (mut r, i, single)| {
                 if self.decls.by_name.contains(op) {
                     let receiver = if op.ends_with(':') { &r } else { &l };
                     let sig = self.member(receiver, op);
                     let known = sig.as_ref().is_some_and(|sig| !self.is_unknown(sig));
-                    if !known || sig.is_some_and(|sig| sig.has_by_name()) {
+                    if !known || sig.as_ref().is_some_and(Sig::has_by_name) {
                         named.push((i, known));
                     }
+                    if let Some(sig) = sig.filter(|_| known && !op.ends_with(':')) {
+                        r = self.adapt_infix_argument(tails[i], &sig, r, single);
+                    }
                 }
-                (self.binary(&l, op, &r), at)
+                operations.push((op.to_owned(), l.clone(), r.clone()));
+                (self.binary(&l, op, &r), at, false)
             },
         );
         for (i, known) in named {
@@ -1987,6 +2009,36 @@ impl Infer {
             result = self.clauses(&cases, &result, want);
         }
         result
+    }
+
+    /// A symbolic by-name operand can contain a group of tighter-binding operators.
+    fn adapt_infix_argument(&mut self, tail: &CstNode, sig: &Sig, ty: Ty, single: bool) -> Ty {
+        let Some(param) = sig.lists.first().and_then(|params| params.first()) else {
+            return ty;
+        };
+        let (want, named) = by_name(param.clone());
+        if !named {
+            return ty;
+        }
+        let unsolved = sig
+            .tparams
+            .iter()
+            .map(|p| (p.clone(), Ty::Undetermined))
+            .collect();
+        let want = want.subst_vars(&unsolved);
+        if single
+            && let Some(operand) = tail
+                .child_rule("PrefixExpr")
+                .or_else(|| tail.child_rule("ColonArgument"))
+        {
+            return self.argument(operand, Some(&want));
+        }
+        if let Some(op) = tail.child_rule("InfixOp") {
+            // The group has no CST node of its own. Apply its adaptation inside the thunk.
+            self.table.forget(place_of(op));
+            return self.adapt(op, ty, Some(&want));
+        }
+        ty
     }
 
     /// The type of the value at `place` for the patterns of `clauses`: a value of a type parameter
