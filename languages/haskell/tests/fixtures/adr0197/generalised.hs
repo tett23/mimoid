@@ -157,6 +157,8 @@ main = do
   print (length (L.scanl bad 0 [1]), length (take 2 (L.iterate (bad 0) 0)))
   forced (length (L.scanl' bad 0 [1]))
   forced (length (take 1 (L.iterate' (bad 0) 0)))
+  print (L.find even tree, F.find (> 3) tree, L.find (> 6) (Pair (6, 7)), find even (Just 1))
+  print (L.find (> "a") m, find (> 100000) [1 ..], find (const True) (1 : error "rest"))
   where
     bad :: Int -> Int -> Int
     bad _ _ = error "forced"

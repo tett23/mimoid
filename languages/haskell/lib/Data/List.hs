@@ -204,9 +204,12 @@ groupBy :: (a -> a -> Bool) -> [a] -> [[a]]
 groupBy _ [] = []
 groupBy eq (x:xs) = let (ys, zs) = span (eq x) xs in (x : ys) : groupBy eq zs
 
-find :: (a -> Bool) -> [a] -> Maybe a
-find _ [] = Nothing
-find p (x:xs) = if p x then Just x else find p xs
+find :: Foldable t => (a -> Bool) -> t a -> Maybe a
+find p t = listFind p (toList t)
+
+listFind :: (a -> Bool) -> [a] -> Maybe a
+listFind _ [] = Nothing
+listFind p (x:xs) = if p x then Just x else listFind p xs
 
 elemIndex :: Eq a => a -> [a] -> Maybe Int
 elemIndex x = go 0
