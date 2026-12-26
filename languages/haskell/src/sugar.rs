@@ -19,7 +19,7 @@ pub(crate) const STATIC_BODY: &str = "StaticBody";
 const PAREN: &str = "BracketedExpr";
 
 /// The offsets of new nodes start here: a node is known by its offsets.
-const NEW_OFFSETS: usize = 1 << 40;
+const NEW_OFFSETS: usize = 1 << (usize::BITS - 2);
 
 /// The extensions that rewrite a tree, and the module that the rewritten tree uses.
 const MODULES: [(&str, &str); 2] = [
