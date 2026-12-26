@@ -3342,7 +3342,9 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 
 `run-stage LOCK TARGET APPROVAL WORK EXE [ARG...]` はロックを検査した後に、別途承認したコマンド一つを隔離バックエンドに渡す。現在は空の環境変数集合を要求する。macOS では上流プロセスからの fork と exec、`posix_spawn` を拒否する。信頼ホストから予定した子ステージを実行するときは `run-child-stage LOCK TARGET PARENT_APPROVAL CHILD_APPROVAL WORK ID EXE [ARG...]` を使う。親承認が子承認の ID とダイジェストを固定し、子承認の実行物、作業先、環境、引数が要求と一致したときに起動する。実行ファイルのみを列挙した従来の承認は上流の実行経路で拒否する。[ADR 0370](adr/0370-enforce-child-invocation-approvals.md)。未対応の環境や隔離エラーでは実行が失敗する。`compile-mcor` はソースのみの依存ロックから Mimoid の引数を組み立て、エントリと依存ソースを隔離内のコンパイラに渡す。入力と出力はログに残して比較できる。選定された上流スイートの全件実行は準備済みの依存ロックとランナーを揃えてから行う。
 
-`run-pair` は固定ロックと別々の承認、既存の専用作業ディレクトリを使って両実行形式を順に起動し、標準出力・標準エラー・終了値を記録して、両方が終了コード 0 の場合に ID を照合する。`compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT` は、選択ファイルの各行を独立に確定したテスト ID として読む。双方の記録に同じ ID と `pass`、同じ出力が必要である。個別 ID を取得できないスイートは `compare-suite REFERENCE MIMOID` で、スイート入口、選択条件、実行件数、通過件数、終了値、出力を照合する。確定済みの結果は `summarize` で固定リビジョンに照合し、上流スイートと smoke test の通過件数を別々に集計する。OCaml の期待出力を照合する `compare-ocaml-expect` は、独立に確定した試験とチェックポイントが両ランナーの記録にあることを検査する。[ADR 0367](adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md)。
+`check-guest PLAN APPROVED_SHA` は、承認済みの Linux ゲスト計画、固定物と既存の比較用マニフェストを検証する。静的検査を通過しても、信頼済みのゲスト監督プロセスが実行時の隔離と停止を確認できない場合は `isolation-unsupported` を返す。[ADR 0373](adr/0373-broker-upstream-build-tool-processes-in-a-linux-guest.md)。
+
+`run-pair` は固定ロックと別々の承認、既存の専用作業ディレクトリを使って両経路のログを先に確保し、参照側の実行が失敗した場合も Mimoid 側の実行を試す。標準出力・標準エラー・終了値を経路別に記録し、両方が終了コード 0 の場合に ID を照合する。`compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT` は、選択ファイルの各行を独立に確定したテスト ID として読む。双方の記録に同じ ID と `pass`、同じ出力が必要である。個別 ID を取得できないスイートは `compare-suite REFERENCE MIMOID` で、スイート入口、選択条件、実行件数、通過件数、終了値、出力を照合する。確定済みの結果は `summarize` で固定リビジョンに照合し、上流スイートと smoke test の通過件数を別々に集計する。OCaml の期待出力を照合する `compare-ocaml-expect` は、独立に確定した試験とチェックポイントが両ランナーの記録にあることを検査する。[ADR 0367](adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md)。
 
 ## 形式検証（Lean 4 と TLA+）
 

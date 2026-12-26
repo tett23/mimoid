@@ -4,6 +4,7 @@ mod closure;
 mod discovery;
 mod evidence;
 mod graph;
+mod guest;
 mod inventory;
 mod isolation;
 mod ocaml_expect;
@@ -188,39 +189,89 @@ fn run_pair(
             "pair requires separate, existing reference and mimoid work directories".into(),
         );
     }
-    let readable = plan.fixtures;
-    let read = |label: &str, approval: &Path, work: &Path| -> Result<PathBuf, String> {
-        let stdout = run_root.join(format!("{label}.stdout"));
-        let stderr = run_root.join(format!("{label}.stderr"));
-        let status = run_root.join(format!("{label}.status"));
-        let record = |path: &Path, data: &[u8]| -> Result<(), String> {
-            use std::fs::OpenOptions;
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(path)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            file.write_all(data).map_err(|error| error.to_string())
-        };
-        match isolation::run_approved(approval, work, &readable, Duration::from_secs(120)) {
-            Ok(output) => {
-                record(&stdout, &output.stdout)?;
-                record(&stderr, &output.stderr)?;
-                record(&status, format!("{}\n", output.status).as_bytes())?;
-                if !output.status.success() {
-                    return Err(format!("{label} execution failed: {}", output.status));
+    let expected = fs::read_to_string(selection)
+        .map_err(|error| format!("{}: {error}", selection.display()))?;
+    if !expected.lines().any(|line| !line.is_empty()) {
+        return Err("no tests selected".into());
+    }
+    let mut files = Vec::new();
+    let reserve = |path: &Path| {
+        fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    for label in ["reference", "mimoid"] {
+        for suffix in ["stdout", "stderr", "status"] {
+            let path = run_root.join(format!("{label}.{suffix}"));
+            match reserve(&path) {
+                Ok(file) => files.push((path, file)),
+                Err(error) => {
+                    for (path, file) in files {
+                        drop(file);
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error);
                 }
-                Ok(stdout)
-            }
-            Err(error) => {
-                record(&status, format!("unavailable: {error}\n").as_bytes())?;
-                Err(format!("{label}: {error}"))
             }
         }
+    }
+    let readable = plan.fixtures;
+    let mut logs = files.chunks_exact_mut(3);
+    let reference = run_pair_side(
+        "reference",
+        reference_approval,
+        &reference_work,
+        &readable,
+        logs.next().expect("reference log files were reserved"),
+    );
+    let candidate = run_pair_side(
+        "mimoid",
+        candidate_approval,
+        &candidate_work,
+        &readable,
+        logs.next().expect("Mimoid log files were reserved"),
+    );
+    match (reference, candidate) {
+        (Ok(reference), Ok(candidate)) => evidence::compare(
+            &expected.lines().collect::<Vec<_>>(),
+            &reference,
+            &candidate,
+        )
+        .map_err(str::to_owned),
+        (Err(reference), Err(candidate)) => Err(format!("{reference}\n{candidate}")),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
+fn run_pair_side(
+    label: &str,
+    approval: &Path,
+    work: &Path,
+    readable: &[PathBuf],
+    logs: &mut [(PathBuf, fs::File)],
+) -> Result<String, String> {
+    let record = |(path, file): &mut (PathBuf, fs::File), data: &[u8]| {
+        file.write_all(data)
+            .map_err(|error| format!("{}: {error}", path.display()))
     };
-    let reference = read("reference", reference_approval, &reference_work)?;
-    let candidate = read("mimoid", candidate_approval, &candidate_work)?;
-    compare_files(selection, &reference, &candidate)
+    match isolation::run_approved(approval, work, readable, Duration::from_secs(120)) {
+        Ok(output) => {
+            record(&mut logs[0], &output.stdout)?;
+            record(&mut logs[1], &output.stderr)?;
+            record(&mut logs[2], format!("{}\n", output.status).as_bytes())?;
+            if !output.status.success() {
+                return Err(format!("{label} execution failed: {}", output.status));
+            }
+            String::from_utf8(output.stdout)
+                .map_err(|_| format!("{label} produced non-UTF-8 test evidence"))
+        }
+        Err(error) => {
+            record(&mut logs[2], format!("unavailable: {error}\n").as_bytes())?;
+            Err(format!("{label}: {error}"))
+        }
+    }
 }
 
 fn inspect_cabal(
@@ -330,7 +381,7 @@ fn admit_splices(
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "usage: run-upstream-tests.sh inventory SOURCE_ROOT | discover SOURCE_ROOT NEW_LOG_DIR | verify-closures REFERENCE_MANIFEST MIMOID_MANIFEST NEW_OUTPUT_DIR | account-closures BUNDLE_ROOT | admit-splices MANIFEST SHA EXPECTED_PLAN ORIGINAL_ROOT EXPANDED_ROOT NEW_DIR | summarize FINALIZED_RESULTS | compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT | compare-suite REFERENCE MIMOID | compare-ocaml-expect SELECTION REFERENCE MIMOID | inspect-build LANGUAGE DEFINITION TARGET | inspect-cabal MANIFEST SUITE GHC_VERSION | plan LOCK TARGET | run-stage LOCK TARGET APPROVAL WORK EXE [ARG...] | run-child-stage LOCK TARGET PARENT_APPROVAL CHILD_APPROVAL WORK ID EXE [ARG...] | run-pair LOCK TARGET SELECTION REF_APPROVAL MIMOID_APPROVAL RUN_DIR | compile-mcor LOCK TARGET APPROVAL WORK COMPILER ENTRY";
+    let usage = "usage: run-upstream-tests.sh inventory SOURCE_ROOT | discover SOURCE_ROOT NEW_LOG_DIR | verify-closures REFERENCE_MANIFEST MIMOID_MANIFEST NEW_OUTPUT_DIR | account-closures BUNDLE_ROOT | check-guest PLAN APPROVED_SHA | admit-splices MANIFEST SHA EXPECTED_PLAN ORIGINAL_ROOT EXPANDED_ROOT NEW_DIR | summarize FINALIZED_RESULTS | compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT | compare-suite REFERENCE MIMOID | compare-ocaml-expect SELECTION REFERENCE MIMOID | inspect-build LANGUAGE DEFINITION TARGET | inspect-cabal MANIFEST SUITE GHC_VERSION | plan LOCK TARGET | run-stage LOCK TARGET APPROVAL WORK EXE [ARG...] | run-child-stage LOCK TARGET PARENT_APPROVAL CHILD_APPROVAL WORK ID EXE [ARG...] | run-pair LOCK TARGET SELECTION REF_APPROVAL MIMOID_APPROVAL RUN_DIR | compile-mcor LOCK TARGET APPROVAL WORK COMPILER ENTRY";
     match args.as_slice() {
         [command, sources] if command == "inventory" => write_inventory(
             Path::new(env!("MIMOID_SOURCE_ROOT")),
@@ -368,6 +419,21 @@ fn run() -> Result<(), String> {
                 Path::new(expanded),
                 Path::new(output),
             )
+        }
+        [command, plan, sha] if command == "check-guest" => {
+            let plan = guest::preflight(
+                Path::new(plan),
+                sha.to_str().ok_or("invalid guest plan SHA-256")?,
+            )?;
+            println!("static-plan-verified\t{}\t{}", plan.arch, plan.sha256);
+            for (role, artifact) in &plan.artifacts {
+                println!(
+                    "artifact\t{role}\t{}\t{}",
+                    artifact.path.display(),
+                    artifact.sha256
+                );
+            }
+            plan.require_launch()
         }
         [command, records] if command == "summarize" => {
             let rows = inventory::read(Path::new(env!("MIMOID_SOURCE_ROOT")))?;
@@ -492,5 +558,68 @@ fn main() {
     if let Err(diagnostic) = run() {
         eprintln!("{diagnostic}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod pair_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    #[ignore = "requires an unconfined macOS host so Seatbelt can start"]
+    fn root_adr0357_i5_records_both_runtime_stages() {
+        let root = std::env::temp_dir().join(format!("mimoid-pair-stages-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let fixture = root.join("fixture.hs");
+        fs::write(&fixture, "main = pure ()\n").unwrap();
+        let digest = graph::sha256(&fixture).unwrap();
+        let lock = root.join("lock.tsv");
+        fs::write(
+            &lock,
+            format!(
+                "version\t1\nroot\ttest\nnode\ttest\thaskell/parsec\t6845fdd1cad92717f6a03cf3975b16c3ec7727cd\ttest\tnative\ninput\ttest\tsource\tfixture.hs\t{digest}\n"
+            ),
+        )
+        .unwrap();
+        for role in ["reference", "mimoid"] {
+            let work = root.join(role);
+            fs::create_dir(&work).unwrap();
+            fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let approve = |role: &str, binary: &str| {
+            let file = root.join(format!("{role}.approval"));
+            let executable = fs::canonicalize(binary).unwrap();
+            let digest = graph::sha256(&executable).unwrap();
+            fs::write(
+                &file,
+                format!("version\t1\nexec\t{}\t{digest}\n", executable.display()),
+            )
+            .unwrap();
+            file
+        };
+        let reference = approve("reference", "/usr/bin/false");
+        let candidate = approve("mimoid", "/usr/bin/true");
+        let selected = root.join("selection");
+        fs::write(&selected, "test-case\n").unwrap();
+        let error = run_pair(&lock, "native", &selected, &reference, &candidate, &root)
+            .expect_err("nonzero reference exit must make the overall run fail");
+        assert!(error.contains("reference execution failed"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("reference.status")).unwrap(),
+            "exit status: 1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("mimoid.status")).unwrap(),
+            "exit status: 0\n"
+        );
+        let error = run_pair(&lock, "native", &selected, &reference, &candidate, &root)
+            .expect_err("an existing trial must not be overwritten");
+        assert!(error.contains("reference.stdout"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("mimoid.status")).unwrap(),
+            "exit status: 0\n"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

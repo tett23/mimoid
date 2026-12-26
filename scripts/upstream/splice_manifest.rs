@@ -245,7 +245,7 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn sha256(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn sha256(bytes: &[u8]) -> Result<String, String> {
     // Hash the exact bytes that will be parsed or returned. Passing a file path
     // to a separate verifier could otherwise hash a different file version.
     #[cfg(target_os = "macos")]
