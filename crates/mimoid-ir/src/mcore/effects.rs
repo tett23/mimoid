@@ -212,7 +212,7 @@ pub(super) fn lower_algebraic_effects(
         .iter()
         .map(|id| info.fn_syms.resolve(SymId(id as u32)).to_owned())
         .collect();
-    bounce_returning_funcs.extend((1..=max_args).map(apply_name));
+    bounce_returning_funcs.extend((0..=max_args).map(apply_name));
     let mut handle_dispatch_funcs = BTreeSet::new();
     let mut func_ops: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (idx, ops) in info.eff_ops.iter().enumerate() {
@@ -5968,7 +5968,8 @@ fn call_bounce_closure(
 /// a continuation, for the numbers of arguments that the calls use.
 fn add_apply_helpers(max_args: usize, lazy: bool, lifted: &mut Vec<CoreFunc>, syms: &mut SymTable) {
     // `call_bounce_closure` made the name if a call needs it.
-    let Some(used) = (1..=max_args)
+    let first = usize::from(syms.get(&apply_name(0)).is_none());
+    let Some(used) = (first..=max_args)
         .rev()
         .find(|&n| syms.get(&apply_name(n)).is_some())
     else {
@@ -5995,7 +5996,7 @@ fn add_apply_helpers(max_args: usize, lazy: bool, lifted: &mut Vec<CoreFunc>, sy
         syms.intern("__eff_g"),
         syms.intern("__eff_missing"),
     );
-    for n in 1..=used {
+    for n in first..=used {
         let names: Vec<String> = (0..n).map(|i| format!("__eff_a{i}")).collect();
         let args: Vec<CoreExpr> = names
             .iter()
@@ -6061,7 +6062,7 @@ fn add_apply_helpers(max_args: usize, lazy: bool, lifted: &mut Vec<CoreFunc>, sy
             .chain(names.iter().cloned())
             .collect();
         lifted.push(func(apply_name(n), params, body));
-        if n < used {
+        if n > 0 && n < used {
             let params = names.into_iter().chain(["__eff_f".to_owned()]).collect();
             let apply = CoreExpr::App {
                 func: syms.intern_owned(apply_name(n)),
