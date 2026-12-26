@@ -408,9 +408,60 @@ Parsec の `issue127` は、承認済みの参照実行形式を隔離内で再�
 
 Koka 3.1.3 の公式 macOS arm64 配布物のダイジェストを照合し、`ctx _` と `ctx Cons(1, _)` の最小例を実行した。前者は `42`、後者は `[1,2]` と `[1,3]` を返し、Mimoid の明示プロファイルでも一致した。固定版 parsing が使う版を確定できていないため、このプロファイルを parsing の判定には割り当てていない。同じ固定版 parsing の既定構文でのビルドは `ast-parser.kk:98:200` の `map` の曖昧さで止まる。 [ADR 0371](../adr/0371-select-koka-context-hole-syntax-by-version.md) · [Koka 3.1.3 の配布物](https://github.com/koka-lang/koka/releases/tag/v3.1.3)。
 
-固定版 Dream `e7015527` では、`--dune-module-map` に `dream-pure` の所有元と公開パスを指定し、同じ固定版のソースを使ってコンパイルを試した。`Dream_pure.Formats`、`Dream_pure.Message`、`Dream_pure.Stream` の参照を越え、`site_prefix.ml:35` の `Router.path` で止まった。同じ固定版の `router.ml` と所有元内の別名を加えると、`router.ml:55` の `Lwt.map` で止まった。外部依存の Lwt を閉包に入れていないためである。この試行はライブラリのコンパイル診断として記録し、上流テストの実行件数には含めていない。 [ADR 0372](../adr/0372-resolve-ocaml-dune-wrapped-library-modules.md)。
+固定版 Dream `e7015527` では、`--dune-module-map` に `dream-pure` の所有元と公開パスを指定し、同じ固定版のソースを使ってコンパイルを試した。`Dream_pure.Formats`、`Dream_pure.Message`、`Dream_pure.Stream` の参照を越え、`site_prefix.ml:35` の `Router.path` で止まった。同じ固定版の `router.ml` と所有元内の別名を加えると、`site_prefix.ml:55` の `Lwt.map` で止まった。外部依存の Lwt を閉包に入れていないためである。この試行はライブラリのコンパイル診断として記録し、上流テストの実行件数には含めていない。 [ADR 0372](../adr/0372-resolve-ocaml-dune-wrapped-library-modules.md)。
 
 ネストした OCaml の `.mli` にあるラベルを解決する回帰例は、ネイティブと Wasm の両方で通過した。PPX の展開済みソースだけを与えた試行は、引き続き `Ppx_expect_runtime.Current_file.set` のラベルで止まった。Dune のモジュール対応を自動生成し、固定したランタイム依存を一緒に渡す工程が残っている。 [ADR 0314](../adr/0314-match-ocaml-arguments-by-label.md) · [ADR 0367](../adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md) · [ADR 0369](../adr/0369-bridge-ocaml-expect-test-output-capture.md)。
+
+## Parsec、Dream、Linux ゲストの残件と依存順
+
+確認した三つの停止箇所には、既存の決定か提案に実装の境界がある。Parsec の導出、Dream の依存固定、Linux ゲストの準備は独立に着手できる。ゲストの実機検証は、子プロセスを使う上流ツールを隔離内で評価する経路の前提になる。
+
+### Parsec の `deriving Data`
+
+固定版 Parsec `6845fdd1` の `SourcePos` は `String`、`Int`、`Int` を持ち、`Data` と `Typeable` を導出する。GHC 9.14.1 で固定ソースの `Data` インスタンスを確認すると、構築子名は `SourcePos`、番号は `1`、型名は `Text.Parsec.Pos.SourcePos`、欄の順は `[Char], Int, Int` だった。Mimoid 側の停止は、`Text/Parsec/Pos.hs:44` の `deriving Data` である。 [固定版 Pos.hs](https://github.com/haskell/parsec/blob/6845fdd1cad92717f6a03cf3975b16c3ec7727cd/src/Text/Parsec/Pos.hs#L28-L44)。
+
+既存草案 `.wip/0341-support-the-haskell-extensions-that-golem-packages-need.md` の採択後に、第 3 節の `Data.Data`、`[Char]` と `Int` のインスタンス、`gfoldl`、`gunfold`、`toConstr`、`dataTypeOf` の導出を先に実装する。[ADR 0361](../adr/0361-derive-typeable-for-constrained-haskell-constructors.md) A2 で固定版 `SourcePos` の巡回と構築子メタデータを照合し、同じソースの `issue127` を再実行する。この経路を対象にした調査では、既存草案 0339 と 0340 を先行させる依存は確認されなかった。ほかの三つの Parsec スイートが要求する `tasty` と `tasty-hunit` の固定は、依存解決として並行に進められる。
+
+### Dream の Lwt 依存
+
+固定版 Dream `e7015527` では、`src/server/site_prefix.ml:55` が `Lwt.map` を呼び出す。Dream のサーバー用 Dune 定義と opam の依存宣言には `lwt` があり、対象入口に使う版の指定は確認できなかった。別コンポーネントの Web ドキュメント用ロックにある版は、サーバー用の固定版を示す根拠から外した。 [呼び出し](https://github.com/camlworks/dream/blob/e701552727dfb7952cbfffae891ea1ad94706afc/src/server/site_prefix.ml#L53-L57) · [依存宣言](https://github.com/camlworks/dream/blob/e701552727dfb7952cbfffae891ea1ad94706afc/src/server/dune#L4-L16)。
+
+ローカルにある選定版 Lwt `a4b7439e`（6.1.3）は比較用候補として使った。この版の `Lwt.map` は OCaml ソースで実装されている。Lwt コアを単独で追加する対照では、入力を補うたびに `Lwt_sequence`、`Lwt_dls`、`Lwt_storage.empty` が未解決になった。コアの Dune 定義には非公開の `lwt_storage`、条件付き前処理、`lwt_rte.ml` の選択がある。候補の `lwt.ml` と `lwt.mli` を Dream のマップに加えた別の試行は、`formats.ml:20` の `Base64.encode_string` のラベルを解決できず止まった。いずれも不完全な閉包でのコンパイル診断である。 [Lwt コア定義](https://github.com/ocsigen/lwt/blob/a4b7439e388732bd8138691610991aab321c119b/src/core/dune#L1-L16) · [`map` の実装](https://github.com/ocsigen/lwt/blob/a4b7439e388732bd8138691610991aab321c119b/src/core/lwt.ml#L2041)。
+
+[ADR 0358](../adr/0358-build-upstream-test-dependency-graphs.md)・[0368](../adr/0368-freeze-complete-upstream-test-closures.md) で Dream の対象入口に対する Lwt、Base64 などの版と生成入力を固定し、[ADR 0372](../adr/0372-resolve-ocaml-dune-wrapped-library-modules.md) のマップに実ソース、公開インターフェース、内部依存を載せる。ラベルは [ADR 0314](../adr/0314-match-ocaml-arguments-by-label.md) の契約で解決する。この入力で再試行し、既存の [ADR 0083](../adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md) が対象外とした Lwt Unix の C 境界に到達した場合は、その診断で必要な追加仕様を絞る。ここまでの試行では、その境界に到達していない。ログは `.wip/work/upstream-next-adrs/logs/` と `dream-lwt/compile.log` に置いた。
+
+### SELinux 対応ゲスト
+
+既存 Colima ゲストの読み取り確認では cgroup v2 を確認できた。稼働中の LSM 一覧には SELinux が無く、`/sys/fs/selinux/enforce` は読めず、Dune は PATH 上に無かった。静的な計画検査のテストは 4 件通過した。ゲストでの起動前照合と隔離の強制は未検証である。
+
+まず [ADR 0368](../adr/0368-freeze-complete-upstream-test-closures.md) の形式で小さい検証入口のイメージ、カーネル、ポリシー、ツール、入力を固定する。[ADR 0373](../adr/0373-broker-upstream-build-tool-processes-in-a-linux-guest.md) の試行専用ゲストとブローカーで、SELinux enforcing、[ADR 0370](../adr/0370-enforce-child-invocation-approvals.md) の起動前照合、承認後の入力差し替えの防止、cgroup v2 全体の停止を確認する。これらが通ってから、固定 Dune・Containers の前処理を許可条件と拒否条件の両方で実行する。小さい入口でこの境界を検証した後に、0368 の全件の動的な依存解決へ広げる。
+
+## Data の先行実装と固定版の再試行
+
+固定コミットの 120 本を照合し、ビルド定義を再調査した。静的メタデータは 42 本で得られ、62 本はアダプターが候補を拒否し、16 本は探索範囲に対応候補が無かった。準備済みの依存閉包は 0 本だった。参照処理系と Mimoid の両方で実行を完了したライブラリは 0 本だった。全行の到達段階と証拠を `.wip/work/upstream-next-run/rerun.tsv` に保存した。
+
+### Parsec
+
+[ADR 0341](../adr/0341-support-the-haskell-extensions-that-golem-packages-need.md) を `accepted-pending` とし、第 3 節の先行実装で固定版の `Pos.hs` の `Data` 導出を確認した。GHC 9.14.1 と Mimoid は構築子名 `SourcePos`、番号 `1`、型名 `Text.Parsec.Pos.SourcePos`、欄の順 `[Char], Int, Int` に一致した。`gmapMp` と `gmapMo` の列挙順と失敗の扱いも独立した標本で確認した。
+
+固定版の `issue127` では、既存の承認済み参照実行形式が `Right ()` を返した。Mimoid は第 3 節の実装を含むコンパイラをダイジェストで固定して実行した。Cabal の展開済み入力 26 ファイルでは、`deriving Data` を越え、`src/Text/Parsec/Token.hs` の構文解析で止まった。入口から到達する Parsec ソース 7 ファイルに絞った対照では、`src/Text/Parsec/Prim.hs` の `Control.Monad.Error.Class` が未解決だった。両方とも終了コード 1 で、Mimoid のテスト実行には達していない。ログは `.wip/work/upstream-next-run/parsec/` に保存した。
+
+### Dream
+
+固定版 Dream `e7015527` の関連パッケージをローカルで pin し、opam 2.5.1 と opam-repository `c3aacf3337902a4739fecb71607e5e7a524aca1d` でインストールを実行せずに解決計画を採った。対象によって Lwt の選択が異なる。
+
+| 対象 | OCaml | 解決結果 | 選択した Lwt と Base64 |
+| --- | --- | --- | --- |
+| dream-pure | 5.4.1 | 36 件 | Lwt 6.1.4、Base64 3.5.2 |
+| dream | 5.4.1 | 118 件 | Lwt 6.1.4、Base64 3.5.2 |
+| dream のテスト | 5.4.1 | 終了コード 20。bisect_ppx が要求する ppxlib と OCaml の制約が競合 | 未解決 |
+| dream のテスト | 5.3.0 | 175 件 | Lwt 5.10.3、Base64 3.5.2 |
+
+二系統の Lwt と lwt_ppx、および Base64 の取得済み配布物は、固定レジストリの SHA-512 と照合した。版、取得 URL、ハッシュ、解決計画は `.wip/work/upstream-next-run/dream/` に保存した。Mimoid で両版の `Lwt.map` の独立した試行を実行し、どちらも `42` を確認した。Base64 単独では `base64.ml:90:68` の動的な `Format.ksprintf`、固定 Dream の `formats.ml` と Base64 を渡す試行では `formats.ml:61:9` の未提供の `Ptime.of_float_s` で終了コード 1 だった。Dune の生成ノードを含む閉包と上流テストの実行は未確定である。
+
+### SELinux ゲストの固定入力
+
+Fedora Cloud Base 45-1.4 arm64 の配布物を候補にし、公式 OpenPGP 鍵でチェックサムファイルの署名を検証した。取得した 596,705,280 バイトの QCOW2 は、署名済み SHA-256 `1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c` と一致した。`qemu-img check` のエラー数は 0、仮想容量は 5 GiB で、外部の backing file は無かった。検証済みイメージ、検証ログ、固定情報は `.wip/work/upstream-next-run/guest/` に保存した。ネットワークとホスト共有を無効にし、使い捨てのオーバーレイで OS を起動した。ゲストで SELinux が `Enforcing`、cgroup のファイルシステムが `cgroup2fs` であることを確認し、テスト用 cgroup は `populated 1` から `cgroup.kill` で消滅し、QEMU は終了コード 0 で停止した。Fedora の標準ポリシーは未知のクラスとパーミッションを許可する旨を起動時に記録した。上流ビルドツールの実行に必要な専用 SELinux ポリシー、ブローカー、起動前照合の強制は未確認である。 [Fedora の配布物](https://fedoraproject.org/cloud/download/) · [Fedora の署名鍵](https://fedoraproject.org/security/)。
 
 ## 参考文献
 
