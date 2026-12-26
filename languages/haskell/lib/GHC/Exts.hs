@@ -40,6 +40,7 @@ module GHC.Exts
   , addrToInt#
   , ffiUncaught#
   , emptySlots#
+  , withinBytes#
 #endif
   , (+#)
   , (-#)
@@ -412,6 +413,16 @@ foreign import ccall unsafe "mimoid_ffi_load" ffiLoad# :: Addr# -> Int# -> IO In
 foreign import ccall unsafe "mimoid_ffi_store" ffiStore# :: Addr# -> Int# -> Int# -> IO ()
 foreign import ccall unsafe "mimoid_ffi_copy" ffiCopy# :: Addr# -> Addr# -> Int# -> IO ()
 
+-- Runs an action that uses the `n` bytes at an address. The action stops the program instead
+-- if a byte array of Haskell does not hold all of them. Nothing says how long C memory is.
+withinBytes# :: Addr# -> Int# -> IO a -> IO a
+withinBytes# a n act = if holdsBytes# a n then act else arrayRangeError "an index"
+
+holdsBytes# :: Addr# -> Int# -> Bool
+holdsBytes# (Addr# bs _ off) n =
+  let !size = prim'bytesLen bs
+   in if prim'eqInt (int2Word# size) 0## then True else spanInside size off n
+
 rawAddr# :: Int# -> Addr#
 rawAddr# a = Addr# emptyBytes# emptySlots# a
 
@@ -426,19 +437,22 @@ minusAddr# (Addr# _ _ off1) (Addr# _ _ off2) = off1 -# off2
 #ifdef MIMOID_FFI
 readIntOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Int# #)
 readIntOffAddr# a idx s =
-  let !v = prim'runIO (ffiLoad# (plusAddr# a (idx *# 8#)) 8#)
+  let !p = plusAddr# a (idx *# 8#)
+      !v = prim'runIO (withinBytes# p 8# (ffiLoad# p 8#))
    in (# s, v #)
 
 writeIntOffAddr# :: Addr# -> Int# -> Int# -> State# s -> State# s
 writeIntOffAddr# a idx val s =
-  prim'seq (prim'runIO (ffiStore# (plusAddr# a (idx *# 8#)) 8# val)) s
+  let !p = plusAddr# a (idx *# 8#)
+   in prim'seq (prim'runIO (withinBytes# p 8# (ffiStore# p 8# val))) s
 
 -- The bytes hold the C address, and the slot next to them keeps a byte array alive. C may
 -- have written another address since, and then the slot is out of date.
 readAddrOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Addr# #)
 readAddrOffAddr# a idx s =
   let !(Addr# bs slots off) = plusAddr# a (idx *# 8#)
-      !n = prim'runIO (ffiLoad# (Addr# bs slots off) 8#)
+      !p = Addr# bs slots off
+      !n = prim'runIO (withinBytes# p 8# (ffiLoad# p 8#))
       slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#)
    in if prim'ltInt slotIdx (prim'arrayLen slots)
         then
@@ -455,28 +469,40 @@ writeAddrOffAddr# :: Addr# -> Int# -> Addr# -> State# s -> State# s
 writeAddrOffAddr# a idx x s =
   let !(Addr# bs slots off) = plusAddr# a (idx *# 8#)
       slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#)
-      stored = prim'runIO (ffiStore# (Addr# bs slots off) 8# (addrToInt# x))
+      !p = Addr# bs slots off
+      stored = prim'runIO (withinBytes# p 8# (ffiStore# p 8# (addrToInt# x)))
    in if prim'ltInt slotIdx (prim'arrayLen slots)
         then prim'seq stored (prim'seq (prim'runIO (prim'arraySet slots slotIdx (prim'unsafeCoerce x))) s)
         else prim'seq stored s
 
 readWord8OffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Word8# #)
 readWord8OffAddr# a idx s =
-  let !v = prim'runIO (ffiLoad# (plusAddr# a idx) 1#)
+  let !p = plusAddr# a idx
+      !v = prim'runIO (withinBytes# p 1# (ffiLoad# p 1#))
    in (# s, int2Word# v #)
 
 writeWord8OffAddr# :: Addr# -> Int# -> Word8# -> State# s -> State# s
 writeWord8OffAddr# a idx w8 s =
-  prim'seq (prim'runIO (ffiStore# (plusAddr# a idx) 1# (word2Int# w8))) s
+  let !p = plusAddr# a idx
+   in prim'seq (prim'runIO (withinBytes# p 1# (ffiStore# p 1# (word2Int# w8)))) s
 
 copyAddrToAddrNonOverlapping# :: Addr# -> Addr# -> Int# -> State# s -> State# s
-copyAddrToAddrNonOverlapping# src dst len s = prim'seq (prim'runIO (ffiCopy# dst src len)) s
+copyAddrToAddrNonOverlapping# src dst len s =
+  if prim'eqInt (int2Word# len) 0##
+    then s
+    else
+      if prim'ltInt 0# len && holdsBytes# src len && holdsBytes# dst len
+        then prim'seq (prim'runIO (ffiCopy# dst src len)) s
+        else arrayRangeError "a copy"
 
 copyByteArrayToAddr# :: ByteArray# -> Int# -> Addr# -> Int# -> State# s -> State# s
 copyByteArrayToAddr# ba soff dst len s =
   if prim'eqInt (int2Word# len) 0##
     then s
-    else prim'seq (prim'runIO (ffiCopy# dst (Addr# (prim'unsafeCoerce ba) emptySlots# soff) len)) s
+    else
+      if spanInside (prim'bytesLen (prim'unsafeCoerce ba)) soff len && holdsBytes# dst len
+        then prim'seq (prim'runIO (ffiCopy# dst (Addr# (prim'unsafeCoerce ba) emptySlots# soff) len)) s
+        else arrayRangeError "a copy"
 #else
 {-# INLINE readIntOffAddr# #-}
 readIntOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Int# #)
@@ -501,17 +527,23 @@ writeIntOffAddr# (Addr# bs _ off) idx val s =
    in prim'seq (prim'runIO (prim'bytesSetU32 bs u0 lo))
         (prim'seq (prim'runIO (prim'bytesSetU32 bs u1 hi)) s)
 
+-- Only the slots hold the addresses, and a slot that the array does not have stops the
+-- program: what a read outside gives is not an address.
 {-# INLINE readAddrOffAddr# #-}
 readAddrOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Addr# #)
 readAddrOffAddr# (Addr# _ slots off) idx s =
   let slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#) +# idx
-   in (# s, prim'unsafeCoerce (prim'arrayGet slots slotIdx) #)
+   in if spanInArray slots slotIdx 1#
+        then (# s, prim'unsafeCoerce (prim'arrayGet slots slotIdx) #)
+        else arrayRangeError "an index"
 
 {-# INLINE writeAddrOffAddr# #-}
 writeAddrOffAddr# :: Addr# -> Int# -> Addr# -> State# s -> State# s
 writeAddrOffAddr# (Addr# _ slots off) idx a s =
   let slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#) +# idx
-   in prim'seq (prim'runIO (prim'arraySet slots slotIdx (prim'unsafeCoerce a))) s
+   in if spanInArray slots slotIdx 1#
+        then prim'seq (prim'runIO (prim'arraySet slots slotIdx (prim'unsafeCoerce a))) s
+        else arrayRangeError "an index"
 
 {-# INLINE readWord8OffAddr# #-}
 readWord8OffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Word8# #)
@@ -871,8 +903,12 @@ copyMutableArray# src soff dst doff len s =
 
 -- Whether the `len` elements from `off` are all in the array.
 spanInArray :: MutableArray# s a -> Int# -> Int# -> Bool
-spanInArray arr off len =
-  if prim'ltInt len 0# then False else if prim'ltInt off 0# then False else prim'leInt off (prim'arrayLen arr -# len)
+spanInArray arr off len = spanInside (prim'arrayLen arr) off len
+
+-- The same for an array of `size` elements.
+spanInside :: Int# -> Int# -> Int# -> Bool
+spanInside size off len =
+  if prim'ltInt len 0# then False else if prim'ltInt off 0# then False else prim'leInt off (size -# len)
 
 {-# NOINLINE arrayRangeError #-}
 arrayRangeError :: String -> a

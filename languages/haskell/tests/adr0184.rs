@@ -380,3 +380,17 @@ fn adr0184_a1_shared_library() {
     assert_eq!(out.status.code(), Some(7), "{}", text(&out.stderr));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A read, a write or a copy that is not all in the bytes of Haskell that an address refers to
+/// stops the program, with C and without it. The bytes of C have no known length.
+#[test]
+fn adr0184_i10_nothing_outside_the_managed_bytes_is_used() {
+    let bounds = std::fs::read_to_string(ffi_dir().join("bounds.hs")).unwrap();
+    assert_eq!(compile(&bounds).unwrap().ffi, None);
+    for name in ["bounds", "bounds_c"] {
+        let out = run(name, &[]);
+        assert!(out.status.success(), "{name}: {}", text(&out.stderr));
+        let want = std::fs::read_to_string(ffi_dir().join(format!("{name}.out"))).unwrap();
+        assert_eq!(text(&out.stdout), want, "{name}");
+    }
+}

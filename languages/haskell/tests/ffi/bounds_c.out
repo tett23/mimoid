@@ -1,0 +1,56 @@
+3
+poke Word8 15: ok
+poke Word8 16: GHC.Exts: an index outside the array
+poke Word8 -1: GHC.Exts: an index outside the array
+peek Word8 15: ok
+peek Word8 16: GHC.Exts: an index outside the array
+peek Word8 -1: GHC.Exts: an index outside the array
+poke Int16 14: ok
+poke Int16 15: GHC.Exts: an index outside the array
+poke Int16 -1: GHC.Exts: an index outside the array
+peek Int16 14: ok
+peek Int16 15: GHC.Exts: an index outside the array
+peek Int16 -1: GHC.Exts: an index outside the array
+poke Word32 12: ok
+poke Word32 13: GHC.Exts: an index outside the array
+poke Word32 -1: GHC.Exts: an index outside the array
+peek Word32 12: ok
+peek Word32 13: GHC.Exts: an index outside the array
+peek Word32 -1: GHC.Exts: an index outside the array
+poke Int 8: ok
+poke Int 9: GHC.Exts: an index outside the array
+poke Int -1: GHC.Exts: an index outside the array
+peek Int 8: ok
+peek Int 9: GHC.Exts: an index outside the array
+peek Int -1: GHC.Exts: an index outside the array
+poke Double 8: ok
+poke Double 9: GHC.Exts: an index outside the array
+poke Double -1: GHC.Exts: an index outside the array
+peek Double 8: ok
+peek Double 9: GHC.Exts: an index outside the array
+peek Double -1: GHC.Exts: an index outside the array
+poke Float 12: ok
+poke Float 13: GHC.Exts: an index outside the array
+poke Float -1: GHC.Exts: an index outside the array
+peek Float 12: ok
+peek Float 13: GHC.Exts: an index outside the array
+peek Float -1: GHC.Exts: an index outside the array
+poke Ptr 8: ok
+poke Ptr 9: GHC.Exts: an index outside the array
+poke Ptr -1: GHC.Exts: an index outside the array
+peek Ptr 8: ok
+peek Ptr 9: GHC.Exts: an index outside the array
+peek Ptr -1: GHC.Exts: an index outside the array
+copy into 16: ok
+copy into 17: GHC.Exts: a copy outside the array
+copy from 17: GHC.Exts: a copy outside the array
+copy before: GHC.Exts: a copy outside the array
+copy nothing: ok
+5
+array copy 8: ok
+array copy 9: GHC.Exts: a copy outside the array
+array copy after: GHC.Exts: a copy outside the array
+byte 16: GHC.Exts: an index outside the array
+int 2: GHC.Exts: an index outside the array
+7
+9

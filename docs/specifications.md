@@ -856,6 +856,9 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 | `Data.ByteString`、`Data.ByteString.Char8`、`Data.ByteString.Short` | `packCString`、`packCStringLen`、`useAsCString`、`useAsCStringLen` |
 | `Data.ByteString.Unsafe` | `unsafePackCString`、`unsafePackMallocCString`、`unsafeUseAsCString` |
 
+前の形では、`Ptr` の値を置けるのは、大きさが 64 バイト以下の領域だけである。
+ほかの領域に `Ptr` を読み書きすると、`GHC.Exts: an index outside the array` の `ErrorCall` を投げる。
+
 `Ptr` の `Eq`、`Ord`、`Show` のインスタンスも、後の形のときだけある。
 インスタンスを使うだけでは、後の形にならない。
 生成する C は、使われる関数の分だけである。
@@ -863,6 +866,7 @@ mimoid は展開するので、GHC が誤りにするプログラムを通す。
 
 - `malloc` の仲間、`newArray`、`newCString` は C の `malloc` の番地を返す。`free` は C の番地には C の `free` を呼び、管理された番地には何もしない。
 - `alloca` の仲間、`with`、`withArray`、`withCString`、`mallocForeignPtr` の仲間、`ByteString` の中身は、管理されたバイト列である。C に渡した番地は、C の関数か、`alloca` などに渡した動作が終わるまで有効である。
+- 管理されたバイト列の外を読み書きすると、`GHC.Exts: an index outside the array` の、写すと `GHC.Exts: a copy outside the array` の `ErrorCall` を投げる。C の番地は、大きさが分からないので調べない。
 - 空の `ByteString` と大きさ 0 の割り当ても、`NULL` でない番地を渡す。GHC は、空の `ByteString` に `NULL` を渡す。
 - `unsafePackCStringLen` は中身を写す。`unsafePackMallocCStringLen` は写した後すぐに元の領域を解放する。
 - `newForeignPtr` の後始末の関数は、`finalizeForeignPtr` を呼んだときか、プログラムの終わりに一度だけ呼ぶ。値が使われなくなった時点では呼ばない。

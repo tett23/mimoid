@@ -136,6 +136,7 @@ fn library_only(module: &str) -> &'static [&'static str] {
             "ffiUncaught#",
             "prim'latin1Bytes",
             "rawAddr#",
+            "withinBytes#",
         ],
         "GHC.ForeignPtr" => &["FinalizedForeignPtr", "touchAddr#"],
         "GHC.IO.Encoding" => &["Prim'TextEncoding"],

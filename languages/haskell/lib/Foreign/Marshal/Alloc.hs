@@ -91,6 +91,7 @@ import GHC.Exts
   , MutableByteArray#
   , RealWorld
   , newArray#
+  , nullAddr#
   , newByteArray#
   , unsafeCoerce#
   )
@@ -106,7 +107,7 @@ allocAddr (I# n) = IO $ \s0 ->
   case newByteArray# n s0 of
     (# s1, bs #) ->
       let slotCount = if I# n <= 64 then 8# else 0#
-       in case newArray# slotCount (unsafeCoerce# ()) s1 of
+       in case newArray# slotCount (unsafeCoerce# nullAddr#) s1 of
             (# s2, slots #) -> (# s2, Ptr (Addr# bs slots 0#) #)
 
 mallocBytes :: Int -> IO (Ptr a)

@@ -1,0 +1,11 @@
+write (64,0): ok
+read (64,0): ok
+write (64,56): ok
+read (64,56): ok
+write (64,64): GHC.Exts: an index outside the array
+read (64,64): GHC.Exts: an index outside the array
+write (64,-8): GHC.Exts: an index outside the array
+read (64,-8): GHC.Exts: an index outside the array
+write index -1: GHC.Exts: an index outside the array
+copy 0 bytes: ok
+0

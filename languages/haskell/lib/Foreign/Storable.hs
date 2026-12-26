@@ -24,6 +24,7 @@ import GHC.Exts
   , word8ToWord#
   , wordToWord8#
   , int2Word#
+  , withinBytes#
   , writeAddrOffAddr#
   , writeIntOffAddr#
   , writeWord8OffAddr#
@@ -45,12 +46,31 @@ class Storable a where
 
 -- C reads and writes the memory, of either kind, so that a value that C has written is seen
 -- (ADR 0184).
-foreign import ccall unsafe "mimoid_ffi_load" load :: Ptr a -> Int -> IO Int
-foreign import ccall unsafe "mimoid_ffi_store" store :: Ptr a -> Int -> Int -> IO ()
-foreign import ccall unsafe "mimoid_ffi_load_double" loadDouble :: Ptr a -> IO Double
-foreign import ccall unsafe "mimoid_ffi_store_double" storeDouble :: Ptr a -> Double -> IO ()
-foreign import ccall unsafe "mimoid_ffi_load_float" loadFloat :: Ptr a -> IO Float
-foreign import ccall unsafe "mimoid_ffi_store_float" storeFloat :: Ptr a -> Float -> IO ()
+foreign import ccall unsafe "mimoid_ffi_load" c_load :: Ptr a -> Int -> IO Int
+foreign import ccall unsafe "mimoid_ffi_store" c_store :: Ptr a -> Int -> Int -> IO ()
+foreign import ccall unsafe "mimoid_ffi_load_double" c_loadDouble :: Ptr a -> IO Double
+foreign import ccall unsafe "mimoid_ffi_store_double" c_storeDouble :: Ptr a -> Double -> IO ()
+foreign import ccall unsafe "mimoid_ffi_load_float" c_loadFloat :: Ptr a -> IO Float
+foreign import ccall unsafe "mimoid_ffi_store_float" c_storeFloat :: Ptr a -> Float -> IO ()
+
+-- The same, where a byte array of Haskell has to hold the bytes.
+load :: Ptr a -> Int -> IO Int
+load (Ptr a) (I# n) = withinBytes# a n (c_load (Ptr a) (I# n))
+
+store :: Ptr a -> Int -> Int -> IO ()
+store (Ptr a) (I# n) x = withinBytes# a n (c_store (Ptr a) (I# n) x)
+
+loadDouble :: Ptr a -> IO Double
+loadDouble (Ptr a) = withinBytes# a 8# (c_loadDouble (Ptr a))
+
+storeDouble :: Ptr a -> Double -> IO ()
+storeDouble (Ptr a) x = withinBytes# a 8# (c_storeDouble (Ptr a) x)
+
+loadFloat :: Ptr a -> IO Float
+loadFloat (Ptr a) = withinBytes# a 4# (c_loadFloat (Ptr a))
+
+storeFloat :: Ptr a -> Float -> IO ()
+storeFloat (Ptr a) x = withinBytes# a 4# (c_storeFloat (Ptr a) x)
 
 readByte, readInt :: Ptr a -> IO Int
 readByte p = load p 1
