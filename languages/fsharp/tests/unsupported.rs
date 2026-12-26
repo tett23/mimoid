@@ -20,7 +20,6 @@ fn assert_error(marked: &str, expected: &str) {
 #[test]
 fn expressions_without_a_lowering_are_errors() {
     let cases = [
-        ("let f () = §lazy 1", "lazy 1"),
         ("let f (x: bool) = §assert x", "assert x"),
         ("let f () = §\"a\"B", "\"a\"B"),
         ("let f (x: int) = §fixed x", "fixed x"),
@@ -33,7 +32,7 @@ fn expressions_without_a_lowering_are_errors() {
             "use x = g ()",
         ),
         ("§use x = null", "use x = null"),
-        ("let f (s: string) = s§.[1..]", ".[1..]"),
+        ("let f (a: int[]) = a§.[1..]", ".[1..]"),
         ("let f (a: int[]) = a§.[^1]", ".[^1]"),
         (
             "type I =\n  abstract F: int -> int\n  abstract G: int -> int\n\

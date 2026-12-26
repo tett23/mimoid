@@ -10,13 +10,12 @@ use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ast_kit::Pat;
 use mimoid_lang_common::infer::{Change, is_determined, place_of};
 use mimoid_lang_common::ir::{
-    app, bool_lit, call_closure, case_expr, ctor_hash, if_else, int, let_in, make_con, prim,
-    simple_fn, str_lit, unsupported_text, var,
+    bool_lit, call_closure, case_expr, ctor_hash, if_else, int, let_in, make_con, prim, simple_fn,
+    str_lit, unsupported_text, var,
 };
 use mimoid_lang_common::names::symbol_name;
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
-use std::collections::BTreeSet;
 
 /// A value with its type: the type and the value.
 const BOX: &str = "_Any";
@@ -29,6 +28,8 @@ const TYPE_ARITY: usize = 5;
 const UNKNOWN: i64 = 0;
 /// The kind of `null`.
 const NULL: i64 = -1;
+/// The kind of a value that is an `Any` already.
+const ANY: i64 = -2;
 /// The kind of an instance of a class or of a `case class`, which tells its class itself.
 const CLASS: i64 = 1;
 /// The kinds of the numeric types, of which those from [`REAL`] are floating-point numbers.
@@ -53,19 +54,32 @@ fn both(a: FrontendExpr, b: FrontendExpr) -> FrontendExpr {
     if_else(a, b, bool_lit(false)) // default: `&&`
 }
 
+/// Around the name of a type parameter in the text of a type.
+const PARAM: char = '\u{1}';
+
 /// `ty` as a program writes it. A part that is not known is `?`.
 fn written(ty: &Ty) -> String {
+    let text = marked_text(ty);
+    let parts = text.split(PARAM).enumerate();
+    parts
+        .map(|(i, part)| if i % 2 == 1 { "?" } else { part })
+        .collect()
+}
+
+/// [`written`] with the type parameters between two [`PARAM`].
+fn marked_text(ty: &Ty) -> String {
     let list = |types: &[&Ty]| {
-        let types: Vec<String> = types.iter().map(|t| written(t)).collect();
+        let types: Vec<String> = types.iter().map(|t| marked_text(t)).collect();
         types.join(", ")
     };
     match ty.spine() {
-        (Ty::Pi { dom, cod, .. }, _) => format!("{} => {}", written(dom), written(cod)),
+        (Ty::Var(name), _) => format!("{PARAM}{name}{PARAM}"),
+        (Ty::Pi { dom, cod, .. }, _) => format!("{} => {}", marked_text(dom), marked_text(cod)),
         (head, args) => match head.head_con() {
             None => "?".to_owned(),
             Some(name) if name.starts_with("_Tuple") => format!("({})", list(&args)),
             Some("|") => {
-                let types: Vec<String> = args.iter().map(|t| written(t)).collect();
+                let types: Vec<String> = args.iter().map(|t| marked_text(t)).collect();
                 types.join(" | ")
             }
             Some(name) if args.is_empty() => symbol_name(name.trim_end_matches('$')),
@@ -74,7 +88,8 @@ fn written(ty: &Ty) -> String {
     }
 }
 
-/// The text of the arguments of `ty`, empty if no value has one of them.
+/// The text of the arguments of `ty`, empty if no value has one of them. The type parameters are
+/// between two [`PARAM`].
 fn written_arguments(ty: &Ty) -> String {
     let args: Vec<Ty> = match ty {
         Ty::Pi { .. } => vec![ty.clone()],
@@ -83,7 +98,7 @@ fn written_arguments(ty: &Ty) -> String {
     if args.iter().all(|a| *a == Ty::con("Nothing")) {
         return String::new();
     }
-    let args: Vec<String> = args.iter().map(written).collect();
+    let args: Vec<String> = args.iter().map(marked_text).collect();
     args.join(", ")
 }
 
@@ -112,6 +127,9 @@ impl LowerCtx {
         let Some(name) = ty.head_con() else {
             return UNKNOWN;
         };
+        if name == "Any" {
+            return ANY;
+        }
         let class = name.trim_end_matches('$');
         if let Some((_, kind)) = NUMBERS.iter().find(|(n, _)| *n == name) {
             *kind
@@ -148,6 +166,10 @@ impl LowerCtx {
         if *to == Ty::con("Any") {
             return self.as_any(from, e);
         }
+        if matches!(to, Ty::Var(_)) {
+            let expr = self.held_as(to, e.expr);
+            return self.of_type(TypedExpr::scalar(expr), to);
+        }
         let text = format!(
             "{line}:{column}: unsupported conversion from `{}` to `{}`",
             written(from),
@@ -163,7 +185,7 @@ impl LowerCtx {
     /// The value `e` of the type `ty` as an `Any`.
     fn as_any(&mut self, ty: &Ty, e: TypedExpr) -> TypedExpr {
         let known = e.known_type();
-        let ty = if is_determined(ty) { ty } else { &known };
+        let ty = if self.is_told(ty) { ty } else { &known };
         let expr = self.boxed(ty, e.expr);
         TypedExpr {
             full: Ty::con("Any"),
@@ -177,11 +199,14 @@ impl LowerCtx {
         if ["Any", "Null", "Nothing"].contains(&head) {
             return x;
         }
+        if self.is_told_param(ty) {
+            return self.boxed_param(ty, x);
+        }
         let tag = self.ctors.get_or_register(BOX, 2);
         let of_type = self.type_value(ty);
         let is_plain =
             NUMBERS.iter().any(|(n, _)| *n == head) || ["Boolean", "Unit"].contains(&head);
-        if is_plain || !is_determined(ty) {
+        if is_plain || !self.is_told(ty) {
             return make_con(tag, BOX, vec![of_type, x]);
         }
         let v = self.fresh.fresh("_v");
@@ -189,9 +214,63 @@ impl LowerCtx {
         let_in(v.clone(), x, if_else(is_null(&v), var(&v), pair))
     }
 
+    /// The value `x` of the type parameter `ty` as an `Any`.
+    fn boxed_param(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        let args = vec![self.type_value(ty), x];
+        self.type_call(Relation::Any, &Ty::con("%box"), args, |ctx, _| {
+            let [ty, x, k] = ["_type", "_x", "_k"].map(|n| ctx.fresh.fresh(n));
+            let tag = ctx.ctors.get_or_register(BOX, 2);
+            let pair = || make_con(tag, BOX, vec![var(&ty), var(&x)]);
+            // The numbers, `false` and `()` can be the same as `null`.
+            let mut other = if_else(is_null(&x), var(&x), pair());
+            let plain = NUMBERS.iter().map(|(n, _)| *n).chain(["Boolean", "Unit"]);
+            for name in plain {
+                let kind = ctx.kind(&Ty::con(name));
+                other = if_else(eq(var(&k), int(kind)), pair(), other);
+            }
+            let body = if_else(eq(var(&k), int(ANY)), var(&x), other);
+            let kind = ctx.type_field(var(&ty), 0);
+            (vec![ty.clone(), x.clone()], let_in(k, kind, body))
+        })
+    }
+
+    /// The value of the type parameter `ty` that the `Any` `x` holds.
+    fn held_as(&mut self, ty: &Ty, x: FrontendExpr) -> FrontendExpr {
+        let args = vec![self.type_value(ty), x];
+        self.type_call(Relation::Any, &Ty::con("%held"), args, |ctx, _| {
+            let [ty, x] = ["_type", "_x"].map(|n| ctx.fresh.fresh(n));
+            let value = ctx.opened(&x, |_, _, value| var(value));
+            let is_any = eq(ctx.type_field(var(&ty), 0), int(ANY));
+            let other = if_else(is_null(&x), var(&x), value);
+            let body = if_else(is_any, var(&x), other);
+            (vec![ty, x], body)
+        })
+    }
+
+    /// The text `marked`, in which the names of type parameters are between two [`PARAM`].
+    fn type_text(&mut self, marked: &str) -> FrontendExpr {
+        let parts: Vec<&str> = marked.split(PARAM).collect();
+        let mut texts = Vec::new();
+        for (i, part) in parts.into_iter().enumerate() {
+            match self.types.get(part).cloned().filter(|_| i % 2 == 1) {
+                Some(ty) => texts.push(self.type_field(ty, 1)),
+                None if i % 2 == 1 => texts.push(str_lit("?")),
+                None if part.is_empty() => {}
+                None => texts.push(str_lit(part)),
+            }
+        }
+        concat(texts)
+    }
+
     /// The value for the type `ty` in an `Any`.
-    fn type_value(&mut self, ty: &Ty) -> FrontendExpr {
-        let f = self.type_function(Relation::Any, ty, |ctx, _| {
+    pub(super) fn type_value(&mut self, ty: &Ty) -> FrontendExpr {
+        if let Ty::Var(name) = ty
+            && let Some(value) = self.types.get(name)
+        {
+            return value.clone();
+        }
+        let ty = &self.told(ty);
+        self.type_call(Relation::Any, ty, Vec::new(), |ctx, _| {
             let [x, a, b] = ["_x", "_a", "_b"].map(|n| ctx.fresh.fresh(n));
             let known = |ctx: &Self, relation| ctx.is_known(relation, ty);
             let text = if known(ctx, Relation::Text) {
@@ -204,20 +283,19 @@ impl LowerCtx {
             } else {
                 ctx.stop(" cannot determine the type of a value")
             };
-            let none = BTreeSet::new();
-            let text = ctx.lift_closure(vec![x], text, &none);
-            let same = ctx.lift_closure(vec![a, b], same, &none);
+            let scope = ctx.type_scope();
+            let text = ctx.lift_closure(vec![x], text, &scope);
+            let same = ctx.lift_closure(vec![a, b], same, &scope);
             let tag = ctx.ctors.get_or_register(TYPE, TYPE_ARITY);
             let fields = vec![
                 int(ctx.kind(ty)),
-                str_lit(written(ty)),
-                str_lit(written_arguments(ty)),
+                ctx.type_text(&marked_text(ty)),
+                ctx.type_text(&written_arguments(ty)),
                 text,
                 same,
             ];
             (Vec::new(), make_con(tag, TYPE, fields))
-        });
-        app(f, Vec::new())
+        })
     }
 
     /// `body` with the variables for the type and the value of the pair `x`.
@@ -239,7 +317,7 @@ impl LowerCtx {
     }
 
     /// The field `index` of the type `ty`.
-    fn type_field(&mut self, ty: &str, index: usize) -> FrontendExpr {
+    pub(super) fn type_field(&mut self, ty: FrontendExpr, index: usize) -> FrontendExpr {
         let fields: Vec<String> = (0..TYPE_ARITY).map(|_| self.fresh.fresh("_f")).collect();
         let alt = FrontendAlt {
             tag: self.ctors.get_or_register(TYPE, TYPE_ARITY),
@@ -247,14 +325,14 @@ impl LowerCtx {
             body: var(&fields[index]),
             bindings: fields,
         };
-        case_expr(var(ty), vec![alt], None)
+        case_expr(ty, vec![alt], None)
     }
 
     /// The kind of the value of the `Any` `x`. A value that is no pair stops the program: its type
     /// got lost.
     fn kind_of(&mut self, x: &str) -> FrontendExpr {
-        let ty = Ty::con("Any");
-        let f = self.type_function(Relation::Any, &ty, |ctx, _| {
+        let args = vec![var(x)];
+        self.type_call(Relation::Any, &Ty::con("%kind"), args, |ctx, _| {
             let x = ctx.fresh.fresh("_x");
             let lost = |ctx: &mut Self| ctx.stop(" cannot determine the type of a value");
             let null = if_else(eq(var(&x), int(0)), int(NULL), lost(ctx));
@@ -262,11 +340,10 @@ impl LowerCtx {
                 let k = ctx.fresh.fresh("_k");
                 let unknown = eq(var(&k), int(UNKNOWN));
                 let known = if_else(unknown, lost(ctx), var(&k));
-                let_in(k, ctx.type_field(ty, 0), known)
+                let_in(k, ctx.type_field(var(ty), 0), known)
             });
             (vec![x.clone()], if_else(is_null(&x), null, kind))
-        });
-        app(f, vec![var(x)])
+        })
     }
 
     /// The function for the text of an `Any`.
@@ -274,7 +351,7 @@ impl LowerCtx {
         let x = self.fresh.fresh("_x");
         let kind = self.kind_of(&x);
         let text = self.opened(&x, |ctx, ty, value| {
-            call_closure(ctx.type_field(ty, 3), vec![var(value)])
+            call_closure(ctx.type_field(var(ty), 3), vec![var(value)])
         });
         let body = if_else(eq(kind, int(NULL)), str_lit("null"), text);
         (vec![x], body)
@@ -314,8 +391,9 @@ impl LowerCtx {
     fn equal_values(&mut self, a: &str, v: &str, b: &str, w: &str) -> FrontendExpr {
         let [args_a, args_b] = ["_args", "_args"].map(|n| self.fresh.fresh(n));
         let is = |x: &str, y: FrontendExpr| prim(PrimOp::StrEq, vec![var(x), y]);
-        let compare =
-            |ctx: &mut Self, ty: &str| call_closure(ctx.type_field(ty, 4), vec![var(v), var(w)]);
+        let compare = |ctx: &mut Self, ty: &str| {
+            call_closure(ctx.type_field(var(ty), 4), vec![var(v), var(w)])
+        };
         let (first, second) = (compare(self, a), compare(self, b));
         // No value has the arguments of `Nil`.
         let is_first = if_else(
@@ -323,11 +401,11 @@ impl LowerCtx {
             bool_lit(true),
             is(&args_b, str_lit("")),
         );
-        let (from, to) = (self.type_field(b, 1), self.type_field(a, 1));
+        let (from, to) = (self.type_field(var(b), 1), self.type_field(var(a), 1));
         let stop = self.stop_conversion("", from, to);
         let rest = if_else(is(&args_a, str_lit("")), second, stop);
         let body = if_else(is_first, first, rest);
-        let (read_a, read_b) = (self.type_field(a, 2), self.type_field(b, 2));
+        let (read_a, read_b) = (self.type_field(var(a), 2), self.type_field(var(b), 2));
         let_in(args_a, read_a, let_in(args_b, read_b, body))
     }
 
@@ -347,7 +425,8 @@ impl LowerCtx {
     pub(super) fn same_forms(&mut self, l: TypedExpr, r: TypedExpr) -> (TypedExpr, TypedExpr) {
         let any = Ty::con("Any");
         let (a, b) = (l.known_type(), r.known_type());
-        if (a == any) == (b == any) {
+        let is_open = |t: &Ty| *t == any || self.is_told_param(t);
+        if a == b || !is_open(&a) && !is_open(&b) {
             return (l, r);
         }
         (self.as_any(&a, l), self.as_any(&b, r))
@@ -392,11 +471,14 @@ impl LowerCtx {
             // The elements of the value do not have the form of the elements that the pattern gives.
             let args = ctx.fresh.fresh("_args");
             let is = |text: &str| prim(PrimOp::StrEq, vec![var(&args), str_lit(text)]);
-            let from = ctx.type_field(of, 1);
+            let from = ctx.type_field(var(of), 1);
             let stop = ctx.stop_conversion(&place, from, str_lit(written(ty)));
             let same = if_else(is(&wanted), bool_lit(true), is(""));
             let same = if_else(same, bool_lit(true), stop);
-            both(is_class, let_in(args.clone(), ctx.type_field(of, 2), same))
+            both(
+                is_class,
+                let_in(args.clone(), ctx.type_field(var(of), 2), same),
+            )
         });
         self.boxed_test(x, both(is_kind, test), inner)
     }

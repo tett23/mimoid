@@ -54,5 +54,11 @@ fn adr0197_a4_only_programs_that_read_load_the_parsers() {
     ));
     assert!(has_read("main = print (read \"1\" + 1)\n"));
     assert!(has_read("data T = T deriving (Read)\nmain = return ()\n"));
+    assert!(!has_read(
+        "import System.IO\nmain = getLine >>= hPutStrLn stderr\n"
+    ));
+    assert!(has_read(
+        "import System.IO (readLn)\nmain = readLn >>= print . (+ 1)\n"
+    ));
     assert!(has_read("main = print (lex \"a b\")\n"));
 }

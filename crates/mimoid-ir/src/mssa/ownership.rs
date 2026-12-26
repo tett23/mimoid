@@ -18,6 +18,10 @@ pub fn analyze_ownership_and_borrowing(
                     SsaInst::MakeClosure { func: target, .. }
                     | SsaInst::MakeBounceClosure { func: target, .. } => {
                         indirect_targets.insert(target.clone());
+                        // The entry replaces the code of the closure, so it borrows too.
+                        if let Some(entry) = program.closure_cycles.entry(target) {
+                            indirect_targets.insert(entry.to_owned());
+                        }
                         // Its entry forwards borrowed arguments to the original (ADR 0237).
                         if let Some(origin) = program.closure_cycles.forwarded_origin(target)
                             && !given.contains(origin)
@@ -532,5 +536,60 @@ mod tests {
         assert_eq!(summary["f0"].borrowed_params, BTreeSet::from([0]));
         assert_eq!(summary["f1"].borrowed_params, BTreeSet::from([0]));
         assert_eq!(summary["f0__entry"].borrowed_params, BTreeSet::from([0, 1]));
+    }
+
+    /// The entry takes the place of the code of the closure, so it borrows its arguments even
+    /// when the function that it calls owns them (ADR 0237).
+    #[test]
+    fn entry_of_a_closure_on_a_cycle_borrows() {
+        let make = |code: &str| SsaInst::MakeClosure {
+            dst: 5,
+            func: code.to_owned(),
+            captures: vec![0],
+        };
+        let call = |callee: &str| SsaTerm::TailCall {
+            func: callee.to_owned(),
+            args: vec![5, 1],
+        };
+        let apply = SsaTerm::TailApplyClosure {
+            closure: 0,
+            args: vec![1],
+        };
+        // `f` and `g` give each other a new closure, `g` may apply what it is given, and `f` is
+        // the code of the closures too.
+        let test = SsaInst::LoadTag { dst: 2, src: 1 };
+        let branch = SsaTerm::CondBr {
+            cond: 2,
+            then_target: 1,
+            then_args: Vec::new(),
+            else_target: 2,
+            else_args: Vec::new(),
+        };
+        let mut g = func("g".to_owned(), 2, vec![test], branch);
+        g.vreg_types[2] = ValType::Scalar;
+        for (id, insts, term) in [(1, Vec::new(), apply), (2, vec![make("f")], call("f"))] {
+            g.blocks.push(SsaBlock {
+                id,
+                params: Vec::new(),
+                insts,
+                term,
+            });
+        }
+        let mut program = program(vec![
+            func("f".to_owned(), 2, vec![make("f")], call("g")),
+            g,
+            func("start".to_owned(), 2, vec![make("f")], call("f")),
+        ]);
+        split_closure_cycles(&mut program, &mut vec![Default::default(); 3]);
+        finish_cycle_funcs(&mut program);
+        separate_closure_entries(&mut program);
+        let entry = program
+            .closure_cycles
+            .entry("f__cycl")
+            .expect("`f` is on a cycle")
+            .to_owned();
+        let summary = analyze_ownership_and_borrowing(&mut program);
+        assert!(!summary["f"].borrowed_params.contains(&0));
+        assert_eq!(summary[&entry].borrowed_params, BTreeSet::from([0, 1]));
     }
 }

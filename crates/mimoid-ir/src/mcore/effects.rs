@@ -24,6 +24,9 @@ pub(super) struct EffectProgramInfo {
     /// Ops that a function performs without the ops of the closures it may call.
     definite_ops: Vec<BTreeSet<String>>,
     fn_closure_targets: Vec<BitSet>,
+    /// The numbers of arguments of the closures that the functions of `fn_bounce_closures` may
+    /// call.
+    closure_arities: BTreeSet<usize>,
     evidence_slots: Vec<EvidenceSlot>,
     op_to_slot: BTreeMap<String, usize>,
 }
@@ -175,6 +178,7 @@ pub(super) fn lower_algebraic_effects(
         );
     }
     let info = analyze_with_uniform_closures(program, fresh);
+    let max_args = max_closure_args(program);
     if !info.bounce_funcs.is_empty() {
         let syms = &mut program.syms;
         for func in &mut program.funcs {
@@ -191,6 +195,7 @@ pub(super) fn lower_algebraic_effects(
             );
         }
     }
+    let lazy = has_thunks(program);
     let mut lifted = Vec::new();
     let mut top_fns: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
 
@@ -207,6 +212,7 @@ pub(super) fn lower_algebraic_effects(
         .iter()
         .map(|id| info.fn_syms.resolve(SymId(id as u32)).to_owned())
         .collect();
+    bounce_returning_funcs.extend((0..=max_args).map(apply_name));
     let mut handle_dispatch_funcs = BTreeSet::new();
     let mut func_ops: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (idx, ops) in info.eff_ops.iter().enumerate() {
@@ -261,6 +267,7 @@ pub(super) fn lower_algebraic_effects(
                     handle_dispatch_funcs: &handle_dispatch_funcs,
                     op_ids: &info.op_ids,
                     has_bounce_closures: info.has_bounce_closures(&func.name),
+                    closure_arities: &info.closure_arities,
                     top_fns: &mut top_fns,
                 };
                 func.body = bounce_transform_expr(
@@ -272,6 +279,7 @@ pub(super) fn lower_algebraic_effects(
             }
         }
         lifted.extend(transformed_lifted);
+        add_apply_helpers(max_args, lazy, &mut lifted, &mut program.syms);
     }
 
     program.funcs.extend(lifted);
@@ -1304,6 +1312,8 @@ pub(super) fn analyze_program_effects(
             fn_bounce_closures.insert(fid);
         }
     }
+    let closure_arities =
+        closure_arities(program, &fn_syms, &fn_closure_targets, &fn_bounce_closures);
     let mut tail_resumptive_funcs = BitSet::with_bits(n);
     for (fid, ops) in sets.eff_ops.iter().enumerate() {
         if !ops.is_empty() && !bounce_funcs.contains(fid) {
@@ -1363,6 +1373,7 @@ pub(super) fn analyze_program_effects(
         op_ids,
         fn_bounce_closures,
         definite_ops,
+        closure_arities,
         fn_closure_targets,
         evidence_slots,
         op_to_slot,
@@ -5865,6 +5876,204 @@ pub(super) fn ensure_eff_runtime_helpers(
     }
 }
 
+/// The numbers of arguments of the closures that the functions `callers` may call.
+fn closure_arities(
+    program: &CoreProgram,
+    fn_syms: &SymTable,
+    targets: &[BitSet],
+    callers: &BitSet,
+) -> BTreeSet<usize> {
+    let mut called = BitSet::with_bits(targets.len());
+    for caller in callers.iter() {
+        called.union_with(&targets[caller]);
+    }
+    let params: BTreeMap<&str, usize> = (program.funcs.iter())
+        .map(|f| (f.name.as_str(), f.params.len()))
+        .collect();
+    let mut arities = BTreeSet::new();
+    for f in &program.funcs {
+        walk_exprs(&f.body, &mut |e| {
+            if let CoreExpr::Closure { func, captures } = e {
+                let name = program.syms.resolve(*func);
+                if fn_syms
+                    .get(name)
+                    .is_some_and(|id| called.contains(id.as_usize()))
+                    && let Some(params) = params.get(name)
+                {
+                    arities.insert(params.saturating_sub(captures.len()));
+                }
+            }
+        });
+    }
+    arities
+}
+
+fn max_closure_args(program: &CoreProgram) -> usize {
+    let mut max = 1;
+    for f in &program.funcs {
+        walk_exprs(&f.body, &mut |e| {
+            if let CoreExpr::CallClosure { args, .. } = e {
+                max = max.max(args.len());
+            }
+        });
+    }
+    max
+}
+
+fn has_thunks(program: &CoreProgram) -> bool {
+    let mut found = false;
+    for f in &program.funcs {
+        walk_exprs(&f.body, &mut |e| {
+            found |= matches!(
+                e,
+                CoreExpr::LetThunk { .. } | CoreExpr::LetRec { .. } | CoreExpr::Force(_)
+            );
+        });
+    }
+    found
+}
+
+fn apply_name(args: usize) -> String {
+    format!("__eff_apply_{args}")
+}
+
+/// Calls a closure that returns an `__EffDone` or `__EffYield` cell when it has all of its
+/// arguments. A call with fewer arguments returns a plain closure, and a call with more passes
+/// the rest to the value in the cell, so `__eff_apply_<n>` calls a closure that may take another
+/// number of arguments.
+fn call_bounce_closure(
+    closure: CoreExpr,
+    args: Vec<CoreExpr>,
+    is_tail: bool,
+    arities: &BTreeSet<usize>,
+    syms: &mut SymTable,
+) -> CoreExpr {
+    // The rest of a computation that a handler receives always takes one argument.
+    let rest = matches!(&closure, CoreExpr::Var(v) if syms.resolve(*v).starts_with("__eff_hk_"));
+    if rest || arities.iter().all(|&n| n == args.len()) {
+        return CoreExpr::CallClosure {
+            closure: Box::new(closure),
+            args,
+            is_tail,
+        };
+    }
+    CoreExpr::App {
+        func: syms.intern_owned(apply_name(args.len())),
+        args: std::iter::once(closure).chain(args).collect(),
+        is_tail,
+    }
+}
+
+/// Makes `__eff_apply_<n>(f, a..)` and `__eff_apply_rest_<n>(a.., f)`, which has the arguments of
+/// a continuation, for the numbers of arguments that the calls use.
+fn add_apply_helpers(max_args: usize, lazy: bool, lifted: &mut Vec<CoreFunc>, syms: &mut SymTable) {
+    // `call_bounce_closure` made the name if a call needs it.
+    let first = usize::from(syms.get(&apply_name(0)).is_none());
+    let Some(used) = (first..=max_args)
+        .rev()
+        .find(|&n| syms.get(&apply_name(n)).is_some())
+    else {
+        return;
+    };
+    let func = |name: String, params: Vec<String>, body: CoreExpr| CoreFunc {
+        name,
+        is_pub: false,
+        param_types: vec![ValType::Unknown; params.len()],
+        params,
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        inline_hint: InlineHint::None,
+        purity: Purity::PartialPure,
+        body,
+    };
+    let eff_done = syms.intern("__EffDone");
+    let eff_bind = syms.intern("__eff_bind");
+    let (f, g, missing) = (
+        syms.intern("__eff_f"),
+        syms.intern("__eff_g"),
+        syms.intern("__eff_missing"),
+    );
+    for n in first..=used {
+        let names: Vec<String> = (0..n).map(|i| format!("__eff_a{i}")).collect();
+        let args: Vec<CoreExpr> = names
+            .iter()
+            .map(|a| CoreExpr::Var(syms.intern(a)))
+            .collect();
+        let call = |args: &[CoreExpr], is_tail| CoreExpr::CallClosure {
+            closure: Box::new(CoreExpr::Var(g)),
+            args: args.to_vec(),
+            is_tail,
+        };
+        let is = |op, k: usize, then_br, else_br| CoreExpr::If {
+            cond: Box::new(CoreExpr::Prim {
+                op,
+                args: vec![CoreExpr::Var(missing), CoreExpr::IntLit(k as i64)],
+            }),
+            then_br: Box::new(then_br),
+            else_br: Box::new(else_br),
+        };
+        let mut body = call(&args, true);
+        for k in 1..n {
+            let rest = CoreExpr::Closure {
+                func: syms.intern_owned(format!("__eff_apply_rest_{}", n - k)),
+                captures: args[k..].to_vec(),
+            };
+            let more = CoreExpr::App {
+                func: eff_bind,
+                args: vec![call(&args[..k], false), rest],
+                is_tail: true,
+            };
+            body = is(PrimOp::Eq, k, more, body);
+        }
+        let partial = CoreExpr::MakeCon {
+            tag: TAG_EFF_DONE,
+            ctor_name: eff_done,
+            fields: vec![call(&args, false)],
+        };
+        body = is(
+            PrimOp::Eq,
+            n,
+            call(&args, true),
+            is(PrimOp::Gt, n, partial, body),
+        );
+        let function = CoreExpr::Var(f);
+        let body = CoreExpr::Let {
+            name: g,
+            value: Box::new(if lazy {
+                CoreExpr::Force(Box::new(function))
+            } else {
+                function
+            }),
+            body: Box::new(CoreExpr::Let {
+                name: missing,
+                value: Box::new(CoreExpr::Prim {
+                    op: PrimOp::ClosureArity,
+                    args: vec![CoreExpr::Var(g)],
+                }),
+                body: Box::new(body),
+                purity: Purity::TotalPure,
+            }),
+            purity: Purity::PartialPure,
+        };
+        let params = std::iter::once("__eff_f".to_owned())
+            .chain(names.iter().cloned())
+            .collect();
+        lifted.push(func(apply_name(n), params, body));
+        if n > 0 && n < used {
+            let params = names.into_iter().chain(["__eff_f".to_owned()]).collect();
+            let apply = CoreExpr::App {
+                func: syms.intern_owned(apply_name(n)),
+                args: std::iter::once(CoreExpr::Var(f)).chain(args).collect(),
+                is_tail: true,
+            };
+            lifted.push(func(format!("__eff_apply_rest_{n}"), params, apply));
+        }
+    }
+}
+
 pub(super) fn expr_needs_bounce(
     expr: &CoreExpr,
     syms: &SymTable,
@@ -5967,6 +6176,7 @@ pub(super) struct BounceCtx<'a> {
     handle_dispatch_funcs: &'a BTreeSet<String>,
     op_ids: &'a BTreeMap<String, i64>,
     has_bounce_closures: bool,
+    closure_arities: &'a BTreeSet<usize>,
     top_fns: &'a mut BTreeSet<String>,
 }
 
@@ -6317,11 +6527,7 @@ pub(super) fn bounce_transform_expr(
                 );
             }
             if ctx.has_bounce_closures {
-                CoreExpr::CallClosure {
-                    closure,
-                    args,
-                    is_tail,
-                }
+                call_bounce_closure(*closure, args, is_tail, ctx.closure_arities, ctx.syms)
             } else {
                 CoreExpr::MakeCon {
                     tag: TAG_EFF_DONE,
@@ -6748,6 +6954,7 @@ pub(super) fn lower_handle_on_bounce(
             handle_dispatch_funcs,
             op_ids: &info.op_ids,
             has_bounce_closures,
+            closure_arities: &info.closure_arities,
             top_fns,
         };
         bounce_transform_expr(body, &mut bctx, fresh, lifted)
@@ -6779,6 +6986,7 @@ pub(super) fn lower_handle_on_bounce(
             handle_dispatch_funcs,
             op_ids: &info.op_ids,
             has_bounce_closures,
+            closure_arities: &info.closure_arities,
             top_fns,
         };
         bounce_transform_expr(done_raw, &mut bctx, fresh, lifted)
@@ -6862,6 +7070,7 @@ pub(super) fn lower_handle_on_bounce(
                 handle_dispatch_funcs,
                 op_ids: &info.op_ids,
                 has_bounce_closures,
+                closure_arities: &info.closure_arities,
                 top_fns,
             };
             h_body = bounce_transform_expr(h_body, &mut bctx, fresh, lifted);
@@ -7621,21 +7830,19 @@ fn mark_effect_calls(
             args,
             is_tail,
         } if direct && has_bounce_closures => {
-            let call = CoreExpr::CallClosure {
-                closure: Box::new(mark_effect_calls(
-                    *closure,
-                    syms,
-                    caught,
-                    direct,
-                    has_bounce_closures,
-                    info,
-                )),
-                args: args
-                    .into_iter()
-                    .map(|a| mark_effect_calls(a, syms, caught, direct, has_bounce_closures, info))
-                    .collect(),
-                is_tail: is_tail && !direct,
-            };
+            let closure =
+                mark_effect_calls(*closure, syms, caught, direct, has_bounce_closures, info);
+            let args = args
+                .into_iter()
+                .map(|a| mark_effect_calls(a, syms, caught, direct, has_bounce_closures, info))
+                .collect();
+            let call = call_bounce_closure(
+                closure,
+                args,
+                is_tail && !direct,
+                &info.closure_arities,
+                syms,
+            );
             unwrap(call, syms)
         }
         other => map_expr_children(other, &mut |child| {

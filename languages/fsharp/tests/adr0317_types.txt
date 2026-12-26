@@ -1,0 +1,40 @@
+int 1
+string a
+float 1.500000
+float32
+bool true
+char c
+int64 7
+uint32
+byte
+bigint
+E 2
+U
+U
+int list 2
+string list
+int list 0
+string list
+int[] 1
+other
+tuple 1
+other
+int option 1
+other
+null
+G<int>
+G<string>
+S
+C
+D
+exn X 1
+exn f
+fun 2
+null
+null
+null
+other
+other
+int 0
+bool false
+string 

@@ -37,7 +37,6 @@ fn rejects(body: &str, message: &str) {
 #[test]
 fn adr0307_i1_an_expression_without_a_lowering_is_an_error() {
     for (body, rule) in [
-        ("def late(s: @@=> Int): Int = 1", "ParamType"),
         (
             "def g(a: Int): Int = a\n    println(g(@@a = 1))",
             "ExprInParens",
@@ -259,4 +258,47 @@ fn adr0307_i1_a_statement_in_a_body_without_a_lowering_is_an_error() {
         let error = compile(&source).expect_err(&source);
         assert_eq!(error, "Main.scala:2:3: unsupported expression `Expr`");
     }
+}
+
+/// The lowering does not add the default of an argument that a call leaves out.
+#[test]
+fn adr0307_i1_a_call_without_an_argument_that_has_a_default_is_an_error() {
+    for (before, call) in [
+        ("def d(x: Int = 5): Int = x", "d()"),
+        ("def d(a: Int)(x: Int = 5): Int = x + a", "d(1)()"),
+        ("def d(a: Int, x: Int = 5): Int = x + a", "d(1)"),
+        ("extension (a: Int) def d(x: Int = 5): Int = x", "3.d()"),
+        ("object O { def d(x: Int = 5): Int = x }", "O.d()"),
+        ("class M { def d(x: Int = 5): Int = x }", "(new M).d()"),
+        ("class M(val x: Int = 5)", "(new M()).x"),
+        ("case class C(a: Int, x: Int = 5)", "C(1).x"),
+        ("enum E { case A(x: Int = 5) }", "E.A()"),
+        ("trait T(val x: Int = 5)\nclass M extends T", "(new M).x"),
+        (
+            "trait T { def d(x: Int = 5): Int }\nclass M extends T { def d(x: Int): Int = x }",
+            "(new M).d()",
+        ),
+    ] {
+        let source = format!(
+            "{before}\nobject Main {{ def main(a: Array[String]): Unit = println({call}) }}\n"
+        );
+        let error = compile(&source).expect_err(&source);
+        assert!(error.starts_with("Main.scala:"), "{source}{error}");
+        assert!(
+            error.contains(": unsupported expression `"),
+            "{source}{error}"
+        );
+    }
+    prints(
+        r#"def d(a: Int, x: Int = 5): Int = x + a
+class M(val x: Int = 5) { def d(x: Int = 5): Int = x }
+case class C(a: Int, x: Int = 5)
+object Main:
+  def main(args: Array[String]): Unit =
+    println(d(1, 2))
+    println((new M(3)).x + (new M(3)).d(4))
+    println(C(1, 6))
+"#,
+        "3\n7\nC(1,6)\n",
+    );
 }

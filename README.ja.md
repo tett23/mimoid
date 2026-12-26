@@ -41,6 +41,8 @@ README.ja.md はその日本語訳である。
 - Emet（[tett23/golem](https://github.com/tett23/golem) 内の関数型言語）
 - Haskell、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2（`languages/` 配下の独立 `libpeghs` `b4d5179` 組み込みコンパイラおよび `MCOR` 静的リンク経由で E2E 検証済み、[ADR 0086](docs/adr/0086-integrate-peg-hs-head.md)、[ADR 0094](docs/adr/0094-update-peg-hs-head-5c9e704.md)、[ADR 0123](docs/adr/0123-update-peg-hs-head-7b924e0.md)、[ADR 0141](docs/adr/0141-update-peg-hs-head-4ced2f0.md)、[ADR 0154](docs/adr/0154-update-peg-hs-head-758ba17.md)、[ADR 0254](docs/adr/0254-update-peg-hs-head-b4d5179.md)、および [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md) を参照）
 
+Scala 3 では、枝やコレクションの要素に含まれる `Int` の定数について、Scala 3.5.0 と同じ数の型の推論を行う。たとえば、`val x = if b then 1 else 2.0` の `x` は `Double` になる。[ADR 0346](docs/adr/0346-give-int-constants-the-type-of-the-other-branches.md) を参照。
+
 これらの言語に対し、可変性のサポートを弱めて純粋関数の割合と不変性の保証を高めることで、不要な分岐や投機的実行を抑えた高速化を狙う。
 
 ## 第 1 級ターゲット

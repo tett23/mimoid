@@ -107,6 +107,55 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("std/time/utc", include_str!("../lib/std/time/utc.kk")),
 ];
 
+/// The three lines of `starts-with` in `std/text/parse`, whose `parse` resumes `pick` twice.
+const STARTS_WITH: &str = "  match s.slice.parse(p)
+    ParseOk(x,rest) -> Just((x,rest))
+    _               -> Nothing
+";
+
+/// `starts-with` without a second `resume` (ADR 0327, A4). The parser has no other effect, so
+/// running it again from the start with the answers of the earlier `pick`s does what the second
+/// `resume` does. `taken` has the answers of a run, the last one first; after a failure, the last
+/// `True` becomes `False`. The code has as many lines as the code it replaces.
+const STARTS_WITH_AGAIN: &str = "  mimoid/starts-with(s, p, [])
+
+
+";
+const STARTS_WITH_HELPERS: &str = "
+
+fun mimoid/starts-with( s : string, p : () -> parse a, picks : list<bool> ) : div maybe<(a,sslice)>
+  var input := s.slice
+  var todo := picks
+  var taken : list<bool> := []
+  val found = handle p
+    return(x) Just((x,input))
+    fun current-input() input
+    final ctl fail(msg) Nothing
+    fun satisfy(pred)
+      match pred(input)
+        Just((x,cap)) -> { input := cap; Just(x) }
+        Nothing       -> Nothing
+    fun pick()
+      val answer = match todo { Cons(b,rest) -> { todo := rest; b }; Nil -> True }
+      taken := Cons(answer,taken)
+      answer
+  match found
+    Just(x) -> Just(x)
+    Nothing -> match taken.drop-while(fn(b) !b)
+      Nil          -> Nothing
+      Cons(_,rest) -> mimoid/starts-with(s, p, Cons(False,rest).reverse)
+";
+
+/// The source of the embedded module `i` as the lowering reads it.
+fn source(i: usize) -> String {
+    let (name, text) = EMBEDDED[i];
+    if name != "std/text/parse" {
+        return text.to_owned();
+    }
+    assert!(text.contains(STARTS_WITH), "`starts-with` of `{name}`");
+    text.replacen(STARTS_WITH, STARTS_WITH_AGAIN, 1) + STARTS_WITH_HELPERS
+}
+
 /// The module every module outside `std/core` imports implicitly.
 pub(crate) const CORE: &str = "std/core";
 
@@ -397,7 +446,7 @@ fn store_cached_module(i: usize, cst: &CstNode, iface: &ModuleInterface) {
 pub(crate) fn module(i: usize) -> Result<&'static LibModule, String> {
     slots()[i]
         .get_or_init(|| {
-            let (name, src) = EMBEDDED[i];
+            let (name, _) = EMBEDDED[i];
             if let Some((cst, iface)) = load_cached_module(i) {
                 return Ok(LibModule {
                     index: i,
@@ -407,7 +456,7 @@ pub(crate) fn module(i: usize) -> Result<&'static LibModule, String> {
                 });
             }
             let file = format!("{name}.kk");
-            let cst = crate::lower::parse(src).map_err(|e| format!("{file}: {e}"))?;
+            let cst = crate::lower::parse(&source(i)).map_err(|e| format!("{file}: {e}"))?;
             let iface = crate::lower::collect_interface(Path::new(&file), &cst, input_index(i))
                 .map_err(|e| format!("{file}: {e}"))?;
             store_cached_module(i, &cst, &iface);

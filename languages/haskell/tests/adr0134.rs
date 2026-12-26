@@ -245,19 +245,16 @@ fn hs_class_decl<'a>(name: &'a str) -> FixtureNode<'a> {
 /// methods: only the types of the module matter here.
 fn hs_eq_down_cbor() -> Vec<u8> {
     let atom = |child| rule("TypeAtom", vec![child]);
-    let paren = |kind, app| {
-        let open = rule("LParen", vec![tok("Sym", "(")]);
-        let close = rule("RParen", vec![tok("Sym", ")")]);
-        let ty = rule("TypeExpr", vec![rule("TypeApp", app)]);
-        rule(kind, vec![open, ty, close])
-    };
-    let eq = || hs_qcon_id("MimoidDerive.Eq");
-    let context = paren("Context", vec![atom(eq()), atom(hs_var_id("a"))]);
-    let down = paren(
+    let app = vec![atom(hs_qcon_id("Down")), atom(hs_var_id("a"))];
+    let down = rule(
         "TypeAtom",
-        vec![atom(hs_qcon_id("Down")), atom(hs_var_id("a"))],
+        vec![
+            rule("LParen", vec![tok("Sym", "(")]),
+            rule("TypeExpr", vec![rule("TypeApp", app)]),
+            rule("RParen", vec![tok("Sym", ")")]),
+        ],
     );
-    let body = rule("InstBody", vec![context, eq(), down]);
+    let body = rule("InstBody", vec![hs_qcon_id("Eq"), down]);
     let decl = rule("TopDecl", vec![rule("InstanceDecl", vec![body])]);
     let cst = rule("Module", vec![rule("Block", vec![decl])]);
     encode_cst_doc(Some(cst), &[])
@@ -582,7 +579,7 @@ fn adr0134_i1_compile_data_char_general_category_with_parser_without_peghs() {
             return Ok(encode_cst_doc(Some(cst), &[]));
         }
         // `Data.Char` reads its tables with `GHC.Exts`, which imports `Data.Ord` (ADR 0197).
-        if src.starts_with("instance (MimoidDerive.Eq a) => MimoidDerive.Eq (Down a) where") {
+        if src == "instance Eq (Down a)\n" {
             return Ok(hs_eq_down_cbor());
         }
         if src.contains("instance MimoidDerive.Eq GeneralCategory where")

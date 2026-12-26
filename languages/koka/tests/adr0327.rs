@@ -254,6 +254,70 @@ fun main()
     );
 }
 
+/// `starts-with` of `std/text/parse` tries the other branch of a `pick` after a failure, also one
+/// that comes after the `pick` has given a value.
+#[test]
+fn adr0327_a4_paths_and_parsers_try_every_branch() {
+    assert_prints(
+        r#"import std/os/path
+import std/text/parse
+fun show-parse(m : maybe<(string,sslice)>) : string
+  match m
+    Just((x,rest)) -> x ++ "|" ++ rest.string
+    Nothing -> "none"
+fun word() : parse string
+  (fn() pstring("a")) || (fn() pstring("ab"))
+fun full() : parse string
+  val w = word()
+  eof()
+  w
+fun three() : parse string
+  val x = choose([fn() pstring("x"), fn() pstring("xy"), fn() pstring("xyz")])
+  val y = optional("-", fn() pstring("y"))
+  char('!')
+  x ++ "," ++ y
+fun main()
+  println(path("/a/b").string)
+  println(path("c:/foo/test.txt").string)
+  println(path("c:\\foo\\test.txt").string)
+  println(path("/foo//./bar/../test.txt").string)
+  println(path("a").string)
+  println(path("").string)
+  println(path("/").string)
+  println((path("a") / path("b.txt")).string)
+  println("abc".starts-with(word).show-parse)
+  println("ab".starts-with(full).show-parse)
+  println("abc".starts-with(full).show-parse)
+  println("xyz!?".starts-with(three).show-parse)
+  println("xy!?".starts-with(three).show-parse)
+  println("x!?".starts-with(three).show-parse)
+  println("xz!".starts-with(three).show-parse)
+  println("aab".starts-with(fn() many(fn() char('a')).string).show-parse)
+  println("".starts-with(fn() many(fn() char('a')).string).show-parse)
+  println("-12z".starts-with(fn() pint().show).show-parse)
+"#,
+        r#"/a/b
+c:/foo/test.txt
+c:/foo/test.txt
+/foo/test.txt
+a
+.
+.
+a/b.txt
+a|bc
+ab|
+none
+xyz,-|?
+x,y|?
+x,-|?
+none
+aa|b
+|
+-12|z
+"#,
+    );
+}
+
 #[test]
 fn adr0327_a4_replace_all_replaces_from_the_left() {
     assert_prints(

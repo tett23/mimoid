@@ -2,7 +2,6 @@
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE CPP #-}
 -- Foreign.Marshal.Utils (ADR 0132, ADR 0184).
-#ifdef MIMOID_FFI
 module Foreign.Marshal.Utils
   ( copyBytes
   , moveBytes
@@ -11,8 +10,12 @@ module Foreign.Marshal.Utils
   , new
   , fromBool
   , toBool
+  , maybeNew
+  , withMany
+#ifdef MIMOID_FFI
   , maybeWith
   , maybePeek
+#endif
   ) where
 
 import Data.Word (Word8)
@@ -48,6 +51,15 @@ fromBool b = if b then 1 else 0
 toBool :: (Eq a, Num a) => a -> Bool
 toBool x = x /= 0
 
+maybeNew :: (a -> IO (Ptr b)) -> Maybe a -> IO (Ptr b)
+maybeNew = maybe (pure nullPtr)
+
+withMany :: (a -> (b -> res) -> res) -> [a] -> ([b] -> res) -> res
+withMany withOne xs f = case xs of
+  [] -> f []
+  x : rest -> withOne x (\y -> withMany withOne rest (\ys -> f (y : ys)))
+
+#ifdef MIMOID_FFI
 maybeWith :: (a -> (Ptr b -> IO c) -> IO c) -> Maybe a -> (Ptr b -> IO c) -> IO c
 maybeWith f m k = case m of
   Nothing -> k nullPtr
@@ -55,18 +67,4 @@ maybeWith f m k = case m of
 
 maybePeek :: (Ptr a -> IO b) -> Ptr a -> IO (Maybe b)
 maybePeek f p = if p == nullPtr then pure Nothing else fmap Just (f p)
-#else
-module Foreign.Marshal.Utils
-  ( copyBytes
-  ) where
-
-import Foreign.Ptr (Ptr (..))
-import GHC.Exts (Int (..), copyAddrToAddrNonOverlapping#)
-import GHC.IO (IO (..))
-
-copyBytes :: Ptr a -> Ptr a -> Int -> IO ()
-copyBytes (Ptr dst#) (Ptr src#) (I# len#) =
-  if I# len# <= 0
-    then pure ()
-    else IO (\s0 -> (# copyAddrToAddrNonOverlapping# src# dst# len# s0, () #))
 #endif

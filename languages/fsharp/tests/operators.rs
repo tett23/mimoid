@@ -99,8 +99,8 @@ fn constants_outside_their_type_are_errors() {
 #[test]
 fn type_tests_without_a_known_result_are_errors() {
     assert_error(
-        "let f (x: obj) = x :? string",
-        "Main.fs:2:23: unsupported type test `:? string`: \
+        "let f x = x :? string",
+        "Main.fs:2:16: unsupported type test `:? string`: \
          the type of the value is not known at compile time",
     );
 }
@@ -132,8 +132,8 @@ fn patterns_that_are_not_matched_are_errors() {
 #[test]
 fn type_test_patterns_without_a_known_result_are_errors() {
     assert_error(
-        "let f (x: obj) = match x with :? string -> 1 | _ -> 2",
-        "Main.fs:2:34: unsupported type test `:? string`: \
+        "let f x = match x with :? string -> 1 | _ -> 2",
+        "Main.fs:2:27: unsupported type test `:? string`: \
          the type of the value is not known at compile time",
     );
     assert_error(
@@ -146,13 +146,13 @@ fn type_test_patterns_without_a_known_result_are_errors() {
 #[test]
 fn casts_to_a_type_that_is_not_known_are_errors() {
     assert_error(
-        "let f (x: obj) = x :?> string",
-        "Main.fs:2:24: unsupported cast `:?> string`: \
+        "let f x = x :?> string",
+        "Main.fs:2:17: unsupported cast `:?> string`: \
          the type of the value is not known to be the same at compile time",
     );
     assert_error(
-        "let f (x: obj) : string = downcast x",
-        "Main.fs:2:27: unsupported cast `downcast`",
+        "let f x : string = downcast x",
+        "Main.fs:2:20: unsupported cast `downcast`",
     );
 }
 

@@ -62,6 +62,18 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
+        let outer = self.use_types(env);
+        let value = self.lower_def_value(body, env, scope);
+        self.types = outer;
+        value
+    }
+
+    fn lower_def_value(
+        &mut self,
+        body: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
         if !contains_return(body) {
             let outer = self.returns.take();
             let value = self.lower_body(body, env, scope);

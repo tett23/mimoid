@@ -7271,6 +7271,23 @@ where
                     }
                     asm.mov_rr(rd, RCX);
                 }
+                PrimOp::ClosureArity => {
+                    // The total, without the flag in its top bit, less the captures.
+                    let null = asm.new_label();
+                    let done = asm.new_label();
+                    asm.test_rr(ra, ra);
+                    asm.jcc_label(Cc::E, null);
+                    asm.load_m32z_to_64(RCX, ra, 12);
+                    asm.shl_ri(RCX, 33);
+                    asm.shr_ri(RCX, 33);
+                    asm.load_m32z_to_64(rd, ra, 8);
+                    asm.sub_rr(RCX, rd);
+                    asm.mov_rr(rd, RCX);
+                    asm.jmp_label(done);
+                    asm.bind(null);
+                    asm.mov_ri64(rd, 0);
+                    asm.bind(done);
+                }
                 PrimOp::ExactIsNull => {
                     asm.test_rr(ra, ra);
                     asm.setcc_r(rd, Cc::E);

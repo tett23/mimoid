@@ -1,0 +1,277 @@
+More programs that use the modules of containers (ADR 0199). The results are those of GHC 9.10.3.
+
+=== modules read instances
+module Main where
+import qualified Data.Map as M
+import qualified Data.Set as S
+import qualified Data.IntMap as I
+import qualified Data.IntSet as IS
+import qualified Data.Sequence as Q
+import Data.Tree
+import Data.Graph
+import Data.Functor.Classes (readsPrec1)
+import Text.Read (readMaybe)
+
+main :: IO ()
+main = do
+  print (read "fromList [(2,'b'),(1,'a')]" :: M.Map Int Char)
+  print (read " ( fromList [3,1,2] ) " :: S.Set Int)
+  print (read "fromList [(-1,\"x\")]" :: I.IntMap String)
+  print (read "fromList [5,-5]" :: IS.IntSet)
+  print (read "[fromList [1,2],fromList []]" :: [Q.Seq Int])
+  print (read "Node {rootLabel = 1, subForest = [Node {rootLabel = 2, subForest = []}]}" :: Tree Int)
+  print (read "AcyclicSCC 3" :: SCC Int, readMaybe "NECyclicSCC (1 :| [2])" :: Maybe (SCC Int))
+  print (readMaybe "fromList [1," :: Maybe (S.Set Int), readMaybe "Just (fromList [1])" :: Maybe (Maybe (S.Set Int)))
+  print (readMaybe "Just fromList [1]" :: Maybe (Maybe (S.Set Int)))
+  print (readsPrec1 0 "fromList [(1,2)] x" :: [(M.Map Int Int, String)])
+  print (readsPrec1 0 "fromList [1,2] x" :: [(Q.Seq Int, String)])
+  print (read "1 :< fromList [2]" :: Q.ViewL Int, read "EmptyR" :: Q.ViewR Int)
+--- output
+fromList [(1,'a'),(2,'b')]
+fromList [1,2,3]
+fromList [(-1,"x")]
+fromList [-5,5]
+[fromList [1,2],fromList []]
+Node {rootLabel = 1, subForest = [Node {rootLabel = 2, subForest = []}]}
+(AcyclicSCC 3,Just (NECyclicSCC (1 :| [2])))
+(Nothing,Just (Just (fromList [1])))
+Nothing
+[(fromList [(1,2)]," x")]
+[(fromList [1,2]," x")]
+(1 :< fromList [2],EmptyR)
+
+=== modules overloaded lists and strings
+{-# LANGUAGE OverloadedLists, OverloadedStrings, TypeFamilies #-}
+module Main where
+import qualified Data.Map as M
+import qualified Data.Set as S
+import qualified Data.IntMap as I
+import qualified Data.IntSet as IS
+import qualified Data.Sequence as Q
+import qualified GHC.IsList as L
+
+main :: IO ()
+main = do
+  print ([(2, 'b'), (1, 'a')] :: M.Map Int Char)
+  print ([3, 1, 2] :: S.Set Int)
+  print ([(4, 'x')] :: I.IntMap Char, [9, -9] :: IS.IntSet)
+  print ("abc" :: Q.Seq Char, [1, 2] :: Q.Seq Int)
+  print (L.toList ([3, 1] :: S.Set Int) == L.fromList [1, 3])
+--- output
+fromList [(1,'a'),(2,'b')]
+fromList [1,2,3]
+(fromList [(4,'x')],fromList [-9,9])
+(fromList "abc",fromList [1,2])
+True
+
+=== modules force evaluates every element
+module Main where
+import qualified Data.IntMap as I
+import qualified Data.Sequence as Q
+import qualified Data.Map as M
+import Control.DeepSeq
+import Control.Exception
+import Data.Tree
+import Data.Graph
+
+try' :: NFData a => String -> a -> IO ()
+try' n x = do
+  r <- try (evaluate (rnf x)) :: IO (Either ErrorCall ())
+  putStrLn (n ++ ": " ++ either (\e -> takeWhile (/= '\n') (show e)) show r)
+
+main :: IO ()
+main = do
+  try' "intmap" (I.fromList [(i, if i == 7 then error "seven" else i) | i <- [-3 .. 20]])
+  try' "intmap ok" (I.fromList [(i, i) | i <- [-3 .. 20]])
+  try' "seq" (Q.fromList [if i `elem` [0, 9, 19] then error (show i) else i | i <- [0 .. 19 :: Int]])
+  try' "seq middle" (Q.fromList [if i == 9 then error (show i) else i | i <- [0 .. 19 :: Int]])
+  try' "seq last" (Q.fromList [if i `elem` [9, 19] then error (show i) else i | i <- [0 .. 19 :: Int]])
+  try' "tree" (Node 1 [Node 2 [], Node (error "leaf") []] :: Tree Int)
+  try' "scc" (CyclicSCC [1, error "vertex"] :: SCC Int)
+  try' "map" (M.fromList [(1 :: Int, Q.fromList [error "deep" :: Int])])
+--- output
+intmap: seven
+intmap ok: ()
+seq: 0
+seq middle: 9
+seq last: 19
+tree: leaf
+scc: vertex
+map: deep
+
+=== modules intmap and intset keys
+module Main where
+import qualified Data.IntMap as I
+import qualified Data.IntMap.Strict as IS
+import qualified Data.IntSet as S
+import qualified Data.IntMap.Merge.Strict as MS
+import qualified Data.IntMap.Merge.Lazy as ML
+
+ks :: [Int]
+ks = [0, -1, 1, minBound, maxBound, 63, 64, 65, -64, -65, 128, 4096, -4096, 1000000007]
+
+main :: IO ()
+main = do
+  let s = S.fromList ks
+      m = I.fromList [(k, k) | k <- ks]
+      n = I.fromList [(k, show k) | k <- [-64, 0, 5, 64, maxBound]]
+  print s
+  print (S.toDescList s, S.size s)
+  print m
+  print [(k, S.lookupLT k s, S.lookupGE k s, I.lookupGT k m, I.lookupLE k m) | k <- ks ++ [5, -5]]
+  print (S.split 0 s, S.splitMember 64 s, S.partition even s)
+  print (S.findMin s, S.findMax s, S.deleteMin s, S.maxView s)
+  print (S.union s (S.fromList [1 .. 70]) S.\\ S.fromList [2 .. 69])
+  print (S.takeWhileAntitone (< 64) s, S.dropWhileAntitone (< 64) s, S.spanAntitone (< -64) s)
+  print (S.foldr (:) [] s == S.toAscList s, S.foldl (flip (:)) [] s, S.foldl' (+) 0 s, S.foldr' max minBound s)
+  print (S.map (`div` 2) s, S.filter (> 0) s, S.isSubsetOf (S.fromList [0, 64]) s, S.disjoint s (S.fromList [2]))
+  print (I.unionWith (++) n (I.fromList [(0, "z"), (6, "s")]), I.intersectionWith (,) m n, I.difference m n)
+  print (I.mergeWithKey (\_ a b -> if a == 0 then Nothing else Just (show a ++ b)) (I.map show) id m n)
+  print (MS.merge MS.dropMissing (MS.mapMissing (\k _ -> show k)) (MS.zipWithMatched (\_ a b -> show a ++ b)) m n)
+  print (ML.mergeA (ML.traverseMissing (\k a -> [show (k + a)])) ML.dropMissing (ML.zipWithAMatched (\_ a b -> [b, show a])) (I.fromList [(1, 1), (2, 2)]) (I.fromList [(2, "b"), (3, "c")]))
+  print (I.alterF (\v -> [v, Nothing, Just 3]) 64 (I.fromList [(64, 1), (-1, 2)]))
+  print (fst (IS.insertLookupWithKey (\k a b -> k + a + b) 64 1 m), fst (IS.insertLookupWithKey (\_ a _ -> a) 7 1 m))
+  print (I.minViewWithKey m, I.updateMax (const Nothing) n, I.foldrWithKey (\k v r -> k + v + r) 0 m)
+  print (I.fromAscList [(1, 'a'), (1, 'b'), (3, 'c')], I.fromDistinctAscList [(-2, 'a'), (3, 'c')], I.fromListWith (++) [(1, "a"), (1, "b")])
+  print (I.partitionWithKey (\k _ -> even k) m, I.mapEither (\v -> if v < 0 then Left v else Right v) m)
+  print (I.splitRoot m, I.keysSet m == s, I.restrictKeys m (S.fromList [0, 63]), I.withoutKeys m (S.fromList [0, 63]))
+  print (compare m (I.insert 0 1 m), m == m, m <> m == m, fmap (+ 1) (I.fromList [(1, 1)]))
+--- output
+fromList [-9223372036854775808,-4096,-65,-64,-1,0,1,63,64,65,128,4096,1000000007,9223372036854775807]
+([9223372036854775807,1000000007,4096,128,65,64,63,1,0,-1,-64,-65,-4096,-9223372036854775808],14)
+fromList [(-9223372036854775808,-9223372036854775808),(-4096,-4096),(-65,-65),(-64,-64),(-1,-1),(0,0),(1,1),(63,63),(64,64),(65,65),(128,128),(4096,4096),(1000000007,1000000007),(9223372036854775807,9223372036854775807)]
+[(0,Just (-1),Just 0,Just (1,1),Just (0,0)),(-1,Just (-64),Just (-1),Just (0,0),Just (-1,-1)),(1,Just 0,Just 1,Just (63,63),Just (1,1)),(-9223372036854775808,Nothing,Just (-9223372036854775808),Just (-4096,-4096),Just (-9223372036854775808,-9223372036854775808)),(9223372036854775807,Just 1000000007,Just 9223372036854775807,Nothing,Just (9223372036854775807,9223372036854775807)),(63,Just 1,Just 63,Just (64,64),Just (63,63)),(64,Just 63,Just 64,Just (65,65),Just (64,64)),(65,Just 64,Just 65,Just (128,128),Just (65,65)),(-64,Just (-65),Just (-64),Just (-1,-1),Just (-64,-64)),(-65,Just (-4096),Just (-65),Just (-64,-64),Just (-65,-65)),(128,Just 65,Just 128,Just (4096,4096),Just (128,128)),(4096,Just 128,Just 4096,Just (1000000007,1000000007),Just (4096,4096)),(-4096,Just (-9223372036854775808),Just (-4096),Just (-65,-65),Just (-4096,-4096)),(1000000007,Just 4096,Just 1000000007,Just (9223372036854775807,9223372036854775807),Just (1000000007,1000000007)),(5,Just 1,Just 63,Just (63,63),Just (1,1)),(-5,Just (-64),Just (-1),Just (-1,-1),Just (-64,-64))]
+((fromList [-9223372036854775808,-4096,-65,-64,-1],fromList [1,63,64,65,128,4096,1000000007,9223372036854775807]),(fromList [-9223372036854775808,-4096,-65,-64,-1,0,1,63],True,fromList [65,128,4096,1000000007,9223372036854775807]),(fromList [-9223372036854775808,-4096,-64,0,64,128,4096],fromList [-65,-1,1,63,65,1000000007,9223372036854775807]))
+(-9223372036854775808,9223372036854775807,fromList [-4096,-65,-64,-1,0,1,63,64,65,128,4096,1000000007,9223372036854775807],Just (9223372036854775807,fromList [-9223372036854775808,-4096,-65,-64,-1,0,1,63,64,65,128,4096,1000000007]))
+fromList [-9223372036854775808,-4096,-65,-64,-1,0,1,70,128,4096,1000000007,9223372036854775807]
+(fromList [-9223372036854775808,-4096,-65,-64,-1,0,1,63],fromList [64,65,128,4096,1000000007,9223372036854775807],(fromList [-9223372036854775808,-4096,-65],fromList [-64,-1,0,1,63,64,65,128,4096,1000000007,9223372036854775807]))
+(True,[9223372036854775807,1000000007,4096,128,65,64,63,1,0,-1,-64,-65,-4096,-9223372036854775808],1000000197,9223372036854775807)
+(fromList [-4611686018427387904,-2048,-33,-32,-1,0,31,32,64,2048,500000003,4611686018427387903],fromList [1,63,64,65,128,4096,1000000007,9223372036854775807],True,True)
+(fromList [(-64,"-64"),(0,"0z"),(5,"5"),(6,"s"),(64,"64"),(9223372036854775807,"9223372036854775807")],fromList [(-64,(-64,"-64")),(0,(0,"0")),(64,(64,"64")),(9223372036854775807,(9223372036854775807,"9223372036854775807"))],fromList [(-9223372036854775808,-9223372036854775808),(-4096,-4096),(-65,-65),(-1,-1),(1,1),(63,63),(65,65),(128,128),(4096,4096),(1000000007,1000000007)])
+fromList [(-9223372036854775808,"-9223372036854775808"),(-4096,"-4096"),(-65,"-65"),(-64,"-64-64"),(-1,"-1"),(1,"1"),(5,"5"),(63,"63"),(64,"6464"),(65,"65"),(128,"128"),(4096,"4096"),(1000000007,"1000000007"),(9223372036854775807,"92233720368547758079223372036854775807")]
+fromList [(-64,"-64-64"),(0,"00"),(5,"5"),(64,"6464"),(9223372036854775807,"92233720368547758079223372036854775807")]
+[fromList [(1,"2"),(2,"b")],fromList [(1,"2"),(2,"2")]]
+[fromList [(-1,2),(64,1)],fromList [(-1,2)],fromList [(-1,2),(64,3)]]
+(Just 64,Nothing)
+(Just ((-9223372036854775808,-9223372036854775808),fromList [(-4096,-4096),(-65,-65),(-64,-64),(-1,-1),(0,0),(1,1),(63,63),(64,64),(65,65),(128,128),(4096,4096),(1000000007,1000000007),(9223372036854775807,9223372036854775807)]),fromList [(-64,"-64"),(0,"0"),(5,"5"),(64,"64")],2000000394)
+(fromList [(1,'b'),(3,'c')],fromList [(-2,'a'),(3,'c')],fromList [(1,"ba")])
+((fromList [(-9223372036854775808,-9223372036854775808),(-4096,-4096),(-64,-64),(0,0),(64,64),(128,128),(4096,4096)],fromList [(-65,-65),(-1,-1),(1,1),(63,63),(65,65),(1000000007,1000000007),(9223372036854775807,9223372036854775807)]),(fromList [(-9223372036854775808,-9223372036854775808),(-4096,-4096),(-65,-65),(-64,-64),(-1,-1)],fromList [(0,0),(1,1),(63,63),(64,64),(65,65),(128,128),(4096,4096),(1000000007,1000000007),(9223372036854775807,9223372036854775807)]))
+([fromList [(-9223372036854775808,-9223372036854775808),(-4096,-4096),(-65,-65),(-64,-64),(-1,-1)],fromList [(0,0),(1,1),(63,63),(64,64),(65,65),(128,128),(4096,4096),(1000000007,1000000007),(9223372036854775807,9223372036854775807)]],True,fromList [(0,0),(63,63)],fromList [(-9223372036854775808,-9223372036854775808),(-4096,-4096),(-65,-65),(-64,-64),(-1,-1),(1,1),(64,64),(65,65),(128,128),(4096,4096),(1000000007,1000000007),(9223372036854775807,9223372036854775807)])
+(LT,True,True,fromList [(1,2)])
+
+=== modules seq operations
+module Main where
+import qualified Data.Sequence as Q
+import Data.Sequence (Seq (..), (<|), (|>), (><), ViewL (..), ViewR (..))
+import Data.Foldable (toList, foldl')
+import Data.Char (toUpper)
+
+main :: IO ()
+main = do
+  let s = Q.fromList [1 .. 40 :: Int]
+  print [Q.index (Q.fromList "abc") 1, 'z']
+  print (map (`Q.lookup` s) [-1, 0, 39, 40])
+  print (Q.splitAt 0 s == (Q.empty, s), Q.splitAt 41 s == (s, Q.empty), fmap Q.length (Q.splitAt (-3) s))
+  print (Q.insertAt (-1) 0 (Q.fromList [1, 2]), Q.insertAt 9 0 (Q.fromList [1, 2]), Q.insertAt 1 0 (Q.fromList [1, 2]))
+  print (Q.deleteAt 5 (Q.fromList [1, 2]), Q.deleteAt 1 (Q.fromList [1, 2]), Q.update 7 'x' (Q.fromList "ab"), Q.adjust toUpper 1 (Q.fromList "ab"))
+  print (Q.sort (Q.fromList [3, 1, 2 :: Int]), Q.unstableSort (Q.fromList "hello world"), Q.sortOn negate s == Q.reverse s)
+  print (toList (Q.chunksOf 13 (Q.take 39 s)))
+  print (Q.tails (Q.fromList "abc"), Q.inits (Q.fromList "abc"))
+  print (Q.spanl (< 3) s == Q.splitAt 2 s, Q.breakl (> 38) s, Q.partition even (Q.take 6 s))
+  print (Q.elemIndexL 3 s, Q.elemIndicesL 'a' (Q.fromList "abca"), Q.findIndexR odd s, Q.findIndicesL (> 37) s)
+  print (Q.foldlWithIndex (\a i x -> a + i * x) 0 s, Q.foldrWithIndex (\i x a -> i - x + a) 0 s)
+  print (Q.mapWithIndex (,) (Q.fromList "ab"), Q.zip (Q.fromList "ab") s, Q.unzip (Q.fromList [(1, 'a'), (2, 'b')]))
+  print (Q.scanl (+) 0 (Q.fromList [1, 2, 3]), Q.scanr1 (+) (Q.fromList [1, 2, 3]))
+  print (Q.replicate 3 'x', Q.replicateA 2 (Just 1), Q.fromFunction 4 (* 2), Q.cycleTaking 5 (Q.fromList "ab"), Q.intersperse ',' (Q.fromList "abc"))
+  print ((,) <$> Q.fromList [1, 2] <*> Q.fromList "abc", Q.fromList [1, 2] *> Q.fromList "ab", Q.fromList [1, 2, 3] >>= \x -> Q.replicate x x)
+  print (Q.viewl s == 1 :< Q.drop 1 s, Q.viewr (Q.fromList "ab"), Q.unfoldr (\n -> if n > 4 then Nothing else Just (n, n + 1)) 0, Q.iterateN 4 (* 3) 1)
+  print (foldl' (flip (<|)) Q.empty s == Q.reverse s, foldl' (|>) Q.empty s == s, (s >< s) Q.!? 40)
+  print (traverse (\x -> if x > 0 then Just x else Nothing) s == Just s, compare s (Q.take 3 s), sum s, maximum s, length (s <> s))
+  case s of
+    a :<| (rest :|> b) -> print (a, b, Q.length rest)
+    _ -> print "?"
+--- output
+"bz"
+[Nothing,Just 1,Just 40,Nothing]
+(True,True,(fromList [],40))
+(fromList [0,1,2],fromList [1,2,0],fromList [1,0,2])
+(fromList [1,2],fromList [1],fromList "ab",fromList "aB")
+(fromList [1,2,3],fromList " dehllloorw",True)
+[fromList [1,2,3,4,5,6,7,8,9,10,11,12,13],fromList [14,15,16,17,18,19,20,21,22,23,24,25,26],fromList [27,28,29,30,31,32,33,34,35,36,37,38,39]]
+(fromList [fromList "abc",fromList "bc",fromList "c",fromList ""],fromList [fromList "",fromList "a",fromList "ab",fromList "abc"])
+(True,(fromList [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38],fromList [39,40]),(fromList [2,4,6],fromList [1,3,5]))
+(Just 2,[0,3],Just 38,[37,38,39])
+(21320,-40)
+(fromList [(0,'a'),(1,'b')],fromList [('a',1),('b',2)],(fromList [1,2],fromList "ab"))
+(fromList [0,1,3,6],fromList [6,5,3])
+(fromList "xxx",Just (fromList [1,1]),fromList [0,2,4,6],fromList "ababa",fromList "a,b,c")
+(fromList [(1,'a'),(1,'b'),(1,'c'),(2,'a'),(2,'b'),(2,'c')],fromList "abab",fromList [1,2,2,3,3,3])
+(True,fromList "a" :> 'b',fromList [0,1,2,3,4],fromList [1,3,9,27])
+(True,True,Just 1)
+(True,GT,820,40,80)
+(1,40,38)
+
+=== modules errors
+module Main where
+import qualified Data.Map as M
+import qualified Data.Set as S
+import qualified Data.IntMap as I
+import qualified Data.IntSet as IS
+import qualified Data.Sequence as Q
+import Control.Exception
+
+t :: Show a => String -> a -> IO ()
+t n x = do
+  r <- try (evaluate (length (show x)))
+  putStrLn (n ++ ": " ++ either (\e -> head (lines (displayException (e :: SomeException)))) show r)
+
+main :: IO ()
+main = do
+  let m = M.fromList [(1 :: Int, 'a')]
+      e = M.empty :: M.Map Int Char
+      ie = I.empty :: I.IntMap Char
+  t "find" (m M.! 2)
+  t "findIndex" (M.findIndex 2 m)
+  t "elemAt" (M.elemAt 3 m)
+  t "deleteAt" (M.deleteAt 3 m)
+  t "updateAt" (M.updateAt (\_ _ -> Nothing) (-1) m)
+  t "findMin" (M.findMin e)
+  t "findMax" (M.findMax e)
+  t "deleteFindMin" (fst (M.deleteFindMin e))
+  t "set findMin" (S.findMin (S.empty :: S.Set Int))
+  t "set elemAt" (S.elemAt 1 (S.fromList "a"))
+  t "set findIndex" (S.findIndex 'b' (S.fromList "a"))
+  t "set deleteFindMax" (fst (S.deleteFindMax (S.empty :: S.Set Int)))
+  t "int find" (I.fromList [(1, 'a')] I.! 2)
+  t "int findMin" (I.findMin ie)
+  t "int findMax" (I.findMax ie)
+  t "intset findMin" (IS.findMin IS.empty)
+  t "intset deleteFindMin" (fst (IS.deleteFindMin IS.empty))
+  t "seq index" (Q.index (Q.fromList "ab") 5)
+  t "seq chunks" (Q.chunksOf 0 (Q.fromList "ab"))
+  t "seq replicate" (Q.replicate (-1) 'a')
+  t "seq cycleTaking" (Q.cycleTaking 3 (Q.empty :: Q.Seq Int))
+  t "seq fromFunction" (Q.fromFunction (-1) id)
+--- output
+find: Map.!: given key is not an element in the map
+findIndex: Map.findIndex: element is not in the map
+elemAt: Map.elemAt: index out of range
+deleteAt: Map.deleteAt: index out of range
+updateAt: Map.updateAt: index out of range
+findMin: Map.findMin: empty map has no minimal element
+findMax: Map.findMax: empty map has no maximal element
+deleteFindMin: Map.deleteFindMin: can not return the minimal element of an empty map
+set findMin: Set.findMin: empty set has no minimal element
+set elemAt: Set.elemAt: index out of range
+set findIndex: Set.findIndex: element is not in the set
+set deleteFindMax: Set.deleteFindMax: can not return the maximal element of an empty set
+int find: IntMap.!: key 2 is not an element of the map
+int findMin: findMin: empty map has no minimal element
+int findMax: findMax: empty map has no maximal element
+intset findMin: findMin: empty set has no minimal element
+intset deleteFindMin: deleteFindMin: empty set has no minimal element
+seq index: index out of bounds in call to: Data.Sequence.index 5
+seq chunks: chunksOf: A non-empty sequence can only be broken up into positively-sized chunks.
+seq replicate: replicate takes a nonnegative integer argument
+seq cycleTaking: cycleTaking cannot take a positive number of elements from an empty cycle.
+seq fromFunction: Data.Sequence.fromFunction called with negative len

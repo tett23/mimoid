@@ -1344,8 +1344,7 @@ fn adr0146_i4_unused_raw_field_is_not_dropped_on_reuse() {
 }
 
 /// Strings, booleans and characters keep their type through variables, parameters and results.
-/// The expected lines are the output of Scala 3.5.0. A parameter by name, which was evaluated
-/// before the call, is an error until ADR 0298 (ADR 0307).
+/// The expected lines are the output of Scala 3.5.0 (ADR 0307).
 #[test]
 fn values_of_a_known_type_are_joined_compared_and_printed_by_it() {
     assert_program_prints(

@@ -1059,6 +1059,7 @@ impl LowerCtx {
             .map(|i| self.fresh.fresh(&format!("_{}_m{i}", clean_sym(sym))))
             .collect();
         scope.extend(pvars.iter().cloned());
+        self.erase_params(&pvars, mty);
         let (params, body) = if n < k && clauses.len() == 1 {
             let extra: Vec<String> = (n..k)
                 .map(|i| self.fresh.fresh(&format!("_me{i}")))
@@ -1092,21 +1093,17 @@ impl LowerCtx {
     ) -> Result<FrontendExpr, String> {
         let ca = clause.child_rule("ClauseAt").ok_or("clause")?;
         let rhs = ca.child_rule("ParseRHS").ok_or("clause")?;
-        let pats = self.extract_clause_arg_pats(ca)?;
+        let mut pats = self.extract_clause_arg_pats(ca)?;
+        self.drop_erased(&mut pats, pvars);
         if !pats.iter().all(|p| matches!(p, Pat::Var(_) | Pat::Wild)) {
             let f = self.lower_clause_list(&[clause], pvars, &[], outer_env, scope)?;
             return Ok(call_closure(f, extra.iter().map(var).collect()));
         }
-        let mut env = outer_env.clone();
+        let (mut env, tested) = self.with_implicit_names(ca, outer_env);
+        self.check_tested(&[(tested, &pats)])?;
         for (p, v) in pats.iter().zip(pvars) {
             if let Pat::Var(raw) = p {
-                env.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: v.clone(),
-                        is_float: false,
-                    },
-                );
+                super::erased::bind(&mut env, raw, v, false);
             }
         }
         if let Some(wb) = rhs.child_rule("WhereBlock")

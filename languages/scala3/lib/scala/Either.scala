@@ -13,7 +13,7 @@ package scala {
       case Right(_) => true
     }
 
-    def getOrElse[B1](or: B1): B1 = this match {
+    def getOrElse[B1](or: => B1): B1 = this match {
       case Right(b) => b
       case Left(_) => or
     }

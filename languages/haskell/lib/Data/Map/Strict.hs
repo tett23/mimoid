@@ -1,117 +1,168 @@
--- Finite maps with strict values (ADR 0199): the functions of Data.Map.Strict.Internal, and
--- of Data.Map.Internal those that store no new value.
-module Data.Map.Strict
-  ( Map
-  , size
-  , null
-  , lookup
-  , findWithDefault
-  , member
-  , notMember
-  , (!)
-  , (!?)
-  , lookupLT
-  , lookupGT
-  , lookupLE
-  , lookupGE
-  , empty
-  , singleton
-  , insert
-  , insertWith
-  , insertWithKey
-  , insertLookupWithKey
-  , delete
-  , adjust
-  , adjustWithKey
-  , update
-  , updateWithKey
-  , updateLookupWithKey
-  , alter
-  , alterF
-  , union
-  , unions
-  , unionWith
-  , unionWithKey
-  , unionsWith
-  , difference
-  , (\\)
-  , differenceWith
-  , withoutKeys
-  , restrictKeys
-  , intersection
-  , intersectionWith
-  , intersectionWithKey
-  , mergeWithKey
-  , isSubmapOf
-  , isSubmapOfBy
-  , map
-  , mapWithKey
-  , traverseWithKey
-  , mapKeys
-  , mapKeysWith
-  , foldr
-  , foldl
-  , foldr'
-  , foldl'
-  , foldrWithKey
-  , foldlWithKey
-  , foldrWithKey'
-  , foldlWithKey'
-  , foldMapWithKey
-  , toAscList
-  , toDescList
-  , toList
-  , assocs
-  , elems
-  , keys
-  , keysSet
-  , fromSet
-  , fromList
-  , fromListWith
-  , fromListWithKey
-  , fromAscList
-  , fromAscListWith
-  , fromAscListWithKey
-  , fromDistinctAscList
-  , filter
-  , filterWithKey
-  , partition
-  , partitionWithKey
-  , mapMaybe
-  , mapMaybeWithKey
-  , mapEither
-  , mapEitherWithKey
-  , takeWhileAntitone
-  , dropWhileAntitone
-  , spanAntitone
-  , split
-  , splitLookup
-  , elemAt
-  , lookupIndex
-  , findIndex
-  , take
-  , drop
-  , splitAt
-  , lookupMin
-  , lookupMax
-  , findMin
-  , findMax
-  , deleteMin
-  , deleteMax
-  , minViewWithKey
-  , maxViewWithKey
-  , minView
-  , maxView
-  , valid
-  ) where
+-- Made from Data/Map/Strict.hs of containers 0.7 by
+-- scripts/import-containers.sh and scripts/containers.patch (ADR 0199). Do not edit.
+--
+-- Copyright   :  (c) Daan Leijen 2002
+--                (c) Andriy Palamarchuk 2008
+-- License     :  BSD-style (see NOTICE)
 
-import Prelude hiding (drop, filter, foldl, foldl', foldr, lookup, map, null, splitAt, take, toList)
-import Data.Map.Internal hiding
-  ( singleton, insert, insertWith, insertWithKey, insertLookupWithKey, adjust, adjustWithKey,
-    update, updateWithKey, updateLookupWithKey, alter, alterF, unionWith, unionWithKey,
-    unionsWith, differenceWith, intersectionWith, intersectionWithKey, mergeWithKey, map,
-    mapWithKey, traverseWithKey, mapKeysWith, mapMaybe, mapMaybeWithKey, mapEither,
-    mapEitherWithKey, fromSet,
-    fromList, fromListWith, fromListWithKey, fromAscList, fromAscListWith, fromAscListWithKey,
-    fromDistinctAscList )
+{-# LANGUAGE BangPatterns #-}
+
+module Data.Map.Strict
+    (
+    Map
+
+    , empty
+    , singleton
+    , fromSet
+    , fromArgSet
+
+    , fromList
+    , fromListWith
+    , fromListWithKey
+
+    , fromAscList
+    , fromAscListWith
+    , fromAscListWithKey
+    , fromDistinctAscList
+
+    , fromDescList
+    , fromDescListWith
+    , fromDescListWithKey
+    , fromDistinctDescList
+
+    , insert
+    , insertWith
+    , insertWithKey
+    , insertLookupWithKey
+
+    , delete
+    , adjust
+    , adjustWithKey
+    , update
+    , updateWithKey
+    , updateLookupWithKey
+    , alter
+    , alterF
+
+    , lookup
+    , (!?)
+    , (!)
+    , findWithDefault
+    , member
+    , notMember
+    , lookupLT
+    , lookupGT
+    , lookupLE
+    , lookupGE
+
+    , null
+    , size
+
+    , union
+    , unionWith
+    , unionWithKey
+    , unions
+    , unionsWith
+
+    , difference
+    , (\\)
+    , differenceWith
+    , differenceWithKey
+
+    , intersection
+    , intersectionWith
+    , intersectionWithKey
+
+    , disjoint
+
+    , compose
+
+    , mergeWithKey
+
+    , map
+    , mapWithKey
+    , traverseWithKey
+    , traverseMaybeWithKey
+    , mapAccum
+    , mapAccumWithKey
+    , mapAccumRWithKey
+    , mapKeys
+    , mapKeysWith
+    , mapKeysMonotonic
+
+    , foldr
+    , foldl
+    , foldrWithKey
+    , foldlWithKey
+    , foldMapWithKey
+
+    , foldr'
+    , foldl'
+    , foldrWithKey'
+    , foldlWithKey'
+
+    , elems
+    , keys
+    , assocs
+    , keysSet
+    , argSet
+
+    , toList
+
+    , toAscList
+    , toDescList
+
+    , filter
+    , filterWithKey
+    , restrictKeys
+    , withoutKeys
+    , partition
+    , partitionWithKey
+
+    , takeWhileAntitone
+    , dropWhileAntitone
+    , spanAntitone
+
+    , mapMaybe
+    , mapMaybeWithKey
+    , mapEither
+    , mapEitherWithKey
+
+    , split
+    , splitLookup
+    , splitRoot
+
+    , isSubmapOf, isSubmapOfBy
+    , isProperSubmapOf, isProperSubmapOfBy
+
+    , lookupIndex
+    , findIndex
+    , elemAt
+    , updateAt
+    , deleteAt
+    , take
+    , drop
+    , splitAt
+
+    , lookupMin
+    , lookupMax
+    , findMin
+    , findMax
+    , deleteMin
+    , deleteMax
+    , deleteFindMin
+    , deleteFindMax
+    , updateMin
+    , updateMax
+    , updateMinWithKey
+    , updateMaxWithKey
+    , minView
+    , maxView
+    , minViewWithKey
+    , maxViewWithKey
+
+    , valid
+    ) where
+
 import Data.Map.Strict.Internal
+import Prelude ()

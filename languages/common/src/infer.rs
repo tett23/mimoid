@@ -26,6 +26,9 @@ pub struct TypeTable {
     conversions: HashSet<Place>,
     /// The expressions whose value gets another form.
     changes: HashMap<Place, Change>,
+    by_name: HashMap<Place, bool>,
+    /// The type arguments of the calls, by the end and the name of the function.
+    calls: HashMap<(usize, String), BTreeMap<String, Ty>>,
     /// The operations that are chosen by type, whose type the inference did not determine.
     pub undetermined: Vec<UndeterminedPlace>,
     /// The errors that a frontend reports instead of lowering the file: `<line>:<column>: <why>`.
@@ -65,8 +68,9 @@ impl TypeTable {
         self.conversions.insert(place);
     }
 
-    /// Record that the value of `node` changes its form from that of `from` to that of `to`.
-    pub fn record_change(&mut self, node: &CstNode, from: Ty, to: Ty) {
+    /// Record that the value of the expression at `place`, which starts at `node`, changes its form
+    /// from that of `from` to that of `to`.
+    pub fn record_change(&mut self, place: Place, node: &CstNode, from: Ty, to: Ty) {
         let start = &node.span.start;
         let change = Change {
             line: start.line,
@@ -74,7 +78,12 @@ impl TypeTable {
             from,
             to,
         };
-        self.changes.insert(place_of(node), change);
+        self.record_change_at(place, change);
+    }
+
+    /// Record the change of the value of the expression at `place`.
+    pub fn record_change_at(&mut self, place: Place, change: Change) {
+        self.changes.insert(place, change);
     }
 
     /// Forget the conversion and the change of the expression at `place`, which is inferred again.
@@ -87,6 +96,29 @@ impl TypeTable {
     #[must_use]
     pub fn change(&self, place: Place) -> Option<&Change> {
         self.changes.get(&place)
+    }
+
+    /// Record that the argument at `place` is given by name (ADR 0298), or, when `known` does not
+    /// hold, that the callee is not known and a function with its name takes arguments by name.
+    pub fn record_by_name(&mut self, place: Place, known: bool) {
+        self.by_name.insert(place, known);
+    }
+
+    /// What [`Self::record_by_name`] recorded for the argument at `place`.
+    #[must_use]
+    pub fn by_name(&self, place: Place) -> Option<bool> {
+        self.by_name.get(&place).copied()
+    }
+
+    /// Record the type arguments of a call of the function `name`, which ends at `end`.
+    pub fn record_call(&mut self, end: usize, name: &str, types: BTreeMap<String, Ty>) {
+        self.calls.insert((end, name.to_owned()), types);
+    }
+
+    /// The type arguments of the call of the function `name`, which ends at `end`.
+    #[must_use]
+    pub fn call(&self, end: usize, name: &str) -> Option<&BTreeMap<String, Ty>> {
+        self.calls.get(&(end, name.to_owned()))
     }
 
     /// The type of the expression at `place`, when the table has one.
@@ -109,6 +141,10 @@ impl TypeTable {
         }
         for u in &mut self.undetermined {
             u.ty = s.apply(&u.ty);
+        }
+        for c in self.changes.values_mut() {
+            c.from = s.apply(&c.from);
+            c.to = s.apply(&c.to);
         }
         self
     }
@@ -278,8 +314,39 @@ pub struct Inference {
     pub tables: Vec<TypeTable>,
     /// The types whose values are compared and shown by their structure.
     pub data: BTreeMap<String, DataType>,
+    /// The type parameters of each function whose types the function needs when it runs.
+    pub needs: BTreeMap<String, Vec<String>>,
+    /// The type parameters of each class, and the types that it extends.
+    pub classes: BTreeMap<String, (Vec<String>, Vec<Ty>)>,
     /// The path of the first input, which has the entry point.
     pub first_input: String,
+    /// The types that the inputs declare, for a frontend that tests the types of values.
+    pub runtime_types: BTreeMap<String, RuntimeType>,
+}
+
+/// A declared type as the runtime of the language sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeType {
+    /// The name that the runtime gives the type.
+    pub name: String,
+    pub kind: RuntimeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeKind {
+    /// A class or an interface.
+    Class {
+        allows_null: bool,
+    },
+    Record,
+    /// `is_shown` tells that a message names the type, and not the type of a case.
+    Union {
+        is_shown: bool,
+    },
+    /// `is_int` tells that the values are those of the integers of 32 bits.
+    Enum {
+        is_int: bool,
+    },
 }
 
 #[cfg(test)]

@@ -2,17 +2,20 @@
 //! collection has the kind that its header tells, and a sequence that is computed as it is read
 //! is `_Seq` with the function that begins to read it (ADR 0319).
 
+use super::boxes::{FIELDS, OBJECT, object_mark};
 use super::exceptions::{ARGUMENT, raise};
 use super::operators::{undetermined, unsupported};
 use super::{
-    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_SEQ, TypedExpr, case_expr, error_at,
-    unsupported_expression,
+    Binding, LowerCtx, TAG_CONS, TAG_NIL, TAG_OBJECT, TAG_SEQ, TypedExpr, case_expr,
+    contains_ident, error_at, sequence_mark, unsupported_expression,
 };
 use crate::typeck::{
-    ARRAY, CHAR, FLOAT, FLOAT32, LIST, SEQ, STRING, core_of, inside_parens, is_plain,
+    ARRAY, CHAR, FLOAT, FLOAT32, LIST, OBJ, SEQ, STRING, changes_to_sequence, core_of,
+    inside_parens, is_plain,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
-use mimoid::mssa::TAG_MUTARRAY;
+use mimoid::mssa::{TAG_BOXED_F64, TAG_BOXED_I64, TAG_MUTARRAY};
+use mimoid_lang_common::infer::place_of;
 use mimoid_lang_common::ir::{
     app, bool_lit, call_closure, float_lit, if_else, int, let_in, make_con, p1, p2, rt_putstr,
     str_lit, unit, unsupported as stop, var,
@@ -24,6 +27,40 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The tag of the header of a string.
 const TAG_STRING: u32 = 0x5354_5200;
+
+/// A module without names in the environment of a program that may have integers of 64 bits without
+/// a sign or values of the type `float32`, which look like those of the other number types. No
+/// name of a program has a space.
+fn mark(numbers: &str) -> ModulePath {
+    ModulePath(vec![format!("numbers of the type {numbers}")])
+}
+
+const UNSIGNED_64: &str = "uint64";
+
+/// What [`LowerCtx::number_kind`] gives.
+const INTEGER_KIND: i64 = 1;
+const FLOAT_KIND: i64 = 2;
+
+/// The marks of the file `cst`.
+pub(super) fn number_marks(cst: &CstNode) -> Vec<ModulePath> {
+    let tokens = cst.collect_tokens();
+    let may_have = |types: &[&str], suffixes: &[&str]| {
+        tokens.iter().any(|(_, t)| {
+            let t = t.trim_end();
+            let is_constant = t.contains(|c: char| c.is_ascii_digit());
+            types.iter().any(|w| contains_ident(t, w))
+                || is_constant && suffixes.iter().any(|s| t.ends_with(s))
+        })
+    };
+    let unsigned = ["uint64", "unativeint", "UInt64", "UIntPtr"];
+    let single = [FLOAT32, "single", "Single"];
+    let marks = [
+        (UNSIGNED_64, may_have(&unsigned, &["UL", "uL", "un"])),
+        (FLOAT32, may_have(&single, &["f", "F"])),
+    ];
+    let marks = marks.into_iter().filter(|(_, may_have)| *may_have);
+    marks.map(|(numbers, _)| mark(numbers)).collect()
+}
 
 /// The operands of a range. The step is `None` when it is not written.
 pub(super) struct Range {
@@ -89,7 +126,7 @@ impl Reader {
 }
 
 /// A call of a function of the library that reads sequences.
-fn sequence_function(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+pub(super) fn sequence_function(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
     let module = ModulePath::from_dotted("__Sequence");
     app(qualified_symbol(&module, name), args)
 }
@@ -100,10 +137,30 @@ fn thunk(ctx: &mut LowerCtx, body: FrontendExpr, captured: &[&str]) -> FrontendE
     ctx.lift_closure(vec![param], body, &captured)
 }
 
-/// The sequence that `start` begins to read.
-fn sequence(start: FrontendExpr) -> FrontendExpr {
-    make_con(TAG_SEQ, "_Seq", vec![start])
+/// What a sequence was made of, which tells how .NET writes and compares it.
+#[derive(Clone, Copy)]
+enum Origin {
+    Sequence,
+    Set,
+    /// A list, a set or a map
+    Unknown,
+    /// `Seq.empty`, which equals every other one
+    Empty,
 }
+
+/// The sequence that `start` begins to read.
+fn sequence(start: FrontendExpr, origin: Origin) -> FrontendExpr {
+    make_con(TAG_SEQ, "_Seq", vec![start, int(origin as i64)])
+}
+
+/// The kinds of the values of a type `seq`, as [`LowerCtx::sequence_kind`] tells them.
+pub(super) const KIND_LIST: i64 = 1;
+pub(super) const KIND_ARRAY: i64 = 2;
+pub(super) const KIND_STRING: i64 = 3;
+pub(super) const KIND_SEQUENCE: i64 = 4;
+pub(super) const KIND_SET: i64 = KIND_SEQUENCE + Origin::Set as i64;
+pub(super) const KIND_UNKNOWN: i64 = KIND_SEQUENCE + Origin::Unknown as i64;
+pub(super) const KIND_EMPTY: i64 = KIND_SEQUENCE + Origin::Empty as i64;
 
 fn error(message: &str) -> FrontendExpr {
     raise(ARGUMENT, str_lit(message))
@@ -133,22 +190,25 @@ pub(super) fn range_of(node: &CstNode) -> Option<&CstNode> {
 }
 
 impl LowerCtx {
-    fn items_of_range(&self, node: &CstNode, range: &Range) -> Result<Items, String> {
+    /// How the items of the range at `node` are computed, when the type of an operand is known.
+    fn items_of_range(&self, node: &CstNode, range: &Range) -> Result<Option<Items>, String> {
         let operands = [Some(&range.first), range.step.as_ref(), Some(&range.last)];
         let ty = operands.into_iter().flatten().find_map(|e| e.ty.as_ref());
-        let ty = ty.ok_or_else(|| error_at(node, &undetermined("..")))?;
+        let Some(ty) = ty else {
+            return Ok(None);
+        };
         if *ty == Ty::con(FLOAT) {
-            return Ok(Items::Float);
+            return Ok(Some(Items::Float));
         }
         if *ty == Ty::con(FLOAT32) {
-            return Ok(Items::Float32);
+            return Ok(Some(Items::Float32));
         }
         if *ty == Ty::con(CHAR) {
-            return Ok(Items::Signed);
+            return Ok(Some(Items::Signed));
         }
         match self.integer_size(ty) {
-            Some((64, false)) => Ok(Items::Unsigned),
-            Some(_) => Ok(Items::Signed),
+            Some((64, false)) => Ok(Some(Items::Unsigned)),
+            Some(_) => Ok(Some(Items::Signed)),
             None => Err(error_at(node, &unsupported("..", ty))),
         }
     }
@@ -194,7 +254,7 @@ impl LowerCtx {
         range: Range,
     ) -> Result<TypedExpr, String> {
         let start = self.read_range(node, range, Reader::Sequence, unit())?;
-        Ok(TypedExpr::scalar(sequence(start)))
+        Ok(TypedExpr::scalar(sequence(start, Origin::Sequence)))
     }
 
     /// The operands are computed once and in the order in which they are written, and the number
@@ -206,7 +266,109 @@ impl LowerCtx {
         reader: Reader,
         f: FrontendExpr,
     ) -> Result<FrontendExpr, String> {
-        let items = self.items_of_range(node, &range)?;
+        match self.items_of_range(node, &range)? {
+            Some(items) => Ok(self.read_items(items, range, reader, f)),
+            None => Ok(self.read_unknown_range(node, range, reader, f)),
+        }
+    }
+
+    /// The range at `node` whose type is not known, by the headers of the operands. The program
+    /// stops where the headers do not tell which items .NET gives.
+    fn read_unknown_range(
+        &mut self,
+        node: &CstNode,
+        range: Range,
+        reader: Reader,
+        f: FrontendExpr,
+    ) -> FrontendExpr {
+        let kind = self.number_kind();
+        let operands = [Some(range.first), range.step, Some(range.last)];
+        let operands: Vec<Option<(String, FrontendExpr)>> = operands
+            .into_iter()
+            .map(|e| e.map(|e| (self.fresh.fresh("_operand"), e.expr)))
+            .collect();
+        let f_name = self.fresh.fresh("_f");
+        let every = |wanted: i64| {
+            operands
+                .iter()
+                .flatten()
+                .rev()
+                .fold(bool_lit(true), |rest, (x, _)| {
+                    let kind = app(&kind, vec![var(x)]);
+                    if_else(p2(P::Eq, kind, int(wanted)), rest, bool_lit(false))
+                })
+        };
+        let of = |i: usize| {
+            let operand = operands.get(i).and_then(Option::as_ref);
+            operand.map(|(x, _)| TypedExpr::scalar(var(x)))
+        };
+        let range = || {
+            Some(Range {
+                first: of(0)?,
+                step: of(1),
+                last: of(2)?,
+            })
+        };
+        let why = format!("{}{}", self.place_text(node), undetermined(".."));
+        let why = stop(&mut self.fresh, &why);
+        let mut by_kind = |wanted, items, other| match range() {
+            Some(range) => {
+                let range = self.read_items(items, range, reader, var(&f_name));
+                if_else(every(wanted), range, other)
+            }
+            None => other,
+        };
+        let floats = by_kind(FLOAT_KIND, Items::Float, why);
+        let body = by_kind(INTEGER_KIND, Items::Signed, floats);
+        let body = let_in(f_name.clone(), f, body);
+        operands
+            .into_iter()
+            .flatten()
+            .rev()
+            .fold(body, |body, (x, e)| let_in(x, e, body))
+    }
+
+    /// The function that tells the kind of a number whose type is not known: 1 is an integer whose
+    /// order does not depend on its type, 2 a `float`, and 0 another value. A `bigint` that is as
+    /// small as an immediate integer looks like one, and has the same items.
+    fn number_kind(&mut self) -> String {
+        self.runtime("number_kind", |ctx, name| {
+            let has = |numbers| ctx.env.modules.contains_key(&mark(numbers));
+            let integer = if has(UNSIGNED_64) {
+                if_else(p2(P::Le, int(0), var("x")), int(INTEGER_KIND), int(0))
+            } else {
+                int(INTEGER_KIND)
+            };
+            let float = int(if has(FLOAT32) { 0 } else { FLOAT_KIND });
+            let kinds = [
+                ("_Kind_BoxedInt", TAG_BOXED_I64, integer.clone()),
+                ("_Kind_BoxedFloat", TAG_BOXED_F64, float),
+            ];
+            let alts = kinds.map(|(ctor_name, tag, body)| {
+                ctx.ctors.borrow_mut().register_fixed(ctor_name, tag, 0);
+                FrontendAlt {
+                    tag,
+                    ctor_name: ctor_name.to_owned(),
+                    bindings: Vec::new(),
+                    body,
+                }
+            });
+            let body = if_else(
+                p1(P::ExactIsSmall, var("x")),
+                integer,
+                case_expr(var("x"), alts.to_vec(), Some(int(0))),
+            );
+            ctx.define(name, &["x"], body);
+        })
+    }
+
+    fn read_items(
+        &mut self,
+        items: Items,
+        range: Range,
+        reader: Reader,
+        f: FrontendExpr,
+    ) -> FrontendExpr {
         let is_float = matches!(items, Items::Float | Items::Float32);
         let one = if is_float { float_lit(1.0) } else { int(1) };
         let step = range.step.map_or(one, |step| step.expr);
@@ -217,7 +379,7 @@ impl LowerCtx {
             Items::Float32 => self.float_range(reader, true),
         };
         let args = vec![range.first.expr, step, range.last.expr, f];
-        Ok(app(function, args))
+        app(function, args)
     }
 
     /// The items of the range at `node` as a list.
@@ -448,7 +610,7 @@ impl LowerCtx {
                 ("_Cons", TAG_CONS, 2, 1),
                 ("_Kind_Array", TAG_MUTARRAY, 0, 2),
                 ("_Kind_String", TAG_STRING, 0, 3),
-                ("_Seq", TAG_SEQ, 1, 4),
+                ("_Seq", TAG_SEQ, 2, 4),
             ];
             let alts = kinds.map(|(ctor_name, tag, arity, kind)| {
                 let mut ctors = ctx.ctors.borrow_mut();
@@ -469,21 +631,104 @@ impl LowerCtx {
         })
     }
 
-    /// The value `e` of an unknown type to compare. The program stops when the value is a sequence
-    /// or a list with one.
+    /// The kind of `x` of a type `seq`, or 0 for a value that is not one.
+    pub(super) fn sequence_kind(&mut self, x: FrontendExpr) -> FrontendExpr {
+        let kind = self.collection_kind();
+        let name = self.runtime("sequence_kind", |ctx, name| {
+            let bindings = ["_u", "origin"].map(str::to_owned).to_vec();
+            let alt = FrontendAlt {
+                tag: TAG_SEQ,
+                ctor_name: "_Seq".to_owned(),
+                bindings,
+                body: p2(P::Add, var("kind"), var("origin")),
+            };
+            let is_made = p2(P::Eq, var("kind"), int(KIND_SEQUENCE));
+            let of_seq = case_expr(var("x"), vec![alt], None);
+            let body = if_else(is_made, of_seq, var("kind"));
+            ctx.define(
+                name,
+                &["x"],
+                let_in("kind", app(&kind, vec![var("x")]), body),
+            );
+        });
+        app(name, vec![x])
+    }
+
+    /// The value `e` of the type `from` where a `seq` is needed. A set and a map are lists here,
+    /// so the sequence remembers that it is no list.
+    pub(super) fn as_sequence(&mut self, from: &Ty, to: &Ty, e: TypedExpr) -> TypedExpr {
+        let is_sequence = |t: &Ty| [SEQ, LIST].iter().any(|c| t.head_con() == Some(c));
+        if e.ty.as_ref().is_some_and(is_sequence) || e.is_array || e.is_string {
+            return e;
+        }
+        let name = if from.head_con() == Some("Set") {
+            "__ofSet"
+        } else {
+            "__ofUnknown"
+        };
+        TypedExpr::scalar(sequence_function(name, vec![e.expr])).of_type(to)
+    }
+
+    /// `x :> T`, which is the cast `target` in `node`. Only the casts to `seq` change a value.
+    pub(super) fn sequence_cast(
+        &mut self,
+        x: TypedExpr,
+        node: &CstNode,
+        target: &CstNode,
+    ) -> TypedExpr {
+        let to = self
+            .env
+            .inference
+            .tables
+            .get(self.input_index)
+            .and_then(|t| t.get(place_of(target)).cloned());
+        let from =
+            x.ty.clone()
+                .unwrap_or_else(|| self.type_before(node, target));
+        match to {
+            Some(to) if changes_to_sequence(&from, &to) => self.as_sequence(&from, &to, x),
+            _ => x,
+        }
+    }
+
+    /// The value `e` of an unknown type to compare. The program stops when the value is a sequence,
+    /// an `obj`, or a list with one. A program that makes none of them is not checked.
     pub(super) fn without_sequence(&mut self, e: TypedExpr) -> TypedExpr {
-        let has_sequence = self.runtime("has_sequence", |ctx, name| {
-            let alt = |tag, ctor: &str, bindings: &[&str], body| FrontendAlt {
+        let objects = (TAG_OBJECT, OBJECT, FIELDS.len());
+        let kinds = [
+            (sequence_mark(), "sequence", SEQ, (TAG_SEQ, "_Seq", 2)),
+            (object_mark(), "object", OBJ, objects),
+        ];
+        kinds
+            .into_iter()
+            .filter(|_| !self.is_stdlib_unit)
+            .filter(|(mark, ..)| self.env.has_module(mark))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .fold(e, |e, (_, part, ty, ctor)| self.without(e, part, ty, ctor))
+    }
+
+    fn without(
+        &mut self,
+        e: TypedExpr,
+        part: &str,
+        ty: &str,
+        (tag, ctor, arity): (u32, &str, usize),
+    ) -> TypedExpr {
+        let has_one = self.runtime(&format!("has_{part}"), |ctx, name| {
+            let alt = |tag, ctor: &str, bindings: Vec<String>, body| FrontendAlt {
                 tag,
                 ctor_name: ctor.to_owned(),
-                bindings: bindings.iter().map(|&b| b.to_owned()).collect(),
+                bindings,
                 body,
             };
+            let ignored = (0..arity).map(|i| format!("_u{i}")).collect();
+            let cell = vec!["head".to_owned(), "tail".to_owned()];
             let of = |x: &str| app(name, vec![var(x)]);
             let items = if_else(of("head"), bool_lit(true), of("tail"));
             let alts = vec![
-                alt(TAG_SEQ, "_Seq", &["_start"], bool_lit(true)),
-                alt(TAG_CONS, "_Cons", &["head", "tail"], items),
+                alt(tag, ctor, ignored, bool_lit(true)),
+                alt(TAG_CONS, "_Cons", cell, items),
             ];
             let body = if_else(
                 p1(P::ExactIsSmall, var("x")),
@@ -492,9 +737,10 @@ impl LowerCtx {
             );
             ctx.define(name, &["x"], body);
         });
-        let name = self.runtime("without_sequence", |ctx, name| {
-            let why = stop(&mut ctx.fresh, "cannot compare a value of the type `seq`");
-            let body = if_else(app(&has_sequence, vec![var("x")]), why, var("x"));
+        let name = self.runtime(&format!("without_{part}"), |ctx, name| {
+            let why = format!("cannot compare a value of the type `{ty}`");
+            let why = stop(&mut ctx.fresh, &why);
+            let body = if_else(app(&has_one, vec![var("x")]), why, var("x"));
             ctx.define(name, &["x"], body);
         });
         TypedExpr {
@@ -517,14 +763,17 @@ impl LowerCtx {
             // The value with another type
             "__mimoid_cast" => arg,
             "__mimoid_kind" => app(self.collection_kind(), vec![arg]),
-            "__mimoid_seq" => sequence(arg),
+            "__mimoid_seq" => sequence(arg, Origin::Sequence),
+            "__mimoid_seq_empty" => sequence(arg, Origin::Empty),
+            "__mimoid_seq_set" => sequence(arg, Origin::Set),
+            "__mimoid_seq_unknown" => sequence(arg, Origin::Unknown),
             "__mimoid_seq_start" => {
                 let start = self.fresh.fresh("_start");
                 let body = call_closure(var(&start), vec![unit()]);
                 let alt = FrontendAlt {
                     tag: TAG_SEQ,
                     ctor_name: "_Seq".to_owned(),
-                    bindings: vec![start],
+                    bindings: vec![start, self.fresh.fresh("_origin")],
                     body,
                 };
                 case_expr(arg, vec![alt], None)

@@ -37,6 +37,9 @@ module Primitives =
     val __mimoid_cast : 'a -> 'b
     val __mimoid_kind : 'a -> int
     val __mimoid_seq : (unit -> 'b) -> seq<'a>
+    val __mimoid_seq_empty : (unit -> 'b) -> seq<'a>
+    val __mimoid_seq_set : (unit -> 'b) -> seq<'a>
+    val __mimoid_seq_unknown : (unit -> 'b) -> 'c
     val __mimoid_seq_start : 'a -> 'b
     val __mimoid_no_sequence : unit -> 'a
     val __mimoid_ref_new : 'a -> 'a ref

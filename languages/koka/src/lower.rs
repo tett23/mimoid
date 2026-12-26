@@ -1,8 +1,8 @@
 //! CST -> `FrontendCoreModule` lowering for Koka 3 via `libpeghs` (`Koka.hpeg`).
 
 use mimoid::frontend_ir::{
-    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
-    PrimOp,
+    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, FrontendValType,
+    HandlerKind, PrimOp,
 };
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
@@ -14,8 +14,8 @@ use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit, unsupported, var,
-    while_loop,
+    rt_host_effect, rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unit,
+    unsupported, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -510,6 +510,8 @@ struct TypedExpr {
     expr: FrontendExpr,
     is_array: bool,
     is_str: bool,
+    /// An argument that is written with a name, `x = e`.
+    named: bool,
 }
 
 impl TypedExpr {
@@ -518,6 +520,7 @@ impl TypedExpr {
             expr,
             is_array: false,
             is_str: false,
+            named: false,
         }
     }
 
@@ -526,6 +529,7 @@ impl TypedExpr {
             expr,
             is_array: false,
             is_str: true,
+            named: false,
         }
     }
 }
@@ -625,6 +629,7 @@ impl SubCtx {
             mod_fns: self.mod_fns,
             tester_helpers: self.tester_helpers,
             cctx_emitted: false,
+            reads_environment: false,
             hole: None,
             scope: self.scope,
             plans: self.plans,
@@ -664,6 +669,8 @@ struct LowerCtx {
     mod_fns: BTreeMap<String, String>,
     tester_helpers: BTreeMap<String, String>,
     cctx_emitted: bool,
+    /// Whether a function uses the host effect `rt_env_into`.
+    reads_environment: bool,
     /// The variable for the `hole` of the `ctx` that is being lowered.
     hole: Option<String>,
     scope: Rc<Scope>,
@@ -702,6 +709,7 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             tester_helpers: BTreeMap::new(),
             cctx_emitted: false,
+            reads_environment: false,
             hole: None,
             scope,
             plans,
@@ -1339,6 +1347,7 @@ impl LowerCtx {
             self.funcs.push(f);
             return Ok(());
         };
+        self.reads_environment |= externs::reads_environment(&full);
         if full.starts_with("std/core/types/") && full.contains("cctx") && !self.cctx_emitted {
             self.cctx_emitted = true;
             self.funcs.extend(externs::cctx_helpers());
@@ -2072,12 +2081,14 @@ impl LowerCtx {
                     expr: if_else(ec, et.expr, else_t.expr),
                     is_array: et.is_array || else_t.is_array,
                     is_str: et.is_str || else_t.is_str,
+                    named: false,
                 };
             }
             return Ok(TypedExpr {
                 expr: if_else(cond, then_t.expr, else_t.expr),
                 is_array: then_t.is_array || else_t.is_array,
                 is_str: then_t.is_str || else_t.is_str,
+                named: false,
             });
         }
 
@@ -2492,20 +2503,27 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         defaults: &BTreeMap<usize, Vec<String>>,
     ) -> Result<BuiltCallArgs, String> {
+        // Koka computes the arguments without a name, then those with one, each as they are
+        // written, and then the default values.
+        let (named, mut order): (Vec<usize>, Vec<usize>) =
+            (0..args.len()).partition(|&i| args[i].named);
+        order.extend(named);
         let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
         let mut out = Vec::with_capacity(plan_args.len());
         let mut lets = Vec::new();
-        // Named arguments in another order than that of the parameters are computed as written.
-        let order: Vec<usize> = (plan_args.iter())
-            .filter_map(|a| match a {
-                Arg::Given(i) => Some(*i),
-                _ => None,
-            })
-            .collect();
-        if !order.is_sorted() {
-            for slot in given.iter_mut().flatten() {
-                let v = self.fresh.fresh("_named");
-                lets.push((v.clone(), std::mem::replace(slot, var(v))));
+        let is_given = |a: &&Arg| matches!(a, Arg::Given(_));
+        let default_first = (plan_args.iter())
+            .skip_while(|a| !matches!(a, Arg::Default(_)))
+            .any(|a| is_given(&a));
+        let in_order = (plan_args.iter().filter(is_given))
+            .zip(&order)
+            .all(|(a, i)| *a == Arg::Given(*i));
+        if default_first || !in_order {
+            for i in order {
+                if let Some(slot) = &mut given[i] {
+                    let v = self.fresh.fresh("_named");
+                    lets.push((v.clone(), std::mem::replace(slot, var(v))));
+                }
             }
         }
         for a in plan_args {
@@ -2865,10 +2883,12 @@ impl LowerCtx {
                 .or_else(|| arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr")));
             let Some(e) = e else { continue };
             // A block argument `{ ... }` is a function of no parameters (ADR 0058).
-            out.push(match e.child_rule("Block") {
+            let value = match e.child_rule("Block") {
                 Some(blk) => self.lower_trailing(&[blk], env, scope)?.remove(0),
                 None => self.lower_expr(e, env, scope)?,
-            });
+            };
+            let named = arg.child_rule("Expr").is_some();
+            out.push(TypedExpr { named, ..value });
         }
         Ok(out)
     }
@@ -2992,8 +3012,15 @@ impl LowerCtx {
             };
             return match resolved {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
-                Resolved::Ctor { sym, tag, .. } => {
-                    Ok(TypedExpr::scalar(make_con(tag, sym, Vec::new())))
+                // A constructor with fields is a function here: its calls do not come to an atom.
+                Resolved::Ctor { sym, tag, arity } => {
+                    let fields: Vec<_> = (0..arity).map(|_| self.fresh.fresh("_field")).collect();
+                    let value = make_con(tag, sym, fields.iter().map(var).collect());
+                    Ok(TypedExpr::scalar(if fields.is_empty() {
+                        value
+                    } else {
+                        self.lift_closure(fields, value, scope)
+                    }))
                 }
                 Resolved::EffectOp(label) => Ok(TypedExpr::scalar(self.operate(label, Vec::new()))),
                 Resolved::Func { sym } => {
@@ -3062,11 +3089,13 @@ impl LowerCtx {
                 expr: var(v),
                 is_array: *is_array,
                 is_str: false,
+                named: false,
             },
             Binding::MutCell { cell, is_array } => TypedExpr {
                 expr: prim(PrimOp::RefGet, vec![var(cell)]),
                 is_array: *is_array,
                 is_str: false,
+                named: false,
             },
             Binding::LocalFn(f) => TypedExpr::scalar(self.local_fn_value(f)),
         }
@@ -3385,6 +3414,7 @@ fn typed_by(expr: FrontendExpr, ret: &Ty) -> TypedExpr {
         expr,
         is_array: con(head, "vector") && args.len() == 1,
         is_str: con(ret, "string"),
+        named: false,
     }
 }
 
@@ -4718,7 +4748,18 @@ fn finish_library(
     states: BTreeMap<usize, LibState>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     for (_, st) in states {
-        mods.push(make_module("koka", st.ctx.ctors, st.ctx.funcs));
+        let mut module = make_module("koka", st.ctx.ctors, st.ctx.funcs);
+        if st.ctx.reads_environment {
+            let params = [
+                FrontendValType::HeapPtr,
+                FrontendValType::HeapPtr,
+                FrontendValType::Scalar,
+            ];
+            module
+                .host_effects
+                .push(rt_host_effect("rt_env_into", &params));
+        }
+        mods.push(module);
     }
     Ok(mods)
 }

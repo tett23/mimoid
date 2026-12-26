@@ -293,20 +293,23 @@ impl LowerCtx {
     /// parameters; erased ones are placeholders that the call drops.
     pub(super) fn block_prefix_args(
         &mut self,
+        at: &CstNode,
         sym: &str,
         env: &BTreeMap<String, Binding>,
-    ) -> Vec<TypedExpr> {
+    ) -> Result<Vec<TypedExpr>, String> {
         let names = self.shared_params(sym);
         if names.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mask = self.erasure_mask(sym).unwrap_or_default();
         names
             .iter()
             .enumerate()
             .map(|(i, n)| match env.get(&param_key(n)) {
-                Some(b) if !mask.get(i).copied().unwrap_or(false) => self.eval_binding(b),
-                _ => TypedExpr::scalar(unit()), // ADR 0307: an erased parameter
+                _ if mask.get(i).copied().unwrap_or(false) => Ok(TypedExpr::scalar(unit())), // ADR 0307: an erased argument
+                Some(Binding::Erased(e)) => self.erased_value(at, n, *e),
+                Some(b) => self.eval_binding(at, b),
+                None => self.no_value(at, n),
             })
             .collect()
     }

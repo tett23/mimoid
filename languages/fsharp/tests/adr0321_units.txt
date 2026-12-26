@@ -1,0 +1,39 @@
+5 5
+aé😀b
+97 233 55357 56832 98
+aé😀b
+2 3
+true
+aé😀b
+
+3 日本語 本 本語
+[  日本語][日本語  ][   😀]
+"aé😀b" 'é' ["日本語"; "x"]
+{ Name = "aé😀b"
+  C = '本' }
+Naïve "日本語"
+é 日本語
+1 1
+true false
+true
+2
+é、b
+10%  1.50 ff 2.5
+The input string '１' was not in a correct format.
+0
+é😀
+é
+65535
+[é😀b] [aé] [aé😀b] [é]
+[b] [a] [] []
+[] [] []
+[] [] [ab] []
+[] [] []
+é 1
+5
+[233; 26412; 55357; 56832]
+本本本|日本
+true false
+日・本・
+"Index was outside the bounds of the array."
+-2147483648 1e+100 123456789012345678901234567890 1E-07

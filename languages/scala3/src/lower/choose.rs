@@ -15,7 +15,7 @@ use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, is_integral, is_r
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::infer::{DataCase, Place, TypeTable, is_determined, place_of};
 use mimoid_lang_common::ir::{
-    app, bool_lit, case_expr, if_else, int, let_in, prim, simple_fn, str_lit, var,
+    app, bool_lit, call_closure, case_expr, if_else, int, let_in, prim, simple_fn, str_lit, var,
 };
 use mimoid_lang_common::names::{derived_symbol, symbol_name};
 use mimoid_lang_common::peghs::CstNode;
@@ -47,6 +47,8 @@ pub(super) enum Shape {
     /// A `Float`.
     Single,
     Text,
+    /// A value of a type parameter whose type is known when the program runs.
+    Param(String),
     Unit,
     Null,
     /// The type without values.
@@ -217,6 +219,12 @@ impl LowerCtx {
                 ..e
             };
         }
+        if self.is_told_param(ty) {
+            return TypedExpr {
+                full: ty.clone(),
+                ..e
+            };
+        }
         let Some(head) = ty.head_con().filter(|h| *h != "Nothing") else {
             return e;
         };
@@ -309,6 +317,7 @@ impl LowerCtx {
                 self.shape(Relation::Equality, &ty),
                 Some(
                     Shape::Any
+                        | Shape::Param(_)
                         | Shape::List(_)
                         | Shape::Vector(_)
                         | Shape::Range
@@ -418,7 +427,10 @@ impl LowerCtx {
         if is_other && y != con("Any") {
             return None;
         }
-        if [&x, &y].contains(&&con("Any")) {
+        if [&x, &y]
+            .iter()
+            .any(|t| **t == con("Any") || self.is_told_param(t))
+        {
             return Some(self.any_equals(a.clone(), b.clone()));
         }
         if [&x, &y].iter().any(|t| promoted(t, t).is_some()) {
@@ -477,6 +489,9 @@ impl LowerCtx {
     pub(super) fn shape(&self, relation: Relation, ty: &Ty) -> Option<Shape> {
         if matches!(ty, Ty::Pi { .. }) {
             return (relation == Relation::Equality).then_some(Shape::Identity);
+        }
+        if let Ty::Var(name) = ty {
+            return self.is_told_param(ty).then(|| Shape::Param(name.clone()));
         }
         let case = |tag: u32, name: &str, fields: &[&Ty]| DataCase {
             name: name.to_owned(),
@@ -603,16 +618,24 @@ impl LowerCtx {
         true
     }
 
-    /// The function that compares or writes the values of `ty`, made on its first use.
-    pub(super) fn type_function(
+    /// The call of the function that compares or writes the values of `ty`, made on its first use.
+    /// The types of the type parameters in `ty` are its first arguments.
+    pub(super) fn type_call(
         &mut self,
         relation: Relation,
         ty: &Ty,
+        args: Vec<FrontendExpr>,
         make: impl FnOnce(&mut Self, &str) -> (Vec<String>, FrontendExpr),
-    ) -> String {
+    ) -> FrontendExpr {
+        let ty = self.told(ty);
+        let mut vars = Vec::new();
+        ty.free_vars(&mut vars);
+        vars.sort_unstable();
+        let mut all: Vec<FrontendExpr> = vars.iter().map(|v| self.types[v].clone()).collect();
+        all.extend(args);
         let key = (relation, ty.encode());
         if let Some(name) = self.type_functions.borrow().get(&key) {
-            return name.clone();
+            return app(name, all);
         }
         let name = self.fresh.fresh(match relation {
             Relation::Equality => "_equal",
@@ -621,9 +644,14 @@ impl LowerCtx {
         });
         // A type can contain itself, so the name is known before the function is made.
         self.type_functions.borrow_mut().insert(key, name.clone());
-        let (params, body) = make(self, &name);
+        let mut params: Vec<String> = vars.iter().map(|_| self.fresh.fresh("_type")).collect();
+        let types = vars.into_iter().zip(params.iter().map(var)).collect();
+        let outer = std::mem::replace(&mut self.types, types);
+        let (own, body) = make(self, &name);
+        self.types = outer;
+        params.extend(own);
         self.funcs.push(simple_fn(&name, false, params, body));
-        name
+        app(name, all)
     }
 
     pub(super) fn alternative(
@@ -653,17 +681,18 @@ impl LowerCtx {
         }
     }
 
-    /// The function of the program that compares or writes the values of `case`.
-    fn own_function(&self, case: &DataCase, relation: Relation) -> Option<String> {
+    /// The function of the program that compares or writes the values of `case`, with its class.
+    fn own_function(&self, case: &DataCase, relation: Relation) -> Option<(String, String)> {
         let owner = self.owner(case)?;
         let name = method_of(relation);
-        if defines(owner, name) {
-            Some(format!("{}__{name}", owner.symbol))
+        let function = if defines(owner, name) {
+            format!("{}__{name}", owner.symbol)
         } else if relation == Relation::Text && is_throwable(&owner.symbol, &self.class_metas) {
-            Some(derived_symbol(&owner.symbol, "uncaught"))
+            derived_symbol(&owner.symbol, "uncaught")
         } else {
-            None
-        }
+            return None;
+        };
+        Some((owner.symbol.clone(), function))
     }
 
     /// The text of `x`, whose type `ty` is known.
@@ -673,9 +702,10 @@ impl LowerCtx {
         };
         match shape {
             Shape::Integer => prim(PrimOp::IntToStr, vec![x]),
-            Shape::Any => {
-                let f = self.type_function(Relation::Text, ty, |ctx, _| ctx.any_text());
-                app(f, vec![x])
+            Shape::Any => self.type_call(Relation::Text, ty, vec![x], |ctx, _| ctx.any_text()),
+            Shape::Param(name) => {
+                let text = self.type_field(self.types[&name].clone(), 3);
+                call_closure(text, vec![x])
             }
             Shape::Boolean => if_else(x, str_lit("true"), str_lit("false")),
             Shape::Char => prim(PrimOp::CharToStr, vec![x]),
@@ -689,24 +719,24 @@ impl LowerCtx {
                 let_in(self.fresh.fresh("_u"), x, stop)
             }
             Shape::List(item) => {
-                let f =
-                    self.type_function(Relation::Text, ty, |ctx, name| ctx.list_text(name, &item));
-                app(f, vec![str_lit("List("), x])
+                let args = vec![str_lit("List("), x];
+                self.type_call(Relation::Text, ty, args, |ctx, name| {
+                    ctx.list_text(name, &item)
+                })
             }
             Shape::Vector(item) => {
                 let list = Ty::app(con("List"), item.clone());
-                let f = self.type_function(Relation::Text, &list, |ctx, name| {
-                    ctx.list_text(name, &item)
-                });
                 let items = app(format!("{VECTOR}__toList"), vec![x]);
-                app(f, vec![str_lit("Vector("), items])
+                let args = vec![str_lit("Vector("), items];
+                self.type_call(Relation::Text, &list, args, |ctx, name| {
+                    ctx.list_text(name, &item)
+                })
             }
             Shape::Range => app(format!("{RANGE}__toString"), vec![x]),
             Shape::Data { cases, instances } => {
-                let f = self.type_function(Relation::Text, ty, |ctx, _| {
-                    ctx.data_text(&cases, !instances.is_empty())
-                });
-                app(f, vec![x])
+                self.type_call(Relation::Text, ty, vec![x], |ctx, _| {
+                    ctx.data_text(ty, &cases, !instances.is_empty())
+                })
             }
         }
     }
@@ -722,7 +752,9 @@ impl LowerCtx {
             bindings,
             body,
         };
-        let more = app(name, vec![concat([var(&r), str_lit(", ")]), var(&t)]);
+        let mut args: Vec<FrontendExpr> = self.types.values().cloned().collect();
+        args.extend([concat([var(&r), str_lit(", ")]), var(&t)]);
+        let more = app(name, args);
         let end = concat([var(&r), str_lit(")")]);
         let rest = case_expr(
             var(&t),
@@ -749,15 +781,20 @@ impl LowerCtx {
         (vec![s, xs], body)
     }
 
-    fn data_text(&mut self, cases: &[DataCase], instances: bool) -> (Vec<String>, FrontendExpr) {
+    fn data_text(
+        &mut self,
+        ty: &Ty,
+        cases: &[DataCase],
+        instances: bool,
+    ) -> (Vec<String>, FrontendExpr) {
         let x = self.fresh.fresh("_x");
         let mut alts = Vec::new();
         for case in cases {
             let own = self.own_function(case, Relation::Text);
             let is_class = self.class_metas.contains_key(&case.symbol);
             alts.push(self.alternative(case, |ctx, fields| {
-                if let Some(f) = own {
-                    return string_text(app(f, vec![var(&x)]));
+                if let Some((owner, f)) = own {
+                    return string_text(ctx.own_call(&owner, ty, &f, vec![var(&x)]));
                 }
                 let is_tuple = case.symbol.starts_with("_Tuple");
                 let name = if is_tuple { "" } else { &case.name };
@@ -800,8 +837,13 @@ impl LowerCtx {
     pub(super) fn equal(&mut self, ty: &Ty, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
         let (cases, instances) = match self.shape(Relation::Equality, ty) {
             Some(Shape::Any) => {
-                let f = self.type_function(Relation::Equality, ty, |ctx, _| ctx.any_equality());
-                return app(f, vec![x, y]);
+                return self.type_call(Relation::Equality, ty, vec![x, y], |ctx, _| {
+                    ctx.any_equality()
+                });
+            }
+            Some(Shape::Param(name)) => {
+                let same = self.type_field(self.types[&name].clone(), 4);
+                return call_closure(same, vec![x, y]);
             }
             Some(Shape::Real | Shape::Single) => return prim(PrimOp::FEq, vec![x, y]),
             Some(Shape::Text) => return string_equals(x, y),
@@ -827,10 +869,9 @@ impl LowerCtx {
             }
             _ => return prim(PrimOp::Eq, vec![x, y]),
         };
-        let f = self.type_function(Relation::Equality, ty, |ctx, _| {
+        self.type_call(Relation::Equality, ty, vec![x, y], |ctx, _| {
             ctx.data_equality(ty, &cases, &instances)
-        });
-        app(f, vec![x, y])
+        })
     }
 
     fn data_equality(
@@ -844,9 +885,9 @@ impl LowerCtx {
         for case in cases {
             let own = self.own_function(case, Relation::Equality);
             alts.push(self.alternative(case, |ctx, xs| {
-                if let Some(f) = own {
+                if let Some((owner, f)) = own {
                     let other = ctx.boxed(ty, var(&y));
-                    return app(f, vec![var(&x), other]);
+                    return ctx.own_call(&owner, ty, &f, vec![var(&x), other]);
                 }
                 let same = ctx.alternative(case, |ctx, ys| {
                     let mut all = bool_lit(true);

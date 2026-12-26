@@ -10,8 +10,8 @@ use crate::exact::{self, Want};
 use crate::fshow;
 use mimoid::frontend_ir::{FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ir::{
-    Fresh, bool_lit, call_closure, closure, float_lit, if_else, int, let_in, make_con, prim,
-    rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
+    Fresh, bool_lit, call_closure, closure, float_lit, host_call, if_else, int, let_in, make_con,
+    prim, rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, unsupported, var,
     while_loop,
 };
 pub(crate) use mimoid_lang_common::ir::{and, bind, cell, get, p1, p2, seq, set};
@@ -439,6 +439,31 @@ fn index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
                     seq(f, vec![lp], get(found))
                 })
             })
+        })
+    })
+}
+
+/// The last byte index of `sub` in `s`, or `-1`. For an empty `sub`, it is the index of the last
+/// byte of `s` (`kk_string_last_index_of1`).
+fn last_index_of(f: &mut Fresh, s: FrontendExpr, sub: FrontendExpr) -> FrontendExpr {
+    bind(f, s, |f, s| {
+        bind(f, sub, |f, sub| {
+            let len = |v: &str| p1(PrimOp::StrLen, var(v));
+            let start = p2(PrimOp::Sub, len(s), len(sub));
+            let search = cell(f, start, |f, i| {
+                let miss = p2(PrimOp::Eq, matches_at(f, s, sub, get(i)), bool_lit(false));
+                let lp = while_loop(
+                    and(p2(PrimOp::Ge, get(i), int(0)), miss),
+                    set(i, p2(PrimOp::Sub, get(i), int(1))),
+                );
+                let found = if_else(p2(PrimOp::Lt, get(i), int(0)), int(-1), get(i));
+                seq(f, vec![lp], found)
+            });
+            if_else(
+                p2(PrimOp::Eq, len(sub), int(0)),
+                p2(PrimOp::Sub, len(s), int(1)),
+                search,
+            )
         })
     })
 }
@@ -1407,6 +1432,9 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             })
         },
         "std/core/sslice/xindex-of" => |f, x| p2(P::Add, index_of(f, a(x, 0), a(x, 1)), int(1)),
+        "std/core/sslice/xlast-index-of" => {
+            |f, x| p2(P::Add, last_index_of(f, a(x, 0), a(x, 1)), int(1))
+        }
         "std/core/sslice/xstarts-with" => |f, x| {
             bind(f, a(x, 0), |f, s| {
                 bind(f, a(x, 1), |f, pre| matches_at(f, s, pre, int(0)))
@@ -1599,12 +1627,39 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         | "std/core/hnd/keep-yielding-final" => {
             |f, _| unsupported(f, "std/core/hnd: yielding is not supported")
         }
+        "std/os/path/partsep" => |_, _| str_lit("/"),
+        "std/os/path/pathsep" => |_, _| str_lit(":"),
+        // Group 6: `std/os/path` through the host effect `rt_env_into` (ADR 0018, ADR 0196):
+        // `kk_os_home_dir` and `kk_os_temp_dir`.
+        "std/os/path/xhomedir" => |f, _| first_variable(f, &["HOME"], "."),
+        "std/os/path/xtempdir" => |f, _| first_variable(f, &["TMPDIR", "TMP", "TEMP"], "/tmp"),
         // Group 6: `std/core/console` through the host effect `rt_putstr` (ADR 0018).
         "std/core/console/xprintsln" => |f, x| rt_println(a(x, 0), f),
         "std/core/console/xprints" => |_, x| rt_putstr(a(x, 0)),
         _ => return None,
     };
     Some(b)
+}
+
+/// Whether an entry of the table uses the host effect `rt_env_into`.
+pub(crate) fn reads_environment(full: &str) -> bool {
+    matches!(full, "std/os/path/xhomedir" | "std/os/path/xtempdir")
+}
+
+/// The value of the first of the environment variables `names` that is set, or `default`.
+fn first_variable(f: &mut Fresh, names: &[&str], default: &str) -> FrontendExpr {
+    let Some((name, rest)) = names.split_first() else {
+        return str_lit(default);
+    };
+    // The effect returns the length of the value, and copies the value if it fits.
+    let read = |buffer, size| host_call(None, "rt_env_into", vec![str_lit(*name), buffer, size]);
+    let otherwise = first_variable(f, rest, default);
+    bind(f, read(p1(PrimOp::BytesNew, int(0)), int(0)), |f, len| {
+        let value = bind(f, p1(PrimOp::BytesNew, var(len)), |f, buffer| {
+            bind(f, read(var(buffer), var(len)), |_, _| var(buffer))
+        });
+        if_else(p2(PrimOp::Lt, var(len), int(0)), otherwise, value)
+    })
 }
 
 /// Pure closure helpers for `std/core/types` constructor contexts (`cctx<a,b>`, ADR 0090).

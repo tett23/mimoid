@@ -159,6 +159,9 @@ pub enum PrimOp {
     ExactIsNull,
     /// Whether the error value is set. The operand only gives the place in the order.
     ExactFailed,
+    /// The number of arguments that a closure still takes. Only the lowering of effects uses it,
+    /// and it has no binary tag.
+    ClosureArity,
 }
 
 impl PrimOp {
@@ -207,6 +210,7 @@ impl PrimOp {
                 | Self::BytesGetU32
                 | Self::ExactIsSmall
                 | Self::ExactSmallVal
+                | Self::ClosureArity
                 | Self::UMulHi
                 | Self::ExactLen
                 | Self::ExactNeg

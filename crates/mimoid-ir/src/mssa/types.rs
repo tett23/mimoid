@@ -89,6 +89,7 @@ pub(super) fn infer_local_vreg_scalar_map(
                         | PrimOp::BytesLen
                         | PrimOp::ExactIsSmall
                         | PrimOp::ExactSmallVal
+                        | PrimOp::ClosureArity
                         | PrimOp::ExactLen
                         | PrimOp::ExactNeg
                         | PrimOp::ExactIsNull
@@ -1531,6 +1532,7 @@ pub(super) fn infer_func_vreg_types(
                             | PrimOp::BytesLen
                             | PrimOp::ExactIsSmall
                             | PrimOp::ExactSmallVal
+                            | PrimOp::ClosureArity
                             | PrimOp::ExactLen
                             | PrimOp::ExactNeg
                             | PrimOp::ExactIsNull

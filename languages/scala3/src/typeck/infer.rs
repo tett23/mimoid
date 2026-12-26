@@ -4,7 +4,7 @@
 //! expressions. It never reports an error: a type that it does not find is
 //! [`Ty::Undetermined`]. The names of the classes in the types are their symbols.
 
-use super::decls::{Decls, Sig, object_type};
+use super::decls::{Decls, Sig, by_name, object_type};
 use super::{collect_direct_placeholders, is_underscore};
 use crate::classes::ClassKind;
 use crate::lower::{
@@ -18,10 +18,11 @@ use mimoid_lang_common::infer::{
     place_of,
 };
 use mimoid_lang_common::names::{NameEnv, qualified_symbol};
-use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::peghs::{CstNode, unsupported_expression};
 use mimoid_lang_common::types::{Subst, Ty, unify};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// The bodies whose types are not written can need each other; each pass finds at least one.
 const MAX_PASSES: usize = 20;
@@ -48,7 +49,25 @@ pub(super) enum Local {
 pub(super) enum Frame {
     Locals(BTreeMap<String, Local>),
     /// The members of the class or the object with this name in [`Decls::classes`].
-    Class(String),
+    Class(Ty),
+}
+
+/// The type parameters that each function needs, with their places in its list.
+type Needs = BTreeMap<String, BTreeSet<(usize, String)>>;
+
+/// A definition with type parameters.
+pub(super) enum Owner {
+    /// A function with the symbol `key`.
+    Def {
+        key: String,
+        params: Vec<String>,
+        /// The method that a class can override, by this one or with it.
+        overridden: Option<String>,
+    },
+    /// A class whose instances keep the types that `key`, the function that makes them, gets.
+    Class { key: String, params: Vec<String> },
+    /// A `case class` or an `enum`, whose methods get the types.
+    Data { params: Vec<String> },
 }
 
 pub(super) struct Infer {
@@ -63,6 +82,15 @@ pub(super) struct Infer {
     /// The written type of the result of the current `def`.
     pub result: Option<Ty>,
     table: TypeTable,
+    /// The keys of the values that are constants of the type `Int`.
+    pub constants: BTreeSet<String>,
+    /// The definitions around the expression, outermost first.
+    pub owners: Vec<Owner>,
+    is_library: bool,
+    /// The type parameters that each definition needs when it runs (ADR 0305, 4).
+    needs: Needs,
+    /// The type arguments that the last [`Self::apply`] found.
+    solved: BTreeMap<String, Ty>,
     /// The number of the values that cannot get the form that their context needs.
     stops: usize,
     placeholders: BTreeMap<Place, Ty>,
@@ -73,19 +101,36 @@ pub(crate) fn infer(_: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Infere
     let Some(library) = crate::stdlib::library_csts().filter(|_| !csts.is_empty()) else {
         return Inference::default();
     };
-    infer_files(library, csts, 0, &Rc::new(crate::stdlib::merge_env(env)))
+    let env = Rc::new(crate::stdlib::merge_env(env));
+    infer_files(library, csts, 0, &env, library_needs())
 }
 
 /// Infer the types of the embedded library, whose names `env` has.
 pub(crate) fn infer_library(env: &NameEnv) -> Inference {
     crate::stdlib::library_csts().map_or_else(Inference::default, |library| {
         let base = crate::stdlib::STDLIB_INPUT_BASE;
-        infer_files(&[], library, base, &Rc::new(env.clone()))
+        infer_files(&[], library, base, &Rc::new(env.clone()), BTreeMap::new())
     })
 }
 
+/// The types that the functions of the embedded library need.
+fn library_needs() -> Needs {
+    static NEEDS: OnceLock<BTreeMap<String, Vec<String>>> = OnceLock::new();
+    let needs =
+        NEEDS.get_or_init(|| infer_library(&crate::stdlib::merge_env(&NameEnv::default())).needs);
+    let sets = needs.iter();
+    sets.map(|(f, params)| (f.clone(), params.iter().cloned().enumerate().collect()))
+        .collect()
+}
+
 /// Infer the types of `csts`, whose indexes start at `base` and which use `library`.
-fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<NameEnv>) -> Inference {
+fn infer_files(
+    library: &[CstNode],
+    csts: &[CstNode],
+    base: usize,
+    env: &Rc<NameEnv>,
+    needs: Needs,
+) -> Inference {
     let context = |cst: &CstNode, index: usize| LowerCtx::for_names(index, env.clone(), cst);
     let mut contexts: Vec<LowerCtx> = csts
         .iter()
@@ -100,6 +145,11 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
         frames: Vec::new(),
         result: None,
         table: TypeTable::default(),
+        constants: BTreeSet::new(),
+        owners: Vec::new(),
+        is_library: library.is_empty() && base > 0,
+        needs,
+        solved: BTreeMap::new(),
         stops: 0,
         placeholders: BTreeMap::new(),
     };
@@ -123,6 +173,7 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
             std::mem::swap(&mut this.ctx, ctx);
             tables.push(std::mem::take(&mut this.table));
         }
+        this.need_types_of_parents();
         if !this.changed {
             break;
         }
@@ -130,6 +181,17 @@ fn infer_files(library: &[CstNode], csts: &[CstNode], base: usize, env: &Rc<Name
     Inference {
         tables,
         data: this.data(),
+        needs: (this.needs.into_iter())
+            .map(|(f, params)| {
+                (
+                    f.replace('#', "__"),
+                    params.into_iter().map(|(_, p)| p).collect(),
+                )
+            })
+            .collect(),
+        classes: (this.decls.classes.into_iter())
+            .map(|(name, class)| (name, (class.params, class.parents)))
+            .collect(),
         ..Inference::default()
     }
 }
@@ -220,13 +282,18 @@ fn builtin_type(name: &str) -> Option<&'static str> {
 }
 
 /// `ty` with `f` for its metavariables.
-fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
+pub(super) fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
     match ty {
         Ty::Meta(_) => f.clone(),
         Ty::App(h, a) => Ty::app(replace_metas(h, f), replace_metas(a, f)),
         Ty::Pi { dom, cod, .. } => Ty::arrow(replace_metas(dom, f), replace_metas(cod, f)),
         t => t.clone(),
     }
+}
+
+/// The symbol of the function that makes the instances of a class.
+pub(crate) fn maker_of(class: &str) -> String {
+    format!("{class}__new")
 }
 
 /// The place of the types that the function `node` gets, if its parameters are not these.
@@ -274,6 +341,17 @@ fn arguments(list: &CstNode) -> Vec<&CstNode> {
     }
 }
 
+/// The argument lists at the start of `tails`.
+fn argument_lists<'n>(tails: &[&'n CstNode]) -> impl Iterator<Item = &'n CstNode> {
+    let lists = tails
+        .iter()
+        .skip_while(|t| t.child_rule("ExprTypeArgs").is_some());
+    lists.map_while(|t| {
+        t.child_rule("ArgumentExprs")
+            .or_else(|| t.child_rule("ColonArgument"))
+    })
+}
+
 /// Whether an infix operator is a name with letters.
 fn is_name(op: &str) -> bool {
     op.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '`')
@@ -293,11 +371,11 @@ fn any_flat_map(sig: Sig) -> Sig {
         _ => Ty::Undetermined,
     };
     Sig {
-        key: String::new(),
         tparams: vec!["R".to_owned()],
-        lower: Vec::new(),
         lists: vec![vec![Ty::arrows(vec![element], given.clone())]],
+        has_default: false,
         ret: Some(given),
+        ..Sig::default()
     }
 }
 
@@ -325,44 +403,24 @@ fn is_lambda(item: &CstNode) -> bool {
             .is_some_and(|e| e.child_rule("FunParams").is_some())
 }
 
-/// The numeric type of an argument that is a literal.
-fn number_literal(item: &CstNode) -> Option<Ty> {
-    let text = item.collect_text();
-    let text = text.trim_matches(|c: char| c.is_whitespace() || c == ';');
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if !digits.starts_with(|c: char| c.is_ascii_digit() || c == '.')
-        || !digits
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
-        || item.find_all("InfixTail").len() + item.find_all("SimpleExprTail").len() > 0
-    {
-        return None;
+/// The tokens of `node`.
+fn tokens(node: &CstNode) -> Vec<&CstNode> {
+    if node.is_token {
+        return Some(node)
+            .filter(|n| !n.text.trim().is_empty())
+            .into_iter()
+            .collect();
     }
-    literal_type(item)
+    node.children.iter().flat_map(tokens).collect()
 }
 
-fn is_int_literal(item: &CstNode) -> bool {
-    number_literal(item) == Some(con("Int"))
-}
-
-/// Whether the results of the clauses are literals of the type `Int`.
-fn literals_of(clauses: &[&CstNode]) -> Vec<bool> {
-    let body = |c: &'_ CstNode| {
-        c.child_rule("CaseBody")
-            .or_else(|| c.child_rule("Body"))
-            .cloned()
-    };
-    let is_literal = |c: &&CstNode| body(c).is_some_and(|b| is_int_literal(&b));
-    clauses.iter().map(is_literal).collect()
-}
-
-/// The numeric type of the branches of the types `found`, whose `literals` of the type `Int` get
+/// The numeric type of the branches of the types `found`, whose `constants` of the type `Int` get
 /// the one type of the others: `if b then 1 else 2.0` is a `Double`.
-fn harmonized(found: &[Ty], literals: &[bool]) -> Option<Ty> {
-    let mut others = found.iter().zip(literals).filter(|(_, l)| !**l);
+fn harmonized(found: &[Ty], constants: &[bool]) -> Option<Ty> {
+    let mut others = found.iter().zip(constants).filter(|(_, l)| !**l);
     let (first, _) = others.next()?;
     let is_one = rank(first).is_some() && others.all(|(t, _)| t == first);
-    (is_one && literals.contains(&true) && *first != con("Int")).then(|| first.clone())
+    (is_one && constants.contains(&true) && *first != con("Int")).then(|| first.clone())
 }
 
 fn literal_type(lit: &CstNode) -> Option<Ty> {
@@ -412,12 +470,208 @@ impl Infer {
         self.ctx.leave_module(outer);
     }
 
-    fn record(&mut self, place: Place, ty: &Ty) {
+    pub(super) fn record(&mut self, place: Place, ty: &Ty) {
         self.table.record(place, ty.clone());
+    }
+
+    /// Report a form that has no lowering.
+    pub(super) fn unsupported(&mut self, node: &CstNode) {
+        self.table.errors.push(unsupported_expression(node));
+    }
+
+    /// The arguments `lists` of a function `name` that is not known. The lowering stops at them
+    /// when a function with this name takes arguments by name (ADR 0298).
+    fn unknown_callee<'n>(&mut self, name: &str, lists: impl Iterator<Item = &'n CstNode>) {
+        if self.decls.by_name.contains(name) {
+            for item in lists.flat_map(arguments) {
+                self.table.record_by_name(place_of(item), false);
+            }
+        }
+    }
+
+    /// Whether a call of `sig` may leave out arguments, whose defaults the lowering does not add.
+    fn has_default(&self, sig: &Sig) -> bool {
+        let method = sig.key.split_once('#').map(|(_, name)| name);
+        sig.has_default || method.is_some_and(|name| self.decls.with_default.contains(name))
+    }
+
+    /// Whether the value of `sig` is one whose type is not known.
+    fn is_unknown(&self, sig: &Sig) -> bool {
+        sig.lists.is_empty() && self.value_of(sig) == Ty::Undetermined
+    }
+
+    // ---- The types that a program needs when it runs -------------------------------
+
+    /// Record that the definitions around the expression need the type parameters in `ty`.
+    fn need(&mut self, ty: &Ty) {
+        let mut vars = Vec::new();
+        ty.free_vars(&mut vars);
+        for var in vars {
+            // The method of a `case class` that is around the expression.
+            let mut method = None;
+            let mut found = None;
+            for owner in self.owners.iter().rev() {
+                let params = match owner {
+                    Owner::Def { params, .. }
+                    | Owner::Class { params, .. }
+                    | Owner::Data { params } => params,
+                };
+                let place = params.iter().position(|p| *p == var);
+                if let Some(place) = place {
+                    found = match owner {
+                        Owner::Def {
+                            key,
+                            params,
+                            overridden: Some(overridden),
+                        } => {
+                            let all = params.iter().cloned().enumerate();
+                            let all = all.map(|(place, var)| (key.clone(), place, var)).collect();
+                            Some((all, Some(overridden.clone())))
+                        }
+                        Owner::Def { key, .. } | Owner::Class { key, .. } => {
+                            Some((vec![(key.clone(), place, var.clone())], None))
+                        }
+                        Owner::Data { .. } => {
+                            method.map(|key| (vec![(key, place, var.clone())], None))
+                        }
+                    };
+                    break;
+                }
+                if let Owner::Def { key, .. } = owner {
+                    method = Some(key.clone());
+                }
+            }
+            let (own, overridden) = found.unwrap_or_default();
+            for (key, place, var) in own {
+                self.needs_type(key, place, var);
+            }
+            if let Some(key) = overridden {
+                self.need_all(&key);
+            }
+        }
+    }
+
+    fn needs_type(&mut self, key: String, place: usize, var: String) {
+        // The embedded library is compiled without the program.
+        if self.is_library || !key.starts_with("scala__") {
+            self.changed |= self.needs.entry(key).or_default().insert((place, var));
+        }
+    }
+
+    /// The virtual method family of an object method that implements a parent method.
+    pub(super) fn object_method_family(&self, name: &str) -> Option<String> {
+        let Some(Frame::Class(ty)) = self.frames.last() else {
+            return None;
+        };
+        let owner = ty.spine().0.head_con()?;
+        let class = self.decls.classes.get(owner)?;
+        if class.kind != ClassKind::Object || class.parents.is_empty() {
+            return None;
+        }
+        let count = self.own_member(ty, name)?.tparams.len();
+        (count != 0
+            && self.ancestors(ty).iter().any(|parent| {
+                self.own_member(parent, name)
+                    .is_some_and(|sig| sig.tparams.len() == count)
+            }))
+        .then(|| format!("{owner}#{name}"))
+    }
+
+    /// A method that a class can override gets all its types, as do those that it overrides.
+    fn need_all(&mut self, key: &str) {
+        let Some((class, name)) = key.split_once('#') else {
+            return;
+        };
+        let Some(own) = self.decls.classes.get(class).map(|c| c.own_type(class)) else {
+            return;
+        };
+        let count = |sig: &Sig| sig.tparams.len();
+        let size = self.own_member(&own, name).as_ref().map(count);
+        for ty in std::iter::once(own.clone()).chain(self.ancestors(&own)) {
+            if let Some(sig) = self.own_member(&ty, name)
+                && Some(count(&sig)) == size
+            {
+                for (place, var) in sig.tparams.into_iter().enumerate() {
+                    self.needs_type(sig.key.clone(), place, var);
+                }
+            }
+        }
+    }
+
+    /// A class needs the types that those need which it extends.
+    fn need_types_of_parents(&mut self) {
+        let mut found = Vec::new();
+        for (name, class) in &self.decls.classes {
+            for parent in self.ancestors(&class.own_type(name)) {
+                self.needed_arguments(&parent, |ty| {
+                    let mut vars = Vec::new();
+                    ty.free_vars(&mut vars);
+                    for (place, param) in class.params.iter().enumerate() {
+                        if vars.contains(param) {
+                            found.push((maker_of(name), place, param.clone()));
+                        }
+                    }
+                });
+            }
+        }
+        for (key, place, var) in found {
+            self.needs_type(key, place, var);
+        }
+    }
+
+    /// Give the arguments of the instance type `ty` that its class needs to `use_it`.
+    fn needed_arguments(&self, ty: &Ty, mut use_it: impl FnMut(&Ty)) {
+        let (head, args) = ty.spine();
+        let Some(name) = head.head_con() else {
+            return;
+        };
+        let (Some(class), Some(needs)) = (
+            self.decls.classes.get(name),
+            self.needs.get(&maker_of(name)),
+        ) else {
+            return;
+        };
+        for (param, arg) in class.params.iter().zip(args) {
+            if needs.iter().any(|(_, p)| p == param) {
+                use_it(arg);
+            }
+        }
+    }
+
+    /// The types that an instance of `ty` keeps.
+    pub(super) fn need_instance(&mut self, ty: &Ty) {
+        let mut needed = Vec::new();
+        for ty in std::iter::once(ty.clone()).chain(self.ancestors(ty)) {
+            self.needed_arguments(&ty, |ty| needed.push(ty.clone()));
+        }
+        for ty in needed {
+            self.need(&ty);
+        }
+    }
+
+    /// Record a call of `sig` by the name `name`, which ends at `end`, with the type arguments that
+    /// were found last.
+    fn called(&mut self, end: usize, name: &str, sig: &Sig) {
+        let mut types = sig.known.clone();
+        types.extend(std::mem::take(&mut self.solved));
+        if types.is_empty() {
+            return;
+        }
+        let params = self.needs.get(&sig.key).into_iter().flatten();
+        let mut needed: Vec<Ty> = params.filter_map(|(_, p)| types.get(p)).cloned().collect();
+        if sig.takes_givens {
+            // A `given` can need the types that it is chosen by.
+            needed.extend(types.values().cloned());
+        }
+        for ty in needed {
+            self.need(&ty);
+        }
+        self.table.record_call(end, name, types);
     }
 
     /// Count an operation that is chosen by the type `ty`.
     fn operation(&mut self, node: &CstNode, operation: &str, ty: &Ty) {
+        self.need(ty);
         if !is_determined(ty) {
             self.table.undetermined.push(UndeterminedPlace {
                 line: node.span.start.line,
@@ -603,6 +857,8 @@ impl Infer {
         match (from, to) {
             (Ty::Con(n), _) if ["Nothing", "Null"].contains(&n.as_str()) => false,
             (_, Ty::Con(n)) if n == "Any" => from != to,
+            // The value of a type parameter that was compared with other types.
+            (Ty::Con(n), Ty::Var(_)) if n == "Any" => true,
             (Ty::Undetermined, _) | (_, Ty::Undetermined) => false,
             (
                 Ty::Pi { dom, cod, .. },
@@ -655,8 +911,8 @@ impl Infer {
 
     /// The type of a definition that is used without arguments.
     fn value_of(&self, sig: &Sig) -> Ty {
-        let lists = sig.lists.iter().flatten().cloned().collect();
-        let ty = Ty::arrows(lists, self.result_of(sig));
+        let lists = sig.lists.iter().flatten().map(|t| by_name(t.clone()).0);
+        let ty = Ty::arrows(lists.collect(), self.result_of(sig));
         let unknown = sig.tparams.iter();
         ty.subst_vars(&unknown.map(|p| (p.clone(), Ty::Undetermined)).collect())
     }
@@ -686,7 +942,10 @@ impl Infer {
                 map.remove(own);
             }
             Sig {
-                key: String::new(),
+                key: sig.key.clone(),
+                is_virtual: sig.is_virtual,
+                takes_givens: sig.takes_givens,
+                known: map.clone(),
                 tparams: sig.tparams.clone(),
                 lower: sig
                     .lower
@@ -698,6 +957,7 @@ impl Infer {
                     .iter()
                     .map(|l| l.iter().map(|t| t.subst_vars(&map)).collect())
                     .collect(),
+                has_default: self.has_default(sig),
                 ret: Some(self.result_of(sig).subst_vars(&map)),
             }
         })
@@ -757,7 +1017,10 @@ impl Infer {
                 let rest = unsolved(ty);
                 let solve = |t: &Ty| replace_metas(&s.apply(&t.subst_vars(&map)), &rest);
                 Some(Sig {
-                    key: String::new(),
+                    key: e.sig.key.clone(),
+                    is_virtual: false,
+                    takes_givens: e.sig.takes_givens,
+                    known: map.iter().map(|(p, t)| (p.clone(), solve(t))).collect(),
                     tparams: e
                         .sig
                         .tparams
@@ -777,6 +1040,7 @@ impl Infer {
                         .iter()
                         .map(|l| l.iter().map(solve).collect())
                         .collect(),
+                    has_default: e.sig.has_default,
                     ret: Some(solve(&self.result_of(&e.sig))),
                 })
             })
@@ -795,12 +1059,15 @@ impl Infer {
                     None => {}
                 },
                 Frame::Class(class) => {
-                    let own = self.decls.classes.get(class).map(|c| c.own_type(class));
-                    if let Some(sig) = own.and_then(|ty| self.class_member(&ty, &parts[0])) {
+                    if let Some(sig) = self.class_member(class, &parts[0]) {
                         return (Callee::Sig(sig), 1);
                     }
                 }
             }
+        }
+        // The `this` of `this.m` is an `Id` of the grammar.
+        if parts[0] == "this" {
+            return (Callee::value(self.this_type(None)), 1);
         }
         let definition = |symbol: &str| match symbol.strip_prefix("scala__math__") {
             _ if symbol.strip_prefix(BIG_INT) == Some("__new") => {
@@ -839,7 +1106,23 @@ impl Infer {
                 return (Callee::value(ty), used);
             }
         }
+        if matches!(parts[0].as_str(), "Nil" | "None") {
+            return (Callee::Builtin(parts[0].clone()), 1);
+        }
         (Callee::Builtin(parts.join(".")), parts.len())
+    }
+
+    fn is_local_value(&self, name: &str) -> bool {
+        self.frames.iter().any(|f| match f {
+            Frame::Locals(locals) => matches!(locals.get(name), Some(Local::Value(_))),
+            Frame::Class(_) => false,
+        })
+    }
+
+    /// The number of the argument lists that the method `apply` of a value of the type `ty` takes.
+    fn apply_lists(&self, ty: &Ty) -> usize {
+        self.member(ty, "apply")
+            .map_or(1, |sig| sig.lists.len().max(1))
     }
 
     // ---- Calls ---------------------------------------------------------------------
@@ -887,6 +1170,9 @@ impl Infer {
         let mut determined = true;
         for (params, list) in sig.lists.iter().zip(lists) {
             let items = arguments(list);
+            if items.len() < params.len() && self.has_default(sig) {
+                self.unsupported(list);
+            }
             let mut found = vec![Ty::Undetermined; items.len()];
             fits_plain &= items.len() == params.len();
             for lambdas in [false, true] {
@@ -894,7 +1180,11 @@ impl Infer {
                     if is_lambda(item) != lambdas {
                         continue;
                     }
-                    let param = params.get(i).map(|p| p.subst_vars(&map));
+                    let param = params.get(i).map(|p| by_name(p.subst_vars(&map)));
+                    if let Some((_, true)) = param {
+                        self.table.record_by_name(place_of(item), true);
+                    }
+                    let param = param.map(|(ty, _)| ty);
                     let wanted = param.as_ref().map(|p| self.settled(&s.apply(p)));
                     found[i] = self.argument(item, wanted.as_ref());
                     let Some(param) = param else {
@@ -926,22 +1216,47 @@ impl Infer {
             let unknown = map.keys().map(|p| (p.clone(), Ty::Undetermined)).collect();
             self.result_of(sig).subst_vars(&unknown)
         };
+        let rest = if determined {
+            con("Nothing")
+        } else {
+            Ty::Undetermined
+        };
+        let solution = |t: &Ty| match fits && fits_plain {
+            true => replace_metas(&s.apply(t), &rest),
+            false => Ty::Undetermined,
+        };
+        let solved = map.iter().map(|(p, t)| (p.clone(), solution(t))).collect();
         if lists.len() < sig.lists.len() {
-            let rest = sig.lists[lists.len()..].iter().flatten();
-            let rest = rest.map(|p| self.settled(&s.apply(&p.subst_vars(&map))));
+            let rest: Vec<(Ty, bool)> = sig.lists[lists.len()..]
+                .iter()
+                .flatten()
+                .map(|p| by_name(p.subst_vars(&map)))
+                .collect();
+            if let Some(list) = lists
+                .last()
+                .filter(|_| rest.iter().any(|(_, named)| *named))
+            {
+                self.unsupported(list);
+            }
+            let rest = rest.iter().map(|(p, _)| self.settled(&s.apply(p)));
             result = Ty::arrows(rest.collect(), result);
         }
-        for list in lists.iter().skip(sig.lists.len()) {
-            result = self.apply_value(&result, list, want);
+        let rest = &lists[sig.lists.len().min(lists.len())..];
+        if !rest.is_empty() {
+            result = self.apply_value(&result, rest, want);
         }
+        self.solved = solved;
         result
     }
 
     /// The type of `value(list)`.
-    fn apply_value(&mut self, value: &Ty, list: &CstNode, want: Option<&Ty>) -> Ty {
+    fn apply_value(&mut self, value: &Ty, lists: &[&CstNode], want: Option<&Ty>) -> Ty {
+        let Some((list, more)) = lists.split_first() else {
+            return value.clone();
+        };
         let items = arguments(list);
         if items.is_empty() && !matches!(value, Ty::Pi { .. }) {
-            return value.clone();
+            return self.apply_value(value, more, want);
         }
         let (head, args) = value.spine();
         let element = match (head.head_con(), &args[..]) {
@@ -958,12 +1273,48 @@ impl Infer {
         } else if let Some(sig) = self.member(value, "apply") {
             sig
         } else {
-            for item in items {
+            for item in lists.iter().flat_map(|list| arguments(list)) {
                 self.argument(item, None);
             }
             return Ty::Undetermined;
         };
-        self.apply(&sig, &[], &[list], want)
+        self.apply(&sig, &[], lists, want)
+    }
+
+    /// The type of the definition `sig` that is used without arguments. The function that the
+    /// context wants gives its type arguments.
+    fn function_value(&mut self, sig: &Sig, targs: &[Ty], want: Option<&Ty>) -> Ty {
+        let mut s = Subst::new();
+        let map: BTreeMap<String, Ty> =
+            sig.tparams.iter().map(|p| (p.clone(), s.fresh())).collect();
+        if targs.len() == sig.tparams.len() {
+            for (param, arg) in sig.tparams.iter().zip(targs) {
+                // An error of the program.
+                let _ = unify(&mut s, &map[param], arg);
+            }
+        }
+        let own: Vec<Ty> = (sig.lists.iter().flatten())
+            .map(|t| by_name(t.clone()).0.subst_vars(&map))
+            .collect();
+        let ret = self.result_of(sig).subst_vars(&map);
+        if let Some((params, result)) = want.map(uncurry)
+            && !own.is_empty()
+            && params.len() == own.len()
+        {
+            for (param, own) in params.iter().zip(&own) {
+                let mut trial = s.clone();
+                if is_determined(param) && unify(&mut trial, own, param).is_ok() {
+                    s = trial;
+                }
+            }
+            let mut trial = s.clone();
+            if is_determined(&result) && unify(&mut trial, &ret, &result).is_ok() {
+                s = trial;
+            }
+        }
+        let solution = |t: &Ty| replace_metas(&s.apply(t), &Ty::Undetermined);
+        self.solved = map.iter().map(|(p, t)| (p.clone(), solution(t))).collect();
+        solution(&Ty::arrows(own, ret))
     }
 
     /// The type of `new ty(lists…)`.
@@ -1017,6 +1368,7 @@ impl Infer {
 
     /// The type of `expr`, whose `_` at `places` are the parameters of a function.
     fn section(&mut self, expr: &CstNode, places: &[Place], want: Option<&Ty>) -> Ty {
+        self.instance_of_function(expr, want);
         let (mut params, ret) = wanted_function(want);
         let items = self.untupled(expr, places.len(), &params);
         let gets = items.as_ref().map(|_| params.clone());
@@ -1051,6 +1403,22 @@ impl Infer {
         Some(items.into_iter().cloned().collect())
     }
 
+    /// The function `node` where the context needs `want`: its parameters are not given by name, so
+    /// it cannot be the method of a class that takes its arguments so.
+    fn instance_of_function(&mut self, node: &CstNode, want: Option<&Ty>) {
+        let Some(want) = want else {
+            return;
+        };
+        let mut types = self.ancestors(want);
+        types.push(want.clone());
+        let mut classes = types
+            .iter()
+            .filter_map(|t| self.decls.classes.get(t.head_con()?));
+        if classes.any(|c| c.members.values().flatten().any(Sig::has_by_name)) {
+            self.unsupported(node);
+        }
+    }
+
     /// The type of a function whose parameters `node` names and whose body `body` infers.
     fn function(
         &mut self,
@@ -1058,6 +1426,7 @@ impl Infer {
         want: Option<&Ty>,
         body: impl FnOnce(&mut Self, Option<&Ty>) -> Ty,
     ) -> Ty {
+        self.instance_of_function(node, want);
         let (wanted, ret) = wanted_function(want);
         let mut locals = BTreeMap::new();
         let mut params = Vec::new();
@@ -1082,6 +1451,9 @@ impl Infer {
 
     /// The type of `{ case … }`.
     fn case_function(&mut self, clauses: &[&CstNode], want: Option<&Ty>) -> Ty {
+        if let Some(clause) = clauses.first() {
+            self.instance_of_function(clause, want);
+        }
         let (mut params, ret) = wanted_function(want);
         let value = match params.len() {
             0 => {
@@ -1213,26 +1585,81 @@ impl Infer {
         if let Some(first) = clauses.first() {
             self.record(place_of_matched(first), value);
         }
-        self.branches(&literals_of(clauses), want, &mut |this, i, want| {
+        let constants = self.constants_of(clauses);
+        self.branches(&constants, want, &mut |this, i, want| {
             this.clause(clauses[i], value, want)
         })
     }
 
-    /// The type of the values of the branches that `run` infers, of which `literals` are literals
+    /// Whether the value of `node` is a constant of the type `Int`: a literal, an operation with
+    /// such constants, or a `final val` without a type.
+    pub(super) fn is_int_constant(&self, node: &CstNode) -> bool {
+        const OPERATORS: [&str; 13] = [
+            "+", "-", "*", "/", "%", "&", "|", "^", "~", "<<", ">>", ">>>", ";",
+        ];
+        const BRACKETS: [&str; 4] = ["(", ")", "{", "}"];
+        let all = tokens(node);
+        let is = |t: &CstNode, texts: &[&str]| texts.contains(&t.text.trim());
+        // A block has the value of its last expression.
+        if let Some(block) = node.find_all("Block").first() {
+            let inside = tokens(block);
+            let outside = all
+                .iter()
+                .filter(|t| !inside.iter().any(|i| std::ptr::eq(*i, **t)));
+            if outside
+                .into_iter()
+                .all(|t| is(t, &BRACKETS) || is(t, &[";"]))
+            {
+                let last = block_stats(block).last().copied();
+                return last.is_some_and(|stat| self.is_int_constant(stat));
+            }
+        }
+        let texts: Vec<&str> = all.iter().map(|t| t.text.trim()).collect();
+        if let [rest @ .., ".", "toInt"] = &texts[..]
+            && let ([_], Some(ty)) = (rest, literal_type(node))
+        {
+            return ty == con("Char");
+        }
+        let is_name = |t: &&str| t.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        if texts.iter().step_by(2).all(is_name)
+            && texts.iter().skip(1).step_by(2).all(|t| *t == ".")
+        {
+            let parts: Vec<String> = texts.iter().step_by(2).map(|t| (*t).to_owned()).collect();
+            return !parts.is_empty()
+                && matches!(self.path(&parts, node), (Callee::Sig(sig), used)
+                    if used == parts.len() && self.constants.contains(&sig.key));
+        }
+        let is_int = |t: &CstNode| literal_type(t) == Some(con("Int"));
+        let divides_by_zero = (texts.windows(2))
+            .any(|w| matches!(w[0], "/" | "%") && w[1].chars().all(|c| "0x_".contains(c)));
+        !divides_by_zero
+            && all.iter().any(|t| is_int(t))
+            && (all.iter()).all(|t| is_int(t) || is(t, &OPERATORS) || is(t, &BRACKETS))
+    }
+
+    fn constants_of(&self, clauses: &[&CstNode]) -> Vec<bool> {
+        let body = |c: &CstNode| {
+            (c.child_rule("CaseBody").or_else(|| c.child_rule("Body")))
+                .is_some_and(|b| self.is_int_constant(b))
+        };
+        clauses.iter().map(|c| body(c)).collect()
+    }
+
+    /// The type of the values of the branches that `run` infers, of which `constants` are constants
     /// of the type `Int`. The branches are inferred again if their values need another form.
     fn branches(
         &mut self,
-        literals: &[bool],
+        constants: &[bool],
         want: Option<&Ty>,
         run: &mut dyn FnMut(&mut Self, usize, Option<&Ty>) -> Ty,
     ) -> Ty {
         let counted = self.table.undetermined.len();
-        let found: Vec<Ty> = (0..literals.len()).map(|i| run(self, i, want)).collect();
+        let found: Vec<Ty> = (0..constants.len()).map(|i| run(self, i, want)).collect();
         let is_open = want.is_none_or(|w| *w == Ty::Undetermined);
         let is_free = is_open || want == Some(&con(FREE));
         let ty = found.iter().cloned();
         let ty = ty.fold(con("Nothing"), |a, b| self.common(a, b));
-        let wider = if let Some(number) = harmonized(&found, literals).filter(|_| is_open) {
+        let wider = if let Some(number) = harmonized(&found, constants).filter(|_| is_open) {
             number
         } else if !found.iter().any(|t| self.changes(t, &ty)) {
             return ty;
@@ -1243,7 +1670,7 @@ impl Infer {
         };
         let stops = self.stops;
         self.table.undetermined.truncate(counted);
-        for i in 0..literals.len() {
+        for i in 0..constants.len() {
             run(self, i, Some(&wider));
         }
         if self.stops == stops {
@@ -1251,7 +1678,7 @@ impl Infer {
         }
         // The elements of a value that is already made keep their form.
         self.table.undetermined.truncate(counted);
-        for i in 0..literals.len() {
+        for i in 0..constants.len() {
             run(self, i, want);
         }
         Ty::Undetermined
@@ -1344,10 +1771,10 @@ impl Infer {
                     .or_else(|| handler.child_rule("ExprCaseClause").map(|c| vec![c]))
                     .unwrap_or_default()
             });
-            let literal = bodies.first().is_some_and(|b| is_int_literal(b));
-            let literals = [&[literal][..], &literals_of(&cases)].concat();
+            let constant = bodies.first().is_some_and(|b| self.is_int_constant(b));
+            let constants = [&[constant][..], &self.constants_of(&cases)].concat();
             let ty = self.branches(
-                &literals,
+                &constants,
                 want,
                 &mut |this, i, want| match i.checked_sub(1) {
                     Some(i) => this.clause(cases[i], &con("scala__Throwable"), want),
@@ -1408,8 +1835,8 @@ impl Infer {
             return unit;
         };
         let both = [then, other.child_rule("Body")];
-        let literals = both.map(|b| b.is_some_and(is_int_literal));
-        self.branches(&literals, want, &mut |this, i, want| {
+        let constants = both.map(|b| b.is_some_and(|b| self.is_int_constant(b)));
+        self.branches(&constants, want, &mut |this, i, want| {
             both[i].map_or(Ty::Undetermined, |b| this.body(b, want))
         })
     }
@@ -1419,9 +1846,12 @@ impl Infer {
     fn widen(&mut self, node: &CstNode, ty: Ty, want: Option<&Ty>) -> Ty {
         match want {
             Some(want) if self.changes(&ty, want) => {
+                self.need(&ty);
+                self.need(want);
                 self.record(place_of(node), want);
                 self.stops += usize::from(*want != con("Any"));
-                self.table.record_change(node, ty, want.clone());
+                self.table
+                    .record_change(place_of(node), node, ty, want.clone());
                 want.clone()
             }
             _ => ty,
@@ -1473,7 +1903,7 @@ impl Infer {
         };
         // The elements of `a :: b :: xs` get the type of the list that the context needs.
         let list = want
-            .filter(|w| w.head_con() == Some("List") && matches.is_empty())
+            .filter(|w| w.head_con() == Some("List") && is_determined(w) && matches.is_empty())
             .filter(|_| tails.iter().all(|t| operator(t) == "::"));
         let element = list.and_then(|l| l.spine().1.first().copied());
         if matches.is_empty() && !tails.is_empty() && tails.iter().all(|t| is_name(&operator(t))) {
@@ -1496,9 +1926,25 @@ impl Infer {
             } else {
                 Ty::Undetermined
             };
-            rest.push((operator(tail), operand));
+            rest.push((operator(tail), (operand, i, true)));
         }
-        if let ([tail], [(op, r)]) = (&tails[..], &mut rest[..])
+        if list.is_none()
+            && matches.is_empty()
+            && rest.iter().all(|(op, _)| op == "::")
+            && let Some((_, (last, _, _))) = rest.last()
+            && let Some(item) = element_of(last).filter(|_| last.head_con() == Some("List"))
+        {
+            // The elements before the list need the form of its elements.
+            let before =
+                || std::iter::once(&value).chain(rest.iter().rev().skip(1).map(|r| &r.1.0));
+            let all = before()
+                .cloned()
+                .fold(item.clone(), |a, b| self.common(a, b));
+            if all == con("Any") && before().chain([&item]).any(|t| self.changes(t, &all)) {
+                return self.infix(node, Some(&Ty::app(con("List"), all)));
+            }
+        }
+        if let ([tail], [(op, (r, _, _))]) = (&tails[..], &mut rest[..])
             && matches!(op.as_str(), "==" | "!=")
             && let Some(operand) = tail.child_rule("PrefixExpr")
         {
@@ -1513,20 +1959,38 @@ impl Infer {
         let first_op = assigns.then(|| rest.remove(0));
         let start = first_op
             .as_ref()
-            .map_or_else(|| value.clone(), |(_, ty)| ty.clone());
+            .map_or_else(|| (value.clone(), 0, true), |(_, start)| start.clone());
         let mut pos = 0;
         let mut operations = Vec::new();
-        let mut result = fold_infix(
+        // The place of the operators whose argument is given by name.
+        let mut named = Vec::new();
+        let (mut result, _, _) = fold_infix(
             start,
             &rest,
             1,
             &mut pos,
             &scala_op_spec,
-            &mut |l, op, r| {
+            &mut |(l, at, _), op, (mut r, i, single)| {
+                if self.decls.by_name.contains(op) {
+                    let receiver = if op.ends_with(':') { &r } else { &l };
+                    let sig = self.member(receiver, op);
+                    let known = sig.as_ref().is_some_and(|sig| !self.is_unknown(sig));
+                    if !known || sig.as_ref().is_some_and(Sig::has_by_name) {
+                        named.push((i, known));
+                    }
+                    if let Some(sig) = sig.filter(|_| known && !op.ends_with(':')) {
+                        r = self.adapt_infix_argument(tails[i], &sig, r, single);
+                    }
+                }
                 operations.push((op.to_owned(), l.clone(), r.clone()));
-                self.binary(&l, op, &r)
+                (self.binary(&l, op, &r), at, false)
             },
         );
+        for (i, known) in named {
+            if let Some(op) = tails[i].child_rule("InfixOp") {
+                self.table.record_by_name(place_of(op), known);
+            }
+        }
         if let Some((op, _)) = first_op {
             operations.push((op[..op.len() - 1].to_owned(), value, result));
             result = con("Unit");
@@ -1539,9 +2003,67 @@ impl Infer {
         }
         for clause in matches {
             let cases = match_cases(clause).map_or_else(Vec::new, case_clauses);
+            if tails.is_empty() {
+                result = self.told_apart(place_of(first), first, result, &cases);
+            }
             result = self.clauses(&cases, &result, want);
         }
         result
+    }
+
+    /// A symbolic by-name operand can contain a group of tighter-binding operators.
+    fn adapt_infix_argument(&mut self, tail: &CstNode, sig: &Sig, ty: Ty, single: bool) -> Ty {
+        let Some(param) = sig.lists.first().and_then(|params| params.first()) else {
+            return ty;
+        };
+        let (want, named) = by_name(param.clone());
+        if !named {
+            return ty;
+        }
+        let unsolved = sig
+            .tparams
+            .iter()
+            .map(|p| (p.clone(), Ty::Undetermined))
+            .collect();
+        let want = want.subst_vars(&unsolved);
+        if single
+            && let Some(operand) = tail
+                .child_rule("PrefixExpr")
+                .or_else(|| tail.child_rule("ColonArgument"))
+        {
+            return self.argument(operand, Some(&want));
+        }
+        if let Some(op) = tail.child_rule("InfixOp") {
+            // The group has no CST node of its own. Apply its adaptation inside the thunk.
+            self.table.forget(place_of(op));
+            return self.adapt(op, ty, Some(&want));
+        }
+        ty
+    }
+
+    /// The type of the value at `place` for the patterns of `clauses`: a value of a type parameter
+    /// tells its type to patterns for other types.
+    fn told_apart(&mut self, place: Place, node: &CstNode, ty: Ty, clauses: &[&CstNode]) -> Ty {
+        let tests = |c: &&CstNode| {
+            c.child_rule("Pattern").is_some_and(|p| {
+                [
+                    "RefinedType",
+                    "Literal",
+                    "ArgumentPatterns",
+                    "TuplePatterns",
+                ]
+                .iter()
+                .any(|kind| !p.find_all(kind).is_empty())
+            })
+        };
+        if !matches!(ty, Ty::Var(_)) || !clauses.iter().any(tests) {
+            return ty;
+        }
+        let any = con("Any");
+        self.need(&ty);
+        self.record(place, &any);
+        self.table.record_change(place, node, ty, any.clone());
+        any
     }
 
     /// The type of an operand whose context needs the type `want`.
@@ -1563,13 +2085,23 @@ impl Infer {
             let Some(operand) = operand else {
                 return Ty::Undetermined;
             };
-            value = match self.member(&value, op) {
+            let member = self.member(&value, op);
+            if member.as_ref().is_none_or(|sig| self.is_unknown(sig)) {
+                self.unknown_callee(op, std::iter::once(operand));
+            }
+            value = match member {
                 Some(sig) if op == "flatMap" && flat_map_class(&value).is_some() => {
                     let class = flat_map_class(&value).unwrap_or_default();
                     let found = self.apply(&any_flat_map(sig), &[], &[operand], None);
                     flat_mapped(class, &found)
                 }
-                Some(sig) => self.apply(&sig, &[], &[operand], None),
+                Some(sig) => {
+                    let ty = self.apply(&sig, &[], &[operand], None);
+                    if let Some(node) = tail.child_rule("InfixOp") {
+                        self.called(node.span.end.offset, op, &sig);
+                    }
+                    ty
+                }
                 None => {
                     self.argument(operand, None);
                     if matches!(op, "eq" | "ne") {
@@ -1598,12 +2130,12 @@ impl Infer {
             _ => {}
         }
         if let Some(ty) = promoted(l, r) {
-            return match op {
-                "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => ty,
-                "<<" | ">>" | ">>>" => promoted(l, l).unwrap_or(ty),
-                "<" | "<=" | ">" | ">=" => con("Boolean"),
-                _ => Ty::Undetermined,
-            };
+            match op {
+                "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => return ty,
+                "<<" | ">>" | ">>>" => return promoted(l, l).unwrap_or(ty),
+                "<" | "<=" | ">" | ">=" => return con("Boolean"),
+                _ => {}
+            }
         }
         if is(r, BIG_INT) && is_integral(l) {
             return self.binary(r, op, r);
@@ -1653,11 +2185,20 @@ impl Infer {
         let mut i = 0;
         // The class that the called `flatMap` makes.
         let mut flat_map = None;
+        // The name of the callee.
+        let mut called = String::new();
         let mut callee = if let Some(name) = plain_name(start) {
             let mut parts = vec![name];
             parts.extend(tails.iter().map_while(|t| member_name(t)));
             let (callee, used) = self.path(&parts, start);
             i = used - 1;
+            if let Callee::Sig(sig) = &callee
+                && self.is_unknown(sig)
+                && !self.is_local_value(&parts[0])
+            {
+                self.unknown_callee(&parts[used - 1], argument_lists(&tails[i..]));
+            }
+            called.clone_from(&parts[i]);
             callee
         } else {
             let last = tails.is_empty();
@@ -1665,6 +2206,10 @@ impl Infer {
             Callee::value(ty)
         };
         loop {
+            let name_end = match i {
+                0 => start.span.end.offset,
+                _ => tails[i - 1].span.end.offset,
+            };
             let mut targs = Vec::new();
             while let Some(args) = tails.get(i).and_then(|t| t.child_rule("ExprTypeArgs")) {
                 targs.extend(
@@ -1676,7 +2221,8 @@ impl Infer {
                 i += 1;
             }
             let expected = match &callee {
-                Callee::Sig(sig) => sig.lists.len().max(1),
+                Callee::Sig(sig) if sig.lists.is_empty() => self.apply_lists(&self.value_of(sig)),
+                Callee::Sig(sig) => sig.lists.len(),
                 Callee::Builtin(_) => 1,
             };
             let lists: Vec<&CstNode> = tails[i.min(tails.len())..]
@@ -1712,11 +2258,31 @@ impl Infer {
             i += lists.len();
             let want = want.filter(|_| i >= tails.len());
             let mut ty = match &callee {
-                Callee::Sig(sig) if lists.is_empty() && targs.is_empty() => self.value_of(sig),
+                Callee::Sig(sig) if lists.is_empty() => {
+                    let sig = sig.clone();
+                    if sig.has_by_name() {
+                        self.unsupported(node);
+                    }
+                    self.function_value(&sig, &targs, want)
+                }
                 Callee::Sig(_) if java_member.is_some() => java_member.unwrap_or(Ty::Undetermined),
                 Callee::Sig(sig) => self.apply(&sig.clone(), &targs, &lists, want),
-                Callee::Builtin(name) => self.builtin(&name.clone(), start, &targs, &lists, want),
+                Callee::Builtin(name) => {
+                    let name = name.clone();
+                    let ty = self.builtin(&name, start, &targs, &lists, want);
+                    if let Some((_, member)) = name.rsplit_once('.')
+                        && ty == Ty::Undetermined
+                    {
+                        self.unknown_callee(member, lists.iter().copied());
+                    }
+                    ty
+                }
             };
+            if let Callee::Sig(sig) = &callee
+                && flat_map.is_none()
+            {
+                self.called(name_end, &called, &sig.clone());
+            }
             if let Some(class) = flat_map.take() {
                 ty = flat_mapped(class, &ty);
             }
@@ -1730,6 +2296,10 @@ impl Infer {
             };
             i += 1;
             if let Some(name) = member_name(tail) {
+                called.clone_from(&name);
+                if ["toString", "equals", "hashCode"].contains(&name.as_str()) {
+                    self.need(&ty);
+                }
                 let list = tails.get(i).and_then(|t| t.child_rule("ArgumentExprs"));
                 if name == "copy"
                     && let Some(list) = list
@@ -1743,7 +2313,11 @@ impl Infer {
                     callee = Callee::Sig(Sig::function(vec![con("Int"); count], con("String")));
                     continue;
                 }
-                callee = match self.member(&ty, &name) {
+                let member = self.member(&ty, &name);
+                if member.as_ref().is_none_or(|sig| self.is_unknown(sig)) {
+                    self.unknown_callee(&name, argument_lists(&tails[i..]));
+                }
+                callee = match member {
                     Some(sig) if name == "flatMap" && flat_map_class(&ty).is_some() => {
                         flat_map = flat_map_class(&ty);
                         Callee::Sig(any_flat_map(sig))
@@ -1755,12 +2329,15 @@ impl Infer {
             }
             if tail.child_rule("MatchCases").is_some() {
                 let cases = match_cases(tail).map_or_else(Vec::new, case_clauses);
+                ty = self.told_apart((from, end), start, ty, &cases);
                 ty = self.clauses(&cases, &ty, want);
-            } else if let Some(list) = tail
-                .child_rule("ArgumentExprs")
-                .or_else(|| tail.child_rule("ColonArgument"))
-            {
-                ty = self.apply_value(&ty, list, want);
+            } else {
+                let lists = argument_lists(&tails[i - 1..]).take(self.apply_lists(&ty));
+                let lists: Vec<&CstNode> = lists.collect();
+                if !lists.is_empty() {
+                    i += lists.len() - 1;
+                    ty = self.apply_value(&ty, &lists, want);
+                }
             }
             callee = Callee::value(ty);
         }
@@ -1850,11 +2427,13 @@ impl Infer {
                     _ => "Array",
                 };
                 let wanted = element(list).filter(|w| *w != Ty::Undetermined);
-                let literals: Vec<bool> = items.iter().map(|i| is_int_literal(i)).collect();
-                let found = self.branches(&literals, wanted.as_ref(), &mut |this, i, want| {
+                let constants: Vec<bool> =
+                    (items.iter()).map(|i| self.is_int_constant(i)).collect();
+                let found = self.branches(&constants, wanted.as_ref(), &mut |this, i, want| {
                     this.argument(items[i], want)
                 });
-                return Ty::app(con(list), wanted.unwrap_or(found));
+                let item = wanted.filter(is_determined).unwrap_or(found);
+                return Ty::app(con(list), item);
             }
             _ => {}
         }
@@ -1909,9 +2488,8 @@ impl Infer {
         });
         let wanted = name.map(|n| self.class_type(n));
         for class in classes {
-            if wanted.as_ref().is_none_or(|w| *w == con(class)) {
-                let own = self.decls.classes.get(class).map(|c| c.own_type(class));
-                return own.unwrap_or(Ty::Undetermined);
+            if (wanted.as_ref()).is_none_or(|w| w.head_con() == class.head_con()) {
+                return class.clone();
             }
         }
         Ty::Undetermined
@@ -1929,6 +2507,9 @@ impl Infer {
                 .map_or(Ty::Undetermined, |t| self.parse(t));
             let lists = app.map_or_else(Vec::new, |a| a.child_rules("ParArgumentExprs"));
             let ty = self.construct(&ty, &lists, want);
+            self.need_instance(&ty);
+            // The place of the braces that a class can have.
+            self.record(parameters_of(new), &ty);
             if new.child_rule("TemplateBody").is_some() {
                 self.instance_body(&ty, new);
             }
@@ -1973,6 +2554,9 @@ impl Infer {
                 let parents = self.ancestors(&self.this_type(None));
                 let sig = parents.iter().find_map(|p| self.own_member(p, &name));
                 // The arguments of a method follow, so its type is that of the function.
+                if sig.as_ref().is_some_and(Sig::has_by_name) {
+                    self.unsupported(node);
+                }
                 return sig.map_or(Ty::Undetermined, |s| self.value_of(&s));
             }
             return Ty::Undetermined;
@@ -1990,7 +2574,7 @@ impl Infer {
                 let block = brace
                     .child_rule("BraceStats")
                     .and_then(|b| b.child_rule("Block"));
-                self.block(&block.map_or_else(Vec::new, block_stats), None)
+                self.block(&block.map_or_else(Vec::new, block_stats), Some(&con(FREE)))
             } else {
                 let text = escape.collect_text();
                 match text.trim().strip_prefix('$') {
