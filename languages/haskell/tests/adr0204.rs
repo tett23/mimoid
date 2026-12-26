@@ -312,3 +312,27 @@ fn adr0204_i7_index_reads_c_memory() {
     let _ = std::fs::remove_dir_all(dir);
     assert_eq!(String::from_utf8_lossy(&ran.stdout), expected);
 }
+
+/// What alex 3.5.4.2 and happy 2.2 make of `calc/Lexer.x` and `calc/Parser.y`: with `alex -g`
+/// and `happy -agc`, as cabal calls them, and with `alex` and `happy -a -g` (I8).
+#[test]
+fn adr0204_i8_calculator_with_and_without_ghc_tables() {
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!("fixtures/alex-happy/calc/", $name))
+        };
+    }
+    for (lexer, parser) in [
+        (file!("ghc/Lexer.hs"), file!("ghc/Parser.hs")),
+        (file!("plain/Lexer.hs"), file!("plain/Parser.hs")),
+    ] {
+        let mods = compile_program(&[
+            SourceText::utf8("Main.hs", file!("Main.hs")),
+            SourceText::utf8("Lexer.hs", lexer),
+            SourceText::utf8("Parser.hs", parser),
+        ])
+        .unwrap();
+        assert_e2e_wasm_and_native(&mods, file!("expected.txt"));
+        assert_wasip1(&mods, file!("expected.txt"));
+    }
+}

@@ -396,6 +396,13 @@ jobs:
           cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
             cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
+      # emet builds this frontend for wasm32-wasip1, where `usize` has 32 bits.
+      - name: Check the Haskell frontend for a 32-bit target
+        if: matrix.os == 'ubuntu-latest' && matrix.lang == 'haskell'
+        shell: bash
+        run: |
+          rustup target add --toolchain stable wasm32-wasip1
+          cargo +stable check --locked --lib --target wasm32-wasip1 --manifest-path languages/haskell/Cargo.toml
       - name: Build and test independent language crate
         shell: bash
         env:
@@ -412,7 +419,7 @@ jobs:
               esac
               args+=(--test "$name")
             done
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
+            LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 CARGO_PROFILE_TEST_DEBUG=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}"
           elif [ -f "languages/${{ matrix.lang }}/test-seconds.txt" ]; then
             # Run the other test files in language-tests to stay within the 300s CI budget.
@@ -527,6 +534,7 @@ jobs:
         shell: bash
         env:
           RUST_TEST_THREADS: '1'
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: |
           args=()
           for f in languages/haskell/tests/*.rs; do
@@ -540,21 +548,15 @@ jobs:
               --message-format=json-render-diagnostics \
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test"))) | [.target.name, .executable] | @tsv' \
             > "$RUNNER_TEMP/haskell-e2e-executables"
+          # List tests in the executables that Cargo just built.
           items=()
-          for f in languages/haskell/tests/*.rs; do
-            name=$(basename "$f" .rs)
-            case "$name" in
-              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*|adr019*|adr02*|adr03*) ;;
-              *) continue ;;
-            esac
+          while IFS=$'\t' read -r name executable; do
+            listed=$("$executable" --list --format=terse | sed -n 's/: test$//p')
             while IFS= read -r t; do
+              [ -n "$t" ] || continue
               items+=("${name}::${t}")
-            done < <(
-              LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
-                cargo +stable test --manifest-path "languages/haskell/Cargo.toml" --test "$name" -- --list --format=terse \
-                | sed -n 's/: test$//p'
-            )
-          done
+            done <<< "$listed"
+          done < "$RUNNER_TEMP/haskell-e2e-executables"
           selected=$(printf '%s\n' "${items[@]}" | sh languages/haskell/e2e-shard.sh "${{ matrix.shard }}" "${{ matrix.os == 'macos-15' && 28 || 32 }}")
           if [ -z "$selected" ]; then
             echo "error: empty haskell-e2e shard ${{ matrix.shard }}" >&2

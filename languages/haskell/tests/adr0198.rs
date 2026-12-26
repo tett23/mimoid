@@ -607,11 +607,17 @@ fn run_natively(name: &str, text: &str) -> String {
 
 /// Builds and runs a program natively.
 fn output_of(name: &str, text: &str) -> std::process::Output {
+    output_with_input(name, text, "")
+}
+
+fn output_with_input(name: &str, text: &str, input: &str) -> std::process::Output {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("mimoid_adr0198_{}_{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (hs, exe) = (dir.join("Main.hs"), dir.join("main"));
     std::fs::write(&hs, text).unwrap();
+    let stdin = dir.join("stdin");
+    std::fs::write(&stdin, input).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
         .arg(&hs)
         .arg("-o")
@@ -623,7 +629,11 @@ fn output_of(name: &str, text: &str) -> std::process::Output {
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    let out = Command::new(&exe).output().unwrap();
+    let out = Command::new(&exe)
+        .current_dir(&dir)
+        .stdin(std::fs::File::open(&stdin).unwrap())
+        .output()
+        .unwrap();
     let _ = std::fs::remove_dir_all(dir);
     out
 }
@@ -634,6 +644,26 @@ fn adr0198_i3_addresses_of_haskell_and_of_c() {
 }
 
 /// A byte string of C memory has its own bytes. GHC would show the change.
+/// A program that imports nothing from `Foreign.C` has the names that need addresses of C.
+#[test]
+fn adr0198_a2_names_with_addresses_of_c() {
+    assert_eq!(
+        run_natively("cnames", &fixture("cnames.hs")),
+        fixture("cnames.txt")
+    );
+}
+
+#[test]
+fn adr0198_a2_handles_and_files() {
+    let out = output_with_input("handles", &fixture("handles.hs"), "l\u{e9}ne\nabc");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), fixture("handles.txt"));
+}
+
 #[test]
 fn adr0198_i3_c_memory_is_copied() {
     let text = r#"

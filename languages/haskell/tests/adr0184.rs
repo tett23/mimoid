@@ -181,6 +181,14 @@ fn adr0184_i7_output_without_ffi_is_unchanged() {
         "{ops:?}"
     );
 
+    // Memory that Haskell reads and writes needs no C either.
+    let marshal = std::fs::read_to_string(ffi_dir().join("marshal.hs")).unwrap();
+    assert_eq!(compile(&marshal).unwrap().ffi, None);
+    let out = run("marshal", &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let want = std::fs::read_to_string(ffi_dir().join("marshal.out")).unwrap();
+    assert_eq!(text(&out.stdout), want);
+
     // The C types need no C by themselves.
     let types = "module Main where\nimport Foreign.C.Types\nmain :: IO ()\n\
                  main = print (fromIntegral (300 :: Int) :: CUChar)\n";

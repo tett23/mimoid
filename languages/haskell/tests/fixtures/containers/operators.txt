@@ -1,0 +1,213 @@
+Pattern synonyms whose names are operators (ADR 0199). The results are those of GHC 9.10.3; the
+text after `--- error` is a part of the message of mimoid.
+
+=== operator infix definitions
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module Main where
+
+newtype Q a = Q [a]
+
+infixr 5 :<|
+infixl 5 :|>
+
+pattern (:<|) :: a -> Q a -> Q a
+pattern x :<| xs <- (front -> Just (x, xs)) where
+  x :<| Q xs = Q (x : xs)
+
+pattern (:|>) :: Q a -> a -> Q a
+pattern (:|>) xs x <- (back -> Just (xs, x)) where
+  (:|>) (Q xs) x = Q (xs ++ [x])
+
+pattern None :: Q a
+pattern None = Q []
+
+{-# COMPLETE (:<|), None #-}
+{-# COMPLETE (:|>), None #-}
+
+front :: Q a -> Maybe (a, Q a)
+front (Q (x : xs)) = Just (x, Q xs)
+front _ = Nothing
+
+back :: Q a -> Maybe (Q a, a)
+back (Q []) = Nothing
+back (Q xs) = Just (Q (init xs), last xs)
+
+toL, rev :: Q a -> [a]
+toL (x :<| xs) = x : toL xs
+toL None = []
+rev (xs :|> x) = x : rev xs
+rev None = []
+
+two :: Q Int -> Int
+two (a :<| b :<| _) = a * 10 + b
+two ((:<|) a _) = a
+two _ = 0
+
+main :: IO ()
+main = do
+  print (toL (1 :<| 2 :<| 3 :<| None))
+  print (rev (None :|> 'a' :|> 'b' :|> 'c'))
+  print (map two [1 :<| 2 :<| 3 :<| None, 7 :<| None, None])
+  print (toL (foldr (:<|) None "fold"))
+  print (toL ((0 :<|) (9 :<| None)), toL ((:|> 'z') None))
+--- output
+[1,2,3]
+"cba"
+[12,7,0]
+"fold"
+([0,9],"z")
+
+=== operator bidirectional and backticks
+{-# LANGUAGE PatternSynonyms #-}
+module Main where
+
+infixr 6 :+
+infix 4 `Pair`
+
+pattern (:+) :: a -> b -> (a, b)
+pattern x :+ y = (x, y)
+
+pattern a `Pair` b = [a, b]
+
+pattern a `At` n <- (n, a) where
+  a `At` n = (n, a)
+
+f :: (Int, (Int, Int)) -> Int
+f (a :+ b :+ c) = a * 100 + b * 10 + c
+
+g :: [Int] -> Int
+g (a `Pair` b) = a - b
+g _ = 0
+
+main :: IO ()
+main = do
+  print (f (1 :+ 2 :+ 3))
+  print (g (5 `Pair` 3), g [1], 1 + 1 `Pair` 4)
+  print ('x' `At` 3)
+  case (True, "s") of
+    s `At` b -> print (s, b)
+--- output
+123
+(2,0,[2,4])
+(3,'x')
+("s",True)
+
+=== operator without a definition for expressions
+{-# LANGUAGE PatternSynonyms #-}
+module Main where
+
+pattern x :> y <- (x, y)
+
+main :: IO ()
+main = print (fst (1 :> 2))
+--- error
+unidirectional pattern synonym ':>' cannot be used in an expression
+
+=== operator exports
+{-# LANGUAGE PatternSynonyms #-}
+module Main (main, T (.., (:%)), pattern (:&)) where
+
+data T = T Int Int deriving Show
+
+pattern (:%) :: Int -> Int -> T
+pattern a :% b = T a b
+
+pattern a :& b = (a, b)
+
+main :: IO ()
+main = print (1 :% 2) >> print (1 :& 2)
+--- output
+T 1 2
+(1,2)
+
+=== operator of another module
+{-# LANGUAGE PatternSynonyms #-}
+module Main where
+
+import qualified B
+import B (Q (None, (:<|)), pattern (:|>), toL)
+
+lastOr :: a -> Q a -> a
+lastOr _ (_ :|> x) = x
+lastOr d _ = d
+
+heads :: Q Int -> (Int, Int)
+heads (a :<| b B.:<| _) = (a, b)
+heads _ = (0, 0)
+
+main :: IO ()
+main = do
+  print (toL (1 :<| 2 :<| (None :|> 3)))
+  print (lastOr 0 (4 :<| 5 :<| None), lastOr 0 None)
+  print (heads (6 B.:<| 7 :<| 8 :<| None))
+--- file B.hs
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+module B (Q (.., None, (:<|)), pattern (:|>), toL) where
+
+newtype Q a = Q [a]
+
+infixr 5 :<|
+infixl 5 :|>
+
+pattern None :: Q a
+pattern None = Q []
+
+pattern (:<|) :: a -> Q a -> Q a
+pattern x :<| xs <- (front -> Just (x, xs)) where
+  x :<| Q xs = Q (x : xs)
+
+pattern (:|>) :: Q a -> a -> Q a
+pattern xs :|> x <- (back -> Just (xs, x)) where
+  Q xs :|> x = Q (xs ++ [x])
+
+front :: Q a -> Maybe (a, Q a)
+front (Q (x : xs)) = Just (x, Q xs)
+front _ = Nothing
+
+back :: Q a -> Maybe (Q a, a)
+back (Q []) = Nothing
+back (Q xs) = Just (Q (init xs), last xs)
+
+toL :: Q a -> [a]
+toL (Q xs) = xs
+--- output
+[1,2,3]
+(5,0)
+(6,7)
+
+=== derived order without default types
+module Main where
+
+default ()
+
+data V = A | B Bool | C deriving (Eq, Ord, Show)
+
+main :: IO ()
+main = print (compare A C, maximum [B True, A, B False], C < A)
+--- output
+(LT,B True,False)
+
+=== derived order without default types, standalone
+{-# LANGUAGE StandaloneDeriving #-}
+module Main where
+
+import Data.Ix
+
+default ()
+
+data V = A | B Bool | C deriving (Eq, Ord, Show, Read)
+data E = X | Y | Z deriving (Eq, Ord, Show, Read, Enum, Bounded, Ix)
+data W a = P a | Q { w :: a } | R a a
+deriving instance Eq a => Eq (W a)
+deriving instance Ord a => Ord (W a)
+deriving instance Show a => Show (W a)
+
+main :: IO ()
+main = do
+  print (compare A C, maximum [B True, A, B False], C < A)
+  print ([minBound .. maxBound :: E], range (X, Z), index (X, Z) Y, read "[Y,Z]" :: [E])
+  print (compare (P 'a') (R 'b' 'c'), Q 'x', read "B True" :: V)
+--- output
+(LT,B True,False)
+([X,Y,Z],[X,Y,Z],1,[Y,Z])
+(LT,Q {w = 'x'},B True)

@@ -381,6 +381,12 @@ fn parse_module_exports(src: &str) -> BTreeSet<String> {
         if let Some(paren) = clean.find('(') {
             clean = clean[..paren].trim();
         }
+        // `S.null` exports `null`.
+        if !clean.contains(' ')
+            && let Some((_, name)) = clean.rsplit_once('.')
+        {
+            clean = name;
+        }
         if !clean.is_empty() {
             exports.insert(clean.to_string());
         }

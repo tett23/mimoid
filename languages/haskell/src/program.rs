@@ -6,6 +6,7 @@
 //! modules it imports.
 
 use crate::base_tree::library_tree;
+use crate::derive::standalone;
 use crate::extensions::{
     ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_source_for,
     syntax_error_hint,
@@ -313,6 +314,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Control.DeepSeq.Text",
         include_str!("../lib/Control/DeepSeq/Text.hs"),
+    ),
+    (
+        "Control.DeepSeq.Tree",
+        include_str!("../lib/Control/DeepSeq/Tree.hs"),
     ),
     (
         "Control.DeepSeq.Vector",
@@ -774,8 +779,20 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/IntMap/Lazy.hs"),
     ),
     (
+        "Data.IntMap.Merge.Lazy",
+        include_str!("../lib/Data/IntMap/Merge/Lazy.hs"),
+    ),
+    (
+        "Data.IntMap.Merge.Strict",
+        include_str!("../lib/Data/IntMap/Merge/Strict.hs"),
+    ),
+    (
         "Data.IntMap.Strict",
         include_str!("../lib/Data/IntMap/Strict.hs"),
+    ),
+    (
+        "Data.IntMap.Strict.Internal",
+        include_str!("../lib/Data/IntMap/Strict/Internal.hs"),
     ),
     ("Data.IntSet", include_str!("../lib/Data/IntSet.hs")),
     (
@@ -794,7 +811,19 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Map.Internal",
         include_str!("../lib/Data/Map/Internal.hs"),
     ),
+    (
+        "Data.Map.Internal.Debug",
+        include_str!("../lib/Data/Map/Internal/Debug.hs"),
+    ),
     ("Data.Map.Lazy", include_str!("../lib/Data/Map/Lazy.hs")),
+    (
+        "Data.Map.Merge.Lazy",
+        include_str!("../lib/Data/Map/Merge/Lazy.hs"),
+    ),
+    (
+        "Data.Map.Merge.Strict",
+        include_str!("../lib/Data/Map/Merge/Strict.hs"),
+    ),
     ("Data.Map.Strict", include_str!("../lib/Data/Map/Strict.hs")),
     (
         "Data.Map.Strict.Internal",
@@ -808,6 +837,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
     ("Data.Semigroup", include_str!("../lib/Data/Semigroup.hs")),
     ("Data.Sequence", include_str!("../lib/Data/Sequence.hs")),
+    (
+        "Data.Sequence.Internal",
+        include_str!("../lib/Data/Sequence/Internal.hs"),
+    ),
+    (
+        "Data.Sequence.Internal.Sorting",
+        include_str!("../lib/Data/Sequence/Internal/Sorting.hs"),
+    ),
     ("Data.Set", include_str!("../lib/Data/Set.hs")),
     (
         "Data.Set.Internal",
@@ -875,6 +912,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Traversable",
         include_str!("../lib/Data/Traversable.hs"),
     ),
+    ("Data.Tree", include_str!("../lib/Data/Tree.hs")),
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Typeable", include_str!("../lib/Data/Typeable.hs")),
     ("Data.Vector", include_str!("../lib/Data/Vector.hs")),
@@ -936,10 +974,29 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "GHC.Internal.Data.Semigroup.Internal",
         include_str!("../lib/GHC/Internal/Data/Semigroup/Internal.hs"),
     ),
+    ("GHC.Err", include_str!("../lib/GHC/Err.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
     ("GHC.Float", include_str!("../lib/GHC/Float.hs")),
+    ("GHC.Num", include_str!("../lib/GHC/Num.hs")),
+    ("GHC.Generics", include_str!("../lib/GHC/Generics.hs")),
+    (
+        "GHC.Internal.Read.Generics",
+        include_str!("../lib/GHC/Internal/Read/Generics.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Graph",
+        include_str!("../lib/GHC/Internal/Read/Graph.hs"),
+    ),
+    (
+        "GHC.Internal.Read.IntMap",
+        include_str!("../lib/GHC/Internal/Read/IntMap.hs"),
+    ),
+    (
+        "GHC.Internal.Read.IntSet",
+        include_str!("../lib/GHC/Internal/Read/IntSet.hs"),
+    ),
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
     ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
@@ -1013,6 +1070,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read/LazyText.hs"),
     ),
     (
+        "GHC.Internal.Read.Map",
+        include_str!("../lib/GHC/Internal/Read/Map.hs"),
+    ),
+    (
         "GHC.Internal.Read.Monoid",
         include_str!("../lib/GHC/Internal/Read/Monoid.hs"),
     ),
@@ -1021,12 +1082,24 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/GHC/Internal/Read/Semigroup.hs"),
     ),
     (
+        "GHC.Internal.Read.Sequence",
+        include_str!("../lib/GHC/Internal/Read/Sequence.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Set",
+        include_str!("../lib/GHC/Internal/Read/Set.hs"),
+    ),
+    (
         "GHC.Internal.Read.ShortByteString",
         include_str!("../lib/GHC/Internal/Read/ShortByteString.hs"),
     ),
     (
         "GHC.Internal.Read.Text",
         include_str!("../lib/GHC/Internal/Read/Text.hs"),
+    ),
+    (
+        "GHC.Internal.Read.Tree",
+        include_str!("../lib/GHC/Internal/Read/Tree.hs"),
     ),
     (
         "GHC.Internal.Read.Version",
@@ -1107,6 +1180,38 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Text.Read.Lex", include_str!("../lib/Text/Read/Lex.hs")),
     ("Text.Show", include_str!("../lib/Text/Show.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
+    (
+        "Utils.Containers.Internal.BitQueue",
+        include_str!("../lib/Utils/Containers/Internal/BitQueue.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.BitUtil",
+        include_str!("../lib/Utils/Containers/Internal/BitUtil.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.Coercions",
+        include_str!("../lib/Utils/Containers/Internal/Coercions.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.Prelude",
+        include_str!("../lib/Utils/Containers/Internal/Prelude.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.PtrEquality",
+        include_str!("../lib/Utils/Containers/Internal/PtrEquality.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.State",
+        include_str!("../lib/Utils/Containers/Internal/State.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.StrictMaybe",
+        include_str!("../lib/Utils/Containers/Internal/StrictMaybe.hs"),
+    ),
+    (
+        "Utils.Containers.Internal.StrictPair",
+        include_str!("../lib/Utils/Containers/Internal/StrictPair.hs"),
+    ),
 ];
 
 struct Loaded {
@@ -1161,7 +1266,7 @@ pub(crate) fn name_module_error(module: &str, path: Option<&Path>, e: &str) -> S
     }
 }
 
-fn module_name(root: &CstNode) -> String {
+pub(crate) fn module_name(root: &CstNode) -> String {
     root.child_rule("ModId")
         .map_or_else(|| "Main".to_owned(), |m| m.collect_text().trim().to_owned())
 }
@@ -1531,6 +1636,69 @@ const FFI_LIBRARY: &[&str] = &[
     "GHC.Foreign",
 ];
 
+/// The names that library modules have only with `MIMOID_FFI`. A module that imports one of the
+/// modules and says one of its names has the same effect as an import of `FFI_LIBRARY`.
+const FFI_NAMES: &[(&str, &[&str])] = &[
+    ("Data.ByteString", FFI_BYTES),
+    ("Data.ByteString.Char8", FFI_BYTES),
+    ("Data.ByteString.Short", FFI_BYTES),
+    (
+        "Data.ByteString.Unsafe",
+        &[
+            "unsafePackCString",
+            "unsafePackMallocCString",
+            "unsafeUseAsCString",
+        ],
+    ),
+    ("Foreign.Marshal.Alloc", &["finalizerFree"]),
+    ("Foreign.Marshal.Utils", &["maybePeek", "maybeWith"]),
+    (
+        "Foreign.Ptr",
+        &[
+            "FunPtr",
+            "IntPtr",
+            "WordPtr",
+            "alignPtr",
+            "castFunPtr",
+            "castFunPtrToPtr",
+            "castPtrToFunPtr",
+            "intPtrToPtr",
+            "nullFunPtr",
+            "ptrToIntPtr",
+            "ptrToWordPtr",
+            "wordPtrToPtr",
+        ],
+    ),
+];
+
+const FFI_BYTES: &[&str] = &[
+    "packCString",
+    "packCStringLen",
+    "useAsCString",
+    "useAsCStringLen",
+];
+
+/// Whether the module says a name of [`FFI_NAMES`], with or without a qualifier.
+fn says_ffi_name(root: &CstNode) -> bool {
+    fn says(n: &CstNode, names: &[&str]) -> bool {
+        if n.children.is_empty() {
+            return n
+                .text
+                .split_whitespace()
+                .any(|t| names.contains(&t.rsplit('.').next().unwrap_or(t)));
+        }
+        n.children.iter().any(|c| says(c, names))
+    }
+    let imports = imports_of(root);
+    let names: Vec<&str> = FFI_NAMES
+        .iter()
+        .filter(|(module, _)| imports.iter().any(|m| m == module))
+        .flat_map(|(_, names)| *names)
+        .copied()
+        .collect();
+    !names.is_empty() && says(root, &names)
+}
+
 /// The modules that hold only the `NFData` instances for the types of a module, each after that
 /// module. A program loads one when it loads both that module and `Control.DeepSeq.Internal`, so
 /// the programs that do not name `NFData` pay nothing for them (ADR 0211).
@@ -1546,8 +1714,9 @@ const DEEPSEQ_INSTANCES: &[(&str, &str)] = &[
     ("Data.IntMap.Internal", "Control.DeepSeq.IntMap"),
     ("Data.IntSet.Internal", "Control.DeepSeq.IntSet"),
     ("Data.Map.Internal", "Control.DeepSeq.Map"),
-    ("Data.Sequence", "Control.DeepSeq.Sequence"),
+    ("Data.Sequence.Internal", "Control.DeepSeq.Sequence"),
     ("Data.Set.Internal", "Control.DeepSeq.Set"),
+    ("Data.Tree", "Control.DeepSeq.Tree"),
     ("Data.Text.Internal", "Control.DeepSeq.Text"),
     ("Data.Text.Internal.Lazy", "Control.DeepSeq.LazyText"),
     ("Data.Vector", "Control.DeepSeq.Vector"),
@@ -1566,13 +1735,21 @@ const READ_INSTANCES: &[(&str, &str)] = &[
     ),
     ("Data.ByteString.Short", "GHC.Internal.Read.ShortByteString"),
     ("Data.Complex", "GHC.Internal.Read.Complex"),
+    ("Data.Graph", "GHC.Internal.Read.Graph"),
+    ("Data.IntMap.Internal", "GHC.Internal.Read.IntMap"),
+    ("Data.IntSet.Internal", "GHC.Internal.Read.IntSet"),
+    ("Data.Map.Internal", "GHC.Internal.Read.Map"),
     ("Data.Monoid", "GHC.Internal.Read.Monoid"),
     ("Data.Semigroup", "GHC.Internal.Read.DataSemigroup"),
+    ("Data.Sequence.Internal", "GHC.Internal.Read.Sequence"),
+    ("Data.Set.Internal", "GHC.Internal.Read.Set"),
     ("Data.Text.Internal", "GHC.Internal.Read.Text"),
     ("Data.Text.Lazy", "GHC.Internal.Read.LazyText"),
+    ("Data.Tree", "GHC.Internal.Read.Tree"),
     ("Data.Version", "GHC.Internal.Read.Version"),
     ("GHC.Arr", "GHC.Internal.Read.Array"),
     ("System.Directory", "GHC.Internal.Read.Directory"),
+    (GENERICS, "GHC.Internal.Read.Generics"),
     (
         "GHC.Internal.Data.Semigroup.Internal",
         "GHC.Internal.Read.Semigroup",
@@ -1581,6 +1758,9 @@ const READ_INSTANCES: &[(&str, &str)] = &[
 
 /// The class `Read` with its functions, and the instances that are not in the Prelude.
 pub(crate) const READ_MODULE: &str = "GHC.Read";
+
+/// The class `Generic` (ADR 0221).
+pub(crate) const GENERICS: &str = "GHC.Generics";
 
 /// What [`READ_MODULE`] exports, and what the derived instances of `Read` use.
 pub(crate) const READ_INTERNAL: &str = "GHC.Internal.Read";
@@ -1701,7 +1881,7 @@ fn load_transitive_library_imports(
     queue.push((IO_MODULE.to_owned(), 0));
     let ffi = loaded
         .iter()
-        .any(|l| crate::ffi::has_foreign_decls(&l.root))
+        .any(|l| crate::ffi::has_foreign_decls(&l.root) || says_ffi_name(&l.root))
         || queue.iter().any(|(m, _)| FFI_LIBRARY.contains(&m.as_str()));
     if ext.values().any(|e| e.is_on("OverloadedStrings")) {
         queue.push(("Data.String".to_owned(), 0));
@@ -1740,8 +1920,12 @@ fn load_transitive_library_imports(
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = library_tree(&m, ffi, &prepared.text, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::add_derived_instances(root, parse_fn)
-                .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = crate::derive::add_derived_instances(
+                root,
+                prepared.extensions.is_on("StrictData"),
+                parse_fn,
+            )
+            .map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root).into_iter().map(|m| (m, loaded.len())));
@@ -1796,8 +1980,12 @@ fn load_base_library_module(
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = library_tree(module_name, false, &prepared.text, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = crate::derive::add_derived_instances(root, parse_fn)
-        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let root = crate::derive::add_derived_instances(
+        root,
+        prepared.extensions.is_on("StrictData"),
+        parse_fn,
+    )
+    .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
     ext.insert(module_name.to_owned(), prepared.extensions);
     let inline_hints = collect_inline_pragmas(src);
@@ -1823,6 +2011,7 @@ fn load_base_library_module(
         })
         .collect();
     load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, &[], parse_fn)?;
+    add_standalone_instances(&mut loaded, &ext, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
         ext,
@@ -1860,8 +2049,12 @@ fn load_sources(
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
         crate::sugar::rewrite(&mut root, &prepared.extensions)
             .map_err(|e| with_source_path(&src.path, &e))?;
-        let root = crate::derive::add_derived_instances(root, parse_fn)
-            .map_err(|e| with_source_path(&src.path, &e))?;
+        let root = crate::derive::add_derived_instances(
+            root,
+            prepared.extensions.is_on("StrictData"),
+            parse_fn,
+        )
+        .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
             .file_stem()
@@ -1904,11 +2097,41 @@ fn load_sources(
         &options.packages,
         parse_fn,
     )?;
+    add_standalone_instances(&mut loaded, &ext, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
         ext,
         external_modules,
     })
+}
+
+/// Puts an instance in the place of each standalone `deriving`. The type can be in another
+/// module, so all of them are loaded (ADR 0221).
+fn add_standalone_instances(
+    loaded: &mut [Loaded],
+    ext: &BTreeMap<String, ExtensionSet>,
+    parse_fn: &mut ParseModuleFn<'_>,
+) -> Result<(), String> {
+    for i in 0..loaded.len() {
+        if !standalone::has_standalone(&loaded[i].root) {
+            continue;
+        }
+        let modules = loaded
+            .iter()
+            .map(|l| {
+                let module = standalone::Module {
+                    root: &l.root,
+                    strict_data: ext.get(&l.name).is_some_and(|e| e.is_on("StrictData")),
+                };
+                (l.name.as_str(), module)
+            })
+            .collect();
+        let l = &loaded[i];
+        let root = standalone::add_standalone_instances(&l.name, &modules, parse_fn)
+            .map_err(|e| l.name_error(&e))?;
+        loaded[i].root = root;
+    }
+    Ok(())
 }
 
 fn analyze_sources(
@@ -1969,6 +2192,10 @@ fn analyze_loaded(
         }
         if l.name == READ_INTERNAL {
             show_in_prelude(&mut prog.ifaces, READ_INTERNAL, &["lex", "readParen"]);
+            show_in_prelude(&mut prog.ifaces, READ_INTERNAL, READ_IO);
+        }
+        if l.name == READ_INTERNAL || l.name == SYSTEM_IO {
+            show_in(&mut prog.ifaces, READ_INTERNAL, READ_IO, SYSTEM_IO);
         }
         mods.push(Analyzed {
             is_lib: l.is_lib(),
@@ -1993,12 +2220,17 @@ fn analyze_loaded(
 /// Makes `names` of `module` visible from the Prelude, which the module itself uses (ADR 0190,
 /// ADR 0196).
 fn show_in_prelude(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names: &[&str]) {
+    show_in(ifaces, module, names, "Prelude");
+}
+
+/// Makes `names` of `module` visible from `into`, if both are there.
+fn show_in(ifaces: &mut BTreeMap<String, ModIface>, module: &str, names: &[&str], into: &str) {
     let values: Vec<Arc<ValInfo>> = names
         .iter()
         .filter_map(|n| ifaces.get(module)?.values.get(*n).cloned())
         .collect();
-    if let Some(prelude) = ifaces.get_mut("Prelude") {
-        prelude
+    if let Some(iface) = ifaces.get_mut(into) {
+        iface
             .values
             .extend(values.into_iter().map(|v| (v.name.clone(), v)));
     }
@@ -2015,7 +2247,18 @@ const PRELUDE_IO: &[&str] = &[
     "readFile",
     "writeFile",
     "appendFile",
+    "putChar",
+    "getChar",
+    "getLine",
+    "getContents",
+    "interact",
 ];
+
+const SYSTEM_IO: &str = "System.IO";
+
+/// The functions of [`READ_INTERNAL`] that the Prelude and [`SYSTEM_IO`] export. A program that
+/// reads no value does not load them (ADR 0197).
+const READ_IO: &[&str] = &["readIO", "readLn"];
 
 /// The modules that `GHC.Internal.Exception` needs. Every other module comes after it.
 const BEFORE_EXCEPTIONS: &[&str] = &[

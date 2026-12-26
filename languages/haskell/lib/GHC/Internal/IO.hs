@@ -25,6 +25,15 @@ module GHC.Internal.IO
   , hSetBinaryMode
   , hWaitForInput
   , hGetContents'
+  , putChar
+  , getChar
+  , getLine
+  , getContents
+  , interact
+  , hGetChar
+  , hGetLine
+  , hGetContents
+  , ensureNotLazy
   , readBytes
   , hGetBytes
   , hPutBytes
@@ -39,6 +48,9 @@ import GHC.Internal.IOError (handleError, ioErrFromCode)
 
 -- A byte string, as in `Data.ByteString`.
 data Prim'Bytes
+
+-- A mutable reference, as in `Data.IORef`.
+data Prim'Ref a
 
 -- The compiler parses the code of a `deriving` at each run, so the instances of this module are
 -- written out, as in `GHC.Internal.Exception`. They do what the derived ones do.
@@ -109,6 +121,9 @@ prim'bytesCopy :: Prim'Bytes -> Int -> Prim'Bytes -> Int -> Int -> IO ()
 prim'bytesGet :: Prim'Bytes -> Int -> Int
 prim'bytesLen :: Prim'Bytes -> Int
 prim'runIO :: IO a -> a
+prim'newIORef :: a -> IO (Prim'Ref a)
+prim'readIORef :: Prim'Ref a -> IO a
+prim'writeIORef :: Prim'Ref a -> a -> IO ()
 prim'seq :: a -> b -> b
 prim'ord :: Char -> Int
 prim'chr :: Int -> Char
@@ -257,12 +272,40 @@ decode enc b len = go 0
       | enc == 2 = prim'chr (at i) : go (i + 1)
       | otherwise = case charLen b len i of
           0 -> prim'chr (0xDC00 + at i) : go (i + 1)
-          1 -> prim'chr (at i) : go (i + 1)
-          2 -> prim'chr ((at i - 192) * 64 + rest (i + 1)) : go (i + 2)
-          3 -> prim'chr (((at i - 224) * 64 + rest (i + 1)) * 64 + rest (i + 2)) : go (i + 3)
-          _ -> prim'chr ((((at i - 240) * 64 + rest (i + 1)) * 64 + rest (i + 2)) * 64 + rest (i + 3)) : go (i + 4)
+          width -> charOf b i width : go (i + width)
     at i = prim'bytesGet b i
-    rest i = at i - 128
+
+-- The character at `i`, which `charLen` gave the length of.
+charOf :: Prim'Bytes -> Int -> Int -> Char
+charOf b i width = prim'chr (case width of
+  1 -> at 0
+  2 -> (at 0 - 192) * 64 + rest 1
+  3 -> ((at 0 - 224) * 64 + rest 1) * 64 + rest 2
+  _ -> (((at 0 - 240) * 64 + rest 1) * 64 + rest 2) * 64 + rest 3)
+  where
+    at k = prim'bytesGet b (i + k)
+    rest k = at k - 128
+
+-- Whether the bytes from `i` to `len` start a character that ends after them.
+cutChar :: Prim'Bytes -> Int -> Int -> Bool
+cutChar b len i
+  | b0 < 0xC2 || b0 >= 0xF5 = False
+  | have == 1 = True
+  | b0 < 0xE0 = False
+  | not (b1 >= lowest && b1 <= highest) = False
+  | have == 2 = True
+  | otherwise = have == 3 && b0 >= 0xF0 && b2 >= 0x80 && b2 <= 0xBF
+  where
+    have = len - i
+    b0 = prim'bytesGet b i
+    b1 = prim'bytesGet b (i + 1)
+    b2 = prim'bytesGet b (i + 2)
+    lowest = if b0 == 0xE0 then 0xA0 else if b0 == 0xF0 then 0x90 else 0x80
+    highest = if b0 == 0xED then 0x9F else if b0 == 0xF4 then 0x8F else 0xBF
+
+undecodable :: String -> Maybe Handle -> Maybe FilePath -> Int -> IOException
+undecodable loc h file byte =
+  invalid loc h file ("cannot decode byte sequence starting from " ++ show byte)
 
 -- The first `len` bytes in the encoding `enc`.
 decodeOrThrow :: String -> Maybe Handle -> Maybe FilePath -> Int -> Prim'Bytes -> IO String
@@ -270,7 +313,7 @@ decodeOrThrow loc h file enc b =
   let len = prim'bytesLen b
       bad = if enc == 0 then firstInvalid b len 0 else -1
    in if bad >= 0
-        then throwIO (invalid loc h file ("cannot decode byte sequence starting from " ++ show (prim'bytesGet b bad)))
+        then throwIO (undecodable loc h file (prim'bytesGet b bad))
         else return (decode enc b len)
 
 -- An argument or a variable of the system: `len` bytes of `b`.
@@ -316,7 +359,28 @@ withBinaryFile path mode act =
   open "withBinaryFile" path mode >>= \h -> closing h (\h' -> hSetBinaryMode h' True >> act h')
 
 hClose :: Handle -> IO ()
-hClose h = prim'hClose (handleNumber h) >>= check "hClose" h
+hClose h = do
+  handles <- prim'readIORef lazyHandles
+  prim'writeIORef lazyHandles (without (handleNumber h) handles)
+  prim'hClose (handleNumber h) >>= check "hClose" h
+
+-- The numbers of the open handles that `hGetContents` reads. GHC calls these semi-closed.
+{-# NOINLINE lazyHandles #-}
+lazyHandles :: Prim'Ref [Int]
+lazyHandles = prim'runIO (prim'newIORef [])
+
+without :: Int -> [Int] -> [Int]
+without n ns = case ns of
+  [] -> []
+  m : rest -> if m == n then rest else m : without n rest
+
+-- Fails for a handle that `hGetContents` reads.
+ensureNotLazy :: String -> Handle -> IO ()
+ensureNotLazy loc h = do
+  handles <- prim'readIORef lazyHandles
+  if handleNumber h `elem` handles
+    then throwIO (IOException IllegalOperation loc "handle is semi-closed" (Just h) (Just (handleName h)))
+    else return ()
 
 -- Nothing waits in a buffer: a write ends before the function returns.
 hFlush :: Handle -> IO ()
@@ -336,6 +400,7 @@ hSetBinaryMode h binary =
 
 hWaitForInput :: Handle -> Int -> IO Bool
 hWaitForInput h ms = do
+  ensureNotLazy "hWaitForInput" h
   rc <- prim'hWait (handleNumber h) ms
   check "hWaitForInput" h rc
   return (rc == 1)
@@ -350,6 +415,7 @@ data Input = Input Prim'Bytes Int
 -- The rest of the input. The handle is closed.
 hGetBytes :: String -> Handle -> IO Prim'Bytes
 hGetBytes loc h = do
+  ensureNotLazy loc h
   part <- prim'bytesNew 32768
   whole <- prim'bytesNew 32768
   case readParts loc h part whole 0 of
@@ -419,3 +485,115 @@ writeFile path s = withFile path WriteMode (\h -> writeText WriteFile h s)
 
 appendFile :: FilePath -> String -> IO ()
 appendFile path s = withFile path AppendMode (\h -> writeText AppendFile h s)
+
+putChar :: Char -> IO ()
+putChar c = putStr [c]
+
+-- Characters and lines are read byte by byte: `Data.ByteString` gets what follows them.
+hGetChar :: Handle -> IO Char
+hGetChar h = do
+  ensureNotLazy "hGetChar" h
+  enc <- prim'handleEncoding (handleNumber h)
+  check "hGetChar" h enc
+  one <- prim'bytesNew 1
+  char <- prim'bytesNew 4
+  return $! readChar h enc one char 0
+
+-- The character that starts with the `len` bytes of `char`.
+readChar :: Handle -> Int -> Prim'Bytes -> Prim'Bytes -> Int -> Char
+readChar !h !enc !one !char !len = case prim'runIO (prim'hGetSomeInto (handleNumber h) one 1) of
+  !got -> if got < 0
+    then throw (handleError "hGetChar" h got)
+    else if got == 0
+      then (if len == 0 then throw (handleError "hGetChar" h (-11)) else failed)
+      else prim'seq (prim'runIO (prim'bytesCopy char len one 0 1)) (
+        if enc == 2 then prim'chr first else case charLen char (len + 1) 0 of
+          0 ->
+            if cutChar char (len + 1) 0
+              then readChar h enc one char (len + 1)
+              -- The bytes after the first cannot go back to the handle.
+              else if enc == 1 && len == 0 then prim'chr (0xDC00 + first) else failed
+          width -> charOf char 0 width)
+  where
+    first = prim'bytesGet char 0
+    failed = throw (undecodable "hGetChar" (Just h) (Just (handleName h)) first)
+
+hGetLine :: Handle -> IO String
+hGetLine h = do
+  ensureNotLazy "hGetLine" h
+  enc <- prim'handleEncoding (handleNumber h)
+  check "hGetLine" h enc
+  one <- prim'bytesNew 1
+  line <- prim'bytesNew 128
+  case readLine h one line 0 of
+    Input b len -> exact b len >>= decodeOrThrow "hGetLine" (Just h) (Just (handleName h)) enc
+
+-- Reads into `line`, which has `len` bytes, until a line feed or the end of the input.
+readLine :: Handle -> Prim'Bytes -> Prim'Bytes -> Int -> Input
+readLine !h !one !line !len = case prim'runIO (prim'hGetSomeInto (handleNumber h) one 1) of
+  !got -> if got < 0
+    then throw (handleError "hGetLine" h got)
+    else if got == 0
+      then (if len == 0 then throw (handleError "hGetLine" h (-11)) else Input line len)
+      else if prim'bytesGet one 0 == 10
+        then Input line len
+        else
+          let !into = if len < prim'bytesLen line then line else grown line len (len * 2)
+           in prim'seq (prim'runIO (prim'bytesCopy into len one 0 1)) (readLine h one into (len + 1))
+
+-- Reads when the list is needed. The end of the input closes the handle.
+hGetContents :: Handle -> IO String
+hGetContents h = do
+  ensureNotLazy "hGetContents" h
+  prim'hCheck (handleNumber h) 0 >>= check "hGetContents" h
+  enc <- prim'handleEncoding (handleNumber h)
+  check "hGetContents" h enc
+  handles <- prim'readIORef lazyHandles
+  prim'writeIORef lazyHandles (handleNumber h : handles)
+  empty <- prim'bytesNew 1
+  return (lazyChars h enc False empty 0 0)
+
+-- The characters from `i` to `len`, and those of the input that follows unless it `ended`.
+lazyChars :: Handle -> Int -> Bool -> Prim'Bytes -> Int -> Int -> String
+lazyChars h enc ended b len i
+  | i >= len = if ended then [] else lazyMore h enc b len i
+  | enc == 2 = prim'chr first : lazyChars h enc ended b len (i + 1)
+  | otherwise = case charLen b len i of
+      0 ->
+        if not ended && cutChar b len i
+          then lazyMore h enc b len i
+          else if enc == 1
+            then prim'chr (0xDC00 + first) : lazyChars h enc ended b len (i + 1)
+            else throw (undecodable "hGetContents" (Just h) (Just (handleName h)) first)
+      width -> charOf b i width : lazyChars h enc ended b len (i + width)
+  where
+    first = prim'bytesGet b i
+
+-- Reads once, after the bytes from `i` to `len`.
+lazyMore :: Handle -> Int -> Prim'Bytes -> Int -> Int -> String
+lazyMore h enc b len i = case prim'runIO (prim'bytesNew 4096) of
+  !part -> case prim'runIO (prim'hGetSomeInto (handleNumber h) part 4096) of
+    !got -> if got == (-9)
+      then throw (IOException IllegalOperation "hGetContents" "delayed read on closed handle" (Just h) (Just (handleName h)))
+      else if got < 0
+        then throw (handleError "hGetContents" h got)
+        else if got == 0
+          then prim'seq (prim'runIO (hClose h)) (lazyChars h enc True b len i)
+          else if i == len
+            then lazyChars h enc False part got 0
+            else case prim'runIO (prim'bytesNew (len - i + got)) of
+              !joined -> prim'seq (prim'runIO (prim'bytesCopy joined 0 b i (len - i)))
+                (prim'seq (prim'runIO (prim'bytesCopy joined (len - i) part 0 got))
+                  (lazyChars h enc False joined (len - i + got) 0))
+
+getChar :: IO Char
+getChar = hGetChar stdin
+
+getLine :: IO String
+getLine = hGetLine stdin
+
+getContents :: IO String
+getContents = hGetContents stdin
+
+interact :: (String -> String) -> IO ()
+interact f = getContents >>= putStr . f

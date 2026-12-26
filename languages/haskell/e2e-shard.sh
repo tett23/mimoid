@@ -21,6 +21,8 @@
 # The rows of adr0272, adr0196 (but i4), adr0201 and adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
 # Rows that took longer in the CI run of 2fa9327 on 2026-12-25 have that time. The rows of
 # adr0197_i10 are that time, divided when the test was.
+# The rows of adr0199 (but i2_i3) and adr0198_i9_frontend are estimates from a run of whole files.
+# The adr0186_i4 weight comes from the macOS CI run of 9cac53c5 (16.78 seconds).
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -59,7 +61,12 @@ adr0226::adr0226_i3_invalid_export_lists_are_errors 60
 adr0180::adr0180_i3_class_names_resolve_in_scope 59
 adr0188::adr0188_i6_literals_with_a_huge_exponent_are_errors 58
 adr0223::adr0223_a1_lazy_programs_match_ghc_2 56
-adr0199::adr0199_a1_programs_match_ghc 55
+adr0199::adr0199_a1_programs_match_ghc_1 60
+adr0199::adr0199_a1_programs_match_ghc_2 60
+adr0199::adr0199_a1_programs_match_ghc_3 60
+adr0199::adr0199_a1_programs_match_ghc_4 60
+adr0199::adr0199_i3_modules_match_ghc 60
+adr0199::adr0199_a2_types_match_ghc 50
 adr0219::adr0219_i4_long_list_of_calls 55
 adr0219::adr0219_i4_long_lists 55
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
@@ -70,12 +77,12 @@ adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 124
 adr0221::adr0221_i1_programs_match_ghc 39
 adr0223::adr0223_a4_infix_programs_match_ghc_2 39
-adr0198::adr0198_a2_names_have_the_types_of_ghc 38
+adr0198::adr0198_a2_names_have_the_types_of_ghc 60
 adr0300::adr0300_i1_annotations_bring_type_variables_into_scope 38
 adr0214::adr0214_i1_values_match_ghc 36
 adr0230::adr0230_i1_order_of_synonyms_has_no_meaning 35
 adr0267::adr0267_i3_exported_values_match_ghc 35
-adr0198::adr0198_i9_frontend_sees_one_representation 33
+adr0198::adr0198_i9_frontend_sees_one_representation 65
 adr0210::adr0210_i1_fundep_programs_match_ghc 33
 adr0219::adr0219_i4_elements_are_delayed 33
 adr0257::adr0257_i2_a_tree_of_the_other_text_is_not_used 43
@@ -87,6 +94,7 @@ adr0201::adr0201_i3_matches_transformers 31
 adr0283::adr0283_i1_used_bodies_give_the_same_core 31
 adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 30
 adr0183::adr0183_i10_numeric_literals 30
+adr0186::adr0186_i4_records_shows_and_monads_are_unchanged 17
 adr0257::adr0257_i4_second_trees_exist_only_where_the_texts_differ 42
 adr0301::adr0301_i1_i2_deep_programs_match_ghc 30
 adr0189::adr0189_i9_cpp_defines 29

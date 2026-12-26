@@ -183,7 +183,10 @@ fn preprocess_with_env(
     env: &mut CppEnv,
     is_header: bool,
 ) -> Result<String, String> {
-    let normalized = source.replace("\r\n", "\n");
+    let mut normalized = source.replace("\r\n", "\n");
+    if is_header {
+        normalized = strip_header_comments(&normalized);
+    }
     let raw_lines: Vec<&str> = normalized.split('\n').collect();
     let has_trailing_nl = normalized.ends_with('\n');
     let line_limit = if has_trailing_nl && !raw_lines.is_empty() {
@@ -306,8 +309,9 @@ fn join_continuations(lines: &[&str], start: usize) -> (String, usize) {
 }
 
 fn parse_directive(line: &str) -> Option<&str> {
-    let t = line.trim_start();
-    t.strip_prefix('#')
+    let dir = line.trim_start().strip_prefix('#')?;
+    // `#-}` ends a pragma.
+    (!dir.starts_with("-}")).then_some(dir)
 }
 
 fn split_cmd_rest(dir: &str) -> (&str, &str) {
@@ -316,6 +320,30 @@ fn split_cmd_rest(dir: &str) -> (&str, &str) {
         Some(idx) => (&t[..idx], t[idx..].trim()),
         None => (t, ""),
     }
+}
+
+/// Removes the C comments of an included file, which may go over several lines, and keeps the
+/// line breaks. The preprocessor of GHC removes them too.
+fn strip_header_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_str = false;
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if !in_str && rest.starts_with("/*") {
+            let len = rest[2..].find("*/").map_or(rest.len(), |end| end + 4);
+            out.push(' ');
+            out.extend(rest[..len].chars().filter(|&c| c == '\n'));
+            i += len;
+        } else if in_str && rest.starts_with("\\\"") {
+            out.push_str("\\\"");
+            i += 2;
+        } else {
+            in_str = !rest.starts_with('\n') && in_str != rest.starts_with('"');
+            i = push_char(s, i, &mut out);
+        }
+    }
+    out
 }
 
 fn strip_c_comments(s: &str) -> String {
@@ -579,7 +607,11 @@ fn expand_source(
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i..].starts_with(b"{-") {
+        if depth == 0 && starts_pragma(&bytes[i..]) {
+            // A pragma is not a comment: its macros and the directives in it count, as in GHC.
+            out.push_str("{-#");
+            i += 3;
+        } else if bytes[i..].starts_with(b"{-") {
             depth += 1;
             out.push_str("{-");
             i += 2;
@@ -601,6 +633,13 @@ fn expand_source(
     }
     out.retain(|c| c != NO_CALL);
     Ok((out, depth))
+}
+
+fn starts_pragma(bytes: &[u8]) -> bool {
+    bytes.strip_prefix(b"{-#").is_some_and(|rest| {
+        let word = rest.iter().find(|b| !b.is_ascii_whitespace());
+        word.is_none_or(u8::is_ascii_alphabetic)
+    })
 }
 
 fn starts_line_comment(bytes: &[u8]) -> bool {

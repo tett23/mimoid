@@ -116,6 +116,16 @@ module Data.ByteString.Lazy.Char8
   , words
   , zip
   , zipWith
+  , appendFile
+  , getContents
+  , hGetContents
+  , hPutStr
+  , hPutStrLn
+  , interact
+  , putStr
+  , putStrLn
+  , readFile
+  , writeFile
   ) where
 
 import Prelude hiding
@@ -123,6 +133,7 @@ import Prelude hiding
   , dropWhile, span, break, filter, all, concatMap, scanl, scanl1, scanr, scanr1
   , replicate, zip, zipWith, unzip, notElem, elem, foldl, foldl', foldl1, foldr, foldr1
   , length, null, maximum, minimum, repeat, cycle, iterate, lines, unlines, words, unwords
+  , appendFile, getContents, interact, putStr, putStrLn, readFile, writeFile
   )
 import qualified Data.ByteString as B
 import Data.ByteString.Internal (c2w, isSpaceWord8, readBounded, readDigits, w2c)
@@ -130,6 +141,7 @@ import Data.ByteString.Lazy
   ( append, compareLength, concat, copy, cycle, drop, dropEnd, empty, fromChunks, group
   , hPut, init, inits, initsNE, intercalate, isPrefixOf, isSuffixOf, length, null, reverse, splitAt
   , stripPrefix, stripSuffix, tail, tails, tailsNE, take, takeEnd, toChunks, transpose
+  , appendFile, getContents, hGetContents, hPutStr, interact, putStr, readFile, writeFile
   )
 import qualified Data.ByteString.Lazy as L
 import Data.ByteString.Lazy.Internal
@@ -137,6 +149,7 @@ import qualified Data.ByteString.Unsafe as B
 import Data.Int (Int16, Int32, Int64, Int8)
 import qualified Data.List as List
 import Data.Word (Word16, Word32, Word64, Word8)
+import GHC.Internal.Handle (Handle, stdout)
 import Numeric.Natural (Natural)
 
 infixl 9 !?
@@ -416,3 +429,9 @@ readInteger b = case L.uncons b of
 
 readNatural :: ByteString -> Maybe (Natural, ByteString)
 readNatural b = fmap (\(n, rest) -> (fromInteger n, rest)) (readDigits L.uncons b)
+
+hPutStrLn :: Handle -> ByteString -> IO ()
+hPutStrLn h b = hPut h b >> hPut h (L.singleton 10)
+
+putStrLn :: ByteString -> IO ()
+putStrLn = hPutStrLn stdout

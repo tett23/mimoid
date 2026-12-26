@@ -736,3 +736,49 @@ fn adr0196_a4_programs_of_peg_hs() {
         "warning: \u{3042}\nno module\nin the grammar\n".as_bytes(),
     );
 }
+
+/// ADR 0197, section 11: a program of `adr0196/input`, its input, and what GHC 9.10.3 writes to
+/// the standard output.
+macro_rules! input {
+    ($name:literal) => {
+        (
+            include_str!(concat!("adr0196/input/", $name, ".hs")),
+            include_bytes!(concat!("adr0196/input/", $name, ".in")).as_slice(),
+            include_str!(concat!("adr0196/input/", $name, ".out")),
+        )
+    };
+}
+
+/// `getChar`, `getLine`, `getContents`, `interact`, `readIO` and `readLn`.
+#[test]
+fn adr0197_i11_standard_input_matches_ghc() {
+    let programs = [
+        (input!("lines"), true),
+        (input!("interact"), true),
+        (input!("end"), false),
+        (input!("cut"), false),
+        (input!("bad_line"), true),
+        (input!("bad_char"), true),
+    ];
+    for ((src, stdin, stdout), succeeds) in programs {
+        let linked = run(&mut Linked::new(src).command(), stdin);
+        let wasi = run_wasi(&compile(src), stdin);
+        for (kind, run) in [("native", linked), ("wasm32-wasip1", wasi)] {
+            assert_eq!(run.status.success(), succeeds, "{kind}: {run:?}\n{src}");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout),
+                stdout,
+                "{kind}\n{src}"
+            );
+        }
+    }
+}
+
+/// `hGetChar`, `hGetLine` and `hGetContents` of a file, and of binary input.
+#[test]
+fn adr0197_i11_other_handles_match_ghc() {
+    let (src, stdin, stdout) = input!("handles");
+    let run = run(&mut Linked::new(src).command(), stdin);
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), stdout);
+}
