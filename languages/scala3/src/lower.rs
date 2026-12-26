@@ -1510,6 +1510,7 @@ fn collect_template_members(
                     ret_float,
                     ret_class: None,
                     param_lists,
+                    param_types: explicit_parameter_types(dd),
                     ret_ty: ty_txt.trim().to_owned(),
                     takes_any: takes_any(dd),
                 });
@@ -1517,6 +1518,72 @@ fn collect_template_members(
         }
     }
     (body_fields, methods, has_body_defs)
+}
+
+fn auxiliary_defs<'a>(stats: &[&'a CstNode]) -> impl Iterator<Item = &'a CstNode> + use<'a> {
+    stats.iter().filter_map(|stat| {
+        let definition = stat.child_rule("Def")?.child_rule("DefDef")?;
+        has_kw(definition, "this").then_some(definition)
+    }).collect::<Vec<_>>().into_iter()
+}
+
+fn explicit_parameter_types(definition: &CstNode) -> Vec<Ty> {
+    let vars = type_params_of(definition).into_iter().collect();
+    definition.child_rule("DefParamClauses").map(explicit_params).unwrap_or_default()
+        .iter().map(|p| p.child_rule("ParamType").map(|n| parse_scala_type(n, &vars))
+            .unwrap_or(Ty::Undetermined)).collect()
+}
+
+fn overloaded_name(meta: &ScalaClassMeta, method: &ClassMethodMeta) -> String {
+    if meta.methods.iter().filter(|m| m.name == method.name).count() < 2 {
+        return method.name.clone();
+    }
+    let signature = Ty::arrows(method.param_types.clone(), Ty::con("Unit")).encode();
+    let lists = method.param_lists.iter().map(usize::to_string).collect::<Vec<_>>().join("_");
+    let suffix = symbol_part(&format!("overload_{lists}_{signature}"));
+    mimoid_lang_common::names::derived_symbol(&method.name, &suffix)
+}
+
+fn declared_method_name(meta: &ScalaClassMeta, name: &str, definition: &CstNode)
+    -> Result<String, String>
+{
+    let mut candidates = meta.methods.iter().filter(|m| m.name == name);
+    let Some(first) = candidates.next() else {
+        return Ok(name.to_owned());
+    };
+    if candidates.next().is_none() {
+        return Ok(first.name.clone());
+    }
+    let param_types = explicit_parameter_types(definition);
+    let lists = definition.child_rule("DefParamClauses").map(clause_sizes).unwrap_or_default();
+    let mut matching = meta.methods.iter()
+        .filter(|m| m.name == name && m.param_types == param_types && m.param_lists == lists);
+    let Some(method) = matching.next() else {
+        return Err(unsupported_declaration(definition));
+    };
+    if matching.next().is_some() {
+        return Err(unsupported_declaration(definition));
+    }
+    Ok(overloaded_name(meta, method))
+}
+
+fn auxiliary_symbol(class: &str, index: usize) -> String {
+    mimoid_lang_common::names::derived_symbol(class, &format!("auxCtor{index}"))
+}
+
+fn overload_argument_type(value: &TypedExpr) -> Ty {
+    let inferred = value.known_type();
+    if inferred != Ty::Undetermined {
+        return inferred;
+    }
+    if value.ty != Ty::Undetermined {
+        return value.ty.clone();
+    }
+    match value.expr {
+        FrontendExpr::IntLit(n) if i32::try_from(n).is_ok() => Ty::con("Int"),
+        FrontendExpr::IntLit(_) => Ty::con("Long"),
+        _ => Ty::Undetermined,
+    }
 }
 
 fn build_class_meta(
@@ -1535,6 +1602,7 @@ fn build_class_meta(
         extract_cls_params_meta(node)
     };
     let tstats = template_stats(node);
+    let auxiliary = auxiliary_defs(&tstats).map(explicit_parameter_types).collect();
     let (body_fields, methods, has_body_defs) = collect_template_members(&tstats);
     ScalaClassMeta {
         symbol: symbol.to_owned(),
@@ -1542,6 +1610,7 @@ fn build_class_meta(
         kind,
         parent_refs,
         ctor_params,
+        auxiliary,
         body_fields,
         methods,
         enum_cases: Vec::new(),
@@ -1574,6 +1643,7 @@ fn build_enum_meta(
         kind: ClassKind::Enum,
         parent_refs,
         ctor_params,
+        auxiliary: Vec::new(),
         body_fields,
         methods,
         enum_cases,
@@ -3360,6 +3430,7 @@ impl LowerCtx {
             kind: ClassKind::Class,
             parent_refs,
             ctor_params,
+            auxiliary: Vec::new(),
             body_fields,
             methods,
             enum_cases: Vec::new(),
@@ -4356,6 +4427,9 @@ impl LowerCtx {
         let Some(meta) = self.class_metas.get(&sym).cloned() else {
             return Ok(());
         };
+        for (index, definition) in auxiliary_defs(&template_stats(cd)).enumerate() {
+            self.lower_auxiliary_constructor(&meta, index, definition)?;
+        }
         if meta.kind == ClassKind::CaseClass && meta.has_body_defs {
             self.lower_case_class_methods(&meta, cd)?;
         }
@@ -4368,6 +4442,116 @@ impl LowerCtx {
         }
         let lin = linearized_ancestors(&sym, &self.class_metas);
         self.lower_template_impl(&meta, &lin, cd, &[])
+    }
+
+    fn lower_auxiliary_constructor(
+        &mut self,
+        class: &ScalaClassMeta,
+        index: usize,
+        definition: &CstNode,
+    ) -> Result<(), String> {
+        let unsupported = || unsupported_expression(definition);
+        let clauses = definition.child_rule("DefParamClauses").ok_or_else(unsupported)?;
+        if clauses.child_rules("DefTermClause").len() != 1
+            || clauses.child_rules("DefTermClause").iter().any(|c| is_implicit_term_clause(c))
+        {
+            return Err(unsupported());
+        }
+        let mut env = BTreeMap::new();
+        let mut scope = BTreeSet::new();
+        let mut params = Vec::new();
+        for (name, is_float, is_array) in extract_def_params(clauses) {
+            let symbol = self.fresh.fresh("_aux_arg");
+            env.insert(name, Binding::Val { var: symbol.clone(), is_float, is_array });
+            scope.insert(symbol.clone());
+            params.push(symbol);
+        }
+        self.note_param_types(definition, &params);
+        let body = definition.child_rule("Body")
+            .or_else(|| definition.child_rule("ConstrBlock"))
+            .ok_or_else(unsupported)?;
+        let block = if let Some(indent) = body.child_rule("IndentBlock") {
+            indent.child_rule("Block")
+        } else if body.collect_text().trim_start().starts_with('{') {
+            body.find_first("BraceStats").and_then(|b| b.child_rule("Block"))
+        } else {
+            None
+        };
+        let mut stats = Vec::new();
+        if let Some(block) = block {
+            collect_list_nodes(block, "BlockStat", "BlockMore", "Block", &mut stats);
+        }
+        let first = match stats.first() {
+            Some(stat) => stat.child_rule("Expr"),
+            None => body.child_rule("Expr"),
+        }.ok_or_else(unsupported)?;
+        let delegate = first.find_first("SimpleExpr").ok_or_else(unsupported)?;
+        let callee = delegate.child_rule("SimpleExpr0")
+            .and_then(|head| head.child_rule("SimpleRef"))
+            .ok_or_else(unsupported)?;
+        let tails = delegate.child_rules("SimpleExprTail");
+        let [tail] = tails.as_slice() else {
+            return Err(unsupported());
+        };
+        if callee.collect_text().trim() != "this"
+            || delegate.collect_text().trim() != first.collect_text().trim()
+        {
+            return Err(unsupported());
+        }
+        let args = tail.child_rule("ArgumentExprs")
+            .and_then(|args| args.child_rule("ParArgumentExprs")).ok_or_else(unsupported)?;
+        let args = self.extract_parens_exprs(args, &env, &scope)?;
+        let made = self.call_constructor(class, index, args, delegate)?;
+        let body = if stats.len() <= 1 {
+            made
+        } else {
+            let instance = self.fresh.fresh("_instance");
+            let lin = linearized_ancestors(&class.symbol, &self.class_metas);
+            let (mut fields, own) = self.build_class_member_env(&class.symbol, &instance, None, &lin);
+            fields.extend(env);
+            scope.extend(own);
+            self.var_classes.insert(instance.clone(), class.symbol.clone());
+            let old_class = self.current_class.replace(class.symbol.clone());
+            let old_this = self.current_this.replace(instance.clone());
+            let rest = self.lower_block_stats(&stats[1..], &fields, &scope);
+            self.current_class = old_class;
+            self.current_this = old_this;
+            let ignored = self.fresh.fresh("_aux_body");
+            let_in(&instance, made, let_in(ignored, rest?.expr, var(&instance)))
+        };
+        self.funcs.push(simple_fn(auxiliary_symbol(&class.symbol, index), true, params, body));
+        Ok(())
+    }
+
+    fn call_constructor(
+        &mut self,
+        class: &ScalaClassMeta,
+        earlier: usize,
+        args: Vec<TypedExpr>,
+        node: &CstNode,
+    ) -> Result<FrontendExpr, String> {
+        let types: Vec<_> = args.iter().map(overload_argument_type).collect();
+        let primary: Vec<_> = class.ctor_params.iter()
+            .map(|p| crate::typeck::parse_type_text(&p.ty, &self.current_type_params))
+            .collect();
+        let matches = |expected: &[Ty]| expected.len() == types.len()
+            && expected.iter().zip(&types).all(|(a, b)| {
+                a == b || *a == Ty::Undetermined || *b == Ty::Undetermined
+            });
+        let mut choices = std::iter::once((None, primary.as_slice()))
+            .chain(class.auxiliary.iter().take(earlier).enumerate().map(|(i, p)| (Some(i), p.as_slice())))
+            .filter(|(_, p)| matches(p));
+        let Some((selected, _)) = choices.next() else {
+            return Err(format!("{}:{}: no overload of `{}`", node.span.start.line, node.span.start.column, class.symbol));
+        };
+        if choices.next().is_some() {
+            return Err(format!("{}:{}: ambiguous name `{}`", node.span.start.line, node.span.start.column, class.symbol));
+        }
+        let args: Vec<_> = args.into_iter().map(|a| a.expr).collect();
+        Ok(match selected {
+            Some(index) => app(auxiliary_symbol(&class.symbol, index), args),
+            None => self.make_instance(&class.symbol, node, args),
+        })
     }
 
     fn lower_case_class_methods(
@@ -4440,7 +4624,8 @@ impl LowerCtx {
                 pnames.push(pv);
             }
             self.note_by_name_params(dd, &pnames[1..]);
-            let symbol = format!("{}__{mname}", meta.symbol);
+            let name = declared_method_name(meta, &mname, dd)?;
+            let symbol = format!("{}__{name}", meta.symbol);
             let types = self.bind_types(&symbol, &type_params_of(dd), &mut env, &mut scope);
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v.clone());
@@ -4744,6 +4929,7 @@ impl LowerCtx {
             kind: ClassKind::Class,
             parent_refs,
             ctor_params,
+            auxiliary: Vec::new(),
             body_fields,
             methods,
             enum_cases: Vec::new(),
@@ -4958,7 +5144,8 @@ impl LowerCtx {
             }
             let prev_cls = self.current_class.replace(meta.symbol.clone());
             let prev_this = self.current_this.replace(this_v);
-            let symbol = format!("{}__{mname}", meta.symbol);
+            let name = declared_method_name(meta, &mname, dd)?;
+            let symbol = format!("{}__{name}", meta.symbol);
             if !self.env.inference.classes.contains_key(&meta.symbol) {
                 let key = format!("{}@{}", self.input_index, dd.span.start.offset);
                 self.type_keys.insert(symbol.clone(), key);
@@ -5387,14 +5574,15 @@ impl LowerCtx {
             }
             for m in &meta.methods {
                 if !m.is_abstract {
+                    let name = overloaded_name(meta, m);
                     let fn_sym = if meta.kind == ClassKind::Object {
                         format!("{anc_sym}__{}__impl", m.name)
                     } else {
-                        format!("{anc_sym}__{}", m.name)
+                        format!("{anc_sym}__{name}")
                     };
                     vt_entries.extend(self.typed_method(lin, m, &fn_sym));
                     vt_entries.insert(
-                        vt_key_method(&m.name),
+                        vt_key_method(&name),
                         mimoid_lang_common::ir::closure(fn_sym, Vec::new()),
                     );
                 }
@@ -7318,8 +7506,11 @@ impl LowerCtx {
                             return self.reject_expr(nb);
                         }
                     }
-                    let args = args.into_iter().map(|a| a.expr).collect();
-                    let made = self.make_instance(&csym, nb, args);
+                    let made = if meta.auxiliary.is_empty() {
+                        self.make_instance(&csym, nb, args.into_iter().map(|a| a.expr).collect())
+                    } else {
+                        self.call_constructor(&meta.clone(), meta.auxiliary.len(), args, nb)?
+                    };
                     return Ok(TypedExpr::inst(made, csym));
                 }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
@@ -7960,6 +8151,12 @@ impl LowerCtx {
                 && let Some(this_v) = self.current_this.clone()
             {
                 let class = self.current_class.clone();
+                if let Some(class) = &class {
+                    let receiver = TypedExpr::inst(var(&this_v), class.clone());
+                    if let Some(overload) = self.overloaded_method(&receiver, name, &args, node)? {
+                        return Ok(overload);
+                    }
+                }
                 let (key, mut all) = self.method_key(class.as_deref(), name);
                 all.extend(args.into_iter().map(|a| a.expr));
                 let call = vt_call(var(&this_v), key, all, Vec::new(), &mut self.fresh);
@@ -8349,6 +8546,47 @@ impl LowerCtx {
         Some(self.of_type(TypedExpr::scalar(sum), &item))
     }
 
+    fn overloaded_method(
+        &mut self,
+        recv: &TypedExpr,
+        method: &str,
+        args: &[TypedExpr],
+        node: &CstNode,
+    ) -> Result<Option<TypedExpr>, String> {
+        let Some(class) = recv.class_sym.as_ref().and_then(|s| self.class_metas.get(s)).cloned()
+        else {
+            return Ok(None);
+        };
+        let candidates: Vec<_> = class.methods.iter().filter(|m| m.name == method).collect();
+        if candidates.len() < 2 {
+            return Ok(None);
+        }
+        let types = args.iter().map(overload_argument_type).collect::<Vec<_>>();
+        let mut matches = candidates.iter().filter(|m| {
+            m.param_types.len() == types.len() && m.param_types.iter().zip(&types).all(|(a, b)| {
+                a == b || *a == Ty::Undetermined || *b == Ty::Undetermined
+            })
+        });
+        let span = node.span.start;
+        let Some(selected) = matches.next() else {
+            return Err(format!("{}:{}: no overload of `{method}`", span.line, span.column));
+        };
+        if matches.next().is_some() {
+            return Err(format!("{}:{}: ambiguous name `{method}`", span.line, span.column));
+        }
+        let name = overloaded_name(&class, selected);
+        let mut values: Vec<_> = args.iter().map(|v| v.expr.clone()).collect();
+        let call = match class.kind {
+            ClassKind::CaseClass | ClassKind::Enum => {
+                values.insert(0, recv.expr.clone());
+                app(format!("{}__{name}", class.symbol), values)
+            }
+            _ => vt_call(recv.expr.clone(), vt_key_method(&name), values, Vec::new(), &mut self.fresh),
+        };
+        let ty = crate::typeck::parse_type_text(&selected.ret_ty, &self.current_type_params);
+        Ok(Some(self.with_known_ty(call, ty)))
+    }
+
     fn lower_method_call(
         &mut self,
         recv: TypedExpr,
@@ -8356,6 +8594,9 @@ impl LowerCtx {
         args: Vec<TypedExpr>,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
+        if let Some(overload) = self.overloaded_method(&recv, method, &args, node)? {
+            return Ok(overload);
+        }
         let args = match self.flat_map_argument(&recv, method, args, node) {
             Ok(args) => args,
             Err(stop) => return Ok(TypedExpr::scalar(stop)),
