@@ -2935,11 +2935,14 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .chain(std::iter::repeat(Ty::Undetermined));
             for (p, t) in names.into_iter().zip(params) {
-                if let Some(ta) = p.child_rule("TypeAnnot") {
+                let t = if let Some(ta) = p.child_rule("TypeAnnot") {
                     let written = self.expand_ty_checked(&read_type(ta));
                     let written = instantiate(&written, &mut self.s);
                     self.unify_at(p.span.start, &t, &written);
-                }
+                    written
+                } else {
+                    t
+                };
                 if let Some(p) = p.child_rule("ParamId") {
                     env2.insert(p.collect_text().trim().to_owned(), t);
                 }

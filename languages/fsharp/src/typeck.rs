@@ -142,7 +142,7 @@ struct TypeDef {
     members: BTreeMap<String, Scheme>,
     /// The types of the type parameters that the heads of the members write, in order (ADR 0326).
     written: BTreeMap<String, Vec<Ty>>,
-    base: Option<Ty>,
+    bases: Vec<Ty>,
     /// The type has the attribute `AllowNullLiteral`.
     allows_null: bool,
 }
