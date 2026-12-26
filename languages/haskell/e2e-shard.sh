@@ -23,6 +23,11 @@
 # adr0197_i10 are that time, divided when the test was.
 # The rows of adr0199 (but i2_i3) and adr0198_i9_frontend are estimates from a run of whole files.
 # The adr0186_i4 weight comes from the macOS CI run of 9cac53c5 (16.78 seconds).
+# The CI run of fb775e0 on 2026-12-26 measured adr0301_i1_i4 at 55.43 seconds and
+# adr0173_i8 at 8.54 seconds on macOS. The latter retains a conservative 55-second weight.
+# The CI run of e8e7168 on 2026-12-26 measured adr0203_i1_matches_base at 85.82 seconds
+# and adr0219_i4_long_lists at 93.64 seconds on macOS. Their weights include room for
+# variation between runners.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -51,7 +56,7 @@ adr0223::adr0223_a1_other_programs_match_ghc_2 72
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 71
 adr0189::adr0189_i1_flag_api_and_pragma_agree 70
 adr0197::adr0197_i6_every_character 66
-adr0173::adr0173_i8_types_are_distinct 65
+adr0173::adr0173_i8_types_are_distinct 55
 adr0223::adr0223_a1_lazy_programs_match_ghc_1 65
 adr0188::adr0188_i6_literals_above_the_range_are_errors 64
 adr0188::adr0188_i6_literals_below_the_range_are_errors 62
@@ -68,10 +73,10 @@ adr0199::adr0199_a1_programs_match_ghc_4 60
 adr0199::adr0199_i3_modules_match_ghc 60
 adr0199::adr0199_a2_types_match_ghc 50
 adr0219::adr0219_i4_long_list_of_calls 55
-adr0219::adr0219_i4_long_lists 55
+adr0219::adr0219_i4_long_lists 107
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
 adr0183::adr0183_i1_nested_bang_patterns 48
-adr0203::adr0203_i1_matches_base 46
+adr0203::adr0203_i1_matches_base 95
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 124
@@ -154,7 +159,7 @@ adr0205::adr0205_i1_matches_base 17
 adr0205::adr0205_i1_unboxed_and_mutable_arrays_match_array 17
 adr0223::adr0223_i6_infix_constructors 17
 adr0226::adr0226_i2_subordinate_names_belong_to_the_type 17
-adr0301::adr0301_i1_i4_calls_from_the_host 37
+adr0301::adr0301_i1_i4_calls_from_the_host 55
 adr0301::adr0301_i5_no_new_imports 34
 e2e::adr0048_i5_existing_haskell_e2e_unchanged 17
 adr0137::adr0137_i2_host_effects_emitted_only_when_used 16
