@@ -276,6 +276,7 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
     let mut names = Vec::new();
     let mut given_idx = 0usize;
     let mut ext_idx = 0usize;
+    let overloads = overloaded_defs(stats);
     for stat in stats {
         if let Some(pkg) = stat.child_rule("Packaging") {
             if let Some(obj) = pkg.child_rule("ObjectDef") {
@@ -300,7 +301,7 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
         let is_implicit = stat_has_keyword(stat, "implicit");
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(
-                def_export(module, dd, public, is_implicit)
+                def_export_in(module, dd, public, is_implicit, &overloads)
                     .into_iter()
                     .flatten(),
             );
@@ -523,7 +524,9 @@ fn collect_object(
     let mut names = Vec::new();
     let mut given_idx = 0usize;
     let mut ext_idx = 0usize;
-    for ts in template_stats(obj) {
+    let stats = template_stats(obj);
+    let overloads = overloaded_defs(&stats);
+    for ts in stats {
         if let Some(ext) = ts.child_rule("Extension") {
             names.extend(extension_exports(&path, ext, &mut ext_idx));
             continue;
@@ -535,7 +538,7 @@ fn collect_object(
         let is_implicit = stat_has_keyword(ts, "implicit");
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(
-                def_export(&path, dd, public, is_implicit)
+                def_export_in(&path, dd, public, is_implicit, &overloads)
                     .into_iter()
                     .flatten(),
             );
@@ -557,6 +560,51 @@ fn collect_object(
     out.push((path, names));
 }
 
+fn overloaded_defs(stats: &[&CstNode]) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut overloaded = BTreeSet::new();
+    for id in stats.iter().filter_map(|stat| {
+        stat.child_rule("Def")?.child_rule("DefDef")?.child_rule("Id")
+    }) {
+        let name = node_id_text(id);
+        if !seen.insert(name.clone()) {
+            overloaded.insert(name);
+        }
+    }
+    overloaded
+}
+
+const OVERLOAD_SUFFIX: &str = "__1overload_";
+const OVERLOAD_EXPORT: &str = "$overload:";
+
+fn module_overload_symbol(base: &str, dd: &CstNode) -> String {
+    let params = explicit_parameter_types(dd);
+    let signature = Ty::arrows(params, Ty::con("Unit")).encode();
+    let lists = dd.child_rule("DefParamClauses").map(clause_sizes).unwrap_or_default();
+    let lists = lists.iter().map(usize::to_string).collect::<Vec<_>>().join("_");
+    mimoid_lang_common::names::derived_symbol(
+        base,
+        &format!("overload_{}", symbol_part(&format!("{lists}:{signature}"))),
+    )
+}
+
+fn def_export_in(
+    module: &ModulePath,
+    dd: &CstNode,
+    public: bool,
+    is_implicit: bool,
+    overloaded: &BTreeSet<String>,
+) -> Option<Vec<ExportedName>> {
+    let name = dd.child_rule("Id").map(node_id_text)?;
+    let base = qualified_symbol(module, &name);
+    let symbol = if overloaded.contains(&name) {
+        module_overload_symbol(&base, dd)
+    } else {
+        base
+    };
+    export_def_with_symbol(module, dd, public, is_implicit, name, symbol)
+}
+
 /// The name of a `def`, and for a `def` with parameters a hidden name that carries the
 /// sizes of its parameter lists to the other files (ADR 0063).
 fn def_export(
@@ -567,6 +615,17 @@ fn def_export(
 ) -> Option<Vec<ExportedName>> {
     let name = dd.child_rule("Id").map(node_id_text)?;
     let symbol = qualified_symbol(module, &name);
+    export_def_with_symbol(module, dd, public, is_implicit, name, symbol)
+}
+
+fn export_def_with_symbol(
+    module: &ModulePath,
+    dd: &CstNode,
+    public: bool,
+    is_implicit: bool,
+    name: String,
+    symbol: String,
+) -> Option<Vec<ExportedName>> {
     let params = dd.child_rule("DefParamClauses");
     let lists = params.map(|p| ExportedName {
         name: format!(
@@ -597,6 +656,14 @@ fn def_export(
         kind,
         public,
     }];
+    // The common interface keeps one ordinary export per source name and kind.
+    // Keep the individual overloads in symbol-keyed exports as well.
+    if symbol.contains(OVERLOAD_SUFFIX) {
+        out.push(ExportedName {
+            name: format!("{OVERLOAD_EXPORT}{symbol}"),
+            ..out[0].clone()
+        });
+    }
     out.extend(lists);
     if let Some(sig) = extract_def_sig_meta(&symbol, dd) {
         if is_implicit {
@@ -3177,7 +3244,7 @@ impl LowerCtx {
                 } else if let Some(dd) = def.child_rule("DefDef")
                     && let Some(id_n) = dd.child_rule("Id")
                 {
-                    let full_sym = qualified_symbol(&self.module_path, &node_id_text(id_n));
+                    let full_sym = self.module_def_symbol(&node_id_text(id_n), dd);
                     let ret_f = dd
                         .child_rule("Type")
                         .is_some_and(|t| is_float_type_text(&t.collect_text()));
@@ -3237,7 +3304,7 @@ impl LowerCtx {
             if has_parents && !is_main {
                 // Emit both `O__m__impl(this_inst, params...)` for vtable dispatch and static `O__m(params...)`.
                 let mname = dd.child_rule("Id").map(node_id_text).unwrap_or_default();
-                let static_sym = qualified_symbol(&self.module_path, &mname);
+                let static_sym = self.module_def_symbol(&mname, dd);
                 let (f_impl, types) = self.lower_object_method_impl(&obj_sym, &static_sym, dd)?;
                 let impl_sym = f_impl.name.clone();
                 let pnames: Vec<String> = (1..f_impl.params.len())
@@ -4759,6 +4826,11 @@ impl LowerCtx {
             .child_rule("Id")
             .map(node_id_text)
             .ok_or("def missing Id")?;
+        let name = if let Some(meta) = self.class_metas.get(obj_sym) {
+            declared_method_name(meta, &name, dd)?
+        } else {
+            name
+        };
         let sym = format!("{obj_sym}__{name}__impl");
         let this_v = self.fresh.fresh("_this");
         let lin = linearized_ancestors(obj_sym, &self.class_metas);
@@ -5576,7 +5648,7 @@ impl LowerCtx {
                 if !m.is_abstract {
                     let name = overloaded_name(meta, m);
                     let fn_sym = if meta.kind == ClassKind::Object {
-                        format!("{anc_sym}__{}__impl", m.name)
+                        format!("{anc_sym}__{name}__impl")
                     } else {
                         format!("{anc_sym}__{name}")
                     };
@@ -5676,6 +5748,16 @@ impl LowerCtx {
         )
     }
 
+    fn module_def_symbol(&self, name: &str, definition: &CstNode) -> String {
+        let base = qualified_symbol(&self.module_path, name);
+        let variant = module_overload_symbol(&base, definition);
+        if self.def_sigs.contains_key(&variant) {
+            variant
+        } else {
+            base
+        }
+    }
+
     fn lower_top_def(
         &mut self,
         dd: &CstNode,
@@ -5686,7 +5768,7 @@ impl LowerCtx {
             .child_rule("Id")
             .map(node_id_text)
             .ok_or("def missing Id")?;
-        let sym = qualified_symbol(&self.module_path, &name);
+        let sym = self.module_def_symbol(&name, dd);
         let params_info = dd
             .child_rule("DefParamClauses")
             .map(extract_def_params)
@@ -6918,6 +7000,7 @@ impl LowerCtx {
                 return self.reject_expr(mc);
             };
             let is_written = is_tuple(&base.expr);
+            self.var_tys.insert(sv.clone(), overload_argument_type(&base));
             let match_expr = self.lower_match_cases(&sv, cc, is_written, env, &s2)?;
             base = TypedExpr::scalar(let_in(sv, base.expr, match_expr));
         }
@@ -7218,8 +7301,10 @@ impl LowerCtx {
                 if let Some(parts) = base_name_parts.take() {
                     cur = Some(self.lower_name_value(&parts, &ends, env, se0)?);
                 }
-                let scrut = cur.take().ok_or("match tail on unresolved path")?.expr;
+                let scrutinee = cur.take().ok_or("match tail on unresolved path")?;
                 let sv = self.fresh.fresh("_m");
+                self.var_tys.insert(sv.clone(), overload_argument_type(&scrutinee));
+                let scrut = scrutinee.expr;
                 let mut s2 = scope.clone();
                 s2.insert(sv.clone());
                 let me = self.lower_match_cases(&sv, cc, is_tuple(&scrut), env, &s2)?;
@@ -7960,6 +8045,7 @@ impl LowerCtx {
         Ok(found.and_then(|n| match n.kind {
             // `Vector(…)` takes any number of elements.
             _ if n.symbol.strip_prefix(VECTOR) == Some("__new") => None,
+            _ if n.symbol.contains(OVERLOAD_SUFFIX) => None,
             NameKind::Function { arity } if arity > 0 => {
                 Some((arity, self.param_lists.get(&n.symbol).cloned()))
             }
@@ -8020,6 +8106,7 @@ impl LowerCtx {
                 .map(|(n, _)| n),
         };
         if let Some(n) = found
+            && !n.symbol.contains(OVERLOAD_SUFFIX)
             && let Some(sig) = self.def_sigs.get(&n.symbol)
         {
             return sig.explicit_params.clone();
@@ -8069,6 +8156,42 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(call_function(callee.expr, args)))
     }
 
+    fn select_module_overload(
+        &self,
+        first: &ExportedName,
+        args: &[TypedExpr],
+        node: &CstNode,
+    ) -> Result<Option<ExportedName>, String> {
+        let Some((base, _)) = first.symbol.split_once(OVERLOAD_SUFFIX) else {
+            return Ok(None);
+        };
+        let types = args.iter().map(overload_argument_type).collect::<Vec<_>>();
+        let mut matching = self.env.modules.iter().flat_map(|(path, entry)| {
+            let visible = self.scopes.iter().any(|s| &s.path == path);
+            entry.names.iter().filter(move |candidate| {
+                candidate.name.starts_with(OVERLOAD_EXPORT)
+                    && (candidate.public || visible)
+                    && candidate.symbol.split_once(OVERLOAD_SUFFIX).is_some_and(|(b, _)| b == base)
+            })
+        }).filter(|candidate| {
+            self.def_sigs.get(&candidate.symbol).is_some_and(|sig| {
+                sig.explicit_params.len() == types.len()
+                    && sig.explicit_params.iter().zip(&types).all(|(param, actual)| {
+                        param == actual || *param == Ty::Undetermined || *actual == Ty::Undetermined
+                    })
+            })
+        });
+        let span = node.span.start;
+        let name = &first.name;
+        let Some(selected) = matching.next() else {
+            return Err(format!("{}:{}: no overload of `{name}`", span.line, span.column));
+        };
+        if matching.next().is_some() {
+            return Err(format!("{}:{}: ambiguous name `{name}`", span.line, span.column));
+        }
+        Ok(Some(ExportedName { name: first.name.clone(), ..selected.clone() }))
+    }
+
     /// The call of `n`, or of the value of `n` if `n` takes no arguments itself.
     fn call_resolved(
         &mut self,
@@ -8079,6 +8202,8 @@ impl LowerCtx {
         has_explicit_using: bool,
         node: &CstNode,
     ) -> Result<TypedExpr, String> {
+        let selected = self.select_module_overload(n, &args, node)?;
+        let n = selected.as_ref().unwrap_or(n);
         if n.symbol == format!("{BIG_INT}__new")
             && let [_] = &args[..]
             && let Some(arg) = args.first()
@@ -9564,11 +9689,25 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
+        let first = clauses.first().ok_or("no `case`")?;
+        let inferred = self.matched_type(first);
+        let scrutinee = TypedExpr {
+            full: if inferred != Ty::Undetermined {
+                inferred
+            } else {
+                self.var_tys.get(sv).cloned().unwrap_or(Ty::Undetermined)
+            },
+            ..TypedExpr::scalar(var(sv))
+        };
         let mut arms = Vec::with_capacity(clauses.len());
         for cl in clauses {
-            arms.push(self.build_case_arm(cl, kind == Clauses::Exceptions, env)?);
+            let extractor = if kind == Clauses::Exceptions {
+                None
+            } else {
+                self.boolean_extractor(cl, &scrutinee)?
+            };
+            arms.push(self.build_case_arm(cl, kind == Clauses::Exceptions, env, extractor)?);
         }
-        let first = clauses.first().ok_or("no `case`")?;
         let fail = match kind {
             // An exception that no `case` matches goes on.
             Clauses::Exceptions => throw_expr(var(sv)),
@@ -9588,13 +9727,58 @@ impl LowerCtx {
         Ok(e)
     }
 
+    fn boolean_extractor(
+        &mut self,
+        clause: &CstNode,
+        scrutinee: &TypedExpr,
+    ) -> Result<Option<FrontendExpr>, String> {
+        let Some(ip) = clause.child_rule("Pattern").and_then(|p| {
+            let alternatives = p.child_rules("Pattern1");
+            let [alternative] = alternatives.as_slice() else { return None };
+            let p2 = alternative.child_rule("Pattern2")?;
+            if p2.has_token("@") {
+                return None;
+            }
+            p2.child_rule("InfixPattern")
+        }) else { return Ok(None) };
+        let patterns = ip.child_rules("SimplePattern");
+        let [simple] = patterns.as_slice() else { return Ok(None) };
+        let Some(arguments) = simple.child_rule("ArgumentPatterns") else { return Ok(None) };
+        if arguments.child_rule("Patterns").is_some() {
+            return Ok(None);
+        }
+        let Some(reference) = simple.child_rule("SimplePattern1") else { return Ok(None) };
+        let Some(id) = reference.child_rule("SimpleRef").and_then(|r| r.child_rule("Id")) else {
+            return Ok(None);
+        };
+        let mut parts = vec![node_id_text(id)];
+        parts.extend(reference.child_rules("Id").into_iter().map(node_id_text));
+        parts.push("unapply".to_owned());
+        let Some((first, used)) = self.resolve_qualified(&parts, any_kind) else { return Ok(None) };
+        if used != parts.len() {
+            return Ok(None);
+        }
+        let args = [scrutinee.clone()];
+        let selected = self.select_module_overload(&first, &args, reference)?;
+        let selected = selected.as_ref().unwrap_or(&first);
+        if !self.def_sigs.get(&selected.symbol).is_some_and(|sig| {
+            sig.explicit_params.len() == 1 && sig.return_ty == Ty::con("Boolean")
+        }) {
+            return self.reject_pattern(simple).map(|_| None);
+        }
+        self.apply_resolved_checked(selected, args.to_vec(), false, Some(reference))
+            .map(|result| Some(result.expr))
+    }
+
     fn build_case_arm(
         &mut self,
         cl: &CstNode,
         catch: bool,
         env: &BTreeMap<String, Binding>,
+        extractor: Option<FrontendExpr>,
     ) -> Result<PatArm<'static>, String> {
         let pat = match cl.child_rule("Pattern") {
+            _ if extractor.is_some() => Pat::Wild,
             Some(pn) => match all_exceptions_pattern(pn).filter(|_| catch) {
                 Some(pat) => pat,
                 None => self.lower_pattern(pn)?,
@@ -9619,7 +9803,7 @@ impl LowerCtx {
             .and_then(|g| g.child_rule("PostfixExpr"))
             .cloned();
 
-        let guard_cb = guard_node.map(|gn| {
+        let guard_cb = (guard_node.is_some() || extractor.is_some()).then(|| {
             let oe = outer_env.clone();
             let classes = classes.clone();
             let tmpl2 = tmpl.snapshot();
@@ -9633,7 +9817,13 @@ impl LowerCtx {
                     };
                     let env2 = with_pattern_vars(oe, p_env);
                     sub.note_pattern_classes(&classes, p_env);
-                    let res = sub.lower_postfix_expr(&gn, &env2, p_scope).map(|t| t.expr);
+                    let res = guard_node.as_ref().map_or(Ok(bool_lit(true)), |gn| {
+                        sub.lower_postfix_expr(gn, &env2, p_scope).map(|t| t.expr)
+                    });
+                    let res = res.map(|guard| match extractor {
+                        Some(test) => if_else(test, guard, bool_lit(false)),
+                        None => guard,
+                    });
                     sub.finish_arm(fr, res, bool_lit(false)) // default: after an error
                 },
             )
