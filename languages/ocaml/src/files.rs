@@ -202,6 +202,7 @@ pub(crate) fn add_init(
     let index: BTreeMap<String, usize> = sources
         .iter()
         .enumerate()
+        .filter(|(_, src)| src.path.extension().is_none_or(|ext| ext != "mli"))
         .map(|(i, src)| (module_of(src).dotted(), i))
         .collect();
     let mut uses = vec![Vec::new(); sources.len()];

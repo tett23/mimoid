@@ -163,7 +163,14 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 
 /// The OCaml frontend for the two-phase CLI driver (ADR 0052).
 pub const FRONTEND: ModuleFrontend = ModuleFrontend {
-    parse: |src| parse(&src.text),
+    parse: |src| {
+        let parsed = parse(&src.text);
+        if parsed.is_err() && src.path.extension().is_some_and(|ext| ext == "mli") {
+            labelled::parse_signature(&src.text).or(parsed)
+        } else {
+            parsed
+        }
+    },
     collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
     compile_source: compile_source_text,
     dump_cst,
@@ -776,7 +783,29 @@ pub fn collect_interface(
     cst: &CstNode,
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
+    collect_with_aliases(path, cst, input_index, &BTreeMap::new())
+}
+
+pub(crate) fn collect_with_aliases(
+    path: &Path,
+    cst: &CstNode,
+    input_index: usize,
+    aliases: &BTreeMap<String, ModulePath>,
+) -> Result<ModuleInterface, String> {
     let module = module_path_from_path(path);
+    if cst.child_rule("Signature").is_some() {
+        let modules = labelled::labels_from_signature(&module, cst, input_index)
+            .into_iter()
+            .map(|(path, labels)| ModuleEntry {
+                labels,
+                ..ModuleEntry::new(path, Vec::new())
+            })
+            .collect();
+        return Ok(ModuleInterface {
+            input_index,
+            modules,
+        });
+    }
     let st = cst.child_rule("Structure");
     let mut nested = BTreeSet::new();
     nested_module_paths(&module, st, &mut nested)?;
@@ -786,7 +815,7 @@ pub fn collect_interface(
         st,
         input_index,
         &nested,
-        &BTreeMap::new(),
+        aliases,
         &root_frames(&module),
         &mut modules,
     )?;
@@ -1220,13 +1249,28 @@ pub fn compile_source_text(
     _is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
+    compile_with_aliases(src, cst, input_index, env, BTreeMap::new(), None)
+}
+
+pub(crate) fn compile_with_aliases(
+    src: &SourceText,
+    cst: &CstNode,
+    input_index: usize,
+    env: &NameEnv,
+    aliases: BTreeMap<String, ModulePath>,
+    dependencies: Option<Vec<String>>,
+) -> Result<FrontendCoreModule, String> {
+    if cst.child_rule("Signature").is_some() {
+        return Ok(make_module("ocaml", CtorRegistry::new(), Vec::new()));
+    }
     let module = module_path_from_path(&src.path);
-    let uses = files::used_inputs(cst, &module, env);
+    let uses = dependencies.unwrap_or_else(|| files::used_inputs(cst, &module, env));
     let mut roots = module_roots(cst);
     roots.extend(user_functor_roots());
     let program = ctors::Program::new(env);
     let (env, lib) = stdlib::with_library_meta(env, &roots)?;
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env));
+    ctx.aliases = aliases;
     ctx.program = Rc::new(OnceCell::from(program));
     if let Some(collision) = ctx.program().collision() {
         return Err(collision);
