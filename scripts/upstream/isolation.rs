@@ -6,6 +6,9 @@
 //! `child`, `runtime` (a loadable library), or `read` (data only) records
 //! with an absolute path and SHA256, then ordered
 //! `arg VALUE` entries and `env NAME VALUE` entries. Fields are tab-separated.
+//! Trusted host-managed stages add `id ID` and `allow-invocation ID SHA256`
+//! to the parent approval. The child adds `id ID`, `parent ID`, canonical
+//! `cwd PATH`, `argv0 VALUE`, and `launch broker-exec`.
 
 use crate::graph::verify_digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,11 +21,35 @@ use std::time::Duration;
 #[derive(Debug, Default)]
 struct Approval {
     executable: Option<PathBuf>,
+    id: Option<String>,
+    parent: Option<String>,
+    allowed_invocations: BTreeMap<String, String>,
+    cwd: Option<PathBuf>,
+    argv0: Option<OsString>,
+    launch: Option<Launch>,
     children: BTreeSet<PathBuf>,
     inputs: BTreeSet<PathBuf>,
     runtime: BTreeSet<PathBuf>,
     args: Vec<OsString>,
     env: BTreeMap<OsString, OsString>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Launch {
+    BrokerExec,
+    PosixSpawn,
+}
+
+/// A request assembled by the trusted host workflow. It is never accepted
+/// directly from an upstream process or an upstream build definition.
+pub(crate) struct ChildInvocation {
+    pub(crate) id: String,
+    pub(crate) executable: PathBuf,
+    pub(crate) argv0: OsString,
+    pub(crate) args: Vec<OsString>,
+    pub(crate) cwd: PathBuf,
+    pub(crate) env: Vec<(OsString, OsString)>,
+    pub(crate) launch: Launch,
 }
 
 fn canonical_absolute(path: &Path) -> Result<PathBuf, String> {
@@ -66,6 +93,36 @@ fn load(path: &Path) -> Result<Approval, String> {
             ));
         }
         match fields.as_slice() {
+            ["id", id] if !id.is_empty() && approval.id.is_none() => {
+                approval.id = Some((*id).into());
+            }
+            ["parent", id] if !id.is_empty() && approval.parent.is_none() => {
+                approval.parent = Some((*id).into());
+            }
+            ["allow-invocation", id, digest]
+                if !id.is_empty() && crate::graph::is_sha256(digest) =>
+            {
+                if approval
+                    .allowed_invocations
+                    .insert((*id).into(), (*digest).into())
+                    .is_some()
+                {
+                    return Err(format!("duplicate allowed invocation {id}"));
+                }
+            }
+            ["cwd", path] if approval.cwd.is_none() => {
+                approval.cwd = Some(canonical_absolute(Path::new(path))?);
+            }
+            ["argv0", value] if approval.argv0.is_none() => {
+                approval.argv0 = Some((*value).into());
+            }
+            ["launch", mode] if approval.launch.is_none() => {
+                approval.launch = Some(match *mode {
+                    "broker-exec" => Launch::BrokerExec,
+                    "posix-spawn" => Launch::PosixSpawn,
+                    _ => return Err(format!("unsupported launch mode {mode}")),
+                });
+            }
             ["exec", path, digest] if approval.executable.is_none() => {
                 approval.executable = Some(file(Path::new(path), digest)?);
             }
@@ -123,10 +180,94 @@ fn validate(
     Ok(())
 }
 
-/// Execute only a pinned, separately approved invocation. The macOS backend
-/// permits fork when child executables are approved, while keeping descendants
-/// in the same process group. Work must be private. Unavailable isolation is
-/// an error and never falls back to a direct launch.
+fn reject_legacy(approval: &Approval) -> Result<(), String> {
+    if !approval.children.is_empty() {
+        return Err("legacy child executable approval does not enforce argv; use a trusted host-managed invocation".into());
+    }
+    Ok(())
+}
+
+fn validate_root(approval: &Approval) -> Result<(), String> {
+    reject_legacy(approval)?;
+    if approval.parent.is_some() || approval.launch.is_some() {
+        return Err("child approval requires an authorized parent invocation".into());
+    }
+    Ok(())
+}
+
+fn approval_outside_work(approval: &Path, work: &Path) -> Result<PathBuf, String> {
+    let approval =
+        fs::canonicalize(approval).map_err(|error| format!("{}: {error}", approval.display()))?;
+    let work = canonical_absolute(work)?;
+    if approval.starts_with(&work) {
+        return Err("approval file is inside writable work directory".into());
+    }
+    Ok(approval)
+}
+
+/// Execute a statically authorized child operation of the trusted host workflow.
+/// The host, not a sandboxed executable, selects the parent and child approvals.
+/// This backend does not intercept direct exec or posix_spawn from upstream code.
+pub(crate) fn run_child_approved(
+    parent_approval: &Path,
+    child_approval: &Path,
+    work: &Path,
+    readable: &[PathBuf],
+    timeout: Duration,
+    requested: &ChildInvocation,
+) -> Result<Output, String> {
+    let parent_path = approval_outside_work(parent_approval, work)?;
+    let child_path = approval_outside_work(child_approval, work)?;
+    let parent = load(&parent_path)?;
+    reject_legacy(&parent)?;
+    let parent_id = parent
+        .id
+        .as_deref()
+        .ok_or("parent approval has no authorization ID")?;
+    let digest = parent
+        .allowed_invocations
+        .get(&requested.id)
+        .ok_or("child invocation not authorized by parent")?;
+    verify_digest(&child_path, digest)?;
+    let child = load(&child_path)?;
+    reject_legacy(&child)?;
+    if child.id.as_deref() != Some(requested.id.as_str())
+        || child.parent.as_deref() != Some(parent_id)
+        || child.id == parent.id
+    {
+        return Err("child authorization ID or parent does not match".into());
+    }
+    if child.launch != Some(requested.launch) {
+        return Err("requested launch mode does not match child approval".into());
+    }
+    if requested.launch == Launch::PosixSpawn {
+        return Err("posix_spawn is unavailable: the backend cannot enforce approved spawn attributes and file actions".into());
+    }
+    let executable = canonical_absolute(&requested.executable)?;
+    validate(
+        &child,
+        &executable,
+        &requested.args,
+        readable,
+        &requested.env,
+    )?;
+    let cwd = canonical_absolute(work)?;
+    if child.cwd.as_deref() != Some(cwd.as_path()) || canonical_absolute(&requested.cwd)? != cwd {
+        return Err("requested working directory does not match child approval".into());
+    }
+    if child.argv0.as_deref() != Some(requested.argv0.as_os_str())
+        || requested.argv0 != executable.as_os_str()
+    {
+        return Err("argv[0] must match the approved canonical executable path".into());
+    }
+    if timeout.is_zero() {
+        return Err("isolated execution requires a positive time limit".into());
+    }
+    platform::run(&child, &executable, &cwd, timeout)
+}
+
+/// Execute only a pinned, separately approved invocation. Upstream code
+/// cannot create child processes in the qualifying backend.
 pub(crate) fn run(
     executable: &Path,
     args: &[OsString],
@@ -136,7 +277,8 @@ pub(crate) fn run(
     timeout: Duration,
     approval: &Path,
 ) -> Result<Output, String> {
-    let approval = load(approval)?;
+    let approval = load(&approval_outside_work(approval, cwd)?)?;
+    validate_root(&approval)?;
     let executable = canonical_absolute(executable)?;
     validate(&approval, &executable, args, readable, env)?;
     if timeout.is_zero() {
@@ -151,7 +293,8 @@ pub(crate) fn run_approved(
     readable: &[PathBuf],
     timeout: Duration,
 ) -> Result<Output, String> {
-    let approval = load(approval)?;
+    let approval = load(&approval_outside_work(approval, work)?)?;
+    validate_root(&approval)?;
     let executable = approval.executable.as_deref().ok_or("missing executable")?;
     let environment: Vec<_> = approval
         .env
@@ -211,15 +354,15 @@ mod platform {
             "(deny syscall-unix (syscall-number SYS_setsid) (syscall-number SYS_setpgid) \
              (syscall-number SYS_posix_spawn))\n",
         );
-        profile.push_str(if approval.children.is_empty() {
-            "(deny process-fork)\n"
-        } else {
+        profile.push_str(if cfg!(test) && !approval.children.is_empty() {
             "(allow process-fork)\n"
+        } else {
+            "(deny process-fork)\n"
         });
         for path in approval
             .executable
             .iter()
-            .chain(&approval.children)
+            .chain(approval.children.iter().filter(|_| cfg!(test)))
             .chain(&approval.runtime)
             .chain(&approval.inputs)
         {
@@ -240,7 +383,7 @@ mod platform {
         for path in approval
             .executable
             .iter()
-            .chain(&approval.children)
+            .chain(approval.children.iter().filter(|_| cfg!(test)))
             .chain(&approval.runtime)
         {
             profile.push_str(&format!(
@@ -248,7 +391,11 @@ mod platform {
                 quoted(path)?
             ));
         }
-        for path in approval.executable.iter().chain(&approval.children) {
+        for path in approval
+            .executable
+            .iter()
+            .chain(approval.children.iter().filter(|_| cfg!(test)))
+        {
             profile.push_str(&format!(
                 "(allow process-exec (literal {}))\n",
                 quoted(path)?
@@ -482,6 +629,24 @@ mod tests {
     }
 
     #[test]
+    fn root_adr0370_i4_rejects_legacy_and_unbound_child_modes() {
+        let mut approval = Approval::default();
+        approval.children.insert(PathBuf::from("/legacy"));
+        assert!(
+            validate_root(&approval)
+                .unwrap_err()
+                .contains("does not enforce argv")
+        );
+        approval.children.clear();
+        approval.parent = Some("ancestor".into());
+        assert!(
+            validate_root(&approval)
+                .unwrap_err()
+                .contains("authorized parent")
+        );
+    }
+
+    #[test]
     fn root_adr0358_i3_a5_rejects_bad_approval_digest() {
         assert!(
             file(Path::new("/usr/bin/true"), &"0".repeat(64))
@@ -557,7 +722,10 @@ mod child_process_tests {
                     lock.push_str(&format!("arg\t{extra}\n"));
                 }
                 fs::write(&approval, lock).unwrap();
-                (run_approved(&approval, &work, &[], limit), work)
+                (
+                    platform::run(&load(&approval).unwrap(), &executable, &work, limit),
+                    work,
+                )
             };
 
         let (denied, _) = invoke("denied", false, None, Duration::from_secs(2));
@@ -582,5 +750,169 @@ mod child_process_tests {
         let (abandon, work) = invoke("abandon", true, Some("abandon"), Duration::from_secs(3));
         assert!(abandon.unwrap().status.success());
         assert!(work.join("ready").is_file());
+    }
+    #[test]
+    #[ignore = "requires a macOS host with Seatbelt and a C compiler"]
+    fn root_adr0370_i1_a1_checks_descendant_arguments() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("mimoid-0370-child-argv-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let scratch = Scratch(root);
+        let root = &scratch.0;
+        let source = root.join("fixture.c");
+        let executable = root.join("program");
+        let child_work = root.join("child-work");
+        let grandchild_work = root.join("grandchild-work");
+        for work in [&child_work, &grandchild_work] {
+            fs::DirBuilder::new().mode(0o700).create(work).unwrap();
+        }
+        fs::write(&source, include_str!("fixtures/child-isolation.c")).unwrap();
+        assert!(
+            Command::new("cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&executable)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let digest = sha256(&executable).unwrap();
+        let base = format!("version\t1\nexec\t{}\t{digest}\n", executable.display());
+        let definition = |id: &str, parent: &str, mode: &str, cwd: &Path| {
+            format!(
+                "{base}id\t{id}\nparent\t{parent}\ncwd\t{}\nargv0\t{}\nlaunch\t{mode}\narg\tapproved-argv\narg\t\narg\tselected\nenv\tMIMOID_FIXTURE\tapproved\n",
+                cwd.display(),
+                executable.display()
+            )
+        };
+        let grandchild = root.join("grandchild.approval");
+        fs::write(
+            &grandchild,
+            definition("grandchild", "child", "broker-exec", &grandchild_work),
+        )
+        .unwrap();
+        let child = root.join("child.approval");
+        fs::write(
+            &child,
+            definition("child", "parent", "broker-exec", &child_work)
+                + &format!(
+                    "allow-invocation\tgrandchild\t{}\n",
+                    sha256(&grandchild).unwrap()
+                ),
+        )
+        .unwrap();
+        let spawn = root.join("spawn.approval");
+        fs::write(
+            &spawn,
+            definition("spawn", "parent", "posix-spawn", &child_work),
+        )
+        .unwrap();
+        let parent = root.join("parent.approval");
+        fs::write(
+            &parent,
+            format!(
+                "{base}id\tparent\nallow-invocation\tchild\t{}\nallow-invocation\tspawn\t{}\n",
+                sha256(&child).unwrap(),
+                sha256(&spawn).unwrap(),
+            ),
+        )
+        .unwrap();
+
+        let request = |id: &str, cwd: &Path| ChildInvocation {
+            id: id.into(),
+            executable: executable.clone(),
+            argv0: executable.clone().into_os_string(),
+            args: ["approved-argv", "", "selected"]
+                .map(OsString::from)
+                .to_vec(),
+            cwd: cwd.into(),
+            env: vec![("MIMOID_FIXTURE".into(), "approved".into())],
+            launch: Launch::BrokerExec,
+        };
+        let timeout = Duration::from_secs(2);
+        let run = |parent: &Path, approval: &Path, work: &Path, requested: &ChildInvocation| {
+            run_child_approved(parent, approval, work, &[], timeout, requested)
+        };
+
+        let mut denied = request("child", &child_work);
+        denied.args.remove(1);
+        assert!(
+            run(&parent, &child, &child_work, &denied)
+                .unwrap_err()
+                .contains("argument list")
+        );
+        denied.args = ["approved-argv", "selected", ""]
+            .map(OsString::from)
+            .to_vec();
+        assert!(
+            run(&parent, &child, &child_work, &denied)
+                .unwrap_err()
+                .contains("argument list")
+        );
+        denied = request("child", &child_work);
+        denied.argv0 = "alias".into();
+        assert!(
+            run(&parent, &child, &child_work, &denied)
+                .unwrap_err()
+                .contains("argv[0]")
+        );
+        denied = request("child", &child_work);
+        denied.env[0].1 = "different".into();
+        assert!(
+            run(&parent, &child, &child_work, &denied)
+                .unwrap_err()
+                .contains("environment")
+        );
+        denied = request("child", &grandchild_work);
+        assert!(
+            run(&parent, &child, &child_work, &denied)
+                .unwrap_err()
+                .contains("working directory")
+        );
+        denied = request("grandchild", &grandchild_work);
+        assert!(
+            run(&parent, &grandchild, &grandchild_work, &denied)
+                .unwrap_err()
+                .contains("not authorized by parent")
+        );
+        denied = request("spawn", &child_work);
+        denied.launch = Launch::PosixSpawn;
+        assert!(
+            run(&parent, &spawn, &child_work, &denied)
+                .unwrap_err()
+                .contains("posix_spawn is unavailable")
+        );
+        assert!(!child_work.join("entry.started").exists());
+        assert!(!grandchild_work.join("entry.started").exists());
+
+        let legacy = root.join("legacy.approval");
+        fs::write(
+            &legacy,
+            definition("legacy", "parent", "broker-exec", &child_work)
+                + &format!("child\t{}\t{digest}\n", executable.display()),
+        )
+        .unwrap();
+        assert!(
+            run_approved(&legacy, &child_work, &[], timeout)
+                .unwrap_err()
+                .contains("does not enforce argv")
+        );
+        assert!(
+            run_approved(&child, &child_work, &[], timeout)
+                .unwrap_err()
+                .contains("authorized parent")
+        );
+
+        for (parent, approval, id, work) in [
+            (&parent, &child, "child", &child_work),
+            (&child, &grandchild, "grandchild", &grandchild_work),
+        ] {
+            let output = run(parent, approval, work, &request(id, work)).unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"exact child argv\n");
+            assert!(work.join("entry.started").is_file());
+        }
     }
 }

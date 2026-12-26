@@ -1,11 +1,13 @@
 mod adapters;
 mod cabal;
+mod closure;
 mod discovery;
 mod evidence;
 mod graph;
 mod inventory;
 mod isolation;
 mod ocaml_expect;
+mod splice_manifest;
 
 use std::{
     env,
@@ -13,6 +15,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    process::Output,
     time::Duration,
 };
 
@@ -133,21 +136,26 @@ fn execute_plan(
     executable: &Path,
     args: &[OsString],
 ) -> Result<(), String> {
-    let readable: Vec<_> = plan
-        .sources
-        .into_iter()
-        .chain(plan.fixtures)
-        .chain(plan.link_inputs)
-        .collect();
-    let output = isolation::run(
+    write_stage_output(isolation::run(
         executable,
         args,
         work,
-        &readable,
+        &locked_inputs(plan),
         &[],
         Duration::from_secs(120),
         approval,
-    )?;
+    )?)
+}
+
+fn locked_inputs(plan: graph::Plan) -> Vec<PathBuf> {
+    plan.sources
+        .into_iter()
+        .chain(plan.fixtures)
+        .chain(plan.link_inputs)
+        .collect()
+}
+
+fn write_stage_output(output: Output) -> Result<(), String> {
     io::stdout()
         .write_all(&output.stdout)
         .map_err(|error| error.to_string())?;
@@ -271,9 +279,58 @@ fn compare_suite_files(reference: &Path, candidate: &Path) -> Result<(), String>
     evidence::compare_suite(&parse(&reference)?, &parse(&candidate)?).map_err(str::to_owned)
 }
 
+fn admit_splices(
+    manifest: &Path,
+    sha: &str,
+    expected: &Path,
+    original: &Path,
+    expanded: &Path,
+    output: &Path,
+) -> Result<(), String> {
+    let verified = splice_manifest::verify_approved(manifest, original, expanded, expected, sha)?;
+    let original = fs::canonicalize(original).map_err(|error| error.to_string())?;
+    let expanded = fs::canonicalize(expanded).map_err(|error| error.to_string())?;
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|error| error.to_string())?;
+    if parent.starts_with(&original) || parent.starts_with(&expanded) {
+        return Err("staged output must be outside both source roots".into());
+    }
+    let output = parent.join(output.file_name().ok_or("missing output directory name")?);
+    fs::create_dir(&output).map_err(|error| format!("{}: {error}", output.display()))?;
+    let write = || -> Result<(), String> {
+        for item in &verified {
+            let relative = item
+                .original
+                .strip_prefix(&original)
+                .map_err(|error| error.to_string())?;
+            let destination = output.join(relative).with_extension("hs");
+            let parent = destination.parent().ok_or("missing staged source parent")?;
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)
+                .and_then(|mut file| file.write_all(item.text.as_bytes()))
+                .map_err(|error| format!("{}: {error}", destination.display()))?;
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = fs::remove_dir_all(&output);
+        return Err(error);
+    }
+    for item in verified {
+        println!("verified\t{}\t{}", item.module, item.expanded.display());
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "usage: run-upstream-tests.sh inventory SOURCE_ROOT | discover SOURCE_ROOT NEW_LOG_DIR | summarize FINALIZED_RESULTS | compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT | compare-suite REFERENCE MIMOID | compare-ocaml-expect SELECTION REFERENCE MIMOID | inspect-build LANGUAGE DEFINITION TARGET | inspect-cabal MANIFEST SUITE GHC_VERSION | plan LOCK TARGET | run-stage LOCK TARGET APPROVAL WORK EXE [ARG...] | run-pair LOCK TARGET SELECTION REF_APPROVAL MIMOID_APPROVAL RUN_DIR | compile-mcor LOCK TARGET APPROVAL WORK COMPILER ENTRY";
+    let usage = "usage: run-upstream-tests.sh inventory SOURCE_ROOT | discover SOURCE_ROOT NEW_LOG_DIR | verify-closures REFERENCE_MANIFEST MIMOID_MANIFEST NEW_OUTPUT_DIR | account-closures BUNDLE_ROOT | admit-splices MANIFEST SHA EXPECTED_PLAN ORIGINAL_ROOT EXPANDED_ROOT NEW_DIR | summarize FINALIZED_RESULTS | compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT | compare-suite REFERENCE MIMOID | compare-ocaml-expect SELECTION REFERENCE MIMOID | inspect-build LANGUAGE DEFINITION TARGET | inspect-cabal MANIFEST SUITE GHC_VERSION | plan LOCK TARGET | run-stage LOCK TARGET APPROVAL WORK EXE [ARG...] | run-child-stage LOCK TARGET PARENT_APPROVAL CHILD_APPROVAL WORK ID EXE [ARG...] | run-pair LOCK TARGET SELECTION REF_APPROVAL MIMOID_APPROVAL RUN_DIR | compile-mcor LOCK TARGET APPROVAL WORK COMPILER ENTRY";
     match args.as_slice() {
         [command, sources] if command == "inventory" => write_inventory(
             Path::new(env!("MIMOID_SOURCE_ROOT")),
@@ -286,6 +343,32 @@ fn run() -> Result<(), String> {
             Path::new(logs),
             &mut io::stdout().lock(),
         ),
+        [command, reference, candidate, output] if command == "verify-closures" => {
+            let (reference, candidate) =
+                closure::verify_pair(Path::new(reference), Path::new(candidate))?;
+            let output = Path::new(output);
+            fs::create_dir(output).map_err(|error| format!("{}: {error}", output.display()))?;
+            fs::write(output.join("reference.tsv"), reference)
+                .map_err(|error| error.to_string())?;
+            fs::write(output.join("mimoid.tsv"), candidate).map_err(|error| error.to_string())
+        }
+        [command, bundles] if command == "account-closures" => closure::account(
+            Path::new(env!("MIMOID_SOURCE_ROOT")),
+            Path::new(bundles),
+            &mut io::stdout().lock(),
+        ),
+        [command, manifest, sha, expected, original, expanded, output]
+            if command == "admit-splices" =>
+        {
+            admit_splices(
+                Path::new(manifest),
+                sha.to_str().ok_or("invalid manifest SHA-256")?,
+                Path::new(expected),
+                Path::new(original),
+                Path::new(expanded),
+                Path::new(output),
+            )
+        }
         [command, records] if command == "summarize" => {
             let rows = inventory::read(Path::new(env!("MIMOID_SOURCE_ROOT")))?;
             let records = fs::read_to_string(records).map_err(|error| error.to_string())?;
@@ -332,6 +415,37 @@ fn run() -> Result<(), String> {
                 Path::new(executable),
                 args,
             )
+        }
+        [
+            command,
+            lock,
+            target,
+            parent,
+            child,
+            work,
+            id,
+            executable,
+            args @ ..,
+        ] if command == "run-child-stage" => {
+            let plan = graph::load(Path::new(lock), target.to_str().ok_or("invalid target")?)?;
+            let executable = PathBuf::from(executable);
+            let invocation = isolation::ChildInvocation {
+                id: id.to_str().ok_or("invalid child invocation ID")?.into(),
+                argv0: executable.clone().into_os_string(),
+                executable,
+                args: args.to_vec(),
+                cwd: PathBuf::from(work),
+                env: Vec::new(),
+                launch: isolation::Launch::BrokerExec,
+            };
+            write_stage_output(isolation::run_child_approved(
+                Path::new(parent),
+                Path::new(child),
+                Path::new(work),
+                &locked_inputs(plan),
+                Duration::from_secs(120),
+                &invocation,
+            )?)
         }
         [command, lock, target, approval, work, compiler, entry] if command == "compile-mcor" => {
             compile_mcor(

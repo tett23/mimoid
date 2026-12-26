@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -29,6 +30,18 @@ static int helper(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "approved-argv")) {
+        FILE *marker = fopen("entry.started", "w");
+        if (!marker || fclose(marker))
+            return 8;
+        const char *fixture = getenv("MIMOID_FIXTURE");
+        if (argc != 4 || strcmp(argv[2], "") || strcmp(argv[3], "selected") ||
+            !fixture || strcmp(fixture, "approved"))
+            return 9;
+        if (fork() >= 0 || errno != EPERM)
+            return 10;
+        return puts("exact child argv") == EOF;
+    }
     if (argc >= 3 && !strcmp(argv[1], "helper"))
         return helper(argc - 2, argv + 2);
     if (argc < 2 || strcmp(argv[1], "leaf"))
