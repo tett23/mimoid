@@ -228,10 +228,14 @@ fn variables(n: &CstNode) -> Vec<String> {
     out
 }
 
-/// Bind the variables of the pattern `n`, which has the quantity 0.
+/// Bind the names introduced by the quantity-zero let binding.
 pub(super) fn bind_zero(n: &CstNode, env: &mut BTreeMap<String, Binding>) {
-    for v in variables(n) {
-        env.insert(v, Binding::Erased(Erased::ZERO));
+    if let Some((name, _)) = super::extract_let_fn_head(n) {
+        env.insert(name, Binding::Erased(Erased::ZERO));
+    } else {
+        for v in variables(n) {
+            env.insert(v, Binding::Erased(Erased::ZERO));
+        }
     }
 }
 
