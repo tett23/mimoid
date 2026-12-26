@@ -1,4 +1,6 @@
+mod adapters;
 mod cabal;
+mod discovery;
 mod evidence;
 mod graph;
 mod inventory;
@@ -271,11 +273,17 @@ fn compare_suite_files(reference: &Path, candidate: &Path) -> Result<(), String>
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "usage: run-upstream-tests.sh inventory SOURCE_ROOT | summarize FINALIZED_RESULTS | compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT | compare-suite REFERENCE MIMOID | compare-ocaml-expect SELECTION REFERENCE MIMOID | inspect-cabal MANIFEST SUITE GHC_VERSION | plan LOCK TARGET | run-stage LOCK TARGET APPROVAL WORK EXE [ARG...] | run-pair LOCK TARGET SELECTION REF_APPROVAL MIMOID_APPROVAL RUN_DIR | compile-mcor LOCK TARGET APPROVAL WORK COMPILER ENTRY";
+    let usage = "usage: run-upstream-tests.sh inventory SOURCE_ROOT | discover SOURCE_ROOT NEW_LOG_DIR | summarize FINALIZED_RESULTS | compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT | compare-suite REFERENCE MIMOID | compare-ocaml-expect SELECTION REFERENCE MIMOID | inspect-build LANGUAGE DEFINITION TARGET | inspect-cabal MANIFEST SUITE GHC_VERSION | plan LOCK TARGET | run-stage LOCK TARGET APPROVAL WORK EXE [ARG...] | run-pair LOCK TARGET SELECTION REF_APPROVAL MIMOID_APPROVAL RUN_DIR | compile-mcor LOCK TARGET APPROVAL WORK COMPILER ENTRY";
     match args.as_slice() {
         [command, sources] if command == "inventory" => write_inventory(
             Path::new(env!("MIMOID_SOURCE_ROOT")),
             Path::new(sources),
+            &mut io::stdout().lock(),
+        ),
+        [command, sources, logs] if command == "discover" => discovery::discover(
+            Path::new(env!("MIMOID_SOURCE_ROOT")),
+            Path::new(sources),
+            Path::new(logs),
             &mut io::stdout().lock(),
         ),
         [command, records] if command == "summarize" => {
@@ -351,6 +359,17 @@ fn run() -> Result<(), String> {
             Path::new(candidate),
             Path::new(output),
         ),
+        [command, language, definition, target] if command == "inspect-build" => {
+            let rows = adapters::inspect(
+                language.to_str().ok_or("invalid adapter language")?,
+                Path::new(definition),
+                target.to_str().ok_or("invalid build target")?,
+            )?;
+            for (key, value) in rows {
+                println!("{key}\t{value}");
+            }
+            Ok(())
+        }
         _ => Err(usage.into()),
     }
 }

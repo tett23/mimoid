@@ -3331,7 +3331,9 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 
 `plan LOCK TARGET` は準備済みのバージョン 1 の依存ロックを検査し、依存順のノード、ソース、フィクスチャ、インクルードパスとリンク入力を表示する。ロックはタブ区切りで、`version`、`root`、`node`、`input`、`edge`、`flag` レコードを使う。`inspect-cabal MANIFEST SUITE GHC_VERSION` は Haskell2010 の Cabal ファイルから明示した `exitcode-stdio-1.0` スイートのソースと依存宣言を静的に抽出する。外部依存の固定とロック生成はこのコマンドの対象外である。[ADR 0358](adr/0358-build-upstream-test-dependency-graphs.md)。
 
-`run-stage LOCK TARGET APPROVAL WORK EXE [ARG...]` はロックを検査した後に、別途承認したコマンド一つを隔離バックエンドに渡す。現在は空の環境変数集合を要求する。未対応の環境や隔離エラーでは実行が失敗する。`compile-mcor` はソースのみの依存ロックから Mimoid の引数を組み立て、エントリと依存ソースを隔離内のコンパイラに渡す。入力と出力はログに残して比較できる。選定された上流スイートの全件実行は準備済みの依存ロックとランナーを揃えてから行う。
+`inspect-build LANGUAGE DEFINITION TARGET` は sbt の JVM テスト構成、Dune の単一 `test`、MSBuild の明示的な `Compile`、Koka のエントリから見えるローカル import、Idris 2 の ipkg の静的な範囲を読める。出力には依存や生成の宣言を含み、解決済みロックは別途準備する。`discover SOURCE_ROOT NEW_LOG_DIR` は固定キャッシュ印を照合し、120 本の候補定義に静的検査を適用する。各リポジトリの診断と集計を出力し、テスト実行段階は未実行として記録する。
+
+`run-stage LOCK TARGET APPROVAL WORK EXE [ARG...]` はロックを検査した後に、別途承認したコマンド一つを隔離バックエンドに渡す。現在は空の環境変数集合を要求する。macOS で承認マニフェストに子実行形式を列挙すると、固定した子・孫の fork と exec が可能になる。隔離内ではセッションとグループを変更する操作、`posix_spawn`、未承認の exec を拒否する。時間切れや親の終了時はプロセスグループを停止する。未対応の環境や隔離エラーでは実行が失敗する。`compile-mcor` はソースのみの依存ロックから Mimoid の引数を組み立て、エントリと依存ソースを隔離内のコンパイラに渡す。入力と出力はログに残して比較できる。選定された上流スイートの全件実行は準備済みの依存ロックとランナーを揃えてから行う。
 
 `run-pair` は固定ロックと別々の承認、既存の専用作業ディレクトリを使って両実行形式を順に起動し、標準出力・標準エラー・終了値を記録して、両方が終了コード 0 の場合に ID を照合する。`compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT` は、選択ファイルの各行を独立に確定したテスト ID として読む。双方の記録に同じ ID と `pass`、同じ出力が必要である。個別 ID を取得できないスイートは `compare-suite REFERENCE MIMOID` で、スイート入口、選択条件、実行件数、通過件数、終了値、出力を照合する。確定済みの結果は `summarize` で固定リビジョンに照合し、上流スイートと smoke test の通過件数を別々に集計する。OCaml の期待出力を照合する `compare-ocaml-expect` は、独立に確定した試験とチェックポイントが両ランナーの記録にあることを検査する。[ADR 0367](adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md)。
 
