@@ -1,6 +1,6 @@
 # ADR 0367: 固定した OCaml PPX でインライン試験を展開する
 
-Status: accepted-pending
+Status: accepted-pending {"depends":["docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
 
 ## 文脈
 

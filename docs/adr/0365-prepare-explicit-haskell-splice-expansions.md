@@ -1,6 +1,6 @@
 # ADR 0365: 明示した Template Haskell の splice を別工程で展開する
 
-Status: accepted-pending
+Status: accepted-pending {"depends":["docs/adr/0358-build-upstream-test-dependency-graphs.md","docs/adr/0370-enforce-child-invocation-approvals.md"]}
 
 ## 文脈
 
