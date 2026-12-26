@@ -542,6 +542,11 @@ pub(crate) fn library_modules(tag: u32) -> impl Iterator<Item = usize> {
     library().modules.get(&tag).into_iter().flatten().copied()
 }
 
+/// Whether the field `field` of the record `ctor` is `mutable` in some type of the library.
+pub(crate) fn is_library_cell(ctor: &str, field: &str) -> bool {
+    library().cells.contains(&cell_key(ctor, field))
+}
+
 /// What the names of all inputs say together.
 #[derive(Default)]
 pub(super) struct Program {

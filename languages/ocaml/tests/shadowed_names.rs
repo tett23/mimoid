@@ -241,3 +241,40 @@ fn a_module_is_visible_after_its_definition() {
         "8162193",
     );
 }
+
+/// A module defines again what an included functor brings, as `Hashtbl.Make` does.
+#[test]
+fn a_name_defined_after_an_included_functor_replaces_it() {
+    assert_prints(
+        &[(
+            "main.ml",
+            "module F (X : sig val n : int end) = struct let a = X.n let b () = a + 1 let c = b () * 2 end\n\
+             module G (X : sig val n : int end) = struct include F (X) let a = 100 let d = b () + a end\n\
+             module M = struct\n\
+             \x20 include G (struct let n = 5 end)\n\
+             \x20 let before = b ()\n\
+             \x20 let b () = 7\n\
+             \x20 let z = b () + a + c\n\
+             end\n\
+             include F (struct let n = 50 end)\n\
+             let v = a\n\
+             let a = 1\n\
+             let () = Printf.printf \"%d %d %d %d %d %d %d %d\\n\" M.a (M.b ()) M.before M.z M.d M.c v a\n",
+        )],
+        "100 7 6 119 106 12 50 1\n",
+    );
+}
+
+/// Other modules would find the first definition, so this stops with an error.
+#[test]
+fn a_name_defined_before_an_included_functor_that_defines_it_is_an_error() {
+    let src = "module F (X : sig val n : int end) = struct let a = X.n end\n\
+         module M = struct let a = 1 include F (struct let n = 2 end) end\n\
+         let () = print_int M.a\n";
+    let err = compile_program(&FRONTEND, &[(std::path::Path::new("main.ml"), src)])
+        .expect_err("must fail");
+    assert!(
+        err.contains("2:29: unsupported include: the functor defines `a` again"),
+        "{err}"
+    );
+}

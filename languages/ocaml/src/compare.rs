@@ -1,7 +1,7 @@
 //! Comparison by structure (ADR 0286): the functions that a program that compares values gets,
 //! and the expressions that call them.
 
-use crate::externs;
+use crate::{externs, hash};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, PrimOp};
 use mimoid::mssa::{
     TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
@@ -47,7 +47,7 @@ const TAG_CLOSURE: u32 = 0x434C_4F53;
 /// What a value is, by the tag of its header. An immediate is an `Int`, and a tag that is not
 /// in [`KINDS`] is a `Constructor`.
 #[derive(Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     Constructor,
     Int,
     Float,
@@ -57,7 +57,7 @@ enum Kind {
     Functional,
 }
 
-const KINDS: [(&str, u32, Kind); 8] = [
+pub(crate) const KINDS: [(&str, u32, Kind); 8] = [
     ("_Kind_BoxedInt", TAG_BOXED_I64, Kind::Int),
     ("_Kind_Float", TAG_BOXED_F64, Kind::Float),
     ("_Kind_String", TAG_STRING, Kind::Text),
@@ -187,7 +187,7 @@ fn small(x: &str) -> FrontendExpr {
     p1(PrimOp::ExactIsSmall, var(x))
 }
 
-fn alt(tag: u32, name: &str, bindings: Vec<String>, body: FrontendExpr) -> FrontendAlt {
+pub(crate) fn alt(tag: u32, name: &str, bindings: Vec<String>, body: FrontendExpr) -> FrontendAlt {
     FrontendAlt {
         tag,
         ctor_name: name.to_owned(),
@@ -206,10 +206,10 @@ fn sign(a: &str, b: &str, lt: PrimOp, gt: PrimOp, equal: FrontendExpr) -> Fronte
 }
 
 /// A constructor that the program builds or names in a pattern.
-struct UsedCtor {
-    name: String,
-    tag: u32,
-    arity: usize,
+pub(crate) struct UsedCtor {
+    pub(crate) name: String,
+    pub(crate) tag: u32,
+    pub(crate) arity: usize,
     rank: i64,
     /// The order of the fields of a record.
     fields: Fields,
@@ -255,12 +255,16 @@ impl Orders {
         let mut out = Self::default();
         for line in types {
             let mut parts = line.split(' ');
-            if parts.next() == Some(RECORD) {
+            let kind = parts.next();
+            if kind == Some(RECORD) {
                 let tag = parts.next().and_then(|t| t.parse().ok());
                 let fields = parts.map(str::to_owned).collect();
                 if let Some(tag) = tag {
                     out.records.entry(tag).or_default().push(fields);
                 }
+                continue;
+            }
+            if kind != Some(VARIANT) {
                 continue;
             }
             let mut ctors = Vec::new();
@@ -380,8 +384,8 @@ fn add_library_types(
     Ok(())
 }
 
-/// Take the functions [`CTOR_ORDER`] out of `mods`, and add the comparison functions that the
-/// program calls.
+/// Take the functions [`CTOR_ORDER`] out of `mods`, and add the functions that the program calls
+/// to compare, hash and measure values.
 pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), String> {
     let mut types = BTreeSet::new();
     for m in mods.iter_mut() {
@@ -394,14 +398,18 @@ pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), St
         m.funcs.retain(|f| !hidden(&f.name));
     }
     let (mut order, mut identity) = (false, false);
+    let mut hashes = BTreeSet::new();
     let mut used = BTreeMap::new();
     for f in mods.iter().flat_map(|m| &m.funcs) {
         crate::lower::for_each_ref(&f.body, &mut |name| {
             order |= [COMPARE, ORDER, ORDERED].contains(&name.as_str());
             identity |= name == SAME;
+            if hash::is_function(name) {
+                hashes.insert(name.clone());
+            }
         });
     }
-    if !order && !identity {
+    if !order && !identity && hashes.is_empty() {
         return Ok(());
     }
     for f in mods.iter().flat_map(|m| &m.funcs) {
@@ -453,8 +461,13 @@ pub(crate) fn add_functions(mods: &mut Vec<FrontendCoreModule>) -> Result<(), St
         special,
         names: orders.names,
     };
-    let module = comparison_module(&ctors, &pairs, order, identity);
-    mods.push(module);
+    if order || identity {
+        mods.push(comparison_module(&ctors, &pairs, order, identity));
+    }
+    if !hashes.is_empty() {
+        let is_cell = crate::lower::is_library_cell;
+        mods.push(hash::module(&hashes, &ctors, &types, &is_cell));
+    }
     Ok(())
 }
 

@@ -3,7 +3,7 @@
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_lang_common::cli::compile_program;
-use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::harness::{assert_e2e_wasm_and_native, assert_e2e_wasm_and_native_traps};
 use mimoid_ocaml::lower::{FRONTEND, dump_cst};
 use std::path::Path;
 
@@ -250,4 +250,50 @@ let () =\n\
          2146435071,4294967295 1048576,0 1018167296,0 \
          2147483648,0 1073217536,0 0,1 ",
     );
+}
+
+/// The output of OCaml 5.5.2 for the same program.
+#[test]
+fn adr0064_i2_hashes_match_ocaml() {
+    assert_main_prints(
+        include_str!("adr0064_hash.ml"),
+        include_str!("adr0064_hash.txt"),
+    );
+}
+
+/// The output of OCaml 5.5.2, with the order of the tables, for the same program.
+#[test]
+fn adr0064_i2_hash_tables_match_ocaml() {
+    assert_main_prints(
+        include_str!("adr0064_hashtbl.ml"),
+        include_str!("adr0064_hashtbl.txt"),
+    );
+}
+
+/// What the types do not tell stops the program instead of giving another hash.
+#[test]
+fn adr0064_i2_a_hash_that_is_not_known_stops() {
+    for (src, message) in [
+        ("Hashtbl.hash (fun x -> x + 1)", "the hash of a function"),
+        (
+            "exception E of int let _ = Hashtbl.hash (E 1)",
+            "the hash of the constructor `E_1`",
+        ),
+        (
+            "type t1 = X | Y type t2 = Y | X let _ = Hashtbl.hash X",
+            "the hash of the constructor `X_0` that several types declare",
+        ),
+        (
+            "type f = float type r = { a : f; b : f } let _ = Hashtbl.hash { a = 1.; b = 2. }",
+            "the hash of a record of floats whose type has no `float`",
+        ),
+    ] {
+        let src = if src.contains("let _") {
+            src.to_owned()
+        } else {
+            format!("let _ = {src}")
+        };
+        let mods = compile_all(&[("main.ml", &src)]).expect("compile");
+        assert_e2e_wasm_and_native_traps(&mods, message);
+    }
 }

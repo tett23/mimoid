@@ -2201,6 +2201,17 @@ OCaml の `mutable` のフィールドの欄は参照のセルを持ち、`e1.f 
 比較の関数は、リンクするプログラムが作るか、パターンに書く構築子だけを扱い、比較を使わないプログラムには入らない。
 `--export` で公開した関数に C から小数を渡すときは、ヘッダーに小数の札を持つ値にする。印の無いビットの並びは、整数と見分けられない。
 
+`Hashtbl.hash` とその仲間、`String.hash` などは、OCaml 5.5.2 の `runtime/hash.c` と同じ数を返し、`Hashtbl` の表を順に読む結果も同じになる（[ADR 0064](adr/0064-ocaml-standard-library-from-source-and-local-opens.md)）。
+構築子とレコードは、型の宣言から、OCaml が持つブロックの札と欄の順を求めて読む。
+次の値は、OCaml と同じ数を求められないので、`` the hash of … `` と書いて、捕まえられない失敗で止まる。
+
+- 関数、求めていない遅延の値、例外
+- 位置や引数の持ちかたが違う二つの型にある構築子と、宣言の違う二つの型があるレコード
+- 全てのフィールドが小数で、型の宣言に `float` でも型変数でもない名前があるレコード
+
+`Hashtbl.hash` に渡した `int32`、`int64`、`nativeint` は、`int` と見分けられず、OCaml と違う数になる。`Int32.hash`、`Int64.hash`、`Nativeint.hash` は同じ数を返す。
+`Obj.size` は、ブロックの欄の数を返し、整数と引数の無い構築子では、`` the size of … `` と書いて止まる。
+
 `lazy e` は、`e` を初めて使うときに一度だけ求める値を作る（[ADR 0298](adr/0298-delay-lazy-values-in-the-strict-frontends.md)）。
 `e` が定数、変数、関数なら、`Lazy.from_val e` と同じく、すぐに求めた値になる。
 使うのは `Lazy.force`、`Lazy.force_val`、パターン `lazy p` で、入れ子の遅延の値は一段ずつ求める。
@@ -2341,6 +2352,7 @@ OCaml の文字と文字列のリテラルの逃がしは、次のとおりに�
 
 OCaml のモジュール参照と `include` は、`module A = B` の多段連鎖と入れ子内の別名および `include (M : S)` のシグネチャ制約を剥がして元の定義モジュールまで辿る（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
 ファンクタ定義 `module F (X : S) = ...`（多引数を含む）と適用 `module M = F(X)`、`include F(X)`、`F(struct ... end).v` は型制約を消去してコンパイル時に具象展開し、インラインレコード構築子 `C of { ... }` もレコードとして下ろす。
+`include F(X)` の後で同じ名前を定義し直すと、`include` した本体の中と、定義し直す所までは `F` の値を、その後は新しい値を使う。前にある名前を `F` が定義し直すときは、`unsupported include` の誤りにする。
 C スタブを前提とするパッケージおよび `cppo` 未前処理ファイル（`IF_AT_LEAST`）は言語機能の欠落とは区別し、C スタブの `external` は引き続き `PrimitiveDecl` の未対応宣言として報告する。
 
 OCaml の `Format` モジュールは主要出力関数（`pp_print_string`、`pp_print_int`、`pp_print_float`、`pp_print_char`、`pp_print_bool`、`pp_print_newline`、`pp_print_space`、`pp_force_newline`、`pp_print_list`）、整形器（`std_formatter`、`err_formatter`、`str_formatter`、`flush_str_formatter`）、および静的書式文字列を受け取る `fprintf`、`printf`、`eprintf`、`sprintf`、`asprintf`、`ksprintf`、`kasprintf` を提供する（[ADR 0089](adr/0089-ocaml-format-stdlib-and-optcomp-boundary.md)）。`pp_print_float` は、OCaml と同じく `string_of_float` の文字列を書く。動的書式文字列や `make_formatter` 等の未対応機能は呼び出し時にエラーとする。また `ppx_optcomp` の `[@@if ...]` 属性を OCaml `5.5.2`（`(5, 5, 2)`）の `ocaml_version` に対して静的に評価し、偽の項目をインタフェース収集と下ろしから除外し、未知の条件式はエラーとして報告する。

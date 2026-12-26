@@ -3,7 +3,7 @@
 mod ctors;
 mod labelled;
 
-pub(crate) use ctors::{again, library_modules, record, variant};
+pub(crate) use ctors::{again, is_library_cell, library_modules, record, variant};
 #[cfg(test)]
 pub(crate) use labelled::signature_labels;
 
@@ -13,6 +13,7 @@ use crate::exit;
 use crate::externs;
 use crate::files;
 use crate::gate::{self, FormErrors};
+use crate::hash;
 use crate::labels::{self, Vars};
 use crate::numbers;
 use crate::printf::{self, Conversion, ConversionKind, FormatPart, Padding, Precision, Side, Sign};
@@ -509,6 +510,7 @@ fn lib_contexts(
             frames: with_new_frame(&outer),
             module_path: inner.clone(),
             module_fns: BTreeMap::new(),
+            around_include: BTreeMap::new(),
             shadow: BTreeMap::new(),
             funcs: Vec::new(),
             eta_cache: BTreeMap::new(),
@@ -677,6 +679,14 @@ struct FunctorDef {
     of_library: bool,
     /// The functor of `MoreLabels` that stands for this one, whose signature has labels.
     signature: Option<ModulePath>,
+}
+
+/// The last definition of a name at the top level of a module.
+#[derive(Clone, Copy)]
+struct TopName {
+    arity: usize,
+    /// Where the name starts.
+    at: usize,
 }
 
 impl FunctorDef {
@@ -876,7 +886,7 @@ fn collect_module(
     let mut fn_exports: Vec<ExportedName> = ctx
         .module_fns
         .iter()
-        .map(|(name, &arity)| ExportedName {
+        .map(|(name, &TopName { arity, .. })| ExportedName {
             name: name.clone(),
             symbol: ctx.top_sym(name),
             kind: if arity == 0 {
@@ -1932,8 +1942,11 @@ struct LowerCtx {
     fn_ret_float: BTreeMap<String, bool>,
     module_path: ModulePath,
     input_index: usize,
-    /// Top-level functions and values of this module: source name -> arity.
-    module_fns: BTreeMap<String, usize>,
+    /// Top-level functions and values of this module, by the source name.
+    module_fns: BTreeMap<String, TopName>,
+    /// In the body of an included functor, the names of the modules that include it, and whether
+    /// they are defined after the include.
+    around_include: BTreeMap<String, bool>,
     eta_cache: BTreeMap<String, String>,
     /// The functions evaluated at most once (ADR 0285).
     cafs: Vec<String>,
@@ -2107,6 +2120,7 @@ impl LowerCtx {
             module_path,
             input_index,
             module_fns: BTreeMap::new(),
+            around_include: BTreeMap::new(),
             eta_cache: BTreeMap::new(),
             cafs: Vec::new(),
             init: Vec::new(),
@@ -2212,6 +2226,11 @@ impl LowerCtx {
     /// A name defined by several top-level `let`s gets one symbol per definition: the last
     /// one the symbol of the name, the others a symbol of their own (ADR 0064).
     fn register_items(&mut self, items: &[&CstNode]) {
+        self.register_items_hiding(items, &BTreeMap::new());
+    }
+
+    /// The same, where each definition of a name in `hide` gets a symbol made with its text.
+    fn register_items_hiding(&mut self, items: &[&CstNode], hide: &BTreeMap<String, String>) {
         let mut defs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut pending_externs: Vec<(String, usize, ExternInfo)> = Vec::new();
         for si in items {
@@ -2221,7 +2240,8 @@ impl LowerCtx {
                     && let Some((name, info)) = primitive_decl(pd)
                 {
                     let at = name_offset(pd);
-                    self.module_fns.insert(name.clone(), info.arity);
+                    let arity = info.arity;
+                    self.module_fns.insert(name.clone(), TopName { arity, at });
                     defs.entry(name.clone()).or_default().push(at);
                     pending_externs.push((name, at, info));
                 }
@@ -2243,13 +2263,14 @@ impl LowerCtx {
                     }
                 }
                 for (name, at, arity) in let_names(lbn) {
-                    self.module_fns.insert(name.clone(), arity);
+                    self.module_fns.insert(name.clone(), TopName { arity, at });
                     defs.entry(name).or_default().push(at);
                 }
             }
         }
         for (name, ds) in defs {
-            if ds.len() < 2 {
+            let hidden = hide.get(&name);
+            if ds.len() < 2 && hidden.is_none() {
                 continue;
             }
             let last = ds.len() - 1;
@@ -2257,7 +2278,9 @@ impl LowerCtx {
                 .into_iter()
                 .enumerate()
                 .map(|(k, at)| {
-                    let sym = if k == last {
+                    let sym = if let Some(id) = hidden {
+                        self.top_sym(&format!("{name}__included{id}_{k}"))
+                    } else if k == last {
                         self.top_sym(&name)
                     } else {
                         self.top_sym(&format!("{name}__shadowed{k}"))
@@ -2515,6 +2538,7 @@ impl LowerCtx {
         let saved_frames = std::mem::replace(&mut self.frames, frames);
         let saved_path = std::mem::replace(&mut self.module_path, inner);
         let saved_fns = std::mem::take(&mut self.module_fns);
+        let saved_around = std::mem::take(&mut self.around_include);
         let saved_shadow = std::mem::take(&mut self.shadow);
         let saved_opens = self.opens.len();
         let saved_aliases = self.aliases.clone();
@@ -2524,6 +2548,7 @@ impl LowerCtx {
         self.frames = saved_frames;
         self.module_path = saved_path;
         self.module_fns = saved_fns;
+        self.around_include = saved_around;
         self.shadow = saved_shadow;
         self.opens.truncate(saved_opens);
         self.aliases = saved_aliases;
@@ -2543,7 +2568,7 @@ impl LowerCtx {
         let mut names: Vec<ExportedName> = self
             .module_fns
             .iter()
-            .map(|(name, &arity)| ExportedName {
+            .map(|(name, &TopName { arity, .. })| ExportedName {
                 name: name.clone(),
                 symbol: self.top_sym(name),
                 kind: if arity == 0 {
@@ -2683,6 +2708,7 @@ impl LowerCtx {
         let saved_exceptions = std::mem::take(&mut self.local_exceptions);
         let saved_path = std::mem::replace(&mut self.module_path, target.clone());
         let saved_fns = std::mem::take(&mut self.module_fns);
+        let saved_around = std::mem::take(&mut self.around_include);
         let saved_shadow = std::mem::take(&mut self.shadow);
         let saved_opens = self.opens.len();
         let saved_aliases = std::mem::replace(&mut self.aliases, body_aliases);
@@ -2711,6 +2737,7 @@ impl LowerCtx {
         self.frames = saved_frames;
         self.module_path = saved_path;
         self.module_fns = saved_fns;
+        self.around_include = saved_around;
         self.shadow = saved_shadow;
         self.opens.truncate(saved_opens);
         self.aliases = saved_aliases;
@@ -2776,6 +2803,33 @@ impl LowerCtx {
         def.of_library && stdlib::find(&top).is_some()
     }
 
+    /// The names of `items`, which the include `node` brings, that are defined again after it,
+    /// with a text for the symbols of the included ones.
+    fn redefined_after_include(
+        &mut self,
+        node: &CstNode,
+        items: &[&CstNode],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut hide = BTreeMap::new();
+        for name in defined_names(items) {
+            match self.around_include.get(&name) {
+                None => {}
+                Some(true) => {
+                    hide.insert(name, self.fresh.fresh(""));
+                }
+                // Other modules would find the definition before the include.
+                Some(false) => {
+                    let at = node.span.start;
+                    return Err(format!(
+                        "{}:{}: unsupported include: the functor defines `{name}` again",
+                        at.line, at.column
+                    ));
+                }
+            }
+        }
+        Ok(hide)
+    }
+
     fn lower_functor_include(
         &mut self,
         node: &CstNode,
@@ -2797,10 +2851,23 @@ impl LowerCtx {
         }
         self.aliases.extend(arg_aliases);
         let items = try_flat_items(body)?;
-        self.register_items(&items);
+        let start = node.span.start.offset;
+        let own = std::mem::take(&mut self.module_fns);
+        let saved_around = self.around_include.clone();
+        self.around_include
+            .extend(own.iter().map(|(name, d)| (name.clone(), d.at > start)));
+        let hide = self.redefined_after_include(node, &items)?;
+        let saved_shadow = std::mem::take(&mut self.shadow);
+        self.register_items_hiding(&items, &hide);
         let saved_frames = std::mem::replace(&mut self.frames, with_new_frame(&def.scope));
         let res = self.lower_structure(body);
         let included = std::mem::replace(&mut self.frames, saved_frames);
+        self.shadow = saved_shadow;
+        self.around_include = saved_around;
+        for d in self.module_fns.values_mut() {
+            d.at = start;
+        }
+        self.module_fns.extend(own);
         for (name, defs) in included.last().map(|f| &f.defs).into_iter().flatten() {
             if let Some((_, sym, arity)) = defs.last() {
                 self.push_def(name, sym.clone(), *arity);
@@ -2942,7 +3009,10 @@ impl LowerCtx {
         };
         let sym = self.def_sym(&name, name_offset(pd));
         self.fn_ret_float.insert(sym.clone(), info.ret_float);
-        let f = match externs::lookup(&info.prim) {
+        let library = self.module_path.0.last();
+        let library = library.filter(|_| stdlib::is_library_index(self.input_index));
+        let library = library.map_or("", String::as_str);
+        let f = match externs::lookup_in(library, &info.prim) {
             Some(build) => extern_fn(&mut self.fresh, &sym, &info, build),
             None => stub_extern_func(
                 &mut self.fresh,
@@ -3039,7 +3109,7 @@ impl LowerCtx {
         if let Some(tk) = td.child_rule("TypeKind")
             && let Some(netk) = tk.child_rule("NonEmptyTypeKind")
         {
-            self.register_non_empty_type_kind(&tname, netk, at);
+            self.register_non_empty_type_kind(&tname, netk, at, is_unboxed(td));
         }
         for atd in td.child_rules("AndTypeDecl") {
             let nm = atd
@@ -3049,12 +3119,19 @@ impl LowerCtx {
             if let Some(tk) = atd.child_rule("TypeKind")
                 && let Some(netk) = tk.child_rule("NonEmptyTypeKind")
             {
-                self.register_non_empty_type_kind(&nm, netk, at);
+                self.register_non_empty_type_kind(&nm, netk, at, is_unboxed(atd));
             }
         }
     }
 
-    fn register_record_fields(&mut self, decl: String, lds: &CstNode, at: usize) {
+    /// `floats` says how a value holds fields that are all floats, for [`hash::HELD_RECORD`].
+    fn register_record_fields(
+        &mut self,
+        decl: String,
+        lds: &CstNode,
+        at: usize,
+        floats: &str,
+    ) -> Option<u32> {
         let mut written = Vec::new();
         for ld in lds.child_rules("LabelDecl") {
             if let Some(lid) = ld.child_rule("Lid") {
@@ -3064,16 +3141,29 @@ impl LowerCtx {
         }
         if matches!(written.as_slice(), [(name, _)] if name == "contents") {
             // It may be a `ref`, whose value is a cell.
-            return;
+            return None;
         }
         let order: Vec<&str> = written.iter().map(|(name, _)| name.as_str()).collect();
         let order = order.join(" ");
+        let held: Vec<String> = written
+            .iter()
+            .map(|(name, is_cell)| {
+                let mark = if *is_cell {
+                    hash::CELL.to_string()
+                } else {
+                    String::new()
+                };
+                format!("{name}{mark}")
+            })
+            .collect();
         written.sort();
         let (fields, mutable): (Vec<String>, Vec<bool>) = written.into_iter().unzip();
         let (ctor, tag) = self.register_record(&fields);
         self.ctor_order
             .borrow_mut()
             .push(format!("{} {tag} {order}", compare::RECORD));
+        let held = format!("{} {tag} {floats} {}", hash::HELD_RECORD, held.join(" "));
+        self.ctor_order.borrow_mut().push(held);
         let record = RecordDef {
             decl,
             ctor,
@@ -3084,6 +3174,7 @@ impl LowerCtx {
             home: self.module_path.clone(),
         };
         self.records.push(self.with_cells(record));
+        Some(tag)
     }
 
     /// `record` with the fields that hold a cell in some type of the program.
@@ -3094,11 +3185,27 @@ impl LowerCtx {
         record
     }
 
-    fn register_non_empty_type_kind(&mut self, tname: &str, netk: &CstNode, at: usize) {
+    fn register_non_empty_type_kind(
+        &mut self,
+        tname: &str,
+        netk: &CstNode,
+        at: usize,
+        is_unboxed: bool,
+    ) {
         if let Some(cds) = netk.child_rule("ConstructorDecls") {
             let mut order = Vec::new();
+            // The constructors without arguments, and those with, have places of their own.
+            let mut places = [0, 0];
             for cd in cds.child_rules("ConstructorDecl") {
-                order.extend(self.register_constructor_decl(cd));
+                let Some((name, tag, held)) = self.register_constructor_decl(cd, is_unboxed) else {
+                    continue;
+                };
+                order.push(format!("{tag}:{name}"));
+                let arity = constructor_decl_arity(cd);
+                let place = &mut places[usize::from(arity > 0)];
+                let line = format!("{} {tag} {place} {arity} {held}", hash::HELD_CTOR);
+                self.ctor_order.borrow_mut().push(line);
+                *place += 1;
             }
             if !order.is_empty() {
                 let types = format!("{} {}", compare::VARIANT, order.join(" "));
@@ -3116,7 +3223,12 @@ impl LowerCtx {
                 Some(decl) => decl,
                 None => self.top_sym(&format!("{RECORD_CTOR}{tname}")),
             };
-            self.register_record_fields(decl, lds, at);
+            let floats = if is_unboxed {
+                hash::NO_BLOCK
+            } else {
+                holds_floats(lds)
+            };
+            self.register_record_fields(decl, lds, at, floats);
         }
     }
 
@@ -3316,23 +3428,33 @@ impl LowerCtx {
     }
 
     /// Register a constructor of a type, and return its tag and its name.
-    fn register_constructor_decl(&mut self, cd: &CstNode) -> Option<String> {
+    /// The name and the tag, and where the arguments are, for [`hash::HELD_CTOR`].
+    fn register_constructor_decl(
+        &mut self,
+        cd: &CstNode,
+        is_unboxed: bool,
+    ) -> Option<(String, u32, String)> {
         let name = ctors::constructor_name(cd)?;
-        self.register_inline_record(&name, cd);
-        let (_, tag, _) = self.register_variant(&name, constructor_decl_arity(cd));
-        Some(format!("{tag}:{name}"))
+        let record = self.register_inline_record(&name, cd);
+        let arity = constructor_decl_arity(cd);
+        let (_, tag, held) = self.register_variant(&name, arity);
+        let parts = match record {
+            _ if is_unboxed => hash::PARTS_NONE.to_owned(),
+            Some(record) => format!("{} {record}", hash::PARTS_RECORD),
+            None if held < arity => hash::PARTS_TUPLE.to_owned(),
+            None => hash::PARTS_EACH.to_owned(),
+        };
+        Some((name, tag, parts))
     }
 
-    /// Register the record of a constructor `A of { .. }`.
-    fn register_inline_record(&mut self, name: &str, decl: &CstNode) {
-        if let Some(lds) = decl
+    /// Register the record of a constructor `A of { .. }`, and return its tag.
+    fn register_inline_record(&mut self, name: &str, decl: &CstNode) -> Option<u32> {
+        let lds = decl
             .child_rule("GeneralizedArgs")
             .and_then(|ga| ga.child_rule("ConstructorArguments"))
-            .and_then(|ca| ca.child_rule("LabelDecls"))
-        {
-            let symbol = self.top_sym(&format!("{RECORD_CTOR}{name}"));
-            self.register_record_fields(symbol, lds, decl.span.start.offset);
-        }
+            .and_then(|ca| ca.child_rule("LabelDecls"))?;
+        let symbol = self.top_sym(&format!("{RECORD_CTOR}{name}"));
+        self.register_record_fields(symbol, lds, decl.span.start.offset, hash::NOT_FLAT)
     }
 
     /// `open M` (top level or `let open M in`): push the module, skip a standard-library
@@ -7231,6 +7353,22 @@ fn is_constant(e: &FrontendExpr) -> bool {
 
 /// The names that the bindings of a top-level `let` define, in source order: each with the start
 /// of the name and the arity.
+/// The names that the `let`s and the `external`s of `items` define.
+fn defined_names(items: &[&CstNode]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for si in items {
+        if let Some(lsi) = si.child_rule("LocalStructureItem") {
+            let external = lsi.child_rule("PrimitiveDecl").and_then(primitive_decl);
+            out.extend(external.map(|(name, _)| name));
+        } else if let Some(lb) = si.child_rule("LetBindings")
+            && let Some(lbn) = lb.child_rule("LetBindingsNoExt")
+        {
+            out.extend(let_names(lbn).into_iter().map(|(name, ..)| name));
+        }
+    }
+    out
+}
+
 fn let_names(lbn: &CstNode) -> Vec<(String, usize, usize)> {
     let mut out = Vec::new();
     for b in let_binding_bodies(lbn) {
@@ -7392,6 +7530,32 @@ pub(crate) fn tuple_key(n: usize) -> (u32, String) {
         _ => ctor_hash(&name),
     };
     (tag, name)
+}
+
+/// Whether the declaration `decl` of a type has the attribute `unboxed`.
+fn is_unboxed(decl: &CstNode) -> bool {
+    decl.child_rule("PostAttrs").is_some_and(|attrs| {
+        let ids = attrs.find_all("AttrId");
+        ids.iter()
+            .any(|id| matches!(id.collect_text().trim(), "unboxed" | "ocaml.unboxed"))
+    })
+}
+
+/// How OCaml holds the fields of the record `lds` when all of them are floats: a type that the
+/// text does not show to be `float` may still stand for it.
+fn holds_floats(lds: &CstNode) -> &'static str {
+    let mut all = hash::FLAT;
+    for ld in lds.child_rules("LabelDecl") {
+        let text = ld.child_rule("PossiblyPolyTypeNoAttr");
+        let text = text.map_or_else(String::new, CstNode::collect_text);
+        match text.trim() {
+            "float" => {}
+            "int" | "string" | "bytes" | "bool" | "char" | "unit" => return hash::NOT_FLAT,
+            t if t.starts_with('\'') && !t.contains(' ') => return hash::NOT_FLAT,
+            _ => all = hash::MAY_BE_FLAT,
+        }
+    }
+    all
 }
 
 /// The arity of a `ConstructorDecl`.

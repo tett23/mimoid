@@ -4,6 +4,7 @@ mod exit;
 mod externs;
 pub mod files;
 pub mod gate;
+mod hash;
 mod labels;
 pub mod lower;
 mod numbers;

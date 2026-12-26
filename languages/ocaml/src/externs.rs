@@ -8,9 +8,9 @@
 //! `external` without an entry is an `unsupported external` where it is called (`I3`). The
 //! groups follow the order of the ADR.
 
-use crate::compare;
 use crate::numbers::{READ_DECIMAL, divide, operation, unsigned_int, wrap_int};
 use crate::stdlib::PRINTF;
+use crate::{compare, hash};
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
     Fresh, app, bool_lit, call_closure, case_expr, ctor_hash, float_lit, if_else, int, let_in,
@@ -1595,6 +1595,17 @@ fn put_to(f: &mut Fresh, ch: FrontendExpr, s: FrontendExpr) -> FrontendExpr {
     })
 }
 
+/// The entry of the primitive `name` for the `external` of the library module `module`. The type
+/// of the argument of `caml_hash` is known in some of them, and the value does not tell it.
+pub(crate) fn lookup_in(module: &str, name: &str) -> Option<Builder> {
+    match (module, name) {
+        ("Int32", "caml_hash") => Some(|_, x| app(hash::HASH_INT32, x.to_vec())),
+        ("Int64", "caml_hash") => Some(|_, x| app(hash::HASH_INT64, x.to_vec())),
+        ("Nativeint", "caml_hash") => Some(|_, x| app(hash::HASH_NATIVEINT, x.to_vec())),
+        _ => lookup(name),
+    }
+}
+
 /// The entry of the primitive `name`.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn lookup(name: &str) -> Option<Builder> {
@@ -1603,6 +1614,7 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         // Group 1: the representation (`%identity`, `%field0`, references), the integers,
         // the characters and the booleans (`lambda/translprim.ml`; `runtime/ints.c`).
         "%identity" | "%opaque" | "%obj_magic" | "%int_as_pointer" => |_, x| a(x, 0),
+        "%obj_size" => |_, x| app(hash::SIZE, x.to_vec()),
         // `Lazy` (ADR 0298). Its functions are in `LowerCtx::lazy_function`.
         "%lazy_force" => |f, x| lazy_value::force_keeping_errors(f, a(x, 0)),
         "caml_lazy_make_forward" => |_, x| lazy_value::from_value(a(x, 0)),
@@ -1756,8 +1768,10 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
             |_, x| not(p2(P::StrEq, a(x, 0), a(x, 1)))
         }
         "caml_string_compare" | "caml_bytes_compare" => compare_strings,
+        "caml_string_hash" => |_, x| app(hash::HASH_STRING, x.to_vec()),
 
-        // Group 3: arrays (`Array`; `runtime/array.c`). `caml_hash` is not in the table.
+        // Group 3: arrays (`Array`; `runtime/array.c`).
+        "caml_hash" => |_, x| app(hash::HASH, x.to_vec()),
         "%array_length" | "%floatarray_length" => |_, x| p1(P::ArrayLen, a(x, 0)),
         "%array_unsafe_get" | "%floatarray_unsafe_get" => |_, x| p2(P::ArrayGet, a(x, 0), a(x, 1)),
         "%array_safe_get" | "%floatarray_safe_get" => |_, x| {
