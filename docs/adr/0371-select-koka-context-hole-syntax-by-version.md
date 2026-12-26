@@ -1,6 +1,6 @@
 # ADR 0371: Koka の `_` によるコンテキストの穴を処理系の版で選ぶ
 
-Status: accepted-pending
+Status: accepted-pending {"depends":["docs/adr/0327-read-remaining-koka-expression-forms.md"]}
 
 ## 文脈
 

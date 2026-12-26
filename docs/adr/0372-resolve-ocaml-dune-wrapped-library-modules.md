@@ -1,6 +1,6 @@
 # ADR 0372: 固定した Dune ライブラリのモジュール所有元と別名を解決する
 
-Status: accepted-pending
+Status: accepted-pending {"depends":["docs/adr/0056-nested-modules-and-namespaces-in-language-frontends.md","docs/adr/0314-match-ocaml-arguments-by-label.md"]}
 
 ## 文脈
 
