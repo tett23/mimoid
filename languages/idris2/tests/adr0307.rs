@@ -427,7 +427,7 @@ fn adr0307_i4_a_function_in_a_type_is_the_function() {
 }
 
 #[test]
-fn adr0307_erased_local_function_parameters_stay_local() {
+fn adr0307_i1_erased_local_function_parameters_stay_local() {
     assert_prints(
         "f : Int -> Int\nf x = let 0 ignore x = the Int x in x\n\ng : Int -> IO ()\ng x = do\n  let 0 ignore x = the Int x\n  printLn x\n",
         &["printLn (f 12)", "g 34"],

@@ -1281,7 +1281,7 @@ fn adr0232_i2_closure_calls_mix_pure_and_effectful_functions() {
 }
 
 #[test]
-fn general_handler_can_apply_no_arguments_to_an_effectful_closure() {
+fn adr0232_i2_general_handler_can_apply_no_arguments() {
     let p = prog(
         "zero- and one-argument applications share a general handler",
         vec![func("one", &["x"], perf("A.a", var("x")))],
