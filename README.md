@@ -112,6 +112,8 @@ cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm 
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
+The upstream test tooling is available separately from popular-library compilation sampling. Run `scripts/run-upstream-tests.sh --self-test` for the runner tests, or `scripts/run-upstream-tests.sh inventory SOURCE_ROOT` to check the pinned inventory and local cache markers. The prototype can validate a prepared dependency lock and compare recorded test evidence. Execution requires a separate approval manifest and a working isolation backend. See the [upstream test specification](docs/specifications.md#人気ライブラリの上流テスト).
+
 ## Release packages
 
 Compiler bundles for Apple Silicon macOS (`.tar.gz`), x86-64 Linux (`.tar.gz`), and x86-64 Windows (`.zip`) are attached to published [GitHub Releases](https://github.com/tett23/mimoid/releases).

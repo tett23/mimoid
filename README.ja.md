@@ -31,6 +31,7 @@ README.ja.md はその日本語訳である。
 - [Emet の実行とコンパイルおよびフロントエンドのプロファイリング結果と高速化候補](docs/research/emet-and-mimoid-profiler-optimization-candidates.md)
 - [IR 最適化、生成コードサイズ、およびコンパイル速度の計測ベースライン](docs/research/ir-optimization-size-and-compile-speed-baseline.md)
 - [6 言語の人気ライブラリを用いたコンパイル検査](docs/research/six-language-popular-library-compilation-trial.md)
+- [人気ライブラリの上流テスト](docs/specifications.md#人気ライブラリの上流テスト) の台帳、依存ロック、結果照合
 
 最適化を有効にし、燃料計量を無効にした場合、mSSA のデッド命令除去は作業リストで未使用の命令列を取り除く（[ADR 0044](docs/adr/0044-mssa-worklist-dead-instruction-elimination.md)）。
 

@@ -3325,6 +3325,16 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 静的機械語とコンパイル内訳の計測では、[src/native/mod.rs](../src/native/mod.rs) 公開の `measure_aarch64_text_metrics` で AArch64 機械語セクションの総命令数、ロードおよびストア命令数、および分岐命令数を決定的に集計でき、`mimoid compile` に `--profile` または `--profile-json` を渡せばパス別時間と成果物サイズの内訳を本体だけで計測できる（[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 初期ベースライン記録およびその後の計測スナップショットは `docs/benchmarks/` に保存する。
 
+## 人気ライブラリの上流テスト
+
+`scripts/run-upstream-tests.sh inventory SOURCE_ROOT` は、6 言語各 20 件の選定マニフェストを検査し、引数のキャッシュにある `.fetched-rev` を照合する。出力の `uninvestigated` は上流のテスト定義が未確認であることを示す。固定キャッシュ印の一致は、上流スイートの通過とは別の段階である。[ADR 0357](adr/0357-run-pinned-popular-library-test-suites.md)。
+
+`plan LOCK TARGET` は準備済みのバージョン 1 の依存ロックを検査し、依存順のノード、ソース、フィクスチャ、インクルードパスとリンク入力を表示する。ロックはタブ区切りで、`version`、`root`、`node`、`input`、`edge`、`flag` レコードを使う。`inspect-cabal MANIFEST SUITE GHC_VERSION` は Haskell2010 の Cabal ファイルから明示した `exitcode-stdio-1.0` スイートのソースと依存宣言を静的に抽出する。外部依存の固定とロック生成はこのコマンドの対象外である。[ADR 0358](adr/0358-build-upstream-test-dependency-graphs.md)。
+
+`run-stage LOCK TARGET APPROVAL WORK EXE [ARG...]` はロックを検査した後に、別途承認したコマンド一つを隔離バックエンドに渡す。現在は空の環境変数集合を要求する。未対応の環境や隔離エラーでは実行が失敗する。`compile-mcor` はソースのみの依存ロックから Mimoid の引数を組み立て、エントリと依存ソースを隔離内のコンパイラに渡す。入力と出力はログに残して比較できる。選定された上流スイートの全件実行は準備済みの依存ロックとランナーを揃えてから行う。
+
+`run-pair` は固定ロックと別々の承認、既存の専用作業ディレクトリを使って両実行形式を順に起動し、標準出力・標準エラー・終了値を記録して、両方が終了コード 0 の場合に ID を照合する。`compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT` は、選択ファイルの各行を独立に確定したテスト ID として読む。双方の記録に同じ ID と `pass`、同じ出力が必要である。個別 ID を取得できないスイートは `compare-suite REFERENCE MIMOID` で、スイート入口、選択条件、実行件数、通過件数、終了値、出力を照合する。確定済みの結果は `summarize` で固定リビジョンに照合し、上流スイートと smoke test の通過件数を別々に集計する。OCaml の期待出力を照合する `compare-ocaml-expect` は、独立に確定した試験とチェックポイントが両ランナーの記録にあることを検査する。[ADR 0367](adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md)。
+
 ## 形式検証（Lean 4 と TLA+）
 
 `formal/` 配下の Lean 4 証明（停止性 4 モジュール、マルチスレッド安全性 1 モジュール、および循環の回収 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)、[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)、[lean-dependencies-cycle-collection.md](lean-dependencies-cycle-collection.md)）。
