@@ -1,6 +1,6 @@
 # ADR 0365: 明示した Template Haskell の splice を別工程で展開する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
