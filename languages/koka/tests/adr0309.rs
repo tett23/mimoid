@@ -116,6 +116,11 @@ fn adr0309_i3_a_type_mismatch_is_an_error() {
         "effect eff\n  fun ask() : int\n\nfun main()\n  with handler\n    fun ask() \"s\"\n  println(ask() + 1)\n",
         &format!("6:15: {int_string}"),
     );
+    // The handler of `try` comes first.
+    assert_error(
+        &main("println(try({ throw(\"x\") }, fn(e) 1))"),
+        "2:11: no overload of `try` for `(() -> _, (_) -> _) -> _`",
+    );
 }
 
 #[test]

@@ -2079,31 +2079,6 @@ impl<'a> Checker<'a> {
                     self.plans.insert(key(node), Plan::CallValue(sym));
                     return self.call_type(node, &t, &args);
                 }
-                if raw == "try" && args.len() == 2 {
-                    let quiet = std::mem::replace(&mut self.quiet, true);
-                    let saved_s = self.s.clone();
-                    let t = self.select_call((node, raw), &cands, &args, expected, env, pending);
-                    self.quiet = quiet;
-                    if self.plans.contains_key(&key(node)) {
-                        return t;
-                    }
-                    self.s = saved_s;
-                    let swapped = vec![args[1].clone(), args[0].clone()];
-                    let t = self.select_call((node, raw), &cands, &swapped, expected, env, pending);
-                    if let Some(Plan::Call {
-                        args: plan_args, ..
-                    }) = self.plans.get_mut(&key(node))
-                    {
-                        for a in plan_args.iter_mut() {
-                            match a {
-                                Arg::Given(0) => *a = Arg::Given(1),
-                                Arg::Given(1) => *a = Arg::Given(0),
-                                _ => {}
-                            }
-                        }
-                    }
-                    return t;
-                }
                 self.select_call((node, raw), &cands, &args, expected, env, pending)
             }
         }
