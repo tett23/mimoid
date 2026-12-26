@@ -1,6 +1,6 @@
 # ADR 0370: 上流テストの子プロセスの引数を起動時に照合する
 
-Status: proposed {"depends":["docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
+Status: accepted-pending {"depends":["docs/adr/0358-build-upstream-test-dependency-graphs.md"]}
 
 ## 文脈
 

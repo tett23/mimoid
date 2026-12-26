@@ -1,6 +1,6 @@
 # ADR 0369: OCaml の expect 試験から出力捕捉を呼び出す
 
-Status: proposed {"depends":["docs/adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md"]}
+Status: accepted-pending {"depends":["docs/adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md"]}
 
 ## 文脈
 
