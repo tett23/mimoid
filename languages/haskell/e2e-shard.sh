@@ -21,6 +21,8 @@
 # The rows of adr0272, adr0196 (but i4), adr0201 and adr0300 are estimates from macOS, and the three adr0188_i6 rows share the time that they took as one test.
 # Rows that took longer in the CI run of 2fa9327 on 2026-12-25 have that time. The rows of
 # adr0197_i10 are that time, divided when the test was.
+# The CI run of fb775e0 on 2026-12-26 measured adr0301_i1_i4 at 55.43 seconds and
+# adr0173_i8 at 8.54 seconds on macOS. The latter retains a conservative 55-second weight.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -49,7 +51,7 @@ adr0223::adr0223_a1_other_programs_match_ghc_2 72
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 71
 adr0189::adr0189_i1_flag_api_and_pragma_agree 70
 adr0197::adr0197_i6_every_character 66
-adr0173::adr0173_i8_types_are_distinct 65
+adr0173::adr0173_i8_types_are_distinct 55
 adr0223::adr0223_a1_lazy_programs_match_ghc_1 65
 adr0188::adr0188_i6_literals_above_the_range_are_errors 64
 adr0188::adr0188_i6_literals_below_the_range_are_errors 62
@@ -146,7 +148,7 @@ adr0205::adr0205_i1_matches_base 17
 adr0205::adr0205_i1_unboxed_and_mutable_arrays_match_array 17
 adr0223::adr0223_i6_infix_constructors 17
 adr0226::adr0226_i2_subordinate_names_belong_to_the_type 17
-adr0301::adr0301_i1_i4_calls_from_the_host 37
+adr0301::adr0301_i1_i4_calls_from_the_host 55
 adr0301::adr0301_i5_no_new_imports 34
 e2e::adr0048_i5_existing_haskell_e2e_unchanged 17
 adr0137::adr0137_i2_host_effects_emitted_only_when_used 16
