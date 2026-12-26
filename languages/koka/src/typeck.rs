@@ -18,8 +18,9 @@ use crate::lower::{
     COPY_NAME, CtorDecl, DefKind, Rest, RestBody, Scope, ambiguous_name, atom_literal,
     clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, field_name,
     find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
-    is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest,
-    split_qualified, top_decls, top_defs, with_binder, with_callee, with_handler,
+    is_context_hole, is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key,
+    op_prec, runs_the_rest, split_qualified, top_decls, top_defs, with_binder, with_callee,
+    with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -4031,7 +4032,7 @@ impl<'a> Checker<'a> {
             }
             return list_ty(elem);
         }
-        if atom.children.iter().any(|c| c.is_token && c.text == "hole") {
+        if atom.children.iter().any(is_context_hole) {
             let h = self.s.fresh();
             if self.hole_ty.is_none() {
                 self.hole_ty = Some(h.clone());
@@ -4292,7 +4293,7 @@ fn field_slots(
 /// Whether the `hole` of the `ctx` around `node` is in it.
 fn has_hole(node: &CstNode) -> bool {
     if node.is_token {
-        return node.text == "hole";
+        return is_context_hole(node);
     }
     let context = node.kind == "Atom" && node.has_token("ctx");
     !context && node.children.iter().any(has_hole)

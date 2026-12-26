@@ -38,3 +38,18 @@ pub fun homedir() : io string
         ]
     );
 }
+
+#[test]
+fn root_adr0363_i1_a3_overloaded_map() {
+    let source = r#"fun main()
+  val xs : list<int> = [1, 2]
+  val opt : maybe<int> = Just(3)
+  println(xs.map(fn(x) x + 10).show)
+  println(opt.map(fn(x) x + 20).show)
+"#;
+    let modules = compile_program(&FRONTEND, &[(Path::new("main.kk"), source)]).expect("compile");
+    mimoid_lang_common::harness::assert_e2e_without_and_with_optimization(
+        &modules,
+        "[11,12]\nJust(23)\n",
+    );
+}
