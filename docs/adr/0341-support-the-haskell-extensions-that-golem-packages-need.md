@@ -1,6 +1,6 @@
 # ADR 0341: 前の ADR が外した Haskell の型族、`Data`、拡張のうち、golem の依存先が使うものを足す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
