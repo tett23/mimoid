@@ -6,7 +6,7 @@ set -eu
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 # The frontends that follow ADR 0307. Add the others when they do.
-files=${*:-"$repo_root/languages/koka/src/lower.rs"}
+files=${*:-"$repo_root/languages/koka/src/lower.rs $repo_root/languages/ocaml/src/lower.rs $repo_root/languages/ocaml/src/lower/*.rs"}
 
 status=0
 for file in $files; do

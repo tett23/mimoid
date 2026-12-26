@@ -158,6 +158,12 @@ pub(crate) fn input_index(i: usize) -> usize {
     10_000 + i
 }
 
+/// The file of the library module whose names are generated with `input_index`.
+pub(crate) fn file_of(input_index: usize) -> Option<String> {
+    let i = input_index.checked_sub(self::input_index(0))?;
+    (i < EMBEDDED.len()).then(|| file_name(i))
+}
+
 /// Whether `input_index` belongs to a library module.
 pub(crate) fn is_library_index(input_index: usize) -> bool {
     input_index >= 10_000

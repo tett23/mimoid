@@ -2182,14 +2182,27 @@ impl LowerCtx {
         }
     }
 
-    fn unknown_expr(&self, form: &str, node: &CstNode) -> TypedExpr {
+    /// In the library, a form without a lowering stops the program where it runs (ADR 0307).
+    fn stop_in_library(&self, form: &str, node: &CstNode) -> Option<String> {
+        let (line, column, text) = gate::form_error(form, node);
+        let file = stdlib::file_of(self.input_index)?;
+        Some(format!("{file}:{line}:{column}: {text}"))
+    }
+
+    fn unknown_expr(&mut self, form: &str, node: &CstNode) -> TypedExpr {
         self.unknown_form(form, node);
-        TypedExpr::scalar(unit())
+        TypedExpr::scalar(match self.stop_in_library(form, node) {
+            Some(text) => unsupported(&mut self.fresh, &text),
+            None => unit(), // checked: `unknown_form` makes the program an error
+        })
     }
 
     fn unknown_pat(&self, form: &str, node: &CstNode) -> Pat {
         self.unknown_form(form, node);
-        Pat::Wild
+        match self.stop_in_library(form, node) {
+            Some(text) => Pat::Unsupported(text),
+            None => Pat::Wild, // checked: `unknown_form` makes the program an error
+        }
     }
 
     /// A copy for lowering a match arm: same tables, no functions of its own yet.
@@ -2486,7 +2499,8 @@ impl LowerCtx {
             return;
         }
         let steps = std::mem::take(&mut self.init);
-        let body = steps.into_iter().rev().fold(int(0), |rest, step| {
+        let end = int(0); // checked: nothing reads the result of the top level
+        let body = steps.into_iter().rev().fold(end, |rest, step| {
             let (InitStep::Value(f) | InitStep::Effect(f)) = step;
             let_in(self.fresh.fresh("_i"), app(f, Vec::new()), rest)
         });
@@ -2501,7 +2515,7 @@ impl LowerCtx {
         if !types.is_empty() {
             // A space keeps the name apart from every name of a program.
             let name = format!("{} {}", self.gen_sym(""), compare::CTOR_ORDER);
-            self.funcs.push(simple_fn(name, false, types, int(0)));
+            self.funcs.push(simple_fn(name, false, types, int(0))); // checked: `add_functions` takes the function out
         }
         let mut m = make_module("ocaml", self.ctors, self.funcs);
         m.cafs = self
@@ -3789,7 +3803,7 @@ impl LowerCtx {
         Some(match name {
             "force_val" => lazy_value::force_keeping_errors(f, var("x")),
             "from_fun" => {
-                let value = call_closure(var("x"), vec![unit()]);
+                let value = call_closure(var("x"), vec![unit()]); // checked: the argument of the delayed function is `()`
                 lazy_value::delay_keeping_errors(f, LAZY_CYCLE, value)
             }
             "from_val" => lazy_value::from_value(var("x")),
@@ -3953,7 +3967,7 @@ impl LowerCtx {
     /// `e` alone, or the tuple of several.
     fn tuple_of(&mut self, mut es: Vec<FrontendExpr>) -> FrontendExpr {
         match es.len() {
-            0 => unit(),
+            0 => unit(), // checked: no expressions are `()`
             1 => es.remove(0),
             n => {
                 let (tag, ctor) = self.tuple_ctor(n);
@@ -4009,7 +4023,7 @@ impl LowerCtx {
         while let Some(tail) = cur.child_rule("SeqExpr") {
             heads.push((self.fresh.fresh("_seq"), last.expr));
             let Some(expr_n) = tail.child_rule("Expr") else {
-                last = TypedExpr::scalar(unit());
+                last = TypedExpr::scalar(unit()); // checked: `e;` gives `()`
                 break;
             };
             last = self.lower_expr(expr_n, env, scope)?;
@@ -4052,7 +4066,7 @@ impl LowerCtx {
             let body = chain(run, run_last);
             let arg = self.fresh.fresh("_run");
             let clo = self.lift_closure(vec![arg], body, scope);
-            runs.push((name, call_closure(clo, vec![unit()])));
+            runs.push((name, call_closure(clo, vec![unit()]))); // checked: the closure is made here and ignores its argument
         }
         self.sequence(runs, last, scope)
     }
@@ -4614,7 +4628,7 @@ impl LowerCtx {
             {
                 let cond = self.lower_simple_expr(se, env, scope)?.expr;
                 let fail = self.raise_at("Assert_failure", node.span.start);
-                return Ok(TypedExpr::scalar(if_else(cond, unit(), fail)));
+                return Ok(TypedExpr::scalar(if_else(cond, unit(), fail))); // checked: `assert` gives `()`
             }
             if let Some(se) = node.child_rule("SimpleExpr") {
                 return self.lower_simple_expr(se, env, scope);
@@ -4648,7 +4662,7 @@ impl LowerCtx {
         let mut args = Vec::with_capacity(arg_nodes.len());
         for (i, an) in arg_nodes.iter().enumerate() {
             if handlers && i == 2 {
-                args.push(TypedExpr::scalar(unit()));
+                args.push(TypedExpr::scalar(unit())); // checked: the handlers are read from the source
                 continue;
             }
             let arg = self.lower_simple_expr(an, env, scope)?;
@@ -4842,13 +4856,13 @@ impl LowerCtx {
         values: &[String],
     ) -> FrontendExpr {
         match joined {
-            "Printf.ifprintf" | "Printf.ibprintf" => return unit(),
+            "Printf.ifprintf" | "Printf.ibprintf" => return unit(), // checked: they write nothing
             "Printf.ikfprintf" => return call_closure(var(&before[0]), vec![var(&before[1])]),
             _ => {}
         }
         let to_string = joined.ends_with("sprintf") || joined == "Format.kasprintf";
         let out = if to_string {
-            unit()
+            unit() // checked: a function that makes a string has no output
         } else if let Some(out) = before.first() {
             var(out)
         } else {
@@ -4862,7 +4876,7 @@ impl LowerCtx {
                 .map_or_else(unit, |(sym, _)| app(sym, Vec::new()))
         };
         let mut values = values.iter().map(var);
-        let mut next = || values.next().unwrap_or_else(unit);
+        let mut next = || values.next().unwrap_or_else(unit); // checked: there is a value for each part of the format
         let mut steps: Vec<(String, FrontendExpr)> = Vec::new();
         let mut text: Vec<FrontendExpr> = Vec::new();
         for part in parts {
@@ -4906,7 +4920,7 @@ impl LowerCtx {
                 None => s,
             }
         } else if text.is_empty() {
-            unit()
+            unit() // checked: nothing is left to write
         } else {
             self.write_format(joined, &out, concat(text))
         };
@@ -4937,7 +4951,7 @@ impl LowerCtx {
             };
             return app(sym, args);
         }
-        let_in(self.fresh.fresh("_pf"), rt_putstr(s), unit())
+        let_in(self.fresh.fresh("_pf"), rt_putstr(s), unit()) // checked: writing gives `()`
     }
 
     /// Calls of builtin functions that the lowering matches by name (ADR 0052 step 5).
@@ -5021,7 +5035,7 @@ impl LowerCtx {
                 return Ok(Some(TypedExpr::scalar(let_in(
                     pv,
                     rt_putstr(prim(PrimOp::IntToStr, vec![args[0].expr.clone()])),
-                    unit(),
+                    unit(), // checked: writing gives `()`
                 ))));
             }
             "print_string" if args.len() == 1 => {
@@ -5029,7 +5043,7 @@ impl LowerCtx {
                 return Ok(Some(TypedExpr::scalar(let_in(
                     pv,
                     rt_putstr(args[0].expr.clone()),
-                    unit(),
+                    unit(), // checked: writing gives `()`
                 ))));
             }
             "print_endline" if args.len() == 1 => {
@@ -5037,7 +5051,7 @@ impl LowerCtx {
                 return Ok(Some(TypedExpr::scalar(let_in(
                     pv,
                     mimoid_lang_common::ir::rt_println(args[0].expr.clone(), &mut self.fresh),
-                    unit(),
+                    unit(), // checked: writing gives `()`
                 ))));
             }
             "string_of_int" if args.len() == 1 => {
@@ -5051,12 +5065,12 @@ impl LowerCtx {
                 let buf = self.fresh.fresh("_pcb");
                 let set = prim(
                     PrimOp::BytesSet,
-                    vec![var(&buf), int(0), args[0].expr.clone()],
+                    vec![var(&buf), int(0), args[0].expr.clone()], // checked: the first byte
                 );
                 let body = let_in(
                     self.fresh.fresh("_pcs"),
                     set,
-                    let_in(self.fresh.fresh("_pc"), rt_putstr(var(&buf)), unit()),
+                    let_in(self.fresh.fresh("_pc"), rt_putstr(var(&buf)), unit()), // checked: writing gives `()`
                 );
                 return Ok(Some(TypedExpr::scalar(let_in(
                     buf,
@@ -5069,7 +5083,7 @@ impl LowerCtx {
                 return Ok(Some(TypedExpr::scalar(let_in(
                     pv,
                     rt_putstr(str_lit("\n")),
-                    unit(),
+                    unit(), // checked: writing gives `()`
                 ))));
             }
             "format_of_string" | "Stdlib.format_of_string" if args.len() == 1 => {
@@ -5288,7 +5302,7 @@ impl LowerCtx {
                 })
                 .map(|t| t.expr)
             } else {
-                Ok(unit())
+                Ok(self.unknown_expr("expression", oe).expr)
             };
             self.local_mod_vars = saved_mod_vars;
             let body_e = body_res?;
@@ -5376,7 +5390,7 @@ impl LowerCtx {
                 let else_t = self.lower_expr(e1, env, scope)?;
                 self.use_value(e1, &result, else_t, env, scope)?
             } else {
-                TypedExpr::scalar(unit())
+                TypedExpr::scalar(unit()) // checked: `if` without `else` gives `()`
             };
             return Ok(TypedExpr {
                 expr: if_else(cond, then_t.expr, else_t.expr),
@@ -5450,7 +5464,7 @@ impl LowerCtx {
                 let_in(
                     cell.clone(),
                     prim(PrimOp::RefNew, vec![var(&lo_v)]),
-                    let_in(self.fresh.fresh("_fl"), l, unit()),
+                    let_in(self.fresh.fresh("_fl"), l, unit()), // checked: a loop gives `()`
                 ),
             ),
         )))
@@ -5658,7 +5672,7 @@ impl LowerCtx {
                             let rhs = self.lower_seq_expr(s, env, scope)?;
                             self.use_bound(b, s, rhs, env, scope)?
                         }
-                        None => TypedExpr::scalar(unit()),
+                        None => self.unknown_expr("binding", b),
                     };
                     Ok((raw_opt.clone(), *b, rhs))
                 })
@@ -5784,7 +5798,7 @@ impl LowerCtx {
                         let rhs = self.lower_seq_expr(s, &env_after, &scope_after)?;
                         self.use_bound(b, s, rhs, &env_after, &scope_after)?
                     }
-                    None => TypedExpr::scalar(unit()),
+                    None => self.unknown_expr("binding", b),
                 };
                 if let Some(vn) = rec_map.get(&idx) {
                     group.add(&mut self.fresh, vn.clone(), rhs.expr);
@@ -5900,7 +5914,7 @@ impl LowerCtx {
                     .map(|t| t.expr)
                     .unwrap_or_else(|e| {
                         err_slot.borrow_mut().get_or_insert(e);
-                        unit()
+                        unit() // checked: the error in the slot is returned
                     });
                 *fr = sub.fresh;
                 sub_ctors.borrow_mut().extend(sub.ctors.ctors);
@@ -6028,9 +6042,6 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(prim(PrimOp::RefGet, vec![base.expr])));
                 }
             }
-            if stdlib::is_library_index(self.input_index) {
-                return Ok(base);
-            }
             return Ok(self.unknown_expr("field access", sd));
         }
         if let Some(sa) = sd.child_rule("SimpleAtom") {
@@ -6112,7 +6123,7 @@ impl LowerCtx {
             }
             let idx_arr = let_in(
                 arr_v,
-                prim(PrimOp::ArrayNew, vec![int(idxs.len() as i64), int(0)]),
+                prim(PrimOp::ArrayNew, vec![int(idxs.len() as i64), int(0)]), // checked: every element is set after it
                 cur,
             );
             args.push(idx_arr);
@@ -6199,7 +6210,7 @@ impl LowerCtx {
             }
             return Ok(TypedExpr::scalar(let_in(
                 &arr_v,
-                prim(PrimOp::ArrayNew, vec![int(len), int(0)]),
+                prim(PrimOp::ArrayNew, vec![int(len), int(0)]), // checked: every element is set after it
                 body,
             )));
         }
@@ -6222,8 +6233,13 @@ impl LowerCtx {
             return self.lower_record(sa, rc, env, scope);
         }
         // (module struct ... end) first-class module value (ADR 0114)
-        if sa.child_rule("ModuleExpr").is_some() {
-            return Ok(TypedExpr::scalar(prim(PrimOp::RefNew, vec![int(0)])));
+        if let Some(me) = sa.child_rule("ModuleExpr") {
+            if !is_one_constructor(me)? {
+                return Ok(self.unknown_expr("first-class module", sa));
+            }
+            // A new cell is not equal to that of another module.
+            let cell = prim(PrimOp::RefNew, vec![int(0)]); // checked: nothing reads the cell
+            return Ok(TypedExpr::scalar(cell));
         }
         // [%atomic.loc e.f]: the cell of the field.
         if let Some(ext) = sa.child_rule("Extension")
@@ -6284,7 +6300,7 @@ impl LowerCtx {
         }
         // ()
         if sa.child_rule("LP").is_some() {
-            return Ok(TypedExpr::scalar(unit()));
+            return Ok(TypedExpr::scalar(unit())); // checked: `()`
         }
         // Constant
         if let Some(c) = sa.child_rule("Constant") {
@@ -6297,7 +6313,7 @@ impl LowerCtx {
         if let Some(cl) = sa.child_rule("ConstrLongident") {
             let full = cl.collect_text().trim().to_owned();
             if full == "()" {
-                return Ok(TypedExpr::scalar(unit()));
+                return Ok(TypedExpr::scalar(unit())); // checked: `()`
             }
             let short = short_ctor_name(&full);
             if short == "true" {
@@ -6336,7 +6352,7 @@ impl LowerCtx {
         }
         // begin end
         if sa.has_token("begin") {
-            return Ok(TypedExpr::scalar(unit()));
+            return Ok(TypedExpr::scalar(unit())); // checked: `begin end` is `()`
         }
         Ok(self.unknown_expr("expression", sa))
     }
@@ -6405,7 +6421,7 @@ impl LowerCtx {
             let args = rec
                 .fields
                 .iter()
-                .map(|f| values.get(f).cloned().unwrap_or_else(unit))
+                .map(|f| values.get(f).cloned().unwrap_or_else(unit)) // checked: the record has exactly these fields
                 .zip(&rec.mutable)
                 .map(|(v, m)| if *m { prim(PrimOp::RefNew, vec![v]) } else { v })
                 .collect();
@@ -6417,15 +6433,16 @@ impl LowerCtx {
         {
             return Ok(TypedExpr::scalar(prim(PrimOp::RefNew, vec![v])));
         }
-        if !stdlib::is_library_index(self.input_index) {
-            let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
-            self.forms.borrow_mut().insert((
-                sa.span.start.line,
-                sa.span.start.column,
-                format!("no record type has exactly the fields {}", names.join(", ")),
-            ));
+        if stdlib::is_library_index(self.input_index) {
+            return Ok(self.unknown_expr("record", sa));
         }
-        Ok(TypedExpr::scalar(unit()))
+        let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+        self.forms.borrow_mut().insert((
+            sa.span.start.line,
+            sa.span.start.column,
+            format!("no record type has exactly the fields {}", names.join(", ")),
+        ));
+        Ok(TypedExpr::scalar(unit())) // checked: the form above makes the program an error
     }
 
     /// The values of the fields `names`, in the order written, when a record holds them in another
@@ -6641,7 +6658,7 @@ impl LowerCtx {
         {
             // No handler of the program sees `exit` (ADR 0279).
             let again = again.clone();
-            let args = vec![Pat::Wild];
+            let args = vec![Pat::Wild]; // checked: `exit` has any code
             let exit = Pat::Con { ctor, tag, args };
             arms.push((exit, None, Box::new(move |_, _, _| again)));
         }
@@ -6659,7 +6676,7 @@ impl LowerCtx {
                     self.local_mod_vars.get(mod_name).cloned()
                 });
             let pat = if local_mod_ctor_var.is_some() {
-                Pat::Wild
+                Pat::Wild // checked: the guard compares the constructor
             } else {
                 match pat_node.kind.as_str() {
                     "PatGen" => self.lower_pat_gen(pat_node)?,
@@ -6772,10 +6789,13 @@ impl LowerCtx {
                                 .map(|t| t.expr)
                                 .unwrap_or_else(|e| {
                                     err_b.borrow_mut().get_or_insert(e);
-                                    unit()
+                                    unit() // checked: the error in the slot is returned
                                 })
                         })
-                        .unwrap_or_else(unit);
+                        .unwrap_or_else(|| {
+                            let text = "a case that its type rules out";
+                            unsupported(&mut sub.fresh, text)
+                        });
                     *fr = sub.fresh;
                     af_b.borrow_mut().extend(sub.funcs);
                     ac_b.borrow_mut().extend(sub.ctors.ctors);
@@ -6884,7 +6904,7 @@ impl LowerCtx {
             let inner = match arg {
                 Some(pg) if pg.kind == "PatGen" => self.lower_pat_gen(pg)?,
                 Some(sp) => self.lower_simple_pattern(sp)?,
-                None => Pat::Wild,
+                None => Pat::Wild, // checked: `ctor_pattern` does not read it without `arg`
             };
             return self.ctor_pattern(cl, arg, &inner);
         }
@@ -6918,14 +6938,14 @@ impl LowerCtx {
             Pat::Con { ctor, tag, args }
         });
         let both = |a, b| Pat::Or(Box::new(a), Box::new(b));
-        Ok(parts.reduce(both).unwrap_or(Pat::Wild))
+        Ok(parts.reduce(both).unwrap_or(Pat::Wild)) // checked: `ctors_to_match` gives one or an error
     }
 
     fn lower_simple_pattern(&mut self, sp: &CstNode) -> Result<Pat, String> {
         let raw = sp.collect_text();
         let trimmed = raw.trim();
         if trimmed == "()" || trimmed == "_" {
-            return Ok(Pat::Wild);
+            return Ok(Pat::Wild); // checked: `_`, or the only value of `unit`
         }
         if trimmed == "[]" {
             return Ok(Pat::Con {
@@ -6967,7 +6987,7 @@ impl LowerCtx {
                 [] if is_ref && pats.len() == 1 => Pat::Ref(Box::new(pats.remove(0))),
                 [] => self.unknown_pat("record pattern", sp),
                 [rec] if !is_ref => {
-                    let mut args = vec![Pat::Wild; rec.fields.len()];
+                    let mut args = vec![Pat::Wild; rec.fields.len()]; // checked: a field that is not written has any value
                     for (label, pat) in labels.iter().zip(pats) {
                         if let Some(i) = index(rec, label) {
                             args[i] = if rec.mutable[i] {
@@ -7036,6 +7056,7 @@ impl LowerCtx {
             }
             let te = lower_constant(c)?;
             return Ok(match &te.expr {
+                FrontendExpr::FloatLit(x) => Pat::Float(*x),
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 _ => self.unknown_pat("pattern", sp),
@@ -7048,6 +7069,13 @@ impl LowerCtx {
             let negative = sc.collect_text().trim_start().starts_with('-');
             return Ok(Pat::Int(int_literal(t, negative)?));
         }
+        if let Some(sc) = sp.child_rule("SignedConstant")
+            && let Some(t) = find_first_token_kind(sc, "FloatLit")
+        {
+            let negative = sc.collect_text().trim_start().starts_with('-');
+            let x = parse_ocaml_float_lit(&t.text)?;
+            return Ok(Pat::Float(if negative { -x } else { x }));
+        }
         if let Some(mn) = sp.child_rule("ModuleName") {
             return Ok(Pat::Var(mn.collect_text().trim().to_owned()));
         }
@@ -7059,7 +7087,7 @@ impl LowerCtx {
             if short == "false" {
                 return Ok(Pat::Bool(false));
             }
-            return self.ctor_pattern(cl, None, &Pat::Wild);
+            return self.ctor_pattern(cl, None, &Pat::Wild); // checked: `ctor_pattern` does not read it without an argument
         }
         if let Some(vi) = sp.child_rule("ValIdent") {
             return Ok(Pat::Var(clean_val_ident(vi)));
@@ -7073,7 +7101,7 @@ impl LowerCtx {
             });
         }
         if sp.child_rule("LP").is_some() && !sp.has_token("module") {
-            return Ok(Pat::Wild);
+            return Ok(Pat::Wild); // checked: the only value of `unit`
         }
         Ok(self.unknown_pat("pattern", sp))
     }
@@ -7136,7 +7164,7 @@ impl LowerCtx {
                         var: pv,
                         default,
                         pat: Pat::Var(name),
-                        fail: unit(),
+                        fail: unit(), // checked: a variable matches every value
                         ty: info.ty,
                         types: info.vars,
                     });
@@ -7183,7 +7211,7 @@ impl LowerCtx {
                 let e = s.lower_seq_expr(se, env, scope)?;
                 s.use_declared(se, &declared, e, env, scope)
             } else {
-                Ok(TypedExpr::scalar(unit()))
+                Ok(s.unknown_expr("binding", sb))
             }
         })
         .map(|t| t.expr)
@@ -7271,7 +7299,7 @@ impl LowerCtx {
                     .map(|t| t.expr)
                     .unwrap_or_else(|e| {
                         err_slot.borrow_mut().get_or_insert(e);
-                        unit()
+                        unit() // checked: the error in the slot is returned
                     });
                 *fr = sub.fresh;
                 sub_ctors.borrow_mut().extend(sub.ctors.ctors);
@@ -7530,6 +7558,29 @@ pub(crate) fn tuple_key(n: usize) -> (u32, String) {
         _ => ctor_hash(&name),
     };
     (tag, name)
+}
+
+/// Whether the value of a module in an expression is that of one constructor without arguments,
+/// which its type adds with `+=` (ADR 0114): the other parts of a module are lost.
+fn is_one_constructor(module: &CstNode) -> Result<bool, String> {
+    let Some(body) = struct_of(module) else {
+        return Ok(false);
+    };
+    let mut arities = Vec::new();
+    for si in try_flat_items(body)? {
+        let Some(lsi) = si.child_rule("LocalStructureItem") else {
+            return Ok(false);
+        };
+        if let Some(extension) = lsi.child_rule("StrTypeExtension") {
+            for c in extension.child_rules("ExtConstructor") {
+                let decl = c.child_rule("ConstructorDecl");
+                arities.push(decl.map(constructor_decl_arity));
+            }
+        } else if lsi.child_rule("TypeDecls").is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(arities == [Some(0)])
 }
 
 /// Whether the declaration `decl` of a type has the attribute `unboxed`.
@@ -7938,5 +7989,32 @@ fn converted(conv: &Conversion, next: &mut impl FnMut() -> FrontendExpr) -> Fron
             };
             call(name, vec![width, s])
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The embedded sources have no such form that a program can reach, so this makes one.
+    #[test]
+    fn adr0307_i3_the_library_stops_at_a_form_without_a_lowering() {
+        let mut ctx = LowerCtx::new(
+            ModulePath(vec!["Arg".to_owned()]),
+            stdlib::input_index(0),
+            Rc::default(),
+        );
+        let cst = parse("let x = `A").expect("parse");
+        let node = cst.find_first("SimpleExpr").expect("an expression");
+        let want = "stdlib/arg.ml:1:9: unsupported expression ``A`";
+        let expr = format!("{:?}", ctx.unknown_expr("expression", node).expr);
+        assert!(expr.contains(want), "{expr}");
+        assert!(expr.contains("unsupported"), "{expr}");
+        let pat = ctx.unknown_pat("expression", node);
+        assert!(
+            matches!(&pat, Pat::Unsupported(text) if text == want),
+            "{pat:?}"
+        );
+        assert!(ctx.forms.borrow().is_empty());
     }
 }

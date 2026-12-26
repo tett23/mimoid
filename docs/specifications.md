@@ -2263,10 +2263,16 @@ OCaml との違いは、次の三つである。
 | 拡張 | `[%foo ...]`、`let%foo`、`match%foo`、`;%foo`（`[%atomic.loc e.f]` と `[%extension_constructor C]` を除く） |
 | 添字の演算子 | `e.%(i)` |
 | ラベル付きの組 | `(~x:1, ~y:2)`、`(~x, ..)` |
-| 文字でない範囲、小数、配列、`effect` のパターンと、`match` の腕のいちばん外でない `exception` のパターン | `1..5`、`1.5`、`[\|a; b\|]`、`effect E, k`、`Some (exception p)` |
+| 文字でない範囲、配列、`effect` のパターンと、`match` の腕のいちばん外でない `exception` のパターン | `1..5`、`[\|a; b\|]`、`effect E, k`、`Some (exception p)` |
+
+式の中の `(module M)` は、中身が引数の無い拡張構築子一つ（`struct type exn += E end` など）のときだけ下ろす。
+ほかの中身では、受け取った側が `M.x` や二つ目の構築子を読めないので、`` unsupported first-class module `(module M)` `` の誤りにする（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
+
+小数のパターン（`1.5`、`-2.5`）は、値が等しいときに合う。`0.` は `-0.` にも合い、`nan` に合う小数は無い（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
 
 埋め込んだ標準ライブラリのソースは、この検査の対象にしない。
 残る形の数は、試験 `adr0277_i8_library_forms_are_listed` に固定する。
+標準ライブラリの中のこれらの形は、実行した所で、`` stdlib/arg.ml:1:9: unsupported expression `…` `` の形の文面を標準出力に書いて失敗 `14` で止まる（[ADR 0307](adr/0307-reject-unsupported-expressions-and-patterns.md)）。
 
 関数の引数は、書いた順ではなく、ラベルで仮引数に合わせる（[ADR 0314](adr/0314-match-ocaml-arguments-by-label.md)）。
 `f ~a`、`f ?a`、`f ~(a : t)` は、`f ~a:a`、`f ?a:a`、`f ~a:(a : t)` と同じである。

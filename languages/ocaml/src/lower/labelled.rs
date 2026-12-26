@@ -711,7 +711,7 @@ impl LowerCtx {
                 var(v)
             }));
         }
-        let mut take = |i: usize| values[i].take().unwrap_or_else(unit);
+        let mut take = |i: usize| values[i].take().unwrap_or_else(unit); // checked: the plan takes each argument once
         let mut later = Vec::new();
         let mut passed = Vec::with_capacity(plan.fills.len() + plan.rest.len());
         for fill in &plan.fills {
