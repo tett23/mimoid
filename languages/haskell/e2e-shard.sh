@@ -33,7 +33,7 @@ adr0194::adr0194_i1_multithread_mode_allows_concurrent_calls 22
 adr0197_read::adr0197_i7_read_matches_ghc 30
 adr0288::adr0288_i1_views_in_bindings_use_outer_names 33
 adr0194::adr0194_i3_nested_call_from_host_callback 35
-adr0202::adr0202_i4_matches_time_and_fixed 51
+adr0202::adr0202_i4_matches_time_and_fixed 89
 adr0202::adr0202_i4_names_have_the_types_of_ghc 40
 adr0207::adr0207_i3_get_matches_binary 30
 adr0207::adr0207_i4_put_matches_binary 30
@@ -67,7 +67,7 @@ adr0183::adr0183_i1_nested_bang_patterns 48
 adr0203::adr0203_i1_matches_base 46
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
-adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 69
+adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 124
 adr0221::adr0221_i1_programs_match_ghc 39
 adr0223::adr0223_a4_infix_programs_match_ghc_2 39
 adr0198::adr0198_a2_names_have_the_types_of_ghc 38
@@ -111,7 +111,7 @@ adr0181::adr0181_i2_special_arguments_terminate 21
 adr0198::adr0198_i6_every_character 21
 adr0203::adr0203_i1_table_matches_base 21
 adr0230::adr0230_i4_output_is_unchanged 21
-adr0193::adr0193_i4_nested_exception_reaches_outer_call 35
+adr0193::adr0193_i4_nested_exception_reaches_outer_call 63
 adr0198::adr0198_i5_lazy_chunks 20
 adr0220::adr0220_i5_cycles_stop 20
 adr0221_constraints::adr0221_i1_class_arguments_are_counted 20
