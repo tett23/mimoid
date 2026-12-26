@@ -323,6 +323,35 @@ Mimoid でビルドを試した upstream テストの例と、GHC で実行し�
 | `stefan-hoeck/idris2-array` | `81a943b091` | 13 | 2 | 0 |
 | `ohad/paella` | `e0833468a8` | 15 | 2 | 2 |
 
+## 上流テスト再試行の準備と停止箇所
+
+[ADR 0357](../adr/0357-run-pinned-popular-library-test-suites.md) の台帳で、固定キャッシュにある 120 件の `.fetched-rev` とマニフェストの SHA が一致した。キャッシュ印の照合は、キャッシュ内の全ファイルの再検証を含まない。ビルド定義の候補はファイル名から静的に探索した。候補のある件数を次に示す。候補はテストの入口や対象件数の確定には使っていない。
+
+| 言語 | 固定キャッシュ印一致 | ビルド定義候補あり | 参照と Mimoid の上流テスト照合済み |
+| --- | ---: | ---: | ---: |
+| Haskell | 20 | 20 | 0 |
+| Scala 3 | 20 | 19 | 0 |
+| OCaml | 20 | 20 | 0 |
+| F# | 20 | 20 | 0 |
+| Koka | 20 | 2 | 0 |
+| Idris 2 | 20 | 20 | 0 |
+
+台帳と候補一覧は `.wip/work/upstream-0357-0367/inventory.tsv` と `build-definitions.tsv` に置いた。Haskell は Cabal と hpack、Scala 3 は sbt、OCaml は Dune と opam、F# は MSBuild、Koka はパッケージ・Make・CMake、Idris 2 は ipkg と Make の定義名を候補にした。候補の無い 19 件も、テストが存在しないとは判定していない。
+
+上流テストを両経路で実行するには、独立したテスト集合、固定依存、実行承認と隔離が必要だった。[ADR 0358](../adr/0358-build-upstream-test-dependency-graphs.md) のロック検証は、入力のダイジェストと依存閉包を検査できる。通常のセッションでは `sandbox-exec` が `sandbox_apply: Operation not permitted` を返した。セッション外の試行では、固定した単一プロセスを Seatbelt で起動し、ファイル・環境・通信の制限を確認した。Mimoid の隔離コンパイルは、libpeghs の実行時ライブラリ 26 件を固定した上で、Rust が guard page の初期化に使う `hw.pagesize_compat` の読み取りを許可すると、自作 2 モジュールの MCOR を 22,908 バイト生成できた。現行の隔離バックエンドはフォークを許可しないため、子プロセスを使う上流ビルドへの対応は残る。OCaml では Dune と OCaml コンパイラを PATH 上で確認できなかった。
+
+Parsec の固定版では、Cabal 定義にある 4 スイートすべての入口を `inspect-cabal` で抽出できた。`parsec-issue127` 以外の 3 スイートは `tasty` と `tasty-hunit` を要求する。GHC 9.14.1 の `ghc-pkg list` には両パッケージの登録が無く、依存を固定して解決する工程が残った。既存の GHC 参照実行形式 `parsec-issue127` を Seatbelt 内で再実行し、`Right ()` と終了コード 0 を得た。Cabal から抽出したテストソース 1 件とライブラリソース 25 件を固定し、変更後の Haskell コンパイラに隔離内で渡したところ、`src/Text/Parsec/Pos.hs` の `deriving Data` が拒否された。この試行は完全な 4 スイートの照合に含めていない。参照実行とビルド診断の生ログは `.wip/work/upstream-0357-0367/parsec/` にある。
+
+自作の Haskell 検証例は GHC 9.14.1 と Mimoid でビルドし、`run-pair` で両方を独立した Seatbelt 隔離内で実行した。双方が終了コード 0 を返し、ID `sum` の出力 `42` が一致した。Mimoid は前回のコンパイル試行で作ったバイナリを用いた。この検証例は上流テストの通過件数に含めていない。
+
+[ADR 0363](../adr/0363-keep-koka-call-plans-and-host-effects.md) の固定版 `std/os/path.kk` をオブジェクト生成で再確認した。修正前は `std__os__path__xhomedir` に `rt_env_into` の宣言が無く終了コード 1 だった。ソースモジュールの組み立てに既存の環境ホストエフェクト宣言を追加すると、同じ入力と `--emit obj --no-opt` で終了コード 0、283,880 バイトのオブジェクトを得た。Koka の `map` 候補選択、引数個数、上流ランナーの実行はこの試験に含めていない。
+
+Idris 2 の固定版 Frex では `map = gmap id` のオブジェクト生成時の拒否を再現した。MCOR は 3,958 バイトで、オブジェクト生成は `gmap` に実引数 2 個、仮引数 3 個と診断して終了コード 1 だった。依存する型の表面だけから引数の個数を決めず、定義の節に現れる明示引数も数えるように修正した。同じ固定入力から終了コード 0 で 13,064 バイトのオブジェクトを生成した。型エイリアスを返す自作の部分適用例は、Mimoid のネイティブ実行で `42` を返した。Idris 2 の固定版参照処理系と上流スイートの実行は未確認である。[ADR 0364](../adr/0364-keep-idris-runtime-implicit-binders-and-call-arity.md)。
+
+OCaml の多相バリアント、Scala 3 の配列コピー、Koka のホストエフェクトの検査では、初回の Rust ビルドが `No space left on device` で止まった。再試行では OCaml の 2 件、Scala 3 の 1 件、Koka の 1 件が通過した。F# の `failwithf` の 1 件、Haskell の `Typeable` の 3 件と既存の 7 件、Idris 2 の今回の 1 件と既存の 33 件、OCaml の既存の 21 件も通過した。これらはコンパイラの回帰テストである。
+
+Template Haskell では GHC 9.14.1 の `runMetaHook` で式・宣言の AST を取得した。名前捕捉の検証例では AST が新しい束縛とトップレベルの `Main.base` を区別したが、GHC の pretty printer が修飾を落とした。単純なテキスト化の結果は GHC と Mimoid の双方で `102` となった。手で修飾を復元すると双方で `42` になった。自動の往復で名前の同一性を維持する方法が残っている。
+
 ## 参考文献
 
 - Mimoid、[ADR 0133](../adr/0133-twenty-popular-libraries-and-sampling-ci.md)。全件の選定とビルド検査の定義。2026-12-26 参照。
