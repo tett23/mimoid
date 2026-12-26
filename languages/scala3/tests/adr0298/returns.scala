@@ -17,6 +17,11 @@ def t(o: Option[Int]): Int =
   finally println("fin")
 def p(xs: List[Int], d: => Int): List[Int] = xs.map(_ + d)
 def q(x: => (Int, Int)): Int = x match { case (a, b) => a - b }
+class Deferred(use: Boolean) {
+  def ??(x: => Int): Int = if use then x else 3
+}
+def symbolic(c: Deferred): Int =
+  (c ?? { return 7 }) * 2
 @main def main(): Unit =
   println(f(Some(4))); println(f(None))
   println(g(true)); println(g(false))
@@ -25,3 +30,5 @@ def q(x: => (Int, Int)): Int = x match { case (a, b) => a - b }
   println(p(List(1, 2), { println("d"); 10 }))
   println(q({ println("q"); (5, 3) }))
   println(scala.collection.immutable.List.fill(2)(late(true, 3)))
+  println(symbolic(new Deferred(true)))
+  println(symbolic(new Deferred(false)))

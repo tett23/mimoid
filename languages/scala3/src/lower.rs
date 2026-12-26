@@ -19,9 +19,7 @@ use crate::typeck::{
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType, PrimOp,
 };
-use mimoid_lang_common::ast_kit::{
-    Pat, PatArm, collect_free_vars, compile_pat_arms_or, fold_infix,
-};
+use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms_or};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::early_return::misplaced_return;
 use mimoid_lang_common::escape;
@@ -6685,43 +6683,37 @@ impl LowerCtx {
         let Some(first_pre) = inf.child_rule("PrefixExpr") else {
             return self.reject_expr(inf);
         };
-        // Each right operand carries the operator before it, for the messages.
-        let mut rest: Vec<(String, (TypedExpr, &CstNode))> = Vec::new();
+        let mut rest = Vec::new();
         for tail in inf.child_rules("InfixTail") {
             let Some(op_n) = tail.child_rule("InfixOp") else {
                 return self.reject_expr(tail);
             };
             let op = op_n.collect_text().trim().to_owned();
-            let rhs = if let Some(pe) = tail.child_rule("PrefixExpr") {
-                self.lower_argument(pe, scope, |ctx| ctx.lower_prefix_expr(pe, env, scope))?
-            } else if let Some(ca) = tail.child_rule("ColonArgument") {
-                self.lower_argument(ca, scope, |ctx| ctx.lower_colon_arg(ca, env, scope))?
-            } else {
+            let Some(rhs) = tail
+                .child_rule("PrefixExpr")
+                .or_else(|| tail.child_rule("ColonArgument"))
+            else {
                 return self.reject_expr(tail);
             };
-            rest.push((op, (rhs, op_n)));
+            rest.push((op, op_n, rhs));
         }
 
         // An assignment operator binds weaker than all others: `x += a + b` is `x += (a + b)`.
-        if let Some(at) = rest.iter().position(|(op, _)| is_assign_op(op)) {
+        if let Some(at) = rest.iter().position(|(op, _, _)| is_assign_op(op)) {
             if at > 0
-                || rest[1..].iter().any(|(op, _)| is_assign_op(op))
+                || rest[1..].iter().any(|(op, _, _)| is_assign_op(op))
                 || inf.child_rule("MatchClause").is_some()
             {
                 return Err(unsupported_assign_target(first_pre));
             }
-            let (op, rhs) = rest.remove(0);
-            let rhs = self.fold_infix_ops(rhs, &rest, scope)?;
-            return self.lower_compound_assign(first_pre, &op, rhs, env, scope);
+            let (op, _, rhs) = &rest[0];
+            let rhs = self.lower_infix_operand(rhs, env, scope)?;
+            let rhs = self.lower_infix_ops(rhs, &mut &rest[1..], 1, env, scope)?;
+            return self.lower_compound_assign(first_pre, op, rhs, env, scope);
         }
 
         let first = self.lower_prefix_expr(first_pre, env, scope)?;
-        let mut base = if rest.is_empty() {
-            first
-        } else {
-            let at = rest[0].1.1;
-            self.fold_infix_ops((first, at), &rest, scope)?
-        };
+        let mut base = self.lower_infix_ops(first, &mut rest.as_slice(), 1, env, scope)?;
 
         // Match clauses after infix expr (`e match ...`)
         for mc in inf.child_rules("MatchClause") {
@@ -6739,31 +6731,53 @@ impl LowerCtx {
         Ok(base)
     }
 
-    /// The operators of `rest` applied to `first`, by their precedence.
-    fn fold_infix_ops(
+    fn lower_infix_operand(
         &mut self,
-        first: (TypedExpr, &CstNode),
-        rest: &[(String, (TypedExpr, &CstNode))],
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let mut err = None;
-        let mut pos = 0;
-        let (value, _) = fold_infix(first, rest, 1, &mut pos, &scala_op_spec, &mut |l, op, r| {
-            let value = match self.infix(l.0.clone(), op, r.0.clone()) {
-                Some(value) => Ok(value),
-                None => {
-                    // The operator, not its argument, tells that the argument is given by name.
-                    let arg = self.lower_argument(r.1, scope, |_| Ok(r.0));
-                    arg.and_then(|arg| self.infix_method(l.0.clone(), op, arg, r.1))
+        self.lower_argument(node, scope, |ctx| match node.kind.as_str() {
+            "ColonArgument" => ctx.lower_colon_arg(node, env, scope),
+            _ => ctx.lower_prefix_expr(node, env, scope),
+        })
+    }
+
+    /// Lower a precedence group, entering a closure before lowering a by-name operand.
+    fn lower_infix_ops(
+        &mut self,
+        mut lhs: TypedExpr,
+        rest: &mut &[(String, &CstNode, &CstNode)],
+        min_prec: u8,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        while let Some(((op, at, rhs), tail)) = rest.split_first() {
+            let (prec, right_assoc) = scala_op_spec(op);
+            if prec < min_prec {
+                break;
+            }
+            *rest = tail;
+            let next_prec = if right_assoc { prec } else { prec + 1 };
+            let mut lower_rhs = |ctx: &mut Self| {
+                let first = ctx.lower_infix_operand(rhs, env, scope)?;
+                ctx.lower_infix_ops(first, rest, next_prec, env, scope)
+            };
+            lhs = if self.by_name_argument(at) == Some(true) {
+                let arg = self.lower_argument(at, scope, lower_rhs)?;
+                self.infix_method(lhs, op, arg, at)?
+            } else {
+                let rhs = lower_rhs(self)?;
+                match self.infix(lhs.clone(), op, rhs.clone()) {
+                    Some(value) => value,
+                    None => {
+                        let arg = self.lower_argument(at, scope, |_| Ok(rhs))?;
+                        self.infix_method(lhs, op, arg, at)?
+                    }
                 }
             };
-            let value = value.unwrap_or_else(|e| {
-                err.get_or_insert(e);
-                l.0
-            });
-            (value, l.1)
-        });
-        err.map_or(Ok(value), Err)
+        }
+        Ok(lhs)
     }
 
     fn lower_prefix_expr(
