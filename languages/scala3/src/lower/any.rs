@@ -162,6 +162,12 @@ impl LowerCtx {
         if e.full == *to {
             return e;
         }
+        if matches!(from, Ty::Pi { .. })
+            && let Some(class) = to.head_con()
+            && let Some(instance) = self.instance_of_function(class, &e)
+        {
+            return self.of_type(instance, to);
+        }
         let e = self.of_type(e, from);
         if *to == Ty::con("Any") {
             return self.as_any(from, e);

@@ -315,6 +315,11 @@ pub(super) fn replace_metas(ty: &Ty, f: &Ty) -> Ty {
     }
 }
 
+/// The place of the function that the `_` in `node` make. That of `node` is the place of its body.
+pub(crate) fn section_of(node: &CstNode) -> Place {
+    (node.span.end.offset, node.span.start.offset)
+}
+
 /// A name that no program can define, among the members of an anonymous class.
 pub(super) const ANONYMOUS: &str = "new";
 
@@ -1802,6 +1807,7 @@ impl Infer {
 
     pub(super) fn expr(&mut self, node: &CstNode, want: Option<&Ty>) -> Ty {
         self.table.forget(place_of(node));
+        self.table.forget(section_of(node));
         let ty = self.expr_value(node, want);
         self.widen(node, ty, want)
     }
@@ -1938,8 +1944,29 @@ impl Infer {
                     .record_change(place_of(node), node, ty, want.clone());
                 want.clone()
             }
+            Some(want) if self.is_instance_of_function(&ty, want) => {
+                let mut places = Vec::new();
+                collect_direct_placeholders(node, &mut places);
+                places.retain(|p| !self.placeholders.contains_key(p));
+                let place = if places.is_empty() || is_underscore(node) {
+                    self.record(place_of(node), want);
+                    place_of(node)
+                } else {
+                    section_of(node)
+                };
+                self.table.record_change(place, node, ty, want.clone());
+                want.clone()
+            }
             _ => ty,
         }
+    }
+
+    /// Whether a function `ty` is used where an instance of the class `want` with one method is
+    /// needed.
+    fn is_instance_of_function(&self, ty: &Ty, want: &Ty) -> bool {
+        matches!(ty, Ty::Pi { .. })
+            && (want.head_con()).is_some_and(|class| self.ctx.missing_method(class).is_some())
+            && self.is_subtype(ty, want)
     }
 
     /// A number where `want` is a wider number is converted.

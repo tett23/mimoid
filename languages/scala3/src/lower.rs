@@ -9,7 +9,9 @@ use crate::classes::{
     vt_key_setter, vt_key_super,
 };
 use crate::runtime::{double_text, equals_null, float_text, string_equals, string_text};
-use crate::typeck::infer::{BIG_INT, RANGE, VECTOR, element_of, flat_map_class, parameters_of};
+use crate::typeck::infer::{
+    BIG_INT, RANGE, VECTOR, element_of, flat_map_class, parameters_of, section_of,
+};
 use crate::typeck::{
     DefSigMeta, ExtensionCandidate, ImplicitCandidate, ResolvedDict, collect_direct_placeholders,
     env_def_sigs, env_ext_candidates, env_given_candidates, extract_type_params_and_bounds,
@@ -3096,7 +3098,9 @@ impl LowerCtx {
             .ok_or("object missing Id")?;
         let tstats = template_stats(obj);
         let obj_sym = qualified_symbol(&self.module_path, &obj_name);
-        let obj_meta = self.class_metas.get(&obj_sym).cloned();
+        // The class with the name of the object has the same symbol.
+        let obj_meta =
+            (self.class_metas.get(&obj_sym).cloned()).filter(|m| m.kind == ClassKind::Object);
         let has_parents = obj_meta.as_ref().is_some_and(|m| !m.parent_refs.is_empty());
 
         let outer = self.enter_module(self.module_path.child(&obj_name), false);
@@ -3734,7 +3738,23 @@ impl LowerCtx {
         let mut cscope = BTreeSet::new();
         cscope.insert(cap_fn.clone());
         let no_member = self.stop_without_member(&meta.symbol);
-        let is_method = self.is_method(&linearized_ancestors(&meta.symbol, &self.class_metas));
+        let lin = linearized_ancestors(&meta.symbol, &self.class_metas);
+        let is_method = self.is_method(&lin);
+        // The methods that the class defines itself.
+        let metas = self.class_metas.clone();
+        let mut own = BTreeMap::new();
+        for ancestor in lin.iter().rev().filter_map(|c| metas.get(c)) {
+            for m in ancestor.methods.iter().filter(|m| !m.is_abstract) {
+                let function = format!("{}__{}", ancestor.symbol, m.name);
+                own.extend(self.typed_method(&lin, m, &function));
+                let closure = mimoid_lang_common::ir::closure(function, Vec::new());
+                own.insert(vt_key_method(&m.name), closure);
+            }
+        }
+        let no_member = own.into_iter().fold(no_member, |rest, (key, method)| {
+            let is_key = prim(PrimOp::Eq, vec![var(&mid_v), int(i64::from(key))]);
+            if_else(is_key, method, rest)
+        });
         let vt_body = if_else(
             prim(
                 PrimOp::Eq,
@@ -3761,17 +3781,25 @@ impl LowerCtx {
 
     /// The name of the one method that the instances of `class` lack.
     pub(crate) fn missing_method(&self, class: &str) -> Option<String> {
-        let meta = self.class_metas.get(class)?;
-        let is_open = matches!(meta.kind, ClassKind::Trait | ClassKind::Class);
-        let mut missing = meta.methods.iter().filter(|m| m.is_abstract);
-        let method = missing.next().filter(|_| is_open)?;
-        missing.next().is_none().then(|| method.name.clone())
+        self.sam_info(class).map(|(_, method)| method.name)
+    }
+
+    /// The function `e` as an instance of `class`, if that lacks one method.
+    fn instance_of_function(&mut self, class: &str, e: &TypedExpr) -> Option<TypedExpr> {
+        let (meta, method) = self.sam_info(class)?;
+        let wrapped = self.wrap_sam_inst(&meta, &method.name, method.arity, e.expr.clone());
+        Some(TypedExpr::inst(wrapped, meta.symbol))
     }
 
     fn sam_info_of_ty(&self, ty: &Ty) -> Option<(ScalaClassMeta, ClassMethodMeta)> {
         let head = ty_head_con(ty)?;
         let csym = self.resolve_class_by_parts(&[head.to_owned()])?;
-        let meta = self.class_metas.get(&csym)?;
+        self.sam_info(&csym)
+    }
+
+    /// The class `class` and the one method that its instances lack.
+    fn sam_info(&self, class: &str) -> Option<(ScalaClassMeta, ClassMethodMeta)> {
+        let meta = self.class_metas.get(class)?;
         if !matches!(meta.kind, ClassKind::Trait | ClassKind::Class) {
             return None;
         }
@@ -5847,12 +5875,17 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let value = if self.free_placeholders(node).is_empty() {
-            self.lower_expr_value(node, env, scope)?
-        } else {
-            self.lower_maybe_placeholder(node, None, env, scope)?
-        };
-        Ok(self.typed_node(node, value))
+        if self.free_placeholders(node).is_empty() {
+            let value = self.lower_expr_value(node, env, scope)?;
+            return Ok(self.typed_node(node, value));
+        }
+        // The change at the place of `node` is that of the body, which has been made.
+        let function = self.lower_maybe_placeholder(node, None, env, scope)?;
+        let ty = self.type_at(node).filter(|_| function.is_fn).cloned();
+        Ok(match ty {
+            Some(ty) => self.of_type(function, &ty),
+            None => function,
+        })
     }
 
     fn lower_expr_value(
@@ -9052,10 +9085,13 @@ impl LowerCtx {
             self.placeholders.remove(&span);
         }
         let (ph_vars, body) = self.untupled(node, ph_vars, res?.expr);
-        Ok(TypedExpr::func(
-            self.lift_closure(ph_vars, body, scope),
-            Ty::Undetermined,
-        ))
+        let function = self.lift_closure(ph_vars, body, scope);
+        let function = TypedExpr::func(function, Ty::Undetermined);
+        let change = self.type_table().and_then(|t| t.change(section_of(node)));
+        Ok(match change.cloned() {
+            Some(change) => self.changed(function, &change),
+            None => function,
+        })
     }
 
     /// `{ case ... }`, `{ x => ... }` or `{ stats }` (ADR 0063: the lambda of a block

@@ -388,3 +388,30 @@ fn adr0305_i3_an_empty_collection_is_compared_without_the_type_of_its_elements()
         "false\ntrue\n",
     );
 }
+
+/// A function where an instance of a class that lacks one method is needed.
+#[test]
+fn adr0305_i1_a_function_is_an_instance_with_one_method() {
+    check(
+        include_str!("adr0305/instances.scala"),
+        include_str!("adr0305/instances.out"),
+    );
+}
+
+/// The result of a function that `_` makes changes its form once.
+#[test]
+fn adr0305_i1_the_result_of_a_section_changes_its_form_once() {
+    check(
+        include_str!("adr0305/sections.scala"),
+        include_str!("adr0305/sections.out"),
+    );
+}
+
+/// An object without parents beside a class of the same name that has some is not an instance.
+#[test]
+fn adr0305_i1_a_class_keeps_its_form_beside_an_object() {
+    check(
+        include_str!("adr0305/companions.scala"),
+        include_str!("adr0305/companions.out"),
+    );
+}
