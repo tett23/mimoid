@@ -398,6 +398,20 @@ Koka では検査対象の既存 4 スイートが計 28 件通過した。固�
 
 OCaml では、OCaml 5.4.1、Dune 3.21.1、ppx_expect 0.17.3、ppx_inline_test 0.17.1 を固定した参照環境で、小さな fixture の PPX 展開を確認した。展開物は 10,450 バイトで、元の選択に含まれる三つの試験位置と生成後の登録位置が一致した。Dune のランナーは意図して設けた `expected` と `actual` の不一致一件だけを報告した。Mimoid は展開物の 21 行目で `Ppx_expect_runtime.Current_file.set` の呼び出しに必要なラベルを解決できなかった。C の捕捉操作は別の試験で確認し、Mimoid が生成した二つのネイティブ実行形式の標準出力・標準エラーを順に捕捉すると位置は 3、6 バイトで、内容は `outerr` だった。この試験では PPX ランナーを同一プロセスに接続していない。 [展開と参照実行の検証](../../scripts/upstream/fixtures/ocaml-expect/check-dune.sh) · [捕捉境界の検証](../../scripts/upstream/fixtures/ocaml-expect/check-boundaries.sh)。
 
+## 互換構文、Dune のモジュール解決、ゲスト事前検査後の再試行
+
+固定ソースの 120 件について取得印、ビルド定義候補と閉包を照合した。静的抽出あり 42 件、アダプター拒否 62 件、探索範囲に対応候補が無いもの 16 件だった。各行を `.wip/work/upstream-adrs-0371-0373/rerun.tsv` に保存した。実行に進んだ Parsec 以外の 119 件は、候補拒否 62 件、テスト入口が未確定 16 件、抽出済みだが固定マニフェスト未提出 41 件で止まった。
+
+Parsec の `issue127` は、承認済みの参照実行形式を隔離内で再実行し、終了コード 0 と `Right ()` を得た。同じ入口の Mimoid ビルドは `Text/Parsec/Pos.hs` の `deriving Data` で終了コード 1 だった。両処理系で上流試験の照合を完了したライブラリは 0 本である。自作の結果照合 fixture では、参照側を終了コード 1 にしても Mimoid 側の終了コード 0 と出力がログに保存された。
+
+[ADR 0373](../adr/0373-broker-upstream-build-tool-processes-in-a-linux-guest.md) の事前検査は、承認済み計画のダイジェスト、ゲストの固定物と依存マニフェストを確認する。既存の Colima ゲストには cgroup v2 があったが、`/sys/fs/selinux/enforce` を読めず、Dune も見つからなかった。起動に必要な実行時の強制を確認できないため、この環境で上流ビルドツールを起動していない。根拠は `guest-capabilities.log` に保存した。
+
+Koka 3.1.3 の公式 macOS arm64 配布物のダイジェストを照合し、`ctx _` と `ctx Cons(1, _)` の最小例を実行した。前者は `42`、後者は `[1,2]` と `[1,3]` を返し、Mimoid の明示プロファイルでも一致した。固定版 parsing が使う版を確定できていないため、このプロファイルを parsing の判定には割り当てていない。同じ固定版 parsing の既定構文でのビルドは `ast-parser.kk:98:200` の `map` の曖昧さで止まる。 [ADR 0371](../adr/0371-select-koka-context-hole-syntax-by-version.md) · [Koka 3.1.3 の配布物](https://github.com/koka-lang/koka/releases/tag/v3.1.3)。
+
+固定版 Dream `e7015527` では、`--dune-module-map` に `dream-pure` の所有元と公開パスを指定し、同じ固定版のソースを使ってコンパイルを試した。`Dream_pure.Formats`、`Dream_pure.Message`、`Dream_pure.Stream` の参照を越え、`site_prefix.ml:35` の `Router.path` で止まった。同じ固定版の `router.ml` と所有元内の別名を加えると、`router.ml:55` の `Lwt.map` で止まった。外部依存の Lwt を閉包に入れていないためである。この試行はライブラリのコンパイル診断として記録し、上流テストの実行件数には含めていない。 [ADR 0372](../adr/0372-resolve-ocaml-dune-wrapped-library-modules.md)。
+
+ネストした OCaml の `.mli` にあるラベルを解決する回帰例は、ネイティブと Wasm の両方で通過した。PPX の展開済みソースだけを与えた試行は、引き続き `Ppx_expect_runtime.Current_file.set` のラベルで止まった。Dune のモジュール対応を自動生成し、固定したランタイム依存を一緒に渡す工程が残っている。 [ADR 0314](../adr/0314-match-ocaml-arguments-by-label.md) · [ADR 0367](../adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md) · [ADR 0369](../adr/0369-bridge-ocaml-expect-test-output-capture.md)。
+
 ## 参考文献
 
 - Mimoid、[ADR 0133](../adr/0133-twenty-popular-libraries-and-sampling-ci.md)。全件の選定とビルド検査の定義。2026-12-26 参照。

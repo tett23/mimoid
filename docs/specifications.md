@@ -3346,6 +3346,11 @@ macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runt
 
 `run-pair` は固定ロックと別々の承認、既存の専用作業ディレクトリを使って両経路のログを先に確保し、参照側の実行が失敗した場合も Mimoid 側の実行を試す。標準出力・標準エラー・終了値を経路別に記録し、両方が終了コード 0 の場合に ID を照合する。`compare SELECTION REFERENCE_STDOUT MIMOID_STDOUT` は、選択ファイルの各行を独立に確定したテスト ID として読む。双方の記録に同じ ID と `pass`、同じ出力が必要である。個別 ID を取得できないスイートは `compare-suite REFERENCE MIMOID` で、スイート入口、選択条件、実行件数、通過件数、終了値、出力を照合する。確定済みの結果は `summarize` で固定リビジョンに照合し、上流スイートと smoke test の通過件数を別々に集計する。OCaml の期待出力を照合する `compare-ocaml-expect` は、独立に確定した試験とチェックポイントが両ランナーの記録にあることを検査する。[ADR 0367](adr/0367-expand-pinned-ocaml-ppx-for-inline-tests.md)。
 
+
+`mimoid-koka --koka-syntax-profile 3.1.3` は、明示指定した実行で `ctx` 式内の `_` を穴として扱う。元のソース位置、穴の個数の検査、評価順序を保持する。指定が無い場合は従来の構文を使い、未検証の版を指定すると入力を読む前に拒否する。固定した上流試験に使う参照版はプロジェクトの根拠から選ぶ。[ADR 0371](adr/0371-select-koka-context-hole-syntax-by-version.md)。
+
+`mimoid-ocaml --dune-module-map FILE MAIN.ml ...` は、準備済みの Dune モジュール対応を読み込む。TSV の `unit` は所有元、単位名、マップのディレクトリからのソースパスを持つ。`export` は公開パスと所有元・単位名、`local` は所有元の内側の別名、`depends` は単位間の依存を記録する。マップの公開パスと所有元内の別名を名前解決に使い、宣言した依存順に初期化する。Dune からマップを自動生成する工程は未実装である。[ADR 0372](adr/0372-resolve-ocaml-dune-wrapped-library-modules.md)。
+
 ## 形式検証（Lean 4 と TLA+）
 
 `formal/` 配下の Lean 4 証明（停止性 4 モジュール、マルチスレッド安全性 1 モジュール、および循環の回収 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)、[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)、[lean-dependencies-cycle-collection.md](lean-dependencies-cycle-collection.md)）。
