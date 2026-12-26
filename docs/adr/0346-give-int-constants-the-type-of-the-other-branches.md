@@ -1,6 +1,6 @@
 # ADR 0346: Scala 3 の枝の整数の定数を、ほかの枝の数の型にそろえる
 
-Status: proposed {"depends":["docs/adr/0305-infer-types-in-the-scala-frontend.md"]}
+Status: accepted {"depends":["docs/adr/0305-infer-types-in-the-scala-frontend.md"]}
 
 ## 文脈
 

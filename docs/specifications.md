@@ -2934,7 +2934,9 @@ Scala 3 の数と添字は、Java 21 で動く Scala 3.5.0 と同じ値と例外
 範囲の外の添字は、配列では `ArrayIndexOutOfBoundsException`、文字列の `charAt` と `substring` では `StringIndexOutOfBoundsException`、`List` では `IndexOutOfBoundsException` を投げる。要素への代入は、右辺を計算した後、書く前に添字を調べる。文字列の添字は UTF-8 のバイトで数える。
 文字列の `toByte`、`toShort`、`toInt`、`toLong` は、符号と、BMP の十進の数字だけを読む。`toDouble` は、前後の空白、末尾の `f` と `d`、`0x` の小数、`NaN`、`Infinity` も読む。読めない文字列は `NumberFormatException` を投げ、`toIntOption` などは `None` を返す。
 `BigInt` は埋め込みライブラリのクラスで、正確な整数を持つ。四則、`%`、`/%`、シフト、比較、`pow`、`mod`、`gcd`、`abs`、`min`、`max`、`signum`、`bitLength`、`toInt`、`toLong`、`toDouble` を持ち、`BigInt` が要る所にある整数は `BigInt` に変換する。
-`Double` が要る所にある整数の型の式は、`Double` に変換する。`List(1, 2.5)` のような並びと、`if`、`match`、`try` の枝では、`Int` の定数（リテラル、リテラルどうしの計算、型を書かない `final val`）を、ほかの全ての値に共通の一つの数の型にそろえる。`println(if b then 1 else 2.0)` のように `Any` を受ける所の枝は、そろえない。
+`Double` が要る所にある整数の型の式は、`Double` に変換する。
+`if`、`match`、`try` の枝と `List`、`Array`、`Vector` の要素では、推論の結果を置く場所が型を決めておらず、`Int` の定数以外の値が一つ以上あってすべて同じ `Int` 以外の数の型を持つなら、定数をその型に変換する（[ADR 0346](adr/0346-give-int-constants-the-type-of-the-other-branches.md)）。
+`Any` や合併型が期待される場所には、この推論規則を適用しない。
 `case class`、`enum`、組、`List`、`Option` の `==` は、同じ構築子で欄が全て等しいときに真になる。`equals` を定義したクラスはその `equals` を使い、ほかのクラスと配列は同じものかどうかを調べる。
 `println`、`toString`、`s"…"`、文字列の `+` は、`P(1,a)`、`Some(a)`、`List(1, 2)`、`(1,a)`、`()`、`null` の形で書き、`toString` を定義したクラスはその結果を、例外は `<クラスの完全な名前>: <文面>` を、`case object` は名前を書く。`toString` を定義していないクラスのインスタンスを書く所では、`` unsupported member of `<クラス>` `` を書いて止まる。
 `Any`、`AnyVal`、`AnyRef`、`Matchable` の値は、値と型の情報の組にする（[ADR 0305](adr/0305-infer-types-in-the-scala-frontend.md)）。型の情報は、種類、型の名前、表示の関数、比較の関数を持つ。`null` は組にしない。
