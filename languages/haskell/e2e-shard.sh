@@ -22,6 +22,7 @@
 # Rows that took longer in the CI run of 2fa9327 on 2026-12-25 have that time. The rows of
 # adr0197_i10 are that time, divided when the test was.
 # The rows of adr0199 (but i2_i3) and adr0198_i9_frontend are estimates from a run of whole files.
+# The adr0186_i4 weight comes from the macOS CI run of 9cac53c5 (16.78 seconds).
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -93,6 +94,7 @@ adr0201::adr0201_i3_matches_transformers 31
 adr0283::adr0283_i1_used_bodies_give_the_same_core 31
 adr0175::adr0175_i4_literals_beyond_the_range_are_rejected 30
 adr0183::adr0183_i10_numeric_literals 30
+adr0186::adr0186_i4_records_shows_and_monads_are_unchanged 17
 adr0257::adr0257_i4_second_trees_exist_only_where_the_texts_differ 42
 adr0301::adr0301_i1_i2_deep_programs_match_ghc 30
 adr0189::adr0189_i9_cpp_defines 29
