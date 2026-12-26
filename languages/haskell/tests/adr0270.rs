@@ -30,6 +30,12 @@ fn adr0270_i5_exported_synonyms_work_at_two_types() {
     ghc_programs::check(PROGRAMS, "exported");
 }
 
+/// `module M` in an export list.
+#[test]
+fn adr0270_i5_modules_export_the_synonyms_that_they_import() {
+    ghc_programs::check(PROGRAMS, "reexported");
+}
+
 #[test]
 fn adr0270_i6_unconstrained_synonyms_take_no_dictionary() {
     let source = "{-# LANGUAGE PatternSynonyms #-}

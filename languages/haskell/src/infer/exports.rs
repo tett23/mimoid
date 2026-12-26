@@ -413,6 +413,29 @@ impl Infer<'_> {
                 Self::export_ctor(iface, &n, c)?;
             }
         }
+        let pat_syn_in_both = |n: &str, p: &PatSynInfo| {
+            let ps = self.scope.pat_syns.get(n);
+            ps.is_some_and(|ps| ps.iter().any(|u| same_pat_syn(u, p)))
+        };
+        for (k, ps) in &self.scope.pat_syns {
+            let Some(n) = unqualified(k) else { continue };
+            for p in ps.iter().filter(|p| pat_syn_in_both(&n, p)) {
+                self.export_pat_syn(iface, &n, p)?;
+            }
+        }
+        // Whether the name `n`, which `module` bundled with a type, is in scope in both ways.
+        let bundled_in_both = |n: &str, module: &str| {
+            let q = format!("{target}.{n}");
+            if is_conname(n) {
+                let ps = self.scope.pat_syns.get(&q).into_iter().flatten();
+                ps.filter(|p| p.module == module)
+                    .any(|p| pat_syn_in_both(n, p))
+            } else {
+                let vs = self.scope.values.get(&q).into_iter().flatten();
+                vs.filter(|v| v.module == module)
+                    .any(|v| value_in_both(n, v))
+            }
+        };
         for (k, ts) in &self.scope.types {
             let Some(n) = unqualified(k) else { continue };
             let Some(unq) = self.scope.types.get(&n) else {
@@ -441,7 +464,20 @@ impl Infer<'_> {
                     let named = |k: &str| self.scope.types.contains_key(k);
                     named(n) && named(&format!("{target}.{n}"))
                 }));
-                Self::export_type(iface, &n, t, subs)?;
+                let bundled = self.bundled.get(&type_entity_id(t));
+                let bundled: Vec<String> = bundled
+                    .into_iter()
+                    .flatten()
+                    .filter(|(s, module)| bundled_in_both(s, module))
+                    .map(|(s, _)| s.clone())
+                    .collect();
+                Self::export_type(iface, &n, t, subs.chain(bundled.iter().cloned()))?;
+                if !bundled.is_empty() {
+                    let names = iface.bundled.entry(n.clone()).or_default();
+                    for s in &bundled {
+                        add_name(names, s);
+                    }
+                }
             }
         }
         Ok(())

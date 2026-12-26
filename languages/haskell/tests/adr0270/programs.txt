@@ -486,3 +486,92 @@ module B where
 pattern Two <- ((== 2) -> True)
 --- output
 (True,False)
+=== reexported: module
+{-# LANGUAGE PatternSynonyms #-}
+import R
+f :: T -> Int
+f (T a b) = a + b
+g One = va (V 5)
+g n = n
+main = print (f (T 1 2), ta (T 3 4), g 1, g 7)
+--- file R.hs
+module R (module S) where
+import S
+--- file S.hs
+{-# LANGUAGE PatternSynonyms #-}
+module S (T (MkT, T, ta, tb), U (.., V, va), pattern One, W) where
+data T = MkT { ta :: Int, tb :: Int, tc :: Int }
+pattern T :: Int -> Int -> T
+pattern T a b <- MkT a b _ where T a b = MkT a b 0
+{-# COMPLETE T #-}
+data U = U Int
+pattern V :: Int -> U
+pattern V { va } = U va
+pattern One :: Int
+pattern One = 1
+newtype W = W Int
+--- output
+(3,3,5,7)
+=== reexported: bundled with the type
+{-# LANGUAGE PatternSynonyms #-}
+import R (T (..), U (..), pattern One)
+f :: T -> Int
+f (T a b) = a + b
+g One = va (V 5)
+g n = n
+main = print (f (T 1 2), ta (T 3 4), g 1, g 7)
+--- file R.hs
+module R (module S) where
+import S
+--- file S.hs
+{-# LANGUAGE PatternSynonyms #-}
+module S (T (MkT, T, ta, tb), U (.., V, va), pattern One, W) where
+data T = MkT { ta :: Int, tb :: Int, tc :: Int }
+pattern T :: Int -> Int -> T
+pattern T a b <- MkT a b _ where T a b = MkT a b 0
+{-# COMPLETE T #-}
+data U = U Int
+pattern V :: Int -> U
+pattern V { va } = U va
+pattern One :: Int
+pattern One = 1
+newtype W = W Int
+--- output
+(3,3,5,7)
+=== reexported: twice and qualified
+{-# LANGUAGE PatternSynonyms #-}
+import qualified Q
+import Q (T (..))
+main = print (case Q.T 1 2 of { T a b -> a + b }, Q.va (Q.V 5), case 1 of { Q.One -> True; _ -> False })
+--- file Q.hs
+module Q (module X) where
+import R as X
+--- file R.hs
+module R (module S) where
+import S
+--- file S.hs
+{-# LANGUAGE PatternSynonyms #-}
+module S (T (MkT, T, ta, tb), U (.., V, va), pattern One, W) where
+data T = MkT { ta :: Int, tb :: Int, tc :: Int }
+pattern T :: Int -> Int -> T
+pattern T a b <- MkT a b _ where T a b = MkT a b 0
+{-# COMPLETE T #-}
+data U = U Int
+pattern V :: Int -> U
+pattern V { va } = U va
+pattern One :: Int
+pattern One = 1
+newtype W = W Int
+--- output
+(3,5,True)
+=== reexported: own module
+{-# LANGUAGE PatternSynonyms #-}
+import O (T (..), pattern P)
+main = print (case T 1 of { P n -> n })
+--- file O.hs
+{-# LANGUAGE PatternSynonyms #-}
+module O (module O) where
+data T = T Int
+pattern P n = T n
+--- output
+1
