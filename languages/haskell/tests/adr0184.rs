@@ -394,3 +394,83 @@ fn adr0184_i10_nothing_outside_the_managed_bytes_is_used() {
         assert_eq!(text(&out.stdout), want, "{name}");
     }
 }
+
+/// A3: the declarations of golem and peg-hs, without the 9 of the modules that only wasm
+/// builds. Each C function has a call or its address in the C, and each export a definition.
+#[test]
+fn adr0184_a3_declarations_of_golem_have_c() {
+    let mut total = 0;
+    for (name, count) in [
+        ("CLib", 5),
+        ("Driver", 5),
+        ("Embed", 19),
+        ("Font", 39),
+        ("FontLicense", 2),
+        ("Plugin", 7),
+        ("Specimen", 1),
+        ("Watchdog", 5),
+    ] {
+        let path = ffi_dir().join("golem").join(format!("{name}.hs"));
+        let source = std::fs::read_to_string(path).unwrap();
+        let ffi = compile(&source)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .ffi
+            .unwrap();
+        // The entity is the first string of a declaration, and the name is its last word.
+        let names: Vec<&str> = source
+            .split("\nforeign ")
+            .skip(1)
+            .map(|d| d.split('"').nth(1).unwrap())
+            .map(|e| e.split(' ').next_back().unwrap().trim_start_matches('&'))
+            .collect();
+        assert_eq!(names.len(), count, "{name}");
+        total += names.len();
+        let c: String = ffi
+            .c_sources
+            .iter()
+            .filter(|(unit, _)| unit.starts_with(name))
+            .map(|(_, c)| c.as_str())
+            .collect();
+        for f in names {
+            assert!(c.contains(f), "{name}: no C for {f}");
+        }
+    }
+    assert_eq!(total, 83);
+}
+
+/// A8: with C in the program, `mallocBytes` gives C memory, and the bytes are those of GHC.
+/// `PEG_HS_SRC` is a clone of peg-hs; without it or one where ghq puts it, nothing is checked.
+#[test]
+fn adr0184_a8_cbor_direct_writes_the_bytes_of_ghc() {
+    let peg_hs = std::env::var_os("PEG_HS_SRC").map_or_else(
+        || PathBuf::from("/Users/tett23/repositories/src/github.com/tett23/peg-hs"),
+        PathBuf::from,
+    );
+    let src = peg_hs.join("packages/peg-runtime/src/Peg/Runtime");
+    if !src.is_dir() {
+        eprintln!("skipped: {} is not there", src.display());
+        return;
+    }
+    let dir = temp_dir("cbor");
+    let exe = dir.join("main");
+    let mut args = vec![ffi_dir().join("CborDirect.hs")];
+    for module in [
+        "Position",
+        "Internal",
+        "Json",
+        "Syntax",
+        "Cbor",
+        "Cbor/Direct",
+    ] {
+        args.push(src.join(format!("{module}.hs")));
+    }
+    args.extend(["-o".into(), exe.clone()]);
+    let args: Vec<&str> = args.iter().map(|a| a.to_str().unwrap()).collect();
+    let built = mimoid_hs(&args);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let out = Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let want = std::fs::read_to_string(ffi_dir().join("CborDirect.out")).unwrap();
+    assert_eq!(text(&out.stdout), want);
+}
