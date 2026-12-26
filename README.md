@@ -42,6 +42,8 @@ The verified target languages are:
 - Emet (the functional language inside [tett23/golem](https://github.com/tett23/golem))
 - Haskell, Scala 3, OCaml 5, F# 8, Koka 3, and Idris 2 (standalone `libpeghs` `b4d5179`-based compiler projects under `languages/` and E2E verified via `MCOR` static linking; see [ADR 0086](docs/adr/0086-integrate-peg-hs-head.md), [ADR 0094](docs/adr/0094-update-peg-hs-head-5c9e704.md), [ADR 0123](docs/adr/0123-update-peg-hs-head-7b924e0.md), [ADR 0141](docs/adr/0141-update-peg-hs-head-4ced2f0.md), [ADR 0154](docs/adr/0154-update-peg-hs-head-758ba17.md), [ADR 0254](docs/adr/0254-update-peg-hs-head-b4d5179.md), and [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md))
 
+Scala 3 numeric inference follows Scala 3.5.0 for `Int` constants in branches and collection elements. For example, `val x = if b then 1 else 2.0` infers `Double` for `x`. See [ADR 0346](docs/adr/0346-give-int-constants-the-type-of-the-other-branches.md).
+
 For these languages, `mimoid` weakens support for mutability to maximize guarantees of purity and immutability, aiming for faster execution by reducing unnecessary branches and speculative execution.
 
 ## Tier-1 Targets

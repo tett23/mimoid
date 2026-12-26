@@ -3453,6 +3453,7 @@ pub(super) fn lower_val_expr(
                     | PrimOp::ExactIsSmall
                     | PrimOp::ExactSmallVal
                     | PrimOp::ExactFromSmall
+                    | PrimOp::ClosureArity
                     | PrimOp::ExactLen
                     | PrimOp::ExactNeg
                     | PrimOp::ExactNew

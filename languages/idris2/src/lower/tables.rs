@@ -2757,7 +2757,7 @@ impl LowerCtx {
             });
         }
         let (mut implicit, auto) = match pi.kind.as_str() {
-            "ImplicitPi" => (true, false),
+            "ImplicitPi" | "DefaultImplicitPi" => (true, false),
             "ExplicitPi" => {
                 let is_fat = pi
                     .child_rule("BindSymbol")
@@ -2850,13 +2850,13 @@ impl LowerCtx {
                 let Some(tail) = node.child_rule("OpTail") else {
                     return lhs;
                 };
+                if tail.has_token("=") {
+                    // Nothing compares the sides.
+                    return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
+                }
                 match (tail.child_rule("IOperator"), tail.child_rule("Expr")) {
                     (Some(op), Some(e)) => {
                         let op = op.collect_text().trim().to_owned();
-                        if op == "=" {
-                            // Nothing compares the sides.
-                            return Ty::apps(Ty::con("Equal"), vec![Ty::Undetermined; 2]);
-                        }
                         let rhs = self.read_node_bound(e, t, depth, bound);
                         Ty::apps(Ty::Con(op), vec![lhs, rhs])
                     }

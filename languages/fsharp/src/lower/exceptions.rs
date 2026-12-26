@@ -25,6 +25,7 @@ pub(super) const ARGUMENT: &str = "System.ArgumentException";
 pub(super) const OUT_OF_RANGE: &str = "System.ArgumentOutOfRangeException";
 pub(super) const DIVIDE_BY_ZERO: &str = "System.DivideByZeroException";
 pub(super) const FORMAT: &str = "System.FormatException";
+pub(super) const NULL_REFERENCE: &str = "System.NullReferenceException";
 pub(super) const INVALID_CAST: &str = "System.InvalidCastException";
 pub(super) const MATCH_FAILURE: &str = "Microsoft.FSharp.Core.MatchFailureException";
 pub(super) const OVERFLOW: &str = "System.OverflowException";
@@ -86,7 +87,7 @@ const TYPES: &[(&str, &str, &str)] = &[
         "Operation is not valid due to the current state of the object.",
     ),
     (
-        "System.NullReferenceException",
+        NULL_REFERENCE,
         "System.SystemException",
         "Object reference not set to an instance of an object.",
     ),
@@ -446,7 +447,7 @@ impl LowerCtx {
     }
 
     /// The name that .NET gives the type `name` of this module.
-    pub(super) fn runtime_name(&self, name: &str) -> String {
+    pub(crate) fn runtime_name(&self, name: &str) -> String {
         let (namespace, modules) = self
             .module_path
             .0

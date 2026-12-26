@@ -80,3 +80,99 @@ fn adr0232_i1_operations_in_host_call_arguments_reach_their_handler() {
         }
     }
 }
+
+/// A closure of a program with a handler gets fewer arguments than it takes, or more.
+#[test]
+fn adr0232_i1_closures_take_their_arguments_in_any_number_of_calls() {
+    let names = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+    let ask = |n| perform(None, "ask", vec![n]);
+    let digits = |n: FrontendExpr| add(prim(PrimOp::Mul, vec![var("a"), int(10)]), n);
+    let ten_times = || resume_expr(prim(PrimOp::Mul, vec![var("n"), int(10)]));
+    let clauses = [
+        (HandlerKind::TailResumptive, ten_times(), 10),
+        (HandlerKind::GeneralCont, add(ten_times(), int(100)), 410),
+    ];
+    // Each of `one_by_one f`, `both f`, and `first f` computes `f 4 2` for a curried `f`.
+    let callers = ["one_by_one", "both", "first"];
+    for (kind, clause, asked) in &clauses {
+        for caller in callers {
+            let call = |f| app(caller, vec![closure(f, vec![])]);
+            let body = [
+                call("plain"),
+                call("asks"),
+                call("returns"),
+                call("asks_returns"),
+            ]
+            .into_iter()
+            .fold(ask(int(1)), add);
+            let handler = FrontendHandler {
+                op: "ask".to_owned(),
+                params: names(&["n"]),
+                kind: *kind,
+                body: clause.clone(),
+            };
+            let funcs = vec![
+                simple_fn("plain", false, names(&["a", "b"]), digits(var("b"))),
+                simple_fn(
+                    "asks",
+                    false,
+                    names(&["a", "b"]),
+                    add(digits(var("b")), ask(int(0))),
+                ),
+                simple_fn(
+                    "returns",
+                    false,
+                    names(&["a"]),
+                    closure("plain", vec![var("a")]),
+                ),
+                simple_fn(
+                    "asks_returns",
+                    false,
+                    names(&["a"]),
+                    let_in(
+                        "x",
+                        ask(int(0)),
+                        closure("asks", vec![add(var("a"), var("x"))]),
+                    ),
+                ),
+                simple_fn(
+                    "one_by_one",
+                    false,
+                    names(&["f"]),
+                    let_in(
+                        "p",
+                        call_closure(var("f"), vec![int(4)]),
+                        call_closure(var("p"), vec![int(2)]),
+                    ),
+                ),
+                simple_fn(
+                    "both",
+                    false,
+                    names(&["f"]),
+                    call_closure(var("f"), vec![int(4), int(2)]),
+                ),
+                simple_fn(
+                    "first",
+                    false,
+                    names(&["f"]),
+                    call_closure(closure("both", vec![]), vec![var("f")]),
+                ),
+                simple_fn("body", false, vec![], body),
+                simple_fn(
+                    "start",
+                    false,
+                    vec![],
+                    write(
+                        handle_expr(app("body", vec![]), vec![handler], None),
+                        int(0),
+                    ),
+                ),
+                make_mimoid_entry("start"),
+            ];
+            let module = make_module("test", CtorRegistry::default(), funcs);
+            // The clause runs four times: for `body`, once in `asks`, and twice in `asks_returns`.
+            let end = 4 * 42 + asked;
+            assert_e2e_without_and_with_optimization(&[module], &format!("{end}\n"));
+        }
+    }
+}

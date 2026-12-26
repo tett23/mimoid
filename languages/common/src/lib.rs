@@ -27,5 +27,6 @@ pub mod read_number;
 pub mod shortest;
 pub mod single;
 pub mod types;
+pub mod utf16;
 pub mod utf8;
 pub mod width;

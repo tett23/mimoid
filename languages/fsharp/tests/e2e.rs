@@ -610,7 +610,8 @@ fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
     assert_eq!(a.1, 1);
     assert_eq!(b.1, 2);
     assert_ne!(a.0, b.0);
-    for m in &mods {
+    // The functions that write strings are in a module after those of the files (ADR 0321).
+    for m in &mods[..3] {
         assert!(ctor(m, "T").is_none());
         assert_eq!(ctor(m, "None"), Some((102, 0)));
         assert_eq!(ctor(m, "Some"), Some((103, 1)));

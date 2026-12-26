@@ -434,6 +434,7 @@ fn is_reusable_inst(inst: &SsaInst) -> bool {
                 | PrimOp::FRound32
                 | PrimOp::FloatToBits
                 | PrimOp::BitsToFloat
+                | PrimOp::ClosureArity
                 | PrimOp::StrLen
         ),
         SsaInst::TriOp { .. } => false,
@@ -1148,6 +1149,7 @@ pub(super) const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::FloatToBits => 77,
         PrimOp::BitsToFloat => 78,
         PrimOp::ArrayUnshare => 79,
+        PrimOp::ClosureArity => 80,
     }
 }
 
@@ -1603,6 +1605,7 @@ pub(super) const fn is_pure_dce_inst(inst: &SsaInst) -> bool {
                 | PrimOp::FRound32
                 | PrimOp::FloatToBits
                 | PrimOp::BitsToFloat
+                | PrimOp::ClosureArity
                 | PrimOp::StrLen
         ),
         SsaInst::BinOp { op, .. } => matches!(

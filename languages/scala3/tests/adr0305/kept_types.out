@@ -1,0 +1,33 @@
+Box(b)
+true
+Box(b)1.5
+b
+first b
+Box(1.5)
+n=3
+true
+first 3
+Box(4)
+5
+Box((1,p))
+<x>
+<1.5>
+fixed
+<c>
+fixed
+holds s
+holds 1.0
+anon h
+holds 2.5
+wrapped w
+1.5c
+Loud l
+List(Loud 2.5)
+Loud Loud 1
+(a b)
+true
+StackList(q)
+false
+ext e
+ext 2.5
+true

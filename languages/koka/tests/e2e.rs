@@ -1521,3 +1521,44 @@ fun main()
         "8\n9\n1\n14\n30\n3\n9\n9\n9\n",
     );
 }
+
+/// The expected output is that of Koka 3.2.9.
+#[test]
+fn a_constructor_with_fields_is_a_function_value() {
+    assert_program_prints(
+        &[(
+            "constructors.kk",
+            r#"type shape
+  Circle(r : int)
+  Rect(w : int, h : int)
+  Empty
+struct wrap<a>(item : a)
+fun area(s : shape) : int
+  match s
+    Circle(r) -> r * r * 3
+    Rect(w, h) -> w * h
+    Empty -> 0
+fun twice(f : (int, int) -> shape, a : int) : shape
+  f(a, a + 1)
+fun make(c : bool) : (int -> shape)
+  if c then Circle else fn(k) Rect(k, 2)
+fun main()
+  [1,2].map(Just).map(fn(m) m.default(0) + 1).show.println
+  [1,2].map(Circle).map(area).show.println
+  area(twice(Rect, 3)).println
+  area(make(True)(2)).println
+  area(make(False)(2)).println
+  val f = Rect
+  [f(1,2), Empty, Circle(1)].map(area).sum.println
+  [1,2,3].zipwith([4,5,6], Rect).map(area).show.println
+  [1,2].foldr(Nil, Cons).show.println
+  [1,2].zipwith([3,4], Tuple2).map(fn(p) p.fst * p.snd).show.println
+  ["a","b"].map(Wrap).map(item).join("-").println
+  Just(3).map(Wrap).map(fn(w) w.item).default(0).println
+  val gs = [Circle, fn(k) Rect(k, k)]
+  gs.map(fn(g) area(g(3))).show.println
+"#,
+        )],
+        "[2,3]\n[3,12]\n12\n12\n4\n5\n[4,10,18]\n[1,2]\n[3,8]\na-b\n3\n[27,9]\n",
+    );
+}

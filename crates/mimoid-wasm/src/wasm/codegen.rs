@@ -812,6 +812,26 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                     }
                     b.push(0xAD); // i64.extend_i32_u
                 }
+                PrimOp::ClosureArity => {
+                    // The total, without the flag in its top bit, less the captures.
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x28); // i32.load
+                    write_u32_leb(b, 2);
+                    write_u32_leb(b, 12);
+                    b.push(0x41);
+                    write_i32_leb(b, i32::MAX);
+                    b.push(0x71); // i32.and
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x28); // i32.load
+                    write_u32_leb(b, 2);
+                    write_u32_leb(b, 8);
+                    b.push(0x6B); // i32.sub
+                    b.push(0xAD); // i64.extend_i32_u
+                }
                 PrimOp::ExactIsNull => {
                     b.push(0x20);
                     write_u32_leb(b, ctx.local_of(*arg));

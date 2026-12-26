@@ -1284,11 +1284,20 @@ runStep : Int -> Int
 runStep w =
   let MkMyIORes x' w' = step w
    in x' + w'
+"#;
+    compile_one("Main.idr", src, false).expect("let pattern in scope");
+
+    // The name is in scope, and its value is not passed at run time.
+    let src = r#"module Main
 
 addImplicit : {m : Nat} -> Fin (m + n) -> Nat
 addImplicit _ = m
 "#;
-    compile_one("Main.idr", src, false).expect("let pattern and implicit binder in scope");
+    let error = compile_one("Main.idr", src, false).expect_err("the value of `m` is not passed");
+    assert!(
+        error.contains("4:17: cannot determine the value of `m`"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1338,13 +1347,12 @@ fn idris2_std_dir() -> Option<std::path::PathBuf> {
 fn adr0116_i6_a2_idris2_stdlib_150_files_compile() {
     const ROSTER: &str = include_str!("unsupported-std-files.txt");
     /// The errors for a form that has no lowering (ADR 0307, 0323).
-    const FORMS: [&str; 6] = [
+    const FORMS: [&str; 5] = [
         ": unsupported expression `",
         ": unsupported pattern `",
         ": unsupported operator `",
         ": unsupported literal `",
-        ": cannot determine the value of `_`",
-        ": cannot determine the value of `%search`",
+        ": cannot determine the value of `",
     ];
     let Some(root) = idris2_std_dir() else {
         return;

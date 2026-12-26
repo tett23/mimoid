@@ -6764,6 +6764,20 @@ where
                         asm.lsr_imm(rd, T1, 31);
                     }
                 }
+                PrimOp::ClosureArity => {
+                    // The total, without the flag in its top bit, less the captures.
+                    let null = asm.new_label();
+                    asm.mov_reg(T0, ra);
+                    asm.mov_imm64(T1, 0);
+                    asm.cbz_label(T0, null);
+                    asm.ldrw_base(T1, T0, 12);
+                    asm.lsl_imm(T1, T1, 33);
+                    asm.lsr_imm(T1, T1, 33);
+                    asm.ldrw_base(T0, T0, 8);
+                    asm.sub_reg(T1, T1, T0);
+                    asm.bind(null);
+                    asm.mov_reg(rd, T1);
+                }
                 PrimOp::ExactIsNull => {
                     asm.cmp_imm12(ra, 0);
                     asm.cset(rd, Cond::Eq);

@@ -507,7 +507,7 @@ pub(crate) fn allocate_linear_scan_excluding(
 }
 
 /// Packs non-overlapping `AllocCon { is_local: true }` stack regions using `plan.intervals`
-/// extended across `Copy`/`Force`/`Select`/block-param aliases, interior field uses, and the
+/// extended across `Copy`/`Force`/`Select`/reuse/block-param aliases, interior field uses, and the
 /// constructors, closures, and thunks that hold the region (ADR 0174 I1).
 /// Returns `(relative_byte_offset_by_vreg, total_local_bytes)`.
 pub(crate) fn pack_local_alloc_slots(
@@ -533,6 +533,19 @@ pub(crate) fn pack_local_alloc_slots(
         changed = false;
         for bb in &func.blocks {
             for inst in &bb.insts {
+                // The new constructor is in the memory of the old one.
+                if let SsaInst::AllocReuse {
+                    dst, token: src, ..
+                }
+                | SsaInst::DropReuse {
+                    dst_token: dst,
+                    src,
+                    ..
+                } = inst
+                {
+                    let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
+                    changed |= extend_end(&mut eff, *src, dst_end);
+                }
                 match inst {
                     SsaInst::Copy { dst, src } | SsaInst::Force { dst, src } => {
                         let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
@@ -2314,6 +2327,65 @@ fn link_windows_coff(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimoid_ir::mcore::Purity;
+    use mimoid_ir::mssa::SsaBlock;
+
+    /// The memory of a constructor on the stack is in use while the constructor that reuses it is.
+    #[test]
+    fn adr0174_i1_a_reused_constructor_keeps_its_memory() {
+        let local = |dst, field| SsaInst::AllocCon {
+            dst,
+            tag: 1,
+            fields: vec![field],
+            is_local: true,
+        };
+        let reuse = |token| SsaInst::AllocReuse {
+            dst: 3,
+            token,
+            tag: 1,
+            fields: vec![0],
+            guaranteed_unique: true,
+        };
+        let taken = SsaInst::DropReuse {
+            dst_token: 2,
+            src: 1,
+            arity: 1,
+        };
+        for reused in [vec![reuse(1)], vec![taken, reuse(2)]] {
+            let mut insts = vec![local(1, 0)];
+            insts.extend(reused);
+            insts.extend([local(4, 0), SsaInst::Drop { src: 4 }]);
+            let func = SsaFunc {
+                name: "reuse".to_owned(),
+                is_pub: true,
+                params: vec![0],
+                borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: Vec::new(),
+                    insts,
+                    term: SsaTerm::Return { val: 0 },
+                }],
+                num_vregs: 5,
+                vreg_types: vec![ValType::Unknown; 5],
+                ret_type: ValType::Unknown,
+                purity: Purity::TotalPure,
+            };
+            // The first constructor ends where the second starts, and the second is read last.
+            let plan = RegAllocPlan {
+                locs: Vec::new(),
+                used_callee: Vec::new(),
+                spill_count: 0,
+                intervals: vec![(0, 9), (1, 2), (2, 3), (3, 8), (5, 6)],
+            };
+            let (offsets, total) = pack_local_alloc_slots(&func, &plan);
+            assert_ne!(offsets[&1], offsets[&4]);
+            assert_eq!(total, 48);
+        }
+    }
 
     #[test]
     fn adr0191_i4_error_values_match_and_are_distinct() {

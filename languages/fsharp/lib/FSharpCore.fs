@@ -297,75 +297,34 @@ module Operators =
         else if total then (if y = y then -1 else if x = x then 1 else 0)
         else -9223372036854775808L
 
-    /// The code point that starts at the byte `i` of a string in UTF-8.
-    let __codePoint s i =
-        let b = __mimoid_str_at s i
-        let next k = __mimoid_str_at s (i + k) - 128
-        if b < 128 then b
-        else if b < 224 then (b - 192) * 64 + next 1
-        else if b < 240 then ((b - 224) * 64 + next 1) * 64 + next 2
-        else (((b - 240) * 64 + next 1) * 64 + next 2) * 64 + next 3
-
-    /// The number of UTF-16 code units of the bytes of `s` from `i`.
-    let rec __unitsFrom s i acc =
-        if i >= __mimoid_str_len s then acc
-        else
-            let b = __mimoid_str_at s i
-            if b < 128 then __unitsFrom s (i + 1) (acc + 1)
-            else if b < 192 then __unitsFrom s (i + 1) acc
-            else if b < 240 then __unitsFrom s (i + 1) (acc + 1)
-            else __unitsFrom s (i + 1) (acc + 2)
-
-    /// `String.CompareOrdinal x y`: the difference of the first UTF-16 code units that differ.
+    /// `String.CompareOrdinal x y`: the difference of the first UTF-16 units that differ.
     /// When one string starts with the other, .NET 8 reads the zero that ends the shorter one if
     /// its length is zero or odd, and returns the difference of the lengths otherwise.
     let __compareStrings x y =
         let n = __mimoid_str_len x
         let m = __mimoid_str_len y
-        // The first byte that differs, moved back to the start of its character
-        let rec start i = if i > 0 && __mimoid_str_at x i / 64 = 2 then start (i - 1) else i
-        let unit c = if c < 65536 then c else 55296 + (c - 65536) / 1024
         let rec go i =
             if i >= n && i >= m then 0
             else if i >= n || i >= m then
-                let shorter = if i >= n then __unitsFrom x 0 0 else __unitsFrom y 0 0
-                if shorter > 0 && shorter % 2 = 0 then __unitsFrom x i 0 - __unitsFrom y i 0
-                else if i >= n then 0 - unit (__codePoint y i)
-                else unit (__codePoint x i)
-            else if __mimoid_str_at x i = __mimoid_str_at y i then go (i + 1)
+                if i > 0 && i % 2 = 0 then n - m
+                else if i >= n then 0 - __mimoid_str_at y i
+                else __mimoid_str_at x i
             else
-                let k = start i
-                let a = __codePoint x k
-                let b = __codePoint y k
-                if unit a = unit b then a - b else unit a - unit b
+                let a = __mimoid_str_at x i
+                let b = __mimoid_str_at y i
+                if a = b then go (i + 1) else a - b
         go 0
 
-    /// The bytes of the white space of Unicode that starts at the byte `i` of `s`, or 0
-    let __spaceAt s i =
-        let n = __mimoid_str_len s
-        let at k = if i + k < n then __mimoid_str_at s (i + k) else 0
-        let b = at 0
-        if b = 32 || (b >= 9 && b <= 13) then 1
-        else if b = 194 && (at 1 = 133 || at 1 = 160) then 2
-        else if b = 225 && at 1 = 154 && at 2 = 128 then 3
-        else if b = 227 && at 1 = 128 && at 2 = 128 then 3
-        else if b = 226 && at 1 = 129 && at 2 = 159 then 3
-        else if b = 226 && at 1 = 128 then
-            let c = at 2
-            if (c >= 128 && c <= 138) || c = 168 || c = 169 || c = 175 then 3 else 0
-        else 0
+    /// Whether the unit `c` is white space in Unicode
+    let __isSpace c =
+        c = 32 || (c >= 9 && c <= 13) || c = 133 || c = 160 || c = 5760
+        || (c >= 8192 && c <= 8202) || c = 8232 || c = 8233 || c = 8239 || c = 8287 || c = 12288
 
     /// `s.Trim()`
     let __trim s =
         let n = __mimoid_str_len s
-        let rec first i =
-            let k = if i < n then __spaceAt s i else 0
-            if k = 0 then i else first (i + k)
-        let rec last i =
-            if i >= 1 && __spaceAt s (i - 1) = 1 then last (i - 1)
-            else if i >= 2 && __spaceAt s (i - 2) = 2 then last (i - 2)
-            else if i >= 3 && __spaceAt s (i - 3) = 3 then last (i - 3)
-            else i
+        let rec first i = if i < n && __isSpace (__mimoid_str_at s i) then first (i + 1) else i
+        let rec last i = if i > 0 && __isSpace (__mimoid_str_at s (i - 1)) then last (i - 1) else i
         let from = first 0
         if from >= n then "" else __mimoid_str_sub s from (last n - from)
 
@@ -471,13 +430,10 @@ module Operators =
                     // The negation of the smallest number is the number.
                     if negated && v > -2147483648L then 0 - v else v
 
-    /// `char s`: the only UTF-16 code unit of `s`
+    /// `char s`: the only UTF-16 unit of `s`
     let __parseChar s =
-        let n = __mimoid_str_len s
-        let b = if n > 0 then __mimoid_str_at s 0 else 255
-        let size = if b < 128 then 1 else if b < 224 then 2 else if b < 240 then 3 else 0
-        if n = 0 || size <> n then __formatError "String must be exactly one character long."
-        else __codePoint s 0
+        if __mimoid_str_len s <> 1 then __formatError "String must be exactly one character long."
+        else __mimoid_str_at s 0
 
     /// The number that `float s` reads, with an exponent, or one of `+inf.0`, `-inf.0` and `+nan.0`
     let __floatText s =
@@ -521,6 +477,14 @@ module Operators =
             else if __mimoid_str_len nan > 0 then nan
             else __invalidFormat t
 
+    /// `s.[start..finish]`, where the bounds outside `s` are those of `s`. The lowering
+    /// gives `s.[start..]` the largest integer as its end.
+    let __textSlice s start finish =
+        let from = if start < 0 then 0 else start
+        let last = __mimoid_str_len s - 1
+        let until = if finish > last then last else finish
+        if from > until then "" else __mimoid_str_sub s from (until - from + 1)
+
     /// `arr.[i]`
     let __arrayItem arr i =
         if i < 0 || i >= __mimoid_array_len arr then __outsideArray () else __mimoid_array_get arr i
@@ -530,7 +494,7 @@ module Operators =
         if i < 0 || i >= __mimoid_array_len arr then __outsideArray () else __mimoid_array_set arr i v
 
     /// `s.[i]`
-    let __byteItem s i =
+    let __unitItem s i =
         if i < 0 || i >= __mimoid_str_len s then __outsideArray () else __mimoid_str_at s i
 
     /// `a.[start..finish] <- b`, which writes nothing when it stops.
@@ -842,17 +806,10 @@ module __CoreList =
     let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
     /// The reverse of `before`, and then `after`.
     let __onto before after = fold (fun acc x -> x :: acc) after before
-    /// The UTF-16 code units of a string. Only the lowering calls it.
+    /// The UTF-16 units of a string. Only the lowering calls it.
     let __textItems (s: string) =
-        let rec go i acc =
-            if i >= __mimoid_str_len s then rev acc
-            else
-                let c = __codePoint s i
-                if c < 128 then go (i + 1) (c :: acc)
-                else if c < 2048 then go (i + 2) (c :: acc)
-                else if c < 65536 then go (i + 3) (c :: acc)
-                else go (i + 4) (56320 + c % 1024 :: 55232 + c / 1024 :: acc)
-        go 0 []
+        let rec go i acc = if i < 0 then acc else go (i - 1) (__mimoid_str_at s i :: acc)
+        go (__mimoid_str_len s - 1) []
     let map f xs =
         let rec go acc rest =
             match rest with
@@ -1135,6 +1092,13 @@ module __Sequence =
             stop ()
             __mimoid_throw e
     let __both first second = try first () finally second ()
+    /// The set `s` as a sequence, which .NET writes and compares as a set
+    let __ofSet s = __mimoid_seq_set (fun () -> __listStep s)
+    /// `s` as a sequence. A list may be a map, or a set when the type of `s` is not known.
+    let __ofUnknown s =
+        if __mimoid_kind s = 1 then
+            __mimoid_seq_unknown (fun () -> __listStep (__mimoid_cast s))
+        else __mimoid_cast s
     /// Read no further than this step.
     let __cancel step =
         match step with
@@ -1166,6 +1130,21 @@ module __Sequence =
     let toList s =
         if __mimoid_kind s = 1 then __mimoid_cast s
         else __CoreList.rev (fold (fun acc x -> x :: acc) [] s)
+    /// `write` with each of the first `count` items and the result so far, and then `close` with
+    /// the number of the items, which is -1 when there are more. `fail` gives the result when
+    /// reading throws.
+    let __show count write close fail acc s =
+        let rec go n acc step =
+            match __settle step with
+            | Item (x, rest, stop) ->
+                if n = count then
+                    stop ()
+                    close (0 - 1) acc
+                else
+                    let next = __guard stop (fun () -> write n x acc)
+                    go (n + 1) next (rest ())
+            | _ -> close n acc
+        try go 0 acc (__open s) with e -> fail e
     /// The items of the lists that `f` gives.
     let __collectToList f s =
         __CoreList.rev (fold (fun acc x -> fold (fun acc y -> y :: acc) acc (f x)) [] s)
@@ -1391,7 +1370,7 @@ module Array =
             go 1 (__mimoid_array_get arr 0)
     let toList arr = __CoreList.ofArray arr
     let ofList xs = __CoreList.toArray xs
-    let toSeq arr = __mimoid_cast arr
+    let toSeq arr = __Sequence.delay (fun () -> arr)
     let ofSeq s = __CoreList.toArray (__Sequence.toList s)
     let filter pred arr = __CoreList.toArray (__CoreList.filter pred (__CoreList.ofArray arr))
     let choose f arr = __CoreList.toArray (__CoreList.choose f (__CoreList.ofArray arr))
@@ -1543,13 +1522,13 @@ module Array =
     let max arr = reduce (fun a x -> if x > a then x else a) arr
 
 module Seq =
-    let empty = __mimoid_seq (fun () -> __Sequence.__end ())
+    let empty = __mimoid_seq_empty (fun () -> __Sequence.__end ())
     let singleton x = __mimoid_seq (fun () -> __Sequence.__item x (fun () -> __Sequence.__end ()))
     let delay f = __Sequence.delay f
     let toList s = __Sequence.toList s
     let toArray s = __CoreList.toArray (__Sequence.toList s)
     let ofList xs = __mimoid_cast xs
-    let ofArray arr = __mimoid_cast arr
+    let ofArray arr = delay (fun () -> arr)
     let readonly s = delay (fun () -> s)
     let cast s = delay (fun () -> s)
 
@@ -1823,7 +1802,7 @@ module Seq =
                 if eq own k then (own, x :: items) :: tl else (own, items) :: add k x tl
         delay (fun () ->
             let groups = fold (fun groups x -> add (proj x) x groups) [] s
-            __CoreList.map (fun (k, items) -> (k, __CoreList.rev items)) groups)
+            __CoreList.map (fun (k, items) -> (k, delay (fun () -> __CoreList.rev items))) groups)
     let groupBy proj s = __groupWith (fun a b -> a = b) proj s
 
     let initInfinite f =
@@ -2108,7 +2087,7 @@ module Map =
     let tryPick f m = __CoreList.tryPick (fun (k, v) -> f k v) m
     let toList m = m
     let ofList cmp pairs = __CoreList.fold (fun acc (k, v) -> add cmp k v acc) [] pairs
-    let toSeq m = m
+    let toSeq m = __Sequence.delay (fun () -> m)
     let ofSeq cmp pairs = ofList cmp (__Sequence.toList pairs)
     let toArray m = __CoreList.toArray m
     let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)
@@ -2160,7 +2139,7 @@ module Set =
         | x :: _ -> x
     let toList s = s
     let ofList cmp xs = __CoreList.fold (fun acc x -> add cmp x acc) [] xs
-    let toSeq s = s
+    let toSeq s = __Sequence.__ofSet s
     let ofSeq cmp xs = ofList cmp (__Sequence.toList xs)
     let toArray s = __CoreList.toArray s
     let ofArray cmp arr = ofList cmp (__CoreList.ofArray arr)

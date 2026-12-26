@@ -119,7 +119,9 @@ fn adr0110_i4_unused_fsharp_core_emits_no_extra_module() {
 let main _ =
     0
 "#;
-    let mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    let mut mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    // The entry writes the message of an exception in UTF-8 (ADR 0321).
+    mods.retain(|m| !m.funcs.iter().all(|f| f.name.starts_with("__utf16_")));
     assert_eq!(
         mods.len(),
         1,

@@ -1,7 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, EXN, LIST, STRING, argument_of, is_plain};
+use crate::typeck::{BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, whole_type_test};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
@@ -20,6 +20,7 @@ use mimoid_lang_common::names::{
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
 use mimoid_lang_common::types::Ty;
+use mimoid_lang_common::utf16;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -27,6 +28,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 mod assign;
+mod boxes;
 mod choose;
 mod classes;
 mod computation;
@@ -34,6 +36,7 @@ mod exceptions;
 mod format;
 mod integer;
 mod iterate;
+mod lazy;
 mod library;
 mod objects;
 mod operators;
@@ -79,6 +82,7 @@ const TAG_DECLARED: u32 = 112;
 const TAG_DERIVED: u32 = 113;
 const TAG_DISPOSABLE: u32 = 114;
 const TAG_SEQ: u32 = 115;
+const TAG_OBJECT: u32 = 116;
 
 const FSHARP_CORE_SRC: &str = include_str!("../lib/FSharpCore.fs");
 
@@ -346,7 +350,11 @@ pub(crate) fn needed_fsharp_core_chunks_for_cst(cst: &CstNode) -> BTreeSet<&'sta
 fn may_make_sequences(cst: &CstNode) -> bool {
     let tokens = cst.collect_tokens();
     let has = |text: &str| tokens.iter().any(|(_, t)| t.contains(text));
-    let names_one = |t: &str| ["seq", "Seq"].iter().any(|w| contains_ident(t, w));
+    let names_one = |t: &str| {
+        ["seq", "Seq", "IEnumerable"]
+            .iter()
+            .any(|w| contains_ident(t, w))
+    };
     tokens.iter().any(|(_, t)| names_one(t)) || has("..") && has("{")
 }
 
@@ -482,11 +490,25 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
     }
 }
 
-/// Compile missing `FSharp.Core` modules from embedded source and append reachable functions
-/// (ADR 0079).
+/// The character that .NET writes for a half of a surrogate pair without the other.
+pub(crate) const LONE_SURROGATE: char = char::REPLACEMENT_CHARACTER;
+
+/// Add what the program needs of `FSharp.Core`, and turn its strings into those of UTF-16 units
+/// (ADR 0321).
 pub fn compile_fsharp_library(
     _sources: &[mimoid_lang_common::cli::SourceText],
     _csts: &[CstNode],
+    user_env: &NameEnv,
+    mods: Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let mut mods = with_fsharp_core(user_env, mods)?;
+    utf16::convert(&mut mods, "fsharp", LONE_SURROGATE);
+    Ok(mods)
+}
+
+/// Compile missing `FSharp.Core` modules from embedded source and append reachable functions
+/// (ADR 0079).
+fn with_fsharp_core(
     user_env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
@@ -601,6 +623,11 @@ pub fn collect_interface(
     }
     if path != Path::new(FSCORE_PATH) && may_make_sequences(cst) {
         modules.push(ModuleEntry::new(sequence_mark(), Vec::new()));
+    }
+    if path != Path::new(FSCORE_PATH) {
+        let object = boxes::may_make_objects(cst).then(boxes::object_mark);
+        let marks = iterate::number_marks(cst).into_iter().chain(object);
+        modules.extend(marks.map(|mark| ModuleEntry::new(mark, Vec::new())));
     }
     Ok(ModuleInterface {
         input_index,
@@ -747,6 +774,7 @@ fn lower_source(
     funcs.append(&mut ctx.type_functions.borrow_mut().funcs);
     let mut module = make_module("fsharp", ctors, funcs);
     module.cafs = ctx.values.into_cafs();
+    lazy::add_origin(&mut module);
     if module.funcs.iter().any(|f| f.name == "mimoid_entry") {
         module.host_effects.push(exceptions::write_effect());
     }
@@ -1327,7 +1355,7 @@ impl LowerCtx {
         ctors.register_fixed("_Declared", TAG_DECLARED, 3);
         ctors.register_fixed("_Derived", TAG_DERIVED, 2);
         ctors.register_fixed("_Disposable", TAG_DISPOSABLE, 1);
-        ctors.register_fixed("_Seq", TAG_SEQ, 1);
+        ctors.register_fixed("_Seq", TAG_SEQ, 2);
 
         Self {
             ctors: Rc::new(RefCell::new(ctors)),
@@ -3365,6 +3393,13 @@ impl LowerCtx {
                 }
                 ("HatExpr", _, _) => Some(self.lower_hat_expr(part, env, scope)?),
                 ("AppType", Some(x), _) if is_checked => Some(self.checked_cast(x, part)?),
+                ("AppType", Some(x), _)
+                    if self.type_at(part).as_ref().is_some_and(boxes::is_object) =>
+                {
+                    let ty = x.ty.clone().unwrap_or_else(|| self.type_before(node, part));
+                    Some(self.as_object(&ty, x.expr))
+                }
+                ("AppType", Some(x), _) => Some(self.sequence_cast(x, node, part)),
                 (_, x, _) => x,
             };
         }
@@ -3374,6 +3409,9 @@ impl LowerCtx {
     /// `x :?> T`. A value does not have its type at run time, so the cast is only done when `T`
     /// is the type that the inference gives `x`.
     fn checked_cast(&mut self, x: TypedExpr, target: &CstNode) -> Result<TypedExpr, String> {
+        if x.ty.as_ref().is_some_and(boxes::is_object) {
+            return self.cast_object(x.expr, target);
+        }
         match self.test_of(x.ty.as_ref(), target) {
             Some(Test::Always) => return Ok(x),
             Some(Test::Call(test)) => {
@@ -3568,6 +3606,9 @@ impl LowerCtx {
     /// `x :? T`. The test has a result when `x` is an exception or an instance of a class, or when
     /// `T`, a class whose values are not `null`, is the type that the inference gives `x`.
     fn type_test(&mut self, x: TypedExpr, target: &CstNode) -> Result<TypedExpr, String> {
+        if x.ty.as_ref().is_some_and(boxes::is_object) {
+            return self.test_object(x.expr, target);
+        }
         match self.test_of(x.ty.as_ref(), target) {
             None => Err(unsupported_type_test(target)),
             Some(Test::Always) => {
@@ -4042,8 +4083,8 @@ impl LowerCtx {
 
         if let Some(at) = ah.child_rule("Atomic") {
             let head_path = self.simple_path(at);
-            if let Some(path) = head_path {
-                if let Some((f, _)) = self.library_function(at, env)? {
+            if let Some(path) = head_path.filter(|_| !self.is_force(at)) {
+                if let Some((f, _)) = self.known_function(at, env)? {
                     let args = args.into_iter().map(|a| a.expr).collect();
                     let call = mimoid_lang_common::ir::call_closure(f.expr, args);
                     return Ok(TypedExpr::scalar(call));
@@ -4390,7 +4431,13 @@ impl LowerCtx {
             return self.lower_atomic(at, env, scope);
         }
         if ah.has_token("downcast") {
-            return Err(error_at(ah, "unsupported cast `downcast`"));
+            let unsupported = || error_at(ah, "unsupported cast `downcast`");
+            let e = ah.child_rule("AppExpr").ok_or_else(unsupported)?;
+            let ty = self.type_at(ah).ok_or_else(unsupported)?;
+            let x = self.lower_app_expr(e, env, scope)?;
+            let is_object = x.ty.as_ref().is_some_and(boxes::is_object);
+            let x = is_object.then_some(x.expr).ok_or_else(unsupported)?;
+            return self.downcast_object(x, &ty, ah).ok_or_else(unsupported);
         }
         if ah.has_token("upcast")
             && let Some(e) = ah.child_rule("AppExpr")
@@ -4400,7 +4447,13 @@ impl LowerCtx {
         if let Some(new) = ah.child_rule("NewExpr") {
             return self.lower_new(new, env, scope);
         }
-        // `lazy` and `assert`
+        if ah.has_token("lazy")
+            && let Some(e) = ah.child_rule("AppExpr")
+        {
+            let value = self.lower_app_expr(e, env, scope)?;
+            return Ok(self.lazy_value(value.expr));
+        }
+        // `assert`
         Err(unsupported_expression(ah))
     }
 
@@ -4424,7 +4477,7 @@ impl LowerCtx {
         let ac = at.child_rule("AtomCore").ok_or("Atomic missing AtomCore")?;
         // The place of the expression that ends with a postfix.
         let place_to = |pf: &CstNode| (place_of(at).0, place_of(pf).1);
-        if let Some((f, taken)) = self.library_function(at, env)?
+        if let Some((f, taken)) = self.known_function(at, env)?
             && taken <= pfs.len()
         {
             let mut result = f;
@@ -4509,6 +4562,23 @@ impl LowerCtx {
         Ok(cur)
     }
 
+    /// `s.[first..last]` of a string, where a bound may be left out.
+    fn text_slice(
+        &mut self,
+        s: TypedExpr,
+        (first, last): (Option<&CstNode>, Option<&CstNode>),
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let mut bound = |bound: Option<&CstNode>, open: i64| match bound {
+            Some(e) => Ok::<_, String>(self.lower_or_expr(e, env, scope)?.expr),
+            None => Ok(int(open)),
+        };
+        let args = vec![s.expr, bound(first, 0)?, bound(last, i64::from(i32::MAX))?];
+        let slice = app(choose::library("__textSlice"), args);
+        Ok(TypedExpr::string(slice).of_type(&Ty::con(STRING)))
+    }
+
     fn apply_postfix(
         &mut self,
         recv: TypedExpr,
@@ -4523,12 +4593,17 @@ impl LowerCtx {
             if let Some(read) = self.lower_indexer(&recv, pf, env, scope)? {
                 return Ok(read);
             }
+            if recv.is_string
+                && let Some(bounds) = slice_of(pf)
+            {
+                return self.text_slice(recv, bounds, env, scope);
+            }
             let index = single_index(pf).ok_or_else(|| unsupported_expression(pf))?;
             let is_list = |ty: &Ty| argument_of(ty, LIST).is_some();
             let function = if recv.is_array {
                 Some("__arrayItem")
             } else if recv.is_string {
-                Some("__byteItem")
+                Some("__unitItem")
             } else if recv.ty.as_ref().is_some_and(is_list) {
                 None
             } else {
@@ -4690,6 +4765,9 @@ impl LowerCtx {
         prop: &str,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(member) = self.lazy_member(&recv, prop, scope) {
+            return Ok(member);
+        }
         if let Some(ref tname) = recv.type_name
             && let Some(ti) = self.owner_of(tname, prop)
         {
@@ -4851,14 +4929,17 @@ impl LowerCtx {
             return self.lower_record(ac, bb, env, scope);
         }
         if let Some(c) = ac.child_rule("Const") {
-            return lower_const(c);
+            return match c.collect_text().trim() {
+                "null" => Ok(self.null_value(ac)),
+                _ => lower_const(c),
+            };
         }
         if let Some(ka) = ac.child_rule("KeywordAtom") {
             let txt = ka.collect_text();
             return Ok(match txt.trim() {
                 "true" => TypedExpr::scalar(bool_lit(true)),
                 "false" => TypedExpr::scalar(bool_lit(false)),
-                "null" => TypedExpr::scalar(int(0)),
+                "null" => self.null_value(ac),
                 // `base`, `global` and `_`
                 _ => return Err(unsupported_expression(ac)),
             });
@@ -5391,7 +5472,15 @@ impl LowerCtx {
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
-        let p = self.lower_pattern_or(pn.child_rule("PatternOr").unwrap())?;
+        let left = pn.child_rule("PatternOr").unwrap();
+        // `:? T as p` for an `obj`: the value that passes the test is in the object.
+        if let (Some(target), Some(inner)) = (whole_type_test(left), pn.child_rule("Pattern"))
+            && self.type_at(left).as_ref().is_some_and(boxes::is_object)
+        {
+            let inner = self.lower_pattern(inner)?;
+            return self.object_pattern(target, inner);
+        }
+        let p = self.lower_pattern_or(left)?;
         if let Some(sub_p) = pn.child_rule("Pattern") {
             return Ok(match self.lower_pattern(sub_p)? {
                 Pat::Var(name) => Pat::As(name, Box::new(p)),
@@ -5473,6 +5562,9 @@ impl LowerCtx {
             if self.active_case(&raw).is_some() {
                 return Err(unsupported_active_pattern(ph, &raw));
             }
+            if let Some(pat) = self.lazy_pattern(&path, &arg_pats) {
+                return Ok(pat);
+            }
             let known = self.resolve_pattern_ctor(&path);
             if known.is_none()
                 && raw == "Failure"
@@ -5501,6 +5593,9 @@ impl LowerCtx {
     /// has a result only when every value of the type that the inference gives passes the test.
     fn type_test_pattern(&mut self, ap: &CstNode, target: &CstNode) -> Result<Pat, String> {
         let value = self.type_at(ap);
+        if value.as_ref().is_some_and(boxes::is_object) {
+            return self.object_pattern(target, Pat::Wild);
+        }
         self.test_pattern(value.as_ref(), target)
             .ok_or_else(|| unsupported_type_test(target))
     }
@@ -5557,6 +5652,9 @@ impl LowerCtx {
             if !rest.is_empty() || is_bytes {
                 return Err(unsupported_pattern(ap));
             }
+            if sc.collect_text().trim() == "null" {
+                return Ok(self.null_pattern(ap));
+            }
             return expr_to_literal(&lower_sconst(sc)?.expr)
                 .and_then(literal_pattern)
                 .ok_or_else(|| unsupported_pattern(ap));
@@ -5577,6 +5675,10 @@ impl LowerCtx {
             if path.len() > 1 || self.is_in_two_files(&path) {
                 return Err(self.unresolved(li, &path));
             }
+            // `Lazy` without a pattern is `Lazy ()`, not a variable (ADR 0298).
+            if txt == LAZY {
+                return Err(unsupported_pattern(ap));
+            }
             return Ok(Pat::Var(txt));
         }
         match ap
@@ -5586,7 +5688,6 @@ impl LowerCtx {
             .as_str()
         {
             "_" | "()" => Ok(Pat::Wild),
-            "null" => Ok(Pat::Int(0)),
             // The patterns of records and of named fields, and `?x`
             _ => Err(unsupported_pattern(ap)),
         }
@@ -6011,6 +6112,23 @@ fn pattern_names(n: &CstNode) -> Vec<String> {
 fn is_expression(item: &CstNode) -> bool {
     let mut inner = item.children.iter().filter(|c| !c.is_token);
     inner.next().is_some_and(|c| c.kind == "TypedExpr")
+}
+
+/// The bounds of `s.[first..last]`, `s.[first..]`, `s.[..last]` and `s.[*]`.
+fn slice_of(postfix: &CstNode) -> Option<(Option<&CstNode>, Option<&CstNode>)> {
+    let elem = only_child_rule(postfix.child_rule("IndexArgs")?, "IndexElem")?;
+    if elem.has_token("^") {
+        return None;
+    }
+    let Some(range) = elem.child_rule("RangeExpr") else {
+        return Some((None, elem.child_rule("OrExpr")));
+    };
+    let is_range = range.has_token("..") || elem.has_token("..");
+    match range.child_rules("OrExpr")[..] {
+        [first, last] if !elem.has_token("..") => Some((Some(first), Some(last))),
+        [first] if is_range => Some((Some(first), None)),
+        _ => None,
+    }
 }
 
 /// The index of `a.[i]`. Several indexes, a slice and an index from the end are not one index.

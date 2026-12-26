@@ -1280,6 +1280,24 @@ fn adr0232_i2_closure_calls_mix_pure_and_effectful_functions() {
     ]);
 }
 
+#[test]
+fn adr0232_i2_general_handler_can_apply_no_arguments() {
+    let p = prog(
+        "zero- and one-argument applications share a general handler",
+        vec![func("one", &["x"], perf("A.a", var("x")))],
+        with(
+            let_(
+                "partial",
+                call(clo("one", vec![]), vec![]),
+                call(var("partial"), vec![int(3)]),
+            ),
+            "A.a",
+            general(),
+        ),
+    );
+    assert_values(&[(p, 31)]);
+}
+
 /// A closure reaches its call through a closure, a list, an operation, an answer or an exception.
 /// `pa` makes the closures around it return the bounce form.
 #[test]

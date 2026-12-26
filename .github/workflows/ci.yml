@@ -21,6 +21,7 @@ jobs:
       formal: ${{ steps.decide.outputs.formal }}
       languages: ${{ steps.decide.outputs.languages }}
       has_languages: ${{ steps.decide.outputs.has_languages }}
+      language_tests: ${{ steps.decide.outputs.language_tests }}
       elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
@@ -58,6 +59,7 @@ jobs:
             echo 'formal=false' >> "$GITHUB_OUTPUT"
             echo 'languages=[]' >> "$GITHUB_OUTPUT"
             echo 'has_languages=false' >> "$GITHUB_OUTPUT"
+            echo 'language_tests=[]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -76,12 +78,14 @@ jobs:
           else
             has_languages=true
           fi
-          echo "build=$build formal=$formal languages=$languages has_languages=$has_languages"
+          language_tests=$(sh scripts/ci/language-tests.sh --matrix "$languages")
+          echo "build=$build formal=$formal languages=$languages has_languages=$has_languages language_tests=$language_tests"
           {
             echo "build=$build"
             echo "formal=$formal"
             echo "languages=$languages"
             echo "has_languages=$has_languages"
+            echo "language_tests=$language_tests"
           } >> "$GITHUB_OUTPUT"
       - name: Check out budget checker
         id: budget_tool
@@ -410,25 +414,13 @@ jobs:
             done
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}"
-          elif [ "${{ matrix.lang }}" = "koka" ]; then
-            # Run heavy test targets (adr0065, adr0115, adr0172, adr0174, adr0309, adr0310, e2e) in koka-e2e to stay within the 300s CI budget.
-            args=(--lib --bins)
-            for f in languages/koka/tests/*.rs; do
-              name=$(basename "$f" .rs)
-              case "$name" in
-                adr0065|adr0115|adr0172|adr0174|adr0309|adr0310|e2e) continue ;;
-              esac
-              args+=(--test "$name")
-            done
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
-              cargo +stable test --manifest-path "languages/koka/Cargo.toml" "${args[@]}"
-          elif [ "${{ matrix.lang }}" = "ocaml" ]; then
-            # Run the other test files in ocaml-e2e to stay within the 300s CI budget.
-            targets=$(sh languages/ocaml/test-shard.sh languages)
+          elif [ -f "languages/${{ matrix.lang }}/test-seconds.txt" ]; then
+            # Run the other test files in language-tests to stay within the 300s CI budget.
+            targets=$(sh scripts/ci/language-tests.sh "${{ matrix.lang }}" languages)
             args=(--lib --bins)
             for name in $targets; do args+=(--test "$name"); done
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
-              cargo +stable test --manifest-path "languages/ocaml/Cargo.toml" "${args[@]}"
+              cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" "${args[@]}"
           else
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
@@ -592,14 +584,15 @@ jobs:
           path: ${{ runner.temp }}/mimoid-budget-results
           if-no-files-found: ignore
 
-  koka-e2e:
+  # The test files that `languages` does not run, for each language with a test-seconds.txt.
+  language-tests:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.languages), 'koka')
+    if: needs.changes.outputs.has_languages == 'true' && needs.changes.outputs.language_tests != '[]'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        target: [adr0065, adr0115, adr0172, adr0174, adr0309, adr0310, e2e]
+        test: ${{ fromJSON(needs.changes.outputs.language_tests) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -624,7 +617,7 @@ jobs:
           path: languages/.libpeghs/b4d5179
           key: ${{ runner.os }}-libpeghs-b4d5179
       - name: Cache Koka stdlib
-        id: cache-koka-lib
+        if: matrix.test.lang == 'koka'
         uses: actions/cache@v4
         with:
           path: |
@@ -632,67 +625,8 @@ jobs:
             languages/koka/lib/LICENSE
             languages/koka/lib/.fetched-rev
           key: ${{ runner.os }}-koka-lib-6ae3355
-      - name: Fetch Koka stdlib
-        if: steps.cache-koka-lib.outputs.cache-hit != 'true'
-        run: sh scripts/fetch-lang-libs.sh koka
-      - name: Run Koka test target
-        shell: bash
-        run: |
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
-            cargo +stable test --manifest-path "languages/koka/Cargo.toml" --test "${{ matrix.target }}"
-      - name: Check out budget checker
-        id: budget_tool
-        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: tett23/dotfiles
-          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
-          path: .dotfiles
-          persist-credentials: false
-      - name: Check CI budget
-        if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
-        shell: bash
-        run: sh bin/check-ci-budget
-      - name: Upload CI budget results
-        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: budget-results-koka-e2e-${{ matrix.os }}-${{ matrix.target }}
-          path: ${{ runner.temp }}/mimoid-budget-results
-          if-no-files-found: ignore
-
-  ocaml-e2e:
-    needs: changes
-    if: contains(fromJSON(needs.changes.outputs.languages), 'ocaml')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15]
-        shard: [1, 2]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    env:
-      MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
-    steps:
-      - name: Start CI timer
-        shell: bash
-        run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: project
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 'lts/*'
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
-      - name: Cache libpeghs
-        id: cache-libpeghs
-        uses: actions/cache@v4
-        with:
-          path: languages/.libpeghs/b4d5179
-          key: ${{ runner.os }}-libpeghs-b4d5179
       - name: Cache OCaml stdlib
+        if: matrix.test.lang == 'ocaml'
         uses: actions/cache@v4
         with:
           path: |
@@ -700,17 +634,18 @@ jobs:
             languages/ocaml/lib/LICENSE
             languages/ocaml/lib/.fetched-rev
           key: ${{ runner.os }}-ocaml-lib-5.5.2-mli
-      - name: Fetch OCaml stdlib
+      - name: Fetch language stdlib
         # Also after a cache hit: the script replaces an older sys.ml, which it writes itself.
-        run: sh scripts/fetch-lang-libs.sh ocaml
-      - name: Run OCaml test files
+        if: matrix.test.lang == 'koka' || matrix.test.lang == 'ocaml'
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.test.lang }}"
+      - name: Run test files
         shell: bash
         run: |
-          targets=$(sh languages/ocaml/test-shard.sh "e2e-${{ matrix.shard }}")
+          targets=$(sh scripts/ci/language-tests.sh "${{ matrix.test.lang }}" "${{ matrix.test.job }}")
           args=()
           for name in $targets; do args+=(--test "$name"); done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/b4d5179" CARGO_INCREMENTAL=0 \
-            cargo +stable test --manifest-path "languages/ocaml/Cargo.toml" "${args[@]}"
+            cargo +stable test --manifest-path "languages/${{ matrix.test.lang }}/Cargo.toml" "${args[@]}"
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
@@ -728,12 +663,12 @@ jobs:
         if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: budget-results-ocaml-e2e-${{ matrix.os }}-${{ matrix.shard }}
+          name: budget-results-language-tests-${{ matrix.os }}-${{ matrix.test.lang }}-${{ matrix.test.job }}
           path: ${{ runner.temp }}/mimoid-budget-results
           if-no-files-found: ignore
 
   ci:
-    needs: [changes, rust, targets, formal, languages, haskell-e2e, koka-e2e, ocaml-e2e]
+    needs: [changes, rust, targets, formal, languages, haskell-e2e, language-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -743,6 +678,6 @@ jobs:
           persist-credentials: false
       - name: Verify required job outcomes
         env:
-          GATE_NAMES: changes rust targets formal languages haskell-e2e koka-e2e ocaml-e2e
+          GATE_NAMES: changes rust targets formal languages haskell-e2e language-tests
           NEEDS: ${{ toJSON(needs) }}
         run: printf '%s\n' "$NEEDS" | sh scripts/ci/gate.sh

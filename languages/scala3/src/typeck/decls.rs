@@ -1,28 +1,47 @@
 //! What the declarations of a program say about types, and the walk over them (ADR 0305, 2).
 
-use super::infer::{Frame, Infer, Local};
+use super::infer::{Frame, Infer, Local, Owner, maker_of};
 use super::{extract_type_params_and_bounds, parse_scala_type, parse_type_text};
-use crate::classes::{ClassKind, parent_constr_apps};
+use crate::classes::{BY_NAME, ClassKind, parent_constr_apps};
 use crate::lower::{
-    class_ctor, enum_cases, extension_methods_of, has_kw, node_id_text, packaging_block,
-    patdef_bound_names, template_self_alias, template_stats, template_stats_from_body_container,
+    class_ctor, enum_cases, extension_methods_of, has_kw, is_by_name, node_id_text,
+    packaging_block, patdef_bound_names, stat_has_keyword, template_self_alias, template_stats,
+    template_stats_from_body_container,
 };
+use crate::lower::{extract_def_implicit_params, extract_given_info};
+use crate::typeck::infer::parameters_of;
 use mimoid_lang_common::ir::ctor_hash;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::Ty;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The type of the values of a parameter of the type `ty`, and whether it is given by name.
+pub(super) fn by_name(ty: Ty) -> (Ty, bool) {
+    match ty {
+        Ty::App(head, value) if head.head_con() == Some(BY_NAME) => (*value, true),
+        ty => (ty, false),
+    }
+}
 
 /// The type of a definition: a function of its parameter lists, or a value without lists.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Sig {
     /// Names the type of the body in [`Decls::results`] when the type is not written.
     pub key: String,
+    /// Whether a class can override the method.
+    pub is_virtual: bool,
+    /// Whether the context gives arguments, whose types are not known here.
+    pub takes_givens: bool,
+    /// The type arguments of the receiver.
+    pub known: BTreeMap<String, Ty>,
     pub tparams: Vec<String>,
     /// The types that type parameters extend: `A` in `[B >: A]`.
     pub lower: Vec<(String, Ty)>,
     /// The parameter lists that a call gives.
     pub lists: Vec<Vec<Ty>>,
+    /// Whether a parameter has a default argument.
+    pub has_default: bool,
     /// The written type of the result.
     pub ret: Option<Ty>,
 }
@@ -42,6 +61,12 @@ impl Sig {
             ret: Some(ret),
             ..Self::default()
         }
+    }
+
+    /// Whether a parameter takes its argument by name.
+    pub fn has_by_name(&self) -> bool {
+        let mut params = self.lists.iter().flatten();
+        params.any(|t| by_name(t.clone()).1)
     }
 }
 
@@ -116,6 +141,10 @@ pub(super) struct Decls {
     /// The classes by symbol, and the objects by [`object_type`].
     pub classes: BTreeMap<String, Class>,
     pub extensions: Vec<Extension>,
+    /// The names of the functions with a parameter that takes its argument by name.
+    pub by_name: BTreeSet<String>,
+    /// The names of the methods with a default argument, which a method that overrides one has too.
+    pub with_default: BTreeSet<String>,
     /// The types of the bodies whose definitions do not write them.
     pub results: BTreeMap<String, Ty>,
 }
@@ -158,7 +187,12 @@ impl Infer {
         } else if let Some(def) = stat.child_rule("Def") {
             match def.child_rule("TmplDef") {
                 Some(tmpl) => self.template(tmpl),
-                None => self.definition(def, owner),
+                None => {
+                    self.definition(def, owner);
+                    if stat_has_keyword(stat, "final") {
+                        self.constant(def, owner);
+                    }
+                }
             }
         }
     }
@@ -184,6 +218,19 @@ impl Infer {
         }
     }
 
+    /// Note a `final val` without a type whose value is a constant.
+    fn constant(&mut self, def: &CstNode, owner: Option<&str>) {
+        let pd = def.child_rule("PatDef");
+        if let Some(pd) = pd.filter(|pd| pd.child_rule("Type").is_none())
+            && let Some(body) = pd.child_rule("Body")
+            && self.is_int_constant(body)
+        {
+            for name in patdef_bound_names(pd) {
+                self.changed |= self.constants.insert(self.key(owner, &name));
+            }
+        }
+    }
+
     fn definition(&mut self, def: &CstNode, owner: Option<&str>) {
         if let Some(dd) = def.child_rule("DefDef") {
             let Some(name) = dd.child_rule("Id").map(node_id_text) else {
@@ -192,11 +239,18 @@ impl Infer {
             let key = self.key(owner, &name);
             if self.collecting {
                 let saved = self.ctx.push_def_type_params(dd);
-                let sig = self.head(dd, key).sig;
+                let mut sig = self.head(dd, key).sig;
+                sig.is_virtual = self.is_virtual(owner);
                 self.ctx.current_type_params = saved;
                 self.declare(owner, name, sig);
             } else {
-                self.def_body(dd, key);
+                let is_virtual = self.is_virtual(owner);
+                let overridden = if is_virtual {
+                    Some(key.clone())
+                } else {
+                    self.object_method_family(&name)
+                };
+                self.def_body(dd, key, is_virtual, overridden);
             }
             return;
         }
@@ -217,6 +271,12 @@ impl Infer {
         }
     }
 
+    /// Whether a method of the class `owner` can be overridden.
+    fn is_virtual(&self, owner: Option<&str>) -> bool {
+        let class = owner.and_then(|o| self.decls.classes.get(o));
+        class.is_some_and(|c| matches!(c.kind, ClassKind::Class | ClassKind::Trait))
+    }
+
     /// The name of a definition in [`Decls::results`].
     fn key(&self, owner: Option<&str>, name: &str) -> String {
         match owner {
@@ -226,6 +286,12 @@ impl Infer {
     }
 
     fn declare(&mut self, owner: Option<&str>, name: String, sig: Sig) {
+        if owner.is_some() && sig.has_default {
+            self.decls.with_default.insert(name.clone());
+        }
+        if sig.has_by_name() {
+            self.decls.by_name.insert(name.clone());
+        }
         match owner {
             Some(class) => {
                 if let Some(class) = self.decls.classes.get_mut(class) {
@@ -246,7 +312,8 @@ impl Infer {
         }
     }
 
-    /// The name and the type of a `Param`.
+    /// The name and the type of a `Param`, whose type has [`BY_NAME`] around it if its argument is
+    /// given by name.
     fn param(&self, param: &CstNode) -> (String, Ty) {
         let name = param.child_rule("Id").map(node_id_text).unwrap_or_default();
         let ty = param.child_rule("ParamType").map_or(Ty::Undetermined, |t| {
@@ -257,6 +324,12 @@ impl Infer {
                 self.parse(t)
             }
         });
+        let is_named = param.child_rule("ParamType").is_some_and(is_by_name);
+        let ty = if is_named {
+            Ty::app(Ty::con(BY_NAME), ty)
+        } else {
+            ty
+        };
         (name, ty)
     }
 
@@ -265,6 +338,8 @@ impl Infer {
         let mut sig = Sig {
             key,
             ret: dd.child_rule("Type").map(|t| self.parse(t)),
+            has_default: dd.child_rule("DefParamClauses").is_some_and(has_default),
+            takes_givens: !extract_def_implicit_params(dd).is_empty(),
             ..Sig::default()
         };
         let mut params = Vec::new();
@@ -307,23 +382,37 @@ impl Infer {
         params.into_iter().filter_map(bound).collect()
     }
 
-    fn def_body(&mut self, dd: &CstNode, key: String) {
+    /// `overridden` is the method that a class can override with this one.
+    fn def_body(
+        &mut self,
+        dd: &CstNode,
+        key: String,
+        is_virtual: bool,
+        overridden: Option<String>,
+    ) {
         let saved = self.ctx.push_def_type_params(dd);
-        let def = self.head(dd, key);
-        self.def_with(def);
+        let mut def = self.head(dd, key);
+        def.sig.is_virtual = is_virtual;
+        self.def_with(def, overridden);
         self.ctx.current_type_params = saved;
     }
 
-    fn def_with(&mut self, def: Def) {
+    fn def_with(&mut self, def: Def, overridden: Option<String>) {
         let Some(body) = def.body else {
             return;
         };
-        let locals = def.params.into_iter().map(|(n, t)| (n, Local::Value(t)));
+        self.owners.push(Owner::Def {
+            key: def.sig.key.clone(),
+            params: def.sig.tparams.clone(),
+            overridden,
+        });
+        let locals = (def.params.into_iter()).map(|(n, t)| (n, Local::Value(by_name(t).0)));
         self.frames.push(Frame::Locals(locals.collect()));
         let outer = std::mem::replace(&mut self.result, def.sig.ret.clone());
         let ty = self.body(body, def.sig.ret.as_ref());
         self.result = outer;
         self.frames.pop();
+        self.owners.pop();
         if def.sig.ret.is_none() {
             self.set_result(def.sig.key, &ty);
         }
@@ -345,7 +434,12 @@ impl Infer {
 
     pub(super) fn local_def(&mut self, dd: &CstNode) {
         let key = self.local_key(dd);
-        self.def_body(dd, key);
+        self.def_body(dd, key, false, None);
+    }
+
+    fn own_type(&self, class: &str) -> Ty {
+        let own = self.decls.classes.get(class).map(|c| c.own_type(class));
+        own.unwrap_or_else(|| Ty::con(class))
     }
 
     fn local_key(&self, node: &CstNode) -> String {
@@ -381,10 +475,9 @@ impl Infer {
         let Some((symbol, name, _)) = class_ctor(&self.ctx.module_path, node) else {
             return;
         };
+        let own_name = name.clone();
         let constr = node.child_rule("ClassConstr");
-        let params = constr
-            .and_then(|c| c.child_rule("ClsTypeParamClause"))
-            .map_or_else(Vec::new, |c| extract_type_params_and_bounds(c).0);
+        let params = extract_class_params(constr);
         let saved = self.ctx.current_type_params.clone();
         self.ctx.current_type_params.extend(params.iter().cloned());
         if self.collecting {
@@ -392,8 +485,13 @@ impl Infer {
             let mut class = Class::new(kind, params, self.parents(node));
             let own = class.own_type(&symbol);
             class.ctor = constructor(&class.params, &lists, own.clone());
+            class.ctor.has_default = constr.is_some_and(has_default);
+            if class.ctor.has_by_name() {
+                self.decls.by_name.insert(name.clone());
+            }
             for (field, ty) in lists.iter().flatten() {
-                class.add(field.clone(), Sig::value(String::new(), Some(ty.clone())));
+                let ty = by_name(ty.clone()).0;
+                class.add(field.clone(), Sig::value(String::new(), Some(ty)));
             }
             if kind == ClassKind::CaseClass {
                 self.decls.defs.insert(symbol.clone(), class.ctor.clone());
@@ -410,7 +508,15 @@ impl Infer {
         }
         let imports = self.ctx.imports.len();
         let depth = self.frames.len();
-        self.frames.push(Frame::Class(symbol.clone()));
+        self.frames.push(Frame::Class(self.own_type(&symbol)));
+        let params = extract_class_params(constr);
+        self.owners.push(match kind {
+            ClassKind::CaseClass | ClassKind::Enum => Owner::Data { params },
+            _ => Owner::Class {
+                key: maker_of(&symbol),
+                params,
+            },
+        });
         if !self.collecting {
             if let Some(alias) = template_self_alias(node)
                 && let Some(class) = self.decls.classes.get(&symbol)
@@ -421,9 +527,18 @@ impl Infer {
             }
             self.parent_arguments(node);
         }
+        // The methods of an `enum` can name its cases alone.
+        let outer = (kind == ClassKind::Enum && !self.collecting).then(|| {
+            let module = self.ctx.module_path.child(&own_name);
+            self.ctx.enter_module(module, false)
+        });
         for stat in template_stats(node) {
             self.statement(stat, Some(&symbol));
         }
+        if let Some(outer) = outer {
+            self.ctx.leave_module(outer);
+        }
+        self.owners.pop();
         self.frames.truncate(depth);
         self.ctx.imports.truncate(imports);
         self.ctx.current_type_params = saved;
@@ -447,6 +562,7 @@ impl Infer {
                 .and_then(|c| c.child_rule("SimpleType1"))
                 .map(|t| self.parse(t));
             let mut ctor = constructor(params, &lists, parent.unwrap_or_else(|| own.clone()));
+            ctor.has_default = constr.is_some_and(has_default);
             if lists.is_empty() {
                 ctor.lists.clear();
             }
@@ -472,9 +588,19 @@ impl Infer {
     fn parent_arguments(&mut self, node: &CstNode) {
         for (app, _) in parent_constr_apps(node) {
             let lists = app.child_rules("ParArgumentExprs");
-            if let Some(ty) = app.child_rule("SimpleType1").filter(|_| !lists.is_empty()) {
-                let ty = self.parse(ty);
+            let Some(ty) = app.child_rule("SimpleType1").map(|ty| self.parse(ty)) else {
+                continue;
+            };
+            if !lists.is_empty() {
                 self.construct(&ty, &lists, None);
+            } else if let Some(name) = ty.head_con()
+                && self
+                    .decls
+                    .classes
+                    .get(name)
+                    .is_some_and(|c| c.ctor.has_default)
+            {
+                self.unsupported(app);
             }
         }
     }
@@ -493,7 +619,7 @@ impl Infer {
         }
         let outer = self.ctx.enter_module(path, false);
         let imports = self.ctx.imports.len();
-        self.frames.push(Frame::Class(own));
+        self.frames.push(Frame::Class(self.own_type(&own)));
         if !self.collecting {
             self.parent_arguments(node);
         }
@@ -525,16 +651,20 @@ impl Infer {
                     continue;
                 };
                 let inner = self.ctx.push_def_type_params(dd);
-                let mut def = self.head(dd, self.local_key(dd));
+                let key = self.ctx.next_extension_symbol(&name);
+                let mut def = self.head(dd, key);
+                def.sig.tparams.splice(0..0, tparams.iter().cloned());
                 if self.collecting {
-                    def.sig.tparams.splice(0..0, tparams.iter().cloned());
+                    if def.sig.has_by_name() {
+                        self.decls.by_name.insert(name.clone());
+                    }
                     self.decls.extensions.push(Extension {
                         name,
                         receiver: ty.clone(),
                         sig: def.sig,
                     });
                 } else {
-                    self.def_with(def);
+                    self.def_with(def, None);
                 }
                 self.ctx.current_type_params = inner;
             }
@@ -545,6 +675,8 @@ impl Infer {
 
     /// The bodies of a `given`.
     fn given(&mut self, node: &CstNode) {
+        let index = self.ctx.next_given_index();
+        let info = extract_given_info(&self.ctx.module_path, node, index);
         let Some(body) = node
             .child_rule("GivenTail")
             .and_then(|t| t.child_rule("GivenSig"))
@@ -553,10 +685,14 @@ impl Infer {
             return;
         };
         let saved = self.ctx.current_type_params.clone();
-        for clause in node.find_all("DefTypeParamClause") {
-            let (params, _) = extract_type_params_and_bounds(clause);
-            self.ctx.current_type_params.extend(params);
-        }
+        self.ctx
+            .current_type_params
+            .extend(info.type_params.iter().cloned());
+        self.owners.push(Owner::Def {
+            key: qualified_symbol(&self.ctx.module_path, &info.name),
+            params: info.type_params,
+            overridden: None,
+        });
         let ty = body
             .child_rule("GivenType")
             .or_else(|| {
@@ -565,20 +701,35 @@ impl Infer {
                     .and_then(|c| c.child_rule("SimpleType1"))
             })
             .map_or(Ty::Undetermined, |t| self.parse(t));
+        // The `using` parameters of the `given`.
+        let tail = node.child_rule("GivenTail");
+        let signature = tail.and_then(|t| t.child_rule("GivenSig"));
+        let conditions = signature.map_or_else(Vec::new, |s| s.child_rules("GivenConditional"));
+        let clauses = node.child_rule("GivenHead").into_iter().chain(conditions);
+        let params = clauses.flat_map(|c| c.find_all("DefTermParam"));
+        let locals = params
+            .filter_map(|p| p.child_rule("Param"))
+            .map(|p| self.param(p))
+            .map(|(name, ty)| (name, Local::Value(ty)));
+        let locals = Frame::Locals(locals.collect());
+        self.frames.push(locals);
         if let Some(value) = body.child_rule("Body") {
             self.body(value, Some(&ty));
         } else {
             let body = body.child_rule("WithTemplateBody").unwrap_or(body);
+            self.record(parameters_of(node), &ty);
+            self.need_instance(&ty);
             self.instance_body(&ty, body);
         }
+        self.frames.pop();
+        self.owners.pop();
         self.ctx.current_type_params = saved;
     }
 
     /// The body of an anonymous class that extends `parent`.
     pub(super) fn instance_body(&mut self, parent: &Ty, container: &CstNode) {
         let stats = template_stats_from_body_container(container);
-        let class = parent.head_con().unwrap_or_default().to_owned();
-        self.frames.push(Frame::Class(class));
+        self.frames.push(Frame::Class(parent.clone()));
         self.frames.push(Frame::Locals(BTreeMap::new()));
         // A method can use a value that comes after it.
         for pd in stats
@@ -599,7 +750,10 @@ impl Infer {
                     self.bind(name, Local::Value(ty));
                 }
             } else if let Some(dd) = def.child_rule("DefDef") {
-                self.local_def(dd);
+                let name = dd.child_rule("Id").map(node_id_text);
+                let overridden =
+                    (parent.head_con().zip(name)).map(|(c, name)| format!("{c}#{name}"));
+                self.def_body(dd, self.local_key(dd), true, overridden);
             }
         }
         self.frames.pop();
@@ -630,6 +784,18 @@ impl Infer {
     }
 }
 
+/// Whether a parameter in the lists of `node` has a default argument.
+fn has_default(node: &CstNode) -> bool {
+    let mut params = node.find_all("Param").into_iter();
+    params.any(|p| p.child_rule("Expr").is_some())
+}
+
+fn extract_class_params(constr: Option<&CstNode>) -> Vec<String> {
+    constr
+        .and_then(|c| c.child_rule("ClsTypeParamClause"))
+        .map_or_else(Vec::new, |c| extract_type_params_and_bounds(c).0)
+}
+
 fn constructor(params: &[String], lists: &[Vec<(String, Ty)>], ret: Ty) -> Sig {
     let mut lists: Vec<Vec<Ty>> = lists
         .iter()
@@ -639,10 +805,10 @@ fn constructor(params: &[String], lists: &[Vec<(String, Ty)>], ret: Ty) -> Sig {
         lists.push(Vec::new());
     }
     Sig {
-        key: String::new(),
         tparams: params.to_vec(),
-        lower: Vec::new(),
         lists,
+        has_default: false,
         ret: Some(ret),
+        ..Sig::default()
     }
 }

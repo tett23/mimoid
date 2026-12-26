@@ -4,7 +4,7 @@
 //! An instance of a class with a base is a pair of the instance of its base and the fields of its
 //! own. So the methods of a class find its fields in an instance of each class that inherits it.
 
-use super::exceptions::{self, INVALID_CAST, exception_type, raise};
+use super::exceptions::{self, INVALID_CAST, NULL_REFERENCE, exception_type, raise};
 use super::only_child_rule;
 use super::{
     Binding, LowerCtx, TAG_DERIVED, TAG_DISPOSABLE, TypeMemberInfo, TypedExpr, case_expr, error_at,
@@ -83,6 +83,20 @@ impl LowerCtx {
         });
         let classes: BTreeMap<String, Class> = classes.map(|c| (c.sym.clone(), c)).collect();
         classes.into_values().collect()
+    }
+
+    /// Whether the class `info` has a base or a class with its name is one: then the type of an
+    /// expression is not that of its value.
+    pub(super) fn is_inherited(&self, info: &TypeMemberInfo) -> bool {
+        let short = |name: &str| {
+            let key = written_key(name);
+            key.rsplit('.').next().unwrap_or(&key).to_owned()
+        };
+        let own = self.type_infos.values().map(|t| &t.base);
+        let others = self.env.modules.values();
+        let others = others.flat_map(|m| m.type_infos.values().map(|t| &t.base));
+        let mut bases = own.chain(others).flatten();
+        info.base.is_some() || bases.any(|b| short(b) == info.type_name)
     }
 
     /// Whether a class of the inputs has a base.
@@ -183,7 +197,7 @@ impl LowerCtx {
         app(name, vec![var(this)])
     }
 
-    fn class_test(&mut self, info: &TypeMemberInfo) -> Option<String> {
+    pub(super) fn class_test(&mut self, info: &TypeMemberInfo) -> Option<String> {
         let class = class_of(
             info.ctor_sym.as_ref(),
             info.ctor_tag,
@@ -262,7 +276,7 @@ impl LowerCtx {
             failure
         } else {
             let null = raise(
-                "System.NullReferenceException",
+                NULL_REFERENCE,
                 str_lit("Object reference not set to an instance of an object."),
             );
             if_else(p1(P::ExactIsSmall, var(&value)), null, failure)
@@ -272,7 +286,7 @@ impl LowerCtx {
     }
 
     /// The function that gives the name of the class of a value.
-    fn class_name(&mut self) -> String {
+    pub(super) fn class_name(&mut self) -> String {
         self.runtime("class_name", |ctx, name| {
             let classes = ctx.classes();
             let alts = |ctx: &Self| -> Vec<FrontendAlt> {
@@ -393,7 +407,7 @@ impl LowerCtx {
         let place = self.place_text(node);
         let dispose = self.dispose(&value, place);
         let null = raise(
-            "System.NullReferenceException",
+            NULL_REFERENCE,
             str_lit("Object reference not set to an instance of an object."),
         );
         let is_null = p2(P::Eq, var(&value), int(0));

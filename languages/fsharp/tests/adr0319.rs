@@ -35,6 +35,9 @@ fn adr0319_i1_elements_are_computed_when_read() {
     assert_prints_like_dotnet!("reads");
     assert_prints_like_dotnet!("delayed");
     assert_prints_like_dotnet!("messages");
+    // `%A` reads one item more than it writes.
+    assert_prints_like_dotnet!("shown");
+    assert_prints_like_dotnet!("errors");
 }
 
 #[test]
@@ -51,6 +54,8 @@ fn adr0319_i3_finalizers_run_once_from_the_inside() {
 #[test]
 fn adr0319_i4_lists_arrays_and_strings_are_sequences() {
     assert_prints_like_dotnet!("kinds");
+    assert_prints_like_dotnet!("origins");
+    assert_prints_like_dotnet!("sets");
 }
 
 #[test]
@@ -92,20 +97,24 @@ fn adr0319_i6_other_values_stop_the_program() {
     }
     for (value, expected) in [
         (
-            "s = s",
-            "6:21: unsupported operator `=` for the type `seq int`",
+            "(let f (x: seq<'a>) = sprintf \"%A\" x in f s) <> \"\"",
+            "6:41: cannot determine the type for `%A`",
         ),
         (
-            "[s] <> [s]",
-            "6:23: unsupported operator `<>` for the type `list (seq int)`",
+            "s < s",
+            "6:21: unsupported operator `<` for the type `seq int`",
         ),
         (
-            "List.contains s [s]",
-            "6:19: unsupported operator `List.contains` for the type `seq int`",
+            "List.max [s] = s",
+            "6:19: unsupported operator `List.max` for the type `seq int`",
         ),
         (
-            "sprintf \"%A\" s <> \"\"",
-            "6:19: unsupported `%A` of the type `seq int`",
+            "Set.isEmpty (Set.ofList [s])",
+            "6:32: unsupported operator `Set.ofList` for the type `seq int`",
+        ),
+        (
+            "string s = \"\"",
+            "6:19: unsupported `string` of the type `seq int`",
         ),
     ] {
         let error = compile(&program("", value)).expect_err(value);

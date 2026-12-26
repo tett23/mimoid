@@ -20,12 +20,13 @@ use crate::lower::{
 use decls::is_private;
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::infer::{
-    DataType, Display, Inference, Scheme, TypeTable, UndeterminedPlace, free_metas, is_determined,
-    place_of,
+    DataType, Display, Inference, RuntimeType, Scheme, TypeTable, UndeterminedPlace, free_metas,
+    is_determined, place_of,
 };
 use mimoid_lang_common::names::{ModulePath, NameEnv};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Subst, Ty, unify};
+pub(crate) use patterns::whole_type_test;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
@@ -46,12 +47,24 @@ pub(crate) const LIST: &str = "list";
 pub(crate) const ARRAY: &str = "array";
 pub(crate) const OPTION: &str = "option";
 pub(crate) const VALUE_OPTION: &str = "voption";
+pub(crate) const LAZY: &str = "Lazy";
+
+/// Whether `path` is `Lazy.Create` of .NET.
+pub(crate) fn is_lazy_create(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq([LAZY, "Create"])
+}
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
 pub(crate) const REF: &str = "ref";
 pub(crate) const REF_TYPE: &str = "__Ref.Ref`1";
 pub(crate) const SEQ: &str = "seq";
-const OBJ: &str = "obj";
+pub(crate) const OBJ: &str = "obj";
+/// The type `T` of a test `:? T` is recorded as an argument of this constructor, unless every value
+/// of a class `T` passes the test.
+pub(crate) const TESTED: &str = "_Tested";
 pub(crate) const EXN: &str = "exn";
 
 /// The integer types: values of all of them are machine integers.
@@ -98,6 +111,13 @@ pub(crate) fn tuple(items: Vec<Ty>) -> Ty {
 pub(crate) fn tuple_items(ty: &Ty) -> Option<Vec<&Ty>> {
     let (head, args) = ty.spine();
     matches!(head, Ty::Con(c) if c.starts_with('*')).then_some(args)
+}
+
+/// Whether a value of the type `from` is remembered not to be a list where a `seq` is needed: a set
+/// or a map, which are lists here, or a value of an unknown type.
+pub(crate) fn changes_to_sequence(from: &Ty, to: &Ty) -> bool {
+    to.head_con() == Some(SEQ)
+        && (*from == Ty::Undetermined || matches!(from.head_con(), Some("Set" | "Map")))
 }
 
 /// The argument of the type constructor `con` with one parameter.
@@ -167,6 +187,7 @@ struct FileTypes {
     written: BTreeMap<String, Vec<Ty>>,
     types: BTreeMap<String, TypeDef>,
     data: BTreeMap<String, DataType>,
+    runtime_types: BTreeMap<String, RuntimeType>,
 }
 
 impl FileTypes {
@@ -175,6 +196,7 @@ impl FileTypes {
         self.written.extend(other.written);
         self.types.extend(other.types);
         self.data.extend(other.data);
+        self.runtime_types.extend(other.runtime_types);
     }
 }
 
@@ -402,6 +424,15 @@ impl<'a> Infer<'a> {
     fn convert(&mut self, node: &CstNode, wanted: &Ty, actual: &Ty) -> Ty {
         self.drop_defaults(wanted, actual);
         let (w, a) = (self.s.shallow(wanted), self.s.shallow(actual));
+        if w == Ty::con(OBJ) && a != w && !matches!(a, Ty::Meta(_)) {
+            self.table.record_change(place_of(node), node, a, w.clone());
+            return w;
+        }
+        if changes_to_sequence(&a, &w) {
+            self.is_subtype(node, &w, &a);
+            self.table.record_change(place_of(node), node, a, w.clone());
+            return w;
+        }
         if a == Ty::Undetermined || w == Ty::Undetermined {
             return a;
         }
@@ -489,6 +520,20 @@ impl<'a> Infer<'a> {
         written: &[Ty],
         args: Option<(&CstNode, &CstNode)>,
     ) -> Ty {
+        let count = |list: &CstNode| {
+            let list = list.child_rule("TypeArgList");
+            list.map_or(0, |a| a.child_rules("TypeArg").len())
+        };
+        // The signatures of the library do not write the type parameters.
+        let only = match scheme.vars.as_slice() {
+            [v] if args.is_some_and(|(_, list)| count(list) == 1) => Some(Ty::var(v)),
+            _ => None,
+        };
+        let written = if written.is_empty() {
+            only.as_slice()
+        } else {
+            written
+        };
         if written.is_empty() {
             return scheme.instantiate(&mut self.s);
         }
@@ -706,6 +751,24 @@ fn dependency_order(sources: &[SourceText], paths: &[Vec<ModulePath>]) -> Vec<us
 
 /// Infer the types of all inputs (ADR 0303).
 pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> Inference {
+    infer_program(sources, csts, env).0
+}
+
+/// The types of the values of the inputs by symbol. The type variables stay.
+pub(crate) fn value_types(
+    sources: &[SourceText],
+    csts: &[CstNode],
+    env: &NameEnv,
+) -> BTreeMap<String, Ty> {
+    let values = infer_program(sources, csts, env).1;
+    values.into_iter().map(|(sym, s)| (sym, s.ty)).collect()
+}
+
+fn infer_program(
+    sources: &[SourceText],
+    csts: &[CstNode],
+    env: &NameEnv,
+) -> (Inference, BTreeMap<String, Scheme>) {
     let is_signature = |s: &SourceText| s.path.extension().is_some_and(|e| e == "fsi");
     let mut tables = vec![TypeTable::default(); sources.len()];
     let mut inputs = FileTypes::default();
@@ -765,6 +828,7 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
     }
     let mut data = library_data;
     data.extend(inputs.data);
+    let runtime_types = inputs.runtime_types;
     // A signature file may hide the constructors of a type.
     for (src, modules) in sources.iter().zip(&paths) {
         for module in modules.iter().filter(|_| is_signature(src)) {
@@ -778,11 +842,16 @@ pub(crate) fn infer(sources: &[SourceText], csts: &[CstNode], env: &NameEnv) -> 
         }
     }
     let first_input = sources.first().map(|s| s.path.display().to_string());
-    Inference {
+    let inference = Inference {
         tables,
         data,
         first_input: first_input.unwrap_or_default(),
-    }
+        // No function of F# takes its type parameters at run time.
+        needs: BTreeMap::new(),
+        classes: BTreeMap::new(),
+        runtime_types,
+    };
+    (inference, inputs.values)
 }
 
 /// Write the places whose type is not determined to the standard error when it is set.

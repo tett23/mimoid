@@ -56,6 +56,33 @@ fn adr0317_i1_ranges_have_the_elements_of_dotnet() {
     assert_error("", "printfn \"%A\" [1I .. 2I]", range);
 }
 
+/// The operands of these ranges have no type when the program is compiled.
+#[test]
+fn adr0317_i1_ranges_of_unknown_types_have_the_elements_of_dotnet() {
+    assert_prints(
+        include_str!("adr0317_unknown_ranges.fs"),
+        &[],
+        include_str!("adr0317_unknown_ranges.txt"),
+    );
+    // The order of `uint64`, the sums of `float32` and a large `bigint` are not those of the values
+    // that look the same.
+    for (first, second) in [
+        ("f 1UL 2UL |> List.length", "f -1 1 |> List.length"),
+        ("f 1 2 |> List.length", "f 1.5f 2.5f |> List.length"),
+        (
+            "f 1I 2I |> List.length",
+            "f 100000000000000000000I 100000000000000000001I |> List.length",
+        ),
+    ] {
+        let statements = format!("printfn \"%d\" ({first})\nprintfn \"%d\" ({second})");
+        let modules = compile(&program("let inline f a b = [a .. b]", &statements), &[]);
+        assert_e2e_stops_after(
+            &modules.expect("compile F#"),
+            "2\nMain.fs:2:21: cannot determine the type for `..`\n",
+        );
+    }
+}
+
 #[test]
 fn adr0317_i2_range_operands_are_evaluated_once_in_order() {
     let source = program(
@@ -166,6 +193,59 @@ fn adr0317_i6_an_exception_without_a_handler_ends_the_program() {
 }
 
 #[test]
+fn adr0317_i7_objects_keep_the_type_of_their_value() {
+    assert_prints(
+        include_str!("adr0317_types.fs"),
+        &[],
+        include_str!("adr0317_types.txt"),
+    );
+    assert_prints(
+        include_str!("adr0317_objects.fs"),
+        &[],
+        include_str!("adr0317_objects.txt"),
+    );
+    assert_prints(
+        include_str!("adr0317_sequences.fs"),
+        &[],
+        include_str!("adr0317_sequences.txt"),
+    );
+}
+
+/// The type of the value is not known in a function for values of every type, but a class tells it.
+#[test]
+fn adr0317_i7_objects_of_unknown_types_stop_at_a_test() {
+    let declarations = "type C() =\n  member _.X = 1\n\
+                        let isNull x = match box x with null -> true | _ -> false\n\
+                        let isC x = match box x with :? C -> true | _ -> false\n\
+                        let isText x = match (x :> obj) with :? string -> true | _ -> false\n\
+                        let same a b = (a = b)";
+    let known = "printfn \"%b %b\" (isNull \"a\") (isNull (null: obj))\n\
+                 printfn \"%b %b\" (isC (C ())) (isC 1)";
+    assert_prints(
+        &program(declarations, known),
+        &[],
+        "false true\ntrue false\n",
+    );
+    let unknown = "cannot determine the type of this value";
+    for (statement, expected) in [
+        ("isNull 0", format!("Main.fs:4:33: {unknown}")),
+        ("isText \"a\"", format!("Main.fs:6:41: {unknown}")),
+        (
+            "box (Seq.map id [1]) :? int list",
+            format!("Main.fs:10:41: {unknown}"),
+        ),
+        (
+            "same (box 1) (box 1)",
+            "cannot compare a value of the type `obj`".to_owned(),
+        ),
+    ] {
+        let source = program(declarations, &format!("printfn \"%b\" ({statement})"));
+        let modules = compile(&source, &[]).expect("compile F#");
+        assert_e2e_stops_after(&modules, &format!("{expected}\n"));
+    }
+}
+
+#[test]
 fn adr0317_i7_type_tests_do_not_guess() {
     let classes = "type A() =\n  member _.X = 1\ntype B() =\n  inherit A()";
     assert_prints(
@@ -179,13 +259,28 @@ fn adr0317_i7_type_tests_do_not_guess() {
     );
     let unknown = "the type of the value is not known";
     assert_error("", "let f x = x :? int\nprintfn \"a\"", unknown);
-    assert_error("", "let x = box 1\nprintfn \"%d\" (x :?> int)", unknown);
     // An exception that the frontend does not know has no place in the order of the types.
     assert_error(
         "",
         "try printfn \"a\" with :? System.IO.IOException -> ()",
         unknown,
     );
+    for ty in ["seq<obj>", "obj[]", "System.IO.IOException"] {
+        assert_error("", &format!("printfn \"%b\" (box 1 :? {ty})"), unknown);
+    }
+    // The header of a value does not tell the arguments of the type of its base.
+    assert_error(
+        "type A<'T>(x: 'T) =\n  member _.X = x\ntype B() =\n  inherit A<int>(1)",
+        "printfn \"%b\" (box (B ()) :? A<int>)",
+        unknown,
+    );
+    for value in ["box 1 = box 1", "[box 1] = []"] {
+        assert_error(
+            "",
+            &format!("printfn \"%b\" ({value})"),
+            "unsupported operator `=`",
+        );
+    }
     // .NET compares these by their fields or by their identity.
     assert_error(
         "exception E of int",

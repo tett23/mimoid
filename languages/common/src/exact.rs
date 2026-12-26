@@ -176,6 +176,11 @@ pub fn bit_length(x: FrontendExpr) -> FrontendExpr {
     builtin("bit_length", vec![x])
 }
 
+/// The decimal digits of `x`, which is not small.
+pub(crate) fn to_decimal(x: FrontendExpr) -> FrontendExpr {
+    builtin("to_decimal", vec![x])
+}
+
 /// The decimal digits of `x`, with `-` for a negative number.
 #[must_use]
 pub fn show(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
@@ -183,7 +188,7 @@ pub fn show(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         if_else(
             is_small(x),
             p1(P::IntToStr, raw(var(x))),
-            builtin("to_decimal", vec![var(x)]),
+            to_decimal(var(x)),
         )
     })
 }

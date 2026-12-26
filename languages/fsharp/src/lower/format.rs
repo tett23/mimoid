@@ -310,30 +310,11 @@ impl LowerCtx {
         app(name, vec![s, n, c])
     }
 
-    /// The length of `s` in UTF-16 code units, which .NET counts a width in.
-    pub(super) fn text_length(&mut self, s: FrontendExpr) -> FrontendExpr {
-        let name = self.runtime("text_length", |ctx, name| {
-            // A character has a unit for its first byte, and another when it has four bytes.
-            let units = if_else(
-                p2(P::Eq, p2(P::BitAnd, var("b"), int(0xc0)), int(0x80)),
-                int(0),
-                if_else(p2(P::Ge, var("b"), int(0xf0)), int(2), int(1)),
-            );
-            let next = p2(P::Add, var("i"), int(1));
-            let again = app(name, vec![var("s"), next, p2(P::Add, var("n"), units)]);
-            let byte = p2(P::StrByteAt, var("s"), var("i"));
-            let done = p2(P::Ge, var("i"), p1(P::StrLen, var("s")));
-            let body = if_else(done, var("n"), let_in("b", byte, again));
-            ctx.define(name, &["s", "i", "n"], body);
-        });
-        app(name, vec![s, int(0), int(0)])
-    }
-
     /// The text `s` in the width `w`.
     fn text_field(&mut self, w: FrontendExpr, s: FrontendExpr, left: bool) -> FrontendExpr {
         let part = if left { "text_left" } else { "text_right" };
         let name = self.runtime(part, |ctx, name| {
-            let missing = p2(P::Sub, var("w"), ctx.text_length(var("s")));
+            let missing = p2(P::Sub, var("w"), p1(P::StrLen, var("s")));
             let body = if left {
                 ctx.repeated(var("s"), missing, str_lit(" "))
             } else {

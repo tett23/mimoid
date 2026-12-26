@@ -1,0 +1,385 @@
+If {
+    cond: Prim {
+        op: Eq,
+        args: [
+            Var(
+                "Main__1f0__n_1",
+            ),
+            IntLit(
+                0,
+            ),
+        ],
+    },
+    then_br: Let {
+        name: "Main__1f0__inst_5",
+        value: Var(
+            "Main__1f0__r_0",
+        ),
+        body: Case {
+            scrutinee: Var(
+                "Main__1f0__inst_5",
+            ),
+            alts: [
+                FrontendAlt {
+                    tag: 107,
+                    ctor_name: "_Inst",
+                    bindings: [
+                        "Main__1f0__vt_6",
+                        "Main__1f0__itag_7",
+                    ],
+                    body: Let {
+                        name: "Main__1f0__meth_8",
+                        value: CallClosure {
+                            closure: Var(
+                                "Main__1f0__vt_6",
+                            ),
+                            args: [
+                                IntLit(
+                                    7782340,
+                                ),
+                            ],
+                            is_tail: false,
+                        },
+                        body: CallClosure {
+                            closure: Var(
+                                "Main__1f0__meth_8",
+                            ),
+                            args: [
+                                Var(
+                                    "Main__1f0__inst_5",
+                                ),
+                            ],
+                            is_tail: false,
+                        },
+                        purity: None,
+                    },
+                },
+                FrontendAlt {
+                    tag: 28232246,
+                    ctor_name: "R",
+                    bindings: [
+                        "Main__1f0__cf_2",
+                        "Main__1f0__cf_3",
+                    ],
+                    body: Var(
+                        "Main__1f0__cf_2",
+                    ),
+                },
+            ],
+            default: Some(
+                Let {
+                    name: "Main__1f0__unsupported_4",
+                    value: HostCall {
+                        eff: None,
+                        op: "rt_putstr",
+                        args: [
+                            StrLit(
+                                "Main.scala:3:45: unsupported member `R.a`\n",
+                            ),
+                        ],
+                    },
+                    body: BuiltinCall {
+                        name: "__unsupported",
+                        args: [],
+                    },
+                    purity: None,
+                },
+            ),
+        },
+        purity: None,
+    },
+    else_br: App {
+        func: "Main__go",
+        args: [
+            MakeCon {
+                tag: 28232246,
+                ctor_name: "R",
+                fields: [
+                    Prim {
+                        op: AShr,
+                        args: [
+                            Prim {
+                                op: Shl,
+                                args: [
+                                    Prim {
+                                        op: Add,
+                                        args: [
+                                            Let {
+                                                name: "Main__1f0__inst_19",
+                                                value: Var(
+                                                    "Main__1f0__r_0",
+                                                ),
+                                                body: Case {
+                                                    scrutinee: Var(
+                                                        "Main__1f0__inst_19",
+                                                    ),
+                                                    alts: [
+                                                        FrontendAlt {
+                                                            tag: 107,
+                                                            ctor_name: "_Inst",
+                                                            bindings: [
+                                                                "Main__1f0__vt_20",
+                                                                "Main__1f0__itag_21",
+                                                            ],
+                                                            body: Let {
+                                                                name: "Main__1f0__meth_22",
+                                                                value: CallClosure {
+                                                                    closure: Var(
+                                                                        "Main__1f0__vt_20",
+                                                                    ),
+                                                                    args: [
+                                                                        IntLit(
+                                                                            7782340,
+                                                                        ),
+                                                                    ],
+                                                                    is_tail: false,
+                                                                },
+                                                                body: CallClosure {
+                                                                    closure: Var(
+                                                                        "Main__1f0__meth_22",
+                                                                    ),
+                                                                    args: [
+                                                                        Var(
+                                                                            "Main__1f0__inst_19",
+                                                                        ),
+                                                                    ],
+                                                                    is_tail: false,
+                                                                },
+                                                                purity: None,
+                                                            },
+                                                        },
+                                                        FrontendAlt {
+                                                            tag: 28232246,
+                                                            ctor_name: "R",
+                                                            bindings: [
+                                                                "Main__1f0__cf_16",
+                                                                "Main__1f0__cf_17",
+                                                            ],
+                                                            body: Var(
+                                                                "Main__1f0__cf_16",
+                                                            ),
+                                                        },
+                                                    ],
+                                                    default: Some(
+                                                        Let {
+                                                            name: "Main__1f0__unsupported_18",
+                                                            value: HostCall {
+                                                                eff: None,
+                                                                op: "rt_putstr",
+                                                                args: [
+                                                                    StrLit(
+                                                                        "Main.scala:3:59: unsupported member `R.a`\n",
+                                                                    ),
+                                                                ],
+                                                            },
+                                                            body: BuiltinCall {
+                                                                name: "__unsupported",
+                                                                args: [],
+                                                            },
+                                                            purity: None,
+                                                        },
+                                                    ),
+                                                },
+                                                purity: None,
+                                            },
+                                            Let {
+                                                name: "Main__1f0__inst_12",
+                                                value: Var(
+                                                    "Main__1f0__r_0",
+                                                ),
+                                                body: Case {
+                                                    scrutinee: Var(
+                                                        "Main__1f0__inst_12",
+                                                    ),
+                                                    alts: [
+                                                        FrontendAlt {
+                                                            tag: 107,
+                                                            ctor_name: "_Inst",
+                                                            bindings: [
+                                                                "Main__1f0__vt_13",
+                                                                "Main__1f0__itag_14",
+                                                            ],
+                                                            body: Let {
+                                                                name: "Main__1f0__meth_15",
+                                                                value: CallClosure {
+                                                                    closure: Var(
+                                                                        "Main__1f0__vt_13",
+                                                                    ),
+                                                                    args: [
+                                                                        IntLit(
+                                                                            24559959,
+                                                                        ),
+                                                                    ],
+                                                                    is_tail: false,
+                                                                },
+                                                                body: CallClosure {
+                                                                    closure: Var(
+                                                                        "Main__1f0__meth_15",
+                                                                    ),
+                                                                    args: [
+                                                                        Var(
+                                                                            "Main__1f0__inst_12",
+                                                                        ),
+                                                                    ],
+                                                                    is_tail: false,
+                                                                },
+                                                                purity: None,
+                                                            },
+                                                        },
+                                                        FrontendAlt {
+                                                            tag: 28232246,
+                                                            ctor_name: "R",
+                                                            bindings: [
+                                                                "Main__1f0__cf_9",
+                                                                "Main__1f0__cf_10",
+                                                            ],
+                                                            body: Var(
+                                                                "Main__1f0__cf_10",
+                                                            ),
+                                                        },
+                                                    ],
+                                                    default: Some(
+                                                        Let {
+                                                            name: "Main__1f0__unsupported_11",
+                                                            value: HostCall {
+                                                                eff: None,
+                                                                op: "rt_putstr",
+                                                                args: [
+                                                                    StrLit(
+                                                                        "Main.scala:3:65: unsupported member `R.b`\n",
+                                                                    ),
+                                                                ],
+                                                            },
+                                                            body: BuiltinCall {
+                                                                name: "__unsupported",
+                                                                args: [],
+                                                            },
+                                                            purity: None,
+                                                        },
+                                                    ),
+                                                },
+                                                purity: None,
+                                            },
+                                        ],
+                                    },
+                                    IntLit(
+                                        32,
+                                    ),
+                                ],
+                            },
+                            IntLit(
+                                32,
+                            ),
+                        ],
+                    },
+                    Let {
+                        name: "Main__1f0__inst_26",
+                        value: Var(
+                            "Main__1f0__r_0",
+                        ),
+                        body: Case {
+                            scrutinee: Var(
+                                "Main__1f0__inst_26",
+                            ),
+                            alts: [
+                                FrontendAlt {
+                                    tag: 107,
+                                    ctor_name: "_Inst",
+                                    bindings: [
+                                        "Main__1f0__vt_27",
+                                        "Main__1f0__itag_28",
+                                    ],
+                                    body: Let {
+                                        name: "Main__1f0__meth_29",
+                                        value: CallClosure {
+                                            closure: Var(
+                                                "Main__1f0__vt_27",
+                                            ),
+                                            args: [
+                                                IntLit(
+                                                    24559959,
+                                                ),
+                                            ],
+                                            is_tail: false,
+                                        },
+                                        body: CallClosure {
+                                            closure: Var(
+                                                "Main__1f0__meth_29",
+                                            ),
+                                            args: [
+                                                Var(
+                                                    "Main__1f0__inst_26",
+                                                ),
+                                            ],
+                                            is_tail: false,
+                                        },
+                                        purity: None,
+                                    },
+                                },
+                                FrontendAlt {
+                                    tag: 28232246,
+                                    ctor_name: "R",
+                                    bindings: [
+                                        "Main__1f0__cf_23",
+                                        "Main__1f0__cf_24",
+                                    ],
+                                    body: Var(
+                                        "Main__1f0__cf_24",
+                                    ),
+                                },
+                            ],
+                            default: Some(
+                                Let {
+                                    name: "Main__1f0__unsupported_25",
+                                    value: HostCall {
+                                        eff: None,
+                                        op: "rt_putstr",
+                                        args: [
+                                            StrLit(
+                                                "Main.scala:3:70: unsupported member `R.b`\n",
+                                            ),
+                                        ],
+                                    },
+                                    body: BuiltinCall {
+                                        name: "__unsupported",
+                                        args: [],
+                                    },
+                                    purity: None,
+                                },
+                            ),
+                        },
+                        purity: None,
+                    },
+                ],
+            },
+            Prim {
+                op: AShr,
+                args: [
+                    Prim {
+                        op: Shl,
+                        args: [
+                            Prim {
+                                op: Sub,
+                                args: [
+                                    Var(
+                                        "Main__1f0__n_1",
+                                    ),
+                                    IntLit(
+                                        1,
+                                    ),
+                                ],
+                            },
+                            IntLit(
+                                32,
+                            ),
+                        ],
+                    },
+                    IntLit(
+                        32,
+                    ),
+                ],
+            },
+        ],
+        is_tail: false,
+    },
+}
