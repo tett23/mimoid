@@ -23,6 +23,9 @@
 # adr0197_i10 are that time, divided when the test was.
 # The CI run of fb775e0 on 2026-12-26 measured adr0301_i1_i4 at 55.43 seconds and
 # adr0173_i8 at 8.54 seconds on macOS. The latter retains a conservative 55-second weight.
+# The CI run of e8e7168 on 2026-12-26 measured adr0203_i1_matches_base at 85.82 seconds
+# and adr0219_i4_long_lists at 93.64 seconds on macOS. Their weights include room for
+# variation between runners.
 # Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards less
 # even.
 set -eu
@@ -63,10 +66,10 @@ adr0188::adr0188_i6_literals_with_a_huge_exponent_are_errors 58
 adr0223::adr0223_a1_lazy_programs_match_ghc_2 56
 adr0199::adr0199_a1_programs_match_ghc 55
 adr0219::adr0219_i4_long_list_of_calls 55
-adr0219::adr0219_i4_long_lists 55
+adr0219::adr0219_i4_long_lists 107
 adr0223::adr0223_a4_infix_programs_match_ghc_1 49
 adr0183::adr0183_i1_nested_bang_patterns 48
-adr0203::adr0203_i1_matches_base 46
+adr0203::adr0203_i1_matches_base 95
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 44
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 39
 adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 69
