@@ -89,6 +89,30 @@ pub(crate) enum ImplicitVal {
     },
 }
 
+/// Action selected on a `raw ctl` clause's `rcontext` binding (ADR 0463).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResumeContextAction {
+    Resume,
+    Finalize,
+}
+
+const RESUME_CONTEXT_TY: &str = "@resume-context";
+
+fn resume_context_ty(value: Ty, result: Ty) -> Ty {
+    Ty::app(Ty::app(Ty::con(RESUME_CONTEXT_TY), value), result)
+}
+
+fn split_resume_context_ty(ty: &Ty) -> Option<(Ty, Ty)> {
+    let Ty::App(head, result) = ty else {
+        return None;
+    };
+    let Ty::App(con, value) = head.as_ref() else {
+        return None;
+    };
+    matches!(con.as_ref(), Ty::Con(name) if name == RESUME_CONTEXT_TY)
+        .then(|| ((**value).clone(), (**result).clone()))
+}
+
 /// What the lowering does at a name the checker selected.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Plan {
@@ -107,6 +131,8 @@ pub(crate) enum Plan {
     Deref,
     /// A call of the function that the `val` with this symbol has.
     CallValue(String),
+    /// A `resume` or `finalize` call on the `rcontext` bound by a `raw ctl` clause (ADR 0463).
+    ResumeContext(ResumeContextAction),
     /// A constructor pattern whose arguments are not one for each field in their order: the
     /// argument for each field, if any (ADR 0327).
     Fields(Vec<Option<usize>>),
@@ -2949,10 +2975,21 @@ impl<'a> Checker<'a> {
                 .map(|s| s.collect_text().trim().to_owned());
             if sort.as_deref() == Some("fun") || hop.child_rule("BodyExpr").is_none() {
                 want = value;
-            } else if !matches!(value, Ty::Undetermined) && value != unit_ty() {
-                let resume = fun_ty(vec![value], result.clone());
-                env2.insert("resume".to_owned(), resume.clone());
-                env2.insert("resume-shallow".to_owned(), resume);
+            } else {
+                if sort
+                    .as_deref()
+                    .is_some_and(crate::lower::handler::is_raw_ctl_sort)
+                {
+                    env2.insert(
+                        "rcontext".to_owned(),
+                        resume_context_ty(value.clone(), result.clone()),
+                    );
+                }
+                if !matches!(value, Ty::Undetermined) && value != unit_ty() {
+                    let resume = fun_ty(vec![value], result.clone());
+                    env2.insert("resume".to_owned(), resume.clone());
+                    env2.insert("resume-shallow".to_owned(), resume);
+                }
             }
         }
         if let Some(ble) = clause_block(hop) {
@@ -3980,7 +4017,35 @@ impl<'a> Checker<'a> {
                 self.defer_rest(rest, env, &mut pending),
             ));
         }
-        if !matches!(self.resolve(&method, env), Found::Funcs(_)) {
+        if let Some(action) = match method.as_str() {
+            "resume" => Some(ResumeContextAction::Resume),
+            "finalize" => Some(ResumeContextAction::Finalize),
+            _ => None,
+        } && let Some((value_ty, result_ty)) =
+            split_resume_context_ty(&self.s.apply(&args[0].ty))
+        {
+            let callee = match action {
+                ResumeContextAction::Resume => fun_ty(vec![value_ty], result_ty),
+                ResumeContextAction::Finalize => fun_ty(vec![result_ty.clone()], result_ty),
+            };
+            let t = self.call_type(method_node, &callee, &args[1..]);
+            self.finish(pending);
+            self.plans
+                .insert(key(method_node), Plan::ResumeContext(action));
+            return t;
+        }
+        // A dotted `x.resume(y)` / `x.resume-shallow(y)` that is not `rcontext` refers to a
+        // user-declared function/method, not the enclosing clause's bare `resume` binding.
+        let dot_env;
+        let lookup_env = if matches!(method.as_str(), "resume" | "resume-shallow")
+            && matches!(env.get(&method), Some(Ty::Undetermined))
+        {
+            dot_env = Env::new();
+            &dot_env
+        } else {
+            env
+        };
+        if !matches!(self.resolve(&method, lookup_env), Found::Funcs(_)) {
             self.finish(std::mem::take(&mut pending));
             match method.as_str() {
                 "show" => return Ty::con("string"),
@@ -3990,7 +4055,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let t = self.call(method_node, &method, args, exp, env, &mut pending);
+        let t = self.call(method_node, &method, args, exp, lookup_env, &mut pending);
         self.finish(pending);
         t
     }

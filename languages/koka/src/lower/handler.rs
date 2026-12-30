@@ -54,6 +54,11 @@ enum Exit {
     Raise,
 }
 
+pub(crate) fn is_raw_ctl_sort(text: &str) -> bool {
+    let text = text.trim();
+    text.starts_with("raw") || text == "rcontrol"
+}
+
 /// The kind of the clause `hop` of an operation.
 fn op_sort(hop: &CstNode) -> OpSort {
     let text = hop
@@ -63,7 +68,7 @@ fn op_sort(hop: &CstNode) -> OpSort {
     match text.trim() {
         "" | "fun" => OpSort::Fun,
         "ctl" | "control" => OpSort::Ctl,
-        t if t.starts_with("raw") || t == "rcontrol" => OpSort::RawCtl,
+        t if is_raw_ctl_sort(t) => OpSort::RawCtl,
         _ => OpSort::FinalCtl,
     }
 }
@@ -104,7 +109,11 @@ pub(super) fn declares_ctl(od: &CstNode) -> bool {
 
 /// The first `resume` of the body `node` of a clause that is in a function. A function may run
 /// it after the clause.
-fn resume_in_function(node: &CstNode, in_function: bool) -> Option<&CstNode> {
+fn resume_in_function<'a>(
+    node: &'a CstNode,
+    in_function: bool,
+    plans: &BTreeMap<typeck::Key, Plan>,
+) -> Option<&'a CstNode> {
     let within = match node.kind.as_str() {
         "IdCon" if in_function => {
             let name = node.collect_text();
@@ -117,12 +126,18 @@ fn resume_in_function(node: &CstNode, in_function: bool) -> Option<&CstNode> {
     };
     let mut rest = within;
     for child in node.children.iter().filter(|c| !c.is_token) {
+        if node.kind == "DotSuffix"
+            && child.kind == "IdCon"
+            && matches!(plans.get(&typeck::key(child)), Some(Plan::ResumeContext(_)))
+        {
+            continue;
+        }
         // A block that is an argument is a function.
         let block = child.kind == "Block" && node.kind == "AppExpr"
             || child.kind == "Expr"
                 && matches!(node.kind.as_str(), "AExpr" | "Argument" | "Indexer")
                 && child.child_rule("Block").is_some();
-        if let Some(found) = resume_in_function(child, rest || block) {
+        if let Some(found) = resume_in_function(child, rest || block, plans) {
             return Some(found);
         }
         // What follows `with` is a function.
@@ -395,7 +410,9 @@ impl LowerCtx {
         for clause in &clauses.ops {
             let resumes = matches!(clause.sort, OpSort::Ctl | OpSort::RawCtl);
             let refused = clause_block(clause.node)
-                .and_then(|ble| resume_in_function(ble, !resumes || is_throw_exn(&clause.name)))
+                .and_then(|ble| {
+                    resume_in_function(ble, !resumes || is_throw_exn(&clause.name), &self.plans)
+                })
                 .map(|at| {
                     format!(
                         "{}:{}: `resume` inside a function value is not supported",
@@ -404,7 +421,7 @@ impl LowerCtx {
                 });
             let mut env = env.clone();
             let mut scope = scope.clone();
-            let params: Vec<String> = clause
+            let mut params: Vec<String> = clause
                 .node
                 .child_rule("OpParams")
                 .map(|ps| ps.child_rules("OpParam"))
@@ -412,6 +429,19 @@ impl LowerCtx {
                 .into_iter()
                 .map(|p| self.clause_param(p.child_rule("ParamId"), &mut env, &mut scope))
                 .collect();
+            let is_ctl = self.is_ctl(&self.op_label(&clause.name));
+            let context = (is_ctl && clause.sort == OpSort::RawCtl).then(|| {
+                let name = self.fresh.fresh("_rcontext");
+                env.insert(
+                    "rcontext".to_owned(),
+                    Binding::Val {
+                        var: name.clone(),
+                        is_array: false,
+                    },
+                );
+                scope.insert(name.clone());
+                name
+            });
             let stops = refused.is_some();
             let body = match refused {
                 Some(error) => self.stop_or_error(error)?.expr,
@@ -421,9 +451,18 @@ impl LowerCtx {
                 exn = Some((params, body, scope));
                 continue;
             }
-            let is_ctl = self.is_ctl(&self.op_label(&clause.name));
             receives |= is_ctl;
-            let (kind, body) = if stops {
+            let context = context.filter(|name| {
+                let mut free = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::new(), &mut free);
+                free.contains(name)
+            });
+            let (kind, body) = if let Some(context) = context {
+                let raw = self.fresh.fresh("_raw_resume");
+                let pair = self.wrap_raw_context(&raw, &marker);
+                params.push(raw);
+                (HandlerKind::CaptureCont, let_in(context, pair, body))
+            } else if stops {
                 (HandlerKind::TailResumptive, resume_expr(body))
             } else {
                 match self.op_clause(clause, is_ctl, body, &marker, &scope) {
@@ -682,6 +721,41 @@ impl LowerCtx {
         let unwind = self.exit_alt(Exit::Unwind, &[&m, &p], value);
         let received = case_expr(var(&x), vec![unwind], Some(throw_expr(var(&x))));
         try_catch(body, x, received)
+    }
+
+    /// Build the `(resume, finalize)` closure pair for a `raw ctl` clause's `rcontext` (ADR 0463).
+    /// Both closures share the same `raw` capture and one-shot consumption flag.
+    fn wrap_raw_context(&mut self, raw: &str, marker: &str) -> FrontendExpr {
+        let used = self.fresh.fresh("_rcontext_used");
+        let clo_scope = BTreeSet::from([raw.to_owned(), marker.to_owned(), used.clone()]);
+        let guard = |cx: &mut Self, value: FrontendExpr| {
+            let run = cx.receive(marker, call_clo(var(raw), vec![value]));
+            let mark = prim(PrimOp::RefSet, vec![var(&used), bool_lit(true)]);
+            let proceed = then(&mut cx.fresh, mark, run);
+            if_else(
+                prim(PrimOp::RefGet, vec![var(&used)]),
+                throw_expr(str_lit("raw continuation already consumed")),
+                proceed,
+            )
+        };
+        let rv = self.fresh.fresh("_raw_value");
+        let resumed = self.exit(Exit::Resumed, vec![var(&rv)]);
+        let resume_body = guard(self, resumed);
+        let resume_clo = self.lift_closure(vec![rv], resume_body, &clo_scope);
+
+        let fv = self.fresh.fresh("_raw_final");
+        let finalized = self.unwind(marker, Exit::Done, var(&fv));
+        let finalize_body = guard(self, finalized);
+        let finalize_clo = self.lift_closure(vec![fv], finalize_body, &clo_scope);
+
+        let (ctor, tag) = self.internal_ctor("@ResumeContext", 2);
+        let pair = make_con(tag, ctor, vec![resume_clo, finalize_clo]);
+        let_in(used, prim(PrimOp::RefNew, vec![bool_lit(false)]), pair)
+    }
+
+    /// The constructor for a `raw ctl` clause's `(resume, finalize)` pair.
+    pub(super) fn resume_context_ctor(&mut self) -> (String, u32) {
+        self.internal_ctor("@ResumeContext", 2)
     }
 
     /// The operation `label` with `args`.
