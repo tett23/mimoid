@@ -506,6 +506,7 @@ impl LowerCtx {
         };
         let number = Prim::named(ty_name).filter(|p| *p != Prim::Nat || self.is_nat_ctor("S"));
         if ty_name != "Bool"
+            && ty_name != "Fin"
             && number.is_none()
             && let Some(di) = t.data_defs.get(ty_name).cloned()
         {
@@ -551,10 +552,61 @@ impl LowerCtx {
                 }
                 let eq_fn = format!("{sym}__eq");
                 let ne_fn = format!("{sym}__ne");
-                for (f, op) in [(&eq_fn, "=="), (&ne_fn, "/=")] {
-                    let body = self.compare(op, number, var(&x), var(&y));
+                if ty_name == "Fin" {
+                    let fz = self.ctors.get_or_register("FZ", 0);
+                    let fs = self.ctors.get_or_register("FS", 1);
+                    let xp = self.fresh.fresh("_x1");
+                    let yp = self.fresh.fresh("_y1");
+                    let eq_b = case_expr(
+                        var(&x),
+                        vec![
+                            FrontendAlt {
+                                tag: fz,
+                                ctor_name: "FZ".to_owned(),
+                                bindings: Vec::new(),
+                                body: case_expr(
+                                    var(&y),
+                                    vec![FrontendAlt {
+                                        tag: fz,
+                                        ctor_name: "FZ".to_owned(),
+                                        bindings: Vec::new(),
+                                        body: bool_lit(true),
+                                    }],
+                                    Some(bool_lit(false)),
+                                ),
+                            },
+                            FrontendAlt {
+                                tag: fs,
+                                ctor_name: "FS".to_owned(),
+                                bindings: vec![xp.clone()],
+                                body: case_expr(
+                                    var(&y),
+                                    vec![FrontendAlt {
+                                        tag: fs,
+                                        ctor_name: "FS".to_owned(),
+                                        bindings: vec![yp.clone()],
+                                        body: app(&eq_fn, vec![var(&xp), var(&yp)]),
+                                    }],
+                                    Some(bool_lit(false)),
+                                ),
+                            },
+                        ],
+                        None,
+                    );
+                    let ne_b = if_else(
+                        app(&eq_fn, vec![var(&x), var(&y)]),
+                        bool_lit(false),
+                        bool_lit(true),
+                    );
                     self.funcs
-                        .push(simple_fn(f, false, vec![x.clone(), y.clone()], body));
+                        .push(simple_fn(&eq_fn, false, vec![x.clone(), y.clone()], eq_b));
+                    self.funcs.push(simple_fn(&ne_fn, false, vec![x, y], ne_b));
+                } else {
+                    for (f, op) in [(&eq_fn, "=="), (&ne_fn, "/=")] {
+                        let body = self.compare(op, number, var(&x), var(&y));
+                        self.funcs
+                            .push(simple_fn(f, false, vec![x.clone(), y.clone()], body));
+                    }
                 }
                 self.funcs.push(simple_fn(
                     sym,
@@ -571,7 +623,56 @@ impl LowerCtx {
                 let x = self.fresh.fresh("_x");
                 let y = self.fresh.fresh("_y");
                 let cmp_fn = format!("{sym}__compare");
-                let cmp_body = if ty_name == "String" {
+                let cmp_body = if ty_name == "Fin" {
+                    let fz = self.ctors.get_or_register("FZ", 0);
+                    let fs = self.ctors.get_or_register("FS", 1);
+                    let xp = self.fresh.fresh("_x1");
+                    let yp = self.fresh.fresh("_y1");
+                    case_expr(
+                        var(&x),
+                        vec![
+                            FrontendAlt {
+                                tag: fz,
+                                ctor_name: "FZ".to_owned(),
+                                bindings: Vec::new(),
+                                body: case_expr(
+                                    var(&y),
+                                    vec![FrontendAlt {
+                                        tag: fz,
+                                        ctor_name: "FZ".to_owned(),
+                                        bindings: Vec::new(),
+                                        body: make_con(eq_tag, "EQ", Vec::new()),
+                                    }],
+                                    Some(make_con(lt_tag, "LT", Vec::new())),
+                                ),
+                            },
+                            FrontendAlt {
+                                tag: fs,
+                                ctor_name: "FS".to_owned(),
+                                bindings: vec![xp.clone()],
+                                body: case_expr(
+                                    var(&y),
+                                    vec![
+                                        FrontendAlt {
+                                            tag: fz,
+                                            ctor_name: "FZ".to_owned(),
+                                            bindings: Vec::new(),
+                                            body: make_con(gt_tag, "GT", Vec::new()),
+                                        },
+                                        FrontendAlt {
+                                            tag: fs,
+                                            ctor_name: "FS".to_owned(),
+                                            bindings: vec![yp.clone()],
+                                            body: app(&cmp_fn, vec![var(&xp), var(&yp)]),
+                                        },
+                                    ],
+                                    None,
+                                ),
+                            },
+                        ],
+                        None,
+                    )
+                } else if ty_name == "String" {
                     let cmp_loop = "__bi_strcmp_loop";
                     if self.rt_emitted.borrow_mut().insert(cmp_loop.to_owned()) {
                         let ls = self.fresh.fresh("_s1");

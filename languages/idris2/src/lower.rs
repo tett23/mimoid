@@ -6357,7 +6357,9 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList"
         | "fst" | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
-        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" => 2,
+        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map" => {
+            2
+        }
         op if BUILTIN_OPS.contains(&op) => 2,
         "foldl" | "showCon" => 3,
         "on" => 4,

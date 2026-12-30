@@ -2812,6 +2812,15 @@ impl LowerCtx {
                     named: None,
                 });
             }
+            if matches!(class, "Eq" | "Ord") {
+                t.instances.push(Instance {
+                    iface: q.clone(),
+                    head: vec![Ty::app(Ty::con("Fin"), a())],
+                    context: Vec::new(),
+                    symbol: format!("__bi_{class}_Fin"),
+                    named: None,
+                });
+            }
         }
     }
 

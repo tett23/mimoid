@@ -41,9 +41,8 @@ const ARITHMETIC: [&str; 8] = ["+", "-", "*", "/", "div", "mod", "negate", "abs"
 const COMPARISONS: [&str; 6] = ["==", "/=", "<", "<=", ">", ">="];
 
 /// The built-in names that have a lowering and no type here.
-const UNTYPED: [&str; 23] = [
+const UNTYPED: [&str; 22] = [
     "insert",
-    "primIO",
     "unsafePerformIO",
     "fromPrim",
     "void",
@@ -5361,6 +5360,10 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         "pure" => {
             let f = tc.fresh();
             Ty::arrow(a.clone(), Ty::app(f, a))
+        }
+        "primIO" => {
+            let f = tc.fresh();
+            Ty::arrow(Ty::app(Ty::con("PrimIO"), a.clone()), Ty::app(f, a))
         }
         "not" => Ty::arrow(bool_ty(), bool_ty()),
         "showParens" => Ty::arrows(vec![bool_ty(), string()], string()),
