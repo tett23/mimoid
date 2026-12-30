@@ -115,3 +115,40 @@ main = putStrLn "ok"
     ];
     compile_program(&FRONTEND, &inputs).expect("compile NCurses.Core primIO eq");
 }
+
+#[test]
+fn fin_to_integer_and_fin_to_nat() {
+    assert_prints(
+        r#"module Main
+
+import Data.Vect
+
+alphabets : Vect 36 Char
+alphabets = fromList $ unpack "0123456789abcdefghijklmnopqrstuvwxyz"
+
+stringToNat' : Fin 36 -> String -> Maybe Integer
+stringToNat' base str =
+  if str == "" then Nothing else go (finToInteger base) 1 0 $ reverse $ unpack str
+  where
+    go : Integer -> Integer -> Integer -> List Char -> Maybe Integer
+    go base' yoyo acc [] = Just acc
+    go base' yoyo acc (chr :: xs) = do
+      i <- elemIndex chr alphabets
+      if i < base then go base' (base' * yoyo) (acc + finToInteger i * yoyo) xs else Nothing
+
+main : IO ()
+main = do
+  printLn (stringToNat' 16 "ff")
+  printLn (stringToNat' 16 "1g")
+  printLn (finToInteger (the (Fin 36) 35))
+  printLn (finToNat (the (Fin 10) 7))
+  printLn (finToNat (the (Fin 1) 0))
+  printLn (map finToInteger [the (Fin 5) 0, the (Fin 5) 3, the (Fin 5) 4])
+  printLn (integerToNat <$> stringToNat' 16 "ff")
+  printLn (integerToNat (-5))
+  printLn (strUncons "")
+  printLn (strUncons "hi")
+"#,
+        "Just 255\nNothing\n35\n7\n0\n[0, 3, 4]\nJust 255\n0\nNothing\nJust ('h', \"i\")\n",
+    );
+}

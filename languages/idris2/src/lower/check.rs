@@ -5365,6 +5365,22 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
             let f = tc.fresh();
             Ty::arrow(Ty::app(Ty::con("PrimIO"), a.clone()), Ty::app(f, a))
         }
+        "finToNat" => {
+            let n = tc.fresh();
+            Ty::arrow(Ty::app(Ty::con("Fin"), n), Ty::con("Nat"))
+        }
+        "finToInteger" => {
+            let n = tc.fresh();
+            Ty::arrow(Ty::app(Ty::con("Fin"), n), Ty::con("Integer"))
+        }
+        "integerToNat" => Ty::arrow(Ty::con("Integer"), Ty::con("Nat")),
+        "strUncons" => Ty::arrow(
+            string(),
+            Ty::app(
+                Ty::con("Maybe"),
+                Ty::apps(Ty::con("Pair"), vec![Ty::con("Char"), string()]),
+            ),
+        ),
         "not" => Ty::arrow(bool_ty(), bool_ty()),
         "showParens" => Ty::arrows(vec![bool_ty(), string()], string()),
         "showCon" => Ty::arrows(vec![Ty::con("Prec"), string(), string()], string()),

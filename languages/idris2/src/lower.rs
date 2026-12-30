@@ -2935,6 +2935,23 @@ impl LowerCtx {
                     ),
                 )));
             }
+            "integerToNat" if args.len() == 1 => {
+                let n = self.fresh.fresh("_n");
+                let e = args.into_iter().next().expect("one arg").expr;
+                let neg = exact::cmp(&mut self.fresh, PrimOp::Lt, var(&n), exact::lit(0));
+                return Some(TypedExpr::scalar(let_in(
+                    &n,
+                    e,
+                    if_else(neg, exact::lit(0), var(&n)),
+                )));
+            }
+            "finToNat" | "finToInteger" if args.len() == 1 => {
+                let f = self.ensure_rt_fin_to_nat();
+                return Some(TypedExpr::scalar(app(
+                    f,
+                    vec![args[0].expr.clone(), exact::lit(0)],
+                )));
+            }
             "map" if args.len() == 2 => {
                 let mfn = self.ensure_rt_map();
                 return Some(TypedExpr::scalar(app(
@@ -5218,6 +5235,45 @@ impl LowerCtx {
         fnm
     }
 
+    fn ensure_rt_fin_to_nat(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_fin_to_nat");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let fz = self.ctors.get_or_register("FZ", 0);
+            let fs = self.ctors.get_or_register("FS", 1);
+            let body = case_expr(
+                var("_k"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: fz,
+                        ctor_name: "FZ".to_owned(),
+                        bindings: Vec::new(),
+                        body: var("_acc"),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: fs,
+                        ctor_name: "FS".to_owned(),
+                        bindings: vec!["_p".to_owned()],
+                        body: app(
+                            &fnm,
+                            vec![
+                                var("_p"),
+                                exact::ex(PrimOp::Add, var("_acc"), exact::lit(1)),
+                            ],
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_k".to_owned(), "_acc".to_owned()],
+                body,
+            ));
+        }
+        fnm
+    }
+
     fn ensure_rt_elem_index(&mut self, is_vect: bool) -> String {
         let suffix = if is_vect { "fin" } else { "nat" };
         let fnm = self.gen_sym(&format!("_rt_elem_index_{suffix}"));
@@ -6356,7 +6412,8 @@ fn plain_arity(raw: &str) -> Option<usize> {
         | "concat" | "showArg" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
         | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList"
         | "fst" | "snd" => 1,
-        "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
+        "abs" | "negate" | "interpolate" | "delay" | "force" | "finToNat" | "finToInteger"
+        | "integerToNat" => 1,
         "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" | "map" => {
             2
         }

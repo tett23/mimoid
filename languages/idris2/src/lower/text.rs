@@ -14,10 +14,9 @@ use mimoid_lang_common::utf8::{byte_at, count_chars, encode, encoded_len, utf8_d
 /// The number of arguments of the function `raw` of this module.
 pub(super) fn arity(raw: &str) -> Option<usize> {
     Some(match raw {
-        "prim__strLength" | "prim__strHead" | "strHead" | "strTail" | "unpack" | "fastUnpack"
-        | "pack" | "fastPack" | "singleton" | "reverse" | "toUpper" | "toLower" | "ord" | "chr" => {
-            1
-        }
+        "prim__strLength" | "prim__strHead" | "strHead" | "strTail" | "strUncons" | "unpack"
+        | "fastUnpack" | "pack" | "fastPack" | "singleton" | "reverse" | "toUpper" | "toLower"
+        | "ord" | "chr" => 1,
         "strIndex" | "strCons" => 2,
         "strSubstr" | "substr" | "padLeft" => 3,
         _ => return None,
@@ -69,6 +68,22 @@ impl LowerCtx {
             "prim__strHead" | "strHead" => TypedExpr::scalar(self.char_at(arg(), int(0))),
             "strIndex" => TypedExpr::scalar(self.char_at(arg(), arg())),
             "strTail" => TypedExpr::text(self.tail(arg())),
+            "strUncons" => {
+                let s = self.fresh.fresh("_s");
+                let e = arg();
+                let is_empty = p2(P::Eq, len(&s), int(0));
+                let pair = make_con(
+                    super::TAG_TUPLE2,
+                    "_Tuple2",
+                    vec![self.char_at(var(&s), int(0)), self.tail(var(&s))],
+                );
+                let body = if_else(
+                    is_empty,
+                    make_con(super::TAG_NOTHING, "Nothing", Vec::new()),
+                    make_con(super::TAG_JUST, "Just", vec![pair]),
+                );
+                TypedExpr::scalar(let_in(&s, e, body))
+            }
             "strCons" => {
                 let first = p1(P::CharToStr, arg());
                 TypedExpr::text(p2(P::Append, first, arg()))
