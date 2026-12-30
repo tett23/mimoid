@@ -139,6 +139,11 @@ pub(crate) enum Plan {
     /// A constructor pattern whose arguments are not one for each field in their order: the
     /// argument for each field, if any (ADR 0327).
     Fields(Vec<Option<usize>>),
+    /// An overloaded constructor pattern disambiguated by the scrutinee type.
+    PatCtor {
+        sym: String,
+        slots: Option<Vec<Option<usize>>>,
+    },
     /// A builtin operator on operands of this type: `int`, `float64`, `bool`, `char`, `string`
     /// or `ssize_t`. Any other type at the end of the check, and an operator without a plan,
     /// is an error (ADR 0225, ADR 0309).
@@ -1923,6 +1928,12 @@ impl<'a> Checker<'a> {
 
     /// The symbol and type of a constructor of an imported module, or of a builtin constructor.
     fn imported_ctor_type(&self, raw: &str) -> Option<(String, Ty)> {
+        self.imported_ctor_types(raw).into_iter().next()
+    }
+
+    /// All matching constructor symbols and types from imported modules (or builtin).
+    fn imported_ctor_types(&self, raw: &str) -> Vec<(String, Ty)> {
+        let mut out = Vec::new();
         // `a/T`: the constructor `T` of the imports whose path ends with `a`.
         let (qual, base) = match split_qualified(raw) {
             Some((q, b)) => (Some(ModulePath::from_dotted(q)), b),
@@ -1931,7 +1942,7 @@ impl<'a> Checker<'a> {
         if qual.is_some()
             && let Some(t) = self.ctors.get(base)
         {
-            return Some((ctor_symbol(&self.scope.module, base).0, t.clone()));
+            out.push((ctor_symbol(&self.scope.module, base).0, t.clone()));
         }
         let raw = base;
         for imp in self.scope.imports.iter().filter(|i| !i.skipped) {
@@ -1947,11 +1958,15 @@ impl<'a> Checker<'a> {
                     .env
                     .lookup(&imp.module, &format!("{TYPE_PREFIX}{}", n.symbol))
                     .and_then(|t| self.expand_signature(&t.symbol))
+                && !out.iter().any(|(sym, _)| sym == &n.symbol)
             {
-                return Some((n.symbol.clone(), t));
+                out.push((n.symbol.clone(), t));
             }
         }
-        builtin_ctor_type(raw).map(|t| (raw.to_owned(), t))
+        if let Some(t) = builtin_ctor_type(raw) {
+            out.push((raw.to_owned(), t));
+        }
+        out
     }
 
     fn env_cands(&self, raw: &str, env: &Env, qualified: bool) -> Vec<Cand> {
@@ -2160,7 +2175,65 @@ impl<'a> Checker<'a> {
                 self.call_local(node, raw, &t, &args, env, pending)
             }
             Found::Ctor(sym, t) => {
-                self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending)
+                let cands = if self.ctors.contains_key(raw) {
+                    vec![(sym, t)]
+                } else {
+                    let all = self.imported_ctor_types(raw);
+                    if all.is_empty() { vec![(sym, t)] } else { all }
+                };
+                if cands.len() == 1 {
+                    let (sym, t) = &cands[0];
+                    return self.call_ctor((node, raw, sym), t, &args, expected, env, pending);
+                }
+                let mut fits = Vec::new();
+                for (cand_sym, cand_t) in &cands {
+                    let saved_s = self.s.clone();
+                    let saved_pending = pending.len();
+                    let saved_trial = self.trial;
+                    let saved_failed = self.trial_failed;
+                    let saved_quiet = self.quiet;
+                    let saved_plan = self.plans.get(&key(node)).cloned();
+                    self.trial = true;
+                    self.trial_failed = false;
+                    self.quiet = false;
+                    let _ = self.call_ctor(
+                        (node, raw, cand_sym),
+                        cand_t,
+                        &args,
+                        expected,
+                        env,
+                        pending,
+                    );
+                    let ok = !self.trial_failed && self.plans.contains_key(&key(node));
+                    self.s = saved_s;
+                    pending.truncate(saved_pending);
+                    self.trial = saved_trial;
+                    self.trial_failed = saved_failed;
+                    self.quiet = saved_quiet;
+                    match saved_plan {
+                        Some(p) => {
+                            self.plans.insert(key(node), p);
+                        }
+                        None => {
+                            self.plans.remove(&key(node));
+                        }
+                    }
+                    if ok {
+                        fits.push((cand_sym, cand_t));
+                    }
+                }
+                if let Some((win_sym, win_t)) = fits.first() {
+                    return self.call_ctor(
+                        (node, raw, win_sym),
+                        win_t,
+                        &args,
+                        expected,
+                        env,
+                        pending,
+                    );
+                }
+                let (sym, t) = &cands[0];
+                self.call_ctor((node, raw, sym), t, &args, expected, env, pending)
             }
             Found::Other => Ty::Undetermined,
             Found::Funcs(mut cands) => {
@@ -4277,11 +4350,44 @@ impl<'a> Checker<'a> {
             .iter()
             .find(|c| c.is_token && c.kind == "ConTok")
         {
-            let ct = self
-                .ctors
-                .get(&tok.text)
-                .cloned()
-                .or_else(|| self.imported_ctor_type(&tok.text).map(|(_, t)| t));
+            let (chosen_sym, ct, disambiguated) = if let Some(ct) = self.ctors.get(&tok.text) {
+                (None, Some(ct.clone()), false)
+            } else {
+                let cands = self.imported_ctor_types(&tok.text);
+                if cands.len() > 1 {
+                    let picked = cands.iter().find(|(_, ct)| {
+                        let saved_s = self.s.clone();
+                        let saved_trial = self.trial;
+                        let saved_failed = self.trial_failed;
+                        let saved_quiet = self.quiet;
+                        self.trial = true;
+                        self.trial_failed = false;
+                        self.quiet = false;
+                        let inst = instantiate(ct, &mut self.s);
+                        let (fields, result) =
+                            split_fun(&inst).unwrap_or_else(|| (Vec::new(), inst));
+                        self.unify_at(pa.span.start, t, &result);
+                        let arity_ok = field_slots(pa, &tok.text, &fields, &nps).is_ok();
+                        let ok = !self.trial_failed && arity_ok;
+                        self.s = saved_s;
+                        self.trial = saved_trial;
+                        self.trial_failed = saved_failed;
+                        self.quiet = saved_quiet;
+                        ok
+                    });
+                    if let Some((sym, ct)) = picked {
+                        (Some(sym.clone()), Some(ct.clone()), true)
+                    } else {
+                        let (sym, ct) = &cands[0];
+                        (Some(sym.clone()), Some(ct.clone()), true)
+                    }
+                } else {
+                    match cands.into_iter().next() {
+                        Some((sym, ct)) => (Some(sym), Some(ct), false),
+                        None => (None, None, false),
+                    }
+                }
+            };
             let Some(ct) = ct.map(|ct| instantiate(&ct, &mut self.s)) else {
                 for p in nps.iter().filter_map(|np| np.child_rule("Pattern")) {
                     self.bind_pattern(p, &Ty::Undetermined, env);
@@ -4300,7 +4406,16 @@ impl<'a> Checker<'a> {
                 }
             }
             let named = nps.iter().any(|np| np.child_rule("Identifier").is_some());
-            if named || nps.len() < slots.len() {
+            let need_slots = named || nps.len() < slots.len();
+            if disambiguated && let Some(sym) = chosen_sym {
+                self.plans.insert(
+                    key(pa),
+                    Plan::PatCtor {
+                        sym,
+                        slots: need_slots.then_some(slots),
+                    },
+                );
+            } else if need_slots {
                 self.plans.insert(key(pa), Plan::Fields(slots));
             }
             return;

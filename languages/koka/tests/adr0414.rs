@@ -117,3 +117,14 @@ fun main()
         "fin\n46\n",
     );
 }
+
+#[test]
+fn adr0414_i4_masks_std_core_unhandled_effect_markers() {
+    assert_prints(
+        r#"fun main()
+  val r = mask<ui>{ mask<net>{ mask<fsys>{ mask<blocking>{ mask<nmd>{ 42 } } } } }
+  println(r)
+"#,
+        "42\n",
+    );
+}

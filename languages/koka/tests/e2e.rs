@@ -1469,6 +1469,32 @@ fn a_mask_of_a_handled_effect_is_an_error() {
     }
 }
 
+/// Overloaded constructors imported from different modules pick the matching arity and tag.
+#[test]
+fn overloaded_imported_constructors_resolve_by_arity_and_type() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import wrap
+fun main()
+  val e = std/core/exn/Exception("oops", ExnError)
+  val r = Exception(e)
+  match r
+    Exception(inner) -> println(inner.message)
+"#,
+            ),
+            (
+                "wrap.kk",
+                r#"pub type wrap-result
+  Exception(error : exception)
+"#,
+            ),
+        ],
+        "oops\n",
+    );
+}
+
 /// A function that reaches its call through another function, a list, a field or a reference
 /// gives its value. The expected output is that of Koka 3.2.9.
 #[test]

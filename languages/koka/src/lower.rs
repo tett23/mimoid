@@ -2654,6 +2654,24 @@ impl LowerCtx {
         body
     }
 
+    fn find_ctor_by_sym(&self, raw: &str, target_sym: &str) -> Option<(String, u32)> {
+        let base = split_qualified(raw).map_or(raw, |(_, b)| b);
+        if let Some((sym, tag, _)) = self.known_ctors.get(base)
+            && sym == target_sym
+        {
+            return Some((sym.clone(), *tag));
+        }
+        for imp in self.scope.imports.iter().filter(|i| !i.skipped) {
+            if let Some(n) = self.scope.env.lookup_public(&imp.module, base)
+                && n.symbol == target_sym
+                && let NameKind::Constructor { tag, .. } = n.kind
+            {
+                return Some((n.symbol.clone(), tag));
+            }
+        }
+        None
+    }
+
     fn lower_koka_call(
         &mut self,
         node: &CstNode,
@@ -2668,9 +2686,12 @@ impl LowerCtx {
             ret,
         }) = self.plans.get(&typeck::key(node)).cloned()
         {
-            if let Ok(Resolved::Ctor {
-                sym: ctor_sym, tag, ..
-            }) = self.resolve(node, raw, env)
+            if let Some((ctor_sym, tag)) =
+                self.find_ctor_by_sym(raw, &sym)
+                    .or_else(|| match self.resolve(node, raw, env) {
+                        Ok(Resolved::Ctor { sym, tag, .. }) => Some((sym, tag)),
+                        _ => None,
+                    })
             {
                 let built = self.build_plan_call_args(
                     node,
@@ -3143,6 +3164,7 @@ impl LowerCtx {
                     | Plan::Apply { .. }
                     | Plan::CallValue(_)
                     | Plan::Fields(_)
+                    | Plan::PatCtor { .. }
                     | Plan::ResumeContext(_),
                 )
                 | None => {}
@@ -3393,17 +3415,36 @@ impl LowerCtx {
             let cname = tok.text.clone();
             let nps = pa.child_rules("NamedPattern");
             let no_args = nps.is_empty();
+            let mut chosen_pat_sym = None;
             let mut arg_pats = Vec::with_capacity(nps.len());
-            if let Some(Plan::Fields(slots)) = self.plans.get(&typeck::key(pa)).cloned() {
-                for slot in slots {
-                    arg_pats.push(match slot.and_then(|i| nps[i].child_rule("Pattern")) {
-                        Some(p) => self.lower_pattern_with(p, big_guards)?,
-                        None => Pat::Wild, // checked: a field that the pattern does not name
-                    });
+            match self.plans.get(&typeck::key(pa)).cloned() {
+                Some(Plan::Fields(slots)) => {
+                    for slot in slots {
+                        arg_pats.push(match slot.and_then(|i| nps[i].child_rule("Pattern")) {
+                            Some(p) => self.lower_pattern_with(p, big_guards)?,
+                            None => Pat::Wild, // checked: a field that the pattern does not name
+                        });
+                    }
                 }
-            } else {
-                for np in &nps {
-                    arg_pats.push(self.lower_named_pattern(np, big_guards)?);
+                Some(Plan::PatCtor { sym, slots }) => {
+                    chosen_pat_sym = Some(sym);
+                    if let Some(slots) = slots {
+                        for slot in slots {
+                            arg_pats.push(match slot.and_then(|i| nps[i].child_rule("Pattern")) {
+                                Some(p) => self.lower_pattern_with(p, big_guards)?,
+                                None => Pat::Wild,
+                            });
+                        }
+                    } else {
+                        for np in &nps {
+                            arg_pats.push(self.lower_named_pattern(np, big_guards)?);
+                        }
+                    }
+                }
+                _ => {
+                    for np in &nps {
+                        arg_pats.push(self.lower_named_pattern(np, big_guards)?);
+                    }
                 }
             }
             if (cname == "True" || cname == "False") && no_args {
@@ -3423,15 +3464,25 @@ impl LowerCtx {
                     args: arg_pats,
                 });
             }
-            let resolved = match self.resolve(tok, &cname, &BTreeMap::new()) {
-                Ok(r) => r,
-                Err(e) => {
-                    if self.scope.module.0.first().is_some_and(|s| s == "std")
-                        && self.scope.imports.iter().any(|i| i.skipped)
-                    {
-                        return Ok(Pat::Unsupported(format!("unresolved `{cname}`")));
+            let resolved = if let Some(sym) = chosen_pat_sym
+                && let Some((ctor_sym, tag)) = self.find_ctor_by_sym(&cname, &sym)
+            {
+                Resolved::Ctor {
+                    sym: ctor_sym,
+                    tag,
+                    arity: arg_pats.len(),
+                }
+            } else {
+                match self.resolve(tok, &cname, &BTreeMap::new()) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        if self.scope.module.0.first().is_some_and(|s| s == "std")
+                            && self.scope.imports.iter().any(|i| i.skipped)
+                        {
+                            return Ok(Pat::Unsupported(format!("unresolved `{cname}`")));
+                        }
+                        return Err(e);
                     }
-                    return Err(e);
                 }
             };
             let Resolved::Ctor { sym, tag, .. } = resolved else {
@@ -4058,7 +4109,20 @@ fn masks_only_unhandled_effects(mask: &CstNode) -> bool {
             let name = text.trim().split('<').next().unwrap_or_default();
             matches!(
                 name,
-                "div" | "ndet" | "console" | "alloc" | "read" | "write" | "st" | "local" | "total"
+                "div"
+                    | "ndet"
+                    | "console"
+                    | "alloc"
+                    | "read"
+                    | "write"
+                    | "st"
+                    | "local"
+                    | "total"
+                    | "ui"
+                    | "net"
+                    | "fsys"
+                    | "blocking"
+                    | "nmd"
             )
         })
 }
