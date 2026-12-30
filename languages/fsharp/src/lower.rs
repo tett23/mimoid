@@ -1,7 +1,10 @@
 //! CST -> `FrontendCoreModule` lowering for F# via `libpeghs` (`FSharp.hpeg`).
 
 use crate::number::{Number, Value};
-use crate::typeck::{BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, whole_type_test};
+use crate::typeck::{
+    BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, is_string_join,
+    string_comparison_value, whole_type_test,
+};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
     Pat, PatArm, collect_free_vars, compile_pat_arms_or, resolve_group_captures,
@@ -4208,6 +4211,9 @@ impl LowerCtx {
         if is_builtin_call(path, args.len()) {
             return self.builtin_call(node, path, args);
         }
+        if !self.is_stdlib_unit && is_string_join(path) && self.resolve_name(path).is_none() {
+            return self.string_join(node, args);
+        }
         if let Some(name) = self.exception_named(path) {
             return self.new_exception(node, name, args);
         }
@@ -4305,7 +4311,7 @@ impl LowerCtx {
             return self.raise_value(node, e.clone());
         }
         let is_number = integer::conversion(&name).is_some()
-            || ["float", "double", "abs"].contains(&name.as_str());
+            || ["float", "double", "abs", "sqrt"].contains(&name.as_str());
         let operands: Vec<&TypedExpr> = args.iter().collect();
         let is_unknown = is_number && self.is_undetermined(&operands);
         self.lower_builtin_call(path, args)
@@ -4363,6 +4369,25 @@ impl LowerCtx {
             }
             let x = a.expr;
             return Ok(self.round(x));
+        }
+        if joined == "sqrt" && args.len() == 1 {
+            let a = args.into_iter().next().unwrap();
+            if !a.is_float
+                && let Some(ty) = &a.ty
+            {
+                return Err(operators::unsupported("sqrt", ty));
+            }
+            let single = self.is_single("sqrt", &a)?;
+            let root = prim(PrimOp::FSqrt, vec![a.expr]);
+            return Ok(TypedExpr::float(if single {
+                self.round_to_single(root)
+            } else {
+                root
+            }));
+        }
+        if joined == "isNull" && args.len() == 1 {
+            let a = args.into_iter().next().unwrap();
+            return Ok(self.test_is_null(a));
         }
         if joined == "fst" && args.len() == 1 {
             return Ok(self.extract_tuple_elem(args.into_iter().next().unwrap().expr, 0));
@@ -4539,6 +4564,11 @@ impl LowerCtx {
                     .and_then(literal_to_typed_expr)
                 {
                     return Ok(self.typed(place, e));
+                }
+                if let Some(value) = string_comparison_value(&parts)
+                    && self.resolve_name(&parts).is_none()
+                {
+                    return Ok(self.typed(place, TypedExpr::scalar(int(value))));
                 }
                 if let Some(r) = self.resolve_name(&parts) {
                     let e = self.resolved_value(r);
@@ -5668,6 +5698,11 @@ impl LowerCtx {
             }
             if let Some(lit) = self.lookup_literal(&path, true) {
                 return literal_pattern(lit).ok_or_else(|| unsupported_pattern(ap));
+            }
+            if let Some(value) = string_comparison_value(&path)
+                && self.resolve_name(&path).is_none()
+            {
+                return Ok(Pat::Int(value));
             }
             if let Some((cname, tag, _)) = self.resolve_pattern_ctor(&path) {
                 return Ok(exceptions::case(cname, tag, Vec::new()));

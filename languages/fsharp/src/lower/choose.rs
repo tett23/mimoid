@@ -73,7 +73,7 @@ pub(super) fn library(name: &str) -> String {
 pub(super) fn is_chosen_by_argument(name: &str) -> bool {
     conversion(name).is_some()
         || [
-            "string", "float", "double", "float32", "single", "abs", "round",
+            "string", "float", "double", "float32", "single", "abs", "round", "sqrt", "isNull",
         ]
         .contains(&name)
 }
