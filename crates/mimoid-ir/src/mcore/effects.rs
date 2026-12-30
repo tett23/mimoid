@@ -3522,8 +3522,10 @@ pub(super) fn rewrite_tr_evidence(
                 .collect();
             let needed = info.ops(syms.resolve(func)).expect("tr func has ops");
             if let Some(missing) = needed.iter().find(|op| {
-                syms.get(op)
-                    .is_none_or(|id| !ev_env.active_ops.contains_key(&id))
+                !info.keyed_ops.contains(op.as_str())
+                    && syms
+                        .get(op)
+                        .is_none_or(|id| !ev_env.active_ops.contains_key(&id))
             }) {
                 let missing_sym = syms.intern(missing);
                 return CoreExpr::Perform {
@@ -3550,8 +3552,10 @@ pub(super) fn rewrite_tr_evidence(
                 .collect();
             let needed = info.ops(syms.resolve(func)).expect("tr func has ops");
             if let Some(missing) = needed.iter().find(|op| {
-                syms.get(op)
-                    .is_none_or(|id| !ev_env.active_ops.contains_key(&id))
+                !info.keyed_ops.contains(op.as_str())
+                    && syms
+                        .get(op)
+                        .is_none_or(|id| !ev_env.active_ops.contains_key(&id))
             }) {
                 let missing_sym = syms.intern(missing);
                 return CoreExpr::Perform {
@@ -4522,7 +4526,11 @@ pub(super) fn inline_tail_resumptive(
     {
         let left: Vec<CoreHandler> = handlers
             .iter()
-            .filter(|h| nested.iter().all(|n| n.op != h.op))
+            .filter(|h| {
+                nested
+                    .iter()
+                    .all(|n| n.op != h.op || n.effect_match.is_some())
+            })
             .cloned()
             .collect();
         return CoreExpr::Handle {
@@ -8363,7 +8371,7 @@ fn mark_effect_calls(
                 && let Some(missing) = info.fn_syms.get(func_name).and_then(|id| {
                     info.definite_ops[id.as_usize()]
                         .iter()
-                        .find(|op| !caught.contains(*op))
+                        .find(|op| !info.keyed_ops.contains(*op) && !caught.contains(*op))
                 })
             {
                 let missing_sym = syms.intern(missing);

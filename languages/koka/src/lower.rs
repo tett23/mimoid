@@ -38,6 +38,7 @@ use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
 
 pub(crate) mod handler;
+pub(crate) mod mask;
 mod unmatched;
 pub(crate) use handler::{clause_block, handler_ops};
 use unmatched::Places;
@@ -265,10 +266,28 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
             let public = is_pub(ed);
+            let eff_sym = mask::effect_decl_name(ed).map(|eff_name| {
+                let sym = qualified_symbol(module, &eff_name);
+                out.push(ExportedName {
+                    name: mask::effect_decl_key(&eff_name),
+                    symbol: sym.clone(),
+                    kind: NameKind::Value,
+                    public,
+                });
+                sym
+            });
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
                     let name = id.collect_text().trim().to_owned();
                     let symbol = qualified_symbol(module, &name);
+                    if let Some(eff_sym) = &eff_sym {
+                        out.push(ExportedName {
+                            name: mask::eff_of_op_key(&symbol),
+                            symbol: eff_sym.clone(),
+                            kind: NameKind::Value,
+                            public: true,
+                        });
+                    }
                     if handler::declares_ctl(od) {
                         out.push(ExportedName {
                             name: handler::ctl_name(&symbol),
@@ -945,10 +964,20 @@ impl LowerCtx {
         }
         for td in top_decls(root) {
             if let Some(ed) = td.child_rule("EffectDecl") {
+                let eff_sym = mask::effect_decl_name(ed).map(|eff_name| {
+                    let sym = qualified_symbol(&module, &eff_name);
+                    self.effect_ops
+                        .insert(mask::effect_decl_key(&eff_name), sym.clone());
+                    sym
+                });
                 for od in ed.find_all("OpDecl") {
                     if let Some(id) = od.child_rule("Identifier") {
                         let name = id.collect_text().trim().to_owned();
                         let label = qualified_symbol(&module, &name);
+                        if let Some(eff_sym) = &eff_sym {
+                            self.effect_ops
+                                .insert(mask::eff_of_op_key(&label), eff_sym.clone());
+                        }
                         if handler::declares_ctl(od) {
                             self.effect_ops
                                 .insert(handler::ctl_name(&label), label.clone());
@@ -2743,7 +2772,10 @@ impl LowerCtx {
         let mut args = args.into_iter().map(|a| a.expr);
         if label == exn_label() {
             return match args.next() {
-                Some(exn) => Ok(TypedExpr::scalar(throw_expr(exn))),
+                Some(exn) => Ok(TypedExpr::scalar(throw_expr(app(
+                    mask::EXN_THROW_SENTINEL,
+                    vec![exn],
+                )))),
                 None => self.stop_expression(node),
             };
         }
@@ -2915,28 +2947,84 @@ impl LowerCtx {
         Ok(out)
     }
 
-    /// `mask<effects>(action)`, `mask<effects>{ block }`, or the function `mask<effects>`: run the
-    /// action. The effects that no handler handles need nothing else. Skipping the innermost
-    /// handler of another effect is not supported.
+    /// Resolve the single effect named by `mask<E>` to its canonical effect declaration symbol.
+    fn resolve_effect_for_mask(&self, mask: &CstNode) -> Result<String, String> {
+        let effects = mask.child_rules("PType");
+        let [effect_node] = effects.as_slice() else {
+            return Err(unsupported_expression(mask));
+        };
+        if mask.has_token("behind") {
+            return Err(unsupported_expression(mask));
+        }
+        let text = effect_node.collect_text();
+        let raw = text.trim().split('<').next().unwrap_or_default().trim();
+        if raw.is_empty() {
+            return Err(unsupported_expression(mask));
+        }
+        if raw == "std/core/exn/exn" {
+            return Ok(mask::EXN_EFFECT_ID.to_owned());
+        }
+        if let Some((prefix, base)) = split_qualified(raw) {
+            let key = mask::effect_decl_key(base);
+            let target_mod = ModulePath::from_dotted(prefix);
+            if let Some(n) = self.scope.env.lookup_public(&target_mod, &key) {
+                return Ok(n.symbol.clone());
+            }
+            return Err(unsupported_expression(mask));
+        }
+        let key = mask::effect_decl_key(raw);
+        if let Some(sym) = self.effect_ops.get(&key) {
+            return Ok(sym.clone());
+        }
+        let mut found: Vec<String> = Vec::new();
+        for imp in &self.scope.imports {
+            if let Some(n) = self.scope.env.lookup_public(&imp.module, &key)
+                && !found.contains(&n.symbol)
+            {
+                found.push(n.symbol.clone());
+            }
+        }
+        match found.as_slice() {
+            [only] => Ok(only.clone()),
+            [] if raw == "exn" => Ok(mask::EXN_EFFECT_ID.to_owned()),
+            [] => Err(unsupported_expression(mask)),
+            _ => Err(format!(
+                "{}:{}: ambiguous effect `{raw}` in `mask`",
+                mask.span.start.line, mask.span.start.column
+            )),
+        }
+    }
+
+    /// `mask<effects>(action)`, `mask<effects>{ block }`, or the function `mask<effects>`.
+    /// Built-in unhandled effects stay a no-op; single `exn` (ADR 0451) and single ordinary
+    /// user-defined effects (ADR 0414) dynamically mask their innermost active registration.
     fn lower_mask(
         &mut self,
         mask: &CstNode,
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        if !masks_only_unhandled_effects(mask) {
-            return self.stop_expression(mask);
-        }
+        let masked_eff = if masks_only_unhandled_effects(mask) {
+            None
+        } else {
+            Some(self.resolve_effect_for_mask(mask)?)
+        };
         let action = if let Some(blk) = mask.child_rule("Block") {
             self.lower_trailing(&[blk], env, scope)?.remove(0).expr
         } else if let Some(e) = mask.child_rule("Expr") {
             self.lower_expr(e, env, scope)?.expr
         } else {
             let v = self.fresh.fresh("_action");
-            let body = call_clo(var(&v), Vec::new());
-            return Ok(TypedExpr::scalar(self.lift_closure(vec![v], body, scope)));
+            let call = match masked_eff {
+                Some(ref eff_id) => mask::mask_block(&mut self.fresh, eff_id, var(&v)),
+                None => call_clo(var(&v), Vec::new()),
+            };
+            return Ok(TypedExpr::scalar(self.lift_closure(vec![v], call, scope)));
         };
-        Ok(TypedExpr::scalar(call_clo(action, Vec::new())))
+        Ok(TypedExpr::scalar(match masked_eff {
+            Some(ref eff_id) => mask::mask_block(&mut self.fresh, eff_id, action),
+            None => call_clo(action, Vec::new()),
+        }))
     }
 
     fn lower_atom(
@@ -4648,9 +4736,67 @@ pub fn compile_library(
             }
         }
     }
-    let markers = handler::uses_markers(
+    let masked_effects = mask::collect_masked_effects(
         (mods.iter().flat_map(|m| &m.funcs)).chain(states.values().flat_map(|st| &st.ctx.funcs)),
     );
+    let exn_masked = masked_effects.contains(mask::EXN_EFFECT_ID);
+    let user_masked: BTreeSet<String> = masked_effects
+        .iter()
+        .filter(|id| id.as_str() != mask::EXN_EFFECT_ID)
+        .cloned()
+        .collect();
+    if exn_masked {
+        let mut mask_fresh = Fresh::with_prefix("_mask");
+        for f in mods
+            .iter_mut()
+            .flat_map(|m| m.funcs.iter_mut())
+            .chain(states.values_mut().flat_map(|st| st.ctx.funcs.iter_mut()))
+        {
+            mask::apply_exn_mask(&mut f.body, &mut mask_fresh);
+        }
+        if let Some(entry) = mods
+            .first_mut()
+            .and_then(|m| m.funcs.iter_mut().find(|f| f.name == "mimoid_entry"))
+        {
+            mask::unwrap_masked_exn_in_entry(entry);
+        }
+    } else {
+        for f in mods
+            .iter_mut()
+            .flat_map(|m| m.funcs.iter_mut())
+            .chain(states.values_mut().flat_map(|st| st.ctx.funcs.iter_mut()))
+        {
+            mask::strip_exn_mask_sentinels(&mut f.body);
+        }
+    }
+    if !user_masked.is_empty() {
+        let mut op_to_eff = BTreeMap::new();
+        for (i, c) in csts.iter().enumerate() {
+            mask::collect_effect_ops(c, &paths[i], &mut op_to_eff);
+        }
+        for m in lib {
+            mask::collect_effect_ops(&m.cst, &m.path, &mut op_to_eff);
+        }
+        let mut mask_fresh = Fresh::with_prefix("_effmask");
+        for f in mods
+            .iter_mut()
+            .flat_map(|m| m.funcs.iter_mut())
+            .chain(states.values_mut().flat_map(|st| st.ctx.funcs.iter_mut()))
+        {
+            mask::apply_effect_mask(&mut f.body, &op_to_eff, &user_masked, &mut mask_fresh);
+        }
+    }
+    if !masked_effects.is_empty()
+        && let Some(main_mod) = mods.first_mut()
+    {
+        mask::register_ctors(main_mod, exn_masked);
+        main_mod.funcs.extend(mask::helper_funcs());
+    }
+    let markers = !masked_effects.is_empty()
+        || handler::uses_markers(
+            (mods.iter().flat_map(|m| &m.funcs))
+                .chain(states.values().flat_map(|st| &st.ctx.funcs)),
+        );
     if (markers || !vals.is_empty())
         && has_entry
         && let Some(entry) = mods
@@ -4688,6 +4834,9 @@ pub fn compile_library(
         }
         for c in cells.iter().rev() {
             body = let_in(c, prim(PrimOp::RefNew, vec![unit()]), body); // checked: the initializer sets it
+        }
+        if !masked_effects.is_empty() {
+            body = mask::wrap_entry_masks(body, &masked_effects);
         }
         if markers {
             body = handler::with_markers(body);

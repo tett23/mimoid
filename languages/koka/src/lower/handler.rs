@@ -262,7 +262,7 @@ pub(super) fn with_markers(body: FrontendExpr) -> FrontendExpr {
     bind(
         &mut fresh,
         "_cell",
-        prim(PrimOp::RefNew, vec![int(0)]),
+        prim(PrimOp::RefNew, vec![int(1)]),
         |fresh, cell| {
             let next = bind(
                 fresh,
@@ -501,6 +501,7 @@ impl LowerCtx {
                 throw_expr(self.unwind(&marker, Exit::Run, run))
             };
             let clause = self.unless_unwind(&x, clause);
+            let clause = let_in(mask::EXN_CATCH_MARK, var(&x), clause);
             res = try_catch(res, x, clause);
         }
         if handlers.is_empty() {

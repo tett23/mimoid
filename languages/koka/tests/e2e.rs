@@ -1453,11 +1453,10 @@ fun main()
     );
 }
 
-/// Skipping the innermost handler of an effect is not supported.
+/// Multi-effect masks that include a handled effect and `mask behind` are not supported.
 #[test]
 fn a_mask_of_a_handled_effect_is_an_error() {
     for (body, at) in [
-        ("mask<ask>{ ask() }", "7:5"),
         ("mask<div,ask>(fn() ask())", "7:5"),
         ("mask behind<exn>{ ask() }", "7:5"),
     ] {
