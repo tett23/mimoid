@@ -229,14 +229,19 @@ impl Drop for TempDir {
     }
 }
 
+fn find_wasmtime() -> Option<PathBuf> {
+    find_tool("wasmtime").or_else(|| find_tool("wasmtime.exe"))
+}
+
+/// Runs a wasm32-wasip1 executable with `wasmtime`; `None` when `wasmtime` is absent.
 fn run_wasi(
     wasm: &[u8],
     dir: &Path,
     args: &[&str],
     stdin_data: Option<&[u8]>,
     tag: &str,
-) -> Output {
-    let wt = find_tool("wasmtime").expect("wasmtime must be available for ADR 0382 tests");
+) -> Option<Output> {
+    let wt = find_wasmtime()?;
     let wasm_path = dir.join("prog.wasm");
     fs::write(&wasm_path, wasm).expect("write wasm");
     let mut cmd = Command::new(wt);
@@ -259,7 +264,7 @@ fn run_wasi(
         let start = Instant::now();
         loop {
             if child.try_wait().expect("poll child").is_some() {
-                return child.wait_with_output().expect("collect output");
+                return Some(child.wait_with_output().expect("collect output"));
             }
             if start.elapsed() > Duration::from_secs(10) {
                 let _ = child.kill();
@@ -268,7 +273,7 @@ fn run_wasi(
             std::thread::sleep(Duration::from_millis(10));
         }
     } else {
-        run_with_timeout(cmd, tag)
+        Some(run_with_timeout(cmd, tag))
     }
 }
 
@@ -363,49 +368,79 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
         ("a..b.txt", "OK:3:mid-dots-ok\n"),
     ] {
         let wasm = open_and_read_program(str_lit(rel), 0);
-        let out = run_wasi(&wasm, tmp.path(), &["--dir", &dir_arg], None, rel);
+        let imports = wasm_imports(&wasm);
+        let names: Vec<&str> = imports
+            .iter()
+            .filter(|(m, _)| m == "wasi_snapshot_preview1")
+            .map(|(_, n)| n.as_str())
+            .collect();
+        for required in [
+            "fd_prestat_get",
+            "fd_prestat_dir_name",
+            "path_open",
+            "fd_close",
+            "fd_filestat_get",
+        ] {
+            assert!(
+                names.contains(&required),
+                "missing WASI import {required} with rt_hopen: {names:?}"
+            );
+        }
+        let Some(out) = run_wasi(&wasm, tmp.path(), &["--dir", &dir_arg], None, rel) else {
+            return;
+        };
         assert_eq!(stdout_str(&out), expected, "path={rel}");
     }
 
     // No preopen fails.
     let wasm = open_and_read_program(str_lit("utf8.txt"), 0);
-    let out = run_wasi(&wasm, tmp.path(), &[], None, "no_preopen");
+    let Some(out) = run_wasi(&wasm, tmp.path(), &[], None, "no_preopen") else {
+        return;
+    };
     assert_eq!(stdout_str(&out), format!("ERR:{RC_PERMISSION}\n"));
 
     // Only non-`.` preopen fails.
-    let out = run_wasi(
+    let Some(out) = run_wasi(
         &wasm,
         tmp.path(),
         &["--dir", &other_arg],
         None,
         "other_preopen",
-    );
+    ) else {
+        return;
+    };
     assert_eq!(stdout_str(&out), format!("ERR:{RC_PERMISSION}\n"));
 
     // Duplicate `.` preopen fails (not unique).
-    let out = run_wasi(
+    let Some(out) = run_wasi(
         &wasm,
         tmp.path(),
         &["--dir", &dir_arg, "--dir", &dup_arg],
         None,
         "dup_preopen",
-    );
+    ) else {
+        return;
+    };
     assert_eq!(stdout_str(&out), format!("ERR:{RC_PERMISSION}\n"));
 
     // Missing file returns ENOENT -> RC_NOT_FOUND (-1).
     let wasm_missing = open_and_read_program(str_lit("missing.txt"), 0);
-    let out = run_wasi(
+    let Some(out) = run_wasi(
         &wasm_missing,
         tmp.path(),
         &["--dir", &dir_arg],
         None,
         "missing",
-    );
+    ) else {
+        return;
+    };
     assert_eq!(stdout_str(&out), format!("ERR:{RC_NOT_FOUND}\n"));
 
     // Directory returns RC_WRONG_TYPE (-7).
     let wasm_dir = open_and_read_program(str_lit("sub"), 0);
-    let out = run_wasi(&wasm_dir, tmp.path(), &["--dir", &dir_arg], None, "dir");
+    let Some(out) = run_wasi(&wasm_dir, tmp.path(), &["--dir", &dir_arg], None, "dir") else {
+        return;
+    };
     assert_eq!(stdout_str(&out), format!("ERR:{RC_WRONG_TYPE}\n"));
 
     // Absolute path and parent traversal components are rejected.
@@ -419,7 +454,9 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
         "sub/..",
     ] {
         let wasm_bad = open_and_read_program(str_lit(bad), 0);
-        let out = run_wasi(&wasm_bad, tmp.path(), &["--dir", &dir_arg], None, bad);
+        let Some(out) = run_wasi(&wasm_bad, tmp.path(), &["--dir", &dir_arg], None, bad) else {
+            return;
+        };
         assert_eq!(
             stdout_str(&out),
             format!("ERR:{RC_PERMISSION}\n"),
@@ -430,7 +467,9 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
     // Empty path and embedded NUL fail with RC_NOT_FOUND (-1).
     for (tag, bytes) in [("empty", &b""[..]), ("nul", &b"a\0b"[..])] {
         let wasm_bad = open_and_read_program(bytes_with(bytes), 0);
-        let out = run_wasi(&wasm_bad, tmp.path(), &["--dir", &dir_arg], None, tag);
+        let Some(out) = run_wasi(&wasm_bad, tmp.path(), &["--dir", &dir_arg], None, tag) else {
+            return;
+        };
         assert_eq!(
             stdout_str(&out),
             format!("ERR:{RC_NOT_FOUND}\n"),
@@ -442,7 +481,9 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
     #[cfg(unix)]
     for sym in ["link_out.txt", "link_in.txt"] {
         let wasm_sym = open_and_read_program(str_lit(sym), 0);
-        let out = run_wasi(&wasm_sym, tmp.path(), &["--dir", &dir_arg], None, sym);
+        let Some(out) = run_wasi(&wasm_sym, tmp.path(), &["--dir", &dir_arg], None, sym) else {
+            return;
+        };
         assert_eq!(
             stdout_str(&out),
             format!("ERR:{RC_PERMISSION}\n"),
@@ -453,7 +494,9 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
     // Write/Append/ReadWrite and invalid modes are rejected.
     for mode in [1, 2, 3, -1, 4] {
         let wasm_mode = open_and_read_program(str_lit("utf8.txt"), mode);
-        let out = run_wasi(&wasm_mode, tmp.path(), &["--dir", &dir_arg], None, "mode");
+        let Some(out) = run_wasi(&wasm_mode, tmp.path(), &["--dir", &dir_arg], None, "mode") else {
+            return;
+        };
         assert_eq!(
             stdout_str(&out),
             format!("ERR:{RC_UNSUPPORTED}\n"),
@@ -541,7 +584,9 @@ fn adr0382_i1_a1_a2_reads_only_in_preopened_directory() {
         ),
     );
     let wasm_props = compile_with_effects(full_handle_effects(), vec![entry(body)]);
-    let out = run_wasi(&wasm_props, tmp.path(), &["--dir", &dir_arg], None, "props");
+    let Some(out) = run_wasi(&wasm_props, tmp.path(), &["--dir", &dir_arg], None, "props") else {
+        return;
+    };
     assert_eq!(
         stdout_str(&out),
         format!("0\n{RC_WRONG_WAY}\n0\n0\n0\n2\n{RC_WRONG_WAY}\n0\n")
@@ -624,7 +669,9 @@ fn adr0382_i2_a2_closed_handle_does_not_alias() {
             let_(k, v, acc)
         });
     let wasm = compile_with_effects(full_handle_effects(), vec![entry(body)]);
-    let out = run_wasi(&wasm, tmp.path(), &["--dir", &dir_arg], None, "alias");
+    let Some(out) = run_wasi(&wasm, tmp.path(), &["--dir", &dir_arg], None, "alias") else {
+        return;
+    };
     assert_eq!(
         stdout_str(&out),
         format!(
@@ -674,7 +721,9 @@ fn adr0382_i2_a2_closed_handle_does_not_alias() {
             })),
         ],
     );
-    let out = run_wasi(&wasm_grow, tmp.path(), &["--dir", &dir_arg], None, "grow");
+    let Some(out) = run_wasi(&wasm_grow, tmp.path(), &["--dir", &dir_arg], None, "grow") else {
+        return;
+    };
     assert_eq!(stdout_str(&out), "27\n");
 
     // Also verify stdin buffered read (rt_hwait) does not leak into a file handle.
@@ -704,13 +753,15 @@ fn adr0382_i2_a2_closed_handle_does_not_alias() {
         ),
     );
     let wasm_iso = compile_with_effects(full_handle_effects(), vec![entry(body_stdin_iso)]);
-    let out = run_wasi(
+    let Some(out) = run_wasi(
         &wasm_iso,
         tmp.path(),
         &["--dir", &dir_arg],
         Some(b"STDIN_DATA"),
         "stdin_iso",
-    );
+    ) else {
+        return;
+    };
     assert_eq!(stdout_str(&out), "1\nSECOND\n");
 }
 
@@ -758,6 +809,8 @@ fn adr0382_i3_a3_standard_handles_without_preopen() {
     }
 
     let tmp = TempDir::new("i3");
-    let out = run_wasi(&wasm, tmp.path(), &[], Some(b"hello"), "stdio");
+    let Some(out) = run_wasi(&wasm, tmp.path(), &[], Some(b"hello"), "stdio") else {
+        return;
+    };
     assert_eq!(stdout_str(&out), "hello!");
 }
