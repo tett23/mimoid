@@ -1,6 +1,7 @@
 mod adapters;
 mod cabal;
 mod closure;
+mod dir_enum;
 mod discovery;
 #[allow(dead_code)]
 mod dream_cram;
