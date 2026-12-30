@@ -7,10 +7,10 @@ use super::syntax::{
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
     OPTION, REF, REF_TYPE, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON, STRING_SPLIT_OPTIONS,
-    Scheme, UNIT, VALUE_OPTION, argument_of, changes_to_sequence, char_change_case,
-    double_predicate, is_integer, is_lazy_create, is_string_builder, is_string_concat,
-    is_string_equals, is_string_join, is_unchecked_defaultof, of, string_comparison_value,
-    string_split_options_value, tuple, tuple_items,
+    Scheme, UNIT, VALUE_OPTION, argument_of, changes_to_sequence, char_change_case, char_predicate,
+    double_predicate, is_boolean_try_parse, is_integer, is_lazy_create, is_string_builder,
+    is_string_concat, is_string_equals, is_string_join, is_unchecked_defaultof, of,
+    string_comparison_value, string_split_options_value, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
@@ -1548,6 +1548,24 @@ impl Infer<'_> {
         {
             let after = taken[end - 1];
             let t = Ty::arrow(Ty::con(FLOAT), Ty::con(BOOL));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| char_predicate(&path[..end]).is_some())
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(CHAR), Ty::con(BOOL));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_boolean_try_parse(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(Ty::con(STRING), tuple(vec![Ty::con(BOOL), Ty::con(BOOL)]));
             let place = (place_of(n).0, place_of(names[after - 1]).1);
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);

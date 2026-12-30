@@ -174,6 +174,34 @@ pub(crate) fn double_predicate(path: &[String]) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// The predicate name of `Char.IsLetterOrDigit` / `IsLetter` / `IsDigit` / `IsUpper` / `IsLower` /
+/// `IsWhiteSpace` (with optional `System.`).
+pub(crate) fn char_predicate(path: &[String]) -> Option<&'static str> {
+    let [ty, member] = path.strip_prefix(&["System".to_owned()]).unwrap_or(path) else {
+        return None;
+    };
+    if ty != "Char" {
+        return None;
+    }
+    match member.as_str() {
+        "IsLetterOrDigit" => Some("IsLetterOrDigit"),
+        "IsLetter" => Some("IsLetter"),
+        "IsDigit" => Some("IsDigit"),
+        "IsUpper" => Some("IsUpper"),
+        "IsLower" => Some("IsLower"),
+        "IsWhiteSpace" => Some("IsWhiteSpace"),
+        _ => None,
+    }
+}
+
+/// Whether `path` is `Boolean.TryParse` or `System.Boolean.TryParse`.
+pub(crate) fn is_boolean_try_parse(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["Boolean", "TryParse"])
+}
 pub(crate) const RESULT: &str = "Result";
 /// The type of the values that `ref` makes, and its declaration in the library.
 pub(crate) const REF: &str = "ref";

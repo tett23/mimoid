@@ -1598,6 +1598,102 @@ impl LowerCtx {
         TypedExpr::scalar(let_in(cv, arg.expr, mapped)).of_type(&Ty::con(CHAR))
     }
 
+    fn char_in_range(cv: &str, lo: i64, hi: i64) -> FrontendExpr {
+        if_else(
+            p2(P::Ge, var(cv), int(lo)),
+            p2(P::Le, var(cv), int(hi)),
+            bool_lit(false),
+        )
+    }
+
+    /// `Char.IsLetterOrDigit` / `IsLetter` / `IsDigit` / `IsUpper` / `IsLower` / `IsWhiteSpace`.
+    pub(super) fn char_predicate_expr(&mut self, pred: &str, arg: TypedExpr) -> TypedExpr {
+        let cv = self.fresh.fresh("_ch");
+        let is_upper = || Self::char_in_range(&cv, 65, 90);
+        let is_lower = || Self::char_in_range(&cv, 97, 122);
+        let is_digit = || Self::char_in_range(&cv, 48, 57);
+        let body = match pred {
+            "IsUpper" => is_upper(),
+            "IsLower" => is_lower(),
+            "IsDigit" => is_digit(),
+            "IsLetter" => if_else(is_upper(), bool_lit(true), is_lower()),
+            "IsLetterOrDigit" => if_else(
+                is_upper(),
+                bool_lit(true),
+                if_else(is_lower(), bool_lit(true), is_digit()),
+            ),
+            _ => Self::is_ascii_ws(&cv),
+        };
+        TypedExpr::scalar(let_in(cv, arg.expr, body)).of_type(&Ty::con(BOOL))
+    }
+
+    /// `Boolean.TryParse(s)` returning `(bool * bool)`.
+    pub(super) fn boolean_try_parse_expr(&mut self, arg: TypedExpr) -> TypedExpr {
+        let trim_name = self.split_trim_ascii();
+        let eq_ci = self.string_equals_ignore_case();
+        let helper = self.runtime("boolean_try_parse", |ctx, name| {
+            let pair = |ok: bool, val: bool| {
+                make_con(TAG_TUPLE2, "_Tuple2", vec![bool_lit(ok), bool_lit(val)])
+            };
+            let trimmed = app(&trim_name, vec![var("s")]);
+            let parsed = let_in(
+                "t",
+                trimmed,
+                if_else(
+                    app(&eq_ci, vec![var("t"), str_lit("true")]),
+                    pair(true, true),
+                    if_else(
+                        app(&eq_ci, vec![var("t"), str_lit("false")]),
+                        pair(true, false),
+                        pair(false, false),
+                    ),
+                ),
+            );
+            let body = if_else(Self::is_null_str("s"), pair(false, false), parsed);
+            ctx.define(name, &["s"], body);
+        });
+        let ret_ty = tuple(vec![Ty::con(BOOL), Ty::con(BOOL)]);
+        TypedExpr::scalar(app(helper, vec![arg.expr])).of_type(&ret_ty)
+    }
+
+    /// `sign x` / `Operators.sign x`.
+    pub(super) fn sign_expr(&mut self, arg: TypedExpr) -> TypedExpr {
+        let xv = self.fresh.fresh("_sgn");
+        let body = if arg.is_float {
+            let nan_err = exceptions::raise(
+                "System.ArithmeticException",
+                str_lit("Function does not accept floating point Not-a-Number values."),
+            );
+            if_else(
+                p2(P::FNe, var(&xv), var(&xv)),
+                nan_err,
+                if_else(
+                    p2(P::FGt, var(&xv), mimoid_lang_common::ir::float_lit(0.0)),
+                    int(1),
+                    if_else(
+                        p2(P::FLt, var(&xv), mimoid_lang_common::ir::float_lit(0.0)),
+                        int(-1),
+                        int(0),
+                    ),
+                ),
+            )
+        } else if arg.ty.as_ref().is_some_and(|t| {
+            matches!(
+                t.head_con(),
+                Some("byte" | "uint16" | "uint32" | "uint64" | "unativeint")
+            )
+        }) {
+            if_else(p2(P::Eq, var(&xv), int(0)), int(0), int(1))
+        } else {
+            if_else(
+                p2(P::Gt, var(&xv), int(0)),
+                int(1),
+                if_else(p2(P::Lt, var(&xv), int(0)), int(-1), int(0)),
+            )
+        };
+        TypedExpr::scalar(let_in(xv, arg.expr, body)).of_type(&Ty::con(INT))
+    }
+
     /// `Double.IsNaN` / `Double.IsInfinity` / `Double.IsPositiveInfinity` /
     /// `Double.IsNegativeInfinity`.
     pub(super) fn double_predicate_expr(&mut self, pred: &str, arg: TypedExpr) -> TypedExpr {
@@ -1643,8 +1739,8 @@ impl LowerCtx {
         )
     }
 
-    fn string_split_helpers(&mut self) -> (String, String) {
-        let trim_name = self.runtime("split_trim_ascii", |ctx, name| {
+    fn split_trim_ascii(&mut self) -> String {
+        self.runtime("split_trim_ascii", |ctx, name| {
             let lloop = format!("{name}__l");
             let rloop = format!("{name}__r");
             let lbody = if_else(
@@ -1698,7 +1794,11 @@ impl LowerCtx {
                 ),
             );
             ctx.define(name, &["s"], body);
-        });
+        })
+    }
+
+    fn string_split_helpers(&mut self) -> (String, String) {
+        let trim_name = self.split_trim_ascii();
         let push_name = self.runtime("split_push", |ctx, name| {
             let trimmed = if_else(
                 p2(P::Ne, p2(P::BitAnd, var("opts"), int(2)), int(0)),

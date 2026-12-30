@@ -2,9 +2,10 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, LAZY, LIST, STRING, STRING_BUILDER, argument_of, char_change_case,
-    double_predicate, is_plain, is_string_builder, is_string_concat, is_string_equals,
-    is_string_join, string_comparison_value, string_split_options_value, whole_type_test,
+    BIGINT, EXN, LAZY, LIST, STRING, STRING_BUILDER, argument_of, char_change_case, char_predicate,
+    double_predicate, is_boolean_try_parse, is_plain, is_string_builder, is_string_concat,
+    is_string_equals, is_string_join, string_comparison_value, string_split_options_value,
+    whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
@@ -4263,6 +4264,35 @@ impl LowerCtx {
         {
             return Ok(self.double_predicate_expr(pred, arg.clone()));
         }
+        if !self.is_stdlib_unit
+            && let Some(pred) = char_predicate(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.char_predicate_expr(pred, arg.clone()));
+        }
+        if !self.is_stdlib_unit
+            && is_boolean_try_parse(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.boolean_try_parse_expr(arg.clone()));
+        }
+        if !self.is_stdlib_unit
+            && matches!(
+                path.iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["sign"]
+                    | ["Operators", "sign"]
+                    | ["Microsoft", "FSharp", "Core", "Operators", "sign"]
+            )
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.sign_expr(arg.clone()));
+        }
         if !self.is_stdlib_unit && is_string_builder(path) && self.resolve_name(path).is_none() {
             let args = match args.as_slice() {
                 [a] if a.ty.as_ref() == Some(&Ty::con(crate::typeck::UNIT))
@@ -4634,6 +4664,12 @@ impl LowerCtx {
                     && self.resolve_name(&parts).is_none()
                 {
                     return Ok(self.typed(place, TypedExpr::scalar(int(value))));
+                }
+                if is_boolean_try_parse(&parts) && self.resolve_name(&parts).is_none() {
+                    let av = self.fresh.fresh("_btp");
+                    let body = self.boolean_try_parse_expr(TypedExpr::string(var(&av)));
+                    let clo = self.lift_closure(vec![av], body.expr, &BTreeSet::new());
+                    return Ok(self.typed(place, TypedExpr::scalar(clo)));
                 }
                 if let Some(r) = self.resolve_name(&parts) {
                     let e = self.resolved_value(r);

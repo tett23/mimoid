@@ -183,3 +183,56 @@ let main _ =
         "A Z q 5\ntrue false true true\ntrue false true false\nfalse false\n",
     );
 }
+
+#[test]
+fn boolean_try_parse_char_predicates_and_sign() {
+    assert_prints(
+        r#"module Main
+
+open System
+
+let tryBool s =
+    match Boolean.TryParse s with
+    | true, v -> if v then "T" else "F"
+    | false, _ -> "?"
+
+[<EntryPoint>]
+let main _ =
+    printfn "%s %s %s %s %s"
+        (tryBool "true")
+        (tryBool "  TrUe  ")
+        (tryBool "FALSE")
+        (tryBool "yes")
+        (tryBool null)
+    printfn "%b %b %b %b %b %b"
+        (Char.IsLetterOrDigit 'a')
+        (Char.IsLetterOrDigit '7')
+        (Char.IsLetterOrDigit '_')
+        (Char.IsLetter 'Z')
+        (Char.IsDigit '0')
+        (Char.IsWhiteSpace '\t')
+    printfn "%b %b %b %b"
+        (System.Char.IsUpper 'A')
+        (System.Char.IsUpper 'a')
+        (Char.IsLower 'z')
+        (Char.IsLower 'Z')
+    let nanRaised =
+        try
+            ignore (sign (0.0 / 0.0))
+            false
+        with :? ArithmeticException ->
+            true
+    printfn "%d %d %d %d %d %d %d %b"
+        (sign -5)
+        (sign 0)
+        (sign 42)
+        (sign -3.5)
+        (sign -0.0)
+        (Operators.sign 1.5)
+        (sign 5uy)
+        nanRaised
+    0
+"#,
+        "T T F ? ?\ntrue true false true true true\ntrue false true false\n-1 0 1 -1 0 1 1 true\n",
+    );
+}
