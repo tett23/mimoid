@@ -1,6 +1,6 @@
 # ADR 0456: 操作名と別のエフェクト同一性を mcore-ir で渡す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
