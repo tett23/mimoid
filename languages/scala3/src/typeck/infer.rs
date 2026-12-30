@@ -999,6 +999,7 @@ impl Infer {
             ("String", "compareTo") => {
                 return Some(Sig::function(vec![con("String")], con("Int")));
             }
+            ("String", "toUpperCase") => return value(con("String")),
             (_, "toByte" | "toShort" | "toInt" | "toLong" | "toChar" | "toDouble" | "toFloat")
                 if rank(ty).is_some() =>
             {

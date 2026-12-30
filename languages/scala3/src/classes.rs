@@ -13,6 +13,7 @@ use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const CLASS_META_PREFIX: &str = "%class:";
+pub const ANON_MEMBER_PREFIX: &str = "%anon_member:";
 pub const VAL_META_PREFIX: &str = "%val:";
 pub const VAL_INIT_SUFFIX: &str = "%init";
 pub const VAL_GET_OP_SUFFIX: &str = "%get";
@@ -364,6 +365,14 @@ pub fn env_class_metas(env: &NameEnv) -> BTreeMap<String, ScalaClassMeta> {
             let meta = ScalaClassMeta::decode(&n.symbol)?;
             Some((key.to_owned(), meta))
         })
+        .collect()
+}
+
+pub fn env_anon_members(env: &NameEnv) -> BTreeSet<String> {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .filter_map(|n| n.name.strip_prefix(ANON_MEMBER_PREFIX).map(str::to_owned))
         .collect()
 }
 
