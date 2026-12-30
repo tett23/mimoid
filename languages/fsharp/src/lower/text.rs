@@ -18,8 +18,8 @@ use super::{
     TAG_TUPLE4, TAG_VALUE_NONE, TAG_VALUE_SOME, TypedExpr, error_at,
 };
 use crate::typeck::{
-    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OPTION, REF, RESULT, SEQ, STRING, UNIT,
-    VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
+    ARRAY, BIGINT, BOOL, CHAR, FLOAT, FLOAT32, INT, LIST, OBJ, OPTION, REF, RESULT, SEQ, STRING,
+    STRING_BUILDER, UNIT, VALUE_OPTION, argument_of, is_integer, tuple, tuple_items,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp as P};
 use mimoid_lang_common::exact;
@@ -1241,6 +1241,10 @@ impl LowerCtx {
         });
         let x = self.fresh.fresh("_jitem");
         let shown = match item_ty.filter(|t| *t != Ty::con(STRING) && is_determined(t)) {
+            Some(t) if t == Ty::con(OBJ) => {
+                let helper = self.object_to_str();
+                app(helper, vec![var(&x)])
+            }
             Some(t) => self.string_of("String.Join", "", TypedExpr::scalar(var(&x)).of_type(&t))?,
             None => {
                 let helper = self.null_to_empty();
@@ -1256,6 +1260,329 @@ impl LowerCtx {
             qualified_symbol(&ModulePath::from_dotted("String"), "concat"),
             vec![safe_sep, strings],
         ))
+    }
+
+    fn object_to_str(&mut self) -> String {
+        let null_to_empty = self.null_to_empty();
+        let float_name = self.runtime("object_float_to_str", |ctx, name| {
+            let text = ctx.string_of_float(var("f"));
+            ctx.define(name, &["f"], text);
+        });
+        let uint_name = self.runtime("unsigned", |ctx, name| {
+            let digits = |op| p1(P::IntToStr, p2(op, var("n"), int(10)));
+            let all = append(digits(P::UDiv), digits(P::UMod));
+            let is_large = p2(P::Lt, var("n"), int(0));
+            let body = if_else(is_large, all, p1(P::IntToStr, var("n")));
+            ctx.define(name, &["n"], body);
+        });
+        self.runtime("object_to_str", |ctx, name| {
+            let is_ty = |s: &str| p2(P::StrEq, var("_ty"), str_lit(s));
+            let named = if_else(
+                is_ty("System.String"),
+                app(&null_to_empty, vec![var("_val")]),
+                if_else(
+                    is_ty("System.Boolean"),
+                    if_else(var("_val"), str_lit("True"), str_lit("False")),
+                    if_else(
+                        is_ty("System.Char"),
+                        p1(P::CharToStr, var("_val")),
+                        if_else(
+                            is_ty("System.Double"),
+                            app(&float_name, vec![var("_val")]),
+                            if_else(
+                                is_ty("System.Single"),
+                                app(&float_name, vec![var("_val")]),
+                                if_else(
+                                    is_ty("System.UInt32"),
+                                    app(&uint_name, vec![var("_val")]),
+                                    if_else(
+                                        is_ty("System.UInt64"),
+                                        app(&uint_name, vec![var("_val")]),
+                                        if_else(
+                                            is_ty("System.Int32"),
+                                            p1(P::IntToStr, var("_val")),
+                                            if_else(
+                                                is_ty("System.Int64"),
+                                                p1(P::IntToStr, var("_val")),
+                                                if_else(
+                                                    is_ty("System.Int16"),
+                                                    p1(P::IntToStr, var("_val")),
+                                                    if_else(
+                                                        is_ty("System.SByte"),
+                                                        p1(P::IntToStr, var("_val")),
+                                                        if_else(
+                                                            is_ty("System.Byte"),
+                                                            p1(P::IntToStr, var("_val")),
+                                                            if_else(
+                                                                is_ty("System.UInt16"),
+                                                                p1(P::IntToStr, var("_val")),
+                                                                str_lit(""),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            );
+            let obj_body = if_else(p2(P::Eq, var("_kind"), int(0)), str_lit(""), named);
+            let alt = FrontendAlt {
+                tag: super::TAG_OBJECT,
+                ctor_name: super::boxes::OBJECT.to_owned(),
+                bindings: super::boxes::FIELDS
+                    .iter()
+                    .zip(["_kind", "_ty", "_shown", "_val"])
+                    .map(|(_, n)| n.to_owned())
+                    .collect(),
+                body: obj_body,
+            };
+            let body = if_else(
+                Self::is_null_str("x"),
+                str_lit(""),
+                case_expr(
+                    var("x"),
+                    vec![alt],
+                    Some(app(&null_to_empty, vec![var("x")])),
+                ),
+            );
+            ctx.define(name, &["x"], body);
+        })
+    }
+
+    fn concat_item(
+        &mut self,
+        expr: FrontendExpr,
+        ty: Option<&Ty>,
+        is_string: bool,
+    ) -> Result<FrontendExpr, String> {
+        if matches!(expr, FrontendExpr::StrLit(_)) {
+            return Ok(expr);
+        }
+        match ty.filter(|t| is_determined(t)) {
+            Some(t) if *t == Ty::con(OBJ) => {
+                let helper = self.object_to_str();
+                Ok(app(helper, vec![expr]))
+            }
+            Some(t) if *t == Ty::con(STRING) => {
+                let helper = self.null_to_empty();
+                Ok(app(helper, vec![expr]))
+            }
+            Some(t) => self.string_of("String.Concat", "", TypedExpr::scalar(expr).of_type(t)),
+            None if is_string => {
+                let helper = self.null_to_empty();
+                Ok(app(helper, vec![expr]))
+            }
+            None => {
+                let helper = self.null_to_empty();
+                Ok(app(helper, vec![expr]))
+            }
+        }
+    }
+
+    fn concat_fields(
+        &mut self,
+        fields: Vec<FrontendExpr>,
+        tys: &[Ty],
+    ) -> Result<FrontendExpr, String> {
+        let mut iter = fields.into_iter().enumerate();
+        let Some((_, first)) = iter.next() else {
+            return Ok(str_lit(""));
+        };
+        let mut acc = self.concat_item(first, tys.first(), false)?;
+        for (idx, field) in iter {
+            let piece = self.concat_item(field, tys.get(idx), false)?;
+            acc = append(acc, piece);
+        }
+        Ok(acc)
+    }
+
+    /// `String.Concat(values)` or `String.Concat(a, b, ...)`.
+    pub(super) fn string_concat(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let [arg] = args.as_slice() else {
+            return Err(error_at(node, "unsupported call of `String.Concat`"));
+        };
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let part_tys: Vec<Ty> = parts.into_iter().cloned().collect();
+        let expr = match (&arg.expr, part_tys.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE2 | TAG_TUPLE3 | TAG_TUPLE4,
+                    fields,
+                    ..
+                },
+                _,
+            ) if (2..=4).contains(&fields.len()) => {
+                self.concat_fields(fields.clone(), &part_tys)?
+            }
+            (_, n @ 2..=4) => {
+                let (tag, ctor) = match n {
+                    2 => (TAG_TUPLE2, "_Tuple2"),
+                    3 => (TAG_TUPLE3, "_Tuple3"),
+                    _ => (TAG_TUPLE4, "_Tuple4"),
+                };
+                let binds: Vec<String> = (0..n)
+                    .map(|i| self.fresh.fresh(&format!("_cs{i}")))
+                    .collect();
+                let vars = binds.iter().map(var).collect();
+                let body = self.concat_fields(vars, &part_tys)?;
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag,
+                        ctor_name: ctor.to_owned(),
+                        bindings: binds,
+                        body,
+                    }],
+                    None,
+                )
+            }
+            _ if arg.is_string || arg.ty.as_ref() == Some(&Ty::con(STRING)) => {
+                self.concat_item(arg.expr.clone(), arg.ty.as_ref(), arg.is_string)?
+            }
+            _ => self.join_values(
+                str_lit(""),
+                Some(&Ty::con(STRING)),
+                arg.expr.clone(),
+                arg.ty.as_ref(),
+            )?,
+        };
+        Ok(TypedExpr::string(expr).of_type(&Ty::con(STRING)))
+    }
+
+    /// `new StringBuilder(...)` or `Text.StringBuilder(...)`.
+    pub(super) fn new_string_builder(
+        &mut self,
+        node: &CstNode,
+        args: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        let init = match args.as_slice() {
+            [] => str_lit(""),
+            [arg] => {
+                let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+                match (&arg.expr, parts.as_slice()) {
+                    (
+                        FrontendExpr::MakeCon {
+                            tag: TAG_TUPLE2,
+                            fields,
+                            ..
+                        },
+                        _,
+                    ) if fields.len() == 2 => {
+                        self.concat_item(fields[0].clone(), parts.first().copied(), false)?
+                    }
+                    (_, [s_ty, _]) => {
+                        let [s, cap] = ["_sbs", "_sbcap"].map(|n| self.fresh.fresh(n));
+                        let init_s = self.concat_item(var(&s), Some(*s_ty), false)?;
+                        case_expr(
+                            arg.expr.clone(),
+                            vec![FrontendAlt {
+                                tag: TAG_TUPLE2,
+                                ctor_name: "_Tuple2".to_owned(),
+                                bindings: vec![s, cap],
+                                body: init_s,
+                            }],
+                            None,
+                        )
+                    }
+                    _ if arg.is_string || arg.ty.as_ref() == Some(&Ty::con(STRING)) => {
+                        self.concat_item(arg.expr.clone(), arg.ty.as_ref(), arg.is_string)?
+                    }
+                    _ => str_lit(""),
+                }
+            }
+            _ => return Err(error_at(node, "unsupported call of `StringBuilder`")),
+        };
+        Ok(TypedExpr::scalar(p1(P::RefNew, init)).of_type(&Ty::con(STRING_BUILDER)))
+    }
+
+    /// `sb.Append(...)` or `sb.AppendLine(...)`.
+    pub(super) fn string_builder_append(
+        &mut self,
+        recv: TypedExpr,
+        arg: TypedExpr,
+        add_newline: bool,
+    ) -> Result<TypedExpr, String> {
+        let rv = self.fresh.fresh("_sb");
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let part_tys: Vec<Ty> = parts.into_iter().cloned().collect();
+        let piece = match (&arg.expr, part_tys.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE3,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 3 && !add_newline => {
+                let s = self.concat_item(fields[0].clone(), part_tys.first(), false)?;
+                mimoid_lang_common::ir::prim(
+                    P::StrSlice,
+                    vec![s, fields[1].clone(), fields[2].clone()],
+                )
+            }
+            (_, 3) if !add_newline => {
+                let [s, start, count] =
+                    ["_sbs", "_sbstart", "_sbcount"].map(|n| self.fresh.fresh(n));
+                let s_expr = self.concat_item(var(&s), part_tys.first(), false)?;
+                let body = mimoid_lang_common::ir::prim(
+                    P::StrSlice,
+                    vec![s_expr, var(&start), var(&count)],
+                );
+                case_expr(
+                    arg.expr.clone(),
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE3,
+                        ctor_name: "_Tuple3".to_owned(),
+                        bindings: vec![s, start, count],
+                        body,
+                    }],
+                    None,
+                )
+            }
+            (FrontendExpr::MakeCon { tag: 0, fields, .. }, _)
+                if fields.is_empty() && add_newline =>
+            {
+                str_lit("")
+            }
+            _ if arg.ty.as_ref() == Some(&Ty::con(UNIT)) && add_newline => str_lit(""),
+            _ => self.concat_item(arg.expr.clone(), arg.ty.as_ref(), arg.is_string)?,
+        };
+        let piece = if add_newline {
+            append(piece, str_lit("\n"))
+        } else {
+            piece
+        };
+        let next = append(p1(P::RefGet, var(&rv)), piece);
+        let ignored = self.fresh.fresh("_sbset");
+        let body = let_in(ignored, p2(P::RefSet, var(&rv), next), var(&rv));
+        Ok(TypedExpr::scalar(let_in(rv, recv.expr, body)).of_type(&Ty::con(STRING_BUILDER)))
+    }
+
+    /// `sb.ToString()`.
+    pub(super) fn string_builder_to_string(&mut self, recv: TypedExpr) -> TypedExpr {
+        TypedExpr::string(p1(P::RefGet, recv.expr)).of_type(&Ty::con(STRING))
+    }
+
+    /// `sb.Clear()`.
+    pub(super) fn string_builder_clear(&mut self, recv: TypedExpr) -> TypedExpr {
+        let rv = self.fresh.fresh("_sb");
+        let ignored = self.fresh.fresh("_sbclr");
+        let body = let_in(ignored, p2(P::RefSet, var(&rv), str_lit("")), var(&rv));
+        TypedExpr::scalar(let_in(rv, recv.expr, body)).of_type(&Ty::con(STRING_BUILDER))
+    }
+
+    /// `sb.Length`.
+    pub(super) fn string_builder_length(&mut self, recv: TypedExpr) -> TypedExpr {
+        TypedExpr::scalar(p1(P::StrLen, p1(P::RefGet, recv.expr))).of_type(&Ty::con(INT))
     }
 }
 

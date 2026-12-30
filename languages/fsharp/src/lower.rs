@@ -2,8 +2,8 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, LAZY, LIST, STRING, argument_of, is_plain, is_string_equals, is_string_join,
-    string_comparison_value, whole_type_test,
+    BIGINT, EXN, LAZY, LIST, STRING, STRING_BUILDER, argument_of, is_plain, is_string_builder,
+    is_string_concat, is_string_equals, is_string_join, string_comparison_value, whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
@@ -4173,6 +4173,23 @@ impl LowerCtx {
             if last == "Equals" && recv.is_string && args.len() == 1 {
                 return self.string_equals_instance(node, recv, args.into_iter().next().unwrap());
             }
+            if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
+                match (last.as_str(), args.as_slice()) {
+                    ("Append", [arg]) => {
+                        return self.string_builder_append(recv, arg.clone(), false);
+                    }
+                    ("AppendLine", [arg]) => {
+                        return self.string_builder_append(recv, arg.clone(), true);
+                    }
+                    ("ToString", [_]) => {
+                        return Ok(self.string_builder_to_string(recv));
+                    }
+                    ("Clear", [_]) => {
+                        return Ok(self.string_builder_clear(recv));
+                    }
+                    _ => {}
+                }
+            }
             recv = self.resolve_dot_member(node, recv, last, scope)?;
             return Ok(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
                 recv.expr,
@@ -4222,8 +4239,22 @@ impl LowerCtx {
         if !self.is_stdlib_unit && is_string_join(path) && self.resolve_name(path).is_none() {
             return self.string_join(node, args);
         }
+        if !self.is_stdlib_unit && is_string_concat(path) && self.resolve_name(path).is_none() {
+            return self.string_concat(node, args);
+        }
         if !self.is_stdlib_unit && is_string_equals(path) && self.resolve_name(path).is_none() {
             return self.string_equals(node, args);
+        }
+        if !self.is_stdlib_unit && is_string_builder(path) && self.resolve_name(path).is_none() {
+            let args = match args.as_slice() {
+                [a] if a.ty.as_ref() == Some(&Ty::con(crate::typeck::UNIT))
+                    || matches!(a.expr, FrontendExpr::MakeCon { tag: 0, ref fields, .. } if fields.is_empty()) =>
+                {
+                    Vec::new()
+                }
+                _ => args,
+            };
+            return self.new_string_builder(node, args);
         }
         if let Some(name) = self.exception_named(path) {
             return self.new_exception(node, name, args);
@@ -4617,6 +4648,38 @@ impl LowerCtx {
                 i += 2;
                 continue;
             }
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && cur.ty.as_ref() == Some(&Ty::con(STRING_BUILDER))
+            {
+                let name = dot_target_name(dt);
+                let is_empty_call = call
+                    .child_rule("ParenBody")
+                    .and_then(|pb| pb.child_rule("BlockAt"))
+                    .is_none();
+                let arg = if is_empty_call {
+                    TypedExpr::scalar(unit()).of_type(&Ty::con(crate::typeck::UNIT))
+                } else {
+                    let ba = call
+                        .child_rule("ParenBody")
+                        .and_then(|pb| pb.child_rule("BlockAt"))
+                        .unwrap();
+                    self.lower_block_at(ba, env, scope)?
+                };
+                let next = match name.as_str() {
+                    "Append" => Some(self.string_builder_append(cur.clone(), arg, false)?),
+                    "AppendLine" => Some(self.string_builder_append(cur.clone(), arg, true)?),
+                    "ToString" if is_empty_call => Some(self.string_builder_to_string(cur.clone())),
+                    "Clear" if is_empty_call => Some(self.string_builder_clear(cur.clone())),
+                    _ => None,
+                };
+                if let Some(e) = next {
+                    cur = self.typed(place_to(call), e);
+                    i += 2;
+                    continue;
+                }
+            }
             let e = self.apply_postfix(cur, pfs[i], env, scope)?;
             cur = self.typed(place_to(pfs[i]), e);
             i += 1;
@@ -4920,6 +4983,43 @@ impl LowerCtx {
             cap_scope.insert(rv.clone());
             let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
             return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
+        if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
+            match prop {
+                "Length" => return Ok(self.string_builder_length(recv)),
+                "ToString" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let u = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.string_builder_to_string(TypedExpr::scalar(var(&rv)));
+                    let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                "Clear" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let u = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.string_builder_clear(TypedExpr::scalar(var(&rv)));
+                    let clo = self.lift_closure(vec![u], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                "Append" | "AppendLine" => {
+                    let rv = self.fresh.fresh("_this_v");
+                    let arg_v = self.fresh.fresh("_mp");
+                    let mut cap_scope = scope.clone();
+                    cap_scope.insert(rv.clone());
+                    let body = self.string_builder_append(
+                        TypedExpr::scalar(var(&rv)),
+                        TypedExpr::scalar(var(&arg_v)),
+                        prop == "AppendLine",
+                    )?;
+                    let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+                    return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+                }
+                _ => {}
+            }
         }
         let cands = self.records_with_field(prop);
         if !cands.is_empty() {

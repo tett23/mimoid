@@ -86,6 +86,23 @@ pub(crate) fn is_string_equals(path: &[String]) -> bool {
         .eq(["String", "Equals"])
 }
 
+/// Whether `path` is `String.Concat` of .NET.
+pub(crate) fn is_string_concat(path: &[String]) -> bool {
+    path.strip_prefix(&["System".to_owned()])
+        .unwrap_or(path)
+        .iter()
+        .eq(["String", "Concat"])
+}
+
+pub(crate) const STRING_BUILDER: &str = "System.Text.StringBuilder";
+
+/// Whether `path` is `StringBuilder`, `Text.StringBuilder`, or `System.Text.StringBuilder`.
+pub(crate) fn is_string_builder(path: &[String]) -> bool {
+    let path = path.strip_prefix(&["System".to_owned()]).unwrap_or(path);
+    let path = path.strip_prefix(&["Text".to_owned()]).unwrap_or(path);
+    path.iter().eq(["StringBuilder"])
+}
+
 pub(crate) const STRING_COMPARISON: &str = "StringComparison";
 
 /// The integer value of a `System.StringComparison` member.

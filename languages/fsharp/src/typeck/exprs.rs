@@ -6,9 +6,10 @@ use super::syntax::{
 };
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, Expected, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ,
-    OPTION, REF, REF_TYPE, SEQ, STRING, STRING_COMPARISON, Scheme, UNIT, VALUE_OPTION, argument_of,
-    changes_to_sequence, is_integer, is_lazy_create, is_string_equals, is_string_join,
-    is_unchecked_defaultof, of, string_comparison_value, tuple, tuple_items,
+    OPTION, REF, REF_TYPE, SEQ, STRING, STRING_BUILDER, STRING_COMPARISON, Scheme, UNIT,
+    VALUE_OPTION, argument_of, changes_to_sequence, is_integer, is_lazy_create, is_string_builder,
+    is_string_concat, is_string_equals, is_string_join, is_unchecked_defaultof, of,
+    string_comparison_value, tuple, tuple_items,
 };
 use crate::lower::{
     atomic_base_ident, atomic_simple_path, class_path, dot_target_name, exception_type,
@@ -1263,6 +1264,12 @@ impl Infer<'_> {
                 return ty;
             };
             let Some(f) = class_path(new).and_then(|path| self.path_type(&path)) else {
+                if let Some(path) = class_path(new)
+                    && is_string_builder(&path)
+                {
+                    self.expr(arg, Expected::Nothing);
+                    return Ty::con(STRING_BUILDER);
+                }
                 self.expr(arg, Expected::Nothing);
                 return ty;
             };
@@ -1456,6 +1463,24 @@ impl Infer<'_> {
         {
             let after = taken[end - 1];
             let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_concat(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(STRING));
+            let place = (place_of(n).0, place_of(names[after - 1]).1);
+            self.table.record(place, t.clone());
+            return (t, &postfixes[after..]);
+        }
+        if let Some(end) = (1..=path.len()).find(|&end| is_string_builder(&path[..end]))
+            && self.path_type(&path[..end]).is_none()
+        {
+            let after = taken[end - 1];
+            let t = Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER));
             let place = (place_of(n).0, place_of(names[after - 1]).1);
             self.table.record(place, t.clone());
             return (t, &postfixes[after..]);
@@ -1659,6 +1684,13 @@ impl Infer<'_> {
                 Ty::arrow(Ty::con(UNIT), Ty::con(STRING))
             }
             ("Equals", ..) if t == Ty::con(STRING) => Ty::arrow(self.s.fresh(), Ty::con(BOOL)),
+            ("Length", ..) if t == Ty::con(STRING_BUILDER) => Ty::con(INT),
+            ("Clear", ..) if t == Ty::con(STRING_BUILDER) => {
+                Ty::arrow(Ty::con(UNIT), Ty::con(STRING_BUILDER))
+            }
+            ("Append" | "AppendLine", ..) if t == Ty::con(STRING_BUILDER) => {
+                Ty::arrow(self.s.fresh(), Ty::con(STRING_BUILDER))
+            }
             ("Head", Some(item), _) => item.clone(),
             ("Tail", Some(_), _) => t.clone(),
             ("IsEmpty", Some(_), _) | ("IsSome" | "IsNone", _, Some(_)) => Ty::con(BOOL),
