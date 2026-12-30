@@ -2,8 +2,9 @@
 
 use crate::number::{Number, Value};
 use crate::typeck::{
-    BIGINT, EXN, LAZY, LIST, STRING, STRING_BUILDER, argument_of, is_plain, is_string_builder,
-    is_string_concat, is_string_equals, is_string_join, string_comparison_value, whole_type_test,
+    BIGINT, EXN, LAZY, LIST, STRING, STRING_BUILDER, argument_of, char_change_case,
+    double_predicate, is_plain, is_string_builder, is_string_concat, is_string_equals,
+    is_string_join, string_comparison_value, string_split_options_value, whole_type_test,
 };
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{
@@ -4173,6 +4174,9 @@ impl LowerCtx {
             if last == "Equals" && recv.is_string && args.len() == 1 {
                 return self.string_equals_instance(node, recv, args.into_iter().next().unwrap());
             }
+            if last == "Split" && recv.is_string && args.len() == 1 {
+                return Ok(self.string_split_instance(recv, args.into_iter().next().unwrap()));
+            }
             if recv.ty.as_ref() == Some(&Ty::con(STRING_BUILDER)) {
                 match (last.as_str(), args.as_slice()) {
                     ("Append", [arg]) => {
@@ -4244,6 +4248,20 @@ impl LowerCtx {
         }
         if !self.is_stdlib_unit && is_string_equals(path) && self.resolve_name(path).is_none() {
             return self.string_equals(node, args);
+        }
+        if !self.is_stdlib_unit
+            && let Some(upper) = char_change_case(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.char_change_case_expr(upper, arg.clone()));
+        }
+        if !self.is_stdlib_unit
+            && let Some(pred) = double_predicate(path)
+            && self.resolve_name(path).is_none()
+            && let [arg] = args.as_slice()
+        {
+            return Ok(self.double_predicate_expr(pred, arg.clone()));
         }
         if !self.is_stdlib_unit && is_string_builder(path) && self.resolve_name(path).is_none() {
             let args = match args.as_slice() {
@@ -4612,6 +4630,11 @@ impl LowerCtx {
                 {
                     return Ok(self.typed(place, TypedExpr::scalar(int(value))));
                 }
+                if let Some(value) = string_split_options_value(&parts)
+                    && self.resolve_name(&parts).is_none()
+                {
+                    return Ok(self.typed(place, TypedExpr::scalar(int(value))));
+                }
                 if let Some(r) = self.resolve_name(&parts) {
                     let e = self.resolved_value(r);
                     return Ok(self.typed(place, e));
@@ -4630,6 +4653,24 @@ impl LowerCtx {
         let mut cur = self.lower_atom_core(ac, env, scope)?;
         let mut i = 0;
         while i < pfs.len() {
+            if let Some(dt) = pfs[i].child_rule("DotTarget")
+                && let Some(call) = pfs.get(i + 1)
+                && call.has_token("(")
+                && dot_target_name(dt) == "Split"
+                && cur.is_string
+            {
+                let arg = if let Some(pb) = call.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                {
+                    self.lower_block_at(ba, env, scope)?
+                } else {
+                    TypedExpr::scalar(unit()).of_type(&Ty::con(crate::typeck::UNIT))
+                };
+                let e = self.string_split_instance(cur, arg);
+                cur = self.typed(place_to(call), e);
+                i += 2;
+                continue;
+            }
             if let Some(dt) = pfs[i].child_rule("DotTarget")
                 && let Some(call) = pfs.get(i + 1)
                 && call.has_token("(")
@@ -4979,6 +5020,16 @@ impl LowerCtx {
                 TypedExpr::string(var(&rv)),
                 TypedExpr::scalar(var(&arg_v)),
             )?;
+            let mut cap_scope = scope.clone();
+            cap_scope.insert(rv.clone());
+            let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
+            return Ok(TypedExpr::scalar(let_in(rv, recv.expr, clo)));
+        }
+        if recv.is_string && prop == "Split" {
+            let rv = self.fresh.fresh("_this_v");
+            let arg_v = self.fresh.fresh("_mp");
+            let body = self
+                .string_split_instance(TypedExpr::string(var(&rv)), TypedExpr::scalar(var(&arg_v)));
             let mut cap_scope = scope.clone();
             cap_scope.insert(rv.clone());
             let clo = self.lift_closure(vec![arg_v], body.expr, &cap_scope);
@@ -5864,6 +5915,11 @@ impl LowerCtx {
                 return literal_pattern(lit).ok_or_else(|| unsupported_pattern(ap));
             }
             if let Some(value) = string_comparison_value(&path)
+                && self.resolve_name(&path).is_none()
+            {
+                return Ok(Pat::Int(value));
+            }
+            if let Some(value) = string_split_options_value(&path)
                 && self.resolve_name(&path).is_none()
             {
                 return Ok(Pat::Int(value));

@@ -127,3 +127,59 @@ let main _ =
         "2.000000 6\n7 4 7 -6\n",
     );
 }
+
+#[test]
+fn string_split_overloads_and_options() {
+    assert_prints(
+        r#"module Main
+
+open System
+
+let strSplit (sep: char array) (str: string) =
+    str.Split(sep, StringSplitOptions.RemoveEmptyEntries)
+
+[<EntryPoint>]
+let main _ =
+    let printArr (a: string[]) = printfn "[%s]" (String.Join("|", a))
+    let printArrLen (a: string[]) = printfn "%d:[%s]" a.Length (String.Join("|", a))
+    printArr ("a, b,, c".Split([| ',' |], StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries))
+    printArr (strSplit [| '/'; '\\' |] "/a//b\\c/")
+    printArr ("a,b,c".Split(','))
+    printArr ("a--b----c".Split("--", StringSplitOptions.RemoveEmptyEntries))
+    printArr ("a::b,c".Split([| "::"; "," |], StringSplitOptions.None))
+    printArr ("  one   two\tthree  ".Split())
+    printArrLen ("".Split([| ',' |], StringSplitOptions.RemoveEmptyEntries))
+    printArrLen ("".Split([| ',' |], StringSplitOptions.None))
+    printArr ("x, ,y".Split(',', StringSplitOptions.TrimEntries))
+    printArr ("a, ,b".Split([| ',' |], StringSplitOptions.RemoveEmptyEntries ||| StringSplitOptions.TrimEntries))
+    0
+"#,
+        "[a|b|c]\n[a|b|c]\n[a|b|c]\n[a|b|c]\n[a|b|c]\n[||one|||two|three||]\n0:[]\n1:[]\n[x||y]\n[a|b]\n",
+    );
+}
+
+#[test]
+fn char_case_and_double_predicates() {
+    assert_prints(
+        r#"module Main
+
+open System
+
+[<EntryPoint>]
+let main _ =
+    printfn "%c %c %c %c"
+        (Char.ToUpperInvariant 'a')
+        (System.Char.ToUpperInvariant 'Z')
+        (Char.ToLowerInvariant 'Q')
+        (System.Char.ToLowerInvariant '5')
+    let n = 0.0 / 0.0
+    let pos = 1.0 / 0.0
+    let neg = -1.0 / 0.0
+    printfn "%b %b %b %b" (Double.IsNaN n) (System.Double.IsNaN 1.0) (Double.IsInfinity pos) (Double.IsInfinity neg)
+    printfn "%b %b %b %b" (Double.IsPositiveInfinity pos) (System.Double.IsPositiveInfinity neg) (Double.IsNegativeInfinity neg) (System.Double.IsNegativeInfinity pos)
+    printfn "%b %b" (Double.IsInfinity 42.0) (Double.IsInfinity n)
+    0
+"#,
+        "A Z q 5\ntrue false true true\ntrue false true false\nfalse false\n",
+    );
+}

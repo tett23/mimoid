@@ -3,8 +3,8 @@
 use super::syntax::constant;
 use super::{
     ARRAY, BIGINT, BOOL, CHAR, EXN, FLOAT, FLOAT32, INT, Infer, Kind, LAZY, LIST, OBJ, OPTION, REF,
-    RESULT, SEQ, STRING, STRING_COMPARISON, Scheme, TESTED, UNIT, VALUE_OPTION, of,
-    string_comparison_value, tuple,
+    RESULT, SEQ, STRING, STRING_COMPARISON, STRING_SPLIT_OPTIONS, Scheme, TESTED, UNIT,
+    VALUE_OPTION, of, string_comparison_value, string_split_options_value, tuple,
 };
 use crate::lower::ActiveCase;
 use crate::lower::{
@@ -66,6 +66,7 @@ fn known_type(name: &str) -> Option<(&'static str, usize)> {
         "ref" => (REF, 1),
         "Lazy" => (LAZY, 1),
         "StringComparison" => (STRING_COMPARISON, 0),
+        "StringSplitOptions" => (STRING_SPLIT_OPTIONS, 0),
         "Result" => (RESULT, 2),
         "Map" => ("Map", 2),
         "Set" => ("Set", 1),
@@ -544,7 +545,11 @@ impl Infer<'_> {
     /// The type of the literal or the enumeration case `path`.
     pub(super) fn literal(&mut self, path: &[String]) -> Option<Ty> {
         let Some(value) = self.names.lookup_literal(path, true) else {
-            return string_comparison_value(path).map(|_| Ty::con(STRING_COMPARISON));
+            return string_comparison_value(path)
+                .map(|_| Ty::con(STRING_COMPARISON))
+                .or_else(|| {
+                    string_split_options_value(path).map(|_| Ty::con(STRING_SPLIT_OPTIONS))
+                });
         };
         if let Some((_, qualifier)) = path.split_last()
             && let Some(p) = self.find_type(qualifier)

@@ -1584,6 +1584,531 @@ impl LowerCtx {
     pub(super) fn string_builder_length(&mut self, recv: TypedExpr) -> TypedExpr {
         TypedExpr::scalar(p1(P::StrLen, p1(P::RefGet, recv.expr))).of_type(&Ty::con(INT))
     }
+
+    /// `Char.ToUpperInvariant(c)` (`upper = true`) or `Char.ToLowerInvariant(c)` (`upper = false`).
+    pub(super) fn char_change_case_expr(&mut self, upper: bool, arg: TypedExpr) -> TypedExpr {
+        let (lo, hi, delta) = if upper { (97, 122, -32) } else { (65, 90, 32) };
+        let cv = self.fresh.fresh("_ch");
+        let in_range = if_else(
+            p2(P::Ge, var(&cv), int(lo)),
+            p2(P::Le, var(&cv), int(hi)),
+            bool_lit(false),
+        );
+        let mapped = if_else(in_range, p2(P::Add, var(&cv), int(delta)), var(&cv));
+        TypedExpr::scalar(let_in(cv, arg.expr, mapped)).of_type(&Ty::con(CHAR))
+    }
+
+    /// `Double.IsNaN` / `Double.IsInfinity` / `Double.IsPositiveInfinity` /
+    /// `Double.IsNegativeInfinity`.
+    pub(super) fn double_predicate_expr(&mut self, pred: &str, arg: TypedExpr) -> TypedExpr {
+        let xv = self.fresh.fresh("_dv");
+        let body = match pred {
+            "IsNaN" => p2(P::FNe, var(&xv), var(&xv)),
+            "IsPositiveInfinity" => p2(
+                P::FEq,
+                var(&xv),
+                mimoid_lang_common::ir::float_lit(f64::INFINITY),
+            ),
+            "IsNegativeInfinity" => p2(
+                P::FEq,
+                var(&xv),
+                mimoid_lang_common::ir::float_lit(f64::NEG_INFINITY),
+            ),
+            _ => if_else(
+                p2(
+                    P::FEq,
+                    var(&xv),
+                    mimoid_lang_common::ir::float_lit(f64::INFINITY),
+                ),
+                bool_lit(true),
+                p2(
+                    P::FEq,
+                    var(&xv),
+                    mimoid_lang_common::ir::float_lit(f64::NEG_INFINITY),
+                ),
+            ),
+        };
+        TypedExpr::scalar(let_in(xv, arg.expr, body)).of_type(&Ty::con(BOOL))
+    }
+
+    fn is_ascii_ws(b: &str) -> FrontendExpr {
+        if_else(
+            p2(P::Eq, var(b), int(32)),
+            bool_lit(true),
+            if_else(
+                p2(P::Ge, var(b), int(9)),
+                p2(P::Le, var(b), int(13)),
+                bool_lit(false),
+            ),
+        )
+    }
+
+    fn string_split_helpers(&mut self) -> (String, String) {
+        let trim_name = self.runtime("split_trim_ascii", |ctx, name| {
+            let lloop = format!("{name}__l");
+            let rloop = format!("{name}__r");
+            let lbody = if_else(
+                p2(P::Ge, var("i"), var("n")),
+                var("i"),
+                let_in(
+                    "b",
+                    p2(P::StrByteAt, var("s"), var("i")),
+                    if_else(
+                        Self::is_ascii_ws("b"),
+                        app(
+                            &lloop,
+                            vec![var("s"), p2(P::Add, var("i"), int(1)), var("n")],
+                        ),
+                        var("i"),
+                    ),
+                ),
+            );
+            ctx.define(&lloop, &["s", "i", "n"], lbody);
+            let rbody = if_else(
+                p2(P::Le, var("j"), var("lo")),
+                var("j"),
+                let_in(
+                    "b",
+                    p2(P::StrByteAt, var("s"), p2(P::Sub, var("j"), int(1))),
+                    if_else(
+                        Self::is_ascii_ws("b"),
+                        app(
+                            &rloop,
+                            vec![var("s"), var("lo"), p2(P::Sub, var("j"), int(1))],
+                        ),
+                        var("j"),
+                    ),
+                ),
+            );
+            ctx.define(&rloop, &["s", "lo", "j"], rbody);
+            let body = let_in(
+                "n",
+                p1(P::StrLen, var("s")),
+                let_in(
+                    "lo",
+                    app(&lloop, vec![var("s"), int(0), var("n")]),
+                    let_in(
+                        "hi",
+                        app(&rloop, vec![var("s"), var("lo"), var("n")]),
+                        mimoid_lang_common::ir::prim(
+                            P::StrSlice,
+                            vec![var("s"), var("lo"), p2(P::Sub, var("hi"), var("lo"))],
+                        ),
+                    ),
+                ),
+            );
+            ctx.define(name, &["s"], body);
+        });
+        let push_name = self.runtime("split_push", |ctx, name| {
+            let trimmed = if_else(
+                p2(P::Ne, p2(P::BitAnd, var("opts"), int(2)), int(0)),
+                app(&trim_name, vec![var("raw")]),
+                var("raw"),
+            );
+            let skip = if_else(
+                p2(P::Ne, p2(P::BitAnd, var("opts"), int(1)), int(0)),
+                p2(P::Eq, p1(P::StrLen, var("part")), int(0)),
+                bool_lit(false),
+            );
+            let body = let_in(
+                "raw",
+                mimoid_lang_common::ir::prim(
+                    P::StrSlice,
+                    vec![var("s"), var("start"), p2(P::Sub, var("end"), var("start"))],
+                ),
+                let_in(
+                    "part",
+                    trimmed,
+                    if_else(
+                        skip,
+                        var("acc"),
+                        make_con(TAG_CONS, "_Cons", vec![var("part"), var("acc")]),
+                    ),
+                ),
+            );
+            ctx.define(name, &["acc", "s", "start", "end", "opts"], body);
+        });
+        let list_to_arr = |acc: FrontendExpr| {
+            app(
+                qualified_symbol(&ModulePath::from_dotted("__CoreList"), "toArray"),
+                vec![app(
+                    qualified_symbol(&ModulePath::from_dotted("__CoreList"), "rev"),
+                    vec![acc],
+                )],
+            )
+        };
+        let char_split = self.runtime("string_split_chars", |ctx, name| {
+            let match_name = format!("{name}__match");
+            let mbody = if_else(
+                p2(P::Ge, var("k"), var("m")),
+                bool_lit(false),
+                if_else(
+                    p2(P::Eq, var("b"), p2(P::ArrayGet, var("seps"), var("k"))),
+                    bool_lit(true),
+                    app(
+                        &match_name,
+                        vec![
+                            var("b"),
+                            var("seps"),
+                            p2(P::Add, var("k"), int(1)),
+                            var("m"),
+                        ],
+                    ),
+                ),
+            );
+            ctx.define(&match_name, &["b", "seps", "k", "m"], mbody);
+            let loop_name = format!("{name}__loop");
+            let is_sep = if_else(
+                p2(P::Eq, var("m"), int(0)),
+                Self::is_ascii_ws("b"),
+                app(&match_name, vec![var("b"), var("seps"), int(0), var("m")]),
+            );
+            let step = let_in(
+                "b",
+                p2(P::StrByteAt, var("s"), var("i")),
+                if_else(
+                    is_sep,
+                    app(
+                        &loop_name,
+                        vec![
+                            var("s"),
+                            var("n"),
+                            var("seps"),
+                            var("m"),
+                            var("opts"),
+                            p2(P::Add, var("i"), int(1)),
+                            p2(P::Add, var("i"), int(1)),
+                            app(
+                                &push_name,
+                                vec![var("acc"), var("s"), var("start"), var("i"), var("opts")],
+                            ),
+                        ],
+                    ),
+                    app(
+                        &loop_name,
+                        vec![
+                            var("s"),
+                            var("n"),
+                            var("seps"),
+                            var("m"),
+                            var("opts"),
+                            p2(P::Add, var("i"), int(1)),
+                            var("start"),
+                            var("acc"),
+                        ],
+                    ),
+                ),
+            );
+            let lbody = if_else(
+                p2(P::Ge, var("i"), var("n")),
+                list_to_arr(app(
+                    &push_name,
+                    vec![var("acc"), var("s"), var("start"), var("i"), var("opts")],
+                )),
+                step,
+            );
+            ctx.define(
+                &loop_name,
+                &["s", "n", "seps", "m", "opts", "i", "start", "acc"],
+                lbody,
+            );
+            let null_err = exceptions::raise(
+                exceptions::NULL_REFERENCE,
+                str_lit("Object reference not set to an instance of an object."),
+            );
+            let m_expr = if_else(
+                Self::is_null_str("seps"),
+                int(0),
+                p1(P::ArrayLen, var("seps")),
+            );
+            let body = if_else(
+                Self::is_null_str("s"),
+                null_err,
+                let_in(
+                    "n",
+                    p1(P::StrLen, var("s")),
+                    let_in(
+                        "m",
+                        m_expr,
+                        app(
+                            &loop_name,
+                            vec![
+                                var("s"),
+                                var("n"),
+                                var("seps"),
+                                var("m"),
+                                var("opts"),
+                                int(0),
+                                int(0),
+                                make_con(TAG_NIL, "Nil", Vec::new()),
+                            ],
+                        ),
+                    ),
+                ),
+            );
+            ctx.define(name, &["s", "seps", "opts"], body);
+        });
+        let str_split = self.runtime("string_split_strings", |ctx, name| {
+            let match_name = format!("{name}__match");
+            let matches_sep = let_in(
+                "sep",
+                p2(P::ArrayGet, var("seps"), var("k")),
+                if_else(
+                    Self::is_null_str("sep"),
+                    app(
+                        &match_name,
+                        vec![
+                            var("s"),
+                            var("n"),
+                            var("i"),
+                            var("seps"),
+                            p2(P::Add, var("k"), int(1)),
+                            var("m"),
+                        ],
+                    ),
+                    let_in(
+                        "slen",
+                        p1(P::StrLen, var("sep")),
+                        let_in(
+                            "fits",
+                            if_else(
+                                p2(P::Gt, var("slen"), int(0)),
+                                p2(P::Le, p2(P::Add, var("i"), var("slen")), var("n")),
+                                bool_lit(false),
+                            ),
+                            if_else(
+                                fits_cond(),
+                                if_else(
+                                    p2(
+                                        P::StrEq,
+                                        mimoid_lang_common::ir::prim(
+                                            P::StrSlice,
+                                            vec![var("s"), var("i"), var("slen")],
+                                        ),
+                                        var("sep"),
+                                    ),
+                                    var("slen"),
+                                    app(
+                                        &match_name,
+                                        vec![
+                                            var("s"),
+                                            var("n"),
+                                            var("i"),
+                                            var("seps"),
+                                            p2(P::Add, var("k"), int(1)),
+                                            var("m"),
+                                        ],
+                                    ),
+                                ),
+                                app(
+                                    &match_name,
+                                    vec![
+                                        var("s"),
+                                        var("n"),
+                                        var("i"),
+                                        var("seps"),
+                                        p2(P::Add, var("k"), int(1)),
+                                        var("m"),
+                                    ],
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            );
+            fn fits_cond() -> FrontendExpr {
+                var("fits")
+            }
+            let mbody = if_else(p2(P::Ge, var("k"), var("m")), int(0), matches_sep);
+            ctx.define(&match_name, &["s", "n", "i", "seps", "k", "m"], mbody);
+            let loop_name = format!("{name}__loop");
+            let step = let_in(
+                "mlen",
+                app(
+                    &match_name,
+                    vec![var("s"), var("n"), var("i"), var("seps"), int(0), var("m")],
+                ),
+                if_else(
+                    p2(P::Gt, var("mlen"), int(0)),
+                    let_in(
+                        "next",
+                        p2(P::Add, var("i"), var("mlen")),
+                        app(
+                            &loop_name,
+                            vec![
+                                var("s"),
+                                var("n"),
+                                var("seps"),
+                                var("m"),
+                                var("opts"),
+                                var("next"),
+                                var("next"),
+                                app(
+                                    &push_name,
+                                    vec![var("acc"), var("s"), var("start"), var("i"), var("opts")],
+                                ),
+                            ],
+                        ),
+                    ),
+                    app(
+                        &loop_name,
+                        vec![
+                            var("s"),
+                            var("n"),
+                            var("seps"),
+                            var("m"),
+                            var("opts"),
+                            p2(P::Add, var("i"), int(1)),
+                            var("start"),
+                            var("acc"),
+                        ],
+                    ),
+                ),
+            );
+            let lbody = if_else(
+                p2(P::Ge, var("i"), var("n")),
+                list_to_arr(app(
+                    &push_name,
+                    vec![var("acc"), var("s"), var("start"), var("i"), var("opts")],
+                )),
+                step,
+            );
+            ctx.define(
+                &loop_name,
+                &["s", "n", "seps", "m", "opts", "i", "start", "acc"],
+                lbody,
+            );
+            let null_err = exceptions::raise(
+                exceptions::NULL_REFERENCE,
+                str_lit("Object reference not set to an instance of an object."),
+            );
+            let m_expr = if_else(
+                Self::is_null_str("seps"),
+                int(0),
+                p1(P::ArrayLen, var("seps")),
+            );
+            let body = if_else(
+                Self::is_null_str("s"),
+                null_err,
+                let_in(
+                    "m",
+                    m_expr,
+                    if_else(
+                        p2(P::Eq, var("m"), int(0)),
+                        app(&char_split, vec![var("s"), int(0), var("opts")]),
+                        let_in(
+                            "n",
+                            p1(P::StrLen, var("s")),
+                            app(
+                                &loop_name,
+                                vec![
+                                    var("s"),
+                                    var("n"),
+                                    var("seps"),
+                                    var("m"),
+                                    var("opts"),
+                                    int(0),
+                                    int(0),
+                                    make_con(TAG_NIL, "Nil", Vec::new()),
+                                ],
+                            ),
+                        ),
+                    ),
+                ),
+            );
+            ctx.define(name, &["s", "seps", "opts"], body);
+        });
+        (char_split, str_split)
+    }
+
+    fn single_elem_array(&mut self, elem: FrontendExpr) -> FrontendExpr {
+        let av = self.fresh.fresh("_sparr");
+        let sv = self.fresh.fresh("_spset");
+        let made = p2(P::ArrayNew, int(1), int(0));
+        let set_e = mimoid_lang_common::ir::prim(P::ArraySet, vec![var(&av), int(0), elem]);
+        let_in(av.clone(), made, let_in(sv, set_e, var(&av)))
+    }
+
+    fn split_call_for_sep(
+        &mut self,
+        recv: FrontendExpr,
+        sep: FrontendExpr,
+        sep_ty: Option<&Ty>,
+        opts: FrontendExpr,
+    ) -> FrontendExpr {
+        let (char_split, str_split) = self.string_split_helpers();
+        match sep_ty {
+            Some(t) if *t == Ty::con(CHAR) => {
+                let arr = self.single_elem_array(sep);
+                app(char_split, vec![recv, arr, opts])
+            }
+            Some(t) if *t == Ty::con(STRING) => {
+                let arr = self.single_elem_array(sep);
+                app(str_split, vec![recv, arr, opts])
+            }
+            Some(t) if argument_of(t, ARRAY) == Some(&Ty::con(STRING)) => {
+                app(str_split, vec![recv, sep, opts])
+            }
+            Some(t) if argument_of(t, ARRAY) == Some(&Ty::con(CHAR)) => {
+                app(char_split, vec![recv, sep, opts])
+            }
+            _ => app(char_split, vec![recv, sep, opts]),
+        }
+    }
+
+    /// `s.Split(...)`.
+    pub(super) fn string_split_instance(&mut self, recv: TypedExpr, arg: TypedExpr) -> TypedExpr {
+        let (char_split, _) = self.string_split_helpers();
+        let parts = arg.ty.as_ref().and_then(tuple_items).unwrap_or_default();
+        let part_tys: Vec<Ty> = parts.into_iter().cloned().collect();
+        let rv = self.fresh.fresh("_spthis");
+        let body = match (&arg.expr, part_tys.len()) {
+            (
+                FrontendExpr::MakeCon {
+                    tag: TAG_TUPLE2,
+                    fields,
+                    ..
+                },
+                _,
+            ) if fields.len() == 2 => self.split_call_for_sep(
+                var(&rv),
+                fields[0].clone(),
+                part_tys.first(),
+                fields[1].clone(),
+            ),
+            (_, 2) => {
+                let [seps, opts] = ["_spseps", "_spopts"].map(|n| self.fresh.fresh(n));
+                let call =
+                    self.split_call_for_sep(var(&rv), var(&seps), part_tys.first(), var(&opts));
+                case_expr(
+                    arg.expr,
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![seps, opts],
+                        body: call,
+                    }],
+                    None,
+                )
+            }
+            (FrontendExpr::MakeCon { tag: 0, fields, .. }, _) if fields.is_empty() => {
+                app(char_split, vec![var(&rv), int(0), int(0)])
+            }
+            _ if arg.ty.as_ref() == Some(&Ty::con(UNIT)) => {
+                app(char_split, vec![var(&rv), int(0), int(0)])
+            }
+            _ => {
+                let sep_ty = if arg.is_string {
+                    Some(Ty::con(STRING))
+                } else {
+                    arg.ty
+                };
+                self.split_call_for_sep(var(&rv), arg.expr, sep_ty.as_ref(), int(0))
+            }
+        };
+        let arr_ty = Ty::apps(Ty::con(ARRAY), vec![Ty::con(STRING)]);
+        TypedExpr::array(let_in(rv, recv.expr, body)).of_type(&arr_ty)
+    }
 }
 
 fn is_option(ty: &Ty) -> bool {
