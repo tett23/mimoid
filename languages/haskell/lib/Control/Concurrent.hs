@@ -3,7 +3,10 @@ module Control.Concurrent
   ( ThreadId
   , myThreadId
   , forkIO
+  , forkIOWithUnmask
   , forkFinally
+  , throwTo
+  , killThread
   , yield
   , threadDelay
   , getNumCapabilities

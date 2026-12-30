@@ -28,10 +28,14 @@ module Control.Exception
   , try
   , tryJust
   , evaluate
+  , MaskingState (..)
+  , getMaskingState
   , mask
   , mask_
   , uninterruptibleMask
   , uninterruptibleMask_
+  , interruptible
+  , allowInterrupt
   , bracket
   , bracket_
   , bracketOnError
@@ -75,14 +79,45 @@ tryJust p io = do
       Nothing -> throwIO e
       Just b -> return (Left b)
 
--- No exception comes from another thread, so the masks run the action as it is.
+maskWith :: Int -> ((forall a. IO a -> IO a) -> IO b) -> IO b
+maskWith level io = do
+  prev <- prim'threadGetMask
+  let next = if prev > level then prev else level
+  _ <- prim'threadSetMask next
+  let restore :: forall a. IO a -> IO a
+      restore act = do
+        cur <- prim'threadGetMask
+        _ <- prim'threadSetMask prev
+        if prev == 0 then prim'threadRaisePending 0 >> return () else return ()
+        r <- prim'catch act (\se -> prim'threadSetMask cur >> prim'throwIO se)
+        _ <- prim'threadSetMask cur
+        return r
+  r <- prim'catch (io restore) (\se -> prim'threadSetMask prev >> prim'throwIO se)
+  _ <- prim'threadSetMask prev
+  if prev == 0 then prim'threadRaisePending 0 >> return r else return r
+
 mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
-mask io = io id
-uninterruptibleMask io = io id
+mask = maskWith 1
+uninterruptibleMask = maskWith 2
 
 mask_, uninterruptibleMask_ :: IO a -> IO a
-mask_ io = io
-uninterruptibleMask_ io = io
+mask_ io = mask (\_ -> io)
+uninterruptibleMask_ io = uninterruptibleMask (\_ -> io)
+
+interruptible :: IO a -> IO a
+interruptible act = do
+  prev <- prim'threadGetMask
+  if prev == 1
+    then do
+      _ <- prim'threadSetMask 0
+      _ <- prim'threadRaisePending 0
+      r <- prim'catch act (\se -> prim'threadSetMask prev >> prim'throwIO se)
+      _ <- prim'threadSetMask prev
+      return r
+    else act
+
+allowInterrupt :: IO ()
+allowInterrupt = interruptible (return ())
 
 onException :: IO a -> IO b -> IO a
 onException io what = io `catch` \e -> do
@@ -90,15 +125,15 @@ onException io what = io `catch` \e -> do
   throwIO (e :: SomeException)
 
 finally :: IO a -> IO b -> IO a
-finally io sequel = do
-  r <- io `onException` sequel
+finally io sequel = mask $ \restore -> do
+  r <- restore io `onException` sequel
   _ <- sequel
   return r
 
 bracket :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
-bracket before after thing = do
+bracket before after thing = mask $ \restore -> do
   a <- before
-  r <- thing a `onException` after a
+  r <- restore (thing a) `onException` after a
   _ <- after a
   return r
 

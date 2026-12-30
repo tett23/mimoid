@@ -108,6 +108,11 @@ fn thread_function(op: &str) -> Option<&'static str> {
         "rt_thread_unpark" => "t_unpark",
         "rt_thread_yield" => "t_yield",
         "rt_thread_delay" => "t_delay",
+        "rt_thread_throw_to" => "t_throw_to",
+        "rt_thread_get_mask" => "t_get_mask",
+        "rt_thread_set_mask" => "t_set_mask",
+        "rt_thread_raise_pending" => "t_raise_pending",
+        "rt_thread_hold_delta" => "t_hold_delta",
         _ => return None,
     })
 }
@@ -156,7 +161,13 @@ pub fn system_effect_without_c(op: &str) -> Option<i64> {
         | "rt_proc_signal" | "rt_pipe" | "rt_getpid" => -3,
         "rt_thread_self" => 1,
         "rt_thread_park" => -1,
-        "rt_thread_unpark" | "rt_thread_yield" => 0,
+        "rt_thread_unpark"
+        | "rt_thread_yield"
+        | "rt_thread_throw_to"
+        | "rt_thread_get_mask"
+        | "rt_thread_set_mask"
+        | "rt_thread_raise_pending"
+        | "rt_thread_hold_delta" => 0,
         _ => return None,
     })
 }
@@ -251,7 +262,10 @@ fn link_with_c(
     let safepoints = base.safepoints
         || (artifact == CArtifact::Exe
             && module.source_lang.as_deref() == Some("haskell")
-            && module.host_effects.iter().any(|h| h.op == "rt_thread_fork")
+            && module
+                .host_effects
+                .iter()
+                .any(|h| matches!(h.op.as_str(), "rt_thread_fork" | "rt_thread_throw_to"))
             && !base.target.as_str().starts_with("wasm32")
             && !base.target.as_str().contains("windows"));
     let out = compile_frontend_core(

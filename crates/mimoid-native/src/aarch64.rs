@@ -3123,6 +3123,12 @@ where
             asm.str_base(0, T0, 0);
         }
         asm.ret();
+        push_rt(symbols, "__mimoid_raise_exc", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.str_base(0, T0, DATA_OFF_EXC_VAL);
+        asm.mov_imm64(T1, 1);
+        asm.str_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+        asm.ret();
     }
 
     if is_library || metering_active {

@@ -3450,6 +3450,13 @@ fn emit_rt_helpers(
             asm.store_m64(R8, 0, RDI);
         }
         asm.rt_ret(is_win);
+        push_rt(symbols, "__mimoid_raise_exc", asm.pos());
+        asm.rt_enter(is_win);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.store_m64(R8, DATA_OFF_EXC_VAL as i32, RDI);
+        asm.mov_ri64(RCX, 1);
+        asm.store_m64(R8, DATA_OFF_EXC_ACTIVE as i32, RCX);
+        asm.rt_ret(is_win);
     }
 
     if is_library || metering_active {
