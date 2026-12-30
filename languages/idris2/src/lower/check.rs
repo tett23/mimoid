@@ -694,7 +694,8 @@ impl Tc {
         }
         if self.is_stdlib
             && (is_stdlib_overloaded_pair(&e, &a)
-                || (same_head_con(&e, &a) && (has_var(&e) || has_var(&a))))
+                || (same_head_con(&e, &a)
+                    && (has_var(&e) || has_var(&a) || has_cons_con(&e) || has_cons_con(&a))))
         {
             return Ok(());
         }
@@ -5458,6 +5459,15 @@ fn has_unevaluated_type(ty: &Ty) -> bool {
             matches!(f.spine().0, Ty::Var(_)) || has_unevaluated_type(f) || has_unevaluated_type(a)
         }
         Ty::Pi { dom, cod, .. } => has_unevaluated_type(dom) || has_unevaluated_type(cod),
+        _ => false,
+    }
+}
+
+fn has_cons_con(ty: &Ty) -> bool {
+    match ty {
+        Ty::Con(c) => c == "::",
+        Ty::App(f, a) => has_cons_con(f) || has_cons_con(a),
+        Ty::Pi { dom, cod, .. } => has_cons_con(dom) || has_cons_con(cod),
         _ => false,
     }
 }
