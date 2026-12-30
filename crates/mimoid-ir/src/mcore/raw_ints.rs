@@ -221,7 +221,8 @@ pub(super) fn walk_exprs<'a>(expr: &'a CoreExpr, f: &mut impl FnMut(&'a CoreExpr
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => {}
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => {}
         CoreExpr::Let { value, body, .. }
         | CoreExpr::LetThunk { value, body, .. }
         | CoreExpr::RecordSet {

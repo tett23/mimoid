@@ -279,6 +279,7 @@ pub struct CoreAlt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreHandler {
     pub op: SymId,
+    pub effect_match: Option<crate::frontend_ir::EffectKeyMatchExpr<CoreExpr>>,
     pub params: Vec<SymId>,
     pub kind: HandlerKind,
     pub body: CoreExpr,
@@ -530,6 +531,7 @@ pub fn fmt_core_expr(f: &mut fmt::Formatter<'_>, expr: &CoreExpr, syms: &SymTabl
         CoreExpr::FloatLit(bits) => write!(f, "FloatLit({bits})"),
         CoreExpr::UnitLit => f.write_str("UnitLit"),
         CoreExpr::Erased => f.write_str("Erased"),
+        CoreExpr::MakeEffectWitness { arg } => write!(f, "MakeEffectWitness({arg:?})"),
         CoreExpr::Let {
             name,
             value,
@@ -716,12 +718,18 @@ pub fn fmt_core_expr(f: &mut fmt::Formatter<'_>, expr: &CoreExpr, syms: &SymTabl
             fmt_core_expr_list(f, args, syms)?;
             f.write_str("] }")
         }
-        CoreExpr::Perform { eff, op, args } => {
+        CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
+            args,
+        } => {
             write!(
                 f,
-                "Perform {{ eff: {:?}, op: {:?}, args: [",
+                "Perform {{ eff: {:?}, op: {:?}, effect_key: {:?}, args: [",
                 eff.map(|e| syms.resolve(e)),
-                syms.resolve(*op)
+                syms.resolve(*op),
+                effect_key
             )?;
             fmt_core_expr_list(f, args, syms)?;
             f.write_str("] }")
@@ -868,9 +876,11 @@ impl std::error::Error for LowerError {}
 #[must_use]
 pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
     match expr {
-        CoreExpr::IntLit(_) | CoreExpr::BoolLit(_) | CoreExpr::UnitLit | CoreExpr::Erased => {
-            ValType::Scalar
-        }
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => ValType::Scalar,
         CoreExpr::FloatLit(_) => ValType::Float64,
         CoreExpr::BigIntLit { .. } => ValType::SmallInt,
         CoreExpr::HostOpaqueLit { .. } => ValType::HostOpaque,

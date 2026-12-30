@@ -194,8 +194,18 @@ fn operands(expr: &mut FrontendExpr) -> Option<Vec<&mut FrontendExpr>> {
         | E::App { args, .. }
         | E::BuiltinCall { args, .. }
         | E::Closure { captures: args, .. }
-        | E::HostCall { args, .. }
-        | E::Perform { args, .. } => args.iter_mut().collect(),
+        | E::HostCall { args, .. } => args.iter_mut().collect(),
+        E::Perform {
+            args, effect_key, ..
+        } => {
+            let mut result: Vec<_> = args.iter_mut().collect();
+            if let Some(key) = effect_key {
+                for arg in &mut key.args {
+                    effect_arg_children_mut(arg, &mut result);
+                }
+            }
+            result
+        }
         E::CallClosure { closure, args, .. } => {
             std::iter::once(&mut **closure).chain(args).collect()
         }
@@ -234,6 +244,42 @@ pub fn jumps_to(expr: &FrontendExpr, join: &str) -> bool {
         || children(expr).into_iter().any(|e| jumps_to(e, join))
 }
 
+fn effect_arg_children<'a>(
+    arg: &'a mimoid::frontend_ir::EffectKeyArgExpr<FrontendExpr>,
+    out: &mut Vec<&'a FrontendExpr>,
+) {
+    use mimoid::frontend_ir::EffectKeyArgExpr;
+    match arg {
+        EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+            for child in args {
+                effect_arg_children(child, out);
+            }
+        }
+        EffectKeyArgExpr::FromValue { value, .. } | EffectKeyArgExpr::RuntimeWitness(value) => {
+            out.push(value)
+        }
+        EffectKeyArgExpr::Literal(_) | EffectKeyArgExpr::EvidenceParam(_) => {}
+    }
+}
+
+fn effect_arg_children_mut<'a>(
+    arg: &'a mut mimoid::frontend_ir::EffectKeyArgExpr<FrontendExpr>,
+    out: &mut Vec<&'a mut FrontendExpr>,
+) {
+    use mimoid::frontend_ir::EffectKeyArgExpr;
+    match arg {
+        EffectKeyArgExpr::Type { args, .. } | EffectKeyArgExpr::Tuple(args) => {
+            for child in args {
+                effect_arg_children_mut(child, out);
+            }
+        }
+        EffectKeyArgExpr::FromValue { value, .. } | EffectKeyArgExpr::RuntimeWitness(value) => {
+            out.push(value)
+        }
+        EffectKeyArgExpr::Literal(_) | EffectKeyArgExpr::EvidenceParam(_) => {}
+    }
+}
+
 /// The direct parts of `expr`.
 #[must_use]
 pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
@@ -248,6 +294,11 @@ pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
         | E::FloatLit(_)
         | E::UnitLit
         | E::Erased => Vec::new(),
+        E::MakeEffectWitness { arg } => {
+            let mut result = Vec::new();
+            effect_arg_children(arg, &mut result);
+            result
+        }
         E::Let { value, body, .. } | E::LetThunk { value, body, .. } => vec![value, body],
         E::LetRec { bindings, body } => bindings
             .iter()
@@ -262,8 +313,18 @@ pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
         | E::App { args, .. }
         | E::BuiltinCall { args, .. }
         | E::Closure { captures: args, .. }
-        | E::HostCall { args, .. }
-        | E::Perform { args, .. } => args.iter().collect(),
+        | E::HostCall { args, .. } => args.iter().collect(),
+        E::Perform {
+            args, effect_key, ..
+        } => {
+            let mut result: Vec<_> = args.iter().collect();
+            if let Some(key) = effect_key {
+                for arg in &key.args {
+                    effect_arg_children(arg, &mut result);
+                }
+            }
+            result
+        }
         E::CallClosure { closure, args, .. } => std::iter::once(&**closure).chain(args).collect(),
         E::If {
             cond,
@@ -284,10 +345,23 @@ pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
             body,
             handlers,
             ret,
-        } => std::iter::once(&**body)
-            .chain(handlers.iter().map(|h| &h.body))
-            .chain(ret.as_ref().map(|(_, r)| &**r))
-            .collect(),
+        } => {
+            let mut result = vec![&**body];
+            for handler in handlers {
+                if let Some(mimoid::frontend_ir::EffectKeyMatchExpr::Exact(key)) =
+                    &handler.effect_match
+                {
+                    for arg in &key.args {
+                        effect_arg_children(arg, &mut result);
+                    }
+                }
+                result.push(&handler.body);
+            }
+            if let Some((_, expr)) = ret {
+                result.push(expr);
+            }
+            result
+        }
         E::RecordMake { fields } => fields.iter().map(|(_, e)| e).collect(),
         E::RecordGet { record, .. } => vec![record],
         E::RecordSet { record, value, .. } => vec![record, value],
@@ -299,6 +373,11 @@ pub fn children(expr: &FrontendExpr) -> Vec<&FrontendExpr> {
 pub fn children_mut(expr: &mut FrontendExpr) -> Vec<&mut FrontendExpr> {
     use FrontendExpr as E;
     match expr {
+        E::MakeEffectWitness { arg } => {
+            let mut result = Vec::new();
+            effect_arg_children_mut(arg, &mut result);
+            result
+        }
         E::Var(_)
         | E::IntLit(_)
         | E::BoolLit(_)
@@ -346,10 +425,23 @@ pub fn children_mut(expr: &mut FrontendExpr) -> Vec<&mut FrontendExpr> {
             body,
             handlers,
             ret,
-        } => std::iter::once(&mut **body)
-            .chain(handlers.iter_mut().map(|h| &mut h.body))
-            .chain(ret.as_mut().map(|(_, r)| &mut **r))
-            .collect(),
+        } => {
+            let mut result = vec![&mut **body];
+            for handler in handlers {
+                if let Some(mimoid::frontend_ir::EffectKeyMatchExpr::Exact(key)) =
+                    &mut handler.effect_match
+                {
+                    for arg in &mut key.args {
+                        effect_arg_children_mut(arg, &mut result);
+                    }
+                }
+                result.push(&mut handler.body);
+            }
+            if let Some((_, expr)) = ret {
+                result.push(expr);
+            }
+            result
+        }
         E::RecordMake { fields } => fields.iter_mut().map(|(_, e)| e).collect(),
         E::RecordGet { record, .. } => vec![record],
         E::RecordSet { record, value, .. } => vec![record, value],

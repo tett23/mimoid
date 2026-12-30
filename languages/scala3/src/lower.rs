@@ -7490,7 +7490,7 @@ impl LowerCtx {
                     } else {
                         return self.reject_expr(ch);
                     };
-                    pieces.push(Piece::Value(te, ch));
+                    pieces.push(Piece::Value(Box::new(te), ch));
                 } else {
                     let t = ch.collect_text();
                     if t == "$$" {
@@ -7500,7 +7500,7 @@ impl LowerCtx {
                     } else if let Some(ident) = t.trim().strip_prefix('$') {
                         let te = self.lower_name_value(&[ident.to_owned()], &[], env, ch)?;
                         let te = self.typed_node(ch, te);
-                        pieces.push(Piece::Value(te, ch));
+                        pieces.push(Piece::Value(Box::new(te), ch));
                     } else {
                         return self.reject_expr(ch);
                     }
@@ -7533,7 +7533,7 @@ impl LowerCtx {
             (pieces.into_iter())
                 .map(|piece| match piece {
                     Piece::Text(text, _) => str_lit(text),
-                    Piece::Value(value, _) => self.text(value),
+                    Piece::Value(value, _) => self.text(*value),
                 })
                 .collect()
         };

@@ -111,6 +111,7 @@ fn count_expr_variants(expr: &FrontendExpr) -> (usize, usize, usize) {
             | FrontendExpr::BigIntLit { .. }
             | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
+            | FrontendExpr::MakeEffectWitness { .. }
             | FrontendExpr::Erased => {}
         }
     }

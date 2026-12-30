@@ -418,6 +418,7 @@ fn adr0229_i1_i2_i4_nested_joins_in_a_handled_body() {
         E::Perform {
             eff: Some("Ask".to_owned()),
             op: "Ask".to_owned(),
+            effect_key: None,
             args: Vec::new(),
         },
         join(
@@ -448,6 +449,7 @@ fn adr0229_i1_i2_i4_nested_joins_in_a_handled_body() {
         body: Box::new(handled),
         handlers: vec![FrontendHandler {
             op: "Ask".to_owned(),
+            effect_match: None,
             params: Vec::new(),
             kind: HandlerKind::GeneralCont,
             body: let_("r", E::Resume(Box::new(int(10))), add(var("r"), int(100))),

@@ -311,7 +311,8 @@ macro_rules! expr_walker {
                 | E::BigIntLit { .. }
                 | E::FloatLit(_)
                 | E::UnitLit
-                | E::Erased => {}
+                | E::MakeEffectWitness { .. } => {}
+                E::Erased => {}
                 E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
                     $name(value, f);
                     $name(body, f);
@@ -5115,6 +5116,7 @@ impl LowerCtx {
                         let h_body = self.lower_seq_expr(body_seq, &env2, &s2)?.expr;
                         handlers.push(FrontendHandler {
                             op: ctor,
+                            effect_match: None,
                             params,
                             kind: HandlerKind::GeneralCont,
                             body: h_body,

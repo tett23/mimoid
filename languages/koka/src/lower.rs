@@ -4314,7 +4314,8 @@ fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
         | E::BigIntLit { .. }
         | E::FloatLit(_)
         | E::UnitLit
-        | E::Erased => {}
+        | E::MakeEffectWitness { .. } => {}
+        E::Erased => {}
         E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
             collect_refs(value, out);
             collect_refs(body, out);
@@ -4651,6 +4652,7 @@ pub fn compile_library(
                 body,
                 vec![FrontendHandler {
                     op: format!("{v}{VAL_LABEL}"),
+                    effect_match: None,
                     params: Vec::new(),
                     kind: HandlerKind::TailResumptive,
                     body: resume_expr(prim(PrimOp::RefGet, vec![var(&cells[k])])),

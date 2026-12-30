@@ -157,6 +157,7 @@ fn perform(op: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
     FrontendExpr::Perform {
         eff: Some("Eff".to_owned()),
         op: op.to_owned(),
+        effect_key: None,
         args,
     }
 }
@@ -196,12 +197,14 @@ fn adr0012_i1_intra_tail_resumptive_zero_closure_and_zero_bounce() {
                     handlers: vec![
                         FrontendHandler {
                             op: "Ask".to_owned(),
+                            effect_match: None,
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: FrontendExpr::Resume(Box::new(int(30))),
                         },
                         FrontendHandler {
                             op: "Yield".to_owned(),
+                            effect_match: None,
                             params: vec!["x".to_owned()],
                             kind: HandlerKind::TailResumptive,
                             body: FrontendExpr::Resume(Box::new(prim(
@@ -272,12 +275,14 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                         then_br: Box::new(FrontendExpr::Perform {
                             eff: Some("Ask".to_owned()),
                             op: "Ask".to_owned(),
+                            effect_key: None,
                             args: Vec::new(),
                         }),
                         else_br: Box::new(int(7)),
                     }),
                     handlers: vec![FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::Abortive,
                         body: int(999),
@@ -310,6 +315,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                                     FrontendExpr::Perform {
                                         eff: Some("Ask".to_owned()),
                                         op: "Ask".to_owned(),
+                                        effect_key: None,
                                         args: Vec::new(),
                                     },
                                     int(5),
@@ -321,6 +327,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                     )),
                     handlers: vec![FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::GeneralCont,
                         body: prim(
@@ -481,6 +488,7 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
                     handlers: vec![
                         FrontendHandler {
                             op: "Inc".to_owned(),
+                            effect_match: None,
                             params: vec!["n".to_owned()],
                             kind: HandlerKind::GeneralCont,
                             body: prim(
@@ -496,6 +504,7 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
                         },
                         FrontendHandler {
                             op: "Fail".to_owned(),
+                            effect_match: None,
                             params: Vec::new(),
                             kind: HandlerKind::Abortive,
                             body: int(777),
@@ -530,12 +539,14 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
                     handlers: vec![
                         FrontendHandler {
                             op: "Ask".to_owned(),
+                            effect_match: None,
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: FrontendExpr::Resume(Box::new(int(5))),
                         },
                         FrontendHandler {
                             op: "Inc".to_owned(),
+                            effect_match: None,
                             params: vec!["v".to_owned()],
                             kind: HandlerKind::GeneralCont,
                             body: prim(
@@ -630,6 +641,7 @@ fn adr0012_i3_cross_function_direct_and_recursive_performs() {
                     body: Box::new(app("tr_helper", vec![var("n")])),
                     handlers: vec![FrontendHandler {
                         op: "Read".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(int(100))),
@@ -665,6 +677,7 @@ fn adr0012_i3_cross_function_direct_and_recursive_performs() {
                     handlers: vec![
                         FrontendHandler {
                             op: "Step".to_owned(),
+                            effect_match: None,
                             params: vec!["x".to_owned()],
                             kind: HandlerKind::GeneralCont,
                             body: prim(
@@ -680,6 +693,7 @@ fn adr0012_i3_cross_function_direct_and_recursive_performs() {
                         },
                         FrontendHandler {
                             op: "Bail".to_owned(),
+                            effect_match: None,
                             params: vec!["code".to_owned()],
                             kind: HandlerKind::Abortive,
                             body: prim(PrimOp::Add, vec![var("code"), int(10)]),
@@ -784,6 +798,7 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
                     body: Box::new(app("helper", vec![])),
                     handlers: vec![FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: FrontendExpr::Resume(Box::new(int(1))),
@@ -819,6 +834,7 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
                 body: Box::new(perform("Flip", vec![])),
                 handlers: vec![FrontendHandler {
                     op: "Flip".to_owned(),
+                    effect_match: None,
                     params: Vec::new(),
                     kind: HandlerKind::GeneralCont,
                     body: prim(
@@ -880,6 +896,7 @@ fn adr0012_i4_pure_functions_unchanged_without_effect_overhead() {
                             body: Box::new(app("eff_helper", vec![])),
                             handlers: vec![FrontendHandler {
                                 op: "Ask".to_owned(),
+                                effect_match: None,
                                 params: Vec::new(),
                                 kind: HandlerKind::GeneralCont,
                                 body: prim(
@@ -954,6 +971,7 @@ fn adr0012_i2_call_closure_force_and_no_opt() {
                     }),
                     handlers: vec![FrontendHandler {
                         op: "Ask".to_owned(),
+                        effect_match: None,
                         params: Vec::new(),
                         kind: HandlerKind::GeneralCont,
                         body: prim(
@@ -1032,6 +1050,7 @@ fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
                     body: Box::new(app("nested_worker", vec![var("n")])),
                     handlers: vec![FrontendHandler {
                         op: "Inner".to_owned(),
+                        effect_match: None,
                         params: vec!["x".to_owned()],
                         kind: HandlerKind::GeneralCont,
                         body: prim(
@@ -1055,6 +1074,7 @@ fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
                     body: Box::new(app("inner_scope", vec![int(2)])),
                     handlers: vec![FrontendHandler {
                         op: "Outer".to_owned(),
+                        effect_match: None,
                         params: vec!["a".to_owned(), "b".to_owned()],
                         kind: HandlerKind::GeneralCont,
                         body: prim(
@@ -1133,6 +1153,7 @@ fn adr0012_i3_nested_tr_wrapping_general_cont_bubbles_outer_effects() {
                                     body: Box::new(app("eff_worker", vec![])),
                                     handlers: vec![FrontendHandler {
                                         op: "Abort".to_owned(),
+                                        effect_match: None,
                                         params: Vec::new(),
                                         kind: HandlerKind::GeneralCont,
                                         body: int(-999),
@@ -1141,6 +1162,7 @@ fn adr0012_i3_nested_tr_wrapping_general_cont_bubbles_outer_effects() {
                                 }),
                                 handlers: vec![FrontendHandler {
                                     op: "Yield".to_owned(),
+                                    effect_match: None,
                                     params: vec!["x".to_owned()],
                                     kind: HandlerKind::GeneralCont,
                                     body: FrontendExpr::Resume(Box::new(prim(
@@ -1152,6 +1174,7 @@ fn adr0012_i3_nested_tr_wrapping_general_cont_bubbles_outer_effects() {
                             }),
                             handlers: vec![FrontendHandler {
                                 op: "Emit".to_owned(),
+                                effect_match: None,
                                 params: vec!["x".to_owned()],
                                 kind: HandlerKind::TailResumptive,
                                 body: FrontendExpr::Resume(Box::new(prim(

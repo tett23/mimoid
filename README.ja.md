@@ -90,6 +90,9 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 さらに独立パッケージ `fuzz/` に対して `sh scripts/fuzz.sh --smoke 5` でカバレッジ駆動のスモークファジングを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
 他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、クレートルート `mimoid` の API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
+
+MCOR v2 では、フロントエンドがエフェクトの型引数を操作名とは別に渡せる。多相関数を呼ぶときに具体化した型引数は、ハンドラの選択まで保持する（[ADR 0456](docs/adr/0456-pass-effect-identity-separately-from-operation-names.md)）。
+
 Emet フロントエンドでは、`compile` と `lower-emet` に `--input-format ast-cbor` を指定すると、標準入力またはファイルから Emet AST 1 モジュールを逐次読み取る。
 `lower-emet` は JSON または CBOR で入力された AST を `MCOR` バイナリへ変換する。
 `mimoid` の引数なし起動および `mimoid help [<SUBCOMMAND>...]` は人間向けヘルプを出力し、`mimoid help [<SUBCOMMAND>...] --ai` は機械可読な JSON ヘルプ（`schema_version: "1"`）を出力する。

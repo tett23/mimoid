@@ -1703,6 +1703,7 @@ fn lower_expr(
             Ok(CoreExpr::Perform {
                 eff: eff.as_deref().map(|e| ctx.intern(e)),
                 op: ctx.intern(op),
+                effect_key: None,
                 args: lowered,
             })
         }
@@ -1778,6 +1779,7 @@ fn lower_handler(
     let kind = classify_handler_body(&body);
     Ok(CoreHandler {
         op: ctx.intern(&h.op),
+        effect_match: None,
         params,
         kind,
         body,

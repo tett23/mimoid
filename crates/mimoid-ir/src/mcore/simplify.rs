@@ -308,6 +308,7 @@ pub(super) fn is_whnf_expr(expr: &CoreExpr) -> bool {
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. }
         | CoreExpr::Closure { .. }
         | CoreExpr::Force(_) => true,
         CoreExpr::Prim { op, .. } => is_prim_whnf(*op),
@@ -332,6 +333,7 @@ pub(super) fn is_atomic_pure(expr: &CoreExpr) -> bool {
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::UnitLit
             | CoreExpr::Erased
+            | CoreExpr::MakeEffectWitness { .. }
     )
 }
 
@@ -407,7 +409,8 @@ pub(super) fn contains_builtin_call(expr: &CoreExpr) -> bool {
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => false,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => false,
     }
 }
 
@@ -566,7 +569,8 @@ pub(super) fn count_var_uses(target: SymId, expr: &CoreExpr, syms: &SymTable) ->
         | CoreExpr::BigIntLit { .. }
         | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased => 0,
+        | CoreExpr::Erased
+        | CoreExpr::MakeEffectWitness { .. } => 0,
     }
 }
 
@@ -1500,6 +1504,7 @@ pub(super) fn simplify_core(
                     }
                     CoreHandler {
                         op: h.op,
+                        effect_match: h.effect_match.clone(),
                         params: h.params,
                         kind: h.kind,
                         body: simplify_core(h.body, &mut h_scope, ctx),
@@ -1670,6 +1675,7 @@ pub(super) fn simplify_core(
                 | CoreExpr::HostOpaqueLit { .. }
                 | CoreExpr::UnitLit
                 | CoreExpr::Erased
+                | CoreExpr::MakeEffectWitness { .. }
                 | CoreExpr::Closure { .. } => {
                     ctx.changed = true;
                     inner
@@ -1860,9 +1866,15 @@ where
             op,
             args: args.into_iter().map(&mut *f).collect(),
         },
-        CoreExpr::Perform { eff, op, args } => CoreExpr::Perform {
+        CoreExpr::Perform {
             eff,
             op,
+            effect_key,
+            args,
+        } => CoreExpr::Perform {
+            eff,
+            op,
+            effect_key,
             args: args.into_iter().map(&mut *f).collect(),
         },
         CoreExpr::Handle {
@@ -1875,6 +1887,7 @@ where
                 .into_iter()
                 .map(|h| CoreHandler {
                     op: h.op,
+                    effect_match: h.effect_match.clone(),
                     params: h.params,
                     kind: h.kind,
                     body: f(h.body),

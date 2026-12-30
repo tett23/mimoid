@@ -110,7 +110,11 @@ macro_rules! define_expr_node {
             Perform {
                 eff: Option<$id>,
                 op: $id,
+                effect_key: Option<$crate::frontend_ir::EffectKeyExpr<Self>>,
                 args: Vec<Self>,
+            },
+            MakeEffectWitness {
+                arg: $crate::frontend_ir::EffectKeyArgExpr<Self>,
             },
             Handle {
                 body: Box<Self>,
