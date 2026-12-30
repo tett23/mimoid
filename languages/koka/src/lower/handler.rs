@@ -15,6 +15,9 @@ const MARKER_LABEL: &str = "std__core__hnd__marker";
 /// Prefix of the hidden names that mark the operations declared as `ctl` or `final ctl`.
 const CTL_PREFIX: &str = "%ctl:";
 
+/// Prefix of the hidden names that mark the operations declared as `fun`.
+const FUN_PREFIX: &str = "%fun:";
+
 /// The clauses of a handler, which `with`, `handle` and `handler` share.
 #[derive(Default)]
 struct HandlerClauses<'a> {
@@ -96,15 +99,26 @@ pub(crate) fn clause_block(clause: &CstNode) -> Option<&CstNode> {
         .or_else(|| clause.child_rule("BlockExpr"))
 }
 
-/// The hidden name that marks the operation `label`.
+/// The hidden name that marks the operation `label` as `ctl` or `final ctl`.
 pub(super) fn ctl_name(label: &str) -> String {
     format!("{CTL_PREFIX}{label}")
+}
+
+/// The hidden name that marks the operation `label` as `fun`.
+pub(super) fn fun_name(label: &str) -> String {
+    format!("{FUN_PREFIX}{label}")
 }
 
 /// Whether the declaration `od` of an operation is not `fun` or `val`.
 pub(super) fn declares_ctl(od: &CstNode) -> bool {
     od.child_rule("OpSortDecl")
         .is_some_and(|s| s.collect_text().trim() != "fun")
+}
+
+/// Whether the declaration `od` of an operation is `fun`.
+pub(super) fn declares_fun(od: &CstNode) -> bool {
+    od.child_rule("OpSortDecl")
+        .is_some_and(|s| s.collect_text().trim() == "fun")
 }
 
 /// The first `resume` of the body `node` of a clause that is in a function. A function may run
@@ -397,12 +411,18 @@ impl LowerCtx {
         for (name, clause) in &clauses.vals {
             let value = self.clause_body(clause, env, scope)?;
             let v = self.fresh.fresh(&format!("_{}", clean_sym(name)));
+            let op_label = self.op_label(name);
+            let res_val = if self.scope.has_main && self.is_fun_op(&op_label) {
+                self.exit(Exit::Resumed, vec![var(&v)])
+            } else {
+                var(&v)
+            };
             handlers.push(FrontendHandler {
-                op: self.op_label(name),
+                op: op_label,
                 effect_match: None,
                 params: Vec::new(),
                 kind: HandlerKind::TailResumptive,
-                body: resume_expr(var(&v)),
+                body: resume_expr(res_val),
             });
             vals.push((v, value));
         }
@@ -429,7 +449,9 @@ impl LowerCtx {
                 .into_iter()
                 .map(|p| self.clause_param(p.child_rule("ParamId"), &mut env, &mut scope))
                 .collect();
-            let is_ctl = self.is_ctl(&self.op_label(&clause.name));
+            let op_label = self.op_label(&clause.name);
+            let is_ctl = self.is_ctl(&op_label);
+            let is_fun_op = self.scope.has_main && self.is_fun_op(&op_label);
             let context = (is_ctl && clause.sort == OpSort::RawCtl).then(|| {
                 let name = self.fresh.fresh("_rcontext");
                 env.insert(
@@ -451,7 +473,7 @@ impl LowerCtx {
                 exn = Some((params, body, scope));
                 continue;
             }
-            receives |= is_ctl;
+            receives |= is_ctl || is_fun_op;
             let context = context.filter(|name| {
                 let mut free = BTreeSet::new();
                 collect_free_vars(&body, &BTreeSet::new(), &mut free);
@@ -465,7 +487,7 @@ impl LowerCtx {
             } else if stops {
                 (HandlerKind::TailResumptive, resume_expr(body))
             } else {
-                match self.op_clause(clause, is_ctl, body, &marker, &scope) {
+                match self.op_clause(clause, is_ctl, is_fun_op, body, &marker, &scope) {
                     Ok(clause) => clause,
                     Err(error) => {
                         let stop = self.stop_or_error(error)?.expr;
@@ -474,7 +496,7 @@ impl LowerCtx {
                 }
             };
             handlers.push(FrontendHandler {
-                op: self.op_label(&clause.name),
+                op: op_label,
                 effect_match: None,
                 params,
                 kind,
@@ -544,18 +566,26 @@ impl LowerCtx {
             || (self.scope.env.modules.values()).any(|m| m.names.iter().any(|n| n.name == name))
     }
 
+    /// Whether the operation `label` is declared as `fun`.
+    fn is_fun_op(&self, label: &str) -> bool {
+        let name = fun_name(label);
+        self.effect_ops.contains_key(&name)
+            || (self.scope.env.modules.values()).any(|m| m.names.iter().any(|n| n.name == name))
+    }
+
     /// The clause `clause` of an operation, with the lowered `body`.
     fn op_clause(
         &mut self,
         clause: &OpClause<'_>,
         is_ctl: bool,
+        is_fun_op: bool,
         mut body: FrontendExpr,
         marker: &str,
         scope: &BTreeSet<String>,
     ) -> Result<(HandlerKind, FrontendExpr), String> {
         let tail = HandlerKind::TailResumptive;
         if clause.sort == OpSort::Fun {
-            if !is_ctl {
+            if !is_ctl && !is_fun_op {
                 return Ok((tail, resume_expr(body)));
             }
             let value = self.exit(Exit::Resumed, vec![body]);
@@ -567,6 +597,15 @@ impl LowerCtx {
         if !is_ctl {
             // `resume` gives the value of the operation: nothing can tell its place to unwind.
             if clause.sort != OpSort::FinalCtl && last && every {
+                if is_fun_op {
+                    map_tails(&mut body, &mut |part| match resumed(part) {
+                        Ok(v) | Err(v) => v,
+                    });
+                    let value = self.exit(Exit::Resumed, vec![body]);
+                    let x = self.fresh.fresh("_ex");
+                    let raise = self.unwind(marker, Exit::Raise, var(&x));
+                    return Ok((tail, resume_expr(try_catch(value, x, raise))));
+                }
                 map_tails(&mut body, &mut |part| match resumed(part) {
                     Ok(v) | Err(v) => v,
                 });
@@ -821,9 +860,9 @@ impl LowerCtx {
         if !self.scope.has_main {
             return throw_expr(str_lit(format!("unhandled algebraic effect `{label}`")));
         }
-        let is_ctl = self.is_ctl(&label);
+        let wraps_exit = self.is_ctl(&label) || self.is_fun_op(&label);
         let result = perform(None, label, args);
-        if !is_ctl {
+        if !wraps_exit {
             return result;
         }
         let [r, v] = ["_r", "_v"].map(|n| self.fresh.fresh(n));

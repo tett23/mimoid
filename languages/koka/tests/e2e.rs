@@ -1734,3 +1734,28 @@ pub fun wrap/value(w : wrap) : int
         "42\n",
     );
 }
+
+#[test]
+fn fun_effect_op_exception_runs_inner_finally() {
+    assert_program_prints(
+        &[(
+            "fun_op_finally.kk",
+            r#"effect ask
+  fun boom() : int
+
+fun main()
+  val r = mask<exn>
+    error/try fn()
+      with fun boom()
+        throw("kaboom")
+      finally(fn() println("fin"), fn()
+        boom()
+      )
+  match r
+    Ok(v) -> println("Ok=" ++ v.show)
+    Error(e) -> println("Err=" ++ e.message)
+"#,
+        )],
+        "fin\nErr=kaboom\n",
+    );
+}

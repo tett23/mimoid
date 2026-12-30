@@ -299,6 +299,14 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
                             public: true,
                         });
                     }
+                    if handler::declares_fun(od) {
+                        out.push(ExportedName {
+                            name: handler::fun_name(&symbol),
+                            symbol: symbol.clone(),
+                            kind: NameKind::Value,
+                            public: true,
+                        });
+                    }
                     out.push(ExportedName {
                         symbol,
                         name,
@@ -1027,6 +1035,10 @@ impl LowerCtx {
                         if handler::declares_ctl(od) {
                             self.effect_ops
                                 .insert(handler::ctl_name(&label), label.clone());
+                        }
+                        if handler::declares_fun(od) {
+                            self.effect_ops
+                                .insert(handler::fun_name(&label), label.clone());
                         }
                         self.effect_ops.insert(name, label);
                     }
