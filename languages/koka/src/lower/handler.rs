@@ -730,9 +730,15 @@ impl LowerCtx {
     fn wrap_raw_context(&mut self, raw: &str, marker: &str) -> FrontendExpr {
         self.ctors
             .register_fixed("__EffRawCtx".to_owned(), mimoid::mcore::TAG_EFF_RAW_CTX, 2);
-        let used = self.fresh.fresh("_rcontext_used");
-        let clo_scope = BTreeSet::from([raw.to_owned(), marker.to_owned(), used.clone()]);
-        let guard = |cx: &mut Self, use_shallow: bool, value: FrontendExpr| {
+        let resumed_flag = self.fresh.fresh("_rcontext_resumed");
+        let finalized_flag = self.fresh.fresh("_rcontext_finalized");
+        let clo_scope = BTreeSet::from([
+            raw.to_owned(),
+            marker.to_owned(),
+            resumed_flag.clone(),
+            finalized_flag.clone(),
+        ]);
+        let guard = |cx: &mut Self, use_shallow: bool, is_finalize: bool, value: FrontendExpr| {
             let deep = cx.fresh.fresh("_raw_deep");
             let shallow = cx.fresh.fresh("_raw_shallow");
             let chosen = if use_shallow { &shallow } else { &deep };
@@ -748,7 +754,12 @@ impl LowerCtx {
                 None,
             );
             let run = cx.receive(marker, unpacked);
-            let mark = prim(PrimOp::RefSet, vec![var(&used), bool_lit(true)]);
+            let (flag, next_val) = if is_finalize {
+                (&finalized_flag, bool_lit(true))
+            } else {
+                (&resumed_flag, bool_lit(true))
+            };
+            let mark = prim(PrimOp::RefSet, vec![var(flag), next_val]);
             let proceed = then(&mut cx.fresh, mark, run);
             let exn = ModulePath::from_dotted("std/core/exn");
             let (info_sym, info_tag) = ctor_symbol(&exn, "ExnError");
@@ -761,30 +772,43 @@ impl LowerCtx {
                 exn_sym,
                 vec![str_lit("raw continuation already consumed"), info],
             );
-            if_else(
-                prim(PrimOp::RefGet, vec![var(&used)]),
-                throw_expr(consumed),
-                proceed,
-            )
+            let rejected = if is_finalize {
+                if_else(
+                    prim(PrimOp::RefGet, vec![var(&finalized_flag)]),
+                    bool_lit(true),
+                    prim(PrimOp::RefGet, vec![var(&resumed_flag)]),
+                )
+            } else {
+                prim(PrimOp::RefGet, vec![var(&finalized_flag)])
+            };
+            if_else(rejected, throw_expr(consumed), proceed)
         };
         let rv = self.fresh.fresh("_raw_value");
         let resumed = self.exit(Exit::Resumed, vec![var(&rv)]);
-        let resume_body = guard(self, false, resumed);
+        let resume_body = guard(self, false, false, resumed);
         let resume_clo = self.lift_closure(vec![rv], resume_body, &clo_scope);
 
         let sv = self.fresh.fresh("_raw_shallow_value");
         let shallow_resumed = self.exit(Exit::Resumed, vec![var(&sv)]);
-        let shallow_body = guard(self, true, shallow_resumed);
+        let shallow_body = guard(self, true, false, shallow_resumed);
         let shallow_clo = self.lift_closure(vec![sv], shallow_body, &clo_scope);
 
         let fv = self.fresh.fresh("_raw_final");
         let finalized = self.unwind(marker, Exit::Done, var(&fv));
-        let finalize_body = guard(self, false, finalized);
+        let finalize_body = guard(self, false, true, finalized);
         let finalize_clo = self.lift_closure(vec![fv], finalize_body, &clo_scope);
 
         let (ctor, tag) = self.internal_ctor("@ResumeContext", 3);
         let triple = make_con(tag, ctor, vec![resume_clo, shallow_clo, finalize_clo]);
-        let_in(used, prim(PrimOp::RefNew, vec![bool_lit(false)]), triple)
+        let_in(
+            finalized_flag,
+            prim(PrimOp::RefNew, vec![bool_lit(false)]),
+            let_in(
+                resumed_flag,
+                prim(PrimOp::RefNew, vec![bool_lit(false)]),
+                triple,
+            ),
+        )
     }
 
     /// The constructor for a `raw ctl` clause's `(resume, resume_shallow, finalize)` triple.
