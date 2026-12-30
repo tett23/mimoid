@@ -270,8 +270,13 @@ impl LowerCtx {
                 {
                     return Ty::app(head, bound0);
                 }
-                if let Some(def) = self.lookup_type_def(&raw, t) {
-                    return self.unfold_type_def(&def, vec![bound0], t, depth);
+                if let Some((canonical, def)) = self.lookup_type_def(&raw, t) {
+                    let unfolded = self.unfold_type_def(&def, vec![bound0.clone()], t, depth);
+                    return if unfolded == Ty::Undetermined {
+                        Ty::app(Ty::Con(canonical), bound0)
+                    } else {
+                        unfolded
+                    };
                 }
             }
         }

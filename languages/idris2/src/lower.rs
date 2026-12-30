@@ -389,6 +389,8 @@ struct ImportScope {
     qualifiers: BTreeMap<String, ModulePath>,
     /// Qualifiers of skipped standard-library imports; `Q.f` falls back to the builtin `f`.
     stdlib_qualifiers: BTreeSet<String>,
+    /// Qualifiers of skipped standard-library imports -> their target module path (ADR 0457).
+    stdlib_aliases: BTreeMap<String, ModulePath>,
     /// The skipped standard-library modules.
     stdlib: BTreeSet<String>,
 }
@@ -802,6 +804,9 @@ impl LowerCtx {
                     add(&mut scope, &p, p.dotted());
                 }
             } else if is_stdlib_module(&imp.path) {
+                scope
+                    .stdlib_aliases
+                    .insert(qualifier.clone(), imp.path.clone());
                 scope.stdlib_qualifiers.insert(qualifier);
                 scope.stdlib.insert(imp.path.dotted());
             } else {
@@ -1336,7 +1341,12 @@ impl LowerCtx {
         let is_type_def = self
             .tables
             .type_defs
-            .contains_key(&(self.cur_ns.clone(), head.to_owned()));
+            .contains_key(&(self.cur_ns.clone(), head.to_owned()))
+            || self
+                .tables
+                .type_list_defs
+                .get(&(self.cur_ns.clone(), head.to_owned()))
+                .is_some_and(|d| d.body_ty.is_some());
         let body = if is_type_def {
             Ok(unit()) // ADR 0307: a function that gives a type
         } else if extra.is_empty() {
