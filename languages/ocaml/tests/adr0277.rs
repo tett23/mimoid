@@ -132,9 +132,9 @@ fn adr0277_i6_bad_assignments_are_errors() {
 /// A program for each form that is an error, the position, and the form.
 const FORMS: &[(&str, &str, &str)] = &[
     (
-        "let f () = let* a = 1 in a",
+        "let f () = let* a = 1 and+ b = 2 in a",
         "1:12",
-        "binding operator `let* a = 1 in a`",
+        "binding operator `let* a = 1 and+ b = 2 in a`",
     ),
     (
         "let f x = match x with #t -> 1",
