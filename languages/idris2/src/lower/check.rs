@@ -112,6 +112,8 @@ pub(super) enum Decision {
     Dicts(Vec<Dict>),
     /// Parent dictionaries of an implementation, with resolved value contexts (ADR 0449).
     Supers(Vec<SuperDict>),
+    /// A verified subset term admitted for an expression-position `%runElab` (ADR 0440).
+    ElabTerm(super::elab_evidence::ElabTerm),
     /// A record update of the record type `record`.
     Update { record: String },
     /// A list literal of another type than `List`: the symbols and tags of its `Nil` and `::`.
@@ -190,6 +192,8 @@ pub(super) struct Decisions {
     data_nats: BTreeSet<usize>,
     /// The values of `_` and `%search`, by the start of the atom.
     holes: BTreeMap<usize, HoleValue>,
+    /// Indices of `%runElab` evidence manifest entries consumed during checking (ADR 0440).
+    consumed_elab: BTreeSet<usize>,
 }
 
 impl Decisions {
@@ -434,6 +438,12 @@ struct Tc {
     gadt_refined: bool,
     is_stdlib: bool,
     lazy: LazyState,
+    /// Lexical binding positions (CST start offsets) of visible locals (ADR 0440 I2).
+    local_ids: BTreeMap<String, usize>,
+    /// Names of erased (quantity-0) local bindings in scope (ADR 0440 I2).
+    erased_locals: BTreeSet<String>,
+    /// Indices of `%runElab` evidence entries consumed in this check unit (ADR 0440).
+    consumed_elab: BTreeSet<usize>,
 }
 
 impl Tc {
@@ -467,6 +477,9 @@ impl Tc {
             gadt_refined: false,
             is_stdlib,
             lazy: LazyState::default(),
+            local_ids: BTreeMap::new(),
+            erased_locals: BTreeSet::new(),
+            consumed_elab: BTreeSet::new(),
         }
     }
 
@@ -499,6 +512,9 @@ impl Tc {
             gadt_refined: false,
             is_stdlib: self.is_stdlib,
             lazy: LazyState::default(),
+            local_ids: BTreeMap::new(),
+            erased_locals: BTreeSet::new(),
+            consumed_elab: BTreeSet::new(),
         }
     }
 
@@ -1191,6 +1207,9 @@ impl LowerCtx {
             idx += 1;
         }
         self.cur_ns = self.module_path.clone();
+        if let Some(ctx) = &self.elab_evidence {
+            ctx.verify_all_consumed(&decisions.consumed_elab)?;
+        }
         Ok(decisions)
     }
 
@@ -1719,6 +1738,9 @@ impl LowerCtx {
                 | Pending::Part { .. } => {}
             }
         }
+        decisions
+            .consumed_elab
+            .extend(std::mem::take(&mut tc.consumed_elab));
         tc.record_steps(decisions);
         for (at, ty) in std::mem::take(&mut tc.exprs) {
             if let Some(p) = tc.prim(&ty) {
@@ -2468,6 +2490,8 @@ impl LowerCtx {
         let prev_gadt = tc.gadt_refined;
         let prev_g = tc.givens.len();
         let prev_gv = tc.given_vars.len();
+        let prev_ids = tc.local_ids.clone();
+        let prev_erased = tc.erased_locals.clone();
         tc.gadt_refined = false;
         let mut env = outer_env.clone();
         if let Some(ref t) = ty {
@@ -2577,11 +2601,15 @@ impl LowerCtx {
             let res = self.tc_with(tc, clause, pats, (declared, dependent), (outer_env, &env));
             tc.truncate_pat_dicts(prev_g, prev_gv);
             tc.gadt_refined = prev_gadt;
+            tc.local_ids = prev_ids;
+            tc.erased_locals = prev_erased;
             return res;
         }
         if rhs.child_rule("TypeExpr").is_none() {
             tc.truncate_pat_dicts(prev_g, prev_gv);
             tc.gadt_refined = prev_gadt;
+            tc.local_ids = prev_ids;
+            tc.erased_locals = prev_erased;
             return Ok(());
         }
         if let Some(wb) = rhs.child_rule("WhereBlock")
@@ -2598,6 +2626,8 @@ impl LowerCtx {
         };
         tc.truncate_pat_dicts(prev_g, prev_gv);
         tc.gadt_refined = prev_gadt;
+        tc.local_ids = prev_ids;
+        tc.erased_locals = prev_erased;
         res
     }
 
@@ -3228,6 +3258,8 @@ impl LowerCtx {
                                 }
                             }
                         } else {
+                            tc.local_ids.insert(raw.clone(), nm.span.start.offset);
+                            tc.erased_locals.remove(&raw);
                             env.insert(raw, Local::Mono(expected.clone()));
                         }
                         return;
@@ -3540,6 +3572,9 @@ impl LowerCtx {
                     self.tc_infer(tc, body, env)?;
                     return Ok(Ty::Undetermined);
                 }
+                if super::elab_evidence::is_run_elab_expr(node) {
+                    return self.tc_run_elab_expr(tc, node, env);
+                }
                 match node.child_rule("OpExpr") {
                     Some(oe) => self.tc_infer(tc, oe, env),
                     None => Ok(Ty::Undetermined),
@@ -3559,16 +3594,167 @@ impl LowerCtx {
         }
     }
 
+    fn tc_run_elab_expr(&mut self, tc: &mut Tc, node: &CstNode, env: &Env) -> Result<Ty, String> {
+        let Some(ctx) = self.elab_evidence.clone() else {
+            return Err(super::unsupported_expression(super::form(node)));
+        };
+        let (idx, entry) = ctx.verify_entry_for_node(node, &tc.local_ids, &tc.erased_locals)?;
+        let expected_ty = normalize_ty(&tc.t, &entry.ty);
+        // Check all declared global refs are visible before checking the term.
+        for gsym in &entry.global_refs {
+            let Some((m, name)) = split_qualified(gsym) else {
+                return Err(format!(
+                    "{}:{}: `%runElab` evidence global `{gsym}` must be qualified",
+                    node.span.start.line, node.span.start.column
+                ));
+            };
+            let mp = ModulePath::from_dotted(m);
+            if self.module_fn(&mp, name).is_none() && self.module_ctor(&mp, name).is_none() {
+                return Err(format!(
+                    "{}:{}: `%runElab` evidence references unavailable global `{gsym}`",
+                    node.span.start.line, node.span.start.column
+                ));
+            }
+        }
+        let mut inner_env = env.clone();
+        let actual_ty = self.tc_elab_term(tc, node, &entry.term, &mut inner_env)?;
+        tc.unify_at(node, &expected_ty, &actual_ty)?;
+        tc.consumed_elab.insert(idx);
+        tc.decided
+            .push((key(node), Decision::ElabTerm(entry.term.clone())));
+        Ok(expected_ty)
+    }
+
+    fn tc_elab_term(
+        &mut self,
+        tc: &mut Tc,
+        at: &CstNode,
+        term: &super::elab_evidence::ElabTerm,
+        env: &mut Env,
+    ) -> Result<Ty, String> {
+        use super::elab_evidence::ElabTerm;
+        let line = at.span.start.line;
+        let col = at.span.start.column;
+        match term {
+            ElabTerm::Int(_) => Ok(Ty::con("Int")),
+            ElabTerm::Nat(_) => Ok(Ty::con("Nat")),
+            ElabTerm::Bool(_) => Ok(bool_ty()),
+            ElabTerm::Str(_) => Ok(string()),
+            ElabTerm::Unit => Ok(Ty::con("Unit")),
+            ElabTerm::Local { name, .. } => match env.get(name) {
+                Some(Local::Mono(t) | Local::Dependent(t, _)) => Ok(normalize_ty(&tc.t, t)),
+                Some(Local::Poly(f)) => {
+                    let f = f.clone();
+                    let inst = tc.instantiate(&f).0;
+                    Ok(normalize_ty(&tc.t, &inst))
+                }
+                None => Err(format!(
+                    "{line}:{col}: `%runElab` evidence references unbound local `{name}`"
+                )),
+            },
+            ElabTerm::Global(sym) => {
+                let (m, name) = split_qualified(sym).ok_or_else(|| {
+                    format!("{line}:{col}: `%runElab` evidence global `{sym}` must be qualified")
+                })?;
+                let mp = ModulePath::from_dotted(m);
+                if let Some(Resolved::Fn { sym: fsym, .. }) = self.module_fn(&mp, name) {
+                    if let Some(f) = tc.t.fn_types.get(&fsym).cloned() {
+                        let inst = tc.instantiate(&f).0;
+                        return Ok(normalize_ty(&tc.t, &inst));
+                    }
+                    return Ok(Ty::Undetermined);
+                }
+                if let Some((csym, _, 0)) = self.module_ctor(&mp, name)
+                    && let Some(f) = tc.t.ctor_types.get(&csym).cloned()
+                {
+                    let inst = tc.instantiate(&f).0;
+                    return Ok(normalize_ty(&tc.t, &inst));
+                }
+                Err(format!(
+                    "{line}:{col}: `%runElab` evidence references unavailable global `{sym}`"
+                ))
+            }
+            ElabTerm::Ctor { sym, args } => {
+                let (m, name) = split_qualified(sym).ok_or_else(|| {
+                    format!(
+                        "{line}:{col}: `%runElab` evidence constructor `{sym}` must be qualified"
+                    )
+                })?;
+                let mp = ModulePath::from_dotted(m);
+                let (csym, _, arity) = self.module_ctor(&mp, name).ok_or_else(|| {
+                    format!("{line}:{col}: `%runElab` evidence references unavailable constructor `{sym}`")
+                })?;
+                if args.len() != arity {
+                    return Err(format!(
+                        "{line}:{col}: `%runElab` constructor `{sym}` expects {arity} args, got {}",
+                        args.len()
+                    ));
+                }
+                let f = tc.t.ctor_types.get(&csym).cloned().ok_or_else(|| {
+                    format!("{line}:{col}: missing type for `%runElab` constructor `{sym}`")
+                })?;
+                let mut cur = tc.instantiate(&f).0;
+                for arg in args {
+                    let (dom, cod) = tc.split_arrow(&cur);
+                    let aty = self.tc_elab_term(tc, at, arg, env)?;
+                    tc.unify_at(at, &dom, &aty)?;
+                    cur = cod;
+                }
+                Ok(normalize_ty(&tc.t, &tc.s.apply(&cur)))
+            }
+            ElabTerm::App { func, args } => {
+                let mut cur = self.tc_elab_term(tc, at, func, env)?;
+                for arg in args {
+                    let (dom, cod) = tc.split_arrow(&cur);
+                    let aty = self.tc_elab_term(tc, at, arg, env)?;
+                    tc.unify_at(at, &dom, &aty)?;
+                    cur = cod;
+                }
+                Ok(normalize_ty(&tc.t, &tc.s.apply(&cur)))
+            }
+            ElabTerm::Let {
+                name, value, body, ..
+            } => {
+                let vty = self.tc_elab_term(tc, at, value, env)?;
+                let mut inner = env.clone();
+                inner.insert(name.clone(), Local::Mono(vty));
+                self.tc_elab_term(tc, at, body, &mut inner)
+            }
+            ElabTerm::Lam { param, body, .. } => {
+                let pty = tc.fresh();
+                let mut inner = env.clone();
+                inner.insert(param.clone(), Local::Mono(pty.clone()));
+                let rty = self.tc_elab_term(tc, at, body, &mut inner)?;
+                Ok(Ty::arrow(pty, rty))
+            }
+            ElabTerm::List(items) => {
+                let elem = tc.fresh();
+                for item in items {
+                    let it = self.tc_elab_term(tc, at, item, env)?;
+                    tc.unify_at(at, &elem, &it)?;
+                }
+                Ok(Ty::app(Ty::con("List"), tc.s.apply(&elem)))
+            }
+        }
+    }
+
     fn tc_let(&mut self, tc: &mut Tc, l: &CstNode, env: &Env) -> Result<Ty, String> {
         let mut env = env.clone();
+        let prev_ids = tc.local_ids.clone();
+        let prev_erased = tc.erased_locals.clone();
         let result = tc.wanted(l).unwrap_or_else(|| tc.fresh());
         if let Some(nb) = l.child_rule("NonEmptyBlock") {
             env = self.tc_let_blocks(tc, &nb.find_all("LetBlock"), &result, &env)?;
         }
         let Some(te) = l.child_rule("TypeExpr") else {
+            tc.local_ids = prev_ids;
+            tc.erased_locals = prev_erased;
             return Ok(Ty::Undetermined);
         };
-        self.tc_check(tc, te, &result, &env)?;
+        let r = self.tc_check(tc, te, &result, &env);
+        tc.local_ids = prev_ids;
+        tc.erased_locals = prev_erased;
+        r?;
         Ok(result)
     }
 
@@ -3657,7 +3843,16 @@ impl LowerCtx {
                     rty = tc.wanted(core(rhs)).unwrap_or(rty);
                 }
                 self.tc_case_alts(tc, &super::alternatives(binder), (&rty, None), result, &env)?;
+                let was_erased = super::erased::is_zero(binder);
+                let prev_ids = tc.local_ids.clone();
                 self.tc_pat(tc, lhs, &rty, &mut env);
+                if was_erased {
+                    for k in tc.local_ids.keys() {
+                        if prev_ids.get(k) != tc.local_ids.get(k) {
+                            tc.erased_locals.insert(k.clone());
+                        }
+                    }
+                }
             } else if lb.child_rule("TopDecl").is_some() {
                 env = self.tc_local_block(tc, lb, &env)?;
             }
@@ -3678,6 +3873,8 @@ impl LowerCtx {
             return Ok(Ty::Undetermined);
         };
         let mut env = env.clone();
+        let prev_ids = tc.local_ids.clone();
+        let prev_erased = tc.erased_locals.clone();
         let mut params = Vec::new();
         let mut want = tc.wanted_value(lam);
         for bi in bl.child_rules("BindItem") {
@@ -3706,6 +3903,8 @@ impl LowerCtx {
             }
             None => self.tc_infer(tc, te, &env)?,
         };
+        tc.local_ids = prev_ids;
+        tc.erased_locals = prev_erased;
         Ok(Ty::arrows(params, body))
     }
 

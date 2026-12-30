@@ -36,6 +36,7 @@ mod coverage;
 mod dependent;
 mod desugar;
 mod dpair;
+pub mod elab_evidence;
 mod erased;
 mod hole;
 mod number;
@@ -310,8 +311,21 @@ pub fn compile_source(
     is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
+    compile_source_with_evidence(path, cst, input_index, is_entry, env, None)
+}
+
+/// Compile one Idris 2 module with optional verified `%runElab` expression evidence (ADR 0440).
+pub fn compile_source_with_evidence(
+    path: &Path,
+    cst: &CstNode,
+    input_index: usize,
+    is_entry: bool,
+    env: &NameEnv,
+    elab_evidence: Option<elab_evidence::ElabContext>,
+) -> Result<FrontendCoreModule, String> {
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
+    ctx.elab_evidence = elab_evidence.map(Rc::new);
     ctx.lower_program(cst, is_entry)?;
     ctx.name_builtin_functions();
     let mut module = make_module("idris2", ctx.ctors, ctx.funcs);
@@ -607,6 +621,8 @@ struct LowerCtx {
     cur_blocks: Vec<usize>,
     /// The functions without arguments that give a lazy value, which is made once.
     cafs: Vec<String>,
+    /// Optional structured `%runElab` expression evidence verifier (ADR 0440).
+    elab_evidence: Option<Rc<elab_evidence::ElabContext>>,
 }
 
 impl LowerCtx {
@@ -656,6 +672,7 @@ impl LowerCtx {
             zero_fn: false,
             erased_params: BTreeMap::new(),
             local_zeros: BTreeMap::new(),
+            elab_evidence: None,
         }
     }
 
@@ -712,6 +729,7 @@ impl LowerCtx {
             zero_fn: self.zero_fn,
             erased_params: self.erased_params.clone(),
             local_zeros: self.local_zeros.clone(),
+            elab_evidence: self.elab_evidence.clone(),
         }
     }
 
@@ -1767,7 +1785,187 @@ impl LowerCtx {
             let e = self.lower_type_expr(body, env, scope)?;
             return Ok(self.with_steps(node, e));
         }
+        if elab_evidence::is_run_elab_expr(node) {
+            return self.lower_run_elab_expr(node, env, scope);
+        }
         Err(unsupported_expression(form(node)))
+    }
+
+    fn lower_run_elab_expr(
+        &mut self,
+        node: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        _scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let Some(check::Decision::ElabTerm(term)) = self.decision(node) else {
+            return Err(unsupported_expression(form(node)));
+        };
+        let expr = self.lower_elab_term(node, &term, env)?;
+        Ok(self.with_steps(node, TypedExpr::scalar(expr)))
+    }
+
+    fn lower_elab_term(
+        &mut self,
+        at: &CstNode,
+        term: &elab_evidence::ElabTerm,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<FrontendExpr, String> {
+        use elab_evidence::ElabTerm;
+        let line = at.span.start.line;
+        let col = at.span.start.column;
+        match term {
+            ElabTerm::Int(n) => Ok(int(*n)),
+            ElabTerm::Nat(n) => i64::try_from(*n)
+                .map(int)
+                .map_err(|_| format!("{line}:{col}: `%runElab` Nat literal out of range")),
+            ElabTerm::Bool(b) => Ok(bool_lit(*b)),
+            ElabTerm::Str(s) => Ok(str_lit(s.clone())),
+            ElabTerm::Unit => Ok(unit()),
+            ElabTerm::Local { name, .. } => match env.get(name) {
+                Some(Binding::Val { var: v, .. }) => Ok(var(v.clone())),
+                Some(Binding::LocalFn {
+                    sym, caps, arity, ..
+                }) => Ok(self.eta_closure(sym, caps.clone(), *arity)),
+                Some(Binding::Erased(_)) => Err(format!(
+                    "{line}:{col}: `%runElab` evidence references erased local `{name}`"
+                )),
+                None => Err(format!(
+                    "{line}:{col}: `%runElab` evidence references unbound local `{name}`"
+                )),
+            },
+            ElabTerm::Global(sym) => {
+                if let Some((m, name)) = split_qualified(sym) {
+                    let mp = ModulePath::from_dotted(m);
+                    if let Some(Resolved::Fn {
+                        sym: fsym, arity, ..
+                    }) = self.module_fn(&mp, name)
+                    {
+                        return Ok(if arity == 0 {
+                            app(fsym, Vec::new())
+                        } else {
+                            self.eta_closure(&fsym, Vec::new(), arity)
+                        });
+                    }
+                    if let Some((csym, tag, arity)) = self.module_ctor(&mp, name)
+                        && arity == 0
+                    {
+                        return Ok(make_con(tag, csym, Vec::new()));
+                    }
+                    return Err(format!(
+                        "{line}:{col}: `%runElab` evidence references unavailable global `{sym}`"
+                    ));
+                }
+                Err(format!(
+                    "{line}:{col}: `%runElab` evidence global `{sym}` must be qualified"
+                ))
+            }
+            ElabTerm::Ctor { sym, args } => {
+                let (m, name) = split_qualified(sym).ok_or_else(|| {
+                    format!(
+                        "{line}:{col}: `%runElab` evidence constructor `{sym}` must be qualified"
+                    )
+                })?;
+                let mp = ModulePath::from_dotted(m);
+                let (csym, tag, arity) = self.module_ctor(&mp, name).ok_or_else(|| {
+                    format!("{line}:{col}: `%runElab` evidence references unavailable constructor `{sym}`")
+                })?;
+                if args.len() != arity {
+                    return Err(format!(
+                        "{line}:{col}: `%runElab` constructor `{sym}` expects {arity} args, got {}",
+                        args.len()
+                    ));
+                }
+                let lowered = args
+                    .iter()
+                    .map(|a| self.lower_elab_term(at, a, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(make_con(tag, csym, lowered))
+            }
+            ElabTerm::App { func, args } => {
+                let mut f_expr = self.lower_elab_term(at, func, env)?;
+                let mut a_exprs = args
+                    .iter()
+                    .map(|a| self.lower_elab_term(at, a, env))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if let ElabTerm::Global(sym) = func.as_ref()
+                    && let Some((m, name)) = split_qualified(sym)
+                    && let Some(Resolved::Fn {
+                        sym: fsym, arity, ..
+                    }) = self.module_fn(&ModulePath::from_dotted(m), name)
+                    && a_exprs.len() == arity
+                {
+                    return Ok(app(fsym, a_exprs));
+                }
+                if a_exprs.is_empty() {
+                    return Ok(f_expr);
+                }
+                for a in a_exprs.drain(..) {
+                    f_expr = call_closure(f_expr, vec![a]);
+                }
+                Ok(f_expr)
+            }
+            ElabTerm::Let {
+                name,
+                erased,
+                value,
+                body,
+                ..
+            } => {
+                let val_expr = self.lower_elab_term(at, value, env)?;
+                let fresh = self.fresh.fresh(&format!("_elab_{}", clean_sym(name)));
+                let mut inner = env.clone();
+                if *erased {
+                    inner.insert(name.clone(), Binding::Erased(erased::Erased::ZERO));
+                } else {
+                    inner.insert(
+                        name.clone(),
+                        Binding::Val {
+                            var: fresh.clone(),
+                            is_float: false,
+                        },
+                    );
+                }
+                let body_expr = self.lower_elab_term(at, body, &inner)?;
+                Ok(let_in(fresh, val_expr, body_expr))
+            }
+            ElabTerm::Lam { param, body, .. } => {
+                let pv = self.fresh.fresh(&format!("_elab_p_{}", clean_sym(param)));
+                let mut free = Vec::new();
+                let mut inner = env.clone();
+                inner.insert(
+                    param.clone(),
+                    Binding::Val {
+                        var: pv.clone(),
+                        is_float: false,
+                    },
+                );
+                let lam_body = self.lower_elab_term(at, body, &inner)?;
+                for b in env.values() {
+                    if let Binding::Val { var: v, .. } = b
+                        && !free.contains(v)
+                    {
+                        free.push(v.clone());
+                    }
+                }
+                let fn_sym = self.fresh.fresh("_elab_lam");
+                let mut params = free.clone();
+                params.push(pv);
+                self.funcs
+                    .push(simple_fn(fn_sym.clone(), false, params, lam_body));
+                Ok(mimoid_lang_common::ir::closure(
+                    fn_sym,
+                    free.into_iter().map(var).collect(),
+                ))
+            }
+            ElabTerm::List(items) => {
+                let mut acc = make_con(TAG_NIL, "Nil", Vec::new());
+                for item in items.iter().rev() {
+                    let head = self.lower_elab_term(at, item, env)?;
+                    acc = make_con(TAG_CONS, "Cons", vec![head, acc]);
+                }
+                Ok(acc)
+            }
+        }
     }
 
     fn lower_let(
