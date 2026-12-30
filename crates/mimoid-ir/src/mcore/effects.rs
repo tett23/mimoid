@@ -30,6 +30,7 @@ pub(super) struct EffectProgramInfo {
     evidence_slots: Vec<EvidenceSlot>,
     op_to_slot: BTreeMap<String, usize>,
     keyed_ops: BTreeSet<String>,
+    keyed_layout: bool,
 }
 
 impl EffectProgramInfo {
@@ -254,7 +255,12 @@ pub(super) fn lower_algebraic_effects(
     }
 
     if needs_eff_runtime {
-        ensure_eff_runtime_helpers(&mut lifted, &mut program.syms, &mut program.ctors);
+        ensure_eff_runtime_helpers(
+            &mut lifted,
+            &mut program.syms,
+            &mut program.ctors,
+            info.keyed_layout,
+        );
         for f in &lifted {
             top_fns.insert(f.name.clone());
         }
@@ -271,6 +277,7 @@ pub(super) fn lower_algebraic_effects(
                     has_bounce_closures: info.has_bounce_closures(&func.name),
                     closure_arities: &info.closure_arities,
                     top_fns: &mut top_fns,
+                    keyed_layout: info.keyed_layout,
                 };
                 func.body = bounce_transform_expr(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
@@ -1171,11 +1178,22 @@ pub(super) fn analyze_program_effects(
     }
 
     let mut keyed_ops = BTreeSet::new();
+    let mut keyed_layout = false;
     for func in &program.funcs {
         walk_exprs(&func.body, &mut |expr| {
+            if matches!(
+                expr,
+                CoreExpr::Perform {
+                    effect_key: Some(_),
+                    ..
+                }
+            ) {
+                keyed_layout = true;
+            }
             if let CoreExpr::Handle { handlers, .. } = expr {
                 for handler in handlers {
                     if handler.effect_match.is_some() {
+                        keyed_layout = true;
                         keyed_ops.insert(program.syms.resolve(handler.op).to_owned());
                     }
                 }
@@ -1394,6 +1412,7 @@ pub(super) fn analyze_program_effects(
         evidence_slots,
         op_to_slot,
         keyed_ops,
+        keyed_layout,
     }
 }
 
@@ -6048,6 +6067,7 @@ pub(super) fn ensure_eff_runtime_helpers(
     lifted: &mut Vec<CoreFunc>,
     syms: &mut SymTable,
     ctors: &mut SymIdMap<CtorInfo>,
+    keyed_layout: bool,
 ) {
     insert_internal_ctor(
         syms,
@@ -6062,13 +6082,21 @@ pub(super) fn ensure_eff_runtime_helpers(
         ctors,
         "__EffYield",
         TAG_EFF_YIELD,
-        &["op_id", "key", "args", "cont"],
-        &[
-            ValType::Scalar,
-            ValType::Unknown,
-            ValType::Unknown,
-            ValType::HeapPtr,
-        ],
+        if keyed_layout {
+            &["op_id", "key", "args", "cont"]
+        } else {
+            &["op_id", "args", "cont"]
+        },
+        if keyed_layout {
+            &[
+                ValType::Scalar,
+                ValType::Unknown,
+                ValType::Unknown,
+                ValType::HeapPtr,
+            ]
+        } else {
+            &[ValType::Scalar, ValType::Unknown, ValType::HeapPtr]
+        },
     );
 
     let eff_done = syms.intern("__EffDone");
@@ -6151,19 +6179,26 @@ pub(super) fn ensure_eff_runtime_helpers(
                 CoreAlt {
                     tag: TAG_EFF_YIELD,
                     ctor_name: eff_yield,
-                    bindings: vec![eff_op, eff_key, eff_args, eff_kin],
+                    bindings: if keyed_layout {
+                        vec![eff_op, eff_key, eff_args, eff_kin]
+                    } else {
+                        vec![eff_op, eff_args, eff_kin]
+                    },
                     body: CoreExpr::MakeCon {
                         tag: TAG_EFF_YIELD,
                         ctor_name: eff_yield,
-                        fields: vec![
-                            CoreExpr::Var(eff_op),
-                            CoreExpr::Var(eff_key),
-                            CoreExpr::Var(eff_args),
-                            CoreExpr::Closure {
+                        fields: {
+                            let mut fields = vec![CoreExpr::Var(eff_op)];
+                            if keyed_layout {
+                                fields.push(CoreExpr::Var(eff_key));
+                            }
+                            fields.push(CoreExpr::Var(eff_args));
+                            fields.push(CoreExpr::Closure {
                                 func: eff_compose,
                                 captures: vec![CoreExpr::Var(eff_kin), CoreExpr::Var(eff_k)],
-                            },
-                        ],
+                            });
+                            fields
+                        },
                     },
                 },
             ],
@@ -6527,6 +6562,7 @@ pub(super) struct BounceCtx<'a> {
     has_bounce_closures: bool,
     closure_arities: &'a BTreeSet<usize>,
     top_fns: &'a mut BTreeSet<String>,
+    keyed_layout: bool,
 }
 
 pub(super) fn bounce_transform_expr(
@@ -6762,18 +6798,23 @@ pub(super) fn bounce_transform_expr(
             CoreExpr::MakeCon {
                 tag: TAG_EFF_YIELD,
                 ctor_name: ctx.syms.intern("__EffYield"),
-                fields: vec![
-                    CoreExpr::IntLit(op_id),
-                    effect_key
-                        .as_ref()
-                        .map(|key| key_expr(ctx.syms, &[], key))
-                        .unwrap_or(CoreExpr::IntLit(0)),
-                    args_pack,
-                    CoreExpr::Closure {
+                fields: {
+                    let mut fields = vec![CoreExpr::IntLit(op_id)];
+                    if ctx.keyed_layout {
+                        fields.push(
+                            effect_key
+                                .as_ref()
+                                .map(|key| key_expr(ctx.syms, &[], key))
+                                .unwrap_or(CoreExpr::IntLit(0)),
+                        );
+                    }
+                    fields.push(args_pack);
+                    fields.push(CoreExpr::Closure {
                         func: ctx.syms.intern("__eff_id"),
                         captures: Vec::new(),
-                    },
-                ],
+                    });
+                    fields
+                },
             }
         }
         CoreExpr::App {
@@ -7040,19 +7081,26 @@ pub(super) fn bounce_transform_expr(
                     CoreAlt {
                         tag: TAG_EFF_YIELD,
                         ctor_name: ctx.syms.intern("__EffYield"),
-                        bindings: vec![opv, keyv, argv, kinv],
+                        bindings: if ctx.keyed_layout {
+                            vec![opv, keyv, argv, kinv]
+                        } else {
+                            vec![opv, argv, kinv]
+                        },
                         body: CoreExpr::MakeCon {
                             tag: TAG_EFF_YIELD,
                             ctor_name: ctx.syms.intern("__EffYield"),
-                            fields: vec![
-                                CoreExpr::Var(opv),
-                                CoreExpr::Var(keyv),
-                                CoreExpr::Var(argv),
-                                CoreExpr::Closure {
+                            fields: {
+                                let mut fields = vec![CoreExpr::Var(opv)];
+                                if ctx.keyed_layout {
+                                    fields.push(CoreExpr::Var(keyv));
+                                }
+                                fields.push(CoreExpr::Var(argv));
+                                fields.push(CoreExpr::Closure {
                                     func: cont_sym,
                                     captures: cont_caps,
-                                },
-                            ],
+                                });
+                                fields
+                            },
                         },
                     },
                 ],
@@ -7322,6 +7370,7 @@ pub(super) fn lower_handle_on_bounce(
             has_bounce_closures,
             closure_arities: &info.closure_arities,
             top_fns,
+            keyed_layout: info.keyed_layout,
         };
         bounce_transform_expr(body, &mut bctx, fresh, lifted)
     };
@@ -7355,6 +7404,7 @@ pub(super) fn lower_handle_on_bounce(
             has_bounce_closures,
             closure_arities: &info.closure_arities,
             top_fns,
+            keyed_layout: info.keyed_layout,
         };
         bounce_transform_expr(done_raw, &mut bctx, fresh, lifted)
     } else {
@@ -7405,15 +7455,18 @@ pub(super) fn lower_handle_on_bounce(
         CoreExpr::MakeCon {
             tag: TAG_EFF_YIELD,
             ctor_name: eff_yield,
-            fields: vec![
-                CoreExpr::Var(op_var),
-                CoreExpr::Var(key_var),
-                CoreExpr::Var(args_var),
-                CoreExpr::Closure {
+            fields: {
+                let mut fields = vec![CoreExpr::Var(op_var)];
+                if info.keyed_layout {
+                    fields.push(CoreExpr::Var(key_var));
+                }
+                fields.push(CoreExpr::Var(args_var));
+                fields.push(CoreExpr::Closure {
                     func: rehandle_fn_sym,
                     captures: rcaps,
-                },
-            ],
+                });
+                fields
+            },
         }
     } else {
         CoreExpr::IntLit(0)
@@ -7440,6 +7493,7 @@ pub(super) fn lower_handle_on_bounce(
                 has_bounce_closures,
                 closure_arities: &info.closure_arities,
                 top_fns,
+                keyed_layout: info.keyed_layout,
             };
             h_body = bounce_transform_expr(h_body, &mut bctx, fresh, lifted);
         }
@@ -7477,19 +7531,23 @@ pub(super) fn lower_handle_on_bounce(
             },
         };
 
-        let key_condition = if let Some(matcher) = &h.effect_match {
-            match_runtime_key(syms, key_var, matcher)
-        } else {
-            CoreExpr::Prim {
-                op: PrimOp::Eq,
-                args: vec![CoreExpr::Var(key_var), CoreExpr::IntLit(0)],
-            }
-        };
         let unmatched = yield_branch;
-        let matched_key = CoreExpr::If {
-            cond: Box::new(key_condition),
-            then_br: Box::new(unpacked_arm),
-            else_br: Box::new(unmatched.clone()),
+        let matched_key = if info.keyed_layout {
+            let key_condition = if let Some(matcher) = &h.effect_match {
+                match_runtime_key(syms, key_var, matcher)
+            } else {
+                CoreExpr::Prim {
+                    op: PrimOp::Eq,
+                    args: vec![CoreExpr::Var(key_var), CoreExpr::IntLit(0)],
+                }
+            };
+            CoreExpr::If {
+                cond: Box::new(key_condition),
+                then_br: Box::new(unpacked_arm.clone()),
+                else_br: Box::new(unmatched.clone()),
+            }
+        } else {
+            unpacked_arm
         };
         yield_branch = CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
@@ -7513,7 +7571,11 @@ pub(super) fn lower_handle_on_bounce(
             CoreAlt {
                 tag: TAG_EFF_YIELD,
                 ctor_name: eff_yield,
-                bindings: vec![op_var, key_var, args_var, k_var],
+                bindings: if info.keyed_layout {
+                    vec![op_var, key_var, args_var, k_var]
+                } else {
+                    vec![op_var, args_var, k_var]
+                },
                 body: yield_branch,
             },
         ],

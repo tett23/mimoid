@@ -1,3 +1,6 @@
+#[path = "support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
     EffectKeyArgExpr, EffectKeyExpr, EffectKeyMatchExpr, FrontendCoreModule, FrontendExpr,
@@ -75,12 +78,10 @@ fn run_target(module: &FrontendCoreModule, optimize: bool, target: TargetTriple)
         std::fs::set_permissions(&path, permissions).unwrap();
     }
     let run = if wasm {
-        Command::new("node").arg("-e").arg("const e=new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))).exports;console.log(String(e.main()));")
-            .arg(&path).output().expect("run wasm keyed handler")
+        busy_exe::output(Command::new("node").arg("-e").arg("const e=new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))).exports;console.log(String(e.main()));")
+            .arg(&path))
     } else {
-        Command::new(&path)
-            .output()
-            .expect("run native keyed handler")
+        busy_exe::output(&mut Command::new(&path))
     };
     let _ = std::fs::remove_file(&path);
     assert!(
