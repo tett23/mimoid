@@ -2,6 +2,8 @@ mod adapters;
 mod cabal;
 mod closure;
 mod discovery;
+#[allow(dead_code)]
+mod dream_cram;
 mod evidence;
 mod graph;
 mod guest;
