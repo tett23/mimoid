@@ -3809,6 +3809,20 @@ impl<'a> Checker<'a> {
                 return ret;
             }
         }
+        if let Some(le) = bare_atom(e, "ListExpr")
+            && le
+                .child_rules("AExpr")
+                .iter()
+                .any(|ae| !ae.child_rule("Expr").is_some_and(is_literal_or_list))
+        {
+            let elem = self.s.fresh();
+            pending.push(Pending {
+                kind: PendingKind::List(le),
+                ret: elem.clone(),
+                env: env.clone(),
+            });
+            return list_ty(elem);
+        }
         self.expr(e, env, None)
     }
 
@@ -3901,6 +3915,19 @@ impl<'a> Checker<'a> {
                     let want = self.s.apply(&p.ret);
                     if let Some(v) = self.function_value(ic, &raw, &want, &p.env, 1) {
                         self.plans.insert(key(ic), Plan::Value(v));
+                    }
+                }
+                PendingKind::List(le) => {
+                    let applied = self.s.apply(&p.ret);
+                    let elem_exp = (!matches!(applied, Ty::Var(_))).then_some(&applied);
+                    let mut elem = applied.clone();
+                    for ae in le.child_rules("AExpr") {
+                        if let Some(e) = ae.child_rule("Expr") {
+                            let t = self.expr(e, &p.env, elem_exp);
+                            if !self.unify_at(e.span.start, &elem, &t) {
+                                elem = Ty::Undetermined;
+                            }
+                        }
                     }
                 }
                 PendingKind::CallImplicit {
@@ -4269,10 +4296,14 @@ impl<'a> Checker<'a> {
             };
         }
         if let Some(le) = atom.child_rule("ListExpr") {
-            let mut elem = self.s.fresh();
+            let exp_elem = exp.and_then(|t| match self.s.apply(t) {
+                Ty::App(h, e) if *h == Ty::con("list") => Some((*e).clone()),
+                _ => None,
+            });
+            let mut elem = exp_elem.clone().unwrap_or_else(|| self.s.fresh());
             for ae in le.child_rules("AExpr") {
                 if let Some(e) = ae.child_rule("Expr") {
-                    let t = self.expr(e, env, None);
+                    let t = self.expr(e, env, exp_elem.as_ref());
                     if !self.unify_at(e.span.start, &elem, &t) {
                         elem = Ty::Undetermined;
                     }
@@ -4523,6 +4554,7 @@ enum PendingKind<'n> {
         ic: &'n CstNode,
         raw: String,
     },
+    List(&'n CstNode),
     CallImplicit {
         node: &'n CstNode,
         arg_idx: usize,
@@ -4597,7 +4629,7 @@ fn rest_position(ws: &CstNode, body: RestBody<'_>) -> Pos {
     }
 }
 
-fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
+fn bare_atom<'n>(e: &'n CstNode, rule: &str) -> Option<&'n CstNode> {
     let oe = e.child_rule("BasicExpr")?.child_rule("OpExpr")?;
     if !oe.child_rules("OperatorVar").is_empty() {
         return None;
@@ -4616,7 +4648,22 @@ fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
     }) {
         return None;
     }
-    ae.child_rule("Atom")?.child_rule("IdCon")
+    ae.child_rule("Atom")?.child_rule(rule)
+}
+
+fn is_literal_or_list(e: &CstNode) -> bool {
+    if bare_atom(e, "Literal").is_some() {
+        return true;
+    }
+    bare_atom(e, "ListExpr").is_some_and(|le| {
+        le.child_rules("AExpr")
+            .iter()
+            .all(|ae| ae.child_rule("Expr").is_some_and(is_literal_or_list))
+    })
+}
+
+fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
+    bare_atom(e, "IdCon")
 }
 
 /// How a call fills one parameter.

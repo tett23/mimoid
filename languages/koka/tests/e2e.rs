@@ -1629,3 +1629,45 @@ fun main()
         "[2,3]\n[3,12]\n12\n12\n4\n5\n[4,10,18]\n[1,2]\n[3,8]\na-b\n3\n[27,9]\n",
     );
 }
+
+#[test]
+fn list_argument_disambiguates_overloaded_calls_from_parameter_type() {
+    assert_program_prints(
+        &[(
+            "list_arg_overload.kk",
+            r#"type attr
+  Attr(name : string, value : string)
+
+fun id(value : string) : attr
+  Attr("id", value)
+
+fun render(label : string, attrs : list<attr> = []) : string
+  val body = attrs.map(fn(Attr(k, v)) k ++ "=" ++ v).join(",")
+  label ++ ":" ++ body
+
+fun main()
+  println(render("loading", attrs=[id("state")]))
+  println(render("ready", [id("ok")]))
+"#,
+        )],
+        "loading:id=state\nready:id=ok\n",
+    );
+}
+
+#[test]
+fn unsafe_ptr_eq_compares_ref_identity() {
+    assert_program_prints(
+        &[(
+            "ptr_eq.kk",
+            r#"import std/core/unsafe
+
+fun main()
+  val a = ref(1)
+  val b = ref(1)
+  println(unsafe-ptr-eq(a, a))
+  println(unsafe-ptr-eq(a, b))
+"#,
+        )],
+        "True\nFalse\n",
+    );
+}
