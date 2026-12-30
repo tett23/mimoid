@@ -448,8 +448,7 @@ main = printLn answer
     );
 }
 
-/// Requires an isolated pinned official Idris 2 (`0.8.0-95c980fc5`) elaboration stage to emit
-/// structured evidence for the 8 pinned Reflection inputs (`Language/Reflection/Derive.idr:553:11`).
-#[test]
-#[ignore = "requires live pinned Idris 2 elaborator stage for Reflection Derive.idr:553:11"]
-fn root_adr0440_a3_replays_the_pinned_reflection_inputs() {}
+// `root_adr0440_a3_replays_the_pinned_reflection_inputs` requires an isolated pinned official
+// Idris 2 (`0.8.0-95c980fc5`) elaboration stage to emit structured evidence for the 8 pinned
+// Reflection inputs (`Language/Reflection/Derive.idr:553:11`); it belongs in the isolated
+// upstream runner, not as an ignored unit test.
