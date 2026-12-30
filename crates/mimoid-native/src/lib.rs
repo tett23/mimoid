@@ -2630,7 +2630,9 @@ mod tests {
             } else {
                 name.to_owned()
             };
-            obj.symbols.iter().any(|s| s.is_global && s.name == expected)
+            obj.symbols
+                .iter()
+                .any(|s| s.is_global && s.name == expected)
         }
 
         fn temp_dir(tag: &str) -> PathBuf {
@@ -2991,10 +2993,7 @@ int main(void) {{
             }
         }
 
-        #[cfg(any(
-            all(target_os = "macos", target_arch = "aarch64"),
-            target_os = "linux"
-        ))]
+        #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
         #[test]
         fn root_adr0459_a3_rejects_mixed_thread_state_layouts() {
             let dir = temp_dir("a3");
@@ -3063,7 +3062,11 @@ int main(void) {{
 
             // Link-time rejections for mismatched codegen and C runtime word counts.
             for (flags, lib_path, expected_sym) in [
-                (&["-DH_SAFEPOINTS=0"][..], &lib_15_path, SWAP_THREAD_STATE_SYM),
+                (
+                    &["-DH_SAFEPOINTS=0"][..],
+                    &lib_15_path,
+                    SWAP_THREAD_STATE_SYM,
+                ),
                 (
                     &["-DH_SAFEPOINTS=1"][..],
                     &lib_11_path,
