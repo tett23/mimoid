@@ -2962,7 +2962,7 @@ impl<'a> Checker<'a> {
             return self.stmts(&[ve, e], env, exp);
         }
         if let Some(lam) = node.child_rule("Lambda") {
-            return self.lambda(lam, env);
+            return self.lambda(lam, env, exp);
         }
         if let Some(re) = node.child_rule("ReturnExpr") {
             return self.return_expr(re, env);
@@ -3356,19 +3356,31 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn lambda(&mut self, lam: &CstNode, env: &Env) -> Ty {
+    fn lambda(&mut self, lam: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
         let params = lam
             .child_rule("FunDef")
             .and_then(|d| d.child_rule("Parameters"))
             .map(read_params)
             .unwrap_or_default();
+        let (exp_params, exp_ret) = match exp.and_then(|e| {
+            let applied = self.s.apply(e);
+            self.expand_type_at(&applied, 0, self.bodies, &self.scope.module)
+                .ok()
+        }) {
+            Some(ref t) => match split_fun(t) {
+                Some((eps, eret)) if eps.len() == params.len() => (Some(eps), Some(eret)),
+                _ => (None, None),
+            },
+            None => (None, None),
+        };
         let mut env2 = env.clone();
         let mut ps = Vec::with_capacity(params.len());
-        for p in &params {
+        for (i, p) in params.iter().enumerate() {
             let t = p
                 .annot
                 .as_ref()
                 .map(|t| self.expand_ty_checked(t))
+                .or_else(|| exp_params.as_ref().map(|eps| eps[i].1.clone()))
                 .unwrap_or_else(|| self.s.fresh());
             ps.push(t);
         }
@@ -3381,9 +3393,9 @@ impl<'a> Checker<'a> {
             .and_then(|be| be.child_rule("BlockExpr"))
         {
             Some(ble) => {
-                let ret = self.s.fresh();
+                let ret = exp_ret.clone().unwrap_or_else(|| self.s.fresh());
                 self.function_body(result_position(ble), ret, |ck| {
-                    ck.block_expr(ble, &env2, None)
+                    ck.block_expr(ble, &env2, exp_ret.as_ref())
                 })
             }
             None => unit_ty(),
@@ -3474,7 +3486,7 @@ impl<'a> Checker<'a> {
             return self.join(end, then_t, else_t);
         }
         if let Some(lam) = be.child_rule("Lambda") {
-            return self.lambda(lam, env);
+            return self.lambda(lam, env, exp);
         }
         if let Some(h) = be.child_rule("HandlerExpr") {
             return self.handler_value(h, env);

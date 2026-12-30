@@ -1806,3 +1806,32 @@ fun main()
         "custom:boom\n",
     );
 }
+
+#[test]
+fn returned_lambda_inherits_expanded_return_alias_params() {
+    assert_program_prints(
+        &[(
+            "ret_alias_lam.kk",
+            r#"pub type box<a>
+  con Box(value : a)
+
+pub alias transform<a,b> = box<a> -> box<b>
+pub alias str-transform<b> = transform<string, b>
+
+pub fun map(b : box<a>, f : a -> b) : box<b>
+  match b
+    Box(x) -> Box(f(x))
+
+fun shout() : str-transform<string>
+  fn(src)
+    src.map(fn(s) s ++ "!")
+
+fun main()
+  val f = shout()
+  match f(Box("hi"))
+    Box(s) -> println(s)
+"#,
+        )],
+        "hi!\n",
+    );
+}
