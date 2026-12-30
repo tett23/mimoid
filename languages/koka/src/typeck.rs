@@ -691,7 +691,7 @@ fn is_type_var(name: &str) -> bool {
 /// Read a type: `PType`, `TArrow`, `TResult`, `TAtom` or `ParameterType`.
 fn read_type(n: &CstNode) -> Ty {
     match n.kind.as_str() {
-        "PType" | "ParameterType" | "AnnTypeK" | "TypeAnnotPar" | "TypeAnnot" => {
+        "PTypeScheme" | "PType" | "ParameterType" | "AnnTypeK" | "TypeAnnotPar" | "TypeAnnot" => {
             if n.has_token("?") && n.kind != "AnnTypeK" {
                 return Ty::Undetermined;
             }
@@ -3955,6 +3955,20 @@ impl<'a> Checker<'a> {
                 return ret;
             }
         }
+        if let Some(ic) = bare_zero_arg_call(e) {
+            let raw = ic.collect_text().trim().to_owned();
+            if let Found::Funcs(cands) = self.resolve(&raw, env)
+                && cands.len() > 1
+            {
+                let ret = self.s.fresh();
+                pending.push(Pending {
+                    kind: PendingKind::ZeroArgCall { ic, raw },
+                    ret: ret.clone(),
+                    env: env.clone(),
+                });
+                return ret;
+            }
+        }
         if let Some(le) = bare_atom(e, "ListExpr")
             && le
                 .child_rules("AExpr")
@@ -4063,6 +4077,14 @@ impl<'a> Checker<'a> {
                         self.plans.insert(key(ic), Plan::Value(v));
                     }
                 }
+                PendingKind::ZeroArgCall { ic, raw } => {
+                    let want = self.s.apply(&p.ret);
+                    let exp = (!matches!(want, Ty::Var(_))).then_some(&want);
+                    let mut nested = Vec::new();
+                    let t = self.call(ic, &raw, Vec::new(), exp, &p.env, &mut nested);
+                    self.finish(nested);
+                    self.unify_at(ic.span.start, &p.ret, &t);
+                }
                 PendingKind::List(le) => {
                     let applied = self.s.apply(&p.ret);
                     let elem_exp = (!matches!(applied, Ty::Var(_))).then_some(&applied);
@@ -4159,14 +4181,16 @@ impl<'a> Checker<'a> {
                 ));
             }
             self.suppress_deref = prev_suppress;
-            let t = self.call(
-                ic,
-                &raw,
-                args,
-                if n_rest == 0 { exp } else { None },
-                env,
-                &mut pending,
-            );
+            let dot_hint = if n_rest > 0
+                && steps[skip].node.kind == "DotSuffix"
+                && matches!(self.resolve(&raw, env), Found::Funcs(ref cands) if cands.len() > 1)
+            {
+                self.next_dot_receiver_hint(steps[skip].node, env)
+            } else {
+                None
+            };
+            let call_exp = if n_rest == 0 { exp } else { dot_hint.as_ref() };
+            let t = self.call(ic, &raw, args, call_exp, env, &mut pending);
             self.finish(pending);
             t
         } else {
@@ -4348,6 +4372,49 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
+    /// Infer a receiver type hint from the following `.method(...)` suffix so overloaded
+    /// receiver calls (e.g. `empty().compile`) can disambiguate before the dot step runs.
+    fn next_dot_receiver_hint(&mut self, ds: &CstNode, env: &Env) -> Option<Ty> {
+        let method = ds.child_rule("IdCon")?.collect_text();
+        let method = method.trim();
+        let Found::Funcs(cands) = self.resolve(method, env) else {
+            return None;
+        };
+        if cands.is_empty() {
+            return None;
+        }
+        let mut first_ty: Option<Ty> = None;
+        let mut first_head: Option<String> = None;
+        for c in &cands {
+            let scheme = c.ty.as_ref()?;
+            let t = match scheme {
+                Ty::App(m, local) if **m == Ty::con(LOCAL_SCHEME) => {
+                    instantiate(local, &mut self.s)
+                }
+                _ if c.in_env => scheme.clone(),
+                _ => instantiate(scheme, &mut self.s),
+            };
+            let (params, _) = split_fun(&t)?;
+            let (_, recv_ty) = params.first()?;
+            if cands.len() == 1 {
+                return Some(recv_ty.clone());
+            }
+            let head = match recv_ty.spine().0 {
+                Ty::Con(name) => name.clone(),
+                _ => return None,
+            };
+            match &first_head {
+                None => {
+                    first_head = Some(head);
+                    first_ty = Some(recv_ty.clone());
+                }
+                Some(prev) if prev == &head => {}
+                Some(_) => return None,
+            }
+        }
+        first_ty
+    }
+
     /// `x.f(...)` as `f(x, ...)`, and the methods the lowering matches by name.
     fn dot<'n>(
         &mut self,
@@ -4428,11 +4495,20 @@ impl<'a> Checker<'a> {
             let aes = te.child_rules("AExpr");
             let mut items = Vec::with_capacity(aes.len());
             for ae in &aes {
+                let annot = ae.child_rule("PTypeScheme").map(|scheme| {
+                    let written = self.expand_ty_checked(&read_type(scheme));
+                    instantiate(&written, &mut self.s)
+                });
+                let inner_exp = annot
+                    .as_ref()
+                    .or_else(|| (aes.len() == 1).then_some(exp).flatten());
                 let t = match ae.child_rule("Expr") {
-                    Some(e) => self.expr(e, env, if aes.len() == 1 { exp } else { None }),
+                    Some(e) => self.expr(e, env, inner_exp),
                     None => Ty::Undetermined,
                 };
-                self.annotation(ae, &t);
+                if let Some(written) = annot {
+                    self.unify_at(ae.span.start, &written, &t);
+                }
                 items.push(t);
             }
             return match items.len() {
@@ -4700,6 +4776,10 @@ enum PendingKind<'n> {
         ic: &'n CstNode,
         raw: String,
     },
+    ZeroArgCall {
+        ic: &'n CstNode,
+        raw: String,
+    },
     List(&'n CstNode),
     CallImplicit {
         node: &'n CstNode,
@@ -4773,6 +4853,30 @@ fn rest_position(ws: &CstNode, body: RestBody<'_>) -> Pos {
         RestBody::Stmts(stmts) => stmts.last().map_or(ws.span.end, |s| s.span.start),
         RestBody::Block(ble) => result_position(ble),
     }
+}
+
+fn bare_zero_arg_call(e: &CstNode) -> Option<&CstNode> {
+    let oe = e.child_rule("BasicExpr")?.child_rule("OpExpr")?;
+    if !oe.child_rules("OperatorVar").is_empty() {
+        return None;
+    }
+    let pre = oe.child_rule("PrefixExpr")?;
+    if !pre.child_rules("PrefixOp").is_empty() {
+        return None;
+    }
+    let ae = pre.child_rule("AppExpr")?;
+    let suffixes: Vec<&CstNode> = ae
+        .children
+        .iter()
+        .filter(|c| !c.is_token && c.kind != "Atom")
+        .collect();
+    let [ap] = suffixes.as_slice() else {
+        return None;
+    };
+    if ap.kind != "Applier" || !ap.child_rules("Argument").is_empty() {
+        return None;
+    }
+    ae.child_rule("Atom")?.child_rule("IdCon")
 }
 
 fn bare_atom<'n>(e: &'n CstNode, rule: &str) -> Option<&'n CstNode> {

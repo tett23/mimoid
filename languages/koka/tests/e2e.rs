@@ -1835,3 +1835,30 @@ fun main()
         "hi!\n",
     );
 }
+
+#[test]
+fn overloaded_zero_arg_call_disambiguated_by_dot_receiver() {
+    assert_program_prints(
+        &[(
+            "dot_recv_overload.kk",
+            r#"pub type bag<a>
+  con Bag(items : list<a>)
+
+pub fun empty() : bag<a>
+  Bag([])
+
+pub fun count-bag(b : bag<a>) : int
+  match b
+    Bag(xs) -> xs.length
+
+fun main()
+  // `empty()` collides with `std/core/vector/empty` and `std/core/types/cctx/empty`.
+  println(empty().count-bag())
+  println(count-bag(empty()))
+  val b = (empty() : bag<int>)
+  println(b.count-bag())
+"#,
+        )],
+        "0\n0\n0\n",
+    );
+}
