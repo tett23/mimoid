@@ -9778,7 +9778,7 @@ impl LowerCtx {
         extractor: Option<FrontendExpr>,
     ) -> Result<PatArm<'static>, String> {
         let pat = match cl.child_rule("Pattern") {
-            _ if extractor.is_some() => Pat::Wild,
+            _ if extractor.is_some() => Pat::Wild, // default: the Boolean extractor runs in the arm guard
             Some(pn) => match all_exceptions_pattern(pn).filter(|_| catch) {
                 Some(pat) => pat,
                 None => self.lower_pattern(pn)?,
@@ -9821,7 +9821,7 @@ impl LowerCtx {
                         sub.lower_postfix_expr(gn, &env2, p_scope).map(|t| t.expr)
                     });
                     let res = res.map(|guard| match extractor {
-                        Some(test) => if_else(test, guard, bool_lit(false)),
+                        Some(test) => if_else(test, guard, bool_lit(false)), // default: fail the arm when the extractor returns false
                         None => guard,
                     });
                     sub.finish_arm(fr, res, bool_lit(false)) // default: after an error
