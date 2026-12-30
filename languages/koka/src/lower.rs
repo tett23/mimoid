@@ -3461,7 +3461,7 @@ impl LowerCtx {
                         for slot in slots {
                             arg_pats.push(match slot.and_then(|i| nps[i].child_rule("Pattern")) {
                                 Some(p) => self.lower_pattern_with(p, big_guards)?,
-                                None => Pat::Wild,
+                                None => Pat::Wild, // checked: a field that the pattern does not name
                             });
                         }
                     } else {
