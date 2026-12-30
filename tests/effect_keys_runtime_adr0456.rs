@@ -4,7 +4,7 @@ use mimoid::frontend_ir::{
     FrontendFunc, FrontendHandler, HandlerKind, LiteralIdentity, LiteralKind,
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
+use mimoid::{CompileErrorKind, CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -202,18 +202,19 @@ fn adr0456_i2_polymorphic_witness_selects_each_type() {
     let route = compile_frontend_core(
         &module,
         &CompileOptions {
+            optimize: false,
             emit_ir_dumps: true,
             ..CompileOptions::default()
         },
     )
     .expect("compile keyed route");
     assert!(
-        route.mcore_ir.contains("__EffYield"),
-        "keyed operation must use bounce payload"
+        route.mcore_ir.contains("__EvidenceVec"),
+        "keyed tail-resumptive operation must keep its evidence slot"
     );
     assert!(
-        !route.mcore_ir.contains("__EvidenceVec"),
-        "keyed operation must not use legacy single-closure slot"
+        route.mcore_ir.contains("__ev_dispatch_keyed"),
+        "keyed evidence slot must dispatch by key"
     );
     for optimize in [false, true] {
         for target in test_targets() {
@@ -501,4 +502,74 @@ fn adr0456_i2_polymorphic_handler_captures_its_witness() {
             );
         }
     }
+}
+
+#[test]
+fn adr0456_a2_keyed_evidence_dispatch_falls_through_to_outer_slot() {
+    let mut module = module();
+    let call = |name: &str| FrontendExpr::App {
+        func: "askOnce".into(),
+        args: vec![witness(name)],
+        is_tail: false,
+    };
+    let add = |left, right| FrontendExpr::Prim {
+        op: PrimOp::Add,
+        args: vec![left, right],
+    };
+    let inner = FrontendExpr::Handle {
+        body: Box::new(add(call("Int"), call("String"))),
+        handlers: vec![clause("Int", 100)],
+        ret: None,
+    };
+    module.funcs[0].body = FrontendExpr::Handle {
+        body: Box::new(add(inner, call("Int"))),
+        handlers: vec![clause("Int", 10), clause("String", 20)],
+        ret: None,
+    };
+    module.funcs.push(ask_once());
+    let route = compile_frontend_core(
+        &module,
+        &CompileOptions {
+            optimize: false,
+            emit_ir_dumps: true,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile keyed evidence dispatcher");
+    assert!(
+        route.mcore_ir.contains("__EvidenceVec"),
+        "keyed TR path must retain the operation slot"
+    );
+    assert!(
+        route.mcore_ir.contains("__ev_dispatch_keyed"),
+        "slot must compare candidates"
+    );
+    for optimize in [false, true] {
+        for target in test_targets() {
+            assert_eq!(
+                run_target(&module, optimize, target),
+                "130",
+                "optimize={optimize}, {target:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adr0456_i1_raw_exact_mismatch_reports_unhandled_operation() {
+    let mut module = module();
+    module.funcs[0].body = FrontendExpr::Handle {
+        body: Box::new(FrontendExpr::Perform {
+            eff: Some("Tagged".into()),
+            op: "Tagged.ask".into(),
+            effect_key: Some(key("Int")),
+            args: vec![],
+        }),
+        handlers: vec![clause("String", 20)],
+        ret: None,
+    };
+    let err = compile_frontend_core(&module, &CompileOptions::default())
+        .expect_err("wrong key must remain unhandled");
+    assert_eq!(err.kind, CompileErrorKind::UnhandledEffect);
+    assert!(err.message.contains("Tagged.ask"), "{}", err.message);
 }

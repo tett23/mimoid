@@ -513,6 +513,36 @@ pub(super) fn match_runtime_key(
     }
 }
 
+pub(super) fn match_captured_effect_key(
+    syms: &mut SymTable,
+    actual: SymId,
+    expected: SymId,
+    wide: bool,
+) -> CoreExpr {
+    if !wide {
+        return CoreExpr::App {
+            func: syms.intern(EQ_WITNESS_FN),
+            args: vec![CoreExpr::Var(actual), CoreExpr::Var(expected)],
+            is_tail: false,
+        };
+    }
+    let actual_effect = syms.intern_owned("__ev_effect_actual".to_owned());
+    let ignored_args = syms.intern_owned("__ev_effect_args".to_owned());
+    CoreExpr::Case {
+        scrutinee: Box::new(CoreExpr::Var(actual)),
+        alts: vec![CoreAlt {
+            tag: TAG_KEY,
+            ctor_name: syms.intern("__EffectKey"),
+            bindings: vec![actual_effect, ignored_args],
+            body: CoreExpr::Prim {
+                op: PrimOp::StrEq,
+                args: vec![CoreExpr::Var(actual_effect), CoreExpr::Var(expected)],
+            },
+        }],
+        default: Some(Box::new(CoreExpr::BoolLit(false))),
+    }
+}
+
 fn static_arg(arg: &EffectKeyArgExpr<CoreExpr>) -> bool {
     match arg {
         EffectKeyArgExpr::Type { args, .. } => args.iter().all(static_arg),
