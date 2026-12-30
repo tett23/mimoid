@@ -229,6 +229,9 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             );
         }
     }
+    for sf in shared_fields(root) {
+        func(accessor_name(&sf.type_name, &sf.name), 1, sf.public);
+    }
     drop(func);
     for c in ctor_decls(root).iter().filter(|c| !c.single) {
         let tname = tester_name(&c.name);
@@ -942,6 +945,12 @@ impl LowerCtx {
                 .collect(),
         ];
         let Some(cands) = stages.into_iter().find(|c| !c.is_empty()) else {
+            if let Some((mod_qual, local_name)) = split_qualified(qual) {
+                let local_full = format!("{local_name}/{base}");
+                if let Some(r) = self.resolve_qualified(node, mod_qual, &local_full)? {
+                    return Ok(Some(r));
+                }
+            }
             return Ok(is_stdlib_module(&qpath).then(|| builtin(base)).flatten());
         };
         if cands.iter().any(|(_, skipped)| *skipped) {
@@ -1206,24 +1215,24 @@ impl LowerCtx {
                 }
                 Ok(())
             }
-            DefKind::Accessor { ctor, field } => {
-                let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
-                    return Ok(());
-                };
+            DefKind::Accessor { arms } => {
                 let x = self.fresh.fresh("_rec");
-                let binds: Vec<String> = (0..arity)
-                    .map(|i| self.fresh.fresh(&format!("_f{i}")))
-                    .collect();
-                let body = case_expr(
-                    var(&x),
-                    vec![FrontendAlt {
+                let mut alts = Vec::new();
+                for (ctor, field) in arms {
+                    let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
+                        return Ok(());
+                    };
+                    let binds: Vec<String> = (0..arity)
+                        .map(|i| self.fresh.fresh(&format!("_f{i}")))
+                        .collect();
+                    alts.push(FrontendAlt {
                         tag,
                         ctor_name: csym,
                         bindings: binds.clone(),
                         body: var(&binds[*field]),
-                    }],
-                    None,
-                );
+                    });
+                }
+                let body = case_expr(var(&x), alts, None);
                 self.funcs.push(simple_fn(sym, true, vec![x], body));
                 Ok(())
             }
@@ -4175,6 +4184,7 @@ pub(crate) fn op_prec(op: &str) -> (u8, bool) {
 }
 
 /// A constructor of a `type` or `struct` declaration.
+#[derive(Clone)]
 pub(crate) struct CtorDecl<'a> {
     pub(crate) name: String,
     /// The `ConBinder` of each field.
@@ -4379,8 +4389,8 @@ pub(crate) enum DefKind<'a> {
     Val(&'a CstNode),
     /// An `ExternDecl`.
     Extern(&'a CstNode),
-    /// The accessor of field `field` of constructor `ctor`.
-    Accessor { ctor: String, field: usize },
+    /// The accessor of a field across one or more constructors of a type.
+    Accessor { arms: Vec<(String, usize)> },
     /// Auto-generated predicate `is-<ctor>` of constructor `ctor` (ADR 0078).
     Tester { ctor: String },
     /// The function `<type>/@copy` of the only constructor `ctor` of a type, which `s(k = 3)`
@@ -4395,6 +4405,79 @@ pub(crate) struct TopDef<'a> {
     pub(crate) key: String,
     pub(crate) sym: String,
     pub(crate) kind: DefKind<'a>,
+}
+
+/// A field shared with the same name and type across every constructor of a multi-constructor type.
+pub(crate) struct SharedField<'a> {
+    pub(crate) type_name: String,
+    pub(crate) name: String,
+    pub(crate) owner_ctor: CtorDecl<'a>,
+    pub(crate) field_node: &'a CstNode,
+    pub(crate) arms: Vec<(String, usize)>,
+    pub(crate) public: bool,
+}
+
+pub(crate) fn shared_fields<'a>(root: &'a CstNode) -> Vec<SharedField<'a>> {
+    let mut by_type: BTreeMap<String, Vec<CtorDecl<'a>>> = BTreeMap::new();
+    let mut order = Vec::new();
+    for c in ctor_decls(root).into_iter().filter(|c| !c.single) {
+        if !by_type.contains_key(&c.type_name) {
+            order.push(c.type_name.clone());
+        }
+        by_type.entry(c.type_name.clone()).or_default().push(c);
+    }
+    let mut out = Vec::new();
+    for type_name in order {
+        let ctors = &by_type[&type_name];
+        if ctors.len() < 2 {
+            continue;
+        }
+        let first = &ctors[0];
+        for (i0, f0) in first.fields.iter().enumerate() {
+            let Some(fname) = field_name(f0) else {
+                continue;
+            };
+            let f0_ty = f0
+                .child_rule("ParamType")
+                .map(CstNode::collect_text)
+                .unwrap_or_default();
+            let mut arms = vec![(first.name.clone(), i0)];
+            let mut public = first.type_pub || is_pub(f0);
+            let mut ok = true;
+            for c in &ctors[1..] {
+                let Some((idx, fc)) = c
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| field_name(f).as_deref() == Some(fname.as_str()))
+                else {
+                    ok = false;
+                    break;
+                };
+                let fc_ty = fc
+                    .child_rule("ParamType")
+                    .map(CstNode::collect_text)
+                    .unwrap_or_default();
+                if fc_ty.trim() != f0_ty.trim() {
+                    ok = false;
+                    break;
+                }
+                public |= is_pub(fc);
+                arms.push((c.name.clone(), idx));
+            }
+            if ok {
+                out.push(SharedField {
+                    type_name: type_name.clone(),
+                    name: fname,
+                    owner_ctor: first.clone(),
+                    field_node: f0,
+                    arms,
+                    public,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The top-level definitions of a file: functions, `val`s and `extern`s in declaration order,
@@ -4435,8 +4518,7 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
                 push(
                     accessor_name(&c.type_name, &name),
                     DefKind::Accessor {
-                        ctor: c.name.clone(),
-                        field: i,
+                        arms: vec![(c.name.clone(), i)],
                     },
                 );
             }
@@ -4450,6 +4532,12 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
                 },
             );
         }
+    }
+    for sf in shared_fields(root) {
+        push(
+            accessor_name(&sf.type_name, &sf.name),
+            DefKind::Accessor { arms: sf.arms },
+        );
     }
     drop(push);
     for c in ctor_decls(root).iter().filter(|c| !c.single) {

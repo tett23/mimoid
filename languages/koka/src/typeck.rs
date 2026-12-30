@@ -19,8 +19,8 @@ use crate::lower::{
     clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, field_name,
     find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
     is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest,
-    signature_imports, split_qualified, top_decls, top_defs, with_binder, with_callee,
-    with_handler,
+    shared_fields, signature_imports, split_qualified, top_decls, top_defs, with_binder,
+    with_callee, with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -449,6 +449,14 @@ fn accessors(root: &CstNode) -> Vec<Accessor> {
                 public: c.type_pub || is_pub_decl(f),
             });
         }
+    }
+    for sf in shared_fields(root) {
+        let owner = ctor_result(&sf.owner_ctor);
+        out.push(Accessor {
+            owner,
+            field: bind_type_vars(&field_type(sf.field_node), &sf.owner_ctor.type_params),
+            public: sf.public,
+        });
     }
     out
 }
@@ -2105,6 +2113,39 @@ impl<'a> Checker<'a> {
             for inc in included_modules(&scope.env, &scope.imports) {
                 if ends_with(&inc) {
                     self.module_funcs(&inc, base, true, &mut funcs);
+                }
+            }
+        }
+        // Module-qualified + locally qualified name: e.g. `pkg/mod/ns/name`.
+        if funcs.is_empty()
+            && let Some((mod_qual, local_name)) = split_qualified(qual)
+        {
+            let mpath = ModulePath::from_dotted(mod_qual);
+            let local_full = format!("{local_name}/{base}");
+            let m_ends = |m: &ModulePath| m.0.ends_with(&mpath.0);
+            let m_stages: [Vec<ModulePath>; 3] = [
+                if scope.env.has_module(&mpath) || mpath == scope.module {
+                    vec![mpath.clone()]
+                } else {
+                    Vec::new()
+                },
+                scope
+                    .imports
+                    .iter()
+                    .filter(|i| !i.skipped && i.alias == mpath)
+                    .map(|i| i.module.clone())
+                    .collect(),
+                scope
+                    .imports
+                    .iter()
+                    .filter(|i| !i.skipped && m_ends(&i.module))
+                    .map(|i| i.module.clone())
+                    .chain(m_ends(&scope.module).then(|| scope.module.clone()))
+                    .collect(),
+            ];
+            if let Some(mcands) = m_stages.into_iter().find(|c| !c.is_empty()) {
+                for m in mcands {
+                    self.module_funcs(&m, &local_full, m != scope.module, &mut funcs);
                 }
             }
         }

@@ -1495,6 +1495,48 @@ fun main()
     );
 }
 
+/// Module-qualified + locally-qualified names (`pkg/mod/ns/name`) resolve properly.
+#[test]
+fn module_and_locally_qualified_name_resolves() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import pkg/inner
+fun main()
+  println(pkg/inner/ns/greet(21))
+"#,
+            ),
+            (
+                "pkg/inner.kk",
+                r#"pub fun ns/greet(n : int) : int
+  n * 2
+"#,
+            ),
+        ],
+        "42\n",
+    );
+}
+
+/// Multi-constructor types expose accessors for fields shared by all constructors.
+#[test]
+fn shared_field_accessor_across_constructors() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            r#"type cmd
+  Start(revision : int, label : string)
+  Stop(revision : int)
+fun main()
+  val a = Start(7, "go")
+  val b = Stop(11)
+  println(a.revision + b.revision)
+"#,
+        )],
+        "18\n",
+    );
+}
+
 /// A function that reaches its call through another function, a list, a field or a reference
 /// gives its value. The expected output is that of Koka 3.2.9.
 #[test]
