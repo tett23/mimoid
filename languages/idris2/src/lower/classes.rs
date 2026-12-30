@@ -805,6 +805,46 @@ impl LowerCtx {
                 {
                     return Some(Ok(self.lower_print(v, raw == "printLn", args)));
                 }
+                if iface.rsplit('.').next() == Some("Show")
+                    && raw.rsplit('.').next() == Some("showArg")
+                {
+                    let app_tag = self.ctors.get_or_register("App", 0);
+                    let app_prec = make_con(app_tag, "App", Vec::new());
+                    let given = args.into_iter().next().map(|a| a.expr);
+                    let text_of = |sp_expr: FrontendExpr, val: FrontendExpr| {
+                        let shown = call_closure(sp_expr, vec![app_prec.clone(), val]);
+                        prim(PrimOp::Append, vec![str_lit(" "), shown])
+                    };
+                    let expr = if let Some(val) = given {
+                        text_of(v, val)
+                    } else {
+                        let sp = self.fresh.fresh("_sp");
+                        let x = self.fresh.fresh("_x");
+                        let scope = BTreeSet::from([sp.clone()]);
+                        let lam =
+                            self.lift_closure(vec![x.clone()], text_of(var(&sp), var(&x)), &scope);
+                        let_in(&sp, v, lam)
+                    };
+                    return Some(Ok(TypedExpr::text(expr)));
+                }
+                if iface.rsplit('.').next() == Some("Eq")
+                    && raw.rsplit('.').next() == Some("elemIndex")
+                {
+                    let written = nm.collect_text();
+                    let is_vect =
+                        matches!(written.trim(), "Data.Vect.elemIndex" | "Vect.elemIndex")
+                            || (self.imports.stdlib.contains("Data.Vect")
+                                && !self.imports.stdlib.contains("Data.List"));
+                    let helper = self.ensure_rt_elem_index(is_vect);
+                    let mut all = vec![v];
+                    all.extend(args.into_iter().map(|a| a.expr));
+                    let e = if all.len() == 3 {
+                        app(helper, all)
+                    } else {
+                        self.partial_app(&helper, all, Vec::new(), 3)
+                    };
+                    return Some(Ok(TypedExpr::scalar(e)));
+                }
                 let res = result_ty(&mty).clone();
                 Some(Ok(if args.is_empty() {
                     typed(v, &mty)

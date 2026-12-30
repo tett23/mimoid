@@ -257,3 +257,110 @@ main = do
         "36\n3\n",
     );
 }
+
+#[test]
+fn show_con_and_show_arg() {
+    let const_mod = r#"module Data.Functor.Const
+
+public export
+record Const (a : Type) (b : Type) where
+  constructor MkConst
+  getConst : a
+
+public export
+Show a => Show (Const a b) where
+  showPrec p = showCon p "MkConst" . showArg . getConst
+"#;
+    let main = r#"module Main
+
+import Data.Functor.Const
+
+main : IO ()
+main = do
+  putStrLn (show (the (Const Int ()) (MkConst 42)))
+  putStrLn (show (the (Const Int ()) (MkConst (-5))))
+  putStrLn (showCon Open "Box" (showArg "hi"))
+  putStrLn (showCon App "Box" (showArg "hi"))
+"#;
+    assert_program_prints(
+        &[("Main.idr", main), ("Data/Functor/Const.idr", const_mod)],
+        "MkConst 42\nMkConst (-5)\nBox \"hi\"\n(Box \"hi\")\n",
+    );
+}
+
+#[test]
+fn concat_strings_and_lists() {
+    assert_prints(
+        r#"module Main
+
+import Data.List
+
+main : IO ()
+main = do
+  putStrLn (concat (intersperse "/" ["a", "b", "c"]))
+  putStrLn (concat (the (List String) []))
+  printLn (concat (the (List (List Int)) [[1, 2], [], [3, 4]]))
+"#,
+        "a/b/c\n\n[1, 2, 3, 4]\n",
+    );
+}
+
+#[test]
+fn elem_index_list_and_vect() {
+    assert_prints(
+        r#"module Main
+
+import Data.List
+
+main : IO ()
+main = do
+  printLn (elemIndex 'c' (unpack "abcd"))
+  printLn (elemIndex 'z' (unpack "abcd"))
+  printLn (elemIndex 20 [10, 20, 30])
+"#,
+        "Just 2\nNothing\nJust 1\n",
+    );
+    assert_prints(
+        r#"module Main
+
+import Data.Vect
+
+toNat : Fin n -> Nat
+toNat FZ = Z
+toNat (FS k) = S (toNat k)
+
+alphabets : Vect 36 Char
+alphabets = fromList $ unpack "0123456789abcdefghijklmnopqrstuvwxyz"
+
+main : IO ()
+main = do
+  printLn (map toNat (elemIndex 'a' alphabets))
+  printLn (map toNat (elemIndex 'Z' alphabets))
+"#,
+        "Just 10\nNothing\n",
+    );
+}
+
+#[test]
+fn pure_applied_with_dollar() {
+    assert_prints(
+        r#"module Main
+
+checkPos : HasIO io => Int -> io Bool
+checkPos n = do
+  pure $
+    if n > 0
+       then True
+       else False
+
+main : IO ()
+main = do
+  a <- checkPos 3
+  b <- checkPos 0
+  printLn a
+  printLn b
+  printLn (the (Maybe Int) (pure $ 7))
+"#,
+        "True\nFalse\nJust 7\n",
+    );
+}

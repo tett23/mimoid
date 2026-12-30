@@ -179,6 +179,8 @@ pub(super) struct Decisions {
     primitive: BTreeSet<usize>,
     /// The names whose operand is a `List`, by their start.
     lists: BTreeSet<usize>,
+    /// The names whose result (or element type) is a `List`, by their start.
+    result_lists: BTreeSet<usize>,
     /// The names that are a method although a `namespace` of the file has a function of the same
     /// name, by their start.
     methods: BTreeSet<usize>,
@@ -242,6 +244,11 @@ impl Decisions {
     /// Whether the operand of the function named at `n` is a `List`.
     pub(super) fn is_list(&self, n: &CstNode) -> bool {
         self.lists.contains(&key(n))
+    }
+
+    /// Whether the result (or element type) of the function named at `n` is a `List`.
+    pub(super) fn is_result_list(&self, n: &CstNode) -> bool {
+        self.result_lists.contains(&key(n))
     }
 
     pub(super) fn expr(&self, n: &CstNode) -> Option<Prim> {
@@ -1769,6 +1776,10 @@ impl LowerCtx {
             let operand = normalize_ty(&tc.t, &tc.s.apply(&l));
             if matches!(operand.spine().0, Ty::Con(c) if c == "List") {
                 decisions.lists.insert(at);
+            }
+            let result = normalize_ty(&tc.t, &tc.s.apply(&r));
+            if matches!(result.spine().0, Ty::Con(c) if c == "List") {
+                decisions.result_lists.insert(at);
             }
             let words = [l, r].map(|ty| {
                 let ty = tc.s.apply(&ty);
@@ -4926,13 +4937,12 @@ impl LowerCtx {
                 if matches!(ty, Ty::Undetermined) && !UNTYPED.contains(&b.as_str()) {
                     ty = tc.fresh();
                 }
-                if matches!(b.as_str(), "printLn" | "print")
+                if matches!(b.as_str(), "printLn" | "print" | "showArg")
                     && let Some(iface) = self.lookup_iface("Show", &tc.t)
-                    && let Some(index) = tc.t.ifaces[&iface]
-                        .iface
-                        .methods
-                        .iter()
-                        .position(|(n, _)| n == "show")
+                    && let Some(index) =
+                        tc.t.ifaces[&iface].iface.methods.iter().position(|(n, _)| {
+                            n == if b == "showArg" { "showPrec" } else { "show" }
+                        })
                 {
                     let (arg, _) = tc.split_arrow(&ty);
                     tc.pending.push(Pending::Method {
@@ -4946,10 +4956,50 @@ impl LowerCtx {
                         extra_givens: tc.extra_givens(),
                     });
                 }
+                if b == "elemIndex" {
+                    let is_vect = matches!(
+                        nm.collect_text().trim(),
+                        "Data.Vect.elemIndex" | "Vect.elemIndex"
+                    ) || (self.imports.stdlib.contains("Data.Vect")
+                        && !self.imports.stdlib.contains("Data.List"));
+                    let elem = tc.fresh();
+                    let (container, idx_ty) = if is_vect {
+                        let n = tc.fresh();
+                        (
+                            Ty::apps(Ty::con("Vect"), vec![n.clone(), elem.clone()]),
+                            Ty::app(Ty::con("Fin"), n),
+                        )
+                    } else {
+                        (Ty::app(Ty::con("List"), elem.clone()), Ty::con("Nat"))
+                    };
+                    ty = Ty::arrows(
+                        vec![elem.clone(), container],
+                        Ty::app(Ty::con("Maybe"), idx_ty),
+                    );
+                    if let Some(iface) = self.lookup_iface("Eq", &tc.t)
+                        && let Some(index) = tc.t.ifaces[&iface]
+                            .iface
+                            .methods
+                            .iter()
+                            .position(|(n, _)| n == "==")
+                    {
+                        tc.pending.push(Pending::Method {
+                            key: key(nm),
+                            pos: pos(nm),
+                            name: b.clone(),
+                            iface,
+                            index,
+                            args: vec![elem],
+                            named: None,
+                            extra_givens: tc.extra_givens(),
+                        });
+                    }
+                }
                 if matches!(
                     b.as_str(),
                     "cast"
                         | "length"
+                        | "concat"
                         | "reverse"
                         | "toUpper"
                         | "toLower"
@@ -5314,6 +5364,9 @@ fn builtin_ty(tc: &mut Tc, b: &str) -> Ty {
         }
         "not" => Ty::arrow(bool_ty(), bool_ty()),
         "showParens" => Ty::arrows(vec![bool_ty(), string()], string()),
+        "showCon" => Ty::arrows(vec![Ty::con("Prec"), string(), string()], string()),
+        "showArg" => Ty::arrow(a, string()),
+        "concat" => Ty::arrow(Ty::app(Ty::con("List"), a.clone()), a),
         "+" | "-" | "*" | "/" | "div" | "mod" => Ty::arrows(vec![a.clone(), a.clone()], a),
         "abs" | "negate" | "id" => Ty::arrow(a.clone(), a),
         "delay" => Ty::arrow(a.clone(), lazy(a)),

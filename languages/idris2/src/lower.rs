@@ -2844,6 +2844,33 @@ impl LowerCtx {
                 let value = if_else(is_wrapped, wrapped, var(&text));
                 return Some(TypedExpr::text(let_in(&text, s, value)));
             }
+            "showCon" if args.len() == 3 => {
+                let mut it = args.into_iter().map(|a| a.expr);
+                let [prec, con, rest] = [(); 3].map(|_| it.next().expect("three args"));
+                let inner = self.fresh.fresh("_s");
+                let text = prim(PrimOp::Append, vec![con, rest]);
+                let wrapped = prim(
+                    PrimOp::Append,
+                    vec![
+                        prim(PrimOp::Append, vec![str_lit("("), var(&inner)]),
+                        str_lit(")"),
+                    ],
+                );
+                let open_tag = self.ctors.get_or_register("Open", 0);
+                let equal_tag = self.ctors.get_or_register("Equal", 0);
+                let alt = |tag, name: &str| mimoid::frontend_ir::FrontendAlt {
+                    tag,
+                    ctor_name: name.to_owned(),
+                    bindings: Vec::new(),
+                    body: var(&inner),
+                };
+                let body = case_expr(
+                    prec,
+                    vec![alt(open_tag, "Open"), alt(equal_tag, "Equal")],
+                    Some(wrapped),
+                );
+                return Some(TypedExpr::text(let_in(&inner, text, body)));
+            }
             "delay" if !args.is_empty() => {
                 // The argument is computed before the call.
                 let x = self.fresh.fresh("_x");
@@ -3190,6 +3217,20 @@ impl LowerCtx {
             Resolved::Builtin(raw) if raw == "length" && args.len() == 1 => {
                 let arg = args.into_iter().next().expect("the length is one");
                 self.lower_length(nm, arg)
+            }
+            Resolved::Builtin(raw) if raw == "concat" && args.len() == 1 => {
+                let arg = args.into_iter().next().expect("the length is one");
+                if self.decisions.operands(nm).1 == Some(check::Prim::String) {
+                    let cfn = self.ensure_rt_concat_str();
+                    Ok(TypedExpr::text(app(cfn, vec![arg.expr])))
+                } else if self.decisions.is_result_list(nm) {
+                    let cfn = self.ensure_rt_concat_list();
+                    Ok(TypedExpr::scalar(app(cfn, vec![arg.expr])))
+                } else if let Some(stop) = self.undecided(nm, "concat")? {
+                    Ok(stop)
+                } else {
+                    self.refuse(nm, "`concat` is not supported for this type")
+                }
             }
             Resolved::Builtin(raw) if text::arity(&raw) == Some(args.len()) => {
                 self.text_call(nm, &raw, args)
@@ -5122,6 +5163,124 @@ impl LowerCtx {
         fnm
     }
 
+    fn ensure_rt_concat_str(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_concat_str");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: str_lit(""),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: prim(PrimOp::Append, vec![var("_h"), app(&fnm, vec![var("_t")])]),
+                    },
+                ],
+                None,
+            );
+            self.funcs
+                .push(simple_fn(&fnm, false, vec!["_xs".to_owned()], body));
+        }
+        fnm
+    }
+
+    fn ensure_rt_concat_list(&mut self) -> String {
+        let fnm = self.gen_sym("_rt_concat_list");
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let append = self.ensure_rt_list_append();
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: make_con(TAG_NIL, "Nil", Vec::new()),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: app(&append, vec![var("_h"), app(&fnm, vec![var("_t")])]),
+                    },
+                ],
+                None,
+            );
+            self.funcs
+                .push(simple_fn(&fnm, false, vec!["_xs".to_owned()], body));
+        }
+        fnm
+    }
+
+    fn ensure_rt_elem_index(&mut self, is_vect: bool) -> String {
+        let suffix = if is_vect { "fin" } else { "nat" };
+        let fnm = self.gen_sym(&format!("_rt_elem_index_{suffix}"));
+        let go = self.gen_sym(&format!("_rt_elem_index_{suffix}_go"));
+        if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
+            let (zero, step) = if is_vect {
+                let fz = self.ctors.get_or_register("FZ", 0);
+                let fs = self.ctors.get_or_register("FS", 1);
+                (
+                    make_con(fz, "FZ", Vec::new()),
+                    make_con(fs, "FS", vec![var("_idx")]),
+                )
+            } else {
+                (
+                    exact::lit(0),
+                    exact::ex(PrimOp::Add, var("_idx"), exact::lit(1)),
+                )
+            };
+            self.funcs.push(simple_fn(
+                &fnm,
+                false,
+                vec!["_eq".to_owned(), "_x".to_owned(), "_xs".to_owned()],
+                app(&go, vec![var("_eq"), var("_x"), var("_xs"), zero]),
+            ));
+            let found = make_con(TAG_JUST, "Just", vec![var("_idx")]);
+            let next = app(&go, vec![var("_eq"), var("_x"), var("_t"), step]);
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_NIL,
+                        ctor_name: "Nil".to_owned(),
+                        bindings: Vec::new(),
+                        body: nothing(),
+                    },
+                    mimoid::frontend_ir::FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: if_else(
+                            call_closure(var("_eq"), vec![var("_x"), var("_h")]),
+                            found,
+                            next,
+                        ),
+                    },
+                ],
+                None,
+            );
+            self.funcs.push(simple_fn(
+                &go,
+                false,
+                vec![
+                    "_eq".to_owned(),
+                    "_x".to_owned(),
+                    "_xs".to_owned(),
+                    "_idx".to_owned(),
+                ],
+                body,
+            ));
+        }
+        fnm
+    }
+
     fn ensure_rt_sm_insert(&mut self) -> String {
         let fnm = self.gen_sym("_rt_sm_insert");
         if self.rt_emitted.borrow_mut().insert(fnm.clone()) {
@@ -6193,14 +6352,14 @@ fn unread_bracket(be: &CstNode) -> Option<&CstNode> {
 /// The number of arguments of a name of the prelude whose lowering is the same for every type.
 fn plain_arity(raw: &str) -> Option<usize> {
     Some(match raw {
-        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void"
-        | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd" | "absurdity"
-        | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList" | "fst"
-        | "snd" => 1,
+        "putStrLn" | "putStr" | "sqrt" | "not" | "isSpace" | "isDigit" | "id" | "void" | "pure"
+        | "concat" | "showArg" | "believe_me" | "weakenNeutral" | "uninhabited" | "absurd"
+        | "absurdity" | "irrelevantEq" | "primIO" | "unsafePerformIO" | "fromPrim" | "fromList"
+        | "fst" | "snd" => 1,
         "abs" | "negate" | "interpolate" | "delay" | "force" => 1,
-        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" => 2,
+        "the" | "const" | "cong" | "minus" | "showParens" | "intersperse" | "elemIndex" => 2,
         op if BUILTIN_OPS.contains(&op) => 2,
-        "foldl" => 3,
+        "foldl" | "showCon" => 3,
         "on" => 4,
         _ => return text::arity(raw),
     })
