@@ -38,6 +38,7 @@ use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
 
 mod handler;
+mod operator_section;
 mod unmatched;
 pub(crate) use handler::{clause_block, handler_ops};
 use unmatched::Places;
@@ -111,7 +112,9 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
-    Ok(grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst)
+    let mut root = grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst;
+    operator_section::expand(&mut root);
+    Ok(root)
 }
 
 const CONTEXT_WILDCARD_HOLE: &str = "ContextWildcardHole";
@@ -139,8 +142,7 @@ fn parse_context_wildcards(source: &str) -> Result<CstNode, String> {
 }
 
 fn mark_context_wildcards(node: &mut CstNode, inside_context: bool) {
-    let starts_context = matches!(node.kind.as_str(), "Atom" | "Indexer")
-        && node.has_token("ctx");
+    let starts_context = matches!(node.kind.as_str(), "Atom" | "Indexer") && node.has_token("ctx");
     for child in &mut node.children {
         if inside_context && node.kind == "Atom" && child.is_token && child.text == "_" {
             child.kind = CONTEXT_WILDCARD_HOLE.to_owned();
@@ -160,18 +162,14 @@ pub(crate) fn is_context_hole(node: &CstNode) -> bool {
 /// package-relative imports and identically named short headers in separate directories never
 /// collide; standard-library modules and header overrides without matching dirs stay unchanged.
 fn module_path(path: &Path, root: &CstNode) -> ModulePath {
-    let declared = root
-        .child_rule("ModuleHead")
-        .and_then(|mh| mh.child_rule("ModulePathTok"))
-        .map(|mp| ModulePath::from_dotted(mp.collect_text().trim()))
-        .unwrap_or_else(|| {
-            ModulePath::from_dotted(
-                &path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            )
-        });
+    let declared = declared_module_name(root).unwrap_or_else(|| {
+        ModulePath::from_dotted(
+            &path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        )
+    });
     if is_stdlib_module(&declared) {
         return declared;
     }
@@ -181,6 +179,12 @@ fn module_path(path: &Path, root: &CstNode) -> ModulePath {
     } else {
         declared
     }
+}
+
+fn declared_module_name(root: &CstNode) -> Option<ModulePath> {
+    root.child_rule("ModuleHead")
+        .and_then(|mh| mh.child_rule("ModulePathTok"))
+        .map(|mp| ModulePath::from_dotted(mp.collect_text().trim()))
 }
 
 fn file_module_parts(path: &Path) -> Vec<String> {
@@ -524,7 +528,7 @@ pub fn compile_source(
     });
     let checked = typeck::check(cst, &scope, false)?;
     let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans), cst);
-    ctx.lower_program(cst, is_entry)?;
+    ctx.lower_program(cst, is_entry, &checked.schemes)?;
     Ok(finish_module(ctx))
 }
 
@@ -657,6 +661,7 @@ struct SubCtx {
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
     places: Rc<Places>,
+    source_module_name: Rc<str>,
 }
 
 impl SubCtx {
@@ -676,6 +681,7 @@ impl SubCtx {
             plans: self.plans,
             places: self.places,
             entry_target: None,
+            source_module_name: self.source_module_name,
         }
     }
 }
@@ -720,6 +726,8 @@ struct LowerCtx {
     /// What each match raises when no arm matches (ADR 0308).
     places: Rc<Places>,
     entry_target: Option<String>,
+    /// The source module name, independent of internal path-based disambiguation (ADR 0381).
+    source_module_name: Rc<str>,
 }
 
 impl LowerCtx {
@@ -731,6 +739,10 @@ impl LowerCtx {
         root: &CstNode,
     ) -> Self {
         let places = Rc::new(Places::of(root, &scope.module));
+        let source_module_name = declared_module_name(root).map_or_else(
+            || scope.module.0.last().cloned().unwrap_or_default(),
+            |declared| declared.0.join("/"),
+        );
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("Cons", TAG_CONS, 2);
@@ -756,6 +768,7 @@ impl LowerCtx {
             plans,
             places,
             entry_target: None,
+            source_module_name: source_module_name.into(),
         }
     }
 
@@ -770,6 +783,7 @@ impl LowerCtx {
             scope: self.scope.clone(),
             plans: self.plans.clone(),
             places: self.places.clone(),
+            source_module_name: Rc::clone(&self.source_module_name),
         }
     }
 
@@ -1004,7 +1018,12 @@ impl LowerCtx {
         }
     }
 
-    fn lower_program(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
+    fn lower_program(
+        &mut self,
+        root: &CstNode,
+        is_entry: bool,
+        schemes: &[(String, Ty, bool)],
+    ) -> Result<(), String> {
         let module = self.scope.module.clone();
         self.register_program(root);
 
@@ -1055,7 +1074,12 @@ impl LowerCtx {
             && let Some(ref target) = self.entry_target
             && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
         {
-            let entry = self.entry(&target.clone());
+            let print_result = schemes
+                .iter()
+                .find(|(sym, _, _)| sym == target)
+                .and_then(|(_, ty, _)| typeck::split_fun(ty))
+                .is_some_and(|(_, ret)| ret == Ty::con("string"));
+            let entry = self.entry(&target.clone(), print_result);
             self.funcs.push(entry);
         }
         Ok(())
@@ -1063,7 +1087,7 @@ impl LowerCtx {
 
     /// The entry of a program: it runs `target`, and writes an exception that nothing catches
     /// as Koka does, with the exit code 1 (ADR 0308).
-    fn entry(&mut self, target: &str) -> FrontendFunc {
+    fn entry(&mut self, target: &str, print_result: bool) -> FrontendFunc {
         let [x, message, info, seq] =
             ["_uncaught", "_message", "_info", "_seq"].map(|n| self.fresh.fresh(n));
         let exn = ModulePath::from_dotted("std/core/exn");
@@ -1085,11 +1109,22 @@ impl LowerCtx {
             body: write,
         };
         let mut entry = make_mimoid_entry(target);
-        entry.body = try_catch(
-            let_in(&seq, app(target, Vec::new()), int(0)), // checked: the exit code
-            &x,
-            case_expr(var(&x), vec![report], None),
-        );
+        let call = app(target, Vec::new());
+        let success = if print_result {
+            let result = self.fresh.fresh("_main_result");
+            let_in(
+                &result,
+                call,
+                let_in(
+                    &seq,
+                    rt_putstr(prim(PrimOp::Append, vec![var(&result), str_lit("\n")])),
+                    int(0),
+                ),
+            )
+        } else {
+            let_in(&seq, call, int(0))
+        };
+        entry.body = try_catch(success, &x, case_expr(var(&x), vec![report], None));
         entry
     }
 
@@ -2514,6 +2549,14 @@ impl LowerCtx {
         if let Some(rest) = with {
             all_args.push(self.rest_function(rest, env, scope)?);
         }
+        if is_dotted_applier(ds) {
+            let mut all_args = all_args.into_iter();
+            let recv = all_args.next().expect("the receiver is the first argument");
+            return Ok(TypedExpr::scalar(call_clo(
+                recv.expr,
+                all_args.map(|arg| arg.expr).collect(),
+            )));
+        }
         self.lower_koka_call(method_node, &method, all_args, env)
     }
 
@@ -2637,6 +2680,11 @@ impl LowerCtx {
                     built.lets,
                     make_con(tag, ctor_sym, built.out),
                 )));
+            }
+            if plan_args.is_empty()
+                && let Some(literal) = self.caller_module_constant(&sym)
+            {
+                return Ok(TypedExpr::text(literal));
             }
             self.check_extern(node, &sym)?;
             let sym = self.maybe_tester_sym(&sym);
@@ -2770,6 +2818,15 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(self.operate(label.to_owned(), args)))
     }
 
+    /// Koka resolves its compilation constant at the use site (ADR 0381).
+    fn caller_module_constant(&self, sym: &str) -> Option<FrontendExpr> {
+        static SYMBOL: OnceLock<String> = OnceLock::new();
+        let module_constant = SYMBOL.get_or_init(|| {
+            qualified_symbol(&ModulePath::from_dotted("std/core/debug"), "file/kk-module")
+        });
+        (sym == module_constant).then(|| str_lit(self.source_module_name.as_ref()))
+    }
+
     /// The value the type checker selected for an implicit parameter or a function name used
     /// as a value (ADR 0061): a local binding, or a closure of a top-level function whose own
     /// implicit arguments are captured by a generated wrapper.
@@ -2800,6 +2857,12 @@ impl LowerCtx {
                 args,
                 value,
             } => {
+                if *value
+                    && args.is_empty()
+                    && let Some(literal) = self.caller_module_constant(sym)
+                {
+                    return Ok(literal);
+                }
                 self.check_extern(node, sym)?;
                 let sym_owned = self.maybe_tester_sym(sym);
                 let sym = &sym_owned;
@@ -3065,6 +3128,9 @@ impl LowerCtx {
                 }
                 Resolved::EffectOp(label) => Ok(TypedExpr::scalar(self.operate(label, Vec::new()))),
                 Resolved::Func { sym } => {
+                    if let Some(literal) = self.caller_module_constant(&sym) {
+                        return Ok(TypedExpr::text(literal));
+                    }
                     self.check_extern(ic, &sym)?;
                     let sym = self.maybe_tester_sym(&sym);
                     Ok(TypedExpr::scalar(app(sym, Vec::new())))
@@ -3951,6 +4017,13 @@ fn masks_only_unhandled_effects(mask: &CstNode) -> bool {
                 "div" | "ndet" | "console" | "alloc" | "read" | "write" | "st" | "local" | "total"
             )
         })
+}
+
+/// A dot followed directly by an argument list (ADR 0398).
+pub(crate) fn is_dotted_applier(suffix: &CstNode) -> bool {
+    suffix.child_rule("IdCon").is_none()
+        && !suffix.has_token("_")
+        && suffix.child_rule("Applier").is_some()
 }
 
 /// Group the suffixes of an application: the trailing lambdas (`Block` and `Lambda`) right
@@ -4908,7 +4981,7 @@ mod tests {
             Rc::new(BTreeMap::new()),
             &cst,
         );
-        ctx.lower_program(&cst, false).expect("lower");
+        ctx.lower_program(&cst, false, &[]).expect("lower");
         format!("{:?}", ctx.funcs)
     }
 
