@@ -1221,7 +1221,12 @@ fn emit_wasm_with_flavor(
         .wasi_imports()
         .into_iter()
         .map(|(name, params)| {
-            let ty = intern_type(&mut types, vec![VALTYPE_I32; params], vec![VALTYPE_I32]);
+            let params = if name == "clock_time_get" {
+                vec![VALTYPE_I32, VALTYPE_I64, VALTYPE_I32]
+            } else {
+                vec![VALTYPE_I32; params]
+            };
+            let ty = intern_type(&mut types, params, vec![VALTYPE_I32]);
             (name, ty)
         })
         .collect();

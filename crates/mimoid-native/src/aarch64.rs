@@ -5698,6 +5698,7 @@ fn emit_standalone_host_dispatch(
                 | "rt_read_file_into"
                 | "rt_hget_some_into"
                 | "rt_hput_bytes"
+                | "rt_monotonic_now"
         );
         if !is_known {
             continue;
@@ -5708,6 +5709,32 @@ fn emit_standalone_host_dispatch(
         asm.b_cond_label(Cond::Ne, next_arm);
 
         match op.as_str() {
+            "rt_monotonic_now" => {
+                let unavailable = asm.new_label();
+                asm.mov_imm64(0, if is_darwin { 6 } else { 1 }); // CLOCK_MONOTONIC
+                asm.add_imm12(1, REG_SP, 0); // struct timespec
+                if is_darwin {
+                    need_import("_clock_gettime");
+                    asm.bl_sym("_clock_gettime");
+                } else {
+                    asm.mov_imm64(8, 113); // __NR_clock_gettime
+                    asm.svc(0);
+                }
+                asm.cbnz_label(0, unavailable);
+                asm.ldr_base(T0, REG_SP, 0);
+                asm.mov_imm64(T1, (i64::MAX / 1_000_000_000) as u64);
+                asm.cmp_reg(T0, T1);
+                asm.b_cond_label(Cond::Hi, unavailable);
+                asm.mov_imm64(T1, 1_000_000_000);
+                asm.mul_reg(T0, T0, T1);
+                asm.ldr_base(T1, REG_SP, 8);
+                asm.add_reg(0, T0, T1);
+                asm.cmp_imm12(0, 0);
+                asm.b_cond_label(Cond::Ge, epilogue);
+                asm.bind(unavailable);
+                asm.mov_imm64(0, i64::MIN as u64);
+                asm.b_label(epilogue);
+            }
             "rt_putstr" => {
                 let ret0 = asm.new_label();
                 asm.cmp_imm12(21, 1);

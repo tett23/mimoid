@@ -6287,6 +6287,7 @@ fn emit_standalone_host_dispatch(
                 | "rt_read_file_into"
                 | "rt_hget_some_into"
                 | "rt_hput_bytes"
+                | "rt_monotonic_now"
         );
         if !is_known {
             continue;
@@ -6297,6 +6298,28 @@ fn emit_standalone_host_dispatch(
         asm.jcc_label(Cc::Ne, next_arm);
 
         match op.as_str() {
+            "rt_monotonic_now" => {
+                let unavailable = asm.new_label();
+                asm.mov_ri64(RDI, 1); // CLOCK_MONOTONIC
+                asm.lea_m64(RSI, RBP, STAT_DISP); // struct timespec
+                asm.mov_ri64(RAX, 228); // sys_clock_gettime
+                asm.syscall();
+                asm.test_rr(RAX, RAX);
+                asm.jcc_label(Cc::Ne, unavailable);
+                asm.load_m64(RAX, RBP, STAT_DISP);
+                asm.mov_ri64(RCX, i64::MAX / 1_000_000_000);
+                asm.cmp_rr(RAX, RCX);
+                asm.jcc_label(Cc::A, unavailable);
+                asm.mov_ri64(RCX, 1_000_000_000);
+                asm.imul_rr(RAX, RCX);
+                asm.load_m64(RCX, RBP, STAT_DISP + 8);
+                asm.add_rr(RAX, RCX);
+                asm.cmp_ri32(RAX, 0);
+                asm.jcc_label(Cc::Ge, epilogue);
+                asm.bind(unavailable);
+                asm.mov_ri64(RAX, i64::MIN);
+                asm.jmp_label(epilogue);
+            }
             "rt_putstr" => {
                 let ret0 = asm.new_label();
                 asm.cmp_ri32(R14, 1);
@@ -6683,6 +6706,7 @@ fn emit_standalone_host_dispatch_windows(
             "rt_putstr" | "rt_does_file_exist" => 0i64,
             "rt_path_is_symlink" | "rt_file_size" | "rt_read_file_into" | "rt_hget_some_into"
             | "rt_hput_bytes" => -3i64,
+            "rt_monotonic_now" => i64::MIN,
             _ => continue,
         };
         let next_arm = asm.new_label();
