@@ -37,7 +37,7 @@ use crate::stdlib::{self, LibModule};
 use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
 
-mod handler;
+pub(crate) mod handler;
 mod unmatched;
 pub(crate) use handler::{clause_block, handler_ops};
 use unmatched::Places;
@@ -2473,6 +2473,28 @@ impl LowerCtx {
         if let Some(rest) = with {
             all_args.push(self.rest_function(rest, env, scope)?);
         }
+        if let Some(Plan::ResumeContext(action)) = self.plans.get(&typeck::key(method_node)) {
+            let mut all_args = all_args.into_iter();
+            let recv = all_args.next().expect("the receiver is the first argument");
+            let resume_name = self.fresh.fresh("_rc_resume");
+            let finalize_name = self.fresh.fresh("_rc_finalize");
+            let chosen = match action {
+                typeck::ResumeContextAction::Resume => &resume_name,
+                typeck::ResumeContextAction::Finalize => &finalize_name,
+            };
+            let (ctor_name, tag) = self.resume_context_ctor();
+            let call = call_clo(var(chosen), all_args.map(|a| a.expr).collect());
+            return Ok(TypedExpr::scalar(case_expr(
+                recv.expr,
+                vec![FrontendAlt {
+                    tag,
+                    ctor_name,
+                    bindings: vec![resume_name, finalize_name],
+                    body: call,
+                }],
+                None,
+            )));
+        }
         self.lower_koka_call(method_node, &method, all_args, env)
     }
 
@@ -2992,7 +3014,11 @@ impl LowerCtx {
                     }
                 }
                 Some(
-                    Plan::RawOp(_) | Plan::Apply { .. } | Plan::CallValue(_) | Plan::Fields(_),
+                    Plan::RawOp(_)
+                    | Plan::Apply { .. }
+                    | Plan::CallValue(_)
+                    | Plan::Fields(_)
+                    | Plan::ResumeContext(_),
                 )
                 | None => {}
             }

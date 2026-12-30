@@ -1103,6 +1103,27 @@ pub(super) fn fill_closure_ops_for_targets(
     }
 }
 
+/// Finds the functions that wrap a clause's hidden continuation parameter as a closure.
+fn captured_resume_wrappers(handler: &CoreHandler) -> Vec<SymId> {
+    if handler.kind != HandlerKind::CaptureCont {
+        return Vec::new();
+    }
+    let Some(&resume) = handler.params.last() else {
+        return Vec::new();
+    };
+    let mut wrappers = Vec::new();
+    walk_exprs(&handler.body, &mut |e| {
+        if let CoreExpr::Closure { func, captures } = e
+            && captures
+                .iter()
+                .any(|c| matches!(c, CoreExpr::Var(v) if *v == resume))
+        {
+            wrappers.push(*func);
+        }
+    });
+    wrappers
+}
+
 pub(super) fn analyze_program_effects(
     program: &CoreProgram,
     forced_bounce: &BTreeSet<String>,
@@ -1121,6 +1142,28 @@ pub(super) fn analyze_program_effects(
     let mut closure_ops = BitSet::with_bits(n_ops);
     let mut next_ops = BitSet::with_bits(n_ops);
     let mut scratch: Vec<BitSet> = Vec::new();
+    let mut captured_ops = vec![BitSet::with_bits(n_ops); n];
+    let captured_handles: Vec<_> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .flat_map(|(owner, f)| {
+            let mut captured = Vec::new();
+            walk_exprs(&f.body, &mut |e| {
+                if let CoreExpr::Handle { handlers, .. } = e {
+                    let wrappers: Vec<_> = handlers
+                        .iter()
+                        .flat_map(captured_resume_wrappers)
+                        .filter_map(|sym| fn_syms.get(program.syms.resolve(sym)))
+                        .collect();
+                    if !wrappers.is_empty() {
+                        captured.push((func_ids[owner], e, wrappers));
+                    }
+                }
+            });
+            captured
+        })
+        .collect();
 
     loop {
         let mut changed = false;
@@ -1141,9 +1184,30 @@ pub(super) fn analyze_program_effects(
                 &mut next_ops,
                 &mut scratch,
             );
+            next_ops.union_with(&captured_ops[fid]);
             if sets.can_perform[fid] != next_ops {
                 sets.can_perform[fid].copy_from(&next_ops);
                 changed = true;
+            }
+        }
+        for (owner, handle, wrappers) in &captured_handles {
+            fill_closure_ops_for_targets(
+                &fn_closure_targets[*owner],
+                &sets.can_perform,
+                &mut closure_ops,
+            );
+            next_ops.clear();
+            uncaught_ops_in_expr(
+                handle,
+                &program.syms,
+                &sets.op_syms,
+                FuncOps::Indexed(&fn_syms, &sets.can_perform),
+                &closure_ops,
+                &mut next_ops,
+                &mut scratch,
+            );
+            for wrapper in wrappers {
+                changed |= captured_ops[wrapper.as_usize()].union_with(&next_ops);
             }
         }
         if !changed {
@@ -1274,6 +1338,11 @@ pub(super) fn analyze_program_effects(
             bounce_funcs.insert(id.as_usize());
         }
     }
+    for (fid, effects) in captured_ops.iter().enumerate() {
+        if !effects.is_empty() {
+            bounce_funcs.insert(fid);
+        }
+    }
     for (fid, ops) in sets.eff_ops.iter().enumerate() {
         if ops.iter().any(&is_general) {
             bounce_funcs.insert(fid);
@@ -1342,13 +1411,18 @@ pub(super) fn analyze_program_effects(
 
     let mut fn_bounce_closures = BitSet::with_bits(n);
     for (fid, targets) in fn_closure_targets.iter().enumerate() {
-        if targets.iter().any(|t| bounce_funcs.contains(t)) {
+        if !captured_ops[fid].is_empty() || targets.iter().any(|t| bounce_funcs.contains(t)) {
             fn_bounce_closures.insert(fid);
         }
     }
     let closure_arities =
         closure_arities(program, &fn_syms, &fn_closure_targets, &fn_bounce_closures);
     let mut tail_resumptive_funcs = BitSet::with_bits(n);
+    for (fid, effects) in captured_ops.iter().enumerate() {
+        if !effects.is_empty() {
+            bounce_funcs.insert(fid);
+        }
+    }
     for (fid, ops) in sets.eff_ops.iter().enumerate() {
         if !ops.is_empty() && !bounce_funcs.contains(fid) {
             tail_resumptive_funcs.insert(fid);
@@ -3939,7 +4013,12 @@ pub(super) fn emit_bounce_handle_for_outer(
             bounce_returning_funcs,
             fn_has_bounce_closures,
         );
-    let emit_bounce = in_bounce_fn || clauses_bounce || !remaining.is_disjoint(outer_ops);
+    let capture_can_bounce = handlers
+        .iter()
+        .flat_map(captured_resume_wrappers)
+        .any(|wrapper| info.is_bounce(syms.resolve(wrapper)));
+    let emit_bounce =
+        in_bounce_fn || clauses_bounce || capture_can_bounce || !remaining.is_disjoint(outer_ops);
     let lowered = lower_handle_on_bounce(
         body,
         syms,
@@ -4114,14 +4193,19 @@ pub(super) fn lower_handles_in_expr(
                 .iter()
                 .map(|h| syms.resolve(h.op).to_owned())
                 .collect();
-            let needs_bounce =
-                expr_calls_bounce_any(&body, syms, bounce_returning_funcs, fn_has_bounce_closures)
-                    || (in_bounce_fn && contains_uncaught_perform(&body, syms, &handled_ops))
-                    || (handlers.iter().any(|h| h.effect_match.is_some())
-                        && contains_dynamic_effect_key(&body))
-                    || handlers
-                        .iter()
-                        .any(|h| h.effect_match.is_some() && !is_single_shot_tr_handler(h));
+            let needs_bounce = handlers.iter().any(|h| h.kind == HandlerKind::CaptureCont)
+                || expr_calls_bounce_any(
+                    &body,
+                    syms,
+                    bounce_returning_funcs,
+                    fn_has_bounce_closures,
+                )
+                || (in_bounce_fn && contains_uncaught_perform(&body, syms, &handled_ops))
+                || (handlers.iter().any(|h| h.effect_match.is_some())
+                    && contains_dynamic_effect_key(&body))
+                || handlers
+                    .iter()
+                    .any(|h| h.effect_match.is_some() && !is_single_shot_tr_handler(h));
             if needs_bounce {
                 *used_bounce = true;
                 stats.general_cont_handlers += 1;
@@ -7411,7 +7495,8 @@ pub(super) fn lower_handle_on_bounce(
         done_raw
     };
 
-    let mut yield_branch = if returns_bounce {
+    let captures_resumption = handlers.iter().any(|h| h.kind == HandlerKind::CaptureCont);
+    let rehandle = if returns_bounce || captures_resumption {
         let rid = *fresh;
         *fresh += 1;
         let rehandle_fn = format!("__eff_rehandle_{rid}");
@@ -7437,11 +7522,15 @@ pub(super) fn lower_handle_on_bounce(
         let rparam_types = vec![ValType::Unknown; rparams.len()];
         top_fns.insert(rehandle_fn.clone());
         lifted.push(CoreFunc {
-            name: rehandle_fn,
+            name: rehandle_fn.clone(),
             is_pub: false,
             params: rparams,
             param_types: rparam_types,
-            ret_type: ValType::HeapPtr,
+            ret_type: if returns_bounce {
+                ValType::HeapPtr
+            } else {
+                ValType::Unknown
+            },
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
@@ -7450,8 +7539,19 @@ pub(super) fn lower_handle_on_bounce(
             purity: Purity::PartialPure,
             body: rbody,
         });
+        if returns_bounce && captures_resumption {
+            bounce_returning_funcs.insert(rehandle_fn);
+        }
         let mut rcaps = cap_exprs.clone();
         rcaps.push(CoreExpr::Var(k_var));
+        Some(CoreExpr::Closure {
+            func: rehandle_fn_sym,
+            captures: rcaps,
+        })
+    } else {
+        None
+    };
+    let mut yield_branch = if returns_bounce {
         CoreExpr::MakeCon {
             tag: TAG_EFF_YIELD,
             ctor_name: eff_yield,
@@ -7461,10 +7561,11 @@ pub(super) fn lower_handle_on_bounce(
                     fields.push(CoreExpr::Var(key_var));
                 }
                 fields.push(CoreExpr::Var(args_var));
-                fields.push(CoreExpr::Closure {
-                    func: rehandle_fn_sym,
-                    captures: rcaps,
-                });
+                fields.push(
+                    rehandle
+                        .clone()
+                        .expect("bounce forwarding captures the dispatcher"),
+                );
                 fields
             },
         }
@@ -7498,8 +7599,24 @@ pub(super) fn lower_handle_on_bounce(
             h_body = bounce_transform_expr(h_body, &mut bctx, fresh, lifted);
         }
 
-        let mut renamed_params = Vec::with_capacity(h.params.len());
-        for &p in &h.params {
+        let mut params = h.params.as_slice();
+        if h.kind == HandlerKind::CaptureCont
+            && let Some((&resumption, operation_params)) = params.split_last()
+        {
+            params = operation_params;
+            h_body = CoreExpr::Let {
+                name: resumption,
+                value: Box::new(
+                    rehandle
+                        .clone()
+                        .expect("raw clause captures the dispatcher"),
+                ),
+                body: Box::new(h_body),
+                purity: Purity::TotalPure,
+            };
+        }
+        let mut renamed_params = Vec::with_capacity(params.len());
+        for &p in params {
             if cap_set.contains(&p) {
                 let pid = *fresh;
                 *fresh += 1;

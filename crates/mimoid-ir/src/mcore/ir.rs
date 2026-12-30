@@ -61,6 +61,8 @@ pub enum HandlerKind {
     TailResumptive,
     Abortive,
     GeneralCont,
+    /// The last clause parameter receives the deep resumption as a closure.
+    CaptureCont,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

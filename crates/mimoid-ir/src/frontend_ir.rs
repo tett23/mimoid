@@ -3821,6 +3821,7 @@ const fn handler_kind_tag(kind: HandlerKind) -> u8 {
         HandlerKind::TailResumptive => 0,
         HandlerKind::Abortive => 1,
         HandlerKind::GeneralCont => 2,
+        HandlerKind::CaptureCont => 3,
     }
 }
 
@@ -3829,6 +3830,7 @@ fn decode_handler_kind(tag: u8) -> Result<HandlerKind, String> {
         0 => Ok(HandlerKind::TailResumptive),
         1 => Ok(HandlerKind::Abortive),
         2 => Ok(HandlerKind::GeneralCont),
+        3 => Ok(HandlerKind::CaptureCont),
         _ => Err(format!("invalid HandlerKind tag {tag}")),
     }
 }
