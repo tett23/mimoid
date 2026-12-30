@@ -29,7 +29,7 @@ use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
     RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
 };
-use super::{THREAD_STATE_WORDS, initial_depth};
+use super::{THREAD_STATE_WORDS, initial_depth, swap_thread_state_sym, thread_state_words};
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::cycle_rt::{
@@ -869,7 +869,12 @@ pub fn emit_x86_64_program_with_options(
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
     let fn_lookup = NativeFuncLookup::from_program(program);
-    let mut rodata = RodataPool::collect(program, &fn_lookup, opts.counts_mutable_cells());
+    let mut rodata = RodataPool::collect(
+        program,
+        &fn_lookup,
+        opts.counts_mutable_cells(),
+        opts.safepoints,
+    );
     let mut asm = X64Asm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -956,6 +961,7 @@ pub fn emit_x86_64_program_with_options(
         cycle,
         rodata.bounce_slot.map(|(at, _)| at),
         rodata.thunk_wait,
+        rodata.safepoint_state,
     );
     if has_thunks {
         // __mimoid_cyclic_report(cell: rdi): records ERR_CYCLIC_THUNK and its origin (ADR 0161).
@@ -1227,6 +1233,7 @@ fn emit_rt_helpers(
     cycle: Option<(usize, CycleSettings)>,
     bounce_slot: Option<usize>,
     thunk_wait: Option<usize>,
+    safepoint_state: Option<usize>,
 ) {
     let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
     let is_win = os.is_windows();
@@ -3391,9 +3398,9 @@ fn emit_rt_helpers(
         asm.lea_rip(R8, RelocTarget::Data(slot));
         asm.store_m64(R8, 0, RDI);
         asm.rt_ret(is_win);
-        push_rt(symbols, "__mimoid_swap_thread_state", asm.pos());
+        push_rt(symbols, swap_thread_state_sym(safepoint_state), asm.pos());
         asm.rt_enter(is_win);
-        emit_swap_thread_state_x64(asm, initial_depth(opts), is_win);
+        emit_swap_thread_state_x64(asm, initial_depth(opts), safepoint_state, is_win);
     }
 
     if is_library || metering_active {
@@ -5862,30 +5869,51 @@ fn emit_thunk_wait_x64(asm: &mut X64Asm, slot: usize, retry: usize, is_win: bool
     asm.load_m64(RDI, RBP, -8);
 }
 
-/// The body of `__mimoid_swap_thread_state(save: rdi, load: rsi)`; see
-/// `emit_swap_thread_state_arm` (ADR 0216).
-fn emit_swap_thread_state_x64(asm: &mut X64Asm, depth: u64, is_win: bool) {
+/// The body of `__mimoid_swap_thread_state(save: rdi, load: rsi)` (or `_15` with safepoints); see
+/// `emit_swap_thread_state_arm` (ADR 0216, 0459).
+fn emit_swap_thread_state_x64(
+    asm: &mut X64Asm,
+    depth: u64,
+    safepoint_state: Option<usize>,
+    is_win: bool,
+) {
     let load = asm.new_label();
     let fresh = asm.new_label();
     asm.lea_rip(R8, RelocTarget::Data(0));
+    if let Some(base) = safepoint_state {
+        asm.lea_rip(R9, RelocTarget::Data(base));
+    }
+    let words = thread_state_words(safepoint_state);
     asm.test_rr(RDI, RDI);
     asm.jcc_label(Cc::E, load);
-    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
-        asm.load_m64(RAX, R8, off as i32);
+    for (i, &off) in words.iter().enumerate() {
+        let (base_reg, field_off) = match safepoint_state {
+            Some(base) if i >= THREAD_STATE_WORDS.len() => (R9, off - base),
+            _ => (R8, off),
+        };
+        asm.load_m64(RAX, base_reg, field_off as i32);
         asm.store_m64(RDI, i as i32 * 8, RAX);
     }
     asm.bind(load);
     asm.test_rr(RSI, RSI);
     asm.jcc_label(Cc::E, fresh);
-    for (i, &off) in THREAD_STATE_WORDS.iter().enumerate() {
+    for (i, &off) in words.iter().enumerate() {
+        let (base_reg, field_off) = match safepoint_state {
+            Some(base) if i >= THREAD_STATE_WORDS.len() => (R9, off - base),
+            _ => (R8, off),
+        };
         asm.load_m64(RAX, RSI, i as i32 * 8);
-        asm.store_m64(R8, off as i32, RAX);
+        asm.store_m64(base_reg, field_off as i32, RAX);
     }
     asm.rt_ret(is_win);
     asm.bind(fresh);
     asm.mov_ri64(RAX, 0);
-    for off in THREAD_STATE_WORDS {
-        asm.store_m64(R8, off as i32, RAX);
+    for (i, &off) in words.iter().enumerate() {
+        let (base_reg, field_off) = match safepoint_state {
+            Some(base) if i >= THREAD_STATE_WORDS.len() => (R9, off - base),
+            _ => (R8, off),
+        };
+        asm.store_m64(base_reg, field_off as i32, RAX);
     }
     asm.mov_ri64(RAX, depth as i64);
     asm.store_m64(R8, DATA_OFF_DEPTH as i32, RAX);
