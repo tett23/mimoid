@@ -40,6 +40,9 @@ pub(crate) const TYPE_PREFIX: &str = "%ty:";
 /// The prefix of the hidden names that carry a public type alias between inputs.
 const ALIAS_PREFIX: &str = "%alias:";
 
+/// The prefix of the hidden names that record a declared type's defining module.
+const TYPEDEF_PREFIX: &str = "%typedef:";
+
 /// Prefix of the hidden names that mark the symbols that are values, not functions (ADR 0309).
 const VAL_PREFIX: &str = "%val:";
 
@@ -1056,6 +1059,7 @@ struct Checker<'a> {
     schemes: BTreeMap<String, Ty>,
     ctors: BTreeMap<String, Ty>,
     local_aliases: BTreeMap<String, AliasDef>,
+    local_types: BTreeSet<String>,
     signature_imports: RefCell<BTreeMap<ModulePath, Rc<[Import]>>>,
     effect_ops: BTreeMap<String, String>,
     ctor_defaults: Vec<Vec<(String, Ty, Option<&'a CstNode>)>>,
@@ -1168,6 +1172,31 @@ fn bind_type_vars_in(t: &Ty, map: &BTreeMap<String, Ty>) -> Ty {
     }
 }
 
+fn collect_local_types(root: &CstNode) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for td in top_decls(root) {
+        let Some(tyd) = td.child_rule("TypeDecl") else {
+            continue;
+        };
+        if let Some(dt) = tyd.child_rule("DataTypeDecl")
+            && let Some(n) = dt.child_rule("TypeName")
+        {
+            let name = n.collect_text().trim().to_owned();
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        } else if let Some(sd) = tyd.child_rule("StructDecl")
+            && let Some(n) = sd.child_rule("TypeId")
+        {
+            let name = n.collect_text().trim().to_owned();
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
 fn collect_aliases(root: &CstNode) -> BTreeMap<String, AliasDef> {
     let mut out = BTreeMap::new();
     for td in top_decls(root) {
@@ -1262,6 +1291,7 @@ pub(crate) fn check_with(
         fns,
         ctors: ctor_types(root),
         local_aliases: collect_aliases(root),
+        local_types: collect_local_types(root),
         signature_imports: RefCell::default(),
         effect_ops,
         ctor_defaults,
@@ -1337,6 +1367,14 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         kind: NameKind::Value,
         public: def.public,
     });
+    let typedef_names = collect_local_types(root)
+        .into_iter()
+        .map(|name| ExportedName {
+            name: format!("{TYPEDEF_PREFIX}{name}"),
+            symbol: name,
+            kind: NameKind::Value,
+            public: true,
+        });
     checked
         .schemes
         .into_iter()
@@ -1348,6 +1386,7 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
             public,
         })
         .chain(alias_names)
+        .chain(typedef_names)
         .chain(val_names)
         .collect()
 }
@@ -1453,24 +1492,45 @@ impl<'a> Checker<'a> {
         }
     }
 
+    fn imports_of(&self, defining_module: &ModulePath) -> Rc<[Import]> {
+        if defining_module == &self.scope.module {
+            return Rc::from(&self.scope.imports[..]);
+        }
+        self.signature_imports
+            .borrow_mut()
+            .entry(defining_module.clone())
+            .or_insert_with(|| signature_imports(&self.scope.env, defining_module).into())
+            .clone()
+    }
+
+    fn resolve_type_owner(&self, defining_module: &ModulePath, base: &str) -> Option<ModulePath> {
+        let hidden = format!("{TYPEDEF_PREFIX}{base}");
+        let defines = |m: &ModulePath| {
+            if m == &self.scope.module {
+                self.local_types.contains(base)
+            } else {
+                self.scope.env.lookup(m, &hidden).is_some()
+            }
+        };
+        if defines(defining_module) {
+            return Some(defining_module.clone());
+        }
+        let imports = self.imports_of(defining_module);
+        for imp in imports.iter().filter(|i| !i.skipped) {
+            if defines(&imp.module) {
+                return Some(imp.module.clone());
+            }
+        }
+        None
+    }
+
     fn resolve_alias(
         &self,
         defining_module: &ModulePath,
         raw: &str,
     ) -> Option<(AliasDef, ModulePath)> {
         let local = defining_module == &self.scope.module;
-        let foreign_imports;
-        let imports = if local {
-            &self.scope.imports[..]
-        } else {
-            foreign_imports = self
-                .signature_imports
-                .borrow_mut()
-                .entry(defining_module.clone())
-                .or_insert_with(|| signature_imports(&self.scope.env, defining_module).into())
-                .clone();
-            &foreign_imports
-        };
+        let imports = self.imports_of(defining_module);
         let lookup = |module: &ModulePath, base: &str| {
             if local && module == defining_module {
                 return self
@@ -1584,13 +1644,52 @@ impl<'a> Checker<'a> {
                         defining_module,
                     );
                 }
-                let head_ty =
-                    if normalize_unexpanded && !raw.starts_with('?') && !raw.starts_with("->") {
-                        let base = raw.rsplit('/').next().unwrap_or(raw);
-                        Ty::Con(norm_type_con(base).to_owned())
+                let head_ty = if normalize_unexpanded
+                    && !raw.starts_with('?')
+                    && !raw.starts_with("->")
+                {
+                    let base = raw.rsplit('/').next().unwrap_or(raw);
+                    if self.local_types.contains(base) {
+                        if let Some((qual, _)) = raw.rsplit_once('/') {
+                            let qpath = ModulePath::from_dotted(qual);
+                            let resolved = if self.scope.env.has_module(&qpath)
+                                || qpath == self.scope.module
+                            {
+                                Some(qpath)
+                            } else {
+                                let imports = self.imports_of(defining_module);
+                                imports
+                                    .iter()
+                                    .filter(|i| {
+                                        !i.skipped
+                                            && (i.alias == qpath || i.module.0.ends_with(&qpath.0))
+                                    })
+                                    .map(|i| i.module.clone())
+                                    .next()
+                            };
+                            match resolved {
+                                Some(owner) if owner == self.scope.module => {
+                                    Ty::Con(norm_type_con(base).to_owned())
+                                }
+                                Some(owner) => Ty::Con(format!("{}/{}", owner.0.join("/"), base)),
+                                None => Ty::Con(raw.clone()),
+                            }
+                        } else if *defining_module != self.scope.module {
+                            match self.resolve_type_owner(defining_module, base) {
+                                Some(owner) if owner != self.scope.module => {
+                                    Ty::Con(format!("{}/{}", owner.0.join("/"), base))
+                                }
+                                _ => Ty::Con(norm_type_con(base).to_owned()),
+                            }
+                        } else {
+                            Ty::Con(norm_type_con(base).to_owned())
+                        }
                     } else {
-                        Ty::Con(raw.clone())
-                    };
+                        Ty::Con(norm_type_con(base).to_owned())
+                    }
+                } else {
+                    Ty::Con(raw.clone())
+                };
                 let args = args
                     .into_iter()
                     .map(expand)

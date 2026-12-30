@@ -1407,6 +1407,12 @@ impl LowerCtx {
     fn lower_extern_def(&mut self, key: &str, sym: &str, ed: &CstNode) -> Result<(), String> {
         let full = format!("{}/{}", self.scope.module.0.join("/"), key);
         let Some(build) = externs::lookup(&full) else {
+            if is_identity_inline_extern(ed) {
+                let p = self.fresh.fresh("_e0");
+                self.funcs
+                    .push(simple_fn(sym.to_owned(), true, vec![p.clone()], var(&p)));
+                return Ok(());
+            }
             let mut f = stub_extern_func(
                 &mut self.fresh,
                 sym,
@@ -4330,6 +4336,45 @@ pub(crate) fn ctor_symbol(module: &ModulePath, name: &str) -> (String, u32) {
             (sym, tag)
         }
     }
+}
+
+/// Returns true for a pure single-argument identity extern (`extern f(x : a) : b { inline "#1" }`).
+fn is_identity_inline_extern(ed: &CstNode) -> bool {
+    if extern_arity(ed) != 1 {
+        return false;
+    }
+    let Some(body) = ed
+        .child_rule("ExternBody")
+        .and_then(|b| b.child_rule("ExternBodyI"))
+    else {
+        return false;
+    };
+    let entries = body.child_rules("ExternEntry");
+    if entries.is_empty() {
+        return false;
+    }
+    let mut saw_identity = false;
+    for entry in entries {
+        let target = entry
+            .child_rule("TargetGuard")
+            .map(|t| t.collect_text().trim().to_owned())
+            .unwrap_or_default();
+        if !target.is_empty() && target != "c" && target != "js" {
+            continue;
+        }
+        let has_inline_kw = entry
+            .children
+            .iter()
+            .any(|c| c.is_token && c.text == "inline");
+        let is_arg1 = entry
+            .child_rule("StringToken")
+            .is_some_and(|s| s.collect_text().trim() == "\"#1\"");
+        if !has_inline_kw || !is_arg1 {
+            return false;
+        }
+        saw_identity = true;
+    }
+    saw_identity
 }
 
 /// The arity of an `extern`: its declared parameters, or the parameters of its function type.

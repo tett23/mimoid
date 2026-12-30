@@ -1671,3 +1671,66 @@ fun main()
         "True\nFalse\n",
     );
 }
+
+#[test]
+fn identity_inline_extern_returns_argument() {
+    assert_program_prints(
+        &[(
+            "id_extern.kk",
+            r##"extern box-val(x : a) : any
+  inline "#1"
+
+extern unbox-val(x : any) : a
+  inline "#1"
+
+fun main()
+  val v : int = unbox-val(box-val(42))
+  println(v)
+"##,
+        )],
+        "42\n",
+    );
+}
+
+#[test]
+fn dot_call_distinguishes_same_named_types_across_modules() {
+    assert_program_prints(
+        &[
+            (
+                "main.kk",
+                r#"import inner
+
+abstract type wrap
+  Public-wrap(v : inner/wrap)
+
+fun unwrap(w : wrap) : inner/wrap
+  match w
+    Public-wrap(x) -> x
+
+pub fun wrap/value(w : wrap) : int
+  w.unwrap.value + 1
+
+fun main()
+  val w = Public-wrap(inner/make(41))
+  println(w.value)
+"#,
+            ),
+            (
+                "inner.kk",
+                r#"module inner
+
+abstract type wrap
+  Inner-wrap(n : int)
+
+pub fun make(n : int) : wrap
+  Inner-wrap(n)
+
+pub fun wrap/value(w : wrap) : int
+  match w
+    Inner-wrap(n) -> n
+"#,
+            ),
+        ],
+        "42\n",
+    );
+}
