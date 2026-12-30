@@ -15,17 +15,20 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    COPY_NAME, CtorDecl, DefKind, Rest, RestBody, Scope, ambiguous_name, atom_literal,
+    COPY_NAME, CtorDecl, DefKind, Import, Rest, RestBody, Scope, ambiguous_name, atom_literal,
     clause_block, collect_stmt_seqs, ctor_decls, ctor_symbol, declaration, field_name,
     find_token_kind, group_suffixes, handler_ops, ill_formed_context, included_modules,
     is_list_pattern, is_return_clause, is_stdlib_module, op_key, op_of_key, op_prec, runs_the_rest,
-    split_qualified, top_decls, top_defs, with_binder, with_callee, with_handler,
+    signature_imports, split_qualified, top_decls, top_defs, with_binder, with_callee,
+    with_handler,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
 use mimoid_lang_common::peghs::{CstNode, Pos};
 use mimoid_lang_common::types::{Subst, Ty, unify};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The deepest chain of implicit arguments the checker fills: an implicit argument whose own
 /// implicit parameters need another level counts one more.
@@ -1039,6 +1042,7 @@ struct Checker<'a> {
     schemes: BTreeMap<String, Ty>,
     ctors: BTreeMap<String, Ty>,
     local_aliases: BTreeMap<String, AliasDef>,
+    signature_imports: RefCell<BTreeMap<ModulePath, Rc<[Import]>>>,
     effect_ops: BTreeMap<String, String>,
     ctor_defaults: Vec<Vec<(String, Ty, Option<&'a CstNode>)>>,
     /// Where the `ctx` starts whose value is being checked.
@@ -1064,6 +1068,22 @@ struct AliasDef {
     params: Vec<String>,
     body: Ty,
     public: bool,
+}
+
+// Module path components may contain dots from real file paths, such as ".wip".
+fn encode_origin(module: &ModulePath, encoded: &str) -> String {
+    format!("{}\0{encoded}", module.0.join("/"))
+}
+
+fn decode_origin(encoded: &str) -> Option<(ModulePath, &str)> {
+    let (path, encoded) = encoded.split_once('\0')?;
+    let module = ModulePath(
+        path.split('/')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    );
+    Some((module, encoded))
 }
 
 fn encode_alias(def: &AliasDef) -> String {
@@ -1228,6 +1248,7 @@ pub(crate) fn check_with(
         fns,
         ctors: ctor_types(root),
         local_aliases: collect_aliases(root),
+        signature_imports: RefCell::default(),
         effect_ops,
         ctor_defaults,
         hole_ty: None,
@@ -1296,16 +1317,11 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
             public: f.public,
         });
     let aliases = collect_aliases(root);
-    let alias_names = aliases.into_iter().filter_map(|(name, def)| {
-        if !def.public {
-            return None;
-        }
-        Some(ExportedName {
-            name: format!("{ALIAS_PREFIX}{name}"),
-            symbol: encode_alias(&def),
-            kind: NameKind::Value,
-            public: true,
-        })
+    let alias_names = aliases.into_iter().map(|(name, def)| ExportedName {
+        name: format!("{ALIAS_PREFIX}{name}"),
+        symbol: encode_origin(module, &encode_alias(&def)),
+        kind: NameKind::Value,
+        public: def.public,
     });
     checked
         .schemes
@@ -1313,7 +1329,7 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         .chain(ctor_schemes)
         .map(|(sym, t, public)| ExportedName {
             name: format!("{TYPE_PREFIX}{sym}"),
-            symbol: t.encode(),
+            symbol: encode_origin(module, &t.encode()),
             kind: NameKind::Value,
             public,
         })
@@ -1423,58 +1439,76 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn resolve_alias(&self, raw: &str) -> Option<AliasDef> {
-        let lookup_exported = |m: &ModulePath, base: &str| {
-            self.scope
-                .env
-                .lookup_public(m, &format!("{ALIAS_PREFIX}{base}"))
-                .and_then(|n| decode_alias(&n.symbol))
+    fn resolve_alias(
+        &self,
+        defining_module: &ModulePath,
+        raw: &str,
+    ) -> Option<(AliasDef, ModulePath)> {
+        let local = defining_module == &self.scope.module;
+        let foreign_imports;
+        let imports = if local {
+            &self.scope.imports[..]
+        } else {
+            foreign_imports = self
+                .signature_imports
+                .borrow_mut()
+                .entry(defining_module.clone())
+                .or_insert_with(|| signature_imports(&self.scope.env, defining_module).into())
+                .clone();
+            &foreign_imports
+        };
+        let lookup = |module: &ModulePath, base: &str| {
+            if local && module == defining_module {
+                return self
+                    .local_aliases
+                    .get(base)
+                    .cloned()
+                    .map(|alias| (alias, defining_module.clone()));
+            }
+            let hidden_name = format!("{ALIAS_PREFIX}{base}");
+            let name = if module == defining_module {
+                self.scope.env.lookup(module, &hidden_name)?
+            } else {
+                self.scope.env.lookup_public(module, &hidden_name)?
+            };
+            let (owner, encoded) = decode_origin(&name.symbol)?;
+            Some((decode_alias(encoded)?, owner))
         };
         match split_qualified(raw) {
-            None => self.local_aliases.get(raw).cloned().or_else(|| {
-                self.scope
-                    .imports
+            None => lookup(defining_module, raw).or_else(|| {
+                imports
                     .iter()
                     .filter(|i| !i.skipped)
-                    .find_map(|imp| lookup_exported(&imp.module, raw))
+                    .find_map(|i| lookup(&i.module, raw))
             }),
             Some((qual, base)) => {
                 let qpath = ModulePath::from_dotted(qual);
                 let ends_with = |m: &ModulePath| m.0.ends_with(&qpath.0);
-                let stages: [Vec<(ModulePath, bool)>; 3] = [
-                    if self.scope.env.has_module(&qpath) || qpath == self.scope.module {
-                        vec![(qpath.clone(), false)]
+                let stages: [Vec<(&ModulePath, bool)>; 3] = [
+                    if self.scope.env.has_module(&qpath) || &qpath == defining_module {
+                        vec![(&qpath, false)]
                     } else {
                         Vec::new()
                     },
-                    self.scope
-                        .imports
+                    imports
                         .iter()
                         .filter(|i| i.alias == qpath)
-                        .map(|i| (i.module.clone(), i.skipped))
+                        .map(|i| (&i.module, i.skipped))
                         .collect(),
-                    self.scope
-                        .imports
+                    imports
                         .iter()
                         .filter(|i| ends_with(&i.module))
-                        .map(|i| (i.module.clone(), i.skipped))
-                        .chain(
-                            ends_with(&self.scope.module)
-                                .then(|| (self.scope.module.clone(), false)),
-                        )
+                        .map(|i| (&i.module, i.skipped))
+                        .chain(ends_with(defining_module).then_some((defining_module, false)))
                         .collect(),
                 ];
                 let cands = stages.into_iter().find(|c| !c.is_empty())?;
                 if cands.iter().any(|(_, skipped)| *skipped) {
                     return None;
                 }
-                cands.into_iter().find_map(|(m, _)| {
-                    if m == self.scope.module {
-                        self.local_aliases.get(base).cloned()
-                    } else {
-                        lookup_exported(&m, base)
-                    }
-                })
+                cands
+                    .into_iter()
+                    .find_map(|(module, _)| lookup(module, base))
             }
         }
     }
@@ -1484,27 +1518,57 @@ impl<'a> Checker<'a> {
         t: &Ty,
         depth: usize,
         normalize_unexpanded: bool,
+        defining_module: &ModulePath,
     ) -> Result<Ty, String> {
+        let expand = |t| self.expand_type_at(t, depth, normalize_unexpanded, defining_module);
         let (head, args) = t.spine();
         match head {
             Ty::Con(raw) => {
-                if let Some(def) = self.resolve_alias(raw)
+                if let Some((def, alias_module)) = self.resolve_alias(defining_module, raw)
                     && args.len() >= def.params.len()
                 {
                     if depth >= MAX_ALIAS_DEPTH {
                         return Err(format!("cyclic type alias `{raw}`"));
                     }
-                    let mut sub = BTreeMap::new();
-                    for (p, &arg) in def.params.iter().zip(args.iter()) {
-                        sub.insert(p.clone(), arg.clone());
+                    if alias_module != *defining_module {
+                        // Expand the right-hand side in its declaration's scope and the
+                        // arguments in the scope where the alias was applied.
+                        let body = self.expand_type_at(
+                            &def.body,
+                            depth + 1,
+                            normalize_unexpanded,
+                            &alias_module,
+                        )?;
+                        let args = args
+                            .into_iter()
+                            .map(expand)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let sub = def
+                            .params
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        let rest: Vec<Ty> = args.into_iter().skip(def.params.len()).collect();
+                        return Ok(Ty::apps(body.subst_vars(&sub), rest));
                     }
-                    let instantiated = def.body.subst_vars(&sub);
+                    let sub = def
+                        .params
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().map(|&a| a.clone()))
+                        .collect();
                     let rest: Vec<Ty> = args[def.params.len()..]
                         .iter()
-                        .map(|&a| (*a).clone())
+                        .map(|&a| a.clone())
                         .collect();
-                    let next = Ty::apps(instantiated, rest);
-                    return self.expand_type_at(&next, depth + 1, normalize_unexpanded);
+                    let next = Ty::apps(def.body.subst_vars(&sub), rest);
+                    return self.expand_type_at(
+                        &next,
+                        depth + 1,
+                        normalize_unexpanded,
+                        defining_module,
+                    );
                 }
                 let head_ty =
                     if normalize_unexpanded && !raw.starts_with('?') && !raw.starts_with("->") {
@@ -1513,17 +1577,14 @@ impl<'a> Checker<'a> {
                     } else {
                         Ty::Con(raw.clone())
                     };
-                let mut exp_args = Vec::with_capacity(args.len());
-                for &a in &args {
-                    exp_args.push(self.expand_type_at(a, depth, normalize_unexpanded)?);
-                }
-                Ok(Ty::apps(head_ty, exp_args))
+                let args = args
+                    .into_iter()
+                    .map(expand)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Ty::apps(head_ty, args))
             }
             _ => match t {
-                Ty::App(f, a) => Ok(Ty::app(
-                    self.expand_type_at(f, depth, normalize_unexpanded)?,
-                    self.expand_type_at(a, depth, normalize_unexpanded)?,
-                )),
+                Ty::App(f, a) => Ok(Ty::app(expand(f)?, expand(a)?)),
                 Ty::Pi {
                     name,
                     implicit,
@@ -1534,8 +1595,8 @@ impl<'a> Checker<'a> {
                     name: name.clone(),
                     implicit: *implicit,
                     quantity: *quantity,
-                    dom: Box::new(self.expand_type_at(dom, depth, normalize_unexpanded)?),
-                    cod: Box::new(self.expand_type_at(cod, depth, normalize_unexpanded)?),
+                    dom: Box::new(expand(dom)?),
+                    cod: Box::new(expand(cod)?),
                 }),
                 _ => Ok(t.clone()),
             },
@@ -1543,8 +1604,7 @@ impl<'a> Checker<'a> {
     }
 
     fn expand_ty_checked(&mut self, t: &Ty) -> Ty {
-        let normalize = self.bodies;
-        match self.expand_type_at(t, 0, normalize) {
+        match self.expand_type_at(t, 0, self.bodies, &self.scope.module) {
             Ok(expanded) => expanded,
             Err(err) => {
                 if self.bodies {
@@ -1766,6 +1826,15 @@ impl<'a> Checker<'a> {
 
     // ---- name resolution (ADR 0052 order, with overloads) ----------------------------
 
+    fn expand_signature(&self, encoded: &str) -> Option<Ty> {
+        let (owner, encoded) = decode_origin(encoded)?;
+        let ty = Ty::decode(encoded)?;
+        Some(
+            self.expand_type_at(&ty, 0, self.bodies, &owner)
+                .unwrap_or(ty),
+        )
+    }
+
     fn cand_type(&self, module: &ModulePath, sym: &str) -> Option<Ty> {
         if *module == self.scope.module
             && let Some(t) = self.schemes.get(sym)
@@ -1775,8 +1844,7 @@ impl<'a> Checker<'a> {
         self.scope
             .env
             .lookup(module, &format!("{TYPE_PREFIX}{sym}"))
-            .and_then(|n| Ty::decode(&n.symbol))
-            .map(|t| self.expand_type_at(&t, 0, self.bodies).unwrap_or(t))
+            .and_then(|n| self.expand_signature(&n.symbol))
     }
 
     /// The functions of `module` whose name is `name` or ends with `/name`.
@@ -1878,8 +1946,7 @@ impl<'a> Checker<'a> {
                     .scope
                     .env
                     .lookup(&imp.module, &format!("{TYPE_PREFIX}{}", n.symbol))
-                    .and_then(|t| Ty::decode(&t.symbol))
-                    .map(|t| self.expand_type_at(&t, 0, self.bodies).unwrap_or(t))
+                    .and_then(|t| self.expand_signature(&t.symbol))
             {
                 return Some((n.symbol.clone(), t));
             }
@@ -3914,7 +3981,9 @@ impl<'a> Checker<'a> {
     /// Whether `t` is a type a call copies (ADR 0316): a type constructor other than a function.
     fn is_structure(&self, t: &Ty) -> bool {
         let t = self.s.apply(t);
-        let t = self.expand_type_at(&t, 0, true).unwrap_or(t);
+        let t = self
+            .expand_type_at(&t, 0, true, &self.scope.module)
+            .unwrap_or(t);
         matches!(t.spine().0, Ty::Con(c) if !c.starts_with("->"))
     }
 

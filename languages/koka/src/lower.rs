@@ -325,6 +325,14 @@ pub fn collect_interface(
         });
     }
     names.extend(typeck::type_names(cst, &module));
+    names.push(ExportedName {
+        name: SIGNATURE_IMPORTS.to_owned(),
+        symbol: import_requests(cst)
+            .map(|(_, alias, module)| format!("{alias}\t{module}\n"))
+            .collect(),
+        kind: NameKind::Value,
+        public: false,
+    });
     let defs = top_defs(cst, &module);
     for d in &defs {
         if let DefKind::Val(vd) = d.kind
@@ -436,45 +444,74 @@ fn library_roots(root: &CstNode) -> Vec<ModulePath> {
     out
 }
 
-fn read_imports(root: &CstNode, env: &NameEnv, module: &ModulePath) -> Result<Vec<Import>, String> {
-    let mut out = Vec::new();
+const SIGNATURE_IMPORTS: &str = "%signature-imports";
+
+fn implicit_core_import(env: &NameEnv, module: &ModulePath) -> Option<Import> {
     // Every module outside `std/core` imports `std/core` (ADR 0058).
     let core = ModulePath::from_dotted(stdlib::CORE);
     if stdlib::imports_core_implicitly(module) && env.has_module(&core) && *module != core {
-        out.push(Import {
+        return Some(Import {
             alias: core.clone(),
             module: core,
             skipped: false,
         });
     }
-    for idecl in root.find_all("ImportDecl") {
-        let toks = idecl.child_rules("ModulePathTok");
-        let Some(first) = toks.first() else {
-            continue;
-        };
-        let alias_text = first.collect_text().trim().to_owned();
-        let module_text = if let Some(second) = toks.get(1) {
-            second.collect_text().trim().to_owned()
-        } else if let Some(mp) = idecl
-            .child_rule("ImportCondBraces")
-            .and_then(|b| b.find_first("ImportCond"))
-            .and_then(|c| c.child_rule("ModulePathTok"))
-        {
-            mp.collect_text().trim().to_owned()
-        } else {
-            alias_text.clone()
-        };
-        let requested = ModulePath::from_dotted(&module_text);
-        let module = env.resolve_suffix(module, &requested).unwrap_or(requested);
-        let skipped = !env.has_module(&module);
-        if skipped && !is_stdlib_module(&module) {
-            return Err(unknown_module(idecl, &module_text));
+    None
+}
+
+fn import_requests(root: &CstNode) -> impl Iterator<Item = (&CstNode, String, String)> {
+    root.find_all("ImportDecl")
+        .into_iter()
+        .filter_map(|declaration| {
+            let tokens = declaration.child_rules("ModulePathTok");
+            let first = tokens.first()?;
+            let alias = first.collect_text().trim().to_owned();
+            let target = tokens.get(1).copied().or_else(|| {
+                declaration
+                    .child_rule("ImportCondBraces")?
+                    .find_first("ImportCond")?
+                    .child_rule("ModulePathTok")
+            });
+            let target = target.map_or_else(
+                || alias.clone(),
+                |token| token.collect_text().trim().to_owned(),
+            );
+            Some((declaration, alias, target))
+        })
+}
+
+fn resolve_import(env: &NameEnv, from: &ModulePath, alias: &str, target: &str) -> Import {
+    let requested = ModulePath::from_dotted(target);
+    let module = env.resolve_suffix(from, &requested).unwrap_or(requested);
+    Import {
+        alias: ModulePath::from_dotted(alias),
+        skipped: !env.has_module(&module),
+        module,
+    }
+}
+
+/// Imports used when a type encoded in the interface is expanded from another input.
+pub(crate) fn signature_imports(env: &NameEnv, module: &ModulePath) -> Vec<Import> {
+    implicit_core_import(env, module)
+        .into_iter()
+        .chain(
+            env.lookup(module, SIGNATURE_IMPORTS)
+                .into_iter()
+                .flat_map(|entry| entry.symbol.lines())
+                .filter_map(|line| line.split_once('\t'))
+                .map(|(alias, target)| resolve_import(env, module, alias, target)),
+        )
+        .collect()
+}
+
+fn read_imports(root: &CstNode, env: &NameEnv, module: &ModulePath) -> Result<Vec<Import>, String> {
+    let mut out: Vec<_> = implicit_core_import(env, module).into_iter().collect();
+    for (declaration, alias, target) in import_requests(root) {
+        let import = resolve_import(env, module, &alias, &target);
+        if import.skipped && !is_stdlib_module(&import.module) {
+            return Err(unknown_module(declaration, &target));
         }
-        out.push(Import {
-            alias: ModulePath::from_dotted(&alias_text),
-            module,
-            skipped,
-        });
+        out.push(import);
     }
     Ok(out)
 }
