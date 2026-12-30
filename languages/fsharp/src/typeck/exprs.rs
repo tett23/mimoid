@@ -1573,9 +1573,14 @@ impl Infer<'_> {
             None => match def.members.get(name) {
                 Some(s) => s.clone(),
                 None => {
-                    let bases = def.bases.iter().map(|base| base.subst_vars(&params)).collect::<Vec<_>>();
-                    return bases.iter()
-                        .find_map(|base| self.inherited_member_type(base, name, type_args, visited));
+                    let bases = def
+                        .bases
+                        .iter()
+                        .map(|base| base.subst_vars(&params))
+                        .collect::<Vec<_>>();
+                    return bases.iter().find_map(|base| {
+                        self.inherited_member_type(base, name, type_args, visited)
+                    });
                 }
             },
         };

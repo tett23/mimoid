@@ -184,7 +184,8 @@ impl ScalaClassMeta {
         for params in &self.auxiliary {
             out.push('|');
             let ty = mimoid_lang_common::types::Ty::arrows(
-                params.clone(), mimoid_lang_common::types::Ty::con("Unit"),
+                params.clone(),
+                mimoid_lang_common::types::Ty::con("Unit"),
             );
             out.push_str(&escape_type_text(&ty.encode()));
         }
@@ -225,15 +226,18 @@ impl ScalaClassMeta {
             kind,
             parent_refs,
             ctor_params,
-            auxiliary: parts[9..].iter().map(|s| {
-                let mut ty = mimoid_lang_common::types::Ty::decode(&unescape_type_text(s))?;
-                let mut params = Vec::new();
-                while let mimoid_lang_common::types::Ty::Pi { dom, cod, .. } = ty {
-                    params.push(*dom);
-                    ty = *cod;
-                }
-                Some(params)
-            }).collect::<Option<_>>()?,
+            auxiliary: parts[9..]
+                .iter()
+                .map(|s| {
+                    let mut ty = mimoid_lang_common::types::Ty::decode(&unescape_type_text(s))?;
+                    let mut params = Vec::new();
+                    while let mimoid_lang_common::types::Ty::Pi { dom, cod, .. } = ty {
+                        params.push(*dom);
+                        ty = *cod;
+                    }
+                    Some(params)
+                })
+                .collect::<Option<_>>()?,
             body_fields,
             methods,
             enum_cases,
@@ -326,9 +330,13 @@ fn encode_methods(methods: &[ClassMethodMeta]) -> String {
                 pl.join(";"),
                 escape_type_text(&m.ret_ty),
                 if m.takes_any { '1' } else { '0' },
-                escape_type_text(&mimoid_lang_common::types::Ty::arrows(
-                    m.param_types.clone(), mimoid_lang_common::types::Ty::con("Unit"),
-                ).encode())
+                escape_type_text(
+                    &mimoid_lang_common::types::Ty::arrows(
+                        m.param_types.clone(),
+                        mimoid_lang_common::types::Ty::con("Unit"),
+                    )
+                    .encode()
+                )
             )
         })
         .collect::<Vec<_>>()
@@ -349,7 +357,8 @@ fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
                 .filter_map(|x| x.parse().ok())
                 .collect();
             let mut param_types = Vec::new();
-            if let Some(mut ty) = sp.get(8)
+            if let Some(mut ty) = sp
+                .get(8)
                 .and_then(|s| mimoid_lang_common::types::Ty::decode(&unescape_type_text(s)))
             {
                 while let mimoid_lang_common::types::Ty::Pi { dom, cod, .. } = ty {

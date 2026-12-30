@@ -1188,7 +1188,10 @@ impl TypeMemberInfo {
     fn to_export(&self) -> TypeMemberExport {
         let mut methods = self.methods.clone();
         for (index, parent) in self.interface_parents.iter().enumerate() {
-            methods.insert(format!("#interface:{index:08}"), (parent.clone(), 0, false, false));
+            methods.insert(
+                format!("#interface:{index:08}"),
+                (parent.clone(), 0, false, false),
+            );
         }
         TypeMemberExport {
             type_name: self.type_name.clone(),
@@ -1832,7 +1835,10 @@ impl LowerCtx {
                 Some(inherit.child_rule("Type")?.collect_text())
             })
             .collect::<Vec<_>>();
-        if (has_abstract || !interface_parents.is_empty()) && !has_primary_ctor && !has_concrete_body {
+        if (has_abstract || !interface_parents.is_empty())
+            && !has_primary_ctor
+            && !has_concrete_body
+        {
             info.is_interface = true;
             info.interface_parents = interface_parents;
             let vsym = self.top_sym(&format!("__VTable_{tname}"));
@@ -1847,7 +1853,8 @@ impl LowerCtx {
                         .child_rule("TypeWithConstraints")
                         .and_then(|t| t.child_rule("Type"))
                         .is_some_and(|t| !t.has_token("->"));
-                    info.methods.insert(mname.clone(), (String::new(), 0, getter, false));
+                    info.methods
+                        .insert(mname.clone(), (String::new(), 0, getter, false));
                     if !slots.contains(&mname) {
                         slots.push(mname);
                     }
@@ -1931,7 +1938,8 @@ impl LowerCtx {
                     };
                     let key = format!("{interface}.{}", parsed.mname);
                     let symbol = self.top_sym(&format!("{tname}.{key}"));
-                    info.methods.insert(key, (symbol, parsed.extra_arity, parsed.is_prop, false));
+                    info.methods
+                        .insert(key, (symbol, parsed.extra_arity, parsed.is_prop, false));
                 }
                 continue;
             }
@@ -2018,15 +2026,20 @@ impl LowerCtx {
             visited: &mut BTreeSet<String>,
             slots: &mut Vec<(String, bool)>,
         ) -> Result<(), String> {
-            let symbol = info.vtable_sym.as_ref().ok_or_else(|| {
-                format!("unsupported interface `{}`", info.type_name)
-            })?;
+            let symbol = info
+                .vtable_sym
+                .as_ref()
+                .ok_or_else(|| format!("unsupported interface `{}`", info.type_name))?;
             if !visiting.insert(symbol.clone()) {
-                return Err(format!("cyclic interface inheritance of `{}`", info.type_name));
+                return Err(format!(
+                    "cyclic interface inheritance of `{}`",
+                    info.type_name
+                ));
             }
             if visited.insert(symbol.clone()) {
                 for parent in &info.interface_parents {
-                    let base = ctx.lookup_type_info(&written_key(parent))
+                    let base = ctx
+                        .lookup_type_info(&written_key(parent))
                         .filter(|i| i.is_interface)
                         .ok_or_else(|| format!("unsupported interface `{parent}`"))?;
                     visit(ctx, &base, visiting, visited, slots)?;
@@ -2043,11 +2056,18 @@ impl LowerCtx {
             Ok(())
         }
         let mut slots = Vec::new();
-        visit(self, &info, &mut BTreeSet::new(), &mut BTreeSet::new(), &mut slots)?;
+        visit(
+            self,
+            &info,
+            &mut BTreeSet::new(),
+            &mut BTreeSet::new(),
+            &mut slots,
+        )?;
         info.vtable_slots = slots.iter().map(|(name, _)| name.clone()).collect();
         info.methods.clear();
         for (name, property) in slots {
-            info.methods.insert(name, (String::new(), 0, property, false));
+            info.methods
+                .insert(name, (String::new(), 0, property, false));
         }
         Ok(info)
     }
@@ -2062,8 +2082,12 @@ impl LowerCtx {
             if !seen.insert(current.vtable_sym.or(current.ctor_sym)) {
                 continue;
             }
-            work.extend(current.interface_parents.iter()
-                .filter_map(|name| self.lookup_type_info(&written_key(name))));
+            work.extend(
+                current
+                    .interface_parents
+                    .iter()
+                    .filter_map(|name| self.lookup_type_info(&written_key(name))),
+            );
         }
         false
     }
@@ -2075,55 +2099,100 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<Option<TypedExpr>, String> {
         let target_name = written_key(&target.collect_text());
-        let Some(target_info) = self.lookup_type_info(&target_name).filter(|i| i.is_interface) else {
+        let Some(target_info) = self
+            .lookup_type_info(&target_name)
+            .filter(|i| i.is_interface)
+        else {
             return Ok(None);
         };
-        let Some(source) = value.type_name.as_deref().and_then(|name| self.lookup_type_info(name)) else {
+        let Some(source) = value
+            .type_name
+            .as_deref()
+            .and_then(|name| self.lookup_type_info(name))
+        else {
             return Ok(None);
         };
-        let target_info = self.interface_layout(target_info).map_err(|why| error_at(target, &why))?;
-        let target_symbol = target_info.vtable_sym.as_deref().ok_or_else(|| unsupported_expression(target))?;
+        let target_info = self
+            .interface_layout(target_info)
+            .map_err(|why| error_at(target, &why))?;
+        let target_symbol = target_info
+            .vtable_sym
+            .as_deref()
+            .ok_or_else(|| unsupported_expression(target))?;
         if source.vtable_sym.as_deref() == Some(target_symbol) {
             return Ok(None);
         }
         if !self.interface_inherits(&source, target_symbol) {
             return Err(error_at(target, "unsupported interface cast"));
         }
-        let tag = target_info.vtable_tag.ok_or_else(|| unsupported_expression(target))?;
+        let tag = target_info
+            .vtable_tag
+            .ok_or_else(|| unsupported_expression(target))?;
         let slots = &target_info.vtable_slots;
-        self.ctors.borrow_mut().register_fixed(target_symbol, tag, slots.len());
+        self.ctors
+            .borrow_mut()
+            .register_fixed(target_symbol, tag, slots.len());
         let body = if source.is_interface {
-            let source = self.interface_layout(source).map_err(|why| error_at(target, &why))?;
-            let symbol = source.vtable_sym.as_deref().ok_or_else(|| unsupported_expression(target))?;
-            let source_tag = source.vtable_tag.ok_or_else(|| unsupported_expression(target))?;
-            self.ctors.borrow_mut().register_fixed(symbol, source_tag, source.vtable_slots.len());
-            let fields: BTreeMap<&str, String> = source.vtable_slots.iter()
+            let source = self
+                .interface_layout(source)
+                .map_err(|why| error_at(target, &why))?;
+            let symbol = source
+                .vtable_sym
+                .as_deref()
+                .ok_or_else(|| unsupported_expression(target))?;
+            let source_tag = source
+                .vtable_tag
+                .ok_or_else(|| unsupported_expression(target))?;
+            self.ctors
+                .borrow_mut()
+                .register_fixed(symbol, source_tag, source.vtable_slots.len());
+            let fields: BTreeMap<&str, String> = source
+                .vtable_slots
+                .iter()
                 .map(|name| (name.as_str(), self.fresh.fresh("_slot")))
                 .collect();
-            let picked = slots.iter().map(|slot| fields.get(slot.as_str()).map(var))
-                .collect::<Option<Vec<_>>>().ok_or_else(|| unsupported_expression(target))?;
-            let bindings = source.vtable_slots.iter().map(|name| fields[name.as_str()].clone()).collect();
-            case_expr(value.expr, vec![FrontendAlt {
-                tag: source_tag,
-                ctor_name: symbol.to_owned(),
-                bindings,
-                body: make_con(tag, target_symbol, picked),
-            }], None)
+            let picked = slots
+                .iter()
+                .map(|slot| fields.get(slot.as_str()).map(var))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| unsupported_expression(target))?;
+            let bindings = source
+                .vtable_slots
+                .iter()
+                .map(|name| fields[name.as_str()].clone())
+                .collect();
+            case_expr(
+                value.expr,
+                vec![FrontendAlt {
+                    tag: source_tag,
+                    ctor_name: symbol.to_owned(),
+                    bindings,
+                    body: make_con(tag, target_symbol, picked),
+                }],
+                None,
+            )
         } else {
-            let owner = source.interface_parents.iter().find(|name| {
-                self.lookup_type_info(&written_key(name))
-                    .is_some_and(|info| self.interface_inherits(&info, target_symbol))
-            }).ok_or_else(|| unsupported_expression(target))?;
+            let owner = source
+                .interface_parents
+                .iter()
+                .find(|name| {
+                    self.lookup_type_info(&written_key(name))
+                        .is_some_and(|info| self.interface_inherits(&info, target_symbol))
+                })
+                .ok_or_else(|| unsupported_expression(target))?;
             let receiver = self.fresh.fresh("_interface_receiver");
             let mut captures = scope.clone();
             captures.insert(receiver.clone());
             let mut methods = Vec::new();
             for name in slots {
                 let key = format!("{owner}.{name}");
-                let (symbol, arity, getter, _) = source.methods.get(&key)
-                    .ok_or_else(|| error_at(target, &format!("missing interface member `{name}`")))?;
+                let (symbol, arity, getter, _) = source.methods.get(&key).ok_or_else(|| {
+                    error_at(target, &format!("missing interface member `{name}`"))
+                })?;
                 let params: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_arg")).collect();
-                let args = std::iter::once(var(&receiver)).chain(params.iter().map(var)).collect();
+                let args = std::iter::once(var(&receiver))
+                    .chain(params.iter().map(var))
+                    .collect();
                 let params = if *getter {
                     vec![self.fresh.fresh("_unit")]
                 } else {
@@ -2133,7 +2202,9 @@ impl LowerCtx {
             }
             let_in(receiver, value.expr, make_con(tag, target_symbol, methods))
         };
-        Ok(Some(TypedExpr::scalar(body).with_type_name(Some(target_name))))
+        Ok(Some(
+            TypedExpr::scalar(body).with_type_name(Some(target_name)),
+        ))
     }
 
     /// Like [`LowerCtx::lookup_type_info`], for the key of a type.
@@ -2358,7 +2429,9 @@ impl LowerCtx {
             if info.is_class()
                 && disposal(mc).is_none()
                 && let Some((interface, members)) = interface_implementation(mc)
-                && self.lookup_type_info(&interface).is_some_and(|i| i.is_interface)
+                && self
+                    .lookup_type_info(&interface)
+                    .is_some_and(|i| i.is_interface)
             {
                 for binding in members {
                     let parsed = parse_member_binding_head(binding, false)
@@ -2367,9 +2440,17 @@ impl LowerCtx {
                     let Some((symbol, ..)) = info.methods.get(&key) else {
                         return Err(unsupported_declaration(binding));
                     };
-                    let block = binding.child_rule("Block")
+                    let block = binding
+                        .child_rule("Block")
                         .ok_or_else(|| unsupported_declaration(binding))?;
-                    self.lower_method(&info, symbol, false, parsed.self_name, &parsed.param_aps, block)?;
+                    self.lower_method(
+                        &info,
+                        symbol,
+                        false,
+                        parsed.self_name,
+                        &parsed.param_aps,
+                        block,
+                    )?;
                 }
                 continue;
             }
@@ -2593,10 +2674,13 @@ impl LowerCtx {
     /// what the names of the module say about the type.
     fn check_type_defn(&self, td: &CstNode, info: &TypeMemberInfo) -> Result<(), String> {
         if info.is_interface {
-            let layout = self.interface_layout(info.clone())
+            let layout = self
+                .interface_layout(info.clone())
                 .map_err(|why| error_at(td, &why))?;
             if let (Some(symbol), Some(tag)) = (layout.vtable_sym, layout.vtable_tag) {
-                self.ctors.borrow_mut().register_fixed(symbol, tag, layout.vtable_slots.len());
+                self.ctors
+                    .borrow_mut()
+                    .register_fixed(symbol, tag, layout.vtable_slots.len());
             }
         }
         let fields = td.find_all("RecordField");
@@ -2624,9 +2708,12 @@ impl LowerCtx {
             }
             if info.is_class()
                 && let Some((interface, _)) = interface_implementation(mc)
-                && let Some(interface_info) = self.lookup_type_info(&interface).filter(|i| i.is_interface)
+                && let Some(interface_info) =
+                    self.lookup_type_info(&interface).filter(|i| i.is_interface)
             {
-                let layout = self.interface_layout(interface_info).map_err(|why| error_at(mc, &why))?;
+                let layout = self
+                    .interface_layout(interface_info)
+                    .map_err(|why| error_at(mc, &why))?;
                 for name in &layout.vtable_slots {
                     if !info.methods.contains_key(&format!("{interface}.{name}")) {
                         return Err(error_at(mc, &format!("missing interface member `{name}`")));
@@ -3611,10 +3698,12 @@ impl LowerCtx {
                     let ty = x.ty.clone().unwrap_or_else(|| self.type_before(node, part));
                     Some(self.as_object(&ty, x.expr))
                 }
-                ("AppType", Some(x), _) => Some(match self.interface_cast(x.clone(), part, scope)? {
-                    Some(cast) => cast,
-                    None => self.sequence_cast(x, node, part),
-                }),
+                ("AppType", Some(x), _) => {
+                    Some(match self.interface_cast(x.clone(), part, scope)? {
+                        Some(cast) => cast,
+                        None => self.sequence_cast(x, node, part),
+                    })
+                }
                 (_, x, _) => x,
             };
         }
@@ -4990,7 +5079,8 @@ impl LowerCtx {
             && let Some(ti) = self.owner_of(tname, prop)
         {
             let ti = if ti.is_interface {
-                self.interface_layout(ti).map_err(|why| error_at(node, &why))?
+                self.interface_layout(ti)
+                    .map_err(|why| error_at(node, &why))?
             } else {
                 ti
             };
@@ -5228,7 +5318,9 @@ impl LowerCtx {
         } else {
             self.lookup_type_info(&tname)
         };
-        let info = info.map(|i| self.interface_layout(i)).transpose()
+        let info = info
+            .map(|i| self.interface_layout(i))
+            .transpose()
             .map_err(|why| error_at(oe, &why))?;
         let Some(TypeMemberInfo {
             vtable_sym: Some(sym),
@@ -5254,7 +5346,8 @@ impl LowerCtx {
                 .and_then(|mc| mc.child_rule("MemberBinding"));
             let member = mb.and_then(|mb| {
                 let parsed = parse_member_binding_head(mb, false)?;
-                let matches = methods.get(&parsed.mname)
+                let matches = methods
+                    .get(&parsed.mname)
                     .is_some_and(|m| m.2 == parsed.is_prop);
                 matches.then_some((parsed, mb.child_rule("Block")?))
             });
@@ -6498,7 +6591,9 @@ fn interface_implementation(mc: &CstNode) -> Option<(String, Vec<&CstNode>)> {
         .child_rule("Type")
         .filter(|_| mc.has_token("interface"))?;
     let members = mc.child_rule("MembersAt")?;
-    let bindings = members.child_rules("MemberDefn").into_iter()
+    let bindings = members
+        .child_rules("MemberDefn")
+        .into_iter()
         .filter_map(|m| m.child_rule("MemberCore")?.child_rule("MemberBinding"))
         .collect();
     Some((written_key(&interface.collect_text()), bindings))

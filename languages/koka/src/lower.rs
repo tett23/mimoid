@@ -139,8 +139,7 @@ fn parse_context_wildcards(source: &str) -> Result<CstNode, String> {
 }
 
 fn mark_context_wildcards(node: &mut CstNode, inside_context: bool) {
-    let starts_context = matches!(node.kind.as_str(), "Atom" | "Indexer")
-        && node.has_token("ctx");
+    let starts_context = matches!(node.kind.as_str(), "Atom" | "Indexer") && node.has_token("ctx");
     for child in &mut node.children {
         if inside_context && node.kind == "Atom" && child.is_token && child.text == "_" {
             child.kind = CONTEXT_WILDCARD_HOLE.to_owned();
