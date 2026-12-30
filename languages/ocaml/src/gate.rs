@@ -75,7 +75,6 @@ fn unsupported_form(n: &CstNode) -> Option<&'static str> {
         "PatGen" if n.has_token("exception") => Some("exception pattern"),
         "PatGen" if n.has_token("effect") => Some("effect pattern"),
         "SimplePattern" if has(n, "DotDot") && char_range(n).is_none() => Some("range pattern"),
-        "SignedConstant" if find_first_token_kind(n, "FloatLit").is_some() => Some("float pattern"),
         "SimpleDelimitedPattern" if has(n, "LBracketBar") => Some("array pattern"),
         _ => None,
     }

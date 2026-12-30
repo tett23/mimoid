@@ -7194,15 +7194,24 @@ impl LowerCtx {
             return Ok(match &te.expr {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
+                FrontendExpr::FloatLit(f) => Pat::Float(*f),
                 _ => self.unknown_pat("pattern", sp),
             });
         }
         if let Some(sc) = sp.child_rule("SignedConstant")
             && sc.child_rule("Constant").is_none()
-            && let Some(t) = find_first_token_kind(sc, "IntLit")
         {
             let negative = sc.collect_text().trim_start().starts_with('-');
-            return Ok(Pat::Int(int_literal(t, negative)?));
+            if let Some(t) = find_first_token_kind(sc, "IntLit") {
+                return Ok(Pat::Int(int_literal(t, negative)?));
+            }
+            if let Some(t) = find_first_token_kind(sc, "FloatLit") {
+                let sign = if negative { "-" } else { "" };
+                return Ok(Pat::Float(parse_ocaml_float_lit(&format!(
+                    "{sign}{}",
+                    t.text.trim()
+                ))?));
+            }
         }
         if let Some(mn) = sp.child_rule("ModuleName") {
             return Ok(Pat::Var(mn.collect_text().trim().to_owned()));

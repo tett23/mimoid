@@ -11,6 +11,7 @@ enum Step {
     String,
     Alpha,
     Unsigned(i64),
+    Signed(u32),
     End,
 }
 
@@ -23,6 +24,9 @@ fn parse(mut format: &[u8]) -> Option<Vec<Step>> {
                 (b"3s", Step::String),
                 (b"2u", Step::Unsigned(2)),
                 (b"4u", Step::Unsigned(4)),
+                (b"Ld", Step::Signed(64)),
+                (b"ld", Step::Signed(32)),
+                (b"nd", Step::Signed(64)),
                 (b"!", Step::End),
             ]
             .into_iter()
@@ -213,6 +217,83 @@ impl Scan<'_> {
         )
     }
 
+    fn signed(&mut self, bits: u32) -> FrontendExpr {
+        let negative = self.fresh.fresh("_scan_neg");
+        let value = self.fresh.fresh("_scan_value");
+        let get = || prim(PrimOp::RefGet, vec![var(&value)]);
+        let digit = self.fresh.fresh("_scan_digit");
+        let sign_check = if_else(
+            equal(&self.byte(), b'-'),
+            let_in(
+                self.fresh.fresh("_scan_mark_neg"),
+                bin(PrimOp::RefSet, var(&negative), bool_lit(true)),
+                self.advance(),
+            ),
+            if_else(equal(&self.byte(), b'+'), self.advance(), unit()),
+        );
+        let accumulate = bin(
+            PrimOp::RefSet,
+            var(&value),
+            bin(
+                PrimOp::Add,
+                bin(PrimOp::Mul, get(), int(10)),
+                bin(PrimOp::Sub, var(&digit), int(i64::from(b'0'))),
+            ),
+        );
+        let iteration = let_in(
+            digit.clone(),
+            self.byte(),
+            let_in(
+                self.fresh.fresh("_scan_accumulate"),
+                if_else(equal(&var(&digit), b'_'), unit(), accumulate),
+                self.advance(),
+            ),
+        );
+        let run = self.consume_run(
+            None,
+            |byte| {
+                if_else(
+                    in_range(byte, b'0', b'9'),
+                    bool_lit(true),
+                    equal(byte, b'_'),
+                )
+            },
+            iteration,
+        );
+        let signed = if_else(
+            prim(PrimOp::RefGet, vec![var(&negative)]),
+            prim(PrimOp::Neg, vec![get()]),
+            get(),
+        );
+        let result = if bits == 32 {
+            bin(PrimOp::AShr, bin(PrimOp::Shl, signed, int(32)), int(32))
+        } else {
+            signed
+        };
+        let digits = if_else(
+            self.has_byte(),
+            if_else(
+                in_range(&self.byte(), b'0', b'9'),
+                let_in(self.fresh.fresh("_scan_run"), run, result),
+                self.failure("expected a decimal digit"),
+            ),
+            externs::raise_predef("End_of_file", vec![]),
+        );
+        let_in(
+            negative.clone(),
+            prim(PrimOp::RefNew, vec![bool_lit(false)]),
+            let_in(
+                value.clone(),
+                prim(PrimOp::RefNew, vec![int(0)]),
+                if_else(
+                    self.has_byte(),
+                    let_in(self.fresh.fresh("_scan_sign"), sign_check, digits),
+                    externs::raise_predef("End_of_file", vec![]),
+                ),
+            ),
+        )
+    }
+
     fn step(&mut self, step: Step) -> (FrontendExpr, bool) {
         match step {
             Step::Byte(c) => (self.consume_byte(c), false),
@@ -220,6 +301,7 @@ impl Scan<'_> {
             Step::String => (self.string(false), true),
             Step::Alpha => (self.string(true), true),
             Step::Unsigned(width) => (self.unsigned(width), true),
+            Step::Signed(bits) => (self.signed(bits), true),
             Step::End => (
                 if_else(
                     self.has_byte(),

@@ -176,16 +176,6 @@ const FORMS: &[(&str, &str, &str)] = &[
         "range pattern `1 .. 5`",
     ),
     (
-        "let f x = match x with 1.5 -> 1",
-        "1:24",
-        "float pattern `1.5`",
-    ),
-    (
-        "let f x = match x with -1.5 -> 1",
-        "1:24",
-        "float pattern `-1.5`",
-    ),
-    (
         "let f x = match x with [|a; b|] -> a + b",
         "1:24",
         "array pattern `[|a; b|]`",
@@ -287,12 +277,12 @@ fn adr0277_i7_unsupported_forms_are_errors() {
     let long = "x + ".repeat(30);
     assert_eq!(
         error_of(&format!(
-            "let f x = [%x ({long}1)]\nlet g x =\n  x.zz + (match x with\n    1.5 -> 1)"
+            "let f x = [%x ({long}1)]\nlet g x =\n  x.zz + (match x with\n    [||] -> 1)"
         )),
         format!(
             "main.ml:1:11: unsupported extension `[%x ({}`\n\
              main.ml:3:3: unsupported field access `x.zz`\n\
-             main.ml:4:5: unsupported float pattern `1.5`",
+             main.ml:4:5: unsupported array pattern `[||]`",
             &long[..55]
         )
     );
@@ -565,7 +555,7 @@ const ALTERNATIVES: &[(&str, &[(&str, Known)])] = &[
         "SignedConstant",
         &[
             ("Constant", Yes),
-            ("(Minus / Plus) (FloatLit / IntLit) Sp", No("float pattern")),
+            ("(Minus / Plus) (FloatLit / IntLit) Sp", Yes),
         ],
     ),
 ];
