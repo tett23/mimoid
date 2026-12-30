@@ -4,6 +4,8 @@ mod closure;
 mod discovery;
 #[allow(dead_code)]
 mod dream_cram;
+#[allow(dead_code)]
+mod dream_loopback;
 mod evidence;
 mod graph;
 mod guest;
