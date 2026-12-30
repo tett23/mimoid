@@ -559,6 +559,18 @@ impl LowerCtx {
         })
     }
 
+    /// Whether the symbol `sym` is a declared effect operation (`fun`, `ctl`, `final ctl`, or `val`).
+    pub(super) fn is_effect_op_sym(&self, sym: &str) -> bool {
+        let key = mask::eff_of_op_key(sym);
+        self.effect_ops.contains_key(&key)
+            || self
+                .scope
+                .env
+                .modules
+                .values()
+                .any(|m| m.names.iter().any(|n| n.name == key))
+    }
+
     /// Whether the operation `label` is declared as `ctl` or `final ctl`.
     fn is_ctl(&self, label: &str) -> bool {
         let name = ctl_name(label);

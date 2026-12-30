@@ -1179,6 +1179,9 @@ fn collect_local_types(root: &CstNode) -> BTreeSet<String> {
             continue;
         };
         if let Some(dt) = tyd.child_rule("DataTypeDecl")
+            && !dt
+                .child_rule("TypeDeclKind")
+                .is_some_and(|k| k.has_token("extend"))
             && let Some(n) = dt.child_rule("TypeName")
         {
             let name = n.collect_text().trim().to_owned();
@@ -2125,6 +2128,38 @@ impl<'a> Checker<'a> {
             // fits (`join` of `std/core/string` in `std/core/list`, ADR 0058).
             for imp in scope.imports.iter().filter(|i| !i.skipped) {
                 self.module_funcs(&imp.module, raw, true, &mut funcs);
+            }
+            if let Some(sym) = self.effect_ops.get(raw)
+                && !funcs.iter().any(|c| c.sym == *sym)
+                && let Some(t) = self.schemes.get(sym)
+            {
+                funcs.push(Cand {
+                    sym: sym.clone(),
+                    module: scope.module.0.join("/"),
+                    name: raw.to_owned(),
+                    ty: Some(t.clone()),
+                    local: true,
+                    in_env: false,
+                    is_val: false,
+                });
+            }
+            for imp in scope.imports.iter().filter(|i| !i.skipped) {
+                if let Some(n) = scope.env.lookup(&imp.module, raw)
+                    && n.public
+                    && matches!(n.kind, NameKind::Value)
+                    && !funcs.iter().any(|c| c.sym == n.symbol)
+                    && let Some(t) = self.cand_type(&imp.module, &n.symbol)
+                {
+                    funcs.push(Cand {
+                        sym: n.symbol.clone(),
+                        module: imp.module.0.join("/"),
+                        name: raw.to_owned(),
+                        ty: Some(t),
+                        local: false,
+                        in_env: false,
+                        is_val: false,
+                    });
+                }
             }
             if has_env
                 && funcs.iter().all(|c| c.in_env)

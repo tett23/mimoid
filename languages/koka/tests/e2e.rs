@@ -1759,3 +1759,50 @@ fun main()
         "fin\nErr=kaboom\n",
     );
 }
+
+#[test]
+fn effect_op_overloads_with_same_named_helper_function() {
+    assert_program_prints(
+        &[(
+            "eff_overload.kk",
+            r#"effect cancel-eff
+  ctl cancel(code : int) : int
+
+pub fun noscope/cancel() : cancel-eff int
+  cancel(42)
+
+fun main()
+  with ctl cancel(code)
+    resume(code + 1)
+  println(cancel())
+  println(cancel(10))
+"#,
+        )],
+        "43\n11\n",
+    );
+}
+
+#[test]
+fn extend_type_shares_identity_with_imported_open_type() {
+    assert_program_prints(
+        &[(
+            "ext_type.kk",
+            r#"pub extend type exception-info
+  CustomInfo
+
+fun info-of(e : exception) : exception-info
+  e.info
+
+fun main()
+  val r = error/try fn()
+    throw("boom", CustomInfo)
+  match r
+    Ok(_) -> println("ok")
+    Error(e) -> match info-of(e)
+      CustomInfo -> println("custom:" ++ e.message)
+      _ -> println("other")
+"#,
+        )],
+        "custom:boom\n",
+    );
+}

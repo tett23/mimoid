@@ -2739,10 +2739,12 @@ impl LowerCtx {
             let sym = self.maybe_tester_sym(&sym);
             let built =
                 self.build_plan_call_args(node, &sym, &plan_args, args, env, &BTreeMap::new())?;
-            return Ok(typed_by(
-                Self::wrap_lets(built.lets, app(sym, built.out)),
-                &ret,
-            ));
+            let call = if self.is_effect_op_sym(&sym) {
+                self.operate(sym, built.out)
+            } else {
+                app(sym, built.out)
+            };
+            return Ok(typed_by(Self::wrap_lets(built.lets, call), &ret));
         }
         if let Some(Plan::CallValue(sym)) = self.plans.get(&typeck::key(node)).cloned() {
             self.check_extern(node, &sym)?;
